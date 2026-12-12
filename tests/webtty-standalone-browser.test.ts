@@ -9,16 +9,11 @@ import { describe, expect, it } from "vitest";
 // @ts-expect-error ws is used directly in the integration harnesses.
 import { WebSocketServer } from "ws";
 import { renderTerminalPage, XTERM_CSS_PATH, XTERM_JS_PATH } from "../apps/server/src/http/operator-auth.ts";
-import type { AppConfig } from "../apps/server/src/config.ts";
-import { SessionManager } from "../apps/server/src/session.ts";
-import { InMemoryStore } from "../apps/server/src/store.ts";
-import type { Task } from "../packages/shared/src/index.ts";
-import type { DockerAgentRunner } from "../packages/runner/src/index.ts";
 
 const browser = process.env.WEBTTY_TEST_CHROMIUM;
 const MATRIX = [
-  [1280, 600, 1, 120, 40, "raw-ax"],
-  [1280, 720, 1, 120, 40, "raw-ax"],
+  [1280, 600, 1, 120, 40, "raw-terminal"],
+  [1280, 720, 1, 120, 40, "raw-terminal"],
   [1300, 720, 1, 120, 40, "fixed"], [1915, 1050, 1, 120, 40, "fixed"],
   [1300, 720, 1.25, 120, 40, "fixed"], [1915, 1050, 1.25, 120, 40, "fixed"],
   [1300, 720, 1, 80, 24, "fixed"],
@@ -35,6 +30,22 @@ const FIXTURE_SCRIPT = String.raw`
   socket.addEventListener("message", onInitialOutput);
   const paint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   const report = result => fetch("/result", { method: "POST", body: JSON.stringify(result) });
+  async function verifyIdleWarning() {
+    const warning = document.getElementById("idle-warning");
+    const countdown = document.getElementById("idle-countdown");
+    async function deliver(path) {
+      const received = new Promise(resolve => socket.addEventListener("message", resolve, { once: true }));
+      await fetch(path, { method: "POST" });
+      await received;
+      await paint();
+    }
+    const initiallyHidden = warning.hidden;
+    await deliver("/idle-warning");
+    const visible = !warning.hidden && warning.getAttribute("role") === "status" &&
+      getComputedStyle(warning).display !== "none" && /后关闭/.test(countdown.textContent);
+    await deliver("/idle-reset");
+    return initiallyHidden && visible && warning.hidden && countdown.textContent === "";
+  }
   async function remoteWrite(path) {
     const parsed = new Promise(resolve => {
       socket.addEventListener("message", () => {
@@ -84,12 +95,12 @@ const FIXTURE_SCRIPT = String.raw`
           bounds.bottom <= Math.min(inner.bottom, outer.top + terminalElement.clientHeight) + 1;
       }));
     };
-    const rawAnswerInitiallyVisible = !rawAxFixture || answerVisible();
-    if (rawAxFixture && initialHeight > 600) {
+    const rawAnswerInitiallyVisible = !rawTerminalFixture || answerVisible();
+    if (rawTerminalFixture && initialHeight > 600) {
       window.frameElement.height = "600";
       await paint();
     }
-    const rawAnswerAfterResize = !rawAxFixture || (innerHeight === 600 && cursorVisible() && answerVisible());
+    const rawAnswerAfterResize = !rawTerminalFixture || (innerHeight === 600 && cursorVisible() && answerVisible());
     terminalElement.style.height = Math.floor(terminalElement.clientHeight * 0.65) + "px";
     terminalElement.style.width = "360px";
     await paint();
@@ -128,20 +139,20 @@ const FIXTURE_SCRIPT = String.raw`
     await report({ scale: devicePixelRatio, width: innerWidth, height: initialHeight, rawAnswerInitiallyVisible, rawAnswerAfterResize,
       cols: terminal.cols, rows: terminal.rows, queued, initialCursor, initialPosition, resizedCursor, scrolledHorizontally, preservedHistory, preservedHistoryAfterQuery,
       preservedAfterRepaint, preservedAfterHorizontalQuery, restoredAfterKeyboard,
-      restoredCursor: buffer.viewportY === buffer.baseY && cursorVisible() });
+      restoredCursor: buffer.viewportY === buffer.baseY && cursorVisible(),
+      idleWarningVisibleAndCleared: idleWarningFixture ? await verifyIdleWarning() : undefined });
   }
 `;
 
 describe.skipIf(!browser)("standalone WebTTY in Chromium", () => {
   it.each(MATRIX)("keeps the cursor and history at %sx%s scale %s with a %sx%s PTY (%s)", async (width, height, scale, cols, rows, kind) => {
     const [js, css] = await Promise.all([readFile(XTERM_JS_PATH), readFile(XTERM_CSS_PATH)]);
-    const rawAx = kind === "raw-ax";
-    const exactViewport = rawAx;
-    const manager = new SessionManager(new InMemoryStore(), { runnerBackend: "ax" } as AppConfig, {} as DockerAgentRunner);
-    const geometry = rawAx ? await manager.webTerminalGeometry({ id: "browser-fixture" } as Task, 1)
-      : cols === 120 && rows === 40 ? undefined : { cols, rows };
+    const rawTerminal = kind === "raw-terminal";
+    const exactViewport = rawTerminal;
+    const verifyIdle = kind === "fixed" && width === 1300 && height === 720 && scale === 1 && cols === 120 && rows === 40;
+    const geometry = cols === 120 && rows === 40 ? undefined : { cols, rows };
     const html = renderTerminalPage("browser-fixture", "", geometry).replace("</body>",
-      `<script>const rawAxFixture = ${rawAx};${FIXTURE_SCRIPT}</script></body>`);
+      `<script>const rawTerminalFixture = ${rawTerminal};const idleWarningFixture = ${verifyIdle};${FIXTURE_SCRIPT}</script></body>`);
     let connected = false;
     let reported = false;
     let inputCount = 0;
@@ -160,6 +171,13 @@ describe.skipIf(!browser)("standalone WebTTY in Chromium", () => {
       } else if (req.url === "/cursor-query" || req.url === "/repaint") {
         const message = req.url === "/cursor-query" ? "\u001b[6n" : "\u001b[0m";
         for (const socket of sockets.clients) socket.send(JSON.stringify({ type: "data", data: message }));
+        res.writeHead(204).end();
+      } else if (verifyIdle && (req.url === "/idle-warning" || req.url === "/idle-reset")) {
+        const resetting = req.url === "/idle-reset";
+        const now = Date.now();
+        for (const socket of sockets.clients) socket.send(JSON.stringify({ type: "data", data: "fixture warning",
+          idleWarning: { generation: "dc4e9d58-4ade-439e-84df-001360da7a90", sequence: resetting ? 2 : 1,
+            now, closeAt: resetting ? null : now + 300_000 } }));
         res.writeHead(204).end();
       } else if (req.url === "/viewport-fixture") {
         res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }).end(
@@ -184,7 +202,7 @@ describe.skipIf(!browser)("standalone WebTTY in Chromium", () => {
       });
       socket.send(JSON.stringify({ type: "ready" }));
       const display = Array.from({ length: 70 }, (_, index) => `prior line ${index}\r\n`).join("") +
-        (rawAx ? "\u001b[32;1H113 minus 46\u001b[35;1HAnswer: 67" : "") +
+        (rawTerminal ? "\u001b[32;1H113 minus 46\u001b[35;1HAnswer: 67" : "") +
         `\u001b[${rows};${cols - 24}HQueued: fixture response`;
       socket.send(JSON.stringify({ type: "data", data: display }));
     });
@@ -214,6 +232,7 @@ describe.skipIf(!browser)("standalone WebTTY in Chromium", () => {
         resizedCursor: true, scrolledHorizontally: true, preservedHistory: true, preservedHistoryAfterQuery: true,
         preservedAfterRepaint: true, preservedAfterHorizontalQuery: true, restoredAfterKeyboard: true, restoredCursor: true,
         rawAnswerInitiallyVisible: true, rawAnswerAfterResize: true });
+      if (verifyIdle) expect(observed.idleWarningVisibleAndCleared).toBe(true);
       if (exactViewport) {
         expect(observed.width).toBe(width);
         expect(observed.height).toBe(height);

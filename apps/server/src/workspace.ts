@@ -1,4 +1,3 @@
-import { assertFixedRevisionProject } from "./fixed-revision-workspace.ts";
 import { chmod, lstat, mkdir, mkdtemp, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import type { Dirent } from "node:fs";
 import path from "node:path";
@@ -9,7 +8,7 @@ import { performance } from "node:perf_hooks";
 import { DEFAULT_AGENT_GIT_USER_EMAIL, DEFAULT_AGENT_GIT_USER_NAME } from "./agent-git-identity.ts";
 import type { IssueRef, MergeRequestRef, ProjectRef } from "@ci-agent/shared";
 import type { GitIdentity } from "./actor-identity.ts";
-import { assertAxProjectSource, type AxProjectSource } from "./runtime/ax/workspace/ax-workspace-commits.ts";
+import type { FrozenRebaseRefs } from "./rebase-task-payload.ts";
 import { parseGitStatusPorcelain, type WorkspaceChangeSummary } from "./workspace-changes.ts";
 import { logWorkspaceGit, withWorkspaceGitRetry } from "./workspace-git-retry.ts";
 
@@ -60,6 +59,16 @@ export interface CommitAndPushIssueBranchInput {
   identity?: GitIdentity;
   /** Override the push credential (e.g. the triggering user's OAuth token) instead of the bot token. */
   auth?: { token: string; username: string };
+}
+
+export interface VerifiedImplementationCommitInput {
+  workspacePath: string;
+  baseSha: string;
+  candidateTree: string;
+  approvedAt: string;
+  identity: Pick<GitIdentity, "name" | "email">;
+  subject: string;
+  body: string;
 }
 
 export interface PublishVerifiedRebaseInput {
@@ -266,81 +275,6 @@ export class WorkspaceProvider {
   }
 
   /**
-   * Phase 2 2.3-3: a read-only snapshot task's own repository (AX workspace source "commits"; ax-workspace-commits.ts):
-   * a fresh `git init` under the task's own directory and the head (`shas[0]`) checked out detached. No remote is
-   * configured, so nothing in it names a place to push; nothing is kept from an earlier preparation.
-   *
-   * Same convention as the Docker side's prepareReviewViewSnapshot (workspace-snapshot.ts): the head must be there or
-   * the preparation fails; any other commit (base, start, the previous view's head) is fetched as far as it can be, and
-   * one that cannot be found is logged, not fatal — the read that needs it reports its own error. Every commit is still
-   * fetched by SHA from the MR's source and target projects only (fetchMergeRequestCommits), and every one fetched is
-   * checked to be a commit.
-   */
-  async prepareMergeRequestCommits(project: ProjectRef, mergeRequest: MergeRequestRef, ownerId: string, shas: readonly string[]): Promise<PreparedWorkspace> {
-    assertFixedRevisionProject(project, mergeRequest);
-    return this.preparePinnedCommits(fixedRevisionWorkspacePath(this.config.workspaceRoot, project.id, ownerId), shas,
-      (workspacePath, sha) => this.fetchMergeRequestCommits(workspacePath, project, mergeRequest, [sha]));
-  }
-
-  async prepareProjectCommit(project: ProjectRef, source: AxProjectSource, sha: string): Promise<PreparedWorkspace> {
-    assertAxProjectSource(source, project, sha);
-    const target = this.projectWorkspacePath(project, `project-${source.ownerId}-${sha}`);
-    const url = repoUrl(this.config.gitlabUrl, project.pathWithNamespace);
-    const remote = "pinned-project";
-    const auth = { ...this.preparationGitAuth(), isolateConfig: true };
-    const networkAuth = { ...this.preparationGitAuth(true), isolateConfig: true };
-    return this.preparePinnedCommits(target, [sha], async (workspacePath, commit) => {
-      await runGit(["remote", "add", remote, url], workspacePath, auth);
-      try {
-        await withWorkspaceGitRetry("fetch pinned project commit", async () => {
-          await assertRemoteTargets(workspacePath, auth, remote, url);
-          await runGit([
-            "-c", "http.followRedirects=false", "fetch", "-q", "--depth", "1", "--no-tags",
-            "--no-recurse-submodules", remote, commit,
-          ], workspacePath, networkAuth);
-        });
-      } finally {
-        await runGit(["remote", "remove", remote], workspacePath, auth);
-      }
-    }, auth);
-  }
-
-  private async preparePinnedCommits(workspacePath: string, shas: readonly string[],
-    fetchCommit: (workspacePath: string, sha: string) => Promise<void>,
-    auth = this.preparationGitAuth(),
-  ): Promise<PreparedWorkspace> {
-    const [headSha, ...others] = shas;
-    if (!headSha) throw new Error("commits workspace requires its head");
-    await this.discardIssueWorkspace(workspacePath);
-    try {
-      await mkdir(workspacePath, { recursive: true });
-      const initArgs = auth.isolateConfig ? ["--template="] : [];
-      await runGit(["init", "--quiet", ...initArgs, workspacePath], undefined, auth);
-      const isCommit = (sha: string) => runGit(["cat-file", "-e", `${sha}^{commit}`], workspacePath, auth).then(() => true, () => false);
-      const missing = await this.measureGit("commits_fetch", async () => {
-        await fetchCommit(workspacePath, headSha);
-        if (!await isCommit(headSha)) throw new Error(`commits workspace head ${headSha} is not a commit`);
-        // One fetch per commit: a batch fails as a whole when one of them is gone (a force-pushed old head, say).
-        const unavailable: string[] = [];
-        for (const sha of others) {
-          // Only what is still missing: base and start usually came along with the head's history.
-          if (await isCommit(sha)) continue;
-          await fetchCommit(workspacePath, sha).catch(() => undefined);
-          if (!await isCommit(sha)) unavailable.push(sha);
-        }
-        return unavailable;
-      });
-      if (missing.length > 0) await logWorkspaceGit(`Commits workspace: commits not available: ${missing.join(", ")}`);
-      await runGit(["checkout", "--quiet", "--detach", headSha], workspacePath, auth);
-      if (await revParseHead(workspacePath, auth) !== headSha) throw new Error("commits workspace did not check out its head");
-      return { workspacePath, headSha };
-    } catch (error) {
-      await this.discardIssueWorkspace(workspacePath);
-      throw error;
-    }
-  }
-
-  /**
    * project-profile-design §2.5.3: a project's default branch, one commit
    * deep, in a throwaway repository under `dir` (the caller removes it). No
    * history is kept between scans, so nothing accumulates on the deployment
@@ -374,6 +308,7 @@ export class WorkspaceProvider {
     project: ProjectRef,
     mergeRequest: MergeRequestRef,
     shas: string[],
+    signal?: AbortSignal,
   ): Promise<void> {
     const networkAuth = this.preparationGitAuth(true);
     const sourceProject = mergeRequest.sourceProject ?? project;
@@ -384,9 +319,13 @@ export class WorkspaceProvider {
     let lastError: unknown;
     for (const url of urls) {
       try {
-        await withWorkspaceGitRetry("fetch review commits", () => runGit(["fetch", "-q", "--no-tags", url, ...shas], repoPath, networkAuth));
+        await withWorkspaceGitRetry("fetch review commits", () => {
+          signal?.throwIfAborted();
+          return runGit(["fetch", "-q", "--no-tags", url, ...shas], repoPath, networkAuth, {}, signal);
+        });
         return;
       } catch (error) {
+        signal?.throwIfAborted();
         lastError = error;
       }
     }
@@ -417,6 +356,162 @@ export class WorkspaceProvider {
       throw new Error("refusing to discard issue workspace outside workspace root");
     }
     await rm(target, { recursive: true, force: true });
+  }
+
+  /** Build an attributed commit from verified objects without checking out or executing project code. */
+  async createVerifiedImplementationCommit(input: VerifiedImplementationCommitInput): Promise<{ headSha: string }> {
+    const { workspacePath, baseSha, candidateTree, approvedAt, identity, subject, body } = input;
+    const sha = /^[a-f0-9]{40}$/;
+    const newline = /[\r\n\0]/;
+    if (!sha.test(baseSha) || !sha.test(candidateTree) || !Number.isFinite(Date.parse(approvedAt))
+      || !subject.trim() || newline.test(subject) || !identity.name.trim() || !identity.email.trim()
+      || newline.test(identity.name) || newline.test(identity.email)
+      || /^co[- ]?author(ed)?(-by)?\s*:/im.test(body)) {
+      throw new Error("Native implementation commit lacks an approved base, identity or commit message");
+    }
+    const auth = { ...this.preparationGitAuth(), isolateConfig: true };
+    const [base, originalTree, tree] = await Promise.all([
+      runGit(["rev-parse", "--verify", `${baseSha}^{commit}`], workspacePath, auth),
+      runGit(["rev-parse", "--verify", `${baseSha}^{tree}`], workspacePath, auth),
+      runGit(["rev-parse", "--verify", `${candidateTree}^{tree}`], workspacePath, auth),
+    ]);
+    if (base.trim() !== baseSha || tree.trim() !== candidateTree || originalTree.trim() === candidateTree) {
+      throw new Error("Native implementation requires a changed tree on the exact approved base");
+    }
+    const trailer = (this.config.gitCoAuthorPolicy ?? "required") === "required" && identity.email !== this.gitUserEmail()
+      ? `Co-authored-by: ${this.gitUserName()} <${this.gitUserEmail()}>` : undefined;
+    const message = [body.trim(), trailer].filter(Boolean).join("\n\n");
+    const timestamp = new Date(approvedAt).toISOString();
+    const headSha = (await runGit(["-c", "commit.gpgsign=false", "commit-tree", candidateTree, "-p", baseSha, "-m", subject,
+      ...(message ? ["-m", message] : [])], workspacePath, auth, {
+      GIT_AUTHOR_NAME: identity.name, GIT_AUTHOR_EMAIL: identity.email, GIT_AUTHOR_DATE: timestamp,
+      GIT_COMMITTER_NAME: identity.name, GIT_COMMITTER_EMAIL: identity.email, GIT_COMMITTER_DATE: timestamp,
+    })).trim();
+    if (!sha.test(headSha)) throw new Error("Native implementation could not produce its attributed commit");
+    return { headSha };
+  }
+
+  /** The server verifies model explanations against the fixed newer view head in a private bare repository. */
+  async prepareVerifiedViewEvidence(project: ProjectRef, headSha: string, signal: AbortSignal, extraShas: readonly string[] = []) {
+    const origin = repoUrl(this.config.gitlabUrl, project.pathWithNamespace);
+    const url = URL.parse(origin);
+    const validSha = /^[a-f0-9]{40}$/;
+    if (!validSha.test(headSha) || extraShas.some(sha => !validSha.test(sha)) || url?.protocol !== "https:" || url.username || url.password || url.search || url.hash) {
+      throw new Error("Native view evidence requires a fixed SHA and HTTPS GitLab project");
+    }
+    const workspacePath = await mkdtemp(path.join(tmpdir(), "ci-native-view-evidence-"));
+    const release = () => rm(workspacePath, { recursive: true, force: true });
+    const local = { ...this.preparationGitAuth(), isolateConfig: true, hardenPreparation: true };
+    const network = { ...this.preparationGitAuth(true), isolateConfig: true, hardenPreparation: true };
+    try {
+      signal.throwIfAborted();
+      await runGit(["init", "--bare", "--template=", "--object-format=sha1"], workspacePath, local);
+      const fetchSha = (sha: string) => runGit(["-c", "protocol.allow=never", "-c", "protocol.https.allow=always",
+        "-c", "http.followRedirects=false", "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=30",
+        "fetch", "--no-tags", "--recurse-submodules=no", "--", origin, sha], workspacePath, network);
+      await fetchSha(headSha);
+      signal.throwIfAborted();
+      if ((await runGit(["rev-parse", "--verify", "FETCH_HEAD^{commit}"], workspacePath, local)).trim() !== headSha) {
+        throw new Error("GitLab returned different native view evidence");
+      }
+      for (const sha of new Set(extraShas)) {
+        signal.throwIfAborted();
+        const commit = () => runGit(["rev-parse", "--verify", `${sha}^{commit}`], workspacePath, local)
+          .then(value => value.trim() === sha, () => false);
+        if (await commit()) continue;
+        // Missing historical views already use their existing no-lineage fallback.
+        await fetchSha(sha).catch(() => undefined);
+        if (!await commit()) continue;
+        await runGit(["update-ref", `refs/ci-agent/view/${sha}`, sha], workspacePath, local);
+      }
+      signal.throwIfAborted();
+      return { workspacePath, release };
+    } catch (error) {
+      await release();
+      throw error;
+    }
+  }
+
+
+  /** Fetch the fixed read-only GitLab source into the isolated candidate repository. */
+  async prepareVerifiedImplementationReference(workspacePath: string, scope: { project: ProjectRef; sourceBranch: string; baseSha: string }): Promise<void> {
+    const origin = repoUrl(this.config.gitlabUrl, scope.project.pathWithNamespace);
+    if (URL.parse(origin)?.protocol !== "https:") throw new Error("Native candidate requires a trusted HTTPS origin");
+    const auth = { ...this.preparationGitAuth(), isolateConfig: true };
+    const networkAuth = { ...this.preparationGitAuth(true), isolateConfig: true };
+    const ref = `refs/heads/${scope.sourceBranch}`;
+    const local = "refs/ci-agent/original-source";
+    await runGit(["check-ref-format", ref], workspacePath, auth);
+    await runGit(["remote", "add", "origin", origin], workspacePath, auth);
+    await runGit(["-c", "protocol.allow=never", "-c", "protocol.https.allow=always",
+      "-c", "http.followRedirects=false", "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=60",
+      "fetch", "--no-tags", "--recurse-submodules=no", "origin", `${ref}:${local}`], workspacePath, networkAuth);
+    if ((await runGit(["rev-parse", "--verify", `${local}^{commit}`], workspacePath, auth)).trim() !== scope.baseSha) {
+      throw new Error("Native candidate GitLab source changed before verification");
+    }
+  }
+
+  async publishVerifiedImplementationCommit(input: {
+    workspacePath: string; project: ProjectRef; sourceBranch: string; baseSha: string;
+    headSha: string; auth: PublishVerifiedRebaseInput["auth"];
+  }): Promise<{ headSha: string }> {
+    const { workspacePath, project, sourceBranch, baseSha, headSha } = input;
+    if (![baseSha, headSha].every(sha => /^[a-f0-9]{40}$/.test(sha)) || !input.auth.token) {
+      throw new Error("Native implementation requires its attributed commit and task authorization");
+    }
+    const auth = { ...input.auth, isolateConfig: true, hardenPreparation: true };
+    const ref = `refs/heads/${sourceBranch}`;
+    await runGit(["check-ref-format", ref], workspacePath, auth);
+    await assertRemoteTargets(workspacePath, auth, "origin", repoUrl(this.config.gitlabUrl, project.pathWithNamespace));
+    const treeParent = (await runGit(["show", "--no-patch", "--format=%P", headSha], workspacePath, auth)).trim();
+    if (treeParent !== baseSha) throw new Error("Native implementation commit is outside its approved base");
+    await runGit(["push", "--no-follow-tags", "--recurse-submodules=no", `--force-with-lease=${ref}:${baseSha}`,
+      "origin", `${headSha}:${ref}`], workspacePath, auth);
+    return { headSha };
+  }
+
+  async publishVerifiedIssueImplementationCommit(input: {
+    workspacePath: string; project: ProjectRef; targetBranch: string; branchName: string;
+    baseSha: string; headSha: string; auth: PublishVerifiedRebaseInput["auth"];
+  }): Promise<{ headSha: string }> {
+    const { workspacePath, project, targetBranch, branchName, baseSha, headSha } = input;
+    if (![baseSha, headSha].every(sha => /^[a-f0-9]{40}$/.test(sha)) || !input.auth.token) {
+      throw new Error("Native Issue implementation requires its attributed commit and approver authorization");
+    }
+    const auth = { ...input.auth, isolateConfig: true, hardenPreparation: true };
+    const branchRef = `refs/heads/${branchName}`;
+    const targetRef = `refs/heads/${targetBranch}`;
+    for (const ref of [branchRef, targetRef]) await runGit(["check-ref-format", ref], workspacePath, auth);
+    await assertRemoteTargets(workspacePath, auth, "origin", repoUrl(this.config.gitlabUrl, project.pathWithNamespace));
+    const parent = (await runGit(["show", "--no-patch", "--format=%P", headSha], workspacePath, auth)).trim();
+    const target = (await runGit(["ls-remote", "--exit-code", "--refs", "origin", targetRef], workspacePath, auth)).trim();
+    if (parent !== baseSha || target !== `${baseSha}\t${targetRef}`) {
+      throw new Error("Native Issue implementation base no longer matches the original default branch");
+    }
+    await runGit(["push", "--no-follow-tags", "--recurse-submodules=no", `--force-with-lease=${branchRef}:`,
+      "origin", `${headSha}:${branchRef}`], workspacePath, auth);
+    return { headSha };
+  }
+
+  /** Prepare only the server-pinned Git refs in a fresh bare candidate repository. */
+  async prepareVerifiedRebaseReferences(workspacePath: string, input: FrozenRebaseRefs): Promise<void> {
+    if (!isSameProject(input.sourceProject, input.targetProject)) throw new Error("Native rebase requires a direct merge request");
+    const origin = repoUrl(this.config.gitlabUrl, input.targetProject.pathWithNamespace);
+    if (URL.parse(origin)?.protocol !== "https:") throw new Error("Native rebase requires a trusted HTTPS origin");
+    const refs = [input.sourceBranch, input.targetBranch].map(branch => `refs/heads/${branch}`);
+    const auth = { ...this.preparationGitAuth(), isolateConfig: true };
+    const networkAuth = { ...this.preparationGitAuth(true), isolateConfig: true };
+    for (const ref of refs) await runGit(["check-ref-format", ref], workspacePath, auth);
+    await runGit(["remote", "add", "origin", origin], workspacePath, auth);
+    await runGit(["-c", "protocol.allow=never", "-c", "protocol.https.allow=always",
+      "-c", "http.followRedirects=false", "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=60",
+      "fetch", "--no-tags", "--recurse-submodules=no", "origin",
+      `${refs[0]}:refs/ci-agent/original-source`, `${refs[1]}:refs/ci-agent/original-target`], workspacePath, networkAuth);
+    const frozen = await Promise.all(["original-source", "original-target"].map(name =>
+      runGit(["rev-parse", "--verify", `refs/ci-agent/${name}^{commit}`], workspacePath, auth)));
+    if (frozen[0]?.trim() !== input.sourceSha || frozen[1]?.trim() !== input.targetSha) {
+      throw new Error("Native rebase GitLab refs changed before verification");
+    }
   }
 
   /** Publish only a recorded rebase candidate to the frozen source ref. */
@@ -1252,11 +1347,6 @@ function hasConflictingProjectIdentity(left: ProjectRef, right: ProjectRef): boo
   return (left.id === right.id || left.pathWithNamespace === right.pathWithNamespace) && !isSameProject(left, right);
 }
 
-/** Directory for an MR read snapshot owned by one task. */
-export function fixedRevisionWorkspacePath(root: string, projectId: number, ownerId: string): string {
-  return path.join(root, `${sanitizePathPart(String(projectId))}-${sanitizePathPart(`commits-${ownerId}`)}`);
-}
-
 export function mergeRequestWorkspacePath(root: string, projectId: number, iid: number, generation?: number): string {
   return projectWorkspacePath(root, projectId, mergeRequestWorkspaceSuffix(iid, generation));
 }
@@ -1313,6 +1403,7 @@ async function runGit(
   cwd?: string,
   auth?: GitAuth,
   extraEnv: NodeJS.ProcessEnv = {},
+  signal?: AbortSignal,
 ): Promise<string> {
   const authEnvironment = await createGitAuthEnvironment(auth);
   const gitArgs = auth?.hardenPreparation
@@ -1328,8 +1419,9 @@ async function runGit(
       PREPARATION_GIT_ENV.test(key) || (Boolean(auth.token) && PREPARATION_NETWORK_ENV.test(key))))
     : process.env;
   try {
+    signal?.throwIfAborted();
     const child = spawn("git", gitArgs, {
-      cwd,
+      cwd, signal,
       stdio: ["ignore", "pipe", "pipe"],
       env: {
         ...inheritedEnvironment,

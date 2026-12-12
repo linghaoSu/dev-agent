@@ -3,12 +3,12 @@ import { gitLabWebhookNoteId, type WebhookDecisionConfig } from "@ci-agent/gitla
 import type { GitLabWebhookPayload, MergeRequestRef, ProjectRef, SlashCommand } from "@ci-agent/shared";
 import { actorIdentityFromOAuth } from "../actor-identity.ts";
 import { REVIEW_QUESTION_MAX_LENGTH } from "../review-question-prompt.ts";
-import { DOCKER_LIVE_QUESTION_KEY, readAxLiveQuestionRequest } from "../review-question/public-task.ts";
+import { DOCKER_LIVE_QUESTION_KEY, readApprovedTurnRequest } from "../review-question/public-task.ts";
 import { rootedDockerTurn } from "../runtime/docker/live-question-note.ts";
 import { readDockerLiveQuestionPin, type DockerLiveQuestionPin } from "../runtime/docker/live-question-task.ts";
 import { dockerAskNoteDedupeKey } from "../store.ts";
 import { buildProviderRequest, preflightLaunch } from "../task-launch-request.ts";
-import { commentMatchesCurrentDiff, verifyUnsignedSessionNote } from "./ax-mr-session.ts";
+import { commentMatchesCurrentDiff, verifyUnsignedSessionNote } from "./substrate-mr-session.ts";
 import { hasReadScope } from "./gitlab-user-auth.ts";
 import type { GitLabWebhookRouteDeps } from "./gitlab-webhook.ts";
 import { DEVELOPER_ACCESS } from "./route-access.ts";
@@ -28,7 +28,7 @@ type Input = Pick<GitLabWebhookRouteDeps, "config" | "store" | "gitlabClient" | 
 export async function bindCanonicalDockerLiveQuestion(input: Input): Promise<Record<string, unknown>> {
   const refused = (reason: string) => ({ status: "ask_skipped" as const, reason });
   const { command, payload, webhookAuthenticated, config, gitlabClient, store, userAuth, project, mergeRequest } = input;
-  const request = readAxLiveQuestionRequest(command.message);
+  const request = readApprovedTurnRequest(command.message);
   const projectId = project.id;
   const mergeRequestIid = mergeRequest.iid;
   const noteId = gitLabWebhookNoteId(payload);

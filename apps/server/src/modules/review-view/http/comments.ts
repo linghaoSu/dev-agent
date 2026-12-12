@@ -177,6 +177,7 @@ export interface ReviewViewCommentRoutesDeps {
    * §18.8.14 `<REVIEW_VIEW_HOVER_ROOT>/cache`, where a dependency def's whole
    * file is read (`def.cachePath`); absent when hovering is off: snippets only.
    */
+  nativeSymbolProjects?: ReadonlySet<number> | undefined;
   hoverCacheRoot?: string;
   /** §18.5 the code index store, for §18.8.18 references without a precise answer; absent when the index is off. */
   codeIndexStore?: CodeIndexStore;
@@ -214,6 +215,12 @@ export function registerReviewViewCommentRoutes(fastify: FastifyInstance, deps: 
 
 function registerRoutes(fastify: FastifyInstance, deps: ReviewViewCommentRoutesDeps): void {
   const { store } = deps;
+  const nativeSymbols = (view: ReviewViewRecord) => deps.nativeSymbolProjects?.has(view.projectId) === true;
+  const staleSymbols = async (view: ReviewViewRecord) => {
+    const native = nativeSymbols(view);
+    if (await currentViewCheck(store, view, native)) return true;
+    return native && (await store.getReviewViewHoverSummary(view.id))?.headSha !== view.headSha;
+  };
 
   /**
    * Resolves the view and the caller, or answers for them: 404 when the view
@@ -683,7 +690,7 @@ function registerRoutes(fastify: FastifyInstance, deps: ReviewViewCommentRoutesD
     const unavailable = (reason: ReviewViewDefinitionUnavailable) => reply.code(404).send({ error: "definition_unavailable", reason });
 
     // §18.8.3: only the current view keeps an index; a historical one is refused even if a row lingers.
-    if (await currentViewCheck(store, ctx.view)) return unavailable("not_current");
+    if (await staleSymbols(ctx.view)) return unavailable("not_current");
     const slice = await store.getReviewViewHoverFile(ctx.view.id, query.fileId);
     const tokens = side === "new" ? slice?.tokens : (slice as { oldTokens?: ReviewViewHoverToken[] } | undefined)?.oldTokens;
     const def: (ReviewViewHoverDef & { side?: unknown }) | undefined = typeof query.symbol === "string"
@@ -698,7 +705,7 @@ function registerRoutes(fastify: FastifyInstance, deps: ReviewViewCommentRoutesD
     if (def.external !== undefined) {
       // §18.8.14 the whole file from the hover cache, while it lasts; else the stored snippet, saying why.
       let fallback: ReviewViewDependencyFallback | undefined;
-      if (deps.hoverCacheRoot) {
+      if (deps.hoverCacheRoot && !nativeSymbols(ctx.view)) {
         const cachePath = (def as { cachePath?: unknown }).cachePath;
         const read = typeof cachePath === "string" && cachePath !== ""
           ? await readDependencySource(deps.hoverCacheRoot, cachePath)
@@ -811,7 +818,7 @@ function registerRoutes(fastify: FastifyInstance, deps: ReviewViewCommentRoutesD
       return undefined;
     };
     if (side === "old") return unavailable("old_side");
-    if (await currentViewCheck(store, ctx.view)) return unavailable("not_current");
+    if (await staleSymbols(ctx.view)) return unavailable("not_current");
     const slice = await store.getReviewViewHoverFile(ctx.view.id, query.fileId);
     const symbol = typeof query.symbol === "string" && Object.hasOwn(slice?.symbols ?? {}, query.symbol) ? slice!.symbols![query.symbol] : undefined;
     const def: (ReviewViewHoverDef & { side?: unknown }) | undefined = typeof query.symbol === "string"
@@ -932,6 +939,10 @@ function registerRoutes(fastify: FastifyInstance, deps: ReviewViewCommentRoutesD
         layer = { answer: indexReferences(list, places, pending ? "pending" : "ready", reason), list };
       }
     }
+    if (nativeSymbols(view)) {
+      // An empty code graph is not a successful language-service query.
+      return !pending && !layer.list?.length ? { answer: emptyReferences("none", reason) } : layer;
+    }
     // The on-demand fallback: a final miss (not while the index may still bring the set) of a repo def at the head.
     if (reader === undefined || pending || !deps.lookup?.config.enabled || def.external || reason === undefined || !ONDEMAND_REASONS.has(reason)) return layer;
     const ondemand = await ondemandReferences(ctx, def, name, reader, retry);
@@ -969,7 +980,7 @@ function registerRoutes(fastify: FastifyInstance, deps: ReviewViewCommentRoutesD
     if (typeof key !== "string" || key === "" || key.length > 300) {
       return reply.code(400).send({ error: "invalid_key", message: "需要组件文档的键" });
     }
-    if (await currentViewCheck(store, ctx.view)) return reply.code(404).send({ error: "component_doc_unavailable", reason: "not_current" });
+    if (await staleSymbols(ctx.view)) return reply.code(404).send({ error: "component_doc_unavailable", reason: "not_current" });
     const doc = await store.getReviewViewHoverComponentDoc(ctx.view.id, key);
     if (!doc) return reply.code(404).send({ error: "component_doc_unavailable", reason: "missing" });
     return reply.header("cache-control", "private, no-store").send(doc);
@@ -1081,7 +1092,7 @@ function registerRoutes(fastify: FastifyInstance, deps: ReviewViewCommentRoutesD
       const window = range ?? evidenceSourceWindow(startLine, endLine);
       const from = Math.max(1, window.start);
       const to = Math.min(all.length, window.end);
-      const current = deps.lookup ? !(await currentViewCheck(store, ctx.view)) : false;
+      const current = deps.lookup ? !(await staleSymbols(ctx.view)) : false;
       const result: ReviewViewDefinitionSource = {
         origin: fileId ? "diff" : "repo",
         path,
@@ -1125,7 +1136,7 @@ function registerRoutes(fastify: FastifyInstance, deps: ReviewViewCommentRoutesD
     }
     const send = (answer: ReviewViewLookupResponse, code = 200) => reply.code(code).header("cache-control", "private, no-store").send(answer);
     if (!deps.lookup) return send({ status: "unavailable", reason: "部署关闭了按需查询" });
-    if (await currentViewCheck(store, ctx.view)) return reply.code(404).send({ error: "lookup_unavailable", reason: "not_current" });
+    if (await staleSymbols(ctx.view)) return reply.code(404).send({ error: "lookup_unavailable", reason: "not_current" });
 
     // The file, by anchor.
     let target: LookupTarget | undefined;
@@ -1149,9 +1160,16 @@ function registerRoutes(fastify: FastifyInstance, deps: ReviewViewCommentRoutesD
     }
     if (!target) return reply.code(404).send({ error: "lookup_unavailable", reason: "no_file" });
 
+    const native = nativeSymbols(ctx.view);
+    if (native) {
+      if (target.sha !== ctx.view.headSha || target.projectId !== ctx.view.projectId || target.mergeRequestIid !== ctx.view.mergeRequestIid) {
+        return reply.code(404).send({ error: "lookup_unavailable", reason: "not_current" });
+      }
+      if (target.file.kind === "cache") return send({ status: "unavailable", reason: "此依赖的完整源码未随审查视图保存" });
+    }
     if (kind === "open") {
       // The session warms up while the reader reads.
-      deps.lookup.warm(target);
+      if (!native) deps.lookup.warm(target);
       if (target.file.kind === "cache") {
         if (!deps.hoverCacheRoot) return send({ status: "unavailable", reason: "部署关闭了类型信息" });
         const read = await readDependencySource(deps.hoverCacheRoot, target.file.cachePath);
@@ -1179,7 +1197,21 @@ function registerRoutes(fastify: FastifyInstance, deps: ReviewViewCommentRoutesD
     }
 
     if (!deps.lookup.allow(`${ctx.user.id}`)) return send({ status: "busy", reason: "按需查询繁忙，稍后再试" }, 429);
-    const result = await deps.lookup.lookup(target, kind, line, col!, kind === "references" ? { maxPerSymbol: 100 } : {});
+    const published = async (file: LookupTarget["file"]) => {
+      const unavailable = { status: "unavailable" as const, reason: "当前提交的索引未覆盖此位置，可尝试重新生成审查视图" };
+      if (file.kind !== "repo") return unavailable;
+      if (kind === "references") {
+        const lookup = await store.getReviewViewHoverReferences(ctx.view.id, referenceKeyOf({ path: file.path, line, col: col! }));
+        return lookup?.kind === "set" ? { status: "ready" as const, answer: { set: lookup.set } } : unavailable;
+      }
+      const fileId = ctx.view.diff?.files.find(candidate => candidate.newPath === file.path)?.fileId;
+      const slice = fileId ? await store.getReviewViewHoverFile(ctx.view.id, fileId) : undefined;
+      const token = slice?.tokens.find(t => t.line === line && t.col <= col! && col! < t.col + t.len);
+      return token ? { status: "ready" as const, answer: { token, symbols: slice?.symbols } } : unavailable;
+    };
+    const result = native
+      ? await published(target.file)
+      : await deps.lookup.lookup(target, kind, line, col!, kind === "references" ? { maxPerSymbol: 100 } : {});
     if (result.status === "pending") return send(result, 202);
     if (result.status !== "ready") return send(result);
     const answer = result.answer as {
@@ -1230,7 +1262,7 @@ function registerRoutes(fastify: FastifyInstance, deps: ReviewViewCommentRoutesD
     const references = preciseReferences(answer.set, places, {});
     const fileAt: Record<string, string> = {};
     for (const file of references.files) fileAt[file.path] = issueAnchor(ctx.view.id, { ...target, file: { kind: "repo", path: file.path } });
-    return send({ status: "ready", references: { ...references, source: "ondemand", tool: "按需计算" }, fileAt });
+    return send({ status: "ready", references: native ? references : { ...references, source: "ondemand", tool: "按需计算" }, fileAt });
   });
 
   fastify.post("/api/review-views/:id/markdown", async (request, reply) => {

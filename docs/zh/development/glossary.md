@@ -9,6 +9,9 @@
 | 工作区 | 为任务或会话准备的文件环境，部分工作区可跨次执行保留。 |
 | 快照 | 固定到特定版本或状态的工作区或制品。 |
 | 会话 | 可在开放期间连接终端的持久交互。 |
-| 运行时后端 | 提供执行环境的基础设施，例如 Docker 或 AX。 |
+| 运行时后端 | 提供执行环境的基础设施，例如 Docker 或 Substrate。 |
+| Actor | Substrate 中拥有独立身份的工作负载。ActorTemplate 定义其容器和资源预算。 |
+| WorkerPool | 一组承载 Actor 的 Substrate Worker。每个 Worker 根据可用资源并发运行多个 Actor。 |
+| Manager | 审查模板中负责请求 Runner 启动、校验输出并签署结果的容器。 |
 | 凭证绑定 | 为指定 Agent 和作用域选择凭证。 |
 | 回报状态 | 将执行结果发回 GitLab 的独立投递状态。 |

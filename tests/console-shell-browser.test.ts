@@ -19,22 +19,31 @@ import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 import { App } from "./src/App.tsx";
 
-const manager = location.pathname === "/skills";
+const retiredSource = location.pathname === "/sources";
+const manager = retiredSource || location.pathname === "/skills";
+const skillsEnabled = retiredSource || !manager;
 const lifecycle = new URL(location.href).searchParams.has("credentials-lifecycle");
 const verifiedToday = new Date();
 verifiedToday.setHours(9, 12, 0, 0);
 let interactiveStarts = 0;
+let releaseStarredQueue;
+const starredQueuePending = new Promise(resolve => { releaseStarredQueue = resolve; });
 const networkFetch = window.fetch.bind(window);
 const responses = {
   "/api/auth/gitlab/me": {
     user: { id: 42, username: "alice", profileUrl: "https://gitlab.example.com/alice" },
-    canWrite: manager, canManageAgentAuth: manager, canManageArtifacts: manager, skillRegistryEnabled: !manager,
+    canWrite: manager, canManageAgentAuth: manager, skillRegistryEnabled: skillsEnabled,
     docsUrl: "https://example.com/docs",
   },
   "/api/approvals": { approvals: [] },
   "/api/project-stars": { projectIds: [] },
   "/api/task-groups": { groups: [] },
-  "/api/profile/integrated": { projects: [] },
+  "/api/projects/connected": { projects: [
+    { projectId: 7, path: "ndx/frontend-engineering/vue-cli-plugins/fe-agent" },
+    { projectId: 9, path: "infra/platform/gateway" },
+  ], all: manager, upstream: [], scope: { integrated: 2, upstream: 0, mirrors: 0, lastScannedAt: null } },
+  "/api/credential-targets": { targets: [], truncated: false },
+  "/api/credential-targets/bound": { targets: [], degraded: false },
   "/api/auth-sources": { agents: [], readOnly: !manager },
   "/api/runners": { runners: [], defaultAgent: "codex", readOnly: !manager },
   "/api/credentials": { credentials: [
@@ -55,8 +64,12 @@ const responses = {
   "/api/skills/v1/sources": { sources: [] },
 };
 window.fetch = (input, options) => {
-  const pathname = new URL(input, location.origin).pathname;
+  const url = new URL(input, location.origin);
+  const pathname = url.pathname;
   if (!pathname.startsWith("/api/")) return networkFetch(input, options);
+  if (lifecycle && pathname === "/api/task-groups" && url.searchParams.get("scope") === "starred") {
+    return starredQueuePending.then(() => Response.json(responses[pathname]));
+  }
   if (pathname === "/api/credentials/stopped/interactive-login") {
     if (options?.method !== "POST") return Promise.resolve(Response.json({}));
     interactiveStarts += 1;
@@ -79,7 +92,7 @@ async function waitFor(check, description) {
 }
 async function capture(name) {
   const response = await fetch("/capture/" + name);
-  if (!response.ok) throw new Error(await response.text());
+  if (!response.ok) throw new Error(name + ": " + await response.text());
 }
 const nav = () => document.querySelector(".nav-list");
 const navLink = (path) => nav().querySelector('a[href^="' + path + '"]');
@@ -89,13 +102,52 @@ const pathname = () => location.pathname;
 const returnLink = () => document.querySelector(".settings-return");
 const keyEscape = (control) => control.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
 
+async function runFixture() {
 try {
-  await waitFor(() => nav() && pathname() === "/tasks", "Task navigation did not load or disabled direct link failed");
-  check(Boolean(navLink("/skills")) === !manager, "Optional skill registry link did not follow runtime support");
-  check(Boolean(navLink("/sources")) === manager, "Artifact sources visibility did not follow access");
-  nav().querySelector(".nav-parent").click();
-  await waitFor(() => navLink("/settings/system")?.textContent.trim() === (manager ? "系统管理" : "部署状态"), "System navigation did not show the role-specific destination");
-  nav().querySelector(".nav-parent").click();
+  await waitFor(() => nav() && pathname() === "/tasks" && navLink("/tasks")?.getAttribute("aria-current") === "page",
+    "Task navigation did not commit after opening the console");
+  // The settings and More disclosures close in App's location effect.
+  // Settle the redirect away from a disabled section before opening either.
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  check(Boolean(navLink("/skills")) === skillsEnabled, "Optional skill registry link did not follow runtime support");
+  check(!navLink("/sources") && !document.querySelector(".artifact-sources-view"),
+    "Retired design sources appeared in the console");
+  const more = nav().querySelector(".nav-more");
+  const system = navLink("/settings/system");
+  check(!navLink("/settings/personal") && !navLink("/settings/credentials") && !navLink("/settings/project"),
+    "A superseded settings destination remains in the main navigation");
+  check(system.getBoundingClientRect().width === 0, "More destinations are displayed in the main list");
+  more.click();
+  await waitFor(() => system.getBoundingClientRect().width > 0 &&
+    system.textContent.trim() === (manager ? "系统管理" : "部署状态"), "More did not show the role-specific system destination");
+  if (lifecycle) {
+    releaseStarredQueue();
+    await waitFor(() => new URL(location.href).searchParams.get("scope") === "all", "Empty starred scope did not fall back");
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    check(more.getAttribute("aria-expanded") === "true" && system.getBoundingClientRect().width > 0,
+      "Automatic queue fallback closed the More navigation");
+  }
+  check(nav().querySelector("a.nav-profile")?.getBoundingClientRect().width > 0, "The GitLab profile link was lost");
+  if (retiredSource) {
+    const primaryPaths = Array.from(nav().querySelectorAll(":scope > a"), (link) => new URL(link.href).pathname);
+    check(primaryPaths.join(",") === "/tasks,/projects,/dashboard,/skills",
+      "The four primary destinations changed when design sources were retired");
+    check(!navLink("/sources"), "More navigation exposed the retired design-source link");
+    await capture("retired-source-desktop");
+    await capture("retired-source-narrow");
+    await fetch("/receipt", { method: "POST", body: JSON.stringify({ manager }) });
+    return;
+  }
+  const beforeSystem = location.pathname + location.search + location.hash;
+  system.click();
+  await waitFor(() => pathname() === "/settings/system" &&
+    document.querySelector(".topbar h1")?.textContent === (manager ? "系统管理" : "部署状态"),
+  "System destination changed across navigation");
+  check(returnLink().getAttribute("href") === beforeSystem, "System settings lost the origin");
+  returnLink().click();
+  await waitFor(() => location.pathname + location.search + location.hash === beforeSystem &&
+    system.getBoundingClientRect().width === 0, "System settings did not restore the console");
+
   if (!manager) {
     const origin = location.pathname + location.search + location.hash;
     await capture("desktop-dark");
@@ -144,16 +196,36 @@ try {
     await capture("narrow-utilities");
     approvals.click();
     await waitFor(() => pathname() === "/approvals", "Approvals did not open from More");
+    await waitFor(() => document.querySelector('[aria-label="分组方式"]') &&
+      [...document.querySelectorAll(".approvals-view button")].some(button => button.textContent.includes("全部人")),
+    "The full approval scope and grouping were lost");
     navLink("/projects").click();
-    await waitFor(() => pathname() === "/projects" && navLink("/projects").getAttribute("aria-current") === "page", "Projects did not open from primary navigation");
+    await waitFor(() => pathname() === "/projects" && navLink("/projects").getAttribute("aria-current") === "page" &&
+      document.querySelector('.project-tree a[href="/profile/7"]'), "Projects did not open from primary navigation");
+    document.activeElement?.blur();
+    await capture("desktop-projects-light");
+    await capture("narrow-projects-light");
+    const projectSettings = document.querySelector('.project-directory a[href="/settings/project"]');
+    projectSettings.click();
+    await waitFor(() => pathname() === "/settings/project" && document.querySelector('[aria-label="绑定范围类型"]'),
+      "Project and group settings did not open from Projects");
+    const group = [...document.querySelectorAll('[aria-label="绑定范围类型"] button')].find(button => button.textContent === "group");
+    group.click();
+    await waitFor(() => group.getAttribute("aria-pressed") === "true", "The group scope is no longer selectable");
+    await capture("desktop-project-settings-light");
+    await capture("narrow-project-settings-light");
+    returnLink().click();
+    await waitFor(() => pathname() === "/projects", "Project settings did not return to Projects");
     account().click();
     await waitFor(() => account().getAttribute("aria-expanded") === "true", "Account did not open in Projects");
     accountLink("#preferences").click();
     await waitFor(() => location.hash === "#preferences" && document.activeElement?.id === "preferences", "Preferences did not open and focus the target");
     check(returnLink().getAttribute("href").startsWith("/projects"), "Return link did not update after navigating projects");
   } else {
+    account().focus();
     account().click();
-    await waitFor(() => account().getAttribute("aria-expanded") === "true", "Manager account did not open");
+    await waitFor(() => account().getAttribute("aria-expanded") === "true",
+      "Manager account did not open after navigation settled");
     accountLink("/settings/credentials").click();
     const primary = (id) => document.querySelector('[data-testid="cred-row-' + id + '"] .cred-acts > button:last-of-type');
     await waitFor(() => pathname() === "/settings/credentials" && primary("healthy"), "Writable credential page did not load");
@@ -199,12 +271,15 @@ try {
 } catch (error) {
   await fetch("/receipt", { method: "POST", body: JSON.stringify({ error: String(error) }) });
 }
+}
+await runFixture();
 `;
 
 it.skipIf(!chrome).each([
   ["/tasks?scope=all&filter=failed#queue", false],
   ["/skills", true],
   ["/skills?credentials-lifecycle=1", true],
+  ["/sources", true],
 ] as const)("has accessible responsive navigation, settings return and feature gates from %s", async (entry, manager) => {
   const bundle = await esbuild.build({
     bundle: true, write: false, jsx: "automatic", platform: "browser", format: "esm",
@@ -228,7 +303,28 @@ it.skipIf(!chrome).each([
     } else if (url.startsWith("/capture/")) {
       const frame = url.slice("/capture/".length);
       const credentialFrame = frame.startsWith("credentials");
-      const viewport = frame.includes("narrow") ? {
+      const wideProjectFrame = frame.includes("-project-settings-") || frame.includes("-projects-");
+      const narrow = frame.includes("narrow");
+      const viewport = wideProjectFrame ? {
+        width: narrow ? 390 : 1440, height: narrow ? 844 : 900,
+        check: `(() => {
+          const viewport = document.documentElement;
+          const shell = document.querySelector(".app-shell").getBoundingClientRect();
+          const scroller = document.querySelector(".view-scroll");
+          const style = getComputedStyle(scroller);
+          const contentWidth = scroller.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+          const page = scroller.querySelector(".settings-view, .pp-page").getBoundingClientRect();
+          const title = scroller.querySelector(".project-directory-head h2");
+          if (${narrow} && title) {
+            const bounds = title.getBoundingClientRect();
+            const actions = scroller.querySelector(".project-directory-actions").getBoundingClientRect();
+            if (bounds.height > parseFloat(getComputedStyle(title).lineHeight) + 1 || actions.top < bounds.bottom) return false;
+          }
+          return innerWidth === ${narrow ? 390 : 1440} && Math.abs(shell.width - viewport.clientWidth) < 2 &&
+            shell.height + 1 >= innerHeight && viewport.scrollWidth <= viewport.clientWidth + 1 &&
+            Math.abs(page.width - contentWidth) < 2;
+        })()`,
+      } : narrow ? {
         width: 390, height: 844, scrollTo: ".sidebar",
         check: credentialFrame ? `(() => {
           const page = document.querySelector(".personal-credentials-page");
@@ -244,12 +340,18 @@ it.skipIf(!chrome).each([
           const links = [...document.querySelectorAll(".nav-list > a")];
           const positions = links.map((link) => link.getBoundingClientRect().top);
           const nav = document.querySelector(".nav-list").getBoundingClientRect();
+          if (${JSON.stringify(frame.startsWith("retired-source"))}) {
+            const extras = document.querySelector("#nav-extras");
+            return innerWidth === 390 && extras.dataset.open === "true" &&
+              extras.getBoundingClientRect().height > 0 && !document.querySelector(".nav-list a[href^='/sources']") &&
+              document.documentElement.scrollWidth <= innerWidth;
+          }
           return innerWidth === 390 && links.length === 4 && nav.y >= 0 && nav.height <= 48 &&
             positions.every((top) => top === positions[0]);
         })()`,
       } : { width: 1440, height: 900 };
       try {
-        await captureConsoleVisual(profile, origin, credentialFrame ? "credentials" : "shell", frame + ".png", undefined, viewport);
+        await captureConsoleVisual(profile, origin, credentialFrame ? "credentials" : frame.startsWith("retired-source") ? "artifact-source-retirement" : "shell", frame + ".png", undefined, viewport);
         response.writeHead(204).end();
       } catch (error) {
         response.writeHead(500).end(String(error));
@@ -270,7 +372,7 @@ it.skipIf(!chrome).each([
   if (!address || typeof address === "string") throw new Error("No shell fixture socket");
   const origin = `http://127.0.0.1:${address.port}`;
   const child = spawn(chrome!, [
-    "--headless", "--no-sandbox", "--disable-dev-shm-usage", "--window-size=800,844", ...consoleVisualChromeArgs,
+    "--headless", "--no-sandbox", "--disable-dev-shm-usage", "--window-size=800,1024", ...consoleVisualChromeArgs,
     `--user-data-dir=${profile}`, origin + entry,
   ], { stdio: "ignore" });
   const closed = once(child, "close");

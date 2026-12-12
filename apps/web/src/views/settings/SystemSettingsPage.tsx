@@ -1,4 +1,5 @@
 import { AdminCredentialsSection } from "../../components/AdminCredentialsSection.tsx";
+import { WorkerAssignments } from "../../components/WorkerAssignments.tsx";
 import { ConfigRow } from "../../components/ConfigRow.tsx";
 import { CredentialBindingsSection } from "../../components/CredentialBindingsSection.tsx";
 import { ReviewViewIgnoreRulesSection } from "../../components/ReviewViewIgnoreRulesSection.tsx";
@@ -90,6 +91,7 @@ export function SystemSettingsPage() {
         </div>
         {overviewError ? <p className="runner-load-note" role="alert">凭证路由加载失败：{overviewError}</p> : null}
         <RunnerSection authSources={overview} error={runnersError} overview={runners} />
+        {canManageAgentAuth && <WorkerAssignments key={gitlabUserId} />}
       </section>
 
       <RunnerCredentialRoutesSection

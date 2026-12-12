@@ -1,8 +1,8 @@
 # 部署者自建 Agent 镜像
 
-公共 Runner 内置 Codex 和 OpenCode，公共 AX Runner 继承同一组 Agent。启用 Claude Code 前，需要提供兼容的自建镜像。
+公共 Runner 内置 Codex 和 OpenCode。启用 Claude Code 前，需要提供兼容的自建镜像。
 
-如果镜像缺少所选的可执行文件，Docker 和 AX 普通任务会在运行日志中记录原因。先配置包含对应 CLI 的 Runner 镜像，再重试任务。
+如果镜像缺少所选的可执行文件，Docker 任务会在运行日志中记录原因。先配置包含对应 CLI 的 Runner 镜像，再重试任务。
 
 ## 经授权构建
 
@@ -20,19 +20,19 @@ docker buildx build --platform linux/amd64 \
   --push .
 ```
 
-配置时使用推送成功后核验的 digest。Docker 部署以发布 manifest 的 `runner` 为基础，通过 `CLAUDE_RUNNER_IMAGE` 指定对应的派生镜像。若 Claude Code 依赖默认 Runner 入口，也可将部署者自建镜像设为默认。AX 使用独立验证的 `ax-runner` 为基础；集群需要 Claude Code 时，通过 `AX_RUNNER_IMAGE` 使用 AX 对应的派生版本。
+配置时使用推送成功后核验的 digest。Docker 部署以发布 manifest 的 `runner` 为基础，通过 `CLAUDE_RUNNER_IMAGE` 指定对应的派生镜像。若 Claude Code 依赖默认 Runner 入口，也可将部署者自建镜像设为默认。Substrate 使用独立签名的角色镜像。
 
 切换前验证所选 Agent 能经正常入口启动、授权和使用 PTY，同时确认账号目录和缓存可用。已有会话沿用其原镜像身份至生命周期结束。
 
 ## 为 Nightly 构建仅包含 Claude 的扩展镜像
 
-在部署者自己的 GitHub Actions 作业中，检出包含以下构建脚本、已经审阅的确切提交。使用隔离的 Linux amd64 Runner，准备 GitHub CLI、jq、Docker Buildx 和部署者镜像仓库写权限。先为目标镜像配置受限访问，再分别授予 Docker 宿主或 AX 工位拉取权限。公开项目的 Nightly 工作流不构建这些扩展镜像。
+在部署者自己的 GitHub Actions 作业中，检出包含以下构建脚本、已经审阅的确切提交。使用隔离的 Linux amd64 Runner，准备 GitHub CLI、jq、Docker Buildx 和部署者镜像仓库写权限。先为目标镜像配置受限访问，再授予 Docker 宿主拉取权限。公开项目的 Nightly 工作流不构建这些扩展镜像。
 
-可手动运行 **Nightly add-on provenance**，在临时 GitHub Actions Runner 中从指定的已发布 Nightly 构建两种 Claude 扩展镜像，并断网检查 CLI 版本。该作业只做构建验收，不上传镜像或生成部署回执。
+可手动运行 **Nightly add-on provenance**，在临时 GitHub Actions Runner 中从指定的已发布 Nightly 构建Docker Claude 扩展镜像，并断网检查 CLI 版本。该作业只做构建验收，不上传镜像或生成部署回执。
 
-Dev Agent 维护者可从 `main` 手动运行 **Operator Claude add-on**，填写完整发布标签。工作流将两种镜像发布到单独的公开 GHCR package。两种镜像均通过核验后，工作流会将 `claude-addon-images.json` 附到对应的基础 Release，其中列出 Docker 和 AX 的扩展镜像及基础镜像的精确摘要。完整回执通过工作流制品保留。镜像预装 CLI，Agent 凭证在运行时配置。
+Dev Agent 维护者可从 `main` 手动运行 **Operator Claude add-on**，填写完整发布标签。工作流将 Docker 扩展镜像发布到单独的公开 GHCR package。镜像通过核验后，工作流会将 `claude-addon-images.json` 附到对应的基础 Release，其中列出 Docker 的扩展镜像及基础镜像的精确摘要。完整回执通过工作流制品保留。镜像预装 CLI，Agent 凭证在运行时配置。
 
-部署方也可从私有仓库调用以下工作流。将两处 `RECIPE_SHA` 替换为同一个已批准的完整提交，并填写实际的 Nightly 标签。授予调用仓库对受限镜像 `ghcr.io/<owner>/<repository>-claude-addon` 的写权限。工作流为 Docker 和 AX 分别生成回执，可接入现有验证和部署步骤。
+部署方也可从私有仓库调用以下工作流。将两处 `RECIPE_SHA` 替换为同一个已批准的完整提交，并填写实际的 Nightly 标签。授予调用仓库对受限镜像 `ghcr.io/<owner>/<repository>-claude-addon` 的写权限。工作流为 Docker 生成回执，可接入现有验证和部署步骤。
 
 ```yaml
 jobs:
@@ -46,18 +46,17 @@ jobs:
       recipe-sha: RECIPE_SHA
 ```
 
-使用其他镜像仓库时，可按需为两个后端分别执行命令。目标镜像变量填部署者镜像仓库的名称，不含 tag。
+使用其他镜像仓库时，可按需执行以下命令。目标镜像变量填部署者镜像仓库的名称，不含 tag。
 
 ```bash
 scripts/build-nightly-claude-addon.sh "$NIGHTLY_TAG" docker "$DOCKER_ADDON_REPOSITORY" docker-addon.json
-scripts/build-nightly-claude-addon.sh "$NIGHTLY_TAG" ax "$AX_ADDON_REPOSITORY" ax-addon.json
 ```
 
 脚本也接受已发布的 `v0.0.0-dev.<完整提交>` 标签。标签后缀必须等于核验的发布提交。调用工作流时仍使用 `nightly-tag` 参数。自动部署端需要显式支持 Dev 扩展镜像，才能使用此类回执。
 
-脚本核对已发布版本的 manifest 摘要与提交。Docker 取 `.images.runner`，AX 取 `.axRunner`。`claude` 构建目标只安装 Claude Code。脚本复核已推送的精确摘要，确认派生镜像保持基础镜像的层顺序、平台、启动入口和运行用户，并在断网条件下对已推镜像执行 `claude --version`。将 JSON 回执作为受限 CI 制品保留，其中记录镜像摘要、基础镜像摘要、发布与配方提交、CLI 版本及 BuildKit SLSA v0.2 来源证明。
+脚本核对已发布版本的 manifest 摘要与提交。Docker 取 `.images.runner`。`claude` 构建目标只安装 Claude Code。脚本复核已推送的精确摘要，确认派生镜像保持基础镜像的层顺序、平台、启动入口和运行用户，并在断网条件下对已推镜像执行 `claude --version`。将 JSON 回执作为受限 CI 制品保留，其中记录镜像摘要、基础镜像摘要、发布与配方提交、CLI 版本及 BuildKit SLSA v0.2 来源证明。
 
-直接使用 Compose 部署时，将 Docker 回执的 `image` 配给 `CLAUDE_RUNNER_IMAGE`；AX 使用 AX 回执的 `image` 配置 `AX_RUNNER_IMAGE`。若走自动发布接收器，接收器需明确支持自建镜像并核验其回执。不要修改公开部署 manifest 或替换核心镜像 tag 以适配接收器。
+直接使用 Compose 部署时，将 Docker 回执的 `image` 配给 `CLAUDE_RUNNER_IMAGE`。若走自动发布接收器，接收器需明确支持自建镜像并核验其回执。不要修改公开部署 manifest 或替换核心镜像 tag 以适配接收器。
 
 配置后分别在需要的路由开启新 Claude 会话，确认 Claude 成功启动、配置的模型能回答一个简短问题，并正常关闭会话。构建回执验证镜像和 CLI，实际部署验收验证认证及会话行为。
 
@@ -69,11 +68,11 @@ scripts/build-nightly-claude-addon.sh "$NIGHTLY_TAG" ax "$AX_ADDON_REPOSITORY" a
 
 ```bash
 scripts/verify-nightly-claude-addon.sh deployment-manifest.json "$MANIFEST_SHA256" \
-  "$NIGHTLY_TAG" "$RELEASE_COMMIT" ax "$APPROVED_AX_IMAGE" \
-  "$APPROVED_RECIPE_COMMIT" ax-addon.json
+  "$NIGHTLY_TAG" "$RELEASE_COMMIT" docker "$APPROVED_DOCKER_IMAGE" \
+  "$APPROVED_RECIPE_COMMIT" docker-addon.json
 ```
 
-验证 Docker 收据时将后端改为 `docker`，使用已批准的 Docker 镜像。验证器按摘要
+使用已批准的 Docker 镜像验证收据。验证器按摘要
 读取基础和附加镜像，比较实际镜像元数据、镜像层和 provenance，成功时输出精确
 镜像引用。它要求当前构建脚本写入的配方提交标签，不运行附加镜像。运维审批提供
 制品信任。镜像标签与 BuildKit provenance 提供制品信息，本身不能证明发布者身份。

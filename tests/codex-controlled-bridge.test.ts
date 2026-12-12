@@ -5,11 +5,15 @@ import os from "node:os";
 import path from "node:path";
 import http from "node:http";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import {
-  CodexControlledBridgeClient, codexBridgeBindingHash,
+  CodexControlledBridgeClient, CONTROLLED_SINGLE_THREAD_BRIDGE_HASH, codexBridgeBindingHash, codexControlledNativeCommand,
   type CodexBridgeBinding, type CodexBridgeLaunch, type CodexBridgeTransport, type CodexBridgeQuietFence, type CodexBridgeStatus,
 } from "../packages/runner/src/codex-controlled-bridge.ts";
+import { buildCodexCommand } from "../packages/runner/src/agents/codex.ts";
+import { responseStream } from "./helpers/codex-responses-fixture.mjs";
 import { codexControlledEnvironmentFile, createCodexControlledEnvironment } from "../docker/codex-controlled-environment.mjs";
 
 const helper = fileURLToPath(new URL("../docker/codex-controlled-bridge.mjs", import.meta.url));
@@ -69,8 +73,44 @@ const askpass = process.env.GIT_ASKPASS ? (prompt => execFileSync(process.env.GI
 count({kind:'spawn',pid:process.pid,args:process.argv.slice(2),hasBotToken:!!process.env.GITLAB_FE_PR_TOKEN,hasJobToken:!!process.env.CI_JOB_TOKEN,hasSynthetic:!!process.env.BRIDGE_TEST_SECRET,home:process.env.HOME,corepackHome:process.env.COREPACK_HOME,
   gitTerminalPrompt:process.env.GIT_TERMINAL_PROMPT,askpassUser:askpass?.("Username for 'https://gitlab.example'"),askpassPassword:askpass?.("Password for 'https://oauth2@gitlab.example'")});
 const send = value => process.stdout.write(JSON.stringify(value)+'\\n');
-const thread = {id:'synthetic-thread',model:binding.model,modelProvider:binding.modelProvider,cwd:binding.cwd,status:{type:'idle'},turns:[]};
-let tool, lastTurn, turnCount = 0;
+const thread = {id:'synthetic-thread',sessionId:'synthetic-session',model:binding.model,modelProvider:binding.modelProvider,cwd:binding.cwd,status:{type:'idle'},turns:[]};
+let tool, lastTurn, deferredChild, rootReads = 0, turnCount = 0, childReadCount = 0;
+const childId = scenario.childId ?? "synthetic-child", grandchildId = "synthetic-grandchild";
+const grandchildEvent = (method, params) => send({method,params:{threadId:grandchildId,...params}});
+const childTurn = () => ({id:"child-turn",rootTurnId:lastTurn.id});
+const childEvent = (method, params) => send({method,params:{threadId:childId,...params}});
+const childStatus = type => childEvent("thread/status/changed",{status:{type}});
+const childItem = {id:"child-writer",type:"commandExecution",command:"synthetic-child-secret"};
+const childResponse = (request) => {
+  childReadCount++;
+  if (scenario.childRpcInternalError) {
+    send({id:request.id,error:{code:-32603,message:scenario.childRpcInternalError}});
+    return;
+  }
+  if ((scenario.childRefusal === "empty-header" && childReadCount === 1) ||
+      (scenario.childRefusal === "refresh-empty-header" && childReadCount === 2) ||
+      ["always-empty-header","wrong-header-id","different-header-path"].includes(scenario.childRefusal)) {
+    const id = scenario.childRefusal === "wrong-header-id" ? "019aa115-0abc-7111-8000-000000000002" : request.params.threadId;
+    const file = "/fixture-private-value/sessions/2026/12/10/rollout-2026-12-10T13-15-17-"+id+".jsonl";
+    const alternate = scenario.childRefusal === "different-header-path" ? "/different"+file : file;
+    send({id:request.id,error:{code:-32603,message:"failed to read thread: thread-store internal error: failed to read session metadata "+file+": rollout at "+alternate+" is empty"}});
+    return;
+  }
+  if (scenario.childRefusal === "always-unpublished" ||
+      (scenario.childRefusal === "early-visibility" && childReadCount === 1) ||
+      (scenario.childRefusal === "refresh-not-visible" && childReadCount === 2)) {
+    send({id:request.id,error:{code:-32600,message:"thread not loaded: "+request.params.threadId}});
+    return;
+  }
+  if (scenario.childRefusal === "missing") { send({id:request.id,error:{code:-32600,message:"missing"}}); return; }
+  if (scenario.childRefusal === "timeout") return;
+  const grandchild = request.params.threadId === grandchildId;
+  const directParent = grandchild ? childId : scenario.childRefusal === "parent" ? "wrong-parent" : thread.id;
+  send({id:request.id,result:{thread:{...thread,id:request.params.threadId,parentThreadId:directParent,
+      sessionId:scenario.childRefusal==="session" ? "different-session" : thread.sessionId,
+      source:{subAgent:{thread_spawn:{parent_thread_id:scenario.childRefusal === "source" ? "wrong-parent" : directParent,depth:grandchild ? 2 : 1}}},
+      status:{type:"active",activeFlags:[]}}}});
+};
 const input = readline.createInterface({input:process.stdin});
 input.on('line', line => {
   const value = JSON.parse(line); count({kind:'request',method:value.method,id:value.id});
@@ -83,6 +123,23 @@ input.on('line', line => {
     send({id:value.id,result:{thread:actual,model:actual.model,modelProvider:actual.modelProvider,cwd:actual.cwd}}); return;
   }
   if (value.method === 'thread/read') {
+    if (value.params.threadId === grandchildId) { childResponse(value); return; }
+    if (value.params.threadId === childId) {
+      const deferRetry = ["early-visibility","empty-header"].includes(scenario.childRefusal) && childReadCount === 1;
+      if ((scenario.deferChildRead || deferRetry) && !deferredChild && !rootReads) deferredChild = value;
+      else childResponse(value);
+      return;
+    }
+    if (scenario.ownedChild && lastTurn) {
+      rootReads++;
+      if (rootReads === 1 && deferredChild) childResponse(deferredChild);
+      if (rootReads === 2) childEvent("turn/completed",{turn:{...childTurn(),status:"completed"}});
+      if (rootReads === 3) {
+        childEvent("item/completed",{turnId:"child-turn",item:childItem});
+        childStatus("idle");
+      }
+      if (rootReads === 4) childEvent("turn/completed",{turn:{...childTurn(),status:"completed"}});
+    }
     if(scenario.dropReadResponse && lastTurn) return;
     if (scenario.unsolicitedTurn) {send({method:'turn/started',params:{threadId:thread.id,turn:{id:'unrequested',status:'inProgress'}}}); return;}
     if (scenario.serverRequest) {send({id:900,method:'item/commandExecution/requestApproval',params:{threadId:thread.id}}); return;}
@@ -107,6 +164,33 @@ input.on('line', line => {
       send({method:'item/started',params:{threadId:thread.id,turnId:turn.id,item:turn.items[0]}});
       send({method:'item/completed',params:{threadId:thread.id,turnId:turn.id,item:turn.items[0]}});
     }
+    if (scenario.ownedChild && !rootReads) {
+      const item = {id:"child-spawn",type:"subAgentActivity",kind:"started",agentThreadId:childId};
+      send({method:"item/started",params:{threadId:thread.id,turnId:turn.id,item}});
+      childStatus("idle");
+      childStatus("active");
+      childEvent("turn/started",{turn:{...childTurn(),rootTurnId:scenario.childRefusal==="root-turn" ? "foreign-root" : turn.id,status:"inProgress"}});
+      send({method:"item/completed",params:{threadId:thread.id,turnId:turn.id,item}});
+      childEvent("item/started",{turnId:"child-turn",item:childItem});
+      if (scenario.nested) {
+        const activity = {id:"nested-spawn",type:"subAgentActivity",kind:"started",agentThreadId:grandchildId};
+        childEvent("item/started",{turnId:"child-turn",item:activity});
+        childEvent("item/completed",{turnId:"child-turn",item:activity});
+        const nested = {id:"grandchild-turn",rootTurnId:turn.id};
+        grandchildEvent("turn/started",{turn:{...nested,status:"inProgress"}});
+        grandchildEvent("turn/completed",{turn:{...nested,status:"completed"}});
+        grandchildEvent("thread/status/changed",{status:{type:"idle"}});
+      }
+      if (scenario.ambiguousDelivery) {
+        const interaction = {id:"queued-message",type:"subAgentActivity",kind:"interacted",agentThreadId:childId};
+        send({method:"item/started",params:{threadId:thread.id,turnId:turn.id,item:interaction}});
+        send({method:"item/completed",params:{threadId:thread.id,turnId:turn.id,item:interaction}});
+      }
+      childEvent("thread/tokenUsage/updated",{turnId:"child-turn",tokenUsage:{total:{inputTokens:44444}}});
+      send({method:"item/completed",params:{threadId:thread.id,turnId:turn.id,item:{id:"parent-result",type:"agentMessage",text:"synthetic-parent-result"}}});
+      const hidden = {id:"nested-summary",type:"collabAgentToolCall",prompt:"synthetic-child-secret"};
+      send({method:"turn/completed",params:{threadId:thread.id,turn:{...turn,status:"completed",items:[hidden]}}});
+    }
     if (scenario.fastTurn) {
       send({method:'item/completed',params:{threadId:thread.id,turnId:turn.id,item:{id:'fast-message',type:'agentMessage',text:'synthetic fast result'}}});
       send({method:'turn/completed',params:{threadId:thread.id,turn:{id:turn.id,status:(scenario.finalStatuses?scenario.finalStatuses[turnCount++]:scenario.finalStatus)||'completed'}}});
@@ -118,7 +202,10 @@ input.on('line', line => {
     send({method:'turn/completed',params:{threadId:thread.id,turn:{id:value.params.turnId,status:'interrupted'}}}); return;
   }
 });
-input.on('close',()=>{count({kind:'eof'});if(scenario.ignoreEof){setInterval(()=>{},1000);return;}if(tool)tool.kill('SIGTERM');process.exit(scenario.exitCode||0);});
+input.on('close',()=>{count({kind:'eof'});
+  if(scenario.lateToolOnEof && lastTurn) send({method:"item/started",params:{threadId:thread.id,turnId:lastTurn.id,
+    item:{id:"late-eof-writer",type:"commandExecution",command:"synthetic-only"}}});
+  if(scenario.ignoreEof){setInterval(()=>{},1000);return;}if(tool)tool.kill('SIGTERM');process.exit(scenario.exitCode||0);});
 `;
 
 interface Fixture {
@@ -204,6 +291,22 @@ afterEach(async () => {
 });
 
 describe("private Codex controlled bridge", () => {
+  it("keeps the controlled-only subagent flags out of ordinary runner commands", () => {
+    const ordinary = buildCodexCommand({ agent: "codex", workspace: "/workspace", mode: "nonInteractive" });
+    expect(ordinary).not.toContain("multi_agent_v2");
+    expect(ordinary).not.toContain("agents.enabled=false");
+    expect(codexControlledNativeCommand("/codex", CONTROLLED_SINGLE_THREAD_BRIDGE_HASH))
+      .toEqual(["/codex", "app-server", "--stdio", "--disable", "multi_agent", "--disable", "multi_agent_v2", "-c", "agents.enabled=false",
+        "--disable", "plugins", "--disable", "remote_plugin", "--disable", "apps"]);
+  });
+
+  it.each([
+    "489edc06ed4d6bb9e48049db6d05663b6343c6a687dcb2a6e19bdad1d5d928f7",
+    "6e9ea395c10cf3cd3c5c198a5c5dedbe3f89cc5a6e85510e3fc72e4847e4becd",
+  ])("checks a retained disabled runner against its own startup argv", bridgeHash => {
+    expect(codexControlledNativeCommand("/codex", bridgeHash)).toEqual(codexControlledNativeCommand("/codex", CONTROLLED_SINGLE_THREAD_BRIDGE_HASH));
+  });
+
   it("preserves the fixed task sandbox and reasoning preference in the original native thread", async () => {
     const f = fixture(); f.launch.sandbox = "danger-full-access"; f.launch.reasoningEffort = "high";
     fs.writeFileSync(path.join(f.root, "launch.json"), JSON.stringify(f.launch), { mode: 0o600 });
@@ -473,7 +576,7 @@ describe("private Codex controlled bridge", () => {
     const counts = f.counts();
     expect(counts.filter((c) => c.kind === "spawn")).toHaveLength(1);
     expect(counts.filter((c) => c.method === "thread/start")).toHaveLength(1);
-    expect(counts[0]).toMatchObject({ args: ["app-server", "--stdio", "--disable", "multi_agent", "--disable", "plugins", "--disable", "remote_plugin", "--disable", "apps"], hasBotToken: false, hasJobToken: false, hasSynthetic: false, home: f.launch.binding.home, corepackHome: "/opt/ci-agent/corepack" });
+    expect(counts[0]).toMatchObject({ args: codexControlledNativeCommand(f.launch.executable, sha(fs.readFileSync(helper))).slice(1), hasBotToken: false, hasJobToken: false, hasSynthetic: false, home: f.launch.binding.home, corepackHome: "/opt/ci-agent/corepack" });
     for (const file of ["launch.json", "launch-intent.json", "events.ndjson"]) expect(fs.statSync(path.join(f.root, file)).mode & 0o777).toBe(0o600);
     expect(fs.statSync(path.join(f.root, "control.sock")).mode & 0o777).toBe(0o600);
     const all = await f.client.observe();
@@ -543,6 +646,221 @@ describe("private Codex controlled bridge", () => {
     expect(mismatch.counts().filter((c) => c.method === "turn/start")).toHaveLength(1);
   });
 
+  it("binds a child before its parent tool completes and fences turns until its writer is drained", async () => {
+    const f = fixture({ ownedChild: true, deferChildRead: true, noTool: true });
+    await f.start(); await readyThread(f);
+    await f.client.startTurn("parent-turn", "synthetic input");
+    const pending = await waitFor(() => f.client.status(), s => s.turnObservation?.turnEnded === true);
+    expect(pending).toMatchObject({ runtime: "LIVE", turnObservation: { activeChildThreads: 1 } });
+    expect((await f.client.observe()).records.some(row => row.kind === "native-child-bound")).toBe(false);
+    expect(await f.client.startTurn("blocked-by-proof", "synthetic", fenceFrom(pending))).toMatchObject({ state: "UNKNOWN", code: "quiet_fence_changed" });
+    await f.client.readThread("release-proof");
+    await waitFor(() => f.client.observe(), result => result.records.some(row => row.kind === "native-child-bound"));
+    await f.client.readThread("release-end");
+    const ending = await waitFor(() => f.client.status(), s => s.operations?.some(op => op.opId === "release-end" && op.state === "ACKNOWLEDGED") === true);
+    expect(ending.turnObservation?.activeChildThreads).toBe(1);
+    expect(await f.client.shutdown("blocked-by-writer", fenceFrom(ending))).toMatchObject({ state: "UNKNOWN", code: "quiet_fence_changed" });
+    await f.client.readThread("release-writer");
+    const drained = await waitFor(() => f.client.status(), s => s.turnObservation?.activeChildThreads === 0);
+    await f.client.readThread("late-replay");
+    const replay = await waitFor(() => f.client.status(), s => s.operations?.some(op => op.opId === "late-replay" && op.state === "ACKNOWLEDGED") === true);
+    expect(replay).toMatchObject({ runtime: "LIVE", turnObservation: { activeChildThreads: 0 } });
+    const journal = await f.client.observe();
+    expect(JSON.stringify(journal.records)).not.toMatch(/synthetic-child-secret|44444/);
+    expect(journal.records.filter(row => row.kind === "turn-ended")).toHaveLength(1);
+    expect(journal.records.filter(row => row.kind === "controlled-notification").map(row => JSON.stringify(row)))
+      .toEqual(expect.arrayContaining([expect.stringContaining("synthetic-parent-result")]));
+    expect(await f.client.startTurn("stale-after-replay", "synthetic", fenceFrom(drained))).toMatchObject({ state: "UNKNOWN", code: "quiet_fence_changed" });
+    await f.client.startTurn("admitted-after-drain", "synthetic", fenceFrom(await f.client.status()));
+    expect(f.counts().filter(row => row.method === "turn/start").length).toBeLessThanOrEqual(2);
+    await waitFor(() => f.client.status(), s => s.operations?.some(op => op.opId === "admitted-after-drain" && op.state === "ACKNOWLEDGED") === true);
+  });
+
+  const stockChildId = "019aa115-0abc-7111-8000-000000000001";
+  it.each([
+    ["early-visibility", { outcome: "not_visible", rpcCode: -32600 }],
+    ["empty-header", { outcome: "rpc_error", rpcCode: -32603, readFailure: "rollout_header_empty" }],
+  ] as const)("retries a fresh ownership read only for the exact native thread (%s)", async (childRefusal, diagnostic) => {
+    const f = fixture({ ownedChild: true, childRefusal, childId: stockChildId, noTool: true });
+    await f.start(); await readyThread(f);
+    await f.client.startTurn("parent-turn", "synthetic input");
+    const pending = await waitFor(() => f.client.status(), s => s.turnObservation?.turnEnded === true);
+    expect(pending).toMatchObject({ runtime: "LIVE", turnObservation: { activeChildThreads: 1 } });
+    await waitFor(() => f.counts().filter(row => row.method === "thread/read"), reads => reads.length === 2);
+    const unproven = await f.client.observe();
+    expect(unproven.records).toContainEqual(
+      expect.objectContaining({ kind: "native-child-read-diagnostic", purpose: "ownership", attempt: 1, retry: true, ...diagnostic }));
+    expect(JSON.stringify(unproven.records)).not.toContain("fixture-private-value");
+    expect(unproven.records.some(row => row.kind === "native-child-bound")).toBe(false);
+    expect(await f.client.startTurn("held-while-unproven", "synthetic", fenceFrom(await f.client.status())))
+      .toMatchObject({ state: "UNKNOWN", code: "quiet_fence_changed" });
+    expect(await f.client.shutdown("cannot-stop-an-unproven-child", { ...fenceFrom(await f.client.status()), terminalOnly: true }))
+      .toMatchObject({ state: "UNKNOWN", code: "quiet_fence_changed" });
+    await f.client.readThread("release-child-ownership");
+    const bound = await waitFor(() => f.client.observe(), result => result.records.some(row => row.kind === "native-child-bound"));
+    expect(bound.records).toContainEqual(
+      expect.objectContaining({ kind: "native-child-bound", threadId: stockChildId, parentThreadId: "synthetic-thread" }));
+    expect(bound.records.filter(row => row.kind === "turn-ended")).toHaveLength(1);
+    expect(f.counts().filter(row => row.method === "thread/read")).toHaveLength(3);
+    for (const id of ["release-child-turn", "release-child-writer"]) {
+      await f.client.readThread(id);
+      await waitFor(() => f.client.status(), s => s.operations?.some(op => op.opId === id && op.state === "ACKNOWLEDGED") === true);
+    }
+    const drained = await waitFor(() => f.client.status(), s => s.turnObservation?.activeChildThreads === 0);
+    await f.client.startTurn("admitted-after-drain", "synthetic", fenceFrom(drained));
+    await waitFor(() => f.client.status(), s => s.operations?.some(op => op.opId === "admitted-after-drain" && op.state === "ACKNOWLEDGED") === true);
+    expect(f.counts().filter(row => row.method === "turn/start")).toHaveLength(2);
+  });
+
+  it.each(["always-unpublished", "always-empty-header"])("fails closed after exhausting the fresh ownership retries (%s)", async (childRefusal) => {
+    const f = fixture({ ownedChild: true, childRefusal, childId: stockChildId, noTool: true });
+    await f.start(); await readyThread(f);
+    await f.client.startTurn("parent-turn", "synthetic input");
+    expect(await waitFor(() => f.client.status(), s => s.runtime === "UNKNOWN", 14_000))
+      .toMatchObject({ code: "native_child_read_unconfirmed", toolsQuiescent: false });
+    const observed = await f.client.observe();
+    expect(observed.records.filter(row => row.kind === "native-child-read-diagnostic").map(row => [row.attempt, row.retry]))
+      .toEqual([[1, true], [2, true], [3, true], [4, false]]);
+    expect(observed.records.some(row => row.kind === "native-child-bound")).toBe(false);
+    expect(f.counts().filter(row => row.method === "thread/read")).toHaveLength(4);
+    await expect(f.client.startTurn("held-after-retry-budget", "synthetic")).rejects.toThrow("runtime_unknown");
+  }, 20_000);
+
+  it.each([
+    ["refresh-not-visible", { outcome: "not_visible", rpcCode: -32600 }],
+    ["refresh-empty-header", { outcome: "rpc_error", rpcCode: -32603, readFailure: "rollout_header_empty" }],
+  ] as const)("fails closed when a confirmed child cannot be refreshed (%s)", async (childRefusal, diagnostic) => {
+    const f = fixture({ ownedChild: true, ambiguousDelivery: true, childRefusal, childId: stockChildId, noTool: true });
+    await f.start(); await readyThread(f);
+    await f.client.startTurn("parent-turn", "synthetic input");
+    expect(await waitFor(() => f.client.status(), s => s.runtime === "UNKNOWN"))
+      .toMatchObject({ code: "native_child_read_unconfirmed", toolsQuiescent: false });
+    const observed = await f.client.observe();
+    expect(observed.records).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: "native-child-bound", threadId: stockChildId }),
+      expect.objectContaining({ kind: "native-child-read-diagnostic", purpose: "refresh", attempt: 1, retry: false, ...diagnostic }),
+    ]));
+    expect(f.counts().filter(row => row.method === "thread/read")).toHaveLength(2);
+  });
+
+  it.each(["wrong-header-id", "different-header-path"])("fails closed for empty header errors that do not identify the exact child (%s)", async (childRefusal) => {
+    const f = fixture({ ownedChild: true, childRefusal, childId: stockChildId, noTool: true });
+    await f.start(); await readyThread(f);
+    await f.client.startTurn("parent-turn", "synthetic input");
+    expect(await waitFor(() => f.client.status(), s => s.runtime === "UNKNOWN"))
+      .toMatchObject({ code: "native_child_read_unconfirmed", toolsQuiescent: false });
+    const observed = await f.client.observe();
+    expect(observed.records).toContainEqual(expect.objectContaining({
+      kind: "native-child-read-diagnostic", purpose: "ownership", attempt: 1, rpcCode: -32603, readFailure: "rollout_header_empty", retry: false,
+    }));
+    expect(observed.records.some(row => row.kind === "native-child-bound")).toBe(false);
+    expect(f.counts().filter(row => row.method === "thread/read")).toHaveLength(1);
+  });
+
+  it.each([
+    ["failed to read pending thread metadata: fixture-private-value", "pending_metadata"],
+    ["failed to read thread: thread-store internal error: failed to read thread metadata for fixture-private-value: I/O", "stored_metadata_query"],
+    ["failed to read thread: thread-store internal error: failed to read session metadata /fixture-private-value: rollout at /fixture-private-value is empty", "rollout_header_empty"],
+    ["failed to read thread: thread-store internal error: failed to read session metadata /fixture-private-value: Permission denied (os error 13)", "rollout_header_permission_denied"],
+    ["fixture-private-value", "other"],
+  ])("classifies stock internal child read failures without retaining messages or retrying (%#)", async (childRpcInternalError, readFailure) => {
+    const f = fixture({ ownedChild: true, childRpcInternalError, noTool: true });
+    await f.start(); await readyThread(f);
+    await f.client.startTurn("parent-turn", "synthetic input");
+    expect(await waitFor(() => f.client.status(), s => s.runtime === "UNKNOWN"))
+      .toMatchObject({ code: "native_child_read_unconfirmed", toolsQuiescent: false });
+    const observed = await f.client.observe();
+    expect(observed.records).toContainEqual(expect.objectContaining({
+      kind: "native-child-read-diagnostic", purpose: "ownership", attempt: 1, outcome: "rpc_error", rpcCode: -32603, readFailure,
+    }));
+    expect(JSON.stringify(observed.records)).not.toContain("fixture-private-value");
+    expect(f.counts().filter(row => row.method === "thread/read")).toHaveLength(1);
+  });
+
+  it("drains native stdout before accepting the stop receipt", async () => {
+    const f = fixture({ fastTurn: true, lateToolOnEof: true, noTool: true });
+    await f.start(); await readyThread(f);
+    await f.client.startTurn("parent-turn", "synthetic input");
+    const completed = await waitFor(() => f.client.status(), s => s.turnObservation?.turnEnded === true);
+    expect(await f.client.shutdown("stop-before-late-frame", fenceFrom(completed))).toMatchObject({ state: "DISPATCHING" });
+    const stopped = await waitFor(() => f.client.observe(), result => result.records
+      .some(row => row.kind === "operation-receipt" && row.opId === "stop-before-late-frame"));
+    const last = stopped.records.find(row => row.kind === "operation-receipt" && row.opId === "stop-before-late-frame");
+    expect(last).toMatchObject({ state: "UNKNOWN", code: "native_exit_unconfirmed" });
+    const late = stopped.records.find(row => row.kind === "controlled-notification" && JSON.stringify(row).includes("late-eof-writer"));
+    expect(late?.sequence).toBeLessThan(last!.sequence);
+  });
+
+  it("keeps an unconfirmed delivery out of handoff and requires EOF proof for terminal stop", async () => {
+    const f = fixture({ ownedChild: true, ambiguousDelivery: true, noTool: true });
+    await f.start(); await readyThread(f);
+    await f.client.startTurn("parent-turn", "synthetic input");
+    const stillWorking = await waitFor(() => f.client.status(), s => s.turnObservation?.turnEnded === true);
+    expect(stillWorking.turnObservation?.terminalStopReady).toBeUndefined();
+    expect(await f.client.shutdown("cannot-stop-a-writer", { ...fenceFrom(stillWorking), terminalOnly: true }))
+      .toMatchObject({ state: "UNKNOWN", code: "quiet_fence_changed" });
+    for (const id of ["confirm-ownership", "child-ended", "writer-drained"]) {
+      await f.client.readThread(id);
+      await waitFor(() => f.client.status(), s => s.operations?.some(op => op.opId === id && op.state === "ACKNOWLEDGED") === true);
+    }
+    const ended = await f.client.status();
+    expect(ended).toMatchObject({ runtime: "LIVE", turnObservation: { turnEnded: true, activeChildThreads: 1, terminalStopReady: true } });
+    expect(await f.client.startTurn("unsafe-takeover", "human", fenceFrom(ended))).toMatchObject({ state: "UNKNOWN", code: "quiet_fence_changed" });
+    const journal = await f.client.observe();
+    expect(journal.records.filter(row => row.kind === "controlled-notification").map(row => JSON.stringify(row)))
+      .toEqual(expect.arrayContaining([expect.stringContaining("synthetic-parent-result")]));
+    const terminal = { ...fenceFrom(await f.client.status()), terminalOnly: true } as const;
+    expect(() => f.client.startTurn("wrong-fence", "human", terminal)).toThrow("invalid_quiet_fence");
+    expect(await f.client.shutdown("terminal-stop", terminal)).toMatchObject({ state: "DISPATCHING" });
+    const stopped = await waitFor(() => f.client.observe(), result => result.records
+      .some(row => row.kind === "operation-receipt" && row.opId === "terminal-stop"));
+    expect(stopped.records).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: "native-exit", code: 0 }),
+      expect.objectContaining({ kind: "operation-receipt", opId: "terminal-stop", state: "ACKNOWLEDGED", toolsQuiescent: false }),
+    ]));
+  });
+
+  it("verifies a nested child through the pending ancestor back to the root", async () => {
+    const f = fixture({ ownedChild: true, nested: true, deferChildRead: true, noTool: true });
+    await f.start(); await readyThread(f);
+    await f.client.startTurn("parent-turn", "synthetic input");
+    await waitFor(() => f.client.status(), s => s.turnObservation?.turnEnded === true);
+    expect((await f.client.observe()).records.filter(row => row.kind === "native-child-bound")).toHaveLength(0);
+    await f.client.readThread("release-proof");
+    const evidence = await waitFor(() => f.client.observe(), result => result.records.filter(row => row.kind === "native-child-bound").length === 2);
+    expect(evidence.records).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: "native-child-bound", threadId: "synthetic-child", parentThreadId: "synthetic-thread" }),
+      expect.objectContaining({ kind: "native-child-bound", threadId: "synthetic-grandchild", parentThreadId: "synthetic-child", rootThreadId: "synthetic-thread" }),
+    ]));
+  });
+
+  it.each([
+    ["session", "native_child_binding_mismatch"], ["parent", "native_child_binding_mismatch"],
+    ["source", "native_child_binding_mismatch"],
+    ["root-turn", "native_child_turn_mismatch"], ["missing", "native_child_read_unconfirmed"],
+  ])("refuses a native child with unconfirmed %s", async (childRefusal, code) => {
+    const f = fixture({ ownedChild: true, childRefusal, noTool: true });
+    await f.start(); await readyThread(f);
+    await f.client.startTurn("parent-turn", "synthetic input");
+    expect(await waitFor(() => f.client.status(), s => s.runtime === "UNKNOWN")).toMatchObject({ code, toolsQuiescent: false });
+    expect((await f.client.observe()).records.some(row => row.kind === "native-child-bound")).toBe(false);
+    await expect(f.client.startTurn("do-not-replay", "synthetic input")).rejects.toThrow("runtime_unknown");
+  });
+
+  it("leaves a missing child ownership response UNKNOWN without opening the writer fence", async () => {
+    const f = fixture({ ownedChild: true, childRefusal: "timeout", noTool: true });
+    await f.start(); await readyThread(f);
+    await f.client.startTurn("parent-turn", "synthetic input");
+    const pending = await waitFor(() => f.client.status(), s => s.turnObservation?.turnEnded === true);
+    expect(await f.client.startTurn("held-while-unproven", "synthetic", fenceFrom(pending))).toMatchObject({ state: "UNKNOWN", code: "quiet_fence_changed" });
+    expect(await waitFor(() => f.client.status(), s => s.runtime === "UNKNOWN", 8_000))
+      .toMatchObject({ code: "native_child_read_unconfirmed", toolsQuiescent: false });
+    expect((await f.client.observe()).records).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: "native-child-read-diagnostic", purpose: "ownership", attempt: 1, outcome: "timeout" }),
+    ]));
+    expect(f.counts().filter(row => row.method === "turn/start")).toHaveLength(1);
+  }, 12_000);
+
   it.each(["invalid", "large"])("preserves pending intent on %s native frames", async (badFrame) => {
     const f = fixture({ badFrame }); await f.start(); await readyThread(f);
     await f.client.readThread("read");
@@ -605,6 +923,8 @@ describe("private Codex controlled bridge", () => {
 });
 
 const realExecutable = process.env.CODEX_CONTROLLED_BRIDGE_TEST_EXECUTABLE;
+const bundledNativeArgs = codexControlledNativeCommand(realExecutable ?? "/codex", sha(fs.readFileSync(helper)));
+const bundledSubagentsEnabled = !bundledNativeArgs.includes("agents.enabled=false");
 it.skipIf(!realExecutable)("optional real Codex initialize/thread start/read uses empty private HOME and zero model requests", async () => {
   const f = fixture({}, realExecutable);
   let modelRequests = 0;
@@ -631,3 +951,211 @@ it.skipIf(!realExecutable)("optional real Codex initialize/thread start/read use
     expect(modelRequests).toBe(0); expect(fs.existsSync(path.join(f.launch.binding.home, ".codex/auth.json"))).toBe(false);
   } finally { await f.stop(); await new Promise<void>((resolve) => upstream.close(() => resolve())); }
 });
+
+it.skipIf(!realExecutable)("pinned Codex reproduces the empty rollout header read error", async () => {
+  const f = fixture({}, realExecutable);
+  const { home, cwd, model, modelProvider } = f.launch.binding;
+  const codexHome = path.join(home, ".codex");
+  fs.writeFileSync(path.join(codexHome, "config.toml"), [
+    'model = "private-no-model"',
+    'model_provider = "private_no_model"',
+    'cli_auth_credentials_store = "file"',
+    'check_for_update_on_startup = false',
+    '[model_providers.private_no_model]',
+    'name = "No model requests in this fixture"',
+    'base_url = "http://127.0.0.1:9/v1"',
+    'wire_api = "responses"',
+    'requires_openai_auth = false',
+  ].join("\n"), { mode: 0o600 });
+  const child = spawn(f.launch.executable, bundledNativeArgs.slice(1), {
+    cwd, env: { HOME: home, CODEX_HOME: codexHome, PATH: "/usr/local/bin:/usr/bin:/bin", LANG: "C.UTF-8" },
+    stdio: ["pipe", "pipe", "ignore"],
+  });
+  const exited = once(child, "exit");
+  const input = createInterface({ input: child.stdout });
+  const frames = input[Symbol.asyncIterator]();
+  type Reply = { id: number; error?: { code: number; message: string }; result?: { thread?: { id: string; sessionId: string; path: string } } };
+  const send = (frame: object) => child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...frame }) + "\n");
+  let nextId = 0;
+  const request = async (method: string, params: object): Promise<Reply> => {
+    const id = ++nextId;
+    send({ id, method, params });
+    for (;;) {
+      const frame = await frames.next();
+      if (frame.done) throw new Error("pinned native app server exited before replying");
+      const reply = JSON.parse(frame.value) as Reply;
+      if (reply.id === id) return reply;
+    }
+  };
+  try {
+    expect((await request("initialize", { clientInfo: { name: "fixture", version: "1" }, capabilities: {
+      experimentalApi: false, explicitGatewayOauth: true,
+    } })).error).toBeUndefined();
+    send({ method: "initialized" });
+    const { result } = await request("thread/start", { cwd, model, modelProvider, sandbox: "read-only", approvalPolicy: "never", ephemeral: false });
+    const thread = result?.thread;
+    if (!thread?.path || !thread.path.startsWith(path.join(codexHome, "sessions") + path.sep)) throw new Error("unexpected synthetic rollout path");
+    const prior = await request("thread/read", { threadId: thread.id, includeTurns: false });
+    expect(prior.result?.thread?.sessionId).toBe(thread.sessionId);
+    // Reproduce open-before-header without delaying Git or modifying the native executable.
+    const saved = path.join(f.root, "saved-rollout");
+    if (fs.existsSync(thread.path)) fs.renameSync(thread.path, saved);
+    fs.mkdirSync(path.dirname(thread.path), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(thread.path, "", { flag: "wx", mode: 0o600 });
+    const failed = await request("thread/read", { threadId: thread.id, includeTurns: false });
+    expect(failed.error?.code).toBe(-32603);
+    expect(failed.error?.message.startsWith("failed to read thread: thread-store internal error: failed to read session metadata ")).toBe(true);
+    expect(failed.error?.message.endsWith(" is empty")).toBe(true);
+    fs.unlinkSync(thread.path);
+    if (fs.existsSync(saved)) fs.renameSync(saved, thread.path);
+    const recovered = await request("thread/read", { threadId: thread.id, includeTurns: false });
+    expect(recovered.result?.thread).toMatchObject({ id: thread.id, sessionId: thread.sessionId });
+  } finally {
+    input.close();
+    child.kill("SIGKILL");
+    await exited;
+  }
+}, 20_000);
+
+it.skipIf(!realExecutable).each(bundledSubagentsEnabled ? [false, true] : [false])("pinned Codex honors the bridge subagent policy (follow-up: %s)", async (followup) => {
+  const f = fixture({}, realExecutable);
+  const parentPrompt = "parent work for pinned native test";
+  const childPrompt = "owned child work for pinned native test";
+  const followupPrompt = "owned child follow-up for pinned native test";
+  const responses = new Set<string>();
+  let toolsAdvertised = false;
+  let permitChild: () => void = () => undefined;
+  const childRelease = new Promise<void>(resolve => { permitChild = resolve; });
+  let permitFollowup: () => void = () => undefined;
+  const followupRelease = new Promise<void>(resolve => { permitFollowup = resolve; });
+  const upstream = http.createServer(async (request, response) => {
+    try {
+      if (request.url !== "/v1/responses") { response.writeHead(404).end(); return; }
+      let body = "";
+      for await (const chunk of request) body += chunk;
+      const { input, tools } = JSON.parse(body);
+      toolsAdvertised ||= (JSON.stringify(tools) ?? "").includes('"name":"spawn_agent"');
+      const child = Array.isArray(input) && input.some(item => item.type === "agent_message" && item.recipient === "/root/worker");
+      const send = (answer: string, id: string) => response.writeHead(200, { "content-type": "text/event-stream" })
+        .end(responseStream(answer, f.launch.binding.model, id));
+      const sendTool = (name: string, args: Record<string, unknown>) => {
+        const item = { type: "function_call", call_id: `call-${name}`, namespace: "collaboration", name, arguments: JSON.stringify(args) };
+        const completed = { id: `resp-${name}`, object: "response", status: "completed", model: f.launch.binding.model, output: [item],
+          usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } };
+        response.writeHead(200, { "content-type": "text/event-stream" }).end([
+          { type: "response.created", response: { ...completed, output: [] } },
+          { type: "response.output_item.done", output_index: 0, item },
+          { type: "response.completed", response: completed },
+        ].map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""));
+      };
+      if (!bundledSubagentsEnabled) {
+        responses.add(child ? "unexpected-child" : "parent");
+        send("synthetic-visible-parent-result", "parent-only");
+      } else if (child) {
+        const second = body.includes(followupPrompt);
+        responses.add(second ? "child-followup" : "child");
+        await (second ? followupRelease : childRelease);
+        send("synthetic-private-child-result", second ? "child-followup" : "child");
+      } else if (body.includes(parentPrompt) && !responses.has("spawn")) {
+        responses.add("spawn");
+        sendTool("spawn_agent", { message: childPrompt, task_name: "worker", fork_turns: "none" });
+      } else if (!responses.has("wait")) {
+        responses.add("wait");
+        sendTool("wait_agent", {});
+      } else if (followup && !responses.has("followup")) {
+        responses.add("followup");
+        sendTool("followup_task", { target: "worker", message: followupPrompt });
+      } else {
+        responses.add("parent");
+        send("synthetic-visible-parent-result", "parent");
+      }
+    } catch {
+      response.writeHead(400).end();
+    }
+  });
+  await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+  const address = upstream.address();
+  if (!address || typeof address === "string") throw new Error("owned upstream address missing");
+  const config = [
+    'model = "private-no-model"',
+    'model_provider = "private_no_model"',
+    'cli_auth_credentials_store = "file"',
+    'check_for_update_on_startup = false',
+    '[agents]',
+    'enabled = true',
+    '[features]',
+    'multi_agent_v2 = true',
+    '[model_providers.private_no_model]',
+    'name = "Local model fixture"',
+    `base_url = "http://127.0.0.1:${address.port}/v1"`,
+    'wire_api = "responses"',
+    'requires_openai_auth = false',
+  ].join("\n");
+  fs.writeFileSync(path.join(f.launch.binding.home, ".codex/config.toml"), config, { mode: 0o600 });
+  try {
+    await f.start();
+    await f.client.initialize("initialize");
+    await waitFor(() => f.client.status(), (status) => status.initialized === true, 10_000);
+    await f.client.startThread("thread-start");
+    const started = await waitFor(() => f.client.status(), (status) => !!status.threadId, 10_000);
+    await f.client.startTurn("start-original", parentPrompt);
+    if (!bundledSubagentsEnabled) {
+      const ended = await waitFor(() => f.client.status(), value => value.turnObservation?.turnEnded === true, 15_000);
+      expect(ended).toMatchObject({ runtime: "LIVE", turnObservation: { turnEnded: true, activeChildThreads: 0 } });
+      expect(toolsAdvertised).toBe(false);
+      expect(responses).toEqual(new Set(["parent"]));
+      const records = (await f.client.observe()).records;
+      expect(records).toContainEqual(expect.objectContaining({ kind: "native-started", argvHash: sha(canonical(bundledNativeArgs)) }));
+      return;
+    }
+    const waiting = await waitFor(() => f.client.status(), (value) => value.runtime === "UNKNOWN" ||
+      Boolean(value.turnObservation?.activeChildThreads && responses.has("child")), 15_000);
+    expect(waiting).toMatchObject({ runtime: "LIVE", turnObservation: { activeChildThreads: 1 } });
+    permitChild();
+    if (followup) {
+      const rootEnded = await waitFor(() => f.client.status(), value => value.runtime === "UNKNOWN" ||
+        (value.turnObservation?.turnEnded === true && responses.has("child-followup")), 15_000);
+      expect(rootEnded).toMatchObject({ runtime: "LIVE", turnObservation: { turnEnded: true, activeChildThreads: 1 } });
+      expect(rootEnded.turnObservation?.terminalStopReady).toBeUndefined();
+      permitFollowup();
+      await waitFor(() => f.client.observe(), observed => observed.records.filter(row => row.kind === "native-child-evidence" && row.method === "turn/completed").length === 2, 15_000);
+    }
+    const expectedChildren = followup ? 1 : 0;
+    const done = await waitFor(() => f.client.status(), (value) => value.runtime === "UNKNOWN" ||
+      Boolean(value.turnObservation?.turnEnded && value.turnObservation?.activeChildThreads === expectedChildren
+        && (!followup || value.turnObservation.terminalStopReady)), 15_000);
+    expect(done).toMatchObject({ runtime: "LIVE", threadId: started.threadId, turnObservation: { turnEnded: true, activeChildThreads: expectedChildren } });
+    expect(responses).toEqual(new Set(["spawn", "child", "wait", "parent", ...(followup ? ["followup", "child-followup"] : [])]));
+    const journal = await f.client.observe();
+    expect(journal.records).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: "native-child-bound", parentThreadId: started.threadId! }),
+      expect.objectContaining({ kind: "native-child-evidence", method: "turn/completed", status: "completed" }),
+      expect.objectContaining({ kind: "turn-ended", status: "completed" }),
+    ]));
+    const projection = JSON.stringify(journal.records.filter(row => row.kind === "controlled-notification"));
+    expect(projection).toContain("synthetic-visible-parent-result");
+    expect(projection).not.toContain("synthetic-private-child-result");
+    expect(JSON.stringify(journal.records.filter(row => row.kind === "native-child-evidence"))).not.toContain("synthetic-private-child-result");
+    let final = done;
+    if (!followup) {
+      await f.client.startTurn("pinned-manual-turn", "synthetic manual continuation", fenceFrom(done));
+      final = await waitFor(() => f.client.status(), value => value.runtime === "UNKNOWN" ||
+        Boolean(value.turnObservation?.turnEnded && value.turnObservation.turnId !== done.turnObservation?.turnId), 10_000);
+      expect(final).toMatchObject({ runtime: "LIVE", turnObservation: { turnEnded: true, activeChildThreads: 0 } });
+    }
+    expect(await f.client.shutdown("native-confirmed-stop", { ...fenceFrom(final), ...(followup ? { terminalOnly: true } : {}) }))
+      .toMatchObject({ state: "DISPATCHING" });
+    const stopped = await waitFor(() => f.client.observe(), observed => observed.records
+      .some(row => row.kind === "operation-receipt" && row.opId === "native-confirmed-stop"), 10_000);
+    expect(stopped.records).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: "native-exit", code: 0 }),
+      expect.objectContaining({ kind: "operation-receipt", opId: "native-confirmed-stop", state: "ACKNOWLEDGED", toolsQuiescent: false }),
+    ]));
+  } finally {
+    permitChild();
+    permitFollowup();
+    await f.stop();
+    upstream.closeAllConnections();
+    await new Promise<void>((resolve) => upstream.close(() => resolve()));
+  }
+}, 65_000);

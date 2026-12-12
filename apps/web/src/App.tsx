@@ -1,4 +1,4 @@
-import { Activity, Bell, ChevronDown, Database, Ellipsis, ExternalLink, FolderOpen, KeyRound, ListChecks, Moon, Package, RefreshCw, Server, Settings, Sun, UserRound } from "lucide-react";
+import { Activity, Bell, Ellipsis, ExternalLink, FolderOpen, KeyRound, ListChecks, Moon, Package, RefreshCw, Server, Settings, Sun } from "lucide-react";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, NavLink, Navigate, Route, Routes, matchPath, useLocation, useSearchParams } from "react-router-dom";
 import { ApiError, archiveApproval, cancelTask, fetchApprovals, fetchAuthSession, fetchTaskDetail, fetchTokenUsageDashboard, logout, rerunTask, type ApprovalItem, type AuthSession, type Task, type TaskDetail, type TokenUsageDashboard } from "./api.ts";
@@ -8,7 +8,6 @@ import { useTheme, usePolling } from "./hooks.ts";
 import { taskGroupKey } from "@ci-agent/shared";
 import { approvalNotificationBody, filterApprovals, groupApprovals, isApprovalMine, taskMatchesFilter, type ApprovalActorFilter, type ApprovalGroupBy, type ApprovalTypeFilter, type Filter } from "./task-status.ts";
 import { ApprovalsView } from "./views/ApprovalsView.tsx";
-import { ArtifactSourcesView } from "./views/ArtifactSourcesView.tsx";
 import { ProjectsView } from "./views/ProjectsView.tsx";
 import { ProjectProfileView } from "./views/profile/ProjectProfileView.tsx";
 import { PersonalCredentialsPage, PersonalSettingsPage } from "./views/settings/PersonalSettingsPage.tsx";
@@ -27,7 +26,7 @@ export { TokenUsagePanel } from "./components/TokenUsagePanel.tsx";
 export { TokenUsageDashboardView } from "./views/TokenUsageDashboardView.tsx";
 export { TranscriptStream, turnStaysOpen } from "./components/transcript.tsx";
 
-type View = "tasks" | "dashboard" | "approvals" | "sources" | "skills" | "profile" | "settings";
+type View = "tasks" | "dashboard" | "approvals" | "skills" | "profile" | "settings";
 
 const navItems = [
   { to: "/tasks", label: "任务", icon: ListChecks, primary: true },
@@ -35,22 +34,12 @@ const navItems = [
   { to: "/dashboard", label: "用量", icon: Activity, primary: true },
   { to: "/skills", label: "技能包", icon: Package, primary: true },
   { to: "/approvals", label: "待审批", icon: Bell },
-  { to: "/sources", label: "制品源", icon: Database },
-];
-
-/** Children of the settings navigation disclosure. */
-const settingsNavItems = [
-  { to: "/settings/personal", label: "个人设置", icon: UserRound },
-  { to: "/settings/credentials", label: "我的凭证", icon: KeyRound },
-  { to: "/settings/project", label: "项目设置", icon: FolderOpen },
-  { to: "/settings/system", label: "系统管理", icon: Server },
 ];
 
 const viewCopy: Record<View, { title: string }> = {
   tasks: { title: "任务" },
   dashboard: { title: "用量" },
   approvals: { title: "待审批" },
-  sources: { title: "制品源" },
   skills: { title: "技能包" },
   profile: { title: "项目" },
   settings: { title: "设置" },
@@ -76,9 +65,6 @@ function viewFromPath(pathname: string): View {
   }
   if (pathname.startsWith("/approvals")) {
     return "approvals";
-  }
-  if (pathname.startsWith("/sources")) {
-    return "sources";
   }
   if (pathname.startsWith("/skills")) {
     return "skills";
@@ -166,10 +152,10 @@ export function App() {
   const authRef = useRef<AuthSession | null | undefined>(undefined);
   const [rerunningTaskId, setRerunningTaskId] = useState<string | null>(null);
   const [tasksError, setTasksError] = useState<string | null>(null);
+  const [detailError, setDetailError] = useState<string | null>(null);
   const [approvalsError, setApprovalsError] = useState<string | null>(null);
   const [tokenUsageDashboard, setTokenUsageDashboard] = useState<TokenUsageDashboard | null>(null);
   const [dashboardError, setDashboardError] = useState<string | null>(null);
-  const [sourcesRefreshToken, setSourcesRefreshToken] = useState(0);
   const [runnersRefreshToken, setRunnersRefreshToken] = useState(0);
   const knownApprovalIds = useRef<Set<string> | null>(null);
 
@@ -185,15 +171,8 @@ export function App() {
   useEffect(() => {
     setMoreNavOpen(false);
     setAccountOpen(false);
-  }, [location.key]);
-  // Expanded while a settings page is open; the user may fold it by hand and
-  // it re-opens on the next visit to /settings.
-  const [settingsNavOpen, setSettingsNavOpen] = useState(() => requestedView === "settings");
-  useEffect(() => {
-    if (requestedView === "settings") setSettingsNavOpen(true);
-  }, [requestedView]);
-  const activeView = (requestedView === "sources" && auth && !auth.canManageArtifacts) ||
-    (requestedView === "skills" && auth && !auth.skillRegistryEnabled)
+  }, [location.pathname, location.hash]);
+  const activeView = requestedView === "skills" && auth && !auth.skillRegistryEnabled
     ? "tasks"
     : requestedView;
   const selectedId = searchParams.get("task");
@@ -201,7 +180,8 @@ export function App() {
   const projectId = projectParam && /^[1-9]\d*$/.test(projectParam) && Number(projectParam) <= 2_147_483_647
     ? Number(projectParam)
     : undefined;
-  const starredOnly = projectId === undefined && searchParams.get("scope") !== "all";
+  const queueScope = searchParams.get("scope");
+  const starredOnly = projectId === undefined && queueScope !== "all";
   const visibleDetail = projectId === undefined || detail?.task.project.id === projectId ? detail : null;
   const filter = readParam(searchParams, "filter", filterValues, "all");
   const approvalProjectFilter = searchParams.get("aproject") ?? "all";
@@ -274,6 +254,7 @@ export function App() {
     resetQueueRef.current();
     setApprovals([]);
     setDetail(null);
+    setDetailError(null);
     setTasksError(null);
     setApprovalsError(null);
     setTokenUsageDashboard(null);
@@ -281,7 +262,7 @@ export function App() {
     return true;
   }, []);
 
-  const handleArtifactUnauthorized = useCallback(() => {
+  const handleSkillUnauthorized = useCallback(() => {
     setAuth(null);
     resetQueueRef.current();
     setApprovals([]);
@@ -289,19 +270,25 @@ export function App() {
   }, []);
 
   const changeProjectScope = useCallback((starred: boolean) => {
-    selectedIdRef.current = null;
+    const scope = starred ? "starred" : "all";
+    if (scope === queueScope) return;
+    if (starred !== starredOnly) selectedIdRef.current = null;
     updateParams((params) => {
-      params.delete("task");
-      if (starred) params.delete("scope");
-      else params.set("scope", "all");
+      if (starred !== starredOnly) params.delete("task");
+      params.set("scope", scope);
     });
-  }, [updateParams]);
+  }, [queueScope, starredOnly, updateParams]);
 
+  const defaultStarredIsEmpty = useCallback(() => {
+    updateParams((params) => params.set("scope", "all"), { replace: true });
+  }, [updateParams]);
   const queue = useTaskGroupQueue({
     enabled: Boolean(auth),
     filter,
     projectId,
     starred: starredOnly,
+    onEmptyHead: location.pathname === "/tasks" && starredOnly && queueScope === null && filter === "all"
+      ? defaultStarredIsEmpty : undefined,
     starRevision: projectStars.revision,
     selectedId,
     selectTask,
@@ -448,6 +435,8 @@ export function App() {
     }
     const next = await fetchTaskDetail(selectedId);
     if (projectId !== undefined && next.task.project.id !== projectId) throw new ApiError(404, "Task not found");
+    // A recovered response can match the previous snapshot and skip onData.
+    if (selectedIdRef.current === selectedId) setDetailError(null);
     return next;
   }, [projectId, selectedId]);
 
@@ -478,8 +467,8 @@ export function App() {
 
   const handleDetailError = useCallback(
     (loadError: unknown) => {
-      if (handleUnauthorized(loadError) || handleMissingTask(loadError, selectedId)) return;
-      setTasksError(loadError instanceof Error ? loadError.message : String(loadError));
+      if (selectedIdRef.current !== selectedId || handleUnauthorized(loadError) || handleMissingTask(loadError, selectedId)) return;
+      setDetailError(loadError instanceof Error ? loadError.message : String(loadError));
     },
     [handleMissingTask, handleUnauthorized, selectedId],
   );
@@ -491,7 +480,7 @@ export function App() {
       if (selectedIdRef.current === taskId) setDetail(next);
     } catch (loadError) {
       if (handleUnauthorized(loadError) || handleMissingTask(loadError, taskId) || selectedIdRef.current !== taskId) return;
-      setTasksError(loadError instanceof Error ? loadError.message : String(loadError));
+      setDetailError(loadError instanceof Error ? loadError.message : String(loadError));
       if (requireFreshState) throw loadError;
     }
   }, [handleMissingTask, handleUnauthorized, loadDetail, selectedId]);
@@ -503,9 +492,6 @@ export function App() {
       refreshDetail(),
       ...(activeView === "dashboard" ? [refreshDashboard()] : []),
     ]);
-    if (activeView === "sources") {
-      setSourcesRefreshToken((value) => value + 1);
-    }
     if (activeView === "settings") {
       setRunnersRefreshToken((value) => value + 1);
     }
@@ -513,6 +499,7 @@ export function App() {
 
   useEffect(() => {
     setDetail(null);
+    setDetailError(null);
   }, [selectedId]);
 
   usePolling({
@@ -570,10 +557,10 @@ export function App() {
     ? approvalsError
     : activeView === "dashboard"
       ? dashboardError
-      : activeView === "sources" || activeView === "skills" || activeView === "profile"
+      : activeView === "skills" || activeView === "profile"
         ? null
       // With nothing loaded the queue shows its own error and retry in the list.
-      : tasksError ?? (queue.groups.length ? queue.error : null);
+      : tasksError ?? (activeView === "tasks" ? detailError : null) ?? (queue.groups.length ? queue.error : null);
   const approvalCount = approvals.length;
 
   if (auth === undefined) {
@@ -595,7 +582,6 @@ export function App() {
   }
 
   const visibleNav = navItems.filter((item) =>
-    (item.to !== "/sources" || auth.canManageArtifacts) &&
     (item.to !== "/skills" || auth.skillRegistryEnabled));
   const renderNavItem = (item: typeof navItems[number]) => (
     <NavLink
@@ -643,37 +629,20 @@ export function App() {
             onClick={() => setMoreNavOpen((open) => !open)}
             ref={moreButton}
             type="button"
-          ><Ellipsis aria-hidden="true" size={18} /></button>
+          >
+            <Ellipsis aria-hidden="true" size={18} />
+            <span className="nav-more-label">更多</span>
+          </button>
           <div className="nav-extras" data-open={moreNavOpen} id="nav-extras">
             {visibleNav.filter((item) => !item.primary).map(renderNavItem)}
-            <div className="nav-group">
-              <button
-                aria-controls="nav-settings-sub"
-                aria-expanded={settingsNavOpen}
-                className={activeView === "settings" ? "nav-item nav-parent active-parent" : "nav-item nav-parent"}
-                onClick={() => setSettingsNavOpen((open) => !open)}
-                type="button"
-              >
-                <Settings size={15} />
-                <span>设置</span>
-                <ChevronDown aria-hidden="true" className="nav-chev" size={13} />
-              </button>
-              {settingsNavOpen ? (
-                <div aria-label="设置" className="nav-sub" id="nav-settings-sub" role="group">
-                  {settingsNavItems.map((item) => (
-                    <NavLink
-                      className={({ isActive }) => (isActive ? "nav-item active" : "nav-item")}
-                      key={item.to}
-                      state={{ settingsReturn }}
-                      to={{ pathname: item.to, search: location.search }}
-                    >
-                      <item.icon size={13} />
-                      <span>{item.to === "/settings/system" && !auth.canManageAgentAuth ? "部署状态" : item.label}</span>
-                    </NavLink>
-                  ))}
-                </div>
-              ) : null}
-            </div>
+            <NavLink
+              className={({ isActive }) => (isActive ? "nav-item active" : "nav-item")}
+              state={{ settingsReturn }}
+              to="/settings/system"
+            >
+              <Server aria-hidden="true" size={15} />
+              <span>{auth.canManageAgentAuth ? "系统管理" : "部署状态"}</span>
+            </NavLink>
             {auth.user.profileUrl ? (
               <a className="nav-item nav-profile" href={auth.user.profileUrl} target="_blank" rel="noreferrer">
                 <ExternalLink aria-hidden="true" size={15} />
@@ -682,10 +651,6 @@ export function App() {
             ) : null}
           </div>
         </nav>
-        <div className="sidebar-footer">
-          <span aria-hidden="true" className="sidebar-footer-dot" />
-          <span>机器人运行凭证已挂载</span>
-        </div>
       </aside>
 
       <section className="workspace">
@@ -833,17 +798,6 @@ export function App() {
                 />
               }
             />
-            {auth.canManageArtifacts ? (
-              <Route
-                path="/sources"
-                element={
-                  <ArtifactSourcesView
-                    refreshToken={sourcesRefreshToken}
-                    onUnauthorized={handleArtifactUnauthorized}
-                  />
-                }
-              />
-            ) : null}
             {auth.skillRegistryEnabled ? (
               <Route
                 path="/skills/*"
@@ -851,7 +805,7 @@ export function App() {
                   <SkillPackagesView
                     userId={auth.user.id}
                     canAdmin={Boolean(auth.canAdminSkills)}
-                    onUnauthorized={handleArtifactUnauthorized}
+                    onUnauthorized={handleSkillUnauthorized}
                   />
                 }
               />

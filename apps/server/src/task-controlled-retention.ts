@@ -1,10 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
 import type { Task } from "@ci-agent/shared";
-import { reduceTaskControl, createTaskControl, taskControlHash, assertTaskControlTaskSnapshot, type TaskControlState, type TaskControlLaunch } from "./task-control.ts";
+import { controlledCompletionStopFence, reduceTaskControl, createTaskControl, taskControlHash, assertTaskControlTaskSnapshot, type TaskControlState, type TaskControlLaunch } from "./task-control.ts";
 import { assertControlledRuntimeTransition, assertControlledBootstrapFailure, type ControlledRuntimeRecord } from "./task-control-runtime.ts";
 import { providerResolvedFromTask } from "./provider-config.ts";
 import { assertRunnerExecutionCheckpoint } from "./store.ts";
-import { AX_CONTROLLED_BACKEND_STOP_FIELD, assertAxControlledBackendStop, type AxControlledBackendStop } from "./runtime/ax/task/ax-controlled-backend-stop.ts";
 
 /** Metadata only: neither the encrypted input nor model/tool output is copied. */
 export interface TaskControlledStopAttestation {
@@ -90,13 +89,12 @@ export function createTaskControlledStopAttestation(taskId: string, state: TaskC
   // Reuses the full domain validator without making a new completion or changing state.
   reduceTaskControl(state, { kind: "claim_completion", ...state.completion });
   assertControlledRuntimeTransition(record, record);
-  const turn = state.activeTurn!, stop = record.shutdown;
+  const stop = record.shutdown;
   if (state.launch.writeScope && !record.plan.pins.gitProof || record.phase !== "exited" || stop?.state !== "CONFIRMED" || !stop.receipt
     || !isDeepStrictEqual(record.plan.launch, state.launch) || !isDeepStrictEqual(record.frozen?.native, state.native)
     || record.frozen?.threadStartReceiptHash !== state.initial.freshThreadReceiptHash
     || stop.completionHash !== taskControlHash(state.completion)
-    || !isDeepStrictEqual(stop.quietFence, { journalCursor: turn.quiescence!.journalCursor, turnEndReceiptHash: turn.endReceiptHash!,
-      turnId: turn.id, epoch: turn.epoch, threadId: state.native.threadId, nativeBirthHash: state.native.birthTime })) fail();
+    || !isDeepStrictEqual(stop.quietFence, controlledCompletionStopFence(state))) fail();
   const body = { version: 1 as const, taskId, bindingHash: state.bindingHash, controlStateHash: taskControlHash(state),
     controlRevision: state.revision, completionHash: taskControlHash(state.completion), record: structuredClone(record) };
   const result = { ...body, hash: taskControlHash(body) };
@@ -109,7 +107,7 @@ export function createTaskControlledStopAttestation(taskId: string, state: TaskC
 export function createTaskControlledFailureStopAttestation(taskId: string, state: TaskControlState, record: ControlledRuntimeRecord): TaskControlledFailureStopAttestation {
   const failure = state.failure, operation = state.operations.find(value => value.opId === failure?.opId), turn = state.activeTurn;
   if (state.taskId !== taskId || state.launch.backend !== "ax" || !state.launch.writeScope || state.mode !== "AUTO"
-    || state.pendingOpId || state.controller || state.completion || !failure || !operation?.rejection || !state.native
+    || state.pendingOpId || state.controller || state.completion || !failure || operation?.rejection?.reason !== "original_auto_head_advanced" || !state.native
     || state.initial?.phase !== "ACKNOWLEDGED" || state.operations.some(value => !["ACKNOWLEDGED", "REJECTED"].includes(value.phase))) fail();
   reduceTaskControl(state, { kind: "reject_fenced_takeover", opId: failure.opId, proof: operation.rejection.proof });
   assertControlledRuntimeTransition(record, record);
@@ -172,10 +170,10 @@ export function assertTaskControlledBootstrapFailureStop(task: Task, row: TaskCo
 }
 
 /** Must be called while the original Task and TaskControl rows are locked. */
-export function assertTaskControlledStop(task: Task, row: TaskControlledRetentionRow | undefined): TaskControlledStopAttestation | TaskControlledFailureStopAttestation | TaskControlledBootstrapFailureStopAttestation | AxControlledBackendStop {
+export function assertTaskControlledStop(task: Task, row: TaskControlledRetentionRow | undefined): TaskControlledStopAttestation | TaskControlledFailureStopAttestation | TaskControlledBootstrapFailureStopAttestation {
   if (!row || row.taskId !== task.id || !object(row.stateJson) || !object(task.payload)
     || !["COMPLETED", "FAILED", "FAILED_POLICY", "COMPLETED_WITH_POLICY_VIOLATION", "BLOCKED_AUTH", "IGNORED", "BLOCKED_CREDENTIAL_SCOPE", "CANCELLED", "SUPERSEDED"].includes(task.status)) fail();
-  if (Object.prototype.hasOwnProperty.call(task.payload, AX_CONTROLLED_BACKEND_STOP_FIELD)) return assertAxControlledBackendStop(task, row);
+  if (Object.prototype.hasOwnProperty.call(task.payload, "runnerControlledBackendStop")) fail();
   if (Object.prototype.hasOwnProperty.call(task.payload, "runnerControlledBootstrapFailureStop")) {
     return assertTaskControlledBootstrapFailureStop(task, row, !!task.runnerExecution);
   }
@@ -203,7 +201,7 @@ export function assertTaskControlledStop(task: Task, row: TaskControlledRetentio
 export function createTaskControlledRetirementAttestation(task: Task, row: TaskControlledRetentionRow): TaskControlledRetirementAttestation {
   const stop = assertTaskControlledStop(task, row), checkpoint = task.runnerExecution;
   if (!task.runOwner?.startsWith("ax-retirement-") || checkpoint?.backend !== "ax"
-    || (checkpoint.phase !== "exited" && !("reason" in stop && stop.reason === "backend_stopped_before_initial_dispatch" && checkpoint.phase === "running"))
+    || checkpoint.phase !== "exited"
     || !isDeepStrictEqual(checkpoint.execution.task, stop.record.plan.launch.route)) fail();
   if (stop.record.bootstrapFailure && (!isDeepStrictEqual(checkpoint.execution, stop.record.plan.execution)
     || !isDeepStrictEqual((checkpoint as typeof checkpoint & { controlledRuntime?: ControlledRuntimeRecord }).controlledRuntime, stop.record)

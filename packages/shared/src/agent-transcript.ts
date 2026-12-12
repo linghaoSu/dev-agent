@@ -470,7 +470,15 @@ function ingestAgentTokenUsageLogs(
   return { state, increments };
 }
 
-export function parseAgentTranscript(logs: AgentLogLike[], options: { terminalOutput?: boolean } = {}): AgentTranscriptItem[] {
+interface TranscriptDisplayOptions {
+  terminalOutput?: boolean;
+  /** Include interim output for the console. Final/report parsers omit it. */
+  liveOutput?: boolean;
+}
+
+type ControlledDelta = Extract<AgentTranscriptItem, { kind: "assistant" | "command" }> & { controlledDelta: true };
+
+export function parseAgentTranscript(logs: AgentLogLike[], options: TranscriptDisplayOptions = {}): AgentTranscriptItem[] {
   const items: UnmergedTranscriptItem[] = [];
   let pendingStdout: { message: string; timestamp: string } | undefined;
 
@@ -478,7 +486,7 @@ export function parseAgentTranscript(logs: AgentLogLike[], options: { terminalOu
     if (!pendingStdout) {
       return;
     }
-    const item = parseStdoutFrame(pendingStdout.message, pendingStdout.timestamp);
+    const item = parseStdoutFrame(pendingStdout.message, pendingStdout.timestamp, options.liveOutput);
     if (item) {
       items.push(item);
     }
@@ -514,6 +522,7 @@ export function parseAgentTranscript(logs: AgentLogLike[], options: { terminalOu
     const framed = stdoutFrames(
       pendingStdout ? `${pendingStdout.message}${log.message}` : log.message,
       pendingStdout?.timestamp ?? log.timestamp,
+      options.liveOutput,
     );
     pendingStdout = undefined;
     // One by one: one row can hold hundreds of thousands of short lines (an AX Guest frame carries the output gathered
@@ -525,7 +534,7 @@ export function parseAgentTranscript(logs: AgentLogLike[], options: { terminalOu
   }
 
   flushPendingStdout();
-  return reduceLifecycleItems(dropDuplicateTerminalReply(coalesceAdjacentItems(mergeOpencodeTextParts(items))));
+  return reduceLifecycleItems(dropDuplicateTerminalReply(coalesceAdjacentItems(mergeOpencodeTextParts(items))), options.liveOutput);
 }
 
 /** Upper bound on one merged plain-text block, in characters. */
@@ -584,20 +593,32 @@ function coalesceAdjacentItems(items: AgentTranscriptItem[]): AgentTranscriptIte
  * to reduce. Claude and opencode TOOL frames do carry one (the call id) and
  * fold here exactly like Codex items.
  */
-function reduceLifecycleItems(items: AgentTranscriptItem[]): AgentTranscriptItem[] {
+function reduceLifecycleItems(items: AgentTranscriptItem[], liveOutput = false): AgentTranscriptItem[] {
   const byId = new Map<string, AgentTranscriptItem>();
   const kept: AgentTranscriptItem[] = [];
   for (const item of items) {
+    if (liveOutput && item.kind === "event" && turnBoundary(item.label)) byId.clear();
     // Only lifecycle-bearing thread items reduce. Boundary events also carry
     // an `id` (the thread id, for turn grouping) and must NOT collapse into
     // each other — thread.started and thread.completed share that id.
     const key = item.lifecycle === undefined ? undefined : item.id;
     const existing = key === undefined ? undefined : byId.get(key);
     if (!existing) {
-      if (key !== undefined) {
-        byId.set(key, item);
+      if ("controlledDelta" in item) {
+        const { controlledDelta: _delta, ...visible } = item;
+        byId.set(key!, visible);
+        kept.push(visible);
+      } else {
+        if (key !== undefined) byId.set(key, item);
+        kept.push(item);
       }
-      kept.push(item);
+      continue;
+    }
+    // A replayed start or delta never replaces a final item.
+    if (liveOutput && existing.lifecycle === "completed" && item.lifecycle === "started") continue;
+    if ("controlledDelta" in item) {
+      if (existing.kind === "assistant" && item.kind === "assistant") existing.message += item.message;
+      if (existing.kind === "command" && item.kind === "command") existing.output += item.output;
       continue;
     }
     Object.assign(existing, mergeLifecycleFields(existing, item));
@@ -872,7 +893,7 @@ function firstMeaningfulLine(text: string): string | undefined {
 
 export function parseAgentTurns(
   logs: AgentLogLike[],
-  options: { baselineLogs?: AgentLogLike[]; baseline?: AgentTokenUsageBaseline; terminalOutput?: boolean } = {},
+  options: TranscriptDisplayOptions & { baselineLogs?: AgentLogLike[]; baseline?: AgentTokenUsageBaseline } = {},
 ): AgentTurn[] {
   const items = parseAgentTranscript(logs, options);
   // Codex reports usage as a running total for the SESSION, not the task. A
@@ -1409,14 +1430,14 @@ function nonStdoutItem(log: AgentLogLike): AgentTranscriptItem {
   };
 }
 
-function stdoutFrames(message: string, timestamp: string): {
+function stdoutFrames(message: string, timestamp: string, liveOutput?: boolean): {
   items: UnmergedTranscriptItem[];
   pending?: { message: string; timestamp: string };
 } {
   const { frames, pending } = splitStdout(message, timestamp);
   return {
     items: frames.flatMap((frame) => {
-      const item = parseStdoutFrame(frame.message, frame.timestamp);
+      const item = parseStdoutFrame(frame.message, frame.timestamp, liveOutput);
       return item ? [item] : [];
     }),
     ...(pending ? { pending } : {}),
@@ -1425,7 +1446,7 @@ function stdoutFrames(message: string, timestamp: string): {
 
 
 /** Frames that carry nothing a reader would ever look for — see `isNoiseFrame`. */
-function parseStdoutFrame(message: string, timestamp: string): UnmergedTranscriptItem | undefined {
+function parseStdoutFrame(message: string, timestamp: string, liveOutput?: boolean): UnmergedTranscriptItem | undefined {
   const trimmed = message.trim();
   if (!looksJsonLike(trimmed)) {
     return rawItem({ message: stripAnsi(message), stream: "stdout", timestamp }, "plain_text");
@@ -1438,12 +1459,26 @@ function parseStdoutFrame(message: string, timestamp: string): UnmergedTranscrip
     return rawItem({ message, stream: "stdout", timestamp }, "malformed_json");
   }
 
+  if (isRecord(event) && event.type === "controlled.output.delta") {
+    const delta = controlledOutputDelta(event, timestamp);
+    if (delta) return liveOutput && event.text !== "" ? delta : undefined;
+  }
   if (isNoiseFrame(event)) {
     return undefined;
   }
 
   const transcriptItem = eventToTranscriptItem(event, timestamp);
   return transcriptItem ?? rawItem({ message, stream: "stdout", timestamp }, "unknown_event");
+}
+
+function controlledOutputDelta(event: Record<string, unknown>, timestamp: string): ControlledDelta | undefined {
+  const id = stringValue(event.item_id);
+  const text = stringValue(event.text);
+  if (!id || text === undefined) return undefined;
+  const frame = { id, timestamp, lifecycle: "started" as const, controlledDelta: true as const };
+  if (event.kind === "assistant") return { ...frame, kind: "assistant", message: text };
+  if (event.kind === "command") return { ...frame, kind: "command", command: "命令", output: text, status: "running" };
+  return undefined;
 }
 
 /**
@@ -1458,6 +1493,9 @@ function isNoiseFrame(event: unknown): boolean {
     return false;
   }
   const type = normalizedType(event.type);
+  const item = recordValue(event.item);
+  if (type === "item_started" && normalizedType(item?.type) === "agent_message" &&
+      stringValue(item?.id) && item?.text === "") return true;
   if (type === "tool_progress" && event.heartbeat === true) {
     return true;
   }

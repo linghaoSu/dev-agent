@@ -74,15 +74,35 @@ window.fetch = (input, options) => {
   if (url.pathname === "/api/preferences/effective") return Promise.resolve(Response.json(preference));
   if (url.pathname === "/api/token-usage") {
     const id = url.searchParams.get("projectId");
+    const from = url.searchParams.get("from");
+    const totals = (totalTokens) => ({ totalTokens, inputTokens: totalTokens, outputTokens: 0, cachedInputTokens: 0 });
+    const breakdowns = { model: [], agent: [], actor: [], project: [] };
+    if (from) {
+      const to = url.searchParams.get("to");
+      reads.push(["usage-range", id, from, to]);
+      const totalTokens = from === "2026-11-22" || from === "2026-11-25" ? 0 : id === "123" ? 19 : 24;
+      const failedWithoutUsage = from === "2026-11-25";
+      const total = totals(totalTokens);
+      const day = { date: from === to ? from : from === "2026-01-01" ? "2026-06-15" : "2026-11-19", total, unpricedTokens: totalTokens, taskCount: 2 };
+      const outcomes = totalTokens ? { taskCount: 2, completed: 1, failed: 1, successRate: 0.5 }
+        : { taskCount: 0, completed: 0, failed: failedWithoutUsage ? 1 : 0, ...(failedWithoutUsage ? { successRate: 0 } : {}) };
+      return Promise.resolve(Response.json({
+        period: { total, breakdowns, unpricedTokens: totalTokens },
+        operations: { range: { ...outcomes, cancelled: 0, superseded: 0, active: 0, durationSamples: 0 } },
+        byTrigger: totalTokens ? [{ key: "ISSUE_PLAN", ...total, unpricedTokens: totalTokens }] : [],
+        daily: totalTokens ? [day] : [], topTasks: [],
+      }));
+    }
     reads.push(["usage", id]);
-    const total = { totalTokens: id === "123" ? 37 : 59, inputTokens: 0, outputTokens: 0, cachedInputTokens: 0 };
-    return Promise.resolve(Response.json({ periods: { day: { total }, week: { total }, month: { total } } }));
+    const total = totals(id === "123" ? 37 : id === "456" ? 59 : 96);
+    const period = { total, breakdowns, unpricedTokens: total.totalTokens, startAt: "2026-11-18T00:00:00+08:00", topTasks: [] };
+    return Promise.resolve(Response.json({ periods: { day: period, week: period, month: period } }));
   }
   if (url.pathname === "/api/gitlab/projects/connect-status") {
     reads.push(["connection", JSON.parse(options.body).projectIds]);
     return Promise.resolve(Response.json({ projects: [{ id: 123, status: "configured", missing: [], botAccessLevel: 30 }] }));
   }
-  if (url.pathname === "/api/profile/integrated") return Promise.resolve(Response.json({
+  if (url.pathname === "/api/projects/connected") return Promise.resolve(Response.json({
     projects: [
       { projectId: 123, path: "sample/frontend/project-123" },
       { projectId: 456, path: "sample/backend/project-456" },
@@ -115,8 +135,28 @@ async function capture(page) {
   if (!response.ok) throw new Error(await response.text());
 }
 
+async function applyDates(from, to) {
+  const dateInputs = [...document.querySelectorAll('.token-custom-range input[type="date"]')];
+  const setDate = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+  for (const [input, date] of dateInputs.map((input, index) => [input, [from, to][index]])) {
+    setDate.call(input, date);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+  await new Promise((resolve) => requestAnimationFrame(resolve));
+  document.querySelector('.token-custom-range button[type="submit"]').click();
+}
+
 try {
   await waitFor(() => summary()?.textContent.includes("test-default") && document.body.textContent.includes("37"), "Direct project usage did not load");
+  await applyDates("2026-11-18", "2026-11-21");
+  await waitFor(() => document.querySelector('[aria-label="区间用量"]')?.textContent.includes("50.0%"), "Project range summary did not load");
+  const hasRange = document.querySelector('.token-custom-range + [role="status"]').textContent.includes("2026-11-18 至 2026-11-21");
+  const unknownPrice = document.querySelector('[aria-label="区间指标"]').textContent.includes("无法估算");
+  await capture("project-usage");
+  await applyDates("2026-11-21", "2026-11-18");
+  await waitFor(() => document.querySelector('.token-custom-range ~ [role="alert"]'), "Inverted dates were not rejected");
+  const keepsValidReport = document.querySelector('[aria-label="区间指标"]').textContent.includes("19");
   const first = summary();
   const pressed = (container) => container.querySelector(".project-star").getAttribute("aria-pressed");
   await waitFor(() => !first.querySelector(".project-star").disabled, "Project header star did not load");
@@ -159,8 +199,9 @@ try {
   summary().querySelector('a[href="/projects"]').click();
   const catalogLink = () => document.querySelector('.project-tree a[href="/profile/123"]');
   await waitFor(() => catalogLink(), "Grouped project directory did not load");
-  const catalog = catalogLink().closest("details").querySelector("summary").textContent === "frontend";
-  const catalogRow = catalogLink().closest("li");
+  const catalogRow = catalogLink().closest("tr");
+  const group = catalogRow.previousElementSibling?.querySelector('button[title="sample/frontend"]');
+  const catalog = group?.getAttribute("aria-expanded") === "true" && group.textContent.includes("frontend");
   const catalogSharedStar = pressed(catalogRow) === "true";
   await waitFor(() => !document.querySelector(".target-picker [aria-busy='true']"), "Project picker did not settle");
   if (document.body.textContent.includes("Fixture endpoint unavailable")) throw new Error("Catalog contains a fixture-only error");
@@ -169,8 +210,37 @@ try {
   await waitFor(() => pressed(catalogRow) === "false", "Project list could not remove a star");
   catalogLink().click();
   await waitFor(() => location.pathname === "/profile/123" && summary()?.textContent.includes("sample/frontend/project-123"), "Catalog project link did not open the matching project");
+  const starRemoved = pressed(summary()) === "false";
+  document.querySelector('.nav-list a[href="/dashboard"]').click();
+  await waitFor(() => document.querySelector('.token-custom-range input[name="from"]'), "Global usage filters did not load");
+  await applyDates("2026-11-18", "2026-11-21");
+  await waitFor(() => document.querySelector('[aria-label="区间指标"]')?.textContent.includes("24"), "Global usage range did not load");
+  const trendRows = () => [...document.querySelectorAll('.token-trend-panel tbody tr')].map((row) =>
+    [...row.children].map((cell) => cell.textContent.trim()));
+  await waitFor(() => document.querySelector('.token-trend-panel canvas'), "The sparse trend did not render");
+  const sparseTrend = trendRows().map(([date, tokens, , cost]) => [date, tokens, cost]);
+  await capture("global-usage");
+  await capture("sparse-trend");
+  await applyDates("2026-12-15", "2026-12-15");
+  await waitFor(() => trendRows()[0]?.[0] === "2026-12-15" && trendRows().length === 1, "The single-day trend did not keep its date");
+  const singleTrend = trendRows()[0].slice(0, 2);
+  await capture("single-trend");
+  await applyDates("2026-01-01", "2026-12-31");
+  await waitFor(() => trendRows()[0]?.[0].startsWith("2026-01-01"), "The long trend did not keep its initial date");
+  const longPoints = trendRows();
+  const longTrend = [longPoints[0][0].slice(0, 10), longPoints.at(-1)[0].slice(-10),
+    longPoints.length <= 40, longPoints.reduce((sum, point) => sum + Number(point[1]), 0)];
+  await capture("long-trend");
+  await applyDates("2026-11-22", "2026-11-23");
+  await waitFor(() => document.querySelector('.token-range-empty'), "The date range did not show an empty card");
+  const isolatedEmpty = !document.querySelector('[aria-label="区间指标"]');
+  await capture("empty-usage");
+  await applyDates("2026-11-25", "2026-11-26");
+  await waitFor(() => document.querySelector('[aria-label="区间指标"]')?.textContent.includes("0.0%"), "A failure without usage disappeared into the empty state");
   await fetch("/receipt", { method: "POST", body: JSON.stringify({
-    tabs, scoped, catalog, catalogSharedStar, starRemoved: pressed(summary()) === "false", source: first.textContent.includes("群组 sample"), repositoryRequests, reads,
+    tabs, scoped, catalog, hasRange, unknownPrice, keepsValidReport, isolatedEmpty, sparseTrend, singleTrend, longTrend,
+    catalogSharedStar, starRemoved,
+    source: first.textContent.includes("群组 sample"), repositoryRequests, reads,
   }) });
 } catch (error) {
   await fetch("/receipt", { method: "POST", body: JSON.stringify({ error: String(error) }) });
@@ -196,6 +266,54 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
       response.writeHead(200, { "content-type": "text/css" }).end(stylesheet);
     } else if (request.url === "/logo.svg" || request.url === "/logo-dark.svg") {
       response.writeHead(200, { "content-type": "image/svg+xml" }).end(request.url === "/logo.svg" ? logo : logoDark);
+    } else if (/^\/star-visual\/(sparse|single|long)-trend$/.test(request.url ?? "")) {
+      const name = request.url!.split("/").at(-1);
+      try {
+        await captureConsoleVisual(profile, origin, "usage", `${name}-narrow.png`, undefined, {
+          width: 390, height: 844, scrollTo: ".token-trend-panel",
+          check: `(() => {
+            const plot = document.querySelector('.token-trend-panel canvas')?.getBoundingClientRect();
+            return Boolean(plot && plot.width > 200 && plot.top >= 0 && plot.bottom <= innerHeight);
+          })()`,
+        });
+        if (name === "long-trend") {
+          await captureConsoleVisual(profile, origin, "usage", "long-trend-hover-narrow.png", undefined, {
+            width: 390, height: 844, scrollTo: ".token-trend-panel", hover: ".token-trend-panel canvas",
+            check: `(() => {
+              const page = document.scrollingElement;
+              const width = page.scrollWidth;
+              const viewport = page.clientWidth;
+              const plot = document.querySelector('.token-trend-panel canvas').getBoundingClientRect();
+              const tooltip = document.querySelector('.token-trend-range-tooltip');
+              const box = tooltip?.getBoundingClientRect();
+              const text = tooltip?.textContent ?? '';
+              const complete = text.includes('2026-06-30 至 2026-07-09') && text.includes('Token');
+              const contained = box && box.width > 0 && box.left >= plot.left - 1 && box.right <= plot.right + 1 &&
+                box.top >= plot.top - 1 && box.bottom <= plot.bottom + 1;
+              const measurements = { scrollWidth: width, clientWidth: viewport, innerWidth,
+                tooltipLeft: box?.left, tooltipRight: box?.right, tooltipTop: box?.top, tooltipBottom: box?.bottom,
+                plotLeft: plot.left, plotRight: plot.right, plotTop: plot.top, plotBottom: plot.bottom };
+              if (width === viewport && complete && contained) return { measurements };
+              return 'Long-range hover cut off trend information ' + JSON.stringify({ measurements, text });
+            })()`,
+          });
+        }
+        response.writeHead(204).end();
+      } catch (error) {
+        response.writeHead(500).end(String(error));
+      }
+    } else if (request.url === "/star-visual/project-usage" || request.url === "/star-visual/global-usage" || request.url === "/star-visual/empty-usage") {
+      const name = request.url.split("/").at(-1);
+      try {
+        const result = name === "empty-usage" ? ".token-range-empty" : '[aria-label="区间指标"]';
+        const check = `document.querySelector('.token-custom-range').getBoundingClientRect().right <= innerWidth
+          && Boolean(document.querySelector(${JSON.stringify(result)}))`;
+        await captureConsoleVisual(profile, origin, "usage", `${name}-desktop.png`, undefined, { width: 1440, height: 900, check });
+        await captureConsoleVisual(profile, origin, "usage", `${name}-narrow.png`, undefined, { width: 390, height: 844, check });
+        response.writeHead(204).end();
+      } catch (error) {
+        response.writeHead(500).end(String(error));
+      }
     } else if (request.url === "/star-visual/project-detail" || request.url === "/star-visual/project-list") {
       const name = request.url.split("/").at(-1);
       try {
@@ -234,8 +352,14 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No project-home browser receipt")), 22_000); }),
     ])).toEqual({
       tabs: [["/rules", true], ["/settings", true], ["/connection", true], ["", true], ["/usage", true]],
-      scoped: true, catalog: true, catalogSharedStar: true, starRemoved: true, source: true, repositoryRequests: ["GET"],
-      reads: [["usage", "123"], ["connection", [123]], ["usage", "123"], ["usage", "456"]],
+      scoped: true, catalog: true, hasRange: true, unknownPrice: true, keepsValidReport: true, isolatedEmpty: true,
+      sparseTrend: [["2026-11-18", "0", "—"], ["2026-11-19", "24", "无法估算"], ["2026-11-20", "0", "—"], ["2026-11-21", "0", "—"]],
+      singleTrend: ["2026-12-15", "24"], longTrend: ["2026-01-01", "2026-12-31", true, 24],
+      catalogSharedStar: true, starRemoved: true, source: true, repositoryRequests: ["GET"],
+      reads: [["usage", "123"], ["usage-range", "123", "2026-11-18", "2026-11-21"], ["connection", [123]], ["usage", "123"], ["usage", "456"],
+        ["usage", null], ["usage-range", null, "2026-11-18", "2026-11-21"], ["usage-range", null, "2026-12-15", "2026-12-15"],
+        ["usage-range", null, "2026-01-01", "2026-12-31"], ["usage-range", null, "2026-11-22", "2026-11-23"],
+        ["usage-range", null, "2026-11-25", "2026-11-26"]],
     });
   } finally {
     clearTimeout(timer);

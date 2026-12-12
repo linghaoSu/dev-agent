@@ -2,13 +2,10 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import http from "node:http";
 import type { Readable } from "node:stream";
-import type { RunnerExecutionCheckpoint } from "@ci-agent/shared";
-import type { AxTaskRef } from "@ci-agent/runner/src/ax/client.ts";
-import type { AxGuestClient, AxProcess } from "@ci-agent/runner/src/ax/guest.ts";
-import { axExecutionDirectory, withAxNodeGypCache, planAxExecution, uploadAxExecution, startAxExecution, isAxReadFileNotFoundError, type AxExecutionUpload, type AxPrivateFile } from "@ci-agent/runner/src/ax/execution.ts";
-import { CodexControlledBridgeClient, codexBridgeBindingHash, codexControlledNativeCommand, type CodexBridgeBinding, type CodexBridgeLaunch,
-  type CodexBridgeJournalRecord, type CodexBridgeOperation, type CodexBridgeProcessBirth, type CodexBridgeStatus, type CodexBridgeTransport, type CodexBridgeQuietFence, type CodexBridgeExecutionExit } from "@ci-agent/runner/src/codex-controlled-bridge.ts";
-import { assertRunnerExecutionCheckpoint, type TaskQueueStore } from "./store.ts";
+import { controlledExecutionDirectory, planControlledExecution, withControlledNodeGypCache,
+  type ControlledTaskRef, type ControlledUpload, type ControlledPrivateFile } from "./runtime/controlled-execution-plan.ts";
+import { CodexControlledBridgeClient, CONTROLLED_SINGLE_THREAD_BRIDGE_HASH, codexBridgeBindingHash, codexControlledNativeCommand, type CodexBridgeBinding, type CodexBridgeLaunch,
+  type CodexBridgeJournalRecord, type CodexBridgeOperation, type CodexBridgeProcessBirth, type CodexBridgeStatus, type CodexBridgeTransport, type CodexBridgeQuietFence, type CodexBridgeStopFence, type CodexBridgeExecutionExit } from "@ci-agent/runner/src/codex-controlled-bridge.ts";
 import { isBootstrapNotification, taskControlHash, type PrismaTaskControlStore, type TaskControlClaim, type TaskControlLaunch, type TaskControlNative } from "./task-control.ts";
 import { createCodexControlledEnvironment, codexControlledEnvironmentFile } from "../../../docker/codex-controlled-environment.mjs";
 import { controlledRequestEnvironment } from "./runtime/controlled-request-environment.ts";
@@ -29,7 +26,7 @@ export const CONTROLLED_BOOTSTRAP_RECEIPT_MS = 60_000;
 // This exception depends on these audited modules' guard-before-launch and
 // exclusive started/private-directory creation order. Unknown images retain.
 export const CONTROLLED_BOOTSTRAP_FAILURE_PINS = {
-  bridgeModuleHash: "99f531563ad7c05b08f17cccd7e1846ffa60ab80063a3cfa2fe692d9a504667e",
+  bridgeModuleHash: "1339390315bed94734bfda0b02b87a8a6f1d7871b5a981680c5ae24edefb10d2",
   executeModuleHash: "661db36f54d384ecf0b76278e4d6c2274e1e94213668b560f0a4b08cc6e1d331",
   environmentModuleHash: "d49bd185343d7fba0f9ac13afc710398edc50af93b190066e3b5de3b799a717e",
 } as const;
@@ -42,7 +39,11 @@ function hasAuditedBootstrapPins(pins: ControlledRuntimePins): boolean {
     "12c75e4441991ce60fa1553ecb8806126abb4924c4ebffefd05d5aef13f9c5b9",
     "dbd50a1e1e6e95a6a7907c5078b690c3380ceaf6d1ef5efdd20a6f3f8f7a19ef",
   ];
-  if (pins.bridgeModuleHash !== CONTROLLED_BOOTSTRAP_FAILURE_PINS.bridgeModuleHash) return false;
+  const auditedBridges = [CONTROLLED_BOOTSTRAP_FAILURE_PINS.bridgeModuleHash, CONTROLLED_SINGLE_THREAD_BRIDGE_HASH,
+    "489edc06ed4d6bb9e48049db6d05663b6343c6a687dcb2a6e19bdad1d5d928f7",
+    "6e9ea395c10cf3cd3c5c198a5c5dedbe3f89cc5a6e85510e3fc72e4847e4becd",
+    "99f531563ad7c05b08f17cccd7e1846ffa60ab80063a3cfa2fe692d9a504667e"];
+  if (!auditedBridges.includes(pins.bridgeModuleHash)) return false;
   if (pins.environmentModuleHash === CONTROLLED_BOOTSTRAP_FAILURE_PINS.environmentModuleHash ||
       pins.environmentModuleHash === "dc59cd51d06d96de94960b1ab3474c59b16e952041d383e25babd8d9d638adb2") {
     return pins.executeModuleHash === CONTROLLED_BOOTSTRAP_FAILURE_PINS.executeModuleHash;
@@ -86,7 +87,7 @@ export interface ControlledRuntimeReservations {
    * collecting a prebootstrap stop proof and again before its durable CAS. */
   assertBootstrapFailureScope?(launch: TaskControlLaunch): Promise<void>;
 }
-export interface PreparedControlledRuntime { plan: ControlledRuntimePlan; upload: AxExecutionUpload }
+export interface PreparedControlledRuntime { plan: ControlledRuntimePlan; upload: ControlledUpload }
 
 /** Mandatory durable CAS (live Task claim, immutable launch, monotone revision).
  * In particular Docker callers must wire a durable TaskControl aggregate; no
@@ -98,11 +99,11 @@ export interface ControlledRuntimePersistence {
 }
 
 export function prepareControlledRuntime(input: {
-  backend: "ax" | "docker"; route: AxTaskRef | ControlledDockerTarget;
+  backend: "ax" | "docker"; route: ControlledTaskRef | ControlledDockerTarget;
   binding: Omit<CodexBridgeBinding, "home">; executionRoot: string; executionId: string;
   executable: string; executableHash: string; sandbox: CodexBridgeLaunch["sandbox"];
   reasoningEffort?: CodexBridgeLaunch["reasoningEffort"];
-  pins: ControlledRuntimePins; isolationPolicy: ControlledRuntimeIsolationPolicy; privateFiles?: AxPrivateFile[]; sourceWorkspacePath?: string;
+  pins: ControlledRuntimePins; isolationPolicy: ControlledRuntimeIsolationPolicy; privateFiles?: ControlledPrivateFile[]; sourceWorkspacePath?: string;
   writeScope?: TaskControlLaunch["writeScope"];
   /** Internal Worker input, sealed in a fixed private file; never a CLI/env API. */
   environment?: Record<string, string>;
@@ -119,7 +120,7 @@ export function prepareControlledRuntime(input: {
     || !["default", "copilot", "custom"].includes(binding.provider)
     || !Number.isSafeInteger(binding.userId) || binding.userId < 1
     || [binding.taskId, binding.credentialId, binding.model, binding.modelProvider].some(v => !v || Buffer.byteLength(v) > 256 || /[\x00-\x1f\x7f]/.test(v))) fail("invalid_prepared_runtime");
-  const directory = axExecutionDirectory(input.executionRoot, input.executionId);
+  const directory = controlledExecutionDirectory(input.executionRoot, input.executionId);
   if (directory === binding.cwd || directory.startsWith(`${binding.cwd}/`) || binding.cwd.startsWith(`${directory}/`)) fail("private_state_inside_workspace");
   const root = path.posix.join(directory, "private", "bridge"), home = path.posix.join(directory, "private", "home");
   const bridgeBinding = { ...binding, home };
@@ -156,11 +157,11 @@ export function prepareControlledRuntime(input: {
   assertIsolationPolicy(input.isolationPolicy, input.backend, docker);
   // The same sealed on-disk ax-execute protocol works in a dedicated Docker
   // container. Its synthetic TaskRef is never sent to an AX service.
-  const task = input.backend === "ax" ? input.route as AxTaskRef : { name: "controlled-docker", atespace: "docker" };
+  const task = input.backend === "ax" ? input.route as ControlledTaskRef : { name: "controlled-docker", atespace: "docker" };
   const daemon = ["node", BRIDGE, "daemon", "--root", root];
   const transport = capsule && controlledRequestEnvironment(capsule, envScope);
-  const upload = planAxExecution(task, { executionId: input.executionId, workspace: input.executionRoot, cwd: binding.cwd,
-    command: input.backend === "ax" ? withAxNodeGypCache(daemon, home, path.posix.join(home, ".cache")) : daemon,
+  const upload = planControlledExecution(task, { executionId: input.executionId, workspace: input.executionRoot, cwd: binding.cwd,
+    command: input.backend === "ax" ? withControlledNodeGypCache(daemon, home, path.posix.join(home, ".cache")) : daemon,
     ...(transport ? { env: transport } : {}),
     ...(input.socksProxyUrl !== undefined ? { socksProxyUrl: input.socksProxyUrl } : {}), privateFiles: [
       { path: "bridge/launch.json", content: JSON.stringify(bridgeLaunch) },
@@ -180,49 +181,6 @@ export function prepareControlledRuntime(input: {
       initialize: { opId: initializeId, bodyHash: taskControlHash({ version: 1, bindingHash, kind: "initialize", opId: initializeId }) },
       threadStart: { opId: threadId, bodyHash: taskControlHash({ version: 1, bindingHash, kind: "thread-start", opId: threadId }) },
     } } };
-}
-
-/** JSON extension remains private and passes the original AX checkpoint/claim
- * CAS. It is never used for a Docker task, whose checkpoint type is AX-only. */
-export function createAxControlledPersistence(input: {
-  store: Pick<TaskQueueStore, "getTask" | "checkpointRunnerExecution">; claim: TaskControlClaim;
-  registerLaunch: ControlledRuntimePersistence["registerLaunch"];
-}): ControlledRuntimePersistence {
-  type Checkpoint = RunnerExecutionCheckpoint & { controlledRuntime?: ControlledRuntimeRecord };
-  async function readCheckpoint(): Promise<Checkpoint | undefined> {
-    const task = await input.store.getTask(input.claim.taskId);
-    if (!task || task.status !== "RUNNING" || task.runOwner !== input.claim.runOwner || !(Date.parse(task.runClaimUntil ?? "") > Date.now())) fail("live_task_claim_required");
-    const checkpoint = task.runnerExecution as Checkpoint | undefined;
-    if (checkpoint && !checkpoint.controlledRuntime && checkpoint.phase !== "exited") fail("existing_execution_not_controlled");
-    if (checkpoint && !checkpoint.controlledRuntime) {
-      try { assertRunnerExecutionCheckpoint(checkpoint, { ...checkpoint, revision: checkpoint.revision + 1 }); }
-      catch { fail("existing_execution_unconfirmed"); }
-      if (!checkpoint.controlledRuntime && checkpoint.exitCode !== 0) fail("existing_execution_unconfirmed");
-    }
-    return checkpoint;
-  }
-  return {
-    registerLaunch: input.registerLaunch,
-    async read() { const value = await readCheckpoint(); return value?.controlledRuntime ? { revision: value.revision, record: structuredClone(value.controlledRuntime) } : undefined; },
-    async compareAndSet(expectedRevision, record) {
-      const previous = await readCheckpoint();
-      const replacesExited = previous && !previous.controlledRuntime && previous.phase === "exited" && expectedRevision === undefined;
-      if (record.plan.launch.backend !== "ax" || record.plan.launch.taskId !== input.claim.taskId
-        || (!replacesExited && previous?.revision !== expectedRevision)
-        || (replacesExited && (record.phase !== "prepared" || record.processId || record.shutdown
-          || previous.execution.task.name !== record.plan.execution.task.name || previous.execution.task.atespace !== record.plan.execution.task.atespace
-          || previous.execution.executionId === record.plan.execution.executionId))) fail("runtime_cas_rejected");
-      assertControlledRuntimeTransition(previous?.controlledRuntime, record);
-      const baselineRevision = replacesExited ? previous.revision : expectedRevision;
-      const checkpoint: Checkpoint = { backend: "ax", revision: (baselineRevision ?? -1) + 1, execution: record.plan.execution,
-        phase: record.phase, ...(record.processId ? { processId: record.processId } : {}),
-        offsets: record.bootstrapFailure?.owner.offsets ?? record.shutdown?.receipt?.owner.offsets ?? (replacesExited ? { stdout: 0, stderr: 0 } : previous?.offsets) ?? { stdout: 0, stderr: 0 },
-        ...(record.phase==="exited"?{exitCode:(record.bootstrapFailure?.owner ?? record.shutdown!.receipt!.owner).exitCode}:{}),controlledRuntime: structuredClone(record) };
-      const task = await input.store.checkpointRunnerExecution({ ...input.claim, expectedRevision: baselineRevision ?? -1, checkpoint });
-      if (!task) fail("runtime_cas_rejected");
-      return { revision: checkpoint.revision, record: structuredClone(record) };
-    },
-  };
 }
 
 /** Docker uses the TaskControl aggregate's own runtime revision. The original
@@ -259,148 +217,10 @@ export interface ControlledRuntimeTransport {
   readBootstrapFailure?(plan: ControlledRuntimePlan, processId: string): Promise<Omit<ControlledRuntimeBootstrapFailure, "census"> | undefined>;
   bridge(plan: ControlledRuntimePlan): CodexBridgeTransport;
   censusPair(plan: ControlledRuntimePlan): Promise<ControlledHelperReceipt>;
-  writerHeadProbe?(plan: ControlledRuntimePlan, input: import("./runtime/ax/workspace/ax-workspace-types.ts").AxWorkspaceOperationInput): Promise<ControlledHelperReceipt>;
   assertWriterHeadPins?(plan: ControlledRuntimePlan): Promise<void>;
 }
 
 const ownerCommand = (plan: ControlledRuntimePlan) => ["node", EXECUTE, plan.execution.requestPath, plan.execution.directory, plan.execution.requestHash];
-function assertProcess(actual: AxProcess, processId: string, command: readonly string[]) {
-  if (actual.processId !== processId || !actual.command || !same(actual.command, command) || !Number.isSafeInteger(actual.pid) || actual.pid! < 1) fail("process_identity_unconfirmed");
-}
-/** Our helpers report failures as one {"kind":"error","code":...} line; keep
- * only that fixed identifier so a retained launch names the failed check. */
-function helperFailureCode(stderr: string): string {
-  try {
-    const value = JSON.parse(stderr.trim().split("\n")[0] ?? "");
-    // A Node system error carries its errno name (ENOENT); keep it, lowercased.
-    const code = typeof value?.code === "string" && /^E[A-Z0-9]{1,23}$/.test(value.code) ? value.code.toLowerCase() : value?.code;
-    if (value?.kind === "error" && typeof code === "string" && /^[a-z][a-z0-9_]{0,47}$/.test(code)) return `helper_failed_${code}`;
-  } catch { /* not a structured helper error */ }
-  return "helper_exit_unconfirmed";
-}
-
-export function createAxControlledTransport(guest: AxGuestClient, input: {
-  /** Prepared source/route/image/helper pins verified by the existing backend wrapper. */
-  assertPrepared(plan: ControlledRuntimePlan): Promise<void>; ownerTimeoutMs: number;
-}): ControlledRuntimeTransport {
-  const checkWriterPins = async (plan: ControlledRuntimePlan) => {
-    const pins = plan.pins.gitProof; if (!pins) fail("writer_git_pins_required");
-    for (const [filename, expected] of [["/opt/ci-agent/ax-workspace.mjs", pins.workspaceModuleHash], ["/usr/bin/git", pins.gitExecutableHash],
-      ["/usr/local/bin/node", plan.isolationPolicy.nodeExecutableHash], [BRIDGE, plan.pins.bridgeModuleHash], [CENSUS, plan.pins.censusModuleHash]]) {
-      const digest = createHash("sha256"); let size = 0;
-      for await (const chunk of guest.readFile(plan.execution.task, filename)) { size += chunk.length; if (size > 512 * 1024 * 1024) fail("writer_git_pin_changed"); digest.update(chunk); }
-      if (digest.digest("hex") !== expected) fail("writer_git_pin_changed");
-    }
-  };
-  const helper = async (plan: ControlledRuntimePlan, command: readonly string[], stdin?: string): Promise<ControlledHelperReceipt> => {
-    await input.assertPrepared(plan);
-    const actual = await guest.startProcess(plan.execution.task, { command: [...command], cwd: plan.launch.cwd, timeoutMs: 15_000, stdin: stdin !== undefined });
-    assertProcess(actual, actual.processId, command);
-    if (stdin !== undefined) await guest.writeProcessInput(plan.execution.task, actual.processId, stdin, { close: true });
-    let stdout = "", stderrBytes = 0, stderrHead = "";
-    await guest.followProcess(plan.execution.task, actual.processId, { timeoutMs: 15_000, onOutput(stream, chunk) {
-      if (stream === "stdout") stdout += Buffer.from(chunk).toString("utf8");
-      else { stderrBytes += Buffer.byteLength(chunk); if (stderrHead.length < 512) stderrHead += Buffer.from(chunk).toString("utf8").slice(0, 512); }
-      if (Buffer.byteLength(stdout) + stderrBytes > OUTPUT_LIMIT) fail("helper_output_limit");
-    } });
-    const exit = await guest.getProcess(plan.execution.task, actual.processId);
-    assertProcess(exit, actual.processId, command);
-    if (exit.pid !== actual.pid || exit.state !== "PROCESS_STATE_EXITED" || exit.exitCode !== 0 || stderrBytes) fail(helperFailureCode(stderrHead));
-    return { processId: exit.processId, pid: exit.pid, command, exitCode: exit.exitCode, stdout };
-  };
-  return {
-    backend: "ax", assertTarget: input.assertPrepared,
-    assertWriterHeadPins: checkWriterPins,
-    writerHeadProbe: async (plan, input) => {
-      await checkWriterPins(plan); const receipt = await helper(plan, ["/usr/local/bin/node", "/opt/ci-agent/ax-workspace.mjs", "controlled-probe", "/workspace"], JSON.stringify(input));
-      await checkWriterPins(plan); return receipt;
-    },
-    upload: prepared => uploadAxExecution(guest, prepared.upload),
-    async startOwner(plan) {
-      const actual = await startAxExecution(guest, plan.execution, input.ownerTimeoutMs);
-      assertProcess(actual, actual.processId, ownerCommand(plan));
-      if (actual.state !== "PROCESS_STATE_RUNNING") fail("owner_not_running");
-      return { processId: actual.processId, pid: actual.pid };
-    },
-    async inspectOwner(plan, processId) {
-      const actual = await guest.getProcess(plan.execution.task, processId); assertProcess(actual, processId, ownerCommand(plan));
-      return { running: actual.state === "PROCESS_STATE_RUNNING", pid: actual.pid };
-    },
-    async readOwnerExit(plan,processId){
-      await input.assertPrepared(plan);
-      const actual=await guest.getProcess(plan.execution.task,processId);assertProcess(actual,processId,ownerCommand(plan));
-      if(actual.state!=="PROCESS_STATE_EXITED") return undefined;
-      const client=new CodexControlledBridgeClient(plan.root,plan.bridgeLaunch.binding,async invocation=>(await helper(plan,invocation.argv,invocation.stdin)).stdout);
-      const result=await client.readExecutionExit(plan.execution.executionId,plan.execution.requestHash);
-      if(!result) return undefined;
-      if(result.exitCode!==actual.exitCode) fail("owner_exit_receipt_changed");
-      return {...result,processId};
-    },
-    async readBootstrapFailure(plan, processId) {
-      await input.assertPrepared(plan);
-      if (!hasAuditedBootstrapPins(plan.pins)) return undefined;
-      const actual = await guest.getProcess(plan.execution.task, processId);
-      assertProcess(actual, processId, ownerCommand(plan));
-      if (actual.state !== "PROCESS_STATE_EXITED" || actual.exitCode !== 1) return undefined;
-      const read = async (filename: string, limit = 16_384) => {
-        const parts: Buffer[] = []; let length = 0;
-        for await (const chunk of guest.readFile(plan.execution.task, filename)) {
-          length += chunk.length; if (length > limit) fail("bootstrap_failure_read_limit"); parts.push(Buffer.from(chunk));
-        }
-        return Buffer.concat(parts);
-      };
-      const absent = async (filename: string) => {
-        try { await read(filename, 1); }
-        catch (error) { if (isAxReadFileNotFoundError(error)) return; throw error; }
-        fail("bootstrap_launch_evidence_present");
-      };
-      // ReadFile has no stat API. These fixed NOT_FOUND observations alone do
-      // not authorize stop: the caller also proves exclusive namespace absence.
-      for (const filename of BOOTSTRAP_ABSENCE) await absent(path.posix.join(plan.root, filename));
-      for (const [filename, expected] of [[BRIDGE, plan.pins.bridgeModuleHash], [EXECUTE, plan.pins.executeModuleHash],
-        ["/opt/ci-agent/codex-controlled-environment.mjs", plan.pins.environmentModuleHash], [CENSUS, plan.pins.censusModuleHash],
-        ["/usr/local/bin/node", plan.isolationPolicy.nodeExecutableHash]] as const) {
-        if (hashBytes(await read(filename, 128 * 1024 * 1024)) !== expected) fail("bootstrap_failure_pin_changed");
-      }
-      const requestBytes = await read(plan.execution.requestPath, 128 * 1024 * 1024);
-      if (hashBytes(requestBytes) !== plan.execution.requestHash) fail("bootstrap_failure_request_changed");
-      let request: any; try { request = JSON.parse(requestBytes.toString("utf8")); } catch { fail("bootstrap_failure_request_changed"); }
-      const daemon = ["node", BRIDGE, "daemon", "--root", plan.root];
-      if (request.version !== 1 || request.executionId !== plan.execution.executionId || request.cwd !== plan.launch.cwd
-        || request.stdinMode !== undefined || request.stdinFile !== undefined || request.stdinSha256 !== undefined
-        || request.playwright !== undefined
-        || !same(request.command, withAxNodeGypCache(daemon, plan.launch.home, path.posix.join(plan.launch.home, ".cache")))
-        || !Array.isArray(request.files)) fail("bootstrap_failure_request_changed");
-      const launchFile = request.files.filter((file: any) => file.path === "bridge/launch.json");
-      const launchBytes = await read(path.posix.join(plan.root, "launch.json"));
-      if (launchFile.length !== 1 || !same(JSON.parse(launchBytes.toString("utf8")), plan.bridgeLaunch)
-        || Buffer.from(launchFile[0].content, "base64").compare(launchBytes) !== 0) fail("bootstrap_failure_launch_changed");
-      const started = await read(path.posix.join(plan.execution.directory, "started.json"));
-      const result = await read(path.posix.join(plan.execution.directory, "result.json"));
-      const stdout = await read(path.posix.join(plan.execution.directory, "stdout.log"));
-      const stderr = await read(path.posix.join(plan.execution.directory, "stderr.log"));
-      let reason: ControlledRuntimeBootstrapFailure["reason"];
-      try { reason = JSON.parse(stderr.toString("utf8")).code; } catch { fail("bootstrap_failure_guard_unconfirmed"); }
-      const evidence: Omit<ControlledRuntimeBootstrapFailure, "census"> = {
-        version: 1, reason, ownerPid: actual.pid!, owner: { processId, executionId: plan.execution.executionId, requestHash: plan.execution.requestHash,
-          exitCode: 1, resultHash: hashBytes(result), offsets: { stdout: stdout.length, stderr: stderr.length } },
-        startedHash: hashBytes(started), stdoutHash: hashBytes(stdout), stderrHash: hashBytes(stderr), readFileAbsence: [...BOOTSTRAP_ABSENCE],
-      };
-      assertBootstrapFailureArtifacts(plan, processId, evidence);
-      const after = await guest.getProcess(plan.execution.task, processId);
-      assertProcess(after, processId, ownerCommand(plan));
-      if (!same(actual, after)) fail("bootstrap_failure_owner_changed");
-      await input.assertPrepared(plan);
-      return evidence;
-    },
-    bridge: plan => async invocation => {
-      if (!same(invocation.argv, ["node", BRIDGE, "client", "--root", plan.root])) fail("fixed_helper_required");
-      return (await helper(plan, invocation.argv, invocation.stdin)).stdout;
-    },
-    censusPair: plan => helper(plan, ["node", CENSUS, "census-pair"]),
-  };
-}
-
 const exactKeys = (value: object, keys: readonly string[]) => Object.keys(value).every(key => keys.includes(key));
 // Codex 0.160 startup metadata is not a turn or a process/write receipt. It may
 // precede the first thread ACK; it does not replace the independent census or
@@ -440,7 +260,7 @@ function assertIsolationRoles(record: ControlledRuntimeRecord): void {
     || !!roles.anchor !== !!policy.anchor) fail("invalid_isolation_roles");
   const expected: Array<[ControlledProcessReference, readonly string[], string]> = [
     [roles.pid1.reference, policy.pid1.command, policy.pid1.executableHash],
-    [roles.native, codexControlledNativeCommand(record.plan.bridgeLaunch.executable), record.plan.launch.executableHash],
+    [roles.native, codexControlledNativeCommand(record.plan.bridgeLaunch.executable, record.plan.pins.bridgeModuleHash), record.plan.launch.executableHash],
     [roles.daemon, ["node", BRIDGE, "daemon", "--root", record.plan.root], policy.nodeExecutableHash],
     [roles.executionWrapper, ownerCommand(record.plan), policy.nodeExecutableHash],
     ...(policy.anchor ? [[roles.anchor!, policy.anchor.command, policy.anchor.executableHash] as [ControlledProcessReference, readonly string[], string]] : []),
@@ -485,7 +305,8 @@ function assertShutdown(record:ControlledRuntimeRecord){
       || stop.failure.reason !== "writer_head_fenced_handoff" || !exactKeys(stop.failure,["reason","hash"]) || !digest(stop.failure.hash) || stop.quietFence?.epoch!==0 : !digest(stop.completionHash))
     || !exactKeys(stop,["opId","bodyHash",...(stop.failure?["failure"]:["completionHash"]),"quietFence","state","receipt"]) || !["DISPATCHING","UNKNOWN","CONFIRMED"].includes(stop.state)) fail("invalid_shutdown_intent");
   const fence=stop.quietFence;
-  if(!fence || !exactKeys(fence,["journalCursor","turnEndReceiptHash","turnId","epoch","threadId","nativeBirthHash"])
+  const terminal = fence?.terminalOnly === true && record.plan.launch.backend === "ax" && !stop.failure;
+  if(!fence || !exactKeys(fence,["journalCursor","turnEndReceiptHash","turnId","epoch","threadId","nativeBirthHash",...(terminal?["terminalOnly"]:[])])
     || typeof fence.journalCursor!=="string" || !/^(0|[1-9][0-9]{0,8})$/.test(fence.journalCursor) || Number(fence.journalCursor)>64*1024*1024
     || !Number.isSafeInteger(fence.epoch)||fence.epoch<0 || !fence.turnId || /[\x00-\x1f\x7f]/.test(fence.turnId) || fence.turnId.length>256
     || !digest(fence.turnEndReceiptHash) || fence.threadId!==record.frozen.native.threadId || fence.nativeBirthHash!==record.frozen.native.birthTime
@@ -736,7 +557,7 @@ export class ControlledTaskRuntimeFactory {
       || !same(status.native.birth, expectedBirth)) fail("bootstrap_native_changed");
     const started = records.filter(row => row.kind === "native-started");
     if (started.length !== 1 || started[0].pid !== status.native.pid || !same(started[0].birth, expectedBirth)
-      || started[0].argvHash !== taskControlHash(codexControlledNativeCommand(this.plan.bridgeLaunch.executable))) fail("journal_launch_identity_unconfirmed");
+      || started[0].argvHash !== taskControlHash(codexControlledNativeCommand(this.plan.bridgeLaunch.executable, this.plan.pins.bridgeModuleHash))) fail("journal_launch_identity_unconfirmed");
     const intent = this.plan.bootstrap[stage], kind = stage === "initialize" ? "initialize" : "thread-start";
     const observed = status.operations?.find(row => row.opId === intent.opId);
     if (observed && (observed.kind !== kind || observed.bodyHash !== intent.bodyHash || ["REJECTED", "UNKNOWN"].includes(observed.state))) fail("bootstrap_not_acknowledged");
@@ -793,8 +614,19 @@ export class ControlledTaskRuntimeFactory {
 
   private async freezeObserved(snapshot: ControlledRuntimeSnapshot): Promise<ControlledRuntimeSnapshot> {
     const client = this.client(), status = await client.status();
+    const savedNative = snapshot.record.frozen;
+    if (savedNative && status.runtime === "UNKNOWN" && status.code === "bridge_unavailable") fail("bridge_unavailable");
+    if (savedNative && status.runtime === "UNKNOWN" && status.threadId === savedNative.native.threadId &&
+      status.native?.pid === savedNative.native.pid && validBirth(status.native.birth) && same(status.native.birth, savedNative.nativeBirth)) {
+      // A fault on the original, already frozen runtime is distinct from an
+      // unconfirmed bootstrap. Preserve the reason without authorizing replay.
+      if (status.code === "native_turn_binding_mismatch" || status.code === "unsupported_native_server_request"
+        || status.code?.startsWith("native_child_")) fail(status.code);
+      if (status.native.exit) fail("controlled_native_exited");
+      fail("controlled_runtime_unknown");
+    }
     if (status.runtime !== "LIVE" || status.native?.exit || !validBirth(status.native?.birth) || status.native?.pid !== status.native?.birth.pid
-      || !status.threadId || (!snapshot.record.frozen && status.activeTurnId)) fail("bootstrap_identity_unconfirmed");
+      || !status.threadId || (!savedNative && status.activeTurnId)) fail("bootstrap_identity_unconfirmed");
     const observedNative = status.native!;
     if (snapshot.record.frozen && (!same(observedNative.birth, snapshot.record.frozen.nativeBirth)
       || status.threadId !== snapshot.record.frozen.native.threadId)) fail("native_identity_changed");
@@ -816,7 +648,7 @@ export class ControlledTaskRuntimeFactory {
       && value.bodyHash === this.plan.bootstrap.threadStart.bodyHash && value.state === "ACKNOWLEDGED" && value.threadId === status.threadId);
     const daemonBirth = ready?.daemon as CodexBridgeProcessBirth | undefined;
     if (!validBirth(daemonBirth) || !threadReceipt || !started || started.pid !== observedNative.pid || !same(started.birth, observedNative.birth)
-      || started.argvHash !== taskControlHash(codexControlledNativeCommand(this.plan.bridgeLaunch.executable))) fail("journal_launch_identity_unconfirmed");
+      || started.argvHash !== taskControlHash(codexControlledNativeCommand(this.plan.bridgeLaunch.executable, this.plan.pins.bridgeModuleHash))) fail("journal_launch_identity_unconfirmed");
     const native: TaskControlNative = { processId: record.processId!, pid: observedNative.pid, birthTime: taskControlHash(observedNative.birth),
       threadId: status.threadId, model: this.plan.launch.model, modelProvider: this.plan.launch.modelProvider, cwd: this.plan.launch.cwd,
       executableHash: this.plan.launch.executableHash };
@@ -897,7 +729,7 @@ export class ControlledTaskRuntimeFactory {
     const receipt = await this.transport.censusPair(this.plan);
     const { pair, first, a, b, fixed, policy, pid1, anchor, collectorRef, collector } = parseCensus(this.plan, receipt);
     const frozen = snapshot.record.frozen!;
-    const native = stopped?snapshot.record.isolationRoles!.native:fixed(frozen.native.pid, codexControlledNativeCommand(this.plan.bridgeLaunch.executable), this.plan.launch.executableHash);
+    const native = stopped?snapshot.record.isolationRoles!.native:fixed(frozen.native.pid, codexControlledNativeCommand(this.plan.bridgeLaunch.executable, this.plan.pins.bridgeModuleHash), this.plan.launch.executableHash);
     const daemon = stopped?snapshot.record.isolationRoles!.daemon:fixed(frozen.daemonBirth.pid, ["node", BRIDGE, "daemon", "--root", this.plan.root], policy.nodeExecutableHash);
     if (!same(native.birth, frozen.nativeBirth) || !same(daemon.birth, frozen.daemonBirth)) fail("native_identity_changed");
     const wrappers = a.filter(row => row.commandHash === taskControlHash(ownerCommand(this.plan)));
@@ -956,33 +788,10 @@ export class ControlledTaskRuntimeFactory {
 
   /** The final AUTO marker remains owned by TaskControl/Worker. This method
    * stops its already-bound runtime only; it never reports or releases locks. */
-  finalizeCompleted(input:{completionHash:string;quietFence:CodexBridgeQuietFence}):Promise<ControlledRuntimeSnapshot>{
+  finalizeCompleted(input:{completionHash:string;quietFence:CodexBridgeStopFence}):Promise<ControlledRuntimeSnapshot>{
     return this.finalizeTerminal(input);
   }
 
-  /** Fixed readonly image helper, bracketed by frozen native status/censuses.
-   * No business checkpoint, reservation binding or native turn is replaced. */
-  probeWriterHead(config: import("./runtime/ax/workspace/ax-workspace-types.ts").AxWorkspaceOperationInput["config"]): Promise<import("./runtime/ax/workspace/ax-workspace-types.ts").ControlledMrLocalProof> {
-    return this.serial(async () => {
-      const snapshot = await this.checked(), scope = this.plan.launch.writeScope;
-      if (!scope || !this.plan.pins.gitProof || !snapshot.record.frozen || !snapshot.record.isolationRoles || !this.transport.writerHeadProbe || !this.transport.assertWriterHeadPins) fail("fenced_writer_required");
-      await this.transport.assertWriterHeadPins(this.plan);
-      const client = this.client(), before = await client.status();
-      if (before.runtime !== "LIVE" || before.activeTurnId || !before.turnObservation?.turnEnded || before.turnObservation.activeToolItems.length
-        || before.turnObservation.unknownNativeRequests || before.turnObservation.unsupportedChildThreads) fail("turn_not_ready_for_census");
-      const first = await this.censusEvidence(snapshot);
-      const receipt = await this.transport.writerHeadProbe(this.plan, { config, operation: { kind: "controlledMrPostflight", workspacePath: this.plan.launch.cwd, scope } });
-      const second = await this.censusEvidence(snapshot), after = await client.status();
-      await this.transport.assertWriterHeadPins(this.plan);
-      if (!same(before, after) || !same(first.roles, second.roles)) fail("journal_changed_during_writer_probe");
-      let result: any; try { result = JSON.parse(receipt.stdout); } catch { fail("writer_head_proof_required"); }
-      const local = result?.value;
-      if (receipt.exitCode !== 0 || result?.version !== 1 || result.kind !== "controlledMrPostflight" || !local
-        || local.baseSha !== scope.headSha || local.sourceProjectId !== scope.sourceProjectId || local.sourceBranch !== scope.sourceBranch
-        || typeof local.finalHeadSha !== "string" || !/^[a-f0-9]{40}$/.test(local.finalHeadSha) || !digest(local.attributionHash)) fail("writer_head_proof_required");
-      return local;
-    });
-  }
   finalizeFailedHandoff(input:{failureHash:string;quietFence:CodexBridgeQuietFence}):Promise<ControlledRuntimeSnapshot>{
     if(this.plan.launch.backend!=="ax" || !this.plan.launch.writeScope) fail("fenced_writer_required");
     return this.finalizeTerminal({failure:{reason:"writer_head_fenced_handoff",hash:input.failureHash},quietFence:input.quietFence});
@@ -1015,15 +824,24 @@ export class ControlledTaskRuntimeFactory {
       try{
         const observed=await client.observe(input.quietFence.journalCursor,100);
         if(observed.hasMore || !observed.records.length) return pending();
-        const intent=observed.records[0];
+        const passiveChildNotice = (record: CodexBridgeJournalRecord) => record.kind === "native-child-evidence" && (
+          record.method === "thread/closed" || (record.method === "turn/completed" && record.replay === true) ||
+          (record.method === "thread/status/changed" && ["idle", "notLoaded"].includes(String(record.status)))
+        );
+        const intent = input.quietFence.terminalOnly ? observed.records.find(record => !passiveChildNotice(record)) : observed.records[0];
+        if (!intent) return pending();
         if(intent.kind!=="operation-intent" || intent.opId!==identity.opId || intent.bodyHash!==identity.bodyHash || intent.method!=="stdin/eof"
           || intent.nativeDispatch!==undefined || !same(intent.command,{version:1,bindingHash:client.bindingHash,kind:"shutdown",opId:identity.opId,quietFence:input.quietFence,...(input.failure?{failure:input.failure}:{})})) return pending();
         const nativeExits=observed.records.filter(record=>record.kind==="native-exit"),acknowledgements=observed.records.filter(record=>record.kind==="operation-receipt"&&record.opId===identity.opId);
         const summaries=observed.records.filter(record=>record.kind==="native-stderr-summary");
         if(nativeExits.length!==1 || acknowledgements.length!==1 || summaries.length>1
           || summaries.some(record=>!Number.isSafeInteger(record.bytes)||Number(record.bytes)<0||!digest(record.sha256))
-          || observed.records.some(record=>!["operation-intent","bridge-stopping","native-exit","operation-receipt","native-stderr-summary"].includes(record.kind)
-            || (record.kind==="operation-intent"&&record!==intent) || (record.kind==="operation-receipt"&&record.opId!==identity.opId))) return pending();
+          || observed.records.some(record => {
+            const harmlessChildTail = passiveChildNotice(record) || (!input.quietFence.terminalOnly &&
+              record.kind === "native-child-evidence" && record.method === "turn/completed");
+            return (!harmlessChildTail && !["operation-intent","bridge-stopping","native-exit","operation-receipt","native-stderr-summary"].includes(record.kind))
+            || (record.kind==="operation-intent"&&record!==intent) || (record.kind==="operation-receipt"&&record.opId!==identity.opId);
+          })) return pending();
         const nativeExit=nativeExits[0],ack=acknowledgements[0];
         if(nativeExit.pid!==snapshot.record.frozen!.native.pid || !same(nativeExit.birth,snapshot.record.frozen!.nativeBirth) || nativeExit.code!==0 || nativeExit.signal!==null
           || ack.kind!=="operation-receipt" || ack.state!=="ACKNOWLEDGED" || ack.bodyHash!==identity.bodyHash || ack.threadId!==input.quietFence.threadId || ack.turnId!==input.quietFence.turnId
@@ -1053,7 +871,7 @@ export class ControlledTaskRuntimeFactory {
       if (before.runtime !== "LIVE" || before.native?.exit || before.activeTurnId || before.native?.pid !== snapshot.record.frozen.native.pid || before.threadId !== snapshot.record.frozen.native.threadId
         || !same(before.native?.birth, snapshot.record.frozen.nativeBirth) || !before.journalOffset
         || !before.turnObservation?.turnEnded || before.turnObservation.activeToolItems.length || before.turnObservation.unknownNativeRequests
-        || before.turnObservation.unsupportedChildThreads) fail("turn_not_ready_for_census");
+        || before.turnObservation.unsupportedChildThreads || before.turnObservation.activeChildThreads) fail("turn_not_ready_for_census");
       const evidence = await this.censusEvidence(snapshot);
       const { censusReceiptHash: _receipt, bootstrapJournalOffset: _offset, ...frozenRoles } = snapshot.record.isolationRoles;
       if (!same(evidence.roles, frozenRoles)) fail("frozen_isolation_roles_changed");

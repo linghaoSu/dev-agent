@@ -1,15 +1,12 @@
 import { randomBytes } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import type { OutgoingHttpHeaders } from "node:http";
 import { createConnection, type AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import { runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 
 import { createServerApp } from "../apps/server/src/app.ts";
 import { createEnforceServerApp } from "./helpers/enforce-app.ts";
-import { ArtifactService } from "../apps/server/src/artifacts/service.ts";
 import type { AppConfig } from "../apps/server/src/config.ts";
 import { hashToken, SessionManager } from "../apps/server/src/session.ts";
 import type { SkillRegistry } from "../apps/server/src/skills/registry.ts";
@@ -551,7 +548,7 @@ describe("operator/API auth boundary", () => {
     };
     const skillRegistry = {} as SkillRegistry;
     try {
-      const managed = await createHarness({ ...oauth, agentAuthManagerUsers: ["Alice"] }, undefined, { skillRegistry });
+      const managed = await createHarness({ ...oauth, agentAuthManagerUsers: ["Alice"] }, { skillRegistry });
       try {
         expect(await me(managed, "alice")).toMatchObject({ skillRegistryEnabled: true, canAdminSkills: true });
         expect(await me(managed, "bob")).toMatchObject({ skillRegistryEnabled: true, canAdminSkills: false });
@@ -559,7 +556,7 @@ describe("operator/API auth boundary", () => {
         await managed.close();
       }
       // An empty manager list keeps the registry on with no admin.
-      const unmanaged = await createHarness({ ...oauth, agentAuthManagerUsers: [] }, undefined, { skillRegistry });
+      const unmanaged = await createHarness({ ...oauth, agentAuthManagerUsers: [] }, { skillRegistry });
       try {
         expect(await me(unmanaged, "alice")).toMatchObject({ skillRegistryEnabled: true, canAdminSkills: false });
       } finally {
@@ -710,344 +707,28 @@ describe("operator/API auth boundary", () => {
     }
   });
 
-  it("uses an audited GitLab OAuth manager session for artifact registry writes", async () => {
-    const root = await mkdtemp(path.join(tmpdir(), "fe-agent-artifact-auth-"));
-    let gitlabUsername = "bob";
-    let gitlabScope = "api write_repository";
-    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
-      const url = String(input);
-      if (url.endsWith("/oauth/token")) {
-        return Response.json({
-          access_token: `access-${gitlabUsername}`,
-          refresh_token: `refresh-${gitlabUsername}`,
-          expires_in: 7200,
-          scope: gitlabScope,
-        });
-      }
-      if (url.endsWith("/api/v4/user")) {
-        return Response.json({ id: gitlabUsername === "alice" ? 42 : 41, username: gitlabUsername });
-      }
-      if (url.endsWith("/oauth/revoke")) return new Response(null, { status: 200 });
-      throw new Error(`unexpected request: ${url}`);
-    }));
+  it("retires the global design source API", async () => {
+    const { app, close } = await createHarness();
     try {
-      const artifacts = new ArtifactService({
-        root,
-        connectTimeoutMs: 1000,
-        syncTimeoutMs: 1000,
-        allowHttp: true,
-        sweepIntervalMs: 0,
-      });
-      await artifacts.init();
-      const noOauthHarness = await createHarness(
-        {
-          artifactRoot: root,
-          artifactAllowHttp: true,
-          artifactManagerUsers: ["alice"],
-        },
-        artifacts,
-      );
-      try {
-        const oauthRequired = await noOauthHarness.app.inject({
-          method: "POST",
-          url: "/api/artifacts/v1/sources",
-          headers: { authorization: `Bearer ${OPERATOR_TOKEN}` },
-          payload: {},
-        });
-        expect(oauthRequired.statusCode).toBe(503);
-        expect(oauthRequired.json()).toMatchObject({
-          code: "unavailable",
-          message: "GitLab OAuth is required for artifact source management",
-        });
-        const listOauthRequired = await noOauthHarness.app.inject({
-          method: "GET",
-          url: "/api/artifacts/v1/sources",
-          headers: { authorization: `Bearer ${OPERATOR_TOKEN}` },
-        });
-        expect(listOauthRequired.statusCode).toBe(503);
-        expect(listOauthRequired.json()).toMatchObject({ code: "unavailable" });
-      } finally {
-        await noOauthHarness.close();
-      }
-      const harness = await createHarness(
-        {
-          artifactRoot: root,
-          artifactAllowHttp: true,
-          artifactManagerUsers: ["Alice"],
-          gitlabOAuthClientId: "client-id",
-          gitlabOAuthClientSecret: "client-secret",
-          gitlabUserTokenEncryptionKey: Buffer.alloc(32, 7).toString("base64"),
-        },
-        artifacts,
-      );
-      try {
-        const body = {
-          sourceId: "dce6",
-          kind: "design-source",
-          format: "sketch",
-          url: "https://files.example.test/design.sketch",
-          aliases: ["d9e18f58-c54d-480f-9e7e-97003dcc055a"],
-          checkMethod: "hash",
-          intervalMs: 0,
-          enabled: true,
-        };
-
-        const anonymous = await harness.app.inject({
-          method: "POST",
-          url: "/api/artifacts/v1/sources",
-          headers: { origin: createConfig().publicBaseUrl },
-          payload: body,
-        });
-        expect(anonymous.statusCode).toBe(401);
-        expect(anonymous.json()).toMatchObject({ code: "unauthorized" });
-
-        const operatorToken = await harness.app.inject({
-          method: "POST",
-          url: "/api/artifacts/v1/sources",
-          headers: { authorization: `Bearer ${OPERATOR_TOKEN}`, origin: createConfig().publicBaseUrl },
-          payload: body,
-        });
-        expect(operatorToken.statusCode).toBe(401);
-        expect(operatorToken.json()).toMatchObject({ code: "unauthorized" });
-        for (const request of [
-          { method: "GET", url: "/api/artifacts/v1/sources" },
-          { method: "DELETE", url: "/api/artifacts/v1/sources/dce6" },
-          { method: "POST", url: "/api/artifacts/v1/gc", payload: { dryRun: true } },
-        ] as const) {
-          const response = await harness.app.inject({
-            ...request,
-            headers: {
-              authorization: `Bearer ${OPERATOR_TOKEN}`,
-              origin: createConfig().publicBaseUrl,
-            },
-          });
-          expect(response.statusCode, `${request.method} ${request.url}`).toBe(401);
-          expect(response.json()).toMatchObject({ code: "unauthorized" });
-        }
-
-        const login = async (): Promise<string> => {
-          const start = await harness.app.inject({ method: "GET", url: "/api/auth/gitlab/start" });
-          const state = new URL(start.headers.location!).searchParams.get("state")!;
-          const callback = await harness.app.inject({
-            method: "GET",
-            url: `/api/auth/gitlab/callback?code=code&state=${encodeURIComponent(state)}`,
-            headers: { cookie: cookieHeader(firstSetCookie(start)) },
-          });
-          return cookieHeader(firstSetCookie(callback));
-        };
-
-        const bobCookie = await login();
-        const bobMe = await harness.app.inject({
-          method: "GET",
-          url: "/api/auth/gitlab/me",
-          headers: { cookie: bobCookie },
-        });
-        expect(bobMe.json()).toMatchObject({ canManageArtifacts: false });
-        const nonManager = await harness.app.inject({
-          method: "POST",
-          url: "/api/artifacts/v1/sources",
-          headers: { cookie: bobCookie, origin: createConfig().publicBaseUrl },
-          payload: body,
-        });
-        expect(nonManager.statusCode).toBe(403);
-        expect(nonManager.json()).toMatchObject({ code: "forbidden" });
-        const nonManagerList = await harness.app.inject({
-          method: "GET",
-          url: "/api/artifacts/v1/sources",
-          headers: { cookie: bobCookie },
-        });
-        expect(nonManagerList.statusCode).toBe(403);
-        expect(nonManagerList.json()).toMatchObject({ code: "forbidden" });
-        await expect(harness.store.listAuditEvents({ projectId: 0 })).resolves.toEqual([]);
-
-        gitlabUsername = "alice";
-        gitlabScope = "read_api";
-        const readOnlyAliceCookie = await login();
-        const readOnlyList = await harness.app.inject({
-          method: "GET",
-          url: "/api/artifacts/v1/sources",
-          headers: { cookie: readOnlyAliceCookie },
-        });
-        expect(readOnlyList.statusCode).toBe(403);
-        expect(readOnlyList.json()).toMatchObject({
-          code: "forbidden",
-          message: "GitLab write authorization required",
-        });
-        const readOnlyMe = await harness.app.inject({
-          method: "GET",
-          url: "/api/auth/gitlab/me",
-          headers: { cookie: readOnlyAliceCookie },
-        });
-        expect(readOnlyMe.json()).toMatchObject({ canManageArtifacts: false });
-
-        gitlabScope = "api write_repository";
-        const aliceCookie = await login();
-        const managerMe = await harness.app.inject({
-          method: "GET",
-          url: "/api/auth/gitlab/me",
-          headers: { cookie: aliceCookie },
-        });
-        expect(managerMe.json()).toMatchObject({ canManageArtifacts: true });
-        const createSource = vi.spyOn(artifacts, "createSource");
-        vi.spyOn(harness.store, "createAuditEvent").mockRejectedValueOnce(new Error("audit unavailable"));
-        const auditUnavailable = await harness.app.inject({
-          method: "POST",
-          url: "/api/artifacts/v1/sources",
-          headers: { cookie: aliceCookie, origin: createConfig().publicBaseUrl },
-          payload: body,
-        });
-        expect(auditUnavailable.statusCode).toBe(503);
-        expect(auditUnavailable.json()).toMatchObject({
-          code: "unavailable",
-          message: "Artifact source audit is unavailable",
-        });
-        expect(createSource).not.toHaveBeenCalled();
-
-        const managerOk = await harness.app.inject({
-          method: "POST",
-          url: "/api/artifacts/v1/sources",
-          headers: { cookie: aliceCookie, origin: createConfig().publicBaseUrl },
-          payload: body,
-        });
-        expect(managerOk.statusCode).toBe(201);
-        expect(managerOk.json()).toMatchObject({ sourceId: "dce6" });
-
-        const list = await harness.app.inject({
-          method: "GET",
-          url: "/api/artifacts/v1/sources",
-          headers: { cookie: aliceCookie },
-        });
-        expect(list.statusCode).toBe(200);
-        expect(list.json()).toMatchObject({
-          sources: [{ sourceId: "dce6", generation: 0 }],
-        });
-
-        const rejectedDeleteOrigin = await harness.app.inject({
-          method: "DELETE",
-          url: "/api/artifacts/v1/sources/dce6",
-          headers: { cookie: aliceCookie, origin: "https://evil.example" },
-        });
-        expect(rejectedDeleteOrigin.statusCode).toBe(403);
-        expect(rejectedDeleteOrigin.json()).toMatchObject({ code: "forbidden" });
-
-        const rejectedGcOrigin = await harness.app.inject({
-          method: "POST",
-          url: "/api/artifacts/v1/gc",
-          headers: { cookie: aliceCookie, origin: "https://evil.example" },
-          payload: { dryRun: true },
-        });
-        expect(rejectedGcOrigin.statusCode).toBe(403);
-        expect(rejectedGcOrigin.json()).toMatchObject({ code: "forbidden" });
-
-        const invalidGc = await harness.app.inject({
-          method: "POST",
-          url: "/api/artifacts/v1/gc",
-          headers: { cookie: aliceCookie, origin: createConfig().publicBaseUrl },
-          payload: { dryRun: "yes" },
-        });
-        expect(invalidGc.statusCode).toBe(400);
-        expect(invalidGc.json()).toMatchObject({ code: "invalid-request" });
-
-        vi.spyOn(artifacts, "syncSource").mockResolvedValue({
-          ...body,
-          kind: "design-source" as const,
-          format: "sketch" as const,
-          checkMethod: "hash" as const,
-          generation: 1,
-          createdAt: "2026-08-20T00:00:00.000Z",
-          updatedAt: "2026-08-20T00:00:00.000Z",
-        });
-        const sync = await harness.app.inject({
-          method: "POST",
-          url: "/api/artifacts/v1/sources/dce6/sync",
-          headers: { cookie: aliceCookie, origin: createConfig().publicBaseUrl },
-        });
-        expect(sync.statusCode).toBe(200);
-
-        const gc = await harness.app.inject({
-          method: "POST",
-          url: "/api/artifacts/v1/gc",
-          headers: { cookie: aliceCookie, origin: createConfig().publicBaseUrl },
-          payload: { dryRun: true },
-        });
-        expect(gc.statusCode).toBe(200);
-        expect(gc.json()).toMatchObject({
-          dryRun: true,
-          snapshotHash: expect.stringMatching(/^sha256:[0-9a-f]{64}$/),
-          scanned: { count: 0, bytes: 0 },
-          deleted: { count: 0, bytes: 0 },
-          capabilities: { scanned: { count: 0, bytes: 0 } },
-        });
-        const gcExecute = await harness.app.inject({
-          method: "POST",
-          url: "/api/artifacts/v1/gc",
-          headers: { cookie: aliceCookie, origin: createConfig().publicBaseUrl },
-          payload: { dryRun: false, expectedSnapshot: gc.json().snapshotHash },
-        });
-        expect(gcExecute.statusCode).toBe(200);
-        expect(gcExecute.json()).toMatchObject({
-          dryRun: false,
-          snapshotHash: gc.json().snapshotHash,
-        });
-
-        const deleted = await harness.app.inject({
-          method: "DELETE",
-          url: "/api/artifacts/v1/sources/dce6",
-          headers: { cookie: aliceCookie, origin: createConfig().publicBaseUrl },
-        });
-        expect(deleted.statusCode).toBe(200);
-        expect(deleted.json()).toMatchObject({ deleted: { sourceId: "dce6" } });
-
-        // Sorted rather than taken in list order: all five rows land in the
-        // same millisecond, so their relative order is decided by the uuid
-        // tiebreak and is not something this test is about.
-        const audited = [...await harness.store.listAuditEvents({ projectId: 0 })]
-          .sort((a, b) => `${a.action}:${a.artifactId}`.localeCompare(`${b.action}:${b.artifactId}`));
-        expect(audited).toMatchObject([
-          {
-            actor: { gitlabUserId: 42, username: "alice" },
-            action: "artifact_gc",
-            result: "authorized",
-            artifactId: "gc:dry-run",
-          },
-          {
-            actor: { gitlabUserId: 42, username: "alice" },
-            action: "artifact_gc",
-            result: "authorized",
-            artifactId: "gc:execute",
-          },
-          {
-            actor: { gitlabUserId: 42, username: "alice" },
-            action: "artifact_source_delete",
-            result: "authorized",
-            artifactId: "dce6",
-          },
-          {
-            actor: { gitlabUserId: 42, username: "alice" },
-            action: "artifact_source_sync",
-            result: "authorized",
-            artifactId: "dce6",
-          },
-          {
-            actor: { gitlabUserId: 42, username: "alice" },
-            action: "artifact_source_upsert",
-            result: "authorized",
-            artifactId: "dce6",
-          },
-        ]);
-      } finally {
-        await harness.close();
+      for (const route of [
+        { method: "GET", url: "/api/artifacts/v1/sources" },
+        { method: "POST", url: "/api/artifacts/v1/sources" },
+        { method: "POST", url: "/api/artifacts/v1/sources/design/enabled" },
+        { method: "POST", url: "/api/artifacts/v1/sources/design/sync" },
+        { method: "DELETE", url: "/api/artifacts/v1/sources/design" },
+        { method: "POST", url: "/api/artifacts/v1/gc" },
+      ] as const) {
+        const response = await app.inject(route);
+        expect(response.statusCode).toBe(404);
       }
     } finally {
-      vi.unstubAllGlobals();
-      await rm(root, { recursive: true, force: true });
+      await close();
     }
   });
 });
 
 async function createHarness(
   configOverrides: Partial<AppConfig> = {},
-  artifacts?: ArtifactService,
   extra: Pick<Parameters<typeof createServerApp>[0], "skillRegistry"> = {},
 ): Promise<{
   app: Awaited<ReturnType<typeof createServerApp>>;
@@ -1068,7 +749,6 @@ async function createHarness(
     queue,
     runner: runner as unknown as DockerAgentRunner,
     sessions: sessions as unknown as SessionManager,
-    artifacts,
     ...extra,
   });
   return {

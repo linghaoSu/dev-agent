@@ -9,7 +9,6 @@ import type { AppConfig } from "./config.ts";
 import { buildRetainedContainerLabels } from "./retained-container.ts";
 import { credentialIdFromLabels, RETAINED_CREDENTIAL_LABEL } from "./retained-credential-label.ts";
 import {
-  artifactVolumeMounts,
   credentialAxisDestinations,
   credentialContainerDir,
   managedMountDestinations,
@@ -251,12 +250,10 @@ export async function reconcileOpenMergeRequestLifecycles({
       // mismatch → recreate, instead of `docker start` blocking on a wedged
       // bind before the queue and HTTP listener even come up. The next
       // legacy-skill-pack task re-probes and re-adds the mount when healthy.
-      // Artifact mounts are included so a container created before the blob
-      // store was mounted — which would hand a resumed session a manifest whose
-      // paths do not exist inside it — is recreated rather than reused.
+      // The managed destinations exclude retained containers that still
+      // carry the removed design-source mounts.
       volumeMounts: [
         ...runnerVolumeMounts(config, { agent: config.defaultAgent }),
-        ...artifactVolumeMounts(config),
       ],
       managedMountDestinations: managedMountDestinations(config),
       // Startup may inspect a retained container before the next task resolves
@@ -405,6 +402,7 @@ export interface StartProcessTaskReclaimInput extends ReconcileProcessTasksInput
   retainedDockerReports?: { db: Pick<PrismaClient, "$queryRaw">; queue: Pick<TaskQueueAdapter, "enqueueReportRetry"> };
   reapDockerReceipts?: () => Promise<void>;
   reapDockerCredentialReservations?: () => Promise<void>;
+  reapSubstrateActorRuns?: () => Promise<void>;
   onError?: (error: unknown) => void;
 }
 
@@ -428,6 +426,7 @@ export function startProcessTaskReclaim({
   retainedDockerReports,
   reapDockerReceipts,
   reapDockerCredentialReservations,
+  reapSubstrateActorRuns,
   onError,
 }: StartProcessTaskReclaimInput): () => Promise<void> {
   let stopped = false;
@@ -445,6 +444,7 @@ export function startProcessTaskReclaim({
         })(),
         retainedDockerReports && reconcileRetainedDockerReportRetries(retainedDockerReports.db, retainedDockerReports.queue),
         reapDockerReceipts?.(),
+        (async () => reapSubstrateActorRuns?.())(),
       ]);
       for (const result of results) if (result.status === "rejected") onError?.(result.reason);
     })().finally(() => { pending = undefined; });

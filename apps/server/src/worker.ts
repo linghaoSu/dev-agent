@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { ProfileInjectionRecord } from "@ci-agent/shared";
 import path from "node:path";
 import { hostAgentInputWriter } from "./agent-input-writer.ts";
@@ -9,13 +10,11 @@ import { codexForkFrameForOutput, composeRedactors, finalAssistantMessage, token
 import { cleanupTerminalBrowserResources } from "./browser-cleanup.ts";
 import { usesDockerPlaywright } from "./docker-playwright-preview.ts";
 import { ISSUE_PLANNED_IMPLEMENTATION_LABELS, gitlabUserAuthConfigured, reviewIncrementalConfig, workspaceBusyConfig, type AppConfig } from "./config.ts";
-import type { PreparedTaskFiles } from "./ports/task-execution-files.ts";
 import type { PromptContribution, ReviewContextPort } from "./ports/review-context.ts";
 import type { ModulePorts } from "./ports/capability-module.ts";
-import { cleanupRecoveredAxTask, deferAxWorkerCapacityWait, hasSealedAxWorkerExecution, isAxWorkerClaimLive, operateAxWorkerWorkspace, renewAxWorkerClaim, type WorkerAxRuntime } from "./runtime/ax/worker-runtime.ts";
 import { createDockerTaskRuntime, dockerApprovedIssuePlanPath, isolatedCodexIssueBinding, isolatedCodexOAuthIssue } from "./runtime/docker/task-runtime.ts";
 import type { RetainedReviewExecutionRecovery } from "./ports/task-execution-recovery.ts";
-import type { DispatchDockerPrivateQuestion, PrivateReviewQuestionTask } from "./ports/review-view-question.ts";
+import type { DispatchDockerPrivateQuestion } from "./ports/review-view-question.ts";
 import type { ReviewLifecycleHooks } from "./ports/review-lifecycle.ts";
 import {
   reviewHooksAfterWriteback as dispatchAfterWriteback,
@@ -26,10 +25,13 @@ import {
 import type { TaskHandlerRegistry } from "./task-handlers.ts";
 import { applyTaskPrecheck, runLaneTask, type LaneTaskRunnerDeps } from "./lane-task-runner.ts";
 import type { AgentInputWriter, AgentMainRoundInput, AgentRoundOutcome, AgentRoundRunner, AgentTaskContext, AgentTaskHandler } from "./ports/task-handler.ts";
-import type { PreparedProjectPlatformInputs } from "./ports/project-platform-input.ts";
+import type { PreparedProjectPlatformInputs, ProjectReferenceInput } from "./ports/project-platform-input.ts";
 import { codexRolloutModel, findCodexExecSession, promoteLatestCodexExecSession, updateCodexExecSessionBinding } from "./agents/codex/session-history.ts";
-import { decideRunnerRoute, hasAxRecord, hasControlledAxRolloutRoute, isAxMergeRequestAsk, payloadWithRunnerRoute, savedRunnerRoute, type RunnerRoute } from "./runner-route.ts";
-import { backendSupport } from "./trigger-backend-support.ts";
+import { isPublicMergeRequestAsk, isPinnedSubstrateReview, savedRunnerRoute } from "./runner-route.ts";
+import type { SubstrateReviewDispatcher } from "./runtime/substrate/review-dispatch.ts";
+import { nativeViewInputFiles, nativeViewInputsPath, nativeViewRoundRunner } from "./runtime/substrate/view-round-runner.ts";
+import { reviewViewTaskPayloadOf } from "./ports/review-view-payload.ts";
+import { captureNativeViewExplanation } from "./runtime/substrate/view-explanation-input.ts";
 import { mergeRunnerContextReusePayload, NATIVE_RESUME_FALLBACK_PREFIX, runnerContextReuseFromPayload, type NativeResumeStatus, type PlanRevisionContext, type ResolvedPlanRevisionContext, type ResolvedRunnerContextReuse, type RunnerContextReuse } from "./context-reuse.ts";
 import type { GitLabContextProviderLike } from "./gitlab-context.ts";
 import { buildLocalPlannotatorProxyUrl, type LocalPlannotatorProxy } from "./local-plannotator.ts";
@@ -37,8 +39,8 @@ import { buildPublicPlanSourceUrl, generateArtifactAccessToken, getPlanArtifactP
 import { buildPromptWithComposition, promptOptionsFromResolved, type PromptBlockText, type PromptOptions } from "./prompts.ts";
 import { classifyGitLabReportError, nextReportDelayMs, taskConsoleUrl, type GitLabReporter, type ReviewReportOutcome } from "./reporter.ts";
 import { reviewResultOfLogs } from "./review-result.ts";
-import { buildPrivateReviewQuestionPrompt, buildReviewQuestionPrompt } from "./review-question-prompt.ts";
-import { decideIncrementalReview, incrementalReviewMarkerOf, incrementalReviewStatement, previousCompletedReview, REVIEW_INCREMENTAL_PAYLOAD_KEY } from "./review-incremental.ts";
+import { buildReviewQuestionPrompt } from "./review-question-prompt.ts";
+import { decideIncrementalReview, incrementalReviewStatement, previousCompletedReview, REVIEW_INCREMENTAL_PAYLOAD_KEY } from "./review-incremental.ts";
 import {
   applyReviewAutoResolve,
   decideReviewAutoResolve,
@@ -54,7 +56,6 @@ import { prepareReviewViewSnapshot, type ReviewViewSnapshot } from "./workspace-
 import { REVIEW_TASK_VIEW_ID_KEY, triggerTraits } from "./trigger-traits.ts";
 import { buildRetainedContainerLabels } from "./retained-container.ts";
 import {
-  artifactCapabilitiesEnv,
   browserTaskArtifactDir,
   runnerEnvForMergeRequest,
   managedMountDestinations,
@@ -63,14 +64,11 @@ import {
   runnerImageForAgent,
   runnerVolumeMountsForMergeRequestLifecycle,
   runnerVolumeMountsForTask,
-  taskCapabilitiesContainerDir,
-  taskCapabilitiesHostDir,
 } from "./runner-options.ts";
 import type { CodexGatewayHistory } from "./runtime/docker/codex-gateway-history.ts";
 import { CODEX_GATEWAY_HISTORY_LABEL, codexGatewayHistoryMount, codexHistoryDirForRun, resolveCodexHistoryDir } from "./runtime/docker/codex-history-dir.ts";
 import { credentialAttributionLogLine, type CredentialAttribution, type CredentialAttributionResolver } from "./credential-attribution.ts";
 import {
-  axRolloutCredentialWarning,
   blockedOutcomeFrom,
   credentialAuditToStoreInput,
   credentialLookupErrorNoRetryMessage,
@@ -107,40 +105,31 @@ import type { ResolvedRunPreference } from "./preference-resolver.ts";
 import { type CopilotBearerCheck, CopilotRouteUnavailableError, launchPreferenceFromTask, legacyCopilotProxyToken, mergeProviderResolvedPayload, preferenceRecordFromLaunch, providerCommandConfig, providerConfigInput, providerLaunchForAgent, providerLaunchForResolved, providerRequestFromTask, providerResolvedFromTask, runnerCallbackBaseUrl, UnroutableCredentialError, type ProviderInjection, type ProviderLaunchResult, withClaudeApiKeyGateway, withCodexApiKeyGateway, withCodexOAuthGateway } from "./provider-config.ts";
 import { CopilotAuthManager, CopilotUnreachableError, ProviderAuthError } from "./provider-auth.ts";
 import { extractRunnerFailureHint } from "./runner-failure-hint.ts";
-import type { ArtifactService } from "./artifacts/service.ts";
-import {
-  parseArtifactWorkspaceCapabilities,
-  upgradeLegacyCapabilityPaths,
-  writeCapabilitiesFile,
-} from "./artifacts/pin.ts";
-import {
-  ArtifactError,
-  type ArtifactErrorCode,
-  type ArtifactWorkspaceCapabilities,
-} from "./artifacts/types.ts";
 import { mkdir, readFile } from "node:fs/promises";
-import { claimQueuedStatusNoteCreation, drainAxStatusNoteWork, ensurePublicQuestionStatusNote, isTerminalStatusNoteRetry, resetQueuedStatusNoteClaim, scheduleClaimedQueuedStatusNote, scheduleRunningStatusNoteUpdate as scheduleRunningStatusNoteUpdateWork, scheduleTerminalStatusNoteUpdate as scheduleTerminalStatusNoteUpdateWork, terminalStatusNoteFallbackReason, terminalStatusNotePendingMessage, terminalStatusNoteStatus, type TerminalStatusNoteStatus, updateTerminalStatusNote, updateWaitingStatusNote } from "./status-note.ts";
+import { claimQueuedStatusNoteCreation, drainStatusNoteWork, ensurePublicQuestionStatusNote, isTerminalStatusNoteRetry, resetQueuedStatusNoteClaim, scheduleClaimedQueuedStatusNote, scheduleRunningStatusNoteUpdate as scheduleRunningStatusNoteUpdateWork, scheduleTerminalStatusNoteUpdate as scheduleTerminalStatusNoteUpdateWork, terminalStatusNoteFallbackReason, terminalStatusNotePendingMessage, terminalStatusNoteStatus, type TerminalStatusNoteStatus, updateTerminalStatusNote, updateWaitingStatusNote } from "./status-note.ts";
 import type { AgentCredentialRecord, CredentialMethod, TaskStore, UpdateTaskPatch } from "./store.ts";
-import { isAxTerminalCleanupStatus, PREEMPTED_BY_NEWER_HEAD_MESSAGE, type MergeRequestLifecycle } from "./store.ts";
-import { AxDeterministicRefusalError, AxWorkerCapacityWaitError, axDeterministicRefusalMessage, axRefusal } from "./runtime/ax/task/refusal.ts";
-import { AxRoundOutput } from "./runtime/ax/execution/round-output.ts";
-import { isTaskExecutionOccupancyWait } from "./runtime/task-execution-pending.ts";
-import { resolveControlledCodexBinding } from "./agents/codex/controlled-launch-options.ts";
+import { PREEMPTED_BY_NEWER_HEAD_MESSAGE, type MergeRequestLifecycle } from "./store.ts";
 import { headMovedDispatcher } from "./module-request-hooks.ts";
 import type { ModuleLifecycleHooks } from "./ports/module-hooks.ts";
 import { headChangeCategory, interruptOldHeadTasks, revokeSupersededTaskProxyTokens } from "./head-change.ts";
 import { loadCustomProvider } from "./custom-provider.ts";
 import { parseEncryptionKey } from "./token-cipher.ts";
 import type { TaskQueueAdapter } from "./task-queue.ts";
-import { extractLatestIssuePlanWorkspaceChanges, formatIssuePlanWorkspaceChangesLog, hasWorkspaceChanges } from "./workspace-changes.ts";
+import { formatIssuePlanWorkspaceChangesLog, hasWorkspaceChanges } from "./workspace-changes.ts";
 import { workspaceContainerPathForTask } from "./workspace-container-path.ts";
 import type { WorkspaceProvider } from "./workspace.ts";
 import { withWorkspaceGitLog } from "./workspace-git-retry.ts";
-import { AX_REBASE_PUBLICATION_KEY, frozenAxRebase, readAxRebasePublication, type RebaseProjects } from "./runtime/ax/workspace/ax-rebase-publication.ts";
+import { publishSubstrateRebaseCandidate, readPublishedSubstrateRebase } from "./runtime/substrate/rebase-publication.ts";
+import { frozenRebaseRefs, type FrozenRebaseRefs } from "./rebase-task-payload.ts";
 import { actorIdentityFromTaskPayload, resolveActorWriteAuth, resolveTaskGitIdentity, type ActorWriteAuth, type ActorWriteAuthResolver, type ActorWriteAuthUser } from "./actor-identity.ts";
 import { workspaceAcquiredLog, WorkspaceWaits, type WorkspaceWaitStage } from "./workspace-busy.ts";
 import { leaseHolder, mergeRequestLeaseKey, tryAcquireMergeRequestLease, tryAcquireWorkspaceLease, type LeaseHolder } from "./workspace-lease.ts";
-import { readPinnedIssuePlanMarkdown, requireApprovedIssuePlanArtifact, resolveAxIssuePlanText } from "./worker-support/issue-plan-text-source.ts";
+import { loadSubstrateApprovedImplementation, readApprovedSubstrateIssueTarget } from "./runtime/substrate/approved-implementation.ts";
+import { publishSubstrateApprovedIssueDraft } from "./runtime/substrate/approved-issue-publication.ts";
+import { isNativeDirectMr } from "./runtime/substrate/direct-implementation.ts";
+import { publishSubstrateApprovedMrCandidate, readPublishedSubstrateApprovedMr } from "./runtime/substrate/approved-mr-publication.ts";
+import { SubstratePublicationPending } from "./runtime/substrate/publication-pending.ts";
+import { readPinnedIssuePlanMarkdown, resolveAxIssuePlanText } from "./worker-support/issue-plan-text-source.ts";
 import { IssuePolicyError, STALE_ISSUE_CONTEXT_MESSAGE, UNKNOWN_ISSUE_CONTEXT_FRESHNESS_MESSAGE, approvedIssueBranchName, approvedIssueCommitSubject, approvedPlanPayload, formatPlanArtifactSubagentDetails, hasIssueContextFreshnessWarning, hasStaleIssueContextWarning, isApprovedIssueImplementationTask, isApprovedMergeRequestPlanImplementationTask, isIssueContextTask, isIssueImplementationTask, isIssuePlanTask, isMergeRequestPlanTask, issueImplementationCommitBody, issueImplementationDraftDescription, taskWritesToRepo } from "./worker-support/issue-plan.ts";
 import { ReportWritebackTimeoutError, StatusNoteCreationInProgressError, allowsReviewedHeadRerun, buildPlanArchiveUrl, codexSessionBindingForCurrentTask, generationForLegacyMergeRequestTask, invalidReportRetryPatch, isAutomaticMergeRequestReviewTask, isRecoverableReportStatus, isRunnerInfrastructureExitCode, isStandaloneMergeRequestFixTask, mergeRequestContainerName, mergeRequestContextPriorityNoteIds, mergeRequestContextSelector, messageFromError, nativeResumeBindingForTask, nativeResumeBindingInvalidReason, processDelayMs, processTaskRunOwner, redactPlanArtifactSecret, releaseProcessClaimPatch, runnerContextTargetForTask, summarizePlanAnnotationError, summarizeWorkerTask } from "./worker-support/misc.ts";
 import { createTaskRunState, type TaskRunState } from "./worker-support/task-run-state.ts";
@@ -152,20 +141,18 @@ import { GitLabUserAuthUnavailableError, hasReadScope } from "./http/gitlab-user
 import { REPORTER_ACCESS } from "./http/route-access.ts";
 import { readDockerLiveQuestionExecution, readDockerLiveQuestionPin } from "./runtime/docker/live-question-task.ts";
 import type { createDockerLiveQuestionWorker } from "./runtime/docker/live-question-worker.ts";
-import { AX_LIVE_QUESTION_DISPATCH_KEY, AX_PUBLIC_MR_QUESTION_EVIDENCE_KEY, axPublicMrQuestionEvidenceHash, axPublicMrQuestionFromTask, matchesAxPublicMrQuestionCommand, readAxLiveQuestionRequest } from "./review-question/public-task.ts";
-import type { InteractiveSessionRuntime } from "./ports/interactive-session-runtime.ts";
-import { checkpointAxLiveQuestion } from "./runtime/ax/session/live-question.ts";
-import type { AxPublishedReviewEvidence } from "./runtime/ax/review/ax-mr-ask-published-review.ts";
-// Type-only: the controlled modules are imported dynamically on the AX path, so
-// a Docker Worker never loads them.
-import type { TaskControlAxMrWriteScope, TaskControlState } from "./task-control.ts";
-import type { ControlledMrLocalProof } from "./runtime/ax/workspace/ax-workspace-types.ts";
+import { PUBLIC_MR_QUESTION_EVIDENCE_KEY, publicMrQuestionEvidenceHash, publicMrQuestionFromTask, matchesPublicMrQuestionCommand } from "./review-question/public-task.ts";
+import type { PublishedReviewEvidence } from "./review-question/published-evidence.ts";
 
 type WorkerWorkspaceProvider =
   Pick<WorkspaceProvider, "prepareMergeRequest" | "prepareIssue" | "isWorkspaceDirty" | "discardIssueWorkspace"> &
   Partial<Pick<
     WorkspaceProvider,
     "commitAndPushIssueBranch" | "configureLocalGitIdentity" | "getWorkspaceChanges" | "fetchMergeRequestCommits"
+    | "prepareVerifiedRebaseReferences" | "publishVerifiedRebase"
+    | "prepareVerifiedImplementationReference" | "createVerifiedImplementationCommit" | "publishVerifiedImplementationCommit"
+    | "publishVerifiedIssueImplementationCommit"
+    | "prepareVerifiedViewEvidence"
   >>;
 
 function canUseRetainedDockerReviewTranscript(task: Task): boolean {
@@ -196,41 +183,11 @@ const REPORT_RETRY_CLAIM_TIMEOUT_MS = 60_000;
 
 export const REPORT_WRITEBACK_TIMEOUT_MS = 45_000;
 export const FUNNEL_PERSIST_TIMEOUT_MS = 5_000;
-/** AX only: delay before a task detached by shutdown is offered to a Worker again. */
-const AX_DETACHED_RETRY_MS = 1_000;
-/** AX only: delay before a retained AX execution is observed again. */
-const AX_RECOVERY_RETRY_MS = 30_000;
-/**
- * D-72 MR-3: consecutive recovery retentions without execution progress (the checkpoint revision unchanged) after which an
- * AX task fails instead (about 10 minutes at AX_RECOVERY_RETRY_MS). A code constant, not a deployment setting (user
- * decision Q1). The count lives in the task payload under AX_RECOVERY_RETENTION_KEY (a rerun does not inherit it).
- */
-const AX_RECOVERY_RETENTION_LIMIT = 20;
-const AX_RECOVERY_RETENTION_KEY = "axRecoveryRetention";
-/**
- * D-72 MR-1: how long the AX background sweep leaves a cancelled or superseded task to the run it stopped. That run's
- * cancellation watcher, abort and finalizeRun take seconds; it then holds the cleanup lease itself.
- */
-const AX_TERMINAL_CLEANUP_SWEEP_GRACE_MS = 120_000;
-/** AX only: Worker drain budget; equals index.ts's per-step shutdown budget. */
-const AX_WORKER_DRAIN_TIMEOUT_MS = 15_000;
+const SUBSTRATE_DETACHED_RETRY_MS = 1_000;
+const SUBSTRATE_RECOVERY_RETRY_MS = 30_000;
+/** Worker drain budget; equals index.ts's per-step shutdown budget. */
+const WORKER_DRAIN_TIMEOUT_MS = 15_000;
 const PROCESS_TASK_CLAIM_TIMEOUT_MS = 30 * 60_000;
-const ARTIFACT_PIN_WARNING_PREFIX = "CI_AGENT_ARTIFACT_PIN_WARNING ";
-
-interface ArtifactPinWarning {
-  kind: "artifact-pin";
-  code: ArtifactErrorCode;
-  message: string;
-}
-
-interface ArtifactPreparation {
-  capabilities?: {
-    hostFile: string;
-    containerFile: string;
-  };
-  warnings: ArtifactPinWarning[];
-}
-
 /** How long a write task waits for its actor to complete OAuth before auto-cancelling. */
 const ACTOR_OAUTH_WAIT_MS = 15 * 60_000;
 const ACTOR_OAUTH_RETRY_MS = 30_000;
@@ -246,8 +203,6 @@ class ActorOAuthExpiredError extends Error {}
 const PROCESS_TASK_HEARTBEAT_INTERVAL_MS = PROCESS_TASK_CLAIM_TIMEOUT_MS / 2;
 
 const RUNNER_CANCELLATION_WATCH_INTERVAL_MS = 1_000;
-/** How much of an unconfirmed AX terminal cleanup's error the task log and server warning keep. */
-const AX_TERMINAL_CLEANUP_ERROR_CHARS = 500;
 
 
 const ISSUE_CONTEXT_MAX_ITEMS = 20;
@@ -270,19 +225,6 @@ interface RunnerContextPreparation {
   codexResumeSessionId?: string;
   codexResumeSessionFilePath?: string;
   gatewayHistory?: GatewayHistoryUse;
-  /** Phase 2 2.3-6b-3: on AX, the resumed session's history file, a private file of the first round's execution. */
-  axResumeFiles?: import("@ci-agent/runner/src/ax/execution.ts").AxPrivateFile[];
-}
-
-/**
- * Phase 2 2.3-6b-3: why an AX review view did not resume its review's session, for the log and the task's nativeResume
- * (docs/design/review-view-ax-continuation.md §4, Q1 = C: as Docker, with the AX-only reasons told apart).
- */
-function axNativeResumeFallbackReason(reason: string): string {
-  // AX only: the source's history was not exported or is unusable. The rest (another agent, generation, head or
-  // credential, a source reclaimed, missing or not on AX) would not resume on Docker either.
-  return /^(source_history_|source_has_no_main_conversation$)/.test(reason)
-    ? `AX history unavailable: ${reason}` : `Previous context not resumed on AX: ${reason}`;
 }
 
 interface NativeResumePreparation {
@@ -310,17 +252,11 @@ export interface WorkerActorWriteAuth extends ActorWriteAuthResolver {
   storedAccessToken?(gitlabUserId: number): Promise<string | undefined>;
 }
 
-export type { WorkerAxRuntime } from "./runtime/ax/worker-runtime.ts";
 
-type PrivateQuestionRuntime = PrivateReviewQuestionTask & {
-  dispatchDocker?: DispatchDockerPrivateQuestion;
-  axResponses?: import("./runtime/ax/execution/ax-task-agent.ts").AxPrivateQuestionResponses;
-  readEvidence(task: Task, runOwner: string, signal: AbortSignal): Promise<string | undefined>;
-};
+type PrivateQuestionRuntime = { dispatchDocker?: DispatchDockerPrivateQuestion };
 
 export interface WorkerPreparationDependencies {
   dockerLiveQuestion?: ReturnType<typeof createDockerLiveQuestionWorker>;
-  liveQuestionChannel?: InteractiveSessionRuntime["liveQuestionChannel"];
   ownDockerMrWorkspace?: ReturnType<typeof import("./runtime/docker/mr-workspace-fence.ts").createDockerMrWorkspaceFence>;
   ownDockerDisposableCredential?: ReturnType<typeof import("./runtime/docker/credential-reservation.ts").createDockerDisposableCredentialOwner>;
   privateQuestions?: PrivateQuestionRuntime;
@@ -328,16 +264,10 @@ export interface WorkerPreparationDependencies {
   /** Explicit deployment or fixture admission for the disposable Docker Issue pilot. */
   dockerPlaywrightBrowser?: (task: Task) => BatchExecutionOptions["playwrightBrowser"];
   workspaceProvider?: WorkerWorkspaceProvider;
-  /**
-   * Present only with RUNNER_BACKEND=ax: the main backend is AX, and every agent task runs there. Without it (and without
-   * `axRollout`) the worker runs the Docker path unchanged.
-   */
-  ax?: WorkerAxRuntime;
-  /**
-   * consolidation-plan-2026-11 2.9 R4a: the AX runtime of the rollout (RUNNER_AX_PROJECTS with docker as the main backend).
-   * Only the tasks routed to AX at their claim (R2b) run on it; every other task stays on Docker. Never set together with `ax`.
-   */
-  axRollout?: WorkerAxRuntime;
+  substrateReview?: Pick<SubstrateReviewDispatcher, "supports" | "dispatch"> & Partial<Pick<SubstrateReviewDispatcher,
+    "supportsViewGeneration" | "dispatchViewRound" | "skillStore" | "usesPlaywright" | "previewOriginFor" | "modelProvider" | "modelProviderFor" | "resolveIssueHead" | "buildCodeIndexes"
+    | "requiresInitialReview" | "requiresViewTask" | "requiresRebase" | "requiresUpdatedReview" | "requiresProjectChangeNotice" | "requiresPlan"
+    | "requiresApprovedMrImplementation" | "requiresApprovedIssueImplementation" | "assertPlanPrerequisites">>;
   /** Resolves bound skill packages; absent means the deployment has no skill registry. */
   skillResolver?: Pick<SkillResolver, "resolve">;
   enqueueTask?: (taskId: string, options?: { delayMs?: number }) => Promise<void>;
@@ -360,7 +290,6 @@ export interface WorkerPreparationDependencies {
   gitlabClient?: DraftMergeRequestClient;
   plannotatorProxy?: LocalPlannotatorProxy;
   userAuth?: WorkerActorWriteAuth;
-  artifacts?: ArtifactService;
   /** Absent (production, until stage 2) means launches record no attribution. */
   resolveCredentialAttribution?: CredentialAttributionResolver;
   /** Absent (tests only) means the gate never runs. */
@@ -368,7 +297,7 @@ export interface WorkerPreparationDependencies {
   /**
    * The credential delivery (credential-delivery.ts, consolidation-plan-2026-11「1.6 的 MR 拆分」C2, C2b): a business
    * task's token issuance, its env / file delivery and every revocation go through it. index.ts hands in the one it
-   * built over the process's token service (also given to the AX backend, the sessions and the app). Absent means no
+   * built over the process's token service (also given to the sessions and the app). Absent means no
    * per-task token is ever issued and the token goes by env (the deployment's static one), as before.
    */
   credentialDelivery?: CredentialDelivery;
@@ -393,8 +322,8 @@ export interface WorkerPreparationDependencies {
 }
 
 export interface CreateWorkerForQueueInput {
+  substrateReview?: WorkerPreparationDependencies["substrateReview"];
   dockerLiveQuestion?: WorkerPreparationDependencies["dockerLiveQuestion"];
-  liveQuestionChannel?: WorkerPreparationDependencies["liveQuestionChannel"];
   ownDockerMrWorkspace?: WorkerPreparationDependencies["ownDockerMrWorkspace"];
   ownDockerDisposableCredential?: WorkerPreparationDependencies["ownDockerDisposableCredential"];
   privateQuestions?: PrivateQuestionRuntime;
@@ -405,15 +334,12 @@ export interface CreateWorkerForQueueInput {
   runner: AgentRunner;
   reporter?: GitLabReporter;
   workspaceProvider?: WorkerWorkspaceProvider;
-  ax?: WorkerAxRuntime;
-  axRollout?: WorkerAxRuntime;
   skillResolver?: Pick<SkillResolver, "resolve">;
   contextProvider?: GitLabContextProviderLike;
   gitlabClient?: DraftMergeRequestClient;
   queue: TaskQueueAdapter;
   plannotatorProxy?: LocalPlannotatorProxy;
   userAuth?: WorkerActorWriteAuth;
-  artifacts?: ArtifactService;
   resolveCredentialAttribution?: CredentialAttributionResolver;
   credentialScopeGate?: CredentialScopeGateRunner;
   credentialDelivery?: CredentialDelivery;
@@ -428,15 +354,12 @@ export interface CreateWorkerForQueueInput {
 export function createWorkerPreparationDependencies({
   privateQuestions,
   workspaceProvider,
-  ax,
-  axRollout,
   skillResolver,
   queue,
   contextProvider,
   gitlabClient,
   plannotatorProxy,
   userAuth,
-  artifacts,
   resolveCredentialAttribution,
   credentialScopeGate,
   credentialDelivery,
@@ -449,15 +372,12 @@ export function createWorkerPreparationDependencies({
 }: {
   privateQuestions?: PrivateQuestionRuntime;
   workspaceProvider?: WorkerWorkspaceProvider;
-  ax?: WorkerAxRuntime;
-  axRollout?: WorkerAxRuntime;
   skillResolver?: Pick<SkillResolver, "resolve">;
   contextProvider?: GitLabContextProviderLike;
   gitlabClient?: DraftMergeRequestClient;
   queue: TaskQueueAdapter;
   plannotatorProxy?: LocalPlannotatorProxy;
   userAuth?: WorkerActorWriteAuth;
-  artifacts?: ArtifactService;
   resolveCredentialAttribution?: CredentialAttributionResolver;
   credentialScopeGate?: CredentialScopeGateRunner;
   credentialDelivery?: CredentialDelivery;
@@ -471,8 +391,6 @@ export function createWorkerPreparationDependencies({
   return {
     workspaceProvider,
     ...(privateQuestions ? { privateQuestions } : {}),
-    ...(ax ? { ax } : {}),
-    ...(axRollout ? { axRollout } : {}),
     skillResolver,
     enqueueTask: (taskId: string, options?: { delayMs?: number }) => queue.enqueue(taskId, options),
     enqueueReportRetry: (taskId: string, delayMs: number) => queue.enqueueReportRetry(taskId, delayMs),
@@ -480,7 +398,6 @@ export function createWorkerPreparationDependencies({
     gitlabClient,
     plannotatorProxy,
     userAuth,
-    artifacts,
     resolveCredentialAttribution,
     credentialScopeGate,
     ...(credentialDelivery ? { credentialDelivery } : {}),
@@ -494,8 +411,8 @@ export function createWorkerPreparationDependencies({
 }
 
 export function createWorkerForQueue({
+  substrateReview,
   dockerLiveQuestion,
-  liveQuestionChannel,
   ownDockerMrWorkspace,
   ownDockerDisposableCredential,
   privateQuestions,
@@ -505,15 +422,12 @@ export function createWorkerForQueue({
   runner,
   reporter,
   workspaceProvider,
-  ax,
-  axRollout,
   skillResolver,
   contextProvider,
   gitlabClient,
   queue,
   plannotatorProxy,
   userAuth,
-  artifacts,
   resolveCredentialAttribution,
   credentialScopeGate,
   credentialDelivery,
@@ -528,15 +442,12 @@ export function createWorkerForQueue({
   const preparation = createWorkerPreparationDependencies({
     privateQuestions,
     workspaceProvider,
-    ax,
-    axRollout,
     skillResolver,
     contextProvider,
     gitlabClient,
     queue,
     plannotatorProxy,
     userAuth,
-    artifacts,
     resolveCredentialAttribution,
     credentialScopeGate,
     credentialDelivery,
@@ -548,45 +459,19 @@ export function createWorkerForQueue({
     taskHandlers,
   });
   if (dockerLiveQuestion) preparation.dockerLiveQuestion = dockerLiveQuestion;
-  if (liveQuestionChannel) preparation.liveQuestionChannel = liveQuestionChannel;
+  if (substrateReview) preparation.substrateReview = substrateReview;
   preparation.ownDockerMrWorkspace = ownDockerMrWorkspace;
   if (receipts) preparation.retainedDockerReceipts = receipts;
   preparation.ownDockerDisposableCredential = ownDockerDisposableCredential;
   return new Worker(store, config, receipts?.runner ?? runner, reporter, preparation);
 }
 
-/** D-72 MR-3: the retention count after this one; reset when the execution's checkpoint revision moved since the last. */
-function nextAxRecoveryRetention(task: Pick<Task, "payload" | "runnerExecution">): { count: number; revision: number } {
-  const revision = task.runnerExecution?.revision ?? -1;
-  const saved = (task.payload as Record<string, unknown> | undefined)?.[AX_RECOVERY_RETENTION_KEY] as { count?: unknown; revision?: unknown } | undefined;
-  const count = saved?.revision === revision && typeof saved.count === "number" && Number.isSafeInteger(saved.count) && saved.count > 0 ? saved.count : 0;
-  return { count: count + 1, revision };
-}
-
-/**
- * D-72 MR-3: the failure explanation a user sees (status note / GitLab report). An Issue implementation whose branch was
- * pushed and whose Draft MR is not confirmed (axIssueDraftPublication without its receipt, R9e) says so (decision Q5).
- */
-function axRecoveryRetentionFailureMessage(task: Pick<Task, "payload">, count: number, reason: string, cleanupConfirmed: boolean): string {
-  const publication = (task.payload as Record<string, unknown> | undefined)?.axIssueDraftPublication as { draftMergeRequestIid?: unknown } | undefined;
-  const draftUnconfirmed = publication && typeof publication === "object" && publication.draftMergeRequestIid === undefined;
-  return `AX 运行环境连续 ${count} 次未能恢复这个任务（最后一次原因：${reason}）。` +
-    (cleanupConfirmed ? "已停止远端执行并释放占用，任务失败。" : "任务失败。") +
-    (draftUnconfirmed ? "分支已推送，Draft MR 未确认，请到 GitLab 检查或手动创建。" : "") +
-    "可以重新触发；如果反复出现，请联系 CI Agent 管理员。" +
-    (cleanupConfirmed ? "" : "远端执行或占用还没有确认释放，系统会自动重试清理。");
-}
-
-/**
- * MR tasks whose inherited context AX hands over as text in a new sandbox. Plan
- * revisions keep their own pinned-artifact path, and Issue tasks are unchanged.
- */
-function isAxTextTaskContext(task: Pick<Task, "trigger" | "mergeRequest">, reuse: RunnerContextReuse): boolean {
+function isNativeTextTaskContext(task: Pick<Task, "trigger" | "mergeRequest">, reuse: RunnerContextReuse): boolean {
   return Boolean(task.mergeRequest) && task.trigger !== "MR_FIX_PLAN_REVISED" && reuse.target === "mr_fix_plan" &&
     (reuse.previous?.source === "task" || reuse.previous?.source === "plan_artifact");
 }
 
-function isAxIssuePlanText(task: Pick<Task, "trigger" | "issue" | "mergeRequest">, reuse: RunnerContextReuse): boolean {
+function isNativeIssuePlanText(task: Pick<Task, "trigger" | "issue" | "mergeRequest">, reuse: RunnerContextReuse): boolean {
   return (task.trigger === "ISSUE_PLAN_REVISED" || task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION") &&
     Boolean(task.issue) && !task.mergeRequest && reuse.target === "issue_plan";
 }
@@ -617,16 +502,7 @@ interface AdmittedTask {
   credentialScopeOutcome: WorkerCredentialGateOutcome | undefined;
   /** consolidation-plan-2026-11「1.3 的 MR 拆分」H4: the module's agent task handler for this trigger, if one is registered. */
   agentHandler?: AgentTaskHandler;
-  /**
-   * 2.9 R2b / 2.0 E4: the task routed to AX, but its type is rejected there (trigger-backend-support.ts). The run fails
-   * with this explanation at the start of prepareRun, through the ordinary failure path (status note, reservation release).
-   */
-  axRejection?: string;
-  /**
-   * 2.9 R4a: the AX runtime this task runs on (the main backend's, or the rollout's when the task was routed to AX at its
-   * claim); undefined for a Docker task. The run segments read it instead of the process-wide `preparation.ax`.
-   */
-  ax?: WorkerAxRuntime;
+  substrateReview?: NonNullable<WorkerPreparationDependencies["substrateReview"]>;
 }
 
 /** consolidation-plan-2026-11「1.3 的 MR 拆分」H3b1: what the preparation hands to the execution and completion (Worker.prepareRun). */
@@ -637,20 +513,23 @@ interface PreparedRun {
   runnerContextPreparation: RunnerContextPreparation;
   /** The task the runner starts with; the execution reassigns its own copy and writes it back here (Worker.executeRun). */
   executionTask: Task;
-  axAskRecovery?: import("@ci-agent/runner/src/ax/execution.ts").AxExecution;
   /** H4: what the agent task handler's `prepare` returned (M8d-3: replaced by what its `runAgent` returned), handed to its `complete`. */
   moduleState?: unknown;
   projectInputPath?: string;
+  projectReferenceInput?: ProjectReferenceInput;
+  viewExplanation?: ReturnType<ReturnType<typeof captureNativeViewExplanation>["read"]>;
+  nativeViewInputs?: ReturnType<typeof nativeViewInputFiles>;
 }
 
 /** A read-only authorization check may be retried without launching or writing anything. */
-class AxPublicQuestionAuthorizationUnavailable extends GitLabUserAuthUnavailableError {}
+class PublicationRefusedError extends Error {}
+class PublicQuestionAuthorizationUnavailable extends GitLabUserAuthUnavailableError {}
 
 export class Worker {
-  // AX only (preparation.ax): shutdown admission and in-flight work tracking.
-  private axShuttingDown = false;
-  private readonly activeAxWork = new Set<Promise<void>>();
-  private readonly activeAxControllers = new Set<AbortController>();
+  // Remote task admission and in-flight work tracking.
+  private shuttingDown = false;
+  private readonly activeWork = new Set<Promise<void>>();
+  private readonly activeControllers = new Set<AbortController>();
 
   constructor(
     private readonly store: TaskStore,
@@ -673,8 +552,6 @@ export class Worker {
    * preempted for the lease it holds (§16.7).
    */
   private readonly runnerAborts = new Map<string, () => void>();
-  /** D-72 MR-2: terminal tasks whose periodic AX cleanup stayed unconfirmed and was already logged (once per process). */
-  private readonly axTerminalCleanupUnconfirmed = new Set<string>();
   /** H4: runs (`taskId` + runOwner) whose agent task handler's complete or fail ended the task — onSettled's settledByThisRun. */
   private readonly agentSettledRuns = new Set<string>();
   /** The bot's GitLab user id, resolved once per process (Issue implementation bot reviewer). */
@@ -854,52 +731,39 @@ export class Worker {
   }
 
   /**
-   * AX only: stop admitting work, abort local AX observers, then wait for their
+   * Stop admitting work, abort local observers, then wait for their
    * checkpoints and finally blocks — never longer than `timeoutMs`. Remote
    * executions keep running; their saved routes are recovered on the next boot.
    */
-  async shutdown(timeoutMs = AX_WORKER_DRAIN_TIMEOUT_MS): Promise<void> {
-    if (!this.axLoaded) return;
-    this.axShuttingDown = true;
-    for (const controller of this.activeAxControllers) controller.abort(new Error("AX worker shutdown"));
+  async shutdown(timeoutMs = WORKER_DRAIN_TIMEOUT_MS): Promise<void> {
+    if (!this.preparation.substrateReview) return;
+    this.shuttingDown = true;
+    for (const controller of this.activeControllers) controller.abort(new Error("Worker shutdown"));
     const deadline = Date.now() + timeoutMs;
     let failed = false;
-    while (this.activeAxWork.size) {
+    while (this.activeWork.size) {
       const remaining = deadline - Date.now();
-      if (remaining <= 0) throw new Error(`AX worker drain did not finish within ${timeoutMs}ms; unfinished claims retained`);
+      if (remaining <= 0) throw new Error(`Worker drain did not finish within ${timeoutMs}ms; unfinished claims retained`);
       let timer: ReturnType<typeof setTimeout> | undefined;
       const results = await Promise.race([
-        Promise.allSettled([...this.activeAxWork]),
+        Promise.allSettled([...this.activeWork]),
         new Promise<"timeout">((resolve) => { timer = setTimeout(() => resolve("timeout"), remaining); timer.unref?.(); }),
       ]).finally(() => clearTimeout(timer));
-      if (results === "timeout") throw new Error(`AX worker drain did not finish within ${timeoutMs}ms; unfinished claims retained`);
+      if (results === "timeout") throw new Error(`Worker drain did not finish within ${timeoutMs}ms; unfinished claims retained`);
       failed ||= results.some((result) => result.status === "rejected");
     }
-    if (failed) throw new Error("AX worker drain failed; unfinished claims retained");
-  }
-
-  /** 2.9 R4a: AX is loaded in this process (main backend or rollout): shutdown admission, draining and AX recovery apply. */
-  private get axLoaded(): WorkerAxRuntime | undefined {
-    return this.preparation.ax ?? this.preparation.axRollout;
-  }
-
-  /**
-   * 2.9 R4a: the AX runtime of a task the run segments handed on (its route was written at the claim, 2.9 R2b): the main
-   * backend's, or the rollout's for a task routed to AX; undefined for a Docker task.
-   */
-  private axFor(task: Pick<Task, "payload" | "runnerExecution">): WorkerAxRuntime | undefined {
-    return this.preparation.ax ?? (this.preparation.axRollout && savedRunnerRoute(task) === "ax" ? this.preparation.axRollout : undefined);
+    if (failed) throw new Error("Worker drain failed; unfinished claims retained");
   }
 
   processTask(taskId: string): Promise<void> {
-    if (!this.axLoaded) return this.processTaskOwned(taskId);
-    if (this.axShuttingDown) return Promise.resolve();
+    if (!this.preparation.substrateReview) return this.processTaskOwned(taskId);
+    if (this.shuttingDown) return Promise.resolve();
     // Register before the first store read: a claim RPC may return after shutdown.
     const controller = new AbortController();
-    this.activeAxControllers.add(controller);
+    this.activeControllers.add(controller);
     const work = this.processTaskOwned(taskId, controller);
-    this.activeAxWork.add(work);
-    const finished = () => { this.activeAxWork.delete(work); this.activeAxControllers.delete(controller); };
+    this.activeWork.add(work);
+    const finished = () => { this.activeWork.delete(work); this.activeControllers.delete(controller); };
     void work.then(finished, finished);
     return work;
   }
@@ -922,15 +786,16 @@ export class Worker {
     const dockerQuestion = readDockerLiveQuestionPin(task);
     if (dockerQuestion) {
       const runtime = this.preparation.dockerLiveQuestion;
-      if (this.preparation.ax || !runtime) {
-        if (!this.axShuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: STARTUP_CONFLICT_RETRY_MS });
+      if (!runtime) {
+        if (!this.shuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: STARTUP_CONFLICT_RETRY_MS });
         return undefined;
       }
       // Only the original Session process can read an undispatched approved turn. Leave it due for that process.
       if (await runtime.shouldDeferToOwner(task, dockerQuestion)) return undefined;
     }
-    const privateQuestion = task.privateReviewQuestion === true;
-    if (privateQuestion && savedRunnerRoute(task) === "docker") {
+    if (task.privateReviewQuestion) {
+      // A private question must never fall through to public execution or reporting.
+      if (savedRunnerRoute(task) !== "docker") return undefined;
       if (task.trigger === "SESSION_ASK" && task.agent === "codex" && !task.command &&
           (task.status === "PENDING" || task.runOwner)) {
         const runOwner = processTaskRunOwner();
@@ -938,7 +803,7 @@ export class Worker {
           taskId, runOwner, signal: runnerAbortController.signal,
           expiredRunOwner: task.status === "RUNNING" ? task.runOwner : undefined,
           claimUntil: new Date(Date.now() + PROCESS_TASK_CLAIM_TIMEOUT_MS),
-          watchClaim: () => this.startRunnerCancellationWatcher(taskId, runOwner, runnerAbortController, () => undefined, undefined, true),
+          watchClaim: () => this.startRunnerCancellationWatcher(taskId, runOwner, runnerAbortController, () => undefined, true),
         }).catch(async () => {
           // The database owns retries. A failed BullMQ job retains this task's stable job ID.
           await this.store.addLog(taskId, "system", "Private Docker question delivery interrupted; waiting for recovery").catch(() => undefined);
@@ -946,63 +811,36 @@ export class Worker {
       }
       return undefined;
     }
-    if (privateQuestion && (!this.preparation.privateQuestions || savedRunnerRoute(task) !== "ax" || !this.axFor(task) ||
-        task.trigger !== "SESSION_ASK" || task.agent !== "codex" || task.command !== undefined)) return undefined;
-    const laneHandler = privateQuestion ? undefined : this.preparation.taskHandlers?.registry.forTrigger(task.trigger);
+    const laneHandler = this.preparation.taskHandlers?.registry.forTrigger(task.trigger);
     const agentHandler = laneHandler?.kind === "agent" ? laneHandler : undefined;
     if (laneHandler?.kind === "lane") {
       // consolidation-plan-2026-11「1.3 的 MR 拆分」H1: a module's lane task (no agent, no credentials, no leases).
       await runLaneTask(laneHandler, task, this.laneTaskRunnerDeps(this.preparation.taskHandlers!.ports));
       return undefined;
     }
-    // A saved AX route names a remote sandbox only an AX Worker may touch; a
-    // Docker Worker never runs it, and an AX Worker never adopts a RUNNING task
-    // that has no route (it would change the backend under a live claim).
-    const liveQuestion = axPublicMrQuestionFromTask(task)?.liveSelection;
-    const savedAxRoute = (liveQuestion && savedRunnerRoute(task) === "ax") || task.runnerExecution?.backend === "ax" ||
-      (task.payload as { runnerSandbox?: { backend?: string } } | undefined)?.runnerSandbox?.backend === "ax";
-    // 2.9 R2b: with docker as the main backend and RUNNER_AX_PROJECTS set, each task is routed when it is claimed
-    // (runner-route.ts). Without the list, or on an AX main backend, nothing below changes.
-    const rollout = await this.decideRolloutRoute(task);
-    let axRejection: string | undefined;
-    // 2.0 E4: a type AX rejects still routes to AX (it is not quietly run on Docker); it fails with the explanation. Checked
-    // on every claim until the task has any AX execution record, not only when the route is first decided: a task whose
-    // route was written but which was interrupted before it failed is refused again when reclaimed (2.9 R4a), while one
-    // that really started on AX is never failed midway.
-    const axRecords = task.payload as { runnerSandbox?: unknown; axNativeResult?: unknown } | undefined;
-    const startedOnAx = Boolean(task.runnerExecution || axRecords?.runnerSandbox || axRecords?.axNativeResult);
-    if (rollout?.route === "ax" && !startedOnAx && !privateQuestion) {
-      // decideRolloutRoute decides only under the rollout (a Docker main backend with the list).
-      const support = backendSupport(task.trigger, "ax", task.payload, this.preparation.taskHandlers!.registry, { rollout: true });
-      if (support.status === "rejected") axRejection = support.reason;
-    }
-    // A task routed to AX that no AX runtime of this process can run (no rollout backend handed over) waits, as a saved
-    // AX route on a Docker Worker always has, and is never run on Docker instead.
-    // 2.9 R4a: the AX runtime this task runs on: the main backend's, or the rollout's for a task routed to AX.
-    const axRuntime = this.preparation.ax ?? (rollout?.route === "ax" ? this.preparation.axRollout : undefined);
-    if ((savedAxRoute || (rollout?.route === "ax" && !axRejection)) && !axRuntime) {
-      await this.store.addLog(task.id, "system", "AX task requires its AX Worker; refusing Docker fallback");
+    if (savedRunnerRoute(task) === "ax") {
+      await this.store.addLog(task.id, "system", "AX execution has been retired; refusing Docker fallback");
       return undefined;
     }
-    // D-72 MR-5 (R2b): on an AX main backend a RUNNING task carrying the route this backend wrote at its claim, but no AX
-    // record yet, was interrupted before it touched AX (a crash between the claim and the sandbox binding). It goes back to
-    // PENDING below, under its own claim, as a shutdown detach before any AX record does. Without the route it may have
-    // started on Docker before the switch, so it is still refused.
-    const unstartedAxClaim = Boolean(this.preparation.ax && task.status === "RUNNING" && !savedAxRoute && !startedOnAx &&
-      savedRunnerRoute(task) === "ax");
-    if (this.preparation.ax && task.status === "RUNNING" && !savedAxRoute && !unstartedAxClaim) {
-      await this.store.addLog(task.id, "system", "Running task has no saved AX route; refusing a backend change");
+    const pinnedSubstrate = isPinnedSubstrateReview(task);
+    const nativeReview = this.preparation.substrateReview;
+    const substrateReview = pinnedSubstrate || (task.status === "PENDING" && !savedRunnerRoute(task)
+      && (agentHandler ? (nativeReview?.requiresProjectChangeNotice?.(task) || nativeReview?.requiresViewTask?.(task) || (agentHandler.runAgent && nativeReview?.supportsViewGeneration?.(task)) || (task.trigger === "MR_REVIEW_VIEW_COMPARE" && nativeReview?.supports(task))) : (nativeReview?.requiresInitialReview?.(task) || nativeReview?.requiresRebase?.(task) || nativeReview?.requiresUpdatedReview?.(task) || nativeReview?.requiresPlan?.(task) || nativeReview?.requiresApprovedMrImplementation?.(task) || nativeReview?.requiresApprovedIssueImplementation?.(task)
+        || (!Object.keys(this.config.integrationParams ?? {}).length && nativeReview?.supports(task)))))
+      ? nativeReview : undefined;
+    if (pinnedSubstrate && !substrateReview) {
+      await this.store.addLog(task.id, "system", "Substrate review requires its configured trial runtime");
       return undefined;
     }
     let credentialScopeOutcome: WorkerCredentialGateOutcome | undefined;
-    if (task.status === "PENDING" || privateQuestion) {
+    if (task.status === "PENDING") {
       const processDelay = processDelayMs(task.processAfter, new Date());
       if (processDelay > 0) {
-        if (!this.axShuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: processDelay });
+        if (!this.shuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: processDelay });
         return undefined;
       }
     }
-    if (task.status === "PENDING" && !privateQuestion && !dockerQuestion) {
+    if (task.status === "PENDING" && !dockerQuestion) {
       // H4: a registered agent task handler's precheck (PENDING only; the review view's stand-down since M8d-3).
       if (agentHandler && !(await applyTaskPrecheck(agentHandler, task, { store: this.store, ports: this.preparation.taskHandlers!.ports }))) {
         return undefined;
@@ -1026,10 +864,10 @@ export class Worker {
       }
     }
 
-    if (this.axLoaded && runnerAbortController.signal.aborted) return undefined;
+    if (runnerAbortController.signal.aborted) return undefined;
     // PostgreSQL preserves the original retained Docker phase inside the claim
     // transaction. A stale pre-claim read must not permit checkout or redispatch.
-    const retainedDocker = !axRuntime && Boolean(task.mergeRequest) && agentHandler?.workspace !== "snapshot";
+    const retainedDocker = !substrateReview && Boolean(task.mergeRequest) && agentHandler?.workspace !== "snapshot";
     const now = new Date();
     const runningTask = await this.store.claimProcessTask({
       taskId: task.id,
@@ -1037,6 +875,7 @@ export class Worker {
       claimUntil: new Date(now.getTime() + PROCESS_TASK_CLAIM_TIMEOUT_MS).toISOString(),
       workerPhase: "PREPARING",
       preserveDockerRetainedPhase: retainedDocker,
+      substrateReview: Boolean(substrateReview),
       now: now.toISOString(),
     });
     if (!runningTask) {
@@ -1048,7 +887,7 @@ export class Worker {
       return undefined;
     }
     const retainedExecutionUnconfirmed = retainedDocker && runningTask.workerPhase === "EXECUTING";
-    if (!privateQuestion && !runnerAbortController.signal.aborted && task.status === "RUNNING" &&
+    if (!runnerAbortController.signal.aborted && task.status === "RUNNING" &&
         await this.classifyRecoveredMergeRequestTask(runningTask, retainedExecutionUnconfirmed)) {
       if (retainedExecutionUnconfirmed) {
         // A replacement claim has a different owner from the sealed Exec.
@@ -1072,74 +911,10 @@ export class Worker {
       }
       return undefined;
     }
-    if (unstartedAxClaim) return this.requeueUnstartedAxClaim(runningTask, runOwner);
-    let routedTask = runningTask;
-    // D-72 MR-5: an AX main backend records its route at the claim too, so a crash before the sandbox binding is
-    // recognisable when the task is reclaimed (above).
-    if (this.preparation.ax && savedRunnerRoute(runningTask) !== "ax") {
-      const written = await this.store.updateTaskIfStatusAndRunOwner(runningTask.id, "RUNNING", runOwner, {
-        payload: payloadWithRunnerRoute(runningTask.payload, "ax"),
-      });
-      if (!written) return undefined;
-      routedTask = written;
-    }
-    if (rollout && !rollout.saved) {
-      // 2.9 R2b: the route is written once, at the claim, and never changed (retries and requeues read it back).
-      const staleWorkspace = rollout.staleAxWorkspace && runningTask.workspacePath ? runningTask.workspacePath : undefined;
-      const written = await this.store.updateTaskIfStatusAndRunOwner(runningTask.id, "RUNNING", runOwner, {
-        payload: payloadWithRunnerRoute(runningTask.payload, rollout.route),
-        ...(staleWorkspace ? { workspacePath: "" } : {}),
-      });
-      if (!written) return undefined;
-      if (staleWorkspace) {
-        await this.store.addLog(task.id, "system", `Preparing a fresh Docker workspace; ${staleWorkspace} belongs to an earlier task's AX sandbox`);
-      }
-      routedTask = written;
-    }
     return {
-      task, runningTask: routedTask, runOwner, credentialScopeOutcome,
+      task, runningTask, runOwner, credentialScopeOutcome,
       ...(agentHandler ? { agentHandler } : {}),
-      ...(axRejection ? { axRejection } : {}),
-      ...(axRuntime ? { ax: axRuntime } : {}),
-    };
-  }
-
-  /**
-   * D-72 MR-5 (R2b): returns a RUNNING task an AX main backend claimed but never started on AX to PENDING, under the claim
-   * just taken, and enqueues it again. Read fresh after the claim: an AX record written meanwhile keeps it where it is.
-   */
-  private async requeueUnstartedAxClaim(claimed: Task, runOwner: string): Promise<undefined> {
-    const records = claimed.payload as { runnerSandbox?: unknown; axNativeResult?: unknown } | undefined;
-    if (claimed.runnerExecution || records?.runnerSandbox || records?.axNativeResult) return undefined;
-    const requeued = await this.store.updateTaskIfStatusAndRunOwner(claimed.id, "RUNNING", runOwner, {
-      status: "PENDING", ...releaseProcessClaimPatch(),
-    });
-    if (!requeued) return undefined;
-    await this.store.addLog(claimed.id, "system", "AX task was claimed but interrupted before its sandbox was bound; returned to the queue");
-    // Delayed, as the shutdown detach requeues: a BullMQ job without a delay has the task id as its job id, which the job
-    // running this claim still holds, so it would be dropped as a duplicate until the next reconciliation sweep.
-    if (!this.axShuttingDown) await this.preparation.enqueueTask?.(claimed.id, { delayMs: AX_DETACHED_RETRY_MS });
-    return undefined;
-  }
-
-  /**
-   * 2.9 R2b: the route of an agent task under the rollout (docker main backend, RUNNER_AX_PROJECTS set); undefined
-   * otherwise, so a deployment without the list keeps its process-wide backend and writes no route. `saved`: the task
-   * already carries its route (written at an earlier claim, or an AX record), so nothing is written again.
-   */
-  private async decideRolloutRoute(task: Task): Promise<{ route: RunnerRoute; saved: boolean; staleAxWorkspace?: true } | undefined> {
-    const axProjects = this.config.axProjects ?? [];
-    if (this.preparation.ax || axProjects.length === 0) return undefined;
-    const registry = this.preparation.taskHandlers!.registry;
-    const reuse = runnerContextReuseFromPayload(task.payload);
-    // A continuation follows its previous task's backend; one gone to the TTL sweep falls back to the list.
-    const previous = reuse?.inheritContext && reuse.previous?.taskId ? await this.store.getTask(reuse.previous.taskId) : undefined;
-    const decision = decideRunnerRoute(task, { primary: "docker", axProjects }, registry, previous);
-    if (decision.route === "server") throw new Error(`Task ${task.id} (${task.trigger}) is a lane task; it never reaches the agent claim`);
-    return {
-      route: decision.route,
-      saved: decision.reason === "saved" || decision.reason === "saved_ax" || decision.reason === "started_without_route",
-      ...(decision.staleAxWorkspace ? { staleAxWorkspace: true as const } : {}),
+      ...(substrateReview ? { substrateReview } : {}),
     };
   }
 
@@ -1152,9 +927,6 @@ export class Worker {
    */
   private async prepareRun(state: TaskRunState, admitted: AdmittedTask, runnerAbortController: AbortController): Promise<PreparedRun | undefined> {
     const { task, runningTask, runOwner, credentialScopeOutcome, agentHandler } = admitted;
-    // 2.0 E4 (2.9 R2b): a type rejected on AX fails here with its explanation, through failRun like any other failure.
-    if (admitted.axRejection) throw new Error(admitted.axRejection);
-    if (this.axLoaded) runnerAbortController.signal.throwIfAborted();
     // A retry after a busy lease is the same start: one "Starting" line and
     // one PREPARING audit for the whole wait, not one per attempt.
     if (!this.workspaceWaits.has(task.id)) {
@@ -1183,7 +955,7 @@ export class Worker {
     // a disposable container, so it takes neither lease: it never makes a
     // /review or /fix wait, and nothing it waits for can move its tree.
     const snapshotRun = agentHandler?.workspace === "snapshot" && Boolean(runningTask.mergeRequest);
-    if (!admitted.ax && runningTask.mergeRequest && !snapshotRun && this.preparation.ownDockerMrWorkspace) {
+    if (!admitted.substrateReview && runningTask.mergeRequest && !snapshotRun && this.preparation.ownDockerMrWorkspace) {
       state.releaseDockerMrWorkspace = await this.preparation.ownDockerMrWorkspace(runningTask, runOwner);
       if (!state.releaseDockerMrWorkspace) {
         await this.deferForBusyWorkspace(runningTask, runOwner,
@@ -1204,7 +976,7 @@ export class Worker {
       );
     }
     if (agentHandler?.beforePrepare) {
-      await agentHandler.beforePrepare(this.agentTaskContext(runningTask, runOwner, runnerAbortController.signal, this.runAgentInputs(admitted, state)), this.preparation.taskHandlers!.ports);
+      await agentHandler.beforePrepare(this.agentTaskContext(runningTask, runOwner, runnerAbortController.signal), this.preparation.taskHandlers!.ports);
     }
     if (runningTask.mergeRequest && !snapshotRun) {
       const { iid } = runningTask.mergeRequest;
@@ -1219,7 +991,7 @@ export class Worker {
         return undefined;
       }
     }
-    if (runningTask.workspacePath && !snapshotRun) {
+    if (!admitted.substrateReview && runningTask.workspacePath && !snapshotRun) {
       const workspacePath = runningTask.workspacePath;
       state.releaseWorkspace = tryAcquireWorkspaceLease(workspacePath, holder);
       if (!state.releaseWorkspace) {
@@ -1229,22 +1001,53 @@ export class Worker {
     }
     await this.workspaceLeasesAcquired(runningTask, "before-prepare");
     let preparedTask: Task;
-    const axAskRecovery = admitted.ax && runningTask.trigger === "SESSION_ASK"
-      ? await this.findAxAskRecovery(runningTask, runOwner, admitted.ax, runnerAbortController.signal)
-      : undefined;
-    // Phase 2 2.3-5c: a read-only snapshot task on AX. The handler must declare AX supported: E4 only refuses under the
-    // rollout, while an AX main backend relies on the enqueue gate alone, so a task queued before that gate (or any task
-    // of a type still rejected on AX) keeps the original snapshot path below, unchanged.
-    let axSnapshot: Awaited<ReturnType<Worker["prepareAxSnapshotTask"]>> | undefined;
     let projectInputs: PreparedProjectPlatformInputs | undefined;
-    if (snapshotRun && admitted.ax && agentHandler?.backendSupport("ax", runningTask.payload).status === "supported") {
-      axSnapshot = await this.prepareAxSnapshotTask(runningTask, runOwner, admitted.ax, agentHandler, runnerAbortController.signal,
-        // An input installation is a remote execution too; once the agent phase is over, completion finishes naturally.
-        () => { if (!state.axAgentPhaseOver) this.enterAxExecution(runnerAbortController); });
-      preparedTask = axSnapshot.task;
-      state.reviewViewSnapshot = axSnapshot.snapshot;
-      state.axAgentInputs = axSnapshot.agentInputs;
-      state.axCarriedSessions = { files: new Map(), latest: undefined };
+    let projectReferenceInput: ProjectReferenceInput | undefined;
+    if (admitted.substrateReview) {
+      if (admitted.substrateReview.requiresViewTask?.(runningTask)) {
+        const supported = runningTask.trigger === "MR_REVIEW_VIEW"
+          ? admitted.substrateReview.supportsViewGeneration?.(runningTask)
+          : admitted.substrateReview.supports(runningTask);
+        if (!supported) throw new Error("原生审查视图需要有效的提交、同项目来源以及受支持的运行上下文");
+      }
+      if (admitted.substrateReview.requiresInitialReview?.(runningTask)) {
+        if (!runningTask.headSha) throw new Error("Native Substrate review requires a verified MR head SHA");
+        if (!admitted.substrateReview.supports(runningTask)) throw new Error("Native Substrate review cannot use this task context or provider");
+        if (Object.keys(this.config.integrationParams ?? {}).length) throw new Error("Native Substrate review cannot supply the configured integration environment");
+      }
+      preparedTask = runningTask;
+      const savedIssueBranch = (runningTask.payload as Record<string, unknown> | undefined)?.substrateIssueBranch;
+      const approvedIssue = isApprovedIssueImplementationTask(runningTask);
+      const plannedIssue = approvedIssue ? await readApprovedSubstrateIssueTarget(this.store, runningTask) : undefined;
+      if (plannedIssue && savedIssueBranch && (savedIssueBranch !== plannedIssue.targetBranch || runningTask.headSha !== plannedIssue.targetSha)) {
+        throw new Error("Native Issue implementation no longer matches the archived plan checkout");
+      }
+      if ((isIssuePlanTask(runningTask) || isIssueImplementationTask(runningTask)) && !savedIssueBranch) {
+        if (!admitted.substrateReview.resolveIssueHead) throw new Error("Substrate Issue target resolver is unavailable");
+        const target = await admitted.substrateReview.resolveIssueHead(runningTask, runnerAbortController.signal);
+        if (plannedIssue && (target.targetBranch !== plannedIssue.targetBranch || target.targetSha !== plannedIssue.targetSha)) {
+          throw new Error("Native Issue default branch changed after the approved plan");
+        }
+        const pinned = await this.store.updateTaskIfStatusAndRunOwner(runningTask.id, "RUNNING", runOwner, {
+          headSha: target.targetSha,
+          payload: { ...(runningTask.payload as Record<string, unknown> | undefined), substrateIssueBranch: target.targetBranch },
+        });
+        if (!pinned) throw new Error("Substrate Issue target lost its active task claim");
+        preparedTask = pinned;
+      }
+      if (runningTask.trigger === "PROFILE_CHANGE_NOTICE" || runningTask.trigger === "PROFILE_HARVEST") {
+        const harvest = runningTask.trigger === "PROFILE_HARVEST";
+        if (!agentHandler) throw new Error("Missing registered profile handler");
+        projectInputs = {
+          workspacePath: "/workspace",
+          writer: { path: `/run/ci-agent-project-input/${harvest ? "harvest-input" : "change-notice"}.json`, writeInput: async (input, reference) => {
+            if (Boolean(reference) === harvest) throw new Error("Unexpected profile evidence identity");
+            const json = JSON.stringify(input);
+            if (state.persistRedactor.redact(json) !== json) throw new Error("Project profile input contains credentials");
+            projectReferenceInput = reference ? { mergeRequestIid: reference.mergeRequestIid, inputJson: json } : { harvest: true, inputJson: json };
+          } },
+        };
+      }
     } else if (snapshotRun) {
       // M8c-2 / M8d-3: a snapshot handler names the commits it reads besides its head.
       const prepared = await this.prepareSnapshotTask(runningTask, runOwner, {
@@ -1252,28 +1055,16 @@ export class Worker {
       });
       preparedTask = prepared.task;
       state.reviewViewSnapshot = prepared.snapshot;
-    } else if (admitted.ax && agentHandler?.workspace === "platform") {
-      if (!admitted.ax.prepareProjectInputs) throw new Error("AX 项目任务没有可用的可信工作区");
-      projectInputs = await admitted.ax.prepareProjectInputs({
-        task: runningTask, runOwner, signal: runnerAbortController.signal,
-        redactor: state.persistRedactor,
-        beforeExecution: () => { if (!state.axAgentPhaseOver) this.enterAxExecution(runnerAbortController); },
-      });
-      preparedTask = await this.ensureTaskRunnableForRunner(runningTask, runOwner);
-    } else if (axAskRecovery) {
-      preparedTask = runningTask;
     } else {
       preparedTask = await this.prepareTask(
         runningTask,
         runOwner,
         credentialScopeOutcome?.kind === "allowed" ? credentialScopeOutcome.resolution : undefined,
-        runnerAbortController.signal,
         credentialScopeOutcome?.kind === "allowed" ? credentialScopeOutcome.admittedCredential : undefined,
         (close) => { state.closeRetainedCredential = close; },
       );
     }
-    if (this.axLoaded) runnerAbortController.signal.throwIfAborted();
-    if (!state.releaseWorkspace && preparedTask.workspacePath && !snapshotRun) {
+    if (!admitted.substrateReview && !state.releaseWorkspace && preparedTask.workspacePath && !snapshotRun) {
       const workspacePath = preparedTask.workspacePath;
       state.releaseWorkspace = tryAcquireWorkspaceLease(workspacePath, holder);
       if (!state.releaseWorkspace) {
@@ -1286,33 +1077,63 @@ export class Worker {
     // H4: a registered agent task handler builds its input here; the inline module branches below are for the rest.
     let moduleState: unknown;
     let projectInputPath: string | undefined;
+    const nativeViewComparison = Boolean(admitted.substrateReview && runnableTask.trigger === "MR_REVIEW_VIEW_COMPARE");
+    const viewExplanation = nativeViewComparison ? captureNativeViewExplanation(runnableTask.headSha!) : undefined;
+    const nativeViewInputs = admitted.substrateReview && runnableTask.trigger === "MR_REVIEW_VIEW" ? nativeViewInputFiles() : undefined;
+    if ((viewExplanation && !agentHandler) || (nativeViewInputs && !agentHandler?.runAgent)) {
+      throw new Error("Native view execution requires its ordinary agent task handler");
+    }
     if (agentHandler) {
-      const ctx = this.agentTaskContext(runnableTask, runOwner, runnerAbortController.signal, this.runAgentInputs(admitted, state));
-      // Phase 2 2.3-5c: on AX the server reads git in its own snapshot; the task's workspace is the agent's sandbox path.
+      const ctx = this.agentTaskContext(runnableTask, runOwner, runnerAbortController.signal,
+        nativeViewInputs?.writer ?? viewExplanation?.inputs);
+      let nativeEvidencePath: string | undefined;
+      if (nativeViewComparison || nativeViewInputs) {
+        const workspace = this.preparation.workspaceProvider;
+        if (!workspace?.prepareVerifiedViewEvidence || !runnableTask.headSha) throw new Error("Native comparison evidence is unavailable");
+        const shas = nativeViewInputs ? await agentHandler.snapshotShas?.(runnableTask, this.preparation.taskHandlers!.ports) : undefined;
+        const evidence = await workspace.prepareVerifiedViewEvidence(runnableTask.project, runnableTask.headSha, ctx.signal, shas);
+        state.moduleRelease = evidence.release;
+        nativeEvidencePath = evidence.workspacePath;
+        await this.ensureTaskStillRunning(runnableTask.id, "Native comparison evidence lost its claim", runOwner);
+      }
       const prepared = await agentHandler.prepare({
-        ...ctx, workspacePath: axSnapshot?.snapshot.path ?? runnableTask.workspacePath,
+        ...ctx, workspacePath: nativeEvidencePath ?? runnableTask.workspacePath,
+        ...(nativeEvidencePath ? { trustedBare: true } : {}),
         ...(projectInputs ? { projectInputs } : {}),
       }, this.preparation.taskHandlers!.ports);
       moduleState = prepared.state;
       projectInputPath = prepared.projectInputPath;
       // H5a: the module's scratch directory (or the like), released in finalizeRun whatever the outcome.
-      if (prepared.release) state.moduleRelease = prepared.release;
+      if (prepared.release) {
+        const previousRelease = state.moduleRelease;
+        state.moduleRelease = async () => {
+          try { await prepared.release?.(); }
+          finally { await previousRelease?.(); }
+        };
+      }
       // H5a: prepare may have rewritten the task (a change notice records its scratch directory as the workspace).
       if (prepared.task) runnableTask = prepared.task;
       if (prepared.skipAgent) {
-        await this.completeAgentTask(agentHandler, this.agentTaskContext(runnableTask, runOwner, runnerAbortController.signal, this.runAgentInputs(admitted, state)), moduleState, undefined);
+        await this.completeAgentTask(agentHandler, this.agentTaskContext(runnableTask, runOwner, runnerAbortController.signal), moduleState, undefined);
         return undefined;
       }
     }
     // §18.8.5 pre-warm: the hover types' dependencies install beside the review, not after it. After
     // prepare: a /review is queued without a head and only gets one when its workspace is checked out.
     if (claimCategory === "automaticReview" || claimCategory === "review") this.reviewHooksStarted(runnableTask);
-    if (isApprovedMergeRequestPlanImplementationTask(runnableTask)) {
+    if (isApprovedMergeRequestPlanImplementationTask(runnableTask) && !admitted.substrateReview) {
       await this.ensureApprovedMergeRequestPlanFresh(runnableTask, runOwner);
     }
-    const gitLabContextSnapshot = axPublicMrQuestionFromTask(runnableTask) ? undefined : await this.prepareGitLabContext(runnableTask);
-    const runnerContextPreparation = await this.prepareRunnerContextReuse(runnableTask, runOwner,
-      axSnapshot ? { ax: admitted.ax!, signal: runnerAbortController.signal } : undefined);
+    const substrateIssueContext = admitted.substrateReview &&
+      (isIssuePlanTask(runnableTask) || isIssueImplementationTask(runnableTask));
+    const savedIssueContext = substrateIssueContext ? await this.store.getLatestGitLabContextSnapshotForTask(runnableTask.id) : undefined;
+    const gitLabContextSnapshot = publicMrQuestionFromTask(runnableTask) ? undefined
+      : savedIssueContext ?? await this.prepareGitLabContext(runnableTask);
+    if (substrateIssueContext && gitLabContextSnapshot?.selector !== "issue-plan") {
+      throw new Error("Substrate Issue plan requires its saved GitLab context");
+    }
+    const runnerContextPreparation = admitted.substrateReview ? { task: runnableTask }
+      : await this.prepareRunnerContextReuse(runnableTask, runOwner);
     const executionTask = runnerContextPreparation.task;
     const executingTask = await this.store.updateTaskIfStatusAndRunOwner(executionTask.id, "RUNNING", runOwner, {
       workerPhase: "EXECUTING",
@@ -1337,7 +1158,6 @@ export class Worker {
         state.runnerCancellationObserved = true;
         state.acceptRunnerLogs = false;
       },
-      admitted.ax,
     );
     this.runnerAborts.set(runnableTask.id, () => {
       state.runnerCancellationObserved = true;
@@ -1345,22 +1165,425 @@ export class Worker {
       runnerAbortController.abort();
     });
     return {
-      runnableTask, gitLabContextSnapshot, runnerContextPreparation, executionTask, axAskRecovery,
+      runnableTask, gitLabContextSnapshot, runnerContextPreparation, executionTask,
       ...(agentHandler ? { moduleState } : {}),
       ...(projectInputPath ? { projectInputPath } : {}),
+      ...(viewExplanation ? { viewExplanation: viewExplanation.read() } : {}),
+      ...(nativeViewInputs ? { nativeViewInputs } : {}),
+      ...(projectReferenceInput ? { projectReferenceInput } : {}),
     };
+  }
+
+  private async executeSubstrateReview(state: TaskRunState, admitted: AdmittedTask, prepared: PreparedRun, signal: AbortSignal): Promise<number> {
+    const { runOwner, substrateReview, credentialScopeOutcome } = admitted;
+    let task = prepared.executionTask;
+    const selected = credentialScopeOutcome?.kind === "allowed" ? credentialScopeOutcome.resolution : undefined;
+    const isNativePlan = substrateReview?.requiresPlan?.(task);
+    const directWrite = isNativeDirectMr(task) || task.trigger === "ISSUE_PLANNED_IMPLEMENTATION";
+    const approvedMr = task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" || isNativeDirectMr(task);
+    const approvedIssue = isIssueImplementationTask(task);
+    const hasIntegrationEnvironment = Object.keys(this.config.integrationParams ?? {}).length > 0;
+    substrateReview?.assertPlanPrerequisites?.(task, hasIntegrationEnvironment);
+    if (approvedMr && (!substrateReview?.requiresApprovedMrImplementation?.(task) || !substrateReview.supports(task) || hasIntegrationEnvironment)) {
+      throw new Error("Native Substrate MR implementation requires matching approval, direct source and supported execution context");
+    }
+    if (approvedIssue && (!substrateReview?.requiresApprovedIssueImplementation?.(task)
+      || !substrateReview.supports(task) || hasIntegrationEnvironment)) {
+      throw new Error("Native Substrate Issue implementation requires matching approval and supported execution context");
+    }
+    const rebase = task.trigger === "CI_REBASE";
+    if (rebase && (!substrateReview?.requiresRebase?.(task) || !substrateReview.supports(task))) {
+      throw new Error("Native rebase requires a pinned same-project target");
+    }
+    const identity = rebase ? resolveTaskGitIdentity(task, {
+      name: this.config.agentGitUserName, email: this.config.agentGitUserEmail,
+    }) : undefined;
+    const gateway = substrateReview?.modelProviderFor?.(task) ?? substrateReview?.modelProvider;
+    const needsCredential = gateway === "codex-native-oauth" || gateway === "claude-apikey";
+    if (needsCredential) {
+      task = await this.pinSubstrateReviewModel(task, runOwner, gateway, selected);
+      prepared.executionTask = task;
+    } else if (selected || retainedCredentialIdForTask(task) || await this.preparation.resolveCredentialAttribution?.(task)) {
+      throw new Error("Substrate fixture review cannot replace a task's selected model credential");
+    }
+    if (prepared.nativeViewInputs) return this.executeSubstrateViewGeneration(task, state, admitted, prepared, signal);
+    if (prepared.viewExplanation && state.persistRedactor.redact(prepared.viewExplanation.text) !== prepared.viewExplanation.text) {
+      throw new Error("Native comparison input contains credentials");
+    }
+    let publicAnswerPrompt: string | undefined;
+    if (task.trigger === "SESSION_ASK") {
+      const pin = publicMrQuestionFromTask(task);
+      if (!pin || pin.liveSelection || gateway !== "codex-native-oauth" || task.command?.kind !== "ask"
+        || pin.credentialId !== providerResolvedFromTask(task)?.credentialId || !await this.publicAskScopeCurrent(task, runOwner)) {
+        throw new Error("Substrate 公开问答的评论、授权或凭证已变更");
+      }
+      const published = await this.preparePublishedReview(task, signal, pin.reviewTaskId);
+      const recorded = publicMrQuestionEvidenceHash(task);
+      if (!published || (recorded && recorded !== published.fingerprint)) throw new Error("公开评审或此前答复已变更");
+      const context = await this.loadPublicAskContext(task, runOwner, signal);
+      publicAnswerPrompt = buildReviewQuestionPrompt(task.command.message, context, published.text, published.previousAnswer);
+      if (state.persistRedactor.redact(publicAnswerPrompt) !== publicAnswerPrompt) throw new Error("公开问答中包含敏感信息");
+      if (!recorded) {
+        const pinned = await this.store.setTaskPayloadKeyIfStatus({ id: task.id, status: "RUNNING", runOwner,
+          key: PUBLIC_MR_QUESTION_EVIDENCE_KEY, value: published.fingerprint });
+        if (!pinned) throw new Error("公开问答在绑定评审意见前失去了任务所有权");
+        prepared.executionTask = task = pinned;
+      }
+    }
+    const isRevision = task.trigger === "MR_FIX_PLAN_REVISED" || task.trigger === "ISSUE_PLAN_REVISED";
+    const reuse = isRevision ? runnerContextReuseFromPayload(task.payload) : undefined;
+    let skillPackages: ResolvedTaskSkills["packages"] = [];
+    const result = await substrateReview!.dispatch(task, runOwner, async () => {
+      if (publicAnswerPrompt !== undefined) return publicAnswerPrompt;
+      // A slash command can be the first event for an MR. The dispatcher has now
+      // verified the GitLab head. Native tasks skip the retained workspace step
+      // that normally establishes this row for approval and publication.
+      if (task.mergeRequest && task.headSha && task.generation === 1 &&
+          (task.trigger === "SLASH_REVIEW" || isMergeRequestPlanTask(task) || taskWritesToRepo(task))) {
+        await this.store.upsertMergeRequestLifecycle({
+          projectId: task.project.id, mergeRequestIid: task.mergeRequest.iid,
+          generation: task.generation, headSha: task.headSha, status: "OPEN",
+          containerId: "", workspacePath: "", onlyIfMissing: true,
+        });
+      }
+      if (rebase) return "Rebase the frozen source onto the frozen target using Git.";
+      // Change notices use the signed project input only, as in the ordinary workspace path.
+      const notice = task.trigger === "PROFILE_CHANGE_NOTICE" || task.trigger === "PROFILE_HARVEST";
+      if (notice) await this.store.setSkills(task.id, []);
+      const resolved = notice ? undefined : await this.refreshSkills(task);
+      skillPackages = resolved?.packages ?? [];
+      if ((skillPackages.length && !substrateReview?.skillStore)
+        || this.unavailableRoleSkills.has(task.id) || hasIntegrationEnvironment) {
+        throw new Error("Substrate review trial cannot supply this task's skill packages or integration environment");
+      }
+      const approved = !directWrite && (approvedMr || approvedIssue) ? await loadSubstrateApprovedImplementation(this.store, task.id, runOwner) : undefined;
+      const { projectPrompt } = await this.store.getProjectSettings(task.project.id);
+      const contributions = await this.reviewPromptContext(task);
+      const profile = contributions.find(item => item.slot === "conventions");
+      const contextReuse = reuse && { ...reuse, previous: await this.resolvePlanRevisionContext(reuse, task, true) };
+      const updated = task.trigger === "MR_UPDATED_REVIEW";
+      const incrementalReview = updated ? await this.incrementalReviewFor(task, runOwner, signal, true) : undefined;
+      const reviewAutoResolve = updated ? await this.reviewAutoResolveFor(task, runOwner) : undefined;
+      const { prompt, composition, blockTexts } = buildPromptWithComposition(task, resolved?.snapshots ?? [], prepared.gitLabContextSnapshot, contextReuse, undefined, [], {
+        incrementalReview, reviewAutoResolve, projectInputPath: prepared.projectInputPath,
+        playwrightBrowser: substrateReview?.usesPlaywright?.(task) ?? false,
+        playwrightPreviewOrigin: substrateReview?.previewOriginFor?.(task),
+        projectPrompt, modulePrompts: this.modulePrompts(), roleText: this.roleTexts.get(task.id), projectProfile: profile?.text,
+        upstreamImpact: contributions.find(item => item.slot === "upstreamImpact")?.text,
+        upstreamNotice: contributions.find(item => item.slot === "upstreamNotice")?.text,
+        roleSkillText: this.roleSkillTexts.get(task.id),
+        nativeApprovedPlanMarkdown: approved?.markdown, nativeDirectWrite: directWrite,
+      });
+      if (state.persistRedactor.redact(prompt) !== prompt) throw new Error("Substrate review prompt contains credentials");
+      await this.persistPromptComposition(task.id, composition, blockTexts, state.persistRedactor);
+      return prompt;
+    }, async () => {
+      const current = await this.ensureTaskRunnableForRunner(task, runOwner);
+      if (needsCredential) await this.assertCredentialResolutionStillUsable(task, selected);
+      if (publicAnswerPrompt !== undefined && (!await this.publicAskScopeCurrent(task, runOwner)
+          || publicMrQuestionEvidenceHash(current) !== publicMrQuestionEvidenceHash(task))) {
+        throw new Error("公开问答的评论或授权发生变化");
+      }
+      return current;
+    }, signal, prepared.projectReferenceInput, async () => {
+      if (!skillPackages.length) return undefined;
+      const { readReviewSkillPackages } = await import("./runtime/substrate/review-skills.ts");
+      return readReviewSkillPackages(skillPackages);
+    }, identity && { name: identity.name, email: identity.email }, prepared.viewExplanation);
+    if (result.status === "failed" && rebase) {
+      switch (result.exitCode) {
+        case 70: throw new Error("无法安全 rebase: 源分支包含合并提交，请先整理为线性历史。");
+        case 71: throw new Error("无法安全 rebase: 无法确认冲突解决方案，请在源分支手动处理后重试。");
+        case 72: throw new Error("无法安全 rebase: 重放后的提交数量不匹配，已停止发布。");
+        default: throw new Error("无法安全 rebase: 未生成可验证的候选提交，请检查源分支和目标分支后重试。");
+      }
+    }
+    if (result.status === "failed") {
+      if (!result.stage && result.exitCode !== undefined) return result.exitCode;
+      const { substrateFailureMessage } = await import("./runtime/substrate/review-receipt.ts");
+      throw new Error(substrateFailureMessage(result));
+    }
+    const current = await this.ensureTaskRunnableForCompletion(task, runOwner);
+    if (isNativePlan) {
+      if (!substrateReview?.requiresPlan?.(current) || current.headSha !== task.headSha
+        || current.issue?.iid !== task.issue?.iid || current.mergeRequest?.iid !== task.mergeRequest?.iid
+        || current.generation !== task.generation) throw new Error("Native Substrate plan target changed before completion");
+      substrateReview.assertPlanPrerequisites?.(current, hasIntegrationEnvironment);
+      if (!isDeepStrictEqual(providerResolvedFromTask(task), providerResolvedFromTask(current))) {
+        throw new Error("Native Substrate plan model binding changed before completion");
+      }
+      if (isRevision && !isDeepStrictEqual(reuse, runnerContextReuseFromPayload(current.payload))) {
+        throw new Error("Native Substrate plan revision source changed before completion");
+      }
+      if (reuse?.inheritContext) await this.resolvePlanRevisionContext(reuse, current, true);
+    }
+    const { substrateAssistantLog, substrateReviewLog } = await import("./runtime/substrate/review-dispatch.ts");
+    let message: string;
+    if (rebase && result.status === "git-candidate") {
+      const workspace = this.preparation.workspaceProvider;
+      if (!task.mergeRequest || !workspace?.prepareVerifiedRebaseReferences || !workspace.publishVerifiedRebase) {
+        throw new Error("Native rebase publisher is unavailable");
+      }
+      const refs = frozenRebaseRefs(task);
+      if (!refs || result.targetSha !== refs.sourceSha) throw new Error("Native rebase candidate targets another task");
+      await publishSubstrateRebaseCandidate(task, runOwner, result.candidate, {
+        store: this.store,
+        workspace: { prepareVerifiedRebaseReferences: workspace.prepareVerifiedRebaseReferences.bind(workspace),
+          publishVerifiedRebase: workspace.publishVerifiedRebase.bind(workspace) },
+        authorize: async current => {
+          const auth = await this.resolveFinalActorWriteAuthForTask(current);
+          if (!auth.ok) return undefined;
+          state.actorTokensForRedaction.push(auth.token);
+          state.rebuildPersistRedactor();
+          return { token: auth.token, username: "oauth2" };
+        },
+        readCurrentSource: (current, auth, proofSignal) => this.readRebaseSource(current, refs, auth.token, proofSignal),
+      }, signal);
+      message = substrateAssistantLog(`已完成 rebase: 已发布并确认提交 ${result.candidate.candidateSha}`, task.id);
+    } else if (result.status === "git-candidate") {
+      if ((!approvedMr && !approvedIssue) || result.targetSha !== task.headSha) {
+        throw new Error("Native implementation candidate targets another task");
+      }
+      if (approvedIssue) {
+        const draft = await this.publishNativeApprovedIssue(task, runOwner, result.candidate, state, signal);
+        message = substrateAssistantLog(`已修复: 已创建并确认 Draft MR !${draft.iid}`, task.id);
+      } else {
+        const headSha = await this.publishNativeApprovedMr(task, runOwner, result.candidate, state, signal);
+        message = substrateAssistantLog(`已修复: 已发布并确认提交 ${headSha}`, task.id);
+      }
+    } else if (result.status === "view-round-completed") {
+      throw new Error("A native view round requires the review-view orchestrator");
+    } else if (result.status === "explained" || result.status === "profile-harvest") {
+      if (result.usage) {
+        const usage = JSON.stringify({ type: "turn.completed", usage: result.usage });
+        if (!(await this.store.getLogs(task.id)).some(log => log.stream === "stdout" && log.message === usage)) {
+          await this.store.addLog(task.id, "stdout", usage);
+        }
+      }
+      message = substrateAssistantLog(result.status === "explained" ? result.explanation : result.draft, task.id);
+    } else {
+      if (approvedMr || approvedIssue || rebase) throw new Error("Native publication requires a signed Git candidate");
+      message = result.status === "planned" || result.status === "answered" ? substrateAssistantLog(result.markdown, task.id)
+        : result.status === "profile-draft" ? substrateAssistantLog(result.draft, task.id) : substrateReviewLog(result.review, task.id, task.agent);
+    }
+    if (!(await this.store.getLogs(task.id)).some(log => log.stream === "stdout" && log.message === message)) {
+      await this.store.addLog(task.id, "stdout", message);
+    }
+    return 0;
+  }
+
+  private async publishNativeApprovedMr(task: Task, owner: string,
+    candidate: import("./runtime/substrate/git-candidate.ts").SubstrateGitCandidate, state: TaskRunState, signal: AbortSignal) {
+    const workspace = this.preparation.workspaceProvider;
+    if (!task.mergeRequest || !workspace?.prepareVerifiedImplementationReference ||
+      !workspace.createVerifiedImplementationCommit || !workspace.publishVerifiedImplementationCommit) {
+      throw new Error("Native approved MR publisher is unavailable");
+    }
+    const { headSha } = await publishSubstrateApprovedMrCandidate(task, owner, candidate, {
+      store: this.store,
+      workspace: { prepareVerifiedImplementationReference: workspace.prepareVerifiedImplementationReference.bind(workspace),
+        createVerifiedImplementationCommit: workspace.createVerifiedImplementationCommit.bind(workspace),
+        publishVerifiedImplementationCommit: workspace.publishVerifiedImplementationCommit.bind(workspace) },
+      authorize: async current => {
+        const auth = await this.resolveFinalActorWriteAuthForTask(current);
+        if (!auth.ok) return undefined;
+        state.actorTokensForRedaction.push(auth.token);
+        state.rebuildPersistRedactor();
+        return { token: auth.token, username: "oauth2", name: auth.name, email: auth.email };
+      },
+      readSource: (current, auth, proofSignal) => this.readAuthorizedDirectMrSource(current, auth.token, proofSignal),
+    }, signal);
+    return headSha;
+  }
+
+  private async publishNativeApprovedIssue(task: Task, owner: string,
+    candidate: import("./runtime/substrate/git-candidate.ts").SubstrateGitCandidate, state: TaskRunState, signal: AbortSignal) {
+    const workspace = this.preparation.workspaceProvider;
+    const freshness = this.preparation.contextProvider;
+    if (!task.issue || !workspace?.prepareVerifiedImplementationReference || !workspace.createVerifiedImplementationCommit
+      || !workspace.publishVerifiedIssueImplementationCommit || !freshness?.hasNewerRelevantIssueNote) {
+      throw new Error("Native approved Issue publisher is unavailable");
+    }
+    const auth = await this.resolveFinalActorWriteAuthForTask(task, true);
+    if (!auth.ok) throw new Error("Native Issue implementation requires the approver's GitLab authorization");
+    state.actorTokensForRedaction.push(auth.token);
+    state.rebuildPersistRedactor();
+    const gitlab = new GitLabClient({ baseUrl: this.config.gitlabUrl, token: auth.token, authType: "bearer" });
+    const draft = await publishSubstrateApprovedIssueDraft(task.id, owner, candidate,
+      { token: auth.token, username: "oauth2", name: auth.name, email: auth.email }, {
+        store: this.store,
+        workspace: { prepareVerifiedImplementationReference: workspace.prepareVerifiedImplementationReference.bind(workspace),
+          createVerifiedImplementationCommit: workspace.createVerifiedImplementationCommit.bind(workspace),
+          publishVerifiedIssueImplementationCommit: workspace.publishVerifiedIssueImplementationCommit.bind(workspace) },
+        checkIssue: async (current, _auth, proofSignal) => {
+          proofSignal.throwIfAborted();
+          const [snapshot, issue, project] = await Promise.all([
+            this.store.getLatestGitLabContextSnapshotForTask(current.id),
+            gitlab.getIssue(current.project.id, current.issue!.iid),
+            gitlab.getProject(current.project.id, proofSignal),
+          ]);
+          const targetBranch = (current.payload as Record<string, unknown> | undefined)?.substrateIssueBranch;
+          if (project.id !== current.project.id || project.path_with_namespace !== current.project.pathWithNamespace ||
+            project.default_branch !== targetBranch || issue.iid !== current.issue!.iid || issue.state !== "opened" ||
+            snapshot?.selector !== "issue-plan" || !issue.updated_at ||
+            (snapshot as IssueContextSnapshot).issue.updatedAt !== issue.updated_at ||
+            await freshness.hasNewerRelevantIssueNote!(snapshot as IssueContextSnapshot)) {
+            throw new Error("Native Issue context changed before publication");
+          }
+          proofSignal.throwIfAborted();
+        },
+        readBranch: async (current, branch, _auth, proofSignal) => {
+          proofSignal.throwIfAborted();
+          try {
+            const result = await gitlab.getRepositoryBranch(current.project.id, branch);
+            return result.name === branch ? result.commit?.id : undefined;
+          } catch (error) {
+            if (error instanceof GitLabRequestError && error.statusCode === 404) return undefined;
+            throw error;
+          }
+        },
+        findDraft: scope => gitlab.findIssueImplementationMergeRequest(scope),
+        createDraft: input => gitlab.createDraftMergeRequest(input),
+        reviewers: current => this.issueImplementationReviewerIds(current),
+        annotationUrl: artifact => planReviewUrl(artifact, this.config.publicBaseUrl),
+      }, signal);
+    await this.store.addLog(task.id, "gitlab", `Draft merge request created: !${draft.iid}${draft.webUrl ? ` ${draft.webUrl}` : ""}`);
+    return draft;
+  }
+
+  private async executeSubstrateViewGeneration(task: Task, state: TaskRunState, admitted: AdmittedTask,
+    prepared: PreparedRun, signal: AbortSignal): Promise<number> {
+    const { runOwner, agentHandler, substrateReview, credentialScopeOutcome } = admitted;
+    const selected = credentialScopeOutcome?.kind === "allowed" ? credentialScopeOutcome.resolution : undefined;
+    const input = prepared.nativeViewInputs!;
+    const payload = reviewViewTaskPayloadOf(task.payload);
+    const view = payload && await this.store.getReviewView(payload.viewId);
+    if (!view || view.viewTaskId !== task.id || !agentHandler?.runAgent || !substrateReview?.dispatchViewRound
+      || substrateReview.modelProvider !== "codex-native-oauth") throw new Error("Native view generation scope changed");
+
+    const resolved = await this.refreshSkills(task);
+    if ((resolved?.packages.length && !substrateReview.skillStore) || this.unavailableRoleSkills.has(task.id)
+      || Object.keys(this.config.integrationParams ?? {}).length) {
+      throw new Error("Substrate view generation cannot supply this task's skills or integration environment");
+    }
+    const { projectPrompt } = await this.store.getProjectSettings(task.project.id);
+    const contributions = await this.reviewPromptContext(task);
+    const projectProfile = contributions.find(item => item.slot === "conventions")?.text;
+    const assertClaim = async () => {
+      signal.throwIfAborted();
+      const current = await this.ensureTaskRunnableForRunner(task, runOwner);
+      await this.assertCredentialResolutionStillUsable(task, selected);
+      return current;
+    };
+    const rounds = nativeViewRoundRunner({
+      task: () => task, signal,
+      dispatch: (taskView, attempt, roundSignal) => {
+        const files = input.files(taskView);
+        const serialized = JSON.stringify(files);
+        if (state.persistRedactor.redact(serialized) !== serialized) throw new Error("Native view inputs contain credentials");
+        return substrateReview.dispatchViewRound!(taskView, runOwner, view.baseSha, { viewId: view.id, attempt, files }, async () => {
+          const { prompt, composition, blockTexts } = buildPromptWithComposition(taskView, resolved?.snapshots ?? [], prepared.gitLabContextSnapshot, undefined, undefined, [], {
+            projectPrompt, modulePrompts: this.modulePrompts(), roleText: this.roleTexts.get(task.id), projectProfile,
+            upstreamImpact: contributions.find(item => item.slot === "upstreamImpact")?.text,
+            upstreamNotice: contributions.find(item => item.slot === "upstreamNotice")?.text,
+            viewGenerationInputPath: nativeViewInputsPath, roleSkillText: this.roleSkillTexts.get(task.id),
+          });
+          if (state.persistRedactor.redact(prompt) !== prompt) throw new Error("Native view prompt contains credentials");
+          await this.persistPromptComposition(task.id, composition, blockTexts, state.persistRedactor);
+          return prompt;
+        }, assertClaim, roundSignal, async () => {
+          if (!resolved?.packages.length) return undefined;
+          const { readReviewSkillPackages } = await import("./runtime/substrate/review-skills.ts");
+          return readReviewSkillPackages(resolved.packages);
+        });
+      },
+      publish: async (logs, tokenPhase) => {
+        await assertClaim();
+        const previous = new Set((await this.store.getLogs(task.id)).filter(log => log.stream === "stdout").map(log => log.message));
+        if (!logs.some(log => !previous.has(log.message))) return;
+        if (tokenPhase) state.recordRunnerLog("system", tokenUsagePhaseLog(tokenPhase));
+        for (const log of logs) if (!previous.has(log.message)) state.recordRunnerLog(log.stream, log.message);
+        if (tokenPhase) state.recordRunnerLog("system", tokenUsagePhaseLog(undefined));
+        await state.drainRunnerLogs();
+      },
+      beginRound: async heading => {
+        await state.drainRunnerLogs();
+        state.recordRunnerLog("system", heading);
+        await state.drainRunnerLogs();
+        await assertClaim();
+      },
+      record: message => state.recordRunnerLog("system", message),
+      log: async message => { state.recordRunnerLog("system", message); await state.drainRunnerLogs(); },
+      drain: state.drainRunnerLogs,
+      stopIfCancelled: async () => { await assertClaim(); },
+    });
+    const result = await agentHandler.runAgent(
+      this.agentTaskContext(task, runOwner, signal, input.writer), prepared.moduleState, rounds, this.preparation.taskHandlers!.ports);
+    prepared.moduleState = result.state;
+    return result.exitCode;
+  }
+
+  private async readAuthorizedDirectMrSource(task: Task, token: string, signal?: AbortSignal) {
+    const target = task.mergeRequest;
+    if (!target) throw new Error("Native publication requires the direct merge request");
+    const gitlab = new GitLabClient({ baseUrl: this.config.gitlabUrl, token, authType: "bearer" });
+    const mr = await gitlab.getMergeRequest(task.project.id, target.iid, signal);
+    if (mr.state !== "opened" || mr.iid !== target.iid || mr.source_project_id !== task.project.id
+      || mr.target_project_id !== task.project.id || mr.source_branch !== target.sourceBranch || mr.target_branch !== target.targetBranch) {
+      throw new Error("Native publication source no longer matches the original direct merge request");
+    }
+    const branch = await gitlab.getRepositoryBranch(task.project.id, target.sourceBranch);
+    signal?.throwIfAborted();
+    if (branch.name !== target.sourceBranch || branch.can_push !== true || !branch.commit?.id) {
+      throw new Error("The approver cannot write to the original merge request source branch");
+    }
+    return branch.commit.id;
+  }
+
+  private async pinSubstrateReviewModel(task: Task, runOwner: string, gateway: "codex-native-oauth" | "claude-apikey",
+    selected?: CredentialAttributionWithMethod): Promise<Task> {
+    const agent = gateway === "claude-apikey" ? "claude" : "codex";
+    if (task.agent !== agent) throw new Error("Substrate review model provider is not configured for this agent");
+    const prior = providerResolvedFromTask(task);
+    if (prior) {
+      if (prior.actual !== "custom" || prior.gateway !== gateway || !prior.model || !prior.credentialId) {
+        throw new Error("Substrate review cannot change the task's saved model provider");
+      }
+      return task;
+    }
+    const method = agent === "claude" ? "apikey" : "oauth";
+    if (selected?.method !== method) throw new Error("Substrate review requires a scoped model credential");
+    await this.assertCredentialResolutionStillUsable(task, selected);
+    const launch = await providerLaunchForResolved(providerConfigInput(this.config, undefined, undefined, { store: this.store }),
+      { agent, credentialId: selected.credentialId, method }, launchPreferenceFromTask(this.store, task));
+    if (!launch.model || launch.preferenceDegraded) throw new Error("Substrate review could not resolve the task's model");
+    const effortPrefix = "model_reasoning_effort=";
+    const extraArgs = launch.injection.extraArgs;
+    const modelEffort = agent === "codex"
+      ? launch.injection.codexConfigOverrides.find(value => value.startsWith(effortPrefix))?.slice(effortPrefix.length)
+      : extraArgs.includes("--effort") ? extraArgs[extraArgs.indexOf("--effort") + 1] : undefined;
+    const saved = await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, {
+      payload: mergeProviderResolvedPayload(task.payload, { provider: "custom", gateway }, {
+        model: launch.model, modelEffort, credential: selected, preference: preferenceRecordFromLaunch(launch),
+      }),
+    });
+    if (!saved) throw new Error("Substrate review claim changed before model selection");
+    await this.store.addLog(task.id, "system", credentialAttributionLogLine(selected));
+    await this.recordCredentialUsedAudit(saved, selected);
+    return saved;
   }
 
   /**
    * consolidation-plan-2026-11「1.3 的 MR 拆分」H3b2: processTaskOwned 的执行段，原样搬来（立即执行函数不动，只换了所在的方法）。
-   * agent 运行（单轮、批量轮次、对比轮、原生续跑）、停止取消监视、提升会话、刷日志、AX 状态 note、运行后清扫；返回 runner 的退出码。
+   * agent 运行（单轮、批量轮次、对比轮、原生续跑）、停止取消监视、提升会话、刷日志、运行后清扫；返回 runner 的退出码。
    * 执行段会改写的 executionTask 与两个审查视图结果，在 finally 里写回 prepared，抛错时也写回；完成段从 prepared 读。
    * 跨段的可变状态仍是 state 的字段，catch 与 finally 读到的就是这里写进去的值。
    */
   private async executeRun(state: TaskRunState, admitted: AdmittedTask, prepared: PreparedRun, runnerAbortController: AbortController): Promise<number> {
-    const { task, runOwner, credentialScopeOutcome } = admitted;
+    if (admitted.substrateReview) return this.executeSubstrateReview(state, admitted, prepared, runnerAbortController.signal);
+    const { runOwner, credentialScopeOutcome } = admitted;
     const { rebuildPersistRedactor, sweepAfterRun, recordRunnerLog, drainRunnerLogs, flushRunnerLogs } = state;
-    const { gitLabContextSnapshot, runnerContextPreparation, axAskRecovery } = prepared;
+    const { gitLabContextSnapshot, runnerContextPreparation } = prepared;
     let { executionTask } = prepared;
     // When a handler drives its own rounds: set by rounds.promoteSession, and by what its runAgent returned.
     let sessionPromoted = false;
@@ -1371,23 +1594,15 @@ export class Worker {
       let codexHistoryDir: string | undefined;
       const exitCode = await (async (): Promise<number> => {
         if (executionTask.issue) {
-          // Before native execution there is no completed writer to authorize
-          // AX cleanup. Preserve preparation if actor preflight fails.
-          if (admitted.ax && isIssueImplementationTask(executionTask)) state.preserveIssueWorkspaceOnFailure = true;
           await this.ensureIssuePolicyHooks(executionTask);
         }
         const skills = await this.store.getSkills(executionTask.id);
         // For write tasks the agent pushes/creates MRs itself inside the container;
         // override the injected GITLAB_TOKEN + git identity with the actor's own
         // OAuth token so GitLab attributes the work to them.
-        const axRebaseCandidate = Boolean(admitted.ax && executionTask.trigger === "CI_REBASE");
-        const containerActorAuth = taskWritesToRepo(executionTask) && !axRebaseCandidate
+        const containerActorAuth = taskWritesToRepo(executionTask)
           ? await this.resolveFinalActorWriteAuthForTask(executionTask)
           : ({ ok: false, reason: "no_actor" } as ActorWriteAuth);
-        if (admitted.ax && isIssueImplementationTask(executionTask) && !containerActorAuth.ok) {
-          throw new IssuePolicyError("AX issue implementation requires actor write credentials");
-        }
-        if (admitted.ax && isIssueImplementationTask(executionTask)) state.preserveIssueWorkspaceOnFailure = false;
         // The launch-time token can expire or be retired by a refresh before
         // the agent pushes; the grant env lets the container's askpass fetch
         // the actor's current token instead (git-credential-grant.ts).
@@ -1415,9 +1630,6 @@ export class Worker {
         const actorEnvOverride: Record<string, string> = containerActorAuth.ok
           ? {
               GITLAB_TOKEN: containerActorAuth.token,
-              // AX agents push through fe-pr inside the sandbox, as the actor.
-              ...(admitted.ax ? { GITLAB_FE_PR_TOKEN: containerActorAuth.token,
-                GITLAB_FE_PR_TOKEN_NAME: containerActorAuth.actor.username } : {}),
               GIT_AUTHOR_NAME: containerActorAuth.name,
               GIT_AUTHOR_EMAIL: containerActorAuth.email,
               GIT_COMMITTER_NAME: containerActorAuth.name,
@@ -1427,8 +1639,6 @@ export class Worker {
           : {};
         let lastPromptComposition: ReturnType<typeof buildPromptWithComposition>["composition"] | undefined;
         let lastPromptBlockTexts: PromptBlockText[] | undefined;
-        const artifactPreparation = await this.prepareArtifactCapabilities(executionTask);
-        const artifactPromptWarnings = artifactPreparation.warnings.map(formatArtifactPinPromptWarning);
         // The effective provider is resolved
         // once per task start (per-task request from the payload, if any,
         // wins over the console's global selection) and handed to the CLI
@@ -1447,27 +1657,7 @@ export class Worker {
         // 解析上移到 provider 路由之前：enforce 下路由的唯一依据是这条凭证的
         // method。同一个值随后被盖印块复用，不得再解析第二次——两次解析之间绑定
         // 可能变化，路由与记录就会指向不同的凭证。
-        // A sealed AX attempt has already selected its provider. Recovery only
-        // observes that request; today's binding/preferences must not restamp it.
-        const isAxAsk = Boolean(admitted.ax && executionTask.trigger === "SESSION_ASK");
-        const axResumedExecution = isAxAsk ? axAskRecovery !== undefined
-          : Boolean(admitted.ax && await hasSealedAxWorkerExecution(admitted.ax, executionTask));
-        // phase2 2.8 N4: a sealed provider (Copilot / custom gateway credential row) attempt recovers on the provider path,
-        // keeping its recorded route; anything else that is not native still cannot be recovered.
-        let sealedProviderRoute: "copilot" | "custom" | undefined;
-        if (axResumedExecution) {
-          const sealedProvider = providerResolvedFromTask(executionTask);
-          if ((await import("./runtime/ax/execution/ax-task-agent.ts")).isAxProviderRoute(sealedProvider)) {
-            sealedProviderRoute = sealedProvider.actual;
-            state.axRecoveredProviderExecution = true;
-          }
-          // D-72 MR-4: a sealed route that is neither native nor a credential-bound provider never becomes recoverable.
-          else if (sealedProvider?.actual !== "default") {
-            throw axRefusal("这个任务原先封存的 AX 执行使用的凭证路由不支持恢复，无法继续。",
-              "AX recovery requires its original native provider attribution");
-          }
-        }
-        const credential = axResumedExecution ? undefined : credentialScopeOutcome?.kind === "allowed"
+        const credential = credentialScopeOutcome?.kind === "allowed"
           ? credentialScopeOutcome.resolution
           : await Promise.resolve()
             .then(() => this.preparation.resolveCredentialAttribution?.(executionTask))
@@ -1481,7 +1671,7 @@ export class Worker {
         const recorded = providerResolvedFromTask(executionTask);
         const controlled = (executionTask.payload as { runnerControlledBackend?: unknown } | undefined)?.runnerControlledBackend;
         const codexNativeOAuthGateway = routableCredential?.method === "oauth" && this.usesCodexNativeOAuthGateway(executionTask);
-        if (!axResumedExecution && recorded?.gateway === "codex-native-oauth" &&
+        if (recorded?.gateway === "codex-native-oauth" &&
             (!codexNativeOAuthGateway || routableCredential.credentialId !== recorded.credentialId)) {
           throw new Error(CODEX_OAUTH_BINDING_CHANGED);
         }
@@ -1512,13 +1702,11 @@ export class Worker {
         const proxyTokenCapability = !credentialDelivery ? "env" : credentialDelivery.capability({
           retained: proxyTokenRetained,
           hostRootConfigured: proxyTokenHostRootConfigured,
-          // 2.9 R4a: an AX task never probes the local Docker image (on an AX main backend the runner has none to probe).
           imageSupportsTokenFile: proxyTokenHostRootConfigured
             && !proxyTokenRetained
             && taskProxyTokenExpected
             // Only a Copilot token can be delivered as a file.
             && deliveredMethod === "copilot"
-            && !admitted.ax
             ? await this.runnerImageSupportsTokenFile(executionTask)
             : false,
         });
@@ -1529,18 +1717,13 @@ export class Worker {
             () => this.copilotCatalog(routableCredential?.credentialId),
             { store: this.store },
           ),
-          // 2.9: a rollout AX run calls back through PUBLIC_BASE_URL (Copilot and gateway proxies alike).
-          proxyBaseUrl: codexNativeOAuthGateway && admitted.ax
-            ? this.config.publicBaseUrl : runnerCallbackBaseUrl(this.config, executionTask),
+          proxyBaseUrl: runnerCallbackBaseUrl(this.config),
           proxyTokenDeliveryCapability: proxyTokenCapability,
           taskProxyTokenExpected,
           loadCustomProvider: (credentialId: string) =>
             loadCustomProvider(this.store, credentialId, parseEncryptionKey(this.config.gitlabUserTokenEncryptionKey)),
         };
-        const baseProviderLaunch: ProviderLaunchResult = axResumedExecution
-          ? { resolved: { provider: sealedProviderRoute ?? "default" }, injection: { env: {}, codexConfigOverrides: [], extraArgs: [] },
-              preferenceResolved: false, preferenceEffective: false }
-          : await (routableCredential
+        const baseProviderLaunch: ProviderLaunchResult = await (routableCredential
           ? providerLaunchForResolved(
             providerInput,
             {
@@ -1572,12 +1755,12 @@ export class Worker {
         });
         const providerLaunch = codexApiKeyGateway && routableCredential
           ? withCodexApiKeyGateway(baseProviderLaunch,
-            admitted.ax ? this.config.publicBaseUrl : providerInput.proxyBaseUrl, routableCredential.credentialId)
+            providerInput.proxyBaseUrl, routableCredential.credentialId)
           : codexNativeOAuthGateway ? withCodexOAuthGateway(baseProviderLaunch,
             providerInput.proxyBaseUrl, routableCredential.credentialId, "codex-native-oauth")
           : claudeApiKeyGateway && routableCredential
             ? withClaudeApiKeyGateway(baseProviderLaunch,
-              admitted.ax ? this.config.publicBaseUrl : providerInput.proxyBaseUrl, routableCredential.credentialId)
+              providerInput.proxyBaseUrl, routableCredential.credentialId)
             : baseProviderLaunch;
         state.credentialSecretsForRedaction = [
           ...state.credentialSecretsForRedaction,
@@ -1612,36 +1795,29 @@ export class Worker {
         // actually ran, not what the console happens to be set to now. Guarded
         // by the same status+owner CAS as every other worker payload patch, so
         // a cancellation racing this write cannot resurrect the task.
-        // AX recovery keeps the attribution its sealed attempt already stamped.
-        if (!axResumedExecution) {
-          // Persist the selected native method so the task remains attributable
-          // even when its credential binding later changes.
-          const nativeMethod = providerLaunch.resolved.provider === "default" && routableCredential
-            ? nativeMethodOf(routableCredential.method)
-            : undefined;
-          const stamped = await this.store.updateTaskIfStatusAndRunOwner(executionTask.id, "RUNNING", runOwner, {
-            payload: mergeProviderResolvedPayload(executionTask.payload, providerLaunch.resolved, {
-              nativeMethod,
-              // A controlled Codex launch on the default provider records the
-              // model it is pinned to (runnerControlledBackend is AX-only).
-              model: providerLaunch.model ?? (this.config.taskControl && executionTask.agent === "codex"
-                && (providerLaunch.resolved.provider === "default" || providerLaunch.resolved.gateway === "codex-native-oauth")
-                && (executionTask.payload as { runnerControlledBackend?: unknown } | undefined)?.runnerControlledBackend ? this.config.taskControl.codexModel : undefined),
-              credential,
-              preference: preferenceRecordFromLaunch(providerLaunch),
-            }),
-          });
-          if (stamped) {
-            executionTask = { ...executionTask, payload: stamped.payload };
-            // Only after the CAS: a lost race means the task was cancelled or
-            // taken over, and claiming a credential for it would be a lie.
-            if (credential) {
-              await this.store.addLog(executionTask.id, "system", credentialAttributionLogLine(credential));
-              // Same condition as the attribution log: the CAS passed and there
-              // is an attribution, which together mean this credential really
-              // did start a container.
-              await this.recordCredentialUsedAudit(executionTask, credential);
-            }
+        // Persist the selected native method so the task remains attributable
+        // even when its credential binding later changes.
+        const nativeMethod = providerLaunch.resolved.provider === "default" && routableCredential
+          ? nativeMethodOf(routableCredential.method)
+          : undefined;
+        const stamped = await this.store.updateTaskIfStatusAndRunOwner(executionTask.id, "RUNNING", runOwner, {
+          payload: mergeProviderResolvedPayload(executionTask.payload, providerLaunch.resolved, {
+            nativeMethod,
+            model: providerLaunch.model,
+            credential,
+            preference: preferenceRecordFromLaunch(providerLaunch),
+          }),
+        });
+        if (stamped) {
+          executionTask = { ...executionTask, payload: stamped.payload };
+          // Only after the CAS: a lost race means the task was cancelled or
+          // taken over, and claiming a credential for it would be a lie.
+          if (credential) {
+            await this.store.addLog(executionTask.id, "system", credentialAttributionLogLine(credential));
+            // Same condition as the attribution log: the CAS passed and there
+            // is an attribution, which together mean this credential really
+            // did start a container.
+            await this.recordCredentialUsedAudit(executionTask, credential);
           }
         }
         // 盖印之后才解析：providerResolved.credentialId 是本次运行的事实记录，
@@ -1669,16 +1845,7 @@ export class Worker {
           await this.store.addLog(executionTask.id, "system", `凭证注入查询异常：${messageFromError(error)}`);
           throw new Error(credentialLookupErrorNoRetryMessage());
         }
-        const injection = await this.requireInjection(executionTask.id, resolvedInjection, providerLaunch.resolved.provider, Boolean(admitted.ax));
-        // 2.9 R4a: for the first rollout round each listed project's AX tasks are meant to use a native OAuth credential bound
-        // to that project alone (consolidation-plan-2026-11 2.9, user decision). A Docker task may refresh a shared OAuth
-        // credential without the AX lock, so a group-, system- or explicitly-bound one can be rotated under the AX sandbox.
-        // Only warn: the run goes on as before. Written once the injection check above passed (debt-list D-55): a task with no
-        // binding is refused there, so it never runs on the deployment's own native login and gets no warning.
-        const rolloutWarning = admitted.ax && !this.preparation.ax && !axResumedExecution
-          ? axRolloutCredentialWarning({ agent: executionTask.agent, provider: providerLaunch.resolved.provider, credential })
-          : undefined;
-        if (rolloutWarning) await this.store.addLog(executionTask.id, "system", rolloutWarning);
+        const injection = await this.requireInjection(executionTask.id, resolvedInjection, providerLaunch.resolved.provider);
         // 字段存在 = 已接线：hostDir 为空（copilot / 目录缺失）必须零凭证挂载，
         // 而不是回落全局目录。
         const credentialInjection = { hostDir: injection.hostDir };
@@ -1690,8 +1857,7 @@ export class Worker {
           ...await readCredentialSecrets(
             state.credentialRedactionSources,
             (message) => {
-              if (admitted.ax) recordRunnerLog("system", message);
-              else void this.store.addLog(executionTask.id, "system", message).catch(() => undefined);
+              void this.store.addLog(executionTask.id, "system", message).catch(() => undefined);
             },
           ),
         ];
@@ -1702,7 +1868,7 @@ export class Worker {
           await inheritedHistory.pin.release({ kind: "stopped" }).catch(() => undefined);
           throw new Error("Codex gateway history credential changed before launch");
         }
-        const gatewayHistory = codexGateway && !admitted.ax
+        const gatewayHistory = codexGateway
           ? inheritedHistory?.pin ?? await this.preparation.codexGatewayHistory?.prepare(injection.credentialId, { taskId: executionTask.id }) : undefined;
         const historyMount = gatewayHistory && codexGatewayHistoryMount(this.config, gatewayHistory.sessionsHostPath);
         if (gatewayHistory) releaseHistory = () => gatewayHistory.release({ kind: "stopped" });
@@ -1710,13 +1876,11 @@ export class Worker {
         // 条件是「credentialId 已盖印」：无闸门结果的未接线路径该字段可能为空，整段不执行。
         // native 任务不经代理，给它签令牌只会留下永不使用的行。
         const proxyCredentialId = providerResolvedFromTask(executionTask)?.credentialId;
-        // Not on AX recovery (phase2 2.8 N4): the sealed execution already carries its token, and issuing rotates (revokes)
-        // the Task's older tokens, the one that execution is using among them.
         const gatewayRoute = providerLaunch.resolved.provider === "copilot" || providerLaunch.resolved.provider === "custom";
         const tokenKind = codexApiKeyGateway ? "Codex API key gateway" : codexNativeOAuthGateway ? "Codex OAuth gateway"
           : claudeApiKeyGateway ? "Claude API key gateway"
           : providerLaunch.resolved.provider === "custom" ? "custom gateway" : "Copilot";
-        if (proxyCredentialId && gatewayRoute && issuingDelivery && !axResumedExecution) {
+        if (proxyCredentialId && gatewayRoute && issuingDelivery) {
           try {
             state.issuedProxyToken = await issuingDelivery.issue({
               taskId: executionTask.id,
@@ -1743,17 +1907,14 @@ export class Worker {
           // phase2 2.8 N7b: a custom gateway has no fallback. The gateway does not take the deployment's static Copilot
           // token, and the real key must not reach the runner (2.8 N7 decision, 2026-12-01): the task fails here instead.
           if (providerLaunch.resolved.provider === "custom" && !state.issuedProxyToken) {
-            // Nothing was sealed for this attempt. A prepared AX sandbox alone must not retain the failed task.
             const failure = codexApiKeyGateway ? "Codex API Key 网关代理令牌签发失败，本次任务未启动，请稍后重试"
               : codexNativeOAuthGateway ? "Codex OAuth 网关代理令牌签发失败，本次任务未启动，请稍后重试"
               : claudeApiKeyGateway ? "Claude API Key 网关代理令牌签发失败，本次任务未启动，请稍后重试"
                 : CUSTOM_GATEWAY_TOKEN_FAILED;
-            if (admitted.ax) throw new AxDeterministicRefusalError(failure);
             throw new Error(failure);
           }
           if (providerLaunch.resolved.provider === "copilot" && proxyCredentialId && !state.issuedProxyToken) {
             const failure = "Copilot 代理令牌签发失败，本次任务未启动，请稍后重试";
-            if (admitted.ax) throw new AxDeterministicRefusalError(failure);
             throw new Error(failure);
           }
           // A launch without a scoped credential may still use the legacy route.
@@ -1815,73 +1976,23 @@ export class Worker {
             }
           }
         }
-        // AX: skills and capability files travel as private execution files of the sandbox.
-        const ax = admitted.ax;
         const browserPolicy = this.config.playwrightBrowser;
         const allowedOrigins = browserPolicy?.projectOrigins[String(executionTask.project.id)];
-        const browserGateway = providerResolvedFromTask(executionTask)?.gateway;
         let playwrightBrowser: BatchExecutionOptions["playwrightBrowser"];
         if (!executionTask.containerId && executionTask.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION") {
-          if (!ax) {
-            playwrightBrowser = this.preparation.dockerPlaywrightBrowser?.(executionTask) ??
-              (browserPolicy && allowedOrigins && this.config.browserArtifactRoot && usesDockerPlaywright(this.config, executionTask) ? {
-                origins: allowedOrigins, proxyUrl: browserPolicy.proxyUrl, dockerRelay: true as const,
-                chromiumSandbox: false,
-                ...(gitlabUserAuthConfigured(this.config) ? { preview: true as const } : {}),
-              } : undefined);
-          } else if (!(executionTask.payload as { runnerControlledBackend?: unknown } | undefined)?.runnerControlledBackend &&
-              (providerLaunch.resolved.provider === "default" || browserGateway === "claude-apikey" || browserGateway === "codex-native-oauth")) {
-            playwrightBrowser = browserPolicy && allowedOrigins && this.config.browserArtifactRoot ? {
-              origins: allowedOrigins, proxyUrl: browserPolicy.proxyUrl, chromiumSandbox: false, preview: true as const,
-            } : undefined;
-          }
+          playwrightBrowser = this.preparation.dockerPlaywrightBrowser?.(executionTask) ??
+            (browserPolicy && allowedOrigins && this.config.browserArtifactRoot && usesDockerPlaywright(this.config, executionTask) ? {
+              origins: allowedOrigins, proxyUrl: browserPolicy.proxyUrl, dockerRelay: true as const,
+              chromiumSandbox: false,
+              ...(gitlabUserAuthConfigured(this.config) ? { preview: true as const } : {}),
+            } : undefined);
         }
-        // Phase 2 2.3-1: the private files live under one execution's home, so each AX stage (a round of a handler
-        // that drives its own rounds) gets its own copy; the task's single run stays the "initial" stage.
-        const resumeAxAsk = axAskRecovery !== undefined;
-        const freshAxAsk = isAxAsk && !resumeAxAsk;
-        let axAskEvidencePrompt: string | undefined;
-        if (freshAxAsk) {
-          const provenance = providerResolvedFromTask(executionTask);
-          const usesOAuth = provenance?.gateway === "codex-native-oauth" ||
-            (provenance?.actual === "default" && provenance.nativeMethod === "oauth");
-          if (executionTask.command?.kind !== "ask" || !usesOAuth) {
-            throw new AxDeterministicRefusalError("AX 公开问答需要 Codex OAuth");
-          }
-          const pin = axPublicMrQuestionFromTask(executionTask);
-          if (!pin || provenance?.credentialId !== pin.credentialId) {
-            throw new AxDeterministicRefusalError("AX 公开问答缺少原始评论或凭证绑定");
-          }
-          const published = await this.prepareAxAskPublishedReview(executionTask, runnerAbortController.signal, pin.reviewTaskId);
-          const recorded = axPublicMrQuestionEvidenceHash(executionTask);
-          if (!published || (recorded && recorded !== published.fingerprint)) {
-            throw new AxDeterministicRefusalError("无法确认此前的公开评审或答复，请重新评审当前提交后提问");
-          }
-          if (!recorded) {
-            const pinned = await this.store.setTaskPayloadKeyIfStatus({
-              id: executionTask.id, status: "RUNNING", runOwner,
-              key: AX_PUBLIC_MR_QUESTION_EVIDENCE_KEY, value: published.fingerprint,
-            });
-            if (!pinned) throw new AxDeterministicRefusalError("AX 公开问答在绑定评审意见前失去了任务所有权");
-            executionTask = pinned;
-          }
-          const context = await this.loadAxAskContext(executionTask, runOwner, runnerAbortController.signal);
-          if (executionTask.command?.kind !== "ask") throw new AxDeterministicRefusalError("AX 公开问答的原始命令已变更");
-          axAskEvidencePrompt = buildReviewQuestionPrompt(executionTask.command.message, context, published.text, published.previousAnswer);
-        }
-        const axFilesFor = ax ? (stage: string) => ax.prepareTaskFiles({
-          taskId: executionTask.id, stage, skills, capabilities: artifactPreparation.capabilities,
-        }) : undefined;
-        const axInitialFiles = !isAxAsk ? await axFilesFor?.("initial") : undefined;
-        // Phase 2 2.3-6b-3: the first round resumes the review's session from its history file (prepareAxSnapshotResume).
-        const axFiles = axInitialFiles && runnerContextPreparation.axResumeFiles
-          ? { ...axInitialFiles, privateFiles: [...axInitialFiles.privateFiles, ...runnerContextPreparation.axResumeFiles] } : axInitialFiles;
         // §19.6.2: an MR_UPDATED_REVIEW may review only what changed since the last completed review.
-        const incrementalReview = executionTask.trigger === "MR_UPDATED_REVIEW" && !axResumedExecution
-          ? await this.incrementalReviewFor(executionTask, runOwner, runnerAbortController.signal, admitted.ax)
+        const incrementalReview = executionTask.trigger === "MR_UPDATED_REVIEW"
+          ? await this.incrementalReviewFor(executionTask, runOwner, runnerAbortController.signal)
           : undefined;
         // Auto-resolve: the bot's open review threads, for the re-review to verify on this head.
-        const reviewAutoResolve = executionTask.trigger === "MR_UPDATED_REVIEW" ? await this.reviewAutoResolveFor(executionTask) : undefined;
+        const reviewAutoResolve = executionTask.trigger === "MR_UPDATED_REVIEW" ? await this.reviewAutoResolveFor(executionTask, runOwner) : undefined;
         // project-profile-design §4: decided once per run, so a retried attempt carries the same rules. The modules'
         // prompt context (the profile's rules, upstream impact block and upstream notices) through the review context
         // port since 1.2 P3-3, placed by slot.
@@ -1894,20 +2005,13 @@ export class Worker {
         const copilotResponses = providerInjection.copilotResponsesPath && state.issuedProxyToken
           ? { path: providerInjection.copilotResponsesPath, token: state.issuedProxyToken.token } : undefined;
         const { projectPrompt } = await this.store.getProjectSettings(executionTask.project.id);
-        const buildRunnerOptions = (taskForRun: Task, resumeSessionId?: string, stageFiles: PreparedTaskFiles | undefined = axFiles): BatchExecutionOptions => {
+        const buildRunnerOptions = (taskForRun: Task, resumeSessionId?: string): BatchExecutionOptions => {
           const env: Record<string, string> = {
-            ...runnerEnvForTask(taskForRun, this.config, injection, Boolean(admitted.ax)),
+            ...runnerEnvForTask(taskForRun, this.config, injection),
             ...actorEnvOverride,
-            ...artifactCapabilitiesEnv(artifactPreparation.capabilities?.containerFile),
             ...providerInjection.env,
             ...(historyMount ? { CODEX_HOME: path.posix.dirname(historyMount.destination) } : {}),
-            ...stageFiles?.env,
           };
-          if (axRebaseCandidate) {
-            // CodeGraph setup can leave an untracked index in the rebase workspace.
-            env.CODEGRAPH_INSTALL_ENABLED = "0";
-            env.CODEGRAPH_INIT_ENABLED = "0";
-          }
           for (const key of proxyTokenEnvKeysToDrop) delete env[key];
           if (playwrightBrowser) {
             delete env.SELENIUM_REMOTE_URL;
@@ -1916,28 +2020,22 @@ export class Worker {
             delete env.SELENIUM_OPEN_WAIT_MS;
           }
           Object.assign(env, proxyTokenEnv);
-          if (admitted.ax && taskForRun.trigger === "SESSION_ASK" &&
-              ["GITLAB_TOKEN", "GITLAB_FE_PR_TOKEN", "GLAB_TOKEN", GIT_CREDENTIAL_GRANT_ENV].some(key => key in env)) {
-            throw new AxDeterministicRefusalError("AX /ask 不能向只读问答进程传递 GitLab 凭证");
-          }
-          const dockerNetwork = !ax && playwrightBrowser && usesDockerPlaywright(this.config, taskForRun)
+          const dockerNetwork = playwrightBrowser && usesDockerPlaywright(this.config, taskForRun)
             ? "none" : this.config.runnerDockerNetwork;
-          const isolatedIssue = !ax && (isolatedCodexOAuthIssue(this.config, taskForRun, { dockerNetwork, playwrightBrowser }) ||
+          const isolatedIssue = (isolatedCodexOAuthIssue(this.config, taskForRun, { dockerNetwork, playwrightBrowser }) ||
             isolatedCodexIssueBinding(taskForRun, { dockerNetwork, playwrightBrowser, env }, copilotResponses));
           const { prompt, composition, blockTexts } = buildPromptWithComposition(
             taskForRun,
-            stageFiles?.skills ?? skills,
+            skills,
             gitLabContextSnapshot,
             runnerContextPreparation.contextReuse,
             env,
-            artifactPromptWarnings,
+            [],
             {
               ...(projectPrompt ? { projectPrompt } : {}),
               integrationParamPrefixes: this.config.integrationParamPrefixes ?? [],
               ...(playwrightBrowser ? { playwrightBrowser: true } : {}),
               ...(isolatedIssue ? { approvedIssuePlanFile: dockerApprovedIssuePlanPath } : {}),
-              ...(axAskEvidencePrompt !== undefined ? { axAskEvidencePrompt } : {}),
-              ...(axRebaseCandidate ? { axRebaseCandidate: true } : {}),
               // Capability modules' prompts (1.3 H7a): the agent task handlers registered for the trigger.
               modulePrompts: this.modulePrompts(),
               ...(prepared.projectInputPath ? { projectInputPath: prepared.projectInputPath } : {}),
@@ -1956,7 +2054,7 @@ export class Worker {
           lastPromptBlockTexts = blockTexts;
           // Retained MR containers: lifecycle-stable mounts (ignore per-exec mount list on docker exec).
           // Ephemeral runs: task-scoped browser + shared RO caps parent.
-          const volumeMounts = ax ? [] : taskForRun.containerId
+          const volumeMounts = taskForRun.containerId
             ? runnerVolumeMountsForMergeRequestLifecycle(
                 taskForRun,
                 this.config,
@@ -1990,7 +2088,7 @@ export class Worker {
             } } : {}),
             containerName: taskForRun.containerId,
             workspaceHostPath: taskForRun.workspacePath,
-            workspaceContainerPath: ax ? taskForRun.workspacePath : workspaceContainerPathForTask(taskForRun),
+            workspaceContainerPath: workspaceContainerPathForTask(taskForRun),
             abortSignal: runnerAbortController.signal,
             ...(resumeSessionId ? { continuation: { kind: "resume", id: resumeSessionId } } : {}),
             commandConfig: providerCommandConfig(providerInjection),
@@ -2004,7 +2102,7 @@ export class Worker {
           // Establish the service as its owner before Docker can create it.
           await mkdir(browserDirectory, { recursive: true, mode: 0o700 });
         }
-        if (!resumeAxAsk) await this.persistPromptComposition(
+        await this.persistPromptComposition(
           executionTask.id,
           lastPromptComposition,
           lastPromptBlockTexts,
@@ -2016,8 +2114,7 @@ export class Worker {
         // Only skip it when the Copilot injection survived the native fallback path.
         const codexCopilotProxy = runnerOptions.agent === "codex" && providerLaunch.resolved.provider === "copilot"
           && providerInjection.proxyTokenEnvKey !== undefined;
-        // AX has no local auth probe container; the sandbox launch checks its own credential.
-        if (!ax && providerLaunch.resolved.provider !== "custom" && !codexCopilotProxy) {
+        if (providerLaunch.resolved.provider !== "custom" && !codexCopilotProxy) {
           // A disposable Codex OAuth status check only reads the login. Leave setup that
           // writes into CODEX_HOME to the actual agent run.
           const readOnlyCodexStatus = runnerOptions.agent === "codex" && injection.method === "oauth"
@@ -2048,100 +2145,15 @@ export class Worker {
         /**
          * `options` / `sink` default to the task's single run; a §17.2
          * parallel group round passes its own options and a buffer.
-         * `axStage` (phase 2 2.3-1): the AX stage of a handler's own round and its private files; the single run is "initial".
-         * `axOutput` (!658 review): on AX the agent's output reaches the log through the execution's checkpoints, never `sink`;
-         * its lines, already persisted and redacted, go here instead: without one, into the round being captured (runMain's
-         * `captureLogs`) or nowhere; a handler's round passes its own buffer. They are never persisted again.
          */
         const runAgent = async (
           options: BatchExecutionOptions = runnerOptions,
           sink: (stream: AgentLog["stream"], message: string) => void = recordRunnerLog,
-          axStage: { stage: string; files: PreparedTaskFiles; tokenPhase?: string } | undefined = undefined,
-          axOutput?: (stream: "stdout" | "stderr", message: string) => void,
         ): Promise<number> => {
-          // Only a run whose output is parsed takes it (!662 review): runMain while it captures, or a handler's round. An
-          // ordinary AX run (a review, a fix) passes none, so its output is never held.
-          // Collected within bounds per stream (runtime/ax/execution/round-output.ts), whichever AX path runs it (native or provider).
-          const captured = state.reviewViewRoundLogs;
-          const capturedOutput = !axOutput && captured ? new AxRoundOutput() : undefined;
-          const roundOutput = axOutput ?? (capturedOutput ? (stream: "stdout" | "stderr", message: string) => capturedOutput.push(stream, message) : undefined);
           await this.ensureTaskRunnableForRunner(executionTask, runOwner);
-          if (isAxAsk && !await this.axAskScopeCurrent(executionTask, runOwner)) {
-            throw new AxDeterministicRefusalError("AX /ask 的任务所有权或 MR 提交已变化");
-          }
           // checkAuth runs in a separate container. Recheck after it as well so
           // an unbind/disable during that probe cannot reach the real runner.
           await this.assertCredentialResolutionStillUsable(executionTask, routableCredential);
-          if (ax) {
-            this.enterAxExecution(runnerAbortController);
-            const existingControl = (executionTask.runnerExecution as (NonNullable<Task["runnerExecution"]> & {
-              controlledRuntime?: import("./task-control-types.ts").ControlledRuntimeRecord }) | undefined)?.controlledRuntime;
-            const resolved = providerResolvedFromTask(executionTask);
-            const controlledOAuth = resolved?.gateway === "codex-native-oauth";
-            // Keep the controlled sandbox selected by prepareAxTask when its
-            // OAuth credential is delivered through the task gateway.
-            const controlledLaunch = existingControl || (this.config.taskControl && executionTask.agent === "codex"
-              && (executionTask.payload as { runnerControlledBackend?: unknown } | undefined)?.runnerControlledBackend
-              && (resolved?.actual === "default" || controlledOAuth) && injection && ["oauth", "apikey"].includes(injection.method));
-            if (controlledLaunch) {
-              const { AxAgentExecutionPendingError } = await import("./runtime/ax/execution/ax-task-agent.ts");
-              // A controlled launch is one frozen execution; a handler's extra rounds never run through it.
-              if (axStage) throw new Error("Controlled AX execution runs a single stage");
-              if (!ax.controlled) throw new AxAgentExecutionPendingError(new Error("Controlled AX execution requires its configured backend"));
-              const runtime = await ax.controlled.prepare(executionTask, runOwner);
-              const savedLaunch = existingControl?.plan.launch ?? ((executionTask.payload as { runnerControlledStop?: unknown } | undefined)?.runnerControlledStop
-                ? (await ax.controlled.store.get(executionTask.id))?.launch : undefined);
-              const modelBinding = resolveControlledCodexBinding({
-                savedLaunch, selectedModel: resolved?.model, configuredModel: this.config.taskControl?.codexModel,
-                oauthGateway: controlledOAuth,
-              });
-              if (!modelBinding) throw new AxAgentExecutionPendingError(new Error("Controlled native model binding is missing"));
-              const { taskControlHash, assertTaskControlTaskSnapshot } = await import("./task-control.ts");
-              const { ControlledMrProofError } = await import("./task-controlled-writer.ts");
-              // Old saved launches remain frozen, including a missing scope.
-              const writeScope = savedLaunch ? savedLaunch.writeScope
-                : executionTask.mergeRequest && taskWritesToRepo(executionTask) && !axRebaseCandidate
-                  ? await this.freezeControlledMrWriterScope(executionTask) : undefined;
-              return ax.controlled.run(executionTask, {
-                runOwner, options, injection, privateFiles: axFiles?.privateFiles, redactor: state.persistRedactor,
-                runtime: { ...runtime, ...modelBinding },
-                onFinalizing: () => { this.activeAxControllers.delete(runnerAbortController); },
-                writeScope,
-                verifyWriterHeadChange: async (state, local) => {
-                  const current = await this.ensureTaskRunnableForCompletion(executionTask, runOwner);
-                  const record = (current.runnerExecution as typeof current.runnerExecution & { controlledRuntime?: import("./task-control-types.ts").ControlledRuntimeRecord })?.controlledRuntime;
-                  if (!state.launch.writeScope || !record || taskControlHash(record.plan.launch) !== state.bindingHash
-                    || taskControlHash(current.runnerExecution!.execution) !== taskControlHash(record.plan.execution)) {
-                    throw new ControlledMrProofError("Controlled writer head probe changed its original execution");
-                  }
-                  assertTaskControlTaskSnapshot(current, state, record.plan.execution);
-                  await this.assertControlledMrRemote(current, local.finalHeadSha, state.launch.writeScope);
-                },
-                assertRunnable: async () => { await this.ensureTaskRunnableForRunner(executionTask, runOwner); await this.assertCredentialResolutionStillUsable(executionTask, routableCredential); } });
-            }
-            const axRun = await ax.startTask({
-              task: executionTask, runOwner, stage: axStage?.stage ?? "initial", options, injection,
-              privateFiles: (axStage?.files ?? axFiles)?.privateFiles, resumeExecution: axAskRecovery,
-              ...(freshAxAsk ? { evidenceOnly: true } : {}),
-              tokenPhase: axStage?.tokenPhase, withheldSecrets: providerLaunch.redactSecrets ?? [],
-              redactor: state.persistRedactor, onOutput: roundOutput,
-              onFinalizing: () => { this.activeAxControllers.delete(runnerAbortController); },
-              onBrowserCleanupError: (message) => sink("system", `AX browser recording finalization failed: ${message}`),
-            });
-            if (capturedOutput && captured) {
-              // One by one: a spread of many short chunks would exceed the engine's argument limit (!662 review).
-              for (const entry of capturedOutput.entries()) captured.push(entry);
-              const notice = capturedOutput.droppedNotice();
-              if (notice) sink("system", notice);
-            }
-            // Phase 2 2.3-6b-4: an AX snapshot task's next round resumes or forks the session this one left.
-            if (state.axCarriedSessions && executionTask.agent === "codex") {
-              await this.carryAxRoundSession(executionTask.id, axStage?.stage ?? "initial", ax, state.axCarriedSessions, (message) => sink("system", message),
-                // Redacted from the history before it goes on to the next round, besides its own sealed launch's values.
-                [...state.actorTokensForRedaction, ...state.credentialSecretsForRedaction]);
-            }
-            return axRun;
-          }
           const events = {
             onStdout: (line: string) => sink("stdout", line),
             onStderr: (line: string) => sink("stderr", line),
@@ -2178,7 +2190,7 @@ export class Worker {
                 secrets: this.taskRedactionSecrets([...state.actorTokensForRedaction, ...state.credentialSecretsForRedaction]),
                 patterns: patternRedactionEnabled(this.config),
               },
-              detachCaptureOnAbort: () => this.axShuttingDown && !state.runnerCancellationObserved,
+              detachCaptureOnAbort: () => this.shuttingDown && !state.runnerCancellationObserved,
             } : {}),
             beforeRetainedDispatch: async ({ containerId, imageId, engine }) => {
               const current = await this.ensureTaskRunnableForRunner(launchTask, runOwner);
@@ -2270,18 +2282,14 @@ export class Worker {
             await this.store.addLog(executionTask.id, "system", `${NATIVE_RESUME_FALLBACK_PREFIX}: ${failedReason}`);
           }
 
-          // Phase 2 2.3-6b-3: on AX the cold start is its own execution. The "initial" stage is the resume, which a
-          // second run of that stage would only replay; the cold one gets its own private files, without the history.
-          const coldStage = ax ? (await import("./runtime/ax/execution/ax-task-agent.ts")).axRoundStage("initial-cold") : undefined;
-          const coldFiles = coldStage ? await axFilesFor?.(coldStage) : undefined;
-          runnerOptions = buildRunnerOptions(taskForRun(), undefined, coldFiles ?? axFiles);
+          runnerOptions = buildRunnerOptions(taskForRun());
           await this.persistPromptComposition(
             executionTask.id,
             lastPromptComposition,
             lastPromptBlockTexts,
             state.persistRedactor,
           );
-          return { exitCode: await runAgent(runnerOptions, recordRunnerLog, coldStage && coldFiles ? { stage: coldStage, files: coldFiles } : undefined), resumed: false };
+          return { exitCode: await runAgent(runnerOptions, recordRunnerLog), resumed: false };
         };
 
         const stopIfCancelled = async (): Promise<void> => {
@@ -2352,30 +2360,9 @@ export class Worker {
             }
           }) as AgentRoundRunner["runMain"],
           // The group round's attempt and the comparison round's runRound: options, held output, one block in the log.
-          runRound: async ({ taskView, attempt, session, tokenPhase, parallel }) => {
-            // Phase 2 2.3-1: on AX each try of a round is its own execution, named by the attempt the module gives (the
-            // round's own identity, never the call order), so a reclaimed run restores each try's own result.
-            const axStage = ax ? (await import("./runtime/ax/execution/ax-task-agent.ts")).axRoundStage(attempt) : undefined;
-            // Phase 2 2.3-6b-4: on AX a session lives in the execution that left it; the round gets its carried history file
-            // as a private file, and starts cold (said in the log) when there is none.
-            const carried = state.axCarriedSessions && session.kind !== "cold" ? state.axCarriedSessions.files.get(session.id) : undefined;
-            if (state.axCarriedSessions && session.kind === "fork" && !carried && parallel) {
-              // Not run: a round run beside others (the review view's group rounds, rounds.ts) retries a failed fork cold
-              // with its cold prompt, so it fails as a failed fork does rather than running a fork prompt in a new
-              // session (!650 review). A fork with no such retry (the comparison round) starts cold below.
-              const reason = `AX session ${session.id} was not carried to this round`;
-              recordRunnerLog("system", `${reason}; the fork is not run`);
-              return { outcome: { ok: false, reason }, logs: [], threw: false };
-            }
-            if (state.axCarriedSessions && session.kind !== "cold" && !carried) {
-              // No cold retry of its own (the comparison round, resumed or forked): it runs cold under its prompt.
-              recordRunnerLog("system", `AX session ${session.id} was not carried to this round; it starts cold`);
-              session = { kind: "cold" };
-            }
-            const ownFiles = axStage ? await axFilesFor?.(axStage) : axFiles;
-            const stageFiles = ownFiles && carried ? { ...ownFiles, privateFiles: [...ownFiles.privateFiles, carried] } : ownFiles;
+          runRound: async ({ taskView, session, tokenPhase, parallel }) => {
             const options: BatchExecutionOptions = {
-              ...buildRunnerOptions(taskView, session.kind === "resume" ? session.id : undefined, stageFiles),
+              ...buildRunnerOptions(taskView, session.kind === "resume" ? session.id : undefined),
               ...(session.kind === "fork" ? { continuation: { kind: "fork", id: session.id } } : {}),
               ...(parallel
                 ? { executionId: parallel.executionId, abortSignal: AbortSignal.any([runnerAbortController.signal, parallel.signal]) }
@@ -2383,19 +2370,12 @@ export class Worker {
             };
             await this.persistPromptComposition(executionTask.id, lastPromptComposition, lastPromptBlockTexts, state.persistRedactor);
             const held: Array<{ stream: AgentLog["stream"]; message: string }> = [];
-            // On AX the round's output is already in the log (the execution's checkpoints): kept apart, within bounds per
-            // stream (runtime/ax/execution/round-output.ts), never persisted again.
-            const axHeld = admitted.ax ? new AxRoundOutput() : undefined;
             let exitCode: number | undefined;
             let runError: unknown;
-            // Before the try as well (runAgent enters again): a round stopped for the shutdown throws out of the round, so
-            // the run detaches for it instead of going on with a failed round.
-            if (ax) this.enterAxExecution(runnerAbortController);
             try {
               exitCode = await runAgent(options, (stream, message) => {
                 held.push({ stream, message });
-              }, axStage && stageFiles ? { stage: axStage, files: stageFiles, tokenPhase } : undefined,
-              axHeld ? (stream, message) => axHeld.push(stream, message) : undefined);
+              });
             } catch (error) {
               runError = error;
             }
@@ -2404,19 +2384,15 @@ export class Worker {
             // line. A fork's usage counts on from its parent's.
             const logs: Array<Pick<AgentLog, "message" | "stream" | "timestamp">> = [];
             state.reviewViewRoundLogs = logs;
-            if (!ax && tokenPhase) recordRunnerLog("system", tokenUsagePhaseLog(tokenPhase));
-            const axOutputEntries = axHeld?.entries() ?? [];
-            const axNotice = axHeld?.droppedNotice();
-            if (axNotice) recordRunnerLog("system", axNotice);
-            const forkFrame = !ax && session.kind === "fork"
+            if (tokenPhase) recordRunnerLog("system", tokenUsagePhaseLog(tokenPhase));
+            const forkFrame = session.kind === "fork"
               ? codexForkFrameForOutput(held.filter((line) => line.stream === "stdout").map((line) => line.message).join(""), session.id)
               : undefined;
             if (forkFrame) recordRunnerLog("stdout", forkFrame);
             for (const line of held) {
               recordRunnerLog(line.stream, line.message);
             }
-            for (const entry of axOutputEntries) logs.push(entry);
-            if (!ax && tokenPhase) recordRunnerLog("system", tokenUsagePhaseLog(undefined));
+            if (tokenPhase) recordRunnerLog("system", tokenUsagePhaseLog(undefined));
             state.reviewViewRoundLogs = undefined;
             const threw = runError !== undefined;
             return { outcome: threw ? failedRoundOutcome(runError) : roundOutcomeOf(exitCode!, logs), logs, threw };
@@ -2429,11 +2405,6 @@ export class Worker {
             await stopIfCancelled();
           },
           promoteSession: async () => {
-            // Phase 2 2.3-6b-4: on AX, the session the last round left (carryAxRoundSession); no host history exists.
-            if (state.axCarriedSessions) {
-              sessionPromoted = true;
-              return state.axCarriedSessions.latest;
-            }
             const promoted = await this.promoteCodexSessionHistory(executionTask, recordRunnerLog, codexHistoryDir);
             sessionPromoted = true;
             return promoted?.sessionId;
@@ -2448,12 +2419,10 @@ export class Worker {
           drain: drainRunnerLogs,
           stopIfCancelled,
           failedOutcome: failedRoundOutcome,
-          // Phase 2 2.3-5a: on AX one native credential serves one execution at a time, so a handler's rounds run one by one.
-          ...(admitted.ax ? { maxParallelRounds: 1 } : {}),
         };
         // M8d-3: the handler's state comes back from runAgent and goes on to its complete (it is not rewritten in place).
         const agentRun = await runAgentHandler.runAgent!(
-          this.agentTaskContext(prepared.runnableTask, runOwner, runnerAbortController.signal, this.runAgentInputs(admitted, state)),
+          this.agentTaskContext(prepared.runnableTask, runOwner, runnerAbortController.signal),
           prepared.moduleState,
           rounds,
           this.preparation.taskHandlers!.ports,
@@ -2463,19 +2432,11 @@ export class Worker {
         finalPromotion = agentRun.finalPromotion;
         return agentRun.exitCode;
       })();
-      // Completion/postflight/report must finish naturally: once AX is loaded (main backend or rollout), every task's
-      // controller leaves the shutdown abort set here. An AX task's user cancellation still owns the controller and its
-      // cancellation watcher; a Docker task's watcher stops, as before.
-      if (this.axLoaded) this.activeAxControllers.delete(runnerAbortController);
-      state.axAgentPhaseOver = true;
-      if (!admitted.ax) {
-        void state.stopRunnerCancellationWatch?.();
-        state.stopRunnerCancellationWatch = undefined;
-      }
+      void state.stopRunnerCancellationWatch?.();
+      state.stopRunnerCancellationWatch = undefined;
       // A batched review view promoted each cold round's session as it went (it skips this one),
       // and a view going on to its comparison round promoted its own before.
-      // AX keeps no host-side Codex history to promote.
-      if (exitCode === 0 && !admitted.ax && finalPromotion !== "skip" && !sessionPromoted) {
+      if (exitCode === 0 && finalPromotion !== "skip" && !sessionPromoted) {
         await this.promoteCodexSessionHistory(
           executionTask,
           recordRunnerLog,
@@ -2483,10 +2444,6 @@ export class Worker {
         );
       }
       await flushRunnerLogs();
-      if (admitted.ax) {
-        try { await drainAxStatusNoteWork(this.store, task.id); }
-        catch (error) { state.axStatusNoteDrainFailed = true; throw error; }
-      }
       // BEFORE anything goes outward. The runner has exited, so this is the
       // first moment a token it refreshed mid-run can be read — and the last
       // moment before the failure hint, the errorMessage and the GitLab note
@@ -2503,7 +2460,7 @@ export class Worker {
 
   /**
    * consolidation-plan-2026-11「1.3 的 MR 拆分」H3c: processTaskOwned 的完成段，原样搬来。
-   * 非 0 退出（取提示后抛错）、AX 写者核对、对比 / 变更须知 / 画像收集 / 审查视图的完成分派、issue、完成写回、SUPERSEDED / CANCELLED 分支、回写 GitLab。
+   * 非 0 退出（取提示后抛错）、对比 / 变更须知 / 画像收集 / 审查视图的完成分派、issue、完成写回、SUPERSEDED / CANCELLED 分支、回写 GitLab。
    * 原来的 `return` 是提前结束完成段，含义不变；抛错由 processTaskOwned 的 catch（failRun）接住，与原来相同。
    */
   private async completeRun(state: TaskRunState, admitted: AdmittedTask, run: Pick<PreparedRun, "runnableTask" | "moduleState">, exitCode: number, runnerAbortController: AbortController): Promise<void> {
@@ -2524,56 +2481,21 @@ export class Worker {
       }
       const redact = (text: string) => this.redactorFor([...state.actorTokensForRedaction, ...state.credentialSecretsForRedaction]).redact(text);
       let hint = extractRunnerFailureHint(runnerOutputTail, { redact });
-      // AX: a finalized controlled turn that Codex itself failed still proves
-      // and releases its MR writer before the failure is reported.
-      if (admitted.ax && runnableTask.mergeRequest && taskWritesToRepo(runnableTask)) {
-        const latest = await this.ensureTaskRunnableForCompletion(runnableTask, runOwner);
-        const controlled = await this.controlledMrWriterState(latest);
-        if (controlled && (await import("./task-control.ts")).failedFinalTurn(controlled)) {
-          await this.controlledMrPostflightAndRelease(runnableTask, latest, runOwner, controlled, state.persistRedactor, runnerAbortController.signal);
-          // The coordinator persists the turn's error frame directly, so it
-          // never passed through this Worker's runner output tail.
-          hint ??= extractRunnerFailureHint((await this.store.getLogs(task.id))
-            .filter(log => log.stream === "stdout").slice(-50).map(log => log.message), { redact });
-        }
-      }
       throw new Error(`Runner exited with code ${exitCode}${hint ? `: ${hint}` : ""}`);
-    }
-    // AX MR writers: check the commits the agent made in the sandbox carry the
-    // expected attribution before the task completes (no server-side token).
-    if (admitted.ax && runnableTask.trigger === "CI_REBASE") {
-      await this.publishAxRebase(runnableTask, runOwner, state, runnerAbortController.signal);
-    } else if (admitted.ax && runnableTask.mergeRequest && taskWritesToRepo(runnableTask)) {
-      const ax = admitted.ax;
-      const latest = await this.ensureTaskRunnableForCompletion(runnableTask, runOwner);
-      // A controlled writer proves its frozen scope instead (postflight).
-      const controlled = await this.controlledMrWriterState(latest);
-      if (controlled) (await import("./task-controlled-writer.ts")).controlledMrStop(latest, controlled);
-      const result = await operateAxWorkerWorkspace(ax, {
-        store: this.store, task: runnableTask, runOwner,
-        stage: controlled ? "controlled-fix-postflight" : "fix-attribution",
-        redactor: state.persistRedactor, signal: runnerAbortController.signal,
-      },
-        controlled ? { kind: "controlledMrPostflight", workspacePath: runnableTask.workspacePath!, scope: controlled.launch.writeScope! }
-          : { kind: "attribution", workspacePath: runnableTask.workspacePath!, range: `${runnableTask.headSha}..HEAD` });
-      if (controlled) {
-        if (result.kind !== "controlledMrPostflight") throw new Error("Controlled MR postflight receipt is unavailable");
-        await this.confirmControlledMrPostflight(runnableTask, runOwner, controlled, result.value);
-      }
     }
     if (admitted.agentHandler) {
       const finalMessage = finalAssistantMessage(parseAgentTranscript(await this.store.getLogs(task.id)));
-      await this.completeAgentTask(admitted.agentHandler, this.agentTaskContext(runnableTask, runOwner, runnerAbortController.signal, this.runAgentInputs(admitted, state)), run.moduleState, finalMessage);
+      await this.completeAgentTask(admitted.agentHandler, this.agentTaskContext(runnableTask, runOwner, runnerAbortController.signal), run.moduleState, finalMessage);
       return;
     }
     const completionStatus = "COMPLETED";
     if (runnableTask.mergeRequest && isMergeRequestPlanTask(runnableTask) && this.config.plannotatorExecutable) {
       await this.publishMergeRequestPlanArtifact(runnableTask);
     }
-    if (runnableTask.issue) {
+    if (runnableTask.issue && !(admitted.substrateReview && isIssueImplementationTask(runnableTask))) {
       if (isIssueImplementationTask(runnableTask)) {
         state.preserveIssueWorkspaceOnFailure = true;
-        await this.finalizeIssueImplementation(runnableTask, runOwner, runnerAbortController.signal);
+        await this.finalizeIssueImplementation(runnableTask, runOwner);
         state.preserveIssueWorkspaceOnFailure = false;
         await this.discardIssueWorkspaceBeforeWriteback(runnableTask, runOwner, runnerAbortController.signal);
       } else {
@@ -2591,17 +2513,6 @@ export class Worker {
     }
 
     await this.ensureTaskRunnableForCompletion(runnableTask, runOwner);
-    if (admitted.ax && (runnableTask.mergeRequest || runnableTask.issue)) {
-      // Release the AX workspace writer (MR or Issue) held since preparation;
-      // a controlled MR writer only against its recorded postflight proof.
-      const current = await this.store.getTask(task.id), state = current && await this.controlledMrWriterState(current);
-      const writer = state ? await import("./task-controlled-writer.ts") : undefined;
-      const postflight = state && writer!.readControlledMrPostflight(current!, state);
-      const controlledMr = state && postflight ? writer!.controlledMrWriterReleaseGuard(current!, state, {
-        baseSha: state.launch.writeScope!.headSha, sourceProjectId: state.launch.writeScope!.sourceProjectId,
-        sourceBranch: state.launch.writeScope!.sourceBranch, finalHeadSha: postflight.finalHeadSha, attributionHash: postflight.attributionHash }) : undefined;
-      await admitted.ax.finishWorkspaceWriter({ taskId: task.id, runOwner, controlledMr });
-    }
     const completedTask = runnableTask.mergeRequest
       ? await this.finalizeMergeRequestTask(runnableTask, {
           status: "COMPLETED",
@@ -2670,7 +2581,7 @@ export class Worker {
 
   /**
    * consolidation-plan-2026-11「1.3 的 MR 拆分」H3c: processTaskOwned 的 catch 体，原样搬来。
-   * 只读运行状态与准入结果；原来的 `return` 是提前结束 catch，含义不变；`throw error`（AX 状态 note 未写完）原样抛回，由 processTaskOwned 的 finally 收尾后继续抛出。
+   * 只读运行状态与准入结果；原来的 `return` 是提前结束 catch，含义不变。
    */
   private async failRun(state: TaskRunState, admitted: AdmittedTask, error: unknown, runnerAbortController: AbortController): Promise<void> {
     const { task, runOwner } = admitted;
@@ -2729,14 +2640,23 @@ export class Worker {
       await this.store.addLog(task.id, "system", `${prefix}: ${message}`);
       return;
     }
-    if (!admitted.ax && (await this.dockerTaskRuntime.observeExecutionFailure({ task: currentTask, error })).status === "unconfirmed") {
+    if (!admitted.substrateReview && (await this.dockerTaskRuntime.observeExecutionFailure({ task: currentTask, error })).status === "unconfirmed") {
       await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, { errorMessage: message });
       return;
     }
-    if (state.axStatusNoteDrainFailed) throw error;
-    if (this.axLoaded && this.axShuttingDown && runnerAbortController.signal.aborted) {
-      state.axRecovery = { shutdown: true, message: "AX worker detached for shutdown" };
+    if (admitted.substrateReview && this.shuttingDown && runnerAbortController.signal.aborted) {
+      state.substrateRecovery = { shutdown: true, message: "Substrate Worker detached for shutdown" };
       return;
+    }
+    if (admitted.substrateReview && error instanceof SubstratePublicationPending) {
+      const key = "substratePublicationReconciliationAttempts";
+      const value = (currentTask.payload as Record<string, unknown> | undefined)?.[key];
+      const attempts = typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : 0;
+      if (attempts < 8 && await this.store.setTaskPayloadKeyIfStatus({ id: task.id, status: "RUNNING", liveRunOwner: runOwner,
+        key, value: attempts + 1 })) {
+        state.substrateRecovery = { shutdown: false, message: "Substrate publication needs GitLab reconciliation", retryDelayMs: 30_000 };
+        return;
+      }
     }
     // No preparation or agent launch has happened when a startup database
     // operation exhausts its serialization retries. Persist the delayed
@@ -2758,7 +2678,7 @@ export class Worker {
         });
         if (deferred) {
           try {
-            if (!this.axShuttingDown) await this.preparation.enqueueTask(task.id, { delayMs: STARTUP_CONFLICT_RETRY_MS });
+            if (!this.shuttingDown) await this.preparation.enqueueTask(task.id, { delayMs: STARTUP_CONFLICT_RETRY_MS });
           } catch {
             // Complete this Bull job so its taskId does not block the
             // reconciliation sweep from enqueueing the persisted PENDING task.
@@ -2769,64 +2689,9 @@ export class Worker {
         return;
       }
     }
-    // AX: a held reservation, a pending native execution or an unfinished /
-    // unstarted remote route keeps the saved identity recoverable. An
-    // observation failure must not finalize an execution whose side effects
-    // are still unknown.
-    // D-72 MR-3 / MR-4: an AX task that ends here instead of being retained (the retention limit, or a deterministic
-    // refusal), cleaned up and failed with this explanation (its cleanup confirmed or not).
-    let axFailure: { explain: (cleanupConfirmed: boolean) => string } | undefined;
-    if (admitted.ax && error instanceof AxWorkerCapacityWaitError &&
-        !currentTask.runnerExecution && !currentTask.workspacePath && !currentTask.containerId) {
-      const wait = await deferAxWorkerCapacityWait(admitted.ax, this.store, currentTask, runOwner, message);
-      if (wait.kind !== "expired") {
-        if (wait.kind === "retry") {
-          state.axRecovery = { shutdown: false, message: wait.message, retryDelayMs: wait.retryDelayMs };
-        }
-        return;
-      }
-      axFailure = { explain: cleanupConfirmed => "等待 AX worker 超时，任务未启动。"
-        + (cleanupConfirmed ? "可稍后重新触发。" : "沙箱清理尚未确认，系统会继续重试。") };
-      message = axFailure.explain(true);
-    }
-    // D-72 MR-4: retrying cannot change a deterministic refusal; with no unfinished execution it fails at once, not counted.
-    // With one (an execution still running or unconfirmed) it is retained as before and bounded by the retention limit.
-    const observation = admitted.ax && !axFailure
-      ? await admitted.ax.observeExecutionFailure({ task: currentTask, error }) : undefined;
-    if (observation?.status === "refused") {
-      const refusal = observation.reason;
-      axFailure = { explain: (cleanupConfirmed) => axDeterministicRefusalMessage(refusal, cleanupConfirmed) };
-      message = axFailure.explain(true);
-      await this.store.addLog(task.id, "system", "AX deterministic refusal; failing the task instead of retaining it for recovery").catch(() => undefined);
-    }
-    if (!axFailure && admitted.ax && (observation?.status === "recovery-pending" ||
-        observation?.status === "occupancy-wait" || error instanceof AxPublicQuestionAuthorizationUnavailable)) {
-      // D-72 MR-3: counted, and reset whenever the execution moved on (its checkpoint revision advanced) since the last
-      // retention. A shutdown detach (above) and a claim another worker took over (returned above) are not counted, nor is
-      // a wait for a credential or MR writer another execution holds (this one has not started; the holder is bounded).
-      if (observation?.status === "occupancy-wait") {
-        state.axRecovery = { shutdown: false, message: `AX execution retained for recovery: ${message}` };
-        return;
-      }
-      const retention = nextAxRecoveryRetention(currentTask);
-      if (retention.count < AX_RECOVERY_RETENTION_LIMIT) {
-        // Only this claim's owner may write it (status and owner checked with the payload re-read in one transaction).
-        const counted = await this.store.setTaskPayloadKeyIfStatus({ id: task.id, status: "RUNNING", runOwner, key: AX_RECOVERY_RETENTION_KEY,
-          value: { ...retention, reason: message } }).catch(() => undefined);
-        // Not saved (the database refused it, or the claim moved): this retention is not counted and the task is retained
-        // as before, so a database that keeps refusing never reaches the limit. Logged, not silent.
-        if (!counted) await this.store.addLog(task.id, "system", "AX recovery retention count was not saved; this retention is not counted").catch(() => undefined);
-        state.axRecovery = { shutdown: false, message: `AX execution retained for recovery: ${message}` };
-        return;
-      }
-      const reason = message, retained = currentTask;
-      axFailure = { explain: (cleanupConfirmed) => axRecoveryRetentionFailureMessage(retained, retention.count, reason, cleanupConfirmed) };
-      message = axFailure.explain(true);
-      await this.store.addLog(task.id, "system", `AX recovery retention limit reached after ${retention.count} attempts without progress; failing the task`);
-    }
     if (admitted.agentHandler && !admitted.agentHandler.reportsToGitLab) {
       // H5a: a module task that never reports to GitLab ends at its handler's fail, where its inline branch ended
-      // (no status note, browser cleanup or AX drain, as before); the handler reads its own status from the message.
+      // (no status note, or browser cleanup, as before); the handler reads its own status from the message.
       const failed = await this.finalizeMergeRequestTask(currentTask, {
         status: "FAILED",
         completedAt: new Date().toISOString(),
@@ -2834,26 +2699,20 @@ export class Worker {
       }, runOwner);
       if (failed.task) this.agentSettledRuns.add(agentRunKey(task.id, runOwner));
       else await this.store.addLog(task.id, "system", `Task failure ignored because task is no longer running: ${message}`);
-      // D-72 MR-3: the same cleanup as below for a module task failing at the retention limit (it reports nothing), with
-      // the same unconfirmed explanation when the cleanup is not confirmed.
-      if (axFailure && failed.task && !(await this.cleanupRecoveredAxTerminalTask(task.id, runOwner)) && failed.task.status === "FAILED") {
-        await this.store.updateTaskIfStatus(task.id, "FAILED", { errorMessage: axFailure.explain(false) });
-      }
       return;
     }
     let policyFailure = error instanceof IssuePolicyError;
-    // A task failing at the retention limit leaves its Issue workspace as it is: the sandbox is what could not be reached.
-    if (currentTask?.issue && (state.preserveIssueWorkspaceOnFailure || axFailure)) {
+    if (currentTask?.issue && (state.preserveIssueWorkspaceOnFailure)) {
       await this.recordPreservedIssueWorkspace(currentTask);
     } else if (currentTask?.issue) {
       try {
-        await this.discardIssueWorkspaceBeforeWriteback(currentTask, runOwner, undefined, true);
+        await this.discardIssueWorkspaceBeforeWriteback(currentTask, runOwner);
       } catch (cleanupError) {
         message = messageFromError(cleanupError);
         policyFailure = true;
       }
     }
-    const status = axFailure ? "FAILED" : policyFailure
+    const status = policyFailure
       ? "FAILED_POLICY"
       : error instanceof ActorOAuthExpiredError || error instanceof GitLabUserAuthUnavailableError
         ? "FAILED"
@@ -2867,7 +2726,6 @@ export class Worker {
       reportStatus: "PENDING",
       reportDecisionAt: new Date().toISOString(),
     } as const;
-    if (admitted.ax) await drainAxStatusNoteWork(this.store, task.id);
     // H4: an agent task's failure goes through finalizeMergeRequestTask, whose entry hands it to the handler's fail.
     const failedResult = currentTask?.mergeRequest || admitted.agentHandler
       ? await this.finalizeMergeRequestTask(currentTask, {
@@ -2881,13 +2739,6 @@ export class Worker {
     // H5a: recorded here, by the run, and not in finalizeMergeRequestTask, which a recovery also calls outside any run.
     if (admitted.agentHandler && failedResult.task) this.agentSettledRuns.add(agentRunKey(task.id, runOwner));
     let failedTask = failedResult.task ? await this.store.getTask(failedResult.task.id) : undefined;
-    // D-72 MR-3: stop the remote execution and release its reservations now (as a cancellation's cleanup does), revoking
-    // the task's proxy tokens (a retained run kept them for its recovery). Unconfirmed: the task still fails, the AX
-    // background sweep retries the cleanup, and the explanation says so.
-    if (axFailure && failedTask && !(await this.cleanupRecoveredAxTerminalTask(failedTask.id, runOwner)) && failedTask.status === "FAILED") {
-      message = axFailure.explain(false);
-      failedTask = await this.store.updateTaskIfStatus(failedTask.id, "FAILED", { errorMessage: message }) ?? failedTask;
-    }
     if (failedTask) {
       await this.cleanupTerminalBrowserResources(failedTask.id);
     }
@@ -2954,7 +2805,7 @@ export class Worker {
 
   /**
    * consolidation-plan-2026-11「1.3 的 MR 拆分」H3c: processTaskOwned 的 finally 体，原样搬来。
-   * 原来 finally 里有一处 `return`（AX 恢复时发现任务已不归本次运行）：finally 里的 return 会吞掉 try / catch 正在抛出的异常。
+   * 原来 finally 里有一处 `return`（Substrate 恢复时发现任务已不归本次运行）：finally 里的 return 会吞掉 try / catch 正在抛出的异常。
    * 搬进方法后这处 return 只能结束本方法，所以改为返回 true，由 processTaskOwned 的 finally 照旧 `return`，吞异常的效果不变；走完全程返回 false。
    */
   private async finalizeRun(state: TaskRunState, admitted: AdmittedTask, taskId: string, stopClaimHeartbeat: () => Promise<void>): Promise<boolean> {
@@ -2965,22 +2816,7 @@ export class Worker {
     // already revoked this execution's token.
     // A failed startup has not issued a token. In particular, a stale
     // claimant must not revoke a replacement worker's token for this Task.
-    // AX revokes only this execution's own token: a recovering replacement
-    // Worker may hold another live token for the same Task.
-    // phase2 2.8 N4: an execution retained for recovery keeps its token (its sealed launch carries it, and the recovering
-    // Worker issues none); a run that recovered a non-native execution revokes the Task's tokens once it is done, the
-    // sealed one among them. Cancellation still revokes by Task on its own path.
-    let revoke = admitted.ax
-      ? state.axRecovery ? undefined
-        : state.issuedProxyToken ? { tokenHash: state.issuedProxyToken.tokenHash }
-          : state.axRecoveredProviderExecution ? { taskId } : undefined
-      : (state.startupCompleted || state.issuedProxyToken) && { taskId };
-    if (revoke && admitted.ax) {
-      // A claim taken over by another Worker (still RUNNING under another owner): that Worker recovers this same
-      // execution and issues no token of its own, so this one is still in use; it revokes when it is done.
-      const current = await this.store.getTask(taskId).catch(() => undefined);
-      if (!current || (current.status === "RUNNING" && current.runOwner !== runOwner)) revoke = undefined;
-    }
+    const revoke = (state.startupCompleted || state.issuedProxyToken) && { taskId };
     if (revoke) await this.preparation.credentialDelivery?.revoke(revoke)
       .catch(() => undefined);
     await state.cleanupProxyTokenFile?.();
@@ -2997,54 +2833,26 @@ export class Worker {
     }
     if (admitted.agentHandler) await this.settleAgentTask(admitted.agentHandler, task, runOwner);
     try {
-      if (state.axRecovery) await drainAxStatusNoteWork(this.store, task.id);
+      if (state.substrateRecovery) await drainStatusNoteWork(this.store, task.id);
     } finally {
       const watchStopped = state.stopRunnerCancellationWatch?.();
       const heartbeatStopped = stopClaimHeartbeat();
-      // AX waits for an in-flight renewal/cancellation check so neither
-      // outlives this claim; Docker keeps fire-and-forget stops.
-      if (admitted.ax) await Promise.all([watchStopped, heartbeatStopped]);
-    }
-    const terminal = admitted.ax ? await this.store.getTask(task.id) : undefined;
-    if (admitted.ax) {
-      if (terminal?.status === "CANCELLED" || terminal?.status === "SUPERSEDED") {
-        // Expire this claim on the database clock: the cleanup claim below is judged against it.
-        if (terminal.runOwner === runOwner) {
-          await admitted.ax.expireOwnedTerminalClaim({ taskId: task.id, status: terminal.status, runOwner });
-        }
-        try {
-          await admitted.ax.cleanupTerminalExecution({ taskId: task.id, redactor: state.persistRedactor });
-        } catch {
-          await this.store.addLog(task.id, "system", "AX terminal credential cleanup remains unconfirmed; reservation retained");
-        }
-      }
+      await Promise.all([watchStopped, heartbeatStopped]);
     }
     await sweepAfterRun();
-    // Reportless project handlers have no report-settlement step to release a fresh, fully exited run.
-    const completedProjectTask = admitted.agentHandler?.workspace === "platform" && admitted.agentHandler.reportsToGitLab === false &&
-      task.status === "PENDING" && !hasAxRecord(admitted.runningTask) &&
-      terminal?.status === "COMPLETED" && terminal.runnerExecution?.backend === "ax" && terminal.runnerExecution.phase === "exited";
-    if (admitted.ax && !state.axRecovery &&
-        (admitted.agentHandler?.workspace === "snapshot" || terminal?.reportStatus === "SUPPRESSED" || completedProjectTask)) {
-      // A status-note takeover can also skip report settlement. Release this owner's claim after cleanup.
-      await this.store.updateTaskIfStatusAndRunOwner(taskId, "COMPLETED", runOwner, releaseProcessClaimPatch())
-        .catch(() => this.store.addLog(taskId, "system", "AX completed task claim release failed; idle suspension waits for expiry").catch(() => undefined));
-    }
-    if (state.axRecovery) {
+    if (state.substrateRecovery) {
       // All old RPCs, checkpoint/log writes, ticks and finally cleanup have
       // settled. Only this unique owner may now expose the task to recovery.
       const current = await this.store.getTask(task.id);
       if (!current || current.status !== "RUNNING" || current.runOwner !== runOwner) return true;
-      const route = current.runnerExecution?.backend === "ax" ||
-        (current.payload as { runnerSandbox?: { backend?: string } } | undefined)?.runnerSandbox?.backend === "ax";
-      const retryDelayMs = state.axRecovery.shutdown ? AX_DETACHED_RETRY_MS : state.axRecovery.retryDelayMs ?? AX_RECOVERY_RETRY_MS;
-      await this.store.addLog(task.id, "system", state.axRecovery.message);
+      const retryDelayMs = state.substrateRecovery.shutdown ? SUBSTRATE_DETACHED_RETRY_MS : state.substrateRecovery.retryDelayMs ?? SUBSTRATE_RECOVERY_RETRY_MS;
+      await this.store.addLog(task.id, "system", state.substrateRecovery.message);
       const retained = await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, {
-        ...(state.axRecovery.shutdown && !route ? { status: "PENDING" as const } : {}),
+        ...(state.substrateRecovery.shutdown && !admitted.substrateReview ? { status: "PENDING" as const } : {}),
         ...releaseProcessClaimPatch(),
-        processAfter: state.axRecovery.shutdown ? undefined : new Date(Date.now() + retryDelayMs).toISOString(),
+        processAfter: state.substrateRecovery.shutdown ? undefined : new Date(Date.now() + retryDelayMs).toISOString(),
       });
-      if (retained && !this.axShuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: retryDelayMs });
+      if (retained && !this.shuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: retryDelayMs });
     }
     return false;
   }
@@ -3057,37 +2865,16 @@ export class Worker {
       persistRedactorFor: (extraSecrets) => this.persistRedactorFor(extraSecrets),
       addLog: (id, stream, message) => this.store.addLog(id, stream, message),
       sweepStoredTaskText: (id, sources, before) => this.sweepStoredTaskText(id, sources, before),
-      axBotToken: admitted.ax?.workspaceConfig.gitlabToken,
     }, task);
-    const stopClaimHeartbeat = this.startProcessClaimHeartbeat(runningTask.id, runOwner, admitted.ax);
+    const stopClaimHeartbeat = this.startProcessClaimHeartbeat(runningTask.id, runOwner);
     let workspaceExecutionStarted = false;
     let workspaceExecutionUnconfirmed = false;
     try {
-      if (readDockerLiveQuestionPin(runningTask) || (!admitted.ax && runningTask.trigger === "SESSION_ASK" && runningTask.command?.kind === "ask" &&
+      if (readDockerLiveQuestionPin(runningTask) || (runningTask.trigger === "SESSION_ASK" && runningTask.command?.kind === "ask" &&
           runningTask.command.message.startsWith("approved-terminal-turn="))) {
         state.stopRunnerCancellationWatch = this.startRunnerCancellationWatcher(
-          runningTask.id, runOwner, runnerAbortController, () => undefined, undefined, true);
+          runningTask.id, runOwner, runnerAbortController, () => undefined, true);
         await this.runDockerLiveQuestion(runningTask, runOwner, runnerAbortController.signal);
-        return;
-      }
-      if (admitted.ax && axPublicMrQuestionFromTask(runningTask)?.liveSelection) {
-        state.stopRunnerCancellationWatch = this.startRunnerCancellationWatcher(
-          runningTask.id, runOwner, runnerAbortController, () => undefined, admitted.ax, true);
-        if (!await this.runAxLiveQuestion(runningTask, runOwner, admitted.ax, runnerAbortController.signal)) {
-          state.axRecovery = { shutdown: false, message: "Approved AX question is waiting for the Session owner" };
-        }
-        return;
-      }
-      if (runningTask.privateReviewQuestion) {
-        state.stopRunnerCancellationWatch = this.startRunnerCancellationWatcher(
-          runningTask.id, runOwner, runnerAbortController, () => undefined, admitted.ax, true);
-        await this.runPrivateReviewQuestion(runningTask, runOwner, admitted.ax!, this.preparation.privateQuestions!, runnerAbortController.signal);
-        return;
-      }
-      if (admitted.ax && runningTask.trigger === "CI_REBASE" && readAxRebasePublication(runningTask)) {
-        state.stopRunnerCancellationWatch = this.startRunnerCancellationWatcher(
-          runningTask.id, runOwner, runnerAbortController, () => undefined, admitted.ax, true);
-        await this.completeRun(state, admitted, { runnableTask: runningTask }, 0, runnerAbortController);
         return;
       }
       const run = await this.prepareRun(state, admitted, runnerAbortController);
@@ -3100,11 +2887,7 @@ export class Worker {
       workspaceExecutionUnconfirmed = error instanceof TaskExecutionUnconfirmedError;
       await this.closeRetainedCredential(state).catch(() =>
         this.store.addLog(taskId, "system", "Retained Docker credential shutdown is unconfirmed").catch(() => undefined));
-      if (runningTask.privateReviewQuestion) {
-        await this.retainPrivateReviewQuestion(runningTask.id, runOwner, state, error);
-      } else {
-        await this.failRun(state, admitted, error, runnerAbortController);
-      }
+      await this.failRun(state, admitted, error, runnerAbortController);
     } finally {
       await this.closeRetainedCredential(state).catch(() =>
         this.store.addLog(taskId, "system", "Retained Docker credential shutdown is unconfirmed").catch(() => undefined));
@@ -3112,7 +2895,7 @@ export class Worker {
           (workspaceExecutionStarted && runnerAbortController.signal.aborted && state.dockerWorkspaceExitProof !== "confirmed"))) {
         state.releaseDockerMrWorkspace = undefined;
       }
-      if (!admitted.ax && task.trigger === "SLASH_REVIEW" && task.agent === "codex") {
+      if (!admitted.substrateReview && task.trigger === "SLASH_REVIEW" && task.agent === "codex") {
         await this.dockerTaskRuntime.releaseTerminalReviewReceipt(taskId, runOwner).catch(() => undefined);
       }
       // finalizeRun returns true where the original finally body returned early; returning here keeps that early
@@ -3142,49 +2925,6 @@ export class Worker {
     }
   }
 
-  private async runAxLiveQuestion(task: Task, runOwner: string, ax: WorkerAxRuntime, signal: AbortSignal): Promise<boolean> {
-    const pin = axPublicMrQuestionFromTask(task);
-    const request = task.command?.kind === "ask" && readAxLiveQuestionRequest(task.command.message);
-    if (!pin?.liveSelection || !request || !task.mergeRequest || !task.generation || !task.headSha) {
-      throw new AxDeterministicRefusalError("AX /ask 缺少已批准的终端轮次");
-    }
-    const stillAuthorized = () => this.axAskScopeCurrent(task, runOwner);
-    if (!await stillAuthorized()) throw new AxDeterministicRefusalError("AX /ask 的评论或访问授权已变更");
-    const dispatch = (task.payload as Record<string, unknown>)[AX_LIVE_QUESTION_DISPATCH_KEY];
-    if (dispatch !== "answered") {
-      if (dispatch !== undefined) throw new AxDeterministicRefusalError("原 AX /ask 的答复未确认，请重新批准一次提问");
-      const session = await this.store.getSession(pin.reviewTaskId);
-      if (session?.id !== pin.liveSelection.sessionId || session.gitlabUserId !== pin.gitlabUserId ||
-          session.status !== "OPEN" || Date.parse(session.expiresAt) <= Date.now()) {
-        throw new AxDeterministicRefusalError("已批准的 AX 终端会话已结束");
-      }
-      const scope = { ...pin.liveSelection, taskId: pin.reviewTaskId, gitlabUserId: pin.gitlabUserId, credentialId: pin.credentialId,
-        projectId: task.project.id, mergeRequestIid: task.mergeRequest.iid, generation: task.generation, headSha: task.headSha };
-      const channel = await this.preparation.liveQuestionChannel?.(scope, signal);
-      if (!channel) return false;
-      const publicEvidence = await this.prepareAxAskPublishedReview(task, signal, pin.reviewTaskId);
-      if (!publicEvidence || !await stillAuthorized() || !await this.store.setTaskPayloadKeyIfStatus({
-        id: task.id, status: "RUNNING", runOwner, key: AX_PUBLIC_MR_QUESTION_EVIDENCE_KEY, value: publicEvidence.fingerprint,
-      })) throw new AxDeterministicRefusalError("AX /ask 的原始评审或任务授权已变更");
-      const { projectPrompt } = await this.store.getProjectSettings(task.project.id);
-      const claim = { db: ax.db, taskId: task.id, runOwner, scope, sessionRunOwner: channel.runOwner };
-      if (!await checkpointAxLiveQuestion(claim)) throw new AxDeterministicRefusalError("AX /ask 已进入另一次恢复");
-      const answer = await channel.answer(request.question, { stillAuthorized, signal, projectPrompt }).catch(() => {
-        throw new AxDeterministicRefusalError("原 AX /ask 的答复未确认，请重新批准一次提问");
-      });
-      const text = this.persistRedactorFor([]).redact(answer).trim();
-      if (!text || text.length > 24_000 || !await stillAuthorized() || !await checkpointAxLiveQuestion(claim, text)) {
-        throw new AxDeterministicRefusalError("AX /ask 的原始会话或任务授权已变更");
-      }
-    }
-    const finalized = await this.finalizeMergeRequestTask(task, { status: "COMPLETED", completedAt: new Date().toISOString() }, runOwner);
-    const reportable = finalized.shouldReport && await this.store.getTask(task.id);
-    if (reportable && await this.shouldReportSuccess(reportable)) {
-      await this.reportSuccessWithRetry(reportable, await this.agentReportLogs(reportable), new Date());
-    }
-    return true;
-  }
-
   private async closeRetainedCredential(state: TaskRunState): Promise<void> {
     const close = state.closeRetainedCredential;
     state.closeRetainedCredential = undefined;
@@ -3196,177 +2936,6 @@ export class Worker {
       state.releaseDockerMrWorkspace = undefined;
       throw error;
     }
-  }
-
-  private async retainPrivateReviewQuestion(taskId: string, runOwner: string, state: TaskRunState, error: unknown): Promise<void> {
-    const current = await this.store.getTask(taskId);
-    if (!current || current.status !== "RUNNING" || current.runOwner !== runOwner) return;
-    const message = "Private AX question retained for recovery";
-    if (this.axShuttingDown || isTaskExecutionOccupancyWait(error)) {
-      state.axRecovery = { shutdown: this.axShuttingDown, message };
-      return;
-    }
-    const retention = nextAxRecoveryRetention(current);
-    if (retention.count < AX_RECOVERY_RETENTION_LIMIT) {
-      await this.store.setTaskPayloadKeyIfStatus({ id: taskId, status: "RUNNING", runOwner,
-        key: AX_RECOVERY_RETENTION_KEY, value: { ...retention, reason: message } });
-      state.axRecovery = { shutdown: false, message };
-      return;
-    }
-    const failed = await this.store.updateTaskIfStatusAndRunOwner(taskId, "RUNNING", runOwner, {
-      status: "FAILED", completedAt: new Date().toISOString(), errorMessage: "Private AX question recovery limit reached",
-    });
-    if (failed) await this.cleanupRecoveredAxTerminalTask(taskId, runOwner);
-  }
-
-  private async runPrivateReviewQuestion(task: Task, runOwner: string, ax: WorkerAxRuntime,
-    questions: PrivateQuestionRuntime, signal: AbortSignal): Promise<void> {
-    const { ownAxNativeResult, runTaskAxNativeAgent, runTaskAxPrivateApiKeyQuestion, taskAxAgentExecutionId } = await import("./runtime/ax/execution/ax-task-agent.ts");
-    const stageId = taskAxAgentExecutionId(task.id, "initial");
-    const known = ownAxNativeResult(task, stageId);
-    const binding = await questions.load(task.id, runOwner);
-    const evidence = binding && await questions.readEvidence(task, runOwner, signal);
-    if (known) {
-      const settled = known.exitCode === 0 && evidence && await questions.settle(task.id, runOwner, known.execution);
-      if (!settled && !await questions.fail(task.id, runOwner, { execution: known.execution })) {
-        throw new Error("Private question settlement requires reconciliation");
-      }
-      return;
-    }
-    if (!binding || !evidence) {
-      if (await questions.fail(task.id, runOwner, { beforeDispatch: true })) return;
-      throw new Error("Private question authorization or evidence requires reconciliation");
-    }
-    const bound = providerResolvedFromTask(task);
-    const keyRoute = bound?.actual === "custom" && bound.gateway === "codex-apikey";
-    let credentialId = bound?.credentialId;
-    if (!bound) {
-      const user = await this.preparation.userAuth?.authenticateUserId(binding.gitlabUserId);
-      if (!user || user.id !== binding.gitlabUserId) {
-        if (await questions.fail(task.id, runOwner, { beforeDispatch: true })) return;
-        throw new Error("Private question owner requires reconciliation");
-      }
-      const outcome = await this.preparation.credentialScopeGate?.({
-        task: { ...task, triggerActor: { gitlabUserId: user.id, username: user.username } }, retryCount: 0,
-      });
-      if (outcome?.kind === "retry") throw new Error("Private question credential lookup is unavailable");
-      if (outcome?.kind !== "allowed" || outcome.resolution.method !== "oauth") {
-        if (await questions.fail(task.id, runOwner, { beforeDispatch: true })) return;
-        throw new Error("Private question credential requires reconciliation");
-      }
-      credentialId = outcome.resolution.credentialId;
-      const stamped = await this.store.setTaskPayloadKeyIfStatus({ id: task.id, status: "RUNNING", runOwner,
-        key: "providerResolved", value: { actual: "default", nativeMethod: "oauth", credentialId } });
-      if (!stamped) throw new Error("Private question credential lost its claim");
-      task = stamped;
-    }
-    const injection = !keyRoute && credentialId ? await resolveCredentialInjection({
-      config: this.config, agent: "codex", credentialId, getCredential: id => this.store.getCredential(id),
-    }) : undefined;
-    const native = providerResolvedFromTask(task);
-    if (!keyRoute && (native?.actual !== "default" || native.nativeMethod !== "oauth" ||
-        !injection || injection.method !== "oauth")) {
-      throw new Error("Private question native credential is unavailable");
-    }
-    if (keyRoute && (!questions.axResponses || (task.runnerExecution?.execution.executionId === stageId &&
-        task.runnerExecution.phase === "prepared"))) {
-      if (await questions.fail(task.id, runOwner, { beforeDispatch: true })) return;
-      throw new Error("Private question relay was unavailable before dispatch");
-    }
-
-    const taskRef = await ax.ensureTaskSandbox({ taskId: task.id, runOwner, signal });
-    const { createAxMrAskWorkspace } = await import("./runtime/ax/review/ax-mr-ask-readonly.ts");
-    let workspacePath = task.workspacePath;
-    if (!workspacePath) {
-      workspacePath = await createAxMrAskWorkspace({ taskId: task.id, taskRef, guest: ax.guest, signal });
-      if (!await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, { workspacePath })) {
-        throw new Error("Private question workspace lost its claim");
-      }
-    }
-    const currentEvidence = await questions.readEvidence(task, runOwner, signal);
-    if (!currentEvidence) {
-      if (await questions.fail(task.id, runOwner, { beforeDispatch: true })) return;
-      throw new Error("Private question evidence changed before dispatch");
-    }
-    const prompt = buildPrivateReviewQuestionPrompt(binding, currentEvidence);
-    const redactor = this.persistRedactorFor([ax.workspaceConfig.gitlabToken]);
-    if (keyRoute && questions.axResponses) {
-      await runTaskAxPrivateApiKeyQuestion({
-        store: this.store, db: ax.db, guest: ax.guest, taskRef, task, runOwner, responses: questions.axResponses,
-        questionId: binding.questionId, prompt, stage: questions.stage, workspacePath,
-        timeoutMs: ax.timeoutMs, redactor, signal,
-      });
-    } else {
-      await runTaskAxNativeAgent({ store: this.store, db: ax.db, config: this.config, guest: ax.guest,
-        taskRef, taskId: task.id, runOwner, stage: "initial", evidenceOnly: true,
-        privateQuestion: {
-          stage: questions.stage,
-          stillCurrent: async () => (await questions.load(task.id, runOwner))?.questionId === binding.questionId,
-        },
-        options: { taskId: task.id, agent: "codex", workspaceContainerPath: workspacePath, projectPath: task.project.pathWithNamespace,
-          prompt, runnerImage: ax.image, env: {},
-          executables: runnerExecutables(this.config), abortSignal: signal },
-        timeoutMs: ax.timeoutMs, injection, redactor });
-    }
-    const completed = (await this.store.getTask(task.id))?.runnerExecution;
-    if (!completed || completed.execution.executionId !== stageId || completed.phase !== "exited") {
-      throw new Error("Private question execution is not settled");
-    }
-    const stillAuthorized = await questions.readEvidence(task, runOwner, signal);
-    if (completed.exitCode === 0 && stillAuthorized &&
-        await questions.settle(task.id, runOwner, completed.execution)) return;
-    if (!await questions.fail(task.id, runOwner, { execution: completed.execution })) {
-      throw new Error("Private question terminal outcome lost its claim");
-    }
-  }
-
-  /**
-   * AX only: settle terminal Tasks' credential reservations (MR writers, native credentials) that no run cleaned: at
-   * startup, those a previous process left; since D-72 MR-1 also on the AX background sweep (index.ts, every 30 s), so a
-   * task cancelled between two recovery attempts (no run holds it then) is cleaned without a restart. Two callers never
-   * clean the same task at once (the cleanup lease, which needs the task's claim expired or released). A user's cancel
-   * and a head supersede release the claim at once, while the run they stopped is still on its way to its own cleanup
-   * (with its own redactor and failure log), so `periodic` leaves a task alone until AX_TERMINAL_CLEANUP_SWEEP_GRACE_MS
-   * after it ended. Since D-72 MR-2 a FAILED task is settled too (AxTerminalCleanupStatus). `periodic` logs an unconfirmed
-   * cleanup once per task and process (`newlyUnconfirmed`, also for the server log), not on every 30 s retry; startup logs
-   * it every time, as before. Docker returns at once.
-   */
-  async reconcileAxTerminalCredentials(options: { periodic?: boolean } = {}): Promise<{ released: number; unconfirmed: number; newlyUnconfirmed: string[];
-    errors: Record<string, string> }> {
-    // `errors`: the redacted failure of each task logged this time (newly unconfirmed, or every one at startup).
-    const settled = { released: 0, unconfirmed: 0, newlyUnconfirmed: [] as string[], errors: {} as Record<string, string> };
-    const ax = this.axLoaded;
-    if (!ax) return settled;
-    // ponytail: one startup pass over native slots; page if credential count makes startup slow.
-    // Not a Session's rows on a finished task, nor manual probes (listAxTerminalCleanupTaskIds, D-72 MR-2).
-    for (const taskId of await ax.listTerminalCleanupTasks()) {
-      if (options.periodic) {
-        const terminal = await this.store.getTask(taskId).catch(() => undefined);
-        if (!terminal || !isAxTerminalCleanupStatus(terminal.status)) continue;
-        if (terminal.completedAt && Date.now() - Date.parse(terminal.completedAt) < AX_TERMINAL_CLEANUP_SWEEP_GRACE_MS) continue;
-      }
-      const redactor = this.persistRedactorFor([ax.workspaceConfig.gitlabToken]);
-      try {
-        const outcome = await ax.cleanupTerminalExecution({ taskId, redactor });
-        if (outcome === "released") settled.released += 1;
-        this.axTerminalCleanupUnconfirmed.delete(taskId);
-      } catch (error) {
-        settled.unconfirmed += 1;
-        // The failure itself (for example a Guest call's gRPC status), redacted and bounded: without it an unconfirmed
-        // cleanup cannot be diagnosed from the logs.
-        const reason = redactor.redact(messageFromError(error)).slice(0, AX_TERMINAL_CLEANUP_ERROR_CHARS);
-        if (!options.periodic) {
-          settled.errors[taskId] = reason;
-          await this.store.addLog(taskId, "system", `AX startup credential cleanup remains unconfirmed; reservation retained: ${reason}`).catch(() => undefined);
-        } else if (!this.axTerminalCleanupUnconfirmed.has(taskId)) {
-          this.axTerminalCleanupUnconfirmed.add(taskId);
-          settled.newlyUnconfirmed.push(taskId);
-          settled.errors[taskId] = reason;
-          await this.store.addLog(taskId, "system", `AX terminal cleanup remains unconfirmed; reservation retained and retried every 30 seconds: ${reason}`).catch(() => undefined);
-        }
-      }
-    }
-    return settled;
   }
 
   /**
@@ -3455,7 +3024,7 @@ export class Worker {
         this.workspaceWaits.markNoteWritten(task.id, holder);
       }
     }
-    if (!this.axShuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: step.delayMs });
+    if (!this.shuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: step.delayMs });
   }
 
   /**
@@ -3491,7 +3060,6 @@ export class Worker {
     try {
       const details = await getMergeRequest.call(this.preparation.gitlabClient, task.project.id, task.mergeRequest.iid);
       const pushedHead = details.diff_refs?.head_sha ?? details.sha;
-      if (task.trigger === "CI_REBASE" && this.axFor(task) && pushedHead !== task.reportableHeadSha) return;
       const lifecycle = await this.store.getMergeRequestLifecycle(task.project.id, task.mergeRequest.iid);
       if (
         !pushedHead ||
@@ -3602,132 +3170,6 @@ export class Worker {
   }
 
   /**
-   * Snapshot every enabled, synced artifact source into a **private** per-task
-   * capabilities file under ARTIFACT_ROOT (not BROWSER_ARTIFACT_ROOT). The
-   * snapshot is immutable for the task's lifetime, so a rerun or resume sees
-   * the same digests even after the fetcher advances currentDigest; a new task
-   * naturally picks up whatever is current when it starts.
-   */
-  private async prepareArtifactCapabilities(task: Task): Promise<ArtifactPreparation> {
-    const artifacts = this.preparation.artifacts;
-    const hostDir = taskCapabilitiesHostDir(task.id, this.config);
-    const containerDir = taskCapabilitiesContainerDir(task.id);
-    const hostFile = hostDir ? path.join(hostDir, "agent-capabilities.json") : undefined;
-    const containerFile = path.join(containerDir, "agent-capabilities.json");
-
-    // Resume: reuse first-pin snapshot when present (immutable for task lifetime).
-    if (hostFile) {
-      let reusable: ArtifactWorkspaceCapabilities | undefined;
-      try {
-        const raw = await readFile(hostFile, "utf8");
-        reusable = parseArtifactWorkspaceCapabilities(JSON.parse(raw));
-        if (!reusable) {
-          return await this.recordArtifactPinWarning(task, {
-            kind: "artifact-pin",
-            code: "unavailable",
-            message: "existing task capabilities are malformed; refusing to repin the task",
-          });
-        }
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") {
-          return await this.recordArtifactPinWarning(task, {
-            kind: "artifact-pin",
-            code: "unavailable",
-            message: "existing task capabilities are unreadable; refusing to repin the task",
-          });
-        }
-        // Missing file is normal on first preparation (including empty dirs for
-        // non-artifact tasks); build the first immutable snapshot below.
-      }
-      if (reusable) {
-        // A snapshot written before the blob mount existed has no usable
-        // pin.path. Rewrite it from the pinned hashes so a cross-version rerun
-        // can still open its originally pinned files. Only the on-disk file
-        // reaches the container, so a failed rewrite must warn and stop
-        // injecting rather than point the agent at empty paths it is told not
-        // to download.
-        const upgraded = upgradeLegacyCapabilityPaths(reusable);
-        if (upgraded) {
-          if (!hostDir) {
-            return await this.recordArtifactPinWarning(task, {
-              kind: "artifact-pin",
-              code: "unavailable",
-              message: "existing task capabilities predate the blob mount and cannot be upgraded",
-            });
-          }
-          try {
-            await writeCapabilitiesFile(hostDir, upgraded);
-          } catch {
-            return await this.recordArtifactPinWarning(task, {
-              kind: "artifact-pin",
-              code: "unavailable",
-              message: "failed to upgrade existing task capabilities to mounted blob paths",
-            });
-          }
-          reusable = upgraded;
-          await this.addArtifactLog(task.id, "Artifact pins upgraded to mounted blob paths");
-        }
-        await this.addArtifactLog(
-          task.id,
-          `Artifact pins reused (immutable for task): ${
-            reusable.artifact_workspace.pins
-              .map((pin) => `${pin.sourceId}@${pin.pin.hash}`)
-              .join(", ")
-          }`,
-        );
-        return {
-          capabilities: reusable.artifact_workspace.pins.length > 0
-            ? { hostFile, containerFile }
-            : undefined,
-          warnings: [],
-        };
-      }
-    }
-
-    if (!artifacts) {
-      return { warnings: [] };
-    }
-
-    let result: Awaited<ReturnType<ArtifactService["buildPins"]>>;
-    try {
-      result = await artifacts.prepareCapabilities({}, hostDir);
-      if (!hostFile) {
-        throw new ArtifactError(
-          "unavailable",
-          "ARTIFACT_ROOT is required to store private task capabilities",
-        );
-      }
-      // An empty snapshot is still persisted, so a task that began while no
-      // source was usable keeps seeing none on a later rerun. The runner needs
-      // no capabilities env in that case.
-      if (!result.needsDesignSource) {
-        return { warnings: [] };
-      }
-    } catch (error) {
-      return await this.recordArtifactPinWarning(task, artifactPinWarningFromError(error));
-    }
-    await this.addArtifactLog(
-      task.id,
-      `Artifact pins prepared: ${result.pins.map((pin) => `${pin.sourceId}@${pin.pin.hash}`).join(", ")}`,
-    );
-    return {
-      capabilities: { hostFile, containerFile },
-      warnings: [],
-    };
-  }
-
-  private async recordArtifactPinWarning(
-    task: Task,
-    warning: ArtifactPinWarning,
-  ): Promise<ArtifactPreparation> {
-    await this.addArtifactLog(
-      task.id,
-      `${ARTIFACT_PIN_WARNING_PREFIX}${JSON.stringify(warning)}`,
-    );
-    return { warnings: [warning] };
-  }
-
-  /**
    * Lifecycle milestone for the operator timeline. Best-effort: audit storage
    * is observability, never a gate on the run, so failures are swallowed the
    * same way session.ts does.
@@ -3748,11 +3190,6 @@ export class Worker {
       mergeRequestIid: task.mergeRequest?.iid,
       issueIid: task.issue?.iid,
     }).catch(() => undefined);
-  }
-
-  /** Artifact observability must never turn advisory pinning into a task gate. */
-  private async addArtifactLog(taskId: string, message: string): Promise<void> {
-    await this.store.addLog(taskId, "system", message).catch(() => undefined);
   }
 
   private async prepareGitLabContext(task: Task): Promise<GitLabContextSnapshot | undefined> {
@@ -3814,12 +3251,12 @@ export class Worker {
     return saved as MergeRequestContextSnapshot;
   }
 
-  private async prepareAxAskPublishedReview(task: Task, signal: AbortSignal, reviewTaskId?: string): Promise<AxPublishedReviewEvidence | undefined> {
+  private async preparePublishedReview(task: Task, signal: AbortSignal, reviewTaskId?: string): Promise<PublishedReviewEvidence | undefined> {
     const gitlab = this.preparation.gitlabClient;
     if (!gitlab?.getCurrentUser || !gitlab.getMergeRequest || !gitlab.getMergeRequestDiscussion) return;
-    const { loadAxMrAskPublishedReview } = await import("./runtime/ax/review/ax-mr-ask-published-review.ts");
+    const { loadMrAskPublishedReview } = await import("./review-question/published-evidence.ts");
     const redactor = this.persistRedactorFor([]);
-    return loadAxMrAskPublishedReview({
+    return loadMrAskPublishedReview({
       task, signal, reviewTaskId,
       store: this.store, botUsername: this.config.botUsername, redact: value => redactor.redact(value),
       gitlab: {
@@ -3831,7 +3268,7 @@ export class Worker {
     }).catch(error => {
       signal.throwIfAborted();
       if (classifyGitLabReportError(error).retryable) {
-        throw new AxPublicQuestionAuthorizationUnavailable("GitLab 暂时无法读取已发布的评审意见", { cause: error });
+        throw new PublicQuestionAuthorizationUnavailable("GitLab 暂时无法读取已发布的评审意见", { cause: error });
       }
       throw error;
     });
@@ -3840,30 +3277,16 @@ export class Worker {
   private async prepareRunnerContextReuse(
     task: Task,
     runOwner: string,
-    /** Phase 2 2.3-6b-3: set for a read-only snapshot task prepared on AX (prepareAxSnapshotTask). */
-    axSnapshot?: { ax: WorkerAxRuntime; signal: AbortSignal },
   ): Promise<RunnerContextPreparation> {
-    if (task.trigger === "SESSION_ASK" && this.axFor(task)) return { task };
     const reuse = runnerContextReuseFromPayload(task.payload);
     if (!reuse) {
       return { task };
-    }
-    // Before resolvePlanRevisionContext, which refuses every AX context but a plan revision's.
-    if (axSnapshot && reuse.inheritContext && reuse.target === "mr_review" && reuse.previous?.taskId) {
-      return this.prepareAxSnapshotResume(task, runOwner, reuse, axSnapshot.ax, axSnapshot.signal);
     }
     const resolvedReuse: ResolvedRunnerContextReuse = {
       ...reuse,
       previous: await this.resolvePlanRevisionContext(reuse, task),
     };
-    if (this.axFor(task) && reuse.inheritContext && resolvedReuse.previous && (isAxTextTaskContext(task, reuse) || isAxIssuePlanText(task, reuse))) {
-      const failedReason = "AX runs this task in a new sandbox; the previous native session is not resumed";
-      await this.store.addLog(task.id, "system",
-        `Inherited context from task ${resolvedReuse.previous.taskId ?? "unknown"} as text: ${failedReason}`).catch(() => undefined);
-      return { task, contextReuse: { ...resolvedReuse, nativeResume: { attempted: false, succeeded: false, failedReason, fallbackUsed: true } } };
-    }
-    // AX never resumes a native session: no host-side Codex history exists.
-    if (this.axFor(task) || !reuse.inheritContext || !reuse.previous) {
+    if (!reuse.inheritContext || !reuse.previous) {
       return { task, contextReuse: resolvedReuse };
     }
 
@@ -3896,74 +3319,49 @@ export class Worker {
     };
   }
 
-  /**
-   * Phase 2 2.3-6b-3: a review view on AX resumes its review's Codex session, read in the review's own sandbox
-   * (ax-source-sandbox-read.ts). As Docker (tryPrepareNativeResume): only Codex; a session that cannot be resumed starts
-   * cold, its reason logged and recorded as nativeResume. A source that cannot be read (busy, unavailable, its identity
-   * changed) fails the view with an explanation instead of starting it cold (docs/design/review-view-ax-continuation.md
-   * Q3). The previous task's logs and GitLab snapshot are the text context, as for AX's other inherited contexts.
-   */
-  private async prepareAxSnapshotResume(task: Task, runOwner: string, reuse: RunnerContextReuse, ax: WorkerAxRuntime,
-    signal: AbortSignal): Promise<RunnerContextPreparation> {
-    const previous = reuse.previous!;
-    const contextReuse: ResolvedRunnerContextReuse = { ...reuse, previous: await this.resolveAxTaskContext(previous, task) };
-    if (task.agent !== "codex") return { task, contextReuse };
-    // The run's credential as tryPrepareNativeResume resolves it (resolveCodexHistoryDir): providerResolved is stamped later.
-    const credentialId = (await Promise.resolve().then(() => this.preparation.resolveCredentialAttribution?.(task)).catch(() => undefined))?.credentialId
-      ?? providerResolvedFromTask(task)?.credentialId;
-    const history = await ax.readReviewSourceSessionHistory({ task, sourceTaskId: previous.taskId!, credentialId,
-      workspace: task.workspacePath!, signal, log: (message) => this.store.addLog(task.id, "system", message) });
-    if (history.status === "resumed") {
-      await this.store.addLog(task.id, "system", `AX review session ${history.sessionId} read from task ${previous.taskId}`);
-      return { task, contextReuse, codexResumeSessionId: history.sessionId, axResumeFiles: history.files };
-    }
-    const nativeResume: NativeResumeStatus = { attempted: true, succeeded: false, failedReason: axNativeResumeFallbackReason(history.reason), fallbackUsed: true };
-    await this.store.addLog(task.id, "system", `${NATIVE_RESUME_FALLBACK_PREFIX}: ${nativeResume.failedReason}`);
-    const nextTask = await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, {
-      payload: mergeRunnerContextReusePayload(task.payload, { ...reuse, nativeResume }),
-    }) ?? task;
-    return { task: nextTask, contextReuse: { ...contextReuse, nativeResume } };
-  }
-
-  /**
-   * Phase 2 2.3-6b-4: reads back the Codex session a finished AX round left in its own execution (the history every
-   * Codex AX execution exports, docker/ax-session-history.mjs) and carries it to the next rounds, which resume or fork
-   * it (docs/design/review-view-ax-continuation.md §3.4). The source is this task, so its workspace is both the history's
-   * and the next round's. A session that cannot be carried is only logged; the round that would use it starts cold.
-   */
-  private async carryAxRoundSession(taskId: string, stage: string, ax: WorkerAxRuntime,
-    carried: NonNullable<TaskRunState["axCarriedSessions"]>, log: (message: string) => void, currentSecrets: string[]): Promise<void> {
-    carried.latest = undefined;
-    try {
-      const history = await ax.readRoundSessionHistory(taskId, stage, currentSecrets);
-      if (history.status !== "resumed") {
-        log(`AX session of stage ${stage} not carried: ${history.reason}`);
-        return;
-      }
-      carried.files.set(history.sessionId, history.file);
-      carried.latest = history.sessionId;
-    } catch (error) {
-      log(`AX session of stage ${stage} not carried: ${messageFromError(error)}`);
-    }
+  private async resolveNativeTaskContext(previous: PlanRevisionContext, task: Task): Promise<ResolvedPlanRevisionContext> {
+    const mismatch = () => new Error("Substrate previous task context does not belong to this merge request");
+    if ((previous.projectId !== undefined && String(previous.projectId) !== String(task.project.id)) ||
+        (previous.mergeRequestIid !== undefined && previous.mergeRequestIid !== task.mergeRequest?.iid)) throw mismatch();
+    const textOnly = { ...previous, sessionId: undefined };
+    const previousTask = previous.taskId ? await this.store.getTask(previous.taskId) : undefined;
+    if (!previousTask) return textOnly;
+    if (previousTask.id === task.id || previousTask.project.id !== task.project.id || previousTask.mergeRequest?.iid !== task.mergeRequest?.iid) throw mismatch();
+    const contextSnapshot = previous.contextSnapshotId
+      ? await this.store.getGitLabContextSnapshot(previous.contextSnapshotId)
+      : await this.store.getLatestGitLabContextSnapshotForTask(previousTask.id);
+    if (contextSnapshot && contextSnapshot.taskId !== previousTask.id) throw mismatch();
+    const recentLogs = (await this.store.getLogs(previousTask.id)).slice(-8)
+      .map((log) => ({ stream: log.stream, message: log.message, timestamp: log.timestamp }));
+    return {
+      ...textOnly,
+      ...(recentLogs.length ? { recentLogs } : {}),
+      ...(contextSnapshot ? { contextSnapshot } : {}),
+    };
   }
 
   private async resolvePlanRevisionContext(
     reuse: RunnerContextReuse,
     task: Task,
+    substrateTextOnly = false,
   ): Promise<ResolvedPlanRevisionContext | undefined> {
     const previous = reuse.previous;
     if (!previous) {
       return undefined;
     }
-    if (this.axFor(task)) {
+    if (substrateTextOnly) {
       if (!reuse.inheritContext) return undefined;
-      if (!reuse.nativeResume && isAxIssuePlanText(task, reuse)) {
+      if (substrateTextOnly && (previous.source !== "plan_artifact" || previous.sessionId || previous.staleLifecycleReference)) {
+        throw new Error("Substrate plan revision requires its pinned persisted source");
+      }
+      if (!reuse.nativeResume && isNativeIssuePlanText(task, reuse)) {
         return resolveAxIssuePlanText(this.store, task, previous, this.persistRedactorFor([]));
       }
-      if (!reuse.nativeResume && isAxTextTaskContext(task, reuse)) return this.resolveAxTaskContext(previous, task);
+      if (!reuse.nativeResume && isNativeTextTaskContext(task, reuse)) return this.resolveNativeTaskContext(previous, task);
       if (task.trigger !== "MR_FIX_PLAN_REVISED" || reuse.target !== "mr_fix_plan" || previous.source !== "plan_artifact" || reuse.nativeResume) {
-        throw new Error("AX plan revision requires a pinned MR plan artifact without native resume");
+        throw new Error("Substrate plan revision requires a pinned MR plan artifact without native resume");
       }
+      const backend = "Substrate";
       const artifact = previous.artifactId ? await this.store.getMergeRequestPlanArtifact(previous.artifactId) : undefined;
       const revision = (task.payload as { mrFixPlan?: { previousArtifactId?: string; previousPlanHash?: string; previousTaskId?: string; previousContextSource?: string } } | undefined)?.mrFixPlan;
       if (!artifact || artifact.id !== previous.artifactId || artifact.taskId !== previous.taskId ||
@@ -3974,12 +3372,12 @@ export class Worker {
           (revision?.previousPlanHash !== undefined && revision.previousPlanHash !== artifact.planHash) ||
           (revision?.previousTaskId !== undefined && revision.previousTaskId !== artifact.taskId) ||
           (revision?.previousContextSource !== undefined && revision.previousContextSource !== previous.source)) {
-        throw new Error("AX previous MR plan artifact does not match its pinned reference");
+        throw new Error(`${backend} previous MR plan artifact does not match its pinned reference`);
       }
       const markdown = await readFile(artifact.sourcePath, "utf8").catch(() => {
-        throw new Error("AX previous MR plan source is unavailable");
+        throw new Error(`${backend} previous MR plan source is unavailable`);
       });
-      if (planHash(markdown) !== artifact.planHash) throw new Error("AX previous MR plan source hash does not match its pinned reference");
+      if (planHash(markdown) !== artifact.planHash) throw new Error(`${backend} previous MR plan source hash does not match its pinned reference`);
       return { ...previous, sessionId: undefined, contextSnapshotId: undefined, contextFetchedAt: undefined,
         staleLifecycleReference: artifact.generation !== (task.generation ?? 1), planMarkdown: this.persistRedactorFor([]).redact(markdown) };
     }
@@ -4003,34 +3401,6 @@ export class Worker {
       ...previous,
       ...(pinnedIssuePlan ? { planMarkdown: pinnedIssuePlan.markdown, planMarkdownAllowsNativeResume: true as const } : {}),
       ...(recentLogs?.length ? { recentLogs } : {}),
-      ...(contextSnapshot ? { contextSnapshot } : {}),
-    };
-  }
-
-  /**
-   * AX has no host-side Codex history to resume, so an MR task that inherits a
-   * previous run gets the same persisted package Docker falls back to: the
-   * previous task's recent logs and GitLab snapshot, re-read on the server and
-   * rendered into the prompt of a new sandbox. The reference comes from the
-   * payload, so it must belong to this merge request before any of it is read.
-   */
-  private async resolveAxTaskContext(previous: PlanRevisionContext, task: Task): Promise<ResolvedPlanRevisionContext> {
-    const mismatch = () => new Error("AX previous task context does not belong to this merge request");
-    if ((previous.projectId !== undefined && String(previous.projectId) !== String(task.project.id)) ||
-        (previous.mergeRequestIid !== undefined && previous.mergeRequestIid !== task.mergeRequest?.iid)) throw mismatch();
-    const textOnly = { ...previous, sessionId: undefined };
-    const previousTask = previous.taskId ? await this.store.getTask(previous.taskId) : undefined;
-    if (!previousTask) return textOnly;
-    if (previousTask.id === task.id || previousTask.project.id !== task.project.id || previousTask.mergeRequest?.iid !== task.mergeRequest?.iid) throw mismatch();
-    const contextSnapshot = previous.contextSnapshotId
-      ? await this.store.getGitLabContextSnapshot(previous.contextSnapshotId)
-      : await this.store.getLatestGitLabContextSnapshotForTask(previousTask.id);
-    if (contextSnapshot && contextSnapshot.taskId !== previousTask.id) throw mismatch();
-    const recentLogs = (await this.store.getLogs(previousTask.id)).slice(-8)
-      .map((log) => ({ stream: log.stream, message: log.message, timestamp: log.timestamp }));
-    return {
-      ...textOnly,
-      ...(recentLogs.length ? { recentLogs } : {}),
       ...(contextSnapshot ? { contextSnapshot } : {}),
     };
   }
@@ -4204,10 +3574,7 @@ export class Worker {
     contextReuse: ResolvedRunnerContextReuse | undefined,
     nativeResume: NativeResumeStatus,
   ): Promise<{ task: Task; contextReuse?: ResolvedRunnerContextReuse }> {
-    // Merged into the payload as it is now, not as `task` held it before the run: an AX agent stage records its result
-    // (axNativeResult, axNativeStageResults) on the payload while it runs, and writing the older payload back would drop
-    // it, so a reclaim would no longer see that the agent ran (2.3-6b-5's fail-closed; !658 review). On Docker the
-    // written payload differs only by what reached it meanwhile, which the older one dropped.
+    // Merge into the current payload to retain results persisted during this run.
     const current = await this.store.getTask(task.id) ?? task;
     const reuse = runnerContextReuseFromPayload(current.payload);
     if (!reuse) {
@@ -4273,11 +3640,11 @@ export class Worker {
   }
 
   processReportRetry(taskId: string, now: Date): Promise<void> {
-    if (!this.axLoaded) return this.processReportRetryOwned(taskId, now);
-    if (this.axShuttingDown) return Promise.resolve();
+    return this.processReportRetryOwned(taskId, now);
+    if (this.shuttingDown) return Promise.resolve();
     const work = this.processReportRetryOwned(taskId, now);
-    this.activeAxWork.add(work);
-    const finished = () => { this.activeAxWork.delete(work); };
+    this.activeWork.add(work);
+    const finished = () => { this.activeWork.delete(work); };
     void work.then(finished, finished);
     return work;
   }
@@ -4484,9 +3851,9 @@ export class Worker {
     if (!reporter) return;
     let target = task;
     if (readDockerLiveQuestionPin(task)) target = await this.verifiedDockerLiveQuestionReport(task, signal);
-    if (axPublicMrQuestionFromTask(task) && !task.statusNoteId && task.statusNoteState === "RETRYABLE") {
-      if (!await this.axPublicMrQuestionAuthorized(task, signal)) {
-        throw new AxDeterministicRefusalError("AX 公开问答的 MR、评论或登录授权已变更");
+    if (publicMrQuestionFromTask(task) && !task.statusNoteId && task.statusNoteState === "RETRYABLE") {
+      if (!await this.publicMrQuestionAuthorized(task, signal)) {
+        throw new PublicationRefusedError("公开问答的 MR、评论或登录授权已变更");
       }
       target = await ensurePublicQuestionStatusNote(task, this.store, reporter, signal);
     }
@@ -4505,8 +3872,8 @@ export class Worker {
   ): Promise<void> {
     const lastReportError = options.lastReportError ?? messageFromError(error);
     const reportAttempts = options.countAttempt ? options.existingAttempts + 1 : options.existingAttempts;
-    if (error instanceof AxDeterministicRefusalError && !options.lastReportError &&
-        isReportSuccessStatus(task.status) && axPublicMrQuestionFromTask(task) &&
+    if (error instanceof PublicationRefusedError && !options.lastReportError &&
+        isReportSuccessStatus(task.status) && publicMrQuestionFromTask(task) &&
         (await this.store.getTask(task.id))?.statusNoteId) {
       const reason = "公开问答未发布，原提问、评审内容或访问授权已变更。";
       // Persist the note-only outcome under the original claim. A retry must
@@ -4541,7 +3908,7 @@ export class Worker {
     }
 
     try {
-      if (!this.axShuttingDown) await this.preparation.enqueueReportRetry(task.id, delayMs);
+      if (!this.shuttingDown) await this.preparation.enqueueReportRetry(task.id, delayMs);
     } catch (enqueueError) {
       await this.updateReportClaim(task, {
         reportStatus: "FAILED_FINAL",
@@ -4602,19 +3969,13 @@ export class Worker {
   private startProcessClaimHeartbeat(
     taskId: string,
     runOwner: string,
-    // 2.9 R4a: the task's AX runtime; lane tasks keep the main backend's.
-    ax: WorkerAxRuntime | undefined = this.preparation.ax,
   ): () => Promise<void> {
     let pending: Promise<void> | undefined;
     const renewClaim = async (): Promise<void> => {
       try {
-        if (ax) {
-          await renewAxWorkerClaim(ax, taskId, runOwner, PROCESS_TASK_CLAIM_TIMEOUT_MS);
-        } else {
-          await this.store.updateTaskIfStatusAndRunOwner(taskId, "RUNNING", runOwner, {
-            runClaimUntil: new Date(Date.now() + PROCESS_TASK_CLAIM_TIMEOUT_MS).toISOString(),
-          });
-        }
+        await this.store.updateTaskIfStatusAndRunOwner(taskId, "RUNNING", runOwner, {
+          runClaimUntil: new Date(Date.now() + PROCESS_TASK_CLAIM_TIMEOUT_MS).toISOString(),
+        });
       } catch (error) {
         await this.store.addLog(
           taskId,
@@ -4624,11 +3985,9 @@ export class Worker {
       }
     };
     const heartbeat = setInterval(() => {
-      if (!ax) {
-        void renewClaim();
-        return;
-      }
-      // AX: one renewal at a time, so stop() can wait for the last one.
+      void renewClaim();
+      return;
+      // One renewal at a time, so stop() can wait for the last one.
       if (!pending) pending = renewClaim().finally(() => { pending = undefined; });
     }, PROCESS_TASK_HEARTBEAT_INTERVAL_MS);
     (heartbeat as { unref?: () => void }).unref?.();
@@ -4640,8 +3999,6 @@ export class Worker {
     runOwner: string,
     abortController: AbortController,
     onCancel: () => void,
-    // 2.9 R4a: the task's AX runtime; lane tasks keep the main backend's.
-    ax: WorkerAxRuntime | undefined = this.preparation.ax,
     privateQuestion = false,
   ): () => Promise<void> {
     let stopped = false;
@@ -4653,12 +4010,8 @@ export class Worker {
       }
       try {
         const latestTask = await this.store.getTask(taskId);
-        if (ax && (stopped || abortController.signal.aborted)) return;
         const sameOwner = latestTask?.status === "RUNNING" && latestTask.runOwner === runOwner;
-        // AX: a lapsed lease means a replacement Worker may recover this run;
-        // judged on the database clock. Docker keeps the owner check alone.
-        const liveLease = !ax || (sameOwner && await isAxWorkerClaimLive(ax, latestTask));
-        if (sameOwner && liveLease) {
+        if (sameOwner) {
           return;
         }
         cancelling = true;
@@ -4666,40 +4019,24 @@ export class Worker {
           ? "task no longer exists"
           : latestTask.status !== "RUNNING"
             ? `task is ${latestTask.status}`
-            : sameOwner ? "process claim lease expired" : "process claim owner changed";
+            : "process claim owner changed";
         onCancel();
         abortController.abort();
         await this.store.addLog(taskId, "system", `Runner cancellation requested: ${reason}`).catch(() => undefined);
-        // A replacement Worker can recover this same PID; only a terminal Task
-        // state authorizes stopping the remote process.
-        const state = latestTask?.runnerExecution;
-        if (ax && latestTask && state &&
-            (await import("./prisma-store.ts")).TERMINAL_TASK_STATUSES.some((status) => status === latestTask.status)) {
-          const outcome = await ax.cancelSavedProcess(taskId, state.revision);
-          if (outcome.status === "stopped") {
-            await this.store.addLog(taskId, "system", "AX remote process stop confirmed; terminal credential cleanup still requires reconciliation");
-          } else if (outcome.status === "unconfirmed") {
-            const message = privateQuestion ? "Private AX remote process stop is unconfirmed" :
-              `AX remote process stop is unconfirmed: ${this.persistRedactorFor([ax.workspaceConfig.gitlabToken]).redact(messageFromError(outcome.cause))}`;
-            await this.store.addLog(taskId, "system", message).catch(() => undefined);
-          }
-        }
       } catch (error) {
         await this.store.addLog(
           taskId,
           "system",
-          privateQuestion ? "Private AX cancellation watcher failed" : `Runner cancellation watcher failed: ${messageFromError(error)}`,
+          privateQuestion ? "Private question cancellation watcher failed" : `Runner cancellation watcher failed: ${messageFromError(error)}`,
         ).catch(() => undefined);
       } finally {
         cancelling = false;
       }
     };
     const check = () => {
-      if (!ax) {
-        void cancelIfTaskStopped();
-        return;
-      }
-      // AX: one check at a time, so stop() can wait for the last one.
+      void cancelIfTaskStopped();
+      return;
+      // One check at a time, so stop() can wait for the last one.
       if (!pending) pending = cancelIfTaskStopped().finally(() => { pending = undefined; });
     };
     const watcher = setInterval(check, RUNNER_CANCELLATION_WATCH_INTERVAL_MS);
@@ -4756,21 +4093,11 @@ export class Worker {
     });
   }
 
-  /** AX only: keep an outward write that outlived its wait visible to shutdown(). */
-  private trackAxWork(work: Promise<unknown>): void {
-    const pending = work.then(() => undefined, () => undefined);
-    this.activeAxWork.add(pending);
-    void pending.then(() => { this.activeAxWork.delete(pending); });
-  }
-
   private async withReportWritebackTimeout(write: (signal: AbortSignal) => Promise<void> | undefined): Promise<void> {
     let timeout: ReturnType<typeof setTimeout> | undefined;
     const controller = new AbortController();
     try {
       const writing = write(controller.signal) ?? Promise.resolve();
-      // AX: the timeout ends this wait, not the reporter's in-flight API calls;
-      // shutdown drains them too.
-      if (this.axLoaded) this.trackAxWork(writing);
       await Promise.race([
         writing,
         new Promise<never>((_resolve, reject) => {
@@ -4793,7 +4120,7 @@ export class Worker {
       return;
     }
     try {
-      if (!this.axShuttingDown) await this.preparation.enqueueReportRetry(task.id, REPORT_RETRY_CLAIM_TIMEOUT_MS);
+      if (!this.shuttingDown) await this.preparation.enqueueReportRetry(task.id, REPORT_RETRY_CLAIM_TIMEOUT_MS);
     } catch (error) {
       await this.store.addLog(
         task.id,
@@ -4815,7 +4142,7 @@ export class Worker {
       return false;
     }
     try {
-      if (!this.axShuttingDown) await this.preparation.enqueueReportRetry(task.id, REPORT_RETRY_CLAIM_TIMEOUT_MS);
+      if (!this.shuttingDown) await this.preparation.enqueueReportRetry(task.id, REPORT_RETRY_CLAIM_TIMEOUT_MS);
       return true;
     } catch (error) {
       await this.updateReportClaim(task, {
@@ -4843,7 +4170,7 @@ export class Worker {
       return;
     }
     try {
-      if (!this.axShuttingDown) await this.preparation.enqueueReportRetry(task.id, delayMs);
+      if (!this.shuttingDown) await this.preparation.enqueueReportRetry(task.id, delayMs);
     } catch (error) {
       await this.store.addLog(
         task.id,
@@ -4925,14 +4252,6 @@ export class Worker {
   }
 
   private async ensureIssuePolicyHooks(task: Task): Promise<void> {
-    // AX: the Issue workspace lives in the sandbox; its hooks run there
-    // (operateAxWriteWorkspace), not through the local workspace provider.
-    if (this.axFor(task) && isIssueContextTask(task) && task.workspacePath && task.headSha) {
-      if (isIssueImplementationTask(task) && !this.preparation.userAuth) {
-        throw new IssuePolicyError("AX issue implementation requires actor write credentials");
-      }
-      return;
-    }
     const provider = this.preparation.workspaceProvider as Partial<WorkerWorkspaceProvider> | undefined;
     const requiredHooks: Array<keyof WorkerWorkspaceProvider> = isIssueImplementationTask(task)
       ? ["isWorkspaceDirty", "discardIssueWorkspace", "commitAndPushIssueBranch"]
@@ -4985,8 +4304,9 @@ export class Worker {
     if (!task.issue || !executable) {
       return;
     }
-    // AX recovery may resume after publication: keep the original link.
-    const existing = this.axFor(task) ? await this.store.getIssuePlanArtifactForTask(task.id) : undefined;
+    // Task recovery may resume after publication: keep the original link.
+    const existing = isPinnedSubstrateReview(task)
+      ? await this.store.getIssuePlanArtifactForTask(task.id) : undefined;
     if (existing) {
       if ((existing.plannotatorJson as { pending?: boolean } | undefined)?.pending) {
         await this.store.updateIssuePlanArtifactAnnotation({ artifactId: existing.id,
@@ -4997,7 +4317,7 @@ export class Worker {
     const artifactId = randomUUID();
     const token = generateArtifactAccessToken();
     const publicSourceUrl = buildPublicPlanSourceUrl(this.config.publicBaseUrl, artifactId, token);
-    this.validatePublicPlanUrlFor(task, publicSourceUrl);
+    validatePublicPlanUrl(publicSourceUrl);
     const logs = await this.agentReportLogs(task);
     const publishDecision = getPlanArtifactPublishDecision(logs);
     if (publishDecision.unfinishedSubagents.length > 0) {
@@ -5069,10 +4389,11 @@ export class Worker {
     if (!task.mergeRequest || !task.headSha || !executable) {
       return;
     }
-    // AX recovery can resume after publication but before Task finalization.
+    // Task recovery can resume after publication but before Task finalization.
     // Reuse even a superseded artifact so an older task cannot publish again
     // and supersede the current approval target.
-    const existing = this.axFor(task) ? await this.store.getMergeRequestPlanArtifactForTask(task.id) : undefined;
+    const existing = isPinnedSubstrateReview(task)
+      ? await this.store.getMergeRequestPlanArtifactForTask(task.id) : undefined;
     if (existing) {
       if ((existing.plannotatorJson as { pending?: boolean } | undefined)?.pending) {
         await this.store.updateMergeRequestPlanArtifactAnnotation({ artifactId: existing.id,
@@ -5083,7 +4404,7 @@ export class Worker {
     const artifactId = randomUUID();
     const token = generateArtifactAccessToken();
     const publicSourceUrl = buildPublicPlanSourceUrl(this.config.publicBaseUrl, artifactId, token);
-    this.validatePublicPlanUrlFor(task, publicSourceUrl);
+    validatePublicPlanUrl(publicSourceUrl);
     const logs = await this.agentReportLogs(task);
     const publishDecision = getPlanArtifactPublishDecision(logs);
     if (publishDecision.unfinishedSubagents.length > 0) {
@@ -5177,7 +4498,7 @@ export class Worker {
     });
   }
 
-  private async finalizeIssueImplementation(task: Task, runOwner: string, signal?: AbortSignal): Promise<void> {
+  private async finalizeIssueImplementation(task: Task, runOwner: string): Promise<void> {
     if (!task.issue || !task.workspacePath) {
       throw new IssuePolicyError("issue implementation requires issue workspace metadata");
     }
@@ -5187,41 +4508,16 @@ export class Worker {
       throw new IssuePolicyError("approved plan artifact does not match implementation task");
     }
     const provider = this.preparation.workspaceProvider as Partial<WorkerWorkspaceProvider> | undefined;
-    // 2.9 R4b: the task's own AX runtime (main backend, or the rollout's for a task routed to AX).
-    const ax = this.axFor(task);
-    if (!ax && !provider?.commitAndPushIssueBranch) {
+    if (!provider?.commitAndPushIssueBranch) {
       throw new IssuePolicyError("issue workspace policy hooks are required");
     }
-    // Recovery after Draft MR publication must not commit again after cleanup.
-    if (ax && artifact?.draftMergeRequestIid) return;
     const branchName = approvedIssueBranchName(task);
     const targetBranch = task.project.defaultBranch ?? this.config.defaultBranch;
-    if (ax) {
-      const current = await this.ensureTaskStillRunning(task.id, "Task cancelled before Draft MR recovery", runOwner);
-      const receipt = (current.payload as Record<string, unknown>)["axIssueDraftPublication"] as Record<string, unknown> | undefined;
-      if (receipt && (typeof receipt !== "object" || Array.isArray(receipt))) throw new Error("AX Issue Draft MR intent is invalid");
-      if (receipt && "draftMergeRequestIid" in receipt) {
-        if (receipt.projectId !== task.project.id || receipt.sourceBranch !== branchName || receipt.targetBranch !== targetBranch ||
-            receipt.taskId !== task.id || receipt.planHash !== artifact?.planHash ||
-            typeof receipt.headSha !== "string" || !/^[a-f0-9]{40}$/.test(receipt.headSha) ||
-            typeof receipt.draftMergeRequestIid !== "number" || !Number.isSafeInteger(receipt.draftMergeRequestIid) || receipt.draftMergeRequestIid <= 0 ||
-            (receipt.draftMergeRequestWebUrl !== undefined && typeof receipt.draftMergeRequestWebUrl !== "string")) {
-          throw new Error("AX Issue Draft MR receipt differs from its task");
-        }
-        if (!await isAxWorkerClaimLive(ax, current)) throw new Error("AX Issue Draft MR recovery requires a live Task claim");
-        if (artifact) await this.store.completeIssuePlanDraftMergeRequest({ artifactId: artifact.id,
-          draftMergeRequestIid: receipt.draftMergeRequestIid, draftMergeRequestWebUrl: receipt.draftMergeRequestWebUrl as string | undefined });
-        return;
-      }
-    }
     const actorAuth = await this.resolveFinalActorWriteAuthForTask(task, true);
     // The auth resolution above may have slept through a 30s retry window; the
     // task can be cancelled (or reclaimed) meanwhile. Re-check before the first
     // irreversible write so a cancelled task never pushes or opens an MR.
     await this.ensureTaskStillRunning(task.id, "Task cancelled before issue implementation writeback", runOwner);
-    if (ax && !actorAuth.ok) {
-      throw new IssuePolicyError("AX issue implementation requires actor write credentials");
-    }
     const commitInput = {
       project: task.project,
       issue: task.issue,
@@ -5229,54 +4525,16 @@ export class Worker {
       branchName,
       message: approvedIssueCommitSubject(task),
       body: issueImplementationCommitBody(task, artifact, ISSUE_PLANNED_IMPLEMENTATION_LABELS),
-      ...(ax ? { preparedHeadSha: task.headSha } : {}),
-      ...(ax && actorAuth.ok ? { identity: {
-        name: actorAuth.name, email: actorAuth.email, source: isApprovedIssueImplementationTask(task) ? "approval" as const : "trigger" as const,
-      } } : {}),
       // OAuth Git-over-HTTPS requires the literal username "oauth2"; using the
       // actor's GitLab username fails when their account has 2FA enabled.
       ...(actorAuth.ok ? { auth: { token: actorAuth.token, username: "oauth2" } } : {}),
     };
-    const remote = ax ? await this.operateAxWriteWorkspace(task, runOwner,
-      { kind: "commitIssue", input: commitInput }, signal) : undefined;
-    const commit = remote?.kind === "commitIssue" ? remote.value : await provider!.commitAndPushIssueBranch!(commitInput);
-    if (ax) {
-      signal?.throwIfAborted();
-      await this.ensureTaskStillRunning(task.id, "Task cancelled before Draft MR creation", runOwner);
-    }
+    const commit = await provider!.commitAndPushIssueBranch!(commitInput);
     const draftClient = actorAuth.ok
       ? new GitLabClient({ baseUrl: this.config.gitlabUrl, token: actorAuth.token, authType: "bearer" })
       : this.preparation.gitlabClient;
-    let recoveredDraft: GitLabCreatedMergeRequest | undefined;
-    const publication = { projectId: task.project.id, sourceBranch: commit.branchName, targetBranch,
-      headSha: commit.headSha, taskId: task.id, ...(artifact ? { planHash: artifact.planHash } : {}) };
-    if (ax && draftClient instanceof GitLabClient) {
-      const publicationTask = (await this.store.getTask(task.id))!;
-      const intent = (publicationTask.payload as Record<string, unknown>)["axIssueDraftPublication"];
-      if (intent && (typeof intent !== "object" || (intent as Record<string, unknown>).planHash !== publication.planHash ||
-          Object.entries(publication).some(([key, value]) => (intent as Record<string, unknown>)[key] !== value))) {
-        throw new Error("AX Issue Draft MR publication differs from its saved intent");
-      }
-      recoveredDraft = await draftClient.findIssueImplementationMergeRequest(publication);
-      const reconciledTask = await this.ensureTaskStillRunning(task.id, "Task cancelled during Draft MR reconciliation", runOwner);
-      if (!await isAxWorkerClaimLive(ax, reconciledTask)) {
-        throw new Error("AX Issue Draft MR publication requires a live Task claim");
-      }
-      if (!recoveredDraft) {
-        const current = (await this.store.getTask(task.id))!;
-        const payload = current.payload as Record<string, unknown>;
-        if (payload["axIssueDraftPublication"]) {
-          throw new Error("AX Issue Draft MR publication is unconfirmed; waiting for reconciliation");
-        }
-        const saved = await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, {
-          payload: { ...payload, axIssueDraftPublication: publication },
-        });
-        if (!saved) throw new Error("AX Issue Draft MR publication lost its Task claim");
-      }
-    }
-    // A recovered Draft MR was already created with its reviewers; only a new one is assigned.
-    const reviewerIds = recoveredDraft ? undefined : await this.issueImplementationReviewerIds(task);
-    const draft = recoveredDraft ?? await draftClient?.createDraftMergeRequest({
+    const reviewerIds = await this.issueImplementationReviewerIds(task);
+    const draft = await draftClient?.createDraftMergeRequest({
       projectId: task.project.id,
       sourceBranch: commit.branchName,
       targetBranch,
@@ -5288,15 +4546,6 @@ export class Worker {
     });
     if (!draft) {
       throw new IssuePolicyError("GitLab Draft MR client did not return a merge request");
-    }
-    if (ax) {
-      const current = await this.ensureTaskStillRunning(task.id, "Task cancelled after Draft MR creation", runOwner);
-      if (!await isAxWorkerClaimLive(ax, current)) throw new Error("AX Issue Draft MR receipt requires a live Task claim");
-      const saved = await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, {
-        payload: { ...(current.payload as Record<string, unknown>), axIssueDraftPublication: { ...publication,
-          draftMergeRequestIid: draft.iid, ...(draft.webUrl ? { draftMergeRequestWebUrl: draft.webUrl } : {}) } },
-      });
-      if (!saved) throw new Error("AX Issue Draft MR receipt lost its Task claim");
     }
     if (artifact) {
       await this.store.completeIssuePlanDraftMergeRequest({
@@ -5346,9 +4595,8 @@ export class Worker {
     if (!task.issue || !task.workspacePath || !task.headSha) {
       return;
     }
-    const ax = this.axFor(task);
     try {
-      const changes = await (ax ?? this.dockerTaskRuntime).observeIssuePlanWorkspace({
+      const changes = await this.dockerTaskRuntime.observeIssuePlanWorkspace({
         task, runOwner, workspacePath: task.workspacePath, preparedHeadSha: task.headSha,
         redactorFor: (secrets) => this.persistRedactorFor(secrets), signal,
       });
@@ -5357,8 +4605,6 @@ export class Worker {
       }
       await this.store.addLog(task.id, "system", formatIssuePlanWorkspaceChangesLog(changes));
     } catch (error) {
-      // AX: an unreadable remote workspace keeps the task recoverable instead.
-      if (ax) throw error;
       await this.store.addLog(task.id, "system", `Issue plan workspace changes unavailable: ${messageFromError(error)}`);
     }
   }
@@ -5376,23 +4622,16 @@ export class Worker {
     }
   }
 
-  private async discardIssueWorkspaceBeforeWriteback(task: Task, runOwner: string, signal?: AbortSignal, releaseWriter = false): Promise<void> {
+  private async discardIssueWorkspaceBeforeWriteback(task: Task, runOwner: string, signal?: AbortSignal): Promise<void> {
     if (!task.issue || !task.workspacePath) {
       return;
     }
-    const ax = this.axFor(task);
-    await (ax ?? this.dockerTaskRuntime).discardIssueWorkspace({
+    await this.dockerTaskRuntime.discardIssueWorkspace({
       task, runOwner, workspacePath: task.workspacePath,
       redactorFor: (secrets) => this.persistRedactorFor(secrets), signal,
     });
-    if (ax && releaseWriter) await ax.finishWorkspaceWriter({ taskId: task.id, runOwner });
   }
 
-  /**
-   * Human turns stay visible in task history, but only the final original AUTO
-   * turn of a controlled task supplies a report or approval-plan artifact.
-   * A recovered Docker review uses the complete report transcript from its receipt.
-   */
   private async agentReportLogs(task: Task): Promise<AgentLog[]> {
     const payload = task.payload as Record<string, unknown> | undefined;
     const checkpoint = task.runnerExecution as (NonNullable<Task["runnerExecution"]> & { controlledRuntime?: unknown }) | undefined;
@@ -5403,75 +4642,7 @@ export class Worker {
       }
       return this.store.getLogs(task.id);
     }
-    const current = await this.store.getTask(task.id) ?? task;
-    const currentPayload = current.payload as Record<string, unknown> | undefined;
-    const currentCheckpoint = current.runnerExecution as (NonNullable<Task["runnerExecution"]> & { controlledRuntime?: unknown }) | undefined;
-    // An early sandbox creation intent alone does not mean a controlled native
-    // launch occurred (for example, workspace preparation can fail first).
-    if (!currentCheckpoint?.controlledRuntime && !currentPayload?.runnerControlledStop) return this.store.getLogs(task.id);
-    const ax = this.axFor(task);
-    const control = ax?.controlled?.store ?? (ax?.db
-      ? new (await import("./task-control.ts")).PrismaTaskControlStore(ax.db, undefined) : undefined);
-    const state = await control?.get(task.id), completion = state?.completion;
-    if (!control || !completion || state!.taskId !== task.id) throw new Error("Controlled task report requires its durable final AUTO completion");
-    const logs = await control.getControlledReportLogs({ taskId: task.id, turnId: completion.turnId, epoch: completion.epoch, logCursor: completion.logCursor });
-    const issuePlan = Boolean(current.issue && isIssuePlanTask(current)), mrPlan = Boolean(current.mergeRequest && isMergeRequestPlanTask(current));
-    const metadata: AgentLog[] = [];
-    if (issuePlan) {
-      // These notices are emitted by server postflight, outside the native
-      // turn. Preserve only a parsed notice for this task's prepared HEAD.
-      for (const log of [...await this.store.getLogs(current.id)].reverse()) {
-        if (log.taskId !== current.id || log.stream !== "system") continue;
-        const notice = extractLatestIssuePlanWorkspaceChanges([log]);
-        if (!notice || notice.preparedHeadSha !== current.headSha || !/^[a-f0-9]{40}$/.test(notice.currentHeadSha)
-          || !Number.isSafeInteger(notice.omittedEntries) || notice.omittedEntries < 0 || !hasWorkspaceChanges(notice)) continue;
-        metadata.push(log); break;
-      }
-    }
-    const artifact = issuePlan ? await this.store.getIssuePlanArtifactForTask(current.id)
-      : mrPlan ? await this.store.getMergeRequestPlanArtifactForTask(current.id) : undefined;
-    // Derive the publication event from the persisted artifact, never from a
-    // matching log prefix that could name a different or unpublished plan.
-    if (artifact && artifact.taskId === current.id && artifact.projectId === current.project.id && /^[a-f0-9]{64}$/.test(artifact.planHash)
-      && ("issueIid" in artifact ? issuePlan && artifact.issueIid === current.issue!.iid
-        : mrPlan && artifact.mergeRequestIid === current.mergeRequest!.iid && artifact.headSha === current.headSha
-          && artifact.generation === (current.generation ?? 1) && artifact.sourceBranch === current.mergeRequest!.sourceBranch && artifact.targetBranch === current.mergeRequest!.targetBranch)
-      && (artifact.plannotatorJson as { pending?: boolean } | undefined)?.pending !== true) {
-      const archiveUrl = buildPlanArchiveUrl(this.config.publicBaseUrl, artifact.id);
-      const annotationUrl = planReviewUrl(artifact, this.config.publicBaseUrl);
-      try {
-        if (!annotationUrl) throw new Error("Plan annotation is pending");
-        validatePublicPlanUrl(archiveUrl); validatePublicPlanUrl(annotationUrl);
-        metadata.push({ id: `controlled-plan-${artifact.id}`, taskId: current.id, stream: "system", timestamp: artifact.updatedAt,
-          message: `Plan archive ready: ${archiveUrl}; annotation: ${annotationUrl} (plan hash ${artifact.planHash})` });
-      } catch { /* Invalid publication metadata cannot supply a report link. */ }
-    }
-    return [...logs, ...metadata];
-  }
-
-  /** Run an AX workspace write operation with the task's credentials redacted. */
-  private async operateAxWriteWorkspace(task: Task, runOwner: string, operation: import("./runtime/ax/workspace/ax-workspace-types.ts").AxWorkspaceOperation, signal?: AbortSignal) {
-    const ax = this.axFor(task)!;
-    const current = await this.store.getTask(task.id) ?? task;
-    const { readAxMrAgentResult } = await import("./runtime/ax/credentials/ax-credential-reservation.ts");
-    const payload = current.payload as {
-      axNativeResult?: Parameters<typeof readAxMrAgentResult>[0];
-      runnerControlledStop?: import("./task-controlled-retention.ts").TaskControlledStopAttestation;
-    } | undefined;
-    const native = readAxMrAgentResult(payload?.axNativeResult ?? null);
-    // Rebase proof replaces the live checkpoint before publication. The stop
-    // attestation keeps the original execution binding for both operations.
-    const stopped = task.trigger === "CI_REBASE" ? payload?.runnerControlledStop?.record : undefined;
-    const tokens = native ? await (await import("./runtime/ax/credentials/ax-credential-refresh.ts"))
-      .readAxExecutionCredentialTokens(ax.guest, native.execution, task.agent, stopped) : [];
-    const redactor = this.persistRedactorFor([...tokens,
-      ...((operation.kind === "commitIssue" || operation.kind === "publishVerifiedRebase") && operation.input.auth
-        ? [operation.input.auth.token] : [])]);
-    const result = await operateAxWorkerWorkspace(ax, {
-      store: this.store, task, runOwner, stage: `${task.trigger === "CI_REBASE" ? "rebase" : "issue"}-${operation.kind}`,
-      redactor, signal,
-    }, operation);
-    return redactDeep(result, redactor);
+    throw new Error("Controlled AX reports are no longer supported");
   }
 
   private async discardPreparedIssueWorkspace(taskId: string, workspacePath: string): Promise<void> {
@@ -5574,9 +4745,9 @@ export class Worker {
     hooks?: Pick<ReviewHooksBeforeWriteback, "entryLink" | "dropCommentIndexes" | "summaryLines">,
     signal: AbortSignal = AbortSignal.timeout(REPORT_WRITEBACK_TIMEOUT_MS),
   ): Promise<ReviewReportOutcome | undefined> {
-    const publicQuestion = axPublicMrQuestionFromTask(task);
-    if (publicQuestion && !await this.axPublicMrQuestionAuthorized(task, signal)) {
-      throw new AxDeterministicRefusalError("AX 公开问答的 MR、评论或登录授权已变更");
+    const publicQuestion = publicMrQuestionFromTask(task);
+    if (publicQuestion && !await this.publicMrQuestionAuthorized(task, signal)) {
+      throw new PublicationRefusedError("公开问答的 MR、评论或登录授权已变更");
     }
     const baselineLogs = await this.tokenUsageBaselineLogs(task);
     const reviewViewUrl = hooks?.entryLink?.url;
@@ -5592,29 +4763,29 @@ export class Worker {
     let target = task;
     if (readDockerLiveQuestionPin(task)) target = await this.verifiedDockerLiveQuestionReport(task, signal);
     if (publicQuestion && this.reporter) {
-      const fingerprint = axPublicMrQuestionEvidenceHash(task);
-      if (!fingerprint) throw new AxDeterministicRefusalError("AX 公开问答缺少原始评审意见绑定");
-      const published = await this.prepareAxAskPublishedReview(task, signal, publicQuestion.reviewTaskId);
+      const fingerprint = publicMrQuestionEvidenceHash(task);
+      if (!fingerprint) throw new PublicationRefusedError("公开问答缺少原始评审意见绑定");
+      const published = await this.preparePublishedReview(task, signal, publicQuestion.reviewTaskId);
       if (published?.fingerprint !== fingerprint) {
-        throw new AxDeterministicRefusalError("AX 公开问答引用的评审意见或答复已变更或删除");
+        throw new PublicationRefusedError("公开问答引用的评审意见或答复已变更或删除");
       }
       if (!task.statusNoteId) {
         target = await ensurePublicQuestionStatusNote(task, this.store, this.reporter, signal);
-        const currentEvidence = await this.prepareAxAskPublishedReview(target, signal, publicQuestion.reviewTaskId);
+        const currentEvidence = await this.preparePublishedReview(target, signal, publicQuestion.reviewTaskId);
         if (currentEvidence?.fingerprint !== fingerprint) {
-          throw new AxDeterministicRefusalError("AX 公开问答引用的评审意见或答复已变更或删除");
+          throw new PublicationRefusedError("公开问答引用的评审意见或答复已变更或删除");
         }
       }
-      if (!await this.axPublicMrQuestionAuthorized(target, signal)) {
-        throw new AxDeterministicRefusalError("AX 公开问答的 MR、评论或登录授权已变更");
+      if (!await this.publicMrQuestionAuthorized(target, signal)) {
+        throw new PublicationRefusedError("公开问答的 MR、评论或登录授权已变更");
       }
       const latest = await this.store.getTask(task.id);
       signal.throwIfAborted();
       if (!latest || latest.status !== task.status || latest.reportStatus !== "SENDING" ||
           latest.nextReportAt !== task.nextReportAt || latest.statusNoteId !== target.statusNoteId ||
           latest.headSha !== task.headSha || latest.generation !== task.generation ||
-          axPublicMrQuestionEvidenceHash(latest) !== fingerprint) {
-        throw new AxDeterministicRefusalError("AX 公开问答在回写前失去了原始任务或评论绑定");
+          publicMrQuestionEvidenceHash(latest) !== fingerprint) {
+        throw new PublicationRefusedError("公开问答在回写前失去了原始任务或评论绑定");
       }
     }
     const outcome = Object.keys(options).length > 0
@@ -5650,7 +4821,6 @@ export class Worker {
         // failure from a previous attempt rather than leaving it pinned.
         reviewParseFailure: outcome.parseFailure,
       });
-      if (this.axLoaded) this.trackAxWork(writing);
       await Promise.race([
         writing,
         new Promise<never>((_resolve, reject) => {
@@ -5674,13 +4844,9 @@ export class Worker {
     task: Task,
     runOwner: string,
     credential?: CredentialAttributionWithMethod,
-    signal?: AbortSignal,
     admittedCredential?: AdmittedCredential,
     onRetainedCredential?: (close: () => Promise<void>) => void,
   ): Promise<Task> {
-    if (this.axFor(task)) {
-      return this.prepareAxTask(task, runOwner, credential, signal);
-    }
     if (!task.triggerActor) {
       const triggerActor = actorIdentityFromTaskPayload(task.payload, this.config.gitlabUrl);
       if (triggerActor) task = await this.store.updateTask(task.id, { triggerActor });
@@ -5698,134 +4864,6 @@ export class Worker {
     }
     await this.refreshSkills(task);
     return (await this.store.getTask(task.id)) ?? task;
-  }
-
-  /**
-   * AX only: pins the MR HEAD, creates (or re-attaches) the task's sandbox and
-   * prepares its workspace there. Controlled tasks use the controlled sandbox;
-   * Issue implementation pushes and publishes its Draft MR from its own
-   * sandbox. Docker is never a fallback. An approved Issue implementation must still match its
-   * approved plan artifact before preparation starts.
-   */
-  private async prepareAxTask(task: Task, runOwner: string, credential?: CredentialAttributionWithMethod, signal?: AbortSignal): Promise<Task> {
-    signal?.throwIfAborted();
-    const ax = this.axFor(task)!;
-    const publicQuestion = axPublicMrQuestionFromTask(task);
-    if (task.trigger === "SESSION_ASK" && !publicQuestion) {
-      throw new AxDeterministicRefusalError("旧 AX /ask 任务只能恢复原有执行");
-    }
-    if (task.trigger === "SESSION_ASK" && (credential?.method !== "oauth" ||
-        credential.credentialId !== publicQuestion?.credentialId || !await this.axAskScopeCurrent(task, runOwner))) {
-      throw new AxDeterministicRefusalError("AX /ask 缺少当前公开评审、登录授权或原凭证");
-    }
-    const issuePlan = task.issue && !task.mergeRequest && isIssueContextTask(task);
-    // Slash tasks do not carry an initial SHA. Pin GitLab's current HEAD before
-    // remote preparation, which verifies that the fetched branch still matches it.
-    // Enqueue copies an open MR lifecycle's workspace so Docker reuses its retained
-    // container. On AX that path belongs to an earlier Task's sandbox; a Task with no
-    // AX route of its own has never prepared it and gets a fresh workspace instead.
-    const lifecycleWorkspace = Boolean(task.workspacePath) && !task.runnerExecution && !task.containerId &&
-      !["runnerSandbox", "runnerControlledBackend"].some(key => Object.prototype.hasOwnProperty.call(task.payload ?? {}, key));
-    const canPrepareSlashHead = ["SLASH_REVIEW", "SLASH_FIX"].includes(task.trigger) && (!task.workspacePath || lifecycleWorkspace);
-    const mrTask = task.mergeRequest && (task.headSha || canPrepareSlashHead) && (publicQuestion || ["SLASH_REVIEW", "MR_ASSIGNED_REVIEW", "MR_UPDATED_REVIEW", "MR_REVIEW_FOLLOWUP"].includes(task.trigger) ||
-      isMergeRequestPlanTask(task) || (isStandaloneMergeRequestFixTask(task) && taskWritesToRepo(task)));
-    const contextReuse = runnerContextReuseFromPayload(task.payload);
-    const textPlanRevision = task.trigger === "MR_FIX_PLAN_REVISED" && contextReuse?.target === "mr_fix_plan" && contextReuse.previous?.source === "plan_artifact";
-    if ((!issuePlan && !mrTask) || task.containerId || contextReuse?.nativeResume ||
-        (contextReuse?.inheritContext && contextReuse.previous && !textPlanRevision && !isAxTextTaskContext(task, contextReuse) && !isAxIssuePlanText(task, contextReuse))) {
-      throw new Error("AX Worker requires a pinned MR review, plan or fix, or an Issue plan or implementation, without a Docker container or native resume");
-    }
-    // Validate before allocating capacity, then re-read the pinned text before execution.
-    if (contextReuse?.inheritContext && contextReuse.previous) await this.resolvePlanRevisionContext(contextReuse, task);
-    if (isApprovedIssueImplementationTask(task)) await requireApprovedIssuePlanArtifact(this.store, task);
-    if (lifecycleWorkspace) {
-      const fresh = await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, { workspacePath: "" });
-      if (!fresh) throw new Error("AX workspace reset lost its task claim");
-      await this.store.addLog(task.id, "system", `Preparing a fresh AX workspace; ${task.workspacePath} belongs to an earlier task's sandbox`);
-      task = fresh;
-    }
-    if (!task.triggerActor) {
-      const triggerActor = actorIdentityFromTaskPayload(task.payload, this.config.gitlabUrl);
-      if (triggerActor) task = await this.store.updateTask(task.id, { triggerActor });
-    }
-    if (task.mergeRequest) {
-      task = await this.ensureMergeRequestGeneration(task, runOwner);
-      await this.ensureMergeRequestTaskRunnable(task, task.headSha, "Task cancelled before AX preparation", runOwner);
-      if (!task.headSha) {
-        const snapshot = await this.prepareMergeRequestContext(task);
-        const headSha = snapshot?.mergeRequest.headSha;
-        if (!headSha || !/^[a-f0-9]{40}$/.test(headSha)) throw new Error("AX manual MR preparation requires a valid GitLab HEAD snapshot");
-        await this.ensureMergeRequestTaskRunnable(task, headSha, "Task cancelled before AX HEAD pinning", runOwner);
-        const pinned = await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, { headSha });
-        if (!pinned) throw new Error("AX MR HEAD pinning lost its task claim");
-        task = pinned;
-      }
-    } else await this.ensureTaskRunnableForCompletion(task, runOwner);
-    // Issue planning and implementation keep their ordinary Issue lifecycle.
-    // A task that already recorded a controlled sandbox keeps that sandbox.
-    const controlledSandbox = (task.payload as { runnerControlledBackend?: unknown } | undefined)?.runnerControlledBackend !== undefined
-      || Boolean(this.config.taskControl && !publicQuestion && !issuePlan && task.agent === "codex" && credential?.method && ["oauth", "apikey"].includes(credential.method)
-        && !(task.payload as { runnerSandbox?: unknown } | undefined)?.runnerSandbox
-        && (this.preparation.ax || hasControlledAxRolloutRoute(task, this.config.axProjects ?? [])));
-    if (controlledSandbox && !ax.controlled) {
-      const { AxAgentExecutionPendingError } = await import("./runtime/ax/execution/ax-task-agent.ts");
-      throw new AxAgentExecutionPendingError(new Error("Controlled AX backend configuration is unavailable; retaining its original route"));
-    }
-    const taskRef = controlledSandbox
-      ? await ax.controlled!.ensure({ taskId: task.id, runOwner, signal })
-      : await ax.ensureTaskSandbox({ taskId: task.id, runOwner, signal });
-    task = (await this.store.getTask(task.id))!;
-    if (publicQuestion) {
-      const { createAxMrAskWorkspace } = await import("./runtime/ax/review/ax-mr-ask-readonly.ts");
-      const workspacePath = await createAxMrAskWorkspace({ taskId: task.id, taskRef, guest: ax.guest, signal });
-      const saved = await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, { workspacePath });
-      if (!saved) throw new Error("Public question workspace lost its claim");
-      return saved;
-    }
-    let lifecycleBeforePrepare: MergeRequestLifecycle | undefined;
-    if (!task.workspacePath) {
-      if (task.mergeRequest) lifecycleBeforePrepare = await this.store.getMergeRequestLifecycle(task.project.id, task.mergeRequest.iid);
-      const identity = resolveTaskGitIdentity(task, { name: this.config.agentGitUserName, email: this.config.agentGitUserEmail });
-      if (task.issue && !task.mergeRequest) {
-        await ax.prepareIssueWorkspace({
-          task: { ...task, issue: task.issue }, runOwner, taskRef, identity, signal,
-          redactorFor: (secrets) => this.persistRedactorFor(secrets),
-        });
-      } else if (task.mergeRequest) {
-        await ax.prepareMergeRequestWorkspace({
-          task: { ...task, mergeRequest: task.mergeRequest }, runOwner, taskRef, identity, signal,
-          redactorFor: (secrets) => this.persistRedactorFor(secrets),
-        });
-      } else {
-        throw new Error("AX workspace requires a task MR or issue");
-      }
-      task = (await this.store.getTask(task.id))!;
-    } else if (task.runnerExecution?.backend !== "ax") {
-      throw new Error("AX Worker cannot reuse a workspace from another backend");
-    }
-    if (task.mergeRequest && !task.headSha) throw new Error("AX prepared MR workspace has no pinned HEAD");
-    if (task.mergeRequest) {
-      if (!task.workspacePath) throw new Error("AX prepared MR workspace has no persisted path");
-      await this.store.upsertMergeRequestLifecycle({
-        projectId: task.project.id, mergeRequestIid: task.mergeRequest.iid,
-        generation: task.generation, headSha: task.headSha, status: "OPEN",
-        containerId: "", workspacePath: task.workspacePath, onlyIfMissing: true,
-      });
-      // Preparation just proved the source branch is at the pinned HEAD. No webhook
-      // reports the bot's own pushes, so the lifecycle may still hold the HEAD an
-      // earlier Task started from. Advance it only if preparation saw no other change.
-      const before = lifecycleBeforePrepare;
-      if (before?.status === "OPEN" && before.generation === task.generation && before.headSha && before.headSha !== task.headSha) {
-        await this.store.upsertMergeRequestLifecycle({
-          projectId: before.projectId, mergeRequestIid: before.mergeRequestIid, generation: before.generation, status: "OPEN",
-          containerId: before.containerId, workspacePath: before.workspacePath, headSha: task.headSha, onlyIfHeadSha: before.headSha,
-        });
-      }
-    }
-    await this.refreshSkills(task);
-    return task.mergeRequest
-      ? await this.ensureMergeRequestTaskRunnable(task, task.headSha, "Task cancelled after AX preparation", runOwner)
-      : await this.ensureTaskRunnableForCompletion(task, runOwner);
   }
 
   private async prepareMergeRequestTask(
@@ -5963,12 +5001,7 @@ export class Worker {
         credentialId: createCredentialId,
       });
       if (usesCodexGateway) labels[CODEX_GATEWAY_HISTORY_LABEL] = "true";
-      // Lifecycle-stable mounts at create time: MR browser parent + RO caps parent.
-      // Per-task subdirs are created on the host so later writes appear without remount.
-      const capsHostDir = taskCapabilitiesHostDir(task.id, this.config);
-      if (capsHostDir) {
-        await mkdir(capsHostDir, { recursive: true });
-      }
+      // Create the per-task browser directory beneath the retained MR mount.
       const browserDir = browserTaskArtifactDir(task, this.config);
       if (browserDir) {
         await mkdir(browserDir, { recursive: true });
@@ -6099,11 +5132,10 @@ export class Worker {
   /**
    * Gives a new (or half-indexed) Docker workspace a finished CodeGraph index
    * from another workspace of the same project, so the runner preflight only
-   * has to `sync` it instead of building one from scratch. AX workspaces live
-   * in the sandbox and are not seeded. Never fails the task.
+   * has to `sync` it instead of building one from scratch. Never fails the task.
    */
   private async seedCodegraphIndex(task: Task, workspacePath: string): Promise<void> {
-    if (this.axFor(task) || this.config.codegraphInitEnabled === false || !this.config.workspaceRoot) return;
+    if (this.config.codegraphInitEnabled === false || !this.config.workspaceRoot) return;
     try {
       const { seedCodegraphIndex, trustedSeedMergeRequestsFrom } = await import("./codegraph-seed.ts");
       const outcome = await seedCodegraphIndex({
@@ -6238,9 +5270,6 @@ export class Worker {
   }
 
   private async ensureTaskRunnableForCompletion(task: Task, runOwner: string): Promise<Task> {
-    if (task.trigger === "SESSION_ASK" && this.axFor(task) && !await this.axAskScopeCurrent(task, runOwner)) {
-      throw new AxDeterministicRefusalError("AX /ask 的任务所有权或 MR 提交已变化");
-    }
     if (task.mergeRequest && task.headSha) {
       return this.ensureMergeRequestTaskRunnable(task, task.headSha, "Task cancelled before completion was recorded", runOwner);
     }
@@ -6255,40 +5284,10 @@ export class Worker {
     return latestTask;
   }
 
-  /** Prove the original initial stage before bypassing workspace and evidence preparation. */
-  private async findAxAskRecovery(task: Task, runOwner: string, ax: WorkerAxRuntime, signal: AbortSignal) {
-    const { ownAxNativeResult, taskAxAgentExecutionId } = await import("./runtime/ax/execution/ax-task-agent.ts");
-    const executionId = taskAxAgentExecutionId(task.id, "initial");
-    const refuse = () => new AxDeterministicRefusalError("AX /ask 无法恢复不匹配的原有执行");
-    const checkpoint = task.runnerExecution;
-    const payload = task.payload as { axNativeResult?: unknown; runnerControlledBackend?: unknown } | undefined;
-    if (checkpoint && checkpoint.execution.executionId !== executionId &&
-        checkpoint.execution.executionId.startsWith("agent-")) throw refuse();
-    const execution = checkpoint?.execution.executionId === executionId ? checkpoint.execution :
-      ownAxNativeResult(task, executionId)?.execution;
-    const reservation = execution ? undefined : await ax.db.axCredentialReservation?.findFirst({
-      where: { taskId: task.id, attemptId: executionId, executionJson: { path: ["executionId"], equals: executionId } },
-      select: { executionJson: true },
-    });
-    const saved = execution ?? (reservation?.executionJson
-      ? (await import("./runtime/ax/credentials/ax-credential-reservation.ts")).boundExecution(reservation.executionJson) : undefined);
-    if (!saved) {
-      if (payload?.axNativeResult !== undefined) throw refuse();
-      return undefined;
-    }
-    const ref = (await import("./runtime/ax/task/sandbox.ts")).taskAxSandboxRef(task);
-    if (task.agent !== "codex" || task.command?.kind !== "ask" || task.containerId || !task.workspacePath ||
-        (checkpoint && checkpoint.execution.executionId !== executionId && checkpoint.phase !== "exited") ||
-        payload?.runnerControlledBackend !== undefined || saved.executionId !== executionId ||
-        saved.task.name !== ref.name || saved.task.atespace !== ref.atespace || !await this.axAskScopeCurrent(task, runOwner)) throw refuse();
-    signal.throwIfAborted();
-    return saved;
-  }
-
-  private async loadAxAskContext(task: Task, runOwner: string, signal: AbortSignal): Promise<string> {
+  private async loadPublicAskContext(task: Task, runOwner: string, signal: AbortSignal): Promise<string> {
     const client = this.preparation.gitlabClient;
     if (!task.mergeRequest || !client?.getMergeRequest || !client.listMergeRequestDiffVersions || !client.getMergeRequestDiffVersion) {
-      throw new AxDeterministicRefusalError("AX /ask 缺少固定的 MR 差异读取入口");
+      throw new PublicationRefusedError("/ask 缺少固定的 MR 差异读取入口");
     }
     const { loadReviewQuestionContext } = await import("./review-question-context.ts");
     return loadReviewQuestionContext({
@@ -6298,11 +5297,11 @@ export class Worker {
         listMergeRequestDiffVersions: client.listMergeRequestDiffVersions.bind(client),
         getMergeRequestDiffVersion: client.getMergeRequestDiffVersion.bind(client),
       },
-      stillCurrent: () => this.axAskScopeCurrent(task, runOwner),
+      stillCurrent: () => this.publicAskScopeCurrent(task, runOwner),
     });
   }
 
-  private async axAskScopeCurrent(task: Task, runOwner: string): Promise<boolean> {
+  private async publicAskScopeCurrent(task: Task, runOwner: string): Promise<boolean> {
     const iid = task.mergeRequest?.iid;
     if (!iid || !task.headSha || !/^[a-f0-9]{40}$/.test(task.headSha) || !task.generation) return false;
     const current = await this.store.getTask(task.id);
@@ -6313,11 +5312,11 @@ export class Worker {
         current.headSha !== task.headSha || current.generation !== task.generation) return false;
     const lifecycle = await this.store.getMergeRequestLifecycle(task.project.id, iid);
     if (lifecycle?.status !== "OPEN" || lifecycle.generation !== task.generation || lifecycle.headSha !== task.headSha) return false;
-    const pin = axPublicMrQuestionFromTask(current);
-    if (!pin) return !axPublicMrQuestionFromTask(task);
-    const original = axPublicMrQuestionFromTask(task);
+    const pin = publicMrQuestionFromTask(current);
+    if (!pin) return !publicMrQuestionFromTask(task);
+    const original = publicMrQuestionFromTask(task);
     if (!original || JSON.stringify(pin) !== JSON.stringify(original)) return false;
-    return this.axPublicMrQuestionAuthorized(current);
+    return this.publicMrQuestionAuthorized(current);
   }
 
   private async verifiedDockerLiveQuestionReport(task: Task, signal: AbortSignal): Promise<Task> {
@@ -6342,8 +5341,8 @@ export class Worker {
     return target;
   }
 
-  private async axPublicMrQuestionAuthorized(task: Task, signal?: AbortSignal): Promise<boolean> {
-    const pin = axPublicMrQuestionFromTask(task);
+  private async publicMrQuestionAuthorized(task: Task, signal?: AbortSignal): Promise<boolean> {
+    const pin = publicMrQuestionFromTask(task);
     const iid = task.mergeRequest?.iid;
     if (!pin || !iid) return false;
     const lifecycle = await this.store.getMergeRequestLifecycle(task.project.id, iid);
@@ -6351,7 +5350,7 @@ export class Worker {
     const credential = await this.store.getCredential(pin.credentialId);
     const user = await this.preparation.userAuth?.authenticateUserId(pin.gitlabUserId).catch(error => {
       if (error instanceof GitLabUserAuthUnavailableError) {
-        throw new AxPublicQuestionAuthorizationUnavailable("GitLab temporarily unavailable while authorizing the AX question", { cause: error });
+        throw new PublicQuestionAuthorizationUnavailable("GitLab temporarily unavailable while authorizing the public question", { cause: error });
       }
       throw error;
     });
@@ -6371,14 +5370,14 @@ export class Worker {
         return [undefined, undefined, 0] as const;
       }
       if (deadline.aborted || classifyGitLabReportError(error).retryable) {
-        throw new AxPublicQuestionAuthorizationUnavailable("GitLab temporarily unavailable while authorizing the AX question", { cause: error });
+        throw new PublicQuestionAuthorizationUnavailable("GitLab temporarily unavailable while authorizing the public question", { cause: error });
       }
       throw error;
     });
     readSignal.throwIfAborted();
     return access >= REPORTER_ACCESS && live?.state === "opened" && live.iid === iid && live.project_id === task.project.id &&
       live.sha === task.headSha && String(note?.id) === String(pin.noteId) && note?.author?.id === pin.gitlabUserId &&
-      matchesAxPublicMrQuestionCommand(note.body, task.command) &&
+      matchesPublicMrQuestionCommand(note.body, task.command) &&
       note.system === false && note.internal !== true && note.confidential !== true &&
       (note.internal === false || note.confidential === false);
   }
@@ -6412,9 +5411,9 @@ export class Worker {
       throw new Error("Merge request active head changed");
     }
     // An ordinary Docker question can follow a completed review of this head.
-    const dockerAsk = !this.axFor(latestTask) && !latestTask.privateReviewQuestion &&
+    const dockerAsk = !latestTask.privateReviewQuestion &&
       latestTask.trigger === "SESSION_ASK" && latestTask.command?.kind === "ask";
-    if (!dockerAsk && !isAxMergeRequestAsk(latestTask) && headSha && lifecycle?.lastReviewedSha === headSha && !allowsReviewedHeadRerun(latestTask)) {
+    if (!dockerAsk && !isPublicMergeRequestAsk(latestTask) && headSha && lifecycle?.lastReviewedSha === headSha && !allowsReviewedHeadRerun(latestTask)) {
       await this.cancelRunningTask(task.id, "Head SHA already reviewed", runOwner);
       throw new Error("Head SHA already reviewed");
     }
@@ -6462,7 +5461,7 @@ export class Worker {
     });
     if (finalized.task) {
       const terminal = isReportableStatus(finalized.task.status) || finalized.task.status === "SUPERSEDED" || finalized.task.status === "CANCELLED";
-      if (terminal && runOwner && task.trigger === "SLASH_REVIEW" && task.agent === "codex" && !this.axFor(task)) {
+      if (terminal && runOwner && task.trigger === "SLASH_REVIEW" && task.agent === "codex") {
         await this.dockerTaskRuntime.releaseTerminalReviewReceipt(finalized.task.id, runOwner).catch(() => undefined);
       }
       await this.cleanupTerminalBrowserResources(finalized.task.id);
@@ -6470,224 +5469,20 @@ export class Worker {
     return finalized;
   }
 
-  private async freezeControlledMrWriterScope(task: Task): Promise<TaskControlAxMrWriteScope> {
-    if (!task.headSha) throw new Error("Controlled MR writer has no original HEAD");
-    return this.assertControlledMrRemote(task, task.headSha);
-  }
-
-  /** AX controlled writer: the authenticated MR and source branch are the final-HEAD authority. */
-  private async assertControlledMrRemote(task: Task, headSha: string, frozen?: TaskControlAxMrWriteScope): Promise<TaskControlAxMrWriteScope> {
-    const { ControlledMrProofError, controlledMrScope } = await import("./task-controlled-writer.ts");
-    const lifecycle = task.mergeRequest && await this.store.getMergeRequestLifecycle(task.project.id, task.mergeRequest.iid);
-    if (!lifecycle || lifecycle.status !== "OPEN" || lifecycle.generation !== task.generation) {
-      throw new ControlledMrProofError("Controlled MR writer requires the original open lifecycle generation");
-    }
-    // Lifecycle can still contain original A if no review webhook observes a
-    // push. It must not contain an unrelated C; the authenticated MR and source
-    // branch below are the actual final-HEAD authority for both A and B.
-    for (const observed of [lifecycle.headSha, lifecycle.pendingHeadSha, lifecycle.activeHeadSha]) {
-      if (observed && observed !== task.headSha && observed !== headSha) throw new ControlledMrProofError("Controlled MR writer observed an unrelated remote HEAD");
-    }
-    const auth = await this.resolveFinalActorWriteAuthForTask(task);
-    if (!auth.ok) throw new ControlledMrProofError("Controlled MR writer requires its actor OAuth authorization");
-    const gitlab = new GitLabClient({ baseUrl: this.config.gitlabUrl, token: auth.token, authType: "bearer" });
-    const mr = await gitlab.getMergeRequest(task.project.id, task.mergeRequest!.iid);
-    if (!Number.isSafeInteger(mr.source_project_id) || !mr.source_branch) throw new ControlledMrProofError("Controlled MR source project is unavailable");
-    const branch = await gitlab.getRepositoryBranch(mr.source_project_id!, mr.source_branch);
-    return controlledMrScope(task, mr, branch, headSha, frozen);
-  }
-
-  /** AX-only authority: a writable trigger alone never grants this exception. */
-  private async controlledMrWriterState(task: Task): Promise<TaskControlState | undefined> {
-    const ax = this.axFor(task);
-    if (!ax || !task.mergeRequest) return undefined;
-    const payload = task.payload as Record<string, unknown> | undefined;
-    const cp = task.runnerExecution as typeof task.runnerExecution & { controlledRuntime?: { plan?: { launch?: { writeScope?: unknown } } } };
-    const stop = payload?.runnerControlledStop as { record?: { plan?: { launch?: { writeScope?: unknown } } } } | undefined;
-    const hasScope = (launch: { writeScope?: unknown } | undefined): boolean => !!launch
-      && Object.prototype.hasOwnProperty.call(launch, "writeScope");
-    const marked = payload && (Object.prototype.hasOwnProperty.call(payload, "runnerControlledMrPostflight")
-      || Object.prototype.hasOwnProperty.call(payload, "runnerControlledFailureStop"))
-      || hasScope(cp?.controlledRuntime?.plan?.launch) || hasScope(stop?.record?.plan?.launch);
-    // Saved legacy executions and read-only controlled Tasks have no writer
-    // scope. They retain the original path without a new Control lookup.
-    if (!marked) return undefined;
-    const state = await ax.controlled?.store.get(task.id);
-    if (!state?.launch?.writeScope) throw new Error("Controlled MR writer lost its frozen launch scope");
-    return state;
-  }
-
-  private async controlledMrPostflightAndRelease(task: Task, latest: Task, runOwner: string, controlled: TaskControlState,
-    redactor: SecretRedactor, signal: AbortSignal): Promise<void> {
-    const ax = this.axFor(task)!;
-    const writer = await import("./task-controlled-writer.ts");
-    writer.controlledMrStop(latest, controlled);
-    const result = await operateAxWorkerWorkspace(ax, {
-      store: this.store, task, runOwner, stage: "controlled-fix-postflight", redactor, signal,
-    },
-      { kind: "controlledMrPostflight", workspacePath: task.workspacePath!, scope: controlled.launch.writeScope! });
-    if (result.kind !== "controlledMrPostflight") throw new Error("Controlled MR postflight receipt is unavailable");
-    await this.confirmControlledMrPostflight(task, runOwner, controlled, result.value);
-    const current = await this.ensureTaskRunnableForCompletion(task, runOwner);
-    const state = await this.controlledMrWriterState(current);
-    const postflight = state && writer.readControlledMrPostflight(current, state);
-    if (!state || !postflight) throw new Error("Controlled MR failed-turn postflight is unavailable");
-    await ax.finishWorkspaceWriter({ taskId: task.id, runOwner,
-      controlledMr: writer.controlledMrWriterReleaseGuard(current, state, { baseSha: state.launch.writeScope!.headSha,
-        sourceProjectId: state.launch.writeScope!.sourceProjectId, sourceBranch: state.launch.writeScope!.sourceBranch,
-        finalHeadSha: postflight.finalHeadSha, attributionHash: postflight.attributionHash }) });
-  }
-
-  private async confirmControlledMrPostflight(task: Task, runOwner: string, state: TaskControlState, local: ControlledMrLocalProof): Promise<void> {
-    const writer = await import("./task-controlled-writer.ts");
-    try { await this.persistControlledMrPostflight(task.id, runOwner, state, local); }
-    catch (error) {
-      const classification = classifyGitLabReportError(error);
-      if (!(error instanceof writer.ControlledMrProofError) && !(error instanceof ActorOAuthExpiredError)
-        && !(classification.statusCode && classification.statusCode >= 400 && classification.statusCode < 500 && !classification.retryable)) {
-        const { AxAgentExecutionPendingError } = await import("./runtime/ax/execution/ax-task-agent.ts");
-        throw new AxAgentExecutionPendingError(error);
-      }
-      // Only a definite remote-proof failure may become terminal. Unknown
-      // database/read results keep the writer for recovery. The existing
-      // release CAS locks the live owner and exact exited execution again.
-      const { taskControlHash } = await import("./task-control.ts");
-      const current = await this.ensureTaskRunnableForCompletion(task, runOwner);
-      const actual = await this.controlledMrWriterState(current);
-      if (!actual || taskControlHash(actual) !== taskControlHash(state)) throw new Error("Controlled MR failed postflight changed its frozen state");
-      writer.createControlledMrPostflight(current, actual, local);
-      const lifecycle = await this.store.getMergeRequestLifecycle(current.project.id, current.mergeRequest!.iid);
-      if (lifecycle?.status !== "OPEN" || lifecycle.generation !== actual.launch.writeScope!.generation) {
-        throw new Error("Controlled MR failed postflight cannot release an unknown lifecycle generation");
-      }
-      await this.axFor(task)!.finishWorkspaceWriter({ taskId: task.id, runOwner,
-        controlledMr: writer.controlledMrWriterReleaseGuard(current, actual, local) });
-      throw error;
-    }
-  }
-
-  private async persistControlledMrPostflight(taskId: string, runOwner: string, expectedState: TaskControlState, local: ControlledMrLocalProof): Promise<void> {
-    const { Prisma } = await import("@prisma/client");
-    const { taskFromRow } = await import("./prisma-store.ts");
-    const { taskControlHash } = await import("./task-control.ts");
-    const { createControlledMrPostflight } = await import("./task-controlled-writer.ts");
-    const before = await this.store.getTask(taskId);
-    if (!before || before.status !== "RUNNING" || before.runOwner !== runOwner) throw new Error("Controlled MR postflight lost the original Task claim");
-    const ax = this.axFor(before)!;
-    const observed = createControlledMrPostflight(before, expectedState, local), expectedStateHash = taskControlHash(expectedState);
-    // Auth may retry/log, and GitLab reads may wait on the network. Never hold
-    // Task/Control locks while using that helper or waiting for these reads.
-    await this.assertControlledMrRemote(before, local.finalHeadSha, expectedState.launch.writeScope);
-    await ax.db.$transaction(async tx => {
-      // The Task claim is judged on the database clock (clock_timestamp()).
-      const live = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`SELECT id FROM "Task" WHERE id = ${taskId}
-        AND status::text = 'RUNNING' AND "runOwner" = ${runOwner} AND "runClaimUntil" > clock_timestamp() FOR UPDATE`);
-      if (!live.length) throw new Error("Controlled MR postflight lost the original Task claim");
-      const row = await tx.task.findUnique({ where: { id: taskId } });
-      const controls = await tx.$queryRaw<Array<{ revision: number; epoch: number; mode: string; bindingHash: string; stateJson: unknown }>>(
-        Prisma.sql`SELECT * FROM "TaskControl" WHERE "taskId" = ${taskId} FOR UPDATE`);
-      const control = controls[0], state = control?.stateJson as TaskControlState | undefined;
-      if (!row || !state || control.revision !== state.revision || control.epoch !== state.epoch || control.mode !== state.mode
-        || control.bindingHash !== state.bindingHash || taskControlHash(state) !== expectedStateHash) {
-        throw new Error("Controlled MR postflight changed the original control binding");
-      }
-      const task = taskFromRow(row), marker = createControlledMrPostflight(task, state, local);
-      if (taskControlHash(marker) !== taskControlHash(observed)) throw new Error("Controlled MR postflight checkpoint changed after remote observation");
-      const lifecycle = await tx.$queryRaw<Array<{ status: string; generation: number; headSha: string | null; pendingHeadSha: string | null }>>(
-        Prisma.sql`SELECT status, generation, "headSha", "pendingHeadSha" FROM "MergeRequestLifecycle"
-          WHERE "projectId" = ${task.project.id} AND "mergeRequestIid" = ${task.mergeRequest!.iid} FOR SHARE NOWAIT`);
-      if (lifecycle[0]?.status !== "OPEN" || lifecycle[0]?.generation !== state.launch.writeScope!.generation
-        || [lifecycle[0].headSha, lifecycle[0].pendingHeadSha].some(head => head && head !== task.headSha && head !== local.finalHeadSha)) {
-        throw new Error("Controlled MR postflight lost the original lifecycle generation or HEAD");
-      }
-      const nativeKey = (await import("./runtime/ax/credentials/ax-credential-reservation.ts")).axNativeCredentialKey("codex", state.launch.credentialId);
-      const native = await tx.axCredentialReservation.findFirst({ where: { taskId, key: nativeKey }, select: { key: true } });
-      if (native) throw new Error("Controlled MR native credential release is unconfirmed");
-      const payload = task.payload && typeof task.payload === "object" && !Array.isArray(task.payload) ? task.payload as Record<string, unknown> : {};
-      if (Object.prototype.hasOwnProperty.call(payload, "runnerControlledMrPostflight")
-        && taskControlHash(payload.runnerControlledMrPostflight) !== taskControlHash(marker)) throw new Error("Controlled MR postflight evidence changed");
-      const stillLive = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`SELECT id FROM "Task" WHERE id = ${taskId}
-        AND status::text = 'RUNNING' AND "runOwner" = ${runOwner} AND "runClaimUntil" > clock_timestamp()`);
-      if (!stillLive.length) throw new Error("Controlled MR postflight lost the original Task claim");
-      const saved = await tx.task.updateMany({ where: { id: taskId, status: "RUNNING", runOwner },
-        data: { payloadJson: { ...payload, runnerControlledMrPostflight: marker } as unknown as import("@prisma/client").Prisma.InputJsonValue } });
-      if (saved.count !== 1) throw new Error("Controlled MR postflight lost the original Task claim");
-    }, { isolationLevel: "Serializable" });
-  }
-
-  private async readAxRebaseSource(task: Task, scope: RebaseProjects, token: string) {
+  private async readRebaseSource(task: Task, scope: FrozenRebaseRefs, token: string, signal?: AbortSignal) {
     const { iid } = task.mergeRequest!;
     const gitlab = new GitLabClient({ baseUrl: this.config.gitlabUrl, token, authType: "bearer" });
-    const mr = await gitlab.getMergeRequest(scope.targetProject.id, iid);
+    const mr = await gitlab.getMergeRequest(scope.targetProject.id, iid, signal);
     if (mr.state !== "opened" || mr.iid !== iid || mr.source_project_id !== scope.sourceProject.id ||
         mr.target_project_id !== scope.targetProject.id || mr.source_branch !== scope.sourceBranch ||
         mr.target_branch !== scope.targetBranch) {
-      throw new AxDeterministicRefusalError("The AX rebase merge request or its branches changed");
+      throw new PublicationRefusedError("The rebase merge request or its branches changed");
     }
     const branch = await gitlab.getRepositoryBranch(scope.sourceProject.id, scope.sourceBranch);
     if (branch.name !== scope.sourceBranch || branch.can_push !== true || !branch.commit?.id) {
-      throw new AxDeterministicRefusalError("The actor cannot write to the original AX rebase source branch");
+      throw new PublicationRefusedError("The actor cannot write to the original rebase source branch");
     }
     return branch.commit.id;
-  }
-
-  private async publishAxRebase(task: Task, runOwner: string, runState: TaskRunState, signal: AbortSignal): Promise<void> {
-    const current = await this.ensureTaskRunnableForCompletion(task, runOwner);
-    const scope = frozenAxRebase(current);
-    const { workspacePath, generation } = current;
-    if (!scope || !workspacePath || generation === undefined ||
-        (await this.store.getMergeRequestLifecycle(task.project.id, task.mergeRequest!.iid))?.status !== "OPEN") {
-      throw new AxDeterministicRefusalError("AX rebase requires the original open merge request and both frozen revisions");
-    }
-    const auth = await this.resolveFinalActorWriteAuthForTask(current);
-    if (!auth.ok) throw new AxDeterministicRefusalError("AX rebase requires the original actor's GitLab authorization");
-    runState.actorTokensForRedaction.push(auth.token);
-    runState.rebuildPersistRedactor();
-    let intent = readAxRebasePublication(current);
-    const sourceBefore = await this.readAxRebaseSource(current, scope, auth.token);
-    if (sourceBefore !== scope.sourceSha && sourceBefore !== intent?.candidateSha) {
-      throw new AxDeterministicRefusalError("The AX rebase source branch changed before publication");
-    }
-    const save = async (value: NonNullable<typeof intent>) => {
-      signal.throwIfAborted();
-      if (!await this.store.setTaskPayloadKeyIfStatus({ id: task.id, status: "RUNNING", runOwner,
-        key: AX_REBASE_PUBLICATION_KEY, value })) throw new Error("AX rebase publication lost its task claim");
-    };
-    if (!intent) {
-      const controlled = current.payload as { runnerControlledBackend?: unknown;
-        runnerControlledStop?: import("./task-controlled-retention.ts").TaskControlledStopAttestation } | undefined;
-      if (controlled?.runnerControlledBackend) {
-        const stop = controlled.runnerControlledStop;
-        const control = await this.axFor(current)?.controlled?.store.get(task.id);
-        const { assertTaskControlTaskSnapshot, taskControlHash } = await import("./task-control.ts");
-        const { createTaskControlledStopAttestation } = await import("./task-controlled-retention.ts");
-        if (!stop || !control || control.launch.writeScope ||
-            taskControlHash(stop) !== taskControlHash(createTaskControlledStopAttestation(task.id, control, stop.record))) {
-          throw new AxDeterministicRefusalError("The controlled AX rebase has no completed local candidate run");
-        }
-        assertTaskControlTaskSnapshot(current, control, stop.record.plan.execution);
-      }
-      const proof = await this.operateAxWriteWorkspace(current, runOwner, { kind: "rebaseCandidateProof", workspacePath,
-        sourceBranch: scope.sourceBranch, sourceSha: scope.sourceSha, targetSha: scope.targetSha }, signal);
-      if (proof.kind !== "rebaseCandidateProof" || proof.value.sourceBranch !== scope.sourceBranch ||
-          proof.value.sourceSha !== scope.sourceSha || proof.value.targetSha !== scope.targetSha) {
-        throw new AxDeterministicRefusalError("AX rebase proof does not match the original revisions");
-      }
-      intent = { ...scope, generation, workspacePath, candidateSha: proof.value.candidateSha, candidateTree: proof.value.candidateTree };
-      await save(intent);
-    }
-    if (!intent.published) {
-      const { generation: _generation, published: _published, ...candidate } = intent;
-      const result = await this.operateAxWriteWorkspace(current, runOwner, { kind: "publishVerifiedRebase",
-        input: { ...candidate, auth: { username: "oauth2", token: auth.token } } }, signal);
-      if (result.kind !== "publishVerifiedRebase" || result.value.headSha !== intent.candidateSha) {
-        throw new AxDeterministicRefusalError("AX rebase publication did not confirm the recorded candidate");
-      }
-    }
-    if (await this.readAxRebaseSource(current, scope, auth.token) !== intent.candidateSha) {
-      throw new AxDeterministicRefusalError("The AX rebase candidate is not the current GitLab source revision");
-    }
-    if (!intent.published) await save({ ...intent, published: true });
   }
 
   private async finalizeStandaloneMergeRequestFixTask(
@@ -6729,21 +5524,19 @@ export class Worker {
       reportableHeadSha: task.headSha,
       reportDecisionAt: input.completedAt,
     };
-    // AX controlled writer: report against the generation and final HEAD its
-    // postflight proved, after re-checking them against GitLab.
-    const current = this.axFor(task) ? await this.store.getTask(task.id) : undefined;
-    if (current && current.trigger === "CI_REBASE" && input.status === "COMPLETED") {
-      const publication = readAxRebasePublication(current);
-      if (!publication?.published) throw new Error("AX rebase cannot complete before GitLab confirms its candidate");
+    if (task.trigger === "CI_REBASE" && input.status === "COMPLETED" && (isPinnedSubstrateReview(task))) {
+      const latest = await this.store.getTask(task.id);
+      const publication = latest && isPinnedSubstrateReview(latest) ? readPublishedSubstrateRebase(latest) : undefined;
+      if (!publication?.published) throw new Error("Rebase cannot complete before GitLab confirms its candidate");
       patch.reportableGeneration = publication.generation;
       patch.reportableHeadSha = publication.candidateSha;
     }
-    const controlled = current && await this.controlledMrWriterState(current);
-    if (controlled && input.status === "COMPLETED") {
-      const postflight = (await import("./task-controlled-writer.ts")).readControlledMrPostflight(current!, controlled);
-      await this.assertControlledMrRemote(current!, postflight.finalHeadSha, controlled.launch.writeScope);
-      patch.reportableGeneration = controlled.launch.writeScope!.generation;
-      patch.reportableHeadSha = postflight.finalHeadSha;
+    if ((task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" || isNativeDirectMr(task)) && input.status === "COMPLETED" && isPinnedSubstrateReview(task)) {
+      const latest = await this.store.getTask(task.id);
+      const publication = latest && readPublishedSubstrateApprovedMr(latest);
+      if (!publication) throw new Error("Native implementation cannot complete before confirming its published commit");
+      patch.reportableGeneration = publication.generation;
+      patch.reportableHeadSha = publication.headSha;
     }
     const finalized = runOwner
       ? await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, patch)
@@ -6762,8 +5555,7 @@ export class Worker {
   private async prepareSnapshotTask(
     task: Task,
     runOwner: string,
-    /** `record: false` (phase 2 2.3-5c, AX): the snapshot is only the server's read path and is not recorded as the task's workspace. */
-    options: { readOnly?: boolean; requiredShas: () => Promise<string[]>; record?: boolean },
+    options: { readOnly?: boolean; requiredShas: () => Promise<string[]> },
   ): Promise<{ task: Task; snapshot: ReviewViewSnapshot }> {
     if (!task.mergeRequest || !task.headSha) {
       throw new Error("Review view task has no merge request head");
@@ -6794,7 +5586,6 @@ export class Worker {
         `Review view snapshot ready at ${task.headSha.slice(0, 8)} in ${Math.round(snapshot.elapsedMs / 100) / 10}s: ${snapshot.path}`,
       );
       await stillRunnable("Task cancelled before review view snapshot was recorded");
-      if (options.record === false) return { task, snapshot };
       const updated = await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, {
         workspacePath: snapshot.path,
       });
@@ -6805,101 +5596,6 @@ export class Worker {
       return { task: { ...updated, containerId: undefined }, snapshot };
     } catch (error) {
       await snapshot.release();
-      throw error;
-    }
-  }
-
-  /**
-   * Phase 2 2.3-5c: the agent input writer of every agent task context of one run. A Docker task gets none here, so its
-   * context writes into its workspace on this server's disk as before. A task running on AX gets the AX writer its
-   * snapshot preparation made, or one that refuses: an AX task's workspace path names its sandbox, never this server's
-   * disk, so its inputs are never written here.
-   */
-  private runAgentInputs(admitted: AdmittedTask, state: TaskRunState): AgentInputWriter | undefined {
-    if (!admitted.ax) return undefined;
-    return state.axAgentInputs ?? { writeFiles: async () => {
-      throw new Error("An AX task has no agent input writer here; its inputs are never written to this server's disk");
-    } };
-  }
-
-  /**
-   * Phase 2 2.3-5c: the workspaces of a read-only snapshot task (the review view, its comparison) on AX.
-   * 1. Never the controlled launch: a task that already names one is refused (prepareAxTask's controlled choice is not
-   *    on this path; the controlled agent refuses these tasks too, 2.3-2).
-   * 2. The merge request head, the handler's snapshotShas and the "commits" source (2.3-3) built and checked from them.
-   * 3. The server's read path: the host snapshot, not recorded as the task's workspace (`record: false`).
-   * 4. Its own task sandbox through the same runtime as ordinary AX preparation.
-   * 5. The agent's workspace in the sandbox: that commits source at the task's head, the same commits the host snapshot
-   *    reads; its receipt records the sandbox path as the task's workspace.
-   * 6. The agent input writer (2.3-5b), keyed by that preparation's execution id and this claim's runOwner.
-   * The host snapshot is released here on failure and otherwise in the run's teardown, as on Docker.
-   *
-   * Steps 1–3 validate the request before the runtime records a sandbox for a fresh task. Once the sandbox is saved,
-   * ordinary recovery can retain the task even before its first Guest execution.
-   *
-   * Claimed again (2.3-6b-5, docs/design/review-view-ax-continuation.md §2.2): an execution the earlier claim left
-   * unfinished is followed to its exit first (it may hold a credential, and a new execution cannot start beside it).
-   * Then a task whose agent already ran fails closed with an explanation (D-63: a reclaimed run does not reuse its
-   * earlier rounds); failRun cleans up its reservations, as for any deterministic refusal (D-72 MR-4). A task no agent
-   * ran for prepares again: the same input names the same preparation, which the sandbox only replays.
-   */
-  /**
-   * !658 review: every AX execution of a task's agent phase starts here (each agent run, a resume's cold fallback, each
-   * round, each input installation). An earlier execution's finalization took the task's controller out of the shutdown
-   * set (onFinalizing), so it joins the set again; once the shutdown began none starts: it throws, and the run detaches
-   * for the shutdown (failRun). AX rounds run one at a time (maxParallelRounds 1, 2.3-5a), so no sibling execution
-   * finalizes meanwhile.
-   */
-  private enterAxExecution(controller: AbortController): void {
-    if (this.axShuttingDown) controller.abort(new Error("AX worker shutdown"));
-    controller.signal.throwIfAborted();
-    this.activeAxControllers.add(controller);
-  }
-
-  private async prepareAxSnapshotTask(task: Task, runOwner: string, ax: WorkerAxRuntime, handler: AgentTaskHandler, signal: AbortSignal,
-    beforeExecution: () => void) {
-    if ((task.payload as { runnerControlledBackend?: unknown } | undefined)?.runnerControlledBackend !== undefined) {
-      throw new Error("AX snapshot tasks never take the controlled launch");
-    }
-    if (!task.mergeRequest || !task.headSha) throw new Error("Review view task has no merge request head");
-    const requiredShas = (await handler.snapshotShas?.(task, this.preparation.taskHandlers!.ports)) ?? [];
-    const { axCommitsWorkspaceSource } = await import("./runtime/ax/workspace/ax-workspace-commits.ts");
-    // Checked here (assertAxCommitsSource), before any AX record; prepareTaskAxWorkspace checks it again before upload.
-    const source = axCommitsWorkspaceSource(task, requiredShas);
-    const host = await this.prepareSnapshotTask(task, runOwner, { requiredShas: async () => requiredShas, record: false });
-    try {
-      const taskRef = await ax.ensureTaskSandbox({ taskId: task.id, runOwner, signal });
-      const context = { store: this.store, guest: ax.guest, taskRef, config: ax.workspaceConfig, taskId: task.id, runOwner, db: ax.db,
-        timeoutMs: ax.timeoutMs, redactor: this.persistRedactorFor([ax.workspaceConfig.gitlabToken]), signal };
-      const claimed = (await this.store.getTask(task.id))!;
-      if (claimed.runnerExecution && claimed.runnerExecution.phase !== "exited") {
-        await this.store.addLog(task.id, "system", `Following the AX execution ${claimed.runnerExecution.execution.executionId} the earlier claim left to its exit`);
-        // An agent round's output is redacted as its own run would (ax-task-agent.ts): its credential tokens and, by shape,
-        // a provider route's per-task proxy token (!651 review). Unreadable tokens leave the shape redactor and the GitLab
-        // token; a native credential's tokens are swept again by the terminal cleanup.
-        const left = claimed.runnerExecution.execution;
-        const tokens = left.executionId.startsWith("agent-")
-          ? await (await import("./runtime/ax/credentials/ax-credential-refresh.ts")).readAxExecutionCredentialTokens(ax.guest, left, task.agent).catch(() => [] as string[]) : [];
-        const redactor = left.executionId.startsWith("agent-")
-          ? composeRedactors(context.redactor, createTaskRedactor({ secrets: tokens }), (await import("./proxy-task-token.ts")).createProxyTaskTokenRedactor())
-          : context.redactor;
-        await ax.recoverSavedExecution({ taskId: task.id, runOwner, redactor, signal });
-      }
-      const after = (await this.store.getTask(task.id))!;
-      if (after.runnerExecution?.execution.executionId.startsWith("agent-") || (after.payload as { axNativeResult?: unknown } | undefined)?.axNativeResult !== undefined) {
-        throw axRefusal("审查视图在生成途中被中断（服务重启或发版），不能接着已开始的轮次继续生成，请在页面上重新生成",
-          "AX snapshot task claimed again after its agent ran; earlier rounds are not reused");
-      }
-      // The preparation's own execution id, as prepareTaskAxWorkspace returns it (never read back from the task).
-      const { executionId: preparation } = await (await import("./runtime/ax/workspace/ax-task-workspace.ts")).prepareTaskAxWorkspace({ ...context,
-        stage: "prepare", expectedHeadSha: task.headSha, source });
-      const prepared = await this.store.getTask(task.id);
-      if (!prepared?.workspacePath) throw new Error("AX snapshot workspace was not recorded");
-      const { axAgentInputWriter } = await import("./runtime/ax/workspace/ax-agent-input-writer.ts");
-      // Never the MR's container, even when a recovered row still names one (as prepareSnapshotTask).
-      return { task: { ...prepared, containerId: undefined }, snapshot: host.snapshot, agentInputs: axAgentInputWriter(context, preparation, runOwner, beforeExecution) };
-    } catch (error) {
-      await host.snapshot.release();
       throw error;
     }
   }
@@ -6925,32 +5621,20 @@ export class Worker {
    * marked on the task's payload (the next decision counts the streak).
    * Never fails the review: any error reviews it all.
    */
-  private async incrementalReviewFor(task: Task, runOwner: string, signal: AbortSignal, ax?: WorkerAxRuntime): Promise<string | undefined> {
-    if (ax && incrementalReviewMarkerOf(task.payload)) {
-      const current = await this.ensureTaskStillRunning(task.id, "AX review scope lost its task claim", runOwner);
-      const checkpoint = current.runnerExecution;
-      const payload = { ...current.payload as Record<string, unknown> };
-      const { AX_WORKSPACE_EXECUTION_PREFIX } = await import("./runtime/ax/workspace/ax-workspace.ts");
-      // A prior claim may have picked a scope before Start. Its sealed request,
-      // if one exists, must keep the recorded scope when the new owner observes it.
-      if (checkpoint?.phase !== "exited" || !checkpoint.execution.executionId.startsWith(AX_WORKSPACE_EXECUTION_PREFIX) ||
-          Object.hasOwn(checkpoint, "controlledRuntime") ||
-          (payload.runnerControlledBackend && (!ax.controlled || (await ax.controlled.store.get(task.id))?.initial))) return undefined;
-      delete payload[REVIEW_INCREMENTAL_PAYLOAD_KEY];
-      if (!await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, { payload })) return undefined;
-    }
+  private async incrementalReviewFor(
+    task: Task, runOwner: string, signal: AbortSignal, native = false,
+  ): Promise<string | undefined> {
     const config = reviewIncrementalConfig(this.config);
-    if (!config.enabled || !task.mergeRequest || !task.workspacePath || !task.headSha) return undefined;
+    if (!config.enabled || !task.mergeRequest || (!native && !task.workspacePath) || !task.headSha) return undefined;
     const log = (message: string) => this.store.addLog(task.id, "system", message).catch(() => undefined);
     try {
       const tasks = await this.store.listTaskGroupTasks(`mr:${task.project.id}:${task.mergeRequest.iid}`);
       const found = previousCompletedReview(tasks, task);
-      const details = await this.preparation.gitlabClient?.getMergeRequest?.(task.project.id, task.mergeRequest.iid);
+      const details = await this.preparation.gitlabClient?.getMergeRequest?.(task.project.id, task.mergeRequest.iid, signal);
       const baseSha = details?.diff_refs?.base_sha;
-      if (ax && (details?.state !== "opened" || details.iid !== task.mergeRequest.iid || details.project_id !== task.project.id ||
-          (details.sha ?? details.diff_refs?.head_sha) !== task.headSha ||
-          (details.diff_refs?.head_sha !== undefined && details.diff_refs.head_sha !== task.headSha))) {
-        await log("增量重审：GitLab 的 MR 版本与 AX 任务不匹配，全量审查");
+      if (native && (details?.source_project_id !== task.project.id || details.state !== "opened"
+          || details.source_branch !== task.mergeRequest.sourceBranch || details.diff_refs?.head_sha !== task.headSha)) {
+        await log("增量重审：GitLab 的 MR 版本与 Substrate 任务不匹配，全量审查");
         return undefined;
       }
       if (!baseSha) {
@@ -6959,48 +5643,37 @@ export class Worker {
       }
       // The code index service, through the review context port (consolidation-plan-2026-11 §2.3); none → review it all.
       const codeImpactProvider = this.preparation.reviewContext?.codeImpact;
-      const codeImpact = !ax && found ? await codeImpactProvider?.snapshot(task.project.id, task.headSha, found.review.headSha!) : undefined;
-      const withAxEvidence = ax && found && codeImpactProvider ? async <T,>(
-        read: (guest: WorkerAxRuntime["guest"], task: import("@ci-agent/runner/src/ax/client.ts").AxTaskRef) => Promise<T>,
-      ) => {
-        const { taskAxSandboxRef } = await import("./runtime/ax/task/sandbox.ts");
-        const { readClaimedAxWorkspaceTask } = await import("./runtime/ax/workspace/ax-task-workspace.ts");
-        const taskRef = taskAxSandboxRef(task);
-        const claimed = async () => {
-          const current = await readClaimedAxWorkspaceTask({ store: this.store, db: ax.db, guest: ax.guest, taskRef,
-            config: ax.workspaceConfig, taskId: task.id, runOwner, signal,
-            timeoutMs: ax.timeoutMs, redactor: this.persistRedactorFor([]) });
-          const lifecycle = await this.store.getMergeRequestLifecycle(task.project.id, task.mergeRequest!.iid);
-          if (current.runnerExecution?.phase !== "exited" || current.runnerExecution.exitCode !== 0 || current.workspacePath !== task.workspacePath ||
-              current.headSha !== task.headSha || current.project.id !== task.project.id ||
-              current.mergeRequest?.iid !== task.mergeRequest!.iid || current.generation !== task.generation ||
-              lifecycle?.status !== "OPEN" || lifecycle.generation !== task.generation || lifecycle.headSha !== task.headSha) {
-            throw new Error("AX incremental review no longer owns the prepared MR revision");
-          }
-          return current.runnerExecution;
-        };
-        const checkpoint = await claimed();
-        const evidence = await read(ax.guest, taskRef);
-        const current = await claimed();
-        if (current.revision !== checkpoint.revision || current.execution.requestHash !== checkpoint.execution.requestHash ||
-            current.execution.executionId !== checkpoint.execution.executionId) throw new Error("AX review preparation changed");
-        return evidence;
+      const buildNativeIndexes = native ? this.preparation.substrateReview?.buildCodeIndexes : undefined;
+      const codeImpact = found && !buildNativeIndexes
+        ? await codeImpactProvider?.snapshot(task.project.id, task.headSha, found.review.headSha!) : undefined;
+      const prepare = this.preparation.workspaceProvider?.fetchMergeRequestCommits?.bind(this.preparation.workspaceProvider);
+      if (native && found && !prepare) {
+        await log("增量重审：无法读取 Substrate 任务所需的固定 Git 提交，全量审查");
+        return undefined;
+      }
+      const readGitEvidence = native && found && prepare ? async () => {
+        const { readSubstrateIncrementalGit } = await import("./runtime/substrate/review-incremental-git.ts");
+        const previousHead = found.review.headSha!;
+        const head = task.headSha!;
+        return readSubstrateIncrementalGit({ previousHead, head, base: baseSha, signal,
+          prepare: (repository, fetchSignal) => prepare(repository, task.project,
+            { ...task.mergeRequest!, sourceProject: undefined }, [head], fetchSignal) });
       } : undefined;
-      const readGitEvidence = withAxEvidence && found ? () => withAxEvidence(async (guest, taskRef) =>
-        (await import("./runtime/ax/review/ax-review-incremental.ts")).readAxIncrementalReviewGit({
-          guest, task: taskRef, workspace: task.workspacePath!,
-          fromHeadSha: found.review.headSha!, toHeadSha: task.headSha!, baseSha, signal,
-        })) : undefined;
-      const readCodeImpact = withAxEvidence && found && codeImpactProvider
-        ? () => codeImpactProvider.snapshot(task.project.id, task.headSha!, found.review.headSha!, shas =>
-          withAxEvidence(async (guest, taskRef) => (await import("./runtime/ax/review/ax-review-code-index.ts")).buildAxReviewCodeIndexes({
-            guest, task: taskRef, workspace: task.workspacePath!, head: task.headSha!, shas, signal,
-          })))
+      const readCodeImpact = buildNativeIndexes && found && codeImpactProvider
+        ? () => codeImpactProvider.snapshot(task.project.id, task.headSha!, found.review.headSha!, async commits =>
+          (await buildNativeIndexes(task, runOwner, found.review.headSha!, commits, signal, async stage => {
+            const reason = {
+              fetch: "无法读取固定提交", tree: "提交文件清单不受支持", archive: "无法生成隔离源码快照",
+              coverage: "无法确认调用方覆盖", vue: "隔离索引不支持 Vue 调用方分析",
+              artifact: "索引产物不可用", timeout: "生成索引超时",
+            }[stage];
+            await log("增量重审：原生索引失败（" + reason + "）");
+          })) ?? new Map())
         : undefined;
       const decision = await decideIncrementalReview({
         config,
         task,
-        cwd: task.workspacePath,
+        cwd: task.workspacePath ?? "",
         baseSha,
         previous: found
           ? { headSha: found.review.headSha!, findings: reviewResultOfLogs(await this.store.getLogs(found.review.id)).findings, streak: found.streak }
@@ -7018,9 +5691,9 @@ export class Worker {
         ...(current.payload && typeof current.payload === "object" && !Array.isArray(current.payload) ? (current.payload as Record<string, unknown>) : {}),
         [REVIEW_INCREMENTAL_PAYLOAD_KEY]: { fromHeadSha: scope.fromHeadSha },
       });
-      if (ax) {
-        const current = await this.ensureTaskStillRunning(task.id, "AX review scope lost its task claim", runOwner);
-        if (!await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, { payload: recordScope(current) })) return undefined;
+      if (native) {
+        if (!await this.store.setTaskPayloadKeyIfStatus({ id: task.id, status: "RUNNING", liveRunOwner: runOwner,
+          key: REVIEW_INCREMENTAL_PAYLOAD_KEY, value: { fromHeadSha: scope.fromHeadSha } })) return undefined;
       } else await this.store.updateTask(task.id, { payload: recordScope(task) });
       await log(
         `增量重审：只审 ${scope.fromHeadSha.slice(0, 8)}..${scope.toHeadSha.slice(0, 8)} 的 ${scope.files.length} 个文件（${scope.changedLines}/${scope.totalLines} 行），` +
@@ -7028,7 +5701,9 @@ export class Worker {
       );
       return incrementalReviewStatement(scope);
     } catch (error) {
-      await log(ax ? "增量重审：无法验证 AX 工作区范围，全量审查" : `增量重审：判断失败，全量审查：${messageFromError(error)}`);
+      if (native) signal.throwIfAborted();
+      await log(native ? "增量重审：无法验证 Substrate 的 Git 证据，全量审查"
+        : `增量重审：判断失败，全量审查：${messageFromError(error)}`);
       return undefined;
     }
   }
@@ -7040,7 +5715,7 @@ export class Worker {
    * only ever resolves threads this review was handed and nobody replied to
    * since. Never fails the review: any error leaves the threads alone.
    */
-  private async reviewAutoResolveFor(task: Task): Promise<string | undefined> {
+  private async reviewAutoResolveFor(task: Task, runOwner: string): Promise<string | undefined> {
     if (!task.mergeRequest) return undefined;
     const log = (message: string) => this.store.addLog(task.id, "system", message).catch(() => undefined);
     try {
@@ -7057,14 +5732,11 @@ export class Worker {
         await log("评审讨论自动 resolve：没有未 resolve 的 bot 评审讨论");
         return undefined;
       }
-      // Re-read: the incremental decision may have just written the payload.
-      const current = (await this.store.getTask(task.id)) ?? task;
-      const payload = current.payload && typeof current.payload === "object" && !Array.isArray(current.payload)
-        ? (current.payload as Record<string, unknown>)
-        : {};
-      await this.store.updateTask(task.id, {
-        payload: { ...payload, [REVIEW_AUTO_RESOLVE_PAYLOAD_KEY]: reviewAutoResolveMarker(task, candidates) },
+      const saved = await this.store.setTaskPayloadKeyIfStatus({
+        id: task.id, status: "RUNNING", liveRunOwner: runOwner,
+        key: REVIEW_AUTO_RESOLVE_PAYLOAD_KEY, value: reviewAutoResolveMarker(task, candidates),
       });
+      if (!saved) return undefined;
       await log(`评审讨论自动 resolve：交给 agent 验证 ${candidates.length} 条未 resolve 的 bot 评审讨论`);
       return reviewAutoResolveStatement(candidates);
     } catch (error) {
@@ -7211,7 +5883,7 @@ export class Worker {
     } catch (error) {
       if (!(error instanceof GitLabUserAuthUnavailableError)) throw error;
       await this.store.addLog(task.id, "system", "GitLab actor authentication unavailable; retrying write task");
-      if (!this.axShuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: ACTOR_OAUTH_RETRY_MS });
+      if (!this.shuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: ACTOR_OAUTH_RETRY_MS });
       return true;
     }
     if (auth.ok) {
@@ -7237,7 +5909,7 @@ export class Worker {
       }
       // Still within the window; re-arm the deadline check.
       const remaining = Math.max(ACTOR_OAUTH_WAIT_MS - waitedMs, 1_000);
-      if (!this.axShuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: remaining });
+      if (!this.shuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: remaining });
       return true;
     }
     // First time we see it unauthorized: suspend, comment, and schedule cancel.
@@ -7246,7 +5918,7 @@ export class Worker {
     } catch (error) {
       if (!(error instanceof GitLabUserAuthUnavailableError)) throw error;
       await this.store.addLog(task.id, "system", "GitLab actor authentication unavailable; retrying write task");
-      if (!this.axShuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: ACTOR_OAUTH_RETRY_MS });
+      if (!this.shuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: ACTOR_OAUTH_RETRY_MS });
       return true;
     }
   }
@@ -7305,7 +5977,7 @@ export class Worker {
       return false;
     }
     if (!(await this.postTaskGateComment(task, actorOAuthPromptComment(task, rechecked, this.config.publicBaseUrl), "actor OAuth"))) {
-      if (!this.axShuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: ACTOR_OAUTH_RETRY_MS });
+      if (!this.shuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: ACTOR_OAUTH_RETRY_MS });
       return true;
     }
     await this.store.updateTask(task.id, {
@@ -7325,7 +5997,7 @@ export class Worker {
       "system",
       `Write task suspended: waiting for @${afterComment.actor?.username ?? "user"} to complete OAuth (${afterComment.reason})`,
     );
-    if (!this.axShuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: ACTOR_OAUTH_WAIT_MS });
+    if (!this.shuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: ACTOR_OAUTH_WAIT_MS });
     return true;
   }
 
@@ -7379,20 +6051,6 @@ export class Worker {
   }
 
   /**
-   * The plan's public address comes from the deployment's PUBLIC_BASE_URL alone, so on AX an invalid one is a deterministic
-   * refusal (D-72 MR-4, R9c): retrying cannot fix it. Docker keeps the plain error.
-   */
-  private validatePublicPlanUrlFor(task: Task, url: string): void {
-    try {
-      validatePublicPlanUrl(url);
-    } catch (error) {
-      if (!this.axFor(task)) throw error;
-      throw axRefusal("部署的公开地址（PUBLIC_BASE_URL）无效或不是外部可达的地址，计划无法发布到批注页面。请联系 CI Agent 管理员修正后重新触发。",
-        messageFromError(error));
-    }
-  }
-
-  /**
    * assertInjectionUnderEnforce 的 worker 包装：详细成因只进日志，errorMessage 只带
    * userMessage（会经终态备注外泄给项目 REPORTER+）。
    */
@@ -7410,18 +6068,14 @@ export class Worker {
     taskId: string,
     injection: CredentialInjection | undefined,
     actualProvider?: string,
-    /** D-72 MR-4 (R7b): an AX run; the credential stays missing until someone binds one, so it is a deterministic refusal. */
-    ax = false,
   ): Promise<CredentialInjection> {
     try {
       assertInjectionUnderEnforce(injection, actualProvider);
       return injection;
     } catch (error) {
       if (error instanceof MissingCredentialInjectionError) {
-        // On AX a failed log write must not replace the refusal; Docker keeps its behaviour.
         const logged = this.store.addLog(taskId, "system", error.message);
-        await (ax ? logged.catch(() => undefined) : logged);
-        if (ax) throw new AxDeterministicRefusalError(error.userMessage);
+        await logged;
         throw new Error(error.userMessage);
       }
       throw error;
@@ -7502,7 +6156,7 @@ export class Worker {
     }
     await this.store.addLog(task.id, "system", outcome.logLine);
     await this.writeCredentialAudit(task, outcome);
-    if (!this.axShuttingDown) await this.preparation.enqueueTask(task.id, { delayMs: outcome.delayMs });
+    if (!this.shuttingDown) await this.preparation.enqueueTask(task.id, { delayMs: outcome.delayMs });
   }
 
   private async applyBlockedCredentialOutcome(
@@ -7788,7 +6442,7 @@ export class Worker {
     }
     const claimedStatusNoteTask = await claimQueuedStatusNoteCreation(followUpTaskId, this.store, this.reporter);
     try {
-      if (!this.axShuttingDown) await this.preparation.enqueueTask(followUpTaskId);
+      if (!this.shuttingDown) await this.preparation.enqueueTask(followUpTaskId);
       scheduleClaimedQueuedStatusNote(claimedStatusNoteTask, this.store, this.reporter);
     } catch (error) {
       if (claimedStatusNoteTask) {
@@ -7820,16 +6474,6 @@ export class Worker {
     return "applied";
   }
 
-  private async cleanupRecoveredAxTerminalTask(taskId: string, runOwner: string | undefined): Promise<boolean> {
-    const ax = this.axLoaded;
-    if (!ax) return true;
-    return cleanupRecoveredAxTask(ax, this.store, {
-      taskId, runOwner,
-      revokeCredentials: () => this.preparation.credentialDelivery?.revoke({ taskId }),
-      redactor: () => this.persistRedactorFor([ax.workspaceConfig.gitlabToken]),
-    });
-  }
-
   private async classifyRecoveredMergeRequestTask(task: Task, retainedExecutionUnconfirmed: boolean): Promise<boolean> {
     // Receipt consumption also requires the slash review's original open lifecycle.
     const retainedReceiptReview = retainedExecutionUnconfirmed && this.dockerTaskRuntime.canRecoverRetainedReview &&
@@ -7849,7 +6493,6 @@ export class Worker {
         "system",
         "Recovered process claim cancelled because merge request lifecycle is unavailable or closed",
       );
-      await this.cleanupRecoveredAxTerminalTask(task.id, task.runOwner);
       return true;
     }
     const generation = task.generation ?? generationForLegacyMergeRequestTask(task, lifecycle);
@@ -7872,8 +6515,7 @@ export class Worker {
           "SUPERSEDED",
           "Superseded by newer merge request lifecycle generation",
         );
-        await this.cleanupRecoveredAxTerminalTask(task.id, task.runOwner);
-      }
+        }
       return true;
     }
     // A newer head in the same generation reuses this checkout. Leave its
@@ -7906,8 +6548,7 @@ export class Worker {
           "SUPERSEDED",
           "Superseded by active merge request review",
         );
-        await this.cleanupRecoveredAxTerminalTask(task.id, task.runOwner);
-      }
+        }
       return true;
     }
     if (task.headSha && lifecycle.activeHeadSha && lifecycle.activeHeadSha !== task.headSha) {
@@ -7928,8 +6569,7 @@ export class Worker {
           "SUPERSEDED",
           "Superseded by active merge request head",
         );
-        await this.cleanupRecoveredAxTerminalTask(task.id, task.runOwner);
-      }
+        }
       return true;
     }
     if (task.headSha && lifecycle.pendingTaskId && lifecycle.pendingHeadSha && lifecycle.pendingHeadSha !== task.headSha) {
@@ -7951,7 +6591,6 @@ export class Worker {
         );
       }
       // Before the follow-up is enqueued: its run may need the MR writer or credential this task still holds.
-      await this.cleanupRecoveredAxTerminalTask(task.id, task.runOwner);
       await this.enqueueFollowUpTask(task.id, finalized.followUpTaskId);
       return true;
     }
@@ -7988,10 +6627,6 @@ export class Worker {
         return;
       }
       await cleanupTerminalBrowserResources(task, this.config);
-      const ax = this.axFor(task);
-      if (ax && (task.payload as { axBrowserPublisher?: unknown } | undefined)?.axBrowserPublisher) {
-        await ax.retireTaskBrowserPublisher(taskId);
-      }
     } catch (error) {
       await this.store.addLog(
         taskId,
@@ -8173,7 +6808,7 @@ export class Worker {
       fallbackReason,
       this.store,
       this.reporter,
-      this.preparation.enqueueReportRetry && ((id, delayMs) => this.axShuttingDown
+      this.preparation.enqueueReportRetry && ((id, delayMs) => this.shuttingDown
         ? Promise.resolve()
         : this.preparation.enqueueReportRetry!(id, delayMs)),
     );
@@ -8188,48 +6823,40 @@ export class Worker {
       return undefined;
     }
     const lifecycle = await this.store.getMergeRequestLifecycle(task.project.id, task.mergeRequest.iid);
-    if (task.status === "COMPLETED" && task.trigger === "CI_REBASE" && this.axFor(task)) {
-      const publication = readAxRebasePublication(task);
+    if (task.status === "COMPLETED" && task.trigger === "CI_REBASE" && (isPinnedSubstrateReview(task))) {
+      const publication = readPublishedSubstrateRebase(task);
       if (!publication?.published || task.reportableHeadSha !== publication.candidateSha ||
           task.reportableGeneration !== publication.generation || lifecycle?.status !== "OPEN" ||
           lifecycle.generation !== publication.generation) {
-        return "AX rebase publication no longer matches the open merge request";
+        return "Rebase publication no longer matches the open merge request";
       }
       const resolver = this.preparation.userAuth;
       const auth = resolver && await resolveActorWriteAuth(task, resolver, resolver.hasWriteScope, this.config.gitlabUrl);
-      if (!auth?.ok) return "AX rebase actor authorization is unavailable";
+      if (!auth?.ok) return "Rebase actor authorization is unavailable";
       try {
-        if (await this.readAxRebaseSource(task, publication, auth.token) !== publication.candidateSha) {
-          return "AX rebase source advanced before reporting";
+        if (await this.readRebaseSource(task, publication, auth.token) !== publication.candidateSha) {
+          return "Rebase source advanced before reporting";
         }
       } catch (error) {
         if (classifyGitLabReportError(error).retryable) throw error;
-        return "AX rebase source is no longer available";
+        return "Rebase source is no longer available";
       }
       return undefined;
     }
-    // AX only (controlledMrWriterState is undefined without an AX Worker).
-    // Only a completed controlled writer reports against its postflight proof.
-    // A failed one may never have reached postflight (timeout, proof or OAuth
-    // failure): its failure report follows the ordinary rules below, so the
-    // user still learns why the run failed.
-    const controlled = task.status === "COMPLETED" ? await this.controlledMrWriterState(task) : undefined;
-    if (controlled) {
-      if (!lifecycle || lifecycle.status !== "OPEN" || lifecycle.generation !== controlled.launch.writeScope!.generation) {
-        return "controlled MR lifecycle generation is unavailable or changed";
+    if (task.status === "COMPLETED" && (task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" || isNativeDirectMr(task)) && isPinnedSubstrateReview(task)) {
+      const published = readPublishedSubstrateApprovedMr(task);
+      if (!published || task.reportableHeadSha !== published.headSha || task.reportableGeneration !== published.generation ||
+        lifecycle?.status !== "OPEN" || lifecycle.generation !== published.generation) {
+        return "Native implementation publication no longer matches the open merge request";
       }
-      let postflight;
-      try { postflight = (await import("./task-controlled-writer.ts")).readControlledMrPostflight(task, controlled); }
-      catch { return "controlled MR postflight proof is unavailable or changed"; }
-      if (task.reportableGeneration !== controlled.launch.writeScope!.generation || task.reportableHeadSha !== postflight.finalHeadSha) {
-        return "controlled MR report eligibility proof changed";
-      }
-      try { await this.assertControlledMrRemote(task, postflight.finalHeadSha, controlled.launch.writeScope); }
-      catch (error) {
-        // A transient authenticated read failure remains on the existing
-        // report retry path. A definite source/lifecycle mismatch suppresses.
-        if (error instanceof GitLabUserAuthUnavailableError || classifyGitLabReportError(error).retryable) throw error;
-        return "controlled MR remote source or final HEAD changed";
+      const resolver = this.preparation.userAuth;
+      const auth = resolver && await resolveActorWriteAuth(task, resolver, resolver.hasWriteScope, this.config.gitlabUrl);
+      if (!auth?.ok) return "Native implementation approval authorization is unavailable";
+      try {
+        if (await this.readAuthorizedDirectMrSource(task, auth.token) !== published.headSha) return "Native implementation branch advanced before reporting";
+      } catch (error) {
+        if (classifyGitLabReportError(error).retryable) throw error;
+        return "Native implementation branch is no longer available";
       }
       return undefined;
     }
@@ -8264,7 +6891,7 @@ export class Worker {
       return "newer pending merge request head was observed";
     }
     if (
-      !isAxMergeRequestAsk(task) && !readDockerLiveQuestionPin(task) &&
+      !isPublicMergeRequestAsk(task) && !readDockerLiveQuestionPin(task) &&
       reportableHeadSha &&
       lifecycle.activeHeadSha &&
       lifecycle.activeTaskId !== task.id &&
@@ -8276,23 +6903,6 @@ export class Worker {
   }
 }
 
-
-function artifactPinWarningFromError(error: unknown): ArtifactPinWarning {
-  return {
-    kind: "artifact-pin",
-    code: error instanceof ArtifactError ? error.code : "unavailable",
-    message: sanitizeArtifactWarningMessage(messageFromError(error)),
-  };
-}
-
-function sanitizeArtifactWarningMessage(message: string): string {
-  const sanitized = message
-    .replace(/([?&][^=\s]+=)[^&\s]+/g, "$1***")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 300);
-  return sanitized || "Sketch Artifact preparation failed";
-}
 
 /**
  * The model/effort line of a task's system log. Reads the values back off the
@@ -8331,14 +6941,6 @@ function formatModelInjectionLog(
   };
   const field = (key: "model" | "effort"): string => `${key}=${injected(key) ?? "default"}${origin(key)}`;
   return `agent=${agent} ${field("model")} ${field("effort")}`;
-}
-
-function formatArtifactPinPromptWarning(warning: ArtifactPinWarning): string {
-  return [
-    `[artifact-warning:${warning.code}] Sketch Artifact context is unavailable: ${warning.message}.`,
-    "Continue the task using the repository and available GitLab context.",
-    "Do not claim that you inspected the Sketch file, and mention this limitation in the final response.",
-  ].join(" ");
 }
 
 /**

@@ -1,7 +1,10 @@
 import { execFile as execFileCallback } from "node:child_process";
 import { promisify } from "node:util";
 
-import type { DiffFile, DiffSnapshot, ReviewViewCommit, ReviewViewDiffLineMap } from "@ci-agent/shared";
+import type { DiffSnapshot, ReviewViewCommit, ReviewViewDiffLineMap } from "@ci-agent/shared";
+
+import { changedLinesOf } from "../../review-view-comparison.ts";
+export { changedLinesOf, isComparableSha } from "../../review-view-comparison.ts";
 
 import { computeDiffSnapshot, type ComputeDiffSnapshotInput } from "./diff.ts";
 import { gitLineMapper, type LineMapper } from "./incremental.ts";
@@ -101,10 +104,6 @@ async function changedPaths(cwd: string, fromSha: string, toSha: string): Promis
 
 const IDENTITY: LineMapper = { mapLine: (path, line) => ({ path, line }), mapPath: (path) => path };
 
-/** The changed lines (add / del) of a hunk, in order; context lines left out. */
-export function changedLinesOf(hunk: DiffFile["hunks"][number]): NonNullable<DiffFile["hunks"][number]["lines"]> {
-  return (hunk.lines ?? []).filter((line) => line.kind !== "context");
-}
 
 /**
  * §19.3.4 each changed line of `comparison` → the full diff's changed line it
@@ -189,16 +188,6 @@ export async function computeComparisonDiff(input: ComputeComparisonDiffInput): 
   return { diff, map: mapComparisonLines(diff, full, toHead, fromBase) };
 }
 
-/**
- * §19.3.3 whether `sha` may be an end of a comparison of this view: its base
- * or head, one of its commits or a commit's first parent.
- */
-export function isComparableSha(full: DiffSnapshot, sha: string): boolean {
-  if (sha === full.baseSha || sha === full.headSha || sha === full.startSha) return true;
-  // §19.5.2「自上次查看以来」starts at an earlier version's head.
-  if (full.lineage?.heads.includes(sha)) return true;
-  return (full.commits ?? []).some((commit) => commit.sha === sha || commit.parentSha === sha);
-}
 
 /** §19.3.2 the comparisons the view task precomputes: the newest commits, each against its first parent. */
 export function precomputedComparisons(full: DiffSnapshot, count = DEFAULT_REVIEW_VIEW_PRECOMPUTE_COMMITS): Array<{ fromSha: string; toSha: string }> {

@@ -204,7 +204,7 @@ function groupKey(item: EventLike): string {
 /** One row for a run of same-label events: label once, each line with its own time. */
 function EventGroupView({ items }: { items: EventLike[] }) {
   const first = items[0]!;
-  const tone = first.kind === "event" && first.stream === "stderr" ? "failed" : "neutral";
+  const tone = rowTone(first);
   return (
     <article className={cn("transcript-item border-b border-border-subtle/60 last:border-b-0", first.kind, transcriptTone(first))}>
       <TranscriptRow
@@ -592,10 +592,7 @@ function rowTone(item: AgentTranscriptItem): TranscriptCommandStatus | "neutral"
   if ("status" in item) {
     return item.status;
   }
-  // A `plain_text` raw row is un-parsed output (the auth-probe banners every
-  // run opens with), not a failure — only genuinely unreadable frames and
-  // stderr earn the red dot.
-  if ((item.kind === "raw" && item.reason !== "plain_text") || (item.kind === "event" && item.stream === "stderr")) {
+  if (item.kind === "event" && item.label === "error" && item.stream === "stderr") {
     return "failed";
   }
   return "neutral";

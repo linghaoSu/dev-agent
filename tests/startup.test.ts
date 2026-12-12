@@ -38,12 +38,27 @@ describe("server startup orchestration", () => {
       listen: vi.fn(async () => {
         events.push("listen");
       }),
+      afterListen: () => { events.push("maintenance"); },
       onError: vi.fn(async () => {
         events.push("error");
       }),
     });
 
-    expect(events).toEqual(["reconcile", "queue", "listen"]);
+    expect(events).toEqual(["reconcile", "queue", "listen", "maintenance"]);
+  });
+
+  it.each(["reconcile", "listen"])("skips replay and cleanup when shutdown starts during %s", async phase => {
+    let closing = false;
+    const events: string[] = [];
+    await startServer({
+      isClosing: () => closing,
+      reconcile: async () => { closing = phase === "reconcile"; },
+      startQueue: () => { events.push("queue"); },
+      listen: async () => { events.push("listen"); closing = true; },
+      afterListen: () => { events.push("maintenance"); },
+      onError: async error => { throw error; },
+    });
+    expect(events).toEqual(phase === "reconcile" ? [] : ["queue", "listen"]);
   });
 
   it("warns periodically while reconcile is still running, then stops", async () => {
@@ -96,7 +111,7 @@ describe("server startup orchestration", () => {
 });
 
 describe("startup reconcile steps (startup-steps.ts)", () => {
-  function harness(ax: { axPrimary: boolean; hasAxBackend: boolean } = { axPrimary: false, hasAxBackend: false }) {
+  function harness(options: { reapSubstrateActorRuns?: () => Promise<void> } = {}) {
     const storeCalls: string[] = [];
     // closeOpenSessions is the one store method a step calls itself; applyRetention
     // (the TaskStore retention entry) is here only to be proven untouched.
@@ -104,7 +119,6 @@ describe("startup reconcile steps (startup-steps.ts)", () => {
       storeCalls.push(name);
       return [];
     });
-    // listUnfinishedTasks feeds the orphaned-AX warning step (tests/startup-orphaned-ax.test.ts); no AX tasks here.
     const store = { closeOpenSessions: record("closeOpenSessions"), applyRetention: record("applyRetention"), listUnfinishedTasks: vi.fn(async () => []) };
     const deps = {
       store,
@@ -113,8 +127,7 @@ describe("startup reconcile steps (startup-steps.ts)", () => {
       workspaceProvider: { configureLocalGitIdentity: vi.fn() },
       queue: { enqueue: vi.fn() },
       app: { log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } },
-      ...ax,
-      worker: { reconcileAxTerminalCredentials: vi.fn(async () => undefined) },
+      ...options,
       interruptProfileBackfills: vi.fn(async () => undefined),
     };
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -126,6 +139,22 @@ describe("startup reconcile steps (startup-steps.ts)", () => {
     for (const [, run] of steps) await run();
   }
 
+  it("reconciles Substrate Actor runs at boot when the runtime supplies cleanup", async () => {
+    vi.clearAllMocks();
+    const unavailable = new Error("Substrate API unavailable");
+    const reapSubstrateActorRuns = vi.fn(async () => { throw unavailable; });
+    const { deps, steps } = harness({ reapSubstrateActorRuns });
+
+    await runAll(steps);
+
+    expect(reapSubstrateActorRuns).toHaveBeenCalledTimes(1);
+    expect(deps.app.log.warn).toHaveBeenCalledWith(unavailable, "Substrate Actor cleanup failed during startup");
+    expect(reconciliation.reconcileProcessTasks).toHaveBeenCalledTimes(1);
+    expect(reapSubstrateActorRuns.mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(reconciliation.reconcileProcessTasks).mock.invocationCallOrder[0]!,
+    );
+  });
+
   it("runs every reconciliation routine in order, each against the shared store and queue", async () => {
     vi.clearAllMocks();
     const { deps, store, storeCalls, steps } = harness();
@@ -135,7 +164,6 @@ describe("startup reconcile steps (startup-steps.ts)", () => {
       "reconcileTokenUsage",
       "reconcileOpenMergeRequestLifecycles",
       "interruptProfileBackfills",
-      "warnOrphanedAxTasks",
       "reconcileProcessTasks",
       "reconcileReportRetries",
     ]);
@@ -151,7 +179,6 @@ describe("startup reconcile steps (startup-steps.ts)", () => {
     expect(deps.interruptProfileBackfills).toHaveBeenCalledWith(store, expect.any(Date));
     expect(reconciliation.reconcileProcessTasks).toHaveBeenCalledWith({ store, queue: deps.queue });
     expect(reconciliation.reconcileReportRetries).toHaveBeenCalledWith({ store, queue: deps.queue });
-    expect(deps.worker.reconcileAxTerminalCredentials).not.toHaveBeenCalled();
     // Each routine ran exactly once, in the listed order.
     const order = [
       reconciliation.reconcileInteractiveLoginContainers,
@@ -166,32 +193,6 @@ describe("startup reconcile steps (startup-steps.ts)", () => {
       return calls[0]!;
     });
     expect(order).toEqual([...order].sort((a, b) => a - b));
-  });
-
-  it("on AX leaves sessions open and settles terminal credentials before the report retries", async () => {
-    vi.clearAllMocks();
-    const { deps, storeCalls, steps } = harness({ axPrimary: true, hasAxBackend: true });
-    const names = steps.map(([name]) => name);
-    expect(names.slice(-2)).toEqual(["reconcileAxTerminalCredentials", "reconcileReportRetries"]);
-
-    await runAll(steps);
-
-    expect(storeCalls).not.toContain("closeOpenSessions");
-    expect(deps.worker.reconcileAxTerminalCredentials).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(deps.worker.reconcileAxTerminalCredentials).mock.invocationCallOrder[0])
-      .toBeLessThan(vi.mocked(reconciliation.reconcileReportRetries).mock.invocationCallOrder[0]!);
-  });
-
-  it("under the 2.9 rollout (docker main backend, AX loaded) closes the non-AX sessions and settles AX terminal credentials too (2.9 R3)", async () => {
-    vi.clearAllMocks();
-    const { deps, storeCalls, steps } = harness({ axPrimary: false, hasAxBackend: true });
-    expect(steps.map(([name]) => name).slice(-2)).toEqual(["reconcileAxTerminalCredentials", "reconcileReportRetries"]);
-
-    await runAll(steps);
-
-    // closeOpenSessions itself skips Sessions with an AX runtime (prisma-store.ts).
-    expect(storeCalls).toEqual(["closeOpenSessions"]);
-    expect(deps.worker.reconcileAxTerminalCredentials).toHaveBeenCalledTimes(1);
   });
 
   it("does no stored-state retention inside reconcile", async () => {
@@ -336,9 +337,8 @@ describe("credential resolver cache (syntax tree, pending injectable assembly)",
 });
 
 /**
- * Post-listen start-up order, still asserted on index.ts text. Turning these
- * into behaviour checks needs the whole block after `startServer(...)` moved
- * into an injectable `startAfterListen`, which D-11 tracks as a separate step.
+ * Retention and credential sweeps still start outside afterListen. D-11 tracks
+ * replacing these remaining wiring checks with behavior tests.
  */
 // Text guard, docs/development/testing.md "只能读文本的守护", group 3.
 describe("post-listen start-up order (text contract, pending startAfterListen)", () => {
@@ -376,19 +376,18 @@ describe("post-listen start-up order (text contract, pending startAfterListen)",
  * review result input hooks handed to the worker (1.2 M8a). A worker built without them runs none of them, silently;
  * index.ts must hand them over, with the process's one set of ports. Syntax tree, like the cache checks above.
  */
-it("hands the private question runtime to the queue Worker when AX was loaded", async () => {
+it("hands the private question runtime to the queue Worker", async () => {
   const source = await readFile(new URL("../apps/server/src/index.ts", import.meta.url), "utf8");
   const factory = source.slice(source.indexOf("const privateReviewQuestions = "), source.indexOf("const worker = "));
   expect(factory).toContain("db: prisma");
-  expect(factory).toContain("axAvailable: Boolean(loadedAxBackend)");
   expect(factory).toContain("gitlab: modulePorts.gitlab");
   const worker = source.slice(source.indexOf("const worker = "), source.indexOf("if (userAuth.enabled)", source.indexOf("const worker = ")));
   expect(worker).toContain("privateQuestions: privateReviewQuestions.worker");
   expect(source).toContain("privateReviewQuestions.questions.retention");
   const app = source.slice(source.indexOf("const app = await createServerApp({"));
-  expect(app).toContain("privateReviewQuestions.privateTasks ? { privateReviewQuestions:");
+  expect(app).toContain("privateReviewQuestions.docker ? { privateReviewQuestions:");
   expect(app).toContain("questions: privateReviewQuestions.questions");
-  expect(app).toContain("privateTasks: privateReviewQuestions.privateTasks");
+  expect(app).toContain("docker: privateReviewQuestions.docker");
 });
 
 describe("review result input hooks (syntax tree)", () => {

@@ -5,7 +5,7 @@ import path from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { DEFAULT_REVIEW_VIEW_CONFIG, DEPRECATED_REVIEW_VIEW_ENV } from "../apps/server/src/config.ts";
+import { DEFAULT_REVIEW_VIEW_CONFIG, DEPRECATED_REVIEW_VIEW_ENV, RETIRED_AX_ENV } from "../apps/server/src/config.ts";
 import { AUTH_CONFIGURABLE_AGENTS } from "../apps/server/src/credential-storage.ts";
 import { settingsRegistry } from "../apps/server/src/settings/catalog.ts";
 import { defineSettingsRegistry, SettingsRegistryError } from "../apps/server/src/settings/registry.ts";
@@ -110,7 +110,7 @@ function environmentVariablesRead(): Set<string> {
   const retired = /const RETIRED_ENV_NAMES[^=]*= \[([\s\S]*?)\n\];/.exec(config);
   expect(retired, "RETIRED_ENV_NAMES moved; update this test").not.toBeNull();
   for (const match of retired![1]!.matchAll(/\["([A-Z0-9_]+)"/g)) names.delete(match[1]!);
-  for (const name of [...DEPRECATED_REVIEW_VIEW_ENV, "HOME", "PATH", "XDG_CACHE_HOME"]) names.delete(name);
+  for (const name of [...DEPRECATED_REVIEW_VIEW_ENV, ...Object.values(RETIRED_AX_ENV), "HOME", "PATH", "XDG_CACHE_HOME"]) names.delete(name);
   return names;
 }
 

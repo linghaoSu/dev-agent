@@ -4,7 +4,7 @@ set -euo pipefail
 umask 077
 
 usage() {
-  printf 'Usage: %s RELEASE_TAG docker|ax DESTINATION_REPOSITORY RECEIPT_FILE\n       %s --verify-only RELEASE_TAG docker|ax\n' "$0" "$0" >&2
+  printf 'Usage: %s RELEASE_TAG docker DESTINATION_REPOSITORY RECEIPT_FILE\n       %s --verify-only RELEASE_TAG docker\n' "$0" "$0" >&2
   exit 2
 }
 verify_only=false
@@ -26,11 +26,7 @@ if [[ "$verify_only" == false ]]; then
   [[ "$destination" == */* && "$destination" != *@* && "${destination##*/}" != *:* &&
      "${destination,,}" != "$registry"* && ! -e "$receipt" ]] || usage
 fi
-case "$backend" in
-  docker) component=runner ;;
-  ax) component=ax-runner ;;
-  *) usage ;;
-esac
+[[ "$backend" == docker ]] || usage
 
 cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 recipe="$(git rev-parse HEAD)"
@@ -57,15 +53,14 @@ commit="$(gh api "repos/$upstream/commits/$tag" --jq '.sha')"
 [[ "$tag" != v0.0.0-dev.* || "$tag" == "v0.0.0-dev.$commit" ]] || exit 1
 gh release download "$tag" --repo "$upstream" --pattern deployment-manifest.json --dir "$temp"
 printf '%s  %s\n' "${asset_digest#sha256:}" "$temp/deployment-manifest.json" | sha256sum --check --status
-base="$(jq -er --arg upstream "$upstream" --arg tag "$tag" --arg commit "$commit" --arg backend "$backend" '
+base="$(jq -er --arg upstream "$upstream" --arg tag "$tag" --arg commit "$commit" '
   select(.version == 1 and .repository == $upstream and .tag == $tag and .commit == $commit)
-  | if $backend == "docker" then .images.runner else .axRunner end
+  | .images.runner
 ' "$temp/deployment-manifest.json")"
-[[ "$commit" =~ ^[a-f0-9]{40}$ && "$base" == "$registry-$component@"* &&
+[[ "$commit" =~ ^[a-f0-9]{40}$ && "$base" == "$registry-runner@"* &&
    "${base#*@}" =~ ^sha256:[a-f0-9]{64}$ ]] || exit 1
 
-core="$(jq -er '.images.runner' "$temp/deployment-manifest.json")"
-inspect_nightly_addon_base "$base" "$temp" "$commit" "https://github.com/$upstream" "$backend" "$core"
+inspect_nightly_addon_base "$base" "$temp" "$commit" "https://github.com/$upstream"
 
 verify_cli_version() {
   local image_ref=$1 version=$2 reported

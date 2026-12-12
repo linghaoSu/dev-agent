@@ -1,3 +1,5 @@
+import { SubstrateReviewDispatcher } from "../apps/server/src/runtime/substrate/review-dispatch.ts";
+import type { SubstrateReviewInput } from "../apps/server/src/runtime/substrate/review-receipt.ts";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -13,7 +15,6 @@ import { enqueueProfileHarvest } from "../apps/server/src/modules/project-profil
 import { projectProfileScope } from "../apps/server/src/project-profile.ts";
 import { taskEnqueuePort } from "../apps/server/src/module-ports.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
-import type { WorkerAxRuntime } from "../apps/server/src/worker.ts";
 import { createEnforceWorker } from "./helpers/enforce-worker.ts";
 import type { BatchExecutionOptions, DockerAgentRunner, RunnerEvents } from "../packages/runner/src/index.ts";
 
@@ -75,10 +76,10 @@ function harvestGitLab(noteBody: string): ProfileHarvestGitLab {
 }
 
 async function setup(options: {
+  native?: boolean;
   noteBody?: string;
   answer?: string;
   modelOverride?: { model: string };
-  ax?: WorkerAxRuntime;
   oauthGateway?: boolean;
   /** consolidation-plan-2026-11 1.3 H5b: the runner throws this instead of answering. */
   runnerError?: string;
@@ -122,43 +123,44 @@ async function setup(options: {
   const workerConfig = config(root);
   const tokens = createProxyTaskTokenService(store);
   const oauthDelivery = createCodexNativeOAuthCredentialDelivery({ config: workerConfig, tokens });
+  const project = { id: PROJECT_ID, pathWithNamespace: "fe/app" };
+  const targetSha = "e".repeat(40);
+  const start = vi.fn();
+  let staged: SubstrateReviewInput | undefined;
+  const substrateReview = options.native ? new SubstrateReviewDispatcher({
+    project, gitlabOrigin: "https://gitlab.example", modelProvider: "codex-native-oauth",
+    allowProjectChangeNotice: true, gitlab: gitlab as never, actors: { start }, runs: { get: async () => undefined },
+    receipts: {
+      stageInput: async (_id, _owner, _run, input) => { staged = input; return true; },
+      stagedInput: async () => staged,
+      result: async () => start.mock.calls.length ? { targetSha, status: "profile-harvest", draft: answer,
+        usage: { input_tokens: 21, cached_input_tokens: 4, output_tokens: 8 } } : undefined,
+    },
+    plan: async () => ({ atespace: "ci", actorTemplate: { atespace: "ci", name: "profile" }, templateVersion: "v1", rules: [] }),
+  }) : undefined;
   const worker = await createEnforceWorker(store, workerConfig, runner, undefined, {
-    harvestGitLab: gitlab, enqueueTask: async () => undefined, ...(options.ax ? { ax: options.ax } : {}),
+    substrateReview, harvestGitLab: gitlab, enqueueTask: async () => undefined,
     ...(options.oauthGateway ? {
       credentialDelivery: oauthDelivery,
       credentialDeliveries: createCredentialDeliveryRegistry([oauthDelivery]),
     } : {}),
   });
   const queued = await enqueueProfileHarvest(
-    { store, gitlab, tasks: taskEnqueuePort({ store, enqueue: async () => undefined }), config: { defaultAgent: "codex" } },
+    { store, gitlab, tasks: taskEnqueuePort({ store, enqueue: async () => undefined,
+      projectSnapshot: options.native ? { substrateChangeNoticeProject: project,
+        gitlab: { getProject: gitlab.getProject, getBranchHeadSha: async () => targetSha } } : undefined }), config: { defaultAgent: "codex" } },
     { state: { projectId: PROJECT_ID, ...(options.modelOverride ? { modelOverride: options.modelOverride } : {}) }, now: new Date() },
   );
   if ("refused" in queued) throw new Error(queued.refused);
   const { task } = queued;
   runningTaskId = task.id;
-  return { store, worker, runner, seen, tokens, taskId: task.id };
+  return { store, worker, runner, seen, tokens, taskId: task.id, start, staged: () => staged };
 }
 
 describe("PROFILE_HARVEST through the worker", () => {
-  it.each(["docker", "ax"] as const)("routes %s harvest through the existing OAuth binding", async (backend) => {
-    const startTask = vi.fn<WorkerAxRuntime["startTask"]>();
-    const workspacePath = "/workspace/.ci-agent-runtime/repositories/platform-input-fixture";
-    const ax = backend === "ax" ? {
-      startTask,
-      prepareProjectInputs: vi.fn(async () => ({
-        workspacePath, writer: { path: `${workspacePath}/harvest-input.json`, writeInput: vi.fn(async () => {}) },
-      })),
-      workspaceConfig: { gitlabUrl: "https://gitlab.example", gitlabToken: "fixture-token", defaultBranch: "main" },
-      db: { $queryRaw: async () => [{ now: new Date() }] },
-    } as unknown as WorkerAxRuntime : undefined;
-    const { store, worker, runner, tokens, taskId } = await setup({ ax, oauthGateway: true });
+  it("routes Docker harvest through the existing OAuth binding", async () => {
+    const { store, worker, runner, tokens, taskId } = await setup({ oauthGateway: true });
     const issue = vi.spyOn(tokens, "issue");
-    startTask.mockImplementation(async input => {
-      // AX records output through its execution checkpoint. The completion
-      // handler reads the saved transcript rather than the optional observer.
-      await store.addLog(input.task.id, "stdout", agentMessage('{"candidates":[],"replies":[]}'));
-      return 0;
-    });
 
     await worker.processTask(taskId);
 
@@ -166,12 +168,29 @@ describe("PROFILE_HARVEST through the worker", () => {
     expect(completed?.status, completed?.errorMessage).toBe("COMPLETED");
     expect(issue).toHaveBeenCalledOnce();
     expect(issue).toHaveBeenCalledWith(expect.objectContaining({ taskId }));
-    const launch = ax ? startTask.mock.calls[0]?.[0].options : vi.mocked(runner.executePrompt).mock.calls[0]?.[0];
+    const launch = vi.mocked(runner.executePrompt).mock.calls[0]?.[0];
     const { token } = await issue.mock.results[0]!.value;
     expect(launch?.env?.CODEX_API_KEY).toBe(token);
     expect(launch?.env).not.toHaveProperty("CODEX_HOME");
     expect(launch?.commandConfig?.overrides).toEqual(expect.arrayContaining(["model_provider=ci_agent_chatgpt_oauth"]));
     expect(await tokens.resolve(token)).toBeUndefined();
+  });
+
+  it("runs scheduled collection in the pinned profile Actor and applies only evidenced proposals", async () => {
+    const { store, worker, runner, taskId, start, staged } = await setup({ native: true, modelOverride: { model: "fixture-model" } });
+    await worker.processTask(taskId);
+    const task = (await store.getTask(taskId))!;
+    expect(task.status, task.errorMessage).toBe("COMPLETED");
+    expect(runner.executePrompt).not.toHaveBeenCalled();
+    expect(start).toHaveBeenCalledOnce();
+    expect(staged()).toMatchObject({ workspaceKind: "project-reference", targetSha: "e".repeat(40),
+      targetBranch: "main", prompt: expect.stringContaining("/run/ci-agent-project-input/harvest-input.json") });
+    expect(JSON.parse(staged()!.profileHarvest!.inputJson)).toMatchObject({ window: { mergeRequests: [12] },
+      comments: [expect.objectContaining({ key: "note:12:9912" })] });
+    expect(await store.listProfileRules(projectProfileScope(PROJECT_ID))).toEqual([
+      expect.objectContaining({ status: "candidate", origin: "harvest_comment" }),
+    ]);
+    expect(harvestResultOf(task.payload)).toMatchObject({ candidatesCreated: 1, droppedEntries: 1, agentRan: true });
   });
 
   it("runs the agent on harvest-input.json mounted at /work and folds its candidates in", async () => {
@@ -201,35 +220,6 @@ describe("PROFILE_HARVEST through the worker", () => {
       lastTaskId: taskId,
       consecutiveFailures: 0,
     });
-  });
-
-  it("gives the ordinary AX Worker's module the runtime-owned input writer", async () => {
-    const workspacePath = "/workspace/repositories/fixture-project-input";
-    const writeInput = vi.fn(async () => undefined);
-    const prepareProjectInputs = vi.fn(async () => ({
-      workspacePath, writer: { path: `${workspacePath}/harvest-input.json`, writeInput },
-    }));
-    const ax = {
-      prepareProjectInputs,
-      workspaceConfig: { gitlabUrl: "https://gitlab.example", gitlabToken: "fixture-token", defaultBranch: "main" },
-      db: { $queryRaw: async () => [{ now: new Date() }] },
-    } as unknown as WorkerAxRuntime;
-    const { store, worker, runner, taskId } = await setup({ ax, noteBody: "LGTM" });
-
-    await worker.processTask(taskId);
-
-    expect(prepareProjectInputs).toHaveBeenCalledOnce();
-    expect(prepareProjectInputs).toHaveBeenCalledWith(expect.objectContaining({
-      task: expect.objectContaining({ id: taskId, trigger: "PROFILE_HARVEST" }),
-      runOwner: expect.any(String),
-    }));
-    expect(writeInput).toHaveBeenCalledOnce();
-    expect(writeInput).toHaveBeenCalledWith(expect.objectContaining({
-      window: expect.objectContaining({ mergeRequests: [12] }),
-    }));
-    expect(await store.getTask(taskId)).toMatchObject({ status: "COMPLETED", workspacePath });
-    expect(runner.executePrompt).not.toHaveBeenCalled();
-    expect(existsSync(path.join(root!, ".profile-harvest", taskId))).toBe(false);
   });
 
   it("launches the agent with the project's harvest model override", async () => {

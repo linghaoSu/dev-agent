@@ -91,6 +91,21 @@ describe("CLI control durable HTTP adapter", () => {
     expect(f.state()).toBe(before); expect(f.state()?.operations).toHaveLength(1);
   });
 
+  it("withdraws the original unsent AX takeover through return and exposes only the terminal reason", async () => {
+    const ax = createTaskControl({ ...launch, backend: "ax", route: { name: "owned-ax", atespace: "owned-space" } }, hash("task-facts"));
+    const f = fixture(reduceTaskControl(ax, { kind: "bind_native", native, initialTurnId: "initial-auto-turn", receiptHash: hash("initial-start") }));
+    expect((await f.post()).statusCode).toBe(200);
+    const returnBody = { opId: firstBody.opId, observedEpoch: 1, connectionId: firstBody.connectionId, kind: "return" };
+    expect((await f.post(returnBody)).json()).toMatchObject({ code: "takeover_withdrawal_unavailable" });
+    f.setState(reduceTaskControl(f.state()!, { kind: "turn_end", nativeHash: taskControlHash(native), turnId: "initial-auto-turn", epoch: 0, status: "completed", receiptHash: hash("auto-end") }));
+    expect((await f.post({ ...returnBody, connectionId: "other-connection" })).json()).toMatchObject({ code: "operation_payload_changed" });
+    const operation = { kind: "takeover", phase: "REJECTED", reason: "withdrawn_by_requester" };
+    expect((await f.post(returnBody)).json()).toMatchObject({ operation, control: { mode: "AUTO", epoch: 1 } });
+    const lookup = await f.app.inject({ method: "GET", url: `/api/tasks/${launch.taskId}/control/operations/${firstBody.opId}` });
+    expect(lookup.json().operation).toEqual({ ...operation, epoch: 1 });
+    expect(lookup.body).not.toContain(firstBody.text);
+  });
+
   it.each(["", " \t\r\n", "\u0000", "\u0003", "\u001b[5n", "\ud800"])("rejects blank, terminal control or invalid UTF-8 text %j without writing", async text => {
     const f = fixture(); const response = await f.post({ ...firstBody, text });
     expect(response.statusCode).toBe(400); expect(f.store.request).not.toHaveBeenCalled(); expect(f.store.get).not.toHaveBeenCalled();

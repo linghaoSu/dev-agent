@@ -1,10 +1,19 @@
 import { createHash } from "node:crypto";
 
-/** Mirrors the private daemon's fixed argv; caller configuration cannot add
- * native processes outside the supported single-thread authority. */
-export function codexControlledNativeCommand(executable: string): string[] {
-  // Must equal NATIVE_ARGS in docker/codex-controlled-bridge.mjs.
-  return [executable, "app-server", "--stdio", "--disable", "multi_agent", "--disable", "plugins", "--disable", "remote_plugin", "--disable", "apps"];
+/** Digest of the bundled daemon that seals both subagent controls. */
+export const CONTROLLED_SINGLE_THREAD_BRIDGE_HASH = "d25d06beefa3fde4eb1738ee4b978039f88147b079875e1f938bca9cf5122e83";
+const SUBAGENT_DISABLED_BRIDGE_HASHES = [CONTROLLED_SINGLE_THREAD_BRIDGE_HASH,
+  "489edc06ed4d6bb9e48049db6d05663b6343c6a687dcb2a6e19bdad1d5d928f7",
+  "6e9ea395c10cf3cd3c5c198a5c5dedbe3f89cc5a6e85510e3fc72e4847e4becd"];
+
+/** Mirrors the fixed daemon argv selected by the execution's original image
+ * pin. Existing executions must still verify their original process command. */
+export function codexControlledNativeCommand(executable: string, bridgeModuleHash: string): string[] {
+  const subagentFence = SUBAGENT_DISABLED_BRIDGE_HASHES.includes(bridgeModuleHash)
+    ? ["--disable", "multi_agent_v2", "-c", "agents.enabled=false"]
+    : [];
+  return [executable, "app-server", "--stdio", "--disable", "multi_agent", ...subagentFence,
+    "--disable", "plugins", "--disable", "remote_plugin", "--disable", "apps"];
 }
 
 /** Private runner primitive. Public TaskControl authorization is a separate gate. */
@@ -42,6 +51,7 @@ export interface CodexBridgeQuietFence {
   threadId: string;
   nativeBirthHash: string;
 }
+export type CodexBridgeStopFence = CodexBridgeQuietFence & { terminalOnly?: true };
 /** Separate business failure stop; it never relabels a native turn completed. */
 export interface CodexBridgeFailureStop { reason: "writer_head_fenced_handoff"; hash: string }
 type CommandBody =
@@ -50,7 +60,7 @@ type CommandBody =
   | { kind: "execution-exit"; executionId: string; requestHash: string }
   | { kind: "initialize" | "thread-start" | "thread-read"; opId: string }
   | { kind: "turn-start"; opId: string; input: string; quietFence?: CodexBridgeQuietFence }
-  | { kind: "shutdown"; opId: string; quietFence: CodexBridgeQuietFence; failure?: CodexBridgeFailureStop }
+  | { kind: "shutdown"; opId: string; quietFence: CodexBridgeStopFence; failure?: CodexBridgeFailureStop }
   | { kind: "turn-interrupt"; opId: string; turnId: string };
 export type CodexBridgeCommand = CommandBody & { version: 1; bindingHash: string };
 
@@ -82,8 +92,8 @@ export interface CodexBridgeStatus {
   operations?: CodexBridgeOperation[];
   /** Metadata from observed native item lifecycles; still requires the whole
    * isolated Linux process census before a tools-quiescent receipt exists. */
-  turnObservation?: { turnId: string; activeToolItems: string[]; unknownNativeRequests: number; unsupportedChildThreads: boolean;
-    turnEnded: boolean; turnEndReceiptHash?: string };
+  turnObservation?: { turnId: string; activeToolItems: string[]; unknownNativeRequests: number; unsupportedChildThreads: boolean; activeChildThreads?: number;
+    turnEnded: boolean; turnEndReceiptHash?: string; terminalStopReady?: true };
   /** A native turn receipt cannot prove that tools stopped writing. */
   toolsQuiescent: false;
   capabilities: { watch: true; takeover: false };
@@ -178,6 +188,9 @@ export class CodexControlledBridgeClient {
         || !Array.isArray(observed.activeToolItems) || observed.activeToolItems.length > 512 || observed.activeToolItems.some(value => typeof value !== "string" || value.length > 256)
         || !Number.isSafeInteger(observed.unknownNativeRequests) || Number(observed.unknownNativeRequests) < 0
         || typeof observed.unsupportedChildThreads !== "boolean" || typeof observed.turnEnded !== "boolean"
+        || (observed.terminalStopReady !== undefined && observed.terminalStopReady !== true)
+        || (observed.activeChildThreads !== undefined && (!Number.isSafeInteger(observed.activeChildThreads)
+          || Number(observed.activeChildThreads) < 0 || Number(observed.activeChildThreads) > 64))
         || (observed.turnEndReceiptHash !== undefined && (typeof observed.turnEndReceiptHash !== "string" || !/^[a-f0-9]{64}$/.test(observed.turnEndReceiptHash)))
         || (observed.turnEnded && observed.turnEndReceiptHash === undefined))) throw new CodexBridgeError("invalid_response");
     } else if (response.kind !== "operation" || response.toolsQuiescent !== false || !operation(response.operation)
@@ -202,14 +215,15 @@ export class CodexControlledBridgeClient {
     if(!/^[A-Za-z0-9_-]{1,128}$/.test(executionId) || !/^[a-f0-9]{64}$/.test(requestHash)) throw new CodexBridgeError("invalid_execution_identity");
     return (await this.send({kind:"execution-exit",executionId,requestHash})).result as CodexBridgeExecutionExit|undefined;
   }
-  shutdown(opId:string,quietFence:CodexBridgeQuietFence,failure?:CodexBridgeFailureStop):Promise<CodexBridgeOperation> {
-    this.assertQuietFence(quietFence);
+  shutdown(opId:string,quietFence:CodexBridgeStopFence,failure?:CodexBridgeFailureStop):Promise<CodexBridgeOperation> {
+    this.assertQuietFence(quietFence, !failure && quietFence?.terminalOnly === true);
     if(failure && (Object.keys(failure).sort().join()!=="hash,reason" || failure.reason!=="writer_head_fenced_handoff"
       || !/^[a-f0-9]{64}$/.test(failure.hash) || quietFence.epoch!==0)) throw new CodexBridgeError("invalid_failure_stop");
     return this.perform({kind:"shutdown",opId,quietFence,...(failure?{failure}:{})});
   }
-  private assertQuietFence(quietFence:CodexBridgeQuietFence):void {
-    if (!quietFence || typeof quietFence !== "object" || Array.isArray(quietFence) || Object.keys(quietFence).sort().join(",") !== "epoch,journalCursor,nativeBirthHash,threadId,turnEndReceiptHash,turnId"
+  private assertQuietFence(quietFence:CodexBridgeQuietFence, terminal = false):void {
+    const keys = terminal ? "epoch,journalCursor,nativeBirthHash,terminalOnly,threadId,turnEndReceiptHash,turnId" : "epoch,journalCursor,nativeBirthHash,threadId,turnEndReceiptHash,turnId";
+    if (!quietFence || typeof quietFence !== "object" || Array.isArray(quietFence) || Object.keys(quietFence).sort().join(",") !== keys
       || !cursor(quietFence.journalCursor) || !Number.isSafeInteger(quietFence.epoch) || quietFence.epoch < 0
       || !/^[a-f0-9]{64}$/.test(quietFence.turnEndReceiptHash) || !/^[a-f0-9]{64}$/.test(quietFence.nativeBirthHash)
       || [quietFence.turnId, quietFence.threadId].some(value => typeof value !== "string" || !value.length || value.length > 256 || /[\u0000-\u001f\u007f]/u.test(value))) throw new CodexBridgeError("invalid_quiet_fence");

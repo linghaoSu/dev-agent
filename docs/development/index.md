@@ -1,6 +1,6 @@
 # Developer handbook
 
-Start with [Architecture](./architecture) to trace a task from GitLab through execution and reporting. Read [AX runtime](./ax-runtime) when a change affects remote workspaces, session ownership, or recovery.
+Start with [Architecture](./architecture) to trace a task from GitLab through execution and reporting. Read [Docker and Substrate](./runtime) when a change affects remote workspaces, session ownership, or recovery.
 
 | If you are changing | Read |
 | --- | --- |

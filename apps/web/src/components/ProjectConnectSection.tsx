@@ -1,5 +1,7 @@
+import { Search, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { Link } from "react-router-dom";
 import {
   PROJECT_CONNECT_STATUS_BATCH,
   ProjectConnectApiError,
@@ -238,7 +240,7 @@ function applyOutcome(item: ProjectConnectPreviewItem, outcome: ProjectConnectRe
 
 /** A row the probe could not decide; keeps the candidate's path so the row stays readable. */
 function unknownItem(candidate: ProjectConnectCandidate, error: string): ProjectConnectPreviewItem {
-  return { id: candidate.id, pathWithNamespace: candidate.pathWithNamespace, webUrl: candidate.webUrl, status: "unknown", missing: [], botAccessLevel: 0, error };
+  return { ...candidate, status: "unknown", missing: [], botAccessLevel: 0, error };
 }
 
 /** Gate failures come back with empty path/url; fill them from the candidate list. */
@@ -246,6 +248,7 @@ function withCandidate(item: ProjectConnectPreviewItem, candidate: ProjectConnec
   if (!candidate) return item;
   return {
     ...item,
+    ...(candidate.name ? { name: candidate.name } : {}),
     pathWithNamespace: item.pathWithNamespace || candidate.pathWithNamespace,
     webUrl: item.webUrl || candidate.webUrl,
     error: item.error ?? (item.status === "unknown" ? UNKNOWN_CODE_LABELS[item.code ?? ""] ?? item.code : undefined),
@@ -373,13 +376,21 @@ export function formatScanAge(iso: string, now: number): string {
 export function ProjectConnectSection({
   onSummary,
   gitlabUserId,
+  picker = false,
+  onConnectingChange,
+  onConnected,
+  initialProjectId,
 }: {
+  picker?: boolean;
+  initialProjectId?: number;
+  onConnectingChange?: (running: boolean) => void;
+  onConnected?: () => void;
   /** "已配置 N/M" for the group heading; empty until 扫描已接入 has run. */
   onSummary?: (text: string) => void;
   /** Scopes the 已接入 scan cache to the signed-in user; no cache without it. */
   gitlabUserId?: number;
 }) {
-  const [pattern, setPattern] = useState("");
+  const [pattern, setPattern] = useState(initialProjectId?.toString() ?? "");
   const [inputError, setInputError] = useState<string | null>(null);
   const [candidates, setCandidates] = useState<ProjectConnectCandidates | null>(null);
   const [page, setPage] = useState(0);
@@ -388,7 +399,21 @@ export function ProjectConnectSection({
   const [probing, setProbing] = useState<Set<number>>(new Set());
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<ProjectConnectApiError | Error | null>(null);
-  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [selected, setSelected] = useState(new Map<number, ProjectConnectPreviewItem>());
+  const [retryAt, setRetryAt] = useState(0);
+  const cooling = retryAt > Date.now();
+
+  useEffect(() => {
+    if (!retryAt) return;
+    const timer = window.setTimeout(() => setRetryAt(0), Math.max(0, retryAt - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [retryAt]);
+
+  const noteRetry = useCallback((error: Error) => {
+    if (error instanceof ProjectConnectApiError && error.retryAfterSeconds) {
+      setRetryAt(Date.now() + error.retryAfterSeconds * 1000);
+    }
+  }, []);
   const [showConnected, setShowConnected] = useState(false);
   const [confirm, setConfirm] = useState<{ ids: number[]; retry: boolean } | null>(null);
   /** Where 解除接入 was launched from decides where its outcome / error is shown. */
@@ -430,6 +455,7 @@ export function ProjectConnectSection({
   const retryRef = useRef<HTMLButtonElement>(null);
   const connectRef = useRef<HTMLButtonElement>(null);
   const requestSeq = useRef(0);
+  const requestedPattern = useRef("");
   const mounted = useRef(true);
 
   useEffect(() => {
@@ -487,9 +513,9 @@ export function ProjectConnectSection({
   const sslLabel = sslVerification ? "SSL 校验" : "不校验 SSL（http 部署）";
 
   const load = useCallback((raw: string) => {
-    // Empty = `*`; the UI never sends an empty pattern.
-    const next = raw.trim() || "*";
-    if (!previewGate.current.begin()) return;
+    const next = raw.trim();
+    if (!next || cooling || !previewGate.current.begin()) return;
+    requestedPattern.current = next;
     const seq = ++requestSeq.current;
     setInputError(null);
     setError(null);
@@ -497,27 +523,22 @@ export function ProjectConnectSection({
     setDisconnectResults(new Map());
     setRunSummary(null);
     setSubmitError(null);
-    setShowConnected(false);
+    setShowConnected(true);
     setLoading(true);
     setPreviewBusy(true);
-    void fetchProjectConnectCandidates(next)
+    void fetchProjectConnectCandidates(next, 1)
       .then((data) => {
         if (seq !== requestSeq.current) return;
-        const projects = [...data.projects].sort((a, b) => a.pathWithNamespace.localeCompare(b.pathWithNamespace));
-        setCandidates({ ...data, projects });
+        setCandidates(data);
         setPage(0);
-        // A fresh listing starts with an empty probe cache and an empty
-        // selection: a stale id from a previous pattern must not travel into
-        // the confirm dialog, and selection is filled in per page once probed.
         setStatuses(new Map());
         setProbing(new Set());
-        setSelected(new Set());
       })
       .catch((caught: unknown) => {
         if (seq !== requestSeq.current) return;
         const failure = caught instanceof Error ? caught : new Error(String(caught));
         setCandidates(null);
-        setSelected(new Set());
+        noteRetry(failure);
         // Input-shaped problems go under the field; everything else is a notice.
         if (failure instanceof ProjectConnectApiError && (failure.code === "invalid_pattern" || failure.status === 404 || failure.status === 403 || failure.code === "project_archived")) {
           setInputError(failure.message);
@@ -531,17 +552,51 @@ export function ProjectConnectSection({
         previewGate.current.end();
         if (!previewGate.current.busy) setPreviewBusy(false);
       });
-  }, []);
+  }, [cooling, noteRetry]);
+
+  useEffect(() => {
+    const next = pattern.trim();
+    if (!next || next === requestedPattern.current || previewBusy || running || oauthMissing || cooling) return;
+    const timer = window.setTimeout(() => load(next), 300);
+    return () => window.clearTimeout(timer);
+  }, [pattern, previewBusy, running, oauthMissing, cooling, load]);
+
+  const loadMore = async () => {
+    if (candidates?.nextPage === undefined || cooling || !previewGate.current.begin()) return;
+    const seq = requestSeq.current;
+    setError(null);
+    setPreviewBusy(true);
+    try {
+      const data = await fetchProjectConnectCandidates(candidates.pattern, candidates.nextPage);
+      if (!mounted.current || seq !== requestSeq.current) return;
+      const previous = candidates.projects;
+      const seen = new Set(previous.map((candidate) => candidate.id));
+      const newProjects = data.projects.filter((candidate) => !seen.has(candidate.id));
+      const projects = [...previous, ...newProjects];
+      if (picker) projects.sort((left, right) => (left.matchRank ?? 2) - (right.matchRank ?? 2));
+      setCandidates({ ...data, projects });
+      if (!picker && newProjects.length) setPage(Math.floor(previous.length / PAGE_SIZE));
+    } catch (caught) {
+      if (!mounted.current || seq !== requestSeq.current) return;
+      const failure = caught instanceof Error ? caught : new Error(String(caught));
+      noteRetry(failure);
+      setError(failure);
+    } finally {
+      previewGate.current.end();
+      if (mounted.current) setPreviewBusy(false);
+    }
+  };
 
   const allCandidates = candidates?.projects ?? [];
   const pageCount = Math.max(1, Math.ceil(allCandidates.length / PAGE_SIZE));
   const safePage = Math.min(page, pageCount - 1);
-  const pageCandidates = useMemo(() => allCandidates.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE), [allCandidates, safePage]);
+  const pageCandidates = useMemo(
+    () => picker ? allCandidates : allCandidates.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE),
+    [allCandidates, picker, safePage],
+  );
 
   /**
-   * Probe the given candidates (≤ PAGE_SIZE) and merge into the cache. Rows
-   * that were never probed before default to selected when non-configured, so
-   * 全选 / 接入 mean "this page's probed, non-configured projects".
+   * Probe only the visible rows, retaining explicit selections on other pages.
    */
   const probe = useCallback(async (list: ProjectConnectCandidate[]) => {
     if (list.length === 0) return;
@@ -557,10 +612,10 @@ export function ProjectConnectSection({
         return next;
       });
       setSelected((current) => {
-        const next = new Set(current);
+        const next = new Map(current);
         for (const item of items) {
-          if (item.status === "unconfigured" || item.status === "partial") next.add(item.id);
-          else next.delete(item.id);
+          if (item.status !== "unconfigured" && item.status !== "partial") next.delete(item.id);
+          else if (next.has(item.id)) next.set(item.id, item);
         }
         return next;
       });
@@ -593,9 +648,9 @@ export function ProjectConnectSection({
   const probedItems = useMemo(() => items.filter((item): item is ProjectConnectPreviewItem => item !== null), [items]);
   const connectedItems = useMemo(() => probedItems.filter((item) => item.status === "configured"), [probedItems]);
   const connectableItems = useMemo(() => probedItems.filter((item) => item.status === "unconfigured" || item.status === "partial"), [probedItems]);
-  // 全选 / 接入 only ever act on this page's probed, connectable rows; configured and unknown rows are not selectable.
+  // Select all applies to the page. The confirmation includes explicit selections across fetched pages.
   const visibleItems = connectableItems;
-  const selectedItems = useMemo(() => connectableItems.filter((item) => selected.has(item.id)), [connectableItems, selected]);
+  const selectedItems = [...selected.values()];
   // "Needs another run" = the GitLab work failed OR the audit row was not
   // persisted. Re-running is idempotent on GitLab and re-attempts the audit,
   // so it is the recovery path for both.
@@ -621,9 +676,10 @@ export function ProjectConnectSection({
   );
 
   const toggle = (id: number, on: boolean) => {
+    const item = statuses.get(id);
     setSelected((current) => {
-      const next = new Set(current);
-      if (on) next.add(id);
+      const next = new Map(current);
+      if (on && item) next.set(id, item);
       else next.delete(id);
       return next;
     });
@@ -631,9 +687,9 @@ export function ProjectConnectSection({
 
   const toggleVisible = (on: boolean) => {
     setSelected((current) => {
-      const next = new Set(current);
+      const next = new Map(current);
       for (const item of visibleItems) {
-        if (on) next.add(item.id);
+        if (on) next.set(item.id, item);
         else next.delete(item.id);
       }
       return next;
@@ -673,7 +729,7 @@ export function ProjectConnectSection({
       return next;
     });
     setSelected((current) => {
-      const next = new Set(current);
+      const next = new Map(current);
       for (const item of items) if (item.status === "ok") next.delete(item.id);
       return next;
     });
@@ -682,6 +738,7 @@ export function ProjectConnectSection({
 
   const run = async (ids: number[]) => {
     setRunning(true);
+    onConnectingChange?.(true);
     setInFlight(new Set(ids));
     setSubmitError(null);
     setRunSummary(null);
@@ -713,6 +770,7 @@ export function ProjectConnectSection({
         collected.push(...chunkResults);
         for (const [id, item] of applyConnectResults(chunkResults)) merged.set(id, item);
       }
+      if (collected.some((item) => item.status === "ok" && item.audit?.recorded)) onConnected?.();
       if (collected.length > 0) {
         // The summary describes the last run; carried-over failures from earlier
         // batches are counted separately so a green batch can't hide them.
@@ -738,9 +796,10 @@ export function ProjectConnectSection({
       // still waiting on a retry, the retry button is the next action.
       const anyPending = failure !== null
         || [...merged.values()].some((item) => item.status !== "ok" || item.audit?.recorded === false);
-      window.setTimeout(() => (anyPending ? retryRef : matchRef).current?.focus({ preventScroll: true }), 0);
+      window.setTimeout(() => (anyPending ? retryRef.current : matchRef.current ?? inputRef.current)?.focus({ preventScroll: true }), 0);
     } finally {
       setRunning(false);
+      onConnectingChange?.(false);
       setInFlight(new Set());
     }
   };
@@ -766,7 +825,7 @@ export function ProjectConnectSection({
         next.delete(item.id);
         return next;
       });
-      setSelected((current) => { const next = new Set(current); next.delete(item.id); return next; });
+      setSelected((current) => { const next = new Map(current); next.delete(item.id); return next; });
       // Row status is refreshed in place from a fresh connect-status probe.
       const candidate: ProjectConnectCandidate = { id: item.id, pathWithNamespace: item.pathWithNamespace, webUrl: item.webUrl };
       const [fresh] = await probeStatuses([candidate]);
@@ -855,6 +914,8 @@ export function ProjectConnectSection({
   const pageProbing = pageCandidates.some((candidate) => probing.has(candidate.id));
   const busy = running || disconnecting.size > 0;
   const overSelect = selectedItems.length > MAX_CONNECT_PROJECTS;
+  const visibleProjectIds = new Set(pageCandidates.map(({ id }) => id));
+  const resultOverview = [...(results?.values() ?? [])].filter((result) => picker || !visibleProjectIds.has(result.id));
 
   if (oauthMissing) {
     return (
@@ -869,9 +930,10 @@ export function ProjectConnectSection({
     <>
       <div aria-busy={loading || undefined} className="settings-card repo-card">
         <div className="repo-bar">
-          <label className="repo-label" htmlFor="repo-pattern">
-            匹配模式<span className="sr-only">：项目路径、URL、ID 或含 * 的模式</span>
+          <label className={picker ? "sr-only" : "repo-label"} htmlFor="repo-pattern">
+            搜索项目<span className="sr-only">：项目名、命名空间、路径、URL、ID 或通配符</span>
           </label>
+          {picker && <Search aria-hidden="true" className="repo-search-icon" size={14} />}
           <input
             aria-describedby={inputError ? "repo-err repo-hint" : "repo-hint"}
             aria-invalid={inputError ? "true" : "false"}
@@ -880,20 +942,18 @@ export function ProjectConnectSection({
             disabled={running}
             id="repo-pattern"
             onChange={(event) => {
-              setPattern(event.currentTarget.value);
+              const text = event.currentTarget.value;
+              setPattern(text);
               setInputError(null);
-              // Editing abandons the in-flight listing's RESULT (its rows would
-              // land under a pattern the operator no longer sees) but not the
-              // request: 匹配 stays disabled via previewBusy until it settles.
-              if (loading) { requestSeq.current += 1; setLoading(false); }
-              // A table from a previous pattern must not stay confirmable under
-              // the new text (whether or not a newer match is in flight); the
-              // operator re-matches to see what the current text selects.
-              if (candidates && (event.currentTarget.value.trim() || "*") !== candidates.pattern && !running) {
+              setError(null);
+              if (text.trim() !== requestedPattern.current) {
+                requestedPattern.current = "";
+                if (loading) { requestSeq.current += 1; setLoading(false); }
+              }
+              if (candidates && text.trim() !== candidates.pattern && !running) {
                 requestSeq.current += 1;
                 setCandidates(null);
                 setStatuses(new Map());
-                setSelected(new Set());
                 setResults(null);
                 setDisconnectResults(new Map());
                 setRunSummary(null);
@@ -905,24 +965,25 @@ export function ProjectConnectSection({
                 if (!loading && !previewBusy && !running) load(pattern);
               }
             }}
-            placeholder="group/project、https://gitlab.example/group/project、1234 或 sample-infra/*"
+            placeholder="项目名、命名空间、完整路径、URL、ID 或 group/*"
             ref={inputRef}
             spellCheck={false}
-            type="text"
+            type={picker ? "search" : "text"}
             value={pattern}
           />
-          <button className="btn" disabled={loading || previewBusy || running} onClick={() => load(pattern)} ref={matchRef} type="button">
-            匹配
-          </button>
+          {!picker && <button className="btn" disabled={!pattern.trim() || loading || previewBusy || running || cooling} onClick={() => load(pattern)} ref={matchRef} type="button">
+            搜索
+          </button>}
         </div>
-        <p className="sc-hint repo-hint" id="repo-hint">
-          留空或输入 * 匹配你可配置的全部项目；* 匹配任意字符（含 /），不区分大小写；不含 * 时按 URL / 数字 ID / 完整路径精确解析。匹配后按每页 {PAGE_SIZE} 项列出，并只检测当前页的状态。
+        <p className={picker && (candidates || otherError || loading) ? "sr-only" : "sc-hint repo-hint"} id="repo-hint">
+          仅搜索你有权配置且未归档的项目。支持关键词、完整路径、项目 URL、数字 ID 和通配符 *。只检测当前页的状态。
         </p>
+        {cooling && <p className="sc-hint repo-hint" role="status">GitLab 限流，等待结束后可以重试。</p>}
         {inputError ? <p className="sc-err repo-err" id="repo-err" role="alert">{inputError}</p> : null}
         <div aria-live="polite" className="repo-summary">
-          {candidates && counts.total > 0 ? (
+          {candidates && counts.total > 0 && picker ? <span>已找到 {counts.total} 个项目</span> : candidates && counts.total > 0 ? (
             <>
-              <span>匹配 <b>{counts.total}</b> 个项目</span>
+              <span>已加载 <b>{counts.total}</b> 个项目</span>
               <span>本页已配置 <b>{counts.configured}</b></span>
               <span>部分配置 <b>{counts.partial}</b></span>
               <span>未配置 <b>{counts.unconfigured}</b></span>
@@ -943,12 +1004,6 @@ export function ProjectConnectSection({
           </div>
         ) : null}
 
-        {candidates?.truncated ? (
-          <div className="notice warning repo-notice" role="status">
-            <svg aria-hidden="true" fill="none" height="14" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" viewBox="0 0 24 24" width="14"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z" /><path d="M12 9v4M12 17h.01" /></svg>
-            <span>已达列表上限 {CANDIDATE_LIMIT} 项，请缩小模式；未列出的项目不会被接入。</span>
-          </div>
-        ) : null}
         {otherError ? (
           <div className="notice error repo-notice" role="alert">
             <svg aria-hidden="true" fill="none" height="14" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" viewBox="0 0 24 24" width="14"><circle cx="12" cy="12" r="10" /><path d="m15 9-6 6M9 9l6 6" /></svg>
@@ -960,12 +1015,16 @@ export function ProjectConnectSection({
                   : "获取项目失败："}
               {otherError.message}
             </span>
+            <button className="btn" disabled={previewBusy || running || cooling} onClick={() => candidates?.nextPage ? void loadMore() : load(pattern)} type="button">重试搜索</button>
           </div>
         ) : null}
         {candidates && !loading && counts.total === 0 ? (
           <div className="empty-state repo-empty">
             <div className="empty-title">没有匹配的项目</div>
-            <div className="empty-hint">换个模式，或确认你在目标项目中拥有 Maintainer / Owner 权限。</div>
+            <div className="empty-hint">{candidates.nextPage === undefined ? "换个关键词，或确认你在目标项目中拥有 Maintainer / Owner 权限。" : "当前已加载的页没有匹配项。"}</div>
+            {candidates.nextPage !== undefined ? (
+              <button className="btn" disabled={previewBusy || busy || cooling} onClick={() => void loadMore()} type="button">加载下一页</button>
+            ) : null}
           </div>
         ) : null}
 
@@ -989,15 +1048,15 @@ export function ProjectConnectSection({
                     </th>
                     <th scope="col">项目</th>
                     <th scope="col">状态</th>
-                    <th scope="col">缺失项</th>
-                    <th scope="col">机器人</th>
+                    <th className="repo-missing" scope="col">缺失项</th>
+                    <th className="repo-bot" scope="col">机器人</th>
                     <th className="repo-actions-h" scope="col">操作</th>
                   </tr>
                 </thead>
                 <tbody>
                   {pageCandidates.map((candidate) => {
                     const item = statuses.get(candidate.id);
-                    if (!item) return <PendingRow candidate={candidate} key={candidate.id} />;
+                    if (!item) return <PendingRow candidate={candidate} key={candidate.id} picker={picker} query={candidates.pattern} />;
                     if (item.status === "configured" && !showConnected) return null;
                     return (
                       <ProjectRow
@@ -1010,6 +1069,8 @@ export function ProjectConnectSection({
                         sslLabel={sslLabel}
                         item={item}
                         key={item.id}
+                        picker={picker}
+                        query={candidates.pattern}
                         result={results?.get(item.id)}
                         running={inFlight.has(item.id)}
                         selected={selected.has(item.id)}
@@ -1020,7 +1081,7 @@ export function ProjectConnectSection({
                       />
                     );
                   })}
-                  {connectedItems.length > 0 ? (
+                  {!picker && connectedItems.length > 0 ? (
                     <tr className="repo-fold-row">
                       <td className="repo-fold-cell" colSpan={6}>
                         <button
@@ -1038,60 +1099,103 @@ export function ProjectConnectSection({
               </table>
             </div>
 
-            <nav aria-label="分页" className="repo-pager">
+            {picker ? (
+              candidates.nextPage !== undefined && (
+                <button className="btn repo-picker-more" disabled={busy || previewBusy || cooling} onClick={() => void loadMore()} type="button">
+                  {previewBusy ? "加载中…" : "加载更多"}
+                </button>
+              )
+            ) : <nav aria-label="分页" className="repo-pager">
               <button className="btn" disabled={safePage === 0 || busy} onClick={() => setPage(safePage - 1)} type="button">上一页</button>
               <span aria-live="polite" className="repo-pager-info">
-                第 {safePage + 1}/{pageCount} 页 · 共 {counts.total} 项{pageProbing ? " · 检测中…" : ""}
+                第 {safePage + 1} 页 · 已加载 {counts.total} 项{previewBusy ? " · 加载中…" : pageProbing ? " · 检测中…" : ""}
               </span>
-              <button className="btn" disabled={safePage >= pageCount - 1 || busy} onClick={() => setPage(safePage + 1)} type="button">下一页</button>
-            </nav>
+              <button
+                className="btn"
+                disabled={busy || previewBusy || cooling || (safePage >= pageCount - 1 && candidates.nextPage === undefined)}
+                onClick={() => safePage < pageCount - 1 ? setPage(safePage + 1) : void loadMore()}
+                type="button"
+              >
+                下一页
+              </button>
+            </nav>}
+          </>
+        ) : null}
 
-            {runSummary ? (
-              <div aria-live="polite" className={`notice repo-notice repo-results${failedIds.length > 0 ? " warning" : " success"}`} role="status">
-                <svg aria-hidden="true" fill="none" height="14" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" viewBox="0 0 24 24" width="14"><circle cx="12" cy="12" r="10" /><path d="m8.5 12.5 2.5 2.5 4.5-5" /></svg>
-                <span>
-                  本次 {runSummary.total} 个项目：成功 {runSummary.ok} · 部分失败 {runSummary.partial} · 失败 {runSummary.failed}
-                  {runSummary.auditFailed > 0 ? ` · ${runSummary.auditFailed} 个项目审计写入失败` : " · 已写入审计（repo_connect）"}
-                  {(() => {
-                    const carried = carriedOverFailures(failedIds, runSummary.needsRetry);
-                    return carried > 0 ? ` · 另有 ${carried} 个此前失败的项目未重试` : "";
-                  })()}
-                  {runSummary.auditFailed > 0 ? " · 重试会重新写入审计" : ""}
-                  {failedIds.length > 0 ? " · 失败原因见各项目行内说明" : ""}
-                </span>
-                {failedIds.length > 0 ? retryButton : null}
-              </div>
-            ) : null}
-            {submitError ? (
-              <div className="notice error repo-notice" role="alert">
-                <svg aria-hidden="true" fill="none" height="14" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" viewBox="0 0 24 24" width="14"><circle cx="12" cy="12" r="10" /><path d="m15 9-6 6M9 9l6 6" /></svg>
-                <span>{submitError.startsWith("解除接入失败") ? submitError : `接入请求失败：${submitError}`}</span>
-                {/* No run summary to host the button (the very first chunk
-                    failed), yet failure rows from earlier runs still need
-                    their retry entry — audit-only failures show as 已配置 and
-                    cannot be re-ticked, so this is their only way back. */}
-                {!runSummary && failedIds.length > 0 ? retryButton : null}
-              </div>
-            ) : null}
+        {runSummary ? (
+          <div aria-live="polite" className={`notice repo-notice repo-results${failedIds.length > 0 ? " warning" : " success"}`} role="status">
+            <svg aria-hidden="true" fill="none" height="14" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" viewBox="0 0 24 24" width="14"><circle cx="12" cy="12" r="10" /><path d="m8.5 12.5 2.5 2.5 4.5-5" /></svg>
+            <span>
+              本次 {runSummary.total} 个项目：成功 {runSummary.ok} · 部分失败 {runSummary.partial} · 失败 {runSummary.failed}
+              {runSummary.auditFailed > 0 ? ` · ${runSummary.auditFailed} 个项目审计写入失败` : " · 已写入审计（repo_connect）"}
+              {(() => {
+                const carried = carriedOverFailures(failedIds, runSummary.needsRetry);
+                return carried > 0 ? ` · 另有 ${carried} 个此前失败的项目未重试` : "";
+              })()}
+              {runSummary.auditFailed > 0 ? " · 重试会重新写入审计" : ""}
+              {failedIds.length > 0 ? " · 失败原因见项目结果" : ""}
+            </span>
+            {failedIds.length > 0 ? retryButton : null}
+          </div>
+        ) : null}
+        {resultOverview.length > 0 && (
+          <ul className="repo-other-results">
+            {resultOverview.map((result) => (
+              <li key={result.id}>
+                <strong>{result.pathWithNamespace ?? `项目 ${result.id}`}</strong> · {result.status === "ok" ? "接入成功" : "接入未完成"}
+                {result.error ? ` · ${result.error}` : ""}
+                {picker && result.status !== "failed" && (
+                  <> · <Link to={`/profile/${result.id}/connection`}>{result.status === "ok" ? "检查首评审" : "检查缺失项"}</Link></>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+        {submitError ? (
+          <div className="notice error repo-notice" role="alert">
+            <svg aria-hidden="true" fill="none" height="14" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" viewBox="0 0 24 24" width="14"><circle cx="12" cy="12" r="10" /><path d="m15 9-6 6M9 9l6 6" /></svg>
+            <span>{submitError.startsWith("解除接入失败") ? submitError : `接入请求失败：${submitError}`}</span>
+            {/* No run summary to host the button (the very first chunk
+                failed), yet failure rows from earlier runs still need
+                their retry entry — audit-only failures show as 已配置 and
+                cannot be re-ticked, so this is their only way back. */}
+            {!runSummary && failedIds.length > 0 ? retryButton : null}
+          </div>
+        ) : null}
 
-            <div className="repo-foot">
+        {((candidates && counts.total > 0) || selectedItems.length > 0) && (
+          <div className="repo-foot">
+            <div className="repo-selection">
               <span aria-live="polite" className="repo-selected">
                 已选 {selectedItems.length} 个项目{overSelect ? `（单次最多接入 ${MAX_CONNECT_PROJECTS} 个）` : ""}
               </span>
-              <button
-                className="btn btn-primary"
-                disabled={selectedItems.length === 0 || overSelect || running || previewBusy}
-                onClick={() => setConfirm({ ids: selectedItems.map((item) => item.id), retry: false })}
-                ref={connectRef}
-                type="button"
-              >
-                {running ? "接入中…" : "接入所选仓库"}
-              </button>
+              {selectedItems.length > 0 && (
+                <button
+                  aria-label="清空已选"
+                  className={picker ? "repo-clear-selection" : "btn"}
+                  disabled={running}
+                  onClick={() => { setSelected(new Map()); inputRef.current?.focus({ preventScroll: true }); }}
+                  title="清空已选"
+                  type="button"
+                >
+                  {picker ? <X aria-hidden="true" size={13} /> : "清空已选"}
+                </button>
+              )}
             </div>
-          </>
-        ) : null}
+            <button
+              className="btn btn-primary"
+              disabled={selectedItems.length === 0 || overSelect || running || previewBusy}
+              onClick={() => setConfirm({ ids: selectedItems.map((item) => item.id), retry: false })}
+              ref={connectRef}
+              type="button"
+            >
+              {running ? "接入中…" : picker ? "接入所选项目" : "接入所选仓库"}
+            </button>
+          </div>
+        )}
       </div>
 
+      {!picker && <>
       <details className="sc-fold repo-connected">
         <summary>
           已接入的仓库
@@ -1227,13 +1331,15 @@ export function ProjectConnectSection({
         </div>
       </details>
 
+      </>}
+
       {confirm ? (
         <ConnectConfirmDialog
           botUsername={botUsername}
           eventLabels={eventLabels}
           hookUrl={hookUrl}
           sslLabel={sslLabel}
-          items={confirm.ids.map((id) => statuses.get(id)).filter((item): item is ProjectConnectPreviewItem => Boolean(item))}
+          items={confirm.ids.map((id) => statuses.get(id) ?? selected.get(id)).filter((item): item is ProjectConnectPreviewItem => Boolean(item))}
           retry={confirm.retry}
           onClose={() => {
             setConfirm(null);
@@ -1261,10 +1367,27 @@ export function ProjectConnectSection({
   );
 }
 
-function ProjectLink({ item }: { item: Pick<ProjectConnectPreviewItem, "pathWithNamespace" | "webUrl"> }) {
+function highlightMatch(text: string, query: string) {
+  const normalized = text.toLowerCase();
+  const term = query.toLowerCase().split(/[/*\s]+/).filter(Boolean).find((word) => normalized.includes(word));
+  if (!term) return text;
+  const start = normalized.indexOf(term);
+  const end = start + term.length;
+  return <>{text.slice(0, start)}<mark>{text.slice(start, end)}</mark>{text.slice(end)}</>;
+}
+
+function ProjectLink({ item, compact = false, query = "" }: {
+  item: Pick<ProjectConnectPreviewItem, "pathWithNamespace" | "webUrl" | "name">; compact?: boolean; query?: string;
+}) {
+  const namespace = item.pathWithNamespace.slice(0, Math.max(0, item.pathWithNamespace.lastIndexOf("/")));
+  const source = compact ? namespace : item.pathWithNamespace;
+  const name = item.name || item.pathWithNamespace;
   return (
     <a className="repo-link" href={item.webUrl} rel="noopener noreferrer" target="_blank" title={`在 GitLab 中打开 ${item.pathWithNamespace}`}>
-      <span className="repo-path-t mono">{item.pathWithNamespace}</span>
+      <span className="repo-project-label">
+        <span className="repo-path-t">{highlightMatch(name, query)}</span>
+        {item.name && source ? <small className="mono">{highlightMatch(source, query)}</small> : null}
+      </span>
       <ExternalIcon />
       <span className="sr-only">（在 GitLab 中打开）</span>
     </a>
@@ -1281,7 +1404,7 @@ export function ProjectConnectionBadge({ status }: { status: ProjectConnectStatu
 }
 
 /** Row for a candidate whose page probe has not answered yet: path is known, status is a skeleton. */
-function PendingRow({ candidate }: { candidate: ProjectConnectCandidate }) {
+function PendingRow({ candidate, picker, query }: { candidate: ProjectConnectCandidate; picker: boolean; query: string }) {
   return (
     <tr className="repo-row is-pending" data-status="pending">
       <td className="repo-check">
@@ -1289,7 +1412,7 @@ function PendingRow({ candidate }: { candidate: ProjectConnectCandidate }) {
           <input aria-label={`选择 ${candidate.pathWithNamespace}（检测中）`} checked={false} disabled readOnly type="checkbox" />
         </label>
       </td>
-      <td className="repo-path"><ProjectLink item={candidate} /></td>
+      <td className="repo-path"><ProjectLink compact={picker} item={candidate} query={picker ? query : ""} /></td>
       <td className="repo-status">
         <span className="st busy"><span aria-hidden="true" className="sdot" />检测中…</span>
       </td>
@@ -1310,6 +1433,8 @@ function ProjectRow({
   hookUrl,
   sslLabel,
   item,
+  picker,
+  query,
   result,
   running,
   selected,
@@ -1326,6 +1451,8 @@ function ProjectRow({
   hookUrl: string | undefined;
   sslLabel: string;
   item: ProjectConnectPreviewItem;
+  picker: boolean;
+  query: string;
   result?: ProjectConnectResult;
   running: boolean;
   selected: boolean;
@@ -1363,7 +1490,7 @@ function ProjectRow({
         </label>
       </td>
       <td className="repo-path">
-        <ProjectLink item={item} />
+        <ProjectLink compact={picker} item={item} query={picker ? query : ""} />
         {unknown && item.error ? <div className="repo-step bad repo-unknown-why"><span className="rs-k">原因</span><span>{item.error}</span></div> : null}
         {steps.length > 0 ? (
           <div aria-label={stepsLabel} className="repo-steps" role="list">
@@ -1384,6 +1511,7 @@ function ProjectRow({
         ) : (
           <ProjectConnectionBadge status={item.status} />
         )}
+        {picker && unknown && <button className="btn repo-conn-retry" disabled={disabled} onClick={onRetry} type="button">重试</button>}
       </td>
       <td className="repo-missing">
         {item.missing.length === 0 ? (
@@ -1409,17 +1537,41 @@ function ProjectRow({
 }
 
 /** Shared <dialog> lifecycle: open as modal on mount, focus cancel, close on unmount. */
-function useModalDialog() {
+function useModalDialog(initialFocus?: string) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog || dialog.open) return;
     dialog.showModal();
-    cancelRef.current?.focus();
+    ((initialFocus ? dialog.querySelector<HTMLElement>(initialFocus) : null) ?? cancelRef.current)?.focus();
     return () => dialog.close();
-  }, []);
+  }, [initialFocus]);
   return { dialogRef, cancelRef };
+}
+
+export function ProjectConnectPicker({ onClose, onConnected, initialProjectId }: {
+  onClose: () => void; onConnected?: () => void; initialProjectId?: number;
+}) {
+  const { dialogRef, cancelRef } = useModalDialog("#repo-pattern");
+  const [connecting, setConnecting] = useState(false);
+  const close = () => { if (!connecting) onClose(); };
+  return (
+    <dialog
+      aria-labelledby="project-connect-picker-title"
+      className="skill-dialog repo-picker"
+      onCancel={(event) => { event.preventDefault(); close(); }}
+      ref={dialogRef}
+    >
+      <header className="skill-dialog-head">
+        <h2 id="project-connect-picker-title">接入项目</h2>
+        <button aria-label="关闭接入项目" className="skill-dialog-close" disabled={connecting} onClick={close} ref={cancelRef} type="button">×</button>
+      </header>
+      <div className="repo-picker-body">
+        <ProjectConnectSection initialProjectId={initialProjectId} picker onConnectingChange={setConnecting} onConnected={onConnected} />
+      </div>
+    </dialog>
+  );
 }
 
 /**

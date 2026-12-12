@@ -60,9 +60,9 @@ export function mergeTaskGroups(...lists: TaskGroup[][]): TaskGroup[] {
   return [...byKey.values()].sort(compareTaskGroups);
 }
 
-/** Whether a group expands into child rows. A task with no MR or issue is its own row. */
+/** Older summaries (and pages that cannot resolve visibility) retain their disclosure. */
 export function isExpandableGroup(group: TaskGroup): boolean {
-  return group.kind !== "task";
+  return group.kind !== "task" && group.expandable !== false;
 }
 
 /** Names of the project-level triggers, for their group rows and lone rows. */

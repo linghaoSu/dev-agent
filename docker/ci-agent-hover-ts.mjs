@@ -202,12 +202,13 @@ function positionOf(starts, pos) {
 
 /** TypeScript may enumerate parent directories through include or extends. Each
  * AX snapshot exposes only its own tree and the bundled compiler's libraries. */
-function snapshotSystem(ts, root) {
+function snapshotSystem(ts, root, followWorkspaceDependencyLinks = false) {
   const { sys } = ts;
   const lib = dirname(ts.getDefaultLibFilePath({}));
   const absolute = (path) => resolve(root, path);
   const inside = (path) => path === root || path.startsWith(root + sep);
-  const allowedFile = (path) => inside(path) || (dirname(path) === lib && /^lib(?:\.[\w-]+)*\.d\.ts$/.test(path.slice(lib.length + 1)));
+  const allowed = (path) => inside(path) || (dirname(path) === lib && /^lib(?:\.[\w-]+)*\.d\.ts$/.test(path.slice(lib.length + 1)));
+  const allowedFile = (path) => allowed(path) && (!followWorkspaceDependencyLinks || allowed(sys.realpath(path)));
   const entries = (path) => {
     const dir = absolute(path);
     if (!inside(dir)) {
@@ -217,6 +218,7 @@ function snapshotSystem(ts, root) {
       return { files: [], directories: root.startsWith(prefix) ? [root.slice(prefix.length).split(sep)[0]] : [] };
     }
     try {
+      if (followWorkspaceDependencyLinks && !inside(sys.realpath(dir))) return { files: [], directories: [] };
       const files = [], directories = [];
       for (const item of readdirSync(dir, { withFileTypes: true })) {
         if (item.isFile()) files.push(item.name);
@@ -231,7 +233,8 @@ function snapshotSystem(ts, root) {
     ...sys,
     fileExists: (path) => allowedFile(absolute(path)) && sys.fileExists(absolute(path)),
     readFile: (path) => allowedFile(absolute(path)) ? sys.readFile(absolute(path)) : undefined,
-    directoryExists: (path) => (inside(absolute(path)) || absolute(path) === lib) && sys.directoryExists(absolute(path)),
+    directoryExists: (path) => (inside(absolute(path)) || absolute(path) === lib) && sys.directoryExists(absolute(path))
+      && (!followWorkspaceDependencyLinks || inside(sys.realpath(absolute(path))) || sys.realpath(absolute(path)) === lib),
     getDirectories: (path) => entries(path).directories,
     realpath: (path) => allowedFile(absolute(path)) ? sys.realpath(absolute(path)) : absolute(path),
     readDirectory: (path, extensions, excludes, includes, depth) => inside(absolute(path))
@@ -241,18 +244,49 @@ function snapshotSystem(ts, root) {
 }
 
 /**
+ * A native workspace uses the compiler image's Volar. Read project tsconfig
+ * data, including extends, without loading plugins or package entry points.
+ */
+export function parseNativeVueConfig(ts, core, sys, configPath, vueTarget) {
+  let requiresPlugin = false;
+  let invalid = false;
+  const host = {
+    ...sys, writeFile: undefined,
+    readFile(path) {
+      const content = sys.readFile(path);
+      if (content === undefined || path.endsWith("/package.json")) return content;
+      const read = ts.parseConfigFileTextToJson(path, content);
+      if (read.error || !read.config || typeof read.config !== "object" || Array.isArray(read.config)) {
+        invalid = true;
+        return undefined;
+      }
+      const options = read.config.vueCompilerOptions ?? {};
+      if (options.plugins !== undefined && (!Array.isArray(options.plugins) || options.plugins.length !== 0)) requiresPlugin = true;
+      // Explicit target also keeps Volar from resolving runtime package entries.
+      const target = typeof options.target === "number" && Number.isFinite(options.target) ? options.target : vueTarget;
+      return JSON.stringify({ ...read.config, vueCompilerOptions: { ...options, target, plugins: [] } });
+    },
+  };
+  const parsed = core.createParsedCommandLine(ts, host, configPath);
+  if (requiresPlugin) throw new Error("原生 Vue 类型信息不支持项目加载自定义语言服务插件");
+  if (invalid) throw new Error("原生 Vue 类型信息无法解析项目的 TypeScript 配置");
+  return parsed;
+}
+
+/**
  * One side of the MR (head or base): its own TypeScript, project discovery
  * by nearest tsconfig.json (following solution-style references), and one
  * LanguageService per project.
  */
 export class Side {
-  constructor(dir, fallbackDir, wantVue = false, bundledOnly = false) {
+  constructor(dir, fallbackDir, wantVue = false, bundledOnly = false, nativeVueWorkspace = false, nativeVueProbe) {
     this.dir = realpathSync(dir);
-    const loaded = loadTypescript(bundledOnly ? undefined : this.dir, fallbackDir);
+    const loaded = loadTypescript(bundledOnly || nativeVueWorkspace ? undefined : this.dir, fallbackDir);
     if (!loaded) throw new Error("找不到 typescript");
     this.ts = loaded.ts;
     this.tsFrom = loaded.from;
-    this.sys = bundledOnly ? snapshotSystem(this.ts, this.dir) : this.ts.sys;
+    this.sys = bundledOnly || nativeVueWorkspace ? snapshotSystem(this.ts, this.dir, nativeVueWorkspace) : this.ts.sys;
+    this.nativeVueWorkspace = nativeVueWorkspace;
     this.bundledOnly = bundledOnly;
     this.parsed = new Map();
     this.services = new Map();
@@ -268,7 +302,11 @@ export class Side {
     /** Volar, when the request has `.vue` files and the repo brings it; `vueProblem` says why not otherwise. */
     this.vue = undefined;
     if (wantVue && !bundledOnly) {
-      const vue = loadVue(this.dir);
+      const vue = loadVue(nativeVueWorkspace ? fallbackDir : this.dir);
+      if (nativeVueWorkspace) {
+        this.vueTarget = this.nativeVueTarget(nativeVueProbe ? dirname(this.abs(nativeVueProbe)) : this.dir);
+        if (this.vueTarget === undefined || !vue?.core) throw new Error("原生 Vue 类型信息需要已准备的 Vue 工作区和固定工具链");
+      }
       if (vue?.core) this.vue = vue;
       else this.vueProblem = vue?.unsupported
         ? `不支持的 @vue/language-core 版本 ${vue.unsupported}（需要 2.1 及以上）`
@@ -280,6 +318,16 @@ export class Side {
     return join(this.dir, path);
   }
 
+  nativeVueTarget(directory) {
+    for (let dir = directory; dir === this.dir || dir.startsWith(this.dir + sep); dir = dirname(dir)) {
+      const content = this.sys.readFile(join(dir, "node_modules", "vue", "package.json"));
+      const version = content && JSON.parse(content).version;
+      const match = typeof version === "string" && /^(2|3)\.(\d+)\./.exec(version);
+      if (match) return Number(`${match[1]}.${match[2]}`);
+      if (dir === this.dir) return undefined;
+    }
+  }
+
   parse(configPath) {
     const cached = this.parsed.get(configPath);
     if (cached) return cached;
@@ -287,7 +335,9 @@ export class Side {
     let parsed;
     if (this.vue) {
       // Same as vue-tsc: `.vue` (and vueCompilerOptions.extensions) become root files, `vueOptions` is attached.
-      parsed = this.vue.core.createParsedCommandLine(ts, ts.sys, configPath);
+      parsed = this.nativeVueWorkspace
+        ? parseNativeVueConfig(ts, this.vue.core, this.sys, configPath, this.nativeVueTarget(dirname(configPath)) ?? this.vueTarget)
+        : this.vue.core.createParsedCommandLine(ts, ts.sys, configPath);
     } else {
       const read = ts.readConfigFile(configPath, this.sys.readFile);
       parsed = ts.parseJsonConfigFileContent(read.config ?? {}, this.sys, dirname(configPath), undefined, configPath);
@@ -361,7 +411,7 @@ export class Side {
       host.getCompilationSettings = () => options;
       const resolutionCache = ts.createModuleResolutionCache(host.getCurrentDirectory(), (name) => name, project.options);
       host.resolveModuleNameLiterals = (literals, containingFile, redirected, options) =>
-        literals.map((literal) => ts.resolveModuleName(literal.text, containingFile, options, ts.sys, resolutionCache, redirected));
+        literals.map((literal) => ts.resolveModuleName(literal.text, containingFile, options, this.nativeVueWorkspace ? sys : ts.sys, resolutionCache, redirected));
       // Same wiring as @vue/typescript-plugin. The sync callback must read the
       // real file: host.getScriptSnapshot is about to be decorated to return
       // the generated TS of a .vue file.
@@ -2406,13 +2456,21 @@ export function extract(request) {
 
   let t = Date.now();
   const bundledOnly = request.bundledOnly === true;
-  const head = new Side(request.head.dir, request.fallbackTypescript, wantVue, bundledOnly);
-  const base = request.base ? new Side(request.base.dir, request.fallbackTypescript, wantVue, bundledOnly) : undefined;
+  const nativeVueWorkspace = request.nativeVueWorkspace === true;
+  if (nativeVueWorkspace && bundledOnly) throw new Error("Vue workspace and bundled-only extraction cannot be combined");
+  const nativeSide = (side) => {
+    const probe = nativeVueWorkspace ? side.files.find(file => isVuePath(file.path))?.path : undefined;
+    return new Side(side.dir, request.fallbackTypescript, nativeVueWorkspace ? Boolean(probe) : wantVue,
+      bundledOnly, nativeVueWorkspace, probe);
+  };
+  const head = nativeSide(request.head);
+  const base = request.base ? nativeSide(request.base) : undefined;
   head.cacheRoot = request.cacheRoot;
   if (base) base.cacheRoot = request.cacheRoot;
   timing.loadMs = Date.now() - t;
   result.typescript = { version: head.ts.version, from: head.tsFrom };
-  if (head.vue) result.vue = { version: head.vue.version };
+  const vue = head.vue ?? (nativeVueWorkspace ? base?.vue : undefined);
+  if (vue) result.vue = { version: vue.version };
   const prefixes = [head.dir, request.head.dir, ...extraPrefixes];
   if (base) prefixes.push(base.dir, request.base.dir);
   const rewrite = makePathRewriter(prefixes);

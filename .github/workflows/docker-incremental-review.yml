@@ -53,11 +53,12 @@ concurrency:
 jobs:
   incremental-review:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 18
     strategy:
       fail-fast: false
       matrix:
-        scenario: [indexed, missing-head, codegraph, opencode]
+        # Pull each pinned image once. The standard runner handles three independent scenarios.
+        scenario: [indexed, codegraph]
     env:
       FIXTURE_RUNNER_IMAGE: ${{ matrix.scenario == 'codegraph' && 'ghcr.io/linghaosu/dev-agent-runner@sha256:28cf535ac9cf9c5b8c548108a392e4e84f8f68acd0aa8dbbfb8fefe5468688c1' || 'ghcr.io/linghaosu/dev-agent-runner@sha256:6e97d40c77eb98bb42ee6de032f66992ea54b14cb9cc568e0dbe1c54cd6d814b' }}
     services:
@@ -65,6 +66,7 @@ jobs:
         image: ghcr.io/linghaosu/dev-agent-postgres@sha256:3138f3b65ca2ed72ecc7ba70f13a83e9afaf201aa27b4a557212153d3f7248b7
         env:
           POSTGRES_PASSWORD: fixture
+          POSTGRES_DB: review_fixture
         ports:
           - 5432/tcp
         options: >-
@@ -85,15 +87,21 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: '26'
-      - name: Prepare database and isolated runner
+      - name: Prepare databases and isolated runner
+        id: prepare
         env:
-          DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+          DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/review_fixture
           SCENARIO: ${{ matrix.scenario }}
         run: |
           set -euo pipefail
           pnpm install --frozen-lockfile
           pnpm --filter @ci-agent/server prisma:generate
           pnpm --filter @ci-agent/server exec prisma migrate deploy
+          if [[ "$SCENARIO" == indexed ]]; then
+            docker exec "$POSTGRES_CONTAINER" createdb -U postgres -T review_fixture missing_head
+            docker exec "$POSTGRES_CONTAINER" createdb -U postgres -T review_fixture opencode
+          fi
           docker pull --platform linux/amd64 "$FIXTURE_RUNNER_IMAGE"
           fixture="$RUNNER_TEMP/incremental-review-image"
           mkdir -p "$fixture"
@@ -108,15 +116,27 @@ jobs:
           COPY codex-responses-fixture.mjs ax-native-codegraph-config.mjs /opt/incremental-fixture/
           RUN if [ "$SCENARIO" = codegraph ]; then install -m 0644 /opt/incremental-fixture/ax-native-codegraph-config.mjs /opt/ci-agent/; fi
           DOCKERFILE
-          if [[ "$SCENARIO" == opencode ]]; then
-            host=$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')
-            bash fixtures/incremental-review-parity/build-opencode-image.sh docker-incremental-review:fixture docker-incremental-review:fixture "$host"
-            echo "OPENCODE_REVIEW_HOST=$host" >> "$GITHUB_ENV"
-          fi
           echo "INCREMENTAL_FIXTURE_IMAGE=$(docker image inspect --format '{{.Id}}' docker-incremental-review:fixture)" >> "$GITHUB_ENV"
-      - name: Exercise driver push and verify exact re-review
+      - name: Verify ${{ matrix.scenario }} re-review
         env:
-          DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres
+          DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/review_fixture
           REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports[6379] }}
           SCENARIO: ${{ matrix.scenario }}
         run: pnpm exec tsx fixtures/incremental-review-parity/docker.mts "$SCENARIO"
+      - name: Verify missing-head fallback
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' && matrix.scenario == 'indexed' }}
+        env:
+          DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/missing_head
+          REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports[6379] }}/1
+        run: pnpm exec tsx fixtures/incremental-review-parity/docker.mts missing-head
+      - name: Verify stock OpenCode re-review
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' && matrix.scenario == 'indexed' }}
+        env:
+          DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/opencode
+          REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports[6379] }}/2
+        run: |
+          set -euo pipefail
+          host=$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')
+          bash fixtures/incremental-review-parity/build-opencode-image.sh docker-incremental-review:fixture docker-incremental-review:opencode "$host"
+          INCREMENTAL_FIXTURE_IMAGE=$(docker image inspect --format '{{.Id}}' docker-incremental-review:opencode)
+          OPENCODE_REVIEW_HOST="$host" pnpm exec tsx fixtures/incremental-review-parity/docker.mts opencode

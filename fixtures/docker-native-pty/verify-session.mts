@@ -275,7 +275,7 @@ async function verifyDurableOwnerTurn(interruptOwner = false): Promise<void> {
   const gate = enforceSessionGate(durableStore, durableConfig);
   const workspaceProvider = interruptOwner ? new WorkspaceProvider(durableConfig) : undefined;
   const durableSessions = new SessionManager(durableStore, durableConfig, durableRunner, workspaceProvider,
-    gate.resolveCredentialAttribution, gate.credentialScopeGate, undefined, undefined, undefined, undefined,
+    gate.resolveCredentialAttribution, gate.credentialScopeGate, undefined, undefined, undefined,
     createDockerSessionCredentialOwner(db));
   const bot = new GitLabClient({ baseUrl: durableConfig.gitlabUrl, token: "fixture-bot" });
   const durableApp = await createEnforceServerApp({ config: durableConfig, store: durableStore, runner: durableRunner,

@@ -1,4 +1,6 @@
-# AX runtime
+# Archived AX runtime
+
+> Historical design and incident notes. AX was retired. For current deployments use [Docker and Substrate](./runtime). Paths and commands below describe the retired implementation.
 
 AX runs remote workspaces and agent processes. The server selects a backend, dispatches commands through the AX client and Guest interface, and records the execution identity for recovery. Docker remains a supported backend.
 
@@ -25,6 +27,8 @@ An explicit AX Control `GetTask` observation can verify a running pinned Actor t
 
 For a running Actor with a matching pinned template, AX Control can also identify the exact current Worker and Worker pod. A caller can use these identifiers with the existing strict stop RPC after authorizing cleanup and recording its operation ID. AX Control rechecks the physical identity during the stop. Retirement requires the saved matching stop receipt. For a stopped Task pinned to a borrowed template, Control retires only the exact Task record and preserves the template for its owner.
 
+An off-cluster backend can use the single-tenant read-only Substrate service in `scripts/ax-provenance-reader.cjs`. A Worker lookup carries the original Task's Actor coordinates and requires the same authenticated tenant. The reader checks the current assignment before and after fetching the Worker. It only returns the Worker name, UID and pod UID. AX Control still checks these identities during the strict stop and stores the physical stop receipt.
+
 When a closed paired Session never dispatched its Workspace or Credential Guest process, cleanup first asks Control for an exact pristine retirement receipt. Substrate confirms the original suspended Actor has never advanced past its birth and holds no Worker allocation or owned storage. The Session saves that receipt before removing the matching Task record. The borrowed template remains with its owner and a Guest that already ran still requires its strict stop receipt.
 
 The live AX Session owner can explicitly read its generated workspace template through the same `GetTask` endpoint. New Sessions record the original native Task generation before staging the Workspace. AX Control derives the expected template from that Task generation and verifies the active template UID and launch shape. The response contains the template reference and UID. AX Control withholds the descriptor when the template carries ambient credentials, an unexpected mount, or a different launch. The application checks its existing Session ownership before and after the read and requires the original recorded Task generation.
@@ -35,9 +39,21 @@ An AX prewarm can hold a worker before the agent starts. The idle sandbox sweep 
 
 An ordinary provider review whose writer was released with a saved physical stop receipt becomes eligible for the existing terminal TTL. The sweep verifies the original Task generation and matching Control receipt before retiring the Task and its generated template. It clears the local route only after AX confirms removal and keeps the physical receipt for audit.
 
-For a controlled Codex startup that fails before the first execution checkpoint, the sweep checks the saved creation intent against the sandbox. It retires a failed sandbox and suspends a matching sandbox that started after the caller lost its response. A task that reached controlled execution still requires its execution stop evidence.
+The controlled Codex bridge owns one root thread for commands, reports and token usage. When the bundled launch policy enables Codex subagents, they may run in its session tree. The bridge reads their metadata from its fixed native process, checks both parent fields and the shared session ID, and traces ownership to the root. Child turns must name an owned root turn. The journal stores private child lifecycle evidence without child output or usage, and the normal root report and usage path continues to use only root notifications. Pending ownership reads, active child turns and unfinished tool items block the quiet fence even after the root turn ends. Takeover and cleanup also require their own process, turn and stop receipts. A retained execution verifies the original executable and arguments from its runner image pin.
+
+The bridge can retry the first ownership read up to three times while the native process is live. It retries when Codex 0.174 reports the exact thread as not loaded or returns the exact empty-header error for that child's new rollout file. The recorder opens a new rollout before writing its session header. The bridge still requires a successful ownership read before accepting child events or allowing handoff. A failed refresh of a known child, any other read error or a timeout keeps the runtime unconfirmed. The private diagnostic records the read purpose, attempt, bounded error classification and whether a retry was scheduled. [Codex 0.174 thread read](https://github.com/openai/codex/blob/2d42293d1d32079068f1e4ed8aa70fdbf146ec01/codex-rs/app-server/src/request_processors/thread_processor.rs#L3275-L3304) · [Codex 0.174 rollout writer](https://github.com/openai/codex/blob/2d42293d1d32079068f1e4ed8aa70fdbf146ec01/codex-rs/rollout/src/recorder.rs#L1856-L1896)
+
+Codex 0.174 uses the same `subAgentActivity` `interacted` notification for queue-only messages and messages that can start a new child turn. A subsequent idle read does not prove the child has consumed the message. When delivery remains unconfirmed, the bridge withholds the quiet fence used for takeover. An AX task with a final AUTO turn can seal its observed result and request a terminal-only stop after all known child turns and writers end. This seal cannot authorize a new turn. AX confirms the native and owning process exits and checks the post-stop process census before releasing reservations or reporting the result.
+
+For a controlled Codex startup that fails before the first execution checkpoint, the sweep checks the saved creation intent against the sandbox. It retires a failed sandbox and suspends a matching sandbox that started after the caller lost its response. A task that reached controlled execution still requires stop evidence.
+
+When strict backend stop is enabled, terminal cleanup can stop a failed Codex merge request review whose first automatic turn was acknowledged and whose credential was served by the server proxy. The saved launch, first turn, dedicated Actor, template, Worker, pod, and two reservations must all match. The cleanup releases both reservations atomically with the matching physical stop receipt. It preserves the failure, existing usage, and server-owned credential, and does not submit a turn or record a model result. If the Substrate Worker lookup is unavailable, the sweeper keeps both reservations without sending a stop request. If the stop reply is lost, the sweeper reads the receipt for the original operation ID without submitting a second request.
 
 ## Routing and sessions
+
+The task provenance reader uses tenant and Actor-scoped methods. Worker administration
+uses the [native Substrate snapshot](../operations/environment-variables.md#substrate-workerpool-observation).
+Remove the retired AX Worker relay and its dedicated Kubernetes credentials when upgrading.
 
 For deployment cache prewarming, use a dedicated SandboxConfig labeled
 `ate.dev/deployment-prewarm: "true"` with the pinned Runner digest as its image.
@@ -51,6 +67,12 @@ while the same pull continues. Its lifetime ends when the prewarm request
 changes, the config is removed, or the daemon shuts down. Require a successful
 prewarm for the exact digest and request annotation on every target worker
 before switching the application release.
+
+The patched atelet uses HTTP/1.1 for OCI pulls from `ghcr.io`, including
+redirects to its layer storage. This keeps TLS certificate verification,
+registry authentication, and the transport for other registries unchanged.
+The hosted check uses an empty cache to unpack the released Runner and verifies
+the executable in the layer that previously failed during download.
 
 See [Environment variables](../operations/environment-variables) for `RUNNER_BACKEND` and `RUNNER_AX_PROJECTS`. Consult the [roadmap](../roadmap) for feature coverage. For interactive changes, verify login, first attach, WebSocket reconnect, resize, close, and expiration separately. Restarting the control plane and losing the underlying remote sandbox have different recovery outcomes.
 

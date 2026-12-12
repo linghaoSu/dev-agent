@@ -47,6 +47,7 @@ export interface ReviewViewPrepareDeps {
   tasks: TaskEnqueuePort;
   runHoverContainer: ReviewViewHoverDeps["run"];
   hoverDiffs: ReviewViewHoverDiffStore | undefined;
+  deferHoverUntilPublished?: boolean;
   /** 原 `this.preparation.enqueueTask`。 */
   enqueueTask?: ((taskId: string) => Promise<void>) | undefined;
   /** 原 `this.preparation.reviewViewHover`（测试注入用），没给时用 computeReviewViewHover。 */
@@ -289,6 +290,8 @@ async function enqueueReviewViewHover(deps: ReviewViewPrepareDeps, task: Task, p
       await computeReviewViewHoverIn(deps, task, { viewId: prepared.view.id, viewTaskId: task.id, projectId: prepared.view.projectId, workspacePath: prepared.workspacePath, diff: prepared.diff });
       return;
     }
+    // Native receipts bind to the final diff and a READY producer, never to a temporary file.
+    if (deps.deferHoverUntilPublished) return;
     const ref = reviewViewHoverDiffRef(prepared.view, task, task.id);
     if (!ref) return;
     const usePostgres = savedRunnerRoute(task) === "ax";

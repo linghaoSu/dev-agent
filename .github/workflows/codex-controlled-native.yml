@@ -1,0 +1,45 @@
+name: Verify controlled Codex thread ownership
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/codex-controlled-native.yml"
+      - "docker/codex-controlled-bridge.mjs"
+      - "docker/runner.Dockerfile"
+      - "packages/runner/src/codex-controlled-bridge.ts"
+      - "tests/codex-controlled-bridge.test.ts"
+      - "tests/helpers/codex-responses-fixture.mjs"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  controlled-codex-native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+      - run: pnpm install --frozen-lockfile
+      - name: Exercise the pinned native Codex with a loopback provider
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^ARG CODEX_CLI_VERSION=//p' docker/runner.Dockerfile)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          fixture="$(mktemp -d "$RUNNER_TEMP/controlled-codex.XXXXXX")"
+          npm install --prefix "$fixture" --no-save --no-package-lock "@openai/codex@$version"
+          executable="$(node --input-type=module -e '
+            import { resolveCodexControlledNative } from "./docker/codex-controlled-image-pins.mjs";
+            process.stdout.write(resolveCodexControlledNative(process.argv[1], "amd64"));
+          ' "$fixture/node_modules/@openai/codex")"
+          test -x "$executable"
+          test "$("$executable" --version)" = "codex-cli $version"
+          printf 'Testing Codex CLI %s\n' "$version"
+          CODEX_CONTROLLED_BRIDGE_TEST_EXECUTABLE="$executable" pnpm exec vitest run tests/codex-controlled-bridge.test.ts -t 'real Codex|pinned Codex'

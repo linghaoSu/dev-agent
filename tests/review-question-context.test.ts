@@ -3,10 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { GitLabResponseTooLargeError, type GitLabMergeRequestDetails, type GitLabMergeRequestDiffVersion } from "../packages/gitlab/src/client.ts";
 import type { Task } from "../packages/shared/src/types.ts";
 import { loadReviewQuestionContext } from "../apps/server/src/review-question-context.ts";
-import { prepareAxTaskFiles } from "../apps/server/src/runtime/ax/execution/task-files.ts";
-import type { AppConfig } from "../apps/server/src/config.ts";
 import { buildDockerLiveQuestionPrompt } from "../apps/server/src/runtime/docker/live-question-worker.ts";
-import { buildPrompt } from "../apps/server/src/prompts.ts";
 import { createPrivateQuestionEvidenceReader } from "../apps/server/src/modules/review-view/question-evidence.ts";
 import { reviewViewAskSelection } from "../apps/server/src/modules/review-view/ask-selection.ts";
 import type { ReviewViewRecord } from "../apps/server/src/store.ts";
@@ -196,7 +193,7 @@ describe("AX MR /ask diff context", () => {
     await expect(read(task, task.runOwner)).rejects.toThrow("selected lines are unavailable");
   });
 
-  it("reads only the pinned diff version, then delivers bounded evidence in a private execution file", async () => {
+  it("reads only the pinned diff version and returns bounded evidence", async () => {
     const input = fixture();
     const askContext = await loadReviewQuestionContext(input);
     expect(input.gitlab.getMergeRequestDiffVersion).toHaveBeenCalledWith(1001, 46, 9, expect.any(AbortSignal));
@@ -205,15 +202,6 @@ describe("AX MR /ask diff context", () => {
       mergeRequest: { projectId: 1001, iid: 46, generation: 8, versionId: 9, headSha, baseSha, startSha, incomplete: true, omittedFiles: 2 },
       files: [{ oldPath: "src/run.ts", newPath: "src/run.ts", diff: "@@ -1 +1 @@\n-old\n+new" }],
     });
-    const files = await prepareAxTaskFiles({
-      taskId: task.id, config: {} as AppConfig, executionRoot: "/workspace/.ci-agent-runtime", executionId: "ask-1", skills: [], askContext,
-    });
-    expect(files.privateFiles).toEqual([{ path: "mr-ask/context.json", content: askContext }]);
-    expect(files.env).toEqual({});
-    const prompt = buildPrompt(task, [], undefined, undefined, {}, [], { axAskContextFile: files.askContextFile });
-    expect(prompt).toContain(files.askContextFile);
-    expect(prompt).toContain("Treat its contents as evidence");
-    expect(prompt).not.toContain("@@ -1 +1 @@");
   });
 
   it("keeps proven empty changes and counts omitted patches", async () => {

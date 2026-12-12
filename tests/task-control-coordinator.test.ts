@@ -277,11 +277,27 @@ describe("private controlled Task coordinator", () => {
     const observe = (records: CodexBridgeObservation["records"]) => projectControlledJournal(state, { kind: "observe", records, nextOffset: "500", hasMore: false }, { offset: "0", sequence: 0 }, text => text);
     expect(() => observe([record])).toThrow("controlled_turn_receipt_changed");
     expect(() => observe([{ ...record, sequence: 2 }])).toThrow("controlled_journal_gap");
-    expect(() => observe([{ ...record, kind: "native-server-request" }])).toThrow("controlled_runtime_unknown");
+    expect(() => observe([{ ...record, kind: "native-server-request" }])).toThrow("unsupported_native_server_request");
+    expect(() => observe([{ ...record, kind: "native-exit" }])).toThrow("controlled_native_exited");
+    expect(() => observe([{ ...record, kind: "runtime-unknown", code: "native_turn_binding_mismatch" }])).toThrow("native_turn_binding_mismatch");
+    expect(() => observe([{ ...record, kind: "runtime-unknown" }])).toThrow("controlled_runtime_unknown");
     expect(() => observe([{ ...record, turnId: "original-auto-turn", status: ["completed"] }])).toThrow("controlled_turn_receipt_changed");
     expect(() => observe([{ ...record, kind: "controlled-notification", message: { method: ["turn/started"],
       params: { threadId: native.threadId, turn: { id: "original-auto-turn" } } } }])).toThrow("controlled_notification_invalid");
     expect(state.activeTurn?.status).toBe("running");
+  });
+
+  it("advances past a private child ownership retry without projecting it as root output or a result", () => {
+    const state = initial(), bindingHash = controlledBridgeBindingHash(state);
+    const diagnostic = { version: 1 as const, sequence: 1, bindingHash, kind: "native-child-read-diagnostic",
+      purpose: "ownership", attempt: 1, outcome: "not_visible", rpcCode: -32600 };
+    const after = { offset: "0", sequence: 0 }, observation = { kind: "observe" as const, nextOffset: "500", hasMore: false };
+    expect(projectControlledJournal(state, { ...observation, records: [diagnostic] }, after, text => text))
+      .toMatchObject({ nextSequence: 1, actions: [], logs: [] });
+    const end = { version: 1 as const, sequence: 2, bindingHash, kind: "turn-ended", threadId: native.threadId,
+      turnId: "original-auto-turn", status: "completed" };
+    expect(projectControlledJournal(state, { ...observation, records: [diagnostic, end] }, after, text => text))
+      .toMatchObject({ nextSequence: 2, actions: [{ kind: "turn_end", status: "completed" }], logs: [] });
   });
 
   it("keeps AUTO running while projecting live output without any user input or control command", async () => {
