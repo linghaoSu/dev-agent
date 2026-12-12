@@ -9399,14 +9399,16 @@ a.actor-badge:hover .actor-name {
 .skill-detail-mkt { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; color: var(--text-faint); font-size: 12px; }
 .skill-detail-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .skill-detail { display: grid; grid-template-columns: minmax(0, 1fr) 340px; align-items: start; gap: 24px; }
-.skill-side { display: grid; gap: 20px; }
+.skill-package-detail { gap: 14px; }
+.skill-package-detail .artifact-feedback:empty { display: none; }
+#skill-detail-bindings h3 { scroll-margin-block-start: 16px; }
 
 .skill-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 16px; padding: 14px 20px; }
 .skill-detail-facts {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 2fr) repeat(3, minmax(0, 1fr));
   gap: 0 16px;
-  margin: 8px 0 16px;
+  margin: 0;
 }
 .skill-detail-facts > div { padding: 11px 0; min-width: 0; border-top: 1px solid var(--border); }
 .skill-detail-facts dt { color: var(--text-muted); font-size: 12px; }
@@ -9418,8 +9420,23 @@ a.actor-badge:hover .actor-name {
 .skill-detail-secondary { margin-top: 16px; }
 .skill-detail-secondary > summary { cursor: pointer; color: var(--text-muted); }
 .skill-detail-secondary-body { display: grid; gap: 10px; margin-top: 10px; }
-@media (max-width: 420px) {
-  .skill-detail-facts { grid-template-columns: 1fr; }
+@media (max-width: 900px) {
+  .app-shell:has(.skill-package-detail) { height: 100dvh; overflow: hidden; }
+  .workspace:has(.skill-package-detail) { min-height: 0; overflow: hidden; }
+  .view-scroll:has(.skill-package-detail) { overflow: auto; }
+  .skill-package-detail { gap: 10px; }
+  .skill-detail-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .skill-detail-facts > div { padding-block: 8px; }
+  #skill-detail-bindings h3 { scroll-margin-block-start: min(16dvh, 128px); }
+}
+@media (max-width: 600px) {
+  .skill-detail-facts { grid-template-columns: minmax(0, 1fr); }
+  .skill-detail-facts > div { display: grid; align-items: baseline; grid-template-columns: 64px minmax(0, 1fr); }
+  .skill-detail-facts dd { margin: 0; }
+  .skill-detail-facts dd code { font-size: 12px; }
+  .skill-detail-title { min-width: min(100%, 280px); }
+  .skill-detail-content .skill-item { padding: 10px 12px; }
+  .skill-detail-content .skill-bind-entry { padding-block: 10px; row-gap: 5px; }
   .skill-detail-content .skill-bind-entry { padding-inline: 0; }
 }
 
@@ -9670,7 +9687,6 @@ a.actor-badge:hover .actor-name {
 
 @media (max-width: 1180px) {
   .skill-detail { grid-template-columns: minmax(0, 1fr); }
-  .skill-side { grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); grid-row: 1; }
 }
 
 @media (max-width: 960px) {
