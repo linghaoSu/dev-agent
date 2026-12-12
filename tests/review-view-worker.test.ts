@@ -8,6 +8,7 @@ import Fastify from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { DEFAULT_REVIEW_VIEW_CONFIG, defaultReviewViewHoverConfig, type AppConfig } from "../apps/server/src/config.ts";
+import { planHoverTargets } from "../apps/server/src/modules/review-view/hover-index.ts";
 import type { ReviewViewHoverDeps, ReviewViewHoverInput } from "../apps/server/src/modules/review-view/hover.ts";
 import { setOauthUser } from "../apps/server/src/http/gitlab-user-auth.ts";
 import { registerReviewViewRoutes } from "../apps/server/src/modules/review-view/http/views.ts";
@@ -23,7 +24,6 @@ import { InMemoryStore } from "../apps/server/src/store.ts";
 import type { WorkerPreparationDependencies } from "../apps/server/src/worker.ts";
 import { createEnforceWorker, type HoverPrewarmTestHook } from "./helpers/enforce-worker.ts";
 import type { ModulePorts } from "../apps/server/src/ports/capability-module.ts";
-import type { ScopedAxToolRun } from "../apps/server/src/ports/container-exec.ts";
 import { reviewViewHoverLaneHandler, resumeReviewViewHover } from "../apps/server/src/modules/review-view/hover-lane.ts";
 import type { DockerAgentRunner, RunnerEvents } from "../packages/runner/src/index.ts";
 import { taskEnqueuePort } from "../apps/server/src/module-ports.ts";
@@ -131,6 +131,8 @@ async function setup(
     /** Runs when the view agent starts, before it answers (§19.2: what the row already has). */
     onViewRun?: () => Promise<void>;
     failHoverEnqueue?: boolean;
+    nativeViewHover?: HoverPrewarmTestHook["nativeViewHover"];
+    substrateReview?: WorkerPreparationDependencies["substrateReview"];
     hoverDiffPostgres?: HoverPrewarmTestHook["hoverDiffPostgres"];
   } = {},
 ) {
@@ -203,6 +205,8 @@ async function setup(
       enqueued.push(taskId);
       if (options.failHoverEnqueue && reviewViewHoverTaskPayloadOf((await store.getTask(taskId))?.payload)) throw new Error("queue unavailable");
     },
+    ...(options.nativeViewHover ? { nativeViewHover: options.nativeViewHover } : {}),
+    ...(options.substrateReview ? { substrateReview: options.substrateReview } : {}),
     ...(options.hoverDiffPostgres ? { hoverDiffPostgres: options.hoverDiffPostgres } : {}),
     ...(options.reviewViewHover ? { reviewViewHover: options.reviewViewHover } : {}),
     ...(options.reviewViewHoverPrewarm ? { reviewViewHoverPrewarm: options.reviewViewHoverPrewarm } : {}),
@@ -221,6 +225,22 @@ async function setup(
 }
 
 describe("review view through the worker", () => {
+  it("does not execute a Docker view prompt when its configured native route rejects the context", async () => {
+    const dispatch = vi.fn();
+    const { store, worker, reviewTaskId, prompts } = await setup(0, {}, { substrateReview: {
+      requiresViewTask: task => task.trigger === "MR_REVIEW_VIEW", supportsViewGeneration: () => false,
+      supports: () => false, dispatch,
+    } });
+    await worker.processTask(reviewTaskId);
+    const view = (await store.getLatestReviewView(123, 7))!;
+    const before = prompts.length;
+    await worker.processTask(view.viewTaskId!);
+    expect(await store.getTask(view.viewTaskId!)).toMatchObject({ status: "FAILED",
+      errorMessage: expect.stringContaining("原生审查视图") });
+    expect(prompts).toHaveLength(before);
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
   it("links the view in the review's status note and queues the view task after the writeback", async () => {
     const { store, worker, notes, enqueued, reviewTaskId, head } = await setup();
 
@@ -350,14 +370,13 @@ describe("review view through the worker", () => {
   });
 
   it.each(["postgres", "published", "mismatch", "js-renamed-to-ts", "vue-renamed-to-ts", "ts-renamed-to-vue",
-    "missing-index", "index-snapshot-failure", "withdrawn"] as const)("routes %s hover to the matching extractor", async (source) => {
-    const { store, generating, hoverTaskId, root, base, head } = await hoverSetup(vi.fn(async () => undefined));
+    "missing-index", "index-build-failure"] as const)("routes %s hover to the matching extractor", async (source) => {
+    const { store, generating, hoverTaskId, root, head } = await hoverSetup(vi.fn(async () => undefined));
     try {
       const task = (await store.getTask(hoverTaskId))!;
       const view = (await store.getReviewView(generating.id))!;
       const payload = reviewViewHoverTaskPayloadOf(task.payload)!;
       const vueRename = source === "vue-renamed-to-ts" || source === "ts-renamed-to-vue";
-      const localHover = source === "withdrawn" || vueRename;
       const diff = { ...view.diff!, files: view.diff!.files.map(file => ({ ...file,
         newPath: source === "ts-renamed-to-vue" ? "new-index.vue" : "index.ts",
         oldPath: source === "js-renamed-to-ts" ? "index.js" : source === "vue-renamed-to-ts" ? "old-index.vue" : "index.ts",
@@ -365,32 +384,24 @@ describe("review view through the worker", () => {
       })) };
       const handedOff = source === "mismatch" ? { ...diff, baseSha: head } : diff;
       const read = vi.fn(async () => handedOff);
-      const scope = vi.fn(async (_request: ScopedAxToolRun) => ({
-        exitCode: 0, timedOut: false, stdout: "", stderr: "",
-        files: new Map([["hover-result.json", Buffer.from(JSON.stringify({
-          typescript: { from: "bundled", version: "5.9.1" },
-          head: { diagnostics: [], unindexed: [], files: {} }, base: { diagnostics: [] },
-        }))]]),
-      }));
       const hoverConfig = defaultReviewViewHoverConfig(root);
-      const indexMissing = source === "missing-index" || source === "index-snapshot-failure";
+      const indexMissing = source === "missing-index" || source === "index-build-failure";
       if (!indexMissing) {
         const indexFile = path.join(root, "index.json.gz");
         writeFileSync(indexFile, gzipSync(JSON.stringify({ version: CODE_INDEX_VERSION, files: {} })));
         await codeIndexStoreFor(hoverConfig)!.save(view.projectId, head, indexFile);
       }
       const snapshotWorkspace = vi.fn(async () => {
-        if (localHover) return { path: root, release: async () => undefined };
-        expect(await store.getReviewViewHoverSummary(view.id)).toMatchObject({ status: expect.stringMatching(/^(ready|partial|unavailable)$/) });
-        if (source !== "missing-index") throw new Error("index snapshot unavailable");
         return { path: root, release: async () => undefined };
       });
-      const prewarm = vi.fn(async () => ({ targets: 1 }));
+      const prewarm = vi.fn(async () => {
+        if (source === "index-build-failure") throw new Error("index build failed");
+        return { targets: 1 };
+      });
       const computeLocal = vi.fn(async () => undefined);
       const markExecuting = vi.fn(async () => undefined);
-      const docker = vi.fn(async () => { throw new Error("AX hover must not use Docker"); });
+      const docker = vi.fn(async () => { throw new Error("mock hover must not run a container"); });
       if (source === "published") {
-        await store.updateTask(view.viewTaskId!, { payload: { runnerRoute: "ax" } });
         await store.updateReviewView(view.id, { diff });
       }
       const signal = new AbortController().signal;
@@ -398,40 +409,57 @@ describe("review view through the worker", () => {
         store, config: { ...config(), reviewViewHover: hoverConfig },
         hoverDiffs: { read, write: vi.fn(), remove: vi.fn() },
         prewarmHover: () => prewarm,
-        ...(localHover ? { computeHover: () => computeLocal } : {}),
+        computeHover: () => computeLocal,
       }).run({
         task: { ...task, payload: { reviewViewHover: { ...payload, handoff: source === "published" ? "published" : "postgres" } } },
         runOwner: "test-owner", signal, snapshotWorkspace, markExecuting,
-      }, { containers: { scopedAxRun: scope, canRunScopedAxTool: () => source !== "withdrawn",
+      }, { containers: {
         cancellable: () => ({ run: docker, kill: vi.fn() }) } } as unknown as ModulePorts);
-      expect(snapshotWorkspace).toHaveBeenCalledTimes(indexMissing || localHover ? 1 : 0);
-      expect(prewarm).toHaveBeenCalledTimes(source === "missing-index" ? 1 : 0);
+      expect(snapshotWorkspace).toHaveBeenCalledTimes(source === "mismatch" ? 0 : 1);
+      expect(prewarm).toHaveBeenCalledTimes(indexMissing ? 1 : 0);
       if (source === "missing-index") {
         expect(prewarm).toHaveBeenCalledWith(expect.objectContaining({ workspacePath: root, projectId: view.projectId, diff }), expect.anything());
       }
-      if (source === "index-snapshot-failure") {
-        expect((await store.getLogs(task.id)).map(log => log.message)).toContain("代码索引：补建失败（index snapshot unavailable）");
+      if (source === "index-build-failure") {
+        expect((await store.getLogs(task.id)).map(log => log.message)).toContain("代码索引：补建失败（index build failed）");
       }
       expect(docker).not.toHaveBeenCalled();
       if (source === "mismatch") {
         expect(result).toMatchObject({ status: "FAILED" });
-        expect(scope).not.toHaveBeenCalled();
         expect(markExecuting).not.toHaveBeenCalled();
-      } else if (localHover) {
-        expect(result).toMatchObject({ status: "COMPLETED" });
-        expect(scope).not.toHaveBeenCalled();
-        expect(computeLocal).toHaveBeenCalledWith(expect.objectContaining({ workspacePath: root, diff }), expect.anything());
       } else {
         expect(result).toMatchObject({ status: "COMPLETED" });
-        expect(scope).toHaveBeenCalledOnce();
-        expect(scope).toHaveBeenCalledWith(expect.objectContaining({
-          project: task.project, commit: head, checkout: { mergeRequest: task.mergeRequest, additionalCommits: source === "js-renamed-to-ts" ? [] : [base] },
-          signal: expect.any(AbortSignal), deadlineAt: expect.any(Number),
-        }));
+        expect(computeLocal).toHaveBeenCalledWith(expect.objectContaining({ workspacePath: root, diff }), expect.anything());
         expect(markExecuting).toHaveBeenCalledOnce();
-        expect(await store.getReviewViewHoverSummary(view.id)).toMatchObject({ status: expect.stringMatching(/^(ready|partial|unavailable)$/) });
       }
       expect(read).toHaveBeenCalledTimes(source === "published" ? 0 : 1);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("queues the normal native hover from the READY view and invokes its extractor without a file handoff", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "review-view-hover-native-"));
+    try {
+      const run = vi.fn(async () => ({ status: "ready" as const,
+        result: { go: { version: "go1.27.1" }, head: { files: {}, diagnostics: [], unindexed: [] } } }));
+      const { worker, reviewTaskId, store, enqueued } = await setup(0, { reviewViewHover: defaultReviewViewHoverConfig(root) }, {
+        nativeViewHover: { language: "go", supports: task => task.trigger === "MR_REVIEW_VIEW_HOVER", run },
+        reviewViewHover: async (input, deps) => {
+          const { targets } = planHoverTargets(input.diff);
+          await deps.scopedExtract!(targets, 30_000);
+        },
+      });
+      await worker.processTask(reviewTaskId);
+      const view = (await store.getLatestReviewView(123, 7))!;
+      await worker.processTask(view.viewTaskId!);
+      const tasks = await Promise.all(enqueued.map(id => store.getTask(id)));
+      const hover = tasks.find(task => task && reviewViewHoverTaskPayloadOf(task.payload)?.viewId === view.id)!;
+      expect(reviewViewHoverTaskPayloadOf(hover.payload)).toMatchObject({ handoff: "published", viewTaskId: view.viewTaskId });
+      expect(existsSync(path.join(defaultReviewViewHoverConfig(root).root, "diffs", `${view.id}.${view.viewTaskId}.json`))).toBe(false);
+      await worker.processTask(hover.id);
+      expect(run).toHaveBeenCalledOnce();
+      expect((await store.getTask(hover.id))?.status).toBe("COMPLETED");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

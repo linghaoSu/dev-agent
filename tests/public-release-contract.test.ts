@@ -23,12 +23,31 @@ describe("public release workflow", () => {
     expect(release.jobs["deployment-manifest"].needs).toBe("images");
   });
 
+  it("keeps Docker and Substrate checks independent of retired AX releases and rollout fixtures", () => {
+    const lifecycle = read(".github/workflows/docker-workspace.yml");
+    expect(lifecycle).toContain("fixtures/docker-workspace/prepare-host.mts");
+    expect(lifecycle).toContain("fixtures/docker-workspace/session-lifecycle.mts");
+    expect(lifecycle).not.toContain("create-kind-cluster.sh");
+    const cache = read(".github/workflows/substrate-data-cache.yml");
+    const checks = yaml.load(cache);
+    expect(checks.on.pull_request.paths).not.toContain("apps/server/src/worker.ts");
+    expect(checks.jobs["isolated-data-cache"].strategy).toBeUndefined();
+    expect(cache).toContain("TestPrivateDataTagReuse");
+    expect(cache).not.toContain("ax-runner.Dockerfile");
+    const images = read(".github/workflows/substrate-worker-image-cache.yml");
+    expect(images).toContain("TestWorkerImageCachePrewarm");
+    expect(images).not.toContain("AX_RELEASED_RUNNER");
+    const vue = read(".github/workflows/substrate-reference-vue-index.yml");
+    expect(vue).toContain("bash fixtures/substrate-reference-index/run.sh");
+    expect(vue).not.toContain("AX_REFERENCE_PROFILE_WORKER");
+  });
+
   it("publishes Claude add-ons manually from main or from a private caller", () => {
     const addon = yaml.load(read(".github/workflows/operator-claude-addon.yml"));
     expect(Object.keys(addon.on).sort()).toEqual(["workflow_call", "workflow_dispatch"]);
     expect(addon.jobs.build.if).toContain("github.event.repository.private == true");
     expect(addon.jobs.build.permissions).toEqual({ contents: "read", packages: "write" });
-    expect(addon.jobs.build.strategy.matrix.backend).toEqual(["docker", "ax"]);
+    expect(addon.jobs.build.steps.at(-1).with.path).toBe("claude-addon-docker.json");
     const { publish } = addon.jobs;
     expect(publish.if).toBe("github.event_name == 'workflow_dispatch' && github.repository == 'linghaoSu/dev-agent' && github.ref == 'refs/heads/main'");
     expect(publish.permissions).toEqual({ contents: "write", packages: "write" });
@@ -41,11 +60,72 @@ describe("public release workflow", () => {
     expect(commands[3]).not.toContain("--clobber");
     expect(publish.steps.at(-2).with.path.trim().split("\n")).toEqual([
       "claude-addon-docker.json",
-      "claude-addon-ax.json",
     ]);
     expect(publish.steps.at(-1).run).toContain("gh release upload");
     const smoke = yaml.load(read(".github/workflows/nightly-addon-provenance.yml"));
     expect(smoke.permissions).toEqual({ contents: "read" });
+  });
+
+  it.each([
+    { component: "review-index", recipe: "docker/substrate-review-index.Dockerfile", cliVersion: undefined },
+    { component: "rebase-manager", recipe: "docker/substrate-rebase-manager.Dockerfile", cliVersion: undefined },
+    { component: "view-diff", recipe: "docker/substrate-view-diff.Dockerfile", cliVersion: undefined },
+    { component: "view-hover", recipe: "docker/substrate-view-hover.Dockerfile", cliVersion: undefined },
+    { component: "go-hover", recipe: "docker/substrate-go-hover-prewarm.Dockerfile", cliVersion: undefined },
+    { component: "go-hover-durable", recipe: "docker/substrate-go-hover-prewarm.Dockerfile", cliVersion: undefined },
+    { component: "vue-hover", recipe: "docker/substrate-vue-hover.Dockerfile", cliVersion: undefined },
+    { component: "vue-hover-durable", recipe: "docker/substrate-vue-hover.Dockerfile", cliVersion: undefined },
+    { component: "profile-checkout", recipe: "docker/substrate-project-reference.Dockerfile", cliVersion: undefined },
+    { component: "codex-playwright", recipe: "docker/substrate-codex-runner.Dockerfile", cliVersion: "0.174.0" },
+    { component: "claude-review", recipe: "docker/substrate-claude-runner.Dockerfile", cliVersion: "2.1.336" },
+    { component: "codex-session", recipe: "docker/substrate-codex-session.Dockerfile", cliVersion: "0.174.0" },
+  ])("publishes a $component receipt only for the approved recipe, release and digest", ({ component, recipe, cliVersion }) => {
+    const addon = yaml.load(read(".github/workflows/substrate-addon-image.yml"));
+    expect(addon.on.workflow_dispatch.inputs.component.options).toContain(component);
+    expect(addon.jobs.publish.if).toContain("github.ref == 'refs/heads/main'");
+    const caseLabel = component === "codex-playwright" ? "codex|codex-playwright" : component;
+    const roleSource = read("scripts/publish-substrate-addon-image.sh").split(`  ${caseLabel})`)[1]?.split(";;")[0];
+    expect(roleSource).toContain(`recipe=${recipe}`);
+    if (component.endsWith("-hover-durable")) {
+      expect(roleSource).toContain("--target durable");
+      expect(read(recipe)).toContain("AS durable");
+    }
+    if (component === "codex-playwright") expect(roleSource).toContain("--target substrate-codex-playwright-client");
+
+    const directory = mkdtempSync(join(tmpdir(), "substrate-addon-receipt-"));
+    const receipt = join(directory, "receipt.json");
+    const releaseTag = "v0.0.0-dev.fixture";
+    const releaseCommit = "a".repeat(40);
+    const recipeCommit = "b".repeat(40);
+    const image = `ghcr.io/linghaosu/dev-agent-substrate-${component}@sha256:${"c".repeat(64)}`;
+    const imageVersion = cliVersion ?? releaseTag;
+    const base = component === "codex-session" ? {
+      baseImage: `ghcr.io/linghaosu/dev-agent-substrate-codex@sha256:${"e".repeat(64)}`,
+      baseRecipeCommit: "f".repeat(40),
+    } : undefined;
+    const baseArgs = base ? [base.baseImage, base.baseRecipeCommit] : [];
+    const document = { version: 1, platform: "linux/amd64", component, repository: "linghaoSu/dev-agent",
+      releaseTag, releaseCommit, recipeCommit, imageVersion, image, ...base };
+    const verifier = fileURLToPath(new URL("../scripts/verify-substrate-addon-image.sh", import.meta.url));
+    const verify = (version: string, approval = baseArgs) => spawnSync("bash", [
+      verifier, "--schema-only", receipt, component, releaseTag, releaseCommit, recipeCommit, version, image, ...approval,
+    ], { encoding: "utf8" });
+    try {
+      writeFileSync(receipt, JSON.stringify(document));
+      expect(verify(imageVersion).stdout).toBe(`${image}\n`);
+      expect(verify(cliVersion ? releaseTag : "1.0.0").status).not.toBe(0);
+      if (base) {
+        expect(verify(imageVersion, []).status).not.toBe(0);
+        expect(verify(imageVersion, [base.baseImage, "1".repeat(40)]).status).not.toBe(0);
+        expect(verify(imageVersion, [base.baseImage.replace(/e{64}$/, "0".repeat(64)), base.baseRecipeCommit]).status).not.toBe(0);
+        writeFileSync(receipt, JSON.stringify({ ...document, imageVersion: "0.175.0" }));
+        expect(verify("0.175.0").status).not.toBe(0);
+      }
+      writeFileSync(receipt, JSON.stringify({ ...document, recipeCommit: "d".repeat(40) }));
+      expect(verify(imageVersion).status).not.toBe(0);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   it("builds the CLI downloads before packaging the web image", () => {
@@ -56,7 +136,7 @@ describe("public release workflow", () => {
 
   it("verifies original digest references before retrying a published release", () => {
     const plan = release.jobs["release-state"].steps.map((step: { run?: string }) => step.run ?? "").join("\n");
-    expect(plan).toContain("scripts/github-release-manifest.sh deployment-manifest.json");
+    expect(plan).toContain("scripts/github-release-manifest.sh deployment-manifest.json --published");
     expect(plan).not.toContain("docker login");
     expect(release.jobs.images.if).toContain("needs.release-state.outputs.published == 'false'");
   });
@@ -72,7 +152,7 @@ describe("public release workflow", () => {
     const commit = "a".repeat(40);
     const tag = "v0.1.0";
     const images = Object.fromEntries(
-      ["ci-tools", "postgres", "runner", "server", "web"].map(component => [
+      ["postgres", "runner", "server", "web"].map(component => [
         component, `ghcr.io/${repository}-${component}@sha256:${"b".repeat(64)}`,
       ]),
     );
@@ -87,8 +167,8 @@ jq -e '. == {"auths":{"ghcr.io":{}}}' "$2/config.json" >/dev/null
 printf '%s\\n' "$6" >> "$RECEIPT"
 [[ "$6" != "$HIDDEN_IMAGE" ]]
 `, { mode: 0o700 });
-      const check = (hiddenImage: string) => spawnSync("bash", [
-        fileURLToPath(new URL("../scripts/github-release-manifest.sh", import.meta.url)), manifest,
+      const check = (hiddenImage: string, ...args: string[]) => spawnSync("bash", [
+        fileURLToPath(new URL("../scripts/github-release-manifest.sh", import.meta.url)), manifest, ...args,
       ], {
         encoding: "utf8",
         env: {
@@ -109,6 +189,19 @@ printf '%s\\n' "$6" >> "$RECEIPT"
       const inaccessible = check(images.runner);
       expect(inaccessible.status).toBe(1);
       expect(inaccessible.stderr).toContain(`Cannot read ${images.runner} anonymously`);
+
+      const tools = images.server.replace("-server@", "-ci-tools@");
+      const writeImages = (extra: Record<string, string>) => writeFileSync(manifest, JSON.stringify({
+        version: 1, repository, commit, tag, images: { ...images, ...extra },
+      }));
+      writeImages({ "ci-tools": tools });
+      expect(check("").status).not.toBe(0);
+      expect(check("", "--published").status).toBe(0);
+      expect(check(tools, "--published").status).not.toBe(0);
+      writeImages({ "ci-tools": images.server });
+      expect(check("", "--published").status).not.toBe(0);
+      writeImages({ extra: tools.replace("-ci-tools@", "-extra@") });
+      expect(check("", "--published").status).not.toBe(0);
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
@@ -116,7 +209,7 @@ printf '%s\\n' "$6" >> "$RECEIPT"
 });
 
 describe("nightly prerelease", () => {
-  it("requires the verification, core build, and exact AX build jobs before it publishes", () => {
+  it("requires verification and the four core images before publishing without an AX build", () => {
     expect(release.on.schedule).toEqual([{ cron: "17 18 * * *" }]);
     expect(release.concurrency.group).toContain("&& 'nightly'");
     expect(release.on.workflow_dispatch.inputs["publish-nightly"].default).toBe(false);
@@ -127,13 +220,17 @@ describe("nightly prerelease", () => {
     expect(release.jobs["prerelease-state"].if).toContain("github.ref == 'refs/heads/main'");
     expect(release.jobs["prerelease-state"].if).toContain("inputs.publish-nightly == true");
     expect(release.jobs["prerelease-state"].needs).toEqual(["change-scope", "validate", "cli", "postgres"]);
-    expect(release.jobs["prerelease-ax-runner"].needs).toContain("images");
-    expect(release.jobs["publish-prerelease"].needs).toEqual(["prerelease-state", "images", "prerelease-ax-runner"]);
+    expect(release.jobs["build-main-images"].if).toContain("github.repository != 'linghaoSu/dev-agent'");
+    expect(release.jobs["build-main-images"].strategy.matrix.component).toEqual(["server", "web", "runner"]);
+    expect(release.jobs.images.strategy.matrix.component).toEqual(["server", "web", "runner", "postgres"]);
+    expect(release.jobs["prerelease-ax-runner"]).toBeUndefined();
+    expect(read(".github/workflows/ci-and-release.yml")).not.toMatch(/ax-runner|ax-control|axRunner/);
+    expect(release.jobs["publish-prerelease"].needs).toEqual(["prerelease-state", "images"]);
     expect(release.jobs["publish-prerelease"].if).toContain("needs.prerelease-state.outputs.published");
   });
 
   it("bypasses implicit skipped ancestry without bypassing failures or cancellation", () => {
-    const workflowJobs = ["prerelease-state", "images", "prerelease-ax-runner", "publish-prerelease", "deployment-manifest"];
+    const workflowJobs = ["prerelease-state", "images", "publish-prerelease", "deployment-manifest"];
     for (const name of workflowJobs) {
       const job = release.jobs[name];
       const condition = job.if.replace(/\s+/g, " ");
@@ -255,8 +352,8 @@ esac
     const repository = "sample/dev-agent";
     const image = (part: string) => `ghcr.io/${repository}-${part}@sha256:${"b".repeat(64)}`;
     const manifest = {
-      version: 1, repository, tag, commit: sha, axRunner: image("ax-runner"),
-      images: Object.fromEntries(["server", "web", "runner", "postgres", "ci-tools"].map(part => [part, image(part)])),
+      version: 1, repository, tag, commit: sha,
+      images: Object.fromEntries(["server", "web", "runner", "postgres"].map(part => [part, image(part)])),
     };
     const output = join(dir, "output");
     const trace = join(dir, "trace");
@@ -350,10 +447,10 @@ esac`);
       expect(readFileSync(output, "utf8").trim().split("\n")).toEqual(
         Array(2).fill([`tag=${tag}`, "id=7", "published=false"]).flat(),
       );
-      writeFileSync(join(dir, "deployment-manifest.json"), JSON.stringify({ ...manifest, axRunner: undefined }));
+      writeFileSync(join(dir, "deployment-manifest.json"), JSON.stringify({ ...manifest, images: { ...manifest.images, runner: undefined } }));
       expect(run("publish", "2").status).not.toBe(0);
       writeFileSync(join(dir, "deployment-manifest.json"), JSON.stringify(manifest));
-      expect(run("publish", "2", manifest.axRunner).status).not.toBe(0);
+      expect(run("publish", "2", manifest.images.runner).status).not.toBe(0);
       expect(readFileSync(trace, "utf8")).toBe("create\nretarget\n");
 
       expect(run("publish", "2", "", { PATCH_RESPONSE_TAG: "untagged-fixture" }).status).not.toBe(0);
@@ -367,7 +464,7 @@ esac`);
       const dev = { GITHUB_EVENT_NAME: "push", RELEASE_TAG: devTag };
       expect(run("state", "1", "", dev).status).toBe(0);
       expect(readFileSync(output, "utf8")).toBe(`tag=${devTag}\nid=7\npublished=false\n`);
-      writeFileSync(join(dir, "deployment-manifest.json"), JSON.stringify({ ...manifest, tag: devTag, axRunner: undefined }));
+      writeFileSync(join(dir, "deployment-manifest.json"), JSON.stringify({ ...manifest, tag: devTag, axRunner: image("ax-runner") }));
       expect(run("publish", "1", "", dev).status).not.toBe(0);
       writeFileSync(join(dir, "deployment-manifest.json"), JSON.stringify({ ...manifest, tag: devTag }));
       expect(run("publish", "1", "", dev).status).toBe(0);

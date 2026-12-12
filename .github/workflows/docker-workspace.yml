@@ -1,0 +1,76 @@
+name: Verify Docker snapshots and terminal lifecycle
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/docker-workspace.yml'
+      - 'fixtures/docker-workspace/**'
+      - 'apps/server/src/git-archive.ts'
+      - 'packages/runner/src/docker-runner.ts'
+      - 'packages/runner/src/launch-command.ts'
+      - 'docker/ci-agent-goindex/**'
+      - 'docker/ci-agent-code-index.mjs'
+      - "docker/ci-agent-hover-ts.mjs"
+      # Runtime imports of the two snapshot entry points.
+      - 'apps/server/src/agent-git-identity.ts'
+      - 'apps/server/src/agent-input-writer.ts'
+      - 'apps/server/src/codegraph-seed.ts'
+      - 'apps/server/src/ports/project-platform-input.ts'
+      - 'apps/server/src/workspace-changes.ts'
+      - 'apps/server/src/workspace-container-path.ts'
+      - 'apps/server/src/workspace.ts'
+      - 'apps/server/src/workspace-snapshot.ts'
+      - 'apps/server/src/workspace-git-retry.ts'
+      - 'apps/server/src/fixed-revision-workspace.ts'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-workspace-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  snapshot-and-terminal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: docker/ci-agent-goindex/go.mod
+          cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '26'
+      - run: pnpm install --frozen-lockfile
+      - name: Verify the host snapshot and Docker runtime lifecycle
+        run: |
+          fixture="$RUNNER_TEMP/fixed-revision"
+          docker_image=fixed-revision-docker:fixture
+          mkdir -p "$fixture/image/node_modules"
+          cp docker/ci-agent-code-index.mjs docker/ci-agent-hover-ts.mjs "$fixture/image/"
+          cp -RL node_modules/typescript "$fixture/image/node_modules/typescript"
+          (
+            cd docker/ci-agent-goindex
+            CGO_ENABLED=0 go build -o "$fixture/image/ci-agent-goindex" .
+          )
+          # Retry only the registry read. A failed fixture or image build is final.
+          base=$(awk '$1 == "FROM" { print $2; exit }' fixtures/docker-workspace/Dockerfile)
+          for delay in 0 5 15; do
+            sleep "$delay"
+            if docker pull "$base"; then break; fi
+            if (( delay == 15 )); then exit 1; fi
+          done
+          docker build --target runtime -t "$docker_image" fixtures/docker-workspace
+          pnpm exec tsx fixtures/docker-workspace/prepare-host.mts "$fixture" "$docker_image"
+          pnpm exec tsx fixtures/docker-workspace/session-lifecycle.mts

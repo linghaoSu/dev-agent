@@ -66,7 +66,7 @@ const deletedIds = (calls: Array<{ name: string; args: any }>, name: string): st
     .flatMap((entry) => (name === "task.deleteMany" ? entry.args.where.id?.in : entry.args.where.taskId?.in) ?? []);
 
 describe("terminal retention for rows without AX or controlled state", () => {
-  it("deletes them with the same statements as before: no transaction, lock or AX/control table", async () => {
+  it("deletes them with the same statements as before: no transaction, lock or control mutation", async () => {
     const { calls, store } = recordingPrisma([row("a"), row("b", { status: "FAILED" }), row("c", { payloadJson: {} })]);
     const result = await store.applyRetention(retention);
 
@@ -146,8 +146,20 @@ describe("terminal retention candidate collection", () => {
     const ordinary = toRetentionCandidate({ id: "a", payloadJson: { object_kind: "merge_request", big: "x".repeat(1000) }, runnerExecutionJson: null });
     expect(ordinary).toStrictEqual({ id: "a", controlled: false });
     expect(Object.keys(ordinary!).sort()).toEqual(["controlled", "id"]);
-    expect(toRetentionCandidate({ id: "b", payloadJson: { runnerControlledStop: {} }, runnerExecutionJson: null }))
+    expect(toRetentionCandidate({ id: "b", payloadJson: { runnerControlledRetirement: { remoteDeletion: "CONFIRMED" } }, runnerExecutionJson: null }))
       .toStrictEqual({ id: "b", controlled: true });
+  });
+
+  it("keeps unproven or orphaned control rows without blocking ordinary tasks in the next page", async () => {
+    const held = Array.from({ length: 500 }, (_, i) => row(String(i), i % 2
+      ? { payloadJson: { runnerControlledStop: {} } }
+      : { taskControl: { taskId: String(i) } }));
+    const { calls, store } = recordingPrisma([...held,
+      row("docker", { runnerExecutionJson: { backend: "docker" } }),
+      row("native", { runnerExecutionJson: { backend: "substrate" } }),
+    ]);
+    expect((await store.applyRetention(retention)).terminalTasksDeleted).toBe(2);
+    expect(deletedIds(calls, "task.deleteMany")).toEqual(["docker", "native"]);
   });
 
   it("drops a row that still records an AX route", () => {

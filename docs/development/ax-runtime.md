@@ -1,4 +1,6 @@
-# AX runtime
+# Archived AX runtime
+
+> Historical design and incident notes. AX was retired. For current deployments use [Docker and Substrate](./runtime). Paths and commands below describe the retired implementation.
 
 AX runs remote workspaces and agent processes. The server selects a backend, dispatches commands through the AX client and Guest interface, and records the execution identity for recovery. Docker remains a supported backend.
 
@@ -49,9 +51,9 @@ When strict backend stop is enabled, terminal cleanup can stop a failed Codex me
 
 ## Routing and sessions
 
-The operator WorkerPool snapshot is served at `GET /api/system/ax/worker-pools` for OAuth system managers when a deployment supplies a trusted operator reader. With no reader or an incomplete snapshot, it returns `503 AX_WORKER_POOLS_UNAVAILABLE`. The operator reader uses a fixed list of Kubernetes WorkerPools by namespace and name and a scoped Kubernetes reader for `spec.replicas` and `status.readyReplicas`. A separate Substrate connection reads the full paginated Worker and ActorAssignment listings. Schedulable Workers are ACTIVE, and a free Worker is ACTIVE with zero Actor assignments. Assignments from other Atespaces contribute only to occupancy counts. Own-tenant assignment time comes from `ActorAssignment.metadata.create_time`. The Task and MR link requires a unique matching saved Actor and access to the GitLab project.
-
-The Task provenance reader continues to use its tenant and Actor-scoped methods. Kubernetes serves WorkerPool desired replicas through its `scale` subresource. The WorkerPool controller applies that value to a Deployment. Its scale-down path does not provide a targeted drain receipt. Substrate's `SetWorkerCapacity` configures the per-Worker resource budget rather than the number of replicas. This snapshot exposes neither scale nor stop operations.
+The task provenance reader uses tenant and Actor-scoped methods. Worker administration
+uses the [native Substrate snapshot](../operations/environment-variables.md#substrate-workerpool-observation).
+Remove the retired AX Worker relay and its dedicated Kubernetes credentials when upgrading.
 
 For deployment cache prewarming, use a dedicated SandboxConfig labeled
 `ate.dev/deployment-prewarm: "true"` with the pinned Runner digest as its image.
@@ -65,6 +67,12 @@ while the same pull continues. Its lifetime ends when the prewarm request
 changes, the config is removed, or the daemon shuts down. Require a successful
 prewarm for the exact digest and request annotation on every target worker
 before switching the application release.
+
+The patched atelet uses HTTP/1.1 for OCI pulls from `ghcr.io`, including
+redirects to its layer storage. This keeps TLS certificate verification,
+registry authentication, and the transport for other registries unchanged.
+The hosted check uses an empty cache to unpack the released Runner and verifies
+the executable in the layer that previously failed during download.
 
 See [Environment variables](../operations/environment-variables) for `RUNNER_BACKEND` and `RUNNER_AX_PROJECTS`. Consult the [roadmap](../roadmap) for feature coverage. For interactive changes, verify login, first attach, WebSocket reconnect, resize, close, and expiration separately. Restarting the control plane and losing the underlying remote sandbox have different recovery outcomes.
 

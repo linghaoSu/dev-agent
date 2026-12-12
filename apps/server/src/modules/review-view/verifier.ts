@@ -32,6 +32,7 @@ export interface GitReviewViewVerifierInput {
   /** The lifecycle workspace. */
   cwd: string;
   headSha: string;
+  trustedBare?: boolean;
   /** Length of the review task's parsed `comments[]`. */
   findingCount: number;
   ticket: ReviewViewTicketContext;
@@ -50,8 +51,16 @@ const COMMIT_SHA = /^[0-9a-f]{7,40}$/i;
 export function createGitReviewViewVerifier(input: GitReviewViewVerifierInput): ReviewViewVerifier {
   const files = new Map<string, Promise<string | undefined>>();
 
-  const git = async (args: string[], signal: AbortSignal): Promise<string> =>
-    (await execFileAsync("git", args, { cwd: input.cwd, signal, maxBuffer: 64 * 1024 * 1024 })).stdout;
+  const git = async (args: string[], signal: AbortSignal): Promise<string> => {
+    const safety = input.trustedBare
+      ? ["--no-replace-objects", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "diff.external="]
+      : [];
+    return (await execFileAsync("git", [...safety, ...args], { cwd: input.cwd, signal, maxBuffer: 64 * 1024 * 1024,
+      ...(input.trustedBare ? { env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: input.cwd,
+        XDG_CONFIG_HOME: input.cwd, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1" } } : {}),
+    })).stdout;
+  };
 
   /** File content at headSha, or undefined when it does not exist there. Cached per path. */
   const readFile = (path: string, signal: AbortSignal): Promise<string | undefined> => {

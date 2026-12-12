@@ -2,6 +2,12 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { createServerApp as createServerAppBase } from "../apps/server/src/app.ts";
 import { createEnforceServerApp } from "./helpers/enforce-app.ts";
+import { createEnforceWorker } from "./helpers/enforce-worker.ts";
+import { ownCredentialSetup } from "./helpers/enforce-fixture.ts";
+import type { GitLabReporter } from "../apps/server/src/reporter.ts";
+import { isPinnedSubstrateReview } from "../apps/server/src/runner-route.ts";
+import type { SubstrateReviewInput } from "../apps/server/src/runtime/substrate/review-receipt.ts";
+import { SubstrateReviewDispatcher } from "../apps/server/src/runtime/substrate/review-dispatch.ts";
 import type { MergeRequestAutoFixDecider } from "../apps/server/src/auto-fix-decider.ts";
 import type { AppConfig } from "../apps/server/src/config.ts";
 import type { SessionManager } from "../apps/server/src/session.ts";
@@ -34,6 +40,190 @@ const createServerApp = (dependencies: Parameters<typeof createServerAppBase>[0]
     gitlabClient,
   });
 };
+
+describe("first unsigned native slash review", () => {
+  it.each(["opencode", "codex"] as const)("requires live GitLab proof for the resolved Codex review with %s default", async defaultAgent => {
+    const store = new InMemoryStore();
+    const queue = createQueue();
+    const head = "a".repeat(40);
+    const now = Date.now();
+    const note = { id: 417, system: false, author: { id: 7, username: "alice" }, body: "/review",
+      created_at: new Date(now - 1000).toISOString() };
+    const getMergeRequestNote = vi.fn(async () => note);
+    const app = await createServerApp({
+      config: ownCredentialSetup({ ...createConfig(), defaultAgent }), store, queue, runner: {} as DockerAgentRunner,
+      nativeReviewScope: task => task.project.id === 123 && task.agent === "codex",
+      gitlabClient: {
+        getMergeRequestNote,
+        getMergeRequest: async () => ({ id: 987, iid: 45, project_id: 123, state: "opened", sha: head }),
+        listMergeRequestDiffVersions: async () => [{ id: 5, merge_request_id: 987, head_commit_sha: head,
+          base_commit_sha: "b".repeat(40), start_commit_sha: "b".repeat(40), state: "collected",
+          created_at: new Date(now - 2000).toISOString() }],
+      },
+      launchGate: {
+        preflight: async intent => ({ admit: true, payload: { providerPreResolved: {
+          agent: intent.explicit.agent ?? "codex", resolvedAt: new Date(now).toISOString(),
+        } } }),
+        resolvePreferredAgent: async () => "codex",
+      },
+    });
+    try {
+      const payload = reviewNotePayload("/review");
+      payload.object_attributes!.id = 417;
+      payload.merge_request!.last_commit = { id: head };
+      const post = () => app.inject({ method: "POST", url: "/gitlab/webhook", payload });
+      getMergeRequestNote.mockRejectedValueOnce(new GitLabRequestError(403, "denied"));
+      expect((await post()).statusCode).toBe(422);
+      expect(getMergeRequestNote).toHaveBeenCalledTimes(1);
+      getMergeRequestNote.mockResolvedValueOnce({ ...note, body: "/review other" });
+      expect((await post()).statusCode).toBe(422);
+      getMergeRequestNote.mockResolvedValueOnce({ ...note, created_at: new Date(now - 3000).toISOString() });
+      expect((await post()).statusCode).toBe(422);
+      expect(queue.enqueue).not.toHaveBeenCalled();
+      expect(getMergeRequestNote).toHaveBeenCalledTimes(3);
+      getMergeRequestNote.mockRejectedValueOnce(new GitLabRequestError(404, "not visible yet"));
+      const response = await post();
+      expect(getMergeRequestNote).toHaveBeenCalledTimes(5);
+      expect(response.statusCode).toBe(200);
+      const { taskId } = response.json<{ taskId: string }>();
+      expect(getMergeRequestNote).toHaveBeenCalledWith(123, 45, 417);
+      expect(await store.getTask(taskId)).toMatchObject({ headSha: head, generation: 1, trigger: "SLASH_REVIEW", agent: "codex" });
+      // A redelivery may repair a missed enqueue while PENDING. Both attempts use the same BullMQ job ID.
+      expect((await post()).json()).toMatchObject({ taskId, deduped: true });
+      expect(vi.mocked(queue.enqueue).mock.calls.map(([id]) => id)).toEqual([taskId, taskId]);
+      await store.updateTask(taskId, { status: "COMPLETED" });
+      expect((await post()).json()).toMatchObject({ status: "completed", taskId, deduped: true });
+      expect(queue.enqueue).toHaveBeenCalledTimes(2);
+    } finally { await app.close(); }
+  });
+});
+
+describe("authenticated native slash review", () => {
+  it("pins the delivered HEAD and reaches the normal native Worker without opening a Docker workspace", async () => {
+    const store = new InMemoryStore();
+    const queue = createQueue();
+    const config = ownCredentialSetup({ ...createConfig(), webhookSecret: "test-token" });
+    const project = { id: 123, pathWithNamespace: "group/project" };
+    const headSha = "a".repeat(40), baseSha = "b".repeat(40);
+    const getMergeRequest = vi.fn(async () => ({
+      state: "opened", iid: 45, project_id: project.id, source_project_id: project.id,
+      sha: headSha, target_branch: "main", diff_refs: { head_sha: headSha, base_sha: baseSha },
+    }));
+    let staged: SubstrateReviewInput | undefined;
+    const stageInput = vi.fn(async (_taskId: string, _owner: string, _runId: string, value: SubstrateReviewInput) => {
+      staged = value;
+      return true;
+    });
+    const start = vi.fn();
+    const dispatcher = new SubstrateReviewDispatcher({ project, gitlabOrigin: config.gitlabUrl, modelProvider: "openai-api-key-fixture",
+      gitlab: { getMergeRequest, getProject: async () => ({ id: project.id, path_with_namespace: project.pathWithNamespace }) },
+      actors: { start }, runs: { get: async () => undefined },
+      receipts: { stageInput, stagedInput: async () => staged, result: async () => start.mock.calls.length
+        ? { status: "completed", targetSha: headSha, review: { changeSummary: "Synthetic review", comments: [] } } : undefined },
+      plan: async () => ({ atespace: "ci", actorTemplate: { atespace: "ci", name: "codex" }, templateVersion: "v1", rules: [] }),
+    });
+    const ensurePersistentContainer = vi.fn();
+    const executePrompt = vi.fn();
+    const prepareMergeRequest = vi.fn();
+    const runner = { ensurePersistentContainer, executePrompt } as unknown as DockerAgentRunner;
+    const preflight = vi.fn(async (_intent: LaunchIntent): Promise<PreflightResult> => ({ admit: true, payload: {} }));
+    const app = await createServerApp({ config, store, queue, runner,
+      launchGate: { preflight, resolvePreferredAgent: vi.fn(async () => undefined) },
+      nativeReviewScope: dispatcher.supportsScope.bind(dispatcher), gitlabClient: { getMergeRequest } });
+    try {
+      const payload = reviewNotePayload("/review");
+      payload.object_attributes!.id = 417;
+      payload.merge_request!.last_commit = { id: headSha };
+      const request = { method: "POST" as const, url: "/gitlab/webhook", headers: reviewFollowupHeaders(), payload };
+      expect((await app.inject({ ...request, headers: { "x-gitlab-token": "invalid" } })).statusCode).toBe(401);
+      const response = await app.inject(request);
+      const body = response.json<{ status: string; taskId: string }>();
+      expect(response.statusCode).toBe(200);
+      expect(body.status).toBe("queued");
+      expect(queue.enqueue).toHaveBeenCalledWith(body.taskId);
+      expect(preflight).toHaveBeenCalledWith(expect.objectContaining({ headSha, trigger: "SLASH_REVIEW" }));
+      expect(await store.getTask(body.taskId)).toMatchObject({ headSha, generation: 1, trigger: "SLASH_REVIEW" });
+
+      for (const lastCommit of [undefined, { id: "bad-head" }]) {
+        const rejected = await app.inject({ ...request, payload: { ...payload, merge_request: { ...payload.merge_request!, last_commit: lastCommit } } });
+        expect(rejected.statusCode).toBe(422);
+        expect(rejected.json()).toEqual({ status: "review_skipped", reason: "native_review_head_unavailable" });
+      }
+      expect(queue.enqueue).toHaveBeenCalledTimes(1);
+
+      const reporter = { reportSuccess: vi.fn(async () => undefined), reportFailure: vi.fn() } as unknown as GitLabReporter;
+      const worker = await createEnforceWorker(store, config, runner, reporter, {
+        substrateReview: dispatcher, workspaceProvider: {
+          prepareMergeRequest, prepareIssue: vi.fn(), isWorkspaceDirty: vi.fn(), discardIssueWorkspace: vi.fn(),
+        },
+      });
+      await worker.processTask(body.taskId);
+      const saved = await store.getTask(body.taskId);
+      expect(saved?.status, saved?.errorMessage).toBe("COMPLETED");
+      expect(saved && isPinnedSubstrateReview(saved)).toBe(true);
+      expect(await store.getMergeRequestLifecycle(project.id, 45)).toMatchObject({ generation: 1, headSha, status: "OPEN" });
+      expect(stageInput).toHaveBeenCalledWith(body.taskId, expect.any(String), body.taskId,
+        expect.objectContaining({ targetSha: headSha, baseSha }));
+      expect(start).toHaveBeenCalledWith(expect.objectContaining({ targetSha: headSha, taskId: body.taskId }), expect.any(AbortSignal), expect.any(Function));
+      expect(getMergeRequest).toHaveBeenCalledWith(project.id, 45, expect.any(AbortSignal));
+      expect(prepareMergeRequest).not.toHaveBeenCalled();
+      expect(ensurePersistentContainer).not.toHaveBeenCalled();
+      expect(executePrompt).not.toHaveBeenCalled();
+    } finally { await app.close(); }
+  });
+});
+
+describe("authenticated first native MR plan", () => {
+  it("admits default slash fix when the webhook finds no earlier context", async () => {
+    const store = new InMemoryStore();
+    const queue = createQueue();
+    const config = ownCredentialSetup({ ...createConfig(), webhookSecret: "test-token" });
+    const project = { id: 123, pathWithNamespace: "group/project" };
+    const headSha = "a".repeat(40), baseSha = "b".repeat(40);
+    const getMergeRequest = vi.fn(async () => ({
+      state: "opened", iid: 45, project_id: project.id, source_project_id: project.id,
+      sha: headSha, target_branch: "main", diff_refs: { head_sha: headSha, base_sha: baseSha },
+    }));
+    const dispatcher = new SubstrateReviewDispatcher({
+      project, gitlabOrigin: config.gitlabUrl, modelProvider: "codex-native-oauth", allowMrFixPlan: true,
+      gitlab: { getMergeRequest, getProject: async () => ({ id: project.id, path_with_namespace: project.pathWithNamespace }) },
+      actors: { start: vi.fn() }, runs: { get: async () => undefined },
+      receipts: { stageInput: vi.fn(), stagedInput: vi.fn(), result: vi.fn() },
+      plan: vi.fn(),
+    });
+    const preflight = vi.fn(async (_intent: LaunchIntent): Promise<PreflightResult> => ({ admit: true, payload: {} }));
+    const app = await createServerApp({
+      config, store, queue, runner: {} as DockerAgentRunner, gitlabClient: { getMergeRequest },
+      launchGate: { preflight, resolvePreferredAgent: vi.fn(async () => undefined) },
+    });
+    try {
+      const payload = reviewNotePayload("/fix Handle an empty list");
+      payload.object_attributes!.id = 418;
+      payload.merge_request!.last_commit = { id: headSha };
+      const response = await app.inject({ method: "POST", url: "/gitlab/webhook", headers: reviewFollowupHeaders(), payload });
+      expect(response.statusCode).toBe(200);
+      const body = response.json<{ status: string; taskId: string }>();
+      expect(body.status).toBe("queued");
+      expect(queue.enqueue).toHaveBeenCalledOnce();
+      expect(queue.enqueue).toHaveBeenCalledWith(body.taskId);
+      const task = await store.getTask(body.taskId);
+      expect(task).toMatchObject({ headSha, trigger: "MR_FIX_PLAN",
+        payload: { runnerContextReuse: { inheritContext: true, target: "mr_fix_plan" } } });
+      const context = task!.payload as { runnerContextReuse: { previous?: unknown; inheritContext: boolean; target: string } };
+      expect(context.runnerContextReuse.previous).toBeUndefined();
+      expect(dispatcher.supports(task!)).toBe(true);
+      expect(dispatcher.supports({ ...task!, payload: {
+        ...context,
+        runnerContextReuse: { ...context.runnerContextReuse, previous: {
+          source: "task", taskId: "previous-task", projectId: project.id, mergeRequestIid: 45, headSha, generation: 1,
+        } },
+      } })).toBe(false);
+      expect(dispatcher.supports({ ...task!, payload: {
+        ...context, runnerContextReuse: { ...context.runnerContextReuse, nativeResume: { attempted: true } },
+      } })).toBe(false);
+    } finally { await app.close(); }
+  });
+});
 
 describe("webhook async preparation", () => {
   it("queues an assigned MR task without running Git or Docker before acknowledgement", async () => {
@@ -3223,7 +3413,7 @@ describe("webhook async preparation", () => {
     await app.close();
   });
 
-  it.each(["/fix --help", "/batch --help", "/ci-rebase --help", "/plan approve --help", "/session close --help", "/clear-context --help"])(
+  it.each(["/fix --help", "/batch --help", "/ci-rebase --help", "/plan approve --help", "/session open --help", "/session url --help", "/session close --help", "/clear-context --help"])(
     "handles %s before write authorization and command side effects",
     async (note) => {
       const store = new InMemoryStore();
@@ -3261,6 +3451,16 @@ describe("webhook async preparation", () => {
       expect(createMergeRequestNote).toHaveBeenCalledWith(expect.objectContaining({
         body: expect.stringContaining("适用上下文"),
       }));
+      if (note.startsWith("/session ")) {
+        expect(createMergeRequestNote).toHaveBeenCalledWith(expect.objectContaining({
+          body: expect.stringContaining("Substrate 需"),
+        }));
+        if (note !== "/session open --help") {
+          expect(createMergeRequestNote).toHaveBeenCalledWith(expect.objectContaining({
+            body: expect.stringContaining("签名 Webhook"),
+          }));
+        }
+      }
       expect(createContextClearMarker).not.toHaveBeenCalled();
       expect(sessions.close).not.toHaveBeenCalled();
       expect(queue.enqueue).not.toHaveBeenCalled();
@@ -4073,20 +4273,18 @@ describe("webhook async preparation", () => {
     await app.close();
   });
 
-  describe("/session open on an MR whose last review, fix or plan task ran on AX (phase 2 2.10-4)", () => {
-    // The common entry: a reserved review creates the lifecycle with no container or workspace, the task runs on
-    // AX, and the AX Worker's `onlyIfMissing` write leaves that row alone. Only the task's runner record tells.
+  describe("/session open without a retained Docker container", () => {
     async function sessionOpenAfterReview(record: Record<string, unknown> | undefined) {
       const store = new InMemoryStore();
       const reserved = await store.reserveMergeRequestReviewTask(createReviewInput({
-        headSha: "sha-ax-review",
+        headSha: "sha-original-review",
         payload: { object_kind: "merge_request", ...(record ?? {}) },
       }));
       const reviewId = reserved.task!.id;
       await store.updateTask(reviewId, { status: "RUNNING", startedAt: new Date().toISOString() });
       await store.upsertMergeRequestLifecycle({
-        projectId: 123, mergeRequestIid: 45, generation: 1, containerId: "", workspacePath: "/var/lib/ax/repositories/123/45",
-        headSha: "sha-ax-review", status: "OPEN", onlyIfMissing: true,
+        projectId: 123, mergeRequestIid: 45, generation: 1, containerId: "", workspacePath: "/var/lib/ci-agent/repositories/123/45",
+        headSha: "sha-original-review", status: "OPEN", onlyIfMissing: true,
       });
       await store.finalizeMergeRequestReviewTask({ taskId: reviewId, status: "COMPLETED", completedAt: new Date().toISOString() });
       expect(await store.getMergeRequestLifecycle(123, 45)).toMatchObject({ containerId: "", workspacePath: "" });
@@ -4108,16 +4306,6 @@ describe("webhook async preparation", () => {
       return (gitlabClient.createMergeRequestNote.mock.calls as unknown as [{ body: string }][])[0]![0].body;
     }
 
-    it("says so and points to a retriggered review when the task has an AX record", async () => {
-      for (const record of [{ runnerSandbox: { backend: "ax" } }, { runnerRoute: "ax" }]) {
-        const note = await sessionOpenAfterReview(record);
-        expect(note).toContain("最近一次评审、修复或计划任务在 AX 运行环境运行");
-        expect(note).toContain("当前运行环境没有可续接的容器");
-        expect(note).toContain("`/review`");
-        expect(note).not.toContain("runner 容器");
-      }
-    });
-
     it("keeps the old wording when the task ran on Docker or carries no runner record (tasks from before R2b)", async () => {
       for (const record of [{ runnerRoute: "docker" }, undefined]) {
         const note = await sessionOpenAfterReview(record);
@@ -4127,13 +4315,12 @@ describe("webhook async preparation", () => {
     });
   });
 
-  it("keeps the old wording for the note formatter without previousRunOnAx (phase 2 2.10-4)", () => {
-    expect(formatNoResumableSessionOpenNote({ previousRunOnAx: true })).toContain("`/review`");
+  it("explains how to obtain a retained workspace", () => {
     expect(formatNoResumableSessionOpenNote()).toContain("runner 容器");
     expect(formatNoResumableSessionOpenNote()).not.toContain("AX");
   });
 
-  it("posts existing MR session details for /session url without queueing runner work", async () => {
+  it.each([false, true])("posts an existing Docker /session url without queueing when native Sessions are enabled=%s", async (native) => {
     const store = new InMemoryStore();
     const task = await store.createTask(createReviewInput({ headSha: "session-url-active" }));
     await store.createSession(task.id, "codex", "hashed-token", new Date(Date.now() + 60_000).toISOString());
@@ -4143,6 +4330,7 @@ describe("webhook async preparation", () => {
       stopPersistentContainer: vi.fn(),
     };
     const sessions = createSessions({
+      substrateSessionsAvailable: vi.fn(() => native),
       getAttachDetails: vi.fn((taskId) => taskId === task.id
         ? {
             webUrl: `https://ci-agent.example/web/tasks/${task.id}/terminal?token=existing-token`,
@@ -7380,9 +7568,10 @@ function createQueue(): TaskQueueAdapter {
   };
 }
 
-function createSessions(
-  overrides: Partial<Pick<SessionManager, "open" | "close" | "getAttachDetails" | "hasActiveProcess" | "hasPendingProcess" | "closeExpired">> = {},
-): Pick<SessionManager, "open" | "close" | "getAttachDetails" | "hasActiveProcess" | "hasPendingProcess" | "closeExpired"> {
+type MockSessions = Pick<SessionManager, "open" | "close" | "getAttachDetails" | "hasActiveProcess" | "hasPendingProcess"
+  | "closeExpired" | "substrateSessionsAvailable">;
+
+function createSessions(overrides: Partial<MockSessions> = {}): MockSessions {
   return {
     open: vi.fn(async () => ({
       token: "session-token",
@@ -7395,6 +7584,7 @@ function createSessions(
     hasActiveProcess: vi.fn(() => false),
     hasPendingProcess: vi.fn(() => false),
     closeExpired: vi.fn(async () => []),
+    substrateSessionsAvailable: vi.fn(() => false),
     ...overrides,
   };
 }

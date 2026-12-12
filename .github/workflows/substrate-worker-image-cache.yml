@@ -1,0 +1,125 @@
+name: Verify Substrate worker image cache
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/substrate-worker-image-cache.yml'
+      - 'fixtures/substrate-image-cache/Dockerfile'
+      - 'fixtures/substrate-image-cache/*.go'
+      - 'scripts/read-substrate-worker-cache-evidence.sh'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  worker-image-cache:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      KIND_CLUSTER_NAME: substrate-image-cache
+      KUBECTL_CONTEXT: kind-substrate-image-cache
+      SUBSTRATE_REVISION: 944abe3278b895ccbf5d45555a49dd0f2f6ceae7
+      SUBSTRATE_ARCHIVE_SHA256: e00705eb7276df62d883524421c7c22e2efc387e87c4748718a4c167afb8be33
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare pinned source and fixture
+        run: |
+          mkdir -p substrate "$RUNNER_TEMP/cache-receipt"
+          curl -fsSL --retry 3 --max-time 120 \
+            "https://codeload.github.com/agent-substrate/substrate/tar.gz/$SUBSTRATE_REVISION" \
+            -o "$RUNNER_TEMP/substrate.tar.gz"
+          printf '%s  %s\n' "$SUBSTRATE_ARCHIVE_SHA256" "$RUNNER_TEMP/substrate.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/substrate.tar.gz" --strip-components=1 -C substrate
+          git -C substrate init --quiet
+          cp fixtures/substrate-image-cache/*_test.go substrate/internal/e2e/suites/demo/
+          printf 'KUBECONFIG=%s/substrate-image-cache.kubeconfig\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          printf '%s\n' "$SUBSTRATE_REVISION" > "$RUNNER_TEMP/cache-receipt/substrate"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: substrate/go.mod
+          cache: false
+      - name: Install OCI inspection tooling
+        run: sudo apt-get update && sudo apt-get install -y skopeo
+      - name: Start the disposable gVisor cluster
+        working-directory: substrate
+        run: |
+          hack/create-kind-cluster.sh
+          hack/install-ate-kind.sh --deploy-ate-system --deploy-demo-counter --atenet-dataplane=envoy
+      - name: Copy the synthetic OCI index across two disposable registries
+        run: |
+          set -euo pipefail
+          docker run --detach --name substrate-cache-origin --network kind --network-alias substrate-cache-origin.invalid \
+            --publish 127.0.0.1::5000 --env REGISTRY_LOG_FORMATTER=json registry:3
+          origin="$(docker port substrate-cache-origin 5000/tcp)"
+          [[ "$origin" =~ ^127\.0\.0\.1:[0-9]+$ ]]
+          for ((i=0; i<30; i++)); do
+            if curl -fsS --max-time 2 "http://$origin/v2/" >/dev/null; then break; fi
+            sleep 1
+          done
+          image="$origin/substrate-cache-probe:single"
+          docker build --build-arg "FIXTURE_RUN=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" -t "$image" fixtures/substrate-image-cache
+          docker push "$image"
+          docker buildx imagetools create --tag "$origin/substrate-cache-probe:source" "$image"
+          skopeo inspect --tls-verify=false --raw "docker://$origin/substrate-cache-probe:source" > "$RUNNER_TEMP/source-index.json"
+          jq -e '[.manifests[] | select(.platform.os == "linux" and .platform.architecture == "amd64")] | length == 1' \
+            "$RUNNER_TEMP/source-index.json" >/dev/null
+          digest="sha256:$(sha256sum "$RUNNER_TEMP/source-index.json" | cut -d " " -f 1)"
+          skopeo copy --all --preserve-digests --src-tls-verify=false --dest-tls-verify=false \
+            "docker://$origin/substrate-cache-probe@$digest" "docker://localhost:5001/substrate-cache-probe:fixture"
+          skopeo inspect --tls-verify=false --raw "docker://localhost:5001/substrate-cache-probe@$digest" > "$RUNNER_TEMP/mirror-index.json"
+          cmp "$RUNNER_TEMP/source-index.json" "$RUNNER_TEMP/mirror-index.json"
+          docker logs substrate-cache-origin > "$RUNNER_TEMP/origin-before.log" 2>&1
+          jq -Ren 'any(inputs | select(startswith("{")) | fromjson;
+            .["http.request.method"] == "GET" and
+            (.["http.request.uri"] // "" | contains("/blobs/")) and .["http.response.status"] == 200)' \
+            "$RUNNER_TEMP/origin-before.log" >/dev/null
+          printf '%s\n' "digest=$digest mirror=localhost:5001 origin=substrate-cache-origin.invalid:5000" > "$RUNNER_TEMP/cache-receipt/image"
+          printf 'SUBSTRATE_CACHE_FIXTURE_IMAGE=localhost:5001/substrate-cache-probe@%s\n' "$digest" >> "$GITHUB_ENV"
+          printf 'SUBSTRATE_CACHE_ORIGIN_IMAGE=substrate-cache-origin.invalid:5000/substrate-cache-probe@%s\n' "$digest" >> "$GITHUB_ENV"
+      - name: Verify cold pull and warm boot on the same Substrate worker
+        working-directory: substrate
+        run: |
+          set -o pipefail
+          endpoint=$(kubectl --context "$KUBECTL_CONTEXT" config view --minify -o jsonpath='{.clusters[0].cluster.server}')
+          [[ "$endpoint" =~ ^https://127\.0\.0\.1:[0-9]+$ ]]
+          log="$RUNNER_TEMP/cache-receipt/test.log"
+          hack/run-e2e-kind.sh ./internal/e2e/suites/demo -run '^TestWorkerImageCachePrewarm$' -count=1 2>&1 | tee "$log"
+          LC_ALL=C sed -E $'s/\033[[][0-9;]*[[:alpha:]]//g' "$log" |
+            grep -E '^--- PASS: TestWorkerImageCachePrewarm( |$)'
+      - name: Verify that the origin did not serve blobs during the rehearsal
+        if: always() && env.SUBSTRATE_CACHE_ORIGIN_IMAGE != ''
+        run: |
+          docker logs substrate-cache-origin > "$RUNNER_TEMP/origin-after.log" 2>&1
+          completed_requests() {
+            jq -Rc 'select(startswith("{")) | fromjson |
+              select(.["http.response.status"] and (.["http.request.uri"] // "" | startswith("/v2/"))) |
+              {method: .["http.request.method"], status: .["http.response.status"],
+                path: (.["http.request.uri"] | split("?")[0])}' "$1" | LC_ALL=C sort
+          }
+          completed_requests "$RUNNER_TEMP/origin-before.log" > "$RUNNER_TEMP/origin-before.jsonl"
+          completed_requests "$RUNNER_TEMP/origin-after.log" > "$RUNNER_TEMP/origin-after.jsonl"
+          before="$RUNNER_TEMP/origin-before.jsonl"
+          after="$RUNNER_TEMP/origin-after.jsonl"
+          [[ -z "$(LC_ALL=C comm -23 "$before" "$after")" ]]
+          LC_ALL=C comm -13 "$before" "$after" |
+            jq -s 'group_by(.method, .path, .status) | map(.[0] + {count: length})' \
+            > "$RUNNER_TEMP/cache-receipt/origin-events.json"
+          jq -e 'all(.[]; .method != "GET" or (.path | contains("/blobs/") | not) or .status >= 400)' \
+            "$RUNNER_TEMP/cache-receipt/origin-events.json" >/dev/null
+      - name: Record cache event counts
+        if: always() && env.SUBSTRATE_CACHE_FIXTURE_IMAGE != ''
+        run: |
+          bash scripts/read-substrate-worker-cache-evidence.sh "$KUBECTL_CONTEXT" "${SUBSTRATE_CACHE_FIXTURE_IMAGE#*@}" \
+            > "$RUNNER_TEMP/cache-receipt/cache-events"
+      - name: Upload bounded evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: isolated-substrate-worker-cache
+          path: ${{ runner.temp }}/cache-receipt/
+          if-no-files-found: ignore
+          retention-days: 14

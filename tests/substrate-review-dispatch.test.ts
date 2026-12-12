@@ -1,0 +1,396 @@
+import { parseAgentTranscript, type Task } from "../packages/shared/src/index.ts";
+import { describe, expect, it, vi } from "vitest";
+
+import { REVIEW_VIEW_COMPARE_INPUT_DIR, REVIEW_VIEW_COMPARE_INPUT_FILE } from "../apps/server/src/prompt-contract.ts";
+import { captureNativeViewExplanation } from "../apps/server/src/runtime/substrate/view-explanation-input.ts";
+import { extractPlanOutput } from "../apps/server/src/plan-artifacts.ts";
+import { reviewTranscriptOutcome } from "../apps/server/src/reporter.ts";
+import { SubstrateReviewDispatcher, substrateAssistantLog, substrateReviewLog } from "../apps/server/src/runtime/substrate/review-dispatch.ts";
+import type { SubstrateReviewInput, SubstrateReviewReceipts, SubstrateReviewResult } from "../apps/server/src/runtime/substrate/review-receipt.ts";
+
+const head = "a".repeat(40);
+const base = "b".repeat(40);
+const project = { id: 42, pathWithNamespace: "sample/review-project" };
+const task = { id: "task-1", project, trigger: "MR_ASSIGNED_REVIEW", agent: "codex", headSha: head, payload: {},
+  mergeRequest: { iid: 7, targetBranch: "main" } } as Task;
+const approval = { targetSha: head, status: "completed" as const, review: { changeSummary: "Pinned review", comments: [
+  { category: "issue", severity: "high", title: "Review finding", body: "Do not lose the final block", path: "src/index.ts", line: 12 },
+] } };
+const liveMr = { source_branch: "topic", target_project_id: project.id, state: "opened", iid: 7, project_id: 42, source_project_id: 42, sha: head,
+  target_branch: "main", diff_refs: { head_sha: head, base_sha: base } };
+
+function fixture(options: { allowViewGeneration?: boolean; allowRebase?: boolean; allowViewExplanation?: boolean; skillStore?: boolean; allowIssuePlan?: boolean; allowMrFixPlan?: boolean; allowApprovedMrImplementation?: boolean; allowApprovedIssueImplementation?: boolean; allowUpdatedReview?: boolean; claudeEnabled?: boolean; modelProvider?: "codex-native-oauth" | "openai-api-key-fixture" } = {}) {
+  let staged: SubstrateReviewInput | undefined;
+  const stageInput = vi.fn(async (_taskId: string, _owner: string, _runId: string, input: SubstrateReviewInput) => {
+    staged = input;
+    return true;
+  });
+  const receipts = { stageInput, gitCandidate: vi.fn<SubstrateReviewReceipts["gitCandidate"]>(), stagedInput: vi.fn(async () => staged), result: vi.fn(async (): Promise<SubstrateReviewResult | undefined> => approval) };
+  const gitlab = {
+    getMergeRequest: vi.fn(async () => liveMr),
+    getProject: vi.fn(async () => ({ id: project.id, path_with_namespace: project.pathWithNamespace, default_branch: "main" })),
+    getIssue: vi.fn(async () => ({ iid: 9, state: "opened" })),
+    getBranchHeadSha: vi.fn(async () => head),
+  };
+  const start = vi.fn();
+  const dispatcher = new SubstrateReviewDispatcher({ project, gitlabOrigin: "https://git.example.test", gitlab, ...options,
+    receipts, actors: { start }, runs: { get: vi.fn(async () => undefined) },
+    plan: vi.fn(async () => ({ atespace: "ci", actorTemplate: { atespace: "ci", name: "review-template" },
+      templateVersion: "v1", rules: [] })),
+  });
+  const prompt = vi.fn(async () => "Stable review prompt");
+  return { dispatcher, receipts, gitlab, start, prompt,
+    review: () => dispatcher.dispatch(task, "owner", prompt, async () => undefined, new AbortController().signal) };
+}
+
+describe("opt-in native Substrate review dispatcher", () => {
+  it("binds the exact GitLab input and uses the saved receipt without restaging on reclaim", async () => {
+    const { dispatcher, receipts, prompt, start, review } = fixture();
+    expect(dispatcher.supports(task)).toBe(true);
+    expect(dispatcher.supports({ ...task, project: { ...project, id: 43 } })).toBe(false);
+    expect(dispatcher.supports({ ...task, agent: "claude" })).toBe(false);
+    expect(dispatcher.supports({ ...task, trigger: "MR_UPDATED_REVIEW" })).toBe(false);
+    await expect(review()).resolves.toEqual(approval);
+    expect(receipts.stageInput).toHaveBeenCalledWith(task.id, "owner", task.id, {
+      baseSha: base, targetBranch: "main", targetSha: head,
+      prompt: "Stable review prompt", repositoryUrl: "https://git.example.test/sample/review-project.git",
+    });
+    await expect(review()).resolves.toEqual(approval);
+    expect(prompt).toHaveBeenCalledTimes(1);
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it("only accepts the bound public answer for a native public question", async () => {
+    const { dispatcher, receipts, prompt } = fixture({ modelProvider: "codex-native-oauth" });
+    const question: Task = { ...task, trigger: "SESSION_ASK", triggerActor: { gitlabUserId: 9, username: "guest", email: "g@example.test" },
+      command: { kind: "ask", message: "Why?" }, payload: { runnerSubstrateReview: true,
+        axPublicMrQuestion: { reviewTaskId: "review", noteId: 1, credentialId: "owner", gitlabUserId: 9 },
+        providerRequest: { credentialId: "owner" } } };
+    expect(dispatcher.supports(question)).toBe(true);
+    expect(dispatcher.supports({ ...question, privateReviewQuestion: true })).toBe(false);
+    expect(dispatcher.supports({ ...question, triggerActor: undefined })).toBe(false);
+    const run = () => dispatcher.dispatch(question, "owner", prompt, async () => undefined, new AbortController().signal);
+    await expect(run()).rejects.toThrow("pinned output kind");
+    expect(receipts.stageInput.mock.calls[0]?.[3].outputKind).toBe("public-answer");
+    const answer = { targetSha: head, status: "answered" as const, markdown: "Answer" };
+    receipts.result.mockResolvedValueOnce(answer);
+    await expect(run()).resolves.toEqual(answer);
+  });
+
+  it("supplies a live review claim guard to Actor recovery", async () => {
+    const { receipts, start, review } = fixture();
+    receipts.result.mockResolvedValueOnce(undefined);
+    start.mockImplementationOnce(async (_plan, _signal, assertOwner: () => Promise<void>) => {
+      await assertOwner();
+      receipts.stagedInput.mockResolvedValueOnce(undefined);
+      await assertOwner();
+    });
+
+    await expect(review()).rejects.toThrow("Substrate review cannot start without its active task claim");
+    expect(start).toHaveBeenCalledTimes(1);
+  });
+
+  it("admits configured Claude reviews while retaining Codex-only updated reviews and plans", () => {
+    const { dispatcher } = fixture({ claudeEnabled: true, allowUpdatedReview: true, allowMrFixPlan: true,
+      allowIssuePlan: true, modelProvider: "codex-native-oauth" });
+    const claude = { ...task, agent: "claude" } as const;
+    expect(dispatcher.supports(claude)).toBe(true);
+    expect(dispatcher.supports({ ...claude, trigger: "SLASH_REVIEW" })).toBe(true);
+    expect(dispatcher.modelProviderFor(claude)).toBe("claude-apikey");
+    expect(dispatcher.modelProviderFor(task)).toBe("codex-native-oauth");
+    for (const trigger of ["MR_UPDATED_REVIEW", "MR_FIX_PLAN"] as const) {
+      expect(dispatcher.supports({ ...task, trigger })).toBe(true);
+      expect(dispatcher.supports({ ...claude, trigger })).toBe(false);
+    }
+    const issue = { ...task, trigger: "ISSUE_ASSIGNED_PLAN", headSha: undefined, mergeRequest: undefined,
+      issue: { iid: 9, title: "Add export" } } as Task;
+    expect(dispatcher.supports(issue)).toBe(true);
+    expect(dispatcher.supports({ ...issue, agent: "claude" })).toBe(false);
+  });
+
+  it("refuses a newer GitLab head immediately before returning a receipt for writeback", async () => {
+    const { gitlab, start, review } = fixture();
+    gitlab.getMergeRequest.mockResolvedValueOnce(liveMr).mockResolvedValueOnce(liveMr)
+      .mockResolvedValueOnce({ ...liveMr, diff_refs: { ...liveMr.diff_refs, head_sha: "c".repeat(40) } });
+    await expect(review()).rejects.toThrow("no longer matches the pinned Substrate review");
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it("passes the Actor review through the existing GitLab reporter's transcript grammar", () => {
+    const transcript = parseAgentTranscript([{ stream: "stdout", message: substrateReviewLog(approval.review, task.id),
+      timestamp: "2026-12-11T00:00:00.000Z" }]);
+    const outcome = reviewTranscriptOutcome(transcript, true);
+    expect(outcome.extraction.comments).toHaveLength(1);
+    expect(outcome.extraction.comments[0]).toMatchObject({ location: { path: "src/index.ts", line: 12 }, body: "Do not lose the final block" });
+  });
+});
+
+
+describe("native approved MR dispatch", () => {
+  it("rejects a moved source branch even when GitLab still returns the approved diff", async () => {
+    const { dispatcher, receipts, gitlab, prompt, start } = fixture({ allowApprovedMrImplementation: true, modelProvider: "codex-native-oauth" });
+    const approved = { ...task, trigger: "MR_FIX_PLAN_APPROVED_IMPLEMENTATION", generation: 1,
+      mergeRequest: { ...task.mergeRequest!, sourceBranch: "topic" }, approvalActor: { gitlabUserId: 77, username: "approver" },
+      payload: { approvedPlan: { artifactId: "approved-record", planHash: "f".repeat(64), approvalNoteId: "42" } } } as Task;
+    gitlab.getBranchHeadSha.mockResolvedValue(base);
+    await expect(dispatcher.dispatch(approved, "owner", prompt, async () => undefined, new AbortController().signal))
+      .rejects.toThrow("source branch no longer matches");
+    expect(gitlab.getBranchHeadSha).toHaveBeenCalledWith(project.id, "topic");
+    expect(prompt).not.toHaveBeenCalled();
+    expect(receipts.stageInput).not.toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it("stages the exact approval for a direct MR and retrieves only its live signed candidate", async () => {
+    const { dispatcher, receipts, gitlab, prompt, start } = fixture({ allowApprovedMrImplementation: true, modelProvider: "codex-native-oauth" });
+    const approvedPlan = { artifactId: "approved-record", planHash: "f".repeat(64), approvalNoteId: "42" };
+    const approved = { ...task, trigger: "MR_FIX_PLAN_APPROVED_IMPLEMENTATION", generation: 1,
+      mergeRequest: { ...task.mergeRequest!, sourceBranch: "topic" }, approvalActor: { gitlabUserId: 77, username: "approver" },
+      payload: { approvedPlan } } as Task;
+    const direct = { ...liveMr, source_branch: "topic", target_project_id: project.id };
+    gitlab.getMergeRequest.mockResolvedValue(direct);
+    expect(fixture().dispatcher.supports(approved)).toBe(false);
+    expect(dispatcher.requiresApprovedMrImplementation(approved)).toBe(true);
+    expect(dispatcher.supports({ ...approved, approvalActor: undefined })).toBe(false);
+    expect(dispatcher.supports({ ...approved, project: { ...project, id: 77 } })).toBe(false);
+    const candidate = { targetSha: head, baseSha: head, candidateSha: "c".repeat(40), candidateTree: "d".repeat(40),
+      bundleSha256: "e".repeat(64), bytes: Uint8Array.from([1, 2]) };
+    receipts.gitCandidate.mockResolvedValueOnce(undefined).mockResolvedValue(candidate);
+    const dispatch = () => dispatcher.dispatch(approved, "owner", prompt, async () => undefined, new AbortController().signal);
+    await expect(dispatch()).resolves.toEqual({ status: "git-candidate", targetSha: head, candidate });
+    expect(receipts.stageInput).toHaveBeenCalledWith(approved.id, "owner", approved.id, expect.objectContaining({
+      outputKind: "approved-mr-implementation", targetSha: head, baseSha: head, sourceBranch: "topic",
+      approvedPlan: { ...approvedPlan, approverUserId: 77 },
+    }));
+    gitlab.getMergeRequest.mockResolvedValue({ ...direct, sha: candidate.candidateSha,
+      diff_refs: { ...direct.diff_refs, head_sha: candidate.candidateSha } });
+    gitlab.getMergeRequest.mockClear();
+    await expect(dispatch()).resolves.toEqual({ status: "git-candidate", targetSha: head, candidate });
+    expect(gitlab.getMergeRequest).not.toHaveBeenCalled();
+    expect(prompt).toHaveBeenCalledOnce();
+    expect(start).not.toHaveBeenCalled();
+  });
+});
+
+describe("native approved Issue dispatch", () => {
+  it("pins the Issue candidate to the approved plan without advertising a writable source branch", async () => {
+    const { dispatcher, receipts, prompt, start } = fixture({ allowApprovedIssueImplementation: true, modelProvider: "codex-native-oauth" });
+    const approvedPlan = { artifactId: "approved-record", planHash: "f".repeat(64), approvalNoteId: "42" };
+    const approved = { ...task, trigger: "ISSUE_PLAN_APPROVED_IMPLEMENTATION", issue: { iid: 9, title: "Fixture" },
+      mergeRequest: undefined, approvalActor: { gitlabUserId: 77, username: "approver" },
+      payload: { approvedPlan, substrateIssueBranch: "main" } } as Task;
+    const candidate = { targetSha: head, baseSha: head, candidateSha: "c".repeat(40), candidateTree: "d".repeat(40),
+      bundleSha256: "e".repeat(64), bytes: Uint8Array.from([1, 2]) };
+    receipts.gitCandidate.mockResolvedValueOnce(undefined).mockResolvedValue(candidate);
+    expect(dispatcher.supports({ ...approved, headSha: undefined })).toBe(true);
+    expect(dispatcher.supports({ ...approved, approvalActor: undefined })).toBe(false);
+    await expect(dispatcher.dispatch(approved, "owner", prompt, async () => undefined, new AbortController().signal))
+      .resolves.toEqual({ status: "git-candidate", targetSha: head, candidate });
+    expect(receipts.stageInput).toHaveBeenCalledWith(approved.id, "owner", approved.id, {
+      outputKind: "approved-issue-implementation", targetSha: head, baseSha: head, targetBranch: "main",
+      issueIid: 9, approvedPlan: { ...approvedPlan, approverUserId: 77 }, prompt: "Stable review prompt",
+      repositoryUrl: "https://git.example.test/sample/review-project.git",
+    });
+    expect(start).not.toHaveBeenCalled();
+  });
+});
+
+describe("native initial MR repair plan", () => {
+  const initial = { ...task, trigger: "MR_FIX_PLAN" } as const;
+
+  it("requires explicit project and OAuth mode and keeps revisions and implementation separate", () => {
+    expect(fixture().dispatcher.supports(initial)).toBe(false);
+    expect(fixture({ allowMrFixPlan: true, modelProvider: "openai-api-key-fixture" }).dispatcher.supports(initial)).toBe(false);
+    const native = fixture({ allowMrFixPlan: true, modelProvider: "codex-native-oauth" }).dispatcher;
+    expect(native.supports(initial)).toBe(true);
+    expect(native.supports({ ...initial, trigger: "MR_FIX_PLAN_REVISED" })).toBe(false);
+    expect(native.supports({ ...initial, trigger: "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" })).toBe(false);
+    expect(native.supports({ ...initial, trigger: "CI_REBASE" })).toBe(false);
+  });
+
+  it("admits only revision requests whose previous source can be handed over as pinned text", () => {
+    const dispatcher = fixture({ allowMrFixPlan: true, modelProvider: "codex-native-oauth" }).dispatcher;
+    const previous = { source: "plan_artifact", projectId: project.id, mergeRequestIid: 7,
+      headSha: head, generation: 1, planHash: "plan-hash", taskId: "previous-task", artifactId: "artifact" };
+    const command = { kind: "plan", action: "revise", feedback: "Include a rollout guard" } as const;
+    const revision = (pin: typeof previous & { sessionId?: string }) => ({
+      ...initial, trigger: "MR_FIX_PLAN_REVISED" as const, command,
+      payload: { runnerContextReuse: { inheritContext: true, target: "mr_fix_plan", previous: pin } },
+    });
+    expect(dispatcher.supports(revision(previous))).toBe(true);
+    expect(dispatcher.supports(revision({ ...previous, headSha: base }))).toBe(false);
+    expect(dispatcher.supports(revision({ ...previous, projectId: 43 }))).toBe(false);
+    expect(dispatcher.supports(revision({ ...previous, sessionId: "previous-codex-session" }))).toBe(false);
+    const missing = { ...revision(previous), payload: { runnerContextReuse: { inheritContext: true, target: "mr_fix_plan" } } };
+    expect(dispatcher.requiresPlan(missing)).toBe(true);
+    expect(dispatcher.supports(missing)).toBe(false);
+    expect(() => dispatcher.assertPlanPrerequisites(missing, false)).toThrow(/context or fixed target/);
+
+    const without = { ...revision(previous), payload: { runnerContextReuse: {
+      inheritContext: false, target: "mr_fix_plan", disabledReason: "no_inherit_context_flag",
+    } } };
+    expect(dispatcher.supports(without)).toBe(true);
+  });
+
+  it("feeds signed text into the existing plan parser without wrapping it as review JSON", () => {
+    const markdown = "# MR Fix Plan: Empty list\n\n## Atomic tasks\n\n- Handle the empty list.";
+    expect(extractPlanOutput([{ stream: "stdout", message: substrateAssistantLog(markdown, initial.id),
+      timestamp: "2026-12-11T00:00:00.000Z" }])).toContain("Handle the empty list.");
+  });
+});
+
+
+describe("native initial Issue plan", () => {
+  const issue = { ...task, headSha: undefined, mergeRequest: undefined, trigger: "ISSUE_ASSIGNED_PLAN",
+    issue: { iid: 9, title: "Add export" } } as Task;
+
+  it("pins the project default branch and never chooses its later head on receipt reuse", async () => {
+    const { dispatcher, receipts, gitlab, prompt } = fixture({ allowIssuePlan: true, modelProvider: "codex-native-oauth" });
+    expect(fixture().dispatcher.supports(issue)).toBe(false);
+    expect(dispatcher.supports(issue)).toBe(true);
+    const signal = new AbortController().signal;
+    const pinned = await dispatcher.resolveIssueHead(issue, signal);
+    expect(pinned).toEqual({ targetBranch: "main", targetSha: head });
+    expect(gitlab.getBranchHeadSha).toHaveBeenCalledWith(project.id, "main");
+    const prepared = { ...issue, headSha: pinned.targetSha, payload: { substrateIssueBranch: pinned.targetBranch } };
+    const result = { targetSha: head, status: "planned" as const, markdown: "# Issue Plan: Export" };
+    receipts.result.mockResolvedValue(result);
+    const claim = async () => undefined;
+    await expect(dispatcher.dispatch(prepared, "owner", prompt, claim, signal)).resolves.toEqual(result);
+    expect(receipts.stageInput).toHaveBeenCalledWith(issue.id, "owner", issue.id, {
+      baseSha: head, targetBranch: "main", targetSha: head, prompt: "Stable review prompt",
+      repositoryUrl: "https://git.example.test/sample/review-project.git", outputKind: "issue-plan", issueIid: 9,
+    });
+    gitlab.getBranchHeadSha.mockResolvedValue("c".repeat(40));
+    await expect(dispatcher.dispatch(prepared, "owner", prompt, claim, signal)).resolves.toEqual(result);
+    expect(gitlab.getBranchHeadSha).toHaveBeenCalledTimes(1);
+    expect(prompt).toHaveBeenCalledTimes(1);
+    gitlab.getIssue.mockResolvedValue({ iid: 9, state: "closed" });
+    await expect(dispatcher.dispatch(prepared, "owner", prompt, claim, signal)).rejects.toThrow("no longer matches");
+  });
+});
+
+
+it("freezes the selected native skill trees with the prompt and reuses them on reclaim", async () => {
+  const { dispatcher, receipts, prompt } = fixture({ skillStore: true });
+  const files = [{ path: "review/SKILL.md", content: "YWJj", executable: false }];
+  const skillPackages = [{ name: "review-kit", sha: head, files }];
+  const readSkills = vi.fn(async () => skillPackages);
+  const dispatch = () => dispatcher.dispatch(task, "owner", prompt, async () => undefined,
+    new AbortController().signal, undefined, readSkills);
+  await dispatch();
+  await dispatch();
+  expect(receipts.stageInput).toHaveBeenCalledWith(task.id, "owner", task.id, expect.objectContaining({ skillPackages }));
+  expect(readSkills).toHaveBeenCalledTimes(1);
+  expect(prompt).toHaveBeenCalledTimes(1);
+});
+
+describe("native direct implementation", () => {
+  it.each(["SLASH_FIX", "SLASH_BATCH", "ISSUE_PLANNED_IMPLEMENTATION"] as const)("pins %s to the driver without a plan approval", async trigger => {
+    const { dispatcher, receipts, gitlab, prompt } = fixture({ allowApprovedMrImplementation: true,
+      allowApprovedIssueImplementation: true, modelProvider: "codex-native-oauth" });
+    const issue = trigger === "ISSUE_PLANNED_IMPLEMENTATION";
+    const actor = { gitlabUserId: 77, username: "driver" };
+    const direct = { ...task, trigger, generation: 1, triggerActor: actor,
+      ...(issue ? { mergeRequest: undefined, issue: { iid: 9 },
+        payload: { substrateIssueBranch: "main", issueAutomation: { labels: ["copilot/planned"], intent: "implementation" } } }
+        : { mergeRequest: { ...task.mergeRequest!, sourceBranch: "topic" }, approvalActor: actor,
+          command: { kind: trigger === "SLASH_FIX" ? "fix" : "batch", noPlan: true },
+          payload: { noPlan: { headSha: head, generation: 1, noteId: "42" } } }),
+    } as Task;
+    const live = { ...liveMr, source_branch: "topic", target_project_id: project.id };
+    gitlab.getMergeRequest.mockResolvedValue(live);
+    const candidate = { targetSha: head, baseSha: head, candidateSha: "c".repeat(40), candidateTree: "d".repeat(40),
+      bundleSha256: "e".repeat(64), bytes: Uint8Array.from([1, 2]) };
+    receipts.gitCandidate.mockResolvedValueOnce(undefined).mockResolvedValue(candidate);
+    const dispatch = () => dispatcher.dispatch(direct, "owner", prompt, async () => undefined, new AbortController().signal);
+    await expect(dispatch()).resolves.toEqual({ status: "git-candidate", targetSha: head, candidate });
+    const staged = receipts.stageInput.mock.calls[0][3];
+    expect(staged).toMatchObject({ directActorId: 77, baseSha: head, targetSha: head,
+      ...(issue ? { outputKind: "direct-issue-implementation", issueIid: 9 }
+        : { outputKind: "direct-mr-implementation", directNoteId: "42", sourceBranch: "topic" }) });
+    expect(staged.approvedPlan).toBeUndefined();
+  });
+});
+
+describe("native rebase dispatch", () => {
+  const pinned = { ...task, trigger: "CI_REBASE", mergeRequest: { iid: 7, sourceBranch: "topic", targetBranch: "main" },
+    payload: { ciRebase: { targetProjectId: project.id, targetHeadSha: base } } } as Task;
+  const gitIdentity = { name: "Fixture", email: "fixture@example.test" };
+  const candidate = { targetSha: head, baseSha: base, candidateSha: "c".repeat(40),
+    candidateTree: "d".repeat(40), bundleSha256: "e".repeat(64), bytes: new Uint8Array([1, 2]) };
+
+  it("holds both frozen heads and delivers the signed candidate, including after the source has moved to it", async () => {
+    const { dispatcher, receipts, gitlab, prompt, start } =
+      fixture({ allowRebase: true, modelProvider: "codex-native-oauth" });
+    expect(fixture().dispatcher.requiresRebase(pinned)).toBe(false);
+    expect(dispatcher.requiresRebase(pinned)).toBe(true);
+    expect(dispatcher.requiresRebase({ ...pinned, project: { ...project, id: 99 } })).toBe(false);
+    expect(fixture().dispatcher.supports(pinned)).toBe(false);
+    expect(dispatcher.supports(pinned)).toBe(true);
+    expect(dispatcher.supports({ ...pinned, mergeRequest: { ...pinned.mergeRequest!,
+      sourceProject: { id: 11, pathWithNamespace: "sample/foreign" },
+    } })).toBe(false);
+    gitlab.getBranchHeadSha.mockResolvedValue(base);
+    receipts.gitCandidate.mockResolvedValueOnce(undefined).mockResolvedValue(candidate);
+    const signal = new AbortController().signal;
+    const claim = async () => undefined;
+    const dispatch = () => dispatcher.dispatch(pinned, "owner", prompt, claim, signal, undefined, undefined, gitIdentity);
+    await expect(dispatch()).resolves.toEqual({ status: "git-candidate", targetSha: head, candidate });
+    expect(receipts.stageInput).toHaveBeenCalledWith(pinned.id, "owner", pinned.id, expect.objectContaining({
+      outputKind: "rebase", targetSha: head, baseSha: base, sourceBranch: "topic", targetBranch: "main", gitIdentity,
+    }));
+    gitlab.getMergeRequest.mockResolvedValue({ ...liveMr, sha: candidate.candidateSha,
+      diff_refs: { ...liveMr.diff_refs, head_sha: candidate.candidateSha } });
+    await expect(dispatch()).resolves.toEqual({ status: "git-candidate", targetSha: head, candidate });
+    expect(prompt).toHaveBeenCalledTimes(1);
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it("refuses to start on a target branch that advanced after the request", async () => {
+    const { dispatcher, receipts, prompt, start } = fixture({ allowRebase: true, modelProvider: "codex-native-oauth" });
+    await expect(dispatcher.dispatch(pinned, "owner", prompt, async () => undefined, new AbortController().signal, undefined, undefined, gitIdentity))
+      .rejects.toThrow("changed the original rebase source or target");
+    expect(receipts.stageInput).not.toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
+  });
+});
+
+describe("native manual review-view explanation", () => {
+  it.each(["MR_REVIEW_VIEW", "MR_REVIEW_VIEW_COMPARE"] as const)("keeps an invalid %s on its explicitly configured route", trigger => {
+    const broken = { ...task, trigger, headSha: undefined, containerId: "old-container" };
+    const { dispatcher } = fixture({ allowViewGeneration: true, allowViewExplanation: true, modelProvider: "codex-native-oauth" });
+    expect(dispatcher.requiresViewTask(broken)).toBe(true);
+    expect(dispatcher.supports(broken)).toBe(false);
+    expect(dispatcher.supportsViewGeneration(broken)).toBe(false);
+    expect(dispatcher.requiresViewTask({ ...broken, project: { ...project, id: 123 } })).toBe(false);
+    expect(dispatcher.requiresViewTask({ ...broken, project: { ...project, pathWithNamespace: "another/project" } })).toBe(false);
+    expect(fixture({ modelProvider: "codex-native-oauth" }).dispatcher.requiresViewTask(broken)).toBe(false);
+  });
+
+  it("stages compare.json on the newer saved view SHA regardless of the newer current GitLab branch HEAD", async () => {
+    const historical = { ...task, trigger: "MR_REVIEW_VIEW_COMPARE" as const, headSha: base,
+      payload: { reviewViewCompare: { comparisonId: "comparison", fromViewId: "older", toViewId: "newer" } } };
+    const { dispatcher, receipts, gitlab, prompt } = fixture({
+      allowViewExplanation: true, modelProvider: "codex-native-oauth",
+    });
+    const captured = captureNativeViewExplanation(base);
+    const file = { from: { viewId: "older" }, to: { viewId: "newer", headSha: base } };
+    const entry = { [REVIEW_VIEW_COMPARE_INPUT_FILE]: JSON.stringify(file) };
+    await expect(captured.inputs.writeFiles("/tmp", entry)).rejects.toThrow("compare.json");
+    await expect(captured.inputs.writeFiles(REVIEW_VIEW_COMPARE_INPUT_DIR, { [REVIEW_VIEW_COMPARE_INPUT_FILE]:
+      JSON.stringify({ ...file, to: { ...file.to, headSha: head } }) })).rejects.toThrow("pinned views");
+    await captured.inputs.writeFiles(REVIEW_VIEW_COMPARE_INPUT_DIR, entry);
+    expect(fixture().dispatcher.supports(historical)).toBe(false);
+    const result = { status: "explained" as const, targetSha: base,
+      explanation: JSON.stringify({ explanation: { summary: "One new change.", items: [] } }) };
+    receipts.result.mockResolvedValue(result);
+    await expect(dispatcher.dispatch(historical, "owner", prompt, async () => undefined,
+      new AbortController().signal, undefined, undefined, undefined, captured.read())).resolves.toEqual(result);
+    expect(receipts.stageInput).toHaveBeenCalledWith(task.id, "owner", task.id, expect.objectContaining({
+      outputKind: "view-explanation", targetSha: base, baseSha: base,
+      viewExplanation: { fromId: "older", toId: "newer", text: JSON.stringify(file) },
+    }));
+    expect(gitlab.getMergeRequest).not.toHaveBeenCalled();
+  });
+});

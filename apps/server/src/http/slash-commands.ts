@@ -1,9 +1,12 @@
-import { savedRunnerRoute } from "../runner-route.ts";
+import { isPinnedSubstrateReview, savedRunnerRoute } from "../runner-route.ts";
 import { SessionManager } from "../session.ts";
 import { noteIdFromPayload } from "./task-enqueue.ts";
 import { issueFromPayload, mergeRequestFromPayload, projectFromPayload } from "@ci-agent/gitlab";
 import type { ServerAppDependencies } from "../app.ts";
 import type { SessionAttachDetails } from "../session.ts";
+import { SessionActionError } from "../store.ts";
+import { hasWriteScope, type GitLabUserAuth } from "./gitlab-user-auth.ts";
+import { DEVELOPER_ACCESS } from "./route-access.ts";
 import type { ContextClearScope, MergeRequestLifecycle, TaskStore } from "../store.ts";
 import type { AgentName, GitLabWebhookPayload, ReviewScope, SlashCommand, SlashHelpTopic, TriggerType } from "@ci-agent/shared";
 
@@ -346,6 +349,8 @@ export async function handleSessionCloseCommand(input: {
   store: TaskStore;
   gitlabClient: ServerAppDependencies["gitlabClient"];
   sessions: SessionManager;
+  webhookAuthenticated: boolean;
+  userAuth: Pick<GitLabUserAuth, "enabled" | "authenticateUserId" | "hasProjectAccess">;
 }): Promise<Record<string, unknown>> {
   const project = projectFromPayload(input.payload);
   const mergeRequest = helpMergeRequestFromPayload(input.payload);
@@ -366,7 +371,22 @@ export async function handleSessionCloseCommand(input: {
     });
     return { status: "session_close_skipped", reason: "no_active_session" };
   }
-  if (savedRunnerRoute(openSession.task) === "ax" && openSession.session.gitlabUserId !== undefined) {
+  const native = isPinnedSubstrateReview(openSession.task);
+  if (native) {
+    const ownerId = openSession.session.gitlabUserId;
+    const user = input.webhookAuthenticated && input.userAuth.enabled && ownerId !== undefined && ownerId === input.payload.user?.id
+      ? await input.userAuth.authenticateUserId(ownerId) : undefined;
+    if (!user || user.id !== ownerId || !hasWriteScope(user) ||
+        !(await input.userAuth.hasProjectAccess(user, project.id, DEVELOPER_ACCESS))) {
+      return { status: "session_close_skipped", reason: "oauth_session_owner_required" };
+    }
+    try {
+      await input.sessions.closeForUser(openSession.task.id, openSession.session.id, user, "gitlab");
+    } catch (error) {
+      if (!(error instanceof SessionActionError)) throw error;
+      return { status: "session_close_skipped", reason: error.reason };
+    }
+  } else if (savedRunnerRoute(openSession.task) === "ax" && openSession.session.gitlabUserId !== undefined) {
     await input.gitlabClient?.createMergeRequestNote?.({
       projectId: project.id,
       mergeRequestIid: mergeRequest.iid,
@@ -374,7 +394,7 @@ export async function handleSessionCloseCommand(input: {
     });
     return { status: "session_close_skipped", reason: "oauth_session_owner_required" };
   }
-  await input.sessions.close(openSession.task.id);
+  if (!native) await input.sessions.close(openSession.task.id);
   await input.gitlabClient?.createMergeRequestNote?.({
     projectId: project.id,
     mergeRequestIid: mergeRequest.iid,
@@ -395,7 +415,8 @@ export async function resolveLiveMergeRequestSession(input: {
     input.mergeRequestIid,
     now.toISOString(),
   );
-  if (!openSession || (savedRunnerRoute(openSession.task) === "ax" && openSession.session.gitlabUserId !== undefined)) {
+  if (!openSession || isPinnedSubstrateReview(openSession.task) ||
+      (savedRunnerRoute(openSession.task) === "ax" && openSession.session.gitlabUserId !== undefined)) {
     return undefined;
   }
   if (!hasLiveSessionProcess(input.sessions, openSession.task.id)) {
@@ -494,22 +515,22 @@ const HELP_ENTRIES: Record<string, HelpEntry> = {
     usage: ["/plan approve [--no-inherit-context]"], examples: ["/plan approve"], effects: "批准最新可审批计划并创建实施任务；Issue 实施完成后会创建 Draft MR。",
   },
   session: {
-    summary: "管理 MR 的交互式 Agent 会话。", context: "Merge Request", permission: "AX 需本人 GitLab 登录及 Developer 权限", task: "仅 Docker open",
+    summary: "管理 MR 的交互式 Agent 会话。", context: "Merge Request", permission: "Substrate 需本人 GitLab 登录、写入授权及 Developer 或更高权限", task: "仅 Docker open",
     usage: ["/session open [--agent <agent>]", "/session url", "/session close"], examples: ["/help session open"],
-    effects: "打开、查询或关闭 MR 会话。AX 会话由所有者在控制台关闭。", limitation: "需部署启用 WebTTY 会话能力。",
+    effects: "打开、查询或关闭 MR 会话。Substrate 会话由所有者操作，查询链接和关闭命令要求启用签名 Webhook。", limitation: "需部署启用 WebTTY 会话能力。",
   },
   "session open": {
-    summary: "打开或恢复交互式 Agent 会话。", context: "Merge Request", permission: "AX 需本人 GitLab 登录、写入授权及 Developer 权限", task: "仅 Docker",
+    summary: "打开或恢复交互式 Agent 会话。", context: "Merge Request", permission: "Substrate 需本人 GitLab 登录、写入授权及 Developer 或更高权限", task: "仅 Docker",
     usage: ["/session open [--agent codex|claude|opencode]"], examples: ["/session open --agent codex"],
-    effects: "AX 复用当前提交已确认的任务，在 MR 评论回不带 token 的 WebTTY 链接。终端连接会校验本人登录与会话归属。", limitation: "需部署启用 WebTTY 会话能力。",
+    effects: "Substrate 使用当前提交的评审任务，在 MR 评论中发布不带 token 的 WebTTY 链接。终端连接会校验本人登录与会话归属。", limitation: "需部署启用 WebTTY 会话能力。",
   },
   "session url": {
-    summary: "重新获取当前会话入口。", context: "Merge Request", permission: "AX 需以会话所有者账号登录并拥有 Developer 权限", task: "否",
-    usage: ["/session url"], examples: ["/session url"], effects: "AX 在 MR 评论中回已有的不带 token 的 WebTTY 链接。", limitation: "没有活动会话时只返回提示。",
+    summary: "重新获取当前会话入口。", context: "Merge Request", permission: "Substrate 需会话所有者登录、写入授权及 Developer 或更高权限", task: "否",
+    usage: ["/session url"], examples: ["/session url"], effects: "Substrate 在 MR 评论中重发不带 token 的 WebTTY 链接。", limitation: "Substrate 需启用签名 Webhook。没有活动会话时只返回提示。",
   },
   "session close": {
-    summary: "关闭当前 Docker 交互式会话。", context: "Merge Request", permission: "可发表评论", task: "否",
-    usage: ["/session close"], examples: ["/session close"], effects: "停止活动 Docker 会话。AX 会话请由所有者登录控制台关闭。",
+    summary: "关闭当前交互式会话。", context: "Merge Request", permission: "Docker 需可发表评论。Substrate 需会话所有者登录、写入授权及 Developer 或更高权限", task: "否",
+    usage: ["/session close"], examples: ["/session close"], effects: "停止当前会话。Substrate 需启用签名 Webhook，所有者也可在任务终端页关闭会话。",
   },
   ask: { summary: "向 MR 的 Agent 提问。", context: "Merge Request", permission: "可发表评论", task: "是", usage: ["/ask [--agent <agent>] <问题>"], options: ["正文开始后出现的 `--help` 按普通文字处理。", "`--` 后的内容一律作为问题正文。"], examples: ["/ask 为什么这个测试失败？"], effects: "在活动会话或新任务中请求回答。" },
   "clear-context": { summary: "清理后续任务的上下文继承。", context: "Issue 或 Merge Request", permission: "可发表评论", task: "否", usage: ["/clear-context [fix|all]"], options: ["默认 `all`；`fix` 仅清理修复/计划上下文。"], examples: ["/clear-context fix"], effects: "写入清理标记，不启动 Runner。" },
@@ -624,19 +645,7 @@ export function formatNoActiveSessionNote(): string {
   return "当前 MR 没有可用的交互会话。请先使用 `/session open` 打开一个新会话。";
 }
 
-/**
- * `previousRunOnAx`: the MR's most recently started review, fix or plan task ran on AX
- * (`TaskStore.getLatestStartedMergeRequestTask`, read through `savedRunnerRoute`), so there is
- * no Docker container to resume. Phase 2 2.10-4.
- */
-export function formatNoResumableSessionOpenNote(options: { previousRunOnAx?: boolean } = {}): string {
-  if (options.previousRunOnAx) {
-    return [
-      "当前 MR 没有可恢复的 Codex 会话上下文：该 MR 最近一次评审、修复或计划任务在 AX 运行环境运行，当前运行环境没有可续接的容器。",
-      "",
-      "请先重新触发一次评审（例如 `/review`），完成后再用 `/session open` 打开会话。",
-    ].join("\n");
-  }
+export function formatNoResumableSessionOpenNote(): string {
   return [
     "当前 MR 没有可恢复的 Codex 会话上下文。",
     "",

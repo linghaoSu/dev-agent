@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-export function createAxMtlsFixture() {
+export function createAxMtlsFixture(serverName = "ax-router.test") {
   const dir = mkdtempSync(join(tmpdir(), "dev-agent-mtls-"));
   const openssl = (...args: string[]) => execFileSync("openssl", args, { cwd: dir, stdio: "pipe" });
   const ca = (name: string) => openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
@@ -20,7 +20,7 @@ export function createAxMtlsFixture() {
   try {
     ca("ca");
     ca("other-ca");
-    leaf("server", "ca", "ax-router.test", "serverAuth");
+    leaf("server", "ca", serverName, "serverAuth");
     leaf("client", "ca", "agent.test", "clientAuth");
     leaf("rogue", "other-ca", "agent.test", "clientAuth");
   } catch (error) {

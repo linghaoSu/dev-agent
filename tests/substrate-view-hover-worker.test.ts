@@ -1,0 +1,199 @@
+import { describe, expect, it, vi } from "vitest";
+import { loadConfig } from "../apps/server/src/config.ts";
+import { reviewViewHoverLaneHandler } from "../apps/server/src/modules/review-view/hover-lane.ts";
+import { planHoverTargets } from "../apps/server/src/modules/review-view/hover-index.ts";
+import type { ModulePorts } from "../apps/server/src/ports/capability-module.ts";
+import type { DiffSnapshot } from "../packages/shared/src/index.ts";
+import { SubstrateMixedViewHover } from "../apps/server/src/modules/review-view/view-hover-mixed.ts";
+import { SubstrateViewHoverDispatcher } from "../apps/server/src/runtime/substrate/view-hover-dispatch.ts";
+import { InMemoryStore } from "../apps/server/src/store.ts";
+
+describe("Substrate bundled hover lane", () => {
+  it.each(["ts", "go", "vue"] as const)("passes saved %s targets to native extraction and persists the existing typed result without a local snapshot", async language => {
+    const store = new InMemoryStore();
+    const project = { id: 8, pathWithNamespace: "sample/project" };
+    const mergeRequest = { iid: 2, sourceBranch: "topic", targetBranch: "main" };
+    const headSha = "a".repeat(40), baseSha = "b".repeat(40), generation = 1;
+    const diff: DiffSnapshot = { headSha, baseSha, startSha: baseSha, truncated: false, files: [{
+      fileId: "f1", oldPath: null, newPath: `source.${language}`, change: "added", binary: false, generated: false,
+      additions: 1, deletions: 0, oldLineCount: null, newLineCount: 1, truncated: false,
+      hunks: [{ hunkId: "f1.h1", oldStart: 0, oldLines: 0, newStart: 1, newLines: 1, header: "",
+        lines: [{ kind: "add", newLine: 1, text: language === "go" ? "package source" : language === "vue" ? "<template />" : "export const x = 1;" }] }],
+    }] };
+    const { view } = await store.createReviewView({ projectId: project.id, mergeRequestIid: mergeRequest.iid, generation,
+      reviewTaskId: "review", status: "GENERATING", headSha, startSha: baseSha, baseSha });
+    await store.updateReviewView(view.id, { status: "READY", diff, viewTaskId: "generator" });
+    const task = await store.createTask({ trigger: "MR_REVIEW_VIEW_HOVER", project, mergeRequest, generation, headSha, agent: "codex",
+      payload: { reviewViewHover: { viewId: view.id, reviewTaskId: "review", viewTaskId: "generator", handoff: "published" } },
+    });
+    const run = vi.fn(async () => ({ status: "ready" as const,
+      result: { ...(language === "go" ? { go: { version: "go1.27.1" } } : { typescript: { from: "bundled", version: "5.9.3" } }),
+        ...(language === "vue" ? { vue: { version: "2.1.10" } } : {}),
+        head: { files: {}, diagnostics: [], unindexed: [] } } }));
+    const config = loadConfig({ GITLAB_URL: "https://gitlab.example.test", GITLAB_FE_PR_TOKEN: "fixture" });
+    const snapshotWorkspace = vi.fn();
+    const markExecuting = vi.fn();
+    const { targets } = planHoverTargets(diff);
+    const ctx = { task, runOwner: "owner", signal: new AbortController().signal, markExecuting, snapshotWorkspace };
+    let result: unknown;
+    const handler = reviewViewHoverLaneHandler({ store, config, hoverDiffs: undefined, nativeViewHover: { language, run, supports: () => true },
+      computeHover: () => async (_input, deps) => { result = await deps.scopedExtract?.(targets, 30_000); } });
+    const ports = { containers: { cancellable: () => ({ run: vi.fn(), kill: vi.fn() }) } } as unknown as ModulePorts;
+    expect(await handler.run(ctx, ports)).toEqual({ status: "COMPLETED" });
+    expect(run).toHaveBeenCalledWith(ctx, expect.objectContaining({ diff, targets, budgetMs: 30_000,
+      references: { budgetMs: 30_000, maxSymbols: 400, maxPerSymbol: 100, maxPackages: 200 } }));
+    expect(result).toMatchObject(language === "ts" ? { head: { bundledWithoutProjectDependencies: true } }
+      : language === "go" ? { go: { version: "go1.27.1" } } : { vue: { version: "2.1.10" } });
+    expect(markExecuting).toHaveBeenCalledOnce();
+    expect(snapshotWorkspace).not.toHaveBeenCalled();
+  });
+});
+
+describe("native early hover preparation", () => {
+  it("dispatches the ordinary prewarm task before a view exists without a local workspace", async () => {
+    const store = new InMemoryStore();
+    const headSha = "a".repeat(40), baseSha = "b".repeat(40), startSha = "c".repeat(40);
+    const project = { id: 8, pathWithNamespace: "sample/project" };
+    const mergeRequest = { iid: 2, sourceBranch: "topic", targetBranch: "main" };
+    const reviewInput = { project, mergeRequest, generation: 1, headSha, agent: "codex" as const };
+    const source = await store.createTask({ ...reviewInput, trigger: "MR_ASSIGNED_REVIEW", payload: {} });
+    const task = await store.createTask({ ...reviewInput, trigger: "MR_REVIEW_VIEW_HOVER",
+      payload: { reviewViewHover: { reviewTaskId: source.id, prewarm: { baseSha, startSha } } } });
+    const runPrewarm = vi.fn(async () => ({ status: "prewarmed" as const, preparedRoots: 2 }));
+    const run = vi.fn();
+    const snapshotWorkspace = vi.fn();
+    const markExecuting = vi.fn();
+    const signal = new AbortController().signal;
+    const ctx = { task, runOwner: "owner", signal, markExecuting, snapshotWorkspace };
+    const config = loadConfig({ GITLAB_URL: "https://gitlab.example.test", GITLAB_FE_PR_TOKEN: "fixture" });
+    const handler = reviewViewHoverLaneHandler({ store, config, hoverDiffs: undefined,
+      nativeViewHover: { language: "go", runPrewarm, run, supports: () => true } });
+    const ports = { containers: { cancellable: () => ({ run: vi.fn(), kill: vi.fn() }) } } as unknown as ModulePorts;
+    expect(await handler.run(ctx, ports)).toEqual({ status: "COMPLETED", log: "包代理预热完成（2 处）" });
+    const bundled = reviewViewHoverLaneHandler({ store, config, hoverDiffs: undefined,
+      nativeViewHover: { language: "ts", runPrewarm, run, supports: () => true } });
+    expect(await bundled.run(ctx, ports)).toEqual({ status: "COMPLETED", log: "使用镜像内置 TypeScript，无需预热项目依赖" });
+    expect(runPrewarm).toHaveBeenCalledOnce();
+    expect(runPrewarm).toHaveBeenCalledWith(ctx, expect.objectContaining({ baseSha, startSha, budgetMs: expect.any(Number) }));
+    expect(run).not.toHaveBeenCalled();
+    expect(snapshotWorkspace).not.toHaveBeenCalled();
+    expect(markExecuting).toHaveBeenCalledOnce();
+  });
+});
+
+
+it("publishes an authenticated Go dependency checkpoint through the ordinary prewarm handler", async () => {
+  const store = new InMemoryStore();
+  const project = { id: 18, pathWithNamespace: "sample/cache" };
+  const mergeRequest = { iid: 2, sourceBranch: "topic", targetBranch: "main" };
+  const headSha = "a".repeat(40), baseSha = "b".repeat(40), startSha = "c".repeat(40);
+  const runId = "view-prewarm-" + "a".repeat(40);
+  const dependencyDigest = "d".repeat(64), templateUid = "12345678-1234-1234-1234-123456789012";
+  const task = await store.createTask({ project, mergeRequest, headSha, generation: 1, trigger: "MR_REVIEW_VIEW_HOVER",
+    agent: "codex", payload: { reviewViewHover: { reviewTaskId: "review", prewarm: { baseSha, startSha } } } });
+  const prior = { runId, taskId: task.id, targetSha: headSha, actor: { atespace: "ci", name: "producer" },
+    actorTemplate: { atespace: "ci", name: "go-cache" }, templateVersion: "fixture", planHash: "fixture",
+    revision: 4, progress: { state: "running" as const, actorUid: "87654321-1234-1234-1234-123456789012" } };
+  const publish = vi.fn().mockResolvedValue({ atespace: "ci", uid: "tag", name: "tag", cacheKey: "cache" });
+  const actors = { start: vi.fn() };
+  const result = { status: "prewarmed" as const, preparedRoots: 1, dependencyDigest };
+  const dispatcher = new SubstrateViewHoverDispatcher({
+    project, language: "go", gitlabBaseUrl: "https://gitlab.example.test", actors,
+    gitlab: {
+      getProject: vi.fn().mockResolvedValue({ id: project.id, path_with_namespace: project.pathWithNamespace }),
+      getMergeRequest: vi.fn().mockResolvedValue({ iid: mergeRequest.iid, project_id: project.id, source_project_id: project.id,
+        state: "opened", diff_refs: { head_sha: headSha, base_sha: baseSha, start_sha: startSha } }),
+    },
+    receipts: { stage: vi.fn(), read: vi.fn() },
+    prewarmReceipts: {
+      stage: vi.fn().mockResolvedValue({ runId, headSha, baseSha, startSha }),
+      read: vi.fn().mockResolvedValue({ result }),
+    },
+    plan: vi.fn(), runs: { get: vi.fn().mockResolvedValue(prior) },
+    preparedCache: { publisher: { publish }, templateUid: async () => templateUid, imageDigest: "e".repeat(64),
+      preparerDigest: "f".repeat(64), networkDigest: "0".repeat(64) },
+  });
+  const config = loadConfig({ GITLAB_URL: "https://gitlab.example.test", GITLAB_FE_PR_TOKEN: "fixture" });
+  const handler = reviewViewHoverLaneHandler({ store, config, hoverDiffs: undefined, nativeViewHover: dispatcher });
+  const ctx = { task, runOwner: "owner", signal: new AbortController().signal, markExecuting: vi.fn(), snapshotWorkspace: vi.fn() };
+  const ports = { containers: { cancellable: () => ({ run: vi.fn(), kill: vi.fn() }) } } as unknown as ModulePorts;
+  expect(await handler.run(ctx, ports)).toEqual({ status: "COMPLETED", log: "Go 依赖缓存已保存（1 处）" });
+  expect(publish).toHaveBeenCalledWith(expect.objectContaining({ producer: prior, runOwner: ctx.runOwner, templateUid,
+    scope: expect.objectContaining({ projectId: project.id, headSha, baseSha, startSha, dependencyDigest }) }), expect.any(AbortSignal));
+  expect(actors.start).not.toHaveBeenCalled();
+  expect(ctx.snapshotWorkspace).not.toHaveBeenCalled();
+});
+
+
+it("keeps published mixed Go and Vue hover under one claim and persists both native lanes", async () => {
+  const store = new InMemoryStore();
+  const project = { id: 23, pathWithNamespace: "sample/mixed" };
+  const mergeRequest = { iid: 2, sourceBranch: "topic", targetBranch: "main" };
+  const headSha = "a".repeat(40), baseSha = "b".repeat(40), generation = 1;
+  const diff: DiffSnapshot = { headSha, baseSha, startSha: baseSha, truncated: false,
+    files: ["a.go", "b.vue", "c.ts"].map((newPath, index) => ({
+      fileId: "file-" + index, oldPath: null, newPath, change: "added", binary: false, generated: false,
+      additions: 1, deletions: 0, oldLineCount: null, newLineCount: 1, truncated: false,
+      hunks: [{ hunkId: "hunk-" + index, oldStart: 0, oldLines: 0, newStart: 1, newLines: 1, header: "",
+        lines: [{ kind: "add", newLine: 1, text: "fixture" }] }],
+    })),
+  };
+  const { view } = await store.createReviewView({ projectId: project.id, mergeRequestIid: mergeRequest.iid, generation,
+    reviewTaskId: "review", status: "GENERATING", headSha, startSha: baseSha, baseSha });
+  await store.updateReviewView(view.id, { status: "READY", diff, viewTaskId: "generator" });
+  const task = await store.createTask({ trigger: "MR_REVIEW_VIEW_HOVER", project, mergeRequest, generation, headSha, agent: "codex",
+    payload: { reviewViewHover: { viewId: view.id, reviewTaskId: "review", viewTaskId: "generator", handoff: "published" } } });
+  const goResult = { go: { version: "go1.27.1" }, head: { files: { "a.go": { tokens: [] } }, diagnostics: [], unindexed: [] } };
+  const vueResult = { vue: { version: "2.1.10" }, typescript: { from: "bundled", version: "5.9.3" },
+    head: { files: { "b.vue": { tokens: [] }, "c.ts": { tokens: [] } }, diagnostics: [], unindexed: [] } };
+  const go = vi.fn().mockResolvedValue({ status: "ready", result: goResult });
+  const vue = vi.fn().mockResolvedValue({ status: "ready", result: vueResult });
+  const ts = vi.fn();
+  const nativeViewHover = new SubstrateMixedViewHover({
+    go: { supports: () => true, run: go }, vue: { supports: () => true, run: vue }, ts: { supports: () => true, run: ts },
+  });
+  const config = loadConfig({ GITLAB_URL: "https://gitlab.example.test", GITLAB_FE_PR_TOKEN: "fixture" });
+  let persisted: unknown;
+  const planned = planHoverTargets(diff).targets;
+  const handler = reviewViewHoverLaneHandler({ store, config, hoverDiffs: undefined, nativeViewHover,
+    computeHover: () => async (_input, deps) => { persisted = await deps.scopedExtract?.(planned, 30_000); } });
+  const ctx = { task, runOwner: "owner", signal: new AbortController().signal, markExecuting: vi.fn(), snapshotWorkspace: vi.fn() };
+  const ports = { containers: { cancellable: () => ({ run: vi.fn(), kill: vi.fn() }) } } as unknown as ModulePorts;
+  expect(await handler.run(ctx, ports)).toEqual({ status: "COMPLETED" });
+  expect(go).toHaveBeenCalledWith(ctx, expect.objectContaining({ diff, targets: [{ ...planned[0] }] }));
+  expect(vue).toHaveBeenCalledWith(ctx, expect.objectContaining({ diff, targets: planned.slice(1) }));
+  expect(ts).not.toHaveBeenCalled();
+  expect(ctx.snapshotWorkspace).not.toHaveBeenCalled();
+  expect(persisted).toMatchObject({ go: goResult.go, vue: vueResult.vue, head: { files: { ...goResult.head.files, ...vueResult.head.files } } });
+  expect(nativeViewHover.supportsTargets([{ ...planned[0]!, oldPath: "module.ts" }])).toBe(false);
+  vue.mockRejectedValueOnce(new Error("Vue fixture failed"));
+  await expect(nativeViewHover.run(ctx, { diff, targets: planned, budgetMs: 1000, maxTokensPerFile: 100, fullFileMaxLines: 0 }))
+    .resolves.toMatchObject({ status: "ready", result: { go: goResult.go,
+      head: { unindexed: [{ path: "b.vue" }, { path: "c.ts" }] } } });
+});
+
+it("warm-prepares both languages under the same mixed task without requesting a local workspace", async () => {
+  const store = new InMemoryStore();
+  const project = { id: 29, pathWithNamespace: "sample/mixed" };
+  const mergeRequest = { iid: 2, sourceBranch: "topic", targetBranch: "main" };
+  const headSha = "a".repeat(40), baseSha = "b".repeat(40), startSha = "c".repeat(40);
+  const task = await store.createTask({ project, mergeRequest, generation: 1, headSha, agent: "codex", trigger: "MR_REVIEW_VIEW_HOVER",
+    payload: { reviewViewHover: { reviewTaskId: "before-view", prewarm: { baseSha, startSha } } } });
+  const go = vi.fn().mockResolvedValue({ status: "prewarmed", preparedRoots: 2, cachePublished: true });
+  const vue = vi.fn().mockResolvedValue({ status: "prewarmed", preparedRoots: 1, cachePublished: true });
+  const lane = { run: vi.fn(), supports: () => true };
+  const nativeViewHover = new SubstrateMixedViewHover({
+    go: { ...lane, runPrewarm: go }, vue: { ...lane, runPrewarm: vue }, ts: lane,
+  });
+  const config = loadConfig({ GITLAB_URL: "https://gitlab.example.test", GITLAB_FE_PR_TOKEN: "fixture" });
+  const handler = reviewViewHoverLaneHandler({ store, config, hoverDiffs: undefined, nativeViewHover });
+  const ctx = { task, runOwner: "owner", signal: new AbortController().signal, markExecuting: vi.fn(), snapshotWorkspace: vi.fn() };
+  const ports = { containers: { cancellable: () => ({ run: vi.fn(), kill: vi.fn() }) } } as unknown as ModulePorts;
+  expect(await handler.run(ctx, ports)).toEqual({ status: "COMPLETED", log: "Go / Vue 依赖缓存已保存（3 处）" });
+  for (const prepare of [go, vue]) {
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(prepare).toHaveBeenCalledWith(ctx, expect.objectContaining({ baseSha, startSha, budgetMs: expect.any(Number) }));
+  }
+  expect(lane.run).not.toHaveBeenCalled();
+  expect(ctx.snapshotWorkspace).not.toHaveBeenCalled();
+});

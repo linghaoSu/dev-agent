@@ -1,16 +1,14 @@
 import { CodexGatewayHistory } from "./runtime/docker/codex-gateway-history.ts";
 import { createDockerMrWorkspaceFence } from "./runtime/docker/mr-workspace-fence.ts";
 import { GitLabClient } from "@ci-agent/gitlab";
+import { registerStatusNoteDrain } from "./status-note.ts";
 import { createServerApp } from "./app.ts";
 import { createDockerLiveQuestionWorker } from "./runtime/docker/live-question-worker.ts";
 import { startDockerLiveQuestionOwnerRecovery } from "./runtime/docker/live-question-recovery.ts";
 import { createCredentialResolverCache, resolveCredential } from "./credential-resolver.ts";
 import { createTaskLaunchGate } from "./task-launch-request.ts";
-import { createLaunchRunnerSupport, launchRouteConfig } from "./launch-runner-support.ts";
 import { createRunnerMergeRequestAutoFixDecider } from "./auto-fix-decider.ts";
-import { axGuestAuthWarning } from "./runtime/ax/client-options.ts";
-import { DEFAULT_RETENTION_CONFIG, deprecatedReviewViewEnv, effectiveReviewViewTtlDays, gitlabUserAuthConfigured, loadConfig } from "./config.ts";
-import { reapClosedAxBrowserSessions } from "./runtime/ax/browser-session-binding.ts";
+import { DEFAULT_RETENTION_CONFIG, deprecatedReviewViewEnv, effectiveReviewViewTtlDays, loadConfig, reviewViewHoverConfig } from "./config.ts";
 import { assertCredentialScopeConfig } from "./credential-injection.ts";
 import {
   createCopilotRouteProbe,
@@ -29,16 +27,15 @@ import { resolveSystemDefaultAgent } from "./run-preference.ts";
 import { GitLabContextProvider } from "./gitlab-context.ts";
 import { LocalPlannotatorProxy } from "./local-plannotator.ts";
 import { startProcessTaskReclaim } from "./reconciliation.ts";
-import { buildReconcileSteps, loadAxBackend, workerCredentialHooks } from "./startup-steps.ts";
+import { buildReconcileSteps, workerCredentialHooks } from "./startup-steps.ts";
 import { startStoredStateRetentionSweep } from "./retention.ts";
 import { createRateLimiter } from "./gitlab-rate-limit.ts";
-import { createModuleOutputFilter, interruptModuleBackfills, moduleLifecycleHooks, modulePrivateReviewQuestions, moduleRetentionRules, moduleReviewContext, moduleReviewLifecycleHooks, moduleReviewViewHoverDiffStore, moduleTaskHandlers, profileWorkerDeps, startModuleSchedulers, startModuleStartupCleanup } from "./modules/index.ts";
+import { createModuleOutputFilter, interruptModuleBackfills, moduleLifecycleHooks, modulePrivateReviewQuestions, moduleNativeHoverProtocol, moduleRetentionRules, moduleReviewContext, moduleReviewLifecycleHooks, moduleReviewViewHoverDiffStore, moduleTaskHandlers, profileWorkerDeps, startModuleSchedulers, startModuleStartupCleanup } from "./modules/index.ts";
 import { createTaskHandlerRegistry } from "./task-handlers.ts";
 import { sweepProxyTokenDirs } from "./proxy-token-file.ts";
 import { parseEncryptionKey } from "./token-cipher.ts";
 import { createActorTokenFeed, taskGitCredentialEnv } from "./git-credential-grant.ts";
 import { SessionManager } from "./session.ts";
-import { drainAxStatusNoteWork, enableAxStatusNoteDrain, stopAxStatusNoteRetries } from "./status-note.ts";
 import { createTaskPersistence } from "./store-factory.ts";
 import { createModelUpstream } from "./outbound-http.ts";
 import { createAgentRunner } from "./runner-backend.ts";
@@ -49,7 +46,6 @@ import { createWorkerForQueue } from "./worker.ts";
 import { createDockerCredentialProbeOwner, createDockerDisposableCredentialOwner, createDockerSessionCredentialOwner, reconcileDockerCredentialReservations } from "./runtime/docker/credential-reservation.ts";
 import { WorkspaceProvider } from "./workspace.ts";
 import { GitLabUserAuth, hasWriteScope } from "./http/gitlab-user-auth.ts";
-import { authorizeAxSessionModel } from "./http/route-access.ts";
 import { createModulePorts } from "./module-ports.ts";
 import { SkillRegistry } from "./skills/registry.ts";
 import { SkillResolver } from "./skills/resolver.ts";
@@ -57,10 +53,6 @@ import { SkillStore, skillSourceGitHosts } from "./skills/store.ts";
 import { skillSourceScope } from "./skills/types.ts";
 
 const config = loadConfig();
-// AX Guest channel without a client certificate: allowed only as an explicit,
-// loudly reported reliance on network isolation (docs/operations/ax-guest-channel.md).
-const axGuestWarning = axGuestAuthWarning(config.ax);
-if (axGuestWarning) console.warn(`\n${"!".repeat(80)}\n${axGuestWarning}\n${"!".repeat(80)}`);
 // 未配置 CREDENTIALS_ROOT_HOST 是纯配置错误：不在启动期拒绝，就要等
 // 每一个 native 任务逐个 FAILED 才暴露。
 assertCredentialScopeConfig(config);
@@ -76,8 +68,6 @@ const { store, prisma } = await createTaskPersistence(config);
 const hoverDiffPostgres = moduleReviewViewHoverDiffStore(prisma);
 const codexGatewayHistory = config.credentialsRoot && config.credentialsRootHost
   ? new CodexGatewayHistory(prisma, config.credentialsRoot, config.credentialsRootHost) : undefined;
-// 2.9 R3: whenever AX is configured (main backend, or the rollout projects under docker): AX tasks' status notes drain at shutdown.
-if (config.ax) enableAxStatusNoteDrain(store);
 // The system run-preference row is the newer home for the console's default
 // agent. Adopted only when it differs from the deployment baseline, so a
 // migrated snapshot of DEFAULT_AGENT cannot pin that environment channel shut.
@@ -89,13 +79,8 @@ const systemDefaultAgent = await resolveSystemDefaultAgent(
 if (systemDefaultAgent.adopt) {
   defaultAgentSelection.adoptSystemRow(systemDefaultAgent.agent);
 }
-// One instance for the worker (issues), the sessions (issue/revoke) and the HTTP
-// app (resolves, revokes). Built before the AX backend: its OAuth Sessions revoke
-// through the credential delivery (consolidation-plan-2026-11 1.6 C3).
 const userAuth = new GitLabUserAuth(config, store);
-const proxyTaskTokens = createProxyTaskTokenService(store, { authorizeAxSession: authorizeAxSessionModel(store, userAuth) });
-// The Copilot credential delivery over that one token service: the AX backend and the sessions (1.6 C3),
-// the HTTP app (C4) and the worker (C2, C2b) all issue, revoke and check tokens through it.
+const proxyTaskTokens = createProxyTaskTokenService(store);
 const credentialDelivery = createCopilotCredentialDelivery({ tokens: proxyTaskTokens, config });
 // phase2 2.8 N7a: issuance picks its delivery by the credential's method (Copilot, custom gateway). Both share the one token
 // service above, so revocation and the proxies' checks keep going through `credentialDelivery`. Sessions issue through it now;
@@ -106,24 +91,10 @@ const credentialDeliveries = createCredentialDeliveryRegistry([
   createCodexApiKeyCredentialDelivery({ tokens: proxyTaskTokens, config }),
   createCodexNativeOAuthCredentialDelivery({ tokens: proxyTaskTokens, config }),
 ]);
-// The AX module graph is imported only inside loadAxBackend (startup-steps.ts):
-// a Docker deployment without RUNNER_AX_PROJECTS never loads it, opens its
-// clients or queries its tables. createAgentRunner still refuses "ax" on its own.
-// 2.9 R1: with RUNNER_AX_PROJECTS under docker it is loaded too: startup checks the AX
-// variables and migrations and builds the (lazily connecting) clients, without checking
-// connectivity to AX. `axBackend` below means
-// "the main backend is AX" (runner, the worker's `ax`, logins, local
-// retention); the process-wide AX duties read `loadedAxBackend` (2.9 R3): the 30s
-// AX sweep, the startup reconciliation, sandbox retirement and the drain at shutdown.
-// The worker takes a rollout backend as `axRollout` (2.9 R4a, below) and runs on it only
-// the tasks routed to AX at their claim (2.9 R2b); the SessionManager takes its Session
-// adapter and runs on it only the Sessions of tasks routed to AX (2.9 R5).
-const loadedAxBackend = await loadAxBackend(config, store, { credentialDelivery, userAuth });
-const axBackend = config.runnerBackend === "ax" ? loadedAxBackend : undefined;
 const retainedDockerReceipts = config.runnerBackend === "docker"
   ? await prepareDockerRetainedExecAssembly({ workspaceRoot: config.workspaceRoot, db: prisma })
   : undefined;
-const runner = axBackend?.runner ?? retainedDockerReceipts?.runner ?? createAgentRunner(config.runnerBackend);
+const runner = retainedDockerReceipts?.runner ?? createAgentRunner(config.runnerBackend);
 if (config.runnerBackend === "docker" && !retainedDockerReceipts) {
   console.warn("Docker review receipt recovery is unavailable: check the local Docker Engine and private workspace root");
 }
@@ -135,24 +106,12 @@ const reporter = new GitLabReporter(gitlabClient, config.publicBaseUrl);
 // there is exactly one place that reads the mode. `createServerApp` refuses to
 // start if a non-legacy deployment ever reaches it without one.
 const credentialResolverCache = createCredentialResolverCache();
-// Phase 2 2.0 E2a / E2b-2: refuse, before a task exists, what its routed runner environment does not support. One instance
-// for the launch gate and the module task port, so one switch. The registry is built further down and read at request
-// time. With a Docker primary only the RUNNER_AX_PROJECTS projects route to AX (2.9 R4b, see launchRouteConfig); no list,
-// no change.
-const launchRunnerSupport = createLaunchRunnerSupport({
-  store,
-  routeConfig: () => launchRouteConfig(config),
-  handlers: () => taskHandlerRegistry,
-  consoleSessions: () => gitlabUserAuthConfigured(config),
-  log: (message) => deferredLogger.info(message),
-});
 const launchGate = createTaskLaunchGate({
   config,
   store,
   gitlab: gitlabClient,
   cache: credentialResolverCache,
   statusReporter: reporter,
-  runnerSupport: launchRunnerSupport,
 });
 const gitlabContextProvider = new GitLabContextProvider(gitlabClient, {
   botUsername: config.botUsername,
@@ -208,6 +167,16 @@ const workspaceProvider = new WorkspaceProvider({
   workspaceRoot: config.workspaceRoot,
   defaultBranch: config.defaultBranch,
 });
+const { substrateActorCleanupConfigFile } = config;
+const goHoverNetwork = reviewViewHoverConfig(config);
+const substrateRuntime = substrateActorCleanupConfigFile
+  ? await import("./runtime/substrate/review-runtime.ts").then(({ loadSubstrateRuntime }) => loadSubstrateRuntime({
+    configFile: substrateActorCleanupConfigFile, db: prisma, store, gitlab: gitlabClient, gitlabBaseUrl: config.gitlabUrl,
+    issuer: config.substrateActorJwtIssuer,
+    hoverProtocol: moduleNativeHoverProtocol,
+    ...(goHoverNetwork ? { goHoverNetwork } : {}),
+    onCleanupError: runId => deferredLogger.warn({ runId }, "Substrate Actor cleanup remains pending"),
+  })) : undefined;
 // Task handlers by trigger (consolidation-plan-2026-11「1.3 的 MR 拆分」H1): the capability modules' handlers through the
 // composition root; every other trigger stays with the worker's own paths. Throws at startup on a conflict.
 // Phase-1 exit X2: one set of platform dependencies; the composition root (modules/index.ts moduleTaskHandlers) builds each
@@ -218,7 +187,9 @@ const taskHandlerRegistry = createTaskHandlerRegistry(
     store,
     hoverDiffPostgres,
     config,
-    axProjectReferences: Boolean(loadedAxBackend?.worker.prepareProjectInputs),
+    ...(substrateRuntime?.dependencyGoScan ? { projectGoScan: substrateRuntime.dependencyGoScan } : {}),
+    ...(substrateRuntime?.nativeViewDiff ? { nativeViewDiff: substrateRuntime.nativeViewDiff } : {}),
+    ...(substrateRuntime?.nativeViewHover ? { nativeViewHover: substrateRuntime.nativeViewHover } : {}),
     // project-profile-design §2.5.3: symbol scans check out the consumer's default branch (P2 待定 4: not a port).
     prepareDefaultBranchCheckout: (project, dir) =>
       workspaceProvider.prepareDefaultBranchSnapshot({ id: project.id, pathWithNamespace: project.pathWithNamespace, defaultBranch: project.defaultBranch }, dir),
@@ -294,10 +265,6 @@ const sessions = new SessionManager(
   createCredentialAttributionResolver(credentialGateDeps),
   createCredentialScopeGateRunner(credentialGateDeps),
   credentialDelivery,
-  // Whenever AX is loaded: on an AX main backend every durable OAuth Session runs in an AX sandbox; under the
-  // RUNNER_AX_PROJECTS rollout only the console Sessions of tasks routed to AX do (2.9 R5, SessionManager.axSession).
-  // A Docker deployment without the list loads no AX and hands none: its Sessions are unchanged.
-  loadedAxBackend?.sessions,
   credentialDeliveries,
   codexGatewayHistory,
   config.runnerBackend === "docker" ? createDockerSessionCredentialOwner(prisma) : undefined,
@@ -345,10 +312,9 @@ const autoFixDecider = createRunnerMergeRequestAutoFixDecider({
 const modulePorts = createModulePorts({
   store,
   config,
-  ...(loadedAxBackend ? { scopedAxToolRun: loadedAxBackend.runScopedTool } : {}),
+  substrateChangeNoticeProject: substrateRuntime?.changeNoticeProject,
   userAuth,
   enqueue: (taskId) => queue.enqueue(taskId),
-  runnerSupport: launchRunnerSupport,
   gitlabBot: gitlabClient,
   // project-profile-design §2.5.2: one rate-limited bot client per rate, shared by every dependency scan and the
   // review's API change detection (P2-4; was the dependencyScanGitLab built here).
@@ -383,7 +349,6 @@ const reviewLifecycle = {
 };
 const privateReviewQuestions = await modulePrivateReviewQuestions({
   db: prisma,
-  axAvailable: Boolean(loadedAxBackend),
   docker: { store, config, credentialGitLab: gitlabClient, modelUpstream },
   userAuth,
   gitlab: modulePorts.gitlab,
@@ -391,19 +356,20 @@ const privateReviewQuestions = await modulePrivateReviewQuestions({
 const dockerLiveQuestion = config.runnerBackend === "docker" && !config.serverEgressProxy && reporter && userAuth.enabled
   ? createDockerLiveQuestionWorker({ db: prisma, store, config, sessions, userAuth,
     resolveCredentialAttribution: createCredentialAttributionResolver(credentialGateDeps) }) : undefined;
+if (substrateRuntime?.interactive) {
+  if (!userAuth.enabled) throw new Error("Substrate Session requires GitLab OAuth");
+  sessions.installSubstrateSessions(substrateRuntime.interactive.sessions);
+}
 const worker = createWorkerForQueue({
+  substrateReview: substrateRuntime?.dispatcher,
   dockerLiveQuestion,
   ownDockerMrWorkspace: createDockerMrWorkspaceFence(prisma),
-  liveQuestionChannel: sessions.liveQuestionChannel.bind(sessions),
   ownDockerDisposableCredential: createDockerDisposableCredentialOwner(prisma),
   ...(privateReviewQuestions.worker ? { privateQuestions: privateReviewQuestions.worker } : {}),
   retainedDockerReceipts,
   store,
   config,
   runner,
-  ax: axBackend?.worker,
-  // 2.9 R4a: under the rollout (docker main backend) the loaded AX backend runs the tasks routed to AX.
-  ...(axBackend || !loadedAxBackend ? {} : { axRollout: loadedAxBackend.worker }),
   reporter,
   workspaceProvider,
   skillResolver,
@@ -413,7 +379,6 @@ const worker = createWorkerForQueue({
   plannotatorProxy,
   userAuth: workerUserAuth,
   ...workerCredentialHooks(credentialGateDeps),
-  // The same credential delivery the AX backend, the sessions and the app got: a business task's issuance and revocations (1.6 C2).
   credentialDelivery,
   // phase2 2.8 N7b: issuance picks its delivery by the credential's method (Copilot, custom gateway), as the sessions' does.
   credentialDeliveries,
@@ -439,20 +404,11 @@ if (userAuth.enabled) {
     }
   });
 }
-const axPlaywrightPreview = loadedAxBackend
-  ? (await import("./runtime/ax/browser-publisher.ts")).createBoundAxBrowserPreviewFrames(
-    store, loadedAxBackend.worker.client, loadedAxBackend.worker.guest)
-  : undefined;
 const app = await createServerApp({
   dockerLiveQuestionWorker: Boolean(dockerLiveQuestion),
-  axPlaywrightPreview,
-  ...(privateReviewQuestions.privateTasks ? { privateReviewQuestions: {
+  ...(privateReviewQuestions.docker ? { privateReviewQuestions: {
     questions: privateReviewQuestions.questions,
-    privateTasks: privateReviewQuestions.privateTasks,
-    axAvailable: privateReviewQuestions.axAvailable,
     docker: privateReviewQuestions.docker,
-    axApiKey: privateReviewQuestions.axApiKey,
-    handlers: taskHandlerRegistry,
     expiresAt: () => new Date(Date.now() + effectiveReviewViewTtlDays(config.retention ?? DEFAULT_RETENTION_CONFIG) * 86_400_000),
   } } : {}),
   hoverDiffPostgres,
@@ -461,22 +417,9 @@ const app = await createServerApp({
   actorTokenFeed,
   store,
   queue,
-  // AX controlled tasks only: CLI takeover of a controlled Codex turn. Without
-  // a controlled AX backend the routes answer 503, exactly as before.
-  ...(loadedAxBackend?.worker.controlled ? { cliControl: {
-    store: loadedAxBackend.worker.controlled.store,
-    available: (await import("./runtime/ax/task/task-control-availability.ts")).createAxTaskControlAvailability(
-      loadedAxBackend.worker.guest, axBackend ? undefined : config.axProjects ?? [],
-    ),
-  } } : {}),
   runner,
-  axCredentialDb: axBackend?.worker.db,
+  nativeWorkers: substrateRuntime?.workers,
   ...(config.runnerBackend === "docker" ? { dockerCredentialProbeOwner: createDockerCredentialProbeOwner(prisma) } : {}),
-  // 2.9 R4a: console credential writes take the AX credential lock whenever AX is loaded (the rollout too).
-  axCredentialLockDb: loadedAxBackend?.worker.db,
-  axConfirmLoginStopped: axBackend?.confirmLoginStopped,
-  axNativeCredentialAgents: axBackend?.nativeCredentialAgents,
-  axConfirmProbeStopped: axBackend?.confirmProbeStopped,
   ...(skillRegistry ? { skillRegistry } : {}),
   ...(skillStore ? { skillStore } : {}),
   ...(skillResolver ? { skillResolver } : {}),
@@ -490,74 +433,52 @@ const app = await createServerApp({
   launchGate,
   credentialCache: credentialResolverCache,
   proxyTaskTokens,
-  // The same credential delivery the AX backend and the sessions got (C3): the proxy and the app's revocations (C4).
   credentialDelivery,
   copilotAuth,
   modelUpstream,
   nativeCodexRefreshDb: prisma,
+  nativeSymbolProjects: substrateRuntime?.nativeSymbolProjects,
+  ...(substrateRuntime?.dispatcher && !Object.keys(config.integrationParams ?? {}).length
+    ? { nativeReviewScope: substrateRuntime.dispatcher.supportsScope.bind(substrateRuntime.dispatcher) } : {}),
+  ...(config.substrateActorJwtIssuer && substrateRuntime?.modelGatewayProject
+    ? { substrateCodexModel: { issuer: config.substrateActorJwtIssuer, project: substrateRuntime.modelGatewayProject } } : {}),
+  substrateSessionIssuer: substrateRuntime?.interactive?.issuer,
   profileOutputFilter,
   restoredFindingReporter: reporter,
   modulePorts,
   // The bot client modulePorts was built with; app.ts only builds its own ports (and reads this) when none is passed (P2-0).
   gitlabBot: gitlabClient,
 });
-// AX only, every 30s: reconcile closed/expired AX Sessions (stop, archive
-// history, release credentials, delete the sandbox), then suspend the sandboxes
-// of recently finished AX Tasks, after reclaiming interactive-login
-// reservations no live login of this process holds (a restart drops the
-// in-memory login, not its durable reservation).
-let stopAxBackgroundSweep: (() => Promise<void>) | undefined;
-if (loadedAxBackend) {
-  let pending: Promise<void> | undefined;
-  let pendingToolRetirement: Promise<void> | undefined;
-  const toolRetirement = new AbortController();
-  let readyForToolRetirement = false;
-  let stopped = false;
-  const tick = () => {
-    if (stopped) return;
-    if (readyForToolRetirement && !pendingToolRetirement) {
-      pendingToolRetirement = loadedAxBackend.retireToolSandboxes(toolRetirement.signal, (ref, error) => {
-        app.log.warn({ ref, err: error }, "AX tool sandbox retirement remains unconfirmed");
-      }).then((result) => {
-        if (result.retired) app.log.info(result, "Retired AX tool sandboxes");
-      }).catch((error) => {
-        if (!toolRetirement.signal.aborted) app.log.warn({ err: error }, "AX tool sandbox retirement sweep failed");
-      }).finally(() => { pendingToolRetirement = undefined; });
-    }
-    if (pending) return;
-    pending = loadedAxBackend.sessions.reconcile().then((result) => {
-      if (result.cleaned || result.retained) app.log.info(result, "AX Session cleanup reconciliation");
-    }).catch((error) => app.log.warn({ err: error }, "AX Session cleanup reconciliation failed; runtimes retained"))
-      .then(() => app.interactiveLogin.reclaimOrphanedAxLogins()).then((count) => {
-        if (count) app.log.info({ count }, "Reclaimed orphaned AX interactive logins");
-      }).catch((error) => app.log.warn({ err: error }, "Orphaned AX interactive login reclaim failed; reservations retained"))
-      .then(() => loadedAxBackend.suspendIdleSandboxes((error) => app.log.warn({ err: error }, "AX idle Task sandbox suspend failed; sandbox kept running")))
-      .then((count) => { if (count) app.log.info({ count }, "Suspended idle AX Task sandboxes"); })
-      .catch((error) => app.log.warn({ err: error }, "AX idle Task sandbox sweep failed"))
-      // D-72 MR-1 (R10b): terminal tasks' reservations no run cleaned (cancelled between two recovery attempts, or a
-      // cleanup that failed) are settled here too, not only at the next startup.
-      .then(() => worker.reconcileAxTerminalCredentials({ periodic: true }))
-      .then((settled) => {
-        if (settled.released) app.log.info({ released: settled.released }, "AX terminal cleanup released reservations");
-        // Each task once per process at warn (D-72 MR-2); repeats stay at debug, retried every 30 s.
-        if (settled.newlyUnconfirmed.length) app.log.warn({ taskIds: settled.newlyUnconfirmed, errors: settled.errors }, "AX terminal cleanup remains unconfirmed; reservations retained");
-        else if (settled.unconfirmed) app.log.debug({ unconfirmed: settled.unconfirmed }, "AX terminal cleanup remains unconfirmed; reservations retained");
-      })
-      .catch((error) => app.log.warn({ err: error }, "AX terminal cleanup sweep failed; reservations retained"))
-      .finally(() => { pending = undefined; });
-  };
-  const timer = setInterval(tick, 30_000);
-  timer.unref();
-  app.addHook("onReady", async () => {
-    readyForToolRetirement = true;
-    tick();
-  });
-  stopAxBackgroundSweep = () => {
-    stopped = true;
-    clearInterval(timer);
-    toolRetirement.abort();
-    return Promise.all([pending, pendingToolRetirement]).then(() => undefined);
-  };
+substrateRuntime?.interactive?.register(app);
+if (config.substrateActorJwtIssuer) {
+  const { registerConfiguredSubstrateReviewIntake, substrateActorVerifier } = await import("./runtime/substrate/review-intake.ts");
+  registerConfiguredSubstrateReviewIntake(app, prisma, config.substrateActorJwtIssuer);
+  if (substrateRuntime?.scanReceipts) {
+    const { registerSubstrateDependencyScanIntake } = await import("./runtime/substrate/dependency-scan-intake.ts");
+    registerSubstrateDependencyScanIntake(app, substrateRuntime.scanReceipts, config.substrateActorJwtIssuer);
+  }
+  if (substrateRuntime?.viewDiffReceipts) {
+    const { registerSubstrateViewDiffIntake } = await import("./runtime/substrate/view-diff-intake.ts");
+    registerSubstrateViewDiffIntake(app, substrateRuntime.viewDiffReceipts, config.substrateActorJwtIssuer);
+  }
+  if (substrateRuntime?.reviewIndexReceipts) {
+    const { registerSubstrateReviewIndexIntake } = await import("./runtime/substrate/review-index-intake.ts");
+    registerSubstrateReviewIndexIntake(app, substrateRuntime.reviewIndexReceipts, config.substrateActorJwtIssuer);
+  }
+  if (substrateRuntime?.claudeGatewayProject) {
+    const { registerSubstrateClaudeGateway } = await import("./http/gateway-proxy.ts");
+    const { SubstrateReviewReceipts } = await import("./runtime/substrate/review-receipt.ts");
+    const { authorizeSubstrateClaudeReview } = await import("./runtime/substrate/review-claude-binding.ts");
+    await registerSubstrateClaudeGateway(app, {
+      modelUpstream,
+      authorize: authorizeSubstrateClaudeReview({ config, store, project: substrateRuntime.claudeGatewayProject,
+        receipts: new SubstrateReviewReceipts(prisma), verify: substrateActorVerifier(config.substrateActorJwtIssuer) }),
+    });
+  }
+  if (substrateRuntime?.viewHoverReceipts) {
+    const { registerSubstrateViewHoverIntake } = await import("./runtime/substrate/view-hover-intake.ts");
+    registerSubstrateViewHoverIntake(app, substrateRuntime.viewHoverReceipts, config.substrateActorJwtIssuer, undefined, substrateRuntime.viewPrewarmReceipts);
+  }
 }
 appLogger = app.log;
 for (const name of deprecatedReviewViewEnv()) {
@@ -578,87 +499,36 @@ let stopCredentialOwnerSweep: (() => Promise<void>) | undefined;
 let stopSessionExpirySweep: (() => Promise<void>) | undefined;
 let stopProcessReclaim: (() => Promise<void>) | undefined;
 let stopDockerLiveQuestionRecovery: (() => Promise<void>) | undefined;
-if (dockerLiveQuestion && !loadedAxBackend) {
+if (substrateRuntime) {
+  if (substrateRuntime.dispatcher) registerStatusNoteDrain(app, store);
+  app.addHook("onClose", async () => {
+    await Promise.allSettled([substrateRuntime.close(), stopProcessReclaim?.()]);
+  });
+}
+if (dockerLiveQuestion) {
   app.addHook("onClose", async () => { await stopDockerLiveQuestionRecovery?.(); });
 }
 
-// AX only (RUNNER_BACKEND=ax, or RUNNER_AX_PROJECTS under docker since 2.9 R3):
-// graceful shutdown. Docker without a rollout list keeps today's behaviour — no
-// signal handler, no drain. Every await below is capped, so a
-// stuck sweep, queue or RPC cannot hold the process past its grace period.
-// Budgets add up below the hard deadline: drain 15s, then status-note drain
-// 4s and client close 4s (23s < 28s), so the deadline only fires on HTTP.
-const AX_SHUTDOWN_STEP_TIMEOUT_MS = 15_000;
-const AX_SHUTDOWN_CLOSE_TIMEOUT_MS = 4_000;
-const AX_SHUTDOWN_DEADLINE_MS = 28_000;
-// Set by any shutdown step that failed or timed out; decides the exit code.
-let axShutdownFailed = false;
-let pendingStartupReconcile: Promise<unknown> | undefined;
-let axDrain: Promise<void> | undefined;
-function withinAxShutdownBudget(label: string, work: Promise<unknown> | undefined, ms = AX_SHUTDOWN_STEP_TIMEOUT_MS): Promise<unknown> {
-  if (!work) return Promise.resolve();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const limit = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`AX shutdown: ${label} did not finish within ${ms}ms`)), ms);
-    timer.unref();
-  });
-  return Promise.race([work, limit]).finally(() => clearTimeout(timer));
-}
-const drainAxWork = () => axDrain ??= (async () => {
-  stopAxStatusNoteRetries(store);
-  // Each stop clears admission synchronously, then drains its already issued work.
-  stopModuleSchedulers?.();
-  const results = await Promise.allSettled([
-    // Stops admission at once; resolves when an in-flight expiry round ends.
-    withinAxShutdownBudget("session expiry sweep", stopSessionExpirySweep?.()),
-    // Detach this server from its AX Sessions, retaining their native state.
-    withinAxShutdownBudget("AX Sessions", sessions.shutdownAxSessions()),
-    withinAxShutdownBudget("retention sweep", stopRetentionSweep?.()),
-    withinAxShutdownBudget("credential owner sweep", stopCredentialOwnerSweep?.()),
-    withinAxShutdownBudget("process reclaim", stopProcessReclaim?.()),
-    withinAxShutdownBudget("Docker terminal reply recovery", stopDockerLiveQuestionRecovery?.()),
-    withinAxShutdownBudget("AX Session and sandbox sweeps", stopAxBackgroundSweep?.()),
-    withinAxShutdownBudget("startup reconciliation", pendingStartupReconcile),
-    // Bull close waits for active jobs; an unfinished job is recovered by the
-    // next boot's reconcileProcessTasks. Start it before the Worker aborts its
-    // local AX observers, whose own drain is capped at the same 15s budget.
-    withinAxShutdownBudget("task queue", queue.close()),
-    withinAxShutdownBudget("worker", worker.shutdown()),
-  ]);
-  plannotatorProxy.close();
-  const failed = results.filter((result): result is PromiseRejectedResult => result.status === "rejected");
-  if (failed.length) throw new Error("AX shutdown drain failed; unfinished runtimes retained", { cause: failed.map((result) => result.reason) });
-})();
-const closeAxBackend = async () => {
-  await withinAxShutdownBudget("status note drain", drainAxStatusNoteWork(store), AX_SHUTDOWN_CLOSE_TIMEOUT_MS)
-    .catch((error) => { axShutdownFailed = true; app.log.error({ err: error }, "AX status note drain incomplete at shutdown"); });
-  await withinAxShutdownBudget("AX client close", loadedAxBackend?.close(), AX_SHUTDOWN_CLOSE_TIMEOUT_MS)
-    .catch((error) => { axShutdownFailed = true; app.log.error({ err: error }, "AX clients did not close cleanly"); });
-};
-if (loadedAxBackend) {
-  // Fastify marks HTTP closing before preClose; existing requests finish before onClose.
-  // Fastify does not surface a preClose hook's error, so the hook records and
-  // logs it itself; shutdown() turns it into exit code 1.
-  app.addHook("preClose", async () => {
-    await drainAxWork().catch((error) => {
-      axShutdownFailed = true;
-      app.log.error({ err: error }, "AX shutdown drain failed; unfinished runtimes retained");
-    });
-  });
-  app.addHook("onClose", async () => {
-    await drainAxWork().catch(() => undefined); // same memoized failure, recorded and logged in preClose
-    await closeAxBackend();
-  });
-  let closing: Promise<void> | undefined;
+const SUBSTRATE_SHUTDOWN_DEADLINE_MS = 28_000;
+let substrateClosing = false;
+if (substrateRuntime) {
   const shutdown = () => {
-    if (closing) return;
-    // Hard ceiling over app.close(): in-flight HTTP requests are not ours to cap.
-    setTimeout(() => {
-      app.log.error("AX shutdown exceeded its deadline; exiting with unfinished runtimes retained");
-      process.exit(1);
-    }, AX_SHUTDOWN_DEADLINE_MS);
-    closing = app.close().then(() => { process.exit(axShutdownFailed ? 1 : 0); }, (error) => {
-      app.log.error({ err: error }, "AX shutdown failed; unfinished runtimes retained");
+    if (substrateClosing) return;
+    substrateClosing = true;
+    const deadline = setTimeout(() => process.exit(1), SUBSTRATE_SHUTDOWN_DEADLINE_MS);
+    deadline.unref();
+    // Do not depend on another Fastify plugin's preClose callback ordering.
+    // The Worker must settle its own lease before the runtime and DB can close.
+    const drain = substrateRuntime.requiresWorkerShutdown ? worker.shutdown() : Promise.resolve();
+    void drain.finally(async () => { await app.close(); }).then(() => {
+      clearTimeout(deadline);
+      process.exit(0);
+    }, (error: unknown) => {
+      const message = error instanceof Error ? error.message : "";
+      const stage = message.startsWith("Worker drain") ? "worker"
+        : message.startsWith("GitLab status note drain") ? "status-note" : "server";
+      const code = error instanceof Error && "code" in error && typeof error.code === "string" && /^(?:ERR_|FST_ERR_|AVV_ERR_)[A-Z_]{1,50}$/.test(error.code) ? error.code : undefined;
+      app.log.error({ stage, code }, "Native shutdown failed");
       process.exit(1);
     });
   };
@@ -670,20 +540,18 @@ const reapDockerCredentials = config.runnerBackend === "docker" ? () => reconcil
 let reconcileStep = "";
 const reconcileSteps = buildReconcileSteps({
   store, runner, config, workspaceProvider, queue, app,
-  axPrimary: Boolean(axBackend), hasAxBackend: Boolean(loadedAxBackend), worker,
   containersPendingDockerRecovery: retainedDockerReceipts?.containersPendingRecovery,
   reapDockerCredentialReservations: reapDockerCredentials,
+  reapSubstrateActorRuns: substrateRuntime?.reap,
   interruptProfileBackfills: interruptModuleBackfills,
 });
 
 await startServer({
   reconcile: async () => {
     for (const [name, run] of reconcileSteps) {
-      if (axDrain) return; // AX shutdown began during startup: start nothing new.
+      if (substrateClosing) return;
       reconcileStep = name;
-      pendingStartupReconcile = run();
-      try { await pendingStartupReconcile; }
-      finally { pendingStartupReconcile = undefined; }
+      await run();
     }
     reconcileStep = "";
   },
@@ -693,13 +561,36 @@ await startServer({
       "startup reconciliation is still running; HTTP listener is not up yet",
     );
   },
-  startQueue: () => queue.start({
-    processTask: (taskId) => worker.processTask(taskId),
-    processReportRetry: (taskId, now) => worker.processReportRetry(taskId, now),
-  }),
-  listen: () => app.listen({ host: "0.0.0.0", port: config.port }),
+  isClosing: () => substrateClosing,
+  startQueue: () => {
+    queue.start({ processTask: (taskId) => worker.processTask(taskId),
+      processReportRetry: (taskId, now) => worker.processReportRetry(taskId, now) });
+  },
+  listen: async () => { await app.listen({ host: "0.0.0.0", port: config.port }); },
+  afterListen: () => {
+    sessions.startExpirySweep(app.log);
+    stopSessionExpirySweep = () => sessions.stopExpirySweep();
+    // Replays webhooks parked after Serializable conflicts outlasted the retry
+    // policy (docs/operations/webhook-inbox.md). Only after listen: a replay runs
+    // the same dispatcher as a live delivery, GitLab writes included.
+    app.webhookInbox.start();
+    // 崩溃残留的任务级代理令牌目录：启动期清一次即可，运行期由 processTask 的 finally
+    // 负责。不新建定时器。
+    void sweepProxyTokenDirs(config)
+      .then((removed) => {
+        if (removed > 0) app.log.info({ removed }, "Swept orphaned proxy token dirs");
+      })
+      .catch((error: unknown) => app.log.error(error, "Proxy token dir sweep failed"));
+    // docs/design/review-view-design.md §18.8.3 / §18.8.5: the review view's start-up cleanup — historical hover
+    // indexes, then pending rows whose run the restart lost. Unawaited, after listen, same place as before.
+    startModuleStartupCleanup({
+      reviewView: { store, config, logger: app.log },
+      ports: modulePorts,
+    });
+  },
   onError: async (error) => {
     await app.webhookInbox.stop().catch(() => undefined);
+    await substrateRuntime?.close().catch(() => undefined);
     stopSessionExpirySweep?.();
     stopRetentionSweep?.();
     stopModuleSchedulers?.();
@@ -709,74 +600,33 @@ await startServer({
     // Login containers hold a RW mount of a plaintext credential directory and
     // outlive the process that started them, so the fatal path stops them here
     // rather than leaving them to the next boot's sweep.
-    // AX: closeAll confirms each remote login stopped before releasing its
-    // reservation; bounded like the close steps so the fatal path keeps its
-    // 28s ceiling (an unconfirmed login keeps its reservation for the reclaim).
-    const closingLogins = app.interactiveLogin.closeAll().catch(() => undefined);
-    await (loadedAxBackend
-      ? withinAxShutdownBudget("interactive logins", closingLogins, AX_SHUTDOWN_CLOSE_TIMEOUT_MS).catch(() => undefined)
-      : closingLogins);
+    await app.interactiveLogin.closeAll().catch(() => undefined);
     app.log.error(error);
-    if (loadedAxBackend) {
-      await drainAxWork().catch((drainError) => app.log.error(drainError));
-      await closeAxBackend();
-    } else await queue.close();
+    await queue.close();
     process.exit(1);
   },
-});
-if (!axDrain) sessions.startExpirySweep(app.log);
-stopSessionExpirySweep = () => sessions.stopExpirySweep();
-// Replays webhooks parked after Serializable conflicts outlasted the retry
-// policy (docs/operations/webhook-inbox.md). Only after listen: a replay runs
-// the same dispatcher as a live delivery, GitLab writes included.
-app.webhookInbox.start();
-// 崩溃残留的任务级代理令牌目录：启动期清一次即可，运行期由 processTask 的 finally
-// 负责。不新建定时器。
-void sweepProxyTokenDirs(config)
-  .then((removed) => {
-    if (removed > 0) app.log.info({ removed }, "Swept orphaned proxy token dirs");
-  })
-  .catch((error: unknown) => app.log.error(error, "Proxy token dir sweep failed"));
-// §18.8.3 / §18.8.5 (review-view-design): the review view's start-up cleanup — historical hover
-// indexes, then pending rows whose run the restart lost. Unawaited, after listen, same place as before.
-startModuleStartupCleanup({
-  reviewView: { store, config, logger: app.log },
-  ports: modulePorts,
 });
 // Retention runs only after the listener is up. Deleting expired workspaces
 // is unbounded disk work (each carries a node_modules tree); done inside
 // reconcile() it kept the HTTP port closed for the whole cleanup on a slow
 // disk, so every deploy that had expired workspaces waiting surfaced as 502.
 const retentionSweepError = (error: unknown) => app.log.error(error, "Stored-state retention sweep failed");
-stopRetentionSweep = axDrain ? undefined : startStoredStateRetentionSweep({
+stopRetentionSweep = substrateClosing ? undefined : startStoredStateRetentionSweep({
   store,
   config,
   codexGatewayHistory,
-  // AX runs no local containers (its runner refuses the inspection); its
-  // remote sandboxes are retired first by the hook, then rows age out.
-  workspaceMountInspector: axBackend ? undefined : runner,
+  workspaceMountInspector: runner,
   // Module retention rules; each decides from hasLocalRunner whether it applies (the review view's orphan snapshots need the local runner).
   moduleRules: [
-    ...moduleRetentionRules({ store, config, onError: retentionSweepError, hasLocalRunner: !axBackend, hoverDiffPostgres }),
+    ...moduleRetentionRules({ store, config, onError: retentionSweepError, hasLocalRunner: true, hoverDiffPostgres }),
     privateReviewQuestions.questions.retention,
-    {
-      key: "axBrowserSessions.closedBindings",
-      owner: "kernel.runner",
-      async sweep(now) {
-        const days = (config.retention ?? DEFAULT_RETENTION_CONFIG).terminalTaskTtlDays;
-        return { removed: await reapClosedAxBrowserSessions(prisma, new Date(now.getTime() - days * 86_400_000)) };
-      },
-    },
   ],
-  // 2.9 R3: remote sandboxes are retired whenever AX is loaded; the local checks above follow the main backend.
-  ...(loadedAxBackend ? { retireRemoteSandboxes: (input) => loadedAxBackend.retireRemoteSandboxes({ ...input,
-    onError: (error) => app.log.error(error, "AX sandbox retirement failed") }) } : {}),
   runImmediately: true,
   onError: retentionSweepError,
 });
 // project-profile-design §2.2.2 / §2.5.2: the profile's harvest scheduler and daily manifest sweep, after listen like the
-// retention sweep and not while draining to AX; they only enqueue (P2-4: started through the composition root, same place).
-stopModuleSchedulers = axDrain ? undefined : startModuleSchedulers({
+// retention sweep. These only enqueue work.
+stopModuleSchedulers = substrateClosing ? undefined : startModuleSchedulers({
   store,
   config,
   log: (message) => app.log.warn(message),
@@ -794,7 +644,7 @@ const sweepCredentialContainers = createCredentialContainerInvalidator({
 });
 // 同样在监听拉起之后：巡检要打 GitLab /users/:id，启动期与凭证迁移抢同一批请求。
 // 默认关闭且只在非 legacy 下注册，判定在 startCredentialOwnerSweep 内部。
-stopCredentialOwnerSweep = axDrain ? undefined : startCredentialOwnerSweep({
+stopCredentialOwnerSweep = substrateClosing ? undefined : startCredentialOwnerSweep({
   store,
   gitlab: gitlabClient,
   // 置位只改列；retained 容器与进行中的交互登录容器仍 RW 挂着该凭证目录，必须一并停掉。
@@ -815,15 +665,16 @@ stopCredentialOwnerSweep = axDrain ? undefined : startCredentialOwnerSweep({
 // Runs for the process lifetime, not just at boot: a worker that dies mid-run
 // otherwise leaves its task RUNNING with a lapsed claim, and same-MR mutual
 // exclusion then blocks every later task for that merge request.
-stopProcessReclaim = axDrain ? undefined : startProcessTaskReclaim({
+stopProcessReclaim = substrateClosing ? undefined : startProcessTaskReclaim({
   store,
   queue,
   retainedDockerReports: { db: prisma, queue },
   reapDockerReceipts: retainedDockerReceipts?.reapTerminalReceipts,
   reapDockerCredentialReservations: reapDockerCredentials,
+  reapSubstrateActorRuns: substrateRuntime?.reap,
   onError: (error) => app.log.error(error, "Task recovery sweep failed"),
 });
-if (dockerLiveQuestion && !axDrain) {
+if (dockerLiveQuestion && !substrateClosing) {
   stopDockerLiveQuestionRecovery = startDockerLiveQuestionOwnerRecovery({
     db: prisma, sessions, processTask: (taskId) => worker.processTask(taskId),
     onError: () => app.log.warn("Docker terminal reply recovery failed"),

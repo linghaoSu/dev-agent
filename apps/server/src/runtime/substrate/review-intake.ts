@@ -1,0 +1,146 @@
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { PrismaClient } from "@prisma/client";
+import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from "jose";
+import { createTaskRedactor } from "@ci-agent/shared";
+import { isManagerPublicKey } from "./review-manager-proof.ts";
+import {
+  substrateGitCandidateBodyLimit, substrateGitCandidateReceipt, substrateReviewResult, substrateRunId, type SubstrateActorIdentity, SubstrateReviewReceipts,
+  type SubstrateReviewResult,
+} from "./review-receipt.ts";
+
+export const SUBSTRATE_REVIEW_AUDIENCE = "dev-agent-substrate-run-v1";
+export const REVIEW_EPOCH_PREFIX = SUBSTRATE_REVIEW_AUDIENCE + "/";
+const ROUTE = "/internal/substrate/runs/:runId";
+const dnsLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const actorUid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
+/** The fixed JWKS path and custom claim are part of the v1.0.1 Actor JWT contract. */
+export function substrateActorVerifier(issuer: string, key?: JWTVerifyGetKey, audience = SUBSTRATE_REVIEW_AUDIENCE) {
+  const origin = URL.parse(issuer);
+  if (!origin || origin.protocol !== "https:" || issuer !== origin.origin) {
+    throw new Error("Substrate Actor JWT issuer must be an HTTPS origin");
+  }
+  const keys = key ?? createRemoteJWKSet(new URL("/openid/v1/jwks", origin), { timeoutDuration: 2500 });
+  return async (token: string): Promise<SubstrateActorIdentity | undefined> => {
+    try {
+      const { payload } = await jwtVerify(token, keys, {
+        issuer, audience, algorithms: ["ES256", "RS256"], typ: "JWT",
+        requiredClaims: ["sub", "exp", "nbf", "iat"], maxTokenAge: 3600,
+      });
+      const claim = payload["actor.ate.dev"];
+      if (typeof claim !== "object" || claim === null || "worker-for-actor.ate.dev" in payload) return undefined;
+      const { atespace, actorName, actorUID } = claim as Record<string, unknown>;
+      if (typeof atespace !== "string" || !dnsLabel.test(atespace) || typeof actorName !== "string" || !dnsLabel.test(actorName)
+        || typeof actorUID !== "string" || !actorUid.test(actorUID) || payload.sub !== `actor/${atespace}/${actorName}`) return undefined;
+      const identity = { atespace, name: actorName, uid: actorUID };
+      if (audience !== SUBSTRATE_REVIEW_AUDIENCE || !Array.isArray(payload.aud)) return identity;
+      const scopes = payload.aud.filter(value => value.startsWith(REVIEW_EPOCH_PREFIX));
+      if (!scopes.length) return identity;
+      const epoch = substrateRunId.safeParse(scopes[0]!.slice(REVIEW_EPOCH_PREFIX.length));
+      return scopes.length === 1 && epoch.success ? { ...identity, epoch: epoch.data } : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+}
+
+function sanitizeResult(result: SubstrateReviewResult, token: string): SubstrateReviewResult {
+  if (result.status === "failed") return result;
+  const redactor = createTaskRedactor({ secrets: [token] });
+  if (result.status === "planned" || result.status === "answered") return { ...result, markdown: redactor.redact(result.markdown) };
+  if (result.status === "view-round-completed") return { ...result, answer: redactor.redact(result.answer) };
+  if (result.status === "explained") return { ...result, explanation: redactor.redact(result.explanation) };
+  if (result.status === "profile-draft" || result.status === "profile-harvest") return { ...result, draft: redactor.redact(result.draft) };
+  const redact = (value: string | undefined) => value === undefined ? undefined : redactor.redact(value);
+  const { changeSummary, comments, resolvedDiscussions } = result.review;
+  return { ...result, review: {
+    ...(changeSummary === undefined ? {} : { changeSummary: redact(changeSummary) }),
+    ...(resolvedDiscussions === undefined ? {} : {
+      resolvedDiscussions: resolvedDiscussions.flatMap(({ discussionId, evidence }) =>
+        redactor.redact(discussionId) === discussionId ? [{ discussionId, evidence: redactor.redact(evidence) }] : []),
+    }),
+    comments: comments.map(({ line, ...text }) => ({
+      ...Object.fromEntries(Object.entries(text).map(([key, value]) => [key, redact(value)])),
+      body: redactor.redact(text.body), ...(line === undefined ? {} : { line }),
+    })),
+  } };
+}
+
+export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pick<SubstrateReviewReceipts, "input" | "bindManagerKey" | "recordResult">
+  & Partial<Pick<SubstrateReviewReceipts, "recordGitCandidate">>,
+  verify: ReturnType<typeof substrateActorVerifier>): void {
+  async function authenticate(authorization: string | undefined) {
+    const token = authorization && /^Bearer ([A-Za-z0-9_.-]{1,8192})$/.exec(authorization)?.[1];
+    const actor = token ? await verify(token) : undefined;
+    return actor && token ? { actor, token } : undefined;
+  }
+  void app.register(async route => {
+    route.removeContentTypeParser("application/json");
+    route.addContentTypeParser("application/json", { parseAs: "buffer" }, (_request, body, done) => done(null, body));
+    route.setErrorHandler((error, _request, reply) => {
+      // Invalid JSON errors can include a fragment of the request body.
+      const status = error.statusCode && error.statusCode < 500 ? error.statusCode : 503;
+      return reply.code(status).send({ error: "Substrate review request failed" });
+    });
+    const readInput = async (request: FastifyRequest<{ Params: { runId?: string } }>, reply: FastifyReply) => {
+      const identity = await authenticate(request.headers.authorization);
+      if (!identity) return reply.code(401).send();
+      const runId = substrateRunId.optional().safeParse(request.params.runId);
+      if (!runId.success) return reply.code(404).send();
+      const input = await receipts.input(identity.actor, runId.data);
+      if (!input) return reply.code(404).send();
+      return reply.header("cache-control", "no-store").send({ ...input, supportsFailureStage: true });
+    };
+    route.get<{ Params: { runId?: string } }>("/internal/substrate/run/input", readInput);
+    route.get<{ Params: { runId?: string } }>(`${ROUTE}/input`, readInput);
+    route.put<{ Params: { runId: string } }>(`${ROUTE}/manager-key`, { bodyLimit: 1024 }, async (request, reply) => {
+      const identity = await authenticate(request.headers.authorization);
+      if (!identity) return reply.code(401).send();
+      const runId = substrateRunId.safeParse(request.params.runId);
+      if (!runId.success) return reply.code(404).send();
+      const body = jsonBody(request.body);
+      const key = body && typeof body === "object" && "publicKey" in body ? body.publicKey : undefined;
+      if (typeof key !== "string" || !isManagerPublicKey(key)) return reply.code(400).send();
+      const disposition = await receipts.bindManagerKey(runId.data, identity.actor, key);
+      return reply.code(disposition === "accepted" ? 204 : disposition === "conflict" ? 409 : 404).send();
+    });
+    const recordCandidate = receipts.recordGitCandidate?.bind(receipts);
+    if (recordCandidate) route.put<{ Params: { runId: string } }>(`${ROUTE}/git-candidate`,
+      { bodyLimit: substrateGitCandidateBodyLimit }, async (request, reply) => {
+        const identity = await authenticate(request.headers.authorization);
+        if (!identity) return reply.code(401).send();
+        const runId = substrateRunId.safeParse(request.params.runId);
+        if (!runId.success) return reply.code(404).send();
+        const signature = request.headers["x-dev-agent-manager-signature"];
+        if (typeof signature !== "string" || !Buffer.isBuffer(request.body)) return reply.code(403).send();
+        const value = substrateGitCandidateReceipt.safeParse(jsonBody(request.body));
+        if (!value.success) return reply.code(400).send();
+        const disposition = await recordCandidate(runId.data, identity.actor, value.data, { rawBody: request.body, signature });
+        return reply.code(disposition === "accepted" ? 204 : disposition === "conflict" ? 409
+          : disposition === "invalid" ? 400 : disposition === "unverified" ? 403 : 404).send();
+      });
+    route.put<{ Params: { runId: string } }>(`${ROUTE}/result`, { bodyLimit: 512 * 1024 }, async (request, reply) => {
+      const identity = await authenticate(request.headers.authorization);
+      if (!identity) return reply.code(401).send();
+      const runId = substrateRunId.safeParse(request.params.runId);
+      if (!runId.success) return reply.code(404).send();
+      const signature = request.headers["x-dev-agent-manager-signature"];
+      if (typeof signature !== "string" || !Buffer.isBuffer(request.body)) return reply.code(403).send();
+      const result = substrateReviewResult.safeParse(jsonBody(request.body));
+      if (!result.success) return reply.code(400).send();
+      const disposition = await receipts.recordResult(runId.data, identity.actor, sanitizeResult(result.data, identity.token),
+        { rawBody: request.body, signature });
+      return reply.code(disposition === "accepted" ? 204 : disposition === "conflict" ? 409 : disposition === "unverified" ? 403 : 404).send();
+    });
+  });
+}
+
+function jsonBody(body: unknown): unknown {
+  if (!Buffer.isBuffer(body)) return undefined;
+  try { return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body)); }
+  catch { return undefined; }
+}
+
+export function registerConfiguredSubstrateReviewIntake(app: FastifyInstance, db: PrismaClient, issuer: string): void {
+  registerSubstrateReviewIntake(app, new SubstrateReviewReceipts(db), substrateActorVerifier(issuer));
+}

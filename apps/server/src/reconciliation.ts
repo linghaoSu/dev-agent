@@ -402,6 +402,7 @@ export interface StartProcessTaskReclaimInput extends ReconcileProcessTasksInput
   retainedDockerReports?: { db: Pick<PrismaClient, "$queryRaw">; queue: Pick<TaskQueueAdapter, "enqueueReportRetry"> };
   reapDockerReceipts?: () => Promise<void>;
   reapDockerCredentialReservations?: () => Promise<void>;
+  reapSubstrateActorRuns?: () => Promise<void>;
   onError?: (error: unknown) => void;
 }
 
@@ -425,6 +426,7 @@ export function startProcessTaskReclaim({
   retainedDockerReports,
   reapDockerReceipts,
   reapDockerCredentialReservations,
+  reapSubstrateActorRuns,
   onError,
 }: StartProcessTaskReclaimInput): () => Promise<void> {
   let stopped = false;
@@ -442,6 +444,7 @@ export function startProcessTaskReclaim({
         })(),
         retainedDockerReports && reconcileRetainedDockerReportRetries(retainedDockerReports.db, retainedDockerReports.queue),
         reapDockerReceipts?.(),
+        (async () => reapSubstrateActorRuns?.())(),
       ]);
       for (const result of results) if (result.status === "rejected") onError?.(result.reason);
     })().finally(() => { pending = undefined; });

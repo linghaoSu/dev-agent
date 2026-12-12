@@ -24,14 +24,13 @@ import { REQUEST_PATH_STATUS_NOTE_WRITEBACK_TIMEOUT_MS } from "../status-note.ts
 import type { FastifyInstance } from "fastify";
 import type { ServerAppDependencies } from "../app.ts";
 import { DEVELOPER_ACCESS } from "./route-access.ts";
-import { gitLabRetryErrorCategory } from "../gitlab-retry.ts";
+import { gitLabRetryDelay, gitLabRetryErrorCategory } from "../gitlab-retry.ts";
 import { explainClosedCommand, isClosedCommandAnswer } from "./closed-lifecycle-reply.ts";
-import { commentMatchesCurrentDiff, createUnsignedAxMrSessionAdmission, handleAxMrSessionCommand, verifyUnsignedSessionNote } from "./ax-mr-session.ts";
-import { queueAxPublicMrQuestion } from "./ax-public-mr-question.ts";
+import { commentMatchesCurrentDiff, createUnsignedMrSessionAdmission, handleSubstrateMrSessionCommand, verifyUnsignedSessionNote } from "./substrate-mr-session.ts";
+import { queueSubstratePublicMrQuestion } from "./substrate-public-mr-question.ts";
 import { bindCanonicalDockerLiveQuestion } from "./docker-live-question-note.ts";
 import { readDockerLiveQuestionPin } from "../runtime/docker/live-question-task.ts";
-import { launchRouteConfig } from "../launch-runner-support.ts";
-import { decideRunnerRoute, savedRunnerRoute } from "../runner-route.ts";
+import { isPinnedSubstrateReview } from "../runner-route.ts";
 
 const REQUEST_PATH_WRITEBACK = { writebackTimeoutMs: REQUEST_PATH_STATUS_NOTE_WRITEBACK_TIMEOUT_MS } as const;
 
@@ -63,11 +62,12 @@ export interface GitLabWebhookRouteDeps {
   skillResolver: ServerAppDependencies["skillResolver"];
   sessions: NonNullable<ServerAppDependencies["sessions"]>;
   dockerLiveQuestionWorker?: boolean;
+  nativeReviewScope?: ServerAppDependencies["nativeReviewScope"];
   autoFixDecider: NonNullable<ServerAppDependencies["autoFixDecider"]>;
   launchGate: NonNullable<ServerAppDependencies["launchGate"]>;
-  userAuth: Parameters<typeof handleAxMrSessionCommand>[0]["userAuth"]
+  userAuth: Parameters<typeof handleSubstrateMrSessionCommand>[0]["userAuth"]
     & Pick<NonNullable<ServerAppDependencies["userAuth"]>, "projectAccessLevel">;
-  gitlabUserClientFactory: Parameters<typeof handleAxMrSessionCommand>[0]["gitlabUserClientFactory"];
+  gitlabUserClientFactory: Parameters<typeof handleSubstrateMrSessionCommand>[0]["gitlabUserClientFactory"];
   /** Cancel options every cancel path carries, so a cancelled task's proxy tokens are revoked. */
   revokeProxyTaskTokens: CancelTaskOptions;
   /**
@@ -89,7 +89,7 @@ export interface GitLabWebhookRouteDeps {
 }
 
 export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
-  config, store, queue, runner, gitlabClient, statusReporter, skillResolver, sessions, dockerLiveQuestionWorker, autoFixDecider, launchGate, userAuth, gitlabUserClientFactory,
+  config, store, queue, runner, gitlabClient, statusReporter, skillResolver, sessions, dockerLiveQuestionWorker, autoFixDecider, launchGate, userAuth, gitlabUserClientFactory, nativeReviewScope,
   revokeProxyTaskTokens: REVOKE_PROXY_TASK_TOKENS, onLifecycleClosed, onHeadMoved, onMerged,
 }: GitLabWebhookRouteDeps): void {
   /**
@@ -166,9 +166,9 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
     issuePlanTriggerLabels: [...ISSUE_PLAN_TRIGGER_LABELS],
     issuePlannedImplementationLabels: [...ISSUE_PLANNED_IMPLEMENTATION_LABELS],
   };
-  const tryAdmitUnsignedAxMrSession = createUnsignedAxMrSessionAdmission();
-  const tryAdmitUnsignedReviewNote = createUnsignedAxMrSessionAdmission();
-  const tryAdmitUnsignedDockerAskNote = createUnsignedAxMrSessionAdmission();
+  const tryAdmitUnsignedMrSession = createUnsignedMrSessionAdmission();
+  const tryAdmitUnsignedReviewNote = createUnsignedMrSessionAdmission();
+  const tryAdmitUnsignedDockerAskNote = createUnsignedMrSessionAdmission();
   const verifyUnsignedDockerAskNote = async (payload: GitLabWebhookPayload, projectId: number, mergeRequestIid: number, noteId: number) => {
     const release = tryAdmitUnsignedDockerAskNote();
     if (!release) return false;
@@ -182,8 +182,9 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
       release();
     }
   };
-  const replayDockerAsk = async (task: Task, routesToDocker: boolean) => {
-    if (routesToDocker && task.status === "PENDING" && task.mergeRequest) {
+  const replayDockerAsk = async (task: Task) => {
+    // A replay acknowledges its original Docker task. Never dispatch it on a new route.
+    if (task.status === "PENDING" && task.mergeRequest && !sessions.substrateSessionsAvailable(task.project.id)) {
       const lifecycle = await store.getMergeRequestLifecycle(task.project.id, task.mergeRequest.iid);
       if (!lifecycle || (lifecycle.status === "OPEN" && lifecycle.generation === (task.generation ?? 1))) {
         await enqueueWithQueuedStatusNote(task.id, queue, store, statusReporter, { updateExistingQueuedNote: false });
@@ -193,31 +194,61 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
       taskId: task.id, deduped: true };
   };
   const verifyUnsignedReviewNote = async (payload: GitLabWebhookPayload, projectId: number, mergeRequestIid: number,
-    lifecycle: MergeRequestLifecycle | undefined): Promise<{ head?: string } | undefined> => {
+    lifecycle: MergeRequestLifecycle | undefined, native: boolean): Promise<{ head?: string } | undefined> => {
     const head = lifecycle?.lastReviewedSha;
     const deliveredHead = headShaFromMergeRequestPayload(payload);
     const noteId = gitLabWebhookNoteId(payload);
-    if (!head || lifecycle?.status !== "OPEN" || !gitlabClient?.getMergeRequest || !gitlabClient.getProjectMemberAccessLevel || !noteId) return;
+    const report = (stage: string, error?: unknown): undefined => {
+      if (native) fastify.log.warn({ projectId, mergeRequestIid, noteId, stage,
+        ...(error ? { category: gitLabRetryErrorCategory(error) } : {}) }, "Native review head verification");
+    };
+    if (!native && (!head || lifecycle?.status !== "OPEN")) return;
+    if (!gitlabClient?.getMergeRequest || !gitlabClient.getProjectMemberAccessLevel || !noteId) return report("missing_input");
     const release = tryAdmitUnsignedReviewNote();
-    if (!release) return;
+    if (!release) return report("rate_limited");
+    const started = performance.now();
+    // Surface read errors for this call only. A valid response with mismatched proof is final.
+    const onReadError = (error: unknown): never => { throw error; };
+    let stage = "note";
     try {
-      const proof = await verifyUnsignedSessionNote({
-        payload: { ...payload, object_attributes: { ...payload.object_attributes, id: noteId } },
-        gitlabClient, projectId, mergeRequestIid, webhookDecisionConfig,
-      });
-      if (!proof || proof.note.author?.username !== payload.user?.username) return;
-      const [details, access] = await Promise.all([
-        gitlabClient.getMergeRequest(projectId, mergeRequestIid),
-        gitlabClient.getProjectMemberAccessLevel(projectId, proof.authorId),
-      ]);
-      if (details.state !== "opened" || details.iid !== mergeRequestIid || details.project_id !== projectId || !(access > 0)) return;
-      if (lifecycle.headSha === head && /^[a-f0-9]{40}$/.test(head) && headShaFromMergeRequestDetails(details) === head &&
-          (deliveredHead === undefined || deliveredHead === head) &&
-          await commentMatchesCurrentDiff({ gitlabClient, projectId, mergeRequestIid }, details, head, proof.createdAt)) return { head };
-      // A canonical note can identify its old task even after it can no longer start a repeat review.
-      return {};
-    } catch {
-      // An unverified note stays on the ordinary command path without permission to repeat this head.
+      for (let attempt = 0; ; attempt++) {
+        try {
+          stage = "note";
+          const proof = await verifyUnsignedSessionNote({
+            payload: { ...payload, object_attributes: { ...payload.object_attributes, id: noteId } },
+            gitlabClient, projectId, mergeRequestIid, webhookDecisionConfig, onReadError,
+          });
+          if (!proof || proof.note.author?.username !== payload.user?.username) return report("note_mismatch");
+          stage = "target_and_membership";
+          const [details, access] = await Promise.all([
+            gitlabClient.getMergeRequest(projectId, mergeRequestIid),
+            gitlabClient.getProjectMemberAccessLevel(projectId, proof.authorId),
+          ]);
+          if (details.state !== "opened" || details.iid !== mergeRequestIid || details.project_id !== projectId || !(access > 0)) {
+            return report("target_or_membership_mismatch");
+          }
+          const currentHead = headShaFromMergeRequestDetails(details);
+          const eligible = native || (lifecycle?.headSha === head && currentHead === head);
+          if (!eligible || !currentHead || !/^[a-f0-9]{40}$/.test(currentHead)
+            || (deliveredHead !== undefined && deliveredHead !== currentHead)) {
+            report("head_mismatch");
+            return {};
+          }
+          stage = "diff";
+          if (!await commentMatchesCurrentDiff({ gitlabClient, projectId, mergeRequestIid, onReadError }, details, currentHead, proof.createdAt)) {
+            report("diff_or_time_mismatch");
+            return {};
+          }
+          return { head: currentHead };
+        } catch (error) {
+          const unseen = stage === "note" && error instanceof GitLabRequestError && error.statusCode === 404;
+          const retry = native && attempt === 0 && performance.now() - started < 1500
+            && (unseen || gitLabRetryDelay(error, 0, [300]) === 300);
+          report(retry ? stage + "_retry" : stage + "_failed", error);
+          if (!retry) return;
+          await new Promise(resolve => setTimeout(resolve, 300));
+        }
+      }
     } finally {
       release();
     }
@@ -538,25 +569,19 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
         const openSession = command.action === "url"
           ? await store.resolveLatestOpenMergeRequestSession(project.id, mergeRequest.iid, now)
           : undefined;
-        const lifecycle = command.action === "open"
-          ? await store.getMergeRequestLifecycle(project.id, mergeRequest.iid)
-          : undefined;
-        // An existing link follows the task that owns the Session across rollout changes.
-        const route = openSession
-          ? savedRunnerRoute(openSession.task) ?? "docker"
-          : decideRunnerRoute({ trigger: "SESSION_OPEN", project, payload: {}, containerId: lifecycle?.containerId }, launchRouteConfig(config), {
-            forTrigger: () => undefined,
-          }).route;
-        const ownerWithAxSession = command.action === "url" && route === "docker" && webhookAuthenticated &&
+        const nativeEnabled = sessions.substrateSessionsAvailable(project.id);
+        const nativeSessionRequested = command.action === "open" ? nativeEnabled :
+          Boolean(openSession && isPinnedSubstrateReview(openSession.task));
+        const ownerWithProtectedSession = command.action === "url" && webhookAuthenticated &&
           (await store.listOpenMergeRequestSessions(project.id, mergeRequest.iid)).some(({ session, task }) =>
-            session.gitlabUserId !== undefined && session.gitlabUserId === payload.user?.id &&
-            session.expiresAt > now && savedRunnerRoute(task) === "ax");
-        if (route === "ax" || ownerWithAxSession) {
+            session.gitlabUserId !== undefined && session.gitlabUserId === payload.user?.id && session.expiresAt > now &&
+            isPinnedSubstrateReview(task));
+        if (nativeSessionRequested || ownerWithProtectedSession) {
           const unsignedOpen = !webhookAuthenticated && command.action === "open";
-          const release = unsignedOpen ? tryAdmitUnsignedAxMrSession() : undefined;
+          const release = unsignedOpen ? tryAdmitUnsignedMrSession() : undefined;
           if (unsignedOpen && !release) return commandReply.send({ status: "session_open_failed", reason: "session_note_rate_limited" });
           try {
-            return commandReply.send(await handleAxMrSessionCommand({
+            return commandReply.send(await handleSubstrateMrSessionCommand({
               payload, action: command.action, publicBaseUrl: config.publicBaseUrl, projectId: project.id, mergeRequestIid: mergeRequest.iid,
               requestedAgent: command.action === "open" ? command.agent : undefined, webhookAuthenticated, webhookDecisionConfig,
               store, sessions, gitlabClient, gitlabUserClientFactory, userAuth,
@@ -582,6 +607,8 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
           store,
           gitlabClient,
           sessions,
+          webhookAuthenticated,
+          userAuth,
         });
         await store.createAuditEvent({
           actor: await resolveGitLabActor(payload.user, config.gitlabUrl, gitlabClient),
@@ -612,38 +639,37 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
       if (command.kind === "ask") {
         const project = projectFromPayload(payload);
         const mergeRequest = helpMergeRequestFromPayload(payload);
-        const route = decideRunnerRoute({ trigger: "SESSION_ASK", project, payload: {} },
-          launchRouteConfig(config), { forTrigger: () => undefined }).route;
+        const nativeQuestion = sessions.substrateSessionsAvailable(project.id);
         const noteId = gitLabWebhookNoteId(payload);
         const prior = mergeRequest && noteId !== undefined
           ? await store.findTaskByDedupeKey(dockerAskNoteDedupeKey(project.id, mergeRequest.iid, noteId)) : undefined;
-        if (mergeRequest && ((route === "docker" && command.message.startsWith("approved-terminal-turn=")) ||
+        if (mergeRequest && ((!nativeQuestion && command.message.startsWith("approved-terminal-turn=")) ||
             (prior && readDockerLiveQuestionPin(prior)))) {
           const release = webhookAuthenticated ? undefined : tryAdmitUnsignedDockerAskNote();
           if (!webhookAuthenticated && !release) return commandReply.send({ status: "ask_skipped", reason: "session_note_rate_limited" });
           try {
             return commandReply.send(await bindCanonicalDockerLiveQuestion({ project, mergeRequest, command, payload,
               webhookAuthenticated, webhookDecisionConfig, config, store, gitlabClient, userAuth, gitlabUserClientFactory, launchGate,
-              queue, statusReporter, workerAvailable: Boolean(dockerLiveQuestionWorker && route === "docker") }));
+              queue, statusReporter, workerAvailable: Boolean(dockerLiveQuestionWorker) }));
           } finally { release?.(); }
         }
         if (mergeRequest && noteId !== undefined) {
-          // A verified replay follows its original Docker task even if dispatch now selects AX.
-          const verified = payload.object_attributes?.system !== true && (prior || route === "docker") && (webhookAuthenticated ||
+          // A verified replay follows its original Docker task even if dispatch now selects Substrate.
+          const verified = payload.object_attributes?.system !== true && (prior || !nativeQuestion) && (webhookAuthenticated ||
             await verifyUnsignedDockerAskNote(payload, project.id, mergeRequest.iid, noteId));
           if (prior) {
-            return commandReply.send(verified ? await replayDockerAsk(prior, route === "docker") :
+            return commandReply.send(verified ? await replayDockerAsk(prior) :
               { status: "ask_skipped", reason: "ask_note_unverified" });
           }
           if (verified) verifiedDockerAskNoteId = noteId;
         }
-        if (route === "ax") {
-          const release = webhookAuthenticated ? undefined : tryAdmitUnsignedAxMrSession();
+        if (nativeQuestion) {
+          const release = webhookAuthenticated ? undefined : tryAdmitUnsignedMrSession();
           if (!webhookAuthenticated && !release) return commandReply.send({ status: "ask_skipped", reason: "session_note_rate_limited" });
           try {
-            return commandReply.send(await queueAxPublicMrQuestion({
+            return commandReply.send(await queueSubstratePublicMrQuestion({
               payload, command, webhookAuthenticated, webhookDecisionConfig, config, store, gitlabClient, userAuth, gitlabUserClientFactory,
-              launchGate, queue, statusReporter, sessions,
+              launchGate, queue, statusReporter,
             }));
           } finally {
             release?.();
@@ -683,9 +709,14 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
       if (lifecycle?.status === "CLOSED") {
         return commandReply.send({ status: "ignored", reason: "merge_request_lifecycle_closed", mergeRequestIid: mergeRequest.iid });
       }
-      const unsignedReviewNote = command.kind === "review" && !webhookAuthenticated
-        ? await verifyUnsignedReviewNote(payload, project.id, mergeRequest.iid, lifecycle) : undefined;
-      const unsignedReviewHead = unsignedReviewNote?.head;
+      const initialNativeReview = !webhookAuthenticated && command.kind === "review" &&
+        Boolean(nativeReviewScope?.({ trigger, project, mergeRequest, agent, payload: {} }));
+      const initialReviewNote = command.kind === "review" && !webhookAuthenticated
+        ? await verifyUnsignedReviewNote(payload, project.id, mergeRequest.iid, lifecycle, initialNativeReview) : undefined;
+      const deliveredHead = webhookAuthenticated && command.kind === "review"
+        ? payload.merge_request?.last_commit?.id ?? payload.merge_request?.last_commit?.sha : undefined;
+      const authenticatedReviewHead = typeof deliveredHead === "string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(deliveredHead)
+        ? deliveredHead : undefined;
       const sessionOpenContext = command.kind === "session" && command.action === "open"
         ? sessionOpenContextFromLifecycle(lifecycle)
         : undefined;
@@ -695,13 +726,17 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
       // intent. Recording it would let a rerun months later pin an agent the
       // user never typed, permanently shadowing their preference rows.
       const explicit = agentFromCommand(command) ? { agent: agentFromCommand(command)! } : {};
+      const providerRequest = buildProviderRequest(explicit);
+      const preflightHead = initialReviewNote?.head ?? (authenticatedReviewHead && nativeReviewScope?.({
+        trigger, project, mergeRequest, agent, payload: providerRequest,
+      }) ? authenticatedReviewHead : undefined);
       const preflight = await preflightLaunch(launchGate, {
         project,
         mergeRequest,
         agent,
         trigger,
         explicit,
-        ...(unsignedReviewHead ? { headSha: unsignedReviewHead } : {}),
+        ...(preflightHead ? { headSha: preflightHead } : {}),
         // And a session-bound askAgent is obey-proof for the same reason it is
         // not explicit: it is a resolution, but one whose continuity the
         // session depends on — the ask task shares the session's retained
@@ -721,15 +756,30 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
       // enforce); the created task must run the same agent its pre-resolution
       // snapshot names.
       const launchAgent = preflight.payload.providerPreResolved?.agent ?? agent;
-      const verifiedReviewNote = command.kind === "review" && (webhookAuthenticated || unsignedReviewHead !== undefined) &&
-        payload.object_attributes?.system !== true && gitLabWebhookNoteId(payload) !== undefined;
       const taskPayload: Record<string, unknown> = { ...(payload as unknown as Record<string, unknown>),
-        ...buildProviderRequest(explicit), ...preflight.payload };
+        ...providerRequest, ...preflight.payload };
       delete taskPayload[DOCKER_LIVE_TURN_APPROVAL_KEY];
       delete taskPayload[DOCKER_LIVE_QUESTION_KEY];
       delete taskPayload[DOCKER_LIVE_QUESTION_EXECUTION_KEY];
       delete taskPayload[DOCKER_SESSION_OPEN_HEAD_KEY];
       if (sessionOpenContext?.ok && lifecycle?.headSha) taskPayload[DOCKER_SESSION_OPEN_HEAD_KEY] = lifecycle.headSha;
+      const requireNativeHead = command.kind === "review"
+        && nativeReviewScope?.({ trigger, project, mergeRequest, agent: launchAgent, payload: taskPayload });
+      // The enforced project/group preference can change the backend after admission.
+      // Never reuse the other backend's note proof or rerun permissions in that case.
+      const nativeUnsignedReview = !webhookAuthenticated && Boolean(requireNativeHead);
+      const unsignedReviewNote = nativeUnsignedReview !== initialNativeReview
+        ? await verifyUnsignedReviewNote(payload, project.id, mergeRequest.iid, lifecycle, nativeUnsignedReview)
+        : initialReviewNote;
+      const unsignedReviewHead = unsignedReviewNote?.head;
+      const verifiedReviewNote = command.kind === "review" && (webhookAuthenticated || unsignedReviewHead !== undefined) &&
+        payload.object_attributes?.system !== true && gitLabWebhookNoteId(payload) !== undefined;
+      const reviewHead = requireNativeHead && webhookAuthenticated ? authenticatedReviewHead : unsignedReviewHead;
+      if (requireNativeHead && !reviewHead) {
+        fastify.log.warn({ projectId: project.id, mergeRequestIid: mergeRequest.iid,
+          webhookAuthenticated, nativeUnsignedReview, agent, launchAgent }, "Native review head unavailable");
+        return commandReply.code(422).send({ status: "review_skipped", reason: "native_review_head_unavailable" });
+      }
       const taskInput: CreateTaskInput = {
         trigger,
         project,
@@ -742,10 +792,10 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
           ? sessionOpenContext.generation
           : lifecycle?.status === "OPEN"
           ? lifecycle.generation
-          : undefined,
+          : requireNativeHead ? 1 : undefined,
         containerId: sessionOpenContext?.ok ? sessionOpenContext.containerId : undefined,
         workspacePath: sessionOpenContext?.ok ? sessionOpenContext.workspacePath : undefined,
-        ...(unsignedReviewHead ? { headSha: unsignedReviewHead } : {}),
+        ...(reviewHead ? { headSha: reviewHead } : {}),
         ...(verifiedReviewNote ? { rerunReason: GITLAB_REVIEW_NOTE_RERUN_REASON } : {}),
         ...(verifiedDockerAskNoteId !== undefined ? { verifiedDockerAskNoteId, dedupeAcrossStatuses: true } : {}),
       };
@@ -790,8 +840,7 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
           const errorMessage = "No resumable Codex session context for this merge request";
           await store.addLog(task.id, "system", errorMessage);
           // Checked only on this failure path. The lifecycle cannot tell (a reserved review creates it with no
-          // container or workspace, and the AX Worker leaves an existing row alone), so read the last task's runner record.
-          const lastStarted = await store.getLatestStartedMergeRequestTask(project.id, mergeRequest.iid);
+          // container or workspace), so read the last task's runner record.
           await store.updateTask(task.id, {
             status: "FAILED",
             completedAt: new Date().toISOString(),
@@ -800,7 +849,7 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
           await gitlabClient?.createMergeRequestNote?.({
             projectId: project.id,
             mergeRequestIid: mergeRequest.iid,
-            body: formatNoResumableSessionOpenNote({ previousRunOnAx: lastStarted !== undefined && savedRunnerRoute(lastStarted) === "ax" }),
+            body: formatNoResumableSessionOpenNote(),
           });
           return commandReply.send({
             status: "session_open_failed",
@@ -875,7 +924,7 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
       }
 
       if (verifiedDockerAskNoteId !== undefined && !createResult.created) {
-        return commandReply.send(await replayDockerAsk(task, true));
+        return commandReply.send(await replayDockerAsk(task));
       }
       if ((verifiedReviewNote || priorReview) && !createResult.created) {
         if (verifiedReviewNote && task.status === "PENDING") await enqueueWithQueuedStatusNote(task.id, queue, store, statusReporter,

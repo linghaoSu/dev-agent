@@ -1,6 +1,6 @@
 # Deployment environment variable reference
 
-Controlled Codex tasks require AX as the primary backend or Docker with explicit AX rollout projects. The Docker rollout offers control only for listed projects whose tasks were claimed on AX. Configure the controlled Codex model and the read-only Substrate address, and use an immutable AX runner image digest. Finish any controlled tasks before removing the last rollout project.
+Docker is the default backend. Configure the project scope, images and authentication separately for direct Substrate execution.
 
 ## Environment Variables
 
@@ -9,36 +9,6 @@ Controlled Codex tasks require AX as the primary backend or Docker with explicit
 | `AGENT_AUTH_MANAGER_USERS` | kernel.credential |
 | `AUTO_ASSIGN_BOT_REVIEWER` | review |
 | `AUTO_ASSIGN_BOT_REVIEWER_PROJECTS` | review |
-| `AX_ADDRESS` | kernel.runner |
-| `AX_ATESPACE` | kernel.runner |
-| `AX_AUTHORITY` | kernel.runner |
-| `AX_BACKEND_STOP_ENABLED` | kernel.runner |
-| `AX_CA_FILE` | kernel.runner |
-| `AX_CLIENT_CERT_FILE` | kernel.runner |
-| `AX_CLIENT_KEY_FILE` | kernel.runner |
-| `AX_CPU_LIMIT` | kernel.runner |
-| `AX_CPU_REQUEST` | kernel.runner |
-| `AX_GUEST_ADDRESS` | kernel.runner |
-| `AX_GUEST_AUTHORITY` | kernel.runner |
-| `AX_GUEST_CA_FILE` | kernel.runner |
-| `AX_GUEST_CLIENT_CERT_FILE` | kernel.runner |
-| `AX_GUEST_CLIENT_KEY_FILE` | kernel.runner |
-| `AX_GUEST_UNAUTHENTICATED` | kernel.runner |
-| `AX_HTTP_PROXY` | kernel.runner |
-| `AX_INSECURE` | kernel.runner |
-| `AX_MEMORY_LIMIT` | kernel.runner |
-| `AX_MEMORY_REQUEST` | kernel.runner |
-| `AX_RUNNER_IMAGE` | kernel.runner |
-| `AX_SESSION_LEGACY_IMAGE` | kernel.runner |
-| `AX_SESSION_WORKER_OPT_IN` | kernel.runner |
-| `AX_SOCKS_PROXY_FILE` | kernel.runner |
-| `AX_SUBSTRATE_ADDRESS` | kernel.runner |
-| `AX_SUBSTRATE_AUTHORITY` | kernel.runner |
-| `AX_SUBSTRATE_CA_FILE` | kernel.runner |
-| `AX_SUBSTRATE_INSECURE` | kernel.runner |
-| `AX_SUBSTRATE_TOKEN_FILE` | kernel.runner |
-| `AX_TASK_WORKER_OPT_IN` | kernel.runner |
-| `AX_TIMEOUT_MS` | kernel.runner |
 | `BROWSER_ARTIFACT_RETENTION_DAYS` | kernel.runner |
 | `BROWSER_ARTIFACT_ROOT` | kernel.runner |
 | `BROWSER_RECORDING_ENABLED` | kernel.runner |
@@ -177,7 +147,6 @@ Controlled Codex tasks require AX as the primary backend or Docker with explicit
 | `REVIEW_VIEW_TRIVIA_EXTENSIONS` | reviewView |
 | `REVIEW_VIEW_TRIVIA_MAX_CHANGED_LINES` | reviewView |
 | `REVIEW_VIEW_TRIVIA_MAX_FILE_BYTES` | reviewView |
-| `RUNNER_AX_PROJECTS` | kernel.runner |
 | `RUNNER_BACKEND` | kernel.runner |
 | `RUNNER_DOCKER_NETWORK` | kernel.runner |
 | `RUNNER_IMAGE` | kernel.runner |
@@ -208,8 +177,8 @@ Controlled Codex tasks require AX as the primary backend or Docker with explicit
 | `STORE_RETENTION_WORKSPACE_DAYS` | kernel.workspace |
 | `STORE_RETENTION_WORKSPACE_DELETES_PER_SWEEP` | kernel.workspace |
 | `STORE_RETENTION_WORKSPACE_DELETE_PAUSE_MS` | kernel.workspace |
-| `TASK_CONTROL_CODEX_MODEL` | kernel.task |
-| `TASK_CONTROL_ENABLED` | kernel.task |
+| `SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE` | kernel.runner |
+| `SUBSTRATE_ACTOR_JWT_ISSUER` | kernel.runner |
 | `TASK_QUEUE_CONCURRENCY` | kernel.task |
 | `TASK_STORE` | kernel.storage |
 | `WEBHOOK_INBOX_MAX_ATTEMPTS` | kernel.gitlab |
@@ -224,3 +193,23 @@ Controlled Codex tasks require AX as the primary backend or Docker with explicit
 ## Configuration
 
 See the Compose deployment guide and the example environment files.
+
+A configured `dependencyScan` may include an optional `index` object with a digest-pinned `image` and its own resource limits for native TypeScript and mixed symbol indexing for that project. Go-only scans still use the configured Go image and resources.
+
+The private Substrate `review.allowUpdatedReview` setting enables new Codex MR update reviews for the configured project. It requires `codex-native-oauth` and a manager image that signs updated-review discussion verdicts.
+
+When `review.indexImage` is set, use a verified code-index workload image pinned by digest. An independent read-only Actor builds missing indexes for the current and last-reviewed commits. The review gateway must forward `GET /internal/substrate/review-index/input` and `PUT /internal/substrate/review-index/review-index-<run-hash>/result` with the Actor authorization header. Set the result request limit to 10 MiB.
+
+The optional private `review.changeNotice` object selects verified checkout and manager image digests for native project change notices. Use native Codex OAuth and a Coding Runner built for the fixed read-only reference. Existing draft review by a Maintainer still applies.
+
+The profile ActorTemplate sets `CI_AGENT_CODEX_PROJECT_REFERENCE` for its Coding Runner and `CI_AGENT_PROJECT_REFERENCE_REPOSITORY_ORIGIN` for its read-only checkout. The configured GitLab origin supplies the latter.
+
+### Substrate review view comparison
+
+An optional `viewDiff` object enables on-demand comparison of saved revisions for one exact `project` (`id` and `pathWithNamespace`). Set `viewDiffOrigin`, the verified `view-diff` image digest, `workerSelector`, `resources` (`cpuMillicores` and `memoryBytes`), and `gitlabReadCredentialUri` for a project-scoped GitLab `read_repository` credential. The HTTPS `viewDiffOrigin` must use a different hostname from GitLab. Set `SUBSTRATE_ACTOR_JWT_ISSUER` for authenticated inputs and results.
+
+For an isolated Go hover cache pilot, set `viewHover.language` to `go` and supply `viewHover.durableGoCache.preparerDigest` as the 64-character SHA-256 of the approved preparation recipe. For persistent stores, sign `go-hover-durable` or `vue-hover-durable` in the Substrate add-on workflow. The regular `go-hover` and `vue-hover` roles are for ephemeral workloads. Use the digest-pinned `durable` target from the Go hover Dockerfile. The Control identity also needs permission to suspend the producer and get or create private Tags in its Atespace. The pilot publishes a ready Tag after a checked workspace receipt and durable checkpoint. Published Go hover borrows the Tag only for the same project, fixed GitLab refs, verified preparation and image digests, and package network configuration. The borrowing Actor rechecks the pinned dependency descriptors before reading the cache offline. Validate private Tag restoration and retirement before enabling a production project. For a Vue workspace running the image-pinned pnpm, set `viewHover.language` to `vue`, set the explicit package registry, and use `viewHover.durableVueCache.preparerDigest` with the Vue hover image's `durable` target. The Vue Actor validates the pinned pnpm workspace descriptors and uses a frozen offline install from the restored store.
+
+For a mixed project, leave `viewHover.language` unset and supply `viewHover.mixed.goImage`, `vueImage`, and `vueRegistry`. Use `viewHover.image` for the bundled TypeScript Actor. All three images need distinct immutable digests. Go and Vue prepare dependencies in separate Actors. Published hover splits the same stored diff by language and merges the Actor results into the ordinary view. A lane failure marks its files unindexed. The optional mixed cache settings are `viewHover.mixed.durableGoCache` and `viewHover.mixed.durableVueCache`.
+
+An optional `viewHover` object uses `viewHoverOrigin` and the same project, image, worker, resource and read-only credential fields. Set `language` to `go` for the Go hover image and Go-only published diffs. Its Actor warms modules before offline extraction, using the configured HTTPS `REVIEW_VIEW_HOVER_GOPROXY` and `REVIEW_VIEW_HOVER_GOSUMDB` settings. Private modules must be available through the approved proxy. The proxy and checksum service receive separate egress rules without a GitLab credential. Set `language` to `vue` with a digest-pinned Vue hover image and `vueRegistry` set to your approved HTTPS registry. This routes a published diff containing Vue or Vue and TypeScript to the pinned pnpm workspace and trusted Volar extractor. Enable this route for pnpm workspaces that use the bundled compiler without custom language-service plugins.

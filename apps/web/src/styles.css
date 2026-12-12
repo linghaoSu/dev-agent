@@ -913,6 +913,27 @@ a:focus-visible {
   gap: 24px;
 }
 
+.token-custom-range,
+.token-custom-presets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 10px;
+}
+
+.token-custom-range label,
+.token-custom-range-dimension {
+  display: grid;
+  gap: 4px;
+}
+
+.token-range-empty h2 { margin: 0; font-size: 14px; }
+.token-range-empty p { color: var(--text-muted); margin: 8px 0 12px; }
+
+.token-custom-range-dimension {
+  justify-self: start;
+}
+
 .token-period-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -3466,6 +3487,18 @@ a.actor-badge:hover .actor-name {
   padding: 10px 16px;
   border-bottom: 1px solid var(--tty-line);
   background: transparent;
+}
+
+.terminal-connection-status {
+  display: grid;
+  align-items: safe center;
+  flex: 1 1 208px;
+  min-width: 0;
+  block-size: 2lh;
+  overflow: auto;
+  font-size: 12px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
 }
 
 .terminal-toolbar input,

@@ -1,9 +1,10 @@
+import type { FastifyInstance } from "fastify";
 import { GitLabRequestError } from "@ci-agent/gitlab";
 import type { Task } from "@ci-agent/shared";
-import { axPublicMrQuestionFromTask } from "./review-question/public-task.ts";
+import { publicMrQuestionFromTask } from "./review-question/public-task.ts";
 import { readDockerLiveQuestionPin } from "./runtime/docker/live-question-task.ts";
 import { classifyGitLabReportError, nextReportDelayMs, type GitLabReporter } from "./reporter.ts";
-import { isAxMergeRequestAsk } from "./runner-route.ts";
+import { isPublicMergeRequestAsk } from "./runner-route.ts";
 import type { TaskStore, UpdateTaskPatch } from "./store.ts";
 import { StatusNoteCreationInProgressError } from "./worker-support/misc.ts";
 import { isReportableStatus, isReportSuccessStatus } from "./worker-support/report-status.ts";
@@ -41,42 +42,52 @@ export type TerminalStatusReporter = Partial<Pick<GitLabReporter, "reportSuppres
 export type StatusNoteWritebackOptions = { writebackTimeoutMs?: number };
 export type StatusReporter = Pick<GitLabReporter, "reportQueued"> & TerminalStatusReporter;
 
-type AxStatusNoteDrain = {
+type StatusNoteDrain = {
   pending: Set<Promise<void>>;
   tasks: Map<string, Set<Promise<void>>>;
   retries: Set<ReturnType<typeof setTimeout>>;
   retriesStopped: boolean;
   backgroundFailures: Set<string | undefined>;
 };
-const axStatusNoteDrains = new WeakMap<TaskStore, AxStatusNoteDrain>();
+const statusNoteDrains = new WeakMap<TaskStore, StatusNoteDrain>();
 
-export function enableAxStatusNoteDrain(store: TaskStore): void {
-  if (!axStatusNoteDrains.has(store)) {
-    axStatusNoteDrains.set(store, { pending: new Set(), tasks: new Map(), retries: new Set(), retriesStopped: false, backgroundFailures: new Set() });
+// Some GitLab requests outlive their HTTP response deadline. Track from startup
+// so both the recovering Worker and, after HTTP shutdown, the process can wait.
+export function registerStatusNoteDrain(app: FastifyInstance, store: TaskStore): void {
+  enableStatusNoteDrain(store);
+  app.addHook("onClose", async () => {
+    stopStatusNoteRetries(store);
+    await drainStatusNoteWork(store);
+  });
+}
+
+export function enableStatusNoteDrain(store: TaskStore): void {
+  if (!statusNoteDrains.has(store)) {
+    statusNoteDrains.set(store, { pending: new Set(), tasks: new Map(), retries: new Set(), retriesStopped: false, backgroundFailures: new Set() });
   }
 }
 
-export function stopAxStatusNoteRetries(store: TaskStore): void {
-  const drain = axStatusNoteDrains.get(store);
+export function stopStatusNoteRetries(store: TaskStore): void {
+  const drain = statusNoteDrains.get(store);
   if (!drain) return;
   drain.retriesStopped = true;
   for (const retry of drain.retries) clearTimeout(retry);
   drain.retries.clear();
 }
 
-export async function drainAxStatusNoteWork(store: TaskStore, taskId?: string): Promise<void> {
-  const drain = axStatusNoteDrains.get(store);
+export async function drainStatusNoteWork(store: TaskStore, taskId?: string): Promise<void> {
+  const drain = statusNoteDrains.get(store);
   if (!drain) return;
   // A Worker can drain its task before completion/recovery, keeping its heartbeat.
   // The final whole-store drain runs after HTTP/Worker drain. Neither empty result is cached.
   const pending = () => taskId === undefined ? drain.pending : drain.tasks.get(taskId);
   while (pending()?.size) await Promise.all([...pending()!]);
   const failed = taskId === undefined ? drain.backgroundFailures.size > 0 : drain.backgroundFailures.has(taskId);
-  if (failed) throw new Error("AX status note drain failed; pending writeback state retained");
+  if (failed) throw new Error("GitLab status note drain failed; pending writeback state retained");
 }
 
-function trackAxStatusNoteWork<T>(store: TaskStore, taskId: string | undefined, work: Promise<T>): Promise<T> {
-  const drain = axStatusNoteDrains.get(store);
+function trackStatusNoteWork<T>(store: TaskStore, taskId: string | undefined, work: Promise<T>): Promise<T> {
+  const drain = statusNoteDrains.get(store);
   if (!drain) return work;
   const settled = work.then(() => undefined, () => undefined);
   drain.pending.add(settled);
@@ -93,9 +104,9 @@ function trackAxStatusNoteWork<T>(store: TaskStore, taskId: string | undefined, 
   return work;
 }
 
-function trackAxStatusNoteBackgroundWork(store: TaskStore, taskId: string | undefined, work: Promise<void>): void {
-  trackAxStatusNoteWork(store, taskId, work);
-  const drain = axStatusNoteDrains.get(store);
+function trackStatusNoteBackgroundWork(store: TaskStore, taskId: string | undefined, work: Promise<void>): void {
+  trackStatusNoteWork(store, taskId, work);
+  const drain = statusNoteDrains.get(store);
   if (drain) void work.catch(() => { drain.backgroundFailures.add(taskId); });
 }
 
@@ -133,11 +144,11 @@ export function scheduleClaimedQueuedStatusNote(
   store: TaskStore,
   statusReporter: StatusReporter | undefined,
 ): void {
-  trackAxStatusNoteBackgroundWork(store, claimedTask?.id, createClaimedQueuedStatusNote(claimedTask, store, statusReporter).then(() => undefined));
+  trackStatusNoteBackgroundWork(store, claimedTask?.id, createClaimedQueuedStatusNote(claimedTask, store, statusReporter).then(() => undefined));
 }
 
 function isBoundPublicQuestion(task: Task): boolean {
-  return Boolean(readDockerLiveQuestionPin(task) || (isAxMergeRequestAsk(task) && axPublicMrQuestionFromTask(task)));
+  return Boolean(readDockerLiveQuestionPin(task) || (isPublicMergeRequestAsk(task) && publicMrQuestionFromTask(task)));
 }
 
 export async function ensurePublicQuestionStatusNote(
@@ -147,7 +158,7 @@ export async function ensurePublicQuestionStatusNote(
   signal?: AbortSignal,
 ): Promise<Task> {
   if (!isBoundPublicQuestion(task) || task.statusNoteId) return task;
-  const unconfirmed = () => new Error(`${readDockerLiveQuestionPin(task) ? "Docker" : "AX"} question status note was not confirmed`);
+  const unconfirmed = () => new Error(`${readDockerLiveQuestionPin(task) ? "Docker" : "Substrate"} question status note was not confirmed`);
   // FAILED includes legacy and ambiguous writes. Retrying those could create
   // a second note even if no response or note ID reached the server.
   if (task.statusNoteState !== undefined && task.statusNoteState !== "RETRYABLE") {
@@ -159,7 +170,7 @@ export async function ensurePublicQuestionStatusNote(
     reportAttempts: task.reportAttempts ?? 0, nextReportAt: task.nextReportAt,
   });
   if (!claimed) throw new StatusNoteCreationInProgressError();
-  const created = await trackAxStatusNoteWork(store, task.id, createClaimedQueuedStatusNote(claimed, store, statusReporter, true, signal));
+  const created = await trackStatusNoteWork(store, task.id, createClaimedQueuedStatusNote(claimed, store, statusReporter, true, signal));
   if (!created?.statusNoteId) throw unconfirmed();
   return created;
 }
@@ -177,7 +188,7 @@ export function scheduleRunningStatusNoteUpdate(
   store: TaskStore,
   statusReporter: TerminalStatusReporter | undefined,
 ): Promise<void> {
-  return trackAxStatusNoteWork(store, taskId, scheduleRunningStatusNoteUpdateWork(taskId, store, statusReporter));
+  return trackStatusNoteWork(store, taskId, scheduleRunningStatusNoteUpdateWork(taskId, store, statusReporter));
 }
 
 async function scheduleRunningStatusNoteUpdateWork(
@@ -303,10 +314,10 @@ async function createClaimedQueuedStatusNote(
     );
     const terminalStatus = terminalStatusNotePendingStatus(updatedTask) ?? terminalStatusNoteOnlyStatus(updatedTask.status);
     if (updatedTask.status === "RUNNING") {
-      trackAxStatusNoteBackgroundWork(store, updatedTask.id, scheduleRunningStatusNoteUpdate(updatedTask.id, store, statusReporter));
+      trackStatusNoteBackgroundWork(store, updatedTask.id, scheduleRunningStatusNoteUpdate(updatedTask.id, store, statusReporter));
     }
     if (terminalStatus) {
-      trackAxStatusNoteBackgroundWork(store, updatedTask.id, scheduleTerminalStatusNoteUpdate(
+      trackStatusNoteBackgroundWork(store, updatedTask.id, scheduleTerminalStatusNoteUpdate(
         updatedTask.id,
         terminalStatus,
         terminalStatusNoteFallbackReason(
@@ -348,7 +359,7 @@ export function createTerminalStatusNote(
   store: TaskStore,
   statusReporter: StatusReporter | undefined,
 ): Promise<boolean> {
-  return trackAxStatusNoteWork(store, task.id, createTerminalStatusNoteWork(task, status, lines, store, statusReporter));
+  return trackStatusNoteWork(store, task.id, createTerminalStatusNoteWork(task, status, lines, store, statusReporter));
 }
 
 async function createTerminalStatusNoteWork(
@@ -389,7 +400,7 @@ export function scheduleTerminalStatusNoteUpdate(
   enqueueReportRetry?: (taskId: string, delayMs: number) => Promise<void>,
   options: StatusNoteWritebackOptions = {},
 ): Promise<void> {
-  return trackAxStatusNoteWork(store, taskId, scheduleTerminalStatusNoteUpdateWork(
+  return trackStatusNoteWork(store, taskId, scheduleTerminalStatusNoteUpdateWork(
     taskId, status, fallbackReason, store, statusReporter, enqueueReportRetry, options,
   ));
 }
@@ -452,7 +463,7 @@ export function updateTerminalStatusNote(
   statusReporter: TerminalStatusReporter | undefined,
   options: StatusNoteWritebackOptions = {},
 ): Promise<boolean> {
-  return trackAxStatusNoteWork(store, taskId, updateTerminalStatusNoteWork(taskId, status, fallbackReason, store, statusReporter, options));
+  return trackStatusNoteWork(store, taskId, updateTerminalStatusNoteWork(taskId, status, fallbackReason, store, statusReporter, options));
 }
 
 async function updateTerminalStatusNoteWork(
@@ -594,12 +605,12 @@ async function updateTerminalStatusNoteWithRetry(
     if (!scheduled) {
       return;
     }
-    const drain = axStatusNoteDrains.get(store);
+    const drain = statusNoteDrains.get(store);
     if (drain?.retriesStopped) return;
     const retry = setTimeout(() => {
       drain?.retries.delete(retry);
       if (drain?.retriesStopped) return;
-      trackAxStatusNoteBackgroundWork(store, taskId, updateTerminalStatusNoteWithRetry(
+      trackStatusNoteBackgroundWork(store, taskId, updateTerminalStatusNoteWithRetry(
         taskId,
         status,
         fallbackReason,
@@ -650,8 +661,8 @@ async function scheduleTerminalStatusNoteRetryAfterError(
     await enqueueTerminalStatusNoteRetry(taskId, delayMs, store, enqueueReportRetry);
     return;
   }
-  if (axStatusNoteDrains.get(store)?.retriesStopped) return;
-  trackAxStatusNoteBackgroundWork(store, taskId, updateTerminalStatusNoteWithRetry(
+  if (statusNoteDrains.get(store)?.retriesStopped) return;
+  trackStatusNoteBackgroundWork(store, taskId, updateTerminalStatusNoteWithRetry(
     taskId,
     status,
     fallbackReason,
@@ -710,7 +721,7 @@ async function enqueueTerminalStatusNoteRetry(
 function shouldCreateQueuedStatusNote(task: Task): boolean {
   if (task.privateReviewQuestion) return false;
   if (task.trigger === "SESSION_ASK") {
-    return isAxMergeRequestAsk(task) && Boolean(axPublicMrQuestionFromTask(task));
+    return isPublicMergeRequestAsk(task) && Boolean(publicMrQuestionFromTask(task));
   }
   return task.trigger === "MR_ASSIGNED_REVIEW" ||
     task.trigger === "MR_UPDATED_REVIEW" ||
@@ -780,7 +791,7 @@ async function withStatusNoteWritebackTimeout<T>(
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
     // The response timeout does not cancel the actual GitLab request.
-    const writing = trackAxStatusNoteWork(store, taskId, Promise.resolve(write()));
+    const writing = trackStatusNoteWork(store, taskId, Promise.resolve(write()));
     return await Promise.race([
       writing,
       new Promise<never>((_resolve, reject) => {

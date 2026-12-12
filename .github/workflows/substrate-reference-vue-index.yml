@@ -1,0 +1,157 @@
+name: Verify Vue caller parity on a Substrate reference mount
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/substrate-reference-vue-index.yml'
+      - 'fixtures/substrate-reference-index/**'
+      - 'scripts/build-substrate-images.sh'
+      - 'scripts/verify-substrate-reference-oci.sh'
+      - 'scripts/verify-substrate-reference-runtime.sh'
+      - 'scripts/substrate-patches/**'
+      - 'docker/ci-agent-code-index.mjs'
+      - 'docker/ci-agent-hover-ts.mjs'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+  workflow_dispatch:
+    inputs:
+      publish_router:
+        description: Publish the router digest exercised by this run
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  reference-vue-index:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    outputs:
+      router_digest: ${{ steps.router.outputs.digest }}
+    env:
+      KIND_CLUSTER_NAME: ax-reference-oci
+      KUBECTL_CONTEXT: kind-ax-reference-oci
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.27.1'
+          cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '26'
+      - run: pnpm install --frozen-lockfile
+      - run: sudo apt-get update && sudo apt-get install -y skopeo
+      - name: Compare fixed pnpm and Vue inputs in Docker and gVisor
+        env:
+          KUBECONFIG: ${{ runner.temp }}/ax-reference-oci.kubeconfig
+        run: bash fixtures/substrate-reference-index/run.sh
+      - name: Stage the router used by the successful Actor run
+        id: router
+        run: |
+          set -euo pipefail
+          receipt="$RUNNER_TEMP/reference-index"
+          build="$receipt/router-build/substrate-build"
+          digest=$(jq -er '.manifestDigest | select(test("^sha256:[a-f0-9]{64}$"))' "$build/atenet.oci.json")
+          [[ "$(cat "$receipt/preparer-router-image")" == "localhost:5001/reference-vue-index/atenet@$digest" ]]
+          actual=$(skopeo inspect --raw "oci:$build/oci/atenet" | sha256sum | cut -d ' ' -f1)
+          [[ "sha256:$actual" == "$digest" ]]
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+          upstream=$(sed -n 's/^SUBSTRATE_REVISION=//p' "$build/build.env")
+          [[ "$upstream" =~ ^[a-f0-9]{40}$ ]]
+          mkdir "$build/evidence"
+          cp "$receipt/router-build/.substrate-source/LICENSE" "$build/evidence/LICENSE"
+          for notice in NOTICE NOTICE.txt NOTICE.md; do
+            source="$receipt/router-build/.substrate-source/$notice"
+            if [[ -f "$source" ]]; then cp "$source" "$build/evidence/$notice"; fi
+          done
+          sed -E 's|  .*/|  |' "$build/patch.sha256" > "$build/evidence/patch.sha256"
+          jq -n --arg commit "$GITHUB_SHA" --arg upstream "$upstream" --arg digest "$digest" --arg run "$GITHUB_RUN_ID" \
+            '{commit:$commit, upstream:$upstream, digest:$digest, verificationRun:$run}' > "$build/evidence/router.json"
+          tar -C "$build" -cf "$RUNNER_TEMP/verified-preparer-router.tar" oci/atenet evidence
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.ref == 'refs/heads/main' && github.repository == 'linghaoSu/dev-agent' && inputs.publish_router
+        with:
+          name: verified-preparer-router-for-publication
+          path: ${{ runner.temp }}/verified-preparer-router.tar
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: substrate-reference-vue-index
+          path: |
+            substrate-build/*.oci.json
+            substrate-build/*.runtime.json
+            ${{ runner.temp }}/reference-index/docker.json
+            ${{ runner.temp }}/reference-index/fixture-image
+            ${{ runner.temp }}/reference-index/gvisor.txt
+            ${{ runner.temp }}/reference-index/preparer-router-image
+            ${{ runner.temp }}/reference-index/preparer-router-events.json
+            ${{ runner.temp }}/reference-index/preparer-router-failure.log
+            ${{ runner.temp }}/reference-index/router-build/substrate-build/atenet.oci.json
+          if-no-files-found: ignore
+
+  publish-router:
+    name: Publish the router verified against the Substrate preparer
+    if: github.ref == 'refs/heads/main' && github.repository == 'linghaoSu/dev-agent' && inputs.publish_router
+    needs: reference-vue-index
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: verified-preparer-router-for-publication
+          path: ${{ runner.temp }}
+      - run: sudo apt-get update && sudo apt-get install -y skopeo
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
+        with:
+          version: 1.4.0
+      - name: Publish and pull back the tested digest
+        env:
+          ROUTER_DIGEST: ${{ needs.reference-vue-index.outputs.router_digest }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          root=$(mktemp -d)
+          trap 'rm -rf -- "$root"' EXIT
+          tar -C "$root" -xf "$RUNNER_TEMP/verified-preparer-router.tar"
+          [[ "$ROUTER_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          layout="oci:$root/oci/atenet"
+          actual=$(skopeo inspect --raw "$layout" | sha256sum | cut -d ' ' -f1)
+          [[ "sha256:$actual" == "$ROUTER_DIGEST" ]]
+          image=ghcr.io/linghaosu/dev-agent-substrate-atenet
+          version="sha-$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          printf '%s' "$GHCR_TOKEN" | skopeo login --authfile "$root/auth.json" --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+          unset GHCR_TOKEN
+          skopeo copy --authfile "$root/auth.json" --preserve-digests "$layout" "docker://$image:$version"
+          actual=$(skopeo inspect --authfile "$root/auth.json" --raw "docker://$image@$ROUTER_DIGEST" | sha256sum | cut -d ' ' -f1)
+          [[ "sha256:$actual" == "$ROUTER_DIGEST" ]]
+          evidence="$image-evidence:$version"
+          (
+            cd "$root/evidence"
+            shopt -s nullglob
+            oras push --registry-config "$root/auth.json" --artifact-type application/vnd.dev-agent.substrate.evidence.v1 \
+              "$evidence" LICENSE router.json patch.sha256 NOTICE*
+          )
+          evidence_digest=$(oras manifest fetch --registry-config "$root/auth.json" --descriptor "$evidence" | jq -er .digest)
+          evidence_ref="${evidence%:*}@$evidence_digest"
+          # Substrate workers pull release images without credentials.
+          printf '%s\n' '{"auths":{}}' > "$root/anonymous.json"
+          actual=$(skopeo inspect --authfile "$root/anonymous.json" --raw "docker://$image@$ROUTER_DIGEST" | sha256sum | cut -d ' ' -f1)
+          [[ "sha256:$actual" == "$ROUTER_DIGEST" ]]
+          oras pull --registry-config "$root/anonymous.json" --output "$root/readback" "$evidence_ref"
+          for file in "$root/evidence/"*; do
+            cmp -- "$file" "$root/readback/${file##*/}"
+          done
+          printf 'Verified router image: `%s@%s`\n\nSource and license evidence: `%s@%s`\n\nVerification run: `%s`\n' \
+            "$image" "$ROUTER_DIGEST" "${evidence%:*}" "$evidence_digest" "$GITHUB_RUN_ID" >> "$GITHUB_STEP_SUMMARY"

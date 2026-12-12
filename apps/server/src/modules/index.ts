@@ -10,6 +10,8 @@
  * 画像模块（P2-5 起）在 capabilityModules 里排在审查视图之后；它的调度器与启动对账仍经 startModuleSchedulers、
  * interruptModuleBackfills 由 index.ts 在原来的时机调用。
  */
+import type { NativeHoverProtocol, NativeViewHoverPort } from "../ports/review-view-hover.ts";
+import { parseSubstrateViewHoverInput, parseSubstrateViewHoverResult, supportsGoHover, supportsNativeVueWorkspace } from "./review-view/hover-workload-contract.ts";
 import type { ModuleSettingsResolver } from "../http/settings-effective.ts";
 import { reviewViewEffectiveSettings, type ReviewViewSettingsRoutesDeps } from "./review-view/http/settings.ts";
 import { createReviewViewModule, type ReviewViewModuleDeps } from "./review-view/index.ts";
@@ -23,7 +25,7 @@ import { profileConsoleHooks } from "./project-profile/console.ts";
 import { profilePromptContextProvider, type ProfilePromptContextDeps } from "./project-profile/prompt-context.ts";
 import { profileWritebackHooks, type ProfileWritebackHookDeps } from "./project-profile/writeback-hooks.ts";
 import { dependencyScanLaneHandler } from "./project-profile/dependency-scan-lane.ts";
-import { dependencyScanGitLab, profileDependencyScanRunner, type ProfileDependencyScanDeps } from "./project-profile/dependency-scan-runner.ts";
+import { dependencyScanGitLab, profileDependencyScanRunner, type ProfileDependencyScanDeps, type ProjectGoScanPort } from "./project-profile/dependency-scan-runner.ts";
 import { startProfileDependencyScheduler } from "./project-profile/dependency-task.ts";
 import { interruptProfileBackfills } from "./project-profile/backfill.ts";
 import { startProfileHarvestScheduler } from "./project-profile/harvest-scheduler.ts";
@@ -43,6 +45,7 @@ import {
   reviewViewHoverLaneHandler,
   removeHoverHandoff,
   type ReviewViewHoverLaneDeps,
+  type NativeViewDiffPort,
 } from "./review-view/hover-lane.ts";
 import { hasActiveReviewViewHoverTask } from "./review-view/hover-task.ts";
 import {
@@ -63,6 +66,16 @@ import { closeReviewViewsOfLifecycle, isReviewViewReaderPost } from "./review-vi
 import { isReviewViewQuestionReaderPost } from "./review-view/http/questions.ts";
 import { preemptStaleReviewViews } from "./review-view/task.ts";
 import { reviewViewConsoleHooks, type ReviewViewConsoleDeps } from "./review-view/console.ts";
+
+import { SubstrateMixedViewHover } from "./review-view/view-hover-mixed.ts";
+
+export const moduleNativeHoverProtocol: NativeHoverProtocol = {
+  composeMixed: lanes => new SubstrateMixedViewHover(lanes),
+  parseInput: (value, origin) => parseSubstrateViewHoverInput(value, origin)
+    ?? parseSubstrateViewHoverInput(value, origin, supportsGoHover)
+    ?? parseSubstrateViewHoverInput(value, origin, supportsNativeVueWorkspace),
+  parseResult: parseSubstrateViewHoverResult,
+};
 
 export { composePrivateReviewQuestions as modulePrivateReviewQuestions } from "./review-view/private-question-composition.ts";
 
@@ -122,6 +135,7 @@ export interface CapabilityModuleAssemblyDeps {
   /** 凭证加密密钥（1.6 C5b），与 copilotAuth 一起交给模型凭证端口。 */
   credentialEncryptionKey: ModulePortsDeps["encryptionKey"];
   hasProjectAccess: ReviewViewModuleDeps["hasProjectAccess"];
+  nativeSymbolProjects?: ReadonlySet<number> | undefined;
   privateReviewQuestions?: ReviewViewModuleDeps["privateQuestions"];
   gitlabClient: { getMergeRequest: (projectId: number, iid: number) => ReturnType<NonNullable<ReviewViewModuleDeps["getMergeRequest"]>> } | undefined;
   outputFilter: ProjectProfileModuleDeps["outputFilter"];
@@ -136,7 +150,7 @@ export interface CapabilityModuleAssemblyDeps {
 export function registerCapabilityModules(
   fastify: FastifyInstance,
   {
-    injectedModulePorts, store, config, userAuth, queue, gitlabBot, copilotAuth, credentialEncryptionKey, hasProjectAccess, gitlabClient, outputFilter, restoredFindingReporter, privateReviewQuestions,
+    injectedModulePorts, store, config, userAuth, queue, gitlabBot, copilotAuth, credentialEncryptionKey, hasProjectAccess, gitlabClient, outputFilter, restoredFindingReporter, privateReviewQuestions, nativeSymbolProjects,
   }: CapabilityModuleAssemblyDeps,
 ): ModulePorts {
   // Capability modules (modules/index.ts): one set of platform ports (module-ports.ts) for all of them;
@@ -155,6 +169,7 @@ export function registerCapabilityModules(
   });
   for (const capability of capabilityModules({
     reviewView: {
+      nativeSymbolProjects,
       store,
       config,
       userAuth,
@@ -207,9 +222,11 @@ export interface ModuleTaskHandlerDeps {
   store: TaskStore;
   hoverDiffPostgres?: PostgresReviewViewHoverDiffStore | undefined;
   config: AppConfig;
-  axProjectReferences?: boolean;
   /** project-profile-design §2.5.3：符号扫描检出消费方默认分支的快照（P2 待定 4：不是端口）。 */
   prepareDefaultBranchCheckout: ProfileDependencyScanDeps["prepareCheckout"];
+  projectGoScan?: ProjectGoScanPort;
+  nativeViewDiff?: NativeViewDiffPort;
+  nativeViewHover?: NativeViewHoverPort;
   /** 依赖扫描的告警日志（生产上是 app.log.warn）。 */
   log: (message: string) => void;
   /** 机器人 GitLab 客户端（审查视图生成读 MR、关联 issue、diffs）。 */
@@ -237,31 +254,37 @@ export interface ModuleTaskHandlerDeps {
  * 1.2 M8d-3 起审查视图生成；至此全部模块触发类型都由处理器认领。阶段一退出补做 X2 起各处理器的依赖在这里拼，index.ts 只交一份。
  */
 export function moduleTaskHandlers(deps: ModuleTaskHandlerDeps): TaskHandler[] {
-  const { store, config, testHooks, axProjectReferences = false } = deps;
+  const { store, config, testHooks } = deps;
   const hover = reviewViewHoverConfig(config);
   const hoverDiffs = hover ? fileReviewViewHoverDiffStore(hoverRootStorageArea(hover).dataRoot("diffs"), deps.hoverDiffPostgres) : undefined;
   return [
     dependencyScanLaneHandler({
-      runDependencyScan: profileDependencyScanRunner({ store, config, prepareCheckout: deps.prepareDefaultBranchCheckout, log: deps.log, exportTree: gitArchive }),
+      runDependencyScan: profileDependencyScanRunner({
+        store, config, prepareCheckout: deps.prepareDefaultBranchCheckout, log: deps.log, exportTree: gitArchive,
+        ...(deps.projectGoScan ? { goScan: deps.projectGoScan } : {}),
+      }),
+      ...(deps.projectGoScan ? { watchCancellation: (task) => deps.projectGoScan!.supports(task) } : {}),
     }),
     reviewViewHoverLaneHandler({
       store,
       config,
       hoverDiffs,
+      ...(deps.nativeViewDiff ? { nativeViewDiff: deps.nativeViewDiff } : {}),
+      ...(deps.nativeViewHover ? { nativeViewHover: deps.nativeViewHover } : {}),
       ...(testHooks?.computeHover ? { computeHover: testHooks.computeHover } : {}),
       ...(testHooks?.prewarmHover ? { prewarmHover: testHooks.prewarmHover } : {}),
     }),
-    changeNoticeTaskHandler({ store, config, axProjectReferences }),
+    changeNoticeTaskHandler({ store, config }),
     profileHarvestTaskHandler({
       store,
       config,
-      axProjectReferences,
       gitlab: deps.harvestGitLab,
       ...(deps.profileOutputFilter ? { outputFilter: deps.profileOutputFilter } : {}),
       tasks: deps.tasks,
     }),
     reviewViewCompareTaskHandler({ store, config }),
     reviewViewTaskHandler({
+      ...(deps.nativeViewHover ? { nativeViewHover: deps.nativeViewHover } : {}),
       store,
       config,
       hoverDiffs,

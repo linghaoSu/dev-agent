@@ -1,6 +1,8 @@
 export interface StartServerInput {
   reconcile: () => Promise<void>;
   startQueue: () => void;
+  isClosing?: () => boolean;
+  afterListen?: () => void;
   listen: () => Promise<unknown>;
   onError: (error: unknown) => Promise<void>;
   /**
@@ -20,6 +22,8 @@ export const DEFAULT_SLOW_RECONCILE_WARN_MS = 30_000;
 export async function startServer({
   reconcile,
   startQueue,
+  isClosing,
+  afterListen,
   listen,
   onError,
   onSlowReconcile,
@@ -27,8 +31,10 @@ export async function startServer({
 }: StartServerInput): Promise<void> {
   try {
     await withSlowWarning(reconcile, onSlowReconcile, slowReconcileWarnMs);
+    if (isClosing?.()) return;
     startQueue();
     await listen();
+    if (!isClosing?.()) afterListen?.();
   } catch (error) {
     await onError(error);
   }

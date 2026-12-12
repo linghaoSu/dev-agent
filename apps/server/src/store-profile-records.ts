@@ -69,6 +69,9 @@ export interface ProfileRuleStatsEntry {
 /** What `recordFindingOutcomes` writes; `id` / `createdAt` are assigned by the store. */
 export type FindingOutcomeInput = Omit<FindingOutcomeRecord, "id" | "createdAt">;
 
+/** Numeric task payload marker used by existing Profile Harvest tasks. */
+export const PROFILE_HARVEST_TOKENS_SETTLED_KEY = "profileHarvestTokensSettled";
+
 /** `updateProfileHarvestState`: a missing key leaves the field alone; null clears a nullable one. */
 export type ProfileHarvestStatePatch = {
   [K in Exclude<keyof ProfileHarvestStateRecord, "projectId" | "createdAt" | "updatedAt">]?:

@@ -9,7 +9,6 @@ import type { AgentCredentialRecord } from "../apps/server/src/store.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import { AX_BACKEND_STOPPED_WITHOUT_AUTH_SYNC } from "../apps/server/src/credential-system-fallback.ts";
 import type { AuthenticatedGitLabUser } from "../apps/server/src/http/gitlab-user-auth.ts";
-import * as axCredentialReservations from "../apps/server/src/runtime/ax/credentials/ax-credential-reservation.ts";
 import { loginCommandFor } from "../apps/server/src/interactive-login-command.ts";
 import {
   DEFAULT_INTERACTIVE_LOGIN_TIMEOUT_MS,
@@ -226,8 +225,7 @@ const USER: AuthenticatedGitLabUser = {
 
 async function harness(
   options: { config?: Partial<AppConfig>; snapshots?: string[]; snapshotFiles?: () => Promise<string>;
-    axCredentialDb?: ConstructorParameters<typeof InteractiveLoginManager>[0]["axCredentialDb"];
-    axConfirmStopped?: ConstructorParameters<typeof InteractiveLoginManager>[0]["axConfirmStopped"] } = {},
+  } = {},
 ) {
   const config = baseConfig(options.config ?? {});
   const snapshots = options.snapshots ? [...options.snapshots] : undefined;
@@ -261,9 +259,6 @@ async function harness(
     store,
     config,
     runner: { startInteractiveLogin },
-    ...(options.axConfirmStopped ? { axCredentialDb: options.axCredentialDb ?? {
-      axCredentialReservation: { findUnique: async () => ({ token: "synthetic-owned-reservation" }) },
-    } as never, axConfirmStopped: options.axConfirmStopped } : {}),
     verify,
     // Stubbed so the fake-timer tests do not depend on real fs IO resolving
     // inside an advanced tick; the EACCES branch has its own test below.
@@ -287,102 +282,7 @@ async function harness(
   };
 }
 
-function mockAxLoginReservation() {
-  let reservation: { key: string; token: string; taskId: string; attemptId: string };
-  const acquire = vi.spyOn(axCredentialReservations, "acquireAxManualCredentialReservation")
-    .mockImplementation(async (_db, key, taskId) => {
-      reservation = { key, token: "synthetic-owned-reservation", taskId: taskId!, attemptId: "manual" };
-      return reservation as never;
-    });
-  const release = vi.spyOn(axCredentialReservations, "releaseAxManualCredentialReservation").mockResolvedValue(undefined);
-  return { acquire, release, resourceName: () => reservation.taskId.slice("manual-login:".length), held: () => ({ ...reservation }) };
-}
-
 describe("InteractiveLoginManager", () => {
-  it("reclaims only AX login reservations older than any live login that no session of this process holds", async () => {
-    const reservation = mockAxLoginReservation();
-    const confirm = vi.fn(async () => undefined);
-    let where: any;
-    const rows = [
-      { key: "a".repeat(64), token: "orphan-launched", taskId: "manual-login:ci-agent-login-launched", attemptId: "manual", executionJson: { kind: "native-login" } },
-      { key: "b".repeat(64), token: "orphan-unlaunched", taskId: "manual-login:ci-agent-login-unlaunched", attemptId: "manual", executionJson: null },
-    ];
-    const h = await harness({ config: { interactiveLoginTimeoutMs: 600_000 }, axConfirmStopped: confirm, axCredentialDb: {
-      axCredentialReservation: { findUnique: async () => ({ token: "synthetic-owned-reservation" }),
-        findMany: async (query: any) => { where = query.where; return [...rows, { ...reservation.held(), executionJson: { kind: "native-login" } }]; } },
-    } as never });
-    await h.manager.start(h.credential, USER);
-    const before = Date.now();
-    expect(await h.manager.reclaimOrphanedAxLogins()).toBe(2);
-    const after = Date.now();
-    expect(where).toMatchObject({ taskId: { startsWith: "manual-login:" }, attemptId: "manual" });
-    // AX preparation timeout + login expiry + grace: younger rows may be another replica's live login.
-    const maxAge = 600_000 + 5 * 60_000 + (h.config.ax?.timeoutMs ?? 0), cutoff = where.createdAt.lt.getTime();
-    expect(cutoff).toBeGreaterThanOrEqual(before - maxAge); expect(cutoff).toBeLessThanOrEqual(after - maxAge);
-    expect(confirm.mock.calls).toEqual([["ci-agent-login-launched", { discardAuth: true }]]);
-    expect(reservation.release.mock.calls.map(([, row]) => (row as { token: string }).token)).toEqual(["orphan-launched", "orphan-unlaunched"]);
-  });
-
-  it("keeps an orphaned AX login reservation when its sandbox deletion is unconfirmed", async () => {
-    const reservation = mockAxLoginReservation();
-    const confirm = vi.fn(async () => { throw new Error("AX native sandbox deletion is unconfirmed"); });
-    const h = await harness({ axConfirmStopped: confirm, axCredentialDb: { axCredentialReservation: { findMany: async () => [
-      { key: "a".repeat(64), token: "orphan", taskId: "manual-login:ci-agent-login-x", attemptId: "manual", executionJson: { kind: "native-login" } }] } } as never });
-    await expect(h.manager.reclaimOrphanedAxLogins()).rejects.toThrow("deletion is unconfirmed");
-    expect(reservation.release).not.toHaveBeenCalled();
-  });
-
-  it("settles stranded probe reservations and keeps reclaiming past a row it cannot confirm", async () => {
-    const reservation = mockAxLoginReservation();
-    const complete = vi.spyOn(axCredentialReservations, "completeAxManualProbe").mockResolvedValue(undefined);
-    const confirm = vi.fn(async (name: string, _options?: { discardAuth?: boolean }) => {
-      if (name === "ci-agent-login-stuck") throw new Error("stuck sandbox deletion is unconfirmed");
-    });
-    const rows = [
-      { key: "a".repeat(64), token: "stuck", taskId: "manual-login:ci-agent-login-stuck", attemptId: "manual", executionJson: { kind: "native-login" } },
-      { key: "b".repeat(64), token: "post-login-probe", taskId: "manual-login:ci-agent-login-verified", attemptId: "manual",
-        executionJson: { kind: "native-probe", resourceName: "auth-verify-cred-1", checkpoint: { phase: "running" } } },
-      { key: "c".repeat(64), token: "standalone-probe", taskId: "manual-probe:auth-verify-2", attemptId: "manual",
-        executionJson: { kind: "native-probe", resourceName: "auth-verify-2" } },
-    ];
-    const h = await harness({ axConfirmStopped: confirm, axCredentialDb: { axCredentialReservation: {
-      findMany: async (query: any) => rows.filter((row) => row.taskId.startsWith(query.where.taskId.startsWith)) } } as never });
-
-    await expect(h.manager.reclaimOrphanedAxLogins()).rejects.toThrow("stuck sandbox deletion is unconfirmed");
-
-    // The post-login probe ran (saved runtime), so its stop is confirmed; the
-    // standalone binding never saved a runtime, so it only needs completion.
-    expect(confirm.mock.calls).toEqual([["ci-agent-login-stuck", { discardAuth: true }], ["auth-verify-cred-1"]]);
-    expect(complete.mock.calls.map(([, row, name]) => [(row as { token: string }).token, name]))
-      .toEqual([["post-login-probe", "auth-verify-cred-1"], ["standalone-probe", "auth-verify-2"]]);
-    expect(reservation.release.mock.calls.map(([, row]) => (row as { token: string }).token)).toEqual(["post-login-probe", "standalone-probe"]);
-  });
-
-  it("settles the post-login probe still bound to an unconfirmed login before abandoning it", async () => {
-    const reservation = mockAxLoginReservation();
-    const complete = vi.spyOn(axCredentialReservations, "completeAxManualProbe").mockResolvedValue(undefined);
-    const confirm = vi.fn(async (_name: string, _options?: { discardAuth?: boolean }) => undefined);
-    let bound: unknown = null;
-    const findUnique = vi.fn(async () => ({ token: "synthetic-owned-reservation", executionJson: bound }));
-    const h = await harness({ snapshots: ["same", "same", "same"], axConfirmStopped: confirm,
-      axCredentialDb: { axCredentialReservation: { findUnique } } as never });
-    h.verify.mockImplementationOnce(async () => {
-      bound = { kind: "native-probe", resourceName: "auth-verify-cred-x", checkpoint: { phase: "running" } };
-      throw Object.assign(new Error("认证探针结束尚未确认，凭证占用已保留"), { code: "probe_completion_unconfirmed" });
-    });
-    await h.manager.start(h.credential, USER);
-    await h.manager.stop(h.credential.id, USER);
-    expect(h.manager.get(h.credential.id, USER.id)?.verified?.code).toBe("login_completion_unconfirmed");
-    expect(reservation.release).not.toHaveBeenCalled();
-
-    expect(await h.manager.stop(h.credential.id, USER, { abandon: true })).toBe(true);
-
-    expect(confirm.mock.calls).toEqual([[reservation.resourceName()], ["auth-verify-cred-x"]]);
-    expect(complete).toHaveBeenCalledOnce();
-    expect(reservation.release).toHaveBeenCalledOnce();
-    expect(h.manager.get(h.credential.id, USER.id)?.verified?.code).toBe("login_abandoned");
-  });
-
   it("allows the owner to log in and verify after confirmed backend stop without auth sync", async () => {
     const h = await harness();
     const credential = (await h.store.updateCredential(h.credential.id, { disabledReason: AX_BACKEND_STOPPED_WITHOUT_AUTH_SYNC }))!;
@@ -407,27 +307,6 @@ describe("InteractiveLoginManager", () => {
     expect(socket.closes).toContainEqual({ code: 4409, reason: "Credential disabled" });
     expect(h.verify).not.toHaveBeenCalled();
     expect((await h.store.getCredential(credential.id))?.disabledReason).toBe("owner_blocked");
-  });
-
-  it("explains an unwired AX login before reading files or reserving the credential", async () => {
-    const h = await harness({ config: { credentialsRootHost: undefined } });
-    const snapshotFiles = vi.fn();
-    const manager = new InteractiveLoginManager({
-      store: h.store,
-      config: h.config,
-      runner: { startInteractiveLogin: h.startInteractiveLogin },
-      axCredentialDb: {} as never,
-      verify: h.verify,
-      snapshotFiles,
-    });
-    await expect(manager.start(h.credential, USER)).rejects.toMatchObject({
-      statusCode: 503,
-      code: "runner_unavailable",
-      message: "当前 AX 部署尚未支持凭证交互登录；请在本机完成 CLI 登录后，通过「登录产物 JSON」录入凭证",
-    });
-    expect(snapshotFiles).not.toHaveBeenCalled();
-    expect(h.startInteractiveLogin).not.toHaveBeenCalled();
-    expect(manager.get(h.credential.id, USER.id)).toBeUndefined();
   });
 
   it("starts one container with the login argv and labels, and never pins a uid", async () => {
@@ -610,195 +489,6 @@ describe("InteractiveLoginManager", () => {
     });
     // Nothing on disk changed, so the earlier 验证通过 still describes it.
     expect((await h.store.getCredential(h.credential.id))?.verifiedOk).toBe(true);
-  });
-
-  it("uses explicit AX discard after an owner abandons an unconfirmed exit and preserves the existing verification", async () => {
-    const reservation = mockAxLoginReservation();
-    const confirm = vi.fn(async (_name: string, options?: { discardAuth?: boolean }) => {
-      if (!options?.discardAuth) throw new Error("durable result missing");
-    });
-    const h = await harness({ snapshots: ["same", "same"], axConfirmStopped: confirm });
-    await h.store.updateCredential(h.credential.id, { verifiedOk: true, verifiedAt: "2026-01-01T00:00:00.000Z", verificationCode: "ok" });
-    await h.manager.start(h.credential, USER);
-    const updates = vi.spyOn(h.store, "updateCredential");
-    const terminate = vi.spyOn(h.processes[0]!, "terminate").mockRejectedValueOnce(new Error("exit receipt unconfirmed"));
-
-    expect(await h.manager.stop(h.credential.id, { ...USER, id: 8 }, { abandon: true })).toBe(false);
-    expect(confirm).not.toHaveBeenCalled();
-    expect(reservation.release).not.toHaveBeenCalled();
-    expect(await h.manager.stop(h.credential.id, USER, { abandon: true })).toBe(true);
-
-    expect(terminate).toHaveBeenCalledOnce();
-    expect(confirm.mock.calls).toEqual([[reservation.resourceName(), { discardAuth: true }]]);
-    expect(reservation.release).toHaveBeenCalledOnce();
-    expect(h.verify).not.toHaveBeenCalled();
-    expect(updates).not.toHaveBeenCalled();
-    expect((await h.store.getCredential(h.credential.id))).toMatchObject({ verifiedOk: true, verificationCode: "ok" });
-    expect(h.manager.get(h.credential.id, USER.id)?.verified?.code).toBe("login_abandoned");
-  });
-
-  it("discards only the AX login sandbox when its credential is disabled and skips verification", async () => {
-    const reservation = mockAxLoginReservation();
-    const confirm = vi.fn(async () => undefined);
-    const h = await harness({ axConfirmStopped: confirm });
-    await h.manager.start(h.credential, USER);
-    await h.store.updateCredential(h.credential.id, { disabledReason: "owner_blocked" });
-    vi.spyOn(h.processes[0]!, "terminate").mockRejectedValueOnce(new Error("exit receipt unconfirmed"));
-
-    expect(await h.manager.abort(h.credential.id)).toBe(true);
-
-    expect(confirm.mock.calls).toEqual([[reservation.resourceName(), { discardAuth: true }]]);
-    expect(reservation.release).toHaveBeenCalledOnce();
-    expect(h.verify).not.toHaveBeenCalled();
-    expect(h.manager.get(h.credential.id, USER.id)?.verified?.code).toBe("credential_unavailable");
-  });
-
-  it("retains the AX reservation when explicit abandon cannot confirm deletion or its ownership CAS", async () => {
-    const reservation = mockAxLoginReservation();
-    const confirm = vi.fn(async (_name: string, _options?: { discardAuth?: boolean }) => {
-      throw new Error("sandbox cleanup unconfirmed");
-    });
-    const h = await harness({ axConfirmStopped: confirm });
-    await h.manager.start(h.credential, USER);
-
-    expect(await h.manager.stop(h.credential.id, USER, { abandon: true })).toBe(true);
-
-    expect(confirm.mock.calls).toEqual([[reservation.resourceName(), { discardAuth: true }]]);
-    expect(reservation.release).not.toHaveBeenCalled();
-    expect(h.verify).not.toHaveBeenCalled();
-    expect(h.manager.get(h.credential.id, USER.id)?.verified?.code).toBe("login_completion_unconfirmed");
-  });
-
-  it("lets the owner abandon the same unconfirmed AX login after timeout without launching another", async () => {
-    vi.useFakeTimers();
-    try {
-      const reservation = mockAxLoginReservation();
-      const confirm = vi.fn(async (_name: string, options?: { discardAuth?: boolean }) => {
-        if (!options?.discardAuth) throw new Error("durable result missing");
-      });
-      const h = await harness({ config: { interactiveLoginTimeoutMs: 1_000 }, snapshots: ["same", "same"], axConfirmStopped: confirm });
-      await h.store.updateCredential(h.credential.id, { verifiedOk: true, verificationCode: "ok" });
-      const original = await h.manager.start(h.credential, USER);
-      await vi.advanceTimersByTimeAsync(61_100);
-
-      expect(h.manager.get(h.credential.id, USER.id)).toMatchObject({ sessionId: original.sessionId,
-        status: "closed", verified: { code: "login_completion_unconfirmed" } });
-      expect(await h.manager.start(h.credential, USER)).toMatchObject({ sessionId: original.sessionId, status: "closed" });
-      expect(h.startInteractiveLogin).toHaveBeenCalledOnce();
-      expect(await h.manager.stop(h.credential.id, { ...USER, id: 8 }, { abandon: true })).toBe(false);
-      expect(await h.manager.stop(h.credential.id, USER)).toBe(false);
-      expect(reservation.release).not.toHaveBeenCalled();
-
-      expect(await h.manager.stop(h.credential.id, USER, { abandon: true })).toBe(true);
-      expect(confirm.mock.calls).toEqual([[reservation.resourceName()], [reservation.resourceName(), { discardAuth: true }]]);
-      expect(reservation.release).toHaveBeenCalledOnce();
-      expect(h.verify).not.toHaveBeenCalled();
-      expect(await h.store.getCredential(h.credential.id)).toMatchObject({ verifiedOk: true, verificationCode: "ok" });
-      expect(h.manager.get(h.credential.id, USER.id)?.verified?.code).toBe("login_abandoned");
-      await expect(h.manager.start(h.credential, USER)).resolves.toMatchObject({ status: "running" });
-      await h.manager.stop(h.credential.id, USER, { abandon: true });
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("serializes explicit AX cleanup retries and retains occupancy when cleanup still fails", async () => {
-    const reservation = mockAxLoginReservation();
-    let rejectCleanup!: (error: Error) => void;
-    const cleanup = new Promise<void>((_resolve, reject) => { rejectCleanup = reject; });
-    const confirm = vi.fn(async (_name: string, options?: { discardAuth?: boolean }) => {
-      if (!options?.discardAuth) throw new Error("durable result missing");
-      await cleanup;
-    });
-    const h = await harness({ axConfirmStopped: confirm });
-    await h.manager.start(h.credential, USER);
-    await h.manager.stop(h.credential.id, USER);
-
-    const first = h.manager.stop(h.credential.id, USER, { abandon: true });
-    expect(await h.manager.stop(h.credential.id, USER, { abandon: true })).toBe(false);
-    rejectCleanup(new Error("sandbox deletion still unconfirmed"));
-    expect(await first).toBe(true);
-    expect(confirm.mock.calls).toEqual([[reservation.resourceName()], [reservation.resourceName(), { discardAuth: true }]]);
-    expect(reservation.release).not.toHaveBeenCalled();
-    expect(h.manager.get(h.credential.id, USER.id)?.verified?.code).toBe("login_completion_unconfirmed");
-    expect(h.startInteractiveLogin).toHaveBeenCalledOnce();
-    expect(h.verify).not.toHaveBeenCalled();
-  });
-
-  it("retries only reservation release after the exact AX login sandbox cleanup succeeded", async () => {
-    const reservation = mockAxLoginReservation();
-    reservation.release.mockRejectedValueOnce(new Error("reservation release reply failed"));
-    const confirm = vi.fn(async () => undefined);
-    const h = await harness({ snapshots: ["same", "same", "same"], axConfirmStopped: confirm });
-    await h.manager.start(h.credential, USER);
-
-    expect(await h.manager.stop(h.credential.id, USER, { abandon: true })).toBe(true);
-    expect(h.manager.get(h.credential.id, USER.id)?.verified?.code).toBe("login_completion_unconfirmed");
-    expect(await h.manager.stop(h.credential.id, USER, { abandon: true })).toBe(true);
-
-    expect(confirm.mock.calls).toEqual([[reservation.resourceName(), { discardAuth: true }]]);
-    expect(reservation.release).toHaveBeenCalledTimes(2);
-    expect(h.manager.get(h.credential.id, USER.id)?.verified?.code).toBe("login_abandoned");
-    expect(h.startInteractiveLogin).toHaveBeenCalledOnce();
-    expect(h.verify).not.toHaveBeenCalled();
-  });
-
-  it.each(["absent", "replacement"] as const)("handles a lost AX release reply only if the reservation key is %s", async state => {
-    const reservation = mockAxLoginReservation();
-    reservation.release.mockRejectedValueOnce(new Error("release reply lost"));
-    const findUnique = vi.fn(async () => state === "absent" ? null : { token: "another-owner-token" });
-    const confirm = vi.fn(async () => undefined);
-    const h = await harness({ snapshots: ["same", "same"], axConfirmStopped: confirm,
-      axCredentialDb: { axCredentialReservation: { findUnique } } as never });
-    const original = await h.manager.start(h.credential, USER);
-    expect(await h.manager.stop(h.credential.id, USER, { abandon: true })).toBe(true);
-
-    expect(findUnique).toHaveBeenCalledWith({ where: { key: axCredentialReservations.axNativeCredentialKey("codex", h.credential.id) }, select: { token: true } });
-    expect(confirm.mock.calls).toEqual([[reservation.resourceName(), { discardAuth: true }]]);
-    expect(reservation.release).toHaveBeenCalledOnce();
-    expect(h.verify).not.toHaveBeenCalled();
-    expect(h.manager.get(h.credential.id, USER.id)?.verified?.code).toBe(state === "absent" ? "login_abandoned" : "login_completion_unconfirmed");
-    if (state === "absent") {
-      expect(await h.manager.start(h.credential, USER)).toMatchObject({ status: "running" });
-      expect(h.startInteractiveLogin).toHaveBeenCalledTimes(2);
-      await h.manager.stop(h.credential.id, USER, { abandon: true });
-    } else {
-      expect(await h.manager.start(h.credential, USER)).toMatchObject({ sessionId: original.sessionId, status: "closed" });
-      expect(h.startInteractiveLogin).toHaveBeenCalledOnce();
-    }
-  });
-
-  it.each(["stop", "closeAll"] as const)("keeps AX occupancy when ordinary %s lacks a durable exit, without requesting discard", async operation => {
-    const reservation = mockAxLoginReservation();
-    const confirm = vi.fn(async () => { throw new Error("durable result missing"); });
-    const h = await harness({ axConfirmStopped: confirm });
-    await h.manager.start(h.credential, USER);
-    vi.spyOn(h.processes[0]!, "terminate").mockRejectedValueOnce(new Error("exit receipt unconfirmed"));
-
-    if (operation === "stop") await h.manager.stop(h.credential.id, USER);
-    else await h.manager.closeAll();
-
-    expect(confirm.mock.calls).toEqual([[reservation.resourceName()]]);
-    expect(reservation.release).not.toHaveBeenCalled();
-    expect(h.verify).not.toHaveBeenCalled();
-    if (operation === "stop") expect(h.manager.get(h.credential.id, USER.id)?.verified?.code).toBe("login_completion_unconfirmed");
-  });
-
-  it.each([
-    { marker: { axLoginUnstarted: true }, released: true },
-    { marker: {}, released: false },
-  ])("releases the AX reservation without a remote stop only for an unstarted launch failure $marker", async ({ marker, released }) => {
-    const reservation = mockAxLoginReservation();
-    const confirm = vi.fn(async () => undefined);
-    const h = await harness({ axConfirmStopped: confirm });
-    const failure = Object.assign(new Error("AX native login preparation failed before launch: AX native login proxy file is unavailable"), marker);
-    h.startInteractiveLogin.mockImplementationOnce(() => { throw failure; });
-
-    await expect(h.manager.start(h.credential, USER)).rejects.toBe(failure);
-
-    expect(confirm).not.toHaveBeenCalled();
-    expect(reservation.release).toHaveBeenCalledTimes(released ? 1 : 0);
-    expect(h.manager.get(h.credential.id, USER.id)).toBeUndefined();
   });
 
   /**

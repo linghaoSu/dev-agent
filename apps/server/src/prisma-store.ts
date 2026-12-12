@@ -2,7 +2,7 @@ import { CATALOG_INTERNAL_TRIGGERS, CONNECTED_RECEIPT_PATTERN, DISCONNECTED_RECE
 import type { ConnectedProject } from "@ci-agent/shared";
 import { randomUUID } from "node:crypto";
 import { readDockerLiveQuestionPin } from "./runtime/docker/live-question-task.ts";
-import { isAxMergeRequestAsk } from "./runner-route.ts";
+import { isPinnedSubstrateReview, isPublicMergeRequestAsk } from "./runner-route.ts";
 import { REPORT_FAILURE_STATUSES } from "./worker-support/report-status.ts";
 import { bindDockerLiveTurnNote, type DockerLiveTurnNoteInput } from "./runtime/docker/live-question-note.ts";
 import { readRetainedReviewTranscript } from "./runtime/docker/retained-review-transcript.ts";
@@ -129,9 +129,10 @@ import {
   gitLabReviewNoteSource,
   verifiedGitLabReviewNoteId,
   MERGE_REQUEST_SESSION_SOURCE_TRIGGERS,
-  isAxBusinessTaskSessionAllowed,
+  isSubstrateSessionSource,
   newProfileBackfill,
   PROFILE_REVIEW_TRIGGERS,
+  processClaimRoute,
   type ClaimProcessTaskInput,
   type ProjectTaskSummary,
   type CancelMergeRequestReviewTaskInput,
@@ -313,6 +314,7 @@ import {
 import {
   profileContentChanged,
   profileRuleFingerprint,
+  PROFILE_HARVEST_TOKENS_SETTLED_KEY,
   type FindingOutcomeInput,
   type ProfileBackfillCreateInput,
   type ProfileBackfillGuard,
@@ -350,6 +352,7 @@ import {
   manifestRows,
   type DependencyScanProjectInput,
   type DependencyScanProjectPatch,
+  type DependencySymbolUsageGuard,
   type ProjectDependencyInput,
   type ProjectManifestReplacement,
   type ProjectPackageFlags,
@@ -816,10 +819,12 @@ export interface PrismaTaskStoreTransactionClient {
   mergeRequestLifecycle: Pick<PrismaMergeRequestLifecycleDelegate, "findUnique" | "upsert" | "update">;
   runPreference: Pick<PrismaRunPreferenceDelegate, "findFirst" | "create" | "update">;
   reviewView: Pick<PrismaReviewViewDelegate, "findUnique" | "updateMany">;
+  reviewViewComparison?: Pick<PrismaReviewViewComparisonDelegate, "findUnique" | "updateMany">;
   reviewViewHoverIndex: Pick<PrismaReviewViewHoverIndexDelegate, "upsert" | "deleteMany">;
   reviewViewHoverFile: Pick<PrismaReviewViewHoverFileDelegate, "deleteMany" | "createMany">;
   profileRule: Pick<PrismaProfileRuleDelegate, "findUnique" | "update" | "updateMany">;
   profileRuleEvidence: PrismaProfileRuleEvidenceDelegate;
+  profileHarvestState: Pick<PrismaProfileHarvestStateDelegate, "findUnique" | "upsert">;
   dependencyScanProject: Pick<PrismaDependencyScanProjectDelegate, "findUnique" | "upsert" | "updateMany" | "deleteMany">;
   projectPackage: Pick<PrismaProjectPackageDelegate, "deleteMany" | "createMany">;
   projectDependency: Pick<PrismaProjectDependencyDelegate, "deleteMany" | "createMany">;
@@ -1128,7 +1133,7 @@ export class PrismaTaskStore implements TaskStore {
             ...taskGenerationWhere(generation),
           },
         });
-        const reviewed = reviewedRows.some(row => (row.generation ?? 1) === generation && !isAxMergeRequestAsk(taskFromRow(row)));
+        const reviewed = reviewedRows.some(row => (row.generation ?? 1) === generation && !isPublicMergeRequestAsk(taskFromRow(row)));
         // A re-requested review reruns an already reviewed head, like `/review`.
         if (input.rerunReason !== REVIEW_RE_REQUESTED_RERUN_REASON && (reviewed || lifecycle?.lastReviewedSha === headSha)) {
           return { status: "ignored", reason: "head_sha_already_reviewed" };
@@ -1707,9 +1712,12 @@ export class PrismaTaskStore implements TaskStore {
         if (!row || !isClaimableForProcessRow(row, input.now)) {
           return undefined;
         }
+        const route = processClaimRoute(input, row.status, row.payloadJson);
+        if (!route) return undefined;
         const claimed = await tx.task.update({
           where: { id: input.taskId },
           data: taskPatchData({
+            ...route,
             status: "RUNNING",
             startedAt: optionalIso(row.startedAt) ?? input.now,
             runOwner: input.runOwner,
@@ -2058,18 +2066,19 @@ export class PrismaTaskStore implements TaskStore {
     return row ? taskFromRow(row) : undefined;
   }
 
-  async findAxMergeRequestSessionSource(projectId: number, mergeRequestIid: number, headSha: string, generation: number): Promise<Task | undefined> {
-    const rows = await this.prisma.task.findMany({
-      where: {
-        projectId, mergeRequestIid, headSha, startedAt: { not: null },
-        ...(generation === 1 ? { OR: [{ generation: 1 }, { generation: null }] } : { generation }),
-        trigger: { in: [...MERGE_REQUEST_SESSION_SOURCE_TRIGGERS] },
-        status: { in: ["COMPLETED", "FAILED", "CANCELLED"] },
-        runnerExecutionJson: { path: ["phase"], equals: "exited" },
-      },
-      orderBy: [{ startedAt: "desc" }, { id: "desc" }],
-    });
-    return rows.map(taskFromRow).find(isAxBusinessTaskSessionAllowed);
+  async findSubstrateMergeRequestSessionSource(projectId: number, mergeRequestIid: number, headSha: string, generation: number): Promise<Task | undefined> {
+    const generationFilter = generation === 1
+      ? Prisma.sql`(task.generation = 1 OR task.generation IS NULL)`
+      : Prisma.sql`task.generation = ${generation}`;
+    const rows = await this.prisma.$queryRaw<PrismaTaskRow[]>(Prisma.sql`
+      SELECT task.* FROM "Task" task
+      WHERE task."projectId" = ${projectId} AND task."mergeRequestIid" = ${mergeRequestIid}
+        AND task."headSha" = ${headSha} AND task.status = 'COMPLETED' AND task.agent = 'codex'
+        AND task."startedAt" IS NOT NULL AND ${generationFilter}
+        AND EXISTS (${selectedCompletedReviewReceipt(Prisma.sql`task.id`, Prisma.sql`task."substrateReviewRunId"`, headSha)})
+      ORDER BY task."startedAt" DESC, task.id DESC
+    `);
+    return rows.map(taskFromRow).find(isSubstrateSessionSource);
   }
 
   async createContextClearMarker(input: CreateContextClearMarkerInput): Promise<ContextClearMarker> {
@@ -2202,6 +2211,15 @@ export class PrismaTaskStore implements TaskStore {
       await tx.$queryRaw(Prisma.sql`SELECT id FROM "Task" WHERE id = ${taskId} FOR UPDATE`);
       const task = await tx.task.findUnique({ where: { id: taskId } });
       assertTaskSessionCreationAllowed(task ? taskFromRow(task) : undefined, context);
+      if (context.substrateSource) {
+        const receipt = task?.substrateReviewRunId && await tx.$queryRaw<Array<{ runId: string }>>(
+          selectedCompletedReviewReceipt(Prisma.sql`${taskId}`, Prisma.sql`${task.substrateReviewRunId}`, context.substrateSource.headSha),
+        );
+        if (!receipt || !receipt.length) {
+          throw new SessionActionError("task_not_resumable", 409, "A confirmed Substrate review result is required");
+        }
+      }
+      const freshIdentity = Boolean(context.substrateSource);
       // Close/expiry writers also lock the Session row. Read OPEN/CLOSED
       // after that lock so a concurrent close cannot turn a reuse into an
       // unversioned reopen.
@@ -2210,7 +2228,6 @@ export class PrismaTaskStore implements TaskStore {
       assertExpectedOpenSession(existing, context);
       if (context.owner && existing?.status === "OPEN") return existingOwnedSession(sessionFromRow(existing), context.owner.gitlabUserId);
       if (existing?.axRuntime) throw new SessionActionError("session_cleanup_incomplete", 409, "AX Session cleanup is incomplete; cannot reopen the session");
-      if (context.freshAxIdentity && existing?.status === "OPEN") throw new Error("AX Session is already open; close it before reopening");
       const row = await tx.agentSession.upsert({
         where: { taskId },
         create: {
@@ -2224,10 +2241,10 @@ export class PrismaTaskStore implements TaskStore {
           ...(context.owner ?? {}),
         },
         update: {
-          ...(context.freshAxIdentity ? { id: randomUUID() } : {}),
+          ...(freshIdentity ? { id: randomUUID() } : {}),
           // The Task lock serializes all openings. Keep Docker's row UUID and
           // advance its opening even for two writes in the same millisecond.
-          ...(existing?.status === "CLOSED" || context.freshAxIdentity ? {
+          ...(existing?.status === "CLOSED" || freshIdentity ? {
             createdAt: new Date(Math.max(Date.now(), (existing?.createdAt.getTime() ?? 0) + 1)),
           } : {}),
           agent,
@@ -2249,29 +2266,6 @@ export class PrismaTaskStore implements TaskStore {
   async getSession(taskId: string): Promise<AgentSession | undefined> {
     const row = await this.prisma.agentSession.findUnique({ where: { taskId } });
     return row ? sessionFromRow(row) : undefined;
-  }
-
-  async hasAxSessionRuntime(taskId: string, sessionId: string): Promise<boolean> {
-    const row = await this.prisma.agentSession.findUnique({
-      where: { taskId }, select: { id: true, axRuntime: { select: { sessionId: true } } },
-    });
-    if (!row || row.id !== sessionId) throw new SessionActionError("session_changed", 409, "Session changed; refresh the task");
-    return Boolean(row.axRuntime);
-  }
-
-  async closeUnclaimedAxSession(taskId: string, sessionId: string, gitlabUserId: number): Promise<AgentSession | undefined> {
-    return this.prisma.$transaction(async (tx) => {
-      // Serialize with claimAxSessionRuntime, which takes Task and then Session.
-      await tx.$queryRaw(Prisma.sql`SELECT id FROM "Task" WHERE id = ${taskId} FOR UPDATE`);
-      await tx.$queryRaw(Prisma.sql`SELECT id FROM "AgentSession" WHERE "taskId" = ${taskId} FOR UPDATE`);
-      const changed = await tx.agentSession.updateMany({
-        where: { taskId, id: sessionId, gitlabUserId, status: "OPEN", axRuntime: { is: null } },
-        data: { status: "CLOSED" },
-      });
-      if (changed.count !== 1) return undefined;
-      const row = await tx.agentSession.findUnique({ where: { id: sessionId } });
-      return row ? sessionFromRow(row) : undefined;
-    });
   }
 
   async closeSession(taskId: string, expectedSessionId?: string, expectedGitlabUserId?: number, expectedOpenedAt?: string): Promise<AgentSession | undefined> {
@@ -3156,7 +3150,7 @@ export class PrismaTaskStore implements TaskStore {
     consumerProjectId: number,
     rows: readonly DependencySymbolUsageRecord[],
     scan: { symbolStatus: "ok"; symbolSha: string; symbolScannedAt: string },
-    guard?: { expectedManifestSha: string | null },
+    guard?: DependencySymbolUsageGuard,
   ): Promise<boolean> {
     const data = rows.map((row): Prisma.DependencySymbolUsageCreateManyInput => ({
       consumerProjectId,
@@ -3173,6 +3167,15 @@ export class PrismaTaskStore implements TaskStore {
     }));
     return this.withSerializableRetry(async () =>
       this.prisma.$transaction(async (tx) => {
+        const claim = guard?.claim;
+        if (claim) {
+          const [live] = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
+            SELECT id FROM "Task" WHERE id = ${claim.taskId} AND "projectId" = ${consumerProjectId}
+              AND trigger = 'PROFILE_DEPENDENCY_SCAN' AND status = 'RUNNING' AND "runOwner" = ${claim.runOwner}
+              AND "runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC') FOR UPDATE
+          `);
+          if (!live) return false;
+        }
         const { count } = await tx.dependencyScanProject.updateMany({
           where: { projectId: consumerProjectId, ...(guard ? { manifestSha: guard.expectedManifestSha } : {}) },
           data: { symbolStatus: scan.symbolStatus, symbolSha: scan.symbolSha, symbolScannedAt: new Date(scan.symbolScannedAt) },
@@ -3340,21 +3343,27 @@ export class PrismaTaskStore implements TaskStore {
     return count;
   }
 
-  async incrementProfileHarvestTokens(projectId: number, monthKey: string, tokens: number): Promise<ProfileHarvestStateRecord> {
-    // The common case is one atomic UPDATE … SET "monthTokens" = "monthTokens" + n.
-    const { count } = await this.prisma.profileHarvestState.updateMany({
-      where: { projectId, monthKey },
-      data: { monthTokens: { increment: tokens }, updatedAt: new Date() },
-    });
-    if (count === 0) {
-      // No row yet, or a row still on another month: this month starts at `tokens`.
-      await this.prisma.profileHarvestState.upsert({
+  async settleProfileHarvestTokens(projectId: number, taskId: string, monthKey: string, tokens: number): Promise<ProfileHarvestStateRecord> {
+    return this.withSerializableRetry(() => this.prisma.$transaction(async tx => {
+      const task = await tx.task.findUnique({ where: { id: taskId } });
+      const previous = await tx.profileHarvestState.findUnique({ where: { projectId } });
+      const value = task?.payloadJson;
+      const payload = value && typeof value === "object" && !Array.isArray(value) ? value : {};
+      if (task?.trigger !== "PROFILE_HARVEST" || task.projectId !== projectId ||
+          typeof payload[PROFILE_HARVEST_TOKENS_SETTLED_KEY] === "number" ||
+          (previous?.monthKey && previous.monthKey > monthKey)) {
+        return previous ? profileHarvestStateFromRow(previous) : defaultProfileHarvestState(projectId);
+      }
+      await tx.task.update({ where: { id: taskId }, data: {
+        payloadJson: toJson({ ...payload, [PROFILE_HARVEST_TOKENS_SETTLED_KEY]: tokens }),
+      } });
+      const state = await tx.profileHarvestState.upsert({
         where: { projectId },
         create: { projectId, monthKey, monthTokens: tokens },
-        update: { monthKey, monthTokens: tokens, updatedAt: new Date() },
+        update: { monthKey, monthTokens: previous?.monthKey === monthKey ? { increment: tokens } : tokens },
       });
-    }
-    return this.getProfileHarvestState(projectId);
+      return profileHarvestStateFromRow(state);
+    }, { isolationLevel: "Serializable" }));
   }
 
   async getProfileBackfill(projectId: number): Promise<ProfileBackfillRecord | undefined> {
@@ -4571,12 +4580,10 @@ export class PrismaTaskStore implements TaskStore {
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
         skip: page * RETENTION_BATCH_SIZE,
         take: RETENTION_BATCH_SIZE,
-        select: { id: true, payloadJson: true, runnerExecutionJson: true },
+        select: { id: true, payloadJson: true, runnerExecutionJson: true, taskControl: { select: { taskId: true } } },
       });
       if (candidates.length === 0) break;
-      // A task that still records an AX route is the only pointer to its remote
-      // sandbox; AX retirement strips the route first. Docker tasks never carry
-      // one, so for them this keeps every candidate.
+      // Skip stranded runtime evidence before it can fill a page of otherwise eligible candidates.
       const unrouted = candidates.flatMap((task) => toRetentionCandidate(task) ?? []);
       const held = new Set(unrouted.length === 0 ? [] : (await this.prisma.reviewView.findMany({
         where: { status: { in: ["DEFERRED", "GENERATING"] }, reviewTaskId: { in: unrouted.map((task) => task.id) } },
@@ -5333,15 +5340,28 @@ export class PrismaTaskStore implements TaskStore {
     patch: ReviewViewComparisonPatch,
     guard: ReviewViewComparisonGuard = {},
   ): Promise<ReviewViewComparisonRecord | undefined> {
-    const result = await this.prisma.reviewViewComparison.updateMany({
-      where: {
-        id,
-        ...(guard.statuses ? { status: { in: [...guard.statuses] } } : {}),
-        ...(guard.taskId !== undefined ? { taskId: guard.taskId } : {}),
-      },
-      data: reviewViewComparisonPatchData(patch),
+    const write = async (comparison: Pick<PrismaReviewViewComparisonDelegate, "findUnique" | "updateMany">) => {
+      const result = await comparison.updateMany({
+        where: {
+          id,
+          ...(guard.statuses ? { status: { in: [...guard.statuses] } } : {}),
+          ...(guard.taskId !== undefined ? { taskId: guard.taskId } : {}),
+        },
+        data: reviewViewComparisonPatchData(patch),
+      });
+      if (!result.count) return undefined;
+      const row = await comparison.findUnique({ where: { id } });
+      return row ? reviewViewComparisonFromRow(row) : undefined;
+    };
+    if (!guard.liveRunOwner) return write(this.prisma.reviewViewComparison);
+    return this.prisma.$transaction(async tx => {
+      const [owned] = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
+        SELECT id FROM "Task" WHERE id = ${guard.taskId} AND status = 'RUNNING' AND "runOwner" = ${guard.liveRunOwner}
+          AND "runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC') FOR UPDATE
+      `);
+      if (!owned || !tx.reviewViewComparison) return undefined;
+      return write(tx.reviewViewComparison);
     });
-    return result.count === 0 ? undefined : this.getReviewViewComparison(id);
   }
 
   async saveReviewViewHover(viewId: string, input: SaveReviewViewHoverInput, expectedViewTaskId?: string | null): Promise<boolean> {
@@ -6004,8 +6024,15 @@ export async function finalizeMergeRequestReviewInTransaction(
     return { task: summarizeTask(task), shouldReport: false };
   }
 
+  // A close/reopen may win between the Worker's last check and this transaction.
+  if (lifecycle && task.trigger === "SLASH_REVIEW" && isPinnedSubstrateReview(task) &&
+      lifecycle.generation !== (task.generation ?? 1)) {
+    const superseded = await supersedeTask(tx, taskRow, input);
+    return { task: summarizeTask(taskFromRow(superseded)), shouldReport: false };
+  }
+
   // Scoped public questions own their answer, independent of the MR review slot.
-  if (isAxMergeRequestAsk(task) || readDockerLiveQuestionPin(task)) {
+  if (isPublicMergeRequestAsk(task) || readDockerLiveQuestionPin(task)) {
     if (!input.runOwner || task.status !== "RUNNING") return { task: summarizeTask(task), shouldReport: false };
     if (!task.headSha || task.generation === undefined || lifecycle?.status !== "OPEN" ||
         lifecycle.generation !== task.generation || lifecycle.headSha !== task.headSha) {
@@ -6138,16 +6165,24 @@ export type RetentionCandidate = { id: string; controlled: boolean };
 /**
  * Classifies a terminal-retention candidate as soon as its page is read, so the
  * sweep holds only ids and a flag rather than every collected row's payload:
- * an AX-routed row yields `undefined` (it is kept, see applyRetention), any
- * other row records whether it carries controlled-runtime markers.
+ * any retained control row still needs a complete proof under lock before deletion.
  */
 export function toRetentionCandidate(task: {
   id: string;
   payloadJson: Prisma.JsonValue;
   runnerExecutionJson: Prisma.JsonValue | null;
+  taskControl?: { taskId: string } | null;
 }): RetentionCandidate | undefined {
   if (hasAxRuntimeState({ payload: task.payloadJson, runnerExecution: task.runnerExecutionJson })) return undefined;
-  return { id: task.id, controlled: hasTaskControlledRetentionState(task.payloadJson) };
+  const controlled = hasTaskControlledRetentionState(task.payloadJson);
+  // An independently retained aggregate would block a bulk Task delete (ON DELETE RESTRICT).
+  // Route only plausible retirements to the locked verifier. Never infer release from age.
+  if (task.taskControl && !controlled) return undefined;
+  if (controlled) {
+    const receipt = (task.payloadJson as { runnerControlledRetirement?: { remoteDeletion?: unknown } }).runnerControlledRetirement;
+    if (receipt?.remoteDeletion !== "CONFIRMED") return undefined;
+  }
+  return { id: task.id, controlled };
 }
 
 /**
@@ -6209,6 +6244,14 @@ function promptBlockFromRow(row: PrismaPromptBlockSnapshotRow): PromptBlockSnaps
     content: row.content,
     createdAt: row.createdAt.toISOString(),
   };
+}
+
+function selectedCompletedReviewReceipt(taskId: Prisma.Sql, runId: Prisma.Sql, headSha: string): Prisma.Sql {
+  return Prisma.sql`
+    SELECT receipt."runId" FROM "SubstrateReviewReceipt" receipt
+    WHERE receipt."taskId" = ${taskId} AND receipt."runId" = ${runId} AND receipt."targetSha" = ${headSha}
+      AND receipt."managerKey" IS NOT NULL AND receipt.result->>'status' = 'completed'
+  `;
 }
 
 export function taskFromRow(row: PrismaTaskRow): Task {

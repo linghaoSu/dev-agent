@@ -20,7 +20,7 @@ on:
       - 'apps/server/prisma/migrations/**/migration.sql'
       - 'apps/server/prisma/schema.prisma'
       - 'packages/runner/src/codex-controlled-bridge.ts'
-      - 'packages/runner/src/ax/execution.ts'
+      - 'apps/server/src/runtime/controlled-execution-plan.ts'
       - 'pnpm-lock.yaml'
   workflow_dispatch:
 

@@ -180,16 +180,12 @@ describe("runner image release gate", () => {
     expect(dockerfile).not.toContain("CODEX_HOME=");
   });
 
-  it("ships no optional vendor executables in the public runner or its AX base", async () => {
-    const publicRunner = await readFile(runnerDockerfilePath, "utf8");
-    const axRunner = await readFile(path.join(rootDir, "docker/ax-runner.Dockerfile"), "utf8");
-    expect(axRunner).toContain("command -v codex && command -v opencode");
-    for (const build of [publicRunner, axRunner]) {
-      expect(build).not.toContain("@anthropic-ai/claude-code");
-      expect(build).not.toContain("agent-cli-package.tar.gz");
-      expect(build).not.toContain("/usr/local/bin/cursor-agent");
-      expect(build).not.toMatch(/command -v (?:claude|agent|cursor-agent)\b/);
-    }
+  it("ships no optional vendor executables in the public runner", async () => {
+    const build = await readFile(runnerDockerfilePath, "utf8");
+    expect(build).not.toContain("@anthropic-ai/claude-code");
+    expect(build).not.toContain("agent-cli-package.tar.gz");
+    expect(build).not.toContain("/usr/local/bin/cursor-agent");
+    expect(build).not.toMatch(/command -v (?:claude|agent|cursor-agent)\b/);
   });
 
   it("installs pinned Claude Code while inheriting the base launcher", async () => {
@@ -281,30 +277,6 @@ describe("runner image release gate", () => {
     expect(entrypoint).toContain("ci-agent runner: codegraph is not installed");
     expect(entrypoint).toContain("ci-agent runner: codegraph install failed; continuing without codegraph");
     expect(entrypoint).toContain("return 0");
-  });
-
-  it.each([
-    { agent: "claude", key: "CLAUDE_CONFIG_DIR", directory: ".claude" },
-    { agent: "opencode", key: "XDG_CONFIG_HOME", directory: ".config" },
-  ])("installs $agent CodeGraph only in the staged AX configuration home", async ({ agent, key, directory }) => {
-    const fixture = await createEntrypointFixture();
-    const installer = path.join(fixture.homeDir, "ax-native-codegraph-install");
-    await writeFile(installer, await readFile(runnerEntrypointPath));
-    const graph = path.join(fixture.fakeBin, "codegraph");
-    const invocation = path.join(fixture.homeDir, "graph-invocation");
-    await writeFile(graph, '#!/bin/sh\n{ printf "%s\\n" "$*"; printenv "$FIXTURE_CONFIG_KEY"; } > "$HOME/graph-invocation"\n', { mode: 0o755 });
-    const configHome = path.join(fixture.homeDir, directory);
-    const env = { ...process.env, HOME: fixture.homeDir, CODEX_HOME: "", CI_AGENT_RUNNER_AGENT: agent,
-      FIXTURE_CONFIG_KEY: key, CODEGRAPH_INSTALL_ENABLED: "1", PATH: `${fixture.fakeBin}:${process.env.PATH ?? ""}` };
-
-    await execFileAsync("/bin/sh", [installer], { env: { ...env, [key]: configHome,
-      CODEGRAPH_INSTALL_ENABLED: "0" } });
-    await execFileAsync("/bin/sh", [installer], { env: { ...env, [key]: path.join(fixture.homeDir, "other") } });
-    await expect(access(invocation)).rejects.toMatchObject({ code: "ENOENT" });
-    await execFileAsync("/bin/sh", [installer], { env: { ...env, [key]: configHome } });
-    await expect(readFile(invocation, "utf8")).resolves.toEqual(
-      `install --target=${agent} --location=global --yes\n${configHome}\n`,
-    );
   });
 
   it.each([true, false])("keeps setup input and installer chatter out of the Docker terminal (tools succeed: %s)", async (succeeds) => {

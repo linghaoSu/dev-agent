@@ -1,0 +1,199 @@
+import { readFile } from "node:fs/promises";
+import { isAbsolute } from "node:path";
+import { z } from "zod";
+import type { SubstrateEgressRule } from "@ci-agent/runner/src/substrate/control.ts";
+import { parseSubstrateCleanupConfig } from "./actor-reaper.ts";
+import { REVIEW_EPOCH_PREFIX, SUBSTRATE_REVIEW_AUDIENCE } from "./review-intake.ts";
+import { playwrightPreviewOrigin } from "./review-template.ts";
+
+const pinnedImage = z.string().regex(/^[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}$/);
+const approvedImplementationOptions = z.object({
+  images: z.object({ codex: pinnedImage, checkout: pinnedImage, manager: pinnedImage }).strict(),
+}).strict();
+
+const reviewOptions = z.object({
+  project: z.object({
+    id: z.number().int().positive(),
+    pathWithNamespace: z.string().regex(/^[\w.-]+(?:\/[\w.-]+)+$/),
+  }).strict(),
+  reviewOrigin: z.string(),
+  workerSelector: z.record(z.string(), z.string()),
+  resources: z.object({
+    cpuMillicores: z.number().int().positive().max(999999),
+    memoryBytes: z.number().int().positive(),
+  }).strict(),
+  images: z.object({ codex: z.string(), checkout: z.string(), manager: z.string() }).strict(),
+  playwright: z.object({ image: pinnedImage, codexImage: pinnedImage, previewOrigin: z.string() }).strict().optional(),
+  gitlabCredentialUri: z.string(),
+  skillCheckoutImage: pinnedImage.optional(),
+  allowMrFixPlan: z.boolean().optional(),
+  allowIssuePlan: z.boolean().optional(),
+  approvedMrImplementation: approvedImplementationOptions.optional(),
+  approvedIssueImplementation: approvedImplementationOptions.optional(),
+  allowViewExplanation: z.boolean().optional(),
+  allowViewGeneration: z.boolean().optional(),
+  allowUpdatedReview: z.boolean().optional(),
+  rebaseManagerImage: pinnedImage.optional(),
+  indexImage: z.string().optional(),
+  changeNotice: z.object({ checkoutImage: pinnedImage, managerImage: pinnedImage }).strict().optional(),
+  claude: z.object({ image: z.string() }).strict().optional(),
+  model: z.discriminatedUnion("provider", [
+    z.object({ provider: z.literal("openai-api-key-fixture"), credentialUri: z.string() }).strict(),
+    z.object({ provider: z.literal("codex-native-oauth") }).strict(),
+  ]),
+}).strict();
+
+const absoluteFile = z.string().refine(path => isAbsolute(path) && !/[\0\r\n]/.test(path));
+const sessionOptions = z.object({
+  routerOrigin: z.string().refine(origin => {
+    const url = URL.parse(origin);
+    return url?.protocol === "https:" && url.origin === origin;
+  }),
+  routerCaFile: absoluteFile, routerCertFile: absoluteFile, routerKeyFile: absoluteFile,
+  capabilityKeyFile: absoluteFile,
+  images: z.object({
+    session: z.string().regex(/^[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}$/),
+    checkout: z.string().regex(/^[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}$/),
+  }).strict().refine(images => images.session.split("@")[1] !== images.checkout.split("@")[1]),
+}).strict();
+
+export type SubstrateSessionOptions = z.infer<typeof sessionOptions>;
+
+export async function readSubstrateSessionRouter(settings: SubstrateSessionOptions) {
+  async function readEndpoint() {
+    try {
+      const [ca, cert, key] = await Promise.all([
+        readFile(settings.routerCaFile), readFile(settings.routerCertFile),
+        settings.routerKeyFile === settings.routerCertFile ? undefined : readFile(settings.routerKeyFile),
+      ]);
+      if (!ca.length || !cert.length || key?.length === 0) throw new Error("Invalid Session TLS files");
+      return { origin: settings.routerOrigin, tls: { ca, cert, key: key ?? cert } };
+    } catch {
+      throw new Error("Substrate Session router credentials could not be loaded");
+    }
+  }
+
+  try {
+    // Validate on startup, then load projected certificates again for each new channel.
+    const [capabilitySecret] = await Promise.all([readFile(settings.capabilityKeyFile), readEndpoint()]);
+    if (capabilitySecret.length !== 32) throw new Error("Invalid Session capability key");
+    return { readEndpoint, capabilitySecret };
+  } catch {
+    throw new Error("Substrate Session router credentials could not be loaded");
+  }
+}
+
+export type SubstrateReviewOptions = z.infer<typeof reviewOptions>;
+
+const dependencyScanOptions = reviewOptions.pick({ project: true, workerSelector: true, resources: true }).extend({
+  scanOrigin: z.string(),
+  image: z.string(),
+  index: z.object({ image: z.string(), resources: reviewOptions.shape.resources }).strict().optional(),
+  gitlabReadCredentialUri: z.string().regex(/^ate-secret:\/\/[a-z0-9.-]+(?:\/[A-Za-z0-9_.-]+){2,}$/),
+});
+export type SubstrateDependencyScanOptions = z.infer<typeof dependencyScanOptions>;
+
+const viewDiffOptions = dependencyScanOptions.pick({
+  project: true, workerSelector: true, resources: true, image: true, gitlabReadCredentialUri: true,
+}).extend({ viewDiffOrigin: z.string() });
+export type SubstrateViewDiffOptions = z.infer<typeof viewDiffOptions>;
+const preparedCacheOptions = z.object({ preparerDigest: z.string().regex(/^[a-f0-9]{64}$/) }).strict();
+const viewHoverOptions = viewDiffOptions.omit({ viewDiffOrigin: true }).extend({
+  viewHoverOrigin: z.string(), language: z.enum(["ts", "go", "vue"]).optional(), vueRegistry: z.string().optional(),
+  durableGoCache: preparedCacheOptions.optional(),
+  durableVueCache: preparedCacheOptions.optional(),
+  mixed: z.object({
+    goImage: z.string(), vueImage: z.string(), vueRegistry: z.string(),
+    durableGoCache: preparedCacheOptions.optional(), durableVueCache: preparedCacheOptions.optional(),
+  }).strict().optional(),
+}).refine(value => value.mixed
+  ? value.language === undefined && !value.vueRegistry && !value.durableGoCache && !value.durableVueCache
+    && new Set([value.image, value.mixed.goImage, value.mixed.vueImage].map(image => image.split("@")[1])).size === 3
+  : (!value.durableGoCache || value.language === "go") && (!value.durableVueCache || value.language === "vue"));
+export type SubstrateViewHoverOptions = z.infer<typeof viewHoverOptions>;
+
+export function parseSubstrateDeploymentConfig(value: unknown) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid Substrate deployment configuration");
+  const { review, session, dependencyScan, viewDiff, viewHover, ...cleanup } = value as Record<string, unknown>;
+  const selectedReview = review === undefined ? undefined : reviewOptions.parse(review);
+  if ((selectedReview?.approvedMrImplementation || selectedReview?.approvedIssueImplementation)
+    && selectedReview.model.provider !== "codex-native-oauth") {
+    throw new Error("Substrate approved implementation requires the configured Codex OAuth review project");
+  }
+  if (selectedReview?.rebaseManagerImage && selectedReview.model.provider !== "codex-native-oauth") {
+    throw new Error("Trusted rebase requires a production review deployment");
+  }
+  const selectedSession = session === undefined ? undefined : sessionOptions.parse(session);
+  if (selectedSession && selectedReview?.model.provider !== "codex-native-oauth") {
+    throw new Error("Substrate Session requires the configured Codex OAuth review project");
+  }
+  return {
+    cleanup: parseSubstrateCleanupConfig(cleanup),
+    ...(selectedReview ? { review: selectedReview } : {}),
+    ...(selectedSession ? { session: selectedSession } : {}),
+    ...(dependencyScan === undefined ? {} : { dependencyScan: dependencyScanOptions.parse(dependencyScan) }),
+    ...(viewDiff === undefined ? {} : { viewDiff: viewDiffOptions.parse(viewDiff) }),
+    ...(viewHover === undefined ? {} : { viewHover: viewHoverOptions.parse(viewHover) }),
+  };
+}
+
+export async function readSubstrateDeploymentConfig(path: string) {
+  try {
+    return parseSubstrateDeploymentConfig(JSON.parse(await readFile(path, "utf8")));
+  } catch {
+    throw new Error("Could not load Substrate deployment configuration");
+  }
+}
+
+function httpsOrigin(input: string): URL {
+  const url = URL.parse(input);
+  if (!url || url.protocol !== "https:" || url.username || url.password || url.pathname !== "/" || url.search || url.hash ||
+    !/^[a-z0-9.-]+$/.test(url.hostname)) {
+    throw new Error("Substrate review endpoints require exact HTTPS hostnames");
+  }
+  return url;
+}
+
+function credentialUri(uri: string): string {
+  if (!/^ate-secret:\/\/[a-z0-9.-]+(?:\/[A-Za-z0-9_.-]+){2,}$/.test(uri)) {
+    throw new Error("Substrate review credentials require an egress secret reference");
+  }
+  return uri;
+}
+
+export function reviewEgressSettings(settings: SubstrateReviewOptions, gitlabBaseUrl: string, epoch?: string) {
+  const intake = httpsOrigin(settings.reviewOrigin);
+  const gitlab = httpsOrigin(gitlabBaseUrl);
+  const model = settings.model.provider === "openai-api-key-fixture" ? httpsOrigin("https://api.openai.com") : undefined;
+  const endpoints = [intake, gitlab, ...(model ? [model] : [])];
+  if (new Set(endpoints.map(url => url.host)).size !== endpoints.length) {
+    throw new Error("Substrate review intake, GitLab and model endpoints must be distinct");
+  }
+  const audiences = [SUBSTRATE_REVIEW_AUDIENCE];
+  if (epoch) audiences.push(REVIEW_EPOCH_PREFIX + epoch);
+  const jwt = { actorJwt: { audiences, expirationSeconds: "300" } };
+  const credential = (uri: string) => ({ credentialUri: credentialUri(uri) });
+  const authorizationRule = (url: URL, source: typeof jwt | ReturnType<typeof credential>, prefix = "Bearer "): SubstrateEgressRule => ({
+    https: {
+      hostnames: [url.hostname],
+      ports: { numbers: [Number(url.port || "443")] },
+      effects: { replaceHeaders: [{ header: "Authorization", prefix, ...source }] },
+    },
+  });
+  const rules = [
+    authorizationRule(intake, jwt),
+    authorizationRule(gitlab, credential(settings.gitlabCredentialUri), "Basic "),
+  ];
+  if (model && settings.model.provider === "openai-api-key-fixture") rules.push(authorizationRule(model, credential(settings.model.credentialUri)));
+  if (settings.playwright) {
+    const preview = playwrightPreviewOrigin(settings.playwright.previewOrigin);
+    if (preview.protocol === "https:") {
+      const url = httpsOrigin(preview.origin);
+      if ([...endpoints, httpsOrigin("https://api.openai.com")].some(endpoint => endpoint.hostname === url.hostname)) {
+        throw new Error("Substrate Playwright preview requires a hostname separate from review, GitLab and model endpoints");
+      }
+      rules.push({ tlsPassthrough: { hostnames: [url.hostname], ports: { numbers: [Number(url.port || "443")] } } });
+    }
+  }
+  return { reviewOrigin: intake.origin, gitlabOrigin: gitlab.origin, rules };
+}

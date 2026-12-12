@@ -93,15 +93,15 @@ describe("createSystemVersionReader", () => {
     expect(log).toHaveBeenCalledWith(expect.stringContaining("读取 GitLab 版本失败"));
   });
 
-  it("does not inspect local images on the AX backend: its sandboxes run elsewhere", async () => {
+  it("does not inspect Docker images for a nonlocal backend", async () => {
     const imageLabels = vi.fn(async () => labels());
     const read = createSystemVersionReader(deps({
       ...(await fixture()),
-      config: { runnerBackend: "ax", runnerImage: "registry/runner:abc1234" },
+      config: { runnerBackend: "sandbox", runnerImage: "registry/runner:abc1234" },
       runner: { imageId: vi.fn(async () => "sha256:x"), imageLabels },
     }));
     const info = await read();
-    expect(info.backend).toBe("ax");
+    expect(info.backend).toBe("sandbox");
     expect(imageLabels).not.toHaveBeenCalled();
     expect(info.runners.every((runner) => !("cliVersion" in runner) && !("imageId" in runner))).toBe(true);
     expect(info).not.toHaveProperty("codegraph");

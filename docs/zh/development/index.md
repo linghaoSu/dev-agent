@@ -1,6 +1,6 @@
 # 开发者手册
 
-先阅读[架构](./architecture)，了解任务如何从 GitLab 进入队列、执行并回报。涉及远程工作区、会话归属或恢复时，查阅 [AX 运行时](./ax-runtime)。
+先阅读[架构](./architecture)，了解任务如何从 GitLab 进入队列、执行并回报。涉及远程工作区、会话归属或恢复时，查阅 [Docker 与 Substrate](./runtime)。
 
 | 改动范围 | 阅读入口 |
 | --- | --- |

@@ -175,8 +175,7 @@ export interface TaskDetail {
     expiresAt: string;
     gitlabUsername?: string;
   };
-  /** The closed AX Session still has a durable runtime to clean up. */
-  sessionCleanupPending?: true;
+  sessionTerminalOpen?: true;
   /** Same-owner Session with a confirmed remote size. This is a negotiation hint. */
   sessionTerminalResize?: true;
   auditEvents: AuditEvent[];
@@ -401,6 +400,15 @@ export interface TokenUsageDashboard {
   periods: Record<"day" | "week" | "month", TokenUsagePeriod>;
   daily: TokenUsageDailyPoint[];
   operations: TokenUsageOperations;
+}
+
+export interface TokenUsageRange {
+  timeZone: "Asia/Shanghai";
+  period: TokenUsagePeriod;
+  daily: TokenUsageDailyPoint[];
+  operations: { range: OperationsPeriodStats };
+  byTrigger: TokenUsageBreakdownRow[];
+  topTasks: TokenUsageTaskRow[];
 }
 
 /**
@@ -1348,6 +1356,16 @@ export async function fetchTokenUsageDashboard(projectId?: number): Promise<Toke
     throw new Error(await errorMessage(response, "Failed to load token usage"));
   }
   return response.json() as Promise<TokenUsageDashboard>;
+}
+
+export async function fetchTokenUsageRange(
+  from: string, to: string, projectId?: number, signal?: AbortSignal,
+): Promise<TokenUsageRange> {
+  const dates = `from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`;
+  const query = projectId === undefined ? dates : `${dates}&projectId=${encodeURIComponent(String(projectId))}`;
+  const response = await fetch(`/api/token-usage?${query}`, { credentials: "same-origin", signal });
+  if (!response.ok) throw new Error(await errorMessage(response, "Failed to load token usage"));
+  return response.json() as Promise<TokenUsageRange>;
 }
 
 /**
@@ -3252,3 +3270,46 @@ export interface ProfileDownstreamDetail {
 
 export const fetchProfileDownstream = (projectId: string | number, consumerId: number) =>
   profileJson<ProfileDownstreamDetail>(`${profileBase(projectId)}/dependencies/downstream/${consumerId}`, "无法读取引用明细");
+
+type WorkerResources = { cpuMillicores: number; memoryBytes: number };
+export interface WorkerAssignment {
+  actorUid: string;
+  runId: string;
+  createdAt: string;
+  request: WorkerResources | null;
+  task: { id: string; trigger: string; status: string; projectPath: string; mergeRequestIid?: number; owner?: string };
+  stopKey?: string;
+  sessionId?: string | null;
+}
+
+export interface WorkerPool {
+  observedAt: string;
+  stale: boolean;
+  pool: { name: string; readyReplicas: number; desiredReplicas: number };
+  workers: Array<{
+    uid: string; name: string; node: string; state: string;
+    capacity: WorkerResources;
+    allocated: WorkerResources & { actors: number };
+    available: WorkerResources | null;
+    assignments: WorkerAssignment[];
+    templates: Array<{ name: string; request: WorkerResources; slots: number | null }>;
+  }>;
+}
+
+const poolUrl = "/api/system/substrate/worker-pool";
+
+export async function fetchWorkerPool(signal: AbortSignal): Promise<WorkerPool | null> {
+  const response = await fetch(poolUrl, { credentials: "same-origin", signal });
+  if (!response.ok) throw new ApiError(response.status, "无法读取 Worker 快照");
+  const result = await response.json() as WorkerPool | { configured: false };
+  return "configured" in result ? null : result;
+}
+
+export async function stopWorkerAssignment(stopKey: string): Promise<void> {
+  const response = await fetch(poolUrl + "/stop", {
+    method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ stopKey }),
+  });
+  if (!response.ok) throw new ApiError(response.status, response.status === 409
+    ? "占用关系或项目权限已变化，请核对最新记录。" : "无法确认终止结果，请刷新后核对。");
+}

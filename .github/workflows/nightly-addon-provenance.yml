@@ -17,7 +17,7 @@ on:
   workflow_dispatch:
     inputs:
       nightly-tag:
-        description: Published Nightly or full-commit Dev tag to verify on Docker and AX
+        description: Published Nightly or full-commit Dev tag to verify on Docker
         required: true
         type: string
 
@@ -52,10 +52,6 @@ jobs:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        backend: [docker, ax]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -64,6 +60,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           NIGHTLY_TAG: ${{ inputs.nightly-tag }}
-          ADDON_BACKEND: ${{ matrix.backend }}
         run: |
-          bash scripts/build-nightly-claude-addon.sh --verify-only "$NIGHTLY_TAG" "$ADDON_BACKEND"
+          bash scripts/build-nightly-claude-addon.sh --verify-only "$NIGHTLY_TAG" "docker"

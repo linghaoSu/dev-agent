@@ -79,19 +79,22 @@ LABEL io.dev-agent.playwright.version="1.65.2" \
   io.dev-agent.playwright.chromium.version="159.0.8154.6"
 
 FROM playwright-dependencies AS playwright-runtime
-COPY docker/playwright-browser-session.mjs docker/playwright-task-supervisor.mjs docker/playwright-task-owner.mjs docker/playwright-ax-command-bridge.mjs /opt/ci-agent/
+COPY docker/playwright-browser-session.mjs docker/playwright-task-supervisor.mjs docker/playwright-task-owner.mjs /opt/ci-agent/
 COPY --chmod=0755 docker/ci-agent-playwright.mjs /usr/local/bin/ci-agent-playwright
 RUN --network=none --mount=type=bind,source=docker/playwright-runtime/smoke.mjs,target=/tmp/playwright-smoke.mjs \
   node /tmp/playwright-smoke.mjs
 
+FROM playwright-runtime AS substrate-playwright
+COPY docker/substrate-playwright-owner.mjs /opt/ci-agent/
+ENTRYPOINT ["/bin/bash", "-euc", "chown 1000:1000 /run/ci-agent-browser-command /run/ci-agent-browser-artifacts; exec setpriv --reuid=1000 --regid=1000 --clear-groups /usr/local/bin/node /opt/ci-agent/substrate-playwright-owner.mjs"]
+
 FROM playwright-dependencies AS runner
 
-# Keep native builds available on both task runtimes. The AX derivative
-# inherits these package layers from the same verified Runner revision.
+# Native builds require make and a C++ compiler.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends make g++ \
     && rm -rf /var/lib/apt/lists/*
-# Preheat both pnpm releases in the image cache used by AX's private HOME.
+# Preheat both pnpm releases for the controlled task environment.
 RUN set -eu; \
     export COREPACK_HOME=/opt/ci-agent/corepack; \
     corepack prepare pnpm@10.33.2; \
@@ -242,7 +245,7 @@ LABEL io.dev-agent.terminal-pty="1"
 COPY docker/private-evidence-responses.mjs /opt/ci-agent/private-evidence-responses.mjs
 COPY docker/codex-responses-loopback.mjs /opt/ci-agent/codex-responses-loopback.mjs
 LABEL io.dev-agent.private-question.responses="1"
-COPY --from=playwright-runtime /opt/ci-agent/playwright-browser-session.mjs /opt/ci-agent/playwright-task-supervisor.mjs /opt/ci-agent/playwright-task-owner.mjs /opt/ci-agent/playwright-ax-command-bridge.mjs /opt/ci-agent/
+COPY --from=playwright-runtime /opt/ci-agent/playwright-browser-session.mjs /opt/ci-agent/playwright-task-supervisor.mjs /opt/ci-agent/playwright-task-owner.mjs /opt/ci-agent/
 COPY --from=playwright-runtime /usr/local/bin/ci-agent-playwright /usr/local/bin/ci-agent-playwright
 COPY docker/ci-agent-selenium.mjs /usr/local/bin/ci-agent-selenium
 COPY docker/selenium-mp4.mjs /usr/local/bin/selenium-mp4.mjs
@@ -255,10 +258,7 @@ RUN chmod +x /usr/local/bin/ci-agent-runner-entrypoint /usr/local/bin/ci-agent-s
   && ci-agent-goindex version \
   && /usr/local/go/bin/go version
 
-# Controlled Codex runtime assets (AX split, slice A5a/A5b). Additive only:
-# the entrypoint and command below are unchanged, and nothing in this image
-# starts the bridge — only the server's controlled-runtime path (not wired yet)
-# runs `node /opt/ci-agent/codex-controlled-bridge.mjs daemon|client`.
+# Controlled Codex runtime assets used by the Docker driver.
 # Kept after every package/CLI layer so editing these files only redoes the
 # last few cheap layers.
 COPY docker/codex-controlled-bridge.mjs docker/codex-controlled-quiescence.mjs docker/codex-controlled-environment.mjs docker/ax-execute.mjs docker/codex-controlled-image-pins.mjs /opt/ci-agent/
@@ -272,9 +272,6 @@ COPY docker/ax-socks-proxy.mjs docker/ax-session-history.mjs /opt/ci-agent/
 # By default such a failure warns and leaves the manifest out: the controlled
 # runtime refuses an image without one, while ordinary tasks are unaffected.
 # Set CONTROLLED_IMAGE_PINS_REQUIRED=1 once the controlled runtime is wired in.
-# Not supported on this image yet: the bridge points COREPACK_HOME at
-# /opt/ci-agent/corepack, which only the AX runner image prepares; wiring the
-# controlled runtime into the Docker backend must prepare it here too.
 ARG CONTROLLED_IMAGE_PINS_REQUIRED=0
 RUN node /opt/ci-agent/codex-controlled-image-pins.mjs --backend docker \
   || { test "${CONTROLLED_IMAGE_PINS_REQUIRED}" != "1" \
