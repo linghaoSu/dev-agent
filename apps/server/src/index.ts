@@ -534,7 +534,13 @@ if (substrateRuntime) {
     void app.close().then(() => {
       clearTimeout(deadline);
       process.exit(0);
-    }, () => { process.exit(1); });
+    }, (error: unknown) => {
+      const message = error instanceof Error ? error.message : "";
+      const stage = message.startsWith("Worker drain") ? "worker"
+        : message.startsWith("GitLab status note drain") ? "status-note" : "server";
+      app.log.error({ stage }, "Native shutdown failed");
+      process.exit(1);
+    });
   };
   process.on("SIGTERM", shutdown);
   process.on("SIGINT", shutdown);

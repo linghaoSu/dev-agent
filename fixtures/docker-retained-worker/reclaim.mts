@@ -271,6 +271,9 @@ async function verifyNativeShutdown(git: Awaited<ReturnType<typeof startIssueGit
     console.log("Server TERM released the native lease in PostgreSQL before exit 0");
     await store.updateTask(task.id, { status: "CANCELLED" });
   } catch (error) {
+    const current = await store.getTask(task.id);
+    console.error("Shutdown diagnostics", { status: current?.status, claimed: Boolean(current?.runOwner), notes: git.notes.length,
+      logs: (await store.getLogs(task.id)).map(log => log.message) });
     execFileSync("docker", ["logs", "--tail=30", id], { stdio: "inherit", timeout: 5_000 });
     throw error;
   } finally {
@@ -637,7 +640,8 @@ try {
   if (root && origin && image && taskId && mode) await runWorker(root, origin, image, taskId, mode);
   else {
     const root = await mkdtemp(join(tmpdir(), "native-shutdown-"));
-    const git = await startIssueGitLab(root, true, 27);
+    // The rebase variant serves both the MR context and its mutable status note.
+    const git = await startIssueGitLab(root, true, 27, "127.0.0.1", true);
     try {
       await verifyNativeShutdown(git);
     } finally {
