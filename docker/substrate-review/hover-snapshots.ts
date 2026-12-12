@@ -50,7 +50,9 @@ export async function materializeHoverSnapshots(input: { repositoryUrl: string; 
     const src = spawn("git", [...gitArgs, "--git-dir", archiveRepo, "archive", "--format=tar", commit], {
       env, signal, stdio: ["ignore", "pipe", "ignore"],
     });
-    const sink = spawn("tar", ["-x", "-f", "-", "-C", snapshot, "--no-same-owner", "--no-same-permissions"], {
+    // The local Git archiver emits one tar stream for this verified commit. Drain its zero padding to EOF
+    // so tar does not close stdin while the byte-budgeted pipeline is still finishing.
+    const sink = spawn("tar", ["-x", "-f", "-", "-C", snapshot, "--no-same-owner", "--no-same-permissions", "--ignore-zeros"], {
       env, signal, stdio: ["pipe", "ignore", "ignore"],
     });
     let bytes = 0;

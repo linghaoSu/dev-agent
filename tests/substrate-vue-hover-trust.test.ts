@@ -1,15 +1,62 @@
-import { execFile } from "node:child_process";
+import { execFile, type spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough, Transform } from "node:stream";
 import { promisify } from "node:util";
 import { expect, it, vi } from "vitest";
 import { buildViewHoverActorTemplate } from "../apps/server/src/runtime/substrate/view-diff-template.ts";
 import { materializeHoverSnapshots } from "../docker/substrate-review/hover-snapshots.ts";
 
 const exec = promisify(execFile);
+
+const archiveFixture = vi.hoisted(() => ({
+  spawn: undefined as undefined | ((actual: typeof spawn, ...args: Parameters<typeof spawn>) => ReturnType<typeof spawn>),
+}));
+
+vi.mock("node:child_process", async importOriginal => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  const spawn = (...args: Parameters<typeof actual.spawn>) => archiveFixture.spawn
+    ? archiveFixture.spawn(actual.spawn, ...args) : actual.spawn(...args);
+  return { ...actual, spawn };
+});
+
+function gateArchiveEof(baseline = false): () => boolean {
+  const gatedArchive = new PassThrough();
+  let gitEnded = false;
+  let tarReadPastArchive = false;
+  const releaseEof = () => {
+    if (gitEnded && tarReadPastArchive) gatedArchive.end();
+  };
+  archiveFixture.spawn = (spawn, command, args = [], options) => {
+    if (command === "tar") {
+      const extractFlags = baseline ? args.filter(arg => arg !== "--ignore-zeros") : args;
+      const child = spawn(command, [...extractFlags, "--checkpoint=1", "--checkpoint-action=echo=hover-read:%u"],
+        { ...options, stdio: ["pipe", "ignore", "pipe"] });
+      let stderr = "";
+      child.stderr.on("data", chunk => {
+        stderr += String(chunk);
+        // This Git archive is one record. GNU tar announces its next read before blocking for EOF.
+        if (stderr.includes("hover-read:2\n")) {
+          tarReadPastArchive = true;
+          releaseEof();
+        }
+      });
+      return child;
+    }
+    const child = spawn(command, args, options);
+    if (command === "git" && args.includes("archive")) {
+      const stdout = child.stdout!;
+      stdout.once("end", () => { gitEnded = true; releaseEof(); });
+      stdout.pipe(gatedArchive, { end: false });
+      child.stdout = gatedArchive;
+    }
+    return child;
+  };
+  return () => tarReadPastArchive;
+}
 
 it("fetches a pinned Vue snapshot over TLS using the Actor's mounted CA and the real Git child", async () => {
   const root = await mkdtemp(join(tmpdir(), "vue-trust-"));
@@ -60,7 +107,39 @@ it("fetches a pinned Vue snapshot over TLS using the Actor's mounted CA and the 
           repositoryOrigin, dir, AbortSignal.timeout(10_000));
         expect(await readFile(join(dir, "head", "Title.vue"), "utf8")).toBe("<template />");
       }
+
+      const tarReadPastArchive = gateArchiveEof();
+      const eofDir = join(root, "delayed-eof");
+      await mkdir(eofDir);
+      const input = { repositoryUrl: repositoryOrigin + "/demo.git", headSha };
+      await materializeHoverSnapshots(input, repositoryOrigin, eofDir, AbortSignal.timeout(10_000));
+      expect(tarReadPastArchive()).toBe(true);
+      expect(await readFile(join(eofDir, "head", "Title.vue"), "utf8")).toBe("<template />");
+
+      const baselineReadPastArchive = gateArchiveEof(true);
+      const baselineDir = join(root, "baseline-eof");
+      await mkdir(baselineDir);
+      await expect(materializeHoverSnapshots(input, repositoryOrigin, baselineDir, AbortSignal.timeout(10_000)))
+        .rejects.toHaveProperty("code", "ERR_STREAM_PREMATURE_CLOSE");
+      expect(baselineReadPastArchive()).toBe(false);
+
+      archiveFixture.spawn = (spawn, command, args = [], options) => {
+        const child = spawn(command, args, options);
+        if (command === "git" && args.includes("archive")) {
+          const stdout = child.stdout!;
+          const corrupt = new Transform({ transform(chunk: Buffer, _encoding, callback) {
+            callback(null, Buffer.alloc(chunk.length, 0x61));
+          } });
+          child.stdout = stdout.pipe(corrupt);
+        }
+        return child;
+      };
+      const corruptDir = join(root, "corrupt-archive");
+      await mkdir(corruptDir);
+      await expect(materializeHoverSnapshots(input, repositoryOrigin, corruptDir, AbortSignal.timeout(10_000)))
+        .rejects.toThrow("Could not materialize pinned hover snapshot");
     } finally {
+      archiveFixture.spawn = undefined;
       server.close();
     }
   } finally {
