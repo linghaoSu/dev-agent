@@ -3,6 +3,7 @@ import type { PrismaClient } from "@prisma/client";
 import { REVIEW_INDEX_AUDIENCE, type IndexScanAnalysis, type Task } from "@ci-agent/shared";
 import { SubstrateControlClient, SubstrateControlError, type SubstrateActorTemplateSpec } from "@ci-agent/runner/src/substrate/control.ts";
 import type { TaskStore } from "../../store.ts";
+import { workerPoolSource } from "./worker-pool.ts";
 import { createNativeSessionComposition } from "./session-composition.ts";
 import { providerResolvedFromTask } from "../../provider-config.ts";
 import { createSubstrateActorReaper } from "./actor-reaper.ts";
@@ -219,6 +220,8 @@ export async function loadSubstrateRuntime(input: {
     }) : undefined;
     return {
       dispatcher,
+      workers: connection.tokenFile && input.store
+        ? workerPoolSource(atespace, connection.tokenFile, input.db, control, input.store) : undefined,
       changeNoticeProject: review?.changeNotice ? review.project : undefined,
       interactive,
       dependencyGoScan,

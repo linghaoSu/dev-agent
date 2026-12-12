@@ -298,3 +298,23 @@ A configured `dependencyScan` may include an optional `index` object with a dige
 ### Substrate review view comparison
 
 An optional `viewDiff` object enables on-demand comparison of saved revisions for one exact `project` (`id` and `pathWithNamespace`). Set `viewDiffOrigin`, the verified `view-diff` image digest, `workerSelector`, `resources` (`cpuMillicores` and `memoryBytes`), and `gitlabReadCredentialUri` for a project-scoped GitLab `read_repository` credential. The HTTPS `viewDiffOrigin` must use a different hostname from GitLab. Set `SUBSTRATE_ACTOR_JWT_ISSUER` for authenticated inputs and results.
+
+### Substrate WorkerPool observation
+
+For token-file deployments, a trusted operator may atomically publish a read-only
+`worker-pool.json` beside the control token. Keep the global Worker listing
+credential outside the application. Supply the configured `atespace`, UTC
+`observedAt`, one fixed `pool` (namespace, name, uid, desiredReplicas and
+readyReplicas) and its `workers`. Each Worker provides name, uid, podUid,
+node, native state and capacity, allocated and optionally reserved resources
+in cpuMillicores, memoryBytes and actors. Refresh every minute. After two
+minutes, the manager-only `GET /api/system/substrate/worker-pool` marks
+the observation stale and withholds availability, assignments and stop keys.
+Reported availability is scheduling headroom, not measured host utilization.
+
+Managers with Reporter access can see linked project tasks. Developer access
+is required to submit the exact observed `stopKey` as JSON to
+`POST /api/system/substrate/worker-pool/stop`. A changed binding returns 409.
+A 202 response acknowledges cancellation of that run or closure of the
+specific session. The ordinary reaper releases the Actor asynchronously.
+Other Actors sharing the Worker continue running.
