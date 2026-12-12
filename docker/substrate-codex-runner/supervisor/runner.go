@@ -31,18 +31,21 @@ const (
 )
 
 type StartRequest struct {
-	Prompt    string `json:"prompt"`
-	TargetSHA string `json:"targetSha"`
+	Prompt         string `json:"prompt"`
+	TargetSHA      string `json:"targetSha"`
+	Implementation bool   `json:"implementation,omitempty"`
 }
 
 type Receipt struct {
-	RunID        string `json:"runId"`
-	TargetSHA    string `json:"targetSha"`
-	PromptDigest string `json:"promptDigest"`
-	State        string `json:"state"`
-	ExitCode     *int   `json:"exitCode,omitempty"`
-	Signal       string `json:"signal,omitempty"`
-	Error        string `json:"error,omitempty"`
+	RunID          string        `json:"runId"`
+	TargetSHA      string        `json:"targetSha"`
+	PromptDigest   string        `json:"promptDigest"`
+	State          string        `json:"state"`
+	ExitCode       *int          `json:"exitCode,omitempty"`
+	Signal         string        `json:"signal,omitempty"`
+	Error          string        `json:"error,omitempty"`
+	Implementation bool          `json:"implementation,omitempty"`
+	Candidate      *GitCandidate `json:"candidate,omitempty"`
 }
 
 type Runner struct {
@@ -174,13 +177,16 @@ func (r *Runner) agentCommand() *exec.Cmd {
 func (r *Runner) start(id string, input StartRequest) StartStatus {
 	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(input.Prompt)))
 	if r.current != nil {
-		if r.current.RunID == id && r.current.TargetSHA == input.TargetSHA && r.current.PromptDigest == hash {
+		if r.current.RunID == id && r.current.TargetSHA == input.TargetSHA && r.current.PromptDigest == hash && r.current.Implementation == input.Implementation {
 			return AlreadyStarted
 		}
 		return Conflict
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	if input.Implementation && (r.reference != "" || r.claude != nil || !gitCandidateSHA.MatchString(input.TargetSHA)) {
+		return InvalidHead
+	}
 	if !r.verifyHead(ctx, input.TargetSHA) {
 		return InvalidHead
 	}
@@ -196,7 +202,7 @@ func (r *Runner) start(id string, input StartRequest) StartStatus {
 		stdout.Close()
 		return StartFailed
 	}
-	r.current = &Receipt{RunID: id, TargetSHA: input.TargetSHA, PromptDigest: hash, State: "running"}
+	r.current = &Receipt{RunID: id, TargetSHA: input.TargetSHA, PromptDigest: hash, State: "running", Implementation: input.Implementation}
 	if err := r.persist(); err != nil {
 		stdout.Close()
 		stderr.Close()
@@ -248,6 +254,14 @@ func (r *Runner) wait(cmd *exec.Cmd, stdout, stderr *os.File) {
 	}
 	if err := errors.Join(stdout.Sync(), stdout.Close(), stderr.Sync(), stderr.Close()); err != nil {
 		r.current.State, r.current.Error = "failed", "output_unavailable"
+	}
+	if r.current.Implementation && r.current.State == "exited" && r.current.ExitCode != nil && *r.current.ExitCode == 0 {
+		candidate, err := r.exportImplementationCandidate(r.current.TargetSHA)
+		if err != nil {
+			r.current.State, r.current.Error = "failed", "candidate_unavailable"
+		} else {
+			r.current.Candidate = candidate
+		}
 	}
 	if err := r.persist(); err != nil {
 		r.current.State, r.current.Error = "failed", "result_unavailable"
