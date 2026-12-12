@@ -50,7 +50,7 @@ The `docker-capture` service uses the server image and keeps eligible Docker rev
 
 ### Per-merge Dev builds
 
-A product change merged into `main` publishes a `v0.0.0-dev.<full commit SHA>` prerelease after CI and image verification. Deploy a test instance using that exact tag and the immutable digests in its `deployment-manifest.json`. The manifest lists the same five core images as a stable release. Deploy [Substrate role images](agent-addons.md) separately by their verified digests. Documentation-only changes follow the documentation workflow.
+A product change merged into `main` publishes a `v0.0.0-dev.<full commit SHA>` prerelease after CI and image verification. Deploy a test instance using that exact tag and the immutable digests in its `deployment-manifest.json`. The manifest lists the same four core images as a stable release. Deploy [Substrate role images](agent-addons.md) separately by their verified digests. Documentation-only changes follow the documentation workflow.
 
 If a newer commit changes workflow files before an older run reserves its Dev release, CI can mark the older run as superseded. The newer run publishes its own commit-specific release.
 
@@ -61,8 +61,9 @@ The resulting prerelease is identified by `v0.0.0-nightly.YYYYMMDD`, using that
 run's creation date in Shanghai. A rerun keeps the original date and source
 commit. Maintainers can run **CI and release images** from `main` with
 **Publish the verified nightly from main** enabled to make up a missed run. The
-release becomes public once CI verifies anonymous access to all five pinned images
-in the manifest (`server`, `web`, `runner`, `postgres` and `ci-tools`).
+release becomes public once CI verifies anonymous access to all four pinned images
+in the manifest (`server`, `web`, `runner` and `postgres`). Older manifests may
+also list `ci-tools`. You can omit that image when deploying or rolling back.
 
 Nightlies are intended for test deployments and never become the latest stable
 release. Selecting and deploying a build still requires the deployment

@@ -125,7 +125,7 @@ describe("public release workflow", () => {
 
   it("verifies original digest references before retrying a published release", () => {
     const plan = release.jobs["release-state"].steps.map((step: { run?: string }) => step.run ?? "").join("\n");
-    expect(plan).toContain("scripts/github-release-manifest.sh deployment-manifest.json");
+    expect(plan).toContain("scripts/github-release-manifest.sh deployment-manifest.json --published");
     expect(plan).not.toContain("docker login");
     expect(release.jobs.images.if).toContain("needs.release-state.outputs.published == 'false'");
   });
@@ -141,7 +141,7 @@ describe("public release workflow", () => {
     const commit = "a".repeat(40);
     const tag = "v0.1.0";
     const images = Object.fromEntries(
-      ["ci-tools", "postgres", "runner", "server", "web"].map(component => [
+      ["postgres", "runner", "server", "web"].map(component => [
         component, `ghcr.io/${repository}-${component}@sha256:${"b".repeat(64)}`,
       ]),
     );
@@ -156,8 +156,8 @@ jq -e '. == {"auths":{"ghcr.io":{}}}' "$2/config.json" >/dev/null
 printf '%s\\n' "$6" >> "$RECEIPT"
 [[ "$6" != "$HIDDEN_IMAGE" ]]
 `, { mode: 0o700 });
-      const check = (hiddenImage: string) => spawnSync("bash", [
-        fileURLToPath(new URL("../scripts/github-release-manifest.sh", import.meta.url)), manifest,
+      const check = (hiddenImage: string, ...args: string[]) => spawnSync("bash", [
+        fileURLToPath(new URL("../scripts/github-release-manifest.sh", import.meta.url)), manifest, ...args,
       ], {
         encoding: "utf8",
         env: {
@@ -178,6 +178,19 @@ printf '%s\\n' "$6" >> "$RECEIPT"
       const inaccessible = check(images.runner);
       expect(inaccessible.status).toBe(1);
       expect(inaccessible.stderr).toContain(`Cannot read ${images.runner} anonymously`);
+
+      const tools = images.server.replace("-server@", "-ci-tools@");
+      const writeImages = (extra: Record<string, string>) => writeFileSync(manifest, JSON.stringify({
+        version: 1, repository, commit, tag, images: { ...images, ...extra },
+      }));
+      writeImages({ "ci-tools": tools });
+      expect(check("").status).not.toBe(0);
+      expect(check("", "--published").status).toBe(0);
+      expect(check(tools, "--published").status).not.toBe(0);
+      writeImages({ "ci-tools": images.server });
+      expect(check("", "--published").status).not.toBe(0);
+      writeImages({ extra: tools.replace("-ci-tools@", "-extra@") });
+      expect(check("", "--published").status).not.toBe(0);
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
@@ -185,7 +198,7 @@ printf '%s\\n' "$6" >> "$RECEIPT"
 });
 
 describe("nightly prerelease", () => {
-  it("requires verification and the five core images before publishing without an AX build", () => {
+  it("requires verification and the four core images before publishing without an AX build", () => {
     expect(release.on.schedule).toEqual([{ cron: "17 18 * * *" }]);
     expect(release.concurrency.group).toContain("&& 'nightly'");
     expect(release.on.workflow_dispatch.inputs["publish-nightly"].default).toBe(false);
@@ -197,7 +210,8 @@ describe("nightly prerelease", () => {
     expect(release.jobs["prerelease-state"].if).toContain("inputs.publish-nightly == true");
     expect(release.jobs["prerelease-state"].needs).toEqual(["change-scope", "validate", "cli", "postgres"]);
     expect(release.jobs["build-main-images"].if).toContain("github.repository != 'linghaoSu/dev-agent'");
-    expect(release.jobs["build-main-images"].strategy.matrix.component).toEqual(["server", "web", "runner", "ci-tools"]);
+    expect(release.jobs["build-main-images"].strategy.matrix.component).toEqual(["server", "web", "runner"]);
+    expect(release.jobs.images.strategy.matrix.component).toEqual(["server", "web", "runner", "postgres"]);
     expect(release.jobs["prerelease-ax-runner"]).toBeUndefined();
     expect(read(".github/workflows/ci-and-release.yml")).not.toMatch(/ax-runner|ax-control|axRunner/);
     expect(release.jobs["publish-prerelease"].needs).toEqual(["prerelease-state", "images"]);
@@ -328,7 +342,7 @@ esac
     const image = (part: string) => `ghcr.io/${repository}-${part}@sha256:${"b".repeat(64)}`;
     const manifest = {
       version: 1, repository, tag, commit: sha,
-      images: Object.fromEntries(["server", "web", "runner", "postgres", "ci-tools"].map(part => [part, image(part)])),
+      images: Object.fromEntries(["server", "web", "runner", "postgres"].map(part => [part, image(part)])),
     };
     const output = join(dir, "output");
     const trace = join(dir, "trace");
