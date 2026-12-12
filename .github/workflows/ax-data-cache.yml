@@ -102,6 +102,7 @@ jobs:
         with:
           node-version: '26'
       - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @ci-agent/server prisma:generate
       - name: Verify the host snapshot and Docker runtime lifecycle
         run: |
           fixture="$RUNNER_TEMP/fixed-revision"
