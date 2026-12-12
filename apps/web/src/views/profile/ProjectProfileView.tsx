@@ -190,7 +190,6 @@ function ProjectProfileShell({ projectId }: { projectId: string }) {
       <div className="pp-head">
         <ProjectSummary profile={profile} preferenceRevision={preferenceRevision} />
       </div>
-      <div className="pp-note"><Link to={`/tasks?project=${projectId}`}>查看项目任务</Link></div>
       {profile.actingAsSystemManager ? (
         <InlineNotice tone="info">你以系统管理员身份查看本项目，修改会在审计里标注。</InlineNotice>
       ) : null}
