@@ -6,6 +6,7 @@ import type { AppConfig } from "../config.ts";
 import { AGENT_NAMES, DefaultAgentSelectionError, isAgentName, type DefaultAgentSelection } from "../default-agent.ts";
 import { isCustomProviderMethod } from "../custom-provider.ts";
 import { assertAgentModelChoice, getModelSelection, replaceModelSelection } from "../model-selection.ts";
+import { groupPathFromProjectPath } from "../preference-resolver.ts";
 import type { ProviderConfigInput } from "../provider-config.ts";
 import type { TaskLaunchGate } from "../task-launch-request.ts";
 import { ProviderAuthError } from "../provider-auth.ts";
@@ -45,6 +46,7 @@ export type PreferenceValueSource = "row" | "legacyFile" | "unset";
 
 /** GET / PUT share one shape; an absent row is 200 with every field null. */
 export interface PreferenceView {
+  projectPath?: string;
   scopeKind: RunPreferenceScopeKind;
   scopeRef: string | null;
   defaultAgent: AgentName | null;
@@ -109,7 +111,7 @@ export interface EffectivePreferenceView {
   }>>;
   /** The layers that actually took part, nearest first. */
   chain: Array<{ scopeKind: RunPreferenceScopeKind; scopeRef: string | null }>;
-  /** Set when a `projectId` came without a `groupPath`: the group layer is missing entirely. */
+  /** Set when a project's parent could not be included after checking group access. */
   groupPathMissing?: true;
   /** See `PreferenceView.layeredPreferenceEffective`. */
   layeredPreferenceEffective: boolean;
@@ -120,7 +122,7 @@ export interface EffectivePreferenceView {
 export interface PreferenceRoutesDeps {
   store: Pick<TaskStore, "getRunPreference" | "listRunPreferences" | "upsertRunPreference" | "createAuditEvent">;
   config: Pick<AppConfig, "gitlabUrl" | "agentAuthManagerUsers" | "defaultAgent">;
-  userAuth: Pick<GitLabUserAuth, "enabled" | "projectAccessLevel" | "groupAccessLevel">;
+  userAuth: Pick<GitLabUserAuth, "enabled" | "projectAccessWithPath" | "groupAccessLevel">;
   /** Absent means this deployment cannot persist a default agent; the mirror is skipped, not refused. */
   defaultAgentSelection?: Pick<DefaultAgentSelection, "set" | "reset" | "snapshot">;
   /** Injected for tests; production passes `() => providerConfigInput(config)`. */
@@ -128,7 +130,6 @@ export interface PreferenceRoutesDeps {
   /** True when enforce routing already supplies opencode's required model. */
   systemOpencodeModelMapped?: () => Promise<boolean>;
   resolveScopeCredential?: TaskLaunchGate["resolveScopeCredential"];
-  projectPath?: (user: AuthenticatedGitLabUser, projectId: string) => Promise<string>;
 }
 
 class PreferenceRouteError extends Error {
@@ -139,6 +140,7 @@ class PreferenceRouteError extends Error {
 
 /** A resolved scope plus the audit metadata it implies. */
 interface PreferenceTarget {
+  projectPath?: string;
   scope: RunPreferenceScope;
   scopeRef: string | null;
   auditProjectId: number;
@@ -190,6 +192,13 @@ export function registerPreferenceRoutes(fastify: FastifyInstance, deps: Prefere
     return requireUser(request);
   };
 
+  const verifiedProjectPath = async (user: AuthenticatedGitLabUser, id: string) => {
+    const { path, level } = await userAuth.projectAccessWithPath(user, id);
+    requireLevel(level);
+    if (!path) throw new PreferenceRouteError(503, "暂时无法读取项目所属群组，请稍后重试", "access_check_unavailable");
+    return path;
+  };
+
   const resolveTarget = async (
     request: FastifyRequest,
     scopeKind: "project" | "group",
@@ -197,10 +206,11 @@ export function registerPreferenceRoutes(fastify: FastifyInstance, deps: Prefere
     const user = requireUser(request);
     if (scopeKind === "project") {
       const projectId = parseProjectId((request.params as { projectId?: string }).projectId);
-      requireLevel(await userAuth.projectAccessLevel(user, projectId));
+      const projectPath = await verifiedProjectPath(user, projectId);
       return {
         user,
         target: {
+          projectPath,
           scope: { scopeKind: "project", scopeRef: projectId },
           scopeRef: projectId,
           auditProjectId: Number(projectId),
@@ -303,25 +313,15 @@ export function registerPreferenceRoutes(fastify: FastifyInstance, deps: Prefere
     };
   };
 
-  const scopedProviderRoutes = async (target: PreferenceTarget, user: AuthenticatedGitLabUser): Promise<Pick<PreferenceView, "providerRoutedAgents">> => {
+  const scopedProviderRoutes = async (target: PreferenceTarget): Promise<Pick<PreferenceView, "providerRoutedAgents">> => {
     const scopeKind = target.scope.scopeKind;
     if (scopeKind !== "project" && scopeKind !== "group") return {};
     if (!deps.resolveScopeCredential) return {};
-    let projectPath = "";
-    if (scopeKind === "project") {
-      try {
-        projectPath = await deps.projectPath?.(user, target.scopeRef!) ?? "";
-      } catch {
-        // Never present a system-only answer as the project's inherited route.
-        throw new PreferenceRouteError(503, "暂时无法读取项目所属群组，请稍后重试", "access_check_unavailable");
-      }
-      if (!projectPath) throw new PreferenceRouteError(503, "暂时无法读取项目所属群组，请稍后重试", "access_check_unavailable");
-    }
     const providerRoutedAgents: AgentName[] = [];
     for (const agent of AGENT_NAMES) {
       const route = await deps.resolveScopeCredential(agent, {
         targetKind: scopeKind, targetRef: target.scopeRef!,
-      }, projectPath);
+      }, target.projectPath ?? "");
       if (!route.ok && route.reason === "access_check_unavailable") {
         throw new PreferenceRouteError(503, "暂时无法确认凭证路由，请稍后重试", "access_check_unavailable");
       }
@@ -342,7 +342,7 @@ export function registerPreferenceRoutes(fastify: FastifyInstance, deps: Prefere
       throw new PreferenceRouteError(403, "需要 GitLab 写权限才能修改运行偏好", "write_scope_required");
     }
     const update = partial ? parseScopedField(request.body) : toPatch(parseBody(request.body));
-    const routes = await scopedProviderRoutes(target, user);
+    const routes = await scopedProviderRoutes(target);
     if (partial && routes.providerRoutedAgents?.some(agent => update.perAgent?.[agent]?.model !== undefined)) {
       throw new PreferenceRouteError(400, "此模型由凭证路由指定，请在凭证绑定中修改", "invalid_request");
     }
@@ -440,7 +440,7 @@ export function registerPreferenceRoutes(fastify: FastifyInstance, deps: Prefere
     fastify.get(prefix, async (request, reply) =>
       guard(reply, async () => {
         const { target, user } = await resolveTarget(request, scopeKind);
-        const routes = await scopedProviderRoutes(target, user);
+        const routes = await scopedProviderRoutes(target);
         return {
           ...toView(target, await store.getRunPreference(target.scope), preferenceFlags()), ...routes,
           ...(scopeKind === "project" && !hasWriteScope(user) ? { readOnly: true } : {}),
@@ -479,11 +479,21 @@ export function registerPreferenceRoutes(fastify: FastifyInstance, deps: Prefere
       }
       const user = requireUser(request);
       const projectId = wantsProject ? parseProjectId(query.projectId) : undefined;
-      const groupPath = wantsGroup ? parseGroupPath(query.groupPath) : undefined;
-      // Each layer is gated on its own: holding Maintainer on some project must
-      // not open an unrelated group's preferences.
-      if (projectId !== undefined) requireLevel(await userAuth.projectAccessLevel(user, projectId));
-      if (groupPath !== undefined) requireLevel(await userAuth.groupAccessLevel(user, groupPath));
+      const requestedGroup = wantsGroup ? parseGroupPath(query.groupPath) : undefined;
+      let groupPath = requestedGroup;
+      if (projectId !== undefined) {
+        // A deep link may carry a stale or unrelated group after a transfer.
+        const parent = groupPathFromProjectPath(await verifiedProjectPath(user, projectId));
+        if (requestedGroup && requestedGroup !== parent) {
+          throw new PreferenceRouteError(403, "所选群组与项目所属群组不一致", "forbidden");
+        }
+        groupPath = parent;
+      }
+      if (groupPath) {
+        const level = await userAuth.groupAccessLevel(user, groupPath);
+        if (requestedGroup) requireLevel(level);
+        else if (level === "unavailable" || level < SCOPE_SETTINGS_ACCESS) groupPath = undefined;
+      }
       return resolveEffectiveLocally(deps, readSystemView, {
         ...(projectId !== undefined ? { projectId } : {}),
         ...(groupPath !== undefined ? { groupPath } : {}),
@@ -666,6 +676,7 @@ function toView(
   return {
     scopeKind: target.scope.scopeKind,
     scopeRef: target.scopeRef,
+    ...(target.projectPath ? { projectPath: target.projectPath } : {}),
     defaultAgent: record?.defaultAgent ?? null,
     perAgent: Object.keys(perAgent).length > 0 ? perAgent : null,
     updatedByUserId: record?.updatedByUserId ?? null,

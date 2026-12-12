@@ -36,7 +36,7 @@ const NO_EFFORT_TIERS_TEXT = "该模型无推理档位";
 const OPENCODE_MODEL_PLACEHOLDER = "例如 github-copilot/claude-fable-5.1（provider/model）";
 const PROVIDER_ROUTED_MODEL_TEXT = "该 Agent 经 Provider 路由，模型由凭证路由的模型映射决定";
 const OPENCODE_MODEL_REQUIRED_TEXT = "opencode 模型为必填项，请使用 provider/model 格式";
-const GROUP_PATH_MISSING_TEXT = "未包含群组层配置（你在父群组上没有查看权限）";
+const GROUP_PATH_MISSING_TEXT = "未包含群组层配置，暂时无法确认父群组的偏好来源";
 const LOADING_TEXT = "正在读取该层的运行偏好…";
 
 /**
@@ -248,7 +248,6 @@ export function RunPreferenceSection({
   scopeLabel,
   showMoreAgents = true,
   providerRoutedAgents,
-  groupPath,
   effortCatalog,
   opencodeCatalog,
   readOnly,
@@ -262,8 +261,6 @@ export function RunPreferenceSection({
   showMoreAgents?: boolean;
   /** System overview; project/group reads carry their own scope-resolved routes. */
   providerRoutedAgents?: readonly AgentName[];
-  /** project: the parent group, so the effective read covers that layer too. */
-  groupPath?: string;
   /**
    * Values the effort control may offer per agent. codex and
    * claude come from the fixed table; opencode's come from the saved model's
@@ -300,7 +297,7 @@ export function RunPreferenceSection({
 
   const scopeKey = `${scope.kind}:${"ref" in scope ? scope.ref : ""}`;
   const effectiveQuery = scope.kind === "project"
-    ? { projectId: scope.ref, ...(groupPath ? { groupPath } : {}) }
+    ? { projectId: scope.ref }
     : scope.kind === "group"
       ? { groupPath: scope.ref }
       : {};
@@ -473,7 +470,7 @@ export function RunPreferenceSection({
               setMoreProjectRows(!moreProjectRows);
             }} disabled={saving}>{moreProjectRows ? "收起其他模型与推理设置" : "其他模型与推理设置"}</button>
         </h3>
-        <p>{scopeDescription(scope.kind, scopeLabel)}</p>
+        <p>{scopeDescription(scope.kind, view.projectPath ?? `#${scope.ref}`)}</p>
         {view.readOnly && <p className="run-pref-note">当前 GitLab 授权为只读，无法修改项目运行偏好。</p>}
         {effective?.groupPathMissing && <p className="run-pref-note warn">{GROUP_PATH_MISSING_TEXT}</p>}
         <GroupRows value={projectField}>{rows}</GroupRows>

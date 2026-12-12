@@ -938,6 +938,24 @@ describe("membership probes issued with the caller's token", () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
+  it("checks project identity and reuses the same project response for inherited membership", async () => {
+    const { auth: userAuth, fetcher } = auth(async url => url.endsWith("/members/all/42")
+      ? Response.json({ access_level: 30 })
+      : Response.json({ id: 7, path_with_namespace: "fe/team/project", permissions: null }));
+    expect(await userAuth.projectAccessWithPath(user, "7")).toEqual({ level: 30, path: "fe/team/project" });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(fetcher.mock.calls[0]![0]).toBe("https://gitlab.example/api/v4/projects/7");
+  });
+
+  it.each([[8, "other/project"], [7, "missing"], [7, "/invalid"]] as const)(
+    "does not bind project 7 to a mismatched identity or incomplete path (%s, %s)", async (id, path) => {
+      const { auth: userAuth } = auth(async () => Response.json({
+        id, path_with_namespace: path, permissions: { project_access: { access_level: 40 } },
+      }));
+      expect(await userAuth.projectAccessWithPath(user, "7")).toEqual({ level: "unavailable" });
+    },
+  );
+
   it("reads the effective group access level and treats a non-member as level zero", async () => {
     const { auth: userAuth } = auth(async (url, init) => {
       expect(url).toContain("/api/v4/groups/fe%2Fplatform/members/all/42");

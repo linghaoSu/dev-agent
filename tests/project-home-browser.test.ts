@@ -29,7 +29,7 @@ const source = { scopeKind: "group", scopeRef: "sample" };
 const since = "2026-10-25T00:00:00.000Z";
 const fieldWrites = [];
 const projectPreference = {
-  scopeKind: "project", scopeRef: "123", defaultAgent: null,
+  scopeKind: "project", scopeRef: "123", projectPath: "sample/moved/project-123", defaultAgent: null,
   perAgent: { codex: { model: null, effort: "high" } }, layeredPreferenceEffective: true,
 };
 const preference = {
@@ -87,7 +87,10 @@ window.fetch = (input, options) => {
     }
     return Promise.resolve(Response.json(projectPreference));
   }
-  if (url.pathname === "/api/preferences/effective") return Promise.resolve(Response.json(preference));
+  if (url.pathname === "/api/preferences/effective") {
+    if (url.searchParams.has("groupPath")) return Promise.resolve(new Response(null, { status: 403 }));
+    return Promise.resolve(Response.json(preference));
+  }
   if (url.pathname === "/api/token-usage") {
     const id = url.searchParams.get("projectId");
     const from = url.searchParams.get("from");
@@ -404,6 +407,8 @@ try {
     const editor = name => panel()?.querySelector('[data-testid="run-preference-' + name + '"]');
     await waitFor(() => location.pathname === path && isTargetPage() && panel() && row("Codex 默认模型")?.textContent.includes("群组 sample"),
       "Missing project source on " + path);
+    if (!panel().textContent.includes("sample/moved/project-123") || panel().textContent.includes("sample/frontend/"))
+      throw new Error("Project settings presented the stale profile or URL label as the save target");
     if (panel().querySelector("input,select") || panel().querySelectorAll("summary").length !== 2)
       throw new Error("Project preferences opened more than the basic rows");
     row("默认 Agent").click();

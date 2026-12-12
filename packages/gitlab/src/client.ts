@@ -1265,17 +1265,21 @@ export class GitLabClient {
    * second call and the fallback is skipped without it.
    */
   async getProjectAccessLevel(projectId: number | string, userId?: number, signal?: AbortSignal): Promise<number> {
-    const response = await this.request(`/projects/${encodeURIComponent(String(projectId))}`, { signal });
-    const project = await response.json() as GitLabProjectPermissions;
+    return (await this.getProjectWithAccessLevel(projectId, userId, signal)).level;
+  }
+
+  /** Reuse the membership read for callers that also need the current namespace. */
+  async getProjectWithAccessLevel(projectId: number | string, userId?: number, signal?: AbortSignal) {
+    const project = await this.getProject(projectId, signal);
     const fromPermissions = Math.max(
       project.permissions?.project_access?.access_level ?? 0,
       project.permissions?.group_access?.access_level ?? 0,
     );
     // Only a zero is ambiguous: any positive level is already the real answer,
     // and paying a second request for it would double the cost of every check.
-    if (fromPermissions > 0 || userId === undefined) return fromPermissions;
+    if (fromPermissions > 0 || userId === undefined) return { project, level: fromPermissions };
     const member = await this.getProjectMemberAll(projectId, userId, signal);
-    return member?.access_level ?? 0;
+    return { project, level: member?.access_level ?? 0 };
   }
 
   async getProjectMemberAccessLevel(projectId: number | string, userId: number): Promise<number> {
