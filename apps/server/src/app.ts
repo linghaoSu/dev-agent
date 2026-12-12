@@ -442,7 +442,7 @@ export async function createServerApp({
     resolveSystemCredentialRoute, systemCredentialRoutes, verifyCredentialById, runNativeProbe,
   });
 
-  registerApprovalRoutes(fastify, { config, store, plannotatorProxy, hasProjectAccess, filterByProjectAccess, taskApiOptions });
+  registerApprovalRoutes(fastify, { config, store, userAuth, plannotatorProxy, hasProjectAccess, taskApiOptions });
 
   registerTaskDetailRoutes(fastify, {
     config, store, sessions,

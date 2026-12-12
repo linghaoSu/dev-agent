@@ -14,7 +14,7 @@ const esbuild = createRequire(require.resolve("../apps/web/node_modules/vite/pac
 const chrome = process.env.WEBTTY_TEST_CHROMIUM;
 const visualRoot = process.env.CONSOLE_VISUAL_ARTIFACTS;
 
-async function captureQueue(profile: string, root: string, scenario: "starred" | "all" | "empty"): Promise<void> {
+async function captureQueue(profile: string, root: string, scenario: "starred" | "all" | "empty" | "attention" | "attention-task"): Promise<void> {
   const empty = scenario === "empty";
   const prefix = scenario === "starred" ? "" : `${scenario}-`;
   const [port] = (await readFile(path.join(profile, "DevToolsActivePort"), "utf8")).split("\n");
@@ -41,6 +41,21 @@ async function captureQueue(profile: string, root: string, scenario: "starred" |
   const directory = path.join(root, "queue");
   await mkdir(directory, { recursive: true });
   try {
+    if (scenario === "attention-task") {
+      await cdp("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+      const state = await cdp("Runtime.evaluate", { awaitPromise: true, returnByValue: true, expression: `
+        new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
+          const detail = document.querySelector('.detail-panel .detail-title');
+          const queue = document.querySelector('.queue-panel');
+          const back = document.querySelector('.task-mobile-return');
+          resolve(innerWidth === 390 && detail.textContent.includes('支持按租户限流') && detail.getBoundingClientRect().width > 0 &&
+            getComputedStyle(queue).display === 'none' && back.getBoundingClientRect().width > 0);
+        }))))` });
+      if ((state.result as { value?: boolean }).value !== true) throw new Error("The selected authorization wait detail was not visible at 390px");
+      const screenshot = await cdp("Page.captureScreenshot", { format: "png", fromSurface: true });
+      await writeFile(path.join(directory, "attention-task-narrow.png"), Buffer.from(String(screenshot.data), "base64"));
+      return;
+    }
     const frames = [];
     for (const [name, width, height] of [["desktop", 1440, 900], ["narrow", 390, 844]] as const) {
       await cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
@@ -53,23 +68,37 @@ async function captureQueue(profile: string, root: string, scenario: "starred" |
           const run = panel.querySelector('[data-task-id="gallery-review"]');
           const view = panel.querySelector('[data-task-id="gallery-view"]');
           const activeRun = run?.getBoundingClientRect();
+          const table = panel.querySelector('.task-table');
+          const tableScrollbar = table.offsetWidth - table.clientWidth;
           const flow = ${empty} ? { empty: Boolean(panel.querySelector('.queue-empty')), bottomGap: Math.round(innerHeight - bounds.bottom) }
             : { topbarGap: Math.round(topbar.top - nav.bottom),
             runIconX: Math.round(run.querySelector('.queue-object-status').getBoundingClientRect().x),
             viewIconX: Math.round(view.querySelector('.queue-object-status').getBoundingClientRect().x),
             nestedGap: Math.round(view.nextElementSibling.getBoundingClientRect().top - view.getBoundingClientRect().bottom),
-            selectedRun: [Math.round(activeRun.x - bounds.x), Math.round(bounds.right - activeRun.right)],
+            selectedRun: [Math.round(activeRun.x - bounds.x), Math.round(bounds.right - tableScrollbar - activeRun.right)],
+            tableScrollbar,
             selected: run.getAttribute('aria-current') };
+          const drawer = panel.querySelector('.queue-attention');
+          const caption = panel.querySelector('.queue-caption');
           resolve({ viewport: [innerWidth, innerHeight], documentWidth: document.documentElement.scrollWidth,
             queue: [bounds.x, bounds.y, bounds.width, bounds.height], scopes: [...panel.querySelectorAll('[aria-label="任务项目范围"] button')].map(e => [e.textContent, e.getAttribute('aria-pressed')]),
             groups: [...panel.querySelectorAll('.queue-object-grid.group-parent')].map(e => [e.innerText, e.getAttribute('aria-expanded'), e.classList.contains('contains-current')]),
             nested: [...panel.querySelectorAll('.nested-view-row')].map(e => [e.innerText, Math.round(e.getBoundingClientRect().y)]),
-            attention: panel.querySelector('.queue-attention-toggle').innerText, flow });
+            attention: panel.querySelector('.queue-attention-toggle').innerText, flow,
+            drawer: drawer && { belowCaption: drawer.previousElementSibling === caption && drawer.getBoundingClientRect().top >= caption.getBoundingClientRect().bottom,
+              scroll: drawer.parentElement.classList.contains('task-table'),
+              insideViewport: drawer.getBoundingClientRect().right <= innerWidth && document.documentElement.scrollWidth <= innerWidth,
+              groups: [...drawer.querySelectorAll('h3')].map(h => h.textContent) } });
         }))))` });
       const observation = (dom.result as { value?: {
-        flow: { topbarGap: number; runIconX: number; viewIconX: number; nestedGap: number; selectedRun: [number, number]; selected: string | null;
+        flow: { topbarGap: number; runIconX: number; viewIconX: number; nestedGap: number; selectedRun: [number, number]; tableScrollbar?: number; selected: string | null;
           empty?: boolean; bottomGap?: number };
+        drawer?: { belowCaption: boolean; scroll: boolean; insideViewport: boolean; groups: string[] };
       } }).value;
+      if (scenario === "attention" && (!observation?.drawer?.belowCaption || !observation.drawer.scroll ||
+          !observation.drawer.insideViewport || observation.drawer.groups.length !== 2)) {
+        throw new Error(`Task attention did not fit below the queue columns: ${JSON.stringify(observation?.drawer)}`);
+      }
       if (empty) {
         const flow = observation?.flow;
         if (!flow?.empty || Math.abs(flow.bottomGap ?? Infinity) > 2) {
@@ -118,6 +147,7 @@ const run = (id, day, status, target) => {
 const recent = run("mr-latest", "05", "COMPLETED", { mergeRequest: mr });
 const older = run("mr-older", "01", "FAILED", { mergeRequest: mr });
 const issueRun = run("issue-latest", "03", "FAILED", { issue });
+const pendingOwn = { ...run("pending-own", "07", "PENDING", { issue: { iid: 12, title: "Own GitLab wait" } }), trigger: "ISSUE_ASSIGNED_PLAN" };
 const nested = { ...run("review-view", "06", "COMPLETED", { mergeRequest: mr }), trigger: "MR_REVIEW_VIEW" };
 const comparison = { ...run("review-comparison", "06", "COMPLETED", { mergeRequest: mr }), trigger: "MR_REVIEW_VIEW_COMPARE" };
 // Starred queue scenario from the locked Open Design reference (796f7849).
@@ -166,8 +196,9 @@ const summaries = (filter) => {
 };
 const plan = {
   id: "own-plan", type: "issue", approvalStatus: "PENDING", project: projectData, task: issueRun,
+  createdAt: recent.createdAt, updatedAt: recent.updatedAt,
   target: { kind: "issue", iid: 11, title: "Own plan" }, links: { planArchiveUrl: "/web/plans/own-plan" },
-  needsYourReview: true,
+  canReview: true, needsYourReview: true,
 };
 let detailUnavailable = false;
 let queueUnavailable = false;
@@ -183,9 +214,17 @@ window.fetch = (input, options) => {
     projectIds: scopeScenario?.stars ?? (visualScenario ? [201, 202, 203] : [123]),
   }));
   if (url.pathname === "/api/approvals") return Promise.resolve(Response.json({
-    approvals: [plan, { ...plan, id: "other-plan", needsYourReview: false, target: { ...plan.target, title: "Other plan" } }],
+    approvals: visualScenario ? [
+      { ...plan, id: "fix-plan", project: frontend, type: "merge_request", target: { kind: "merge_request", iid: 205, title: "修复计划" } },
+      { ...plan, id: "issue-plan", project: admin, target: { kind: "issue", iid: 88, title: "表单校验计划" } },
+    ] : [plan,
+      { ...plan, id: "other-plan", needsYourReview: false, target: { ...plan.target, title: "Other plan" } },
+      { ...plan, id: "reader-plan", canReview: false, needsYourReview: false, target: { ...plan.target, title: "Read-only plan" } }],
+    authorizationWaits: visualScenario ? [{ taskId: galleryBlocked.id, project: gateway, title: blockedTitle, waitingSince: galleryBlocked.createdAt }]
+      : [{ taskId: pendingOwn.id, project: projectData, title: pendingOwn.issue.title, waitingSince: pendingOwn.createdAt }],
   }));
   if (url.pathname === "/api/task-groups/locate") {
+    if (url.searchParams.get("task") === pendingOwn.id) return Promise.resolve(Response.json({ rowTaskId: pendingOwn.id, group: null }));
     const groupKey = visualScenario ? "mr:203:205" : "mr:123:10";
     return Promise.resolve(Response.json({ groupKey, rowTaskId: visualScenario ? galleryReview.id : recent.id,
       group: summaries(null).find((group) => group.key === groupKey) }));
@@ -210,7 +249,7 @@ window.fetch = (input, options) => {
     return Promise.resolve(Response.json({ tasks }));
   }
   if (url.pathname.startsWith("/api/tasks/")) {
-    const task = [recent, older, issueRun, nested, comparison, ...gallery.flat(), galleryView, galleryCompare].find((item) => url.pathname.endsWith("/" + item.id));
+    const task = [recent, older, issueRun, pendingOwn, nested, comparison, ...gallery.flat(), galleryView, galleryCompare].find((item) => url.pathname.endsWith("/" + item.id));
     if (task === galleryRunning) {
       runningDetailReads += 1;
       if (detailUnavailable) return Promise.resolve(new Response(null, { status: 503 }));
@@ -295,6 +334,26 @@ try {
   document.querySelector(".queue-attention-toggle").click();
   await waitFor(() => link("Own plan"), "Personal pending plan did not appear");
   const ownAttention = link("Own plan").getAttribute("href") === "/web/plans/own-plan" && !link("Other plan");
+  const detailLink = link("Own GitLab wait");
+  const reauthorize = new URL(link("重新授权").href);
+  const authWait = detailLink.getAttribute("href") === "/tasks?task=pending-own&project=123" &&
+    reauthorize.pathname === "/api/auth/gitlab/start" && reauthorize.searchParams.get("returnTo") === detailLink.getAttribute("href") &&
+    detailLink.querySelector("time")?.dateTime === pendingOwn.createdAt;
+  [...document.querySelectorAll('[aria-label="待处理事项范围"] button')].find((button) => button.textContent === "全部人").click();
+  await waitFor(() => link("Other plan"), "Broader attention scope did not reveal an actionable plan");
+  const allAttention = !link("Read-only plan") && document.querySelector(".queue-attention-toggle strong").textContent === "3";
+  const scopedReview = location.search;
+  detailLink.click();
+  await waitFor(() => new URL(location.href).searchParams.get("task") === pendingOwn.id &&
+    new URL(location.href).searchParams.get("project") === "123", "Opening the scoped wait lost its project");
+  history.back();
+  await waitFor(() => location.search === scopedReview && document.querySelector('.queue-attention-close'),
+    "Returning from the scoped wait lost the selected review");
+  const closeAttention = document.querySelector('.queue-attention-close');
+  closeAttention.focus();
+  closeAttention.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  await waitFor(() => !document.querySelector('.queue-attention') && document.activeElement?.classList.contains("queue-attention-toggle"),
+    "Escape did not close the drawer and return focus");
   filter("失败").click();
   await waitFor(() => location.search.includes("task=mr-older") && document.querySelector('[data-task-id="mr-older"]')?.getAttribute("aria-current") === "true", "Filter did not choose an older matching run of the same MR");
   const failed = parents().map((row) => [row.querySelector(".queue-object-id").textContent, row.querySelector(".queue-object-count").textContent]);
@@ -329,6 +388,23 @@ try {
   }
   const visual = await fetch("/queue-capture");
   if (!visual.ok) throw new Error(await visual.text());
+  document.querySelector('button[aria-label="刷新"]').click();
+  document.querySelector(".queue-attention-toggle").click();
+  await waitFor(() => link("修复计划") && link("表单校验计划") && link("重新授权"), "The visual drawer did not load both source categories");
+  const visualAttention = await fetch("/queue-capture/attention");
+  if (!visualAttention.ok) throw new Error(await visualAttention.text());
+  const globalWait = document.querySelector('.queue-attention a[href="/tasks?task=gallery-blocked"]');
+  const globalReturn = new URL(link("重新授权").href).searchParams.get("returnTo");
+  if (!globalWait || globalReturn !== globalWait.getAttribute("href")) throw new Error("Global wait target and OAuth return location disagree");
+  globalWait.click();
+  await waitFor(() => new URL(location.href).searchParams.get("task") === galleryBlocked.id &&
+    !new URL(location.href).searchParams.has("project") &&
+    document.querySelector(".tasks-body.mobile-detail-open .detail-title")?.textContent.includes("支持按租户限流"),
+    "Opening a global wait did not open its selected detail on narrow screens");
+  const attentionTask = await fetch("/queue-capture/attention-task");
+  if (!attentionTask.ok) throw new Error(await attentionTask.text());
+  document.querySelector(".task-mobile-return").click();
+  document.querySelector(".queue-attention-close").click();
   parents()[0].click();
   await waitFor(() => location.search.includes("task=gallery-running") && runningDetailReads > 0, "Running task detail did not load");
   if (!document.querySelector(".tasks-body.mobile-detail-open")) throw new Error("A single-run target did not open its detail");
@@ -411,7 +487,8 @@ try {
   if (scope() !== null || headReads.some(([name, starred]) => name === "failed-stars" && !starred)) {
     throw new Error("A failed request changed the project scope");
   }
-  await send({ checkedDefaultScope: true, issue: issueLink, mergeRequest, initial, failed, ownAttention, emptyStatus, empty, requests, recoveredDetail, queueErrorPreserved });
+  await send({ checkedDefaultScope: true, issue: issueLink, mergeRequest, initial, failed, ownAttention, allAttention, authWait,
+    emptyStatus, empty, requests, recoveredDetail, queueErrorPreserved });
 } catch (error) {
   await send({ error: error.stack ?? String(error) });
 }
@@ -435,9 +512,10 @@ it.skipIf(!chrome)("opens the latest issue and MR tasks and isolates empty proje
       response.writeHead(200, { "content-type": "text/css" }).end(stylesheet);
     } else if (request.url === "/logo.svg" || request.url === "/logo-dark.svg") {
       response.writeHead(200, { "content-type": "image/svg+xml" }).end(request.url === "/logo.svg" ? lightLogo : darkLogo);
-    } else if (request.url === "/queue-capture" || request.url === "/queue-capture/empty" || request.url === "/queue-capture/all") {
+    } else if (request.url === "/queue-capture" || request.url === "/queue-capture/empty" || request.url === "/queue-capture/all" || request.url === "/queue-capture/attention" || request.url === "/queue-capture/attention-task") {
       try {
-        const scenario = request.url.endsWith("/empty") ? "empty" : request.url.endsWith("/all") ? "all" : "starred";
+        const scenario = request.url.endsWith("/empty") ? "empty" : request.url.endsWith("/all") ? "all"
+          : request.url.endsWith("/attention") ? "attention" : request.url.endsWith("/attention-task") ? "attention-task" : "starred";
         if (visualRoot) await captureQueue(profile, visualRoot, scenario);
         response.writeHead(204).end();
       } catch (error) {
@@ -475,6 +553,8 @@ it.skipIf(!chrome)("opens the latest issue and MR tasks and isolates empty proje
       initial: ["MR !10", "Issue #10"],
       failed: [["Issue #10", "1 次"], ["MR !10", "1 次"]],
       ownAttention: true,
+      allAttention: true,
+      authWait: true,
       emptyStatus: true,
       empty: true,
       recoveredDetail: true,
