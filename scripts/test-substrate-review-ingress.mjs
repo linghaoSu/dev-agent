@@ -9,6 +9,8 @@ import { setTimeout as delay } from "node:timers/promises";
 
 const discovery = "/internal/substrate/run/input";
 const run = "/internal/substrate/runs/receipt-fixture";
+const gitCandidate = run + "/git-candidate";
+const gitCandidateBodyLimit = Math.ceil(8 * 1024 * 1024 * 4 / 3) + 2048;
 const model = "/internal/substrate/model/v1/responses";
 const claude = "/internal/substrate/claude/v1/messages";
 const sessionBoot = "/internal/substrate/session/bootstrap";
@@ -26,6 +28,9 @@ const upstream = createServer((request, response) => {
     const { url, method, headers } = request;
     received.push({ url, method, authorization: headers.authorization, bodyBytes });
     if (headers.authorization !== authorization) return response.writeHead(401).end();
+    if (url === gitCandidate) {
+      return response.writeHead(headers["x-dev-agent-manager-signature"] === "synthetic-signature" ? 204 : 403).end();
+    }
     if (url === model || url === sessionModel || url === claude) {
       response.writeHead(200, { "content-type": "text/event-stream" });
       response.write("data: first\n\n");
@@ -83,7 +88,19 @@ http {
   assert.equal((await call(indexResult, { method: "PUT", headers, body: "a".repeat(10 * 1024 * 1024) })).status, 204);
   assert.equal(received.at(-1)?.bodyBytes, 10 * 1024 * 1024);
   assert.equal((await call(indexInput)).status, 401);
+  const candidateHeaders = { ...headers, "x-dev-agent-manager-signature": "synthetic-signature" };
+  assert.equal((await call(gitCandidate, { method: "PUT", headers: candidateHeaders,
+    body: "a".repeat(gitCandidateBodyLimit) })).status, 204);
+  assert.deepEqual(received.at(-1), { url: gitCandidate, method: "PUT", authorization, bodyBytes: gitCandidateBodyLimit });
+  assert.equal((await call(gitCandidate, { method: "PUT", headers })).status, 403);
+  assert.equal((await call(gitCandidate, { method: "PUT" })).status, 401);
   const calls = received.length;
+  assert.equal((await call(gitCandidate, { headers: candidateHeaders })).status, 404);
+  assert.equal((await call(gitCandidate, { method: "PUT", headers: candidateHeaders,
+    body: "a".repeat(gitCandidateBodyLimit + 1) })).status, 413);
+  assert.equal((await call(gitCandidate + "/other", { method: "PUT", headers: candidateHeaders })).status, 404);
+  assert.equal((await call(gitCandidate.replace("receipt-fixture", "r".repeat(129)),
+    { method: "PUT", headers: candidateHeaders })).status, 404);
   for (const url of ["/internal/substrate", "/internal/substrate/admin", run + "/secret", model + "/", claude, claude + "/", claude + "/list", sessionBoot + "/other", sessionModel + "/", "/internal/substrate/session",
     "/internal/substrate/session/input", run.replace("receipt-fixture", "r".repeat(129)) + "/input"]) {
     assert.equal((await call(url, { headers })).status, 404);
