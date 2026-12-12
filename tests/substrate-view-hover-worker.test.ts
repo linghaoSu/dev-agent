@@ -190,7 +190,8 @@ it("warm-prepares both languages under the same mixed task without requesting a 
   const ports = { containers: { cancellable: () => ({ run: vi.fn(), kill: vi.fn() }) } } as unknown as ModulePorts;
   expect(await handler.run(ctx, ports)).toEqual({ status: "COMPLETED", log: "Go / Vue 依赖缓存已保存（3 处）" });
   for (const prepare of [go, vue]) {
-    expect(prepare).toHaveBeenCalledExactlyOnceWith(ctx, expect.objectContaining({ baseSha, startSha, budgetMs: expect.any(Number) }));
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(prepare).toHaveBeenCalledWith(ctx, expect.objectContaining({ baseSha, startSha, budgetMs: expect.any(Number) }));
   }
   expect(lane.run).not.toHaveBeenCalled();
   expect(ctx.snapshotWorkspace).not.toHaveBeenCalled();
