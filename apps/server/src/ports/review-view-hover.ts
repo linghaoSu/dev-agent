@@ -18,7 +18,7 @@ export interface SubstrateViewHoverInput {
   headSha: string;
   baseSha: string;
   targets: NativeHoverTarget[];
-  preparedGoCache?: { startSha: string; dependencyDigest: string };
+  preparedCache?: { language: "go" | "vue"; startSha: string; dependencyDigest: string };
   maxTokensPerFile: number;
   fullFileMaxLines: number;
   budgetMs: number;

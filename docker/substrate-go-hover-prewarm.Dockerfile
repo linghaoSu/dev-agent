@@ -29,6 +29,7 @@ COPY --from=build /src /opt/ci-agent-goindex
 COPY docker/substrate-go-hover/ /opt/go-hover/
 COPY --from=bundle /out/go-hover-actor.mjs /opt/go-hover/actor.mjs
 FROM workload AS durable
+COPY docker/substrate-review/hover-cache-entry.mjs /opt/go-hover/hover-cache-entry.mjs
 ENTRYPOINT ["node", "/opt/go-hover/cache-entry.mjs"]
 
 FROM workload AS default-runner

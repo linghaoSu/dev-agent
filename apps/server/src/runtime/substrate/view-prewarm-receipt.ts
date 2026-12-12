@@ -88,7 +88,6 @@ export class SubstrateViewPrewarmReceipts {
       if (!row) return "missing";
       const { headSha, baseSha, startSha } = row.ledger.input;
       if (headSha !== received.headSha || baseSha !== received.baseSha || startSha !== received.startSha) return "invalid";
-      if (dependencyDigest && row.ledger.input.language !== "go") return "invalid";
       const result = { status, preparedRoots, ...(dependencyDigest && { dependencyDigest }) };
       if (row.ledger.result) return isDeepStrictEqual(row.ledger.result, result) ? "accepted" : "conflict";
       await tx.$executeRaw(Prisma.sql`UPDATE "Task"

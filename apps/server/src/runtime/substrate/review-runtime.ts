@@ -95,6 +95,7 @@ function viewHoverActorPlan(control: Control, atespace: string, options: Substra
     goNetwork: options.language === "go" ? goNetwork : undefined,
     durableGoCache: Boolean(options.durableGoCache),
     vueRegistry: options.language === "vue" ? options.vueRegistry : undefined,
+    durableVueCache: Boolean(options.durableVueCache),
   });
   return {
     repositoryOrigin: gitlab.origin,
@@ -298,15 +299,18 @@ export async function loadSubstrateRuntime(input: {
     const viewHoverReceipts = hoverPlan && input.hoverProtocol && new SubstrateViewHoverReceipts(input.db, hoverPlan.repositoryOrigin, input.hoverProtocol);
     const viewPrewarmReceipts = viewHover && hoverPlan && (viewHover.language === "go" || viewHover.language === "vue")
       ? new SubstrateViewPrewarmReceipts(input.db, hoverPlan.repositoryOrigin) : undefined;
-    const goCacheNetwork = viewHover?.durableGoCache && hoverPlan && input.goHoverNetwork;
+    const cacheOptions = viewHover?.durableGoCache ?? viewHover?.durableVueCache;
+    const go = input.goHoverNetwork;
+    const registry = viewHover?.durableVueCache ? URL.parse(viewHover.vueRegistry ?? "")?.href : undefined;
+    const cacheNetwork = viewHover?.durableGoCache && go ? [go.goProxy, go.goSumDb] : registry ? [registry] : undefined;
     const nativeViewHover = viewHover && hoverPlan && viewHoverReceipts && new SubstrateViewHoverDispatcher({
       project: viewHover.project, language: viewHover.language, gitlab: input.gitlab, gitlabBaseUrl: input.gitlabBaseUrl,
       receipts: viewHoverReceipts, prewarmReceipts: viewPrewarmReceipts, runs, actors, plan: hoverPlan.plan,
-      ...(goCacheNetwork && viewHover.durableGoCache && { preparedCache: {
+      ...(cacheNetwork && cacheOptions && { preparedCache: {
         publisher: new SubstrateHoverCachePublisher(cacheStore, control), store: cacheStore,
         templateUid: hoverPlan.identity, imageDigest: viewHover.image.split("@sha256:")[1]!,
-        preparerDigest: viewHover.durableGoCache.preparerDigest,
-        networkDigest: createHash("sha256").update(JSON.stringify([goCacheNetwork.goProxy, goCacheNetwork.goSumDb])).digest("hex"),
+        preparerDigest: cacheOptions.preparerDigest,
+        networkDigest: createHash("sha256").update(JSON.stringify(cacheNetwork)).digest("hex"),
       } }),
     });
     return {

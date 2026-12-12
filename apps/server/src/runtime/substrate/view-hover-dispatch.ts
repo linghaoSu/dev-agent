@@ -17,7 +17,7 @@ interface DispatchDeps {
   language?: "ts" | "go" | "vue";
   gitlabBaseUrl: string;
   gitlab: Pick<GitLabClient, "getProject" | "getMergeRequest">;
-  receipts: Pick<SubstrateViewHoverReceipts, "stage" | "read"> & Partial<Pick<SubstrateViewHoverReceipts, "preparedGoDigest">>;
+  receipts: Pick<SubstrateViewHoverReceipts, "stage" | "read"> & Partial<Pick<SubstrateViewHoverReceipts, "preparedDependencyDigest">>;
   prewarmReceipts?: Pick<SubstrateViewPrewarmReceipts, "stage" | "read">;
   preparedCache?: {
     publisher: Pick<SubstrateHoverCachePublisher, "publish">;
@@ -82,7 +82,7 @@ export class SubstrateViewHoverDispatcher implements NativeViewHoverPort {
         templateUid ??= await preparedCache.templateUid(signal);
         const source = await publisher.publish({
           producer: prior, runOwner, templateUid, expiresAt: new Date(Date.now() + 60 * 60_000),
-          scope: { projectId: project.id, projectPath: project.pathWithNamespace, language: "go",
+          scope: { projectId: project.id, projectPath: project.pathWithNamespace, language,
             headSha: staged.headSha, baseSha: staged.baseSha, startSha: staged.startSha,
             dependencyDigest, imageDigest, preparerDigest, networkDigest },
           verifyPreparedClaim: async () => (await prewarmReceipts.read(claim, runId))?.result?.dependencyDigest === dependencyDigest,
@@ -105,7 +105,7 @@ export class SubstrateViewHoverDispatcher implements NativeViewHoverPort {
   async run(...[context, input]: Parameters<NativeViewHoverPort["run"]>): ReturnType<NativeViewHoverPort["run"]> {
     const { task, runOwner } = context;
     const claim = { taskId: task.id, runOwner };
-    const { receipts, gitlab, project, actors, runs, preparedCache } = this.deps;
+    const { receipts, gitlab, project, actors, runs, preparedCache, language } = this.deps;
     const { diff, targets, budgetMs, ...options } = input;
     const signal = AbortSignal.any([context.signal, AbortSignal.timeout(budgetMs)]);
     if (!this.supports(task) || !task.mergeRequest || task.headSha !== diff.headSha) throw new Error("Hover task is outside native scope");
@@ -135,13 +135,13 @@ export class SubstrateViewHoverDispatcher implements NativeViewHoverPort {
         if (!plan) {
           const refs = mergeRequest.diff_refs;
           let sourceCache = prior?.sourceCache;
-          if (!prior && preparedCache?.store && refs?.head_sha === diff.headSha && refs.base_sha === diff.baseSha
+          if (!prior && (language === "go" || language === "vue") && preparedCache?.store && refs?.head_sha === diff.headSha && refs.base_sha === diff.baseSha
             && (refs.start_sha ?? refs.base_sha) === diff.startSha) {
-            const dependencyDigest = await receipts.preparedGoDigest?.(claim, runId, diff);
+            const dependencyDigest = await receipts.preparedDependencyDigest?.(claim, runId, language, diff);
             if (dependencyDigest) {
               const { imageDigest, preparerDigest, networkDigest } = preparedCache;
               const key = hoverPreparedCacheKey({ projectId: project.id, projectPath: project.pathWithNamespace,
-                language: "go", baseSha: diff.baseSha, startSha: diff.startSha, headSha: diff.headSha,
+                language, baseSha: diff.baseSha, startSha: diff.startSha, headSha: diff.headSha,
                 dependencyDigest, imageDigest, preparerDigest, networkDigest });
               sourceCache = await preparedCache.store.get(key, await preparedCache.templateUid(signal));
             }

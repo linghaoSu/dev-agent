@@ -49,15 +49,17 @@ export function parseSubstrateViewHoverInput(value: unknown, gitlabOrigin: strin
   const repository = URL.parse(value.repositoryUrl);
   if (!repository || repository.protocol !== "https:" || repository.origin !== gitlabOrigin ||
       repository.username || repository.password || repository.search || repository.hash || !repository.pathname.endsWith(".git")) return undefined;
-  let preparedGoCache: SubstrateViewHoverInput["preparedGoCache"];
-  const cache = value.preparedGoCache;
+  let preparedCache: SubstrateViewHoverInput["preparedCache"];
+  const cache = value.preparedCache;
   if (cache !== undefined) {
-    if (!supportsGoHover(value.targets) || !object(cache) || typeof cache.startSha !== "string" || !sha.test(cache.startSha)
+    if (!object(cache) || (cache.language !== "go" && cache.language !== "vue")
+      || !(cache.language === "go" ? supportsGoHover(value.targets) : supportsNativeVueWorkspace(value.targets))
+      || typeof cache.startSha !== "string" || !sha.test(cache.startSha)
       || typeof cache.dependencyDigest !== "string" || !/^[a-f0-9]{64}$/.test(cache.dependencyDigest)) return undefined;
-    preparedGoCache = { startSha: cache.startSha, dependencyDigest: cache.dependencyDigest };
+    preparedCache = { language: cache.language, startSha: cache.startSha, dependencyDigest: cache.dependencyDigest };
   }
   return { runId: value.runId, repositoryUrl: repository.href, headSha: value.headSha, baseSha: value.baseSha,
-    ...(preparedGoCache && { preparedGoCache }),
+    ...(preparedCache && { preparedCache }),
     targets: value.targets, maxTokensPerFile: value.maxTokensPerFile, fullFileMaxLines: value.fullFileMaxLines, budgetMs: value.budgetMs };
 }
 

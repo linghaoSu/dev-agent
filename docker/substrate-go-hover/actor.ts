@@ -69,8 +69,8 @@ try {
     try {
       const work = async () => {
         const remaining = () => Math.floor(input.budgetMs - (performance.now() - start));
-        const restored = input.preparedGoCache;
-        if (restored && !cacheVolume) throw new Error("Missing restored Go dependency volume");
+        const restored = input.preparedCache;
+        if (restored && (restored.language !== "go" || !cacheVolume)) throw new Error("Missing restored Go dependency volume");
         const config = { snapshotRoot: workspace, cache: restored ? cacheVolume! : join(workspace, "go-cache"),
           scratchRoot: workspace, offline: Boolean(restored), tools: "/opt/ci-agent-goindex", proxy: process.env.CI_AGENT_GO_PROXY ?? "",
           sumDb: process.env.CI_AGENT_GO_SUMDB, caFile: process.env.SSL_CERT_FILE };

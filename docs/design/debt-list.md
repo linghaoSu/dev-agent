@@ -7,4 +7,4 @@
 - The same migration registers the trusted review Actor JWT issuer as `runner.substrate.actorJwtIssuer` in `kernel.runner`.
 - The approved Substrate migration keeps new-head reviews explicitly scoped during trial. The private review option belongs to `kernel.runner`, with registry keys `runner.substrate.review.allowUpdatedReview` and `runner.substrate.review.indexImage`.
 - The approved Substrate migration keeps project change notices private and opt-in while the isolated read-only reference is verified. Its profile image fields belong to `kernel.runner` under `runner.substrate.review.changeNotice`.
-- The approved migration includes the Go hover durable cache pilot in `kernel.runner`, registered as `runner.substrate.viewHover.durableGoCache` when the private deployment JSON becomes managed settings.
+- The approved migration includes the Go and Vue hover durable cache pilots in `kernel.runner`, registered as `runner.substrate.viewHover.durableGoCache` and `runner.substrate.viewHover.durableVueCache` when the private deployment JSON becomes managed settings.

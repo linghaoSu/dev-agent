@@ -70,7 +70,8 @@ export class SubstrateViewHoverReceipts {
     });
   }
 
-  async preparedGoDigest(claim: Claim, runId: string, refs: { baseSha: string; startSha: string; headSha: string }) {
+  async preparedDependencyDigest(claim: Claim, runId: string, language: "go" | "vue",
+    refs: { baseSha: string; startSha: string; headSha: string }) {
     const rows = await this.db.$queryRaw<{ digest: string }[]>(Prisma.sql`
       SELECT DISTINCT producer."payloadJson"#>>'{substrateViewPrewarm,result,dependencyDigest}' AS digest
       ${saved}
@@ -81,7 +82,7 @@ export class SubstrateViewHoverReceipts {
       WHERE ${live} AND task.id = ${claim.taskId} AND task."runOwner" = ${claim.runOwner} AND receipt."runId" = ${runId}
         AND view."headSha" = ${refs.headSha} AND view."baseSha" = ${refs.baseSha} AND view."startSha" = ${refs.startSha}
         AND producer.status = 'COMPLETED' AND producer.trigger = 'MR_REVIEW_VIEW_HOVER'
-        AND producer."payloadJson"#>>'{substrateViewPrewarm,input,language}' = 'go'
+        AND producer."payloadJson"#>>'{substrateViewPrewarm,input,language}' = ${language}
         AND producer."payloadJson"#>>'{substrateViewPrewarm,input,baseSha}' = view."baseSha"
         AND producer."payloadJson"#>>'{substrateViewPrewarm,input,startSha}' = view."startSha"
         AND producer."payloadJson"#>>'{substrateViewPrewarm,result,status}' = 'prewarmed'
@@ -105,8 +106,9 @@ export class SubstrateViewHoverReceipts {
         AND producer."payloadJson"#>>'{substrateViewPrewarm,input,baseSha}' = view."baseSha"
         AND producer."payloadJson"#>>'{substrateViewPrewarm,input,startSha}' = view."startSha"
     `;
-    const [row] = await this.db.$queryRaw<{ input: unknown; cacheKey: string | null; startSha: string; dependencyDigest: string | null }[]>(Prisma.sql`
+    const [row] = await this.db.$queryRaw<{ input: unknown; cacheKey: string | null; startSha: string; language: string | null; dependencyDigest: string | null }[]>(Prisma.sql`
       SELECT receipt.input, run."sourceCacheKey" AS "cacheKey", view."startSha" AS "startSha",
+        producer."payloadJson"#>>'{substrateViewPrewarm,input,language}' AS language,
         producer."payloadJson"#>>'{substrateViewPrewarm,result,dependencyDigest}' AS "dependencyDigest"
       ${actorScope(actor, cacheEvidence)} AND receipt.result IS NULL
     `);
@@ -114,7 +116,7 @@ export class SubstrateViewHoverReceipts {
     if (!input || !row?.cacheKey) return input;
     if (!row.dependencyDigest) return undefined;
     return this.protocol.parseInput({
-      ...input, preparedGoCache: { startSha: row.startSha, dependencyDigest: row.dependencyDigest },
+      ...input, preparedCache: { language: row.language, startSha: row.startSha, dependencyDigest: row.dependencyDigest },
     }, this.gitlabOrigin);
   }
 

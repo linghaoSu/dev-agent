@@ -38,7 +38,7 @@ async function readConfig(path: string, maximum: number) {
   return readFile(path, "utf8");
 }
 
-export async function prepareVueWorkspace(options: Options, run: Install = install): Promise<{ roots: string[]; dependencyDigest?: string }> {
+export async function inspectVueWorkspace(options: Options) {
   const registry = URL.parse(options.registry);
   if (!registry || registry.protocol !== "https:" || registry.username || registry.password || registry.search || registry.hash) {
     throw new Error("Native Vue preparation requires an approved HTTPS package registry");
@@ -85,6 +85,11 @@ export async function prepareVueWorkspace(options: Options, run: Install = insta
   const dependencyDigest = options.cacheMode
     ? createHash("sha256").update(JSON.stringify([...descriptors].sort())).digest("hex")
     : undefined;
+  return { roots: [...roots], registry, dependencyDigest };
+}
+
+export async function prepareVueWorkspace(options: Options, run: Install = install): Promise<{ roots: string[]; dependencyDigest?: string }> {
+  const { roots, registry, dependencyDigest } = await inspectVueWorkspace(options);
   if (options.cacheMode === "offline") {
     if (!dependencyDigest || !options.verifyDigest) throw new Error("Restored Vue cache requires a pinned dependency digest");
     options.verifyDigest(dependencyDigest);
@@ -106,5 +111,5 @@ export async function prepareVueWorkspace(options: Options, run: Install = insta
     try { await run(directory, args, env, remaining); }
     catch { throw new Error("Native Vue dependency preparation failed"); }
   }
-  return { roots: [...roots], ...(dependencyDigest && { dependencyDigest }) };
+  return { roots, ...(dependencyDigest && { dependencyDigest }) };
 }
