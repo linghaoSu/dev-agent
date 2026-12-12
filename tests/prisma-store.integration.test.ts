@@ -481,6 +481,31 @@ describePrisma("Substrate review intake receipts", () => {
     await tasks.updateTask(task.id, { status: "SUPERSEDED" });
     expect(await receipts.recordResult(runId, actor, result, proof(raw))).toBe("missing");
   });
+  it.each(["SLASH_FIX", "SLASH_BATCH", "ISSUE_PLANNED_IMPLEMENTATION"] as const)("binds original direct write authority for %s", async trigger => {
+    const db = await freshPrismaClient();
+    const tasks = new PrismaTaskStore(db);
+    const receipts = new SubstrateReviewReceipts(db);
+    const headSha = "d".repeat(40);
+    const user = { gitlabUserId: 79, username: "driver", name: "Driver", email: "driver@example.test" };
+    const project = { id: 1, pathWithNamespace: "sample/project" };
+    const issue = trigger === "ISSUE_PLANNED_IMPLEMENTATION";
+    const task = await tasks.createTask({ trigger, agent: "codex", project, headSha, triggerActor: user,
+      ...(issue ? { issue: { iid: 9, title: "Export" }, payload: { substrateIssueBranch: "main", issueAutomation: { intent: "implementation" } } }
+        : { mergeRequest: { iid: 9, sourceBranch: "topic", targetBranch: "main" }, generation: 1, approvalActor: user,
+          payload: { noPlan: { noteId: "44", headSha, generation: 1 } } }) });
+    await tasks.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00.000Z" });
+    const input = { targetSha: headSha, baseSha: headSha, targetBranch: "main", prompt: "Prepare a candidate",
+      repositoryUrl: "https://git.example.test/sample/project.git", directActorId: 79,
+      ...(issue ? { outputKind: "direct-issue-implementation" as const, issueIid: 9 }
+        : { outputKind: "direct-mr-implementation" as const, sourceBranch: "topic", directNoteId: "44" }) };
+    expect(await receipts.stageInput(task.id, "owner", task.id, { ...input, directActorId: 80 })).toBe(false);
+    expect(await receipts.stageInput(task.id, "owner", task.id, { ...input, targetBranch: "other" })).toBe(false);
+    expect(await receipts.stageInput(task.id, "owner", task.id, input)).toBe(true);
+    expect(await receipts.stagedInput(task.id, "owner", task.id)).toEqual(input);
+    await tasks.updateTask(task.id, { payload: {} });
+    expect(await receipts.stagedInput(task.id, "owner", task.id)).toBeUndefined();
+  });
+
   it.each(["ISSUE_ASSIGNED_PLAN", "ISSUE_PLAN_REVISED"] as const)("requires the pinned Issue and branch claim for %s", async trigger => {
     const db = await freshPrismaClient();
     const tasks = new PrismaTaskStore(db);
