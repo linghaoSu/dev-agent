@@ -83,6 +83,7 @@ window.fetch = (input, options) => {
       const patch = JSON.parse(options.body);
       fieldWrites.push([options.method, patch]);
       projectPreference.perAgent.codex.effort = patch.value;
+      if (fieldWrites.length === 2) projectPreference.layeredPreferenceEffective = false;
     }
     return Promise.resolve(Response.json(projectPreference));
   }
@@ -398,9 +399,10 @@ try {
   document.querySelector('a[href="/profile/123/settings"]').click();
   for (const path of ["/profile/123/settings", "/settings/project"]) {
     const panel = () => document.querySelector('[aria-label="项目运行偏好"]');
+    const isTargetPage = () => path === "/profile/123/settings" ? summary() : document.querySelector("#project-connection");
     const row = label => [...panel().querySelectorAll("summary")].find(item => item.textContent.includes(label));
-    const editor = name => panel().querySelector('[data-testid="run-preference-' + name + '"]');
-    await waitFor(() => location.pathname === path && panel() && row("Codex 默认模型")?.textContent.includes("群组 sample"),
+    const editor = name => panel()?.querySelector('[data-testid="run-preference-' + name + '"]');
+    await waitFor(() => location.pathname === path && isTargetPage() && panel() && row("Codex 默认模型")?.textContent.includes("群组 sample"),
       "Missing project source on " + path);
     if (panel().querySelector("input,select") || panel().querySelectorAll("summary").length !== 2)
       throw new Error("Project preferences opened more than the basic rows");
@@ -425,8 +427,13 @@ try {
     }
     await waitFor(() => !editor("save").disabled, "Project single field did not become saveable");
     editor("save").click();
-    await waitFor(() => panel().textContent.includes("已保存"), "Project field save failed");
-    if (path === "/profile/123/settings") document.querySelector('a[href^="/settings/project?scope=project"]').click();
+    const status = path === "/profile/123/settings" ? "已保存 · 下一次任务启动生效" : "已保存，分层偏好暂未生效";
+    await waitFor(() => panel().querySelector('[role="status"]')?.textContent.includes(status), "Missing " + status);
+    if (path === "/profile/123/settings") {
+      const previous = panel();
+      document.querySelector('a[href^="/settings/project?scope=project"]').click();
+      await waitFor(() => !previous.isConnected, "Profile editor survived project navigation");
+    }
   }
   if (JSON.stringify(fieldWrites) !== JSON.stringify([null, "high"].map(value =>
     ["PATCH", { agent: "codex", field: "effort", value }]))) throw new Error("Project sent an unrelated preference");
@@ -437,7 +444,7 @@ try {
     source: first.textContent.includes("群组 sample"), repositoryRequests, reads: reads.slice(0, entriesBeforeProject),
   }) });
 } catch (error) {
-  await fetch("/receipt", { method: "POST", body: JSON.stringify({ error: String(error) }) });
+  await fetch("/receipt", { method: "POST", body: JSON.stringify({ error: String(error), stack: error.stack, page: location.pathname }) });
 }
 `;
 

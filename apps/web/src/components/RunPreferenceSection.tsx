@@ -366,7 +366,9 @@ export function RunPreferenceSection({
         onSaved?.();
         setFeedback(next.preferenceMirrorFailed
           ? { tone: "err", text: "保存未完成：运行偏好记录写入失败，下一次任务不会使用本次修改" }
-          : { tone: "ok", text: "已保存 · 下一次任务启动生效" });
+          : patch && !next.layeredPreferenceEffective
+            ? { tone: "warn", text: "已保存，分层偏好暂未生效。请联系管理员检查系统偏好同步状态。" }
+            : { tone: "ok", text: "已保存 · 下一次任务启动生效" });
       })
       .catch((caught: unknown) => {
         const text = preferenceErrorMessage(caught);
@@ -435,7 +437,8 @@ export function RunPreferenceSection({
           </div>
           {saved && !patch.value && <small>保存后沿用上层设置</small>}
           {(refusal || feedback) && <span role={refusal || feedback?.tone === "err" ? "alert" : "status"}
-            className={refusal || feedback?.tone === "err" ? "run-pref-note err" : "run-pref-note"}>{refusal ?? feedback?.text}</span>}
+            className={refusal || feedback?.tone === "err" ? "run-pref-note err" :
+              feedback?.tone === "warn" ? "run-pref-note warn" : "run-pref-note"}>{refusal ?? feedback?.text}</span>}
         </div>}
       </GroupEditor>;
     };

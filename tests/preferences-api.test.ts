@@ -726,6 +726,11 @@ describe("preference API — layered-preference flags (P1b-5 D8/D13)", () => {
     const view = (await app.inject({ method: "GET", url: "/api/preferences/project/7" })).json();
     expect(view.layeredPreferenceEffective).toBe(false);
     expect(view.preferenceMirrorDegraded).toBe(true);
+    const updated = await app.inject({
+      method: "PATCH", url: "/api/preferences/project/7", payload: { field: "defaultAgent", value: "claude" },
+    });
+    expect(updated.statusCode).toBe(200);
+    expect(updated.json()).toMatchObject({ defaultAgent: "claude", layeredPreferenceEffective: false, preferenceMirrorDegraded: true });
   });
 
   it("answers 503 default_agent_unavailable, not 500, when the selection cannot persist", async () => {
