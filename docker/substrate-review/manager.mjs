@@ -201,12 +201,15 @@ async function runReview(input, token) {
 
 try {
   const origin = actorOrigin();
-  const token = await provisionToken();
+  const rebaseRole = process.env.CI_AGENT_TRUSTED_REBASE_ROLE === "1";
+  const token = rebaseRole ? undefined : await provisionToken();
   const input = await discoverReview(origin, signal);
+  const rebase = input.outputKind === "rebase";
   const implementation = approvedImplementation(input);
   const issue = input.outputKind === "issue-plan" || input.outputKind === "approved-issue-implementation";
-  if ((input.reviewMode !== undefined && input.reviewMode !== "updated")
-    || (input.outputKind !== undefined && input.outputKind !== "mr-fix-plan" && !issue && !implementation)
+  if (rebaseRole !== rebase || (rebase && (input.workspaceKind !== undefined || input.approvedPlan !== undefined))
+    || (input.reviewMode !== undefined && input.reviewMode !== "updated")
+    || (input.outputKind !== undefined && input.outputKind !== "mr-fix-plan" && !issue && !implementation && !rebase)
     || (input.outputKind !== undefined && input.reviewMode !== undefined)
     || (issue ? !Number.isSafeInteger(input.issueIid) || input.issueIid <= 0 || input.baseSha !== input.targetSha : input.issueIid !== undefined)
     || (implementation && (input.workspaceKind !== undefined || input.baseSha !== input.targetSha
@@ -214,18 +217,27 @@ try {
       || !input.approvedPlan.artifactId || input.approvedPlan.artifactId.length > 128
       || !/^[a-f0-9]{64}$/.test(input.approvedPlan?.planHash ?? "")
       || (issue ? input.sourceBranch !== undefined : typeof input.sourceBranch !== "string" || !input.sourceBranch)))
-    || (!implementation && (input.approvedPlan !== undefined || input.sourceBranch !== undefined))) throw new Error("Invalid manager input");
+    || (!implementation && !rebase && (input.approvedPlan !== undefined || input.sourceBranch !== undefined))) throw new Error("Invalid manager input");
   const key = await managerPrivateKey();
   const { x: publicKey } = createPublicKey(key).export({ format: "jwk" });
   const runPath = `${origin}/internal/substrate/runs/${input.runId}`;
   await poll(() => request(`${runPath}/manager-key`, { method: "PUT", body: { publicKey }, signal,
     codeOnly: true, pending: [404] }), signal);
   let result;
-  try { result = await runReview(input, token); }
+  try {
+    if (rebase) {
+      const { buildCleanRebaseCandidate } = await import("./trusted-rebase.mjs");
+      result = { status: "git-candidate", ...await buildCleanRebaseCandidate(input, keyDirectory, signal) };
+    } else {
+      result = await runReview(input, token);
+    }
+  }
   catch {
-    const cancelSignal = AbortSignal.timeout(5000);
-    await request(`${runnerUrl}/runs/${input.runId}`, { method: "DELETE", signal: cancelSignal, token, codeOnly: true })
-      .catch(() => undefined);
+    if (!rebase) {
+      const cancelSignal = AbortSignal.timeout(5000);
+      await request(`${runnerUrl}/runs/${input.runId}`, { method: "DELETE", signal: cancelSignal, token, codeOnly: true })
+        .catch(() => undefined);
+    }
     if (controller.signal.aborted) throw new Error("Review manager cancelled");
     result = { targetSha: input.targetSha, status: "failed" };
   }
