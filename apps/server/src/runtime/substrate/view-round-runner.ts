@@ -81,7 +81,7 @@ export function nativeViewRoundRunner(deps: NativeViewRounds): AgentRoundRunner 
       if (input.session.kind !== "cold") throw new Error("Native view rounds require a fresh Actor");
       const signal = input.parallel ? AbortSignal.any([deps.signal, input.parallel.signal]) : deps.signal;
       try {
-        const { logs, outcome } = await execute(input.taskView(), input.attempt, signal, input.tokenPhase);
+        const { logs, outcome } = await execute(input.taskView, input.attempt, signal, input.tokenPhase);
         return { logs, outcome, threw: false };
       } catch {
         return { logs: [], outcome: failedOutcome(), threw: true };

@@ -1738,7 +1738,7 @@ export class Worker {
         const files = input.files(taskView);
         const serialized = JSON.stringify(files);
         if (state.persistRedactor.redact(serialized) !== serialized) throw new Error("Native view inputs contain credentials");
-        return substrateReview.dispatchViewRound(taskView, runOwner, view.baseSha, { viewId: view.id, attempt, files }, async () => {
+        return substrateReview.dispatchViewRound!(taskView, runOwner, view.baseSha, { viewId: view.id, attempt, files }, async () => {
           const { prompt, composition, blockTexts } = buildPromptWithComposition(taskView, resolved?.snapshots ?? [], prepared.gitLabContextSnapshot, undefined, undefined, [], {
             projectPrompt, modulePrompts: this.modulePrompts(), roleText: this.roleTexts.get(task.id), projectProfile,
             upstreamImpact: contributions.find(item => item.slot === "upstreamImpact")?.text,
@@ -1775,7 +1775,7 @@ export class Worker {
       stopIfCancelled: async () => { await assertClaim(); },
     });
     const result = await agentHandler.runAgent(
-      this.agentTaskContext(task, runOwner, signal, input.writer), prepared.moduleState, rounds);
+      this.agentTaskContext(task, runOwner, signal, input.writer), prepared.moduleState, rounds, this.preparation.taskHandlers!.ports);
     prepared.moduleState = result.state;
     return result.exitCode;
   }
