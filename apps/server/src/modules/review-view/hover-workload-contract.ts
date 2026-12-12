@@ -45,7 +45,7 @@ export function parseSubstrateViewHoverInput(value: unknown, gitlabOrigin: strin
 
 export function parseSubstrateViewHoverResult(value: unknown, input: SubstrateViewHoverInput) {
   if (!object(value) || value.headSha !== input.headSha || value.baseSha !== input.baseSha) return undefined;
-  if (value.status === "failed" || value.status === "workspace-dependencies-required") return { status: value.status };
+  if (value.status === "failed" || value.status === "workspace-dependencies-required") return { status: value.status } as const;
   if (value.status !== "ready" || !object(value.result)) return undefined;
   const paths = new Set(input.targets.map(target => target.path));
   const { head } = value.result;
