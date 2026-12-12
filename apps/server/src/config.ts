@@ -869,9 +869,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     mrAutoFixDebounceMs: parseNonNegativeInteger(env.MR_AUTO_FIX_DEBOUNCE_MS, 10_000),
     defaultAgent: parseAgent(env.DEFAULT_AGENT),
     secretPatternRedactionEnabled: parseBooleanWithDefault(env.SECRET_PATTERN_REDACTION_ENABLED, true),
-    // Only the main backend picks the runner images: under the 2.9 rollout docker keeps its own (AX tasks read ax.image).
-    runnerImage: (runnerBackend === "ax" ? ax?.image : undefined) ?? env.RUNNER_IMAGE ?? "ci-agent-runner:latest",
-    runnerImages: runnerBackend === "ax" ? undefined : parseAgentMap({
+    runnerImage: env.RUNNER_IMAGE ?? "ci-agent-runner:latest",
+    runnerImages: parseAgentMap({
       codex: env.CODEX_RUNNER_IMAGE,
       claude: env.CLAUDE_RUNNER_IMAGE,
       opencode: env.OPENCODE_RUNNER_IMAGE,
