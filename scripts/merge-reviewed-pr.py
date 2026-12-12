@@ -82,7 +82,9 @@ def check_ci(repo, number):
                      "--json", "name,state,workflow")
     missing = sorted(required - {check["name"] for check in checks})
     require(not missing, "Required checks have not reported: " + ", ".join(missing))
-    require(any(check["name"] == "docs-build" and check["workflow"] == "Documentation" for check in checks),
+    # PRs opened before docs classification moved into CI retain the previous workflow name.
+    require(any(check["name"] == "docs-build" and check["workflow"] in {"CI and release images", "Documentation"}
+                for check in checks),
             "Documentation has not reported its build decision.")
     unsuccessful = sorted({check["name"] for check in checks
                            if check["name"] in required and check["state"] != "SUCCESS"})

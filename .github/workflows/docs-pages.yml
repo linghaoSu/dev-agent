@@ -1,59 +1,21 @@
 name: Documentation
 
 on:
-  pull_request:
-    branches: [main]
-  push:
-    branches: [main]
+  workflow_call:
   workflow_dispatch:
 
 permissions:
   contents: read
 
-concurrency:
-  group: docs-pages-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 jobs:
-  change-scope:
-    uses: ./.github/workflows/change-scope.yml
-
   docs-build:
-    needs: change-scope
-    if: ${{ !cancelled() && needs.change-scope.outputs.docs != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '26'
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - name: Build English and Chinese documentation
-        env:
-          DOCS_BASE_PATH: /${{ github.event.repository.name }}/
-        run: |
-          pnpm docs:build
-          for locale in '' 'zh/'; do
-            for page in index overview guide/getting-started guide/using-dev-agent roadmap operations/deploy operations/agent-addons operations/environment-variables development/index development/pinned-project-workspaces; do
-              test -s "docs/.vitepress/dist/${locale}${page}.html"
-            done
-          done
-      - name: Verify the rendered site under its Pages base path
-        env:
-          SITE_PATH: ${{ github.event.repository.name }}
-        run: |
-          preview="$RUNNER_TEMP/pages-preview"
-          mkdir -p "$preview"
-          ln -s "$GITHUB_WORKSPACE/docs/.vitepress/dist" "$preview/$SITE_PATH"
-          python3 -m http.server 8765 --bind 127.0.0.1 --directory "$preview" > "$RUNNER_TEMP/pages-preview.log" 2>&1 &
-          preview_pid=$!
-          trap 'kill "$preview_pid"' EXIT
-          python3 scripts/verify-published-docs.py "http://127.0.0.1:8765/$SITE_PATH/"
+      - uses: ./.github/actions/docs-build
       - name: Archive the site for publication
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0

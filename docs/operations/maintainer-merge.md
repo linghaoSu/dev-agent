@@ -18,8 +18,14 @@ A bot approval is optional.
 
 The tool reads the checks reported for the current pull request with
 `gh pr checks`. Every context required by the active rulesets for main must
-appear and succeed. The Documentation workflow must also report its
-`docs-build` decision. Other checks may succeed or explicitly report
+appear and succeed. **CI and release images** must also report its
+`docs-build` decision. The tool accepts the earlier **Documentation** check
+for existing PRs. CI classifies the change once for product and documentation
+checks. A PR builds and verifies the site with read-only permissions. Only a
+push to `main` that affects the site invokes the publication workflow
+automatically. Maintainers can also run **Documentation** manually.
+
+Other checks may succeed or explicitly report
 `SKIPPED`, as the Docs build does for changes outside the site inputs.
 Pending, failed, or cancelled checks block the preflight.
 
