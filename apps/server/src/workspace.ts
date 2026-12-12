@@ -1,4 +1,3 @@
-import { assertFixedRevisionProject } from "./fixed-revision-workspace.ts";
 import { chmod, lstat, mkdir, mkdtemp, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import type { Dirent } from "node:fs";
 import path from "node:path";
@@ -269,58 +268,6 @@ export class WorkspaceProvider {
         workspacePath,
         headSha: await revParseHead(workspacePath, auth),
       };
-    } catch (error) {
-      await this.discardIssueWorkspace(workspacePath);
-      throw error;
-    }
-  }
-
-  /**
-   * Phase 2 2.3-3: a read-only snapshot task's own repository (AX workspace source "commits"; ax-workspace-commits.ts):
-   * a fresh `git init` under the task's own directory and the head (`shas[0]`) checked out detached. No remote is
-   * configured, so nothing in it names a place to push; nothing is kept from an earlier preparation.
-   *
-   * Same convention as the Docker side's prepareReviewViewSnapshot (workspace-snapshot.ts): the head must be there or
-   * the preparation fails; any other commit (base, start, the previous view's head) is fetched as far as it can be, and
-   * one that cannot be found is logged, not fatal — the read that needs it reports its own error. Every commit is still
-   * fetched by SHA from the MR's source and target projects only (fetchMergeRequestCommits), and every one fetched is
-   * checked to be a commit.
-   */
-  async prepareMergeRequestCommits(project: ProjectRef, mergeRequest: MergeRequestRef, ownerId: string, shas: readonly string[]): Promise<PreparedWorkspace> {
-    assertFixedRevisionProject(project, mergeRequest);
-    return this.preparePinnedCommits(fixedRevisionWorkspacePath(this.config.workspaceRoot, project.id, ownerId), shas,
-      (workspacePath, sha) => this.fetchMergeRequestCommits(workspacePath, project, mergeRequest, [sha]));
-  }
-
-  private async preparePinnedCommits(workspacePath: string, shas: readonly string[],
-    fetchCommit: (workspacePath: string, sha: string) => Promise<void>,
-    auth = this.preparationGitAuth(),
-  ): Promise<PreparedWorkspace> {
-    const [headSha, ...others] = shas;
-    if (!headSha) throw new Error("commits workspace requires its head");
-    await this.discardIssueWorkspace(workspacePath);
-    try {
-      await mkdir(workspacePath, { recursive: true });
-      const initArgs = auth.isolateConfig ? ["--template="] : [];
-      await runGit(["init", "--quiet", ...initArgs, workspacePath], undefined, auth);
-      const isCommit = (sha: string) => runGit(["cat-file", "-e", `${sha}^{commit}`], workspacePath, auth).then(() => true, () => false);
-      const missing = await this.measureGit("commits_fetch", async () => {
-        await fetchCommit(workspacePath, headSha);
-        if (!await isCommit(headSha)) throw new Error(`commits workspace head ${headSha} is not a commit`);
-        // One fetch per commit: a batch fails as a whole when one of them is gone (a force-pushed old head, say).
-        const unavailable: string[] = [];
-        for (const sha of others) {
-          // Only what is still missing: base and start usually came along with the head's history.
-          if (await isCommit(sha)) continue;
-          await fetchCommit(workspacePath, sha).catch(() => undefined);
-          if (!await isCommit(sha)) unavailable.push(sha);
-        }
-        return unavailable;
-      });
-      if (missing.length > 0) await logWorkspaceGit(`Commits workspace: commits not available: ${missing.join(", ")}`);
-      await runGit(["checkout", "--quiet", "--detach", headSha], workspacePath, auth);
-      if (await revParseHead(workspacePath, auth) !== headSha) throw new Error("commits workspace did not check out its head");
-      return { workspacePath, headSha };
     } catch (error) {
       await this.discardIssueWorkspace(workspacePath);
       throw error;
@@ -1398,11 +1345,6 @@ function isSameProject(left: ProjectRef, right: ProjectRef): boolean {
 
 function hasConflictingProjectIdentity(left: ProjectRef, right: ProjectRef): boolean {
   return (left.id === right.id || left.pathWithNamespace === right.pathWithNamespace) && !isSameProject(left, right);
-}
-
-/** Directory for an MR read snapshot owned by one task. */
-export function fixedRevisionWorkspacePath(root: string, projectId: number, ownerId: string): string {
-  return path.join(root, `${sanitizePathPart(String(projectId))}-${sanitizePathPart(`commits-${ownerId}`)}`);
 }
 
 export function mergeRequestWorkspacePath(root: string, projectId: number, iid: number, generation?: number): string {
