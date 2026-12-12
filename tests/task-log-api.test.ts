@@ -1,5 +1,8 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { parseBrowserBundle, stageBrowserBundle } from "../apps/server/src/runtime/substrate/browser-artifacts.ts";
 import { describe, expect, it, vi } from "vitest";
-import { mkdir, rm, symlink, writeFile } from "node:fs/promises";
+import { readFile, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -460,6 +463,48 @@ describe("task log API presentation", () => {
       await app.close();
     }
   });
+
+  it.skipIf(!process.env.WEBTTY_TEST_CHROMIUM)("serves a real Chromium shot on the completed native task only", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "native-screenshot-"));
+    const store = new InMemoryStore();
+    const task = await store.createTask({
+      trigger: "MR_ASSIGNED_REVIEW", agent: "codex",
+      project: { id: 123, pathWithNamespace: "group/project" },
+      mergeRequest: { iid: 45, sourceBranch: "feature", targetBranch: "main" },
+      payload: { runnerSubstrateReview: true },
+    });
+    const app = await createEnforceServerApp({
+      config: { ...createConfig(), browserArtifactRoot: root },
+      store, queue: createQueue(), runner: createRunner() as unknown as DockerAgentRunner,
+    });
+    try {
+      const file = path.join(root, "page.png");
+      await promisify(execFile)(process.env.WEBTTY_TEST_CHROMIUM!, ["--headless", "--no-sandbox", "--disable-dev-shm-usage",
+        "--window-size=400,320", "--user-data-dir=" + path.join(root, "profile"), "--screenshot=" + file,
+        "data:text/html,<h1>Sample</h1>"], { timeout: 15_000 });
+      const png = await readFile(file);
+      const bundle = parseBrowserBundle({ version: 1, targetSha: "a".repeat(40), operations: [
+        { action: "screenshot", status: "ok", timestamp: new Date().toISOString(), pngBase64: png.toString("base64") },
+      ] });
+      expect(Boolean(bundle)).toBe(true);
+      const staged = await stageBrowserBundle(root, { taskId: task.id, runId: "run-1", actorUid: "actor-1" }, bundle!);
+      try { expect(await staged.commit()).toBe("accepted"); } finally { await staged.dispose(); }
+      await store.updateTask(task.id, { status: "COMPLETED", completedAt: new Date().toISOString() });
+      // A retained Docker task on this MR must not be able to shadow the signed native preview.
+      await mkdir(path.join(root, "mr", "123", "45", task.id), { recursive: true });
+      const detail = await app.inject({ method: "GET", url: "/api/tasks/" + task.id });
+      expect(detail.statusCode).toBe(200);
+      const url = detail.json().browserArtifacts.operations[0].screenshotUrl;
+      expect(url).toContain("/api/tasks/" + task.id + "/browser-artifacts/file");
+      const image = await app.inject({ method: "GET", url });
+      expect(image.statusCode).toBe(200);
+      expect(image.rawPayload.equals(png)).toBe(true);
+      expect((await app.inject({ method: "GET", url: url.replace(task.id, "other") })).statusCode).toBe(404);
+    } finally {
+      await app.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 30_000);
 
   it("returns operationId browser artifact previews and rejects escaped files", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "ci-agent-browser-artifacts-"));
