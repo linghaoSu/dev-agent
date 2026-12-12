@@ -1435,9 +1435,9 @@ export class SessionManager {
     const timer = setInterval(() => {
       if (this.expirySweep !== timer || this.authorizationSweep) return;
       const sweep = (async () => {
-          await this.closeExpired(new Date(), logger).catch(reportScanFailure);
-          await this.revalidateAuthorizations();
-        })()).catch(() => undefined);
+        await this.closeExpired(new Date(), logger).catch(reportScanFailure);
+        await this.revalidateAuthorizations();
+      })().catch(() => undefined);
       this.authorizationSweep = sweep;
       void sweep.finally(() => {
         if (this.authorizationSweep === sweep) this.authorizationSweep = undefined;
