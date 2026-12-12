@@ -82,6 +82,26 @@ describe("authenticated Substrate review intake", () => {
     expect(keys).toHaveBeenCalledTimes(4);
   });
 
+  it("rechecks once if the clock reaches iat between rejection and scheduling", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const signed = await token({ iat: now + 1 });
+    const keys = vi.fn(async () => signing.publicKey);
+    const verify = substrateActorVerifier(issuer, keys);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(now * 1000 + 999);
+    const clock = vi.spyOn(Date, "now").mockReturnValueOnce(now * 1000 + 999).mockImplementationOnce(() => {
+      vi.setSystemTime((now + 1) * 1000);
+      return (now + 1) * 1000;
+    });
+    try {
+      expect(await verify(signed)).toEqual(identity);
+      expect(keys).toHaveBeenCalledTimes(2);
+    } finally {
+      clock.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("never waits on invalid signatures, other claims, or an iat beyond the callback budget", async () => {
     const now = Math.floor(Date.now() / 1000);
     const future = now + 4;

@@ -38,7 +38,9 @@ export function substrateActorVerifier(issuer: string, key?: JWTVerifyGetKey, au
         const iat = error.payload.iat;
         if (typeof iat !== "number" || !Number.isSafeInteger(iat) || iat * 1000 > latest || response?.destroyed) throw error;
         const waitMs = iat * 1000 - Date.now();
-        if (waitMs <= 0 || waitMs > 4500) throw error;
+        if (waitMs > 4500) throw error;
+        // The clock can reach iat between jose's check and this continuation.
+        if (waitMs <= 0) return verify(token);
         const controller = new AbortController();
         const cancel = () => controller.abort();
         response?.once("close", cancel);
