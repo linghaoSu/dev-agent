@@ -3,7 +3,7 @@ import type { GitLabWebhookPayload, SlashCommand } from "@ci-agent/shared";
 
 import { actorIdentityFromOAuth } from "../actor-identity.ts";
 import { emptyPublishedReviewNoteId, isReportedCodexReview, isVerifiedEmptyReviewNote, publishedReviewOAuthCredentialId } from "../review-question/published-review.ts";
-import { axPublicMrQuestionDedupeSuffix, isReportedAxPublicAnswer, type AxPublicMrQuestion } from "../review-question/public-task.ts";
+import { publicMrQuestionDedupeSuffix, isReportedPublicAnswer, type PublicMrQuestion } from "../review-question/public-task.ts";
 import { REVIEW_QUESTION_MAX_LENGTH } from "../review-question-prompt.ts";
 import { isPinnedSubstrateReview } from "../runner-route.ts";
 import { buildProviderRequest, preflightLaunch } from "../task-launch-request.ts";
@@ -116,8 +116,8 @@ export async function queueSubstratePublicMrQuestion(input: Pick<GitLabWebhookRo
   if (owned || command.message.startsWith("approved-terminal-turn=")) {
     return refuse("session_active", "请先在控制台关闭当前终端，再重新发送 /ask。此命令只读取公开评审，不会读取终端会话。");
   }
-  const pin: AxPublicMrQuestion = { reviewTaskId: review.taskId, noteId, gitlabUserId: userId, credentialId: review.credentialId };
-  const previous = tasks.find(task => isReportedAxPublicAnswer(task, scope, pin));
+  const pin: PublicMrQuestion = { reviewTaskId: review.taskId, noteId, gitlabUserId: userId, credentialId: review.credentialId };
+  const previous = tasks.find(task => isReportedPublicAnswer(task, scope, pin));
   if (previous) pin.previousAnswerTaskId = previous.id;
   const triggerActor = actorIdentityFromOAuth(user, input.config.gitlabUrl);
   const explicit = { credentialId: review.credentialId };
@@ -131,7 +131,7 @@ export async function queueSubstratePublicMrQuestion(input: Pick<GitLabWebhookRo
     return refuse("credential_scope_changed", "当前项目无法使用此前评审时本人绑定的 Codex OAuth。请检查凭证绑定后重新发送 /ask。");
   }
   const { task } = await store.tryCreateTask({ project, mergeRequest, headSha, generation, agent: "codex", trigger: "SESSION_ASK",
-    command, triggerActor, dedupeSuffix: axPublicMrQuestionDedupeSuffix(noteId),
+    command, triggerActor, dedupeSuffix: publicMrQuestionDedupeSuffix(noteId),
     payload: { ...route, ...buildProviderRequest(explicit), ...preflight.payload },
   });
   // Both queue adapters deduplicate by task ID. A pending row can survive a failed

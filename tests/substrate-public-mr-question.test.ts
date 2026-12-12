@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { queueSubstratePublicMrQuestion } from "../apps/server/src/http/substrate-public-mr-question.ts";
 import { rerunTask } from "../apps/server/src/http/task-rerun.ts";
-import { matchesAxPublicMrQuestionCommand } from "../apps/server/src/review-question/public-task.ts";
+import { matchesPublicMrQuestionCommand } from "../apps/server/src/review-question/public-task.ts";
 import { GitLabReporter } from "../apps/server/src/reporter.ts";
 import { claimQueuedStatusNoteCreation, drainAxStatusNoteWork, enableAxStatusNoteDrain, ensurePublicQuestionStatusNote } from "../apps/server/src/status-note.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
@@ -335,9 +335,9 @@ describe("Substrate public MR question admission", () => {
 
   it("treats an invalid or edited command as unavailable at writeback", () => {
     const expected = { kind: "ask", message: "what changed?" } as const;
-    expect(matchesAxPublicMrQuestionCommand("/ask what changed?", expected)).toBe(true);
-    expect(matchesAxPublicMrQuestionCommand("/ask", expected)).toBe(false);
-    expect(matchesAxPublicMrQuestionCommand("/ask something else", expected)).toBe(false);
-    expect(matchesAxPublicMrQuestionCommand("/ask --agent missing what changed?", expected)).toBe(false);
+    expect(matchesPublicMrQuestionCommand("/ask what changed?", expected)).toBe(true);
+    expect(matchesPublicMrQuestionCommand("/ask", expected)).toBe(false);
+    expect(matchesPublicMrQuestionCommand("/ask something else", expected)).toBe(false);
+    expect(matchesPublicMrQuestionCommand("/ask --agent missing what changed?", expected)).toBe(false);
   });
 });

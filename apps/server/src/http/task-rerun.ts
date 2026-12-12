@@ -14,7 +14,7 @@ import {
 import { MANUAL_REVIEW_RERUN_REASON, MANUAL_TASK_RERUN_REASON } from "@ci-agent/shared";
 import type { ServerAppDependencies } from "../app.ts";
 import type { AppConfig } from "../config.ts";
-import { axPublicMrQuestionFromTask } from "../review-question/public-task.ts";
+import { publicMrQuestionFromTask } from "../review-question/public-task.ts";
 import { readDockerLiveQuestionPin } from "../runtime/docker/live-question-task.ts";
 import type { PlanRevisionContext, RunnerContextReuse } from "../context-reuse.ts";
 import type { StatusReporter } from "../status-note.ts";
@@ -237,7 +237,7 @@ export async function rerunTask(input: {
   if (!isTerminalTaskStatus(sourceTask.status)) {
     return { statusCode: 409, body: { error: "Task is still active" } };
   }
-  if (axPublicMrQuestionFromTask(sourceTask) || readDockerLiveQuestionPin(sourceTask)) {
+  if (publicMrQuestionFromTask(sourceTask) || readDockerLiveQuestionPin(sourceTask)) {
     return { statusCode: 400, body: { error: "请在当前 MR 重新发送 /ask" } };
   }
   if (!(input.moduleRerunnable(sourceTask.trigger) ?? isRerunnableTaskTrigger(sourceTask.trigger))) {

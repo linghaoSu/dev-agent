@@ -150,7 +150,7 @@ import { GitLabUserAuthUnavailableError, hasReadScope } from "./http/gitlab-user
 import { REPORTER_ACCESS } from "./http/route-access.ts";
 import { readDockerLiveQuestionExecution, readDockerLiveQuestionPin } from "./runtime/docker/live-question-task.ts";
 import type { createDockerLiveQuestionWorker } from "./runtime/docker/live-question-worker.ts";
-import { AX_PUBLIC_MR_QUESTION_EVIDENCE_KEY, axPublicMrQuestionEvidenceHash, axPublicMrQuestionFromTask, matchesAxPublicMrQuestionCommand } from "./review-question/public-task.ts";
+import { PUBLIC_MR_QUESTION_EVIDENCE_KEY, publicMrQuestionEvidenceHash, publicMrQuestionFromTask, matchesPublicMrQuestionCommand } from "./review-question/public-task.ts";
 import type { AxPublishedReviewEvidence } from "./runtime/ax/review/ax-mr-ask-published-review.ts";
 // Type-only: the controlled modules are imported dynamically on the AX path, so
 // a Docker Worker never loads them.
@@ -934,7 +934,7 @@ export class Worker {
     // A saved AX route names a remote sandbox only an AX Worker may touch; a
     // Docker Worker never runs it, and an AX Worker never adopts a RUNNING task
     // that has no route (it would change the backend under a live claim).
-    const liveQuestion = axPublicMrQuestionFromTask(task)?.liveSelection;
+    const liveQuestion = publicMrQuestionFromTask(task)?.liveSelection;
     const savedAxRoute = (liveQuestion && savedRunnerRoute(task) === "ax") || task.runnerExecution?.backend === "ax" ||
       (task.payload as { runnerSandbox?: { backend?: string } } | undefined)?.runnerSandbox?.backend === "ax";
     // 2.9 R2b: with docker as the main backend and RUNNER_AX_PROJECTS set, each task is routed when it is claimed
@@ -1369,7 +1369,7 @@ export class Worker {
     const substrateIssueContext = admitted.substrateReview &&
       (isIssuePlanTask(runnableTask) || isIssueImplementationTask(runnableTask));
     const savedIssueContext = substrateIssueContext ? await this.store.getLatestGitLabContextSnapshotForTask(runnableTask.id) : undefined;
-    const gitLabContextSnapshot = axPublicMrQuestionFromTask(runnableTask) ? undefined
+    const gitLabContextSnapshot = publicMrQuestionFromTask(runnableTask) ? undefined
       : savedIssueContext ?? await this.prepareGitLabContext(runnableTask);
     if (substrateIssueContext && gitLabContextSnapshot?.selector !== "issue-plan") {
       throw new Error("Substrate Issue plan requires its saved GitLab context");
@@ -1455,20 +1455,20 @@ export class Worker {
     }
     let publicAnswerPrompt: string | undefined;
     if (task.trigger === "SESSION_ASK") {
-      const pin = axPublicMrQuestionFromTask(task);
+      const pin = publicMrQuestionFromTask(task);
       if (!pin || pin.liveSelection || gateway !== "codex-native-oauth" || task.command?.kind !== "ask"
         || pin.credentialId !== providerResolvedFromTask(task)?.credentialId || !await this.axAskScopeCurrent(task, runOwner)) {
         throw new Error("Substrate 公开问答的评论、授权或凭证已变更");
       }
       const published = await this.prepareAxAskPublishedReview(task, signal, pin.reviewTaskId);
-      const recorded = axPublicMrQuestionEvidenceHash(task);
+      const recorded = publicMrQuestionEvidenceHash(task);
       if (!published || (recorded && recorded !== published.fingerprint)) throw new Error("公开评审或此前答复已变更");
       const context = await this.loadAxAskContext(task, runOwner, signal);
       publicAnswerPrompt = buildReviewQuestionPrompt(task.command.message, context, published.text, published.previousAnswer);
       if (state.persistRedactor.redact(publicAnswerPrompt) !== publicAnswerPrompt) throw new Error("公开问答中包含敏感信息");
       if (!recorded) {
         const pinned = await this.store.setTaskPayloadKeyIfStatus({ id: task.id, status: "RUNNING", runOwner,
-          key: AX_PUBLIC_MR_QUESTION_EVIDENCE_KEY, value: published.fingerprint });
+          key: PUBLIC_MR_QUESTION_EVIDENCE_KEY, value: published.fingerprint });
         if (!pinned) throw new Error("公开问答在绑定评审意见前失去了任务所有权");
         prepared.executionTask = task = pinned;
       }
@@ -1523,7 +1523,7 @@ export class Worker {
       const current = await this.ensureTaskRunnableForRunner(task, runOwner);
       if (needsCredential) await this.assertCredentialResolutionStillUsable(task, selected);
       if (publicAnswerPrompt !== undefined && (!await this.axAskScopeCurrent(task, runOwner)
-          || axPublicMrQuestionEvidenceHash(current) !== axPublicMrQuestionEvidenceHash(task))) {
+          || publicMrQuestionEvidenceHash(current) !== publicMrQuestionEvidenceHash(task))) {
         throw new Error("公开问答的评论或授权发生变化");
       }
       return current;
@@ -2311,19 +2311,19 @@ export class Worker {
           if (executionTask.command?.kind !== "ask" || !usesOAuth) {
             throw new AxDeterministicRefusalError("AX 公开问答需要 Codex OAuth");
           }
-          const pin = axPublicMrQuestionFromTask(executionTask);
+          const pin = publicMrQuestionFromTask(executionTask);
           if (!pin || provenance?.credentialId !== pin.credentialId) {
             throw new AxDeterministicRefusalError("AX 公开问答缺少原始评论或凭证绑定");
           }
           const published = await this.prepareAxAskPublishedReview(executionTask, runnerAbortController.signal, pin.reviewTaskId);
-          const recorded = axPublicMrQuestionEvidenceHash(executionTask);
+          const recorded = publicMrQuestionEvidenceHash(executionTask);
           if (!published || (recorded && recorded !== published.fingerprint)) {
             throw new AxDeterministicRefusalError("无法确认此前的公开评审或答复，请重新评审当前提交后提问");
           }
           if (!recorded) {
             const pinned = await this.store.setTaskPayloadKeyIfStatus({
               id: executionTask.id, status: "RUNNING", runOwner,
-              key: AX_PUBLIC_MR_QUESTION_EVIDENCE_KEY, value: published.fingerprint,
+              key: PUBLIC_MR_QUESTION_EVIDENCE_KEY, value: published.fingerprint,
             });
             if (!pinned) throw new AxDeterministicRefusalError("AX 公开问答在绑定评审意见前失去了任务所有权");
             executionTask = pinned;
@@ -4734,7 +4734,7 @@ export class Worker {
     if (!reporter) return;
     let target = task;
     if (readDockerLiveQuestionPin(task)) target = await this.verifiedDockerLiveQuestionReport(task, signal);
-    if (axPublicMrQuestionFromTask(task) && !task.statusNoteId && task.statusNoteState === "RETRYABLE") {
+    if (publicMrQuestionFromTask(task) && !task.statusNoteId && task.statusNoteState === "RETRYABLE") {
       if (!await this.axPublicMrQuestionAuthorized(task, signal)) {
         throw new AxDeterministicRefusalError("AX 公开问答的 MR、评论或登录授权已变更");
       }
@@ -4756,7 +4756,7 @@ export class Worker {
     const lastReportError = options.lastReportError ?? messageFromError(error);
     const reportAttempts = options.countAttempt ? options.existingAttempts + 1 : options.existingAttempts;
     if (error instanceof AxDeterministicRefusalError && !options.lastReportError &&
-        isReportSuccessStatus(task.status) && axPublicMrQuestionFromTask(task) &&
+        isReportSuccessStatus(task.status) && publicMrQuestionFromTask(task) &&
         (await this.store.getTask(task.id))?.statusNoteId) {
       const reason = "公开问答未发布，原提问、评审内容或访问授权已变更。";
       // Persist the note-only outcome under the original claim. A retry must
@@ -5826,7 +5826,7 @@ export class Worker {
     hooks?: Pick<ReviewHooksBeforeWriteback, "entryLink" | "dropCommentIndexes" | "summaryLines">,
     signal: AbortSignal = AbortSignal.timeout(REPORT_WRITEBACK_TIMEOUT_MS),
   ): Promise<ReviewReportOutcome | undefined> {
-    const publicQuestion = axPublicMrQuestionFromTask(task);
+    const publicQuestion = publicMrQuestionFromTask(task);
     if (publicQuestion && !await this.axPublicMrQuestionAuthorized(task, signal)) {
       throw new AxDeterministicRefusalError("AX 公开问答的 MR、评论或登录授权已变更");
     }
@@ -5844,7 +5844,7 @@ export class Worker {
     let target = task;
     if (readDockerLiveQuestionPin(task)) target = await this.verifiedDockerLiveQuestionReport(task, signal);
     if (publicQuestion && this.reporter) {
-      const fingerprint = axPublicMrQuestionEvidenceHash(task);
+      const fingerprint = publicMrQuestionEvidenceHash(task);
       if (!fingerprint) throw new AxDeterministicRefusalError("AX 公开问答缺少原始评审意见绑定");
       const published = await this.prepareAxAskPublishedReview(task, signal, publicQuestion.reviewTaskId);
       if (published?.fingerprint !== fingerprint) {
@@ -5865,7 +5865,7 @@ export class Worker {
       if (!latest || latest.status !== task.status || latest.reportStatus !== "SENDING" ||
           latest.nextReportAt !== task.nextReportAt || latest.statusNoteId !== target.statusNoteId ||
           latest.headSha !== task.headSha || latest.generation !== task.generation ||
-          axPublicMrQuestionEvidenceHash(latest) !== fingerprint) {
+          publicMrQuestionEvidenceHash(latest) !== fingerprint) {
         throw new AxDeterministicRefusalError("AX 公开问答在回写前失去了原始任务或评论绑定");
       }
     }
@@ -5962,7 +5962,7 @@ export class Worker {
   private async prepareAxTask(task: Task, runOwner: string, credential?: CredentialAttributionWithMethod, signal?: AbortSignal): Promise<Task> {
     signal?.throwIfAborted();
     const ax = this.axFor(task)!;
-    const publicQuestion = axPublicMrQuestionFromTask(task);
+    const publicQuestion = publicMrQuestionFromTask(task);
     if (task.trigger === "SESSION_ASK" && !publicQuestion) {
       throw new AxDeterministicRefusalError("旧 AX /ask 任务只能恢复原有执行");
     }
@@ -6560,9 +6560,9 @@ export class Worker {
         current.headSha !== task.headSha || current.generation !== task.generation) return false;
     const lifecycle = await this.store.getMergeRequestLifecycle(task.project.id, iid);
     if (lifecycle?.status !== "OPEN" || lifecycle.generation !== task.generation || lifecycle.headSha !== task.headSha) return false;
-    const pin = axPublicMrQuestionFromTask(current);
-    if (!pin) return !axPublicMrQuestionFromTask(task);
-    const original = axPublicMrQuestionFromTask(task);
+    const pin = publicMrQuestionFromTask(current);
+    if (!pin) return !publicMrQuestionFromTask(task);
+    const original = publicMrQuestionFromTask(task);
     if (!original || JSON.stringify(pin) !== JSON.stringify(original)) return false;
     return this.axPublicMrQuestionAuthorized(current);
   }
@@ -6590,7 +6590,7 @@ export class Worker {
   }
 
   private async axPublicMrQuestionAuthorized(task: Task, signal?: AbortSignal): Promise<boolean> {
-    const pin = axPublicMrQuestionFromTask(task);
+    const pin = publicMrQuestionFromTask(task);
     const iid = task.mergeRequest?.iid;
     if (!pin || !iid) return false;
     const lifecycle = await this.store.getMergeRequestLifecycle(task.project.id, iid);
@@ -6625,7 +6625,7 @@ export class Worker {
     readSignal.throwIfAborted();
     return access >= REPORTER_ACCESS && live?.state === "opened" && live.iid === iid && live.project_id === task.project.id &&
       live.sha === task.headSha && String(note?.id) === String(pin.noteId) && note?.author?.id === pin.gitlabUserId &&
-      matchesAxPublicMrQuestionCommand(note.body, task.command) &&
+      matchesPublicMrQuestionCommand(note.body, task.command) &&
       note.system === false && note.internal !== true && note.confidential !== true &&
       (note.internal === false || note.confidential === false);
   }
