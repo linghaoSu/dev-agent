@@ -5,6 +5,10 @@ import { fileURLToPath } from "node:url";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { vueHoverSnapshots } from "../docker/substrate-vue-hover/snapshots.ts";
+import {
+  parseSubstrateViewHoverInput, parseSubstrateViewHoverResult, supportsNativeVueWorkspace,
+} from "../apps/server/src/modules/review-view/hover-workload-contract.ts";
 import type { DiffFile, DiffSnapshot } from "../packages/shared/src/index.ts";
 import {
   buildHoverIndex,
@@ -253,6 +257,57 @@ describe("ci-agent-hover-ts: the deleted-lines pass (§18.8.15)", () => {
       await writeFile(path.join(root, name), content);
     }
   }
+
+  it("extracts old Vue identifiers with the native Actor request and stores base definitions after a rename", async () => {
+    const workspace = await mkdtemp(path.join(os.tmpdir(), "native-vue-deleted-"));
+    const oldPath = "src/Before.vue";
+    const newPath = "src/After.vue";
+    try {
+      const diff = snapshot([file("f1", newPath, oldPath, { change: "renamed" })]);
+      const plan = planHoverTargets(diff);
+      const input = parseSubstrateViewHoverInput({
+        runId: "vue-rename", repositoryUrl: "https://git.example.test/project/repo.git",
+        headSha: diff.headSha, baseSha: diff.baseSha, targets: plan.targets,
+        maxTokensPerFile: 50_000, fullFileMaxLines: 5000, budgetMs: 60_000,
+      }, "https://git.example.test", supportsNativeVueWorkspace)!;
+      const snapshots = vueHoverSnapshots(input, workspace);
+      for (const side of ["head", "base"]) {
+        const old = side === "base";
+        await writeTree(path.join(workspace, side), {
+          "tsconfig.json": tsconfig,
+          "node_modules/vue/package.json": '{"name":"vue","version":"3.5.0"}',
+          "src/format.ts": "export function format(s: string) { return s.trim(); }",
+          [old ? oldPath : newPath]: [
+            '<script setup lang="ts">', 'import { format } from "./format";',
+            ...Array(7).fill(""), 'const value = "abc";',
+            ...(old ? ["const previous = format(value);", "const label = previous;"] : ["const label = value.toUpperCase();"]),
+            "</script>", "<template>{{ label }}</template>",
+          ].join("\n"),
+        });
+      }
+      const request = { ...snapshots, fallbackTypescript: repoRoot, budgetMs: input.budgetMs,
+        maxTokensPerFile: input.maxTokensPerFile, fullMaxLines: input.fullFileMaxLines };
+      const result = extract(request);
+      expect(parseSubstrateViewHoverResult({ status: "ready", result, headSha: diff.headSha, baseSha: diff.baseSha }, input))
+        .toMatchObject({ status: "ready" });
+      const index = buildHoverIndex({ diff, plan, result, ...caps });
+      expect(index.oldSide).toEqual({ status: "ready" });
+      const slice = index.files.f1!;
+      expect(slice.tokens.some(token => token.line === 11)).toBe(true);
+      expect([...new Set(slice.oldTokens!.map(token => token.line))]).toEqual([11, 12]);
+      expect(slice.oldTokens!.find(token => token.line === 11 && token.def?.path === "src/format.ts")?.def)
+        .toMatchObject({ side: "base", line: 1 });
+
+      await rm(path.join(workspace, "base/node_modules/vue/package.json"));
+      const partial = buildHoverIndex({ diff, plan, result: extract(request), ...caps });
+      expect(partial.files.f1!.tokens.some(token => token.line === 11)).toBe(true);
+      expect(partial.files.f1!.oldTokens).toBeUndefined();
+      expect(partial.oldSide).toMatchObject({ status: "unavailable", reason: "旧版本未安装可用的 Vue 依赖" });
+      expect(() => extract({ ...request, optionalVueBase: false })).toThrow("原生 Vue 类型信息需要已准备的 Vue 工作区");
+    } finally {
+      await rm(workspace, { recursive: true, force: true });
+    }
+  }, 120_000);
 
   beforeAll(async () => {
     dir = await mkdtemp(path.join(os.tmpdir(), "hover-deleted-"));

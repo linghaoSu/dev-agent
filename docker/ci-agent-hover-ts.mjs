@@ -279,7 +279,7 @@ export function parseNativeVueConfig(ts, core, sys, configPath, vueTarget) {
  * LanguageService per project.
  */
 export class Side {
-  constructor(dir, fallbackDir, wantVue = false, bundledOnly = false, nativeVueWorkspace = false, nativeVueProbe) {
+  constructor(dir, fallbackDir, wantVue = false, bundledOnly = false, nativeVueWorkspace = false, nativeVueProbe, optionalVueTarget = false) {
     this.dir = realpathSync(dir);
     const loaded = loadTypescript(bundledOnly || nativeVueWorkspace ? undefined : this.dir, fallbackDir);
     if (!loaded) throw new Error("找不到 typescript");
@@ -305,6 +305,10 @@ export class Side {
       const vue = loadVue(nativeVueWorkspace ? fallbackDir : this.dir);
       if (nativeVueWorkspace) {
         this.vueTarget = this.nativeVueTarget(nativeVueProbe ? dirname(this.abs(nativeVueProbe)) : this.dir);
+        if (optionalVueTarget && this.vueTarget === undefined && vue?.core) {
+          this.vueProblem = "旧版本未安装可用的 Vue 依赖";
+          return;
+        }
         if (this.vueTarget === undefined || !vue?.core) throw new Error("原生 Vue 类型信息需要已准备的 Vue 工作区和固定工具链");
       }
       if (vue?.core) this.vue = vue;
@@ -2461,7 +2465,7 @@ export function extract(request) {
   const nativeSide = (side) => {
     const probe = nativeVueWorkspace ? side.files.find(file => isVuePath(file.path))?.path : undefined;
     return new Side(side.dir, request.fallbackTypescript, nativeVueWorkspace ? Boolean(probe) : wantVue,
-      bundledOnly, nativeVueWorkspace, probe);
+      bundledOnly, nativeVueWorkspace, probe, side === request.base && request.optionalVueBase === true);
   };
   const head = nativeSide(request.head);
   const base = request.base ? nativeSide(request.base) : undefined;
