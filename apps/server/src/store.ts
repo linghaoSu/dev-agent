@@ -106,7 +106,6 @@ import { runnerContextReuseFromPayload } from "./context-reuse.ts";
 import { isAgentName } from "./default-agent.ts";
 import { assertAgentModelChoice } from "./model-selection.ts";
 import { REVIEW_TRIGGERS, TRIGGER_TRAITS, triggerTraits } from "./trigger-traits.ts";
-import { taskAxSandboxRef } from "./runtime/ax/task/sandbox.ts";
 import {
   DELETED_NAME_RESERVATION_MS,
   SkillSourceConflictError,
@@ -766,12 +765,8 @@ export interface OpenMergeRequestSession {
 export interface CreateSessionContext {
   containerId?: string;
   workspacePath?: string;
-  /** AX reopen owns a new sandbox/execution identity; Docker defaults unchanged. */
-  freshAxIdentity?: boolean;
   /** Server-derived OAuth owner; never taken from a request body. */
   owner?: { gitlabUserId: number; gitlabUsername: string };
-  /** Business execution observed by the caller, checked again under the Task lock. */
-  axSource?: { headSha: string; executionId: string; revision: number };
   /** Native review source, rechecked under the task lock when opening. */
   substrateSource?: { headSha: string; generation: number };
   /** An idempotent open must not silently turn a concurrent close into a reopen. */
@@ -2643,7 +2638,6 @@ export interface TaskQueueStore {
    */
   getLatestStartedMergeRequestTask(projectId: number, mergeRequestIid: number): Promise<Task | undefined>;
   findSubstrateMergeRequestSessionSource(projectId: number, mergeRequestIid: number, headSha: string, generation: number): Promise<Task | undefined>;
-  findAxMergeRequestSessionSource(projectId: number, mergeRequestIid: number, headSha: string, generation: number): Promise<Task | undefined>;
   /**
    * §2.2.12 range and estimate: when the bot first served the project (its
    * earliest task or token usage event: tasks are purged after
@@ -3738,15 +3732,6 @@ export class InMemoryStore implements TaskStore {
       .sort((left, right) => right.startedAt!.localeCompare(left.startedAt!) || right.id.localeCompare(left.id))[0];
   }
 
-  async findAxMergeRequestSessionSource(projectId: number, mergeRequestIid: number, headSha: string, generation: number): Promise<Task | undefined> {
-    return (await this.listTasks())
-      .filter((task) => task.project.id === projectId && task.mergeRequest?.iid === mergeRequestIid &&
-        task.headSha === headSha && (task.generation ?? 1) === generation && task.startedAt &&
-        MERGE_REQUEST_SESSION_SOURCE_TRIGGERS.includes(task.trigger))
-      .sort((left, right) => right.startedAt!.localeCompare(left.startedAt!) || right.id.localeCompare(left.id))
-      .find(isAxBusinessTaskSessionAllowed);
-  }
-
   async addLog(taskId: string, stream: AgentLog["stream"], message: string): Promise<AgentLog> {
     const task = this.requireTask(taskId);
     return this.appendLog(task, stream, message);
@@ -3822,11 +3807,10 @@ export class InMemoryStore implements TaskStore {
     const existing = this.sessions.get(taskId);
     assertExpectedOpenSession(existing, context);
     if (context.owner && existing?.status === "OPEN") return existingOwnedSession(existing, context.owner.gitlabUserId);
-    if (context.freshAxIdentity && this.sessions.get(taskId)?.status === "OPEN") throw new Error("AX Session is already open; close it before reopening");
     const createdAtMs = Math.max(Date.now(), this.lastSessionCreatedAtMs + 1);
     this.lastSessionCreatedAtMs = createdAtMs;
     const session: AgentSession = {
-      id: !context.freshAxIdentity && !context.substrateSource && existing ? existing.id : randomUUID(),
+      id: !context.substrateSource && existing ? existing.id : randomUUID(),
       taskId,
       agent,
       status: "OPEN",
@@ -3834,7 +3818,7 @@ export class InMemoryStore implements TaskStore {
       workspacePath: context.workspacePath,
       attachTokenHash,
       expiresAt,
-      createdAt: !context.freshAxIdentity && !context.substrateSource && existing?.status === "OPEN" ? existing.createdAt : new Date(createdAtMs).toISOString(),
+      createdAt: !context.substrateSource && existing?.status === "OPEN" ? existing.createdAt : new Date(createdAtMs).toISOString(),
       ...(context.owner ?? {}),
     };
     this.sessions.set(taskId, session);
@@ -6774,27 +6758,16 @@ function isMergeRequestContextReuseTask(task: Pick<Task, "trigger">): boolean {
 export const MERGE_REQUEST_SESSION_SOURCE_TRIGGERS: readonly TriggerType[] = (Object.keys(TRIGGER_TRAITS) as TriggerType[])
   .filter((trigger) => REVIEW_TRIGGERS.has(trigger) || isMergeRequestContextReuseTask({ trigger }));
 
-/** Keep the only durable remote route until AX retirement removes its runtime state. */
 /** An expired retirement lease may still have an unconfirmed remote delete. */
 export function assertTaskSessionCreationAllowed(task: Task | undefined, context: CreateSessionContext = {}): void {
   if (task?.runOwner?.startsWith("ax-retirement-")) throw new SessionActionError("task_retiring", 409, "AX 沙箱正在回收，不能创建或重新打开会话");
   if (context.substrateSource && !context.owner) throw new SessionActionError("session_owner_required", 403, "An authenticated session owner is required");
   if (!context.owner) return;
-  if (context.substrateSource) {
-    const { headSha, generation } = context.substrateSource;
-    if (!isSubstrateSessionSource(task) || task.headSha !== headSha || (task.generation ?? 1) !== generation ||
-        context.axSource || context.freshAxIdentity || context.containerId || context.workspacePath ||
-        !Number.isSafeInteger(context.owner.gitlabUserId) || context.owner.gitlabUserId <= 0 || !context.owner.gitlabUsername.trim()) {
-      throw new SessionActionError("task_changed", 409, "Substrate review source changed; refresh the task");
-    }
-    return;
-  }
-  assertAxBusinessTaskSessionAllowed(task);
-  const source = context.axSource;
-  if (!context.freshAxIdentity || !Number.isSafeInteger(context.owner.gitlabUserId) || context.owner.gitlabUserId <= 0 ||
-      !context.owner.gitlabUsername.trim() || !source || task!.headSha !== source.headSha ||
-      task!.runnerExecution!.execution.executionId !== source.executionId || task!.runnerExecution!.revision !== source.revision) {
-    throw new SessionActionError("task_changed", 409, "AX business execution changed; refresh the task");
+  const source = context.substrateSource;
+  if (!source || !isSubstrateSessionSource(task) || task.headSha !== source.headSha || (task.generation ?? 1) !== source.generation ||
+      context.containerId || context.workspacePath || !Number.isSafeInteger(context.owner.gitlabUserId) ||
+      context.owner.gitlabUserId <= 0 || !context.owner.gitlabUsername.trim()) {
+    throw new SessionActionError("task_changed", 409, "Substrate review source changed; refresh the task");
   }
 }
 
@@ -6802,36 +6775,6 @@ export function isSubstrateSessionSource(task: Task | undefined): task is Task {
   return Boolean(task && task.agent === "codex" && task.status === "COMPLETED" && task.mergeRequest && task.startedAt &&
     /^[a-f0-9]{40}$/.test(task.headSha ?? "") && isPinnedSubstrateReview(task) && !task.containerId && !task.runnerExecution &&
     (!task.runOwner || Date.parse(task.runClaimUntil ?? "") <= Date.now()));
-}
-
-export function isAxBusinessTaskSessionAllowed(task: Task): boolean {
-  try {
-    assertAxBusinessTaskSessionAllowed(task);
-    return true;
-  } catch (error) {
-    if (error instanceof SessionActionError) return false;
-    throw error;
-  }
-}
-
-/** Only confirmed, retained business execution routes may gain an AX Session. */
-export function assertAxBusinessTaskSessionAllowed(task: Task | undefined): asserts task is Task {
-  if (task?.runOwner?.startsWith("ax-retirement-")) throw new SessionActionError("task_retiring", 409, "AX 沙箱正在回收，不能创建或重新打开会话");
-  const checkpoint = task?.runnerExecution;
-  if (!task || !["COMPLETED", "FAILED", "CANCELLED"].includes(task.status) || task.trigger === "SESSION_OPEN" || task.containerId ||
-      checkpoint?.backend !== "ax" || checkpoint.phase !== "exited" || !Number.isInteger(checkpoint.exitCode) ||
-      checkpoint.exitCode! < 0 || checkpoint.exitCode! > 255 || !/^[a-f0-9]{40}$/.test(task.headSha ?? "") ||
-      !/^\/workspace\/\.ci-agent-runtime\/repositories\/[A-Za-z0-9_.-]+$/.test(task.workspacePath ?? "") ||
-      /\/(?:\.|\.\.)$/.test(task.workspacePath ?? "") ||
-      (task.runOwner && !(Date.parse(task.runClaimUntil ?? "") <= Date.now()))) {
-    throw new SessionActionError("task_not_resumable", 409, "A confirmed terminal AX business execution is required");
-  }
-  try {
-    const ref = taskAxSandboxRef(task);
-    if (checkpoint.execution.task.name !== ref.name || checkpoint.execution.task.atespace !== ref.atespace) throw new Error("route mismatch");
-  } catch {
-    throw new SessionActionError("task_not_resumable", 409, "AX business sandbox route is unavailable");
-  }
 }
 
 export function existingOwnedSession<T extends { gitlabUserId?: number; expiresAt: string }>(session: T, gitlabUserId: number): T {

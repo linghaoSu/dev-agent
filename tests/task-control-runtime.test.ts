@@ -5,14 +5,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { once } from "node:events";
-import type { AxGuestClient, AxProcess } from "../packages/runner/src/ax/guest.ts";
 import { taskControlHash as hash } from "../apps/server/src/task-control.ts";
-import { CONTROLLED_BOOTSTRAP_FAILURE_PINS, CONTROLLED_BOOTSTRAP_RECEIPT_MS, ControlledTaskRuntimeFactory, prepareControlledRuntime, createAxControlledTransport, createAxControlledPersistence, assertControlledRuntimeTransition, assertControlledBootstrapFailure,
+import { CONTROLLED_BOOTSTRAP_FAILURE_PINS, CONTROLLED_BOOTSTRAP_RECEIPT_MS, ControlledTaskRuntimeFactory, prepareControlledRuntime, assertControlledRuntimeTransition, assertControlledBootstrapFailure,
   createDockerControlledTransport, createLocalDockerControlledDriver, type ControlledRuntimePersistence, type ControlledRuntimeSnapshot,
   type ControlledDockerDriver, type ControlledRuntimeTransport } from "../apps/server/src/task-control-runtime.ts";
 import { CONTROLLED_SINGLE_THREAD_BRIDGE_HASH, codexBridgeBindingHash, codexControlledNativeCommand, type CodexBridgeQuietFence } from "../packages/runner/src/codex-controlled-bridge.ts";
 import { syntheticBootstrapFailureRecord } from "./helpers/controlled-bootstrap-failure.ts";
-import { assertRunnerExecutionCheckpoint } from "../apps/server/src/store.ts";
 
 const legacyBridgeHash = "99f531563ad7c05b08f17cccd7e1846ffa60ab80063a3cfa2fe692d9a504667e";
 const digest = "a".repeat(64), fullId = "b".repeat(64), execId = "c".repeat(64);
@@ -183,23 +181,6 @@ describe("private controlled runtime factory", () => {
     expect(c.shutdowns).toBe(0); expect(c.f.snapshot!.record.shutdown).toBeUndefined();
   });
 
-  it.each(["stable", "journal-changed", "new-process"])("brackets the fixed readonly writer probe with %s native/census evidence", async fault => {
-    const c = await completedFixture("ax", false, true), head = "b".repeat(40), before = structuredClone(c.f.snapshot);
-    c.f.status.turnObservation = { turnId: "final-auto", turnEnded: true, turnEndReceiptHash: c.input.quietFence.turnEndReceiptHash,
-      activeToolItems: [], unknownNativeRequests: 0, unsupportedChildThreads: false };
-    c.f.transport.writerHeadProbe = vi.fn(async (_plan, input) => {
-      expect(input).toMatchObject({ config: { gitlabToken: "" }, operation: { kind: "controlledMrPostflight", scope: { sourceProjectId: 2 } } });
-      if (fault === "journal-changed") c.f.status.journalOffset = "999";
-      if (fault === "new-process") for (const sample of c.f.pair.samples) sample.processes.push(c.f.row(6, ["unexpected", "writer"]));
-      return { processId: "fixed-probe", command: ["node", "/opt/ci-agent/ax-workspace.mjs", "controlled-probe", "/workspace"], exitCode: 0,
-        stdout: JSON.stringify({ version: 1, kind: "controlledMrPostflight", value: { baseSha: "a".repeat(40), finalHeadSha: head,
-          sourceProjectId: 2, sourceBranch: "fork-feature", attributionHash: hash("canonical-attribution") } }) };
-    });
-    const result = c.runtime.probeWriterHead({ gitlabUrl: "https://synthetic.invalid", gitlabToken: "", defaultBranch: "main" });
-    if (fault === "stable") expect(await result).toMatchObject({ finalHeadSha: head }); else await expect(result).rejects.toThrow();
-    expect(c.f.snapshot).toEqual(before); expect(c.shutdowns).toBe(0); expect(c.f.starts).toBe(1);
-  });
-
   it.each(["ax", "docker"] as const)("confirms %s final stop only after native ACK, owner result and two whole-process samples", async backend => {
     const c = await completedFixture(backend), done = await c.runtime.finalizeCompleted(c.input);
     expect(done.record.phase).toBe("exited"); expect(done.record.shutdown?.state).toBe("CONFIRMED");
@@ -222,25 +203,6 @@ describe("private controlled runtime factory", () => {
     expect(done.record.phase).toBe("exited"); expect(c.shutdowns).toBe(1);
     expect(c.f.events.some(event => event.startsWith("cas:running"))).toBe(true);
     expect(await c.runtime.finalizeCompleted(c.input)).toEqual(done); expect(c.shutdowns).toBe(1);
-  });
-  it("advances the original AX checkpoint to exited with actual sealed result offsets, retaining source status", async () => {
-    const c = await completedFixture(), prior = c.f.snapshot!;
-    const task: any = { id: "task", status: "RUNNING", runOwner: "owner", runClaimUntil: new Date(Date.now() + 60_000).toISOString(),
-      runnerExecution: { backend: "ax", revision: prior.revision, execution: prior.record.plan.execution, phase: "running", processId: prior.record.processId,
-        offsets: { stdout: 0, stderr: 0 }, controlledRuntime: prior.record } };
-    const store: any = { getTask: async () => structuredClone(task), checkpointRunnerExecution: async (input: any) => {
-      expect(input.expectedRevision).toBe(task.runnerExecution.revision);
-      assertRunnerExecutionCheckpoint(task.runnerExecution, input.checkpoint);
-      task.runnerExecution = structuredClone(input.checkpoint);
-      c.f.setSnapshot({ revision: input.checkpoint.revision, record: input.checkpoint.controlledRuntime });
-      return structuredClone(task);
-    } };
-    const persistence = createAxControlledPersistence({ store, claim: { taskId: "task", runOwner: "owner" }, registerLaunch: async () => {} });
-    const runtime = new ControlledTaskRuntimeFactory(c.f.p.plan, persistence, c.f.transport, c.f.reservations);
-    expect((await runtime.finalizeCompleted(c.input)).record.phase).toBe("exited");
-    expect(task.runnerExecution).toMatchObject({ phase: "exited", exitCode: 0, processId: prior.record.processId, offsets: { stdout: 47, stderr: 0 } });
-    expect(task.status).toBe("RUNNING"); expect(c.shutdowns).toBe(1);
-    expect((await runtime.recover()).record.phase).toBe("exited"); expect(c.shutdowns).toBe(1);
   });
   it("holds UNKNOWN while owner or another live writer remains and recovery only observes", async () => {
     const c = await completedFixture(); c.setExitReady(false);
@@ -562,123 +524,6 @@ describe("private controlled runtime factory", () => {
     };
     await expect(f.factory().launch(f.p)).rejects.toThrow("reservation lost");
     expect(f.events.filter(event => event === "initialize")).toHaveLength(1); expect(f.events).not.toContain("thread-start");
-  });
-});
-
-describe("AX controlled fixed helper transport and checkpoint", () => {
-  it("starts the agent after confirmed workspace preparation using its actual revision, without replacing another route", async () => {
-    const p = prepared(), initial: any = { version: 1, plan: p.plan, phase: "prepared",
-      initialize: { state: "PLANNED" }, threadStart: { state: "PLANNED" } };
-    const predecessor = { backend: "ax", revision: 7, phase: "exited", exitCode: 0,
-      execution: { ...p.plan.execution, executionId: "workspace-preparation" }, processId: "workspace-owner", offsets: { stdout: 43, stderr: 6 } };
-    let task: any = { id: "task", status: "RUNNING", runOwner: "owner", runClaimUntil: new Date(Date.now() + 60_000).toISOString(), runnerExecution: predecessor };
-    const save = vi.fn(async (input: any) => {
-      expect(input.expectedRevision).toBe(7);
-      assertRunnerExecutionCheckpoint(task.runnerExecution, input.checkpoint);
-      task = { ...task, runnerExecution: structuredClone(input.checkpoint) }; return task;
-    });
-    const persistence = createAxControlledPersistence({ store: { getTask: async () => structuredClone(task), checkpointRunnerExecution: save } as any,
-      claim: { taskId: "task", runOwner: "owner" }, registerLaunch: async () => {} });
-    expect(await persistence.read()).toBeUndefined();
-    const moved = structuredClone(initial); moved.plan.execution.task.name = "another-task";
-    await expect(persistence.compareAndSet(undefined, moved)).rejects.toMatchObject({ code: "runtime_cas_rejected" });
-    expect(save).not.toHaveBeenCalled();
-    const next = await persistence.compareAndSet(undefined, initial);
-    expect(next.revision).toBe(8); expect(task.runnerExecution.offsets).toEqual({ stdout: 0, stderr: 0 });
-    expect(task.runnerExecution.processId).toBeUndefined(); expect(task.runnerExecution.exitCode).toBeUndefined();
-  });
-  it.each([
-    { phase: "running", processId: "old-owner", exitCode: undefined },
-    { phase: "exited", exitCode: 1 },
-    { phase: "exited", exitCode: undefined },
-  ])("retains an incomplete or failed predecessor without writing a new agent intent: %j", async change => {
-    const p = prepared(); const save = vi.fn();
-    const task: any = { id: "task", status: "RUNNING", runOwner: "owner", runClaimUntil: new Date(Date.now() + 60_000).toISOString(),
-      runnerExecution: { backend: "ax", revision: 3, execution: { ...p.plan.execution, executionId: "workspace-preparation" }, offsets: { stdout: 0, stderr: 0 }, ...change } };
-    const persistence = createAxControlledPersistence({ store: { getTask: async () => task, checkpointRunnerExecution: save } as any,
-      claim: { taskId: "task", runOwner: "owner" }, registerLaunch: async () => {} });
-    await expect(persistence.read()).rejects.toBeInstanceOf(Error); expect(save).not.toHaveBeenCalled();
-  });
-  it("uses the original AX starting/running checkpoint and exact revision under the live claim", async () => {
-    const f = fixture(); let task: any = { id: "task", status: "RUNNING", runOwner: "owner", runClaimUntil: new Date(Date.now() + 60_000).toISOString() };
-    const calls: any[] = [];
-    const store: any = { async getTask() { return structuredClone(task); }, async checkpointRunnerExecution(input: any) {
-      expect(input.expectedRevision).toBe(task.runnerExecution?.revision ?? -1);
-      expect(input.checkpoint.revision).toBe(input.expectedRevision + 1); calls.push(input);
-      assertRunnerExecutionCheckpoint(task.runnerExecution, input.checkpoint);
-      task.runnerExecution = structuredClone(input.checkpoint);
-      f.setSnapshot({ revision: input.checkpoint.revision, record: input.checkpoint.controlledRuntime });
-      return structuredClone(task);
-    } };
-    const persistence = createAxControlledPersistence({ store, claim: { taskId: "task", runOwner: "owner" }, registerLaunch: async () => {} });
-    f.transport.startOwner = async () => ({ processId: "managed-owner", pid: 2 });
-    const factory = new ControlledTaskRuntimeFactory(f.p.plan, persistence, f.transport, f.reservations);
-    const result = await factory.launch(f.p); expect(result.record.phase).toBe("running");
-    expect(calls[0].checkpoint.revision).toBe(0); expect(calls[1].checkpoint.phase).toBe("starting");
-    expect(calls.map(c => c.checkpoint.execution)).toEqual(calls.map(() => f.p.plan.execution));
-    expect(calls.every(c => c.checkpoint.offsets.stdout === 0 && c.checkpoint.offsets.stderr === 0)).toBe(true);
-    task.runClaimUntil = new Date(Date.now() - 1).toISOString();
-    await expect(persistence.read()).rejects.toMatchObject({ code: "live_task_claim_required" });
-  });
-  it("uses stdin=false for owner/census; bridge helper closes only its own stdin and requires actual EXIT0", async () => {
-    const p = prepared(), processes = new Map<string, AxProcess>(), calls: any[] = [], starts: any[] = [];
-    const guest = {
-      async startProcess(_: unknown, request: any) { starts.push(request); const process = { processId: `proc-${starts.length}`, pid: 20 + starts.length, command: request.command, state: "PROCESS_STATE_RUNNING" as const, exitCode: 0 };
-        processes.set(process.processId, process); return process; },
-      async writeProcessInput(_: unknown, id: string, input: string, options: any) { calls.push({ id, input, options }); },
-      async followProcess(_: unknown, id: string, options: any) { await options.onOutput("stdout", Buffer.from('{"safe":"synthetic"}\n')); const value = processes.get(id)!; value.state = "PROCESS_STATE_EXITED"; return { process: value, offsets: { stdout: 20, stderr: 0 } }; },
-      async getProcess(_: unknown, id: string) { return processes.get(id)!; }, async writeFile() {},
-    } as unknown as AxGuestClient;
-    const transport = createAxControlledTransport(guest, { assertPrepared: async () => {}, ownerTimeoutMs: 60_000 });
-    await transport.startOwner(p.plan);
-    const output = await transport.bridge(p.plan)({ argv: ["node", "/opt/ci-agent/codex-controlled-bridge.mjs", "client", "--root", p.plan.root], stdin: '{"kind":"status"}\n' });
-    expect(output).toContain("synthetic"); await transport.censusPair(p.plan);
-    expect(starts[0].stdin).toBeUndefined(); expect(starts[1].stdin).toBe(true); expect(starts[2].stdin).toBe(false);
-    expect(calls).toEqual([{ id: "proc-2", input: '{"kind":"status"}\n', options: { close: true } }]);
-    expect(starts[2].command).toEqual(["node", "/opt/ci-agent/codex-controlled-quiescence.mjs", "census-pair"]);
-    await expect(transport.bridge(p.plan)({ argv: ["node", "/opt/ci-agent/codex-controlled-bridge.mjs", "client", "--root", "/other"], stdin: "{}" })).rejects.toMatchObject({ code: "fixed_helper_required" });
-  });
-  it.each([
-    ['{"version":1,"kind":"error","code":"census_pair_deadline"}\n', "helper_failed_census_pair_deadline"],
-    ['{"version":1,"kind":"error","code":"ENOENT"}\n', "helper_failed_enoent"],
-    ["Error: unstructured private detail\n", "helper_exit_unconfirmed"],
-  ])("names a failed census helper by its structured error code only (%#)", async (stderr, code) => {
-    const p = prepared(), processes = new Map<string, AxProcess>();
-    const guest = {
-      async startProcess(_: unknown, request: any) { const process = { processId: "census", pid: 30, command: request.command, state: "PROCESS_STATE_RUNNING" as const, exitCode: 0 };
-        processes.set(process.processId, process); return process; },
-      async followProcess(_: unknown, id: string, options: any) { await options.onOutput("stderr", Buffer.from(stderr)); const value = processes.get(id)!;
-        Object.assign(value, { state: "PROCESS_STATE_EXITED", exitCode: 1 }); return { process: value, offsets: { stdout: 0, stderr: stderr.length } }; },
-      async getProcess(_: unknown, id: string) { return processes.get(id)!; },
-    } as unknown as AxGuestClient;
-    const transport = createAxControlledTransport(guest, { assertPrepared: async () => {}, ownerTimeoutMs: 60_000 });
-    const error = await transport.censusPair(p.plan).catch(value => value);
-    expect(error).toMatchObject({ code }); expect(String(error.message)).not.toContain("private detail");
-  });
-  it.each(["/opt/ci-agent/ax-workspace.mjs", "/usr/bin/git", "/usr/local/bin/node", "/opt/ci-agent/codex-controlled-bridge.mjs", "/opt/ci-agent/codex-controlled-quiescence.mjs"])("checks the frozen image bytes of %s both before and after its fixed readonly probe", async filename => {
-    const files = new Map(["/opt/ci-agent/ax-workspace.mjs", "/usr/bin/git", "/usr/local/bin/node", "/opt/ci-agent/codex-controlled-bridge.mjs",
-      "/opt/ci-agent/codex-controlled-quiescence.mjs"].map(name => [name, Buffer.from(`synthetic-image-bytes:${name}`)]));
-    const bytesHash = (name: string) => createHash("sha256").update(files.get(name)!).digest("hex");
-    const p = fixture("ax", true).p;
-    p.plan.pins.gitProof = { workspaceModuleHash: bytesHash("/opt/ci-agent/ax-workspace.mjs"), gitExecutableHash: bytesHash("/usr/bin/git") };
-    p.plan.pins.bridgeModuleHash = bytesHash("/opt/ci-agent/codex-controlled-bridge.mjs");
-    p.plan.pins.censusModuleHash = bytesHash("/opt/ci-agent/codex-controlled-quiescence.mjs");
-    p.plan.isolationPolicy.nodeExecutableHash = bytesHash("/usr/local/bin/node");
-    const original = files.get(filename)!, process = { processId: "fixed-probe", pid: 77, command: ["/usr/local/bin/node", "/opt/ci-agent/ax-workspace.mjs", "controlled-probe", "/workspace"], state: "PROCESS_STATE_EXITED", exitCode: 0 };
-    const readFile = vi.fn(async function* (ref: unknown, name: string) {
-      expect(ref).toEqual(p.plan.execution.task); const bytes = files.get(name)!; yield bytes.subarray(0, 7); yield bytes.subarray(7);
-    }), startProcess = vi.fn(async (_ref, request) => { expect(request.command).toEqual(process.command); expect(request.stdin).toBe(true); return process; });
-    const writeProcessInput = vi.fn(async (_ref, id, input, options) => { expect(id).toBe(process.processId); expect(JSON.parse(input).config.gitlabToken).toBe(""); expect(options).toEqual({ close: true }); });
-    const guest = { readFile, startProcess, writeProcessInput, getProcess: async () => process, followProcess: async (_ref: unknown, _id: string, options: any) => {
-      await options.onOutput("stdout", Buffer.from('{}')); files.set(filename, Buffer.from("modified-during-probe"));
-    } } as unknown as AxGuestClient;
-    const transport = createAxControlledTransport(guest, { assertPrepared: async () => {}, ownerTimeoutMs: 60_000 });
-    await transport.assertWriterHeadPins!(p.plan); expect(readFile).toHaveBeenCalledTimes(5);
-    files.set(filename, Buffer.from("modified-before-probe"));
-    const input = { config: { gitlabUrl: "https://synthetic.invalid", gitlabToken: "", defaultBranch: "main" }, operation: { kind: "controlledMrPostflight" as const, workspacePath: p.plan.launch.cwd, scope: p.plan.launch.writeScope! } };
-    await expect(transport.writerHeadProbe!(p.plan, input)).rejects.toMatchObject({ code: "writer_git_pin_changed" }); expect(startProcess).not.toHaveBeenCalled();
-    files.set(filename, original);
-    await expect(transport.writerHeadProbe!(p.plan, input)).rejects.toMatchObject({ code: "writer_git_pin_changed" }); expect(startProcess).toHaveBeenCalledOnce(); expect(writeProcessInput).toHaveBeenCalledOnce();
   });
 });
 
@@ -1146,92 +991,6 @@ describe("AX audited prebootstrap guard failure convergence", () => {
     }
     const changed = structuredClone(stopped); changed.bootstrapFailure!.census.processId += "-different";
     expect(() => assertControlledRuntimeTransition(stopped, changed)).toThrow("bootstrap_failure_already_frozen");
-  });
-  it("persists outer numeric EXIT1 and exact original complete log offsets", async () => {
-    const { stopped } = stoppedFixture(), baseline: any = { backend: "ax", revision: 10, execution: stopped.plan.execution, phase: "running", processId: stopped.processId,
-      offsets: { stdout: 0, stderr: 0 }, controlledRuntime: { ...stopped, phase: "running" } }; delete baseline.controlledRuntime.bootstrapFailure;
-    let checkpoint: any = baseline;
-    const task: any = { id: "task", status: "RUNNING", runOwner: "worker", runClaimUntil: new Date(Date.now() + 60_000).toISOString() };
-    const persistence = createAxControlledPersistence({ claim: { taskId: "task", runOwner: "worker" }, registerLaunch: async () => undefined,
-      store: { getTask: async () => ({ ...task, runnerExecution: checkpoint }), checkpointRunnerExecution: async input => { assertRunnerExecutionCheckpoint(checkpoint, input.checkpoint); checkpoint = input.checkpoint; return task; } } });
-    await persistence.compareAndSet(10, stopped);
-    expect(checkpoint.phase).toBe("exited"); expect(checkpoint.exitCode).toBe(1); expect(checkpoint.offsets).toEqual(stopped.bootstrapFailure!.owner.offsets);
-  });
-});
-
-describe("AX bootstrap direct read boundary", () => {
-  const bytesHash = (value: string) => createHash("sha256").update(value).digest("hex");
-  function directFixture() {
-    const p = prepared(), record = syntheticBootstrapFailureRecord({ version: 1, plan: p.plan, phase: "running", processId: "original-owner", ownerPid: 2,
-      initialize: { state: "PLANNED" }, threadStart: { state: "PLANNED" } });
-    const plan = record.plan, command = ["node", "/opt/ci-agent/ax-execute.mjs", plan.execution.requestPath, plan.execution.directory, plan.execution.requestHash];
-    const guest = { startProcess: vi.fn(), writeFile: vi.fn(), writeProcessInput: vi.fn(), followProcess: vi.fn(),
-      getProcess: vi.fn(async () => ({ processId: "original-owner", pid: 2, command, state: "PROCESS_STATE_EXITED", exitCode: 1 })),
-      readFile: vi.fn(async function* () { throw Object.assign(Error("missing"), { code: 5 }); }) } as unknown as AxGuestClient;
-    const transport = createAxControlledTransport(guest, { assertPrepared: async () => undefined, ownerTimeoutMs: 1000 });
-    return { plan, guest, transport, record };
-  }
-  it.each([
-    [CONTROLLED_BOOTSTRAP_FAILURE_PINS.executeModuleHash, CONTROLLED_BOOTSTRAP_FAILURE_PINS.environmentModuleHash],
-    ...[
-      CONTROLLED_BOOTSTRAP_FAILURE_PINS.executeModuleHash,
-      "dd38e4212c76d9da1d99383145940791e92aef1704f5f83228c100306e1978db",
-      "12c75e4441991ce60fa1553ecb8806126abb4924c4ebffefd05d5aef13f9c5b9",
-      "dbd50a1e1e6e95a6a7907c5078b690c3380ceaf6d1ef5efdd20a6f3f8f7a19ef",
-    ].map(hash => [hash, "fca526237d929fbe3ba0502cefe0e94331327b227d06496c009c2d1e778872e4"] as const),
-  ] as const)("checks exact launch evidence for audited executor %s and environment %s", async (executeModuleHash, environmentModuleHash) => {
-    const f = directFixture();
-    f.plan.pins.executeModuleHash = executeModuleHash;
-    f.plan.pins.environmentModuleHash = environmentModuleHash;
-    vi.mocked(f.guest.readFile).mockImplementation(async function* (_ref, filename) {
-      if (filename.endsWith("control.sock")) { yield Buffer.alloc(0); return; }
-      throw Object.assign(Error("not found"), { code: 5 });
-    });
-    await expect(f.transport.readBootstrapFailure!(f.plan, "original-owner")).rejects.toThrow("bootstrap_launch_evidence_present");
-    expect(f.guest.startProcess).not.toHaveBeenCalled(); expect(f.guest.writeFile).not.toHaveBeenCalled();
-    expect(vi.mocked(f.guest.readFile).mock.calls.map(call => call[1])).toEqual(["launch-intent.json", "events.ndjson", "control.sock"].map(file => `${f.plan.root}/${file}`));
-  });
-  it("keeps the audited predecessor bridge eligible for the same guarded cleanup observation", async () => {
-    const f = directFixture();
-    f.plan.pins.bridgeModuleHash = legacyBridgeHash;
-    vi.mocked(f.guest.readFile).mockImplementation(async function* (_ref, filename) {
-      if (filename.endsWith("control.sock")) { yield Buffer.alloc(0); return; }
-      throw Object.assign(Error("not found"), { code: 5 });
-    });
-    await expect(f.transport.readBootstrapFailure!(f.plan, "original-owner")).rejects.toThrow("bootstrap_launch_evidence_present");
-    expect(f.guest.startProcess).not.toHaveBeenCalled();
-    expect(f.guest.writeFile).not.toHaveBeenCalled();
-  });
-
-  it.each([undefined, "ENOENT", "EACCES", "5", 4, 7, 13, 14])("rejects ordinary, path and transport errors with code %s as absence", async code => {
-    const f = directFixture(), error = Object.assign(Error("NOT_FOUND"), { code });
-    vi.mocked(f.guest.readFile).mockImplementation(async function* () { throw error; });
-    await expect(f.transport.readBootstrapFailure!(f.plan, "original-owner")).rejects.toBe(error);
-    expect(f.guest.readFile).toHaveBeenCalledOnce();
-    expect(f.guest.startProcess).not.toHaveBeenCalled();
-  });
-  it("accepts only numeric Guest ReadFile NOT_FOUND before verifying pinned modules", async () => {
-    const f = directFixture(), error = Error("pinned module read failed");
-    vi.mocked(f.guest.readFile).mockImplementation(async function* (_ref, filename) {
-      if (["launch-intent.json", "events.ndjson", "control.sock"].some(file => filename === `${f.plan.root}/${file}`)) {
-        throw Object.assign(Error("missing"), { code: 5 });
-      }
-      throw error;
-    });
-    await expect(f.transport.readBootstrapFailure!(f.plan, "original-owner")).rejects.toBe(error);
-    expect(vi.mocked(f.guest.readFile).mock.calls.map(call => call[1])).toEqual([
-      ...["launch-intent.json", "events.ndjson", "control.sock"].map(file => `${f.plan.root}/${file}`),
-      "/opt/ci-agent/codex-controlled-bridge.mjs",
-    ]);
-    expect(f.guest.startProcess).not.toHaveBeenCalled();
-  });
-  it("retains unknown pins and any non-exited original owner without reading launch files", async () => {
-    const f = directFixture(); f.plan.pins.bridgeModuleHash = bytesHash("different guard");
-    expect(await f.transport.readBootstrapFailure!(f.plan, "original-owner")).toBeUndefined(); expect(f.guest.readFile).not.toHaveBeenCalled();
-    const live = directFixture(); vi.mocked(live.guest.getProcess).mockResolvedValue({ processId: "original-owner", pid: 2,
-      command: ["node", "/opt/ci-agent/ax-execute.mjs", live.plan.execution.requestPath, live.plan.execution.directory, live.plan.execution.requestHash], state: "PROCESS_STATE_RUNNING", exitCode: 0 });
-    expect(await live.transport.readBootstrapFailure!(live.plan, "original-owner")).toBeUndefined(); expect(live.guest.readFile).not.toHaveBeenCalled();
-    expect(live.guest.startProcess).not.toHaveBeenCalled();
   });
 });
 
