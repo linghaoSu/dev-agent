@@ -56,6 +56,7 @@ describe("SessionManager runtime ownership", () => {
   it("records only supported transport error categories", async () => {
     const f = await resizeFixture();
     try {
+      await f.sessions.attach(f.task.id, oauthUser(1, "alice"), new FakeSocket(), { terminalProtocol: "ci-agent-terminal.v2" });
       const message = "Interactive session transport is unconfirmed; reconnect or close to reconcile the saved process";
       for (const category of ["terminal_output", "idle_monitor", "not-public", new Error("private")]) {
         f.process.emit("transportError", category);

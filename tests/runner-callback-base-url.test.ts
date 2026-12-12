@@ -186,10 +186,10 @@ describe("2.9 callback base through the production wiring", () => {
     // and the Docker case below.
   });
 
-  it("a Session uses public ingress for AX ChatGPT OAuth and its task's callback base otherwise (2.9 R5)", async () => {
+  it("a Docker Session uses its task callback base (2.9 R5)", async () => {
     const file = await parse("session.ts");
     const [base] = find(file, property("proxyBaseUrl"));
-    expectOAuthCallbackBase(base, "task");
+    expect(base?.initializer.getText()).toBe("runnerCallbackBaseUrl(this.config, task)");
     // The shared launch input receives the Session's task before credential routing.
     const calls = find(file, (node): node is ts.CallExpression => ts.isCallExpression(node) && node.expression.getText() === "this.providerInput");
     expect(calls.map((call) => call.arguments[0]?.getText())).toEqual(["task"]);
