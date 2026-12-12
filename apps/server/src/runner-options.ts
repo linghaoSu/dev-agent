@@ -1,3 +1,4 @@
+import { isPinnedSubstrateReview } from "./runner-route.ts";
 import { browserPreviewUrlForTask } from "./browser-artifacts.ts";
 import type { AgentName, Task } from "@ci-agent/shared";
 import type { DockerVolumeMount } from "@ci-agent/runner";
@@ -257,13 +258,14 @@ export function mergeRequestBrowserArtifactRoot(
 }
 
 export function browserTaskArtifactDir(
-  task: Pick<Task, "id"> & Partial<Pick<Task, "project" | "mergeRequest">>,
+  task: Pick<Task, "id"> & Partial<Pick<Task, "project" | "mergeRequest" | "payload">>,
   config: Pick<AppConfig, "browserArtifactRoot">,
 ): string | undefined {
   if (!config.browserArtifactRoot) {
     return undefined;
   }
-  const mrRoot = mergeRequestBrowserArtifactRoot(task, config);
+  // Native artifacts must never resolve through the Docker-writable MR mount.
+  const mrRoot = isPinnedSubstrateReview({ payload: task.payload }) ? undefined : mergeRequestBrowserArtifactRoot(task, config);
   if (mrRoot) {
     return `${mrRoot}/${task.id}`;
   }
@@ -276,14 +278,14 @@ export function browserTaskArtifactDir(
  * fall back to it when the preferred nested directory does not exist.
  */
 export function browserTaskArtifactDirCandidates(
-  task: Pick<Task, "id"> & Partial<Pick<Task, "project" | "mergeRequest">>,
+  task: Pick<Task, "id"> & Partial<Pick<Task, "project" | "mergeRequest" | "payload">>,
   config: Pick<AppConfig, "browserArtifactRoot">,
 ): string[] {
   const preferred = browserTaskArtifactDir(task, config);
   if (!preferred) {
     return [];
   }
-  if (!task.mergeRequest || !task.project || !config.browserArtifactRoot) {
+  if (isPinnedSubstrateReview({ payload: task.payload }) || !task.mergeRequest || !task.project || !config.browserArtifactRoot) {
     return [preferred];
   }
   return [preferred, `${config.browserArtifactRoot}/${task.id}`];
