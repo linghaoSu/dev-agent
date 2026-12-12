@@ -12241,12 +12241,18 @@ a.pp-rid:hover { color: var(--accent-strong); }
   .project-directory-actions { grid-area: 1 / 3; }
 }
 @media (max-width: 640px) {
-  .project-directory { gap: 8px; }
-  .project-directory-head { align-items: flex-start; flex-direction: column; }
-  .project-directory-actions { justify-content: space-between; width: 100%; gap: 6px; }
-  .project-directory-tools { gap: 6px; }
-  .project-directory-tools input { flex: 1 1 110px; min-height: 30px; padding-block: 3px; }
-  .project-directory-tools .text-button { min-height: 30px; padding: 3px 6px; font-size: 12px; }
+  .project-directory {
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 8px;
+    align-items: center;
+  }
+  .project-directory > :not(.project-directory-head, .project-directory-tools) { grid-column: 1 / -1; }
+  .project-directory-head { display: contents; }
+  .project-directory-head h2 { grid-area: 1 / 1; font-size: 16px; }
+  .project-directory-actions { grid-area: 2 / 1 / 3 / -1; justify-content: space-between; gap: 6px; }
+  .project-directory-tools { grid-area: 1 / 2; justify-content: flex-end; gap: 4px; }
+  .project-directory-tools input { flex: 1 1 76px; min-width: 76px; min-height: 30px; padding: 3px 5px; font-size: 12px; }
+  .project-directory-tools .text-button { min-height: 30px; padding: 3px 4px; font-size: 12px; white-space: nowrap; }
   .project-tree :is(th, td) { padding-inline: 8px; }
   .project-tree tbody tr:not(.project-table-group) :is(th, td) { padding-block: 6px; }
   .project-tree tbody th { padding-inline-start: 14px; }

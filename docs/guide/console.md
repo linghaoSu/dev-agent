@@ -105,6 +105,8 @@ All plans waiting for `/plan approve`: Issue implementation plans and MR fix pla
 
 ## Skill packages
 
+When you switch projects or groups from a skill binding link, the address changes to the selected scope and clears the old slot. Use browser Back to restore the original scope and slot.
+
 Shown by default (hidden when the deployment sets `SKILL_REGISTRY_ENABLED=0`). A skill package is a git repository or npm package with `skills/<name>/SKILL.md` files; once bound to a project it gives the agent its review / fix / plan methodology (for example frontend browser validation and design comparison). The page has three tabs: 技能包 (packages), 发现 (discover) and 已删除 (deleted; shown only when you manage a deleted package).
 
 - **List**: one row per package — name, owner, description and source; the first two skill names and the skill count; the current version and how it follows its source (follows the branch / fixed version / pinned when bound); the status (synced, syncing, sync failed, not synced yet, delisted, newer version available); and how many scopes bind it. Click the name to open the package. Packages from one marketplace registration fold under a group head showing the marketplace name, repository, branch and package / skill counts, with 同步全部 (sync all), 改分支 (change branch) and whole-group delete; whether a group is folded is remembered.

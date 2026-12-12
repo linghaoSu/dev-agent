@@ -71,6 +71,7 @@ function newPackage() {
 }
 
 function fixtureApi(url: URL, method: string, requestBody: string): { status?: number; value: unknown } {
+  const projectId = url.pathname.split("/").includes("42") ? 42 : 43;
   switch (url.pathname) {
     case "/api/auth/gitlab/me": return { value: { ...actor, skillRegistryEnabled: !activeScenario.includes("disabled") } };
     case "/api/projects/connected":
@@ -83,35 +84,47 @@ function fixtureApi(url: URL, method: string, requestBody: string): { status?: n
     case "/api/project-stars": return { value: { projectIds: [42] } };
     case "/api/credential-targets": return { value: { targets: [{
       kind: "project", ref: "43", label: "sample/frontend/fe-sdk", bindingCount: 0, accessLevel: 40,
+    }, {
+      kind: "project", ref: "42", label: "sample/frontend/fe-agent", bindingCount: 0, accessLevel: 40,
     }], truncated: false } };
     case "/api/credential-targets/bound": return { value: { targets: [], degraded: false } };
     case "/api/auth-sources": return { value: { agents: [], readOnly: true } };
     case "/api/runners": return { value: { runners: [], defaultAgent: "codex", readOnly: true } };
     case "/api/credentials": return { value: { credentials: [] } };
+    case "/api/preferences/project/42":
     case "/api/preferences/project/43": return { value: {
-      scopeKind: "project", scopeRef: "43", defaultAgent: null, perAgent: null, updatedAt: null, updatedByUserId: null, layeredPreferenceEffective: true,
+      scopeKind: "project", scopeRef: String(projectId), defaultAgent: null, perAgent: null, updatedAt: null, updatedByUserId: null, layeredPreferenceEffective: true,
     } };
     case "/api/preferences/effective": return { value: {
       defaultAgent: { value: "codex", source: preferenceSource }, perAgent: {}, chain: [preferenceSource], layeredPreferenceEffective: true,
     } };
-    case "/api/projects/43/review-auto-resolve": return { value: inheritedReviewPreference };
-    case "/api/projects/43/review-view": return { value: { ...inheritedReviewPreference, deploymentEnabled: true, operatorDisabled: false } };
+    case "/api/projects/42/review-auto-resolve":
+    case "/api/projects/43/review-auto-resolve": return { value: { ...inheritedReviewPreference, projectId } };
+    case "/api/projects/42/review-view":
+    case "/api/projects/43/review-view": return { value: { ...inheritedReviewPreference, projectId, deploymentEnabled: true, operatorDisabled: false } };
+    case "/api/projects/42/review-view/usage":
     case "/api/projects/43/review-view/usage": return { value: {
       windowDays: 30, since: "2026-11-08", until: "2026-12-07", view: zeroSide, review: zeroSide,
       viewParts: { generate: zeroSide, autoCompare: zeroSide, manualCompare: zeroSide }, ratio: { total: null, uncached: null },
     } };
+    case "/api/projects/42/prompt":
     case "/api/projects/43/prompt": return { value: { prompt: "", canEdit: true } };
+    case "/api/projects/42/review-view/ignore-rules":
     case "/api/projects/43/review-view/ignore-rules": return { value: {
-      scope: { layer: "project", projectId: 43, path: "sample/frontend/fe-sdk" }, rules: [], inherited: [], effective: [],
+      scope: { layer: "project", projectId, path: projectId === 42 ? "sample/frontend/fe-agent" : "sample/frontend/fe-sdk" }, rules: [], inherited: [], effective: [],
       readOnly: false, updatedAt: null, updatedByUserId: null,
     } };
+    case "/api/projects/42/credential-bindings":
     case "/api/projects/43/credential-bindings": return { value: { bindings: [] } };
+    case "/api/skills/v1/bindings/project/42":
     case "/api/skills/v1/bindings/project/43": {
       projectBindingReads.push(method);
-      const own = { skill: "fe-review:ts-review", pinnedSha: "b".repeat(40) };
+      const scopeRef = url.pathname.endsWith("/42") ? "42" : "43";
+      const role = scopeRef === "42" ? "fix" : "review";
+      const own = role === "fix" ? { skill: "fe-review:vue-fix" } : { skill: "fe-review:ts-review", pinnedSha: "b".repeat(40) };
       return { value: {
-        own: { roles: { review: own }, extraSkills: [], updatedAt: "2026-12-01T00:00:00Z" },
-        slots: [{ role: "review", own, effective: { ...own, scopeKind: "project", scopeRef: "43" } }],
+        own: { roles: { [role]: own }, extraSkills: [], updatedAt: "2026-12-01T00:00:00Z" },
+        slots: [{ role, own, effective: { ...own, scopeKind: "project", scopeRef } }],
         extraSkills: [], canWrite: true,
       } };
     }
@@ -240,6 +253,21 @@ async function waitFor(check, description) {
           () => "Expected writable ts-review binding, got " + find(reviewSelector).value
             + " (disabled: " + find(reviewSelector).disabled + ")");
         await waitFor(() => !document.body.textContent.includes("无法读取忽略规则"), "The skill destination has an invalid ignore-rule fixture");
+        const picker = find(".target-picker .target-filter");
+        await waitFor(() => !picker.disabled, "Project switcher did not load");
+        picker.focus();
+        const other = () => byText('.target-picker [role="option"]', "sample/frontend/fe-agent");
+        await waitFor(other, "The alternative project was not offered");
+        other().dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+        await waitFor(() => new URLSearchParams(location.search).get("scope") === "project:42" &&
+          find('[data-skill-slot="fix"] select')?.value === "fe-review:vue-fix", "Project switch lost the selected binding");
+        if (location.hash || new URLSearchParams(location.search).has("slot") || find(reviewSelector)) {
+          throw new Error("The previous slot deep link leaked into another project");
+        }
+        history.back();
+        await waitFor(() => new URLSearchParams(location.search).get("scope") === "project:43" &&
+          location.hash === "#skill-binding" && find(reviewSelector)?.value === "fe-review:ts-review",
+          "Back did not restore the original project and review slot");
         find('[data-skill-slot="review"]').scrollIntoView({ block: "center" });
       }
     } else if (scenario.includes("register")) {
