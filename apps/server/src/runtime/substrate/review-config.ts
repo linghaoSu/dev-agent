@@ -30,6 +30,7 @@ const reviewOptions = z.object({
   allowIssuePlan: z.boolean().optional(),
   approvedMrImplementation: approvedImplementationOptions.optional(),
   approvedIssueImplementation: approvedImplementationOptions.optional(),
+  allowViewExplanation: z.boolean().optional(),
   allowUpdatedReview: z.boolean().optional(),
   rebaseManagerImage: pinnedImage.optional(),
   indexImage: z.string().optional(),

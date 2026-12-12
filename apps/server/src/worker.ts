@@ -31,6 +31,7 @@ import type { PreparedProjectPlatformInputs, ProjectReferenceInput } from "./por
 import { codexRolloutModel, findCodexExecSession, promoteLatestCodexExecSession, updateCodexExecSessionBinding } from "./agents/codex/session-history.ts";
 import { decideRunnerRoute, hasAxRecord, hasControlledAxRolloutRoute, isPublicMergeRequestAsk, isPinnedSubstrateReview, payloadWithRunnerRoute, payloadWithSubstrateReview, savedRunnerRoute, type RunnerRoute } from "./runner-route.ts";
 import type { SubstrateReviewDispatcher } from "./runtime/substrate/review-dispatch.ts";
+import { captureNativeViewExplanation } from "./runtime/substrate/view-explanation-input.ts";
 import { backendSupport } from "./trigger-backend-support.ts";
 import { mergeRunnerContextReusePayload, NATIVE_RESUME_FALLBACK_PREFIX, runnerContextReuseFromPayload, type NativeResumeStatus, type PlanRevisionContext, type ResolvedPlanRevisionContext, type ResolvedRunnerContextReuse, type RunnerContextReuse } from "./context-reuse.ts";
 import type { GitLabContextProviderLike } from "./gitlab-context.ts";
@@ -164,6 +165,7 @@ type WorkerWorkspaceProvider =
     | "prepareVerifiedRebaseReferences" | "publishVerifiedRebase"
     | "prepareVerifiedImplementationReference" | "createVerifiedImplementationCommit" | "publishVerifiedImplementationCommit"
     | "publishVerifiedIssueImplementationCommit"
+    | "prepareVerifiedViewEvidence"
   >>;
 
 function canUseRetainedDockerReviewTranscript(task: Task): boolean {
@@ -625,6 +627,7 @@ interface PreparedRun {
   moduleState?: unknown;
   projectInputPath?: string;
   projectReferenceInput?: ProjectReferenceInput;
+  viewExplanation?: ReturnType<ReturnType<typeof captureNativeViewExplanation>["read"]>;
 }
 
 /** A read-only authorization check may be retried without launching or writing anything. */
@@ -951,7 +954,7 @@ export class Worker {
     const pinnedSubstrate = isPinnedSubstrateReview(task);
     const nativeReview = this.preparation.substrateReview;
     const substrateReview = pinnedSubstrate || (task.status === "PENDING" && !savedRunnerRoute(task)
-      && (agentHandler ? nativeReview?.requiresProjectChangeNotice?.(task) : (nativeReview?.requiresInitialReview?.(task) || nativeReview?.requiresRebase?.(task) || nativeReview?.requiresUpdatedReview?.(task) || nativeReview?.requiresPlan?.(task) || nativeReview?.requiresApprovedMrImplementation?.(task) || nativeReview?.requiresApprovedIssueImplementation?.(task)
+      && (agentHandler ? (nativeReview?.requiresProjectChangeNotice?.(task) || (task.trigger === "MR_REVIEW_VIEW_COMPARE" && nativeReview?.supports(task))) : (nativeReview?.requiresInitialReview?.(task) || nativeReview?.requiresRebase?.(task) || nativeReview?.requiresUpdatedReview?.(task) || nativeReview?.requiresPlan?.(task) || nativeReview?.requiresApprovedMrImplementation?.(task) || nativeReview?.requiresApprovedIssueImplementation?.(task)
         || (!Object.keys(this.config.integrationParams ?? {}).length && nativeReview?.supports(task)))))
       ? nativeReview : undefined;
     if (pinnedSubstrate && !substrateReview) {
@@ -1327,17 +1330,37 @@ export class Worker {
     // H4: a registered agent task handler builds its input here; the inline module branches below are for the rest.
     let moduleState: unknown;
     let projectInputPath: string | undefined;
+    const nativeViewComparison = Boolean(admitted.substrateReview && runnableTask.trigger === "MR_REVIEW_VIEW_COMPARE");
+    const viewExplanation = nativeViewComparison ? captureNativeViewExplanation(runnableTask.headSha!) : undefined;
+    if (viewExplanation && !agentHandler) throw new Error("Native comparison requires its ordinary agent task handler");
     if (agentHandler) {
-      const ctx = this.agentTaskContext(runnableTask, runOwner, runnerAbortController.signal, this.runAgentInputs(admitted, state));
+      const ctx = this.agentTaskContext(runnableTask, runOwner, runnerAbortController.signal,
+        viewExplanation?.inputs ?? this.runAgentInputs(admitted, state));
+      let nativeEvidencePath: string | undefined;
+      if (nativeViewComparison) {
+        const workspace = this.preparation.workspaceProvider;
+        if (!workspace?.prepareVerifiedViewEvidence || !runnableTask.headSha) throw new Error("Native comparison evidence is unavailable");
+        const evidence = await workspace.prepareVerifiedViewEvidence(runnableTask.project, runnableTask.headSha, ctx.signal);
+        state.moduleRelease = evidence.release;
+        nativeEvidencePath = evidence.workspacePath;
+        await this.ensureTaskStillRunning(runnableTask.id, "Native comparison evidence lost its claim", runOwner);
+      }
       // Phase 2 2.3-5c: on AX the server reads git in its own snapshot; the task's workspace is the agent's sandbox path.
       const prepared = await agentHandler.prepare({
-        ...ctx, workspacePath: axSnapshot?.snapshot.path ?? runnableTask.workspacePath,
+        ...ctx, workspacePath: nativeEvidencePath ?? axSnapshot?.snapshot.path ?? runnableTask.workspacePath,
+        ...(nativeEvidencePath ? { trustedBare: true } : {}),
         ...(projectInputs ? { projectInputs } : {}),
       }, this.preparation.taskHandlers!.ports);
       moduleState = prepared.state;
       projectInputPath = prepared.projectInputPath;
       // H5a: the module's scratch directory (or the like), released in finalizeRun whatever the outcome.
-      if (prepared.release) state.moduleRelease = prepared.release;
+      if (prepared.release) {
+        const previousRelease = state.moduleRelease;
+        state.moduleRelease = async () => {
+          try { await prepared.release?.(); }
+          finally { await previousRelease?.(); }
+        };
+      }
       // H5a: prepare may have rewritten the task (a change notice records its scratch directory as the workspace).
       if (prepared.task) runnableTask = prepared.task;
       if (prepared.skipAgent) {
@@ -1396,6 +1419,7 @@ export class Worker {
       runnableTask, gitLabContextSnapshot, runnerContextPreparation, executionTask, axAskRecovery,
       ...(agentHandler ? { moduleState } : {}),
       ...(projectInputPath ? { projectInputPath } : {}),
+      ...(viewExplanation ? { viewExplanation: viewExplanation.read() } : {}),
       ...(projectReferenceInput ? { projectReferenceInput } : {}),
     };
   }
@@ -1431,6 +1455,9 @@ export class Worker {
       prepared.executionTask = task;
     } else if (selected || retainedCredentialIdForTask(task) || await this.preparation.resolveCredentialAttribution?.(task)) {
       throw new Error("Substrate fixture review cannot replace a task's selected model credential");
+    }
+    if (prepared.viewExplanation && state.persistRedactor.redact(prepared.viewExplanation.text) !== prepared.viewExplanation.text) {
+      throw new Error("Native comparison input contains credentials");
     }
     let publicAnswerPrompt: string | undefined;
     if (task.trigger === "SESSION_ASK") {
@@ -1510,7 +1537,7 @@ export class Worker {
       if (!skillPackages.length) return undefined;
       const { readReviewSkillPackages } = await import("./runtime/substrate/review-skills.ts");
       return readReviewSkillPackages(skillPackages);
-    }, identity && { name: identity.name, email: identity.email });
+    }, identity && { name: identity.name, email: identity.email }, prepared.viewExplanation);
     if (result.status === "failed" && rebase) {
       switch (result.exitCode) {
         case 70: throw new Error("无法安全 rebase: 源分支包含合并提交，请先整理为线性历史。");
@@ -1572,6 +1599,14 @@ export class Worker {
         const headSha = await this.publishNativeApprovedMr(task, runOwner, result.candidate, state, signal);
         message = substrateAssistantLog(`已修复: 已发布并确认提交 ${headSha}`, task.id);
       }
+    } else if (result.status === "explained") {
+      if (result.usage) {
+        const usage = JSON.stringify({ type: "turn.completed", usage: result.usage });
+        if (!(await this.store.getLogs(task.id)).some(log => log.stream === "stdout" && log.message === usage)) {
+          await this.store.addLog(task.id, "stdout", usage);
+        }
+      }
+      message = substrateAssistantLog(result.explanation, task.id);
     } else {
       if (approvedMr || approvedIssue || rebase) throw new Error("Native publication requires a signed Git candidate");
       message = result.status === "planned" || result.status === "answered" ? substrateAssistantLog(result.markdown, task.id)

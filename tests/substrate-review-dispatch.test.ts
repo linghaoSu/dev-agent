@@ -1,6 +1,8 @@
 import { parseAgentTranscript, type Task } from "../packages/shared/src/index.ts";
 import { describe, expect, it, vi } from "vitest";
 
+import { REVIEW_VIEW_COMPARE_INPUT_DIR, REVIEW_VIEW_COMPARE_INPUT_FILE } from "../apps/server/src/prompt-contract.ts";
+import { captureNativeViewExplanation } from "../apps/server/src/runtime/substrate/view-explanation-input.ts";
 import { extractPlanOutput } from "../apps/server/src/plan-artifacts.ts";
 import { reviewTranscriptOutcome } from "../apps/server/src/reporter.ts";
 import { SubstrateReviewDispatcher, substrateAssistantLog, substrateReviewLog } from "../apps/server/src/runtime/substrate/review-dispatch.ts";
@@ -17,7 +19,7 @@ const approval = { targetSha: head, status: "completed" as const, review: { chan
 const liveMr = { source_branch: "topic", target_project_id: project.id, state: "opened", iid: 7, project_id: 42, source_project_id: 42, sha: head,
   target_branch: "main", diff_refs: { head_sha: head, base_sha: base } };
 
-function fixture(options: { allowRebase?: boolean; skillStore?: boolean; allowIssuePlan?: boolean; allowMrFixPlan?: boolean; allowApprovedMrImplementation?: boolean; allowApprovedIssueImplementation?: boolean; allowUpdatedReview?: boolean; claudeEnabled?: boolean; modelProvider?: "codex-native-oauth" | "openai-api-key-fixture" } = {}) {
+function fixture(options: { allowRebase?: boolean; allowViewExplanation?: boolean; skillStore?: boolean; allowIssuePlan?: boolean; allowMrFixPlan?: boolean; allowApprovedMrImplementation?: boolean; allowApprovedIssueImplementation?: boolean; allowUpdatedReview?: boolean; claudeEnabled?: boolean; modelProvider?: "codex-native-oauth" | "openai-api-key-fixture" } = {}) {
   let staged: SubstrateReviewInput | undefined;
   const stageInput = vi.fn(async (_taskId: string, _owner: string, _runId: string, input: SubstrateReviewInput) => {
     staged = input;
@@ -337,5 +339,33 @@ describe("native rebase dispatch", () => {
       .rejects.toThrow("changed the original rebase source or target");
     expect(receipts.stageInput).not.toHaveBeenCalled();
     expect(start).not.toHaveBeenCalled();
+  });
+});
+
+describe("native manual review-view explanation", () => {
+  it("stages compare.json on the newer saved view SHA regardless of the newer current GitLab branch HEAD", async () => {
+    const historical = { ...task, trigger: "MR_REVIEW_VIEW_COMPARE" as const, headSha: base,
+      payload: { reviewViewCompare: { comparisonId: "comparison", fromViewId: "older", toViewId: "newer" } } };
+    const { dispatcher, receipts, gitlab, prompt } = fixture({
+      allowViewExplanation: true, modelProvider: "codex-native-oauth",
+    });
+    const captured = captureNativeViewExplanation(base);
+    const file = { from: { viewId: "older" }, to: { viewId: "newer", headSha: base } };
+    const entry = { [REVIEW_VIEW_COMPARE_INPUT_FILE]: JSON.stringify(file) };
+    await expect(captured.inputs.writeFiles("/tmp", entry)).rejects.toThrow("compare.json");
+    await expect(captured.inputs.writeFiles(REVIEW_VIEW_COMPARE_INPUT_DIR, { [REVIEW_VIEW_COMPARE_INPUT_FILE]:
+      JSON.stringify({ ...file, to: { ...file.to, headSha: head } }) })).rejects.toThrow("pinned views");
+    await captured.inputs.writeFiles(REVIEW_VIEW_COMPARE_INPUT_DIR, entry);
+    expect(fixture().dispatcher.supports(historical)).toBe(false);
+    const result = { status: "explained" as const, targetSha: base,
+      explanation: JSON.stringify({ explanation: { summary: "One new change.", items: [] } }) };
+    receipts.result.mockResolvedValue(result);
+    await expect(dispatcher.dispatch(historical, "owner", prompt, async () => undefined,
+      new AbortController().signal, undefined, undefined, undefined, captured.read())).resolves.toEqual(result);
+    expect(receipts.stageInput).toHaveBeenCalledWith(task.id, "owner", task.id, expect.objectContaining({
+      outputKind: "view-explanation", targetSha: base, baseSha: base,
+      viewExplanation: { fromId: "older", toId: "newer", text: JSON.stringify(file) },
+    }));
+    expect(gitlab.getMergeRequest).not.toHaveBeenCalled();
   });
 });

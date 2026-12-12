@@ -3355,3 +3355,38 @@ describePrisma("Substrate dependency scan index artifacts", () => {
     expect(await receipts.indexResult(claim, runId, "typescript")).toBeUndefined();
   });
 });
+
+describePrisma("Substrate manual review-view explanation scope", () => {
+  it("admits only the bound generating comparison and its exact newer view", async () => {
+    const db = await freshPrismaClient();
+    const tasks = new PrismaTaskStore(db);
+    const receipts = new SubstrateReviewReceipts(db);
+    const project = { id: 13, pathWithNamespace: "sample/compare" };
+    const mergeRequest = { iid: 3, sourceBranch: "topic", targetBranch: "main" };
+    const older = "a".repeat(40), newer = "b".repeat(40), baseSha = "c".repeat(40), generation = 1;
+    const scope = { projectId: project.id, mergeRequestIid: mergeRequest.iid, generation,
+      baseSha, startSha: baseSha, status: "GENERATING" as const };
+    const { view: from } = await tasks.createReviewView({ ...scope, headSha: older, reviewTaskId: "older-review" });
+    const { view: to } = await tasks.createReviewView({ ...scope, headSha: newer, reviewTaskId: "newer-review" });
+    const { comparison } = await tasks.createReviewViewComparison({ projectId: project.id, mergeRequestIid: mergeRequest.iid,
+      fromViewId: from.id, toViewId: to.id, kind: "manual", status: "GENERATING" });
+    const task = await tasks.createTask({ project, mergeRequest, generation, headSha: newer, agent: "codex",
+      trigger: "MR_REVIEW_VIEW_COMPARE", payload: { reviewViewCompare: {
+        comparisonId: comparison.id, fromViewId: from.id, toViewId: to.id,
+      } } });
+    await tasks.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00Z" });
+    const viewExplanation = { fromId: from.id, toId: to.id,
+      text: JSON.stringify({ from: { viewId: from.id }, to: { viewId: to.id, headSha: newer } }) };
+    const input = { targetSha: newer, baseSha: newer, targetBranch: "main", repositoryUrl: "https://git.example.test/sample/compare.git",
+      prompt: "Explain the saved comparison", outputKind: "view-explanation" as const, viewExplanation };
+    expect(await receipts.stageInput(task.id, "owner", task.id, input)).toBe(false);
+    await tasks.updateReviewViewComparison(comparison.id, { taskId: task.id });
+    expect(await receipts.stageInput(task.id, "owner", task.id, { ...input,
+      viewExplanation: { ...viewExplanation, fromId: "unbound" } })).toBe(false);
+    expect(await receipts.stageInput(task.id, "owner", task.id, input)).toBe(true);
+    const guard = { statuses: ["GENERATING" as const], taskId: task.id, liveRunOwner: "owner" };
+    expect(await tasks.updateReviewViewComparison(comparison.id, { status: "FAILED" }, { ...guard, liveRunOwner: "old-owner" })).toBeUndefined();
+    expect(await tasks.updateReviewViewComparison(comparison.id, { status: "FAILED" }, guard)).toMatchObject({ status: "FAILED" });
+    expect(await receipts.stagedInput(task.id, "owner", task.id)).toBeUndefined();
+  });
+});

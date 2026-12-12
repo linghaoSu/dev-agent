@@ -133,7 +133,11 @@ function compareAnswer(workspace: string, lineText = 32): string {
 
 /** §15.3.4: an explanation naming a unit of each version, with source evidence on head2's retry line. */
 function explanationAnswer(workspace: string): string {
-  const input = JSON.parse(readFileSync(path.join(workspace, ".ci-agent/review-view/compare/compare.json"), "utf8")) as {
+  return explanationAnswerFromInput(readFileSync(path.join(workspace, ".ci-agent/review-view/compare/compare.json"), "utf8"));
+}
+
+function explanationAnswerFromInput(text: string): string {
+  const input = JSON.parse(text) as {
     from: { units: Array<{ unitId: string }> };
     to: { units: Array<{ unitId: string }> };
     rangeDiff: { files: Array<{ path: string }> };
@@ -174,7 +178,7 @@ function config(reviewView: Partial<ReviewViewConfig> = {}): AppConfig {
 const PROJECT = { id: 123, pathWithNamespace: "group/project", defaultBranch: "main" };
 const MERGE_REQUEST = { iid: 7, title: "Retry writes", sourceBranch: "feature", targetBranch: "main", webUrl: "https://gitlab.example/group/project/-/merge_requests/7" };
 
-async function setup(reviewView: Partial<ReviewViewConfig> = {}) {
+async function setup(reviewView: Partial<ReviewViewConfig> = {}, nativeComparison = false) {
   const repo = gitRepo();
   const current = { head: repo.head1 };
   const store = new InMemoryStore();
@@ -234,7 +238,26 @@ async function setup(reviewView: Partial<ReviewViewConfig> = {}) {
       prepareIssue: vi.fn(async () => { throw new Error("unexpected"); }),
       isWorkspaceDirty: vi.fn(async () => false),
       discardIssueWorkspace: vi.fn(async () => undefined),
+      ...(nativeComparison ? { prepareVerifiedViewEvidence: async (_project: { id: number; pathWithNamespace: string }, headSha: string) => {
+        const workspacePath = mkdtempSync(path.join(repo.workspace, "native-evidence-"));
+        execFileSync("git", ["init", "--bare", "--template=", workspacePath]);
+        execFileSync("git", ["-C", workspacePath, "fetch", "--no-tags", "--", repo.workspace, headSha]);
+        return { workspacePath, release: async () => { rmSync(workspacePath, { recursive: true, force: true }); } };
+      } } : {}),
     },
+    ...(nativeComparison ? { substrateReview: {
+      supports: (task: { trigger: string }) => task.trigger === "MR_REVIEW_VIEW_COMPARE",
+      modelProvider: "codex-native-oauth" as const,
+      dispatch: async (...[task, _owner, prompt, assertClaim, _signal, _project, _skills, _identity, captured]:
+        Parameters<NonNullable<WorkerPreparationDependencies["substrateReview"]>["dispatch"]>) => {
+        await assertClaim();
+        prompts.push(await prompt());
+        resumes.push(undefined);
+        if (!captured || task.headSha !== repo.head2) throw new Error("Missing pinned comparison input");
+        return { status: "explained" as const, targetSha: task.headSha, explanation: explanationAnswerFromInput(captured.text),
+          usage: { input_tokens: 6900, cached_input_tokens: 100, output_tokens: 100 } };
+      },
+    } } : {}),
     gitlabClient: gitlab as never,
     enqueueTask: async (taskId, options) => {
       enqueued.push({ taskId, ...(options?.delayMs !== undefined ? { delayMs: options.delayMs } : {}) });
@@ -507,8 +530,8 @@ describe("automatic comparison round through the worker (§15.3.2, §15.4)", () 
 });
 
 describe("「生成说明」 through the worker (§15.3.4)", () => {
-  it("runs the MR_REVIEW_VIEW_COMPARE task cold, stores the checked explanation with its tokens, and writes nothing to GitLab", async () => {
-    const { store, worker, prompts, resumes, review, repo, gitlab } = await setup({ incrementalEnabled: false });
+  it.each([false, true])("stores the checked comparison explanation and its tokens without writing to GitLab (native=%s)", async native => {
+    const { store, worker, prompts, resumes, review, repo, gitlab } = await setup({ incrementalEnabled: false }, native);
     const first = await review(repo.head1, "MR_ASSIGNED_REVIEW");
     await worker.processTask(first.viewTaskId!);
     const second = await review(repo.head2, "MR_UPDATED_REVIEW");
@@ -520,6 +543,10 @@ describe("「生成说明」 through the worker (§15.3.4)", () => {
       store, tasks: taskEnqueuePort({ store }), from, to, sourceTask, actor: { username: "dev", name: "Dev", gitlabUserId: 42 }, triggeredByUserId: 42,
     });
     if (requested.kind !== "queued") throw new Error(requested.kind);
+    if (native) await store.updateTask(requested.task.id, { payload: {
+      ...(requested.task.payload as Record<string, unknown>),
+      providerResolved: { actual: "custom", gateway: "codex-native-oauth", credentialId: "fixture-credential", model: "fixture-model" },
+    } });
     const notesBefore = gitlab.createMergeRequestNote.mock.calls.length;
     const promptsBefore = prompts.length;
 
@@ -527,7 +554,7 @@ describe("「生成说明」 through the worker (§15.3.4)", () => {
 
     expect((await store.getTask(requested.task.id))?.status).toBe("COMPLETED");
     expect(prompts.slice(promptsBefore)).toHaveLength(1);
-    expect(prompts.at(-1)).toContain(".ci-agent/review-view/compare/compare.json");
+    expect(prompts.at(-1)).toContain(native ? "/run/ci-agent-output/compare.json" : ".ci-agent/review-view/compare/compare.json");
     // A cold start: no session is resumed.
     expect(resumes.at(-1)).toBeUndefined();
     const comparison = (await store.getReviewViewComparison(requested.comparison.id))!;

@@ -607,6 +607,7 @@ export interface ReviewViewComparisonPatch {
 export interface ReviewViewComparisonGuard {
   statuses?: readonly ReviewViewComparisonStatus[];
   taskId?: string | null;
+  liveRunOwner?: string;
 }
 
 /** `listReviewViewComparisons`: newest first by `createdAt`. */
@@ -6170,6 +6171,11 @@ export class InMemoryStore implements TaskStore {
     const current = this.reviewViewComparisons.get(id);
     if (!current || !reviewViewComparisonGuardHolds(current, guard)) {
       return undefined;
+    }
+    if (guard.liveRunOwner) {
+      const task = current.taskId ? this.tasks.get(current.taskId) : undefined;
+      if (!task || task.status !== "RUNNING" || task.runOwner !== guard.liveRunOwner
+        || !task.runClaimUntil || Date.parse(task.runClaimUntil) <= Date.now()) return undefined;
     }
     const next = applyComparisonPatch(current, patch, new Date().toISOString());
     this.reviewViewComparisons.set(id, next);

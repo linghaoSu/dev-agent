@@ -20,7 +20,8 @@ import {
   reviewViewCompareTaskPayloadOf,
   type PreparedCompareExplanationRun,
 } from "./compare-task.ts";
-import { REVIEW_VIEW_COMPARE_EXPLAIN_CONTRACT } from "../../prompt-contract.ts";
+import { isPinnedSubstrateReview } from "../../runner-route.ts";
+import { REVIEW_VIEW_COMPARE_EXPLAIN_CONTRACT, REVIEW_VIEW_COMPARE_INPUT_DIR, REVIEW_VIEW_COMPARE_INPUT_FILE } from "../../prompt-contract.ts";
 
 export interface ReviewViewCompareTaskDeps {
   store: TaskStore;
@@ -62,7 +63,7 @@ export function reviewViewCompareTaskHandler(deps: ReviewViewCompareTaskDeps): A
      * Was prompts.ts's MR_REVIEW_VIEW_COMPARE branch (consolidation-plan-2026-11「1.3 的 MR 拆分」H7b): review-view-design §15.3.4,
      * a cold start in the MR's container; everything it needs is in compare.json.
      */
-    prompt: (_task, kit) => [
+    prompt: (task, kit) => [
       kit.header,
       kit.skillBlock,
       kit.languageBlock,
@@ -72,7 +73,10 @@ export function reviewViewCompareTaskHandler(deps: ReviewViewCompareTaskDeps): A
       ),
       kit.workspaceReadyNoWorktree(),
       ...kit.routedSkillBlock(),
-      kit.resultContract(REVIEW_VIEW_COMPARE_EXPLAIN_CONTRACT),
+      kit.resultContract(isPinnedSubstrateReview(task)
+        ? REVIEW_VIEW_COMPARE_EXPLAIN_CONTRACT.replace(`${REVIEW_VIEW_COMPARE_INPUT_DIR}/${REVIEW_VIEW_COMPARE_INPUT_FILE}`,
+          "/run/ci-agent-output/compare.json")
+        : REVIEW_VIEW_COMPARE_EXPLAIN_CONTRACT),
       kit.contractPrecedence,
     ].join("\n\n"),
 
@@ -111,6 +115,7 @@ export function reviewViewCompareTaskHandler(deps: ReviewViewCompareTaskDeps): A
         inputs: ctx.agentInputs,
         // Phase 2 2.3-5a: the server reads git in the workspace the platform prepared for it, not task.workspacePath.
         workspacePath: ctx.workspacePath,
+        trustedBare: ctx.trustedBare,
       });
       return { state: prepared };
     },
@@ -122,6 +127,7 @@ export function reviewViewCompareTaskHandler(deps: ReviewViewCompareTaskDeps): A
         store,
         task,
         prepared,
+        runOwner,
         logs: await store.getLogs(task.id),
       });
       await store.addLog(

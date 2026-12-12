@@ -468,6 +468,35 @@ export class WorkspaceProvider {
     return { headSha };
   }
 
+  /** The server verifies model explanations against the fixed newer view head in a private bare repository. */
+  async prepareVerifiedViewEvidence(project: ProjectRef, headSha: string, signal: AbortSignal) {
+    const origin = repoUrl(this.config.gitlabUrl, project.pathWithNamespace);
+    const url = URL.parse(origin);
+    if (!/^[a-f0-9]{40}$/.test(headSha) || url?.protocol !== "https:" || url.username || url.password || url.search || url.hash) {
+      throw new Error("Native view evidence requires a fixed SHA and HTTPS GitLab project");
+    }
+    const workspacePath = await mkdtemp(path.join(tmpdir(), "ci-native-view-evidence-"));
+    const release = () => rm(workspacePath, { recursive: true, force: true });
+    const local = { ...this.preparationGitAuth(), isolateConfig: true, hardenPreparation: true };
+    const network = { ...this.preparationGitAuth(true), isolateConfig: true, hardenPreparation: true };
+    try {
+      signal.throwIfAborted();
+      await runGit(["init", "--bare", "--template=", "--object-format=sha1"], workspacePath, local);
+      await runGit(["-c", "protocol.allow=never", "-c", "protocol.https.allow=always",
+        "-c", "http.followRedirects=false", "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=30",
+        "fetch", "--no-tags", "--recurse-submodules=no", "--", origin, headSha], workspacePath, network);
+      signal.throwIfAborted();
+      if ((await runGit(["rev-parse", "--verify", "FETCH_HEAD^{commit}"], workspacePath, local)).trim() !== headSha) {
+        throw new Error("GitLab returned different native view evidence");
+      }
+      return { workspacePath, release };
+    } catch (error) {
+      await release();
+      throw error;
+    }
+  }
+
+
   /** Fetch the fixed read-only GitLab source into the isolated candidate repository. */
   async prepareVerifiedImplementationReference(workspacePath: string, scope: { project: ProjectRef; sourceBranch: string; baseSha: string }): Promise<void> {
     const origin = repoUrl(this.config.gitlabUrl, scope.project.pathWithNamespace);

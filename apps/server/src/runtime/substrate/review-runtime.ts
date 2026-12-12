@@ -204,8 +204,8 @@ export async function loadSubstrateRuntime(input: {
     const runs = new PrismaActorRunStore(input.db);
     const actors = new SubstrateActorService(runs, control);
     const reaper = createSubstrateActorReaper(input.db, actors, atespace, input.onCleanupError);
-    if ((review?.allowMrFixPlan || review?.allowIssuePlan) && review.model.provider !== "codex-native-oauth") {
-      throw new Error("Substrate plans require native Codex OAuth");
+    if ((review?.allowMrFixPlan || review?.allowIssuePlan || review?.allowViewExplanation) && review.model.provider !== "codex-native-oauth") {
+      throw new Error("Substrate plans and review view explanations require native Codex OAuth");
     }
     const index = review?.allowUpdatedReview && review.indexImage ? buildReadOnlyActorTemplate({
       atespace, image: review.indexImage, workerSelector: review.workerSelector, resources: review.resources,
@@ -227,6 +227,7 @@ export async function loadSubstrateRuntime(input: {
       allowRebase: review.rebaseManagerImage !== undefined,
       allowApprovedMrImplementation: review.approvedMrImplementation !== undefined,
       allowApprovedIssueImplementation: review.approvedIssueImplementation !== undefined,
+      allowViewExplanation: review.allowViewExplanation,
       allowUpdatedReview: review.allowUpdatedReview,
       skillStore: Boolean(review.skillCheckoutImage && review.model.provider === "codex-native-oauth"),
       buildCodeIndexes: reviewIndexes ? reviewIndexes.build.bind(reviewIndexes) : undefined,
