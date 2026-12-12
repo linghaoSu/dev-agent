@@ -135,6 +135,7 @@ export interface CapabilityModuleAssemblyDeps {
   /** 凭证加密密钥（1.6 C5b），与 copilotAuth 一起交给模型凭证端口。 */
   credentialEncryptionKey: ModulePortsDeps["encryptionKey"];
   hasProjectAccess: ReviewViewModuleDeps["hasProjectAccess"];
+  nativeSymbolProjects?: ReadonlySet<number> | undefined;
   privateReviewQuestions?: ReviewViewModuleDeps["privateQuestions"];
   gitlabClient: { getMergeRequest: (projectId: number, iid: number) => ReturnType<NonNullable<ReviewViewModuleDeps["getMergeRequest"]>> } | undefined;
   outputFilter: ProjectProfileModuleDeps["outputFilter"];
@@ -149,7 +150,7 @@ export interface CapabilityModuleAssemblyDeps {
 export function registerCapabilityModules(
   fastify: FastifyInstance,
   {
-    injectedModulePorts, store, config, userAuth, queue, gitlabBot, copilotAuth, credentialEncryptionKey, hasProjectAccess, gitlabClient, outputFilter, restoredFindingReporter, privateReviewQuestions,
+    injectedModulePorts, store, config, userAuth, queue, gitlabBot, copilotAuth, credentialEncryptionKey, hasProjectAccess, gitlabClient, outputFilter, restoredFindingReporter, privateReviewQuestions, nativeSymbolProjects,
   }: CapabilityModuleAssemblyDeps,
 ): ModulePorts {
   // Capability modules (modules/index.ts): one set of platform ports (module-ports.ts) for all of them;
@@ -168,6 +169,7 @@ export function registerCapabilityModules(
   });
   for (const capability of capabilityModules({
     reviewView: {
+      nativeSymbolProjects,
       store,
       config,
       userAuth,

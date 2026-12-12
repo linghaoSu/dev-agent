@@ -130,13 +130,14 @@ export function notCurrentReason(
 export type CurrentViewStore = Pick<ReviewViewStore, "getReviewView" | "listReviewViews"> & Pick<MergeRequestLifecycleStore, "getMergeRequestLifecycle">;
 
 /** `notCurrentReason` read from the store; a view already read is passed as is. */
-export async function currentViewCheck(store: CurrentViewStore, viewOrId: string | ReviewViewRecord): Promise<string | undefined> {
+export async function currentViewCheck(store: CurrentViewStore, viewOrId: string | ReviewViewRecord, requireHead = false): Promise<string | undefined> {
   const view = typeof viewOrId === "string" ? await store.getReviewView(viewOrId) : viewOrId;
   if (!view) return notCurrentReason(undefined, undefined, undefined);
   const [lifecycle, ready] = await Promise.all([
     store.getMergeRequestLifecycle(view.projectId, view.mergeRequestIid),
     store.listReviewViews({ projectId: view.projectId, mergeRequestIid: view.mergeRequestIid, generation: view.generation, statuses: ["READY"] }),
   ]);
+  if (requireHead && (lifecycle?.headSha !== view.headSha || view.diff?.headSha !== view.headSha)) return "MR 提交已更新";
   return notCurrentReason(view, lifecycle, ready[0]);
 }
 

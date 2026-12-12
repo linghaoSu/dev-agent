@@ -344,6 +344,7 @@ export async function loadSubstrateRuntime(input: {
       dependencyGoScan,
       nativeViewDiff,
       nativeViewHover,
+      nativeSymbolProjects: new Set([review?.project.id, viewDiff?.project.id, viewHover?.project.id].filter((id): id is number => id !== undefined)),
       viewHoverReceipts, viewPrewarmReceipts,
       viewDiffReceipts,
       requiresWorkerShutdown: Boolean(dispatcher || dependencyGoScan || nativeViewDiff || nativeViewHover),

@@ -200,6 +200,7 @@ export interface ServerAppDependencies {
   modelUpstream?: ModelUpstream;
   nativeCodexRefreshDb?: PrismaClient;
   substrateCodexModel?: ProviderAssemblyDeps["substrateCodexModel"];
+  nativeSymbolProjects?: ReadonlySet<number> | undefined;
   nativeReviewScope?(task: SubstrateReviewScope): boolean;
   substrateSessionIssuer?: string;
   /** Explicit controlled-runtime assembly. Omitted by ordinary Compose and
@@ -267,6 +268,7 @@ export async function createServerApp({
   modelUpstream,
   nativeCodexRefreshDb,
   substrateCodexModel,
+  nativeSymbolProjects,
   nativeReviewScope,
   substrateSessionIssuer,
   actorTokenFeed,
@@ -554,6 +556,7 @@ export async function createServerApp({
   const modulePorts = registerCapabilityModules(fastify, {
     injectedModulePorts, store, config, userAuth, queue, gitlabBot, copilotAuth, hasProjectAccess, gitlabClient, outputFilter, restoredFindingReporter,
     credentialEncryptionKey,
+    nativeSymbolProjects,
     ...(privateReviewQuestions ? { privateReviewQuestions } : {}),
   });
 
