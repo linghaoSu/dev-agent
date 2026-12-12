@@ -100,6 +100,7 @@ model Task {
   runClaimUntil    DateTime?
   substrateReviewRunId String?
   substrateReviewReceipts SubstrateReviewReceipt[]
+  substrateViewDiffReceipts SubstrateViewDiffReceipt[]
   substrateDependencyScanReceipts SubstrateDependencyScanReceipt[]
   substrateReviewIndexReceipts     SubstrateReviewIndexReceipt[]
   substrateSessionModels SubstrateSessionModel[]
@@ -1026,6 +1027,7 @@ model ReviewView {
   hoverIndex             ReviewViewHoverIndex?
   hoverHandoffs          ReviewViewHoverHandoff[]
   diffs                  ReviewViewDiff[]
+  substrateDiffReceipts  SubstrateViewDiffReceipt[]
 
   @@unique([projectId, mergeRequestIid, generation, headSha])
   @@index([projectId, mergeRequestIid, status])
@@ -1672,4 +1674,19 @@ model AxBrowserSessionBinding {
   closedAt      DateTime?
 
   @@id([taskId, generation, requestId])
+}
+
+model SubstrateViewDiffReceipt {
+  runId       String @id
+  taskId      String
+  viewId      String
+  runOwner    String
+  input       Json
+  outcomeHash String?
+  fileCount   Int?
+  task        Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  view        ReviewView @relation(fields: [viewId], references: [id], onDelete: Cascade)
+
+  @@index([taskId])
+  @@index([viewId])
 }

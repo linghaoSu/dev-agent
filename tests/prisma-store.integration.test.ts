@@ -32,6 +32,7 @@ import { SubstrateDependencyScanReceipts } from "../apps/server/src/runtime/subs
 import { SubstrateReviewIndexReceipts } from "../apps/server/src/runtime/substrate/review-index-receipt.ts";
 import { SubstrateSessionModelStore } from "../apps/server/src/runtime/substrate/session-model-store.ts";
 import { SubstrateReviewReceipts } from "../apps/server/src/runtime/substrate/review-receipt.ts";
+import { SubstrateViewDiffReceipts } from "../apps/server/src/runtime/substrate/view-diff-receipt.ts";
 import { writeReviewModelUsage } from "../apps/server/src/runtime/substrate/review-usage.ts";
 import { registerSubstrateReviewIntake, SUBSTRATE_REVIEW_AUDIENCE, substrateActorVerifier } from "../apps/server/src/runtime/substrate/review-intake.ts";
 import { substrateReviewLog } from "../apps/server/src/runtime/substrate/review-dispatch.ts";
@@ -3101,5 +3102,59 @@ describePrisma("Substrate dependency scan receipts", () => {
     await tasks.updateTask(task.id, { status: "CANCELLED" });
     expect(await tasks.replaceDependencySymbolUsage(1, [], scan, { expectedManifestSha: previous, claim: resume })).toBe(false);
     expect(await receipts.recordResult(actor, runId, result)).toBe("missing");
+  });
+});
+
+describePrisma("Substrate comparison diff receipts", () => {
+  it("accepts exactly one current Actor outcome and publishes into the existing view diff row", async () => {
+    const db = await freshPrismaClient();
+    const tasks = new PrismaTaskStore(db);
+    const runs = new PrismaActorRunStore(db);
+    const origin = "https://git.example.test";
+    const receipts = new SubstrateViewDiffReceipts(db, origin);
+    const project = { id: 7, pathWithNamespace: "sample/project" };
+    const mergeRequest = { iid: 9, sourceBranch: "feature", targetBranch: "main" };
+    const baseSha = "a".repeat(40);
+    const headSha = "b".repeat(40);
+    const startSha = baseSha;
+    const generation = 1;
+    const { view } = await tasks.createReviewView({
+      projectId: project.id, mergeRequestIid: mergeRequest.iid, generation, baseSha, startSha, headSha,
+      reviewTaskId: "view-review", status: "GENERATING",
+    });
+    const full = { baseSha, startSha, headSha, files: [], truncated: false };
+    await tasks.updateReviewView(view.id, { status: "READY", diff: full });
+    const key = `range:${baseSha}..${headSha}`;
+    const range = { viewId: view.id, key, fromSha: baseSha, toSha: headSha };
+    await tasks.claimReviewViewDiff(range);
+    const task = await tasks.createTask({ trigger: "MR_REVIEW_VIEW_HOVER", agent: "codex", project, mergeRequest, generation, headSha,
+      payload: { reviewViewDiff: { ...range, reviewTaskId: view.reviewTaskId } } });
+    const claim = { taskId: task.id, runOwner: "owner" };
+    await tasks.updateTask(task.id, { status: "RUNNING", runOwner: claim.runOwner, runClaimUntil: "2100-01-01T00:00:00.000Z" });
+    const value = { fromSha: baseSha, toSha: headSha, full, repositoryUrl: origin + "/sample/project.git" };
+    const input = await receipts.stage(claim, value);
+    expect(input).toMatchObject(value);
+    const runId = input!.runId;
+    const actor = { atespace: "ci", name: "view-diff-actor", uid: randomUUID() };
+    await runs.reserve({
+      runId, taskId: task.id, actor: { atespace: actor.atespace, name: actor.name }, actorTemplate: { atespace: "ci", name: "view-diff" },
+      planHash: "plan-hash", templateVersion: "v1", targetSha: headSha,
+    });
+    await runs.compareAndSet(runId, 0, { actorUid: actor.uid, state: "running" });
+    expect(await receipts.input(actor)).toEqual(input);
+    const result = { headSha, fromSha: baseSha, toSha: headSha, status: "ready", diff: full, map: {} };
+    expect(await receipts.record({ ...actor, uid: randomUUID() }, runId, result)).toBe("missing");
+    expect(await receipts.record(actor, runId, { ...result, toSha: "c".repeat(40) })).toBe("invalid");
+    await tasks.updateReviewView(view.id, { diff: { ...full, truncated: true } });
+    expect(await receipts.record(actor, runId, result)).toBe("missing");
+    expect((await tasks.getReviewViewDiff(view.id, key))?.status).toBe("PENDING");
+    await tasks.updateReviewView(view.id, { diff: full });
+    expect(await receipts.record(actor, runId, result)).toBe("accepted");
+    expect(await receipts.record(actor, runId, result)).toBe("accepted");
+    expect(await receipts.record(actor, runId, { ...result, status: "failed" })).toBe("conflict");
+    expect(await tasks.getReviewViewDiff(view.id, key)).toMatchObject({ status: "READY", diff: full, map: {} });
+    expect(await receipts.outcome(claim, runId)).toEqual({ status: "ready", fileCount: 0 });
+    await tasks.updateTask(task.id, { status: "CANCELLED" });
+    expect(await receipts.record(actor, runId, result)).toBe("missing");
   });
 });
