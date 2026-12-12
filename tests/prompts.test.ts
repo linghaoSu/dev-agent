@@ -127,6 +127,15 @@ describe("buildPrompt", () => {
     expect(prompt).toContain("never commit validation artifacts");
   });
 
+  it("describes only the browser actually selected by the template even with package skills", () => {
+    const review = createReviewTask("MR_ASSIGNED_REVIEW");
+    const prompt = (playwrightBrowser: boolean) =>
+      buildPrompt(review, [capableFixSkill], undefined, undefined, undefined, [], { playwrightBrowser });
+    expect(prompt(false)).not.toMatch(/ci-agent-(selenium|playwright)/);
+    expect(prompt(true)).toContain("ci-agent-playwright status");
+    expect(prompt(true)).not.toContain("ci-agent-selenium");
+  });
+
   it("omits browser tool facts when no skill owns the slot", () => {
     const prompt = buildPrompt(createApprovedImplementationTask(), [], undefined, undefined, {
       SELENIUM_REMOTE_URL: "http://selenium:4444/wd/hub",

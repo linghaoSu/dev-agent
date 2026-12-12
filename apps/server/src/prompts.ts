@@ -124,6 +124,7 @@ export interface PromptBlockText {
 /** Deployment-level inputs that shape prompt text but are not task facts. */
 export interface PromptOptions {
   projectPrompt?: string;
+  /** Explicit false means no browser in the template. Only legacy deployments infer Selenium from skills. */
   playwrightBrowser?: boolean;
   approvedIssuePlanFile?: string;
   nativeApprovedPlanMarkdown?: string;
@@ -501,7 +502,7 @@ function buildPromptInternal(
   // loaded package skill counts — the agent may invoke an extra skill, or a
   // slot skill it was told not to own the methodology with — so the tool and
   // artifact contract must be there whenever a skill could need it.
-  const browserInPlay = options.playwrightBrowser || skills.some((skill) => skill.source === "package");
+  const browserInPlay = options.playwrightBrowser ?? skills.some((skill) => skill.source === "package");
   const browserEnvironmentBlock = browserInPlay
     ? trackOptional("browser-environment", renderBrowserEnvironment(runnerEnv))
     : undefined;
