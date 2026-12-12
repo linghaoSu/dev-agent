@@ -24,7 +24,7 @@ shares neither storage nor API sessions with the application.
 | 23 | `shell/desktop-account` | Two open destinations for Alice. Compare only the upper right controls. |
 | 24–27 | `credentials/credentials-*` | Three personal credentials, two verified and one pending. Open the first row menu on narrow screens. |
 | 47–48, 50–51 | `skills/skills-*` | Open fe-review, its first skill file, the five bindings and the registration form. |
-| 52–56 | `usage/phase4-*` | Global December 1–7 and fe-agent December 4–10 in Shanghai. Other date fixtures exercise reporting behavior independently. |
+| 52–54 | `usage/phase4-*` | Global December 1–7 and fe-agent December 4–10 on desktop, December 4–7 on narrow screens, in Shanghai. The earlier seven-day narrow capture has a different date range. |
 
 Capture at the actual screenshot dimensions with device scale 1. Standard
 sizes are 1440 × 900, 390 × 844 and 1920 × 1080. Keep distinct dark and
@@ -36,7 +36,8 @@ that panel to the origin for a clip at the same size as the fixture.
 ## Reading the artifact
 
 Open `console-visual-artifacts/pixel-comparison/metrics.json` next to the
-original captures. Each measured cell links by name to the console PNG.
+original captures. Each measured cell links by name to the console PNG
+and records the synthetic design query, including any applied date range.
 The flattened name identifies its full reference PNG and cropped diff PNG.
 Bounds are [left, top, width, height] in CSS pixels. Neither image is scaled
 or registered to compensate for misalignment.

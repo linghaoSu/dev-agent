@@ -14,6 +14,8 @@ const credentials = "page=me&tab=creds";
 const review = "example=!205";
 const directory = "page=projects";
 const skill = "page=skills&package=fe-review";
+// Open Design 53 and 54 use different end dates for the same project.
+const projectUsageEnd = (size: string) => size === "narrow" ? "2026-12-07" : "2026-12-10";
 
 type Frame = {
   name: string;
@@ -45,8 +47,8 @@ const frames: Frame[] = [
     { name: "project-directory/project-list-" + size, query: directory, selector: ".project-table", text: "fe-agent" },
     { name: "usage/phase4-global-" + size, query: "page=usage&from=2026-12-01&to=2026-12-07",
       selector: ".usage-board", text: "2026-12-01 至 2026-12-07" },
-    { name: "usage/phase4-project-" + size, query: "page=home&project=" + project + "&tab=usage&from=2026-12-04&to=2026-12-10",
-      selector: ".usage-board", text: "2026-12-04 至 2026-12-10" },
+    { name: "usage/phase4-project-" + size, query: "page=home&project=" + project + "&tab=usage&from=2026-12-04&to=" + projectUsageEnd(size),
+      selector: ".usage-board", text: "2026-12-04 至 " + projectUsageEnd(size) },
     { name: "skills/skills-detail-" + size, query: skill, click: ".skill-example-list summary",
       selector: ".skill-example-list details[open]", text: "vue-strict" },
     { name: "skills/skills-bindings-" + size, query: skill, click: "[data-skill-bindings]",
@@ -188,7 +190,7 @@ async function collect(socket: WebSocket, reference: URL, root: string, output: 
     const slug = frame.name.replace("/", "-");
     await writeFile(join(output, slug + "-reference.png"), Buffer.from(data, "base64"));
     await writeFile(join(output, slug + "-diff.png"), Buffer.from(diff, "base64"));
-    cells.push({ name: frame.name, status: "measured", viewport: [width, height], bounds, referenceBox: geometry, ...metrics });
+    cells.push({ name: frame.name, query: frame.query, status: "measured", viewport: [width, height], bounds, referenceBox: geometry, ...metrics });
   }
   await writeFile(join(output, "metrics.json"), JSON.stringify({ source, sha256: expected, cells }, null, 2));
 }
