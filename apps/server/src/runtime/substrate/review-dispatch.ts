@@ -2,7 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { GitLabClient } from "@ci-agent/gitlab";
 import type { Task } from "@ci-agent/shared";
 import { SubstrateControlError } from "@ci-agent/runner/src/substrate/control.ts";
-import { axPublicMrQuestionFromTask } from "../../review-question/public-task.ts";
+import { publicMrQuestionFromTask } from "../../review-question/public-task.ts";
 import { isPinnedSubstrateReview } from "../../runner-route.ts";
 import { frozenRebaseRefs } from "../../rebase-task-payload.ts";
 import { runnerContextReuseFromPayload } from "../../context-reuse.ts";
@@ -179,7 +179,7 @@ export class SubstrateReviewDispatcher {
       && typeof task.approvalActor?.gitlabUserId === "number" && this.deps.receipts.gitCandidate
       && (!task.mergeRequest.sourceProject || (task.mergeRequest.sourceProject.id === task.project.id
         && task.mergeRequest.sourceProject.pathWithNamespace === task.project.pathWithNamespace));
-    const pin = axPublicMrQuestionFromTask(task);
+    const pin = publicMrQuestionFromTask(task);
     const request = payload?.providerRequest as Record<string, unknown> | undefined;
     const harvestModel = task.trigger === "PROFILE_HARVEST" && typeof request?.model === "string"
       && request.model.trim().length > 0 && request.model.length <= 128 && Object.keys(request).length === 1;

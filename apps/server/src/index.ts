@@ -376,7 +376,6 @@ const worker = createWorkerForQueue({
   substrateReview: substrateRuntime?.dispatcher,
   dockerLiveQuestion,
   ownDockerMrWorkspace: createDockerMrWorkspaceFence(prisma),
-  liveQuestionChannel: sessions.liveQuestionChannel.bind(sessions),
   ownDockerDisposableCredential: createDockerDisposableCredentialOwner(prisma),
   ...(privateReviewQuestions.worker ? { privateQuestions: privateReviewQuestions.worker } : {}),
   retainedDockerReceipts,

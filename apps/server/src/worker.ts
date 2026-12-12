@@ -112,7 +112,7 @@ import { extractRunnerFailureHint } from "./runner-failure-hint.ts";
 import { mkdir, readFile } from "node:fs/promises";
 import { claimQueuedStatusNoteCreation, drainAxStatusNoteWork, ensurePublicQuestionStatusNote, isTerminalStatusNoteRetry, resetQueuedStatusNoteClaim, scheduleClaimedQueuedStatusNote, scheduleRunningStatusNoteUpdate as scheduleRunningStatusNoteUpdateWork, scheduleTerminalStatusNoteUpdate as scheduleTerminalStatusNoteUpdateWork, terminalStatusNoteFallbackReason, terminalStatusNotePendingMessage, terminalStatusNoteStatus, type TerminalStatusNoteStatus, updateTerminalStatusNote, updateWaitingStatusNote } from "./status-note.ts";
 import type { AgentCredentialRecord, CredentialMethod, TaskStore, UpdateTaskPatch } from "./store.ts";
-import { isAxTerminalCleanupStatus, PREEMPTED_BY_NEWER_HEAD_MESSAGE, type MergeRequestLifecycle } from "./store.ts";
+import { PREEMPTED_BY_NEWER_HEAD_MESSAGE, type MergeRequestLifecycle } from "./store.ts";
 import { AxDeterministicRefusalError, AxWorkerCapacityWaitError, axDeterministicRefusalMessage, axRefusal } from "./runtime/ax/task/refusal.ts";
 import { AxRoundOutput } from "./runtime/ax/execution/round-output.ts";
 import { isTaskExecutionOccupancyWait } from "./runtime/task-execution-pending.ts";
@@ -150,9 +150,7 @@ import { GitLabUserAuthUnavailableError, hasReadScope } from "./http/gitlab-user
 import { REPORTER_ACCESS } from "./http/route-access.ts";
 import { readDockerLiveQuestionExecution, readDockerLiveQuestionPin } from "./runtime/docker/live-question-task.ts";
 import type { createDockerLiveQuestionWorker } from "./runtime/docker/live-question-worker.ts";
-import { AX_LIVE_QUESTION_DISPATCH_KEY, AX_PUBLIC_MR_QUESTION_EVIDENCE_KEY, axPublicMrQuestionEvidenceHash, axPublicMrQuestionFromTask, matchesAxPublicMrQuestionCommand, readAxLiveQuestionRequest } from "./review-question/public-task.ts";
-import type { InteractiveSessionRuntime } from "./ports/interactive-session-runtime.ts";
-import { checkpointAxLiveQuestion } from "./runtime/ax/session/live-question.ts";
+import { PUBLIC_MR_QUESTION_EVIDENCE_KEY, publicMrQuestionEvidenceHash, publicMrQuestionFromTask, matchesPublicMrQuestionCommand } from "./review-question/public-task.ts";
 import type { AxPublishedReviewEvidence } from "./runtime/ax/review/ax-mr-ask-published-review.ts";
 // Type-only: the controlled modules are imported dynamically on the AX path, so
 // a Docker Worker never loads them.
@@ -209,13 +207,8 @@ const AX_RECOVERY_RETRY_MS = 30_000;
  */
 const AX_RECOVERY_RETENTION_LIMIT = 20;
 const AX_RECOVERY_RETENTION_KEY = "axRecoveryRetention";
-/**
- * D-72 MR-1: how long the AX background sweep leaves a cancelled or superseded task to the run it stopped. That run's
- * cancellation watcher, abort and finalizeRun take seconds; it then holds the cleanup lease itself.
- */
-const AX_TERMINAL_CLEANUP_SWEEP_GRACE_MS = 120_000;
-/** AX only: Worker drain budget; equals index.ts's per-step shutdown budget. */
-const AX_WORKER_DRAIN_TIMEOUT_MS = 15_000;
+/** Worker drain budget; equals index.ts's per-step shutdown budget. */
+const WORKER_DRAIN_TIMEOUT_MS = 15_000;
 const PROCESS_TASK_CLAIM_TIMEOUT_MS = 30 * 60_000;
 /** How long a write task waits for its actor to complete OAuth before auto-cancelling. */
 const ACTOR_OAUTH_WAIT_MS = 15 * 60_000;
@@ -232,8 +225,6 @@ class ActorOAuthExpiredError extends Error {}
 const PROCESS_TASK_HEARTBEAT_INTERVAL_MS = PROCESS_TASK_CLAIM_TIMEOUT_MS / 2;
 
 const RUNNER_CANCELLATION_WATCH_INTERVAL_MS = 1_000;
-/** How much of an unconfirmed AX terminal cleanup's error the task log and server warning keep. */
-const AX_TERMINAL_CLEANUP_ERROR_CHARS = 500;
 
 
 const ISSUE_CONTEXT_MAX_ITEMS = 20;
@@ -306,7 +297,6 @@ type PrivateQuestionRuntime = PrivateReviewQuestionTask & {
 
 export interface WorkerPreparationDependencies {
   dockerLiveQuestion?: ReturnType<typeof createDockerLiveQuestionWorker>;
-  liveQuestionChannel?: InteractiveSessionRuntime["liveQuestionChannel"];
   ownDockerMrWorkspace?: ReturnType<typeof import("./runtime/docker/mr-workspace-fence.ts").createDockerMrWorkspaceFence>;
   ownDockerDisposableCredential?: ReturnType<typeof import("./runtime/docker/credential-reservation.ts").createDockerDisposableCredentialOwner>;
   privateQuestions?: PrivateQuestionRuntime;
@@ -384,7 +374,6 @@ export interface WorkerPreparationDependencies {
 export interface CreateWorkerForQueueInput {
   substrateReview?: WorkerPreparationDependencies["substrateReview"];
   dockerLiveQuestion?: WorkerPreparationDependencies["dockerLiveQuestion"];
-  liveQuestionChannel?: WorkerPreparationDependencies["liveQuestionChannel"];
   ownDockerMrWorkspace?: WorkerPreparationDependencies["ownDockerMrWorkspace"];
   ownDockerDisposableCredential?: WorkerPreparationDependencies["ownDockerDisposableCredential"];
   privateQuestions?: PrivateQuestionRuntime;
@@ -482,7 +471,6 @@ export function createWorkerPreparationDependencies({
 export function createWorkerForQueue({
   substrateReview,
   dockerLiveQuestion,
-  liveQuestionChannel,
   ownDockerMrWorkspace,
   ownDockerDisposableCredential,
   privateQuestions,
@@ -534,7 +522,6 @@ export function createWorkerForQueue({
   });
   if (dockerLiveQuestion) preparation.dockerLiveQuestion = dockerLiveQuestion;
   if (substrateReview) preparation.substrateReview = substrateReview;
-  if (liveQuestionChannel) preparation.liveQuestionChannel = liveQuestionChannel;
   preparation.ownDockerMrWorkspace = ownDockerMrWorkspace;
   if (receipts) preparation.retainedDockerReceipts = receipts;
   preparation.ownDockerDisposableCredential = ownDockerDisposableCredential;
@@ -637,10 +624,10 @@ interface PreparedRun {
 class AxPublicQuestionAuthorizationUnavailable extends GitLabUserAuthUnavailableError {}
 
 export class Worker {
-  // AX only (preparation.ax): shutdown admission and in-flight work tracking.
-  private axShuttingDown = false;
-  private readonly activeAxWork = new Set<Promise<void>>();
-  private readonly activeAxControllers = new Set<AbortController>();
+  // Remote task admission and in-flight work tracking.
+  private shuttingDown = false;
+  private readonly activeWork = new Set<Promise<void>>();
+  private readonly activeControllers = new Set<AbortController>();
 
   constructor(
     private readonly store: TaskStore,
@@ -663,8 +650,6 @@ export class Worker {
    * preempted for the lease it holds (§16.7).
    */
   private readonly runnerAborts = new Map<string, () => void>();
-  /** D-72 MR-2: terminal tasks whose periodic AX cleanup stayed unconfirmed and was already logged (once per process). */
-  private readonly axTerminalCleanupUnconfirmed = new Set<string>();
   /** H4: runs (`taskId` + runOwner) whose agent task handler's complete or fail ended the task — onSettled's settledByThisRun. */
   private readonly agentSettledRuns = new Set<string>();
   /** The bot's GitLab user id, resolved once per process (Issue implementation bot reviewer). */
@@ -844,28 +829,28 @@ export class Worker {
   }
 
   /**
-   * AX only: stop admitting work, abort local AX observers, then wait for their
+   * Stop admitting work, abort local observers, then wait for their
    * checkpoints and finally blocks — never longer than `timeoutMs`. Remote
    * executions keep running; their saved routes are recovered on the next boot.
    */
-  async shutdown(timeoutMs = AX_WORKER_DRAIN_TIMEOUT_MS): Promise<void> {
+  async shutdown(timeoutMs = WORKER_DRAIN_TIMEOUT_MS): Promise<void> {
     if (!this.axLoaded && !this.preparation.substrateReview) return;
-    this.axShuttingDown = true;
-    for (const controller of this.activeAxControllers) controller.abort(new Error("AX worker shutdown"));
+    this.shuttingDown = true;
+    for (const controller of this.activeControllers) controller.abort(new Error("Worker shutdown"));
     const deadline = Date.now() + timeoutMs;
     let failed = false;
-    while (this.activeAxWork.size) {
+    while (this.activeWork.size) {
       const remaining = deadline - Date.now();
-      if (remaining <= 0) throw new Error(`AX worker drain did not finish within ${timeoutMs}ms; unfinished claims retained`);
+      if (remaining <= 0) throw new Error(`Worker drain did not finish within ${timeoutMs}ms; unfinished claims retained`);
       let timer: ReturnType<typeof setTimeout> | undefined;
       const results = await Promise.race([
-        Promise.allSettled([...this.activeAxWork]),
+        Promise.allSettled([...this.activeWork]),
         new Promise<"timeout">((resolve) => { timer = setTimeout(() => resolve("timeout"), remaining); timer.unref?.(); }),
       ]).finally(() => clearTimeout(timer));
-      if (results === "timeout") throw new Error(`AX worker drain did not finish within ${timeoutMs}ms; unfinished claims retained`);
+      if (results === "timeout") throw new Error(`Worker drain did not finish within ${timeoutMs}ms; unfinished claims retained`);
       failed ||= results.some((result) => result.status === "rejected");
     }
-    if (failed) throw new Error("AX worker drain failed; unfinished claims retained");
+    if (failed) throw new Error("Worker drain failed; unfinished claims retained");
   }
 
   /** 2.9 R4a: AX is loaded in this process (main backend or rollout): shutdown admission, draining and AX recovery apply. */
@@ -884,13 +869,13 @@ export class Worker {
 
   processTask(taskId: string): Promise<void> {
     if (!this.axLoaded && !this.preparation.substrateReview) return this.processTaskOwned(taskId);
-    if (this.axShuttingDown) return Promise.resolve();
+    if (this.shuttingDown) return Promise.resolve();
     // Register before the first store read: a claim RPC may return after shutdown.
     const controller = new AbortController();
-    this.activeAxControllers.add(controller);
+    this.activeControllers.add(controller);
     const work = this.processTaskOwned(taskId, controller);
-    this.activeAxWork.add(work);
-    const finished = () => { this.activeAxWork.delete(work); this.activeAxControllers.delete(controller); };
+    this.activeWork.add(work);
+    const finished = () => { this.activeWork.delete(work); this.activeControllers.delete(controller); };
     void work.then(finished, finished);
     return work;
   }
@@ -914,7 +899,7 @@ export class Worker {
     if (dockerQuestion) {
       const runtime = this.preparation.dockerLiveQuestion;
       if (this.preparation.ax || !runtime) {
-        if (!this.axShuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: STARTUP_CONFLICT_RETRY_MS });
+        if (!this.shuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: STARTUP_CONFLICT_RETRY_MS });
         return undefined;
       }
       // Only the original Session process can read an undispatched approved turn. Leave it due for that process.
@@ -949,7 +934,7 @@ export class Worker {
     // A saved AX route names a remote sandbox only an AX Worker may touch; a
     // Docker Worker never runs it, and an AX Worker never adopts a RUNNING task
     // that has no route (it would change the backend under a live claim).
-    const liveQuestion = axPublicMrQuestionFromTask(task)?.liveSelection;
+    const liveQuestion = publicMrQuestionFromTask(task)?.liveSelection;
     const savedAxRoute = (liveQuestion && savedRunnerRoute(task) === "ax") || task.runnerExecution?.backend === "ax" ||
       (task.payload as { runnerSandbox?: { backend?: string } } | undefined)?.runnerSandbox?.backend === "ax";
     // 2.9 R2b: with docker as the main backend and RUNNER_AX_PROJECTS set, each task is routed when it is claimed
@@ -999,7 +984,7 @@ export class Worker {
     if (task.status === "PENDING" || privateQuestion) {
       const processDelay = processDelayMs(task.processAfter, new Date());
       if (processDelay > 0) {
-        if (!this.axShuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: processDelay });
+        if (!this.shuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: processDelay });
         return undefined;
       }
     }
@@ -1126,7 +1111,7 @@ export class Worker {
     await this.store.addLog(claimed.id, "system", "AX task was claimed but interrupted before its sandbox was bound; returned to the queue");
     // Delayed, as the shutdown detach requeues: a BullMQ job without a delay has the task id as its job id, which the job
     // running this claim still holds, so it would be dropped as a duplicate until the next reconciliation sweep.
-    if (!this.axShuttingDown) await this.preparation.enqueueTask?.(claimed.id, { delayMs: AX_DETACHED_RETRY_MS });
+    if (!this.shuttingDown) await this.preparation.enqueueTask?.(claimed.id, { delayMs: AX_DETACHED_RETRY_MS });
     return undefined;
   }
 
@@ -1385,7 +1370,7 @@ export class Worker {
     const substrateIssueContext = admitted.substrateReview &&
       (isIssuePlanTask(runnableTask) || isIssueImplementationTask(runnableTask));
     const savedIssueContext = substrateIssueContext ? await this.store.getLatestGitLabContextSnapshotForTask(runnableTask.id) : undefined;
-    const gitLabContextSnapshot = axPublicMrQuestionFromTask(runnableTask) ? undefined
+    const gitLabContextSnapshot = publicMrQuestionFromTask(runnableTask) ? undefined
       : savedIssueContext ?? await this.prepareGitLabContext(runnableTask);
     if (substrateIssueContext && gitLabContextSnapshot?.selector !== "issue-plan") {
       throw new Error("Substrate Issue plan requires its saved GitLab context");
@@ -1471,20 +1456,20 @@ export class Worker {
     }
     let publicAnswerPrompt: string | undefined;
     if (task.trigger === "SESSION_ASK") {
-      const pin = axPublicMrQuestionFromTask(task);
+      const pin = publicMrQuestionFromTask(task);
       if (!pin || pin.liveSelection || gateway !== "codex-native-oauth" || task.command?.kind !== "ask"
         || pin.credentialId !== providerResolvedFromTask(task)?.credentialId || !await this.axAskScopeCurrent(task, runOwner)) {
         throw new Error("Substrate 公开问答的评论、授权或凭证已变更");
       }
       const published = await this.prepareAxAskPublishedReview(task, signal, pin.reviewTaskId);
-      const recorded = axPublicMrQuestionEvidenceHash(task);
+      const recorded = publicMrQuestionEvidenceHash(task);
       if (!published || (recorded && recorded !== published.fingerprint)) throw new Error("公开评审或此前答复已变更");
       const context = await this.loadAxAskContext(task, runOwner, signal);
       publicAnswerPrompt = buildReviewQuestionPrompt(task.command.message, context, published.text, published.previousAnswer);
       if (state.persistRedactor.redact(publicAnswerPrompt) !== publicAnswerPrompt) throw new Error("公开问答中包含敏感信息");
       if (!recorded) {
         const pinned = await this.store.setTaskPayloadKeyIfStatus({ id: task.id, status: "RUNNING", runOwner,
-          key: AX_PUBLIC_MR_QUESTION_EVIDENCE_KEY, value: published.fingerprint });
+          key: PUBLIC_MR_QUESTION_EVIDENCE_KEY, value: published.fingerprint });
         if (!pinned) throw new Error("公开问答在绑定评审意见前失去了任务所有权");
         prepared.executionTask = task = pinned;
       }
@@ -1539,7 +1524,7 @@ export class Worker {
       const current = await this.ensureTaskRunnableForRunner(task, runOwner);
       if (needsCredential) await this.assertCredentialResolutionStillUsable(task, selected);
       if (publicAnswerPrompt !== undefined && (!await this.axAskScopeCurrent(task, runOwner)
-          || axPublicMrQuestionEvidenceHash(current) !== axPublicMrQuestionEvidenceHash(task))) {
+          || publicMrQuestionEvidenceHash(current) !== publicMrQuestionEvidenceHash(task))) {
         throw new Error("公开问答的评论或授权发生变化");
       }
       return current;
@@ -2327,19 +2312,19 @@ export class Worker {
           if (executionTask.command?.kind !== "ask" || !usesOAuth) {
             throw new AxDeterministicRefusalError("AX 公开问答需要 Codex OAuth");
           }
-          const pin = axPublicMrQuestionFromTask(executionTask);
+          const pin = publicMrQuestionFromTask(executionTask);
           if (!pin || provenance?.credentialId !== pin.credentialId) {
             throw new AxDeterministicRefusalError("AX 公开问答缺少原始评论或凭证绑定");
           }
           const published = await this.prepareAxAskPublishedReview(executionTask, runnerAbortController.signal, pin.reviewTaskId);
-          const recorded = axPublicMrQuestionEvidenceHash(executionTask);
+          const recorded = publicMrQuestionEvidenceHash(executionTask);
           if (!published || (recorded && recorded !== published.fingerprint)) {
             throw new AxDeterministicRefusalError("无法确认此前的公开评审或答复，请重新评审当前提交后提问");
           }
           if (!recorded) {
             const pinned = await this.store.setTaskPayloadKeyIfStatus({
               id: executionTask.id, status: "RUNNING", runOwner,
-              key: AX_PUBLIC_MR_QUESTION_EVIDENCE_KEY, value: published.fingerprint,
+              key: PUBLIC_MR_QUESTION_EVIDENCE_KEY, value: published.fingerprint,
             });
             if (!pinned) throw new AxDeterministicRefusalError("AX 公开问答在绑定评审意见前失去了任务所有权");
             executionTask = pinned;
@@ -2583,7 +2568,7 @@ export class Worker {
               return ax.controlled.run(executionTask, {
                 runOwner, options, injection, privateFiles: axFiles?.privateFiles, redactor: state.persistRedactor,
                 runtime: { ...runtime, ...modelBinding },
-                onFinalizing: () => { this.activeAxControllers.delete(runnerAbortController); },
+                onFinalizing: () => { this.activeControllers.delete(runnerAbortController); },
                 writeScope,
                 verifyWriterHeadChange: async (state, local) => {
                   const current = await this.ensureTaskRunnableForCompletion(executionTask, runOwner);
@@ -2603,7 +2588,7 @@ export class Worker {
               ...(freshAxAsk ? { evidenceOnly: true } : {}),
               tokenPhase: axStage?.tokenPhase, withheldSecrets: providerLaunch.redactSecrets ?? [],
               redactor: state.persistRedactor, onOutput: roundOutput,
-              onFinalizing: () => { this.activeAxControllers.delete(runnerAbortController); },
+              onFinalizing: () => { this.activeControllers.delete(runnerAbortController); },
               onBrowserCleanupError: (message) => sink("system", `AX browser recording finalization failed: ${message}`),
             });
             if (capturedOutput && captured) {
@@ -2656,7 +2641,7 @@ export class Worker {
                 secrets: this.taskRedactionSecrets([...state.actorTokensForRedaction, ...state.credentialSecretsForRedaction]),
                 patterns: patternRedactionEnabled(this.config),
               },
-              detachCaptureOnAbort: () => this.axShuttingDown && !state.runnerCancellationObserved,
+              detachCaptureOnAbort: () => this.shuttingDown && !state.runnerCancellationObserved,
             } : {}),
             beforeRetainedDispatch: async ({ containerId, imageId, engine }) => {
               const current = await this.ensureTaskRunnableForRunner(launchTask, runOwner);
@@ -2944,7 +2929,7 @@ export class Worker {
       // Completion/postflight/report must finish naturally: once AX is loaded (main backend or rollout), every task's
       // controller leaves the shutdown abort set here. An AX task's user cancellation still owns the controller and its
       // cancellation watcher; a Docker task's watcher stops, as before.
-      if (this.axLoaded) this.activeAxControllers.delete(runnerAbortController);
+      if (this.axLoaded) this.activeControllers.delete(runnerAbortController);
       state.axAgentPhaseOver = true;
       if (!admitted.ax) {
         void state.stopRunnerCancellationWatch?.();
@@ -3212,7 +3197,7 @@ export class Worker {
       return;
     }
     if (state.axStatusNoteDrainFailed) throw error;
-    if (admitted.substrateReview && this.axShuttingDown && runnerAbortController.signal.aborted) {
+    if (admitted.substrateReview && this.shuttingDown && runnerAbortController.signal.aborted) {
       state.axRecovery = { shutdown: true, message: "Substrate Worker detached for shutdown" };
       return;
     }
@@ -3226,7 +3211,7 @@ export class Worker {
         return;
       }
     }
-    if (this.axLoaded && this.axShuttingDown && runnerAbortController.signal.aborted) {
+    if (this.axLoaded && this.shuttingDown && runnerAbortController.signal.aborted) {
       state.axRecovery = { shutdown: true, message: "AX worker detached for shutdown" };
       return;
     }
@@ -3250,7 +3235,7 @@ export class Worker {
         });
         if (deferred) {
           try {
-            if (!this.axShuttingDown) await this.preparation.enqueueTask(task.id, { delayMs: STARTUP_CONFLICT_RETRY_MS });
+            if (!this.shuttingDown) await this.preparation.enqueueTask(task.id, { delayMs: STARTUP_CONFLICT_RETRY_MS });
           } catch {
             // Complete this Bull job so its taskId does not block the
             // reconciliation sweep from enqueueing the persisted PENDING task.
@@ -3536,7 +3521,7 @@ export class Worker {
         ...releaseProcessClaimPatch(),
         processAfter: state.axRecovery.shutdown ? undefined : new Date(Date.now() + retryDelayMs).toISOString(),
       });
-      if (retained && !this.axShuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: retryDelayMs });
+      if (retained && !this.shuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: retryDelayMs });
     }
     return false;
   }
@@ -3560,14 +3545,6 @@ export class Worker {
         state.stopRunnerCancellationWatch = this.startRunnerCancellationWatcher(
           runningTask.id, runOwner, runnerAbortController, () => undefined, undefined, true);
         await this.runDockerLiveQuestion(runningTask, runOwner, runnerAbortController.signal);
-        return;
-      }
-      if (admitted.ax && axPublicMrQuestionFromTask(runningTask)?.liveSelection) {
-        state.stopRunnerCancellationWatch = this.startRunnerCancellationWatcher(
-          runningTask.id, runOwner, runnerAbortController, () => undefined, admitted.ax, true);
-        if (!await this.runAxLiveQuestion(runningTask, runOwner, admitted.ax, runnerAbortController.signal)) {
-          state.axRecovery = { shutdown: false, message: "Approved AX question is waiting for the Session owner" };
-        }
         return;
       }
       if (runningTask.privateReviewQuestion) {
@@ -3634,49 +3611,6 @@ export class Worker {
     }
   }
 
-  private async runAxLiveQuestion(task: Task, runOwner: string, ax: WorkerAxRuntime, signal: AbortSignal): Promise<boolean> {
-    const pin = axPublicMrQuestionFromTask(task);
-    const request = task.command?.kind === "ask" && readAxLiveQuestionRequest(task.command.message);
-    if (!pin?.liveSelection || !request || !task.mergeRequest || !task.generation || !task.headSha) {
-      throw new AxDeterministicRefusalError("AX /ask 缺少已批准的终端轮次");
-    }
-    const stillAuthorized = () => this.axAskScopeCurrent(task, runOwner);
-    if (!await stillAuthorized()) throw new AxDeterministicRefusalError("AX /ask 的评论或访问授权已变更");
-    const dispatch = (task.payload as Record<string, unknown>)[AX_LIVE_QUESTION_DISPATCH_KEY];
-    if (dispatch !== "answered") {
-      if (dispatch !== undefined) throw new AxDeterministicRefusalError("原 AX /ask 的答复未确认，请重新批准一次提问");
-      const session = await this.store.getSession(pin.reviewTaskId);
-      if (session?.id !== pin.liveSelection.sessionId || session.gitlabUserId !== pin.gitlabUserId ||
-          session.status !== "OPEN" || Date.parse(session.expiresAt) <= Date.now()) {
-        throw new AxDeterministicRefusalError("已批准的 AX 终端会话已结束");
-      }
-      const scope = { ...pin.liveSelection, taskId: pin.reviewTaskId, gitlabUserId: pin.gitlabUserId, credentialId: pin.credentialId,
-        projectId: task.project.id, mergeRequestIid: task.mergeRequest.iid, generation: task.generation, headSha: task.headSha };
-      const channel = await this.preparation.liveQuestionChannel?.(scope, signal);
-      if (!channel) return false;
-      const publicEvidence = await this.prepareAxAskPublishedReview(task, signal, pin.reviewTaskId);
-      if (!publicEvidence || !await stillAuthorized() || !await this.store.setTaskPayloadKeyIfStatus({
-        id: task.id, status: "RUNNING", runOwner, key: AX_PUBLIC_MR_QUESTION_EVIDENCE_KEY, value: publicEvidence.fingerprint,
-      })) throw new AxDeterministicRefusalError("AX /ask 的原始评审或任务授权已变更");
-      const { projectPrompt } = await this.store.getProjectSettings(task.project.id);
-      const claim = { db: ax.db, taskId: task.id, runOwner, scope, sessionRunOwner: channel.runOwner };
-      if (!await checkpointAxLiveQuestion(claim)) throw new AxDeterministicRefusalError("AX /ask 已进入另一次恢复");
-      const answer = await channel.answer(request.question, { stillAuthorized, signal, projectPrompt }).catch(() => {
-        throw new AxDeterministicRefusalError("原 AX /ask 的答复未确认，请重新批准一次提问");
-      });
-      const text = this.persistRedactorFor([]).redact(answer).trim();
-      if (!text || text.length > 24_000 || !await stillAuthorized() || !await checkpointAxLiveQuestion(claim, text)) {
-        throw new AxDeterministicRefusalError("AX /ask 的原始会话或任务授权已变更");
-      }
-    }
-    const finalized = await this.finalizeMergeRequestTask(task, { status: "COMPLETED", completedAt: new Date().toISOString() }, runOwner);
-    const reportable = finalized.shouldReport && await this.store.getTask(task.id);
-    if (reportable && await this.shouldReportSuccess(reportable)) {
-      await this.reportSuccessWithRetry(reportable, await this.agentReportLogs(reportable), new Date());
-    }
-    return true;
-  }
-
   private async closeRetainedCredential(state: TaskRunState): Promise<void> {
     const close = state.closeRetainedCredential;
     state.closeRetainedCredential = undefined;
@@ -3694,8 +3628,8 @@ export class Worker {
     const current = await this.store.getTask(taskId);
     if (!current || current.status !== "RUNNING" || current.runOwner !== runOwner) return;
     const message = "Private AX question retained for recovery";
-    if (this.axShuttingDown || isTaskExecutionOccupancyWait(error)) {
-      state.axRecovery = { shutdown: this.axShuttingDown, message };
+    if (this.shuttingDown || isTaskExecutionOccupancyWait(error)) {
+      state.axRecovery = { shutdown: this.shuttingDown, message };
       return;
     }
     const retention = nextAxRecoveryRetention(current);
@@ -3813,55 +3747,6 @@ export class Worker {
   }
 
   /**
-   * AX only: settle terminal Tasks' credential reservations (MR writers, native credentials) that no run cleaned: at
-   * startup, those a previous process left; since D-72 MR-1 also on the AX background sweep (index.ts, every 30 s), so a
-   * task cancelled between two recovery attempts (no run holds it then) is cleaned without a restart. Two callers never
-   * clean the same task at once (the cleanup lease, which needs the task's claim expired or released). A user's cancel
-   * and a head supersede release the claim at once, while the run they stopped is still on its way to its own cleanup
-   * (with its own redactor and failure log), so `periodic` leaves a task alone until AX_TERMINAL_CLEANUP_SWEEP_GRACE_MS
-   * after it ended. Since D-72 MR-2 a FAILED task is settled too (AxTerminalCleanupStatus). `periodic` logs an unconfirmed
-   * cleanup once per task and process (`newlyUnconfirmed`, also for the server log), not on every 30 s retry; startup logs
-   * it every time, as before. Docker returns at once.
-   */
-  async reconcileAxTerminalCredentials(options: { periodic?: boolean } = {}): Promise<{ released: number; unconfirmed: number; newlyUnconfirmed: string[];
-    errors: Record<string, string> }> {
-    // `errors`: the redacted failure of each task logged this time (newly unconfirmed, or every one at startup).
-    const settled = { released: 0, unconfirmed: 0, newlyUnconfirmed: [] as string[], errors: {} as Record<string, string> };
-    const ax = this.axLoaded;
-    if (!ax) return settled;
-    // ponytail: one startup pass over native slots; page if credential count makes startup slow.
-    // Not a Session's rows on a finished task, nor manual probes (listAxTerminalCleanupTaskIds, D-72 MR-2).
-    for (const taskId of await ax.listTerminalCleanupTasks()) {
-      if (options.periodic) {
-        const terminal = await this.store.getTask(taskId).catch(() => undefined);
-        if (!terminal || !isAxTerminalCleanupStatus(terminal.status)) continue;
-        if (terminal.completedAt && Date.now() - Date.parse(terminal.completedAt) < AX_TERMINAL_CLEANUP_SWEEP_GRACE_MS) continue;
-      }
-      const redactor = this.persistRedactorFor([ax.workspaceConfig.gitlabToken]);
-      try {
-        const outcome = await ax.cleanupTerminalExecution({ taskId, redactor });
-        if (outcome === "released") settled.released += 1;
-        this.axTerminalCleanupUnconfirmed.delete(taskId);
-      } catch (error) {
-        settled.unconfirmed += 1;
-        // The failure itself (for example a Guest call's gRPC status), redacted and bounded: without it an unconfirmed
-        // cleanup cannot be diagnosed from the logs.
-        const reason = redactor.redact(messageFromError(error)).slice(0, AX_TERMINAL_CLEANUP_ERROR_CHARS);
-        if (!options.periodic) {
-          settled.errors[taskId] = reason;
-          await this.store.addLog(taskId, "system", `AX startup credential cleanup remains unconfirmed; reservation retained: ${reason}`).catch(() => undefined);
-        } else if (!this.axTerminalCleanupUnconfirmed.has(taskId)) {
-          this.axTerminalCleanupUnconfirmed.add(taskId);
-          settled.newlyUnconfirmed.push(taskId);
-          settled.errors[taskId] = reason;
-          await this.store.addLog(taskId, "system", `AX terminal cleanup remains unconfirmed; reservation retained and retried every 30 seconds: ${reason}`).catch(() => undefined);
-        }
-      }
-    }
-    return settled;
-  }
-
-  /**
    * Whether the stored GitHub token can still be exchanged for a Copilot
    * bearer. Used at launch resolution so a token revoked in GitHub's account
    * settings degrades the task to native credentials (with a recorded reason)
@@ -3947,7 +3832,7 @@ export class Worker {
         this.workspaceWaits.markNoteWritten(task.id, holder);
       }
     }
-    if (!this.axShuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: step.delayMs });
+    if (!this.shuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: step.delayMs });
   }
 
   /**
@@ -4640,10 +4525,10 @@ export class Worker {
 
   processReportRetry(taskId: string, now: Date): Promise<void> {
     if (!this.axLoaded) return this.processReportRetryOwned(taskId, now);
-    if (this.axShuttingDown) return Promise.resolve();
+    if (this.shuttingDown) return Promise.resolve();
     const work = this.processReportRetryOwned(taskId, now);
-    this.activeAxWork.add(work);
-    const finished = () => { this.activeAxWork.delete(work); };
+    this.activeWork.add(work);
+    const finished = () => { this.activeWork.delete(work); };
     void work.then(finished, finished);
     return work;
   }
@@ -4850,7 +4735,7 @@ export class Worker {
     if (!reporter) return;
     let target = task;
     if (readDockerLiveQuestionPin(task)) target = await this.verifiedDockerLiveQuestionReport(task, signal);
-    if (axPublicMrQuestionFromTask(task) && !task.statusNoteId && task.statusNoteState === "RETRYABLE") {
+    if (publicMrQuestionFromTask(task) && !task.statusNoteId && task.statusNoteState === "RETRYABLE") {
       if (!await this.axPublicMrQuestionAuthorized(task, signal)) {
         throw new AxDeterministicRefusalError("AX 公开问答的 MR、评论或登录授权已变更");
       }
@@ -4872,7 +4757,7 @@ export class Worker {
     const lastReportError = options.lastReportError ?? messageFromError(error);
     const reportAttempts = options.countAttempt ? options.existingAttempts + 1 : options.existingAttempts;
     if (error instanceof AxDeterministicRefusalError && !options.lastReportError &&
-        isReportSuccessStatus(task.status) && axPublicMrQuestionFromTask(task) &&
+        isReportSuccessStatus(task.status) && publicMrQuestionFromTask(task) &&
         (await this.store.getTask(task.id))?.statusNoteId) {
       const reason = "公开问答未发布，原提问、评审内容或访问授权已变更。";
       // Persist the note-only outcome under the original claim. A retry must
@@ -4907,7 +4792,7 @@ export class Worker {
     }
 
     try {
-      if (!this.axShuttingDown) await this.preparation.enqueueReportRetry(task.id, delayMs);
+      if (!this.shuttingDown) await this.preparation.enqueueReportRetry(task.id, delayMs);
     } catch (enqueueError) {
       await this.updateReportClaim(task, {
         reportStatus: "FAILED_FINAL",
@@ -5123,10 +5008,10 @@ export class Worker {
   }
 
   /** AX only: keep an outward write that outlived its wait visible to shutdown(). */
-  private trackAxWork(work: Promise<unknown>): void {
+  private trackPendingWrite(work: Promise<unknown>): void {
     const pending = work.then(() => undefined, () => undefined);
-    this.activeAxWork.add(pending);
-    void pending.then(() => { this.activeAxWork.delete(pending); });
+    this.activeWork.add(pending);
+    void pending.then(() => { this.activeWork.delete(pending); });
   }
 
   private async withReportWritebackTimeout(write: (signal: AbortSignal) => Promise<void> | undefined): Promise<void> {
@@ -5136,7 +5021,7 @@ export class Worker {
       const writing = write(controller.signal) ?? Promise.resolve();
       // AX: the timeout ends this wait, not the reporter's in-flight API calls;
       // shutdown drains them too.
-      if (this.axLoaded) this.trackAxWork(writing);
+      if (this.axLoaded) this.trackPendingWrite(writing);
       await Promise.race([
         writing,
         new Promise<never>((_resolve, reject) => {
@@ -5159,7 +5044,7 @@ export class Worker {
       return;
     }
     try {
-      if (!this.axShuttingDown) await this.preparation.enqueueReportRetry(task.id, REPORT_RETRY_CLAIM_TIMEOUT_MS);
+      if (!this.shuttingDown) await this.preparation.enqueueReportRetry(task.id, REPORT_RETRY_CLAIM_TIMEOUT_MS);
     } catch (error) {
       await this.store.addLog(
         task.id,
@@ -5181,7 +5066,7 @@ export class Worker {
       return false;
     }
     try {
-      if (!this.axShuttingDown) await this.preparation.enqueueReportRetry(task.id, REPORT_RETRY_CLAIM_TIMEOUT_MS);
+      if (!this.shuttingDown) await this.preparation.enqueueReportRetry(task.id, REPORT_RETRY_CLAIM_TIMEOUT_MS);
       return true;
     } catch (error) {
       await this.updateReportClaim(task, {
@@ -5209,7 +5094,7 @@ export class Worker {
       return;
     }
     try {
-      if (!this.axShuttingDown) await this.preparation.enqueueReportRetry(task.id, delayMs);
+      if (!this.shuttingDown) await this.preparation.enqueueReportRetry(task.id, delayMs);
     } catch (error) {
       await this.store.addLog(
         task.id,
@@ -5942,7 +5827,7 @@ export class Worker {
     hooks?: Pick<ReviewHooksBeforeWriteback, "entryLink" | "dropCommentIndexes" | "summaryLines">,
     signal: AbortSignal = AbortSignal.timeout(REPORT_WRITEBACK_TIMEOUT_MS),
   ): Promise<ReviewReportOutcome | undefined> {
-    const publicQuestion = axPublicMrQuestionFromTask(task);
+    const publicQuestion = publicMrQuestionFromTask(task);
     if (publicQuestion && !await this.axPublicMrQuestionAuthorized(task, signal)) {
       throw new AxDeterministicRefusalError("AX 公开问答的 MR、评论或登录授权已变更");
     }
@@ -5960,7 +5845,7 @@ export class Worker {
     let target = task;
     if (readDockerLiveQuestionPin(task)) target = await this.verifiedDockerLiveQuestionReport(task, signal);
     if (publicQuestion && this.reporter) {
-      const fingerprint = axPublicMrQuestionEvidenceHash(task);
+      const fingerprint = publicMrQuestionEvidenceHash(task);
       if (!fingerprint) throw new AxDeterministicRefusalError("AX 公开问答缺少原始评审意见绑定");
       const published = await this.prepareAxAskPublishedReview(task, signal, publicQuestion.reviewTaskId);
       if (published?.fingerprint !== fingerprint) {
@@ -5981,7 +5866,7 @@ export class Worker {
       if (!latest || latest.status !== task.status || latest.reportStatus !== "SENDING" ||
           latest.nextReportAt !== task.nextReportAt || latest.statusNoteId !== target.statusNoteId ||
           latest.headSha !== task.headSha || latest.generation !== task.generation ||
-          axPublicMrQuestionEvidenceHash(latest) !== fingerprint) {
+          publicMrQuestionEvidenceHash(latest) !== fingerprint) {
         throw new AxDeterministicRefusalError("AX 公开问答在回写前失去了原始任务或评论绑定");
       }
     }
@@ -6018,7 +5903,7 @@ export class Worker {
         // failure from a previous attempt rather than leaving it pinned.
         reviewParseFailure: outcome.parseFailure,
       });
-      if (this.axLoaded) this.trackAxWork(writing);
+      if (this.axLoaded) this.trackPendingWrite(writing);
       await Promise.race([
         writing,
         new Promise<never>((_resolve, reject) => {
@@ -6078,7 +5963,7 @@ export class Worker {
   private async prepareAxTask(task: Task, runOwner: string, credential?: CredentialAttributionWithMethod, signal?: AbortSignal): Promise<Task> {
     signal?.throwIfAborted();
     const ax = this.axFor(task)!;
-    const publicQuestion = axPublicMrQuestionFromTask(task);
+    const publicQuestion = publicMrQuestionFromTask(task);
     if (task.trigger === "SESSION_ASK" && !publicQuestion) {
       throw new AxDeterministicRefusalError("旧 AX /ask 任务只能恢复原有执行");
     }
@@ -6676,9 +6561,9 @@ export class Worker {
         current.headSha !== task.headSha || current.generation !== task.generation) return false;
     const lifecycle = await this.store.getMergeRequestLifecycle(task.project.id, iid);
     if (lifecycle?.status !== "OPEN" || lifecycle.generation !== task.generation || lifecycle.headSha !== task.headSha) return false;
-    const pin = axPublicMrQuestionFromTask(current);
-    if (!pin) return !axPublicMrQuestionFromTask(task);
-    const original = axPublicMrQuestionFromTask(task);
+    const pin = publicMrQuestionFromTask(current);
+    if (!pin) return !publicMrQuestionFromTask(task);
+    const original = publicMrQuestionFromTask(task);
     if (!original || JSON.stringify(pin) !== JSON.stringify(original)) return false;
     return this.axPublicMrQuestionAuthorized(current);
   }
@@ -6706,7 +6591,7 @@ export class Worker {
   }
 
   private async axPublicMrQuestionAuthorized(task: Task, signal?: AbortSignal): Promise<boolean> {
-    const pin = axPublicMrQuestionFromTask(task);
+    const pin = publicMrQuestionFromTask(task);
     const iid = task.mergeRequest?.iid;
     if (!pin || !iid) return false;
     const lifecycle = await this.store.getMergeRequestLifecycle(task.project.id, iid);
@@ -6741,7 +6626,7 @@ export class Worker {
     readSignal.throwIfAborted();
     return access >= REPORTER_ACCESS && live?.state === "opened" && live.iid === iid && live.project_id === task.project.id &&
       live.sha === task.headSha && String(note?.id) === String(pin.noteId) && note?.author?.id === pin.gitlabUserId &&
-      matchesAxPublicMrQuestionCommand(note.body, task.command) &&
+      matchesPublicMrQuestionCommand(note.body, task.command) &&
       note.system === false && note.internal !== true && note.confidential !== true &&
       (note.internal === false || note.confidential === false);
   }
@@ -7223,9 +7108,9 @@ export class Worker {
    * finalizes meanwhile.
    */
   private enterAxExecution(controller: AbortController): void {
-    if (this.axShuttingDown) controller.abort(new Error("AX worker shutdown"));
+    if (this.shuttingDown) controller.abort(new Error("Worker shutdown"));
     controller.signal.throwIfAborted();
-    this.activeAxControllers.add(controller);
+    this.activeControllers.add(controller);
   }
 
   private async prepareAxSnapshotTask(task: Task, runOwner: string, ax: WorkerAxRuntime, handler: AgentTaskHandler, signal: AbortSignal,
@@ -7609,7 +7494,7 @@ export class Worker {
     } catch (error) {
       if (!(error instanceof GitLabUserAuthUnavailableError)) throw error;
       await this.store.addLog(task.id, "system", "GitLab actor authentication unavailable; retrying write task");
-      if (!this.axShuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: ACTOR_OAUTH_RETRY_MS });
+      if (!this.shuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: ACTOR_OAUTH_RETRY_MS });
       return true;
     }
     if (auth.ok) {
@@ -7635,7 +7520,7 @@ export class Worker {
       }
       // Still within the window; re-arm the deadline check.
       const remaining = Math.max(ACTOR_OAUTH_WAIT_MS - waitedMs, 1_000);
-      if (!this.axShuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: remaining });
+      if (!this.shuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: remaining });
       return true;
     }
     // First time we see it unauthorized: suspend, comment, and schedule cancel.
@@ -7644,7 +7529,7 @@ export class Worker {
     } catch (error) {
       if (!(error instanceof GitLabUserAuthUnavailableError)) throw error;
       await this.store.addLog(task.id, "system", "GitLab actor authentication unavailable; retrying write task");
-      if (!this.axShuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: ACTOR_OAUTH_RETRY_MS });
+      if (!this.shuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: ACTOR_OAUTH_RETRY_MS });
       return true;
     }
   }
@@ -7703,7 +7588,7 @@ export class Worker {
       return false;
     }
     if (!(await this.postTaskGateComment(task, actorOAuthPromptComment(task, rechecked, this.config.publicBaseUrl), "actor OAuth"))) {
-      if (!this.axShuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: ACTOR_OAUTH_RETRY_MS });
+      if (!this.shuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: ACTOR_OAUTH_RETRY_MS });
       return true;
     }
     await this.store.updateTask(task.id, {
@@ -7723,7 +7608,7 @@ export class Worker {
       "system",
       `Write task suspended: waiting for @${afterComment.actor?.username ?? "user"} to complete OAuth (${afterComment.reason})`,
     );
-    if (!this.axShuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: ACTOR_OAUTH_WAIT_MS });
+    if (!this.shuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: ACTOR_OAUTH_WAIT_MS });
     return true;
   }
 
@@ -7900,7 +7785,7 @@ export class Worker {
     }
     await this.store.addLog(task.id, "system", outcome.logLine);
     await this.writeCredentialAudit(task, outcome);
-    if (!this.axShuttingDown) await this.preparation.enqueueTask(task.id, { delayMs: outcome.delayMs });
+    if (!this.shuttingDown) await this.preparation.enqueueTask(task.id, { delayMs: outcome.delayMs });
   }
 
   private async applyBlockedCredentialOutcome(
@@ -8186,7 +8071,7 @@ export class Worker {
     }
     const claimedStatusNoteTask = await claimQueuedStatusNoteCreation(followUpTaskId, this.store, this.reporter);
     try {
-      if (!this.axShuttingDown) await this.preparation.enqueueTask(followUpTaskId);
+      if (!this.shuttingDown) await this.preparation.enqueueTask(followUpTaskId);
       scheduleClaimedQueuedStatusNote(claimedStatusNoteTask, this.store, this.reporter);
     } catch (error) {
       if (claimedStatusNoteTask) {
@@ -8571,7 +8456,7 @@ export class Worker {
       fallbackReason,
       this.store,
       this.reporter,
-      this.preparation.enqueueReportRetry && ((id, delayMs) => this.axShuttingDown
+      this.preparation.enqueueReportRetry && ((id, delayMs) => this.shuttingDown
         ? Promise.resolve()
         : this.preparation.enqueueReportRetry!(id, delayMs)),
     );

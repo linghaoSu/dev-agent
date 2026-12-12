@@ -54,7 +54,7 @@ import { CustomProviderError, loadCustomProvider } from "./custom-provider.ts";
 import { parseEncryptionKey } from "./token-cipher.ts";
 import { workspaceContainerPathForTask } from "./workspace-container-path.ts";
 import { tryAcquireMergeRequestLease, tryAcquireWorkspaceLease, type MergeRequestLeaseRelease } from "./workspace-lease.ts";
-import type { AxLiveQuestionScope, InteractiveSessionRuntime } from "./ports/interactive-session-runtime.ts";
+import type { InteractiveSessionRuntime } from "./ports/interactive-session-runtime.ts";
 import { assertLaunchWithholdsSecrets } from "./runtime/launch-secrets.ts";
 import { isPinnedSubstrateReview, savedRunnerRoute } from "./runner-route.ts";
 import { SessionTerminalReplay } from "./session-terminal-replay.ts";
@@ -343,10 +343,6 @@ export class SessionManager {
       async borrowOAuth() { return await current() ? turn.borrowOAuth?.() : undefined; },
       onExit(stop: () => void) { process.once("close", stop); return () => process.off("close", stop); },
     };
-  }
-
-  async liveQuestionChannel(scope: AxLiveQuestionScope, signal?: AbortSignal) {
-    if (!this.axDraining) return this.axOAuthSessions?.liveQuestionChannel?.(scope, signal);
   }
 
   constructor(

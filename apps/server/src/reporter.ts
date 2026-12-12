@@ -1,5 +1,5 @@
 import { isPublicMergeRequestAsk, savedRunnerRoute } from "./runner-route.ts";
-import { axPublicMrQuestionFromTask } from "./review-question/public-task.ts";
+import { publicMrQuestionFromTask } from "./review-question/public-task.ts";
 
 import { GitLabRequestError } from "@ci-agent/gitlab";
 import type {
@@ -186,7 +186,7 @@ export class GitLabReporter {
       taskUrl: this.taskUrl(task.id),
     });
     const recoverable = task.mergeRequest && !task.statusNoteId && !sourceDiscussionId(task.payload) &&
-      (readDockerLiveQuestionPin(task) || (isPublicMergeRequestAsk(task) && axPublicMrQuestionFromTask(task)));
+      (readDockerLiveQuestionPin(task) || (isPublicMergeRequestAsk(task) && publicMrQuestionFromTask(task)));
     try {
       const noteId = await this.writeTaskNote(task, body);
       return noteId ?? (recoverable ? await this.findCreatedQuestionNote(task, body) : undefined);
@@ -279,7 +279,7 @@ export class GitLabReporter {
       const backend = dockerQuestion ? "Docker" : "Public MR";
       const answer = finalAssistantMessage(parseAgentTranscript(logs))?.trim();
       if (!answer) throw new Error(`${backend} question completed without a final answer`);
-      const publicQuestion = dockerQuestion || axPublicMrQuestionFromTask(task);
+      const publicQuestion = dockerQuestion || publicMrQuestionFromTask(task);
       const written = await this.writeTaskNote(task, renderPublicAskAnswer(answer), publicQuestion
         ? { createIfMissing: false, confirmLostUpdateAck: true } : undefined);
       if (publicQuestion && !written) throw new Error(`${backend} question status note was not confirmed`);
@@ -415,7 +415,7 @@ export class GitLabReporter {
         lines: [errorMessage],
         taskUrl,
       }),
-      { createIfMissing: !axPublicMrQuestionFromTask(task) && !readDockerLiveQuestionPin(task) },
+      { createIfMissing: !publicMrQuestionFromTask(task) && !readDockerLiveQuestionPin(task) },
     );
     await this.writeReviewFollowupReply(task, linesToLogs([errorMessage]), taskUrl, "failure", errorMessage);
   }

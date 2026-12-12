@@ -12,7 +12,7 @@ import {
   type MergeRequestLifecycle,
   type TaskStore,
 } from "../../apps/server/src/store.ts";
-import { axPublicMrQuestionDedupeSuffix } from "../../apps/server/src/review-question/public-task.ts";
+import { publicMrQuestionDedupeSuffix } from "../../apps/server/src/review-question/public-task.ts";
 import { mergeProviderResolvedPayload, providerResolvedFromTask } from "../../apps/server/src/provider-config.ts";
 import { REDACT_STORED_TEXT_LOG_PAGE } from "../../apps/server/src/prisma-store.ts";
 import {
@@ -170,7 +170,7 @@ export function defineTaskStoreContract({
           trigger: "SESSION_ASK",
           command: { kind: "ask", message: "Which finding applies?" },
           triggerActor: { gitlabUserId: 17, username: "fixture-reviewer", email: "fixture-reviewer@example.invalid" },
-          dedupeSuffix: axPublicMrQuestionDedupeSuffix(noteId),
+          dedupeSuffix: publicMrQuestionDedupeSuffix(noteId),
           headSha: "a".repeat(40),
           generation: 1,
           containerId: undefined,

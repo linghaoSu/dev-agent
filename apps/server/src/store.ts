@@ -4,7 +4,7 @@ import { readDockerLiveQuestionPin } from "./runtime/docker/live-question-task.t
 import type { DockerLiveTurnNoteInput } from "./runtime/docker/live-question-note.ts";
 import { isDeepStrictEqual } from "node:util";
 import { gitLabWebhookNoteId } from "@ci-agent/gitlab";
-import { axPublicMrQuestionDedupeSuffix, axPublicMrQuestionFromTask } from "./review-question/public-task.ts";
+import { publicMrQuestionDedupeSuffix, publicMrQuestionFromTask } from "./review-question/public-task.ts";
 import { isPublicMergeRequestAsk, isPinnedSubstrateReview } from "./runner-route.ts";
 import { isReportFailureStatus } from "./worker-support/report-status.ts";
 
@@ -6742,8 +6742,8 @@ export function isNoPlanTask(task: Pick<Task, "trigger" | "command">): boolean {
 /** A delivery can only reserve its original, public AX question for this pinned note. */
 export function isAxPublicMrQuestionNoteInput(input: CreateTaskInput): boolean {
   if (!isPublicMergeRequestAsk(input)) return false;
-  const question = axPublicMrQuestionFromTask(input);
-  return question !== undefined && input.dedupeSuffix === axPublicMrQuestionDedupeSuffix(question.noteId);
+  const question = publicMrQuestionFromTask(input);
+  return question !== undefined && input.dedupeSuffix === publicMrQuestionDedupeSuffix(question.noteId);
 }
 
 export function isNoPlanTaskInput(input: CreateTaskInput): boolean {

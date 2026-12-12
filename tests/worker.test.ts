@@ -2356,8 +2356,8 @@ describe("Worker", () => {
     expect(reportedLogs?.map((log) => log.message)).toContain("runner output 44");
   });
 
-  it.each(["initial", "revised", "changed archive", "failed receipt"] as const)("routes the native %s MR fix plan through OAuth before any approval", async scenario => {
-    const mode = scenario === "failed receipt" ? "initial" : scenario;
+  it.each(["initial", "revised", "changed archive", "failed receipt", "shutdown during admission"] as const)("routes the native %s MR fix plan through OAuth before any approval", async scenario => {
+    const mode = scenario === "failed receipt" || scenario === "shutdown during admission" ? "initial" : scenario;
     const tempDir = await mkdtemp(path.join(tmpdir(), "ci-agent-substrate-plan-"));
     const store = new InMemoryStore();
     const headSha = "a".repeat(40);
@@ -2430,6 +2430,23 @@ describe("Worker", () => {
         discardIssueWorkspace: vi.fn() },
     });
     try {
+      if (scenario === "shutdown during admission") {
+        let resume!: () => void;
+        const gate = new Promise<void>(resolve => { resume = resolve; });
+        const reads = vi.spyOn(store, "getTask").mockImplementationOnce(async () => { await gate; return task; });
+        const admission = worker.processTask(task.id);
+        expect(reads).toHaveBeenCalledWith(task.id);
+        const drain = worker.shutdown();
+        await worker.processTask(task.id);
+        expect(reads).toHaveBeenCalledOnce();
+        resume();
+        await Promise.all([admission, drain]);
+        expect((await store.getTask(task.id))?.status).toBe("PENDING");
+        expect(stageInput).not.toHaveBeenCalled();
+        expect(start).not.toHaveBeenCalled();
+        expect(executePrompt).not.toHaveBeenCalled();
+        return;
+      }
       await worker.processTask(task.id);
       const stored = await store.getTask(task.id);
       expect(stored && isPinnedSubstrateReview(stored)).toBe(true);

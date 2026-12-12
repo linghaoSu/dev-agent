@@ -1,6 +1,6 @@
 import { GitLabRequestError } from "@ci-agent/gitlab";
 import type { Task } from "@ci-agent/shared";
-import { axPublicMrQuestionFromTask } from "./review-question/public-task.ts";
+import { publicMrQuestionFromTask } from "./review-question/public-task.ts";
 import { readDockerLiveQuestionPin } from "./runtime/docker/live-question-task.ts";
 import { classifyGitLabReportError, nextReportDelayMs, type GitLabReporter } from "./reporter.ts";
 import { isPublicMergeRequestAsk } from "./runner-route.ts";
@@ -137,7 +137,7 @@ export function scheduleClaimedQueuedStatusNote(
 }
 
 function isBoundPublicQuestion(task: Task): boolean {
-  return Boolean(readDockerLiveQuestionPin(task) || (isPublicMergeRequestAsk(task) && axPublicMrQuestionFromTask(task)));
+  return Boolean(readDockerLiveQuestionPin(task) || (isPublicMergeRequestAsk(task) && publicMrQuestionFromTask(task)));
 }
 
 export async function ensurePublicQuestionStatusNote(
@@ -710,7 +710,7 @@ async function enqueueTerminalStatusNoteRetry(
 function shouldCreateQueuedStatusNote(task: Task): boolean {
   if (task.privateReviewQuestion) return false;
   if (task.trigger === "SESSION_ASK") {
-    return isPublicMergeRequestAsk(task) && Boolean(axPublicMrQuestionFromTask(task));
+    return isPublicMergeRequestAsk(task) && Boolean(publicMrQuestionFromTask(task));
   }
   return task.trigger === "MR_ASSIGNED_REVIEW" ||
     task.trigger === "MR_UPDATED_REVIEW" ||

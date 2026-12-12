@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { isGitLabNotFoundError, type GitLabClient, type GitLabMergeRequestDiscussion, type GitLabMergeRequestNote } from "@ci-agent/gitlab";
 import type { Task } from "@ci-agent/shared";
-import { axPublicMrQuestionFromTask, isReportedAxPublicAnswer } from "../../../review-question/public-task.ts";
+import { publicMrQuestionFromTask, isReportedPublicAnswer } from "../../../review-question/public-task.ts";
 import { PUBLIC_ANSWER_EVIDENCE_MAX_BYTES } from "../../../review-question-prompt.ts";
 import { providerResolvedFromTask } from "../../../provider-config.ts";
 import { outputFilterResultOf } from "../../../review-task-payload.ts";
@@ -42,7 +42,7 @@ export async function loadAxMrAskPublishedReview(input: {
   const source = await store.getTask(reportTaskId);
   if (!isReportedCodexReview(source, scope) || source.id !== reportTaskId ||
       (task.triggerActor && source.triggerActor?.gitlabUserId !== task.triggerActor.gitlabUserId)) return;
-  const question = axPublicMrQuestionFromTask(task);
+  const question = publicMrQuestionFromTask(task);
   if (question && (question.reviewTaskId !== source.id ||
       publishedReviewOAuthCredentialId(source) !== question.credentialId)) return;
   const view = source.publishedReviewDiscussions === undefined ? fallbackView ?? await readView() : undefined;
@@ -64,7 +64,7 @@ export async function loadAxMrAskPublishedReview(input: {
   let previousAnswerHash: string | undefined;
   if (question?.previousAnswerTaskId) {
     const previous = await store.getTask(question.previousAnswerTaskId);
-    if (!isReportedAxPublicAnswer(previous, scope, question) || !gitlab.getMergeRequestNote) return;
+    if (!isReportedPublicAnswer(previous, scope, question) || !gitlab.getMergeRequestNote) return;
     const note = await gitlab.getMergeRequestNote(projectId, iid, previous.statusNoteId, {
       signal, maxBytes: 512 * 1024,
     }).catch(error => {

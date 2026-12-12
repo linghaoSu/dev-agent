@@ -411,7 +411,7 @@ describe("an AX snapshot task's later rounds stay under the worker shutdown (!65
     // The drain finished: the task's work ended instead of running the next round past the deadline.
     expect(await shutdown).toBeUndefined();
     expect(remote.run).toHaveBeenCalledOnce();
-    expect((roundError as Error | undefined)?.message).toBe("AX worker shutdown");
+    expect((roundError as Error | undefined)?.message).toBe("Worker shutdown");
     // Detached for the shutdown (failRun), left to the next boot: neither failed nor completed here.
     expect((await f.store.getTask(f.task.id))?.status).toBe("RUNNING");
   });

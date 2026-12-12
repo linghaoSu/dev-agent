@@ -13,7 +13,7 @@ import type { AppConfig } from "../../config.ts";
 import type { CredentialAttributionResolver } from "../../credential-attribution.ts";
 import { GitLabUserAuthUnavailableError, hasReadScope, type GitLabUserAuth } from "../../http/gitlab-user-auth.ts";
 import { DEVELOPER_ACCESS } from "../../http/route-access.ts";
-import { matchesAxPublicMrQuestionCommand, readAxLiveQuestionRequest } from "../../review-question/public-task.ts";
+import { matchesPublicMrQuestionCommand, readApprovedTurnRequest } from "../../review-question/public-task.ts";
 import { prependProjectInstructions } from "../../project-instructions.ts";
 import type { SessionManager } from "../../session.ts";
 import type { TaskStore } from "../../store.ts";
@@ -84,7 +84,7 @@ export function createDockerLiveQuestionWorker(input: {
       String(note?.id) === String(pin.noteId) && note?.author?.id === pin.gitlabUserId && note.system === false &&
       note.internal !== true && note.confidential !== true && (note.internal === false || note.confidential === false) &&
       typeof note.body === "string" && createHash("sha256").update(note.body).digest("hex") === pin.noteDigest &&
-      matchesAxPublicMrQuestionCommand(note.body, task.command);
+      matchesPublicMrQuestionCommand(note.body, task.command);
   }
 
   return {
@@ -97,7 +97,7 @@ export function createDockerLiveQuestionWorker(input: {
     async run(task: Task, runOwner: string, signal: AbortSignal): Promise<"wait" | "complete"> {
       const pin = readDockerLiveQuestionPin(task);
       if (!pin || task.command?.kind !== "ask") throw missing();
-      const request = readAxLiveQuestionRequest(task.command.message);
+      const request = readApprovedTurnRequest(task.command.message);
       if (!request) throw missing();
       const prior = readDockerLiveQuestionExecution(task);
       if (prior?.phase === "answered") return "complete";
