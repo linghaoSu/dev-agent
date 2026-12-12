@@ -1,6 +1,6 @@
 # Isolated worker image cache
 
-The [Verify Substrate worker image cache](../../.github/workflows/ax-worker-image-cache.yml)
+The [Verify Substrate worker image cache](../../.github/workflows/substrate-worker-image-cache.yml)
 workflow copies a synthetic OCI index between two disposable registries with
 digest preservation and compares the raw indexes. The pinned Substrate
 gVisor runtime then uses both immutable references on one dedicated worker.

@@ -1,0 +1,114 @@
+name: Verify Substrate data tag reuse
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/substrate-data-cache.yml'
+      - 'fixtures/substrate-cache/**'
+      - 'scripts/substrate-patches/ko-per-fetch-options.patch'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: substrate-data-cache-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  isolated-data-cache:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      KIND_CLUSTER_NAME: substrate-data-cache
+      KUBECTL_CONTEXT: kind-substrate-data-cache
+      SUBSTRATE_REVISION: 944abe3278b895ccbf5d45555a49dd0f2f6ceae7
+      SUBSTRATE_ARCHIVE_SHA256: e00705eb7276df62d883524421c7c22e2efc387e87c4748718a4c167afb8be33
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Prepare pinned Substrate source
+        run: |
+          mkdir -p substrate "$RUNNER_TEMP/substrate-cache-receipt"
+          git rev-parse HEAD > "$RUNNER_TEMP/substrate-cache-receipt/source-revision"
+          curl -fsSL --retry 3 --max-time 120 \
+            "https://codeload.github.com/agent-substrate/substrate/tar.gz/$SUBSTRATE_REVISION" \
+            -o "$RUNNER_TEMP/substrate.tar.gz"
+          printf '%s  %s\n' "$SUBSTRATE_ARCHIVE_SHA256" "$RUNNER_TEMP/substrate.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/substrate.tar.gz" --strip-components=1 -C substrate
+          git -C substrate init --quiet
+          cp fixtures/substrate-cache/data_tag_reuse_test.go substrate/internal/e2e/suites/demo/
+          printf 'KUBECONFIG=%s/substrate-data-cache.kubeconfig\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: substrate/go.mod
+          cache: false
+      - name: Isolate ko registry options per fetch
+        working-directory: substrate/hack/tools/ko
+        run: |
+          # The pinned ko shares a mutable option slice across concurrent image fetches.
+          ko_module=$(go mod download -json github.com/google/ko@v0.19.1 | jq -er .Dir)
+          ko_source=$(mktemp -d "$RUNNER_TEMP/substrate-ci-ko.XXXXXX")
+          cp -R "$ko_module/." "$ko_source/"
+          chmod u+w "$ko_source/pkg/commands"
+          patch -d "$ko_source" -p1 < "$GITHUB_WORKSPACE/scripts/substrate-patches/ko-per-fetch-options.patch"
+          go mod edit -replace "github.com/google/ko@v0.19.1=$ko_source"
+      - name: Prepare a disposable gVisor cluster
+        id: cluster
+        working-directory: substrate
+        run: |
+          # Fail the step before the job deadline so the diagnostic and teardown steps can run.
+          timeout --verbose --kill-after=10s 20m bash -eo pipefail <<'BOOTSTRAP'
+          hack/create-kind-cluster.sh
+          hack/install-ate-kind.sh --deploy-ate-system --deploy-demo-counter --atenet-dataplane=envoy
+          BOOTSTRAP
+      - name: Verify Substrate tag reuse
+        working-directory: substrate
+        run: |
+          set -o pipefail
+          receipt="$RUNNER_TEMP/substrate-cache-receipt"
+          hack/run-e2e-kind.sh ./internal/e2e/suites/demo -run '^TestPrivateDataTagReuse$' -count=1 2>&1 | tee "$receipt/test.log"
+          LC_ALL=C sed -E $'s/\033[[][0-9;]*[[:alpha:]]//g' "$receipt/test.log" > "$receipt/test-plain.log"
+          grep -E '^--- PASS: TestPrivateDataTagReuse( |$)' "$receipt/test-plain.log"
+          printf '%s\n' "$SUBSTRATE_REVISION" > "$receipt/substrate-revision"
+          sha256sum "$GITHUB_WORKSPACE/fixtures/substrate-cache/data_tag_reuse_test.go" |
+            sed 's|  .*/|  |' > "$receipt/fixture.sha256"
+
+      - name: Record the failed Substrate cluster bootstrap
+        if: failure() && steps.cluster.outcome == 'failure'
+        working-directory: substrate
+        run: |
+          receipt="$RUNNER_TEMP/substrate-cache-receipt"
+          # Report status fields only. Kubectl JSON also contains workload configuration.
+          kubectl --context "$KUBECTL_CONTEXT" --request-timeout=10s -n ate-demo-counter get pods -o json |
+            jq '[.items[].status | {phase, reason, containers: [
+              .containerStatuses[]? | {ready, restartCount, waiting: .state.waiting.reason,
+                terminated: (.state.terminated // .lastState.terminated | {reason, exitCode})}
+            ]}]' > "$receipt/bootstrap-counter-pods.json" || true
+          timeout 30s go run ./cmd/kubectl-ate --context="$KUBECTL_CONTEXT" get actors -a ate-golden -o json |
+            jq '[.actors[] | .status.state]' > "$receipt/bootstrap-golden-actors.json" || true
+          # The pinned control plane emits normalized operation and failure labels for Actor crashes.
+          kubectl --context "$KUBECTL_CONTEXT" --request-timeout=10s -n ate-system \
+            logs -l app=ate-api-server -c ate-api-server --tail=500 |
+            jq -Rn '[inputs | fromjson? | select(.msg == "Actor crashed" and .["ate.atespace"] == "ate-golden") |
+              {operation: .["ate.actor.operation.name"], reason: .["ate.failure.reason"], domain: .["ate.failure.domain"]}]' \
+            > "$receipt/bootstrap-golden-crash-reasons.json" || true
+      - name: Delete the disposable Kind cluster
+        if: always() && (steps.cluster.outcome == 'success' || steps.cluster.outcome == 'failure')
+        working-directory: substrate
+        run: |
+          hack/kind.sh delete cluster --name "$KIND_CLUSTER_NAME"
+          nodes=$(docker ps -aq --filter "label=io.x-k8s.kind.cluster=$KIND_CLUSTER_NAME")
+          test -z "$nodes"
+          printf '%s\n' "Kind cluster $KIND_CLUSTER_NAME deleted" | tee "$RUNNER_TEMP/substrate-cache-receipt/cluster-cleanup"
+      - name: Upload fixture evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: substrate-workspace-evidence
+          path: ${{ runner.temp }}/substrate-cache-receipt/
+          if-no-files-found: ignore
+          retention-days: 14

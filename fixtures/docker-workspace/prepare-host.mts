@@ -1,24 +1,18 @@
 import assert from "node:assert/strict";
 import { gunzipSync } from "node:zlib";
-import { createRequire } from "node:module";
 import { execFileSync } from "node:child_process";
 import { mkdir, readFile, writeFile, access } from "node:fs/promises";
 import path from "node:path";
 
 import { verifyDockerLifecycle } from "./docker-lifecycle.mts";
 
-import { AX_REVIEW_INDEX_COMMAND } from "../../apps/server/src/runtime/ax/review/ax-review-code-index.ts";
-import { AX_INCREMENTAL_REVIEW_GIT } from "../../apps/server/src/runtime/ax/review/ax-review-incremental.ts";
-import { axCommitsWorkspaceSource } from "../../apps/server/src/runtime/ax/workspace/ax-workspace-commits.ts";
 import { gitArchive } from "../../apps/server/src/git-archive.ts";
-import { SCAN_AX_GO_REFS, SCAN_AX_MIXED_SYMBOLS, SCAN_AX_TYPESCRIPT_INDEX } from "../../apps/server/src/modules/project-profile/symbol-scan.ts";
 import { prepareReviewViewSnapshot } from "../../apps/server/src/workspace-snapshot.ts";
 
 const directory = process.argv[2]!;
 const runnerImage = process.argv[3]!;
 assert(runnerImage, "A Docker runner image is required");
 const seed = path.join(directory, "seed");
-const bare = path.join(directory, "image", "repo", "synthetic", "project.git");
 const git = (...args: string[]) => execFileSync("git", args, { cwd: seed, encoding: "utf8" }).trim();
 const project = { id: 101, pathWithNamespace: "synthetic/project" };
 const task = {
@@ -27,7 +21,6 @@ const task = {
 };
 
 await mkdir(seed, { recursive: true });
-await mkdir(path.dirname(bare), { recursive: true });
 git("init", "-q", "-b", "main");
 git("config", "user.name", "Fixture");
 git("config", "user.email", "fixture@example.test");
@@ -66,10 +59,6 @@ const snapshotInput = { workspaceRoot: path.join(directory, "host"), task, headS
 const mismatched = { ...task, project: { ...project, pathWithNamespace: "synthetic/other" } };
 await assert.rejects(prepareReviewViewSnapshot({ ...snapshotInput, task: mismatched }), /merge request target project does not match task project/);
 await assert.rejects(access(snapshotInput.workspaceRoot), { code: "ENOENT" });
-assert.throws(() => axCommitsWorkspaceSource({ ...mismatched, headSha: head }, snapshotInput.requiredShas),
-  /merge request target project does not match task project/);
-const source = axCommitsWorkspaceSource({ ...task, headSha: head }, snapshotInput.requiredShas);
-assert.deepEqual(source.shas, [head, base]);
 const host = await prepareReviewViewSnapshot(snapshotInput);
 let docker;
 let dockerGoRefs;
@@ -105,22 +94,4 @@ try {
   await host.release();
 }
 await assert.rejects(access(host.path), { code: "ENOENT" });
-git("clone", "-q", "--bare", seed, bare);
-const other = path.join(directory, "image", "repo", "synthetic", "other.git");
-git("init", "--bare", "-q", "-b", "main", other);
-git("--git-dir", other, "fetch", "--quiet", "--depth=1", seed, `${base}:refs/heads/main`);
-await writeFile(path.join(directory, "image", "input.json"), JSON.stringify({
-  config: { gitlabUrl: "/fixture/repo", gitlabToken: "", defaultBranch: "main" },
-  project, mismatchedProject: mismatched.project, expectedHeadSha: head, baseSha: base,
-  reviewGitCommand: AX_INCREMENTAL_REVIEW_GIT, reviewIndexCommand: AX_REVIEW_INDEX_COMMAND, source, goCommand: SCAN_AX_GO_REFS, dockerGoRefs,
-  expectedReviewDiffs: [head, base].map(from => git("-c", "core.quotePath=false", "diff", "-U0", "--no-color",
-    "--no-ext-diff", "--no-textconv", "--find-renames", "--src-prefix=a/", "--dst-prefix=b/", from, tip, "--")),
-  tsCommand: SCAN_AX_TYPESCRIPT_INDEX, mixedCommand: SCAN_AX_MIXED_SYMBOLS, dockerTypeScriptIndex,
-}));
 await writeFile(path.join(directory, "host.json"), JSON.stringify({ head, base, tip, released: true, wrongProjectRejected: true, docker }) + "\n");
-const require = createRequire(import.meta.url);
-const { build } = createRequire(require.resolve("tsx"))("esbuild");
-await build({ entryPoints: ["fixtures/ax-workspace/hover.mts"], outfile: path.join(directory, "image", "hover.mjs"),
-  bundle: true, platform: "node", target: "node26", format: "esm" });
-await build({ entryPoints: ["fixtures/ax-workspace/ax-lifecycle.mts"], outfile: path.join(directory, "image", "ax-lifecycle.cjs"),
-  bundle: true, platform: "node", target: "node26", format: "cjs", nodePaths: [path.join(process.cwd(), "packages/runner/node_modules")] });

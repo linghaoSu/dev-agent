@@ -2,7 +2,7 @@ import { createServer } from "node:http";
 
 // Isolated CI broker. Its grants come from the fixture operator, never from
 // a browser artifact or a WebDriver request body.
-const grid = "http://ax-selenium-grid:4444/wd/hub";
+const grid = "http://substrate-selenium-grid:4444/wd/hub";
 const bindings = new Map([
   [process.env.PRIMARY_TASK_GRANT, { task: "primary", state: "new" }],
   [process.env.OTHER_TASK_GRANT, { task: "other", state: "new" }],

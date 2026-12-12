@@ -24,15 +24,17 @@ describe("public release workflow", () => {
   });
 
   it("keeps Docker and Substrate checks independent of retired AX releases and rollout fixtures", () => {
-    const cache = read(".github/workflows/ax-data-cache.yml");
+    const lifecycle = read(".github/workflows/docker-workspace.yml");
+    expect(lifecycle).toContain("fixtures/docker-workspace/prepare-host.mts");
+    expect(lifecycle).toContain("fixtures/docker-workspace/session-lifecycle.mts");
+    expect(lifecycle).not.toContain("create-kind-cluster.sh");
+    const cache = read(".github/workflows/substrate-data-cache.yml");
     const checks = yaml.load(cache);
     expect(checks.on.pull_request.paths).not.toContain("apps/server/src/worker.ts");
     expect(checks.jobs["isolated-data-cache"].strategy).toBeUndefined();
-    expect(cache).toContain("session-lifecycle.mts docker");
-    expect(cache).toContain("TestFixedRevisionGuestRouter");
     expect(cache).toContain("TestPrivateDataTagReuse");
-    expect(cache).not.toContain("with-control-plane.sh");
-    const images = read(".github/workflows/ax-worker-image-cache.yml");
+    expect(cache).not.toContain("ax-runner.Dockerfile");
+    const images = read(".github/workflows/substrate-worker-image-cache.yml");
     expect(images).toContain("TestWorkerImageCachePrewarm");
     expect(images).not.toContain("AX_RELEASED_RUNNER");
     const vue = read(".github/workflows/ax-reference-vue-index.yml");

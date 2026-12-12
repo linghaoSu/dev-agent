@@ -1,6 +1,6 @@
-# Isolated AX DATA cache check
+# Isolated Substrate DATA cache check
 
-The **Verify isolated AX lifecycle** workflow uses the pinned public Substrate
+The **Verify Substrate data tag reuse** workflow uses the pinned public Substrate
 source and a disposable GitHub-hosted Kind cluster. It needs no deployment
 credentials. The upstream demo image runs a file counter over a gVisor durable
 directory. The fixture checks that Substrate can:
@@ -18,4 +18,4 @@ directory. The fixture checks that Substrate can:
 The separate TLS gRPC and PostgreSQL fixtures cover transport errors, durable
 publication intent, default generation selection, and active reader leases.
 The Kind fixture exercises real actors and Tags without the application hover
-task or a deployed AX environment.
+task or a production cluster.
