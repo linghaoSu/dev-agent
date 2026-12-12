@@ -32,9 +32,9 @@
 | `/plan status` | Issue / MR | 成员 | 否 | 回当前计划状态与链接 |
 | `/plan revise <反馈>` | Issue / MR | 成员 | 是 `ISSUE_PLAN_REVISED` / `MR_FIX_PLAN_REVISED` | 生成或修订计划 |
 | `/plan approve` | Issue / MR | Developer+ | 是 `ISSUE_PLAN_APPROVED_IMPLEMENTATION` / `MR_FIX_PLAN_APPROVED_IMPLEMENTATION` | 批准最新计划并实现 |
-| `/session open [--agent x]` | MR | Substrate 要求 Developer 及以上 | Docker 创建 `SESSION_OPEN` | 打开[交互会话](session.md)并发布链接 |
-| `/session url` | MR | Substrate 要求会话所有者 | 否 | 重发终端链接 |
-| `/session close` | MR | Substrate 要求会话所有者 | 否 | 关闭会话 |
+| `/session open [--agent x]` | MR | Substrate 要求写入授权和 Developer 及以上权限 | Docker 创建 `SESSION_OPEN` | 打开[交互会话](session.md)并发布链接 |
+| `/session url` | MR | Substrate 要求会话所有者、写入授权、Developer 及以上权限和签名 Webhook | 否 | 重发终端链接 |
+| `/session close` | MR | Substrate 要求会话所有者、写入授权、Developer 及以上权限和签名 Webhook | 否 | 关闭会话 |
 | `/ask <问题>` | MR（Issue 不支持） | 成员 | 是 `SESSION_ASK` | 问一句，只读、不改代码 |
 | `/clear-context [fix\|all]` | Issue / MR | 成员 | 否 | 清除后续任务的上下文继承 |
 | `/cancel` | MR | 成员 | 否 | 关闭这个 MR 的机器人生命周期、取消进行中的任务、停掉保留容器（不回确认评论） |

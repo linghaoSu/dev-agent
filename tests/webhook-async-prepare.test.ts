@@ -3413,7 +3413,7 @@ describe("webhook async preparation", () => {
     await app.close();
   });
 
-  it.each(["/fix --help", "/batch --help", "/ci-rebase --help", "/plan approve --help", "/session close --help", "/clear-context --help"])(
+  it.each(["/fix --help", "/batch --help", "/ci-rebase --help", "/plan approve --help", "/session open --help", "/session url --help", "/session close --help", "/clear-context --help"])(
     "handles %s before write authorization and command side effects",
     async (note) => {
       const store = new InMemoryStore();
@@ -3451,6 +3451,16 @@ describe("webhook async preparation", () => {
       expect(createMergeRequestNote).toHaveBeenCalledWith(expect.objectContaining({
         body: expect.stringContaining("适用上下文"),
       }));
+      if (note.startsWith("/session ")) {
+        expect(createMergeRequestNote).toHaveBeenCalledWith(expect.objectContaining({
+          body: expect.stringContaining("Substrate 需"),
+        }));
+        if (note !== "/session open --help") {
+          expect(createMergeRequestNote).toHaveBeenCalledWith(expect.objectContaining({
+            body: expect.stringContaining("签名 Webhook"),
+          }));
+        }
+      }
       expect(createContextClearMarker).not.toHaveBeenCalled();
       expect(sessions.close).not.toHaveBeenCalled();
       expect(queue.enqueue).not.toHaveBeenCalled();
