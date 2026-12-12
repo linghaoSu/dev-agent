@@ -465,6 +465,40 @@ describePrisma("Substrate Actor run reservations", () => {
 });
 
 describePrisma("Substrate review intake receipts", () => {
+  it.skipIf(process.env.GITHUB_ACTIONS !== "true")("accepts both production Manager profile receipts over TLS in PostgreSQL", async () => {
+    const { runProfileManager } = await import("./helpers/profile-manager.ts");
+    await promisify(execFile)("docker", ["build", "-f", "docker/substrate-review-manager.Dockerfile", "-t", "dev-agent-profile-manager:test", "."],
+      { timeout: 120_000 });
+    const db = await freshPrismaClient();
+    const tasks = new PrismaTaskStore(db);
+    const receipts = new SubstrateReviewReceipts(db);
+    const runs = new PrismaActorRunStore(db);
+    const targetSha = "c".repeat(40);
+    const project = { id: 71, pathWithNamespace: "sample/project", defaultBranch: "trunk" };
+    for (const trigger of ["PROFILE_HARVEST", "PROFILE_CHANGE_NOTICE"] as const) {
+      const harvest = trigger === "PROFILE_HARVEST";
+      const payload = harvest ? { profileHarvest: { manual: false } } : { changeNotice: { mergeRequestIid: 17, manual: true } };
+      const task = await tasks.createTask({ trigger, agent: "codex", project, headSha: targetSha, payload });
+      await tasks.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00.000Z" });
+      const contents = harvest ? { version: 1, project: { id: project.id, path: project.pathWithNamespace },
+        window: { mergeRequests: [17] }, comments: [], repliesToClassify: [], rejectedFindings: [], rules: [], fixRewrites: [] }
+        : { mergeRequest: { iid: 17 }, changes: [] };
+      const binding = { projectId: project.id, projectPath: project.pathWithNamespace, inputJson: JSON.stringify(contents) };
+      expect(await receipts.stageInput(task.id, "owner", task.id, {
+        targetSha, baseSha: targetSha, targetBranch: "trunk", prompt: "Produce " + trigger + " draft",
+        workspaceKind: "project-reference", repositoryUrl: "https://git.example.test/sample/project.git",
+        ...(harvest ? { profileHarvest: binding } : { changeNotice: { ...binding, mergeRequestIid: 17 } }),
+      })).toBe(true);
+      const actor = { atespace: "ci", name: harvest ? "harvest" : "notice", uid: randomUUID() };
+      await runs.reserve({ actor, runId: task.id, taskId: task.id, targetSha, planHash: "test", templateVersion: "test",
+        actorTemplate: { atespace: "ci", name: "project-reference-template" } });
+      await runs.compareAndSet(task.id, 0, { state: "starting", actorUid: actor.uid });
+      const draft = harvest ? '{"candidates":[]}' : '{"summary":"Migration","items":[]}';
+      await runProfileManager(receipts, actor, { file: harvest ? "harvest-input.json" : "change-notice.json", contents, draft });
+      expect(await receipts.result(task.id, task.id)).toEqual({ targetSha, status: harvest ? "profile-harvest" : "profile-draft", draft });
+    }
+  }, 210_000);
+
   it("binds harvest input and proposal receipts to the project, trigger and running owner", async () => {
     const db = await freshPrismaClient();
     const tasks = new PrismaTaskStore(db);
