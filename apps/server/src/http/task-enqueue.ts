@@ -167,6 +167,7 @@ export async function cancelTaskIfActive(
   runner?: Pick<AgentRunner, "cancelTask">,
   config?: AppConfig,
   options: CancelTaskOptions = {},
+  expectedRunOwner?: string,
 ): Promise<boolean> {
   const task = config ? await store.getTask(taskId) : undefined;
   const { revokeProxyTaskTokens, ...writebackOptions } = options;
@@ -177,7 +178,7 @@ export async function cancelTaskIfActive(
   if (errorMessage) {
     patch.errorMessage = errorMessage;
   }
-  const cancelledPending = await store.updateTaskIfStatus(taskId, "PENDING", patch);
+  const cancelledPending = expectedRunOwner === undefined && await store.updateTaskIfStatus(taskId, "PENDING", patch);
   if (cancelledPending) {
     await revokeProxyTaskTokens?.(taskId).catch(() => undefined);
     scheduleCancelledTaskBrowserCleanup(task, store, config);
@@ -198,7 +199,9 @@ export async function cancelTaskIfActive(
     runClaimUntil: undefined,
     workerPhase: undefined,
   };
-  const cancelledRunning = await store.updateTaskIfStatus(taskId, "RUNNING", runningPatch);
+  const cancelledRunning = expectedRunOwner === undefined
+    ? await store.updateTaskIfStatus(taskId, "RUNNING", runningPatch)
+    : await store.updateTaskIfStatusAndRunOwner(taskId, "RUNNING", expectedRunOwner, runningPatch);
   if (!cancelledRunning) {
     return false;
   }
