@@ -1,3 +1,7 @@
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { promisify } from "node:util";
+import { GitLabClient } from "../packages/gitlab/src/index.ts";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -31,6 +35,7 @@ import { providerResolvedFromTask } from "../apps/server/src/provider-config.ts"
 import { CopilotAuthManager } from "../apps/server/src/provider-auth.ts";
 import { createWorkerPreparationDependencies, type WorkerPreparationDependencies } from "../apps/server/src/worker.ts";
 import { SubstrateReviewDispatcher } from "../apps/server/src/runtime/substrate/review-dispatch.ts";
+import type { SubstrateActorService } from "../apps/server/src/runtime/substrate/actor-service.ts";
 import type { SubstrateReviewInput } from "../apps/server/src/runtime/substrate/review-receipt.ts";
 import { isPinnedSubstrateReview } from "../apps/server/src/runner-route.ts";
 import { createEnforceWorker, defaultTaskHandlers } from "./helpers/enforce-worker.ts";
@@ -2443,7 +2448,7 @@ describe("Worker", () => {
       expect(start).toHaveBeenCalledTimes(1);
       expect(start).toHaveBeenCalledWith(expect.objectContaining({
         runId: task.id, taskId: task.id, targetSha: headSha, actorTemplate: { atespace: "ci", name: "codex" },
-      }), expect.any(AbortSignal));
+      }), expect.any(AbortSignal), expect.any(Function));
       const artifact = await store.getMergeRequestPlanArtifactForTask(task.id);
       expect(artifact).toMatchObject({ approvalStatus: "PENDING", headSha, taskId: task.id });
       expect(artifact?.implementationTaskId).toBeUndefined();
@@ -2626,6 +2631,149 @@ describe("Worker", () => {
     expect(executePrompt).not.toHaveBeenCalled();
     expect(start).not.toHaveBeenCalled();
     expect(stageInput).not.toHaveBeenCalled();
+  });
+
+  it.each(["approved", "unapproved", "lost push response"] as const)(
+    "publishes only the archived approved MR candidate (%s)", async mode => {
+    const approved = mode !== "unapproved";
+    const tempDir = await mkdtemp(path.join(tmpdir(), "ci-agent-native-approved-mr-"));
+    const git = async (cwd: string, ...args: string[]) => (await promisify(execFile)("git", [
+      "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "-c", "core.hooksPath=/dev/null", ...args,
+    ], { cwd })).stdout.trim();
+    try {
+      await git(tempDir, "init", "--initial-branch=main", "--object-format=sha1", "--template=");
+      await git(tempDir, "commit", "--allow-empty", "-m", "Base");
+      const base = await git(tempDir, "rev-parse", "HEAD");
+      await git(tempDir, "switch", "-c", "candidate");
+      await writeFile(path.join(tempDir, "change"), "fixture");
+      await git(tempDir, "add", "change");
+      await git(tempDir, "commit", "-m", "Candidate");
+      const candidateSha = await git(tempDir, "rev-parse", "HEAD");
+      const candidateTree = await git(tempDir, "rev-parse", "HEAD^{tree}");
+      await git(tempDir, "update-ref", "refs/ci-agent/candidate", candidateSha);
+      await git(tempDir, "bundle", "create", "candidate.bundle", "refs/ci-agent/candidate", "^main");
+      const bytes = await readFile(path.join(tempDir, "candidate.bundle"));
+      const bundleSha256 = createHash("sha256").update(bytes).digest("hex");
+      const store = new InMemoryStore();
+      const project = { id: 123, pathWithNamespace: "sample/project", defaultBranch: "main" };
+      const mergeRequest = { iid: 29, title: "Fix the fixture", sourceBranch: "topic", targetBranch: "main" };
+      const approver = { gitlabUserId: 79, username: "approver", name: "Approver", email: "approver@example.test" };
+      const planTask = await store.createTask({ trigger: "MR_FIX_PLAN", agent: "codex", project, mergeRequest, generation: 1, headSha: base, payload: {} });
+      const markdown = "# Approved fixture change";
+      const sourcePath = path.join(tempDir, "approved.md");
+      await writeFile(sourcePath, markdown);
+      const plan = await store.createMergeRequestPlanArtifact({ taskId: planTask.id, projectId: project.id, mergeRequestIid: mergeRequest.iid,
+        headSha: base, generation: 1, sourceBranch: "topic", targetBranch: "main", sourcePath, planHash: planHash(markdown),
+        sourceTokenHash: "fixture", publicSourceUrl: "https://example.test/plan", plannotatorUrl: "https://example.test/annotation" });
+      const task = await store.createTask({ project, mergeRequest, headSha: base, generation: 1, agent: "codex",
+        trigger: "MR_FIX_PLAN_APPROVED_IMPLEMENTATION", approvalActor: approver,
+        payload: { approvedPlan: { artifactId: plan.id, planHash: plan.planHash, approvalNoteId: "42" },
+          providerResolved: { actual: "custom", gateway: "codex-native-oauth", credentialId: "fixture-credential", model: "fixture-model" } } });
+      if (approved) await store.approveMergeRequestPlanArtifact({ artifactId: plan.id, approvalNoteId: "42", implementationTaskId: task.id,
+        approvalActor: approver, expectedHeadSha: base, expectedGeneration: 1 });
+      await store.upsertMergeRequestLifecycle({ projectId: project.id, mergeRequestIid: mergeRequest.iid,
+        generation: 1, status: "OPEN", headSha: base, containerId: "", workspacePath: "" });
+      let remoteHead = base;
+      const getMergeRequest = async () => ({
+        iid: mergeRequest.iid, state: "opened", project_id: project.id, source_project_id: project.id, target_project_id: project.id,
+        source_branch: mergeRequest.sourceBranch, target_branch: mergeRequest.targetBranch, sha: remoteHead,
+        diff_refs: { head_sha: remoteHead, base_sha: base, start_sha: base },
+      });
+      vi.spyOn(GitLabClient.prototype, "getMergeRequest").mockImplementation(getMergeRequest);
+      vi.spyOn(GitLabClient.prototype, "getRepositoryBranch").mockImplementation(async () => ({
+        name: mergeRequest.sourceBranch, can_push: true, commit: { id: remoteHead },
+      }));
+      const push = vi.fn(async (input: { headSha: string }) => {
+        remoteHead = input.headSha;
+        if (mode === "lost push response") {
+          await store.upsertMergeRequestLifecycle({ projectId: project.id, mergeRequestIid: mergeRequest.iid,
+            generation: 1, status: "OPEN", headSha: remoteHead, containerId: "", workspacePath: "" });
+          throw new Error("GitLab stored the ref before disconnecting");
+        }
+        return { headSha: remoteHead };
+      });
+      const prepareMergeRequest = vi.fn();
+      const createCommit = vi.fn(async () => ({ headSha: candidateSha }));
+      const executePrompt = vi.fn();
+      const reportSuccess = vi.fn();
+      const enqueueTask = vi.fn(async () => undefined);
+      let staged: SubstrateReviewInput | undefined;
+      let candidate: { baseSha: string; targetSha: string; candidateSha: string; candidateTree: string;
+        bundleSha256: string; bytes: Uint8Array } | undefined;
+      const startActor = vi.fn<SubstrateActorService["start"]>(async actorPlan => {
+        candidate = { baseSha: base, targetSha: base, candidateSha, candidateTree, bundleSha256, bytes };
+        return { ...actorPlan, planHash: "fixture", actor: { atespace: actorPlan.atespace, name: "fixture-run" },
+          revision: 1, progress: { state: "running" } };
+      });
+      const stageInput = vi.fn(async (taskId: string, owner: string, runId: string, input: SubstrateReviewInput) => {
+        expect(taskId).toBe(task.id);
+        expect(runId).toBe(task.id);
+        expect((await store.getTask(taskId))?.runOwner).toBe(owner);
+        staged = input;
+        return true;
+      });
+      const substrateReview = new SubstrateReviewDispatcher({
+        project, gitlabOrigin: "https://gitlab.example", allowApprovedMrImplementation: true, modelProvider: "codex-native-oauth",
+        gitlab: { getMergeRequest, getProject: async () => ({
+          id: project.id, path_with_namespace: project.pathWithNamespace, default_branch: project.defaultBranch,
+        }) },
+        actors: { start: startActor }, runs: { get: async () => undefined },
+        receipts: { stageInput, stagedInput: async () => staged, gitCandidate: async () => candidate, result: async () => undefined },
+        plan: async () => ({ atespace: "test", actorTemplate: { atespace: "test", name: "codex" }, templateVersion: "v1", rules: [] }),
+      });
+      const worker = await createEnforceWorker(store, createConfig(), { executePrompt } as unknown as DockerAgentRunner,
+        { reportSuccess, reportFailure: vi.fn() } as unknown as GitLabReporter, {
+          enqueueTask,
+          substrateReview,
+          workspaceProvider: { prepareMergeRequest, prepareIssue: vi.fn(), isWorkspaceDirty: vi.fn(), discardIssueWorkspace: vi.fn(),
+            prepareVerifiedImplementationReference: async cwd => { await git(cwd, "fetch", "--no-tags", "--", tempDir, "main"); },
+            createVerifiedImplementationCommit: createCommit, publishVerifiedImplementationCommit: push },
+          userAuth: { hasWriteScope: () => true, authenticateUserId: async id => id === approver.gitlabUserId ? {
+            id, ...approver, accessToken: "synthetic-approver-token", scopes: ["api", "write_repository"],
+          } : undefined },
+        });
+      await worker.processTask(task.id);
+      if (mode === "lost push response") {
+        expect(await store.getTask(task.id)).toMatchObject({
+          status: "RUNNING",
+          payload: { substrateApprovedMrPublication: { published: false, headSha: candidateSha } },
+        });
+        expect(enqueueTask).toHaveBeenCalledWith(task.id, { delayMs: 30_000 });
+        expect(reportSuccess).not.toHaveBeenCalled();
+        await store.updateTask(task.id, { processAfter: undefined });
+        await worker.processTask(task.id);
+      }
+      expect(prepareMergeRequest).not.toHaveBeenCalled();
+      expect(executePrompt).not.toHaveBeenCalled();
+      const saved = await store.getTask(task.id);
+      if (!approved) {
+        expect(saved, saved?.errorMessage).toMatchObject({ status: "FAILED" });
+        expect(stageInput).not.toHaveBeenCalled();
+        expect(startActor).not.toHaveBeenCalled();
+        expect(push).not.toHaveBeenCalled();
+        expect(reportSuccess).not.toHaveBeenCalled();
+        return;
+      }
+      expect(saved, saved?.errorMessage).toMatchObject({ status: "COMPLETED", reportableHeadSha: candidateSha, reportableGeneration: 1 });
+      expect(stageInput).toHaveBeenCalledOnce();
+      expect(staged).toMatchObject({ targetSha: base, baseSha: base, sourceBranch: "topic",
+        outputKind: "approved-mr-implementation", approvedPlan: { artifactId: plan.id, planHash: plan.planHash,
+          approvalNoteId: "42", approverUserId: approver.gitlabUserId } });
+      expect(staged?.prompt).toContain(markdown);
+      expect(staged?.prompt).toContain("实施候选已准备:");
+      expect(staged?.prompt).not.toContain("synthetic-approver-token");
+      expect(startActor).toHaveBeenCalledOnce();
+      expect(startActor.mock.calls[0]?.[0]).toMatchObject({ runId: task.id, taskId: task.id, targetSha: base });
+      expect(createCommit).toHaveBeenCalledOnce();
+      expect(createCommit).toHaveBeenCalledWith(expect.objectContaining({ baseSha: base, candidateTree,
+        identity: expect.objectContaining({ name: approver.name, email: approver.email }) }));
+      expect(push).toHaveBeenCalledOnce();
+      expect(push).toHaveBeenCalledWith(expect.objectContaining({ sourceBranch: "topic", baseSha: base, headSha: candidateSha }));
+      expect(reportSuccess).toHaveBeenCalledOnce();
+    } finally {
+      vi.restoreAllMocks();
+      await rm(tempDir, { recursive: true, force: true });
+    }
   });
 
   it("waits for late runner stdout before publishing MR plan artifacts", async () => {

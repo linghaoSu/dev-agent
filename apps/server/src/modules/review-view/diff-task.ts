@@ -1,6 +1,8 @@
 import type { Task } from "@ci-agent/shared";
 
 import type { ReviewViewRecord, ReviewViewStore, TaskQueueStore } from "../../store.ts";
+import { REVIEW_VIEW_DIFF_PAYLOAD_KEY, type ReviewViewDiffTaskPayload } from "../../review-view-diff-task-payload.ts";
+export { REVIEW_VIEW_DIFF_PAYLOAD_KEY, reviewViewDiffTaskPayloadOf, type ReviewViewDiffTaskPayload } from "../../review-view-diff-task-payload.ts";
 import { createReviewViewTaskVia, type ReviewViewTaskInput, type ReviewViewTasks } from "./task-port.ts";
 
 /**
@@ -11,25 +13,6 @@ import { createReviewViewTaskVia, type ReviewViewTaskInput, type ReviewViewTasks
  * concurrency, snapshot and cancellation) under its own payload key, so
  * nothing that reads hover payloads mistakes it for a hover run.
  */
-export const REVIEW_VIEW_DIFF_PAYLOAD_KEY = "reviewViewDiff";
-
-export interface ReviewViewDiffTaskPayload {
-  viewId: string;
-  /** The review the view belongs to; the console nests the task under it. */
-  reviewTaskId: string;
-  key: string;
-  fromSha: string;
-  toSha: string;
-}
-
-export function reviewViewDiffTaskPayloadOf(payload: unknown): ReviewViewDiffTaskPayload | undefined {
-  if (!isRecord(payload) || !isRecord(payload[REVIEW_VIEW_DIFF_PAYLOAD_KEY])) return undefined;
-  const raw = payload[REVIEW_VIEW_DIFF_PAYLOAD_KEY];
-  const { viewId, reviewTaskId, key, fromSha, toSha } = raw;
-  if (![viewId, reviewTaskId, key, fromSha, toSha].every((value) => typeof value === "string" && value.length > 0)) return undefined;
-  return { viewId, reviewTaskId, key, fromSha, toSha } as ReviewViewDiffTaskPayload;
-}
-
 export interface EnsureReviewViewDiffTaskInput {
   store: Pick<TaskQueueStore, "getTask"> & Pick<ReviewViewStore, "claimReviewViewDiff" | "saveReviewViewDiff">;
   /** 建任务与建任务日志经任务入队端口（M7b）。 */
@@ -74,8 +57,4 @@ export async function ensureReviewViewDiffTask(input: EnsureReviewViewDiffTaskIn
   if (!created.created) return { status: "PENDING" };
   await tasks.addLog(created.task.id, `Review view ${view.id}: diff ${fromSha.slice(0, 8)}..${toSha.slice(0, 8)} on demand`).catch(() => undefined);
   return { status: "PENDING", task: created.task };
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

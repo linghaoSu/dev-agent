@@ -5,7 +5,7 @@ import Fastify from "fastify";
 import { describe, expect, it, vi } from "vitest";
 import type { Task } from "../packages/shared/src/index.ts";
 import { parseSubstrateDeploymentConfig, reviewEgressSettings } from "../apps/server/src/runtime/substrate/review-config.ts";
-import { dependencyScanActorPlan, loadSubstrateRuntime, reviewActorPlan } from "../apps/server/src/runtime/substrate/review-runtime.ts";
+import { dependencyScanActorPlan, loadSubstrateRuntime, reviewActorPlan, viewDiffActorPlan } from "../apps/server/src/runtime/substrate/review-runtime.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import { SubstrateControlError, type SubstrateActorTemplateSpec } from "../packages/runner/src/substrate/control.ts";
 
@@ -241,5 +241,22 @@ describe("Substrate Go dependency scan runtime composition", () => {
     expect(createActorTemplate.mock.calls[0]?.[0].containers.map(container => container.name)).toEqual(["go-symbols"]);
     await expect(configured.plan({ templateVersion: "old" }, signal)).rejects.toThrow("different template version");
     expect(createActorTemplate).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Substrate comparison diff composition", () => {
+  it("admits a one-project diff image independently from model-backed reviews and dependency scans", async () => {
+    const viewDiff = {
+      project: review.project, viewDiffOrigin: "https://views.example.invalid", workerSelector: review.workerSelector,
+      resources: review.resources, image: pin("view-diff", "e"), gitlabReadCredentialUri: review.gitlabCredentialUri,
+    };
+    expect(parseSubstrateDeploymentConfig({ ...cleanup, viewDiff })).toEqual({ cleanup, viewDiff });
+    const getActorTemplate = vi.fn(async () => undefined);
+    const createActorTemplate = vi.fn(async (template: SubstrateActorTemplateSpec) => ({
+      ...template, metadata: { ...template.metadata, uid: "85f6e8ef-c2a2-4cd2-b64b-460e809c5eaf", version: "1" },
+    }));
+    const plan = viewDiffActorPlan({ getActorTemplate, createActorTemplate }, cleanup.atespace, viewDiff, "https://gitlab.example.invalid");
+    await plan.plan(undefined, new AbortController().signal);
+    expect(createActorTemplate.mock.calls[0]?.[0].containers.map(container => container.name)).toEqual(["view-diff"]);
   });
 });

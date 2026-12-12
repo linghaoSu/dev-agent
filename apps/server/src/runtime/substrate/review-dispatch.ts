@@ -7,6 +7,8 @@ import type { ProjectReferenceInput } from "../../ports/project-platform-input.t
 import type { ActorRun, ActorRunStore } from "./actor-run-store.ts";
 import type { ActorRunPlan, SubstrateActorService } from "./actor-service.ts";
 import type { SubstrateReviewIndexDispatcher } from "./review-index-dispatch.ts";
+import { nativeApprovalBinding } from "./approved-implementation.ts";
+import type { SubstrateGitCandidate } from "./git-candidate.ts";
 import type { SubstrateReviewInput, SubstrateReviewReceipts, SubstrateReviewResult } from "./review-receipt.ts";
 
 interface ReviewDispatchDependencies {
@@ -15,6 +17,7 @@ interface ReviewDispatchDependencies {
   project: { id: number; pathWithNamespace: string };
   allowMrFixPlan?: boolean;
   allowIssuePlan?: boolean;
+  allowApprovedMrImplementation?: boolean;
   allowUpdatedReview?: boolean;
   buildCodeIndexes?: SubstrateReviewIndexDispatcher["build"];
   allowProjectChangeNotice?: boolean;
@@ -22,14 +25,14 @@ interface ReviewDispatchDependencies {
   gitlab: Pick<GitLabClient, "getMergeRequest" | "getProject"> & Partial<Pick<GitLabClient, "getIssue" | "getBranchHeadSha">>;
   actors: Pick<SubstrateActorService, "start">;
   runs: Pick<ActorRunStore, "get">;
-  receipts: Pick<SubstrateReviewReceipts, "stageInput" | "stagedInput" | "result">;
+  receipts: Pick<SubstrateReviewReceipts, "stageInput" | "stagedInput" | "result"> & Partial<Pick<SubstrateReviewReceipts, "gitCandidate">>;
   plan(task: Task, prior: ActorRun | undefined, signal: AbortSignal): Promise<Omit<ActorRunPlan, "taskId" | "runId" | "targetSha">>;
 }
 
 const RETRYABLE_CONTROL_ERRORS = new Set([4, 8, 10, 14]);
 const sha = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 
-export type SubstrateReviewScope = Pick<Task, "project" | "agent" | "trigger" | "mergeRequest" | "issue" | "payload" | "command" | "headSha" | "generation" | "containerId" | "runnerExecution">;
+export type SubstrateReviewScope = Pick<Task, "project" | "agent" | "trigger" | "mergeRequest" | "issue" | "payload" | "command" | "headSha" | "generation" | "containerId" | "runnerExecution" | "approvalActor">;
 
 export function substratePlanKind(task: Pick<Task, "trigger">): SubstrateReviewInput["outputKind"] {
   if (task.trigger === "ISSUE_ASSIGNED_PLAN" || task.trigger === "ISSUE_PLAN_REVISED") return "issue-plan";
@@ -112,6 +115,12 @@ export class SubstrateReviewDispatcher {
         || (kind === "issue-plan" && this.deps.allowIssuePlan === true));
   }
 
+  requiresApprovedMrImplementation(task: SubstrateReviewScope): boolean {
+    return this.deps.allowApprovedMrImplementation === true && this.modelProvider === "codex-native-oauth"
+      && task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" && task.agent === "codex"
+      && task.project.id === this.deps.project.id && task.project.pathWithNamespace === this.deps.project.pathWithNamespace;
+  }
+
   assertPlanPrerequisites(task: Task, hasIntegrationEnvironment: boolean): void {
     if (!this.requiresPlan(task)) return;
     if ((task.payload as Record<string, unknown> | undefined)?.providerRequest) {
@@ -128,8 +137,13 @@ export class SubstrateReviewDispatcher {
     const issuePlan = planKind === "issue-plan" && Boolean(task.issue && !task.mergeRequest
       && this.deps.allowIssuePlan && this.modelProvider === "codex-native-oauth"
       && this.deps.gitlab.getIssue && this.deps.gitlab.getBranchHeadSha);
+    const approvedMr = this.requiresApprovedMrImplementation(task);
+    const directApprovedMr = approvedMr && task.mergeRequest && task.headSha?.length === 40 && task.generation !== undefined
+      && typeof task.approvalActor?.gitlabUserId === "number" && this.deps.receipts.gitCandidate
+      && (!task.mergeRequest.sourceProject || (task.mergeRequest.sourceProject.id === task.project.id
+        && task.mergeRequest.sourceProject.pathWithNamespace === task.project.pathWithNamespace));
     const mergeRequest = Boolean(task.mergeRequest)
-      && (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW" || this.requiresUpdatedReview(task)
+      && (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW" || this.requiresUpdatedReview(task) || directApprovedMr
         || (planKind === "mr-fix-plan" && this.deps.allowMrFixPlan === true && this.modelProvider === "codex-native-oauth"));
     const supportedAgentTask = task.agent === "codex"
       ? issuePlan || mergeRequest || this.requiresProjectChangeNotice(task)
@@ -137,7 +151,8 @@ export class SubstrateReviewDispatcher {
         && (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW");
     return task.project.id === this.deps.project.id && task.project.pathWithNamespace === this.deps.project.pathWithNamespace
       && supportedAgentTask
-      && !task.containerId && !task.runnerExecution && !payload?.providerRequest && !reuse?.nativeResume && supportsTaskContext(task, reuse);
+      && !task.containerId && !task.runnerExecution && !payload?.providerRequest && !reuse?.nativeResume
+      && (approvedMr ? !reuse?.previous?.sessionId : supportsTaskContext(task, reuse));
   }
 
   async resolveIssueHead(task: Task, signal: AbortSignal): Promise<{ targetBranch: string; targetSha: string }> {
@@ -149,15 +164,21 @@ export class SubstrateReviewDispatcher {
   }
 
   async dispatch(task: Task, runOwner: string, prompt: () => Promise<string>, assertClaim: () => Promise<unknown>,
-    cancellation: AbortSignal, projectInput?: ProjectReferenceInput): Promise<SubstrateReviewResult> {
+    cancellation: AbortSignal, projectInput?: ProjectReferenceInput): Promise<SubstrateReviewResult
+      | { status: "git-candidate"; targetSha: string; candidate: SubstrateGitCandidate }> {
     if (!this.supports(task) || !task.headSha) throw new Error("Task is outside the Substrate review trial");
     const signal = AbortSignal.any([cancellation, AbortSignal.timeout(30 * 60_000)]);
     const { receipts, runs, actors } = this.deps;
     const runId = task.id;
-    const outputKind = substratePlanKind(task);
+    const approvedMr = this.requiresApprovedMrImplementation(task);
+    const outputKind = approvedMr ? "approved-mr-implementation" : substratePlanKind(task);
     const issuePlan = outputKind === "issue-plan";
     const notice = task.trigger === "PROFILE_CHANGE_NOTICE";
     await assertClaim();
+    if (approvedMr) {
+      const saved = await receipts.gitCandidate!(task.id, runOwner, runId);
+      if (saved) return { status: "git-candidate", targetSha: saved.targetSha, candidate: saved };
+    }
     const profileProject = notice ? await this.verifyProject(task, signal) : undefined;
     const changeNotice = notice ? projectInput : undefined;
     if (notice && (!changeNotice || !profileProject?.default_branch || profileProject.default_branch !== task.project.defaultBranch)) {
@@ -166,12 +187,13 @@ export class SubstrateReviewDispatcher {
     let staged = await receipts.stagedInput(task.id, runOwner, runId);
     if (!staged) {
       const issueTarget = issuePlan ? await this.verifyIssueTarget(task, signal) : undefined;
-      const { baseSha, targetBranch } = profileProject ? { baseSha: task.headSha, targetBranch: profileProject.default_branch! }
+      const { baseSha: gitlabBase, targetBranch } = profileProject ? { baseSha: task.headSha, targetBranch: profileProject.default_branch! }
         : issueTarget ?? await this.verifyMergeRequest(task, signal);
       const project = profileProject ?? issueTarget?.project ?? await this.verifyProject(task, signal);
       const repo = project.path_with_namespace.split("/").map(encodeURIComponent).join("/");
       const repositoryUrl = `${this.deps.gitlabOrigin.replace(/\/$/, "")}/${repo}.git`;
-      staged = { baseSha, targetBranch, targetSha: task.headSha, repositoryUrl, prompt: await prompt(),
+      staged = { baseSha: approvedMr ? task.headSha : gitlabBase, targetBranch, targetSha: task.headSha, repositoryUrl, prompt: await prompt(),
+        ...(approvedMr ? { approvedPlan: nativeApprovalBinding(task), sourceBranch: task.mergeRequest!.sourceBranch } : {}),
         ...(outputKind ? { outputKind } : {}), ...(issuePlan ? { issueIid: task.issue!.iid } : {}),
         ...(task.trigger === "MR_UPDATED_REVIEW" ? { reviewMode: "updated" as const } : {}),
         ...(changeNotice ? { workspaceKind: "project-reference" as const, changeNotice: { projectId: task.project.id,
@@ -190,10 +212,14 @@ export class SubstrateReviewDispatcher {
       signal.throwIfAborted();
       await assertClaim();
       if (!await receipts.stagedInput(task.id, runOwner, runId)) throw new Error("Substrate review lost its active task claim");
+      if (approvedMr) {
+        const saved = await receipts.gitCandidate!(task.id, runOwner, runId);
+        if (saved) return { status: "git-candidate", targetSha: saved.targetSha, candidate: saved };
+      }
       const result = await receipts.result(task.id, runId);
       if (result) {
         if (result.targetSha !== staged.targetSha) throw new Error("Substrate review result targets a different GitLab commit");
-        if (result.status !== "failed" && ((result.status === "planned") !== Boolean(outputKind)
+        if (result.status !== "failed" && (approvedMr || (result.status === "planned") !== Boolean(outputKind)
           || (result.status === "profile-draft") !== notice)) {
           throw new Error("Substrate task result does not match its pinned output kind");
         }
@@ -208,10 +234,12 @@ export class SubstrateReviewDispatcher {
       if (prior?.progress.state === "cleanup" || prior?.progress.state === "released") throw new Error("Substrate review Actor was released without a result");
       if (prior?.progress.state !== "running") {
         plan ??= { ...await this.deps.plan(task, prior, signal), taskId: task.id, runId, targetSha: staged.targetSha };
-        await assertClaim();
-        if (!await receipts.stagedInput(task.id, runOwner, runId)) throw new Error("Substrate review cannot start without its active task claim");
-        try { await actors.start(plan, signal); }
-        catch (error) { if (!(error instanceof SubstrateControlError) || !RETRYABLE_CONTROL_ERRORS.has(error.code)) throw error; }
+        try {
+          await actors.start(plan, signal, async () => {
+            await assertClaim();
+            if (!await receipts.stagedInput(task.id, runOwner, runId)) throw new Error("Substrate review cannot start without its active task claim");
+          });
+        } catch (error) { if (!(error instanceof SubstrateControlError) || !RETRYABLE_CONTROL_ERRORS.has(error.code)) throw error; }
       }
       await delay(1000, undefined, { signal });
     }
@@ -246,11 +274,14 @@ export class SubstrateReviewDispatcher {
     const details = await this.deps.gitlab.getMergeRequest(task.project.id, task.mergeRequest!.iid, signal);
     const baseSha = details.diff_refs?.base_sha;
     const targetBranch = details.target_branch;
+    const approvedMr = this.requiresApprovedMrImplementation(task);
     if (details.state !== "opened" || details.iid !== task.mergeRequest!.iid || details.project_id !== task.project.id
       || details.source_project_id !== task.project.id || details.diff_refs?.head_sha !== task.headSha
-      || (task.trigger === "MR_UPDATED_REVIEW" && details.source_branch !== task.mergeRequest!.sourceBranch)
+      || ((approvedMr || task.trigger === "MR_UPDATED_REVIEW") && details.source_branch !== task.mergeRequest!.sourceBranch)
+      || (approvedMr && details.target_project_id !== task.project.id)
       || (details.sha && details.sha !== task.headSha) || !targetBranch || targetBranch !== task.mergeRequest!.targetBranch
-      || !baseSha || !sha.test(baseSha) || (staged && (staged.baseSha !== baseSha || staged.targetBranch !== targetBranch))) {
+      || !baseSha || !sha.test(baseSha) || (staged && (staged.baseSha !== (approvedMr ? task.headSha : baseSha) || staged.targetBranch !== targetBranch
+        || (approvedMr && staged.sourceBranch !== details.source_branch)))) {
       throw new Error("GitLab merge request no longer matches the pinned Substrate review");
     }
     return { baseSha, targetBranch };

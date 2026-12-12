@@ -19,6 +19,7 @@ export interface ActorRunPlan {
   rules: readonly SubstrateEgressRule[];
 }
 
+const DEADLINE_EXCEEDED = 4;
 const RESOURCE_EXHAUSTED = 8;
 const ALREADY_EXISTS = 6;
 const NOT_FOUND = 5;
@@ -59,6 +60,14 @@ function policyKey(rules: readonly SubstrateEgressRule[]): string {
   return JSON.stringify(keys.sort());
 }
 
+function workerAssignmentKey(actor: SubstrateActor): string | undefined {
+  const { workerAssignment, assignedNode, lastAssignedGeneration } = actor.status;
+  if (!workerAssignment?.worker?.name || !workerAssignment.workerPodUid || !workerAssignment.workerPod ||
+      !workerAssignment.workerNamespace || !workerAssignment.workerPool || !assignedNode) return;
+  return JSON.stringify([workerAssignment.worker.name, workerAssignment.workerNamespace, workerAssignment.workerPool,
+    workerAssignment.workerPod, workerAssignment.workerPodUid, assignedNode, lastAssignedGeneration]);
+}
+
 function assertActor(run: ActorRun, actor: SubstrateActor): void {
   if (!actor.metadata.uid || !sameRef(run.actor, actor.metadata) ||
     !sameRef(run.actorTemplate, actor.actorTemplate) ||
@@ -78,10 +87,10 @@ function assertPolicy(run: ActorRun, policy: SubstrateEgressPolicy, expectedRule
 export class SubstrateActorService {
   constructor(private readonly store: ActorRunStore, private readonly control: Control) {}
 
-  async start(plan: ActorRunPlan, signal?: AbortSignal, assertOpening?: () => Promise<void>): Promise<ActorRun> {
+  async start(plan: ActorRunPlan, signal?: AbortSignal, assertOwner?: () => Promise<void>): Promise<ActorRun> {
     signal?.throwIfAborted();
-    if (plan.sessionId && !assertOpening) throw new Error("An owned Substrate Session opening is required");
-    await assertOpening?.();
+    if (plan.sessionId && !assertOwner) throw new Error("An owned Substrate Session opening is required");
+    await assertOwner?.();
     const { atespace, rules, ...input } = plan;
     // Stable across process restarts and independent for every new run.
     const actor = { atespace, name: `ci-agent-${digest(input.runId).slice(0, 40)}` };
@@ -97,7 +106,7 @@ export class SubstrateActorService {
       if (!created) {
         const latest = await this.requireRun(run.runId);
         if (latest.revision !== run.revision) return latest;
-        await assertOpening?.();
+        await assertOwner?.();
         created = await this.createActor(run, signal);
       }
       assertActor(run, created);
@@ -107,31 +116,31 @@ export class SubstrateActorService {
       const current = await this.requireActor(run, signal);
       const latest = await this.requireRun(run.runId);
       if (latest.revision !== run.revision) return latest;
-      await assertOpening?.();
+      await assertOwner?.();
       const policy = await this.ensurePolicy(run, rules, signal);
       assertPolicy(run, policy, expectedRules);
       run = await this.advance(run, { state: "starting", actorUid: current.metadata.uid, policyUid: policy.metadata.uid });
     }
     if (run.progress.state === "starting") {
-      run = await this.resume(run, expectedRules, signal, assertOpening);
+      run = await this.resume(run, expectedRules, signal, assertOwner);
     }
     return run;
   }
 
   /** A session opening may repeatedly attach to its one Actor, including after native suspend. */
-  async openSessionActor(plan: ActorRunPlan & { sessionId: string }, assertOpening: () => Promise<void>,
+  async openSessionActor(plan: ActorRunPlan & { sessionId: string }, assertOwner: () => Promise<void>,
     signal?: AbortSignal): Promise<SubstrateActor | undefined> {
     signal?.throwIfAborted();
-    let run = await this.start(plan, signal, assertOpening);
+    let run = await this.start(plan, signal, assertOwner);
     if (run.sessionId !== plan.sessionId || run.progress.state === "cleanup" || run.progress.state === "released") {
       throw new Error("Substrate Session Actor opening changed");
     }
     if (run.progress.state !== "running") return;
-    run = await this.resume(run, policyKey(plan.rules), signal, assertOpening);
+    run = await this.resume(run, policyKey(plan.rules), signal, assertOwner);
     if (run.progress.state !== "running") return;
     const actor = await this.requireActor(run, signal);
     if (actor.status.state !== RUNNING) return;
-    await assertOpening();
+    await assertOwner();
     return actor;
   }
 
@@ -194,28 +203,85 @@ export class SubstrateActorService {
   }
 
   private async resume(run: ActorRun, expectedRules: string, signal?: AbortSignal,
-    assertOpening?: () => Promise<void>): Promise<ActorRun> {
+    assertOwner?: () => Promise<void>): Promise<ActorRun> {
     const current = await this.requireActor(run, signal);
-    const policy = await this.control.getActorEgressPolicy(run.actor, signal);
-    if (!policy) throw new Error("Saved Substrate Actor egress policy was not found");
-    assertPolicy(run, policy, expectedRules);
+    await this.requirePolicy(run, expectedRules, signal);
     if (current.status.state === RUNNING) return run.progress.state === "running" ? run
       : this.advance(run, { ...run.progress, state: "running" });
-    if (current.status.state === RESUMING || (assertOpening && current.status.state === SUSPENDING)) return run;
+    if (current.status.state === RESUMING || (run.sessionId && current.status.state === SUSPENDING)) return run;
     if (current.status.state !== SUSPENDED) throw new Error("Substrate Actor cannot be started from its current state");
     const latest = await this.requireRun(run.runId);
     if (latest.revision !== run.revision) return latest;
+    await assertOwner?.();
+    let actor: SubstrateActor;
     try {
-      await assertOpening?.();
-      const result = await this.control.resumeActor(run.actor, signal);
-      assertActor(run, result.actor);
-      return result.actor.status.state === RUNNING && run.progress.state !== "running"
-        ? this.advance(run, { ...run.progress, state: "running" }) : run;
+      signal?.throwIfAborted();
+      actor = (await this.control.resumeActor(run.actor, signal)).actor;
     } catch (error) {
       // Capacity is a queue wait, so the original Actor and policy remain bound.
       if (grpcCode(error, RESOURCE_EXHAUSTED)) return run;
-      throw error;
+      if (!assertOwner || !grpcCode(error, DEADLINE_EXCEEDED)) throw error;
+      return this.reconcileResumeDeadline(run, expectedRules, error, assertOwner, signal);
     }
+    return this.recordResumed(run, actor);
+  }
+
+  private async reconcileResumeDeadline(run: ActorRun, expectedRules: string, error: unknown,
+    assertOwner: () => Promise<void>, signal?: AbortSignal): Promise<ActorRun> {
+    signal?.throwIfAborted();
+    await assertOwner();
+    const active = await this.requireRun(run.runId);
+    if (active.revision !== run.revision) return active;
+    const assigned = await this.requireActor(run, signal);
+    if (assigned.status.state === RUNNING) {
+      await this.requirePolicy(run, expectedRules, signal);
+      await assertOwner();
+      signal?.throwIfAborted();
+      return this.recordResumed(run, assigned);
+    }
+    const assignment = workerAssignmentKey(assigned);
+    if (assigned.status.state !== RESUMING || !assignment) throw error;
+
+    // Only a caller that timed out sending Resume can claim this retry. Ordinary
+    // RESUMING polls leave the in-flight operation alone.
+    const claimed = await this.store.compareAndSet(run.runId, run.revision, run.progress);
+    if (!claimed) return this.requireRun(run.runId);
+    await this.requirePolicy(claimed, expectedRules, signal);
+    const current = await this.requireActor(claimed, signal);
+    if (workerAssignmentKey(current) !== assignment) throw error;
+    await assertOwner();
+    const latest = await this.requireRun(run.runId);
+    if (latest.revision !== claimed.revision) return latest;
+    signal?.throwIfAborted();
+    if (current.status.state === RUNNING) return this.recordResumed(claimed, current);
+    if (current.status.state !== RESUMING || current.metadata.version !== assigned.metadata.version) throw error;
+
+    // The v1.0.1 RPC is name-only. Under its native lease the RESUMING path
+    // validates the existing assignment. Check its response before publication.
+    let recovered: SubstrateActor;
+    try {
+      recovered = (await this.control.resumeActor(claimed.actor, signal)).actor;
+    } catch (retryError) {
+      signal?.throwIfAborted();
+      if (!grpcCode(retryError, DEADLINE_EXCEEDED)) throw retryError;
+      throw new Error("Substrate Actor did not finish starting after one recovery attempt", { cause: retryError });
+    }
+    if (workerAssignmentKey(recovered) !== assignment) throw error;
+    await assertOwner();
+    signal?.throwIfAborted();
+    return this.recordResumed(claimed, recovered);
+  }
+
+  private async requirePolicy(run: ActorRun, expectedRules: string, signal?: AbortSignal): Promise<void> {
+    const policy = await this.control.getActorEgressPolicy(run.actor, signal);
+    if (!policy) throw new Error("Saved Substrate Actor egress policy was not found");
+    assertPolicy(run, policy, expectedRules);
+  }
+
+  private recordResumed(run: ActorRun, actor: SubstrateActor): Promise<ActorRun> {
+    assertActor(run, actor);
+    return actor.status.state === RUNNING && run.progress.state !== "running"
+      ? this.advance(run, { ...run.progress, state: "running" }) : Promise.resolve(run);
   }
 
   private async advance(run: ActorRun, next: ActorRunProgress): Promise<ActorRun> {

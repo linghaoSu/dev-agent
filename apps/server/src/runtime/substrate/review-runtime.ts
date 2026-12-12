@@ -8,12 +8,15 @@ import { providerResolvedFromTask } from "../../provider-config.ts";
 import { createSubstrateActorReaper } from "./actor-reaper.ts";
 import { PrismaActorRunStore } from "./actor-run-store.ts";
 import { SubstrateActorService } from "./actor-service.ts";
-import { readSubstrateDeploymentConfig, reviewEgressSettings, type SubstrateDependencyScanOptions, type SubstrateReviewOptions } from "./review-config.ts";
+import { readSubstrateDeploymentConfig, reviewEgressSettings, type SubstrateDependencyScanOptions, type SubstrateReviewOptions, type SubstrateViewDiffOptions } from "./review-config.ts";
 import { SubstrateDependencyScanDispatcher } from "./dependency-scan-dispatch.ts";
 import { SubstrateDependencyScanReceipts } from "./dependency-scan-receipt.ts";
 import { buildDependencyScanActorTemplate, buildReadOnlyActorTemplate } from "./dependency-scan-template.ts";
 import { SubstrateReviewDispatcher } from "./review-dispatch.ts";
 import { SubstrateReviewReceipts } from "./review-receipt.ts";
+import { SubstrateViewDiffDispatcher } from "./view-diff-dispatch.ts";
+import { SubstrateViewDiffReceipts } from "./view-diff-receipt.ts";
+import { buildViewDiffActorTemplate } from "./view-diff-template.ts";
 import { SubstrateReviewIndexDispatcher } from "./review-index-dispatch.ts";
 import { SubstrateReviewIndexReceipts } from "./review-index-receipt.ts";
 import { buildReviewActorTemplate, matchesReviewActorTemplate } from "./review-template.ts";
@@ -45,6 +48,20 @@ export function dependencyScanActorPlan(control: Control, atespace: string, scan
       if (prior && prior.templateVersion !== templateVersion) {
         throw new Error("Substrate dependency scan cannot resume startup on a different template version");
       }
+      await ensureActorTemplate(control, template, signal);
+      return { atespace, actorTemplate: template.metadata, templateVersion, rules };
+    },
+  };
+}
+
+export function viewDiffActorPlan(control: Control, atespace: string, options: SubstrateViewDiffOptions, gitlabBaseUrl: string) {
+  const gitlab = new URL(gitlabBaseUrl);
+  if (gitlab.username || gitlab.password || gitlab.search || gitlab.hash) throw new Error("Invalid GitLab origin for view diff");
+  const { template, templateVersion, rules } = buildViewDiffActorTemplate({ atespace, ...options, repositoryOrigin: gitlab.origin });
+  return {
+    repositoryOrigin: gitlab.origin,
+    plan: async (prior: { templateVersion: string } | undefined, signal: AbortSignal) => {
+      if (prior && prior.templateVersion !== templateVersion) throw new Error("View diff cannot resume a different template version");
       await ensureActorTemplate(control, template, signal);
       return { atespace, actorTemplate: template.metadata, templateVersion, rules };
     },
@@ -85,6 +102,11 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
         throw new Error(gateway === "claude-apikey" ? "Substrate review requires a saved Claude API key model binding"
           : "Substrate review requires a saved Codex OAuth model binding");
       }
+      const approvedMr = task?.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" ? review.approvedMrImplementation : undefined;
+      if (task?.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" && (!approvedMr || gateway !== "codex-native-oauth"
+        || task.project.id !== review.project.id || task.project.pathWithNamespace !== review.project.pathWithNamespace)) {
+        throw new Error("Substrate approved implementation is outside its configured Codex project");
+      }
       const projectNotice = task?.trigger === "PROFILE_CHANGE_NOTICE" ? review.changeNotice : undefined;
       const browserForTask = task?.agent === "codex" &&
         (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW" || task.trigger === "MR_UPDATED_REVIEW")
@@ -95,6 +117,7 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
           modelGateway: { model: saved.model, effort: saved.modelEffort,
             ...(gateway === "claude-apikey" ? { claudeImage: review.claude!.image } : {}),
           },
+          ...(approvedMr ? { images: approvedMr.images } : {}),
           ...(projectNotice ? { projectReferenceOrigin: gitlabOrigin,
             images: { codex: review.images.codex, checkout: projectNotice.checkoutImage, manager: projectNotice.managerImage } } : {}),
         })
@@ -117,7 +140,7 @@ export async function loadSubstrateRuntime(input: {
   gitlab: Pick<GitLabClient, "getProject" | "getMergeRequest" | "getBranchHeadSha"> & Partial<Pick<GitLabClient, "getIssue">>;
   onCleanupError(runId: string): void;
 }) {
-  const { cleanup: { atespace, ...connection }, review, session, dependencyScan } = await readSubstrateDeploymentConfig(input.configFile);
+  const { cleanup: { atespace, ...connection }, review, session, dependencyScan, viewDiff } = await readSubstrateDeploymentConfig(input.configFile);
   if (review?.allowUpdatedReview && review.model.provider !== "codex-native-oauth") {
     throw new Error("Native updated review requires native Codex OAuth");
   }
@@ -127,6 +150,7 @@ export async function loadSubstrateRuntime(input: {
   if (session && !input.store) throw new Error("Substrate Session requires the owned Task Store");
   if (review && !input.issuer) throw new Error("Substrate review requires an Actor JWT issuer");
   if (dependencyScan && !input.issuer) throw new Error("Substrate dependency scan requires an Actor JWT issuer");
+  if (viewDiff && !input.issuer) throw new Error("Substrate view diff requires an Actor JWT issuer");
   let control: SubstrateControlClient;
   try { control = new SubstrateControlClient(connection); }
   catch { throw new Error("Could not initialize Substrate runtime control client"); }
@@ -154,6 +178,7 @@ export async function loadSubstrateRuntime(input: {
     const dispatcher = review ? new SubstrateReviewDispatcher({
       project: review.project, gitlab: input.gitlab, runs, actors, receipts: new SubstrateReviewReceipts(input.db),
       modelProvider: review.model.provider, allowMrFixPlan: review.allowMrFixPlan, allowIssuePlan: review.allowIssuePlan,
+      allowApprovedMrImplementation: review.approvedMrImplementation !== undefined,
       allowUpdatedReview: review.allowUpdatedReview,
       buildCodeIndexes: reviewIndexes ? reviewIndexes.build.bind(reviewIndexes) : undefined,
       allowProjectChangeNotice: review.changeNotice !== undefined,
@@ -166,6 +191,12 @@ export async function loadSubstrateRuntime(input: {
       project: dependencyScan.project, gitlabBaseUrl: input.gitlabBaseUrl, gitlab: input.gitlab, runs, actors,
       receipts: scanReceipts, plan: scanPlan.plan,
     });
+    const viewPlan = viewDiff && viewDiffActorPlan(control, atespace, viewDiff, input.gitlabBaseUrl);
+    const viewDiffReceipts = viewPlan && new SubstrateViewDiffReceipts(input.db, viewPlan.repositoryOrigin);
+    const nativeViewDiff = viewDiff && viewPlan && viewDiffReceipts && new SubstrateViewDiffDispatcher({
+      project: viewDiff.project, gitlab: input.gitlab, gitlabBaseUrl: input.gitlabBaseUrl,
+      receipts: viewDiffReceipts, runs, actors, plan: viewPlan.plan,
+    });
     const interactive = session && review && input.issuer && input.store ? await createNativeSessionComposition({
       db: input.db, store: input.store, issuer: input.issuer, gitlabOrigin: input.gitlabBaseUrl, atespace,
       review, settings: session, control, runs, actors,
@@ -175,6 +206,9 @@ export async function loadSubstrateRuntime(input: {
       changeNoticeProject: review?.changeNotice ? review.project : undefined,
       interactive,
       dependencyGoScan,
+      nativeViewDiff,
+      viewDiffReceipts,
+      requiresWorkerShutdown: Boolean(dispatcher || dependencyGoScan || nativeViewDiff),
       scanReceipts,
       reviewIndexReceipts,
       claudeGatewayProject: review?.claude ? review.project : undefined,
