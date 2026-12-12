@@ -45,6 +45,14 @@ case "$COMPONENT" in
     image_version=$RELEASE_TAG
     build_args=()
     ;;
+  dependency-scan|dependency-index)
+    [[ -z "$CODEX_VERSION" ]]
+    recipe=docker/substrate-dependency-scan.Dockerfile
+    image_version=$RELEASE_TAG
+    target=go-symbols
+    if [[ "$COMPONENT" == dependency-index ]]; then target=index-symbols; fi
+    build_args=(--target "$target")
+    ;;
   view-diff)
     [[ -z "$CODEX_VERSION" ]]
     recipe=docker/substrate-view-diff.Dockerfile
