@@ -143,6 +143,8 @@ When the parent group is known, select any group in the project header to open i
 
 The header shows the last connection check from **接入** (Connection) while you stay in the project. Select **查看清单** (View checklist) to see the first-review checks on Overview. Only confirmed items count. Opening Usage or the checklist does not start a new GitLab connection check.
 
+If you open **检查项目凭证** (Check project credentials) from the Overview checklist or **管理忽略规则和技能绑定** (Manage ignore rules and skill bindings) from Settings, select **返回** (Return) in the header to return to that project's checklist or settings tab.
+
 Use **概览** (Overview), **项目约定** (Conventions), **设置** (Settings), **用量** (Usage), and **接入** (Connection) within the project. Usage is calculated for the selected project. On Connection, users with the required GitLab access can recheck bot and webhook status.
 
 Sidebar → 项目画像 (project profile): one per project, recording how that project wants to be reviewed. `/profile` opens the 依赖画像 page (`/profile/integrated`, below); 打开其他项目的画像 in its head searches projects where you are Developer or higher, or open `/profile/<project id>` directly.

@@ -30,7 +30,8 @@ export function ProjectRunnerSettings({ profile, onSaved, gitlabUserId }: {
         <ProjectReviewRows projectId={projectId} projectPath={profile.projectPath} />
       </RunPreferenceSection>
       <ProjectPromptSettingSection key={projectId} projectId={projectId} />
-      <Link to={`/settings/project?${query}`}>管理忽略规则和技能绑定</Link>
+      <Link state={{ settingsReturn: { pathname: `/profile/${projectId}/settings` } }}
+        to={`/settings/project?${query}`}>管理忽略规则和技能绑定</Link>
     </>
   );
 }

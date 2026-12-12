@@ -75,10 +75,10 @@ window.fetch = (input, options) => {
       ],
     }));
   }
-  const profileTool = /^\/api\/projects\/(123|456)\/profile\/(harvest|output-filter)$/.exec(url.pathname);
+  const profileTool = /^\/api\/projects\/(123|456|789)\/profile\/(harvest|output-filter)$/.exec(url.pathname);
   if (profileTool) {
     const projectId = Number(profileTool[1]);
-    const role = "developer";
+    const role = projectId === 789 ? "maintainer" : "developer";
     if (profileTool[2] === "harvest") return Promise.resolve(Response.json({
       projectId, role, schedulerEnabled: true, runs: [], outcomeCounts: { accepted: 0, rejected: 0, ignored: 0, since },
       state: { projectId, enabled: false, monthTokens: 0, monthlyTokenCap: 100000, runInputTokenCap: 20000, consecutiveFailures: 0 },
@@ -479,6 +479,13 @@ try {
       if (!document.querySelector('#first-review [aria-label="已确认 2 项，共 4 项"]') ||
         !document.querySelector("#first-review").textContent.includes("尚未检测")) throw new Error("Unsupported readiness count");
       await capture("header-readiness");
+      document.querySelector('#first-review a[href^="/settings/project?scope=project"]').click();
+      await waitFor(() => location.pathname === "/settings/project" && new URLSearchParams(location.search).get("scope") === "project:789" &&
+        document.querySelector('.topbar-copy .settings-return')?.getAttribute("href") === "/profile/789#first-review",
+        "Credential settings lost their return to the checklist");
+      history.back();
+      await waitFor(() => document.querySelector("#first-review")?.textContent.includes("未找到可用凭证"),
+        "Back did not restore readiness");
       history.back();
       await assertUsage();
       if (reads.some(([kind, ids]) => kind === "connection" && ids.includes(789)))
@@ -579,6 +586,9 @@ try {
       await waitFor(() => !previous.isConnected, "Profile editor survived project navigation");
     }
   }
+  document.querySelector(".topbar-copy .settings-return").click();
+  await waitFor(() => location.pathname === "/profile/123/settings" && summary()?.textContent.includes("project-123"),
+    "Returning from ignore rules and skill bindings did not restore the project settings tab");
   if (JSON.stringify(reviewSettingsWrites) !== JSON.stringify(["inherit", "immediate"].flatMap(timing => [
     ["/api/projects/123/review-view/timing", { timing }], ["/api/projects/123/review-auto-resolve", { mode: "off" }],
   ]))) throw new Error("Project sent unrelated review settings");

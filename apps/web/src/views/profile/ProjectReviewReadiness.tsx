@@ -148,7 +148,10 @@ export function ProjectReviewReadiness({ projectId, connection, overview = false
             {selected?.status === "resolved" && credential && (
               <dd className="pp-note">{activeBinding?.label ? `${activeBinding.label} · ` : ""}来源 {settingSource(credential.source)}</dd>
             )}
-            {(credentialMissing || credentialInvalid) && <dd><Link to={`/settings/project?${repairScope}`}>检查项目凭证</Link></dd>}
+            {(credentialMissing || credentialInvalid) && <dd>
+              <Link state={overview ? { settingsReturn: { pathname: `/profile/${projectId}`, hash: "#first-review" } } : undefined}
+                to={`/settings/project?${repairScope}`}>检查项目凭证</Link>
+            </dd>}
           </ReadinessRow>
           <ReadinessRow label="审查视图（可选）" status={viewKnown ? "confirmed" : "unknown"}>
             <dd>{viewEnabled === true ? (viewTiming === "on_open" ? "开启 · 打开时生成" : viewTiming === "immediate" ? "开启 · 立即生成" : "开启")
