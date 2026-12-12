@@ -53,6 +53,12 @@ case "$COMPONENT" in
     if [[ "$COMPONENT" == dependency-index ]]; then target=index-symbols; fi
     build_args=(--target "$target")
     ;;
+  rebase-manager)
+    [[ -z "$CODEX_VERSION" ]]
+    recipe=docker/substrate-rebase-manager.Dockerfile
+    image_version=$RELEASE_TAG
+    build_args=()
+    ;;
   view-diff)
     [[ -z "$CODEX_VERSION" ]]
     recipe=docker/substrate-view-diff.Dockerfile
