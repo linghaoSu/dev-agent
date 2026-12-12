@@ -357,7 +357,8 @@ it.skipIf(!chrome).each([
           const rowEnd = row.getBoundingClientRect().right;
           const note = row.querySelector(".cred-note")?.getBoundingClientRect();
           const detail = row.querySelector(".cred-detail")?.getBoundingClientRect();
-          return innerWidth === 390 && page.getBoundingClientRect().width > 320 &&
+          const size = page.getBoundingClientRect();
+          return innerWidth === 390 && size.left === 13 && size.width >= 364 &&
             document.documentElement.scrollWidth <= innerWidth && getComputedStyle(page).outlineStyle === "none" &&
             rowEnd - menu.right < 25 && (note ? Boolean(detail?.height && note.height && note.bottom <= detail.top) : true);
         })()` : `(() => {
