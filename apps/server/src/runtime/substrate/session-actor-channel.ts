@@ -1,6 +1,8 @@
 import { Agent, request as requestHttps } from "node:https";
 import { z } from "zod";
 
+class InterruptedResponse extends Error {}
+
 const endpoint = "/ci-agent/session";
 const packetLimit = 128 * 1024;
 const name = /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/;
@@ -67,7 +69,13 @@ export class SessionActorChannel {
 
   async output(after: number, signal: AbortSignal) {
     if (!counter.safeParse(after).success) throw new Error("Invalid Session output offset");
-    const page = frameBatch.parse(await this.call("output", { after }, signal));
+    // The Actor retains a byte range. Only an interrupted read can be replayed,
+    // from exactly the same cursor, after checking the current opening again.
+    const read = () => this.call("output", { after }, signal);
+    const page = frameBatch.parse(await read().catch(error => {
+      if (!(error instanceof InterruptedResponse) || signal.aborted) throw error;
+      return read();
+    }));
     const chunks = page.chunks.map(chunk => Buffer.from(chunk, "base64"));
     if (page.offset !== after + chunks.reduce((size, chunk) => size + chunk.length, 0)) {
       throw new Error("Substrate Session output sequence changed");
@@ -109,6 +117,7 @@ export class SessionActorChannel {
     const body = JSON.stringify({ sessionId, actorUid, generation, ...arguments_ });
     return new Promise((resolve, reject) => {
       const fail = () => reject(new Error("Substrate Session transport failed"));
+      const interrupted = () => reject(new InterruptedResponse("Substrate Session transport interrupted"));
       const request = requestHttps(new URL(`${endpoint}/${operation}`, this.origin), {
         method: "POST", signal, agent: this.agent,
         headers: {
@@ -117,15 +126,16 @@ export class SessionActorChannel {
         },
       }, response => {
         if (response.statusCode !== 200) {
+          if ([502, 503, 504].includes(response.statusCode ?? 0)) interrupted();
+          else fail();
           response.destroy();
-          fail();
           return;
         }
         const chunks: Buffer[] = [];
         let size = 0;
-        response.on("error", fail).on("aborted", fail).on("data", (chunk: Buffer) => {
+        response.on("error", interrupted).on("aborted", interrupted).on("data", (chunk: Buffer) => {
           size += chunk.length;
-          if (size > packetLimit) { response.destroy(); fail(); }
+          if (size > packetLimit) { fail(); response.destroy(); }
           else chunks.push(chunk);
         }).on("end", () => {
           try {
@@ -135,7 +145,10 @@ export class SessionActorChannel {
           } catch { fail(); }
         });
       });
-      request.on("error", fail);
+      request.on("error", (error: NodeJS.ErrnoException) => {
+        if (error.code === "ECONNRESET" || error.code === "EPIPE" || error.code === "ETIMEDOUT") interrupted();
+        else fail();
+      });
       request.end(body);
     });
   }
