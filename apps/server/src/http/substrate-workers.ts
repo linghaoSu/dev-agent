@@ -40,8 +40,19 @@ export function registerSubstrateWorkers(app: FastifyInstance, access: Pick<Rout
   app.get("/api/system/substrate/worker-pool", async (request, reply) => {
     reply.header("cache-control", "no-store");
     if (!access.isSystemManager(request)) return reply.code(403).send({ code: "forbidden" });
+    if (!workers) return { configured: false };
     try {
-      if (workers) return await workerPoolView(workers, id => access.hasProjectAccess(request, id, REPORTER_ACCESS));
+      const snapshot = await workerPoolView(workers, id => access.hasProjectAccess(request, id, REPORTER_ACCESS));
+      const writable = new Map<number, boolean>();
+      for (const worker of snapshot.workers) {
+        for (const row of worker.assignments) {
+          if (!row.stopKey) continue;
+          const id = row.task.projectId;
+          if (!writable.has(id)) writable.set(id, await access.hasProjectAccess(request, id, DEVELOPER_ACCESS));
+          if (!writable.get(id)) row.stopKey = undefined;
+        }
+      }
+      return snapshot;
     } catch { /* Control errors may contain deployment details. */ }
     return reply.code(503).send({ code: "SUBSTRATE_WORKERS_UNAVAILABLE" });
   });

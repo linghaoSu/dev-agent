@@ -276,7 +276,10 @@ describePrisma("Substrate Actor run reservations", () => {
       const rows = await assignments();
       expect(rows).toHaveLength(1);
       expect(rows[0].task.id).toBe(target);
-      const key = rows[0].stopKey;
+      expect(rows[0].stopKey).toBeUndefined();
+      level = 30;
+      const key = (await assignments())[0].stopKey;
+      level = 20;
       expect(await stop(key)).toBe(409);
       expect((await store.getTask(target))?.status).toBe("RUNNING");
       level = 30;
