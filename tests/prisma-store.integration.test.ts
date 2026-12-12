@@ -27,7 +27,7 @@ import { PrismaTaskStore, type PrismaTaskStoreClient } from "../apps/server/src/
 import { SubstrateActorService } from "../apps/server/src/runtime/substrate/actor-service.ts";
 import { PrismaActorRunStore } from "../apps/server/src/runtime/substrate/actor-run-store.ts";
 import { holdSubstrateSessionTeardown } from "../apps/server/src/runtime/substrate/session-teardown.ts";
-import { createSubstrateActorSweep } from "../apps/server/src/runtime/substrate/actor-reaper.ts";
+import { createSubstrateActorReaper, createSubstrateActorSweep } from "../apps/server/src/runtime/substrate/actor-reaper.ts";
 import { SubstrateSessionCheckoutStore } from "../apps/server/src/runtime/substrate/session-checkout.ts";
 import { SubstrateDependencyScanReceipts } from "../apps/server/src/runtime/substrate/dependency-scan-receipt.ts";
 import { SubstrateReviewIndexReceipts } from "../apps/server/src/runtime/substrate/review-index-receipt.ts";
@@ -114,6 +114,55 @@ describePrisma("Substrate Actor run reservations", () => {
     await expect(reopened.reserve({ ...intent, targetSha: "changed-head" })).rejects.toThrow("conflicts");
     await expect(reopened.reserve({ ...intent, runId: "review-actor-run-2" })).rejects.toThrow("conflicts");
     expect(await reopened.get(intent.runId)).toEqual(planned);
+  });
+
+  it("hands a completed stateless review to exactly one new HEAD and preserves the old epoch", async () => {
+    const db = await freshPrismaClient();
+    const store = new PrismaActorRunStore(db);
+    const tasks = new PrismaTaskStore(db);
+    const task = await tasks.createTask({ trigger: "SLASH_REVIEW", agent: "codex",
+      project: { id: 1, pathWithNamespace: "sample/project" }, payload: {} });
+    const previous = { ...intent, taskId: task.id, runId: task.id, reviewScope: "same-owner" };
+    const saved = await store.reserve(previous);
+    const actorUid = randomUUID(), policyUid = randomUUID();
+    await store.compareAndSet(task.id, saved.revision, { state: "running", actorUid, policyUid });
+    await db.substrateReviewReceipt.create({ data: { taskId: task.id, runId: task.id, targetSha: previous.targetSha,
+      managerKey: "public", input: {}, result: { status: "completed" } } });
+    await tasks.updateTask(task.id, { status: "COMPLETED" });
+    const cleanup = vi.fn(async (runId: string) => store.get(runId));
+    const parkReview = vi.fn(async (runId: string) => {
+      const row = (await store.get(runId))!;
+      expect(row.progress.state).toBe("parking");
+      await store.compareAndSet(runId, row.revision, { state: "parked", actorUid, policyUid });
+    });
+    const reaper = createSubstrateActorReaper(db, { cleanup, parkReview }, "ci", vi.fn());
+    await Promise.all([reaper.reap(), reaper.parkPredecessor("same-owner", "next", new AbortController().signal)]);
+    await reaper.reap();
+    await reaper.close();
+    expect(parkReview).toHaveBeenCalledTimes(1);
+    expect(cleanup).not.toHaveBeenCalled();
+    const next = (id: string) => ({ ...previous, taskId: id, runId: id, targetSha: id, actor: { atespace: "ci", name: id } });
+    expect((await store.reserve({ ...next("other"), reviewScope: "other" })).progress.state).toBe("planned");
+    expect((await store.reserve({ ...next("same"), targetSha: previous.targetSha })).progress.state).toBe("planned");
+    const candidates = await Promise.all([store.reserve(next("next")), store.reserve(next("parallel"))]);
+    expect(candidates.map(row => row.progress.state).sort()).toEqual(["planned", "rotating"]);
+    const transferred = candidates.find(row => row.progress.state === "rotating")!;
+    expect(transferred.progress).toMatchObject({ actorUid, policyUid });
+    expect(await store.reserve(next(transferred.runId))).toEqual(transferred);
+    expect((await store.get(previous.runId))?.progress).toEqual({ state: "released", actorUid, policyUid });
+    await store.compareAndSet(transferred.runId, transferred.revision, { state: "parked", actorUid, policyUid });
+    expect((await store.reserve(next("third"))).progress).toEqual({ state: "rotating", actorUid, policyUid });
+  });
+
+  it("keeps actor history without allowing simultaneous ownership", async () => {
+    const db = await freshPrismaClient();
+    const store = new PrismaActorRunStore(db);
+    await store.reserve(intent);
+    const next = { ...intent, runId: "review-actor-run-2", taskId: "review-task-2" };
+    await expect(store.reserve(next)).rejects.toThrow("conflicts");
+    await db.substrateActorRun.update({ where: { runId: intent.runId }, data: { state: "released", historyKey: intent.runId } });
+    expect((await store.reserve(next)).actor).toEqual(intent.actor);
+    expect((await store.get(intent.runId))?.actor).toEqual(intent.actor);
   });
 
   it("preserves the assigned Actor across competing progress and cleanup writes", async () => {
@@ -401,6 +450,15 @@ describePrisma("Substrate review intake receipts", () => {
     expect(await receipts.bindManagerKey(task.id, actor, publicKey.export({ format: "jwk" }).x!)).toBe("accepted");
     expect(await receipts.modelBinding(actor, project, gateway))
       .toEqual(allowed ? { runId: task.id, taskId: task.id, model, credentialId: credential.id } : undefined);
+    await db.substrateActorRun.update({ where: { runId: task.id }, data: { reviewScope: "stateless" } });
+    expect(await receipts.input(actor)).toBeUndefined();
+    const stale = { ...actor, epoch: "previous" };
+    expect(await receipts.input(stale)).toBeUndefined();
+    expect(await receipts.bindManagerKey(task.id, stale, publicKey.export({ format: "jwk" }).x!)).toBe("missing");
+    expect(await receipts.modelBinding(stale, project, gateway)).toBeUndefined();
+    expect(await receipts.modelBinding({ ...actor, epoch: task.id }, project, gateway))
+      .toEqual(allowed ? { runId: task.id, taskId: task.id, model, credentialId: credential.id } : undefined);
+    await db.substrateActorRun.update({ where: { runId: task.id }, data: { reviewScope: null } });
     const differentGateway = gateway === "claude-apikey" ? "codex-native-oauth" : "claude-apikey";
     expect(await receipts.modelBinding(actor, project, differentGateway)).toBeUndefined();
     await tasks.updateTask(task.id, { runClaimUntil: "2000-01-01T00:00:00.000Z" });
@@ -715,9 +773,12 @@ describePrisma("Substrate rebase candidate receipts", () => {
     const receipts = new SubstrateReviewReceipts(db);
     const targetSha = "a".repeat(40), baseSha = "b".repeat(40);
     const project = { id: 1, pathWithNamespace: "sample/project" };
+    const credential = await tasks.createCredential({ agent: "codex", method: "oauth", label: "rebase-fixture",
+      ownerGitlabUserId: 1, ownerUsername: "tester" });
     const task = await tasks.createTask({ trigger: "CI_REBASE", agent: "codex", project, headSha: targetSha,
       mergeRequest: { iid: 17, sourceBranch: "topic", targetBranch: "main" },
-      payload: { ciRebase: { targetProjectId: project.id, targetHeadSha: baseSha } } });
+      payload: { providerResolved: { actual: "custom", gateway: "codex-native-oauth", model: "fixture", credentialId: credential.id },
+        ciRebase: { targetProjectId: project.id, targetHeadSha: baseSha } } });
     await tasks.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00.000Z" });
     const input = { targetSha, baseSha, targetBranch: "main", prompt: "Produce a local rebase candidate",
       repositoryUrl: "https://git.example.test/sample/project.git", outputKind: "rebase" as const, sourceBranch: "topic",
@@ -742,12 +803,15 @@ describePrisma("Substrate rebase candidate receipts", () => {
     };
     expect(await receipts.recordGitCandidate(runId, actor, candidate, proof(candidate))).toBe("unverified");
     expect(await receipts.bindManagerKey(runId, actor, manager.publicKey.export({ format: "jwk" }).x!)).toBe("accepted");
+    expect(await receipts.modelBinding(actor, project)).toMatchObject({ taskId: task.id, model: "fixture", credentialId: credential.id });
+    expect(await receipts.modelBinding(actor, project, "claude-apikey")).toBeUndefined();
     expect(await receipts.recordGitCandidate(runId, actor, candidate, proof(candidate, "result"))).toBe("unverified");
     expect(await receipts.recordGitCandidate(runId, { ...actor, uid: randomUUID() }, candidate, proof(candidate))).toBe("missing");
     const corrupt = { ...candidate, bundle: Buffer.from("other bytes").toString("base64url") };
     expect(await receipts.recordGitCandidate(runId, actor, corrupt, proof(corrupt))).toBe("invalid");
     expect(await receipts.recordGitCandidate(runId, actor, candidate, proof(candidate))).toBe("accepted");
     expect(await receipts.recordGitCandidate(runId, actor, candidate, proof(candidate))).toBe("accepted");
+    expect(await receipts.modelBinding(actor, project)).toBeUndefined();
     const replacement = { ...candidate, candidateTree: "e".repeat(40) };
     expect(await receipts.recordGitCandidate(runId, actor, replacement, proof(replacement))).toBe("conflict");
     expect(await receipts.gitCandidate(task.id, "elsewhere", runId)).toBeUndefined();
@@ -3341,5 +3405,40 @@ describePrisma("native bundled TypeScript hover receipts", () => {
     await tasks.updateTask(task.id, { runOwner: "other-worker" });
     expect(await receipts.record(actor, runId, result)).toBe("missing");
     expect(await receipts.read(claim, runId)).toBeUndefined();
+  });
+});
+
+describePrisma("Substrate manual review-view explanation scope", () => {
+  it("admits only the bound generating comparison and its exact newer view", async () => {
+    const db = await freshPrismaClient();
+    const tasks = new PrismaTaskStore(db);
+    const receipts = new SubstrateReviewReceipts(db);
+    const project = { id: 13, pathWithNamespace: "sample/compare" };
+    const mergeRequest = { iid: 3, sourceBranch: "topic", targetBranch: "main" };
+    const older = "a".repeat(40), newer = "b".repeat(40), baseSha = "c".repeat(40), generation = 1;
+    const scope = { projectId: project.id, mergeRequestIid: mergeRequest.iid, generation,
+      baseSha, startSha: baseSha, status: "GENERATING" as const };
+    const { view: from } = await tasks.createReviewView({ ...scope, headSha: older, reviewTaskId: "older-review" });
+    const { view: to } = await tasks.createReviewView({ ...scope, headSha: newer, reviewTaskId: "newer-review" });
+    const { comparison } = await tasks.createReviewViewComparison({ projectId: project.id, mergeRequestIid: mergeRequest.iid,
+      fromViewId: from.id, toViewId: to.id, kind: "manual", status: "GENERATING" });
+    const task = await tasks.createTask({ project, mergeRequest, generation, headSha: newer, agent: "codex",
+      trigger: "MR_REVIEW_VIEW_COMPARE", payload: { reviewViewCompare: {
+        comparisonId: comparison.id, fromViewId: from.id, toViewId: to.id,
+      } } });
+    await tasks.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00Z" });
+    const viewExplanation = { fromId: from.id, toId: to.id,
+      text: JSON.stringify({ from: { viewId: from.id }, to: { viewId: to.id, headSha: newer } }) };
+    const input = { targetSha: newer, baseSha: newer, targetBranch: "main", repositoryUrl: "https://git.example.test/sample/compare.git",
+      prompt: "Explain the saved comparison", outputKind: "view-explanation" as const, viewExplanation };
+    expect(await receipts.stageInput(task.id, "owner", task.id, input)).toBe(false);
+    await tasks.updateReviewViewComparison(comparison.id, { taskId: task.id });
+    expect(await receipts.stageInput(task.id, "owner", task.id, { ...input,
+      viewExplanation: { ...viewExplanation, fromId: "unbound" } })).toBe(false);
+    expect(await receipts.stageInput(task.id, "owner", task.id, input)).toBe(true);
+    const guard = { statuses: ["GENERATING" as const], taskId: task.id, liveRunOwner: "owner" };
+    expect(await tasks.updateReviewViewComparison(comparison.id, { status: "FAILED" }, { ...guard, liveRunOwner: "old-owner" })).toBeUndefined();
+    expect(await tasks.updateReviewViewComparison(comparison.id, { status: "FAILED" }, guard)).toMatchObject({ status: "FAILED" });
+    expect(await receipts.stagedInput(task.id, "owner", task.id)).toBeUndefined();
   });
 });

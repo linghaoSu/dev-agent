@@ -697,11 +697,13 @@ describe("Worker", () => {
         },
         plan: async () => ({ atespace: "ci", actorTemplate: { atespace: "ci", name: "profile" }, templateVersion: "v1", rules: [] }),
       }) : undefined;
+      const resolve = vi.fn();
       const worker = await createEnforceWorker(store, createConfig(), runner, undefined, {
-        gitlabClient: gitlab as never, substrateReview,
+        gitlabClient: gitlab as never, substrateReview, skillResolver: { resolve },
       });
 
       await worker.processTask(task.id);
+      expect(resolve).not.toHaveBeenCalled();
 
       if (native) {
         expect(workspaces).toEqual([]);
@@ -2354,7 +2356,8 @@ describe("Worker", () => {
     expect(reportedLogs?.map((log) => log.message)).toContain("runner output 44");
   });
 
-  it.each(["initial", "revised", "changed archive"] as const)("routes the native %s MR fix plan through OAuth before any approval", async mode => {
+  it.each(["initial", "revised", "changed archive", "failed receipt"] as const)("routes the native %s MR fix plan through OAuth before any approval", async scenario => {
+    const mode = scenario === "failed receipt" ? "initial" : scenario;
     const tempDir = await mkdtemp(path.join(tmpdir(), "ci-agent-substrate-plan-"));
     const store = new InMemoryStore();
     const headSha = "a".repeat(40);
@@ -2407,6 +2410,7 @@ describe("Worker", () => {
       receipts: { stageInput, stagedInput: async () => staged, result: async () => {
         if (!start.mock.calls.length) return undefined;
         if (mode === "changed archive") await writeFile(previousSource, "# Replaced archive");
+        if (scenario === "failed receipt") return { status: "failed", targetSha: headSha, stage: "final-answer" };
         return { status: "planned", targetSha: headSha, markdown };
       } },
       plan: async () => ({ atespace: "ci", actorTemplate: { atespace: "ci", name: "codex" }, templateVersion: "v1", rules: [] }),
@@ -2432,6 +2436,13 @@ describe("Worker", () => {
       expect(stageInput).toHaveBeenCalledWith(task.id, expect.any(String), task.id, expect.objectContaining({
         outputKind: "mr-fix-plan", targetSha: headSha,
       }));
+      if (scenario === "failed receipt") {
+        const message = "Substrate 在读取最终答复时失败";
+        expect(stored).toMatchObject({ status: "FAILED", errorMessage: message });
+        expect(reporter.reportFailure).toHaveBeenCalledWith(expect.objectContaining({ id: task.id }), message);
+        expect(reportSuccess).not.toHaveBeenCalled();
+        return;
+      }
       if (previousPlan) {
         expect(staged?.prompt).toContain(previousMarkdown);
         expect(staged?.prompt).toContain("Keep empty groups visible");
@@ -2931,9 +2942,10 @@ describe("Worker", () => {
   });
 
   it.each([
-    { supported: true, outcome: "reports the authorized publication" },
-    { supported: false, outcome: "fails before launching another runtime" },
-  ])("native rebase $outcome", async ({ supported }) => {
+    { supported: true, refused: false, outcome: "reports the authorized publication" },
+    { supported: true, refused: true, outcome: "stops an ambiguous resolution before publication" },
+    { supported: false, refused: false, outcome: "fails before launching another runtime" },
+  ])("native rebase $outcome", async ({ supported, refused }) => {
     const tempDir = await mkdtemp(path.join(tmpdir(), "ci-agent-native-rebase-"));
     const git = async (cwd: string, ...args: string[]) => (await promisify(execFile)("git", [
       "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "-c", "core.hooksPath=/dev/null", ...args,
@@ -2979,6 +2991,7 @@ describe("Worker", () => {
               const text = await prompt();
               expect(text).toContain("Rebase the frozen source");
               expect(text).not.toContain("synthetic-actor-token");
+              if (refused) return { status: "failed", targetSha: source, exitCode: 71 };
               return { status: "git-candidate", targetSha: source, candidate: {
                 candidateSha: target, candidateTree: tree, bundleSha256: createHash("sha256").update(bytes).digest("hex"), bytes,
               } };
@@ -2996,11 +3009,12 @@ describe("Worker", () => {
       await worker.processTask(task.id);
       expect(executePrompt).not.toHaveBeenCalled();
       expect(prepareMergeRequest).not.toHaveBeenCalled();
-      expect(publishVerifiedRebase).toHaveBeenCalledTimes(supported ? 1 : 0);
-      expect(await store.getTask(task.id)).toMatchObject(supported
+      expect(publishVerifiedRebase).toHaveBeenCalledTimes(supported && !refused ? 1 : 0);
+      expect(await store.getTask(task.id)).toMatchObject(refused
+        ? { status: "FAILED", errorMessage: expect.stringContaining("无法确认冲突解决方案") } : supported
         ? { status: "COMPLETED", reportableHeadSha: target }
         : { status: "FAILED", errorMessage: "Native rebase requires a pinned same-project target" });
-      expect(reportSuccess).toHaveBeenCalledTimes(supported ? 1 : 0);
+      expect(reportSuccess).toHaveBeenCalledTimes(supported && !refused ? 1 : 0);
     } finally {
       vi.restoreAllMocks();
       await rm(tempDir, { recursive: true, force: true });

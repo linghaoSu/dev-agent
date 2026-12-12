@@ -45,7 +45,7 @@ describe("public release workflow", () => {
     expect(Object.keys(addon.on).sort()).toEqual(["workflow_call", "workflow_dispatch"]);
     expect(addon.jobs.build.if).toContain("github.event.repository.private == true");
     expect(addon.jobs.build.permissions).toEqual({ contents: "read", packages: "write" });
-    expect(addon.jobs.build.strategy.matrix.backend).toEqual(["docker", "ax"]);
+    expect(addon.jobs.build.steps.at(-1).with.path).toBe("claude-addon-docker.json");
     const { publish } = addon.jobs;
     expect(publish.if).toBe("github.event_name == 'workflow_dispatch' && github.repository == 'linghaoSu/dev-agent' && github.ref == 'refs/heads/main'");
     expect(publish.permissions).toEqual({ contents: "write", packages: "write" });
@@ -58,7 +58,6 @@ describe("public release workflow", () => {
     expect(commands[3]).not.toContain("--clobber");
     expect(publish.steps.at(-2).with.path.trim().split("\n")).toEqual([
       "claude-addon-docker.json",
-      "claude-addon-ax.json",
     ]);
     expect(publish.steps.at(-1).run).toContain("gh release upload");
     const smoke = yaml.load(read(".github/workflows/nightly-addon-provenance.yml"));
@@ -67,6 +66,7 @@ describe("public release workflow", () => {
 
   it.each([
     { component: "review-index", recipe: "docker/substrate-review-index.Dockerfile", cliVersion: undefined },
+    { component: "rebase-manager", recipe: "docker/substrate-rebase-manager.Dockerfile", cliVersion: undefined },
     { component: "view-diff", recipe: "docker/substrate-view-diff.Dockerfile", cliVersion: undefined },
     { component: "profile-checkout", recipe: "docker/substrate-project-reference.Dockerfile", cliVersion: undefined },
     { component: "codex-playwright", recipe: "docker/substrate-codex-runner.Dockerfile", cliVersion: "0.174.0" },
@@ -125,7 +125,7 @@ describe("public release workflow", () => {
 
   it("verifies original digest references before retrying a published release", () => {
     const plan = release.jobs["release-state"].steps.map((step: { run?: string }) => step.run ?? "").join("\n");
-    expect(plan).toContain("scripts/github-release-manifest.sh deployment-manifest.json");
+    expect(plan).toContain("scripts/github-release-manifest.sh deployment-manifest.json --published");
     expect(plan).not.toContain("docker login");
     expect(release.jobs.images.if).toContain("needs.release-state.outputs.published == 'false'");
   });
@@ -141,7 +141,7 @@ describe("public release workflow", () => {
     const commit = "a".repeat(40);
     const tag = "v0.1.0";
     const images = Object.fromEntries(
-      ["ci-tools", "postgres", "runner", "server", "web"].map(component => [
+      ["postgres", "runner", "server", "web"].map(component => [
         component, `ghcr.io/${repository}-${component}@sha256:${"b".repeat(64)}`,
       ]),
     );
@@ -156,8 +156,8 @@ jq -e '. == {"auths":{"ghcr.io":{}}}' "$2/config.json" >/dev/null
 printf '%s\\n' "$6" >> "$RECEIPT"
 [[ "$6" != "$HIDDEN_IMAGE" ]]
 `, { mode: 0o700 });
-      const check = (hiddenImage: string) => spawnSync("bash", [
-        fileURLToPath(new URL("../scripts/github-release-manifest.sh", import.meta.url)), manifest,
+      const check = (hiddenImage: string, ...args: string[]) => spawnSync("bash", [
+        fileURLToPath(new URL("../scripts/github-release-manifest.sh", import.meta.url)), manifest, ...args,
       ], {
         encoding: "utf8",
         env: {
@@ -178,6 +178,19 @@ printf '%s\\n' "$6" >> "$RECEIPT"
       const inaccessible = check(images.runner);
       expect(inaccessible.status).toBe(1);
       expect(inaccessible.stderr).toContain(`Cannot read ${images.runner} anonymously`);
+
+      const tools = images.server.replace("-server@", "-ci-tools@");
+      const writeImages = (extra: Record<string, string>) => writeFileSync(manifest, JSON.stringify({
+        version: 1, repository, commit, tag, images: { ...images, ...extra },
+      }));
+      writeImages({ "ci-tools": tools });
+      expect(check("").status).not.toBe(0);
+      expect(check("", "--published").status).toBe(0);
+      expect(check(tools, "--published").status).not.toBe(0);
+      writeImages({ "ci-tools": images.server });
+      expect(check("", "--published").status).not.toBe(0);
+      writeImages({ extra: tools.replace("-ci-tools@", "-extra@") });
+      expect(check("", "--published").status).not.toBe(0);
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
@@ -185,7 +198,7 @@ printf '%s\\n' "$6" >> "$RECEIPT"
 });
 
 describe("nightly prerelease", () => {
-  it("requires the verification, core build, and exact AX build jobs before it publishes", () => {
+  it("requires verification and the four core images before publishing without an AX build", () => {
     expect(release.on.schedule).toEqual([{ cron: "17 18 * * *" }]);
     expect(release.concurrency.group).toContain("&& 'nightly'");
     expect(release.on.workflow_dispatch.inputs["publish-nightly"].default).toBe(false);
@@ -196,13 +209,17 @@ describe("nightly prerelease", () => {
     expect(release.jobs["prerelease-state"].if).toContain("github.ref == 'refs/heads/main'");
     expect(release.jobs["prerelease-state"].if).toContain("inputs.publish-nightly == true");
     expect(release.jobs["prerelease-state"].needs).toEqual(["change-scope", "validate", "cli", "postgres"]);
-    expect(release.jobs["prerelease-ax-runner"].needs).toContain("images");
-    expect(release.jobs["publish-prerelease"].needs).toEqual(["prerelease-state", "images", "prerelease-ax-runner"]);
+    expect(release.jobs["build-main-images"].if).toContain("github.repository != 'linghaoSu/dev-agent'");
+    expect(release.jobs["build-main-images"].strategy.matrix.component).toEqual(["server", "web", "runner"]);
+    expect(release.jobs.images.strategy.matrix.component).toEqual(["server", "web", "runner", "postgres"]);
+    expect(release.jobs["prerelease-ax-runner"]).toBeUndefined();
+    expect(read(".github/workflows/ci-and-release.yml")).not.toMatch(/ax-runner|ax-control|axRunner/);
+    expect(release.jobs["publish-prerelease"].needs).toEqual(["prerelease-state", "images"]);
     expect(release.jobs["publish-prerelease"].if).toContain("needs.prerelease-state.outputs.published");
   });
 
   it("bypasses implicit skipped ancestry without bypassing failures or cancellation", () => {
-    const workflowJobs = ["prerelease-state", "images", "prerelease-ax-runner", "publish-prerelease", "deployment-manifest"];
+    const workflowJobs = ["prerelease-state", "images", "publish-prerelease", "deployment-manifest"];
     for (const name of workflowJobs) {
       const job = release.jobs[name];
       const condition = job.if.replace(/\s+/g, " ");
@@ -324,8 +341,8 @@ esac
     const repository = "sample/dev-agent";
     const image = (part: string) => `ghcr.io/${repository}-${part}@sha256:${"b".repeat(64)}`;
     const manifest = {
-      version: 1, repository, tag, commit: sha, axRunner: image("ax-runner"),
-      images: Object.fromEntries(["server", "web", "runner", "postgres", "ci-tools"].map(part => [part, image(part)])),
+      version: 1, repository, tag, commit: sha,
+      images: Object.fromEntries(["server", "web", "runner", "postgres"].map(part => [part, image(part)])),
     };
     const output = join(dir, "output");
     const trace = join(dir, "trace");
@@ -419,10 +436,10 @@ esac`);
       expect(readFileSync(output, "utf8").trim().split("\n")).toEqual(
         Array(2).fill([`tag=${tag}`, "id=7", "published=false"]).flat(),
       );
-      writeFileSync(join(dir, "deployment-manifest.json"), JSON.stringify({ ...manifest, axRunner: undefined }));
+      writeFileSync(join(dir, "deployment-manifest.json"), JSON.stringify({ ...manifest, images: { ...manifest.images, runner: undefined } }));
       expect(run("publish", "2").status).not.toBe(0);
       writeFileSync(join(dir, "deployment-manifest.json"), JSON.stringify(manifest));
-      expect(run("publish", "2", manifest.axRunner).status).not.toBe(0);
+      expect(run("publish", "2", manifest.images.runner).status).not.toBe(0);
       expect(readFileSync(trace, "utf8")).toBe("create\nretarget\n");
 
       expect(run("publish", "2", "", { PATCH_RESPONSE_TAG: "untagged-fixture" }).status).not.toBe(0);
@@ -436,7 +453,7 @@ esac`);
       const dev = { GITHUB_EVENT_NAME: "push", RELEASE_TAG: devTag };
       expect(run("state", "1", "", dev).status).toBe(0);
       expect(readFileSync(output, "utf8")).toBe(`tag=${devTag}\nid=7\npublished=false\n`);
-      writeFileSync(join(dir, "deployment-manifest.json"), JSON.stringify({ ...manifest, tag: devTag, axRunner: undefined }));
+      writeFileSync(join(dir, "deployment-manifest.json"), JSON.stringify({ ...manifest, tag: devTag, axRunner: image("ax-runner") }));
       expect(run("publish", "1", "", dev).status).not.toBe(0);
       writeFileSync(join(dir, "deployment-manifest.json"), JSON.stringify({ ...manifest, tag: devTag }));
       expect(run("publish", "1", "", dev).status).toBe(0);

@@ -797,6 +797,9 @@ enum SubstrateActorRunState {
   running
   cleanup
   released
+  parking
+  parked
+  rotating
 }
 
 /// The Actor can outlive its Task. Keep the reservation and original UID for reconciliation.
@@ -811,7 +814,10 @@ model SubstrateActorRun {
   sessionTeardownUntil DateTime?
   atespace        String
   actorName       String
-  actorUid        String?                @unique
+  actorUid        String?
+  reviewScope     String?
+  /// Empty for the current reservation, prior runId after exclusive handoff.
+  historyKey      String                 @default("")
   templateSpace   String
   templateName    String
   templateVersion String
@@ -823,7 +829,8 @@ model SubstrateActorRun {
   createdAt       DateTime               @default(now())
   updatedAt       DateTime               @updatedAt
 
-  @@unique([atespace, actorName])
+  @@unique([actorUid, historyKey])
+  @@unique([atespace, actorName, historyKey])
   @@index([taskId])
 }
 

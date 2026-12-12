@@ -2,7 +2,7 @@ import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, ran
 import { chmod, link, lstat, mkdir, open, unlink, writeFile } from "node:fs/promises";
 import { constants } from "node:fs";
 import { dirname } from "node:path";
-import { parseReviewPayload } from "./review-payload.ts";
+import { finalReviewJson, parseReviewPayload } from "./review-payload.ts";
 import { prepareProjectNotice } from "./profile-input.mjs";
 import { actorOrigin, checkoutReceipt, validViewRound, discoverReview, poll, readSmall, request } from "./actor-io.mjs";
 
@@ -125,6 +125,28 @@ async function implementationCandidate(input, saved, terminal) {
   }
 }
 
+async function failedModelTurn() {
+  const file = await open(`${output}/stdout.jsonl`, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(() => undefined);
+  if (!file) return false;
+  try {
+    const info = await file.stat();
+    if (!info.isFile() || info.uid !== 0 || info.mode & 0o022) return false;
+    const bytes = Buffer.alloc(Math.min(info.size, 64 * 1024));
+    const offset = info.size - bytes.length;
+    await file.read(bytes, 0, bytes.length, offset);
+    const lines = bytes.toString("utf8").split("\n");
+    if (offset) lines.shift();
+    for (const line of lines.reverse()) {
+      if (!line.includes("turn.")) continue;
+      const event = JSON.parse(line);
+      if (event?.type === "turn.failed") return true;
+      if (event?.type === "turn.completed") return false;
+    }
+  } catch { return false; }
+  finally { await file.close(); }
+  return false;
+}
+
 async function reviewExplanationUsage() {
   const file = await open(`${output}/stdout.jsonl`, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(() => undefined);
   if (!file) return undefined;
@@ -197,13 +219,19 @@ async function provideViewRound(input) {
   }
 }
 
+// Each Manager handles exactly one run. Only fixed labels may leave the Actor.
+let stage = "checkout";
 async function runReview(input, token) {
   await waitForCheckout(input);
+  stage = "runner-start";
   if (input.workspaceKind === "project-reference") await prepareProjectNotice(input);
   await poll(() => request(`${runnerUrl}/healthz`, { signal, token, codeOnly: true }), signal);
   if (input.outputKind === "view-explanation") await provideViewExplanation(input);
   if (input.outputKind === "view-round") await provideViewRound(input);
-  const { runId, targetSha, prompt } = input;
+  const { runId, targetSha } = input;
+  const prompt = !input.outputKind && !input.workspaceKind
+    ? input.prompt + "\nNative review handoff: no direct GitLab comment helper is available. Return only the final JSON object matching the review contract, including a Chinese changeSummary and comments (an empty array for no findings)."
+    : input.prompt;
   const runUrl = `${runnerUrl}/runs/${runId}`;
   const digest = createHash("sha256").update(prompt).digest("hex");
   const body = { targetSha, prompt, ...(implementationInput(input) ? { implementation: true } : {}) };
@@ -220,6 +248,7 @@ async function runReview(input, token) {
       throw error;
     }
   }
+  stage = "runner-receipt";
   const terminal = await poll(async () => {
     const status = await request(runUrl, { signal, token });
     if (!status) return undefined;
@@ -230,12 +259,17 @@ async function runReview(input, token) {
   validateReceipt(saved, input, digest);
   if (saved.state !== terminal.state || saved.exitCode !== terminal.exitCode || saved.signal !== terminal.signal
     || !["exited", "failed", "cancelled"].includes(saved.state)) throw new Error("Runner result was not durable");
-  if (saved.state !== "exited" || saved.exitCode !== 0) return { targetSha, status: "failed",
-    ...(Number.isInteger(saved.exitCode) && saved.exitCode > 0 && saved.exitCode <= 255 ? { exitCode: saved.exitCode } : {}) };
+  if (saved.state !== "exited" || saved.exitCode !== 0) {
+    stage = "process";
+    return { targetSha, status: "failed",
+      ...(Number.isInteger(saved.exitCode) && saved.exitCode > 0 && saved.exitCode <= 255 ? { exitCode: saved.exitCode } : {}) };
+  }
 
+  stage = "final-answer";
   if (implementationInput(input)) {
     const answer = (await readSmall(`${output}/answer/final.txt`, 128 * 1024)).trim();
     if (!answer.startsWith("实施候选已准备:")) return { targetSha, status: "failed" };
+    stage = "candidate";
     return implementationCandidate(input, saved, terminal);
   }
 
@@ -271,8 +305,12 @@ async function runReview(input, token) {
     if (Buffer.byteLength(JSON.stringify(result)) > 512 * 1024) throw new Error("Project notice result exceeds limit");
     return result;
   }
-  const review = parseReviewPayload(json);
-  const raw = JSON.parse(json);
+  stage = "review-json";
+  const payload = finalReviewJson(answer);
+  if (!payload) throw new Error("Missing final review JSON");
+  stage = "review-schema";
+  const review = parseReviewPayload(payload);
+  const raw = JSON.parse(payload);
   const findings = raw?.comments ?? raw?.findings ?? raw?.reviewComments ?? raw?.review_comments;
   const verdicts = input.reviewMode === "updated" ? raw?.resolvedDiscussions ?? raw?.resolved_discussions : undefined;
   if (verdicts !== undefined && (!Array.isArray(verdicts) || verdicts.length > 30 || verdicts.some(verdict =>
@@ -347,6 +385,12 @@ try {
     if (controller.signal.aborted) throw new Error("Review manager cancelled");
     result = { targetSha: input.targetSha, status: "failed",
       ...(rebase && [70, 71, 72].includes(error?.refusal) ? { exitCode: error.refusal } : {}) };
+  }
+  if (result.status === "failed") {
+    if (rebase) stage = "candidate";
+    if ((stage === "process" || stage === "final-answer") && await failedModelTurn()) stage = "model";
+    console.error("Native task failed at " + stage);
+    if (input.supportsFailureStage === true) result.stage = stage;
   }
   const resultSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)]);
   const { status, ...candidate } = result;

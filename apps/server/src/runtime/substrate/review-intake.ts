@@ -9,6 +9,7 @@ import {
 } from "./review-receipt.ts";
 
 export const SUBSTRATE_REVIEW_AUDIENCE = "dev-agent-substrate-run-v1";
+export const REVIEW_EPOCH_PREFIX = SUBSTRATE_REVIEW_AUDIENCE + "/";
 const ROUTE = "/internal/substrate/runs/:runId";
 const dnsLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const actorUid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -31,7 +32,12 @@ export function substrateActorVerifier(issuer: string, key?: JWTVerifyGetKey, au
       const { atespace, actorName, actorUID } = claim as Record<string, unknown>;
       if (typeof atespace !== "string" || !dnsLabel.test(atespace) || typeof actorName !== "string" || !dnsLabel.test(actorName)
         || typeof actorUID !== "string" || !actorUid.test(actorUID) || payload.sub !== `actor/${atespace}/${actorName}`) return undefined;
-      return { atespace, name: actorName, uid: actorUID };
+      const identity = { atespace, name: actorName, uid: actorUID };
+      if (audience !== SUBSTRATE_REVIEW_AUDIENCE || !Array.isArray(payload.aud)) return identity;
+      const scopes = payload.aud.filter(value => value.startsWith(REVIEW_EPOCH_PREFIX));
+      if (!scopes.length) return identity;
+      const epoch = substrateRunId.safeParse(scopes[0]!.slice(REVIEW_EPOCH_PREFIX.length));
+      return scopes.length === 1 && epoch.success ? { ...identity, epoch: epoch.data } : undefined;
     } catch {
       return undefined;
     }
@@ -42,6 +48,7 @@ function sanitizeResult(result: SubstrateReviewResult, token: string): Substrate
   if (result.status === "failed") return result;
   const redactor = createTaskRedactor({ secrets: [token] });
   if (result.status === "planned" || result.status === "answered") return { ...result, markdown: redactor.redact(result.markdown) };
+  if (result.status === "explained") return { ...result, explanation: redactor.redact(result.explanation) };
   if (result.status === "profile-draft") return { ...result, draft: redactor.redact(result.draft) };
   const redact = (value: string | undefined) => value === undefined ? undefined : redactor.redact(value);
   const { changeSummary, comments, resolvedDiscussions } = result.review;
@@ -81,7 +88,7 @@ export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pi
       if (!runId.success) return reply.code(404).send();
       const input = await receipts.input(identity.actor, runId.data);
       if (!input) return reply.code(404).send();
-      return reply.header("cache-control", "no-store").send(input);
+      return reply.header("cache-control", "no-store").send({ ...input, supportsFailureStage: true });
     };
     route.get<{ Params: { runId?: string } }>("/internal/substrate/run/input", readInput);
     route.get<{ Params: { runId?: string } }>(`${ROUTE}/input`, readInput);

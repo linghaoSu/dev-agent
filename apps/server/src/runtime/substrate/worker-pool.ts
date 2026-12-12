@@ -84,7 +84,9 @@ export async function workerPoolView(source: Inputs, canRead: (projectId: number
       action.session = { id: session.id, userId: session.gitlabUserId, createdAt: session.createdAt };
     }
     // The opaque value binds an observation, never grants access. Recompute it after authorization.
-    const canStop = run.state === "running" && actor.status.state === 2 && actor.status.lastAssignedGeneration &&
+    // v1.0.1 assigns the first snapshot generation at suspend. A live,
+    // never-suspended Actor has generation zero, including after a clean revert.
+    const canStop = run.state === "running" && actor.status.state === 2 && count.safeParse(actor.status.lastAssignedGeneration).success &&
       (run.sessionId ? !!action.session : task.status === "RUNNING" && !!task.runOwner && run.runId === task.id);
     const stopKey = canStop ? createHash("sha256").update(JSON.stringify([snapshot.pool.uid, worker.uid, worker.podUid,
       actor.metadata.uid, actor.status.lastAssignedGeneration, run.revision, run.runId, action])).digest("hex") : undefined;

@@ -23,7 +23,7 @@ export class SubstrateSessionBootStore {
   bind(actor: SubstrateActorIdentity, request: SessionBootRequest): Promise<BoundSessionBoot | undefined> {
     if (!authenticatedSessionBoot(actor.uid, request, Date.now())) return Promise.resolve(undefined);
     return this.db.$transaction(async tx => {
-      const reservation = await tx.substrateActorRun.findUnique({ where: { actorUid: actor.uid },
+      const reservation = await tx.substrateActorRun.findUnique({ where: { actorUid_historyKey: { actorUid: actor.uid, historyKey: "" } },
         select: { taskId: true, sessionId: true, runId: true } });
       if (!reservation?.sessionId) return;
       const { taskId, sessionId, runId } = reservation;

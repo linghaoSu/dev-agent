@@ -819,6 +819,7 @@ export interface PrismaTaskStoreTransactionClient {
   mergeRequestLifecycle: Pick<PrismaMergeRequestLifecycleDelegate, "findUnique" | "upsert" | "update">;
   runPreference: Pick<PrismaRunPreferenceDelegate, "findFirst" | "create" | "update">;
   reviewView: Pick<PrismaReviewViewDelegate, "findUnique" | "updateMany">;
+  reviewViewComparison?: Pick<PrismaReviewViewComparisonDelegate, "findUnique" | "updateMany">;
   reviewViewHoverIndex: Pick<PrismaReviewViewHoverIndexDelegate, "upsert" | "deleteMany">;
   reviewViewHoverFile: Pick<PrismaReviewViewHoverFileDelegate, "deleteMany" | "createMany">;
   profileRule: Pick<PrismaProfileRuleDelegate, "findUnique" | "update" | "updateMany">;
@@ -5376,15 +5377,28 @@ export class PrismaTaskStore implements TaskStore {
     patch: ReviewViewComparisonPatch,
     guard: ReviewViewComparisonGuard = {},
   ): Promise<ReviewViewComparisonRecord | undefined> {
-    const result = await this.prisma.reviewViewComparison.updateMany({
-      where: {
-        id,
-        ...(guard.statuses ? { status: { in: [...guard.statuses] } } : {}),
-        ...(guard.taskId !== undefined ? { taskId: guard.taskId } : {}),
-      },
-      data: reviewViewComparisonPatchData(patch),
+    const write = async (comparison: Pick<PrismaReviewViewComparisonDelegate, "findUnique" | "updateMany">) => {
+      const result = await comparison.updateMany({
+        where: {
+          id,
+          ...(guard.statuses ? { status: { in: [...guard.statuses] } } : {}),
+          ...(guard.taskId !== undefined ? { taskId: guard.taskId } : {}),
+        },
+        data: reviewViewComparisonPatchData(patch),
+      });
+      if (!result.count) return undefined;
+      const row = await comparison.findUnique({ where: { id } });
+      return row ? reviewViewComparisonFromRow(row) : undefined;
+    };
+    if (!guard.liveRunOwner) return write(this.prisma.reviewViewComparison);
+    return this.prisma.$transaction(async tx => {
+      const [owned] = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
+        SELECT id FROM "Task" WHERE id = ${guard.taskId} AND status = 'RUNNING' AND "runOwner" = ${guard.liveRunOwner}
+          AND "runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC') FOR UPDATE
+      `);
+      if (!owned || !tx.reviewViewComparison) return undefined;
+      return write(tx.reviewViewComparison);
     });
-    return result.count === 0 ? undefined : this.getReviewViewComparison(id);
   }
 
   async saveReviewViewHover(viewId: string, input: SaveReviewViewHoverInput, expectedViewTaskId?: string | null): Promise<boolean> {

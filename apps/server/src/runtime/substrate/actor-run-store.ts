@@ -6,6 +6,7 @@ export interface ActorRunIntent {
   runId: string;
   taskId: string;
   sessionId?: string;
+  reviewScope?: string;
   actor: ActorRef;
   actorTemplate: ActorRef;
   planHash: string;
@@ -30,7 +31,7 @@ export interface ActorRunStore {
   compareAndSet(runId: string, revision: number, next: ActorRunProgress): Promise<ActorRun | undefined>;
 }
 
-type ActorRunDb = Pick<PrismaClient, "substrateActorRun">;
+type ActorRunDb = Pick<PrismaClient, "substrateActorRun" | "$transaction">;
 
 export class PrismaActorRunStore implements ActorRunStore {
   constructor(private readonly db: ActorRunDb) {}
@@ -39,14 +40,32 @@ export class PrismaActorRunStore implements ActorRunStore {
     const { runId, taskId, sessionId, actor, actorTemplate, planHash, templateVersion, targetSha } = intent;
     const data = {
       runId, taskId, sessionId: sessionId ?? null, atespace: actor.atespace, actorName: actor.name, templateSpace: actorTemplate.atespace,
-      templateName: actorTemplate.name, planHash, templateVersion, targetSha,
+      templateName: actorTemplate.name, planHash, templateVersion, targetSha, reviewScope: intent.reviewScope ?? null,
     };
     try {
-      return toActorRun(await this.db.substrateActorRun.create({ data }));
+      if (!intent.reviewScope || sessionId) return toActorRun(await this.db.substrateActorRun.create({ data }));
+      return await this.db.$transaction(async tx => {
+        const [saved] = await tx.$queryRaw<{ runId: string; actorName: string; actorUid: string; policyUid: string }[]>(Prisma.sql`
+          SELECT "runId", "actorName", "actorUid", "policyUid" FROM "SubstrateActorRun"
+          WHERE state = 'parked' AND "historyKey" = '' AND "sessionId" IS NULL AND "reviewScope" = ${intent.reviewScope}
+            AND atespace = ${actor.atespace} AND "templateSpace" = ${actorTemplate.atespace}
+            AND "templateName" = ${actorTemplate.name} AND "templateVersion" = ${templateVersion}
+            AND "targetSha" <> ${targetSha} AND "actorUid" IS NOT NULL AND "policyUid" IS NOT NULL
+            AND "updatedAt" > (clock_timestamp() AT TIME ZONE 'UTC') - interval '1 hour'
+          ORDER BY "updatedAt" DESC LIMIT 1 FOR UPDATE SKIP LOCKED
+        `);
+        if (!saved) return toActorRun(await tx.substrateActorRun.create({ data }));
+        await tx.substrateActorRun.update({ where: { runId: saved.runId },
+          data: { state: "released", historyKey: saved.runId, revision: { increment: 1 } } });
+        return toActorRun(await tx.substrateActorRun.create({ data: {
+          ...data, actorName: saved.actorName, actorUid: saved.actorUid, policyUid: saved.policyUid, state: "rotating",
+        } }));
+      });
     } catch (error) {
       if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== "P2002") throw error;
       const row = await this.db.substrateActorRun.findUnique({ where: { runId } });
-      if (!row || Object.entries(data).some(([key, value]) => row[key as keyof typeof data] !== value)) {
+      if (!row || Object.entries(data).some(([key, value]) =>
+        !(key === "actorName" && intent.reviewScope && row.actorUid) && row[key as keyof typeof data] !== value)) {
         throw new Error("Substrate Actor run conflicts with an existing reservation");
       }
       return toActorRun(row);
@@ -78,6 +97,7 @@ export class PrismaActorRunStore implements ActorRunStore {
 function toActorRun(row: SubstrateActorRun): ActorRun {
   return {
     runId: row.runId, taskId: row.taskId,
+    ...(row.reviewScope && { reviewScope: row.reviewScope }),
     ...(row.sessionId !== null && { sessionId: row.sessionId }),
     actor: { atespace: row.atespace, name: row.actorName },
     actorTemplate: { atespace: row.templateSpace, name: row.templateName },

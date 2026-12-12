@@ -231,6 +231,7 @@ export interface PreparedCompareExplanationRun {
   input: CompareExplanationInput;
   workspacePath: string;
   verifier: ReviewViewVerifier;
+  trustedBare?: boolean;
 }
 
 /**
@@ -252,6 +253,7 @@ export async function prepareCompareExplanationRun(input: {
    * `task.workspacePath`. Absent means no prepared workspace, refused as before; no fallback to the task's own path.
    */
   workspacePath: string | undefined;
+  trustedBare?: boolean;
 }): Promise<PreparedCompareExplanationRun> {
   const { store, task, workspacePath } = input;
   const payload = reviewViewCompareTaskPayloadOf(task.payload);
@@ -270,6 +272,10 @@ export async function prepareCompareExplanationRun(input: {
   const toView = to ? comparableView(to) : undefined;
   if (!from || !to || !fromView || !toView) {
     throw new Error("One of the compared review views is gone or has no content");
+  }
+  if (input.trustedBare && (task.headSha !== to.headSha || task.generation !== to.generation ||
+    [from, to].some(view => view.projectId !== task.project.id || view.mergeRequestIid !== task.mergeRequest!.iid))) {
+    throw new Error("Native review view comparison no longer matches its project and newer view");
   }
   // §18.3.2: the two sides may be of different generations; each counts within its own.
   const versions = new Map(reviewViewVersions(await store.listReviewViews({
@@ -300,11 +306,12 @@ export async function prepareCompareExplanationRun(input: {
   await writeReviewViewCompareInput(input.inputs, compareInput);
   const verifier = input.verifier ?? createGitReviewViewVerifier({
     cwd: workspacePath,
+    trustedBare: input.trustedBare,
     headSha: to.headSha,
     findingCount: 0,
     ticket: (await collectTicketContext(task, input.client, input.log)).ticket,
   });
-  return { comparison, from, to, input: compareInput, workspacePath, verifier };
+  return { comparison, from, to, input: compareInput, workspacePath, verifier, trustedBare: input.trustedBare };
 }
 
 /**
@@ -318,8 +325,10 @@ export async function finalizeCompareExplanationRun(input: {
   prepared: PreparedCompareExplanationRun;
   logs: Array<Pick<AgentLog, "message" | "stream" | "timestamp">>;
   now?: () => Date;
+  runOwner?: string;
 }): Promise<{ status: "READY" | "FAILED"; reason?: string } | undefined> {
   const { prepared } = input;
+  if (prepared.trustedBare && !input.runOwner) return undefined;
   const finalMessage = finalAssistantMessage(parseAgentTranscript(input.logs)) ?? "";
   const tokens = parseAgentTokenUsage(input.logs).total.totalTokens;
   const unitIds = new Set([...prepared.input.from.units, ...prepared.input.to.units].map((unit) => unit.unitId));
@@ -329,7 +338,8 @@ export async function finalizeCompareExplanationRun(input: {
     diff: prepared.to.diff!,
     verifier: prepared.verifier,
   });
-  const guard = { statuses: ["GENERATING" as const], taskId: input.task.id };
+  const guard = { statuses: ["GENERATING" as const], taskId: input.task.id,
+    ...(prepared.trustedBare ? { liveRunOwner: input.runOwner } : {}) };
   if (!result.ok) {
     const updated = await input.store.updateReviewViewComparison(prepared.comparison.id, {
       status: "FAILED",

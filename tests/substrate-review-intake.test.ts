@@ -35,6 +35,14 @@ async function token(overrides: Record<string, unknown> = {}) {
 }
 
 describe("authenticated Substrate review intake", () => {
+  it("only reports exit codes that were present in the signed failure", async () => {
+    const { substrateFailureMessage } = await import("../apps/server/src/runtime/substrate/review-receipt.ts");
+    const failure = { targetSha, status: "failed" } as const;
+    expect(substrateFailureMessage(failure)).toBe("Substrate 任务失败，未记录失败阶段");
+    expect(substrateFailureMessage({ ...failure, stage: "review-json" })).toBe("Substrate 在解析评审 JSON 数据时失败");
+    expect(substrateFailureMessage({ ...failure, stage: "process", exitCode: 17 })).toContain("Runner 退出码 17");
+  });
+
   it("accepts the v1.0.1 Actor claim and declines wrong scope or expired JWTs", async () => {
     const verify = substrateActorVerifier(issuer, async () => signing.publicKey);
     expect(await verify(await token())).toEqual(identity);
@@ -46,6 +54,13 @@ describe("authenticated Substrate review intake", () => {
     const signed = await token();
     const [header, payload] = signed.split(".");
     expect(await verify(`${header}.${payload}.AAAAAAAAAAAA`)).toBeUndefined();
+  });
+
+  it("preserves the signed stateless epoch and refuses ambiguous run audiences", async () => {
+    const verify = substrateActorVerifier(issuer, async () => signing.publicKey);
+    const aud = [SUBSTRATE_REVIEW_AUDIENCE, SUBSTRATE_REVIEW_AUDIENCE + "/second"];
+    expect(await verify(await token({ aud }))).toEqual({ ...identity, epoch: "second" });
+    expect(await verify(await token({ aud: [...aud, SUBSTRATE_REVIEW_AUDIENCE + "/first"] }))).toBeUndefined();
   });
 
   it("dispatches only authenticated bounded input/result requests and redacts the presented token", async () => {
@@ -64,7 +79,7 @@ describe("authenticated Substrate review intake", () => {
       const response = await app.inject({ method: "GET", url: "/internal/substrate/run/input", headers });
       expect(response.statusCode).toBe(200);
       expect(response.headers["cache-control"]).toBe("no-store");
-      expect(response.json()).toEqual(staged);
+      expect(response.json()).toEqual({ ...staged, supportsFailureStage: true });
       expect(input).toHaveBeenCalledWith(identity, undefined);
       expect((await app.inject({ method: "GET", url: `${runPath}/input`, headers })).statusCode).toBe(200);
       expect(input).toHaveBeenLastCalledWith(identity, "review-run");
@@ -91,7 +106,13 @@ describe("authenticated Substrate review intake", () => {
         { rawBody: Buffer.from(raw), signature: "fixture-signature" });
       expect((await app.inject({ method: "PUT", url: `${runPath}/result`, headers: signedHeaders,
         payload: { targetSha, status: "failed", output: jwt } })).statusCode).toBe(400);
+      expect((await app.inject({ method: "PUT", url: `${runPath}/result`, headers: signedHeaders,
+        payload: { targetSha, status: "failed", stage: jwt } })).statusCode).toBe(400);
       expect(recordResult).toHaveBeenCalledTimes(1);
+      const failure = { targetSha, status: "failed", stage: "review-json" };
+      expect((await app.inject({ method: "PUT", url: `${runPath}/result`, headers, payload: failure })).statusCode).toBe(403);
+      expect((await app.inject({ method: "PUT", url: `${runPath}/result`, headers: signedHeaders, payload: failure })).statusCode).toBe(204);
+      expect(recordResult).toHaveBeenLastCalledWith("review-run", identity, failure, expect.anything());
     } finally { await app.close(); }
   });
 

@@ -23,7 +23,7 @@ case "$component" in
     [[ "$image_version" == 0.174.0 ]]
     [[ "$base_image" =~ ^ghcr\.io/linghaosu/dev-agent-substrate-codex@sha256:[a-f0-9]{64}$ && "$base_recipe" =~ ^[a-f0-9]{40}$ ]]
     ;;
-  manager|checkout|review-index|playwright|profile-checkout|view-diff|dependency-scan|dependency-index) [[ "$image_version" == "$release_tag" ]] ;;
+  manager|checkout|review-index|playwright|profile-checkout|view-diff|dependency-scan|dependency-index|rebase-manager) [[ "$image_version" == "$release_tag" ]] ;;
   *) exit 2 ;;
 esac
 [[ "$approved_image" == "$prefix"* && "${approved_image#"$prefix"}" =~ ^[a-f0-9]{64}$ ]]
