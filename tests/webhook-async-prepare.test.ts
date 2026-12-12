@@ -67,12 +67,18 @@ describe("first unsigned native slash review", () => {
       payload.object_attributes!.id = 417;
       payload.merge_request!.last_commit = { id: head };
       const post = () => app.inject({ method: "POST", url: "/gitlab/webhook", payload });
+      getMergeRequestNote.mockRejectedValueOnce(new GitLabRequestError(403, "denied"));
+      expect((await post()).statusCode).toBe(422);
+      expect(getMergeRequestNote).toHaveBeenCalledTimes(1);
       getMergeRequestNote.mockResolvedValueOnce({ ...note, body: "/review other" });
       expect((await post()).statusCode).toBe(422);
       getMergeRequestNote.mockResolvedValueOnce({ ...note, created_at: new Date(now - 3000).toISOString() });
       expect((await post()).statusCode).toBe(422);
       expect(queue.enqueue).not.toHaveBeenCalled();
+      expect(getMergeRequestNote).toHaveBeenCalledTimes(3);
+      getMergeRequestNote.mockRejectedValueOnce(new GitLabRequestError(404, "not visible yet"));
       const response = await post();
+      expect(getMergeRequestNote).toHaveBeenCalledTimes(5);
       expect(response.statusCode).toBe(200);
       const { taskId } = response.json<{ taskId: string }>();
       expect(getMergeRequestNote).toHaveBeenCalledWith(123, 45, 417);
