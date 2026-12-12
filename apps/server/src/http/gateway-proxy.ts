@@ -520,7 +520,7 @@ export const SUBSTRATE_CODEX_GATEWAY_BASE_PATH = "/internal/substrate/model/v1";
 /** Register separately from public credentials. The caller binds the signed Actor to a live, frozen review model. */
 export async function registerSubstrateCodexGateway(fastify: FastifyInstance, deps: {
   lane?: "session";
-  authorize(token: string): Promise<SubstrateCodexLease | undefined>;
+  authorize(token: string, cancellation?: AbortSignal): Promise<SubstrateCodexLease | undefined>;
   modelUpstream: Pick<ModelUpstream, "fetch">;
 }): Promise<void> {
   const authenticated = new WeakMap<FastifyRequest, { presented: string; lease: SubstrateCodexLease }>();
@@ -531,14 +531,23 @@ export async function registerSubstrateCodexGateway(fastify: FastifyInstance, de
       const status = error.statusCode && error.statusCode < 500 ? error.statusCode : 503;
       return reply.code(status).send({ error: "Substrate model request failed" });
     });
+    const closing = new AbortController();
+    scope.addHook("preClose", async () => { closing.abort(); });
     const route = deps.lane === "session" ? "/internal/substrate/session/model/v1/responses"
       : `${SUBSTRATE_CODEX_GATEWAY_BASE_PATH}/responses`;
     scope.post(route, {
       onRequest: async (request, reply) => {
         const token = /^Bearer ([A-Za-z0-9_.-]{1,8192})$/.exec(headerValue(request.headers.authorization) ?? "")?.[1];
-        const lease = token && await deps.authorize(token);
-        if (!token || !lease) return reply.code(401).send({ error: "Invalid gateway credential" });
-        authenticated.set(request, { presented: token, lease });
+        if (!token) return reply.code(401).send({ error: "Invalid gateway credential" });
+        const disconnected = new AbortController();
+        const stop = () => disconnected.abort();
+        reply.raw.once("close", stop);
+        try {
+          const signal = AbortSignal.any([closing.signal, disconnected.signal]);
+          const lease = await deps.authorize(token, signal);
+          if (!lease || signal.aborted) return reply.code(401).send({ error: "Invalid gateway credential" });
+          authenticated.set(request, { presented: token, lease });
+        } finally { reply.raw.off("close", stop); }
       },
     }, async (request, reply) => {
       const entry = authenticated.get(request);
@@ -550,6 +559,7 @@ export async function registerSubstrateCodexGateway(fastify: FastifyInstance, de
         return reply.code(403).send({ error: "Model is outside the review binding" });
       }
       if (!await entry.lease.isActive()) return reply.code(403).send({ error: deps.lane ? "Session model lease ended" : "Review model lease ended" });
+      if (closing.signal.aborted || reply.raw.destroyed) return reply.code(503).send();
       const signal = reviewLeaseSignal(reply, entry.lease);
       const { authorization, recordUsage } = entry.lease;
       const observeUpstream: GatewayFetcher = async (url, init) => {

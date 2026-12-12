@@ -113,3 +113,27 @@ describe("Substrate native OAuth Responses route", () => {
     } finally { await app.close(); }
   });
 });
+
+it("stops pending gateway admission on server close and never calls a model", async () => {
+  const app = Fastify();
+  let entered!: () => void;
+  const ready = new Promise<void>(resolve => { entered = resolve; });
+  const upstream = vi.fn<typeof fetch>();
+  await registerSubstrateCodexGateway(app, {
+    async authorize(_token, cancellation) {
+      if (!cancellation) throw new Error("Missing request lifetime");
+      entered();
+      await new Promise<void>(resolve => cancellation.addEventListener("abort", () => resolve(), { once: true }));
+      return undefined;
+    },
+    modelUpstream: { fetch: upstream },
+  });
+  const response = app.inject({
+    method: "POST", url: `${SUBSTRATE_CODEX_GATEWAY_BASE_PATH}/responses`,
+    headers: { authorization: `Bearer ${actorToken}` }, payload: { model },
+  }).then(reply => reply.statusCode);
+  await ready;
+  await app.close();
+  expect(await response).toBe(401);
+  expect(upstream).not.toHaveBeenCalled();
+});

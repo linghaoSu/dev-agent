@@ -147,6 +147,12 @@ export type SubstrateReviewDiscovery = Omit<SubstrateReviewInput, "approvedPlan"
 export type SubstrateReviewResult = z.infer<typeof substrateReviewResult>;
 export interface SubstrateActorIdentity { atespace: string; name: string; uid: string; epoch?: string; }
 export interface SubstrateReviewModelBinding { runId: string; taskId: string; model: string; credentialId: string; }
+export interface CodexModelState extends SubstrateReviewModelBinding {
+  targetSha: string;
+  managerKey: string;
+  native: boolean;
+  detached: boolean;
+}
 type ReceiptDb = Pick<PrismaClient, "$transaction" | "$queryRaw" | "substrateReviewReceipt">;
 
 const approvedMrReceipt = Prisma.sql`task.trigger = 'MR_FIX_PLAN_APPROVED_IMPLEMENTATION'
@@ -290,6 +296,19 @@ export class SubstrateReviewReceipts {
 
   async modelBinding(actor: SubstrateActorIdentity, project: { id: number; pathWithNamespace: string },
     gateway: "codex-native-oauth" | "claude-apikey" = "codex-native-oauth"): Promise<SubstrateReviewModelBinding | undefined> {
+    const state = await this.readModelState(actor, project, gateway, false);
+    if (!state || state.detached) return;
+    const { runId, taskId, model, credentialId } = state;
+    return { runId, taskId, model, credentialId };
+  }
+
+  /** A detached observation is not an authorization. No upstream call may use it. */
+  codexModelState(actor: SubstrateActorIdentity, project: { id: number; pathWithNamespace: string }) {
+    return this.readModelState(actor, project, "codex-native-oauth", true);
+  }
+
+  private async readModelState(actor: SubstrateActorIdentity, project: { id: number; pathWithNamespace: string },
+    gateway: "codex-native-oauth" | "claude-apikey", allowHandoff: boolean): Promise<CodexModelState | undefined> {
     const claude = gateway === "claude-apikey";
     const agent = claude ? "claude" : "codex";
     const method = claude ? "apikey" : "oauth";
@@ -304,11 +323,19 @@ export class SubstrateReviewReceipts {
         OR (task.trigger IN ('ISSUE_ASSIGNED_PLAN', 'ISSUE_PLAN_REVISED') AND receipt.input->>'outputKind' = 'issue-plan')
         OR (${candidateReceiptMatches})
       )`;
-    const [row] = await this.db.$queryRaw<SubstrateReviewModelBinding[]>(Prisma.sql`
+    const native = Prisma.sql`COALESCE(task."payloadJson"->'runnerSubstrateReview' = 'true'::jsonb, FALSE)`;
+    const live = Prisma.sql`task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')`;
+    const lease = allowHandoff ? Prisma.sql`(
+      (${live} AND task."runOwner" IS NOT NULL)
+      OR (${native} AND run.state = 'running' AND task."runOwner" IS NULL AND task."runClaimUntil" IS NULL
+        AND task."workerPhase" IS NULL AND task."processAfter" IS NULL)
+    )` : live;
+    const rows = await this.db.$queryRaw<CodexModelState[]>(Prisma.sql`
       SELECT receipt."runId", task.id AS "taskId", task."payloadJson"#>>'{providerResolved,model}' AS model,
-        task."payloadJson"#>>'{providerResolved,credentialId}' AS "credentialId"
+        task."payloadJson"#>>'{providerResolved,credentialId}' AS "credentialId", receipt."targetSha", receipt."managerKey",
+        ${native} AS native, task."runClaimUntil" IS NULL AS detached
       ${matchingReceipt(actor)} AND receipt.result IS NULL AND receipt."gitCandidate" IS NULL AND receipt."managerKey" IS NOT NULL
-        AND task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
+        AND ${lease}
         AND task."projectId" = ${project.id} AND task."projectPath" = ${project.pathWithNamespace}
         AND task.agent::text = ${agent} AND ${triggerScope}
         AND task."payloadJson"#>>'{providerResolved,actual}' = 'custom'
@@ -320,7 +347,7 @@ export class SubstrateReviewReceipts {
             AND credential.agent = ${agent} AND credential.method = ${method} AND credential."disabledReason" IS NULL
         )
     `);
-    return row;
+    return rows.length === 1 ? rows[0] : undefined;
   }
 
   stageInput(taskId: string, runOwner: string, runId: string, value: SubstrateReviewInput): Promise<boolean> {
