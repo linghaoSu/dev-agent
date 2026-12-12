@@ -265,48 +265,7 @@ services:
       STORE_RETENTION_WORKSPACE_DELETE_PAUSE_MS: ${STORE_RETENTION_WORKSPACE_DELETE_PAUSE_MS:-5000}
       BROWSER_ARTIFACT_RETENTION_DAYS: ${BROWSER_ARTIFACT_RETENTION_DAYS:-30}
       BROWSER_VIDEO_RETENTION_DAYS: ${BROWSER_VIDEO_RETENTION_DAYS:-7}
-      # Experimental AX backend (docs/operations/deploy-gitlab-ci.md, "实验 AX 后端").
-      # Value-less keys pass a variable through only when it is set (shell or
-      # .env); an unset one stays absent from the container, so a Docker
-      # deployment sees exactly what it saw before. Do not rewrite them as
-      # ${VAR:-}: under RUNNER_BACKEND=ax an empty AX_TIMEOUT_MS,
-      # AX_TASK_WORKER_OPT_IN, AX_SESSION_WORKER_OPT_IN or AX_GUEST_UNAUTHENTICATED
-      # fails startup, unlike an unset one. *_FILE values are container paths,
-      # normally under /run/secrets/ax (read-only bind below).
       RUNNER_BACKEND:
-      RUNNER_AX_PROJECTS:
-      AX_ADDRESS:
-      AX_GUEST_ADDRESS:
-      AX_ATESPACE:
-      AX_RUNNER_IMAGE:
-      AX_SESSION_LEGACY_IMAGE:
-      AX_TIMEOUT_MS:
-      AX_INSECURE:
-      AX_CA_FILE:
-      AX_CLIENT_CERT_FILE:
-      AX_CLIENT_KEY_FILE:
-      AX_AUTHORITY:
-      AX_GUEST_CA_FILE:
-      AX_GUEST_CLIENT_CERT_FILE:
-      AX_GUEST_CLIENT_KEY_FILE:
-      AX_GUEST_AUTHORITY:
-      AX_GUEST_UNAUTHENTICATED:
-      AX_HTTP_PROXY:
-      AX_SOCKS_PROXY_FILE:
-      AX_CPU_REQUEST:
-      AX_MEMORY_REQUEST:
-      AX_CPU_LIMIT:
-      AX_MEMORY_LIMIT:
-      AX_TASK_WORKER_OPT_IN:
-      AX_SESSION_WORKER_OPT_IN:
-      TASK_CONTROL_ENABLED:
-      TASK_CONTROL_CODEX_MODEL:
-      AX_SUBSTRATE_ADDRESS:
-      AX_SUBSTRATE_INSECURE:
-      AX_SUBSTRATE_CA_FILE:
-      AX_SUBSTRATE_TOKEN_FILE:
-      AX_SUBSTRATE_AUTHORITY:
-      AX_BACKEND_STOP_ENABLED:
       # 2.8 N1: the server's model-upstream SOCKS5 egress proxy, passed through only when set. Put the auth
       # file under the host's /opt/fe-agent/secrets/ax and point SERVER_EGRESS_PROXY_AUTH_FILE at /run/secrets/ax/<file>.
       SERVER_EGRESS_PROXY:
@@ -333,10 +292,7 @@ services:
       # deploy; without it docker creates the dir as root (0755), which the server
       # container — also root — can still write, so that state is acceptable too.
       - ${CREDENTIALS_ROOT_HOST:-/opt/fe-agent/secrets/credentials}:${CREDENTIALS_ROOT:-/run/secrets/credentials}
-      # AX certificates, keys, CA bundles, Substrate token and SOCKS proxy file
-      # (the AX_*_FILE variables point here). Read-only; unused under Docker.
-      # deploy-vm.sh creates the host dir as 0700; a missing dir is created by
-      # Docker rather than failing the start.
+      # Shared read-only secret directory for the server egress proxy.
       - /opt/fe-agent/secrets/ax:/run/secrets/ax:ro
 
   selenium:

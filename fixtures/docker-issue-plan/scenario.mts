@@ -36,7 +36,7 @@ import { GitLabReporter } from "../../apps/server/src/reporter.ts";
 import { axBrowserPublisherRef, createBoundAxBrowserPreviewFrames } from "../../apps/server/src/runtime/ax/browser-publisher.ts";
 import { AX_WORKSPACE_EXECUTION_PREFIX, readAxPreparedWorkspace } from "../../apps/server/src/runtime/ax/workspace/ax-workspace.ts";
 import { axIssueWorkspaceWriterKey, findAxWorkspaceWriterRow } from "../../apps/server/src/runtime/ax/workspace/ax-workspace-writer.ts";
-import { loadAxBackend, workerCredentialHooks } from "../../apps/server/src/startup-steps.ts";
+import { workerCredentialHooks } from "../../apps/server/src/startup-steps.ts";
 import { createDockerCredentialProbeOwner, createDockerDisposableCredentialOwner, reconcileDockerCredentialReservations } from "../../apps/server/src/runtime/docker/credential-reservation.ts";
 import { dockerApprovedIssuePlanPath } from "../../apps/server/src/runtime/docker/task-runtime.ts";
 import { hasRecoverableReportState, hasTerminalStatusNoteRecoveryState, InMemoryStore } from "../../apps/server/src/store.ts";
@@ -62,7 +62,7 @@ import { startFixtureCodexOAuthWire } from "./codex-oauth-wire.mts";
 import { startBrowserFixtureSocks } from "./browser-socks.mts";
 
 assert.equal(process.env.GITHUB_ACTIONS, "true");
-const useAx = process.argv.includes("--ax");
+const useAx = false;
 const playwright = process.argv.includes("--playwright");
 const axCredentialExclusion = process.argv.includes("--ax-credential-exclusion");
 assert(!axCredentialExclusion || useAx);
@@ -198,26 +198,7 @@ const config = loadConfig({
 });
 assert.equal(config.runnerDockerNetwork, runnerDockerNetwork);
 const client = new GitLabClient({ baseUrl: git.origin, token: config.gitlabToken });
-async function connectAx() {
-  const { AX_SUBSTRATE_ADDRESS: address, AX_SUBSTRATE_CA_FILE: caFile,
-    AX_SUBSTRATE_TOKEN_FILE: tokenFile, AX_SUBSTRATE_AUTHORITY: authority } = process.env;
-  assert(config.databaseUrl && address && /^127[.]0[.]0[.]1:[0-9]+$/.test(address) && caFile && tokenFile && authority);
-  const { PrismaClient } = await import("../../apps/server/node_modules/@prisma/client/index.js");
-  const db = new PrismaClient({ datasources: { db: { url: config.databaseUrl } } });
-  const store = new PrismaTaskStore(db as unknown as PrismaTaskStoreClient);
-  const credentialDelivery = createCopilotCredentialDelivery({ config, tokens: createProxyTaskTokenService(store) });
-  const backend = await loadAxBackend(config, store, { credentialDelivery });
-  assert(backend?.runner && backend.worker, "AX backend assembly was not ready");
-  assert.equal(Boolean(backend.worker.controlled), controlledRebase || axBrowser);
-  // Observe Substrate provenance for both the controlled and ordinary Issue paths.
-  const substrate = new AxSubstrateReadClient({ address, caFile, tokenFile, authority });
-  return { store, backend, substrate, close: async () => {
-    substrate.close();
-    await backend.close();
-    await db.$disconnect();
-  } };
-}
-const ax = axHost ? await connectAx() : undefined;
+const ax = undefined;
 async function connectDockerDatabase() {
   const url = process.env.DATABASE_URL;
   if (useAx || !url) return undefined;

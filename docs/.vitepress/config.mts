@@ -35,7 +35,6 @@ const operatorPages = [
   { link: '/operations/task-control', en: 'Tasks and sessions', zh: '任务与会话' },
   { link: '/operations/webhook-inbox', en: 'Webhook deliveries', zh: 'Webhook 投递' },
   { link: '/operations/selenium-preview', en: 'Browser preview', zh: '浏览器预览' },
-  { link: '/operations/ax-guest-channel', en: 'AX connectivity', zh: 'AX 连通性' },
 ]
 
 function navigation(locale: 'en' | 'zh') {

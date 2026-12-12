@@ -71,18 +71,8 @@ export interface AppConfig {
   taskQueueConcurrency?: number;
   workspaceRoot: string;
   defaultBranch: string;
-  /** Docker remains the default; AX is explicitly configured. */
   runnerBackend?: RunnerBackend;
-  /**
-   * consolidation-plan-2026-11 2.9 rollout: the projects whose agent tasks are to run on AX while the main backend
-   * stays docker, from the operator variable RUNNER_AX_PROJECTS (settings key runner.axProjects). Each entry is a
-   * project id ("123") or a path with namespace ("group/project"), trimmed, empty entries dropped. loadConfig sets it
-   * only when the list is non-empty (read it as `config.axProjects ?? []`); it is only accepted with RUNNER_BACKEND=docker
-   * and always comes with `ax`.
-   * Read by the routing (2.9 R2a); until then a non-empty list only loads and checks the AX backend at startup.
-   */
   axProjects?: readonly string[];
-  /** Opt-in for new native Codex Tasks; existing Compose launches are unchanged. */
   taskControl?: { codexModel: string };
   ax?: {
     address: string;
@@ -97,13 +87,6 @@ export interface AppConfig {
     backendStopEnabled?: boolean;
     /** Applies to the control plane, and to the Guest channel only in isolated-network mode. */
     insecure: boolean;
-    /**
-     * How the Guest router channel is authorized. The router's ingress accepts
-     * any caller and routes by the forgeable `ate-target-actor` header, so the
-     * channel must carry a client certificate the router verifies (`mtls`), or
-     * the deployment must explicitly rely on network isolation. Always set by
-     * loadConfig for RUNNER_BACKEND=ax; optional only for hand-built configs.
-     */
     guestAuth?: AxGuestAuth;
     /** Optional TLS identity for the control-plane channel (not enforced). */
     controlTls?: AxTlsIdentity;
@@ -794,8 +777,6 @@ export type AxGuestAuth =
   | ({ mode: "mtls"; certFile: string; keyFile: string } & Pick<AxTlsIdentity, "caFile" | "authority">)
   | { mode: "isolated-network" };
 
-/** The only accepted value of AX_GUEST_UNAUTHENTICATED. */
-export const AX_GUEST_UNAUTHENTICATED_ISOLATED = "isolated-network";
 
 /**
  * Variable names that were removed (old name → the name to use instead). Only
@@ -816,7 +797,17 @@ const RETIRED_ENV_NAMES: ReadonlyArray<readonly [retired: string, current: strin
   ["OPENCODE_BIN_HOST", "OPENCODE_EXECUTABLE_HOST"],
 ];
 
+// Rejection only. These removed controls must not become selectable deployment settings.
+export const RETIRED_AX_ENV = { prefix: "AX_", projects: "RUNNER_AX_PROJECTS", enabled: "TASK_CONTROL_ENABLED" } as const;
+
 function assertNoRetiredEnvNames(env: NodeJS.ProcessEnv): void {
+  const retired = Object.keys(env).filter(name =>
+    (name.startsWith(RETIRED_AX_ENV.prefix) || name === RETIRED_AX_ENV.projects) && env[name]?.trim());
+  if (parseBooleanWithDefault(env[RETIRED_AX_ENV.enabled], false)) retired.push(RETIRED_AX_ENV.enabled);
+  if (retired.length) {
+    throw new Error(`AX support has been removed. Remove ${retired.join(", ")} and configure native Substrate or Docker.`);
+  }
+
   const misses = RETIRED_ENV_NAMES.filter(([retired, current]) => env[retired] !== undefined && env[current] === undefined);
   if (misses.length === 0) return;
   throw new Error(`Removed environment variable name(s): ${misses.map(([retired, current]) => `${retired} → set ${current} instead`).join("; ")}`);
@@ -857,48 +848,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const playwrightBrowser = parsePlaywrightBrowserPolicy(env.PLAYWRIGHT_BROWSER_POLICY);
   const substrateActorCleanupConfigFile = env.SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE?.trim();
   const substrateActorJwtIssuer = env.SUBSTRATE_ACTOR_JWT_ISSUER?.trim();
-  // 2.9 R1: a rollout list keeps docker as the main backend and needs the AX configuration all the same.
-  const axProjects = parseList(env.RUNNER_AX_PROJECTS).map((entry) => entry.trim()).filter(Boolean);
-  if (axProjects.length > 0 && runnerBackend !== "docker") {
-    throw new Error(`RUNNER_AX_PROJECTS only applies when RUNNER_BACKEND=docker (got ${runnerBackend}): with RUNNER_BACKEND=ax every task already runs on AX`);
-  }
-  const ax = runnerBackend === "ax" ? parseAxConfig(env, "RUNNER_BACKEND=ax")
-    : axProjects.length > 0 ? parseAxConfig(env, "RUNNER_AX_PROJECTS") : undefined;
-  const substrateAddress = env.AX_SUBSTRATE_ADDRESS?.trim();
-  const taskControlEnabled = parseBooleanWithDefault(env.TASK_CONTROL_ENABLED, false);
-  let taskControl: AppConfig["taskControl"];
-  if (taskControlEnabled) {
-    const controlledRollout = runnerBackend === "docker" && axProjects.some(project =>
-      (/^[1-9][0-9]*$/.test(project) && Number.isSafeInteger(Number(project))) ||
-      /^[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)+$/.test(project));
-    if (runnerBackend !== "ax" && !controlledRollout) {
-      throw new Error("TASK_CONTROL_ENABLED requires RUNNER_BACKEND=ax or Docker with an explicit RUNNER_AX_PROJECTS project");
-    }
-    const codexModel = env.TASK_CONTROL_CODEX_MODEL?.trim();
-    if (!codexModel || Buffer.byteLength(codexModel) > 256 || /[\x00-\x1f\x7f]/.test(codexModel)) {
-      throw new Error("TASK_CONTROL_CODEX_MODEL is required for controlled native Codex tasks");
-    }
-    if (!substrateAddress) {
-      throw new Error("AX_SUBSTRATE_ADDRESS is required for controlled sandbox verification");
-    }
-    ax!.backendStopEnabled = parseBooleanWithDefault(env.AX_BACKEND_STOP_ENABLED, false);
-    taskControl = { codexModel };
-  }
-  if (ax && substrateAddress) {
-    if (!/^[A-Za-z0-9_.:-]+:\d{1,5}$/.test(substrateAddress)) {
-      throw new Error("AX_SUBSTRATE_ADDRESS must specify a host and port");
-    }
-    ax.substrateAddress = substrateAddress;
-    ax.substrateInsecure = parseBoolean(env.AX_SUBSTRATE_INSECURE);
-    for (const [field, variable] of [["substrateCaFile", "AX_SUBSTRATE_CA_FILE"], ["substrateTokenFile", "AX_SUBSTRATE_TOKEN_FILE"]] as const) {
-      const filename = env[variable]?.trim();
-      if (filename && (!path.isAbsolute(filename) || filename.includes("\0"))) throw new Error(`${variable} must be an absolute file path`);
-      if (filename) ax[field] = filename;
-    }
-    const authority = env.AX_SUBSTRATE_AUTHORITY?.trim();
-    if (authority && !/^[A-Za-z0-9_.-]+$/.test(authority)) throw new Error("AX_SUBSTRATE_AUTHORITY must be a hostname");
-    if (authority) ax.substrateAuthority = authority;
-  }
   return {
     port: Number(env.PORT ?? 8787),
     publicBaseUrl: env.PUBLIC_BASE_URL ?? "http://localhost:8787",
@@ -924,9 +873,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     mrAutoFixDebounceMs: parseNonNegativeInteger(env.MR_AUTO_FIX_DEBOUNCE_MS, 10_000),
     defaultAgent: parseAgent(env.DEFAULT_AGENT),
     secretPatternRedactionEnabled: parseBooleanWithDefault(env.SECRET_PATTERN_REDACTION_ENABLED, true),
-    // Only the main backend picks the runner images: under the 2.9 rollout docker keeps its own (AX tasks read ax.image).
-    runnerImage: (runnerBackend === "ax" ? ax?.image : undefined) ?? env.RUNNER_IMAGE ?? "ci-agent-runner:latest",
-    runnerImages: runnerBackend === "ax" ? undefined : parseAgentMap({
+    runnerImage: env.RUNNER_IMAGE ?? "ci-agent-runner:latest",
+    runnerImages: parseAgentMap({
       codex: env.CODEX_RUNNER_IMAGE,
       claude: env.CLAUDE_RUNNER_IMAGE,
       opencode: env.OPENCODE_RUNNER_IMAGE,
@@ -941,10 +889,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     workspaceRoot: env.WORKSPACE_ROOT ?? "/tmp/ci-agent-workspaces",
     defaultBranch: env.DEFAULT_BRANCH ?? "main",
     runnerBackend,
-    // Only present when the rollout list is set: an unset list leaves the config exactly as before (2.9 R1).
-    ...(axProjects.length > 0 ? { axProjects } : {}),
-    ...(taskControl ? { taskControl } : {}),
-    ...(ax ? { ax } : {}),
     databaseUrl: env.DATABASE_URL,
     transactionRetry: {
       maxAttempts: parsePositiveInteger(env.SERIALIZABLE_RETRY_MAX_ATTEMPTS, DEFAULT_TRANSACTION_RETRY_POLICY.maxAttempts),
@@ -1340,120 +1284,7 @@ function parseRunnerBackend(value: string | undefined): RunnerBackend {
   const normalized = value?.trim().toLowerCase();
   if (!normalized || normalized === "docker") return "docker";
   if (normalized === "sandbox") return "sandbox";
-  if (normalized === "ax") return "ax";
-  throw new Error(`RUNNER_BACKEND must be "docker", "ax" or "sandbox", got "${value}"`);
-}
-
-/** `requiredBy` names what asked for the AX configuration in the startup errors: RUNNER_BACKEND=ax or the 2.9 rollout list. */
-function parseAxConfig(env: NodeJS.ProcessEnv, requiredBy: "RUNNER_BACKEND=ax" | "RUNNER_AX_PROJECTS"): NonNullable<AppConfig["ax"]> {
-  if (!env.DATABASE_URL?.trim()) {
-    throw new Error(`${requiredBy} requires DATABASE_URL`);
-  }
-  const required = (name: string) => {
-    const value = env[name]?.trim();
-    if (!value || /[\0\r\n]/.test(value)) throw new Error(`${name} is required for ${requiredBy}`);
-    return value;
-  };
-  const atespace = required("AX_ATESPACE");
-  if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(atespace)) throw new Error("AX_ATESPACE must be a DNS label");
-  const timeoutMs = env.AX_TIMEOUT_MS === undefined ? 1_800_000 : Number(env.AX_TIMEOUT_MS);
-  if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new Error("AX_TIMEOUT_MS must be a positive integer");
-  const sessionLegacyImage = env.AX_SESSION_LEGACY_IMAGE?.trim();
-  if (sessionLegacyImage && (sessionLegacyImage.length > 512 || !/^[a-zA-Z0-9][a-zA-Z0-9._:/-]*@sha256:[a-f0-9]{64}$/.test(sessionLegacyImage))) {
-    throw new Error("AX_SESSION_LEGACY_IMAGE must be one immutable image reference with a full sha256 digest");
-  }
-  const requests = { ...(env.AX_CPU_REQUEST ? { cpu: required("AX_CPU_REQUEST") } : {}), ...(env.AX_MEMORY_REQUEST ? { memory: required("AX_MEMORY_REQUEST") } : {}) };
-  const limits = { ...(env.AX_CPU_LIMIT ? { cpu: required("AX_CPU_LIMIT") } : {}), ...(env.AX_MEMORY_LIMIT ? { memory: required("AX_MEMORY_LIMIT") } : {}) };
-  let httpProxy: string | undefined;
-  if (env.AX_HTTP_PROXY?.trim()) {
-    try {
-      const url = new URL(env.AX_HTTP_PROXY.trim());
-      if (!["http:", "https:"].includes(url.protocol) || !url.hostname || url.username || url.password ||
-          url.pathname !== "/" || url.search || url.hash || /[\0\r\n]/.test(env.AX_HTTP_PROXY)) throw new Error();
-      httpProxy = url.origin;
-    } catch {
-      throw new Error("AX_HTTP_PROXY must be a credential-free HTTP(S) proxy origin; keep upstream credentials in the gateway");
-    }
-  }
-  const socksProxyFile = env.AX_SOCKS_PROXY_FILE?.trim();
-  if (socksProxyFile && (!path.isAbsolute(socksProxyFile) || /[\0\r\n]/.test(socksProxyFile))) {
-    throw new Error("AX_SOCKS_PROXY_FILE must be an absolute server-readable private file path");
-  }
-  if (socksProxyFile && httpProxy) throw new Error("Configure only one of AX_SOCKS_PROXY_FILE and AX_HTTP_PROXY");
-  const insecure = parseBoolean(env.AX_INSECURE);
-  const guestAuth = parseAxGuestAuth(env, requiredBy);
-  const controlTls = parseAxTlsIdentity(env, { caFile: "AX_CA_FILE", certFile: "AX_CLIENT_CERT_FILE", keyFile: "AX_CLIENT_KEY_FILE", authority: "AX_AUTHORITY" });
-  if (insecure && controlTls) throw new Error("AX_INSECURE=true cannot be combined with AX_CA_FILE, AX_CLIENT_CERT_FILE, AX_CLIENT_KEY_FILE or AX_AUTHORITY");
-  const workerOptIn = env.AX_TASK_WORKER_OPT_IN?.trim();
-  if (env.AX_TASK_WORKER_OPT_IN !== undefined && (/[\x00-\x1f\x7f]/.test(env.AX_TASK_WORKER_OPT_IN) ||
-      (workerOptIn && !/^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,61}[A-Za-z0-9])?$/.test(workerOptIn)))) {
-    throw new Error("AX_TASK_WORKER_OPT_IN must be a Kubernetes label value (1–63 characters)");
-  }
-  const sessionWorkerOptIn = env.AX_SESSION_WORKER_OPT_IN?.trim();
-  if (env.AX_SESSION_WORKER_OPT_IN !== undefined && (/[\x00-\x1f\x7f]/.test(env.AX_SESSION_WORKER_OPT_IN) ||
-      (sessionWorkerOptIn && !/^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,61}[A-Za-z0-9])?$/.test(sessionWorkerOptIn)))) {
-    throw new Error("AX_SESSION_WORKER_OPT_IN must be a Kubernetes label value (1–63 characters)");
-  }
-  return {
-    address: required("AX_ADDRESS"), guestAddress: required("AX_GUEST_ADDRESS"),
-    insecure, guestAuth, ...(controlTls ? { controlTls } : {}), atespace, image: required("AX_RUNNER_IMAGE"), timeoutMs,
-    ...(workerOptIn ? { workerOptIn } : {}),
-    ...(sessionWorkerOptIn ? { sessionWorkerOptIn } : {}),
-    ...(sessionLegacyImage ? { sessionLegacyImage } : {}),
-    ...(httpProxy ? { httpProxy } : {}),
-    ...(socksProxyFile ? { socksProxyFile } : {}),
-    ...(Object.keys(requests).length || Object.keys(limits).length ? { resources: {
-      ...(Object.keys(requests).length ? { requests } : {}), ...(Object.keys(limits).length ? { limits } : {}),
-    } } : {}),
-  };
-}
-
-function parseAxTlsIdentity(env: NodeJS.ProcessEnv, names: Record<keyof AxTlsIdentity, string>): AxTlsIdentity | undefined {
-  const identity: AxTlsIdentity = {};
-  for (const key of ["caFile", "certFile", "keyFile"] as const) {
-    const value = env[names[key]]?.trim();
-    if (!value) continue;
-    if (!path.isAbsolute(value) || /[\0\r\n]/.test(value)) throw new Error(`${names[key]} must be an absolute file path`);
-    identity[key] = value;
-  }
-  const authority = env[names.authority]?.trim();
-  if (authority && !/^[A-Za-z0-9_.-]+$/.test(authority)) throw new Error(`${names.authority} must be a hostname`);
-  if (authority) identity.authority = authority;
-  if ((identity.certFile === undefined) !== (identity.keyFile === undefined)) {
-    throw new Error(`${names.certFile} and ${names.keyFile} must be configured together`);
-  }
-  return Object.keys(identity).length ? identity : undefined;
-}
-
-/**
- * Exactly one of two Guest channel modes, decided here so no combination of
- * AX_INSECURE and the other variables can skip the decision:
- * - mtls: AX_GUEST_CLIENT_CERT_FILE + AX_GUEST_CLIENT_KEY_FILE. The channel is
- *   always TLS; AX_INSECURE never applies to it.
- * - isolated-network: AX_GUEST_UNAUTHENTICATED=isolated-network and no Guest
- *   TLS identity. The channel is unauthenticated (TLS or, with AX_INSECURE,
- *   plaintext) and safety rests on the router being reachable only by the server.
- * Anything else refuses to start.
- */
-function parseAxGuestAuth(env: NodeJS.ProcessEnv, requiredBy: "RUNNER_BACKEND=ax" | "RUNNER_AX_PROJECTS"): AxGuestAuth {
-  const identity = parseAxTlsIdentity(env, {
-    caFile: "AX_GUEST_CA_FILE", certFile: "AX_GUEST_CLIENT_CERT_FILE", keyFile: "AX_GUEST_CLIENT_KEY_FILE", authority: "AX_GUEST_AUTHORITY",
-  });
-  const unauthenticated = env.AX_GUEST_UNAUTHENTICATED;
-  if (unauthenticated !== undefined && unauthenticated !== AX_GUEST_UNAUTHENTICATED_ISOLATED) {
-    throw new Error(`AX_GUEST_UNAUTHENTICATED accepts only "${AX_GUEST_UNAUTHENTICATED_ISOLATED}"`);
-  }
-  if (identity && unauthenticated !== undefined) {
-    throw new Error("Configure either an AX Guest client certificate or AX_GUEST_UNAUTHENTICATED, not both");
-  }
-  if (identity?.certFile && identity.keyFile) {
-    return { mode: "mtls", certFile: identity.certFile, keyFile: identity.keyFile,
-      ...(identity.caFile ? { caFile: identity.caFile } : {}), ...(identity.authority ? { authority: identity.authority } : {}) };
-  }
-  if (identity) throw new Error("AX_GUEST_CA_FILE and AX_GUEST_AUTHORITY require AX_GUEST_CLIENT_CERT_FILE and AX_GUEST_CLIENT_KEY_FILE");
-  if (unauthenticated === AX_GUEST_UNAUTHENTICATED_ISOLATED) return { mode: "isolated-network" };
-  throw new Error(`${requiredBy} requires an AX Guest client certificate (AX_GUEST_CLIENT_CERT_FILE and AX_GUEST_CLIENT_KEY_FILE) ` +
-    `or AX_GUEST_UNAUTHENTICATED=${AX_GUEST_UNAUTHENTICATED_ISOLATED} for a router reachable only by this server`);
+  throw new Error(`RUNNER_BACKEND must be "docker" or "sandbox", got "${value}"`);
 }
 
 function parsePlannotatorMode(value: string | undefined): AppConfig["plannotatorMode"] {

@@ -1,6 +1,6 @@
 # Browser verification and preview
 
-## Built-in Playwright for Docker and AX Issue tasks
+## Built-in Playwright for Docker Issue tasks
 
 Set `PLAYWRIGHT_BROWSER_POLICY` to choose Playwright for approved Issue implementations in the listed GitLab projects. The value identifies the forward proxy reachable by the browser publisher and the exact HTTP or HTTPS origins allowed for each numeric project ID.
 
@@ -12,13 +12,9 @@ Docker launches an approved Issue implementation with network mode `none` when t
 
 Browser requests reach the forward proxy over a separate task-owned Unix socket. Configure the proxy to enforce its destination policy. With GitLab OAuth enabled, the task detail exposes the live, read-only view while the task owns a browser. A signed-in viewer can open the shared link. Completed recordings remain available through task details according to existing project permissions.
 
-In a mixed deployment, list each policy project by numeric ID in `RUNNER_AX_PROJECTS` to enable Playwright only for AX while retaining the current Docker network. Within such an AX-listed project, a task that already has a Docker route uses Playwright only when the deployment's Docker network is `none`.
-
-For ordinary native AX Issue implementations, use an AX runner pinned by image digest. When `AX_SOCKS_PROXY_FILE` is set, the separate publisher Actor uses that SOCKS endpoint, with HTTP requests and HTTPS tunnels limited to the project's browser origins. With a `socks5://` endpoint, AX uses IPv4 addresses resolved by the server when available and preserves the original HTTP host and TLS hostname. A `socks5h://` endpoint resolves hostnames at the proxy. Allow the Actor to reach the SOCKS endpoint and configure that endpoint to allow the required frontend destinations. With no SOCKS file configured, the publisher uses the forward proxy in `PLAYWRIGHT_BROWSER_POLICY`. Each active browser uses an AX worker slot in addition to the Agent's slot. Issue planning and browser-backed implementations continue to use ordinary AX execution when task takeover is enabled.
-
 ### Verify a Playwright deployment
 
-Use an approved disposable Issue implementation and a test page on an origin allowed by the project's browser policy. To compare Docker and AX, use the same page and actions on both runners and confirm the runtime shown in each task's details.
+Use an approved disposable Issue implementation and a test page on an origin allowed by the project's browser policy.
 
 1. In the running task, have the agent run `ci-agent-playwright open https://preview.example/check`. Substitute your allowed test URL. Check the navigation result, perform a visible action on the page, and leave the browser open for the live check.
 2. Open the live preview from task details. Share the link with a signed-in viewer other than the task initiator. Check that the viewer sees the changed page and has no browser input. Open the link and its frame URL in a signed-out window and verify that neither exposes the preview.
