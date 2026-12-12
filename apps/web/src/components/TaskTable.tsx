@@ -342,6 +342,7 @@ const queueStatusIcons: Record<string, typeof CheckCircle2> = {
 
 function ChildRow({ active, row, onSelect }: { active: boolean; row: TaskGroupChildRow; onSelect: (taskId: string) => void }) {
   const { task, reviewView } = row;
+  const waitingForWorker = task.waitingReason === "substrate_worker_ready";
   const readyChild = reviewView?.status === "READY" &&
     row.viewTasks?.some((child) => child.task.id === reviewView.viewTaskId && child.status === "READY");
   return (
@@ -357,9 +358,10 @@ function ChildRow({ active, row, onSelect }: { active: boolean; row: TaskGroupCh
         <span className="child-top">
           <QueueStatusIcon task={task} />
           <code className="cell-trigger">{task.trigger}</code>
-          <span className="sr-only">{operationalStatusLabel(task)}</span>
+          {!waitingForWorker ? <span className="sr-only">{operationalStatusLabel(task)}</span> : null}
         </span>
-        {reviewView ? !readyChild && <small>审查视图 · {reviewViewStatusLabel(reviewView.status as ReviewViewStatus)}</small>
+        {waitingForWorker ? <small>{operationalStatusLabel(task)}</small>
+          : reviewView ? !readyChild && <small>审查视图 · {reviewViewStatusLabel(reviewView.status as ReviewViewStatus)}</small>
           : task.trigger === "PROFILE_DEPENDENCY_SCAN" ? <small>{scanRowLabel(task)}</small>
           : projectTaskRowLabel(task) ? <small>{projectTaskRowLabel(task)}</small> : null}
       </span>
