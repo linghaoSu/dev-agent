@@ -1,3 +1,4 @@
+import { integer, lines as validLines, relativePath, validHoverLimits } from "../../apps/server/src/modules/review-view/hover-workload-limits.ts";
 import { execFile } from "node:child_process";
 import { lstat, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -25,13 +26,7 @@ interface GoExtractInput {
 
 const exec = promisify(execFile);
 const validToolchain = /^go1\.\d{1,3}(?:\.\d{1,3}|(?:beta|rc)\d{1,3})?$/;
-const boundedInteger = (value: unknown, min: number, max: number): value is number =>
-  typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max;
-const validPath = (value: unknown): value is string => typeof value === "string" && value.endsWith(".go")
-  && value.length <= 1024 && !/[\\\x00-\x1f\x7f]/.test(value)
-  && value.split("/").every(part => part && part !== "." && part !== "..");
-const validLines = (value: unknown): value is number[] => Array.isArray(value) && value.length <= 8192
-  && value.every(line => boundedInteger(line, 1, 10_000_000));
+const validPath = (value: unknown): value is string => relativePath(value) && value.endsWith(".go");
 
 type ExtractCommand = (request: string, binDir: string, toolchain: string, env: NodeJS.ProcessEnv, timeout: number) => Promise<string>;
 const extract: ExtractCommand = async (request, binDir, toolchain, env, timeout) => {
@@ -45,8 +40,8 @@ export async function extractPreparedGoHover(value: unknown, prepared: GoPrewarm
   const input = value as GoExtractInput | undefined;
   if (!input || !/^[0-9a-f]{40}$/.test(input.headSha) || input.headSha !== prepared.headSha || input.baseSha !== prepared.baseSha
     || !validToolchain.test(prepared.toolchain)
-    || !boundedInteger(input.timeoutMs, 1000, 10 * 60_000) || !boundedInteger(input.maxTokensPerFile, 1, 10_000)
-    || !boundedInteger(input.fullFileMaxLines, 0, 10_000) || !Array.isArray(input.targets)
+    || !integer(input.timeoutMs, 10 * 60_000, 1000)
+    || !validHoverLimits(input.maxTokensPerFile, input.fullFileMaxLines) || !Array.isArray(input.targets)
     || input.targets.length < 1 || input.targets.length > 128 || input.targets.some(target => !validPath(target?.path)
       || (target.oldPath !== undefined && (!input.baseSha || !validPath(target.oldPath)))
       || !validLines(target.lines) || !validLines(target.addedLines) || !validLines(target.deletedLines))) {
