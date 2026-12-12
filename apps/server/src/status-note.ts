@@ -10,6 +10,7 @@ import { StatusNoteCreationInProgressError } from "./worker-support/misc.ts";
 import { isReportableStatus, isReportSuccessStatus } from "./worker-support/report-status.ts";
 
 const STATUS_NOTE_WRITEBACK_TIMEOUT_MS = 45_000;
+const WORKER_READINESS_NOTE_TIMEOUT_MS = 2_500;
 /**
  * Bound applied only where a GitLab webhook delivery is blocked on our reply.
  *
@@ -269,7 +270,11 @@ async function updateRunningStatusNote(
   };
   if (transition || waiting) {
     // Keep capacity updates brief so a terminal write can supersede them promptly.
-    await statusReporter.reportSuppressedStatus(task, note, { signal: AbortSignal.timeout(2_500) });
+    const signal = AbortSignal.timeout(WORKER_READINESS_NOTE_TIMEOUT_MS);
+    await withStatusNoteWritebackTimeout(
+      store, task.id, () => statusReporter.reportSuppressedStatus?.(task, note, { signal }),
+      WORKER_READINESS_NOTE_TIMEOUT_MS,
+    );
   } else {
     await withStatusNoteWritebackTimeout(store, task.id, () => statusReporter.reportSuppressedStatus?.(task, note));
   }
