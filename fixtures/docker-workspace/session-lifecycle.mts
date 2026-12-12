@@ -89,14 +89,14 @@ try {
   next.input("end\n");
   await until(() => next.text().includes("FIXTURE_END_READY") ? true : undefined);
   assert(sessions.hasActiveProcess(task.id));
-  await sessions.closeForUser(task.id, original.id, owner);
+  await sessions.close(task.id, original);
   assert.equal((await store.getSession(task.id))?.status, "CLOSED");
   assert.equal(sessions.hasActiveProcess(task.id), false);
   const closed = new Attachment();
   await sessions.attach(task.id, owner, closed, options);
   assert.equal(closed.closedWith, 4404);
   assert.equal(spawnSync("docker", ["inspect", container], { stdio: "ignore" }).status, 1);
-  console.log(`Interactive ${backend} owner reconnect preserved process and input order; fixed PTY=120x40; native resize unavailable; owner close confirmed`);
+  console.log(`Interactive ${backend} owner reconnect preserved process and input order; fixed PTY=120x40; native resize unavailable; opening-scoped close confirmed`);
 } finally {
   first.close(1000);
   next.close(1000);
