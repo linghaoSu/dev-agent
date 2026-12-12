@@ -20,7 +20,7 @@ import {
   type PreferenceScope,
   type ResolvedRunPreference,
 } from "./preference-resolver.ts";
-import type { AgentName, ProviderDegradedReason, TaskAuthCredentialSource, TaskPreferenceField, TaskPreferenceSource, TaskRunPreference, Task } from "@ci-agent/shared";
+import type { AgentName, ProviderDegradedReason, TaskAuthCredentialSource, TaskPreferenceField, TaskPreferenceSource, TaskRunPreference } from "@ci-agent/shared";
 import type { CredentialAttribution } from "./credential-attribution.ts";
 import { CREDENTIAL_SCOPE_RETRY_COUNT_KEY } from "./credential-scope.ts";
 import type { CredentialMethod } from "./store.ts";
