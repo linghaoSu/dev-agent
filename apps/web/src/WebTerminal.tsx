@@ -310,10 +310,15 @@ function TaskWebTerminal({ taskId, oauth = false, backend, resizeOnConnect = fal
         {canSelectTurn && status === "ready" ? (
           <button onClick={selectTurn} disabled={confirmingTurn} type="button">选取轮次用于 MR /ask</button>
         ) : null}
-        <span role="status">
-          {closeMessage || (fixed && status === "ready" ? "固定尺寸终端已连接，请按屏幕提示操作。" : terminalStatusMessage[status])}
-        </span>
-        {idleDeadline !== null ? <SessionIdleWarning seconds={idleSeconds} /> : null}
+        {/* A toolbar reflow resizes the PTY and can make the TUI query xterm.
+            Its automatic replies would be indistinguishable from user input. */}
+        <div className="terminal-connection-status">
+          {idleDeadline !== null ? <SessionIdleWarning seconds={idleSeconds} /> : (
+            <span role="status">
+              {closeMessage || (fixed && status === "ready" ? "固定尺寸终端已连接，请按屏幕提示操作。" : terminalStatusMessage[status])}
+            </span>
+          )}
+        </div>
       </div>
       <div
         className={fixed ? "terminal-frame terminal-frame-fixed" : resizeSupported ? "terminal-frame terminal-frame-resizable" : "terminal-frame"}
