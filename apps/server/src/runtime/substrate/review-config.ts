@@ -56,13 +56,24 @@ const sessionOptions = z.object({
 export type SubstrateSessionOptions = z.infer<typeof sessionOptions>;
 
 export async function readSubstrateSessionRouter(settings: SubstrateSessionOptions) {
+  async function readEndpoint() {
+    try {
+      const [ca, cert, key] = await Promise.all([
+        readFile(settings.routerCaFile), readFile(settings.routerCertFile),
+        settings.routerKeyFile === settings.routerCertFile ? undefined : readFile(settings.routerKeyFile),
+      ]);
+      if (!ca.length || !cert.length || key?.length === 0) throw new Error("Invalid Session TLS files");
+      return { origin: settings.routerOrigin, tls: { ca, cert, key: key ?? cert } };
+    } catch {
+      throw new Error("Substrate Session router credentials could not be loaded");
+    }
+  }
+
   try {
-    const [ca, cert, key, capabilitySecret] = await Promise.all([
-      readFile(settings.routerCaFile), readFile(settings.routerCertFile), readFile(settings.routerKeyFile),
-      readFile(settings.capabilityKeyFile),
-    ]);
-    if (!ca.length || !cert.length || !key.length || capabilitySecret.length !== 32) throw new Error("Invalid Session runtime files");
-    return { endpoint: { origin: settings.routerOrigin, tls: { ca, cert, key } }, capabilitySecret };
+    // Validate on startup, then load projected certificates again for each new channel.
+    const [capabilitySecret] = await Promise.all([readFile(settings.capabilityKeyFile), readEndpoint()]);
+    if (capabilitySecret.length !== 32) throw new Error("Invalid Session capability key");
+    return { readEndpoint, capabilitySecret };
   } catch {
     throw new Error("Substrate Session router credentials could not be loaded");
   }

@@ -19,7 +19,7 @@ type Boot = SessionBootIdentity & { bootId: string };
 
 interface NativeSessionRuntimeDeps {
   project: { id: number; pathWithNamespace: string };
-  endpoint: SessionActorEndpoint;
+  readEndpoint(): Promise<SessionActorEndpoint>;
   capabilitySecret: Buffer;
   sessions: Pick<TaskStore, "getTask" | "getSession" | "getMergeRequestLifecycle">;
   actors: Pick<SubstrateActorService, "openSessionActor">;
@@ -65,7 +65,7 @@ export class NativeSubstrateSessionRuntime implements SubstrateInteractiveSessio
       boot = actor && await this.deps.currentBoot(task.id, opening.id, actor.metadata.uid);
       if (actor && boot) {
         if (boot.headSha !== task.headSha || boot.gitlabUserId !== user.id) throw new Error("Substrate Session boot ownership changed");
-        const candidate = this.channel(task, opening, actor, boot, assertOpening);
+        const candidate = await this.channel(task, opening, actor, boot, assertOpening);
         if (await candidate.output(0, signal).catch(() => undefined)) channel = candidate;
         else candidate.close();
       }
@@ -118,7 +118,7 @@ export class NativeSubstrateSessionRuntime implements SubstrateInteractiveSessio
       this.deps.currentBoot(taskId, opening.id, actor.metadata.uid), this.deps.sessions.getTask(taskId),
     ]);
     if (!boot || !task) throw new Error("Could not verify the Session Actor before closing");
-    const channel = this.channel(task, opening, actor, boot, async () => { throw new Error("Session has closed"); });
+    const channel = await this.channel(task, opening, actor, boot, async () => { throw new Error("Session has closed"); });
     try {
       await channel.stop(signal);
       await this.deps.control.checkpointActor(actor.metadata, signal);
@@ -130,9 +130,9 @@ export class NativeSubstrateSessionRuntime implements SubstrateInteractiveSessio
     this.handles.clear();
   }
 
-  private channel(task: Task, opening: SessionOpening, actor: SubstrateActor, boot: Boot, assertOpening: () => Promise<void>) {
+  private async channel(task: Task, opening: SessionOpening, actor: SubstrateActor, boot: Boot, assertOpening: () => Promise<void>) {
     const { uid: actorUid, atespace, name: actorName } = actor.metadata;
-    return new SessionActorChannel({ endpoint: this.deps.endpoint,
+    return new SessionActorChannel({ endpoint: await this.deps.readEndpoint(),
       binding: { atespace, actorName, actorUid, sessionId: opening.id, generation: boot.bootId,
         capability: deriveSessionIngressCapability(this.deps.capabilitySecret, boot, boot.bootId) },
       assertAccess: async operation => {
