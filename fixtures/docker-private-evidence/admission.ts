@@ -144,11 +144,11 @@ export async function verifyDockerQuestionAdmission(
     const newerTaskId = enqueued.at(-1)!;
     assert.equal((await database.replicaPrivateTasks.readPendingDockerAdmission(newerTaskId))?.model, "chosen-after-change");
 
-    const unbound = await database.privateTasks.createDocker(viewer, randomUUID(), selection, "Independent question", new Date(Date.now() + 60_000),
+    const missingRoute = await database.privateTasks.createDocker(viewer, randomUUID(), selection, "Independent question", new Date(Date.now() + 60_000),
       { project, mergeRequest }, { credentialId: "fixture-credential", model: "fixture-model" });
-    assert(unbound);
-    await database.db.$executeRawUnsafe(`UPDATE "Task" SET "payloadJson" = "payloadJson" - 'runnerRoute' WHERE id = $1`, unbound.taskId);
-    assert.equal(await database.replicaPrivateTasks.readPendingDockerAdmission(unbound.taskId), undefined);
+    assert(missingRoute);
+    await database.db.$executeRawUnsafe(`UPDATE "Task" SET "payloadJson" = "payloadJson" - 'runnerRoute' WHERE id = $1`, missingRoute.taskId);
+    assert.equal(await database.replicaPrivateTasks.readPendingDockerAdmission(missingRoute.taskId), undefined);
 
     let dispatches = 0;
     const dispatch = (admissions: typeof database.privateTasks, id: string, runOwner: string,
