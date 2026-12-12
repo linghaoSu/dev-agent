@@ -92,6 +92,34 @@ window.fetch = (input, options) => {
     if (from) {
       const to = url.searchParams.get("to");
       reads.push(["usage-range", id, from, to]);
+      // Open Design 52 and 53, Shanghai dates. Include Dec 4 and Dec 10 boundary examples.
+      const project = id === "789" && from === "2026-12-04" && to === "2026-12-10";
+      if (project || (!id && from === "2026-12-01" && to === "2026-12-07")) {
+        const points = project
+          ? [[383480,88,3], [252600,63,1], [386330,134,3], [126300,32,1], [0,0,0], [602010,143,3], [338120,113,4]]
+          : [[434420,106,2], [637520,176,5], [200600,63,2], [850280,233,5], [450180,114,3], [759530,238,5], [126300,32,1]];
+        const daily = points.map(([tokens,cents,taskCount], index) => ({
+          date: "2026-12-" + String(index + (project ? 4 : 1)).padStart(2,"0"),
+          taskCount, total: totals(tokens), estimatedCostUsd: cents / 100, unpricedTokens: 0,
+        }));
+        const row = (key, tokens, cents, projectId) => ({
+          key, ...totals(tokens), estimatedCostUsd: cents / 100, unpricedTokens: 0, projectId,
+        });
+        if (!project) breakdowns.project = [
+          row("ndx/frontend-engineering/vue-cli-plugins/fe-agent", 1790710, 486, 789),
+          row("ndx/frontend-engineering/apps/admin-console", 981400, 297, 321),
+          row("infra/platform/gateway", 587400, 142, 322),
+          row("ndx/frontend-engineering/design-system", 99320, 37, 323),
+        ];
+        const [tokens, estimatedCostUsd, taskCount, completed, failed] = project ? [2088840,5.73,15,12,1] : [3458830,9.62,23,16,3];
+        return Promise.resolve(Response.json({
+          period: { total: totals(tokens), estimatedCostUsd, breakdowns, unpricedTokens: 0 },
+          operations: { range: { taskCount, completed, failed, successRate: completed / (completed + failed),
+            cancelled: taskCount - completed - failed, superseded: 0, active: 0, durationSamples: 0 } },
+          byTrigger: project ? [row("MR_ASSIGNED_REVIEW",1140280,285), row("REVIEW_VIEW",543920,114), row("SLASH_FIX",404640,174)] : [],
+          daily, topTasks: [],
+        }));
+      }
       const totalTokens = from === "2026-11-22" || from === "2026-11-25" ? 0 : id === "123" ? 19 : 24;
       if (id === null && totalTokens > 0) {
         const key = "sample/frontend/project-123";
@@ -322,6 +350,21 @@ try {
   }
   await capture("project-overview");
   await capture("project-throughput");
+  for (const [name, from, to, rate] of [
+    ["phase4-project", "2026-12-04", "2026-12-10", "92.3%"],
+    ["phase4-global", "2026-12-01", "2026-12-07", "84.2%"],
+  ]) {
+    if (name === "phase4-global") {
+      document.querySelector('.nav-list a[href="/dashboard"]').click();
+      await waitFor(() => location.pathname === "/dashboard" && document.querySelector('.token-custom-range input[name="from"]') &&
+        !document.querySelector(".project-summary"), "Global usage did not reopen");
+    }
+    await applyDates(from, to);
+    await waitFor(() => document.querySelector('[aria-label="区间指标"]')?.textContent.includes(rate) &&
+      trendRows().length === 7 && document.querySelector(".token-trend-panel canvas"), "Expected seven priced days for " + name);
+    document.querySelector(".view-scroll")?.scrollTo(0, 0);
+    await capture(name);
+  }
   await fetch("/receipt", { method: "POST", body: JSON.stringify({
     totalsInHeadlines, exactReviewDates, reviewParts, actors, throughput, designReads, reviewReads,
     linkedDates, linkedReads, tabs, scoped, catalog, hasRange, unknownPrice, keepsValidReport, isolatedEmpty, sparseTrend, singleTrend, longTrend,
@@ -421,7 +464,8 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
       } catch (error) {
         response.writeHead(500).end(String(error));
       }
-    } else if (request.url === "/star-visual/project-usage" || request.url === "/star-visual/global-usage" || request.url === "/star-visual/empty-usage") {
+    } else if (request.url === "/star-visual/phase4-global" || request.url === "/star-visual/phase4-project" ||
+      request.url === "/star-visual/project-usage" || request.url === "/star-visual/global-usage" || request.url === "/star-visual/empty-usage") {
       const name = request.url.split("/").at(-1);
       try {
         const result = name === "empty-usage" ? ".token-range-empty" : '[aria-label="区间指标"]';
