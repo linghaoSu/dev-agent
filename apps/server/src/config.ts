@@ -72,42 +72,6 @@ export interface AppConfig {
   workspaceRoot: string;
   defaultBranch: string;
   runnerBackend?: RunnerBackend;
-  axProjects?: readonly string[];
-  taskControl?: { codexModel: string };
-  ax?: {
-    address: string;
-    guestAddress: string;
-    /** Controlled tasks independently verify the actual Actor and immutable template. */
-    substrateAddress?: string;
-    substrateInsecure?: boolean;
-    substrateCaFile?: string;
-    substrateTokenFile?: string;
-    substrateAuthority?: string;
-    /** Enable only after the entire strict-stop protocol chain is verified. */
-    backendStopEnabled?: boolean;
-    /** Applies to the control plane, and to the Guest channel only in isolated-network mode. */
-    insecure: boolean;
-    guestAuth?: AxGuestAuth;
-    /** Optional TLS identity for the control-plane channel (not enforced). */
-    controlTls?: AxTlsIdentity;
-    atespace: string;
-    image: string;
-    /** New business Task placement; auth probes and Sessions use their own routes. */
-    workerOptIn?: string;
-    /** New user Session placement; never inherited from business Tasks or auth probes. */
-    sessionWorkerOptIn?: string;
-    /** Explicit old image for retained Session checkpoints written before image pins. */
-    sessionLegacyImage?: string;
-    timeoutMs: number;
-    /** Optional credential-free CONNECT gateway, forwarded only to AX agents. */
-    httpProxy?: string;
-    socksProxyFile?: string;
-    /** Same shape as the AX client's task resources (`AxTask["spec"]["resources"]`). */
-    resources?: {
-      requests?: { cpu?: string; memory?: string };
-      limits?: { cpu?: string; memory?: string };
-    };
-  };
   databaseUrl?: string;
   retention?: StoredStateRetentionConfig;
   /** Backoff for Serializable transactions that abort with P2034 / 40001 / 40P01. */
@@ -765,18 +729,6 @@ export { DEFAULT_AGENT_GIT_USER_EMAIL, DEFAULT_AGENT_GIT_USER_NAME } from "./age
 /** Same path on the host and in the server container (compose binds it same-path). */
 export const DEFAULT_SKILL_STORE_ROOT = "/opt/fe-agent/skill-store";
 export const DEFAULT_DOCS_URL = "https://github.com/linghaoSu/dev-agent";
-
-export interface AxTlsIdentity {
-  caFile?: string;
-  certFile?: string;
-  keyFile?: string;
-  authority?: string;
-}
-
-export type AxGuestAuth =
-  | ({ mode: "mtls"; certFile: string; keyFile: string } & Pick<AxTlsIdentity, "caFile" | "authority">)
-  | { mode: "isolated-network" };
-
 
 /**
  * Variable names that were removed (old name → the name to use instead). Only

@@ -13,20 +13,12 @@ import {
   taskGitCredentialEnv,
 } from "../apps/server/src/git-credential-grant.ts";
 import { providerConfigInput, runnerCallbackBaseUrl } from "../apps/server/src/provider-config.ts";
-import { runnerEnvForTask } from "../apps/server/src/runner-options.ts";
 import { RUNNER_ROUTE_PAYLOAD_KEY } from "../apps/server/src/runner-route.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import { createWorkerForQueue, type WorkerPreparationDependencies } from "../apps/server/src/worker.ts";
 import type { DockerAgentRunner } from "../packages/runner/src/index.ts";
-import type { Task } from "../packages/shared/src/index.ts";
 import { createEnforceWorker } from "./helpers/enforce-worker.ts";
 
-/**
- * consolidation-plan-2026-11 2.9: a task routed to AX under the rollout (a Docker main backend with RUNNER_AX_PROJECTS)
- * runs in the cluster, where the Compose-internal PROVIDER_PROXY_BASE_URL (http://server:8787) does not resolve, so every
- * callback into the server (/proxy/copilot, /proxy/gateway, /proxy/git-credential) uses PUBLIC_BASE_URL. Docker tasks and an
- * AX main backend keep PROVIDER_PROXY_BASE_URL || PUBLIC_BASE_URL, as before.
- */
 const PUBLIC = "http://ci.example:8080";
 const DEPLOYMENT = "http://server:8787";
 const PROJECT = { id: 7, pathWithNamespace: "group/listed", webUrl: "https://gitlab.example/group/listed", defaultBranch: "main" };
@@ -50,8 +42,7 @@ function config(patch: Partial<AppConfig> = {}): AppConfig {
   };
 }
 
-const routed = (route: "ax" | "docker") => ({ payload: { [RUNNER_ROUTE_PAYLOAD_KEY]: route } });
-const rollout = () => config({ runnerBackend: "docker", axProjects: ["7"] });
+const routed = (route: "docker") => ({ payload: { [RUNNER_ROUTE_PAYLOAD_KEY]: route } });
 
 beforeEach(() => {
   vi.stubEnv("PROVIDER_PROXY_BASE_URL", DEPLOYMENT);
@@ -62,47 +53,15 @@ afterEach(() => {
 });
 
 describe("runnerCallbackBaseUrl (2.9)", () => {
-  it("gives a rollout AX task PUBLIC_BASE_URL", () => {
-    expect(runnerCallbackBaseUrl(rollout(), routed("ax"))).toBe(PUBLIC);
-    // An AX record without the written route (runner-route.ts hasAxRecord) is an AX task too.
-    expect(runnerCallbackBaseUrl(rollout(), { payload: { runnerSandbox: { backend: "ax" } } })).toBe(PUBLIC);
-    expect(runnerCallbackBaseUrl(rollout(), { payload: {}, runnerExecution: { backend: "ax" } as Task["runnerExecution"] })).toBe(PUBLIC);
-  });
-
-  it("keeps PROVIDER_PROXY_BASE_URL || PUBLIC_BASE_URL for a Docker task under the rollout", () => {
-    expect(runnerCallbackBaseUrl(rollout(), routed("docker"))).toBe(DEPLOYMENT);
-    expect(runnerCallbackBaseUrl(rollout(), { payload: {} })).toBe(DEPLOYMENT);
+  it("uses the configured deployment address, falling back to the public URL", () => {
+    expect(runnerCallbackBaseUrl(config())).toBe(DEPLOYMENT);
     vi.stubEnv("PROVIDER_PROXY_BASE_URL", "");
-    expect(runnerCallbackBaseUrl(rollout(), routed("docker"))).toBe(PUBLIC);
+    expect(runnerCallbackBaseUrl(config())).toBe(PUBLIC);
   });
 
-  it("keeps PROVIDER_PROXY_BASE_URL || PUBLIC_BASE_URL on an AX main backend (RUNNER_BACKEND=ax)", () => {
-    const ax = config({ runnerBackend: "ax" });
-    expect(runnerCallbackBaseUrl(ax, { payload: {}, runnerExecution: { backend: "ax" } as Task["runnerExecution"] })).toBe(DEPLOYMENT);
-    expect(runnerCallbackBaseUrl(ax, routed("ax"))).toBe(DEPLOYMENT);
-    vi.stubEnv("PROVIDER_PROXY_BASE_URL", "");
-    expect(runnerCallbackBaseUrl(ax, routed("ax"))).toBe(PUBLIC);
-  });
-
-  it("keeps the deployment's address once the list is emptied: such a task no longer runs on AX in this process", () => {
-    expect(runnerCallbackBaseUrl(config({ runnerBackend: "docker" }), routed("ax"))).toBe(DEPLOYMENT);
-    expect(runnerCallbackBaseUrl(config(), routed("ax"))).toBe(DEPLOYMENT);
-  });
-
-  it("is the same address providerConfigInput gives for everything but a rollout AX task", () => {
-    expect(providerConfigInput(rollout()).proxyBaseUrl).toBe(DEPLOYMENT);
-    expect(runnerCallbackBaseUrl(rollout(), routed("docker"))).toBe(providerConfigInput(rollout()).proxyBaseUrl);
-  });
-
-  it("stays inside AX_HTTP_PROXY's NO_PROXY for a rollout AX run, even when PROVIDER_PROXY_BASE_URL is another host", () => {
-    const appConfig = config({ runnerBackend: "docker", axProjects: ["7"], ax: { httpProxy: "http://egress.example:3128" } as AppConfig["ax"] });
-    const task = { trigger: "SLASH_REVIEW", project: PROJECT, mergeRequest: { iid: 1, sourceBranch: "f", targetBranch: "main" },
-      ...routed("ax") } as unknown as Task;
-    const noProxy = runnerEnvForTask(task, appConfig, undefined, true).NO_PROXY!.split(",");
-    expect(noProxy).toContain(new URL(runnerCallbackBaseUrl(appConfig, task)).hostname);
-    // The deployment's own address (another host) is not in it: before this change a rollout AX run's callbacks went there,
-    // and through the CONNECT proxy.
-    expect(noProxy).not.toContain(new URL(DEPLOYMENT).hostname);
+  it("matches the address supplied to providerConfigInput", () => {
+    expect(providerConfigInput(config()).proxyBaseUrl).toBe(DEPLOYMENT);
+    expect(runnerCallbackBaseUrl(config())).toBe(providerConfigInput(config()).proxyBaseUrl);
   });
 });
 
@@ -110,16 +69,13 @@ describe("taskGitCredentialEnv: the git askpass base follows the task's own rout
   const key = randomBytes(32);
   const grant = { taskId: "task-1", gitlabUserId: 79, runOwner: "owner-a" };
 
-  it("points a rollout AX task at PUBLIC_BASE_URL and a Docker task at the deployment's address", () => {
-    const env = taskGitCredentialEnv(rollout(), key);
-    expect(env(grant, routed("ax"))[GIT_CREDENTIAL_URL_ENV]).toBe(`${PUBLIC}${GIT_CREDENTIAL_PATH}`);
+  it("points Docker at the deployment address", () => {
+    const env = taskGitCredentialEnv(config(), key);
     expect(env(grant, routed("docker"))[GIT_CREDENTIAL_URL_ENV]).toBe(`${DEPLOYMENT}${GIT_CREDENTIAL_PATH}`);
-    expect(taskGitCredentialEnv(config({ runnerBackend: "ax" }), key)(grant, routed("ax"))[GIT_CREDENTIAL_URL_ENV])
-      .toBe(`${DEPLOYMENT}${GIT_CREDENTIAL_PATH}`);
   });
 
   it("still issues a grant the route reads back", () => {
-    const value = taskGitCredentialEnv(rollout(), key)(grant, routed("ax"))[GIT_CREDENTIAL_GRANT_ENV];
+    const value = taskGitCredentialEnv(config(), key)(grant, routed("docker"))[GIT_CREDENTIAL_GRANT_ENV];
     expect(readGitCredentialGrant(value, key)).toEqual(grant);
   });
 });
@@ -157,10 +113,10 @@ describe("2.9 callback base through the production wiring", () => {
   });
 
   it("createWorkerForQueue carries userAuth.gitCredentialEnv to the worker unchanged", () => {
-    const gitCredentialEnv = taskGitCredentialEnv(rollout(), randomBytes(32));
+    const gitCredentialEnv = taskGitCredentialEnv(config(), randomBytes(32));
     const worker = createWorkerForQueue({
       store: new InMemoryStore(),
-      config: rollout(),
+      config: config(),
       runner: {} as never,
       reporter: {} as never,
       workspaceProvider: {} as never,
@@ -174,16 +130,16 @@ describe("2.9 callback base through the production wiring", () => {
   it("the Docker worker uses the task callback base", async () => {
     const file = await parse("worker.ts");
     const [base] = find(file, property("proxyBaseUrl"));
-    expect(base?.initializer.getText()).toBe("runnerCallbackBaseUrl(this.config, executionTask)");
+    expect(base?.initializer.getText()).toBe("runnerCallbackBaseUrl(this.config)");
   });
 
   it("a Docker Session uses its task callback base (2.9 R5)", async () => {
     const file = await parse("session.ts");
     const [base] = find(file, property("proxyBaseUrl"));
-    expect(base?.initializer.getText()).toBe("runnerCallbackBaseUrl(this.config, task)");
-    // The shared launch input receives the Session's task before credential routing.
+    expect(base?.initializer.getText()).toBe("runnerCallbackBaseUrl(this.config)");
+    // Session provider resolution receives the token already scoped for this connection.
     const calls = find(file, (node): node is ts.CallExpression => ts.isCallExpression(node) && node.expression.getText() === "this.providerInput");
-    expect(calls.map((call) => call.arguments[0]?.getText())).toEqual(["task"]);
+    expect(calls.map((call) => call.arguments[0]?.getText())).toEqual(["proxyToken"]);
   });
 
   it("a retained Docker write task gets its git askpass URL from the deployment's address, at the use point", async () => {

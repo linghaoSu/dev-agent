@@ -7,9 +7,8 @@ import { createDockerLiveQuestionWorker } from "./runtime/docker/live-question-w
 import { startDockerLiveQuestionOwnerRecovery } from "./runtime/docker/live-question-recovery.ts";
 import { createCredentialResolverCache, resolveCredential } from "./credential-resolver.ts";
 import { createTaskLaunchGate } from "./task-launch-request.ts";
-import { createLaunchRunnerSupport, launchRouteConfig } from "./launch-runner-support.ts";
 import { createRunnerMergeRequestAutoFixDecider } from "./auto-fix-decider.ts";
-import { DEFAULT_RETENTION_CONFIG, deprecatedReviewViewEnv, effectiveReviewViewTtlDays, gitlabUserAuthConfigured, loadConfig, reviewViewHoverConfig } from "./config.ts";
+import { DEFAULT_RETENTION_CONFIG, deprecatedReviewViewEnv, effectiveReviewViewTtlDays, loadConfig, reviewViewHoverConfig } from "./config.ts";
 import { assertCredentialScopeConfig } from "./credential-injection.ts";
 import {
   createCopilotRouteProbe,
@@ -107,21 +106,12 @@ const reporter = new GitLabReporter(gitlabClient, config.publicBaseUrl);
 // there is exactly one place that reads the mode. `createServerApp` refuses to
 // start if a non-legacy deployment ever reaches it without one.
 const credentialResolverCache = createCredentialResolverCache();
-// Both launch paths check the same module handler registry before scheduling.
-const launchRunnerSupport = createLaunchRunnerSupport({
-  store,
-  routeConfig: () => launchRouteConfig(config),
-  handlers: () => taskHandlerRegistry,
-  consoleSessions: () => gitlabUserAuthConfigured(config),
-  log: (message) => deferredLogger.info(message),
-});
 const launchGate = createTaskLaunchGate({
   config,
   store,
   gitlab: gitlabClient,
   cache: credentialResolverCache,
   statusReporter: reporter,
-  runnerSupport: launchRunnerSupport,
 });
 const gitlabContextProvider = new GitLabContextProvider(gitlabClient, {
   botUsername: config.botUsername,
@@ -325,7 +315,6 @@ const modulePorts = createModulePorts({
   substrateChangeNoticeProject: substrateRuntime?.changeNoticeProject,
   userAuth,
   enqueue: (taskId) => queue.enqueue(taskId),
-  runnerSupport: launchRunnerSupport,
   gitlabBot: gitlabClient,
   // project-profile-design §2.5.2: one rate-limited bot client per rate, shared by every dependency scan and the
   // review's API change detection (P2-4; was the dependencyScanGitLab built here).
@@ -420,7 +409,6 @@ const app = await createServerApp({
   ...(privateReviewQuestions.docker ? { privateReviewQuestions: {
     questions: privateReviewQuestions.questions,
     docker: privateReviewQuestions.docker,
-    handlers: taskHandlerRegistry,
     expiresAt: () => new Date(Date.now() + effectiveReviewViewTtlDays(config.retention ?? DEFAULT_RETENTION_CONFIG) * 86_400_000),
   } } : {}),
   hoverDiffPostgres,

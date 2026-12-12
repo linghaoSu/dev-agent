@@ -196,7 +196,6 @@ export function reviewViewHoverLaneHandler(deps: ReviewViewHoverLaneDeps): LaneT
   return {
     kind: "lane",
     triggers: ["MR_REVIEW_VIEW_HOVER"],
-    backendSupport: () => ({ status: "supported" }),
     lane: "background",
     // Hover computation and pre-warm watch for cancellation (console cancel, head change); the on-demand diff never did.
     watchCancellation: (task) => !reviewViewDiffTaskPayloadOf(task.payload) || Boolean(deps.nativeViewDiff?.supports(task)),

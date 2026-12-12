@@ -1,9 +1,6 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { CODEX_EVIDENCE_MODEL } from "@ci-agent/runner/src/agents/codex.ts";
 
-import { launchRouteConfig } from "../../../launch-runner-support.ts";
-import { decideRunnerRoute, type RunnerRouteHandlers } from "../../../runner-route.ts";
-import type { AppConfig } from "../../../config.ts";
 import type { GitLabAccessPort } from "../../../ports/gitlab-access.ts";
 import type { TaskEnqueuePort } from "../../../ports/task-enqueue.ts";
 import type { CredentialResolution } from "../../../credential-resolver.ts";
@@ -28,8 +25,6 @@ export interface ReviewViewQuestionRoutesDeps {
   views: CurrentViewStore;
   questions: Pick<ReviewViewQuestionStore, "listForOwner">;
   docker?: CredentialQuestionAdmission;
-  config: Pick<AppConfig, "runnerBackend" | "axProjects">;
-  handlers: RunnerRouteHandlers;
   gitlab: Pick<GitLabAccessPort, "projectAccess"> & {
     asUser: (user: Parameters<GitLabAccessPort["asUser"]>[0]) =>
       Pick<ReturnType<GitLabAccessPort["asUser"]>, "getMergeRequest" | "getProject">;
@@ -105,11 +100,6 @@ export function registerReviewViewQuestionRoutes(app: FastifyInstance, deps: Rev
     }
   }
   async function planRoute(route: PrivateQuestionRoute, scope: AskScope) {
-    const decision = decideRunnerRoute(
-      { trigger: "SESSION_ASK", project: route.project, payload: {} },
-      launchRouteConfig(deps.config), deps.handlers,
-    );
-    if (decision.route !== "docker") return;
     return planCredential(deps.docker, route, scope);
   }
   const service = reviewViewQuestionService({

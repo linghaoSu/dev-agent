@@ -1717,7 +1717,7 @@ export class Worker {
             () => this.copilotCatalog(routableCredential?.credentialId),
             { store: this.store },
           ),
-          proxyBaseUrl: runnerCallbackBaseUrl(this.config, executionTask),
+          proxyBaseUrl: runnerCallbackBaseUrl(this.config),
           proxyTokenDeliveryCapability: proxyTokenCapability,
           taskProxyTokenExpected,
           loadCustomProvider: (credentialId: string) =>
@@ -2007,7 +2007,7 @@ export class Worker {
         const { projectPrompt } = await this.store.getProjectSettings(executionTask.project.id);
         const buildRunnerOptions = (taskForRun: Task, resumeSessionId?: string): BatchExecutionOptions => {
           const env: Record<string, string> = {
-            ...runnerEnvForTask(taskForRun, this.config, injection, false),
+            ...runnerEnvForTask(taskForRun, this.config, injection),
             ...actorEnvOverride,
             ...providerInjection.env,
             ...(historyMount ? { CODEX_HOME: path.posix.dirname(historyMount.destination) } : {}),

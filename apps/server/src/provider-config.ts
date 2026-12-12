@@ -20,12 +20,11 @@ import {
   type PreferenceScope,
   type ResolvedRunPreference,
 } from "./preference-resolver.ts";
-import type { AgentName, ProviderDegradedReason, TaskAuthCredentialSource, TaskPreferenceField, TaskPreferenceSource, TaskRunPreference, Task } from "@ci-agent/shared";
+import type { AgentName, ProviderDegradedReason, TaskAuthCredentialSource, TaskPreferenceField, TaskPreferenceSource, TaskRunPreference } from "@ci-agent/shared";
 import type { CredentialAttribution } from "./credential-attribution.ts";
 import { CREDENTIAL_SCOPE_RETRY_COUNT_KEY } from "./credential-scope.ts";
 import type { CredentialMethod } from "./store.ts";
 import type { AppConfig } from "./config.ts";
-import { savedRunnerRoute } from "./runner-route.ts";
 import { isAgentName } from "./default-agent.ts";
 import {
   CUSTOM_PROVIDER_METHODS,
@@ -311,7 +310,7 @@ export function providerConfigInput(
 ): ProviderConfigInput {
   return {
     providerAuthDir: config.providerAuthDir,
-    proxyBaseUrl: deploymentProxyBaseUrl(config),
+    proxyBaseUrl: runnerCallbackBaseUrl(config),
     // #82 P3-5: with the transitional switch off, launches must not carry the
     // static token either — `resolveProviderForLaunch` then degrades to the
     // native route with `proxy_token_unavailable` instead of producing runners
@@ -325,27 +324,10 @@ export function providerConfigInput(
 
 /**
  * `PROVIDER_PROXY_BASE_URL`, else `PUBLIC_BASE_URL`: the deployment's callback address. Used by Docker tasks and their
- * Sessions, by an AX main backend (RUNNER_BACKEND=ax), and by the console's provider checks. Only a rollout AX task and its
- * console Session (2.9 R5) use another one (runnerCallbackBaseUrl below).
+ * Sessions and provider checks.
  */
-function deploymentProxyBaseUrl(config: Pick<AppConfig, "publicBaseUrl">): string {
+export function runnerCallbackBaseUrl(config: Pick<AppConfig, "publicBaseUrl">): string {
   return (process.env.PROVIDER_PROXY_BASE_URL?.trim() || config.publicBaseUrl).replace(/\/$/, "");
-}
-
-/**
- * The base URL a task's run uses to call back into this server (/proxy/copilot, /proxy/gateway, /proxy/git-credential).
- * consolidation-plan-2026-11 2.9: a task routed to AX under the rollout (a Docker main backend with RUNNER_AX_PROJECTS)
- * runs in the cluster, where the Compose-internal PROVIDER_PROXY_BASE_URL does not resolve, so it uses PUBLIC_BASE_URL,
- * which the AX sandbox already reaches (plan downloads; it is the one host axProxyEnv's NO_PROXY lets past AX_HTTP_PROXY).
- * Docker tasks and an AX main backend (RUNNER_BACKEND=ax) keep the deployment's address. The route is read off the task's
- * own record (runner-route.ts savedRunnerRoute), the same one the worker ran it by.
- */
-export function runnerCallbackBaseUrl(
-  config: Pick<AppConfig, "publicBaseUrl" | "runnerBackend" | "axProjects">,
-  task: Pick<Task, "payload"> & Partial<Pick<Task, "runnerExecution">>,
-): string {
-  const rolloutAx = config.runnerBackend !== "ax" && (config.axProjects?.length ?? 0) > 0 && savedRunnerRoute(task) === "ax";
-  return rolloutAx ? config.publicBaseUrl.replace(/\/$/, "") : deploymentProxyBaseUrl(config);
 }
 
 export async function getProviderSelection(

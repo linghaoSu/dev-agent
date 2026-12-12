@@ -48,7 +48,6 @@ async function run(options: {
     triggers: ["PROFILE_HARVEST"],
     workspace: "platform",
     reportsToGitLab: false,
-    backendSupport: () => ({ status: "supported" }),
     prepare: async () => ({ state: { built: true } }),
     complete: async (ctx) => {
       await store.updateTaskIfStatusAndRunOwner(ctx.task.id, "RUNNING", ctx.runOwner, { status: "COMPLETED", completedAt: new Date().toISOString() });

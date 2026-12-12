@@ -220,7 +220,6 @@ export interface ModuleTaskHandlerDeps {
   store: TaskStore;
   hoverDiffPostgres?: PostgresReviewViewHoverDiffStore | undefined;
   config: AppConfig;
-  axProjectReferences?: boolean;
   /** project-profile-design §2.5.3：符号扫描检出消费方默认分支的快照（P2 待定 4：不是端口）。 */
   prepareDefaultBranchCheckout: ProfileDependencyScanDeps["prepareCheckout"];
   projectGoScan?: ProjectGoScanPort;
@@ -253,7 +252,7 @@ export interface ModuleTaskHandlerDeps {
  * 1.2 M8d-3 起审查视图生成；至此全部模块触发类型都由处理器认领。阶段一退出补做 X2 起各处理器的依赖在这里拼，index.ts 只交一份。
  */
 export function moduleTaskHandlers(deps: ModuleTaskHandlerDeps): TaskHandler[] {
-  const { store, config, testHooks, axProjectReferences = false } = deps;
+  const { store, config, testHooks } = deps;
   const hover = reviewViewHoverConfig(config);
   const hoverDiffs = hover ? fileReviewViewHoverDiffStore(hoverRootStorageArea(hover).dataRoot("diffs"), deps.hoverDiffPostgres) : undefined;
   return [
@@ -273,11 +272,10 @@ export function moduleTaskHandlers(deps: ModuleTaskHandlerDeps): TaskHandler[] {
       ...(testHooks?.computeHover ? { computeHover: testHooks.computeHover } : {}),
       ...(testHooks?.prewarmHover ? { prewarmHover: testHooks.prewarmHover } : {}),
     }),
-    changeNoticeTaskHandler({ store, config, axProjectReferences }),
+    changeNoticeTaskHandler({ store, config }),
     profileHarvestTaskHandler({
       store,
       config,
-      axProjectReferences,
       gitlab: deps.harvestGitLab,
       ...(deps.profileOutputFilter ? { outputFilter: deps.profileOutputFilter } : {}),
       tasks: deps.tasks,
