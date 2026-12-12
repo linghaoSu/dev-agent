@@ -217,7 +217,10 @@ const directoryFits = `(() => {
 })()`;
 
 const browserScript = String.raw`
-const scenario = new URLSearchParams(location.search).get("visual");
+// Directory and child links intentionally replace the query. Preserve the
+// fixture identity and completed navigation steps across full document loads.
+const scenario = new URLSearchParams(location.search).get("visual") || sessionStorage.visualScenario;
+sessionStorage.visualScenario = scenario;
 const find = (selector) => document.querySelector(selector);
 const byText = (selector, text) => [...document.querySelectorAll(selector)].find((item) => item.textContent.includes(text));
 async function waitFor(check, description) {
@@ -236,19 +239,23 @@ async function waitFor(check, description) {
       const ready = () => document.querySelectorAll(".group-setting-row").length >= 10
         && byText(".group-setting-row", "fe-review:vue-strict") && byText(".group-setting-row", "fe-claude")
         && byText(".group-setting-row", "Codex 默认模型") && find(".group-children");
-      if (scenario !== "group-edit") {
+      if (scenario !== "group-edit" && !sessionStorage.groupStep) {
         const folder = () => byText(".project-table-group button", "ndx / frontend-engineering");
         await waitFor(folder, "Directory did not render namespace");
+        sessionStorage.groupStep = "parent";
         folder().parentElement.querySelector("a").click();
       }
-      await waitFor(ready, "Group details did not load");
-      if (new URLSearchParams(location.search).get("scope") !== "group:" + target ||
-          find(".topbar h1").textContent !== "frontend-engineering · 群组设置" ||
-          find(".target-picker, #project-connection") || document.querySelectorAll(".group-children a").length !== 2 ||
-          byText(".group-children", "internal") || byText(".group-children", "design-system")) {
-        throw new Error("Incorrect group scope, connection form or children");
-      }
+      const checkParent = async () => {
+        await waitFor(ready, "Group details did not load");
+        if (new URLSearchParams(location.search).get("scope") !== "group:" + target ||
+            find(".topbar h1").textContent !== "frontend-engineering · 群组设置" ||
+            find(".target-picker, #project-connection") || document.querySelectorAll(".group-children a").length !== 2 ||
+            byText(".group-children", "internal") || byText(".group-children", "design-system")) {
+          throw new Error("Incorrect group scope, connection form or children");
+        }
+      };
       if (scenario === "group-edit") {
+        await checkParent();
         const draft = () => find('[data-skill-slot="review"].skill-slot-focus select');
         await waitFor(() => draft()?.checkVisibility() && draft().value === "fe-review:ts-review",
           "Group skill link should focus and prefill a draft");
@@ -261,15 +268,23 @@ async function waitFor(check, description) {
         find('[data-testid="run-preference-save"]').click();
         await waitFor(() => byText(".group-setting-row", "Claude Code 默认模型"), "Saved source was not refreshed");
       } else {
-        find(".group-inheritance summary").click();
-        if (find(".group-inheritance a")?.textContent !== "ndx") throw new Error("Missing ancestor");
-        byText(".group-children a", "vue-cli-plugins").click();
-        await waitFor(() => find("#group-title")?.textContent === "vue-cli-plugins" &&
-          find('[data-testid="run-preference-save"]')?.disabled && find(".run-pref-note.err"),
-          "Restricted child group allowed writes");
-        if (find(".group-children") || byText(".group-setting-row", "fe-claude")) throw new Error("Stale group data");
-        history.back();
-        await waitFor(ready, "Back did not restore parent scope");
+        if (sessionStorage.groupStep === "parent") {
+          await checkParent();
+          find(".group-inheritance summary").click();
+          if (find(".group-inheritance a")?.textContent !== "ndx") throw new Error("Missing ancestor");
+          sessionStorage.groupStep = "child";
+          byText(".group-children a", "vue-cli-plugins").click();
+        }
+        if (sessionStorage.groupStep === "child") {
+          await waitFor(() => find("#group-title")?.textContent === "vue-cli-plugins" &&
+            find('[data-testid="run-preference-save"]')?.disabled && find(".run-pref-note.err"),
+            "Restricted child group allowed writes");
+          if (find(".group-children") || byText(".group-setting-row", "fe-claude")) throw new Error("Stale group data");
+          sessionStorage.groupStep = "return";
+          history.back();
+        }
+        if (sessionStorage.groupStep !== "return") throw new Error("Group navigation did not finish");
+        await checkParent();
         if (find(".group-inheritance").open || find(".group-editor[open]")) throw new Error("Stale settings editor");
         document.activeElement?.blur();
         find(".view-scroll").scrollTop = 0;
@@ -374,6 +389,7 @@ async function waitFor(check, description) {
   } catch (error) {
     const state = {
       route: location.pathname, ready: document.readyState, mounted: Boolean(find("#root > *")),
+      groupStep: sessionStorage.groupStep, groupTitle: find("#group-title")?.textContent,
       directory: Boolean(find(".project-directory")), rows: document.querySelectorAll(".project-tree tbody th[scope=row]").length,
       dialog: Boolean(find("dialog[open]")), alert: Boolean(find('[role="alert"]')),
     };

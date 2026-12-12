@@ -5105,7 +5105,11 @@ a.actor-badge:hover .actor-name {
 .group-crumbs { display: flex; min-width: 0; color: var(--text-muted); }
 .group-crumbs a, .group-crumbs + h1 { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .group-crumbs a::after { content: "›"; margin-inline: 8px; }
-.group-settings { min-width: 0; overflow-wrap: anywhere; }
+.group-settings {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px;
+  min-width: 0; max-width: calc(1040px - 2 * var(--workspace-inset));
+  line-height: 1.55; overflow-wrap: anywhere;
+}
 .group-settings > header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; padding: 4px 0 10px; }
 .group-settings h2 { font-size: 20px; }
 .group-settings > header p { width: 100%; margin-top: 3px; }
@@ -5113,8 +5117,8 @@ a.actor-badge:hover .actor-name {
   font-size: 12px; color: var(--text-muted);
 }
 .group-settings > header button { min-height: 18px; padding: 0 4px; vertical-align: middle; }
-.group-settings > section { padding-block: 12px; }
-.group-settings > section > h3 { margin-bottom: 8px; font-size: 14px; line-height: 1.4; }
+.group-settings > section { min-width: 0; padding: 20px; }
+.group-settings > section > h3 { margin-bottom: 12px; font-size: 15px; font-weight: 650; letter-spacing: -.01em; }
 .group-settings > section > p { margin: 4px 0 8px; }
 .group-settings summary { cursor: pointer; }
 .group-inheritance { margin-bottom: 14px; }
@@ -5134,6 +5138,7 @@ a.actor-badge:hover .actor-name {
 .group-editor > .settings-section, .group-editor > .settings-card { min-width: 0; padding: 12px 0 18px; }
 .group-children a { display: flex; width: fit-content; align-items: center; gap: 6px; min-height: 30px; }
 @media (max-width: 900px) {
+  .group-settings { gap: 16px; }
   .group-crumbs { display: none; }
   .group-settings .settings-label { flex-wrap: wrap; gap: 6px; }
   .group-settings .settings-label p { flex-basis: 100%; }

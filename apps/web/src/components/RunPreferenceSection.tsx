@@ -406,13 +406,14 @@ export function RunPreferenceSection({
     />
   );
   if (scope.kind !== "group" || !view) return form;
-  const agent = effective?.defaultAgent.value;
+  const agent = effective?.groupPathMissing && effective.layeredPreferenceEffective
+    ? undefined : effective?.defaultAgent.value;
   const source = (from: PreferenceSource) => from.scopeKind === "group" && from.scopeRef === scope.ref
-    ? "本群组" : sourceLabel(from);
+    ? "来源为本群组" : "来源为" + sourceLabel(from);
   const rows: GroupRow[] = [{
     label: "默认 Agent", value: agent ? labelForAgent(agent) : "无法确认生效偏好",
     source: !view.layeredPreferenceEffective ? "未启用分层偏好，仅使用系统设置"
-      : effective ? source(effective.defaultAgent.source) : "展开查看已保存的设置",
+      : agent && effective ? source(effective.defaultAgent.source) : "展开查看已保存的设置",
   }];
   if (agent) {
     const model = effective?.perAgent[agent]?.model;

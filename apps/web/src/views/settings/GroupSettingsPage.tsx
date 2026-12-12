@@ -65,7 +65,7 @@ function ChildGroups({ path }: { path: string }) {
 export function GroupSettingsPage({ path }: { path: string }) {
   const { gitlabUserId, overview, runnersRefreshToken, skillRegistryEnabled, onUnauthorized } = useSettingsContext();
   const [params] = useSearchParams();
-  const { state } = useLocation();
+  const { state, hash } = useLocation();
   const [revision, setRevision] = useState(0);
   const [copyStatus, setCopyStatus] = useState("");
   const auth = onUnauthorized ? { onUnauthorized } : {};
@@ -93,7 +93,8 @@ export function GroupSettingsPage({ path }: { path: string }) {
         opencodeCatalog={overview?.agents.find(agent => agent.agent === "opencode")?.catalog?.models} {...auth} />
       <ReviewViewSettingSection scope="group" groupPath={path} compact {...auth} />
       <ReviewAutoResolveSettingSection scope="group" groupPath={path} {...auth} />
-      {skillRegistryEnabled && <SkillBindingSection scope={scope} scopeLabel={path} {...skillBindingFocus(params)} {...auth} />}
+      {skillRegistryEnabled && <SkillBindingSection scope={scope} scopeLabel={path} openBinding={hash === "#skill-binding"}
+        {...skillBindingFocus(params)} {...auth} />}
       <ReviewViewIgnoreRulesSection scope={{ kind: "group", groupPath: path }} {...auth} />
     </section>
     <section>

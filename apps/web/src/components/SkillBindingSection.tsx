@@ -253,6 +253,7 @@ export function SkillBindingSection({
   scopeLabel,
   onUnauthorized,
   focusSlot,
+  openBinding,
   prefillSkill,
 }: {
   scope: SkillBindingScope;
@@ -260,6 +261,7 @@ export function SkillBindingSection({
   onUnauthorized?: (error: unknown) => void;
   /** A slot id (or `extra` for on-demand skills) to scroll to and highlight, from a skill package's "where bound" link. */
   focusSlot?: string;
+  openBinding?: boolean;
   /** `<package>:<skill>` to put in `focusSlot` as an unsaved draft; nothing is saved until the user saves. */
   prefillSkill?: string;
 }) {
@@ -733,8 +735,10 @@ export function SkillBindingSection({
   );
   if (scope.kind !== "group" || !view) return editor;
   const review = view.slots.find(slot => slot.role === "review")?.effective;
-  return <GroupEditor expanded={Boolean(focusSlot)} rows={[{
+  return <GroupEditor expanded={Boolean(focusSlot || openBinding)} rows={[{
     label: "评审方法（评审槽位）", value: review ? slotValueLabel(review) : "通用方法",
-    source: review ? layerLabel(review.scopeKind, review.scopeRef) : "查看全部槽位技能",
+    source: !review ? "查看全部槽位技能" : review.scopeKind === "group"
+      ? (review.scopeRef === scope.ref ? "来源为本群组" : "来源为群组 " + (review.scopeRef ?? ""))
+      : "来源为" + layerLabel(review.scopeKind, review.scopeRef),
   }]}>{editor}</GroupEditor>;
 }

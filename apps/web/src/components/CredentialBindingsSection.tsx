@@ -400,7 +400,7 @@ export function CredentialBindingsSection({
     return { label: labelForAgent(runner) + " 凭证", value: current?.label ?? (hasBindings ? "本群组暂无可用凭证" : "本群组未绑定"),
       source: current ? "本群组 · @" + current.ownerUsername : "按上级群组和系统路由查找" };
   });
-  return <GroupEditor rows={rows}>{editor}</GroupEditor>;
+  return <GroupEditor expanded={Boolean(mapping || success || error || credentialsError)} rows={rows}>{editor}</GroupEditor>;
 }
 
 function ModelMappingDialog({

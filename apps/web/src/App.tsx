@@ -595,10 +595,11 @@ export function App() {
     if (project.id > 0 && !recentProjects.some((item) => item.id === project.id)) recentProjects.push(project);
     if (recentProjects.length === 3) break;
   }
+  const projectSection = activeView === "profile" || groupPath !== null;
   const renderNavItem = (item: typeof navItems[number]) => (
     <NavLink
-      aria-current={item.to === "/projects" && activeView === "profile" ? "page" : undefined}
-      className={({ isActive }) => (isActive || (item.to === "/projects" && activeView === "profile") ? "nav-item active" : "nav-item")}
+      aria-current={item.to === "/projects" && projectSection ? "page" : undefined}
+      className={({ isActive }) => (isActive || (item.to === "/projects" && projectSection) ? "nav-item active" : "nav-item")}
       key={item.to}
       to={{ pathname: item.to, search: location.search }}
     >
