@@ -113,8 +113,7 @@ jobs:
       - name: Prepare console visual evidence
         if: env.RUN_PRODUCT == 'true'
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+          bash scripts/github-install-ubuntu-packages.sh --no-install-recommends fonts-noto-cjk
           fc-match --format='%{family}\n' 'sans-serif:lang=zh-cn'
           mkdir -p "$RUNNER_TEMP/console-visual-artifacts"
           printf 'CONSOLE_VISUAL_ARTIFACTS=%s\n' "$RUNNER_TEMP/console-visual-artifacts" >> "$GITHUB_ENV"
@@ -190,7 +189,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
         if: env.RUN_PRODUCT == 'true'
-      - run: sudo apt-get update && sudo apt-get install -y nginx
+      - run: bash scripts/github-install-ubuntu-packages.sh nginx
         if: env.RUN_PRODUCT == 'true'
       - run: node scripts/test-substrate-review-ingress.mjs
         if: env.RUN_PRODUCT == 'true'
