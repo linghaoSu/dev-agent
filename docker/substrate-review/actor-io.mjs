@@ -73,3 +73,13 @@ export async function atomicReceipt(path, value) {
   await writeFile(tmp, JSON.stringify(value), { mode: 0o400 });
   await rename(tmp, path);
 }
+
+export function validViewRound(round) {
+  if (typeof round?.viewId !== "string" || !round.viewId || round.viewId.length > 128
+    || typeof round.attempt !== "string" || !/^[A-Za-z0-9_-]{1,50}$/.test(round.attempt)
+    || !round.files || typeof round.files !== "object" || Array.isArray(round.files)) return false;
+  const paths = /^(?:(?:diff-manifest|context|previous|plan-manifest)\.json|groups\/[A-Za-z0-9_-]{1,128}\/(?:diff-manifest|context)\.json)$/;
+  const files = Object.entries(round.files);
+  return files.length <= 8 && Buffer.byteLength(JSON.stringify(round.files)) <= 768 * 1024
+    && files.every(([name, content]) => paths.test(name) && typeof content === "string" && content.length <= 512 * 1024);
+}
