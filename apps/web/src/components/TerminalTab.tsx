@@ -218,7 +218,10 @@ export function TerminalTab({
         setMutationError(null);
       }
     } catch {
-      // Keep mutations disabled until a read confirms the current Session.
+      if (currentSessionIdentity.current === sessionIdentity) {
+        setNeedsRefresh(true);
+        setMutationError("未能确认当前会话状态，请先刷新状态，再重试操作。");
+      }
     } finally {
       if (currentSessionIdentity.current === sessionIdentity) setRefreshing(false);
     }
@@ -299,6 +302,7 @@ export function TerminalTab({
       ) : null}
 
       {state === "open" ? <TerminalPanel key={session?.id} frameless selectedTask={task ?? selectedTask} showTerminal oauth={oauth}
+        onDisconnect={() => void refreshSessionState()}
         resizeOnConnect={freshDetail?.sessionTerminalResize || confirmedResizeIdentity === identity}
         onResizeConfirmed={() => {
           if (session?.id && !otherOwner && currentIdentity.current === identity) onResizeConfirmed?.(identity);

@@ -58,6 +58,8 @@ For Docker with OAuth, an isolated temporary runner container is started only on
 - bot credentials such as `GITLAB_FE_PR_TOKEN` do not exist in the session environment;
 - the container and the askpass are deleted together when the session closes.
 
+When a connection drops, the Terminal tab refreshes the session status. Reconnect manually if the session is still open. An expired session shows as closed.
+
 A session lasts at most two hours. An AX session using a session-scoped Copilot or custom model gateway can keep its process when the same GitLab account refreshes OAuth and retains Developer access. Other signed-in sessions terminate when the original OAuth access token expires. After signing in again, use `/session open` to create a new session.
 
 The two-hour window starts when you open the session, and reconnecting does not extend it.

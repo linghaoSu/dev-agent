@@ -31,6 +31,8 @@ Docker 配合 OAuth 时，首次 attach 才启动独立的临时 runner 容器�
 - Session 环境不存在 `GITLAB_FE_PR_TOKEN` 等 bot 凭据；
 - 容器和 askpass 随 Session 关闭一并删除。
 
+连接断开时，「终端」会刷新服务端会话状态。仍开启的会话可以手动重连，已到期的会话显示为已关闭。
+
 会话最长两小时。使用会话专用 Copilot 或自定义模型网关的 AX 会话，可以在同一 GitLab 账号刷新 OAuth 且仍有 Developer 或更高权限时继续使用原进程。其他已登录会话在最初的 OAuth access token 到期时结束。重新登录后使用 `/session open` 创建新会话。
 
 两小时从开启会话起算，重新连接不会延长会话有效期。
