@@ -519,7 +519,9 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
     let idleFrames: string[] | undefined;
     let replaySocket: { send(data: string): void } | undefined;
     let dockerConfirmation: { send(data: string): void } | undefined;
+    let lastRoute = "starting Chromium";
     const server = createServer((req, res) => {
+      lastRoute = req.url?.split("?")[0] ?? "unknown";
       switch (req.url) {
         case "/idle-warning":
         case "/idle-confirm":
@@ -617,6 +619,9 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
         if (connection === 4 && idleFrames) {
           if (packet.type === "input" && /^\x1b\[\d+;\d+R$/.test(packet.data)) {
             idleFrames.push("cursor-reply");
+            // The browser may reconnect as soon as it sees this prompt. Only
+            // publish it once the server has observed the emulated TUI reply.
+            socket.send(JSON.stringify({ type: "data", data: "\rnative resized prompt> " }));
             return;
           }
           idleFrames.push(packet.type);
@@ -626,12 +631,11 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
           socket.send(JSON.stringify({ type: "resized", sequence, cols, rows }));
           acknowledgedConnections.add(connection);
           if (connection === 4) {
-            const prompt = rows < (nativeGeometry[0]?.rows ?? rows) ? "native resized prompt>" : "native fixture prompt>";
             nativeGeometry.push({ cols, rows });
             // Reproduce a TUI querying the cursor after a resize. xterm answers
             // through onData even when the user hasn't pressed any keys.
-            const query = idleFrames ? "\x1b[6n" : "";
-            socket.send(JSON.stringify({ type: "data", data: `\x1b[${rows};1H${prompt} ${query}` }));
+            const output = idleFrames ? "\x1b[6n" : "native fixture prompt> ";
+            socket.send(JSON.stringify({ type: "data", data: `\x1b[${rows};1H${output}` }));
           }
         } else if (connection === 9 && packet.type === "select-completed-turn") {
           dockerTurnPackets.push(packet);
@@ -658,6 +662,7 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("No fixture socket");
     const child = spawn(browser!, ["--headless", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
+      "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows",
       "--no-first-run", "--window-size=1360,1000", `--user-data-dir=${profile}`, `http://127.0.0.1:${address.port}/`],
     { stdio: "ignore" });
     const browserClosed = once(child, "close");
@@ -666,7 +671,11 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
       const observed = await Promise.race([
         result,
         browserClosed.then(([code]) => { throw new Error(`Chromium exited early (${code})`); }),
-        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No browser layout receipt")), 30_000); }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("No browser layout receipt " + JSON.stringify({
+            lastRoute, connectionCount, nativeGeometry, idleFrames, acknowledgements: [...acknowledgedConnections],
+          }))), 30_000);
+        }),
       ]);
       console.log("Task detail WebTTY browser receipt", { ...(observed as object), resizeRequests, acknowledgedConnections: [...acknowledgedConnections] });
       expect(observed).toMatchObject({
