@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildReviewActorTemplate, matchesReviewActorTemplate } from "../apps/server/src/runtime/substrate/review-template.ts";
+import { buildRebaseActorTemplate, buildReviewActorTemplate, matchesReviewActorTemplate } from "../apps/server/src/runtime/substrate/review-template.ts";
 import { loadSubstrateControlServiceDefinition, type SubstrateActorTemplateSpec } from "../packages/runner/src/substrate/control.ts";
 
 const pinned = (name: string, hash: string) => `ghcr.io/example/${name}@sha256:${hash.repeat(64)}`;
@@ -100,4 +100,17 @@ describe("Substrate review ActorTemplate", () => {
     expect(() => buildReviewActorTemplate({ ...input, playwright: { image: pinned("browser", "d"), previewOrigin: "http://preview.example.invalid" } }))
       .toThrow("exact HTTPS preview");
   });
+});
+
+it("isolates the trusted rebase producer from all coding and preview workloads", () => {
+  const image = pinned("rebase", "e");
+  const { template } = buildRebaseActorTemplate(input, image);
+  const create = loadSubstrateControlServiceDefinition().CreateActorTemplate!;
+  const wire = create.requestDeserialize(create.requestSerialize({ actorTemplate: template })) as { actorTemplate: SubstrateActorTemplateSpec };
+  expect(matchesReviewActorTemplate(wire.actorTemplate, template)).toBe(true);
+  expect(template.containers).toHaveLength(1);
+  expect(template.containers[0]).toMatchObject({ name: "management", image });
+  expect(template.volumes.map(volume => volume.name).sort()).toEqual(["manager-key", "trust"]);
+  expect(template.containers[0]?.volumeMounts.map(volume => volume.name).sort()).toEqual(["manager-key", "trust"]);
+  expect(() => buildRebaseActorTemplate(input, input.images.manager)).toThrow("dedicated");
 });

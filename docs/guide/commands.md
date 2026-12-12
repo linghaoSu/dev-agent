@@ -141,6 +141,8 @@ An incremental re-review falls back to full review when a changed JSON file is o
 
 Rebases the source branch onto the target branch, resolves conflicts, and pushes. No plan approval needed. Only `--no-inherit-context` and `--agent` are accepted; any other content is an error. The author of existing commits is preserved, while commits newly created or rewritten in this run use the current task identity.
 
+On deployments using the native Substrate rebase manager, use a same-project MR with a linear source history. A dedicated Git process rebases against the pinned target. The server uses your GitLab authorization to update the source only if both branches still match. A merge commit in the source-only history, a rebase conflict, or a moved branch stops publication. Resolve conflicts on your branch before retrying.
+
 On AX, sign in with a GitLab account that can push to the source branch. Dev Agent records the target commit when it accepts the command. It publishes the rebase only while the source and target revisions still match. If either branch moves before publication, run the command again against the updated branches.
 
 ### `/plan`

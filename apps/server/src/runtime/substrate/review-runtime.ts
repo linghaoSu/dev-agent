@@ -21,7 +21,7 @@ import { buildViewDiffActorTemplate } from "./view-diff-template.ts";
 import { SubstrateReviewIndexDispatcher } from "./review-index-dispatch.ts";
 import { SubstrateReviewIndexReceipts } from "./review-index-receipt.ts";
 import { isNativeDirectMr } from "./direct-implementation.ts";
-import { buildReviewActorTemplate, matchesReviewActorTemplate } from "./review-template.ts";
+import { buildRebaseActorTemplate, buildReviewActorTemplate, matchesReviewActorTemplate } from "./review-template.ts";
 
 type Control = Pick<SubstrateControlClient, "getActorTemplate" | "createActorTemplate">;
 
@@ -81,6 +81,7 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
   const { gitlabOrigin, reviewOrigin, rules } = reviewEgressSettings(plain, gitlabBaseUrl);
   const plainTemplate = { atespace, ...plain, reviewOrigin };
   const baseTemplate = buildReviewActorTemplate(plainTemplate);
+  const rebase = review.rebaseManagerImage && buildRebaseActorTemplate(plainTemplate, review.rebaseManagerImage);
   if (playwright && images.codex.split("@")[1] === playwright.codexImage.split("@")[1]) {
     throw new Error("Substrate Playwright requires a separately pinned Codex image with the browser client");
   }
@@ -99,6 +100,13 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
   return {
     gitlabOrigin,
     plan: async (task: Task | undefined, prior: { templateVersion: string } | undefined, signal: AbortSignal) => {
+      if (task?.trigger === "CI_REBASE") {
+        if (!rebase || (prior && prior.templateVersion !== rebase.templateVersion)) {
+          throw new Error("Native rebase requires its original trusted template");
+        }
+        await ensureActorTemplate(control, rebase.template, signal);
+        return { atespace, actorTemplate: rebase.template.metadata, templateVersion: rebase.templateVersion, rules };
+      }
       const gateway = task?.agent === "claude"
         ? review.claude && "claude-apikey"
         : review.model.provider === "codex-native-oauth" ? "codex-native-oauth" : undefined;
@@ -190,6 +198,7 @@ export async function loadSubstrateRuntime(input: {
     const dispatcher = review ? new SubstrateReviewDispatcher({
       project: review.project, gitlab: input.gitlab, runs, actors, receipts: new SubstrateReviewReceipts(input.db),
       modelProvider: review.model.provider, allowMrFixPlan: review.allowMrFixPlan, allowIssuePlan: review.allowIssuePlan,
+      allowRebase: review.rebaseManagerImage !== undefined,
       allowApprovedMrImplementation: review.approvedMrImplementation !== undefined,
       allowApprovedIssueImplementation: review.approvedIssueImplementation !== undefined,
       allowUpdatedReview: review.allowUpdatedReview,
