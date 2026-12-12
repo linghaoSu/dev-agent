@@ -84,13 +84,17 @@ async function waitForCheckout(input) {
   }, signal);
 }
 
-function approvedImplementation(input) {
-  return input.outputKind === "approved-mr-implementation" || input.outputKind === "approved-issue-implementation";
+function directImplementation(input) {
+  return input.outputKind === "direct-mr-implementation" || input.outputKind === "direct-issue-implementation";
+}
+
+function implementationInput(input) {
+  return directImplementation(input) || input.outputKind === "approved-mr-implementation" || input.outputKind === "approved-issue-implementation";
 }
 
 function validateReceipt(receipt, input, digest) {
   if (receipt.runId !== input.runId || receipt.targetSha !== input.targetSha || receipt.promptDigest !== digest
-    || (receipt.implementation === true) !== approvedImplementation(input)) {
+    || (receipt.implementation === true) !== implementationInput(input)) {
     throw new Error("Runner receipt does not match review input");
   }
 }
@@ -202,7 +206,7 @@ async function runReview(input, token) {
   const { runId, targetSha, prompt } = input;
   const runUrl = `${runnerUrl}/runs/${runId}`;
   const digest = createHash("sha256").update(prompt).digest("hex");
-  const body = { targetSha, prompt, ...(approvedImplementation(input) ? { implementation: true } : {}) };
+  const body = { targetSha, prompt, ...(implementationInput(input) ? { implementation: true } : {}) };
   if (Buffer.byteLength(JSON.stringify(body)) > 1024 * 1024) throw new Error("Review input exceeds Runner request limit");
   const start = { method: "PUT", body, token, codeOnly: true };
   const status = await poll(() => request(runUrl, { ...start, signal, allowedStatus: browserPending }), signal);
@@ -229,7 +233,7 @@ async function runReview(input, token) {
   if (saved.state !== "exited" || saved.exitCode !== 0) return { targetSha, status: "failed",
     ...(Number.isInteger(saved.exitCode) && saved.exitCode > 0 && saved.exitCode <= 255 ? { exitCode: saved.exitCode } : {}) };
 
-  if (approvedImplementation(input)) {
+  if (implementationInput(input)) {
     const answer = (await readSmall(`${output}/answer/final.txt`, 128 * 1024)).trim();
     if (!answer.startsWith("实施候选已准备:")) return { targetSha, status: "failed" };
     return implementationCandidate(input, saved, terminal);
@@ -294,8 +298,8 @@ try {
   const token = rebaseRole ? undefined : await provisionToken();
   const input = await discoverReview(origin, signal);
   const rebase = input.outputKind === "rebase";
-  const implementation = approvedImplementation(input);
-  const issue = input.outputKind === "issue-plan" || input.outputKind === "approved-issue-implementation";
+  const implementation = implementationInput(input);
+  const issue = input.outputKind === "direct-issue-implementation" || input.outputKind === "issue-plan" || input.outputKind === "approved-issue-implementation";
   if (rebaseRole !== rebase || (rebase && (input.workspaceKind !== undefined || input.approvedPlan !== undefined))
     || (input.reviewMode !== undefined && input.reviewMode !== "updated")
     || (input.outputKind !== undefined && input.outputKind !== "public-answer" && input.outputKind !== "mr-fix-plan" && !issue && !implementation && !rebase
@@ -311,9 +315,10 @@ try {
     || (input.outputKind !== undefined && input.reviewMode !== undefined)
     || (issue ? !Number.isSafeInteger(input.issueIid) || input.issueIid <= 0 || input.baseSha !== input.targetSha : input.issueIid !== undefined)
     || (implementation && (input.workspaceKind !== undefined || input.baseSha !== input.targetSha
-      || !/^[a-f0-9]{40}$/.test(input.targetSha) || typeof input.approvedPlan?.artifactId !== "string"
+      || !/^[a-f0-9]{40}$/.test(input.targetSha) || (directImplementation(input) ? input.approvedPlan !== undefined
+        : typeof input.approvedPlan?.artifactId !== "string"
       || !input.approvedPlan.artifactId || input.approvedPlan.artifactId.length > 128
-      || !/^[a-f0-9]{64}$/.test(input.approvedPlan?.planHash ?? "")
+      || !/^[a-f0-9]{64}$/.test(input.approvedPlan?.planHash ?? ""))
       || (issue ? input.sourceBranch !== undefined : typeof input.sourceBranch !== "string" || !input.sourceBranch)))
     || (!implementation && !rebase && (input.approvedPlan !== undefined || input.sourceBranch !== undefined))) throw new Error("Invalid manager input");
   const key = await managerPrivateKey();

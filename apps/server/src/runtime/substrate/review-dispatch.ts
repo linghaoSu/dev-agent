@@ -9,6 +9,7 @@ import type { ProjectReferenceInput } from "../../ports/project-platform-input.t
 import type { ActorRun, ActorRunStore } from "./actor-run-store.ts";
 import type { ActorRunPlan, SubstrateActorService } from "./actor-service.ts";
 import type { SubstrateReviewIndexDispatcher } from "./review-index-dispatch.ts";
+import { directWriteBinding, isNativeDirectMr } from "./direct-implementation.ts";
 import { nativeApprovalBinding } from "./approved-implementation.ts";
 import type { SubstrateGitCandidate } from "./git-candidate.ts";
 import type { SubstrateReviewInput, SubstrateReviewReceipts, SubstrateReviewResult } from "./review-receipt.ts";
@@ -131,13 +132,13 @@ export class SubstrateReviewDispatcher {
 
   requiresApprovedMrImplementation(task: SubstrateReviewScope): boolean {
     return this.deps.allowApprovedMrImplementation === true && this.modelProvider === "codex-native-oauth"
-      && task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" && task.agent === "codex"
+      && (task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" || isNativeDirectMr(task)) && task.agent === "codex"
       && task.project.id === this.deps.project.id && task.project.pathWithNamespace === this.deps.project.pathWithNamespace;
   }
 
   requiresApprovedIssueImplementation(task: SubstrateReviewScope): boolean {
     return this.deps.allowApprovedIssueImplementation === true && this.modelProvider === "codex-native-oauth"
-      && task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION" && task.agent === "codex"
+      && (task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION" || task.trigger === "ISSUE_PLANNED_IMPLEMENTATION") && task.agent === "codex"
       && task.project.id === this.deps.project.id && task.project.pathWithNamespace === this.deps.project.pathWithNamespace;
   }
 
@@ -161,7 +162,8 @@ export class SubstrateReviewDispatcher {
     const approvedIssue = this.requiresApprovedIssueImplementation(task);
     const directApprovedIssue = approvedIssue && task.issue && !task.mergeRequest
       && this.deps.gitlab.getIssue && this.deps.gitlab.getBranchHeadSha
-      && typeof task.approvalActor?.gitlabUserId === "number" && this.deps.receipts.gitCandidate;
+      && typeof (task.trigger === "ISSUE_PLANNED_IMPLEMENTATION" ? task.triggerActor : task.approvalActor)?.gitlabUserId === "number"
+      && this.deps.receipts.gitCandidate;
     const directApprovedMr = approvedMr && task.mergeRequest && task.headSha?.length === 40 && task.generation !== undefined
       && typeof task.approvalActor?.gitlabUserId === "number" && this.deps.receipts.gitCandidate
       && (!task.mergeRequest.sourceProject || (task.mergeRequest.sourceProject.id === task.project.id
@@ -202,7 +204,9 @@ export class SubstrateReviewDispatcher {
     const approvedMr = this.requiresApprovedMrImplementation(task);
     const approvedIssue = this.requiresApprovedIssueImplementation(task);
     const writesCandidate = approvedMr || approvedIssue;
-    const outputKind = task.trigger === "SESSION_ASK" ? "public-answer" : approvedMr ? "approved-mr-implementation" : approvedIssue ? "approved-issue-implementation" : substratePlanKind(task);
+    const direct = isNativeDirectMr(task) || task.trigger === "ISSUE_PLANNED_IMPLEMENTATION";
+    const outputKind = task.trigger === "SESSION_ASK" ? "public-answer" : direct ? (approvedMr ? "direct-mr-implementation" : "direct-issue-implementation")
+      : approvedMr ? "approved-mr-implementation" : approvedIssue ? "approved-issue-implementation" : substratePlanKind(task);
     const issuePlan = outputKind === "issue-plan" || approvedIssue;
     const notice = task.trigger === "PROFILE_CHANGE_NOTICE";
     await assertClaim();
@@ -227,7 +231,7 @@ export class SubstrateReviewDispatcher {
       const skillPackages = await readSkills?.();
       staged = { baseSha: approvedMr ? task.headSha : gitlabBase, targetBranch, targetSha: task.headSha, repositoryUrl, prompt: promptText,
         ...(skillPackages ? { skillPackages } : {}),
-        ...(writesCandidate ? { approvedPlan: nativeApprovalBinding(task) } : {}),
+        ...(direct ? directWriteBinding(task) : writesCandidate ? { approvedPlan: nativeApprovalBinding(task) } : {}),
         ...(approvedMr ? { sourceBranch: task.mergeRequest!.sourceBranch } : {}),
         ...(outputKind ? { outputKind } : {}), ...(issuePlan ? { issueIid: task.issue!.iid } : {}),
         ...(task.trigger === "MR_UPDATED_REVIEW" ? { reviewMode: "updated" as const } : {}),

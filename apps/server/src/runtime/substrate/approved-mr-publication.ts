@@ -3,13 +3,13 @@ import type { Task } from "@ci-agent/shared";
 import { isPinnedSubstrateReview } from "../../runner-route.ts";
 import type { TaskStore } from "../../store.ts";
 import type { PublishVerifiedRebaseInput, WorkspaceProvider } from "../../workspace.ts";
-import { loadSubstrateApprovedImplementation, nativeApprovalBinding } from "./approved-implementation.ts";
+import { loadPublicationScope, publicationBinding } from "./direct-implementation.ts";
 import { withVerifiedSubstrateGitCandidate, type SubstrateGitCandidate } from "./git-candidate.ts";
 import { SubstratePublicationPending } from "./publication-pending.ts";
 
 const key = "substrateApprovedMrPublication";
 const sha = /^[a-f0-9]{40}$/;
-type Store = Parameters<typeof loadSubstrateApprovedImplementation>[0] & Pick<TaskStore, "setTaskPayloadKeyIfStatus">;
+type Store = Parameters<typeof loadPublicationScope>[0] & Pick<TaskStore, "setTaskPayloadKeyIfStatus">;
 type Auth = PublishVerifiedRebaseInput["auth"] & { name: string; email: string };
 
 interface ApprovedMrPublisherDeps {
@@ -22,13 +22,11 @@ interface ApprovedMrPublisherDeps {
 export function readPublishedSubstrateApprovedMr(task: Task) {
   const intent = (task.payload as Record<string, unknown> | undefined)?.[key] as Record<string, unknown> | undefined;
   if (!intent || intent.published !== true || typeof intent.headSha !== "string" || !sha.test(intent.headSha)
-    || typeof intent.approvalNoteId !== "string" || typeof intent.approverUserId !== "number"
     || intent.baseSha !== task.headSha || intent.sourceBranch !== task.mergeRequest?.sourceBranch || !task.generation) return undefined;
-  let approval: ReturnType<typeof nativeApprovalBinding>;
-  try { approval = nativeApprovalBinding(task); }
+  let approval: ReturnType<typeof publicationBinding>;
+  try { approval = publicationBinding(task); }
   catch { return undefined; }
-  if (approval.artifactId !== intent.artifactId || approval.planHash !== intent.planHash ||
-    approval.approvalNoteId !== intent.approvalNoteId || approval.approverUserId !== intent.approverUserId) return undefined;
+  if (Object.entries(approval).some(([name, value]) => intent[name] !== value)) return undefined;
   return { headSha: intent.headSha, generation: task.generation };
 }
 
@@ -43,8 +41,8 @@ export async function publishSubstrateApprovedMrCandidate(
   const current = await deps.store.getTask(task.id);
   const previous = (current?.payload as Record<string, unknown> | undefined)?.[key] as Record<string, unknown> | undefined;
   const knownHead = typeof previous?.headSha === "string" && sha.test(previous.headSha) ? previous.headSha : undefined;
-  const approval = nativeApprovalBinding(task);
-  const verifyApproval = (publishedHead?: string) => loadSubstrateApprovedImplementation(deps.store, task.id, owner, publishedHead, approval);
+  const approval = publicationBinding(task);
+  const verifyApproval = (publishedHead?: string) => loadPublicationScope(deps.store, task.id, owner, publishedHead, approval);
   const approved = await verifyApproval(knownHead);
   const { artifact, task: approvedTask } = approved;
   const mr = approvedTask.mergeRequest;
@@ -78,9 +76,9 @@ export async function publishSubstrateApprovedMrCandidate(
     path => deps.workspace.prepareVerifiedImplementationReference(path, scope), async ({ workspacePath, candidateTree }) => {
       await verifyApproval();
       const { headSha } = await deps.workspace.createVerifiedImplementationCommit({
-        workspacePath, candidateTree, baseSha: scope.baseSha, approvedAt: artifact.approvedAt!,
-        identity: auth, subject: "fix: implement approved merge request plan",
-        body: `Refs: !${mr.iid}\nApproved plan: ${artifact.planHash}`,
+        workspacePath, candidateTree, baseSha: scope.baseSha, approvedAt: artifact?.approvedAt ?? approved.task.createdAt,
+        identity: auth, subject: artifact ? "fix: implement approved merge request plan" : "fix: apply requested merge request changes",
+        body: artifact ? `Refs: !${mr.iid}\nApproved plan: ${artifact.planHash}` : `Refs: !${mr.iid}\nImplementation task: ${task.id}`,
       });
       if (knownHead && headSha !== knownHead) throw new Error("Native implementation commit identity changed on retry");
       await save(headSha, false);

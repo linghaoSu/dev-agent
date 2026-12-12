@@ -116,7 +116,8 @@ An incremental re-review falls back to full review when a changed JSON file is o
 - When a plan task is already queued / running on the current MR head commit, `/fix` without `--no-plan` is deferred with a reply; when a plan or write task is already queued / running, `--no-plan` is rejected — wait for it to finish or run `/cancel`.
 - With no request written, the agent devises the fix itself from the MR diff, the effective comments, and the failure context.
 - Fixes are committed and pushed to the MR source branch, and the status comment gives the commit SHA and a summary of the changes.
-- Repository-writing tasks (`/fix`, `/batch`, plan implementation, auto-fix, `CI_REBASE`, review-discussion follow-ups) call the GitLab API with the task's injected `GITLAB_TOKEN` as `Authorization: Bearer`, i.e. the task's GitLab user authorization; the account needs access to and write permission on the MR source project.
+- On native Substrate deployments, the agent prepares file changes without a GitLab write token. The server verifies the candidate and publishes under your GitLab OAuth identity. For `/fix --no-plan` and `/batch --no-plan`, it checks the original command and source commit before pushing to that MR branch. For `copilot/planned`, it checks the Issue and default branch before opening a Draft MR from a dedicated branch. These commits use your identity without a bot co-author.
+- On Docker, repository-writing tasks (`/fix`, `/batch`, plan implementation, auto-fix, `CI_REBASE`, review-discussion follow-ups) call the GitLab API with the task's injected `GITLAB_TOKEN` as `Authorization: Bearer`, i.e. the task's GitLab user authorization; the account needs access to and write permission on the MR source project.
 
 ### `/batch`
 
