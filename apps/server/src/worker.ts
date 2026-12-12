@@ -310,7 +310,7 @@ export interface WorkerPreparationDependencies {
    */
   axRollout?: WorkerAxRuntime;
   substrateReview?: Pick<SubstrateReviewDispatcher, "supports" | "dispatch"> & Partial<Pick<SubstrateReviewDispatcher,
-    "supportsViewGeneration" | "dispatchViewRound" | "skillStore" | "usesPlaywright" | "modelProvider" | "modelProviderFor" | "resolveIssueHead" | "buildCodeIndexes"
+    "supportsViewGeneration" | "dispatchViewRound" | "skillStore" | "usesPlaywright" | "previewOriginFor" | "modelProvider" | "modelProviderFor" | "resolveIssueHead" | "buildCodeIndexes"
     | "requiresInitialReview" | "requiresViewTask" | "requiresRebase" | "requiresUpdatedReview" | "requiresProjectChangeNotice" | "requiresPlan"
     | "requiresApprovedMrImplementation" | "requiresApprovedIssueImplementation" | "assertPlanPrerequisites">>;
   /** Resolves bound skill packages; absent means the deployment has no skill registry. */
@@ -1511,6 +1511,7 @@ export class Worker {
       const { prompt, composition, blockTexts } = buildPromptWithComposition(task, resolved?.snapshots ?? [], prepared.gitLabContextSnapshot, contextReuse, undefined, [], {
         incrementalReview, reviewAutoResolve, projectInputPath: prepared.projectInputPath,
         playwrightBrowser: substrateReview?.usesPlaywright?.(task) ?? false,
+        playwrightPreviewOrigin: substrateReview?.previewOriginFor?.(task),
         projectPrompt, modulePrompts: this.modulePrompts(), roleText: this.roleTexts.get(task.id), projectProfile: profile?.text,
         upstreamImpact: contributions.find(item => item.slot === "upstreamImpact")?.text,
         upstreamNotice: contributions.find(item => item.slot === "upstreamNotice")?.text,

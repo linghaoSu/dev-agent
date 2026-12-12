@@ -29,6 +29,7 @@ interface ReviewDispatchDependencies {
   allowUpdatedReview?: boolean;
   skillStore?: boolean;
   usesPlaywright?: (task: Task) => boolean;
+  previewOriginFor?: (task: Task) => string | undefined;
   buildCodeIndexes?: SubstrateReviewIndexDispatcher["build"];
   allowProjectChangeNotice?: boolean;
   gitlabOrigin: string;
@@ -96,6 +97,7 @@ export class SubstrateReviewDispatcher {
   constructor(private readonly deps: ReviewDispatchDependencies) {}
 
   get usesPlaywright() { return this.deps.usesPlaywright; }
+  get previewOriginFor() { return this.deps.previewOriginFor; }
   get skillStore() { return this.deps.skillStore === true; }
   get modelProvider() { return this.deps.modelProvider; }
   get buildCodeIndexes() { return this.deps.buildCodeIndexes; }
