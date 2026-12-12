@@ -8,6 +8,40 @@ const unknown = { main: "unknown", descendants: "unknown" };
 const thread = { id: root, sessionId: session, parentThreadId: null, cwd: workspace, status: { type: "idle" } };
 
 describe("the private Codex session observer", () => {
+  it("counts the folder prompt only after initialization and a verified empty live roster", async () => {
+    let page: unknown = { data: [], nextCursor: null };
+    const observer = new CodexSessionObserver(workspace, async line => {
+      const { id, method } = JSON.parse(line);
+      expect(method).toBe("thread/loaded/list");
+      observer.nativeFrame(page ? { id, result: page } : { id, error: { code: -1 } });
+    });
+    const signal = new AbortController().signal;
+    expect(await observer.snapshot(signal)).toEqual(unknown);
+    observer.tuiFrame({ method: "initialized" });
+    expect(await observer.snapshot(signal)).toEqual({ main: "idle", descendants: "idle" });
+    expect(observer.ownedRootThreadId()).toBeUndefined();
+    for (page of [null, {}, { data: [] }, { data: [], nextCursor: "more" }, { data: [root], nextCursor: null }]) {
+      expect(await observer.snapshot(signal)).toEqual(unknown);
+    }
+    observer.disconnect();
+    page = { data: [], nextCursor: null };
+    expect(await observer.snapshot(signal)).toEqual(unknown);
+  });
+
+  it.each(["thread/start", "thread/fork", "thread/resume", "turn/start", "command/exec"])(
+    "rejects preflight observations across a concurrent %s, even after a failed response", async method => {
+      const observer = new CodexSessionObserver(workspace, async line => {
+        observer.nativeFrame({ id: JSON.parse(line).id, result: { data: [], nextCursor: null } });
+      });
+      const signal = new AbortController().signal;
+      observer.tuiFrame({ method: "initialized" });
+      const pending = observer.snapshot(signal);
+      observer.tuiFrame({ id: 2, method, params: { cwd: workspace, threadId: root } });
+      observer.nativeFrame({ id: 2, error: { code: -1 } });
+      expect(await pending).toEqual(unknown);
+      expect(await observer.snapshot(signal)).toEqual(unknown);
+    });
+
   it("binds the reported root from the native response to the TUI request and consumes private census replies", async () => {
     const calls: string[] = [];
     const observer = new CodexSessionObserver(workspace, async line => {
