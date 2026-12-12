@@ -95,8 +95,9 @@ async function capture(name) {
   if (!response.ok) throw new Error(name + ": " + await response.text());
 }
 const nav = () => document.querySelector(".nav-list");
-const navLink = (path) => nav().querySelector('a[href^="' + path + '"]');
+const navLink = (path) => nav()?.querySelector('a[href^="' + path + '"]');
 const account = () => document.querySelector(".operator-identity");
+const accountKey = (key) => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
 const accountLink = (hash) => document.querySelector('#account-links a[href$="' + hash + '"]');
 const pathname = () => location.pathname;
 const returnLink = () => document.querySelector(".settings-return");
@@ -104,6 +105,14 @@ const keyEscape = (control) => control.dispatchEvent(new KeyboardEvent("keydown"
 
 async function runFixture() {
 try {
+  if (pathname() === "/settings/credentials") {
+    await waitFor(() => navLink("/settings/credentials")?.getAttribute("aria-current") === "page", "Direct credentials link did not open settings");
+    check(returnLink().getAttribute("href") === "/tasks", "Direct links should return to Tasks");
+    returnLink().click();
+    await waitFor(() => pathname() === "/tasks", "Could not leave direct credentials link");
+    await fetch("/receipt", { method: "POST", body: JSON.stringify({ manager }) });
+    return;
+  }
   await waitFor(() => nav() && pathname() === "/tasks" && navLink("/tasks")?.getAttribute("aria-current") === "page",
     "Task navigation did not commit after opening the console");
   // The settings and More disclosures close in App's location effect.
@@ -156,7 +165,12 @@ try {
     await waitFor(() => account().getAttribute("aria-expanded") === "true", "Account did not open");
     check([...document.querySelectorAll("#account-links a")].map((a) => a.textContent.trim()).join(" ") === "偏好 凭证", "Account destinations did not match the design");
     await capture("desktop-account");
-    accountLink("#preferences").focus();
+    accountKey("ArrowDown");
+    await waitFor(() => document.activeElement === accountLink("#preferences"), "ArrowDown did not focus preferences");
+    accountKey("ArrowUp");
+    await waitFor(() => document.activeElement === accountLink("/settings/credentials"), "ArrowUp did not wrap to credentials");
+    accountKey("ArrowDown");
+    await waitFor(() => document.activeElement === accountLink("#preferences"), "ArrowDown did not wrap to preferences");
     keyEscape(accountLink("#preferences"));
     await waitFor(() => account().getAttribute("aria-expanded") === "false" && document.activeElement === account(), "Escape did not restore account trigger focus");
     account().click();
@@ -166,6 +180,7 @@ try {
     await waitFor(() => document.querySelector('[data-testid="cred-row-healthy"]'), "Read-only credential list did not load");
     check(!document.querySelector('[data-testid="cred-new"]') && !document.querySelector(".credential-row-menu"),
       "Read-only credential list exposed a write action");
+    check([...nav().querySelectorAll("a")].map(a => a.textContent.trim()).join(" ") === "任务 偏好 我的凭证", "Personal settings were mixed with global navigation");
     check(returnLink().getAttribute("href") === origin, "Settings did not preserve the URL search and hash");
     returnLink().click();
     await waitFor(() => location.pathname + location.search + location.hash === origin, "Settings did not return to the original URL");
@@ -221,6 +236,10 @@ try {
     accountLink("#preferences").click();
     await waitFor(() => location.hash === "#preferences" && document.activeElement?.id === "preferences", "Preferences did not open and focus the target");
     check(returnLink().getAttribute("href").startsWith("/projects"), "Return link did not update after navigating projects");
+    navLink("/settings/credentials").click();
+    await waitFor(() => navLink("/settings/credentials")?.getAttribute("aria-current") === "page", "Personal navigation did not switch to credentials");
+    returnLink().click();
+    await waitFor(() => pathname() === "/projects", "Switching settings lost the return destination");
   } else {
     account().focus();
     account().click();
@@ -258,6 +277,7 @@ try {
       check(document.querySelector('[data-testid="cred-row-claude"]').textContent.includes("已验证可用") &&
         document.querySelector('[data-testid="cred-row-pending"]').textContent.includes("待完成 GitHub 授权"), "Design scenario did not include both verified rows and pending Copilot");
       await capture("credentials-desktop");
+      await capture("credentials-wide");
       await capture("credentials-narrow");
       const menu = document.querySelector('[data-testid="cred-row-healthy"] .credential-row-menu');
       menu.querySelector("summary").click();
@@ -265,6 +285,9 @@ try {
       await capture("credentials-narrow-menu");
       keyEscape(menu.querySelector("summary"));
       await waitFor(() => !menu.open && document.activeElement === menu.querySelector("summary"), "Escape did not close the row menu");
+      document.querySelector('button[aria-label="切换到浅色主题"]').click();
+      await waitFor(() => document.documentElement.dataset.theme === "light", "Light credentials theme did not apply");
+      await capture("credentials-narrow-light");
     }
   }
   await fetch("/receipt", { method: "POST", body: JSON.stringify({ manager }) });
@@ -277,6 +300,7 @@ await runFixture();
 
 it.skipIf(!chrome).each([
   ["/tasks?scope=all&filter=failed#queue", false],
+  ["/settings/credentials", false],
   ["/skills", true],
   ["/skills?credentials-lifecycle=1", true],
   ["/sources", true],
@@ -348,6 +372,15 @@ it.skipIf(!chrome).each([
           }
           return innerWidth === 390 && links.length === 4 && nav.y >= 0 && nav.height <= 48 &&
             positions.every((top) => top === positions[0]);
+        })()`,
+      } : credentialFrame ? {
+        width: frame === "credentials-wide" ? 1920 : 1440, height: frame === "credentials-wide" ? 1080 : 900,
+        check: `(() => {
+          const page = document.querySelector(".personal-credentials-page").getBoundingClientRect();
+          const scroller = document.querySelector(".view-scroll");
+          const gutter = innerWidth === 1920 ? 36 : 28;
+          return Math.abs(page.left - 197 - gutter) < 2 && Math.abs(page.width - scroller.clientWidth + gutter * 2) < 2 &&
+            document.documentElement.scrollWidth <= innerWidth;
         })()`,
       } : { width: 1440, height: 900 };
       try {
