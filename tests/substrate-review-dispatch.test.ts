@@ -17,7 +17,7 @@ const approval = { targetSha: head, status: "completed" as const, review: { chan
 const liveMr = { state: "opened", iid: 7, project_id: 42, source_project_id: 42, sha: head,
   target_branch: "main", diff_refs: { head_sha: head, base_sha: base } };
 
-function fixture(options: { allowIssuePlan?: boolean; allowMrFixPlan?: boolean; allowApprovedMrImplementation?: boolean; allowUpdatedReview?: boolean; claudeEnabled?: boolean; modelProvider?: "codex-native-oauth" | "openai-api-key-fixture" } = {}) {
+function fixture(options: { allowIssuePlan?: boolean; allowMrFixPlan?: boolean; allowApprovedMrImplementation?: boolean; allowApprovedIssueImplementation?: boolean; allowUpdatedReview?: boolean; claudeEnabled?: boolean; modelProvider?: "codex-native-oauth" | "openai-api-key-fixture" } = {}) {
   let staged: SubstrateReviewInput | undefined;
   const stageInput = vi.fn(async (_taskId: string, _owner: string, _runId: string, input: SubstrateReviewInput) => {
     staged = input;
@@ -135,6 +135,29 @@ describe("native approved MR dispatch", () => {
     await expect(dispatch()).resolves.toEqual({ status: "git-candidate", targetSha: head, candidate });
     expect(gitlab.getMergeRequest).not.toHaveBeenCalled();
     expect(prompt).toHaveBeenCalledOnce();
+    expect(start).not.toHaveBeenCalled();
+  });
+});
+
+describe("native approved Issue dispatch", () => {
+  it("pins the Issue candidate to the approved plan without advertising a writable source branch", async () => {
+    const { dispatcher, receipts, prompt, start } = fixture({ allowApprovedIssueImplementation: true, modelProvider: "codex-native-oauth" });
+    const approvedPlan = { artifactId: "approved-record", planHash: "f".repeat(64), approvalNoteId: "42" };
+    const approved = { ...task, trigger: "ISSUE_PLAN_APPROVED_IMPLEMENTATION", issue: { iid: 9, title: "Fixture" },
+      mergeRequest: undefined, approvalActor: { gitlabUserId: 77, username: "approver" },
+      payload: { approvedPlan, substrateIssueBranch: "main" } } as Task;
+    const candidate = { targetSha: head, baseSha: head, candidateSha: "c".repeat(40), candidateTree: "d".repeat(40),
+      bundleSha256: "e".repeat(64), bytes: Uint8Array.from([1, 2]) };
+    receipts.gitCandidate.mockResolvedValueOnce(undefined).mockResolvedValue(candidate);
+    expect(dispatcher.supports({ ...approved, headSha: undefined })).toBe(true);
+    expect(dispatcher.supports({ ...approved, approvalActor: undefined })).toBe(false);
+    await expect(dispatcher.dispatch(approved, "owner", prompt, async () => undefined, new AbortController().signal))
+      .resolves.toEqual({ status: "git-candidate", targetSha: head, candidate });
+    expect(receipts.stageInput).toHaveBeenCalledWith(approved.id, "owner", approved.id, {
+      outputKind: "approved-issue-implementation", targetSha: head, baseSha: head, targetBranch: "main",
+      issueIid: 9, approvedPlan: { ...approvedPlan, approverUserId: 77 }, prompt: "Stable review prompt",
+      repositoryUrl: "https://git.example.test/sample/review-project.git",
+    });
     expect(start).not.toHaveBeenCalled();
   });
 });
