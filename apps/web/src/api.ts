@@ -277,6 +277,7 @@ export type TokenUsageDimension = "project" | "model" | "agent" | "actor";
 
 export type TokenUsageBreakdownRow = AgentTokenUsageSummary["total"] & {
   key: string;
+  taskCount?: number;
   estimatedCostUsd?: number;
   unpricedTokens: number;
 };
@@ -400,6 +401,15 @@ export interface TokenUsageDashboard {
   periods: Record<"day" | "week" | "month", TokenUsagePeriod>;
   daily: TokenUsageDailyPoint[];
   operations: TokenUsageOperations;
+}
+
+export interface TokenUsageRange {
+  timeZone: "Asia/Shanghai";
+  period: TokenUsagePeriod;
+  daily: TokenUsageDailyPoint[];
+  operations: { range: OperationsPeriodStats };
+  byTrigger: TokenUsageBreakdownRow[];
+  topTasks: TokenUsageTaskRow[];
 }
 
 /**
@@ -1347,6 +1357,16 @@ export async function fetchTokenUsageDashboard(projectId?: number): Promise<Toke
     throw new Error(await errorMessage(response, "Failed to load token usage"));
   }
   return response.json() as Promise<TokenUsageDashboard>;
+}
+
+export async function fetchTokenUsageRange(
+  from: string, to: string, projectId?: number, signal?: AbortSignal,
+): Promise<TokenUsageRange> {
+  const dates = `from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`;
+  const query = projectId === undefined ? dates : `${dates}&projectId=${encodeURIComponent(String(projectId))}`;
+  const response = await fetch(`/api/token-usage?${query}`, { credentials: "same-origin", signal });
+  if (!response.ok) throw new Error(await errorMessage(response, "Failed to load token usage"));
+  return response.json() as Promise<TokenUsageRange>;
 }
 
 /**

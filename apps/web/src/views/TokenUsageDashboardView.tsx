@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 
 import { formatCostUsd, formatDuration, formatTokenCount } from "../components/shared.ts";
 import { taskStatusLabel } from "../task-status.ts";
@@ -6,12 +6,15 @@ import type { EChartsOption, ECharts } from "../echarts-lite.ts";
 import type {
   Task,
   TokenUsageDashboard,
+  TokenUsageDailyPoint,
   TokenUsageBreakdownRow,
   TokenUsageDimension,
   TokenUsagePeriod,
   TokenUsageTaskRow,
   OperationsPeriodStats,
+  TokenUsageRange,
 } from "../api.ts";
+import { fetchTokenUsageRange } from "../api.ts";
 import type { ReviewViewUsagePart } from "@ci-agent/shared";
 
 const periodLabels = {
@@ -112,6 +115,11 @@ function costLabel(costUsd: number | undefined, unpricedTokens: number): string 
     : `≈ ${formatCostUsd(costUsd)}`;
 }
 
+function rangeCostText(costUsd: number | undefined, unpricedTokens: number): string {
+  if (costUsd === undefined) return unpricedTokens > 0 ? "价格不可用" : "—";
+  return `${formatCostUsd(costUsd)}${unpricedTokens > 0 ? "（部分估算）" : ""}`;
+}
+
 const triggerLabels: Record<string, string> = {
   MR_ASSIGNED_REVIEW: "MR 指派评审",
   MR_UPDATED_REVIEW: "MR 更新评审",
@@ -198,37 +206,181 @@ export function TokenUsageDashboardView({
   }
 
   return (
-    <section className="token-dashboard" aria-label="Token 消耗与运营 Dashboard">
-      <div className="token-period-grid">
-        {(Object.keys(periodLabels) as PeriodKey[]).map((period) => (
-          <PeriodSummaryCard
-            key={period}
-            label={periodLabels[period]}
-            period={dashboard.periods[period]}
-            operations={dashboard.operations?.periods[period]}
-          />
-        ))}
+    <TokenUsageRangeView>
+      <section className="token-dashboard" aria-label="Token 消耗与运营 Dashboard">
+        <div className="token-period-grid">
+          {(Object.keys(periodLabels) as PeriodKey[]).map((period) => (
+            <PeriodSummaryCard
+              key={period}
+              label={periodLabels[period]}
+              period={dashboard.periods[period]}
+              operations={dashboard.operations?.periods[period]}
+            />
+          ))}
+        </div>
+
+        <KpiRow dashboard={dashboard} />
+        <TokenTrendPanel daily={dashboard.daily} />
+        <BreakdownSection period={breakdownPeriod} periods={dashboard.periods} onPeriodChange={setBreakdownPeriod} />
+        <OperationsRow dashboard={dashboard} />
+        <TopTasksPanel period={dashboard.periods[breakdownPeriod]} periodLabel={periodLabels[breakdownPeriod]} />
+
+        <div className="token-chart-grid">
+          <TaskThroughputCard dashboard={dashboard} />
+          <ActivityMixCard dashboard={dashboard} />
+        </div>
+      </section>
+    </TokenUsageRangeView>
+  );
+}
+
+const shanghaiDay = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit",
+});
+
+function recentUsageDates(days: number) {
+  const today = new Date();
+  const first = new Date(today.getTime() - (days - 1) * 86_400_000);
+  return { from: shanghaiDay.format(first), to: shanghaiDay.format(today) };
+}
+
+const rangeDimensions = [
+  { id: "trigger", label: "任务类型" }, { id: "model", label: "模型" },
+  { id: "agent", label: "Agent" }, { id: "actor", label: "触发者" }, { id: "project", label: "项目" },
+] as const;
+
+export function TokenUsageRangeView({ children, projectId }: { children: ReactNode; projectId?: number }) {
+  const [dates, setDates] = useState(() => recentUsageDates(30));
+  const [report, setReport] = useState<{ dates: typeof dates; usage: TokenUsageRange }>();
+  const [dimension, setDimension] = useState<(typeof rangeDimensions)[number]["id"]>(projectId === undefined ? "project" : "trigger");
+  const [requestState, setRequestState] = useState<
+    { kind: "idle" | "loading" } | { kind: "error"; message: string }
+  >({ kind: "idle" });
+  const pending = useRef<AbortController>();
+  const loading = requestState.kind === "loading";
+  const applyRange = useCallback(async (next: typeof dates) => {
+    pending.current?.abort();
+    if (!next.from || !next.to || next.from > next.to) {
+      setRequestState({ kind: "error", message: "请输入有效的起止日期，结束日期须等于或晚于开始日期。" });
+      return;
+    }
+    const request = new AbortController();
+    pending.current = request;
+    setRequestState({ kind: "loading" });
+    try {
+      const usage = await fetchTokenUsageRange(next.from, next.to, projectId, request.signal);
+      if (request.signal.aborted) return;
+      setReport({ dates: next, usage });
+      setRequestState({ kind: "idle" });
+    } catch {
+      if (!request.signal.aborted) setRequestState({ kind: "error", message: "无法读取该日期范围的用量，请重试。" });
+    }
+  }, [projectId]);
+
+  useEffect(() => {
+    void applyRange(recentUsageDates(30));
+    return () => pending.current?.abort();
+  }, [applyRange]);
+
+  function submitRange(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    void applyRange(dates);
+  }
+
+  function applyPreset(days: number) {
+    const next = recentUsageDates(days);
+    setDates(next);
+    void applyRange(next);
+  }
+
+  const label = report && `${report.dates.from} 至 ${report.dates.to}`;
+  const usage = report?.usage;
+  const metrics = usage?.operations.range;
+  const rows = usage && (dimension === "trigger" ? usage.byTrigger : usage.period.breakdowns[dimension]);
+  const empty = usage && metrics && usage.period.total.totalTokens === 0
+    && metrics.taskCount + metrics.completed + metrics.failed + metrics.cancelled + metrics.superseded === 0;
+  const selectedPreset = rangeOptions.find((days) => {
+    const next = recentUsageDates(days);
+    return report?.dates.from === next.from && report.dates.to === next.to;
+  });
+
+  return (
+    <div className="token-dashboard token-range-view">
+      <div className="token-range-filter">
+        <header className="token-range-heading">
+          <div>
+            <h1>{projectId === undefined ? "全局用量" : "项目用量"}</h1>
+            <p>Asia/Shanghai · 起止日期均计入</p>
+          </div>
+          <div className="token-custom-presets" role="group" aria-label="日期快捷范围">
+            {rangeOptions.map((days) => (
+              <button aria-pressed={selectedPreset === days} className="text-button" type="button" key={days} onClick={() => applyPreset(days)}>
+                {days} 日
+              </button>
+            ))}
+          </div>
+        </header>
+        <form className="token-custom-range" onSubmit={submitRange}>
+          <label>开始日期<input name="from" type="date" value={dates.from} required onChange={({ currentTarget }) => {
+            const from = currentTarget.value;
+            setDates((current) => ({ ...current, from }));
+          }} /></label>
+          <label>结束日期<input name="to" type="date" value={dates.to} required onChange={({ currentTarget }) => {
+            const to = currentTarget.value;
+            setDates((current) => ({ ...current, to }));
+          }} /></label>
+          <button className="text-button primary-button" type="submit">应用</button>
+        </form>
+        <p className="token-tz-note" role="status">
+          {loading ? "正在读取区间用量…" : label ? <>统计范围 <strong>{label}</strong></> : "按上海时间统计。"}
+        </p>
+        {requestState.kind === "error" && <p className="notice error" role="alert">{requestState.message}</p>}
       </div>
-
-      <KpiRow dashboard={dashboard} />
-
-      <TokenTrendPanel dashboard={dashboard} />
-
-      <BreakdownSection
-        period={breakdownPeriod}
-        periods={dashboard.periods}
-        onPeriodChange={setBreakdownPeriod}
-      />
-
-      <OperationsRow dashboard={dashboard} />
-
-      <TopTasksPanel period={dashboard.periods[breakdownPeriod]} periodLabel={periodLabels[breakdownPeriod]} />
-
-      <div className="token-chart-grid">
-        <TaskThroughputCard dashboard={dashboard} />
-        <ActivityMixCard dashboard={dashboard} />
-      </div>
-    </section>
+      {usage && rows && metrics && label ? (
+        <section className="token-dashboard token-range-result" aria-label="区间用量">
+          {empty ? (
+            <section className="token-period-card token-range-empty">
+              <h2>所选日期内无用量数据</h2>
+              <p>调整日期，或查看最近 30 日。</p>
+              <button className="text-button" onClick={() => applyPreset(30)} type="button">查看最近 30 日</button>
+            </section>
+          ) : (
+            <>
+              <div className="token-kpi-row token-range-kpis" aria-label="区间指标">
+                <KpiCard label="Token" value={usage.period.total.totalTokens.toLocaleString("en-US")} hint="按用量记录时间" />
+                <KpiCard label="估算成本" value={costLabel(usage.period.estimatedCostUsd, usage.period.unpricedTokens) ?? "—"}
+                  hint={usage.period.estimatedCostUsd === undefined && usage.period.unpricedTokens > 0 ? "价格不可用" : "USD"} />
+                <KpiCard label="任务数" value={String(metrics.taskCount)} hint="按任务创建时间" />
+                <KpiCard label="成功率" value={metrics.successRate === undefined ? "—" : `${(metrics.successRate * 100).toFixed(1)}%`}
+                  hint={`按完成时间 · ${metrics.completed} 完成 / ${metrics.completed + metrics.failed} 完成或失败`} />
+              </div>
+              <TokenTrendPanel daily={usage.daily} range={report?.dates} />
+              <BreakdownPanel
+                title="用量拆分" mono={dimension === "model"} rows={rows} total={usage.period.total.totalTokens}
+                toolbar={
+                  <label className="token-custom-range-dimension">维度
+                    <select value={dimension} onChange={(event) => {
+                      const selected = rangeDimensions.find(({ id }) => id === event.target.value);
+                      if (selected) setDimension(selected.id);
+                    }}>
+                      {rangeDimensions.filter(({ id }) => projectId === undefined || id !== "project")
+                        .map(({ id, label: option }) => <option value={id} key={id}>{option}</option>)}
+                    </select>
+                  </label>
+                }
+              />
+              <RangeTopTasks tasks={usage.topTasks} />
+            </>
+          )}
+        </section>
+      ) : null}
+      {children && !empty ? (
+        <details className="token-period-card token-range-overview">
+          <summary>查看周期概览</summary>
+          {children}
+        </details>
+      ) : null}
+    </div>
   );
 }
 
@@ -424,17 +576,47 @@ function TopTasksPanel({ period, periodLabel }: { period: TokenUsagePeriod; peri
   );
 }
 
+function RangeTopTasks({ tasks }: { tasks: TokenUsageTaskRow[] }) {
+  if (tasks.length === 0) return null;
+  return (
+    <article className="token-top-tasks">
+      <header><h2>Top 消耗任务</h2></header>
+      <ul className="token-range-task-list">
+        {tasks.map((task) => (
+          <li key={task.taskId}>
+            <div className="token-range-task-name">
+              <div>{taskReference(task)} <strong>{task.title ?? task.projectPath}</strong></div>
+              <small>{task.taskId} · {task.projectPath.split("/").at(-1)}</small>
+            </div>
+            <span>{task.model ?? task.agent ?? "—"}</span>
+            <span>{task.totalTokens.toLocaleString("en-US")} Token</span>
+            <span>{rangeCostText(task.estimatedCostUsd, task.unpricedTokens)}</span>
+          </li>
+        ))}
+      </ul>
+    </article>
+  );
+}
+
+function taskReference(task: TokenUsageTaskRow) {
+  if (!task.reference) return null;
+  return task.referenceUrl
+    ? <a className="token-top-ref" href={task.referenceUrl} rel="noreferrer" target="_blank">{task.reference}</a>
+    : <span className="token-top-ref">{task.reference}</span>;
+}
+
+function taskCost(task: TokenUsageTaskRow) {
+  return task.estimatedCostUsd !== undefined
+    ? `${formatCostUsd(task.estimatedCostUsd)}${task.unpricedTokens > 0 ? "+" : ""}`
+    : "—";
+}
+
 function TopTaskRow({ task }: { task: TokenUsageTaskRow }) {
-  const reference = task.reference
-    ? (task.referenceUrl
-      ? <a className="token-top-ref" href={task.referenceUrl} rel="noreferrer" target="_blank">{task.reference}</a>
-      : <span className="token-top-ref">{task.reference}</span>)
-    : null;
   return (
     <tr>
       <td className="token-top-id" title={task.taskId}>{task.taskId}</td>
       <td className="token-top-target">
-        {reference}
+        {taskReference(task)}
         <span className="token-top-title" title={task.projectPath}>
           {task.title ?? task.projectPath}
         </span>
@@ -442,9 +624,7 @@ function TopTaskRow({ task }: { task: TokenUsageTaskRow }) {
       <td>{task.model ?? task.agent ?? "—"}</td>
       <td className="num">{formatTokenCount(task.totalTokens)}</td>
       <td className="num" title={task.unpricedTokens > 0 ? "部分模型无定价，成本为部分估算" : undefined}>
-        {task.estimatedCostUsd !== undefined
-          ? `${formatCostUsd(task.estimatedCostUsd)}${task.unpricedTokens > 0 ? "+" : ""}`
-          : "—"}
+        {taskCost(task)}
       </td>
       <td className="num">{task.durationMs !== undefined ? formatDuration(task.durationMs) : "—"}</td>
       <td>
@@ -594,17 +774,84 @@ function PeriodSummaryCard({
  * the timezone note and a range segmented control, and a token + cost chart.
  * The chart stays on ECharts but takes every colour from `useChartTheme()`.
  */
-function TokenTrendPanel({ dashboard }: { dashboard: TokenUsageDashboard }) {
+type UsageTrendPoint = TokenUsageDailyPoint & { endDate?: string };
+
+export function usageTrendBuckets(daily: TokenUsageDailyPoint[], dates: { from: string; to: string }): UsageTrendPoint[] {
+  const dayMs = 86_400_000;
+  const start = Date.parse(dates.from);
+  const span = Math.round((Date.parse(dates.to) - start) / dayMs) + 1;
+  if (!Number.isFinite(span) || span < 1) return [];
+  const daysPerBucket = Math.ceil(span / 40);
+  const dayAt = (offset: number) => new Date(start + offset * dayMs).toISOString().slice(0, 10);
+  const buckets: UsageTrendPoint[] = Array.from({ length: Math.ceil(span / daysPerBucket) }, (_, index) => ({
+    date: dayAt(index * daysPerBucket),
+    ...(daysPerBucket > 1 ? { endDate: dayAt(Math.min(span - 1, (index + 1) * daysPerBucket - 1)) } : {}),
+    total: { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, totalTokens: 0 },
+    unpricedTokens: 0,
+    taskCount: 0,
+  }));
+  for (const point of daily) {
+    const offset = (Date.parse(point.date) - start) / dayMs;
+    if (offset < 0 || offset >= span) continue;
+    const bucket = buckets[Math.floor(offset / daysPerBucket)];
+    if (!bucket) continue;
+    bucket.total.inputTokens += point.total.inputTokens;
+    bucket.total.outputTokens += point.total.outputTokens;
+    bucket.total.cachedInputTokens += point.total.cachedInputTokens;
+    bucket.total.totalTokens += point.total.totalTokens;
+    bucket.unpricedTokens += point.unpricedTokens;
+    bucket.taskCount += point.taskCount;
+    if (point.estimatedCostUsd !== undefined && (point.total.totalTokens > 0 || point.estimatedCostUsd !== 0)) {
+      bucket.estimatedCostUsd = (bucket.estimatedCostUsd ?? 0) + point.estimatedCostUsd;
+    }
+  }
+  for (const bucket of buckets) {
+    if (bucket.total.totalTokens === 0) bucket.estimatedCostUsd ??= 0;
+  }
+  return buckets;
+}
+
+function trendPointLabel(point: UsageTrendPoint) {
+  return point.endDate && point.endDate !== point.date ? `${point.date} 至 ${point.endDate}` : point.date;
+}
+
+function dailyTable(points: UsageTrendPoint[], label: string, visuallyHidden: boolean) {
+  return (
+    <table className={visuallyHidden ? "sr-only-table" : "pp-table"}>
+      <caption>{label} Token 消耗</caption>
+      <thead>
+        <tr><th scope="col">日期</th><th scope="col">Token</th><th scope="col">任务数</th><th scope="col">预估成本</th></tr>
+      </thead>
+      <tbody>
+        {points.map((point) => (
+          <tr key={point.date}>
+            <th scope="row">{trendPointLabel(point)}</th>
+            <td>{formatTokenCount(point.total.totalTokens)}</td>
+            <td>{point.taskCount}</td>
+            <td>{rangeCostText(point.estimatedCostUsd, point.unpricedTokens)}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+function TokenTrendPanel({ daily, range }: { daily?: TokenUsageDailyPoint[]; range?: { from: string; to: string } }) {
   const chartTheme = useChartTheme();
   const [rangeDays, setRangeDays] = useState<(typeof rangeOptions)[number]>(30);
-  const points = useMemo(() => (dashboard.daily ?? []).slice(-rangeDays), [dashboard.daily, rangeDays]);
+  const rangeLabel = range && `${range.from} 至 ${range.to}`;
+  const points = useMemo<UsageTrendPoint[]>(
+    () => range ? usageTrendBuckets(daily ?? [], range) : (daily ?? []).slice(-rangeDays),
+    [daily, rangeDays, range],
+  );
   const rangeTotal = points.reduce((sum, point) => sum + point.total.totalTokens, 0);
   const rangeCost = points.reduce<number | undefined>(
     (sum, point) => point.estimatedCostUsd === undefined ? sum : (sum ?? 0) + point.estimatedCostUsd,
     undefined,
   );
   const rangeUnpriced = points.reduce((sum, point) => sum + (point.unpricedTokens ?? 0), 0);
-  const hasCost = points.some((point) => point.estimatedCostUsd !== undefined);
+  const hasCost = points.some((point) => point.estimatedCostUsd !== undefined
+    && (!rangeLabel || point.total.totalTokens > 0 || point.estimatedCostUsd !== 0));
 
   const option = useMemo<EChartsOption | null>(() => {
     if (points.length === 0) {
@@ -620,9 +867,19 @@ function TokenTrendPanel({ dashboard }: { dashboard: TokenUsageDashboard }) {
       grid: { ...gridDefaults, top: 16 },
       xAxis: {
         type: "category",
-        boundaryGap: false,
-        data: points.map((point) => point.date.slice(5)),
-        axisLabel: chartTheme.axisLabel,
+        boundaryGap: Boolean(rangeLabel),
+        data: points.map((point) => rangeLabel ? trendPointLabel(point) : point.date.slice(5)),
+        axisLabel: {
+          ...chartTheme.axisLabel,
+          hideOverlap: true,
+          ...(rangeLabel ? {
+            interval: (index: number) => index === 0 || index === points.length - 1,
+            formatter: (_label: string, index: number) => {
+              const point = points[index];
+              return (index > 0 && index === points.length - 1 ? point?.endDate ?? point?.date : point?.date)?.slice(5) ?? "";
+            },
+          } : {}),
+        },
         axisLine: { lineStyle: { color: chartTheme.splitLine.lineStyle.color } },
         axisTick: { show: false },
       },
@@ -641,11 +898,17 @@ function TokenTrendPanel({ dashboard }: { dashboard: TokenUsageDashboard }) {
           : []),
       ],
       series: [
-        {
+        rangeLabel ? {
+          name: "Token",
+          type: "bar",
+          barMaxWidth: 112,
+          itemStyle: { opacity: 0.72 },
+          data: points.map((point) => point.total.totalTokens),
+        } : {
           name: "Token",
           type: "line",
           smooth: true,
-          showSymbol: false,
+          showSymbol: points.length === 1,
           areaStyle: { opacity: 0.14 },
           lineStyle: { width: 2 },
           data: points.map((point) => point.total.totalTokens),
@@ -654,8 +917,8 @@ function TokenTrendPanel({ dashboard }: { dashboard: TokenUsageDashboard }) {
           ? [{
             name: "成本",
             type: "line" as const,
-            smooth: true,
-            showSymbol: false,
+            smooth: !rangeLabel,
+            showSymbol: points.length === 1,
             yAxisIndex: 1,
             lineStyle: { width: 2 },
             tooltip: {
@@ -663,13 +926,12 @@ function TokenTrendPanel({ dashboard }: { dashboard: TokenUsageDashboard }) {
                 typeof value === "number" ? formatCostUsd(value) : "—",
             },
             data: points.map((point) => point.estimatedCostUsd === undefined
-              ? null
-              : Number(point.estimatedCostUsd.toFixed(4))),
+              ? null : Number(point.estimatedCostUsd.toFixed(4))),
           }]
           : []),
       ],
     };
-  }, [points, hasCost, chartTheme]);
+  }, [points, hasCost, chartTheme, rangeLabel]);
   const chartRef = useEChart(option);
 
   return (
@@ -678,11 +940,11 @@ function TokenTrendPanel({ dashboard }: { dashboard: TokenUsageDashboard }) {
         <div>
           <h2>Token 与成本趋势</h2>
           <span className="token-tz-note">
-            统计时区 Asia/Shanghai · 近 {rangeDays} 天共 {formatTokenCount(rangeTotal)} tokens
-            {rangeCost !== undefined && ` · ${costLabel(rangeCost, rangeUnpriced)}`}
+            {rangeLabel ?? `统计时区 Asia/Shanghai · 近 ${rangeDays} 天共 ${formatTokenCount(rangeTotal)} tokens`}
+            {!rangeLabel && rangeCost !== undefined && ` · ${costLabel(rangeCost, rangeUnpriced)}`}
           </span>
         </div>
-        <RangeTabs value={rangeDays} onChange={setRangeDays} />
+        {!rangeLabel && <RangeTabs value={rangeDays} onChange={setRangeDays} />}
       </header>
       {rangeTotal > 0
         ? (
@@ -691,34 +953,27 @@ function TokenTrendPanel({ dashboard }: { dashboard: TokenUsageDashboard }) {
             <div className="token-legend">
               <span>
                 <i aria-hidden="true" style={{ backgroundColor: chartTheme.accent }} />
-                token 消耗
+                {rangeLabel ? "Token（左轴）" : "token 消耗"}
               </span>
               {hasCost ? (
                 <span>
                   <i aria-hidden="true" style={{ backgroundColor: chartTheme.warn }} />
-                  成本（USD）
+                  {rangeLabel ? "估算成本 USD（右轴）" : "成本（USD）"}
                 </span>
               ) : null}
+              {rangeLabel && rangeUnpriced > 0 && <span>{hasCost ? "含未定价用量" : "价格不可用"}</span>}
             </div>
-            <table className="sr-only-table">
-              <caption>近 {rangeDays} 天每日 Token 消耗</caption>
-              <thead>
-                <tr><th scope="col">日期</th><th scope="col">Token</th><th scope="col">任务数</th><th scope="col">预估成本</th></tr>
-              </thead>
-              <tbody>
-                {points.map((point) => (
-                  <tr key={point.date}>
-                    <th scope="row">{point.date}</th>
-                    <td>{formatTokenCount(point.total.totalTokens)}</td>
-                    <td>{point.taskCount}</td>
-                    <td>{point.estimatedCostUsd !== undefined ? formatCostUsd(point.estimatedCostUsd) : "—"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            {rangeLabel ? (
+              <details className="token-trend-data">
+                <summary>查看趋势数据</summary>
+                <div className="token-trend-table" role="region" aria-label="趋势数据" tabIndex={0}>
+                  {dailyTable(points, rangeLabel, false)}
+                </div>
+              </details>
+            ) : dailyTable(points, `近 ${rangeDays} 天`, true)}
           </div>
         )
-        : <div className="token-period-empty">近 {rangeDays} 天暂无 Token 消耗</div>}
+        : <div className="token-period-empty">{rangeLabel ?? `近 ${rangeDays} 天`}暂无 Token 消耗</div>}
     </article>
   );
 }
@@ -907,17 +1162,19 @@ function BreakdownPanel({
   rows,
   title,
   total,
+  toolbar,
 }: {
   mono: boolean;
   rows: TokenUsageBreakdownRow[];
   title: string;
   total: number;
+  toolbar?: ReactNode;
 }) {
   return (
     <article className="token-breakdown-card">
       <header>
         <h2>{title}</h2>
-        <span className="token-card-subtitle">{rows.length} 项</span>
+        {toolbar ?? <span className="token-card-subtitle">{rows.length} 项</span>}
       </header>
       <div className="token-card-body">
         <BreakdownRows mono={mono} rows={rows} total={total} />
@@ -929,7 +1186,7 @@ function BreakdownPanel({
 /** The design's `.tk-rows`: label · proportional bar · amount · percentage. */
 function BreakdownRows({ mono, rows, total }: { mono: boolean; rows: TokenUsageBreakdownRow[]; total: number }) {
   const visible = rows.slice(0, 8);
-  if (total <= 0 || visible.length === 0) {
+  if (visible.length === 0 || (total <= 0 && !visible.some((row) => row.taskCount))) {
     return <div className="token-period-empty">该周期暂无 Token 消耗</div>;
   }
   const max = Math.max(...visible.map((row) => row.totalTokens), 1);
@@ -943,9 +1200,10 @@ function BreakdownRows({ mono, rows, total }: { mono: boolean; rows: TokenUsageB
           </span>
           <span className="token-row-amt">
             {formatTokenCount(row.totalTokens)}
-            {row.estimatedCostUsd !== undefined ? ` · ${formatCostUsd(row.estimatedCostUsd)}` : ""}
+            {(row.estimatedCostUsd !== undefined || row.unpricedTokens > 0)
+              && ` · ${rangeCostText(row.estimatedCostUsd, row.unpricedTokens)}`}
           </span>
-          <span className="token-row-pct">{percentage(row.totalTokens, total)}</span>
+          <span className="token-row-pct">{row.taskCount === undefined ? percentage(row.totalTokens, total) : `${row.taskCount} 个任务`}</span>
         </li>
       ))}
     </ul>
