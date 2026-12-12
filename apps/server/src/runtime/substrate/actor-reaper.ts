@@ -109,7 +109,7 @@ export function createSubstrateActorSweep(db: ReaperDb, service: Cleanup, atespa
   };
 }
 
-export function createSubstrateActorReaper(db: PrismaClient, service: Cleanup, atespace: string, onCleanupError: (runId: string) => void) {
+export function createSubstrateActorReaper(db: ReaperDb, service: Cleanup, atespace: string, onCleanupError: (runId: string) => void) {
   const sweep = createSubstrateActorSweep(db, service, atespace, onCleanupError);
   const shutdown = new AbortController();
   let pending: Promise<void> | undefined;
