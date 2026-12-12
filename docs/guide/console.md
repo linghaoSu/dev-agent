@@ -89,7 +89,7 @@ A question is tied to the selected lines and the exact review version. If the MR
 
 View token and cost trends over a time range, the distribution by model / by agent, task throughput and composition, and the most expensive tasks. Useful for answering "who spent the most this week".
 
-On **用量** or the project's **用量** tab, choose start and end dates and select **应用**, or use a 7-, 15-, or 30-day shortcut. Both dates count in Shanghai time. The date range applies to the summary, trend, breakdown, and highest-consuming tasks. The project tab reports on its own project. Task counts use creation time, and success rate uses completion time and divides completed tasks by completed plus failed tasks.
+On **用量** or the project's **用量** tab, choose start and end dates and select **应用**, or use a 7-, 15-, or 30-day shortcut. Both dates count in Shanghai time. The date range applies to the summary, trend, breakdown, and highest-consuming tasks. The project tab reports on its own project. Its overview shows today, this week, and this month, plus this week’s usage by actor, the last 30 Shanghai calendar days of review-view usage, and recent task outcomes. In global usage, select a project name in the project breakdown to open its usage tab with the same dates. Projects with the same path show their GitLab IDs. Task counts use creation time, and success rate uses completion time and divides completed tasks by completed plus failed tasks.
 
 The 审查视图 (review view) card splits the review view's tokens into building views, their automatic comparison round, and explanations asked for by hand. Below that, 视图任务 · 按生成方式 splits the view tasks by how they were started — 立即生成 (right after the review), 打开时生成 (on the first open of the link), 重新生成 (the button on the view page) — and the last row, 其中生成后从未打开, is what views that ended (MR closed, or superseded by a newer commit) without anyone ever opening them cost. Opens are recorded from this release on; views generated before it are not counted in that row.
 
@@ -171,7 +171,7 @@ Entering a credential does not mean tasks will use it — it must be **bound** t
 
 ### Project settings
 
-Maintainers can set a **Project prompt** (项目全局提示词) under the project's Settings tab. Use it for instructions shared by reviews, planning, implementation, fixes, and automated questions in that project. It applies to new agent runs on Docker and Substrate, including a new MR answer generated from an approved terminal turn. Private Review View questions capture the project prompt at submission and use that version for the same question. Empty the field and save to remove it. The task's rules and permissions still apply. Keep secrets out of this field.
+Maintainers can set a **Project prompt** (全局 Prompt) under the project's Settings tab. Choose **编辑** (Edit) to change the saved instructions. Save returns to the summary. Cancel discards the draft. Use it for instructions shared by reviews, planning, implementation, fixes, and automated questions in that project. It applies to new agent runs on Docker and Substrate, including a new MR answer generated from an approved terminal turn. Private Review View questions capture the project prompt at submission and use that version for the same question. Empty the field and save to remove it. The task's rules and permissions still apply. Keep secrets out of this field.
 
 Run preferences show the parent group supplying an inherited Agent, model, or effort. When a project maintainer cannot read the group preferences, the form shows that the inherited source is unknown.
 
