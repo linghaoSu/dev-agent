@@ -18,6 +18,8 @@ SITE_INPUTS = DOCS_ONLY_FILES | {
     b"package.json",
     b"pnpm-lock.yaml",
     b"pnpm-workspace.yaml",
+    b".github/actions/docs-build/action.yml",
+    b".github/workflows/ci-and-release.yml",
     b".github/workflows/docs-pages.yml",
     b".github/workflows/change-scope.yml",
     b"scripts/github-change-scope.py",

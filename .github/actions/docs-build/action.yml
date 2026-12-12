@@ -1,0 +1,35 @@
+name: Build and verify documentation
+description: Build both locales and check the rendered pages under the repository base path
+runs:
+  using: composite
+  steps:
+    - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: '26'
+        cache: pnpm
+    - shell: bash
+      run: pnpm install --frozen-lockfile
+    - name: Build English and Chinese documentation
+      env:
+        DOCS_BASE_PATH: /${{ github.event.repository.name }}/
+      shell: bash
+      run: |
+        pnpm docs:build
+        for locale in '' 'zh/'; do
+          for page in index overview guide/getting-started guide/using-dev-agent roadmap operations/deploy operations/agent-addons operations/environment-variables development/index development/pinned-project-workspaces; do
+            test -s "docs/.vitepress/dist/${locale}${page}.html"
+          done
+        done
+    - name: Verify the rendered site under its Pages base path
+      env:
+        SITE_PATH: ${{ github.event.repository.name }}
+      shell: bash
+      run: |
+        preview="$RUNNER_TEMP/pages-preview"
+        mkdir -p "$preview"
+        ln -s "$GITHUB_WORKSPACE/docs/.vitepress/dist" "$preview/$SITE_PATH"
+        python3 -m http.server 8765 --bind 127.0.0.1 --directory "$preview" > "$RUNNER_TEMP/pages-preview.log" 2>&1 &
+        preview_pid=$!
+        trap 'kill "$preview_pid"' EXIT
+        python3 scripts/verify-published-docs.py "http://127.0.0.1:8765/$SITE_PATH/"
