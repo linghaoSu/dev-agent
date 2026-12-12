@@ -23,6 +23,23 @@ describe("public release workflow", () => {
     expect(release.jobs["deployment-manifest"].needs).toBe("images");
   });
 
+  it("keeps Docker and Substrate checks independent of retired AX releases and rollout fixtures", () => {
+    const cache = read(".github/workflows/ax-data-cache.yml");
+    const checks = yaml.load(cache);
+    expect(checks.on.pull_request.paths).not.toContain("apps/server/src/worker.ts");
+    expect(checks.jobs["isolated-data-cache"].strategy).toBeUndefined();
+    expect(cache).toContain("session-lifecycle.mts docker");
+    expect(cache).toContain("TestFixedRevisionGuestRouter");
+    expect(cache).toContain("TestPrivateDataTagReuse");
+    expect(cache).not.toContain("with-control-plane.sh");
+    const images = read(".github/workflows/ax-worker-image-cache.yml");
+    expect(images).toContain("TestWorkerImageCachePrewarm");
+    expect(images).not.toContain("AX_RELEASED_RUNNER");
+    const vue = read(".github/workflows/ax-reference-vue-index.yml");
+    expect(vue).toContain("bash fixtures/ax-reference-index/run.sh");
+    expect(vue).not.toContain("AX_REFERENCE_PROFILE_WORKER");
+  });
+
   it("publishes Claude add-ons manually from main or from a private caller", () => {
     const addon = yaml.load(read(".github/workflows/operator-claude-addon.yml"));
     expect(Object.keys(addon.on).sort()).toEqual(["workflow_call", "workflow_dispatch"]);

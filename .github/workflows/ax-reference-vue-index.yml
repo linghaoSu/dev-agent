@@ -1,4 +1,4 @@
-name: Verify Vue caller parity on an AX reference mount
+name: Verify Vue caller parity on a Substrate reference mount
 
 on:
   pull_request:
@@ -7,21 +7,6 @@ on:
       - '.github/workflows/ax-reference-vue-index.yml'
       - 'fixtures/ax-reference-index/**'
       - 'fixtures/ax-reference-component-set/operator-template_test.go'
-      - 'fixtures/ax-controlled-rollout/with-control-plane.sh'
-      - 'fixtures/ax-controlled-rollout/Dockerfile'
-      - 'fixtures/docker-issue-plan/gitlab.mts'
-      - 'apps/server/src/modules/project-profile/harvest-*.ts'
-      - 'apps/server/src/modules/project-profile/change-notice*.ts'
-      - 'apps/server/src/runtime/ax/ax-backend.ts'
-      - 'apps/server/src/runtime/ax/task/retention.ts'
-      - 'apps/server/src/module-ports.ts'
-      - 'apps/server/src/worker.ts'
-      - 'apps/server/src/credential-delivery.ts'
-      - 'apps/server/src/credential-storage.ts'
-      - 'apps/server/src/proxy-task-token.ts'
-      - 'docker/ax-control.Dockerfile'
-      - 'scripts/ax-patches/*.patch'
-      - 'scripts/github-build-ax-image.sh'
       - 'scripts/ax-project-reference-template.mjs'
       - 'scripts/bundle-ax-workspace.mjs'
       # Runtime inputs to scripts/bundle-ax-workspace.mjs.
@@ -79,7 +64,6 @@ jobs:
       - name: Compare fixed pnpm and Vue inputs in Docker and gVisor
         env:
           KUBECONFIG: ${{ runner.temp }}/ax-reference-oci.kubeconfig
-          AX_REFERENCE_PROFILE_WORKER: ${{ github.event_name == 'pull_request' }}
         run: bash fixtures/ax-reference-index/run.sh
       - name: Stage the router used by the successful Guest run
         id: router
@@ -122,8 +106,6 @@ jobs:
             ${{ runner.temp }}/reference-index/docker.json
             ${{ runner.temp }}/reference-index/fixture-image
             ${{ runner.temp }}/reference-index/gvisor.txt
-            ${{ runner.temp }}/reference-index/profile-reader-forward.log
-            ${{ runner.temp }}/reference-index/profile-worker.txt
             ${{ runner.temp }}/reference-index/preparer-router-image
             ${{ runner.temp }}/reference-index/preparer-router-events.json
             ${{ runner.temp }}/reference-index/preparer-router-failure.log
@@ -177,7 +159,7 @@ jobs:
           )
           evidence_digest=$(oras manifest fetch --registry-config "$root/auth.json" --descriptor "$evidence" | jq -er .digest)
           evidence_ref="${evidence%:*}@$evidence_digest"
-          # AX workers pull release images without credentials.
+          # Substrate workers pull release images without credentials.
           printf '%s\n' '{"auths":{}}' > "$root/anonymous.json"
           actual=$(skopeo inspect --authfile "$root/anonymous.json" --raw "docker://$image@$ROUTER_DIGEST" | sha256sum | cut -d ' ' -f1)
           [[ "sha256:$actual" == "$ROUTER_DIGEST" ]]

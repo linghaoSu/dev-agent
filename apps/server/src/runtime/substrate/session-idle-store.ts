@@ -12,6 +12,7 @@ export interface SubstrateIdleOwner extends SessionOpening { actorUid: string; r
 interface SuspensionIdentity extends SessionOpening { actorUid: string; reservationId: string; }
 interface SuspensionWake extends SuspensionIdentity { wakeOwner: string; snapshotUid: string; }
 
+const observerPrefix = "detached-idle:";
 const checkpoint = z.object({
   generation: z.string().min(1), inputRevision: z.number().int().nonnegative(),
   observed: z.object({ sequence: z.number().int().positive(), at: z.number().int(), validUntil: z.number().int() }).strict().optional(),
@@ -62,11 +63,14 @@ export class SubstrateSessionIdleStore {
       const current = await tx.substrateSessionIdle.findUnique({ where: { sessionId: owner.sessionId } });
       const sameOpening = current?.openedAt.toISOString() === owner.openedAt;
       const sameOwner = current?.runOwner === owner.runOwner;
+      const foreground = !owner.runOwner.startsWith(observerPrefix);
+      if (!foreground && !sameOwner) return false;
+      const takeover = foreground && current?.runOwner.startsWith(observerPrefix);
       if (current && sameOpening && (current.actorUid !== owner.actorUid || current.suspendReservation ||
-          (!sameOwner && current.runClaimUntil > session.now))) return false;
+          (!sameOwner && !takeover && current.runClaimUntil > session.now))) return false;
       const previous = current && sameOpening ? checkpoint.parse(current.checkpointJson) : undefined;
       const state = previous?.generation === generation
-        ? sameOwner && current && current.runClaimUntil > session.now ? previous : invalidateSessionIdle(previous)
+        ? (sameOwner || takeover) && current && current.runClaimUntil > session.now ? previous : invalidateSessionIdle(previous)
         : startSessionIdle(generation, previous?.inputRevision);
       const data = {
         openedAt: new Date(owner.openedAt), actorUid: owner.actorUid, runOwner: owner.runOwner,
@@ -137,6 +141,63 @@ export class SubstrateSessionIdleStore {
     });
   }
 
+  /** Restart only the census after an observer loss or an unstarted suspend RPC. */
+  async detachedObservers(atespace: string) {
+    const rows = await this.db.$transaction(tx => tx.$queryRaw<(Omit<SubstrateIdleOwner, "openedAt"> & {
+      openedAt: Date; actorName: string; reservationId: string | null;
+    })[]>(Prisma.sql`
+      SELECT run."taskId", idle."sessionId", opening."gitlabUserId", idle."openedAt", idle."actorUid",
+        idle."runOwner", run."actorName", idle."suspendReservation" AS "reservationId"
+      FROM "SubstrateSessionIdle" idle
+      JOIN "SubstrateActorRun" run ON run."sessionId" = idle."sessionId" AND run."actorUid" = idle."actorUid"
+      JOIN "AgentSession" opening ON opening.id = idle."sessionId" AND opening."taskId" = run."taskId"
+        AND opening."createdAt" = idle."openedAt" AND opening.status = 'OPEN' AND opening."gitlabUserId" > 0
+      WHERE run.atespace = ${atespace} AND run.state = 'running' AND idle."suspendSnapshotUid" IS NULL
+        AND idle."runClaimUntil" <= (clock_timestamp() AT TIME ZONE 'UTC')
+        AND opening."expiresAt" > (clock_timestamp() AT TIME ZONE 'UTC')
+      ORDER BY idle."runClaimUntil" LIMIT 20
+    `));
+    return rows.map(row => ({ ...row, openedAt: row.openedAt.toISOString() }));
+  }
+
+  recoverObserver(owner: SubstrateIdleOwner & { reservationId: string | null }, activity: SessionIdleObservation) {
+    return this.db.$transaction(async tx => {
+      const session = await lockOpening(tx, owner);
+      if (!session) return;
+      const idle = await tx.substrateSessionIdle.findUnique({ where: { sessionId: owner.sessionId } });
+      if (idle?.openedAt.toISOString() !== owner.openedAt || idle.actorUid !== owner.actorUid ||
+          idle.runOwner !== owner.runOwner || idle.runClaimUntil > session.now || idle.suspendSnapshotUid ||
+          idle.suspendReservation !== owner.reservationId || (await lockSessionActor(tx, owner))?.sessionBootId !== activity.generation) return;
+      const previous = checkpoint.parse(idle.checkpointJson);
+      if (previous.generation !== activity.generation || previous.inputRevision !== activity.inputRevision ||
+          activity.sequence <= (previous.observed?.sequence ?? 0)) return;
+      const runOwner = observerPrefix + randomUUID();
+      await tx.substrateSessionIdle.update({ where: { sessionId: owner.sessionId }, data: {
+        runOwner, runClaimUntil: new Date(session.now.getTime() + 25_000),
+        suspendReservation: null, suspendCloseAt: null, checkpointJson: checkpointJson(invalidateSessionIdle(previous)),
+      } });
+      return { ...owner, runOwner };
+    });
+  }
+
+  async pendingSuspensions(atespace: string) {
+    const rows = await this.db.$transaction(tx => tx.$queryRaw<(Omit<SubstrateIdleOwner, "openedAt"> & { openedAt: Date;
+      reservationId: string; snapshotUid: string | null; actorName: string })[]>(Prisma.sql`
+      SELECT run."taskId", idle."sessionId", opening."gitlabUserId", idle."openedAt", idle."actorUid",
+        idle."runOwner", idle."suspendReservation" AS "reservationId", idle."suspendSnapshotUid" AS "snapshotUid",
+        run."actorName"
+      FROM "SubstrateSessionIdle" idle
+      JOIN "SubstrateActorRun" run ON run."sessionId" = idle."sessionId" AND run."actorUid" = idle."actorUid"
+      JOIN "AgentSession" opening ON opening.id = idle."sessionId" AND opening."taskId" = run."taskId"
+        AND opening."createdAt" = idle."openedAt" AND opening.status = 'OPEN' AND opening."gitlabUserId" IS NOT NULL
+      WHERE run.atespace = ${atespace} AND run.state = 'running' AND idle."suspendReservation" IS NOT NULL
+        AND (idle."suspendCloseAt" <= (clock_timestamp() AT TIME ZONE 'UTC')
+          OR (idle."suspendSnapshotUid" IS NULL AND idle."runClaimUntil" <= (clock_timestamp() AT TIME ZONE 'UTC')))
+      ORDER BY idle."suspendCloseAt" LIMIT 20
+    `));
+    return rows.map(row => ({ ...row, openedAt: row.openedAt.toISOString() }));
+  }
+
   /** Reconnects consult the persisted fence before asking Control to wake an Actor. */
   suspension(opening: SessionOpening & { actorUid: string }) {
     return this.db.$transaction(async tx => {
@@ -157,6 +218,8 @@ export class SubstrateSessionIdleStore {
       const reservationId = randomUUID();
       const closeAt = new Date(checked.guard.closeAt);
       await tx.substrateSessionIdle.update({ where: { sessionId: owner.sessionId }, data: {
+        // Keep recovery out until the ninety-second native RPC has finished.
+        runClaimUntil: new Date(now + 95_000),
         checkpointJson: checkpointJson(checked.state), suspendReservation: reservationId, suspendCloseAt: closeAt,
       } });
       return { reservationId, closeAt, generation: activity.generation, inputRevision: activity.inputRevision };
@@ -193,6 +256,17 @@ export class SubstrateSessionIdleStore {
       await tx.substrateSessionIdle.update({ where: { sessionId: opening.sessionId }, data: { runOwner: wakeOwner,
         runClaimUntil: new Date(Math.min(suspended.suspendCloseAt.getTime(), session.now.getTime() + leaseMs)) } });
       return { ...opening, wakeOwner, snapshotUid: suspended.suspendSnapshotUid };
+    });
+  }
+
+  async ownsWake(wake: SuspensionWake): Promise<boolean> {
+    return this.db.$transaction(async tx => {
+      const session = await lockOpening(tx, wake);
+      if (!session) return false;
+      const current = await tx.substrateSessionIdle.findUnique({ where: { sessionId: wake.sessionId } });
+      return current?.openedAt.toISOString() === wake.openedAt && current.actorUid === wake.actorUid &&
+        current.runOwner === wake.wakeOwner && current.suspendReservation === wake.reservationId &&
+        current.suspendSnapshotUid === wake.snapshotUid && current.runClaimUntil > session.now;
     });
   }
 

@@ -1,8 +1,9 @@
 import type { GitLabClient } from "@ci-agent/gitlab";
 import type { PrismaClient } from "@prisma/client";
-import { REVIEW_INDEX_AUDIENCE, type Task } from "@ci-agent/shared";
+import { REVIEW_INDEX_AUDIENCE, type IndexScanAnalysis, type Task } from "@ci-agent/shared";
 import { SubstrateControlClient, SubstrateControlError, type SubstrateActorTemplateSpec } from "@ci-agent/runner/src/substrate/control.ts";
 import type { TaskStore } from "../../store.ts";
+import { workerPoolSource } from "./worker-pool.ts";
 import { createNativeSessionComposition } from "./session-composition.ts";
 import { providerResolvedFromTask } from "../../provider-config.ts";
 import { createSubstrateActorReaper } from "./actor-reaper.ts";
@@ -19,7 +20,8 @@ import { SubstrateViewDiffReceipts } from "./view-diff-receipt.ts";
 import { buildViewDiffActorTemplate } from "./view-diff-template.ts";
 import { SubstrateReviewIndexDispatcher } from "./review-index-dispatch.ts";
 import { SubstrateReviewIndexReceipts } from "./review-index-receipt.ts";
-import { buildReviewActorTemplate, matchesReviewActorTemplate } from "./review-template.ts";
+import { isNativeDirectMr } from "./direct-implementation.ts";
+import { buildRebaseActorTemplate, buildReviewActorTemplate, matchesReviewActorTemplate } from "./review-template.ts";
 
 type Control = Pick<SubstrateControlClient, "getActorTemplate" | "createActorTemplate">;
 
@@ -38,10 +40,14 @@ async function ensureActorTemplate(control: Control, template: SubstrateActorTem
 }
 
 export function dependencyScanActorPlan(control: Control, atespace: string, scan: SubstrateDependencyScanOptions,
-  gitlabBaseUrl: string) {
+  gitlabBaseUrl: string, analysis?: IndexScanAnalysis) {
   const gitlab = new URL(gitlabBaseUrl);
   if (gitlab.username || gitlab.password || gitlab.search || gitlab.hash) throw new Error("Invalid GitLab origin for dependency scan");
-  const { template, templateVersion, rules } = buildDependencyScanActorTemplate({ atespace, ...scan, repositoryOrigin: gitlab.origin });
+  const runtime = analysis ? scan.index : scan;
+  if (!runtime) throw new Error("Substrate index scan requires a separately pinned image and resources");
+  const { template, templateVersion, rules } = buildDependencyScanActorTemplate({
+    atespace, ...scan, ...runtime, repositoryOrigin: gitlab.origin, ...(analysis ? { analysis } : {}),
+  });
   return {
     repositoryOrigin: gitlab.origin,
     plan: async (prior: { templateVersion: string } | undefined, signal: AbortSignal) => {
@@ -75,6 +81,7 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
   const { gitlabOrigin, reviewOrigin, rules } = reviewEgressSettings(plain, gitlabBaseUrl);
   const plainTemplate = { atespace, ...plain, reviewOrigin };
   const baseTemplate = buildReviewActorTemplate(plainTemplate);
+  const rebase = review.rebaseManagerImage && buildRebaseActorTemplate(plainTemplate, review.rebaseManagerImage);
   if (playwright && images.codex.split("@")[1] === playwright.codexImage.split("@")[1]) {
     throw new Error("Substrate Playwright requires a separately pinned Codex image with the browser client");
   }
@@ -93,6 +100,13 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
   return {
     gitlabOrigin,
     plan: async (task: Task | undefined, prior: { templateVersion: string } | undefined, signal: AbortSignal) => {
+      if (task?.trigger === "CI_REBASE") {
+        if (!rebase || (prior && prior.templateVersion !== rebase.templateVersion)) {
+          throw new Error("Native rebase requires its original trusted template");
+        }
+        await ensureActorTemplate(control, rebase.template, signal);
+        return { atespace, actorTemplate: rebase.template.metadata, templateVersion: rebase.templateVersion, rules };
+      }
       const gateway = task?.agent === "claude"
         ? review.claude && "claude-apikey"
         : review.model.provider === "codex-native-oauth" ? "codex-native-oauth" : undefined;
@@ -102,9 +116,10 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
         throw new Error(gateway === "claude-apikey" ? "Substrate review requires a saved Claude API key model binding"
           : "Substrate review requires a saved Codex OAuth model binding");
       }
-      const approvedImplementation = task?.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" ? review.approvedMrImplementation
-        : task?.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION" ? review.approvedIssueImplementation : undefined;
-      if ((task?.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" || task?.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION")
+      const mrWrite = task && (task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" || isNativeDirectMr(task));
+      const issueWrite = task && (task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION" || task.trigger === "ISSUE_PLANNED_IMPLEMENTATION");
+      const approvedImplementation = mrWrite ? review.approvedMrImplementation : issueWrite ? review.approvedIssueImplementation : undefined;
+      if (task && (mrWrite || issueWrite)
         && (!approvedImplementation || gateway !== "codex-native-oauth"
         || task.project.id !== review.project.id || task.project.pathWithNamespace !== review.project.pathWithNamespace)) {
         throw new Error("Substrate approved implementation is outside its configured Codex project");
@@ -183,6 +198,7 @@ export async function loadSubstrateRuntime(input: {
     const dispatcher = review ? new SubstrateReviewDispatcher({
       project: review.project, gitlab: input.gitlab, runs, actors, receipts: new SubstrateReviewReceipts(input.db),
       modelProvider: review.model.provider, allowMrFixPlan: review.allowMrFixPlan, allowIssuePlan: review.allowIssuePlan,
+      allowRebase: review.rebaseManagerImage !== undefined,
       allowApprovedMrImplementation: review.approvedMrImplementation !== undefined,
       allowApprovedIssueImplementation: review.approvedIssueImplementation !== undefined,
       allowUpdatedReview: review.allowUpdatedReview,
@@ -194,9 +210,14 @@ export async function loadSubstrateRuntime(input: {
     }) : undefined;
     const scanPlan = dependencyScan && dependencyScanActorPlan(control, atespace, dependencyScan, input.gitlabBaseUrl);
     const scanReceipts = scanPlan && new SubstrateDependencyScanReceipts(input.db, scanPlan.repositoryOrigin);
+    const indexPlans = dependencyScan?.index && {
+      typescript: dependencyScanActorPlan(control, atespace, dependencyScan, input.gitlabBaseUrl, "typescript"),
+      mixed: dependencyScanActorPlan(control, atespace, dependencyScan, input.gitlabBaseUrl, "mixed"),
+    };
     const dependencyGoScan = dependencyScan && scanPlan && scanReceipts && new SubstrateDependencyScanDispatcher({
       project: dependencyScan.project, gitlabBaseUrl: input.gitlabBaseUrl, gitlab: input.gitlab, runs, actors,
       receipts: scanReceipts, plan: scanPlan.plan,
+      ...(indexPlans ? { indexPlan: (analysis, prior, signal) => indexPlans[analysis].plan(prior, signal) } : {}),
     });
     const viewPlan = viewDiff && viewDiffActorPlan(control, atespace, viewDiff, input.gitlabBaseUrl);
     const viewDiffReceipts = viewPlan && new SubstrateViewDiffReceipts(input.db, viewPlan.repositoryOrigin);
@@ -210,6 +231,8 @@ export async function loadSubstrateRuntime(input: {
     }) : undefined;
     return {
       dispatcher,
+      workers: connection.tokenFile && input.store
+        ? workerPoolSource(atespace, connection.tokenFile, input.db, control, input.store) : undefined,
       changeNoticeProject: review?.changeNotice ? review.project : undefined,
       interactive,
       dependencyGoScan,
@@ -220,7 +243,9 @@ export async function loadSubstrateRuntime(input: {
       reviewIndexReceipts,
       claudeGatewayProject: review?.claude ? review.project : undefined,
       modelGatewayProject: review?.model.provider === "codex-native-oauth" ? review.project : undefined,
-      reap: reaper.reap,
+      reap: async () => {
+        await Promise.all([reaper.reap(), interactive?.sessions.reconcileSuspensions(atespace)]);
+      },
       close: async () => {
         try { await Promise.all([reaper.close(), interactive?.sessions.detachAll()]); }
         finally { control.close(); }

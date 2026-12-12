@@ -493,6 +493,7 @@ const app = await createServerApp({
   } } : {}),
   runner,
   axCredentialDb: axBackend?.worker.db,
+  nativeWorkers: substrateRuntime?.workers,
   axWorkerPoolOperator: axWorkerOperator?.operator,
   ...(config.runnerBackend === "docker" ? { dockerCredentialProbeOwner: createDockerCredentialProbeOwner(prisma) } : {}),
   // 2.9 R4a: console credential writes take the AX credential lock whenever AX is loaded (the rollout too).

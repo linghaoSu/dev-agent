@@ -3,7 +3,7 @@ import { StringDecoder } from "node:string_decoder";
 import { setTimeout as delay } from "node:timers/promises";
 import type { InteractiveProcessHandle } from "@ci-agent/runner";
 import type { SessionActorChannel } from "./session-actor-channel.ts";
-import type { SessionIdleView } from "./session-idle.ts";
+import type { SessionIdleObservation, SessionIdleView } from "./session-idle.ts";
 import { monitorSubstrateSessionIdle } from "./session-idle-monitor.ts";
 import type { SubstrateIdleOwner, SubstrateSessionIdleStore } from "./session-idle-store.ts";
 import { createSubstrateSessionInput } from "./session-terminal-input.ts";
@@ -19,6 +19,7 @@ interface NativeSessionProcessOptions {
   /** Launch verifies the binding against the Actor record before it publishes the process. */
   checkpointAndSuspend(signal: AbortSignal): Promise<void>;
   reserveTeardown(): Promise<boolean>;
+  suspendDetached?(process: SubstrateSessionProcess, activity: SessionIdleObservation, leaseMs: number): Promise<boolean>;
 }
 
 export class SubstrateSessionProcess extends EventEmitter implements InteractiveProcessHandle {
@@ -82,6 +83,8 @@ export class SubstrateSessionProcess extends EventEmitter implements Interactive
           this.setIdleWarning(view.phase === "warning" ? view.closeAt : null);
         }
       },
+      suspendDetached: async (activity, leaseMs) => !signal.aborted &&
+        await this.options.suspendDetached?.(this, activity, leaseMs) === true,
       prepareIdleClose: () => this.options.reserveTeardown(),
       finishIdleClose: () => this.terminate(),
     }).catch(lost);

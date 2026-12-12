@@ -19,7 +19,7 @@ export interface FrozenRebaseRefs {
   targetSha: string;
 }
 
-export function frozenRebaseRefs(task: Task): FrozenRebaseRefs | undefined {
+export function frozenRebaseRefs(task: Pick<Task, "trigger" | "mergeRequest" | "project" | "headSha" | "payload">): FrozenRebaseRefs | undefined {
   if (task.trigger !== "CI_REBASE" || !task.mergeRequest || !task.headSha || !sha.test(task.headSha)) return undefined;
   const target = frozenRebaseTarget(task.payload);
   if (!target || target.targetProjectId !== task.project.id) return undefined;

@@ -209,7 +209,8 @@ export interface SubstrateSessionLaunchModel {
 export interface SubstrateInteractiveSessions {
   acceptsProject(projectId: number): boolean;
   start(task: Task, opening: SessionOpening, user: AuthenticatedGitLabUser, signal: AbortSignal,
-    resolveModel: () => Promise<SubstrateSessionLaunchModel>): Promise<{
+    resolveModel: () => Promise<SubstrateSessionLaunchModel>,
+    holdDetached?: (process: InteractiveProcessHandle) => ((retired: boolean) => void) | undefined): Promise<{
     process: InteractiveProcessHandle;
     redactor: SecretRedactor;
   }>;
@@ -287,6 +288,7 @@ export class SessionManager {
   private axDraining = false;
   private axShutdown?: Promise<void>;
   private readonly axOperations = new Set<Promise<void>>();
+  private readonly suspending = new WeakSet<InteractiveProcessHandle>();
   private readonly substrateHandles = new WeakSet<InteractiveProcessHandle>();
   private readonly axHandles = new Set<InteractiveProcessHandle>();
   private readonly axDetachers = new WeakMap<InteractiveProcessHandle, () => Promise<void>>();
@@ -1718,7 +1720,16 @@ export class SessionManager {
       }
       if (this.rememberAxSession(task)) ax = true;
       if (ax) axAuthorization = { gitlabUserId: userOrToken.id, projectId: task.project.id };
-      else this.trackAuthorization(taskId, userOrToken.id, task.project.id, socket);
+      else {
+        this.trackAuthorization(taskId, userOrToken.id, task.project.id, socket);
+        if (isPinnedSubstrateReview(task)) {
+          socket.on("close", () => { this.authorizations.get(taskId)?.sockets.delete(socket); });
+          if (socketDisconnected()) {
+            this.authorizations.get(taskId)?.sockets.delete(socket);
+            return;
+          }
+        }
+      }
       if (disconnected()) return;
       if (this.axLoaded && this.axDraining) {
         socket.close(1012, "Server is restarting; reconnect");
@@ -2089,6 +2100,7 @@ export class SessionManager {
   private async ensureOAuthProcess(taskId: string, user: AuthenticatedGitLabUser, opening: SessionOpening): Promise<InteractiveProcessHandle> {
     if (this.axLoaded && this.axDraining) throw new SessionActionError("server_draining", 503, "Server is restarting; reconnect");
     const active = this.processes.get(taskId);
+    if (active && this.suspending.has(active)) throw new SessionActionError("session_unavailable", 503, "Session is suspending; reconnect");
     if (active && !sameSessionOpening(this.processSessionOpenings.get(active), opening)) {
       throw new SessionActionError("session_changed", 409, "Session changed; refresh the task");
     }
@@ -2131,6 +2143,15 @@ export class SessionManager {
         if (credential.outcome.kind !== "allowed" || credential.oauthGateway !== "codex-native-oauth" ||
           model?.gateway !== "codex-native-oauth" || !model.model) throw new SessionProxyTokenIssueError("custom");
         return { credentialId: credential.outcome.resolution.credentialId, model: model.model, effort: model.modelEffort };
+      }, process => {
+        // Both socket registration and this fence are synchronous. A racing attach must reconnect.
+        if (this.processes.get(taskId) !== process || this.authorizations.get(taskId)?.sockets.size ||
+          this.starts.has(taskId) || this.unconfirmedAxProcesses.has(process)) return;
+        this.suspending.add(process);
+        return retired => {
+          this.suspending.delete(process);
+          if (retired && this.processes.get(taskId) === process) this.cleanupRuntime(taskId);
+        };
       });
       const session = await this.store.getSession(taskId);
       if (signal.aborted || !session || session.status !== "OPEN" || session.gitlabUserId !== user.id || !sameSessionOpening(session, opening)) {

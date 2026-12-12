@@ -13,7 +13,10 @@ const reviewInput = z.object({
   targetSha: sha, baseSha: sha, targetBranch: z.string().min(1).max(255),
   skillPackages: reviewSkillPackages.optional(),
   prompt: z.string().min(1).max(runnerRequestBytes),
-  outputKind: z.enum(["public-answer", "mr-fix-plan", "issue-plan", "rebase", "approved-mr-implementation", "approved-issue-implementation"]).optional(),
+  outputKind: z.enum(["public-answer", "mr-fix-plan", "issue-plan", "rebase", "approved-mr-implementation", "approved-issue-implementation",
+    "direct-mr-implementation", "direct-issue-implementation"]).optional(),
+  directActorId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
+  directNoteId: z.string().min(1).max(128).optional(),
   issueIid: z.number().int().positive().max(2147483647).optional(),
   reviewMode: z.literal("updated").optional(),
   sourceBranch: z.string().min(1).max(255).optional(),
@@ -35,10 +38,16 @@ const reviewInput = z.object({
   }),
 }).strict().refine(({ reviewMode, outputKind }) => !reviewMode || !outputKind, "Plans cannot use updated review mode")
   .refine(({ outputKind, issueIid, baseSha, targetSha }) =>
-  outputKind === "issue-plan" || outputKind === "approved-issue-implementation"
+  outputKind === "issue-plan" || outputKind === "approved-issue-implementation" || outputKind === "direct-issue-implementation"
     ? issueIid !== undefined && baseSha === targetSha : issueIid === undefined,
   "Issue plans must identify the issue and the exact single base commit")
-  .refine(({ outputKind, sourceBranch, gitIdentity, approvedPlan, targetSha, baseSha }) => {
+  .refine(({ outputKind, sourceBranch, gitIdentity, approvedPlan, targetSha, baseSha, directActorId, directNoteId }) => {
+    if (outputKind === "direct-mr-implementation" || outputKind === "direct-issue-implementation") {
+      const mr = outputKind === "direct-mr-implementation";
+      return !!directActorId && !!directNoteId === mr && !!sourceBranch === mr && !gitIdentity && !approvedPlan
+        && targetSha.length === 40 && baseSha === targetSha;
+    }
+    if (directActorId || directNoteId) return false;
     if (outputKind === "rebase") return !!sourceBranch && !!gitIdentity && !approvedPlan && targetSha.length === 40 && baseSha.length === 40;
     if (outputKind === "approved-mr-implementation") return !!sourceBranch && !!approvedPlan && !gitIdentity && targetSha.length === 40 && baseSha === targetSha;
     if (outputKind === "approved-issue-implementation") return !!approvedPlan && !sourceBranch && !gitIdentity && targetSha.length === 40 && baseSha === targetSha;
@@ -84,7 +93,7 @@ export const substrateGitCandidateReceipt = z.object({
 export type SubstrateGitCandidateReceipt = z.infer<typeof substrateGitCandidateReceipt>;
 
 export type SubstrateReviewInput = z.infer<typeof reviewInput>;
-export type SubstrateReviewDiscovery = Omit<SubstrateReviewInput, "approvedPlan"> & {
+export type SubstrateReviewDiscovery = Omit<SubstrateReviewInput, "approvedPlan" | "directActorId" | "directNoteId"> & {
   runId: string; actorUid: string;
   approvedPlan?: Pick<NonNullable<SubstrateReviewInput["approvedPlan"]>, "artifactId" | "planHash">;
 };
@@ -137,12 +146,26 @@ const rebaseReceipt = Prisma.sql`task.trigger = 'CI_REBASE' AND receipt.input->>
   AND task."sourceBranch" = receipt.input->>'sourceBranch'
   AND task."targetBranch" = receipt.input->>'targetBranch'`;
 
+const directReceipt = Prisma.sql`task."triggerActorJson"->'gitlabUserId' = receipt.input->'directActorId'
+  AND ((task.trigger IN ('SLASH_FIX', 'SLASH_BATCH') AND receipt.input->>'outputKind' = 'direct-mr-implementation'
+    AND task."approvalActorJson"->'gitlabUserId' = receipt.input->'directActorId'
+    AND task."payloadJson"#>>'{noPlan,noteId}' = receipt.input->>'directNoteId'
+    AND task."payloadJson"#>>'{noPlan,headSha}' = task."headSha"
+    AND task."payloadJson"#>>'{noPlan,generation}' = task.generation::text
+    AND task."sourceBranch" = receipt.input->>'sourceBranch' AND task."targetBranch" = receipt.input->>'targetBranch')
+  OR (task.trigger = 'ISSUE_PLANNED_IMPLEMENTATION' AND receipt.input->>'outputKind' = 'direct-issue-implementation'
+    AND task."payloadJson"#>>'{issueAutomation,intent}' = 'implementation'
+    AND task."issueIid"::text = receipt.input->>'issueIid'
+    AND task."payloadJson"->>'substrateIssueBranch' = receipt.input->>'targetBranch'))`;
 const approvedReceiptMatches = Prisma.sql`
+  AND (task.trigger IN ('SLASH_FIX', 'SLASH_BATCH', 'ISSUE_PLANNED_IMPLEMENTATION')) =
+    COALESCE(receipt.input->>'outputKind' IN ('direct-mr-implementation', 'direct-issue-implementation'), FALSE)
+  AND (task.trigger NOT IN ('SLASH_FIX', 'SLASH_BATCH', 'ISSUE_PLANNED_IMPLEMENTATION') OR (${directReceipt}))
   AND (task.trigger = 'MR_FIX_PLAN_APPROVED_IMPLEMENTATION') = COALESCE(receipt.input->>'outputKind' = 'approved-mr-implementation', FALSE)
   AND (task.trigger <> 'MR_FIX_PLAN_APPROVED_IMPLEMENTATION' OR (${approvedMrReceipt}))
   AND (task.trigger = 'ISSUE_PLAN_APPROVED_IMPLEMENTATION') = COALESCE(receipt.input->>'outputKind' = 'approved-issue-implementation', FALSE)
   AND (task.trigger <> 'ISSUE_PLAN_APPROVED_IMPLEMENTATION' OR (${approvedIssueReceipt}))`;
-const candidateReceiptMatches = Prisma.sql`((${rebaseReceipt}) OR (${approvedMrReceipt}) OR (${approvedIssueReceipt}))`;
+const candidateReceiptMatches = Prisma.sql`((${rebaseReceipt}) OR (${approvedMrReceipt}) OR (${approvedIssueReceipt}) OR (${directReceipt}))`;
 
 function matchingReceipt(actor: SubstrateActorIdentity, runId?: string) {
   return Prisma.sql`FROM "SubstrateReviewReceipt" AS receipt
@@ -163,7 +186,7 @@ function matchingReceipt(actor: SubstrateActorIdentity, runId?: string) {
         AND task."projectId"::text = receipt.input#>>'{changeNotice,projectId}'
         AND task."projectPath" = receipt.input#>>'{changeNotice,projectPath}'
         AND task."payloadJson"#>>'{changeNotice,mergeRequestIid}' = receipt.input#>>'{changeNotice,mergeRequestIid}'
-        WHEN receipt.input->>'outputKind' = 'approved-issue-implementation' THEN TRUE
+        WHEN receipt.input->>'outputKind' IN ('approved-issue-implementation', 'direct-issue-implementation') THEN TRUE
         WHEN receipt.input->>'outputKind' = 'issue-plan'
         THEN task.trigger IN ('ISSUE_ASSIGNED_PLAN', 'ISSUE_PLAN_REVISED') AND task."issueIid"::text = receipt.input->>'issueIid'
           AND task."payloadJson"->>'substrateIssueBranch' = receipt.input->>'targetBranch'
@@ -186,7 +209,7 @@ export class SubstrateReviewReceipts {
         OR (task.trigger = 'SESSION_ASK' AND task."payloadJson"#>>'{axPublicMrQuestion,credentialId}' = task."payloadJson"#>>'{providerResolved,credentialId}')
         OR (task.trigger IN ('MR_FIX_PLAN', 'MR_FIX_PLAN_REVISED') AND receipt.input->>'outputKind' = 'mr-fix-plan')
         OR (task.trigger IN ('ISSUE_ASSIGNED_PLAN', 'ISSUE_PLAN_REVISED') AND receipt.input->>'outputKind' = 'issue-plan')
-        OR (${candidateReceiptMatches})
+        OR (task.trigger <> 'CI_REBASE' AND (${candidateReceiptMatches}))
       )`;
     const [row] = await this.db.$queryRaw<SubstrateReviewModelBinding[]>(Prisma.sql`
       SELECT receipt."runId", task.id AS "taskId", task."payloadJson"#>>'{providerResolved,model}' AS model,
@@ -213,6 +236,17 @@ export class SubstrateReviewReceipts {
     const target = notice ? Prisma.sql`trigger = 'PROFILE_CHANGE_NOTICE' AND "projectDefaultBranch" = ${input.targetBranch}
       AND "projectId" = ${notice.projectId} AND "projectPath" = ${notice.projectPath}
       AND "payloadJson"#>>'{changeNotice,mergeRequestIid}' = ${String(notice.mergeRequestIid)}`
+      : input.outputKind === "direct-issue-implementation"
+      ? Prisma.sql`trigger = 'ISSUE_PLANNED_IMPLEMENTATION' AND "issueIid" = ${input.issueIid!}
+        AND "payloadJson"->>'substrateIssueBranch' = ${input.targetBranch}
+        AND "payloadJson"#>>'{issueAutomation,intent}' = 'implementation'
+        AND "triggerActorJson"->'gitlabUserId' = to_jsonb(${input.directActorId!}::bigint)`
+      : input.outputKind === "direct-mr-implementation"
+      ? Prisma.sql`trigger IN ('SLASH_FIX', 'SLASH_BATCH') AND "targetBranch" = ${input.targetBranch}
+        AND "sourceBranch" = ${input.sourceBranch!} AND "payloadJson"#>>'{noPlan,noteId}' = ${input.directNoteId!}
+        AND "payloadJson"#>>'{noPlan,headSha}' = "headSha" AND "payloadJson"#>>'{noPlan,generation}' = generation::text
+        AND "approvalActorJson"->'gitlabUserId' = to_jsonb(${input.directActorId!}::bigint)
+        AND "triggerActorJson"->'gitlabUserId' = to_jsonb(${input.directActorId!}::bigint)`
       : input.outputKind === "approved-issue-implementation"
       ? Prisma.sql`trigger = 'ISSUE_PLAN_APPROVED_IMPLEMENTATION' AND "issueIid" = ${input.issueIid!}
         AND "payloadJson"->>'substrateIssueBranch' = ${input.targetBranch}
@@ -281,7 +315,7 @@ export class SubstrateReviewReceipts {
         AND task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
     `);
     if (!row) return undefined;
-    const { approvedPlan, ...input } = row.input;
+    const { approvedPlan, directActorId: _actor, directNoteId: _note, ...input } = row.input;
     return { ...input, runId: row.runId, actorUid: actor.uid,
       ...(approvedPlan ? { approvedPlan: { artifactId: approvedPlan.artifactId, planHash: approvedPlan.planHash } } : {}) };
   }
@@ -321,13 +355,14 @@ export class SubstrateReviewReceipts {
       const [row] = await tx.$queryRaw<{ result: Prisma.JsonValue | null; managerKey: string | null; outputKind: string | null; trigger: string; gitCandidate: Prisma.JsonValue | null }[]>(Prisma.sql`
         SELECT receipt.result, receipt."managerKey", receipt."gitCandidate", receipt.input->>'outputKind' AS "outputKind", task.trigger
         ${matchingReceipt(actor, runId)} AND receipt."targetSha" = ${result.targetSha}
-        AND (task.trigger NOT IN ('MR_UPDATED_REVIEW', 'ISSUE_ASSIGNED_PLAN', 'ISSUE_PLAN_REVISED', 'MR_FIX_PLAN_REVISED', 'PROFILE_CHANGE_NOTICE', 'CI_REBASE', 'MR_FIX_PLAN_APPROVED_IMPLEMENTATION', 'ISSUE_PLAN_APPROVED_IMPLEMENTATION')
+        AND (task.trigger NOT IN ('SLASH_FIX', 'SLASH_BATCH', 'ISSUE_PLANNED_IMPLEMENTATION', 'MR_UPDATED_REVIEW', 'ISSUE_ASSIGNED_PLAN', 'ISSUE_PLAN_REVISED', 'MR_FIX_PLAN_REVISED', 'PROFILE_CHANGE_NOTICE', 'CI_REBASE', 'MR_FIX_PLAN_APPROVED_IMPLEMENTATION', 'ISSUE_PLAN_APPROVED_IMPLEMENTATION')
           OR task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC'))
         FOR UPDATE OF task, run, receipt
       `);
       if (!row) return "missing";
       if (!row.managerKey || !verifyManagerProof(row.managerKey, runId, actor.uid, proof)) return "unverified";
       if (row.gitCandidate || (result.status !== "failed" && (row.outputKind === "rebase"
+        || row.outputKind === "direct-mr-implementation" || row.outputKind === "direct-issue-implementation"
         || row.outputKind === "approved-mr-implementation" || row.outputKind === "approved-issue-implementation"))) return "conflict";
       if (result.status !== "failed" && (row.trigger === "PROFILE_CHANGE_NOTICE") !== (result.status === "profile-draft")) return "conflict";
       if (result.status !== "failed" && (result.status === "answered") !== (row.outputKind === "public-answer")) return "conflict";

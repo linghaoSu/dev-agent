@@ -2384,7 +2384,7 @@ describe("Worker", () => {
       payload: { providerResolved: { actual: "custom", gateway: "codex-native-oauth", credentialId: "fixture-credential", model: "fixture-model" },
         runnerContextReuse: { inheritContext: true, target: "mr_fix_plan", ...(previousPlan ? { previous: previousPlan } : {}) } },
     });
-    await store.upsertMergeRequestLifecycle({ projectId: task.project.id, mergeRequestIid: 29,
+    if (mode !== "initial") await store.upsertMergeRequestLifecycle({ projectId: task.project.id, mergeRequestIid: 29,
       generation: 1, headSha, status: "OPEN", containerId: "", workspacePath: "" });
     const executePrompt = vi.fn();
     const prepareMergeRequest = vi.fn();
@@ -2445,6 +2445,9 @@ describe("Worker", () => {
         return;
       }
       expect(stored?.status).toBe("COMPLETED");
+      expect(await store.getMergeRequestLifecycle(task.project.id, 29)).toMatchObject({
+        status: "OPEN", generation: 1, headSha, containerId: "", workspacePath: "",
+      });
       expect(start).toHaveBeenCalledTimes(1);
       expect(start).toHaveBeenCalledWith(expect.objectContaining({
         runId: task.id, taskId: task.id, targetSha: headSha, actorTemplate: { atespace: "ci", name: "codex" },
@@ -2583,6 +2586,37 @@ describe("Worker", () => {
       await rm(tempDir, { recursive: true, force: true });
     }
   });
+
+  it.each(["SLASH_REVIEW", "MR_ASSIGNED_REVIEW"] as const)(
+    "refuses a native %s without a fixed head before Docker selection", async trigger => {
+      const store = new InMemoryStore();
+      const task = await store.createTask({
+        ...createStatusInput(), trigger, command: undefined,
+        mergeRequest: { iid: 29, title: "Check title", sourceBranch: "feature", targetBranch: "main" },
+      });
+      const start = vi.fn();
+      const substrateReview = new SubstrateReviewDispatcher({
+        project: task.project, modelProvider: "codex-native-oauth", gitlabOrigin: "https://gitlab.example",
+        gitlab: { getProject: vi.fn(), getMergeRequest: vi.fn() },
+        receipts: { stagedInput: async () => undefined, stageInput: vi.fn(), result: async () => undefined },
+        plan: vi.fn(), actors: { start }, runs: { get: async () => undefined },
+      });
+      expect(substrateReview.requiresInitialReview({ ...task, project: { ...task.project, id: task.project.id + 1 } })).toBe(false);
+      const prepareMergeRequest = vi.fn();
+      const executePrompt = vi.fn();
+      const worker = await createEnforceWorker(store, createConfig(), { executePrompt } as unknown as DockerAgentRunner, undefined, {
+        substrateReview,
+        workspaceProvider: { prepareMergeRequest, prepareIssue: vi.fn(), isWorkspaceDirty: vi.fn(), discardIssueWorkspace: vi.fn() },
+      });
+      await worker.processTask(task.id);
+      expect(await store.getTask(task.id)).toMatchObject({
+        status: "FAILED", errorMessage: "Native Substrate review requires a verified MR head SHA",
+      });
+      expect(prepareMergeRequest).not.toHaveBeenCalled();
+      expect(executePrompt).not.toHaveBeenCalled();
+      expect(start).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     { mode: "provider", payload: { providerRequest: { provider: "custom" } },
@@ -2890,6 +2924,83 @@ describe("Worker", () => {
       expect(resolveIssueHead).toHaveBeenCalledOnce();
       expect(await store.getTask(task.id)).toMatchObject({ status: "COMPLETED", headSha: base });
       expect(await store.getIssuePlanArtifact(plan.id)).toMatchObject({ draftMergeRequestIid: draft.iid });
+    } finally {
+      vi.restoreAllMocks();
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    { supported: true, outcome: "reports the authorized publication" },
+    { supported: false, outcome: "fails before launching another runtime" },
+  ])("native rebase $outcome", async ({ supported }) => {
+    const tempDir = await mkdtemp(path.join(tmpdir(), "ci-agent-native-rebase-"));
+    const git = async (cwd: string, ...args: string[]) => (await promisify(execFile)("git", [
+      "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "-c", "core.hooksPath=/dev/null", ...args,
+    ], { cwd })).stdout.trim();
+    try {
+      await git(tempDir, "init", "--initial-branch=main", "--object-format=sha1", "--template=");
+      await git(tempDir, "commit", "--allow-empty", "-m", "Source");
+      const source = await git(tempDir, "rev-parse", "HEAD");
+      await git(tempDir, "branch", "topic");
+      await git(tempDir, "commit", "--allow-empty", "-m", "Target");
+      const target = await git(tempDir, "rev-parse", "HEAD");
+      const tree = await git(tempDir, "rev-parse", "HEAD^{tree}");
+      const bytes = Buffer.alloc(0);
+      const store = new InMemoryStore();
+      const triggerActor = { gitlabUserId: 79, username: "actor", name: "Actor", email: "actor@example.test" };
+      const task = await store.createTask({
+        ...createStatusInput(), trigger: "CI_REBASE", command: { kind: "ci-rebase" }, triggerActor, headSha: source, generation: 1,
+        mergeRequest: { iid: 29, sourceBranch: "topic", targetBranch: "main" },
+        payload: { ciRebase: { targetProjectId: 123, targetHeadSha: target },
+          providerResolved: { actual: "custom", gateway: "codex-native-oauth", credentialId: "fixture-credential", model: "fixture-model" } },
+      });
+      await store.upsertMergeRequestLifecycle({ projectId: task.project.id, mergeRequestIid: 29,
+        generation: 1, headSha: source, status: "OPEN", containerId: "", workspacePath: "" });
+      let remoteHead = source;
+      vi.spyOn(GitLabClient.prototype, "getMergeRequest").mockResolvedValue({
+        state: "opened", iid: 29, project_id: task.project.id, source_project_id: task.project.id,
+        target_project_id: task.project.id, source_branch: "topic", target_branch: "main",
+      });
+      vi.spyOn(GitLabClient.prototype, "getRepositoryBranch").mockImplementation(async () => ({
+        name: "topic", can_push: true, commit: { id: remoteHead },
+      }));
+      const publishVerifiedRebase = vi.fn(async () => {
+        remoteHead = target;
+        return { headSha: target, alreadyPublished: false };
+      });
+      const reportSuccess = vi.fn<GitLabReporter["reportSuccess"]>(async () => undefined);
+      const executePrompt = vi.fn();
+      const prepareMergeRequest = vi.fn();
+      const worker = await createEnforceWorker(store, createConfig(), { executePrompt } as unknown as DockerAgentRunner,
+        { reportSuccess, reportFailure: vi.fn() } as unknown as GitLabReporter, {
+          substrateReview: { supports: () => supported, requiresRebase: () => true, modelProvider: "codex-native-oauth",
+            dispatch: async (_task, _owner, prompt) => {
+              const text = await prompt();
+              expect(text).toContain("Rebase the frozen source");
+              expect(text).not.toContain("synthetic-actor-token");
+              return { status: "git-candidate", targetSha: source, candidate: {
+                candidateSha: target, candidateTree: tree, bundleSha256: createHash("sha256").update(bytes).digest("hex"), bytes,
+              } };
+            },
+          },
+          workspaceProvider: {
+            prepareMergeRequest, prepareIssue: vi.fn(), isWorkspaceDirty: vi.fn(), discardIssueWorkspace: vi.fn(),
+            prepareVerifiedRebaseReferences: async cwd => { await git(cwd, "fetch", "--no-tags", "--", tempDir, "topic", "main"); },
+            publishVerifiedRebase,
+          },
+          userAuth: { hasWriteScope: () => true, authenticateUserId: async () => ({
+            id: 79, username: "actor", name: "Actor", email: "actor@example.test", accessToken: "synthetic-actor-token", scopes: ["api", "write_repository"],
+          }) },
+        });
+      await worker.processTask(task.id);
+      expect(executePrompt).not.toHaveBeenCalled();
+      expect(prepareMergeRequest).not.toHaveBeenCalled();
+      expect(publishVerifiedRebase).toHaveBeenCalledTimes(supported ? 1 : 0);
+      expect(await store.getTask(task.id)).toMatchObject(supported
+        ? { status: "COMPLETED", reportableHeadSha: target }
+        : { status: "FAILED", errorMessage: "Native rebase requires a pinned same-project target" });
+      expect(reportSuccess).toHaveBeenCalledTimes(supported ? 1 : 0);
     } finally {
       vi.restoreAllMocks();
       await rm(tempDir, { recursive: true, force: true });

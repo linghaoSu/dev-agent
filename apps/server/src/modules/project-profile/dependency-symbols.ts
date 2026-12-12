@@ -1,4 +1,3 @@
-import type { ProjectGoSymbolScan, SymbolConsumer } from "../../ports/project-symbol-scan.ts";
 /**
  * Project profile phase 3 (design §2.5.3): the symbol-level scan of one
  * consumer. Its default branch is indexed by the same extractor and into the
@@ -11,11 +10,13 @@ import type { ProjectGoSymbolScan, SymbolConsumer } from "../../ports/project-sy
  * TypeScript checker sees without the package. Field-level references only
  * appear when an index was built with types (the review view's hover run).
  */
-import { mkdir, rm } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import type { DependencySymbolUsageRecord, GoRefs, ProjectDependencyRecord } from "@ci-agent/shared";
+import { SYMBOL_SCAN_INDEX_MAX_CLEAR_BYTES, type DependencySymbolUsageRecord, type GoRefs,
+  type ProjectDependencyRecord } from "@ci-agent/shared";
 
+import type { ProjectGoSymbolScan, ProjectIndexSymbolScan, SymbolConsumer } from "../../ports/project-symbol-scan.ts";
 import type { CodeIndex, CodeIndexStore } from "../../services/code-index/code-index.ts";
 import type { DependencyStore, DependencySymbolTaskClaim } from "../../store-dependency-tables.ts";
 
@@ -74,7 +75,7 @@ export function symbolUsageFromIndex(
 
 export type { GoRefs } from "@ci-agent/shared";
 
-export type { ProjectGoSymbolScan, SymbolConsumer } from "../../ports/project-symbol-scan.ts";
+export type { ProjectGoSymbolScan, ProjectIndexSymbolScan, SymbolConsumer } from "../../ports/project-symbol-scan.ts";
 type GoRefOutcome = { files: GoRefs } | { error: string };
 
 export interface SymbolScanDeps {
@@ -99,6 +100,7 @@ export interface SymbolScanDeps {
    */
   goRefs?(input: { headDir: string; workDir: string; modules: string[] }): Promise<GoRefOutcome>;
   projectGoOnlyScan?(project: SymbolConsumer): (ProjectGoSymbolScan & { claim: DependencySymbolTaskClaim }) | undefined;
+  projectNativeIndexScan?(project: SymbolConsumer): (ProjectIndexSymbolScan & { claim: DependencySymbolTaskClaim }) | undefined;
   projectSymbolScan?(project: SymbolConsumer): ProjectGoSymbolScan & {
     buildIndex(commit: string, workDir: string): Promise<string | undefined>;
     mixed(commit: string, workDir: string, modules: string[]): Promise<{ go: GoRefOutcome; indexFailure?: string }>;
@@ -170,10 +172,12 @@ export async function scanConsumerSymbols(
   const npm = all.filter((dep) => dep.ecosystem === "npm");
   const goModules = [...new Set(all.filter((dep) => dep.ecosystem === "go").map((dep) => dep.packageName))];
   const nativeGo = npm.length === 0 && goModules.length > 0 ? deps.projectGoOnlyScan?.(consumer) : undefined;
-  const usageGuard = nativeGo ? { expectedManifestSha: manifest?.manifestSha ?? null, claim: nativeGo.claim }
+  const nativeIndex = npm.length > 0 ? deps.projectNativeIndexScan?.(consumer) : undefined;
+  const native = nativeGo ?? nativeIndex;
+  const usageGuard = native ? { expectedManifestSha: manifest?.manifestSha ?? null, claim: native.claim }
     : manifest ? { expectedManifestSha: manifest.manifestSha } : undefined;
-  const scoped = nativeGo ? undefined : deps.projectSymbolScan?.(consumer);
-  const wantsGo = goModules.length > 0 && Boolean(nativeGo || scoped || deps.goRefs);
+  const scoped = native ? undefined : deps.projectSymbolScan?.(consumer);
+  const wantsGo = goModules.length > 0 && Boolean(native || scoped || deps.goRefs);
   if (npm.length === 0 && !wantsGo) {
     // Nothing internal any more: counts of packages it no longer uses must not linger, and the cleared
     // state (empty sha) must stop the cleanup from being due again, rows or not.
@@ -189,7 +193,7 @@ export async function scanConsumerSymbols(
   let reused = false;
   let headSha = "";
   try {
-    const remote = nativeGo ?? scoped;
+    const remote = native ?? scoped;
     const checkout = remote
       ? undefined
       : await deps.prepareCheckout(consumer, path.join(scanDir, "repo"));
@@ -221,6 +225,23 @@ export async function scanConsumerSymbols(
       const refs = await nativeGo.goRefs(headSha, goModules);
       if ("error" in refs) failures.push(`Go 引用：${refs.error}`);
       else goFiles = refs.files;
+    }
+    if (nativeIndex && (needsIndex || wantsGo) && !(await stopped())) {
+      const analysis = wantsGo ? "mixed" : "typescript";
+      const received = await nativeIndex.scan(headSha, goModules, analysis);
+      goFiles = received.files;
+      if (wantsGo && !goFiles) failures.push("Go 引用：未收到完整的扫描结果");
+      if (needsIndex) {
+        const indexPath = path.join(scanDir, "index.json.gz");
+        if (received.index && !(await stopped())) {
+          await mkdir(scanDir, { recursive: true });
+          await writeFile(indexPath, received.index, { flag: "wx" });
+          if (await deps.codeIndex.saveTransferred(consumer.id, headSha, indexPath, SYMBOL_SCAN_INDEX_MAX_CLEAR_BYTES)) {
+            index = await deps.codeIndex.load(consumer.id, headSha);
+          }
+        }
+        if (!index) failures.push("TypeScript 索引构建或传输失败");
+      }
     }
     if (scoped && (needsIndex || wantsGo) && !(await stopped())) {
       // Both languages need the same scoped invocation: the first exit retires the Actor.

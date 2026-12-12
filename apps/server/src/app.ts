@@ -80,6 +80,7 @@ import { registerPreferenceRoutes } from "./http/preferences.ts";
 import { registerProjectPromptRoutes } from "./http/project-prompt.ts";
 import { registerSettingsEffectiveRoutes } from "./http/settings-effective.ts";
 import { registerSystemVersionRoutes } from "./http/system-version.ts";
+import { registerSubstrateWorkers } from "./http/substrate-workers.ts";
 import { registerAxWorkerPoolRoutes, type AxWorkerPoolOperator } from "./http/ax-worker-pools.ts";
 import { createSystemVersionReader } from "./system-version.ts";
 import { outputFilterResultOf } from "./review-task-payload.ts";
@@ -101,6 +102,7 @@ export interface ServerAppDependencies {
   axCredentialDb?: PrismaClient;
   /** Provided only when the trusted Grid broker and task-scoped relay are assembled. */
   axBrowserSessions?: { previewStatus(task: Task): Promise<"pending" | "ready" | undefined> };
+  nativeWorkers?: import("./runtime/substrate/worker-pool.ts").NativeWorkers;
   axWorkerPoolOperator?: AxWorkerPoolOperator;
   /** Trusted read-only publisher port. Omit until the backend supplies task-bound frames. */
   playwrightPreviewFrames?: PlaywrightPreviewFrameSource;
@@ -262,6 +264,7 @@ export async function createServerApp({
   axCredentialDb,
   dockerCredentialProbeOwner,
   axBrowserSessions,
+  nativeWorkers,
   axWorkerPoolOperator,
   playwrightPreviewFrames: suppliedPlaywrightPreviewFrames,
   axPlaywrightPreview: suppliedAxPlaywrightPreview,
@@ -452,6 +455,11 @@ export async function createServerApp({
   registerSystemVersionRoutes(fastify, {
     isManager: isAgentAuthManager,
     read: createSystemVersionReader({ config, store, runner, ...(gitlabClient ? { gitlab: gitlabClient } : {}), log: (message) => fastify.log.warn(message) }),
+  });
+  registerSubstrateWorkers(fastify, { isSystemManager, hasProjectAccess }, nativeWorkers, {
+    store, gitlabUrl: config.gitlabUrl,
+    cancel: (id, owner) => cancelTaskIfActive(id, store, "Stopped by Substrate administrator",
+      queue, statusReporter, undefined, config, REVOKE_PROXY_TASK_TOKENS, owner),
   });
   registerAxWorkerPoolRoutes(fastify, { isSystemManager, hasProjectAccess }, axWorkerPoolOperator);
 

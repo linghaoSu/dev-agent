@@ -31,6 +31,7 @@ const reviewOptions = z.object({
   approvedMrImplementation: approvedImplementationOptions.optional(),
   approvedIssueImplementation: approvedImplementationOptions.optional(),
   allowUpdatedReview: z.boolean().optional(),
+  rebaseManagerImage: pinnedImage.optional(),
   indexImage: z.string().optional(),
   changeNotice: z.object({ checkoutImage: pinnedImage, managerImage: pinnedImage }).strict().optional(),
   claude: z.object({ image: z.string() }).strict().optional(),
@@ -85,6 +86,7 @@ export type SubstrateReviewOptions = z.infer<typeof reviewOptions>;
 const dependencyScanOptions = reviewOptions.pick({ project: true, workerSelector: true, resources: true }).extend({
   scanOrigin: z.string(),
   image: z.string(),
+  index: z.object({ image: z.string(), resources: reviewOptions.shape.resources }).strict().optional(),
   gitlabReadCredentialUri: z.string().regex(/^ate-secret:\/\/[a-z0-9.-]+(?:\/[A-Za-z0-9_.-]+){2,}$/),
 });
 export type SubstrateDependencyScanOptions = z.infer<typeof dependencyScanOptions>;
@@ -101,6 +103,9 @@ export function parseSubstrateDeploymentConfig(value: unknown) {
   if ((selectedReview?.approvedMrImplementation || selectedReview?.approvedIssueImplementation)
     && selectedReview.model.provider !== "codex-native-oauth") {
     throw new Error("Substrate approved implementation requires the configured Codex OAuth review project");
+  }
+  if (selectedReview?.rebaseManagerImage && selectedReview.model.provider !== "codex-native-oauth") {
+    throw new Error("Trusted rebase requires a production review deployment");
   }
   const selectedSession = session === undefined ? undefined : sessionOptions.parse(session);
   if (selectedSession && selectedReview?.model.provider !== "codex-native-oauth") {
