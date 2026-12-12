@@ -29,8 +29,13 @@ const source = {
   description: "Small review helpers", currentSha: version, warnings: [],
   createdAt: "2026-10-01T00:00:00.000Z", lastSyncedAt: "2026-10-02T00:00:00.000Z",
   skills: [{ name: "small-review", path: "skills/r/SKILL.md", description: "Inspect changed lines." }],
-  referenceCount: 3,
+  referenceCount: 3, outdatedPinCount: 1,
 };
+const created = { ...source, name: "new-helper", description: "Another project", outdatedPinCount: 0 };
+let registered = false;
+let delayList = false;
+let releaseList;
+let detailReads = 0;
 const reads = [];
 const networkFetch = window.fetch.bind(window);
 window.fetch = (input, options) => {
@@ -38,14 +43,34 @@ window.fetch = (input, options) => {
   const endpoint = "/api/skills/v1";
   const pkg = endpoint + "/sources/" + packageName;
   if (!url.pathname.startsWith("/api/")) return networkFetch(input, options);
-  if (url.pathname === endpoint + "/sources") return Promise.resolve(Response.json({
-    sources: url.searchParams.has("deleted") ? [] : [source],
+  if (url.pathname === endpoint + "/sources/inspect") return Promise.resolve(Response.json({
+    kind: "package", fetchedVersion: version, name: created.name, registrable: true,
+    packages: [{ packageName: created.name, hasSkills: true, skills: created.skills, warnings: [], nameStatus: { state: "available" } }],
   }));
-  if (url.pathname === pkg) return Promise.resolve(Response.json(source));
+  if (url.pathname === endpoint + "/sources/" + created.name) return Promise.resolve(Response.json(created));
+  if (url.pathname === endpoint + "/sources/" + created.name + "/references")
+    return Promise.resolve(Response.json({ references: [], hiddenCount: 0 }));
+  if (url.pathname === endpoint + "/sources") {
+    if (options?.method === "POST") {
+      registered = true;
+      return Promise.resolve(Response.json(created));
+    }
+    if (url.searchParams.has("deleted")) return Promise.resolve(Response.json({ sources: [] }));
+    const response = Response.json({ sources: registered ? [source, created] : [source] });
+    if (delayList) return new Promise(resolve => { delayList = false; releaseList = () => resolve(response); });
+    return Promise.resolve(response);
+  }
+  if (url.pathname === pkg) {
+    detailReads++;
+    return Promise.resolve(Response.json(source));
+  }
   if (url.pathname === pkg + "/references") return Promise.resolve(Response.json({
     name: packageName, currentSha: version, hiddenCount: 2, references: [{
       scopeKind: "project", scopeRef: "42", projectPath: "sample/web",
-      slots: [{ role: "review", skill: packageName + ":small-review", pinnedSha: "b".repeat(40) }],
+      slots: [
+        { role: "review", skill: packageName + ":small-review", pinnedSha: "b".repeat(40) },
+        { role: "fix", skill: packageName + ":small-review" },
+      ],
       extraSkills: [],
     }],
   }));
@@ -57,9 +82,11 @@ window.fetch = (input, options) => {
   return Promise.resolve(Response.json({ error: "Fixture endpoint unavailable" }, { status: 404 }));
 };
 
-createRoot(document.getElementById("fixture")).render(<BrowserRouter>
-  <Routes><Route path="/skills/*" element={<SkillPackagesView userId={2} canAdmin={false} onUnauthorized={() => {}} />} /></Routes>
+const root = createRoot(document.getElementById("fixture"));
+const show = userId => root.render(userId === null ? <p id="logged-out">Signed out</p> : <BrowserRouter>
+  <Routes><Route path="/skills/*" element={<SkillPackagesView userId={userId} canAdmin={false} onUnauthorized={() => {}} />} /></Routes>
 </BrowserRouter>);
+show(2);
 
 const find = (selector, text) => [...document.querySelectorAll(selector)].find((item) => item.textContent.includes(text));
 async function waitFor(check, description) {
@@ -70,7 +97,30 @@ async function waitFor(check, description) {
   }
 }
 try {
+  const search = () => document.querySelector('[aria-label="过滤技能包"]');
+  const owner = name => find('[aria-label="按归属筛选"] button', name);
+  const attention = () => find("button", "只看需要处理");
+  const setValue = (field, value) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(field, value);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  const defaults = () => search()?.value === "" && owner("全部")?.matches('[aria-pressed=true]') && attention()?.matches('[aria-pressed=false]');
+  const filtered = () => search()?.value === "helpers" && owner("我管理的")?.matches('[aria-pressed=true]') && attention()?.matches('[aria-pressed=true]');
+  const applyFilters = async () => {
+    setValue(search(), "helpers");
+    owner("我管理的").click();
+    attention().click();
+    await waitFor(filtered, "Could not filter by text, owner and attention together");
+  };
+  const cleanAddress = () => {
+    if (location.href.includes("helpers") || JSON.stringify(history.state).includes("helpers"))
+      throw new Error("Local catalog search was copied into navigation history");
+  };
+  const backToList = () => document.querySelector('nav a[href="/skills"]').click();
+  const register = () => find("button", "登记技能包");
+  const row = () => find(".skill-pkg-name", packageName);
   await waitFor(() => find(".skill-pkg-name", packageName), "Catalog did not load");
+  await applyFilters();
   find(".skill-pkg-name", packageName).click();
   const skill = () => find('button[aria-controls="skill-detail-small-review"]', "small-review");
   await waitFor(() => location.pathname === "/skills/" + packageName && skill(), "Package detail did not open");
@@ -88,16 +138,69 @@ try {
   const destination = find(".skill-bind-scope a", "sample/web");
   const verification = {
     lazy, exactVersion: reads[0], literal, collapsed: !document.querySelector(".skill-file-content"),
-    visibleCount: bindings().textContent.includes("1 处") && document.querySelectorAll(".skill-bind-entry").length === 1,
+    visibleCount: bindings().textContent.includes("1 处") && document.querySelectorAll(".skill-bind-entry").length === 2
+      && Boolean(find(".skill-bind-foot", "1 个可见范围，按槽位和按需技能分为 2 条绑定")),
     hiddenCount: Boolean(find(".skill-bind-foot", "另有 2 处")),
     bindingTarget: destination?.href.includes("scope=project%3A42") &&
       destination.href.includes("slot=review") && destination.hash === "#skill-binding" &&
       Boolean(find(".skill-bind-entry", "固定 bbbbbbbbbbbb")),
   };
-  document.querySelector('nav a[href="/skills"]').click();
-  await waitFor(() => find("button", "登记技能包"), "Catalog return did not load");
-  find("button", "登记技能包").click();
+  cleanAddress();
+  backToList();
+  await waitFor(() => filtered() && document.activeElement === row(), "Breadcrumb did not restore the filtered package link");
+  cleanAddress();
+  const count = () => document.querySelector(".skill-pkg-bindings a");
+  count().click();
+  await waitFor(() => location.search === "?tab=bindings" && find(".skill-bind-entry", "sample/web"), "Count link failed");
+  history.back();
+  await waitFor(() => filtered() && document.activeElement === count(), "Back lost the binding link or filters");
+  register().click();
   await waitFor(() => location.pathname === "/skills/new" && find(".skill-wizard-head h2", "登记技能包"), "Registration did not open");
+  find(".skill-source-foot button", "取消").click();
+  await waitFor(() => filtered() && row() && document.activeElement === register(), "Cancelled registration lost its origin");
+
+  row().click();
+  await waitFor(skill, "No detail before a delayed catalog response");
+  delayList = true;
+  backToList();
+  await waitFor(() => filtered() && releaseList, "List request not held");
+  search().focus();
+  setValue(search(), "sample");
+  releaseList();
+  await waitFor(row, "Held list did not resume");
+  if (document.activeElement !== search() || search().value !== "sample") throw new Error("A delayed response stole focus or replaced new input");
+  setValue(search(), "helpers");
+  await waitFor(filtered, "Failed to restore local filter");
+  register().click();
+  await waitFor(() => document.querySelector(".skill-register-source input"), "Missing registration source");
+  setValue(document.querySelector(".skill-register-source input"), "https://example.com/group/new-helper.git");
+  await waitFor(() => !find("button", "检查来源").disabled, "Source input did not update");
+  find("button", "检查来源").click();
+  await waitFor(() => find("button", "下一步：确认")?.disabled === false, "Could not inspect source");
+  find("button", "下一步：确认").click();
+  await waitFor(() => find(".skill-wizard-foot button", "登记"), "No confirmation step");
+  find(".skill-wizard-foot button", "登记").click();
+  await waitFor(() => location.pathname === "/skills/new-helper" && find(".skill-detail-facts", "当前版本"), "New package did not open");
+  history.back();
+  await waitFor(() => defaults() && document.activeElement === find(".skill-pkg-name", created.name), "Success did not clear old filters and focus the new package");
+
+  await applyFilters();
+  row().click();
+  await waitFor(skill, "No detail before account switch");
+  const previousReads = detailReads;
+  show(3);
+  await waitFor(() => detailReads > previousReads && skill(), "New account did not load its own detail");
+  backToList();
+  await waitFor(() => defaults() && row(), "Account switch inherited another account's catalog");
+  await applyFilters();
+  row().click();
+  await waitFor(skill, "No detail before logout");
+  show(null);
+  await waitFor(() => document.getElementById("logged-out"), "Logout did not unmount the skill registry");
+  show(3);
+  await waitFor(skill, "Could not reopen the direct link after login");
+  backToList();
+  await waitFor(() => defaults() && row(), "A new session inherited the old search");
   await networkFetch("/receipt", { method: "POST", body: JSON.stringify({ ...verification, registration: true }) });
 } catch (error) {
   await networkFetch("/receipt", { method: "POST", body: JSON.stringify({ error: String(error) }) });
@@ -130,7 +233,7 @@ it.skipIf(!chrome)("opens catalog details, synchronized skill text, visible bind
   await once(server, "listening");
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("No skill catalog browser fixture socket");
-  const child = spawn(chrome!, ["--headless", "--no-sandbox", "--disable-dev-shm-usage",
+  const child = spawn(chrome!, ["--headless", "--no-sandbox", "--disable-dev-shm-usage", "--window-size=1440,900",
     `--user-data-dir=${profile}`, `http://127.0.0.1:${address.port}/skills`], { stdio: "ignore" });
   const closed = once(child, "close");
   let timer: ReturnType<typeof setTimeout> | undefined;

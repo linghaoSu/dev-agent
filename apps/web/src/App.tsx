@@ -855,6 +855,7 @@ export function App() {
                 path="/skills/*"
                 element={
                   <SkillPackagesView
+                    key={instanceCrumb(auth.user)}
                     userId={auth.user.id}
                     canAdmin={Boolean(auth.canAdminSkills)}
                     onUnauthorized={handleSkillUnauthorized}

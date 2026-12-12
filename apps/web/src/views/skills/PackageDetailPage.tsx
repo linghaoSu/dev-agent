@@ -277,6 +277,7 @@ export function PackageDetailPage({
   const groupMembers = siblings.length > 0 ? siblings.map((other) => other.name) : [item.name];
   const groupTarget = item.marketplace ? { marketplaceName: item.marketplace.name, members: groupMembers } : undefined;
   const visibleBindings = references?.references.length ?? 0;
+  const bindingRows = references?.references.reduce((sum, scope) => sum + scope.slots.length + scope.extraSkills.length, 0) ?? 0;
   const boundCount = visibleBindings + (references?.hiddenCount ?? 0);
   const canReadFile = item.canManage || item.kind === "npm";
   const pinsOnBind = item.scope === "personal" && !item.canManage;
@@ -457,6 +458,9 @@ export function PackageDetailPage({
               </div>
             ) : references === null ? <LoadingPanel label="读取绑定去向" /> : (
               <>
+                {bindingRows > visibleBindings && (
+                  <p className="skill-bind-foot">共 {visibleBindings} 个可见范围，按槽位和按需技能分为 {bindingRows} 条绑定。</p>
+                )}
                 {references.references.length === 0 ? (
                   <div className="empty-state">
                     <div className="empty-title">{references.hiddenCount > 0 ? "你能查看的范围里没有绑定" : "还没有任何范围绑定这个包"}</div>
