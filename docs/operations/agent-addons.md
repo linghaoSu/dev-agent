@@ -144,7 +144,7 @@ its publisher. The verifier does not run the add-on.
 
 Maintainers can run **Publish Substrate add-on image** from `main` for a published
 Dev Agent release. Select `codex`, `codex-session`, `manager`, `checkout`,
-`review-index`, `playwright`, `codex-playwright`, `profile-checkout`, `claude-review`, `view-diff`, `dependency-scan`, or `dependency-index`.
+`review-index`, `playwright`, `codex-playwright`, `profile-checkout`, `claude-review`, `view-diff`, `dependency-scan`, `dependency-index`, or `rebase-manager`.
 Use `dependency-scan` for Go references and `dependency-index` for TypeScript or mixed references. The workflow signs the two build targets independently.
 Set `review.rebaseManagerImage` to the independently verified `rebase-manager` digest to enable
 clean, same-project rebases. The dedicated Actor runs Git in a private volume with read-only
