@@ -35,6 +35,7 @@ import { providerResolvedFromTask } from "../apps/server/src/provider-config.ts"
 import { CopilotAuthManager } from "../apps/server/src/provider-auth.ts";
 import { createWorkerPreparationDependencies, type WorkerPreparationDependencies } from "../apps/server/src/worker.ts";
 import { SubstrateReviewDispatcher } from "../apps/server/src/runtime/substrate/review-dispatch.ts";
+import type { SubstrateActorService } from "../apps/server/src/runtime/substrate/actor-service.ts";
 import type { SubstrateReviewInput } from "../apps/server/src/runtime/substrate/review-receipt.ts";
 import { isPinnedSubstrateReview } from "../apps/server/src/runner-route.ts";
 import { createEnforceWorker, defaultTaskHandlers } from "./helpers/enforce-worker.ts";
@@ -2673,9 +2674,10 @@ describe("Worker", () => {
       await store.upsertMergeRequestLifecycle({ projectId: project.id, mergeRequestIid: mergeRequest.iid,
         generation: 1, status: "OPEN", headSha: base, containerId: "", workspacePath: "" });
       let remoteHead = base;
-      vi.spyOn(GitLabClient.prototype, "getMergeRequest").mockImplementation(async () => ({
+      const getMergeRequest = vi.spyOn(GitLabClient.prototype, "getMergeRequest").mockImplementation(async () => ({
         iid: mergeRequest.iid, state: "opened", project_id: project.id, source_project_id: project.id, target_project_id: project.id,
         source_branch: mergeRequest.sourceBranch, target_branch: mergeRequest.targetBranch, sha: remoteHead,
+        diff_refs: { head_sha: remoteHead, base_sha: base, start_sha: base },
       }));
       vi.spyOn(GitLabClient.prototype, "getRepositoryBranch").mockImplementation(async () => ({
         name: mergeRequest.sourceBranch, can_push: true, commit: { id: remoteHead },
@@ -2694,21 +2696,34 @@ describe("Worker", () => {
       const executePrompt = vi.fn();
       const reportSuccess = vi.fn();
       const enqueueTask = vi.fn(async () => undefined);
+      let staged: SubstrateReviewInput | undefined;
+      let candidate: { baseSha: string; targetSha: string; candidateSha: string; candidateTree: string;
+        bundleSha256: string; bytes: Uint8Array } | undefined;
+      const startActor = vi.fn<SubstrateActorService["start"]>(async actorPlan => {
+        candidate = { baseSha: base, targetSha: base, candidateSha, candidateTree, bundleSha256, bytes };
+        return { ...actorPlan, planHash: "fixture", actor: { atespace: actorPlan.atespace, name: "fixture-run" },
+          revision: 1, progress: { state: "running" } };
+      });
+      const stageInput = vi.fn(async (taskId: string, owner: string, runId: string, input: SubstrateReviewInput) => {
+        expect(taskId).toBe(task.id);
+        expect(runId).toBe(task.id);
+        expect((await store.getTask(taskId))?.runOwner).toBe(owner);
+        staged = input;
+        return true;
+      });
+      const substrateReview = new SubstrateReviewDispatcher({
+        project, gitlabOrigin: "https://gitlab.example", allowApprovedMrImplementation: true, modelProvider: "codex-native-oauth",
+        gitlab: { getMergeRequest, getProject: async () => ({
+          id: project.id, path_with_namespace: project.pathWithNamespace, default_branch: project.defaultBranch,
+        }) },
+        actors: { start: startActor }, runs: { get: async () => undefined },
+        receipts: { stageInput, stagedInput: async () => staged, gitCandidate: async () => candidate, result: async () => undefined },
+        plan: async () => ({ atespace: "test", actorTemplate: { atespace: "test", name: "codex" }, templateVersion: "v1", rules: [] }),
+      });
       const worker = await createEnforceWorker(store, createConfig(), { executePrompt } as unknown as DockerAgentRunner,
         { reportSuccess, reportFailure: vi.fn() } as unknown as GitLabReporter, {
           enqueueTask,
-          substrateReview: { supports: () => true, requiresApprovedMrImplementation: () => true, modelProvider: "codex-native-oauth",
-            dispatch: async (current, _owner, buildPrompt) => {
-              expect(current.headSha).toBe(base);
-              if (remoteHead === base) {
-                const rendered = await buildPrompt();
-                expect(rendered).toContain(markdown);
-                expect(rendered).toContain("实施候选已准备:");
-                expect(rendered).not.toContain("synthetic-approver-token");
-              }
-              return { status: "git-candidate", targetSha: base, candidate: { candidateSha, candidateTree, bundleSha256, bytes } };
-            },
-          },
+          substrateReview,
           workspaceProvider: { prepareMergeRequest, prepareIssue: vi.fn(), isWorkspaceDirty: vi.fn(), discardIssueWorkspace: vi.fn(),
             prepareVerifiedImplementationReference: async cwd => { await git(cwd, "fetch", "--no-tags", "--", tempDir, "main"); },
             createVerifiedImplementationCommit: createCommit, publishVerifiedImplementationCommit: push },
@@ -2732,11 +2747,22 @@ describe("Worker", () => {
       const saved = await store.getTask(task.id);
       if (!approved) {
         expect(saved, saved?.errorMessage).toMatchObject({ status: "FAILED" });
+        expect(stageInput).not.toHaveBeenCalled();
+        expect(startActor).not.toHaveBeenCalled();
         expect(push).not.toHaveBeenCalled();
         expect(reportSuccess).not.toHaveBeenCalled();
         return;
       }
       expect(saved, saved?.errorMessage).toMatchObject({ status: "COMPLETED", reportableHeadSha: candidateSha, reportableGeneration: 1 });
+      expect(stageInput).toHaveBeenCalledOnce();
+      expect(staged).toMatchObject({ targetSha: base, baseSha: base, sourceBranch: "topic",
+        outputKind: "approved-mr-implementation", approvedPlan: { artifactId: plan.id, planHash: plan.planHash,
+          approvalNoteId: "42", approverUserId: approver.gitlabUserId } });
+      expect(staged?.prompt).toContain(markdown);
+      expect(staged?.prompt).toContain("实施候选已准备:");
+      expect(staged?.prompt).not.toContain("synthetic-approver-token");
+      expect(startActor).toHaveBeenCalledOnce();
+      expect(startActor.mock.calls[0]?.[0]).toMatchObject({ runId: task.id, taskId: task.id, targetSha: base });
       expect(createCommit).toHaveBeenCalledOnce();
       expect(createCommit).toHaveBeenCalledWith(expect.objectContaining({ baseSha: base, candidateTree,
         identity: expect.objectContaining({ name: approver.name, email: approver.email }) }));
