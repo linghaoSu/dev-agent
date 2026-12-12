@@ -27,6 +27,7 @@ async function fixture<T>(run: (state: {
   advance(): void;
   unconfirmed(): void;
   replaceApprovalDuringCommit(): void;
+  repinTask(): Promise<unknown>;
   readArtifact(): ReturnType<InMemoryStore["getIssuePlanArtifact"]>;
   push: ReturnType<typeof vi.fn>;
   createDraft: ReturnType<typeof vi.fn>;
@@ -38,7 +39,9 @@ async function fixture<T>(run: (state: {
     const plan = "# Approved Issue fixture plan";
     const sourcePath = join(root, "plan.md");
     await writeFile(sourcePath, plan);
-    const prior = await store.createTask({ project, issue, agent: "codex", trigger: "ISSUE_ASSIGNED_PLAN", headSha: baseSha, payload: {} });
+    const prior = await store.createTask({ project, issue, agent: "codex", trigger: "ISSUE_ASSIGNED_PLAN", headSha: baseSha,
+      payload: payloadWithSubstrateReview({ substrateIssueBranch: "main" }) });
+    await store.updateTask(prior.id, { status: "COMPLETED" });
     const artifact = await store.createIssuePlanArtifact({ taskId: prior.id, projectId: project.id, issueIid: issue.iid,
       sourcePath, planHash: planHash(plan), sourceTokenHash: "fixture", publicSourceUrl: "https://example.test/plan",
       plannotatorUrl: "https://example.test/annotation" });
@@ -75,6 +78,7 @@ async function fixture<T>(run: (state: {
     }, new AbortController().signal)) as typeof draft;
     return await run({ publish, advance: () => { target = "f".repeat(40); }, unconfirmed: () => { fail = true; },
       replaceApprovalDuringCommit: () => { replaceApproval = true; },
+      repinTask: () => store.updateTask(task.id, { headSha: "f".repeat(40) }),
       readArtifact: () => store.getIssuePlanArtifact(artifact.id), push, createDraft, reviewers });
   } finally { await rm(root, { recursive: true, force: true }); }
 }
@@ -98,6 +102,15 @@ describe("native approved Issue draft publication", () => {
     await fixture(async ({ publish, replaceApprovalDuringCommit, push, createDraft }) => {
       replaceApprovalDuringCommit();
       await expect(publish()).rejects.toThrow("authorization bound to the candidate");
+      expect(push).not.toHaveBeenCalled();
+      expect(createDraft).not.toHaveBeenCalled();
+    });
+  });
+
+  it("refuses a different implementation HEAD than the approved native plan checkout", async () => {
+    await fixture(async ({ publish, repinTask, push, createDraft }) => {
+      await repinTask();
+      await expect(publish()).rejects.toThrow("outside its approved plan checkout");
       expect(push).not.toHaveBeenCalled();
       expect(createDraft).not.toHaveBeenCalled();
     });

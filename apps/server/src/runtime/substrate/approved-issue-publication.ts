@@ -5,7 +5,7 @@ import { isPinnedSubstrateReview } from "../../runner-route.ts";
 import type { IssuePlanArtifact, TaskStore } from "../../store.ts";
 import { approvedIssueBranchName, approvedIssueCommitSubject, issueImplementationCommitBody, issueImplementationDraftDescription } from "../../worker-support/issue-plan.ts";
 import type { PublishVerifiedRebaseInput, WorkspaceProvider } from "../../workspace.ts";
-import { loadSubstrateApprovedImplementation, nativeApprovalBinding, type NativeApprovalBinding } from "./approved-implementation.ts";
+import { loadSubstrateApprovedImplementation, nativeApprovalBinding, readApprovedSubstrateIssueTarget, type NativeApprovalBinding } from "./approved-implementation.ts";
 import { withVerifiedSubstrateGitCandidate, type SubstrateGitCandidate } from "./git-candidate.ts";
 import { SubstratePublicationPending } from "./publication-pending.ts";
 
@@ -118,6 +118,10 @@ export async function publishSubstrateApprovedIssueDraft(
   const targetBranch = typeof payload?.substrateIssueBranch === "string" ? payload.substrateIssueBranch : undefined;
   if (approved.kind !== "issue" || !task.issue || !targetBranch) throw new Error("Native Issue Draft MR lacks its approved scope");
   const { artifact } = approved;
+  const planned = await readApprovedSubstrateIssueTarget(deps.store, task);
+  if (planned.targetBranch !== targetBranch || planned.targetSha !== task.headSha) {
+    throw new Error("Native Issue Draft MR is outside its approved plan checkout");
+  }
   const approval = nativeApprovalBinding(task);
   const verifyApproval = () => loadSubstrateApprovedImplementation(deps.store, taskId, owner, undefined, approval);
   const branch = await publishSubstrateApprovedIssueBranch(taskId, owner, candidate, auth, deps, signal, approval);

@@ -2,6 +2,7 @@ import { open } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import type { ActorIdentity, Task } from "@ci-agent/shared";
 import { planHash } from "../../plan-artifacts.ts";
+import { isPinnedSubstrateReview } from "../../runner-route.ts";
 import type { IssuePlanArtifact, MergeRequestPlanArtifact, TaskStore } from "../../store.ts";
 import { approvedPlanPayload } from "../../worker-support/issue-plan.ts";
 import { requireApprovedIssuePlanArtifact } from "../../worker-support/issue-plan-text-source.ts";
@@ -61,6 +62,25 @@ export async function loadSubstrateApprovedImplementation(
     throw new Error("Approved plan source does not match the approved hash");
   }
   return { ...scope, task: { ...task, approvalActor: task.approvalActor, runOwner: owner, headSha: task.headSha }, artifact, markdown };
+}
+
+/** The approved Issue artifact is tied to the source plan's fixed native checkout. */
+export async function readApprovedSubstrateIssueTarget(
+  store: Pick<ApprovedStore, "getTask" | "getIssuePlanArtifact">, task: Task,
+): Promise<{ targetBranch: string; targetSha: string }> {
+  const approval = nativeApprovalBinding(task);
+  const artifact = await requireApprovedIssuePlanArtifact(store, task);
+  const planned = await store.getTask(artifact.taskId);
+  const payload = isRecord(planned?.payload) ? planned.payload : undefined;
+  const branch = payload?.["substrateIssueBranch"];
+  if (artifact.approvalNoteId !== approval.approvalNoteId || artifact.approvalActor?.gitlabUserId !== approval.approverUserId
+    || !planned || planned.status !== "COMPLETED" || !isPinnedSubstrateReview(planned)
+    || (planned.trigger !== "ISSUE_ASSIGNED_PLAN" && planned.trigger !== "ISSUE_PLAN_REVISED")
+    || planned.project.id !== task.project.id || planned.project.pathWithNamespace !== task.project.pathWithNamespace
+    || planned.issue?.iid !== task.issue?.iid || !planned.headSha || !sha.test(planned.headSha) || typeof branch !== "string" || !branch) {
+    throw new Error("Approved Issue plan has no matching fixed native checkout");
+  }
+  return { targetBranch: branch, targetSha: planned.headSha };
 }
 
 /** Server-side receipt pin, sourced only from the captured GitLab approval. */
