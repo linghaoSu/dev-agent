@@ -90,6 +90,10 @@ integration("Substrate idle close against the owned Session", () => {
     await db.$executeRawUnsafe(`UPDATE "SubstrateSessionIdle" SET "suspendCloseAt" = $1 WHERE "sessionId" = $2`,
       new Date(now - minute), owner.sessionId);
     expect(await peer.closeSuspended({ ...suspension, reservationId: "old-reservation" })).toBe(false);
+    expect(await gate.pendingSuspensions("other")).toHaveLength(0);
+    expect(await gate.pendingSuspensions("fixture")).toContainEqual(expect.objectContaining({
+      sessionId: owner.sessionId, reservationId: suspension.reservationId, snapshotUid: "snapshot-one",
+    }));
     expect(await gate.closeSuspended(suspension)).toBe(true);
     expect(await peer.closeSuspended(suspension)).toBe(false);
     expect((await store.getSession(task.id))?.status).toBe("CLOSED");
@@ -109,6 +113,8 @@ integration("Substrate idle close against the owned Session", () => {
     expect(admitted).toHaveLength(1);
     const [wake] = admitted;
     expect(wake?.snapshotUid).toBe("owned-snapshot");
+    expect(await gate.ownsWake(wake!)).toBe(true);
+    expect(await gate.ownsWake({ ...wake!, wakeOwner: "other" })).toBe(false);
     expect(await gate.completeSuspendedWake(wake!, idle(3), minute)).toBe(false);
     const boot = "resumed-boot";
     await db.$transaction(tx => tx.substrateActorRun.update({ where: { runId: owner.sessionId }, data: { sessionBootId: boot } }));
@@ -116,6 +122,7 @@ integration("Substrate idle close against the owned Session", () => {
     expect(await peer.completeSuspendedWake({ ...wake!, snapshotUid: "stale-snapshot" }, observation, minute)).toBe(false);
     expect(await gate.completeSuspendedWake(wake!, { ...observation, descendants: "unknown" }, minute)).toBe(false);
     expect(await gate.completeSuspendedWake(wake!, observation, minute)).toBe(true);
+    expect(await peer.ownsWake(wake!)).toBe(false);
     expect(await peer.completeSuspendedWake(wake!, observation, minute)).toBe(false);
     expect(await peer.view(owner)).toEqual({ phase: "warning", closeAt: now + minute });
     expect(await gate.acceptInput({ ...owner, runOwner: wake!.wakeOwner })).toBe(1);

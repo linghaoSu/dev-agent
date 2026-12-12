@@ -216,7 +216,9 @@ export async function loadSubstrateRuntime(input: {
       reviewIndexReceipts,
       claudeGatewayProject: review?.claude ? review.project : undefined,
       modelGatewayProject: review?.model.provider === "codex-native-oauth" ? review.project : undefined,
-      reap: reaper.reap,
+      reap: async () => {
+        await Promise.all([reaper.reap(), interactive?.sessions.reconcileSuspensions(atespace)]);
+      },
       close: async () => {
         try { await Promise.all([reaper.close(), interactive?.sessions.detachAll()]); }
         finally { control.close(); }

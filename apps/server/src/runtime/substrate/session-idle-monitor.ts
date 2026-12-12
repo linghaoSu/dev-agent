@@ -15,6 +15,7 @@ interface MonitorInput {
   /** Finalizes the original Actor after the durable close revokes all attachments. */
   finishIdleClose(): Promise<void>;
   prepareIdleClose?(): Promise<boolean>;
+  suspendDetached?(activity: SessionIdleObservation, leaseMs: number): Promise<boolean>;
 }
 
 const pulseMs = 5_000;
@@ -52,6 +53,8 @@ export async function monitorSubstrateSessionIdle(input: MonitorInput): Promise<
     } else {
       const now = Date.now();
       const current = await store.view(owner);
+      if (current?.phase === "warning" && current.closeAt > now &&
+          await input.suspendDetached?.(activity, observationLeaseMs)) return;
       if (current?.phase === "warning" && current.closeAt <= now &&
         (!input.prepareIdleClose || await input.prepareIdleClose())) {
         const closed = await store.closeWhenIdle(owner, activity, observationLeaseMs);

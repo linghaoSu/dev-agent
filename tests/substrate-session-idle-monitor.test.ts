@@ -1,3 +1,5 @@
+import type { SubstrateActor } from "../packages/runner/src/substrate/control.ts";
+import { sessionSnapshot } from "../apps/server/src/runtime/substrate/session-runtime.ts";
 import { describe, expect, it, vi } from "vitest";
 import { SubstrateSessionProcess } from "../apps/server/src/runtime/substrate/session-process.ts";
 import { monitorSubstrateSessionIdle } from "../apps/server/src/runtime/substrate/session-idle-monitor.ts";
@@ -9,6 +11,32 @@ const activity = { generation, sequence: 3, inputRevision: 2, main: "idle" as co
   descendants: "idle" as const, pendingInput: false };
 
 describe("Substrate Session idle monitor", () => {
+  it("suspends a detached warning with fresh activity without closing the opening", async () => {
+    const store = {
+      claim: vi.fn(async () => true),
+      view: vi.fn(async () => ({ phase: "warning" as const, closeAt: Date.now() + 60_000 })),
+      invalidate: vi.fn(async () => undefined),
+      observe: vi.fn(async () => undefined),
+      closeWhenIdle: vi.fn(async () => true),
+    };
+    const suspendDetached = vi.fn(async () => true);
+    await monitorSubstrateSessionIdle({ store, owner, generation, signal: new AbortController().signal,
+      readActivity: async () => activity, suspendDetached, publish: vi.fn(), finishIdleClose: vi.fn() });
+    expect(suspendDetached).toHaveBeenCalledWith(activity, expect.any(Number));
+    expect(store.closeWhenIdle).not.toHaveBeenCalled();
+  });
+
+  it("requires the current Actor's durable detached volume snapshot", () => {
+    const snapshot = { uuid: "checkpoint", generation: 1, owner: 1, fidelity: 1, durableSnapshot: { state: 2 } };
+    const actor = { metadata: { uid: "original" }, status: { state: 4, lastAssignedGeneration: 1, snapshots: [snapshot] } } as unknown as SubstrateActor;
+    expect(sessionSnapshot(actor, "original")).toBe("checkpoint");
+    expect(() => sessionSnapshot(actor, "other")).toThrow();
+    for (const change of [{ state: 2 }, { lastAssignedGeneration: 2 }, { workerAssignment: { workerPodUid: "still-running" } },
+      { snapshots: [{ ...snapshot, fidelity: 2 }] }, { snapshots: [{ ...snapshot, durableSnapshot: { state: 1 } }] }]) {
+      expect(() => sessionSnapshot({ ...actor, status: { ...actor.status, ...change } } as SubstrateActor, "original")).toThrow();
+    }
+  });
+
   it("consults the live Actor and finishes only after the durable guard wins", async () => {
     const signal = new AbortController().signal;
     const store = {
