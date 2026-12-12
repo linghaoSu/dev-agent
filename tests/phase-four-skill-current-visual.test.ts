@@ -26,32 +26,38 @@ const actor = {
   user: { id: 2, username: "alice", name: "Alice", scopes: ["api"], accessTokenExpiresAt: "2027-01-01T00:00:00Z" },
   docsUrl: "", canWrite: true, canManageAgentAuth: false, skillRegistryEnabled: true,
 };
+// Mirror FE_REVIEW_BINDINGS in docs/design/phase-four/console.html. The
+// application identifies fixed versions by commit, including in the picker.
+const group = "ndx/frontend-engineering";
+const pinnedSha = "b".repeat(40);
+const cliTools = { id: 43, path: group + "/vue-cli-plugins/cli-tools", slot: { role: "review", skill: "fe-review:ts-review", pinnedSha } };
+const feAgent = { id: 42, path: group + "/vue-cli-plugins/fe-agent", slot: { role: "fix", skill: "fe-review:vue-fix" } };
 const repositories = [
-  { id: 42, name: "fe-agent", pathWithNamespace: "sample/frontend/fe-agent" },
-  { id: 43, name: "fe-sdk", pathWithNamespace: "sample/frontend/fe-sdk" },
-  { id: 44, name: "fe-icons", pathWithNamespace: "sample/ui/fe-icons" },
-].map((repo) => ({ ...repo, webUrl: `https://gitlab.example/${repo.pathWithNamespace}` }));
+  { id: 44, path: group + "/apps/admin-console", slot: { role: "fix", skill: "fe-review:vue-fix", pinnedSha } },
+  { id: 45, path: group + "/design-system", slot: { role: "review", skill: "fe-review:accessibility" } },
+  cliTools, feAgent,
+];
 const version = "a".repeat(40);
 const skill = {
   name: "fe-review", scope: "personal", canManage: true, owner: "alice", kind: "git", status: "active",
   ref: "main", location: "https://gitlab.example/sample/skills.git", description: "前端评审方法：Vue / TS 约定、可访问性检查",
-  skills: ["vue-strict", "vue-fix", "ts-review", "accessibility"].map((name) => ({
-    name, path: `skills/${name}/SKILL.md`, description: "检查组件的渲染边界、状态更新和尺寸变化。",
+  skills: Object.entries({
+    "vue-strict": "审查 Vue 组件的状态更新、渲染边界和尺寸变化。",
+    "vue-fix": "在现有 Vue 组件结构内修复明确的问题。",
+    "ts-review": "检查 TypeScript 的类型边界和输入处理。",
+    accessibility: "检查组件的键盘交互、焦点和可访问名称。",
+  }).map(([name, description]) => ({
+    name, path: `skills/${name}/SKILL.md`, description,
   })),
   currentSha: version, createdAt: "2026-11-24T10:00:00Z", lastSyncedAt: "2026-12-07T11:00:00Z", warnings: [],
   referenceCount: 5,
 };
 const references = [{
-  scopeKind: "group", scopeRef: "sample/frontend",
+  scopeKind: "group", scopeRef: group,
   slots: [{ role: "review", skill: "fe-review:vue-strict" }], extraSkills: [],
-}, ...repositories.map((repo, index) => ({
-  scopeKind: "project", scopeRef: String(repo.id), projectPath: repo.pathWithNamespace,
-  slots: [{ role: index === 0 ? "fix" : "review", skill: `fe-review:${index === 0 ? "vue-fix" : "ts-review"}`,
-    ...(index === 1 ? { pinnedSha: "b".repeat(40) } : {}) }], extraSkills: [],
-})), {
-  scopeKind: "project", scopeRef: "45", projectPath: "sample/frontends/admin",
-  slots: [{ role: "review", skill: "fe-review:accessibility" }], extraSkills: [],
-}];
+}, ...repositories.map((repo) => ({
+  scopeKind: "project", scopeRef: String(repo.id), projectPath: repo.path, slots: [repo.slot], extraSkills: [],
+}))];
 
 const decision = { enabled: false, source: { layer: "system", mode: "disabled" } };
 const inheritedReviewPreference = { scope: "project", projectId: 43, mode: "inherit", systemMode: "disabled",
@@ -71,22 +77,21 @@ function newPackage() {
 }
 
 function fixtureApi(url: URL, method: string, requestBody: string): { status?: number; value: unknown } {
-  const projectId = url.pathname.split("/").includes("42") ? 42 : 43;
+  const project = url.pathname.split("/").includes("42") ? feAgent : cliTools;
+  const projectId = project.id;
   switch (url.pathname) {
     case "/api/auth/gitlab/me": return { value: { ...actor, skillRegistryEnabled: !activeScenario.includes("disabled") } };
     case "/api/projects/connected":
     case "/api/profile/integrated": return { value: {
-      all: false, scope: { integrated: 3, upstream: 0, mirrors: 0, lastScannedAt: null }, upstream: [],
-      projects: repositories.map((repo) => ({ projectId: repo.id, path: repo.pathWithNamespace })),
+      all: false, scope: { integrated: repositories.length, upstream: 0, mirrors: 0, lastScannedAt: null }, upstream: [],
+      projects: repositories.map((repo) => ({ projectId: repo.id, path: repo.path })),
     } };
     case "/api/task-groups": return { value: { groups: [], total: 0 } };
     case "/api/approvals": return { value: { plans: [], approvals: [] } };
     case "/api/project-stars": return { value: { projectIds: [42] } };
-    case "/api/credential-targets": return { value: { targets: [{
-      kind: "project", ref: "43", label: "sample/frontend/fe-sdk", bindingCount: 0, accessLevel: 40,
-    }, {
-      kind: "project", ref: "42", label: "sample/frontend/fe-agent", bindingCount: 0, accessLevel: 40,
-    }], truncated: false } };
+    case "/api/credential-targets": return { value: { targets: [cliTools, feAgent].map(repo => ({
+      kind: "project", ref: String(repo.id), label: repo.path, bindingCount: 0, accessLevel: 40,
+    })), truncated: false } };
     case "/api/credential-targets/bound": return { value: { targets: [], degraded: false } };
     case "/api/auth-sources": return { value: { agents: [], readOnly: true } };
     case "/api/runners": return { value: { runners: [], defaultAgent: "codex", readOnly: true } };
@@ -111,7 +116,7 @@ function fixtureApi(url: URL, method: string, requestBody: string): { status?: n
     case "/api/projects/43/prompt": return { value: { prompt: "", canEdit: true } };
     case "/api/projects/42/review-view/ignore-rules":
     case "/api/projects/43/review-view/ignore-rules": return { value: {
-      scope: { layer: "project", projectId, path: projectId === 42 ? "sample/frontend/fe-agent" : "sample/frontend/fe-sdk" }, rules: [], inherited: [], effective: [],
+      scope: { layer: "project", projectId, path: project.path }, rules: [], inherited: [], effective: [],
       readOnly: false, updatedAt: null, updatedByUserId: null,
     } };
     case "/api/projects/42/credential-bindings":
@@ -119,9 +124,8 @@ function fixtureApi(url: URL, method: string, requestBody: string): { status?: n
     case "/api/skills/v1/bindings/project/42":
     case "/api/skills/v1/bindings/project/43": {
       projectBindingReads.push(method);
-      const scopeRef = url.pathname.endsWith("/42") ? "42" : "43";
-      const role = scopeRef === "42" ? "fix" : "review";
-      const own = role === "fix" ? { skill: "fe-review:vue-fix" } : { skill: "fe-review:ts-review", pinnedSha: "b".repeat(40) };
+      const scopeRef = String(projectId);
+      const { role, ...own } = project.slot;
       return { value: {
         own: { roles: { [role]: own }, extraSkills: [], updatedAt: "2026-12-01T00:00:00Z" },
         slots: [{ role, own, effective: { ...own, scopeKind: "project", scopeRef } }],
@@ -155,7 +159,7 @@ function fixtureApi(url: URL, method: string, requestBody: string): { status?: n
       value: { name: "fe-review", currentSha: version, hiddenCount: 0, references },
     };
     case "/api/skills/v1/sources/fe-review/skills/vue-strict": return {
-      value: { content: "# vue-strict\n\n先定位受影响的组件与调用方。复核空数据、首帧渲染和容器宽度，再记录可复现的问题。" },
+      value: { content: "# vue-strict\n\n先定位受影响的组件与调用方。复核空数据、首帧渲染和容器宽度变化，再记录可复现的问题。" },
     };
     case "/api/skills/v1/roles": return { value: { roles: [{ id: "review", label: "评审" }, { id: "fix", label: "修复" }]
       .map((role) => ({ ...role, description: "任务方法", genericMethodology: "使用通用方法", triggers: [], contract: [] })) } };
@@ -229,16 +233,26 @@ async function waitFor(check, description) {
       await waitFor(() => location.pathname === "/skills/fe-review"
         && byText('[aria-controls="skill-detail-bindings"]', "5 处"), "Catalog detail did not open");
       byText('[aria-controls="skill-detail-bindings"]', "5 处").click();
-      await waitFor(() => byText(".skill-bind-scope a", "sample/frontend/fe-sdk"), "Missing visible project binding");
+      const reviewLink = () => byText(".skill-bind-scope a", ${JSON.stringify(cliTools.path)});
+      await waitFor(reviewLink, "Missing visible project binding");
       if (scenario.includes("-bindings-")) {
         const entries = [...document.querySelectorAll(".skill-bind-entry")];
         if (entries.length !== 5) throw new Error("The five binding destinations were not listed");
-        const long = byText(".skill-bind-entry code", "accessibility");
-        const pinned = byText(".skill-bind-entry", "固定 bbbbbbbbbbbb");
-        if (!long || !pinned) throw new Error("Missing skill name or fixed version");
-        pinned.scrollIntoView({ block: "center" });
+        const expected = ${JSON.stringify(references.map(ref => ({
+          path: "projectPath" in ref ? ref.projectPath : ref.scopeRef,
+          role: ref.slots[0].role === "fix" ? "修复" : "评审",
+          skill: ref.slots[0].skill.split(":")[1],
+          policy: "pinnedSha" in ref.slots[0] ? "固定 bbbbbbbbbbbb" : "跟随最新同步",
+        })))};
+        for (const binding of expected) {
+          const entry = entries.find(row => row.querySelector(".skill-bind-scope a")?.textContent.endsWith(binding.path));
+          if (!entry || entry.querySelector("code")?.textContent !== binding.skill ||
+              !entry.textContent.includes(binding.role) || !entry.textContent.includes(binding.policy)) {
+            throw new Error("Binding does not match its destination, slot or version: " + binding.path);
+          }
+        }
       } else {
-        byText(".skill-bind-scope a", "sample/frontend/fe-sdk").click();
+        reviewLink().click();
         await waitFor(() => location.pathname === "/settings/project",
           () => "Binding did not navigate to project settings: " + location.pathname);
         const query = new URLSearchParams(location.search);
@@ -256,7 +270,7 @@ async function waitFor(check, description) {
         const picker = find(".target-picker .target-filter");
         await waitFor(() => !picker.disabled, "Project switcher did not load");
         picker.focus();
-        const other = () => byText('.target-picker [role="option"]', "sample/frontend/fe-agent");
+        const other = () => byText('.target-picker [role="option"]', ${JSON.stringify(feAgent.path)});
         await waitFor(other, "The alternative project was not offered");
         other().dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
         await waitFor(() => new URLSearchParams(location.search).get("scope") === "project:42" &&
@@ -425,6 +439,17 @@ it.skipIf(!chrome || !visual)("captures the actual skill package pages in CI wit
           width, height, check: `document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1 && (${check})`,
           ...(state === "binding-destination" ? { scrollTo: '[data-skill-slot="review"]' } : {}),
         });
+        if (state === "detail" && width === 390) {
+          await captureConsoleVisual(profile, origin, "skills", "skills-file-narrow.png", undefined, {
+            width, height, scrollTo: ".skill-file-content",
+            check: `(() => {
+              const file = document.querySelector(".skill-file-content");
+              const box = file.getBoundingClientRect();
+              return file.checkVisibility() && box.top >= 0 && box.bottom <= innerHeight &&
+                box.left >= 0 && box.right <= innerWidth && file.textContent.includes("首帧渲染和容器宽度变化");
+            })()`,
+          });
+        }
       } finally {
         clearTimeout(timer);
         activeProfile = undefined;
