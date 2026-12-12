@@ -1905,6 +1905,19 @@ a.token-top-ref:hover {
 .queue-heading .queue-attention-toggle { padding: 3px 7px; min-height: 28px; font-size: 11px; background: transparent; }
 .queue-attention-toggle strong { color: var(--accent-strong); }
 .queue-panel-head .queue-scope { margin: 0 0 9px 1px; padding: 2px; background: var(--surface); }
+.queue-project {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 0 1px 8px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.queue-project span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.queue-project a { flex: none; color: inherit; text-decoration: underline; }
+.queue-project a:hover { color: var(--accent-strong); }
 .queue-panel-head .queue-filters { padding: 0; border: 0; background: transparent; }
 .queue-panel-head .segmented button {
   display: inline-flex;

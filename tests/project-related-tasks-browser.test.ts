@@ -14,7 +14,16 @@ const esbuild = createRequire(require.resolve("../apps/web/node_modules/vite/pac
 const chrome = process.env.WEBTTY_TEST_CHROMIUM;
 const visualRoot = process.env.CONSOLE_VISUAL_ARTIFACTS;
 
-async function captureQueue(profile: string, root: string, scenario: "starred" | "all" | "empty" | "review"): Promise<void> {
+type QueueScenario = "starred" | "all" | "empty" | "review" | "project";
+const capturePaths = new Map<string, QueueScenario>([
+  ["/queue-capture", "starred"],
+  ["/queue-capture/all", "all"],
+  ["/queue-capture/empty", "empty"],
+  ["/queue-capture/review", "review"],
+  ["/queue-capture/project", "project"],
+]);
+
+async function captureQueue(profile: string, root: string, scenario: QueueScenario): Promise<void> {
   const empty = scenario === "empty";
   const prefix = scenario === "starred" ? "" : `${scenario}-`;
   const [port] = (await readFile(path.join(profile, "DevToolsActivePort"), "utf8")).split("\n");
@@ -41,6 +50,23 @@ async function captureQueue(profile: string, root: string, scenario: "starred" |
   const directory = path.join(root, "queue");
   await mkdir(directory, { recursive: true });
   try {
+    if (scenario === "project") {
+      await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+      const action = await cdp("Runtime.evaluate", { awaitPromise: true, expression: `
+        new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(
+          document.activeElement.matches('.queue-project a[href="/tasks?scope=all"]') &&
+          document.querySelector('.detail-toolbar').getBoundingClientRect().top ===
+            document.querySelector('.topbar').getBoundingClientRect().bottom
+        ))))` });
+      if (!(action.result as { value?: boolean }).value) throw new Error("Missing focused project return link or shifted toolbar");
+      const image = await cdp("Page.captureScreenshot", { format: "png", fromSurface: true });
+      await writeFile(path.join(directory, "project-desktop.png"), Buffer.from(String(image.data), "base64"));
+      for (const type of ["keyDown", "keyUp"]) {
+        await cdp("Input.dispatchKeyEvent", { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13,
+          ...(type === "keyDown" ? { text: "\r" } : {}) });
+      }
+      return;
+    }
     if (scenario === "review") {
       await mkdir(path.join(root, "tasks"), { recursive: true });
       for (const [name, width, height] of [["desktop", 1438, 891], ["narrow", 391, 931]] as const) {
@@ -299,10 +325,12 @@ window.fetch = (input, options) => {
     const selectedFilter = url.searchParams.get("filter");
     headReads.push([scopeScenario.name, starred, selectedFilter]);
     if (scopeScenario.failed) return Promise.resolve(Response.json({ error: "Starred queue unavailable" }, { status: 503 }));
-    const groups = selectedFilter ? [] : starred ? galleryGroups.filter((group) => scopeScenario.stars.includes(group.project.id)) : galleryGroups;
+    const groups = selectedFilter ? [] : project ? galleryGroups.filter((group) => String(group.project.id) === project)
+      : starred ? galleryGroups.filter((group) => scopeScenario.stars.includes(group.project.id)) : galleryGroups;
     const response = Response.json({
       groups,
-      statusCounts: starred ? { all: 0, failed: 0, running: 0, blocked: 0, completed: 0 }
+      statusCounts: project ? { all: 4, failed: 1, running: 0, blocked: 0, completed: 2 }
+        : starred ? { all: 0, failed: 0, running: 0, blocked: 0, completed: 0 }
         : { all: 7, failed: 1, running: 1, blocked: 1, completed: 3 },
     });
     return scopeScenario.gate && starred ? scopeScenario.gate.then(() => response) : Promise.resolve(response);
@@ -374,6 +402,9 @@ try {
   filter("运行中").click();
   await waitFor(() => document.body.textContent.includes("当前筛选无匹配任务"), "Empty filter did not render");
   const emptyStatus = !new URL(location.href).searchParams.has("task");
+  if (document.querySelector(".queue-project span")?.textContent !== "项目 #123" || !link("查看全部项目")) {
+    throw new Error("Empty project filter lost its project number or return link");
+  }
   document.querySelector('[data-back-to-project]').click();
   await waitFor(() => link("Empty project"), "Project navigation did not return after task filters");
   link("Empty project").click();
@@ -486,6 +517,29 @@ try {
     document.querySelector('[data-task-id="gallery-view"]'), "The fallback queue could not expand its review details");
   const allVisual = await fetch("/queue-capture/all");
   if (!allVisual.ok) throw new Error(await allVisual.text());
+  const headerGeometry = () => [".detail-toolbar", ".detail-tabs"].flatMap(selector => {
+    const { top, height } = document.querySelector(selector).getBoundingClientRect();
+    return [top, height];
+  }).join();
+  await waitFor(report, "Review unavailable before switching to project scope");
+  const allHeader = headerGeometry();
+  go("?project=203&task=gallery-review");
+  const projectLabel = () => document.querySelector(".queue-panel-head .queue-project span");
+  await waitFor(() => parents().length === 2 && projectLabel()?.title === frontend.pathWithNamespace &&
+    document.querySelector('[data-task-id="gallery-view"]') && report(), "Project queue did not select the same review");
+  if (projectLabel().textContent !== "fe-agent" || scopeButton("星标项目") || headerGeometry() !== allHeader) {
+    throw new Error("Project scope duplicated the switch or displaced the selected review toolbar and tabs");
+  }
+  const clearProject = document.querySelector('.queue-project a[href="/tasks?scope=all"]');
+  clearProject.focus();
+  if (clearProject.tabIndex < 0 || document.activeElement !== clearProject) throw new Error("Cannot focus project return link");
+  const projectAction = await fetch("/queue-capture/project");
+  if (!projectAction.ok) throw new Error(await projectAction.text());
+  // The desktop capture presses Enter via CDP. Without a capture target exercise the same link by click.
+  if (projectAction.status === 204) clearProject.click();
+  await waitFor(() => scope() === "all" && !new URL(location.href).searchParams.has("project") &&
+    !projectLabel() && parents().length === 4 && scopeButton("全部项目")?.getAttribute("aria-pressed") === "true",
+    "Leaving the project did not restore the full queue");
   filter("失败").click();
   await waitFor(() => headReads.some(([name, starred, status]) => name === "new-user" && !starred && status === "failed"),
     "Status filtering changed the automatic all-project scope");
@@ -531,17 +585,17 @@ it.skipIf(!chrome)("opens the latest issue and MR tasks and isolates empty proje
   const stylesheet = await readFile(path.resolve("apps/web/src/styles.css"), "utf8");
   const [lightLogo, darkLogo] = await Promise.all([readFile("apps/web/public/logo.svg"), readFile("apps/web/public/logo-dark.svg")]);
   const server = createServer(async (request, response) => {
+    const scenario = capturePaths.get(request.url ?? "");
     if (request.url === "/fixture.js") {
       response.writeHead(200, { "content-type": "application/javascript" }).end(bundle.outputFiles[0]!.text);
     } else if (request.url === "/console.css") {
       response.writeHead(200, { "content-type": "text/css" }).end(stylesheet);
     } else if (request.url === "/logo.svg" || request.url === "/logo-dark.svg") {
       response.writeHead(200, { "content-type": "image/svg+xml" }).end(request.url === "/logo.svg" ? lightLogo : darkLogo);
-    } else if (request.url === "/queue-capture" || request.url === "/queue-capture/review" || request.url === "/queue-capture/empty" || request.url === "/queue-capture/all") {
+    } else if (scenario) {
       try {
-        const scenario = request.url.endsWith("/review") ? "review" : request.url.endsWith("/empty") ? "empty" : request.url.endsWith("/all") ? "all" : "starred";
         if (visualRoot) await captureQueue(profile, visualRoot, scenario);
-        response.writeHead(204).end();
+        response.writeHead(visualRoot && scenario === "project" ? 200 : 204).end();
       } catch (error) {
         response.writeHead(500).end(String(error));
       }
