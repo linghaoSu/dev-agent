@@ -21,7 +21,7 @@ const userPages = [
 const handbook = [
   { link: '/development/', en: 'Developer handbook', zh: '开发者手册' },
   { link: '/development/architecture', en: 'Architecture', zh: '架构' },
-  { link: '/development/ax-runtime', en: 'AX runtime', zh: 'AX 运行时' },
+  { link: '/development/runtime', en: 'Docker and Substrate', zh: 'Docker 与 Substrate' },
   { link: '/development/gitlab-webhook', en: 'GitLab webhook contract', zh: 'GitLab Webhook 契约' },
   { link: '/development/testing', en: 'Testing', zh: '测试约定' },
   { link: '/development/e2e-testing', en: 'End-to-end verification', zh: '端到端验证' },

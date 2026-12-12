@@ -95,7 +95,7 @@ function onTabKey(e: KeyboardEvent) {
           <li><h3>接入现有 GitLab 项目</h3><p>在控制台勾选仓库即可接入：机器人自动加为项目成员并配好 webhook，不改项目的 CI 配置。把 bot 加为 reviewer 即触发。</p></li>
           <li><h3>多 Agent 可切换</h3><p>标配 Codex 和 OpenCode，Claude Code 可选。部分命令支持 <code>--agent</code>，用 <code>/help</code> 查看对应选项。</p></li>
           <li><h3>人工审批</h3><p>Issue → 生成并审阅实施方案 → <code>/plan approve</code> → 机器人实现并开 Draft MR。需要文档内批注时，可部署 Plannotator 扩展。</p></li>
-          <li><h3>隔离的执行环境</h3><p>Docker 任务可沿用合并请求的工作区。选用 AX 的项目在远程沙箱中执行，支持的复用和恢复能力取决于运行后端。</p></li>
+          <li><h3>隔离的执行环境</h3><p>Docker 任务可沿用合并请求的工作区。启用 Substrate 后，符合条件的任务在 Actor 中执行，支持的复用和恢复能力取决于运行后端。</p></li>
         </ul>
       </div>
     </section>
@@ -110,7 +110,7 @@ function onTabKey(e: KeyboardEvent) {
         </div>
         <ol class="ca-stages">
           <li class="ca-stage"><span class="ca-stage-n">01</span><h3>GitLab 事件</h3><p>Webhook 接收 MR 审查请求、Issue 指派和评论命令。机器人仍是配置的审查人或负责人时，新提交会触发重审。</p></li>
-          <li class="ca-stage"><span class="ca-stage-n">02</span><h3>隔离 Agent 执行</h3><p>任务由所选运行后端隔离执行。Docker 可复用保留的 MR 工作区，AX 使用远程沙箱。</p></li>
+          <li class="ca-stage"><span class="ca-stage-n">02</span><h3>隔离 Agent 执行</h3><p>任务由所选运行后端隔离执行。Docker 可复用保留的 MR 工作区，Substrate 使用远程沙箱。</p></li>
           <li class="ca-stage is-gate">
             <span class="ca-stage-n">03</span><h3>结果回写</h3>
             <p>Review 以 MR discussion 加一条持续更新的状态评论回写；修复提交推送到现有 MR 的源分支，议题方案批准后可以生成 Draft MR。</p>
@@ -224,7 +224,7 @@ function onTabKey(e: KeyboardEvent) {
               <tr><td><code>/batch</code> + checklist</td><td>一次完成多项改动</td></tr>
               <tr><td><code>/ci-rebase</code></td><td>把源分支 rebase 到目标分支并解冲突</td></tr>
               <tr><td><code>/plan status|revise|approve</code></td><td>查看或修订方案。批准后更新现有 MR 的源分支，议题实施可生成 Draft MR</td></tr>
-              <tr><td><code>/session open|close|url</code></td><td>在 Docker 上管理交互会话。AX 用户从<a :href="withBase('/zh/guide/session')">控制台</a>管理会话，符合条件时也可用 <code>/session open</code> 打开。</td></tr>
+              <tr><td><code>/session open|close|url</code></td><td>在 Docker 上管理交互会话。Substrate 用户从<a :href="withBase('/zh/guide/session')">控制台</a>管理会话，符合条件时也可用 <code>/session open</code> 打开。</td></tr>
               <tr><td><code>/ask &lt;问题&gt;</code></td><td>在已有上下文里追问，不改代码</td></tr>
               <tr><td><code>/help</code> <code>/clear-context</code> <code>/cancel</code></td><td>帮助、清上下文、取消</td></tr>
               <tr><td><code>--agent codex|claude|opencode</code></td><td>写在命令正文之前，让本次任务在指定 Agent 上执行</td></tr>
