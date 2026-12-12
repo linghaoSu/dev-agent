@@ -2881,6 +2881,9 @@ a.actor-badge:hover .actor-name {
 
 .detail-run-facts div { display: flex; gap: 5px; min-width: 0; }
 .detail-run-facts dt { color: var(--text-faint); }
+@container task-detail (min-width: 511px) {
+  .detail-run-facts div:is(:first-child, .detail-actor) { flex: none; max-width: 27%; }
+}
 .detail-run-facts dd { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
 .detail-tabs {
@@ -3359,6 +3362,152 @@ a.actor-badge:hover .actor-name {
   border: 1px solid var(--border);
   border-radius: 12px;
   background: var(--surface-2);
+}
+
+.task-summary.review-overview {
+  gap: 20px;
+  padding: 20px var(--detail-inset) 28px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@container task-detail (max-width: 510px) {
+  .task-summary.review-overview { padding: 14px 12px 22px; gap: 16px; }
+  .review-overview .review-overview-report.inline-notice { padding: 9px 12px; }
+}
+
+.review-overview-report.inline-notice {
+  margin: 0;
+  align-items: center;
+  gap: 12px;
+  min-height: 82px;
+  padding: 15px 16px;
+  border: 1px solid color-mix(in srgb, currentColor 34%, var(--border));
+  border-radius: 7px;
+}
+.review-overview-report.inline-notice.success { background: var(--ok-soft); }
+.review-overview-report.inline-notice.error { background: var(--danger-bg); }
+.review-overview-report.inline-notice.warning { background: var(--warn-soft); }
+
+.review-overview-report.inline-notice > svg {
+  margin: 0;
+  width: 32px;
+  height: 32px;
+  padding: 7px;
+  border-radius: 6px;
+  background: color-mix(in srgb, currentColor 13%, transparent);
+}
+
+.review-overview-report .inline-notice-body { display: grid; gap: 4px; }
+.review-overview-report .inline-notice-body > span:empty { display: none; }
+
+.review-overview-report strong,
+.review-overview h3,
+.review-overview-runtime > summary {
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.review-overview h3 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 9px;
+}
+
+.review-overview-activity .btn-link {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.review-overview-activity .btn-link:hover { color: var(--text); }
+
+.review-overview-findings h3 small,
+.review-overview-activity .btn-link {
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 400;
+}
+
+.review-overview-findings details,
+.review-overview-runtime {
+  border-top: 1px solid var(--border);
+}
+
+.review-overview-findings,
+.review-overview-runtime {
+  border-bottom: 1px solid var(--border);
+}
+
+.review-overview summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 2px;
+  cursor: pointer;
+  list-style: none;
+}
+.review-overview summary::-webkit-details-marker { display: none; }
+
+.review-overview summary > svg {
+  flex: none;
+  margin-inline-start: auto;
+  color: var(--text-faint);
+}
+.review-overview details[open] > summary > svg { transform: rotate(180deg); }
+.review-overview-findings summary > span { min-width: 0; overflow-wrap: anywhere; }
+.review-overview-findings summary strong,
+.review-overview-findings summary code { display: block; }
+.review-overview-findings summary code {
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
+.review-finding-category {
+  flex: none;
+  max-width: 25%;
+  overflow-wrap: anywhere;
+  padding: 2px 5px;
+  margin-right: 12px;
+  border-radius: 4px;
+  color: var(--text-muted);
+  background: var(--surface-3);
+}
+.review-finding-body { padding: 0 10px 10px; }
+
+.review-overview .audit-section { padding: 0; }
+.review-overview-activity .audit-timeline { padding: 0; }
+.review-overview-activity .audit-timeline::before { display: none; }
+.review-overview-activity .audit-timeline li::before { left: 1px; top: 11px; }
+.review-overview-activity .audit-timeline li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 0 6px 23px;
+  font-size: 12px;
+  border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.review-overview-activity .audit-timeline li:last-child { padding-bottom: 6px; }
+.review-overview-activity .audit-timeline time {
+  order: 1;
+  margin: 0;
+  flex: none;
+}
+
+.review-overview-runtime > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  padding: 4px 0 14px;
 }
 
 /* Token usage */

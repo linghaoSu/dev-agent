@@ -175,6 +175,8 @@ async function waitFor(check, description) {
 }
 (async () => {
   try {
+    await waitFor(() => document.readyState === "complete" && document.visibilityState === "visible",
+      "The initial fixture document did not finish loading");
     const connect = () => find(".project-directory-actions .project-connect-button");
     await waitFor(() => connect()?.checkVisibility() && !connect().disabled && connect().textContent.includes("接入项目"),
       "Projects did not render the connect action");
@@ -262,8 +264,12 @@ async function waitFor(check, description) {
 it.skipIf(!chrome || !visual)("captures the connected project directory and onboarding dialog in CI with synthetic responses", async () => {
   // Use the app's actual Vite entry, router, components and processed CSS.
   const { createServer: createViteServer } = await import(path.resolve(webRoot, "node_modules/vite/dist/node/index.js"));
+  // Parallel browser suites start independent Vite optimizers. Keep their
+  // dependency bundles separate while the first document is loading.
+  const cacheDir = await mkdtemp(path.join(webRoot, "node_modules", ".vite-catalog-"));
   const vite = await createViteServer({
     root: webRoot,
+    cacheDir,
     // Vite middleware still binds a standalone HMR socket unless WS itself is disabled.
     server: { middlewareMode: true, hmr: false, ws: false, watch: null },
     appType: "custom",
@@ -347,5 +353,6 @@ it.skipIf(!chrome || !visual)("captures the connected project directory and onbo
     await vite.close();
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
+    await rm(cacheDir, { force: true, recursive: true, maxRetries: 5 });
   }
 }, 150_000);

@@ -341,7 +341,9 @@ const queueStatusIcons: Record<string, typeof CheckCircle2> = {
 };
 
 function ChildRow({ active, row, onSelect }: { active: boolean; row: TaskGroupChildRow; onSelect: (taskId: string) => void }) {
-  const { task } = row;
+  const { task, reviewView } = row;
+  const readyChild = reviewView?.status === "READY" &&
+    row.viewTasks?.some((child) => child.task.id === reviewView.viewTaskId && child.status === "READY");
   return (
     <button
       aria-current={active ? "true" : undefined}
@@ -357,7 +359,7 @@ function ChildRow({ active, row, onSelect }: { active: boolean; row: TaskGroupCh
           <code className="cell-trigger">{task.trigger}</code>
           <span className="sr-only">{operationalStatusLabel(task)}</span>
         </span>
-        {row.reviewView ? <small>审查视图 · {reviewViewStatusLabel(row.reviewView.status as ReviewViewStatus)}</small>
+        {reviewView ? !readyChild && <small>审查视图 · {reviewViewStatusLabel(reviewView.status as ReviewViewStatus)}</small>
           : task.trigger === "PROFILE_DEPENDENCY_SCAN" ? <small>{scanRowLabel(task)}</small>
           : projectTaskRowLabel(task) ? <small>{projectTaskRowLabel(task)}</small> : null}
       </span>

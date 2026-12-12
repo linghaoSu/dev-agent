@@ -166,6 +166,11 @@ export function TaskDetail({
   const autoFollowKey = `${selectedTask.id}-${selectedTask.status}`;
   const taskTitle = getTaskTitle(selectedTask) ?? selectedTask.project.pathWithNamespace;
   const run = provenanceTask ?? selectedTask;
+  // Automatic reviews can omit the slash command. View-generation and
+  // comparison tasks have their own summaries, even under the same MR.
+  const reviewOverview = isTerminalStatus(run.status) && (
+    run.trigger === "MR_ASSIGNED_REVIEW" || run.trigger === "MR_UPDATED_REVIEW" || run.trigger === "SLASH_REVIEW"
+  );
   const reviewView = selectedRow?.task.id === selectedTask.id || selectedRow?.task.id === reviewViewOwnerTaskId(selectedTask)
     ? selectedRow?.reviewView
     : undefined;
@@ -343,9 +348,12 @@ export function TaskDetail({
             {activeTab === "overview" ? (
               <>
                 <TaskSummary
+                  auditEvents={selectedDetail?.auditEvents}
                   isReviewTask={isReviewTask}
+                  reviewOverview={reviewOverview}
                   logs={logs}
                   observedModels={observedModels}
+                  onOpenTrace={() => focusTab(tabs.findIndex(tab => tab.id === "transcript"))}
                   reviewView={reviewView}
                   onOpenTask={onSelectTask ? (taskId, tab) => {
                     onSelectTask(taskId);
@@ -362,7 +370,7 @@ export function TaskDetail({
                   filtered={detail?.task.id === selectedTask.id ? detail.profileFiltered : undefined}
                   key={selectedTask.id}
                 />
-                <AuditTimeline events={detail?.auditEvents ?? []} />
+                {!reviewOverview ? <AuditTimeline events={selectedDetail?.auditEvents ?? []} /> : null}
               </>
             ) : null}
 

@@ -14,7 +14,7 @@ const esbuild = createRequire(require.resolve("../apps/web/node_modules/vite/pac
 const chrome = process.env.WEBTTY_TEST_CHROMIUM;
 const visualRoot = process.env.CONSOLE_VISUAL_ARTIFACTS;
 
-async function captureQueue(profile: string, root: string, scenario: "starred" | "all" | "empty"): Promise<void> {
+async function captureQueue(profile: string, root: string, scenario: "starred" | "all" | "empty" | "review"): Promise<void> {
   const empty = scenario === "empty";
   const prefix = scenario === "starred" ? "" : `${scenario}-`;
   const [port] = (await readFile(path.join(profile, "DevToolsActivePort"), "utf8")).split("\n");
@@ -41,6 +41,28 @@ async function captureQueue(profile: string, root: string, scenario: "starred" |
   const directory = path.join(root, "queue");
   await mkdir(directory, { recursive: true });
   try {
+    if (scenario === "review") {
+      await mkdir(path.join(root, "tasks"), { recursive: true });
+      for (const [name, width, height] of [["desktop", 1438, 891], ["narrow", 391, 931]] as const) {
+        await cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+        const layout = await cdp("Runtime.evaluate", { awaitPromise: true, returnByValue: true, expression: `
+          document.fonts.ready.then(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
+            const panel = document.querySelector(".detail-panel");
+            const box = panel.getBoundingClientRect();
+            const actions = panel.querySelector(".detail-actions");
+            const names = panel.querySelectorAll(".detail-run-facts > div:is(:first-child,.detail-actor) dd");
+            if ([...names].some(el => el.scrollWidth > el.clientWidth)) return resolve(null);
+            if (actions.scrollWidth > actions.clientWidth || !box.width || !box.height) return resolve(null);
+            resolve({ x: Math.round(box.x), y: Math.round(box.y), width: Math.round(box.width),
+              height: Math.round(Math.min(box.bottom, innerHeight) - box.y), scale: 1 });
+          }))))` });
+        const clip = (layout.result as { value?: object }).value;
+        if (!clip) throw new Error("Missing review panel or clipped toolbar");
+        const capture = await cdp("Page.captureScreenshot", { format: "png", fromSurface: true, clip });
+        await writeFile(path.join(root, "tasks", `${name}-review-overview.png`), Buffer.from(String(capture.data), "base64"));
+      }
+      return;
+    }
     const frames = [];
     for (const [name, width, height] of [["desktop", 1440, 900], ["narrow", 390, 844]] as const) {
       await cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
@@ -106,9 +128,13 @@ async function captureQueue(profile: string, root: string, scenario: "starred" |
       if (scenario === "starred") {
         for (const [theme, label] of [["light", "浅色"], ["dark", "深色"]]) {
           const switched = await cdp("Runtime.evaluate", { awaitPromise: true, expression: `
-            document.querySelector('[aria-label="切换到${label}主题"]').click();
-            new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() =>
-              resolve(document.documentElement.dataset.theme))))` });
+            (async () => {
+              document.querySelector('[aria-label="切换到${label}主题"]').click();
+              await new Promise(requestAnimationFrame);
+              await Promise.allSettled(document.getAnimations().filter(a => a instanceof CSSTransition).map(a => a.finished));
+              await new Promise(requestAnimationFrame);
+              return document.documentElement.dataset.theme;
+            })()` });
           if ((switched.result as { value?: string }).value !== theme) throw new Error(`Failed to switch to ${theme}`);
           if (theme === "light") {
             const light = await cdp("Page.captureScreenshot", { format: "png", fromSurface: true });
@@ -222,10 +248,13 @@ window.fetch = (input, options) => {
     if (visualScenario) {
       const runs = gallery[galleryGroups.findIndex((group) => group.key === key)] ?? [];
       return Promise.resolve(Response.json({ tasks: runs.map((task) => ({
-        task, ...(task === galleryReview ? { viewTasks: [
-          { task: galleryView, kind: "view", status: "READY" },
-          { task: galleryCompare, kind: "compare", status: "READY" },
-        ] } : {}),
+        task, ...(task === galleryReview ? {
+          reviewView: { viewId: "fixture-view", viewTaskId: galleryView.id, status: "READY", viewTaskStatus: "COMPLETED" },
+          viewTasks: [
+            { task: galleryView, kind: "view", status: "READY", viewId: "fixture-view" },
+            { task: galleryCompare, kind: "compare", status: "READY" },
+          ],
+        } : {}),
       })) }));
     }
     const review = { task: recent, viewTasks: [
@@ -241,6 +270,23 @@ window.fetch = (input, options) => {
     if (task === galleryRunning) {
       runningDetailReads += 1;
       if (detailUnavailable) return Promise.resolve(new Response(null, { status: 503 }));
+    }
+    if (task === galleryReview) {
+      const findings = [
+        { title: "空数组会让列首帧宽度变成 0", category: "功能", path: "src/table/useColumnWidth.ts", line: 42, body: "保留最小列宽，避免首帧抖动。" },
+        { title: "卸载时移除 resize 监听", category: "清理", path: "src/table/Table.vue", line: 118, body: "组件卸载时移除监听。" },
+        { title: "补充从空数据切换到有数据的用例", category: "测试", path: "src/table/__tests__/width.spec.ts", line: 8, body: "断言空数据更新后的列宽。" },
+      ];
+      const auditEvents = [
+        { id: "first", action: "assign_review", result: "reserved", detail: "收到合并请求", source: "gitlab", createdAt: "2026-12-03T06:02:00Z" },
+        { id: "second", action: "container_started", result: "ok", detail: "取得执行工作区", source: "system", createdAt: "2026-12-03T06:03:00Z" },
+        { id: "third", action: "phase_entered", result: "REPORTING", detail: "生成评审结果", source: "system", createdAt: "2026-12-03T06:05:00Z" },
+      ];
+      const logs = [{ id: "review-output", taskId: task.id, stream: "stdout", timestamp: task.createdAt,
+        message: JSON.stringify({ type: "item.completed", model: "gpt-5.3-codex", item: { type: "agent_message",
+          text: JSON.stringify({ changeSummary: "评审发现 1 处功能问题、1 处清理建议和 1 处测试缺口。", comments: findings }) } }) }];
+      return Promise.resolve(Response.json({ task: { ...task, reportStatus: "REPORTED", triggerActor: { username: "bob" },
+        authSource: { actual: "default", model: "gpt-5.3-codex", label: "slh-codex", source: "group" } }, logs, auditEvents }));
     }
     if (task) return Promise.resolve(Response.json({ task, logs: [] }));
   }
@@ -350,12 +396,38 @@ try {
   await waitFor(() => document.querySelector('[aria-label="任务项目范围"] button[aria-pressed="true"]')?.textContent === "星标项目" &&
     document.querySelector('[data-task-id="gallery-view"]') && document.querySelector('[data-task-id="gallery-compare"]'),
     "Starred queue, selected review or its nested comparison missing in visual state");
+  if (document.querySelector('[data-task-id="gallery-review"] .child-main small') ||
+      !document.querySelector('[data-task-id="gallery-view"]').textContent.includes("就绪")) {
+    throw new Error("Ready view status must be on the matching nested row without repeating it on the review");
+  }
   const arrow = reviewObject.querySelector(".group-chevron");
   if (getComputedStyle(arrow).pointerEvents !== "none" || arrow.parentElement.hasAttribute("title")) {
     throw new Error("The disclosure arrow intercepted the row or inherited the timestamp tooltip");
   }
+  const report = () => document.querySelector('[data-testid="review-report-status"]');
+  await waitFor(() => report()?.textContent.includes("评审结果已写回 GitLab") &&
+    document.querySelector('.detail-review-action[href="/reviews/fixture-view"]'), "Automatic review outcome and exact toolbar link missing");
   const visual = await fetch("/queue-capture");
   if (!visual.ok) throw new Error(await visual.text());
+  document.querySelector('[data-task-id="gallery-review"]').click();
+  await waitFor(() => document.querySelector(".tasks-body.mobile-detail-open") && report(), "Review did not open");
+  const reviewShot = await fetch("/queue-capture/review");
+  if (!reviewShot.ok) throw new Error(await reviewShot.text());
+  const findings = document.querySelectorAll(".review-overview-findings details");
+  const runtime = document.querySelector(".review-overview-runtime");
+  const activity = document.querySelector(".review-overview-activity .audit-timeline");
+  if (findings.length !== 3 || runtime.open || !activity.firstElementChild.textContent.includes("生成评审结果") ||
+      !document.querySelector('.review-overview-resources a[href="/profile/203/settings"]')) {
+    throw new Error("Review results, descending recent activity or project link missing");
+  }
+  findings[0].querySelector("summary").click();
+  runtime.querySelector("summary").click();
+  if (!runtime.open || !runtime.textContent.includes("gpt-5.3-codex") ||
+      !findings[0].open || !findings[0].textContent.includes("避免首帧抖动")) throw new Error("Review details did not open");
+  document.querySelector(".review-overview-activity button").click();
+  await waitFor(() => document.querySelector("#task-detail-panel-transcript"), "Trace link did not open run history");
+  document.querySelector("#task-detail-tab-overview").click();
+  await waitFor(report, "Could not return to review overview");
   parents()[0].click();
   await waitFor(() => location.search.includes("task=gallery-running") && runningDetailReads > 0 &&
     document.querySelector(".detail-title h2")?.textContent === runningTitle, "Running task detail did not render");
@@ -465,9 +537,9 @@ it.skipIf(!chrome)("opens the latest issue and MR tasks and isolates empty proje
       response.writeHead(200, { "content-type": "text/css" }).end(stylesheet);
     } else if (request.url === "/logo.svg" || request.url === "/logo-dark.svg") {
       response.writeHead(200, { "content-type": "image/svg+xml" }).end(request.url === "/logo.svg" ? lightLogo : darkLogo);
-    } else if (request.url === "/queue-capture" || request.url === "/queue-capture/empty" || request.url === "/queue-capture/all") {
+    } else if (request.url === "/queue-capture" || request.url === "/queue-capture/review" || request.url === "/queue-capture/empty" || request.url === "/queue-capture/all") {
       try {
-        const scenario = request.url.endsWith("/empty") ? "empty" : request.url.endsWith("/all") ? "all" : "starred";
+        const scenario = request.url.endsWith("/review") ? "review" : request.url.endsWith("/empty") ? "empty" : request.url.endsWith("/all") ? "all" : "starred";
         if (visualRoot) await captureQueue(profile, visualRoot, scenario);
         response.writeHead(204).end();
       } catch (error) {
