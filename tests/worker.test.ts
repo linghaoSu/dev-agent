@@ -2386,7 +2386,7 @@ describe("Worker", () => {
       payload: { providerResolved: { actual: "custom", gateway: "codex-native-oauth", credentialId: "fixture-credential", model: "fixture-model" },
         runnerContextReuse: { inheritContext: true, target: "mr_fix_plan", ...(previousPlan ? { previous: previousPlan } : {}) } },
     });
-    await store.upsertMergeRequestLifecycle({ projectId: task.project.id, mergeRequestIid: 29,
+    if (mode !== "initial") await store.upsertMergeRequestLifecycle({ projectId: task.project.id, mergeRequestIid: 29,
       generation: 1, headSha, status: "OPEN", containerId: "", workspacePath: "" });
     const executePrompt = vi.fn();
     const prepareMergeRequest = vi.fn();
@@ -2447,6 +2447,9 @@ describe("Worker", () => {
         return;
       }
       expect(stored?.status).toBe("COMPLETED");
+      expect(await store.getMergeRequestLifecycle(task.project.id, 29)).toMatchObject({
+        status: "OPEN", generation: 1, headSha, containerId: "", workspacePath: "",
+      });
       expect(start).toHaveBeenCalledTimes(1);
       expect(start).toHaveBeenCalledWith(expect.objectContaining({
         runId: task.id, taskId: task.id, targetSha: headSha, actorTemplate: { atespace: "ci", name: "codex" },
