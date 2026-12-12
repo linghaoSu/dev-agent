@@ -23,18 +23,18 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-func TestAXSeleniumScreenshot(t *testing.T) {
-	image := os.Getenv("AX_SELENIUM_FIXTURE_IMAGE")
+func TestSubstrateSeleniumScreenshot(t *testing.T) {
+	image := os.Getenv("SUBSTRATE_SELENIUM_FIXTURE_IMAGE")
 	marker := os.Getenv("FIXTURE_MARKER")
-	broker, brokerErr := netip.ParseAddr(os.Getenv("AX_SELENIUM_BROKER_IP"))
-	primaryGrant, otherGrant := os.Getenv("AX_SELENIUM_PRIMARY_GRANT"), os.Getenv("AX_SELENIUM_OTHER_GRANT")
+	broker, brokerErr := netip.ParseAddr(os.Getenv("SUBSTRATE_SELENIUM_BROKER_IP"))
+	primaryGrant, otherGrant := os.Getenv("SUBSTRATE_SELENIUM_PRIMARY_GRANT"), os.Getenv("SUBSTRATE_SELENIUM_OTHER_GRANT")
 	validGrant := regexp.MustCompile(`^[a-f0-9]{48}$`)
-	grid, err := netip.ParseAddr(os.Getenv("AX_SELENIUM_GRID_IP"))
-	if e2e.KubeContext != "kind-ax-selenium" || err != nil || !grid.Is4() || !grid.IsPrivate() ||
+	grid, err := netip.ParseAddr(os.Getenv("SUBSTRATE_SELENIUM_GRID_IP"))
+	if e2e.KubeContext != "kind-substrate-selenium" || err != nil || !grid.Is4() || !grid.IsPrivate() ||
 		brokerErr != nil || !broker.Is4() || !broker.IsPrivate() || broker == grid ||
 		!validGrant.MatchString(primaryGrant) || !validGrant.MatchString(otherGrant) || primaryGrant == otherGrant ||
-		!regexp.MustCompile(`^localhost:5001/ax-selenium@sha256:[a-f0-9]{64}$`).MatchString(image) ||
-		!regexp.MustCompile(`^ax-selenium-[0-9]+-[0-9]+$`).MatchString(marker) {
+		!regexp.MustCompile(`^localhost:5001/substrate-selenium@sha256:[a-f0-9]{64}$`).MatchString(image) ||
+		!regexp.MustCompile(`^substrate-selenium-[0-9]+-[0-9]+$`).MatchString(marker) {
 		t.Fatal("requires the disposable Kind cluster, immutable fixture and its private Grid address")
 	}
 
@@ -129,14 +129,14 @@ func TestAXSeleniumScreenshot(t *testing.T) {
 	if r>>8 != 0x12 || g>>8 != 0x57 || b>>8 != 0xb0 || a>>8 != 0xff {
 		t.Fatal("screenshot does not match the rendered test page")
 	}
-	if err := os.WriteFile(os.Getenv("AX_SELENIUM_SCREENSHOT"), body, 0600); err != nil {
+	if err := os.WriteFile(os.Getenv("SUBSTRATE_SELENIUM_SCREENSHOT"), body, 0600); err != nil {
 		t.Fatal(err)
 	}
 	session := response.Header.Get("X-Fixture-Session")
 	if !regexp.MustCompile(`^[a-f0-9]{32}$`).MatchString(session) {
 		t.Fatal("missing exact screenshot session identifier")
 	}
-	video := filepath.Join(os.Getenv("AX_SELENIUM_VIDEO_DIR"), session+".mp4")
+	video := filepath.Join(os.Getenv("SUBSTRATE_SELENIUM_VIDEO_DIR"), session+".mp4")
 	videoCtx, cancelVideo := context.WithTimeout(ctx, 45*time.Second)
 	defer cancelVideo()
 	if err := waitForRecordingFile(videoCtx, video, false); err != nil {
@@ -161,7 +161,7 @@ func TestAXSeleniumScreenshot(t *testing.T) {
 	if output, err := ffmpeg.CombinedOutput(); err != nil {
 		t.Fatalf("recorded frames did not decode: %v (%s)", err, output)
 	}
-	if err := os.Rename(video, os.Getenv("AX_SELENIUM_RECORDING")); err != nil {
+	if err := os.Rename(video, os.Getenv("SUBSTRATE_SELENIUM_RECORDING")); err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("selenium-recording-finalized session=%s decoded=true", session)

@@ -6,12 +6,12 @@ import { promisify } from "node:util";
 
 const run = promisify(execFile);
 const marker = process.env.FIXTURE_MARKER;
-if (!/^ax-selenium-[0-9]+-[0-9]+$/.test(marker)) throw new Error("Expected the hosted fixture marker");
+if (!/^substrate-selenium-[0-9]+-[0-9]+$/.test(marker)) throw new Error("Expected the hosted fixture marker");
 
 if (process.env.FIXTURE_MODE === "page") {
   createServer((_request, response) => {
     response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-    response.end(`<!doctype html><title>AX Selenium fixture</title><div id="proof" style="width:96px;height:64px;background:#1257b0;color:white">${marker}</div>`);
+    response.end(`<!doctype html><title>Substrate Selenium fixture</title><div id="proof" style="width:96px;height:64px;background:#1257b0;color:white">${marker}</div>`);
   }).listen(80, "0.0.0.0");
 } else {
   const executionId = "agent-" + "a".repeat(64);
@@ -69,7 +69,7 @@ if (process.env.FIXTURE_MODE === "page") {
         .then(() => true, () => false);
       if (direct) throw new Error("Guest could reach Grid directly");
       stage = "start";
-      const session = JSON.parse(await invoke(dir, "start", "http://ax-selenium-page/")).seleniumSessionId;
+      const session = JSON.parse(await invoke(dir, "start", "http://substrate-selenium-page/")).seleniumSessionId;
       if (!/^[a-f0-9]{32}$/.test(session)) throw new Error("Selenium returned no session");
       active = { dir, session };
       stage = "cross-task";

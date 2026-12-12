@@ -1,11 +1,11 @@
-name: Verify AX Selenium screenshot
+name: Verify Substrate Selenium screenshot
 
 on:
   pull_request:
     paths:
-      - '.github/workflows/ax-selenium-screenshot.yml'
-      - 'fixtures/ax-selenium/*.go'
-      - 'fixtures/ax-selenium/*.mjs'
+      - '.github/workflows/substrate-selenium-screenshot.yml'
+      - 'fixtures/substrate-selenium/*.go'
+      - 'fixtures/substrate-selenium/*.mjs'
       - 'docker/ci-agent-selenium.mjs'
       - 'docker/selenium-mp4.mjs'
       - 'docker/runner.Dockerfile'
@@ -26,8 +26,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
-      KIND_CLUSTER_NAME: ax-selenium
-      KUBECTL_CONTEXT: kind-ax-selenium
+      KIND_CLUSTER_NAME: substrate-selenium
+      KUBECTL_CONTEXT: kind-substrate-selenium
       SUBSTRATE_REVISION: 944abe3278b895ccbf5d45555a49dd0f2f6ceae7
       SUBSTRATE_ARCHIVE_SHA256: e00705eb7276df62d883524421c7c22e2efc387e87c4748718a4c167afb8be33
     steps:
@@ -43,13 +43,13 @@ jobs:
           printf '%s  %s\n' "$SUBSTRATE_ARCHIVE_SHA256" "$RUNNER_TEMP/substrate.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/substrate.tar.gz" --strip-components=1 -C substrate
           git -C substrate init --quiet
-          cp fixtures/ax-selenium/screenshot_test.go substrate/internal/e2e/suites/demo/
+          cp fixtures/substrate-selenium/screenshot_test.go substrate/internal/e2e/suites/demo/
           {
-            printf 'KUBECONFIG=%s/ax-selenium.kubeconfig\n' "$RUNNER_TEMP"
-            printf 'FIXTURE_MARKER=ax-selenium-%s-%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
-            printf 'AX_SELENIUM_SCREENSHOT=%s/selenium-receipt/element.png\n' "$RUNNER_TEMP"
-            printf 'AX_SELENIUM_VIDEO_DIR=%s/selenium-artifacts/.videos\n' "$RUNNER_TEMP"
-            printf 'AX_SELENIUM_RECORDING=%s/selenium-receipt/session.mp4\n' "$RUNNER_TEMP"
+            printf 'KUBECONFIG=%s/substrate-selenium.kubeconfig\n' "$RUNNER_TEMP"
+            printf 'FIXTURE_MARKER=substrate-selenium-%s-%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+            printf 'SUBSTRATE_SELENIUM_SCREENSHOT=%s/selenium-receipt/element.png\n' "$RUNNER_TEMP"
+            printf 'SUBSTRATE_SELENIUM_VIDEO_DIR=%s/selenium-artifacts/.videos\n' "$RUNNER_TEMP"
+            printf 'SUBSTRATE_SELENIUM_RECORDING=%s/selenium-receipt/session.mp4\n' "$RUNNER_TEMP"
           } >> "$GITHUB_ENV"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -67,58 +67,58 @@ jobs:
       - name: Start the real Selenium endpoint and synthetic page
         run: |
           set -euo pipefail
-          image=localhost:5001/ax-selenium:fixture
+          image=localhost:5001/substrate-selenium:fixture
           docker build -t "$image" -f - . <<'DOCKERFILE'
           FROM node:26-bookworm-slim
-          COPY fixtures/ax-selenium/guest.mjs fixtures/ax-selenium/broker.mjs docker/ci-agent-selenium.mjs docker/selenium-mp4.mjs docker/ax-browser-screenshot.mjs /fixture/
+          COPY fixtures/substrate-selenium/guest.mjs fixtures/substrate-selenium/broker.mjs docker/ci-agent-selenium.mjs docker/selenium-mp4.mjs docker/ax-browser-screenshot.mjs /fixture/
           ENTRYPOINT ["node", "/fixture/guest.mjs"]
           DOCKERFILE
           docker push "$image"
           immutable="$(docker image inspect --format '{{index .RepoDigests 0}}' "$image")"
-          [[ "$immutable" =~ ^localhost:5001/ax-selenium@sha256:[a-f0-9]{64}$ ]]
+          [[ "$immutable" =~ ^localhost:5001/substrate-selenium@sha256:[a-f0-9]{64}$ ]]
           primary="$(openssl rand -hex 24)"
           other="$(openssl rand -hex 24)"
           echo "::add-mask::$primary"
           echo "::add-mask::$other"
           docker network create --internal selenium-fixture
-          docker run -d --network selenium-fixture --name ax-selenium-page -e FIXTURE_MODE=page -e FIXTURE_MARKER="$FIXTURE_MARKER" "$image"
-          docker run -d --network selenium-fixture --name ax-selenium-grid --shm-size=2g selenium/standalone-chrome:4.27.0
-          docker create --network selenium-fixture --name ax-selenium-broker \
+          docker run -d --network selenium-fixture --name substrate-selenium-page -e FIXTURE_MODE=page -e FIXTURE_MARKER="$FIXTURE_MARKER" "$image"
+          docker run -d --network selenium-fixture --name substrate-selenium-grid --shm-size=2g selenium/standalone-chrome:4.27.0
+          docker create --network selenium-fixture --name substrate-selenium-broker \
             -e PRIMARY_TASK_GRANT="$primary" -e OTHER_TASK_GRANT="$other" \
             --entrypoint node "$image" /fixture/broker.mjs
-          docker network connect kind ax-selenium-broker
-          docker start ax-selenium-broker
-          broker="$(docker inspect --format '{{(index .NetworkSettings.Networks "kind").IPAddress}}' ax-selenium-broker)"
-          grid="$(docker inspect --format '{{(index .NetworkSettings.Networks "selenium-fixture").IPAddress}}' ax-selenium-grid)"
+          docker network connect kind substrate-selenium-broker
+          docker start substrate-selenium-broker
+          broker="$(docker inspect --format '{{(index .NetworkSettings.Networks "kind").IPAddress}}' substrate-selenium-broker)"
+          grid="$(docker inspect --format '{{(index .NetworkSettings.Networks "selenium-fixture").IPAddress}}' substrate-selenium-grid)"
           for ((i=0;i<30;i++)); do
             if curl -fsS --max-time 2 "http://$broker:4444/$primary/wd/hub/status" | jq -e '.value.ready' >/dev/null; then break; fi
             sleep 1
           done
           curl -fsS --max-time 2 "http://$broker:4444/$primary/wd/hub/status" | jq -e '.value.ready' >/dev/null
-          mkdir -m 0777 "$AX_SELENIUM_VIDEO_DIR"
-          docker run -d --network selenium-fixture --name ax-selenium-recorder \
-            -e DISPLAY_CONTAINER_NAME=ax-selenium-grid -e SE_NODE_GRID_URL=http://ax-selenium-grid:4444 \
+          mkdir -m 0777 "$SUBSTRATE_SELENIUM_VIDEO_DIR"
+          docker run -d --network selenium-fixture --name substrate-selenium-recorder \
+            -e DISPLAY_CONTAINER_NAME=substrate-selenium-grid -e SE_NODE_GRID_URL=http://substrate-selenium-grid:4444 \
             -e SE_VIDEO_FILE_NAME=auto -e SE_VIDEO_RECORD_STANDALONE=true \
-            -e SE_HUB_HOST=ax-selenium-grid -e SE_HUB_PORT=4444 \
-            -v "$AX_SELENIUM_VIDEO_DIR:/videos" selenium/video:ffmpeg-7.1-20241225
+            -e SE_HUB_HOST=substrate-selenium-grid -e SE_HUB_PORT=4444 \
+            -v "$SUBSTRATE_SELENIUM_VIDEO_DIR:/videos" selenium/video:ffmpeg-7.1-20241225
           {
-            printf 'AX_SELENIUM_BROKER_IP=%s\nAX_SELENIUM_GRID_IP=%s\n' "$broker" "$grid"
-            printf 'AX_SELENIUM_PRIMARY_GRANT=%s\nAX_SELENIUM_OTHER_GRANT=%s\n' "$primary" "$other"
-            printf 'AX_SELENIUM_FIXTURE_IMAGE=%s\n' "$immutable"
+            printf 'SUBSTRATE_SELENIUM_BROKER_IP=%s\nSUBSTRATE_SELENIUM_GRID_IP=%s\n' "$broker" "$grid"
+            printf 'SUBSTRATE_SELENIUM_PRIMARY_GRANT=%s\nSUBSTRATE_SELENIUM_OTHER_GRANT=%s\n' "$primary" "$other"
+            printf 'SUBSTRATE_SELENIUM_FIXTURE_IMAGE=%s\n' "$immutable"
           } >> "$GITHUB_ENV"
-      - name: Verify screenshot and recording from the same real AX Guest session
+      - name: Verify screenshot and recording from the same real Substrate Guest session
         working-directory: substrate
         run: |
           set -o pipefail
           endpoint=$(kubectl --context "$KUBECTL_CONTEXT" config view --minify -o jsonpath='{.clusters[0].cluster.server}')
           [[ "$endpoint" =~ ^https://127\.0\.0\.1:[0-9]+$ ]]
           log="$RUNNER_TEMP/selenium-receipt/test.log"
-          hack/run-e2e-kind.sh ./internal/e2e/suites/demo -run '^TestAXSeleniumScreenshot$' -count=1 2>&1 | tee "$log"
+          hack/run-e2e-kind.sh ./internal/e2e/suites/demo -run '^TestSubstrateSeleniumScreenshot$' -count=1 2>&1 | tee "$log"
           LC_ALL=C sed -E $'s/\033[[][0-9;]*[[:alpha:]]//g' "$log" |
-            grep -E '^--- PASS: TestAXSeleniumScreenshot( |$)'
+            grep -E '^--- PASS: TestSubstrateSeleniumScreenshot( |$)'
       - name: Verify the broker bound and closed the recorded session
         run: |
-          docker logs ax-selenium-broker > "$RUNNER_TEMP/selenium-receipt/broker.jsonl"
+          docker logs substrate-selenium-broker > "$RUNNER_TEMP/selenium-receipt/broker.jsonl"
           session="$(sed -n 's/.*selenium-recording-finalized session=\([a-f0-9]*\) decoded=true.*/\1/p' "$RUNNER_TEMP/selenium-receipt/test.log")"
           [[ "$session" =~ ^[a-f0-9]{32}$ ]]
           jq -se --arg session "$session" '. == [
@@ -128,7 +128,7 @@ jobs:
       - name: Verify the Runner CLI finalizes its own recording
         run: |
           set -euo pipefail
-          artifact_root="${AX_SELENIUM_VIDEO_DIR%/*}"
+          artifact_root="${SUBSTRATE_SELENIUM_VIDEO_DIR%/*}"
           task_dir="$(mktemp -d "$artifact_root/selenium-cli.XXXXXX")"
           trap 'rm -rf "$task_dir"' EXIT
           cli() {
@@ -137,27 +137,27 @@ jobs:
             timeout "$budget" docker run --rm --network selenium-fixture --entrypoint node --user "$(id -u):$(id -g)" \
               -e BROWSER_SESSION_ID="$session" -e BROWSER_RECORDING_ENABLED="$recording" \
               -e BROWSER_TASK_ARTIFACT_DIR="/artifacts/${task_dir##*/}" -e SELENIUM_VIDEO_DIR=/artifacts/.videos \
-              -e SELENIUM_REMOTE_URL=http://ax-selenium-grid:4444/wd/hub \
+              -e SELENIUM_REMOTE_URL=http://substrate-selenium-grid:4444/wd/hub \
               -v "$artifact_root:/artifacts" \
-              "$AX_SELENIUM_FIXTURE_IMAGE" /fixture/ci-agent-selenium.mjs "$@"
+              "$SUBSTRATE_SELENIUM_FIXTURE_IMAGE" /fixture/ci-agent-selenium.mjs "$@"
           }
-          cli 25s cli-recorded 1 open http://ax-selenium-page/
+          cli 25s cli-recorded 1 open http://substrate-selenium-page/
           marker="$task_dir/sessions/cli-recorded/session.json"
           id="$(jq -er 'select(.recording == true) | .seleniumSessionId' "$marker")"
           [[ "$id" =~ ^[a-f0-9]{32}$ ]]
           for ((i=0;i<25;i++)); do
-            if compgen -G "$AX_SELENIUM_VIDEO_DIR/$id*.mp4" >/dev/null; then break; fi
+            if compgen -G "$SUBSTRATE_SELENIUM_VIDEO_DIR/$id*.mp4" >/dev/null; then break; fi
             sleep 1
           done
-          compgen -G "$AX_SELENIUM_VIDEO_DIR/$id*.mp4" >/dev/null
+          compgen -G "$SUBSTRATE_SELENIUM_VIDEO_DIR/$id*.mp4" >/dev/null
           cli 70s cli-recorded 1 end
           final="$task_dir/sessions/cli-recorded/videos/session.mp4"
           [[ -s "$final" && ! -e "$marker" ]]
           ffprobe -v error -select_streams v:0 -show_entries stream=codec_type -of csv=p=0 "$final" | grep -Fx video
           ffmpeg -nostdin -v error -xerror -i "$final" -map 0:v:0 -f null -
-          ! compgen -G "$AX_SELENIUM_VIDEO_DIR/$id*.mp4" >/dev/null
+          ! compgen -G "$SUBSTRATE_SELENIUM_VIDEO_DIR/$id*.mp4" >/dev/null
 
-          cli 25s cli-recording-off 0 open http://ax-selenium-page/
+          cli 25s cli-recording-off 0 open http://substrate-selenium-page/
           marker="$task_dir/sessions/cli-recording-off/session.json"
           id="$(jq -er 'select(.recording == false) | .seleniumSessionId' "$marker")"
           [[ "$id" =~ ^[a-f0-9]{32}$ ]]
@@ -165,23 +165,23 @@ jobs:
           # disabled video, so end must skip its 60-second recording wait.
           cli 15s cli-recording-off 1 end
           [[ ! -e "$marker" && ! -e "$task_dir/sessions/cli-recording-off/videos/session.mp4" ]]
-          ! compgen -G "$AX_SELENIUM_VIDEO_DIR/$id*.mp4" >/dev/null
+          ! compgen -G "$SUBSTRATE_SELENIUM_VIDEO_DIR/$id*.mp4" >/dev/null
           echo 'Runner CLI published a decodable recording and skipped waiting when recording was off'
       - name: Preserve recording diagnostics
         if: failure()
-        run: docker logs --tail 150 ax-selenium-recorder > "$RUNNER_TEMP/selenium-receipt/recorder.log" 2>&1
+        run: docker logs --tail 150 substrate-selenium-recorder > "$RUNNER_TEMP/selenium-receipt/recorder.log" 2>&1
         continue-on-error: true
       - name: Remove the disposable recorder, browser and page
         if: always()
         run: |
-          for container in ax-selenium-recorder ax-selenium-broker ax-selenium-grid ax-selenium-page; do
+          for container in substrate-selenium-recorder substrate-selenium-broker substrate-selenium-grid substrate-selenium-page; do
             if docker inspect "$container" >/dev/null 2>&1; then docker rm -f "$container"; fi
           done
           if docker network inspect selenium-fixture >/dev/null 2>&1; then docker network rm selenium-fixture; fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: ax-selenium-screenshot
+          name: substrate-selenium-screenshot
           path: ${{ runner.temp }}/selenium-receipt/
           if-no-files-found: ignore
           retention-days: 14
