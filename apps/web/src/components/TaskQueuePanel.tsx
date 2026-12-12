@@ -1,5 +1,6 @@
 import { Crosshair, Star, X } from "lucide-react";
-import { useId, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 
 import type { ApprovalItem } from "../api.ts";
 import { TaskTable, type TaskTableState } from "./TaskTable.tsx";
@@ -30,6 +31,7 @@ export function TaskQueuePanel({
   loadingMore,
   loadMoreFailed,
   locatedNotice,
+  projectId,
   projectScope,
   rowsByKey,
   selectedId,
@@ -52,6 +54,7 @@ export function TaskQueuePanel({
   loadingMore: boolean;
   loadMoreFailed: boolean;
   locatedNotice?: TaskGroup;
+  projectId?: number;
   projectScope?: QueueProjectScope;
   rowsByKey: ReadonlyMap<string, TaskGroupChildRow[]>;
   selectedId: string | null;
@@ -70,6 +73,22 @@ export function TaskQueuePanel({
   const [attentionOpen, setAttentionOpen] = useState(false);
   const attentionId = useId();
   const known = state === "ready" || groups.length > 0;
+  const [searchParams, setSearchParams] = useSearchParams();
+  const allProjects = new URLSearchParams(searchParams);
+  allProjects.delete("project");
+  allProjects.set("scope", "all");
+  const allButton = useRef<HTMLButtonElement>(null);
+  const restoreFocus = useRef(false);
+  useLayoutEffect(() => {
+    if (restoreFocus.current) allButton.current?.focus({ preventScroll: true });
+    restoreFocus.current = false;
+  }, [projectId]);
+  const projectPath = projectId === undefined ? undefined
+    : groups.find((group) => group.project.id === projectId)?.project.pathWithNamespace || `项目 #${projectId}`;
+  const clearProject = () => {
+    restoreFocus.current = true;
+    setSearchParams(allProjects);
+  };
   return (
     <div className="queue-panel">
       <div className="panel-head queue-panel-head">
@@ -81,10 +100,15 @@ export function TaskQueuePanel({
           <button aria-controls={attentionId} aria-expanded={attentionOpen} className="text-button queue-attention-toggle"
             onClick={() => setAttentionOpen((open) => !open)} type="button">待我处理 <strong>{attention.length}</strong></button>
         </div>
-        {projectScope ? <div className="segmented queue-scope" role="group" aria-label="任务项目范围">
+        {projectPath ? <div className="queue-project" role="group" aria-label="任务项目范围">
+          <span title={projectPath}>{projectPath.split("/").at(-1)}</span>
+          <Link to={{ pathname: "/tasks", search: allProjects.toString() }} onClick={event => {
+            restoreFocus.current = event.button === 0 && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
+          }}>查看全部项目</Link>
+        </div> : projectScope ? <div className="segmented queue-scope" role="group" aria-label="任务项目范围">
           <button aria-pressed={projectScope.starredOnly} className={projectScope.starredOnly ? "selected" : ""}
             onClick={() => projectScope.change(true)} type="button"><Star aria-hidden="true" size={13} />星标项目</button>
-          <button aria-pressed={!projectScope.starredOnly} className={!projectScope.starredOnly ? "selected" : ""}
+          <button ref={allButton} aria-pressed={!projectScope.starredOnly} className={!projectScope.starredOnly ? "selected" : ""}
             onClick={() => { if (projectScope.starredOnly) projectScope.change(false); }} type="button">全部项目</button>
         </div> : null}
         <div className="segmented queue-filters" role="group" aria-label="任务状态筛选">
@@ -123,7 +147,8 @@ export function TaskQueuePanel({
 
       <TaskTable
         emptyAction={filter === "all" ? undefined : () => onFilterChange("all")}
-        onShowAllProjects={projectScope?.starredOnly ? () => projectScope.change(false) : undefined}
+        showAllProjects={projectPath ? { from: "project", onClick: clearProject }
+          : projectScope?.starredOnly ? { from: "starred", onClick: () => projectScope.change(false) } : undefined}
         expanded={expanded}
         groups={groups}
         hasMore={hasMore}

@@ -52,7 +52,7 @@ export function TaskTable({
   onGroupClick,
   onLoadMore,
   onRetry,
-  onShowAllProjects,
+  showAllProjects,
   onSelectTask,
 }: {
   /** Shown on the empty state when a filter hides everything: back to 全部. */
@@ -75,7 +75,7 @@ export function TaskTable({
   onGroupClick: (group: TaskGroup) => void;
   onLoadMore?: () => void;
   onRetry?: () => void;
-  onShowAllProjects?: () => void;
+  showAllProjects?: { from: "project" | "starred"; onClick: () => void };
   onSelectTask: (taskId: string) => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -146,12 +146,13 @@ export function TaskTable({
         </div>
       ) : groups.length === 0 ? (
         <QueueEmptyState
-          action={onShowAllProjects ? { label: "查看全部项目", onClick: onShowAllProjects, primary: true }
+          action={showAllProjects ? { label: "查看全部项目", onClick: showAllProjects.onClick, primary: true }
             : emptyAction ? { label: "查看全部任务", onClick: emptyAction, primary: true } : undefined}
-          hint={onShowAllProjects ? "可在项目列表或项目详情添加星标。"
+          hint={showAllProjects?.from === "project" ? "当前项目范围内没有任务符合所选状态。"
+            : showAllProjects ? "可在项目列表或项目详情添加星标。"
             : emptyAction ? "切换其他状态，或点击「全部」查看完整队列" : "机器人还没有执行过任务。"}
           icon={<SearchX size={28} strokeWidth={1.6} />}
-          title={onShowAllProjects ? "星标项目暂无匹配任务" : emptyAction ? "当前筛选无匹配任务" : "任务队列为空"}
+          title={showAllProjects?.from === "starred" ? "星标项目暂无匹配任务" : emptyAction ? "当前筛选无匹配任务" : "任务队列为空"}
         />
       ) : (
         <>

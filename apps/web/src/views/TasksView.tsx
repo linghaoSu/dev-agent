@@ -1,4 +1,3 @@
-import { Link } from "react-router-dom";
 import { useState } from "react";
 
 import { TaskDetail } from "../components/TaskDetail.tsx";
@@ -57,16 +56,11 @@ export function TasksView({
 
   return (
     <div className="tasks-view">
-      {projectId !== undefined ? (
-        <div className="notice">
-          项目任务 · {queue.groups.find((group) => group.project.id === projectId)?.project.pathWithNamespace ?? projectId}
-          {" · "}<Link to="/tasks?scope=all">查看全部项目任务</Link>
-        </div>
-      ) : null}
       <div className={`tasks-body${mobileDetail ? " mobile-detail-open" : ""}`}>
         <TaskQueuePanel
           attention={attention}
           expanded={queue.expanded}
+          projectId={projectId}
           projectScope={projectScope}
           filter={filter}
           groups={queue.groups}
