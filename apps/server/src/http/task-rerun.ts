@@ -24,7 +24,7 @@ import type { ActorIdentity, AgentName, ReviewScope, SlashCommand, Task, Trigger
 
 import { isRetryableIssuePlanImplementationTask } from "../worker-support/issue-plan.ts";
 
-import { payloadWithRunnerRoute } from "../runner-route.ts";
+import { isPinnedSubstrateReview, payloadWithRunnerRoute } from "../runner-route.ts";
 
 export interface ReviewRerunOptions {
   agent?: AgentName;
@@ -291,7 +291,8 @@ export async function rerunTask(input: {
   const noPlan = isNoPlanTask(sourceTask);
   const createInput = rerunTaskInput(sourceTask, config, generation, input.options);
   const priorContext = approvedPlan ? runnerContextReuseFromPayload(createInput.payload)?.previous : undefined;
-  if (approvedPlan && approvedPlanArtifact && sourceTask.issue && priorContext) {
+  const nativeSource = isPinnedSubstrateReview(sourceTask);
+  if (approvedPlan && approvedPlanArtifact && sourceTask.issue && (nativeSource || priorContext)) {
     const reuse = await buildIssueImplementationRetryContext(store, sourceTask, sourceTask.issue.iid);
     const payload = mergeRunnerContextReusePayload({
       ...(isRecord(createInput.payload) ? createInput.payload : {}),
@@ -304,7 +305,10 @@ export async function rerunTask(input: {
         inheritContext: reuse.inheritContext,
       },
     }, reuse);
-    if (!reuse.previous) {
+    if (nativeSource) {
+      // Carry the last failed attempt, not its execution pin. Admission selects the new route.
+      createInput.payload = payload;
+    } else if (!reuse.previous) {
       createInput.payload = payloadWithRunnerRoute(payload, "docker");
     }
   }

@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createEnforceServerApp } from "./helpers/enforce-app.ts";
 import type { AppConfig } from "../apps/server/src/config.ts";
 import { mergeRunnerContextReusePayload, runnerContextReuseEnabled } from "../apps/server/src/context-reuse.ts";
+import { payloadWithSubstrateReview } from "../apps/server/src/runner-route.ts";
 import { rerunTask } from "../apps/server/src/http/task-rerun.ts";
 import { DOCKER_LIVE_QUESTION_KEY } from "../apps/server/src/review-question/public-task.ts";
 import { InMemoryStore, type CreateTaskInput } from "../apps/server/src/store.ts";
@@ -646,7 +647,7 @@ describe("operator review rerun API", () => {
     const sourceTask = await store.createTask(createIssueInput({
       trigger: "ISSUE_PLAN_APPROVED_IMPLEMENTATION",
       payload: {
-        runnerRoute: "docker",
+        runnerSubstrateReview: true,
         approvedPlan: {
           artifactId: artifact.id,
           planHash: "plan-sha",
@@ -682,7 +683,8 @@ describe("operator review rerun API", () => {
       trigger: "ISSUE_PLAN_APPROVED_IMPLEMENTATION",
       issue: sourceTask.issue,
       payload: {
-        approvedPlan: { artifactId: artifact.id, planHash: artifact.planHash },
+        approvedPlan: { artifactId: artifact.id, planHash: artifact.planHash, previousTaskId: sourceTask.id },
+        runnerContextReuse: { target: "issue_plan", previous: { taskId: sourceTask.id } },
       },
       rerunReason: "manual_task_rerun",
     });
@@ -694,7 +696,10 @@ describe("operator review rerun API", () => {
     expect(queue.enqueue).toHaveBeenCalledWith(body.taskId);
     expect(task?.payload).not.toHaveProperty("runnerRoute");
 
-    await store.updateTask(body.taskId, { status: "FAILED", completedAt: new Date(30_000).toISOString() });
+    expect(task?.payload).not.toHaveProperty("runnerSubstrateReview");
+    // The Worker pins the new route at claim time.
+    await store.updateTask(body.taskId, { status: "FAILED", completedAt: new Date(30_000).toISOString(),
+      payload: payloadWithSubstrateReview(task?.payload) });
     const stale = await app.inject({
       method: "POST",
       url: `/api/tasks/${sourceTask.id}/rerun`,
