@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { buildDependencyScanActorTemplate } from "../apps/server/src/runtime/substrate/dependency-scan-template.ts";
-import { parseGoDependencyScanInput, parseGoDependencyScanResult } from "../packages/shared/src/dependency-go-refs.ts";
+import {
+  parseGoDependencyScanInput, parseGoDependencyScanResult, parseIndexDependencyScanInput, parseIndexDependencyScanResult,
+} from "../packages/shared/src/dependency-go-refs.ts";
 import { loadSubstrateControlServiceDefinition, type SubstrateActorTemplateSpec } from "../packages/runner/src/substrate/control.ts";
 
 const input = {
@@ -39,6 +41,20 @@ describe("Substrate Go symbol scan", () => {
     expect(buildDependencyScanActorTemplate({ ...input, workerSelector: { runtime: "gvisor", workload: "scan" } }).templateVersion)
       .toEqual(templateVersion);
     expect(() => buildDependencyScanActorTemplate({ ...input, repositoryOrigin: input.scanOrigin })).toThrow("distinct service hosts");
+  });
+
+  it("uses distinct index templates and a typed partial mixed result", () => {
+    const go = buildDependencyScanActorTemplate(input);
+    const typescript = buildDependencyScanActorTemplate({ ...input, analysis: "typescript" });
+    const mixed = buildDependencyScanActorTemplate({ ...input, analysis: "mixed" });
+    expect(new Set([go.templateVersion, typescript.templateVersion, mixed.templateVersion]).size).toBe(3);
+    expect(mixed.template.containers[0]?.env).toContainEqual({ name: "CI_AGENT_SCAN_ANALYSIS", value: "mixed" });
+    expect(parseIndexDependencyScanInput({ ...scanRequest, analysis: "typescript", modules: [] }, input.repositoryOrigin, "typescript"))
+      .toEqual({ ...scanRequest, analysis: "typescript", modules: [] });
+    expect(parseIndexDependencyScanInput({ ...scanRequest, analysis: "typescript" }, input.repositoryOrigin, "mixed")).toBeUndefined();
+    expect(parseIndexDependencyScanResult({ targetSha, status: "completed", index: "failed", analysis: "mixed", files: {} }, "mixed"))
+      .toEqual({ targetSha, status: "completed", index: "failed", analysis: "mixed", files: {} });
+    expect(parseIndexDependencyScanResult({ targetSha, status: "completed", index: "failed", analysis: "mixed" }, "mixed")).toBeUndefined();
   });
 
   it("binds scan input to one read-only repository origin and returns the existing GoRefs shape", () => {

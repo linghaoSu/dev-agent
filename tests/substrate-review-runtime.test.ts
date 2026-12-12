@@ -4,7 +4,7 @@ import { join } from "node:path";
 import Fastify from "fastify";
 import { describe, expect, it, vi } from "vitest";
 import type { Task } from "../packages/shared/src/index.ts";
-import { parseSubstrateDeploymentConfig, reviewEgressSettings } from "../apps/server/src/runtime/substrate/review-config.ts";
+import { parseSubstrateDeploymentConfig, readSubstrateSessionRouter, reviewEgressSettings } from "../apps/server/src/runtime/substrate/review-config.ts";
 import { dependencyScanActorPlan, loadSubstrateRuntime, reviewActorPlan, viewDiffActorPlan } from "../apps/server/src/runtime/substrate/review-runtime.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import { SubstrateControlError, type SubstrateActorTemplateSpec } from "../packages/runner/src/substrate/control.ts";
@@ -50,6 +50,33 @@ describe("Substrate review runtime composition", () => {
     expect(() => parseSubstrateDeploymentConfig({ ...cleanup, review: oauth, session: {
       ...session, routerKeyFile: "relative-path.pem",
     } })).toThrow();
+  });
+
+  it("reads the rotated router identity on new channels and refuses a missing identity", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "router-renewal-"));
+    const bundle = join(directory, "identity.pem");
+    const secret = join(directory, "capability");
+    const ca = join(directory, "ca.pem");
+    try {
+      await writeFile(bundle, "first");
+      await writeFile(secret, Buffer.alloc(32, 1));
+      await writeFile(ca, "ca");
+      const router = await readSubstrateSessionRouter({
+        routerOrigin: "https://router.example.invalid", routerCaFile: ca,
+        routerCertFile: bundle, routerKeyFile: bundle, capabilityKeyFile: secret,
+        images: { session: pin("session", "d"), checkout: pin("checkout", "b") },
+      });
+      const original = await router.readEndpoint();
+      await writeFile(bundle, "renewed");
+      const next = await router.readEndpoint();
+      expect(original.tls.cert.toString()).toBe("first");
+      expect(next.tls.cert.toString()).toBe("renewed");
+      expect(next.tls.key).toBe(next.tls.cert);
+      await rm(bundle);
+      await expect(router.readEndpoint()).rejects.toThrow("router credentials could not be loaded");
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 
   it("registers private Session intake on a configured runtime alongside native review indexing", async () => {
