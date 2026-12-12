@@ -52,7 +52,7 @@ import { createCredentialContainerInvalidator } from "./credential-container-inv
 import type { OwnerCacheInvalidator } from "./credential-owner-sweep.ts";
 import { registerCredentialRoutes } from "./http/credentials.ts";
 import { createSystemCredentialRouting } from "./http/system-credential-routing.ts";
-import { authorizeAxSessionModel, developerOAuthExpiry, DEVELOPER_ACCESS, createRouteAccess } from "./http/route-access.ts";
+import { developerOAuthExpiry, DEVELOPER_ACCESS, createRouteAccess } from "./http/route-access.ts";
 import type { SubstrateReviewScope } from "./runtime/substrate/review-dispatch.ts";
 import { registerGitLabWebhookRoute } from "./http/gitlab-webhook.ts";
 import { registerTaskListRoutes } from "./http/task-list.ts";
@@ -267,7 +267,7 @@ export async function createServerApp({
   defaultAgentSelection,
   launchGate,
   credentialCache,
-  proxyTaskTokens = createProxyTaskTokenService(store, { authorizeAxSession: authorizeAxSessionModel(store, userAuth) }),
+  proxyTaskTokens = createProxyTaskTokenService(store),
   credentialDelivery = createCopilotCredentialDelivery({ tokens: proxyTaskTokens, config }),
   codexGatewayHistory,
   copilotAuth: injectedCopilotAuth,
