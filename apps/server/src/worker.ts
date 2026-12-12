@@ -32,7 +32,7 @@ import { codexRolloutModel, findCodexExecSession, promoteLatestCodexExecSession,
 import { decideRunnerRoute, hasAxRecord, hasControlledAxRolloutRoute, isPublicMergeRequestAsk, isPinnedSubstrateReview, payloadWithRunnerRoute, payloadWithSubstrateReview, savedRunnerRoute, type RunnerRoute } from "./runner-route.ts";
 import type { SubstrateReviewDispatcher } from "./runtime/substrate/review-dispatch.ts";
 import { nativeViewInputFiles, nativeViewInputsPath, nativeViewRoundRunner } from "./runtime/substrate/view-round-runner.ts";
-import { reviewViewTaskPayloadOf } from "./modules/review-view/task.ts";
+import { reviewViewTaskPayloadOf } from "./ports/review-view-payload.ts";
 import { captureNativeViewExplanation } from "./runtime/substrate/view-explanation-input.ts";
 import { backendSupport } from "./trigger-backend-support.ts";
 import { mergeRunnerContextReusePayload, NATIVE_RESUME_FALLBACK_PREFIX, runnerContextReuseFromPayload, type NativeResumeStatus, type PlanRevisionContext, type ResolvedPlanRevisionContext, type ResolvedRunnerContextReuse, type RunnerContextReuse } from "./context-reuse.ts";

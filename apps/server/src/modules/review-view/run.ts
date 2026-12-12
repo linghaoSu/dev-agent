@@ -1,3 +1,5 @@
+import { reviewViewInputRound } from "../../ports/review-view-payload.ts";
+export { reviewViewInputRound };
 import type { GitLabClosesIssue, GitLabIssueDetails, GitLabIssueNote, GitLabMergeRequestDetails, GitLabMergeRequestDiff } from "@ci-agent/gitlab";
 import {
   REVIEW_VIEW_COMPARE_TOKEN_PHASE,
@@ -681,11 +683,6 @@ export async function writeReviewViewGroupInputs(
     reviewViewGroupInputDir(groupId),
     reviewViewInputRound(groupId),
   );
-}
-
-/** Phase 2 2.3-5c: the input round of a group (AgentInputWriter's `round`), the same for its fork and its cold retry. */
-export function reviewViewInputRound(groupId: string): string {
-  return `group-${groupId}`;
 }
 
 /** §15.3.2: the automatic comparison round's input, next to the view's own. */

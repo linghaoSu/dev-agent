@@ -1,5 +1,4 @@
-import { reviewViewInputRound } from "../../modules/review-view/run.ts";
-import { reviewViewRoundOf } from "../../modules/review-view/task.ts";
+import { reviewViewInputRound, reviewViewRoundOf } from "../../ports/review-view-payload.ts";
 import type { AgentInputWriter, AgentMainRound, AgentMainRoundInput, AgentRoundLog, AgentRoundOutcome, AgentRoundRunner } from "../../ports/task-handler.ts";
 import { REVIEW_VIEW_INPUT_DIR } from "../../prompt-contract.ts";
 import { substrateAssistantLog } from "./review-dispatch.ts";
