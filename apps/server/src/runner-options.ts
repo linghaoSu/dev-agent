@@ -16,25 +16,15 @@ export function runnerEnvForTask(
   task: Task,
   config: AppConfig,
   injection?: CredentialInjection,
-  // 2.9 R4a: whether this task runs on AX (main backend, or a rollout task routed to AX); only then the AX proxy applies.
-  onAx = config.runnerBackend === "ax",
 ): Record<string, string> {
   // project-profile §2.5.8: the notice draft reads one prepared input file. Its agent gets no GitLab
   // token, git identity or integration params: an MR description it reads cannot steer it into
   // acting as the bot.
   if (task.trigger === "PROFILE_CHANGE_NOTICE") return { ...protectedGitHooksEnv(), ...credentialDirEnv(config, injection) };
-  if (onAx && task.trigger === "SESSION_ASK") {
-    // AX ask consumes prepared MR inputs. The prompt process has no GitLab
-    // credential or generic integration values, even on a mixed deployment.
-    return { ...axProxyEnv(config, true), ...protectedGitHooksEnv(), ...credentialDirEnv(config, injection) };
-  }
-  if (onAx && task.trigger === "CI_REBASE") {
-    return { ...axProxyEnv(config, true), ...protectedGitHooksEnv(), ...credentialDirEnv(config, injection) };
-  }
   return {
     ...(task.issue && !task.mergeRequest
-      ? runnerEnvForIssue(config, injection, onAx)
-      : runnerEnvForMergeRequest(config, injection, onAx)),
+      ? runnerEnvForIssue(config, injection)
+      : runnerEnvForMergeRequest(config, injection)),
     ...browserTaskEnv(task, config),
   };
 }
@@ -47,14 +37,12 @@ export function runnerEnvForTask(
 export function runnerEnvForMergeRequest(
   config: AppConfig,
   injection?: CredentialInjection,
-  onAx = config.runnerBackend === "ax",
 ): Record<string, string> {
   return {
     // First, so every runner-owned key after it wins on a clash. Config
     // parsing already rejects reserved keys; this is defence in depth.
     ...(config.integrationParams ?? {}),
     ...gitlabCliEnv(config),
-    ...axProxyEnv(config, onAx),
     ...gitIdentityEnv(config),
     ...protectedGitHooksEnv(),
     ...credentialDirEnv(config, injection),
@@ -67,14 +55,12 @@ export function runnerEnvForMergeRequest(
 export function runnerEnvForIssue(
   config: AppConfig,
   injection?: CredentialInjection,
-  onAx = config.runnerBackend === "ax",
 ): Record<string, string> {
   return {
     // First, so every runner-owned key after it wins on a clash. Config
     // parsing already rejects reserved keys; this is defence in depth.
     ...(config.integrationParams ?? {}),
     ...gitlabCliEnv(config),
-    ...axProxyEnv(config, onAx),
     ...gitIdentityEnv(config),
     ...protectedGitHooksEnv(),
     ...credentialDirEnv(config, injection),
@@ -88,8 +74,6 @@ export function runnerEnvForSession(
   config: AppConfig,
   user: { accessToken: string; username: string; name?: string; email?: string },
   injection?: CredentialInjection,
-  // 2.9 R5: whether this Session runs on AX (main backend, or a rollout task's console Session); only then the AX proxy applies.
-  onAx = config.runnerBackend === "ax",
 ): Record<string, string> {
   const host = gitlabHostname(config.gitlabUrl);
   const name = user.name || user.username;
@@ -100,7 +84,6 @@ export function runnerEnvForSession(
     GITLAB_HOST: host,
     GL_HOST: host,
     GLAB_NO_PROMPT: "true",
-    ...axProxyEnv(config, onAx),
     GIT_AUTHOR_NAME: name,
     GIT_AUTHOR_EMAIL: email,
     GIT_COMMITTER_NAME: name,
@@ -110,16 +93,6 @@ export function runnerEnvForSession(
     ...pnpmStoreEnv(config),
     ...codegraphEnv(config),
   };
-}
-
-/** Private AX launch input; never inherit arbitrary server proxy variables. */
-export function axProxyEnv(config: AppConfig, onAx: boolean): Record<string, string> {
-  if (!onAx || (!config.ax?.httpProxy && !config.ax?.socksProxyFile)) return {};
-  const proxy = config.ax?.httpProxy;
-  // Repository credentials, public plan downloads and internal services keep their existing route.
-  const bypass = `localhost,127.0.0.1,.svc,.cluster.local,${gitlabHostname(config.gitlabUrl)},${gitlabHostname(config.publicBaseUrl)}`;
-  return { ...(proxy ? { HTTP_PROXY: proxy, HTTPS_PROXY: proxy, ALL_PROXY: proxy,
-    http_proxy: proxy, https_proxy: proxy, all_proxy: proxy } : {}), NO_PROXY: bypass, no_proxy: bypass };
 }
 
 /** Expose the same credential directory that the launch mounts. */

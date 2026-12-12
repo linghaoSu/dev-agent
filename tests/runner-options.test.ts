@@ -19,7 +19,7 @@ import {
 } from "../apps/server/src/runner-options.ts";
 
 describe("server runner options", () => {
-  it("keeps GitLab and deployment integration credentials out of AX asks during a mixed rollout", () => {
+  it("keeps the bot credential on Docker asks and reviews", () => {
     const askConfig: Partial<AppConfig> = {
       gitlabUrl: "https://gitlab.example", publicBaseUrl: "https://ci-agent.example",
       gitlabToken: "fixture-bot-token", botUsername: "fixture-bot",
@@ -31,90 +31,19 @@ describe("server runner options", () => {
       id: "ask", agent: "codex", trigger: "SESSION_ASK",
       project: { id: 1, pathWithNamespace: "test/project" }, mergeRequest: { iid: 3 },
     } as Parameters<typeof runnerEnvForTask>[0];
-    const axAsk = runnerEnvForTask(ask, config, undefined, true);
-    for (const name of ["GITLAB_TOKEN", "GITLAB_FE_PR_TOKEN", "GITLAB_FE_PR_TOKEN_NAME", "INTEGRATION_TOKEN"]) {
-      expect(axAsk).not.toHaveProperty(name);
-    }
-    expect(runnerEnvForTask(ask, config, undefined, false)).toHaveProperty("GITLAB_TOKEN", "fixture-bot-token");
-    expect(runnerEnvForTask({ ...ask, trigger: "SLASH_REVIEW" }, config, undefined, true))
+    expect(runnerEnvForTask(ask, config)).toHaveProperty("GITLAB_TOKEN", "fixture-bot-token");
+    expect(runnerEnvForTask({ ...ask, trigger: "SLASH_REVIEW" }, config))
       .toHaveProperty("GITLAB_TOKEN", "fixture-bot-token");
   });
 
-  it("passes the explicit AX CONNECT gateway to task and user launches while bypassing GitLab and the public console", () => {
-    const config = { gitlabUrl: "https://gitlab.example", publicBaseUrl: "https://ci-agent.example:30880", runnerBackend: "ax",
-      ax: { httpProxy: "http://proxy:3128" } } as AppConfig;
-    for (const result of [runnerEnvForMergeRequest(config), runnerEnvForIssue(config),
-      runnerEnvForSession(config, { username: "u", accessToken: "user-token" })]) {
-      expect(result).toMatchObject({ HTTP_PROXY: "http://proxy:3128", HTTPS_PROXY: "http://proxy:3128",
-        https_proxy: "http://proxy:3128", NO_PROXY: "localhost,127.0.0.1,.svc,.cluster.local,gitlab.example,ci-agent.example",
-        no_proxy: "localhost,127.0.0.1,.svc,.cluster.local,gitlab.example,ci-agent.example" });
-    }
-    // 2.9 R4a: under the rollout (docker main backend) a task routed to AX gets the gateway; a Docker task does not.
-    const rollout = { ...config, runnerBackend: "docker", axProjects: ["123"] } as AppConfig;
-    for (const result of [runnerEnvForMergeRequest(rollout, undefined, true), runnerEnvForIssue(rollout, undefined, true)]) {
-      expect(result).toMatchObject({ HTTP_PROXY: "http://proxy:3128", NO_PROXY: "localhost,127.0.0.1,.svc,.cluster.local,gitlab.example,ci-agent.example" });
-    }
-    for (const result of [runnerEnvForMergeRequest(rollout), runnerEnvForIssue(rollout)]) expect(result).not.toHaveProperty("HTTP_PROXY");
-    // 2.9 R5: the console Session of a task routed to AX gets it too (session.ts passes onAx); a Docker Session does not.
-    const user = { username: "u", accessToken: "user-token" };
-    expect(runnerEnvForSession(rollout, user, undefined, true)).toMatchObject({ HTTP_PROXY: "http://proxy:3128",
-      HTTPS_PROXY: "http://proxy:3128", ALL_PROXY: "http://proxy:3128",
-      NO_PROXY: "localhost,127.0.0.1,.svc,.cluster.local,gitlab.example,ci-agent.example",
-      no_proxy: "localhost,127.0.0.1,.svc,.cluster.local,gitlab.example,ci-agent.example" });
-    for (const key of ["HTTP_PROXY", "NO_PROXY"]) expect(runnerEnvForSession(rollout, user), key).not.toHaveProperty(key);
-    // SOCKS only: no proxy URL in the environment (the URL goes to the execution as a private input), but the bypass list does.
-    const socksRollout = { ...rollout, ax: { socksProxyFile: "/private/network/socks-proxy-url" } } as AppConfig;
-    for (const result of [runnerEnvForSession(socksRollout, user, undefined, true), runnerEnvForMergeRequest(socksRollout, undefined, true)]) {
-      expect(result.NO_PROXY).toBe("localhost,127.0.0.1,.svc,.cluster.local,gitlab.example,ci-agent.example");
-      expect(result.no_proxy).toBe(result.NO_PROXY);
-      for (const key of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"]) expect(result).not.toHaveProperty(key);
-    }
-    expect(runnerEnvForSession(socksRollout, user)).not.toHaveProperty("NO_PROXY");
-    for (const withoutProxy of [{ ...config, runnerBackend: "docker" } as AppConfig, { ...config, ax: undefined }]) {
-      for (const result of [runnerEnvForMergeRequest(withoutProxy), runnerEnvForIssue(withoutProxy),
-        runnerEnvForSession(withoutProxy, { username: "u", accessToken: "user-token" })]) {
-        for (const key of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy", "NO_PROXY", "no_proxy"]) {
-          expect(result).not.toHaveProperty(key);
-        }
-      }
-    }
-  });
-
-  it("bypasses the public console IP without its port for every AX launch", () => {
-    const config = { gitlabUrl: "https://gitlab.example", publicBaseUrl: "http://192.0.2.140:30880/", runnerBackend: "ax",
-      ax: { httpProxy: "http://proxy:3128" } } as AppConfig;
-    for (const result of [runnerEnvForMergeRequest(config), runnerEnvForIssue(config),
-      runnerEnvForSession(config, { username: "u", accessToken: "user-token" })]) {
-      expect(result.NO_PROXY).toBe("localhost,127.0.0.1,.svc,.cluster.local,gitlab.example,192.0.2.140");
-      expect(result.no_proxy).toBe(result.NO_PROXY);
-      expect(result.NO_PROXY).not.toContain(":30880");
-    }
-  });
-
-  it("preserves the public console bypass for SOCKS-only AX launches without injecting proxy URLs", () => {
-    const config = { gitlabUrl: "https://gitlab.example", publicBaseUrl: "http://192.0.2.140:30880/", runnerBackend: "ax",
-      ax: { socksProxyFile: "/private/network/socks-proxy-url" } } as AppConfig;
-    for (const result of [runnerEnvForMergeRequest(config), runnerEnvForIssue(config),
-      runnerEnvForSession(config, { username: "u", accessToken: "user-token" })]) {
-      expect(result.NO_PROXY).toBe("localhost,127.0.0.1,.svc,.cluster.local,gitlab.example,192.0.2.140");
-      expect(result.no_proxy).toBe(result.NO_PROXY);
-      for (const key of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"]) {
-        expect(result).not.toHaveProperty(key);
-      }
-    }
-  });
-
-  it("does not add proxy environment for Docker with a SOCKS setting or AX without a proxy", () => {
-    for (const config of [{ gitlabUrl: "https://gitlab.example", publicBaseUrl: "http://192.0.2.140:30880/",
-      runnerBackend: "docker", ax: { socksProxyFile: "/private/network/socks-proxy-url" } } as AppConfig,
-    { gitlabUrl: "https://gitlab.example", publicBaseUrl: "http://192.0.2.140:30880/", runnerBackend: "ax", ax: {} } as AppConfig]) {
+  it("does not inherit server proxy variables into Docker", () => {
+    const config = { gitlabUrl: "https://gitlab.example", publicBaseUrl: "http://192.0.2.140:30880/", runnerBackend: "docker" } as AppConfig;
       for (const result of [runnerEnvForMergeRequest(config), runnerEnvForIssue(config),
         runnerEnvForSession(config, { username: "u", accessToken: "user-token" })]) {
         for (const key of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy", "NO_PROXY", "no_proxy"]) {
           expect(result).not.toHaveProperty(key);
         }
       }
-    }
   });
 
   it("launches each agent from its own image override, else the shared runner image", () => {
