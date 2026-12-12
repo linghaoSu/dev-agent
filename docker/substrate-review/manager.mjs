@@ -3,7 +3,7 @@ import { chmod, link, lstat, mkdir, open, unlink, writeFile } from "node:fs/prom
 import { constants } from "node:fs";
 import { dirname } from "node:path";
 import { finalReviewJson, parseReviewPayload } from "./review-payload.ts";
-import { deliverManagerResult } from "./manager-result.mjs";
+import { deliverBrowserArtifacts, deliverManagerResult } from "./manager-result.mjs";
 import { prepareProjectNotice } from "./profile-input.mjs";
 import { actorOrigin, checkoutReceipt, runnerFailureStage, validViewRound, discoverReview, poll, readSmall, request } from "./actor-io.mjs";
 
@@ -217,7 +217,7 @@ async function provideViewRound(input) {
 
 // Each Manager handles exactly one run. Only fixed labels may leave the Actor.
 let stage = "checkout";
-async function runReview(input, token) {
+async function runReview(input, token, browserHandoff) {
   await waitForCheckout(input);
   stage = "runner-start";
   if (input.workspaceKind === "project-reference") await prepareProjectNotice(input);
@@ -235,6 +235,7 @@ async function runReview(input, token) {
   const start = { method: "PUT", body, token, codeOnly: true };
   const status = await poll(() => request(runUrl, { ...start, signal, allowedStatus: browserPending }), signal);
   if (status === browserPending) {
+    if (browserHandoff) stage = "browser-start";
     const deadline = AbortSignal.timeout(browserStartupMs);
     const startupSignal = AbortSignal.any([signal, deadline]);
     try {
@@ -255,6 +256,10 @@ async function runReview(input, token) {
   validateReceipt(saved, input, digest);
   if (saved.state !== terminal.state || saved.exitCode !== terminal.exitCode || saved.signal !== terminal.signal
     || !["exited", "failed", "cancelled"].includes(saved.state)) throw new Error("Runner result was not durable");
+  if (browserHandoff) {
+    stage = "browser-artifacts";
+    await browserHandoff();
+  }
   if (saved.state !== "exited" || saved.exitCode !== 0) {
     stage = runnerFailureStage(saved, terminal);
     return { targetSha, status: "failed",
@@ -379,7 +384,9 @@ try {
         return answer.proposal;
       }) };
     } else {
-      result = await runReview(input, token);
+      const browser = input.browserArtifactsVersion === 1 && input.outputKind === undefined && input.workspaceKind === undefined;
+      result = await runReview(input, token, browser
+        ? () => deliverBrowserArtifacts(runPath, key, input, signal) : undefined);
     }
   }
   catch (error) {

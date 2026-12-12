@@ -6,6 +6,12 @@ on:
     paths:
       - '.github/workflows/docker-playwright-task.yml'
       - 'docker/runner.Dockerfile'
+      - 'docker/substrate-review-manager.Dockerfile'
+      - 'docker/substrate-review/manager.mjs'
+      - 'docker/substrate-review/manager-result.mjs'
+      - 'docker/substrate-review/browser-artifacts.mjs'
+      - 'apps/server/src/runtime/substrate/browser-artifacts.ts'
+      - 'tests/substrate-browser-manager-smoke.mjs'
       - 'docker/runner-entrypoint.sh'
       - 'docker/playwright-*.mjs'
       - 'docker/ci-agent-playwright.mjs'
@@ -78,6 +84,25 @@ jobs:
           COPY --chmod=0755 playwright-agent.mjs /opt/fixture/playwright-agent
           DOCKERFILE
           echo "ISSUE_PLAN_FIXTURE_IMAGE=$(docker image inspect --format '{{.Id}}' docker-playwright-task:fixture)" >> "$GITHUB_ENV"
+      - name: Check signed Substrate browser evidence with real Chromium
+        timeout-minutes: 4
+        run: |
+          docker build -f docker/substrate-review-manager.Dockerfile -t dev-agent-manager:browser-fixture .
+          manager=$(docker create dev-agent-manager:browser-fixture)
+          trap 'docker rm "$manager"' EXIT
+          docker cp "$manager:/opt/review" "$RUNNER_TEMP/browser-review"
+          for mode in accept reject timeout; do
+            docker run --rm --network none --pull never --entrypoint node -e mode="$mode" \
+              -v "$RUNNER_TEMP/browser-review:/opt/review:ro" \
+              -v "$PWD/tests/substrate-browser-manager-smoke.mjs:/tmp/smoke.mjs:ro" \
+              dev-agent-runner:playwright-fixture /tmp/smoke.mjs > "$RUNNER_TEMP/bundle-$mode.json"
+          done
+          pnpm exec tsx -e '
+            import { parseBrowserBundle } from "./apps/server/src/runtime/substrate/browser-artifacts.ts";
+            import { readFileSync } from "node:fs";
+            const raw = readFileSync(process.env.RUNNER_TEMP + "/bundle-accept.json", "utf8");
+            if (!parseBrowserBundle(JSON.parse(raw))) throw Error("Chromium bundle not accepted");
+            console.log("Chromium PNG, signed retry, startup and rejection verified");'
       - name: Verify the native OAuth tunnel for an approved isolated Issue
         run: pnpm exec tsx fixtures/docker-issue-plan/verify.mts --playwright --native-oauth-connect --cancel-playwright
       - name: Complete an approved isolated Issue with stock native OAuth and Playwright
