@@ -136,6 +136,23 @@ export function buildReviewActorTemplate(input: ReviewActorTemplateInput): {
   return { template: { ...template, metadata: { atespace, name: `ci-review-${version}` } }, templateVersion: version };
 }
 
+/** Only the signed Git producer can see its private worktree and receipt key. */
+export function buildRebaseActorTemplate(input: ReviewActorTemplateInput, image: string) {
+  if (!imagePattern.test(image) || Object.values(input.images).some(ref => ref.split("@")[1] === image.split("@")[1])) {
+    throw new Error("Trusted rebase requires a dedicated digest-pinned image");
+  }
+  const { template } = buildReviewActorTemplate(input);
+  const manager = template.containers.find(container => container.name === "management")!;
+  const selected = [mounts.manager, mounts.trust];
+  const isolated = {
+    ...template, metadata: { atespace: input.atespace, name: "" },
+    volumes: (template.volumes ?? []).filter(volume => selected.some(mount => mount.name === volume.name)),
+    containers: [{ ...manager, image, volumeMounts: selected }],
+  };
+  const templateVersion = createHash("sha256").update(actorTemplateComparisonKey(isolated)).digest("hex").slice(0, 40);
+  return { template: { ...isolated, metadata: { atespace: input.atespace, name: `ci-rebase-${templateVersion}` } }, templateVersion };
+}
+
 /** Compare known immutable fields after native response defaults are populated. */
 export function matchesReviewActorTemplate(actual: SubstrateActorTemplateSpec, expected: SubstrateActorTemplateSpec): boolean {
   return actual.metadata.atespace === expected.metadata.atespace && actual.metadata.name === expected.metadata.name

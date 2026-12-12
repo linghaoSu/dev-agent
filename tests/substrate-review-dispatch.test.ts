@@ -14,10 +14,10 @@ const task = { id: "task-1", project, trigger: "MR_ASSIGNED_REVIEW", agent: "cod
 const approval = { targetSha: head, status: "completed" as const, review: { changeSummary: "Pinned review", comments: [
   { category: "issue", severity: "high", title: "Review finding", body: "Do not lose the final block", path: "src/index.ts", line: 12 },
 ] } };
-const liveMr = { state: "opened", iid: 7, project_id: 42, source_project_id: 42, sha: head,
+const liveMr = { source_branch: "topic", target_project_id: project.id, state: "opened", iid: 7, project_id: 42, source_project_id: 42, sha: head,
   target_branch: "main", diff_refs: { head_sha: head, base_sha: base } };
 
-function fixture(options: { skillStore?: boolean; allowIssuePlan?: boolean; allowMrFixPlan?: boolean; allowApprovedMrImplementation?: boolean; allowApprovedIssueImplementation?: boolean; allowUpdatedReview?: boolean; claudeEnabled?: boolean; modelProvider?: "codex-native-oauth" | "openai-api-key-fixture" } = {}) {
+function fixture(options: { allowRebase?: boolean; skillStore?: boolean; allowIssuePlan?: boolean; allowMrFixPlan?: boolean; allowApprovedMrImplementation?: boolean; allowApprovedIssueImplementation?: boolean; allowUpdatedReview?: boolean; claudeEnabled?: boolean; modelProvider?: "codex-native-oauth" | "openai-api-key-fixture" } = {}) {
   let staged: SubstrateReviewInput | undefined;
   const stageInput = vi.fn(async (_taskId: string, _owner: string, _runId: string, input: SubstrateReviewInput) => {
     staged = input;
@@ -267,4 +267,47 @@ it("freezes the selected native skill trees with the prompt and reuses them on r
   expect(receipts.stageInput).toHaveBeenCalledWith(task.id, "owner", task.id, expect.objectContaining({ skillPackages }));
   expect(readSkills).toHaveBeenCalledTimes(1);
   expect(prompt).toHaveBeenCalledTimes(1);
+});
+
+describe("native rebase dispatch", () => {
+  const pinned = { ...task, trigger: "CI_REBASE", mergeRequest: { iid: 7, sourceBranch: "topic", targetBranch: "main" },
+    payload: { ciRebase: { targetProjectId: project.id, targetHeadSha: base } } } as Task;
+  const gitIdentity = { name: "Fixture", email: "fixture@example.test" };
+  const candidate = { targetSha: head, baseSha: base, candidateSha: "c".repeat(40),
+    candidateTree: "d".repeat(40), bundleSha256: "e".repeat(64), bytes: new Uint8Array([1, 2]) };
+
+  it("holds both frozen heads and delivers the signed candidate, including after the source has moved to it", async () => {
+    const { dispatcher, receipts, gitlab, prompt, start } =
+      fixture({ allowRebase: true, modelProvider: "codex-native-oauth" });
+    expect(fixture().dispatcher.requiresRebase(pinned)).toBe(false);
+    expect(dispatcher.requiresRebase(pinned)).toBe(true);
+    expect(dispatcher.requiresRebase({ ...pinned, project: { ...project, id: 99 } })).toBe(false);
+    expect(fixture().dispatcher.supports(pinned)).toBe(false);
+    expect(dispatcher.supports(pinned)).toBe(true);
+    expect(dispatcher.supports({ ...pinned, mergeRequest: { ...pinned.mergeRequest!,
+      sourceProject: { id: 11, pathWithNamespace: "sample/foreign" },
+    } })).toBe(false);
+    gitlab.getBranchHeadSha.mockResolvedValue(base);
+    receipts.gitCandidate.mockResolvedValueOnce(undefined).mockResolvedValue(candidate);
+    const signal = new AbortController().signal;
+    const claim = async () => undefined;
+    const dispatch = () => dispatcher.dispatch(pinned, "owner", prompt, claim, signal, undefined, undefined, gitIdentity);
+    await expect(dispatch()).resolves.toEqual({ status: "git-candidate", targetSha: head, candidate });
+    expect(receipts.stageInput).toHaveBeenCalledWith(pinned.id, "owner", pinned.id, expect.objectContaining({
+      outputKind: "rebase", targetSha: head, baseSha: base, sourceBranch: "topic", targetBranch: "main", gitIdentity,
+    }));
+    gitlab.getMergeRequest.mockResolvedValue({ ...liveMr, sha: candidate.candidateSha,
+      diff_refs: { ...liveMr.diff_refs, head_sha: candidate.candidateSha } });
+    await expect(dispatch()).resolves.toEqual({ status: "git-candidate", targetSha: head, candidate });
+    expect(prompt).toHaveBeenCalledTimes(1);
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it("refuses to start on a target branch that advanced after the request", async () => {
+    const { dispatcher, receipts, prompt, start } = fixture({ allowRebase: true, modelProvider: "codex-native-oauth" });
+    await expect(dispatcher.dispatch(pinned, "owner", prompt, async () => undefined, new AbortController().signal, undefined, undefined, gitIdentity))
+      .rejects.toThrow("changed the original rebase source or target");
+    expect(receipts.stageInput).not.toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
+  });
 });
