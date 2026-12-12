@@ -456,6 +456,7 @@ function UsageRange({ children, projectId, initialDates, syncDates }: UsageProps
             </div>
             <TokenTrendPanel daily={usage.daily} range={report.dates} />
             <BreakdownPanel title="用量拆分" mono={dimension === "model"} rows={rows} total={usage.period.total.totalTokens}
+              listKey={`${dimension}:${report.dates.from}:${report.dates.to}`}
               projectDates={projectId === undefined && dimension === "project" ? report.dates : undefined}
               control={<label className="token-custom-range-dimension">维度
                 <select value={dimension} onChange={(event) => {
@@ -1058,6 +1059,7 @@ function BreakdownSection({
         {primaryDimensions.map((dimension) => (
           <BreakdownPanel
             key={dimension.id}
+            listKey={period}
             mono={dimension.mono}
             rows={current.breakdowns?.[dimension.id] ?? []}
             title={`${dimension.title} · ${periodLabels[period]}`}
@@ -1080,7 +1082,7 @@ function BreakdownSection({
           {secondaryDimensions.map((dimension) => (
             <div key={dimension.id}>
               <h4>{dimension.title} · {periodLabels[period]}</h4>
-              <BreakdownRows mono={dimension.mono} rows={current.breakdowns?.[dimension.id] ?? []} total={total} />
+              <BreakdownRows key={period} mono={dimension.mono} rows={current.breakdowns?.[dimension.id] ?? []} total={total} />
             </div>
           ))}
         </div>
@@ -1202,8 +1204,11 @@ function ReviewViewPanel({
   );
 }
 
+const inlineBreakdownRows = 8;
+
 function BreakdownPanel({
   control,
+  listKey,
   mono,
   rows,
   title,
@@ -1214,17 +1219,18 @@ function BreakdownPanel({
   rows: TokenUsageBreakdownRow[];
   title: string;
   control?: ReactNode;
+  listKey?: string;
   projectDates?: UsageDates;
   total: number;
 }) {
   return (
     <article className="token-breakdown-card">
       <header>
-        <h2>{title}</h2>
+        <h2>{title}{control && rows.length > inlineBreakdownRows && <span className="token-card-subtitle"> · {rows.length} 项</span>}</h2>
         {control ?? <span className="token-card-subtitle">{rows.length} 项</span>}
       </header>
       <div className="token-card-body">
-        <BreakdownRows mono={mono} rows={rows} total={total} projectDates={projectDates} />
+        <BreakdownRows key={listKey} mono={mono} rows={rows} total={total} projectDates={projectDates} />
       </div>
     </article>
   );
@@ -1234,16 +1240,24 @@ function BreakdownPanel({
 function BreakdownRows({ mono, rows, total, projectDates }: {
   mono: boolean; rows: TokenUsageBreakdownRow[]; total: number; projectDates?: UsageDates;
 }) {
-  const visible = rows.slice(0, 8);
-  if (total <= 0 || visible.length === 0) {
+  if (total <= 0 || rows.length === 0) {
     return <div className="token-period-empty">该周期暂无 Token 消耗</div>;
   }
-  const max = Math.max(...visible.map((row) => row.totalTokens), 1);
+  const scrollable = rows.length > inlineBreakdownRows;
   const query = projectDates && new URLSearchParams(projectDates);
-  const repeatedPaths = new Set(visible.map(({ key }) => key).filter((key, index, paths) => paths.indexOf(key) !== index));
+  const paths = new Set<string>();
+  const repeatedPaths = new Set<string>();
+  let max = 1;
+  for (const row of rows) {
+    max = Math.max(max, row.totalTokens);
+    if (query) {
+      if (paths.has(row.key)) repeatedPaths.add(row.key);
+      paths.add(row.key);
+    }
+  }
   return (
-    <ul className="token-rows">
-      {visible.map((row) => (
+    <ul className="token-rows" tabIndex={scrollable ? 0 : undefined}>
+      {rows.map((row) => (
         <li key={row.projectId === undefined ? row.key : `project:${row.projectId}`}>
           {query && row.projectId !== undefined ? (
             <Link className="token-project-usage-link" to={`/profile/${row.projectId}/usage?${query}`}
