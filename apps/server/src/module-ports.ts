@@ -10,7 +10,6 @@ import { GitLabClient } from "@ci-agent/gitlab";
 import { reviewViewHoverConfig, type AppConfig } from "./config.ts";
 import { dockerContainerExecution } from "./container-exec/docker.ts";
 import type { GitLabUserAuth } from "./http/gitlab-user-auth.ts";
-import type { ContainerExecutionPort, ScopedAxToolRun } from "./ports/container-exec.ts";
 import type { ModulePorts } from "./ports/capability-module.ts";
 import type { ModuleGitLabClient } from "./ports/gitlab-access.ts";
 import type { StorageAreaPort } from "./ports/settings-retention.ts";
@@ -124,7 +123,6 @@ export function taskEnqueuePort(deps: TaskEnqueuePortDeps): TaskEnqueuePort {
 export interface ModulePortsDeps {
   store: TaskEnqueuePortDeps["store"] & Pick<TaskStore, "getMergeRequestLifecycle"> & ModelCredentialStore & Pick<TaskStore, "getProfileSettings" | "getProfileHarvestState">;
   config: AppConfig;
-  scopedAxToolRun?: ContainerExecutionPort["scopedAxRun"];
   substrateChangeNoticeProject?: NonNullable<TaskEnqueuePortDeps["projectSnapshot"]>["substrateChangeNoticeProject"];
   userAuth: Pick<GitLabUserAuth, "projectAccessLevel">;
   enqueue: (taskId: string) => Promise<void>;
@@ -167,11 +165,7 @@ export function createModulePorts(deps: ModulePortsDeps): ModulePorts {
     tasks: taskEnqueuePort({ store: deps.store, enqueue: deps.enqueue, ...(deps.runnerSupport ? { runnerSupport: deps.runnerSupport } : {}),
       projectSnapshot: { config, ...(deps.gitlabBot ? { gitlab: deps.gitlabBot } : {}),
         substrateChangeNoticeProject: deps.substrateChangeNoticeProject } }),
-    containers: {
-      ...dockerContainerExecution({ runnerImage: () => runnerImageForAgent(config, config.defaultAgent), log: deps.log }),
-      ...(deps.scopedAxToolRun ? { scopedAxRun: deps.scopedAxToolRun,
-        canRunScopedAxTool: (project: ScopedAxToolRun["project"]) => scopedAxProjectAllowed(config, project) } : {}),
-    },
+    containers: dockerContainerExecution({ runnerImage: () => runnerImageForAgent(config, config.defaultAgent), log: deps.log }),
     gitlab: {
       asBot(options) {
         const rps = options?.requestsPerSecond;

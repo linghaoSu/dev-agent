@@ -101,10 +101,6 @@ export interface SymbolScanDeps {
   goRefs?(input: { headDir: string; workDir: string; modules: string[] }): Promise<GoRefOutcome>;
   projectGoOnlyScan?(project: SymbolConsumer): (ProjectGoSymbolScan & { claim: DependencySymbolTaskClaim }) | undefined;
   projectNativeIndexScan?(project: SymbolConsumer): (ProjectIndexSymbolScan & { claim: DependencySymbolTaskClaim }) | undefined;
-  projectSymbolScan?(project: SymbolConsumer): ProjectGoSymbolScan & {
-    buildIndex(commit: string, workDir: string): Promise<string | undefined>;
-    mixed(commit: string, workDir: string, modules: string[]): Promise<{ go: GoRefOutcome; indexFailure?: string }>;
-  } | undefined;
   /** True once the task was cancelled: nothing more is built or written. */
   shouldStop?: () => Promise<boolean>;
   /** Scratch root (under the hover root, so the container can mount it). */
@@ -176,8 +172,7 @@ export async function scanConsumerSymbols(
   const native = nativeGo ?? nativeIndex;
   const usageGuard = native ? { expectedManifestSha: manifest?.manifestSha ?? null, claim: native.claim }
     : manifest ? { expectedManifestSha: manifest.manifestSha } : undefined;
-  const scoped = native ? undefined : deps.projectSymbolScan?.(consumer);
-  const wantsGo = goModules.length > 0 && Boolean(native || scoped || deps.goRefs);
+  const wantsGo = goModules.length > 0 && Boolean(native || deps.goRefs);
   if (npm.length === 0 && !wantsGo) {
     // Nothing internal any more: counts of packages it no longer uses must not linger, and the cleared
     // state (empty sha) must stop the cleanup from being due again, rows or not.
@@ -193,11 +188,10 @@ export async function scanConsumerSymbols(
   let reused = false;
   let headSha = "";
   try {
-    const remote = native ?? scoped;
-    const checkout = remote
+    const checkout = native
       ? undefined
       : await deps.prepareCheckout(consumer, path.join(scanDir, "repo"));
-    headSha = checkout ? checkout.headSha : await remote!.resolveHead();
+    headSha = checkout ? checkout.headSha : await native!.resolveHead();
     if (npm.length > 0) {
       if (deps.sharedIndex && (await deps.sharedIndex.has(consumer.id, headSha))) index = await deps.sharedIndex.load(consumer.id, headSha);
       if (!index && (await deps.codeIndex.has(consumer.id, headSha))) index = await deps.codeIndex.load(consumer.id, headSha);
@@ -241,21 +235,6 @@ export async function scanConsumerSymbols(
           }
         }
         if (!index) failures.push("TypeScript 索引构建或传输失败");
-      }
-    }
-    if (scoped && (needsIndex || wantsGo) && !(await stopped())) {
-      // Both languages need the same scoped invocation: the first exit retires the Actor.
-      const mixed = needsIndex && wantsGo ? await scoped.mixed(headSha, scanDir, goModules) : undefined;
-      if (needsIndex) {
-        const failure = mixed ? mixed.indexFailure : await scoped.buildIndex(headSha, scanDir);
-        if (failure) failures.push(failure);
-        else index = await deps.codeIndex.load(consumer.id, headSha);
-        if (!failure && !index) failures.push("代码索引不可读");
-      }
-      if (wantsGo) {
-        const refs = mixed?.go ?? await scoped.goRefs(headSha, goModules).catch(() => ({ error: "AX 项目符号扫描失败" }));
-        if ("error" in refs) failures.push(`Go 引用：${refs.error}`);
-        else goFiles = refs.files;
       }
     }
   } catch (error) {

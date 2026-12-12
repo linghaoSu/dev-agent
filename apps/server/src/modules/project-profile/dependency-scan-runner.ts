@@ -47,7 +47,7 @@ export function profileDependencyScanRunner(deps: ProfileDependencyScanDeps) {
   let symbols: { value: SymbolScanDeps | undefined } | undefined;
   return async (task: Task, ports: ModulePorts, context?: TaskExecutionContext): Promise<string> => {
     const gitlab = dependencyScanGitLab(config, ports);
-    symbols ??= { value: profileSymbolScanDeps(deps, ports, gitlab) };
+    symbols ??= { value: profileSymbolScanDeps(deps, ports) };
     const goScan = context && deps.goScan?.supports(task) ? deps.goScan : undefined;
     const symbolScanDeps = symbols.value && goScan && context ? {
       ...symbols.value,
