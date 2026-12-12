@@ -119,13 +119,6 @@ const credentialDeliveries = createCredentialDeliveryRegistry([
 // the tasks routed to AX at their claim (2.9 R2b); the SessionManager takes its Session
 // adapter and runs on it only the Sessions of tasks routed to AX (2.9 R5).
 const loadedAxBackend = await loadAxBackend(config, store, { credentialDelivery, userAuth });
-const { ax: axDeployment, axWorkerOperatorConfigFile } = config;
-const axWorkerOperator = axWorkerOperatorConfigFile && loadedAxBackend && axDeployment
-  ? await import("./runtime/ax/worker-pool-operator.ts").then(({ loadAxWorkerPoolOperator }) => loadAxWorkerPoolOperator(
-    axWorkerOperatorConfigFile, { atespace: axDeployment.atespace, db: loadedAxBackend.worker.db, client: loadedAxBackend.worker.client },
-    axDeployment.substrateTokenFile, console.warn,
-  )).catch(() => { console.warn("AX WorkerPool operator configuration could not be loaded"); return undefined; })
-  : undefined;
 const axBackend = config.runnerBackend === "ax" ? loadedAxBackend : undefined;
 const retainedDockerReceipts = config.runnerBackend === "docker"
   ? await prepareDockerRetainedExecAssembly({ workspaceRoot: config.workspaceRoot, db: prisma })
@@ -496,7 +489,6 @@ const app = await createServerApp({
   runner,
   axCredentialDb: axBackend?.worker.db,
   nativeWorkers: substrateRuntime?.workers,
-  axWorkerPoolOperator: axWorkerOperator?.operator,
   ...(config.runnerBackend === "docker" ? { dockerCredentialProbeOwner: createDockerCredentialProbeOwner(prisma) } : {}),
   // 2.9 R4a: console credential writes take the AX credential lock whenever AX is loaded (the rollout too).
   axCredentialLockDb: loadedAxBackend?.worker.db,
@@ -701,7 +693,6 @@ const drainAxWork = () => axDrain ??= (async () => {
   if (failed.length) throw new Error("AX shutdown drain failed; unfinished runtimes retained", { cause: failed.map((result) => result.reason) });
 })();
 const closeAxBackend = async () => {
-  axWorkerOperator?.close();
   await withinAxShutdownBudget("status note drain", drainAxStatusNoteWork(store), AX_SHUTDOWN_CLOSE_TIMEOUT_MS)
     .catch((error) => { axShutdownFailed = true; app.log.error({ err: error }, "AX status note drain incomplete at shutdown"); });
   await withinAxShutdownBudget("AX client close", loadedAxBackend?.close(), AX_SHUTDOWN_CLOSE_TIMEOUT_MS)
