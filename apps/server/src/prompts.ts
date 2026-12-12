@@ -127,6 +127,7 @@ export interface PromptOptions {
   projectPrompt?: string;
   /** Explicit false means no browser in the template. Only legacy deployments infer Selenium from skills. */
   playwrightBrowser?: boolean;
+  playwrightPreviewOrigin?: string;
   approvedIssuePlanFile?: string;
   nativeApprovedPlanMarkdown?: string;
   nativeDirectWrite?: boolean;
@@ -509,7 +510,7 @@ function buildPromptInternal(
   const browserEnvironmentBlock = browserInPlay
     ? trackOptional("browser-environment", renderBrowserEnvironment(runnerEnv))
     : undefined;
-  const browserToolBlock = browserInPlay ? track("browser-tool-contract", browserToolContract(options.playwrightBrowser)) : undefined;
+  const browserToolBlock = browserInPlay ? track("browser-tool-contract", browserToolContract(options.playwrightBrowser, options.playwrightPreviewOrigin)) : undefined;
   const integrationEnvironmentBlock = trackOptional("integration-environment", renderIntegrationEnvironment(runnerEnv, prefixes));
   const runtimeWarningBlock = runtimeWarnings.length > 0
     ? ["Runtime warnings:", ...runtimeWarnings.map((warning) => `- ${warning}`)].join("\n")

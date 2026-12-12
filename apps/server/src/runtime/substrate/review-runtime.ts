@@ -130,6 +130,7 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
   return {
     gitlabOrigin,
     usesPlaywright,
+    previewOriginFor: (task: Task) => playwright && usesPlaywright(task) ? new URL(playwright.previewOrigin).origin : undefined,
     plan: async (task: Task | undefined, prior: { templateVersion: string } | undefined, signal: AbortSignal) => {
       const gateway = task?.agent === "claude"
         ? review.claude && "claude-apikey"

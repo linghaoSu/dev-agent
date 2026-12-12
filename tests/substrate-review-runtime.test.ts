@@ -161,9 +161,12 @@ describe("Substrate review runtime composition", () => {
     }));
     const control = { getActorTemplate: vi.fn(async () => undefined), createActorTemplate };
     const signal = new AbortController().signal;
-    const { plan, usesPlaywright } = reviewActorPlan(control, cleanup.atespace, settings, gitlab);
+    const { plan, usesPlaywright, previewOriginFor } = reviewActorPlan(control, cleanup.atespace, settings, gitlab);
     const task = { agent: "codex", trigger: "MR_ASSIGNED_REVIEW" } as Task;
     expect(usesPlaywright(task)).toBe(true);
+    expect(previewOriginFor(task)).toBe(playwright.previewOrigin);
+    expect(previewOriginFor({ ...task, trigger: "MR_FIX_PLAN" })).toBeUndefined();
+    expect(previewOriginFor({ ...task, agent: "claude" })).toBeUndefined();
     expect(usesPlaywright({ ...task, trigger: "MR_FIX_PLAN" })).toBe(false);
     expect(usesPlaywright({ ...task, agent: "claude" })).toBe(false);
     const browser = await plan(task, undefined, signal);
