@@ -197,7 +197,7 @@ function isOauthMissing(error: unknown): boolean {
 }
 
 function isForbidden(error: unknown): boolean {
-  return error instanceof CodedApiError && error.code === "forbidden";
+  return error instanceof CodedApiError && (error.code === "forbidden" || error.code === "write_scope_required");
 }
 
 /** What the first read left behind, as one value the effect can apply as-is. */
@@ -391,7 +391,7 @@ export function RunPreferenceSection({
       const agent = "agent" in patch ? patch.agent : null;
       const routed = Boolean(agent && view.providerRoutedAgents?.includes(agent));
       const fixed = routed && patch.field === "model";
-      const key = agent + "." + patch.field;
+      const key = agent ? agent + "." + patch.field : patch.field;
       const saved = patch.field === "defaultAgent" ? view.defaultAgent : view.perAgent?.[patch.agent]?.[patch.field];
       const update = (value: string) => {
         if (patch.field === "defaultAgent") setDraft({ ...draft, defaultAgent: value as AgentName | "" });
@@ -399,7 +399,7 @@ export function RunPreferenceSection({
           [patch.agent]: { ...draft.perAgent[patch.agent], [patch.field]: value } } });
         setFeedback(null);
       };
-      return <GroupEditor key={key} field={key} onSelect={reset} rows={[summary]}>{close =>
+      return <GroupEditor key={key} field={key} onSelect={() => saving ? false : reset()} rows={[summary]}>{close =>
         <div className="group-preference-field">
           {patch.field === "defaultAgent" ? (
             <select aria-label="默认 Agent" className="agent-select" data-testid="run-preference-default-agent"
@@ -432,10 +432,11 @@ export function RunPreferenceSection({
     const agentRow = (agent: AgentName, field: "model" | "effort") => {
       const resolved = current?.perAgent[agent]?.[field];
       const mapped = field === "model" && view.providerRoutedAgents?.includes(agent);
-      const label = field === "model" ? "默认模型" : AGENT_EFFORT_LABEL[agent];
-      return row({ label: labelForAgent(agent) + " " + label,
-        value: mapped ? "由凭证路由指定" : !current ? "生效值未确认" : resolved?.value ?? "使用默认" + label.replace("默认", ""),
-        source: mapped ? "来源为凭证绑定的模型映射" : resolved?.value ? source(resolved.source) : !current ? "展开查看已保存的设置" : "未指定" + label.replace("默认", ""),
+      const label = field === "model" ? "模型" : AGENT_EFFORT_LABEL[agent];
+      return row({ label: labelForAgent(agent) + " " + (field === "model" ? "默认模型" : label),
+        value: mapped ? "由凭证路由指定" : !current ? "生效值未确认" : resolved?.value ?? "使用默认" + label,
+        source: mapped ? "来源为凭证绑定的模型映射" : resolved?.value ? source(resolved.source)
+          : !current ? "展开查看已保存的设置" : "未指定" + label,
       }, { agent, field, value: draft.perAgent[agent][field].trim() || null });
     };
     return <div data-testid="run-preference">

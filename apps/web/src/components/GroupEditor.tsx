@@ -14,7 +14,7 @@ export function GroupDefaultRows({ children }: { children: ReactNode }) {
 // opened by a deep link mounted while the user edits another setting.
 export function GroupEditor({ rows, children, expanded = false, field, onSelect }: {
   rows: GroupRow[]; children: ReactNode | ((cancel: () => void) => ReactNode); expanded?: boolean;
-  field?: string; onSelect?: () => void;
+  field?: string; onSelect?: () => boolean | void;
 }) {
   const active = useContext(ActiveField);
   const open = field && active ? active[0] === field : expanded;
@@ -22,7 +22,7 @@ export function GroupEditor({ rows, children, expanded = false, field, onSelect 
     <summary onClick={event => {
       if (!field || !active) return;
       event.preventDefault();
-      onSelect?.();
+      if (onSelect?.() === false) return;
       active[1](open ? "" : field);
     }}>
       {rows.map(({ label, value, source }) => <span className="group-setting-row" key={label}>

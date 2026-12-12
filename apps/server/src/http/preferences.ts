@@ -303,7 +303,7 @@ export function registerPreferenceRoutes(fastify: FastifyInstance, deps: Prefere
     };
   };
 
-  const scopedProviderRoutes = async (target: PreferenceTarget, user: AuthenticatedGitLabUser) => {
+  const scopedProviderRoutes = async (target: PreferenceTarget, user: AuthenticatedGitLabUser): Promise<Pick<PreferenceView, "providerRoutedAgents">> => {
     const scopeKind = target.scope.scopeKind;
     if (scopeKind !== "project" && scopeKind !== "group") return {};
     if (!deps.resolveScopeCredential) return {};
@@ -339,7 +339,7 @@ export function registerPreferenceRoutes(fastify: FastifyInstance, deps: Prefere
   ): Promise<PreferenceView> => {
     const partial = request.method === "PATCH";
     if (partial && !hasWriteScope(user)) {
-      throw new PreferenceRouteError(403, "需要 GitLab 写权限才能修改运行偏好", "forbidden");
+      throw new PreferenceRouteError(403, "需要 GitLab 写权限才能修改运行偏好", "write_scope_required");
     }
     const update = partial ? parseGroupField(request.body) : toPatch(parseBody(request.body));
     const routes = await scopedProviderRoutes(target, user);
