@@ -298,6 +298,8 @@ A configured `dependencyScan` may include an optional `index` object with a dige
 
 An optional `viewDiff` object enables on-demand comparison of saved revisions for one exact `project` (`id` and `pathWithNamespace`). Set `viewDiffOrigin`, the verified `view-diff` image digest, `workerSelector`, `resources` (`cpuMillicores` and `memoryBytes`), and `gitlabReadCredentialUri` for a project-scoped GitLab `read_repository` credential. The HTTPS `viewDiffOrigin` must use a different hostname from GitLab. Set `SUBSTRATE_ACTOR_JWT_ISSUER` for authenticated inputs and results.
 
+An optional `viewHover` object uses `viewHoverOrigin` and the same project, image, worker, resource and read-only credential fields. Set `language` to `go` for the Go hover image and Go-only published diffs. Its Actor warms modules before offline extraction, using the configured HTTPS `REVIEW_VIEW_HOVER_GOPROXY` and `REVIEW_VIEW_HOVER_GOSUMDB` settings. Private modules must be available through the approved proxy. The proxy and checksum service receive separate egress rules without a GitLab credential.
+
 ### Substrate WorkerPool observation
 
 For token-file deployments, a trusted operator may atomically publish a read-only

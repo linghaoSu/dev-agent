@@ -36,6 +36,8 @@ import {
   staleReviewViewHoverReason,
 } from "./hover-task.ts";
 import type { NativeViewHoverPort } from "../../ports/review-view-hover.ts";
+import type { ExtractorResult } from "./hover-index.ts";
+import { supportsGoHover } from "./hover-workload-contract.ts";
 import { parseBundledHoverSnapshotResult, supportsBundledTypescriptHover } from "./hover-bundled.ts";
 import { extractAxTypescriptHover, supportsAxTypescriptHover } from "./hover-ax.ts";
 import { planHoverTargets } from "./hover-index.ts";
@@ -268,8 +270,9 @@ export function reviewViewHoverLaneHandler(deps: ReviewViewHoverLaneDeps): LaneT
       if (!diff) throw new Error(`Review view ${payload.viewId} has no diff to compute hover types for`);
       const input = { viewId: view.id, viewTaskId: payload.viewTaskId ?? null, projectId: view.projectId, diff };
       const native = deps.nativeViewHover;
+      const supportsTargets = native?.language === "go" ? supportsGoHover : supportsBundledTypescriptHover;
       if (native?.supports(task) && view.status === "READY" && payload.handoff === "published" &&
-        supportsBundledTypescriptHover(planHoverTargets(diff).targets)) {
+        supportsTargets(planHoverTargets(diff).targets)) {
         const hover = reviewViewHoverConfig(config)!;
         await ctx.markExecuting();
         await computeIn(task, input, { ...extra, scopedExtract: async (targets, remainingMs) => {
@@ -277,7 +280,8 @@ export function reviewViewHoverLaneHandler(deps: ReviewViewHoverLaneDeps): LaneT
             fullFileMaxLines: hover.fullFileMaxLines, budgetMs: Math.min(remainingMs, 300_000) });
           if (result.status !== "ready") throw new Error(result.status === "workspace-dependencies-required"
             ? "原生类型信息需要项目依赖" : "原生类型信息提取失败");
-          return parseBundledHoverSnapshotResult(Buffer.from(JSON.stringify(result.result)), targets.some(target => target.oldPath !== null));
+          return native.language === "go" ? result.result as ExtractorResult
+            : parseBundledHoverSnapshotResult(Buffer.from(JSON.stringify(result.result)), targets.some(target => target.oldPath !== null));
         } });
         if (ctx.signal.aborted) return { endedElsewhere: true };
         const final = await runningReviewViewHover(view.id, payload.viewTaskId);
