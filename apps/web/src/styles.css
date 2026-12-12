@@ -6091,6 +6091,19 @@ a.actor-badge:hover .actor-name {
   margin-inline: var(--repo-inset);
 }
 .repo-picker .repo-summary { margin-top: 7px; min-height: 18px; }
+.repo-picker .repo-search-prompt {
+  display: grid;
+  min-height: 110px;
+  margin-top: 22px;
+  padding: 12px var(--repo-inset);
+  align-content: center;
+  justify-items: center;
+  gap: 6px;
+  color: var(--text-muted);
+  text-align: center;
+  font-size: 12px;
+}
+.repo-picker .repo-search-prompt strong { color: var(--text); font-size: 14px; }
 .repo-picker .repo-pattern { padding-inline-start: 30px; }
 .repo-picker .repo-search-icon {
   position: absolute;
