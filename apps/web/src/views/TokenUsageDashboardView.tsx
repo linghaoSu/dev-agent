@@ -394,7 +394,9 @@ function UsageRange({ children, projectId, initialDates, syncDates }: UsageProps
   const invalidOrder = requestState.kind === "error" && dates.from > dates.to;
   const usage = report?.usage;
   const metrics = usage?.operations.range;
-  const rows = usage && (dimension === "trigger" ? usage.byTrigger : usage.period.breakdowns[dimension]);
+  const rows = usage && (dimension === "trigger"
+    ? usage.byTrigger.map((row) => ({ ...row, key: triggerLabels[row.key] ?? row.key }))
+    : usage.period.breakdowns[dimension]);
   const empty = usage && metrics && usage.period.total.totalTokens === 0 &&
     metrics.taskCount + metrics.completed + metrics.failed + metrics.cancelled + metrics.superseded === 0;
 

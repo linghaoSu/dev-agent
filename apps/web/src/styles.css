@@ -1019,6 +1019,11 @@ a:focus-visible {
   min-width: 0;
   min-height: 32px;
   padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
   color-scheme: light;
 }
 .token-custom-range input[aria-invalid="true"] { border-color: var(--err); }
@@ -1589,9 +1594,10 @@ a:focus-visible {
   max-width: 100%;
   color: var(--accent-strong);
 }
-.token-project-usage-link .token-row-label { color: inherit; white-space: normal; overflow-wrap: anywhere; }
+.token-project-usage-link .token-row-label { color: inherit; flex: 1 1 auto; }
+.token-project-usage-link .token-row-label-ns { flex: 1 1 0; }
 .token-project-usage-link .token-row-label-leaf { text-decoration: underline; text-underline-offset: 2px; }
-.token-project-usage-link small { color: var(--text-muted); }
+.token-project-usage-link small { color: var(--text-muted); flex: none; }
 
 /* Identifier-shaped dimensions (project / model / agent) read as code; human
    actor names stay in the body font. */

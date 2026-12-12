@@ -116,7 +116,7 @@ window.fetch = (input, options) => {
           period: { total: totals(tokens), estimatedCostUsd, breakdowns, unpricedTokens: 0 },
           operations: { range: { taskCount, completed, failed, successRate: completed / (completed + failed),
             cancelled: taskCount - completed - failed, superseded: 0, active: 0, durationSamples: 0 } },
-          byTrigger: project ? [row("MR_ASSIGNED_REVIEW",1140280,285), row("REVIEW_VIEW",543920,114), row("SLASH_FIX",404640,174)] : [],
+          byTrigger: project ? [row("MR_ASSIGNED_REVIEW",1140280,285), row("MR_REVIEW_VIEW",543920,114), row("SLASH_FIX",404640,174)] : [],
           daily, topTasks: [],
         }));
       }
@@ -368,7 +368,9 @@ try {
     details.querySelector("summary").click();
     if (!details.open || !details.querySelector("td").getBoundingClientRect().width) throw new Error("Trend data did not expand");
     details.querySelector("summary").click();
-    document.querySelector(".view-scroll")?.scrollTo(0, 0);
+    if (name === "phase4-project" && !document.querySelector(".token-breakdown-card")?.textContent.includes("MR 指派评审")) {
+      throw new Error("Trigger names were missing from the project breakdown");
+    }
     await capture(name);
   }
   await fetch("/receipt", { method: "POST", body: JSON.stringify({
@@ -475,10 +477,19 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
       const name = request.url.split("/").at(-1);
       try {
         const result = name === "empty-usage" ? ".token-range-empty" : '[aria-label="区间指标"]';
+        // The previous capture may have scrolled a mobile document instead of the desktop pane.
+        const frame = name?.startsWith("phase4-");
+        const anchor = name === "phase4-project" ? ".project-summary" : ".token-range-form";
         const check = `document.querySelector('.token-custom-range').getBoundingClientRect().right <= innerWidth
-          && Boolean(document.querySelector(${JSON.stringify(result)}))`;
-        await captureConsoleVisual(profile, origin, "usage", `${name}-desktop.png`, undefined, { width: 1440, height: 900, check });
-        await captureConsoleVisual(profile, origin, "usage", `${name}-narrow.png`, undefined, { width: 390, height: 844, check });
+          && Boolean(document.querySelector(${JSON.stringify(result)}))
+          && (!${Boolean(frame)} || (document.querySelector('.token-range-form h2').getBoundingClientRect().top >= 0 &&
+            document.querySelector('.token-custom-range input').getBoundingClientRect().bottom <= innerHeight &&
+            document.scrollingElement.scrollWidth === document.scrollingElement.clientWidth))`;
+        for (const [size, width, height] of [["desktop", 1440, 900], ["narrow", 390, 844]] as const) {
+          await captureConsoleVisual(profile, origin, "usage", `${name}-${size}.png`, undefined, {
+            width, height, check, ...(frame ? { scrollTo: anchor } : {}),
+          });
+        }
         response.writeHead(204).end();
       } catch (error) {
         response.writeHead(500).end(String(error));
