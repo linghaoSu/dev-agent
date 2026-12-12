@@ -4,6 +4,7 @@ import { Link, useLocation, useSearchParams } from "react-router-dom";
 
 import { fetchConnectedProjects } from "../../api.ts";
 import { CredentialBindingsSection } from "../../components/CredentialBindingsSection.tsx";
+import { GroupDefaultRows } from "../../components/GroupEditor.tsx";
 import { ReviewAutoResolveSettingSection } from "../../components/ReviewAutoResolveSettingSection.tsx";
 import { ReviewViewIgnoreRulesSection } from "../../components/ReviewViewIgnoreRulesSection.tsx";
 import { ReviewViewSettingSection } from "../../components/ReviewViewSettingSection.tsx";
@@ -89,10 +90,12 @@ export function GroupSettingsPage({ path }: { path: string }) {
     </details>
     <section>
       <h3>默认行为</h3>
-      <RunPreferenceSection scope={scope} scopeLabel={path} refreshToken={runnersRefreshToken + revision}
-        opencodeCatalog={overview?.agents.find(agent => agent.agent === "opencode")?.catalog?.models} {...auth} />
-      <ReviewViewSettingSection scope="group" groupPath={path} compact {...auth} />
-      <ReviewAutoResolveSettingSection scope="group" groupPath={path} {...auth} />
+      <GroupDefaultRows>
+        <RunPreferenceSection scope={scope} scopeLabel={path} refreshToken={runnersRefreshToken + revision}
+          opencodeCatalog={overview?.agents.find(agent => agent.agent === "opencode")?.catalog?.models} {...auth} />
+        <ReviewViewSettingSection scope="group" groupPath={path} compact {...auth} />
+        <ReviewAutoResolveSettingSection scope="group" groupPath={path} {...auth} />
+      </GroupDefaultRows>
       {skillRegistryEnabled && <SkillBindingSection scope={scope} scopeLabel={path} openBinding={hash === "#skill-binding"}
         {...skillBindingFocus(params)} {...auth} />}
       <ReviewViewIgnoreRulesSection scope={{ kind: "group", groupPath: path }} {...auth} />

@@ -2668,15 +2668,17 @@ export class PrismaTaskStore implements TaskStore {
           }));
         }
         return runPreferenceFromRow(await tx.runPreference.update({ where: { id: current.id }, data }));
-      });
-    try {
-      return await run();
-    } catch (error) {
-      // A concurrent creator won the partial unique index; the retry finds
-      // their row and takes the update branch.
-      if (isUniqueConstraintViolation(error)) return run();
-      throw error;
-    }
+      }, { isolationLevel: "Serializable" });
+    // Concurrent field edits share the same JSON column. Re-read and merge
+    // after a conflicting update or a race on the partial unique index.
+    return this.withSerializableRetry(async () => {
+      try {
+        return await run();
+      } catch (error) {
+        if (isUniqueConstraintViolation(error)) return run();
+        throw error;
+      }
+    });
   }
 
   async deleteRunPreference(scope: RunPreferenceScope): Promise<boolean> {
