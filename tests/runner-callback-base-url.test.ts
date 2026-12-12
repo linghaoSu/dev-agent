@@ -178,12 +178,10 @@ describe("2.9 callback base through the production wiring", () => {
     expect(preparation.userAuth?.gitCredentialEnv).toBe(gitCredentialEnv);
   });
 
-  it("the worker uses public ingress for AX OAuth gateways and the task's callback base otherwise", async () => {
+  it("the Docker worker uses the task callback base", async () => {
     const file = await parse("worker.ts");
     const [base] = find(file, property("proxyBaseUrl"));
-    expectOAuthCallbackBase(base, "executionTask");
-    // The git askpass use point is covered by behaviour: tests/worker-ax.test.ts (a first-claimed rollout AX write task)
-    // and the Docker case below.
+    expect(base?.initializer.getText()).toBe("runnerCallbackBaseUrl(this.config, executionTask)");
   });
 
   it("a Session uses public ingress for AX ChatGPT OAuth and its task's callback base otherwise (2.9 R5)", async () => {

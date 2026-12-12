@@ -14,7 +14,7 @@ import { PROFILE_DEPENDENCY_SCAN_PAYLOAD_KEY, runDependencyScanTask } from "../a
 import type { ModulePorts } from "../apps/server/src/ports/capability-module.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import { createTaskHandlerRegistry } from "../apps/server/src/task-handlers.ts";
-import { Worker, type WorkerPreparationDependencies } from "../apps/server/src/worker.ts";
+import { Worker } from "../apps/server/src/worker.ts";
 import { GitLabClient } from "../packages/gitlab/src/client.ts";
 import { SubstrateControlError } from "../packages/runner/src/substrate/control.ts";
 import type { AgentRunner } from "../packages/runner/src/agent-runner.ts";
@@ -65,10 +65,9 @@ describe("dependency scan lane handler", () => {
     expect(registry.laneOf("PROFILE_DEPENDENCY_SCAN")).toBe("background");
   });
 
-  it("scans a manifest through GitLab on an AX Worker without routing or preparing a sandbox", async () => {
+  it("scans a manifest through GitLab on a Substrate Worker without routing or preparing a sandbox", async () => {
     const store = new InMemoryStore();
     const config = loadConfig({ GITLAB_URL: "https://gitlab.example", GITLAB_FE_PR_TOKEN: "fixture-token" });
-    config.runnerBackend = "ax";
     const project = { id: 7, pathWithNamespace: "group/project", defaultBranch: "main" };
     const sha = "a".repeat(40);
     await store.createTask({ trigger: "SLASH_REVIEW", project, agent: "codex", payload: {} });
@@ -104,7 +103,7 @@ describe("dependency scan lane handler", () => {
         enqueue: async () => undefined, log: () => undefined, gitlabBotRateLimited: () => gitlab,
       });
       const worker = new Worker(store, config, { executePrompt } as unknown as AgentRunner, undefined, {
-        ax: { client: { ensureTask } } as unknown as NonNullable<WorkerPreparationDependencies["ax"]>,
+        substrateReview: { supports: () => true, dispatch: ensureTask },
         taskHandlers: { registry: scanRegistry(store, config, prepareDefaultBranchCheckout), ports },
       });
 
