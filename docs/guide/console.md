@@ -2,7 +2,7 @@
 
 The console address is provided by your administrator (in the form `https://<host>/`). Log in with your GitLab account; what you see depends on your permissions in the corresponding GitLab project: **Reporter and above can view, Developer and above can operate**.
 
-The main navigation opens Tasks, Projects, Usage and Skill packages. Open **更多** to see Approvals, your GitLab profile, and **系统管理** or the read-only **部署状态**, according to your role. Skill packages appear when the deployment enables the registry. To manage settings and connections across projects and groups, open **项目** and choose **管理项目与群组**.
+The main navigation opens Tasks, Projects, Usage and Skill packages. Open **更多** to see Approvals, your GitLab profile, and **系统管理** or the read-only **部署状态**, according to your role. Skill packages appear when the deployment enables the registry. On desktop, **最近项目** opens up to three projects from your current queue, in order of recent activity. To manage settings and connections across projects and groups, open **项目** and choose **管理项目与群组**.
 
 Open your avatar menu to jump directly to **偏好** or **凭证**. Use **返回** in Settings to return to the page and filters you were viewing. On **我的凭证**, **新建凭证** starts registration. The credential state determines the action on its row. Open the row's more actions for additional operations. Removing a credential requires confirmation. Viewing your own credential list works with read-only authorization. Choose **提升授权** before making changes.
 
