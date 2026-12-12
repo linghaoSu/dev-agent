@@ -12,6 +12,7 @@ import { setupEnforce } from "./helpers/enforce-fixture.ts";
 import type { GitLabReporter } from "../apps/server/src/reporter.ts";
 import { SubstrateReviewDispatcher, substrateReviewLog } from "../apps/server/src/runtime/substrate/review-dispatch.ts";
 import { SubstrateReviewIndexDispatcher } from "../apps/server/src/runtime/substrate/review-index-dispatch.ts";
+import type { SubstrateActorService } from "../apps/server/src/runtime/substrate/actor-service.ts";
 import type { SubstrateReviewInput } from "../apps/server/src/runtime/substrate/review-receipt.ts";
 import { isPinnedSubstrateReview } from "../apps/server/src/runner-route.ts";
 import type { AgentRunner } from "../packages/runner/src/index.ts";
@@ -125,10 +126,13 @@ describe("§19.6.2 incremental re-review", () => {
     let staged: SubstrateReviewInput | undefined;
     const start = vi.fn(), indexCleanup = vi.fn(async () => undefined);
     const indexOwns = vi.fn(async () => true);
-    const indexStart = vi.fn(async (_plan, _signal, assertOwner: () => Promise<void>) => {
+    const indexStart = vi.fn<SubstrateActorService["start"]>(async (plan, _, assertOwner) => {
+      if (!assertOwner) throw new Error("The index fixture requires the recovery authorization");
       await assertOwner();
       indexOwns.mockResolvedValueOnce(false);
       await expect(assertOwner()).rejects.toThrow("Review index lost its task claim");
+      return { ...plan, actor: { atespace: plan.atespace, name: "fixture-index" },
+        planHash: "fixture", revision: 2, progress: { state: "starting" } };
     });
     const indexRunId = "review-index-" + "1".repeat(40);
     const indexStage = vi.fn<ConstructorParameters<typeof SubstrateReviewIndexDispatcher>[0]["receipts"]["stage"]>()
