@@ -27,7 +27,7 @@ import { applyTaskPrecheck, runLaneTask, type LaneTaskRunnerDeps } from "./lane-
 import type { AgentInputWriter, AgentMainRoundInput, AgentRoundOutcome, AgentRoundRunner, AgentTaskContext, AgentTaskHandler } from "./ports/task-handler.ts";
 import type { PreparedProjectPlatformInputs, ProjectReferenceInput } from "./ports/project-platform-input.ts";
 import { codexRolloutModel, findCodexExecSession, promoteLatestCodexExecSession, updateCodexExecSessionBinding } from "./agents/codex/session-history.ts";
-import { isPublicMergeRequestAsk, isPinnedSubstrateReview, savedRunnerRoute } from "./runner-route.ts";
+import { isPublicMergeRequestAsk, isPinnedSubstrateReview, isWaitingForSubstrateWorker, savedRunnerRoute, SUBSTRATE_WORKER_WAIT_KEY } from "./runner-route.ts";
 import type { SubstrateReviewDispatcher } from "./runtime/substrate/review-dispatch.ts";
 import { nativeViewInputFiles, nativeViewInputsPath, nativeViewRoundRunner } from "./runtime/substrate/view-round-runner.ts";
 import { reviewViewTaskPayloadOf } from "./ports/review-view-payload.ts";
@@ -106,7 +106,7 @@ import { type CopilotBearerCheck, CopilotRouteUnavailableError, launchPreference
 import { CopilotAuthManager, CopilotUnreachableError, ProviderAuthError } from "./provider-auth.ts";
 import { extractRunnerFailureHint } from "./runner-failure-hint.ts";
 import { mkdir, readFile } from "node:fs/promises";
-import { claimQueuedStatusNoteCreation, drainStatusNoteWork, ensurePublicQuestionStatusNote, isTerminalStatusNoteRetry, resetQueuedStatusNoteClaim, scheduleClaimedQueuedStatusNote, scheduleRunningStatusNoteUpdate as scheduleRunningStatusNoteUpdateWork, scheduleTerminalStatusNoteUpdate as scheduleTerminalStatusNoteUpdateWork, terminalStatusNoteFallbackReason, terminalStatusNotePendingMessage, terminalStatusNoteStatus, type TerminalStatusNoteStatus, updateTerminalStatusNote, updateWaitingStatusNote } from "./status-note.ts";
+import { claimQueuedStatusNoteCreation, drainStatusNoteWork, ensurePublicQuestionStatusNote, isTerminalStatusNoteRetry, resetQueuedStatusNoteClaim, scheduleClaimedQueuedStatusNote, scheduleRunningStatusNoteUpdate as scheduleRunningStatusNoteUpdateWork, scheduleTerminalStatusNoteUpdate as scheduleTerminalStatusNoteUpdateWork, terminalStatusNoteFallbackReason, terminalStatusNotePendingMessage, terminalStatusNoteStatus, type TerminalStatusNoteStatus, updateTerminalStatusNote, updateWaitingStatusNote, waitForRunningStatusNote } from "./status-note.ts";
 import type { AgentCredentialRecord, CredentialMethod, TaskStore, UpdateTaskPatch } from "./store.ts";
 import { PREEMPTED_BY_NEWER_HEAD_MESSAGE, type MergeRequestLifecycle } from "./store.ts";
 import { headMovedDispatcher } from "./module-request-hooks.ts";
@@ -1233,6 +1233,24 @@ export class Worker {
     const isRevision = task.trigger === "MR_FIX_PLAN_REVISED" || task.trigger === "ISSUE_PLAN_REVISED";
     const reuse = isRevision ? runnerContextReuseFromPayload(task.payload) : undefined;
     let skillPackages: ResolvedTaskSkills["packages"] = [];
+    let waitingForWorker = isWaitingForSubstrateWorker(task);
+    const onWorkerWait = async (waiting: boolean) => {
+      if (!isPinnedSubstrateReview(task) || waiting === waitingForWorker) return;
+      try {
+        const updated = await this.store.setTaskPayloadKeyIfStatus({
+          id: task.id, status: "RUNNING", liveRunOwner: runOwner,
+          key: SUBSTRATE_WORKER_WAIT_KEY, value: waiting ? task.id : null,
+        });
+        if (!updated) return;
+        waitingForWorker = waiting;
+        void scheduleRunningStatusNoteUpdateWork(task.id, this.store, this.reporter, { runOwner, waiting });
+        await this.store.addLog(task.id, "system", waiting
+          ? "Substrate 暂无可用 Worker 容量，正在重试同一任务"
+          : "Substrate Worker 已就绪");
+      } catch {
+        await this.store.addLog(task.id, "system", "无法更新 Substrate Worker 等待状态").catch(() => undefined);
+      }
+    };
     const result = await substrateReview!.dispatch(task, runOwner, async () => {
       if (publicAnswerPrompt !== undefined) return publicAnswerPrompt;
       // A slash command can be the first event for an MR. The dispatcher has now
@@ -1289,7 +1307,7 @@ export class Worker {
       if (!skillPackages.length) return undefined;
       const { readReviewSkillPackages } = await import("./runtime/substrate/review-skills.ts");
       return readReviewSkillPackages(skillPackages);
-    }, identity && { name: identity.name, email: identity.email }, prepared.viewExplanation);
+    }, identity && { name: identity.name, email: identity.email }, prepared.viewExplanation, onWorkerWait);
     if (result.status === "failed" && rebase) {
       switch (result.exitCode) {
         case 70: throw new Error("无法安全 rebase: 源分支包含合并提交，请先整理为线性历史。");
@@ -3953,6 +3971,7 @@ export class Worker {
     task: Task,
     options: ReportWritebackReadinessOptions = {},
   ): Promise<Task> {
+    if (isPinnedSubstrateReview(task)) await waitForRunningStatusNote(task.id, this.store);
     const latestTask = await this.store.getTask(task.id);
     const reportTask = latestTask ?? task;
     if (reportTask.statusNoteState === "CREATING") {

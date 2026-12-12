@@ -4,12 +4,13 @@ import type { Task } from "@ci-agent/shared";
 import { publicMrQuestionFromTask } from "./review-question/public-task.ts";
 import { readDockerLiveQuestionPin } from "./runtime/docker/live-question-task.ts";
 import { classifyGitLabReportError, nextReportDelayMs, type GitLabReporter } from "./reporter.ts";
-import { isPublicMergeRequestAsk } from "./runner-route.ts";
+import { isPinnedSubstrateReview, isPublicMergeRequestAsk, isWaitingForSubstrateWorker } from "./runner-route.ts";
 import type { TaskStore, UpdateTaskPatch } from "./store.ts";
 import { StatusNoteCreationInProgressError } from "./worker-support/misc.ts";
 import { isReportableStatus, isReportSuccessStatus } from "./worker-support/report-status.ts";
 
 const STATUS_NOTE_WRITEBACK_TIMEOUT_MS = 45_000;
+const WORKER_READINESS_NOTE_TIMEOUT_MS = 2_500;
 /**
  * Bound applied only where a GitLab webhook delivery is blocked on our reply.
  *
@@ -50,6 +51,7 @@ type StatusNoteDrain = {
   backgroundFailures: Set<string | undefined>;
 };
 const statusNoteDrains = new WeakMap<TaskStore, StatusNoteDrain>();
+const runningStatusNotes = new WeakMap<TaskStore, Map<string, Promise<void>>>();
 
 // Some GitLab requests outlive their HTTP response deadline. Track from startup
 // so both the recovering Worker and, after HTTP shutdown, the process can wait.
@@ -187,25 +189,22 @@ export function scheduleRunningStatusNoteUpdate(
   taskId: string,
   store: TaskStore,
   statusReporter: TerminalStatusReporter | undefined,
+  transition?: { runOwner: string; waiting: boolean },
 ): Promise<void> {
-  return trackStatusNoteWork(store, taskId, scheduleRunningStatusNoteUpdateWork(taskId, store, statusReporter));
+  const updates = runningStatusNotes.get(store) ?? new Map<string, Promise<void>>();
+  runningStatusNotes.set(store, updates);
+  const work = Promise.resolve(updates.get(taskId))
+    .then(() => updateRunningStatusNote(taskId, store, statusReporter, transition))
+    .then(() => undefined)
+    .catch((error: unknown) => store.addLog(taskId, "gitlab", `Failed to update GitLab status note: ${messageFromError(error)}`)
+      .then(() => undefined, () => undefined));
+  updates.set(taskId, work);
+  void work.then(() => { if (updates.get(taskId) === work) updates.delete(taskId); });
+  return trackStatusNoteWork(store, taskId, work);
 }
 
-async function scheduleRunningStatusNoteUpdateWork(
-  taskId: string,
-  store: TaskStore,
-  statusReporter: TerminalStatusReporter | undefined,
-): Promise<void> {
-  const task = await store.getTask(taskId);
-  if (!task || task.status !== "RUNNING" || task.statusNoteState === "CREATING") {
-    return;
-  }
-  try {
-    await updateRunningStatusNote(taskId, store, statusReporter);
-  } catch (error) {
-    await store.addLog(taskId, "gitlab", `Failed to update GitLab status note: ${messageFromError(error)}`)
-      .catch(() => undefined);
-  }
+export function waitForRunningStatusNote(taskId: string, store: TaskStore): Promise<void> | undefined {
+  return runningStatusNotes.get(store)?.get(taskId);
 }
 
 /**
@@ -253,19 +252,33 @@ async function updateRunningStatusNote(
   taskId: string,
   store: TaskStore,
   statusReporter: TerminalStatusReporter | undefined,
+  transition?: { runOwner: string; waiting: boolean },
 ): Promise<boolean> {
   const task = await store.getTask(taskId);
-  if (!task?.statusNoteId || task.status !== "RUNNING" || !statusReporter?.reportSuppressedStatus) {
+  if (!task?.statusNoteId || task.status !== "RUNNING" || task.statusNoteState === "CREATING"
+      || !statusReporter?.reportSuppressedStatus) {
     return false;
   }
-  await withStatusNoteWritebackTimeout(store, task.id, () =>
-    statusReporter.reportSuppressedStatus?.(task, {
-      status: "RUNNING",
-      title: "CI Agent 任务运行中",
-      lines: [runningStatusLine(task)],
-    })
-  );
-  await store.addLog(task.id, "gitlab", `Updated GitLab status note ${task.statusNoteId} as RUNNING`);
+  const waiting = isWaitingForSubstrateWorker(task);
+  if (transition && (waiting !== transition.waiting || task.runOwner !== transition.runOwner
+      || !(Date.parse(task.runClaimUntil ?? "") > Date.now()))) return false;
+  const status = waiting ? "WAITING_FOR_WORKER" : "RUNNING";
+  const note = {
+    status,
+    title: waiting ? "CI Agent 任务等待 Worker 就绪" : "CI Agent 任务运行中",
+    lines: [waiting ? "CI Agent 正在重试启动同一任务，Worker 就绪后将继续执行。" : runningStatusLine(task)],
+  };
+  if (transition || waiting) {
+    // Keep capacity updates brief so a terminal write can supersede them promptly.
+    const signal = AbortSignal.timeout(WORKER_READINESS_NOTE_TIMEOUT_MS);
+    await withStatusNoteWritebackTimeout(
+      store, task.id, () => statusReporter.reportSuppressedStatus?.(task, note, { signal }),
+      WORKER_READINESS_NOTE_TIMEOUT_MS,
+    );
+  } else {
+    await withStatusNoteWritebackTimeout(store, task.id, () => statusReporter.reportSuppressedStatus?.(task, note));
+  }
+  await store.addLog(task.id, "gitlab", `Updated GitLab status note ${task.statusNoteId} as ${status}`);
   return true;
 }
 
@@ -474,7 +487,14 @@ async function updateTerminalStatusNoteWork(
   statusReporter: TerminalStatusReporter | undefined,
   options: StatusNoteWritebackOptions = {},
 ): Promise<boolean> {
-  const task = await store.getTask(taskId);
+  let task = await store.getTask(taskId);
+  if (task && isPinnedSubstrateReview(task)) {
+    const pending = waitForRunningStatusNote(taskId, store);
+    if (pending) {
+      await pending;
+      task = await store.getTask(taskId);
+    }
+  }
   if (!task?.statusNoteId || task.privateReviewQuestion || !statusReporter?.reportSuppressedStatus) {
     return false;
   }

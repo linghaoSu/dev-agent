@@ -31,6 +31,8 @@ const RUNNING = 2;
 const SUSPENDING = 3;
 const SUSPENDED = 4;
 
+type ActorStartResult = ActorRun & { capacityWait?: true };
+
 function sameRef(left: SubstrateRef, right: SubstrateRef): boolean {
   return left.atespace === right.atespace && left.name === right.name;
 }
@@ -91,7 +93,7 @@ function assertPolicy(run: ActorRun, policy: SubstrateEgressPolicy, expectedRule
 export class SubstrateActorService {
   constructor(private readonly store: ActorRunStore, private readonly control: Control) {}
 
-  async start(plan: ActorRunPlan, signal?: AbortSignal, assertOwner?: () => Promise<void>): Promise<ActorRun> {
+  async start(plan: ActorRunPlan, signal?: AbortSignal, assertOwner?: () => Promise<void>): Promise<ActorStartResult> {
     signal?.throwIfAborted();
     if (plan.sessionId && !assertOwner) throw new Error("An owned Substrate Session opening is required");
     await assertOwner?.();
@@ -245,7 +247,7 @@ export class SubstrateActorService {
   }
 
   private async resume(run: ActorRun, expectedRules: string, signal?: AbortSignal,
-    assertOwner?: () => Promise<void>): Promise<ActorRun> {
+    assertOwner?: () => Promise<void>): Promise<ActorStartResult> {
     const current = await this.requireActor(run, signal);
     await this.requirePolicy(run, expectedRules, signal);
     if (current.status.state === RUNNING) return run.progress.state === "running" ? run
@@ -261,7 +263,7 @@ export class SubstrateActorService {
       actor = (await this.control.resumeActor(run.actor, signal)).actor;
     } catch (error) {
       // Capacity is a queue wait, so the original Actor and policy remain bound.
-      if (grpcCode(error, RESOURCE_EXHAUSTED)) return run;
+      if (grpcCode(error, RESOURCE_EXHAUSTED)) return { ...run, capacityWait: true };
       if (!assertOwner || !grpcCode(error, DEADLINE_EXCEEDED)) throw error;
       return this.reconcileResumeDeadline(run, expectedRules, error, assertOwner, signal);
     }

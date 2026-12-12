@@ -21,10 +21,12 @@ export interface CreateIssueNoteRequest {
 
 export interface UpdateNoteRequest extends CreateNoteRequest {
   noteId: number | string;
+  signal?: AbortSignal;
 }
 
 export interface UpdateIssueNoteRequest extends CreateIssueNoteRequest {
   noteId: number | string;
+  signal?: AbortSignal;
 }
 
 export interface GitLabNote {
@@ -566,6 +568,7 @@ export class GitLabClient {
         method: "PUT",
         body: JSON.stringify({ body: request.body }),
         headers: { "content-type": "application/json" },
+        signal: request.signal,
       },
     );
   }
@@ -584,6 +587,7 @@ export class GitLabClient {
         method: "PUT",
         body: JSON.stringify({ body: request.body }),
         headers: { "content-type": "application/json" },
+        signal: request.signal,
       },
     );
   }

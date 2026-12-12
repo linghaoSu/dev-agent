@@ -149,9 +149,17 @@ describe("Substrate Actor service", () => {
 
   it("checks the stored policy before starting and reuses it on a capacity wait", async () => {
     const { control, service } = fixture();
-    control.resumeActor.mockRejectedValueOnce(new SubstrateControlError("ResumeActor", 8));
-    expect((await service.start(plan)).progress.state).toBe("starting");
-    expect((await service.start(plan)).progress.state).toBe("running");
+    control.resumeActor.mockRejectedValueOnce(new SubstrateControlError("ResumeActor", 8))
+      .mockRejectedValueOnce(new SubstrateControlError("ResumeActor", 8));
+    const first = await service.start(plan);
+    const second = await service.start(plan);
+    expect(first).toMatchObject({ capacityWait: true, progress: { state: "starting" } });
+    expect(second).toEqual(first);
+    const ready = await service.start(plan);
+    expect(ready.progress).toMatchObject({ state: "running", actorUid: first.progress.actorUid });
+    expect(ready.capacityWait).toBeUndefined();
+    expect(control.createActor).toHaveBeenCalledOnce();
+    expect(control.resumeActor.mock.calls).toEqual(Array(3).fill(control.resumeActor.mock.calls[0]));
     expect(control.createActorEgressPolicy).toHaveBeenCalledTimes(1);
     expect(control.getActorEgressPolicy.mock.calls.length).toBeGreaterThanOrEqual(2);
   });

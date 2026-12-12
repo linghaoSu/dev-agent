@@ -170,6 +170,8 @@ export interface Task {
   runOwner?: string;
   runClaimUntil?: string;
   workerPhase?: WorkerPhase;
+  /** Operator-facing reason for waiting during a claimed run. */
+  waitingReason?: "substrate_worker_ready";
   reportableGeneration?: number;
   reportableHeadSha?: string;
   reportDecisionAt?: string;
