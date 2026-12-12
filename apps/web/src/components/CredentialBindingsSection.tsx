@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type SyntheticEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type ComponentProps, type SyntheticEvent } from "react";
 
 import {
   bindingErrorMessage,
@@ -16,7 +16,7 @@ import {
   type CredentialView,
 } from "../api.ts";
 import { formatTimestamp, labelForAgent } from "./shared.ts";
-import { GroupEditor } from "./GroupEditor.tsx";
+import { GroupEditor, useActiveField } from "./GroupEditor.tsx";
 import { InlineNotice } from "./ui/inline-notice.tsx";
 
 type RunnerAgent = NonNullable<CredentialView["agent"]>;
@@ -79,6 +79,7 @@ export function CredentialBindingsSection({
   heading,
   hint,
   currentUserId,
+  defaultAgent,
   initialCanUnbindOthers = false,
   refreshToken = 0,
   initialBindings,
@@ -92,6 +93,7 @@ export function CredentialBindingsSection({
   heading: string;
   hint?: string;
   currentUserId?: number;
+  defaultAgent?: RunnerAgent | undefined;
   /** Ready-data companion for static rendering in tests; live requests replace it. */
   initialCanUnbindOthers?: boolean;
   refreshToken?: number;
@@ -111,10 +113,13 @@ export function CredentialBindingsSection({
   const [oauthMissing, setOauthMissing] = useState(false);
   const [success, setSuccess] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const unbindTrigger = useRef<HTMLButtonElement | null>(null);
   const [confirming, setConfirming] = useState<CredentialBinding | null>(null);
   const [mapping, setMapping] = useState<{ binding: CredentialBinding; prioritizeAfterSave: boolean } | null>(null);
   const [canUnbindOthers, setCanUnbindOthers] = useState(initialCanUnbindOthers);
   const requestSeq = useRef(0);
+  const active = useActiveField();
+  const [expanded, setExpanded] = useState(false);
   const targetKey = target.kind === "system" ? "system" : `${target.kind}:${target.ref}`;
 
   const load = useCallback(() => {
@@ -292,7 +297,7 @@ export function CredentialBindingsSection({
                         className="runner-route-unbind"
                         data-testid={`unbind-${current.id}`}
                         disabled={busy}
-                        onClick={() => setConfirming(current)}
+                        onClick={event => { unbindTrigger.current = event.currentTarget; setConfirming(current); }}
                         type="button"
                       >
                         解绑
@@ -338,7 +343,7 @@ export function CredentialBindingsSection({
                             <button
                               data-testid={`unbind-${binding.id}`}
                               disabled={busy}
-                              onClick={() => setConfirming(binding)}
+                              onClick={event => { unbindTrigger.current = event.currentTarget; setConfirming(binding); }}
                               type="button"
                             >
                               移除
@@ -375,7 +380,10 @@ export function CredentialBindingsSection({
         <UnbindConfirmDialog
           binding={confirming}
           busy={busy}
-          onCancel={() => setConfirming(null)}
+          onCancel={() => {
+            setConfirming(null);
+            if (target.kind === "project") requestAnimationFrame(() => unbindTrigger.current?.focus({ preventScroll: true }));
+          }}
           onConfirm={() => void unbind(confirming)}
         />
       ) : null}
@@ -399,18 +407,58 @@ export function CredentialBindingsSection({
         />
       ) : null}
   </>;
-  if (target.kind !== "group" || bindingsLoading || bindingsError) return editor();
-  return <>{RUNNER_AGENTS.map(runner => {
+  if (target.kind === "system" || bindingsLoading || bindingsError) return editor();
+  const project = target.kind === "project";
+  const scope = project ? "本项目" : "本群组";
+  const routes = RUNNER_AGENTS.map(runner => {
     const current = selectedRunnerBinding(bindings, runner);
     const hasBindings = bindings.some(binding => bindingMatchesRunner(binding, runner));
-    const row = { label: labelForAgent(runner) + " 凭证", value: current?.label ?? (hasBindings ? "本群组暂无可用凭证" : "本群组未绑定"),
-      source: current ? "本群组 · @" + current.ownerUsername : "按上级群组和系统路由查找" };
-    return <GroupEditor key={runner} field={"credential." + runner} rows={[row]} onSelect={() => {
+    const row = { label: labelForAgent(runner) + " 凭证", value: current?.label ?? scope + (hasBindings ? "暂无可用凭证" : "未绑定"),
+      source: current ? scope + " · @" + current.ownerUsername
+        : !project ? "按上级群组和系统路由查找" : hasBindings ? "展开检查绑定状态或模型映射" : "未查询上层凭证" };
+    return { runner, row };
+  });
+  const editors = routes.map(({ runner, row }) =>
+    <GroupEditor key={runner} field={"credential." + runner} rows={[row]} onSelect={() => {
       if (busy || confirming || mapping) return false;
       setError(null);
       setSuccess(null);
-    }}>{() => editor(runner)}</GroupEditor>;
-  })}{feedback}</>;
+    }}>{close => <>
+      {editor(runner)}
+      {project && <button type="button" className="btn" disabled={busy} onClick={close}>收起本项</button>}
+    </>}</GroupEditor>);
+  if (!project) return <>{editors}{feedback}</>;
+  const primary = routes.find(route => route.runner === defaultAgent);
+  return <>
+    <div className="group-setting-row">
+      <span>凭证</span>
+      <span>
+        <strong>{primary ? primary.row.value + "（" + labelForAgent(primary.runner) + "，默认 Agent）" : "默认 Agent 未确认"}</strong>
+        {primary && <small>{primary.row.source}</small>}
+        {!expanded && <small>{routes.filter(route => route !== primary)
+          .map(({ runner, row }) => labelForAgent(runner) + " · " + row.value).join("；")}</small>}
+      </span>
+      <button type="button" className="text-button" aria-expanded={expanded} disabled={busy}
+        onClick={() => {
+          if (active?.[0].startsWith("credential.")) active[1]("");
+          setExpanded(!expanded);
+        }}>{expanded ? "收起" : "各 Agent 的凭证"}</button>
+    </div>
+    <div hidden={!expanded}>{editors}</div>
+    {feedback}
+  </>;
+}
+
+export function ProjectCredentialRows({ projectId, ...props }: {
+  projectId: string;
+} & Pick<ComponentProps<typeof CredentialBindingsSection>, "defaultAgent" | "currentUserId" | "refreshToken" | "onChanged" | "onBindingsChanged">) {
+  return <section className="group-settings" aria-label="项目凭证">
+    <section>
+      <p>项目 #{projectId} · 选择凭证后立即保存。默认只能解绑自己的绑定，Maintainer 及以上也能解绑其他人的绑定。</p>
+      <CredentialBindingsSection target={{ kind: "project", ref: projectId }} targetLabel={"#" + projectId}
+        heading="凭证" {...props} />
+    </section>
+  </section>;
 }
 
 function ModelMappingDialog({

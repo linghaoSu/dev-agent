@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { AGENT_EFFORT_LABEL, WEB_AGENT_EFFORT_OPTIONS } from "../agent-effort.ts";
 import { labelForAgent } from "./shared.ts";
@@ -246,6 +246,7 @@ export function preferenceDraftFromLoad(result: PreferenceLoadResult): Preferenc
 export function RunPreferenceSection({
   scope,
   scopeLabel,
+  projectCredentials,
   showMoreAgents = true,
   providerRoutedAgents,
   effortCatalog,
@@ -258,6 +259,7 @@ export function RunPreferenceSection({
 }: {
   scope: PreferenceScope;
   scopeLabel: string;
+  projectCredentials?: (agent?: AgentName) => ReactNode;
   showMoreAgents?: boolean;
   /** System overview; project/group reads carry their own scope-resolved routes. */
   providerRoutedAgents?: readonly AgentName[];
@@ -380,10 +382,13 @@ export function RunPreferenceSection({
   };
 
   if (scope.kind !== "system") {
-    if (!view) return <div className="run-pref-note" data-testid="run-preference">
+    const renderScope = (content: ReactNode, active?: AgentName) => scope.kind === "project"
+      ? <GroupRows value={projectField}>{content}{projectCredentials?.(active)}</GroupRows>
+      : content;
+    if (!view) return renderScope(<div className="run-pref-note" data-testid="run-preference">
       <span className={loadError ? "run-pref-note err" : ""} role={loadError ? "alert" : "status"}>{loadError ?? LOADING_TEXT}</span>
       {retryable && <button type="button" className="btn" onClick={() => setRetryToken(token => token + 1)}>重试</button>}
-    </div>;
+    </div>);
     const current = effective?.groupPathMissing && effective.layeredPreferenceEffective ? null : effective;
     const active = current?.defaultAgent.value;
     const project = scope.kind === "project";
@@ -461,7 +466,7 @@ export function RunPreferenceSection({
       </div>)}
     </div>;
     if (!project) return rows;
-    return <section className="group-settings" aria-label="项目运行偏好">
+    return renderScope(<section className="group-settings" aria-label="项目运行偏好">
       <section>
         <h3 className="group-default-heading">运行偏好
           <button type="button" className="text-button group-preference-more" aria-expanded={moreProjectRows}
@@ -473,9 +478,9 @@ export function RunPreferenceSection({
         <p>{scopeDescription(scope.kind, view.projectPath ?? `#${scope.ref}`)}</p>
         {view.readOnly && <p className="run-pref-note">当前 GitLab 授权为只读，无法修改项目运行偏好。</p>}
         {effective?.groupPathMissing && <p className="run-pref-note warn">{GROUP_PATH_MISSING_TEXT}</p>}
-        <GroupRows value={projectField}>{rows}</GroupRows>
+        {rows}
       </section>
-    </section>;
+    </section>, active ?? undefined);
   }
   return (
     <RunPreferenceForm

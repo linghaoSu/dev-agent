@@ -126,7 +126,7 @@ describe("task detail transcript navigation", () => {
   it("routes the project catalog and preserves profile deep links", () => {
     expect(appComponentSource).toContain('to: "/projects"');
     expect(appComponentSource).toContain('path="/projects" element={<ProjectsView />}');
-    expect(appComponentSource).toContain('path="/profile/*" element={<ProjectProfileView />}');
+    expect(appComponentSource).toContain('path="/profile/*" element={<ProjectProfileView gitlabUserId={auth.user?.id} />}');
   });
 
   it("exposes pending approvals and system settings navigation", () => {

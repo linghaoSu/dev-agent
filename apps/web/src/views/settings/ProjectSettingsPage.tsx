@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useLocation, useSearchParams } from "react-router-dom";
 
-import { CredentialBindingsSection } from "../../components/CredentialBindingsSection.tsx";
+import { ProjectCredentialRows } from "../../components/CredentialBindingsSection.tsx";
 import { ProjectConnectSection } from "../../components/ProjectConnectSection.tsx";
 import { ReviewViewIgnoreRulesSection } from "../../components/ReviewViewIgnoreRulesSection.tsx";
 import { ProjectPromptSettingSection } from "../../components/ProjectPromptSettingSection.tsx";
@@ -37,16 +37,16 @@ export function ProjectSettingsPage() {
     <>
       <div className="set-group">
         <div className="set-group-head">
-          <h2>Runner 凭证路由</h2>
+          <h2>项目与群组设置</h2>
           <span>
-            以你的 GitLab 身份操作，仅限你拥有 Developer 及以上权限的项目或 group · 解绑默认只能解除自己的绑定，项目 / group 的 Maintainer 可解绑别人的 · 不依赖 <span className="mono">AGENT_AUTH_MANAGER_USERS</span> 白名单
+            以你的 GitLab 身份操作，需要目标项目或群组的 Developer 及以上权限。
           </span>
         </div>
 
         <section className="settings-section">
           <div className="settings-label">
             <h3>作用域</h3>
-            <p>选择要查看或绑定凭证的项目或 group。</p>
+            <p>选择要管理的项目或群组。</p>
           </div>
           <div className="settings-card">
             <TargetPicker
@@ -65,26 +65,6 @@ export function ProjectSettingsPage() {
           </div>
         </section>
 
-        {target && targetItem ? (
-          <section className="settings-section">
-            <div className="settings-label">
-            <h3>Runner 凭证路由</h3>
-            <p>为三个 Runner 分别选择该范围使用的凭证；未配置的 Runner 会继续向 group / system 回退。</p>
-            </div>
-            <CredentialBindingsSection
-              key={`${target.kind}:${target.ref}`}
-              heading="当前范围"
-              onChanged={() => setRouteRevision((revision) => revision + 1)}
-              refreshToken={runnersRefreshToken}
-              target={target}
-              targetLabel={targetItem.label}
-              onBindingsChanged={(changedTarget, delta) =>
-                setBindingCountChange((current) => ({ target: changedTarget, delta, seq: (current?.seq ?? 0) + 1 }))}
-              {...(gitlabUserId !== undefined ? { currentUserId: gitlabUserId } : {})}
-            />
-          </section>
-        ) : null}
-
         {/* Shares the TargetPicker above: a second selector would let the two
             blocks disagree about which scope is on screen. */}
         {target && targetItem ? (
@@ -92,6 +72,13 @@ export function ProjectSettingsPage() {
             key={`${target.kind}:${target.ref}`}
             opencodeCatalog={overview?.agents.find((agent) => agent.agent === "opencode")?.catalog?.models}
             refreshToken={runnersRefreshToken + routeRevision}
+            projectCredentials={agent => <ProjectCredentialRows
+              projectId={target.ref} defaultAgent={agent} refreshToken={runnersRefreshToken}
+              onChanged={() => setRouteRevision((revision) => revision + 1)}
+              onBindingsChanged={(changedTarget, delta) =>
+                setBindingCountChange((current) => ({ target: changedTarget, delta, seq: (current?.seq ?? 0) + 1 }))}
+              {...(gitlabUserId !== undefined ? { currentUserId: gitlabUserId } : {})}
+            />}
             scope={{ kind: "project", ref: target.ref }}
             scopeLabel={targetItem.label}
             {...(onUnauthorized ? { onUnauthorized } : {})}
