@@ -1,4 +1,4 @@
-import { integer, lines, relativePath, validHoverLimits } from "./hover-workload-limits.ts";
+import { integer, lines, relativePath, validFullFileMaxLines, validMaxTokensPerFile } from "./hover-workload-limits.ts";
 import { MAX_RESULT_BYTES, parseBundledHoverSnapshotResult, supportsBundledTypescriptHover } from "./hover-bundled.ts";
 import { isTypescriptPath, isVuePath, type HoverTarget } from "./hover-index.ts";
 import type { SubstrateViewHoverInput } from "../../ports/review-view-hover.ts";
@@ -31,7 +31,7 @@ export function parseSubstrateViewHoverInput(value: unknown, gitlabOrigin: strin
       typeof value.repositoryUrl !== "string" || typeof value.headSha !== "string" || !sha.test(value.headSha) ||
       typeof value.baseSha !== "string" || !sha.test(value.baseSha) || !Array.isArray(value.targets) ||
       value.targets.length > 128 || !value.targets.every(target) || !supports(value.targets) ||
-      !validHoverLimits(value.maxTokensPerFile, value.fullFileMaxLines) ||
+      !validMaxTokensPerFile(value.maxTokensPerFile) || !validFullFileMaxLines(value.fullFileMaxLines) ||
       !integer(value.budgetMs, 300_000)) return undefined;
   const repository = URL.parse(value.repositoryUrl);
   if (!repository || repository.protocol !== "https:" || repository.origin !== gitlabOrigin ||

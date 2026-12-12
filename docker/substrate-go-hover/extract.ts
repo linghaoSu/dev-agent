@@ -1,4 +1,4 @@
-import { integer, lines as validLines, relativePath, validHoverLimits } from "../../apps/server/src/modules/review-view/hover-workload-limits.ts";
+import { integer, lines as validLines, relativePath, validFullFileMaxLines, validMaxTokensPerFile } from "../../apps/server/src/modules/review-view/hover-workload-limits.ts";
 import { execFile } from "node:child_process";
 import { lstat, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -41,7 +41,7 @@ export async function extractPreparedGoHover(value: unknown, prepared: GoPrewarm
   if (!input || !/^[0-9a-f]{40}$/.test(input.headSha) || input.headSha !== prepared.headSha || input.baseSha !== prepared.baseSha
     || !validToolchain.test(prepared.toolchain)
     || !integer(input.timeoutMs, 10 * 60_000, 1000)
-    || !validHoverLimits(input.maxTokensPerFile, input.fullFileMaxLines) || !Array.isArray(input.targets)
+    || !validMaxTokensPerFile(input.maxTokensPerFile) || !validFullFileMaxLines(input.fullFileMaxLines) || !Array.isArray(input.targets)
     || input.targets.length < 1 || input.targets.length > 128 || input.targets.some(target => !validPath(target?.path)
       || (target.oldPath !== undefined && (!input.baseSha || !validPath(target.oldPath)))
       || !validLines(target.lines) || !validLines(target.addedLines) || !validLines(target.deletedLines))) {

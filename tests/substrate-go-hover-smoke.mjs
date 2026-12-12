@@ -30,6 +30,7 @@ func Label(value string) string {
     targets: [{ path: "title.go", oldPath: "title.go", lines: [4], addedLines: [4], deletedLines: [4] }] }, prepared, config);
   assert.ok(result.head.files["title.go"].tokens.length > 0);
   assert.deepEqual(result.head.unindexed, []);
+  assert.ok(result.base.files["title.go"].tokens.length > 0);
   assert.deepEqual(result.base.failed, []);
 } finally {
   await rm(root, { recursive: true, force: true });

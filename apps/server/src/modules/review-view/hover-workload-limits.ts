@@ -12,6 +12,10 @@ export function lines(value: unknown): value is number[] {
     value.every((line, index) => integer(line, 10_000_000) && (index === 0 || line > value[index - 1]));
 }
 
-export function validHoverLimits(tokens: unknown, fullLines: unknown) {
-  return integer(tokens, 1_000_000) && integer(fullLines, 100_000, 0);
+export function validMaxTokensPerFile(value: unknown): value is number {
+  return integer(value, 1_000_000);
+}
+
+export function validFullFileMaxLines(value: unknown): value is number {
+  return integer(value, 100_000, 0);
 }
