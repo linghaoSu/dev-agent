@@ -45,6 +45,12 @@ case "$COMPONENT" in
     image_version=$RELEASE_TAG
     build_args=()
     ;;
+  view-diff)
+    [[ -z "$CODEX_VERSION" ]]
+    recipe=docker/substrate-view-diff.Dockerfile
+    image_version=$RELEASE_TAG
+    build_args=()
+    ;;
   playwright)
     [[ -z "$CODEX_VERSION" ]]
     recipe=docker/runner.Dockerfile
