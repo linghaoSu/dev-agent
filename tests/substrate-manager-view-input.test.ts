@@ -1,6 +1,9 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 // @ts-expect-error The manager image uses plain ESM.
-import { validViewRound } from "../docker/substrate-review/actor-io.mjs";
+import { readSmall, readSmallBytes, validViewRound } from "../docker/substrate-review/actor-io.mjs";
 
 describe("native Manager review view paths", () => {
   const round = { viewId: "view1", attempt: "group-1" };
@@ -17,4 +20,18 @@ describe("native Manager review view paths", () => {
   it("enforces the aggregate UTF-8 byte limit", () => {
     expect(validViewRound({ ...round, files: { "context.json": "测".repeat(300 * 1024) } })).toBe(false);
   });
+});
+
+it("preserves hover handoff bytes while keeping text reads bounded", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "hover-io-"));
+  try {
+    const file = join(dir, "result.json");
+    const raw = Buffer.from([0xff, 0x61]);
+    await writeFile(file, raw);
+    expect(await readSmallBytes(file, raw.length)).toEqual(raw);
+    expect(await readSmall(file, raw.length)).toBe(raw.toString("utf8"));
+    await expect(readSmallBytes(file, 1)).rejects.toThrow("Invalid actor handoff file");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

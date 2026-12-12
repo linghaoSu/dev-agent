@@ -64,6 +64,10 @@ export async function discoverReview(origin, signal) {
 }
 
 export async function readSmall(file, limit) {
+  return (await readSmallBytes(file, limit)).toString("utf8");
+}
+
+export async function readSmallBytes(file, limit) {
   const fd = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const info = await fd.stat();
@@ -71,7 +75,7 @@ export async function readSmall(file, limit) {
     const bytes = Buffer.alloc(info.size + 1);
     const { bytesRead } = await fd.read(bytes);
     if (bytesRead !== info.size) throw new Error("Actor handoff file changed during read");
-    return bytes.subarray(0, bytesRead).toString("utf8");
+    return bytes.subarray(0, bytesRead);
   } finally { await fd.close(); }
 }
 
