@@ -156,6 +156,8 @@ const directoryFits = `(() => {
   const rowEnd = projectRow.parentElement.lastElementChild.getBoundingClientRect().right;
   return bounds.height >= 40 && bounds.height <= (innerWidth === 390 ? 48 : 44) && projectWidth > table.clientWidth * 0.48 && Math.abs(rowEnd - table.getBoundingClientRect().right) <= 2
     && page.scrollWidth <= page.clientWidth + 1 && wrap.scrollWidth <= wrap.clientWidth + 1
+    && (innerWidth !== 390 || (document.querySelector(".project-directory-tools").getBoundingClientRect().bottom
+      <= document.querySelector(".project-directory-actions").getBoundingClientRect().top))
     && table.querySelectorAll("tbody th[scope=row]").length === 7 && heading.textContent === "已接入项目"
     && group.getAttribute("aria-expanded") === "true";
 })()`;

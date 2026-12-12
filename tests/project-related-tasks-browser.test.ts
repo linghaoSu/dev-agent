@@ -357,9 +357,9 @@ try {
   const visual = await fetch("/queue-capture");
   if (!visual.ok) throw new Error(await visual.text());
   parents()[0].click();
-  await waitFor(() => location.search.includes("task=gallery-running") && runningDetailReads > 0, "Running task detail did not load");
+  await waitFor(() => location.search.includes("task=gallery-running") && runningDetailReads > 0 &&
+    document.querySelector(".detail-title h2")?.textContent === runningTitle, "Running task detail did not render");
   if (!document.querySelector(".tasks-body.mobile-detail-open")) throw new Error("A single-run target did not open its detail");
-  await new Promise(resolve => requestAnimationFrame(resolve));
   const toolbar = document.querySelector(".detail-toolbar");
   if (!toolbar.querySelector('[aria-label="取消"]') || toolbar.querySelector(".rerun-agent-select") ||
       !toolbar.querySelector(".task-mobile-return")) throw new Error("Running task lost cancel or showed rerun controls");

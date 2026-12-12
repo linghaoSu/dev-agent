@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useLocation, useSearchParams } from "react-router-dom";
 
 import { CredentialBindingsSection } from "../../components/CredentialBindingsSection.tsx";
 import { ProjectConnectSection } from "../../components/ProjectConnectSection.tsx";
@@ -10,19 +10,21 @@ import { ReviewAutoResolveSettingSection } from "../../components/ReviewAutoReso
 import { RunPreferenceSection, parentGroupPath } from "../../components/RunPreferenceSection.tsx";
 import { SkillBindingSection, skillBindingFocus } from "../../components/SkillBindingSection.tsx";
 import { TargetPicker } from "../../components/TargetPicker.tsx";
-import type { BindingTarget, CredentialTargetItem } from "../../api.ts";
+import type { CredentialTargetItem } from "../../api.ts";
 import type { BindingCountChange } from "../../components/TargetPicker.tsx";
 import { useSettingsContext } from "./SettingsLayout.tsx";
 
 export function ProjectSettingsPage() {
   const { gitlabUserId, overview, runnersRefreshToken, skillRegistryEnabled, onUnauthorized } = useSettingsContext();
   const [repoSummary, setRepoSummary] = useState("");
-  const [searchParams] = useSearchParams();
+  const location = useLocation();
+  const [searchParams, setSearchParams] = useSearchParams();
   // A skill package page links here with `?scope=project:7&label=…` (or
   // `group:fe/web`) to open that scope's slot bindings directly.
   const linked = linkedTarget(searchParams);
-  const [target, setTarget] = useState<BindingTarget | null>(linked?.target ?? null);
-  const [targetItem, setTargetItem] = useState<CredentialTargetItem | null>(linked?.item ?? null);
+  // Selecting another scope and following Back use the same route component.
+  const target = linked?.target ?? null;
+  const targetItem = linked?.item ?? null;
   const [routeRevision, setRouteRevision] = useState(0);
   // Bind/unbind happen in CredentialBindingsSection while TargetPicker caches
   // its per-scope binding counts; this is the channel between the two.
@@ -47,9 +49,14 @@ export function ProjectSettingsPage() {
             <TargetPicker
               bindingCountChange={bindingCountChange}
               value={target}
-              onChange={(next, item) => {
-                setTarget(next);
-                setTargetItem(item);
+              onChange={(_, item) => {
+                if (target?.kind === item.kind && target.ref === item.ref) return;
+                const next = new URLSearchParams(searchParams);
+                next.set("scope", `${item.kind}:${item.ref}`);
+                next.set("label", item.label);
+                next.delete("slot");
+                next.delete("skill");
+                setSearchParams(next, { state: location.state });
               }}
             />
           </div>
@@ -62,7 +69,7 @@ export function ProjectSettingsPage() {
             <p>为三个 Runner 分别选择该范围使用的凭证；未配置的 Runner 会继续向 group / system 回退。</p>
             </div>
             <CredentialBindingsSection
-              key={target.kind === "system" ? "system" : `${target.kind}:${target.ref}`}
+              key={`${target.kind}:${target.ref}`}
               heading="当前范围"
               onChanged={() => setRouteRevision((revision) => revision + 1)}
               refreshToken={runnersRefreshToken}
@@ -77,7 +84,7 @@ export function ProjectSettingsPage() {
 
         {/* Shares the TargetPicker above: a second selector would let the two
             blocks disagree about which scope is on screen. */}
-        {target && targetItem && target.kind !== "system" ? (
+        {target && targetItem ? (
           <RunPreferenceSection
             key={`${target.kind}:${target.ref}`}
             opencodeCatalog={overview?.agents.find((agent) => agent.agent === "opencode")?.catalog?.models}
@@ -132,7 +139,7 @@ export function ProjectSettingsPage() {
           />
         ) : null}
         {/* §18.2 ignore rules, same layers. */}
-        {target && targetItem && target.kind !== "system" ? (
+        {target && targetItem ? (
           <ReviewViewIgnoreRulesSection
             key={`review-view-ignore:${target.kind}:${target.ref}`}
             scope={target.kind === "project"
@@ -143,14 +150,14 @@ export function ProjectSettingsPage() {
         ) : null}
 
         {/* Same scope as the blocks above, for the same reason. */}
-        {skillRegistryEnabled && target && targetItem && target.kind !== "system" ? (
+        {skillRegistryEnabled && target && targetItem ? (
           <SkillBindingSection
             key={`skills:${target.kind}:${target.ref}`}
             scope={target.kind === "project"
               ? { kind: "project", ref: target.ref }
               : { kind: "group", ref: target.ref }}
             scopeLabel={targetItem.label}
-            {...(linked && linked.target.ref === target.ref && linked.target.kind === target.kind ? skillBindingFocus(searchParams) : {})}
+            {...skillBindingFocus(searchParams)}
             {...(onUnauthorized ? { onUnauthorized } : {})}
           />
         ) : null}

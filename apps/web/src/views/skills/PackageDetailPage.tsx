@@ -136,7 +136,10 @@ export function PackageDetailPage({
   const loadEpoch = useRef(0);
   const bindingHeading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
-    if (tab === "bindings" && item) bindingHeading.current?.focus();
+    if (tab === "bindings" && item && bindingHeading.current) {
+      bindingHeading.current.focus({ preventScroll: true });
+      bindingHeading.current.scrollIntoView({ block: "start" });
+    }
   }, [item, tab]);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<PageNotice | null>(null);
@@ -279,7 +282,7 @@ export function PackageDetailPage({
   const pinsOnBind = item.scope === "personal" && !item.canManage;
 
   return (
-    <div className="skill-packages-view">
+    <div className="skill-packages-view skill-package-detail">
       <nav aria-label="位置" className="skill-crumbs">
         <ArrowLeft aria-hidden="true" size={12} />
         <Link to="/skills">技能包</Link>
@@ -340,7 +343,6 @@ export function PackageDetailPage({
       </div>
 
       <dl className="skill-detail-facts">
-        <div><dt>归属</dt><dd>{skillOwnerLabel(item)}</dd></div>
         <div><dt>来源</dt><dd><code>{item.location}</code><CopyButton label="复制地址" value={item.location} /></dd></div>
         <div><dt>同步状态</dt><dd>{item.lastSyncedAt ? dateTimeFormatter.format(new Date(item.lastSyncedAt)) : state.label}</dd></div>
         <div><dt>当前版本</dt><dd>{item.currentSha ? <><code>{shortVersion(item.currentSha)}</code><CopyButton label="复制完整版本号" value={item.currentSha} /></> : "还没有版本"}</dd></div>
@@ -516,7 +518,7 @@ export function PackageDetailPage({
         </section>
       )}
 
-      <details className="skill-side skill-detail-secondary">
+      <details className="skill-detail-secondary">
         <summary>查看来源设置与同步详情</summary>
         <div className="skill-detail-secondary-body">
           <section className="panel" aria-labelledby="skill-source-heading">
