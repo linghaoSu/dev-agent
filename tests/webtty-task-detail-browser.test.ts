@@ -25,14 +25,15 @@ const checkLayout = String.raw`
   const panel = () => document.querySelector(".detail-body");
   const mount = () => document.querySelector(".terminal-body");
   let detailRefreshes = 0;
+  let serverClosed = false;
   function renderTask(id, fixed = true, sessionId = fixed ? "active-fixture" : undefined) {
     const task = { id, agent: "codex", status: "COMPLETED", trigger: "SLASH_REVIEW",
       createdAt: "2026-12-03T00:00:00Z", project: { id: 1, path: "project", pathWithNamespace: id + "/project" },
       ...(fixed ? { runnerExecution: { backend: "ax", phase: "exited" } } : {}) };
     const detail = { task, auditEvents: [], logs: [], skills: [],
-      ...(sessionId ? { session: { id: sessionId, status: "OPEN", expiresAt: "2030-01-01T00:00:00Z", gitlabUsername: "fixture" } } : {}) };
+      ...(sessionId ? { session: { id: sessionId, status: serverClosed ? "CLOSED" : "OPEN", expiresAt: "2030-01-01T00:00:00Z", gitlabUsername: "fixture" } } : {}) };
     root.render(<TaskDetail detail={detail} logs={[]} selectedTask={task} loading={false} rerunInProgress={false}
-      onCancelTask={() => {}} onRerunTask={() => {}} onSessionChange={async () => { detailRefreshes++; }} currentUsername="fixture" />);
+      onCancelTask={() => {}} onRerunTask={() => {}} onSessionChange={async () => { detailRefreshes++; if (serverClosed) renderTask(id, fixed, sessionId); }} currentUsername="fixture" />);
   }
   const paint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   async function waitFor(check, description = "render the prompt") {
@@ -480,9 +481,14 @@ const checkLayout = String.raw`
     await paint();
     await waitFor(() => dockerResizeConfirmed() && dockerButton(selectTurn), "reattach to the confirmation-capable Docker terminal");
     const dockerReconnectedWithoutSelection = !preview() && !dockerButton(copyQuestion) && !dockerButton(confirmTurn) && !manualCommand();
+    const synchronizedBeforeClose = dockerResizeConfirmed();
+    serverClosed = true;
+    const close = await fetch("/close-session", { method: "POST" });
+    if (!close.ok) throw new Error("Missing live terminal to close");
+    await waitFor(() => fixture.textContent.includes("会话已关闭") && !mount(), "read the closed session without reconnecting");
     await fetch("/result", { method: "POST", body: JSON.stringify({
       observed, taskDetails, axDetailRefreshes, dockerDetailRefreshes: detailRefreshes - axDetailRefreshes, fixedOnOpen, canClose, canConnect, historyPreserved, resumedAfterInput, overviewStartsAtTop, terminalVisibleAgain,
-      overviewRestoresScroll, anotherTaskStartsAtTop, transcriptStartsAtTop, ordinaryTabRestoresScroll, dockerResizeConfirmed: dockerResizeConfirmed(), dockerUsedGitLabLogin,
+      overviewRestoresScroll, anotherTaskStartsAtTop, transcriptStartsAtTop, ordinaryTabRestoresScroll, dockerResizeConfirmed: synchronizedBeforeClose, dockerUsedGitLabLogin,
       legacyDockerHidesTurnSelection, dockerPreviewVisible, dockerWaitedForApproval, dockerReconnectedWithoutSelection, manualCommandReadOnly, copied,
       reconnectToolbarVisible, fixedToolbarVisible, readyBeforeReplay, replayedCursorVisibleWithoutInput, answerAndCaretVisible, manualPositionPreserved, returnedToLiveFollow, preservesLaterInput, completionPreservesDraft, pastePreservesMovedDraft, prioritizesOffscreenCaret, followsAfterSubmission, replayHistoryPreserved,
       historyBefore, historyAfter, replayLiveOffset, rowHeight,
@@ -519,10 +525,16 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
     let idleFrames: string[] | undefined;
     let replaySocket: { send(data: string): void } | undefined;
     let dockerConfirmation: { send(data: string): void } | undefined;
+    let finalSocket: { close(code: number, reason: string): void } | undefined;
     let lastRoute = "starting Chromium";
     const server = createServer((req, res) => {
       lastRoute = req.url?.split("?")[0] ?? "unknown";
       switch (req.url) {
+        case "/close-session":
+          if (!finalSocket) { res.writeHead(409).end(); break; }
+          finalSocket.close(1000, "Session ended");
+          res.writeHead(204).end();
+          break;
         case "/idle-warning":
         case "/idle-confirm":
         case "/idle-reset": {
@@ -613,6 +625,7 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
       resizeRequests.push(Boolean(request.url?.includes("terminalResize=1")));
       if (connection === 2) { socket.close(1011, "Session attach failed"); return; }
       if (connection === 4) idleSocket = socket;
+      if (connection === 10) finalSocket = socket;
       const resize = connection === 4 || connection === 5 || connection >= 8;
       socket.on("message", data => {
         const packet = JSON.parse(data.toString());
@@ -681,7 +694,7 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
       expect(observed).toMatchObject({
         taskDetails: [{ width: 440, spacing: 10 }, { width: 320, spacing: 10 }],
         observed: [720, 600].map(height => ({ height, overflow: "auto", promptReachable: true, focused: true })),
-        axDetailRefreshes: 1, dockerDetailRefreshes: 1, fixedOnOpen: true, canConnect: true, canClose: true, historyPreserved: true, resumedAfterInput: true,
+        axDetailRefreshes: 2, dockerDetailRefreshes: 2, fixedOnOpen: true, canConnect: true, canClose: true, historyPreserved: true, resumedAfterInput: true,
         overviewStartsAtTop: true, terminalVisibleAgain: true, overviewRestoresScroll: true,
         anotherTaskStartsAtTop: true, transcriptStartsAtTop: true, ordinaryTabRestoresScroll: true, dockerResizeConfirmed: true, dockerUsedGitLabLogin: true,
         legacyDockerHidesTurnSelection: true, dockerPreviewVisible: true, dockerWaitedForApproval: true,

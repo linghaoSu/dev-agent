@@ -13,6 +13,7 @@ type WebTerminalProps = {
   backend?: "docker" | "ax" | "sandbox";
   resizeOnConnect?: boolean;
   onResizeConfirmed?: () => void;
+  onDisconnect?: () => void;
 };
 
 export function WebTerminal(props: WebTerminalProps) {
@@ -43,7 +44,7 @@ const terminalStatusMessage: Record<TerminalStatus, string> = {
 
 const confirmTurnPublication = "允许 MR /ask 使用选中轮次的输入和回答，并将新回答发布到 MR？";
 
-function TaskWebTerminal({ taskId, oauth = false, backend, resizeOnConnect = false, onResizeConfirmed }: WebTerminalProps) {
+function TaskWebTerminal({ taskId, oauth = false, backend, resizeOnConnect = false, onResizeConfirmed, onDisconnect }: WebTerminalProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const terminalRef = useRef<Terminal | null>(null);
   const socketRef = useRef<WebSocket | null>(null);
@@ -71,6 +72,8 @@ function TaskWebTerminal({ taskId, oauth = false, backend, resizeOnConnect = fal
   const preferResize = oauth && (backend !== "ax" || resizeOnConnect);
   // Detail polling can pick up a later resize receipt. It must not reopen a live socket.
   const initialResize = useRef(preferResize);
+  const onDisconnectRef = useRef(onDisconnect);
+  useEffect(() => { onDisconnectRef.current = onDisconnect; }, [onDisconnect]);
   const onResizeConfirmedRef = useRef(onResizeConfirmed);
   useEffect(() => { onResizeConfirmedRef.current = onResizeConfirmed; }, [onResizeConfirmed]);
   const resetTurnSelection = useCallback(() => {
@@ -231,6 +234,7 @@ function TaskWebTerminal({ taskId, oauth = false, backend, resizeOnConnect = fal
         setActiveSocket(null);
         const message = sessionTerminalCloseMessage(event);
         setCloseMessage(message);
+        onDisconnectRef.current?.();
         terminalRef.current?.writeln(`\r\n${message}`);
       },
     });
