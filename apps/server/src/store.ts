@@ -5,7 +5,7 @@ import type { DockerLiveTurnNoteInput } from "./runtime/docker/live-question-not
 import { isDeepStrictEqual } from "node:util";
 import { gitLabWebhookNoteId } from "@ci-agent/gitlab";
 import { axPublicMrQuestionDedupeSuffix, axPublicMrQuestionFromTask } from "./review-question/public-task.ts";
-import { isAxMergeRequestAsk, isPinnedSubstrateReview } from "./runner-route.ts";
+import { isPublicMergeRequestAsk, isPinnedSubstrateReview } from "./runner-route.ts";
 import { isReportFailureStatus } from "./worker-support/report-status.ts";
 
 import type {
@@ -3117,7 +3117,7 @@ export class InMemoryStore implements TaskStore {
     }
 
     // Scoped public questions own their answer, independent of the MR review slot.
-    if (isAxMergeRequestAsk(task) || readDockerLiveQuestionPin(task)) {
+    if (isPublicMergeRequestAsk(task) || readDockerLiveQuestionPin(task)) {
       if (!input.runOwner || task.status !== "RUNNING") return { task: summarizeTask(task), shouldReport: false };
       if (!task.headSha || task.generation === undefined || lifecycle?.status !== "OPEN" ||
           lifecycle.generation !== task.generation || lifecycle.headSha !== task.headSha) {
@@ -6294,7 +6294,7 @@ export class InMemoryStore implements TaskStore {
       task.mergeRequest?.iid === mergeRequestIid &&
       task.headSha === headSha &&
       (task.generation ?? 1) === generation &&
-      task.status === "COMPLETED" && !isAxMergeRequestAsk(task),
+      task.status === "COMPLETED" && !isPublicMergeRequestAsk(task),
     );
   }
 
@@ -6728,7 +6728,7 @@ export function isNoPlanTask(task: Pick<Task, "trigger" | "command">): boolean {
 
 /** A delivery can only reserve its original, public AX question for this pinned note. */
 export function isAxPublicMrQuestionNoteInput(input: CreateTaskInput): boolean {
-  if (!isAxMergeRequestAsk(input)) return false;
+  if (!isPublicMergeRequestAsk(input)) return false;
   const question = axPublicMrQuestionFromTask(input);
   return question !== undefined && input.dedupeSuffix === axPublicMrQuestionDedupeSuffix(question.noteId);
 }

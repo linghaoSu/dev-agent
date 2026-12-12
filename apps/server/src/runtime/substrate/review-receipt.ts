@@ -13,7 +13,7 @@ const reviewInput = z.object({
   targetSha: sha, baseSha: sha, targetBranch: z.string().min(1).max(255),
   skillPackages: reviewSkillPackages.optional(),
   prompt: z.string().min(1).max(runnerRequestBytes),
-  outputKind: z.enum(["mr-fix-plan", "issue-plan", "rebase", "approved-mr-implementation", "approved-issue-implementation"]).optional(),
+  outputKind: z.enum(["public-answer", "mr-fix-plan", "issue-plan", "rebase", "approved-mr-implementation", "approved-issue-implementation"]).optional(),
   issueIid: z.number().int().positive().max(2147483647).optional(),
   reviewMode: z.literal("updated").optional(),
   sourceBranch: z.string().min(1).max(255).optional(),
@@ -67,6 +67,7 @@ export const substrateReviewResult = z.discriminatedUnion("status", [
       path: text.optional(), line: z.number().int().positive().optional(),
     }).strict()).max(200),
   }).strict() }).strict(),
+  z.object({ targetSha: sha, status: z.literal("answered"), markdown: z.string().trim().min(1).max(256 * 1024) }).strict(),
   z.object({ targetSha: sha, status: z.literal("planned"), markdown: z.string().trim().min(1).max(256 * 1024) }).strict(),
   z.object({ targetSha: sha, status: z.literal("profile-draft"), draft: z.string().trim().min(1).max(512 * 1024) }).strict(),
   z.object({ targetSha: sha, status: z.literal("failed"), exitCode: z.number().int().min(1).max(255).optional() }).strict(),
@@ -151,6 +152,7 @@ function matchingReceipt(actor: SubstrateActorIdentity, runId?: string) {
     WHERE run.atespace = ${actor.atespace} AND run."actorName" = ${actor.name}
       AND run."actorUid" = ${actor.uid} AND run.state IN ('starting', 'running')
       AND task.status = 'RUNNING' AND task."headSha" = receipt."targetSha"
+      AND (task.trigger = 'SESSION_ASK') = COALESCE(receipt.input->>'outputKind' = 'public-answer', FALSE)
       AND (task.trigger = 'MR_UPDATED_REVIEW') = COALESCE(receipt.input->>'reviewMode' = 'updated', FALSE)
       AND (task.trigger IN ('MR_FIX_PLAN', 'MR_FIX_PLAN_REVISED')) = COALESCE(receipt.input->>'outputKind' = 'mr-fix-plan', FALSE)
       AND (task.trigger = 'CI_REBASE') = COALESCE(receipt.input->>'outputKind' = 'rebase', FALSE)
@@ -181,6 +183,7 @@ export class SubstrateReviewReceipts {
       ? Prisma.sql`task.trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW')`
       : Prisma.sql`(
         task.trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW', 'MR_UPDATED_REVIEW', 'PROFILE_CHANGE_NOTICE')
+        OR (task.trigger = 'SESSION_ASK' AND task."payloadJson"#>>'{axPublicMrQuestion,credentialId}' = task."payloadJson"#>>'{providerResolved,credentialId}')
         OR (task.trigger IN ('MR_FIX_PLAN', 'MR_FIX_PLAN_REVISED') AND receipt.input->>'outputKind' = 'mr-fix-plan')
         OR (task.trigger IN ('ISSUE_ASSIGNED_PLAN', 'ISSUE_PLAN_REVISED') AND receipt.input->>'outputKind' = 'issue-plan')
         OR (${candidateReceiptMatches})
@@ -251,6 +254,7 @@ export class SubstrateReviewReceipts {
                   AND artifact.generation = "Task".generation AND artifact."sourceBranch" = "Task"."sourceBranch"
                   AND artifact."targetBranch" = "Task"."targetBranch"
               )`
+          : input.outputKind === "public-answer" ? Prisma.sql`trigger = 'SESSION_ASK' AND "payloadJson"->>'axPublicMrQuestionEvidenceHash' IS NOT NULL`
           : input.outputKind === "mr-fix-plan" ? Prisma.sql`trigger IN ('MR_FIX_PLAN', 'MR_FIX_PLAN_REVISED')`
           : input.reviewMode === "updated" ? Prisma.sql`trigger = 'MR_UPDATED_REVIEW'`
             : Prisma.sql`trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW')`}`;
@@ -326,6 +330,7 @@ export class SubstrateReviewReceipts {
       if (row.gitCandidate || (result.status !== "failed" && (row.outputKind === "rebase"
         || row.outputKind === "approved-mr-implementation" || row.outputKind === "approved-issue-implementation"))) return "conflict";
       if (result.status !== "failed" && (row.trigger === "PROFILE_CHANGE_NOTICE") !== (result.status === "profile-draft")) return "conflict";
+      if (result.status !== "failed" && (result.status === "answered") !== (row.outputKind === "public-answer")) return "conflict";
       if (result.status !== "failed" && (result.status === "planned") !== (row.outputKind === "mr-fix-plan" || row.outputKind === "issue-plan")) return "conflict";
       if (result.status === "completed" && result.review.resolvedDiscussions?.length
         && row.trigger !== "MR_UPDATED_REVIEW") return "conflict";

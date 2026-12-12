@@ -29,7 +29,7 @@ import { applyTaskPrecheck, runLaneTask, type LaneTaskRunnerDeps } from "./lane-
 import type { AgentInputWriter, AgentMainRoundInput, AgentRoundOutcome, AgentRoundRunner, AgentTaskContext, AgentTaskHandler } from "./ports/task-handler.ts";
 import type { PreparedProjectPlatformInputs, ProjectReferenceInput } from "./ports/project-platform-input.ts";
 import { codexRolloutModel, findCodexExecSession, promoteLatestCodexExecSession, updateCodexExecSessionBinding } from "./agents/codex/session-history.ts";
-import { decideRunnerRoute, hasAxRecord, hasControlledAxRolloutRoute, isAxMergeRequestAsk, isPinnedSubstrateReview, payloadWithRunnerRoute, payloadWithSubstrateReview, savedRunnerRoute, type RunnerRoute } from "./runner-route.ts";
+import { decideRunnerRoute, hasAxRecord, hasControlledAxRolloutRoute, isPublicMergeRequestAsk, isPinnedSubstrateReview, payloadWithRunnerRoute, payloadWithSubstrateReview, savedRunnerRoute, type RunnerRoute } from "./runner-route.ts";
 import type { SubstrateReviewDispatcher } from "./runtime/substrate/review-dispatch.ts";
 import { backendSupport } from "./trigger-backend-support.ts";
 import { mergeRunnerContextReusePayload, NATIVE_RESUME_FALLBACK_PREFIX, runnerContextReuseFromPayload, type NativeResumeStatus, type PlanRevisionContext, type ResolvedPlanRevisionContext, type ResolvedRunnerContextReuse, type RunnerContextReuse } from "./context-reuse.ts";
@@ -1412,10 +1412,31 @@ export class Worker {
     } else if (selected || retainedCredentialIdForTask(task) || await this.preparation.resolveCredentialAttribution?.(task)) {
       throw new Error("Substrate fixture review cannot replace a task's selected model credential");
     }
+    let publicAnswerPrompt: string | undefined;
+    if (task.trigger === "SESSION_ASK") {
+      const pin = axPublicMrQuestionFromTask(task);
+      if (!pin || pin.liveSelection || gateway !== "codex-native-oauth" || task.command?.kind !== "ask"
+        || pin.credentialId !== providerResolvedFromTask(task)?.credentialId || !await this.axAskScopeCurrent(task, runOwner)) {
+        throw new Error("Substrate 公开问答的评论、授权或凭证已变更");
+      }
+      const published = await this.prepareAxAskPublishedReview(task, signal, pin.reviewTaskId);
+      const recorded = axPublicMrQuestionEvidenceHash(task);
+      if (!published || (recorded && recorded !== published.fingerprint)) throw new Error("公开评审或此前答复已变更");
+      const context = await this.loadAxAskContext(task, runOwner, signal);
+      publicAnswerPrompt = buildReviewQuestionPrompt(task.command.message, context, published.text, published.previousAnswer);
+      if (state.persistRedactor.redact(publicAnswerPrompt) !== publicAnswerPrompt) throw new Error("公开问答中包含敏感信息");
+      if (!recorded) {
+        const pinned = await this.store.setTaskPayloadKeyIfStatus({ id: task.id, status: "RUNNING", runOwner,
+          key: AX_PUBLIC_MR_QUESTION_EVIDENCE_KEY, value: published.fingerprint });
+        if (!pinned) throw new Error("公开问答在绑定评审意见前失去了任务所有权");
+        prepared.executionTask = task = pinned;
+      }
+    }
     const isRevision = task.trigger === "MR_FIX_PLAN_REVISED" || task.trigger === "ISSUE_PLAN_REVISED";
     const reuse = isRevision ? runnerContextReuseFromPayload(task.payload) : undefined;
     let skillPackages: ResolvedTaskSkills["packages"] = [];
     const result = await substrateReview!.dispatch(task, runOwner, async () => {
+      if (publicAnswerPrompt !== undefined) return publicAnswerPrompt;
       const resolved = await this.refreshSkills(task);
       skillPackages = resolved?.packages ?? [];
       if ((skillPackages.length && (!substrateReview?.skillStore || prepared.projectReferenceInput))
@@ -1444,6 +1465,10 @@ export class Worker {
     }, async () => {
       const current = await this.ensureTaskRunnableForRunner(task, runOwner);
       if (needsCredential) await this.assertCredentialResolutionStillUsable(task, selected);
+      if (publicAnswerPrompt !== undefined && (!await this.axAskScopeCurrent(task, runOwner)
+          || axPublicMrQuestionEvidenceHash(current) !== axPublicMrQuestionEvidenceHash(task))) {
+        throw new Error("公开问答的评论或授权发生变化");
+      }
       return current;
     }, signal, prepared.projectReferenceInput, async () => {
       if (!skillPackages.length) return undefined;
@@ -1480,7 +1505,7 @@ export class Worker {
       }
     } else {
       if (approvedMr || approvedIssue) throw new Error("Native approved implementation requires a signed Git candidate");
-      message = result.status === "planned" ? substrateAssistantLog(result.markdown, task.id)
+      message = result.status === "planned" || result.status === "answered" ? substrateAssistantLog(result.markdown, task.id)
         : result.status === "profile-draft" ? substrateAssistantLog(result.draft, task.id) : substrateReviewLog(result.review, task.id, task.agent);
     }
     if (!(await this.store.getLogs(task.id)).some(log => log.stream === "stdout" && log.message === message)) {
@@ -6564,7 +6589,7 @@ export class Worker {
     // An ordinary Docker question can follow a completed review of this head.
     const dockerAsk = !this.axFor(latestTask) && !latestTask.privateReviewQuestion &&
       latestTask.trigger === "SESSION_ASK" && latestTask.command?.kind === "ask";
-    if (!dockerAsk && !isAxMergeRequestAsk(latestTask) && headSha && lifecycle?.lastReviewedSha === headSha && !allowsReviewedHeadRerun(latestTask)) {
+    if (!dockerAsk && !isPublicMergeRequestAsk(latestTask) && headSha && lifecycle?.lastReviewedSha === headSha && !allowsReviewedHeadRerun(latestTask)) {
       await this.cancelRunningTask(task.id, "Head SHA already reviewed", runOwner);
       throw new Error("Head SHA already reviewed");
     }
@@ -8464,7 +8489,7 @@ export class Worker {
       return "newer pending merge request head was observed";
     }
     if (
-      !isAxMergeRequestAsk(task) && !readDockerLiveQuestionPin(task) &&
+      !isPublicMergeRequestAsk(task) && !readDockerLiveQuestionPin(task) &&
       reportableHeadSha &&
       lifecycle.activeHeadSha &&
       lifecycle.activeTaskId !== task.id &&
