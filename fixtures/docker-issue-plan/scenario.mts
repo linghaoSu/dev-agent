@@ -13,8 +13,8 @@ import { readBrowserArtifacts } from "../../apps/server/src/browser-artifacts.ts
 import { loadConfig } from "../../apps/server/src/config.ts";
 import { savedRunnerRoute } from "../../apps/server/src/runner-route.ts";
 import { GitLabUserAuth } from "../../apps/server/src/http/gitlab-user-auth.ts";
-import { acquireAxManualCredentialReservation, axNativeCredentialKey, AxCredentialBusyError,
-  releaseAxManualCredentialReservation } from "../../apps/server/src/runtime/ax/credentials/ax-credential-reservation.ts";
+import { competingProbe } from "./competing-probe.mts";
+import { nativeCredentialKey } from "../../apps/server/src/runtime/native-credential-key.ts";
 import { writeCredentialMaterial } from "../../apps/server/src/credential-storage.ts";
 import { createCodexApiKeyCredentialDelivery, createCopilotCredentialDelivery, createCredentialDeliveryRegistry } from "../../apps/server/src/credential-delivery.ts";
 import { createCopilotRouteProbe } from "../../apps/server/src/credential-gate.ts";
@@ -162,7 +162,7 @@ async function connectDockerDatabase() {
 }
 const dockerDatabase = await connectDockerDatabase();
 const store = dockerDatabase ? new PrismaTaskStore(dockerDatabase as unknown as PrismaTaskStoreClient) : new InMemoryStore();
-const credentialKey = axNativeCredentialKey("codex", enforceCredentialId("codex"));
+const credentialKey = nativeCredentialKey("codex", enforceCredentialId("codex"));
 const ownDockerCredential = dockerDatabase ? createDockerDisposableCredentialOwner(dockerDatabase) : undefined;
 let dockerBinds = 0;
 if (codexRelay) {
@@ -291,7 +291,7 @@ const makeWorker = () => createEnforceWorker(store, config, runner, reporter, {
       const reservation = await ownDockerCredential(claim);
       return { ...reservation, async bind(container) {
         if (!await reservation.bind(container)) return false;
-        await assert.rejects(acquireAxManualCredentialReservation(dockerDatabase, credentialKey), AxCredentialBusyError);
+        await assert.rejects(competingProbe(dockerDatabase, enforceCredentialId("codex")), { code: "credential_in_use" });
         dockerBinds++;
         return true;
       } };
@@ -594,7 +594,7 @@ async function verifyConsoleProbe(db: NonNullable<typeof dockerDatabase>) {
       return { ...reservation, async bind(container) {
         if (!await reservation.bind(container)) return false;
         await reconcileDockerCredentialReservations(db);
-        await assert.rejects(acquireAxManualCredentialReservation(db, credentialKey), AxCredentialBusyError);
+        await assert.rejects(competingProbe(db, enforceCredentialId("codex")), { code: "credential_in_use" });
         starts++;
         return true;
       } };
@@ -606,7 +606,7 @@ async function verifyConsoleProbe(db: NonNullable<typeof dockerDatabase>) {
   const login = () => probeApp.inject({ method: "POST", url: loginUrl, headers });
   try {
     const before = await store.getCredential(credentialId);
-    const manualReservation = await acquireAxManualCredentialReservation(db, credentialKey);
+    const manualReservation = await competingProbe(db, enforceCredentialId("codex"));
     try {
       const blocked = await verify();
       assert.equal(blocked.statusCode, 409);
@@ -618,7 +618,7 @@ async function verifyConsoleProbe(db: NonNullable<typeof dockerDatabase>) {
       assert.equal(containers(), "");
       assert.deepEqual(await store.getCredential(credentialId), before);
     } finally {
-      await releaseAxManualCredentialReservation(db, manualReservation);
+      assert.equal(await manualReservation.releaseUnbound(), true);
     }
     const accepted = await verify();
     assert.equal(accepted.statusCode, 200);
@@ -630,7 +630,7 @@ async function verifyConsoleProbe(db: NonNullable<typeof dockerDatabase>) {
     const live = await login();
     assert.equal(live.statusCode, 201);
     assert.equal(starts, 2);
-    await assert.rejects(acquireAxManualCredentialReservation(db, credentialKey), AxCredentialBusyError);
+    await assert.rejects(competingProbe(db, enforceCredentialId("codex")), { code: "credential_in_use" });
     assert.equal((await verify()).statusCode, 409);
     const stopped = await probeApp.inject({ method: "DELETE", url: loginUrl + "?abandon=1", headers });
     assert.equal(stopped.statusCode, 204);
@@ -694,13 +694,13 @@ async function verifyIssuePlan() {
   if (dockerDatabase) {
     await verifyConsoleProbe(dockerDatabase);
     step = "reject-docker-while-probe-owns-credential";
-    const manualReservation = await acquireAxManualCredentialReservation(dockerDatabase, credentialKey);
+    const manualReservation = await competingProbe(dockerDatabase, enforceCredentialId("codex"));
     try {
       const blocked = await command("/plan revise Verify credential exclusion.", 100, "FAILED");
       assert.match(blocked.errorMessage ?? "", /native Codex credential is already in use/);
       assert.equal(dockerBinds, 0);
     } finally {
-      await releaseAxManualCredentialReservation(dockerDatabase, manualReservation);
+      assert.equal(await manualReservation.releaseUnbound(), true);
     }
   }
   step = "initial-plan";
