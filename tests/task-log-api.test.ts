@@ -1,5 +1,7 @@
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
+import { spawn } from "node:child_process";
+import { createServer } from "node:http";
+import { once } from "node:events";
+import { captureConsoleVisual, consoleVisualChromeArgs } from "./helpers/console-visual-capture.ts";
 import { parseBrowserBundle, stageBrowserBundle } from "../apps/server/src/runtime/substrate/browser-artifacts.ts";
 import { describe, expect, it, vi } from "vitest";
 import { readFile, mkdir, rm, symlink, writeFile } from "node:fs/promises";
@@ -464,7 +466,7 @@ describe("task log API presentation", () => {
     }
   });
 
-  it.skipIf(!process.env.WEBTTY_TEST_CHROMIUM)("serves a real Chromium shot on the completed native task only", async () => {
+  it.skipIf(!process.env.WEBTTY_TEST_CHROMIUM || !process.env.CONSOLE_VISUAL_ARTIFACTS)("serves a real Chromium shot on the completed native task only", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "native-screenshot-"));
     const store = new InMemoryStore();
     const task = await store.createTask({
@@ -478,11 +480,36 @@ describe("task log API presentation", () => {
       store, queue: createQueue(), runner: createRunner() as unknown as DockerAgentRunner,
     });
     try {
-      const file = path.join(root, "page.png");
-      await promisify(execFile)(process.env.WEBTTY_TEST_CHROMIUM!, ["--headless", "--no-sandbox", "--disable-dev-shm-usage",
-        "--window-size=400,320", "--user-data-dir=" + path.join(root, "profile"), "--screenshot=" + file,
-        "data:text/html,<h1>Sample</h1>"], { timeout: 15_000 });
-      const png = await readFile(file);
+      const server = createServer((req, res) => {
+        if (req.url === "/ready") return res.writeHead(204).end();
+        res.writeHead(200, { "content-type": "text/html" }).end(
+          '<h1>Sample</h1><script>window.onload=()=>requestAnimationFrame(()=>fetch("/ready"))</script>',
+        );
+      });
+      const ready = new Promise<void>(resolve => {
+        server.on("request", req => { if (req.url === "/ready") resolve(); });
+      });
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("No browser fixture socket");
+      const origin = "http://127.0.0.1:" + address.port;
+      const profile = path.join(root, "profile");
+      const child = spawn(process.env.WEBTTY_TEST_CHROMIUM!, ["--headless", "--no-sandbox", "--disable-dev-shm-usage",
+        ...consoleVisualChromeArgs, "--user-data-dir=" + profile, origin + "/"], { stdio: "ignore" });
+      const closed = once(child, "close");
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([ready, closed.then(() => { throw new Error("Chromium exited before ready"); }),
+          new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No browser receipt")), 15000); })]);
+        await captureConsoleVisual(profile, origin, "native-browser", "page.png", undefined, { width: 600, height: 360 });
+      } finally {
+        clearTimeout(timer);
+        child.kill();
+        server.close();
+        await closed;
+      }
+      const png = await readFile(path.join(process.env.CONSOLE_VISUAL_ARTIFACTS!, "native-browser", "page.png"));
       const bundle = parseBrowserBundle({ version: 1, targetSha: "a".repeat(40), operations: [
         { action: "screenshot", status: "ok", timestamp: new Date().toISOString(), pngBase64: png.toString("base64") },
       ] });
