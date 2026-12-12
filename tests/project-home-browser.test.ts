@@ -193,8 +193,18 @@ window.fetch = (input, options) => {
           daily, topTasks: [],
         }));
       }
-      const totalTokens = from === "2026-11-22" || from === "2026-11-25" ? 0 : id === "123" ? 19 : 24;
-      if (id === null && totalTokens > 0) {
+      const longGroups = !id && from === "2026-11-17" && to === "2026-11-21";
+      const totalTokens = from === "2026-11-22" || from === "2026-11-25" ? 0 : id === "123" ? 19 : longGroups ? 225 : 24;
+      if (longGroups) {
+        for (let rank = 1; rank <= 10; rank++) {
+          const tokens = 28 - rank;
+          const counts = { ...totals(tokens), unpricedTokens: tokens };
+          const projectId = rank === 1 ? 456 : rank === 9 ? 123 : 600 + rank;
+          const key = rank === 1 || rank === 9 ? "sample/frontend/project-123" : "sample/project-" + rank;
+          breakdowns.project.push({ key, projectId, ...counts });
+          breakdowns.actor.push({ key: "@actor-" + rank, ...counts });
+        }
+      } else if (id === null && totalTokens > 0) {
         const key = "sample/frontend/project-123";
         breakdowns.project.push(
           { key, projectId: 123, ...totals(19), unpricedTokens: 19 },
@@ -492,6 +502,38 @@ try {
         throw new Error("Usage or overview started a connection probe");
     }
   }
+  await applyDates("2026-11-17", "2026-11-21");
+  const groupedRows = () => document.querySelector('.token-breakdown-card .token-rows');
+  await waitFor(() => groupedRows()?.children.length === 10, "The breakdown stopped before the final project");
+  const dimension = document.querySelector(".token-custom-range-dimension select");
+  const selectDimension = (value) => {
+    dimension.value = value;
+    dimension.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  selectDimension("actor");
+  await waitFor(() => groupedRows()?.lastElementChild?.textContent.includes("@actor-10"), "Missing final actor");
+  groupedRows().focus();
+  groupedRows().scrollTop = groupedRows().scrollHeight;
+  if (document.activeElement !== groupedRows() || groupedRows().scrollTop === 0)
+    throw new Error("Long non-link groups must be focusable and scroll independently");
+  selectDimension("project");
+  await waitFor(() => projectUsageLink(123), "Missing project after switching groups");
+  const ninthProject = groupedRows().children[8].querySelector("a");
+  if (groupedRows().scrollTop || ninthProject !== projectUsageLink(123) ||
+      !ninthProject.textContent.includes("#123") || !projectUsageLink(456).textContent.includes("#456"))
+    throw new Error("Project IDs on either side of the first eight rows lost their identity or starting position");
+  ninthProject.focus();
+  await capture("long-breakdown");
+  if (document.activeElement !== ninthProject || groupedRows().scrollTop === 0 ||
+      ninthProject.getBoundingClientRect().bottom > groupedRows().getBoundingClientRect().bottom + 1)
+    throw new Error("Focusing the ninth project did not bring its link into view");
+  ninthProject.click();
+  const rangeQuery = "?from=2026-11-17&to=2026-11-21";
+  await waitFor(() => location.pathname === "/profile/123/usage" && location.search === rangeQuery &&
+    document.querySelector('[aria-label="区间指标"]')?.textContent.includes("19"), "Ninth project lost the selected dates");
+  history.back();
+  await waitFor(() => location.pathname === "/dashboard" && location.search === rangeQuery &&
+    groupedRows()?.children.length === 10, "Back did not restore the full project breakdown");
   document.querySelector('a[href="/profile/123/settings"]').click();
   for (const path of ["/profile/123/settings", "/settings/project"]) {
     const panel = () => document.querySelector('[aria-label="项目运行偏好"]');
@@ -624,6 +666,17 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
       response.writeHead(200, { "content-type": "text/css" }).end(stylesheet);
     } else if (request.url === "/logo.svg" || request.url === "/logo-dark.svg") {
       response.writeHead(200, { "content-type": "image/svg+xml" }).end(request.url === "/logo.svg" ? logo : logoDark);
+    } else if (request.url === "/star-visual/long-breakdown") {
+      try {
+        await captureConsoleVisual(profile, origin, "usage", "long-breakdown-desktop.png", undefined, {
+          width: 1440, height: 900, scrollTo: ".token-breakdown-card",
+          check: `document.querySelector(".token-breakdown-card header").getBoundingClientRect().top >= 0 &&
+            document.querySelector(".token-breakdown-card li:nth-child(9) a").getBoundingClientRect().bottom <= innerHeight`,
+        });
+        response.writeHead(204).end();
+      } catch (error) {
+        response.writeHead(500).end(String(error));
+      }
     } else if (/^\/star-visual\/(sparse|single|long)-trend$/.test(request.url ?? "")) {
       const name = request.url!.split("/").at(-1);
       try {
@@ -758,7 +811,7 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("No project browser fixture socket");
   const origin = `http://127.0.0.1:${address.port}`;
-  const child = spawn(chrome!, ["--headless", "--no-sandbox", "--disable-dev-shm-usage",
+  const child = spawn(chrome!, ["--headless", "--no-sandbox", "--disable-dev-shm-usage", "--window-size=1440,900",
     ...consoleVisualChromeArgs, `--user-data-dir=${profile}`, `${origin}/profile/123/usage`], { stdio: "ignore" });
   const closed = once(child, "close");
   let timer: ReturnType<typeof setTimeout> | undefined;

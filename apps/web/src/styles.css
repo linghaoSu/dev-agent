@@ -1559,6 +1559,20 @@ a:focus-visible {
   list-style: none;
 }
 
+.token-rows[tabindex="0"] {
+  max-height: min(352px, 50vh);
+  overflow-y: auto;
+}
+
+.token-rows[tabindex="0"]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.token-secondary .token-rows[tabindex="0"] {
+  max-height: min(288px, 50vh);
+}
+
 .token-rows li {
   display: grid;
   grid-template-columns: minmax(0, 200px) minmax(40px, 1fr) 112px 40px;
