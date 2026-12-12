@@ -225,6 +225,13 @@ Without an argument it is equivalent to `all`. It posts a confirmation comment i
 
 Ends the bot lifecycle for this MR: cancels queued / running tasks, closes the interactive session, and stops retained containers. It posts no confirmation reply (status comments of the cancelled tasks are updated as usual), and afterwards commands that start tasks or act on plans do not run on this MR (the bot replies with a comment giving the reason) until the bot is requested for review again. Merging or closing the MR, or removing the bot from the Reviewers, triggers the same cleanup. Review views already generated become read-only. They are retained for 15 days by default, capped by the merge request lifecycle retention.
 
+## Idle Substrate terminals
+
+A new Codex terminal waiting for folder approval can time out before the first
+conversation starts. The server must confirm that no threads are loaded. After
+15 idle minutes the terminal displays a warning. Another five uninterrupted
+idle minutes close the session. This timeout never approves the folder.
+
 ## Public questions on Substrate
 
 For projects with native Substrate sessions, use `/ask` on the current MR head after your own Codex OAuth review has been published. Close your terminal first. The answer is public and uses the published review, the verified MR diff and any previous public answer. A private terminal turn cannot be selected. If the source review or your authorization changes, run a new review before asking again.

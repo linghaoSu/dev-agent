@@ -31,6 +31,8 @@ export class CodexSessionObserver {
   private readonly namespace = `ci-agent-census-${randomUUID()}-`;
   private nextRead = 0;
   private connected = true;
+  private initialized = false;
+  private pristine = true;
   private opening?: { id: Id; threadId?: string };
   private readonly temporaryStarts = new Set<Id>();
   private census?: CodexSessionCensus;
@@ -53,6 +55,9 @@ export class CodexSessionObserver {
     if (!request) return false;
     const id = request.id;
     if (typeof id === "string" && id.startsWith(this.namespace)) return false;
+    if (request.method === "initialized") this.initialized = true;
+    if (["thread/start", "thread/resume", "thread/fork", "thread/unsubscribe", "turn/start", "turn/steer",
+      "command/exec", "review/start"].includes(String(request.method))) this.pristine = false;
     if (!this.connected || !isId(id)) return true;
     const params = record(request.params);
     if (request.method === "thread/unsubscribe") {
@@ -99,6 +104,9 @@ export class CodexSessionObserver {
       return false;
     }
     if (!this.connected) return true;
+    if (message.method === "thread/started" || message.method === "turn/started" || message.method === "item/started") {
+      this.pristine = false;
+    }
     if (isId(id) && this.temporaryStarts.delete(id)) return true;
     if (this.opening !== undefined && id === this.opening.id) {
       const opening = this.opening;
@@ -117,7 +125,18 @@ export class CodexSessionObserver {
 
   async snapshot(signal: AbortSignal): Promise<CodexSessionActivity> {
     const census = this.census;
-    if (!this.connected || !census || this.temporaryStarts.size > 0 || signal.aborted) return unknown;
+    if (!this.connected || this.temporaryStarts.size > 0 || signal.aborted) return unknown;
+    // The TUI can wait for folder approval before opening its first thread.
+    // Never infer quiet from a missing root after a start or failed resume.
+    if (!census) {
+      if (!this.initialized || !this.pristine) return unknown;
+      try {
+        const page = record(await this.request("thread/loaded/list", {}, signal));
+        if (this.connected && this.pristine && !signal.aborted && Array.isArray(page?.data)
+          && page.data.length === 0 && page.nextCursor === null) return { main: "idle", descendants: "idle" };
+      } catch { /* A failed live probe cannot authorize closure. */ }
+      return unknown;
+    }
     const activity = await census.snapshot(signal);
     return this.connected && census === this.census && !signal.aborted ? activity : unknown;
   }
@@ -139,24 +158,25 @@ export class CodexSessionObserver {
     this.reads.clear();
   }
 
+  private readonly request: CodexCensusRequest = async (method, params, signal) => {
+    signal.throwIfAborted();
+    const id = this.namespace + ++this.nextRead;
+    let pending!: ReadRequest;
+    const response = new Promise<unknown>((resolve, reject) => { pending = { resolve, reject }; });
+    const abort = () => pending.reject(new Error("Codex census RPC timed out"));
+    signal.addEventListener("abort", abort, { once: true });
+    this.reads.set(id, pending);
+    try {
+      void this.sendNative(JSON.stringify({ id, method, params })).catch(pending.reject);
+      return await response;
+    } finally {
+      signal.removeEventListener("abort", abort);
+      this.reads.delete(id);
+    }
+  };
+
   private bind(root: Root): void {
-    const request: CodexCensusRequest = async (method, params, signal) => {
-      signal.throwIfAborted();
-      const id = this.namespace + ++this.nextRead;
-      let pending!: ReadRequest;
-      const response = new Promise<unknown>((resolve, reject) => { pending = { resolve, reject }; });
-      const abort = () => pending.reject(new Error("Codex census RPC timed out"));
-      signal.addEventListener("abort", abort, { once: true });
-      this.reads.set(id, pending);
-      try {
-        void this.sendNative(JSON.stringify({ id, method, params })).catch(pending.reject);
-        return await response;
-      } finally {
-        signal.removeEventListener("abort", abort);
-        this.reads.delete(id);
-      }
-    };
-    this.census = new CodexSessionCensus(root, request);
+    this.census = new CodexSessionCensus(root, this.request);
     this.rootThreadId = root.threadId;
   }
 }
