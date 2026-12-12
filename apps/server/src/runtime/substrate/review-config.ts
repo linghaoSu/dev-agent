@@ -7,6 +7,10 @@ import { SUBSTRATE_REVIEW_AUDIENCE } from "./review-intake.ts";
 import { playwrightPreviewOrigin } from "./review-template.ts";
 
 const pinnedImage = z.string().regex(/^[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}$/);
+const approvedImplementationOptions = z.object({
+  images: z.object({ codex: pinnedImage, checkout: pinnedImage, manager: pinnedImage }).strict(),
+}).strict();
+
 const reviewOptions = z.object({
   project: z.object({
     id: z.number().int().positive(),
@@ -23,9 +27,8 @@ const reviewOptions = z.object({
   gitlabCredentialUri: z.string(),
   allowMrFixPlan: z.boolean().optional(),
   allowIssuePlan: z.boolean().optional(),
-  approvedMrImplementation: z.object({
-    images: z.object({ codex: pinnedImage, checkout: pinnedImage, manager: pinnedImage }).strict(),
-  }).strict().optional(),
+  approvedMrImplementation: approvedImplementationOptions.optional(),
+  approvedIssueImplementation: approvedImplementationOptions.optional(),
   allowUpdatedReview: z.boolean().optional(),
   indexImage: z.string().optional(),
   changeNotice: z.object({ checkoutImage: pinnedImage, managerImage: pinnedImage }).strict().optional(),
@@ -83,8 +86,9 @@ export function parseSubstrateDeploymentConfig(value: unknown) {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid Substrate deployment configuration");
   const { review, session, dependencyScan, viewDiff, ...cleanup } = value as Record<string, unknown>;
   const selectedReview = review === undefined ? undefined : reviewOptions.parse(review);
-  if (selectedReview?.approvedMrImplementation && selectedReview.model.provider !== "codex-native-oauth") {
-    throw new Error("Substrate approved MR implementation requires the configured Codex OAuth review project");
+  if ((selectedReview?.approvedMrImplementation || selectedReview?.approvedIssueImplementation)
+    && selectedReview.model.provider !== "codex-native-oauth") {
+    throw new Error("Substrate approved implementation requires the configured Codex OAuth review project");
   }
   const selectedSession = session === undefined ? undefined : sessionOptions.parse(session);
   if (selectedSession && selectedReview?.model.provider !== "codex-native-oauth") {

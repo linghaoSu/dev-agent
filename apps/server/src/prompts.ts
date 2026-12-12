@@ -802,8 +802,13 @@ function buildPromptInternal(
       ...routedSkillBlock(),
       ...slotMethodology("fix-methodology", fixMethodology()),
       statement("Modify files as needed and run focused verification. Do not commit or push; the CI Agent server will create the branch, commit with a commitlint-compatible Conventional Commit message, push, and open a Draft MR after you finish."),
-      track("approved-plan", renderApprovedPlan(task, options.approvedIssuePlanFile)),
+      options.nativeApprovedPlanMarkdown
+        ? track("approved-plan-source", options.nativeApprovedPlanMarkdown)
+        : track("approved-plan", renderApprovedPlan(task, options.approvedIssuePlanFile)),
       issueContext(),
+      ...(options.nativeApprovedPlanMarkdown ? [resultContract(
+        "Start the final response with `实施候选已准备:` only when the working-tree changes are complete, or `无法安全修复:` when you could not complete the approved plan.",
+      )] : []),
       contractPrecedence,
     ].join("\n\n"));
   }
