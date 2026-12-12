@@ -25,13 +25,12 @@ function fixture(arch: "amd64" | "arm64" = "amd64") {
   for (const name of helperNames) write(path.join(directory, name), `// synthetic asset: ${name}\n`);
   const codex = write(path.join(root, "codex"), elf(machine, "synthetic-codex"), 0o755);
   const node = write(path.join(root, "node"), elf(machine, "synthetic-node22"), 0o755);
-  const guest = write(path.join(root, "guest"), elf(machine, "synthetic-ax-guest"), 0o755);
   const input = { backend: "docker", platform: "linux", arch, codexPath: codex, nodePath: node, helperDirectory: directory };
   const packageDirectory = path.join(root, "node_modules/@openai/codex");
   write(path.join(packageDirectory, "package.json"), JSON.stringify({ name: "@openai/codex", version: "0.160.0" }));
   const triple = arch === "amd64" ? "x86_64-unknown-linux-musl" : "aarch64-unknown-linux-musl";
   const vendor = (directory: string, leaf = "codex/codex") => path.join(directory, "vendor", triple, leaf);
-  return { root, write, input, codex, node, guest, packageDirectory, vendor };
+  return { root, write, input, codex, node, packageDirectory, vendor };
 }
 afterEach(() => { for (const root of roots) { fs.rmSync(root, { recursive: true, force: true }); roots.delete(root); } });
 
@@ -46,36 +45,6 @@ describe("controlled image content pins", () => {
     const script = f.write(path.join(f.root, "renamed", "codex-code-mode-host"), "#!/bin/sh\n", 0o755);
     expect(() => module.createCodexControlledImagePins({ ...f.input, codeModeHostPath: script })).toThrow("native_elf_required");
   });
-  it("pins optional AX Session PTY helper and stty without changing Docker manifests", () => {
-    const f = fixture(), helper = f.write(path.join(f.input.helperDirectory, "ax-session-pty.mjs"), "// readonly bind and held-FD resize\n");
-    const stty = f.write(path.join(f.root, "stty"), elf(62, "synthetic-stty"), 0o755);
-    const ax = module.createCodexControlledImagePins({ ...f.input, backend: "ax", guestPath: f.guest, sttyPath: stty });
-    expect(ax.sessionPty).toEqual({ moduleHash: sha(fs.readFileSync(helper)), sttyHash: sha(fs.readFileSync(stty)) });
-    expect(module.createCodexControlledImagePins(f.input)).not.toHaveProperty("sessionPty");
-    expect(() => module.createCodexControlledImagePins({ ...f.input, sttyPath: stty })).toThrow("invalid_session_pty_image_scope");
-  });
-  it("pins both paired helpers inside the AX image directory", () => {
-    const f = fixture();
-    const appServer = f.write(path.join(f.input.helperDirectory, "ax-codex-session-server.mjs"), "// synthetic app-server\n");
-    const relay = f.write(path.join(f.input.helperDirectory, "ax-codex-session-relay.mjs"), "// synthetic relay\n");
-    const input = { ...f.input, backend: "ax", guestPath: f.guest, pairedSession: true };
-    expect(module.createCodexControlledImagePins(input)).toMatchObject({
-      sessionAppServer: sha(fs.readFileSync(appServer)), sessionExecutorRelay: sha(fs.readFileSync(relay)),
-    });
-    expect(module.createCodexControlledImagePins(f.input)).not.toHaveProperty("sessionAppServer");
-    fs.unlinkSync(relay);
-    fs.symlinkSync(f.codex, relay);
-    expect(() => module.createCodexControlledImagePins(input)).toThrow("helper_outside_image_directory");
-  });
-  it("freezes optional Git proof content at image build time without changing legacy manifests", () => {
-    const f = fixture(), workspace = f.write(path.join(f.input.helperDirectory, "ax-workspace.mjs"), "// trusted readonly Git helper\n");
-    const git = f.write(path.join(f.root, "git"), elf(62, "synthetic-git"), 0o755);
-    const result = module.createCodexControlledImagePins({ ...f.input, backend: "ax", guestPath: f.guest, gitPath: git });
-    expect(result.gitProof).toEqual({ workspaceModuleHash: sha(fs.readFileSync(workspace)), gitExecutableHash: sha(fs.readFileSync(git)) });
-    expect(module.createCodexControlledImagePins(f.input)).not.toHaveProperty("gitProof");
-    fs.unlinkSync(workspace); fs.symlinkSync(f.codex, workspace);
-    expect(() => module.createCodexControlledImagePins({ ...f.input, backend: "ax", guestPath: f.guest, gitPath: git })).toThrow("helper_outside_image_directory");
-  });
   it.each(["amd64", "arm64"] as const)("hashes the actual %s canonical ELF bytes and all four fixed helper files", arch => {
     const f = fixture(arch), alias = path.join(f.root, "codex-alias"); fs.symlinkSync(f.codex, alias);
     const result = module.createCodexControlledImagePins({ ...f.input, codexPath: alias });
@@ -86,15 +55,15 @@ describe("controlled image content pins", () => {
       .map((key, index) => [key, sha(fs.readFileSync(path.join(f.input.helperDirectory, helperNames[index]!)))])));
     expect(result).not.toHaveProperty("isolationReceiptHash"); expect(result).not.toHaveProperty("capabilities");
   });
-  it("recomputes AX Node and Guest pins after extending a Docker CLI image", () => {
+  it("recomputes Docker Node pins and excludes retired guest manifests", () => {
     const f = fixture(), docker = module.createCodexControlledImagePins(f.input);
     f.write(f.node, elf(62, "synthetic-node24"), 0o755);
-    const ax = module.createCodexControlledImagePins({ ...f.input, backend: "ax", guestPath: f.guest });
-    expect(ax.executables.node.sha256).not.toBe(docker.executables.node.sha256);
-    expect(ax.executables.guest).toEqual({ path: f.guest, sha256: sha(fs.readFileSync(f.guest)) });
-    expect(ax.executables.codex).toEqual(docker.executables.codex); expect(ax.helpers).toEqual(docker.helpers);
+    const updated = module.createCodexControlledImagePins(f.input);
+    expect(updated.executables.node.sha256).not.toBe(docker.executables.node.sha256);
+    expect(updated.executables.codex).toEqual(docker.executables.codex); expect(updated.helpers).toEqual(docker.helpers);
     expect(() => module.createCodexControlledImagePins({ ...f.input, backend: "ax" })).toThrow("invalid_image_scope");
-    expect(() => module.createCodexControlledImagePins({ ...f.input, guestPath: f.guest })).toThrow("invalid_image_scope");
+    for (const key of ["guestPath", "gitPath", "sttyPath", "pairedSession"])
+      expect(() => module.createCodexControlledImagePins({ ...f.input, [key]: true })).toThrow("invalid_image_scope");
   });
   it.each(["wrapper", "wrong-machine", "not-executable", "truncated"])("rejects %s in place of actual native ELF", kind => {
     const f = fixture();
@@ -159,14 +128,15 @@ describe("controlled image content pins", () => {
     fs.unlinkSync(filename); expect(() => module.createCodexControlledImagePins(f.input)).toThrow();
     fs.symlinkSync(f.codex, filename); expect(() => module.createCodexControlledImagePins(f.input)).toThrow("helper_outside_image_directory");
   });
-  it("writes deterministic readable metadata atomically and replaces inherited Docker pins with actual AX pins", () => {
+  it("writes deterministic readable metadata atomically and replaces stale pins on image updates", () => {
     const f = fixture(), filename = path.join(f.root, "codex-controlled-image-pins.json"), docker = module.createCodexControlledImagePins(f.input);
     module.writeCodexControlledImagePins(filename, docker);
     expect(fs.statSync(filename).mode & 0o777).toBe(0o444);
     expect(JSON.parse(fs.readFileSync(filename, "utf8"))).toEqual(docker);
-    const ax = module.createCodexControlledImagePins({ ...f.input, backend: "ax", guestPath: f.guest });
-    module.writeCodexControlledImagePins(filename, ax);
-    expect(JSON.parse(fs.readFileSync(filename, "utf8"))).toEqual(ax);
+    f.write(f.node, elf(62, "updated-node"), 0o755);
+    const updated = module.createCodexControlledImagePins(f.input);
+    module.writeCodexControlledImagePins(filename, updated);
+    expect(JSON.parse(fs.readFileSync(filename, "utf8"))).toEqual(updated);
     expect(fs.readdirSync(f.root).filter(name => name.endsWith(".tmp"))).toEqual([]);
     fs.unlinkSync(filename); fs.symlinkSync(f.codex, filename);
     expect(() => module.writeCodexControlledImagePins(filename, docker)).toThrow("unsafe_manifest_file");
@@ -179,6 +149,7 @@ describe("controlled helper image packaging", () => {
   it("preserves the default Compose entrypoint while generating native content pins after CLI installation", () => {
     const dockerfile = fs.readFileSync(new URL("../docker/runner.Dockerfile", import.meta.url), "utf8");
     for (const name of [...helperNames, "codex-controlled-image-pins.mjs"]) expect(dockerfile).toContain(`docker/${name}`);
+    expect(dockerfile).not.toContain("playwright-ax-command-bridge.mjs");
     // ax-execute loads these fixed siblings even when SOCKS/history is absent.
     const execute = fs.readFileSync(new URL("../docker/ax-execute.mjs", import.meta.url), "utf8");
     for (const match of execute.matchAll(/from "\.\/(.+\.mjs)"/g)) expect(dockerfile).toContain(`docker/${match[1]}`);
