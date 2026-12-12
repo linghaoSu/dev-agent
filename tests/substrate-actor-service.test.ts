@@ -11,6 +11,19 @@ const plan: ActorRunPlan = {
   rules: [{ http: { hostnames: ["result.example"] } }],
 };
 
+const sessionPlan = { ...plan, sessionId: "session-1" };
+const deadline = () => new SubstrateControlError("ResumeActor", 4);
+const workerAssignment = {
+  worker: { atespace: "", name: "worker-1" },
+  workerNamespace: "workers", workerPool: "pool", workerPod: "pod-1", workerPodUid: "pod-uid-1",
+};
+
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>(done => { resolve = done; });
+  return { promise, resolve };
+}
+
 function fixture() {
   let row: ActorRun | undefined;
   let actor: SubstrateActor | undefined;
@@ -60,6 +73,11 @@ function fixture() {
   };
   return { store, control, service: new SubstrateActorService(store, control),
     simulateSuspend: () => { if (actor) actor = { ...actor, status: { state: 4, assignedNode: "" } }; },
+    simulateAssigned: (worker: SubstrateActor["status"]["workerAssignment"] = workerAssignment) => {
+      if (!actor) throw new Error("missing fixture Actor");
+      actor = { ...actor, metadata: { ...actor.metadata, version: "2" },
+        status: { state: 1, assignedNode: "node-1", lastAssignedGeneration: 1, workerAssignment: worker } };
+    },
   };
 }
 
@@ -129,6 +147,137 @@ describe("Substrate Actor service", () => {
     simulateSuspend();
     assertOpening.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("Session opening changed"));
     await expect(service.openSessionActor(sessionPlan, assertOpening)).rejects.toThrow("Session opening changed");
+    expect(control.resumeActor).toHaveBeenCalledTimes(1);
+  });
+
+  it("re-enters a timed-out resume once without a concurrent attachment dispatching again", async () => {
+    const { control, service, simulateAssigned } = fixture();
+    const assigned = deferred();
+    const release = deferred();
+    const owner = vi.fn(async () => {});
+    control.resumeActor.mockImplementationOnce(async () => {
+      simulateAssigned();
+      assigned.resolve();
+      await release.promise;
+      throw deadline();
+    });
+
+    const first = service.openSessionActor(sessionPlan, owner);
+    await assigned.promise;
+    try {
+      await expect(service.openSessionActor(sessionPlan, owner)).resolves.toBeUndefined();
+      expect(control.resumeActor).toHaveBeenCalledTimes(1);
+    } finally {
+      release.resolve();
+    }
+    await expect(first).resolves.toMatchObject({ status: { state: 2, workerAssignment } });
+    expect(control.resumeActor).toHaveBeenCalledTimes(2);
+    expect(control.resumeActor.mock.calls[0]).toEqual(control.resumeActor.mock.calls[1]);
+    expect(control.createActor).toHaveBeenCalledTimes(1);
+    expect(control.createActorEgressPolicy).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not retry on a late deadline after the Actor became running", async () => {
+    const { control, service } = fixture();
+    const complete = control.resumeActor.getMockImplementation()!;
+    control.resumeActor.mockImplementationOnce(async () => {
+      await complete();
+      throw deadline();
+    });
+    await expect(service.openSessionActor(sessionPlan, async () => {})).resolves.toMatchObject({ status: { state: 2 } });
+    expect(control.resumeActor).toHaveBeenCalledTimes(1);
+  });
+
+  it("fails closed without a known worker pod UID", async () => {
+    const { control, service, simulateAssigned } = fixture();
+    control.resumeActor.mockImplementationOnce(async () => {
+      simulateAssigned({ ...workerAssignment, workerPodUid: "" });
+      throw deadline();
+    });
+    await expect(service.openSessionActor(sessionPlan, async () => {})).rejects.toThrow("DEADLINE_EXCEEDED");
+    expect(control.resumeActor).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not retry after the Worker pod or assignment changes during readback", async () => {
+    const { control, service, simulateAssigned } = fixture();
+    const readPolicy = control.getActorEgressPolicy.getMockImplementation()!;
+    control.resumeActor.mockImplementationOnce(async () => {
+      simulateAssigned();
+      control.getActorEgressPolicy.mockImplementationOnce(async () => {
+        simulateAssigned({ ...workerAssignment, workerPodUid: "other-worker-pod" });
+        return readPolicy();
+      });
+      throw deadline();
+    });
+    await expect(service.openSessionActor(sessionPlan, async () => {})).rejects.toThrow("DEADLINE_EXCEEDED");
+    expect(control.resumeActor).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses to publish a recovered Actor with a different assignment", async () => {
+    const { control, service, simulateAssigned, store } = fixture();
+    const complete = control.resumeActor.getMockImplementation()!;
+    control.resumeActor.mockImplementationOnce(async () => {
+      simulateAssigned();
+      throw deadline();
+    }).mockImplementationOnce(async () => {
+      simulateAssigned({ ...workerAssignment, workerPodUid: "other-worker-pod" });
+      return complete();
+    });
+    await expect(service.openSessionActor(sessionPlan, async () => {})).rejects.toThrow("DEADLINE_EXCEEDED");
+    expect((await store.get(sessionPlan.runId))?.progress.state).toBe("starting");
+  });
+
+  it("limits recovery to a single additional Resume after a repeated deadline", async () => {
+    const { control, service, simulateAssigned } = fixture();
+    control.resumeActor.mockImplementationOnce(async () => {
+      simulateAssigned();
+      throw deadline();
+    }).mockRejectedValueOnce(deadline());
+    const owner = async () => {};
+    await expect(service.openSessionActor(sessionPlan, owner)).rejects.toThrow("after one recovery attempt");
+    await expect(service.openSessionActor(sessionPlan, owner)).resolves.toBeUndefined();
+    expect(control.resumeActor).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not retry once the caller's opening is revoked", async () => {
+    const { control, service, simulateAssigned } = fixture();
+    let revoked = false;
+    control.resumeActor.mockImplementationOnce(async () => {
+      simulateAssigned();
+      revoked = true;
+      throw deadline();
+    });
+    await expect(service.openSessionActor(sessionPlan, async () => {
+      if (revoked) throw new Error("Session opening changed");
+    })).rejects.toThrow("Session opening changed");
+    expect(control.resumeActor).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not retry after the enclosing launch is canceled", async () => {
+    const { control, service, simulateAssigned } = fixture();
+    const abort = new AbortController();
+    control.resumeActor.mockImplementationOnce(async () => {
+      simulateAssigned();
+      abort.abort(new Error("launch canceled"));
+      throw deadline();
+    });
+    await expect(service.openSessionActor(sessionPlan, async () => {}, abort.signal)).rejects.toThrow("launch canceled");
+    expect(control.resumeActor).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a terminal cleanup authoritative if it starts after the recovery read", async () => {
+    const { control, service, simulateAssigned, store } = fixture();
+    const readPolicy = control.getActorEgressPolicy.getMockImplementation()!;
+    control.resumeActor.mockImplementationOnce(async () => {
+      simulateAssigned();
+      control.getActorEgressPolicy.mockImplementationOnce(async () => {
+        const current = (await store.get(sessionPlan.runId))!;
+        await store.compareAndSet(current.runId, current.revision, { ...current.progress, state: "cleanup" });
+        return readPolicy();
+      });
+      throw deadline();
+    });
+    await expect(service.openSessionActor(sessionPlan, async () => {})).rejects.toThrow("Session Actor opening changed");
     expect(control.resumeActor).toHaveBeenCalledTimes(1);
   });
 
