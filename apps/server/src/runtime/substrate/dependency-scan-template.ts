@@ -1,12 +1,13 @@
 import { createHash } from "node:crypto";
 import type { SubstrateActorTemplateSpec, SubstrateEgressRule } from "@ci-agent/runner/src/substrate/control.ts";
-import { DEPENDENCY_SCAN_AUDIENCE } from "@ci-agent/shared";
+import { DEPENDENCY_SCAN_AUDIENCE, type IndexScanAnalysis } from "@ci-agent/shared";
 
 export interface DependencyScanActorTemplateInput {
   atespace: string;
   workerSelector: Record<string, string>;
   resources: { cpuMillicores: number; memoryBytes: number };
   image: string;
+  analysis?: IndexScanAnalysis;
   scanOrigin: string;
   repositoryOrigin: string;
   /** Base64(username:token) for a project read_repository credential from Substrate's credential provider. */
@@ -23,10 +24,22 @@ function httpsOrigin(value: string): URL {
 }
 
 const goSymbols = { name: "go-symbols", originKey: "CI_AGENT_SCAN", audience: DEPENDENCY_SCAN_AUDIENCE };
-type SingleReadOnlyWorkload = { name: string; originKey: string; audience: string };
+type SingleReadOnlyWorkload = {
+  name: string;
+  originKey: string;
+  audience: string;
+  templateName?: string;
+  environment?: Array<{ name: string; value: string }>;
+};
 
 export function buildDependencyScanActorTemplate(input: DependencyScanActorTemplateInput) {
-  return buildReadOnlyActorTemplate(input, goSymbols);
+  if (!input.analysis) return buildReadOnlyActorTemplate(input, goSymbols);
+  return buildReadOnlyActorTemplate(input, {
+    ...goSymbols,
+    name: "index-symbols",
+    templateName: `${input.analysis}-symbols`,
+    environment: [{ name: "CI_AGENT_SCAN_ANALYSIS", value: input.analysis }],
+  });
 }
 
 export function buildReadOnlyActorTemplate(input: DependencyScanActorTemplateInput, workload: SingleReadOnlyWorkload): {
@@ -57,6 +70,7 @@ export function buildReadOnlyActorTemplate(input: DependencyScanActorTemplateInp
         { name: "GIT_SSL_CAINFO", value: `${trustPath}/roots.pem` },
         { name: workload.originKey + "_ORIGIN", value: scan.origin },
         { name: workload.originKey + "_REPOSITORY_ORIGIN", value: repository.origin },
+        ...(workload.environment ?? []),
       ],
       volumeMounts: [{ name: "trust", mountPath: trustPath }],
     }],
@@ -73,5 +87,5 @@ export function buildReadOnlyActorTemplate(input: DependencyScanActorTemplateInp
       effects: { replaceHeaders: [{ header: "Authorization", prefix: "Basic ", credentialUri: gitlabReadCredentialUri }] },
     } },
   ];
-  return { template: { ...template, metadata: { atespace, name: `ci-${workload.name}-${templateVersion}` } }, rules, templateVersion };
+  return { template: { ...template, metadata: { atespace, name: `ci-${workload.templateName ?? workload.name}-${templateVersion}` } }, rules, templateVersion };
 }

@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { pathToFileURL } from "node:url";
 import {
   GO_SCAN_INPUT_MAX_BYTES, GO_SCAN_RESULT_MAX_BYTES, parseGoDependencyScanInput, parseGoReferenceFiles,
 } from "./dependency-go-refs.ts";
@@ -19,7 +20,7 @@ function validOrigin(value) {
   return value;
 }
 
-async function readInput() {
+async function readInput(parseInput) {
   const response = await fetch(`${inputOrigin}/internal/substrate/scans/input`, {
     redirect: "error", headers: { authorization: placeholder },
     signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
@@ -32,12 +33,12 @@ async function readInput() {
     if (bytes > GO_SCAN_INPUT_MAX_BYTES) throw new Error("Dependency scan input exceeds limit");
     chunks.push(chunk);
   }
-  const input = parseGoDependencyScanInput(JSON.parse(Buffer.concat(chunks, bytes).toString("utf8")), repositoryOrigin);
+  const input = parseInput(JSON.parse(Buffer.concat(chunks, bytes).toString("utf8")), repositoryOrigin);
   if (!input) throw new Error("Invalid dependency scan input");
   return input;
 }
 
-async function scan(input, work) {
+async function prepareCheckout(input, work) {
   const checkout = join(work, "repo");
   await mkdir(checkout);
   const git = args => exec("git", [
@@ -56,6 +57,10 @@ async function scan(input, work) {
   if ((await git(["rev-parse", "--verify", "HEAD"])).stdout.trim() !== input.targetSha) {
     throw new Error("Dependency scan checkout SHA differs");
   }
+  return checkout;
+}
+
+export async function analyzeGo(input, work, checkout) {
   const request = join(work, "refs.json");
   await writeFile(request, JSON.stringify({ dir: checkout, modules: input.modules }), { flag: "wx" });
   const { stdout } = await exec("/usr/local/bin/ci-agent-goindex", ["refs", request], {
@@ -67,26 +72,31 @@ async function scan(input, work) {
   return files;
 }
 
-async function report(runId, result) {
-  const body = JSON.stringify(result);
-  if (Buffer.byteLength(body) > GO_SCAN_RESULT_MAX_BYTES) throw new Error("Dependency scan result exceeds limit");
-  const response = await fetch(`${inputOrigin}/internal/substrate/scans/${runId}/result`, {
+export async function sendReceipt(runId, resource, body, options) {
+  const response = await fetch(`${inputOrigin}/internal/substrate/scans/${runId}/${resource}`, {
     method: "PUT", redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]), body,
-    headers: { authorization: placeholder, "content-type": "application/json" },
+    headers: { authorization: placeholder, ...options },
   });
   await response.body?.cancel();
   if (!response.ok) throw new Error("Dependency scan receipt rejected");
 }
 
-try {
-  const input = await readInput();
-  const work = await mkdtemp(join(tmpdir(), "ci-go-symbols-"));
+export async function runScanner(parseInput, analyze, reportFailure) {
+  const input = await readInput(parseInput);
+  const work = await mkdtemp(join(tmpdir(), "ci-symbol-scan-"));
   try {
-    let files;
-    try { files = await scan(input, work); }
-    catch { console.error("Go dependency scan did not complete"); }
-    await report(input.runId, files
-      ? { targetSha: input.targetSha, status: "completed", files }
-      : { targetSha: input.targetSha, status: "failed" });
+    let result;
+    try { result = await analyze(input, work, await prepareCheckout(input, work), signal); }
+    catch { console.error("Dependency scan did not complete"); }
+    const body = JSON.stringify(result ?? reportFailure(input));
+    if (Buffer.byteLength(body) > GO_SCAN_RESULT_MAX_BYTES) throw new Error("Dependency scan result exceeds limit");
+    await sendReceipt(input.runId, "result", body, { "content-type": "application/json" });
   } finally { await rm(work, { recursive: true, force: true }); }
-} catch { console.error("Dependency scan could not report a result"); process.exitCode = 1; }
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+  await runScanner(parseGoDependencyScanInput,
+    async (input, work, checkout) => ({ targetSha: input.targetSha, status: "completed", files: await analyzeGo(input, work, checkout) }),
+    input => ({ targetSha: input.targetSha, status: "failed" }))
+    .catch(() => { console.error("Dependency scan could not report a result"); process.exitCode = 1; });
+}
