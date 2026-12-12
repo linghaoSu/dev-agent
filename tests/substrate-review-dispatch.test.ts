@@ -23,7 +23,7 @@ function fixture(options: { allowIssuePlan?: boolean; allowMrFixPlan?: boolean; 
     staged = input;
     return true;
   });
-  const receipts = { stageInput, gitCandidate: vi.fn<SubstrateReviewReceipts["gitCandidate"]>(), stagedInput: vi.fn(async () => staged), result: vi.fn(async (): Promise<SubstrateReviewResult> => approval) };
+  const receipts = { stageInput, gitCandidate: vi.fn<SubstrateReviewReceipts["gitCandidate"]>(), stagedInput: vi.fn(async () => staged), result: vi.fn(async (): Promise<SubstrateReviewResult | undefined> => approval) };
   const gitlab = {
     getMergeRequest: vi.fn(async () => liveMr),
     getProject: vi.fn(async () => ({ id: project.id, path_with_namespace: project.pathWithNamespace, default_branch: "main" })),
@@ -56,6 +56,19 @@ describe("opt-in native Substrate review dispatcher", () => {
     await expect(review()).resolves.toEqual(approval);
     expect(prompt).toHaveBeenCalledTimes(1);
     expect(start).not.toHaveBeenCalled();
+  });
+
+  it("supplies a live review claim guard to Actor recovery", async () => {
+    const { receipts, start, review } = fixture();
+    receipts.result.mockResolvedValueOnce(undefined);
+    start.mockImplementationOnce(async (_plan, _signal, assertOwner: () => Promise<void>) => {
+      await assertOwner();
+      receipts.stagedInput.mockResolvedValueOnce(undefined);
+      await assertOwner();
+    });
+
+    await expect(review()).rejects.toThrow("Substrate review cannot start without its active task claim");
+    expect(start).toHaveBeenCalledTimes(1);
   });
 
   it("admits configured Claude reviews while retaining Codex-only updated reviews and plans", () => {

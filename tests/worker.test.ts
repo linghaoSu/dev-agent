@@ -2448,7 +2448,7 @@ describe("Worker", () => {
       expect(start).toHaveBeenCalledTimes(1);
       expect(start).toHaveBeenCalledWith(expect.objectContaining({
         runId: task.id, taskId: task.id, targetSha: headSha, actorTemplate: { atespace: "ci", name: "codex" },
-      }), expect.any(AbortSignal));
+      }), expect.any(AbortSignal), expect.any(Function));
       const artifact = await store.getMergeRequestPlanArtifactForTask(task.id);
       expect(artifact).toMatchObject({ approvalStatus: "PENDING", headSha, taskId: task.id });
       expect(artifact?.implementationTaskId).toBeUndefined();

@@ -234,10 +234,12 @@ export class SubstrateReviewDispatcher {
       if (prior?.progress.state === "cleanup" || prior?.progress.state === "released") throw new Error("Substrate review Actor was released without a result");
       if (prior?.progress.state !== "running") {
         plan ??= { ...await this.deps.plan(task, prior, signal), taskId: task.id, runId, targetSha: staged.targetSha };
-        await assertClaim();
-        if (!await receipts.stagedInput(task.id, runOwner, runId)) throw new Error("Substrate review cannot start without its active task claim");
-        try { await actors.start(plan, signal); }
-        catch (error) { if (!(error instanceof SubstrateControlError) || !RETRYABLE_CONTROL_ERRORS.has(error.code)) throw error; }
+        try {
+          await actors.start(plan, signal, async () => {
+            await assertClaim();
+            if (!await receipts.stagedInput(task.id, runOwner, runId)) throw new Error("Substrate review cannot start without its active task claim");
+          });
+        } catch (error) { if (!(error instanceof SubstrateControlError) || !RETRYABLE_CONTROL_ERRORS.has(error.code)) throw error; }
       }
       await delay(1000, undefined, { signal });
     }
