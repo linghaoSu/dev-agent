@@ -37,6 +37,7 @@ describe("Substrate v1.0.1 Control API over gRPC", () => {
   let currentTag: SubstrateTag | undefined;
   let policyBlocked: boolean;
   let unconfirmedPolicy: boolean;
+  let reassignDuringRotation: boolean;
   const calls = vi.fn();
   const deleted = vi.fn();
   const service = loadSubstrateControlServiceDefinition();
@@ -47,6 +48,7 @@ describe("Substrate v1.0.1 Control API over gRPC", () => {
     currentTag = undefined;
     policyBlocked = false;
     unconfirmedPolicy = false;
+    reassignDuringRotation = false;
     calls.mockReset();
     deleted.mockReset();
     server = new grpc.Server();
@@ -69,6 +71,20 @@ describe("Substrate v1.0.1 Control API over gRPC", () => {
         if (policyBlocked) return done({ code: grpc.status.PERMISSION_DENIED });
         if (unconfirmedPolicy) return done(null, { metadata: { ...policyRef, uid: "", version: "0" }, rules });
         currentPolicy = policy;
+        done(null, currentPolicy);
+      },
+      UpdateActorEgressPolicy: (
+        call: grpc.ServerUnaryCall<{ actor: typeof ref; egressPolicy: typeof policy }, typeof policy>,
+        done: grpc.sendUnaryData<typeof policy>,
+      ) => {
+        calls("replace-policy", call.request);
+        const replacement = call.request.egressPolicy;
+        if (replacement.metadata.uid !== currentPolicy?.metadata.uid ||
+            replacement.metadata.version !== currentPolicy?.metadata.version) return done({ code: grpc.status.ABORTED });
+        currentPolicy = { ...replacement, metadata: { ...replacement.metadata,
+          version: String(BigInt(replacement.metadata.version) + 1n) } };
+        if (reassignDuringRotation) currentActor = { ...actor,
+          status: { state: 1, assignedNode: "node-reassignment" } };
         done(null, currentPolicy);
       },
       GetActorEgressPolicy: (call: grpc.ServerUnaryCall<unknown, typeof policy>, done: grpc.sendUnaryData<typeof policy>) => {
@@ -135,7 +151,7 @@ describe("Substrate v1.0.1 Control API over gRPC", () => {
   it("uses the released request paths and DeleteOptions wire fields", () => {
     // substrate v1.0.1 DeleteActorRequest: actor=1; options=2 with version=1 and uid=2.
     const methods = Object.values(service);
-    for (const rpc of ["GetActor", "CreateActor", "CreateActorEgressPolicy", "GetActorEgressPolicy", "ResumeActor", "SuspendActor", "DeleteActor", "CreateTag", "GetTag", "DeleteTag"]) {
+    for (const rpc of ["GetActor", "CreateActor", "CreateActorEgressPolicy", "GetActorEgressPolicy", "UpdateActorEgressPolicy", "ResumeActor", "SuspendActor", "DeleteActor", "CreateTag", "GetTag", "DeleteTag"]) {
       expect(methods.some(method => method.path === `${pathPrefix}${rpc}`)).toBe(true);
     }
     const method = methods.find(method => method.path === `${pathPrefix}DeleteActor`)!;
@@ -158,6 +174,40 @@ describe("Substrate v1.0.1 Control API over gRPC", () => {
     }]);
     expect(calls).toHaveBeenNthCalledWith(6, "resume", { actor: ref });
     expect(calls).toHaveBeenNthCalledWith(7, "get-policy", { actor: ref, name: "default" });
+  });
+
+  it("replaces the default policy using the wire UID/version on the same suspended Actor", async () => {
+    currentActor = { ...actor, status: { state: 4, assignedNode: "" } };
+    currentPolicy = policy;
+    const rotated = [{ https: { ...rules[0]!.https, effects: { replaceHeaders: [{ header: "authorization",
+      prefix: "Bearer ", actorJwt: { audiences: ["ci-results-next"], expirationSeconds: "300" } }] } } }];
+
+    await expect(client.replaceSuspendedActorEgressPolicy(metadata, policy.metadata, rotated))
+      .resolves.toMatchObject({ metadata: { ...policy.metadata, version: "2" }, rules: rotated });
+    expect(calls.mock.calls.map(([operation]) => operation)).toEqual(["get", "replace-policy", "get"]);
+    expect(calls.mock.calls[1]).toMatchObject(["replace-policy", {
+      actor: ref, egressPolicy: { metadata: policy.metadata, rules: rotated },
+    }]);
+    await expect(client.replaceSuspendedActorEgressPolicy(metadata, policy.metadata, rotated))
+      .rejects.toMatchObject({ code: grpc.status.ABORTED });
+    expect(currentPolicy?.metadata.version).toBe("2");
+  });
+
+  it("denies a stale Actor revision or an assignment before and after rotation", async () => {
+    currentActor = { ...actor, status: { state: 4, assignedNode: "" } };
+    currentPolicy = policy;
+    await expect(client.replaceSuspendedActorEgressPolicy({ ...metadata, version: "1" }, policy.metadata, []))
+      .rejects.toThrow("same suspended Actor");
+    currentActor = { ...actor, status: { state: 2, assignedNode: "node-live" } };
+    await expect(client.replaceSuspendedActorEgressPolicy(metadata, policy.metadata, []))
+      .rejects.toThrow("same suspended Actor");
+    expect(calls.mock.calls.map(([operation]) => operation)).toEqual(["get", "get"]);
+
+    currentActor = { ...actor, status: { state: 4, assignedNode: "" } };
+    reassignDuringRotation = true;
+    await expect(client.replaceSuspendedActorEgressPolicy(metadata, policy.metadata, []))
+      .rejects.toThrow("same suspended Actor");
+    expect(calls.mock.calls.map(([operation]) => operation)).toEqual(["get", "get", "get", "replace-policy", "get"]);
   });
 
   it("never resumes the actor when policy creation fails", async () => {

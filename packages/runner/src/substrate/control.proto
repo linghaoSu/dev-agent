@@ -11,6 +11,7 @@ service Control {
   rpc GetActor(GetActorRequest) returns (Actor);
   rpc CreateActorEgressPolicy(CreateActorEgressPolicyRequest) returns (EgressPolicy);
   rpc GetActorEgressPolicy(GetActorEgressPolicyRequest) returns (EgressPolicy);
+  rpc UpdateActorEgressPolicy(UpdateActorEgressPolicyRequest) returns (EgressPolicy);
   rpc ResumeActor(ResumeActorRequest) returns (ResumeActorResponse);
   rpc SuspendActor(SuspendActorRequest) returns (SuspendActorResponse);
   rpc CreateTag(CreateTagRequest) returns (Tag);
@@ -114,6 +115,7 @@ message DeleteActorTemplateRequest { ObjectRef actor_template = 1; DeleteOptions
 message CreateActorRequest { Actor actor = 1; }
 message GetActorRequest { ObjectRef actor = 1; }
 message CreateActorEgressPolicyRequest { ObjectRef actor = 1; EgressPolicy egress_policy = 2; }
+message UpdateActorEgressPolicyRequest { ObjectRef actor = 1; EgressPolicy egress_policy = 2; }
 message GetActorEgressPolicyRequest { ObjectRef actor = 1; string name = 2; }
 message ResumeActorRequest { ObjectRef actor = 1; }
 message ResumeActorResponse { Actor actor = 1; bool resumed = 2; }
