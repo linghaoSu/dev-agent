@@ -6,7 +6,7 @@ const props = defineProps<{ language: 'en' | 'zh' }>()
 
 const content = {
   en: {
-    title: 'Review views, terminal sessions, and AX',
+    title: 'Review views, terminal sessions, and Substrate',
     items: [
       {
         title: 'Review across revisions',
@@ -21,15 +21,15 @@ const content = {
         path: '/guide/session',
       },
       {
-        title: 'AX runtime progress',
-        detail: 'The source includes pinned project workspaces and isolated task inputs. Project-level task routing, read-only questions, and live hover-cache reuse have separate acceptance work.',
-        label: 'AX roadmap',
-        path: '/roadmap',
+        title: 'Substrate runtime progress',
+        detail: 'Check which workflows are enabled, how the server verifies results, and when a suspended Actor can be reused.',
+        label: 'Runtime guide',
+        path: '/development/runtime',
       },
     ],
   },
   zh: {
-    title: '审查视图、终端会话与 AX',
+    title: '审查视图、终端会话与 Substrate',
     items: [
       {
         title: '跨提交查看审查',
@@ -44,10 +44,10 @@ const content = {
         path: '/guide/session',
       },
       {
-        title: 'AX 运行时进度',
-        detail: '源码已包含固定提交工作区和隔离任务输入。项目级任务接线、只读问答和真实悬停缓存复用各有独立验收项。',
-        label: 'AX 路线图',
-        path: '/roadmap',
+        title: 'Substrate 运行时进度',
+        detail: '了解可启用的流程、服务端如何验证结果，以及挂起的 Actor 何时可以复用。',
+        label: '运行时指南',
+        path: '/development/runtime',
       },
     ],
   },

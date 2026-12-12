@@ -16,6 +16,9 @@ export const REVIEW_VIEW_TRIGGER = "MR_REVIEW_VIEW";
 /** §18.8.5: a review view's hover-type task, nested under the review like the view task. */
 export const REVIEW_VIEW_HOVER_TRIGGER = "MR_REVIEW_VIEW_HOVER";
 
+/** Task kinds that may appear beneath a review or as a filtered row of their own. */
+export const REVIEW_VIEW_CHILD_TRIGGERS = [REVIEW_VIEW_TRIGGER, REVIEW_VIEW_HOVER_TRIGGER, "MR_REVIEW_VIEW_COMPARE"] as const;
+
 export interface TaskGroupKeyFields {
   id: string;
   project: { id: number };
@@ -154,6 +157,8 @@ export interface TaskGroupSummary<T extends Task = Task> {
   webUrl?: string;
   /** Rows matching the filter. Review-view tasks are not rows. */
   taskCount: number;
+  /** A single-run MR or issue has more visible entries. Absent if the page cannot tell. */
+  expandable?: boolean;
   /** `createdAt` of the newest matching row. */
   lastActivityAt: string;
   latestTask: T;

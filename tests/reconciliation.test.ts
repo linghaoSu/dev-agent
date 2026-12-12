@@ -155,7 +155,7 @@ describe("startup lifecycle reconciliation", () => {
     }));
   });
 
-  it("keeps artifact destinations managed after ARTIFACT_ROOT is removed", async () => {
+  it("continues to reject retired design source mounts on retained containers", async () => {
     const store = new InMemoryStore();
     await store.upsertMergeRequestLifecycle({
       projectId: 123,
@@ -171,7 +171,6 @@ describe("startup lifecycle reconciliation", () => {
       ensurePersistentContainer: vi.fn(async () => "ci-agent-mr-123-45"),
     } as unknown as DockerAgentRunner;
 
-    // Feature turned off after retained containers were created with the mounts.
     await reconcileOpenMergeRequestLifecycles({ store, runner, config: createConfig() });
 
     const options = (runner.ensurePersistentContainer as ReturnType<typeof vi.fn>).mock.calls[0]![0];
@@ -182,44 +181,6 @@ describe("startup lifecycle reconciliation", () => {
     expect(options.managedMountDestinations).toEqual(expect.arrayContaining([
       "/run/ci-agent/artifact-caps",
       "/run/ci-agent/artifact-blobs",
-    ]));
-  });
-
-  it("expects the artifact mounts so a pre-mount retained container is recreated", async () => {
-    const store = new InMemoryStore();
-    await store.upsertMergeRequestLifecycle({
-      projectId: 123,
-      mergeRequestIid: 45,
-      containerId: "ci-agent-mr-123-45",
-      workspacePath: "/tmp/ci-agent/123-mr-45",
-      headSha: "sha-1",
-      status: "OPEN",
-    });
-    const runner = {
-      // enforce 下对账先读标签；读不到会按设计 fail closed 跳过，这里给一个无凭证标签的可读结果。
-      containerLaunch: vi.fn(async () => ({ image: "runner:latest", running: true })),
-      ensurePersistentContainer: vi.fn(async () => "ci-agent-mr-123-45"),
-    } as unknown as DockerAgentRunner;
-
-    await reconcileOpenMergeRequestLifecycles({
-      store,
-      runner,
-      config: { ...createConfig(), artifactRoot: "/opt/fe-agent/artifacts" },
-    });
-
-    // Startup recovery may be the first thing to touch a container created
-    // before the blob store was mounted; without these in the expected set it
-    // would be reused and a resumed session would get unopenable pin paths.
-    const options = (runner.ensurePersistentContainer as ReturnType<typeof vi.fn>).mock.calls[0]![0];
-    expect(options.volumeMounts).toEqual(expect.arrayContaining([
-      {
-        source: "/opt/fe-agent/artifacts/private-task-caps",
-        destination: "/run/ci-agent/artifact-caps",
-      },
-      {
-        source: "/opt/fe-agent/artifacts/blobs",
-        destination: "/run/ci-agent/artifact-blobs",
-      },
     ]));
   });
 
@@ -578,7 +539,7 @@ describe("startup lifecycle reconciliation", () => {
     });
 
     expect(runner.ensurePersistentContainer).toHaveBeenCalledWith(
-      // Artifact destinations are always managed so removing ARTIFACT_ROOT
+      // The retired design source destinations remain managed so existing mounts
       // forces a recreate rather than leaving design access on an old container.
       expect.objectContaining({
         managedMountDestinations: [
@@ -1237,6 +1198,31 @@ describe("startup lifecycle reconciliation credential labels", () => {
  * behind it never started.
  */
 describe("process claim reclaim sweep", () => {
+  it("keeps task re-enqueue independent of a failing optional Substrate cleanup", async () => {
+    vi.useFakeTimers();
+    const unavailable = new Error("Substrate API unavailable");
+    const reapSubstrateActorRuns = vi.fn<() => Promise<void>>().mockRejectedValueOnce(unavailable).mockResolvedValue(undefined);
+    const enqueue = vi.fn(async () => undefined);
+    const onError = vi.fn();
+    const stop = startProcessTaskReclaim({
+      store: { listRecoverableProcessTasks: async () => [{ id: "expired-task" } as Task] },
+      queue: { enqueue },
+      reapSubstrateActorRuns,
+      onError,
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(PROCESS_RECLAIM_INTERVAL_MS);
+      expect(enqueue).toHaveBeenCalledWith("expired-task", { delayMs: 0 });
+      expect(onError).toHaveBeenCalledWith(unavailable);
+      await vi.advanceTimersByTimeAsync(PROCESS_RECLAIM_INTERVAL_MS);
+      expect(reapSubstrateActorRuns).toHaveBeenCalledTimes(2);
+      expect(enqueue).toHaveBeenCalledTimes(2);
+    } finally {
+      await stop();
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps re-enqueueing expired claims for the life of the process", async () => {
     vi.useFakeTimers();
     try {

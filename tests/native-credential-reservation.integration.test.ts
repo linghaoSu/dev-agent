@@ -1,0 +1,181 @@
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { randomUUID } from "node:crypto";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { createNativeCodexModelAuthorization } from "../apps/server/src/agents/codex/native-oauth-gateway.ts";
+import { writeCredentialMaterial } from "../apps/server/src/credential-storage.ts";
+import { PrismaTaskStore } from "../apps/server/src/prisma-store.ts";
+import { createDockerCredentialProbeOwner, createDockerSessionCredentialOwner } from "../apps/server/src/runtime/docker/credential-reservation.ts";
+import { createDockerMrWorkspaceFence } from "../apps/server/src/runtime/docker/mr-workspace-fence.ts";
+import { deriveTestDatabaseUrl, requireSafeTestDatabaseUrl, resetPrismaDatabase, truncateAllTables } from "./helpers/test-database.ts";
+
+const integration = process.env.TEST_DATABASE_URL ? describe : describe.skip;
+type PrismaClient = Parameters<typeof createDockerSessionCredentialOwner>[0];
+integration("Native credential ownership in PostgreSQL", () => {
+  let first: PrismaClient;
+  let second: PrismaClient;
+  let root: string;
+  let databaseUrl: string;
+  beforeAll(async () => {
+    databaseUrl = deriveTestDatabaseUrl(requireSafeTestDatabaseUrl(), "native_reservation");
+    await resetPrismaDatabase(databaseUrl);
+  }, 60_000);
+
+  beforeEach(async () => {
+    root = await mkdtemp(path.join(tmpdir(), "native-refresh-"));
+    const modulePath = "../apps/server/node_modules/@prisma/client/index.js";
+    const { PrismaClient } = await import(modulePath);
+    first = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
+    second = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
+    await truncateAllTables(first);
+  });
+  afterEach(async () => {
+    vi.unstubAllGlobals();
+    await Promise.all([first?.$disconnect(), second?.$disconnect(), rm(root, { recursive: true, force: true })]);
+  });
+
+  async function claimed(owner: string, mrIid?: number) {
+    const store = new PrismaTaskStore(first);
+    const task = await store.createTask({ trigger: "SLASH_REVIEW", agent: "codex", project: { id: 1, pathWithNamespace: "test/docker" },
+      ...(mrIid ? { mergeRequest: { iid: mrIid, sourceBranch: "feature", targetBranch: "main" } } : {}),
+      payload: { providerResolved: { actual: "default", nativeMethod: "oauth" } }, dedupeSuffix: owner });
+    await store.claimProcessTask({ taskId: task.id, runOwner: owner, now: new Date().toISOString(),
+      claimUntil: new Date(Date.now() + 60_000).toISOString(), workerPhase: "EXECUTING" });
+    return { store, task, owner };
+  }
+
+  it("assigns AX to rows written before and by clients unaware of the discriminator", async () => {
+    const migration = await readFile(new URL(
+      "../apps/server/prisma/migrations/20261205201500_credential_reservation_backend/migration.sql", import.meta.url,
+    ), "utf8");
+    const insertLegacyRow = (tx: Pick<PrismaClient, "$executeRaw">, key: string) => tx.$executeRaw`
+      INSERT INTO "AxCredentialReservation" (key, token, "taskId", "attemptId", "updatedAt")
+      VALUES (${key}, ${randomUUID()}, 'legacy', 'legacy-agent', CURRENT_TIMESTAMP)`;
+    await first.$transaction(async tx => {
+      // Keep the schema round-trip in this isolated transaction. A failure rolls it back.
+      await tx.$executeRaw`ALTER TABLE "AxCredentialReservation" DROP COLUMN backend`;
+      await insertLegacyRow(tx, "pre-migration");
+      await tx.$executeRawUnsafe(migration);
+      await insertLegacyRow(tx, "old-client");
+      expect(await tx.axCredentialReservation.findMany({ select: { backend: true }, orderBy: { key: "asc" } }))
+        .toEqual([{ backend: "ax" }, { backend: "ax" }]);
+    });
+  });
+
+  it("only releases the exact unbound console probe and leaves a later attempt occupied", async () => {
+    const claim = { credentialId: "shared", taskId: "probe", engineId: "fixture-engine" };
+    const reserve = createDockerCredentialProbeOwner(first);
+    const elsewhere = createDockerCredentialProbeOwner(second);
+    const original = await reserve({ ...claim, attemptId: "first" }, 60_000);
+    await expect(elsewhere({ ...claim, attemptId: "second" }, 60_000))
+      .rejects.toMatchObject({ code: "credential_in_use", statusCode: 409 });
+    await expect(original.releaseUnbound()).resolves.toBe(true);
+    const successor = await elsewhere({ ...claim, attemptId: "second" }, 60_000);
+    await expect(original.releaseUnbound()).resolves.toBe(false);
+    await expect(reserve({ ...claim, attemptId: "third" }, 60_000))
+      .rejects.toMatchObject({ code: "credential_in_use", statusCode: 409 });
+    await expect(successor.releaseUnbound()).resolves.toBe(true);
+  });
+
+  it("binds a Docker native credential only while the signed-in owner matches the Session opening", async () => {
+    const { store, task } = await claimed("docker-session-opening");
+    const session = await store.createSession(task.id, "codex", "opening", new Date(Date.now() + 60_000).toISOString());
+    await store.bindSessionUser(task.id, 7, "alice");
+    const claim = { taskId: task.id, sessionId: session.id, sessionCreatedAt: session.createdAt,
+      credentialId: "shared", attemptId: "docker-session-attempt", engineId: "fixture-engine", gitlabUserId: 7 };
+    const reserve = createDockerSessionCredentialOwner(first);
+    const identity = { containerId: "a".repeat(64), imageId: `sha256:${"b".repeat(64)}` };
+    await expect(reserve({ ...claim, gitlabUserId: 8 })).rejects.toThrow("session has closed");
+    const owner = await reserve(claim);
+    // Change the persisted attribution between reservation and bind using a second database client.
+    await second.agentSession.update({ where: { id: session.id }, data: { gitlabUserId: 8 } });
+    await expect(owner.bind(identity)).resolves.toBe(false);
+    await expect(owner.releaseUnbound()).resolves.toBe(true);
+    const current = await createDockerSessionCredentialOwner(second)({ ...claim, gitlabUserId: 8 });
+    await expect(current.bind(identity)).resolves.toBe(true);
+    const remove = vi.fn(async () => true);
+    await expect(current.retire(identity, remove)).resolves.toBe(true);
+    expect(remove).toHaveBeenCalledTimes(1);
+    expect(remove).toHaveBeenCalledWith(claim.engineId, identity.containerId);
+  });
+
+  it("fences a gateway Docker terminal across replicas without locking its shared native OAuth refresh", async () => {
+    const { store, task } = await claimed("docker-gateway-session", 71);
+    const worker = await claimed("docker-gateway-worker", 71);
+    const credential = await store.createCredential({ agent: "codex", method: "oauth", label: "fixture", ownerGitlabUserId: 8, ownerUsername: "bob" });
+    const session = await store.createSession(task.id, "codex", "opening", new Date(Date.now() + 60_000).toISOString());
+    await store.bindSessionUser(task.id, 7, "alice");
+    const owner = await createDockerSessionCredentialOwner(first)({ taskId: task.id, sessionId: session.id,
+      sessionCreatedAt: session.createdAt, credentialId: credential.id, attemptId: "gateway-session", engineId: "fixture-engine",
+      gitlabUserId: 7, workspaceOnly: true });
+    const identity = { containerId: "a".repeat(64), imageId: `sha256:${"b".repeat(64)}` };
+    const fence = createDockerMrWorkspaceFence(second);
+    const firstWorker = await fence(worker.task, worker.owner);
+    expect(firstWorker).toBeDefined();
+    await expect(owner.bind(identity, true)).rejects.toThrow("Merge request is busy");
+    await firstWorker!();
+    await expect(owner.bind(identity, true)).resolves.toBe(true);
+    await expect(owner.ownsBoundSession?.(identity)).resolves.toBe(true);
+    await expect(owner.renewBoundSession?.(identity)).resolves.toBe(true);
+    await expect(fence(worker.task, worker.owner)).resolves.toBeUndefined();
+    const probe = await createDockerCredentialProbeOwner(second)({
+      credentialId: credential.id, taskId: randomUUID(), attemptId: randomUUID(), engineId: "fixture-engine",
+    }, 60_000);
+    await expect(probe.releaseUnbound()).resolves.toBe(true);
+    await expect(owner.retire(identity, async () => true)).resolves.toBe(true);
+    const nextWorker = await fence(worker.task, worker.owner);
+    expect(nextWorker).toBeDefined();
+    await nextWorker!();
+  });
+
+  it("exchanges the same expired Codex OAuth generation once across gateway replicas", async () => {
+    const store = new PrismaTaskStore(first);
+    const credential = await store.createCredential({
+      agent: "codex", method: "oauth", label: "fixture", ownerGitlabUserId: 7, ownerUsername: "alice",
+    });
+    const config = { credentialsRoot: root };
+    const directory = path.join(root, credential.id);
+    const jwt = (lifetimeSeconds: number) => {
+      const exp = Math.floor(Date.now() / 1000) + lifetimeSeconds;
+      return `fixture.${Buffer.from(JSON.stringify({ exp })).toString("base64url")}.signature`;
+    };
+    await writeCredentialMaterial(directory, "codex", "json", JSON.stringify({
+      auth_mode: "chatgpt",
+      tokens: { access_token: jwt(-60), refresh_token: "fixture-refresh-original", account_id: "fixture-workspace" },
+    }));
+    const replacement = jwt(300);
+    let allowRefresh!: () => void;
+    const responseGate = new Promise<void>(resolve => { allowRefresh = resolve; });
+    const fetcher = vi.fn<typeof fetch>(async () => {
+      await responseGate;
+      return Response.json({ access_token: replacement, refresh_token: "fixture-refresh-rotated" });
+    });
+    const authorize = createNativeCodexModelAuthorization({ config, store, db: first, fetcher });
+    const authorizeElsewhere = createNativeCodexModelAuthorization({ config, store: new PrismaTaskStore(second), db: second, fetcher });
+    const original = authorize(credential);
+    let concurrent: ReturnType<typeof authorize> | undefined;
+    try {
+      await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1), { timeout: 4_000 });
+      concurrent = authorizeElsewhere(credential);
+      await vi.waitFor(async () => {
+        const [row] = await first.$queryRaw<Array<{ waiting: boolean }>>`SELECT EXISTS (
+          SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'
+            AND query LIKE 'INSERT INTO %AxCredentialReservation%' AND cardinality(pg_blocking_pids(pid)) > 0
+        ) AS waiting`;
+        expect(row?.waiting).toBe(true);
+      }, { timeout: 4_000 });
+      allowRefresh();
+      const refreshed = { bearer: replacement, accountId: "fixture-workspace" };
+      await expect(Promise.all([original, concurrent])).resolves.toEqual([refreshed, refreshed]);
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      const [, init] = fetcher.mock.calls[0]!;
+      expect(JSON.parse(String(init?.body))).toMatchObject({ grant_type: "refresh_token", refresh_token: "fixture-refresh-original" });
+      expect(await store.getCredential(credential.id)).toMatchObject({ id: credential.id, fingerprint: expect.any(String) });
+      expect(await first.axCredentialReservation.count()).toBe(0);
+    } finally {
+      allowRefresh();
+      await Promise.allSettled([original, concurrent]);
+    }
+  }, 15_000);
+});

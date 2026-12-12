@@ -1,6 +1,6 @@
 import type { Task } from "@ci-agent/shared";
 import type { PrismaClient } from "@prisma/client";
-import { DOCKER_LIVE_QUESTION_EXECUTION_KEY, DOCKER_LIVE_QUESTION_KEY, DOCKER_LIVE_TURN_APPROVAL_KEY, readAxLiveQuestionRequest } from "../../review-question/public-task.ts";
+import { DOCKER_LIVE_QUESTION_EXECUTION_KEY, DOCKER_LIVE_QUESTION_KEY, DOCKER_LIVE_TURN_APPROVAL_KEY, readApprovedTurnRequest } from "../../review-question/public-task.ts";
 import { dockerSessionWorkspaceKey } from "./mr-workspace-fence.ts";
 import { nativeCredentialKey } from "../native-credential-key.ts";
 import type { rootedDockerTurn } from "./live-question-note.ts";
@@ -18,7 +18,7 @@ export interface DockerLiveQuestionPin {
 
 export function readDockerLiveQuestionPin(task: Task): DockerLiveQuestionPin | undefined {
   if (task.privateReviewQuestion || task.trigger !== "SESSION_ASK" || task.agent !== "codex" || task.command?.kind !== "ask") return;
-  const request = readAxLiveQuestionRequest(task.command.message);
+  const request = readApprovedTurnRequest(task.command.message);
   const pin = (task.payload as Record<string, unknown> | undefined)?.[DOCKER_LIVE_QUESTION_KEY] as Partial<DockerLiveQuestionPin> | undefined;
   if (!request || pin?.approvalId !== request.turnId || typeof pin.sourceTaskId !== "string" || !pin.sourceTaskId ||
       typeof pin.sessionId !== "string" || !pin.sessionId || typeof pin.credentialId !== "string" || !pin.credentialId ||

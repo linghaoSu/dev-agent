@@ -12,11 +12,7 @@ const { renderToStaticMarkup } = require("../apps/web/node_modules/react-dom/ser
 
 function task(patch: Partial<Task> = {}): Task {
   return { id: "task", agent: "codex", status: "COMPLETED", project: { id: 1, path: "project" },
-    createdAt: "2026-10-04T00:00:00Z", runnerExecution: { backend: "ax", phase: "exited", revision: 1,
-      offsets: { stdout: 0, stderr: 0 }, exitCode: 0,
-      execution: { task: { name: "saved-route", atespace: "test" }, executionId: "execution",
-        requestHash: "a".repeat(64), requestPath: "/input/request.json", directory: "/execution" } },
-    ...patch } as Task;
+    createdAt: "2026-10-04T00:00:00Z", ...patch } as Task;
 }
 
 function detail(value: Task, session?: TaskDetail["session"]): TaskDetail {
@@ -31,16 +27,15 @@ function render(selectedTask: Task, value: TaskDetail, currentUsername = "owner"
 
 const session = { id: "current-session", status: "OPEN" as const, expiresAt: "2030-01-01T00:00:00Z", gitlabUsername: "owner" };
 
-describe("AX console task sessions", () => {
-  it("uses the fresh detail task to expose the AX entry when the task list lags", () => {
-    expect(render(task({ status: "RUNNING" }), detail(task()))).toContain("开启会话");
-    expect(render(task(), detail(task({ status: "RUNNING" })))).not.toContain(">开启会话<");
-  });
+function nativeDetail(value: Task, session?: TaskDetail["session"]): TaskDetail {
+  return { ...detail(value, session), sessionTerminalOpen: true };
+}
 
-  it.each(["prepared", "running", "unconfirmed"] as const)("does not offer open for a %s execution", (phase) => {
-    const value = task();
-    value.runnerExecution = { ...value.runnerExecution!, phase };
-    expect(render(value, detail(value))).not.toContain(">开启会话<");
+describe("console task sessions", () => {
+  it("shows native controls only with server confirmation for the selected task", () => {
+    expect(render(task({ status: "RUNNING" }), nativeDetail(task()))).toContain(">开启会话<");
+    expect(render(task(), detail(task()))).not.toContain(">开启会话<");
+    expect(render(task(), nativeDetail(task({ id: "another" })))).not.toContain(">开启会话<");
   });
 
   it("keeps Docker opening and reopening on the existing slash-command flow", () => {
@@ -54,26 +49,18 @@ describe("AX console task sessions", () => {
     expect(html).not.toContain("过期");
   });
 
-  it.each([
-    { status: "SUPERSEDED" as const }, { status: "BLOCKED_AUTH" as const },
-    { trigger: "SESSION_OPEN" as const }, { runOwner: "ax-retirement-owner" },
-  ])("does not advertise an ineligible AX entry: %j", (patch) => {
-    const value = task(patch);
-    expect(render(value, detail(value))).not.toContain(">开启会话<");
-  });
-
   it("offers close for the current open session and reopen after closing", () => {
-    const open = render(task(), detail(task(), session));
+    const open = render(task(), nativeDetail(task(), session));
     expect(open).toContain("关闭会话");
     expect(open).toContain(`会话最晚于 ${formatTimestamp(session.expiresAt)} 到期。GitLab 登录凭证可能更早到期。`);
-    const closed = render(task(), detail(task(), { ...session, status: "CLOSED" }));
+    const closed = render(task(), nativeDetail(task(), { ...session, status: "CLOSED" }));
     expect(closed).toContain("重新开启会话");
     expect(closed).not.toContain(formatTimestamp(session.expiresAt));
     expect(closed).not.toContain("过期");
   });
 
   it("asks for refresh when a still-open session passes its upper bound", () => {
-    const html = render(task(), detail(task(), { ...session, expiresAt: "2000-01-01T00:00:00Z" }));
+    const html = render(task(), nativeDetail(task(), { ...session, expiresAt: "2000-01-01T00:00:00Z" }));
     expect(html).toContain("会话时限已到，请刷新确认状态。");
     expect(html).not.toContain("会话已关闭");
   });
@@ -85,14 +72,14 @@ describe("AX console task sessions", () => {
   });
 
   it("does not expose an old task's session while the next task detail is loading", () => {
-    const html = render(task({ id: "next-task" }), detail(task(), session));
+    const html = render(task({ id: "next-task" }), nativeDetail(task(), session));
     expect(html).not.toContain("关闭会话");
     expect(html).not.toContain("@owner");
     expect(html).not.toContain("生成 CLI / iTerm 令牌");
   });
 
   it("disables close when the observed session belongs to another logged-in user", () => {
-    const html = render(task(), detail(task(), session), "other-user");
+    const html = render(task(), nativeDetail(task(), session), "other-user");
     expect(html).toMatch(/<button[^>]+disabled=""[^>]+title="只能关闭当前登录用户的会话"[^>]*>关闭会话<\/button>/);
   });
 });

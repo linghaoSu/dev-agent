@@ -130,34 +130,14 @@ describe("proxy task token service", () => {
     expect(await service.resolve(issued.token)).toBeUndefined();
   });
 
-  it("keeps an authorized AX model token past the original OAuth deadline and denies revoked or stale authorization", async () => {
-    let now = new Date();
-    const store = new InMemoryStore();
-    const session = await store.createSession("scoped-session-task", "codex", undefined, new Date(now.getTime() + 120_000).toISOString());
-    await store.bindSessionUser("scoped-session-task", 7, "alice");
-    const authorizeAxSession = vi.fn(async () => true);
-    const scoped = createProxyTaskTokenService(store, { now: () => now, authorizeAxSession });
-    const legacy = createProxyTaskTokenService(store, { now: () => now });
-    const scope = { id: session.id, gitlabUserId: 7, accessTokenExpiresAt: new Date(now.getTime() + 30_000).toISOString() };
-    const token = await scoped.issue({ taskId: "scoped-session-task", credentialId: "model",
-      session: { ...scope, renewableOAuth: true } });
-    const oldToken = await scoped.issue({ taskId: "scoped-session-task", credentialId: "model", session: scope, rotate: false });
-    expect(token.expiresAt).toBe(session.expiresAt);
-    expect(token.renewableOAuth).toBe(true);
-    expect(await store.getProxyTaskToken(hashToken(token.token))).toBeUndefined();
-    expect(await legacy.resolve(token.token)).toBeUndefined();
-    expect(createProxyTaskTokenRedactor().redact(token.token)).toBe("[REDACTED]");
-    now = new Date(now.getTime() + 31_000);
-    expect(await scoped.resolve(oldToken.token)).toBeUndefined();
-    expect(await scoped.resolve(token.token)).toEqual({ taskId: "scoped-session-task", sessionId: session.id, credentialId: "model" });
-    expect(authorizeAxSession).toHaveBeenCalledWith({ taskId: "scoped-session-task", sessionId: session.id, gitlabUserId: 7 });
-    authorizeAxSession.mockResolvedValueOnce(false);
-    expect(await scoped.resolve(token.token)).toBeUndefined();
-    authorizeAxSession.mockImplementationOnce(async () => {
-      await scoped.revoke({ tokenHash: token.tokenHash });
-      return true;
-    });
-    expect(await scoped.resolve(token.token)).toBeUndefined();
+  it("redacts retired session tokens but never uses their hashes for authorization", async () => {
+    const { store, service } = createService();
+    const retired = "ci-agent-session-model-" + "A".repeat(43);
+    const read = vi.spyOn(store, "getProxyTaskToken");
+    expect(createProxyTaskTokenRedactor().redact(retired)).toBe("[REDACTED]");
+    expect(await service.resolve(retired)).toBeUndefined();
+    expect(await service.resolve("ax-session-model:" + retired)).toBeUndefined();
+    expect(read).not.toHaveBeenCalled();
   });
 
   it("credential revocation includes both business and Session tokens", async () => {

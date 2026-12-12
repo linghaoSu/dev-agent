@@ -9,7 +9,6 @@ import type { DiffSnapshot, ReviewViewComponentDoc, ReviewViewHoverFile, ReviewV
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { defaultReviewViewHoverConfig } from "../apps/server/src/config.ts";
-import { AxHoverExtractorUnavailableError } from "../apps/server/src/modules/review-view/hover-ax.ts";
 import { computeDiffSnapshot } from "../apps/server/src/modules/review-view/diff.ts";
 import { CodeIndexStore } from "../apps/server/src/services/code-index/code-index.ts";
 import type { MergeRequestLifecycle, ReviewViewRecord } from "../apps/server/src/store.ts";
@@ -392,21 +391,16 @@ describe("computeReviewViewHover (§18.8, real git + extractor)", () => {
     };
   }
 
-  it("uses the authorized fixed snapshot when the AX runner lacks diagnostic metadata", async () => {
+  it("keeps failed scoped extraction unavailable without installing locally", async () => {
     const store = fakeStore();
     const local = localRunner();
-    const fallback = vi.fn(async () => repo);
-    const scopedExtract = vi.fn(async () => { throw new AxHoverExtractorUnavailableError(); });
+    const scopedExtract = vi.fn(async () => { throw new Error("extractor unavailable"); });
     const index = await computeReviewViewHover({ viewId: "v1", projectId: 7, diff: await diff() }, {
-      ...deps(store, local.runner), scopedExtract, scopedFallbackWorkspace: fallback,
+      ...deps(store, local.runner), scopedExtract,
     });
-    expect(index?.status).toBe("ready");
-    expect(Object.values(index!.files).flatMap(file => file.diagnostics)).toContainEqual(
-      expect.objectContaining({ code: "TS2345" }),
-    );
+    expect(index?.status).toBe("unavailable");
     expect(scopedExtract).toHaveBeenCalledTimes(1);
-    expect(fallback).toHaveBeenCalledTimes(1);
-    expect(local.installs()).toBe(1);
+    expect(local.installs()).toBe(0);
   });
 
   it("writes pending, then a ready index whose only new diagnostic is the planted error, base and head sharing one install", async () => {

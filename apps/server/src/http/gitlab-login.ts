@@ -11,12 +11,11 @@ export interface GitLabLoginRouteDeps {
   config: ServerAppDependencies["config"];
   userAuth: Pick<GitLabUserAuth, "start" | "callback" | "logout">;
   sessions: NonNullable<ServerAppDependencies["sessions"]>;
-  artifacts: ServerAppDependencies["artifacts"];
   skillRegistry: ServerAppDependencies["skillRegistry"];
 }
 
 export function registerGitLabLoginRoutes(fastify: FastifyInstance, {
-  config, userAuth, sessions, artifacts, skillRegistry,
+  config, userAuth, sessions, skillRegistry,
 }: GitLabLoginRouteDeps): void {
   fastify.get("/api/auth/gitlab/start", async (request, reply) => userAuth.start(request, reply));
   fastify.get("/api/auth/gitlab/callback", async (request, reply) => userAuth.callback(request, reply));
@@ -27,11 +26,6 @@ export function registerGitLabLoginRoutes(fastify: FastifyInstance, {
       user: publicUser,
       docsUrl: config.docsUrl ?? DEFAULT_DOCS_URL,
       canWrite: hasWriteScope(user),
-      canManageArtifacts: Boolean(
-        artifacts &&
-        hasWriteScope(user) &&
-        isUsernameInList(user.username, config.artifactManagerUsers)
-      ),
       canManageAgentAuth: hasWriteScope(user) && isUsernameInList(user.username, config.agentAuthManagerUsers),
       skillRegistryEnabled: Boolean(skillRegistry),
       canAdminSkills: Boolean(skillRegistry) && hasWriteScope(user) && isUsernameInList(user.username, config.agentAuthManagerUsers),

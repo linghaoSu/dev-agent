@@ -215,7 +215,7 @@ afterEach(async () => {
   app = undefined;
 });
 
-async function setup(options: { status?: ReviewViewRecord["status"]; withDiff?: boolean; blobMaxBytes?: number; hoverCacheRoot?: string; codeIndex?: CodeIndex; lookup?: LookupService } = {}) {
+async function setup(options: { status?: ReviewViewRecord["status"]; withDiff?: boolean; blobMaxBytes?: number; hoverCacheRoot?: string; codeIndex?: CodeIndex; native?: boolean; lookup?: LookupService } = {}) {
   const store = new InMemoryStore();
   const gitlab = new FakeGitLab();
   const tokens: string[] = [];
@@ -244,6 +244,7 @@ async function setup(options: { status?: ReviewViewRecord["status"]; withDiff?: 
     ...(options.codeIndex
       ? { codeIndexStore: { load: async (_projectId: number, headSha: string) => (headSha === options.codeIndex!.headSha ? options.codeIndex : undefined) } as unknown as CodeIndexStore }
       : {}),
+    ...(options.native ? { nativeSymbolProjects: new Set([7]) } : {}),
     ...(options.lookup ? { lookup: options.lookup } : {}),
   });
   await store.upsertMergeRequestLifecycle({
@@ -1741,6 +1742,34 @@ describe("POST /api/review-views/:id/lookup (§18.8.19)", () => {
     return context;
   };
   const post = (viewId: string, body: unknown) => inject("POST", `/api/review-views/${viewId}/lookup`, body, READER);
+
+  it("native lookups use published positions, preserve real zero sets and never start a Docker session", async () => {
+    const { service, asked, warmed } = scripted(() => { throw new Error("Docker lookup"); });
+    const { store, view } = await setup({ lookup: service, native: true });
+    const def = { path: "src/a.ts", line: 11, col: 1 };
+    await store.saveReviewViewHover(view.id, {
+      status: "ready",
+      summary: { status: "ready", source: {}, headSha: HEAD, newDiagnostics: 0, newDiagnosticsOutsideDiff: 0, diagnostics: [], outsideDiffDiagnostics: [], unindexedFiles: [], indexedFileIds: ["f1"] },
+      files: { f1: { tokens: [{ ...tok(def), len: 3 }, tok({ ...def, line: 9 })], diagnostics: [] } },
+      references: { sets: { "src/a.ts:11:1": { total: 0, refs: [] } }, skipped: {}, scope: [] },
+    });
+    const at = { token: { fileId: "f1", side: "new", token: 0 } };
+    const card = (await post(view.id, { at, kind: "quickinfo", line: 11, col: 3 })).json();
+    expect(card).toMatchObject({ status: "ready", token: { hover: "x" }, defAt: expect.any(String) });
+    expect((await post(view.id, { at, kind: "quickinfo", line: 11, col: 4 })).json().status).toBe("unavailable");
+    const refs = { at: { lookup: card.defAt }, kind: "references", line: 11, col: 1 };
+    expect((await post(view.id, refs)).json()).toMatchObject({ status: "ready", references: { source: "precise", total: 0 } });
+    expect((await post(view.id, { ...refs, line: 9 })).json().status).toBe("unavailable");
+    await post(view.id, { at, kind: "open", line: 11 });
+    const path = `/api/review-views/${view.id}/references?fileId=f1&side=new&token=1`;
+    expect((await inject("GET", path, undefined, READER)).json().status).toBe("none");
+    expect((await inject("GET", path, undefined, { ...READER, "x-level": "10" })).statusCode).toBe(404);
+    await store.upsertMergeRequestLifecycle({ projectId: 7, mergeRequestIid: 3, generation: 1, containerId: "", workspacePath: "", status: "OPEN", headSha: BASE });
+    expect((await post(view.id, refs)).json().reason).toBe("not_current");
+    expect((await inject("GET", path, undefined, READER)).json().reason).toBe("not_current");
+    expect(asked).toEqual([]);
+    expect(warmed).toEqual([]);
+  });
 
   it("§18.8.21 quickinfo on a component tag or attribute: linked to the view's stored docs (the nearest version of the package)", async () => {
     const doc = { component: "DemoSwitch", source: { kind: "llms" as const, url: "http://docs/switch.md" }, props: [], events: [], slots: [], blocks: [] };

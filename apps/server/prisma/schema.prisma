@@ -98,6 +98,13 @@ model Task {
   lastReportError String?
   runOwner         String?
   runClaimUntil    DateTime?
+  substrateReviewRunId String?
+  substrateReviewReceipts SubstrateReviewReceipt[]
+  substrateViewDiffReceipts SubstrateViewDiffReceipt[]
+  substrateDependencyScanReceipts SubstrateDependencyScanReceipt[]
+  substrateReviewIndexReceipts     SubstrateReviewIndexReceipt[]
+  substrateSessionModels SubstrateSessionModel[]
+  substrateViewHoverReceipts SubstrateViewHoverReceipt[]
   workerPhase      String?
   reportableGeneration Int?
   reportableHeadSha String?
@@ -421,8 +428,23 @@ model AgentSession {
   createdAt       DateTime @default(now())
   task            Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
   axRuntime       AxSessionRuntime?
+  substrateIdle  SubstrateSessionIdle?
 
   @@index([status, expiresAt])
+}
+
+/// Idle warning checkpoint for a single owned Substrate Session opening.
+model SubstrateSessionIdle {
+  sessionId      String   @id
+  openedAt       DateTime
+  actorUid       String
+  runOwner       String
+  runClaimUntil  DateTime
+  checkpointJson Json
+  suspendReservation String?
+  suspendCloseAt DateTime?
+  suspendSnapshotUid String?
+  session        AgentSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
 }
 
 /// Private launch inputs are not stored here. An unresolved runtime prevents Session/Task TTL deletion.
@@ -766,6 +788,136 @@ model AxCredentialReservation {
 
   @@index([taskId])
 }
+
+enum SubstrateActorRunState {
+  planned
+  creating
+  policy
+  starting
+  running
+  cleanup
+  released
+  parking
+  parked
+  rotating
+}
+
+/// The Actor can outlive its Task. Keep the reservation and original UID for reconciliation.
+model SubstrateActorRun {
+  runId           String                 @id
+  taskId          String
+  /// Scalar opening identity. TTL may remove the opening while Actor cleanup is pending.
+  sessionId       String?                @unique
+  sessionBootPublicKey String?
+  sessionBootId   String?
+  sessionBootIssuedAt DateTime?
+  sessionTeardownUntil DateTime?
+  atespace        String
+  actorName       String
+  actorUid        String?
+  reviewScope     String?
+  /// Empty for the current reservation, prior runId after exclusive handoff.
+  historyKey      String                 @default("")
+  templateSpace   String
+  templateName    String
+  templateVersion String
+  targetSha       String
+  planHash        String
+  sourceCacheKey  String?
+  sourceTagUid    String?
+  sourceTagName   String?
+  sourceCache     SubstrateHoverCache? @relation(fields: [sourceCacheKey], references: [key], onDelete: Restrict)
+  policyUid       String?
+  state           SubstrateActorRunState @default(planned)
+  revision        Int                    @default(0)
+  createdAt       DateTime               @default(now())
+  updatedAt       DateTime               @updatedAt
+
+  @@unique([actorUid, historyKey])
+  @@unique([atespace, actorName, historyKey])
+  @@index([taskId])
+  @@index([sourceCacheKey])
+}
+
+enum SubstrateHoverCacheState {
+  preparing
+  ready
+  retiring
+  retired
+}
+
+model SubstrateHoverCache {
+  key            String                   @id
+  atespace       String
+  tagName        String
+  sourceRunId    String
+  sourceActorUid String
+  sourceActorName String
+  templateUid    String
+  tagUid         String?
+  tagVersion     String?
+  state          SubstrateHoverCacheState @default(preparing)
+  expiresAt      DateTime
+  borrowers      SubstrateActorRun[]
+
+  @@unique([atespace, tagName])
+  @@index([sourceRunId])
+  @@index([state, expiresAt])
+}
+
+/// The session owner's scoped model selection. Raw OAuth credentials are never stored here.
+model SubstrateSessionModel {
+  sessionId       String       @id
+  taskId          String
+  targetSha       String
+  gitlabUserId    Int
+  credentialId    String
+  model           String
+  effort          String?
+  authorizedUntil DateTime
+  task            Task         @relation(fields: [taskId], references: [id], onDelete: Cascade)
+}
+
+model SubstrateReviewReceipt {
+  runId     String @id
+  taskId    String
+  targetSha String
+  input     Json
+  result    Json?
+  managerKey String?
+  gitCandidate Json?
+  gitCandidateBundle Bytes?
+  task      Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@index([taskId])
+}
+model SubstrateDependencyScanReceipt {
+  runId      String @id
+  taskId     String
+  generation Int
+  runOwner   String
+  targetSha  String
+  input      Json
+  result     Json?
+  indexGzip  Bytes?
+  task       Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@unique([taskId, generation])
+}
+
+model SubstrateReviewIndexReceipt {
+  runId      String @id
+  taskId     String
+  generation Int
+  runOwner   String
+  headSha    String
+  input      Json
+  result     Json?
+  task       Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@index([taskId])
+}
+
 /// A registered skill package (prompt-skill-separation-plan §2.3d). The package
 /// name is globally unique across global and personal packages, because a
 /// skill's full identity is `<name>:<skill>` and bindings store that string.
@@ -918,6 +1070,8 @@ model ReviewView {
   hoverIndex             ReviewViewHoverIndex?
   hoverHandoffs          ReviewViewHoverHandoff[]
   diffs                  ReviewViewDiff[]
+  substrateDiffReceipts  SubstrateViewDiffReceipt[]
+  substrateHoverReceipts SubstrateViewHoverReceipt[]
 
   @@unique([projectId, mergeRequestIid, generation, headSha])
   @@index([projectId, mergeRequestIid, status])
@@ -1076,6 +1230,21 @@ model ReviewViewDiff {
   view      ReviewView @relation(fields: [viewId], references: [id], onDelete: Cascade)
 
   @@id([viewId, key])
+}
+
+model SubstrateViewHoverReceipt {
+  runId       String @id
+  taskId      String
+  viewId      String
+  runOwner    String
+  diffDigest  String
+  input       Json
+  result      Json?
+  task        Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  view        ReviewView @relation(fields: [viewId], references: [id], onDelete: Cascade)
+
+  @@index([taskId])
+  @@index([viewId])
 }
 
 /// A GitLab webhook whose handling kept aborting with a transaction conflict
@@ -1564,4 +1733,19 @@ model AxBrowserSessionBinding {
   closedAt      DateTime?
 
   @@id([taskId, generation, requestId])
+}
+
+model SubstrateViewDiffReceipt {
+  runId       String @id
+  taskId      String
+  viewId      String
+  runOwner    String
+  input       Json
+  outcomeHash String?
+  fileCount   Int?
+  task        Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  view        ReviewView @relation(fields: [viewId], references: [id], onDelete: Cascade)
+
+  @@index([taskId])
+  @@index([viewId])
 }

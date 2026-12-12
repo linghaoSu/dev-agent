@@ -1,40 +1,20 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { defaultReviewViewHoverConfig, loadConfig } from "../apps/server/src/config.ts";
-import { createLaunchRunnerSupport, launchRouteConfig } from "../apps/server/src/launch-runner-support.ts";
 import { taskEnqueuePort } from "../apps/server/src/module-ports.ts";
-import { changeNoticeTaskHandler } from "../apps/server/src/modules/project-profile/change-notice-task.ts";
-import { dependencyScanLaneHandler } from "../apps/server/src/modules/project-profile/dependency-scan-lane.ts";
-import { profileHarvestTaskHandler } from "../apps/server/src/modules/project-profile/harvest-agent-task.ts";
 import { runProfileHarvestRound } from "../apps/server/src/modules/project-profile/harvest-scheduler.ts";
 import { nextProfileHarvestRunAt } from "../apps/server/src/modules/project-profile/harvest-time.ts";
-import { reviewViewCompareTaskHandler } from "../apps/server/src/modules/review-view/compare-agent-task.ts";
-import { reviewViewHoverLaneHandler } from "../apps/server/src/modules/review-view/hover-lane.ts";
 import { reviewViewLifecycleHooks } from "../apps/server/src/modules/review-view/lifecycle-hooks.ts";
 import { reviewViewRunnerRefusal } from "../apps/server/src/modules/review-view/task.ts";
-import { reviewViewTaskHandler } from "../apps/server/src/modules/review-view/view-agent-task.ts";
 import type { ModulePorts } from "../apps/server/src/ports/capability-module.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
-import { createTaskHandlerRegistry } from "../apps/server/src/task-handlers.ts";
 
 // consolidation-plan-2026-11 阶段二 2.0 E3：调度器与自动触发点按支持表跳过，不再制造被拒或失败。
-// 与入队闸门、模块任务入队端口共用同一个判定（launch-runner-support.ts）；主环境 Docker、名单为空时零变化。
 
-const REASON = "AX 运行环境暂不支持这种任务。";
+const REASON = "运行环境暂不支持这种任务。";
 const PROJECT = 2048;
 const NOW = new Date("2026-11-17T03:00:00.000Z");
 const refusing = async () => ({ status: "rejected" as const, reason: REASON });
-// The registry checks that every module trigger has a handler: all six, as in tests/module-task-runner-support.test.ts.
-const registry = createTaskHandlerRegistry([
-  reviewViewTaskHandler({} as never),
-  reviewViewCompareTaskHandler({} as never),
-  reviewViewHoverLaneHandler({} as never),
-  profileHarvestTaskHandler({} as never),
-  dependencyScanLaneHandler({} as never),
-  changeNoticeTaskHandler({} as never),
-]);
-const productionSupport = (runnerBackend: "docker" | "ax") =>
-  createLaunchRunnerSupport({ store: new InMemoryStore(), routeConfig: () => launchRouteConfig({ runnerBackend }), handlers: () => registry });
 
 describe("the harvest scheduler skips a project the runner environment refuses (phase 2 2.0 E3)", () => {
   async function dueProject() {
@@ -69,13 +49,11 @@ describe("the harvest scheduler skips a project the runner environment refuses (
     expect(log.mock.calls).toEqual([[`Profile harvest for project ${PROJECT} skipped: ${REASON}`]]);
   });
 
-  it("production wiring: a Docker primary enqueues as before, an AX primary skips", async () => {
-    for (const [backend, expected] of [["docker", { enqueued: [PROJECT], skipped: [] }], ["ax", { enqueued: [], skipped: [PROJECT] }]] as const) {
-      const { store, gitlab } = await dueProject();
-      const tasks = taskEnqueuePort({ store, enqueue: async () => undefined, runnerSupport: productionSupport(backend) });
-      expect(await runProfileHarvestRound({ store, gitlab, tasks, config: { defaultAgent: "codex" }, now: () => NOW }))
-        .toMatchObject({ ...expected, failed: [] });
-    }
+  it("enqueues a due project on Docker", async () => {
+    const { store, gitlab } = await dueProject();
+    const tasks = taskEnqueuePort({ store, enqueue: async () => undefined });
+    expect(await runProfileHarvestRound({ store, gitlab, tasks, config: { defaultAgent: "codex" }, now: () => NOW }))
+      .toMatchObject({ enqueued: [PROJECT], skipped: [], failed: [] });
   });
 });
 
@@ -139,9 +117,7 @@ describe("the review view entry skips the row when its task would be refused (ph
     }
   });
 
-  // The skip itself stays pinned above with a refusing runner support, and on the production wiring by the profile harvest
-  // (still refused on AX); since 2.3-8 no production review view trigger is refused, so its wiring admits on both.
-  it("production wiring: the view task a review would start is admitted on a Docker primary and on an AX one (2.3-8)", async () => {
+  it("admits review view tasks on Docker", async () => {
     const review = await new InMemoryStore().createTask({
       trigger: "MR_ASSIGNED_REVIEW",
       project: { id: 7, pathWithNamespace: "group/app" },
@@ -151,8 +127,6 @@ describe("the review view entry skips the row when its task would be refused (ph
       headSha: "a".repeat(40),
       generation: 1,
     });
-    const tasks = (backend: "docker" | "ax") => taskEnqueuePort({ store: new InMemoryStore(), runnerSupport: productionSupport(backend) });
-    expect(await reviewViewRunnerRefusal(tasks("docker"), review)).toBeUndefined();
-    expect(await reviewViewRunnerRefusal(tasks("ax"), review)).toBeUndefined();
+    expect(await reviewViewRunnerRefusal(taskEnqueuePort({ store: new InMemoryStore() }), review)).toBeUndefined();
   });
 });

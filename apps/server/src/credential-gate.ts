@@ -158,29 +158,6 @@ export function hasMethod(attribution: CredentialAttribution): attribution is Cr
 }
 
 /**
- * consolidation-plan-2026-11 2.9 R4a / R5: an AX run under the rollout (a Docker main backend with RUNNER_AX_PROJECTS) on a
- * native credential that Docker runs may refresh without the AX lock — one bound at the group, system or explicit layer, or
- * the deployment's own native login (no credential) — gets this warning line; the run goes on. Only the native route of an
- * OAuth (or method-less) credential warns. Both the worker's R4a check and the Session's (R5) call this. In production
- * neither side reaches the deployment's-native-login text: the worker calls this only after its credential injection check
- * passed, and a Session with no binding is refused by the credential scope gate index.ts always wires into the
- * SessionManager (debt-list D-55). Only a test wiring without a gate reaches it.
- */
-export function axRolloutCredentialWarning(input: {
-  agent: string;
-  provider: string;
-  credential?: Pick<CredentialAttribution, "source"> & { method?: CredentialMethod };
-}): string | undefined {
-  const { credential } = input;
-  // A string method other than oauth is skipped, as the worker's `hasMethod` reads it; a method-less credential warns.
-  if (input.provider !== "default" || credential?.source === "project"
-    || (typeof credential?.method === "string" && credential.method !== "oauth")) return undefined;
-  return `AX rollout warning: ${input.agent} runs on AX with ${credential
-    ? `a native credential bound at the ${credential.source} layer`
-    : "the deployment's native login"}, which Docker tasks may also refresh; bind a native OAuth credential to this project alone`;
-}
-
-/**
  * 临时读取器：P2-2 扩完 providerRequestFromTask 后删掉本函数并改调它。
  * 当前 payload 上没有任何生产者写 credentialId，故实际恒返回 undefined。
  */

@@ -1,6 +1,7 @@
 import { Search, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { Link } from "react-router-dom";
 import {
   PROJECT_CONNECT_STATUS_BATCH,
   ProjectConnectApiError,
@@ -377,15 +378,19 @@ export function ProjectConnectSection({
   gitlabUserId,
   picker = false,
   onConnectingChange,
+  onConnected,
+  initialProjectId,
 }: {
   picker?: boolean;
+  initialProjectId?: number;
   onConnectingChange?: (running: boolean) => void;
+  onConnected?: () => void;
   /** "已配置 N/M" for the group heading; empty until 扫描已接入 has run. */
   onSummary?: (text: string) => void;
   /** Scopes the 已接入 scan cache to the signed-in user; no cache without it. */
   gitlabUserId?: number;
 }) {
-  const [pattern, setPattern] = useState("");
+  const [pattern, setPattern] = useState(initialProjectId?.toString() ?? "");
   const [inputError, setInputError] = useState<string | null>(null);
   const [candidates, setCandidates] = useState<ProjectConnectCandidates | null>(null);
   const [page, setPage] = useState(0);
@@ -765,6 +770,7 @@ export function ProjectConnectSection({
         collected.push(...chunkResults);
         for (const [id, item] of applyConnectResults(chunkResults)) merged.set(id, item);
       }
+      if (collected.some((item) => item.status === "ok" && item.audit?.recorded)) onConnected?.();
       if (collected.length > 0) {
         // The summary describes the last run; carried-over failures from earlier
         // batches are counted separately so a green batch can't hide them.
@@ -909,7 +915,7 @@ export function ProjectConnectSection({
   const busy = running || disconnecting.size > 0;
   const overSelect = selectedItems.length > MAX_CONNECT_PROJECTS;
   const visibleProjectIds = new Set(pageCandidates.map(({ id }) => id));
-  const offPageResults = [...(results?.values() ?? [])].filter((result) => !visibleProjectIds.has(result.id));
+  const resultOverview = [...(results?.values() ?? [])].filter((result) => picker || !visibleProjectIds.has(result.id));
 
   if (oauthMissing) {
     return (
@@ -1132,12 +1138,15 @@ export function ProjectConnectSection({
             {failedIds.length > 0 ? retryButton : null}
           </div>
         ) : null}
-        {offPageResults.length > 0 && (
+        {resultOverview.length > 0 && (
           <ul className="repo-other-results">
-            {offPageResults.map((result) => (
+            {resultOverview.map((result) => (
               <li key={result.id}>
                 <strong>{result.pathWithNamespace ?? `项目 ${result.id}`}</strong> · {result.status === "ok" ? "接入成功" : "接入未完成"}
                 {result.error ? ` · ${result.error}` : ""}
+                {picker && result.status !== "failed" && (
+                  <> · <Link to={`/profile/${result.id}/connection`}>{result.status === "ok" ? "检查首评审" : "检查缺失项"}</Link></>
+                )}
               </li>
             ))}
           </ul>
@@ -1541,7 +1550,9 @@ function useModalDialog(initialFocus?: string) {
   return { dialogRef, cancelRef };
 }
 
-export function ProjectConnectPicker({ onClose }: { onClose: () => void }) {
+export function ProjectConnectPicker({ onClose, onConnected, initialProjectId }: {
+  onClose: () => void; onConnected?: () => void; initialProjectId?: number;
+}) {
   const { dialogRef, cancelRef } = useModalDialog("#repo-pattern");
   const [connecting, setConnecting] = useState(false);
   const close = () => { if (!connecting) onClose(); };
@@ -1557,7 +1568,7 @@ export function ProjectConnectPicker({ onClose }: { onClose: () => void }) {
         <button aria-label="关闭接入项目" className="skill-dialog-close" disabled={connecting} onClick={close} ref={cancelRef} type="button">×</button>
       </header>
       <div className="repo-picker-body">
-        <ProjectConnectSection picker onConnectingChange={setConnecting} />
+        <ProjectConnectSection initialProjectId={initialProjectId} picker onConnectingChange={setConnecting} onConnected={onConnected} />
       </div>
     </dialog>
   );

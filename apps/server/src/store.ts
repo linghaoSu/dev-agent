@@ -4,8 +4,8 @@ import { readDockerLiveQuestionPin } from "./runtime/docker/live-question-task.t
 import type { DockerLiveTurnNoteInput } from "./runtime/docker/live-question-note.ts";
 import { isDeepStrictEqual } from "node:util";
 import { gitLabWebhookNoteId } from "@ci-agent/gitlab";
-import { axPublicMrQuestionDedupeSuffix, axPublicMrQuestionFromTask } from "./review-question/public-task.ts";
-import { isAxMergeRequestAsk } from "./runner-route.ts";
+import { publicMrQuestionDedupeSuffix, publicMrQuestionFromTask } from "./review-question/public-task.ts";
+import { isPublicMergeRequestAsk, isPinnedSubstrateReview, payloadWithSubstrateReview, savedRunnerRoute } from "./runner-route.ts";
 import { isReportFailureStatus } from "./worker-support/report-status.ts";
 
 import type {
@@ -55,6 +55,7 @@ import {
   compareTaskGroups,
   discoversTaskGroup,
   isTaskGroupRow,
+  REVIEW_VIEW_CHILD_TRIGGERS,
   summarizeTaskGroup,
   taskGroupComesAfterCursor,
   taskGroupKey,
@@ -86,6 +87,7 @@ import { DEFAULT_PROFILE_SETTINGS, PROFILE_SYSTEM_TRIGGERS, REVIEW_RE_REQUESTED_
 import { aggregateAutoFixPayload, type AutoFixSourceSummary } from "./auto-fix-payload.ts";
 import {
   profileContentChanged,
+  PROFILE_HARVEST_TOKENS_SETTLED_KEY,
   type FindingOutcomeInput,
   type ProfileBackfillCreateInput,
   type ProfileBackfillGuard,
@@ -104,7 +106,6 @@ import { runnerContextReuseFromPayload } from "./context-reuse.ts";
 import { isAgentName } from "./default-agent.ts";
 import { assertAgentModelChoice } from "./model-selection.ts";
 import { REVIEW_TRIGGERS, TRIGGER_TRAITS, triggerTraits } from "./trigger-traits.ts";
-import { taskAxSandboxRef } from "./runtime/ax/task/sandbox.ts";
 import {
   DELETED_NAME_RESERVATION_MS,
   SkillSourceConflictError,
@@ -266,7 +267,19 @@ export interface ClaimProcessTaskInput {
   claimUntil: string;
   workerPhase: WorkerPhase;
   preserveDockerRetainedPhase?: boolean;
+  /** Agent dispatch only. Lanes have no runner selection. */
+  substrateReview?: boolean;
   now: string;
+}
+
+// Read the current payload under the same lock as the lease. A stale claimant
+// must not change an expired RUNNING task from Docker to Substrate or vice versa.
+export function processClaimRoute(input: ClaimProcessTaskInput, status: string, payload: unknown): { payload?: unknown } | undefined {
+  if (input.substrateReview === undefined) return {};
+  const pinned = isPinnedSubstrateReview({ payload });
+  if (pinned === input.substrateReview) return {};
+  if (pinned || status !== "PENDING" || savedRunnerRoute({ payload })) return undefined;
+  return { payload: payloadWithSubstrateReview(payload) };
 }
 
 export interface ApplyRetentionInput {
@@ -605,6 +618,7 @@ export interface ReviewViewComparisonPatch {
 export interface ReviewViewComparisonGuard {
   statuses?: readonly ReviewViewComparisonStatus[];
   taskId?: string | null;
+  liveRunOwner?: string;
 }
 
 /** `listReviewViewComparisons`: newest first by `createdAt`. */
@@ -763,12 +777,10 @@ export interface OpenMergeRequestSession {
 export interface CreateSessionContext {
   containerId?: string;
   workspacePath?: string;
-  /** AX reopen owns a new sandbox/execution identity; Docker defaults unchanged. */
-  freshAxIdentity?: boolean;
   /** Server-derived OAuth owner; never taken from a request body. */
   owner?: { gitlabUserId: number; gitlabUsername: string };
-  /** Business execution observed by the caller, checked again under the Task lock. */
-  axSource?: { headSha: string; executionId: string; revision: number };
+  /** Native review source, rechecked under the task lock when opening. */
+  substrateSource?: { headSha: string; generation: number };
   /** An idempotent open must not silently turn a concurrent close into a reopen. */
   expectedOpenSessionId?: string;
 }
@@ -1572,10 +1584,6 @@ export const AUDIT_ACTIONS = [
   "session_bind",
   "session_open",
   "session_close",
-  "artifact_source_upsert",
-  "artifact_source_sync",
-  "artifact_source_delete",
-  "artifact_gc",
   "agent_auth_update",
   "repo_connect",
   "repo_disconnect",
@@ -2096,11 +2104,8 @@ export interface ProjectProfileStore extends DependencyStore {
    * `monthly_cap` pause. Returns how many states changed.
    */
   rollProfileHarvestMonth(monthKey: string): Promise<number>;
-  /**
-   * §2.2.9: adds a task's tokens to the month's count atomically. A state of
-   * another month (or none) starts the month at `tokens`. Returns the state after.
-   */
-  incrementProfileHarvestTokens(projectId: number, monthKey: string, tokens: number): Promise<ProfileHarvestStateRecord>;
+  /** Add observed harvest usage and mark the matching task in one write. */
+  settleProfileHarvestTokens(projectId: number, taskId: string, monthKey: string, tokens: number): Promise<ProfileHarvestStateRecord>;
   /** §2.2.12 history backfill: at most one per project. */
   getProfileBackfill(projectId: number): Promise<ProfileBackfillRecord | undefined>;
   /** Creates the project's backfill; `created: false` (and the existing one) when it already has one. */
@@ -2500,9 +2505,6 @@ export interface SessionStore {
     context?: CreateSessionContext,
   ): Promise<AgentSession>;
   getSession(taskId: string): Promise<AgentSession | undefined>;
-  /** Exact durable AX cleanup fence; never infer remote teardown from local maps. */
-  hasAxSessionRuntime(taskId: string, sessionId: string): Promise<boolean>;
-  closeUnclaimedAxSession(taskId: string, sessionId: string, gitlabUserId: number): Promise<AgentSession | undefined>;
   closeSession(taskId: string, expectedSessionId?: string, expectedGitlabUserId?: number, expectedOpenedAt?: string): Promise<AgentSession | undefined>;
   bindSessionUser(taskId: string, gitlabUserId: number, gitlabUsername: string): Promise<AgentSession | undefined>;
   setSessionAttachToken(taskId: string, tokenHash: string, gitlabUserId: number, expiresAt: string): Promise<AgentSession | undefined>;
@@ -2647,7 +2649,7 @@ export interface TaskQueueStore {
    * status. `/session open` reads its runner record to say why there is no container to resume (phase 2 2.10-4).
    */
   getLatestStartedMergeRequestTask(projectId: number, mergeRequestIid: number): Promise<Task | undefined>;
-  findAxMergeRequestSessionSource(projectId: number, mergeRequestIid: number, headSha: string, generation: number): Promise<Task | undefined>;
+  findSubstrateMergeRequestSessionSource(projectId: number, mergeRequestIid: number, headSha: string, generation: number): Promise<Task | undefined>;
   /**
    * §2.2.12 range and estimate: when the bot first served the project (its
    * earliest task or token usage event: tasks are purged after
@@ -3118,8 +3120,15 @@ export class InMemoryStore implements TaskStore {
       return { task: summarizeTask(task), shouldReport: false };
     }
 
+    // A close/reopen may win between the Worker's last check and this transaction.
+    if (lifecycle && task.trigger === "SLASH_REVIEW" && isPinnedSubstrateReview(task) &&
+        lifecycle.generation !== (task.generation ?? 1)) {
+      const superseded = await this.supersedeTask(task, input);
+      return { task: summarizeTask(superseded), shouldReport: false };
+    }
+
     // Scoped public questions own their answer, independent of the MR review slot.
-    if (isAxMergeRequestAsk(task) || readDockerLiveQuestionPin(task)) {
+    if (isPublicMergeRequestAsk(task) || readDockerLiveQuestionPin(task)) {
       if (!input.runOwner || task.status !== "RUNNING") return { task: summarizeTask(task), shouldReport: false };
       if (!task.headSha || task.generation === undefined || lifecycle?.status !== "OPEN" ||
           lifecycle.generation !== task.generation || lifecycle.headSha !== task.headSha) {
@@ -3345,6 +3354,20 @@ export class InMemoryStore implements TaskStore {
       ? ordered.filter((group) => taskGroupComesAfterCursor(group, input.cursor!))
       : ordered;
     const groups = remaining.slice(0, input.limit);
+    const singleObjects = new Map(groups.filter((group) =>
+      group.taskCount === 1 && (group.kind === "mr" || group.kind === "issue"))
+      .map((group) => [group.key, group]));
+    const withViewTasks = new Set<string>();
+    for (const task of everyTask) {
+      if (!REVIEW_VIEW_CHILD_TRIGGERS.some((trigger) => trigger === task.trigger)) continue;
+      const key = taskGroupKey(task);
+      const group = singleObjects.get(key);
+      if (group && task.id !== group.latestTask.id) withViewTasks.add(key);
+    }
+    for (const [key, group] of singleObjects) {
+      if (!withViewTasks.has(key)) group.expandable = false;
+      else if (filter === "all") group.expandable = true;
+    }
     const last = groups.at(-1);
     return {
       groups,
@@ -3481,8 +3504,11 @@ export class InMemoryStore implements TaskStore {
     if (!task || !isClaimableForProcess(task, input.now)) {
       return undefined;
     }
+    const route = processClaimRoute(input, task.status, task.payload);
+    if (!route) return undefined;
     const next: Task = {
       ...task,
+      ...route,
       status: "RUNNING",
       startedAt: task.startedAt ?? input.now,
       runOwner: input.runOwner,
@@ -3714,13 +3740,11 @@ export class InMemoryStore implements TaskStore {
       .sort((left, right) => right.startedAt!.localeCompare(left.startedAt!) || right.id.localeCompare(left.id))[0];
   }
 
-  async findAxMergeRequestSessionSource(projectId: number, mergeRequestIid: number, headSha: string, generation: number): Promise<Task | undefined> {
+  async findSubstrateMergeRequestSessionSource(projectId: number, mergeRequestIid: number, headSha: string, generation: number): Promise<Task | undefined> {
     return (await this.listTasks())
-      .filter((task) => task.project.id === projectId && task.mergeRequest?.iid === mergeRequestIid &&
-        task.headSha === headSha && (task.generation ?? 1) === generation && task.startedAt &&
-        MERGE_REQUEST_SESSION_SOURCE_TRIGGERS.includes(task.trigger))
-      .sort((left, right) => right.startedAt!.localeCompare(left.startedAt!) || right.id.localeCompare(left.id))
-      .find(isAxBusinessTaskSessionAllowed);
+      .filter(task => task.project.id === projectId && task.mergeRequest?.iid === mergeRequestIid &&
+        task.headSha === headSha && (task.generation ?? 1) === generation && isSubstrateSessionSource(task))
+      .sort((left, right) => right.startedAt!.localeCompare(left.startedAt!) || right.id.localeCompare(left.id))[0];
   }
 
   async addLog(taskId: string, stream: AgentLog["stream"], message: string): Promise<AgentLog> {
@@ -3798,11 +3822,10 @@ export class InMemoryStore implements TaskStore {
     const existing = this.sessions.get(taskId);
     assertExpectedOpenSession(existing, context);
     if (context.owner && existing?.status === "OPEN") return existingOwnedSession(existing, context.owner.gitlabUserId);
-    if (context.freshAxIdentity && this.sessions.get(taskId)?.status === "OPEN") throw new Error("AX Session is already open; close it before reopening");
     const createdAtMs = Math.max(Date.now(), this.lastSessionCreatedAtMs + 1);
     this.lastSessionCreatedAtMs = createdAtMs;
     const session: AgentSession = {
-      id: !context.freshAxIdentity && existing ? existing.id : randomUUID(),
+      id: !context.substrateSource && existing ? existing.id : randomUUID(),
       taskId,
       agent,
       status: "OPEN",
@@ -3810,7 +3833,7 @@ export class InMemoryStore implements TaskStore {
       workspacePath: context.workspacePath,
       attachTokenHash,
       expiresAt,
-      createdAt: !context.freshAxIdentity && existing?.status === "OPEN" ? existing.createdAt : new Date(createdAtMs).toISOString(),
+      createdAt: !context.substrateSource && existing?.status === "OPEN" ? existing.createdAt : new Date(createdAtMs).toISOString(),
       ...(context.owner ?? {}),
     };
     this.sessions.set(taskId, session);
@@ -3819,15 +3842,6 @@ export class InMemoryStore implements TaskStore {
 
   async getSession(taskId: string): Promise<AgentSession | undefined> {
     return this.sessions.get(taskId);
-  }
-
-  async hasAxSessionRuntime(_taskId: string, _sessionId: string): Promise<boolean> {
-    return false;
-  }
-
-  async closeUnclaimedAxSession(taskId: string, sessionId: string, gitlabUserId: number): Promise<AgentSession | undefined> {
-    if (this.sessions.get(taskId)?.status !== "OPEN") return undefined;
-    return this.closeSession(taskId, sessionId, gitlabUserId);
   }
 
   async closeSession(taskId: string, expectedSessionId?: string, expectedGitlabUserId?: number, expectedOpenedAt?: string): Promise<AgentSession | undefined> {
@@ -4480,17 +4494,21 @@ export class InMemoryStore implements TaskStore {
     return changed;
   }
 
-  async incrementProfileHarvestTokens(projectId: number, monthKey: string, tokens: number): Promise<ProfileHarvestStateRecord> {
+  async settleProfileHarvestTokens(projectId: number, taskId: string, monthKey: string, tokens: number): Promise<ProfileHarvestStateRecord> {
+    const task = this.tasks.get(taskId);
+    const previous = this.profileHarvestStates.get(projectId);
+    const value = task?.payload;
+    const payload = value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+    if (task?.trigger !== "PROFILE_HARVEST" || task.project.id !== projectId ||
+        typeof payload[PROFILE_HARVEST_TOKENS_SETTLED_KEY] === "number" ||
+        (previous?.monthKey && previous.monthKey > monthKey)) return this.getProfileHarvestState(projectId);
     const now = new Date().toISOString();
-    const state = this.profileHarvestStates.get(projectId) ?? { ...defaultProfileHarvestState(projectId), createdAt: now };
-    if (state.monthKey === monthKey) {
-      state.monthTokens += tokens;
-    } else {
-      state.monthKey = monthKey;
-      state.monthTokens = tokens;
-    }
+    const state = previous ?? { ...defaultProfileHarvestState(projectId), createdAt: now };
+    state.monthTokens = state.monthKey === monthKey ? state.monthTokens + tokens : tokens;
+    state.monthKey = monthKey;
     state.updatedAt = now;
     this.profileHarvestStates.set(projectId, state);
+    task.payload = { ...payload, [PROFILE_HARVEST_TOKENS_SETTLED_KEY]: tokens };
     return structuredClone(state);
   }
 
@@ -4613,7 +4631,16 @@ export class InMemoryStore implements TaskStore {
   listProjectPackages: DependencyStore["listProjectPackages"] = (...args) => this.dependencyTables.listProjectPackages(...args);
   listProjectDependencies: DependencyStore["listProjectDependencies"] = (...args) => this.dependencyTables.listProjectDependencies(...args);
   listApiSchemaRoots: DependencyStore["listApiSchemaRoots"] = (...args) => this.dependencyTables.listApiSchemaRoots(...args);
-  replaceDependencySymbolUsage: DependencyStore["replaceDependencySymbolUsage"] = (...args) => this.dependencyTables.replaceDependencySymbolUsage(...args);
+  replaceDependencySymbolUsage: DependencyStore["replaceDependencySymbolUsage"] = async (...args) => {
+    const claim = args[3]?.claim;
+    if (claim) {
+      const task = this.tasks.get(claim.taskId);
+      if (task?.status !== "RUNNING" || task.trigger !== "PROFILE_DEPENDENCY_SCAN"
+        || task.project.id !== args[0] || task.runOwner !== claim.runOwner
+        || !(Date.parse(task.runClaimUntil ?? "") > Date.now())) return false;
+    }
+    return this.dependencyTables.replaceDependencySymbolUsage(...args);
+  };
   listDependencySymbolUsage: DependencyStore["listDependencySymbolUsage"] = (...args) => this.dependencyTables.listDependencySymbolUsage(...args);
   saveExportChangeSet: DependencyStore["saveExportChangeSet"] = (...args) => this.dependencyTables.saveExportChangeSet(...args);
   getExportChangeSet: DependencyStore["getExportChangeSet"] = (...args) => this.dependencyTables.getExportChangeSet(...args);
@@ -6139,6 +6166,11 @@ export class InMemoryStore implements TaskStore {
     if (!current || !reviewViewComparisonGuardHolds(current, guard)) {
       return undefined;
     }
+    if (guard.liveRunOwner) {
+      const task = current.taskId ? this.tasks.get(current.taskId) : undefined;
+      if (!task || task.status !== "RUNNING" || task.runOwner !== guard.liveRunOwner
+        || !task.runClaimUntil || Date.parse(task.runClaimUntil) <= Date.now()) return undefined;
+    }
     const next = applyComparisonPatch(current, patch, new Date().toISOString());
     this.reviewViewComparisons.set(id, next);
     return structuredClone(next);
@@ -6262,7 +6294,7 @@ export class InMemoryStore implements TaskStore {
       task.mergeRequest?.iid === mergeRequestIid &&
       task.headSha === headSha &&
       (task.generation ?? 1) === generation &&
-      task.status === "COMPLETED" && !isAxMergeRequestAsk(task),
+      task.status === "COMPLETED" && !isPublicMergeRequestAsk(task),
     );
   }
 
@@ -6696,9 +6728,9 @@ export function isNoPlanTask(task: Pick<Task, "trigger" | "command">): boolean {
 
 /** A delivery can only reserve its original, public AX question for this pinned note. */
 export function isAxPublicMrQuestionNoteInput(input: CreateTaskInput): boolean {
-  if (!isAxMergeRequestAsk(input)) return false;
-  const question = axPublicMrQuestionFromTask(input);
-  return question !== undefined && input.dedupeSuffix === axPublicMrQuestionDedupeSuffix(question.noteId);
+  if (!isPublicMergeRequestAsk(input)) return false;
+  const question = publicMrQuestionFromTask(input);
+  return question !== undefined && input.dedupeSuffix === publicMrQuestionDedupeSuffix(question.noteId);
 }
 
 export function isNoPlanTaskInput(input: CreateTaskInput): boolean {
@@ -6741,48 +6773,23 @@ function isMergeRequestContextReuseTask(task: Pick<Task, "trigger">): boolean {
 export const MERGE_REQUEST_SESSION_SOURCE_TRIGGERS: readonly TriggerType[] = (Object.keys(TRIGGER_TRAITS) as TriggerType[])
   .filter((trigger) => REVIEW_TRIGGERS.has(trigger) || isMergeRequestContextReuseTask({ trigger }));
 
-/** Keep the only durable remote route until AX retirement removes its runtime state. */
 /** An expired retirement lease may still have an unconfirmed remote delete. */
 export function assertTaskSessionCreationAllowed(task: Task | undefined, context: CreateSessionContext = {}): void {
   if (task?.runOwner?.startsWith("ax-retirement-")) throw new SessionActionError("task_retiring", 409, "AX 沙箱正在回收，不能创建或重新打开会话");
+  if (context.substrateSource && !context.owner) throw new SessionActionError("session_owner_required", 403, "An authenticated session owner is required");
   if (!context.owner) return;
-  assertAxBusinessTaskSessionAllowed(task);
-  const source = context.axSource;
-  if (!context.freshAxIdentity || !Number.isSafeInteger(context.owner.gitlabUserId) || context.owner.gitlabUserId <= 0 ||
-      !context.owner.gitlabUsername.trim() || !source || task!.headSha !== source.headSha ||
-      task!.runnerExecution!.execution.executionId !== source.executionId || task!.runnerExecution!.revision !== source.revision) {
-    throw new SessionActionError("task_changed", 409, "AX business execution changed; refresh the task");
+  const source = context.substrateSource;
+  if (!source || !isSubstrateSessionSource(task) || task.headSha !== source.headSha || (task.generation ?? 1) !== source.generation ||
+      context.containerId || context.workspacePath || !Number.isSafeInteger(context.owner.gitlabUserId) ||
+      context.owner.gitlabUserId <= 0 || !context.owner.gitlabUsername.trim()) {
+    throw new SessionActionError("task_changed", 409, "Substrate review source changed; refresh the task");
   }
 }
 
-export function isAxBusinessTaskSessionAllowed(task: Task): boolean {
-  try {
-    assertAxBusinessTaskSessionAllowed(task);
-    return true;
-  } catch (error) {
-    if (error instanceof SessionActionError) return false;
-    throw error;
-  }
-}
-
-/** Only confirmed, retained business execution routes may gain an AX Session. */
-export function assertAxBusinessTaskSessionAllowed(task: Task | undefined): asserts task is Task {
-  if (task?.runOwner?.startsWith("ax-retirement-")) throw new SessionActionError("task_retiring", 409, "AX 沙箱正在回收，不能创建或重新打开会话");
-  const checkpoint = task?.runnerExecution;
-  if (!task || !["COMPLETED", "FAILED", "CANCELLED"].includes(task.status) || task.trigger === "SESSION_OPEN" || task.containerId ||
-      checkpoint?.backend !== "ax" || checkpoint.phase !== "exited" || !Number.isInteger(checkpoint.exitCode) ||
-      checkpoint.exitCode! < 0 || checkpoint.exitCode! > 255 || !/^[a-f0-9]{40}$/.test(task.headSha ?? "") ||
-      !/^\/workspace\/\.ci-agent-runtime\/repositories\/[A-Za-z0-9_.-]+$/.test(task.workspacePath ?? "") ||
-      /\/(?:\.|\.\.)$/.test(task.workspacePath ?? "") ||
-      (task.runOwner && !(Date.parse(task.runClaimUntil ?? "") <= Date.now()))) {
-    throw new SessionActionError("task_not_resumable", 409, "A confirmed terminal AX business execution is required");
-  }
-  try {
-    const ref = taskAxSandboxRef(task);
-    if (checkpoint.execution.task.name !== ref.name || checkpoint.execution.task.atespace !== ref.atespace) throw new Error("route mismatch");
-  } catch {
-    throw new SessionActionError("task_not_resumable", 409, "AX business sandbox route is unavailable");
-  }
+export function isSubstrateSessionSource(task: Task | undefined): task is Task {
+  return Boolean(task && task.agent === "codex" && task.status === "COMPLETED" && task.mergeRequest && task.startedAt &&
+    /^[a-f0-9]{40}$/.test(task.headSha ?? "") && isPinnedSubstrateReview(task) && !task.containerId && !task.runnerExecution &&
+    (!task.runOwner || Date.parse(task.runClaimUntil ?? "") <= Date.now()));
 }
 
 export function existingOwnedSession<T extends { gitlabUserId?: number; expiresAt: string }>(session: T, gitlabUserId: number): T {

@@ -1,14 +1,16 @@
+import Fastify from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Task } from "../packages/shared/src/index.ts";
 import type { GitLabReporter } from "../apps/server/src/reporter.ts";
 import {
-  drainAxStatusNoteWork as drain,
-  enableAxStatusNoteDrain as enableDrain,
+  registerStatusNoteDrain,
+  drainStatusNoteWork as drain,
+  enableStatusNoteDrain as enableDrain,
   REQUEST_PATH_STATUS_NOTE_WRITEBACK_TIMEOUT_MS,
   scheduleClaimedQueuedStatusNote,
   scheduleTerminalStatusNoteUpdate,
-  stopAxStatusNoteRetries as stopRetries,
+  stopStatusNoteRetries as stopRetries,
   type StatusReporter,
 } from "../apps/server/src/status-note.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
@@ -32,11 +34,15 @@ async function task(store: InMemoryStore, status: Task["status"] = "CANCELLED", 
 
 afterEach(() => { vi.useRealTimers(); });
 
-describe("AX status note shutdown", () => {
+describe("GitLab status note shutdown", () => {
   it("keeps the raw PUT alive in drain after the HTTP 5s response timeout", async () => {
-    vi.useFakeTimers();
+    const app = Fastify();
     const store = new InMemoryStore();
-    enableDrain(store);
+    registerStatusNoteDrain(app, store);
+    const closing = deferred();
+    app.addHook("onClose", async () => { closing.resolve(); });
+    await app.ready();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const pendingTask = await task(store);
     const entered = deferred();
     const put = deferred<undefined>();
@@ -51,9 +57,9 @@ describe("AX status note shutdown", () => {
     await response;
     expect(enqueue).toHaveBeenCalledWith(pendingTask.id, 60_000);
     expect(await store.getTask(pendingTask.id)).toMatchObject({ reportStatus: "RETRY_SCHEDULED", reportAttempts: 0 });
-    stopRetries(store);
     let drained = false;
-    const stopped = drain(store).then(() => { drained = true; });
+    const stopped = app.close().then(() => { drained = true; });
+    await closing.promise;
     await vi.advanceTimersByTimeAsync(0);
     expect(drained).toBe(false);
     put.resolve(undefined);
@@ -153,10 +159,10 @@ describe("AX status note shutdown", () => {
 
   it("does not enroll or stop the retry path of a different unregistered store", async () => {
     vi.useFakeTimers();
-    const axStore = new InMemoryStore();
+    const nativeStore = new InMemoryStore();
     const dockerStore = new InMemoryStore();
-    enableDrain(axStore);
-    stopRetries(axStore);
+    enableDrain(nativeStore);
+    stopRetries(nativeStore);
     const pendingTask = await task(dockerStore);
     const secondEntered = deferred();
     const reporter = { reportSuppressedStatus: vi.fn<GitLabReporter["reportSuppressedStatus"]>(async () => {
@@ -167,7 +173,7 @@ describe("AX status note shutdown", () => {
     await secondEntered.promise;
     await vi.advanceTimersByTimeAsync(0);
     stopRetries(dockerStore);
-    await Promise.all([drain(axStore), drain(dockerStore)]);
+    await Promise.all([drain(nativeStore), drain(dockerStore)]);
     await vi.advanceTimersByTimeAsync(5 * 60_000);
     expect(reporter.reportSuppressedStatus).toHaveBeenCalledTimes(3);
   });
@@ -226,7 +232,7 @@ describe("AX status note shutdown", () => {
     stopRetries(store);
     const stopped = drain(store);
     queued.resolve("late-note");
-    await expect(stopped).rejects.toThrow("AX status note drain failed");
+    await expect(stopped).rejects.toThrow("GitLab status note drain failed");
   });
 
   it("waits for this task's raw PUT without coupling another task or the final store drain", async () => {
@@ -263,10 +269,10 @@ describe("AX status note shutdown", () => {
     vi.spyOn(store, "addLog").mockRejectedValue(new Error("database unavailable"));
     scheduleClaimedQueuedStatusNote(claimed, store, { reportQueued: async () => { entered.resolve(); return queued.promise; } });
     await entered.promise;
-    const failed = expect(drain(store, other.id)).rejects.toThrow("AX status note drain failed");
+    const failed = expect(drain(store, other.id)).rejects.toThrow("GitLab status note drain failed");
     queued.resolve("late-note");
     await failed;
     await drain(store, main.id);
-    await expect(drain(store)).rejects.toThrow("AX status note drain failed");
+    await expect(drain(store)).rejects.toThrow("GitLab status note drain failed");
   });
 });

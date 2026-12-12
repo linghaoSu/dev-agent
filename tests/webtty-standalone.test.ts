@@ -20,7 +20,14 @@ function mountTerminal(width: number, height: number, devicePixelRatio: number) 
   let keyboard: () => void = () => {};
   let input: (text: string) => void = () => {};
   const ctor = vi.fn();
-  let onMessage: (event: { data: string }) => void = () => {};
+  let time = 0;
+  let timerId = 0;
+  const timers = new Map<number, () => void>();
+  const warning = { hidden: true };
+  const countdown = { textContent: "" };
+  const write = vi.fn();
+  const listeners = new Map<string, (event: { data?: string; code?: number }) => void>();
+  const message = (packet: object) => listeners.get("message")?.({ data: JSON.stringify(packet) });
   class Terminal {
     cols = 120;
     rows = 40;
@@ -31,6 +38,7 @@ function mountTerminal(width: number, height: number, devicePixelRatio: number) 
     open() {}
     focus() {}
     writeln() {}
+    write = write;
     onCursorMove(callback: typeof cursor) { cursor = callback; }
     onKey(callback: typeof keyboard) { keyboard = callback; }
     onData(callback: typeof input) { input = callback; }
@@ -39,10 +47,14 @@ function mountTerminal(width: number, height: number, devicePixelRatio: number) 
     static OPEN = 1;
     readyState = 1;
     send = send;
-    addEventListener(event: string, listener: typeof onMessage) { if (event === "message") onMessage = listener; }
+    addEventListener(event: string, listener: (event: { data?: string; code?: number }) => void) { listeners.set(event, listener); }
   }
+  const elements = new Map<string, object>([["terminal", frame], ["idle-warning", warning], ["idle-countdown", countdown]]);
   runInNewContext(script, {
-    document: { getElementById: (id: string) => id === "terminal" ? frame : {} },
+    document: { getElementById: (id: string) => elements.get(id) ?? {} },
+    performance: { now: () => time },
+    setInterval: (run: () => void) => { timers.set(++timerId, run); return timerId; },
+    clearInterval: (id: number) => timers.delete(id),
     window: { Terminal, devicePixelRatio, requestAnimationFrame: (fn: () => void) => fn() },
     location: { protocol: "https:", host: "fixture.example" },
     WebSocket: Socket,
@@ -51,9 +63,11 @@ function mountTerminal(width: number, height: number, devicePixelRatio: number) 
       observe() {}
     },
   });
-  onMessage({ data: JSON.stringify({ type: "ready" }) });
+  message({ type: "ready" });
   return {
-    markup, frame, active, send, ctor,
+    markup, frame, active, send, ctor, warning, countdown, write, timers, message,
+    advance: (ms: number) => { time += ms; for (const run of timers.values()) run(); },
+    close: () => listeners.get("close")?.({ code: 1000 }),
     cursor: () => cursor(),
     resize: () => resize(),
     reply: (text: string) => input(text),
@@ -100,5 +114,39 @@ describe("standalone fixed-size WebTTY", () => {
     f.type("next prompt\r");
     expect(f.frame.scrollTop).toBe(312);
     expect(f.send).toHaveBeenLastCalledWith(JSON.stringify({ type: "input", data: "next prompt\r" }));
+  });
+});
+
+describe("standalone WebTTY idle warning", () => {
+  it("shows the server deadline on late attach and ignores stale packets after activity or close", () => {
+    const generation = "dc4e9d58-4ade-439e-84df-001360da7a90";
+    const original = mountTerminal(1300, 720, 1);
+    const packet = (sequence: number, now: number, closeAt: number | null, boot = generation) =>
+      ({ type: "data", data: "Server warning fallback", idleWarning: { generation: boot, sequence, now, closeAt } });
+    expect(original.markup).toContain('id="idle-warning" role="status" hidden');
+    original.message(packet(1, 100_000, 400_000));
+    expect(original.warning.hidden).toBe(false);
+    expect(original.countdown.textContent).toBe("5:00 后关闭");
+    expect(original.write).not.toHaveBeenCalled();
+    original.advance(75_000);
+
+    const reconnected = mountTerminal(1300, 720, 1);
+    reconnected.message(packet(1, 175_000, 400_000));
+    expect(reconnected.countdown.textContent).toBe(original.countdown.textContent);
+    expect(reconnected.countdown.textContent).toBe("3:45 后关闭");
+    reconnected.message(packet(2, 180_000, null));
+    reconnected.message(packet(1, 180_000, 400_000));
+    reconnected.message(packet(4, 180_000, 400_000, "03a6fadf-cbe9-40f2-b07b-a6dab1a270bd"));
+    expect(reconnected.warning.hidden).toBe(true);
+    expect(reconnected.timers.size).toBe(0);
+
+    reconnected.message(packet(3, 220_000, 221_000));
+    reconnected.advance(1_000);
+    expect(reconnected.countdown.textContent).toBe("正在确认是否关闭");
+    expect(reconnected.timers.size).toBe(0);
+    reconnected.close();
+    reconnected.message(packet(4, 222_000, 400_000));
+    expect(reconnected.warning.hidden).toBe(true);
+    expect(reconnected.countdown.textContent).toBe("");
   });
 });

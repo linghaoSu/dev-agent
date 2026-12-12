@@ -1,50 +1,14 @@
 # 部署环境变量参考
 
-受控 Codex 任务需要 AX 主后端，或 Docker 主后端加明确的 AX 项目名单。Docker 灰度仅向名单内、首次领取已固定走 AX 的任务提供接管。须配置受控 Codex 模型和只读 Substrate 地址，并使用不可变的 AX runner 镜像摘要。清理最后一个灰度项目之前，先结束该项目仍在运行的受控任务。
+默认后端为 Docker。直连 Substrate 的部署还需配置独立的运行范围、镜像和身份验证。
 
 ## 环境变量
 
 | 变量 | 所属模块 |
 | --- | --- |
 | `AGENT_AUTH_MANAGER_USERS` | kernel.credential |
-| `ARTIFACT_ALLOW_HTTP` | artifacts |
-| `ARTIFACT_CONNECT_TIMEOUT_MS` | artifacts |
-| `ARTIFACT_MANAGER_USERS` | artifacts |
-| `ARTIFACT_ROOT` | artifacts |
-| `ARTIFACT_SWEEP_INTERVAL_MS` | artifacts |
-| `ARTIFACT_SYNC_TIMEOUT_MS` | artifacts |
 | `AUTO_ASSIGN_BOT_REVIEWER` | review |
 | `AUTO_ASSIGN_BOT_REVIEWER_PROJECTS` | review |
-| `AX_ADDRESS` | kernel.runner |
-| `AX_ATESPACE` | kernel.runner |
-| `AX_AUTHORITY` | kernel.runner |
-| `AX_BACKEND_STOP_ENABLED` | kernel.runner |
-| `AX_CA_FILE` | kernel.runner |
-| `AX_CLIENT_CERT_FILE` | kernel.runner |
-| `AX_CLIENT_KEY_FILE` | kernel.runner |
-| `AX_CPU_LIMIT` | kernel.runner |
-| `AX_CPU_REQUEST` | kernel.runner |
-| `AX_GUEST_ADDRESS` | kernel.runner |
-| `AX_GUEST_AUTHORITY` | kernel.runner |
-| `AX_GUEST_CA_FILE` | kernel.runner |
-| `AX_GUEST_CLIENT_CERT_FILE` | kernel.runner |
-| `AX_GUEST_CLIENT_KEY_FILE` | kernel.runner |
-| `AX_GUEST_UNAUTHENTICATED` | kernel.runner |
-| `AX_HTTP_PROXY` | kernel.runner |
-| `AX_INSECURE` | kernel.runner |
-| `AX_MEMORY_LIMIT` | kernel.runner |
-| `AX_MEMORY_REQUEST` | kernel.runner |
-| `AX_RUNNER_IMAGE` | kernel.runner |
-| `AX_SESSION_LEGACY_IMAGE` | kernel.runner |
-| `AX_SESSION_WORKER_OPT_IN` | kernel.runner |
-| `AX_SOCKS_PROXY_FILE` | kernel.runner |
-| `AX_SUBSTRATE_ADDRESS` | kernel.runner |
-| `AX_SUBSTRATE_AUTHORITY` | kernel.runner |
-| `AX_SUBSTRATE_CA_FILE` | kernel.runner |
-| `AX_SUBSTRATE_INSECURE` | kernel.runner |
-| `AX_SUBSTRATE_TOKEN_FILE` | kernel.runner |
-| `AX_TASK_WORKER_OPT_IN` | kernel.runner |
-| `AX_TIMEOUT_MS` | kernel.runner |
 | `BROWSER_ARTIFACT_RETENTION_DAYS` | kernel.runner |
 | `BROWSER_ARTIFACT_ROOT` | kernel.runner |
 | `BROWSER_RECORDING_ENABLED` | kernel.runner |
@@ -183,7 +147,6 @@
 | `REVIEW_VIEW_TRIVIA_EXTENSIONS` | reviewView |
 | `REVIEW_VIEW_TRIVIA_MAX_CHANGED_LINES` | reviewView |
 | `REVIEW_VIEW_TRIVIA_MAX_FILE_BYTES` | reviewView |
-| `RUNNER_AX_PROJECTS` | kernel.runner |
 | `RUNNER_BACKEND` | kernel.runner |
 | `RUNNER_DOCKER_NETWORK` | kernel.runner |
 | `RUNNER_IMAGE` | kernel.runner |
@@ -214,8 +177,6 @@
 | `STORE_RETENTION_WORKSPACE_DAYS` | kernel.workspace |
 | `STORE_RETENTION_WORKSPACE_DELETES_PER_SWEEP` | kernel.workspace |
 | `STORE_RETENTION_WORKSPACE_DELETE_PAUSE_MS` | kernel.workspace |
-| `TASK_CONTROL_CODEX_MODEL` | kernel.task |
-| `TASK_CONTROL_ENABLED` | kernel.task |
 | `TASK_QUEUE_CONCURRENCY` | kernel.task |
 | `TASK_STORE` | kernel.storage |
 | `WEBHOOK_INBOX_MAX_ATTEMPTS` | kernel.gitlab |

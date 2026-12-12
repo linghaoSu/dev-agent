@@ -84,12 +84,8 @@ export interface RunnerEvents {
   onStderr: (line: string) => void;
 }
 
-/**
- * Which sandbox backend executes agent work. `docker` (the compose deployment:
- * a local daemon via docker.sock) is the only implementation today and the
- * default; `ax` uses AX/Substrate, `sandbox` is reserved.
- */
-export type RunnerBackend = "docker" | "ax" | "sandbox";
+/** Local runner selection. Substrate dispatches Actors independently. */
+export type RunnerBackend = "docker" | "sandbox";
 
 /** A task may have started, but the runtime cannot verify its outcome yet. */
 export class TaskExecutionUnconfirmedError extends Error {}
@@ -125,6 +121,8 @@ export interface InteractiveProcessHandle extends EventEmitter {
    * A lost observer reports transportError; only confirmed termination emits close.
    * Push-based transports deliver output without this capability. */
   resumeOutput?(): void;
+  /** The current authenticated terminal idle warning, independent of retained PTY output. */
+  getIdleWarning?(): { generation: string; sequence: number; closeAt: number | null };
   /** Docker checks the selected executable inside the actual container before advertising a session. */
   waitForExecutable?(signal?: AbortSignal): Promise<void>;
   /** Confirmed output modes at a recovered stream offset; contains no historical text. */
@@ -137,6 +135,8 @@ export interface InteractiveProcessHandle extends EventEmitter {
   resize?(cols: number, rows: number, authorize?: () => Promise<void>): Promise<{ cols: number; rows: number }>;
   /** Binary terminal input remains bytes; wheel marks a single fallback up/down arrow. */
   write(input: string | Buffer, options?: { kind: "wheel" }): void;
+  /** An owned remote session can acknowledge user input through its durable close gate. */
+  writeUserInput?(input: string | Buffer): Promise<void>;
   terminate(): Promise<void>;
   confirmCredentialStopped?(): Promise<void>;
   readOwnedDockerCodexTurn?(turnId?: string): Promise<(DockerNativeCodexTurn & {

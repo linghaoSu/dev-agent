@@ -3,12 +3,14 @@ import { Link, useSearchParams } from "react-router-dom";
 
 import type { ProjectProfileView } from "@ci-agent/shared";
 import { fetchProjectConnectStatus, fetchTokenUsageDashboard, type ProjectConnectPreviewItem, type TokenUsageDashboard } from "../../api.ts";
-import { PROJECT_CONNECT_MISSING_LABELS, ProjectConnectionBadge } from "../../components/ProjectConnectSection.tsx";
+import { PROJECT_CONNECT_MISSING_LABELS, ProjectConnectionBadge, ProjectConnectPicker } from "../../components/ProjectConnectSection.tsx";
 import { ReviewAutoResolveSettingSection } from "../../components/ReviewAutoResolveSettingSection.tsx";
 import { ProjectPromptSettingSection } from "../../components/ProjectPromptSettingSection.tsx";
 import { ReviewViewSettingSection } from "../../components/ReviewViewSettingSection.tsx";
 import { parentGroupPath, RunPreferenceSection } from "../../components/RunPreferenceSection.tsx";
 import { TokenUsageRangeView } from "../TokenUsageDashboardView.tsx";
+
+import { ProjectReviewReadiness } from "./ProjectReviewReadiness.tsx";
 
 export function ProjectRunnerSettings({ profile, onSaved }: { profile: ProjectProfileView; onSaved: () => void }) {
   if (profile.role === "reporter") return <p className="pp-note">项目运行设置需要 Developer 及以上权限。</p>;
@@ -83,6 +85,8 @@ export function ProjectUsageTab({ projectId }: { projectId: number }) {
 export function ProjectConnectionTab({ projectId }: { projectId: number }) {
   const [status, setStatus] = useState<ProjectConnectPreviewItem | null>();
   const [revision, setRevision] = useState(0);
+  const [fixOpen, setFixOpen] = useState(false);
+  const recheck = () => { setStatus(undefined); setRevision((value) => value + 1); };
   useEffect(() => {
     let live = true;
     fetchProjectConnectStatus([projectId]).then(
@@ -93,24 +97,31 @@ export function ProjectConnectionTab({ projectId }: { projectId: number }) {
   }, [projectId, revision]);
 
   return (
-    <section className="pp-card">
-      <div className="pp-card-head"><h2>接入状态</h2>{status ? <ProjectConnectionBadge status={status.status} /> : null}</div>
-      {status === undefined ? <p className="pp-note" role="status">正在检测…</p> : status === null
-        ? <p className="pp-note" role="alert">无法读取接入状态。</p> : (
-          <>
-            {status.error ? <p className="pp-note">{status.error}</p> : null}
-            {status.missing.length ? (
-              <div className="pp-card-foot">
-                {status.missing.map((key) => <span className="chip" key={key}>{PROJECT_CONNECT_MISSING_LABELS[key]}</span>)}
-              </div>
-            ) : null}
-          </>
-        )}
-      <div className="pp-card-foot">
-        <button className="text-button" type="button" disabled={status === undefined}
-          onClick={() => { setStatus(undefined); setRevision((value) => value + 1); }}>重新检测</button>
-        <Link className="text-button" to="/settings/project#project-connection">管理接入</Link>
-      </div>
-    </section>
+    <>
+      <section className="pp-card">
+        <div className="pp-card-head"><h2>接入状态</h2>{status ? <ProjectConnectionBadge status={status.status} /> : null}</div>
+        {status === undefined ? <p className="pp-note" role="status">正在检测…</p> : status === null
+          ? <p className="pp-note" role="alert">无法读取接入状态。</p> : (
+            <>
+              {status.error ? <p className="pp-note">{status.error}</p> : null}
+              {status.missing.length ? (
+                <div className="pp-card-foot">
+                  {status.missing.map((key) => <span className="chip" key={key}>{PROJECT_CONNECT_MISSING_LABELS[key]}</span>)}
+                </div>
+              ) : null}
+            </>
+          )}
+        <div className="pp-card-foot">
+          <button className="text-button" type="button" disabled={status === undefined}
+            onClick={recheck}>重新检测</button>
+          {status?.status === "unconfigured" || status?.status === "partial" ? (
+            <button className="text-button" type="button" onClick={() => setFixOpen(true)}>检查并修复接入</button>
+          ) : null}
+          <Link className="text-button" to="/settings/project#project-connection">管理接入</Link>
+        </div>
+        {fixOpen && <ProjectConnectPicker initialProjectId={projectId} onClose={() => { setFixOpen(false); recheck(); }} />}
+      </section>
+      <ProjectReviewReadiness connection={status} key={revision} projectId={projectId} />
+    </>
   );
 }

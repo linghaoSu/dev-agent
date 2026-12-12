@@ -1,0 +1,367 @@
+import { createHash } from "node:crypto";
+import { runnerContextReuseFromPayload } from "../../context-reuse.ts";
+import type { GitLabClient } from "@ci-agent/gitlab";
+import type { PrismaClient } from "@prisma/client";
+import { REVIEW_INDEX_AUDIENCE, type IndexScanAnalysis, type Task } from "@ci-agent/shared";
+import { SubstrateControlClient, SubstrateControlError, type SubstrateActorTemplateSpec } from "@ci-agent/runner/src/substrate/control.ts";
+import type { TaskStore } from "../../store.ts";
+import { workerPoolSource } from "./worker-pool.ts";
+import { createNativeSessionComposition } from "./session-composition.ts";
+import { providerResolvedFromTask } from "../../provider-config.ts";
+import { createSubstrateActorReaper } from "./actor-reaper.ts";
+import { PrismaActorRunStore } from "./actor-run-store.ts";
+import { SubstrateActorService } from "./actor-service.ts";
+import { readSubstrateDeploymentConfig, reviewEgressSettings, type SubstrateDependencyScanOptions, type SubstrateReviewOptions, type SubstrateViewHoverOptions, type SubstrateViewDiffOptions } from "./review-config.ts";
+import { SubstrateDependencyScanDispatcher } from "./dependency-scan-dispatch.ts";
+import { SubstrateDependencyScanReceipts } from "./dependency-scan-receipt.ts";
+import { buildDependencyScanActorTemplate, buildReadOnlyActorTemplate } from "./dependency-scan-template.ts";
+import { SubstrateReviewDispatcher } from "./review-dispatch.ts";
+import { SubstrateReviewReceipts } from "./review-receipt.ts";
+import { SubstrateViewDiffDispatcher } from "./view-diff-dispatch.ts";
+import { SubstrateViewDiffReceipts } from "./view-diff-receipt.ts";
+import { SubstrateReviewIndexDispatcher } from "./review-index-dispatch.ts";
+import { SubstrateReviewIndexReceipts } from "./review-index-receipt.ts";
+import { isNativeDirectMr } from "./direct-implementation.ts";
+import { buildRebaseActorTemplate, buildReviewActorTemplate, matchesReviewActorTemplate } from "./review-template.ts";
+import type { NativeHoverProtocol, NativeViewHoverPort } from "../../ports/review-view-hover.ts";
+import { SubstrateViewPrewarmReceipts } from "./view-prewarm-receipt.ts";
+import { SubstrateViewHoverReceipts, type HoverReceiptPartition } from "./view-hover-receipt.ts";
+import { SubstrateHoverCachePublisher } from "./hover-cache-publisher.ts";
+import { createSubstrateHoverCacheSweep } from "./hover-cache-reaper.ts";
+import { SubstrateHoverPreparedCache } from "./hover-prepared-cache.ts";
+import { SubstrateViewHoverDispatcher } from "./view-hover-dispatch.ts";
+import { buildViewDiffActorTemplate, buildViewHoverActorTemplate, type GoHoverNetwork } from "./view-diff-template.ts";
+
+type Control = Pick<SubstrateControlClient, "getActorTemplate" | "createActorTemplate">;
+
+async function ensureActorTemplate(control: Control, template: SubstrateActorTemplateSpec, signal: AbortSignal) {
+  let actual = await control.getActorTemplate(template.metadata, signal);
+  if (!actual) {
+    try { actual = await control.createActorTemplate(template, signal); }
+    catch (error) {
+      if (!(error instanceof SubstrateControlError) || error.code !== 6) throw error;
+      actual = await control.getActorTemplate(template.metadata, signal);
+    }
+  }
+  if (!actual || !matchesReviewActorTemplate(actual, template)) {
+    throw new Error("Substrate Actor template does not match its pinned configuration");
+  }
+  return actual;
+}
+
+export function dependencyScanActorPlan(control: Control, atespace: string, scan: SubstrateDependencyScanOptions,
+  gitlabBaseUrl: string, analysis?: IndexScanAnalysis) {
+  const gitlab = new URL(gitlabBaseUrl);
+  if (gitlab.username || gitlab.password || gitlab.search || gitlab.hash) throw new Error("Invalid GitLab origin for dependency scan");
+  const runtime = analysis ? scan.index : scan;
+  if (!runtime) throw new Error("Substrate index scan requires a separately pinned image and resources");
+  const { template, templateVersion, rules } = buildDependencyScanActorTemplate({
+    atespace, ...scan, ...runtime, repositoryOrigin: gitlab.origin, ...(analysis ? { analysis } : {}),
+  });
+  return {
+    repositoryOrigin: gitlab.origin,
+    plan: async (prior: { templateVersion: string } | undefined, signal: AbortSignal) => {
+      if (prior && prior.templateVersion !== templateVersion) {
+        throw new Error("Substrate dependency scan cannot resume startup on a different template version");
+      }
+      await ensureActorTemplate(control, template, signal);
+      return { atespace, actorTemplate: template.metadata, templateVersion, rules };
+    },
+  };
+}
+
+export function viewDiffActorPlan(control: Control, atespace: string, options: SubstrateViewDiffOptions, gitlabBaseUrl: string) {
+  const gitlab = new URL(gitlabBaseUrl);
+  if (gitlab.username || gitlab.password || gitlab.search || gitlab.hash) throw new Error("Invalid GitLab origin for view diff");
+  const { template, templateVersion, rules } = buildViewDiffActorTemplate({ atespace, ...options, repositoryOrigin: gitlab.origin });
+  return {
+    repositoryOrigin: gitlab.origin,
+    plan: async (prior: { templateVersion: string } | undefined, signal: AbortSignal) => {
+      if (prior && prior.templateVersion !== templateVersion) throw new Error("View diff cannot resume a different template version");
+      await ensureActorTemplate(control, template, signal);
+      return { atespace, actorTemplate: template.metadata, templateVersion, rules };
+    },
+  };
+}
+
+function viewHoverActorPlan(control: Control, atespace: string, options: SubstrateViewHoverOptions, gitlabBaseUrl: string,
+  goNetwork?: GoHoverNetwork) {
+  const gitlab = new URL(gitlabBaseUrl);
+  if (gitlab.username || gitlab.password || gitlab.search || gitlab.hash) throw new Error("Invalid GitLab origin for view hover");
+  if (options.language === "go" && !goNetwork) throw new Error("Native Go hover requires active Go hover settings");
+  if (options.language === "vue" && !options.vueRegistry) throw new Error("Native Vue hover requires an explicit package registry");
+  const { template, templateVersion, rules } = buildViewHoverActorTemplate({
+    atespace, ...options, repositoryOrigin: gitlab.origin,
+    goNetwork: options.language === "go" ? goNetwork : undefined,
+    durableGoCache: Boolean(options.durableGoCache),
+    vueRegistry: options.language === "vue" ? options.vueRegistry : undefined,
+    durableVueCache: Boolean(options.durableVueCache),
+  });
+  return {
+    repositoryOrigin: gitlab.origin,
+    identity: async (signal: AbortSignal) => (await ensureActorTemplate(control, template, signal)).metadata.uid,
+    plan: async (prior: { templateVersion: string } | undefined, signal: AbortSignal) => {
+      if (prior && prior.templateVersion !== templateVersion) throw new Error("View hover cannot resume a different template version");
+      await ensureActorTemplate(control, template, signal);
+      return { atespace, actorTemplate: template.metadata, templateVersion, rules };
+    },
+  };
+}
+
+export function reviewActorPlan(control: Control, atespace: string, review: SubstrateReviewOptions,
+  gitlabBaseUrl: string, park?: (scope: string, head: string, signal: AbortSignal) => Promise<void>) {
+  const { images, playwright } = review;
+  const plain = { ...review, playwright: undefined };
+  const { gitlabOrigin, reviewOrigin, rules } = reviewEgressSettings(plain, gitlabBaseUrl);
+  const plainTemplate = { atespace, ...plain, reviewOrigin };
+  const baseTemplate = buildReviewActorTemplate(plainTemplate);
+  if (review.rebaseManagerImage && (!review.skillCheckoutImage || review.model.provider !== "codex-native-oauth")) {
+    throw new Error("Native rebase requires a pinned dual-ref checkout and scoped Codex gateway");
+  }
+  if (playwright && images.codex.split("@")[1] === playwright.codexImage.split("@")[1]) {
+    throw new Error("Substrate Playwright requires a separately pinned Codex image with the browser client");
+  }
+  const browser = playwright && { atespace, ...review, reviewOrigin, images: { ...images, codex: playwright.codexImage } };
+  const browserRules = browser && reviewEgressSettings(review, gitlabBaseUrl).rules;
+  if (browser) buildReviewActorTemplate(browser);
+  if (review.claude) {
+    if (review.model.provider !== "codex-native-oauth") throw new Error("Substrate Claude requires a production model gateway configuration");
+    const claudeDigest = review.claude.image.split("@")[1];
+    if ([images.codex, playwright?.codexImage].some(image => image && image.split("@")[1] === claudeDigest)) {
+      throw new Error("Substrate Claude requires an independent digest-pinned image");
+    }
+    buildReviewActorTemplate({ ...plainTemplate,
+      modelGateway: { model: "claude", claudeImage: review.claude.image } });
+  }
+  const usesPlaywright = (task: Task | undefined) => Boolean(browser && task?.agent === "codex" &&
+    (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW" || task.trigger === "MR_UPDATED_REVIEW"));
+  return {
+    gitlabOrigin,
+    usesPlaywright,
+    previewOriginFor: (task: Task) => playwright && usesPlaywright(task) ? new URL(playwright.previewOrigin).origin : undefined,
+    plan: async (task: Task | undefined, prior: { templateVersion: string } | undefined, signal: AbortSignal) => {
+      const gateway = task?.agent === "claude"
+        ? review.claude && "claude-apikey"
+        : review.model.provider === "codex-native-oauth" ? "codex-native-oauth" : undefined;
+      if (task?.agent === "claude" && !gateway) throw new Error("Substrate Claude review is disabled");
+      const saved = task && providerResolvedFromTask(task);
+      if (gateway && (saved?.gateway !== gateway || !saved.model || !saved.credentialId)) {
+        throw new Error(gateway === "claude-apikey" ? "Substrate review requires a saved Claude API key model binding"
+          : "Substrate review requires a saved Codex OAuth model binding");
+      }
+      if (task?.trigger === "CI_REBASE") {
+        if (!review.rebaseManagerImage || !review.skillCheckoutImage || gateway !== "codex-native-oauth" || !saved?.model) {
+          throw new Error("Native rebase requires a configured resolver");
+        }
+        const rebase = buildRebaseActorTemplate({ ...plainTemplate, skillStore: true,
+          images: { ...images, checkout: review.skillCheckoutImage },
+          modelGateway: { model: saved.model, effort: saved.modelEffort },
+        }, review.rebaseManagerImage);
+        if (prior && prior.templateVersion !== rebase.templateVersion) {
+          throw new Error("Native rebase requires its original trusted template");
+        }
+        await ensureActorTemplate(control, rebase.template, signal);
+        return { atespace, actorTemplate: rebase.template.metadata, templateVersion: rebase.templateVersion, rules };
+      }
+      const mrWrite = task && (task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" || isNativeDirectMr(task));
+      const issueWrite = task && (task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION" || task.trigger === "ISSUE_PLANNED_IMPLEMENTATION");
+      const approvedImplementation = mrWrite ? review.approvedMrImplementation : issueWrite ? review.approvedIssueImplementation : undefined;
+      if (task && (mrWrite || issueWrite)
+        && (!approvedImplementation || gateway !== "codex-native-oauth"
+        || task.project.id !== review.project.id || task.project.pathWithNamespace !== review.project.pathWithNamespace)) {
+        throw new Error("Substrate approved implementation is outside its configured Codex project");
+      }
+      const projectNotice = (task?.trigger === "PROFILE_CHANGE_NOTICE" || task?.trigger === "PROFILE_HARVEST") ? review.changeNotice : undefined;
+      const browserForTask = usesPlaywright(task) ? browser : undefined;
+      const templateInput = browserForTask ?? plainTemplate;
+      const skillCheckout = !projectNotice && review.skillCheckoutImage;
+      const selectedImages = approvedImplementation?.images ?? templateInput.images;
+      const { template, templateVersion } = gateway && saved?.model
+        ? buildReviewActorTemplate({ ...templateInput,
+          modelGateway: { model: saved.model, effort: saved.modelEffort,
+            ...(gateway === "claude-apikey" ? { claudeImage: review.claude!.image } : {}),
+          },
+          ...(skillCheckout ? { skillStore: true, images: { ...selectedImages, checkout: skillCheckout } }
+            : { images: selectedImages }),
+          ...(projectNotice ? { projectReferenceOrigin: gitlabOrigin,
+            images: { codex: review.images.codex, checkout: projectNotice.checkoutImage, manager: projectNotice.managerImage } } : {}),
+        })
+        : browserForTask ? buildReviewActorTemplate(browserForTask) : baseTemplate;
+      if (prior && prior.templateVersion !== templateVersion) {
+        throw new Error("Substrate review cannot resume startup on a different template version");
+      }
+      await ensureActorTemplate(control, template, signal);
+      // The template has no external volumes or golden snapshot. Never discard a
+      // private session, a browser profile, or state inherited from another run.
+      if (!browserForTask && task?.agent === "codex" && gateway === "codex-native-oauth" &&
+          task.id && task.mergeRequest?.iid && task.generation && task.triggerActor?.gitlabUserId && !task.privateReviewQuestion &&
+          ["MR_ASSIGNED_REVIEW", "SLASH_REVIEW", "MR_UPDATED_REVIEW"].includes(task.trigger) &&
+          !runnerContextReuseFromPayload(task.payload)?.inheritContext) {
+        const reviewScope = createHash("sha256").update(JSON.stringify([
+          task.project.id, task.project.pathWithNamespace, task.mergeRequest.iid, task.generation, task.triggerActor.gitlabUserId,
+          saved?.credentialId, task.mergeRequest.sourceBranch, task.mergeRequest.targetBranch, templateVersion, rules,
+        ])).digest("hex");
+        if (!prior && task.headSha) await park?.(reviewScope, task.headSha, signal);
+        return { atespace, actorTemplate: template.metadata, templateVersion, reviewScope,
+          rules: reviewEgressSettings(plain, gitlabBaseUrl, task.id).rules };
+      }
+      return { atespace, actorTemplate: template.metadata, templateVersion, rules: browserForTask && browserRules ? browserRules : rules };
+    },
+  };
+}
+
+export async function loadSubstrateRuntime(input: {
+  configFile: string;
+  gitlabBaseUrl: string;
+  issuer?: string;
+  hoverProtocol?: NativeHoverProtocol;
+  goHoverNetwork?: GoHoverNetwork;
+  db: PrismaClient;
+  store?: TaskStore;
+  gitlab: Pick<GitLabClient, "getProject" | "getMergeRequest" | "getBranchHeadSha"> & Partial<Pick<GitLabClient, "getIssue">>;
+  onCleanupError(runId: string): void;
+}) {
+  const { cleanup: { atespace, ...connection }, review, session, dependencyScan, viewDiff, viewHover } = await readSubstrateDeploymentConfig(input.configFile);
+  if (review?.allowUpdatedReview && review.model.provider !== "codex-native-oauth") {
+    throw new Error("Native updated review requires native Codex OAuth");
+  }
+  if (review?.changeNotice && review.model.provider !== "codex-native-oauth") {
+    throw new Error("Native project notices require native Codex OAuth");
+  }
+  if (session && !input.store) throw new Error("Substrate Session requires the owned Task Store");
+  if (review && !input.issuer) throw new Error("Substrate review requires an Actor JWT issuer");
+  if (viewHover && (!input.issuer || !input.hoverProtocol)) throw new Error("Substrate view hover requires an Actor JWT issuer and the hover protocol");
+  if (dependencyScan && !input.issuer) throw new Error("Substrate dependency scan requires an Actor JWT issuer");
+  if (viewDiff && !input.issuer) throw new Error("Substrate view diff requires an Actor JWT issuer");
+  let control: SubstrateControlClient;
+  try { control = new SubstrateControlClient(connection); }
+  catch { throw new Error("Could not initialize Substrate runtime control client"); }
+  try {
+    const runs = new PrismaActorRunStore(input.db);
+    const actors = new SubstrateActorService(runs, control);
+    const cacheStore = new SubstrateHoverPreparedCache(input.db);
+    const cacheSweep = createSubstrateHoverCacheSweep(cacheStore, control, atespace, input.onCleanupError);
+    const reaper = createSubstrateActorReaper(input.db, actors, atespace, input.onCleanupError, cacheSweep);
+    if ((review?.allowMrFixPlan || review?.allowIssuePlan || review?.allowViewExplanation || review?.allowViewGeneration) && review.model.provider !== "codex-native-oauth") {
+      throw new Error("Substrate plans and review view explanations require native Codex OAuth");
+    }
+    const index = review?.allowUpdatedReview && review.indexImage ? buildReadOnlyActorTemplate({
+      atespace, image: review.indexImage, workerSelector: review.workerSelector, resources: review.resources,
+      scanOrigin: review.reviewOrigin, repositoryOrigin: new URL(input.gitlabBaseUrl).origin,
+      gitlabReadCredentialUri: review.gitlabCredentialUri,
+    }, { name: "review-index", originKey: "CI_AGENT_REVIEW_INDEX", audience: REVIEW_INDEX_AUDIENCE }) : undefined;
+    const reviewIndexReceipts = index && new SubstrateReviewIndexReceipts(input.db, new URL(input.gitlabBaseUrl).origin);
+    const reviewIndexes = index && reviewIndexReceipts && review && new SubstrateReviewIndexDispatcher({
+      project: review.project, gitlabBaseUrl: input.gitlabBaseUrl, runs, actors, receipts: reviewIndexReceipts,
+      plan: async (prior, signal) => {
+        if (prior && prior.templateVersion !== index.templateVersion) throw new Error("Substrate review index template changed");
+        await ensureActorTemplate(control, index.template, signal);
+        return { atespace, actorTemplate: index.template.metadata, templateVersion: index.templateVersion, rules: index.rules };
+      },
+    });
+    const dispatcher = review ? new SubstrateReviewDispatcher({
+      project: review.project, gitlab: input.gitlab, runs, actors, receipts: new SubstrateReviewReceipts(input.db),
+      modelProvider: review.model.provider, allowMrFixPlan: review.allowMrFixPlan, allowIssuePlan: review.allowIssuePlan,
+      allowRebase: review.rebaseManagerImage !== undefined,
+      allowApprovedMrImplementation: review.approvedMrImplementation !== undefined,
+      allowApprovedIssueImplementation: review.approvedIssueImplementation !== undefined,
+      allowViewGeneration: review.allowViewGeneration,
+      allowViewExplanation: review.allowViewExplanation,
+      allowUpdatedReview: review.allowUpdatedReview,
+      skillStore: Boolean(review.skillCheckoutImage && review.model.provider === "codex-native-oauth"),
+      buildCodeIndexes: reviewIndexes ? reviewIndexes.build.bind(reviewIndexes) : undefined,
+      allowProjectChangeNotice: review.changeNotice !== undefined,
+      claudeEnabled: Boolean(review.claude),
+      ...reviewActorPlan(control, atespace, review, input.gitlabBaseUrl, reaper.parkPredecessor),
+    }) : undefined;
+    const scanPlan = dependencyScan && dependencyScanActorPlan(control, atespace, dependencyScan, input.gitlabBaseUrl);
+    const scanReceipts = scanPlan && new SubstrateDependencyScanReceipts(input.db, scanPlan.repositoryOrigin);
+    const indexPlans = dependencyScan?.index && {
+      typescript: dependencyScanActorPlan(control, atespace, dependencyScan, input.gitlabBaseUrl, "typescript"),
+      mixed: dependencyScanActorPlan(control, atespace, dependencyScan, input.gitlabBaseUrl, "mixed"),
+    };
+    const dependencyGoScan = dependencyScan && scanPlan && scanReceipts && new SubstrateDependencyScanDispatcher({
+      project: dependencyScan.project, gitlabBaseUrl: input.gitlabBaseUrl, gitlab: input.gitlab, runs, actors,
+      receipts: scanReceipts, plan: scanPlan.plan,
+      ...(indexPlans ? { indexPlan: (analysis, prior, signal) => indexPlans[analysis].plan(prior, signal) } : {}),
+    });
+    const viewPlan = viewDiff && viewDiffActorPlan(control, atespace, viewDiff, input.gitlabBaseUrl);
+    const viewDiffReceipts = viewPlan && new SubstrateViewDiffReceipts(input.db, viewPlan.repositoryOrigin);
+    const nativeViewDiff = viewDiff && viewPlan && viewDiffReceipts && new SubstrateViewDiffDispatcher({
+      project: viewDiff.project, gitlab: input.gitlab, gitlabBaseUrl: input.gitlabBaseUrl,
+      receipts: viewDiffReceipts, runs, actors, plan: viewPlan.plan,
+    });
+    const interactive = session && review && input.issuer && input.store ? await createNativeSessionComposition({
+      db: input.db, store: input.store, issuer: input.issuer, gitlabOrigin: input.gitlabBaseUrl, atespace,
+      review, settings: session, control, runs, actors,
+    }) : undefined;
+    const viewHoverReceipts = viewHover && input.hoverProtocol
+      ? new SubstrateViewHoverReceipts(input.db, new URL(input.gitlabBaseUrl).origin, input.hoverProtocol) : undefined;
+    const viewPrewarmReceipts = viewHover && (viewHover.language === "go" || viewHover.language === "vue" || viewHover.mixed)
+      ? new SubstrateViewPrewarmReceipts(input.db, new URL(input.gitlabBaseUrl).origin) : undefined;
+    let nativeViewHover: NativeViewHoverPort | undefined;
+    if (viewHover && viewHoverReceipts && input.hoverProtocol) {
+      const dispatch = (options: SubstrateViewHoverOptions, partition?: HoverReceiptPartition) => {
+        const { plan, identity } = viewHoverActorPlan(control, atespace, options, input.gitlabBaseUrl, input.goHoverNetwork);
+        const cacheOptions = options.durableGoCache ?? options.durableVueCache;
+        const go = input.goHoverNetwork;
+        const registry = options.durableVueCache ? URL.parse(options.vueRegistry ?? "")?.href : undefined;
+        const cacheNetwork = options.durableGoCache && go ? [go.goProxy, go.goSumDb] : registry ? [registry] : undefined;
+        return new SubstrateViewHoverDispatcher({
+          project: options.project, language: options.language, partition, gitlab: input.gitlab, gitlabBaseUrl: input.gitlabBaseUrl,
+          receipts: viewHoverReceipts, prewarmReceipts: viewPrewarmReceipts, runs, actors, plan,
+          ...(cacheNetwork && cacheOptions && { preparedCache: {
+            publisher: new SubstrateHoverCachePublisher(cacheStore, control), store: cacheStore, templateUid: identity,
+            imageDigest: options.image.split("@sha256:")[1]!, preparerDigest: cacheOptions.preparerDigest,
+            networkDigest: createHash("sha256").update(JSON.stringify(cacheNetwork)).digest("hex"),
+          } }),
+        });
+      };
+      const mixed = viewHover.mixed;
+      nativeViewHover = mixed ? input.hoverProtocol.composeMixed({
+        ts: dispatch({ ...viewHover, language: "ts" }, "ts"),
+        go: dispatch({ ...viewHover, language: "go", image: mixed.goImage, durableGoCache: mixed.durableGoCache }, "go"),
+        vue: dispatch({ ...viewHover, language: "vue", image: mixed.vueImage,
+          vueRegistry: mixed.vueRegistry, durableVueCache: mixed.durableVueCache }, "vue"),
+      }) : dispatch(viewHover);
+    }
+    return {
+      dispatcher,
+      workers: connection.tokenFile && input.store
+        ? workerPoolSource(atespace, connection.tokenFile, input.db, control, input.store, {
+          review, session: interactive && review, reviewIndex: index && review,
+          playwright: review?.playwright && review, claude: review?.claude && review,
+          rebase: review?.rebaseManagerImage ? review : undefined,
+          mrImplementation: review?.approvedMrImplementation && review,
+          issueImplementation: review?.approvedIssueImplementation && review,
+          changeNotice: review?.changeNotice && review,
+          dependencyScan, dependencyIndex: dependencyScan?.index && {
+            workerSelector: dependencyScan.workerSelector, resources: dependencyScan.index.resources,
+          }, viewDiff,
+        }) : undefined,
+      changeNoticeProject: review?.changeNotice ? review.project : undefined,
+      interactive,
+      dependencyGoScan,
+      nativeViewDiff,
+      nativeViewHover,
+      nativeSymbolProjects: new Set([review?.project.id, viewDiff?.project.id, viewHover?.project.id].filter((id): id is number => id !== undefined)),
+      viewHoverReceipts, viewPrewarmReceipts,
+      viewDiffReceipts,
+      requiresWorkerShutdown: Boolean(dispatcher || dependencyGoScan || nativeViewDiff || nativeViewHover),
+      scanReceipts,
+      reviewIndexReceipts,
+      claudeGatewayProject: review?.claude ? review.project : undefined,
+      modelGatewayProject: review?.model.provider === "codex-native-oauth" ? review.project : undefined,
+      reap: async () => {
+        await Promise.all([reaper.reap(), interactive?.sessions.reconcileSuspensions(atespace)]);
+      },
+      close: async () => {
+        try { await Promise.all([reaper.close(), interactive?.sessions.detachAll()]); }
+        finally { control.close(); }
+      },
+    };
+  } catch (error) {
+    control.close();
+    throw error;
+  }
+}

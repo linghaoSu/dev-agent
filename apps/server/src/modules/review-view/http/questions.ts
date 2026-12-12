@@ -1,9 +1,6 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { CODEX_EVIDENCE_MODEL } from "@ci-agent/runner/src/agents/codex.ts";
 
-import { launchRouteConfig } from "../../../launch-runner-support.ts";
-import { decideRunnerRoute, type RunnerRouteHandlers } from "../../../runner-route.ts";
-import type { AppConfig } from "../../../config.ts";
 import type { GitLabAccessPort } from "../../../ports/gitlab-access.ts";
 import type { TaskEnqueuePort } from "../../../ports/task-enqueue.ts";
 import type { CredentialResolution } from "../../../credential-resolver.ts";
@@ -11,7 +8,6 @@ import { groupPathFromProjectPath, resolveRunPreference, type PreferenceResolver
 import type { AskScope, ReviewViewQuestionStore } from "../ask-store.ts";
 import type { CurrentViewStore } from "../hover.ts";
 import type { DockerPrivateQuestionLaunch, PrivateQuestionRoute, ReviewViewAskSelection } from "../../../ports/review-view-question.ts";
-import type { postgresPrivateQuestionTasks } from "../question-task-postgres.ts";
 import { reviewViewQuestionService } from "../question-service.ts";
 
 interface CredentialQuestionAdmission {
@@ -28,12 +24,7 @@ interface CredentialQuestionAdmission {
 export interface ReviewViewQuestionRoutesDeps {
   views: CurrentViewStore;
   questions: Pick<ReviewViewQuestionStore, "listForOwner">;
-  privateTasks: Pick<ReturnType<typeof postgresPrivateQuestionTasks>, "create">;
   docker?: CredentialQuestionAdmission;
-  axApiKey?: CredentialQuestionAdmission;
-  axAvailable?: boolean;
-  config: Pick<AppConfig, "runnerBackend" | "axProjects">;
-  handlers: RunnerRouteHandlers;
   gitlab: Pick<GitLabAccessPort, "projectAccess"> & {
     asUser: (user: Parameters<GitLabAccessPort["asUser"]>[0]) =>
       Pick<ReturnType<GitLabAccessPort["asUser"]>, "getMergeRequest" | "getProject">;
@@ -109,15 +100,6 @@ export function registerReviewViewQuestionRoutes(app: FastifyInstance, deps: Rev
     }
   }
   async function planRoute(route: PrivateQuestionRoute, scope: AskScope) {
-    const decision = decideRunnerRoute(
-      { trigger: "SESSION_ASK", project: route.project, payload: {} },
-      launchRouteConfig(deps.config), deps.handlers,
-    );
-    if (decision.reason === "allowlisted" || decision.reason === "primary_ax") {
-      if (deps.axAvailable === false) return;
-      return await planCredential(deps.axApiKey, route, scope) ?? { admission: undefined };
-    }
-    if (decision.route !== "docker") return;
     return planCredential(deps.docker, route, scope);
   }
   const service = reviewViewQuestionService({
@@ -130,11 +112,9 @@ export function registerReviewViewQuestionRoutes(app: FastifyInstance, deps: Rev
       const route = await readRoute();
       const plan = route && await planRoute(route, scope);
       if (!route || !plan) return;
-      const saved = plan.admission
-        ? await plan.admission.create(scope, requestId, selection, question, expiresAt, route, {
-          model: plan.model, credentialId: plan.credentialId, ...(plan.oauth ? { oauth: true } : {}),
-        })
-        : await deps.privateTasks.create(scope, requestId, selection, question, expiresAt, route);
+      const saved = await plan.admission.create(scope, requestId, selection, question, expiresAt, route, {
+        model: plan.model, credentialId: plan.credentialId, ...(plan.oauth ? { oauth: true } : {}),
+      });
       if (!saved) return;
       await deps.tasks.enqueue(saved.taskId);
       return { id: saved.questionId };

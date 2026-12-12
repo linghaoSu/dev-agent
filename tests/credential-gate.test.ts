@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
-  axRolloutCredentialWarning,
   blockedOutcomeFrom,
   createCopilotRouteProbe,
   credentialAuditToStoreInput,
@@ -16,7 +15,6 @@ import {
   type CredentialAttributionWithMethod,
   type CredentialScopeGateOutcome,
 } from "../apps/server/src/credential-gate.ts";
-import type { CredentialAttribution } from "../apps/server/src/credential-attribution.ts";
 import { CopilotCredentialUnusableError, CopilotUnreachableError, ProviderAuthError } from "../apps/server/src/provider-auth.ts";
 import { mergeProviderResolvedPayload } from "../apps/server/src/provider-config.ts";
 import type {
@@ -521,48 +519,5 @@ describe("explicitCredentialIdFromTask / credentialScopeRetryCountOf", () => {
     expect(credentialScopeRetryCountOf(createTask({ payload: { credentialScopeRetryCount: "2" } }))).toBe(0);
     expect(credentialScopeRetryCountOf(createTask({ payload: { credentialScopeRetryCount: -1 } }))).toBe(0);
     expect(credentialScopeRetryCountOf(createTask({ payload: { credentialScopeRetryCount: 2 } }))).toBe(2);
-  });
-});
-
-describe("axRolloutCredentialWarning (2.9 R4a / R5)", () => {
-  it("warns for a native OAuth (or method-less) credential not bound to the project alone, or the deployment's native login", () => {
-    expect(axRolloutCredentialWarning({ agent: "codex", provider: "default", credential: { source: "system", method: "oauth" } }))
-      .toBe("AX rollout warning: codex runs on AX with a native credential bound at the system layer, which Docker tasks may also refresh; bind a native OAuth credential to this project alone");
-    for (const source of ["group", "explicit"] as const) {
-      expect(axRolloutCredentialWarning({ agent: "claude", provider: "default", credential: { source } }), source)
-        .toMatch(new RegExp(`^AX rollout warning: claude runs on AX with a native credential bound at the ${source} layer`));
-    }
-    expect(axRolloutCredentialWarning({ agent: "codex", provider: "default" })).toMatch(/with the deployment's native login, which Docker tasks/);
-  });
-
-  it("stays silent for a project-bound credential, a non-OAuth method, or a non-native route", () => {
-    expect(axRolloutCredentialWarning({ agent: "codex", provider: "default", credential: { source: "project", method: "oauth" } })).toBeUndefined();
-    expect(axRolloutCredentialWarning({ agent: "codex", provider: "default", credential: { source: "system", method: "apikey" } })).toBeUndefined();
-    expect(axRolloutCredentialWarning({ agent: "claude", provider: "copilot", credential: { source: "system", method: "copilot" } })).toBeUndefined();
-    expect(axRolloutCredentialWarning({ agent: "claude", provider: "custom" })).toBeUndefined();
-  });
-
-  it("gives the same answer as the worker's former inline R4a check for every credential shape (debt-list D-61)", () => {
-    // Worker.executeRun's condition before D-61, copied verbatim (its caller-side guards — routed to AX under the rollout,
-    // not resumed — stay in the worker): routableCredential is the credential when hasMethod reads a method on it.
-    const former = (provider: string, credential?: CredentialAttribution & { method?: unknown }) => {
-      const routableCredential = credential && hasMethod(credential) ? credential : undefined;
-      return provider === "default" && credential?.source !== "project" && (!routableCredential || routableCredential.method === "oauth");
-    };
-    const sources = [undefined, "project", "group", "system", "explicit"] as const;
-    const methods = [undefined, "oauth", "apikey", "copilot", ""] as const;
-    for (const provider of ["default", "copilot", "custom"]) {
-      for (const source of sources) {
-        for (const method of source ? methods : [undefined]) {
-          const credential = source
-            ? { credentialId: "c1", ownerUsername: "alice", label: "L", source, ...(method === undefined ? {} : { method }) } as CredentialAttribution
-            : undefined;
-          const warning = axRolloutCredentialWarning({ agent: "codex", provider, credential });
-          expect(warning !== undefined, `${provider}/${source}/${String(method)}`).toBe(former(provider, credential));
-          if (warning) expect(warning).toBe(`AX rollout warning: codex runs on AX with ${source
-            ? `a native credential bound at the ${source} layer` : "the deployment's native login"}, which Docker tasks may also refresh; bind a native OAuth credential to this project alone`);
-        }
-      }
-    }
   });
 });

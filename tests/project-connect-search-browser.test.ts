@@ -35,7 +35,7 @@ const nativeFetch = window.fetch.bind(window);
 window.fetch = async (input, options) => {
   const url = new URL(input, location.origin);
   const endpoint = "/api/gitlab/projects";
-  if (url.pathname === "/api/profile/integrated") return Response.json({ all: false, scope: { integrated: 0, upstream: 0, mirrors: 0, lastScannedAt: null }, projects: [], upstream: [] });
+  if (url.pathname === "/api/projects/connected") return Response.json({ all: false, scope: { integrated: 0, upstream: 0, mirrors: 0, lastScannedAt: null }, projects: [], upstream: [] });
   if (url.pathname === "/api/gitlab/connect-config") return Response.json(config);
   if (url.pathname === endpoint + "/connect-candidates") {
     const page = Number(url.searchParams.get("page"));

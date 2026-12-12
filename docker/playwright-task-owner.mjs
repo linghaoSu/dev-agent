@@ -48,34 +48,6 @@ async function startEgressListener() {
   };
 }
 
-function readSocksProxyInput(signal) {
-  return new Promise((resolve, reject) => {
-    let input = Buffer.alloc(0);
-    const stop = error => {
-      process.stdin.off("data", receive);
-      process.stdin.off("end", incomplete);
-      process.stdin.pause();
-      signal.removeEventListener("abort", incomplete);
-      if (error) reject(error);
-    };
-    const incomplete = () => stop(new Error("Missing AX browser proxy input"));
-    const receive = bytes => {
-      if (input.length + bytes.length > 16 * 1024) return incomplete();
-      input = Buffer.concat([input, bytes]);
-      const end = input.indexOf(10);
-      if (end < 0) return;
-      if (end === 0 || end !== input.length - 1) return incomplete();
-      stop();
-      resolve(input.subarray(0, end).toString("utf8"));
-    };
-    if (signal.aborted || process.stdin.readableEnded) return incomplete();
-    signal.addEventListener("abort", incomplete, { once: true });
-    process.stdin.once("end", incomplete);
-    process.stdin.on("data", receive);
-    process.stdin.resume();
-  });
-}
-
 async function publishPreview(destination, readFrame) {
   const pending = destination + ".pending";
   let stopped = false;
@@ -117,9 +89,7 @@ for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(signal, termina
 
 try {
   const [serialized, separator, executable, ...args] = process.argv.slice(2);
-  const axPublisher = separator === "--ax-browser-service";
-  const dockerPublisher = separator === "--browser-service";
-  service = axPublisher || dockerPublisher;
+  service = separator === "--browser-service";
   if (!service && (separator !== "--" || !executable)) throw new Error("Missing agent command");
   const { taskId, artifactRoot, origins, proxyUrl, chromiumSandbox, recordVideo, createArtifactRoot, preview, relay,
     readSocksProxy } = JSON.parse(serialized);
@@ -139,22 +109,8 @@ try {
     }
     return url.origin;
   }));
-  let browserProxy = proxy.origin;
-  if (readSocksProxy !== undefined) {
-    if (readSocksProxy !== true || !axPublisher || egress) throw new Error("Invalid AX browser proxy mode");
-    const { startSocksProxy } = await import("./ax-socks-proxy.mjs");
-    const { url, addresses } = JSON.parse(await readSocksProxyInput(controller.signal));
-    const local = await startSocksProxy(url, allowed, new Map(Object.entries(addresses)));
-    stopEgress = local.close;
-    browserProxy = local.url;
-  }
-  if (axPublisher) {
-    if (artifactRoot !== "/workspace/browser-artifacts" || awaitingGuestReceipt || preview !== true) {
-      throw new Error("Invalid AX browser publisher directory or mode");
-    }
-    await mkdir(artifactRoot, { mode: 0o700 });
-  } else if (awaitingGuestReceipt) {
-    // AX has no Docker bind mount. Only a fresh sealed attempt makes this directory.
+  if (readSocksProxy !== undefined) throw new Error("Unsupported proxy mode");
+  if (awaitingGuestReceipt) {
     if (!/^\/workspace\/\.ci-agent-runtime\/\.ci-agent\/executions\/agent-[a-f0-9]{64}\/browser-artifacts$/.test(artifactRoot)) {
       throw new Error("Invalid Guest browser artifact directory");
     }
@@ -168,8 +124,8 @@ try {
     : undefined;
   supervisor = await startPlaywrightTaskSupervisor(undefined, {
     taskId, artifactRoot, ownArtifact, signal: controller.signal, permittedOrigins: [...allowed],
-    ...(dockerPublisher ? { transportRoot: "/run/ci-agent-playwright-command" } : {}),
-    chromiumSandbox, recordVideo, captureFrames: preview === true, replayCommands: axPublisher, proxy: { server: browserProxy, bypass: "<-loopback>" },
+    ...(service ? { transportRoot: "/run/ci-agent-playwright-command" } : {}),
+    chromiumSandbox, recordVideo, captureFrames: preview === true, proxy: { server: proxy.origin, bypass: "<-loopback>" },
     configureContext: async context => {
       await context.route("**/*", route => allowed.has(new URL(route.request().url()).origin)
         ? route.continue()
@@ -179,7 +135,7 @@ try {
   });
 
   if (preview === true) {
-    const destination = axPublisher ? "/workspace/frame.jpg" : dockerPublisher
+    const destination = service
       ? "/run/ci-agent-playwright-preview/frame.jpg" : artifactRoot + "/.live-frame.jpg";
     stopPreview = await publishPreview(destination, supervisor.latestFrame);
   }

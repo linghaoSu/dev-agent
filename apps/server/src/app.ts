@@ -37,10 +37,8 @@ import { createCodexTaskSubagentReader } from "./agents/codex/subagent-history.t
 import { systemRowPreferred } from "./run-preference.ts";
 import { registerGitCredentialRoute } from "./http/git-credential.ts";
 import type { ActorTokenFeed } from "./git-credential-grant.ts";
-import { createProviderAssembly } from "./http/provider-assembly.ts";
+import { createProviderAssembly, type ProviderAssemblyDeps } from "./http/provider-assembly.ts";
 import type { ModelUpstream } from "./outbound-http.ts";
-import type { ArtifactService } from "./artifacts/service.ts";
-import { registerArtifactRoutes } from "./http/artifacts-api.ts";
 import { registerCredentialBindingRoutes } from "./http/credential-bindings.ts";
 import { createModuleOutputFilter, moduleEffectiveSettings, moduleLifecycleHooks, moduleRequestHooks, moduleTaskConsoleHooks, registerCapabilityModules } from "./modules/index.ts";
 import type { CapabilityModuleAssemblyDeps } from "./modules/index.ts";
@@ -54,16 +52,16 @@ import { createCredentialContainerInvalidator } from "./credential-container-inv
 import type { OwnerCacheInvalidator } from "./credential-owner-sweep.ts";
 import { registerCredentialRoutes } from "./http/credentials.ts";
 import { createSystemCredentialRouting } from "./http/system-credential-routing.ts";
-import { authorizeAxSessionModel, developerOAuthExpiry, DEVELOPER_ACCESS, createRouteAccess } from "./http/route-access.ts";
+import { developerOAuthExpiry, DEVELOPER_ACCESS, createRouteAccess } from "./http/route-access.ts";
+import type { SubstrateReviewScope } from "./runtime/substrate/review-dispatch.ts";
 import { registerGitLabWebhookRoute } from "./http/gitlab-webhook.ts";
 import { registerTaskListRoutes } from "./http/task-list.ts";
 import { createModuleConsole } from "./http/module-console.ts";
 import { registerHealthRoute } from "./http/health.ts";
 import { registerTaskDetailRoutes } from "./http/task-detail.ts";
 import { isPlaywrightPreviewPath, registerPlaywrightPreviewRoutes } from "./http/playwright-preview.ts";
-import { createDockerPlaywrightPreviewFrames, usesDockerPlaywright } from "./docker-playwright-preview.ts";
+import { createDockerPlaywrightPreviewFrames, isDockerPreviewTask, usesDockerPlaywright } from "./docker-playwright-preview.ts";
 import type { PlaywrightPreviewFrameSource } from "./ports/playwright-preview.ts";
-import { savedRunnerRoute } from "./runner-route.ts";
 import { registerTaskActionRoutes } from "./http/task-actions.ts";
 import { registerTaskSessionRoutes } from "./http/task-session.ts";
 import { registerCliRoutes } from "./http/cli-routes.ts";
@@ -81,6 +79,7 @@ import { registerPreferenceRoutes } from "./http/preferences.ts";
 import { registerProjectPromptRoutes } from "./http/project-prompt.ts";
 import { registerSettingsEffectiveRoutes } from "./http/settings-effective.ts";
 import { registerSystemVersionRoutes } from "./http/system-version.ts";
+import { registerSubstrateWorkers } from "./http/substrate-workers.ts";
 import { createSystemVersionReader } from "./system-version.ts";
 import { outputFilterResultOf } from "./review-task-payload.ts";
 import type { ReviewViewProfileFiltered } from "@ci-agent/shared";
@@ -97,26 +96,11 @@ export interface ServerAppDependencies {
   queue: TaskQueueAdapter;
   runner: AgentRunner;
   dockerLiveQuestionWorker?: boolean;
-  /** AX assembly only. Omitted by Docker; native writers then keep their existing path. */
-  axCredentialDb?: PrismaClient;
-  /** Provided only when the trusted Grid broker and task-scoped relay are assembled. */
-  axBrowserSessions?: { previewStatus(task: Task): Promise<"pending" | "ready" | undefined> };
+  nativeWorkers?: import("./runtime/substrate/worker-pool.ts").NativeWorkers;
   /** Trusted read-only publisher port. Omit until the backend supplies task-bound frames. */
   playwrightPreviewFrames?: PlaywrightPreviewFrameSource;
-  /** An independent AX browser publisher. The Agent's Guest is not a publisher. */
-  axPlaywrightPreview?: PlaywrightPreviewFrameSource & { previewUrl(task: Task): string | undefined };
   hoverDiffPostgres?: Parameters<typeof moduleTaskConsoleHooks>[0]["hoverDiffPostgres"];
-  /**
-   * consolidation-plan-2026-11 2.9 R4a: the AX credential lock for console credential writes whenever AX is loaded, the
-   * rollout under docker included (an AX task of a listed project may hold the credential). Defaults to `axCredentialDb`.
-   * Interactive logins and verification probes keep reading `axCredentialDb` (they run on the main backend).
-   */
-  axCredentialLockDb?: PrismaClient;
   dockerCredentialProbeOwner?: ReturnType<typeof import("./runtime/docker/credential-reservation.ts").createDockerCredentialProbeOwner>;
-  axConfirmLoginStopped?: (resourceName: string, options?: { discardAuth?: boolean }) => Promise<void>;
-  axNativeCredentialAgents?: readonly ("codex" | "claude" | "opencode")[];
-  axConfirmProbeStopped?: (resourceName: string) => Promise<void>;
-  artifacts?: ArtifactService;
   /** Skill package registry; absent only when SKILL_REGISTRY_ENABLED=0. */
   skillRegistry?: SkillRegistry;
   /** Published skill versions; binding saves read pinned manifests from it, and the binding preview checks versions in it. */
@@ -196,7 +180,7 @@ export interface ServerAppDependencies {
   /**
    * The credential delivery (credential-delivery.ts, consolidation-plan-2026-11「1.6 的 MR 拆分」C4): the proxy's
    * token check and every revocation in the app go through it. index.ts hands in the one it built over the same
-   * `proxyTaskTokens` (also given to the AX backend and the sessions, C3); when absent, one is built over `proxyTaskTokens`.
+   * `proxyTaskTokens` (also used by sessions, C3); when absent, one is built over `proxyTaskTokens`.
    */
   credentialDelivery?: CredentialDelivery;
   codexGatewayHistory?: Pick<CodexGatewayHistory, "homeForTask" | "removeCredential">;
@@ -215,6 +199,10 @@ export interface ServerAppDependencies {
    */
   modelUpstream?: ModelUpstream;
   nativeCodexRefreshDb?: PrismaClient;
+  substrateCodexModel?: ProviderAssemblyDeps["substrateCodexModel"];
+  nativeSymbolProjects?: ReadonlySet<number> | undefined;
+  nativeReviewScope?(task: SubstrateReviewScope): boolean;
+  substrateSessionIssuer?: string;
   /** Explicit controlled-runtime assembly. Omitted by ordinary Compose and
    * legacy executions (the control routes are then not registered); watching
    * remains available independently. */
@@ -256,17 +244,10 @@ export async function createServerApp({
   queue,
   runner,
   dockerLiveQuestionWorker,
-  axCredentialDb,
   dockerCredentialProbeOwner,
-  axBrowserSessions,
+  nativeWorkers,
   playwrightPreviewFrames: suppliedPlaywrightPreviewFrames,
-  axPlaywrightPreview: suppliedAxPlaywrightPreview,
   hoverDiffPostgres,
-  axCredentialLockDb,
-  axConfirmLoginStopped,
-  axNativeCredentialAgents,
-  axConfirmProbeStopped,
-  artifacts,
   skillRegistry,
   skillStore,
   skillResolver,
@@ -280,12 +261,16 @@ export async function createServerApp({
   defaultAgentSelection,
   launchGate,
   credentialCache,
-  proxyTaskTokens = createProxyTaskTokenService(store, { authorizeAxSession: authorizeAxSessionModel(store, userAuth) }),
+  proxyTaskTokens = createProxyTaskTokenService(store),
   credentialDelivery = createCopilotCredentialDelivery({ tokens: proxyTaskTokens, config }),
   codexGatewayHistory,
   copilotAuth: injectedCopilotAuth,
   modelUpstream,
   nativeCodexRefreshDb,
+  substrateCodexModel,
+  nativeSymbolProjects,
+  nativeReviewScope,
+  substrateSessionIssuer,
   actorTokenFeed,
   cliControl,
   profileOutputFilter: injectedOutputFilter,
@@ -294,7 +279,6 @@ export async function createServerApp({
   modulePorts: injectedModulePorts,
   gitlabBot,
 }: ServerAppDependencies): Promise<FastifyInstance> {
-  const credentialLockDb = axCredentialLockDb ?? axCredentialDb;
   if (!launchGate) {
     // `preflightLaunch(undefined, ...)` admits unconditionally, so an assembly
     // path that forgets the gate turns a scoped deployment into one
@@ -306,7 +290,7 @@ export async function createServerApp({
     );
   }
   const fastify = Fastify({ logger: true });
-  if (credentialLockDb) {
+  if (dockerCredentialProbeOwner) {
     const defaultErrorHandler = fastify.errorHandler;
     fastify.setErrorHandler((error, request, reply) => {
       if (error.code === "credential_in_use" || error.code === "probe_completion_unconfirmed") {
@@ -331,7 +315,7 @@ export async function createServerApp({
   // Upstream provider plumbing, operator log redaction and the provider / gateway proxies
   // (http/provider-assembly.ts, consolidation-plan-2026-11「阶段一零散退出项」S3): before cors and every other route, as before.
   const { operatorLogRedactor, credentialEncryptionKey, copilotAuth } = await createProviderAssembly({
-    fastify, config, store, userAuth, credentialDelivery, injectedCopilotAuth, modelUpstream, nativeCodexRefreshDb,
+    fastify, config, store, userAuth, credentialDelivery, injectedCopilotAuth, modelUpstream, nativeCodexRefreshDb, substrateCodexModel, substrateSessionIssuer,
   });
   // 每一条取消路径都要带上它：用户在控制台点「取消任务」走的正是 http/task-actions.ts 取消路由里的三个调用点，
   // 漏传会让被取消任务的容器在 TTL 到期前仍能用原凭证转发。
@@ -342,16 +326,13 @@ export async function createServerApp({
     sessions.setAuthorizationValidator(async (gitlabUserId, projectId) =>
       await developerOAuthExpiry(userAuth, gitlabUserId, projectId) ?? false);
   }
-  const axPlaywrightPreview = userAuth.enabled ? suppliedAxPlaywrightPreview : undefined;
   const dockerPlaywrightFrames = suppliedPlaywrightPreviewFrames ??
     (userAuth.enabled && config.playwrightBrowser ? createDockerPlaywrightPreviewFrames(config) : undefined);
-  const hasPlaywrightPreview = Boolean(dockerPlaywrightFrames || axPlaywrightPreview);
+  const hasPlaywrightPreview = Boolean(dockerPlaywrightFrames);
   const framesForTask = (task: Task) => {
-    if (savedRunnerRoute(task) !== "ax") {
-      return suppliedPlaywrightPreviewFrames ??
-        (usesDockerPlaywright(config, task) ? dockerPlaywrightFrames : undefined);
-    }
-    if (axPlaywrightPreview?.previewUrl(task)) return axPlaywrightPreview;
+    if (!isDockerPreviewTask(task)) return undefined;
+    return suppliedPlaywrightPreviewFrames ??
+      (usesDockerPlaywright(config, task) ? dockerPlaywrightFrames : undefined);
   };
   const { hasProjectAccess, isSystemManager, taskForUser, filterByProjectAccess } = createRouteAccess({ userAuth, store, config });
   const taskProfileFiltered = async (request: FastifyRequest, task: Task): Promise<{ profileFiltered?: ReviewViewProfileFiltered }> => {
@@ -386,15 +367,13 @@ export async function createServerApp({
       key: credentialEncryptionKey,
       getTask: (id) => store.getTask(id),
       authenticateUserId: (gitlabUserId) => userAuth.authenticateUserId(gitlabUserId),
-      sessionGrantLive: (grant) => sessions.isAxGitCredentialGrantLive(grant),
-      recordSessionToken: (grant, token) => sessions.recordAxGitCredentialRedemption(grant, token),
       hasDeveloperAccess: (user, projectId) => userAuth.hasProjectAccess(user, projectId, DEVELOPER_ACCESS),
       hasWriteScope,
       ...(actorTokenFeed ? { onTokenServed: (gitlabUserId: number, token: string) => actorTokenFeed.publish(gitlabUserId, token) } : {}),
     });
   }
 
-  registerGitLabLoginRoutes(fastify, { config, userAuth, sessions, artifacts, skillRegistry });
+  registerGitLabLoginRoutes(fastify, { config, userAuth, sessions, skillRegistry });
 
   registerPlanArchiveRoutes(fastify, {
     config, store, queue, gitlabClient, statusReporter, launchGate, userAuth, plannotatorProxy, hasProjectAccess,
@@ -405,7 +384,7 @@ export async function createServerApp({
   const lifecycleHooks = moduleLifecycleHooks({ store, config, tasks: () => modulePorts.tasks });
   registerGitLabWebhookRoute(fastify, {
     config, store, queue, runner, gitlabClient, statusReporter, skillResolver, sessions, autoFixDecider, launchGate,
-    userAuth, gitlabUserClientFactory, dockerLiveQuestionWorker,
+    userAuth, gitlabUserClientFactory, dockerLiveQuestionWorker, nativeReviewScope,
     revokeProxyTaskTokens: REVOKE_PROXY_TASK_TOKENS, onLifecycleClosed: lifecycleClosedDispatcher(lifecycleHooks),
     onHeadMoved: headMovedDispatcher(lifecycleHooks), onMerged: mergedDispatcher(lifecycleHooks),
   });
@@ -447,10 +426,14 @@ export async function createServerApp({
     isManager: isAgentAuthManager,
     read: createSystemVersionReader({ config, store, runner, ...(gitlabClient ? { gitlab: gitlabClient } : {}), log: (message) => fastify.log.warn(message) }),
   });
+  registerSubstrateWorkers(fastify, { isSystemManager, hasProjectAccess }, nativeWorkers, {
+    store, gitlabUrl: config.gitlabUrl,
+    cancel: (id, owner) => cancelTaskIfActive(id, store, "Stopped by Substrate administrator",
+      queue, statusReporter, undefined, config, REVOKE_PROXY_TASK_TOKENS, owner),
+  });
 
   const { interactiveLogin, verifyCredentialById, runNativeProbe } = createCredentialVerification({
-    config, store, runner, copilotAuth, credentialEncryptionKey, fastify: { log: fastify.log },
-    axCredentialDb, axConfirmLoginStopped, axNativeCredentialAgents, axConfirmProbeStopped, dockerCredentialProbeOwner,
+    config, store, runner, copilotAuth, credentialEncryptionKey, dockerCredentialProbeOwner,
   });
   registerCredentialVerifyRoutes(fastify, { store, userAuth, interactiveLogin, verifyCredentialById });
 
@@ -462,7 +445,7 @@ export async function createServerApp({
   registerApprovalRoutes(fastify, { config, store, plannotatorProxy, hasProjectAccess, filterByProjectAccess, taskApiOptions });
 
   registerTaskDetailRoutes(fastify, {
-    config, store, sessions, axBrowserSessions, axPlaywrightPreviewUrl: axPlaywrightPreview?.previewUrl,
+    config, store, sessions,
     playwrightPreviewEnabled: Boolean(dockerPlaywrightFrames), taskForUser, taskApiOptions, operatorLogRedactor, taskProfileFiltered,
     readSubagentThreads: createCodexTaskSubagentReader(async task => {
       const route = providerResolvedFromTask(task);
@@ -486,11 +469,6 @@ export async function createServerApp({
 
   registerTaskSessionRoutes(fastify, { store, userAuth, sessions, gitlabUserClientFactory, taskForUser, dockerLiveQuestionWorker });
 
-  registerArtifactRoutes(fastify, {
-    artifacts,
-    store,
-    gitlabUrl: config.gitlabUrl,
-  });
   if (skillRegistry) {
     registerSkillRoutes(fastify, {
       registry: skillRegistry,
@@ -532,12 +510,11 @@ export async function createServerApp({
     store,
     config,
     userAuth,
-    ...(credentialLockDb ? { axCredentialDb: credentialLockDb } : {}),
     copilot: copilotAuth,
     credentialContainers,
     interactiveLogin,
     proxyTokens: credentialDelivery,
-    ...(codexGatewayHistory && config.runnerBackend !== "ax" ? {
+    ...(codexGatewayHistory ? {
       removeCodexGatewayHistory: (id) => codexGatewayHistory.removeCredential(id),
     } : {}),
     ...(credentialCache ? { credentialCache } : {}),
@@ -579,6 +556,7 @@ export async function createServerApp({
   const modulePorts = registerCapabilityModules(fastify, {
     injectedModulePorts, store, config, userAuth, queue, gitlabBot, copilotAuth, hasProjectAccess, gitlabClient, outputFilter, restoredFindingReporter,
     credentialEncryptionKey,
+    nativeSymbolProjects,
     ...(privateReviewQuestions ? { privateReviewQuestions } : {}),
   });
 

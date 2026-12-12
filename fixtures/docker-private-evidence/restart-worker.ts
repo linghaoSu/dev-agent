@@ -46,7 +46,7 @@ const store = new PrismaTaskStore(rawDb);
 const { config, user } = input;
 const queue = createTaskQueue(process.env.EVIDENCE_FIXTURE_REDIS, { name: input.queueName });
 const composition = await composePrivateReviewQuestions({
-  db, axAvailable: false, userAuth: { enabled: true, authenticateUserId: async id => id === user.id ? user : undefined },
+  db, userAuth: { enabled: true, authenticateUserId: async id => id === user.id ? user : undefined },
   gitlab: {
     projectAccess: async () => 30,
     asUser: () => ({

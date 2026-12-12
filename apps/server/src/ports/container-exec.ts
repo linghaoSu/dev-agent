@@ -1,5 +1,3 @@
-import type { MergeRequestRef } from "@ci-agent/shared";
-
 /** 容器执行端口（consolidation-plan-2026-11 §2.3），由平台为能力模块和共用服务提供。 */
 export interface ContainerMount {
   source: string;
@@ -62,32 +60,8 @@ export interface SessionProcess {
   kill(): void;
 }
 
-/** Trusted tool code receives a private working directory in a project/commit sandbox. */
-export interface ScopedAxToolRun {
-  project: { id: number; pathWithNamespace: string };
-  commit: string;
-  command: readonly string[];
-  /** Uses server-selected source metadata. The prepared repository path is appended to command. */
-  checkout?: { mergeRequest: MergeRequestRef; additionalCommits?: readonly string[] } | { kind: "project" };
-  inputFiles?: Readonly<Record<string, Buffer>>;
-  outputFiles?: readonly string[];
-  timeoutMs: number;
-  /** Server deadline covering allocation through output transfer. Appends the remaining milliseconds to argv. */
-  deadlineAt?: number;
-  signal?: AbortSignal;
-}
-
-export interface ScopedAxToolResult extends CommandResult {
-  files: ReadonlyMap<string, Buffer>;
-}
-
-export class ScopedAxToolBusyError extends Error {}
-
 export interface ContainerExecutionPort {
   runOnce: ContainerRunner;
-  /** AX tool execution is explicit. Existing host-mount callers use runOnce or cancellable. */
-  scopedAxRun?: (request: ScopedAxToolRun) => Promise<ScopedAxToolResult>;
-  canRunScopedAxTool?: (project: ScopedAxToolRun["project"]) => boolean;
   /** 可整体取消的执行器：kill() 停掉正在跑的容器，之后的 run 直接返回取消。 */
   cancellable(): { run: ContainerRunner; kill(): void };
   startSession(spec: SessionContainerSpec): SessionProcess;

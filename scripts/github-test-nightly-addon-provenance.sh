@@ -54,10 +54,9 @@ addon_labels=(
   --label "io.dev-agent.claude-cli.version=$version"
 )
 image="$(build "$addon_repo" linux/amd64 --attest type=provenance,mode=min,version=v0.2 "${addon_labels[@]}")"
-core=$base
 write_manifest() {
-  jq -n --arg core "$core" --arg ax "$1" --arg tag "$tag" --arg commit "$commit" \
-    '{version:1,repository:"linghaoSu/dev-agent",tag:$tag,commit:$commit,images:{runner:$core},axRunner:$ax}' > "$work/manifest.json"
+  jq -n --arg core "$1" --arg tag "$tag" --arg commit "$commit" \
+    '{version:1,repository:"linghaoSu/dev-agent",tag:$tag,commit:$commit,images:{runner:$core}}' > "$work/manifest.json"
   manifest_digest="$(sha256sum < "$work/manifest.json")"
   manifest_digest="sha256:${manifest_digest%% *}"
 }
@@ -94,7 +93,7 @@ for changed in '.commit = "wrong"' '.manifestDigest = "wrong"' '.base = "wrong"'
 done
 reject 'unapproved digest' "$base" "$work/receipt.json"
 jq '.backend = "ax"' "$work/receipt.json" > "$work/wrong.json"
-reject 'AX base missing core runner linkage' "$image" "$work/wrong.json" ax
+reject 'unsupported add-on backend' "$image" "$work/wrong.json" ax
 
 # Real registry objects can carry plausible labels and still have the wrong ancestry or platform.
 printf '%s\n' 'FROM busybox:1.37.0' 'COPY marker /unrelated' > "$work/context/Dockerfile"
@@ -108,23 +107,13 @@ wrong="$(build "$address/synthetic/wrong-platform" linux/arm64 --attest type=pro
 make_receipt "$wrong"
 reject 'arm64-only registry image' "$wrong" "$work/receipt.json"
 
-printf '%s\n' "FROM $core" 'COPY marker /fixture-ax-base' > "$work/context/Dockerfile"
-base="$(build "$address/synthetic/ax-base" linux/amd64 --provenance=false --label "io.dev-agent.core-runner=$core")"
-write_manifest "$base"
-printf '%s\n' "FROM $base" 'COPY marker /fixture-ax-addon' > "$work/context/Dockerfile"
-image="$(build "$address/synthetic/ax-addon" linux/amd64 --attest type=provenance,mode=min,version=v0.2 \
-  --label "org.opencontainers.image.base.name=${base%@*}" --label "org.opencontainers.image.base.digest=${base#*@}" \
-  --label "io.dev-agent.claude-addon.recipe-revision=$recipe" --label "io.dev-agent.claude-cli.version=$version")"
-make_receipt "$image" ax
-[[ "$(verify "$image" "$work/receipt.json" ax)" == "$image" ]]
-
 tag="v0.0.0-dev.$commit"
 write_manifest "$base"
-make_receipt "$image" ax
-[[ "$(verify "$image" "$work/receipt.json" ax)" == "$image" ]]
+make_receipt "$image"
+[[ "$(verify "$image" "$work/receipt.json")" == "$image" ]]
 
 tag=v0.0.0-dev.3333333333333333333333333333333333333333
 write_manifest "$base"
-make_receipt "$image" ax
-reject 'Dev tag whose suffix differs from the matching manifest and receipt commit' "$image" "$work/receipt.json" ax
+make_receipt "$image"
+reject 'Dev tag whose suffix differs from the matching manifest and receipt commit' "$image" "$work/receipt.json"
 printf '%s\n' 'Verified approved Nightly and Dev add-ons against real synthetic registry images and Buildx SLSA v0.2 provenance'

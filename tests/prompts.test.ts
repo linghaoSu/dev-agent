@@ -127,6 +127,28 @@ describe("buildPrompt", () => {
     expect(prompt).toContain("never commit validation artifacts");
   });
 
+  it("describes only the browser actually selected by the template even with package skills", () => {
+    const review = createReviewTask("MR_ASSIGNED_REVIEW");
+    const prompt = (playwrightBrowser: boolean) =>
+      buildPrompt(review, [capableFixSkill], undefined, undefined, undefined, [], { playwrightBrowser });
+    expect(prompt(false)).not.toMatch(/ci-agent-(selenium|playwright)/);
+    expect(prompt(true)).toContain("ci-agent-playwright status");
+    expect(prompt(true)).not.toContain("ci-agent-selenium");
+  });
+
+  it("names the exact allowed origin only for a task browser and scopes local preview to loopback", () => {
+    const review = createReviewTask("MR_ASSIGNED_REVIEW");
+    const prompt = (enabled: boolean, origin: string) =>
+      buildPrompt(review, [capableFixSkill], undefined, undefined, undefined, [], {
+        playwrightBrowser: enabled, playwrightPreviewOrigin: origin,
+      });
+    const local = "http://127.0.0.1:4173";
+    expect(prompt(true, local)).toContain(local);
+    expect(prompt(true, local)).toContain("Never serve the repository root");
+    expect(prompt(false, local)).not.toContain(local);
+    expect(prompt(true, "https://preview.example.invalid")).not.toContain("For local preview");
+  });
+
   it("omits browser tool facts when no skill owns the slot", () => {
     const prompt = buildPrompt(createApprovedImplementationTask(), [], undefined, undefined, {
       SELENIUM_REMOTE_URL: "http://selenium:4444/wd/hub",
@@ -805,7 +827,7 @@ describe("buildPrompt", () => {
   });
 
   it("tracks runtime warnings as an auditable prompt-composition block", () => {
-    const warning = "[artifact-warning:missing] Sketch Artifact context is unavailable.";
+    const warning = "An optional context snapshot is unavailable.";
     const { prompt, composition } = buildPromptWithComposition(
       createReviewTask("MR_ASSIGNED_REVIEW"),
       [],

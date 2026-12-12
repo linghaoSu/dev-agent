@@ -19,22 +19,26 @@ import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 import { App } from "./src/App.tsx";
 
-const manager = location.pathname === "/skills";
+const retiredSource = location.pathname === "/sources";
+const manager = retiredSource || location.pathname === "/skills";
+const skillsEnabled = retiredSource || !manager;
 const lifecycle = new URL(location.href).searchParams.has("credentials-lifecycle");
 const verifiedToday = new Date();
 verifiedToday.setHours(9, 12, 0, 0);
 let interactiveStarts = 0;
+let releaseStarredQueue;
+const starredQueuePending = new Promise(resolve => { releaseStarredQueue = resolve; });
 const networkFetch = window.fetch.bind(window);
 const responses = {
   "/api/auth/gitlab/me": {
     user: { id: 42, username: "alice", profileUrl: "https://gitlab.example.com/alice" },
-    canWrite: manager, canManageAgentAuth: manager, canManageArtifacts: manager, skillRegistryEnabled: !manager,
+    canWrite: manager, canManageAgentAuth: manager, skillRegistryEnabled: skillsEnabled,
     docsUrl: "https://example.com/docs",
   },
   "/api/approvals": { approvals: [] },
   "/api/project-stars": { projectIds: [] },
   "/api/task-groups": { groups: [] },
-  "/api/profile/integrated": { projects: [
+  "/api/projects/connected": { projects: [
     { projectId: 7, path: "ndx/frontend-engineering/vue-cli-plugins/fe-agent" },
     { projectId: 9, path: "infra/platform/gateway" },
   ], all: manager, upstream: [], scope: { integrated: 2, upstream: 0, mirrors: 0, lastScannedAt: null } },
@@ -60,8 +64,12 @@ const responses = {
   "/api/skills/v1/sources": { sources: [] },
 };
 window.fetch = (input, options) => {
-  const pathname = new URL(input, location.origin).pathname;
+  const url = new URL(input, location.origin);
+  const pathname = url.pathname;
   if (!pathname.startsWith("/api/")) return networkFetch(input, options);
+  if (lifecycle && pathname === "/api/task-groups" && url.searchParams.get("scope") === "starred") {
+    return starredQueuePending.then(() => Response.json(responses[pathname]));
+  }
   if (pathname === "/api/credentials/stopped/interactive-login") {
     if (options?.method !== "POST") return Promise.resolve(Response.json({}));
     interactiveStarts += 1;
@@ -94,14 +102,16 @@ const pathname = () => location.pathname;
 const returnLink = () => document.querySelector(".settings-return");
 const keyEscape = (control) => control.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
 
+async function runFixture() {
 try {
   await waitFor(() => nav() && pathname() === "/tasks" && navLink("/tasks")?.getAttribute("aria-current") === "page",
     "Task navigation did not commit after opening the console");
   // The settings and More disclosures close in App's location effect.
   // Settle the redirect away from a disabled section before opening either.
   await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-  check(Boolean(navLink("/skills")) === !manager, "Optional skill registry link did not follow runtime support");
-  check(Boolean(navLink("/sources")) === manager, "Artifact sources visibility did not follow access");
+  check(Boolean(navLink("/skills")) === skillsEnabled, "Optional skill registry link did not follow runtime support");
+  check(!navLink("/sources") && !document.querySelector(".artifact-sources-view"),
+    "Retired design sources appeared in the console");
   const more = nav().querySelector(".nav-more");
   const system = navLink("/settings/system");
   check(!navLink("/settings/personal") && !navLink("/settings/credentials") && !navLink("/settings/project"),
@@ -110,7 +120,24 @@ try {
   more.click();
   await waitFor(() => system.getBoundingClientRect().width > 0 &&
     system.textContent.trim() === (manager ? "系统管理" : "部署状态"), "More did not show the role-specific system destination");
+  if (lifecycle) {
+    releaseStarredQueue();
+    await waitFor(() => new URL(location.href).searchParams.get("scope") === "all", "Empty starred scope did not fall back");
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    check(more.getAttribute("aria-expanded") === "true" && system.getBoundingClientRect().width > 0,
+      "Automatic queue fallback closed the More navigation");
+  }
   check(nav().querySelector("a.nav-profile")?.getBoundingClientRect().width > 0, "The GitLab profile link was lost");
+  if (retiredSource) {
+    const primaryPaths = Array.from(nav().querySelectorAll(":scope > a"), (link) => new URL(link.href).pathname);
+    check(primaryPaths.join(",") === "/tasks,/projects,/dashboard,/skills",
+      "The four primary destinations changed when design sources were retired");
+    check(!navLink("/sources"), "More navigation exposed the retired design-source link");
+    await capture("retired-source-desktop");
+    await capture("retired-source-narrow");
+    await fetch("/receipt", { method: "POST", body: JSON.stringify({ manager }) });
+    return;
+  }
   const beforeSystem = location.pathname + location.search + location.hash;
   system.click();
   await waitFor(() => pathname() === "/settings/system" &&
@@ -178,7 +205,7 @@ try {
     document.activeElement?.blur();
     await capture("desktop-projects-light");
     await capture("narrow-projects-light");
-    const projectSettings = document.querySelector('.project-directory-actions a[href="/settings/project"]');
+    const projectSettings = document.querySelector('.project-directory a[href="/settings/project"]');
     projectSettings.click();
     await waitFor(() => pathname() === "/settings/project" && document.querySelector('[aria-label="绑定范围类型"]'),
       "Project and group settings did not open from Projects");
@@ -244,12 +271,15 @@ try {
 } catch (error) {
   await fetch("/receipt", { method: "POST", body: JSON.stringify({ error: String(error) }) });
 }
+}
+await runFixture();
 `;
 
 it.skipIf(!chrome).each([
   ["/tasks?scope=all&filter=failed#queue", false],
   ["/skills", true],
   ["/skills?credentials-lifecycle=1", true],
+  ["/sources", true],
 ] as const)("has accessible responsive navigation, settings return and feature gates from %s", async (entry, manager) => {
   const bundle = await esbuild.build({
     bundle: true, write: false, jsx: "automatic", platform: "browser", format: "esm",
@@ -310,12 +340,18 @@ it.skipIf(!chrome).each([
           const links = [...document.querySelectorAll(".nav-list > a")];
           const positions = links.map((link) => link.getBoundingClientRect().top);
           const nav = document.querySelector(".nav-list").getBoundingClientRect();
+          if (${JSON.stringify(frame.startsWith("retired-source"))}) {
+            const extras = document.querySelector("#nav-extras");
+            return innerWidth === 390 && extras.dataset.open === "true" &&
+              extras.getBoundingClientRect().height > 0 && !document.querySelector(".nav-list a[href^='/sources']") &&
+              document.documentElement.scrollWidth <= innerWidth;
+          }
           return innerWidth === 390 && links.length === 4 && nav.y >= 0 && nav.height <= 48 &&
             positions.every((top) => top === positions[0]);
         })()`,
       } : { width: 1440, height: 900 };
       try {
-        await captureConsoleVisual(profile, origin, credentialFrame ? "credentials" : "shell", frame + ".png", undefined, viewport);
+        await captureConsoleVisual(profile, origin, credentialFrame ? "credentials" : frame.startsWith("retired-source") ? "artifact-source-retirement" : "shell", frame + ".png", undefined, viewport);
         response.writeHead(204).end();
       } catch (error) {
         response.writeHead(500).end(String(error));

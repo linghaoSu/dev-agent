@@ -9,7 +9,6 @@
 - [任务与会话](./task-control)
 - [Webhook 投递](./webhook-inbox)
 - [浏览器预览](./selenium-preview)
-- [AX 连通性](./ax-guest-channel)
 
 ## 从发布安装镜像
 
@@ -33,14 +32,14 @@ done
 
 ### 每次合入的 Dev 版本
 
-产品变更合入 `main` 后，通过 CI 和镜像核验即发布 `v0.0.0-dev.<完整提交 SHA>` 预发布版。部署测试实例时，使用该标签及其 `deployment-manifest.json` 中的不可变镜像摘要。清单包含使用同一核心 Runner 构建的 AX Runner。纯文档变更走文档流水线。
+产品变更合入 `main` 后，通过 CI 和镜像核验即发布 `v0.0.0-dev.<完整提交 SHA>` 预发布版。部署测试实例时，使用该标签及其 `deployment-manifest.json` 中的不可变镜像摘要。纯文档变更走文档流水线。
 
 ### 每日测试镜像
 
 GitHub Actions 每天北京时间 02:17 从 `main` 开始构建。预发布标签为
 `v0.0.0-nightly.YYYYMMDD`，日期取该次运行创建时的上海日期。重跑沿用原日期和原提交。
 若定时运行错过，维护者可在 `main` 手动运行 **CI and release images** 并勾选
-**Publish the verified nightly from main**。六枚镜像通过核验后才公开发布，其中可选 AX Runner 使用同次核心 Runner 的精确摘要构建。
+**Publish the verified nightly from main**。发布清单中的产品镜像全部通过核验后才公开发布。
 从清单顶层 `axRunner` 读取其不可变引用，`images` 中五项与稳定发行版格式一致。
 
 Nightly 用于测试部署，不会成为最新稳定发行版。选择和部署镜像仍须经过目标环境原有审批。
@@ -70,6 +69,6 @@ bash scripts/build-server-with-plannotator.sh "$base" "$derived" &&
 2. 在第二个计划通过批注界面批准。核对仅批准正确计划一次。刷新两个页面确认结果已持久化。
 3. 记录构建 SHA、镜像摘要、浏览器结果和两个决策的回执，保留测试环境至复核完成。私有链接和报告应留在内部。
 
-AX 是可选运行环境，需要独立验证的 AX 镜像摘要、AX 服务端点和 Guest 端点、AteSpace、TLS 配置与明确的项目范围。切换镜像时，新任务使用新建 Actor。部署侧可以在 GitHub 仓之外验证并消费发布 manifest。选择 Claude Code 前，请阅读[部署者自建 Agent 镜像](agent-addons.md)。
+直连 Substrate 的部署请参照[环境变量参考](./environment-variables)配置。选择 Claude Code 前，请阅读[部署者自建 Agent 镜像](agent-addons.md)。
 
 业务集成测试使用一次性 GitLab 项目，并同时配置数字 `E2E_GITLAB_PROJECT_ID` 和完整 `E2E_GITLAB_PROJECT_PATH`。测试更改分支、合并请求或议题前会核对实际项目路径。默认工作流无需连接真实 GitLab 项目即可检查应用与浏览器契约。

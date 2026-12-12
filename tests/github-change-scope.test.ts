@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,6 +8,29 @@ import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 
 const classifier = fileURLToPath(new URL("../scripts/github-change-scope.py", import.meta.url));
+
+it("shares the CI change scope without granting Pages permissions to PR builds", () => {
+  const require = createRequire(new URL("../packages/shared/package.json", import.meta.url));
+  const yaml = require("js-yaml") as { load: (source: string) => any };
+  const workflow = (file: string) => yaml.load(readFileSync(new URL(`../.github/workflows/${file}.yml`, import.meta.url), "utf8"));
+  const ci = workflow("ci-and-release");
+  const docs = workflow("docs-pages");
+  expect(Object.keys(docs.on).sort()).toEqual(["workflow_call", "workflow_dispatch"]);
+  expect(docs.jobs["change-scope"]).toBeUndefined();
+  const pr = ci.jobs["docs-build"];
+  const publish = ci.jobs["publish-docs"];
+  for (const job of [pr, publish]) {
+    expect(job.needs).toBe("change-scope");
+    expect(job.if).toContain("needs.change-scope.outputs.docs != 'false'");
+  }
+  expect(pr.if).toContain("github.event_name == 'pull_request' && github.base_ref == 'main'");
+  expect(pr.permissions ?? ci.permissions).toEqual({ contents: "read" });
+  expect(publish.if).toContain("github.event_name == 'push' && github.ref == 'refs/heads/main'");
+  expect(publish.uses).toBe("./.github/workflows/docs-pages.yml");
+  for (const build of [pr, docs.jobs["docs-build"]]) {
+    expect(build.steps).toContainEqual({ uses: "./.github/actions/docs-build" });
+  }
+});
 
 it("classifies complete tested trees and runs both scopes when evidence is uncertain", () => {
   const cwd = mkdtempSync(path.join(tmpdir(), "github-change-scope-"));
@@ -89,6 +113,12 @@ it("classifies complete tested trees and runs both scopes when evidence is uncer
     writeFileSync(file("other.ts"), "export const active = true;\n");
     const productAndGuidance = commit("combine product changes with agent guidance");
     expect(classify("push", { before: verifier, after: productAndGuidance }, productAndGuidance)).toBe("product=true\ndocs=false\n");
+
+    mkdirSync(file(".github", "actions", "docs-build"), { recursive: true });
+    writeFileSync(file(".github", "actions", "docs-build", "action.yml"), "name: Documentation fixture\n");
+    const docsAction = commit("change shared site build");
+    expect(classify("push", { before: productAndGuidance, after: docsAction }, docsAction)).toBe("product=true\ndocs=true\n");
+    expect(publicationStatus(productAndGuidance)).toBe("current=false\n");
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }

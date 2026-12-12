@@ -77,6 +77,7 @@ export const PROMPT_BLOCKS: Readonly<Record<string, PromptBlockMeta>> = {
     condition: "运行环境里有联调前缀变量时",
     parent: "header",
   },
+  // Retired design-source block. Keep the label for saved task provenance.
   "artifact-workspace": {
     layer: "context",
     label: "制品源清单",

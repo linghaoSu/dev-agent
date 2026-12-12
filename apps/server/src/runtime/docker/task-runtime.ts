@@ -61,7 +61,7 @@ type ReserveRetainedCredential = NonNullable<AuthCheckOptions["reserveDisposable
 
 type DockerTaskRuntime = TaskExecutionStart<DockerTaskExecutionStartInput> & TaskExecutionObservation &
   IssueWorkspacePreparation & MergeRequestWorkspacePreparation &
-  Pick<TaskExecutionCleanup, "discardIssueWorkspace"> & {
+  TaskExecutionCleanup & {
   readonly canRecoverRetainedReview: boolean;
   recoverRetainedReview(
     taskId: string, runOwner: string, signal: AbortSignal,

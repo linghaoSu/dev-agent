@@ -1,0 +1,139 @@
+import Fastify from "fastify";
+import { describe, expect, it, vi } from "vitest";
+import { registerSubstrateCodexGateway, SUBSTRATE_CODEX_GATEWAY_BASE_PATH } from "../apps/server/src/http/gateway-proxy.ts";
+
+import type { ReviewModelUsage } from "../apps/server/src/runtime/substrate/review-usage.ts";
+
+const model = "fixture-model";
+const actorToken = "synthetic.actor.jwt";
+const bearer = "synthetic-oauth-bearer";
+const accountId = "synthetic-account";
+
+async function gateway(options: { isActive?: () => Promise<boolean>; fetch?: typeof fetch; recordUsage?: (usage: ReviewModelUsage) => Promise<void> } = {}) {
+  const app = Fastify();
+  const authorize = vi.fn(async (token: string) => token === actorToken ? {
+    model, authorization: { bearer, accountId }, isActive: options.isActive ?? (async () => true),
+    recordUsage: options.recordUsage,
+  } : undefined);
+  const upstream = vi.fn<typeof fetch>(options.fetch ?? (async () => new Response("data: completed\n\n", {
+    headers: { "content-type": "text/event-stream" },
+  })));
+  await registerSubstrateCodexGateway(app, { authorize, modelUpstream: { fetch: upstream } });
+  const post = (payload: Record<string, unknown>, token = actorToken) => app.inject({
+    method: "POST", url: `${SUBSTRATE_CODEX_GATEWAY_BASE_PATH}/responses`,
+    headers: { authorization: `Bearer ${token}`, accept: "text/event-stream", "chatgpt-account-id": "injected", "x-api-key": "injected" },
+    payload,
+  });
+  return { app, authorize, post, upstream };
+}
+
+describe("Substrate native OAuth Responses route", () => {
+  it("forwards only the bound model using server-held credentials on the fixed endpoint", async () => {
+    const { app, post, upstream } = await gateway();
+    try {
+      const result = await post({ model, input: "hello", stream: true, store: true });
+      expect(result.statusCode).toBe(200);
+      expect(result.body).toBe("data: completed\n\n");
+      const [url, request] = upstream.mock.calls[0]!;
+      expect(url).toBe("https://chatgpt.com/backend-api/codex/responses");
+      expect(request?.redirect).toBe("error");
+      expect(request?.headers).toEqual({
+        authorization: `Bearer ${bearer}`, "chatgpt-account-id": accountId,
+        "content-type": "application/json", accept: "text/event-stream",
+      });
+      expect(JSON.parse(Buffer.from(request?.body as Uint8Array).toString("utf8"))).toEqual({
+        model, input: "hello", stream: true, store: false,
+      });
+    } finally { await app.close(); }
+  });
+
+  it("records terminal upstream SSE usage across streamed chunks without changing the response", async () => {
+    const recordUsage = vi.fn<(usage: ReviewModelUsage) => Promise<void>>(async () => undefined);
+    const response = {
+      id: "resp_completed", model: "resolved-model-001",
+      usage: { input_tokens: 12, output_tokens: 9, total_tokens: 21, input_tokens_details: { cached_tokens: 2 } },
+    };
+    const sse = [
+      `data: ${JSON.stringify({ type: "response.in_progress", response })}\r\n\r\n`,
+      `data: ${JSON.stringify({ type: "response.completed", response })}\r\n\r\n`,
+      `data: ${JSON.stringify({ type: "response.failed", response: { ...response, id: "resp_failed", model: undefined } })}\r\n\r\n`,
+      `data: ${JSON.stringify({ type: "response.incomplete", response: { ...response, id: "resp_incomplete" } })}\r\n\r\n`,
+    ].join("");
+    const bytes = new TextEncoder().encode(sse);
+    const { app, post } = await gateway({
+      recordUsage,
+      fetch: async () => new Response(new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (let offset = 0; offset < bytes.length; offset += 19) controller.enqueue(bytes.slice(offset, offset + 19));
+          controller.close();
+        },
+      }), { headers: { "content-type": "text/event-stream; charset=utf-8" } }),
+    });
+    try {
+      const result = await post({ model, stream: true, usage: { input_tokens: 999 } });
+      expect(result.statusCode).toBe(200);
+      expect(result.body).toBe(sse);
+      expect(recordUsage.mock.calls).toEqual([
+        [{ responseId: "resp_completed", model: response.model, inputTokens: 12, outputTokens: 9, cachedInputTokens: 2, totalTokens: 21 }],
+        [{ responseId: "resp_failed", model: undefined, inputTokens: 12, outputTokens: 9, cachedInputTokens: 2, totalTokens: 21 }],
+        [{ responseId: "resp_incomplete", model: response.model, inputTokens: 12, outputTokens: 9, cachedInputTokens: 2, totalTokens: 21 }],
+      ]);
+    } finally { await app.close(); }
+  });
+
+  it("rejects an invalid Actor, model substitution and revoked lease before forwarding", async () => {
+    const { app, post, upstream } = await gateway({ isActive: async () => false });
+    try {
+      expect((await post({ model }, "synthetic.other.jwt")).statusCode).toBe(401);
+      expect((await post({ model: "different" })).statusCode).toBe(403);
+      expect((await post({ model })).statusCode).toBe(403);
+      expect(upstream).not.toHaveBeenCalled();
+    } finally { await app.close(); }
+  });
+
+  it("aborts an in-flight upstream call after the Actor loses its lease", async () => {
+    const isActive = vi.fn<() => Promise<boolean>>().mockResolvedValueOnce(true).mockResolvedValue(false);
+    let observedAbort = false;
+    const recordUsage = vi.fn(async () => undefined);
+    const { app, post, upstream } = await gateway({
+      isActive, recordUsage,
+      fetch: async (_url, init) => new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          observedAbort = true;
+          reject(init.signal?.reason);
+        }, { once: true });
+      }),
+    });
+    try {
+      const result = await post({ model, stream: true });
+      expect(upstream).toHaveBeenCalledOnce();
+      expect(observedAbort).toBe(true);
+      expect(recordUsage).not.toHaveBeenCalled();
+      expect(result.statusCode).toBe(403);
+    } finally { await app.close(); }
+  });
+});
+
+it("stops pending gateway admission on server close and never calls a model", async () => {
+  const app = Fastify();
+  let entered!: () => void;
+  const ready = new Promise<void>(resolve => { entered = resolve; });
+  const upstream = vi.fn<typeof fetch>();
+  await registerSubstrateCodexGateway(app, {
+    async authorize(_token, cancellation) {
+      if (!cancellation) throw new Error("Missing request lifetime");
+      entered();
+      await new Promise<void>(resolve => cancellation.addEventListener("abort", () => resolve(), { once: true }));
+      return undefined;
+    },
+    modelUpstream: { fetch: upstream },
+  });
+  const response = app.inject({
+    method: "POST", url: `${SUBSTRATE_CODEX_GATEWAY_BASE_PATH}/responses`,
+    headers: { authorization: `Bearer ${actorToken}` }, payload: { model },
+  }).then(reply => reply.statusCode);
+  await ready;
+  await app.close();
+  expect(await response).toBe(401);
+  expect(upstream).not.toHaveBeenCalled();
+});

@@ -14,7 +14,7 @@ import type { Task, TriggerType } from "../packages/shared/src/index.ts";
 // consolidation-plan-2026-11「1.3 的 MR 拆分」H1：注册表与车道调用框架。
 
 function laneHandler(overrides: Partial<LaneTaskHandler> = {}): LaneTaskHandler {
-  return { kind: "lane", triggers: ["PROFILE_DEPENDENCY_SCAN"], lane: "background", backendSupport: () => ({ status: "supported" }), run: async () => ({ status: "COMPLETED" }), ...overrides };
+  return { kind: "lane", triggers: ["PROFILE_DEPENDENCY_SCAN"], lane: "background", run: async () => ({ status: "COMPLETED" }), ...overrides };
 }
 
 /**

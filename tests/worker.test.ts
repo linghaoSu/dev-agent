@@ -1,9 +1,14 @@
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { promisify } from "node:util";
+import { GitLabClient } from "../packages/gitlab/src/index.ts";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { describe, expect, it, vi } from "vitest";
 
+import { planHash } from "../apps/server/src/plan-artifacts.ts";
 import { formatGitLabTaskNote } from "../apps/server/src/reporter.ts";
 import type { GitLabReporter, ReviewReportOutcome } from "../apps/server/src/reporter.ts";
 import { reconcileProcessTasks } from "../apps/server/src/reconciliation.ts";
@@ -29,6 +34,10 @@ import { resetMirrorDegradedForTests } from "../apps/server/src/run-preference.t
 import { providerResolvedFromTask } from "../apps/server/src/provider-config.ts";
 import { CopilotAuthManager } from "../apps/server/src/provider-auth.ts";
 import { createWorkerPreparationDependencies, type WorkerPreparationDependencies } from "../apps/server/src/worker.ts";
+import { SubstrateReviewDispatcher } from "../apps/server/src/runtime/substrate/review-dispatch.ts";
+import type { SubstrateActorService } from "../apps/server/src/runtime/substrate/actor-service.ts";
+import type { SubstrateReviewInput } from "../apps/server/src/runtime/substrate/review-receipt.ts";
+import { isPinnedSubstrateReview, payloadWithSubstrateReview } from "../apps/server/src/runner-route.ts";
 import { createEnforceWorker, defaultTaskHandlers } from "./helpers/enforce-worker.ts";
 import { changeNoticeDir } from "../apps/server/src/modules/project-profile/change-notice.ts";
 import type { AgentTaskHandler, TaskPrecheck } from "../apps/server/src/ports/task-handler.ts";
@@ -127,6 +136,33 @@ function assertReportFields(task: Task): void {
 }
 
 describe("Worker", () => {
+  it("pins Substrate before an interrupted claim returns and refuses Docker recovery without its dispatcher", async () => {
+    const store = new InMemoryStore();
+    const { task } = await store.reserveMergeRequestReviewTask({ ...createStatusInput(), trigger: "SLASH_REVIEW",
+      command: { kind: "review", scope: "diff" }, headSha: "a".repeat(40),
+      mergeRequest: { iid: 1, sourceBranch: "feature", targetBranch: "main" } });
+    if (!task) throw new Error("Expected a reserved review task");
+    const claim = store.claimProcessTask.bind(store);
+    const claimSpy = vi.spyOn(store, "claimProcessTask").mockImplementationOnce(async input => {
+      await claim(input);
+      return undefined; // The process lost its connection after commit.
+    });
+    const executePrompt = vi.fn();
+    const runner = { executePrompt } as unknown as DockerAgentRunner;
+    const native = await createEnforceWorker(store, createConfig(), runner, undefined, {
+      substrateReview: { supports: () => true, requiresInitialReview: () => true, dispatch: vi.fn() },
+    });
+    await native.processTask(task.id);
+    const claimed = await store.getTask(task.id);
+    expect(claimed).toMatchObject({ status: "RUNNING", payload: { runnerSubstrateReview: true } });
+    await store.updateTask(task.id, { runClaimUntil: new Date(0).toISOString() });
+    const dockerOnly = await createEnforceWorker(store, createConfig(), runner);
+    await dockerOnly.processTask(task.id);
+    expect(claimSpy).toHaveBeenCalledOnce();
+    expect(executePrompt).not.toHaveBeenCalled();
+    expect(await store.getTask(task.id)).toMatchObject({ runOwner: claimed!.runOwner, status: "RUNNING" });
+  });
+
   it("releases the original Docker review receipt after its terminal state commits", async () => {
     const store = new InMemoryStore();
     const { task } = await store.reserveMergeRequestReviewTask({ ...createStatusInput(), trigger: "SLASH_REVIEW",
@@ -486,8 +522,7 @@ describe("Worker", () => {
         triggers: ["PROFILE_HARVEST"],
         workspace: "platform",
         reportsToGitLab: false,
-        backendSupport: () => ({ status: "supported" }),
-        precheck: async () => { calls.push("precheck"); return options.precheck ?? {}; },
+            precheck: async () => { calls.push("precheck"); return options.precheck ?? {}; },
         afterStandDown: async (_task, status) => { calls.push(`afterStandDown:${status}`); },
         beforePrepare: async (ctx) => { calls.push(`beforePrepare:${ctx.task.status}`); },
         prepare: async (ctx) => {
@@ -637,8 +672,10 @@ describe("Worker", () => {
       expect(settledRuns.size).toBe(0);
     });
 
-    it("runs the agent in the scratch directory and stores its draft when the merged MR has downstream impact (H5b, !559 review)", async () => {
+    it.each([false, true])("stores a workspace notice draft from a merged MR's downstream impact (native: %s)", async native => {
       const store = new InMemoryStore();
+      const model = "native-profile-fixture-model";
+      if (native) await store.upsertRunPreference({ scopeKind: "system" }, { perAgent: { codex: { model } } });
       await store.replaceProjectManifest(123, {
         scan: {
           projectId: 123, pathWithNamespace: "group/project", scopeGroup: "group", visibility: "internal", repositoryAccess: "enabled", forkedFromId: null,
@@ -657,6 +694,7 @@ describe("Worker", () => {
       const task = await store.createTask({
         ...createStatusInput(),
         trigger: "PROFILE_CHANGE_NOTICE",
+        ...(native ? { headSha: "d".repeat(40), command: undefined } : {}),
         payload: { changeNotice: { mergeRequestIid: 7, manual: false } },
       });
       const draft = { summary: "User.email 删除，改用 contacts", items: [{ changeId: "api:p1", wire: "部署后响应里不再有 email", upgrade: "升级后读 contacts", examples: { ts: "user.contacts[0].value" } }] };
@@ -669,13 +707,38 @@ describe("Worker", () => {
           return 0;
         }),
       } as unknown as DockerAgentRunner;
+      const gitlab = {
+        getProject: vi.fn(async () => ({ id: task.project.id, path_with_namespace: task.project.pathWithNamespace, default_branch: "main" })),
+        getMergeRequest: vi.fn(async () => ({ state: "merged", title: "feat(user)!: 邮箱改为多联系方式", description: "email 改用 contacts", diff_refs: { head_sha: "h", base_sha: "b" } })),
+      };
+      let staged: SubstrateReviewInput | undefined;
+      const startActor = vi.fn();
+      const substrateReview = native ? new SubstrateReviewDispatcher({
+        project: task.project, gitlabOrigin: "https://gitlab.example", modelProvider: "codex-native-oauth",
+        allowProjectChangeNotice: true, gitlab, actors: { start: startActor }, runs: { get: async () => undefined },
+        receipts: {
+          stageInput: async (_taskId, _owner, _runId, input) => { staged = input; return true; },
+          stagedInput: async () => staged,
+          result: async () => startActor.mock.calls.length ? { targetSha: task.headSha!, status: "profile-draft", draft: JSON.stringify(draft) } : undefined,
+        },
+        plan: async () => ({ atespace: "ci", actorTemplate: { atespace: "ci", name: "profile" }, templateVersion: "v1", rules: [] }),
+      }) : undefined;
+      const resolve = vi.fn();
       const worker = await createEnforceWorker(store, createConfig(), runner, undefined, {
-        gitlabClient: { getMergeRequest: vi.fn(async () => ({ state: "merged", title: "feat(user)!: 邮箱改为多联系方式", description: "email 改用 contacts", diff_refs: { head_sha: "h", base_sha: "b" } })) } as never,
+        gitlabClient: gitlab as never, substrateReview, skillResolver: { resolve },
       });
 
       await worker.processTask(task.id);
+      expect(resolve).not.toHaveBeenCalled();
 
-      expect(workspaces).toEqual([changeNoticeDir("/tmp/ci-agent", task.id)]);
+      if (native) {
+        expect(workspaces).toEqual([]);
+        expect(startActor).toHaveBeenCalledTimes(1);
+        expect(staged).toMatchObject({ targetSha: task.headSha, baseSha: task.headSha, targetBranch: "main",
+          workspaceKind: "project-reference", prompt: expect.stringContaining("/run/ci-agent-project-input/change-notice.json") });
+        expect(JSON.parse(staged!.changeNotice!.inputJson)).toMatchObject({ mergeRequest: { iid: 7 },
+          changes: [expect.objectContaining({ changeId: "api:p1" })] });
+      } else expect(workspaces).toEqual([changeNoticeDir("/tmp/ci-agent", task.id)]);
       expect((await store.getTask(task.id))?.status).toBe("COMPLETED");
       const logs = (await store.getLogs(task.id)).map((log) => log.message);
       expect(logs).toContain("变更须知草稿已生成：1 项，待 Maintainer 确认");
@@ -2317,6 +2380,706 @@ describe("Worker", () => {
     const reportedLogs = reportSuccess.mock.calls[0]?.[1] as AgentLog[] | undefined;
     expect(reportedLogs?.map((log) => log.message)).toContain("runner output 0");
     expect(reportedLogs?.map((log) => log.message)).toContain("runner output 44");
+  });
+
+  it.each(["docker", "ax", "unrouted"])("keeps private %s questions away from public execution", async route => {
+    const store = new InMemoryStore();
+    const task = await store.createTask({ ...createStatusInput(), command: undefined,
+      payload: route === "unrouted" ? {} : { runnerRoute: route } });
+    await store.updateTask(task.id, { status: "PENDING", ...{ privateReviewQuestion: true } });
+    const dispatchDocker = vi.fn(async () => { throw new Error("private evidence"); });
+    const executePrompt = vi.fn();
+    const worker = await createEnforceWorker(store, createConfig(), { executePrompt } as unknown as DockerAgentRunner,
+      undefined, { privateQuestions: { dispatchDocker } });
+    await worker.processTask(task.id);
+    expect(dispatchDocker).toHaveBeenCalledTimes(route === "docker" ? 1 : 0);
+    expect(executePrompt).not.toHaveBeenCalled();
+    expect((await store.getTask(task.id))?.status).toBe("PENDING");
+    expect(JSON.stringify(await store.getLogs(task.id))).not.toContain("private evidence");
+  });
+
+  it.each(["initial", "revised", "changed archive", "failed receipt", "shutdown during admission"] as const)("routes the native %s MR fix plan through OAuth before any approval", async scenario => {
+    const mode = scenario === "failed receipt" || scenario === "shutdown during admission" ? "initial" : scenario;
+    const tempDir = await mkdtemp(path.join(tmpdir(), "ci-agent-substrate-plan-"));
+    const store = new InMemoryStore();
+    const headSha = "a".repeat(40);
+    const request = createStatusInput();
+    const mergeRequest = { iid: 29, title: "Fix empty task list", sourceBranch: "feature", targetBranch: "main" };
+    const previousSource = path.join(tempDir, "original-mr-plan.md");
+    const previousMarkdown = "# Existing MR plan\n\nKeep the selected list filter.";
+    let previousPlan;
+    if (mode !== "initial") {
+      const previous = await store.createTask({ ...request, mergeRequest, headSha, generation: 1, trigger: "MR_FIX_PLAN" });
+      await store.updateTask(previous.id, { status: "COMPLETED" });
+      await writeFile(previousSource, previousMarkdown);
+      const artifact = await store.createMergeRequestPlanArtifact({
+        taskId: previous.id, projectId: request.project.id, mergeRequestIid: mergeRequest.iid, headSha, generation: 1,
+        sourceBranch: mergeRequest.sourceBranch, targetBranch: mergeRequest.targetBranch, planHash: planHash(previousMarkdown),
+        sourcePath: previousSource, sourceTokenHash: "fixture-source", publicSourceUrl: "https://ci-agent.example/previous/source",
+        plannotatorUrl: "https://ci-agent.example/previous",
+      });
+      previousPlan = { source: "plan_artifact", taskId: previous.id, artifactId: artifact.id, planHash: artifact.planHash,
+        projectId: request.project.id, mergeRequestIid: mergeRequest.iid, headSha, generation: 1 };
+    }
+    const task = await store.createTask({
+      ...request, mergeRequest, headSha, generation: 1,
+      trigger: previousPlan ? "MR_FIX_PLAN_REVISED" : "MR_FIX_PLAN",
+      command: previousPlan ? { kind: "plan", action: "revise", feedback: "Keep empty groups visible" }
+        : { kind: "fix", instruction: "Handle an empty task list" },
+      payload: { providerResolved: { actual: "custom", gateway: "codex-native-oauth", credentialId: "fixture-credential", model: "fixture-model" },
+        runnerContextReuse: { inheritContext: true, target: "mr_fix_plan", ...(previousPlan ? { previous: previousPlan } : {}) } },
+    });
+    if (mode !== "initial") await store.upsertMergeRequestLifecycle({ projectId: task.project.id, mergeRequestIid: 29,
+      generation: 1, headSha, status: "OPEN", containerId: "", workspacePath: "" });
+    const executePrompt = vi.fn();
+    const prepareMergeRequest = vi.fn();
+    const reportSuccess = vi.fn<GitLabReporter["reportSuccess"]>(async () => undefined);
+    const reporter = { reportSuccess, reportFailure: vi.fn() } as unknown as GitLabReporter;
+    let staged: SubstrateReviewInput | undefined;
+    const markdown = "# MR Fix Plan: Empty list\n\n## Atomic tasks\n\nHandle the empty task list and verify the default filter.";
+    const stageInput = vi.fn(async (_taskId: string, _owner: string, _runId: string, input: SubstrateReviewInput) => {
+      staged = input;
+      return true;
+    });
+    const start = vi.fn();
+    const dispatcher = new SubstrateReviewDispatcher({
+      project: task.project, gitlabOrigin: "https://gitlab.example", allowMrFixPlan: true, modelProvider: "codex-native-oauth",
+      gitlab: {
+        getProject: async () => ({ id: task.project.id, path_with_namespace: task.project.pathWithNamespace }),
+        getMergeRequest: async () => ({ state: "opened", iid: 29, project_id: task.project.id, source_project_id: task.project.id,
+          sha: headSha, target_branch: "main", diff_refs: { head_sha: headSha, base_sha: "b".repeat(40) } }),
+      },
+      receipts: { stageInput, stagedInput: async () => staged, result: async () => {
+        if (!start.mock.calls.length) return undefined;
+        if (mode === "changed archive") await writeFile(previousSource, "# Replaced archive");
+        if (scenario === "failed receipt") return { status: "failed", targetSha: headSha, stage: "final-answer" };
+        return { status: "planned", targetSha: headSha, markdown };
+      } },
+      plan: async () => ({ atespace: "ci", actorTemplate: { atespace: "ci", name: "codex" }, templateVersion: "v1", rules: [] }),
+      actors: { start }, runs: { get: async () => undefined },
+    });
+    const worker = await createEnforceWorker(store, {
+      ...createConfig(), publicBaseUrl: "https://ci-agent.example", plannotatorArtifactDir: tempDir,
+      plannotatorExecutable: "plannotator", plannotatorMode: "local",
+    }, { executePrompt } as unknown as DockerAgentRunner, reporter, {
+      substrateReview: dispatcher,
+      plannotatorProxy: {
+        startAnnotation: vi.fn(async ({ artifactId }: { artifactId: string }) => ({
+          url: `https://ci-agent.example/web/plannotator/${artifactId}/`, json: { mode: "local-proxy" },
+        })),
+      } as unknown as WorkerPreparationDependencies["plannotatorProxy"],
+      workspaceProvider: { prepareMergeRequest, prepareIssue: vi.fn(), isWorkspaceDirty: vi.fn(),
+        discardIssueWorkspace: vi.fn() },
+    });
+    try {
+      if (scenario === "shutdown during admission") {
+        let resume!: () => void;
+        const gate = new Promise<void>(resolve => { resume = resolve; });
+        const reads = vi.spyOn(store, "getTask").mockImplementationOnce(async () => { await gate; return task; });
+        const admission = worker.processTask(task.id);
+        expect(reads).toHaveBeenCalledWith(task.id);
+        const drain = worker.shutdown();
+        await worker.processTask(task.id);
+        expect(reads).toHaveBeenCalledOnce();
+        resume();
+        await Promise.all([admission, drain]);
+        expect((await store.getTask(task.id))?.status).toBe("PENDING");
+        expect(stageInput).not.toHaveBeenCalled();
+        expect(start).not.toHaveBeenCalled();
+        expect(executePrompt).not.toHaveBeenCalled();
+        return;
+      }
+      await worker.processTask(task.id);
+      const stored = await store.getTask(task.id);
+      expect(stored && isPinnedSubstrateReview(stored)).toBe(true);
+      expect(stageInput).toHaveBeenCalledWith(task.id, expect.any(String), task.id, expect.objectContaining({
+        outputKind: "mr-fix-plan", targetSha: headSha,
+      }));
+      if (scenario === "failed receipt") {
+        const message = "Substrate 在读取最终答复时失败";
+        expect(stored).toMatchObject({ status: "FAILED", errorMessage: message });
+        expect(reporter.reportFailure).toHaveBeenCalledWith(expect.objectContaining({ id: task.id }), message);
+        expect(reportSuccess).not.toHaveBeenCalled();
+        return;
+      }
+      if (previousPlan) {
+        expect(staged?.prompt).toContain(previousMarkdown);
+        expect(staged?.prompt).toContain("Keep empty groups visible");
+      } else expect(staged?.prompt).toContain("write a repair plan");
+      if (mode === "changed archive") {
+        expect(stored).toMatchObject({ status: "FAILED", errorMessage: "Substrate previous MR plan source hash does not match its pinned reference" });
+        expect(await store.getMergeRequestPlanArtifactForTask(task.id)).toBeUndefined();
+        expect(reportSuccess).not.toHaveBeenCalled();
+        expect(start).toHaveBeenCalledOnce();
+        expect(executePrompt).not.toHaveBeenCalled();
+        return;
+      }
+      expect(stored?.status).toBe("COMPLETED");
+      expect(await store.getMergeRequestLifecycle(task.project.id, 29)).toMatchObject({
+        status: "OPEN", generation: 1, headSha, containerId: "", workspacePath: "",
+      });
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(start).toHaveBeenCalledWith(expect.objectContaining({
+        runId: task.id, taskId: task.id, targetSha: headSha, actorTemplate: { atespace: "ci", name: "codex" },
+      }), expect.any(AbortSignal), expect.any(Function));
+      const artifact = await store.getMergeRequestPlanArtifactForTask(task.id);
+      expect(artifact).toMatchObject({ approvalStatus: "PENDING", headSha, taskId: task.id });
+      expect(artifact?.implementationTaskId).toBeUndefined();
+      const archivedMarkdown = await readFile(artifact!.sourcePath, "utf8");
+      expect(archivedMarkdown).toContain("Handle the empty task list and verify the default filter.");
+      expect(planHash(archivedMarkdown)).toBe(artifact!.planHash);
+      expect(reportSuccess).toHaveBeenCalledTimes(1);
+      expect(await store.listProjectTasksByTrigger(task.project.id, "MR_FIX_PLAN_APPROVED_IMPLEMENTATION", 10)).toEqual([]);
+      expect(prepareMergeRequest).not.toHaveBeenCalled();
+      expect(executePrompt).not.toHaveBeenCalled();
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    { stale: false, revised: false, changedSource: false }, { stale: true, revised: false, changedSource: false },
+    { stale: false, revised: true, changedSource: false }, { stale: false, revised: true, changedSource: true },
+  ])("uses the saved Issue context before publishing (stale: $stale / revised: $revised / source changed: $changedSource)", async ({ stale, revised, changedSource }) => {
+    const tempDir = await mkdtemp(path.join(tmpdir(), "ci-agent-substrate-issue-plan-"));
+    const store = new InMemoryStore();
+    const headSha = "a".repeat(40);
+    const issue = { iid: 9, title: "Plan CSV export" };
+    const project = createStatusInput().project;
+    const previousPlan = revised ? await (async () => {
+      const previous = await store.createTask({ trigger: "ISSUE_ASSIGNED_PLAN", agent: "codex", project, issue, payload: {} });
+      await store.updateTask(previous.id, { status: "COMPLETED" });
+      const original = "# Original export plan\n\nNormal CSV with UTF-8 output.";
+      const sourcePath = path.join(tempDir, "previous.md");
+      await writeFile(sourcePath, original);
+      const artifact = await store.createIssuePlanArtifact({
+        id: "previous-artifact", taskId: previous.id, projectId: project.id, issueIid: issue.iid, planHash: planHash(original),
+        sourcePath, sourceTokenHash: "old-token-hash", publicSourceUrl: "https://ci-agent.example/source",
+        plannotatorUrl: "https://ci-agent.example/previous",
+      });
+      return { source: "plan_artifact", taskId: previous.id, artifactId: artifact.id, planHash: artifact.planHash,
+        projectId: project.id, issueIid: issue.iid };
+    })() : undefined;
+    const task = await store.createTask({
+      ...createStatusInput(), trigger: revised ? "ISSUE_PLAN_REVISED" : "ISSUE_ASSIGNED_PLAN",
+      command: revised ? { kind: "plan", action: "revise", feedback: "Add a streaming variant" } : undefined, issue,
+      payload: { providerResolved: { actual: "custom", gateway: "codex-native-oauth", credentialId: "fixture-credential", model: "fixture-model" },
+        ...(previousPlan ? { runnerContextReuse: { inheritContext: true, target: "issue_plan", previous: previousPlan } } : {}),
+      },
+    });
+    expect(task.payload).toMatchObject({ providerResolved: { gateway: "codex-native-oauth" } });
+    let staged: SubstrateReviewInput | undefined;
+    const start = vi.fn();
+    const reportSuccess = vi.fn<GitLabReporter["reportSuccess"]>(async () => undefined);
+    const reporter = { reportSuccess, reportFailure: vi.fn() } as unknown as GitLabReporter;
+    const executePrompt = vi.fn();
+    const prepareIssue = vi.fn();
+    const hasNewerRelevantIssueNote = vi.fn(async () => stale);
+    const dispatcher = new SubstrateReviewDispatcher({
+      project: task.project, gitlabOrigin: "https://gitlab.example", allowIssuePlan: true, modelProvider: "codex-native-oauth",
+      gitlab: {
+        getProject: async () => ({ id: task.project.id, path_with_namespace: task.project.pathWithNamespace, default_branch: "main" }),
+        getMergeRequest: vi.fn(),
+        getIssue: async () => ({ iid: issue.iid, state: "opened" }),
+        getBranchHeadSha: async () => headSha,
+      },
+      receipts: { stagedInput: async () => staged, stageInput: async (_taskId, _owner, _runId, input) => {
+        staged = input;
+        return true;
+      }, result: async () => {
+        if (!start.mock.calls.length) return undefined;
+        if (changedSource) {
+          const current = await store.getTask(task.id);
+          await store.updateTask(task.id, { payload: { ...current?.payload as Record<string, unknown>, runnerContextReuse: {
+            inheritContext: true, target: "issue_plan", previous: { ...previousPlan, planHash: "another-plan-hash" },
+          } } });
+        }
+        return { targetSha: headSha, status: "planned", markdown: "# Issue Plan: CSV export\n\nImplement a CSV download and verify validation." };
+      } },
+      plan: async () => ({ atespace: "ci", actorTemplate: { atespace: "ci", name: "codex" }, templateVersion: "v1", rules: [] }),
+      actors: { start }, runs: { get: async () => undefined },
+    });
+    const worker = await createEnforceWorker(store, {
+      ...createConfig(), publicBaseUrl: "https://ci-agent.example", plannotatorArtifactDir: tempDir,
+      plannotatorExecutable: "plannotator", plannotatorMode: "local",
+    }, { executePrompt } as unknown as DockerAgentRunner, reporter, {
+      substrateReview: dispatcher,
+      plannotatorProxy: {
+        startAnnotation: vi.fn(async ({ artifactId }: { artifactId: string }) => ({
+          url: `https://ci-agent.example/web/plannotator/${artifactId}/`, json: { mode: "local-proxy" },
+        })),
+      } as unknown as WorkerPreparationDependencies["plannotatorProxy"],
+      workspaceProvider: { prepareIssue, prepareMergeRequest: vi.fn(), isWorkspaceDirty: vi.fn(), discardIssueWorkspace: vi.fn() },
+      contextProvider: {
+        getIssueContext: async () => ({
+          taskId: task.id, contextSnapshotId: "issue-fixture", trigger: task.trigger, selector: "issue-plan",
+          issue: { ...issue, state: "opened", description: "Include headers in every download." }, notes: [],
+          contextFetchedAt: "2026-12-11T00:00:00Z", maxItems: 10, maxBytes: 1000, includedBytes: 0,
+          truncated: false, omittedItemCount: 0, redaction: { applied: false, rules: [] },
+        }), hasNewerRelevantIssueNote,
+      },
+    });
+    try {
+      await worker.processTask(task.id);
+      const stored = await store.getTask(task.id);
+      if (changedSource) {
+        expect(stored).toMatchObject({ status: "FAILED", errorMessage: "Native Substrate plan revision source changed before completion" });
+        expect(await store.getIssuePlanArtifactForTask(task.id)).toBeUndefined();
+        expect(reportSuccess).not.toHaveBeenCalled();
+        expect(start).toHaveBeenCalledTimes(1);
+        return;
+      }
+      expect(stored, stored?.errorMessage).toMatchObject({ status: "COMPLETED", headSha });
+      expect(staged).toMatchObject({ outputKind: "issue-plan", issueIid: 9, targetSha: headSha,
+        baseSha: headSha, targetBranch: "main", prompt: expect.stringContaining("Include headers in every download.") });
+      if (revised) {
+        expect(staged?.prompt).toContain("Original export plan");
+        expect(staged?.prompt).toContain("Add a streaming variant");
+      }
+      expect(hasNewerRelevantIssueNote).toHaveBeenCalledWith(expect.objectContaining({ contextSnapshotId: "issue-fixture" }));
+      expect(start).toHaveBeenCalledTimes(1);
+      const artifact = await store.getIssuePlanArtifactForTask(task.id);
+      if (stale) expect(artifact).toBeUndefined();
+      else {
+        expect(artifact).toMatchObject({ taskId: task.id, issueIid: 9, approvalStatus: "PENDING" });
+        expect(artifact?.implementationTaskId).toBeUndefined();
+        expect(artifact?.draftMergeRequestIid).toBeUndefined();
+        const markdown = await readFile(artifact!.sourcePath, "utf8");
+        expect(markdown).toContain("Implement a CSV download and verify validation.");
+        expect(planHash(markdown)).toBe(artifact!.planHash);
+      }
+      expect(await store.listProjectTasksByTrigger(task.project.id, "ISSUE_PLAN_APPROVED_IMPLEMENTATION", 10)).toEqual([]);
+      expect(reportSuccess).toHaveBeenCalledTimes(1);
+      expect(executePrompt).not.toHaveBeenCalled();
+      expect(prepareIssue).not.toHaveBeenCalled();
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["SLASH_REVIEW", "MR_ASSIGNED_REVIEW"] as const)(
+    "refuses a native %s without a fixed head before Docker selection", async trigger => {
+      const store = new InMemoryStore();
+      const task = await store.createTask({
+        ...createStatusInput(), trigger, command: undefined,
+        mergeRequest: { iid: 29, title: "Check title", sourceBranch: "feature", targetBranch: "main" },
+      });
+      const start = vi.fn();
+      const substrateReview = new SubstrateReviewDispatcher({
+        project: task.project, modelProvider: "codex-native-oauth", gitlabOrigin: "https://gitlab.example",
+        gitlab: { getProject: vi.fn(), getMergeRequest: vi.fn() },
+        receipts: { stagedInput: async () => undefined, stageInput: vi.fn(), result: async () => undefined },
+        plan: vi.fn(), actors: { start }, runs: { get: async () => undefined },
+      });
+      expect(substrateReview.requiresInitialReview({ ...task, project: { ...task.project, id: task.project.id + 1 } })).toBe(false);
+      const prepareMergeRequest = vi.fn();
+      const executePrompt = vi.fn();
+      const worker = await createEnforceWorker(store, createConfig(), { executePrompt } as unknown as DockerAgentRunner, undefined, {
+        substrateReview,
+        workspaceProvider: { prepareMergeRequest, prepareIssue: vi.fn(), isWorkspaceDirty: vi.fn(), discardIssueWorkspace: vi.fn() },
+      });
+      await worker.processTask(task.id);
+      expect(await store.getTask(task.id)).toMatchObject({
+        status: "FAILED", errorMessage: "Native Substrate review requires a verified MR head SHA",
+      });
+      expect(prepareMergeRequest).not.toHaveBeenCalled();
+      expect(executePrompt).not.toHaveBeenCalled();
+      expect(start).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { mode: "provider", payload: { providerRequest: { provider: "custom" } },
+      error: "Native Substrate plan requires its selected Codex OAuth provider", native: true },
+    { mode: "context", payload: { runnerContextReuse: { inheritContext: true, target: "issue_plan" } },
+      error: "Native Substrate plan context or fixed target is unsupported", native: true },
+    { mode: "out of scope", payload: {}, error: "ordinary Issue workspace selected", native: false },
+  ])("checks the $mode condition before any planned Runner starts", async ({ payload, error, native }) => {
+    const store = new InMemoryStore();
+    const issue = { iid: 9, title: "Plan CSV export" };
+    const task = await store.createTask({ ...createStatusInput(), command: undefined, trigger: "ISSUE_ASSIGNED_PLAN", issue,
+      payload: { ...payload, providerResolved: { actual: "custom", gateway: "codex-native-oauth",
+        credentialId: "fixture-credential", model: "fixture-model" } },
+    });
+    const headSha = "b".repeat(40);
+    const start = vi.fn();
+    const stageInput = vi.fn(async () => true);
+    const dispatcher = new SubstrateReviewDispatcher({
+      project: native ? task.project : { ...task.project, id: task.project.id + 1 },
+      gitlabOrigin: "https://gitlab.example", allowIssuePlan: true, modelProvider: "codex-native-oauth",
+      gitlab: { getProject: async () => ({ id: task.project.id, path_with_namespace: task.project.pathWithNamespace, default_branch: "main" }),
+        getMergeRequest: vi.fn(), getIssue: async () => ({ iid: issue.iid, state: "opened" }), getBranchHeadSha: async () => headSha },
+      receipts: { stagedInput: async () => undefined, stageInput, result: async () => undefined },
+      plan: async () => ({ atespace: "ci", actorTemplate: { atespace: "ci", name: "codex" }, templateVersion: "v1", rules: [] }),
+      actors: { start }, runs: { get: async () => undefined },
+    });
+    if (native) {
+      await store.saveGitLabContextSnapshot({
+        taskId: task.id, contextSnapshotId: "issue-fixture", trigger: task.trigger, selector: "issue-plan",
+        issue: { ...issue, state: "opened", description: "Include headers in every download." }, notes: [],
+        contextFetchedAt: "2026-12-11T00:00:00Z", maxItems: 10, maxBytes: 1000, includedBytes: 0,
+        truncated: false, omittedItemCount: 0, redaction: { applied: false, rules: [] },
+      });
+    }
+    const executePrompt = vi.fn();
+    const prepareIssue = vi.fn(async () => { throw new Error("ordinary Issue workspace selected"); });
+    const worker = await createEnforceWorker(store, createConfig(), { executePrompt } as unknown as DockerAgentRunner, undefined, {
+      substrateReview: dispatcher,
+      workspaceProvider: { prepareIssue, prepareMergeRequest: vi.fn(), isWorkspaceDirty: vi.fn(), discardIssueWorkspace: vi.fn() },
+    });
+
+    await worker.processTask(task.id);
+
+    expect(await store.getTask(task.id)).toMatchObject({ status: "FAILED", errorMessage: error });
+    expect(prepareIssue).toHaveBeenCalledTimes(native ? 0 : 1);
+    expect(executePrompt).not.toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
+    expect(stageInput).not.toHaveBeenCalled();
+  });
+
+  it.each(["approved", "unapproved", "lost push response"] as const)(
+    "publishes only the archived approved MR candidate (%s)", async mode => {
+    const approved = mode !== "unapproved";
+    const tempDir = await mkdtemp(path.join(tmpdir(), "ci-agent-native-approved-mr-"));
+    const git = async (cwd: string, ...args: string[]) => (await promisify(execFile)("git", [
+      "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "-c", "core.hooksPath=/dev/null", ...args,
+    ], { cwd })).stdout.trim();
+    try {
+      await git(tempDir, "init", "--initial-branch=main", "--object-format=sha1", "--template=");
+      await git(tempDir, "commit", "--allow-empty", "-m", "Base");
+      const base = await git(tempDir, "rev-parse", "HEAD");
+      await git(tempDir, "switch", "-c", "candidate");
+      await writeFile(path.join(tempDir, "change"), "fixture");
+      await git(tempDir, "add", "change");
+      await git(tempDir, "commit", "-m", "Candidate");
+      const candidateSha = await git(tempDir, "rev-parse", "HEAD");
+      const candidateTree = await git(tempDir, "rev-parse", "HEAD^{tree}");
+      await git(tempDir, "update-ref", "refs/ci-agent/candidate", candidateSha);
+      await git(tempDir, "bundle", "create", "candidate.bundle", "refs/ci-agent/candidate", "^main");
+      const bytes = await readFile(path.join(tempDir, "candidate.bundle"));
+      const bundleSha256 = createHash("sha256").update(bytes).digest("hex");
+      const store = new InMemoryStore();
+      const project = { id: 123, pathWithNamespace: "sample/project", defaultBranch: "main" };
+      const mergeRequest = { iid: 29, title: "Fix the fixture", sourceBranch: "topic", targetBranch: "main" };
+      const approver = { gitlabUserId: 79, username: "approver", name: "Approver", email: "approver@example.test" };
+      const planTask = await store.createTask({ trigger: "MR_FIX_PLAN", agent: "codex", project, mergeRequest, generation: 1, headSha: base, payload: {} });
+      const markdown = "# Approved fixture change";
+      const sourcePath = path.join(tempDir, "approved.md");
+      await writeFile(sourcePath, markdown);
+      const plan = await store.createMergeRequestPlanArtifact({ taskId: planTask.id, projectId: project.id, mergeRequestIid: mergeRequest.iid,
+        headSha: base, generation: 1, sourceBranch: "topic", targetBranch: "main", sourcePath, planHash: planHash(markdown),
+        sourceTokenHash: "fixture", publicSourceUrl: "https://example.test/plan", plannotatorUrl: "https://example.test/annotation" });
+      const task = await store.createTask({ project, mergeRequest, headSha: base, generation: 1, agent: "codex",
+        trigger: "MR_FIX_PLAN_APPROVED_IMPLEMENTATION", approvalActor: approver,
+        payload: { approvedPlan: { artifactId: plan.id, planHash: plan.planHash, approvalNoteId: "42" },
+          providerResolved: { actual: "custom", gateway: "codex-native-oauth", credentialId: "fixture-credential", model: "fixture-model" } } });
+      if (approved) await store.approveMergeRequestPlanArtifact({ artifactId: plan.id, approvalNoteId: "42", implementationTaskId: task.id,
+        approvalActor: approver, expectedHeadSha: base, expectedGeneration: 1 });
+      await store.upsertMergeRequestLifecycle({ projectId: project.id, mergeRequestIid: mergeRequest.iid,
+        generation: 1, status: "OPEN", headSha: base, containerId: "", workspacePath: "" });
+      let remoteHead = base;
+      const getMergeRequest = async () => ({
+        iid: mergeRequest.iid, state: "opened", project_id: project.id, source_project_id: project.id, target_project_id: project.id,
+        source_branch: mergeRequest.sourceBranch, target_branch: mergeRequest.targetBranch, sha: remoteHead,
+        diff_refs: { head_sha: remoteHead, base_sha: base, start_sha: base },
+      });
+      vi.spyOn(GitLabClient.prototype, "getMergeRequest").mockImplementation(getMergeRequest);
+      vi.spyOn(GitLabClient.prototype, "getRepositoryBranch").mockImplementation(async () => ({
+        name: mergeRequest.sourceBranch, can_push: true, commit: { id: remoteHead },
+      }));
+      const push = vi.fn(async (input: { headSha: string }) => {
+        remoteHead = input.headSha;
+        if (mode === "lost push response") {
+          await store.upsertMergeRequestLifecycle({ projectId: project.id, mergeRequestIid: mergeRequest.iid,
+            generation: 1, status: "OPEN", headSha: remoteHead, containerId: "", workspacePath: "" });
+          throw new Error("GitLab stored the ref before disconnecting");
+        }
+        return { headSha: remoteHead };
+      });
+      const prepareMergeRequest = vi.fn();
+      const createCommit = vi.fn(async () => ({ headSha: candidateSha }));
+      const executePrompt = vi.fn();
+      const reportSuccess = vi.fn();
+      const enqueueTask = vi.fn(async () => undefined);
+      let staged: SubstrateReviewInput | undefined;
+      let candidate: { baseSha: string; targetSha: string; candidateSha: string; candidateTree: string;
+        bundleSha256: string; bytes: Uint8Array } | undefined;
+      const startActor = vi.fn<SubstrateActorService["start"]>(async actorPlan => {
+        candidate = { baseSha: base, targetSha: base, candidateSha, candidateTree, bundleSha256, bytes };
+        return { ...actorPlan, planHash: "fixture", actor: { atespace: actorPlan.atespace, name: "fixture-run" },
+          revision: 1, progress: { state: "running" } };
+      });
+      const stageInput = vi.fn(async (taskId: string, owner: string, runId: string, input: SubstrateReviewInput) => {
+        expect(taskId).toBe(task.id);
+        expect(runId).toBe(task.id);
+        expect((await store.getTask(taskId))?.runOwner).toBe(owner);
+        staged = input;
+        return true;
+      });
+      const substrateReview = new SubstrateReviewDispatcher({
+        project, gitlabOrigin: "https://gitlab.example", allowApprovedMrImplementation: true, modelProvider: "codex-native-oauth",
+        gitlab: { getMergeRequest, getBranchHeadSha: async () => base, getProject: async () => ({
+          id: project.id, path_with_namespace: project.pathWithNamespace, default_branch: project.defaultBranch,
+        }) },
+        actors: { start: startActor }, runs: { get: async () => undefined },
+        receipts: { stageInput, stagedInput: async () => staged, gitCandidate: async () => candidate, result: async () => undefined },
+        plan: async () => ({ atespace: "test", actorTemplate: { atespace: "test", name: "codex" }, templateVersion: "v1", rules: [] }),
+      });
+      const worker = await createEnforceWorker(store, createConfig(), { executePrompt } as unknown as DockerAgentRunner,
+        { reportSuccess, reportFailure: vi.fn() } as unknown as GitLabReporter, {
+          enqueueTask,
+          substrateReview,
+          workspaceProvider: { prepareMergeRequest, prepareIssue: vi.fn(), isWorkspaceDirty: vi.fn(), discardIssueWorkspace: vi.fn(),
+            prepareVerifiedImplementationReference: async cwd => { await git(cwd, "fetch", "--no-tags", "--", tempDir, "main"); },
+            createVerifiedImplementationCommit: createCommit, publishVerifiedImplementationCommit: push },
+          userAuth: { hasWriteScope: () => true, authenticateUserId: async id => id === approver.gitlabUserId ? {
+            id, ...approver, accessToken: "synthetic-approver-token", scopes: ["api", "write_repository"],
+          } : undefined },
+        });
+      await worker.processTask(task.id);
+      if (mode === "lost push response") {
+        expect(await store.getTask(task.id)).toMatchObject({
+          status: "RUNNING",
+          payload: { substrateApprovedMrPublication: { published: false, headSha: candidateSha } },
+        });
+        expect(enqueueTask).toHaveBeenCalledWith(task.id, { delayMs: 30_000 });
+        expect(reportSuccess).not.toHaveBeenCalled();
+        await store.updateTask(task.id, { processAfter: undefined });
+        await worker.processTask(task.id);
+      }
+      expect(prepareMergeRequest).not.toHaveBeenCalled();
+      expect(executePrompt).not.toHaveBeenCalled();
+      const saved = await store.getTask(task.id);
+      if (!approved) {
+        expect(saved, saved?.errorMessage).toMatchObject({ status: "FAILED" });
+        expect(stageInput).not.toHaveBeenCalled();
+        expect(startActor).not.toHaveBeenCalled();
+        expect(push).not.toHaveBeenCalled();
+        expect(reportSuccess).not.toHaveBeenCalled();
+        return;
+      }
+      expect(saved, saved?.errorMessage).toMatchObject({ status: "COMPLETED", reportableHeadSha: candidateSha, reportableGeneration: 1 });
+      expect(stageInput).toHaveBeenCalledOnce();
+      expect(staged).toMatchObject({ targetSha: base, baseSha: base, sourceBranch: "topic",
+        outputKind: "approved-mr-implementation", approvedPlan: { artifactId: plan.id, planHash: plan.planHash,
+          approvalNoteId: "42", approverUserId: approver.gitlabUserId } });
+      expect(staged?.prompt).toContain(markdown);
+      expect(staged?.prompt).toContain("实施候选已准备:");
+      expect(staged?.prompt).toContain(`live source branch at ${base}`);
+      expect(staged?.prompt).toContain("Do not fetch, commit or push");
+      expect(staged?.prompt).not.toContain("synthetic-approver-token");
+      expect(startActor).toHaveBeenCalledOnce();
+      expect(startActor.mock.calls[0]?.[0]).toMatchObject({ runId: task.id, taskId: task.id, targetSha: base });
+      expect(createCommit).toHaveBeenCalledOnce();
+      expect(createCommit).toHaveBeenCalledWith(expect.objectContaining({ baseSha: base, candidateTree,
+        identity: expect.objectContaining({ name: approver.name, email: approver.email }) }));
+      expect(push).toHaveBeenCalledOnce();
+      expect(push).toHaveBeenCalledWith(expect.objectContaining({ sourceBranch: "topic", baseSha: base, headSha: candidateSha }));
+      expect(reportSuccess).toHaveBeenCalledOnce();
+    } finally {
+      vi.restoreAllMocks();
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["approved", "advanced default branch"] as const)(
+    "keeps approved Issue execution tied to the archived checkout (%s)", async mode => {
+    const tempDir = await mkdtemp(path.join(tmpdir(), "ci-agent-native-issue-write-"));
+    const git = async (cwd: string, ...args: string[]) => (await promisify(execFile)("git", [
+      "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "-c", "core.hooksPath=/dev/null", ...args,
+    ], { cwd })).stdout.trim();
+    try {
+      await git(tempDir, "init", "--initial-branch=main", "--object-format=sha1", "--template=");
+      await git(tempDir, "commit", "--allow-empty", "-m", "Base");
+      const base = await git(tempDir, "rev-parse", "HEAD");
+      await git(tempDir, "switch", "-c", "candidate");
+      await writeFile(path.join(tempDir, "change"), "fixture");
+      await git(tempDir, "add", "change");
+      await git(tempDir, "commit", "-m", "Candidate");
+      const candidateSha = await git(tempDir, "rev-parse", "HEAD");
+      const candidateTree = await git(tempDir, "rev-parse", "HEAD^{tree}");
+      await git(tempDir, "update-ref", "refs/ci-agent/candidate", candidateSha);
+      await git(tempDir, "bundle", "create", "candidate.bundle", "refs/ci-agent/candidate", "^main");
+      const bytes = await readFile(path.join(tempDir, "candidate.bundle"));
+      const bundleSha256 = createHash("sha256").update(bytes).digest("hex");
+      const store = new InMemoryStore();
+      const project = { id: 123, pathWithNamespace: "sample/project", defaultBranch: "main" };
+      const issue = { iid: 29, title: "Fix the sample issue" };
+      const approver = { gitlabUserId: 79, username: "approver", name: "Approver", email: "approver@example.test" };
+      const planTask = await store.createTask({ trigger: "ISSUE_ASSIGNED_PLAN", agent: "codex", project, issue, headSha: base,
+        payload: payloadWithSubstrateReview({ substrateIssueBranch: "main" }) });
+      await store.updateTask(planTask.id, { status: "COMPLETED" });
+      const markdown = "# Approved fixture change";
+      const sourcePath = path.join(tempDir, "approved.md");
+      await writeFile(sourcePath, markdown);
+      const plan = await store.createIssuePlanArtifact({ taskId: planTask.id, projectId: project.id, issueIid: issue.iid,
+        sourcePath, planHash: planHash(markdown), sourceTokenHash: "fixture", publicSourceUrl: "https://example.test/plan",
+        plannotatorUrl: "https://example.test/annotation" });
+      const task = await store.createTask({ project, issue, agent: "codex", trigger: "ISSUE_PLAN_APPROVED_IMPLEMENTATION",
+        approvalActor: approver, payload: { approvedPlan: { artifactId: plan.id, planHash: plan.planHash, approvalNoteId: "42" },
+          providerResolved: { actual: "custom", gateway: "codex-native-oauth", credentialId: "fixture-credential", model: "fixture-model" } } });
+      await store.approveIssuePlanArtifact({ artifactId: plan.id, implementationTaskId: task.id,
+        approvalActor: approver, approvalNoteId: "42" });
+      const date = "2026-12-11T00:00:00Z";
+      let pushedBranch: string | undefined;
+      vi.spyOn(GitLabClient.prototype, "getProject").mockResolvedValue({ id: project.id,
+        path_with_namespace: project.pathWithNamespace, default_branch: "main" });
+      vi.spyOn(GitLabClient.prototype, "getIssue").mockResolvedValue({ iid: issue.iid, state: "opened", updated_at: date });
+      vi.spyOn(GitLabClient.prototype, "getRepositoryBranch").mockImplementation(async (_project, branch) => ({
+        name: branch, can_push: true, ...(branch === "main" ? { commit: { id: base } }
+          : branch === pushedBranch ? { commit: { id: candidateSha } } : {}),
+      }));
+      const draft = { iid: 45, webUrl: "https://example.test/draft" };
+      let created = false;
+      const createDraft = vi.spyOn(GitLabClient.prototype, "createDraftMergeRequest").mockImplementation(async () => {
+        created = true;
+        throw new Error("Response lost after creating the Draft");
+      });
+      vi.spyOn(GitLabClient.prototype, "findIssueImplementationMergeRequest")
+        .mockImplementation(async () => created ? draft : undefined);
+      const push = vi.fn(async (input: { branchName: string; headSha: string }) => {
+        pushedBranch = input.branchName;
+        return { headSha: input.headSha };
+      });
+      const prepareIssue = vi.fn();
+      const legacyPush = vi.fn();
+      const resolveIssueHead = vi.fn(async () => ({
+        targetBranch: "main", targetSha: mode === "approved" ? base : "f".repeat(40),
+      }));
+      const dispatch = vi.fn(async (current: Task, _owner: string, prompt: () => Promise<string>) => {
+        expect(current.headSha).toBe(base);
+        const rendered = await prompt();
+        expect(rendered).toContain(markdown);
+        expect(rendered).toContain("实施候选已准备:");
+        expect(rendered).not.toContain("synthetic-approver-token");
+        return { status: "git-candidate" as const, targetSha: base, candidate: { candidateSha, candidateTree, bundleSha256, bytes } };
+      });
+      const worker = await createEnforceWorker(store, createConfig(), {} as DockerAgentRunner,
+        { reportSuccess: vi.fn(), reportFailure: vi.fn() } as unknown as GitLabReporter, {
+          substrateReview: { supports: () => true, requiresApprovedIssueImplementation: () => true,
+            modelProvider: "codex-native-oauth", resolveIssueHead, dispatch },
+          contextProvider: {
+            getIssueContext: async () => ({ contextSnapshotId: "issue", taskId: task.id, trigger: task.trigger,
+              selector: "issue-plan", contextFetchedAt: date, projectId: project.id,
+              maxItems: 20, maxBytes: 1000, includedBytes: 0, truncated: false, omittedItemCount: 0,
+              redaction: { applied: false, rules: [] }, notes: [],
+              issue: { ...issue, state: "opened", description: "", updatedAt: date } }),
+            hasNewerRelevantIssueNote: async () => false,
+          },
+          workspaceProvider: {
+            prepareMergeRequest: vi.fn(), prepareIssue, isWorkspaceDirty: vi.fn(), discardIssueWorkspace: vi.fn(),
+            commitAndPushIssueBranch: legacyPush, publishVerifiedIssueImplementationCommit: push,
+            prepareVerifiedImplementationReference: async cwd => { await git(cwd, "fetch", "--no-tags", "--", tempDir, "main"); },
+            createVerifiedImplementationCommit: async () => ({ headSha: candidateSha }),
+          },
+          userAuth: { hasWriteScope: () => true, authenticateUserId: async () => ({
+            id: approver.gitlabUserId, ...approver, accessToken: "synthetic-approver-token", scopes: ["api", "write_repository"],
+          }) },
+        });
+      await worker.processTask(task.id);
+      expect(prepareIssue).not.toHaveBeenCalled();
+      expect(legacyPush).not.toHaveBeenCalled();
+      if (mode === "advanced default branch") {
+        expect(await store.getTask(task.id)).toMatchObject({ status: "FAILED" });
+        expect(dispatch).not.toHaveBeenCalled();
+        expect(push).not.toHaveBeenCalled();
+        expect(createDraft).not.toHaveBeenCalled();
+        return;
+      }
+      expect(await store.getTask(task.id)).toMatchObject({ status: "RUNNING", headSha: base });
+      await store.updateTask(task.id, { processAfter: "2000-01-01T00:00:00Z" });
+      await worker.processTask(task.id);
+      expect(prepareIssue).not.toHaveBeenCalled();
+      expect(legacyPush).not.toHaveBeenCalled();
+      expect(push).toHaveBeenCalledOnce();
+      expect(createDraft).toHaveBeenCalledOnce();
+      expect(resolveIssueHead).toHaveBeenCalledOnce();
+      expect(await store.getTask(task.id)).toMatchObject({ status: "COMPLETED", headSha: base });
+      expect(await store.getIssuePlanArtifact(plan.id)).toMatchObject({ draftMergeRequestIid: draft.iid });
+    } finally {
+      vi.restoreAllMocks();
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    { supported: true, refused: false, outcome: "reports the authorized publication" },
+    { supported: true, refused: true, outcome: "stops an ambiguous resolution before publication" },
+    { supported: false, refused: false, outcome: "fails before launching another runtime" },
+  ])("native rebase $outcome", async ({ supported, refused }) => {
+    const tempDir = await mkdtemp(path.join(tmpdir(), "ci-agent-native-rebase-"));
+    const git = async (cwd: string, ...args: string[]) => (await promisify(execFile)("git", [
+      "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "-c", "core.hooksPath=/dev/null", ...args,
+    ], { cwd })).stdout.trim();
+    try {
+      await git(tempDir, "init", "--initial-branch=main", "--object-format=sha1", "--template=");
+      await git(tempDir, "commit", "--allow-empty", "-m", "Source");
+      const source = await git(tempDir, "rev-parse", "HEAD");
+      await git(tempDir, "branch", "topic");
+      await git(tempDir, "commit", "--allow-empty", "-m", "Target");
+      const target = await git(tempDir, "rev-parse", "HEAD");
+      const tree = await git(tempDir, "rev-parse", "HEAD^{tree}");
+      const bytes = Buffer.alloc(0);
+      const store = new InMemoryStore();
+      const triggerActor = { gitlabUserId: 79, username: "actor", name: "Actor", email: "actor@example.test" };
+      const task = await store.createTask({
+        ...createStatusInput(), trigger: "CI_REBASE", command: { kind: "ci-rebase" }, triggerActor, headSha: source, generation: 1,
+        mergeRequest: { iid: 29, sourceBranch: "topic", targetBranch: "main" },
+        payload: { ciRebase: { targetProjectId: 123, targetHeadSha: target },
+          providerResolved: { actual: "custom", gateway: "codex-native-oauth", credentialId: "fixture-credential", model: "fixture-model" } },
+      });
+      await store.upsertMergeRequestLifecycle({ projectId: task.project.id, mergeRequestIid: 29,
+        generation: 1, headSha: source, status: "OPEN", containerId: "", workspacePath: "" });
+      let remoteHead = source;
+      vi.spyOn(GitLabClient.prototype, "getMergeRequest").mockResolvedValue({
+        state: "opened", iid: 29, project_id: task.project.id, source_project_id: task.project.id,
+        target_project_id: task.project.id, source_branch: "topic", target_branch: "main",
+      });
+      vi.spyOn(GitLabClient.prototype, "getRepositoryBranch").mockImplementation(async () => ({
+        name: "topic", can_push: true, commit: { id: remoteHead },
+      }));
+      const publishVerifiedRebase = vi.fn(async () => {
+        remoteHead = target;
+        return { headSha: target, alreadyPublished: false };
+      });
+      const reportSuccess = vi.fn<GitLabReporter["reportSuccess"]>(async () => undefined);
+      const executePrompt = vi.fn();
+      const prepareMergeRequest = vi.fn();
+      const worker = await createEnforceWorker(store, createConfig(), { executePrompt } as unknown as DockerAgentRunner,
+        { reportSuccess, reportFailure: vi.fn() } as unknown as GitLabReporter, {
+          substrateReview: { supports: () => supported, requiresRebase: () => true, modelProvider: "codex-native-oauth",
+            dispatch: async (_task, _owner, prompt) => {
+              const text = await prompt();
+              expect(text).toContain("Rebase the frozen source");
+              expect(text).not.toContain("synthetic-actor-token");
+              if (refused) return { status: "failed", targetSha: source, exitCode: 71 };
+              return { status: "git-candidate", targetSha: source, candidate: {
+                candidateSha: target, candidateTree: tree, bundleSha256: createHash("sha256").update(bytes).digest("hex"), bytes,
+              } };
+            },
+          },
+          workspaceProvider: {
+            prepareMergeRequest, prepareIssue: vi.fn(), isWorkspaceDirty: vi.fn(), discardIssueWorkspace: vi.fn(),
+            prepareVerifiedRebaseReferences: async cwd => { await git(cwd, "fetch", "--no-tags", "--", tempDir, "topic", "main"); },
+            publishVerifiedRebase,
+          },
+          userAuth: { hasWriteScope: () => true, authenticateUserId: async () => ({
+            id: 79, username: "actor", name: "Actor", email: "actor@example.test", accessToken: "synthetic-actor-token", scopes: ["api", "write_repository"],
+          }) },
+        });
+      await worker.processTask(task.id);
+      expect(executePrompt).not.toHaveBeenCalled();
+      expect(prepareMergeRequest).not.toHaveBeenCalled();
+      expect(publishVerifiedRebase).toHaveBeenCalledTimes(supported && !refused ? 1 : 0);
+      expect(await store.getTask(task.id)).toMatchObject(refused
+        ? { status: "FAILED", errorMessage: expect.stringContaining("无法确认冲突解决方案") } : supported
+        ? { status: "COMPLETED", reportableHeadSha: target }
+        : { status: "FAILED", errorMessage: "Native rebase requires a pinned same-project target" });
+      expect(reportSuccess).toHaveBeenCalledTimes(supported && !refused ? 1 : 0);
+    } finally {
+      vi.restoreAllMocks();
+      await rm(tempDir, { recursive: true, force: true });
+    }
   });
 
   it("waits for late runner stdout before publishing MR plan artifacts", async () => {
