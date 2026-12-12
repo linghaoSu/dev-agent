@@ -863,7 +863,7 @@ export function App() {
               />
             ) : null}
             <Route path="/projects" element={<ProjectsView />} />
-            <Route path="/profile/*" element={<ProjectProfileView />} />
+            <Route path="/profile/*" element={<ProjectProfileView gitlabUserId={auth.user?.id} />} />
             <Route
               path="/settings"
               element={

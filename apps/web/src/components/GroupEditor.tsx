@@ -7,6 +7,10 @@ const ActiveField = createContext<[string, (key: string) => void] | null>(null);
 
 export const GroupRows = ActiveField.Provider;
 
+export function useActiveField() {
+  return useContext(ActiveField);
+}
+
 // Only single-field editors participate in the accordion. Leave a skill draft
 // opened by a deep link mounted while the user edits another setting.
 export function GroupEditor({ rows, children, expanded = false, field, onSelect }: {

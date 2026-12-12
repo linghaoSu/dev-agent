@@ -28,6 +28,7 @@ const networkFetch = window.fetch.bind(window);
 const source = { scopeKind: "group", scopeRef: "sample" };
 const since = "2026-10-25T00:00:00.000Z";
 const fieldWrites = [];
+const credentialWrites = [];
 const projectPreference = {
   scopeKind: "project", scopeRef: "123", projectPath: "sample/moved/project-123", defaultAgent: null,
   perAgent: { codex: { model: null, effort: "high" } }, layeredPreferenceEffective: true,
@@ -76,6 +77,18 @@ window.fetch = (input, options) => {
     return Promise.resolve(Response.json({
       projectId, role, readiness: "unavailable", enabled: false, threshold: 0.85, effectiveModel: "fixture",
       since, filtered30d: 0, restored30d: 0, overrideRate: null, sampleCount: 0, samples: [],
+    }));
+  }
+  if (url.pathname === "/api/credentials") return Promise.resolve(Response.json({ credentials: [] }));
+  if (url.pathname.startsWith("/api/projects/123/credential-bindings")) {
+    if (options?.method && options.method !== "GET") credentialWrites.push(options.method);
+    return Promise.resolve(Response.json({
+      canUnbindOthers: false,
+      bindings: ["codex", "claude"].map((agent, index) => ({
+        id: agent, credentialId: agent, agent, runnerAgent: agent, effectiveForAgents: [agent],
+        label: "sample-" + agent, ownerUsername: index ? "alice" : "bob", ownerGitlabUserId: index ? 42 : 7,
+        boundByUserId: index ? 7 : 42, method: "apikey", boundAt: since,
+      })),
     }));
   }
   if (url.pathname === "/api/preferences/project/123") {
@@ -413,6 +426,34 @@ try {
       throw new Error("Project preferences opened more than the basic rows");
     row("默认 Agent").click();
     await waitFor(() => editor("default-agent"), "Default agent not editable");
+    const credentials = () => document.querySelector('[aria-label="项目凭证"]');
+    const route = name => credentials()?.querySelector('[data-testid="runner-credential-' + name + '"]');
+    const summaryFor = label => [...credentials().querySelectorAll("summary")].find(item => item.textContent.includes(label));
+    await waitFor(() => credentials()?.querySelector(".group-setting-row")?.textContent.includes("sample-codex（Codex，默认 Agent）"),
+      "Missing project credential summary on " + path);
+    if (credentials().querySelector("select") || credentials().textContent.includes("sample/frontend/"))
+      throw new Error("Credential form expanded or used stale label");
+    credentials().querySelector("button[aria-expanded]").click();
+    await waitFor(() => summaryFor("Codex 凭证")?.checkVisibility(), "Credential details unavailable");
+    const codex = summaryFor("Codex 凭证");
+    codex.click();
+    await waitFor(() => route("codex") && !editor("default-agent"), "Credential editor did not replace preference editor");
+    if (document.activeElement !== route("codex") || credentials().querySelectorAll("select").length !== 1)
+      throw new Error("Expected focus on a single credential control");
+    const unbind = credentials().querySelector('[data-testid="unbind-codex"]');
+    if (!unbind) throw new Error("Current user's binding should be removable");
+    unbind.click();
+    await waitFor(() => credentials().querySelector("dialog[open]"), "Missing unbind confirmation");
+    credentials().querySelector("dialog footer button").click();
+    await waitFor(() => !credentials().querySelector("dialog") && document.activeElement === unbind, "Cancel lost focus");
+    codex.parentElement.querySelector(":scope > button").click();
+    await waitFor(() => !route("codex") && document.activeElement === codex, "Credential row did not restore focus");
+    summaryFor("Claude Code 凭证").click();
+    await waitFor(() => route("claude"), "Missing Claude credential row");
+    if (credentials().querySelector('[data-testid="unbind-claude"]') || credentialWrites.length)
+      throw new Error("Editing offered to remove another user's binding or wrote without confirmation");
+    row("默认 Agent").click();
+    await waitFor(() => editor("default-agent") && !route("claude"), "Credential editor was left open");
     const agent = editor("default-agent");
     agent.value = "claude";
     agent.dispatchEvent(new Event("change", { bubbles: true }));

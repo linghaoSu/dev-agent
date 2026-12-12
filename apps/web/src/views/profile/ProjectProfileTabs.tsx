@@ -7,23 +7,31 @@ import { PROJECT_CONNECT_MISSING_LABELS, ProjectConnectionBadge, ProjectConnectP
 import { ReviewAutoResolveSettingSection } from "../../components/ReviewAutoResolveSettingSection.tsx";
 import { ProjectPromptSettingSection } from "../../components/ProjectPromptSettingSection.tsx";
 import { ReviewViewSettingSection } from "../../components/ReviewViewSettingSection.tsx";
+import { ProjectCredentialRows } from "../../components/CredentialBindingsSection.tsx";
 import { RunPreferenceSection } from "../../components/RunPreferenceSection.tsx";
 import { ProjectUsageOverview, TokenUsageRangeView } from "../TokenUsageDashboardView.tsx";
 
 import { ProjectReviewReadiness } from "./ProjectReviewReadiness.tsx";
 
-export function ProjectRunnerSettings({ profile, onSaved }: { profile: ProjectProfileView; onSaved: () => void }) {
+export function ProjectRunnerSettings({ profile, onSaved, gitlabUserId }: {
+  profile: ProjectProfileView; onSaved: () => void; gitlabUserId: number | undefined;
+}) {
+  const [revision, setRevision] = useState(0);
   if (profile.role === "reporter") return <p className="pp-note">项目运行设置需要 Developer 及以上权限。</p>;
   const projectId = String(profile.projectId);
   const label = profile.projectPath ?? `项目 ${projectId}`;
   const query = new URLSearchParams({ scope: `project:${projectId}`, label });
   return (
     <>
-      <RunPreferenceSection scope={{ kind: "project", ref: projectId }} scopeLabel={label} onSaved={onSaved} />
+      <RunPreferenceSection scope={{ kind: "project", ref: projectId }} scopeLabel={label} onSaved={onSaved}
+        refreshToken={revision}
+        projectCredentials={agent => <ProjectCredentialRows projectId={projectId} defaultAgent={agent}
+          {...(gitlabUserId !== undefined ? { currentUserId: gitlabUserId } : {})}
+          onChanged={() => { setRevision(value => value + 1); onSaved(); }} />} />
       <ProjectPromptSettingSection key={projectId} projectId={projectId} />
       <ReviewViewSettingSection scope="project" projectId={projectId} projectPath={profile.projectPath} />
       <ReviewAutoResolveSettingSection scope="project" projectId={projectId} projectPath={profile.projectPath} />
-      <Link to={`/settings/project?${query}`}>管理凭证、忽略规则和技能绑定</Link>
+      <Link to={`/settings/project?${query}`}>管理忽略规则和技能绑定</Link>
     </>
   );
 }
