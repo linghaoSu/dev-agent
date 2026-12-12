@@ -199,7 +199,7 @@ describe("§19.6.2 incremental re-review", () => {
       expect(indexStart).toHaveBeenCalledWith(expect.objectContaining({ targetSha: head, taskId, runId: indexRunId }), expect.any(AbortSignal));
       expect(indexCleanup).toHaveBeenCalledWith(indexRunId, expect.any(AbortSignal));
       expect(await indexes.has(project.id, head)).toBe(true);
-      expect(start).toHaveBeenCalledWith(expect.objectContaining({ targetSha: head, taskId }), expect.any(AbortSignal));
+      expect(start).toHaveBeenCalledWith(expect.objectContaining({ targetSha: head, taskId }), expect.any(AbortSignal), expect.any(Function));
       expect(reportSuccess).toHaveBeenCalledTimes(1);
       expect((await push(reviewed, base)).json()).toMatchObject({ status: "ignored", reason: "stale_merge_request_head" });
       expect(queue.enqueue).toHaveBeenCalledTimes(1);
