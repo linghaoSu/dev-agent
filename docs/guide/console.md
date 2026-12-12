@@ -203,6 +203,13 @@ Anything that cannot be read is left out rather than shown as a placeholder. 复
 
 The 审查视图 (review view) card is visible to every signed-in user and editable by system administrators only: 默认开启 / 默认关闭 / 关闭 (on by default / off by default / off). See [Review view](#review-view) for how it combines with group and project settings. The 忽略规则 (ignore rules) card below it holds the system layer's ignore rules, editable and previewable by system administrators only.
 
+On a Substrate deployment, system managers can check **系统管理 → Runner 状态 → Worker 占用**.
+Each Worker can host several Actors. Read the collection time and resource estimates for a single
+template at a time. Different templates share the same remaining CPU and memory.
+Only projects you can read show individual assignments. With Developer access you can choose
+**终止任务** or **关闭会话** and confirm the target. The server rechecks ownership before stopping
+it. A successful request starts cleanup, so refresh to confirm that the Actor released the Worker.
+
 ## Interactive sessions (WebTTY)
 
 On an AX deployment with GitLab OAuth, open a resumable task and use its **Terminal** tab to start or reconnect to your session. You can also post `/session open` on a merge request to open an AX session. On Docker, availability depends on the deployment's session settings. See [Interactive sessions](session.md) for permissions, fixed-size terminals, CLI, and iTerm.
