@@ -11,3 +11,5 @@
 ## 参与开发
 
 从[开发者手册](./development/)查阅架构、GitLab Webhook、技能和运行时接入。准备提交变更时，参考[测试约定](./development/testing)和[端到端验证](./development/e2e-testing)。
+
+查阅 [Docker 与 Substrate](./development/runtime)，核对具体任务的接收条件、执行身份、回报和资源回收。

@@ -1,4 +1,6 @@
-# AX runtime
+# Archived AX runtime
+
+> Historical design and incident notes. AX was retired. For current deployments use [Docker and Substrate](./runtime). Paths and commands below describe the retired implementation.
 
 AX runs remote workspaces and agent processes. The server selects a backend, dispatches commands through the AX client and Guest interface, and records the execution identity for recovery. Docker remains a supported backend.
 
