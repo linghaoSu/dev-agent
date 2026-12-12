@@ -19,11 +19,4 @@ tests (`tests/ax-client.test.ts`, `tests/ax-guest.test.ts`).
 
 `client.ts`, `guest.ts`, `substrate-read.ts`, `execution.ts`, `interactive.ts`
 and `node-gyp-cache.ts` are not exported through the default Docker runner
-entrypoint. The server loads them only through `apps/server/src/runtime/ax/ax-backend.ts`
-when `RUNNER_BACKEND=ax`; Docker Compose deployments never import them.
-
-`docker/ax-runner.Dockerfile` builds the pinned upstream `ax-task-runner`, which
-embeds this Guest version, on top of the pipeline's runner image; the manual
-job `build:ax-runner:manual` builds and pushes it. AX Tasks must set
-`spec.debug: true` for Guest RPCs to be enabled. Architecture and invariants:
-`docs/development/ax-runtime.md`.
+entrypoint. The server no longer constructs an AX backend.
