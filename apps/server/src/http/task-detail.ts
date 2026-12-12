@@ -1,4 +1,4 @@
-import { isPinnedSubstrateReview, savedRunnerRoute } from "../runner-route.ts";
+import { isPinnedSubstrateReview } from "../runner-route.ts";
 // Console task detail: the task with its logs, usage, subagent threads and
 // browser artifacts, plus the on-demand sub-resources (a skill's SKILL.md, a
 // prompt block, the rebuilt prompt segments, a browser artifact file, the
@@ -8,7 +8,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import { agentTokenUsageBaseline, parseAgentTokenUsage, parseSkillContent, type AgentLog, type AgentSubagentThread,
   type ReviewViewProfileFiltered, type SecretRedactor, type Task } from "@ci-agent/shared";
 import type { ServerAppDependencies } from "../app.ts";
-import { dockerPlaywrightPreviewUrl, usesDockerPlaywright } from "../docker-playwright-preview.ts";
+import { dockerPlaywrightPreviewUrl, isDockerPreviewTask, usesDockerPlaywright } from "../docker-playwright-preview.ts";
 import { browserArtifactsWithUrls, browserPreviewUrlForTask, openBrowserArtifactFile, readBrowserArtifacts, resolveBrowserTaskArtifactDir } from "../browser-artifacts.ts";
 import { browserTaskArtifactDirCandidates } from "../runner-options.ts";
 import { runnerContextReuseFromPayload } from "../context-reuse.ts";
@@ -26,8 +26,6 @@ export interface TaskDetailRouteDeps {
   taskForUser: RouteAccess["taskForUser"];
   taskApiOptions: () => TaskApiOptions;
   operatorLogRedactor: SecretRedactor;
-  axBrowserSessions?: ServerAppDependencies["axBrowserSessions"];
-  axPlaywrightPreviewUrl?(task: Task): string | undefined;
   playwrightPreviewEnabled?: boolean;
   /**
    * What the project profile output filter kept off GitLab for this task,
@@ -37,7 +35,7 @@ export interface TaskDetailRouteDeps {
 }
 
 export function registerTaskDetailRoutes(fastify: FastifyInstance, {
-  config, store, sessions, axBrowserSessions, axPlaywrightPreviewUrl, playwrightPreviewEnabled, readSubagentThreads, taskForUser, taskApiOptions, operatorLogRedactor, taskProfileFiltered,
+  config, store, sessions, playwrightPreviewEnabled, readSubagentThreads, taskForUser, taskApiOptions, operatorLogRedactor, taskProfileFiltered,
 }: TaskDetailRouteDeps): void {
   fastify.get("/api/tasks/:taskId", async (request, reply) => {
     const taskId = (request.params as { taskId: string }).taskId;
@@ -48,14 +46,11 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
     const baselineLogs = previousTaskId ? await store.getLogs(previousTaskId) : [];
     const browserTaskDir = await resolveBrowserTaskArtifactDir(browserTaskArtifactDirCandidates(task, config));
     const browserArtifacts = await readBrowserArtifacts(browserTaskDir);
-    const verifiedAxPreview = axBrowserSessions && savedRunnerRoute(task) === "ax" ? axBrowserSessions : undefined;
-    const axPreview = axPlaywrightPreviewUrl?.(task);
     const dockerTask = usesDockerPlaywright(config, task);
-    const playwrightPreview = axPreview ?? (dockerTask && playwrightPreviewEnabled
-      ? await dockerPlaywrightPreviewUrl(config, task) : undefined);
-    const preview = playwrightPreview ?? (task.status === "RUNNING" && !dockerTask
-      ? browserPreviewUrlForTask(config, task.id, Boolean(verifiedAxPreview)) : undefined);
-    const browserPreviewStatus = playwrightPreview ? "ready" : preview ? await verifiedAxPreview?.previewStatus(task) : undefined;
+    const playwrightPreview = dockerTask && playwrightPreviewEnabled
+      ? await dockerPlaywrightPreviewUrl(config, task) : undefined;
+    const preview = playwrightPreview ?? (task.status === "RUNNING" && !dockerTask && isDockerPreviewTask(task)
+      ? browserPreviewUrlForTask(config, task.id) : undefined);
     const subagentThreads = await readSubagentThreads(task, logs, (fields, message) => request.log.debug(fields, message));
     const storedSession = await store.getSession(taskId);
     const gitlabUserId = oauthUserFromRequest(request)?.id;
@@ -77,8 +72,8 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
         browserArtifacts,
         (relativePath) => browserArtifactUrl(taskId, relativePath),
       ),
-      browserPreviewUrl: !verifiedAxPreview || browserPreviewStatus === "ready" ? preview : undefined,
-      ...(browserPreviewStatus ? { browserPreviewStatus } : {}),
+      browserPreviewUrl: preview,
+      ...(playwrightPreview ? { browserPreviewStatus: "ready" } : {}),
       auditEvents: (await store.listAuditEvents({ taskId }))
         .filter(event => !native || !event.action.startsWith("session_") || session !== undefined)
         .map(event => auditForOperatorApi(native && event.action === "session_close" && event.result === "expired"

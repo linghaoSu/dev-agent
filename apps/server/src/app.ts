@@ -60,9 +60,8 @@ import { createModuleConsole } from "./http/module-console.ts";
 import { registerHealthRoute } from "./http/health.ts";
 import { registerTaskDetailRoutes } from "./http/task-detail.ts";
 import { isPlaywrightPreviewPath, registerPlaywrightPreviewRoutes } from "./http/playwright-preview.ts";
-import { createDockerPlaywrightPreviewFrames, usesDockerPlaywright } from "./docker-playwright-preview.ts";
+import { createDockerPlaywrightPreviewFrames, isDockerPreviewTask, usesDockerPlaywright } from "./docker-playwright-preview.ts";
 import type { PlaywrightPreviewFrameSource } from "./ports/playwright-preview.ts";
-import { savedRunnerRoute } from "./runner-route.ts";
 import { registerTaskActionRoutes } from "./http/task-actions.ts";
 import { registerTaskSessionRoutes } from "./http/task-session.ts";
 import { registerCliRoutes } from "./http/cli-routes.ts";
@@ -97,13 +96,9 @@ export interface ServerAppDependencies {
   queue: TaskQueueAdapter;
   runner: AgentRunner;
   dockerLiveQuestionWorker?: boolean;
-  /** Provided only when the trusted Grid broker and task-scoped relay are assembled. */
-  axBrowserSessions?: { previewStatus(task: Task): Promise<"pending" | "ready" | undefined> };
   nativeWorkers?: import("./runtime/substrate/worker-pool.ts").NativeWorkers;
   /** Trusted read-only publisher port. Omit until the backend supplies task-bound frames. */
   playwrightPreviewFrames?: PlaywrightPreviewFrameSource;
-  /** An independent AX browser publisher. The Agent's Guest is not a publisher. */
-  axPlaywrightPreview?: PlaywrightPreviewFrameSource & { previewUrl(task: Task): string | undefined };
   hoverDiffPostgres?: Parameters<typeof moduleTaskConsoleHooks>[0]["hoverDiffPostgres"];
   dockerCredentialProbeOwner?: ReturnType<typeof import("./runtime/docker/credential-reservation.ts").createDockerCredentialProbeOwner>;
   /** Skill package registry; absent only when SKILL_REGISTRY_ENABLED=0. */
@@ -249,10 +244,8 @@ export async function createServerApp({
   runner,
   dockerLiveQuestionWorker,
   dockerCredentialProbeOwner,
-  axBrowserSessions,
   nativeWorkers,
   playwrightPreviewFrames: suppliedPlaywrightPreviewFrames,
-  axPlaywrightPreview: suppliedAxPlaywrightPreview,
   hoverDiffPostgres,
   skillRegistry,
   skillStore,
@@ -331,16 +324,13 @@ export async function createServerApp({
     sessions.setAuthorizationValidator(async (gitlabUserId, projectId) =>
       await developerOAuthExpiry(userAuth, gitlabUserId, projectId) ?? false);
   }
-  const axPlaywrightPreview = userAuth.enabled ? suppliedAxPlaywrightPreview : undefined;
   const dockerPlaywrightFrames = suppliedPlaywrightPreviewFrames ??
     (userAuth.enabled && config.playwrightBrowser ? createDockerPlaywrightPreviewFrames(config) : undefined);
-  const hasPlaywrightPreview = Boolean(dockerPlaywrightFrames || axPlaywrightPreview);
+  const hasPlaywrightPreview = Boolean(dockerPlaywrightFrames);
   const framesForTask = (task: Task) => {
-    if (savedRunnerRoute(task) !== "ax") {
-      return suppliedPlaywrightPreviewFrames ??
-        (usesDockerPlaywright(config, task) ? dockerPlaywrightFrames : undefined);
-    }
-    if (axPlaywrightPreview?.previewUrl(task)) return axPlaywrightPreview;
+    if (!isDockerPreviewTask(task)) return undefined;
+    return suppliedPlaywrightPreviewFrames ??
+      (usesDockerPlaywright(config, task) ? dockerPlaywrightFrames : undefined);
   };
   const { hasProjectAccess, isSystemManager, taskForUser, filterByProjectAccess } = createRouteAccess({ userAuth, store, config });
   const taskProfileFiltered = async (request: FastifyRequest, task: Task): Promise<{ profileFiltered?: ReviewViewProfileFiltered }> => {
@@ -453,7 +443,7 @@ export async function createServerApp({
   registerApprovalRoutes(fastify, { config, store, plannotatorProxy, hasProjectAccess, filterByProjectAccess, taskApiOptions });
 
   registerTaskDetailRoutes(fastify, {
-    config, store, sessions, axBrowserSessions, axPlaywrightPreviewUrl: axPlaywrightPreview?.previewUrl,
+    config, store, sessions,
     playwrightPreviewEnabled: Boolean(dockerPlaywrightFrames), taskForUser, taskApiOptions, operatorLogRedactor, taskProfileFiltered,
     readSubagentThreads: createCodexTaskSubagentReader(async task => {
       const route = providerResolvedFromTask(task);

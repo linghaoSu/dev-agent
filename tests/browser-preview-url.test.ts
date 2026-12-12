@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { loadConfig } from "../apps/server/src/config.ts";
 import { runnerEnvForTask } from "../apps/server/src/runner-options.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
@@ -58,39 +58,25 @@ describe("the preview link for a task", () => {
     }
   });
 
-  it("shows pending until the registered AX preview store confirms the current task", async () => {
-    const config = loadConfig({ PUBLIC_BASE_URL: publicBaseUrl, SELENIUM_PREVIEW_URL: page });
-    const store = new InMemoryStore();
-    const task = await store.createTask({
-      trigger: "SLASH_REVIEW", agent: "codex", project: { id: 123, pathWithNamespace: "test/preview" },
-      payload: { runnerRoute: "ax" },
-    });
-    await store.updateTask(task.id, { status: "RUNNING" });
-    const axBrowserSessions = {
-      previewStatus: vi.fn().mockResolvedValueOnce(undefined).mockResolvedValueOnce("pending").mockResolvedValueOnce("ready"),
-    };
-    const app = await createEnforceServerApp({
-      config, store, axBrowserSessions, runner: {} as AgentRunner, queue: {} as TaskQueueAdapter,
-    });
-    try {
-      const url = `/api/tasks/${task.id}`;
-      const absent = (await app.inject({ method: "GET", url })).json();
-      expect(absent.browserPreviewStatus).toBeUndefined();
-      expect(absent.browserPreviewUrl).toBeUndefined();
-      const pending = (await app.inject({ method: "GET", url })).json();
-      expect(pending.browserPreviewStatus).toBe("pending");
-      expect(pending.browserPreviewUrl).toBeUndefined();
-      const ready = (await app.inject({ method: "GET", url })).json();
-      expect(ready.browserPreviewStatus).toBe("ready");
-      expect(new URL(ready.browserPreviewUrl).searchParams.get("path")).toBe(`web/browser-preview/${task.id}/websockify`);
-      await store.updateTask(task.id, { status: "CANCELLED" });
-      const cancelled = (await app.inject({ method: "GET", url })).json();
-      expect(cancelled.browserPreviewStatus).toBeUndefined();
-      expect(cancelled.browserPreviewUrl).toBeUndefined();
-      expect(axBrowserSessions.previewStatus).toHaveBeenCalledTimes(3);
-    } finally {
-      await app.close();
-    }
-  });
-
+  it.each([{ runnerSubstrateReview: true }, { runnerRoute: "ax" }])(
+    "does not expose the Docker Selenium URL to a remote task %j", async (payload) => {
+      const config = loadConfig({ PUBLIC_BASE_URL: publicBaseUrl, SELENIUM_PREVIEW_URL: page });
+      const store = new InMemoryStore();
+      const task = await store.createTask({
+        trigger: "SLASH_REVIEW", agent: "codex", project: { id: 123, pathWithNamespace: "test/preview" }, payload,
+      });
+      await store.updateTask(task.id, { status: "RUNNING" });
+      const app = await createEnforceServerApp({
+        config, store, runner: {} as AgentRunner, queue: {} as TaskQueueAdapter,
+      });
+      try {
+        const response = await app.inject({ method: "GET", url: `/api/tasks/${task.id}` });
+        expect(response.statusCode).toBe(200);
+        expect(response.json().browserPreviewUrl).toBeUndefined();
+        expect(response.json().browserPreviewStatus).toBeUndefined();
+      } finally {
+        await app.close();
+      }
+    },
+  );
 });
