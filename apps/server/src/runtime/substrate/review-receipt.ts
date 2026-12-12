@@ -514,7 +514,7 @@ export function substrateFailureMessage(result: Extract<SubstrateReviewResult, {
   const stages = {
     checkout: "准备工作区", "runner-start": "启动 Runner", "runner-receipt": "核对 Runner 回执",
     process: "运行 Agent 进程", model: "调用模型", "final-answer": "读取最终答复",
-    "review-json": "解析评审 JSON 数据", "review-schema": "校验评审结果格式", candidate: "校验候选提交",
+    "review-json": "解析评审 JSON 数据", "review-schema": "校验评审结果格式", candidate: "生成或校验候选提交",
   };
   const stage = result.stage ? stages[result.stage] : undefined;
   const reason = stage ? `Substrate 在${stage}时失败` : "Substrate 任务失败，未记录失败阶段";

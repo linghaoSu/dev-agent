@@ -35,6 +35,17 @@ async function token(overrides: Record<string, unknown> = {}) {
 }
 
 describe("authenticated Substrate review intake", () => {
+  it("reports an export failure after a clean implementation exit without forwarding raw Runner errors", async () => {
+    // @ts-expect-error The manager image uses plain ESM.
+    const { runnerFailureStage } = await import("../docker/substrate-review/actor-io.mjs");
+    const { substrateFailureMessage } = await import("../apps/server/src/runtime/substrate/review-receipt.ts");
+    const receipt = { state: "failed", implementation: true, exitCode: 0, error: "candidate_unavailable" };
+    const stage = runnerFailureStage(receipt, receipt);
+    expect(substrateFailureMessage({ targetSha, status: "failed", stage })).toBe("Substrate 在生成或校验候选提交时失败");
+    expect(runnerFailureStage(receipt, { ...receipt, error: "other" })).toBe("process");
+    expect(runnerFailureStage({ ...receipt, exitCode: 1 }, receipt)).toBe("process");
+  });
+
   it("only reports exit codes that were present in the signed failure", async () => {
     const { substrateFailureMessage } = await import("../apps/server/src/runtime/substrate/review-receipt.ts");
     const failure = { targetSha, status: "failed" } as const;

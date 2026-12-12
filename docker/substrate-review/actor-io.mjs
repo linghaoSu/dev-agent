@@ -5,6 +5,13 @@ export const checkoutReceipt = "/run/ci-agent-checkout/checkout.json";
 const actorToken = "substrate-egress-placeholder";
 const sha = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 
+// Runner can fail to export a candidate after a successful agent exit.
+// Forward only a fixed stage verified against both versions of the receipt.
+export function runnerFailureStage(saved, terminal) {
+  return saved.implementation === true && saved.state === "failed" && saved.exitCode === 0
+    && saved.error === "candidate_unavailable" && terminal.error === saved.error ? "candidate" : "process";
+}
+
 export function actorOrigin() {
   const configured = process.env.CI_AGENT_REVIEW_ORIGIN;
   const url = URL.parse(configured ?? "");
