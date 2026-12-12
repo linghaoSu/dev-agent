@@ -296,7 +296,10 @@ export function SkillBindingSection({
 
   // `scope` is a fresh object on every parent render; key reloads on its identity.
   const scopeKey = scope.kind === "system" ? "system" : `${scope.kind}:${scope.ref}`;
+  // A superseded read must not restore the stored value over a prefilled draft.
+  const reads = useRef(0);
   const load = useCallback(async () => {
+    const request = ++reads.current;
     setState("loading");
     setMessage(null);
     try {
@@ -305,6 +308,7 @@ export function SkillBindingSection({
         fetchSkillPackages(scope),
         fetchSkillRoles(),
       ]);
+      if (request !== reads.current) return;
       setView(nextView);
       setPackages(nextPackages);
       setSlotRoles(nextRoles);
@@ -315,6 +319,7 @@ export function SkillBindingSection({
       setExtraDraft(nextView.own?.extraSkills ?? []);
       setState("ready");
     } catch (caught) {
+      if (request !== reads.current) return;
       setState("error");
       handleError(caught);
     }
@@ -323,6 +328,7 @@ export function SkillBindingSection({
 
   useEffect(() => {
     void load();
+    return () => { reads.current++; };
   }, [load]);
 
   // Arriving from a skill package: scroll to the slot, and put the skill in

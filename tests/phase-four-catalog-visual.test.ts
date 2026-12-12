@@ -477,6 +477,7 @@ it.skipIf(!chrome || !visual)("captures the connected project directory, onboard
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("No browser fixture socket");
   const origin = `http://127.0.0.1:${address.port}`;
+  const groupFailures: string[] = [];
   try {
     for (const { name, route, area, width, height } of scenarios) {
       geometry = undefined;
@@ -518,6 +519,11 @@ it.skipIf(!chrome || !visual)("captures the connected project directory, onboard
           expect(geometry).toBeTruthy();
           await writeFile(path.join(visual!, area, `${name}-geometry.json`), JSON.stringify(geometry, null, 2));
         }
+      } catch (error) {
+        if (!name.startsWith("group-")) throw error;
+        // Each scenario has its own Chromium profile. Keep evidence of the
+        // other routes as well, then fail for every observed regression.
+        groupFailures.push(name + ": " + String(error) + " " + JSON.stringify(groupRequests.slice(-10)));
       } finally {
         clearTimeout(timer);
         child.kill();
@@ -525,6 +531,7 @@ it.skipIf(!chrome || !visual)("captures the connected project directory, onboard
         await rm(profile, { force: true, recursive: true, maxRetries: 5 });
       }
     }
+    expect(groupFailures).toEqual([]);
   } finally {
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
