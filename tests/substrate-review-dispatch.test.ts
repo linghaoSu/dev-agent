@@ -19,7 +19,7 @@ const approval = { targetSha: head, status: "completed" as const, review: { chan
 const liveMr = { source_branch: "topic", target_project_id: project.id, state: "opened", iid: 7, project_id: 42, source_project_id: 42, sha: head,
   target_branch: "main", diff_refs: { head_sha: head, base_sha: base } };
 
-function fixture(options: { allowViewGeneration?: boolean; allowRebase?: boolean; allowViewExplanation?: boolean; skillStore?: boolean; allowIssuePlan?: boolean; allowMrFixPlan?: boolean; allowApprovedMrImplementation?: boolean; allowApprovedIssueImplementation?: boolean; allowUpdatedReview?: boolean; claudeEnabled?: boolean; modelProvider?: "codex-native-oauth" | "openai-api-key-fixture" } = {}) {
+function fixture(options: { usesPlaywright?: (task: Task) => boolean; allowViewGeneration?: boolean; allowRebase?: boolean; allowViewExplanation?: boolean; skillStore?: boolean; allowIssuePlan?: boolean; allowMrFixPlan?: boolean; allowApprovedMrImplementation?: boolean; allowApprovedIssueImplementation?: boolean; allowUpdatedReview?: boolean; claudeEnabled?: boolean; modelProvider?: "codex-native-oauth" | "openai-api-key-fixture" } = {}) {
   let staged: SubstrateReviewInput | undefined;
   const stageInput = vi.fn(async (_taskId: string, _owner: string, _runId: string, input: SubstrateReviewInput) => {
     staged = input;
@@ -58,6 +58,19 @@ describe("opt-in native Substrate review dispatcher", () => {
     await expect(review()).resolves.toEqual(approval);
     expect(prompt).toHaveBeenCalledTimes(1);
     expect(start).not.toHaveBeenCalled();
+  });
+
+  it("pins browser delivery on the original Playwright input only", async () => {
+    for (const enabled of [false, true]) {
+      const usesPlaywright = vi.fn(() => enabled);
+      const { receipts, review } = fixture({ usesPlaywright });
+      await review();
+      usesPlaywright.mockReturnValue(!enabled);
+      await review();
+      expect(usesPlaywright).toHaveBeenCalledTimes(1);
+      expect(receipts.stageInput).toHaveBeenCalledTimes(1);
+      expect(receipts.stageInput.mock.calls[0][3].browserArtifactsVersion).toBe(enabled ? 1 : undefined);
+    }
   });
 
   it("only accepts the bound public answer for a native public question", async () => {
