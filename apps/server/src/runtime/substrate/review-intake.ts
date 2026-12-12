@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { PrismaClient } from "@prisma/client";
 import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from "jose";
 import { createTaskRedactor } from "@ci-agent/shared";
+import { browserBundleBodyLimit } from "./browser-artifacts.ts";
 import { isManagerPublicKey } from "./review-manager-proof.ts";
 import {
   substrateGitCandidateBodyLimit, substrateGitCandidateReceipt, substrateReviewResult, substrateRunId, type SubstrateActorIdentity, SubstrateReviewReceipts,
@@ -67,7 +68,7 @@ function sanitizeResult(result: SubstrateReviewResult, token: string): Substrate
 }
 
 export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pick<SubstrateReviewReceipts, "input" | "bindManagerKey" | "recordResult">
-  & Partial<Pick<SubstrateReviewReceipts, "recordGitCandidate">>,
+  & Partial<Pick<SubstrateReviewReceipts, "recordGitCandidate" | "recordBrowserArtifacts">>,
   verify: ReturnType<typeof substrateActorVerifier>): void {
   async function authenticate(authorization: string | undefined) {
     const token = authorization && /^Bearer ([A-Za-z0-9_.-]{1,8192})$/.exec(authorization)?.[1];
@@ -104,6 +105,22 @@ export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pi
       const disposition = await receipts.bindManagerKey(runId.data, identity.actor, key);
       return reply.code(disposition === "accepted" ? 204 : disposition === "conflict" ? 409 : 404).send();
     });
+    const recordArtifacts = receipts.recordBrowserArtifacts?.bind(receipts);
+    if (recordArtifacts) route.put<{ Params: { runId: string } }>(`${ROUTE}/browser-artifacts`,
+      { bodyLimit: browserBundleBodyLimit }, async (request, reply) => {
+        const identity = await authenticate(request.headers.authorization);
+        if (!identity) return reply.code(401).send();
+        const runId = substrateRunId.safeParse(request.params.runId);
+        if (!runId.success) return reply.code(404).send();
+        const signature = request.headers["x-dev-agent-manager-signature"];
+        if (typeof signature !== "string" || !Buffer.isBuffer(request.body)) return reply.code(403).send();
+        const disposition = await recordArtifacts(runId.data, identity.actor, { rawBody: request.body, signature }, async () => {
+          const current = await verify(identity.token);
+          const { actor } = identity;
+          return current?.uid === actor.uid && current.name === actor.name && current.atespace === actor.atespace && current.epoch === actor.epoch;
+        });
+        return reply.code(({ accepted: 204, conflict: 409, invalid: 400, unverified: 403, missing: 404, storage: 507 })[disposition]).send();
+      });
     const recordCandidate = receipts.recordGitCandidate?.bind(receipts);
     if (recordCandidate) route.put<{ Params: { runId: string } }>(`${ROUTE}/git-candidate`,
       { bodyLimit: substrateGitCandidateBodyLimit }, async (request, reply) => {
@@ -141,6 +158,6 @@ function jsonBody(body: unknown): unknown {
   catch { return undefined; }
 }
 
-export function registerConfiguredSubstrateReviewIntake(app: FastifyInstance, db: PrismaClient, issuer: string): void {
-  registerSubstrateReviewIntake(app, new SubstrateReviewReceipts(db), substrateActorVerifier(issuer));
+export function registerConfiguredSubstrateReviewIntake(app: FastifyInstance, db: PrismaClient, issuer: string, browserArtifactRoot?: string): void {
+  registerSubstrateReviewIntake(app, new SubstrateReviewReceipts(db, browserArtifactRoot), substrateActorVerifier(issuer));
 }

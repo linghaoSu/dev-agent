@@ -344,6 +344,7 @@ export class SubstrateReviewDispatcher {
         ...(approvedMr ? { sourceBranch: task.mergeRequest!.sourceBranch } : {}),
         ...(viewExplanation ? { viewExplanation } : {}),
         ...(outputKind ? { outputKind } : {}), ...(issuePlan ? { issueIid: task.issue!.iid } : {}),
+        ...(this.deps.usesPlaywright?.(task) ? { browserArtifactsVersion: 1 as const } : {}),
         ...(task.trigger === "MR_UPDATED_REVIEW" ? { reviewMode: "updated" as const } : {}),
         ...(changeNotice ? { workspaceKind: "project-reference" as const, ...(changeNotice.harvest
           ? { profileHarvest: { projectId: task.project.id, projectPath: task.project.pathWithNamespace, inputJson: changeNotice.inputJson } }

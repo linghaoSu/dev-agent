@@ -1,11 +1,11 @@
 import { execFile } from "node:child_process";
 import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { gzipSync } from "node:zlib";
+import { crc32, deflateSync, gzipSync } from "node:zlib";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import Fastify from "fastify";
 
@@ -17,6 +17,8 @@ import { fileReviewViewHoverDiffStore } from "../apps/server/src/modules/review-
 import { postgresReviewViewHoverDiffStore } from "../apps/server/src/modules/review-view/hover-diff-postgres.ts";
 import { reviewViewAskSelection } from "../apps/server/src/modules/review-view/ask-selection.ts";
 import { setOauthUser, type AuthenticatedGitLabUser } from "../apps/server/src/http/gitlab-user-auth.ts";
+import { registerTaskDetailRoutes } from "../apps/server/src/http/task-detail.ts";
+import { createRouteAccess } from "../apps/server/src/http/route-access.ts";
 import { registerSubstrateWorkers } from "../apps/server/src/http/substrate-workers.ts";
 import { workerPoolSource, type NativeWorkers } from "../apps/server/src/runtime/substrate/worker-pool.ts";
 import { cancelTaskIfActive } from "../apps/server/src/http/task-enqueue.ts";
@@ -848,6 +850,109 @@ describePrisma("Substrate review intake receipts", () => {
     expect(await receipts.recordResult(runId, actor, plan, proof(plan))).toBe("accepted");
     expect(await receipts.result(task.id, runId)).toEqual(plan);
     expect(await tasks.getMergeRequestPlanArtifactForTask(task.id)).toBeUndefined();
+  });
+
+  it("binds Playwright delivery to a live signed review and applies project access to the saved PNG", async () => {
+    const db = await freshPrismaClient();
+    const store = new PrismaTaskStore(db);
+    const root = await mkdtemp(path.join(tmpdir(), "native-browser-receipt-"));
+    const receipts = new SubstrateReviewReceipts(db, root);
+    const runs = new PrismaActorRunStore(db);
+    const targetSha = "a".repeat(40);
+    const task = await store.createTask({ trigger: "MR_UPDATED_REVIEW", agent: "codex", headSha: targetSha,
+      mergeRequest: { iid: 17, sourceBranch: "topic", targetBranch: "main" },
+      project: { id: 1, pathWithNamespace: "sample/project" }, payload: { runnerSubstrateReview: true } });
+    await store.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00.000Z" });
+    const runId = task.id;
+    const actor = { atespace: "ci", name: "review-actor", uid: randomUUID() };
+    const input = { targetSha, baseSha: "b".repeat(40), targetBranch: "main", browserArtifactsVersion: 1 as const,
+      prompt: "Review", repositoryUrl: "https://git.example.test/sample/project.git", reviewMode: "updated" as const };
+    expect(await receipts.stageInput(task.id, "owner", runId, input)).toBe(true);
+    await runs.reserve({ actor, runId, taskId: task.id, targetSha, planHash: "test", templateVersion: "test",
+      actorTemplate: { atespace: "ci", name: "review-template" } });
+    await runs.compareAndSet(runId, 0, { state: "starting", actorUid: actor.uid });
+    const { headers, verify } = await signedReviewActor(actor);
+    const manager = generateKeyPairSync("ed25519");
+    const route = `/internal/substrate/runs/${runId}`;
+    const app = Fastify();
+    const config = loadConfig({ RUNNER_IMAGE: "runner:latest", BROWSER_ARTIFACT_ROOT: root });
+    const { taskForUser } = createRouteAccess({ config, store, userAuth: { enabled: true,
+      hasProjectAccess: async (user, project, minimum) => user.id === 7 && project === 1 && minimum === 20 } });
+    app.addHook("onRequest", async request => {
+      if (request.headers["x-reader"]) setOauthUser(request, { id: Number(request.headers["x-reader"]) } as AuthenticatedGitLabUser);
+    });
+    registerTaskDetailRoutes(app, { config, store, taskForUser, sessions: {}, taskApiOptions: () => ({}),
+      taskProfileFiltered: async () => ({}), readSubagentThreads: async () => [], operatorLogRedactor: createTaskRedactor({ secrets: [] }) });
+    registerSubstrateReviewIntake(app, receipts, verify);
+    const operation = { action: "open", status: "ok", timestamp: "2026-01-01T00:00:00.000Z" };
+    function pngChunk(kind: string, bytes: Buffer) {
+      const chunk = Buffer.concat([Buffer.alloc(4), Buffer.from(kind), bytes, Buffer.alloc(4)]);
+      chunk.writeUInt32BE(bytes.length);
+      chunk.writeUInt32BE(crc32(chunk.subarray(4, -4)), chunk.length - 4);
+      return chunk;
+    }
+    const png = Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"),
+      pngChunk("IHDR", Buffer.from("00000001000000010802000000", "hex")),
+      pngChunk("IDAT", deflateSync(Buffer.from([0, 255, 0, 0]))), pngChunk("IEND", Buffer.alloc(0))]);
+    const bundle = { version: 1, targetSha, operations: [operation,
+      { ...operation, action: "screenshot", pngBase64: png.toString("base64") }] };
+    function proof(value: unknown, kind = "browser-artifacts", pair = manager) {
+      const rawBody = Buffer.from(JSON.stringify(value));
+      const prefix = Buffer.from(`ci-agent.substrate.review.${kind}.v1\n${runId}\n${actor.uid}\n`);
+      return { rawBody, signature: sign(null, Buffer.concat([prefix, createHash("sha256").update(rawBody).digest()]),
+        pair.privateKey).toString("base64url") };
+    }
+    const upload = async ({ rawBody, signature } = proof(bundle), endpoint = "browser-artifacts") =>
+      (await app.inject({ method: "PUT", url: route + "/" + endpoint, payload: rawBody,
+        headers: { ...headers, "x-dev-agent-manager-signature": signature } })).statusCode;
+    try {
+      expect((await app.inject({ url: route + "/input", headers })).json().browserArtifactsVersion).toBe(1);
+      expect(await upload()).toBe(403);
+      expect(await receipts.bindManagerKey(runId, actor, manager.publicKey.export({ format: "jwk" }).x!)).toBe("accepted");
+      expect(await upload(proof(bundle, "result"))).toBe(403);
+      expect(await upload(proof(bundle, "browser-artifacts", generateKeyPairSync("ed25519")))).toBe(403);
+      expect(await upload({ ...proof(bundle), rawBody: Buffer.from("invalid") })).toBe(403);
+      expect(await upload(proof({ ...bundle, targetSha: "b".repeat(40) }))).toBe(404);
+      expect(await upload(proof({ ...bundle, secret: "denied" }))).toBe(400);
+      expect(await upload(proof("x".repeat(1_572_865)))).toBe(413);
+      expect(await upload(proof("x".repeat(524_289)), "result")).toBe(413);
+      expect(await upload(proof("x".repeat(524_289)))).toBe(400);
+      const unavailable = new SubstrateReviewReceipts(db, "not-absolute");
+      expect(await unavailable.recordBrowserArtifacts(runId, actor, proof(bundle), async () => true)).toBe("storage");
+      for (const other of [{ ...actor, uid: randomUUID() }, { ...actor, epoch: "previous" }]) {
+        expect(await receipts.recordBrowserArtifacts(runId, other, proof(bundle), async () => true)).toBe("missing");
+      }
+      await db.$executeRawUnsafe('UPDATE "SubstrateReviewReceipt" SET input = input - \'browserArtifactsVersion\' WHERE "runId" = $1', runId);
+      expect(await upload()).toBe(404);
+      expect(await receipts.stageInput(task.id, "owner", runId, input)).toBe(false);
+      await db.$executeRawUnsafe('UPDATE "SubstrateReviewReceipt" SET input = $1::jsonb WHERE "runId" = $2', JSON.stringify(input), runId);
+      await store.updateTask(task.id, { runClaimUntil: "2000-01-01T00:00:00.000Z" });
+      expect(await upload()).toBe(404);
+      await store.updateTask(task.id, { runClaimUntil: "2100-01-01T00:00:00.000Z" });
+      expect(await receipts.recordBrowserArtifacts(runId, actor, proof(bundle), async () => false)).toBe("missing");
+      expect(await readdir(root)).toEqual([]);
+      expect(await upload()).toBe(204);
+      expect(await upload()).toBe(204);
+      expect(await upload(proof({ ...bundle, operations: [operation] }))).toBe(409);
+      expect(await readdir(root)).toEqual([task.id]);
+      const failure = { targetSha, status: "failed", stage: "browser-artifacts" };
+      expect(await upload(proof(failure, "result"), "result")).toBe(204);
+      expect(await upload()).toBe(404);
+      await store.updateTask(task.id, { status: "FAILED", completedAt: new Date().toISOString() });
+      const detail = "/api/tasks/" + task.id;
+      const reader = { "x-reader": "7" };
+      const response = await app.inject({ url: detail, headers: reader });
+      expect(response.statusCode).toBe(200);
+      const url = response.json().browserArtifacts.operations.find((item: { action: string }) => item.action === "screenshot").screenshotUrl;
+      expect(url).toContain(detail + "/browser-artifacts/file");
+      expect((await app.inject({ url, headers: reader })).rawPayload.equals(png)).toBe(true);
+      for (const path of [url, detail]) {
+        expect((await app.inject({ url: path, headers: { "x-reader": "8" } })).statusCode).toBe(404);
+      }
+    } finally {
+      await app.close();
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it("feeds a signed HTTP updated verdict through PostgreSQL and the normal discussion publisher", async () => {

@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { z } from "zod";
+import { parseBrowserBundle, stageBrowserBundle } from "./browser-artifacts.ts";
 import { reviewSkillPackages } from "./review-skills.ts";
 import { isManagerPublicKey, verifyManagerProof, type ManagerProof } from "./review-manager-proof.ts";
 
@@ -37,6 +38,7 @@ const reviewInput = z.object({
     toId: z.string().min(1).max(128),
     text: z.string().min(1).max(nativeViewExplanationInputBytes),
   }).strict().optional(),
+  browserArtifactsVersion: z.literal(1).optional(),
   reviewMode: z.literal("updated").optional(),
   sourceBranch: z.string().min(1).max(255).optional(),
   approvedPlan: z.object({ artifactId: z.string().min(1).max(128), planHash: z.string().regex(/^[a-f0-9]{64}$/),
@@ -126,7 +128,7 @@ export const substrateReviewResult = z.discriminatedUnion("status", [
   z.object({ targetSha: sha, status: z.literal("profile-harvest"), draft: z.string().trim().min(1).max(512 * 1024), usage: nativeUsage }).strict(),
   z.object({ targetSha: sha, status: z.literal("profile-draft"), draft: z.string().trim().min(1).max(512 * 1024) }).strict(),
   z.object({ targetSha: sha, status: z.literal("failed"), exitCode: z.number().int().min(1).max(255).optional(),
-    stage: z.enum(["checkout", "runner-start", "runner-receipt", "process", "model", "final-answer", "review-json", "review-schema", "candidate"]).optional() }).strict(),
+    stage: z.enum(["checkout", "runner-start", "runner-receipt", "process", "model", "final-answer", "review-json", "review-schema", "candidate", "browser-start", "browser-artifacts"]).optional() }).strict(),
 ]);
 
 const candidateCommit = z.string().regex(/^[a-f0-9]{40}$/);
@@ -292,7 +294,7 @@ function matchingReceipt(actor: SubstrateActorIdentity, runId?: string) {
 }
 
 export class SubstrateReviewReceipts {
-  constructor(private readonly db: ReceiptDb) {}
+  constructor(private readonly db: ReceiptDb, private readonly browserArtifactRoot?: string) {}
 
   async modelBinding(actor: SubstrateActorIdentity, project: { id: number; pathWithNamespace: string },
     gateway: "codex-native-oauth" | "claude-apikey" = "codex-native-oauth"): Promise<SubstrateReviewModelBinding | undefined> {
@@ -352,6 +354,7 @@ export class SubstrateReviewReceipts {
 
   stageInput(taskId: string, runOwner: string, runId: string, value: SubstrateReviewInput): Promise<boolean> {
     const input = reviewInput.parse(value);
+    if (input.browserArtifactsVersion && (input.outputKind || input.workspaceKind)) return Promise.resolve(false);
     const round = input.viewRound;
     if (round && runId !== substrateViewRoundRunId(taskId, round.attempt)) return Promise.resolve(false);
     const notice = input.changeNotice;
@@ -427,6 +430,8 @@ export class SubstrateReviewReceipts {
           AND status = 'RUNNING' AND "runOwner" = ${runOwner}
           AND "runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
           AND ${target}
+          ${input.browserArtifactsVersion ? Prisma.sql`AND agent = 'codex' AND "payloadJson"->'runnerSubstrateReview' = 'true'::jsonb
+            AND trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW', 'MR_UPDATED_REVIEW')` : Prisma.empty}
           ${round ? Prisma.empty : Prisma.sql`AND ("substrateReviewRunId" IS NULL OR "substrateReviewRunId" = ${substrateRunId.parse(runId)})`} FOR UPDATE
       `);
       if (!task) return false;
@@ -533,6 +538,45 @@ export class SubstrateReviewReceipts {
     });
   }
 
+  async recordBrowserArtifacts(runId: string, actor: SubstrateActorIdentity, proof: ManagerProof,
+    stillAuthenticated: () => Promise<boolean>): Promise<"accepted" | "conflict" | "missing" | "unverified" | "invalid" | "storage"> {
+    if (!this.browserArtifactRoot) return "missing";
+    const active = Prisma.sql`
+      SELECT receipt."taskId", receipt."targetSha", receipt."managerKey", task."runOwner"
+      ${matchingReceipt(actor, runId)}
+        AND task.agent = 'codex' AND task."payloadJson"->'runnerSubstrateReview' = 'true'::jsonb
+        AND task.trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW', 'MR_UPDATED_REVIEW')
+        AND receipt.input->'browserArtifactsVersion' = '1'::jsonb
+        AND receipt.input->>'outputKind' IS NULL AND receipt.input->>'workspaceKind' IS NULL
+        AND receipt.result IS NULL AND receipt."gitCandidate" IS NULL
+        AND task."runOwner" IS NOT NULL AND task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')`;
+    type Binding = { taskId: string; targetSha: string; managerKey: string | null; runOwner: string };
+    const [binding] = await this.db.$queryRaw<Binding[]>(active);
+    if (!binding) return "missing";
+    if (!binding.managerKey || !verifyManagerProof(binding.managerKey, runId, actor.uid, proof, "browser-artifacts")) return "unverified";
+    let body: unknown;
+    try { body = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(proof.rawBody)); }
+    catch { return "invalid"; }
+    const bundle = parseBrowserBundle(body);
+    if (!bundle) return "invalid";
+    if (bundle.targetSha !== binding.targetSha) return "missing";
+    let staged: Awaited<ReturnType<typeof stageBrowserBundle>>;
+    try {
+      staged = await stageBrowserBundle(this.browserArtifactRoot, { taskId: binding.taskId, runId, actorUid: actor.uid }, bundle);
+    } catch { return "storage"; }
+    try {
+      return await this.db.$transaction(async tx => {
+        // An upload can outlive a claim. Recheck the clock after waiting for all three row locks.
+        const [locked] = await tx.$queryRaw<Binding[]>(Prisma.sql`${active} FOR UPDATE OF task, run, receipt`);
+        if (!locked || !await stillAuthenticated()) return "missing" as const;
+        const [current] = await tx.$queryRaw<Binding[]>(active);
+        if (!isDeepStrictEqual(current, binding)) return "missing" as const;
+        try { return await staged.commit(); }
+        catch { return "storage" as const; }
+      });
+    } finally { await staged.dispose(); }
+  }
+
   async gitCandidate(taskId: string, runOwner: string, runId: string):
     Promise<(Omit<SubstrateGitCandidateReceipt, "bundle"> & { bytes: Uint8Array }) | undefined> {
     const [row] = await this.db.$queryRaw<{ gitCandidate: Omit<SubstrateGitCandidateReceipt, "bundle">; gitCandidateBundle: Uint8Array }[]>(Prisma.sql`
@@ -559,6 +603,7 @@ export class SubstrateReviewReceipts {
 export function substrateFailureMessage(result: Extract<SubstrateReviewResult, { status: "failed" }>): string {
   const stages = {
     checkout: "准备工作区", "runner-start": "启动 Runner", "runner-receipt": "核对 Runner 回执",
+    "browser-start": "启动浏览器", "browser-artifacts": "保存浏览器操作记录与截图",
     process: "运行 Agent 进程", model: "调用模型", "final-answer": "读取最终答复",
     "review-json": "解析评审 JSON 数据", "review-schema": "校验评审结果格式", candidate: "生成或校验候选提交",
   };

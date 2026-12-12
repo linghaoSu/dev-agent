@@ -14,3 +14,11 @@ The checkout verifies that both commit objects exist and that the MR base is an 
 | `/run/ci-agent-output` | Runner records process state. Manager runs as UID 0/GID 1000 to read the final answer without additional filesystem capabilities |
 
 The manager compares the Runner's HTTP and on-disk terminal receipts with the exact run, prompt digest and HEAD. It uploads structured review JSON after a zero exit and successful parse. It reports a bounded failure outcome when execution or validation fails. GitLab writeback remains a CI Agent server operation.
+
+### Playwright review recordings
+
+On the first dispatch, a Codex assigned, manual or updated review using the Playwright template receives `browserArtifactsVersion: 1`. Recovery uses that saved input. Other templates and reviews staged before support was enabled omit the field.
+
+Before submitting a final result, the Manager can send a single bundle to `PUT /internal/substrate/runs/:runId/browser-artifacts`. Sign the exact JSON bytes as for a result, with the separate domain `ci-agent.substrate.review.browser-artifacts.v1`. The server checks the current Actor, epoch, pinned SHA, active claim and registered key before decoding a screenshot. It rechecks the claim and identity under lock before publishing files. A repeat of the same bundle during that run returns 204. A conflicting bundle returns 409. Storage errors return 507. The request limit is 1.5 MiB and the separate result limit stays at 512 KiB.
+
+The version 1 bundle contains `targetSha` and up to 32 operations with an action, UTC timestamp and status. Only the last successful explicit screenshot carries a PNG, at most 1 MiB. The existing project Reporter routes serve the timeline and image. Manager failures use the fixed stages `browser-start` and `browser-artifacts`.

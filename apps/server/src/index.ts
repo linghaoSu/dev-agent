@@ -452,7 +452,7 @@ const app = await createServerApp({
 substrateRuntime?.interactive?.register(app);
 if (config.substrateActorJwtIssuer) {
   const { registerConfiguredSubstrateReviewIntake, substrateActorVerifier } = await import("./runtime/substrate/review-intake.ts");
-  registerConfiguredSubstrateReviewIntake(app, prisma, config.substrateActorJwtIssuer);
+  registerConfiguredSubstrateReviewIntake(app, prisma, config.substrateActorJwtIssuer, config.browserArtifactRoot);
   if (substrateRuntime?.scanReceipts) {
     const { registerSubstrateDependencyScanIntake } = await import("./runtime/substrate/dependency-scan-intake.ts");
     registerSubstrateDependencyScanIntake(app, substrateRuntime.scanReceipts, config.substrateActorJwtIssuer);
