@@ -1,3 +1,4 @@
+import { integer, lines, relativePath, validFullFileMaxLines, validMaxTokensPerFile } from "./hover-workload-limits.ts";
 import { MAX_RESULT_BYTES, parseBundledHoverSnapshotResult, supportsBundledTypescriptHover } from "./hover-bundled.ts";
 import { isTypescriptPath, isVuePath, type HoverTarget } from "./hover-index.ts";
 import type { SubstrateViewHoverInput } from "../../ports/review-view-hover.ts";
@@ -7,20 +8,6 @@ const runId = /^[A-Za-z0-9_-]{1,128}$/;
 
 function object(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
-}
-
-function integer(value: unknown, maximum: number, minimum = 1): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= minimum && value <= maximum;
-}
-
-function relativePath(value: unknown): value is string {
-  return typeof value === "string" && value.length < 4096 && !/[\x00-\x1f\x7f\\]/.test(value) &&
-    value.split("/").every(segment => segment && segment !== "." && segment !== ".." && segment !== ".git");
-}
-
-function lines(value: unknown): value is number[] {
-  return Array.isArray(value) && value.length <= 10_000 &&
-    value.every((line, index) => integer(line, 10_000_000) && (index === 0 || line > value[index - 1]));
 }
 
 function target(value: unknown): value is HoverTarget {
@@ -44,7 +31,7 @@ export function parseSubstrateViewHoverInput(value: unknown, gitlabOrigin: strin
       typeof value.repositoryUrl !== "string" || typeof value.headSha !== "string" || !sha.test(value.headSha) ||
       typeof value.baseSha !== "string" || !sha.test(value.baseSha) || !Array.isArray(value.targets) ||
       value.targets.length > 128 || !value.targets.every(target) || !supports(value.targets) ||
-      !integer(value.maxTokensPerFile, 1_000_000) || !integer(value.fullFileMaxLines, 100_000, 0) ||
+      !validMaxTokensPerFile(value.maxTokensPerFile) || !validFullFileMaxLines(value.fullFileMaxLines) ||
       !integer(value.budgetMs, 300_000)) return undefined;
   const repository = URL.parse(value.repositoryUrl);
   if (!repository || repository.protocol !== "https:" || repository.origin !== gitlabOrigin ||

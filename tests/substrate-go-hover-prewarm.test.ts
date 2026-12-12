@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { defaultReviewViewHoverConfig } from "../apps/server/src/config.ts";
 import { describe, expect, it, vi } from "vitest";
 import { goDependencyDigest } from "../docker/substrate-go-hover/dependency-digest.ts";
 import { extractPreparedGoHover } from "../docker/substrate-go-hover/extract.ts";
@@ -41,11 +42,12 @@ describe("native Go dependency preparation", () => {
       await writeFile(join(first, "entry.go"), "package api\n");
       await writeFile(join(second, "previous.go"), "package api\n");
       const references = { budgetMs: 1500, maxSymbols: 16, maxPerSymbol: 10, maxPackages: 2 };
-      const hover = { references, headSha: input.headSha, baseSha: input.baseSha, timeoutMs: 6000, maxTokensPerFile: 100, fullFileMaxLines: 0,
+      const { maxTokensPerFile, fullFileMaxLines } = defaultReviewViewHoverConfig(root);
+      const hover = { references, headSha: input.headSha, baseSha: input.baseSha, timeoutMs: 6000, maxTokensPerFile, fullFileMaxLines,
         targets: [{ path: "components/api/entry.go", oldPath: "previous.go", lines: [2], addedLines: [2], deletedLines: [1] }] };
       const extract = vi.fn(async (request: string, binDir: string, goVersion: string, env: NodeJS.ProcessEnv, timeout: number) => {
         expect(JSON.parse(await readFile(request, "utf8"))).toMatchObject({
-          references,
+          references, maxTokensPerFile: 50_000, fullMaxLines: 5000,
           head: { dir: join(root, "head"), files: [{ path: "components/api/entry.go", lines: [2], added: [2] }], dependenciesIncomplete: false },
           base: { dir: join(root, "base"), files: [{ path: "previous.go", as: "components/api/entry.go", lines: [1] }],
             dependenciesIncomplete: true },
@@ -61,6 +63,10 @@ describe("native Go dependency preparation", () => {
       });
       await expect(extractPreparedGoHover({ ...hover, headSha: "c".repeat(40) }, prepared, config, extract))
         .rejects.toThrow("Invalid prepared native Go extraction request");
+      for (const invalid of [{ maxTokensPerFile: 1_000_001 }, { maxTokensPerFile: 0 }, { fullFileMaxLines: 100_001 }]) {
+        await expect(extractPreparedGoHover({ ...hover, ...invalid }, prepared, config, extract))
+          .rejects.toThrow("Invalid prepared native Go extraction request");
+      }
       expect(extract).toHaveBeenCalledTimes(1);
       await symlink(second, join(root, "head", "other"));
       await expect(prewarmGoSnapshots({ ...input, modules: [{ side: "head", path: "other" }] }, config, command))
@@ -115,6 +121,8 @@ describe("native Go hover transport", () => {
       .toBeUndefined();
     const accepted = parseSubstrateViewHoverInput(source, origin, supportsGoHover)!;
     expect(accepted).toEqual(source);
+    expect(parseSubstrateViewHoverInput({ ...source, maxTokensPerFile: 1_000_000, fullFileMaxLines: 100_000 }, origin, supportsGoHover)).toBeDefined();
+    expect(parseSubstrateViewHoverInput({ ...source, maxTokensPerFile: 1_000_001 }, origin, supportsGoHover)).toBeUndefined();
     const result = { status: "ready", headSha: source.headSha, baseSha: source.baseSha,
       result: { go: { version: "go1.27.1" }, head: { files: { "main.go": { tokens: [] } }, diagnostics: [], unindexed: [] },
         base: { diagnostics: [], failed: [] } } };

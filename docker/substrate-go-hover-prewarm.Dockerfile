@@ -27,6 +27,8 @@ COPY --from=build /usr/local/go /usr/local/go
 COPY --from=build /out/ci-agent-goindex /usr/local/bin/ci-agent-goindex
 COPY --from=build /src /opt/ci-agent-goindex
 COPY docker/substrate-go-hover/ /opt/go-hover/
+COPY apps/server/src/modules/review-view/hover-workload-limits.ts /apps/server/src/modules/review-view/
+RUN --network=none --mount=type=bind,source=tests/substrate-go-hover-smoke.mjs,target=/opt/go-hover/smoke.mjs node /opt/go-hover/smoke.mjs
 COPY --from=bundle /out/go-hover-actor.mjs /opt/go-hover/actor.mjs
 FROM workload AS durable
 COPY docker/substrate-review/hover-cache-entry.mjs /opt/go-hover/hover-cache-entry.mjs
