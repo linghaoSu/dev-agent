@@ -151,7 +151,10 @@ describe("skill binding client and settings wiring (stage 4b)", () => {
     const systemPage = readFileSync(new URL("../apps/web/src/views/settings/SystemSettingsPage.tsx", import.meta.url), "utf8");
     expect(projectPage).toContain("skillRegistryEnabled && <SkillBindingSection");
     expect(projectPage).toContain('const scope = { kind: "project", ref: projectId }');
-    expect(systemPage).toContain("{skillRegistryEnabled ? <SkillBindingSection scope={{ kind: \"system\" }}");
+    expect(systemPage).toContain('{skillRegistryEnabled ? <div id="system-skills"');
+    expect(systemPage).toContain('<SkillBindingSection scope={{ kind: "system" }}');
+    expect(systemPage).toContain('openBinding={hash === "#skill-binding"}');
+    expect(systemPage).toContain("skillBindingFocus(searchParams)");
     expect(appSource).toContain("skillRegistryEnabled={Boolean(auth.skillRegistryEnabled)}");
   });
 

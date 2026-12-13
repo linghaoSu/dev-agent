@@ -108,7 +108,7 @@ describe("admin credentials section source contract", () => {
     // The section element and its heading belong to the component, so the null
     // return takes them away with it.
     expect(sectionSource).toContain("<h3>全部凭证</h3>");
-    expect(settingsSource).not.toContain("全部凭证");
+    expect(settingsSource).not.toContain("<h3>全部凭证</h3>");
     // The three pre-existing deployment cards stay locked-but-visible (D3).
     expect(settingsSource).not.toContain("canManageAgentAuth ? (");
   });

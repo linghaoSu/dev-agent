@@ -359,7 +359,11 @@ it.skipIf(!chrome).each([
           const runner = rect(tables[0]), worker = rect(tables[1]);
           if (Math.abs(runner.width - worker.width)>1 || Math.abs(runner.left - worker.left)>1) return "Misaligned runtime tables";
           const focused = ${frame.startsWith("worker")} ? rect(document.querySelector("#worker-node-alpha .btn-danger")) : runner;
-          if (focused.top < 0 || focused.bottom > innerHeight || !focused.height) return "Runtime frame offscreen";
+          const pane = rect(document.querySelector(".view-scroll"));
+          const table = ${frame.startsWith("worker")} ? worker : runner;
+          if (window.scrollY || pane.top < 0 || pane.bottom > innerHeight + 1 || table.top < pane.top - 1 ||
+              focused.top < pane.top - 1 || focused.bottom > Math.min(innerHeight,pane.bottom) + 1 || !focused.height)
+            return "Runtime frame offscreen " + JSON.stringify({ outer:window.scrollY, pane:pane.top, table:table.top, target:focused.top });
           return { measurements: { width:innerWidth, height:innerHeight, runnerLeft:runner.left, runnerWidth:runner.width, runnerTop:runner.top,
             workerTop:worker.top, workerWidth:worker.width, targetTop:focused.top, targetHeight:focused.height } };
         })()`,
@@ -440,7 +444,10 @@ it.skipIf(!chrome).each([
   if (!address || typeof address === "string") throw new Error("No shell fixture socket");
   const origin = `http://127.0.0.1:${address.port}`;
   const child = spawn(chrome!, [
-    "--headless", "--no-sandbox", "--disable-dev-shm-usage", "--window-size=800,1024", ...consoleVisualChromeArgs,
+    "--headless", "--no-sandbox", "--disable-dev-shm-usage",
+    // CDP releases the viewport after each capture. Keep the manager's section
+    // navigation on the desktop scroller between the Runner and Worker frames.
+    entry === "/skills" ? "--window-size=1440,900" : "--window-size=800,1024", ...consoleVisualChromeArgs,
     `--user-data-dir=${profile}`, origin + entry,
   ], { stdio: "ignore" });
   const closed = once(child, "close");

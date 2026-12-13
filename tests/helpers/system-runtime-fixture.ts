@@ -50,6 +50,7 @@ async function verifyRuntime(){
     return;
   }
   if(lifecycle)return;
+  check(innerWidth>900&&getComputedStyle(q(".view-scroll")).overflowY==="auto","runtime navigation requires desktop scroll container");
   await waitFor(()=>q("#system-workers table"),"missing worker summary");
   check(runner().textContent.includes("部署默认")&&runner().textContent.includes("自定义 Provider")&&runner().textContent.includes("Copilot"),"missing origins");
   const open=prefix=>q("button[aria-controls="+prefix+"]");
@@ -80,11 +81,13 @@ async function verifyRuntime(){
   await toggleTheme("light","切换到浅色主题");
   await capture("worker-light");
   open("worker-node-alpha").click();
+  await waitFor(()=>q("#worker-node-alpha").hidden,"worker details still open");
   choose("runners");
+  check(document.activeElement===runner(),"runner landmark not focused");
   document.activeElement?.blur();
   q(".view-scroll").scrollTop=0;
-  await waitFor(()=>q("#worker-node-alpha").hidden,"worker details still open");
   await capture("system-light");
+  await toggleTheme("dark","切换到深色主题");
   choose("workers");
   open("worker-node-alpha").click();
   await waitFor(()=>!q("#worker-node-alpha").hidden,"worker details not restored");
