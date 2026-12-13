@@ -9,6 +9,7 @@ const CLOSE_TIMEOUT_MS = 10_000;
 const VIEWPORT = { width: 1280, height: 720 };
 const FOCUSED_FRAME_INTERVAL_MS = 500;
 const MAX_FRAME_BYTES = 2 * 1024 * 1024;
+const PROTECTED_PREVIEW_BYTES = 256 * 1024;
 const MAX_SCREENSHOT_BYTES = 16 * 1024 * 1024;
 const MAX_NATIVE_RECORDING_BYTES = 8 * 1024 * 1024;
 const sensitiveScreenshotFields = [
@@ -97,6 +98,8 @@ export async function openPlaywrightBrowserSession(chromium, {
   let frameRead;
   const pageIds = new WeakMap();
   const sensitivePages = new WeakSet();
+  const previewObserved = new WeakSet();
+  let previewRevision = 0;
   let active;
   let closing;
   let closeTimedOut = false;
@@ -141,6 +144,7 @@ export async function openPlaywrightBrowserSession(chromium, {
 
   function selectPage(target) {
     if (target === page) return;
+    previewRevision++;
     page = target;
     frame = target === recordingPage ? recordingFrame : undefined;
     scheduleFocusedFrame();
@@ -261,6 +265,7 @@ export async function openPlaywrightBrowserSession(chromium, {
       return Promise.reject(new Error("Browser session is closed"));
     }
     if (active) return Promise.reject(new Error("Browser session already has an operation in progress"));
+    previewRevision++;
     active = runAndRecord(page, action, operation, screenshot).finally(() => { active = undefined; });
     return active;
   }
@@ -314,20 +319,40 @@ export async function openPlaywrightBrowserSession(chromium, {
     await timeline.writeFile(line + "\n");
   }
 
+  function protectedMask(target) {
+    const frames = target.frames();
+    // A sensitive field's value may also surface elsewhere on the page.
+    if (sensitivePages.has(target) || new URL(target.url()).origin !== protectedScreenshotOrigin ||
+      frames.some(frame => !["about:blank", "about:srcdoc"].includes(frame.url()) &&
+        new URL(frame.url()).origin !== protectedScreenshotOrigin)) {
+      throw new Error("Screenshot is unavailable for this page");
+    }
+    return frames.map(frame => frame.locator(maskedScreenshotFields));
+  }
+
+  async function protectedPreviewFrame() {
+    const target = page;
+    if (!protectedScreenshotOrigin || closing || active || !browser.isConnected() || !target || target.isClosed()) return;
+    if (!previewObserved.has(target)) {
+      previewObserved.add(target);
+      const invalidate = () => { previewRevision++; };
+      for (const event of ["framenavigated", "frameattached", "framedetached"]) target.on(event, invalidate);
+    }
+    const revision = previewRevision;
+    const stillSafe = () => !closing && !active && !signal?.aborted && browser.isConnected() && page === target &&
+      !target.isClosed() && previewRevision === revision;
+    try {
+      const jpeg = await target.screenshot({ type: "jpeg", quality: 65, timeout: 1_000,
+        mask: protectedMask(target), maskColor: "#000000" });
+      if (!stillSafe() || jpeg.length > PROTECTED_PREVIEW_BYTES) return;
+      protectedMask(target);
+      return { jpeg, stillSafe };
+    } catch { return; }
+  }
+
   async function capture(target, operationId, { fullPage = false, selector } = {}) {
     const source = selector ? target.locator(selector) : target;
-    let mask;
-    if (protectedScreenshotOrigin) {
-      const frames = target.frames();
-      // Never capture a denied navigation or an unrelated frame. Once a
-      // sensitive field was filled, its value may surface outside that field.
-      if (sensitivePages.has(target) || new URL(target.url()).origin !== protectedScreenshotOrigin ||
-          frames.some(frame => !["about:blank", "about:srcdoc"].includes(frame.url()) &&
-            new URL(frame.url()).origin !== protectedScreenshotOrigin)) {
-        throw new Error("Screenshot is unavailable for this page");
-      }
-      mask = frames.map(frame => frame.locator(maskedScreenshotFields));
-    }
+    const mask = protectedScreenshotOrigin ? protectedMask(target) : undefined;
     const png = await source.screenshot({
       type: "png", ...(!selector ? { fullPage } : {}),
       ...(mask && { mask, maskColor: "#000000", timeout: ACTION_TIMEOUT_MS }),
@@ -446,6 +471,7 @@ export async function openPlaywrightBrowserSession(chromium, {
       return { pageId: id };
     }),
     latestFrame: () => frame && { ...frame, data: Buffer.from(frame.data) },
+    protectedPreviewFrame,
     close,
   };
 }
