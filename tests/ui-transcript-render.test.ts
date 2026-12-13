@@ -781,6 +781,21 @@ describe("task transcript rendering", () => {
     expect(render("user", split)).toContain("videos/session.webm");
   });
 
+  it("never joins an earlier assistant session to a separate relative recording reference", () => {
+    const sessionId = "96166e61-b2ef-46cf-8454-67528fa144cf";
+    const shot = "screenshots/a55e66e2-5939-4ea7-9a85-aa0e8a9e42bb.png";
+    const html = renderToStaticMarkup(createElement(TranscriptStream, {
+      items: [
+        { kind: "assistant", message: "录制目录 `sessions/" + sessionId + "/`", timestamp: timestamp(0) },
+        { kind: "assistant", message: "截图 `" + shot + "`", timestamp: timestamp(1) },
+        { kind: "assistant", message: "`videos/session.webm`", timestamp: timestamp(2) },
+      ],
+    }));
+    expect(html).toContain("视频不可用或已过期");
+    expect(html).toContain("截图不可用或已过期");
+    expect(html).not.toMatch(/sessions\/|screenshots\/|videos\//);
+  });
+
   it("hides the private screenshot path when no recording manifest is available", () => {
     const html = renderToStaticMarkup(createElement(TranscriptStream, {
       items: [
