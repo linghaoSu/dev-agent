@@ -91,7 +91,9 @@ const interactions = String.raw`
   require($("#slot-skill").value==="components" && !model.bindings.fix, "unsaved deep link");
   change("#package-picker","doc-kit");
   require($("#slot-skill").value==="", "reset skill after package selection");
+  require($("[data-action=save]").disabled, "incomplete skill must not clear the previous binding");
   change("#slot-skill","manual");
+  require(!$("[data-action=save]").disabled, "explicit skill can be bound");
   click("save");
   require(model.bindings.fix==="doc-kit:manual" && model.bindings.review==="ui-lab:components", "save one role");
   click("open:binding-fix");
@@ -107,6 +109,9 @@ const interactions = String.raw`
   change("#trigger","SLASH_REVIEW");
   click("preview:trigger");
   require(modal.textContent.includes("SLASH_REVIEW"), "preview trigger-specific instructions");
+  change("#sample-trigger","MR_UPDATED_REVIEW");
+  change("#sample-integration","--no-integration");
+  require($("#sample-body").textContent.includes("MR_UPDATED_REVIEW") && $("#sample-body").textContent.includes("--no-integration"), "preview reassembles with both choices");
   $(".dialog-actions button").click();
   reset({page:"system",role:"viewer"});
   require(!$("#section-routes")&&!$("#section-workers")&&!$("#section-version"), "admin-only content");
@@ -157,6 +162,8 @@ const layout = String.raw`
   const main=$("main");
   if (main.scrollWidth>main.clientWidth+1 || document.body.scrollWidth>innerWidth) throw Error("horizontal overflow");
   const rect=el=>el.getBoundingClientRect();
+  if(Math.abs(rect($(".topbar")).top)>1 || window.scrollY || rect(main).bottom>innerHeight+1) throw Error("outer shell scrolled");
+  if($(".rail") && rect($(".rail")).top < rect(main).top-1) throw Error("section navigation left the viewport");
   const focus=$(target);
   if (!focus || rect(focus).height<1 || rect(focus).bottom<0 || rect(focus).top>innerHeight) throw Error("missing "+target);
   if ($$(".trigger[aria-expanded=true]").length>1) throw Error("multiple editors");
@@ -178,7 +185,8 @@ const layout = String.raw`
   if(copy && Math.abs(rect(copy).top+rect(copy).height/2-rect($("#title-version")).top-rect($("#title-version")).height/2)>1)
     throw Error("copy action is not on version heading");
   return { measurements: { width: innerWidth, height: innerHeight, actionCount: buttons.length,
-    firstPanel: widths[0]||0, targetTop: rect(focus).top, targetHeight: rect(focus).height } };
+    firstPanel: widths[0]||0, topbarTop: rect($(".topbar")).top, paneTop: rect(main).top,
+    targetTop: rect(focus).top, targetHeight: rect(focus).height } };
 `;
 
 it.skipIf(!chrome || !process.env.CONSOLE_VISUAL_ARTIFACTS)("renders desktop Open Design settings reference states without a live account", async () => {

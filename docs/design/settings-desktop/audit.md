@@ -41,4 +41,5 @@
 | 项目约定 | `http/project-prompt.ts:33–47` 的 Developer 读取和 Maintainer 修改；`/profile/settings` 沿用画像三字段一起保存。 |
 | 评审 | 原范围 review-view、timing、review-auto-resolve、ignore-rules 及 preview-targets / preview。规则编辑、停用继承、恢复、MR 草稿预览不可提前落库。系统策略锁定与默认关闭有区别。 |
 | 技能 | `skills-api.ts` 的 canWrite 和本层完整绑定 PUT。槽位来自 `skill-roles.ts`，保存前保留未触及的 roles、extraSkills、锁定 SHA 和移除记录。升级、失效重绑和移除失效按需项沿用原服务端校验。不提供虚构的单独写接口。 |
+| 注入规则和预览 | 保留现有 `SlotPromptRules`、`SlotPromptPreview` 两个组件的完整交互。使用服务端给出的触发器、四层标记、块的顺序与嵌套、替换与条件、通用方法原文和固定结果契约。预览保留触发器、联调三种分支、方法路由、跳过的块、按需技能定位、冲突提示、字符与 token、复制全文、加载与失败状态。原型里的合成文本仅演示层次。换包后没有选中技能时禁用保存，明确选「沿用上层」或「通用方法」才可清除原来的技能指定。 |
 | 运行状态 | Runner 概况、Worker 池、停止占用、凭证历史、删除与 version-info 沿用现有授权和 DTO。无部署管理权限时隐藏池、部署级路由、凭证管理、变量、版本。系统运行偏好与展示权限单独判定。 |

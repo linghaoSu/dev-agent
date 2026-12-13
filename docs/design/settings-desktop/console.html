@@ -33,21 +33,21 @@ textarea{resize:vertical;width:100%;min-height:96px}.field{display:grid;gap:6px;
 .seg{border-radius:8px;background:var(--panel);border:1px solid var(--line);padding:4px;gap:4px;width:fit-content}
 .chip{background:transparent;color:var(--sub);border-color:transparent}
 .chip[aria-selected=true],.chip[aria-pressed=true],.side[aria-current],.jump[aria-current],.slot[aria-pressed=true]{background:var(--tint);color:var(--link);font-weight:610}
-#shell{display:grid;grid-template-columns:196px minmax(0,1fr);height:100dvh}
+html,body{height:100%;overflow:hidden}#shell{display:grid;grid-template-columns:196px minmax(0,1fr);grid-template-rows:minmax(0,1fr);height:100%;overflow:hidden}
 aside{display:flex;flex-direction:column;gap:5px;padding:18px 12px;overflow:auto}
 .brand{display:flex;align-items:center;gap:10px;padding:8px 6px 17px;border-bottom:1px solid var(--line);margin-bottom:6px}
 .brand .mark{display:grid;place-items:center;border-radius:8px;background:var(--hover);color:var(--link);width:32px;height:32px}.brand b{display:block}
 aside .split{margin:16px 0 4px;border-top:1px solid var(--line);padding:14px 10px 0;font-size:12px;color:var(--muted)}
 .side,.jump,.slot{padding:8px 10px;gap:10px;justify-content:start;width:100%;color:var(--sub);min-height:36px;white-space:nowrap;text-align:left}
-aside footer{margin-top:auto;padding-top:30px}.stage{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:48px minmax(0,1fr);background:var(--panel);border-left:1px solid var(--line)}
+aside footer{margin-top:auto;padding-top:30px}.stage{min-height:0;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:48px minmax(0,1fr);background:var(--panel);border-left:1px solid var(--line)}
 .topbar{padding:0 26px;background:var(--raise);border-bottom:1px solid var(--line);display:flex;gap:8px;align-items:center;justify-content:space-between}
 .crumb{min-height:32px;padding:4px 6px;color:var(--sub);font-size:13px}.avatar{display:grid;place-items:center;border-radius:50%;width:30px;height:30px;background:var(--tint);color:var(--link);font-weight:650;font-size:12px}
-main{overflow:auto;scroll-padding-top:12px;scrollbar-gutter:stable}.wrap{max-width:1280px;margin:auto;padding:21px 32px 80px}
+main{min-height:0;overflow:auto;scroll-padding-top:12px;scrollbar-gutter:stable}.wrap{max-width:1280px;margin:auto;padding:21px 32px 80px}
 .heading{min-height:44px;margin-bottom:14px}.title{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .path{display:flex;align-items:center;gap:6px;color:var(--muted);margin-top:2px}.tabs{display:flex;gap:22px;border-bottom:1px solid var(--line);margin-bottom:21px}
 .tab{min-height:38px;padding:6px 2px;border-radius:0;border-bottom:2px solid transparent;color:var(--sub)}.tab[aria-current]{color:var(--link);border-color:var(--link);font-weight:630}
 .body-grid{display:grid;grid-template-columns:148px minmax(0,1fr);gap:28px;align-items:start}
-.sections{display:grid;grid-template-columns:minmax(0,1fr);gap:22px}.rail{display:grid;gap:4px;align-content:start;position:sticky;top:14px}
+.sections{display:grid;grid-template-columns:minmax(0,1fr);gap:22px}.rail{display:grid;gap:4px;align-content:start;position:sticky;top:14px;max-height:calc(100vh - 94px);overflow:auto}
 .jump{font-size:13px;padding:7px 12px}.rail .extra{border-top:1px solid var(--line);margin-top:10px;padding-top:12px}
 section{scroll-margin-top:12px}.section-title{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:32px;margin:0 0 8px}
 .surface{border:1px solid var(--line);border-radius:9px;background:var(--panel)}
@@ -246,6 +246,7 @@ function reset(options={}) {
   s.op=2;s.recordOverview=options.open==="overview";s.expanded=options.detail||"";s.detected=options.open==="search";if(s.scenario==="shared"&&system())Object.assign(model.credentials,{codex:["legacy-copilot"],claude:["legacy-copilot"]});
   draft={};if(s.open==="binding-"+s.slot&&Object.hasOwn(slotNames,options.skill)&&skillWritable()){s.prefilled=true;s.dirty=true;draft={mode:"技能包",ref:options.skill}}
   $("#toast").textContent="";render(false);
+  document.scrollingElement.scrollTop=0;
   const target=s.jump?$("#section-"+CSS.escape(s.jump)):s.open?$("#row-"+CSS.escape(s.open)):null;
   if(target)target.scrollIntoView({block:"start"});
   if(options.open==="clear"&&$("#route-codex")){$("#route-codex").focus();confirmClear("codex")}if(options.open==="zoom"&&$("#shot")){$("#shot").focus();handle("zoom")}if(options.open==="stop"&&byAction("stop:0")){byAction("stop:0").focus();stopJob("0")}
@@ -494,12 +495,22 @@ function skillSettings(){
     ${s.scenario==="conflict"?note("方法与结果约定冲突，保存后仍以结果约定为准。","warn"):""}
     <details ${s.scenario==="injection"?"open":""}><summary>查看注入规则${active.skill?" · 通用方法已替换":""}</summary>
     <div class="block"><div class="flex">${select("trigger","示例触发器",triggers[key],draft.trigger||triggers[key][0])}${btn("在预览中查看","preview:trigger","link")}</div>
-    <div class="sub">1　权限与环境　→　2　方法与补充　→　3　输出格式及结果约定</div>
-    <p class="sub">本槽位只控制方法。样例输入、操作权限和最终输出格式由当前任务决定。</p></div></details>`;
+    <ol class="stack">
+     <li>${tag("上下文","neutral")} 运行时由 GitLab 与运行环境注入
+      <div class="sub">↳ ${esc(draft.trigger||triggers[key][0])} · 任务说明、上下文与环境</div></li>
+     <li>${tag("结果契约","neutral")} CI Agent 固定权限范围</li>
+     <li>${tag("方法")} ${active.skill?"已替换通用方法":"槽位方法"} · ${esc(active.value)}
+      <div class="sub">↳ ${text?"含补充文本":"由槽位指定或沿用上层"}</div></li>
+     <li>${tag("技能索引")} 槽位技能与按需技能</li>
+     <li>${tag("结果契约","neutral")} CI Agent 固定输出格式</li>
+    </ol>
+    <details><summary>${active.skill?"被替换掉的通用方法原文":"通用方法原文"}</summary><p>根据本次任务的上下文核实变更和验证结果。</p></details>
+    <div><strong>固定结果契约</strong><ul><li>遵守任务权限范围</li><li>按指定格式提交结果，冲突时以契约为准</li></ul></div>
+    <small>以上为拼装示例。实际按触发器返回的块顺序、嵌套关系及约定展示。</small></div></details>`;
    return `<p class="sub">${methods[key]}</p>${current}
     ${readOnly?note("本范围仅供查看，不能修改技能绑定。"):s.prefilled?note("来自技能包页的选择尚未保存，请核对槽位和范围。","warn"):""}
     ${editor}<div class="between">
-    ${actionRow("保存绑定","save",prior&&!readOnly?btn(system()?"清除本层绑定":"恢复继承","revertSlot","link",locked):"",locked)}
+    ${actionRow("保存绑定","save",prior&&!readOnly?btn(system()?"清除本层绑定":"恢复继承","revertSlot","link",locked):"",locked||key!=="extra"&&draft.mode==="技能包"&&(!Object.hasOwn(slotNames,draft.ref)||s.scenario==="noPackages"))}
      ${key==="extra"?btn("在预览中查看位置","preview:extra","",isBusy()):btn("预览 Prompt","preview","",isBusy())}</div>`;
   },true);
  }).join("");
@@ -510,6 +521,27 @@ function showSkill(ref){
  if(!Object.hasOwn(packages,pkg))return;
  const info=packages[pkg];
  showModal(pkg+" · 技能包详情",`<p class="sub">${info.description}</p><div class="stack">${Object.entries(info.skills).map(([key,reason])=>`<div class="line"><span class="stretch"><code>${key}</code> ${key===name?tag("当前选择"):""}<div class="sub">${reason}</div></span></div>`).join("")}</div><small>原型仅展示合成包信息，实际入口打开技能包已有详情。</small>`);
+}
+function showPreview(extra){
+ const role=extra?"review":s.slot;
+ const example=extra?triggers.review[0]:draft.trigger||triggers[role][0];
+ showModal("Prompt 预览",`<p class="sub">合成样例，含未保存的草稿</p>
+   <div class="flex">${select("sample-trigger","示例触发",triggers[role],example)}${select("sample-integration","联调验证分支",["默认","必须联调","--no-integration"],"默认")}</div>
+   <div id="sample-body" class="block"></div>
+   <div class="flex">${btn("复制全文","sampleCopy")}<span role="status" id="sample-status"></span></div>`);
+ $("#sample-body").dataset.extra=extra?"1":"0";
+ renderPreview();
+}
+function renderPreview(){
+ const body=$("#sample-body"),extra=body.dataset.extra==="1";
+ const method=extra?effectiveSkill("review").value:draft.mode==="技能包"?slotNames[draft.ref]||"未选择技能":draft.mode;
+ const index=[...new Set([...draft.binding.extra,...!system()&&!draft.binding.hide?["doc-kit:manual"]:[]])].join("、")||"无";
+ const rows=[["上下文",$("#sample-trigger").value+" · 检查示例界面的交互。"],["结果契约","遵守权限范围 · "+$("#sample-integration").value],["项目指令",model.prompt||"未设置"],["方法",method],["补充内容",(extra?"":draft.mode==="自定义文本"?draft.custom:draft.mode==="技能包"?draft.addendum:"")||"无"],["按需技能索引",index],["结果契约","按示例任务约定返回结果。"]];
+ const sample=rows.map(r=>r.join(" · ")).join("\n");
+ body.dataset.text=sample;
+ $("#sample-status").textContent="";
+ body.innerHTML=`<small>方法路由 · ${esc(method)} · ${sample.length} 字符 · 约 ${Math.ceil(sample.length/2)} token（示例估算）</small>`+
+  (s.scenario==="conflict"?note("方法与结果约定冲突，保存后仍以结果约定为准。","warn"):"")+facts(rows.map(([key,value])=>[key,esc(value)]));
 }
 function commitBinding(){
  const key=s.slot,data=draft.binding;
@@ -946,7 +978,8 @@ function handle(action){
   case "addExtra":if(!draft.binding.extra.includes(draft.ref))draft.binding.extra.push(draft.ref);s.dirty=true;render();break;
   case "dropExtra":draft.binding.extra=draft.binding.extra.filter(name=>name!==a+":"+b);s.dirty=true;render();point($("#package-picker"));break;
   case "hide":draft.binding.hide=!draft.binding.hide;s.dirty=true;render();break;
-  case "preview":showModal("Prompt 预览",`<p class="sub">${a==="extra"?triggers.review[0]:draft.trigger||triggers[s.slot][0]} · 合成样例，含草稿</p>`+(a==="extra"?note("按需技能索引 · "+([...new Set([...draft.binding.extra,...!system()&&!draft.binding.hide?["doc-kit:manual"]:[]])].join("、")||"无")):"")+facts([["任务说明","请检查示例界面的交互。"],["项目指令",esc(model.prompt||"未设置")],["方法",esc(draft.mode==="技能包"?slotNames[draft.ref]||"未选择技能":draft.mode)],["补充内容",esc((draft.mode==="自定义文本"?draft.custom:draft.mode==="技能包"?draft.addendum:"")||"无")],["输出约定","按示例任务约定返回结果。"]]));break;
+  case "preview":showPreview(a==="extra");break;
+  case "sampleCopy":copyDiagnostics($("#sample-body").dataset.text,$("#sample-status"));break;
   case "detail":s.expanded=s.expanded===a?"":a;render();focusAction(action);break;
   case "stop":stopJob(a);break;
   case "terminate":if(s.scenario==="conflict"){warn("占用已变化，未执行终止。请刷新后核对。");return}if(!mutationAllowed())return;model.stopped.push(a);closeModal();render();focusAction("detail:node-0");toast("已提交终止请求，等待释放占用。");break;
@@ -998,6 +1031,7 @@ document.addEventListener("change",event=>{
  else if(id==="slot-skill"){draft.ref=$("#package-picker").value+(v?":"+v:"");s.dirty=true;render();point($("#slot-skill"))}
  else if(id==="admin-kind"){s.adminProject=v==="项目";s.adminRef=s.verifiedScope="";render();point($("#admin-id"))}
  else if(id==="trigger"){draft.trigger=v}
+ else if(id==="sample-trigger"||id==="sample-integration"){renderPreview()}
  else if(id==="previewTarget"){draft.mr=v;$("#rule-result").innerHTML=""}
  else if(id==="bound-only"){s.boundOnly=el.checked;s.query=$("#scope-query").value;render()}
  else if(id==="connect-one"){s.checked=el.checked;render()}
