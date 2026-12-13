@@ -51,7 +51,7 @@ export function parseBrowserBundle(value: unknown): BrowserBundle | undefined {
     }
   } else {
     if (!operations.length && !parsed.data.resources) return;
-    const timed = operations.some(op => op.videoTimeMs !== undefined);
+    const timed = parsed.data.operations.some(op => op.videoTimeMs !== undefined);
     if (timed !== Boolean(parsed.data.recording)) return;
     let count = 0;
     let total = 0;
