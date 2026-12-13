@@ -131,6 +131,7 @@ it("rejects replays after expiry, explicit clear, replacement of the owner, and 
   expect(f.source.stillCurrent?.(frame!)).toBe(false);
   expect((await f.app.inject({ url: f.frameUrl, headers: reporter })).statusCode).toBe(204);
   expect((await f.put({ ...f.base, sequence: 2 })).statusCode).toBe(409);
+  expect((await f.put({ ...f.base, sequence: 4 })).statusCode).toBe(429);
   await f.changeOwner();
   expect((await f.put({ ...f.base, sequence: 4 })).statusCode).toBe(409);
   const nonce = (await f.bind()).headers[nativePreviewNonceHeader];

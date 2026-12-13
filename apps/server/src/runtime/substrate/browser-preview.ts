@@ -30,7 +30,7 @@ export interface NativePreviewBinding extends PlaywrightPreviewLease {
 type BindingFor = (runId: string, actor: SubstrateActorIdentity) => Promise<NativePreviewBinding | undefined>;
 type Slot = {
   runId: string; actor: SubstrateActorIdentity; binding: NativePreviewBinding; sequence: number;
-  receivedAt: number; expiresAt: number; jpeg?: Buffer; timer?: NodeJS.Timeout;
+  lastFrameAt?: number; expiresAt: number; jpeg?: Buffer; timer?: NodeJS.Timeout;
 };
 
 function browserJpeg(base64: string): Buffer | undefined {
@@ -98,13 +98,16 @@ export function createNativePlaywrightPreview(bindingFor: BindingFor) {
     if (!await stillAuthenticated() || !isDeepStrictEqual(binding, await bindingFor(runId, actor))) return 404;
     const now = performance.now();
     const previous = slots.get(binding.taskId);
+    let lastFrameAt: number | undefined;
     if (previous && previous.runId === runId && previous.actor.uid === actor.uid && isDeepStrictEqual(previous.binding, binding)) {
       if (input.sequence <= previous.sequence) return 409;
-      if (jpeg && previous.jpeg && now - previous.receivedAt < frameInterval) return 429;
+      lastFrameAt = previous.lastFrameAt;
+      if (jpeg && lastFrameAt !== undefined && now - lastFrameAt < frameInterval) return 429;
     }
     if (!previous && slots.size >= slotLimit) return 503;
     clearTimeout(previous?.timer);
-    const slot: Slot = { runId, actor, binding, sequence: input.sequence, receivedAt: now, expiresAt: now + frameTtl, jpeg };
+    const slot: Slot = { runId, actor, binding, sequence: input.sequence, lastFrameAt: jpeg ? now : lastFrameAt,
+      expiresAt: now + frameTtl, jpeg };
     if (jpeg) slot.timer = setTimeout(() => { slot.jpeg = undefined; }, frameTtl).unref();
     slots.set(binding.taskId, slot);
     return 204;
