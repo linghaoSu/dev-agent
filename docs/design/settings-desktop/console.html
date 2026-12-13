@@ -654,7 +654,8 @@ function scopeRows(){
 function connection(){
  if(s.role==="public")return section("connection",note("仓库接入需要 GitLab OAuth 登录。","warn"));
  const checked=s.detected||model.scanned,limited=s.scenario==="limited";
- return section("connection",`<div class="pad block"><div class="flex">${input("repo","要接入的项目",s.keyword||"",`placeholder="名称、完整路径、项目 URL、编号或 *"`)}${btn("搜索","probe","primary",isBusy())}${model.scanned?"":btn("扫描已接入","scan","",isBusy())}</div>
+ return section("connection",`<div class="pad block"><div class="flex">${input("repo","要接入的项目",s.keyword||"",`placeholder="名称、完整路径、项目 URL、编号或 *"`)}${btn("搜索","probe","primary",isBusy())}${model.scanned?"":btn("查看已接入","seeConnected","",isBusy())}</div>
+ ${s.showConnected&&!model.scanned?`<div class="between"><strong>已接入的项目</strong>${btn("扫描已接入","scan","",isBusy())}</div>`:""}
  ${note("只列出有权配置且未归档的项目。搜索后只检测当前页。")}
  ${pending()||!checked?(pending()||empty("输入关键词查找可接入的项目，或手动扫描已接入仓库。")):
   `${model.scanned?`<div class="between"><strong role="status">${s.scanning?"已检查 20/32":"已检查 20/32 · 已停止"}</strong>${s.scanning?btn("停止","stopScan"):btn("重新扫描已接入","scan","",isBusy())}</div>`:""}
@@ -748,10 +749,10 @@ function adminReview(){
  return section("adminReview",row("scope-review","指定项目或群组","选择要查看的范围","管理员操作",()=>
   note("可在没有该范围成员权限时修改审查视图，修改将记入审计。","warn")+
   `<div class="flex">${select("admin-kind","范围类型",["群组","项目"],group?"群组":"项目")}
-     ${input("admin-id",ref,s.adminRef||(group?path:"103"),`placeholder="${ref}"`)}
-     ${group?"":input("admin-path","项目路径（可选）","",`placeholder="项目路径（可选）"`)}
+     ${input("admin-id",ref,s.adminRef??(group?path:"103"),`placeholder="${ref}"`)}
+     ${group?"":input("admin-path","项目路径（可选）",s.adminPath||"",`placeholder="项目路径（可选）"`)}
      ${btn("打开","readAdmin")}</div>
-  ${s.verifiedScope?`<div class="block"><strong>已打开 · ${esc(s.verifiedScope)}</strong>
+  ${s.verifiedScope?`<div class="block" id="verified-scope"><strong>已打开 · ${esc(s.verifiedScope)}</strong>
     <div class="between">审查视图 ${seg("指定范围的审查视图","adminMode",["继承","开启","关闭"],s.override||"继承",s.scenario==="locked")}</div>
     <div class="between">生成时机 ${seg("指定范围的生成时机","adminWhen",["继承","立即生成","打开时生成"],s.when||"继承",s.scenario==="locked"||s.override==="关闭")}</div></div>`:""}`,true));
 }
@@ -931,7 +932,8 @@ function handle(action){
   case "find":s.query=$("#scope-query").value.trim();render();break;
   case "clearFilter":s.boundOnly=false;s.query="";s.scenario="ready";render();point($("#scope-query"));break;
   case "star":s.stars??=[];s.stars=s.stars.includes(a)?s.stars.filter(key=>key!==a):[...s.stars,a];render();break;
-  case "probe":s.keyword=$("#repo").value.trim();s.detected=true;s.scanning=model.scanned=false;render();jump("connection");break;
+  case "probe":s.keyword=$("#repo").value.trim();s.detected=true;s.showConnected=s.scanning=model.scanned=false;render();jump("connection");break;
+  case "seeConnected":s.showConnected=true;render();jump("connection");point(byAction("scan"));break;
   case "scan":model.scanned=s.scanning=true;render();jump("connection");point(byAction("stopScan"));break;
   case "stopScan":s.scanning=false;render();point(byAction("scan"));break;
   case "selectAll":s.checked=true;render();break;
@@ -952,7 +954,7 @@ function handle(action){
   case "readAdmin":{
     const value=$("#admin-id").value.trim();
     if(s.adminProject?!/^[1-9]\d*$/.test(value):!value||value.split("/").some(item=>!item.trim()))return warn(s.adminProject?"请输入项目的数字 ID":"请输入有效的完整群组路径");
-    s.adminRef=value;s.verifiedScope=(s.adminProject?"项目 #":"群组 ")+value;s.override=s.when="继承";render();break
+    s.adminRef=value;s.verifiedScope=(s.adminProject?"项目 #":"群组 ")+value+(s.adminPath?" · "+s.adminPath:"");s.override=s.when="继承";render();break
   }
   case "adminMode":case "adminWhen":if(!admin()||!s.verifiedScope||!mutationAllowed())return;s[act==="adminMode"?"override":"when"]=a;render();toast("已保存 · "+s.verifiedScope);break;
   case "choice":if(!mutationAllowed())return;model.explicit[s.open]=a!=="继承";model.rules[s.open]=a==="继承"?samples[s.open]:a;render();toast("已保存");break;
@@ -1008,6 +1010,10 @@ function handle(action){
 }
 
 function trackField(el){
+ if(el.id==="admin-id"||el.id==="admin-path"){
+  if(el.id==="admin-id")s.adminRef=el.value;else s.adminPath=el.value;
+  s.verifiedScope="";$("#verified-scope")?.remove();
+ }
  const [key,n]=el.id.split("-");
  if(draft.rules&&["kind","pattern","note"].includes(key)){draft.rules[n][key]=el.value;s.dirty=true;$("#rule-result").innerHTML=""}
  if(el.id==="slot-text"){if(draft.mode==="自定义文本")draft.custom=el.value;else draft.addendum=el.value;$("#slot-length").textContent=el.value.length+" / 8,192"}
@@ -1036,7 +1042,7 @@ document.addEventListener("change",event=>{
  else if(id.startsWith("kind-"))render();
  else if(id==="package-picker"){draft.ref=v;s.dirty=true;render();point($("#slot-skill"))}
  else if(id==="slot-skill"){draft.ref=$("#package-picker").value+(v?":"+v:"");s.dirty=true;render();point($("#slot-skill"))}
- else if(id==="admin-kind"){s.adminProject=v==="项目";s.adminRef=s.verifiedScope="";render();point($("#admin-id"))}
+ else if(id==="admin-kind"){s.adminProject=v==="项目";s.adminRef=s.adminPath=s.verifiedScope="";render();point($("#admin-id"))}
  else if(id==="trigger"){draft.trigger=v}
  else if(id==="sample-trigger"||id==="sample-integration"){renderPreview()}
  else if(id==="previewTarget"){draft.mr=v;$("#rule-result").innerHTML=""}

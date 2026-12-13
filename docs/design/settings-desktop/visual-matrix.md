@@ -7,7 +7,7 @@
 | project、prompt、profile、project-route、group、review、ignore | 单行展开，输入与说明同起点。取消焦点回原行。开关即时保存，关停后时机不可写。Prompt 清除和重试，画像原约束，规则添加/移除、继承和草稿预览。 |
 | slot-matrix、skills、extra | 5 个任务槽位和按需技能。展示生效项和来源，切换技能包后重选技能。「沿用上层」与「通用方法」分开。原型示范一次改一项，真实保存和撤销均涵盖本层所有待提交更改，未编辑的槽位原样保留。 |
 | slot-readonly、slot-prefill、slot-invalid、slot-empty、slot-conflict、slot-unknown | 详情入口一次定位，未保存预填、只读、续绑和无权限时的可用动作，来源未知不冒认。补充说明与自定义文本各限 8,192 字。 |
-| directory、directory-projects、directory-bound、unselected | 分别查找项目与群组，保留编号、星标及已有绑定过滤。接入仅在主动入口检索。扫描已接入时可以停止，保留当前会话已检查结果，再次操作从头扫描。 |
+| directory、directory-projects、directory-bound、unselected | 分别查找项目与群组，保留编号、星标及已有绑定过滤。「查看已接入」仅展开并定位，再点「扫描已接入」才会发起查询。扫描时可以停止，保留当前会话已检查结果，再次操作从头扫描。 |
 | system、worker、worker-stop、stale、private、readonly | Runner 可逐列比对，Worker 空闲、可用、未配置、快照过期、部分可见、确认终止和取消。无授权隐藏管理数据，缺凭据或不新鲜时禁止终止。 |
 | routes、clear、mapping、audit、version | 单一展开入口。不设置先确认，取消原值与焦点不丢，共用 Copilot 和部分失败保留真实候选。复制在标题右侧，完整值与版本差异保留。 |
 | busy、error | 写入中动作锁定，失败保留输入并就近显示错误。未登录、已失效、载入失败可通过原型左下选项查看。 |

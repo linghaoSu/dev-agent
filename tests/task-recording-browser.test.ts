@@ -163,10 +163,10 @@ try {
   await waitFor(() => selected(1) && query(".browser-enlarge img")?.src === first, "Wrong image from action selection");
   await capturePair("desktop-screenshots");
   await capture("desktop-resources", ".browser-artifacts__test-data");
-  const trigger = thumbnails()[0];
+  const trigger = thumbnails()[1];
   trigger.scrollIntoView({ block: "nearest" });
   trigger.click();
-  await waitFor(() => query("dialog[open] img")?.src === first && selected(1), "Wrong screenshot preview");
+  await waitFor(() => query("dialog[open] img")?.src === last && selected(2), "Wrong screenshot preview");
   await capturePair("desktop-preview");
   query("dialog[open]").requestClose();
   await waitFor(() => !query("dialog[open]") && document.activeElement === trigger, "Modal did not return focus");
@@ -178,7 +178,10 @@ try {
   all(".browser-timeline-marker")[1].click();
   await waitFor(() => selected(1) && Math.abs(query("video").currentTime - 0.1) < 0.01, "Marker did not seek");
   if (query(".browser-enlarge img")?.src !== first) throw new Error("Marker did not update screenshot");
-  await waitFor(() => !query("video").seeking && query("video").readyState >= 2, "Video frame not ready");
+  all(".browser-timeline-marker")[2].click();
+  await waitFor(() => selected(2) && query(".browser-enlarge img")?.src === last &&
+    Math.abs(query("video").currentTime - 0.2) < 0.01 && !query("video").seeking && query("video").readyState >= 2,
+    "Final screenshot or decoded video frame not ready");
   await capturePair("desktop-video", "video");
   selectSession("expired");
   await waitFor(() => text().includes("截图不可用或已过期") && text().includes("视频不可用或已过期"), "404s not handled");

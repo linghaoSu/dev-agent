@@ -35,6 +35,7 @@ const frames = [
   ["worker", "page=system&jump=workers&detail=node-0", "button[data-action='stop:0']"],
   ["routes", "page=system&open=route-codex", "#route-codex"],
   ["routes-claude", "page=system&open=route-claude", "#route-claude"],
+  ["admin-opened", "page=system&open=scope-review&jump=adminReview", "#verified-scope"],
   ["clear", "page=system&open=clear", "#modal[open]"],
   ["version", "page=system&jump=version&case=conflict", "#section-version button"],
   ["recording", "page=recording", "#shot"],
@@ -144,11 +145,18 @@ const interactions = String.raw`
   require($("#route-codex").value==="studio-code" && $("#field-error").textContent.includes("未解绑"), "partial clear");
   reset({page:"system",case:"stale",detail:"node-0"});
   require(!byAction("stop:0"), "stale snapshot");
+  reset({page:"system",open:"scope-review"});
+  click("readAdmin");
+  require($("#verified-scope")?.textContent.includes("example/studio"), "opened group identity");
+  change("#admin-id","example/other");
+  require(!$("#verified-scope"), "stale group controls");
   reset({page:"directory"});
   require(!s.scanning && !model.scanned && byAction("scope:unnamed"), "directory must not start a scan");
   $("#bound-only").click();
   click("kind:群组");
   require(byAction("scope:group") && !byAction("scope:child") && !byAction("scope:project"), "bound groups only");
+  click("seeConnected");
+  require(!s.scanning && !model.scanned && document.activeElement===byAction("scan"), "open connected list without scanning");
   click("scan");
   require(s.scanning && !byAction("scan"), "one active scan");
   click("stopScan");
@@ -241,6 +249,7 @@ it.skipIf(!chrome || !process.env.CONSOLE_VISUAL_ARTIFACTS)("renders desktop Ope
             ${name === "missing-shot" ? interactions : ""}
             const target=${JSON.stringify(selector)};
             reset({...Object.fromEntries(new URLSearchParams(${JSON.stringify(args)})),theme:${JSON.stringify(theme)}});
+            ${name === "admin-opened" ? 'handle("readAdmin");jump("adminReview");' : ""}
             await document.fonts.ready;
             await new Promise(r => requestAnimationFrame(()=>requestAnimationFrame(r)));
             ${layout}

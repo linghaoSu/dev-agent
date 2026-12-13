@@ -20,7 +20,9 @@ for (const theme of ["light", "dark"]) {
     add(section, "system-runtime/" + section + "-" + theme, "fixture", "同一部署样本。另核时间格式、焦点框及滚动位置。");
   }
   add(theme === "dark" ? "routes-claude" : "routes", "system-runtime/routes-" + theme, "layout", "同一 Runner 展开，历史绑定条数不同。");
+  add("admin-opened", "system-runtime/override-" + theme, "layout", "指定群组 example/studio，产品显示完整来源、时机与审计提示。");
   add("project", "settings/project-settings-" + theme, "layout", "项目名称、来源、权限与技能开关不同。");
+  add("project", "settings/project-header-" + theme, "layout", "Vite 应用入口含全局样式。核对多级群组的页头链接和间距，项目名称和角色不同。");
   add("project-codex", "settings/project-credential-" + theme, "layout", "项目 Codex 凭证，实际为自己的绑定。");
   add("project-review", "settings/project-review-" + theme, "layout", "审查视图单行展开，来源与用量折叠状态单独核对。");
   add("ignore", "settings/project-ignore-" + theme, "layout", "忽略规则示例与草稿不同，核对继承、编辑和预览。");
