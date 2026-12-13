@@ -80,7 +80,7 @@ export function postgresSubstrateQuestions(db: Db, project: { id: number; pathWi
     });
   }
 
-  async function finish(taskId: string, owner: string, mode: "settle" | "fail" | "expire") {
+  async function finish(taskId: string, owner: string, mode: "settle" | "fail" | "expire"): Promise<"COMPLETED" | "FAILED" | undefined> {
     const rows = await db.$queryRaw<{ status: "COMPLETED" | "FAILED" }[]>(Prisma.sql`
       WITH t AS MATERIALIZED (
         SELECT * FROM "Task" t WHERE t.id = ${taskId} AND ${pinned}
