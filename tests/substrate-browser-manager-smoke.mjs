@@ -215,6 +215,10 @@ try {
         return Response.json(receipt);
       }
       if (calls++ === 0 || mode === "timeout") return new Response(null, { status: 425 });
+      // Replay only the synthetic request body, never the control headers, in the real Runner image.
+      if (mode === "issue-recording" || mode === "recording") {
+        await writeFile(`/tmp/manager-start/${mode}.json`, init.body, { flag: "wx", mode: 0o600 });
+      }
       const { prompt, implementation } = JSON.parse(init.body);
       assert.equal(implementation, approvedIssue ? true : undefined);
       receipt = { runId, targetSha, state: cancelled ? "running" : "exited", exitCode: 0, promptDigest: createHash("sha256").update(prompt).digest("hex") };
