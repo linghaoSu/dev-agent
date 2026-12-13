@@ -1,4 +1,4 @@
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -10,6 +10,7 @@ import type { PlaywrightPreviewFrameSource } from "../apps/server/src/ports/play
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import type { TaskQueueAdapter } from "../apps/server/src/task-queue.ts";
 import type { AgentRunner } from "../packages/runner/src/index.ts";
+import { nativePreviewBodyLimit } from "../apps/server/src/runtime/substrate/browser-preview.ts";
 import { createEnforceServerApp } from "./helpers/enforce-app.ts";
 
 const apps: FastifyInstance[] = [];
@@ -65,6 +66,64 @@ async function fixture({ oauth = true, enabled = true } = {}) {
 }
 
 describe("task-bound read-only Playwright preview", () => {
+  it("limits the Nginx preview upload to the signed PUT and Fastify byte ceiling", async () => {
+    const nginx = await readFile(new URL("../apps/web/nginx.conf", import.meta.url), "utf8");
+    const start = nginx.indexOf('location ~ "^/internal/substrate/runs/[a-zA-Z0-9_-]{1,128}/browser-preview$"');
+    expect(start).toBeGreaterThan(0);
+    const location = nginx.slice(start, nginx.indexOf("\n  }", start));
+    expect(location).toContain("if ($request_method != PUT) { return 404; }");
+    expect(location).toContain("proxy_request_buffering off;");
+    expect(location).toContain(`client_max_body_size ${nativePreviewBodyLimit};`);
+  });
+
+  it("publishes only fresh approved Issue frames, requiring project access on every native GET", async () => {
+    const config = loadConfig({
+      PUBLIC_BASE_URL: origin, GITLAB_OAUTH_CLIENT_ID: "preview-client", GITLAB_OAUTH_CLIENT_SECRET: "synthetic",
+      GITLAB_USER_TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString("base64"),
+    });
+    const store = new InMemoryStore();
+    const project = { id: 123, pathWithNamespace: "group/project" };
+    const task = await store.createTask({
+      trigger: "ISSUE_PLAN_APPROVED_IMPLEMENTATION", project, issue: { iid: 4, title: "Fixture" },
+      agent: "codex", payload: { runnerSubstrateReview: true },
+    });
+    const review = await store.createTask({
+      trigger: "SLASH_REVIEW", project, mergeRequest: { iid: 1, sourceBranch: "topic", targetBranch: "main" },
+      agent: "codex", payload: { runnerSubstrateReview: true },
+    });
+    const lease = { status: "RUNNING" as const, generation: 3, runOwner: "worker", runClaimUntil: "2100-01-01T00:00:00Z" };
+    for (const { id } of [task, review]) await store.updateTask(id, lease);
+    const userAuth = new GitLabUserAuth(config, store);
+    vi.spyOn(userAuth, "authenticate").mockImplementation(async request => request.headers.cookie === cookie ? viewer : undefined);
+    const access = vi.spyOn(userAuth, "hasProjectAccess").mockResolvedValue(true);
+    const frames = { latestFrame: vi.fn<PlaywrightPreviewFrameSource["latestFrame"]>(async current => ({ ...current, jpeg })),
+      stillCurrent: vi.fn(() => true) };
+    const app = await createEnforceServerApp({ config, store, userAuth, runner: {} as AgentRunner, queue: {} as TaskQueueAdapter,
+      nativePreviewFrames: () => frames });
+    apps.push(app);
+    const detail = `/api/tasks/${task.id}`, page = `/web/tasks/${task.id}/playwright-preview`, image = detail + "/playwright-preview.jpg";
+    const get = (url: string) => app.inject({ url, headers: { cookie, origin, "sec-fetch-site": "same-origin" } });
+    expect((await get(detail)).json()).toMatchObject({ browserPreviewUrl: page, browserPreviewStatus: "ready" });
+    expect((await get(page)).statusCode).toBe(200);
+    expect((await get(image)).rawPayload).toEqual(jpeg);
+    expect(access).toHaveBeenLastCalledWith(viewer, project.id, 20);
+    expect((await get(`/api/tasks/${review.id}/playwright-preview.jpg`)).statusCode).toBe(404);
+    expect((await app.inject({ url: image })).statusCode).toBe(401);
+    expect((await app.inject({ url: image, headers: { cookie, origin: "https://outside.example" } })).statusCode).toBe(403);
+    access.mockResolvedValue(false);
+    frames.latestFrame.mockClear();
+    for (const url of [page, image, detail]) expect((await get(url)).statusCode).toBe(404);
+    expect(frames.latestFrame).not.toHaveBeenCalled();
+    access.mockResolvedValue(true);
+    frames.stillCurrent.mockReturnValue(false);
+    expect((await get(image)).statusCode).toBe(204);
+    expect((await get(detail)).json().browserPreviewUrl).toBeUndefined();
+    frames.stillCurrent.mockReturnValue(true);
+    await store.updateTask(task.id, { status: "CANCELLED" });
+    expect((await get(image)).statusCode).toBe(404);
+    expect((await get(detail)).json().browserPreviewUrl).toBeUndefined();
+  });
+
   it("checks OAuth before task lookup and gives anonymous navigation only a login redirect", async () => {
     const { app, getTask, latestFrame, frameUrl, pageUrl } = await fixture();
     const anonymous = await app.inject({ url: frameUrl });

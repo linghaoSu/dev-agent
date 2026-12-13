@@ -7,6 +7,7 @@ import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
 import { type CreateNoteRequest, type CreateIssueNoteRequest, type GitLabProject, type GitLabMergeRequestDetails, type GitLabMergeRequestDiff, type GitLabMergeRequestDiffVersion, type GitLabTokenScopes, type GitLabMergeRequestDiscussion, type GitLabMergeRequestNote, type GitLabNote, type GitLabPipelineJob, type GitLabUserDetails } from "@ci-agent/gitlab";
 import type { AgentRunner } from "@ci-agent/runner";
 import type { Task } from "@ci-agent/shared";
+import { isPinnedSubstrateReview } from "./runner-route.ts";
 import type { AppConfig } from "./config.ts";
 import { permissiveMergeRequestAutoFixDecider, type MergeRequestAutoFixDecider } from "./auto-fix-decider.ts";
 import type { LocalPlannotatorProxy } from "./local-plannotator.ts";
@@ -99,6 +100,7 @@ export interface ServerAppDependencies {
   nativeWorkers?: import("./runtime/substrate/worker-pool.ts").NativeWorkers;
   /** Trusted read-only publisher port. Omit until the backend supplies task-bound frames. */
   playwrightPreviewFrames?: PlaywrightPreviewFrameSource;
+  nativePreviewFrames?(task: Task): PlaywrightPreviewFrameSource | undefined;
   hoverDiffPostgres?: Parameters<typeof moduleTaskConsoleHooks>[0]["hoverDiffPostgres"];
   dockerCredentialProbeOwner?: ReturnType<typeof import("./runtime/docker/credential-reservation.ts").createDockerCredentialProbeOwner>;
   /** Skill package registry; absent only when SKILL_REGISTRY_ENABLED=0. */
@@ -247,6 +249,7 @@ export async function createServerApp({
   dockerCredentialProbeOwner,
   nativeWorkers,
   playwrightPreviewFrames: suppliedPlaywrightPreviewFrames,
+  nativePreviewFrames,
   hoverDiffPostgres,
   skillRegistry,
   skillStore,
@@ -328,7 +331,11 @@ export async function createServerApp({
   }
   const dockerPlaywrightFrames = suppliedPlaywrightPreviewFrames ??
     (userAuth.enabled && config.playwrightBrowser ? createDockerPlaywrightPreviewFrames(config) : undefined);
-  const hasPlaywrightPreview = Boolean(dockerPlaywrightFrames);
+  const nativeFrames = userAuth.enabled && nativePreviewFrames ? (task: Task) =>
+    isPinnedSubstrateReview(task) && task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION" &&
+    task.agent === "codex" && task.issue && !task.privateReviewQuestion ? nativePreviewFrames(task) : undefined
+    : undefined;
+  const hasPlaywrightPreview = Boolean(dockerPlaywrightFrames || nativeFrames);
   const framesForTask = (task: Task) => {
     if (!isDockerPreviewTask(task)) return undefined;
     return suppliedPlaywrightPreviewFrames ??
@@ -446,7 +453,7 @@ export async function createServerApp({
 
   registerTaskDetailRoutes(fastify, {
     config, store, sessions,
-    playwrightPreviewEnabled: Boolean(dockerPlaywrightFrames), taskForUser, taskApiOptions, operatorLogRedactor, taskProfileFiltered,
+    playwrightPreviewEnabled: Boolean(dockerPlaywrightFrames), nativeFrames, taskForUser, taskApiOptions, operatorLogRedactor, taskProfileFiltered,
     readSubagentThreads: createCodexTaskSubagentReader(async task => {
       const route = providerResolvedFromTask(task);
       return route?.gateway && route.credentialId
@@ -455,7 +462,8 @@ export async function createServerApp({
     }),
   });
   if (hasPlaywrightPreview) {
-    registerPlaywrightPreviewRoutes(fastify, { config, store, framesForTask });
+    registerPlaywrightPreviewRoutes(fastify, { config, store, framesForTask,
+      ...(nativeFrames && { native: { framesForTask: nativeFrames, taskForUser } }) });
   }
 
   registerCliRoutes(fastify, {

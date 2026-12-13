@@ -5,7 +5,7 @@ import { createRemoteJWKSet, errors, jwtVerify, type JWTVerifyGetKey } from "jos
 import { createTaskRedactor } from "@ci-agent/shared";
 import { browserBundleBodyLimit, browserRecordingLimit } from "./browser-artifacts.ts";
 import { nativePreviewNonceHeader, registerNativePlaywrightPreviewIntake } from "./browser-preview-intake.ts";
-import type { NativePlaywrightPreview } from "./browser-preview.ts";
+import { createNativePlaywrightPreview, type NativePlaywrightPreview } from "./browser-preview.ts";
 import { isManagerPublicKey } from "./review-manager-proof.ts";
 import {
   substrateGitCandidateBodyLimit, substrateGitCandidateReceipt, substrateReviewResult, substrateRunId, type SubstrateActorIdentity, SubstrateReviewReceipts,
@@ -225,6 +225,14 @@ function jsonBody(body: unknown): unknown {
   catch { return undefined; }
 }
 
-export function registerConfiguredSubstrateReviewIntake(app: FastifyInstance, db: PrismaClient, issuer: string, browserArtifactRoot?: string): void {
-  registerSubstrateReviewIntake(app, new SubstrateReviewReceipts(db, browserArtifactRoot), substrateActorVerifier(issuer));
+/** The signed PUT and both authenticated GETs must see the same in-memory frames. */
+export function createConfiguredSubstrateReviewIntake(db: PrismaClient, issuer: string,
+  browserArtifactRoot: string | undefined, enablePreview: boolean) {
+  const receipts = new SubstrateReviewReceipts(db, browserArtifactRoot);
+  const verify = substrateActorVerifier(issuer);
+  const preview = enablePreview ? createNativePlaywrightPreview(receipts.browserPreviewBinding.bind(receipts)) : undefined;
+  return {
+    frames: preview?.source,
+    register(app: FastifyInstance) { registerSubstrateReviewIntake(app, receipts, verify, preview); },
+  };
 }
