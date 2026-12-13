@@ -23,7 +23,7 @@ async function listen(readLatestCompletedTurn: ReturnType<typeof turnClient>, cu
   });
   cleanup.push(() => { server.close(); server.closeAllConnections(); });
   await once(server.listen(0, "127.0.0.1"), "listening");
-  return (args: Record<string, unknown> = {}, path = "turn", signal?: AbortSignal, secret = capability) =>
+  return (args: Record<string, unknown> = {}, path = "turn", signal?: AbortSignal, secret: string = capability) =>
     fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/ci-agent/session/${path}`, {
       method: "POST", signal, headers: { authorization: "Bearer " + secret, "content-type": "application/json" },
       body: JSON.stringify({ ...identity, ...args }),
