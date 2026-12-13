@@ -226,9 +226,12 @@ async function runReview(input, token, browserHandoff) {
   if (input.outputKind === "view-explanation") await provideViewExplanation(input);
   if (input.outputKind === "view-round") await provideViewRound(input);
   const { runId, targetSha } = input;
-  const prompt = !input.outputKind && !input.workspaceKind
+  let prompt = !input.outputKind && !input.workspaceKind
     ? input.prompt + "\nNative review handoff: no direct GitLab comment helper is available. Return only the final JSON object matching the review contract, including a Chinese changeSummary and comments (an empty array for no findings)."
     : input.prompt;
+  if (browserHandoff && input.supportsBrowserTestResources === true) {
+    prompt += "\nIf the task creates synthetic test data and ci-agent-playwright status reports testResources=true, register it with ci-agent-playwright resource create <name>. After you actually remove it, run ci-agent-playwright resource cleanup <same name>. Use a short descriptive name without URLs, paths or secrets. The commands record your report only and do not create or remove anything.";
+  }
   const runUrl = `${runnerUrl}/runs/${runId}`;
   const digest = createHash("sha256").update(prompt).digest("hex");
   const body = { targetSha, prompt, ...(implementationInput(input) ? { implementation: true } : {}) };

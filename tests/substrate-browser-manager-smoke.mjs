@@ -14,6 +14,7 @@ const output = "/run/ci-agent-output";
 const origin = "https://preview.example.test";
 const { mode } = process.env;
 const recordingMode = mode === "recording" || mode === "recording-reject";
+const resourceOnly = mode === "resources-only";
 const finalizeRoot = "/run/ci-agent-browser-finalize";
 const review = "https://review.example.test";
 process.env.CI_AGENT_REVIEW_ORIGIN = review;
@@ -23,9 +24,10 @@ const input = {
   prompt: "Review", repositoryUrl: "https://git.example.test/team/repo.git",
   supportsFailureStage: true, browserArtifactsVersion: 1, supportsReviewActivity: mode === "accept",
 };
-if (recordingMode) {
+if (recordingMode || resourceOnly) {
   input.supportsBrowserRecording = true;
   input.supportsBrowserOperationScreenshots = true;
+  input.supportsBrowserTestResources = true;
 }
 const checkout = "/run/ci-agent-checkout";
 for (const dir of [checkout, root, output + "/answer", "/run/ci-agent-manager"]) await mkdir(dir, { recursive: true });
@@ -34,6 +36,7 @@ const session = await startPlaywrightTaskSupervisor(undefined, {
   taskId: runId, artifactRoot: root, signal: new AbortController().signal, recordVideo: recordingMode ? "on-demand" : false,
   permittedOrigins: [origin], chromiumSandbox: false,
   ...(recordingMode && { protectedScreenshotOrigin: origin }),
+  testResources: recordingMode || resourceOnly,
   configureContext: context => context.route("**/*", route => new URL(route.request().url()).origin === origin
     ? route.fulfill({ contentType: "text/html", body:
       '<h1>Test card</h1><input id="ordinary" style="position:absolute;top:80px;left:32px;width:150px;height:30px;background:red">' +
@@ -95,16 +98,28 @@ async function verifyPlayback(bytes, screenshot) {
 }
 
 try {
-  await cli("start");
-  const opened = JSON.parse(await cli("open", origin + "/private-page"));
-  const filled = JSON.parse(await cli("fill", "#ordinary", "private-field", "--shot"));
-  assert.equal(await cli("text", "h1"), "Test card");
-  if (recordingMode) {
-    assert.equal(JSON.parse(await cli("click", "button")).screenshotPath, undefined);
-    assert(JSON.parse(await cli("click", "button", "--shot")).screenshotPath);
+  if (recordingMode || resourceOnly) {
+    assert.deepEqual(JSON.parse(await cli("status")), { active: false, testResources: true });
+    await assert.rejects(cli("resource", "cleanup", "Not registered"), /Browser command failed/);
+    await assert.rejects(cli("resource", "create", "../private-data"), /Unsupported browser command/);
+    await cli("resource", "create", "Temporary item");
+    await cli("resource", "create", "Temporary item");
+    await cli("resource", "cleanup", "Temporary item");
+    await cli("resource", "create", "预览测试 1");
   }
-  const shot = JSON.parse(await cli("shot", "private-label", "--selector", "h1"));
-  const expected = (await readFile(root + "/" + shot.screenshotPath)).toString("base64");
+  let opened, filled, expected;
+  if (!resourceOnly) {
+    await cli("start");
+    opened = JSON.parse(await cli("open", origin + "/private-page"));
+    filled = JSON.parse(await cli("fill", "#ordinary", "private-field", "--shot"));
+    assert.equal(await cli("text", "h1"), "Test card");
+    if (recordingMode) {
+      assert.equal(JSON.parse(await cli("click", "button")).screenshotPath, undefined);
+      assert(JSON.parse(await cli("click", "button", "--shot")).screenshotPath);
+    }
+    const shot = JSON.parse(await cli("shot", "private-label", "--selector", "h1"));
+    expected = (await readFile(root + "/" + shot.screenshotPath)).toString("base64");
+  }
   let finalization;
   if (recordingMode) {
     const withheld = JSON.parse(await cli("fill", "#sensitive", "private-secret", "--shot"));
@@ -191,6 +206,17 @@ try {
     assert.deepEqual(ops.map(o => o.action), ["open", "fill", "text", "screenshot"]);
     assert.ok(ops.at(-1).pngBase64 === expected);
     process.stdout.write(first.body);
+  } else if (resourceOnly) {
+    assert.deepEqual(order, ["browser-artifacts", "browser-artifacts", "result"]);
+    assert.equal(terminal.status, "completed");
+    const bundle = JSON.parse(first.body);
+    assert.equal(bundle.version, 2);
+    assert.deepEqual(bundle.operations, []);
+    assert.equal(bundle.recording, undefined);
+    assert.deepEqual(bundle.resources.map(({ name, cleanedAt }) => [name, Boolean(cleanedAt)]),
+      [["Temporary item", true], ["预览测试 1", false]]);
+    assert.doesNotMatch(first.body, /private-data|Not registered/);
+    process.stdout.write(first.body);
   } else if (recordingMode) {
     assert.deepEqual(order, ["browser-artifacts", "browser-artifacts", "browser-recording", "result"]);
     assert.equal(terminal.status, "completed");
@@ -198,6 +224,8 @@ try {
     assert.equal(bundle.version, 2);
     assert.equal(bundle.recording.bytes, recording.length);
     assert.equal(bundle.recording.sha256, createHash("sha256").update(recording).digest("hex"));
+    assert.deepEqual(bundle.resources.map(({ name, cleanedAt }) => [name, Boolean(cleanedAt)]),
+      [["Temporary item", true], ["预览测试 1", false]]);
     assert.doesNotMatch(first.body, /private-|preview\.example|screenshotPath|screenshotPolicy|operationId/);
     const shots = bundle.operations.filter(op => op.pngBase64);
     assert.deepEqual(shots.map(op => op.action), ["open", "fill", "click", "screenshot"]);

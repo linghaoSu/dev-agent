@@ -4,6 +4,7 @@ import { chmod, lstat, mkdtemp, open, rename, rm, writeFile } from "node:fs/prom
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { browserResourceBytes, browserResourceFile, browserResourceLimit, isBrowserResourceName, parseBrowserResources } from "./substrate-review/browser-resources.mjs";
 import { loadPackagedPlaywrightChromium, MAX_PLAYWRIGHT_TASK_COMMANDS, openPlaywrightBrowserSession } from "./playwright-browser-session.mjs";
 
 const MAX_REQUEST_BYTES = 40_960;
@@ -55,6 +56,9 @@ function commandOf(argv) {
       if (first && (argv.length === 3 || (argv.length === 4 && third === "--shot"))) return { name, first, second, shot: third === "--shot" };
       break;
     case "shot": return shotCommand(argv.slice(1));
+    case "resource":
+      if (argv.length === 3 && ["create", "cleanup"].includes(first) && isBrowserResourceName(second)) return { name, first, second };
+      break;
   }
 }
 
@@ -97,6 +101,37 @@ function acceptsToken(candidate, token) {
     && timingSafeEqual(Buffer.from(candidate, "hex"), Buffer.from(token, "hex"));
 }
 
+async function recordTestResource(root, event, name, ownArtifact) {
+  const destination = path.join(root, browserResourceFile);
+  const saved = await open(destination, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    .catch(error => { if (error.code !== "ENOENT") throw error; });
+  let resources = [];
+  if (saved) {
+    try {
+      const info = await saved.stat();
+      if (!info.isFile() || info.nlink !== 1 || info.size > browserResourceBytes) throw new Error("Invalid test resource ledger");
+      resources = parseBrowserResources(JSON.parse(await saved.readFile("utf8")));
+      if (!resources) throw new Error("Invalid test resource ledger");
+    } finally { await saved.close(); }
+  }
+  const current = resources.find(resource => resource.name === name);
+  if (event === "cleanup" && !current) throw new Error("Test resource was not registered in this task");
+  if (current && Boolean(current.cleanedAt) === (event === "cleanup")) return {};
+  if (!current && resources.length === browserResourceLimit) throw new Error("Test resource limit reached");
+  const now = new Date().toISOString();
+  const resource = event === "create" ? { name, createdAt: now }
+    : { ...current, cleanedAt: now < current.createdAt ? current.createdAt : now };
+  const contents = JSON.stringify([...resources.filter(entry => entry.name !== name), resource]);
+  if (Buffer.byteLength(contents) > browserResourceBytes) throw new Error("Test resource ledger is full");
+  const temporary = destination + "." + randomUUID();
+  try {
+    await writeFile(temporary, contents, { flag: "wx", mode: 0o600 });
+    await ownArtifact?.(temporary);
+    await rename(temporary, destination);
+  } finally { await rm(temporary, { force: true }); }
+  return {};
+}
+
 /**
  * The runner lease owner supplies a private artifact directory, allowed entry origins,
  * task cancellation, and real network containment in configureContext. An origin check
@@ -108,7 +143,7 @@ function acceptsToken(candidate, token) {
  */
 export async function startPlaywrightTaskSupervisor(chromium, {
   taskId, artifactRoot, ownArtifact, signal, permittedOrigins, configureContext, transportRoot = tmpdir(),
-  chromiumSandbox, proxy, recordVideo = true, captureFrames = false, replayCommands = false, protectedScreenshotOrigin,
+  chromiumSandbox, proxy, recordVideo = true, captureFrames = false, replayCommands = false, protectedScreenshotOrigin, testResources = false,
 }) {
   signal.throwIfAborted();
   if (!/^[A-Za-z0-9_-]{1,100}$/.test(taskId) || !path.isAbsolute(artifactRoot)
@@ -136,7 +171,12 @@ export async function startPlaywrightTaskSupervisor(chromium, {
   async function dispatch(command) {
     const { name, first, second, shot } = command;
     if (name === "status") {
-      return session?.isActive() ? { active: true, sessionId: session.sessionId } : { active: false };
+      const browser = session?.isActive() ? { active: true, sessionId: session.sessionId } : { active: false };
+      return { ...browser, ...(testResources && { testResources: true }) };
+    }
+    if (name === "resource") {
+      if (!testResources) throw new Error("Test resource reporting is unavailable");
+      return recordTestResource(artifactRoot, first, second, ownArtifact);
     }
     if (name === "end") {
       const ending = session;

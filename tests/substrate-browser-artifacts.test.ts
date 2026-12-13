@@ -158,3 +158,38 @@ it("publishes up to four shots without exposing private recording bindings or an
   expect(await openBrowserArtifactFile(dir, privateName)).toBeUndefined();
   expect(JSON.stringify(preview)).not.toContain(recording.sha256);
 });
+
+it("keeps only scoped reported test resources even without browser media, through the normal TTL", async () => {
+  const createdAt = "2026-12-01T00:00:00.000Z";
+  const cleanedAt = "2026-12-01T00:00:10.000Z";
+  const resources = [{ name: "预览测试 1", createdAt }, { name: "Temporary item", createdAt, cleanedAt }];
+  const inputOnly = { ...input, version: 2, operations: [], resources };
+  for (const invalid of [
+    { ...inputOnly, version: 1 }, { ...inputOnly, resources: [] },
+    { ...inputOnly, resources: undefined },
+    ...["../../data", "https://example.test", "s".repeat(65)].map(name => ({ ...inputOnly, resources: [{ name, createdAt }] })),
+    { ...inputOnly, resources: [{ ...resources[0], note: "raw data" }] },
+    { ...inputOnly, resources: [resources[0], resources[0]] },
+    { ...inputOnly, resources: [{ ...resources[0], cleanedAt: "2025-01-01T00:00:00.000Z" }] },
+  ]) expect(parseBrowserBundle(invalid)).toBeUndefined();
+  const only = parseBrowserBundle(inputOnly)!;
+  expect(only).toEqual(inputOnly);
+  const staged = await stageBrowserBundle(root, scope, only);
+  const dir = path.join(root, scope.taskId);
+  try {
+    expect((await readBrowserArtifacts(dir)).available).toBe(false);
+    expect(await staged.commit()).toBe("accepted");
+  } finally { await staged.dispose(); }
+  const artifact = await readBrowserArtifacts(dir);
+  expect(artifact.available).toBe(true);
+  expect(artifact.operations).toEqual([]);
+  expect(artifact.resources).toMatchObject([
+    { name: "预览测试 1", status: "created", createdAt },
+    { name: "Temporary item", status: "cleaned", createdAt, cleanedAt },
+  ]);
+  expect(await openBrowserArtifactFile(dir, "resources.jsonl", artifact)).toBeUndefined();
+  expect(await readBrowserArtifacts(path.join(root, "another-task"))).toMatchObject({ available: false, operations: [] });
+  const config = loadConfig({ WORKSPACE_ROOT: path.join(root, "workspaces"), BROWSER_ARTIFACT_ROOT: root });
+  await applyStoredStateRetention({ config, store: new InMemoryStore(), now: new Date(Date.now() + 365 * 86_400_000) });
+  expect((await readBrowserArtifacts(dir)).available).toBe(false);
+});

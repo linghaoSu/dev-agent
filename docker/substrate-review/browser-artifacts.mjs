@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { lstat, writeFile } from "node:fs/promises";
 import { poll, readSmall, readSmallBytes } from "./actor-io.mjs";
 import { browserPngLimit, validBrowserScreenshot } from "./browser-screenshot.mjs";
+import { browserResourceBytes, browserResourceFile, parseBrowserResources } from "./browser-resources.mjs";
 
 const actions = new Set(["open", "navigate", "click", "fill", "press", "text", "title", "url", "screenshot", "focus"]);
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -17,10 +18,14 @@ async function directory(path) {
   return path;
 }
 
-async function browserOperations(root, version, operationScreenshots = false) {
+async function browserOperations(root, version, { operationScreenshots = false, hasResources = false } = {}) {
   const shotsToKeep = version === 1 ? 1 : 4;
   await directory(root);
-  const { sessions } = JSON.parse(await readSmall(root + "/manifest.json", 1024 * 1024));
+  const content = await readSmall(root + "/manifest.json", 1024 * 1024).catch(error => {
+    if (error.code !== "ENOENT" || !hasResources) throw error;
+  });
+  if (content === undefined) return { recent: [], shots: [], opens: [] };
+  const { sessions } = JSON.parse(content);
   if (!Array.isArray(sessions) || !sessions.length || sessions.length > 20) throw invalid();
   const folder = await directory(root + "/sessions");
   const recent = [];
@@ -123,9 +128,25 @@ async function readRecording(dir) {
   return readSmallBytes(file, maxVideoBytes);
 }
 
-export async function browserRecordingBundle(targetSha, finalized, { root = artifactRoot, operationScreenshots = false } = {}) {
-  const { recent, shots, opens } = await browserOperations(root, 2, operationScreenshots);
-  if (!recent.length) return;
+async function readTestResources(root) {
+  try {
+    const file = `${root}/${browserResourceFile}`;
+    const info = await lstat(file);
+    if (!info.isFile() || info.nlink !== 1) throw invalid();
+    const resources = parseBrowserResources(JSON.parse(await readSmall(file, browserResourceBytes)));
+    if (!resources) throw invalid();
+    return resources;
+  } catch (error) {
+    if (error.code !== "ENOENT") console.error("Native browser test resource ledger could not be saved");
+  }
+}
+
+export async function browserRecordingBundle(targetSha, finalized, {
+  root = artifactRoot, operationScreenshots = false, testResources = false,
+} = {}) {
+  const resources = testResources ? await readTestResources(root) : undefined;
+  const { recent, shots, opens } = await browserOperations(root, 2, { operationScreenshots, hasResources: Boolean(resources) });
+  if (!recent.length && !resources) return;
   let available = browserPngLimit;
   const attached = new Set();
   // Explicit shot and interactions with --shot take priority over automatic opening captures.
@@ -160,6 +181,7 @@ export async function browserRecordingBundle(targetSha, finalized, { root = arti
   return {
     payload: {
       version: 2, targetSha, operations: recent.map(entry => entry.op),
+      ...(resources && { resources }),
       ...(video ? { recording: { bytes: video.length, sha256: createHash("sha256").update(video).digest("hex") } } : {}),
     },
     video,
