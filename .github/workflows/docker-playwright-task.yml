@@ -117,9 +117,11 @@ jobs:
         timeout-minutes: 4
         run: |
           docker build --target substrate-playwright -f docker/runner.Dockerfile -t dev-agent-playwright:protected-preview .
-          docker run --rm --network none --pull never --entrypoint node \
-            -v "$PWD/tests/substrate-protected-playwright-preview.mjs:/tmp/protected-preview.mjs:ro" \
-            dev-agent-playwright:protected-preview /tmp/protected-preview.mjs
+          for mode in fill press; do
+            docker run --rm --network none --pull never --entrypoint node -e mode="$mode" \
+              -v "$PWD/tests/substrate-protected-playwright-preview.mjs:/tmp/protected-preview.mjs:ro" \
+              dev-agent-playwright:protected-preview /tmp/protected-preview.mjs
+          done
       - name: Verify the native OAuth tunnel for an approved isolated Issue
         run: pnpm exec tsx fixtures/docker-issue-plan/verify.mts --playwright --native-oauth-connect --cancel-playwright
       - name: Complete an approved isolated Issue with stock native OAuth and Playwright

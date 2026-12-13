@@ -14,6 +14,8 @@ import { protectedPreviewName, publishProtectedPlaywrightPreview } from "/opt/ci
 const root = await mkdtemp(join(tmpdir(), "substrate-preview-"));
 const destination = join(root, protectedPreviewName);
 const origin = "http://127.0.0.1:4173";
+const { mode } = process.env;
+assert(["fill", "press"].includes(mode));
 let pageRequests = 0;
 const owner = new AbortController(), sample = new AbortController();
 const app = createServer((request, reply) => {
@@ -22,21 +24,25 @@ const app = createServer((request, reply) => {
   reply.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(`<!doctype html>
     <div style="position:absolute;left:20px;top:30px;width:100px;height:40px;background:#168238"></div>
     <input type="password" id="protected" style="position:absolute;left:20px;top:100px;width:120px;height:40px;background:#ff2200"
-      oninput="document.querySelector('#echo').textContent=this.value">
-    <output id="echo" style="position:absolute;left:190px;top:100px"></output>`);
+      oninput="localStorage.setItem('test', document.querySelector('#echo').textContent=this.value)">
+    <output id="echo" style="position:absolute;left:190px;top:100px"></output>
+    <a id="other-page" href="/" target="_blank">Open same-origin page</a>
+    <script>document.querySelector('#echo').textContent=localStorage.getItem('test') || '';</script>`);
 });
 
-async function waitFor(test) {
+async function waitFor(read, test) {
   const deadline = AbortSignal.timeout(12_000);
   for (;;) {
-    const state = await readFile(destination, "utf8").then(JSON.parse, error => {
-      if (error.code === "ENOENT") return;
-      throw error;
-    });
+    const state = await read();
     if (state && test(state)) return state;
     await delay(25, undefined, { signal: deadline });
   }
 }
+
+const readFrameFile = () => readFile(destination, "utf8").then(JSON.parse, error => {
+  if (error.code === "ENOENT") return;
+  throw error;
+});
 
 let browser, publisher;
 try {
@@ -54,16 +60,20 @@ try {
   assert(pageRequests > 0);
   assert.equal(supervisor.latestFrame(), undefined);
   let invalidateDuringPublish = false;
+  const value = mode === "press" ? "A" : "synthetic value outside the protected field";
   publisher = publishProtectedPlaywrightPreview(root, async () => {
     const frame = await supervisor.protectedPreviewFrame();
     if (frame && invalidateDuringPublish) {
       invalidateDuringPublish = false;
-      await cli("fill", "#protected", "synthetic value outside the protected field");
+      if (mode === "press") {
+        await cli("click", "#protected");
+        await cli("press", "A");
+      } else await cli("fill", "#protected", value);
       assert.equal(frame.stillSafe(), false);
     }
     return frame;
   }, sample.signal);
-  const first = await waitFor(frame => frame.kind === "frame");
+  const first = await waitFor(readFrameFile, frame => frame.kind === "frame");
   assert.equal(first.policy, "preview-masked-v1");
   const file = await stat(destination);
   assert.equal(file.mode & 0o777, 0o640);
@@ -84,9 +94,16 @@ try {
   assert(pixels[0][1] > 100 && pixels[0][0] < 60);
   assert(pixels[1].slice(0, 3).every(channel => channel < 12));
   invalidateDuringPublish = true;
-  const clear = await waitFor(frame => frame.kind === "clear" && frame.sequence > first.sequence);
+  const clear = await waitFor(readFrameFile, frame => frame.kind === "clear" && frame.sequence > first.sequence);
   assert.deepEqual(Object.keys(clear).sort(), ["kind", "policy", "sequence"]);
   assert.notEqual((await stat(destination)).ino, file.ino);
+  assert.equal((await cli("text", "#echo")).stdout.trim(), value);
+  await cli("click", "#other-page");
+  const pages = await waitFor(async () => JSON.parse((await cli("pages")).stdout), list => list.some(candidate => !candidate.active));
+  const other = pages.find(candidate => !candidate.active);
+  assert(other);
+  await cli("focus", other.id);
+  assert.equal((await cli("text", "#echo")).stdout.trim(), value);
   assert.equal(await supervisor.protectedPreviewFrame(), undefined);
   sample.abort();
   await publisher;

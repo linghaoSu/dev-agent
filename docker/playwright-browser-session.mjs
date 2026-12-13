@@ -100,6 +100,8 @@ export async function openPlaywrightBrowserSession(chromium, {
   const sensitivePages = new WeakSet();
   const previewObserved = new WeakSet();
   let previewRevision = 0;
+  let previewStarted = false;
+  let previewLocked = false;
   let active;
   let closing;
   let closeTimedOut = false;
@@ -332,14 +334,16 @@ export async function openPlaywrightBrowserSession(chromium, {
 
   async function protectedPreviewFrame() {
     const target = page;
-    if (!protectedScreenshotOrigin || closing || active || !browser.isConnected() || !target || target.isClosed()) return;
+    if (!protectedScreenshotOrigin || previewLocked) return;
+    previewStarted = true;
+    if (closing || active || !browser.isConnected() || !target || target.isClosed()) return;
     if (!previewObserved.has(target)) {
       previewObserved.add(target);
       const invalidate = () => { previewRevision++; };
       for (const event of ["framenavigated", "frameattached", "framedetached"]) target.on(event, invalidate);
     }
     const revision = previewRevision;
-    const stillSafe = () => !closing && !active && !signal?.aborted && browser.isConnected() && page === target &&
+    const stillSafe = () => !previewLocked && !closing && !active && !signal?.aborted && browser.isConnected() && page === target &&
       !target.isClosed() && previewRevision === revision;
     try {
       const jpeg = await target.screenshot({ type: "jpeg", quality: 65, timeout: 1_000,
@@ -348,6 +352,17 @@ export async function openPlaywrightBrowserSession(chromium, {
       protectedMask(target);
       return { jpeg, stillSafe };
     } catch { return; }
+  }
+
+  async function canPreviewAfterPress(target, field) {
+    if (!previewStarted) return false;
+    return (field ?? target.locator(":focus")).evaluate((element, sensitive) => {
+      const doc = element.ownerDocument;
+      const focused = doc.activeElement;
+      return doc.defaultView === doc.defaultView.top && element.getRootNode() === doc &&
+        !element.closest(sensitive) && !focused?.closest(sensitive) && !focused?.matches("iframe,frame") &&
+        (element.isContentEditable || element.matches("input:not(:disabled),textarea:not(:disabled),select:not(:disabled),button:not(:disabled)"));
+    }, sensitiveScreenshotFields, { timeout: 500 }).catch(() => false);
   }
 
   async function capture(target, operationId, { fullPage = false, selector } = {}) {
@@ -451,10 +466,17 @@ export async function openPlaywrightBrowserSession(chromium, {
       if (protectedScreenshotOrigin && await field.evaluate(
         (element, fields) => Boolean(element.closest(fields)), sensitiveScreenshotFields,
         { timeout: ACTION_TIMEOUT_MS },
-      ).catch(() => true)) sensitivePages.add(target);
+      ).catch(() => true)) {
+        sensitivePages.add(target);
+        previewLocked = true;
+      }
       return field.fill(value);
     }, shot ? "optional" : undefined),
-    press: (selector, key) => run("press", target => selector ? target.locator(selector).press(key) : target.keyboard.press(key)),
+    press: (selector, key) => run("press", async target => {
+      const field = selector ? target.locator(selector) : undefined;
+      if (protectedScreenshotOrigin && !previewLocked && !await canPreviewAfterPress(target, field)) previewLocked = true;
+      return field ? field.press(key) : target.keyboard.press(key);
+    }),
     text: (selector) => run("text", async target => (await target.locator(selector).innerText()).slice(0, 16_384)),
     title: () => run("title", async target => ({ title: (await target.title()).slice(0, 1024) })),
     url: () => run("url", async target => ({ url: target.url().slice(0, 4096) })),
