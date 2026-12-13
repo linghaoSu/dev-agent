@@ -582,7 +582,9 @@ function RowExtras({
     <tr className="rv-thread-row">
       <td className="rv-thread-cell" colSpan={colSpan}>
         {/* §13.8: the composer sits right under the selected lines, before any existing thread there. */}
-        {question && questionTarget && <button className="rv-btn" onClick={() => question.open(questionTarget)} type="button">询问 Agent</button>}
+        {question && questionTarget && <button aria-haspopup="dialog" className="rv-btn rv-question-trigger" onClick={() => question.open(questionTarget)} type="button">
+          <Icon name="lock" />询问 Agent
+        </button>}
         {comments && commentTarget ? (
           <Composer
             env={comments}
