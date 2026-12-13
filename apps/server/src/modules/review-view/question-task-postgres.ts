@@ -21,6 +21,8 @@ const newestReadyView = Prisma.sql`NOT EXISTS (
 const currentBinding = Prisma.sql`${pinnedReviewQuestion} AND ${currentReviewQuestionView}`;
 const credentialReleased = Prisma.sql`NOT EXISTS (SELECT 1 FROM "AxCredentialReservation" r WHERE r."taskId" = t.id)`;
 
+export const questionSql = { binding, currentBinding, newestReadyView };
+
 const pendingDockerBinding = Prisma.sql`${binding} AND ${currentBinding} AND ${newestReadyView}
   AND t.status = 'PENDING' AND t."startedAt" IS NULL AND t."runOwner" IS NULL AND t."runClaimUntil" IS NULL
   AND t."runnerExecutionJson" IS NULL AND q.status = 'PENDING' AND q."stagedExecution" IS NULL
@@ -44,19 +46,12 @@ function validDockerLaunch(launch: DockerPrivateQuestionLaunch) {
   return /^[A-Za-z0-9_-]{1,128}$/.test(launch.credentialId) && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(launch.model);
 }
 
-export function postgresPrivateQuestionTasks(db: Pick<PrismaClient, "$transaction" | "$queryRaw" | "$executeRaw">): {
-  createDocker(scope: AskScope, requestId: string, selection: ReviewViewAskSelection, question: string, expiresAt: Date,
-    route: PrivateQuestionRoute, launch: DockerPrivateQuestionLaunch): Promise<{ questionId: string; taskId: string } | undefined>;
-  readPendingDockerAdmission(taskId: string): Promise<DockerPrivateQuestionAdmission | undefined>;
-  readClaimedDockerQuestion(scope: DockerQuestionScope): Promise<PrivateReviewQuestionPromptInput | undefined>;
-  failUnusableDockerAdmission(admission: DockerPrivateQuestionAdmission): Promise<void>;
-  claimPendingDockerAdmission(admission: DockerPrivateQuestionAdmission, runOwner: string, claimUntil: Date, runtimeId?: string): Promise<boolean>;
-} {
-  async function create(scope: AskScope, requestId: string, selection: ReviewViewAskSelection, question: string, expiresAt: Date,
+export function privateQuestionProducer(db: Pick<PrismaClient, "$transaction">, native?: { id: number; pathWithNamespace: string }) {
+  return async function create(scope: AskScope, requestId: string, selection: ReviewViewAskSelection, question: string, expiresAt: Date,
     route: PrivateQuestionRoute, launch: DockerPrivateQuestionLaunch) {
-    if (!route || !validDockerLaunch(launch)) return;
+    if (!route || !validDockerLaunch(launch) || (native && (route.project.id !== native.id || route.project.pathWithNamespace !== native.pathWithNamespace))) return;
     const payload = JSON.stringify({
-      runnerRoute: "docker",
+      ...(native ? { runnerSubstratePrivateQuestion: true } : { runnerRoute: "docker" }),
       providerResolved: {
         ...(launch.oauth
           ? { actual: "native", nativeMethod: "oauth" }
@@ -100,7 +95,13 @@ export function postgresPrivateQuestionTasks(db: Pick<PrismaClient, "$transactio
           LEFT JOIN "Task" source ON source.id = v."viewTaskId" AND source."projectId" = v."projectId"
             AND source."mergeRequestIid" = v."mergeRequestIid" AND source."headSha" = v."headSha" AND NOT source."privateReviewQuestion"
         WHERE q.id = ${created.id} AND ${currentBinding}
-          AND ${newestReadyView}`);
+          AND ${newestReadyView}
+          ${native ? Prisma.sql`AND source.trigger = 'MR_REVIEW_VIEW' AND source.status = 'COMPLETED'
+            AND source.generation = q.generation AND source."projectPath" = ${native.pathWithNamespace}
+            AND source."payloadJson"->'runnerSubstrateReview' = 'true'::jsonb
+            AND EXISTS (SELECT 1 FROM "AgentCredential" c WHERE c.id = ${launch.credentialId}
+              AND c."ownerGitlabUserId" = q."gitlabUserId" AND c.agent = 'codex'
+              AND c.method::text = ${launch.oauth ? "oauth" : "apikey"} AND c."disabledReason" IS NULL)` : Prisma.empty}`);
       if (count !== 1) throw new QuestionProducerUnavailable();
       await tx.$executeRaw(Prisma.sql`
         UPDATE "ReviewViewQuestion" SET "taskId" = ${taskId} WHERE id = ${created.id}`);
@@ -109,9 +110,19 @@ export function postgresPrivateQuestionTasks(db: Pick<PrismaClient, "$transactio
       if (!(error instanceof QuestionProducerUnavailable)) throw error;
       return undefined;
     });
-  }
+  };
+}
+
+export function postgresPrivateQuestionTasks(db: Pick<PrismaClient, "$transaction" | "$queryRaw" | "$executeRaw">): {
+  createDocker(scope: AskScope, requestId: string, selection: ReviewViewAskSelection, question: string, expiresAt: Date,
+    route: PrivateQuestionRoute, launch: DockerPrivateQuestionLaunch): Promise<{ questionId: string; taskId: string } | undefined>;
+  readPendingDockerAdmission(taskId: string): Promise<DockerPrivateQuestionAdmission | undefined>;
+  readClaimedDockerQuestion(scope: DockerQuestionScope): Promise<PrivateReviewQuestionPromptInput | undefined>;
+  failUnusableDockerAdmission(admission: DockerPrivateQuestionAdmission): Promise<void>;
+  claimPendingDockerAdmission(admission: DockerPrivateQuestionAdmission, runOwner: string, claimUntil: Date, runtimeId?: string): Promise<boolean>;
+} {
   return {
-    createDocker: create,
+    createDocker: privateQuestionProducer(db),
     async readPendingDockerAdmission(taskId) {
       const [row] = await db.$queryRaw<Array<Omit<DockerPrivateQuestionAdmission, "oauth"> & { oauth: boolean }>>(Prisma.sql`
         SELECT t.id AS "taskId", q.id AS "questionId", q."gitlabUserId", q.selection,

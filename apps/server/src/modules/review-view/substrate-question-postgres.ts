@@ -1,0 +1,174 @@
+import { isDeepStrictEqual } from "node:util";
+import { Prisma, type PrismaClient } from "@prisma/client";
+
+import type { ReviewViewAskSelection } from "../../ports/review-view-question.ts";
+import { isManagerPublicKey } from "../../runtime/substrate/review-manager-proof.ts";
+import { privateQuestionProducer, questionSql } from "./question-task-postgres.ts";
+
+type Actor = { atespace: string; name: string; uid: string };
+type Db = Pick<PrismaClient, "$transaction" | "$queryRaw" | "$executeRaw">;
+export interface SubstrateQuestionBinding {
+  actor: Actor;
+  taskId: string;
+  questionId: string;
+  runId: string;
+  runOwner: string;
+  gitlabUserId: number;
+  selection: ReviewViewAskSelection;
+  credentialId: string;
+  method: "oauth" | "apikey";
+  model: string;
+  deadline: string;
+  question: string;
+  projectPromptSnapshot: string | null;
+  publicKey: string | null;
+  inputSha256: string | null;
+  consumed: boolean;
+  staged: boolean;
+}
+export type SubstrateQuestionResult = { status: "completed"; answer: string } | { status: "failed" };
+
+const now = Prisma.sql`(clock_timestamp() AT TIME ZONE 'UTC')`;
+const current = Prisma.sql`${questionSql.binding} AND ${questionSql.currentBinding} AND ${questionSql.newestReadyView}
+  AND q.status = 'PENDING' AND q."expiresAt" > ${now}`;
+const credential = Prisma.sql`c.id = t."payloadJson"#>>'{providerResolved,credentialId}'
+  AND c."ownerGitlabUserId" = q."gitlabUserId" AND c.agent = 'codex' AND c."disabledReason" IS NULL
+  AND ((c.method = 'oauth' AND t."payloadJson" @> '{"providerResolved":{"actual":"native","nativeMethod":"oauth"}}'::jsonb)
+    OR (c.method = 'apikey' AND t."payloadJson" @> '{"providerResolved":{"actual":"custom","gateway":"codex-apikey","nativeMethod":"apiKey"}}'::jsonb))`;
+
+/** Only the private row ever receives the prompt, execution fence or answer. */
+export function postgresSubstrateQuestions(db: Db, project: { id: number; pathWithNamespace: string }) {
+  const pinned = Prisma.sql`t."privateReviewQuestion" AND t.trigger = 'SESSION_ASK' AND t.agent = 'codex'
+    AND t."projectId" = ${project.id} AND t."projectPath" = ${project.pathWithNamespace}
+    AND t."payloadJson"->'runnerSubstratePrivateQuestion' = 'true'::jsonb
+    AND t."payloadJson"->'runnerRoute' IS NULL AND t."payloadJson"->'runnerSubstrateReview' IS NULL
+    AND t."runnerExecutionJson" IS NULL`;
+
+  async function lookup(client: Pick<Db, "$queryRaw">, actor: Actor, runId?: string, lock = false) {
+    const rows = await client.$queryRaw<(Omit<SubstrateQuestionBinding, "actor" | "deadline"> & { deadline: Date })[]>(Prisma.sql`
+      SELECT t.id AS "taskId", q.id AS "questionId", r."runId", t."runOwner", q."gitlabUserId", q.selection,
+        c.id AS "credentialId", c.method::text AS method, t."payloadJson"#>>'{providerResolved,model}' AS model,
+        LEAST(t."runClaimUntil", q."expiresAt") AS deadline, q.question, q."projectPromptSnapshot",
+        q."stagedExecution"->>'publicKey' AS "publicKey", q."stagedExecution"->>'inputSha256' AS "inputSha256",
+        coalesce(q."stagedExecution"->'consumed' = 'true'::jsonb, false) AS consumed,
+        (q."stagedExecution"->>'status' IS NOT NULL) AS staged
+      FROM "SubstrateActorRun" r JOIN "Task" t ON t.id = r."taskId" AND t."substrateReviewRunId" = r."runId"
+      JOIN "ReviewViewQuestion" q ON q."taskId" = t.id JOIN "ReviewView" v ON v.id = q."viewId"
+      JOIN "AgentCredential" c ON ${credential}
+      JOIN "MergeRequestLifecycle" l ON l."projectId" = v."projectId" AND l."mergeRequestIid" = v."mergeRequestIid"
+        AND l.generation = v.generation AND l."headSha" = v."headSha" AND l.status = 'OPEN'
+      WHERE ${pinned} AND ${current} AND t.status = 'RUNNING' AND t."runOwner" IS NOT NULL AND t."runClaimUntil" > ${now}
+        AND r."targetSha" = t."headSha" AND r."reviewScope" IS NULL AND r."sessionId" IS NULL AND r."historyKey" = ''
+        AND r.atespace = ${actor.atespace} AND r."actorName" = ${actor.name} AND r."actorUid" = ${actor.uid}
+        AND r.state IN ('starting','running') AND (q."stagedExecution" IS NULL OR
+          (q."stagedExecution"->>'runId' = r."runId" AND q."stagedExecution"->>'actorUid' = r."actorUid"
+            AND q."stagedExecution"->>'runOwner' = t."runOwner"))
+        ${runId === undefined ? Prisma.empty : Prisma.sql`AND r."runId" = ${runId}`}
+        ${lock ? Prisma.sql`FOR UPDATE OF t,q FOR SHARE OF r,v,c,l` : Prisma.empty}`);
+    if (rows.length !== 1) return;
+    return { ...rows[0]!, actor, deadline: rows[0]!.deadline.toISOString() };
+  }
+
+  // The caller checked the Actor JWT, current GitLab access and the signed body
+  // outside this transaction. Never commit against a different scope.
+  function change(binding: SubstrateQuestionBinding, action: (tx: Prisma.TransactionClient,
+    current: SubstrateQuestionBinding) => Promise<boolean>) {
+    return db.$transaction(async tx => {
+      const fresh = await lookup(tx, binding.actor, binding.runId, true);
+      if (!fresh || !isDeepStrictEqual({ ...binding, staged: fresh.staged }, fresh)) return false;
+      return action(tx, fresh);
+    });
+  }
+
+  async function finish(taskId: string, owner: string, mode: "settle" | "fail" | "expire") {
+    const rows = await db.$queryRaw<{ status: "COMPLETED" | "FAILED" }[]>(Prisma.sql`
+      WITH t AS MATERIALIZED (
+        SELECT * FROM "Task" t WHERE t.id = ${taskId} AND ${pinned}
+          AND t.status = 'RUNNING' AND t."runOwner" = ${owner}
+          AND ${mode === "expire" ? Prisma.sql`t."runClaimUntil" <= ${now}` : Prisma.sql`t."runClaimUntil" > ${now}`}
+          FOR UPDATE
+      ), outcome AS (
+        SELECT q.id, CASE WHEN q."stagedExecution"->>'status' = 'completed' AND q."stagedAnswer" IS NOT NULL
+          AND q."stagedExecution"->>'runId' = t."substrateReviewRunId" AND q."stagedExecution"->>'runOwner' = t."runOwner"
+          AND ${current} AND EXISTS (SELECT 1 FROM "AgentCredential" c WHERE ${credential} FOR SHARE)
+          THEN 'COMPLETED' ELSE 'FAILED' END AS status
+        FROM t JOIN "ReviewViewQuestion" q ON q."taskId" = t.id JOIN "ReviewView" v ON v.id = q."viewId"
+        WHERE q.status = 'PENDING' ${mode === "settle" ? Prisma.sql`AND q."stagedExecution"->>'status' IS NOT NULL` : Prisma.empty}
+        FOR UPDATE OF q
+      ), done AS (
+        UPDATE "ReviewViewQuestion" q SET status = o.status, "stagedExecution" = NULL, "stagedAnswer" = NULL,
+          answer = CASE WHEN o.status = 'COMPLETED' THEN q."stagedAnswer" ELSE NULL END
+        FROM outcome o WHERE o.id = q.id RETURNING q."taskId", q.status
+      )
+      UPDATE "Task" task SET status = COALESCE(done.status,'FAILED')::"TaskStatus", "completedAt" = ${now},
+        "runOwner" = NULL, "runClaimUntil" = NULL, "workerPhase" = NULL
+      FROM t LEFT JOIN done ON done."taskId" = t.id WHERE task.id = t.id
+        ${mode === "settle" ? Prisma.sql`AND done.status IS NOT NULL` : Prisma.empty}
+      RETURNING task.status`);
+    return rows[0]?.status;
+  }
+
+  return {
+    create: privateQuestionProducer(db, project),
+    async claim(taskId: string, owner: string, until: Date, runId: string) {
+      if (!owner || !Number.isFinite(until.getTime()) || !/^[A-Za-z0-9_-]{1,128}$/.test(runId)) return false;
+      return (await db.$executeRaw(Prisma.sql`
+        UPDATE "Task" t SET status = 'RUNNING', "runOwner" = ${owner}, "runClaimUntil" = ${until},
+          "startedAt" = ${now}, "workerPhase" = 'PREPARING', "substrateReviewRunId" = ${runId}
+        FROM "ReviewViewQuestion" q JOIN "ReviewView" v ON v.id = q."viewId"
+        WHERE t.id = ${taskId} AND ${pinned} AND ${current} AND t.status = 'PENDING'
+          AND t."startedAt" IS NULL AND t."runOwner" IS NULL AND t."runClaimUntil" IS NULL
+          AND t."substrateReviewRunId" IS NULL AND q."stagedExecution" IS NULL AND q."stagedAnswer" IS NULL
+          AND (t."processAfter" IS NULL OR t."processAfter" <= ${now}) AND ${until} > ${now}
+          AND EXISTS (SELECT 1 FROM "AgentCredential" c WHERE ${credential} FOR SHARE)`)) === 1;
+    },
+    // A rejected claim might just have lost to another worker. Retire only
+    // pending rows whose original view or owner credential is no longer valid.
+    async rejectStale(taskId: string) {
+      return (await db.$executeRaw(Prisma.sql`
+        WITH stopped AS (
+          UPDATE "Task" t SET status = 'FAILED', "completedAt" = ${now}
+          WHERE t.id = ${taskId} AND ${pinned} AND t.status = 'PENDING'
+            AND t."startedAt" IS NULL AND t."runOwner" IS NULL AND t."runClaimUntil" IS NULL
+            AND NOT EXISTS (
+              SELECT 1 FROM "ReviewViewQuestion" q JOIN "ReviewView" v ON v.id = q."viewId", "AgentCredential" c
+              WHERE ${current} AND ${credential})
+          RETURNING t.id
+        )
+        UPDATE "ReviewViewQuestion" q SET status = 'FAILED' FROM stopped
+        WHERE q."taskId" = stopped.id AND q.status = 'PENDING'`)) === 1;
+    },
+    read: (actor: Actor, runId?: string) => lookup(db, actor, runId),
+    bind(binding: SubstrateQuestionBinding, publicKey: string, inputSha256: string) {
+      if (!isManagerPublicKey(publicKey) || !/^[a-f0-9]{64}$/.test(inputSha256)) return Promise.resolve(false);
+      return change(binding, async (tx, fresh) => {
+        if (fresh.consumed || fresh.staged) return false;
+        if (fresh.publicKey) return fresh.publicKey === publicKey && fresh.inputSha256 === inputSha256;
+        const state = { runId: fresh.runId, actorUid: fresh.actor.uid, runOwner: fresh.runOwner, publicKey, inputSha256 };
+        return (await tx.$executeRaw(Prisma.sql`UPDATE "ReviewViewQuestion"
+          SET "stagedExecution" = ${JSON.stringify(state)}::jsonb WHERE id = ${fresh.questionId}`)) === 1;
+      });
+    },
+    consume(binding: SubstrateQuestionBinding) {
+      return change(binding, async (tx, fresh) => {
+        if (!fresh.publicKey || fresh.consumed || fresh.staged) return false;
+        return (await tx.$executeRaw(Prisma.sql`UPDATE "ReviewViewQuestion"
+          SET "stagedExecution" = "stagedExecution" || '{"consumed":true}'::jsonb WHERE id = ${fresh.questionId}`)) === 1;
+      });
+    },
+    stage(binding: SubstrateQuestionBinding, result: SubstrateQuestionResult) {
+      return change(binding, async (tx, fresh) => {
+        const answer = result.status === "completed" ? result.answer.trim() : null;
+        if (!fresh.publicKey || (answer !== null && (!fresh.consumed || !answer || answer.length > 24_000))) return false;
+        return (await tx.$executeRaw(Prisma.sql`UPDATE "ReviewViewQuestion"
+          SET "stagedExecution" = "stagedExecution" || jsonb_build_object('status', ${result.status}::text),
+            "stagedAnswer" = ${answer}
+          WHERE id = ${fresh.questionId} AND ("stagedExecution"->>'status' IS NULL OR
+            ("stagedExecution"->>'status' = ${result.status} AND "stagedAnswer" IS NOT DISTINCT FROM ${answer}))`)) === 1;
+      });
+    },
+    settle: (taskId: string, owner: string) => finish(taskId, owner, "settle"),
+    fail: async (taskId: string, owner: string) => Boolean(await finish(taskId, owner, "fail")),
+    expire: (taskId: string, owner: string) => finish(taskId, owner, "expire"),
+  };
+}
