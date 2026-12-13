@@ -4,7 +4,8 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { z } from "zod";
-import { parseBrowserBundle, stageBrowserBundle } from "./browser-artifacts.ts";
+import { stageBrowserRecording } from "./browser-recording.ts";
+import { parseBrowserBundle, stageBrowserBundle, type BrowserBundle } from "./browser-artifacts.ts";
 import { reviewSkillPackages } from "./review-skills.ts";
 import { isManagerPublicKey, verifyManagerProof, type ManagerProof } from "./review-manager-proof.ts";
 
@@ -300,6 +301,9 @@ function matchingReceipt(actor: SubstrateActorIdentity, runId?: string) {
       ${runId === undefined ? Prisma.empty : Prisma.sql`AND receipt."runId" = ${runId}`}`;
 }
 
+type BrowserBinding = { taskId: string; targetSha: string; managerKey: string | null; runOwner: string };
+type BrowserOutcome = "accepted" | "conflict" | "missing" | "unverified" | "invalid" | "storage";
+
 export class SubstrateReviewReceipts {
   constructor(private readonly db: ReceiptDb, private readonly browserArtifactRoot?: string) {}
 
@@ -549,10 +553,8 @@ export class SubstrateReviewReceipts {
     });
   }
 
-  async recordBrowserArtifacts(runId: string, actor: SubstrateActorIdentity, proof: ManagerProof,
-    stillAuthenticated: () => Promise<boolean>): Promise<"accepted" | "conflict" | "missing" | "unverified" | "invalid" | "storage"> {
-    if (!this.browserArtifactRoot) return "missing";
-    const active = Prisma.sql`
+  private browserScope(runId: string, actor: SubstrateActorIdentity) {
+    return Prisma.sql`
       SELECT receipt."taskId", receipt."targetSha", receipt."managerKey", task."runOwner"
       ${matchingReceipt(actor, runId)}
         AND task.agent = 'codex' AND task."payloadJson"->'runnerSubstrateReview' = 'true'::jsonb
@@ -561,8 +563,33 @@ export class SubstrateReviewReceipts {
         AND receipt.input->>'outputKind' IS NULL AND receipt.input->>'workspaceKind' IS NULL
         AND receipt.result IS NULL AND receipt."gitCandidate" IS NULL
         AND task."runOwner" IS NOT NULL AND task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')`;
-    type Binding = { taskId: string; targetSha: string; managerKey: string | null; runOwner: string };
-    const [binding] = await this.db.$queryRaw<Binding[]>(active);
+  }
+
+  // Capture the actual owner and receipt before Fastify buffers the media.
+  // A renewed lease by this owner is fine; a different claimant must reauthorize.
+  async authorizeBrowserRecording(runId: string, actor: SubstrateActorIdentity) {
+    if (!this.browserArtifactRoot) return;
+    const active = this.browserScope(runId, actor);
+    const [binding] = await this.db.$queryRaw<BrowserBinding[]>(active);
+    const root = this.browserArtifactRoot;
+    if (!binding?.managerKey) return;
+    return async (proof: ManagerProof, stillAuthenticated: () => Promise<boolean>): Promise<BrowserOutcome> => {
+      if (!binding.managerKey || !verifyManagerProof(binding.managerKey, runId, actor.uid, proof, "browser-recording")) return "unverified";
+      let staged: Awaited<ReturnType<typeof stageBrowserRecording>>;
+      try {
+        staged = await stageBrowserRecording(root, { taskId: binding.taskId, runId, actorUid: actor.uid,
+          targetSha: binding.targetSha }, proof.rawBody);
+      } catch { return "storage"; }
+      if (typeof staged === "string") return staged;
+      return this.commitBrowserUpload(active, binding, staged, stillAuthenticated);
+    };
+  }
+
+  async recordBrowserArtifacts(runId: string, actor: SubstrateActorIdentity, proof: ManagerProof,
+    stillAuthenticated: () => Promise<boolean>): Promise<"accepted" | "conflict" | "missing" | "unverified" | "invalid" | "storage"> {
+    if (!this.browserArtifactRoot) return "missing";
+    const active = this.browserScope(runId, actor);
+    const [binding] = await this.db.$queryRaw<BrowserBinding[]>(active);
     if (!binding) return "missing";
     if (!binding.managerKey || !verifyManagerProof(binding.managerKey, runId, actor.uid, proof, "browser-artifacts")) return "unverified";
     let body: unknown;
@@ -575,23 +602,30 @@ export class SubstrateReviewReceipts {
     try {
       staged = await stageBrowserBundle(this.browserArtifactRoot, { taskId: binding.taskId, runId, actorUid: actor.uid }, bundle);
     } catch { return "storage"; }
+    return this.commitBrowserUpload(active, binding, staged, stillAuthenticated, { runId, actorUid: actor.uid, bundle });
+  }
+
+  private async commitBrowserUpload(active: Prisma.Sql, binding: BrowserBinding,
+    staged: { commit(): Promise<"accepted" | "conflict" | "missing">; dispose(): Promise<void> },
+    stillAuthenticated: () => Promise<boolean>, timeline?: { runId: string; actorUid: string; bundle: BrowserBundle }): Promise<BrowserOutcome> {
     try {
       return await this.db.$transaction(async tx => {
         // An upload can outlive a claim. Recheck the clock after waiting for all three row locks.
-        const [locked] = await tx.$queryRaw<Binding[]>(Prisma.sql`${active} FOR UPDATE OF task, run, receipt`);
+        const [locked] = await tx.$queryRaw<BrowserBinding[]>(Prisma.sql`${active} FOR UPDATE OF task, run, receipt`);
         if (!locked || !await stillAuthenticated()) return "missing" as const;
-        const [current] = await tx.$queryRaw<Binding[]>(active);
+        const [current] = await tx.$queryRaw<BrowserBinding[]>(active);
         if (!isDeepStrictEqual(current, binding)) return "missing" as const;
         let outcome: Awaited<ReturnType<typeof staged.commit>>;
         try { outcome = await staged.commit(); }
         catch { return "storage" as const; }
-        if (outcome !== "accepted") return outcome;
+        if (outcome !== "accepted" || !timeline) return outcome;
+        const { runId, actorUid, bundle } = timeline;
         // Only committed, signed sidecar operations are evidence of browser actions.
         // The filesystem rename can outlive a DB rollback or lost ACK. A replay
         // repairs missing rows without re-emitting an accepted operation.
         const data = bundle.operations.map(({ action, status, timestamp }, index) => {
           const operationId = String(index + 1);
-          const id = createHash("sha256").update(JSON.stringify([binding.taskId, runId, actor.uid, operationId])).digest("hex");
+          const id = createHash("sha256").update(JSON.stringify([binding.taskId, runId, actorUid, operationId])).digest("hex");
           return {
             id: "browser-action-" + id, taskId: binding.taskId, stream: "stdout", timestamp: new Date(timestamp),
             message: JSON.stringify({ type: "item.completed", item: {

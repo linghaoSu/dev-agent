@@ -12,6 +12,8 @@ const run = "/internal/substrate/runs/receipt-fixture";
 const gitCandidate = run + "/git-candidate";
 const gitCandidateBodyLimit = Math.ceil(8 * 1024 * 1024 * 4 / 3) + 2048;
 const browserArtifacts = run + "/browser-artifacts";
+const recording = run + "/browser-recording";
+const recordingLimit = 8 * 1024 * 1024;
 const browserArtifactBodyLimit = 1536 * 1024;
 const model = "/internal/substrate/model/v1/responses";
 const claude = "/internal/substrate/claude/v1/messages";
@@ -37,7 +39,7 @@ const upstream = createServer((request, response) => {
     const { url, method, headers } = request;
     received.push({ url, method, authorization: headers.authorization, bodyBytes });
     if (headers.authorization !== authorization) return response.writeHead(401).end();
-    if (url === gitCandidate || url === browserArtifacts) {
+    if (url === gitCandidate || url === browserArtifacts || url === recording) {
       return response.writeHead(headers["x-dev-agent-manager-signature"] === "synthetic-signature" ? 204 : 403).end();
     }
     if (url === model || url === sessionModel || url === claude) {
@@ -131,7 +133,16 @@ http {
   assert.deepEqual(received.at(-1), { url: browserArtifacts, method: "PUT", authorization, bodyBytes: browserArtifactBodyLimit });
   assert.equal((await call(browserArtifacts, { method: "PUT", headers })).status, 403);
   assert.equal((await call(browserArtifacts, { method: "PUT" })).status, 401);
+  const media = { ...candidateHeaders, "content-type": "video/webm" };
+  assert.equal((await call(recording, { method: "PUT", headers: media, body: Buffer.alloc(recordingLimit) })).status, 204);
+  assert.deepEqual(received.at(-1), { url: recording, method: "PUT", authorization, bodyBytes: recordingLimit });
+  assert.equal((await call(recording, { method: "PUT", headers })).status, 403);
+  assert.equal((await call(recording, { method: "PUT" })).status, 401);
   const calls = received.length;
+  assert.equal((await call(recording, { method: "PUT", headers: media, body: Buffer.alloc(recordingLimit + 1) })).status, 413);
+  for (const url of [recording + "/other", recording.replace("receipt-fixture", "r".repeat(129))]) {
+    assert.equal((await call(url, { method: "PUT", headers: media })).status, 404);
+  }
   assert.equal((await call(gitCandidate, { headers: candidateHeaders })).status, 404);
   assert.equal((await call(gitCandidate, { method: "PUT", headers: candidateHeaders,
     body: "a".repeat(gitCandidateBodyLimit + 1) })).status, 413);
@@ -140,6 +151,7 @@ http {
     { method: "PUT", headers: candidateHeaders })).status, 404);
   for (const method of ["GET", "HEAD", "POST", "PATCH", "DELETE", "OPTIONS"]) {
     assert.equal((await call(browserArtifacts, { method, headers: browserHeaders })).status, 404);
+    assert.equal((await call(recording, { method, headers: media })).status, 404);
   }
   assert.equal((await call(browserArtifacts, { method: "PUT", headers: browserHeaders,
     body: JSON.stringify("a".repeat(browserArtifactBodyLimit - 1)) })).status, 413);
