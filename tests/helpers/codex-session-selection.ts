@@ -1,6 +1,10 @@
-import { spawn } from "node:child_process";
+import { randomBytes, randomUUID } from "node:crypto";
+import { createServer as createSecureServer } from "node:https";
+import { SessionActorChannel } from "../../apps/server/src/runtime/substrate/session-actor-channel.ts";
+import { createSessionServer, turnSelectionEnabled } from "../../docker/substrate-session/session-ingress.mjs";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, rm, stat, unlink } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, unlink } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -11,6 +15,58 @@ import { expect } from "vitest";
 import WebSocket from "ws";
 import { CodexSessionObserver } from "../../packages/runner/src/substrate/codex-session-observer.ts";
 import { responseStream } from "./codex-responses-fixture.mjs";
+
+// Exercise the production mTLS client, native HTTP listener and live CLI
+// observer together. FD3 cancellation is covered separately via the Python PTY.
+async function throughIngress(observer: CodexSessionObserver, signal: AbortSignal, turnId: string) {
+  const tlsDir = await mkdtemp(join(tmpdir(), "turn-tls-"));
+  try {
+    const keyPath = join(tlsDir, "key.pem"), crtPath = join(tlsDir, "cert.pem");
+    execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+      "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", keyPath, "-out", crtPath],
+    { stdio: "ignore", timeout: 5000 });
+    const cert = await readFile(crtPath);
+    const tls = { key: await readFile(keyPath), cert, ca: cert };
+    const binding = { sessionId: randomUUID(), actorUid: randomUUID(), generation: randomUUID(),
+      capability: randomBytes(32).toString("base64url"), actorName: "session", atespace: "test" };
+    const origin = "https://synthetic.example";
+    const ingress = createSessionServer({
+      ...binding, selection: turnSelectionEnabled(origin, { origin, turnSelectionVersion: 1 }),
+      currentRoot: () => observer.ownedRootThreadId(),
+      pty: { readLatestCompletedTurn: (deadline, expected) => observer.readLatestCompletedTurn(deadline, expected) },
+    });
+    let requests = 0;
+    const router = createSecureServer({ ...tls, requestCert: true, rejectUnauthorized: true }, (req, res) => {
+      if (req.headers["ate-target-actor"] !== "test/session") { res.writeHead(403).end(); return; }
+      requests++;
+      ingress.emit("request", req, res);
+    });
+    await once(router.listen(0, "127.0.0.1"), "listening", { signal });
+    let allowed = false, checks = 0;
+    const channel = new SessionActorChannel({
+      binding, endpoint: { origin: `https://127.0.0.1:${(router.address() as AddressInfo).port}`, tls },
+      async authorizeTurn(deadline) { deadline.throwIfAborted(); return allowed; },
+      async assertAccess(operation, deadline) {
+        deadline.throwIfAborted();
+        if (operation !== "turn" || !allowed) throw new Error("Unexpected Session operation");
+        checks++;
+      },
+    });
+    try {
+      expect(await channel.readLatestCompletedTurn(signal)).toBeUndefined();
+      allowed = true;
+      expect(await channel.readLatestCompletedTurn(AbortSignal.abort())).toBeUndefined();
+      expect(requests).toBe(0);
+      const value = await channel.readLatestCompletedTurn(signal, turnId);
+      expect({ requests, checks }).toEqual({ requests: 1, checks: 2 });
+      return value;
+    } finally {
+      channel.close();
+      router.close();
+      router.closeAllConnections();
+    }
+  } finally { await rm(tlsDir, { recursive: true, force: true }); }
+}
 
 export async function verifyCodexTurnSelection(cli: string) {
   const root = await mkdtemp(join(tmpdir(), "selection-"));
@@ -91,10 +147,13 @@ export async function verifyCodexTurnSelection(cli: string) {
     const result = await observer.readLatestCompletedTurn(signal);
     expect(result?.turnId).toBe(turn.id);
     expect(result?.preview.text === text && result.preview.answer === answer).toBe(true);
+    const projected = await throughIngress(observer, signal, turn.id);
+    expect(projected?.turnId === turn.id && projected?.threadId === thread.id &&
+      projected?.preview.text === text && projected?.preview.answer === answer).toBe(true);
     oversized = true;
     expect(await observer.readLatestCompletedTurn(signal, turn.id) === undefined).toBe(true);
     expect(await observer.snapshot(signal)).toEqual({ main: "idle", descendants: "idle" });
-    expect({ reads: selections.size, suppressed, leaked, calls }).toEqual({ reads: 2, suppressed: 2, leaked: false, calls: 1 });
+    expect({ reads: selections.size, suppressed, leaked, calls }).toEqual({ reads: 3, suppressed: 3, leaked: false, calls: 1 });
   } finally {
     observer.disconnect();
     socket?.terminate();
