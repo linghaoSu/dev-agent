@@ -23,7 +23,7 @@ import type { ReviewModelDenial } from "../runtime/substrate/review-model-bindin
 import type { NativeCodexModelAuthorization } from "../agents/codex/native-oauth-gateway.ts";
 import type { AppConfig } from "../config.ts";
 import type { ModelUpstream } from "../outbound-http.ts";
-import { observeReviewModelUsage, type ReviewModelUsage } from "../runtime/substrate/review-usage.ts";
+import { observeReviewModelUsage, type ReviewModelUsage, type ReviewUsageMiss } from "../runtime/substrate/review-usage.ts";
 import { createProxyTaskTokenRedactor } from "../proxy-task-token.ts";
 import type { AgentCredentialRecord, AgentCredentialStore } from "../store.ts";
 import { headerValue, tokensEqual } from "./operator-auth.ts";
@@ -569,12 +569,23 @@ export async function registerSubstrateCodexGateway(fastify: FastifyInstance, de
       const observeUpstream: GatewayFetcher = async (url, init) => {
         const response = await fetcher(url, init);
         const contentType = response.headers.get("content-type")?.split(";", 1)[0]?.trim();
-        if (!response.ok || !response.body || !recordUsage ||
-          (contentType !== "text/event-stream" && contentType !== "application/json")) return response;
+        if (!response.ok) return response;
+        // Only fixed categories, even for an unexpected provider response. No request bindings.
+        const miss = (reason: ReviewUsageMiss | "unbound" | "empty_body" | "content_type") =>
+          fastify.log.warn({ reason }, "Native Codex review usage not observed");
+        if (!response.body || !recordUsage ||
+          (contentType !== "text/event-stream" && contentType !== "application/json")) {
+          if (!deps.lane) miss(!recordUsage ? "unbound" : !response.body ? "empty_body" : "content_type");
+          return response;
+        }
+        let writeFailed = false;
         const observed = response.body.pipeThrough(observeReviewModelUsage(contentType === "text/event-stream", async usage => {
           try { await recordUsage(usage); }
-          catch { request.log.error("Could not record native review model token usage"); }
-        }));
+          catch {
+            if (!writeFailed) fastify.log.error({ reason: "write_failed" }, "Could not record native review model token usage");
+            writeFailed = true;
+          }
+        }, deps.lane ? undefined : miss));
         return new Response(observed, { status: response.status, statusText: response.statusText, headers: response.headers });
       };
       return forwardCodexResponses(request, reply, observeUpstream, {

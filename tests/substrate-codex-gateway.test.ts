@@ -9,8 +9,25 @@ const actorToken = "synthetic.actor.jwt";
 const bearer = "synthetic-oauth-bearer";
 const accountId = "synthetic-account";
 
+const missed = "Native Codex review usage not observed";
+const failed = "Could not record native review model token usage";
+
+function usageDiagnostics(lines: string[]) {
+  // The same sink receives Fastify request logs when the response stream closes.
+  // Only gateway usage diagnostics must be unbound. Check secrets across the entire sink.
+  const output = lines.join("");
+  for (const sensitive of ["private-data", "sensitive failure", "resp_1", actorToken, accountId, bearer, model]) {
+    expect(output).not.toContain(sensitive);
+  }
+  const diagnostics = lines.map(line => JSON.parse(line))
+    .filter(entry => entry.msg === missed || entry.msg === failed);
+  expect(JSON.stringify(diagnostics)).not.toContain("reqId");
+  return diagnostics.map(({ msg, reason }) => ({ msg, reason }));
+}
+
 async function gateway(options: { isActive?: () => Promise<boolean>; fetch?: typeof fetch; recordUsage?: (usage: ReviewModelUsage) => Promise<void> } = {}) {
-  const app = Fastify();
+  const lines: string[] = [];
+  const app = Fastify({ logger: { level: "warn", stream: { write(line: string) { lines.push(line); } } } });
   const authorize = vi.fn(async (token: string) => token === actorToken ? {
     model, authorization: { bearer, accountId }, isActive: options.isActive ?? (async () => true),
     recordUsage: options.recordUsage,
@@ -24,7 +41,7 @@ async function gateway(options: { isActive?: () => Promise<boolean>; fetch?: typ
     headers: { authorization: `Bearer ${token}`, accept: "text/event-stream", "chatgpt-account-id": "injected", "x-api-key": "injected" },
     payload,
   });
-  return { app, authorize, post, upstream };
+  return { app, authorize, post, upstream, lines };
 }
 
 describe("Substrate native OAuth Responses route", () => {
@@ -72,6 +89,44 @@ describe("Substrate native OAuth Responses route", () => {
         model, input: "hello", stream: true, store: false,
       });
     } finally { await app.close(); }
+  });
+
+  it.each([
+    ["content_type", "application/vnd.private-data", "private-data"],
+    ["invalid_json", "application/json", "private-data"],
+    ["no_terminal", "text/event-stream", "data: [DONE]\n\n"],
+    ["response_id_missing", "application/json", '{"status":"completed"}'],
+    ["response_id_format", "text/event-stream", 'data: {"type":"response.completed","response":{"id":"private-data"}}\n\n'.repeat(2)],
+    ["usage_missing", "application/json", '{"status":"completed","id":"resp_private-data"}'],
+    ["token_counts", "application/json", '{"status":"completed","id":"resp_private-data","usage":{"input_tokens":-1}}'],
+    ["total_mismatch", "application/json", '{"status":"completed","id":"resp_private-data","usage":{"input_tokens":1,"output_tokens":1,"total_tokens":3}}'],
+  ])("emits one bounded %s signal, keeping provider data out of logs and accounting", async (reason, contentType, body) => {
+    const recordUsage = vi.fn(async () => undefined);
+    const { app, post, lines } = await gateway({
+      recordUsage, fetch: async () => new Response(body, { headers: { "content-type": contentType } }),
+    });
+    try {
+      const result = await post({ model, input: "private-data" });
+      expect(result.statusCode).toBe(200);
+      expect(result.body).toBe(body);
+      expect(recordUsage).not.toHaveBeenCalled();
+      expect(usageDiagnostics(lines)).toEqual([{ msg: missed, reason }]);
+    } finally { await app.close(); }
+  });
+
+  it("does not report a missed frame when a later frame supplies usage, and bounds write failures", async () => {
+    const body = 'data: {"type":"response.completed","response":{}}\n\n' +
+      'data: {"type":"response.completed","response":{"id":"resp_1","usage":{"input_tokens":1,"output_tokens":2}}}\n\n'.repeat(2);
+    for (const fail of [true, false]) {
+      const { app, post, lines } = await gateway({
+        recordUsage: async () => { if (fail) throw new Error("sensitive failure"); },
+        fetch: async () => new Response(body, { headers: { "content-type": "text/event-stream" } }),
+      });
+      try {
+        expect((await post({ model })).body).toBe(body);
+        expect(usageDiagnostics(lines)).toEqual(fail ? [{ msg: failed, reason: "write_failed" }] : []);
+      } finally { await app.close(); }
+    }
   });
 
   it("records terminal upstream SSE usage across streamed chunks without changing the response", async () => {
