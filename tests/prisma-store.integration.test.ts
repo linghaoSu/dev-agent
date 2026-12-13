@@ -45,6 +45,8 @@ import { parseSubstrateViewHoverInput, parseSubstrateViewHoverResult, supportsGo
 import { SubstrateReviewReceipts, substrateViewRoundRunId } from "../apps/server/src/runtime/substrate/review-receipt.ts";
 import { SubstrateViewDiffReceipts } from "../apps/server/src/runtime/substrate/view-diff-receipt.ts";
 import { writeReviewModelUsage } from "../apps/server/src/runtime/substrate/review-usage.ts";
+import { createNativePlaywrightPreview } from "../apps/server/src/runtime/substrate/browser-preview.ts";
+import { nativePreviewNonceHeader } from "../apps/server/src/runtime/substrate/browser-preview-intake.ts";
 import { registerSubstrateReviewIntake, SUBSTRATE_REVIEW_AUDIENCE, substrateActorVerifier } from "../apps/server/src/runtime/substrate/review-intake.ts";
 import { substrateReviewLog } from "../apps/server/src/runtime/substrate/review-dispatch.ts";
 import { applyReviewAutoResolve, resolvedDiscussionsOfLogs } from "../apps/server/src/review-auto-resolve.ts";
@@ -1379,7 +1381,18 @@ describePrisma("Substrate approved Issue implementation stage", () => {
       actorTemplate: { atespace: "ci", name: "review-template" } });
     await runs.compareAndSet(task.id, 0, { state: "running", actorUid: actor.uid });
     const manager = generateKeyPairSync("ed25519");
-    expect(await receipts.bindManagerKey(task.id, actor, manager.publicKey.export({ format: "jwk" }).x!)).toBe("accepted");
+    const { headers, verify } = await signedReviewActor(actor);
+    const preview = createNativePlaywrightPreview(receipts.browserPreviewBinding.bind(receipts));
+    const receiver = Fastify();
+    registerSubstrateReviewIntake(receiver, receipts, verify, preview);
+    onTestFinished(() => receiver.close());
+    const endpoint = "/internal/substrate/runs/" + task.id;
+    const bound = await receiver.inject({ method: "PUT", url: endpoint + "/manager-key", headers,
+      payload: { publicKey: manager.publicKey.export({ format: "jwk" }).x! } });
+    expect(bound.statusCode).toBe(204);
+    const nonce = bound.headers[nativePreviewNonceHeader];
+    if (browser) expect(nonce).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    else expect(nonce).toBeUndefined();
     const candidate = (body: string) => {
       const bytes = Buffer.from(body);
       return { baseSha: headSha, targetSha: headSha, candidateSha: "d".repeat(40), candidateTree: "e".repeat(40),
@@ -1391,6 +1404,15 @@ describePrisma("Substrate approved Issue implementation stage", () => {
       return { rawBody, signature: sign(null, Buffer.concat([context, createHash("sha256").update(rawBody).digest()]),
         manager.privateKey).toString("base64url") };
     };
+    const liveFrame = () => preview.source.latestFrame({ taskId: task.id, runOwner: "owner", generation: task.generation ?? 1 },
+      new AbortController().signal);
+    const jpeg = Buffer.from("ffd8ffe000040000ffc0000b080002000201011100ffda000201ffd9", "hex");
+    const signed = proof({ targetSha: headSha, nonce, kind: "frame", sequence: 1,
+      policy: "preview-masked-v1", jpegBase64: jpeg.toString("base64") }, "browser-preview");
+    const putPreview = () => receiver.inject({ method: "PUT", url: endpoint + "/browser-preview",
+      headers: { ...headers, "x-dev-agent-manager-signature": signed.signature }, payload: signed.rawBody });
+    expect((await putPreview()).statusCode).toBe(browser ? 204 : 404);
+    expect((await liveFrame())?.jpeg).toEqual(browser ? jpeg : undefined);
     const movie = await readFile(new URL("./fixtures/browser-blue.webm", import.meta.url));
     const metadata = { version: 2, targetSha: headSha, recording: { bytes: movie.length,
       sha256: createHash("sha256").update(movie).digest("hex") }, operations: [
@@ -1406,6 +1428,8 @@ describePrisma("Substrate approved Issue implementation stage", () => {
     } else expect(upload).toBeUndefined();
     const original = candidate("first signed Issue candidate");
     expect(await receipts.recordGitCandidate(task.id, actor, original, proof(original))).toBe("accepted");
+    expect((await putPreview()).statusCode).toBe(404);
+    expect(await liveFrame()).toBeUndefined();
     expect(await receipts.recordBrowserArtifacts(task.id, actor, browserProof, authentic)).toBe("missing");
     const originalSaved = await receipts.gitCandidate(task.id, "owner", task.id);
     expect(originalSaved?.bundleSha256).toBe(original.bundleSha256);
