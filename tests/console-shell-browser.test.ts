@@ -343,7 +343,7 @@ it.skipIf(!chrome).each([
       const credentialFrame = frame.startsWith("credentials");
       const wideProjectFrame = frame.includes("-project-settings-") || frame.includes("-projects-");
       const narrow = frame.includes("narrow");
-      const runtime = /^(system|worker|routes|variables|version|registry|adminReview)-/.test(frame);
+      const runtime = /^(system|worker|routes|variables|version|registry|override)-/.test(frame);
       const viewport = runtime ? {
         width: frame === "system-dark" ? 1920 : 1440, height: frame === "system-dark" ? 1080 : 900,
         check: `(() => {
@@ -361,7 +361,7 @@ it.skipIf(!chrome).each([
           if (Math.abs(runner.width - worker.width)>1 || Math.abs(runner.left - worker.left)>1) return "Misaligned runtime tables";
           const pane = rect(document.querySelector(".view-scroll"));
           const part = ${JSON.stringify(frame.split("-")[0])};
-          if (["routes","variables","registry","version","adminReview"].includes(part)) {
+          if (["routes","variables","registry","version","override"].includes(part)) {
             const section = document.querySelector("#system-" + part);
             const box = rect(section), heading = rect(section.querySelector("h3"));
             const reference = rect(document.querySelector("#system-runners"));
@@ -375,7 +375,7 @@ it.skipIf(!chrome).each([
                 if (rect(action).height<32 || rect(editor).right-rect(action).right<12) return "Route action inset";
               }
             }
-            if (part==="adminReview") {
+            if (part==="override") {
               const form = section.querySelector("details[open] form");
               const action = rect(form.querySelector("[type=submit]"));
               const field = rect(form.querySelector("input:last-of-type"));

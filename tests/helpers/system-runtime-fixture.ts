@@ -94,7 +94,7 @@ async function verifyRuntime(){
   await waitFor(()=>q('#system-runners tbody th')&&runner().textContent.includes("已验证可用"),"runner state did not resolve");
   await waitFor(()=>q('#system-review [data-testid="review-view-effective"]'),"review permissions unresolved");
   if(!manager){
-    check(!q("#system-adminReview")&&!q('[aria-controls=system-adminReview]')&&!scopeRequests.length,"read-only override leaked");
+    check(!q("#system-override")&&!q('[aria-controls=system-override]')&&!scopeRequests.length,"read-only override leaked");
     check(!workers()&&!poolReads&&!q("#system-routes")&&!q("#system-variables")&&!q("#system-version")&&!q("#system-registry")&&!adminRequests.length,"leaked management controls");
     return;
   }
@@ -195,8 +195,8 @@ async function verifyRuntime(){
   cancelDelete.click();
   await waitFor(()=>!q(".admin-creds .auth-confirm"),"delete dialog did not close after cancel");
   check(bound.isConnected&&adminRequests.every(method=>method==="GET"),"cancel performed a write");
-  choose("adminReview");
-  const admin=q("#system-adminReview"), panel=admin.querySelector("details"), summary=admin.querySelector("summary");
+  choose("override");
+  const admin=q("#system-override"), panel=admin.querySelector("details"), summary=admin.querySelector("summary");
   const field=label=>admin.querySelector('input[aria-label="'+label+'"]');
   const edit=(label,value)=>{
     const control=field(label);
@@ -215,9 +215,9 @@ async function verifyRuntime(){
   await waitFor(()=>decision()&&admin.querySelector('[data-testid="review-view-timing-effective"]'),"missing group values");
   check(summary.textContent.includes("example/studio")&&admin.textContent.includes("记入审计"),"group identity or audit missing");
   checkPosition(admin);
-  await capture("adminReview-light");
+  await capture("override-light");
   await toggleTheme("dark","切换到深色主题");
-  await capture("adminReview-dark");
+  await capture("override-dark");
   admin.querySelector('[aria-label="审查视图"] [data-mode=off]').click();
   await waitFor(()=>admin.querySelector('[data-mode=off][aria-checked=true]'),"group update lost");
   admin.querySelector('[data-mode=project]').click();

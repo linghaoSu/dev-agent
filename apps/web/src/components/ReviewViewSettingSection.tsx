@@ -662,7 +662,7 @@ export function AdminScopeReviewViewSection({
   };
 
   return (
-    <section className="runtime-panel" id="system-adminReview" tabIndex={-1} data-testid="review-view-admin-scope">
+    <section className="runtime-panel" id="system-override" tabIndex={-1} data-testid="review-view-admin-scope">
       <div className="runtime-heading"><h3>按范围修改审查视图</h3></div>
       <div className="group-setting-list">
         <details className="group-editor" onToggle={event => {

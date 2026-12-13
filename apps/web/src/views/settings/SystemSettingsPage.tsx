@@ -83,7 +83,7 @@ export function SystemSettingsPage() {
   const sections = {
     runners: "Runner 状态",
     ...(canManageAgentAuth ? { workers: "Worker 占用", routes: "部署级路由", variables: "部署变量", version: "版本信息", registry: "全部凭证" } : {}),
-    defaults: "运行偏好", review: "评审设置", ...(canReviewScopes ? { adminReview: "按范围修改审查视图" } : {}),
+    defaults: "运行偏好", review: "评审设置", ...(canReviewScopes ? { override: "按范围修改审查视图" } : {}),
     ignore: "忽略规则", ...(skillRegistryEnabled ? { skills: "技能绑定" } : {}),
   };
   return (
