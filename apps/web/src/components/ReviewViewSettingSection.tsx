@@ -175,6 +175,17 @@ export function reviewViewInheritText(inherited: ReviewViewDecision): string {
   return `继承时为${inherited.enabled ? "开启" : "关闭"}（来自${reviewViewSourceText(inherited)}）`;
 }
 
+// A local override can have the same value as its parent. Keep the parent
+// visible in that case so the user knows whose settings they would follow.
+export function reviewScopeHint(settings: {
+  effective: ReviewViewDecision; inherited: ReviewViewDecision; groupPathMissing?: true;
+}, hint: string): string {
+  if (settings.groupPathMissing) return UNKNOWN_PARENT + "。" + hint;
+  const { effective, inherited } = settings;
+  return effective.enabled === inherited.enabled && reviewViewSourceText(effective) === reviewViewSourceText(inherited)
+    ? hint : reviewViewInheritText(inherited) + "。" + hint;
+}
+
 /** Why the group / project options are disabled, or null when they are not. */
 export function reviewViewLockText(lock: ReviewViewLock | null): string | null {
   switch (lock) {
@@ -496,6 +507,11 @@ export function ReviewViewScopeCard({
   const lockText = reviewViewLockText(settings?.lock ?? null);
   const timingDisabledText = reviewViewTimingDisabledText(settings);
   const missing = settings?.scope === "project" && settings.groupPathMissing;
+  const inherited = settings?.inheritedTiming;
+  const effective = settings?.effectiveTiming;
+  const sameTiming = inherited && effective && inherited.timing === effective.timing &&
+    reviewViewTimingSourceText(inherited) === reviewViewTimingSourceText(effective);
+  const timingHint = missing ? UNKNOWN_PARENT : inherited && !sameTiming ? reviewViewTimingInheritText(inherited) : null;
 
   return (
     <section className="settings-section" data-testid="review-view-setting">
@@ -510,7 +526,7 @@ export function ReviewViewScopeCard({
       <div className="settings-card review-view-setting-card">
         {inline !== "timing" && <div className="pref-row">
           <div className="pref-label">
-            <strong>{isProject ? "本项目" : "本群组"}</strong>
+            {!inline && <strong>{isProject ? "本项目" : "本群组"}</strong>}
             <span>{REVIEW_VIEW_SWITCH_HINT}</span>
           </div>
           <ReviewViewModeControl
@@ -524,8 +540,8 @@ export function ReviewViewScopeCard({
         {inline !== "timing" && settings ? (
           <div className="pref-row review-view-effective" data-testid="review-view-effective">
             <div className="pref-label">
-              <strong>{unresolvedInheritance(settings) ? UNKNOWN_EFFECTIVE : reviewViewEffectiveText(settings.effective, self)}</strong>
-              <span>{missing ? UNKNOWN_PARENT : reviewViewInheritText(settings.inherited)}。{REVIEW_VIEW_SCOPE_HINT}</span>
+              {!inline && <strong>{unresolvedInheritance(settings) ? UNKNOWN_EFFECTIVE : reviewViewEffectiveText(settings.effective, self)}</strong>}
+              <span>{reviewScopeHint(settings, REVIEW_VIEW_SCOPE_HINT)}</span>
             </div>
           </div>
         ) : null}
@@ -533,7 +549,7 @@ export function ReviewViewScopeCard({
           <>
             <div className="pref-row" data-testid="review-view-timing">
               <div className="pref-label">
-                <strong>生成时机</strong>
+                {!inline && <strong>生成时机</strong>}
                 <span>{timingDisabledText ?? REVIEW_VIEW_TIMING_HINT}</span>
               </div>
               <ReviewViewModeControl
@@ -544,11 +560,11 @@ export function ReviewViewScopeCard({
                 value={settings.timing}
               />
             </div>
-            {settings.effectiveTiming && settings.inheritedTiming ? (
+            {effective && inherited && (!inline || timingHint) ? (
               <div className="pref-row review-view-effective" data-testid="review-view-timing-effective">
                 <div className="pref-label">
-                  <strong>{missing && settings.timing === "inherit" ? UNKNOWN_EFFECTIVE : reviewViewTimingEffectiveText(settings.effectiveTiming, self)}</strong>
-                  <span>{missing ? UNKNOWN_PARENT : reviewViewTimingInheritText(settings.inheritedTiming)}。</span>
+                  {!inline && <strong>{missing && settings.timing === "inherit" ? UNKNOWN_EFFECTIVE : reviewViewTimingEffectiveText(effective, self)}</strong>}
+                  {timingHint && <span>{timingHint}。</span>}
                 </div>
               </div>
             ) : null}

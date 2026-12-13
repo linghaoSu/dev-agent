@@ -399,6 +399,14 @@ it.skipIf(!chrome).each([
               const field = rect(form.querySelector("input:last-of-type"));
               if (field.left-box.left<12 || box.right-action.right<12 || action.left-field.right<8 ||
                   action.bottom>pane.bottom || action.top<heading.bottom+12) return "Scope editor action spacing";
+              const scroller = document.querySelector(".view-scroll");
+              const remaining = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+              const inset = parseFloat(getComputedStyle(section).scrollMarginTop) || 0;
+              if (box.top > pane.top + inset + 1 && remaining > 1) return "Scope navigation stopped before the target";
+              if (section.textContent.includes("继承时为") || !section.textContent.includes("当前生效：开启") ||
+                  !section.textContent.includes("生成时机：打开时生成")) return "Missing or repeated inherited settings";
+              return {measurements:{width:innerWidth,height:innerHeight,sectionLeft:box.left,sectionWidth:box.width,
+                headingTop:heading.top,sectionTop:box.top,paneTop:pane.top,inset,remaining}};
             }
             if (part==="version") {
               const copy=rect(section.querySelector('[data-testid="version-info-copy"]'));
