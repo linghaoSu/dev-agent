@@ -46,10 +46,20 @@ const runtimeResponses={
   },
 };
 let poolReads=0;
+let releaseRoutes;
+const routesReady = new Promise(resolve => { releaseRoutes=resolve; });
+const routeBindings = [[0,"codex"],[3,"claude"],[4,"opencode"],[1,"claude"]].map(([index,runnerAgent]) => ({
+  ...inventory[index], runnerAgent, credentialId:inventory[index].id, id:"route-"+runnerAgent+"-"+index,
+  targetKind:"system", boundAt:observedAt, effective:index!==1, revision:"demo-revision-"+index
+}));
 const adminRequests=[];
 const stopRequests=[];
 function runtimeResponse(path,options){
   if(path===versionPath||path.startsWith(adminPath))adminRequests.push(options?.method||"GET");
+  if(path==="/api/system/credential-bindings"){
+    adminRequests.push(options?.method||"GET");
+    return (lifecycle?Promise.resolve():routesReady).then(()=>Response.json({bindings:routeBindings,canUnbindOthers:true}));
+  }
   if(path===poolPath)poolReads++;
   if(path===poolPath+"/stop"){
     stopRequests.push({method:options.method,...JSON.parse(options.body)});
@@ -94,6 +104,21 @@ async function verifyRuntime(){
   q("#runner-claude .runtime-line .btn:last-child").click();
   check(document.activeElement===q("#system-routes"),"runner link lost focus");
   checkPosition(q("#system-routes"));
+  check(!q("#system-routes select"),"credential selector opened before the response");
+  const checkRoute=async (agent,value)=>{
+    const field=()=>q('#system-routes [data-testid="runner-credential-'+agent+'"]');
+    await waitFor(()=>field()&&document.activeElement===field(),"route did not focus "+agent);
+    check(field().value==="binding:route-"+agent+"-"+value&&q("#system-routes [value='']").disabled===false,"lost binding or clear action");
+    check(q(".system-rail [aria-current=location]").getAttribute("aria-controls")==="system-routes"&&
+      document.querySelectorAll("#system-routes details[open]").length===1,"incorrect active section or multiple open routes");
+    checkPosition(q("#system-routes"));
+  };
+  releaseRoutes();
+  await checkRoute("claude",3);
+  choose("runners");
+  q("#runner-claude .runtime-line .btn:last-child").click();
+  await checkRoute("claude",3);
+  await capture("routes-dark");
   open("runner-claude").click();
   await waitFor(()=>q("#runner-claude").hidden,"runner details still open");
   choose("workers");
@@ -114,6 +139,11 @@ async function verifyRuntime(){
   document.activeElement?.blur();
   q(".view-scroll").scrollTop=0;
   await capture("system-light");
+  open("runner-codex").click();
+  await waitFor(()=>!q("#runner-codex").hidden,"Codex details did not reopen");
+  q("#runner-codex .runtime-line .btn:last-child").click();
+  await checkRoute("codex",0);
+  await capture("routes-light");
   choose("variables");
   const variables=q("#system-variables details");
   check(!variables.open,"variables opened by default");

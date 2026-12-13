@@ -93,6 +93,7 @@ export function CredentialBindingsSection({
   currentUserId,
   defaultAgent,
   focusRequest,
+  routeRequest,
   initialCanUnbindOthers = false,
   refreshToken = 0,
   initialBindings,
@@ -108,6 +109,7 @@ export function CredentialBindingsSection({
   currentUserId?: number;
   defaultAgent?: RunnerAgent | undefined;
   focusRequest?: string | undefined;
+  routeRequest?: { agent: RunnerAgent } | undefined;
   /** Ready-data companion for static rendering in tests; live requests replace it. */
   initialCanUnbindOthers?: boolean;
   refreshToken?: number;
@@ -184,6 +186,23 @@ export function CredentialBindingsSection({
     opened.current = focusRequest;
     active[1]("credential." + defaultAgent);
   }, [active, target.kind, focusRequest, defaultAgent, bindingsLoading, bindingsError]);
+
+  // Runner details may arrive while the list is loading. Honour each jump
+  // once, including a repeat visit to an already expanded credential.
+  const visited = useRef<typeof routeRequest>();
+  useEffect(() => {
+    if (!routeRequest || routeRequest === visited.current || target.kind !== "system") return;
+    if (bindingsLoading || bindingsError || busy || confirming || clearing || mapping) return;
+    visited.current = routeRequest;
+    const key = "credential." + routeRequest.agent;
+    if (systemField[0] === key) {
+      section.current?.querySelector("select")?.focus({ preventScroll: true });
+    } else {
+      setSuccess(null);
+      setError(null);
+      systemField[1](key);
+    }
+  }, [routeRequest, systemField, target.kind, bindingsLoading, bindingsError, busy, confirming, clearing, mapping]);
 
   const clearDeployment = async ({ runner, rows }: DeploymentClear) => {
     if (target.kind !== "system" || busy || !canUnbindOthers || bindingsLoading || bindingsError) return;
@@ -517,8 +536,8 @@ export function CredentialBindingsSection({
   const rows = !bindingsLoading && !bindingsError && (
     <div className="group-setting-list credential-route-list">{RUNNER_AGENTS.map(route)}</div>
   );
-  return <div ref={section} className="runner-routes" data-testid="credential-bindings">
-    {system && <div className="binding-head"><strong>{heading}</strong><span>{targetLabel}</span></div>}
+  return <div ref={section} className="runner-routes" data-testid="credential-bindings" role="group"
+    aria-label={heading + " · " + targetLabel}>
     {hint && <p className="binding-hint">{hint}</p>}
     {project && !defaultAgent && <p className="binding-hint">默认 Agent 未确认</p>}
     {bindingsError ? (

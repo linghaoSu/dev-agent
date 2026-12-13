@@ -343,7 +343,7 @@ it.skipIf(!chrome).each([
       const credentialFrame = frame.startsWith("credentials");
       const wideProjectFrame = frame.includes("-project-settings-") || frame.includes("-projects-");
       const narrow = frame.includes("narrow");
-      const runtime = /^(system|worker|variables|version|registry)-/.test(frame);
+      const runtime = /^(system|worker|routes|variables|version|registry)-/.test(frame);
       const viewport = runtime ? {
         width: frame === "system-dark" ? 1920 : 1440, height: frame === "system-dark" ? 1080 : 900,
         check: `(() => {
@@ -361,13 +361,20 @@ it.skipIf(!chrome).each([
           if (Math.abs(runner.width - worker.width)>1 || Math.abs(runner.left - worker.left)>1) return "Misaligned runtime tables";
           const pane = rect(document.querySelector(".view-scroll"));
           const part = ${JSON.stringify(frame.split("-")[0])};
-          if (["variables","registry","version"].includes(part)) {
+          if (["routes","variables","registry","version"].includes(part)) {
             const section = document.querySelector("#system-" + part);
             const box = rect(section), heading = rect(section.querySelector("h3"));
             const reference = rect(document.querySelector("#system-runners"));
             if (window.scrollY || heading.top < pane.top-1 || heading.bottom > pane.bottom ||
                 Math.abs(box.left-reference.left)>1 || Math.abs(box.width-reference.width)>1 || section.scrollWidth > section.clientWidth+1)
               return "Diagnostics heading offscreen or misaligned: " + part;
+            if (part==="routes") {
+              const editor=section.querySelector("details[open] .runner-route");
+              if (!editor || rect(editor).top < pane.top || rect(editor).bottom > pane.bottom) return "Route editor outside viewport";
+              for (const action of editor.querySelectorAll("button,a")) {
+                if (rect(action).height<32 || rect(editor).right-rect(action).right<12) return "Route action inset";
+              }
+            }
             if (part==="version") {
               const copy=rect(section.querySelector('[data-testid="version-info-copy"]'));
               if (Math.abs(copy.right-box.right)>1 || Math.abs(copy.top+copy.height/2-heading.top-heading.height/2)>1)

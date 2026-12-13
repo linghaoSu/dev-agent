@@ -1,6 +1,7 @@
 import { Fragment, useState } from "react";
 import { copyText } from "../lib/clipboard.ts";
 import {
+  type AgentName,
   type AuthSourceEntry,
   type AuthSourcesOverview,
   type RunnerStatusResponse,
@@ -30,12 +31,12 @@ export const deploymentVariables = [
  */
 export function RunnerSection({
   authSources,
-  canManage,
+  onOpenRoute,
   error,
   overview,
 }: {
   authSources: AuthSourcesOverview | null;
-  canManage: boolean;
+  onOpenRoute: ((agent: AgentName) => void) | undefined;
   error: string | null;
   overview: RunnerStatusResponse | null;
 }) {
@@ -84,7 +85,7 @@ export function RunnerSection({
               </button></td>
             </tr>
             <tr id={"runner-" + runner.id} hidden={!open}><td colSpan={6}>
-              {open && <RunnerImage key={image} image={image} canManage={canManage} />}
+              {open && <RunnerImage key={image} image={image} onRoute={onOpenRoute && (() => onOpenRoute(runner.id))} />}
             </td></tr>
           </Fragment>;
         })}</tbody>
@@ -107,13 +108,13 @@ export function focusSystemSection(id: string) {
   pane.scrollTop += section.getBoundingClientRect().top - pane.getBoundingClientRect().top - margin;
 }
 
-function RunnerImage({ image, canManage }: { image: string; canManage: boolean }) {
+function RunnerImage({ image, onRoute }: { image: string; onRoute: (() => void) | undefined }) {
   const [feedback, setFeedback] = useState("");
   return <div className="runtime-line">
     <div><small>完整镜像引用</small><code>{image || "部署未上报镜像"}</code></div>
     <span role="status">{feedback}</span>
     {image && <button type="button" className="btn" onClick={() => void copyText(image).then(ok => setFeedback(ok ? "已复制" : "复制失败，请手动选择"))}>复制</button>}
-    {canManage && <button type="button" className="btn" onClick={() => focusSystemSection("routes")}>查看部署级路由</button>}
+    {onRoute && <button type="button" className="btn" onClick={onRoute}>查看部署级路由</button>}
   </div>;
 }
 

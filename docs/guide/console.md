@@ -238,7 +238,7 @@ The project’s **设置** tab shows one row per Runner under **凭证**. The fi
 
 ### System
 
-Open **更多 → 系统管理** (administrators) or **更多 → 部署状态** (other signed-in users). The Runner table shows each Agent’s state, pending and active task count, CLI version and credential status. The default Agent includes the source when available. Select **详情** to inspect and copy the complete image reference. A dash means the value was unavailable. Administrators can jump to deployment routes, deployment variables and the credential inventory. See the [operations handbook](../operations/deploy.md).
+Open **更多 → 系统管理** (administrators) or **更多 → 部署状态** (other signed-in users). The Runner table shows each Agent’s state, pending and active task count, CLI version and credential status. The default Agent includes the source when available. Select **详情** to inspect and copy the complete image reference. A dash means the value was unavailable. Administrators can select **查看部署级路由** in the details to expand that Runner’s credential selector without changing it. The section links also lead to deployment variables and the credential inventory. See the [operations handbook](../operations/deploy.md).
 
 Administrators can expand **部署变量** to check variable names and the signed-in account. Variable values stay private. **全部凭证** lists each credential's owner, method, verification status and any system fallback role. Select **使用历史** to view activity. Review the impact on bindings and active tasks before confirming or cancelling deletion.
 
