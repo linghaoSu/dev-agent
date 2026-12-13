@@ -7,7 +7,7 @@ import { responseStream } from "../../tests/helpers/codex-responses-fixture.mjs"
 const scenario = process.argv[2];
 const method = scenario.startsWith("oauth") ? "oauth" : "apikey";
 const model = method === "oauth" ? "gpt-6.2-sol" : "fixture-api-key";
-const completes = method === scenario || scenario === "oauth-delayed-input";
+const completes = method === scenario || scenario === "oauth-delayed-input" || scenario === "oauth-normalized";
 const prompt = "Standalone synthetic evidence. Characters remain literal: \`$HOME\` ; &&";
 const answer = "Answer from the isolated fixture.";
 const actorUid = "baf1e8f8-64c8-44d1-9f82-d4a3db0fa076";
@@ -49,6 +49,9 @@ createServer({ key: readFileSync("/fixtures/key.pem"), cert: readFileSync("/fixt
       assert.equal(++responses, 1);
       assert.deepEqual(JSON.parse(body), { model, input: prompt, store: false });
       if (method === "oauth") {
+        if (scenario === "oauth-normalized") {
+          return reply.writeHead(200, { "Content-Type": "text/event-stream" }).end(readFileSync("/fixtures/normalized-sse"));
+        }
         const raw = scenario === "oauth-tool-call" ? toolCallStream() : responseStream(answer, model);
         const points = scenario === "oauth-incomplete" ? raw.split("\n\n").slice(0, 3).join("\n\n") + "\n\n" : raw;
         return reply.writeHead(200, { "Content-Type": "text/event-stream" }).end(points);
