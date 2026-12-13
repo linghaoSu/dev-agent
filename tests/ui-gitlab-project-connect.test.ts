@@ -338,14 +338,14 @@ describe("project connect source contract", () => {
     expect(sectionSource).toContain("disconnectProjects([item.id])");
     // Exact copy from the spec; names what is deleted and what is not touched.
     expect(sectionSource).toContain("将删除 CI Agent 的 Webhook，并移除机器人");
-    expect(sectionSource).toContain("的直接成员身份（继承的 group 权限不会改动）。该项目上正在运行的任务不受影响，但之后不再接收事件。");
+    expect(sectionSource).toContain("的直接成员身份（继承的群组权限不会改动）。该项目上正在运行的任务不受影响，但之后不再接收事件。");
     expect(sectionSource).toContain("item.status === \"configured\" || item.status === \"partial\" ? (");
     // Row refresh is a real re-probe, not a local guess.
     expect(sectionSource).toContain("const [fresh] = await probeStatuses([candidate]);");
     // Per-step outcome lines and audit naming for the disconnect action.
     expect(sectionSource).toContain("\"repo_disconnect\"");
     expect(sectionSource).toContain("inherited_skipped");
-    expect(sectionSource).toContain("的权限来自 group 继承，未改动");
+    expect(sectionSource).toContain("的权限继承自群组，未改动");
   });
 
   it("renders per-project step lines and offers a retry limited to failed projects", () => {
@@ -429,8 +429,8 @@ describe("project connect source contract", () => {
   });
 
   it("is mounted in the project management directory", () => {
-    expect(projectPageSource).toContain("<h2>仓库接入</h2>");
-    expect(projectPageSource).toContain("<h3>GitLab 仓库接入</h3>");
+    expect(projectPageSource).toContain('<h3 id="connection-title">仓库接入</h3>');
+    expect(projectPageSource).toContain('aria-labelledby="connection-title"');
     expect(projectPageSource).toContain("<ProjectConnectSection onSummary={setRepoSummary} {...(gitlabUserId !== undefined ? { gitlabUserId } : {})} />");
     expect(appComponentSource).toContain('path="/projects/manage" element={<ProjectManagement');
     for (const selector of [".repo-card", ".repo-table", ".st.connected", ".st.partial", ".st.unknown", ".repo-step", ".rc-list", ".sc-fold", ".repo-pager", ".repo-scan-progress"]) {

@@ -144,7 +144,7 @@ function disconnectStepsFor(result: ProjectDisconnectResult, botUsername: string
       : member.action === "not_found"
         ? { k: "成员", tone: "skip", text: `${bot} 不是该项目的直接成员，无需移除` }
         : member.action === "inherited_skipped"
-          ? { k: "成员", tone: "skip", text: `${bot} 的权限来自 group 继承，未改动` }
+          ? { k: "成员", tone: "skip", text: `${bot} 的权限继承自群组，未改动` }
           : member.action === "failed"
             ? { k: "成员", tone: "bad", text: member.error ?? "移除机器人失败" }
             : { k: "成员", tone: "skip", text: "未执行" },
@@ -451,6 +451,7 @@ export function ProjectConnectSection({
   const [connectConfig, setConnectConfig] = useState<ProjectConnectConfig | null>(null);
   const [configError, setConfigError] = useState<ProjectConnectApiError | Error | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const connectedRef = useRef<HTMLDetailsElement>(null);
   const matchRef = useRef<HTMLButtonElement>(null);
   const retryRef = useRef<HTMLButtonElement>(null);
   const connectRef = useRef<HTMLButtonElement>(null);
@@ -857,7 +858,7 @@ export function ProjectConnectSection({
     }
   };
 
-  /** 扫描已接入: candidates(`*`) then connect-status in PAGE_SIZE batches; stoppable, never persisted. */
+  /** 扫描已接入: candidates(`*`) then connect-status in PAGE_SIZE batches, with per-user session results. */
   const startScan = useCallback(async () => {
     if (!previewGate.current.begin()) return;
     const seq = ++scanSeq.current;
@@ -931,7 +932,7 @@ export function ProjectConnectSection({
     <>
       <div aria-busy={loading || undefined} className="settings-card repo-card">
         <div className="repo-bar">
-          <label className={picker ? "sr-only" : "repo-label"} htmlFor="repo-pattern">
+          <label className="sr-only" htmlFor="repo-pattern">
             搜索项目<span className="sr-only">：项目名、命名空间、路径、URL、ID 或通配符</span>
           </label>
           {picker && <Search aria-hidden="true" className="repo-search-icon" size={14} />}
@@ -972,12 +973,20 @@ export function ProjectConnectSection({
             type={picker ? "search" : "text"}
             value={pattern}
           />
-          {!picker && <button className="btn" disabled={!pattern.trim() || loading || previewBusy || running || cooling} onClick={() => load(pattern)} ref={matchRef} type="button">
+          {!picker && <button className="btn btn-primary" disabled={!pattern.trim() || loading || previewBusy || running || cooling} onClick={() => load(pattern)} ref={matchRef} type="button">
             搜索
           </button>}
+          {!picker && <button className="btn" type="button" onClick={() => {
+            const fold = connectedRef.current;
+            if (!fold) return;
+            fold.open = true;
+            fold.querySelector("summary")?.focus({ preventScroll: true });
+            fold.scrollIntoView({ block: "nearest" });
+          }}>查看已接入</button>}
         </div>
         <p className={picker && (showSearchPrompt || candidates || otherError || loading) ? "sr-only" : "sc-hint repo-hint"} id="repo-hint">
-          仅搜索你有权配置且未归档的项目。支持关键词、完整路径、项目 URL、数字 ID 和通配符 *。只检测当前页的状态。
+          {picker ? "仅搜索你有权配置且未归档的项目。支持关键词、完整路径、项目 URL、数字 ID 和通配符 *。只检测当前页的状态。"
+            : "只搜索你拥有 Maintainer 或 Owner 权限且未归档的项目，只检测当前页。接入时会添加机器人（Developer）并创建或修复 Webhook。通配符仅用于本次筛选。"}
         </p>
         {cooling && <p className="sc-hint repo-hint" role="status">GitLab 限流，等待结束后可以重试。</p>}
         {inputError ? <p className="sc-err repo-err" id="repo-err" role="alert">{inputError}</p> : null}
@@ -1203,7 +1212,7 @@ export function ProjectConnectSection({
       </div>
 
       {!picker && <>
-      <details className="sc-fold repo-connected">
+      <details className="sc-fold repo-connected" ref={connectedRef}>
         <summary>
           已接入的仓库
           <span className="sc-fold-sum">
@@ -1254,7 +1263,7 @@ export function ProjectConnectSection({
           ) : null}
           <ul aria-label="已接入的仓库" className="repo-conn-list">
             {!scan ? (
-              <li className="repo-conn-empty">不会自动扫描。点击「扫描已接入」会列出你可配置的全部项目，并按每 {PAGE_SIZE} 个一批检测状态；结果不保存，离开页面即丢。</li>
+              <li className="repo-conn-empty">点击「扫描已接入」后，每批检查 {PAGE_SIZE} 个可配置的项目。扫描完成或停止后，本次登录可查看结果。</li>
             ) : null}
             {scan && (scan.phase === "done" || scan.phase === "stopped") && scannedConnected.length === 0 ? (
               <li className="repo-conn-empty">{scan.checked === 0 ? "没有可配置的项目。" : "已检查的项目中没有已接入的仓库。匹配后勾选项目即可接入。"}</li>
@@ -1332,7 +1341,7 @@ export function ProjectConnectSection({
             <li>通配符：只在本次匹配时展开；确认后仅发送项目 ID，不保存模式，新建仓库不会自动接入。</li>
             <li>检测：状态按页懒加载（每页 {PAGE_SIZE} 个一次请求）并缓存；某项检测失败不影响其他项，可行内「重试」。</li>
             <li>失败：按项目列出原因，可「仅重试失败项目」；重复接入是幂等的。</li>
-            <li>解除接入：删除 CI Agent 的 Webhook 并移除机器人的直接成员身份；group 继承的权限不改动，运行中的任务不受影响。</li>
+            <li>解除接入：删除 CI Agent 的 Webhook 并移除机器人的直接成员身份。继承的群组权限不改动，运行中的任务不受影响。</li>
             <li>审计：每个项目写入一条 <span className="mono">repo_connect</span> / <span className="mono">repo_disconnect</span> 记录，不包含 secret。</li>
           </ul>
         </div>
@@ -1678,7 +1687,7 @@ function DisconnectConfirmDialog({
         </header>
         <div className="skill-dialog-body">
           <p className="dlg-text">
-            将删除 CI Agent 的 Webhook，并移除机器人{botUsername ? <> <b>@{botUsername}</b></> : null} 的直接成员身份（继承的 group 权限不会改动）。该项目上正在运行的任务不受影响，但之后不再接收事件。
+            将删除 CI Agent 的 Webhook，并移除机器人{botUsername ? <> <b>@{botUsername}</b></> : null} 的直接成员身份（继承的群组权限不会改动）。该项目上正在运行的任务不受影响，但之后不再接收事件。
           </p>
           <ul aria-label="将解除接入的项目" className="rc-list">
             <li>

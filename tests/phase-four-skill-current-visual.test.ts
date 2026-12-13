@@ -348,9 +348,9 @@ async function waitFor(check, description) {
         const picker = find(".target-picker .target-filter");
         await waitFor(() => !picker.disabled, "Project switcher did not load");
         picker.focus();
-        const other = () => byText('.target-picker [role="option"]', ${JSON.stringify(feAgent.path)});
+        const other = () => find('.scope-results [aria-label="项目设置 ' + ${JSON.stringify(feAgent.path)} + '"]');
         await waitFor(other, "The alternative project was not offered");
-        other().dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+        other().click();
         await waitFor(() => location.pathname === "/profile/42/settings" &&
           find('[data-skill-slot="fix"] [data-testid="skill-binding-fix"]')?.value === "fe-review:vue-fix", "Project switch lost the selected binding");
         if (location.hash || new URLSearchParams(location.search).has("slot") || find(reviewSelector)) {

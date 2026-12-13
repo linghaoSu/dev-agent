@@ -17,12 +17,14 @@ export function focusSettingsSection(id: string) {
 }
 
 export function ScopeSections({ scope, skills, subgroups, children }: {
-  scope: "group" | "project"; skills: boolean; subgroups?: boolean; children: ReactNode;
+  scope: "group" | "project" | "directory"; skills: boolean; subgroups?: boolean; children: ReactNode;
 }) {
   const project = scope === "project";
+  const directory = scope === "directory";
   const { hash, key } = useLocation();
-  const [active, setActive] = useState("defaults");
-  const items = {
+  const first = directory ? "scope-directory" : "defaults";
+  const [active, setActive] = useState(first);
+  const items = directory ? { "scope-directory": "切换范围", "project-connection": "仓库接入" } : {
     defaults: project ? "运行偏好" : "默认行为",
     credentials: "凭证",
     "review-settings": "评审设置",
@@ -34,17 +36,19 @@ export function ScopeSections({ scope, skills, subgroups, children }: {
   };
   // Keep bookmarks and return links intact. Local jumps only move focus.
   useEffect(() => {
-    if (hash === "#credentials" || hash === "#ignore-rules" || (skills && hash === "#skill-binding")) {
+    if (directory) {
+      if (hash === "#project-connection") focusSettingsSection("project-connection");
+    } else if (hash === "#credentials" || hash === "#ignore-rules" || (skills && hash === "#skill-binding")) {
       focusSettingsSection(hash.slice(1));
     }
-  }, [hash, key, skills]);
+  }, [directory, hash, key, skills]);
   return <div className="scope-layout">
-    <nav className="scope-rail" aria-label={project ? "项目设置分区" : "群组设置分区"}>
+    <nav className="scope-rail" aria-label={directory ? "项目管理分区" : project ? "项目设置分区" : "群组设置分区"}>
       {Object.entries(items).map(([id, label]) => <button key={id} type="button" aria-controls={id}
-        aria-current={(active in items ? active : "defaults") === id ? "location" : undefined}
+        aria-current={(active in items ? active : first) === id ? "location" : undefined}
         onClick={() => focusSettingsSection(id)}>{label}</button>)}
     </nav>
-    <div className="group-settings scope-sections" onFocusCapture={event => {
+    <div className={directory ? "scope-sections" : "group-settings scope-sections"} onFocusCapture={event => {
       const target = event.target.closest(".scope-sections > [id]");
       if (target) setActive(target.id);
     }}>{children}</div>

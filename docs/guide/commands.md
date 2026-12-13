@@ -209,7 +209,7 @@ On Docker, when the webhook or GitLab verifies the comment, redelivery reuses th
 The `/skill` command was removed; `/skill …` in a comment is ignored. Skills are managed in the console:
 
 1. Register a skill repository on the 技能包 page and sync it.
-2. In 设置 → 项目设置 → 槽位技能, pick a skill for the review / fix / plan slots.
+2. Open **项目 → 管理项目与群组**, select the project or group, then choose a skill for each review, fix or plan slot.
 
 Slots with no bound skill use the built-in generic methodology. See [Skill packages](console.md#skill-packages).
 
