@@ -530,7 +530,7 @@ export function App() {
   }, [selectedId]);
 
   usePolling({
-    enabled: Boolean(auth && selectedId && (!visibleDetail || !isTaskDetailStable(visibleDetail.task))),
+    enabled: Boolean(auth && selectedId && (!visibleDetail || !isTaskDetailStable(visibleDetail.task) || visibleDetail.browserRecordingPending)),
     intervalMs: 5_000,
     load: loadDetail,
     onData: setDetail,

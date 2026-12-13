@@ -1,4 +1,4 @@
-import { reserveBrowserSeal } from "./runtime/substrate/browser-seal.ts";
+import { cancelledUpload, reserveBrowserSeal } from "./runtime/substrate/browser-seal.ts";
 import { CATALOG_INTERNAL_TRIGGERS, CONNECTED_RECEIPT_PATTERN, DISCONNECTED_RECEIPT_PATTERN, connectedProject } from "./project-catalog.ts";
 import type { ConnectedProject } from "@ci-agent/shared";
 import { randomUUID } from "node:crypto";
@@ -1569,6 +1569,17 @@ export class PrismaTaskStore implements TaskStore {
   async findTaskByDedupeKey(dedupeKey: string): Promise<Task | undefined> {
     const row = await this.prisma.task.findFirst({ where: { dedupeKey }, orderBy: { createdAt: "desc" } });
     return row ? taskFromRow(row) : undefined;
+  }
+
+  async isBrowserRecordingPending(taskId: string): Promise<boolean> {
+    const rows = await this.prisma.$queryRaw<{ pending: boolean }[]>(Prisma.sql`
+      SELECT true AS pending FROM "Task" task
+      JOIN "SubstrateReviewReceipt" receipt ON receipt."runId" = task."substrateReviewRunId"
+        AND receipt."taskId" = task.id AND receipt."targetSha" = task."headSha"
+      JOIN "SubstrateActorRun" run ON run."runId" = receipt."runId"
+        AND run."taskId" = task.id AND run."targetSha" = task."headSha"
+      WHERE task.id = ${taskId} AND ${cancelledUpload}`);
+    return rows.length > 0;
   }
 
   async getTask(id: string): Promise<Task | undefined> {

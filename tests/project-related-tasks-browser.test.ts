@@ -251,6 +251,7 @@ const plan = {
 let detailUnavailable = false;
 let queueUnavailable = false;
 let runningDetailReads = 0;
+let recordingState;
 let scopeScenario;
 const headReads = [];
 window.fetch = (input, options) => {
@@ -302,6 +303,12 @@ window.fetch = (input, options) => {
     const task = [recent, older, issueRun, nested, comparison, ...gallery.flat(), galleryView, galleryCompare].find((item) => url.pathname.endsWith("/" + item.id));
     if (task === galleryRunning) {
       runningDetailReads += 1;
+      if (recordingState) {
+        const cancelled = { ...task, status: "CANCELLED", trigger: "ISSUE_PLAN_APPROVED_IMPLEMENTATION", agent: "codex" };
+        return Promise.resolve(Response.json({ task: cancelled, logs: [], ...(recordingState === "pending"
+          ? { browserRecordingPending: true }
+          : { browserArtifacts: { available: true, operations: [{ action: "open", status: "ok" }] } }) }));
+      }
       if (detailUnavailable) return Promise.resolve(new Response(null, { status: 503 }));
     }
     if (task === galleryReview) {
@@ -623,6 +630,21 @@ try {
   refreshDetailPoll();
   await waitFor(() => runningDetailReads > beforeSuccess, "Recovered task detail stopped refreshing");
   const queueErrorPreserved = notice() === "Fixture queue temporarily unavailable";
+  // The task becomes terminal before its final signed recording is committed.
+  // Resume the existing poller without navigating or pressing Refresh.
+  recordingState = "pending";
+  refreshDetailPoll();
+  await waitFor(() => !document.querySelector('.detail-toolbar [aria-label="取消"]') &&
+    document.querySelector("#task-detail-tab-recording"), "Cancelled Issue detail was not applied");
+  if (document.querySelector("#task-detail-tab-recording .tab-dot")) throw new Error("Premature recording indication");
+  recordingState = "ready";
+  refreshDetailPoll();
+  await waitFor(() => document.querySelector("#task-detail-tab-recording .tab-dot"), "Late recording did not reach the selected task");
+  const finalReads = runningDetailReads;
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  refreshDetailPoll();
+  if (runningDetailReads !== finalReads) throw new Error("Settled recording kept polling");
+  recordingState = undefined;
   document.querySelector(".task-mobile-return").click();
   queueUnavailable = false;
   const go = (search = "") => {
