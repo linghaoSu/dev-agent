@@ -95,6 +95,8 @@ export async function runEvidenceCli(binding, send, signal) {
     const [executable, ...args] = buildCodexEvidenceCommand({
       executable: "/usr/local/bin/codex", workspace,
       gatewayOverrides: [
+        // The bundled Sol catalog equips the CLI with built-in tools even when the runtime flags disable shell and MCP.
+        'model_catalog_json="/opt/ci-agent/private-question/model-catalog.json"',
         "model_provider=" + JSON.stringify(provider), settings + 'name="Private evidence"',
         settings + "base_url=" + JSON.stringify(url), settings + 'wire_api="responses"',
         settings + 'env_key="CODEX_API_KEY"', settings + "requires_openai_auth=false",
