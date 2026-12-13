@@ -10072,6 +10072,7 @@ button.slot-summary:focus-visible { outline-offset: -3px; }
 .slot-editor .skill-package-link:hover { background: var(--surface-3); border-radius: 6px; }
 .skill-binding-section :is(.btn, .segmented button, .skill-package-link) { min-height: 32px; padding: 6px 12px; }
 .skill-binding-section .run-pref-actions { padding: 12px 16px; gap: 8px; flex-wrap: wrap; }
+.skill-binding-section .slot-editor > .run-pref-actions { padding: 12px 0 0; background: transparent; }
 .skill-binding-section .run-pref-actions .run-pref-state { flex: 1; }
 .skill-binding-section .run-pref-field pre {
   max-width: 100%;

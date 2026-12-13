@@ -134,12 +134,27 @@ const open = async role => {
   await waitFor(() => query("#slot-body-" + role)?.checkVisibility() &&
     all(".slot-editor").filter(el => el.checkVisibility()).length === 1, role + " did not open exclusively");
 };
+const checkScopeActions = role => {
+  const host = query(role ? "#slot-body-" + role : "#skill-binding > .run-pref-card");
+  const toolbar = host.querySelector(":scope > .run-pref-actions");
+  const discard = byText("#skill-binding button", "撤销全部更改");
+  if (all('[data-testid="skill-binding-save"]').length !== 1 ||
+      !toolbar?.querySelector('[role="status"]')?.innerText.includes("本层所有任务槽位和按需技能"))
+    throw new Error("Missing scope explanation or duplicate save action in " + role);
+  for (const button of [discard, save()]) {
+    if (!toolbar.contains(button) || !button.checkVisibility() || button.tabIndex < 0 || button.disabled)
+      throw new Error("Unreachable scope action in " + role);
+    button.focus({ preventScroll: true });
+    if (document.activeElement !== button) throw new Error("Unfocusable scope action in " + role);
+    button.blur();
+  }
+};
 try {
   render("project", "22");
   await waitFor(() => all("button.slot-summary").length === 6, "Five slots and on-demand skills");
   if (!heading("extra")?.checkVisibility() || !heading("extra").innerText.includes("按需技能") ||
       query("#skill-binding").textContent.includes("附加技能")) throw new Error("Missing on-demand skill label");
-  if (all(".slot-editor").some(el => el.checkVisibility()) ||
+  if (save() || all(".slot-editor").some(el => el.checkVisibility()) ||
       !heading("review").textContent.includes("sample/web") || !heading("fix").textContent.includes("ab12")) {
     throw new Error("Incorrect initial source, SHA or expansion");
   }
@@ -157,6 +172,12 @@ try {
   await waitFor(() => options(skill("review")).join() === "@choose,docs:manual", "Skill list should be restricted to the selected package");
   select(skill("review"), "docs:manual");
   await waitFor(() => !save().disabled, "Qualified skill was not accepted");
+  checkScopeActions("review");
+  heading("review").click();
+  await waitFor(() => heading("review").getAttribute("aria-expanded") === "false", "Expected collapsed draft");
+  checkScopeActions("");
+  await open("review");
+  if (skill("review").value !== "docs:manual" || writes.length) throw new Error("Collapse lost or submitted a draft");
   select(pkg("review"), "ui-lab");
   await waitFor(() => save().disabled && !options(skill("review")).includes("docs:manual"), "Previous package's choice was retained");
   await changeMethod("沿用上层");
@@ -206,6 +227,7 @@ try {
   await waitFor(() => options(extraChoice()).includes("ui-lab:components"), "Missing on-demand option");
   select(extraChoice(), "ui-lab:components");
   await waitFor(() => !extraAdd().disabled && query("#slot-body-extra").innerText.includes("ui-lab:forms"), "Siblings not shown before adding");
+  if (!save().disabled) throw new Error("The on-demand picker submitted a draft before adding");
   extraAdd().click();
   await waitFor(() => ownExtra("ui-lab:components") && extraAdd().disabled, "Missing draft or add was left active");
   select(pkg("extra"), "ui-lab");
@@ -213,7 +235,8 @@ try {
   if (options(extraChoice()).includes("ui-lab:components")) throw new Error("Duplicate on-demand addition offered");
   byText("#slot-body-extra button", "本层移除").click();
   await waitFor(() => query('[data-testid="skill-binding-extra-own-docs:manual"]')?.textContent.includes("恢复"), "Missing removal record");
-  await capturePair("on-demand-draft", "#slot-heading-extra");
+  checkScopeActions("extra");
+  await capturePair("on-demand-draft", "#slot-body-extra .slot-skill-picker");
   await capture("scope-actions", '[data-testid="skill-binding-save"]');
   query('[data-testid="skill-binding-extra-preview"]').click();
   await waitFor(() => query('dialog [data-block="skill-prompt"]'), "Missing on-demand index in preview");
@@ -249,6 +272,7 @@ try {
   await changeMethod("自定义文本");
   await changeMethod("技能包");
   if (skill("fix").value !== "ui-lab:keyboard") throw new Error("Manual choice reverted to stored method");
+  checkScopeActions("fix");
   query('[data-testid="skill-binding-fix-preview-prompt"]').click();
   await waitFor(() => query("dialog[open] pre"), "No restored preview");
   const expectedChoices = draft => draft.roles.review === "ui-lab:forms" &&
@@ -273,6 +297,7 @@ try {
   if (skill("fix").value !== "ui-lab:keyboard" || !save().disabled) throw new Error("Discard restored an earlier draft");
   render("project", "24", "fix", "ui-lab:components");
   await waitFor(() => skill("fix")?.value === "ui-lab:components" && pkg("fix").value === "ui-lab", "Missing package or skill prefill");
+  checkScopeActions("fix");
   const link = query('[data-testid="skill-binding-fix-package"]');
   const first = pkg("fix").getBoundingClientRect(), second = skill("fix").getBoundingClientRect();
   if (!link?.checkVisibility() || link.getAttribute("href") !== "/skills/ui-lab" || link.target !== "_blank" ||
@@ -386,7 +411,18 @@ it.skipIf(!chrome)("edits slot methods, previews full prompts and keeps scoped d
         return response.writeHead(204).end();
       }
       try {
-        await captureConsoleVisual(profile, origin, "slot-bindings", name, undefined, JSON.parse(body));
+        const viewport = JSON.parse(body);
+        if (name.startsWith("skill-picker-") || name.startsWith("on-demand-draft")) {
+          viewport.check = `(() => {
+            const editor = document.querySelector(".slot-editor:not([hidden])");
+            const frame = document.querySelector("#fixture").getBoundingClientRect();
+            const picker = editor.querySelector(".slot-skill-picker").getBoundingClientRect();
+            const actions = editor.querySelector(".run-pref-actions").getBoundingClientRect();
+            return picker.top >= frame.top && actions.top >= picker.bottom && actions.bottom <= frame.bottom
+              || "The skill picker and scope actions should appear together";
+          })()`;
+        }
+        await captureConsoleVisual(profile, origin, "slot-bindings", name, undefined, viewport);
         return response.writeHead(204).end();
       } catch (error) {
         return response.writeHead(500).end(String(error));
