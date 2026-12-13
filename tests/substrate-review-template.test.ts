@@ -76,8 +76,8 @@ describe("Substrate review ActorTemplate", () => {
     expect(template.containers.map(container => [container.name, container.volumeMounts?.map(mount => mount.name)])).toEqual([
       ["coding-agent", ["workspace", "control", "output", "trust", "browser-commands"]],
       ["gitlab-checkout", ["workspace", "checkout", "trust"]],
-      ["management", ["checkout", "control", "output", "trust", "manager-key", "browser-artifacts"]],
-      ["playwright", ["browser-commands", "browser-artifacts"]],
+      ["management", ["checkout", "control", "output", "trust", "manager-key", "browser-artifacts", "browser-finalize"]],
+      ["playwright", ["browser-commands", "browser-artifacts", "browser-finalize"]],
     ]);
     const oauth = buildReviewActorTemplate({ ...input, playwright: browser, modelGateway: { model: "fixture-model" } }).template;
     expect(oauth.containers[0]?.env).toEqual(expect.arrayContaining([

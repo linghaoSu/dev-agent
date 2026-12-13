@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, mkdtemp, open, rename, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, open, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -10,6 +10,7 @@ const VIEWPORT = { width: 1280, height: 720 };
 const FOCUSED_FRAME_INTERVAL_MS = 500;
 const MAX_FRAME_BYTES = 2 * 1024 * 1024;
 const MAX_SCREENSHOT_BYTES = 16 * 1024 * 1024;
+const MAX_NATIVE_RECORDING_BYTES = 8 * 1024 * 1024;
 export const MAX_PLAYWRIGHT_TASK_COMMANDS = 500;
 // The server reads the first MiB of a timeline. Reserve start and end rows.
 const MAX_TIMELINE_ROW_BYTES = Math.floor(1024 * 1024 / (MAX_PLAYWRIGHT_TASK_COMMANDS + 2));
@@ -80,6 +81,7 @@ export async function openPlaywrightBrowserSession(chromium, {
 
   let timeline;
   let profile;
+  let recordingSpool;
   let browser;
   let context;
   let page;
@@ -94,7 +96,12 @@ export async function openPlaywrightBrowserSession(chromium, {
   let closeTimedOut = false;
   const videoPath = recordVideo ? sessionRelative + "/videos/session.webm" : undefined;
   const stagedVideo = path.join(sessionDir, "videos", ".session.webm");
+  const onDemand = recordVideo === "on-demand";
   let startedAt;
+  let recordingStartedAt;
+  let recordingAttempted = false;
+  let recordingSizeTimer;
+  let recordingStop;
 
   const timedClose = (promise, message) => withTimeout(promise, CLOSE_TIMEOUT_MS, message);
   const abort = () => { void close().catch(() => {}); };
@@ -138,6 +145,65 @@ export async function openPlaywrightBrowserSession(chromium, {
     return closing;
   }
 
+  async function startScreencast() {
+    await withTimeout(recordingPage.screencast.start({
+      ...(recordVideo ? { path: stagedVideo } : {}),
+      ...(captureFrames ? { onFrame: ({ data }) => {
+        if (closing || data.length > MAX_FRAME_BYTES) return;
+        recordingFrame = { data, pageId: pageId(recordingPage) };
+        rememberFrame(recordingPage, data);
+      } } : {}),
+      size: { width: 960, height: 540 },
+    }), onDemand ? ACTION_TIMEOUT_MS : START_TIMEOUT_MS, "Browser screencast did not start");
+  }
+
+  async function finishScreencast() {
+    if (recordingPage.isClosed()) throw new Error("Browser recording ended when the original page closed");
+    await timedClose(recordingPage.screencast.stop(), "Browser screencast did not stop");
+    if (!videoPath) return;
+    const length = (await stat(stagedVideo)).size;
+    if (!length) throw new Error("Browser recording is empty");
+    if (onDemand && length > MAX_NATIVE_RECORDING_BYTES) {
+      await rm(stagedVideo, { force: true });
+      return;
+    }
+    await ownArtifact?.(stagedVideo);
+    await rename(stagedVideo, path.join(artifactRoot, videoPath));
+    return videoPath;
+  }
+
+  function stopOnDemandRecording() {
+    clearInterval(recordingSizeTimer);
+    recordingStop ??= finishScreencast().catch(() => undefined);
+    return recordingStop;
+  }
+
+  async function startOnDemandRecording(target) {
+    if (target !== recordingPage || recordingAttempted) return;
+    recordingAttempted = true;
+    const start = performance.now();
+    try {
+      await startScreencast();
+    } catch {
+      return;
+    }
+    recordingStartedAt = start;
+    if (closing) return;
+    recordingSizeTimer = setInterval(() => {
+      void checkRecordingSize().catch(() => undefined);
+    }, 500);
+    recordingSizeTimer.unref();
+  }
+
+  async function checkRecordingSize() {
+    // Playwright copies its private encoded artifact to stagedVideo only on stop.
+    const files = await readdir(recordingSpool, { withFileTypes: true });
+    const encoded = files.find(file => file.isFile() && /^[a-f0-9]{32}\.webm$/.test(file.name));
+    if (encoded && (await stat(path.join(recordingSpool, encoded.name))).size > MAX_NATIVE_RECORDING_BYTES) {
+      await stopOnDemandRecording();
+    }
+  }
+
   async function finish() {
     signal?.removeEventListener("abort", abort);
     clearTimeout(frameTimer);
@@ -165,16 +231,11 @@ export async function openPlaywrightBrowserSession(chromium, {
     await frameRead;
     const endTimeMs = Math.round(performance.now() - startedAt);
     let finalizedVideo;
-    if (recordVideo || (captureFrames && !recordingPage.isClosed())) {
+    if (onDemand) {
+      if (recordingStartedAt !== undefined) finalizedVideo = await stopOnDemandRecording();
+    } else if (recordVideo || (captureFrames && !recordingPage.isClosed())) {
       await attempt(async () => {
-        if (recordingPage.isClosed()) throw new Error("Browser recording ended when the original page closed");
-        await timedClose(recordingPage.screencast.stop(), "Browser screencast did not stop");
-        if (videoPath) {
-          if ((await stat(stagedVideo)).size === 0) throw new Error("Browser recording is empty");
-          await ownArtifact?.(stagedVideo);
-          await rename(stagedVideo, path.join(artifactRoot, videoPath));
-          finalizedVideo = videoPath;
-        }
+        finalizedVideo = await finishScreencast();
       });
     }
     await attempt(() => appendOperation({
@@ -202,6 +263,7 @@ export async function openPlaywrightBrowserSession(chromium, {
     const operationId = randomUUID();
     let result;
     try {
+      if (onDemand) await startOnDemandRecording(target);
       result = await operation(target, operationId);
       if (screenshot === "required") result = { ...result, ...await capture(target, operationId) };
       if (screenshot === "optional") {
@@ -232,11 +294,12 @@ export async function openPlaywrightBrowserSession(chromium, {
   async function appendOperation(operation, target = page, videoTimeMs = Math.round(performance.now() - startedAt)) {
     if (closeTimedOut) return;
     const url = target && visiblePageUrl(target);
+    const recorded = target === recordingPage && recordingStartedAt !== undefined;
     const row = {
       ...operation,
       timestamp: new Date().toISOString(),
-      videoTimeMs,
-      ...(videoPath && target === recordingPage ? { videoPath } : {}),
+      ...(!onDemand ? { videoTimeMs } : recorded ? { videoTimeMs: Math.round(performance.now() - recordingStartedAt) } : {}),
+      ...(videoPath && target === recordingPage && (!onDemand || recorded) ? { videoPath } : {}),
     };
     const withUrl = url ? JSON.stringify({ ...row, url }) : undefined;
     const line = withUrl && Buffer.byteLength(withUrl) < MAX_TIMELINE_ROW_BYTES ? withUrl : JSON.stringify(row);
@@ -275,10 +338,15 @@ export async function openPlaywrightBrowserSession(chromium, {
     timeline = await open(timelinePath, "wx", 0o600);
     await ownArtifact?.(timelinePath);
     profile = await mkdtemp(path.join(tmpdir(), "ci-agent-playwright-"));
+    if (onDemand) {
+      recordingSpool = path.join(profile, "recording");
+      await mkdir(recordingSpool, { mode: 0o700 });
+    }
     browser = await chromium.launch({
       channel: "chromium", headless: true, chromiumSandbox, timeout: START_TIMEOUT_MS,
       // The task owner drains recording and closes Chromium in its own signal handler.
       handleSIGTERM: false, handleSIGINT: false, handleSIGHUP: false,
+      ...(recordingSpool ? { artifactsDir: recordingSpool } : {}),
       proxy,
       env: { HOME: profile, PATH: process.env.PATH, LANG: process.env.LANG },
     });
@@ -301,17 +369,7 @@ export async function openPlaywrightBrowserSession(chromium, {
     recordingPage = page = await withTimeout(context.newPage(), START_TIMEOUT_MS, "Browser page did not start");
     signal?.throwIfAborted();
     startedAt = performance.now();
-    if (recordVideo || captureFrames) {
-      await withTimeout(page.screencast.start({
-        ...(recordVideo ? { path: stagedVideo } : {}),
-        ...(captureFrames ? { onFrame: ({ data }) => {
-          if (closing || data.length > MAX_FRAME_BYTES) return;
-          recordingFrame = { data, pageId: pageId(recordingPage) };
-          rememberFrame(recordingPage, data);
-        } } : {}),
-        size: { width: 960, height: 540 },
-      }), START_TIMEOUT_MS, "Browser screencast did not start");
-    }
+    if (!onDemand && (recordVideo || captureFrames)) await startScreencast();
     signal?.throwIfAborted();
     await appendOperation({ operationId: randomUUID(), action: "start", status: "ok" });
     signal?.throwIfAborted();
