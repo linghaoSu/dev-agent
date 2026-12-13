@@ -108,7 +108,7 @@ function acceptsToken(candidate, token) {
  */
 export async function startPlaywrightTaskSupervisor(chromium, {
   taskId, artifactRoot, ownArtifact, signal, permittedOrigins, configureContext, transportRoot = tmpdir(),
-  chromiumSandbox, proxy, recordVideo = true, captureFrames = false, replayCommands = false,
+  chromiumSandbox, proxy, recordVideo = true, captureFrames = false, replayCommands = false, protectedScreenshotOrigin,
 }) {
   signal.throwIfAborted();
   if (!/^[A-Za-z0-9_-]{1,100}$/.test(taskId) || !path.isAbsolute(artifactRoot)
@@ -161,7 +161,7 @@ export async function startPlaywrightTaskSupervisor(chromium, {
       const sessionId = randomUUID();
       session = await openPlaywrightBrowserSession(browserType, {
         sessionId, artifactRoot, ownArtifact, signal: controller.signal, configureContext,
-        chromiumSandbox, proxy, recordVideo, captureFrames,
+        chromiumSandbox, proxy, recordVideo, captureFrames, protectedScreenshotOrigin,
       });
       try {
         await registerSession(artifactRoot, session, ownArtifact);

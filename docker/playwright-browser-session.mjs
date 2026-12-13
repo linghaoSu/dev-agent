@@ -11,6 +11,11 @@ const FOCUSED_FRAME_INTERVAL_MS = 500;
 const MAX_FRAME_BYTES = 2 * 1024 * 1024;
 const MAX_SCREENSHOT_BYTES = 16 * 1024 * 1024;
 const MAX_NATIVE_RECORDING_BYTES = 8 * 1024 * 1024;
+const sensitiveScreenshotFields = [
+  'input[type="password" i]', '[autocomplete~="current-password" i]', '[autocomplete~="new-password" i]',
+  '[autocomplete~="one-time-code" i]', '[autocomplete*="cc-" i]', "[data-sensitive]", "[data-private]",
+].join(", ");
+const maskedScreenshotFields = "input, textarea, select, [contenteditable], " + sensitiveScreenshotFields;
 export const MAX_PLAYWRIGHT_TASK_COMMANDS = 500;
 // The server reads the first MiB of a timeline. Reserve start and end rows.
 const MAX_TIMELINE_ROW_BYTES = Math.floor(1024 * 1024 / (MAX_PLAYWRIGHT_TASK_COMMANDS + 2));
@@ -61,7 +66,7 @@ function visiblePageUrl(page) {
  */
 export async function openPlaywrightBrowserSession(chromium, {
   artifactRoot, ownArtifact, sessionId, signal, configureContext, recordVideo = false, captureFrames = false,
-  chromiumSandbox, proxy,
+  chromiumSandbox, proxy, protectedScreenshotOrigin,
 }) {
   signal?.throwIfAborted();
   if (typeof chromiumSandbox !== "boolean") {
@@ -91,6 +96,7 @@ export async function openPlaywrightBrowserSession(chromium, {
   let frameTimer;
   let frameRead;
   const pageIds = new WeakMap();
+  const sensitivePages = new WeakSet();
   let active;
   let closing;
   let closeTimedOut = false;
@@ -270,9 +276,8 @@ export async function openPlaywrightBrowserSession(chromium, {
         try {
           result = { ...result, ...await capture(target, operationId) };
         } catch {
-          // A click or fill has already succeeded. Keep the action result so a
-          // capture failure cannot cause the caller to repeat the interaction.
-          result = { screenshotError: "Screenshot could not be captured" };
+          // An interaction already succeeded. Keep its result if capture is unavailable.
+          result = { ...result, screenshotError: "Screenshot could not be captured" };
         }
       }
     } catch (error) {
@@ -285,7 +290,10 @@ export async function openPlaywrightBrowserSession(chromium, {
     }
     await appendOperation({
       operationId, action, status: "ok",
-      ...(result?.screenshotPath ? { screenshotPath: result.screenshotPath } : {}),
+      ...(result?.screenshotPath ? {
+        screenshotPath: result.screenshotPath,
+        ...(protectedScreenshotOrigin && { screenshotPolicy: "preview-masked-v1" }),
+      } : {}),
       ...(result?.screenshotError ? { screenshotError: result.screenshotError } : {}),
     }, action === "focus" ? page : target);
     return result;
@@ -308,7 +316,22 @@ export async function openPlaywrightBrowserSession(chromium, {
 
   async function capture(target, operationId, { fullPage = false, selector } = {}) {
     const source = selector ? target.locator(selector) : target;
-    const png = await source.screenshot({ type: "png", ...(!selector ? { fullPage } : {}) });
+    let mask;
+    if (protectedScreenshotOrigin) {
+      const frames = target.frames();
+      // Never capture a denied navigation or an unrelated frame. Once a
+      // sensitive field was filled, its value may surface outside that field.
+      if (sensitivePages.has(target) || new URL(target.url()).origin !== protectedScreenshotOrigin ||
+          frames.some(frame => !["about:blank", "about:srcdoc"].includes(frame.url()) &&
+            new URL(frame.url()).origin !== protectedScreenshotOrigin)) {
+        throw new Error("Screenshot is unavailable for this page");
+      }
+      mask = frames.map(frame => frame.locator(maskedScreenshotFields));
+    }
+    const png = await source.screenshot({
+      type: "png", ...(!selector ? { fullPage } : {}),
+      ...(mask && { mask, maskColor: "#000000", timeout: ACTION_TIMEOUT_MS }),
+    });
     if (png.length > MAX_SCREENSHOT_BYTES) throw new Error("Screenshot exceeds the task capture limit");
     const screenshotPath = sessionRelative + "/screenshots/" + operationId + ".png";
     if (closeTimedOut) throw new Error("Browser session closed before capturing the screenshot");
@@ -396,9 +419,16 @@ export async function openPlaywrightBrowserSession(chromium, {
     navigate: (url, { shot = false } = {}) => run(shot ? "open" : "navigate", async target => {
       const response = await target.goto(webUrl(url).href, { waitUntil: "domcontentloaded" });
       return { status: response?.status() };
-    }, shot ? "required" : undefined),
+    }, shot ? (protectedScreenshotOrigin ? "optional" : "required") : undefined),
     click: (selector, { shot = false } = {}) => run("click", target => target.locator(selector).click(), shot ? "optional" : undefined),
-    fill: (selector, value, { shot = false } = {}) => run("fill", target => target.locator(selector).fill(value), shot ? "optional" : undefined),
+    fill: (selector, value, { shot = false } = {}) => run("fill", async target => {
+      const field = target.locator(selector);
+      if (protectedScreenshotOrigin && await field.evaluate(
+        (element, fields) => Boolean(element.closest(fields)), sensitiveScreenshotFields,
+        { timeout: ACTION_TIMEOUT_MS },
+      ).catch(() => true)) sensitivePages.add(target);
+      return field.fill(value);
+    }, shot ? "optional" : undefined),
     press: (selector, key) => run("press", target => selector ? target.locator(selector).press(key) : target.keyboard.press(key)),
     text: (selector) => run("text", async target => (await target.locator(selector).innerText()).slice(0, 16_384)),
     title: () => run("title", async target => ({ title: (await target.title()).slice(0, 1024) })),

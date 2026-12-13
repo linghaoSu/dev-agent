@@ -1,13 +1,14 @@
 import { createHash } from "node:crypto";
 import { lstat, writeFile } from "node:fs/promises";
 import { poll, readSmall, readSmallBytes } from "./actor-io.mjs";
+import { browserPngLimit, validBrowserScreenshot } from "./browser-screenshot.mjs";
 
 const actions = new Set(["open", "navigate", "click", "fill", "press", "text", "title", "url", "screenshot", "focus"]);
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const invalid = () => new Error("Invalid Playwright artifacts");
 const artifactRoot = "/run/ci-agent-browser-artifacts";
 const finalizeRoot = "/run/ci-agent-browser-finalize";
-const maxPngBytes = 1024 * 1024;
+const operationPhotoActions = new Set(["open", "click", "fill"]);
 const maxVideoBytes = 8 * 1024 * 1024;
 const maxVideoTimeMs = 30 * 60_000;
 
@@ -16,13 +17,15 @@ async function directory(path) {
   return path;
 }
 
-async function browserOperations(root, shotsToKeep) {
+async function browserOperations(root, version, operationScreenshots = false) {
+  const shotsToKeep = version === 1 ? 1 : 4;
   await directory(root);
   const { sessions } = JSON.parse(await readSmall(root + "/manifest.json", 1024 * 1024));
   if (!Array.isArray(sessions) || !sessions.length || sessions.length > 20) throw invalid();
   const folder = await directory(root + "/sessions");
   const recent = [];
   const shots = [];
+  const opens = [];
   let sequence = 0;
   for (const { sessionId } of sessions.reverse()) {
     if (typeof sessionId !== "string" || !uuid.test(sessionId)) throw invalid();
@@ -41,23 +44,32 @@ async function browserOperations(root, shotsToKeep) {
         && Number.isSafeInteger(row.videoTimeMs) && row.videoTimeMs >= 0 && row.videoTimeMs <= maxVideoTimeMs) {
         entry.videoTimeMs = row.videoTimeMs;
       }
-      if (action === "screenshot" && status === "ok") {
-        if (typeof row.operationId !== "string" || !uuid.test(row.operationId)
-          || row.screenshotPath !== `sessions/${sessionId}/screenshots/${row.operationId}.png`) throw invalid();
-        entry.shot = row.operationId;
-        shots.push(entry);
-        if (shots.length > shotsToKeep) shots.shift();
+      const explicit = action === "screenshot";
+      const protectedOperation = operationScreenshots && row.screenshotPolicy === "preview-masked-v1"
+        && operationPhotoActions.has(action) && row.screenshotPath !== undefined;
+      if (status === "ok" && (explicit || protectedOperation)) {
+        const matched = typeof row.operationId === "string" && uuid.test(row.operationId)
+          && row.screenshotPath === `sessions/${sessionId}/screenshots/${row.operationId}.png`;
+        if (matched) {
+          entry.shot = row.operationId;
+          const candidates = action === "open" ? opens : shots;
+          candidates.push(entry);
+          if (candidates.length > shotsToKeep) candidates.shift();
+        } else if (version === 1) throw invalid();
       }
       recent.push(entry);
       if (recent.length > 32) recent.shift();
     }
   }
-  return { recent, shots };
+  return { recent, shots, opens };
 }
 
 async function readScreenshot({ dir, shot }) {
   const screenshots = await directory(dir + "/screenshots");
-  const png = await readSmallBytes(`${screenshots}/${shot}.png`, maxPngBytes);
+  const file = `${screenshots}/${shot}.png`;
+  const info = await lstat(file);
+  if (!info.isFile() || info.nlink !== 1) throw invalid();
+  const png = await readSmallBytes(file, browserPngLimit);
   if (png.toString("hex", 0, 8) !== "89504e470d0a1a0a") throw invalid();
   const width = png.readUInt32BE(16), height = png.readUInt32BE(20);
   if (!width || !height || width > 4096 || height > 4096 || width * height > 4_194_304) throw invalid();
@@ -111,14 +123,20 @@ async function readRecording(dir) {
   return readSmallBytes(file, maxVideoBytes);
 }
 
-export async function browserRecordingBundle(targetSha, finalized, root = artifactRoot) {
-  const { recent, shots } = await browserOperations(root, 4);
+export async function browserRecordingBundle(targetSha, finalized, { root = artifactRoot, operationScreenshots = false } = {}) {
+  const { recent, shots, opens } = await browserOperations(root, 2, operationScreenshots);
   if (!recent.length) return;
-  let available = maxPngBytes;
-  for (const shot of shots.reverse()) {
+  let available = browserPngLimit;
+  const attached = new Set();
+  // Explicit shot and interactions with --shot take priority over automatic opening captures.
+  for (const shot of [...shots.toReversed(), ...opens.toReversed()]) {
+    if (attached.size === 4) break;
+    const key = `${shot.dir}/${shot.shot}`;
+    if (attached.has(key)) continue;
     const png = await readScreenshot(shot).catch(() => undefined);
-    if (!png || png.length > available) continue;
+    if (!png || png.length > available || !validBrowserScreenshot(png)) continue;
     shot.op.pngBase64 = png.toString("base64");
+    attached.add(key);
     available -= png.length;
     if (!recent.includes(shot)) recent.splice(recent.findIndex(entry => !entry.op.pngBase64), 1, shot);
   }
