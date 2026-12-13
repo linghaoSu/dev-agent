@@ -121,7 +121,7 @@ describe("private Substrate evidence-only Responses authority", () => {
       if (reason === "owner") f.credential.ownerGitlabUserId++;
       if (reason === "session") f.user.accessTokenExpiresAt = new Date(0).toISOString();
       if (reason === "deadline") f.binding.deadline = new Date(0).toISOString();
-      if (reason === "privacy") f.task.privateReviewQuestion = false;
+      if (reason === "privacy") delete f.task.privateReviewQuestion;
       if (reason === "worker") f.task.runOwner = "other";
       if (reason === "invalidGrant") f.consume.mockResolvedValue(false);
       if (reason === "cancel") f.consume.mockImplementation(async () => { f.controller.abort(); return true; });
