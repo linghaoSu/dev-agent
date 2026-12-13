@@ -785,7 +785,7 @@ export function SystemReviewViewCard({
               <span>
                 {settings.readOnly
                   ? "只有凭证管理员（AGENT_AUTH_MANAGER_USERS）可以修改。"
-                  : "群组和项目可以覆盖默认值。选「关闭」后，下级范围不能再开启。"}
+                  : "群组和项目可以在「项目 → 管理项目与群组」中覆盖默认值。选择「关闭」后，群组和项目都不能开启。"}
               </span>
             </div>
           </div>

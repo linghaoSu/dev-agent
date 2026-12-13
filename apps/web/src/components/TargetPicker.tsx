@@ -1,4 +1,6 @@
+import { FolderGit2, Layers, Search } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
+import { ProjectStarButton } from "./ProjectStarButton.tsx";
 import { InlineNotice } from "./ui/inline-notice.tsx";
 
 import {
@@ -144,12 +146,15 @@ export function TargetPicker({
   onChange,
   bindingCountChange = null,
   projectsOnly = false,
+  directory = false,
 }: {
   value: BindingTarget | null;
   onChange: (target: BindingTarget, item: CredentialTargetItem) => void;
   bindingCountChange?: BindingCountChange | null;
   /** Project search alone: no group switch and no 已绑定凭证 fold (the project profile page). */
   projectsOnly?: boolean;
+  /** Persistent results in project management. Dialogs keep the combobox. */
+  directory?: boolean;
 }) {
   const linkedKind = value?.kind === "group" && !projectsOnly ? "group" : "project";
   const [kind, setKind] = useState<PickerKind>(linkedKind);
@@ -157,7 +162,9 @@ export function TargetPicker({
   const [cache, setCache] = useState<Partial<Record<PickerKind, KindState>>>({});
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [listError, setListError] = useState<string | null>(null);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [retries, setRetries] = useState({ bound: 0, list: 0, search: 0 });
   const [query, setQuery] = useState("");
   const [search, setSearch] = useState("");
   const [searchState, setSearchState] = useState<SearchState | null>(null);
@@ -174,13 +181,15 @@ export function TargetPicker({
   // bindings table rather than by how far this picker's paging has walked: a
   // scope bound on a later page used to read as "nothing bound here".
   const [boundOpen, setBoundOpen] = useState(true);
+  const [boundOnly, setBoundOnly] = useState(false);
   const [bound, setBound] = useState<BoundState | null>(null);
   const [boundError, setBoundError] = useState<string | null>(null);
-  const missing = cache[kind] ? undefined : kind;
+  const missing = boundOnly || cache[kind] ? undefined : kind;
 
   useEffect(() => {
     if (projectsOnly) return;
     let cancelled = false;
+    setBoundError(null);
     void fetchBoundCredentialTargets()
       .then((data) => {
         if (!cancelled) setBound(data);
@@ -191,14 +200,14 @@ export function TargetPicker({
     return () => {
       cancelled = true;
     };
-  }, [projectsOnly]);
+  }, [projectsOnly, retries.bound]);
 
   useEffect(() => {
-    if (!missing) return;
     const seq = ++requestSeq.current;
+    setListError(null);
+    if (!missing) { setLoading(false); return; }
     const fetching = missing;
     setLoading(true);
-    setError(null);
     void fetchCredentialTargets(fetching, 1)
       .then((data) => {
         // A slow response for the kind the user has already toggled away from
@@ -214,12 +223,12 @@ export function TargetPicker({
         }));
       })
       .catch((caught: unknown) => {
-        if (seq === requestSeq.current) setError(bindingErrorMessage(caught));
+        if (seq === requestSeq.current) setListError(bindingErrorMessage(caught));
       })
       .finally(() => {
         if (seq === requestSeq.current) setLoading(false);
       });
-  }, [missing]);
+  }, [missing, kind, retries.list]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => setSearch(query.trim()), SEARCH_DELAY_MS);
@@ -228,14 +237,14 @@ export function TargetPicker({
 
   useEffect(() => {
     const seq = ++searchRequestSeq.current;
-    if (!search) {
+    setSearchError(null);
+    if (!search || boundOnly) {
       setSearchState(null);
       setSearching(false);
       return;
     }
     const fetching = kind;
     setSearching(true);
-    setError(null);
     void fetchCredentialTargets(fetching, 1, search)
       .then((data) => {
         if (seq !== searchRequestSeq.current) return;
@@ -248,12 +257,12 @@ export function TargetPicker({
         });
       })
       .catch((caught: unknown) => {
-        if (seq === searchRequestSeq.current) setError(bindingErrorMessage(caught));
+        if (seq === searchRequestSeq.current) setSearchError(bindingErrorMessage(caught));
       })
       .finally(() => {
         if (seq === searchRequestSeq.current) setSearching(false);
       });
-  }, [kind, search]);
+  }, [kind, search, boundOnly, retries.search]);
 
   const appliedChange = useRef(0);
   // Read inside the effect rather than listed as a dependency: the effect must
@@ -273,6 +282,7 @@ export function TargetPicker({
   }, [bindingCountChange]);
 
   const normalizedQuery = query.trim();
+  const error = normalizedQuery ? search === normalizedQuery ? searchError : null : listError;
   const searchedState = searchState?.kind === kind && searchState.query === normalizedQuery ? searchState : null;
   const state = normalizedQuery ? searchedState : cache[kind];
   const items = state?.items ?? [];
@@ -281,7 +291,7 @@ export function TargetPicker({
       ?? cache[kind]?.items.find((item) => item.ref === value.ref)
       ?? (selectedItem?.kind === kind && selectedItem.ref === value.ref ? selectedItem : null)
     : null;
-  const ranked = rankTargets(items, query);
+  const ranked = directory ? items : rankTargets(items, query);
   const suggestions = ranked;
   const hasMore = Boolean(state?.truncated && state.nextPage);
   const searchPending = Boolean(normalizedQuery && (search !== normalizedQuery || searching));
@@ -294,6 +304,10 @@ export function TargetPicker({
     setLoadingMore(true);
     const fetching = kind;
     const fetchingSearch = normalizedQuery;
+    const generation = fetchingSearch ? searchRequestSeq : requestSeq;
+    const seq = generation.current;
+    const setPageError = fetchingSearch ? setSearchError : setListError;
+    setPageError(null);
     void fetchCredentialTargets(fetching, nextPage, fetchingSearch)
       .then((data) => {
         if (fetchingSearch) {
@@ -312,7 +326,7 @@ export function TargetPicker({
         });
       })
       .catch((caught: unknown) => {
-        setError(bindingErrorMessage(caught));
+        if (generation.current === seq) setPageError(bindingErrorMessage(caught));
       })
       .finally(() => {
         loadMoreInFlight.current = false;
@@ -343,6 +357,73 @@ export function TargetPicker({
     setSearchState(null);
     setOpen(false);
   };
+
+  if (directory) {
+    const project = kind === "project";
+    const kindName = project ? "项目" : "群组";
+    const rows = boundOnly
+      ? (bound?.targets ?? []).filter(item => item.kind === kind &&
+          ((item.label || "").toLowerCase().includes(normalizedQuery.toLowerCase()) || item.ref === normalizedQuery))
+      : [...items];
+    // GitLab searches names and paths. Keep exact IDs from previously loaded
+    // authorized rows discoverable, including projects with no path.
+    if (!boundOnly && project && /^\d+$/.test(normalizedQuery)) {
+      const known = cache.project?.items.find(item => item.ref === normalizedQuery)
+        ?? bound?.targets.find(item => item.kind === kind && item.ref === normalizedQuery);
+      if (known && !rows.some(item => item.ref === known.ref)) rows.unshift(known);
+    }
+    const problem = boundOnly ? boundError : error;
+    const pending = boundOnly ? !bound && !boundError : !problem && (searchPending || !state);
+    const retry = () => {
+      if (!boundOnly && hasMore) return loadMore();
+      const source = boundOnly ? "bound" : normalizedQuery ? "search" : "list";
+      setRetries(current => ({ ...current, [source]: current[source] + 1 }));
+    };
+    return <div className="target-picker scope-directory" data-testid="target-picker">
+      <div className="scope-tools">
+        <div className="segmented" role="group" aria-label="绑定范围类型">
+          {(["project", "group"] as const).map(option =>
+            <button key={option} aria-pressed={option === kind} className={option === kind ? "selected" : undefined}
+              onClick={() => switchKind(option)} type="button">{option === "project" ? "项目" : "群组"}</button>)}
+        </div>
+        <label className="target-combobox">
+          <Search aria-hidden="true" className="target-search-icon" />
+          <input type="search" className="target-filter" aria-label={`查找${kindName}`} value={query}
+            placeholder={project ? "项目名称、路径或已加载的编号" : "群组名称或路径"}
+            onKeyDown={e => { if (e.key === "Enter") setSearch(normalizedQuery); }}
+            onChange={e => setQuery(e.currentTarget.value)} />
+        </label>
+        <label><input type="checkbox" checked={boundOnly} onChange={e => setBoundOnly(e.currentTarget.checked)} />仅显示已有绑定</label>
+      </div>
+      {problem && <InlineNotice tone="error" title={boundOnly ? "无法读取已绑定范围" : "无法读取范围"}
+        action={<button className="scope-action" type="button" onClick={retry}>重试</button>}>{problem}</InlineNotice>}
+      {boundOnly && bound?.degraded && <InlineNotice tone="warning">部分范围的权限暂时无法向 GitLab 确认，列表可能不完整。</InlineNotice>}
+      {pending ? <p className="scope-empty" role="status">正在查找{kindName}…</p>
+        : !rows.length && !problem ? <p className="scope-empty" role="status">
+          {normalizedQuery || boundOnly ? <>没有符合条件的{kindName}。
+            <button type="button" className="text-button" onClick={() => { setQuery(""); setBoundOnly(false); }}>重置筛选</button></>
+            : <>没有你拥有 Developer 及以上权限的{kindName}。</>}
+        </p> : null}
+      {rows.length > 0 && <ul key={`${kind}:${normalizedQuery}:${boundOnly}`} className="scope-results"
+        aria-label={`${kindName}列表`} onScroll={boundOnly ? undefined : onSuggestionsScroll}>
+        {rows.map(item => {
+          const name = item.label?.split("/").at(-1) || `${kindName} #${item.ref}`;
+          const ScopeIcon = project ? FolderGit2 : Layers;
+          return <li key={item.ref}>
+            <ScopeIcon aria-hidden="true" size={17} />
+            <div><strong>{name}</strong>
+              <small>{item.label ? <HighlightedLabel label={item.label} query={query} /> : "名称和路径暂不可用"}</small></div>
+            {item.bindingCount > 0 && <span>{item.bindingCount} 个凭证绑定</span>}
+            {project && <ProjectStarButton projectId={Number(item.ref)} name={item.label || name} />}
+            <button type="button" className="scope-action" aria-label={`${kindName}设置 ${item.label || name}`}
+              onClick={() => choose(item)}>{kindName}设置</button>
+          </li>;
+        })}
+      </ul>}
+      {!boundOnly && hasMore && !problem && <button type="button" className="text-button" disabled={loadingMore}
+        onClick={loadMore}>{loadingMore ? "加载中…" : "加载更多"}</button>}
+    </div>;
+  }
 
   return (
     <div className="target-picker" data-testid="target-picker">

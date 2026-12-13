@@ -207,7 +207,7 @@ On desktop, use the section list on the left to move between defaults, credentia
 
 Select a project and open **设置** (Settings). You can edit **忽略规则** (ignore rules) and, when enabled, **槽位技能** (skill bindings) on this tab. A skill package link opens the requested slot. Check the proposed skill and save it to apply the change.
 
-Use **项目 → 管理项目与群组** (Projects → Manage projects and groups) to search scopes, check binding counts and manage repository connections. Choosing another scope with **切换范围** discards unsaved edits. Existing bookmarks open the corresponding project or group. A bookmark without a scope opens the picker.
+Under **项目 → 管理项目与群组** (Projects → Manage projects and groups), select **项目** or **群组** and search by name or path. Already loaded projects can also be found and starred by ID. **仅显示已有绑定** shows scopes with credential bindings, including those outside the current page. Open **项目设置** or **群组设置** on the desired row. **接入项目** focuses repository search without running a scan. Choosing another scope with **切换范围** discards unsaved edits. Existing bookmarks open the corresponding project or group. A bookmark without a scope opens the picker.
 
 Open **查看群组** in the project directory to see that group's defaults, credentials and visible child groups. **查看继承顺序** lists the group and its ancestors, nearest first, followed by system settings. Opening a skill link only fills in a draft. Use **切换范围** to select a different target or manage repository connections.
 

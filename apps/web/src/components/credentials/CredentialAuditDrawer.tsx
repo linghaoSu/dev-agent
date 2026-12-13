@@ -14,7 +14,7 @@ import { AuditTimeline } from "../AuditTimeline.tsx";
 export const UNATTRIBUTED_NOTE =
   "因未配置绑定而未被选中的拒绝记录不归属具体凭证，请在对应任务详情的审计时间线查看。";
 
-export const UNBOUND_NOTE = "该凭证尚未绑定任何项目，不会被任务选中；请先在项目设置页完成绑定。";
+export const UNBOUND_NOTE = "该凭证尚未绑定任何项目，不会被任务选中。请在「项目 → 管理项目与群组」选择范围并绑定。";
 
 export const AUDIT_PAGE_SIZE = 100;
 

@@ -5807,6 +5807,67 @@ a.actor-badge:hover .actor-name {
 }
 /* ---- #83 · GitLab 仓库接入 ------------------------------------------------ */
 
+/* Management uses the same scope and repository APIs as the small pickers,
+   with a persistent result list and in-page navigation. */
+.project-management {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  max-width: 1216px;
+  margin: 0 auto 48px;
+  font-size: 13px;
+  line-height: 1.55;
+}
+.project-management h2 { font-size: 20px; }
+.project-management > header p, .project-management section > header span { color: var(--text-muted); }
+.project-management p[role="alert"] { color: var(--danger-fg); }
+.scope-results li:hover { background: var(--surface-3); }
+.project-management section + section { margin-top: 22px; }
+.project-management section > header {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; margin-bottom: 8px; min-height: 32px;
+}
+.project-management h3 { font-size: 15px; font-weight: 650; }
+.project-management .scope-action {
+  display: inline-flex; align-items: center; gap: 6px; flex: none; min-height: 32px;
+  padding: 5px 12px; border: 1px solid var(--border-strong); border-radius: 6px;
+  color: var(--text); background: var(--panel); font-size: 12.5px;
+}
+.project-management .scope-action:hover, .project-management .btn:not(.btn-primary, .btn-danger):enabled:hover {
+  background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent-strong);
+}
+.scope-directory, .project-management .repo-section {
+  border: 1px solid var(--border); border-radius: 9px; background: var(--panel);
+  grid-template-columns: minmax(0, 1fr);
+}
+.scope-tools, .scope-tools label { display: flex; align-items: center; gap: 8px; }
+.scope-tools { gap: 12px; flex-wrap: wrap; }
+.scope-tools .target-combobox { flex: 1 1 220px; }
+.scope-tools label { font-size: 12.5px; color: var(--text-muted); cursor: pointer; }
+.scope-tools input[type=checkbox] { accent-color: var(--accent); }
+.scope-empty { padding: 28px 12px; text-align: center; }
+.scope-results { margin: 0; padding: 0; max-height: 360px; overflow: auto; }
+.scope-results li { display: flex; align-items: center; gap: 10px; padding: 9px 4px; }
+.scope-results li + li { border-top: 1px solid var(--border); }
+.scope-results li > svg { flex: none; color: var(--text-muted); }
+.scope-results li > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.scope-results small { display: block; font-size: 12px; color: var(--text-muted); }
+.scope-results mark { color: var(--accent-strong); background: var(--accent-soft); }
+.scope-results li > span {
+  padding: 2px 8px; border-radius: 5px; background: var(--surface-3); color: var(--text-muted); font-size: 12px;
+}
+.project-management .repo-card { border: 0; border-radius: inherit; background: none; box-shadow: none; }
+.project-management .repo-bar { display: flex; flex-wrap: wrap; }
+.project-management .repo-pattern { flex: 1 1 240px; }
+.project-management .repo-selection { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.project-management .repo-hint { font-size: 12px; color: var(--text-muted); }
+.project-management .repo-section > .sc-fold {
+  margin: 0; min-width: 0; border: 0; border-top: 1px solid var(--border); border-radius: 0; background: transparent;
+}
+.project-management .sc-fold > summary { padding: 12px 16px; }
+.project-management .sc-fold[open] > summary { background: var(--accent-soft); color: var(--accent-strong); }
+.project-management .sc-fold-body { padding: 12px 16px 16px; }
+.project-management .repo-section > .repo-notice { margin: 16px; }
+
 .repo-section {
   display: grid;
   gap: 0;
@@ -12337,6 +12398,31 @@ button.slot-summary:focus-visible { outline-offset: -3px; }
 .project-summary-facts dd { margin: 2px 0 0; }
 .project-summary-info details[open] { line-height: 1.8; }
 .project-summary-notice { flex-basis: 100%; }
+@media (min-width: 901px) {
+  .project-summary a {
+    display: inline-block;
+    min-height: 32px;
+    padding: 4px 6px;
+    border-radius: 6px;
+    color: var(--accent-strong);
+    font-size: 13px;
+    line-height: 24px;
+    text-decoration: none;
+  }
+  .project-summary-identity a { color: var(--text-muted); }
+  .project-summary-identity .group-crumbs a::after {
+    color: var(--text-faint); margin-inline: 8px 0;
+  }
+  .project-summary a:is(:hover, :focus-visible) {
+    color: var(--accent-strong); background: var(--accent-soft);
+  }
+  .project-summary a:focus-visible { outline-color: var(--focus); }
+  .project-summary-facts dd { line-height: 32px; }
+  .project-summary-facts dt, .project-summary-facts dd:not(:has(a)) { padding-inline: 6px; }
+  .project-summary-facts { column-gap: 10px; }
+  .project-summary-info { row-gap: 2px; }
+  .project-summary-links { gap: 4px; }
+}
 
 @media (max-width: 600px) {
   .project-summary-info { gap: 7px 12px; }
