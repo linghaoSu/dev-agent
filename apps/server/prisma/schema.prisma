@@ -867,6 +867,8 @@ model SubstrateHoverCache {
 
 /// The session owner's scoped model selection. Raw OAuth credentials are never stored here.
 model SubstrateSessionModel {
+  /// At most one short-lived terminal confirmation. Never contains the transcript.
+  turnGrant       Json?
   sessionId       String       @id
   taskId          String
   targetSha       String

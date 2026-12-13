@@ -4,7 +4,7 @@ import { z } from "zod";
 
 const uuid = z.string().uuid().refine(value => value !== "00000000-0000-0000-0000-000000000000");
 const positive = z.number().int().safe().positive();
-const scope = z.object({
+export const sessionTurnScope = z.object({
   taskId: uuid, sessionId: uuid, openedAt: z.string().datetime(), gitlabUserId: positive,
   actorUid: uuid, bootId: uuid, runOwner: uuid, credentialId: z.string().min(1),
   projectId: positive, mergeRequestIid: positive, generation: positive,
@@ -12,7 +12,7 @@ const scope = z.object({
   expiresAt: positive, authorizedUntil: positive,
 }).strict();
 
-type Scope = z.infer<typeof scope>;
+type Scope = z.infer<typeof sessionTurnScope>;
 type Preview = { text: string; answer: string };
 type Selection = { threadId: string; turnId: string; preview: Preview };
 export type SessionTurnApproval = {
@@ -47,7 +47,7 @@ export function createSessionTurnSelection(deps: SelectionDependencies) {
 
   async function authorized(signal: AbortSignal) {
     signal.throwIfAborted();
-    const parsed = scope.safeParse(await deps.authorize(signal));
+    const parsed = sessionTurnScope.safeParse(await deps.authorize(signal));
     signal.throwIfAborted();
     if (parsed.success && Math.min(parsed.data.expiresAt, parsed.data.authorizedUntil) > Date.now()) return parsed.data;
   }
