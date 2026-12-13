@@ -75,7 +75,18 @@ window.fetch = async (url, init) => {
       segments: [{ blockId: "skill-prompt", layer: "skill-index", text: "按需索引" },
         { blockId: "slot", layer: "methodology", text: preview.draft?.roles?.review?.text ?? "继承" }] }] });
   }
-  if (init?.method === "PUT") { writes.push(JSON.parse(init.body)); return Response.json(saved); }
+  if (init?.method === "PUT") {
+    const input = JSON.parse(init.body);
+    writes.push(input);
+    if (writes.length === 2) return Response.json({ message: "绑定已变化" }, { status: 409 });
+    if (writes.length === 3) {
+      const updated = { ...input.roles, review: { skill: input.roles.review } };
+      return Response.json({ ...saved, own: { roles: updated, extraSkills: input.extraSkills },
+        slots: ["review", "fix"].map(role => ({ role, own: updated[role],
+          effective: { ...updated[role], scopeKind: "project", scopeRef: "23" } })) });
+    }
+    return Response.json(saved);
+  }
   return Response.json({ ...saved, canWrite: !path.endsWith("/private") });
 };
 const render = (kind, ref, focusSlot, prefillSkill) => root.render(<MemoryRouter>
@@ -85,6 +96,11 @@ const byText = (sel, text) => all(sel).find(item => item.textContent === text);
 const heading = role => query("#slot-heading-" + role);
 const save = () => query('[data-testid="skill-binding-save"]');
 const mode = name => byText(".slot-editor:not([hidden]) .segmented button", name);
+const changeMethod = async name => {
+  mode(name).click();
+  await waitFor(() => mode(name)?.getAttribute("aria-pressed") === "true", "Did not switch to " + name);
+};
+const skill = role => query('[data-testid="skill-binding-' + role + '"]');
 const select = (el, value) => { el.value = value; el.dispatchEvent(new Event("change", { bubbles: true })); };
 const open = async role => {
   heading(role).click();
@@ -104,6 +120,9 @@ try {
     throw new Error("Inherited update must belong to its source layer");
   mode("技能包").click();
   await waitFor(() => query('[data-testid="skill-binding-review"]') && save()?.disabled, "Incomplete selection should not clear the binding");
+  await changeMethod("沿用上层");
+  await changeMethod("技能包");
+  if (!save().disabled || skill("review").value !== "@choose") throw new Error("Empty choice rebound to an inherited skill");
   mode("自定义文本").click();
   await waitFor(() => query("#slot-body-review textarea") && save()?.disabled, "Empty text should not save");
   const area = query("#slot-body-review textarea");
@@ -158,6 +177,36 @@ try {
   await waitFor(() => mode("通用方法").getAttribute("aria-pressed") === "true" && !save()?.disabled, "Explicit generic");
   mode("沿用上层").click();
   await waitFor(() => save()?.disabled, "Restoring inheritance was not clean");
+  await changeMethod("技能包");
+  if (skill("review").value !== "ui-lab:forms") throw new Error("Link prefill lost across method changes");
+  await open("fix");
+  select(skill("fix"), "ui-lab:keyboard");
+  await waitFor(() => !query('[data-testid="skill-binding-fix-upgrade"]'), "New selection retained old upgrade action");
+  await changeMethod("自定义文本");
+  await changeMethod("技能包");
+  if (skill("fix").value !== "ui-lab:keyboard") throw new Error("Manual choice reverted to stored method");
+  query('[data-testid="skill-binding-fix-preview-prompt"]').click();
+  await waitFor(() => query("dialog[open] pre"), "No restored preview");
+  const expectedChoices = draft => draft.roles.review === "ui-lab:forms" &&
+    draft.roles.fix.skill === "ui-lab:keyboard" && !draft.roles.fix.pinnedSha && draft.roles.fix.text === fix.text;
+  if (!expectedChoices(preview.draft)) throw new Error("Wrong restored preview");
+  query('dialog [aria-label="关闭"]').click();
+  await waitFor(() => !query("dialog"), "Close restored preview");
+  save().click();
+  await waitFor(() => query("#skill-binding").textContent.includes("绑定已变化"), "Conflict should keep the draft");
+  await changeMethod("沿用上层");
+  await changeMethod("技能包");
+  if (skill("fix").value !== "ui-lab:keyboard") throw new Error("Conflict lost selection");
+  save().click();
+  await waitFor(() => query("#skill-binding").textContent.includes("已保存技能绑定") && save().disabled, "Did not accept returned binding");
+  if (!expectedChoices(writes[1]) || !expectedChoices(writes[2])) throw new Error("Save used a different draft than preview");
+  select(skill("fix"), "ui-lab:forms");
+  await changeMethod("通用方法");
+  byText("#skill-binding button", "撤销全部更改").click();
+  await waitFor(() => skill("fix")?.value === "ui-lab:keyboard", "Discard did not restore saved values");
+  await changeMethod("沿用上层");
+  await changeMethod("技能包");
+  if (skill("fix").value !== "ui-lab:keyboard" || !save().disabled) throw new Error("Discard restored an earlier draft");
   render("system", "system", "review");
   await waitFor(() => mode("通用方法") && !mode("沿用上层"), "System cannot inherit from a parent");
   await network("/receipt", { method: "POST", body: JSON.stringify({ slots: roles.length, preview: true, writes: writes.length }) });
@@ -214,7 +263,7 @@ it.skipIf(!chrome)("edits slot methods, previews full prompts and keeps scoped d
     expect(await Promise.race([
       receipt, closed.then(([code]) => { throw new Error(`Chromium exited before slot receipt (${code})`); }),
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No slot browser receipt")), 33_000); }),
-    ])).toEqual({ slots: 5, preview: true, writes: 1 });
+    ])).toEqual({ slots: 5, preview: true, writes: 3 });
   } finally {
     clearTimeout(timer);
     child.kill();

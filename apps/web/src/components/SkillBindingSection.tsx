@@ -287,6 +287,9 @@ function BindingEditor({ scope, scopeLabel, onUnauthorized, focusSlot, openBindi
   const [slotRoles, setSlotRoles] = useState<SkillRoleView[]>([]);
   const [packages, setPackages] = useState<SkillPackage[] | null>(null);
   const [draft, setDraft] = useState<SlotDraft>({});
+  // Leaving skill mode must preserve even an unfinished choice. Same scope
+  // only: restore() starts a new draft on load, discard and successful PUT.
+  const lastSkills = useRef(new Map<string, string>());
   /** Text drafts by slot; kept when the select moves away so switching back restores them. */
   const [textDraft, setTextDraft] = useState<Record<string, string>>({});
   /** Supplementary text drafts by slot, sent with the slot's skill. */
@@ -314,6 +317,7 @@ function BindingEditor({ scope, scopeLabel, onUnauthorized, focusSlot, openBindi
 
   const restore = useCallback((saved: SkillBindingView, roles: readonly SkillRoleView[]) => {
     const restored = draftFromView(saved, roles);
+    lastSkills.current.clear();
     setDraft(restored.draft);
     setTextDraft(restored.texts);
     setSupplementDraft(restored.supplements);
@@ -512,7 +516,9 @@ function BindingEditor({ scope, scopeLabel, onUnauthorized, focusSlot, openBindi
                       if (value === mode) return;
                       setMessage(null);
                       setUpgrade("");
-                      const choice = value === PICK && ownValue && !isSlotText(ownValue) ? ownValue.skill : value;
+                      if (mode === PICK) lastSkills.current.set(slot.id, current);
+                      const saved = ownValue && !isSlotText(ownValue) ? ownValue.skill : PICK;
+                      const choice = value === PICK ? lastSkills.current.get(slot.id) ?? saved : value;
                       setDraft({ ...draft, [slot.id]: choice });
                     }}>{label}</button>)}
                 </div>
