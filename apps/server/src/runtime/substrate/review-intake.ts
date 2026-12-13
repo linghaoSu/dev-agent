@@ -4,6 +4,8 @@ import type { PrismaClient } from "@prisma/client";
 import { createRemoteJWKSet, errors, jwtVerify, type JWTVerifyGetKey } from "jose";
 import { createTaskRedactor } from "@ci-agent/shared";
 import { browserBundleBodyLimit, browserRecordingLimit } from "./browser-artifacts.ts";
+import { nativePreviewNonceHeader, registerNativePlaywrightPreviewIntake } from "./browser-preview-intake.ts";
+import type { NativePlaywrightPreview } from "./browser-preview.ts";
 import { isManagerPublicKey } from "./review-manager-proof.ts";
 import {
   substrateGitCandidateBodyLimit, substrateGitCandidateReceipt, substrateReviewResult, substrateRunId, type SubstrateActorIdentity, SubstrateReviewReceipts,
@@ -93,7 +95,8 @@ function sanitizeResult(result: SubstrateReviewResult, token: string): Substrate
 
 export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pick<SubstrateReviewReceipts, "input" | "bindManagerKey" | "recordResult">
   & Partial<Pick<SubstrateReviewReceipts, "recordGitCandidate" | "recordBrowserArtifacts" | "authorizeBrowserRecording">>,
-  verify: ReturnType<typeof substrateActorVerifier>): void {
+  verify: ReturnType<typeof substrateActorVerifier>, browserPreview?: NativePlaywrightPreview): void {
+  if (browserPreview) registerNativePlaywrightPreviewIntake(app, browserPreview, verify);
   async function authenticate(authorization: string | undefined, reply: FastifyReply) {
     const token = authorization && /^Bearer ([A-Za-z0-9_.-]{1,8192})$/.exec(authorization)?.[1];
     const actor = token ? await verify(token, reply.raw) : undefined;
@@ -131,6 +134,10 @@ export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pi
       const key = body && typeof body === "object" && "publicKey" in body ? body.publicKey : undefined;
       if (typeof key !== "string" || !isManagerPublicKey(key)) return reply.code(400).send();
       const disposition = await receipts.bindManagerKey(runId.data, identity.actor, key);
+      if (disposition === "accepted" && browserPreview) {
+        const nonce = await browserPreview.nonceFor(runId.data, identity.actor).catch(() => undefined);
+        if (nonce) reply.header("cache-control", "no-store").header(nativePreviewNonceHeader, nonce);
+      }
       return reply.code(disposition === "accepted" ? 204 : disposition === "conflict" ? 409 : 404).send();
     });
     const stillAuthenticated = (identity: { token: string; actor: SubstrateActorIdentity }, reply: FastifyReply) => async () => {

@@ -8,6 +8,7 @@ import { stageBrowserRecording } from "./browser-recording.ts";
 import { parseBrowserBundle, stageBrowserBundle, type BrowserBundle } from "./browser-artifacts.ts";
 import { reviewSkillPackages } from "./review-skills.ts";
 import { isManagerPublicKey, verifyManagerProof, type ManagerProof } from "./review-manager-proof.ts";
+import type { NativePreviewBinding } from "./browser-preview.ts";
 
 export const substrateRunId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 const sha = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
@@ -552,6 +553,20 @@ export class SubstrateReviewReceipts {
         data: { gitCandidate: candidate, gitCandidateBundle: Uint8Array.from(bytes) } });
       return "accepted";
     });
+  }
+
+  async browserPreviewBinding(runId: string, actor: SubstrateActorIdentity): Promise<NativePreviewBinding | undefined> {
+    const [binding] = await this.db.$queryRaw<NativePreviewBinding[]>(Prisma.sql`
+      SELECT task.id AS "taskId", COALESCE(task.generation, 1) AS generation, task."runOwner",
+        receipt."targetSha", receipt."managerKey", run.state = 'running' AS running
+      ${matchingReceipt(actor, runId)}
+        AND task.trigger = 'ISSUE_PLAN_APPROVED_IMPLEMENTATION' AND task.agent = 'codex'
+        AND task."payloadJson"->'runnerSubstrateReview' = 'true'::jsonb
+        AND receipt.input->'browserArtifactsVersion' = '1'::jsonb
+        AND receipt."managerKey" IS NOT NULL AND receipt.result IS NULL AND receipt."gitCandidate" IS NULL
+        AND run."sessionId" IS NULL AND run."reviewScope" IS NULL
+        AND task."runOwner" IS NOT NULL AND task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')`);
+    return binding;
   }
 
   private browserScope(runId: string, actor: SubstrateActorIdentity) {

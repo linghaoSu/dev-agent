@@ -7,6 +7,7 @@ import { activePlaywrightPreviewLease, type PlaywrightPreviewFrame, type Playwri
 import type { TaskStore } from "../store.ts";
 import { oauthUserFromRequest } from "./gitlab-user-auth.ts";
 import { publicBaseOrigin } from "./operator-auth.ts";
+import { REPORTER_ACCESS, type RouteAccess } from "./route-access.ts";
 
 const FRAME_ROUTE = "/api/tasks/:taskId/playwright-preview.jpg";
 const VIEW_ROUTE = "/web/tasks/:taskId/playwright-preview";
@@ -25,10 +26,14 @@ export function isPlaywrightPreviewPath(url: string): boolean {
 
 export function registerPlaywrightPreviewRoutes(
   app: FastifyInstance,
-  { config, store, framesForTask }: {
+  { config, store, framesForTask, native }: {
     config: AppConfig;
     store: Pick<TaskStore, "getTask">;
     framesForTask(task: Task): PlaywrightPreviewFrameSource | undefined;
+    native?: {
+      framesForTask(task: Task): PlaywrightPreviewFrameSource | undefined;
+      taskForUser: RouteAccess["taskForUser"];
+    };
   },
 ): void {
   const origin = publicBaseOrigin(config);
@@ -55,6 +60,13 @@ export function registerPlaywrightPreviewRoutes(
     }
     const task = await store.getTask(taskId);
     const lease = activePlaywrightPreviewLease(task);
+    const nativeFrames = task && lease && native?.framesForTask(task);
+    if (native && lease && nativeFrames) {
+      const authorized = activePlaywrightPreviewLease(await native.taskForUser(request, reply, taskId, REPORTER_ACCESS));
+      if (authorized && sameLease(lease, authorized)) return { lease, frames: nativeFrames };
+      if (!reply.sent) reply.code(404).send();
+      return;
+    }
     const frames = task && lease ? framesForTask(task) : undefined;
     if (lease && frames) return { lease, frames };
     reply.code(404).send();
@@ -77,7 +89,7 @@ export function registerPlaywrightPreviewRoutes(
     const jpeg = Buffer.from(frame.jpeg);
     const current = activePlaywrightPreviewLease(await store.getTask(lease.taskId));
     if (!current) return reply.code(404).send();
-    if (!sameLease(lease, current)) return reply.code(204).send();
+    if (!sameLease(lease, current) || frames.stillCurrent?.(frame) === false) return reply.code(204).send();
     return reply.type("image/jpeg").send(jpeg);
   });
 
