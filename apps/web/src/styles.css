@@ -12337,6 +12337,31 @@ button.slot-summary:focus-visible { outline-offset: -3px; }
 .project-summary-facts dd { margin: 2px 0 0; }
 .project-summary-info details[open] { line-height: 1.8; }
 .project-summary-notice { flex-basis: 100%; }
+@media (min-width: 901px) {
+  .project-summary a {
+    display: inline-block;
+    min-height: 32px;
+    padding: 4px 6px;
+    border-radius: 6px;
+    color: var(--accent-strong);
+    font-size: 13px;
+    line-height: 24px;
+    text-decoration: none;
+  }
+  .project-summary-identity a { color: var(--text-muted); }
+  .project-summary-identity .group-crumbs a::after {
+    color: var(--text-faint); margin-inline: 8px 0;
+  }
+  .project-summary a:is(:hover, :focus-visible) {
+    color: var(--accent-strong); background: var(--accent-soft);
+  }
+  .project-summary a:focus-visible { outline-color: var(--focus); }
+  .project-summary-facts dd { line-height: 32px; }
+  .project-summary-facts dt, .project-summary-facts dd:not(:has(a)) { padding-inline: 6px; }
+  .project-summary-facts { column-gap: 10px; }
+  .project-summary-info { row-gap: 2px; }
+  .project-summary-links { gap: 4px; }
+}
 
 @media (max-width: 600px) {
   .project-summary-info { gap: 7px 12px; }
