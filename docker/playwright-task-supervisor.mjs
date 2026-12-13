@@ -288,15 +288,18 @@ export async function startPlaywrightTaskSupervisor(chromium, {
   server.maxConnections = 8;
   const abort = () => { void close().catch(() => {}); };
 
-  function close() {
+  function close({ interrupt = false } = {}) {
     closing ??= (async () => {
       signal.removeEventListener("abort", abort);
+      // Start the bounded cancellation close before abort dispatch can choose
+      // the ordinary close, which waits for the command to complete.
+      const interrupted = interrupt ? session?.close({ interrupt }) : undefined;
       controller.abort();
       for (const socket of clients) socket.destroy();
       const stopped = new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
       const [serverResult, browserResult] = await Promise.allSettled([
         stopped,
-        Promise.resolve(pending).then(() => session?.close()),
+        interrupted ?? Promise.resolve(pending).then(() => session?.close()),
       ]);
       await rm(directory, { recursive: true, force: true });
       const failures = [serverResult, browserResult].filter(result => result.status === "rejected").map(result => result.reason);

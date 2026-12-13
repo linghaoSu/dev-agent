@@ -5,6 +5,7 @@ import { deliverBrowserArtifacts, signManagerBody } from "./manager-result.mjs";
 const sealHeader = "x-dev-agent-browser-seal-ms";
 const sealLimitMs = 30_000;
 const stopLimitMs = 7_000; // The local supervisor escalates to SIGKILL after 5 s.
+const uploadReserveMs = 8_000; // Keep time to submit the signed manifest and media.
 
 export function startBrowserSealWatch(runPath, key, input, cancellation) {
   const queued = new AbortController();
@@ -55,7 +56,7 @@ export function startBrowserSealWatch(runPath, key, input, cancellation) {
         const remaining = Math.floor(expiresAt - performance.now());
         if (remaining > 0) {
           const media = AbortSignal.any([cancellation, AbortSignal.timeout(remaining)]);
-          await deliverBrowserArtifacts(runPath, key, input, media);
+          await deliverBrowserArtifacts(runPath, key, input, media, { finalizationMs: Math.max(0, remaining - uploadReserveMs) });
         }
       } catch {
         console.error("Cancelled Issue browser recording could not be saved");

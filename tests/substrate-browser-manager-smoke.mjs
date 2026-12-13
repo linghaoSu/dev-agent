@@ -88,7 +88,10 @@ async function finishForManager(signal) {
       await delay(25, undefined, { signal });
     }
   }
-  await session.close();
+  const interrupt = await lstat(finalizeRoot + "/interrupt").catch(() => undefined);
+  assert.equal(Boolean(interrupt), cancelled);
+  if (interrupt) assert(interrupt.isFile() && interrupt.uid === 0 && interrupt.size === 0);
+  await session.close({ interrupt: Boolean(interrupt) });
   await writeFile(root + "/.recording-finalized", "", { mode: 0o640 });
   await chown(root + "/.recording-finalized", 1000, 1000);
 }
