@@ -18,14 +18,15 @@ export function actorOrigin(configured = process.env.CI_AGENT_REVIEW_ORIGIN) {
   return url.origin;
 }
 
-export async function request(url, { signal, token = actorToken, method = "GET", body, signature, codeOnly = false, pending = [], allowedStatus, maxJsonBytes }) {
+export async function request(url, { signal, token = actorToken, method = "GET", body, signature, codeOnly = false,
+  pending = [], allowedStatus, maxJsonBytes, contentType = "application/json", timeoutMs = 5000 }) {
   let response;
   try {
     response = await fetch(url, {
-      signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]), redirect: "error", method,
-      headers: { authorization: `Bearer ${token}`, ...(body === undefined ? {} : { "content-type": "application/json" }),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]), redirect: "error", method,
+      headers: { authorization: `Bearer ${token}`, ...(body === undefined ? {} : { "content-type": contentType }),
         ...(signature ? { "x-dev-agent-manager-signature": signature } : {}) },
-      ...(body === undefined ? {} : { body: typeof body === "string" ? body : JSON.stringify(body) }),
+      ...(body === undefined ? {} : { body: typeof body === "string" || Buffer.isBuffer(body) ? body : JSON.stringify(body) }),
     });
   } catch {
     signal.throwIfAborted();

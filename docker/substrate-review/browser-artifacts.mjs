@@ -1,24 +1,29 @@
-import { lstat } from "node:fs/promises";
-import { readSmall, readSmallBytes } from "./actor-io.mjs";
+import { createHash } from "node:crypto";
+import { lstat, writeFile } from "node:fs/promises";
+import { poll, readSmall, readSmallBytes } from "./actor-io.mjs";
 
 const actions = new Set(["open", "navigate", "click", "fill", "press", "text", "title", "url", "screenshot", "focus"]);
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const invalid = () => new Error("Invalid Playwright artifacts");
+const artifactRoot = "/run/ci-agent-browser-artifacts";
+const finalizeRoot = "/run/ci-agent-browser-finalize";
+const maxPngBytes = 1024 * 1024;
+const maxVideoBytes = 8 * 1024 * 1024;
+const maxVideoTimeMs = 30 * 60_000;
 
 async function directory(path) {
   if (!(await lstat(path)).isDirectory()) throw invalid();
   return path;
 }
 
-// Only the task-owned Playwright container writes this volume. Never follow a
-// path supplied in the timeline. Only the explicit shot command can attach PNG.
-export async function browserBundle(targetSha, root = "/run/ci-agent-browser-artifacts") {
+async function browserOperations(root, shotsToKeep) {
   await directory(root);
   const { sessions } = JSON.parse(await readSmall(root + "/manifest.json", 1024 * 1024));
   if (!Array.isArray(sessions) || !sessions.length || sessions.length > 20) throw invalid();
   const folder = await directory(root + "/sessions");
   const recent = [];
-  let shot;
+  const shots = [];
+  let sequence = 0;
   for (const { sessionId } of sessions.reverse()) {
     if (typeof sessionId !== "string" || !uuid.test(sessionId)) throw invalid();
     const dir = await directory(folder + "/" + sessionId);
@@ -31,24 +36,114 @@ export async function browserBundle(targetSha, root = "/run/ci-agent-browser-art
       if (!actions.has(action) || !["ok", "failed"].includes(status)
         || typeof timestamp !== "string" || new Date(timestamp).toISOString() !== timestamp) throw invalid();
       const op = { action, timestamp, status };
+      const entry = { op, dir, sequence: sequence++ };
+      if (row.videoPath === `sessions/${sessionId}/videos/session.webm`
+        && Number.isSafeInteger(row.videoTimeMs) && row.videoTimeMs >= 0 && row.videoTimeMs <= maxVideoTimeMs) {
+        entry.videoTimeMs = row.videoTimeMs;
+      }
       if (action === "screenshot" && status === "ok") {
         if (typeof row.operationId !== "string" || !uuid.test(row.operationId)
           || row.screenshotPath !== `sessions/${sessionId}/screenshots/${row.operationId}.png`) throw invalid();
-        shot = { op, dir, id: row.operationId };
+        entry.shot = row.operationId;
+        shots.push(entry);
+        if (shots.length > shotsToKeep) shots.shift();
       }
-      recent.push(op);
+      recent.push(entry);
       if (recent.length > 32) recent.shift();
     }
   }
+  return { recent, shots };
+}
+
+async function readScreenshot({ dir, shot }) {
+  const screenshots = await directory(dir + "/screenshots");
+  const png = await readSmallBytes(`${screenshots}/${shot}.png`, maxPngBytes);
+  if (png.toString("hex", 0, 8) !== "89504e470d0a1a0a") throw invalid();
+  const width = png.readUInt32BE(16), height = png.readUInt32BE(20);
+  if (!width || !height || width > 4096 || height > 4096 || width * height > 4_194_304) throw invalid();
+  return png;
+}
+
+// Only the task-owned Playwright container writes this volume. Never follow a
+// path supplied in the timeline. Only the explicit shot command can attach PNG.
+export async function browserBundle(targetSha, root = artifactRoot) {
+  const { recent, shots: [shot] } = await browserOperations(root, 1);
   if (!recent.length) return;
   if (shot) {
-    if (!recent.includes(shot.op)) recent.splice(0, 1, shot.op);
-    const screenshots = await directory(shot.dir + "/screenshots");
-    const png = await readSmallBytes(`${screenshots}/${shot.id}.png`, 1024 * 1024);
-    if (png.toString("hex", 0, 8) !== "89504e470d0a1a0a") throw invalid();
-    const width = png.readUInt32BE(16), height = png.readUInt32BE(20);
-    if (!width || !height || width > 4096 || height > 4096 || width * height > 4_194_304) throw invalid();
+    if (!recent.includes(shot)) recent.splice(0, 1, shot);
+    const png = await readScreenshot(shot);
     shot.op.pngBase64 = png.toString("base64");
   }
-  return { version: 1, targetSha, operations: recent };
+  return { version: 1, targetSha, operations: recent.map(entry => entry.op) };
+}
+
+async function flag(file) {
+  try {
+    const info = await lstat(file);
+    return info.isFile() && info.uid === 1000 && info.nlink === 1 && info.size === 0;
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    return false;
+  }
+}
+
+export async function finalizeBrowserRecording(cancellation) {
+  if (!await flag(artifactRoot + "/.recording-ready")) return;
+  const scope = await lstat(finalizeRoot);
+  if (!scope.isDirectory() || scope.uid !== 0 || scope.gid !== 1000 || (scope.mode & 0o777) !== 0o750) throw invalid();
+  try {
+    await writeFile(finalizeRoot + "/request", "", { flag: "wx", mode: 0o640 });
+  } catch (error) {
+    if (error.code !== "EEXIST") throw error;
+  }
+  const signal = AbortSignal.any([cancellation, AbortSignal.timeout(45_000)]);
+  return poll(async () => {
+    if (await flag(artifactRoot + "/.recording-finalized")) return true;
+    if (await flag(artifactRoot + "/.recording-finalization-failed")) return false;
+  }, signal);
+}
+
+async function readRecording(dir) {
+  const videos = await directory(dir + "/videos");
+  const file = videos + "/session.webm";
+  const info = await lstat(file);
+  if (!info.isFile() || info.nlink !== 1) throw invalid();
+  return readSmallBytes(file, maxVideoBytes);
+}
+
+export async function browserRecordingBundle(targetSha, finalized, root = artifactRoot) {
+  const { recent, shots } = await browserOperations(root, 4);
+  if (!recent.length) return;
+  let available = maxPngBytes;
+  for (const shot of shots.reverse()) {
+    const png = await readScreenshot(shot).catch(() => undefined);
+    if (!png || png.length > available) continue;
+    shot.op.pngBase64 = png.toString("base64");
+    available -= png.length;
+    if (!recent.includes(shot)) recent.splice(recent.findIndex(entry => !entry.op.pngBase64), 1, shot);
+  }
+  recent.sort((a, b) => a.sequence - b.sequence);
+
+  let video;
+  if (finalized) {
+    const checked = new Set();
+    for (const entry of recent.toReversed()) {
+      if (entry.videoTimeMs === undefined || checked.has(entry.dir)) continue;
+      checked.add(entry.dir);
+      const bytes = await readRecording(entry.dir).catch(() => undefined);
+      if (bytes?.toString("hex", 0, 4) !== "1a45dfa3") continue;
+      video = bytes;
+      for (const item of recent) {
+        if (item.dir === entry.dir && item.videoTimeMs !== undefined) item.op.videoTimeMs = item.videoTimeMs;
+      }
+      break;
+    }
+  }
+  return {
+    payload: {
+      version: 2, targetSha, operations: recent.map(entry => entry.op),
+      ...(video ? { recording: { bytes: video.length, sha256: createHash("sha256").update(video).digest("hex") } } : {}),
+    },
+    video,
+  };
 }

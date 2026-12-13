@@ -3,14 +3,18 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash, createPublicKey, randomUUID, verify } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { chmod, chown, lstat, mkdir, readFile, writeFile } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
+import { loadPackagedPlaywrightChromium } from "/opt/ci-agent/playwright-browser-session.mjs";
 import { startPlaywrightTaskSupervisor } from "/opt/ci-agent/playwright-task-supervisor.mjs";
 
 const root = "/run/ci-agent-browser-artifacts";
 const output = "/run/ci-agent-output";
 const origin = "https://preview.example.test";
 const { mode } = process.env;
+const recordingMode = mode === "recording" || mode === "recording-reject";
+const finalizeRoot = "/run/ci-agent-browser-finalize";
 const review = "https://review.example.test";
 process.env.CI_AGENT_REVIEW_ORIGIN = review;
 const runId = randomUUID(), actorUid = randomUUID(), targetSha = "a".repeat(40);
@@ -19,11 +23,12 @@ const input = {
   prompt: "Review", repositoryUrl: "https://git.example.test/team/repo.git",
   supportsFailureStage: true, browserArtifactsVersion: 1, supportsReviewActivity: mode === "accept",
 };
+if (recordingMode) input.supportsBrowserRecording = true;
 const checkout = "/run/ci-agent-checkout";
 for (const dir of [checkout, root, output + "/answer", "/run/ci-agent-manager"]) await mkdir(dir, { recursive: true });
 await writeFile(checkout + "/checkout.json", JSON.stringify({ ...input, state: "ready" }));
 const session = await startPlaywrightTaskSupervisor(undefined, {
-  taskId: runId, artifactRoot: root, signal: new AbortController().signal, recordVideo: false,
+  taskId: runId, artifactRoot: root, signal: new AbortController().signal, recordVideo: recordingMode ? "on-demand" : false,
   permittedOrigins: [origin], chromiumSandbox: false,
   configureContext: context => context.route("**/*", route => new URL(route.request().url()).origin === origin
     ? route.fulfill({ contentType: "text/html", body: "<h1>Test card</h1><input>" }) : route.abort()),
@@ -31,6 +36,44 @@ const session = await startPlaywrightTaskSupervisor(undefined, {
 const cli = async (...args) => (await promisify(execFile)("/usr/local/bin/ci-agent-playwright", args, {
   env: { ...process.env, ...session.env }, timeout: 30_000,
 })).stdout.trim();
+
+async function finishForManager(signal) {
+  while (true) {
+    try {
+      assert((await lstat(finalizeRoot + "/request")).isFile());
+      break;
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+      await delay(25, undefined, { signal });
+    }
+  }
+  await session.close();
+  await writeFile(root + "/.recording-finalized", "", { mode: 0o640 });
+  await chown(root + "/.recording-finalized", 1000, 1000);
+}
+
+async function verifyPlayback(bytes) {
+  const chromium = await loadPackagedPlaywrightChromium();
+  const browser = await chromium.launch({ channel: "chromium", chromiumSandbox: false });
+  try {
+    const page = await browser.newPage();
+    const trace = await page.evaluate(async (data) => {
+      const video = document.createElement("video");
+      video.muted = true;
+      video.src = "data:video/webm;base64," + data;
+      document.body.append(video);
+      const frame = new Promise(resolve => video.requestVideoFrameCallback((_, metadata) => resolve(metadata.presentedFrames)));
+      await video.play();
+      return { duration: video.duration, width: video.videoWidth, height: video.videoHeight, frames: await frame };
+    }, bytes.toString("base64"));
+    assert(trace.duration > 0 && Number.isFinite(trace.duration));
+    assert.equal(trace.width, 960);
+    assert.equal(trace.height, 540);
+    assert(trace.frames > 0);
+  } finally {
+    await browser.close();
+  }
+}
 
 try {
   // Real browser commands, including an automatic capture which must stay local.
@@ -40,9 +83,19 @@ try {
   assert.equal(await cli("text", "h1"), "Test card");
   const shot = JSON.parse(await cli("shot", "private-label", "--selector", "h1"));
   const expected = (await readFile(root + "/" + shot.screenshotPath)).toString("base64");
+  let finalization;
+  if (recordingMode) {
+    await cli("shot", "second-frame", "--selector", "input");
+    await mkdir(finalizeRoot, { mode: 0o750 });
+    await chown(finalizeRoot, 0, 1000);
+    await chmod(finalizeRoot, 0o750);
+    await writeFile(root + "/.recording-ready", "", { mode: 0o640 });
+    await chown(root + "/.recording-ready", 1000, 1000);
+    finalization = finishForManager(AbortSignal.timeout(20_000));
+  }
   const path = review + "/internal/substrate/runs/" + runId;
   const runner = "http://127.0.0.1:8091";
-  let key, receipt, first, terminal, calls = 0;
+  let key, receipt, first, terminal, recording, calls = 0;
   const order = [];
   const ok = () => new Response(null, { status: 204 });
   globalThis.fetch = async (url, init) => {
@@ -77,6 +130,12 @@ try {
       terminal = JSON.parse(init.body);
       return ok();
     }
+    if (url === path + "/browser-recording") {
+      assert.equal(init.headers["content-type"], "video/webm");
+      assert(Buffer.isBuffer(init.body));
+      recording = init.body;
+      return mode === "recording-reject" ? new Response(null, { status: 413 }) : ok();
+    }
     if (url !== path + "/browser-artifacts") return new Response(null, { status: 400 });
     if (mode === "reject") return new Response(null, { status: 409 });
     if (!first) {
@@ -87,6 +146,7 @@ try {
     return ok();
   };
   await import("/opt/review/manager.mjs");
+  await finalization;
   if (mode === "timeout") {
     assert.equal(receipt, undefined);
     assert.deepEqual(order, ["result"]);
@@ -104,6 +164,21 @@ try {
     assert.deepEqual(ops.map(o => o.action), ["open", "fill", "text", "screenshot"]);
     assert.ok(ops.at(-1).pngBase64 === expected);
     process.stdout.write(first.body);
+  } else if (recordingMode) {
+    assert.deepEqual(order, ["browser-artifacts", "browser-artifacts", "browser-recording", "result"]);
+    assert.equal(terminal.status, "completed");
+    const bundle = JSON.parse(first.body);
+    assert.equal(bundle.version, 2);
+    assert.equal(bundle.recording.bytes, recording.length);
+    assert.equal(bundle.recording.sha256, createHash("sha256").update(recording).digest("hex"));
+    const shots = bundle.operations.filter(op => op.pngBase64);
+    assert.equal(shots.length, 2);
+    assert.equal(shots[0].pngBase64, expected);
+    assert(bundle.operations.some(op => Number.isSafeInteger(op.videoTimeMs)));
+    if (mode === "recording") {
+      await verifyPlayback(recording);
+      process.stdout.write(JSON.stringify({ bundle, video: recording.toString("base64") }));
+    }
   }
 } finally {
   await session.close();

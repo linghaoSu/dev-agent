@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 // @ts-expect-error Production Manager module runs as plain ESM.
-import { browserBundle } from "../docker/substrate-review/browser-artifacts.mjs";
+import { browserBundle, browserRecordingBundle } from "../docker/substrate-review/browser-artifacts.mjs";
 
 describe("task-owned Playwright evidence handoff", () => {
   let root: string;
@@ -57,5 +57,22 @@ describe("task-owned Playwright evidence handoff", () => {
     await rm(file);
     await writeFile(file, Buffer.alloc(1024 * 1024 + 1));
     await expect(browserBundle(sha, root)).rejects.toThrow("Invalid actor handoff file");
+  });
+
+  it("preserves bounded explicit shots when the optional recording is unavailable", async () => {
+    const shots = Array.from({ length: 6 }, () => {
+      const operationId = randomUUID();
+      return { ...explicit, operationId, screenshotPath: `sessions/${session}/screenshots/${operationId}.png` };
+    });
+    await timeline([{ ...ok, action: "open", videoTimeMs: 0, videoPath: `sessions/${session}/videos/session.webm` }, ...shots]);
+    await Promise.all(shots.map(shot => writeFile(join(root, shot.screenshotPath), Buffer.from(pixel, "base64"))));
+    const { payload, video } = await browserRecordingBundle(sha, true, root);
+    expect(video).toBeUndefined();
+    expect(payload.version).toBe(2);
+    expect(payload.recording).toBeUndefined();
+    expect(payload.operations[0]).toEqual({ ...ok, action: "open" });
+    expect(payload.operations.slice(1).map((op: { pngBase64?: string }) => op.pngBase64)).toEqual([
+      undefined, undefined, pixel, pixel, pixel, pixel,
+    ]);
   });
 });
