@@ -377,8 +377,12 @@ try {
   const key = await managerPrivateKey();
   const { x: publicKey } = createPublicKey(key).export({ format: "jwk" });
   const runPath = `${origin}/internal/substrate/runs/${input.runId}`;
-  await poll(() => request(`${runPath}/manager-key`, { method: "PUT", body: { publicKey }, signal,
-    codeOnly: true, pending: [404] }), signal);
+  const preview = input.outputKind === "approved-issue-implementation" ? await import("./manager-preview.mjs") : undefined;
+  const wantsPreview = preview?.acceptsBrowserPreview(input);
+  const bound = await poll(() => request(`${runPath}/manager-key`, { method: "PUT", body: { publicKey }, signal,
+    codeOnly: true, pending: [404], ...(wantsPreview && { responseHeader: preview.browserPreviewNonceHeader }) }), signal);
+  const stopPreview = wantsPreview && bound.status === 204
+    ? preview.startBrowserPreviewHandoff(runPath, key, input, bound.value, signal) : undefined;
   let result;
   try {
     if (rebase) {
@@ -401,6 +405,8 @@ try {
     if (controller.signal.aborted) throw new Error("Review manager cancelled");
     result = { targetSha: input.targetSha, status: "failed",
       ...(rebase && [70, 71, 72].includes(error?.refusal) ? { exitCode: error.refusal } : {}) };
+  } finally {
+    if (stopPreview) await stopPreview().catch(() => undefined);
   }
   if (result.status === "failed") {
     if (rebase) stage = "candidate";
