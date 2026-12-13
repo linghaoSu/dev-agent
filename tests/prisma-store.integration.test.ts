@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { crc32, deflateSync, gzipSync } from "node:zlib";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import Fastify from "fastify";
 
 import { parseAgentTranscript } from "../packages/shared/src/agent-transcript.ts";
@@ -1339,10 +1339,12 @@ describePrisma("Substrate approved MR implementation stage", () => {
 });
 
 describePrisma("Substrate approved Issue implementation stage", () => {
-  it("binds the exact approved artifact, Issue, default branch and live owner", async () => {
+  it.each([false, true])("binds the exact Issue approval and owner with browser enabled=%s", async browser => {
     const db = await freshPrismaClient();
     const tasks = new PrismaTaskStore(db);
-    const receipts = new SubstrateReviewReceipts(db);
+    const browserRoot = await mkdtemp(path.join(tmpdir(), "approved-issue-recording-"));
+    onTestFinished(() => rm(browserRoot, { recursive: true, force: true }));
+    const receipts = new SubstrateReviewReceipts(db, browserRoot);
     const project = { id: 1, pathWithNamespace: "sample/project" };
     const issue = { iid: 73, title: "Approved scope" };
     const approvalActor = { gitlabUserId: 8, username: "approver" };
@@ -1352,13 +1354,14 @@ describePrisma("Substrate approved Issue implementation stage", () => {
       planHash, sourcePath: "/synthetic/source.md", sourceTokenHash: "fixture", publicSourceUrl: "https://example.test/plan",
       plannotatorUrl: "https://example.test/annotation" });
     const approvedPlan = { artifactId: plan.id, planHash, approvalNoteId: "42" };
-    const payload = { approvedPlan, substrateIssueBranch: "main" };
+    const payload = { approvedPlan, substrateIssueBranch: "main", runnerSubstrateReview: true };
     const task = await tasks.createTask({ project, issue, headSha, approvalActor,
       trigger: "ISSUE_PLAN_APPROVED_IMPLEMENTATION", agent: "codex", payload });
     await tasks.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00Z" });
     const input = { targetSha: headSha, baseSha: headSha, targetBranch: "main", issueIid: issue.iid,
       repositoryUrl: "https://git.example.test/sample/project.git", prompt: "Apply the approved plan",
-      outputKind: "approved-issue-implementation" as const, approvedPlan: { ...approvedPlan, approverUserId: approvalActor.gitlabUserId } };
+      outputKind: "approved-issue-implementation" as const, approvedPlan: { ...approvedPlan, approverUserId: approvalActor.gitlabUserId },
+      ...(browser && { browserArtifactsVersion: 1 as const }) };
     expect(await receipts.stageInput(task.id, "owner", task.id, input)).toBe(false);
     await tasks.approveIssuePlanArtifact({ artifactId: plan.id, approvalNoteId: "42", implementationTaskId: task.id,
       approvalActor, approvedByUsername: approvalActor.username });
@@ -1382,14 +1385,28 @@ describePrisma("Substrate approved Issue implementation stage", () => {
       return { baseSha: headSha, targetSha: headSha, candidateSha: "d".repeat(40), candidateTree: "e".repeat(40),
         bundleSha256: createHash("sha256").update(bytes).digest("hex"), bundle: bytes.toString("base64url") };
     };
-    const proof = (value: ReturnType<typeof candidate>) => {
-      const rawBody = Buffer.from(JSON.stringify(value));
-      const context = Buffer.from(`ci-agent.substrate.review.git-candidate.v1\n${task.id}\n${actor.uid}\n`);
+    const proof = (value: unknown, kind = "git-candidate") => {
+      const rawBody = Buffer.isBuffer(value) ? value : Buffer.from(JSON.stringify(value));
+      const context = Buffer.from(`ci-agent.substrate.review.${kind}.v1\n${task.id}\n${actor.uid}\n`);
       return { rawBody, signature: sign(null, Buffer.concat([context, createHash("sha256").update(rawBody).digest()]),
         manager.privateKey).toString("base64url") };
     };
+    const movie = await readFile(new URL("./fixtures/browser-blue.webm", import.meta.url));
+    const metadata = { version: 2, targetSha: headSha, recording: { bytes: movie.length,
+      sha256: createHash("sha256").update(movie).digest("hex") }, operations: [
+      { timestamp: "2026-01-01T00:00:00.000Z", action: "open", status: "ok", videoTimeMs: 0 },
+    ] };
+    const authentic = async () => true;
+    const browserProof = proof(metadata, "browser-artifacts");
+    expect(await receipts.recordBrowserArtifacts(task.id, { ...actor, uid: randomUUID() }, browserProof, authentic)).toBe("missing");
+    expect(await receipts.recordBrowserArtifacts(task.id, actor, browserProof, authentic)).toBe(browser ? "accepted" : "missing");
+    const upload = await receipts.authorizeBrowserRecording(task.id, actor);
+    if (browser) {
+      expect(await upload?.(proof(movie, "browser-recording"), authentic)).toBe("accepted");
+    } else expect(upload).toBeUndefined();
     const original = candidate("first signed Issue candidate");
     expect(await receipts.recordGitCandidate(task.id, actor, original, proof(original))).toBe("accepted");
+    expect(await receipts.recordBrowserArtifacts(task.id, actor, browserProof, authentic)).toBe("missing");
     const originalSaved = await receipts.gitCandidate(task.id, "owner", task.id);
     expect(originalSaved?.bundleSha256).toBe(original.bundleSha256);
     expect(Buffer.from(originalSaved?.bytes ?? [])).toEqual(Buffer.from(original.bundle, "base64url"));

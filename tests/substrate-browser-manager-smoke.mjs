@@ -3,7 +3,9 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash, createPublicKey, randomUUID, verify } from "node:crypto";
+import { once } from "node:events";
 import { chmod, chown, lstat, mkdir, readFile, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { loadPackagedPlaywrightChromium } from "/opt/ci-agent/playwright-browser-session.mjs";
@@ -11,9 +13,10 @@ import { startPlaywrightTaskSupervisor } from "/opt/ci-agent/playwright-task-sup
 
 const root = "/run/ci-agent-browser-artifacts";
 const output = "/run/ci-agent-output";
-const origin = "https://preview.example.test";
 const { mode } = process.env;
-const recordingMode = mode === "recording" || mode === "recording-reject";
+const approvedIssue = mode === "issue-recording" || mode === "issue-recording-reject";
+const origin = approvedIssue ? "http://127.0.0.1:4173" : "https://preview.example.test";
+const recordingMode = mode === "recording" || mode === "recording-reject" || approvedIssue;
 const resourceOnly = mode === "resources-only";
 const finalizeRoot = "/run/ci-agent-browser-finalize";
 const review = "https://review.example.test";
@@ -24,6 +27,10 @@ const input = {
   prompt: "Review", repositoryUrl: "https://git.example.test/team/repo.git",
   supportsFailureStage: true, browserArtifactsVersion: 1, supportsReviewActivity: mode === "accept",
 };
+if (approvedIssue) Object.assign(input, {
+  outputKind: "approved-issue-implementation", issueIid: 42, baseSha: targetSha,
+  approvedPlan: { artifactId: randomUUID(), planHash: "c".repeat(64) },
+});
 if (recordingMode || resourceOnly) {
   input.supportsBrowserRecording = true;
   input.supportsBrowserOperationScreenshots = true;
@@ -32,16 +39,23 @@ if (recordingMode || resourceOnly) {
 const checkout = "/run/ci-agent-checkout";
 for (const dir of [checkout, root, output + "/answer", "/run/ci-agent-manager"]) await mkdir(dir, { recursive: true });
 await writeFile(checkout + "/checkout.json", JSON.stringify({ ...input, state: "ready" }));
+const title = approvedIssue ? "Approved Issue loopback app" : "Test card";
+const html = `<h1>${title}</h1><input id="ordinary" style="position:absolute;top:80px;left:32px;width:150px;height:30px;background:red">` +
+  '<input id="sensitive" type="password" style="position:absolute;top:140px;left:32px">' +
+  '<button style="position:absolute;top:190px;left:32px">Toggle</button>';
+let issuePageRequests = 0;
+const issueApp = approvedIssue ? createServer((request, response) => {
+  if (request.method !== "GET" || request.url !== "/private-page") return response.writeHead(404).end();
+  issuePageRequests++;
+  response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(html);
+}) : undefined;
 const session = await startPlaywrightTaskSupervisor(undefined, {
   taskId: runId, artifactRoot: root, signal: new AbortController().signal, recordVideo: recordingMode ? "on-demand" : false,
   permittedOrigins: [origin], chromiumSandbox: false,
   ...(recordingMode && { protectedScreenshotOrigin: origin }),
   testResources: recordingMode || resourceOnly,
   configureContext: context => context.route("**/*", route => new URL(route.request().url()).origin === origin
-    ? route.fulfill({ contentType: "text/html", body:
-      '<h1>Test card</h1><input id="ordinary" style="position:absolute;top:80px;left:32px;width:150px;height:30px;background:red">' +
-      '<input id="sensitive" type="password" style="position:absolute;top:140px;left:32px">' +
-      '<button style="position:absolute;top:190px;left:32px">Toggle</button>' }) : route.abort()),
+    ? approvedIssue ? route.continue() : route.fulfill({ contentType: "text/html", body: html }) : route.abort()),
 });
 const cli = async (...args) => (await promisify(execFile)("/usr/local/bin/ci-agent-playwright", args, {
   env: { ...process.env, ...session.env }, timeout: 30_000,
@@ -98,6 +112,7 @@ async function verifyPlayback(bytes, screenshot) {
 }
 
 try {
+  if (issueApp) await once(issueApp.listen(4173, "127.0.0.1"), "listening");
   if (recordingMode || resourceOnly) {
     assert.deepEqual(JSON.parse(await cli("status")), { active: false, testResources: true });
     await assert.rejects(cli("resource", "cleanup", "Not registered"), /Browser command failed/);
@@ -112,7 +127,11 @@ try {
     await cli("start");
     opened = JSON.parse(await cli("open", origin + "/private-page"));
     filled = JSON.parse(await cli("fill", "#ordinary", "private-field", "--shot"));
-    assert.equal(await cli("text", "h1"), "Test card");
+    assert.equal(await cli("text", "h1"), title);
+    if (approvedIssue) {
+      assert(issuePageRequests > 0);
+      await assert.rejects(cli("open", "http://127.0.0.1:4174/private-page"), /Browser entry origin is outside this task's scope/);
+    }
     if (recordingMode) {
       assert.equal(JSON.parse(await cli("click", "button")).screenshotPath, undefined);
       assert(JSON.parse(await cli("click", "button", "--shot")).screenshotPath);
@@ -137,7 +156,8 @@ try {
   }
   const path = review + "/internal/substrate/runs/" + runId;
   const runner = "http://127.0.0.1:8091";
-  let key, receipt, first, terminal, recording, calls = 0;
+  let key, receipt, first, terminal, recording, candidateResult, calls = 0;
+  const candidateBundle = Buffer.from("signed fixture candidate bundle");
   const order = [];
   const ok = () => new Response(null, { status: 204 });
   globalThis.fetch = async (url, init) => {
@@ -150,14 +170,21 @@ try {
     if (url === runner + "/runs/" + runId) {
       if (init.method === "GET") return Response.json(receipt);
       if (calls++ === 0 || mode === "timeout") return new Response(null, { status: 425 });
-      const { prompt } = JSON.parse(init.body);
+      const { prompt, implementation } = JSON.parse(init.body);
+      assert.equal(implementation, approvedIssue ? true : undefined);
       receipt = { runId, targetSha, state: "exited", exitCode: 0, promptDigest: createHash("sha256").update(prompt).digest("hex") };
+      if (approvedIssue) {
+        receipt.implementation = true;
+        receipt.candidate = { candidateSha: "d".repeat(40), candidateTree: "e".repeat(40),
+          bundleSha256: createHash("sha256").update(candidateBundle).digest("hex") };
+        await writeFile(output + "/git-candidate.bundle", candidateBundle, { mode: 0o640 });
+      }
       await writeFile(output + "/result.json", JSON.stringify(receipt));
       await writeFile(output + "/stdout.jsonl", JSON.stringify({ type: "item.completed", item: {
         id: "item_1", type: "command_execution", command: "git status -- private-field",
         aggregated_output: "private-output", exit_code: 0,
       } }), { mode: 0o640 });
-      await writeFile(output + "/answer/final.txt", JSON.stringify({ changeSummary: "Verified", comments: [] }));
+      await writeFile(output + "/answer/final.txt", approvedIssue ? "实施候选已准备: verified" : JSON.stringify({ changeSummary: "Verified", comments: [] }));
       return ok();
     }
     const kind = url.slice(path.length + 1);
@@ -172,6 +199,10 @@ try {
       terminal = JSON.parse(init.body);
       return ok();
     }
+    if (url === path + "/git-candidate" && approvedIssue) {
+      candidateResult = JSON.parse(init.body);
+      return ok();
+    }
     if (url === path + "/browser-recording") {
       assert.equal(init.headers["content-type"], "video/webm");
       assert(Buffer.isBuffer(init.body));
@@ -179,7 +210,7 @@ try {
       return mode === "recording-reject" ? new Response(null, { status: 413 }) : ok();
     }
     if (url !== path + "/browser-artifacts") return new Response(null, { status: 400 });
-    if (mode === "reject") return new Response(null, { status: 409 });
+    if (mode === "reject" || mode === "issue-recording-reject") return new Response(null, { status: 409 });
     if (!first) {
       first = { signature, body: init.body };
       return new Response(null, { status: 404 });
@@ -194,7 +225,11 @@ try {
     assert.deepEqual(order, ["result"]);
     assert.deepEqual(terminal, { targetSha, status: "failed", stage: "browser-start" });
   } else assert.equal(calls, 2); // 425 and a single successful start.
-  if (mode === "reject") {
+  if (mode === "issue-recording-reject") {
+    assert.deepEqual(order, ["browser-artifacts", "git-candidate"]);
+    assert.equal(terminal, undefined);
+    assert.equal(candidateResult.bundleSha256, receipt.candidate.bundleSha256);
+  } else if (mode === "reject") {
     assert.deepEqual(order, ["browser-artifacts", "result"]);
     assert.deepEqual(terminal, { targetSha, status: "failed", stage: "browser-artifacts" });
   } else if (mode === "accept") {
@@ -218,8 +253,12 @@ try {
     assert.doesNotMatch(first.body, /private-data|Not registered/);
     process.stdout.write(first.body);
   } else if (recordingMode) {
-    assert.deepEqual(order, ["browser-artifacts", "browser-artifacts", "browser-recording", "result"]);
-    assert.equal(terminal.status, "completed");
+    assert.deepEqual(order, ["browser-artifacts", "browser-artifacts", "browser-recording", approvedIssue ? "git-candidate" : "result"]);
+    if (approvedIssue) {
+      assert.equal(terminal, undefined);
+      assert.equal(candidateResult.bundleSha256, receipt.candidate.bundleSha256);
+      assert.equal(candidateResult.bundle, candidateBundle.toString("base64url"));
+    } else assert.equal(terminal.status, "completed");
     const bundle = JSON.parse(first.body);
     assert.equal(bundle.version, 2);
     assert.equal(bundle.recording.bytes, recording.length);
@@ -234,11 +273,13 @@ try {
     assert.equal(shots[1].pngBase64, (await readFile(root + "/" + filled.screenshotPath)).toString("base64"));
     assert.equal(shots[3].pngBase64, expected);
     assert(bundle.operations.some(op => Number.isSafeInteger(op.videoTimeMs)));
-    if (mode === "recording") {
+    if (mode === "recording" || approvedIssue) {
       await verifyPlayback(recording, openPng);
       process.stdout.write(JSON.stringify({ bundle, video: recording.toString("base64") }));
     }
   }
 } finally {
   await session.close();
+  issueApp?.closeAllConnections();
+  issueApp?.close();
 }
