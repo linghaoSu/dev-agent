@@ -31,6 +31,8 @@ on:
       - "docker/postgres.Dockerfile"
       - "docker/runner.Dockerfile"
       - "docker/private-evidence-responses.mjs"
+      - "docker/substrate-codex-runner.Dockerfile"
+      - "docker/substrate-private-question/**"
       - "fixtures/docker-private-evidence/**"
       - "packages/runner/src/docker-private-evidence.ts"
       - "packages/runner/src/commands.ts"
@@ -75,6 +77,8 @@ jobs:
             io.dev-agent.native-codex-peer="2" io.dev-agent.codex-cli.version="${CODEX_VERSION}"
           DOCKERFILE
           printf "EVIDENCE_FIXTURE_IMAGE=%s\n" "$(docker image inspect --format "{{.Id}}" private-evidence-fixture)" >> "$GITHUB_ENV"
+      - name: Verify the Substrate private evidence launcher in the ordinary Codex image
+        run: bash fixtures/docker-private-evidence/native-actor-proof.sh
       - name: Verify the Docker claim against migrated PostgreSQL
         shell: bash
         run: |
