@@ -152,8 +152,8 @@ export async function openPlaywrightBrowserSession(chromium, {
     scheduleFocusedFrame();
   }
 
-  function close() {
-    closing ??= finish();
+  function close({ interrupt = false } = {}) {
+    closing ??= finish(interrupt);
     return closing;
   }
 
@@ -217,7 +217,13 @@ export async function openPlaywrightBrowserSession(chromium, {
     }
   }
 
-  async function finish() {
+  async function stopNavigation(target) {
+    const control = await context.newCDPSession(target);
+    try { await control.send("Page.stopLoading"); }
+    finally { await control.detach().catch(() => undefined); }
+  }
+
+  async function finish(interrupt) {
     signal?.removeEventListener("abort", abort);
     clearTimeout(frameTimer);
     frame = undefined;
@@ -230,10 +236,11 @@ export async function openPlaywrightBrowserSession(chromium, {
       }
     };
 
-    if (active) {
+    const pending = active;
+    if (!interrupt && pending) {
       await attempt(async () => {
         try {
-          await withTimeout(active.catch(() => {}), ACTION_TIMEOUT_MS, "Browser operation did not stop");
+          await withTimeout(pending.catch(() => {}), ACTION_TIMEOUT_MS, "Browser operation did not stop");
         } catch (error) {
           closeTimedOut = true;
           throw error;
@@ -243,6 +250,11 @@ export async function openPlaywrightBrowserSession(chromium, {
     frame = undefined;
     await frameRead;
     const endTimeMs = Math.round(performance.now() - startedAt);
+    // Chromium can stop loading this page without tearing down its recorder.
+    // Stop the screencast in parallel, then close the context to interrupt
+    // actions that are waiting for something other than navigation.
+    const navigation = interrupt && pending && page && !page.isClosed()
+      ? withTimeout(stopNavigation(page), 1_500, "Browser navigation did not stop").catch(() => undefined) : undefined;
     let finalizedVideo;
     if (onDemand) {
       if (recordingStartedAt !== undefined) finalizedVideo = await stopOnDemandRecording();
@@ -251,10 +263,15 @@ export async function openPlaywrightBrowserSession(chromium, {
         finalizedVideo = await finishScreencast();
       });
     }
+    if (interrupt) {
+      await attempt(() => timedClose(context.close(), "Browser context did not close"));
+      if (pending) await attempt(() => withTimeout(pending.catch(() => {}), 2_000, "Browser operation did not stop"));
+      await navigation;
+    }
     await attempt(() => appendOperation({
       operationId: randomUUID(), action: "end", status: errors.length ? "failed" : "ok",
     }, page, endTimeMs));
-    await attempt(() => timedClose(context.close(), "Browser context did not close"));
+    if (!interrupt) await attempt(() => timedClose(context.close(), "Browser context did not close"));
     await attempt(() => timedClose(browser.close(), "Chromium did not close"));
     await attempt(() => timeline.close());
     await attempt(() => rm(profile, { recursive: true, force: true }));

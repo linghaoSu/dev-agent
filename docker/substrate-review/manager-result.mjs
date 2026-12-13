@@ -8,14 +8,17 @@ export async function deliverManagerResult(runPath, key, input, result, cancella
   return deliverSigned(runPath, key, input, kind, body, cancellation);
 }
 
-export async function deliverBrowserArtifacts(runPath, key, input, cancellation) {
+export async function deliverBrowserArtifacts(runPath, key, input, cancellation, { finalizationMs } = {}) {
   const { browserBundle, browserRecordingBundle, finalizeBrowserRecording } = await import("./browser-artifacts.mjs");
   if (input.supportsBrowserRecording !== true) {
     const bundle = await browserBundle(input.targetSha);
     if (bundle) await deliverSigned(runPath, key, input, "browser-artifacts", JSON.stringify(bundle), cancellation);
     return;
   }
-  const finalized = await finalizeBrowserRecording(cancellation).catch(() => false);
+  const finalization = finalizationMs === undefined ? cancellation
+    : AbortSignal.any([cancellation, AbortSignal.timeout(finalizationMs)]);
+  const finalized = finalizationMs !== 0 &&
+    await finalizeBrowserRecording(finalization, finalizationMs !== undefined).catch(() => false);
   if (finalized === false) console.error("Native browser recording did not finalize");
   const bundle = await browserRecordingBundle(input.targetSha, finalized, {
     operationScreenshots: input.supportsBrowserOperationScreenshots === true,

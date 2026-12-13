@@ -31,14 +31,17 @@ async function waitForFinalization(maybeStartPreview) {
       if (!request.isFile() || request.uid !== 0 || request.nlink !== 1 || request.size !== 0) {
         throw new Error("Invalid browser finalization request");
       }
-      return true;
+      const interrupt = await optionalStat(finalizeRoot + "/interrupt");
+      if (interrupt && (!interrupt.isFile() || interrupt.uid !== 0 || interrupt.nlink !== 1 ||
+          interrupt.size !== 0 || (interrupt.mode & 0o022))) throw new Error("Invalid browser interruption request");
+      return interrupt ? "interrupt" : "finalize";
     }
     await maybeStartPreview();
     await delay(100, undefined, { signal: controller.signal }).catch(error => {
       if (!controller.signal.aborted) throw error;
     });
   }
-  return false;
+  return undefined;
 }
 
 function markRecording(status) {
@@ -52,7 +55,7 @@ async function markRecordingStarted() {
   }
 }
 
-let browser, ownsReady = false, finalizationRequested = false;
+let browser, ownsReady = false, finalizationRequested;
 const previewController = new AbortController();
 let preview;
 try {
@@ -124,7 +127,7 @@ try {
     await preview;
     if (ownsReady) await rm(ready, { force: true });
     await rm(staging, { force: true });
-    await browser?.close();
+    await browser?.close({ interrupt: finalizationRequested === "interrupt" });
     if (finalizationRequested) await markRecording("finalized");
   } catch {
     if (finalizationRequested) await markRecording("finalization-failed").catch(() => undefined);
