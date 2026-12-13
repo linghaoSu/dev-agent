@@ -1419,8 +1419,9 @@ describePrisma("Substrate approved Issue implementation stage", () => {
     registerSubstrateReviewIntake(app, receipts, verify);
     onTestFinished(() => app.close());
     expect((await app.inject({ url: endpoint + "/input", headers })).json().finalAnswerDeclineReasonVersion).toBe(1);
-    expect((await app.inject({ method: "PUT", url: endpoint + "/manager-key", headers,
-      payload: { publicKey: manager.publicKey.export({ format: "jwk" }).x! } })).statusCode.toBe(204);
+    const bound = await app.inject({ method: "PUT", url: endpoint + "/manager-key", headers,
+      payload: { publicKey: manager.publicKey.export({ format: "jwk" }).x! } });
+    expect(bound.statusCode).toBe(204);
 
     const failure = { targetSha: headSha, status: "failed", stage: "final-answer", finalAnswerFailure: "declined" } as const;
     const result = { ...failure, declineReason: "verification-failed" } as const;
