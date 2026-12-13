@@ -19,7 +19,7 @@ export function actorOrigin(configured = process.env.CI_AGENT_REVIEW_ORIGIN) {
 }
 
 export async function request(url, { signal, token = actorToken, method = "GET", body, signature, codeOnly = false,
-  pending = [], allowedStatus, maxJsonBytes, contentType = "application/json", timeoutMs = 5000 }) {
+  pending = [], allowedStatus, maxJsonBytes, contentType = "application/json", timeoutMs = 5000, responseHeader }) {
   let response;
   try {
     response = await fetch(url, {
@@ -36,7 +36,7 @@ export async function request(url, { signal, token = actorToken, method = "GET",
   if ([429, 502, 503, 504, ...pending].includes(response.status)) return undefined;
   if (codeOnly && response.status === allowedStatus) return response.status;
   if (!response.ok) throw new Error(`Request failed with HTTP ${response.status}`);
-  if (codeOnly) return response.status;
+  if (codeOnly) return responseHeader ? { status: response.status, value: response.headers.get(responseHeader) } : response.status;
   if (maxJsonBytes === undefined) return response.json();
   if (!response.body) throw new Error("Missing JSON response");
   const chunks = [];

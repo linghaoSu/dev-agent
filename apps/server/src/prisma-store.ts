@@ -1,3 +1,4 @@
+import { cancelledUpload, reserveBrowserSeal } from "./runtime/substrate/browser-seal.ts";
 import { CATALOG_INTERNAL_TRIGGERS, CONNECTED_RECEIPT_PATTERN, DISCONNECTED_RECEIPT_PATTERN, connectedProject } from "./project-catalog.ts";
 import type { ConnectedProject } from "@ci-agent/shared";
 import { randomUUID } from "node:crypto";
@@ -1570,6 +1571,17 @@ export class PrismaTaskStore implements TaskStore {
     return row ? taskFromRow(row) : undefined;
   }
 
+  async isBrowserRecordingPending(taskId: string): Promise<boolean> {
+    const rows = await this.prisma.$queryRaw<{ pending: boolean }[]>(Prisma.sql`
+      SELECT true AS pending FROM "Task" task
+      JOIN "SubstrateReviewReceipt" receipt ON receipt."runId" = task."substrateReviewRunId"
+        AND receipt."taskId" = task.id AND receipt."targetSha" = task."headSha"
+      JOIN "SubstrateActorRun" run ON run."runId" = receipt."runId"
+        AND run."taskId" = task.id AND run."targetSha" = task."headSha"
+      WHERE task.id = ${taskId} AND ${cancelledUpload}`);
+    return rows.length > 0;
+  }
+
   async getTask(id: string): Promise<Task | undefined> {
     const row = await this.prisma.task.findUnique({ where: { id } });
     return row ? taskFromRow(row) : undefined;
@@ -1588,7 +1600,17 @@ export class PrismaTaskStore implements TaskStore {
     return taskFromRow(row);
   }
 
+  private async cancelRunningTask(id: string, patch: UpdateTaskPatch, runOwner?: string) {
+    const result = await this.prisma.$transaction(async tx => {
+      await reserveBrowserSeal(tx, id, runOwner);
+      return tx.task.updateMany({ where: { id, status: "RUNNING", runOwner },
+        data: taskPatchData({ ...patch, runOwner: undefined, runClaimUntil: undefined, workerPhase: undefined }) });
+    });
+    return result.count ? this.getTask(id) : undefined;
+  }
+
   async updateTaskIfStatus(id: string, status: Task["status"], patch: UpdateTaskPatch): Promise<Task | undefined> {
+    if (status === "RUNNING" && patch.status === "CANCELLED") return this.cancelRunningTask(id, patch);
     const result = await this.prisma.task.updateMany({
       where: { id, status },
       data: taskPatchData(patch),
@@ -1634,6 +1656,7 @@ export class PrismaTaskStore implements TaskStore {
     runOwner: string,
     patch: UpdateTaskPatch,
   ): Promise<Task | undefined> {
+    if (status === "RUNNING" && patch.status === "CANCELLED") return this.cancelRunningTask(id, patch, runOwner);
     const result = await this.prisma.task.updateMany({
       where: { id, status, runOwner },
       data: taskPatchData(patch),

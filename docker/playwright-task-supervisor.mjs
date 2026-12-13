@@ -144,6 +144,7 @@ async function recordTestResource(root, event, name, ownArtifact) {
 export async function startPlaywrightTaskSupervisor(chromium, {
   taskId, artifactRoot, ownArtifact, signal, permittedOrigins, configureContext, transportRoot = tmpdir(),
   chromiumSandbox, proxy, recordVideo = true, captureFrames = false, replayCommands = false, protectedScreenshotOrigin, testResources = false,
+  onRecordingStarted,
 }) {
   signal.throwIfAborted();
   if (!/^[A-Za-z0-9_-]{1,100}$/.test(taskId) || !path.isAbsolute(artifactRoot)
@@ -201,7 +202,7 @@ export async function startPlaywrightTaskSupervisor(chromium, {
       const sessionId = randomUUID();
       session = await openPlaywrightBrowserSession(browserType, {
         sessionId, artifactRoot, ownArtifact, signal: controller.signal, configureContext,
-        chromiumSandbox, proxy, recordVideo, captureFrames, protectedScreenshotOrigin,
+        chromiumSandbox, proxy, recordVideo, captureFrames, protectedScreenshotOrigin, onRecordingStarted,
       });
       try {
         await registerSession(artifactRoot, session, ownArtifact);
@@ -287,15 +288,18 @@ export async function startPlaywrightTaskSupervisor(chromium, {
   server.maxConnections = 8;
   const abort = () => { void close().catch(() => {}); };
 
-  function close() {
+  function close({ interrupt = false } = {}) {
     closing ??= (async () => {
       signal.removeEventListener("abort", abort);
+      // Start the bounded cancellation close before abort dispatch can choose
+      // the ordinary close, which waits for the command to complete.
+      const interrupted = interrupt ? session?.close({ interrupt }) : undefined;
       controller.abort();
       for (const socket of clients) socket.destroy();
       const stopped = new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
       const [serverResult, browserResult] = await Promise.allSettled([
         stopped,
-        Promise.resolve(pending).then(() => session?.close()),
+        interrupted ?? Promise.resolve(pending).then(() => session?.close()),
       ]);
       await rm(directory, { recursive: true, force: true });
       const failures = [serverResult, browserResult].filter(result => result.status === "rejected").map(result => result.reason);
@@ -328,6 +332,13 @@ export async function startPlaywrightTaskSupervisor(chromium, {
   return {
     env: { CI_AGENT_PLAYWRIGHT_TASK: taskId, CI_AGENT_PLAYWRIGHT_SOCKET: socketPath, CI_AGENT_PLAYWRIGHT_TOKEN: token },
     latestFrame: () => !closing && session?.isActive() ? session.latestFrame() : undefined,
+    async protectedPreviewFrame() {
+      const current = session;
+      if (closing || !current?.isActive()) return;
+      const frame = await current.protectedPreviewFrame();
+      const stillSafe = () => !closing && session === current && Boolean(frame?.stillSafe());
+      if (frame && stillSafe()) return { jpeg: frame.jpeg, stillSafe };
+    },
     close,
   };
 }

@@ -1,5 +1,6 @@
 import { CodexGatewayHistory } from "./runtime/docker/codex-gateway-history.ts";
 import { createDockerMrWorkspaceFence } from "./runtime/docker/mr-workspace-fence.ts";
+import type { Task } from "@ci-agent/shared";
 import { GitLabClient } from "@ci-agent/gitlab";
 import { registerStatusNoteDrain } from "./status-note.ts";
 import { createServerApp } from "./app.ts";
@@ -405,7 +406,14 @@ if (userAuth.enabled) {
     }
   });
 }
+const previewOriginFor = substrateRuntime?.dispatcher?.previewOriginFor;
+const reviewIntake = config.substrateActorJwtIssuer
+  ? (await import("./runtime/substrate/review-intake.ts")).createConfiguredSubstrateReviewIntake(
+    prisma, config.substrateActorJwtIssuer, config.browserArtifactRoot, Boolean(userAuth.enabled && previewOriginFor))
+  : undefined;
 const app = await createServerApp({
+  ...(reviewIntake?.frames && { nativePreviewFrames: (task: Task) =>
+    previewOriginFor?.(task) === "http://127.0.0.1:4173" ? reviewIntake.frames : undefined }),
   dockerLiveQuestionWorker: Boolean(dockerLiveQuestion),
   ...(privateReviewQuestions.worker ? { privateReviewQuestions: {
     questions: privateReviewQuestions.questions,
@@ -453,9 +461,9 @@ const app = await createServerApp({
 });
 substrateRuntime?.interactive?.register(app);
 privateReviewQuestions.register?.(app);
-if (config.substrateActorJwtIssuer) {
-  const { registerConfiguredSubstrateReviewIntake, substrateActorVerifier } = await import("./runtime/substrate/review-intake.ts");
-  registerConfiguredSubstrateReviewIntake(app, prisma, config.substrateActorJwtIssuer, config.browserArtifactRoot);
+if (config.substrateActorJwtIssuer && reviewIntake) {
+  const { substrateActorVerifier } = await import("./runtime/substrate/review-intake.ts");
+  reviewIntake.register(app);
   if (substrateRuntime?.scanReceipts) {
     const { registerSubstrateDependencyScanIntake } = await import("./runtime/substrate/dependency-scan-intake.ts");
     registerSubstrateDependencyScanIntake(app, substrateRuntime.scanReceipts, config.substrateActorJwtIssuer);

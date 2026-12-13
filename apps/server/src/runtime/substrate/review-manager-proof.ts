@@ -12,7 +12,8 @@ export function isManagerPublicKey(value: string): boolean {
 
 export interface ManagerProof { rawBody: Buffer; signature: string; }
 
-export function verifyManagerProof(publicKey: string, runId: string, actorUid: string, proof: ManagerProof, kind: "result" | "git-candidate" | "browser-artifacts" | "browser-recording" = "result"): boolean {
+export function verifyManagerProof(publicKey: string, runId: string, actorUid: string, proof: ManagerProof,
+  kind: "result" | "git-candidate" | "browser-artifacts" | "browser-recording" | "browser-preview" | "browser-seal" = "result"): boolean {
   return verifyActorProof(publicKey, runId, actorUid, proof, "review." + kind);
 }
 

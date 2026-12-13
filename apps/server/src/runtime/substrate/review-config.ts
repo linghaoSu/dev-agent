@@ -39,7 +39,10 @@ const reviewOptions = z.object({
   allowMrFixPlan: z.boolean().optional(),
   allowIssuePlan: z.boolean().optional(),
   approvedMrImplementation: approvedImplementationOptions.optional(),
-  approvedIssueImplementation: approvedImplementationOptions.optional(),
+  approvedIssueImplementation: approvedImplementationOptions.extend({
+    playwright: z.object({ image: pinnedImage, codexImage: pinnedImage, managerImage: pinnedImage,
+      previewOrigin: z.literal("http://127.0.0.1:4173") }).strict().optional(),
+  }).optional(),
   allowViewExplanation: z.boolean().optional(),
   allowViewGeneration: z.boolean().optional(),
   allowUpdatedReview: z.boolean().optional(),
@@ -61,6 +64,7 @@ const sessionOptions = z.object({
   }),
   routerCaFile: absoluteFile, routerCertFile: absoluteFile, routerKeyFile: absoluteFile,
   capabilityKeyFile: absoluteFile,
+  turnSelection: z.object({ sessionImage: pinnedImage }).strict().optional(),
   images: z.object({
     session: z.string().regex(/^[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}$/),
     checkout: z.string().regex(/^[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}$/),
@@ -130,6 +134,14 @@ export function parseSubstrateDeploymentConfig(value: unknown) {
     && selectedReview.model.provider !== "codex-native-oauth") {
     throw new Error("Substrate approved implementation requires the configured Codex OAuth review project");
   }
+  const issue = selectedReview?.approvedIssueImplementation;
+  const browser = issue?.playwright;
+  if (selectedReview && issue && browser && (!/\/dev-agent-substrate-codex-playwright@sha256:/.test(browser.codexImage)
+    || !/\/dev-agent-substrate-playwright@sha256:/.test(browser.image)
+    || !/\/dev-agent-substrate-manager@sha256:/.test(browser.managerImage)
+    || [issue.images.codex, selectedReview.images.codex].some(ref => ref.split("@")[1] === browser.codexImage.split("@")[1]))) {
+    throw new Error("Substrate approved Issue recording requires verified browser and Manager images");
+  }
   if (selectedReview?.rebaseManagerImage && selectedReview.model.provider !== "codex-native-oauth") {
     throw new Error("Trusted rebase requires a production review deployment");
   }
@@ -140,6 +152,10 @@ export function parseSubstrateDeploymentConfig(value: unknown) {
   const selectedSession = session === undefined ? undefined : sessionOptions.parse(session);
   if (selectedSession && selectedReview?.model.provider !== "codex-native-oauth") {
     throw new Error("Substrate Session requires the configured Codex OAuth review project");
+  }
+  if (selectedSession?.turnSelection && (!selectedReview?.privateQuestion ||
+    selectedSession.turnSelection.sessionImage !== selectedSession.images.session)) {
+    throw new Error("Turn selection requires the verified active Session and private question images");
   }
   return {
     cleanup: parseSubstrateCleanupConfig(cleanup),

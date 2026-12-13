@@ -1,3 +1,4 @@
+import { approvedBrowser, cancelledUpload, sealIdentity } from "./browser-seal.ts";
 import { activityLogs, reviewActivity } from "./review-activity.ts";
 import { nativeViewExplanationInputBytes } from "./view-explanation-input.ts";
 import { createHash } from "node:crypto";
@@ -8,6 +9,7 @@ import { stageBrowserRecording } from "./browser-recording.ts";
 import { parseBrowserBundle, stageBrowserBundle, type BrowserBundle } from "./browser-artifacts.ts";
 import { reviewSkillPackages } from "./review-skills.ts";
 import { isManagerPublicKey, verifyManagerProof, type ManagerProof } from "./review-manager-proof.ts";
+import type { NativePreviewBinding } from "./browser-preview.ts";
 
 export const substrateRunId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 const sha = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
@@ -269,7 +271,7 @@ const activityScope = Prisma.sql`(task.agent = 'codex'
   AND receipt.input->>'outputKind' IS NULL AND receipt.input->>'workspaceKind' IS NULL
   AND task."runOwner" IS NOT NULL AND task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC'))`;
 
-function matchingReceipt(actor: SubstrateActorIdentity, runId?: string) {
+function matchingReceipt(actor: SubstrateActorIdentity, runId?: string, media = false) {
   return Prisma.sql`FROM "SubstrateReviewReceipt" AS receipt
     JOIN "Task" AS task ON task.id = receipt."taskId" AND ${receiptRunScope}
     JOIN "SubstrateActorRun" AS run ON run."runId" = receipt."runId"
@@ -277,7 +279,7 @@ function matchingReceipt(actor: SubstrateActorIdentity, runId?: string) {
     WHERE run.atespace = ${actor.atespace} AND run."actorName" = ${actor.name}
       AND run."actorUid" = ${actor.uid} AND run.state IN ('starting', 'running')
       AND ${actor.epoch === undefined ? Prisma.sql`run."reviewScope" IS NULL` : Prisma.sql`run."runId" = ${actor.epoch}`}
-      AND task.status = 'RUNNING' AND task."headSha" = receipt."targetSha"
+      AND (task.status = 'RUNNING' ${media ? Prisma.sql`OR (${cancelledUpload})` : Prisma.empty}) AND task."headSha" = receipt."targetSha"
       AND (task.trigger = 'SESSION_ASK') = COALESCE(receipt.input->>'outputKind' = 'public-answer', FALSE)
       AND (task.trigger = 'MR_UPDATED_REVIEW') = COALESCE(receipt.input->>'reviewMode' = 'updated', FALSE)
       AND (task.trigger IN ('MR_FIX_PLAN', 'MR_FIX_PLAN_REVISED')) = COALESCE(receipt.input->>'outputKind' = 'mr-fix-plan', FALSE)
@@ -301,7 +303,7 @@ function matchingReceipt(actor: SubstrateActorIdentity, runId?: string) {
       ${runId === undefined ? Prisma.empty : Prisma.sql`AND receipt."runId" = ${runId}`}`;
 }
 
-type BrowserBinding = { taskId: string; targetSha: string; managerKey: string | null; runOwner: string };
+type BrowserBinding = { runId: string; taskId: string; targetSha: string; managerKey: string | null; runOwner: string };
 type BrowserOutcome = "accepted" | "conflict" | "missing" | "unverified" | "invalid" | "storage";
 
 export class SubstrateReviewReceipts {
@@ -365,7 +367,8 @@ export class SubstrateReviewReceipts {
 
   stageInput(taskId: string, runOwner: string, runId: string, value: SubstrateReviewInput): Promise<boolean> {
     const input = reviewInput.parse(value);
-    if (input.browserArtifactsVersion && (input.outputKind || input.workspaceKind)) return Promise.resolve(false);
+    if (input.browserArtifactsVersion && (input.workspaceKind
+      || (input.outputKind && input.outputKind !== "approved-issue-implementation"))) return Promise.resolve(false);
     const round = input.viewRound;
     if (round && runId !== substrateViewRoundRunId(taskId, round.attempt)) return Promise.resolve(false);
     const notice = input.changeNotice;
@@ -442,7 +445,7 @@ export class SubstrateReviewReceipts {
           AND "runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
           AND ${target}
           ${input.browserArtifactsVersion ? Prisma.sql`AND agent = 'codex' AND "payloadJson"->'runnerSubstrateReview' = 'true'::jsonb
-            AND trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW', 'MR_UPDATED_REVIEW')` : Prisma.empty}
+            AND trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW', 'MR_UPDATED_REVIEW', 'ISSUE_PLAN_APPROVED_IMPLEMENTATION')` : Prisma.empty}
           ${round ? Prisma.empty : Prisma.sql`AND ("substrateReviewRunId" IS NULL OR "substrateReviewRunId" = ${substrateRunId.parse(runId)})`} FOR UPDATE
       `);
       if (!task) return false;
@@ -553,16 +556,66 @@ export class SubstrateReviewReceipts {
     });
   }
 
+  async browserPreviewBinding(runId: string, actor: SubstrateActorIdentity): Promise<NativePreviewBinding | undefined> {
+    const [binding] = await this.db.$queryRaw<NativePreviewBinding[]>(Prisma.sql`
+      SELECT task.id AS "taskId", COALESCE(task.generation, 1) AS generation, task."runOwner",
+        receipt."targetSha", receipt."managerKey", run.state = 'running' AS running
+      ${matchingReceipt(actor, runId)}
+        AND task.trigger = 'ISSUE_PLAN_APPROVED_IMPLEMENTATION' AND task.agent = 'codex'
+        AND task."payloadJson"->'runnerSubstrateReview' = 'true'::jsonb
+        AND receipt.input->'browserArtifactsVersion' = '1'::jsonb
+        AND receipt."managerKey" IS NOT NULL AND receipt.result IS NULL AND receipt."gitCandidate" IS NULL
+        AND run."sessionId" IS NULL AND run."reviewScope" IS NULL
+        AND task."runOwner" IS NOT NULL AND task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')`);
+    return binding;
+  }
+
+  async browserSeal(runId: string, actor: SubstrateActorIdentity, proof: ManagerProof,
+    stillAuthenticated: () => Promise<boolean>): Promise<"missing" | "unverified" | "invalid" | number> {
+    if (!this.browserArtifactRoot) return "missing";
+    let body: unknown;
+    try { body = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(proof.rawBody)); }
+    catch { return "invalid"; }
+    const data = z.object({ targetSha: sha, started: z.boolean() }).strict().safeParse(body);
+    if (!data.success) return "invalid";
+    const query = Prisma.sql`
+      SELECT receipt."managerKey", task.status,
+        run."browserSeal" = ${sealIdentity} AS armed,
+        floor(extract(epoch FROM run."browserSealUntil" - (clock_timestamp() AT TIME ZONE 'UTC')) * 1000)::int AS remaining
+      ${matchingReceipt(actor, runId, true)} AND ${approvedBrowser}
+        AND task."headSha" = ${data.data.targetSha}
+        AND (task.status = 'CANCELLED' OR (task."runOwner" IS NOT NULL
+          AND task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')))`;
+    return this.db.$transaction(async tx => {
+      const [row] = await tx.$queryRaw<{ managerKey: string; status: string; armed: boolean | null; remaining: number | null }[]>(
+        Prisma.sql`${query} FOR UPDATE OF task, run, receipt`);
+      if (!row) return "missing" as const;
+      if (!verifyManagerProof(row.managerKey, runId, actor.uid, proof, "browser-seal")) return "unverified" as const;
+      if (!await stillAuthenticated()) return "missing" as const;
+      if (row.status === "CANCELLED") {
+        const [now] = await tx.$queryRaw<{ remaining: number }[]>(query);
+        return now && now.remaining > 0 ? Math.min(30_000, now.remaining) : "missing" as const;
+      }
+      if (data.data.started && !row.armed) {
+        await tx.$executeRaw`UPDATE "SubstrateActorRun" run SET "browserSeal" = ${sealIdentity}
+          FROM "Task" task, "SubstrateReviewReceipt" receipt WHERE run."runId" = ${runId}
+            AND receipt."runId" = run."runId" AND task.id = run."taskId"`;
+      }
+      return 0;
+    });
+  }
+
   private browserScope(runId: string, actor: SubstrateActorIdentity) {
     return Prisma.sql`
-      SELECT receipt."taskId", receipt."targetSha", receipt."managerKey", task."runOwner"
-      ${matchingReceipt(actor, runId)}
+      SELECT receipt."runId", receipt."taskId", receipt."targetSha", receipt."managerKey", COALESCE(task."runOwner", run."browserSeal"->>'owner') AS "runOwner"
+      ${matchingReceipt(actor, runId, true)}
         AND task.agent = 'codex' AND task."payloadJson"->'runnerSubstrateReview' = 'true'::jsonb
-        AND task.trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW', 'MR_UPDATED_REVIEW')
         AND receipt.input->'browserArtifactsVersion' = '1'::jsonb
-        AND receipt.input->>'outputKind' IS NULL AND receipt.input->>'workspaceKind' IS NULL
+        AND receipt.input->>'workspaceKind' IS NULL
+        AND ((task.trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW', 'MR_UPDATED_REVIEW') AND receipt.input->>'outputKind' IS NULL)
+          OR (task.trigger = 'ISSUE_PLAN_APPROVED_IMPLEMENTATION' AND receipt.input->>'outputKind' = 'approved-issue-implementation'))
         AND receipt.result IS NULL AND receipt."gitCandidate" IS NULL
-        AND task."runOwner" IS NOT NULL AND task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')`;
+        AND (task.status = 'CANCELLED' OR (task."runOwner" IS NOT NULL AND task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')))`;
   }
 
   // Capture the actual owner and receipt before Fastify buffers the media.
@@ -618,7 +671,13 @@ export class SubstrateReviewReceipts {
         let outcome: Awaited<ReturnType<typeof staged.commit>>;
         try { outcome = await staged.commit(); }
         catch { return "storage" as const; }
-        if (outcome !== "accepted" || !timeline) return outcome;
+        if (outcome !== "accepted") return outcome;
+        if (!timeline || timeline.bundle.version !== 2 || !timeline.bundle.recording) {
+          // Final recording (or a terminal bundle without video). Never extend the deadline.
+          await tx.$executeRaw`UPDATE "SubstrateActorRun" SET "browserSealUntil" = (clock_timestamp() AT TIME ZONE 'UTC')
+            WHERE "runId" = ${binding.runId} AND "browserSealUntil" > (clock_timestamp() AT TIME ZONE 'UTC')`;
+        }
+        if (!timeline) return outcome;
         const { runId, actorUid, bundle } = timeline;
         // Only committed, signed sidecar operations are evidence of browser actions.
         // The filesystem rename can outlive a DB rollback or lost ACK. A replay

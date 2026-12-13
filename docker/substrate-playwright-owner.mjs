@@ -4,6 +4,7 @@ import { chmod, link, lstat, rm, writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { startPlaywrightTaskSupervisor } from "./playwright-task-supervisor.mjs";
+import { protectedPreviewRequest, publishProtectedPlaywrightPreview } from "./substrate-playwright-preview.mjs";
 
 const transportRoot = "/run/ci-agent-browser-command";
 const artifactRoot = "/run/ci-agent-browser-artifacts";
@@ -23,27 +24,40 @@ async function optionalStat(file) {
   }
 }
 
-async function waitForFinalization() {
+async function waitForFinalization(maybeStartPreview) {
   while (!controller.signal.aborted) {
     const request = await optionalStat(finalizeRoot + "/request");
     if (request) {
       if (!request.isFile() || request.uid !== 0 || request.nlink !== 1 || request.size !== 0) {
         throw new Error("Invalid browser finalization request");
       }
-      return true;
+      const interrupt = await optionalStat(finalizeRoot + "/interrupt");
+      if (interrupt && (!interrupt.isFile() || interrupt.uid !== 0 || interrupt.nlink !== 1 ||
+          interrupt.size !== 0 || (interrupt.mode & 0o022))) throw new Error("Invalid browser interruption request");
+      return interrupt ? "interrupt" : "finalize";
     }
+    await maybeStartPreview();
     await delay(100, undefined, { signal: controller.signal }).catch(error => {
       if (!controller.signal.aborted) throw error;
     });
   }
-  return false;
+  return undefined;
 }
 
 function markRecording(status) {
   return writeFile(artifactRoot + "/.recording-" + status, "", { flag: "wx", mode: 0o640 });
 }
 
-let browser, ownsReady = false, finalizationRequested = false;
+async function markRecordingStarted() {
+  try { await markRecording("started"); }
+  catch (error) {
+    if (error.code !== "EEXIST") console.error("Native browser recording start could not be reported");
+  }
+}
+
+let browser, ownsReady = false, finalizationRequested;
+const previewController = new AbortController();
+let preview;
 try {
   if (process.getuid() !== 1000 || process.getgid() !== 1000) throw new Error("Invalid Playwright owner");
   const origin = new URL(process.env.CI_AGENT_PLAYWRIGHT_PREVIEW_ORIGIN);
@@ -66,6 +80,7 @@ try {
     permittedOrigins: [origin.origin],
     chromiumSandbox: true,
     recordVideo: finalize ? "on-demand" : false,
+    ...(finalize && { onRecordingStarted: markRecordingStarted }),
     protectedScreenshotOrigin: origin.origin,
     testResources: true,
     signal: controller.signal,
@@ -87,7 +102,17 @@ try {
   await rm(staging);
   if (finalize) {
     await markRecording("ready");
-    finalizationRequested = await waitForFinalization();
+    finalizationRequested = await waitForFinalization(async () => {
+      if (origin.origin !== "http://127.0.0.1:4173") return;
+      const request = await optionalStat(finalizeRoot + "/" + protectedPreviewRequest);
+      if (!request?.isFile() || request.uid !== 0 || request.nlink !== 1 || request.size !== 0 || (request.mode & 0o022)) {
+        if (preview) previewController.abort();
+        return;
+      }
+      if (preview) return;
+      preview = publishProtectedPlaywrightPreview(artifactRoot, browser.protectedPreviewFrame, previewController.signal)
+        .catch(() => console.error("Protected Playwright preview is unavailable"));
+    });
   } else {
     await stopped;
   }
@@ -98,9 +123,11 @@ try {
   }
 } finally {
   try {
+    previewController.abort();
+    await preview;
     if (ownsReady) await rm(ready, { force: true });
     await rm(staging, { force: true });
-    await browser?.close();
+    await browser?.close({ interrupt: finalizationRequested === "interrupt" });
     if (finalizationRequested) await markRecording("finalized");
   } catch {
     if (finalizationRequested) await markRecording("finalization-failed").catch(() => undefined);

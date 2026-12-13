@@ -44,6 +44,18 @@ it("keeps file-based, legacy and malformed boot replies closed without changing 
   expect(reader).not.toHaveBeenCalled();
 });
 
+it.each([false, true])("limits boot capability acknowledgement to authenticated output (selection=%s)", async enabled => {
+  const post = await listen(vi.fn(async () => undefined), () => root, enabled);
+  const header = "x-ci-agent-session-turn";
+  const output = await post({ after: 0 }, "output");
+  expect(output.status).toBe(200);
+  expect(output.headers.get(header)).toBe(enabled ? "v1" : null);
+  expect((await post({}, "activity")).headers.has(header)).toBe(false);
+  expect((await post({ after: -1 }, "output")).headers.has(header)).toBe(false);
+  expect((await post({ after: 0 }, "output", undefined, "other")).headers.has(header)).toBe(false);
+  expect((await post({ after: 0, generation: randomUUID() }, "output")).headers.has(header)).toBe(false);
+});
+
 it("rejects a missing or rotated root, changed opening or attempt to target arbitrary history", async () => {
   let owned: string | undefined;
   const reader = vi.fn(async () => {

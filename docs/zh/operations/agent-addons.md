@@ -89,3 +89,18 @@ bash scripts/verify-substrate-addon-image.sh --private-question "$RECEIPT" codex
 脚本核对签名及镜像中的 `io.dev-agent.substrate.private-question=v1` 标记。镜像同步后再次核对清单摘要。仅在以上校验成功时，才将受信部署 JSON 的 `review.privateQuestion.codexImage` 设为与 `review.images.codex` 完全相同的带摘要引用。解析器要求 OAuth 评审项目和两处引用一致。签名与能力由部署方在写入前验证。配置本身不会开启任务路由或授予凭据访问权。
 
 省略该配置块表示未声明原生私有提问入口。回退前等私有提问结束，恢复旧评审摘要时移除配置块。每次更新都要重新验签并核对标记后再写入配置，禁止按可变标签自动选取镜像。
+
+### 验证支持选轮的 Session 镜像
+
+普通 Session 无需额外配置。验证候选镜像时，使用正式回执、固定镜像摘要及已批准的 Codex 基础镜像。
+
+```bash
+bash scripts/verify-substrate-addon-image.sh --session-turn "$RECEIPT" codex-session \
+  "$RELEASE_TAG" "$RELEASE_COMMIT" "$RECIPE_COMMIT" 0.174.0 "$SESSION_IMAGE" \
+  "$CODEX_BASE" "$BASE_RECIPE_COMMIT"
+```
+
+验签要求 Session 镜像包含 `io.dev-agent.substrate.session-turn=v1` 标签。另需核对镜像同步后的摘要。
+部署文件可选的 `session.turnSelection.sessionImage` 必须与 `session.images.session` 完全一致，
+并已配置验签通过的私有提问镜像。通过检查不会自动授权读取终端轮次。
+更新 Session 镜像或退回旧服务端前先移除该可选字段。

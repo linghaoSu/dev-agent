@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { crc32, deflateSync, gzipSync } from "node:zlib";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import Fastify from "fastify";
 
 import { parseAgentTranscript } from "../packages/shared/src/agent-transcript.ts";
@@ -45,6 +45,8 @@ import { parseSubstrateViewHoverInput, parseSubstrateViewHoverResult, supportsGo
 import { SubstrateReviewReceipts, substrateViewRoundRunId } from "../apps/server/src/runtime/substrate/review-receipt.ts";
 import { SubstrateViewDiffReceipts } from "../apps/server/src/runtime/substrate/view-diff-receipt.ts";
 import { writeReviewModelUsage } from "../apps/server/src/runtime/substrate/review-usage.ts";
+import { createNativePlaywrightPreview } from "../apps/server/src/runtime/substrate/browser-preview.ts";
+import { nativePreviewNonceHeader } from "../apps/server/src/runtime/substrate/browser-preview-intake.ts";
 import { registerSubstrateReviewIntake, SUBSTRATE_REVIEW_AUDIENCE, substrateActorVerifier } from "../apps/server/src/runtime/substrate/review-intake.ts";
 import { substrateReviewLog } from "../apps/server/src/runtime/substrate/review-dispatch.ts";
 import { applyReviewAutoResolve, resolvedDiscussionsOfLogs } from "../apps/server/src/review-auto-resolve.ts";
@@ -1338,11 +1340,12 @@ describePrisma("Substrate approved MR implementation stage", () => {
   });
 });
 
-describePrisma("Substrate approved Issue implementation stage", () => {
-  it("binds the exact approved artifact, Issue, default branch and live owner", async () => {
+async function prepareIssueStage(browser: boolean) {
     const db = await freshPrismaClient();
     const tasks = new PrismaTaskStore(db);
-    const receipts = new SubstrateReviewReceipts(db);
+    const browserRoot = await mkdtemp(path.join(tmpdir(), "approved-issue-recording-"));
+    onTestFinished(() => rm(browserRoot, { recursive: true, force: true }));
+    const receipts = new SubstrateReviewReceipts(db, browserRoot);
     const project = { id: 1, pathWithNamespace: "sample/project" };
     const issue = { iid: 73, title: "Approved scope" };
     const approvalActor = { gitlabUserId: 8, username: "approver" };
@@ -1352,13 +1355,14 @@ describePrisma("Substrate approved Issue implementation stage", () => {
       planHash, sourcePath: "/synthetic/source.md", sourceTokenHash: "fixture", publicSourceUrl: "https://example.test/plan",
       plannotatorUrl: "https://example.test/annotation" });
     const approvedPlan = { artifactId: plan.id, planHash, approvalNoteId: "42" };
-    const payload = { approvedPlan, substrateIssueBranch: "main" };
+    const payload = { approvedPlan, substrateIssueBranch: "main", runnerSubstrateReview: true };
     const task = await tasks.createTask({ project, issue, headSha, approvalActor,
       trigger: "ISSUE_PLAN_APPROVED_IMPLEMENTATION", agent: "codex", payload });
     await tasks.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00Z" });
     const input = { targetSha: headSha, baseSha: headSha, targetBranch: "main", issueIid: issue.iid,
       repositoryUrl: "https://git.example.test/sample/project.git", prompt: "Apply the approved plan",
-      outputKind: "approved-issue-implementation" as const, approvedPlan: { ...approvedPlan, approverUserId: approvalActor.gitlabUserId } };
+      outputKind: "approved-issue-implementation" as const, approvedPlan: { ...approvedPlan, approverUserId: approvalActor.gitlabUserId },
+      ...(browser && { browserArtifactsVersion: 1 as const }) };
     expect(await receipts.stageInput(task.id, "owner", task.id, input)).toBe(false);
     await tasks.approveIssuePlanArtifact({ artifactId: plan.id, approvalNoteId: "42", implementationTaskId: task.id,
       approvalActor, approvedByUsername: approvalActor.username });
@@ -1375,21 +1379,156 @@ describePrisma("Substrate approved Issue implementation stage", () => {
     await runs.reserve({ actor, runId: task.id, taskId: task.id, targetSha: headSha, planHash, templateVersion: "test",
       actorTemplate: { atespace: "ci", name: "review-template" } });
     await runs.compareAndSet(task.id, 0, { state: "running", actorUid: actor.uid });
+    return { db, tasks, receipts, project, issue, approvalActor, headSha, planHash, plan, approvedPlan, payload, task, input, actor, browserRoot };
+}
+
+describePrisma("Substrate signed Issue preview", () => {
+  it.runIf(process.env.GITHUB_ACTIONS && process.env.ISSUE_PLAN_PLAYBACK_IMAGE)(
+    "streams a real loopback Chromium frame across the two release images", async () => {
+    const { db, tasks, task, actor, receipts, browserRoot } = await prepareIssueStage(true);
+    const { headers, verify } = await signedReviewActor(actor);
+    const preview = createNativePlaywrightPreview(receipts.browserPreviewBinding.bind(receipts));
+    const receiver = Fastify();
+    registerSubstrateReviewIntake(receiver, receipts, verify, preview);
+    onTestFinished(() => receiver.close());
+    const { exerciseIssuePreview } = await import("./helpers/issue-preview/hosted.ts");
+    await exerciseIssuePreview(tasks, task.id, receiver, headers.authorization, preview, browserRoot);
+    const [stored] = await db.$queryRaw<{ empty: boolean }[]>`SELECT "gitCandidate" IS NULL AND result IS NULL AS empty
+      FROM "SubstrateReviewReceipt" WHERE "taskId" = ${task.id}`;
+    expect(stored.empty).toBe(true);
+    expect(await receipts.authorizeBrowserRecording(task.id, actor)).toBeUndefined();
+  }, 85_000);
+});
+
+describePrisma("Substrate approved Issue implementation stage", () => {
+  it.each(["off", "enabled", "not-started", "cancelled", "expired", "changed-owner"])(
+    "binds the exact Issue approval and owner with browser mode=%s", async mode => {
+    const browser = mode !== "off";
+    const { db, tasks, receipts, project, issue, approvalActor, headSha, planHash, plan, approvedPlan, payload, task, input, actor } =
+      await prepareIssueStage(browser);
     const manager = generateKeyPairSync("ed25519");
-    expect(await receipts.bindManagerKey(task.id, actor, manager.publicKey.export({ format: "jwk" }).x!)).toBe("accepted");
+    const { headers, verify } = await signedReviewActor(actor);
+    const preview = createNativePlaywrightPreview(receipts.browserPreviewBinding.bind(receipts));
+    const receiver = Fastify();
+    registerSubstrateReviewIntake(receiver, receipts, verify, preview);
+    onTestFinished(() => receiver.close());
+    const endpoint = "/internal/substrate/runs/" + task.id;
+    const bound = await receiver.inject({ method: "PUT", url: endpoint + "/manager-key", headers,
+      payload: { publicKey: manager.publicKey.export({ format: "jwk" }).x! } });
+    expect(bound.statusCode).toBe(204);
+    const nonce = bound.headers[nativePreviewNonceHeader];
+    if (browser) expect(nonce).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    else expect(nonce).toBeUndefined();
     const candidate = (body: string) => {
       const bytes = Buffer.from(body);
       return { baseSha: headSha, targetSha: headSha, candidateSha: "d".repeat(40), candidateTree: "e".repeat(40),
         bundleSha256: createHash("sha256").update(bytes).digest("hex"), bundle: bytes.toString("base64url") };
     };
-    const proof = (value: ReturnType<typeof candidate>) => {
-      const rawBody = Buffer.from(JSON.stringify(value));
-      const context = Buffer.from(`ci-agent.substrate.review.git-candidate.v1\n${task.id}\n${actor.uid}\n`);
+    const proof = (value: unknown, kind = "git-candidate") => {
+      const rawBody = Buffer.isBuffer(value) ? value : Buffer.from(JSON.stringify(value));
+      const context = Buffer.from(`ci-agent.substrate.review.${kind}.v1\n${task.id}\n${actor.uid}\n`);
       return { rawBody, signature: sign(null, Buffer.concat([context, createHash("sha256").update(rawBody).digest()]),
         manager.privateKey).toString("base64url") };
     };
+    const liveFrame = () => preview.source.latestFrame({ taskId: task.id, runOwner: "owner", generation: task.generation ?? 1 },
+      new AbortController().signal);
+    const jpeg = Buffer.from("ffd8ffe000040000ffc0000b080002000201011100ffda000201ffd9", "hex");
+    const signed = proof({ targetSha: headSha, nonce, kind: "frame", sequence: 1,
+      policy: "preview-masked-v1", jpegBase64: jpeg.toString("base64") }, "browser-preview");
+    const putPreview = () => receiver.inject({ method: "PUT", url: endpoint + "/browser-preview",
+      headers: { ...headers, "x-dev-agent-manager-signature": signed.signature }, payload: signed.rawBody });
+    expect((await putPreview()).statusCode).toBe(browser ? 204 : 404);
+    expect((await liveFrame())?.jpeg).toEqual(browser ? jpeg : undefined);
+    const movie = await readFile(new URL("./fixtures/browser-blue.webm", import.meta.url));
+    const metadata = { version: 2, targetSha: headSha, recording: { bytes: movie.length,
+      sha256: createHash("sha256").update(movie).digest("hex") }, operations: [
+      { timestamp: "2026-01-01T00:00:00.000Z", action: "open", status: "ok", videoTimeMs: 0 },
+    ] };
+    const authentic = async () => true;
+    const browserProof = proof(metadata, "browser-artifacts");
+    if (!["off", "enabled"].includes(mode)) {
+      const app = Fastify();
+      onTestFinished(async () => { await app.close(); });
+      const { headers, verify } = await signedReviewActor(actor);
+      registerSubstrateReviewIntake(app, receipts, verify);
+      const route = `/internal/substrate/runs/${task.id}`;
+      const started = { targetSha: headSha, started: mode !== "not-started" };
+      const seal = proof(started, "browser-seal");
+      const pulse = () => app.inject({ method: "PUT", url: route + "/browser-seal", payload: seal.rawBody,
+        headers: { ...headers, "x-dev-agent-manager-signature": seal.signature } });
+      expect((await app.inject({ url: route + "/input", headers })).json().supportsBrowserSeal).toBe(true);
+      expect(await receipts.browserSeal(task.id, actor, proof(started), authentic)).toBe("unverified");
+      expect(await receipts.browserSeal(task.id, actor, proof({ ...started, targetSha: "b".repeat(40) }, "browser-seal"), authentic)).toBe("missing");
+      expect(await receipts.browserSeal(task.id, actor, seal, async () => false)).toBe("missing");
+      expect((await pulse()).statusCode).toBe(204);
+      const inFlight = await receipts.authorizeBrowserRecording(task.id, actor);
+      expect(inFlight).toBeDefined();
+      const patch = { status: "CANCELLED" as const, runOwner: undefined, runClaimUntil: undefined, workerPhase: undefined };
+      expect(await tasks.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", "other", patch)).toBeUndefined();
+      expect((await pulse()).statusCode).toBe(204);
+      if (mode === "changed-owner") await tasks.updateTask(task.id, { runOwner: "new-owner" });
+      const cancelled = mode === "cancelled"
+        ? await tasks.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", "owner", patch)
+        : await tasks.updateTaskIfStatus(task.id, "RUNNING", patch);
+      expect(cancelled?.status).toBe("CANCELLED");
+      expect(cancelled?.runOwner).toBeUndefined();
+      expect(cancelled?.runClaimUntil).toBeUndefined();
+      expect(await tasks.isBrowserRecordingPending(task.id)).toBe(mode === "cancelled" || mode === "expired");
+      const cleanup = vi.fn(async () => undefined);
+      const sweep = () => createSubstrateActorSweep(db, { cleanup }, "ci", vi.fn())(new AbortController().signal);
+      if (mode === "not-started" || mode === "changed-owner") {
+        expect((await pulse()).statusCode).toBe(404);
+        await sweep();
+        expect(cleanup).toHaveBeenCalledOnce();
+        return;
+      }
+      const response = await pulse();
+      expect(response.statusCode).toBe(202);
+      const budget = Number(response.headers["x-dev-agent-browser-seal-ms"]);
+      expect(budget).toBeGreaterThan(0);
+      expect(budget).toBeLessThanOrEqual(30_000);
+      await sweep();
+      expect(cleanup).not.toHaveBeenCalled();
+      expect(await receipts.input(actor, task.id)).toBeUndefined();
+      expect(await receipts.browserPreviewBinding(task.id, actor)).toBeUndefined();
+      expect(await liveFrame()).toBeUndefined();
+      expect(await receipts.codexModelState(actor, project)).toBeUndefined();
+      const rejected = candidate("cancelled");
+      expect(await receipts.recordGitCandidate(task.id, actor, rejected, proof(rejected))).toBe("missing");
+      const failed = { status: "failed" as const, targetSha: headSha };
+      expect(await receipts.recordResult(task.id, actor, failed, proof(failed, "result"))).toBe("missing");
+      expect(await receipts.recordBrowserArtifacts(task.id, { ...actor, uid: randomUUID() }, browserProof, authentic)).toBe("missing");
+      expect(await receipts.recordBrowserArtifacts(task.id, actor, browserProof, authentic)).toBe("accepted");
+      if (mode === "expired") {
+        await db.$queryRaw`UPDATE "SubstrateActorRun" SET "browserSealUntil" = TIMESTAMP '2000-01-01'
+          WHERE "runId" = ${task.id} RETURNING "runId"`;
+        expect(await inFlight?.(proof(movie, "browser-recording"), authentic)).toBe("missing");
+      } else {
+        expect(await inFlight?.(proof(movie, "browser-recording"), authentic)).toBe("accepted");
+      }
+      expect((await pulse()).statusCode).toBe(404);
+      expect(await receipts.authorizeBrowserRecording(task.id, actor)).toBeUndefined();
+      expect(await tasks.isBrowserRecordingPending(task.id)).toBe(false);
+      // Recover after restart without relying on the minute sweep or the old browser setting.
+      const restarted = createSubstrateActorReaper(db, { cleanup }, "ci", vi.fn());
+      restarted.watchSeals();
+      try {
+        await vi.waitFor(() => expect(cleanup).toHaveBeenCalledOnce(), { timeout: 4000 });
+      } finally { await restarted.close(); }
+      expect((await tasks.getTask(task.id))?.status).toBe("CANCELLED");
+      return;
+    }
+    expect(await receipts.recordBrowserArtifacts(task.id, { ...actor, uid: randomUUID() }, browserProof, authentic)).toBe("missing");
+    expect(await receipts.recordBrowserArtifacts(task.id, actor, browserProof, authentic)).toBe(browser ? "accepted" : "missing");
+    const upload = await receipts.authorizeBrowserRecording(task.id, actor);
+    if (browser) {
+      expect(await upload?.(proof(movie, "browser-recording"), authentic)).toBe("accepted");
+    } else expect(upload).toBeUndefined();
     const original = candidate("first signed Issue candidate");
     expect(await receipts.recordGitCandidate(task.id, actor, original, proof(original))).toBe("accepted");
+    expect((await putPreview()).statusCode).toBe(404);
+    expect(await liveFrame()).toBeUndefined();
+    expect(await receipts.recordBrowserArtifacts(task.id, actor, browserProof, authentic)).toBe("missing");
     const originalSaved = await receipts.gitCandidate(task.id, "owner", task.id);
     expect(originalSaved?.bundleSha256).toBe(original.bundleSha256);
     expect(Buffer.from(originalSaved?.bytes ?? [])).toEqual(Buffer.from(original.bundle, "base64url"));
