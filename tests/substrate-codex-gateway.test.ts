@@ -9,6 +9,22 @@ const actorToken = "synthetic.actor.jwt";
 const bearer = "synthetic-oauth-bearer";
 const accountId = "synthetic-account";
 
+const missed = "Native Codex review usage not observed";
+const failed = "Could not record native review model token usage";
+
+function usageDiagnostics(lines: string[]) {
+  // The same sink receives Fastify request logs when the response stream closes.
+  // Only gateway usage diagnostics must be unbound. Check secrets across the entire sink.
+  const output = lines.join("");
+  for (const sensitive of ["private-data", "sensitive failure", "resp_1", actorToken, accountId, bearer, model]) {
+    expect(output).not.toContain(sensitive);
+  }
+  const diagnostics = lines.map(line => JSON.parse(line))
+    .filter(entry => entry.msg === missed || entry.msg === failed);
+  expect(JSON.stringify(diagnostics)).not.toContain("reqId");
+  return diagnostics.map(({ msg, reason }) => ({ msg, reason }));
+}
+
 async function gateway(options: { isActive?: () => Promise<boolean>; fetch?: typeof fetch; recordUsage?: (usage: ReviewModelUsage) => Promise<void> } = {}) {
   const lines: string[] = [];
   const app = Fastify({ logger: { level: "warn", stream: { write(line: string) { lines.push(line); } } } });
@@ -94,10 +110,7 @@ describe("Substrate native OAuth Responses route", () => {
       expect(result.statusCode).toBe(200);
       expect(result.body).toBe(body);
       expect(recordUsage).not.toHaveBeenCalled();
-      expect(lines.map(line => JSON.parse(line).reason)).toEqual([reason]);
-      for (const sensitive of ["private-data", actorToken, accountId, bearer, model, "reqId"]) {
-        expect(lines.join("")).not.toContain(sensitive);
-      }
+      expect(usageDiagnostics(lines)).toEqual([{ msg: missed, reason }]);
     } finally { await app.close(); }
   });
 
@@ -111,8 +124,7 @@ describe("Substrate native OAuth Responses route", () => {
       });
       try {
         expect((await post({ model })).body).toBe(body);
-        expect(lines.map(line => JSON.parse(line).reason)).toEqual(fail ? ["write_failed"] : []);
-        expect(lines.join("")).not.toContain("sensitive failure");
+        expect(usageDiagnostics(lines)).toEqual(fail ? [{ msg: failed, reason: "write_failed" }] : []);
       } finally { await app.close(); }
     }
   });
