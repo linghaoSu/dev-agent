@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { crc32, deflateSync } from "node:zlib";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 // @ts-expect-error Production Manager module runs as plain ESM.
@@ -15,7 +16,17 @@ describe("task-owned Playwright evidence handoff", () => {
   const session = randomUUID();
   const explicit = { ...ok, action: "shot secret-label", operationId: id, screenshotPath: `sessions/${session}/screenshots/${id}.png` };
   const click = { ...ok, action: "click", url: "https://private.invalid", screenshotPath: "auto.png" };
-  const pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIW2P4//8/AwAI/AL+KDvJeQAAAABJRU5ErkJggg==";
+  const chunk = (name: string, data: Buffer) => {
+    const bytes = Buffer.concat([Buffer.alloc(4), Buffer.from(name), data, Buffer.alloc(4)]);
+    bytes.writeUInt32BE(data.length);
+    bytes.writeUInt32BE(crc32(bytes.subarray(4, -4)), bytes.length - 4);
+    return bytes;
+  };
+  const pixel = Buffer.concat([
+    Buffer.from("89504e470d0a1a0a", "hex"),
+    chunk("IHDR", Buffer.from("00000001000000010802000000", "hex")),
+    chunk("IDAT", deflateSync(Buffer.from([0, 255, 0, 0]))), chunk("IEND", Buffer.alloc(0)),
+  ]).toString("base64");
   async function timeline(rows: object[], uid = session) {
     const dir = join(root, "sessions", uid);
     await mkdir(join(dir, "screenshots"), { recursive: true });
@@ -59,6 +70,33 @@ describe("task-owned Playwright evidence handoff", () => {
     await expect(browserBundle(sha, root)).rejects.toThrow("Invalid actor handoff file");
   });
 
+  it("adds protected operation photos after explicit shots and never follows unrelated paths", async () => {
+    const photo = (action: string, protect = true) => {
+      const operationId = randomUUID();
+      return { ...ok, action, operationId, screenshotPath: `sessions/${session}/screenshots/${operationId}.png`,
+        ...(protect && { screenshotPolicy: "preview-masked-v1" }) };
+    };
+    const opening = photo("open");
+    const laterOpen = photo("open");
+    const clickShot = photo("click");
+    const fillShot = photo("fill");
+    const oldOpen = photo("open", false);
+    const unrelated = photo("text");
+    const damaged = photo("fill");
+    const failed = { ...photo("click"), status: "failed" };
+    const outside = { ...photo("open"), screenshotPath: "../outside.png" };
+    await timeline([opening, oldOpen, clickShot, fillShot, explicit, unrelated, laterOpen, outside, damaged, failed]);
+    await Promise.all([opening, laterOpen, clickShot, fillShot, explicit, oldOpen, unrelated, damaged, failed].map(row =>
+      writeFile(join(root, row.screenshotPath), Buffer.from(row === damaged ? pixel.slice(0, -8) : pixel, "base64"))));
+    const scoped = await browserRecordingBundle(sha, false, { root, operationScreenshots: true });
+    const legacy = await browserRecordingBundle(sha, false, { root });
+    const pictures = (operations: { action: string; pngBase64?: string }[]) =>
+      operations.map((op, index) => op.pngBase64 && [op.action, index]).filter(Boolean);
+    expect(pictures(scoped.payload.operations)).toEqual([["click", 2], ["fill", 3], ["screenshot", 4], ["open", 6]]);
+    expect(pictures(legacy.payload.operations)).toEqual([["screenshot", 4]]);
+    expect(JSON.stringify(scoped.payload)).not.toMatch(/screenshotPolicy|screenshotPath/);
+  });
+
   it("preserves bounded explicit shots when the optional recording is unavailable", async () => {
     const shots = Array.from({ length: 6 }, () => {
       const operationId = randomUUID();
@@ -66,7 +104,7 @@ describe("task-owned Playwright evidence handoff", () => {
     });
     await timeline([{ ...ok, action: "open", videoTimeMs: 0, videoPath: `sessions/${session}/videos/session.webm` }, ...shots]);
     await Promise.all(shots.map(shot => writeFile(join(root, shot.screenshotPath), Buffer.from(pixel, "base64"))));
-    const { payload, video } = await browserRecordingBundle(sha, true, root);
+    const { payload, video } = await browserRecordingBundle(sha, true, { root });
     expect(video).toBeUndefined();
     expect(payload.version).toBe(2);
     expect(payload.recording).toBeUndefined();

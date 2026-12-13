@@ -41,6 +41,7 @@ COPY apps/server apps/server
 COPY packages packages
 COPY docker/codex-controlled-environment.mjs docker/codex-controlled-environment.d.mts docker/codex-controlled-quiescence.mjs docker/codex-controlled-quiescence.d.mts /app/docker/
 COPY docker/selenium-mp4.mjs /app/docker/
+COPY docker/substrate-review/browser-screenshot.mjs docker/substrate-review/browser-screenshot.d.mts /app/docker/substrate-review/
 
 RUN pnpm --filter @ci-agent/server prisma:generate
 
