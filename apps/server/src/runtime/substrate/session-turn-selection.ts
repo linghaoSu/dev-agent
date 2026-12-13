@@ -1,0 +1,103 @@
+import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import { z } from "zod";
+
+const uuid = z.string().uuid().refine(value => value !== "00000000-0000-0000-0000-000000000000");
+const positive = z.number().int().safe().positive();
+const scope = z.object({
+  taskId: uuid, sessionId: uuid, openedAt: z.string().datetime(), gitlabUserId: positive,
+  actorUid: uuid, bootId: uuid, runOwner: uuid, credentialId: z.string().min(1),
+  projectId: positive, mergeRequestIid: positive, generation: positive,
+  headSha: z.string().regex(/^[a-f0-9]{40}$/), inputRevision: z.number().int().safe().nonnegative(),
+  expiresAt: positive, authorizedUntil: positive,
+}).strict();
+
+type Scope = z.infer<typeof scope>;
+type Preview = { text: string; answer: string };
+type Selection = { threadId: string; turnId: string; preview: Preview };
+export type SessionTurnApproval = {
+  binding: Scope;
+  approvalId: string;
+  threadId: string;
+  turnId: string;
+  digest: string;
+  confirmBefore: number;
+};
+
+interface SelectionDependencies {
+  /** Abort on attachment loss. Revalidate owner, provider and MR access on every call. */
+  lifetime: AbortSignal;
+  authorize(signal: AbortSignal): Promise<Scope | undefined>;
+  read(signal: AbortSignal, expectedTurnId?: string): Promise<Selection | undefined>;
+  redact(text: string): string;
+  /** Atomically recheck the live scope and deadline. Never store message text. */
+  reserve(pin: SessionTurnApproval, signal: AbortSignal): Promise<boolean>;
+}
+
+export function sessionTurnDigest(turn: Selection) {
+  return createHash("sha256").update(JSON.stringify([
+    "substrate-live-turn-v1", turn.threadId, turn.turnId, turn.preview.text, turn.preview.answer,
+  ])).digest("hex");
+}
+
+/** One instance per authenticated v2 attachment. No history or transcript cache. */
+export function createSessionTurnSelection(deps: SelectionDependencies) {
+  let pending = false;
+  let selected: SessionTurnApproval | undefined;
+
+  async function authorized(signal: AbortSignal) {
+    signal.throwIfAborted();
+    const parsed = scope.safeParse(await deps.authorize(signal));
+    signal.throwIfAborted();
+    if (parsed.success && Math.min(parsed.data.expiresAt, parsed.data.authorizedUntil) > Date.now()) return parsed.data;
+  }
+
+  async function project(signal: AbortSignal, expected?: SessionTurnApproval) {
+    const binding = await authorized(signal);
+    if (!binding) return;
+    if (expected && (!isDeepStrictEqual(binding, expected.binding) || expected.confirmBefore <= Date.now())) return;
+    const turn = await deps.read(signal, expected?.turnId);
+    if (!turn || !uuid.safeParse(turn.threadId).success || !uuid.safeParse(turn.turnId).success ||
+        !isDeepStrictEqual(binding, await authorized(signal))) return;
+    const preview = { text: deps.redact(turn.preview.text), answer: deps.redact(turn.preview.answer) };
+    if (![preview.text, preview.answer].every(text => text.trim() && text.length <= 16_384)) return;
+    const digest = sessionTurnDigest({ ...turn, preview });
+    return { binding, preview, threadId: turn.threadId, turnId: turn.turnId, digest };
+  }
+
+  return {
+    async select() {
+      if (pending) return;
+      selected = undefined;
+      pending = true;
+      try {
+        const signal = AbortSignal.any([deps.lifetime, AbortSignal.timeout(5000)]);
+        const projection = await project(signal);
+        if (!projection || signal.aborted) return;
+        const { binding, preview, threadId, turnId, digest } = projection;
+        const confirmBefore = Math.min(Date.now() + 60_000, binding.expiresAt, binding.authorizedUntil);
+        if (confirmBefore <= Date.now()) return;
+        selected = { binding, approvalId: randomUUID(), threadId, turnId, digest, confirmBefore };
+        return { turnId, preview };
+      } catch { return; }
+      finally { pending = false; }
+    },
+
+    async confirm(turnId: string) {
+      if (pending) return;
+      const before = selected;
+      selected = undefined;
+      if (!before || turnId !== before.turnId || before.confirmBefore <= Date.now()) return;
+      pending = true;
+      try {
+        const signal = AbortSignal.any([deps.lifetime, AbortSignal.timeout(Math.min(5000, before.confirmBefore - Date.now()))]);
+        const projection = await project(signal, before);
+        if (!projection || projection.turnId !== turnId || projection.threadId !== before.threadId ||
+            projection.digest !== before.digest || signal.aborted || before.confirmBefore <= Date.now()) return;
+        if (await deps.reserve(structuredClone(before), signal) && isDeepStrictEqual(projection.binding, await authorized(signal)) &&
+            !signal.aborted && before.confirmBefore > Date.now()) return before.approvalId;
+      } catch { return; }
+      finally { pending = false; }
+    },
+  };
+}
