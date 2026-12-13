@@ -843,8 +843,10 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
           check: `(() => {
             const rect = selector => document.querySelector(selector).getBoundingClientRect();
             const rail = rect(".scope-rail"), action = rect(".scope-switch"), first = rect("#defaults .group-setting-list");
+            const inactive = getComputedStyle(document.querySelector(".scope-rail button:not([aria-current]):not(:hover)"));
             const sections = [...document.querySelectorAll(".scope-sections > [id]")].map(el => el.getBoundingClientRect());
             return rail.width === 148 && first.left - rail.right === 28 && action.height >= 32 && action.width < 160 &&
+              inactive.backgroundColor === "rgba(0, 0, 0, 0)" && !parseFloat(inactive.borderWidth) &&
               sections.every((box, i) => Math.abs(box.width-first.width) < 1 && Math.abs(box.left-first.left) < 1 &&
                 (!i || Math.abs(box.top-sections[i-1].bottom-22) < 1)) && document.documentElement.scrollWidth <= innerWidth;
           })()`,

@@ -5153,6 +5153,10 @@ a.actor-badge:hover .actor-name {
 
 :is(.system-rail, .scope-rail) { display: grid; gap: 4px; position: sticky; top: 14px; max-height: calc(100vh - 140px); overflow: auto; }
 :is(.system-rail, .scope-rail) button {
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  line-height: 22px;
   padding: 7px 12px;
   border-radius: 6px;
   font-size: 13px;
@@ -5178,6 +5182,9 @@ a.actor-badge:hover .actor-name {
   .scope-rail { display: grid; }
   .scope-rail button { min-height: 32px; }
   .scope-sections > [id] { min-width: 0; scroll-margin-top: 14px; }
+  :is(.scope-sections, .system-sections) > [id]:focus-visible {
+    outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 8px;
+  }
   .scope-sections > .settings-section, .scope-sections > [id] > .settings-section {
     min-width: 0; padding: 0; border: 0;
   }
