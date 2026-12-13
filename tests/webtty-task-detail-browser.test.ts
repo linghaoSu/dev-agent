@@ -526,8 +526,8 @@ const checkLayout = String.raw`
     dockerButton(confirmTurn).click();
     consent = true;
     dockerButton(confirmTurn).click();
-    await waitFor(() => fixture.querySelector(".xterm-rows")?.textContent.includes("Substrate confirmation requested"),
-      "send only the consented Substrate confirmation");
+    const confirmation = await fetch("/await-substrate-confirmation", { signal: AbortSignal.timeout(5_000) });
+    if (!confirmation.ok) throw new Error("Missing actual Substrate confirmation frame");
     const substrateWaitedForApproval = !dockerButton(copyQuestion) && substrateCopied.length === 0;
     const nativeApproval = await fetch("/confirm-substrate-turn", { method: "POST" });
     if (!nativeApproval.ok) throw new Error("Missing the Substrate fixture confirmation");
@@ -581,6 +581,8 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
     let substrateFixture = false;
     let substrateConnections = 0;
     let substrateConfirmation: { send(data: string): void } | undefined;
+    let receivedSubstrateConfirmation!: () => void;
+    const substrateConfirmationFrame = new Promise<void>(resolve => { receivedSubstrateConfirmation = resolve; });
     const substrateTurnPackets: unknown[] = [];
     let idleSocket: { send(data: string): void } | undefined;
     let idleFrames: string[] | undefined;
@@ -618,6 +620,9 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
         case "/start-substrate-terminal":
           substrateFixture = true;
           res.writeHead(204).end();
+          break;
+        case "/await-substrate-confirmation":
+          void substrateConfirmationFrame.then(() => { if (!res.destroyed) res.writeHead(204).end(); });
           break;
         case "/confirm-substrate-turn":
           if (!substrateConfirmation) { res.writeHead(409).end(); break; }
@@ -702,7 +707,7 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
               preview: { text: "synthetic Substrate input", answer: "synthetic Substrate answer" } }));
           } else if (packet.type === "confirm-completed-turn") {
             substrateConfirmation = socket;
-            socket.send(JSON.stringify({ type: "data", data: "\r\nSubstrate confirmation requested" }));
+            receivedSubstrateConfirmation();
           }
         });
         socket.send(JSON.stringify({ type: "ready", selectCompletedTurn: true, confirmCompletedTurn: connection === 2 }));
@@ -778,7 +783,8 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
           }))), 30_000);
         }),
       ]);
-      console.log("Task detail WebTTY browser receipt", { ...(observed as object), resizeRequests, acknowledgedConnections: [...acknowledgedConnections] });
+      console.log("Task detail WebTTY browser receipt", { ...(observed as object), resizeRequests,
+        acknowledgedConnections: [...acknowledgedConnections], substrateConnections, substrateTurnPackets });
       expect(observed).toMatchObject({
         substrateNeedsConfirmation: true, substratePreviewVisible: true,
         substrateWaitedForApproval: true, substrateReconnectCleared: true,
