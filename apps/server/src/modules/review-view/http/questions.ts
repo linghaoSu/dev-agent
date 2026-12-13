@@ -1,3 +1,5 @@
+import type { Task } from "@ci-agent/shared";
+import { isPinnedSubstrateReview, savedRunnerRoute } from "../../../runner-route.ts";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { CODEX_EVIDENCE_MODEL } from "@ci-agent/runner/src/agents/codex.ts";
 
@@ -25,6 +27,10 @@ export interface ReviewViewQuestionRoutesDeps {
   views: CurrentViewStore;
   questions: Pick<ReviewViewQuestionStore, "listForOwner">;
   docker?: CredentialQuestionAdmission;
+  native?: {
+    readProducer(viewTaskId: string): Promise<Pick<Task, "id" | "trigger" | "status" | "project" | "payload" | "runnerExecution"> | undefined>;
+    deployment?: { project: Pick<Task["project"], "id" | "pathWithNamespace">; admission: CredentialQuestionAdmission };
+  };
   gitlab: Pick<GitLabAccessPort, "projectAccess"> & {
     asUser: (user: Parameters<GitLabAccessPort["asUser"]>[0]) =>
       Pick<ReturnType<GitLabAccessPort["asUser"]>, "getMergeRequest" | "getProject">;
@@ -99,7 +105,20 @@ export function registerReviewViewQuestionRoutes(app: FastifyInstance, deps: Rev
       return undefined;
     }
   }
-  async function planRoute(route: PrivateQuestionRoute, scope: AskScope) {
+  async function planRoute(route: PrivateQuestionRoute, scope: AskScope, viewTaskId?: string | null) {
+    if (deps.native) {
+      if (!viewTaskId) return;
+      const producer = await deps.native.readProducer(viewTaskId);
+      if (!producer || producer.id !== viewTaskId || producer.project.id !== route.project.id) return;
+      if (isPinnedSubstrateReview(producer)) {
+        const active = deps.native.deployment;
+        if (!active || producer.status !== "COMPLETED" || producer.trigger !== "MR_REVIEW_VIEW"
+          || producer.project.pathWithNamespace !== route.project.pathWithNamespace
+          || active.project.id !== route.project.id || active.project.pathWithNamespace !== route.project.pathWithNamespace
+          || savedRunnerRoute(producer) !== undefined) return;
+        return planCredential(active.admission, route, scope);
+      }
+    }
     return planCredential(deps.docker, route, scope);
   }
   const service = reviewViewQuestionService({
@@ -107,10 +126,10 @@ export function registerReviewViewQuestionRoutes(app: FastifyInstance, deps: Rev
     gitlabForUser: user => deps.gitlab.asUser(user),
     projectAccess: (user, projectId) => deps.gitlab.projectAccess(user, projectId),
     expiresAt: deps.expiresAt,
-    acceptsRoute: async (route, scope) => Boolean(await planRoute(route, scope)),
+    acceptsRoute: async (route, scope, view) => Boolean(await planRoute(route, scope, view.viewTaskId)),
     async enqueue(scope, requestId, selection, question, expiresAt, readRoute) {
       const route = await readRoute();
-      const plan = route && await planRoute(route, scope);
+      const plan = route && await planRoute(route, scope, selection.viewTaskId);
       if (!route || !plan) return;
       const saved = await plan.admission.create(scope, requestId, selection, question, expiresAt, route, {
         model: plan.model, credentialId: plan.credentialId, ...(plan.oauth ? { oauth: true } : {}),

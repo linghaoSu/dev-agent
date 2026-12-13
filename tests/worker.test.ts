@@ -2382,17 +2382,21 @@ describe("Worker", () => {
     expect(reportedLogs?.map((log) => log.message)).toContain("runner output 44");
   });
 
-  it.each(["docker", "ax", "unrouted"])("keeps private %s questions away from public execution", async route => {
+  it.each(["docker", "ax", "unrouted", "native", "mixed", "unsupported"])("keeps private %s questions away from public execution", async route => {
     const store = new InMemoryStore();
     const task = await store.createTask({ ...createStatusInput(), command: undefined,
-      payload: route === "unrouted" ? {} : { runnerRoute: route } });
+      payload: route === "unrouted" ? {} : ["native", "mixed", "unsupported"].includes(route)
+        ? { runnerSubstratePrivateQuestion: true, ...(route === "mixed" ? { runnerRoute: "docker" } : {}) }
+        : { runnerRoute: route } });
     await store.updateTask(task.id, { status: "PENDING", ...{ privateReviewQuestion: true } });
     const dispatchDocker = vi.fn(async () => { throw new Error("private evidence"); });
+    const dispatchSubstrate = vi.fn(async () => { throw new Error("private evidence"); });
     const executePrompt = vi.fn();
     const worker = await createEnforceWorker(store, createConfig(), { executePrompt } as unknown as DockerAgentRunner,
-      undefined, { privateQuestions: { dispatchDocker } });
+      undefined, { privateQuestions: { dispatchDocker, ...(route === "unsupported" ? {} : { dispatchSubstrate }) } });
     await worker.processTask(task.id);
     expect(dispatchDocker).toHaveBeenCalledTimes(route === "docker" ? 1 : 0);
+    expect(dispatchSubstrate).toHaveBeenCalledTimes(route === "native" ? 1 : 0);
     expect(executePrompt).not.toHaveBeenCalled();
     expect((await store.getTask(task.id))?.status).toBe("PENDING");
     expect(JSON.stringify(await store.getLogs(task.id))).not.toContain("private evidence");

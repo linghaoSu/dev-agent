@@ -27,7 +27,7 @@ export interface ReviewViewModuleDeps {
   userAuth: GitLabUserAuth;
   hasProjectAccess: (request: FastifyRequest, projectId: number, minimumAccessLevel: number) => Promise<boolean>;
   nativeSymbolProjects?: ReadonlySet<number> | undefined;
-  privateQuestions?: Pick<ReviewViewQuestionRoutesDeps, "questions" | "expiresAt" | "docker">;
+  privateQuestions?: Pick<ReviewViewQuestionRoutesDeps, "questions" | "expiresAt" | "docker" | "native">;
   /** Tells a merged MR from a closed one on the read-only banner; optional. */
   getMergeRequest?: (projectId: number, mergeRequestIid: number) => Promise<GitLabMergeRequestDetails>;
 }

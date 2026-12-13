@@ -17,7 +17,7 @@ import type { CredentialResolution } from "../apps/server/src/credential-resolve
 import { InMemoryStore } from "../apps/server/src/store.ts";
 
 async function fixture(enqueue?: NonNullable<Parameters<typeof reviewViewQuestionService>[0]["enqueue"]>,
-  http?: Pick<ReviewViewQuestionRoutesDeps, "tasks" | "docker">) {
+  http?: Pick<ReviewViewQuestionRoutesDeps, "tasks" | "docker" | "native">) {
   const store = new InMemoryStore();
   const projectId = 3;
   const mergeRequestIid = 7;
@@ -146,6 +146,51 @@ it("resolves retained-view fork routing only with the authorized requester's Git
   }
 });
 
+
+it.each(["native", "docker", "unsupported", "moved", "unfinished", "missing", "mixed"] as const)(
+  "uses the authenticated view producer for %s admission and insertion", async mode => {
+    const enqueue = vi.fn(async () => {});
+    const docker = vi.fn(async () => ({ questionId: "docker", taskId: "d" }));
+    const native = vi.fn(async () => ({ questionId: "native", taskId: "n" }));
+    const project = { id: 3, pathWithNamespace: "sample/review" };
+    const admission = {
+      create: docker, allowNativeOAuth: true, preferences: new InMemoryStore(),
+      resolveOwnerCredential: async (): Promise<CredentialResolution> => ({
+        ok: true, credentialId: "mine", ownerGitlabUserId: 21, ownerUsername: "viewer",
+        bindingId: "project", label: "Fixture binding", method: "oauth", source: "project", exclusions: [],
+      }),
+    };
+    const readProducer = vi.fn(async (id: string) => mode === "missing" ? undefined : ({
+      id, trigger: "MR_REVIEW_VIEW" as const, status: mode === "unfinished" ? "RUNNING" as const : "COMPLETED" as const,
+      project, payload: {
+        ...(mode === "docker" ? {} : { runnerSubstrateReview: true }),
+        ...(mode === "mixed" || mode === "docker" ? { runnerRoute: "docker" } : {}),
+      },
+    }));
+    const test = await fixture(undefined, { tasks: { enqueue }, docker: admission, native: {
+      readProducer, deployment: mode === "unsupported" ? undefined : {
+        project: mode === "moved" ? { ...project, pathWithNamespace: "other/review" } : project,
+        admission: { ...admission, create: native },
+      },
+    } });
+    try {
+      const accepted = mode === "native" || mode === "docker";
+      const url = `/api/review-views/${test.view.id}`;
+      const headers = { origin: "https://console.example.test", "test-user": "21" };
+      const view = await test.app.inject({ method: "GET", url, headers });
+      expect(view.json().capabilities.privateQuestions).toBe(accepted ? true : undefined);
+      const response = await test.app.inject({ method: "POST", url: url + "/questions", headers,
+        payload: { ...test.input, startSha: test.view.startSha, viewTaskId: "producer" } });
+      expect(response.statusCode).toBe(accepted ? 202 : 422);
+      expect(readProducer.mock.calls).toEqual([["producer"], ["producer"]]);
+      expect(docker).toHaveBeenCalledTimes(mode === "docker" ? 1 : 0);
+      expect(native).toHaveBeenCalledTimes(mode === "native" ? 1 : 0);
+      expect(enqueue).toHaveBeenCalledTimes(accepted ? 1 : 0);
+      if (accepted) expect(enqueue).toHaveBeenCalledWith(mode === "docker" ? "d" : "n");
+    } finally {
+      await test.app.close();
+    }
+  });
 
 it("requires actual Docker admission before writing or enqueueing a private review question", async () => {
   const create = vi.fn(async () => ({ questionId: "private-question", taskId: "hidden-task" }));

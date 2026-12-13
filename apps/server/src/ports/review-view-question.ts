@@ -32,7 +32,18 @@ export interface DockerPrivateQuestionAdmission extends DockerPrivateQuestionLau
   selection: ReviewViewAskSelection;
 }
 
-export type DispatchDockerPrivateQuestion = (task: {
+export type ExecuteSubstratePrivateQuestion = (input: {
+  taskId: string;
+  runId: string;
+  targetSha: string;
+  signal: AbortSignal;
+  assertLive(): Promise<void>;
+  settle(): Promise<boolean>;
+}) => Promise<void>;
+
+export type DispatchDockerPrivateQuestion = DispatchPrivateQuestion;
+export type DispatchPrivateQuestion = (task: {
+  targetSha?: string;
   taskId: string;
   runOwner: string;
   expiredRunOwner?: string;
