@@ -67,7 +67,7 @@ describe("approved turn is claimed outside generic review and task reporting", (
     expect(f.claimReply).toHaveBeenCalledOnce();
     expect(f.createMergeRequestNote).toHaveBeenCalledOnce();
     expect(f.createMergeRequestNote).toHaveBeenCalledWith({ projectId: 42, mergeRequestIid: 8,
-      body: "Public explanation [redacted]\n&#47;merge" }, expect.any(AbortSignal));
+      body: "Public explanation [redacted]\n&#47;merge", signal: expect.any(AbortSignal) });
     expect(f.finish).toHaveBeenCalledOnce();
     const result = await f.current();
     expect(result).toMatchObject({ status: "COMPLETED", reportStatus: "REPORTED" });
@@ -95,4 +95,19 @@ describe("approved turn is claimed outside generic review and task reporting", (
     expect(f.read).toHaveBeenCalledTimes(["gate", "authorization", "spent"].includes(reason) ? 0 : 1);
     expect(await f.store.getLogs(f.task.id)).toEqual([]);
   });
+});
+
+
+it.each(["pending", "live", "expired"])("fails closed after a configuration rollback for a %s approval", async state => {
+  const f = await fixture();
+  if (state !== "pending") await f.store.updateTask(f.task.id, {
+    status: "RUNNING", runOwner: "other", runClaimUntil: new Date(Date.now() + (state === "live" ? 60_000 : -60_000)).toISOString(),
+  });
+  const worker = new Worker(f.store, {} as ConstructorParameters<typeof Worker>[1],
+    { executePrompt: f.executePrompt } as unknown as ConstructorParameters<typeof Worker>[2]);
+  await worker.processTask(f.task.id);
+  expect(await f.current()).toMatchObject(state === "live" ? { status: "RUNNING", runOwner: "other" }
+    : { status: "FAILED", reportStatus: "SUPPRESSED" });
+  expect(f.executePrompt).not.toHaveBeenCalled();
+  expect(await f.store.getLogs(f.task.id)).toEqual([]);
 });

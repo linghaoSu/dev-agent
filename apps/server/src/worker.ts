@@ -139,7 +139,7 @@ import { isDueReportSend, isReportFailureStatus, isReportSuccessStatus, isReport
 import { actorOAuthExpiredComment, actorOAuthPromptComment, actorOAuthTimeoutComment, actorOAuthUnavailableComment } from "./worker-support/actor-oauth.ts";
 import { GitLabUserAuthUnavailableError, hasReadScope } from "./http/gitlab-user-auth.ts";
 import { REPORTER_ACCESS } from "./http/route-access.ts";
-import { createLiveAnswerDispatch, isNativeTurnTask } from "./runtime/substrate/live-answer-dispatch.ts";
+import { createLiveAnswerDispatch, isNativeTurnTask, suppressUnavailableTurn } from "./runtime/substrate/live-answer-dispatch.ts";
 import { readDockerLiveQuestionExecution, readDockerLiveQuestionPin } from "./runtime/docker/live-question-task.ts";
 import type { createDockerLiveQuestionWorker } from "./runtime/docker/live-question-worker.ts";
 import { PUBLIC_MR_QUESTION_EVIDENCE_KEY, publicMrQuestionEvidenceHash, publicMrQuestionFromTask, matchesPublicMrQuestionCommand } from "./review-question/public-task.ts";
@@ -792,7 +792,9 @@ export class Worker {
       return undefined;
     }
     if (isNativeTurnTask(task)) {
-      await this.preparation.nativeTurnDispatch?.(task, runnerAbortController.signal, owner =>
+      if (runnerAbortController.signal.aborted) return undefined;
+      if (!this.preparation.nativeTurnDispatch) await suppressUnavailableTurn(task, this.store);
+      else await this.preparation.nativeTurnDispatch(task, runnerAbortController.signal, owner =>
         this.startRunnerCancellationWatcher(taskId, owner, runnerAbortController, () => undefined, true));
       return undefined;
     }

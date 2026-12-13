@@ -27,6 +27,27 @@ export function isNativeTurnTask(task: Task) {
     (task.payload as Record<string, unknown>)[nativeTurnNoteDigest] !== undefined;
 }
 
+async function claim(task: Task, store: Dependencies["store"]) {
+  const now = new Date();
+  const runOwner = processTaskRunOwner();
+  const claimed = await store.claimProcessTask({
+    taskId: task.id, runOwner, now: now.toISOString(), claimUntil: new Date(now.getTime() + 240_000).toISOString(),
+    workerPhase: "EXECUTING", substrateReview: true,
+  });
+  if (!claimed || claimed.runOwner !== runOwner) return;
+  return { claimed, runOwner };
+}
+
+// A new process without the feature cannot recover a foreground approval.
+// Reuse normal claim eligibility so an unexpired live owner is never displaced.
+export async function suppressUnavailableTurn(task: Task, store: Dependencies["store"]) {
+  const lease = await claim(task, store);
+  if (lease) await store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", lease.runOwner, {
+    ...releaseProcessClaimPatch(), status: "FAILED", reportStatus: "SUPPRESSED",
+    completedAt: new Date().toISOString(), errorMessage: "Approved terminal reply unavailable",
+  });
+}
+
 /** Isolate this single-use path before ordinary workspace, transcript, queued
  * status and report handling. A stale or interrupted attempt cannot be resumed. */
 export function createLiveAnswerDispatch(deps: Dependencies) {
@@ -37,19 +58,15 @@ export function createLiveAnswerDispatch(deps: Dependencies) {
       const { projectId, mergeRequestIid } = attempt.scope;
       const body = renderPublicAskAnswer(text);
       if (!body || signal.aborted || !await attempts.claimReply(attempt) || signal.aborted) return false;
-      const posted = await deps.gitlab.createMergeRequestNote({ projectId, mergeRequestIid, body }, signal);
+      const posted = await deps.gitlab.createMergeRequestNote({ projectId, mergeRequestIid, body, signal });
       return /^[1-9][0-9]*$/.test(String(posted?.id));
     },
   });
   return async (task: Task, signal: AbortSignal, watch: (owner: string) => () => Promise<void>) => {
     if (!isNativeTurnTask(task) || signal.aborted) return;
-    const now = new Date();
-    const runOwner = processTaskRunOwner();
-    const claimed = await store.claimProcessTask({
-      taskId: task.id, runOwner, now: now.toISOString(), claimUntil: new Date(now.getTime() + 240_000).toISOString(),
-      workerPhase: "EXECUTING", substrateReview: true,
-    });
-    if (!claimed || claimed.runOwner !== runOwner) return;
+    const lease = await claim(task, store);
+    if (!lease) return;
+    const { runOwner, claimed } = lease;
     const stop = watch(runOwner);
     let delivered = false;
     const scope = nativeNoteScope(claimed);

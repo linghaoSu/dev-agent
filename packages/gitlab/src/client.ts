@@ -11,6 +11,7 @@ export interface CreateNoteRequest {
   projectId: number | string;
   mergeRequestIid: number;
   body: string;
+  signal?: AbortSignal;
 }
 
 export interface CreateIssueNoteRequest {
@@ -21,7 +22,6 @@ export interface CreateIssueNoteRequest {
 
 export interface UpdateNoteRequest extends CreateNoteRequest {
   noteId: number | string;
-  signal?: AbortSignal;
 }
 
 export interface UpdateIssueNoteRequest extends CreateIssueNoteRequest {
@@ -537,12 +537,12 @@ export class GitLabClient {
     this.requestTimeoutMs = config.requestTimeoutMs ?? 45_000;
   }
 
-  async createMergeRequestNote(request: CreateNoteRequest, signal?: AbortSignal): Promise<GitLabNote | undefined> {
+  async createMergeRequestNote(request: CreateNoteRequest): Promise<GitLabNote | undefined> {
     const response = await this.request(
       `/projects/${encodeURIComponent(String(request.projectId))}/merge_requests/${request.mergeRequestIid}/notes`,
       {
         method: "POST",
-        ...(signal ? { signal, redirect: "error" as const } : {}),
+        ...(request.signal ? { signal: request.signal, redirect: "error" as const } : {}),
         body: JSON.stringify({ body: request.body }),
         headers: { "content-type": "application/json" },
       },
