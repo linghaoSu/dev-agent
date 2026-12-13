@@ -17,6 +17,7 @@ let probes = 0;
 let listings = 0;
 let directoryPages = 0;
 let disconnects = 0;
+const configured = new Set([103]);
 const writes = [];
 function managementApi(url, options) {
   const path = url.pathname;
@@ -38,9 +39,9 @@ function managementApi(url, options) {
   if (path === "/api/gitlab/projects/connect-status") {
     probes++;
     return { projects:JSON.parse(options.body).projectIds.map(id => ({
-      ...repos.find(repo => repo.id === id), botAccessLevel:id === 103 ? 30 : 0,
-      status:id === 103 ? "configured" : id === 102 && probes === 1 ? "unknown" : "unconfigured",
-      missing:id === 103 ? [] : ["bot_access","webhook"],
+      ...repos.find(repo => repo.id === id), botAccessLevel:configured.has(id) ? 30 : 0,
+      status:configured.has(id) ? "configured" : id === 102 && probes === 1 ? "unknown" : "unconfigured",
+      missing:configured.has(id) ? [] : ["bot_access","webhook"],
     })) };
   }
   if (path === "/api/gitlab/projects/disconnect") {
@@ -51,6 +52,7 @@ function managementApi(url, options) {
     writes.push(JSON.parse(options.body).projectIds);
     return { results:writes.at(-1).map(id => {
       const failed = id === 102 && writes.length === 1;
+      if (!failed) configured.add(id);
       return { ...repos.find(repo => repo.id === id), status:failed ? "partial" : "ok", member:{ action:"added" },
         hook:failed ? { action:"failed",error:"未能更新 Webhook" } : { action:"created" }, audit:{ recorded:true } };
     }) };
@@ -134,15 +136,17 @@ async function checkManagement() {
   } catch (error) {
     throw new Error(error + " listings=" + listings + " probes=" + probes + " " + find(".repo-connected")?.textContent);
   }
-  check(listings === 2 && find(".repo-conn-list").textContent.includes("example/studio/docs"),"Missing explicit repository scan");
+  const docsAction = () => find('.repo-conn-list a[href$="/docs"]')?.closest("li").querySelector(".repo-disconnect-btn:enabled");
+  check(listings === 2 && document.querySelectorAll(".repo-connected .repo-disconnect-btn").length === 3 && docsAction(),
+    "Explicit scan did not reflect the successful batch and retry");
   find(".repo-connected").scrollIntoView({block:"end"});
   await capture("directory-scanned-light");
-  find(".repo-connected .repo-disconnect-btn").click();
+  docsAction().click();
   await waitFor(() => find("dialog[open] #dlg-rd-title")?.textContent.includes("example/studio/docs"),
     "Missing disconnect confirmation for the scanned project");
   await capture("directory-disconnect-light");
   button("取消").click();
-  await waitFor(() => !find("dialog[open]") && find(".repo-connected .repo-disconnect-btn:enabled"),"Cancel lost scan results");
+  await waitFor(() => !find("dialog[open]") && docsAction(),"Cancel lost scan results");
   check(disconnects === 0,"Cancel disconnected a repository");
   find('.scope-results [aria-label="群组设置 example/studio"]').click();
   await waitFor(() => location.pathname === "/settings/group","Scope link did not resolve to group settings");
