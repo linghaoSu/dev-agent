@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { SubstrateActorTemplateSpec } from "@ci-agent/runner/src/substrate/control.ts";
+import { SubstrateControlError, type SubstrateActorTemplateSpec, type SubstrateControlClient } from "@ci-agent/runner/src/substrate/control.ts";
 
 export interface ReviewActorTemplateInput {
   atespace: string;
@@ -156,6 +156,23 @@ export function buildRebaseActorTemplate(input: ReviewActorTemplateInput, image:
 export function matchesReviewActorTemplate(actual: SubstrateActorTemplateSpec, expected: SubstrateActorTemplateSpec): boolean {
   return actual.metadata.atespace === expected.metadata.atespace && actual.metadata.name === expected.metadata.name
     && actorTemplateComparisonKey(actual) === actorTemplateComparisonKey(expected);
+}
+
+export type ActorTemplateControl = Pick<SubstrateControlClient, "getActorTemplate" | "createActorTemplate">;
+
+export async function ensureActorTemplate(control: ActorTemplateControl, template: SubstrateActorTemplateSpec, signal: AbortSignal) {
+  let actual = await control.getActorTemplate(template.metadata, signal);
+  if (!actual) {
+    try { actual = await control.createActorTemplate(template, signal); }
+    catch (error) {
+      if (!(error instanceof SubstrateControlError) || error.code !== 6) throw error;
+      actual = await control.getActorTemplate(template.metadata, signal);
+    }
+  }
+  if (!actual || !matchesReviewActorTemplate(actual, template)) {
+    throw new Error("Substrate Actor template does not match its pinned configuration");
+  }
+  return actual;
 }
 
 export function actorTemplateComparisonKey(spec: SubstrateActorTemplateSpec): string {

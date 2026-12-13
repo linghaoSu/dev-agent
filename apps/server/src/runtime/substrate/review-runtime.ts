@@ -3,7 +3,7 @@ import { runnerContextReuseFromPayload } from "../../context-reuse.ts";
 import type { GitLabClient } from "@ci-agent/gitlab";
 import type { PrismaClient } from "@prisma/client";
 import { REVIEW_INDEX_AUDIENCE, type IndexScanAnalysis, type Task } from "@ci-agent/shared";
-import { SubstrateControlClient, SubstrateControlError, type SubstrateActorTemplateSpec } from "@ci-agent/runner/src/substrate/control.ts";
+import { SubstrateControlClient } from "@ci-agent/runner/src/substrate/control.ts";
 import type { TaskStore } from "../../store.ts";
 import { workerPoolReader, workerPoolSource } from "./worker-pool.ts";
 import { createNativeSessionComposition } from "./session-composition.ts";
@@ -23,7 +23,8 @@ import { SubstrateViewDiffReceipts } from "./view-diff-receipt.ts";
 import { SubstrateReviewIndexDispatcher } from "./review-index-dispatch.ts";
 import { SubstrateReviewIndexReceipts } from "./review-index-receipt.ts";
 import { isNativeDirectMr } from "./direct-implementation.ts";
-import { buildRebaseActorTemplate, buildReviewActorTemplate, matchesReviewActorTemplate, type ReviewActorTemplateInput } from "./review-template.ts";
+import { buildRebaseActorTemplate, buildReviewActorTemplate, ensureActorTemplate, matchesReviewActorTemplate,
+  type ActorTemplateControl as Control, type ReviewActorTemplateInput } from "./review-template.ts";
 import type { NativeHoverProtocol, NativeViewHoverPort } from "../../ports/review-view-hover.ts";
 import { SubstrateViewPrewarmReceipts } from "./view-prewarm-receipt.ts";
 import { SubstrateViewHoverReceipts, type HoverReceiptPartition } from "./view-hover-receipt.ts";
@@ -32,23 +33,6 @@ import { createSubstrateHoverCacheSweep } from "./hover-cache-reaper.ts";
 import { SubstrateHoverPreparedCache } from "./hover-prepared-cache.ts";
 import { SubstrateViewHoverDispatcher } from "./view-hover-dispatch.ts";
 import { buildViewDiffActorTemplate, buildViewHoverActorTemplate, type GoHoverNetwork } from "./view-diff-template.ts";
-
-type Control = Pick<SubstrateControlClient, "getActorTemplate" | "createActorTemplate">;
-
-async function ensureActorTemplate(control: Control, template: SubstrateActorTemplateSpec, signal: AbortSignal) {
-  let actual = await control.getActorTemplate(template.metadata, signal);
-  if (!actual) {
-    try { actual = await control.createActorTemplate(template, signal); }
-    catch (error) {
-      if (!(error instanceof SubstrateControlError) || error.code !== 6) throw error;
-      actual = await control.getActorTemplate(template.metadata, signal);
-    }
-  }
-  if (!actual || !matchesReviewActorTemplate(actual, template)) {
-    throw new Error("Substrate Actor template does not match its pinned configuration");
-  }
-  return actual;
-}
 
 export function dependencyScanActorPlan(control: Control, atespace: string, scan: SubstrateDependencyScanOptions,
   gitlabBaseUrl: string, analysis?: IndexScanAnalysis) {
