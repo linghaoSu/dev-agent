@@ -389,9 +389,17 @@ try {
         return answer.proposal;
       }) };
     } else {
-      const browser = input.browserArtifactsVersion === 1 && input.outputKind === undefined && input.workspaceKind === undefined;
+      const issueRecording = input.outputKind === "approved-issue-implementation" && input.supportsBrowserRecording === true;
+      const browser = input.browserArtifactsVersion === 1 && input.workspaceKind === undefined
+        && (input.outputKind === undefined || issueRecording);
       result = await runReview(input, token, browser
-        ? () => deliverBrowserArtifacts(runPath, key, input, signal) : undefined);
+        ? async () => {
+          try { await deliverBrowserArtifacts(runPath, key, input, signal); }
+          catch (error) {
+            if (!issueRecording || signal.aborted) throw error;
+            console.error("Approved Issue browser artifacts could not be saved");
+          }
+        } : undefined);
     }
   }
   catch (error) {

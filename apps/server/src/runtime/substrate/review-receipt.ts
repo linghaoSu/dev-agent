@@ -365,7 +365,8 @@ export class SubstrateReviewReceipts {
 
   stageInput(taskId: string, runOwner: string, runId: string, value: SubstrateReviewInput): Promise<boolean> {
     const input = reviewInput.parse(value);
-    if (input.browserArtifactsVersion && (input.outputKind || input.workspaceKind)) return Promise.resolve(false);
+    if (input.browserArtifactsVersion && (input.workspaceKind
+      || (input.outputKind && input.outputKind !== "approved-issue-implementation"))) return Promise.resolve(false);
     const round = input.viewRound;
     if (round && runId !== substrateViewRoundRunId(taskId, round.attempt)) return Promise.resolve(false);
     const notice = input.changeNotice;
@@ -442,7 +443,7 @@ export class SubstrateReviewReceipts {
           AND "runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
           AND ${target}
           ${input.browserArtifactsVersion ? Prisma.sql`AND agent = 'codex' AND "payloadJson"->'runnerSubstrateReview' = 'true'::jsonb
-            AND trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW', 'MR_UPDATED_REVIEW')` : Prisma.empty}
+            AND trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW', 'MR_UPDATED_REVIEW', 'ISSUE_PLAN_APPROVED_IMPLEMENTATION')` : Prisma.empty}
           ${round ? Prisma.empty : Prisma.sql`AND ("substrateReviewRunId" IS NULL OR "substrateReviewRunId" = ${substrateRunId.parse(runId)})`} FOR UPDATE
       `);
       if (!task) return false;
@@ -558,9 +559,10 @@ export class SubstrateReviewReceipts {
       SELECT receipt."taskId", receipt."targetSha", receipt."managerKey", task."runOwner"
       ${matchingReceipt(actor, runId)}
         AND task.agent = 'codex' AND task."payloadJson"->'runnerSubstrateReview' = 'true'::jsonb
-        AND task.trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW', 'MR_UPDATED_REVIEW')
         AND receipt.input->'browserArtifactsVersion' = '1'::jsonb
-        AND receipt.input->>'outputKind' IS NULL AND receipt.input->>'workspaceKind' IS NULL
+        AND receipt.input->>'workspaceKind' IS NULL
+        AND ((task.trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW', 'MR_UPDATED_REVIEW') AND receipt.input->>'outputKind' IS NULL)
+          OR (task.trigger = 'ISSUE_PLAN_APPROVED_IMPLEMENTATION' AND receipt.input->>'outputKind' = 'approved-issue-implementation'))
         AND receipt.result IS NULL AND receipt."gitCandidate" IS NULL
         AND task."runOwner" IS NOT NULL AND task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')`;
   }

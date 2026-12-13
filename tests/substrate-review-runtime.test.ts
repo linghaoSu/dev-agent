@@ -264,6 +264,44 @@ describe("Substrate review runtime composition", () => {
       { ...settings, playwright: { ...playwright, codexImage: review.images.codex } }, gitlab)).toThrow("separately pinned");
   });
 
+  it("enables the exact loopback browser for approved Issues independently of MR reviews", async () => {
+    const images = { ...review.images, codex: pin("dev-agent-substrate-codex-playwright", "e"), manager: pin("manager", "f") };
+    const playwright = { image: pin("dev-agent-substrate-playwright", "d"), previewOrigin: "http://127.0.0.1:4173" };
+    const approvedIssueImplementation = { images, playwright };
+    const settings = { ...review, approvedIssueImplementation, model: { provider: "codex-native-oauth" } };
+    const parsed = parseSubstrateDeploymentConfig({ ...cleanup, review: settings }).review!;
+    const createActorTemplate = vi.fn(async (template: SubstrateActorTemplateSpec) => ({
+      ...template, metadata: { ...template.metadata, uid: "85f6e8ef-c2a2-4cd2-b64b-460e809c5eaf", version: "1" },
+    }));
+    const control = { getActorTemplate: vi.fn(async () => undefined), createActorTemplate };
+    const gitlab = "https://gitlab.example.invalid";
+    const runtime = reviewActorPlan(control, cleanup.atespace, parsed, gitlab);
+    const task = { agent: "codex", trigger: "ISSUE_PLAN_APPROVED_IMPLEMENTATION", project: review.project,
+      payload: { providerResolved: { actual: "custom", gateway: "codex-native-oauth", credentialId: "fixture", model: "fixture-model" } },
+    } as Task;
+    expect(runtime.usesPlaywright(task)).toBe(true);
+    expect(runtime.previewOriginFor(task)).toBe(playwright.previewOrigin);
+    expect(runtime.usesPlaywright({ ...task, trigger: "MR_ASSIGNED_REVIEW" })).toBe(false);
+    expect(runtime.usesPlaywright({ ...task, trigger: "ISSUE_PLANNED_IMPLEMENTATION" })).toBe(false);
+    expect(runtime.usesPlaywright({ ...task, project: { ...task.project, pathWithNamespace: "another/project" } })).toBe(false);
+    expect(runtime.usesPlaywright({ ...task, project: { ...task.project, id: 123 } })).toBe(false);
+    expect(runtime.usesPlaywright({ ...task, agent: "claude" })).toBe(false);
+    const signal = new AbortController().signal;
+    const plan = await runtime.plan(task, undefined, signal);
+    expect(plan.rules).toEqual(reviewEgressSettings(parsed, gitlab).rules);
+    expect(plan.reviewScope).toBeUndefined();
+    expect(createActorTemplate.mock.calls[0]![0].containers.map(container => container.image))
+      .toEqual([images.codex, images.checkout, images.manager, playwright.image]);
+    const ordinary = reviewActorPlan(control, cleanup.atespace, { ...parsed, approvedIssueImplementation: { images: review.images } }, gitlab);
+    expect(ordinary.usesPlaywright(task)).toBe(false);
+    expect(() => parseSubstrateDeploymentConfig({ ...cleanup, review: { ...settings, approvedIssueImplementation: {
+      images, playwright: { ...playwright, previewOrigin: "https://externally-visible.invalid" },
+    } } })).toThrow();
+    expect(() => parseSubstrateDeploymentConfig({ ...cleanup, review: { ...settings, approvedIssueImplementation: {
+      images: { ...images, codex: review.images.codex }, playwright,
+    } } })).toThrow("requires verified Playwright and Codex Playwright images");
+  });
+
   it("reads back a concurrently created matching template and refuses changed versions on restart", async () => {
     let posted: SubstrateActorTemplateSpec | undefined;
     const createActorTemplate = vi.fn(async (template: SubstrateActorTemplateSpec) => {

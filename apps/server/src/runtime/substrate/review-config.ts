@@ -39,7 +39,9 @@ const reviewOptions = z.object({
   allowMrFixPlan: z.boolean().optional(),
   allowIssuePlan: z.boolean().optional(),
   approvedMrImplementation: approvedImplementationOptions.optional(),
-  approvedIssueImplementation: approvedImplementationOptions.optional(),
+  approvedIssueImplementation: approvedImplementationOptions.extend({
+    playwright: z.object({ image: pinnedImage, previewOrigin: z.literal("http://127.0.0.1:4173") }).strict().optional(),
+  }).optional(),
   allowViewExplanation: z.boolean().optional(),
   allowViewGeneration: z.boolean().optional(),
   allowUpdatedReview: z.boolean().optional(),
@@ -129,6 +131,12 @@ export function parseSubstrateDeploymentConfig(value: unknown) {
   if ((selectedReview?.approvedMrImplementation || selectedReview?.approvedIssueImplementation)
     && selectedReview.model.provider !== "codex-native-oauth") {
     throw new Error("Substrate approved implementation requires the configured Codex OAuth review project");
+  }
+  const issue = selectedReview?.approvedIssueImplementation;
+  if (selectedReview && issue?.playwright && (!/\/dev-agent-substrate-codex-playwright@sha256:/.test(issue.images.codex)
+    || !/\/dev-agent-substrate-playwright@sha256:/.test(issue.playwright.image)
+    || issue.images.codex.split("@")[1] === selectedReview.images.codex.split("@")[1])) {
+    throw new Error("Substrate approved Issue recording requires verified Playwright and Codex Playwright images");
   }
   if (selectedReview?.rebaseManagerImage && selectedReview.model.provider !== "codex-native-oauth") {
     throw new Error("Trusted rebase requires a production review deployment");
