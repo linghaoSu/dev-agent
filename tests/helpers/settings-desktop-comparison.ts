@@ -37,7 +37,7 @@ for (const theme of ["light", "dark"]) {
   add("extra", "slot-bindings/on-demand-draft" + suffix, "component", "独立组件。按需技能含未提交增删。");
   add("recording-png", "task-recording/desktop-selected" + suffix, "component", "独立详情面板。四步两图，定位第三步。保留失败样本。");
   add("zoom", "task-recording/desktop-preview" + suffix, "component", "独立详情面板。放大截图与焦点返回。");
-  add("recording", "task-recording/desktop-video" + suffix, "component", "独立详情面板。短测试片与原型的时长、播放位置不同。");
+  add("recording", "task-recording/desktop-video" + suffix, "component", "独立详情面板。同一段 24 秒合成录像，第三步定位到第 16 秒。操作名、会话数量和失败状态不同。");
   if (theme === "light") {
     add("audit", "system-runtime/registry-light", "layout", "不同状态和数量的凭证。");
     add("variables", "system-runtime/variables-light", "layout", "只读变量名和注入提示。");
