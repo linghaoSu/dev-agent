@@ -59,6 +59,8 @@ export interface SessionActorChannelOptions {
 export class SessionActorChannel {
   private readonly agent: Agent;
   private readonly origin: URL;
+  private turnBoot?: boolean;
+  get supportsTurns(): boolean { return this.turnBoot === true; }
 
   constructor(private readonly config: SessionActorChannelOptions) {
     const origin = URL.parse(config.endpoint.origin);
@@ -78,7 +80,8 @@ export class SessionActorChannel {
     if (!counter.safeParse(after).success) throw new Error("Invalid Session output offset");
     // The Actor retains a byte range. Only an interrupted read can be replayed,
     // from exactly the same cursor, after checking the current opening again.
-    const read = () => this.call("output", { after }, signal);
+    let acknowledged = false;
+    const read = () => this.call("output", { after }, signal, value => { acknowledged = value; });
     const page = frameBatch.parse(await read().catch(error => {
       if (!(error instanceof InterruptedResponse) || signal.aborted) throw error;
       return read();
@@ -86,6 +89,12 @@ export class SessionActorChannel {
     const chunks = page.chunks.map(chunk => Buffer.from(chunk, "base64"));
     if (page.offset !== after + chunks.reduce((size, chunk) => size + chunk.length, 0)) {
       throw new Error("Substrate Session output sequence changed");
+    }
+    // Only a valid first foreground page may establish support. A legacy
+    // opening cannot gain it later, even after a router or image change.
+    if (this.config.authorizeTurn) {
+      const live = !signal.aborted && !page.exited && acknowledged;
+      this.turnBoot = (this.turnBoot ?? (after === 0)) && live;
     }
     return { ...page, chunks };
   }
@@ -105,15 +114,15 @@ export class SessionActorChannel {
 
   /** One explicit read, never part of polling or transport retries. */
   async readLatestCompletedTurn(signal: AbortSignal, expectedTurnId?: string) {
-    if (!this.config.authorizeTurn || (expectedTurnId !== undefined && !turnUuid.safeParse(expectedTurnId).success)) return;
+    if (!this.supportsTurns || !this.config.authorizeTurn || (expectedTurnId !== undefined && !turnUuid.safeParse(expectedTurnId).success)) return;
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(4500)]);
     try {
-      if (deadline.aborted || !await this.config.authorizeTurn(deadline)) return;
+      if (deadline.aborted || !await this.config.authorizeTurn(deadline) || !this.supportsTurns) return;
       const raw = await this.call("turn", expectedTurnId === undefined ? {} : { expectedTurnId }, deadline);
       const response = completedTurn.safeParse(raw);
       if (!response.success || (expectedTurnId !== undefined && response.data.turnId !== expectedTurnId)) return;
       await this.config.assertAccess("turn", deadline);
-      if (!await this.config.authorizeTurn(deadline) || deadline.aborted) return;
+      if (!await this.config.authorizeTurn(deadline) || !this.supportsTurns || deadline.aborted) return;
       const { threadId, turnId, preview } = response.data;
       return { threadId, turnId, preview };
     } catch {
@@ -133,9 +142,10 @@ export class SessionActorChannel {
     return stopReceipt.parse(await this.call("stop", {}, signal));
   }
 
-  close(): void { this.agent.destroy(); }
+  close(): void { this.turnBoot = false; this.agent.destroy(); }
 
-  private async call(operation: Operation, arguments_: Record<string, unknown>, parent: AbortSignal): Promise<unknown> {
+  private async call(operation: Operation, arguments_: Record<string, unknown>, parent: AbortSignal,
+    acknowledge?: (supported: boolean) => void): Promise<unknown> {
     const signal = AbortSignal.any([parent, AbortSignal.timeout(operation === "stop" ? 8000 : 4500)]);
     await this.config.assertAccess(operation, signal);
     signal.throwIfAborted();
@@ -167,6 +177,7 @@ export class SessionActorChannel {
           try {
             const raw = JSON.parse(Buffer.concat(chunks, size).toString("utf8"));
             if (raw?.actorUid !== actorUid || raw.sessionId !== sessionId || raw.generation !== generation) throw new Error("Wrong Session binding");
+            acknowledge?.(response.headers?.["x-ci-agent-session-turn"] === "v1");
             resolve(raw);
           } catch { fail(); }
         });

@@ -12,13 +12,14 @@ const receipt = { ...identity, chunks: [Buffer.from("next").toString("base64")],
 function fixture(...responses: (number | "reset" | "partial" | object)[]) {
   const reads: unknown[] = [];
   const controller = new AbortController();
+  const headers: Record<string, string> = {};
   request.mockImplementation((_url, _options, respond) => {
     const event = new EventEmitter();
     return Object.assign(event, { end(body: string) {
       reads.push(JSON.parse(body));
       const value = responses.shift();
       if (value === "reset") return event.emit("error", { code: "ECONNRESET" });
-      const reply = Object.assign(new EventEmitter(), { statusCode: typeof value === "number" ? value : 200, destroy() {} });
+      const reply = Object.assign(new EventEmitter(), { headers, statusCode: typeof value === "number" ? value : 200, destroy() {} });
       respond(reply);
       if (value === "partial") {
         reply.emit("data", Buffer.from("{"));
@@ -36,7 +37,7 @@ function fixture(...responses: (number | "reset" | "partial" | object)[]) {
     assertAccess,
   };
   const channel = new SessionActorChannel(options);
-  return { reads, channel, options, assertAccess, controller, signal: controller.signal };
+  return { reads, headers, channel, options, assertAccess, controller, signal: controller.signal };
 }
 
 describe("Substrate terminal output", () => {
@@ -80,19 +81,64 @@ describe("opt-in Session turn reads", () => {
   const selected = { threadId: randomUUID(), turnId: randomUUID(), preview: { text: "input", answer: "output" } };
   const response = { ...identity, ...selected };
 
+  const opening = { ...receipt, offset: 0, chunks: [] };
+  const header = "x-ci-agent-session-turn";
+
   it("requires an explicit owner grant independent of ordinary terminal access", async () => {
-    const { channel, options, signal, reads, assertAccess } = fixture(response);
+    const { channel, options, headers, signal, reads, assertAccess } = fixture(opening, opening);
+    headers[header] = "v1";
+    await channel.output(0, signal);
+    expect(channel.supportsTurns).toBe(false);
     expect(await channel.readLatestCompletedTurn(signal)).toBeUndefined();
     const denied = new SessionActorChannel({ ...options, authorizeTurn: async () => false });
+    await denied.output(0, signal);
     expect(await denied.readLatestCompletedTurn(signal)).toBeUndefined();
-    expect(assertAccess).not.toHaveBeenCalled();
-    expect(reads).toEqual([]);
+    expect(assertAccess).toHaveBeenCalledTimes(2);
+    expect(reads).toEqual([{ ...identity, after: 0 }, { ...identity, after: 0 }]);
   });
 
-  it("uses the existing authenticated route and reauthorizes both preview and confirmation", async () => {
-    const { options, signal, reads, assertAccess } = fixture(response, response);
+  it.each(["", "v2", "v1, v1"])("never upgrades an old opening after header %s", async value => {
+    const { options, headers, signal, reads } = fixture(opening, opening);
+    const channel = new SessionActorChannel({ ...options, authorizeTurn: async () => true });
+    if (value) headers[header] = value;
+    await channel.output(0, signal);
+    headers[header] = "v1";
+    await channel.output(0, signal);
+    expect(await channel.readLatestCompletedTurn(signal)).toBeUndefined();
+    expect(reads).toHaveLength(2);
+  });
+
+  it("does not acknowledge malformed output, different generations, exited or closed sessions", async () => {
+    const { options, headers, signal } = fixture({ ...opening, offset: 42 }, { ...opening, generation: randomUUID() },
+      { ...opening, exited: true }, opening);
+    headers[header] = "v1";
+    const channel = new SessionActorChannel({ ...options, authorizeTurn: async () => true });
+    for (let i = 0; i < 2; i++) {
+      await expect(channel.output(0, signal)).rejects.toThrow();
+      expect(channel.supportsTurns).toBe(false);
+    }
+    await channel.output(0, signal);
+    expect(channel.supportsTurns).toBe(false);
+    channel.close();
+    await channel.output(0, signal);
+    expect(channel.supportsTurns).toBe(false);
+  });
+
+  async function authenticated(...values: Parameters<typeof fixture>) {
+    const { options, headers, signal, reads, assertAccess } = fixture(opening, ...values);
     const authorizeTurn = vi.fn(async () => true);
     const channel = new SessionActorChannel({ ...options, authorizeTurn });
+    headers[header] = "v1";
+    expect(await channel.readLatestCompletedTurn(signal)).toBeUndefined();
+    await channel.output(0, signal);
+    expect(channel.supportsTurns).toBe(true);
+    expect(reads.shift()).toEqual({ ...identity, after: 0 });
+    assertAccess.mockClear();
+    return { channel, signal, reads, authorizeTurn, assertAccess, options };
+  }
+
+  it("uses the existing authenticated route and reauthorizes both preview and confirmation", async () => {
+    const { channel, signal, reads, assertAccess, authorizeTurn, options } = await authenticated(response, response);
     expect(await channel.readLatestCompletedTurn(signal)).toEqual(selected);
     expect(await channel.readLatestCompletedTurn(signal, selected.turnId)).toEqual(selected);
     expect(reads).toEqual([identity, { ...identity, expectedTurnId: selected.turnId }]);
@@ -106,9 +152,7 @@ describe("opt-in Session turn reads", () => {
   });
 
   it("never returns a late reply after the opening or owner authorization changes", async () => {
-    const { options, signal, reads, assertAccess } = fixture(response, response);
-    const authorizeTurn = vi.fn(async () => true);
-    const channel = new SessionActorChannel({ ...options, authorizeTurn });
+    const { channel, signal, reads, assertAccess, authorizeTurn } = await authenticated(response, response);
     authorizeTurn.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
     expect(await channel.readLatestCompletedTurn(signal)).toBeUndefined();
     assertAccess.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("changed"));
@@ -122,8 +166,7 @@ describe("opt-in Session turn reads", () => {
     { ...response, preview: { ...selected.preview, tools: [] } },
     { ...response, preview: { ...selected.preview, text: "x".repeat(16_385) } },
   ] as const)("rejects unconfirmed or excessive replies without retries %#", async value => {
-    const { options, signal, reads } = fixture(value, response);
-    const channel = new SessionActorChannel({ ...options, authorizeTurn: async () => true });
+    const { channel, signal, reads } = await authenticated(value, response);
     expect(await channel.readLatestCompletedTurn(signal, selected.turnId)).toBeUndefined();
     expect(reads).toHaveLength(1);
   });
