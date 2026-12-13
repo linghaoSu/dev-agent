@@ -64,17 +64,45 @@ function textPreview(text: string): string {
   return text.length > TEXT_PREVIEW_LENGTH ? `${text.slice(0, TEXT_PREVIEW_LENGTH)}…` : text;
 }
 
-/**
- * A candidate's label carries the package's owner in front of
- * `<package>:<skill>`: the owning group (`sample-infra/gitlab-helper:gl-review-mr`),
- * the registrant of a personal package (`@bob/bob-tools:go-review`), or
- * nothing for a global package.
- */
-function candidateLabel(item: SkillPackage, skill: string): string {
-  const qualified = `${item.name}:${skill}`;
-  if (item.scope === "group" && item.ownerGroupPath) return `${item.ownerGroupPath}/${qualified}`;
-  if (item.scope === "personal") return `@${item.owner}/${qualified}`;
-  return qualified;
+function packageLabel(item: SkillPackage): string {
+  if (item.scope === "group" && item.ownerGroupPath) return `${item.ownerGroupPath}/${item.name}`;
+  if (item.scope === "personal") return `@${item.owner}/${item.name}`;
+  return item.name;
+}
+
+function SkillPicker({ id, label, packages, partial, value, disabled, onPick }: {
+  id: string; label: string; packages: readonly SkillPackage[]; partial: string; value: string;
+  disabled: boolean; onPick: (name: string, skill: string) => void;
+}) {
+  // A complete binding (including a link prefill) always wins over a partial
+  // package selection. The second field still holds the API's qualified name.
+  const selected = value ? value.slice(0, value.indexOf(":")) : partial;
+  const item = packages.find(pkg => pkg.name === selected);
+  const entry = item?.skills.find(skill => `${selected}:${skill.name}` === value);
+  const description = entry?.description || item?.description;
+  const prefix = `skill-binding-${id}`;
+  return <div className="slot-skill-picker">
+    <label>技能包
+      <select aria-label={`${label}技能包`} className="agent-select" data-testid={`${prefix}-package-choice`}
+        disabled={disabled || !packages.length} value={selected} onChange={event => onPick(event.currentTarget.value, "")}>
+        <option value="">{packages.length ? "选择可见的技能包" : "暂无可选的技能包"}</option>
+        {selected && !item && <option disabled value={selected}>{selected}（不可用）</option>}
+        {packages.map(pkg => <option value={pkg.name} key={pkg.name}>{packageLabel(pkg)}</option>)}
+      </select>
+    </label>
+    <label>技能
+      <select aria-label={`${label}技能`} className="agent-select" data-testid={id === "extra" ? "skill-binding-extra-choice" : prefix}
+        disabled={disabled || !item} value={value || PICK}
+        onChange={event => onPick(selected, event.currentTarget.value === PICK ? "" : event.currentTarget.value)}>
+        <option value={PICK}>{item ? "选择技能" : "请先选包"}</option>
+        {value && !entry && <option disabled value={value}>{value}（不在可见列表中）</option>}
+        {item?.skills.map(skill => <option key={skill.name} value={`${selected}:${skill.name}`}>{skill.name}</option>)}
+      </select>
+    </label>
+    {item && <Link className="skill-package-link" data-testid={`${prefix}-package`} to={skillPackagePath(item.name)}
+      target="_blank" rel="noopener noreferrer" title="在新标签页查看包，保留当前草稿">查看包</Link>}
+    {description && <small>{description}</small>}
+  </div>;
 }
 
 /** This scope's own extra skills: an added ref (a bare name when newly chosen) or a `{ remove }` tombstone. */
@@ -290,6 +318,7 @@ function BindingEditor({ scope, scopeLabel, onUnauthorized, focusSlot, openBindi
   // Leaving skill mode must preserve even an unfinished choice. Same scope
   // only: restore() starts a new draft on load, discard and successful PUT.
   const lastSkills = useRef(new Map<string, string>());
+  const [partialPackages, setPartialPackages] = useState<SlotDraft>({});
   /** Text drafts by slot; kept when the select moves away so switching back restores them. */
   const [textDraft, setTextDraft] = useState<Record<string, string>>({});
   /** Supplementary text drafts by slot, sent with the slot's skill. */
@@ -318,6 +347,7 @@ function BindingEditor({ scope, scopeLabel, onUnauthorized, focusSlot, openBindi
   const restore = useCallback((saved: SkillBindingView, roles: readonly SkillRoleView[]) => {
     const restored = draftFromView(saved, roles);
     lastSkills.current.clear();
+    setPartialPackages({});
     setDraft(restored.draft);
     setTextDraft(restored.texts);
     setSupplementDraft(restored.supplements);
@@ -364,14 +394,27 @@ function BindingEditor({ scope, scopeLabel, onUnauthorized, focusSlot, openBindi
 
   // Any visible skill may fill any slot: skills declare nothing for ci-agent,
   // and choosing the right one for a slot is the maintainer's call.
-  const candidates = useMemo(() => {
-    const all: Array<{ value: string; label: string }> = [];
-    for (const item of packages ?? []) {
-      if (item.status !== "active") continue;
-      for (const skill of item.skills) all.push({ value: `${item.name}:${skill.name}`, label: candidateLabel(item, skill.name) });
-    }
-    return all;
-  }, [packages]);
+  const candidates = useMemo(() => (packages ?? []).filter(item => item.status === "active" && item.skills.length), [packages]);
+  const extraCandidates = useMemo(() => {
+    const used = new Set(extraDraft.map(extraName));
+    return candidates.map(pkg => ({
+      ...pkg, skills: pkg.skills.filter(skill => !used.has(`${pkg.name}:${skill.name}`)),
+    })).filter(pkg => pkg.skills.length);
+  }, [candidates, extraDraft]);
+  const pick = (id: string, name: string, skill: string) => {
+    setUpgrade("");
+    setMessage(null);
+    setPartialPackages(current => ({ ...current, [id]: name }));
+    if (id === "extra") return setExtraChoice(skill);
+    setRebind(current => ({ ...current, [id]: false }));
+    setDraft(current => ({ ...current, [id]: skill || PICK }));
+  };
+
+  const changeExtras = (next: ExtraDraftEntry[]) => {
+    setExtraDraft(next);
+    pick("extra", "", "");
+    if (!next.some(entry => extraName(entry) === prefilledExtra && !isRemoval(entry))) setPrefilledExtra(null);
+  };
 
   // Arriving from a skill package: scroll to the slot, and put the skill in
   // it as an unsaved draft once, when the binding has loaded and is writable.
@@ -392,7 +435,8 @@ function BindingEditor({ scope, scopeLabel, onUnauthorized, focusSlot, openBindi
     heading?.scrollIntoView({ block: "center" });
     heading?.focus({ preventScroll: true });
     if (!prefillSkill || view.canWrite !== true) return;
-    if (!candidates.some(option => option.value === prefillSkill)) {
+    const pkg = packageOf(candidates, prefillSkill);
+    if (!pkg?.skills.some(skill => `${pkg.name}:${skill.name}` === prefillSkill)) {
       setMessage({ tone: "err", text: "当前范围没有可用的对应技能，请重新选择。" });
       return;
     }
@@ -400,6 +444,8 @@ function BindingEditor({ scope, scopeLabel, onUnauthorized, focusSlot, openBindi
       // Straight into the draft: a pre-selected dropdown would need an extra
       // 添加 click, and saving without it silently bound nothing.
       setExtraDraft((current) => prefillExtraDraft(current, prefillSkill));
+      setExtraChoice("");
+      setPartialPackages(current => ({ ...current, extra: "" }));
       setPrefilledExtra(prefillSkill);
       setMessage({ tone: "ok", text: `已把 ${prefillSkill} 加入按需技能（未保存），确认无误后点「保存绑定」` });
       return;
@@ -488,7 +534,6 @@ function BindingEditor({ scope, scopeLabel, onUnauthorized, focusSlot, openBindi
         </div>}
         {slotRoles.map((slot) => {
           const slotView = view?.slots.find((entry) => entry.role === slot.id);
-          const options = candidates;
           const current = draft[slot.id] ?? INHERIT;
           const text = textDraft[slot.id] ?? "";
           const supplement = supplementDraft[slot.id] ?? "";
@@ -522,27 +567,9 @@ function BindingEditor({ scope, scopeLabel, onUnauthorized, focusSlot, openBindi
                       setDraft({ ...draft, [slot.id]: choice });
                     }}>{label}</button>)}
                 </div>
-                {mode === PICK ? <div className="run-pref-control-line">
-                  <select
-                    aria-label={`${slot.label}槽位技能`}
-                    className="agent-select"
-                    data-testid={`skill-binding-${slot.id}`}
-                    disabled={disabled}
-                    onChange={(event) => { setUpgrade(""); setDraft({ ...draft, [slot.id]: event.currentTarget.value }); }}
-                    value={current}
-                  >
-                    <option value={PICK} disabled>选择可见的技能</option>
-                    {isSkillDraft(current) && !options.some((option) => option.value === current)
-                      ? <option value={current}>{current}（不在可见列表中）</option>
-                      : null}
-                    {options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-                  </select>
-                  {isSkillDraft(current) ? (
-                    <Link className="skill-package-link" data-testid={`skill-binding-${slot.id}-package`} to={skillPackagePath(current.slice(0, current.indexOf(":")))}>
-                      查看包
-                    </Link>
-                  ) : null}
-                </div> : mode === TEXT ? null : <span className="run-pref-state">
+                {mode === PICK ? <SkillPicker id={slot.id} label={`${slot.label}槽位`} packages={candidates}
+                  partial={partialPackages[slot.id] ?? ""} value={current === PICK ? "" : current} disabled={disabled}
+                  onPick={(name, skill) => pick(slot.id, name, skill)} /> : mode === TEXT ? null : <span className="run-pref-state">
                   {mode === generic ? scope.kind === "system" ? "清除系统层指定，使用内置通用方法。"
                     : "本层明确不绑定，使用通用方法，不继承上层技能或文本。"
                     : "跟随上层变更。保存后清除本层设置。"}
@@ -603,7 +630,8 @@ function BindingEditor({ scope, scopeLabel, onUnauthorized, focusSlot, openBindi
                   </details>
                 ) : null}
                 {effective && !isSlotText(effective) && effective.skill !== current && packageOf(packages, effective.skill) ? (
-                  <Link className="skill-package-link" to={skillPackagePath(effective.skill.split(":")[0]!)}>查看生效技能包</Link>
+                  <Link className="skill-package-link" to={skillPackagePath(effective.skill.split(":")[0]!)}
+                    target="_blank" rel="noopener noreferrer">查看生效技能包</Link>
                 ) : null}
                 {effective && isSlotText(effective) ? (
                   <details className="run-pref-state" data-testid={`skill-binding-${slot.id}-effective`}>
@@ -688,54 +716,64 @@ function BindingEditor({ scope, scopeLabel, onUnauthorized, focusSlot, openBindi
               <span data-testid="skill-binding-extras-help">
                 不替换任何槽位的方法。添加后，该技能所在技能包里的全部技能会以「名称 + 说明 + 文件路径」的索引出现在每个任务（含 rebase 与会话）提示词的开头，agent 判断需要时自己读取全文——例如设计稿走查。加载任一技能包还会让提示词带上浏览器工具说明。各层取并集，本层可以移除上层添加的。
               </span>
-              {view.extraSkills.length > 0 ? (
-                <span className="run-pref-state" data-testid="skill-binding-extra">
-                  生效：{view.extraSkills.map(refLabel).join("、")}
-                </span>
-              ) : (
-                <span className="run-pref-state">生效：无</span>
-              )}
-              {view.extraSkills.map((ref) => (
-                <span className="run-pref-state" data-testid={`skill-binding-extra-detail-${ref.skill}`} key={`detail-${ref.skill}`}>
-                  {`${ref.skill}：${skillDescription(packages, ref.skill) ?? "（说明不可用）"}`}
-                  {" "}<Link to={skillPackagePath(ref.skill.slice(0, ref.skill.indexOf(":")))}>查看包</Link>
-                  {siblingNote(packages, ref.skill) ? <><br />{siblingNote(packages, ref.skill)}</> : null}
-                </span>
-              ))}
-              {extraDraft.map((entry) => {
-                const name = extraName(entry);
-                return (
-                  <span className="run-pref-state" data-testid={`skill-binding-extra-own-${name}`} key={`${isRemoval(entry) ? "-" : "+"}${name}`}>
-                    {isRemoval(entry) ? `本层移除上层的 ${name}` : `本层添加 ${typeof entry === "string" ? entry : refLabel(entry)}`}
-                    {!isRemoval(entry) && name === prefilledExtra ? (
-                      <span className="skill-prefill-note" data-testid="skill-binding-extra-prefilled">来自包详情的预填，保存后生效</span>
-                    ) : null}
-                    <button
-                      className="btn"
-                      disabled={disabled}
-                      onClick={() => setExtraDraft(extraDraft.filter((item) => item !== entry))}
-                      type="button"
-                    >
-                      {isRemoval(entry) ? "恢复" : "移除"}
-                    </button>
-                  </span>
-                );
-              })}
-              {view.extraSkills
-                .filter((ref) => !extraDraft.some((entry) => extraName(entry) === ref.skill))
-                .map((ref) => (
-                  <span className="run-pref-state" data-testid={`skill-binding-extra-inherited-${ref.skill}`} key={`inherited-${ref.skill}`}>
-                    上层添加 {refLabel(ref)}
-                    <button
-                      className="btn"
-                      disabled={disabled}
-                      onClick={() => setExtraDraft([...extraDraft, { remove: ref.skill }])}
-                      type="button"
-                    >
-                      本层移除
-                    </button>
-                  </span>
-                ))}
+              <div className="slot-extras-current" data-testid="skill-binding-extra">
+                <strong>当前生效</strong>
+                {!view.extraSkills.length && <span className="run-pref-state">暂无生效的按需技能</span>}
+                {view.extraSkills.map(ref => {
+                  const pkg = packageOf(packages, ref.skill);
+                  return <div className="slot-extra-item" data-testid={`skill-binding-extra-detail-${ref.skill}`} key={ref.skill}>
+                    <div><strong>{refLabel(ref)}</strong>
+                      <small>{skillDescription(packages, ref.skill) ?? "说明不可用"}</small>
+                      {siblingNote(packages, ref.skill) && <small>{siblingNote(packages, ref.skill)}</small>}
+                    </div>
+                    {pkg && <Link className="skill-package-link" to={skillPackagePath(pkg.name)}
+                      target="_blank" rel="noopener noreferrer">查看包</Link>}
+                  </div>;
+                })}
+              </div>
+              <SkillPicker id="extra" label="按需" packages={extraCandidates} partial={partialPackages.extra ?? ""}
+                value={extraChoice} disabled={disabled} onPick={(name, skill) => pick("extra", name, skill)} />
+              {extraChoice && siblingNote(packages, extraChoice) && <span className="run-pref-state">{siblingNote(packages, extraChoice)}</span>}
+              <button className="btn" data-testid="skill-binding-extra-add" type="button"
+                disabled={disabled || !extraChoice} onClick={() => changeExtras([...extraDraft, extraChoice])}>添加到本层</button>
+              <div className="slot-extras-draft">
+                {extraDraft.map((entry) => {
+                  const name = extraName(entry);
+                  return (
+                    <span className="slot-extra-item" data-testid={`skill-binding-extra-own-${name}`} key={`${isRemoval(entry) ? "-" : "+"}${name}`}>
+                      {isRemoval(entry) ? `本层移除上层的 ${name}` : `本层添加 ${typeof entry === "string" ? entry : refLabel(entry)}`}
+                      {!isRemoval(entry) && name === prefilledExtra ? (
+                        <span className="skill-prefill-note" data-testid="skill-binding-extra-prefilled">来自包详情的预填，保存后生效</span>
+                      ) : null}
+                      <button
+                        className="btn"
+                        disabled={disabled}
+                        onClick={() => changeExtras(extraDraft.filter((item) => item !== entry))}
+                        type="button"
+                      >
+                        {isRemoval(entry) ? "恢复" : "移除"}
+                      </button>
+                    </span>
+                  );
+                })}
+                {view.extraSkills
+                  // Removing a local override does not prove a parent has the same skill.
+                  .filter(ref => !view.own?.extraSkills.some(entry => extraName(entry) === ref.skill)
+                    && !extraDraft.some(entry => extraName(entry) === ref.skill))
+                  .map((ref) => (
+                    <span className="slot-extra-item" data-testid={`skill-binding-extra-inherited-${ref.skill}`} key={`inherited-${ref.skill}`}>
+                      上层添加 {refLabel(ref)}
+                      <button
+                        className="btn"
+                        disabled={disabled}
+                        onClick={() => changeExtras([...extraDraft, { remove: ref.skill }])}
+                        type="button"
+                      >
+                        本层移除
+                      </button>
+                    </span>
+                  ))}
+              </div>
               {slotRoles[0] ? (
                 <button
                   className="btn"
@@ -747,33 +785,6 @@ function BindingEditor({ scope, scopeLabel, onUnauthorized, focusSlot, openBindi
                   在预览中查看位置
                 </button>
               ) : null}
-              <div className="run-pref-control-line">
-                <select
-                  aria-label="添加按需技能"
-                  className="agent-select"
-                  data-testid="skill-binding-extra-choice"
-                  disabled={disabled}
-                  onChange={(event) => setExtraChoice(event.currentTarget.value)}
-                  value={extraChoice}
-                >
-                  <option value="">选择要添加的按需技能</option>
-                  {candidates
-                    .filter((option) => !extraDraft.some((entry) => extraName(entry) === option.value))
-                    .map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-                </select>
-                <button
-                  className="btn"
-                  data-testid="skill-binding-extra-add"
-                  disabled={disabled || extraChoice === ""}
-                  onClick={() => {
-                    setExtraDraft([...extraDraft, extraChoice]);
-                    setExtraChoice("");
-                  }}
-                  type="button"
-                >
-                  添加
-                </button>
-              </div>
               {view.staleExtraSkills?.length ? (
                 <p className="run-pref-note err" data-testid="skill-binding-extra-stale">
                   以下按需技能的包已被删除或重新登记，不再生效：{view.staleExtraSkills.join("、")}
