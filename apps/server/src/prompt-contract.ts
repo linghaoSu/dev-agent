@@ -176,6 +176,16 @@ export const NATIVE_IMPLEMENTATION_RESULT_CONTRACT = [
   "On subsequent lines, summarize the actual changes, checks and any limitations or blockers. The server handles publication. Do not commit or push.",
 ].join("\n");
 
+export const NATIVE_APPROVED_ISSUE_RESULT_CONTRACT = [
+  NATIVE_IMPLEMENTATION_RESULT_CONTRACT,
+  "After the refusal line only, you may put one plain-text reason on the second line using exactly `实施诊断: CODE`. Use one of these codes without any explanation on that line:",
+  "- implementation-incomplete — the requested changes are incomplete.",
+  "- verification-failed — a required check ran and failed.",
+  "- verification-unavailable — a required check could not run.",
+  "- unsafe-or-unclear — the requested change is unsafe or lacks enough information.",
+  "Omit the reason line if none applies or you are unsure. Never add it after the success line. Begin any summary on the next line.",
+].join("\n");
+
 export const APPROVED_PLAN_RESULT_CONTRACT =
   "Final response result contract: start with `已修复:` when you handled, committed, and pushed the approved plan; start with `拒绝修复:` or `无法安全修复:` when the approved plan cannot be handled safely, and explain the reason in Chinese without inventing changes."
   + STRUCTURED_RESULT_SUFFIX;

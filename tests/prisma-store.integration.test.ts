@@ -1308,9 +1308,18 @@ describePrisma("Substrate approved MR implementation stage", () => {
       const discovery = await app.inject({ method: "GET", url: `${route}/input`, headers: { authorization: headers.authorization } });
       expect(discovery.statusCode).toBe(200);
       expect(discovery.json().approvedPlan).toEqual({ artifactId: plan.id, planHash });
+      expect(discovery.json()).not.toHaveProperty("finalAnswerDeclineReasonVersion");
       expect((await app.inject({ method: "PUT", url: `${route}/manager-key`, headers, payload: {
         publicKey: manager.publicKey.export({ format: "jwk" }).x!,
       } })).statusCode).toBe(204);
+      const declineBody = Buffer.from(JSON.stringify({
+        targetSha: headSha, status: "failed", stage: "final-answer", finalAnswerFailure: "declined", declineReason: "verification-failed",
+      }));
+      const declineContext = Buffer.from(`ci-agent.substrate.review.result.v1\n${task.id}\n${actor.uid}\n`);
+      const declineSignature = sign(null, Buffer.concat([declineContext, createHash("sha256").update(declineBody).digest()]),
+        manager.privateKey).toString("base64url");
+      expect((await app.inject({ method: "PUT", url: `${route}/result`,
+        headers: { ...headers, "x-dev-agent-manager-signature": declineSignature }, payload: declineBody })).statusCode).toBe(409);
       const bytes = Buffer.from("fixture bundle bytes");
       const candidate = { baseSha: headSha, targetSha: headSha, candidateSha: "c".repeat(40), candidateTree: "d".repeat(40),
         bundleSha256: createHash("sha256").update(bytes).digest("hex"), bundle: bytes.toString("base64url") };
@@ -1401,6 +1410,50 @@ describePrisma("Substrate signed Issue preview", () => {
 });
 
 describePrisma("Substrate approved Issue implementation stage", () => {
+  it("records one bounded refusal diagnostic while preserving the old signed outcome", async () => {
+    const { db, tasks, task, actor, receipts, headSha } = await prepareIssueStage(false);
+    const { headers, verify } = await signedReviewActor(actor);
+    const manager = generateKeyPairSync("ed25519");
+    const endpoint = "/internal/substrate/runs/" + task.id;
+    const app = Fastify();
+    registerSubstrateReviewIntake(app, receipts, verify);
+    onTestFinished(() => app.close());
+    expect((await app.inject({ url: endpoint + "/input", headers })).json().finalAnswerDeclineReasonVersion).toBe(1);
+    const bound = await app.inject({ method: "PUT", url: endpoint + "/manager-key", headers,
+      payload: { publicKey: manager.publicKey.export({ format: "jwk" }).x! } });
+    expect(bound.statusCode).toBe(204);
+
+    const failure = { targetSha: headSha, status: "failed", stage: "final-answer", finalAnswerFailure: "declined" } as const;
+    const result = { ...failure, declineReason: "verification-failed" } as const;
+    const proof = (value: object, uid = actor.uid) => {
+      const rawBody = Buffer.from(JSON.stringify(value));
+      const context = Buffer.from(`ci-agent.substrate.review.result.v1\n${task.id}\n${uid}\n`);
+      return { rawBody, signature: sign(null, Buffer.concat([context, createHash("sha256").update(rawBody).digest()]),
+        manager.privateKey).toString("base64url") };
+    };
+    const put = ({ rawBody, signature }: ReturnType<typeof proof>) => app.inject({ method: "PUT", url: endpoint + "/result",
+      headers: { ...headers, "x-dev-agent-manager-signature": signature }, payload: rawBody });
+    const logs = () => db.agentLog.findMany({
+      where: { taskId: task.id, stream: "system", message: { startsWith: "Agent 报告未完成实施" } },
+      select: { message: true },
+    });
+    expect((await put(proof(result, randomUUID()))).statusCode).toBe(403);
+    expect(await receipts.recordResult(task.id, { ...actor, uid: randomUUID() }, result, proof(result))).toBe("missing");
+    await tasks.updateTask(task.id, { runClaimUntil: "2000-01-01T00:00:00Z" });
+    expect((await put(proof(result))).statusCode).toBe(404);
+    expect(await logs()).toEqual([]);
+    await tasks.updateTask(task.id, { runClaimUntil: "2100-01-01T00:00:00Z" });
+    const submissions = await Promise.all([put(proof(result)), put(proof(result))]);
+    expect(submissions.map(response => response.statusCode)).toEqual([204, 204]);
+    expect((await put(proof({ ...result, declineReason: "unsafe-or-unclear" }))).statusCode).toBe(204);
+    expect((await put(proof(failure))).statusCode).toBe(204);
+    expect(await logs()).toEqual([{ message: "Agent 报告未完成实施（必要验证未通过）" }]);
+    expect(await receipts.result(task.id, task.id)).toEqual(failure);
+    expect(await db.substrateReviewReceipt.findUniqueOrThrow({
+      where: { runId: task.id }, select: { result: true, gitCandidate: true },
+    })).toEqual({ result: failure, gitCandidate: null });
+  });
+
   it.each(["off", "enabled", "not-started", "cancelled", "expired", "changed-owner"])(
     "binds the exact Issue approval and owner with browser mode=%s", async mode => {
     const browser = mode !== "off";

@@ -13,6 +13,7 @@ import { renderSkillPrompt } from "@ci-agent/runner";
 import { renderRunnerContextReuse, type ResolvedRunnerContextReuse } from "./context-reuse.ts";
 import {
   APPROVED_PLAN_RESULT_CONTRACT,
+  NATIVE_APPROVED_ISSUE_RESULT_CONTRACT,
   NATIVE_IMPLEMENTATION_RESULT_CONTRACT,
   CONTRACT_PRECEDENCE,
   AUTO_FIX_RESULT_CONTRACT,
@@ -818,7 +819,7 @@ function buildPromptInternal(
         ? track("approved-plan-source", options.nativeApprovedPlanMarkdown)
         : track("approved-plan", renderApprovedPlan(task, options.approvedIssuePlanFile)),
       issueContext(),
-      ...(options.nativeApprovedPlanMarkdown ? [resultContract(NATIVE_IMPLEMENTATION_RESULT_CONTRACT)] : []),
+      ...(options.nativeApprovedPlanMarkdown ? [resultContract(NATIVE_APPROVED_ISSUE_RESULT_CONTRACT)] : []),
       contractPrecedence,
     ].join("\n\n"));
   }

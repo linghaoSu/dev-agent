@@ -113,6 +113,15 @@ export function isImplementationOutputKind(kind: string | null | undefined): boo
 }
 
 const finalAnswerFailure = z.enum(["missing", "unreadable", "declined", "unexpected-format"]);
+const issueDeclineReason = z.enum([
+  "implementation-incomplete", "verification-failed", "verification-unavailable", "unsafe-or-unclear",
+]);
+const issueDeclineReasons: Record<z.infer<typeof issueDeclineReason>, string> = {
+  "implementation-incomplete": "实施尚未完成",
+  "verification-failed": "必要验证未通过",
+  "verification-unavailable": "必要验证无法运行",
+  "unsafe-or-unclear": "变更不安全或要求不明确",
+};
 
 export const substrateReviewResult = z.discriminatedUnion("status", [
   z.object({ targetSha: sha, status: z.literal("completed"), activity: reviewActivity.optional(), review: z.object({
@@ -140,10 +149,12 @@ export const substrateReviewResult = z.discriminatedUnion("status", [
   z.object({ targetSha: sha, status: z.literal("profile-draft"), draft: z.string().trim().min(1).max(512 * 1024) }).strict(),
   z.object({ targetSha: sha, status: z.literal("failed"), activity: reviewActivity.optional(), exitCode: z.number().int().min(1).max(255).optional(),
     stage: z.enum(["checkout", "runner-start", "runner-receipt", "process", "model", "final-answer", "review-json", "review-schema", "candidate", "browser-start", "browser-artifacts"]).optional(),
-    finalAnswerFailure: finalAnswerFailure.optional() }).strict(),
+    finalAnswerFailure: finalAnswerFailure.optional(), declineReason: issueDeclineReason.optional() }).strict(),
 ]).refine(result => result.status !== "failed" || !result.finalAnswerFailure
   || (result.stage === "final-answer" && result.exitCode === undefined),
-"Final answer failure detail requires a successful Runner exit and the final-answer stage");
+"Final answer failure detail requires a successful Runner exit and the final-answer stage")
+  .refine(result => result.status !== "failed" || !result.declineReason || result.finalAnswerFailure === "declined",
+    "An Issue decline reason requires an explicit refusal");
 
 const candidateCommit = z.string().regex(/^[a-f0-9]{40}$/);
 const bundleLimit = 8 * 1024 * 1024;
@@ -511,6 +522,15 @@ export class SubstrateReviewReceipts {
   recordResult(runId: string, actor: SubstrateActorIdentity, result: SubstrateReviewResult,
     proof: ManagerProof): Promise<"accepted" | "conflict" | "missing" | "unverified"> {
     return this.db.$transaction(async tx => {
+      // Keep stored results readable by older Workers. The optional reason is
+      // diagnostic only and is emitted once under the receipt lock.
+      let storedResult = result;
+      let declineReason: z.infer<typeof issueDeclineReason> | undefined;
+      if (result.status === "failed") {
+        const { declineReason: reason, ...failure } = result;
+        declineReason = reason;
+        storedResult = failure;
+      }
       const activity = "activity" in result ? result.activity : undefined;
       const [row] = await tx.$queryRaw<{ taskId: string; result: Prisma.JsonValue | null; managerKey: string | null; outputKind: string | null; trigger: string; gitCandidate: Prisma.JsonValue | null }[]>(Prisma.sql`
         SELECT receipt."taskId", receipt.result, receipt."managerKey", receipt."gitCandidate", receipt.input->>'outputKind' AS "outputKind", task.trigger
@@ -525,6 +545,7 @@ export class SubstrateReviewReceipts {
       const implementation = isImplementationOutputKind(row.outputKind);
       if (row.gitCandidate || (result.status !== "failed" && (row.outputKind === "rebase" || implementation))) return "conflict";
       if (result.status === "failed" && result.finalAnswerFailure && !implementation) return "conflict";
+      if (declineReason && row.outputKind !== "approved-issue-implementation") return "conflict";
       if (result.status !== "failed" && (row.trigger === "PROFILE_HARVEST") !== (result.status === "profile-harvest")) return "conflict";
       if (result.status !== "failed" && (row.trigger === "PROFILE_CHANGE_NOTICE") !== (result.status === "profile-draft")) return "conflict";
       if (result.status !== "failed" && (result.status === "view-round-completed") !== (row.outputKind === "view-round")) return "conflict";
@@ -533,9 +554,12 @@ export class SubstrateReviewReceipts {
       if (result.status !== "failed" && (result.status === "planned") !== (row.outputKind === "mr-fix-plan" || row.outputKind === "issue-plan")) return "conflict";
       if (result.status === "completed" && result.review.resolvedDiscussions?.length
         && row.trigger !== "MR_UPDATED_REVIEW") return "conflict";
-      if (row.result !== null) return isDeepStrictEqual(row.result, result) ? "accepted" : "conflict";
+      if (row.result !== null) return isDeepStrictEqual(row.result, storedResult) ? "accepted" : "conflict";
       if (activity) await tx.agentLog.createMany({ data: activityLogs(row.taskId, activity) });
-      await tx.substrateReviewReceipt.update({ where: { runId }, data: { result } });
+      if (declineReason) await tx.agentLog.create({ data: {
+        taskId: row.taskId, stream: "system", message: `Agent 报告未完成实施（${issueDeclineReasons[declineReason]}）`,
+      } });
+      await tx.substrateReviewReceipt.update({ where: { runId }, data: { result: storedResult } });
       return "accepted";
     });
   }

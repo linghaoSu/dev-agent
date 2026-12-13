@@ -34,7 +34,15 @@ describe("buildPrompt", () => {
     expect(prompt).toContain("required verification failed or could not run");
     expect(prompt).toContain("The server handles publication. Do not commit or push.");
     expect(prompt).not.toContain("`实施候选已准备:");
-    expect(buildPrompt(task, [])).not.toContain("实施候选已准备:");
+    if (task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION") {
+      expect(prompt).toContain("After the refusal line only, you may put one plain-text reason on the second line");
+      expect(prompt).toContain("`实施诊断: CODE`");
+      expect(prompt).toContain("Omit the reason line if none applies or you are unsure");
+      expect(prompt).toContain("Never add it after the success line");
+    } else expect(prompt).not.toContain("实施诊断:");
+    const ordinary = buildPrompt(task, []);
+    expect(ordinary).not.toContain("实施诊断:");
+    expect(ordinary).not.toContain("实施候选已准备:");
   });
 
   it.each([

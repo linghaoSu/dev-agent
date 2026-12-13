@@ -13,6 +13,13 @@ const variants = {
   empty: { answer: " \n", reason: "missing" },
   unreadable: { answer: "a".repeat(128 * 1024 + 1), reason: "unreadable" },
   declined: { answer: "无法安全修复: SYNTHETIC_DETAILS", reason: "declined" },
+  "declined-incomplete": { answer: "无法安全修复:\n实施诊断: implementation-incomplete\nSYNTHETIC_DETAILS", reason: "declined", diagnostic: "implementation-incomplete" },
+  "declined-check-failed": { answer: "无法安全修复:\r\n实施诊断: verification-failed", reason: "declined", diagnostic: "verification-failed" },
+  "declined-check-unavailable": { answer: "无法安全修复:\n实施诊断: verification-unavailable", reason: "declined", diagnostic: "verification-unavailable" },
+  "declined-unsafe": { answer: "无法安全修复:\n实施诊断: unsafe-or-unclear", reason: "declined", diagnostic: "unsafe-or-unclear" },
+  "declined-unknown": { answer: "无法安全修复:\n实施诊断: verification-failed SYNTHETIC_DETAILS", reason: "declined" },
+  "declined-misplaced": { answer: "无法安全修复:\nSYNTHETIC_DETAILS\n实施诊断: verification-failed", reason: "declined" },
+  "declined-old-server": { answer: "无法安全修复:\n实施诊断: verification-failed", reason: "declined" },
   "declined-fullwidth": { answer: "无法安全修复：SYNTHETIC_DETAILS", reason: "declined" },
   format: { answer: "实施候选已准备：SYNTHETIC_DETAILS", reason: "unexpected-format" },
   legacy: { answer: "SYNTHETIC_DETAILS" },
@@ -44,6 +51,7 @@ const input = {
   outputKind: "approved-issue-implementation", issueIid: 42,
   approvedPlan: { artifactId: randomUUID(), planHash: "a".repeat(64) },
   supportsFailureStage: true, ...(mode !== "legacy" && { supportsFinalAnswerFailure: true }),
+  ...(!["legacy", "declined-old-server"].includes(mode) && { finalAnswerDeclineReasonVersion: 1 }),
 };
 mkdirSync("/run/ci-agent-checkout", { recursive: true });
 mkdirSync("/run/ci-agent-manager", { recursive: true });
@@ -87,7 +95,8 @@ try {
     assert.deepEqual(callback, {
       kind: "result",
       body: { targetSha, status: "failed", stage: "final-answer",
-        ...(fixture.reason && { finalAnswerFailure: fixture.reason }) },
+        ...(fixture.reason && { finalAnswerFailure: fixture.reason }),
+        ...(fixture.diagnostic && { declineReason: fixture.diagnostic }) },
     });
   }
   console.log("Verified Manager final-answer result:", mode);

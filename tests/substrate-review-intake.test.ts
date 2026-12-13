@@ -202,20 +202,28 @@ describe("authenticated Substrate review intake", () => {
       const headers = { authorization: `Bearer ${await token()}`,
         "content-type": "application/json", "x-dev-agent-manager-signature": "fixture-signature" };
       const response = await app.inject({ method: "GET", url: `${runPath}/input`, headers });
-      expect(response.json()).toEqual({ ...staged, supportsFailureStage: true, supportsFinalAnswerFailure: true });
+      expect(response.json()).toEqual({
+        ...staged, supportsFailureStage: true, supportsFinalAnswerFailure: true, finalAnswerDeclineReasonVersion: 1,
+      });
       const put = (payload: object) => app.inject({ method: "PUT", url: `${runPath}/result`, headers, payload });
       const failure = { targetSha, status: "failed", stage: "final-answer" } as const;
       expect((await put(failure)).statusCode).toBe(204);
       const scoped = { ...failure, finalAnswerFailure: "declined" } as const;
       expect((await put(scoped)).statusCode).toBe(204);
       expect(recordResult).toHaveBeenLastCalledWith("review-run", identity, scoped, expect.anything());
+      const diagnosed = { ...scoped, declineReason: "verification-unavailable" };
+      expect((await put(diagnosed)).statusCode).toBe(204);
+      expect(recordResult).toHaveBeenLastCalledWith("review-run", identity, diagnosed, expect.anything());
       for (const invalid of [
         { ...scoped, finalAnswerFailure: "synthetic answer body" },
-        { ...scoped, stage: "model" },
-        { ...scoped, exitCode: 2 },
-        { ...scoped, status: "completed", review: { comments: [] } },
+        { ...diagnosed, declineReason: "synthetic answer body" },
+        { ...diagnosed, finalAnswerFailure: undefined },
+        { ...diagnosed, finalAnswerFailure: "missing" },
+        { ...diagnosed, stage: "model" },
+        { ...diagnosed, exitCode: 2 },
+        { ...diagnosed, status: "completed", review: { comments: [] } },
       ]) expect((await put(invalid)).statusCode).toBe(400);
-      expect(recordResult).toHaveBeenCalledTimes(2);
+      expect(recordResult).toHaveBeenCalledTimes(3);
     } finally { await app.close(); }
   });
 

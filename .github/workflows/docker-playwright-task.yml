@@ -143,7 +143,9 @@ jobs:
       - name: Verify signed final-answer outcomes from the production Runner and Manager
         timeout-minutes: 4
         run: |
-          for mode in missing empty unreadable declined declined-fullwidth format legacy accepted; do
+          for mode in missing empty unreadable declined declined-fullwidth format legacy accepted \
+            declined-incomplete declined-check-failed declined-check-unavailable declined-unsafe \
+            declined-unknown declined-misplaced declined-old-server; do
             docker run --rm --network none --pull never --entrypoint node \
               -v "$RUNNER_TEMP/browser-review:/opt/review:ro" \
               -v "$PWD/tests/substrate-implementation-final-answer.mjs:/tmp/final-answer.mjs:ro" \
