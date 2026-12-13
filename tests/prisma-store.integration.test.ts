@@ -24,6 +24,7 @@ import { registerSubstrateWorkers } from "../apps/server/src/http/substrate-work
 import { workerPoolSource, type NativeWorkers } from "../apps/server/src/runtime/substrate/worker-pool.ts";
 import { cancelTaskIfActive } from "../apps/server/src/http/task-enqueue.ts";
 import { composePrivateReviewQuestions } from "../apps/server/src/modules/review-view/private-question-composition.ts";
+import { postgresSubstrateQuestions } from "../apps/server/src/modules/review-view/substrate-question-postgres.ts";
 import { postgresDockerPrivateQuestionGrants, postgresDockerPrivateQuestionReceipts, postgresPrivateQuestionTasks } from "../apps/server/src/modules/review-view/question-task-postgres.ts";
 import { buildPrivateReviewQuestionPrompt, buildReviewQuestionPrompt } from "../apps/server/src/review-question-prompt.ts";
 import { postgresReviewViewQuestions } from "../apps/server/src/modules/review-view/ask-store-postgres.ts";
@@ -1747,6 +1748,117 @@ describePrisma("private review view questions", () => {
     await db.$executeRawUnsafe('DELETE FROM "Task" WHERE id IN ($1, $2, $3)', taskId, pending!.taskId, ordinary.id);
     expect(await tasks.getTask(ordinary.id)).toBeUndefined();
     expect(await events()).toMatchObject([{ taskId: ordinary.id, totalTokens: 50 }]);
+  });
+
+  it.each(["oauth", "apikey"] as const)("fences private Substrate %s requests to the viewer, run and one model call", async method => {
+    const db = await freshPrismaClient();
+    const store = new PrismaTaskStore(db);
+    const privateTasks = postgresPrivateQuestionTasks(db as unknown as Parameters<typeof postgresPrivateQuestionTasks>[0]);
+    const questions = postgresReviewViewQuestions({ $queryRaw: db.$queryRaw.bind(db), $executeRaw: db.$executeRaw!.bind(db) });
+    const project = { id: 7, pathWithNamespace: "sample/review" };
+    const mergeRequest = { iid: 3, sourceBranch: "feature", targetBranch: "main" };
+    const headSha = "a".repeat(40), baseSha = "b".repeat(40), startSha = "c".repeat(40);
+    const mr = { projectId: project.id, mergeRequestIid: mergeRequest.iid, generation: 1, headSha };
+    await store.upsertMergeRequestLifecycle({ ...mr, status: "OPEN", containerId: "", workspacePath: "" });
+    const producer = await store.createTask({ trigger: "MR_REVIEW_VIEW", agent: "codex", project, mergeRequest,
+      generation: mr.generation, headSha, payload: { runnerSubstrateReview: true } });
+    await store.updateTask(producer.id, { status: "COMPLETED" });
+    const { view } = await store.createReviewView({ ...mr, baseSha, startSha, reviewTaskId: producer.id, status: "GENERATING" });
+    await store.updateReviewView(view.id, { status: "READY", viewTaskId: producer.id });
+    const selection = { viewId: view.id, viewTaskId: producer.id, projectId: project.id, generation: mr.generation,
+      iid: mergeRequest.iid, fileId: "renamed-file", anchor: { hunkId: "hunk", side: "old" as const, line: 12 },
+      position: { oldPath: "old.ts", newPath: "new.ts", oldLine: 12, baseSha, startSha, headSha } };
+    const viewer = { viewId: view.id, projectId: project.id, gitlabUserId: 31 };
+    const expiresAt = new Date(Date.now() + 60_000);
+    const question = "Private synthetic question";
+    const native = postgresSubstrateQuestions(db as Parameters<typeof postgresSubstrateQuestions>[0], project);
+    const credential = await store.createCredential({ agent: "codex", method, label: "owner",
+      ownerGitlabUserId: viewer.gitlabUserId, ownerUsername: "viewer" });
+    const launch = { credentialId: credential.id, model: method === "oauth" ? "gpt-6.2-sol" : "fixture",
+      ...(method === "oauth" ? { oauth: true as const } : {}) };
+    const route = { project, mergeRequest };
+    const requestId = randomUUID();
+    await store.updateProjectSettings(project.id, { projectPrompt: "Original guidance" }, viewer.gitlabUserId);
+    const submit = (id = requestId) => native.create(viewer, id, selection, question, expiresAt, route, launch);
+    const peer = { ...viewer, gitlabUserId: 32 };
+    expect(await native.create(peer, requestId, selection, question, expiresAt, route, launch)).toBeUndefined();
+    expect(await native.create(viewer, requestId, selection, question, expiresAt,
+      { ...route, project: { ...project, pathWithNamespace: "wrong" } }, launch)).toBeUndefined();
+    await store.updateTask(producer.id, { status: "RUNNING" });
+    expect(await submit()).toBeUndefined();
+    await store.updateTask(producer.id, { status: "COMPLETED" });
+    const [first, retry] = await Promise.all([submit(), submit()]);
+    if (!first) throw new Error("Private creation failed");
+    expect(retry).toEqual(first);
+    await expect(privateTasks.createDocker(viewer, requestId, selection, question, expiresAt, route, launch)).rejects.toThrow("already bound");
+    await expect(native.create(viewer, requestId, selection, "other", expiresAt, route, launch)).rejects.toThrow("already bound");
+    const { taskId } = first;
+    expect(await privateTasks.readPendingDockerAdmission(taskId)).toBeUndefined();
+    expect(await native.rejectStale(taskId)).toBe(false);
+    const task = await store.getTask(taskId);
+    expect(task).toMatchObject({ privateReviewQuestion: true, trigger: "SESSION_ASK", payload: { runnerSubstratePrivateQuestion: true } });
+    expect(JSON.stringify(task)).not.toContain(question);
+    expect((await store.listTaskPage({ limit: 50 })).tasks.map(row => row.id)).not.toContain(taskId);
+    expect(await store.listTaskGroupTasks(`task:${taskId}`)).toEqual([]);
+
+    const actor = { atespace: "ci", name: "question", uid: randomUUID() };
+    const runId = randomUUID();
+    const claims = await Promise.all(["one", "two"].map(owner => native.claim(taskId, owner, expiresAt, runId)));
+    expect(claims.filter(Boolean)).toHaveLength(1);
+    const owner = claims[0] ? "one" : "two";
+    expect(await native.read(actor)).toBeUndefined();
+    const runs = new PrismaActorRunStore(db);
+    await runs.reserve({ actor, runId, taskId, targetSha: headSha, planHash: "test", templateVersion: "test",
+      actorTemplate: { atespace: "ci", name: "question-template" } });
+    await runs.compareAndSet(runId, 0, { state: "running", actorUid: actor.uid });
+    await store.updateProjectSettings(project.id, { projectPrompt: "Updated guidance" }, viewer.gitlabUserId);
+    expect(await native.read({ ...actor, uid: randomUUID() })).toBeUndefined();
+    expect(await native.read(actor, "other-run")).toBeUndefined();
+    expect(await new SubstrateReviewReceipts(db).modelBinding(actor, project)).toBeUndefined();
+    const input = (await native.read(actor))!;
+    expect(input).toMatchObject({ question, selection, projectPromptSnapshot: "Original guidance", taskId, runOwner: owner,
+      method, credentialId: credential.id, consumed: false, staged: false, publicKey: null, deadline: expiresAt.toISOString() });
+    const key = generateKeyPairSync("ed25519").publicKey.export({ format: "jwk" }).x!;
+    const digest = "f".repeat(64);
+    expect(await native.bind(input, key, digest)).toBe(true);
+    const bound = (await native.read(actor, runId))!;
+    expect(await native.bind(bound, key, digest)).toBe(true);
+    expect(await native.bind(bound, key, "e".repeat(64))).toBe(false);
+    expect(await native.consume({ ...bound, runOwner: "wrong" })).toBe(false);
+    const result = { status: "completed" as const, answer: "only this viewer" };
+    expect(await native.stage(bound, result)).toBe(false);
+    expect((await Promise.all([native.consume(bound), native.consume(bound)])).filter(Boolean)).toHaveLength(1);
+    expect(await native.settle(taskId, owner)).toBeUndefined();
+    const used = (await native.read(actor, runId))!;
+    expect(await native.stage(used, { ...result, answer: "x".repeat(24001) })).toBe(false);
+    expect(await native.stage(used, result)).toBe(true);
+    expect(await native.stage(used, result)).toBe(true);
+    expect(await native.stage(used, { status: "failed" })).toBe(false);
+    expect(await native.stage(used, { ...result, answer: "overwrite" })).toBe(false);
+    expect((await questions.listForOwner(viewer))[0]?.answer).toBeNull();
+    expect(await native.settle(taskId, "wrong")).toBeUndefined();
+    expect(await native.expire(taskId, owner)).toBeUndefined();
+    if (method === "oauth") {
+      expect(await native.settle(taskId, owner)).toBe("COMPLETED");
+    } else {
+      await db.$executeRawUnsafe('UPDATE "Task" SET "runClaimUntil" = LOCALTIMESTAMP - interval \'1 minute\' WHERE id = $1', taskId);
+      expect(await native.read(actor)).toBeUndefined();
+      expect(await native.expire(taskId, owner)).toBe("COMPLETED");
+    }
+    expect(await submit()).toEqual(first);
+    expect(await native.read(actor)).toBeUndefined();
+    expect(await questions.listForOwner(peer)).toEqual([]);
+    expect(await questions.listForOwner(viewer)).toMatchObject([{ status: "COMPLETED", answer: result.answer }]);
+    expect(JSON.stringify(await store.getTask(taskId))).not.toContain(result.answer);
+    const other = (await submit(randomUUID()))!;
+    expect(await native.claim(other.taskId, "other", expiresAt, randomUUID())).toBe(true);
+    expect(await native.fail(other.taskId, "wrong")).toBe(false);
+    expect(await native.fail(other.taskId, "other")).toBe(true);
+    expect((await store.getTask(other.taskId))?.status).toBe("FAILED");
+    const stale = (await submit(randomUUID()))!;
+    await store.upsertMergeRequestLifecycle({ ...mr, headSha: "e".repeat(40), status: "OPEN", containerId: "", workspacePath: "" });
+    expect(await native.claim(stale.taskId, owner, expiresAt, randomUUID())).toBe(false);
+    expect(await native.rejectStale(stale.taskId)).toBe(true);
   });
 
   it("binds one Docker container before dispatch and publishes only its exact owner-visible receipt", async () => {
