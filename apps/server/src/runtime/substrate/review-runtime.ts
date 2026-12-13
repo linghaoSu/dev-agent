@@ -112,7 +112,9 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
   if (browser) buildReviewActorTemplate(browser);
   const approvedIssue = review.approvedIssueImplementation;
   const issueBrowser = approvedIssue?.playwright && {
-    ...plainTemplate, playwright: approvedIssue.playwright, images: approvedIssue.images,
+    ...plainTemplate, playwright: approvedIssue.playwright,
+    images: { codex: approvedIssue.playwright.codexImage, checkout: approvedIssue.images.checkout,
+      manager: approvedIssue.playwright.managerImage },
   };
   if (issueBrowser) buildReviewActorTemplate(issueBrowser);
   if (review.claude) {
@@ -175,7 +177,7 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
       const browserForTask = browserFor(task);
       const templateInput = browserForTask ?? plainTemplate;
       const skillCheckout = !projectNotice && review.skillCheckoutImage;
-      const imagesForTask = approvedImplementation?.images ?? templateInput.images;
+      const imagesForTask = browserForTask?.images ?? approvedImplementation?.images ?? templateInput.images;
       const templateFor = (selectedImages: ReviewActorTemplateInput["images"]) => gateway && saved?.model
         ? buildReviewActorTemplate({ ...templateInput,
           modelGateway: { model: saved.model, effort: saved.modelEffort,

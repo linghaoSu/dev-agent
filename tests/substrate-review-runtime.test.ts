@@ -265,8 +265,9 @@ describe("Substrate review runtime composition", () => {
   });
 
   it("enables the exact loopback browser for approved Issues independently of MR reviews", async () => {
-    const images = { ...review.images, codex: pin("dev-agent-substrate-codex-playwright", "e"), manager: pin("manager", "f") };
-    const playwright = { image: pin("dev-agent-substrate-playwright", "d"), previewOrigin: "http://127.0.0.1:4173" };
+    const images = { ...review.images, codex: pin("approved-codex", "1"), manager: pin("approved-manager", "2") };
+    const playwright = { image: pin("dev-agent-substrate-playwright", "d"), codexImage: pin("dev-agent-substrate-codex-playwright", "e"),
+      managerImage: pin("dev-agent-substrate-manager", "f"), previewOrigin: "http://127.0.0.1:4173" };
     const approvedIssueImplementation = { images, playwright };
     const settings = { ...review, approvedIssueImplementation, model: { provider: "codex-native-oauth" } };
     const parsed = parseSubstrateDeploymentConfig({ ...cleanup, review: settings }).review!;
@@ -290,16 +291,21 @@ describe("Substrate review runtime composition", () => {
     const plan = await runtime.plan(task, undefined, signal);
     expect(plan.rules).toEqual(reviewEgressSettings(parsed, gitlab).rules);
     expect(plan.reviewScope).toBeUndefined();
-    expect(createActorTemplate.mock.calls[0]![0].containers.map(container => container.image))
-      .toEqual([images.codex, images.checkout, images.manager, playwright.image]);
-    const ordinary = reviewActorPlan(control, cleanup.atespace, { ...parsed, approvedIssueImplementation: { images: review.images } }, gitlab);
+    const direct = { ...task, trigger: "ISSUE_PLANNED_IMPLEMENTATION" as const };
+    const directPlan = await runtime.plan(direct, undefined, signal);
+    const ordinary = reviewActorPlan(control, cleanup.atespace, { ...parsed, approvedIssueImplementation: { images } }, gitlab);
     expect(ordinary.usesPlaywright(task)).toBe(false);
+    expect(directPlan).toEqual(await ordinary.plan(direct, undefined, signal));
+    expect(createActorTemplate.mock.calls.slice(0, 2).map(([spec]) => spec.containers.map(container => container.image))).toEqual([
+      [playwright.codexImage, images.checkout, playwright.managerImage, playwright.image],
+      [images.codex, images.checkout, images.manager],
+    ]);
     expect(() => parseSubstrateDeploymentConfig({ ...cleanup, review: { ...settings, approvedIssueImplementation: {
       images, playwright: { ...playwright, previewOrigin: "https://externally-visible.invalid" },
     } } })).toThrow();
     expect(() => parseSubstrateDeploymentConfig({ ...cleanup, review: { ...settings, approvedIssueImplementation: {
-      images: { ...images, codex: review.images.codex }, playwright,
-    } } })).toThrow("requires verified Playwright and Codex Playwright images");
+      images, playwright: { ...playwright, codexImage: review.images.codex },
+    } } })).toThrow("requires verified browser and Manager images");
   });
 
   it("reads back a concurrently created matching template and refuses changed versions on restart", async () => {

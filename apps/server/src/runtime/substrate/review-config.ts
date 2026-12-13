@@ -40,7 +40,8 @@ const reviewOptions = z.object({
   allowIssuePlan: z.boolean().optional(),
   approvedMrImplementation: approvedImplementationOptions.optional(),
   approvedIssueImplementation: approvedImplementationOptions.extend({
-    playwright: z.object({ image: pinnedImage, previewOrigin: z.literal("http://127.0.0.1:4173") }).strict().optional(),
+    playwright: z.object({ image: pinnedImage, codexImage: pinnedImage, managerImage: pinnedImage,
+      previewOrigin: z.literal("http://127.0.0.1:4173") }).strict().optional(),
   }).optional(),
   allowViewExplanation: z.boolean().optional(),
   allowViewGeneration: z.boolean().optional(),
@@ -133,10 +134,12 @@ export function parseSubstrateDeploymentConfig(value: unknown) {
     throw new Error("Substrate approved implementation requires the configured Codex OAuth review project");
   }
   const issue = selectedReview?.approvedIssueImplementation;
-  if (selectedReview && issue?.playwright && (!/\/dev-agent-substrate-codex-playwright@sha256:/.test(issue.images.codex)
-    || !/\/dev-agent-substrate-playwright@sha256:/.test(issue.playwright.image)
-    || issue.images.codex.split("@")[1] === selectedReview.images.codex.split("@")[1])) {
-    throw new Error("Substrate approved Issue recording requires verified Playwright and Codex Playwright images");
+  const browser = issue?.playwright;
+  if (selectedReview && issue && browser && (!/\/dev-agent-substrate-codex-playwright@sha256:/.test(browser.codexImage)
+    || !/\/dev-agent-substrate-playwright@sha256:/.test(browser.image)
+    || !/\/dev-agent-substrate-manager@sha256:/.test(browser.managerImage)
+    || [issue.images.codex, selectedReview.images.codex].some(ref => ref.split("@")[1] === browser.codexImage.split("@")[1]))) {
+    throw new Error("Substrate approved Issue recording requires verified browser and Manager images");
   }
   if (selectedReview?.rebaseManagerImage && selectedReview.model.provider !== "codex-native-oauth") {
     throw new Error("Trusted rebase requires a production review deployment");
