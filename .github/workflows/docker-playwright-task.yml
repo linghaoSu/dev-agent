@@ -150,6 +150,7 @@ jobs:
           pnpm --filter @ci-agent/server prisma:generate
           pnpm exec vitest run tests/prisma-store.integration.test.ts -t 'real loopback Chromium' --reporter=verbose \
             | tee "$RUNNER_TEMP/issue-preview.log"
+          grep -F 'Verified Manager interruption marker and production Playwright owner shutdown' "$RUNNER_TEMP/issue-preview.log"
           grep -F 'Verified live Chromium JPEG via Manager signature' "$RUNNER_TEMP/issue-preview.log"
       - name: Verify the native OAuth tunnel for an approved isolated Issue
         run: pnpm exec tsx fixtures/docker-issue-plan/verify.mts --playwright --native-oauth-connect --cancel-playwright

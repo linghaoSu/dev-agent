@@ -46,7 +46,10 @@ export async function exerciseIssuePreview(store: PrismaTaskStore, taskId: strin
       "-ec", "chown 1000:1000 /a; chown 0:1000 /f; chmod 0750 /a /f");
     await docker("run", "--name", owner, "-d", ...isolated, "--user", "1000:1000",
       "-v", a + ":" + artifacts, "-v", f + ":" + finalize + ":ro", "-v", mount("sidecar.mjs"),
+      "--tmpfs", "/run/ci-agent-browser-command:uid=1000,gid=1000,mode=0700",
       "--entrypoint", "node", chromium, "/tmp/sidecar.mjs");
+    await docker("exec", owner, "node", "-e",
+      "const poll = setInterval(() => { if(require('node:fs').existsSync('/tmp/preview-ready')) clearInterval(poll); }, 50)");
     const processManager = spawn("docker", ["run", "--name", producer, "-i", ...isolated, "-v", a + ":" + artifacts + ":ro",
       "-v", f + ":" + finalize, "-v", mount("relay.mjs"), "-e", "NODE_OPTIONS=--import=/tmp/relay.mjs", manager],
     { stdio: ["pipe", "pipe", "inherit"] });
@@ -79,6 +82,8 @@ export async function exerciseIssuePreview(store: PrismaTaskStore, taskId: strin
         processManager.stdin.write(JSON.stringify({ id, status: result.statusCode, headers: result.headers,
           body: result.rawPayload.toString("base64") }) + "\n");
         if (received) {
+          expect((await docker("wait", owner)).stdout.trim()).toBe("0");
+          console.log("Verified Manager interruption marker and production Playwright owner shutdown");
           await verifyArchive(app, detail, mount, enabled => access.mockResolvedValue(enabled));
           console.log("Verified live Chromium JPEG via Manager signature, PostgreSQL, cancellation and authorized WebM playback");
           return;
@@ -104,6 +109,7 @@ export async function exerciseIssuePreview(store: PrismaTaskStore, taskId: strin
           expect(access).toHaveBeenLastCalledWith(viewer, 1, 30);
           expect(reply.json().cancelled).toBe(true);
           cancelled = true;
+          expect((await get(detail)).json().browserRecordingPending).toBe(true);
           expect((await get(image)).statusCode).toBe(404);
         }
       }
@@ -125,6 +131,7 @@ async function verifyArchive(app: FastifyInstance, detail: string, mount: (path:
   const get = (url: string, range?: string) => app.inject({ url, headers: { cookie, origin, ...(range && { range }) } });
   const state = (await get(detail)).json();
   expect(state.task.status).toBe("CANCELLED");
+  expect(state.browserRecordingPending).toBeUndefined();
   expect(state.browserPreviewUrl).toBeUndefined();
   const ops: Array<{ videoUrl?: string; screenshotUrl?: string }> = state.browserArtifacts.operations;
   const video = ops.find(op => op.videoUrl)?.videoUrl;
