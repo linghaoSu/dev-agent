@@ -105,13 +105,14 @@ describe("Substrate task console and GitLab Session alias", () => {
   it("keeps v2 selection scoped to a signed-in browser owner and the returned nonce", async () => {
     const terminal = new Socket(), cli = new Socket(), legacy = new Socket(), other = new Socket();
     const options = { terminalProtocol: "ci-agent-terminal.v2" as const, browserOAuth: true };
+    const nonce = "d84ca4b8-8093-45f3-a712-b474bea538e4", approvalId = "fc60f01b-4538-4529-ae66-f31fc96f17e3";
     const preview = { text: "synthetic question", answer: "synthetic answer" };
     type Factory = NonNullable<SubstrateInteractiveSessions["attachTurn"]>;
-    const confirm = vi.fn(async (_nonce: string) => "approval");
+    const confirm = vi.fn(async (_nonce: string) => approvalId);
     const attach = vi.fn<Factory>(source => ({
       async select() {
         if (await source.authorizeOwner(source.lifetime)) {
-          return { turnId: "nonce", preview: { ...preview, internal: "never send" }, threadId: "never send" };
+          return { turnId: nonce, preview: { ...preview, internal: "never send" }, threadId: "never send" };
         }
       },
       confirm,
@@ -129,13 +130,20 @@ describe("Substrate task console and GitLab Session alias", () => {
       const select = () => terminal.emit("message", JSON.stringify({ type: "select-completed-turn" }));
       const echo = (turnId: string) => terminal.emit("message", JSON.stringify({ type: "confirm-completed-turn", turnId }));
       select();
-      await vi.waitFor(() => expect(terminal.send).toHaveBeenLastCalledWith(JSON.stringify({ type: "completed-turn", turnId: "nonce", preview })));
+      await vi.waitFor(() => expect(terminal.send).toHaveBeenLastCalledWith(JSON.stringify({ type: "completed-turn", turnId: nonce, preview })));
       echo("forged-turn-id");
       expect(confirm).not.toHaveBeenCalled();
-      echo("nonce");
-      await vi.waitFor(() => expect(terminal.send).toHaveBeenLastCalledWith(JSON.stringify({ type: "confirmed-completed-turn", approvalId: "approval" })));
-      echo("nonce");
+      echo(nonce);
+      await vi.waitFor(() => expect(terminal.send).toHaveBeenLastCalledWith(JSON.stringify({ type: "confirmed-completed-turn", approvalId })));
+      echo(nonce);
       expect(confirm).toHaveBeenCalledTimes(1);
+      // The UTF-8 preview exceeds the browser limit despite a much shorter JS length.
+      preview.answer = "文".repeat(6000);
+      select();
+      await vi.waitFor(() => expect(terminal.send).toHaveBeenLastCalledWith(JSON.stringify({ type: "completed-turn", turnId: null })));
+      echo(nonce);
+      expect(confirm).toHaveBeenCalledTimes(1);
+      preview.answer = "short";
       f.access.mockResolvedValue(false);
       select();
       await vi.waitFor(() => expect(terminal.send).toHaveBeenLastCalledWith(JSON.stringify({ type: "completed-turn", turnId: null })));

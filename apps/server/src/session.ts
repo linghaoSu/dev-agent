@@ -1744,9 +1744,12 @@ export class SessionManager {
               if (confirmTurn !== undefined) {
                 socket.send(JSON.stringify({ type: "confirmed-completed-turn", approvalId: approvalId ?? null }));
               } else {
-                previewNonce = selected?.turnId;
-                const preview = selected && { text: selected.preview.text, answer: selected.preview.answer };
-                socket.send(JSON.stringify({ type: "completed-turn", turnId: selected?.turnId ?? null, ...(preview ? { preview } : {}) }));
+                // Match the browser v2 limit after redaction. Never issue a
+                // confirmation nonce for text the browser cannot display.
+                const preview = selected && [selected.preview.text, selected.preview.answer].every(part => part.trim() && Buffer.byteLength(part) <= 16 * 1024)
+                  ? { text: selected.preview.text, answer: selected.preview.answer } : undefined;
+                previewNonce = preview ? selected?.turnId : undefined;
+                socket.send(JSON.stringify({ type: "completed-turn", turnId: previewNonce ?? null, ...(preview ? { preview } : {}) }));
               }
             } catch { endNative(); }
             finally { selectingTurn = false; }
