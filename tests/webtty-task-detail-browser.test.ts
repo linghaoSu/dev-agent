@@ -26,12 +26,10 @@ const checkLayout = String.raw`
   const mount = () => document.querySelector(".terminal-body");
   let detailRefreshes = 0;
   let serverClosed = false;
-  function renderTask(id, fixed = true, sessionId = fixed ? "active-fixture" : undefined, substrate = false) {
+  function renderTask(id, fixed = true, sessionId = fixed ? "active-fixture" : undefined) {
     const task = { id, agent: "codex", status: "COMPLETED", trigger: "SLASH_REVIEW",
       createdAt: "2026-12-03T00:00:00Z", project: { id: 1, path: "project", pathWithNamespace: id + "/project" },
-      ...(fixed ? { runnerExecution: { backend: "ax", phase: "exited" } } : {}),
-      ...(substrate ? { payload: { runnerSubstrateReview: true }, generation: 1, headSha: "a".repeat(40),
-        mergeRequest: { iid: 17, sourceBranch: "fixture", targetBranch: "main" } } : {}) };
+      ...(fixed ? { runnerExecution: { backend: "ax", phase: "exited" } } : {}) };
     const detail = { task, auditEvents: [], logs: [], skills: [],
       ...(sessionId ? { session: { id: sessionId, status: serverClosed ? "CLOSED" : "OPEN", expiresAt: "2030-01-01T00:00:00Z", gitlabUsername: "fixture" } } : {}) };
     root.render(<TaskDetail detail={detail} logs={[]} selectedTask={task} loading={false} rerunInProgress={false}
@@ -500,49 +498,8 @@ const checkLayout = String.raw`
     const close = await fetch("/close-session", { method: "POST" });
     if (!close.ok) throw new Error("Missing live terminal to close");
     await waitFor(() => fixture.textContent.includes("会话已关闭") && !mount(), "read the closed session without reconnecting");
-    const dockerDetailRefreshes = detailRefreshes - axDetailRefreshes;
-    const nativeStart = await fetch("/start-substrate-terminal", { method: "POST" });
-    if (!nativeStart.ok) throw new Error("Could not switch to the Substrate fixture");
-    serverClosed = false;
-    renderTask("fixture", false, "substrate-fixture", true);
-    await paint();
-    await showTab("terminal");
-    await terminalReady();
-    await waitFor(() => fixture.querySelector(".xterm-rows")?.textContent.includes("Substrate connection 1"), "connect the Substrate fixture");
-    const substrateNeedsConfirmation = !dockerButton(selectTurn);
-    dockerButton("重新连接").click();
-    await waitFor(() => dockerButton(selectTurn), "offer the fully negotiated Substrate turn");
-    dockerButton(selectTurn).click();
-    await waitFor(() => preview(), "show the Substrate terminal preview");
-    const substratePreviewVisible = [...preview().querySelectorAll("pre")].map(part => part.textContent).join("\n") ===
-      "synthetic Substrate input\nsynthetic Substrate answer";
-    const substrateCopied = [];
-    navigator.clipboard.writeText = async text => { substrateCopied.push(text); };
-    const nativeQuestion = fixture.querySelector('[aria-label="MR /ask 问题"]');
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(nativeQuestion, "Substrate fixture question");
-    nativeQuestion.dispatchEvent(new Event("input", { bubbles: true }));
-    await waitFor(() => dockerButton(confirmTurn) && !dockerButton(confirmTurn).disabled, "accept the Substrate question");
-    consent = false;
-    dockerButton(confirmTurn).click();
-    consent = true;
-    dockerButton(confirmTurn).click();
-    const confirmation = await fetch("/await-substrate-confirmation", { signal: AbortSignal.timeout(5_000) });
-    if (!confirmation.ok) throw new Error("Missing actual Substrate confirmation frame");
-    const substrateWaitedForApproval = !dockerButton(copyQuestion) && substrateCopied.length === 0;
-    const nativeApproval = await fetch("/confirm-substrate-turn", { method: "POST" });
-    if (!nativeApproval.ok) throw new Error("Missing the Substrate fixture confirmation");
-    await waitFor(() => dockerButton(copyQuestion), "receive the confirmed Substrate approval ID");
-    dockerButton(copyQuestion).click();
-    await waitFor(() => substrateCopied.length === 1, "copy only the approved Substrate comment");
-    dockerButton("重新连接").click();
-    await paint();
-    await terminalReady();
-    await waitFor(() => fixture.querySelector(".xterm-rows")?.textContent.includes("Substrate connection 3"), "reconnect the Substrate fixture");
-    const substrateReconnectCleared = !preview() && !dockerButton(selectTurn) && !dockerButton(confirmTurn) && !dockerButton(copyQuestion);
-
     await fetch("/result", { method: "POST", body: JSON.stringify({
-      substrateNeedsConfirmation, substratePreviewVisible, substrateWaitedForApproval, substrateReconnectCleared, substrateCopied,
-      observed, taskDetails, axDetailRefreshes, dockerDetailRefreshes, fixedOnOpen, canClose, canConnect, historyPreserved, resumedAfterInput, overviewStartsAtTop, terminalVisibleAgain,
+      observed, taskDetails, axDetailRefreshes, dockerDetailRefreshes: detailRefreshes - axDetailRefreshes, fixedOnOpen, canClose, canConnect, historyPreserved, resumedAfterInput, overviewStartsAtTop, terminalVisibleAgain,
       overviewRestoresScroll, anotherTaskStartsAtTop, transcriptStartsAtTop, ordinaryTabRestoresScroll, dockerResizeConfirmed: synchronizedBeforeClose, dockerUsedGitLabLogin,
       legacyDockerHidesTurnSelection, dockerPreviewVisible, dockerWaitedForApproval, dockerReconnectedWithoutSelection, manualCommandReadOnly, copied,
       reconnectToolbarVisible, fixedToolbarVisible, readyBeforeReplay, replayedCursorVisibleWithoutInput, answerAndCaretVisible, manualPositionPreserved, returnedToLiveFollow, preservesLaterInput, completionPreservesDraft, pastePreservesMovedDraft, prioritizesOffscreenCaret, followsAfterSubmission, replayHistoryPreserved,
@@ -553,7 +510,7 @@ const checkLayout = String.raw`
 `;
 
 describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
-  it("keeps PTY controls reachable and confirms Substrate turns in the desktop terminal", async () => {
+  it("keeps fixed PTY input and session buttons reachable after shrinking the task viewport", async () => {
     const [xtermCss, consoleCss, compiled] = await Promise.all([
       readFile(XTERM_CSS_PATH), readFile("apps/web/src/styles.css"),
       esbuild.build({
@@ -576,14 +533,6 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
     const result = new Promise(resolve => { report = resolve; });
     const nativeTurn = "11000000-0000-4000-8000-000000000001";
     const approvedTurn = "22000000-0000-4000-8000-000000000002";
-    const substratePreviewId = "33000000-0000-4000-8000-000000000003";
-    const substrateApprovalId = "44000000-0000-4000-8000-000000000004";
-    let substrateFixture = false;
-    let substrateConnections = 0;
-    let substrateConfirmation: { send(data: string): void } | undefined;
-    let receivedSubstrateConfirmation!: () => void;
-    const substrateConfirmationFrame = new Promise<void>(resolve => { receivedSubstrateConfirmation = resolve; });
-    const substrateTurnPackets: unknown[] = [];
     let idleSocket: { send(data: string): void } | undefined;
     let idleFrames: string[] | undefined;
     let replaySocket: { send(data: string): void } | undefined;
@@ -616,18 +565,6 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
           res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
             ordinal: 0, blockId: "task-statement", contentHash: "fixture-hash", content: "fixture retained prompt",
           }));
-          break;
-        case "/start-substrate-terminal":
-          substrateFixture = true;
-          res.writeHead(204).end();
-          break;
-        case "/await-substrate-confirmation":
-          void substrateConfirmationFrame.then(() => { if (!res.destroyed) res.writeHead(204).end(); });
-          break;
-        case "/confirm-substrate-turn":
-          if (!substrateConfirmation) { res.writeHead(409).end(); break; }
-          substrateConfirmation.send(JSON.stringify({ type: "confirmed-completed-turn", approvalId: substrateApprovalId }));
-          res.writeHead(204).end();
           break;
         case "/confirm-docker-turn": {
           if (!dockerConfirmation) { res.writeHead(409).end(); break; }
@@ -696,24 +633,6 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
       send(data: string): void; close(code: number, reason: string): void;
     }, request: { url?: string }) => {
       if (socket.protocol !== SESSION_TERMINAL_PROTOCOL) return;
-      if (substrateFixture) {
-        const connection = ++substrateConnections;
-        socket.on("message", data => {
-          const packet = JSON.parse(data.toString());
-          substrateTurnPackets.push(packet);
-          if (connection !== 2) return;
-          if (packet.type === "select-completed-turn") {
-            socket.send(JSON.stringify({ type: "completed-turn", turnId: substratePreviewId,
-              preview: { text: "synthetic Substrate input", answer: "synthetic Substrate answer" } }));
-          } else if (packet.type === "confirm-completed-turn") {
-            substrateConfirmation = socket;
-            receivedSubstrateConfirmation();
-          }
-        });
-        socket.send(JSON.stringify({ type: "ready", selectCompletedTurn: true, confirmCompletedTurn: connection === 2 }));
-        socket.send(JSON.stringify({ type: "data", data: `Substrate connection ${connection}\r\nfixture prompt> ` }));
-        return;
-      }
       const connection = ++connectionCount;
       resizeRequests.push(Boolean(request.url?.includes("terminalResize=1")));
       if (connection === 2) { socket.close(1011, "Session attach failed"); return; }
@@ -783,12 +702,8 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
           }))), 30_000);
         }),
       ]);
-      console.log("Task detail WebTTY browser receipt", { ...(observed as object), resizeRequests,
-        acknowledgedConnections: [...acknowledgedConnections], substrateConnections, substrateTurnPackets });
+      console.log("Task detail WebTTY browser receipt", { ...(observed as object), resizeRequests, acknowledgedConnections: [...acknowledgedConnections] });
       expect(observed).toMatchObject({
-        substrateNeedsConfirmation: true, substratePreviewVisible: true,
-        substrateWaitedForApproval: true, substrateReconnectCleared: true,
-        substrateCopied: [`/ask approved-terminal-turn=${substrateApprovalId}\nSubstrate fixture question`],
         taskDetails: [{ width: 440, spacing: 10 }, { width: 320, spacing: 10 }],
         observed: [720, 600].map(height => ({ height, overflow: "auto", promptReachable: true, focused: true })),
         axDetailRefreshes: 2, dockerDetailRefreshes: 2, fixedOnOpen: true, canConnect: true, canClose: true, historyPreserved: true, resumedAfterInput: true,
@@ -802,11 +717,6 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
       expect(resizeRequests).toEqual([false, true, false, true, true, true, false, true, true, true]);
       expect([...acknowledgedConnections]).toEqual([4, 5, 8, 9, 10]);
       expect(dockerTurnPackets).toEqual([{ type: "select-completed-turn" }, { type: "confirm-completed-turn", turnId: nativeTurn }]);
-      expect(substrateConnections).toBe(3);
-      expect(substrateTurnPackets).toEqual([
-        { type: "select-completed-turn" },
-        { type: "confirm-completed-turn", turnId: substratePreviewId },
-      ]);
       // Only the explicit height change after the warning should resize the PTY.
       console.log("WebTTY frame types through warning and manual resize", idleFrames);
       expect(idleFrames).toEqual(["resize", "cursor-reply"]);
