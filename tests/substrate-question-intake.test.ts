@@ -79,9 +79,11 @@ function fixture() {
     },
     access: {
       prompt: prepare,
-      async responses(_, body, current, once) {
+      async responses(_, body, current, once, _signal, refused) {
         if (JSON.stringify(body) !== JSON.stringify(modelRequest) || !await current() || !await once()) return;
-        return { contentType: binding.method === "oauth" ? "text/event-stream" : "application/json", stream: (await upstream()).body! };
+        const remote = await upstream();
+        if (!remote.ok) { refused?.("upstream_auth"); return; }
+        return { contentType: binding.method === "oauth" ? "text/event-stream" : "application/json", stream: remote.body! };
       },
     },
   }, async () => signing.publicKey);
@@ -164,6 +166,21 @@ describe("private question callback", () => {
     expect(response.body).toBe(frames);
     expect((await f.submit("responses", f.modelRequest)).statusCode).toBe(409);
     expect(f.logs()).not.toContain("response.completed");
+  });
+
+  it("keeps the request silent and only gives the operator a fixed failure category", async () => {
+    const f = fixture();
+    f.binding.method = "oauth";
+    f.upstream.mockResolvedValueOnce(new Response("private detail", { status: 403 }));
+    await f.boot();
+    const result = await f.submit("responses", f.modelRequest);
+    expect(result.statusCode).toBe(403);
+    expect(result.body).toBe("");
+    expect((await f.submit("responses", f.modelRequest)).statusCode).toBe(409);
+    const events = f.logs().trim().split("\n").map(line => JSON.parse(line));
+    expect(events).toEqual([expect.objectContaining({ reason: "upstream_auth", msg: "Private evidence response unavailable" })]);
+    expect(f.logs()).not.toMatch(/private detail|synthetic private evidence|private-row|private-owner|private-sample|reqId|url|authorization|signature/i);
+    for (const value of [f.token, runId, actor.uid, inputSha256]) expect(f.logs()).not.toContain(value);
   });
 
   it("denies a stale owner before consuming, and a revoked owner before staging", async () => {

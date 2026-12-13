@@ -9,6 +9,7 @@ COPY docker/substrate-session/bootstrap.mjs docker/substrate-session/codex-nativ
 COPY docker/substrate-session/session-ingress.mjs /opt/ci-agent/session/
 COPY packages/runner/src/substrate/codex-session-census.ts \
      packages/runner/src/substrate/codex-session-observer.ts /opt/ci-agent/session/
+COPY packages/runner/src/agents/codex-completed-turn.ts /opt/ci-agent/agents/
 # Verify the observer loads in the same plain Node runtime as the terminal peer.
 RUN ["/usr/local/bin/node", "--input-type=module", "-e", "await import('/opt/ci-agent/session/codex-session-observer.ts')"]
 ENTRYPOINT ["/usr/local/bin/node", "/opt/ci-agent/session/actor-runner.mjs"]

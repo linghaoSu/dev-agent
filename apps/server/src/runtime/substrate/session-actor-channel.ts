@@ -22,11 +22,16 @@ const activity = reply.extend({
   sequence: counter.positive(), inputRevision: counter, main: status, descendants: status, pendingInput: z.boolean(),
 });
 const inputReceipt = reply.extend({ inputRevision: counter });
+const turnUuid = uuid.refine(id => id !== "00000000-0000-0000-0000-000000000000");
+const turnText = z.string().max(16_384).refine(text => text.trim() !== "");
+const completedTurn = reply.extend({
+  turnId: turnUuid, threadId: turnUuid, preview: z.object({ text: turnText, answer: turnText }).strict(),
+});
 const stopReceipt = reply.extend({ stopped: z.literal(true) });
 const size = z.object({ cols: z.number().int().min(2).max(500), rows: z.number().int().min(2).max(400) });
 const resizeReceipt = reply.extend(size.shape);
 
-type Operation = "output" | "input" | "activity" | "resize" | "stop";
+type Operation = "turn" | "output" | "input" | "activity" | "resize" | "stop";
 
 export interface SessionActorEndpoint {
   origin: string;
@@ -46,6 +51,8 @@ export interface SessionActorChannelOptions {
   endpoint: SessionActorEndpoint;
   binding: SessionActorBinding;
   assertAccess(operation: Operation, signal: AbortSignal): Promise<void>;
+  /** Absent for background observers and all openings without a turn-selection grant. */
+  authorizeTurn?(signal: AbortSignal): Promise<boolean>;
 }
 
 /** The CI Agent server alone contacts the native Actor ingress router using client mTLS. */
@@ -94,6 +101,25 @@ export class SessionActorChannel {
 
   async activity(signal: AbortSignal) {
     return activity.parse(await this.call("activity", {}, signal));
+  }
+
+  /** One explicit read, never part of polling or transport retries. */
+  async readLatestCompletedTurn(signal: AbortSignal, expectedTurnId?: string) {
+    if (!this.config.authorizeTurn || (expectedTurnId !== undefined && !turnUuid.safeParse(expectedTurnId).success)) return;
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(4500)]);
+    try {
+      if (deadline.aborted || !await this.config.authorizeTurn(deadline)) return;
+      const raw = await this.call("turn", expectedTurnId === undefined ? {} : { expectedTurnId }, deadline);
+      const response = completedTurn.safeParse(raw);
+      if (!response.success || (expectedTurnId !== undefined && response.data.turnId !== expectedTurnId)) return;
+      await this.config.assertAccess("turn", deadline);
+      if (!await this.config.authorizeTurn(deadline) || deadline.aborted) return;
+      const { threadId, turnId, preview } = response.data;
+      return { threadId, turnId, preview };
+    } catch {
+      // Do not expose any transport, schema or authorization details.
+      return;
+    }
   }
 
   async resize(cols: number, rows: number, signal: AbortSignal) {

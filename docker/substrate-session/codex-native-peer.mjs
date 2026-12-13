@@ -52,21 +52,6 @@ function send(target, data, binary = false) {
   });
 }
 
-function relayFrame(observer, direction, data, binary) {
-  if (binary || data.length > 1024 * 1024) {
-    observer.disconnect();
-    // The TUI still owns normal traffic. Only the idle watcher loses authority.
-    return direction === "tui" || !data.includes("ci-agent-census-");
-  }
-  try {
-    const frame = JSON.parse(data.toString("utf8"));
-    return direction === "tui" ? observer.tuiFrame(frame) : observer.nativeFrame(frame);
-  } catch {
-    observer.disconnect();
-    return false;
-  }
-}
-
 async function openPeer(frontPath, native, observer, startup) {
   const server = createServer((_request, reply) => reply.writeHead(403).end());
   const front = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 * 1024, perMessageDeflate: false });
@@ -84,10 +69,10 @@ async function openPeer(frontPath, native, observer, startup) {
       server.close();
       accepted.on("error", abort).on("close", () => observer.disconnect());
       accepted.on("message", (data, binary) => {
-        if (relayFrame(observer, "tui", data, binary)) void send(native, data, binary).catch(abort);
+        if (observer.relayFrame("tui", data, binary)) void send(native, data, binary).catch(abort);
       });
       native.on("message", (data, binary) => {
-        if (relayFrame(observer, "native", data, binary)) void send(accepted, data, binary).catch(abort);
+        if (observer.relayFrame("native", data, binary)) void send(accepted, data, binary).catch(abort);
       });
     });
   });
