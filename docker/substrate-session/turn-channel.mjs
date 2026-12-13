@@ -79,7 +79,7 @@ export function serveTurns(observer) {
       if (pending?.id === id) abort();
       return;
     }
-    if (pending || id <= last || (expectedTurnId !== undefined && !valid(expectedTurnId)) ||
+    if (typeof observer.readLatestCompletedTurn !== "function" || pending || id <= last || (expectedTurnId !== undefined && !valid(expectedTurnId)) ||
         Object.keys(message).some(key => key !== "id" && key !== "expectedTurnId")) return pipe.destroy();
     last = id;
     const controller = new AbortController();
