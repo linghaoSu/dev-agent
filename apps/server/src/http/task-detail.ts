@@ -1,3 +1,4 @@
+import { nativePlaywrightPreviewUrl } from "./playwright-preview.ts";
 import { isPinnedSubstrateReview } from "../runner-route.ts";
 // Console task detail: the task with its logs, usage, subagent threads and
 // browser artifacts, plus the on-demand sub-resources (a skill's SKILL.md, a
@@ -27,6 +28,7 @@ export interface TaskDetailRouteDeps {
   taskApiOptions: () => TaskApiOptions;
   operatorLogRedactor: SecretRedactor;
   playwrightPreviewEnabled?: boolean;
+  nativeFrames?: ServerAppDependencies["nativePreviewFrames"];
   /**
    * What the project profile output filter kept off GitLab for this task,
    * passed in so this kernel file does not import the project profile module.
@@ -35,7 +37,7 @@ export interface TaskDetailRouteDeps {
 }
 
 export function registerTaskDetailRoutes(fastify: FastifyInstance, {
-  config, store, sessions, playwrightPreviewEnabled, readSubagentThreads, taskForUser, taskApiOptions, operatorLogRedactor, taskProfileFiltered,
+  config, store, sessions, playwrightPreviewEnabled, nativeFrames, readSubagentThreads, taskForUser, taskApiOptions, operatorLogRedactor, taskProfileFiltered,
 }: TaskDetailRouteDeps): void {
   fastify.get("/api/tasks/:taskId", async (request, reply) => {
     const taskId = (request.params as { taskId: string }).taskId;
@@ -48,7 +50,8 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
     const browserArtifacts = await readBrowserArtifacts(browserTaskDir);
     const dockerTask = usesDockerPlaywright(config, task);
     const playwrightPreview = dockerTask && playwrightPreviewEnabled
-      ? await dockerPlaywrightPreviewUrl(config, task) : undefined;
+      ? await dockerPlaywrightPreviewUrl(config, task)
+      : await nativePlaywrightPreviewUrl(task, nativeFrames?.(task));
     const preview = playwrightPreview ?? (task.status === "RUNNING" && !dockerTask && isDockerPreviewTask(task)
       ? browserPreviewUrlForTask(config, task.id) : undefined);
     const subagentThreads = await readSubagentThreads(task, logs, (fields, message) => request.log.debug(fields, message));

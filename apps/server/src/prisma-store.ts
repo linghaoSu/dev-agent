@@ -1,3 +1,4 @@
+import { reserveBrowserSeal } from "./runtime/substrate/browser-seal.ts";
 import { CATALOG_INTERNAL_TRIGGERS, CONNECTED_RECEIPT_PATTERN, DISCONNECTED_RECEIPT_PATTERN, connectedProject } from "./project-catalog.ts";
 import type { ConnectedProject } from "@ci-agent/shared";
 import { randomUUID } from "node:crypto";
@@ -1588,7 +1589,17 @@ export class PrismaTaskStore implements TaskStore {
     return taskFromRow(row);
   }
 
+  private async cancelRunningTask(id: string, patch: UpdateTaskPatch, runOwner?: string) {
+    const result = await this.prisma.$transaction(async tx => {
+      await reserveBrowserSeal(tx, id, runOwner);
+      return tx.task.updateMany({ where: { id, status: "RUNNING", runOwner },
+        data: taskPatchData({ ...patch, runOwner: undefined, runClaimUntil: undefined, workerPhase: undefined }) });
+    });
+    return result.count ? this.getTask(id) : undefined;
+  }
+
   async updateTaskIfStatus(id: string, status: Task["status"], patch: UpdateTaskPatch): Promise<Task | undefined> {
+    if (status === "RUNNING" && patch.status === "CANCELLED") return this.cancelRunningTask(id, patch);
     const result = await this.prisma.task.updateMany({
       where: { id, status },
       data: taskPatchData(patch),
@@ -1634,6 +1645,7 @@ export class PrismaTaskStore implements TaskStore {
     runOwner: string,
     patch: UpdateTaskPatch,
   ): Promise<Task | undefined> {
+    if (status === "RUNNING" && patch.status === "CANCELLED") return this.cancelRunningTask(id, patch, runOwner);
     const result = await this.prisma.task.updateMany({
       where: { id, status, runOwner },
       data: taskPatchData(patch),

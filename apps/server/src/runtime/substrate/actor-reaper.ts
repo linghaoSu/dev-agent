@@ -60,8 +60,9 @@ function claimCleanup(db: ReaperDb, candidate: CleanupCandidate): Promise<string
             AND EXISTS (SELECT 1 FROM "SubstrateReviewReceipt" receipt WHERE receipt."runId" = ${runId}
               AND receipt."taskId" = ${taskId} AND receipt.result->>'status' = 'completed' AND receipt."managerKey" IS NOT NULL)
           THEN 'parking' ELSE 'cleanup' END)::"SubstrateActorRunState",
-        revision = revision + 1, "updatedAt" = CURRENT_TIMESTAMP
+        revision = revision + 1, "updatedAt" = CURRENT_TIMESTAMP, "browserSealUntil" = NULL, "browserSeal" = NULL
       WHERE "runId" = ${runId} AND revision = ${revision} AND state <> 'released'
+        AND ("browserSealUntil" IS NULL OR "browserSealUntil" <= (clock_timestamp() AT TIME ZONE 'UTC'))
         AND "sessionId" IS NOT DISTINCT FROM ${sessionId}::text
         AND ("sessionTeardownUntil" IS NULL OR "sessionTeardownUntil" <= (clock_timestamp() AT TIME ZONE 'UTC'))
       RETURNING state::text AS state
@@ -114,7 +115,28 @@ export function createSubstrateActorReaper(db: ReaperDb, service: Cleanup, atesp
   const sweep = createSubstrateActorSweep(db, service, atespace, onCleanupError);
   const shutdown = new AbortController();
   let pending: Promise<void> | undefined;
+  let timer: NodeJS.Timeout | undefined;
+  let sealing: Promise<void> | undefined;
+  async function collectSealed() {
+    const due = await db.$queryRaw<CleanupCandidate[]>(Prisma.sql`
+      SELECT "runId", "taskId", "sessionId", state::text AS state, revision FROM "SubstrateActorRun"
+      WHERE atespace = ${atespace} AND "browserSealUntil" IS NOT NULL
+        AND "browserSealUntil" <= (clock_timestamp() AT TIME ZONE 'UTC') AND state = 'running'
+      ORDER BY "browserSealUntil" LIMIT ${BATCH_SIZE}`);
+    const signal = AbortSignal.any([shutdown.signal, AbortSignal.timeout(SWEEP_TIMEOUT_MS)]);
+    await Promise.all(due.map(async row => {
+      try {
+        if (!signal.aborted && await claimCleanup(db, row) === "cleanup") await service.cleanup(row.runId, signal);
+      } catch { onCleanupError(row.runId); }
+    }));
+  }
   return {
+    // Independent of the normal minute sweep. A crash loses no deadlines.
+    watchSeals: () => {
+      timer ??= setInterval(() => {
+        sealing ??= collectSealed().catch(() => onCleanupError("browser-seal")).finally(() => { sealing = undefined; });
+      }, 2000).unref();
+    },
     // A follow-up commit can arrive before the minute sweep. Only expedite
     // an already completed review. Never take a running task away from its owner.
     parkPredecessor: async (scope: string, head: string, signal: AbortSignal): Promise<void> => {
@@ -143,8 +165,9 @@ export function createSubstrateActorReaper(db: ReaperDb, service: Cleanup, atesp
       return pending;
     },
     close: async (): Promise<void> => {
+      clearInterval(timer);
       shutdown.abort();
-      await pending;
+      await Promise.all([pending, sealing]);
     },
   };
 }

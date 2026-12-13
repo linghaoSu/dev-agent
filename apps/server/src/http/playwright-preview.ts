@@ -132,6 +132,17 @@ async function readFrame(frames: PlaywrightPreviewFrameSource, lease: Playwright
   }
 }
 
+/** Only advertise a real, recently signed frame. A transient read failure
+ * must not prevent access to task logs and the other detail tabs. */
+export async function nativePlaywrightPreviewUrl(task: Task, frames?: PlaywrightPreviewFrameSource) {
+  const lease = frames && activePlaywrightPreviewLease(task);
+  if (!frames || !lease) return;
+  const frame = await readFrame(frames, lease).catch(() => undefined);
+  if (frame && sameLease(lease, frame) && frames.stillCurrent?.(frame) && isBoundedJpeg(frame.jpeg)) {
+    return "/web/tasks/" + encodeURIComponent(task.id) + "/playwright-preview";
+  }
+}
+
 function isBoundedJpeg(jpeg: Buffer): boolean {
   return Buffer.isBuffer(jpeg) && jpeg.length >= 5 && jpeg.length <= MAX_FRAME_BYTES &&
     jpeg[0] === 0xff && jpeg[1] === 0xd8 && jpeg[2] === 0xff &&

@@ -5,7 +5,7 @@ import { createRemoteJWKSet, errors, jwtVerify, type JWTVerifyGetKey } from "jos
 import { createTaskRedactor } from "@ci-agent/shared";
 import { browserBundleBodyLimit, browserRecordingLimit } from "./browser-artifacts.ts";
 import { nativePreviewNonceHeader, registerNativePlaywrightPreviewIntake } from "./browser-preview-intake.ts";
-import type { NativePlaywrightPreview } from "./browser-preview.ts";
+import { createNativePlaywrightPreview, type NativePlaywrightPreview } from "./browser-preview.ts";
 import { isManagerPublicKey } from "./review-manager-proof.ts";
 import {
   substrateGitCandidateBodyLimit, substrateGitCandidateReceipt, substrateReviewResult, substrateRunId, type SubstrateActorIdentity, SubstrateReviewReceipts,
@@ -94,7 +94,7 @@ function sanitizeResult(result: SubstrateReviewResult, token: string): Substrate
 }
 
 export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pick<SubstrateReviewReceipts, "input" | "bindManagerKey" | "recordResult">
-  & Partial<Pick<SubstrateReviewReceipts, "recordGitCandidate" | "recordBrowserArtifacts" | "authorizeBrowserRecording">>,
+  & Partial<Pick<SubstrateReviewReceipts, "recordGitCandidate" | "recordBrowserArtifacts" | "authorizeBrowserRecording" | "browserSeal">>,
   verify: ReturnType<typeof substrateActorVerifier>, browserPreview?: NativePlaywrightPreview): void {
   if (browserPreview) registerNativePlaywrightPreviewIntake(app, browserPreview, verify);
   async function authenticate(authorization: string | undefined, reply: FastifyReply) {
@@ -120,6 +120,7 @@ export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pi
       if (!input) return reply.code(404).send();
       return reply.header("cache-control", "no-store").send({ ...input, supportsFailureStage: true,
         ...(authorizeRecording && input.browserArtifactsVersion === 1 && {
+          ...(receipts.browserSeal && input.outputKind === "approved-issue-implementation" && { supportsBrowserSeal: true }),
           supportsBrowserRecording: true, supportsBrowserOperationScreenshots: true, supportsBrowserTestResources: true,
         }) });
     };
@@ -146,6 +147,20 @@ export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pi
       return current?.uid === actor.uid && current.name === actor.name && current.atespace === actor.atespace && current.epoch === actor.epoch;
     };
     const mediaStatus = { accepted: 204, conflict: 409, invalid: 400, unverified: 403, missing: 404, storage: 507 };
+    const seal = receipts.browserSeal?.bind(receipts);
+    if (seal) route.put<{ Params: { runId: string } }>(`${ROUTE}/browser-seal`,
+      { bodyLimit: 512, logLevel: "silent" }, async (request, reply) => {
+        const identity = await authenticate(request.headers.authorization, reply);
+        if (!identity) return reply.code(401).send();
+        const runId = substrateRunId.safeParse(request.params.runId);
+        if (!runId.success) return reply.code(404).send();
+        const signature = request.headers["x-dev-agent-manager-signature"];
+        if (typeof signature !== "string" || !Buffer.isBuffer(request.body)) return reply.code(403).send();
+        const disposition = await seal(runId.data, identity.actor, { rawBody: request.body, signature }, stillAuthenticated(identity, reply));
+        if (typeof disposition !== "number") return reply.code(mediaStatus[disposition]).send();
+        if (!disposition) return reply.code(204).send();
+        return reply.header("cache-control", "no-store").header("x-dev-agent-browser-seal-ms", String(disposition)).code(202).send();
+      });
     if (authorizeRecording) void route.register(async media => {
       media.addContentTypeParser("video/webm", { parseAs: "buffer" }, (_request, body, done) => done(null, body));
       type Receive = NonNullable<Awaited<ReturnType<typeof authorizeRecording>>>;
@@ -225,6 +240,14 @@ function jsonBody(body: unknown): unknown {
   catch { return undefined; }
 }
 
-export function registerConfiguredSubstrateReviewIntake(app: FastifyInstance, db: PrismaClient, issuer: string, browserArtifactRoot?: string): void {
-  registerSubstrateReviewIntake(app, new SubstrateReviewReceipts(db, browserArtifactRoot), substrateActorVerifier(issuer));
+/** The signed PUT and both authenticated GETs must see the same in-memory frames. */
+export function createConfiguredSubstrateReviewIntake(db: PrismaClient, issuer: string,
+  browserArtifactRoot: string | undefined, enablePreview: boolean) {
+  const receipts = new SubstrateReviewReceipts(db, browserArtifactRoot);
+  const verify = substrateActorVerifier(issuer);
+  const preview = enablePreview ? createNativePlaywrightPreview(receipts.browserPreviewBinding.bind(receipts)) : undefined;
+  return {
+    frames: preview?.source,
+    register(app: FastifyInstance) { registerSubstrateReviewIntake(app, receipts, verify, preview); },
+  };
 }
