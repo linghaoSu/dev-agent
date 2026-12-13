@@ -33,15 +33,30 @@ for mode in oauth apikey oauth-incomplete apikey-oversized; do
     test "$attempt" -lt 20
     sleep 0.2
   done
-  if ! docker run --rm --network "$network" --cap-drop ALL --cap-add SETUID --cap-add SETGID --read-only \
+  actor=(docker run --rm --network "$network" --cap-drop ALL --cap-add SETUID --cap-add SETGID --read-only \
     --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777 \
     --mount "type=bind,src=$fixture/workspace,dst=/workspace,readonly" \
     --mount "type=bind,src=$fixture/cert.pem,dst=/run/ci-agent-trust/roots.pem,readonly" \
     -e CI_AGENT_REVIEW_ORIGIN=https://evidence.test:8443 \
     -e NODE_EXTRA_CA_CERTS=/run/ci-agent-trust/roots.pem \
-    --entrypoint /usr/bin/setpriv "$tag" --reuid=65534 --regid=65534 --clear-groups --no-new-privs -- \
+    --mount "type=bind,src=$PWD/fixtures/docker-private-evidence/native-actor-diagnostic.mjs,dst=/diagnose.mjs,readonly")
+  privilege=(--reuid=65534 --regid=65534 --clear-groups --no-new-privs --)
+  if ! "${actor[@]}" --entrypoint /usr/bin/setpriv "$tag" "${privilege[@]}" \
     /opt/ci-agent/private-question/entrypoint.mjs >"$fixture/actor.log" 2>&1; then
     echo "Private evidence launcher failed in $mode"
+    if grep -q '^setpriv:' "$fixture/actor.log"; then echo 'setpriv rejected launcher'; fi
+    docker rm -f "$gateway" >/dev/null
+    gateway=$(docker run -d --network "$network" --network-alias evidence.test \
+      --mount "type=bind,src=$PWD,dst=/repo,readonly" --mount "type=bind,src=$fixture,dst=/fixtures,readonly" \
+      --entrypoint /usr/local/bin/node "$tag" /repo/fixtures/docker-private-evidence/native-actor-gateway.mjs "$mode")
+    for attempt in {1..20}; do
+      if check ready; then break; fi
+      test "$attempt" -lt 20
+      sleep 0.2
+    done
+    "${actor[@]}" --entrypoint /usr/bin/setpriv "$tag" "${privilege[@]}" \
+      /usr/local/bin/node --import /diagnose.mjs /opt/ci-agent/private-question/entrypoint.mjs \
+      2>&1 | grep '^synthetic launcher:' || true
     exit 1
   fi
   test ! -s "$fixture/actor.log"
