@@ -879,7 +879,9 @@ describe("GitLabReporter", () => {
   it("links the recording once for split screenshot and video evidence without modifying logs", () => {
     const changeSummary = "保留核验结果。\n`sessions/96166e61-b2ef-46cf-8454-67528fa144cf/`\n" +
       "- `screenshots/a55e66e2-5939-4ea7-9a85-aa0e8a9e42bb.png`\n- `videos/session.webm`";
-    for (const text of [changeSummary, JSON.stringify({ changeSummary, comments: [] })]) {
+    const byId = changeSummary.replace(/`sessions\/([^/]+)\/`/, "会话 `$1` 内的产物为");
+    for (const text of [changeSummary, byId, JSON.stringify({ changeSummary, comments: [] }),
+      JSON.stringify({ changeSummary: byId, comments: [] })]) {
       const log = agentLog("stdout", JSON.stringify({ type: "item.completed", item: { type: "assistant_message", text } }), 0);
       const note = formatGitLabTaskNote({
         task: baseTask({}), logs: [log], status: "COMPLETED", title: "Task completed", taskUrl: "https://bot.example/task",

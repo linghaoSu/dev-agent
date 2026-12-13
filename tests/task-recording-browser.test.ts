@@ -118,7 +118,7 @@ const media = [
 ];
 function review(path, supplied, changeSummary = "核对服务列表。截图已保存至任务产物 " + inline(path) + "。其余检查通过。") {
   const message = JSON.stringify({ type: "item.completed", item: {
-    type: "assistant_message", text: JSON.stringify({ changeSummary, comments: [] }),
+    type: "agent_message", text: JSON.stringify({ changeSummary, comments: [] }),
   } });
   const selected = { ...task("a"), command: undefined, reportStatus: "REPORTED" };
   const logs = [{ id: "report", taskId: "a", timestamp: selected.createdAt, stream: "stdout", message }];
@@ -233,6 +233,36 @@ try {
   if (/sessions\/|screenshots\/|videos\//.test(text())) throw new Error("Split paths in rendered transcript");
   query("#task-detail-tab-overview").click();
   await waitFor(summary, "Missing overview after split evidence");
+
+  // Single-paragraph review payloads from both reporting styles. Native
+  // replaces the session and operation IDs on upload, including the video.
+  const [rootFolder, sessionId] = original.split("/");
+  const proof = "点击前 " + inline(original.slice(original.indexOf("screenshots/"))) +
+    "、点击后 " + inline("screenshots/92ca44ae-2095-45ab-be6c-2207aca15ebc.png") + " 和录制 " + inline("videos/session.webm") + "。";
+  const samples = [
+    ["目录核验", "录制目录 " + inline(rootFolder + "/" + sessionId + "/") + "，" + proof],
+    ["会话核验", "两张显式截图和 WebM 录制，当前 shell 未设置 " + inline("BROWSER_TASK_ARTIFACT_DIR") +
+      "。会话 " + inline(sessionId) + " 内的产物为" + proof],
+    ["独立录像", inline("videos/session.webm")],
+  ];
+  const archivedMedia = [media[0], media[1],
+    { ...steps[2], sessionId: saved, videoUrl, screenshotUrl: screenshotUrl.replace("2.png", "3.png") }];
+  for (const [name, sentence] of samples) {
+    review(original, { available: true, operations: archivedMedia }, name + "。" + sentence);
+    await waitFor(() => summary()?.textContent.includes(name), "Missing single-paragraph summary");
+    for (const tab of ["overview", "transcript"]) {
+      query("#task-detail-tab-" + tab).click();
+      await waitFor(() => text().includes(name) && open()?.textContent.includes("查看本次录制"), "Missing recording in " + tab);
+      if (all(".recording-reference button").length !== 1 || !text().includes("原文件无法精确定位") ||
+          /sessions\/|screenshots\/|videos\//.test(text()) || query(".recording-reference a"))
+        throw new Error("Unscoped or renamed reference exposed a path or guessed a target");
+      if (name === "会话核验") await capture("desktop-session-" + tab);
+      open().click();
+      await waitFor(() => thumbnails().length === 2 && query("video[controls]")?.videoWidth, "Could not view retained media");
+    }
+    query("#task-detail-tab-overview").click();
+    await waitFor(summary, "Overview not restored after recording");
+  }
 
   for (const partial of [
     { available: true, operations: [{ ...steps[0], sessionId: "only-steps" }] },

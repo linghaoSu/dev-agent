@@ -43,9 +43,51 @@ describe("rendered review screenshot references", () => {
     expect(result.paths).toEqual(["screenshots/" + id, "videos/session.webm"]);
   });
 
+  const dir = original.slice(0, original.indexOf("screenshots/"));
+  const session = dir.split("/")[1];
+  const shot = original.slice(dir.length);
+  const video = "videos/session.webm";
+  it.each(["会话 `" + session + "`", "会话 ID：“" + session + "”", "session_id=" + session])(
+    "recognizes a named session without a literal directory (%s)", label => {
+      const second = "screenshots/92ca44ae-2095-45ab-be6c-2207aca15ebc.png";
+      const source = "核验结束。" + label + " 内的产物为点击前 `" + shot + "`、点击后 ``" + second + "`` 和录制 `" + video + "`。";
+      for (const savedOnly of [false, true]) {
+        const result = reviewScreenshots(source, { savedOnly });
+        expect(result.paths).toEqual([original, dir + second, dir + video]);
+        expect(result.text).not.toMatch(/screenshots\/|videos\/|96166e61/);
+        expect(result.text).toContain("点击前 浏览器截图、点击后 浏览器截图 和录制 浏览器视频。");
+      }
+    },
+  );
+
+  it.each([shot, video])("treats standalone %s as unscoped, never inferring a session", path => {
+    for (const source of [path, "（`" + path + "`）", "保留结果，见 `" + path + "`。"]) {
+      const result = reviewScreenshots(source);
+      expect(result.paths).toEqual([path]);
+      expect(result.text).not.toContain(path);
+    }
+  });
+
+  it("does not share a session across blocks, and deduplicates repeated directory declarations", () => {
+    expect(reviewScreenshots("录制目录 " + dir)).toEqual({ text: "录制目录 浏览器录制", paths: [] });
+    expect(reviewScreenshots("视频 " + video).paths).toEqual([video]);
+    expect(reviewScreenshots(dir + " `" + dir + "`\n会话 " + session + " " + shot).paths).toEqual([original]);
+    expect(reviewScreenshots("会话 " + session + " 另一个会话 " + "a".repeat(64) + " " + video).paths).toEqual([video]);
+    expect(reviewScreenshots("会话 " + session + " 与 " + archived).paths).toEqual(["screenshots/3.png"]);
+    expect(reviewScreenshots("见 " + dir + "、" + archived + " 和 " + shot).paths).toEqual(["screenshots/3.png", shot]);
+  });
+
   it.each([
-    "videos/session.webm",
-    original.slice(original.indexOf("screenshots/")),
+    "screenshots/1.png",
+    "录制 `videos/other.webm`、`screenshots/model.png`",
+    "点击前 https://example.test/path?file=" + shot,
+    "视频 https://example.test/recordings/" + video,
+    "视频 [说明](https://example.test/" + video + ")",
+    "视频 ../" + video,
+    "查看截图 src/" + shot,
+    "`src/" + shot + "`",
+    "视频 `" + video + "?q=1`",
+    "视频 " + video + ".bak",
     "sessions/96166e61-b2ef-46cf-8454-67528fa144cf/ screenshots/2.png",
     "sessions/96166e61-b2ef-46cf-8454-67528fa144cf/ ../videos/session.webm",
     "sessions/96166e61-b2ef-46cf-8454-67528fa144cf/ https://example.com/videos/session.webm",
