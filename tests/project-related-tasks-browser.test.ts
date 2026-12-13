@@ -266,6 +266,13 @@ window.fetch = (input, options) => {
   }));
   if (url.pathname === "/api/task-groups/locate") {
     const groupKey = visualScenario ? "mr:203:205" : "mr:123:10";
+    if (scopeScenario) {
+      const id = url.searchParams.get("task");
+      const group = galleryGroups.find((g, i) => gallery[i].some(task => task.id === id));
+      const hidden = url.searchParams.get("scope") === "starred" && !scopeScenario.stars.includes(group?.project.id);
+      return Promise.resolve(Response.json({ groupKey: group?.key, rowTaskId: id,
+        group: hidden || url.searchParams.has("filter") ? null : group ?? null }));
+    }
     return Promise.resolve(Response.json({ groupKey, rowTaskId: visualScenario ? galleryReview.id : recent.id,
       group: summaries(null).find((group) => group.key === groupKey) }));
   }
@@ -356,8 +363,9 @@ function Project() {
 }
 function Fixture() {
   const location = useLocation();
-  return location.pathname === "/tasks" ? <>
+  return location.pathname === "/tasks" || location.pathname === "/" ? <>
     <Link data-back-to-project style={{ position: "absolute", clipPath: "inset(50%)" }} to="/projects/123">Project fixture</Link>
+    <Link data-open-starred hidden to="/tasks?task=issue-starred">Task link</Link>
     <App />
   </> : <Routes><Route path="/projects/:id" element={<Project />} /></Routes>;
 }
@@ -374,6 +382,138 @@ async function waitFor(check, description) {
 function send(value) {
   return fetch("/receipt", { method: "POST", body: JSON.stringify(value) });
 }
+
+// Exercise the real router with a non-starred MR beyond the queue's first
+// page. The starred head has plenty of other work, so an empty-page fallback
+// alone cannot place this task.
+async function checkTaskLinks({ waitFor, go, scope, scopeButton, parents }) {
+  if (innerWidth < 1200) throw new Error("Task links require the desktop viewport");
+  const browse = path => {
+    history.pushState(null, "", path);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  };
+  browse("/projects/456");
+  await waitFor(() => !document.querySelector(".task-table"), "Previous queue still mounted");
+  const review = referenceTask("review-47", 300, "COMPLETED", "SLASH_REVIEW", "codex", frontend, "mr", 47, "Review 47");
+  const view = { ...review, id: "view-47", trigger: "MR_REVIEW_VIEW" };
+  const group = { ...galleryGroups[2], key: "mr:203:47", iid: 47, title: review.mergeRequest.title,
+    latestTask: review, lastActivityAt: review.createdAt };
+  const head = Array.from({ length: 50 }, (_, i) => {
+    const project = i ? admin : gateway;
+    const task = referenceTask(i === 1 ? "issue-starred" : "head-" + i, i, "COMPLETED", "ISSUE_PLAN",
+      "codex", project, "issue", i + 100, "Issue " + i);
+    return { ...galleryGroups[0], project, key: "issue:" + project.id + ":" + task.issue.iid,
+      iid: task.issue.iid, latestTask: task, title: task.issue.title, lastActivityAt: task.createdAt };
+  });
+  const original = window.fetch;
+  let releaseMembership, releaseReview, releaseHead;
+  const membership = new Promise(resolve => { releaseMembership = resolve; });
+  const detail = new Promise(resolve => { releaseReview = resolve; });
+  let holdHead = false, readingReview = false;
+  const lookups = [];
+  window.fetch = async (input, options) => {
+    const url = new URL(input, location.origin);
+    const starred = url.searchParams.get("scope") === "starred";
+    if (url.pathname === "/api/project-stars") {
+      await membership;
+      return Response.json({ projectIds: [admin.id] });
+    }
+    if (url.pathname === "/api/task-groups") {
+      if (starred && holdHead) await new Promise(resolve => { releaseHead = resolve; });
+      const groups = starred ? head.slice(1) : head;
+      return Response.json({ groups, nextCursor: starred ? null : "next",
+        statusCounts: { all: groups.length, completed: groups.length, failed: 0, running: 0, blocked: 0 } });
+    }
+    if (url.pathname === "/api/task-groups/locate") {
+      const id = url.searchParams.get("task");
+      lookups.push([id, starred]);
+      if (id === "review-47") return new Response(null, { status: 404 });
+      return Response.json({ groupKey: group.key, rowTaskId: starred ? id : review.id, group: starred ? null : group });
+    }
+    if (decodeURIComponent(url.pathname) === "/api/task-groups/" + group.key + "/tasks") {
+      return Response.json({ tasks: [{ task: review, viewTasks: [{ task: view, kind: "view", status: "READY" }] }] });
+    }
+    if (url.pathname.startsWith("/api/tasks/")) {
+      const task = [view, review, ...head.map(g => g.latestTask)].find(task => url.pathname.endsWith("/" + task.id));
+      if (task === review) {
+        readingReview = true;
+        await detail;
+      }
+      if (task) return Response.json({ task, logs: [] });
+    }
+    return original(input, options);
+  };
+
+  const selected = () => new URL(location.href).searchParams.get("task");
+  const active = id => document.querySelector('[data-task-id="' + id + '"][aria-current="true"]');
+  const pressed = label => scopeButton(label)?.getAttribute("aria-pressed") === "true";
+  const onScreen = id => {
+    const box = active(id)?.getBoundingClientRect();
+    const table = document.querySelector(".task-table")?.getBoundingClientRect();
+    return box && box.top >= table.top && box.bottom <= table.bottom + 1;
+  };
+  const atView = () => selected() === view.id && scope() === "all" && pressed("全部项目") && onScreen(view.id);
+  const outsideStars = () => selected() === view.id && scope() === "starred" && pressed("星标项目") &&
+    parents().length === 49 && !document.querySelector(".task-table [aria-current=true]");
+  const toggle = label => {
+    const button = scopeButton(label);
+    button.focus();
+    button.click();
+    return button;
+  };
+  browse("/?task=view-47");
+  await waitFor(() => location.pathname === "/tasks" && document.querySelector(".detail-toolbar .task-target")?.textContent.includes("!47"),
+    "The legacy link did not open the MR while membership was pending");
+  releaseMembership();
+  await waitFor(atView, "The non-starred nested task was not located and scrolled into view");
+  if (lookups.length !== 1 || lookups[0][1] || parents().length !== 51) throw new Error("Wrong scope or repeated page lookup");
+  const tab = [...document.querySelectorAll(".detail-tabs button")].find(button => button.textContent === "技能");
+  tab.click();
+  const retained = () => tab.isConnected && tab.getAttribute("aria-selected") === "true" &&
+    document.querySelector(".detail-toolbar .task-target")?.textContent.includes("!47");
+  await waitFor(retained, "Skills tab did not open");
+  const starButton = toggle("星标项目");
+  await waitFor(() => outsideStars() && lookups.some(([id, starred]) => id === view.id && starred),
+    "A manual switch reselected another task or brought the non-starred row into the queue");
+  if (!retained() || document.activeElement !== starButton) throw new Error("Starred scope lost tab or focus");
+  const allButton = toggle("全部项目");
+  await waitFor(atView, "Returning to all projects did not relocate the same nested task");
+  if (!retained() || document.activeElement !== allButton) throw new Error("All scope lost tab or focus");
+  history.back();
+  await waitFor(() => outsideStars() && retained(), "Back lost the user's explicit scope");
+  history.forward();
+  await waitFor(() => atView() && retained(), "Forward lost the selected view task");
+
+  holdHead = true;
+  toggle("星标项目");
+  await waitFor(() => releaseHead && pressed("星标项目"), "Slow starred head not requested");
+  toggle("全部项目");
+  await waitFor(atView, "Quick A-B-A switch skipped re-locating the group");
+  holdHead = false;
+  releaseHead();
+  document.querySelector("[data-open-starred]").click();
+  await waitFor(() => pressed("星标项目") && active("issue-starred") && parents().length === 49,
+    "An in-app task link did not use the user's stars");
+  go("?scope=all&task=issue-starred");
+  await waitFor(() => pressed("全部项目") && active("issue-starred") && parents().length === 50,
+    "Explicit all-project link to a starred task was overridden");
+  go("?scope=starred&task=view-47");
+  await waitFor(atView, "A fresh link inherited a different history entry's manual scope");
+  go("?task=review-47");
+  await waitFor(() => readingReview, "Slow task detail not requested");
+  toggle("星标项目");
+  releaseReview();
+  await waitFor(() => lookups.some(([id, starred]) => id === review.id && starred) &&
+    document.querySelector(".detail-toolbar .task-target")?.textContent.includes("!47"), "Manual scope lost to late detail");
+  await new Promise(resolve => requestAnimationFrame(resolve));
+  if (selected() !== review.id || !pressed("星标项目")) throw new Error("Locate failure displaced the selected review");
+  go("?scope=all");
+  await waitFor(() => selected() === "head-0" && active("head-0"), "Default selection did not resolve");
+  toggle("星标项目");
+  await waitFor(() => pressed("星标项目") && parents().length === 49 && selected() === "head-0",
+    "Switching scopes replaced the automatically selected first task");
+}
+
 
 try {
   await waitFor(() => link("记录评审回写失败时的操作指引") && link("fix(table): 修复空数据时的列宽抖动"), "Object panels did not load");
@@ -583,7 +723,8 @@ try {
   if (scope() !== null || headReads.some(([name, starred]) => name === "failed-stars" && !starred)) {
     throw new Error("A failed request changed the project scope");
   }
-  await send({ checkedDefaultScope: true, issue: issueLink, mergeRequest, initial, failed, ownAttention, emptyStatus, empty, requests, recoveredDetail, queueErrorPreserved });
+  await checkTaskLinks({ waitFor, go, scope, scopeButton, parents });
+  await send({ checkedTaskLinks: true, checkedDefaultScope: true, issue: issueLink, mergeRequest, initial, failed, ownAttention, emptyStatus, empty, requests, recoveredDetail, queueErrorPreserved });
 } catch (error) {
   await send({ error: error.stack ?? String(error) });
 }
@@ -641,6 +782,7 @@ it.skipIf(!chrome)("opens the latest issue and MR tasks and isolates empty proje
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No project browser receipt")), 20_000); }),
     ]);
     expect(observed).toEqual({
+      checkedTaskLinks: true,
       checkedDefaultScope: true,
       issue: "?project=123&task=issue-latest",
       mergeRequest: "?project=123&task=mr-latest",

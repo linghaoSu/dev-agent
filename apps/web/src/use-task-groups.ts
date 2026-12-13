@@ -232,30 +232,32 @@ export function useTaskGroupQueue({
   // Bring the selection into view once per selection (and filter): expand the
   // group it is in, or ask the server where it is. Once, so collapsing the
   // group by hand afterwards is not undone by the next render.
-  const placedRef = useRef<string | null>(null);
+  const placedRef = useRef<symbol | null>(null);
   useEffect(() => {
-    if (!selectedId || !loaded) return;
-    const marker = `${queryKey}|${selectedId}`;
-    if (placedRef.current === marker) return;
+    // Even A → B → A needs a fresh placement when B hasn't loaded yet.
+    // The first A's outstanding lookup must not populate the new queue.
+    placedRef.current = null;
+  }, [enabled, queryKey, selectedId]);
+  useEffect(() => {
+    if (!enabled || !selectedId || !loaded || placedRef.current) return;
     const expand = (key: string) => setExpanded((current) => current.has(key) ? current : new Set(current).add(key));
     const placement = placeSelection({ selectedId, filter: queryKey, pages: pageState, located: locatedState, rows: rowState, aliases });
     // Not marked as placed: the current filter's data is not in yet.
     if (placement.kind === "wait") return;
+    const marker = Symbol(selectedId);
+    placedRef.current = marker;
     if (placement.kind === "row") {
-      placedRef.current = marker;
       expand(placement.groupKey);
       return;
     }
     if (placement.kind === "group") {
-      placedRef.current = marker;
       if (isExpandableGroup(placement.group)) expand(placement.group.key);
       return;
     }
-    placedRef.current = marker;
     // Not cancelled when the effect re-runs: its inputs change on every poll,
     // and the selection is already marked as placed. Stale only if the
     // operator moved on.
-    const stale = () => selectedIdRef.current !== selectedId || queryKeyRef.current !== queryKey;
+    const stale = () => placedRef.current !== marker;
     locateTaskGroup(selectedId, filter, projectId, starred)
       .then((location) => {
         if (stale()) return;
@@ -274,7 +276,7 @@ export function useTaskGroupQueue({
         if (stale() || (locateError instanceof ApiError && locateError.status === 404)) return;
         handleError(locateError);
       });
-  }, [aliases, filter, handleError, loaded, locatedState, pageState, projectId, queryKey, rowState, selectedId, starred]);
+  }, [aliases, enabled, filter, handleError, loaded, locatedState, pageState, projectId, queryKey, rowState, selectedId, starred]);
 
   const selectedRow = useMemo(() => {
     const found = findSelectedRow(selectedId, rowsByKey, aliases);

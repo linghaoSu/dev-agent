@@ -104,9 +104,13 @@ export function TaskTable({
   // so polling and scrolling afterwards are left alone.
   const scrolledForRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!activeRowId || scrolledForRef.current === activeRowId) return;
-    const row = scrollRef.current?.querySelector<HTMLElement>(`[data-task-id="${CSS.escape(activeRowId)}"]`);
-    if (!row) return;
+    const row = activeRowId && scrollRef.current?.querySelector<HTMLElement>(`[data-task-id="${CSS.escape(activeRowId)}"]`);
+    // A scope switch can remove the row without changing the selected task.
+    if (!row) {
+      scrolledForRef.current = null;
+      return;
+    }
+    if (scrolledForRef.current === activeRowId) return;
     scrolledForRef.current = activeRowId;
     const list = scrollRef.current!;
     const before = list.scrollTop;
