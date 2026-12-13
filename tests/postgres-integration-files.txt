@@ -10,5 +10,6 @@ run tests/credential-scope-schema.integration.test.ts
 run tests/native-credential-reservation.integration.test.ts
 run tests/codex-gateway-history.integration.test.ts
 run tests/substrate-session-idle-store.integration.test.ts
+run tests/substrate-session-turn-grants.integration.test.ts
 run tests/review-view-scope-migration.test.ts
 run tests/task-control.integration.test.ts

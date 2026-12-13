@@ -13,11 +13,12 @@ function fixture() {
   const turn = { threadId: randomUUID(), turnId: randomUUID(), preview: { text: "my secret", answer: "synthetic answer" } };
   const authorize = vi.fn(async (_signal: AbortSignal): Promise<typeof binding | undefined> => binding);
   const read = vi.fn(async (_signal: AbortSignal, _expected?: string) => turn);
-  const reserve = vi.fn(async (_pin: SessionTurnApproval, _signal: AbortSignal) => true);
+  const reserve = vi.fn(async (_pin: SessionTurnApproval, _signal: AbortSignal, _replace?: string) => true);
+  const abandon = vi.fn(async () => true);
   const create = () => createSessionTurnSelection({
-    lifetime: controller.signal, authorize, read, reserve, redact: value => value.replace("secret", "***"),
+    lifetime: controller.signal, authorize, read, reserve, abandon, redact: value => value.replace("secret", "***"),
   });
-  return { controller, binding, turn, authorize, read, reserve, create, ...create() };
+  return { controller, binding, turn, authorize, read, reserve, abandon, create, ...create() };
 }
 
 describe("v2 native Session explicit preview and confirmation", () => {
@@ -112,5 +113,39 @@ describe("v2 native Session explicit preview and confirmation", () => {
     });
     expect(await f.confirm(nonce)).toBeUndefined();
     expect(f.reserve).toHaveBeenCalledTimes(1);
+    expect(f.abandon).toHaveBeenCalledWith(f.binding.sessionId, f.reserve.mock.calls[0][0].approvalId);
+  });
+
+  it("offers replacement only on a freshly confirmed preview on the original attachment", async () => {
+    const f = fixture();
+    const previous = await f.confirm((await f.select())!.turnId);
+    expect(previous).toBeTruthy();
+    const preview = await f.select();
+    expect(f.reserve).toHaveBeenCalledTimes(1);
+    const next = await f.confirm(preview!.turnId);
+    expect(next).toBeTruthy();
+    expect(next).not.toBe(previous);
+    expect(f.reserve.mock.calls[1][2]).toBe(previous);
+    f.controller.abort();
+    expect(f.abandon).toHaveBeenCalledWith(f.binding.sessionId, next);
+  });
+
+  it.each(["commit", "delivery", "unknown"])("withdraws an unclaimed reservation on disconnect at %s", async phase => {
+    const f = fixture();
+    const { turnId } = (await f.select())!;
+    if (phase === "commit") f.reserve.mockImplementationOnce(async () => {
+      f.controller.abort();
+      return true;
+    });
+    if (phase === "unknown") f.reserve.mockRejectedValueOnce(new Error("commit response unavailable"));
+    const approved = await f.confirm(turnId);
+    if (phase !== "delivery") expect(approved).toBeUndefined();
+    else {
+      expect(approved).toBeTruthy();
+      expect(f.abandon).not.toHaveBeenCalled();
+      f.controller.abort();
+    }
+    expect(f.abandon).toHaveBeenCalledTimes(1);
+    expect(f.abandon).toHaveBeenCalledWith(f.binding.sessionId, f.reserve.mock.calls[0][0].approvalId);
   });
 });
