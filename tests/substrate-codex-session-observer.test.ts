@@ -170,7 +170,7 @@ describe("explicit selection of the latest completed Session turn", () => {
       observer.nativeFrame({ method: "turn/started", params: { threadId: root, turn: { id: turnId } } });
       for (const item of turn.items) observer.nativeFrame({ method: "item/completed", params: { threadId: root, turnId, item } });
     }
-    function reply(turns: Array<typeof turn>) {
+    function reply(turns: Array<{ id: string; items: Array<{ id?: string; type: string }> }>) {
       const { id } = requests.at(-1)!;
       const data = turns.flatMap(t => t.items.filter(item => item.id).map(item => ({ item, turnId: t.id })));
       expect(observer.nativeFrame({ id, result: { data } })).toBe(false);
