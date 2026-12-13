@@ -83,16 +83,23 @@ function selectSession(name) {
   all(".browser-session-tabs button").find(tab => tab.title === name).click();
 }
 const original = "sessions/96166e61-b2ef-46cf-8454-67528fa144cf/screenshots/a55e66e2-5939-4ea7-9a85-aa0e8a9e42bb.png";
-const archived = "sessions/" + "f".repeat(64) + "/screenshots/2.png";
+const saved = "f".repeat(64);
+const dir = "sessions/" + saved + "/";
+const archived = dir + "screenshots/2.png";
+const videoUrl = "/api/tasks/a/browser-artifacts/file?path=" + encodeURIComponent(dir + "videos/session.webm");
+const code = String.fromCharCode(96);
+const inline = path => code + path + code;
+const split = "已核实两处变化。录制目录 " + inline(original.slice(0, original.indexOf("screenshots/"))) +
+  "\n- 提交前 " + inline(original.slice(original.indexOf("screenshots/"))) +
+  "\n- 提交后 " + inline("screenshots/92ca44ae-2095-45ab-be6c-2207aca15ebc.png") +
+  "\n- 回放 " + inline("videos/session.webm");
 const screenshotUrl = "/api/tasks/a/browser-artifacts/file?path=" + encodeURIComponent(archived);
 const media = [
-  { ...steps[0], sessionId: "saved", videoUrl: "/fixture.webm" },
-  { ...steps[1], sessionId: "saved", screenshotUrl },
+  { ...steps[0], sessionId: saved, videoUrl },
+  { ...steps[1], sessionId: saved, screenshotUrl, videoUrl },
   ...steps.map(op => ({ ...op, sessionId: "other" })),
 ];
-function review(path, supplied) {
-  const code = String.fromCharCode(96);
-  const changeSummary = "核对服务列表。截图已保存至任务产物 " + code + path + code + "。其余检查通过。";
+function review(path, supplied, changeSummary = "核对服务列表。截图已保存至任务产物 " + inline(path) + "。其余检查通过。") {
   const message = JSON.stringify({ type: "item.completed", item: {
     type: "assistant_message", text: JSON.stringify({ changeSummary, comments: [] }),
   } });
@@ -157,6 +164,21 @@ try {
       summary().textContent.includes("已保存") || open()) throw new Error("Broken path in unavailable review");
   await capture("desktop-unavailable-summary");
 
+  review(original, { available: false, operations: media }, split);
+  await waitFor(() => summary()?.textContent.includes("视频不可用或已过期"), "Missing expired video notice");
+  if (!summary().textContent.includes("截图不可用或已过期") || open() || /sessions\/|screenshots\/|videos\//.test(text()))
+    throw new Error("Expired split paths not handled");
+  review(original, { available: true, operations: media }, split);
+  await waitFor(() => open()?.textContent.includes("查看本次录制") && !text().includes("已过期"), "Missing split media link");
+  if (!summary().textContent.includes("提交后") || /sessions\/|screenshots\/|videos\//.test(text()) ||
+    summary().querySelector("a")) throw new Error("Private file path was rendered in summary");
+  await capture("desktop-split-summary");
+  query("#task-detail-tab-transcript").click();
+  await waitFor(() => text().includes("提交后") && open()?.textContent.includes("查看本次录制"), "Missing split evidence in transcript");
+  if (/sessions\/|screenshots\/|videos\//.test(text())) throw new Error("Split paths in rendered transcript");
+  query("#task-detail-tab-overview").click();
+  await waitFor(summary, "Missing overview after split evidence");
+
   for (const partial of [
     { available: true, operations: [{ ...steps[0], sessionId: "only-steps" }] },
     { available: true, operations: [], resources: [{ name: "demo-service", status: "created" }] },
@@ -171,6 +193,21 @@ try {
     await waitFor(summary, "Overview was not restored");
   }
 
+  for (const op of [
+    { ...media[1], sessionId: "foreign" },
+    { ...media[1], screenshotUrl: screenshotUrl.replace("/tasks/a/", "/tasks/b/") },
+  ]) {
+    review(archived, { available: true, operations: [op] });
+    await waitFor(() => summary()?.textContent.includes("核对服务列表") && text().includes("截图不可用或已过期"),
+      "Unreadable media had a direct action");
+    if (open()?.textContent.includes("查看截图")) throw new Error("Focused another task or session");
+  }
+  review(archived, { available: true, operations: media }, "视频回放 " + inline(dir + "videos/session.webm"));
+  await waitFor(() => open()?.textContent.includes("在录制中查看视频"), "No exact match for the video");
+  open().click();
+  await waitFor(() => query('.browser-session-tabs [aria-selected="true"]')?.title === saved &&
+    query("video[controls]")?.videoWidth, "Could not open the exact video session");
+  query("#task-detail-tab-overview").click();
   review(original, { available: true, operations: media });
   await waitFor(() => open()?.textContent.includes("查看本次录制"), "Renamed file did not target the session list");
   if (text().includes(original)) throw new Error("Leaked private UUID path");
@@ -184,12 +221,12 @@ try {
   all(".log-toolbar button").find(button => button.textContent === "原始日志").click();
   await waitFor(() => query(".log-stream")?.textContent.includes(original), "Lost raw path");
   query("#task-detail-tab-overview").click();
-  review(archived, { available: true, operations: media });
+  review(archived, { available: true, operations: media }, "目录 " + inline(dir) + "，证据 " + inline("screenshots/2.png"));
   await waitFor(() => open()?.textContent.includes("在录制中查看截图"), "No exact match from summary");
   open().click();
   await waitFor(() => selected(1) && query(".browser-enlarge img")?.naturalWidth &&
     query(".browser-enlarge img")?.getAttribute("src") === screenshotUrl &&
-    query('.browser-session-tabs [aria-selected="true"]')?.title === "saved" &&
+    query('.browser-session-tabs [aria-selected="true"]')?.title === saved &&
     Math.abs(query("video").currentTime - 0.1) < 0.01, "Did not reach the exact screenshot and video time");
   actions()[0].click();
   await waitFor(() => selected(0), "Jump locked the selected step");
@@ -218,11 +255,12 @@ it.skipIf(!chrome)("browses the current task’s recordings, screenshots and una
       fixturePng = Buffer.concat(chunks);
       return response.writeHead(204).end();
     }
-    if (request.url?.startsWith("/api/tasks/a/browser-artifacts/file?") && fixturePng) {
+    const managed = request.url?.startsWith("/api/tasks/a/browser-artifacts/file?");
+    if (managed && request.url?.endsWith(".png") && fixturePng) {
       return response.writeHead(200, { "content-type": "image/png" }).end(fixturePng);
     }
     if (request.url?.startsWith("/missing.")) return response.writeHead(404).end();
-    if (request.url === "/fixture.webm") {
+    if (request.url === "/fixture.webm" || (managed && request.url?.endsWith(".webm"))) {
       const range = request.headers.range?.match(/^bytes=(\d+)-$/);
       const start = Number(range?.[1] ?? 0);
       if (start >= movie.length) return response.writeHead(416).end();

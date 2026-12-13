@@ -773,6 +773,12 @@ describe("task transcript rendering", () => {
     expect(assistant).not.toContain(path);
     expect(render("user", notice)).toContain(path);
     expect(render("assistant", "源码示例 `" + path + "`")).toContain(path);
+    const split = "录制目录 `" + path.replace("screenshots/", "`，截图 `screenshots/") + "`，视频 `videos/session.webm`";
+    const rendered = render("assistant", split);
+    expect(rendered).toContain("视频不可用或已过期");
+    expect(rendered).toContain("截图不可用或已过期");
+    expect(rendered).not.toMatch(/sessions\/|screenshots\/|videos\//);
+    expect(render("user", split)).toContain("videos/session.webm");
   });
 
   it("hides the private screenshot path when no recording manifest is available", () => {
