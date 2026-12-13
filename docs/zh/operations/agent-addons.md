@@ -76,3 +76,16 @@ scripts/verify-nightly-claude-addon.sh deployment-manifest.json "$MANIFEST_SHA25
 读取基础和附加镜像，比较实际镜像元数据、镜像层和 provenance，成功时输出精确
 镜像引用。它要求当前构建脚本写入的配方提交标签，不运行附加镜像。运维审批提供
 制品信任。镜像标签与 BuildKit provenance 提供制品信息，本身不能证明发布者身份。
+
+### 审查视图私有提问镜像校验
+
+使用构建了 `/opt/ci-agent/private-question/entrypoint.mjs` 的普通 Codex 组件回执。相同 CLI 版本可能包含不同执行入口。同步镜像前，按审批的构建提交和完整摘要执行校验。
+
+```bash
+bash scripts/verify-substrate-addon-image.sh --private-question "$RECEIPT" codex \
+  "$RELEASE_TAG" "$RELEASE_COMMIT" "$RECIPE_COMMIT" "$IMAGE_VERSION" "$APPROVED_IMAGE"
+```
+
+脚本核对签名及镜像中的 `io.dev-agent.substrate.private-question=v1` 标记。镜像同步后再次核对清单摘要。仅在以上校验成功时，才将受信部署 JSON 的 `review.privateQuestion.codexImage` 设为与 `review.images.codex` 完全相同的带摘要引用。解析器要求 OAuth 评审项目和两处引用一致。签名与能力由部署方在写入前验证。配置本身不会开启任务路由或授予凭据访问权。
+
+省略该配置块表示未声明原生私有提问入口。回退前等私有提问结束，恢复旧评审摘要时移除配置块。每次更新都要重新验签并核对标记后再写入配置，禁止按可变标签自动选取镜像。

@@ -211,3 +211,27 @@ Codex tasks. A Claude review uses the task's selected Anthropic API key
 credential and resolved model. The exact Messages and token-count paths
 use the same TLS origin and Actor JWT as review intake. The provider API
 key remains on the CI Agent server.
+
+### Private review question image admission
+
+Use the ordinary Codex receipt for the approved recipe that builds
+`/opt/ci-agent/private-question/entrypoint.mjs`. Verify its exact digest before
+mirroring it. The CLI version alone does not identify the launcher.
+
+```bash
+bash scripts/verify-substrate-addon-image.sh --private-question "$RECEIPT" codex \
+  "$RELEASE_TAG" "$RELEASE_COMMIT" "$RECIPE_COMMIT" "$IMAGE_VERSION" "$APPROVED_IMAGE"
+```
+
+This requires full signature verification and the image label
+`io.dev-agent.substrate.private-question=v1`. After the mirrored manifest digest
+matches, set `review.privateQuestion.codexImage` to the same digest-pinned
+reference as `review.images.codex` in the trusted deployment JSON. The parser
+requires an OAuth review project and matching image references. The operator
+verifies the signed capability before writing the file. The pin alone does
+not enable a task route or confer access to any user credential.
+
+Without the optional block the deployment declares no native private launcher.
+Before a rollback, drain private questions and remove the block when restoring
+the previous review pin. Reverify both the digest and the launcher label for
+each replacement before reinstating the block. Never resolve a mutable tag.

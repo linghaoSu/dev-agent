@@ -100,6 +100,18 @@ describe("Substrate review runtime composition", () => {
     expect(() => parseSubstrateDeploymentConfig({ ...cleanup, review: { ...review, model: { ...review.model, provider: "codex-native-oauth" } } })).toThrow();
   });
 
+  it("requires an explicit verified private question image matching the active production role", () => {
+    const oauth = { ...review, model: { provider: "codex-native-oauth" as const } };
+    const privateQuestion = { codexImage: review.images.codex };
+    const parse = (settings: unknown) => parseSubstrateDeploymentConfig({ ...cleanup, review: settings });
+    expect(parse(oauth).review?.privateQuestion).toBeUndefined();
+    expect(parse({ ...oauth, privateQuestion }).review?.privateQuestion).toEqual(privateQuestion);
+    expect(() => parse({ ...review, privateQuestion })).toThrow("OAuth review project");
+    expect(() => parse({ ...oauth, privateQuestion, images: { ...review.images, codex: pin("codex", "e") } })).toThrow();
+    expect(() => parse({ ...oauth, privateQuestion: { codexImage: "codex:latest" } })).toThrow();
+    expect(() => parse({ ...oauth, privateQuestion: { ...privateQuestion, command: "other" } })).toThrow();
+  });
+
   it("opts into a native Session only with a private mTLS router and the configured OAuth review project", () => {
     const oauth = { ...review, model: { provider: "codex-native-oauth" as const } };
     const session = {
