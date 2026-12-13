@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { expect, it } from "vitest";
 import { captureConsoleVisual, consoleVisualChromeArgs } from "./helpers/console-visual-capture.ts";
+import { componentThemes } from "./helpers/component-theme-capture.ts";
 
 const require = createRequire(import.meta.url);
 const esbuild = createRequire(require.resolve("../apps/web/node_modules/vite/package.json"))("esbuild") as {
@@ -15,6 +16,7 @@ const esbuild = createRequire(require.resolve("../apps/web/node_modules/vite/pac
 const chrome = process.env.WEBTTY_TEST_CHROMIUM;
 
 const fixture = String.raw`
+${componentThemes}
 import { createRoot } from "react-dom/client";
 
 import { MemoryRouter } from "react-router-dom";
@@ -38,6 +40,7 @@ async function capture(name, scrollTo) {
   if (!response.ok) throw new Error(await response.text());
 }
 const pinnedSha = "ab12".repeat(10), latest = "cd34".repeat(10);
+const staleGroup = "sample/web/stale";
 const fix = { skill: "ui-lab:forms", text: "保留已有补充", pinnedSha, incarnation: "forms-v1" };
 const review = { skill: "ui-lab:keyboard", text: "检查键盘操作", pinnedSha, scopeKind: "group", scopeRef: "sample/web" };
 const roles = Object.entries({ review: "评审", fix: "修复", "issue-plan": "Issue 计划",
@@ -95,13 +98,14 @@ window.fetch = async (url, init) => {
     return Response.json({ ...saved, canWrite: true, own: { ...saved.own, extraSkills: [local] },
       extraSkills: [...saved.extraSkills, local] });
   }
-  if (path.endsWith("/stale")) {
+  if (path.endsWith("/group/" + encodeURIComponent(staleGroup))) {
     // Registry returns merged entries (including stale names) plus separate
     // stale flags. A new registration may have a different SHA under the same name.
     const extraSkills = [{ skill: "ui-lab:keyboard", incarnation: "gone" },
       { skill: "ui-lab:forms", incarnation: "current" }, { skill: "removed:gone", incarnation: "gone" }];
     return Response.json({ ...saved, canWrite: true, own: { ...saved.own, extraSkills },
-      slots: saved.slots.map(slot => slot.role === "fix" ? { ...slot, stale: true } : slot),
+      slots: saved.slots.map(slot => slot.role === "fix" ? { ...slot, stale: true,
+        effective: { ...slot.effective, scopeKind: "group", scopeRef: staleGroup } } : slot),
       extraSkills, staleExtraSkills: ["ui-lab:keyboard", "removed:gone"] });
   }
   return Response.json({ ...saved, canWrite: !path.endsWith("/private") });
@@ -139,7 +143,7 @@ try {
       !heading("review").textContent.includes("sample/web") || !heading("fix").textContent.includes("ab12")) {
     throw new Error("Incorrect initial source, SHA or expansion");
   }
-  await capture("summary", "#skill-binding");
+  await capturePair("summary", "#skill-binding");
   await open("review");
   if (query('[data-testid="skill-binding-review-upgrade"]') || !query("#slot-body-review").textContent.includes("需在该层升级"))
     throw new Error("Inherited update must belong to its source layer");
@@ -209,7 +213,8 @@ try {
   if (options(extraChoice()).includes("ui-lab:components")) throw new Error("Duplicate on-demand addition offered");
   byText("#slot-body-extra button", "本层移除").click();
   await waitFor(() => query('[data-testid="skill-binding-extra-own-docs:manual"]')?.textContent.includes("恢复"), "Missing removal record");
-  await capture("on-demand-draft", "#slot-heading-extra");
+  await capturePair("on-demand-draft", "#slot-heading-extra");
+  await capture("scope-actions", '[data-testid="skill-binding-save"]');
   query('[data-testid="skill-binding-extra-preview"]').click();
   await waitFor(() => query('dialog [data-block="skill-prompt"]'), "Missing on-demand index in preview");
   if (!preview.draft.extraSkills.some(item => item.remove === "docs:manual") ||
@@ -288,6 +293,7 @@ try {
   await capture("skill-picker-dark", "#slot-heading-fix");
   document.documentElement.dataset.theme = "light";
   await new Promise(resolve => requestAnimationFrame(resolve));
+  await Promise.allSettled(document.getAnimations().filter(a => a instanceof CSSTransition).map(a => a.finished));
   checkButtons();
   await capture("skill-picker-light", "#slot-heading-fix");
   document.documentElement.dataset.theme = "dark";
@@ -306,10 +312,11 @@ try {
   save().click();
   await waitFor(() => writes.length === 4 && save().disabled, "No local removal write");
   if (writes[3].extraSkills.length || writes[3].roles.fix.skill !== fix.skill) throw new Error("On-demand save carried over another scope's draft");
-  render("group", "stale", "fix");
+  render("group", staleGroup, "fix");
   const rebind = () => query('[data-testid="skill-binding-fix-stale"] input');
   await waitFor(() => rebind()?.checkVisibility(), "Stale slot has no explicit rebind option");
-  if (!heading("fix").innerText.includes("原绑定失效") || heading("fix").innerText.includes("有更新") ||
+  if (!heading("fix").innerText.includes("群组 " + staleGroup) ||
+      !heading("fix").innerText.includes("原绑定失效") || heading("fix").innerText.includes("有更新") ||
       query('#slot-body-fix a.skill-package-link, [data-testid="skill-binding-fix-upgrade"], [data-testid="skill-binding-fix-effective"]') ||
       query("#slot-body-fix").textContent.includes("检查 forms") || query("#slot-body-fix").textContent.includes("同包技能也会"))
     throw new Error("New registration was shown as the old slot's active package");

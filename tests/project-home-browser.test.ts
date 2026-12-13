@@ -383,6 +383,7 @@ async function exerciseIgnoreRules() {
   q("details.ignore-rules-block summary").click();
   if (!q(".ignore-rules-file")?.textContent.includes("src/index.ts")) throw new Error("Missing reviewed files");
   q(".ignore-rules-counts").click();
+  document.querySelector('.scope-rail [aria-controls="ignore-rules"]').click();
   for (const theme of ["light", "dark"]) {
     if (document.documentElement.dataset.theme !== theme)
       document.querySelector(".topbar [aria-label='切换到" + (theme === "dark" ? "深色" : "浅色") + "主题']").click();
@@ -699,18 +700,25 @@ try {
         targets.some(id => !document.getElementById(id))) throw new Error("Project navigation does not match available sections");
     if (fromBookmark && !rail.querySelector('[aria-current="location"][aria-controls="ignore-rules"]'))
       throw new Error("Bookmark did not locate ignore rules");
-    if (!fromBookmark) {
-      const pane = document.querySelector(".view-scroll");
-      pane.scrollTop = 0;
+    const goToSection = async id => {
+      const jump = rail.querySelector('[aria-controls="'+id+'"]');
+      jump.click();
+      await waitFor(() => document.activeElement === document.getElementById(id) &&
+        jump.getAttribute("aria-current") === "location", "Section link did not focus " + id);
+    };
+    const captureThemes = async section => {
+      if (fromBookmark) return;
       for (const theme of ["light", "dark"]) {
         if (document.documentElement.dataset.theme !== theme)
           document.querySelector(".topbar [aria-label='切换到" + (theme === "dark" ? "深色" : "浅色") + "主题']").click();
         await waitFor(() => document.documentElement.dataset.theme === theme, "Project theme did not switch");
         await new Promise(requestAnimationFrame);
         await Promise.allSettled(document.getAnimations().filter(a => a instanceof CSSTransition).map(a => a.finished));
-        await capture("project-settings-" + theme);
+        await capture("project-" + section + "-" + theme);
       }
-    }
+    };
+    if (!fromBookmark) document.querySelector(".view-scroll").scrollTop = 0;
+    await captureThemes("settings");
     row("默认 Agent").click();
     await waitFor(() => editor("default-agent"), "Default agent not editable");
     const credentials = () => document.querySelector('[aria-label="项目凭证"]');
@@ -724,10 +732,12 @@ try {
     if (!summaryFor("opencode 凭证")?.checkVisibility() || !summaryFor("Claude Code 凭证")?.checkVisibility() ||
       credentials().textContent.includes("各 Agent 的凭证")) throw new Error("Extra disclosure hid credential rows");
     const codex = summaryFor("Codex 凭证");
+    if (!fromBookmark) await goToSection("credentials");
     codex.click();
     await waitFor(() => route("codex") && !editor("default-agent"), "Credential editor did not replace preference editor");
     if (document.activeElement !== route("codex") || credentials().querySelectorAll("select").length !== 1)
       throw new Error("Expected focus on a single credential control");
+    await captureThemes("credential");
     const unbind = credentials().querySelector('[data-testid="unbind-codex"]');
     if (!unbind) throw new Error("Current user's binding should be removable");
     unbind.click();
@@ -749,12 +759,10 @@ try {
     agent.dispatchEvent(new Event("change", { bubbles: true }));
     const originalUrl = location.href;
     for (const id of ["profile-settings", "credentials", "defaults"]) {
-      const jump = rail.querySelector('[aria-controls="'+id+'"]');
-      jump.click();
-      await waitFor(() => document.activeElement === document.getElementById(id) &&
-        jump.getAttribute("aria-current") === "location", "Section link did not focus " + id);
+      await goToSection(id);
       if (editor("default-agent")?.value !== "claude" || location.href !== originalUrl || window.scrollY)
-        throw new Error("Section link lost a pending edit, changed the bookmark or scrolled the page header");
+        throw new Error("Section link lost a pending edit, changed the bookmark or scrolled the page header " +
+          JSON.stringify({ id, agent: editor("default-agent")?.value, sameUrl: location.href === originalUrl, scrollY }));
     }
     panel().querySelector(".group-preference-more").click();
     await waitFor(() => row("Codex 推理强度"), "Missing effort row");
@@ -789,12 +797,14 @@ try {
     await waitFor(() => review()?.querySelectorAll("summary").length === 3, "Not all project review settings loaded");
     if (review().querySelector("button[role=radio]") || !reviewRow("审查视图").textContent.includes("sample/moved"))
       throw new Error("Review settings missing source or initially open");
+    if (!fromBookmark) await goToSection("review-settings");
     reviewRow("审查视图").click();
     await waitFor(() => selectedMode() && !editor("effort-codex") && review().querySelector('[data-testid="review-view-usage"]'), "Missing review mode and 30-day stats");
     if (selectedMode() !== document.activeElement || review().querySelectorAll("[role=radiogroup]").length !== 1)
       throw new Error("Review switch did not receive independent focus");
     const stats = review().querySelector(".group-review-usage");
     if (stats.open || review().textContent.includes("收起本项")) throw new Error("Usage is not a compact disclosure");
+    await captureThemes("review");
     stats.querySelector("summary").click();
     await waitFor(() => stats.querySelector("[data-testid=review-view-usage]").checkVisibility(), "Hidden usage details");
     const timing = reviewRow("审查视图生成时机");
@@ -899,9 +909,11 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
       try {
         const frame = request.url.split("/").at(-1);
         await captureConsoleVisual(profile, origin, "settings", `${frame}.png`, undefined, {
-          width: 1440, height: 900, scrollTo: "#ignore-rules",
+          width: 1440, height: 900,
           check: `(() => {
             const body = document.querySelector(".ignore-rules-card").getBoundingClientRect();
+            if (window.scrollY || body.top < document.querySelector(".topbar").getBoundingClientRect().bottom)
+              return "Ignore rules obscured by page header";
             const actions = [...document.querySelectorAll(".ignore-rules-card .btn")];
             return actions.length >= 5 && actions.every(el => {
               const box = el.getBoundingClientRect();
@@ -961,13 +973,20 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
       } catch (error) {
         response.writeHead(500).end(String(error));
       }
-    } else if (request.url === "/star-visual/project-settings-dark" || request.url === "/star-visual/project-settings-light") {
+    } else if (/^\/star-visual\/project-(settings|credential|review)-(dark|light)$/.test(request.url ?? "")) {
       try {
-        const frame = request.url.split("/").at(-1);
+        const frame = request.url?.slice("/star-visual/".length) ?? "";
+        const target = frame.includes("credential") ? '[data-testid="runner-credential-codex"]'
+          : frame.includes("review") ? '#review-settings [role="radio"][aria-checked="true"]' : "";
         await captureConsoleVisual(profile, origin, "settings", `${frame}.png`, undefined, {
           width: 1440, height: 900,
           check: `(() => {
             const rect = selector => document.querySelector(selector).getBoundingClientRect();
+            const target = ${JSON.stringify(target)};
+            if (window.scrollY || rect(".topbar").top !== 0) return "Section moved the outer header by " + scrollY;
+            if (target && (rect(target).height < 1 || rect(target).top < rect(".topbar").bottom ||
+                rect(target).bottom > innerHeight || document.querySelectorAll(".scope-sections .group-editor[open]").length !== 1))
+              return "Expected one visible project editor";
             const rail = rect(".scope-rail"), action = rect(".scope-switch"), first = rect("#defaults .group-setting-list");
             const inactive = getComputedStyle(document.querySelector(".scope-rail button:not([aria-current]):not(:hover)"));
             const sections = [...document.querySelectorAll(".scope-sections > [id]")].map(el => el.getBoundingClientRect());

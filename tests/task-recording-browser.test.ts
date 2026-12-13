@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { expect, it } from "vitest";
 import { captureConsoleVisual, consoleVisualChromeArgs } from "./helpers/console-visual-capture.ts";
+import { componentThemes } from "./helpers/component-theme-capture.ts";
 
 const require = createRequire(import.meta.url);
 const esbuild = createRequire(require.resolve("../apps/web/node_modules/vite/package.json"))("esbuild") as {
@@ -15,6 +16,7 @@ const esbuild = createRequire(require.resolve("../apps/web/node_modules/vite/pac
 const chrome = process.env.WEBTTY_TEST_CHROMIUM;
 
 const fixture = String.raw`
+${componentThemes}
 import { createRoot } from "react-dom/client";
 
 import { TaskDetail } from "./src/components/TaskDetail.tsx";
@@ -37,31 +39,46 @@ async function capture(name, scrollTo) {
   });
   if (!response.ok) throw new Error(await response.text());
 }
-function image(title) {
+// Recreate the two service snapshots as synthetic task files. Only TaskDetail
+// renders the surrounding controls, timeline, resource list and preview.
+function image(synced) {
   const canvas = document.createElement("canvas");
-  canvas.width = 960;
-  canvas.height = 480;
+  canvas.width = 840;
+  canvas.height = 246;
   const ctx = canvas.getContext("2d");
-  ctx.fillStyle = "#f1f5f9";
-  ctx.fillRect(0, 0, 960, 480);
-  ctx.fillStyle = "#243450";
-  ctx.fillRect(0, 0, 960, 70);
-  ctx.font = "24px sans-serif";
-  ctx.fillStyle = "#ffffff";
-  ctx.fillText("Demo  /  Browser verification", 32, 42);
-  ctx.fillStyle = "#243450";
-  ctx.font = "bold 48px sans-serif";
-  ctx.fillText(title, 48, 230);
+  ctx.fillStyle = "#fafafa";
+  ctx.fillRect(0, 0, 840, 246);
+  ctx.fillStyle = "#242936";
+  ctx.fillRect(0, 0, 840, 46);
+  ctx.font = "600 17px system-ui";
+  ctx.fillStyle = "white";
+  ctx.fillText("Studio  /  服务管理", 20, 30);
+  ctx.fillRect(20, 100, 800, 125);
+  ctx.strokeStyle = "#ddd";
+  ctx.strokeRect(20, 100, 800, 125);
+  ctx.fillStyle = "#354051";
+  ctx.font = "21px system-ui";
+  ctx.fillText("服务列表", 22, 84);
+  ctx.font = "17px system-ui";
+  [["名称","状态","实例数"],["web-client",synced?"已同步":"更新中",synced?"2 / 2":"1 / 2"],
+    ["gateway","已同步","3 / 3"]].forEach((row,i) => {
+    if (i) ctx.strokeRect(20, 100 + 41*i, 800, 0);
+    row.forEach((value,j) => {
+      ctx.fillStyle = j===1 && i ? (value==="已同步" ? "#157d49" : "#ad6f11") : "#354051";
+      ctx.fillText(value, [36,342,580][j], 127 + 41*i);
+    });
+  });
   return canvas.toDataURL();
 }
-const first = image("Project overview");
-const last = image("Task details");
+const first = image(false);
+const last = image(true);
 const steps = [
   { operationId: "1", action: "open", videoTimeMs: 0 },
   { operationId: "2", action: "screenshot", screenshotUrl: first, videoTimeMs: 100 },
   { operationId: "3", action: "screenshot", screenshotUrl: last, videoTimeMs: 200 },
   { operationId: "4", action: "click", status: "failed" },
-].map((op, i) => ({ ...op, status: op.status || "ok", timestamp: new Date(Date.UTC(2026, 1, 1, 9, 15, i)).toISOString() }));
+].map((op, i) => ({ ...op, status: op.status || "ok", url: "https://studio.example.invalid/services" + (i === 1 ? "/web-client" : ""),
+  timestamp: new Date(Date.UTC(2026, 11, 2, 14, 7, [32,39,46,51][i])).toISOString() }));
 const operations = [
   ...steps.map(op => ({ ...op, sessionId: "video", videoUrl: "/fixture.webm" })),
   { sessionId: "expired", operationId: "1", action: "screenshot", videoUrl: "/missing.webm",
@@ -69,12 +86,12 @@ const operations = [
   ...steps.map(({ videoTimeMs, ...op }) => ({ ...op, sessionId: "screenshots" })),
 ];
 const task = id => ({ id, agent: "codex", status: "COMPLETED", trigger: "MR_ASSIGNED_REVIEW", command: {kind: "review"},
-  createdAt: "2026-12-03T00:00:00Z", project: { id: 1, path: "project", pathWithNamespace: "fixture/project" },
-  mergeRequest: { iid: 47, title: "浏览器验证" } });
-function render(id, detailId) {
-  const detail = { task: task(detailId), auditEvents: [], logs: [], skills: [], browserArtifacts: { available: true, operations, resources: [
-    { name: "demo-service", type: "service", note: "评审后删除", url: "https://example.com/demo", status: "created", createdAt: task(id).createdAt },
-    { name: "temp-group", type: "group", url: "javascript:void(0)", status: "cleaned", cleanedAt: task(id).createdAt },
+  createdAt: "2026-12-02T14:07:30Z", project: { id: 1, path: "canvas-kit", pathWithNamespace: "example/studio/canvas-kit" },
+  mergeRequest: { iid: 47, title: "检查部署状态" } });
+function render(id, detailId, samples = operations) {
+  const detail = { task: task(detailId), auditEvents: [], logs: [], skills: [], browserArtifacts: { available: true, operations: samples, resources: [
+    { name: "studio-demo", type: "service", note: "评审后删除", url: "https://example.com/demo", status: "created", createdAt: task(id).createdAt },
+    { name: "web-client", type: "service", url: "javascript:void(0)", status: "cleaned", createdAt: task(id).createdAt, cleanedAt: "2026-12-02T14:08:01Z" },
   ] } };
   root.render(<TaskDetail detail={detail} logs={[]} selectedTask={task(id)} loading={false} rerunInProgress={false}
     onCancelTask={() => {}} onRerunTask={() => {}} />);
@@ -142,15 +159,16 @@ try {
     "Cannot restore resources");
   if (query(".browser-steps").getBoundingClientRect().left <= query(".browser-recording-stage").getBoundingClientRect().left)
     throw new Error("Desktop recording did not place the timeline beside the preview");
+  await capturePair("desktop-selected");
   actions()[1].click();
   await waitFor(() => selected(1) && query(".browser-enlarge img")?.src === first, "Wrong image from action selection");
-  await capture("desktop-screenshots");
+  await capturePair("desktop-screenshots");
   await capture("desktop-resources", ".browser-artifacts__test-data");
-  const trigger = thumbnails()[0];
+  const trigger = thumbnails()[1];
   trigger.scrollIntoView({ block: "nearest" });
   trigger.click();
-  await waitFor(() => query("dialog[open] img")?.src === first && selected(1), "Wrong screenshot preview");
-  await capture("desktop-preview");
+  await waitFor(() => query("dialog[open] img")?.src === last && selected(2), "Wrong screenshot preview");
+  await capturePair("desktop-preview");
   query("dialog[open]").requestClose();
   await waitFor(() => !query("dialog[open]") && document.activeElement === trigger, "Modal did not return focus");
   selectSession("video");
@@ -161,11 +179,29 @@ try {
   all(".browser-timeline-marker")[1].click();
   await waitFor(() => selected(1) && Math.abs(query("video").currentTime - 0.1) < 0.01, "Marker did not seek");
   if (query(".browser-enlarge img")?.src !== first) throw new Error("Marker did not update screenshot");
-  await capture("desktop-video", "video");
+  all(".browser-timeline-marker")[2].click();
+  await waitFor(() => selected(2) && query(".browser-enlarge img")?.src === last &&
+    Math.abs(query("video").currentTime - 0.2) < 0.01 && !query("video").seeking && query("video").readyState >= 2,
+    "Final screenshot or decoded video frame not ready");
+  if (${Boolean(process.env.CONSOLE_VISUAL_ARTIFACTS)}) {
+    // Keep the short seek regression above. Only the comparison frame uses
+    // the same synthetic 24 s WebM and timestamps as the Open Design export.
+    render("a", "a", operations.map((op, i) => op.sessionId !== "video" ? op : {
+      ...op, videoUrl: "/services.webm", videoTimeMs: [2000, 9000, 16000, 21000][i],
+    }));
+    const video = () => query("video[controls]");
+    await waitFor(() => video()?.currentSrc.endsWith("/services.webm") && video().duration >= 21 &&
+      video().readyState >= 2 && all(".browser-timeline-marker").length === 4, "Service recording not loaded");
+    all(".browser-timeline-marker")[2].click();
+    await waitFor(() => selected(2) && query(".browser-enlarge img")?.src === last &&
+      Math.abs(video().currentTime - 16) < 0.01 && !video().seeking && video().readyState >= 2,
+      "The reference clip and screenshot did not reach the third operation");
+    await capturePair("desktop-video", "video");
+  }
   selectSession("expired");
   await waitFor(() => text().includes("截图不可用或已过期") && text().includes("视频不可用或已过期"), "404s not handled");
   if (query("video, .browser-timeline, .browser-thumbnail")) throw new Error("Broken controls left on screen");
-  await capture("desktop-expired");
+  await capturePair("desktop-expired");
   selectSession("screenshots");
   await waitFor(() => thumbnails().length === 2, "Screenshots did not return");
   thumbnails()[1].click();
@@ -211,7 +247,7 @@ try {
     if (!partial.operations.length) {
       if (query(".browser-recording-grid, .browser-artifacts__resource a") ||
           !text().includes("测试资源 · 1 条") || !text().includes("demo-service")) throw new Error("Resources-only fallback lost");
-      await capture("desktop-resources-only");
+      await capturePair("desktop-resources-only");
     }
     query("#task-detail-tab-overview").click();
     await waitFor(summary, "Overview was not restored");
@@ -276,13 +312,18 @@ try {
 `;
 
 it.skipIf(!chrome)("browses the current task’s recordings, screenshots and unavailable files in Chromium", async () => {
-  const [css, movie, bundle] = await Promise.all([
+  const [css, shortMovie, bundle] = await Promise.all([
     readFile("apps/web/src/styles.css"),
     readFile("tests/fixtures/browser-blue.webm"),
     esbuild.build({ bundle: true, write: false, jsx: "automatic", platform: "browser", format: "esm",
       define: { "import.meta.env.DEV": "false" }, alias: { "@": path.resolve("apps/web/src") },
       stdin: { contents: fixture, loader: "tsx", resolveDir: path.resolve("apps/web") } }),
   ]);
+  const services = process.env.CONSOLE_VISUAL_ARTIFACTS
+    ? (await readFile("docs/design/settings-desktop/console.html", "utf8"))
+      .match(/const mediaSample="data:video\/webm;base64,([A-Za-z0-9+/=]+)"/)?.[1]
+    : undefined;
+  const serviceMovie = services && Buffer.from(services, "base64");
   const profile = await mkdtemp(path.join(os.tmpdir(), "task-recording-chromium-"));
   let report!: (value: unknown) => void;
   const receipt = new Promise<unknown>(resolve => { report = resolve; });
@@ -299,7 +340,9 @@ it.skipIf(!chrome)("browses the current task’s recordings, screenshots and una
       return response.writeHead(200, { "content-type": "image/png" }).end(fixturePng);
     }
     if (request.url?.startsWith("/missing.")) return response.writeHead(404).end();
-    if (request.url === "/fixture.webm" || (managed && request.url?.endsWith(".webm"))) {
+    if (request.url === "/fixture.webm" || request.url === "/services.webm" || (managed && request.url?.endsWith(".webm"))) {
+      const movie = request.url === "/services.webm" ? serviceMovie : shortMovie;
+      if (!movie) return response.writeHead(404).end();
       const range = request.headers.range?.match(/^bytes=(\d+)-$/);
       const start = Number(range?.[1] ?? 0);
       if (start >= movie.length) return response.writeHead(416).end();
@@ -330,7 +373,8 @@ it.skipIf(!chrome)("browses the current task’s recordings, screenshots and una
     return response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(`<!doctype html><meta charset="utf-8">
       <meta name="viewport" content="width=device-width, initial-scale=1">
       <link rel="stylesheet" href="/fixture.css"><style>#fixture { width: 900px; margin: auto; } .detail-panel { height: 100vh; }</style>
-      <main aria-label="任务详情" id="fixture"></main><script type="module" src="/fixture.js"></script>`);
+      <div class="app-shell" style="display:block"><main aria-label="任务详情" id="fixture"></main></div>
+      <script type="module" src="/fixture.js"></script>`);
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");

@@ -361,6 +361,11 @@ it.skipIf(!chrome).each([
         width: frame === "system-dark" ? 1920 : 1440, height: frame === "system-dark" ? 1080 : 900,
         check: `(() => {
           const tables = [...document.querySelectorAll("#system-runners .runtime-table, #system-workers .runtime-table")];
+          const rail = document.querySelector(".system-rail");
+          const inactive = getComputedStyle(rail.querySelector("button:not([aria-current]):not(:hover)"));
+          if (inactive.backgroundColor !== "rgba(0, 0, 0, 0)" || parseFloat(inactive.borderWidth) ||
+              parseFloat(inactive.paddingLeft) < 12 || rail.getBoundingClientRect().width !== 148)
+            return "Deployment sections lost the shared navigation styles";
           const tablesFit = tables.length === 2 && tables.every(t => t.scrollWidth <= t.clientWidth + 1);
           if (!tablesFit || document.documentElement.scrollWidth > innerWidth) return "Runtime overflow";
           const rect = el => el.getBoundingClientRect();

@@ -350,6 +350,7 @@ async function waitFor(check, description) {
         const modelSelector = '[data-testid="run-preference-model-codex"]';
         const select = await open("默认 Agent", agentSelector);
         if (scenario === "group-credential-desktop") {
+          find('.scope-rail [aria-controls="credentials"]').click();
           const codex = await open("Codex 凭证", '[data-testid="runner-credential-codex"]');
           if (codex.value || find('[data-testid="unbind-b1"]')) throw new Error("Leaked another Runner's binding");
           const claude = await open("Claude Code 凭证", '[data-testid="runner-credential-claude"]');
@@ -619,11 +620,24 @@ it.skipIf(!chrome || !visual)("captures the connected project directory, onboard
         await captureConsoleVisual(profile, origin, area, `${name}.png`, undefined, {
           width, height, ...(name.startsWith("group-") ? { check: groupFits(name === "group-edit", name === "group-credential-desktop"),
             ...(name === "group-edit" ? { scrollTo: '[data-testid="run-preference-default-agent"]' } : {}),
-            ...(name === "group-credential-desktop" ? { scrollTo: '[data-testid="runner-credential-claude"]' } : {}),
           } : name.startsWith("project-") ? { check: directoryFits }
             : width === 390 && (name.includes("limit") || name.includes("retry")) ? { check: retryFitsNarrow }
             : name.includes("search") ? { check: rowsFit } : {}),
         });
+        if (name === "group-model-desktop" || name === "group-credential-desktop") {
+          const credential = name === "group-credential-desktop";
+          await captureConsoleVisual(profile, origin, area, `${name}-light.png`, undefined, {
+            width, height, check: `(async () => {
+              document.querySelector('.topbar button[aria-label="切换到浅色主题"]').click();
+              await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+              await Promise.allSettled(document.getAnimations().filter(a => a instanceof CSSTransition).map(a => a.finished));
+              if (document.documentElement.dataset.theme !== "light" || window.scrollY ||
+                  document.querySelector(".topbar").getBoundingClientRect().top !== 0 ||
+                  document.querySelectorAll(".group-editor[open]").length !== 1) return "Missing single light editor";
+              return ${groupFits(false, credential)};
+            })()`,
+          });
+        }
         if (name.startsWith("connect-default-")) expect(candidateReads).toBe(0);
         if (name.startsWith("group-")) expect(writes).toEqual(name === "group-edit" ? [{
           method: "PATCH", path: "/api/preferences/group/" + encoded,
