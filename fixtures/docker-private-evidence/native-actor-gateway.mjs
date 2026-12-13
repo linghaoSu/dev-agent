@@ -47,7 +47,7 @@ createServer({ key: readFileSync("/fixtures/key.pem"), cert: readFileSync("/fixt
       assert.equal(++responses, 1);
       assert.deepEqual(JSON.parse(body), { model, input: prompt, store: false });
       if (method === "oauth") {
-        const raw = responseStream(answer, model);
+        const raw = scenario === "oauth-tool-call" ? toolCallStream() : responseStream(answer, model);
         const points = scenario === "oauth-incomplete" ? raw.split("\n\n").slice(0, 3).join("\n\n") + "\n\n" : raw;
         return reply.writeHead(200, { "Content-Type": "text/event-stream" }).end(points);
       }
@@ -68,3 +68,15 @@ createServer({ key: readFileSync("/fixtures/key.pem"), cert: readFileSync("/fixt
     reply.writeHead(400).end();
   }
 }).listen(8443, "0.0.0.0");
+
+function toolCallStream() {
+  const item = { type: "function_call", id: "fc_fixture", name: "exec_command", call_id: "call_fixture",
+    arguments: JSON.stringify({ cmd: "printf 'unexpected tool execution'" }), status: "completed" };
+  const response = { id: "resp_fixture", status: "completed", model, output: [item],
+    usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } };
+  return [
+    { type: "response.created", response: { ...response, output: [] } },
+    { type: "response.output_item.done", output_index: 0, item },
+    { type: "response.completed", response },
+  ].map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("");
+}
