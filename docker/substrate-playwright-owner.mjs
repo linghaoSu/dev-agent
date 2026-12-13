@@ -31,21 +31,31 @@ async function waitForFinalization(maybeStartPreview) {
       if (!request.isFile() || request.uid !== 0 || request.nlink !== 1 || request.size !== 0) {
         throw new Error("Invalid browser finalization request");
       }
-      return true;
+      const interrupt = await optionalStat(finalizeRoot + "/interrupt");
+      if (interrupt && (!interrupt.isFile() || interrupt.uid !== 0 || interrupt.nlink !== 1 ||
+          interrupt.size !== 0 || (interrupt.mode & 0o022))) throw new Error("Invalid browser interruption request");
+      return interrupt ? "interrupt" : "finalize";
     }
     await maybeStartPreview();
     await delay(100, undefined, { signal: controller.signal }).catch(error => {
       if (!controller.signal.aborted) throw error;
     });
   }
-  return false;
+  return undefined;
 }
 
 function markRecording(status) {
   return writeFile(artifactRoot + "/.recording-" + status, "", { flag: "wx", mode: 0o640 });
 }
 
-let browser, ownsReady = false, finalizationRequested = false;
+async function markRecordingStarted() {
+  try { await markRecording("started"); }
+  catch (error) {
+    if (error.code !== "EEXIST") console.error("Native browser recording start could not be reported");
+  }
+}
+
+let browser, ownsReady = false, finalizationRequested;
 const previewController = new AbortController();
 let preview;
 try {
@@ -70,6 +80,7 @@ try {
     permittedOrigins: [origin.origin],
     chromiumSandbox: true,
     recordVideo: finalize ? "on-demand" : false,
+    ...(finalize && { onRecordingStarted: markRecordingStarted }),
     protectedScreenshotOrigin: origin.origin,
     testResources: true,
     signal: controller.signal,
@@ -92,9 +103,13 @@ try {
   if (finalize) {
     await markRecording("ready");
     finalizationRequested = await waitForFinalization(async () => {
-      if (preview || origin.origin !== "http://127.0.0.1:4173") return;
+      if (origin.origin !== "http://127.0.0.1:4173") return;
       const request = await optionalStat(finalizeRoot + "/" + protectedPreviewRequest);
-      if (!request?.isFile() || request.uid !== 0 || request.nlink !== 1 || request.size !== 0 || (request.mode & 0o022)) return;
+      if (!request?.isFile() || request.uid !== 0 || request.nlink !== 1 || request.size !== 0 || (request.mode & 0o022)) {
+        if (preview) previewController.abort();
+        return;
+      }
+      if (preview) return;
       preview = publishProtectedPlaywrightPreview(artifactRoot, browser.protectedPreviewFrame, previewController.signal)
         .catch(() => console.error("Protected Playwright preview is unavailable"));
     });
@@ -112,7 +127,7 @@ try {
     await preview;
     if (ownsReady) await rm(ready, { force: true });
     await rm(staging, { force: true });
-    await browser?.close();
+    await browser?.close({ interrupt: finalizationRequested === "interrupt" });
     if (finalizationRequested) await markRecording("finalized");
   } catch {
     if (finalizationRequested) await markRecording("finalization-failed").catch(() => undefined);

@@ -65,7 +65,7 @@ async function provisionToken() {
   return token;
 }
 
-async function waitForCheckout(input) {
+async function waitForCheckout(input, cancellation) {
   await poll(async () => {
     const receipt = await readSmall(checkoutReceipt, 8192).then(JSON.parse).catch(error => {
       if (error.code !== "ENOENT") throw error;
@@ -78,7 +78,7 @@ async function waitForCheckout(input) {
       throw new Error("Workspace checkout failed or did not match the run");
     }
     return receipt;
-  }, signal);
+  }, cancellation);
 }
 
 function directImplementation(input) {
@@ -218,11 +218,11 @@ async function provideViewRound(input) {
 
 // Each Manager handles exactly one run. Only fixed labels may leave the Actor.
 let stage = "checkout";
-async function runReview(input, token, browserHandoff) {
-  await waitForCheckout(input);
+async function runReview(input, token, browserHandoff, execution = signal) {
+  await waitForCheckout(input, execution);
   stage = "runner-start";
   if (input.workspaceKind === "project-reference") await prepareProjectNotice(input);
-  await poll(() => request(`${runnerUrl}/healthz`, { signal, token, codeOnly: true }), signal);
+  await poll(() => request(`${runnerUrl}/healthz`, { signal: execution, token, codeOnly: true }), execution);
   if (input.outputKind === "view-explanation") await provideViewExplanation(input);
   if (input.outputKind === "view-round") await provideViewRound(input);
   const { runId, targetSha } = input;
@@ -237,25 +237,25 @@ async function runReview(input, token, browserHandoff) {
   const body = { targetSha, prompt, ...(implementationInput(input) ? { implementation: true } : {}) };
   if (Buffer.byteLength(JSON.stringify(body)) > 1024 * 1024) throw new Error("Review input exceeds Runner request limit");
   const start = { method: "PUT", body, token, codeOnly: true };
-  const status = await poll(() => request(runUrl, { ...start, signal, allowedStatus: browserPending }), signal);
+  const status = await poll(() => request(runUrl, { ...start, signal: execution, allowedStatus: browserPending }), execution);
   if (status === browserPending) {
     if (browserHandoff) stage = "browser-start";
     const deadline = AbortSignal.timeout(browserStartupMs);
-    const startupSignal = AbortSignal.any([signal, deadline]);
+    const startupSignal = AbortSignal.any([execution, deadline]);
     try {
       await poll(() => request(runUrl, { ...start, signal: startupSignal, pending: [browserPending] }), startupSignal);
     } catch (error) {
-      if (deadline.aborted && !signal.aborted) console.error("Playwright was not ready before the Runner startup deadline");
+      if (deadline.aborted && !execution.aborted) console.error("Playwright was not ready before the Runner startup deadline");
       throw error;
     }
   }
   stage = "runner-receipt";
   const terminal = await poll(async () => {
-    const status = await request(runUrl, { signal, token });
+    const status = await request(runUrl, { signal: execution, token });
     if (!status) return undefined;
     validateReceipt(status, input, digest);
     return status.state === "running" ? undefined : status;
-  }, signal);
+  }, execution);
   const saved = JSON.parse(await readSmall(`${output}/result.json`, 16 * 1024));
   validateReceipt(saved, input, digest);
   if (saved.state !== terminal.state || saved.exitCode !== terminal.exitCode || saved.signal !== terminal.signal
@@ -381,8 +381,12 @@ try {
   const wantsPreview = preview?.acceptsBrowserPreview(input);
   const bound = await poll(() => request(`${runPath}/manager-key`, { method: "PUT", body: { publicKey }, signal,
     codeOnly: true, pending: [404], ...(wantsPreview && { responseHeader: preview.browserPreviewNonceHeader }) }), signal);
+  const issueRecording = input.outputKind === "approved-issue-implementation" && input.supportsBrowserRecording === true;
+  const seal = issueRecording && input.browserArtifactsVersion === 1 && input.supportsBrowserSeal === true
+    ? (await import("./manager-browser-seal.mjs")).startBrowserSealWatch(runPath, key, input, signal) : undefined;
+  const execution = seal ? AbortSignal.any([signal, seal.requested]) : signal;
   const stopPreview = wantsPreview && bound.status === 204
-    ? preview.startBrowserPreviewHandoff(runPath, key, input, bound.value, signal) : undefined;
+    ? preview.startBrowserPreviewHandoff(runPath, key, input, bound.value, execution) : undefined;
   let result;
   try {
     if (rebase) {
@@ -393,29 +397,39 @@ try {
         return answer.proposal;
       }) };
     } else {
-      const issueRecording = input.outputKind === "approved-issue-implementation" && input.supportsBrowserRecording === true;
       const browser = input.browserArtifactsVersion === 1 && input.workspaceKind === undefined
         && (input.outputKind === undefined || issueRecording);
       result = await runReview(input, token, browser
         ? async () => {
-          try { await deliverBrowserArtifacts(runPath, key, input, signal); }
+          try { await deliverBrowserArtifacts(runPath, key, input, execution); }
           catch (error) {
-            if (!issueRecording || signal.aborted) throw error;
+            if (!issueRecording || execution.aborted) throw error;
             console.error("Approved Issue browser artifacts could not be saved");
           }
-        } : undefined);
+        } : undefined, execution);
     }
   }
   catch (error) {
-    const cancelSignal = AbortSignal.timeout(5000);
-    await request(`${runnerUrl}/runs/${input.runId}`, { method: "DELETE", signal: cancelSignal, token, codeOnly: true })
-      .catch(() => undefined);
-    if (controller.signal.aborted) throw new Error("Review manager cancelled");
-    result = { targetSha: input.targetSha, status: "failed",
-      ...(rebase && [70, 71, 72].includes(error?.refusal) ? { exitCode: error.refusal } : {}) };
+    if (!seal?.requested.aborted) {
+      const cancelSignal = AbortSignal.timeout(5000);
+      await request(`${runnerUrl}/runs/${input.runId}`, { method: "DELETE", signal: cancelSignal, token, codeOnly: true })
+        .catch(() => undefined);
+      if (controller.signal.aborted) throw new Error("Review manager cancelled");
+      result = { targetSha: input.targetSha, status: "failed",
+        ...(rebase && [70, 71, 72].includes(error?.refusal) ? { exitCode: error.refusal } : {}) };
+    }
   } finally {
-    if (stopPreview) await stopPreview().catch(() => undefined);
+    const previewDone = stopPreview?.().catch(() => undefined);
+    await seal?.close();
+    if (seal?.requested.aborted) await seal.finish(`${runnerUrl}/runs/${input.runId}`, token);
+    await previewDone;
   }
+  if (!seal?.requested.aborted) {
+    await publishResult(runPath, key, input, result, controller.signal, rebase, rebaseRole);
+  }
+} catch { console.error("Review manager failed"); process.exitCode = 1; }
+
+async function publishResult(runPath, key, input, result, cancellation, rebase, rebaseRole) {
   if (result.status === "failed") {
     if (rebase) stage = "candidate";
     if ((stage === "process" || stage === "final-answer") && await failedModelTurn()) stage = "model";
@@ -429,5 +443,5 @@ try {
       result = await withReviewActivity(result, output);
     } catch { console.error("Optional review activity unavailable"); }
   }
-  await deliverManagerResult(runPath, key, input, result, controller.signal);
-} catch { console.error("Review manager failed"); process.exitCode = 1; }
+  await deliverManagerResult(runPath, key, input, result, cancellation);
+}

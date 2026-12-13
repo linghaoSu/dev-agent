@@ -10,12 +10,15 @@ on:
       - 'docker/substrate-review/manager.mjs'
       - 'docker/substrate-review/actor-io.mjs'
       - 'docker/substrate-review/manager-result.mjs'
+      - 'docker/substrate-review/manager-browser-seal.mjs'
       - 'docker/substrate-review/manager-preview.mjs'
       - 'docker/substrate-review/browser-artifacts.mjs'
       - 'apps/server/src/runtime/substrate/browser-artifacts.ts'
       - 'tests/substrate-browser-manager-smoke.mjs'
       - 'tests/substrate-manager-browser-preview.mjs'
       - 'tests/substrate-protected-playwright-preview.mjs'
+      - 'tests/helpers/issue-preview/**'
+      - 'apps/server/src/runtime/substrate/browser-preview*.ts'
       - 'docker/runner-entrypoint.sh'
       - 'docker/playwright-*.mjs'
       - 'docker/substrate-playwright-*.mjs'
@@ -94,13 +97,13 @@ jobs:
         run: |
           docker build -f docker/substrate-review-manager.Dockerfile -t dev-agent-manager:browser-fixture .
           manager=$(docker create dev-agent-manager:browser-fixture)
-          trap 'rm -f "$RUNNER_TEMP/bundle-recording.json" "$RUNNER_TEMP/bundle-issue-recording.json"; docker rm "$manager"' EXIT
+          trap 'rm -f "$RUNNER_TEMP/bundle-recording.json" "$RUNNER_TEMP/bundle-issue-recording.json" "$RUNNER_TEMP/bundle-issue-recording-cancelled.json" "$RUNNER_TEMP/bundle-issue-recording-cancelled-active.json"; docker rm "$manager"' EXIT
           docker cp "$manager:/opt/review" "$RUNNER_TEMP/browser-review"
           docker run --rm --network none --pull never --entrypoint node \
             -v "$PWD/tests/substrate-manager-browser-preview.mjs:/tmp/manager-preview.mjs:ro" \
             dev-agent-manager:browser-fixture /tmp/manager-preview.mjs
           umask 077
-          for mode in accept reject timeout recording recording-reject resources-only issue-recording issue-recording-reject; do
+          for mode in accept reject timeout recording recording-reject resources-only issue-recording issue-recording-reject issue-recording-cancelled issue-recording-cancelled-wrong-run issue-recording-cancelled-active; do
             docker run --rm --network none --pull never --entrypoint node -e mode="$mode" \
               -v "$RUNNER_TEMP/browser-review:/opt/review:ro" \
               -v "$PWD/tests/substrate-browser-manager-smoke.mjs:/tmp/smoke.mjs:ro" \
@@ -112,7 +115,7 @@ jobs:
             import { readFileSync } from "node:fs";
             const raw = readFileSync(process.env.RUNNER_TEMP + "/bundle-accept.json", "utf8");
             if (!parseBrowserBundle(JSON.parse(raw))) throw Error("Chromium bundle not accepted");
-            for (const mode of ["recording", "issue-recording"]) {
+            for (const mode of ["recording", "issue-recording", "issue-recording-cancelled", "issue-recording-cancelled-active"]) {
               const { bundle, video } = JSON.parse(readFileSync(`${process.env.RUNNER_TEMP}/bundle-${mode}.json`, "utf8"));
               if (!parseBrowserBundle(bundle)) throw Error(`Chromium ${mode} bundle not accepted`);
               if (!validBrowserRecording(Buffer.from(video, "base64"))) throw Error(`Chromium ${mode} WebM not accepted`);
@@ -129,6 +132,26 @@ jobs:
               -v "$PWD/tests/substrate-protected-playwright-preview.mjs:/tmp/protected-preview.mjs:ro" \
               dev-agent-playwright:protected-preview /tmp/protected-preview.mjs
           done
+      - name: Verify signed Issue preview across both images and PostgreSQL
+        timeout-minutes: 4
+        shell: bash
+        run: |
+          set -euo pipefail
+          postgres=$(docker run -d --rm -p 127.0.0.1::5432 -e POSTGRES_PASSWORD=integration \
+            ghcr.io/linghaosu/dev-agent-postgres@sha256:3138f3b65ca2ed72ecc7ba70f13a83e9afaf201aa27b4a557212153d3f7248b7)
+          trap 'docker stop "$postgres" >/dev/null' EXIT
+          port=$(docker port "$postgres" 5432/tcp)
+          for attempt in {1..60}; do
+            if docker exec "$postgres" pg_isready -h 127.0.0.1 -U postgres >/dev/null; then break; fi
+            if (( attempt == 60 )); then exit 1; fi
+            sleep 1
+          done
+          export TEST_DATABASE_URL="postgresql://postgres:integration@127.0.0.1:${port##*:}/ci_agent_test" ALLOW_TEST_DATABASE_RESET=1
+          pnpm --filter @ci-agent/server prisma:generate
+          pnpm exec vitest run tests/prisma-store.integration.test.ts -t 'real loopback Chromium' --reporter=verbose \
+            | tee "$RUNNER_TEMP/issue-preview.log"
+          grep -F 'Verified Manager interruption marker and production Playwright owner shutdown' "$RUNNER_TEMP/issue-preview.log"
+          grep -F 'Verified live Chromium JPEG via Manager signature' "$RUNNER_TEMP/issue-preview.log"
       - name: Verify the native OAuth tunnel for an approved isolated Issue
         run: pnpm exec tsx fixtures/docker-issue-plan/verify.mts --playwright --native-oauth-connect --cancel-playwright
       - name: Complete an approved isolated Issue with stock native OAuth and Playwright

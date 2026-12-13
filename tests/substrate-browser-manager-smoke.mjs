@@ -14,7 +14,10 @@ import { startPlaywrightTaskSupervisor } from "/opt/ci-agent/playwright-task-sup
 const root = "/run/ci-agent-browser-artifacts";
 const output = "/run/ci-agent-output";
 const { mode } = process.env;
-const approvedIssue = mode === "issue-recording" || mode === "issue-recording-reject";
+const wrongRunner = mode === "issue-recording-cancelled-wrong-run";
+const activeNavigation = mode === "issue-recording-cancelled-active";
+const cancelled = mode === "issue-recording-cancelled" || wrongRunner || activeNavigation;
+const approvedIssue = mode === "issue-recording" || mode === "issue-recording-reject" || cancelled;
 const origin = approvedIssue ? "http://127.0.0.1:4173" : "https://preview.example.test";
 const recordingMode = mode === "recording" || mode === "recording-reject" || approvedIssue;
 const resourceOnly = mode === "resources-only";
@@ -31,6 +34,7 @@ if (approvedIssue) Object.assign(input, {
   outputKind: "approved-issue-implementation", issueIid: 42, baseSha: targetSha,
   approvedPlan: { artifactId: randomUUID(), planHash: "c".repeat(64) },
 });
+if (cancelled) input.supportsBrowserSeal = true;
 if (recordingMode || resourceOnly) {
   input.supportsBrowserRecording = true;
   input.supportsBrowserOperationScreenshots = true;
@@ -43,8 +47,16 @@ const title = approvedIssue ? "Approved Issue loopback app" : "Test card";
 const html = `<h1>${title}</h1><input id="ordinary" style="position:absolute;top:80px;left:32px;width:150px;height:30px;background:red">` +
   '<input id="sensitive" type="password" style="position:absolute;top:140px;left:32px">' +
   '<button style="position:absolute;top:190px;left:32px">Toggle</button>';
-let issuePageRequests = 0;
+let issuePageRequests = 0, navigationStartedAt, navigationClosedAt, recordingReceivedAt;
 const issueApp = approvedIssue ? createServer((request, response) => {
+  if (activeNavigation && request.method === "GET" && request.url === "/stalled-navigation") {
+    navigationStartedAt = performance.now();
+    response.once("close", () => { navigationClosedAt = performance.now(); });
+    response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    response.write("<!doctype html><title>Still loading</title>");
+    issueApp.emit("navigation-pending");
+    return;
+  }
   if (request.method !== "GET" || request.url !== "/private-page") return response.writeHead(404).end();
   issuePageRequests++;
   response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(html);
@@ -54,6 +66,11 @@ const session = await startPlaywrightTaskSupervisor(undefined, {
   permittedOrigins: [origin], chromiumSandbox: false,
   ...(recordingMode && { protectedScreenshotOrigin: origin }),
   testResources: recordingMode || resourceOnly,
+  ...(cancelled && { onRecordingStarted: async () => {
+    const marker = root + "/.recording-started";
+    await writeFile(marker, "", { mode: 0o640, flag: "wx" });
+    await chown(marker, 1000, 1000);
+  } }),
   configureContext: context => context.route("**/*", route => new URL(route.request().url()).origin === origin
     ? approvedIssue ? route.continue() : route.fulfill({ contentType: "text/html", body: html }) : route.abort()),
 });
@@ -71,7 +88,10 @@ async function finishForManager(signal) {
       await delay(25, undefined, { signal });
     }
   }
-  await session.close();
+  const interrupt = await lstat(finalizeRoot + "/interrupt").catch(() => undefined);
+  assert.equal(Boolean(interrupt), cancelled);
+  if (interrupt) assert(interrupt.isFile() && interrupt.uid === 0 && interrupt.size === 0);
+  await session.close({ interrupt: Boolean(interrupt) });
   await writeFile(root + "/.recording-finalized", "", { mode: 0o640 });
   await chown(root + "/.recording-finalized", 1000, 1000);
 }
@@ -125,7 +145,15 @@ try {
   let opened, filled, expected;
   if (!resourceOnly) {
     await cli("start");
+    if (cancelled) await assert.rejects(lstat(root + "/.recording-started"), { code: "ENOENT" });
     opened = JSON.parse(await cli("open", origin + "/private-page"));
+    if (cancelled) {
+      const marker = await lstat(root + "/.recording-started");
+      assert.equal(marker.size, 0);
+      assert.equal(marker.uid, 1000);
+      await chown(root, 1000, 1000);
+      await chmod(root, 0o750);
+    }
     filled = JSON.parse(await cli("fill", "#ordinary", "private-field", "--shot"));
     assert.equal(await cli("text", "h1"), title);
     if (approvedIssue) {
@@ -152,11 +180,16 @@ try {
     await chmod(finalizeRoot, 0o750);
     await writeFile(root + "/.recording-ready", "", { mode: 0o640 });
     await chown(root + "/.recording-ready", 1000, 1000);
-    finalization = finishForManager(AbortSignal.timeout(20_000));
+    if (!wrongRunner) finalization = finishForManager(AbortSignal.timeout(activeNavigation ? 35_000 : 20_000));
+  }
+  if (activeNavigation) {
+    const waiting = once(issueApp, "navigation-pending", { signal: AbortSignal.timeout(8000) });
+    void cli("open", origin + "/stalled-navigation").catch(() => undefined);
+    await waiting;
   }
   const path = review + "/internal/substrate/runs/" + runId;
   const runner = "http://127.0.0.1:8091";
-  let key, receipt, first, terminal, recording, candidateResult, calls = 0;
+  let key, receipt, first, terminal, recording, candidateResult, calls = 0, granted = false, observedStop = false;
   const candidateBundle = Buffer.from("signed fixture candidate bundle");
   const order = [];
   const ok = () => new Response(null, { status: 204 });
@@ -164,15 +197,28 @@ try {
     if (url === review + "/internal/substrate/run/input") return Response.json(input);
     if (url === path + "/manager-key") {
       key = createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: JSON.parse(init.body).publicKey }, format: "jwk" });
-      return ok();
+      return cancelled ? new Response(null, { status: 204, headers: {
+        "x-dev-agent-browser-preview-nonce": "a".repeat(43),
+      } }) : ok();
     }
-    if (url === runner + "/healthz" || init.method === "DELETE") return ok();
+    if (url === runner + "/healthz" || (!cancelled && init.method === "DELETE")) return ok();
     if (url === runner + "/runs/" + runId) {
-      if (init.method === "GET") return Response.json(receipt);
+      if (init.method === "DELETE") {
+        assert(granted && receipt.state === "running");
+        await assert.rejects(lstat(finalizeRoot + "/request"), { code: "ENOENT" });
+        order.push("runner-stop");
+        receipt = { ...receipt, state: "cancelled", ...(wrongRunner && { runId: randomUUID() }) };
+        return new Response(null, { status: 202 });
+      }
+      if (init.method === "GET") {
+        if (cancelled && receipt.state === "cancelled") observedStop = true;
+        return Response.json(receipt);
+      }
       if (calls++ === 0 || mode === "timeout") return new Response(null, { status: 425 });
       const { prompt, implementation } = JSON.parse(init.body);
       assert.equal(implementation, approvedIssue ? true : undefined);
-      receipt = { runId, targetSha, state: "exited", exitCode: 0, promptDigest: createHash("sha256").update(prompt).digest("hex") };
+      receipt = { runId, targetSha, state: cancelled ? "running" : "exited", exitCode: 0, promptDigest: createHash("sha256").update(prompt).digest("hex") };
+      if (cancelled) { receipt.implementation = true; return ok(); }
       if (approvedIssue) {
         receipt.implementation = true;
         receipt.candidate = { candidateSha: "d".repeat(40), candidateTree: "e".repeat(40),
@@ -194,6 +240,14 @@ try {
     if (init.method !== "PUT" || !verify(null, signed, key, Buffer.from(signature, "base64url"))) {
       return new Response(null, { status: 403 });
     }
+    if (kind === "browser-seal" && cancelled) {
+      assert.deepEqual(JSON.parse(init.body), { targetSha, started: true });
+      if (receipt?.state !== "running" || !await lstat(finalizeRoot + "/preview-request").catch(() => undefined)) return ok();
+      if (activeNavigation) assert.equal(navigationClosedAt, undefined);
+      granted = true;
+      order.push(kind);
+      return new Response(null, { status: 202, headers: { "x-dev-agent-browser-seal-ms": "29000" } });
+    }
     order.push(kind);
     if (url === path + "/result") {
       terminal = JSON.parse(init.body);
@@ -207,6 +261,7 @@ try {
       assert.equal(init.headers["content-type"], "video/webm");
       assert(Buffer.isBuffer(init.body));
       recording = init.body;
+      recordingReceivedAt = performance.now();
       return mode === "recording-reject" ? new Response(null, { status: 413 }) : ok();
     }
     if (url !== path + "/browser-artifacts") return new Response(null, { status: 400 });
@@ -220,6 +275,7 @@ try {
   };
   await import("/opt/review/manager.mjs");
   await finalization;
+  if (cancelled) await assert.rejects(lstat(finalizeRoot + "/preview-request"), { code: "ENOENT" });
   if (mode === "timeout") {
     assert.equal(receipt, undefined);
     assert.deepEqual(order, ["result"]);
@@ -252,13 +308,34 @@ try {
       [["Temporary item", true], ["预览测试 1", false]]);
     assert.doesNotMatch(first.body, /private-data|Not registered/);
     process.stdout.write(first.body);
+  } else if (wrongRunner) {
+    assert(granted && observedStop);
+    assert.deepEqual(order, ["browser-seal", "runner-stop"]);
+    assert.equal(terminal, undefined);
+    assert.equal(candidateResult, undefined);
+    assert.equal(recording, undefined);
+    await assert.rejects(lstat(finalizeRoot + "/request"), { code: "ENOENT" });
   } else if (recordingMode) {
-    assert.deepEqual(order, ["browser-artifacts", "browser-artifacts", "browser-recording", approvedIssue ? "git-candidate" : "result"]);
-    if (approvedIssue) {
+    const media = ["browser-artifacts", "browser-artifacts", "browser-recording"];
+    if (cancelled) {
+      assert(granted && observedStop);
+      assert.deepEqual(order, ["browser-seal", "runner-stop", ...media]);
+      assert.equal(terminal, undefined);
+      assert.equal(candidateResult, undefined);
+      if (activeNavigation) {
+        assert(navigationStartedAt !== undefined && navigationClosedAt !== undefined && recordingReceivedAt !== undefined);
+        // This response never completes on its own. In the normal 15 s browser
+        // action budget, waiting for navigation would consume the seal window.
+        assert(recordingReceivedAt - navigationStartedAt < 12_000,
+          `Recording upload waited for stalled navigation: ${Math.round(recordingReceivedAt - navigationStartedAt)} ms`);
+        assert(navigationClosedAt <= recordingReceivedAt);
+      }
+    } else assert.deepEqual(order, [...media, approvedIssue ? "git-candidate" : "result"]);
+    if (approvedIssue && !cancelled) {
       assert.equal(terminal, undefined);
       assert.equal(candidateResult.bundleSha256, receipt.candidate.bundleSha256);
       assert.equal(candidateResult.bundle, candidateBundle.toString("base64url"));
-    } else assert.equal(terminal.status, "completed");
+    } else if (!cancelled) assert.equal(terminal.status, "completed");
     const bundle = JSON.parse(first.body);
     assert.equal(bundle.version, 2);
     assert.equal(bundle.recording.bytes, recording.length);

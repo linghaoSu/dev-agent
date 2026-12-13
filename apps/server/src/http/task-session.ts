@@ -111,7 +111,7 @@ export function registerTaskSessionRoutes(fastify: FastifyInstance, {
       if (!userAuth.enabled) return options ? sessions.attach(taskId, query.token ?? "", socket, options)
         : sessions.attach(taskId, query.token ?? "", socket);
       let user = oauthUserFromRequest(request);
-      const allowFixedFallback = Boolean(user && !query.token);
+      const browserOAuth = Boolean(user && !query.token);
       if (!user && query.token) {
         const userId = await sessions.consumeCliToken(taskId, query.token);
         if (userId) user = await userAuth.authenticateUserId(userId);
@@ -121,8 +121,8 @@ export function registerTaskSessionRoutes(fastify: FastifyInstance, {
         return socket.close(4404, "No active session");
       }
       return options ? sessions.attach(taskId, user, socket, { ...options,
-        ...(allowFixedFallback ? { allowFixedFallback } : {}),
-        ...(allowFixedFallback && dockerLiveQuestionWorker ? { advertiseDockerTurnConfirmation: true } : {}) })
+        ...(browserOAuth ? { browserOAuth } : {}),
+        ...(browserOAuth && dockerLiveQuestionWorker ? { advertiseDockerTurnConfirmation: true } : {}) })
         : sessions.attach(taskId, user, socket);
     })().catch(() => socket.close(1011, "Session attach failed"));
   });

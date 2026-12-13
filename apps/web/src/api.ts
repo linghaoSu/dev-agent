@@ -167,6 +167,7 @@ export interface TaskDetail {
   tokenUsageBaseline?: AgentTokenUsageBaseline;
   subagentThreads?: CodexSubagentThread[];
   browserArtifacts?: BrowserArtifactsPreview;
+  browserRecordingPending?: true;
   browserPreviewUrl?: string;
   browserPreviewStatus?: "pending" | "ready";
   session?: {

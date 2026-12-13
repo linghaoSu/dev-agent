@@ -1340,10 +1340,7 @@ describePrisma("Substrate approved MR implementation stage", () => {
   });
 });
 
-describePrisma("Substrate approved Issue implementation stage", () => {
-  it.each(["off", "enabled", "not-started", "cancelled", "expired", "changed-owner"])(
-    "binds the exact Issue approval and owner with browser mode=%s", async mode => {
-    const browser = mode !== "off";
+async function prepareIssueStage(browser: boolean) {
     const db = await freshPrismaClient();
     const tasks = new PrismaTaskStore(db);
     const browserRoot = await mkdtemp(path.join(tmpdir(), "approved-issue-recording-"));
@@ -1382,6 +1379,33 @@ describePrisma("Substrate approved Issue implementation stage", () => {
     await runs.reserve({ actor, runId: task.id, taskId: task.id, targetSha: headSha, planHash, templateVersion: "test",
       actorTemplate: { atespace: "ci", name: "review-template" } });
     await runs.compareAndSet(task.id, 0, { state: "running", actorUid: actor.uid });
+    return { db, tasks, receipts, project, issue, approvalActor, headSha, planHash, plan, approvedPlan, payload, task, input, actor, browserRoot };
+}
+
+describePrisma("Substrate signed Issue preview", () => {
+  it.runIf(process.env.GITHUB_ACTIONS && process.env.ISSUE_PLAN_PLAYBACK_IMAGE)(
+    "streams a real loopback Chromium frame across the two release images", async () => {
+    const { db, tasks, task, actor, receipts, browserRoot } = await prepareIssueStage(true);
+    const { headers, verify } = await signedReviewActor(actor);
+    const preview = createNativePlaywrightPreview(receipts.browserPreviewBinding.bind(receipts));
+    const receiver = Fastify();
+    registerSubstrateReviewIntake(receiver, receipts, verify, preview);
+    onTestFinished(() => receiver.close());
+    const { exerciseIssuePreview } = await import("./helpers/issue-preview/hosted.ts");
+    await exerciseIssuePreview(tasks, task.id, receiver, headers.authorization, preview, browserRoot);
+    const [stored] = await db.$queryRaw<{ empty: boolean }[]>`SELECT "gitCandidate" IS NULL AND result IS NULL AS empty
+      FROM "SubstrateReviewReceipt" WHERE "taskId" = ${task.id}`;
+    expect(stored.empty).toBe(true);
+    expect(await receipts.authorizeBrowserRecording(task.id, actor)).toBeUndefined();
+  }, 85_000);
+});
+
+describePrisma("Substrate approved Issue implementation stage", () => {
+  it.each(["off", "enabled", "not-started", "cancelled", "expired", "changed-owner"])(
+    "binds the exact Issue approval and owner with browser mode=%s", async mode => {
+    const browser = mode !== "off";
+    const { db, tasks, receipts, project, issue, approvalActor, headSha, planHash, plan, approvedPlan, payload, task, input, actor } =
+      await prepareIssueStage(browser);
     const manager = generateKeyPairSync("ed25519");
     const { headers, verify } = await signedReviewActor(actor);
     const preview = createNativePlaywrightPreview(receipts.browserPreviewBinding.bind(receipts));
@@ -1449,6 +1473,7 @@ describePrisma("Substrate approved Issue implementation stage", () => {
       expect(cancelled?.status).toBe("CANCELLED");
       expect(cancelled?.runOwner).toBeUndefined();
       expect(cancelled?.runClaimUntil).toBeUndefined();
+      expect(await tasks.isBrowserRecordingPending(task.id)).toBe(mode === "cancelled" || mode === "expired");
       const cleanup = vi.fn(async () => undefined);
       const sweep = () => createSubstrateActorSweep(db, { cleanup }, "ci", vi.fn())(new AbortController().signal);
       if (mode === "not-started" || mode === "changed-owner") {
@@ -1466,6 +1491,7 @@ describePrisma("Substrate approved Issue implementation stage", () => {
       expect(cleanup).not.toHaveBeenCalled();
       expect(await receipts.input(actor, task.id)).toBeUndefined();
       expect(await receipts.browserPreviewBinding(task.id, actor)).toBeUndefined();
+      expect(await liveFrame()).toBeUndefined();
       expect(await receipts.codexModelState(actor, project)).toBeUndefined();
       const rejected = candidate("cancelled");
       expect(await receipts.recordGitCandidate(task.id, actor, rejected, proof(rejected))).toBe("missing");
@@ -1482,6 +1508,7 @@ describePrisma("Substrate approved Issue implementation stage", () => {
       }
       expect((await pulse()).statusCode).toBe(404);
       expect(await receipts.authorizeBrowserRecording(task.id, actor)).toBeUndefined();
+      expect(await tasks.isBrowserRecordingPending(task.id)).toBe(false);
       // Recover after restart without relying on the minute sweep or the old browser setting.
       const restarted = createSubstrateActorReaper(db, { cleanup }, "ci", vi.fn());
       restarted.watchSeals();

@@ -34,11 +34,12 @@ export class SubstrateSessionModelStore {
       if (!opening) return false;
       const authorizedUntil = new Date(Math.min(input.authorizedUntil.getTime(), opening.expiresAt.getTime()));
       if (!(authorizedUntil > opening.now)) return false;
-      const existing = await tx.substrateSessionModel.findUnique({ where: { sessionId: input.sessionId } });
+      const existing = await tx.substrateSessionModel.findUnique({ where: { sessionId: input.sessionId },
+        select: { taskId: true, targetSha: true, gitlabUserId: true, credentialId: true, model: true, effort: true } });
       const pin = { taskId: input.taskId, targetSha: input.targetSha, gitlabUserId: input.gitlabUserId,
         credentialId: input.credentialId, model: input.model, effort: input.effort ?? null };
       if (existing && Object.entries(pin).some(([key, value]) => existing[key as keyof typeof pin] !== value)) return false;
-      await tx.substrateSessionModel.upsert({ where: { sessionId: input.sessionId },
+      await tx.substrateSessionModel.upsert({ select: { sessionId: true }, where: { sessionId: input.sessionId },
         update: { authorizedUntil }, create: { sessionId: input.sessionId, ...pin, authorizedUntil } });
       return true;
     });
@@ -46,7 +47,8 @@ export class SubstrateSessionModelStore {
 
   async active(actor: SubstrateActorIdentity): Promise<ActiveSessionModel | undefined> {
     const [binding] = await this.db.$queryRaw<ActiveSessionModel[]>(Prisma.sql`
-      SELECT model.*, run."sessionBootId" AS "bootId"
+      SELECT model."sessionId", model."taskId", model."targetSha", model."gitlabUserId", model."credentialId",
+        model.model, model.effort, model."authorizedUntil", run."sessionBootId" AS "bootId"
       FROM "SubstrateActorRun" AS run
       JOIN "SubstrateSessionModel" AS model ON model."sessionId" = run."sessionId" AND model."taskId" = run."taskId"
         AND model."targetSha" = run."targetSha"

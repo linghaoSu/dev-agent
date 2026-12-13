@@ -4,7 +4,7 @@ import { z } from "zod";
 
 const uuid = z.string().uuid().refine(value => value !== "00000000-0000-0000-0000-000000000000");
 const positive = z.number().int().safe().positive();
-const scope = z.object({
+export const sessionTurnScope = z.object({
   taskId: uuid, sessionId: uuid, openedAt: z.string().datetime(), gitlabUserId: positive,
   actorUid: uuid, bootId: uuid, runOwner: uuid, credentialId: z.string().min(1),
   projectId: positive, mergeRequestIid: positive, generation: positive,
@@ -12,7 +12,7 @@ const scope = z.object({
   expiresAt: positive, authorizedUntil: positive,
 }).strict();
 
-type Scope = z.infer<typeof scope>;
+type Scope = z.infer<typeof sessionTurnScope>;
 type Preview = { text: string; answer: string };
 type Selection = { threadId: string; turnId: string; preview: Preview };
 export type SessionTurnApproval = {
@@ -31,7 +31,9 @@ interface SelectionDependencies {
   read(signal: AbortSignal, expectedTurnId?: string): Promise<Selection | undefined>;
   redact(text: string): string;
   /** Atomically recheck the live scope and deadline. Never store message text. */
-  reserve(pin: SessionTurnApproval, signal: AbortSignal): Promise<boolean>;
+  reserve(pin: SessionTurnApproval, signal: AbortSignal, replaceUnboundId?: string): Promise<boolean>;
+  /** Drop this exact reservation if no canonical note has claimed it. */
+  abandon(sessionId: string, approvalId: string): Promise<boolean>;
 }
 
 export function sessionTurnDigest(turn: Selection) {
@@ -45,9 +47,16 @@ export function createSessionTurnSelection(deps: SelectionDependencies) {
   let pending = false;
   let selected: { nonce: string; pin: SessionTurnApproval } | undefined;
 
+  let granted: Pick<SessionTurnApproval, "binding" | "approvalId"> | undefined;
+  deps.lifetime.addEventListener("abort", () => {
+    selected = undefined;
+    if (granted) void deps.abandon(granted.binding.sessionId, granted.approvalId).catch(() => {});
+    granted = undefined;
+  }, { once: true });
+
   async function authorized(signal: AbortSignal) {
     signal.throwIfAborted();
-    const parsed = scope.safeParse(await deps.authorize(signal));
+    const parsed = sessionTurnScope.safeParse(await deps.authorize(signal));
     signal.throwIfAborted();
     if (parsed.success && Math.min(parsed.data.expiresAt, parsed.data.authorizedUntil) > Date.now()) return parsed.data;
   }
@@ -96,8 +105,26 @@ export function createSessionTurnSelection(deps: SelectionDependencies) {
         const projection = await project(signal, before);
         if (!projection || projection.turnId !== before.turnId || projection.threadId !== before.threadId ||
             projection.digest !== before.digest || signal.aborted || before.confirmBefore <= Date.now()) return;
-        if (await deps.reserve(structuredClone(before), signal) && isDeepStrictEqual(projection.binding, await authorized(signal)) &&
-            !signal.aborted && before.confirmBefore > Date.now()) return before.approvalId;
+        // Also withdraw on an ambiguous commit response. The exact UUID can
+        // only release this attachment's unbound reservation.
+        let withdraw = true;
+        try {
+          // A browser may miss the previous confirmation on this attachment.
+          // Only an explicit new preview, confirmation and fresh scope check
+          // can replace that exact unclaimed UUID.
+          const replace = granted && isDeepStrictEqual(granted.binding, before.binding) ? granted.approvalId : undefined;
+          if (!await deps.reserve(structuredClone(before), signal, replace)) {
+            withdraw = false;
+            return;
+          }
+          if (!isDeepStrictEqual(projection.binding, await authorized(signal)) || signal.aborted ||
+              before.confirmBefore <= Date.now()) return;
+          granted = { binding: before.binding, approvalId: before.approvalId };
+          withdraw = false;
+          return before.approvalId;
+        } finally {
+          if (withdraw) await deps.abandon(before.binding.sessionId, before.approvalId);
+        }
       } catch { return; }
       finally { pending = false; }
     },
