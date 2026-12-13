@@ -1,62 +1,51 @@
-import { useEffect, useState } from "react";
+import { Plus } from "lucide-react";
+import { useContext, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { ProjectConnectSection } from "../../components/ProjectConnectSection.tsx";
+import { focusSettingsSection, ScopeSections } from "../../components/ScopeSections.tsx";
 import { TargetPicker } from "../../components/TargetPicker.tsx";
+import { ProjectStarsContext } from "../../use-project-stars.ts";
 import { scopeSettingsLink } from "./scope-links.ts";
+
+function openConnection() {
+  focusSettingsSection("project-connection");
+  document.querySelector<HTMLInputElement>("#project-connection .repo-pattern:enabled")?.focus({ preventScroll: true });
+}
 
 export function ProjectManagement({ gitlabUserId, skillRegistryEnabled }: { gitlabUserId?: number; skillRegistryEnabled: boolean }) {
   const [repoSummary, setRepoSummary] = useState("");
+  const stars = useContext(ProjectStarsContext);
   const { hash, state } = useLocation();
   const [params] = useSearchParams();
   const navigate = useNavigate();
-  const binding = skillRegistryEnabled && hash === "#skill-binding";
+  const binding = skillRegistryEnabled && (hash === "#skill-binding" || (!hash && !!params.get("slot")?.trim()));
+  const targetHash = binding ? "#skill-binding" : hash === "#ignore-rules" || hash === "#credentials" ? hash : "";
 
-  useEffect(() => {
-    if (hash === "#project-connection") document.getElementById("project-connection")?.scrollIntoView();
-  }, [hash]);
-
-  return (
-    <div className="settings-view">
-      <div className="set-group">
-        <div className="set-group-head">
-          <h2>管理项目与群组</h2>
-          <span>以你的 GitLab 身份操作，需要目标项目或群组的 Developer 及以上权限。</span>
+  return <article className="settings-view project-management">
+    <header><h2>项目与群组</h2>
+      <p>{binding ? "选择要绑定技能的项目或群组。确认并保存后生效。" : "选择你拥有 Developer 及以上权限的项目或群组，查看和管理设置。"}</p>
+    </header>
+    <ScopeSections scope="directory" skills={false}>
+      <section id="scope-directory" aria-labelledby="directory-title">
+        <header><h3 id="directory-title">切换范围</h3>
+          <button className="scope-action" type="button" onClick={openConnection}>
+            <Plus size={15} aria-hidden="true" />接入项目
+          </button>
+        </header>
+        {stars?.error && <p role="alert">{stars.error}</p>}
+        {/* Returning here remounts the picker and reads current counts, including unbinds. */}
+        <TargetPicker value={null} directory onChange={(_, item) => {
+          navigate(scopeSettingsLink(item, binding ? params : undefined, targetHash), {
+            state: state ?? { settingsReturn: { pathname: "/projects/manage" } },
+          });
+        }} />
+      </section>
+      <section id="project-connection" aria-labelledby="connection-title">
+        <header><h3 id="connection-title">仓库接入</h3><span>{repoSummary}</span></header>
+        <div className="repo-section">
+          <ProjectConnectSection onSummary={setRepoSummary} {...(gitlabUserId !== undefined ? { gitlabUserId } : {})} />
         </div>
-        <section className="settings-section">
-          <div className="settings-label">
-            <h3>选择范围</h3>
-            <p>{binding ? "选择要绑定技能的项目或群组。" : "选择项目或群组，查看该范围的设置。"}</p>
-          </div>
-          <div className="settings-card">
-            {/* Returning here remounts the picker and reads current counts, including unbinds. */}
-            <TargetPicker value={null} onChange={(_, item) => {
-              navigate(scopeSettingsLink(item, binding ? params : undefined, binding ? hash : ""), {
-                state: state ?? { settingsReturn: { pathname: "/projects/manage" } },
-              });
-            }} />
-          </div>
-        </section>
-      </div>
-
-      <div className="set-group" id="project-connection">
-        <div className="set-group-head">
-          <h2>仓库接入</h2>
-          <span>
-            以你的 GitLab 身份操作，只对你拥有 Maintainer / Owner 权限的项目生效 · 不依赖 <span className="mono">AGENT_AUTH_MANAGER_USERS</span> 白名单
-          </span>
-          {repoSummary ? <span className="gh-meta">{repoSummary}</span> : null}
-        </div>
-
-        <section className="settings-section">
-          <div className="settings-label">
-            <h3>GitLab 仓库接入</h3>
-            <p>为项目添加机器人（Developer）并创建或修复 Webhook。通配符只用于本次筛选，不会保存；新建的仓库不会自动接入。</p>
-          </div>
-          <div className="repo-section">
-            <ProjectConnectSection onSummary={setRepoSummary} {...(gitlabUserId !== undefined ? { gitlabUserId } : {})} />
-          </div>
-        </section>
-      </div>
-    </div>
-  );
+      </section>
+    </ScopeSections>
+  </article>;
 }

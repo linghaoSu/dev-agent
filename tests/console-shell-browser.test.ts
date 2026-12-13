@@ -6,6 +6,7 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { expect, it } from "vitest";
+import { managementFixture } from "./helpers/project-management-fixture.ts";
 import { runtimeFixture } from "./helpers/system-runtime-fixture.ts";
 import { captureConsoleVisual, consoleVisualChromeArgs } from "./helpers/console-visual-capture.ts";
 
@@ -65,10 +66,16 @@ const responses = {
   "/api/skills/v1/sources": { sources: [] },
 };
 ${runtimeFixture}
+${managementFixture}
 window.fetch = (input, options) => {
   const url = new URL(input, location.origin);
   const pathname = url.pathname;
   if (!pathname.startsWith("/api/")) return networkFetch(input, options);
+  if (managementEntry) {
+    const data = managementApi(url, options);
+    if (data instanceof Response) return Promise.resolve(data);
+    if (data) return Promise.resolve(Response.json(data));
+  }
   if (location.pathname === "/settings/system") {
     const systemResponse = runtimeResponse(pathname, options);
     if (systemResponse) return Promise.resolve(systemResponse);
@@ -116,6 +123,11 @@ const keyEscape = (control) => control.dispatchEvent(new KeyboardEvent("keydown"
 
 async function runFixture() {
 try {
+  if (managementEntry) {
+    await checkManagement();
+    await fetch("/receipt", { method: "POST", body: JSON.stringify({ manager }) });
+    return;
+  }
   if (pathname() === "/settings/credentials") {
     await waitFor(() => navLink("/settings/credentials")?.getAttribute("aria-current") === "page", "Direct credentials link did not open settings");
     check(returnLink().getAttribute("href") === "/tasks", "Direct links should return to Tasks");
@@ -236,7 +248,7 @@ try {
     projectSettings.click();
     await waitFor(() => pathname() === "/projects/manage" && document.querySelector('[aria-label="绑定范围类型"]'),
       "Project and group settings did not open from Projects");
-    const group = [...document.querySelectorAll('[aria-label="绑定范围类型"] button')].find(button => button.textContent === "group");
+    const group = [...document.querySelectorAll('[aria-label="绑定范围类型"] button')].find(button => button.textContent === "群组");
     group.click();
     await waitFor(() => group.getAttribute("aria-pressed") === "true", "The group scope is no longer selectable");
     await capture("desktop-project-settings-light");
@@ -313,6 +325,7 @@ await runFixture();
 it.skipIf(!chrome).each([
   ["/tasks?scope=all&filter=failed#queue", false],
   ["/settings/credentials", false],
+  ["/settings/project?label=untrusted&slot=review&skill=example%3Acheck", false],
   ["/skills", true],
   ["/skills?credentials-lifecycle=1", true],
   ["/sources", true],
@@ -483,7 +496,7 @@ it.skipIf(!chrome).each([
     "--headless", "--no-sandbox", "--disable-dev-shm-usage",
     // CDP releases the viewport after each capture. Keep the manager's section
     // navigation on the desktop scroller between the Runner and Worker frames.
-    entry === "/skills" ? "--window-size=1440,900" : "--window-size=800,1024", ...consoleVisualChromeArgs,
+    entry === "/skills" || entry.startsWith("/settings/project?") ? "--window-size=1440,900" : "--window-size=800,1024", ...consoleVisualChromeArgs,
     `--user-data-dir=${profile}`, origin + entry,
   ], { stdio: "ignore" });
   const closed = once(child, "close");
