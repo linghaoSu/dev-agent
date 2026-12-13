@@ -25,7 +25,7 @@ function usageDiagnostics(lines: string[]) {
   return diagnostics.map(({ msg, reason }) => ({ msg, reason }));
 }
 
-async function gateway(options: { isActive?: () => Promise<boolean>; fetch?: typeof fetch; recordUsage?: (usage: ReviewModelUsage) => Promise<void> } = {}) {
+async function gateway(options: { lane?: "session"; isActive?: () => Promise<boolean>; fetch?: typeof fetch; recordUsage?: (usage: ReviewModelUsage) => Promise<void> } = {}) {
   const lines: string[] = [];
   const app = Fastify({ logger: { level: "warn", stream: { write(line: string) { lines.push(line); } } } });
   const authorize = vi.fn(async (token: string) => token === actorToken ? {
@@ -35,9 +35,9 @@ async function gateway(options: { isActive?: () => Promise<boolean>; fetch?: typ
   const upstream = vi.fn<typeof fetch>(options.fetch ?? (async () => new Response("data: completed\n\n", {
     headers: { "content-type": "text/event-stream" },
   })));
-  await registerSubstrateCodexGateway(app, { authorize, modelUpstream: { fetch: upstream } });
+  await registerSubstrateCodexGateway(app, { lane: options.lane, authorize, modelUpstream: { fetch: upstream } });
   const post = (payload: Record<string, unknown>, token = actorToken) => app.inject({
-    method: "POST", url: `${SUBSTRATE_CODEX_GATEWAY_BASE_PATH}/responses`,
+    method: "POST", url: options.lane ? "/internal/substrate/session/model/v1/responses" : `${SUBSTRATE_CODEX_GATEWAY_BASE_PATH}/responses`,
     headers: { authorization: `Bearer ${token}`, accept: "text/event-stream", "chatgpt-account-id": "injected", "x-api-key": "injected" },
     payload,
   });
@@ -218,4 +218,69 @@ it("stops pending gateway admission on server close and never calls a model", as
   await app.close();
   expect(await response).toBe(401);
   expect(upstream).not.toHaveBeenCalled();
+});
+
+describe("native review usage for streamed Responses with a generic media type", () => {
+  const response = {
+    id: "resp_1", status: "completed",
+    usage: { input_tokens: 17, output_tokens: 3, total_tokens: 20, input_tokens_details: { cached_tokens: 4 } },
+  };
+  const data = JSON.stringify({ type: "response.completed", response });
+  const terminal = `data: ${data}\r\n\r\n`;
+
+  it.each([undefined, "text/plain; charset=utf-8", "application/octet-stream", "Text/Event-Stream; charset=UTF-8"])(
+    "relays original bytes and accepts only a complete upstream terminal frame (%s)", async contentType => {
+      const recordUsage = vi.fn(async () => undefined);
+      const wire = ': keepalive\r\n\r\ndata: {"type":"response.created"}\r\n\r\nevent: response.completed\r\n' + terminal + "data: [DONE]\n\n";
+      const bytes = new TextEncoder().encode(wire);
+      const { app, post, lines, upstream } = await gateway({
+        recordUsage,
+        fetch: async () => new Response(new ReadableStream<Uint8Array>({
+          start(controller) {
+            for (let i = 0; i < bytes.length; i += 3) controller.enqueue(bytes.slice(i, i + 3));
+            controller.close();
+          },
+        }), { headers: contentType ? { "content-type": contentType } : {} }),
+      });
+      try {
+        const result = await post({ model, stream: true, usage: { input_tokens: 999 } });
+        expect(result.statusCode).toBe(200);
+        expect(result.body).toBe(wire);
+        expect(upstream.mock.calls[0]?.[1]?.redirect).toBe("error");
+        expect(recordUsage.mock.calls).toEqual([[{
+          responseId: response.id, inputTokens: 17, outputTokens: 3, totalTokens: 20, cachedInputTokens: 4,
+        }]]);
+        expect(usageDiagnostics(lines)).toEqual([]);
+      } finally { await app.close(); }
+    },
+  );
+
+  it.each([
+    { label: "not streaming", stream: false },
+    { label: "string flag", stream: "true" },
+    { label: "session", lane: "session" as const },
+    { label: "HTML", mime: "text/html" },
+    { label: "embedded text", wire: "private-data\n\n" + terminal },
+    { label: "prefixed error", wire: "data: {\"error\":\"private-data\"}\n\n" + terminal },
+    { label: "JSON without SSE", wire: JSON.stringify(response) },
+    { label: "terminated stream", wire: "data: [DONE]\n\n" + terminal },
+    { label: "untrusted mismatch", wire: "event: response.created\n" + terminal },
+    { label: "open frame", wire: terminal.trimEnd() },
+    { label: "unknown ID", wire: terminal.replace("resp_1", "private-data") },
+    { label: "invalid total", wire: terminal.replace('"total_tokens":20', '"total_tokens":99') },
+    { label: "error response", status: 500 },
+  ])("skips $label", async ({ stream = true, lane, mime = "text/plain", wire = terminal, status = 200 }) => {
+    const recordUsage = vi.fn(async () => undefined);
+    const { app, post, lines } = await gateway({
+      lane, recordUsage,
+      fetch: async () => new Response(wire, { status, headers: { "content-type": mime } }),
+    });
+    try {
+      const result = await post({ model, stream, usage: response.usage });
+      expect(result.statusCode).toBe(status);
+      if (status === 200) expect(result.body).toBe(wire);
+      expect(recordUsage).not.toHaveBeenCalled();
+      expect(usageDiagnostics(lines).length).toBeLessThanOrEqual(1);
+    } finally { await app.close(); }
+  });
 });

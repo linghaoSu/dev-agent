@@ -27,11 +27,13 @@ function tokens(value: unknown): number | undefined {
 export type ReviewUsageMiss = "no_terminal" | "invalid_json" | "invalid_response" | "response_id_missing" | "response_id_format"
   | "usage_missing" | "token_counts" | "total_mismatch" | "frame_limit";
 
-function modelUsage(text: string, sse: boolean): ReviewModelUsage | ReviewUsageMiss | undefined {
+function modelUsage(text: string, sse: boolean, expectedEvent?: string): ReviewModelUsage | ReviewUsageMiss | undefined {
   let parsed: unknown;
   try { parsed = JSON.parse(text); } catch { return sse && text === "[DONE]" ? undefined : "invalid_json"; }
   const payload = record(parsed);
   if (!payload) return "invalid_response";
+  if (expectedEvent !== undefined && (typeof payload.type !== "string" || !payload.type.startsWith("response.")
+    || (expectedEvent && expectedEvent !== payload.type))) return "invalid_response";
   if (sse && (typeof payload.type !== "string" || !terminalEvents.has(payload.type))) return;
   const result = sse ? record(payload.response) : payload;
   if (!result) return "invalid_response";
@@ -52,7 +54,7 @@ function modelUsage(text: string, sse: boolean): ReviewModelUsage | ReviewUsageM
 
 /** Observe only provider-terminal usage; relay every original response byte. */
 export function observeReviewModelUsage<T extends Uint8Array>(
-  sse: boolean,
+  sse: boolean | "strict-sse",
   recordUsage: (usage: ReviewModelUsage) => Promise<void>,
   onMiss?: (reason: ReviewUsageMiss) => void,
 ) {
@@ -61,15 +63,21 @@ export function observeReviewModelUsage<T extends Uint8Array>(
   let skipFrame = false;
   let firstMiss: ReviewUsageMiss | undefined;
   let observed = false;
-  const accept = async (text: string) => {
-    const usage = modelUsage(text, sse);
-    if (typeof usage === "string") firstMiss ??= usage;
+  let stopped = false;
+  const reject = (reason: ReviewUsageMiss) => {
+    firstMiss ??= reason;
+    if (sse === "strict-sse") stopped = true;
+  };
+  const accept = async (text: string, event?: string) => {
+    const usage = modelUsage(text, Boolean(sse), event);
+    if (typeof usage === "string") reject(usage);
     else if (usage) {
       observed = true;
       await recordUsage(usage);
     }
   };
   const ingest = async (text: string, flush = false) => {
+    if (stopped) return;
     const bufferedLength = buffer.length;
     buffer += text;
     if (sse) {
@@ -80,16 +88,25 @@ export function observeReviewModelUsage<T extends Uint8Array>(
         const end = delimiter.index;
         if (!skipFrame && end - offset <= MAX_FRAME_LENGTH) {
           const frame = buffer.slice(offset, end);
-          const data = frame.split(/\r?\n/u).flatMap(line => line.startsWith("data:") ? [line.slice(5).replace(/^ /u, "")] : []).join("\n");
-          if (data) await accept(data);
-        } else firstMiss ??= "frame_limit";
+          const lines = frame.split(/\r?\n/u);
+          const data = lines.flatMap(line => line.startsWith("data:") ? [line.slice(5).replace(/^ /u, "")] : []).join("\n");
+          if (sse === "strict-sse" && frame) {
+            // Reject the whole fallback stream on an invalid frame: never search
+            // arbitrary text, HTML or an error message for a later data: fragment.
+            const events = lines.filter(line => line.startsWith("event:"));
+            if (events.length > 1 || lines.some(line => !/^(?:data:|event:|id:|retry:\s*\d+$|:)/u.test(line))) return reject("invalid_response");
+            if (data === "[DONE]") { stopped = true; return; }
+            if (data) await accept(data, events[0]?.slice(6).trim() ?? "");
+          } else if (data) await accept(data);
+        } else reject("frame_limit");
+        if (stopped) return;
         skipFrame = false;
         offset = end + delimiter[0].length;
       }
       if (offset) buffer = buffer.slice(offset);
     }
     if (buffer.length > MAX_FRAME_LENGTH) {
-      firstMiss ??= "frame_limit";
+      reject("frame_limit");
       skipFrame = true;
       buffer = sse ? buffer.slice(-3) : "";
     }

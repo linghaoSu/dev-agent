@@ -491,6 +491,8 @@ type CodexResponsesAuthorization = {
   nativeOAuth?: NativeCodexModelAuthorization;
 };
 
+const nativeCodexResponses = "https://chatgpt.com/backend-api/codex/responses";
+
 function forwardCodexResponses(request: FastifyRequest, reply: FastifyReply, fetcher: GatewayFetcher,
   entry: CodexResponsesAuthorization, body: Uint8Array<ArrayBuffer>, lease?: AbortSignal) {
   const headers: Record<string, string> = { authorization: `Bearer ${entry.bearer}`, "content-type": "application/json" };
@@ -505,7 +507,7 @@ function forwardCodexResponses(request: FastifyRequest, reply: FastifyReply, fet
       if (value) headers[name] = value;
     }
   }
-  const endpoint = entry.nativeOAuth ? "https://chatgpt.com/backend-api/codex/responses" : "https://api.openai.com/v1/responses";
+  const endpoint = entry.nativeOAuth ? nativeCodexResponses : "https://api.openai.com/v1/responses";
   return forwardPassthrough(reply, fetcher, endpoint, headers, body, upstreamErrorRedactor(entry.bearer, entry.presented), "openai", lease);
 }
 
@@ -568,18 +570,25 @@ export async function registerSubstrateCodexGateway(fastify: FastifyInstance, de
       const { authorization, recordUsage } = entry.lease;
       const observeUpstream: GatewayFetcher = async (url, init) => {
         const response = await fetcher(url, init);
-        const contentType = response.headers.get("content-type")?.split(";", 1)[0]?.trim();
         if (!response.ok) return response;
+        const media = response.headers.get("content-type")?.split(";", 1)[0]?.trim();
+        const review = !deps.lane && url === nativeCodexResponses;
+        const contentType = review ? media?.toLowerCase() : media;
+        // A generic upstream media type is not evidence of a stream. Only the bound
+        // native review can opt into inspecting a strictly framed Responses stream.
+        const checkFrames = review &&
+          (body as { stream?: unknown }).stream === true &&
+          (!contentType || contentType === "application/octet-stream" || contentType === "text/plain");
         // Only fixed categories, even for an unexpected provider response. No request bindings.
         const miss = (reason: ReviewUsageMiss | "unbound" | "empty_body" | "content_type") =>
           fastify.log.warn({ reason }, "Native Codex review usage not observed");
         if (!response.body || !recordUsage ||
-          (contentType !== "text/event-stream" && contentType !== "application/json")) {
+          (!checkFrames && contentType !== "text/event-stream" && contentType !== "application/json")) {
           if (!deps.lane) miss(!recordUsage ? "unbound" : !response.body ? "empty_body" : "content_type");
           return response;
         }
         let writeFailed = false;
-        const observed = response.body.pipeThrough(observeReviewModelUsage(contentType === "text/event-stream", async usage => {
+        const observed = response.body.pipeThrough(observeReviewModelUsage(checkFrames ? "strict-sse" : contentType === "text/event-stream", async usage => {
           try { await recordUsage(usage); }
           catch {
             if (!writeFailed) fastify.log.error({ reason: "write_failed" }, "Could not record native review model token usage");
