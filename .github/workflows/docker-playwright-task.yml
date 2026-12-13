@@ -6,6 +6,9 @@ on:
     paths:
       - '.github/workflows/docker-playwright-task.yml'
       - 'docker/runner.Dockerfile'
+      - 'docker/substrate-codex-runner.Dockerfile'
+      - 'docker/substrate-codex-runner/**'
+      - 'tests/substrate-playwright-runner-start.mjs'
       - 'docker/substrate-review-manager.Dockerfile'
       - 'docker/substrate-review/manager.mjs'
       - 'docker/substrate-review/actor-io.mjs'
@@ -103,9 +106,11 @@ jobs:
             -v "$PWD/tests/substrate-manager-browser-preview.mjs:/tmp/manager-preview.mjs:ro" \
             dev-agent-manager:browser-fixture /tmp/manager-preview.mjs
           umask 077
+          mkdir "$RUNNER_TEMP/manager-start"
           for mode in accept reject timeout recording recording-reject resources-only issue-recording issue-recording-reject issue-recording-cancelled issue-recording-cancelled-wrong-run issue-recording-cancelled-active; do
             docker run --rm --network none --pull never --entrypoint node -e mode="$mode" \
               -v "$RUNNER_TEMP/browser-review:/opt/review:ro" \
+              -v "$RUNNER_TEMP/manager-start:/tmp/manager-start" \
               -v "$PWD/tests/substrate-browser-manager-smoke.mjs:/tmp/smoke.mjs:ro" \
               dev-agent-runner:playwright-fixture /tmp/smoke.mjs > "$RUNNER_TEMP/bundle-$mode.json"
           done
@@ -123,6 +128,17 @@ jobs:
             const only = parseBrowserBundle(JSON.parse(readFileSync(process.env.RUNNER_TEMP + "/bundle-resources-only.json", "utf8")));
             if (!only?.resources?.length || only.operations.length) throw Error("Resource-only bundle not accepted");
             console.log("Chromium PNG, WebM and resource-only bundle accepted, signed retry, startup and rejection verified");'
+      - name: Replay Manager start requests against the production browser Codex Runner
+        timeout-minutes: 5
+        run: |
+          trap 'rm -f "$RUNNER_TEMP/manager-start/"{issue-recording,recording}.json' EXIT
+          docker build --target substrate-codex-playwright-client -f docker/substrate-codex-runner.Dockerfile -t dev-agent-codex:browser-contract .
+          for mode in issue-recording recording; do
+            docker run --rm --network none --pull never --entrypoint node \
+              -v "$RUNNER_TEMP/manager-start:/tmp/manager-start:ro" \
+              -v "$PWD/tests/substrate-playwright-runner-start.mjs:/tmp/start.mjs:ro" \
+              dev-agent-codex:browser-contract /tmp/start.mjs "$mode"
+          done
       - name: Verify the protected preview sampler on real loopback Chromium
         timeout-minutes: 4
         run: |

@@ -1,0 +1,83 @@
+// Hosted CI only, inside substrate-codex-playwright-client with --network none.
+// Use the Manager's exact synthetic wire shape. Only replace the SHA with a real
+// local commit. The model has no credentials and is not part of this contract.
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { randomBytes, createHash } from "node:crypto";
+import { once } from "node:events";
+import { chmodSync, chownSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { setTimeout as delay } from "node:timers/promises";
+
+const issue = process.argv[2] === "issue-recording";
+const start = JSON.parse(readFileSync(`/tmp/manager-start/${process.argv[2]}.json`, "utf8"));
+assert.equal(start.implementation, issue ? true : undefined);
+assert.equal(start.targetSha, "a".repeat(40));
+const git = (...args) => execFileSync("git", args, { cwd: "/workspace", uid: 1000, gid: 1000, encoding: "utf8" }).trim();
+git("init", "-q");
+git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "--allow-empty", "-qm", "base");
+start.targetSha = git("rev-parse", "HEAD");
+
+const token = randomBytes(32).toString("hex");
+mkdirSync("/run/ci-agent-control", { mode: 0o700 });
+writeFileSync("/run/ci-agent-control/token", token, { mode: 0o400 });
+const dir = "/run/ci-agent-browser-command/ci-playwright-fixture";
+const socket = dir + "/browser.sock";
+const capability = "/run/ci-agent-browser-command/ready.json";
+const taskId = "start-contract";
+const runner = spawn("/usr/local/bin/ci-agent-runner", [], {
+  env: { ...process.env, CI_AGENT_PLAYWRIGHT_CAPABILITY_FILE: capability },
+  stdio: ["ignore", "ignore", "inherit"],
+});
+const exited = once(runner, "exit");
+const origin = "http://127.0.0.1:8091";
+const put = body => fetch(origin + "/runs/" + taskId, {
+  method: "PUT", headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+  body: JSON.stringify(body), signal: AbortSignal.timeout(5000),
+});
+
+// Only the sidecar's status peer is a fixture. The real browser client validates
+// the socket, owner and capability before it can unblock the Go supervisor.
+const peer = createServer({ allowHalfOpen: true }, connection => {
+  let data = "";
+  connection.on("data", part => { data += part; });
+  connection.on("end", () => {
+    const request = JSON.parse(data);
+    assert.deepEqual(request.argv, ["status"]);
+    assert.equal(request.taskId, taskId);
+    connection.end(JSON.stringify({ ok: true, result: { active: true } }));
+  });
+});
+try {
+  for (let i = 0; i < 100; i++) {
+    if ((await fetch(origin + "/healthz").catch(() => undefined))?.status === 204) break;
+    assert.equal(runner.exitCode, null);
+    await delay(50);
+  }
+  assert.equal((await put({ ...start, unexpected: true })).status, 400);
+  assert.equal((await put(start)).status, 425);
+  mkdirSync(dir, { recursive: true });
+  peer.listen(socket);
+  await once(peer, "listening");
+  writeFileSync(capability, JSON.stringify({
+    CI_AGENT_PLAYWRIGHT_SOCKET: socket, CI_AGENT_PLAYWRIGHT_TASK: taskId, CI_AGENT_PLAYWRIGHT_TOKEN: "a".repeat(64),
+  }));
+  for (const [path, mode] of [[dir, 0o700], [socket, 0o600], [capability, 0o600]]) {
+    chownSync(path, 1000, 1000);
+    chmodSync(path, mode);
+  }
+  const accepted = await put(start);
+  assert.equal(accepted.status, 202);
+  const receipt = await accepted.json();
+  assert.equal(receipt.runId, taskId);
+  assert.equal(receipt.targetSha, start.targetSha);
+  assert.equal(receipt.promptDigest, createHash("sha256").update(start.prompt).digest("hex"));
+  assert.equal(receipt.implementation, start.implementation);
+  assert.equal((await put(start)).status, 200);
+  assert.equal((await put({ ...start, implementation: !issue })).status, 409);
+  console.log(process.argv[2], "Runner rejected unknown field, waited for browser, started once and rejected mode change");
+} finally {
+  peer.close();
+  runner.kill("SIGTERM");
+  await exited;
+}
