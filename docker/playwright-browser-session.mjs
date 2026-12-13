@@ -67,7 +67,7 @@ function visiblePageUrl(page) {
  */
 export async function openPlaywrightBrowserSession(chromium, {
   artifactRoot, ownArtifact, sessionId, signal, configureContext, recordVideo = false, captureFrames = false,
-  chromiumSandbox, proxy, protectedScreenshotOrigin,
+  chromiumSandbox, proxy, protectedScreenshotOrigin, onRecordingStarted,
 }) {
   signal?.throwIfAborted();
   if (typeof chromiumSandbox !== "boolean") {
@@ -200,6 +200,7 @@ export async function openPlaywrightBrowserSession(chromium, {
       return;
     }
     recordingStartedAt = start;
+    await onRecordingStarted?.();
     if (closing) return;
     recordingSizeTimer = setInterval(() => {
       void checkRecordingSize().catch(() => undefined);

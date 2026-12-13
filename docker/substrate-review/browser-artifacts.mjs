@@ -104,6 +104,12 @@ async function flag(file) {
   }
 }
 
+export async function browserRecordingStarted() {
+  const scope = await lstat(artifactRoot);
+  return scope.isDirectory() && scope.uid === 1000 && (scope.mode & 0o777) === 0o750
+    && await flag(artifactRoot + "/.recording-started");
+}
+
 export async function finalizeBrowserRecording(cancellation) {
   if (!await flag(artifactRoot + "/.recording-ready")) return;
   const scope = await lstat(finalizeRoot);
