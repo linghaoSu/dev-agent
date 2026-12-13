@@ -561,3 +561,75 @@ describe("POST /api/gitlab/projects/disconnect", () => {
     }
   });
 });
+
+describe("connected project display paths", () => {
+  it.each([true, false])("fills legacy rows from one viewer listing, manager=%s", async (manager) => {
+    const { app, store, sessionCookie, fetcher } = await signedInApp(() => new FakeGitLab(), {
+      agentAuthManagerUsers: manager ? ["alice"] : [],
+    });
+    try {
+      for (const projectId of [1, 2, 3, 4]) {
+        await store.createAuditEvent({
+          action: "repo_connect", source: "console", result: "ok member=added hook=created", projectId,
+          ...(projectId === 2 ? { detail: "saved/path" } : {}),
+        });
+      }
+      const reads: URL[] = [];
+      vi.stubGlobal("fetch", (input: string | URL | Request) => {
+        const url = new URL(String(input));
+        if (url.pathname !== "/api/v4/projects") return fetcher(input);
+        reads.push(url);
+        return Promise.resolve(Response.json([
+          project(1, "team/subgroup/repo"), project(2, "other/path"), project(3, "../invalid"), project(5, "not/connected"),
+        ]));
+      });
+      const headers = { cookie: sessionCookie };
+      const directory = () => app.inject({ url: "/api/projects/connected", headers });
+      for (const result of await Promise.all([directory(), directory()])) {
+        expect(result.statusCode).toBe(200);
+        expect(result.json().projects).toEqual([
+          { projectId: 1, path: "team/subgroup/repo" }, { projectId: 2, path: "saved/path" },
+          { projectId: 3 }, ...(manager ? [{ projectId: 4 }] : []),
+        ]);
+      }
+      if (manager) {
+        const detail = await app.inject({ url: "/api/projects/1/profile", headers });
+        expect(detail.json()).toMatchObject({ projectPath: "team/subgroup/repo" });
+        const unlisted = await app.inject({ url: "/api/projects/4/profile", headers });
+        expect(unlisted.statusCode).toBe(200);
+        expect(unlisted.json()).not.toHaveProperty("projectPath");
+      }
+      expect(reads).toHaveLength(1);
+      expect(reads[0]?.searchParams.get("min_access_level")).toBe("20");
+      expect(reads[0]?.searchParams.get("membership")).toBe("true");
+      expect(await store.listConnectedProjects()).toContainEqual({ projectId: 1 });
+    } finally {
+      await app.close();
+    }
+  });
+
+  it.each([true, false])("never borrows another viewer's names or widens access, manager=%s", async (manager) => {
+    const { app, store, sessionCookie, fetcher } = await signedInApp(() => new FakeGitLab(), {
+      agentAuthManagerUsers: manager ? ["alice"] : [],
+    });
+    try {
+      await store.createAuditEvent({ action: "repo_connect", source: "console", result: "ok member=added hook=created", projectId: 1 });
+      // The request first authenticates the session. Only the later identity
+      // check accompanying the membership listing should see a different user.
+      let identityChecks = 0;
+      vi.stubGlobal("fetch", async (input: string | URL | Request) => {
+        const url = new URL(String(input));
+        if (url.pathname === "/api/v4/user" && ++identityChecks > 1) return Response.json({ id: 999 });
+        if (url.pathname === "/api/v4/projects") return Response.json([project(1, "hidden/path")]);
+        return fetcher(input);
+      });
+      const response = await app.inject({ url: "/api/projects/connected", headers: { cookie: sessionCookie } });
+      expect(identityChecks).toBe(2);
+      expect(response.statusCode).toBe(manager ? 200 : 503);
+      expect(response.body).not.toContain("hidden/path");
+      if (manager) expect(response.json()).toEqual({ projects: [{ projectId: 1 }] });
+    } finally {
+      await app.close();
+    }
+  });
+});

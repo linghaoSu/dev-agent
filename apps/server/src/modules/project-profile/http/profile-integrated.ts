@@ -20,6 +20,7 @@ import type {
 import type { AppConfig } from "../../../config.ts";
 import type { ProjectProfileStore, TaskQueueStore } from "../../../store.ts";
 import { hasWriteScope, oauthUserFromRequest, type AuthenticatedGitLabUser, type GitLabUserAuth } from "../../../http/gitlab-user-auth.ts";
+import { memberPaths } from "./member-paths.ts";
 import { viewerCanRead, type Viewer, type ViewerAccess } from "./project-dependency.ts";
 import { REPORTER_ACCESS } from "./project-profile.ts";
 import { isAgentAuthManager, parseProjectId, ScopeGateError } from "../../../http/scope-gate.ts";
@@ -237,8 +238,14 @@ export function registerProfileIntegratedRoutes(fastify: FastifyInstance, deps: 
 
   fastify.get("/api/projects/connected", async (request, reply) =>
     guard(reply, async () => {
-      const { viewer } = await viewerOf(request);
-      return { projects: await store.listConnectedProjects(viewer.all ? undefined : [...viewer.memberIds]) };
+      const { viewer, user } = await viewerOf(request);
+      const projects = await store.listConnectedProjects(viewer.all ? undefined : [...viewer.memberIds]);
+      if (projects.every((project) => project.path)) return { projects };
+      const paths = await memberPaths(user, deps.viewerAccess);
+      return { projects: projects.map((project) => {
+        const path = !project.path && paths?.get(project.projectId);
+        return path ? { ...project, path } : project;
+      }) };
     }));
 
   fastify.get("/api/profile/integrated", async (request, reply) =>
