@@ -66,11 +66,7 @@ describe("slot injection rules (slot-prompt-preview-plan stage B)", () => {
     expect(html).toContain("被替换掉的通用方法原文");
   });
 
-  it("renames extra skills to on-demand skills and says what adding one does (§5.3)", () => {
-    expect(bindingSource).not.toContain("附加技能");
-    expect(bindingSource).toContain("<strong>按需技能</strong>");
-    expect(bindingSource).toContain("该技能所在技能包里的全部技能会以「名称 + 说明 + 文件路径」的索引出现在每个任务（含 rebase 与会话）提示词的开头");
-    expect(bindingSource).toContain("加载任一技能包还会让提示词带上浏览器工具说明");
+  it("explains package siblings and the slot text boundary", () => {
     expect(bindingSource).toContain("同包技能也会出现在索引中：");
     expect(bindingSource).toContain("这段文本只替换通用方法。它之前是权限与环境，之后是输出格式与结果契约，冲突时以契约为准。");
   });

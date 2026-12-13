@@ -110,6 +110,8 @@ const open = async role => {
 try {
   render("project", "22");
   await waitFor(() => all("button.slot-summary").length === 6, "Five slots and on-demand skills");
+  if (!heading("extra")?.checkVisibility() || !heading("extra").innerText.includes("按需技能") ||
+      query("#skill-binding").textContent.includes("附加技能")) throw new Error("Missing on-demand skill label");
   if (all(".slot-editor").some(el => el.checkVisibility()) ||
       !heading("review").textContent.includes("sample/web") || !heading("fix").textContent.includes("ab12")) {
     throw new Error("Incorrect initial source, SHA or expansion");
@@ -155,6 +157,12 @@ try {
     payload.roles.fix.text !== fix.text || payload.roles["issue-implement"] !== null || payload.extraSkills[0].remove !== "docs:old")
     throw new Error("Upgrade dropped untouched state or edited the wrong slot");
   await open("extra");
+  const help = query('[data-testid="skill-binding-extras-help"]');
+  if (!help?.checkVisibility() ||
+      !help.innerText.includes("该技能所在技能包里的全部技能会以「名称 + 说明 + 文件路径」的索引出现在每个任务（含 rebase 与会话）提示词的开头") ||
+      !help.innerText.includes("加载任一技能包还会让提示词带上浏览器工具说明"))
+    throw new Error("Missing on-demand skill index or browser explanation");
+  await capture("on-demand", "#slot-heading-extra");
   byText("#slot-body-extra button", "本层移除").click();
   await waitFor(() => query('[data-testid="skill-binding-extra-own-docs:manual"]')?.textContent.includes("恢复"), "Missing removal record");
   query('[data-testid="skill-binding-extra-preview"]').click();
