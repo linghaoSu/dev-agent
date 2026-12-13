@@ -144,7 +144,7 @@ function disconnectStepsFor(result: ProjectDisconnectResult, botUsername: string
       : member.action === "not_found"
         ? { k: "成员", tone: "skip", text: `${bot} 不是该项目的直接成员，无需移除` }
         : member.action === "inherited_skipped"
-          ? { k: "成员", tone: "skip", text: `${bot} 的权限来自 group 继承，未改动` }
+          ? { k: "成员", tone: "skip", text: `${bot} 的权限继承自群组，未改动` }
           : member.action === "failed"
             ? { k: "成员", tone: "bad", text: member.error ?? "移除机器人失败" }
             : { k: "成员", tone: "skip", text: "未执行" },
@@ -1341,7 +1341,7 @@ export function ProjectConnectSection({
             <li>通配符：只在本次匹配时展开；确认后仅发送项目 ID，不保存模式，新建仓库不会自动接入。</li>
             <li>检测：状态按页懒加载（每页 {PAGE_SIZE} 个一次请求）并缓存；某项检测失败不影响其他项，可行内「重试」。</li>
             <li>失败：按项目列出原因，可「仅重试失败项目」；重复接入是幂等的。</li>
-            <li>解除接入：删除 CI Agent 的 Webhook 并移除机器人的直接成员身份；group 继承的权限不改动，运行中的任务不受影响。</li>
+            <li>解除接入：删除 CI Agent 的 Webhook 并移除机器人的直接成员身份。继承的群组权限不改动，运行中的任务不受影响。</li>
             <li>审计：每个项目写入一条 <span className="mono">repo_connect</span> / <span className="mono">repo_disconnect</span> 记录，不包含 secret。</li>
           </ul>
         </div>
@@ -1687,7 +1687,7 @@ function DisconnectConfirmDialog({
         </header>
         <div className="skill-dialog-body">
           <p className="dlg-text">
-            将删除 CI Agent 的 Webhook，并移除机器人{botUsername ? <> <b>@{botUsername}</b></> : null} 的直接成员身份（继承的 group 权限不会改动）。该项目上正在运行的任务不受影响，但之后不再接收事件。
+            将删除 CI Agent 的 Webhook，并移除机器人{botUsername ? <> <b>@{botUsername}</b></> : null} 的直接成员身份（继承的群组权限不会改动）。该项目上正在运行的任务不受影响，但之后不再接收事件。
           </p>
           <ul aria-label="将解除接入的项目" className="rc-list">
             <li>

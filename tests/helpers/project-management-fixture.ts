@@ -16,6 +16,7 @@ const repos = scopeData.slice(0,3).map(({ref,label}) => ({ id:Number(ref), pathW
 let probes = 0;
 let listings = 0;
 let directoryPages = 0;
+let disconnects = 0;
 const writes = [];
 function managementApi(url, options) {
   const path = url.pathname;
@@ -41,6 +42,10 @@ function managementApi(url, options) {
       status:id === 103 ? "configured" : id === 102 && probes === 1 ? "unknown" : "unconfigured",
       missing:id === 103 ? [] : ["bot_access","webhook"],
     })) };
+  }
+  if (path === "/api/gitlab/projects/disconnect") {
+    disconnects++;
+    return { results:[] };
   }
   if (path === "/api/gitlab/projects/connect") {
     writes.push(JSON.parse(options.body).projectIds);
@@ -92,9 +97,15 @@ async function checkManagement() {
   await waitFor(() => find('.scope-rail [aria-current="location"][aria-controls="project-connection"]'),"Directory rail lost the active section");
   check(!listings && !probes,"Inspection must not scan GitLab");
   type(find("#repo-pattern"),"example/studio/*");
-  await waitFor(() => find(".repo-table .repo-conn-retry") && find(".repo-fold-btn"),"Missing failure, retry or configured fold");
+  const configuredRow = () => find('.repo-table tr[data-status="configured"]');
+  const expanded = () => find('.repo-fold-btn[aria-expanded="true"]') &&
+    configuredRow()?.textContent.includes("example/studio/docs") &&
+    configuredRow().querySelector(".repo-disconnect-btn:enabled")?.getClientRects().length;
+  await waitFor(() => find(".repo-table tr.is-unknown .repo-conn-retry") && expanded(),"Missing failure or configured row");
   find(".repo-fold-btn").click();
-  await waitFor(() => find(".repo-table .repo-disconnect-btn"),"Could not inspect configured row");
+  await waitFor(() => find('.repo-fold-btn[aria-expanded="false"]') && !configuredRow(),"Configured row did not collapse");
+  find(".repo-fold-btn").click();
+  await waitFor(expanded,"Could not inspect configured row");
   find("#project-connection").scrollIntoView();
   await capture("directory-connect-light");
   find(".repo-table tr.is-unknown .repo-conn-retry").click();
@@ -126,6 +137,13 @@ async function checkManagement() {
   check(listings === 2 && find(".repo-conn-list").textContent.includes("example/studio/docs"),"Missing explicit repository scan");
   find(".repo-connected").scrollIntoView({block:"end"});
   await capture("directory-scanned-light");
+  find(".repo-connected .repo-disconnect-btn").click();
+  await waitFor(() => find("dialog[open] #dlg-rd-title")?.textContent.includes("example/studio/docs"),
+    "Missing disconnect confirmation for the scanned project");
+  await capture("directory-disconnect-light");
+  button("取消").click();
+  await waitFor(() => !find("dialog[open]") && find(".repo-connected .repo-disconnect-btn:enabled"),"Cancel lost scan results");
+  check(disconnects === 0,"Cancel disconnected a repository");
   find('.scope-results [aria-label="群组设置 example/studio"]').click();
   await waitFor(() => location.pathname === "/settings/group","Scope link did not resolve to group settings");
   const params = new URLSearchParams(location.search);

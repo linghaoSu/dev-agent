@@ -10,13 +10,13 @@ For the bot to receive a project's events, two things must hold: the bot is a **
 ## One-click onboarding in the console
 
 1. Open the console, sign in with GitLab, then open **Projects → Connect project**. For bulk operations, open **Projects → Manage projects and groups → Repository connections**.
-2. Type a project name, namespace or partial keyword. The console searches GitLab as you type and fetches more results when you choose **Load more**. You can also enter:
+2. Type a project name, namespace or partial keyword. The console searches GitLab as you type. Use **Load more** in the dialog or **Next page** under **Repository connections**. Other supported queries include
    - full path `group/project`
    - project URL `https://gitlab.example.com/group/project` (current instance only)
    - numeric project ID `1234`
    - a pattern containing `*`, e.g. `example-group/*` — `*` matches any length (including `/`), case-insensitive. Only non-archived projects where you are Maintainer / Owner are listed, and you can connect at most 100 at once.
 3. Each result row shows its current state: **configured**, **partially configured** (with what is missing: bot access / webhook / a specific event / SSL verification / hook disabled by GitLab), **unconfigured**, or **check failed** (retry individually). Tick the projects to onboard. Selection carries across pages and searches, and "select all" applies to the current page. Search or status failures can be retried.
-4. Click "Connect selected repositories", check the names and count in the confirmation dialog, and confirm. For each project the bot will:
+4. Select **接入所选项目** in the dialog or **接入所选仓库** under **Repository connections**. Check the names and count before confirming. For each project the bot will
    - add the bot account as **Developer** (never downgrades higher access; a lower direct membership is raised to Developer);
    - create or repair the webhook whose URL is `<PUBLIC_BASE_URL>/gitlab/webhook`: events fixed to Merge request, Issue, Comments and Pipeline, SSL verification enabled when `PUBLIC_BASE_URL` is https, and the webhook secret rewritten. Other hooks on the project are not deleted and no duplicates are created.
 5. Results are shown per project. Failed rows list the reason and can be retried with "Retry failed projects only". Onboarding is idempotent: projects already at the target configuration are skipped.
@@ -31,7 +31,7 @@ The `*` pattern is not saved. Repositories created later are not onboarded autom
 
 ## Disconnect
 
-In **Projects → Manage projects and groups → Repository connections**, open **查看已接入** and select **扫描已接入**. You can stop the scan or start a new one. Results stay in the current tab for the signed-in account. Click **解除接入** on the target row and confirm. This deletes the webhook pointing at this deployment and removes the bot's **direct** membership; access inherited from a group is left alone, and running tasks are unaffected. Writes a `repo_disconnect` audit record.
+In **Projects → Manage projects and groups → Repository connections**, open **查看已接入** and select **扫描已接入**. You can stop the scan or start a new one. Results stay in the current tab for the signed-in account. Select **解除接入** and check the project path. **取消** returns to the scan results without making changes. Confirming deletes this deployment's webhook, removes the bot's **direct** membership and writes a `repo_disconnect` audit record. Group access and running tasks are unaffected.
 
 ## Manual configuration (fallback)
 

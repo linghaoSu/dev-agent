@@ -5832,7 +5832,7 @@ a.actor-badge:hover .actor-name {
   padding: 5px 12px; border: 1px solid var(--border-strong); border-radius: 6px;
   color: var(--text); background: var(--panel); font-size: 12.5px;
 }
-.scope-action:hover, .project-management .btn:not(.btn-primary, .btn-danger):enabled:hover {
+.project-management .scope-action:hover, .project-management .btn:not(.btn-primary, .btn-danger):enabled:hover {
   background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent-strong);
 }
 .scope-directory, .project-management .repo-section {
@@ -5858,6 +5858,7 @@ a.actor-badge:hover .actor-name {
 .project-management .repo-card { border: 0; border-radius: inherit; background: none; box-shadow: none; }
 .project-management .repo-bar { display: flex; flex-wrap: wrap; }
 .project-management .repo-pattern { flex: 1 1 240px; }
+.project-management .repo-selection { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .project-management .repo-hint { font-size: 12px; color: var(--text-muted); }
 .project-management .repo-section > .sc-fold {
   margin: 0; min-width: 0; border: 0; border-top: 1px solid var(--border); border-radius: 0; background: transparent;
