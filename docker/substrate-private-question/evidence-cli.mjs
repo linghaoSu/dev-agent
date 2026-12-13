@@ -102,7 +102,7 @@ export async function runEvidenceCli(binding, send, signal) {
         settings + 'env_key="CODEX_API_KEY"', settings + "requires_openai_auth=false",
         settings + "supports_websockets=false", settings + "request_max_retries=0", settings + "stream_max_retries=0",
         "tools.update_plan.enabled=false", "tools.experimental_request_user_input.enabled=false",
-        "features.code_mode=false", "include_environment_context=false",
+        "features.code_mode=false", "features.goals=false", "features.shell_snapshot=false", "include_environment_context=false",
       ],
     });
     child = spawn(executable, args, { cwd: workspace, signal, killSignal: "SIGKILL",
