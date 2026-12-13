@@ -9,6 +9,7 @@ import { crc32, deflateSync, gzipSync } from "node:zlib";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import Fastify from "fastify";
 
+import { parseAgentTranscript } from "../packages/shared/src/agent-transcript.ts";
 import { loadConfig } from "../apps/server/src/config.ts";
 import { moduleTaskConsoleHooks } from "../apps/server/src/modules/index.ts";
 import { ensureReviewViewHoverTask } from "../apps/server/src/modules/review-view/hover-task.ts";
@@ -917,7 +918,8 @@ describePrisma("Substrate review intake receipts", () => {
       pngChunk("IHDR", Buffer.from("00000001000000010802000000", "hex")),
       pngChunk("IDAT", deflateSync(Buffer.from([0, 255, 0, 0]))), pngChunk("IEND", Buffer.alloc(0))]);
     const bundle = { version: 1, targetSha, operations: [operation,
-      { ...operation, action: "screenshot", pngBase64: png.toString("base64") }] };
+      { action: "text", status: "failed", timestamp: "2026-01-01T00:00:00.001Z" },
+      { ...operation, action: "screenshot", timestamp: "2026-01-01T00:00:00.002Z", pngBase64: png.toString("base64") }] };
     function proof(value: unknown, kind = "browser-artifacts", pair = manager) {
       const rawBody = Buffer.from(JSON.stringify(value));
       const prefix = Buffer.from(`ci-agent.substrate.review.${kind}.v1\n${runId}\n${actor.uid}\n`);
@@ -928,7 +930,7 @@ describePrisma("Substrate review intake receipts", () => {
       (await app.inject({ method: "PUT", url: route + "/" + endpoint, payload: rawBody,
         headers: { ...headers, "x-dev-agent-manager-signature": signature } })).statusCode;
     try {
-      expect((await app.inject({ url: route + "/input", headers })).json().browserArtifactsVersion).toBe(1);
+      expect((await app.inject({ url: route + "/input", headers })).json()).toMatchObject({ browserArtifactsVersion: 1, supportsReviewActivity: true });
       expect(await upload()).toBe(403);
       expect(await receipts.bindManagerKey(runId, actor, manager.publicKey.export({ format: "jwk" }).x!)).toBe("accepted");
       expect(await upload(proof(bundle, "result"))).toBe(403);
@@ -953,19 +955,41 @@ describePrisma("Substrate review intake receipts", () => {
       await store.updateTask(task.id, { runClaimUntil: "2100-01-01T00:00:00.000Z" });
       expect(await receipts.recordBrowserArtifacts(runId, actor, proof(bundle), async () => false)).toBe("missing");
       expect(await readdir(root)).toEqual([]);
+      expect((await store.getLogs(task.id)).some(row => row.message.includes("browser_action"))).toBe(false);
       expect(await upload()).toBe(204);
       expect(await upload()).toBe(204);
       expect(await upload(proof({ ...bundle, operations: [operation] }))).toBe(409);
       expect(await readdir(root)).toEqual([task.id]);
-      const failure = { targetSha, status: "failed", stage: "browser-artifacts" };
-      expect(await upload(proof(failure, "result"), "result")).toBe(204);
+      const failure = { targetSha, status: "failed", stage: "browser-artifacts", activity: {
+        steps: [{ tool: "git diff", status: "completed", exitCode: 0 }, { tool: "shell", status: "failed", exitCode: 9 }],
+        usage: { input_tokens: 45, cached_input_tokens: 10, output_tokens: 5 },
+      } };
+      expect(await upload(proof(failure, "result", generateKeyPairSync("ed25519")), "result")).toBe(403);
+      await store.updateTask(task.id, { runClaimUntil: "2000-01-01T00:00:00.000Z" });
+      expect(await upload(proof(failure, "result"), "result")).toBe(404);
+      expect(JSON.stringify(await store.getLogs(task.id))).not.toContain("command_execution");
+      await store.updateTask(task.id, { runClaimUntil: "2100-01-01T00:00:00.000Z" });
+      expect(await Promise.all([1, 2].map(() => upload(proof(failure, "result"), "result")))).toEqual([204, 204]);
+      expect(await upload(proof({ ...failure, stage: "process" }, "result"), "result")).toBe(409);
       expect(await upload()).toBe(404);
       await store.updateTask(task.id, { status: "FAILED", completedAt: new Date().toISOString() });
       const detail = "/api/tasks/" + task.id;
       const reader = { "x-reader": "7" };
       const response = await app.inject({ url: detail, headers: reader });
       expect(response.statusCode).toBe(200);
+      const commands = (await store.getLogs(task.id)).filter(log => log.message.includes("command_execution"));
+      expect(commands.map(log => JSON.parse(log.message).item)).toMatchObject([
+        { command: "git diff", exit_code: 0 }, { command: "执行命令", exit_code: 9 },
+      ]);
+      expect(response.json().tokenUsage.total).toMatchObject({ totalTokens: 50, cachedInputTokens: 10 });
       const url = response.json().browserArtifacts.operations.find((item: { action: string }) => item.action === "screenshot").screenshotUrl;
+      const actions = parseAgentTranscript(response.json().logs).filter(item => item.kind === "browser_action");
+      expect(actions).toMatchObject([
+        { operationId: "1", action: "open", status: "succeeded", timestamp: operation.timestamp },
+        { operationId: "2", action: "text", status: "failed", timestamp: "2026-01-01T00:00:00.001Z" },
+        { operationId: "3", action: "screenshot", status: "succeeded", timestamp: "2026-01-01T00:00:00.002Z" },
+      ]);
+      expect(JSON.stringify(response.json().logs)).not.toContain(png.toString("base64"));
       expect(url).toContain(detail + "/browser-artifacts/file");
       expect((await app.inject({ url, headers: reader })).rawPayload.equals(png)).toBe(true);
       for (const path of [url, detail]) {

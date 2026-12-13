@@ -1,3 +1,4 @@
+import { activityLogs, reviewActivity } from "./review-activity.ts";
 import { nativeViewExplanationInputBytes } from "./view-explanation-input.ts";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -104,7 +105,7 @@ const nativeUsage = z.object({ input_tokens: z.number().int().nonnegative(), cac
   output_tokens: z.number().int().nonnegative() }).strict().optional();
 
 export const substrateReviewResult = z.discriminatedUnion("status", [
-  z.object({ targetSha: sha, status: z.literal("completed"), review: z.object({
+  z.object({ targetSha: sha, status: z.literal("completed"), activity: reviewActivity.optional(), review: z.object({
     changeSummary: text.optional(),
     resolvedDiscussions: z.array(z.object({
       discussionId: z.string().trim().min(1).max(128),
@@ -127,7 +128,7 @@ export const substrateReviewResult = z.discriminatedUnion("status", [
   z.object({ targetSha: sha, status: z.literal("planned"), markdown: z.string().trim().min(1).max(256 * 1024) }).strict(),
   z.object({ targetSha: sha, status: z.literal("profile-harvest"), draft: z.string().trim().min(1).max(512 * 1024), usage: nativeUsage }).strict(),
   z.object({ targetSha: sha, status: z.literal("profile-draft"), draft: z.string().trim().min(1).max(512 * 1024) }).strict(),
-  z.object({ targetSha: sha, status: z.literal("failed"), exitCode: z.number().int().min(1).max(255).optional(),
+  z.object({ targetSha: sha, status: z.literal("failed"), activity: reviewActivity.optional(), exitCode: z.number().int().min(1).max(255).optional(),
     stage: z.enum(["checkout", "runner-start", "runner-receipt", "process", "model", "final-answer", "review-json", "review-schema", "candidate", "browser-start", "browser-artifacts"]).optional() }).strict(),
 ]);
 
@@ -143,7 +144,7 @@ export type SubstrateGitCandidateReceipt = z.infer<typeof substrateGitCandidateR
 
 export type SubstrateReviewInput = z.infer<typeof reviewInput>;
 export type SubstrateReviewDiscovery = Omit<SubstrateReviewInput, "approvedPlan" | "directActorId" | "directNoteId"> & {
-  runId: string; actorUid: string;
+  runId: string; actorUid: string; supportsReviewActivity?: true;
   approvedPlan?: Pick<NonNullable<SubstrateReviewInput["approvedPlan"]>, "artifactId" | "planHash">;
 };
 export type SubstrateReviewResult = z.infer<typeof substrateReviewResult>;
@@ -260,6 +261,12 @@ const savedViewRoundScope = viewRoundScope(Prisma.sql`task`, Prisma.sql`receipt.
   Prisma.sql`receipt.input->>'baseSha'`);
 const receiptRunScope = Prisma.sql`(CASE WHEN receipt.input->>'outputKind' = 'view-round'
   THEN ${savedViewRoundScope} ELSE task."substrateReviewRunId" = receipt."runId" END)`;
+
+const activityScope = Prisma.sql`(task.agent = 'codex'
+  AND task."payloadJson"->'runnerSubstrateReview' = 'true'::jsonb
+  AND task.trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW', 'MR_UPDATED_REVIEW')
+  AND receipt.input->>'outputKind' IS NULL AND receipt.input->>'workspaceKind' IS NULL
+  AND task."runOwner" IS NOT NULL AND task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC'))`;
 
 function matchingReceipt(actor: SubstrateActorIdentity, runId?: string) {
   return Prisma.sql`FROM "SubstrateReviewReceipt" AS receipt
@@ -444,13 +451,14 @@ export class SubstrateReviewReceipts {
   }
 
   async input(actor: SubstrateActorIdentity, runId?: string): Promise<SubstrateReviewDiscovery | undefined> {
-    const [row] = await this.db.$queryRaw<{ runId: string; input: SubstrateReviewInput }[]>(Prisma.sql`
-      SELECT receipt."runId", receipt.input ${matchingReceipt(actor, runId)} AND receipt.result IS NULL AND receipt."gitCandidate" IS NULL
+    const [row] = await this.db.$queryRaw<{ runId: string; input: SubstrateReviewInput; activity: boolean }[]>(Prisma.sql`
+      SELECT receipt."runId", receipt.input, ${activityScope} AS activity ${matchingReceipt(actor, runId)} AND receipt.result IS NULL AND receipt."gitCandidate" IS NULL
         AND task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
     `);
     if (!row) return undefined;
     const { approvedPlan, directActorId: _actor, directNoteId: _note, ...input } = row.input;
     return { ...input, runId: row.runId, actorUid: actor.uid,
+      ...(row.activity ? { supportsReviewActivity: true as const } : {}),
       ...(approvedPlan ? { approvedPlan: { artifactId: approvedPlan.artifactId, planHash: approvedPlan.planHash } } : {}) };
   }
 
@@ -486,9 +494,11 @@ export class SubstrateReviewReceipts {
   recordResult(runId: string, actor: SubstrateActorIdentity, result: SubstrateReviewResult,
     proof: ManagerProof): Promise<"accepted" | "conflict" | "missing" | "unverified"> {
     return this.db.$transaction(async tx => {
-      const [row] = await tx.$queryRaw<{ result: Prisma.JsonValue | null; managerKey: string | null; outputKind: string | null; trigger: string; gitCandidate: Prisma.JsonValue | null }[]>(Prisma.sql`
-        SELECT receipt.result, receipt."managerKey", receipt."gitCandidate", receipt.input->>'outputKind' AS "outputKind", task.trigger
+      const activity = "activity" in result ? result.activity : undefined;
+      const [row] = await tx.$queryRaw<{ taskId: string; result: Prisma.JsonValue | null; managerKey: string | null; outputKind: string | null; trigger: string; gitCandidate: Prisma.JsonValue | null }[]>(Prisma.sql`
+        SELECT receipt."taskId", receipt.result, receipt."managerKey", receipt."gitCandidate", receipt.input->>'outputKind' AS "outputKind", task.trigger
         ${matchingReceipt(actor, runId)} AND receipt."targetSha" = ${result.targetSha}
+        ${activity ? Prisma.sql`AND ${activityScope}` : Prisma.empty}
         AND (task.trigger NOT IN ('MR_REVIEW_VIEW', 'MR_REVIEW_VIEW_COMPARE', 'SLASH_FIX', 'SLASH_BATCH', 'ISSUE_PLANNED_IMPLEMENTATION', 'MR_UPDATED_REVIEW', 'ISSUE_ASSIGNED_PLAN', 'ISSUE_PLAN_REVISED', 'MR_FIX_PLAN_REVISED', 'PROFILE_CHANGE_NOTICE', 'PROFILE_HARVEST', 'CI_REBASE', 'MR_FIX_PLAN_APPROVED_IMPLEMENTATION', 'ISSUE_PLAN_APPROVED_IMPLEMENTATION')
           OR task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC'))
         FOR UPDATE OF task, run, receipt
@@ -507,6 +517,7 @@ export class SubstrateReviewReceipts {
       if (result.status === "completed" && result.review.resolvedDiscussions?.length
         && row.trigger !== "MR_UPDATED_REVIEW") return "conflict";
       if (row.result !== null) return isDeepStrictEqual(row.result, result) ? "accepted" : "conflict";
+      if (activity) await tx.agentLog.createMany({ data: activityLogs(row.taskId, activity) });
       await tx.substrateReviewReceipt.update({ where: { runId }, data: { result } });
       return "accepted";
     });
@@ -571,8 +582,25 @@ export class SubstrateReviewReceipts {
         if (!locked || !await stillAuthenticated()) return "missing" as const;
         const [current] = await tx.$queryRaw<Binding[]>(active);
         if (!isDeepStrictEqual(current, binding)) return "missing" as const;
-        try { return await staged.commit(); }
+        let outcome: Awaited<ReturnType<typeof staged.commit>>;
+        try { outcome = await staged.commit(); }
         catch { return "storage" as const; }
+        if (outcome !== "accepted") return outcome;
+        // Only committed, signed sidecar operations are evidence of browser actions.
+        // The filesystem rename can outlive a DB rollback or lost ACK. A replay
+        // repairs missing rows without re-emitting an accepted operation.
+        const data = bundle.operations.map(({ action, status, timestamp }, index) => {
+          const operationId = String(index + 1);
+          const id = createHash("sha256").update(JSON.stringify([binding.taskId, runId, actor.uid, operationId])).digest("hex");
+          return {
+            id: "browser-action-" + id, taskId: binding.taskId, stream: "stdout", timestamp: new Date(timestamp),
+            message: JSON.stringify({ type: "item.completed", item: {
+              type: "browser_action", operationId, action, status,
+            } }),
+          };
+        });
+        await tx.agentLog.createMany({ data, skipDuplicates: true });
+        return outcome;
       });
     } finally { await staged.dispose(); }
   }

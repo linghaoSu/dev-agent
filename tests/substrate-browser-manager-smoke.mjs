@@ -21,7 +21,7 @@ const runId = randomUUID(), actorUid = randomUUID(), targetSha = "a".repeat(40);
 const input = {
   runId, actorUid, targetSha, baseSha: "b".repeat(40), targetBranch: "main",
   prompt: "Review", repositoryUrl: "https://git.example.test/team/repo.git",
-  supportsFailureStage: true, browserArtifactsVersion: 1,
+  supportsFailureStage: true, browserArtifactsVersion: 1, supportsReviewActivity: mode === "accept",
 };
 if (recordingMode) input.supportsBrowserRecording = true;
 const checkout = "/run/ci-agent-checkout";
@@ -111,6 +111,10 @@ try {
       const { prompt } = JSON.parse(init.body);
       receipt = { runId, targetSha, state: "exited", exitCode: 0, promptDigest: createHash("sha256").update(prompt).digest("hex") };
       await writeFile(output + "/result.json", JSON.stringify(receipt));
+      await writeFile(output + "/stdout.jsonl", JSON.stringify({ type: "item.completed", item: {
+        id: "item_1", type: "command_execution", command: "git status -- private-field",
+        aggregated_output: "private-output", exit_code: 0,
+      } }), { mode: 0o640 });
       await writeFile(output + "/answer/final.txt", JSON.stringify({ changeSummary: "Verified", comments: [] }));
       return ok();
     }
@@ -154,6 +158,7 @@ try {
   } else if (mode === "accept") {
     assert.deepEqual(order, ["browser-artifacts", "browser-artifacts", "result"]);
     assert.equal(terminal.status, "completed");
+    assert.deepEqual(terminal.activity, { steps: [{ tool: "git status", status: "completed", exitCode: 0 }] });
     assert.doesNotMatch(first.body, /private-|preview\.example|screenshotPath|operationId/);
     const ops = JSON.parse(first.body).operations;
     assert.deepEqual(ops.map(o => o.action), ["open", "fill", "text", "screenshot"]);

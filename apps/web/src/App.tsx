@@ -184,8 +184,18 @@ export function App() {
     ? Number(projectParam)
     : undefined;
   const queueScope = searchParams.get("scope");
-  const starredOnly = projectId === undefined && queueScope !== "all";
   const visibleDetail = detail?.task.id === selectedId && (projectId === undefined || detail.task.project.id === projectId) ? detail : null;
+  // A scope switch can intentionally hide the selected task. Remember that
+  // choice on this history entry only, never on a copied link or another user.
+  const queueSelection = location.state?.queueSelection;
+  const fromQueue = queueSelection?.taskId === selectedId && queueSelection?.userId === auth?.user.id;
+  const enteringTask = (location.pathname === "/tasks" || location.pathname === "/") &&
+    selectedId && !fromQueue && projectId === undefined && queueScope !== "all";
+  const targetProject = visibleDetail?.task.project.id;
+  const linkedScope = enteringTask && targetProject !== undefined && (projectStars.ids || projectStars.error)
+    ? projectStars.ids?.includes(targetProject) ? "starred" : "all"
+    : undefined;
+  const starredOnly = projectId === undefined && (linkedScope ?? queueScope) !== "all";
   const filter = readParam(searchParams, "filter", filterValues, "all");
   const approvalProjectFilter = searchParams.get("aproject") ?? "all";
   const approvalTypeFilter = readParam(searchParams, "atype", approvalTypeValues, "all");
@@ -209,20 +219,26 @@ export function App() {
   // memoised on it (and, transitively, the polling callbacks) would be rebuilt
   // each time `?task=` is written, restarting the pollers mid-request. Route
   // through a ref so the update helpers stay stable for the app's lifetime.
-  const setSearchParamsRef = useRef(setSearchParams);
+  const setSearchParamsRef = useRef({ setSearchParams, state: location.state });
   useEffect(() => {
-    setSearchParamsRef.current = setSearchParams;
-  }, [setSearchParams]);
+    setSearchParamsRef.current = { setSearchParams, state: location.state };
+  }, [setSearchParams, location.state]);
 
   const updateParams = useCallback(
-    (mutate: (params: URLSearchParams) => void, options?: { replace?: boolean }) => {
-      setSearchParamsRef.current(
+    (mutate: (params: URLSearchParams) => void, options?: { replace?: boolean; queueTask?: string | null }) => {
+      const current = setSearchParamsRef.current;
+      current.setSearchParams(
         (prev) => {
           const next = new URLSearchParams(prev);
           mutate(next);
           return next;
         },
-        options,
+        {
+          replace: options?.replace,
+          state: options?.queueTask
+            ? { queueSelection: { userId: authRef.current?.user.id, taskId: options.queueTask } }
+            : current.state,
+        },
       );
     },
     [],
@@ -244,7 +260,7 @@ export function App() {
   const selectTask = useCallback(
     (taskId: string, options?: { replace?: boolean }) => {
       selectedIdRef.current = taskId;
-      updateParams((params) => params.set("task", taskId), options);
+      updateParams((params) => params.set("task", taskId), { ...options, queueTask: taskId });
     },
     [updateParams],
   );
@@ -274,23 +290,28 @@ export function App() {
 
   const changeProjectScope = useCallback((starred: boolean) => {
     const scope = starred ? "starred" : "all";
-    if (scope === queueScope) return;
-    if (starred !== starredOnly) selectedIdRef.current = null;
+    if (scope === queueScope && !enteringTask) return;
+    const taskId = selectedIdRef.current;
     updateParams((params) => {
-      if (starred !== starredOnly) params.delete("task");
+      if (taskId) params.set("task", taskId);
       params.set("scope", scope);
-    });
-  }, [queueScope, starredOnly, updateParams]);
+    }, { queueTask: taskId });
+  }, [enteringTask, queueScope, updateParams]);
+
+  useEffect(() => {
+    if (!linkedScope || location.pathname !== "/tasks" || selectedIdRef.current !== selectedId) return;
+    updateParams((params) => params.set("scope", linkedScope), { replace: true, queueTask: selectedId });
+  }, [linkedScope, location.pathname, selectedId, updateParams]);
 
   const defaultStarredIsEmpty = useCallback(() => {
     updateParams((params) => params.set("scope", "all"), { replace: true });
   }, [updateParams]);
   const queue = useTaskGroupQueue({
-    enabled: Boolean(auth),
+    enabled: Boolean(auth) && !(enteringTask && !linkedScope && !detailError),
     filter,
     projectId,
     starred: starredOnly,
-    onEmptyHead: location.pathname === "/tasks" && starredOnly && queueScope === null && filter === "all"
+    onEmptyHead: location.pathname === "/tasks" && !enteringTask && starredOnly && queueScope === null && filter === "all"
       ? defaultStarredIsEmpty : undefined,
     starRevision: projectStars.revision,
     selectedId,
@@ -601,6 +622,7 @@ export function App() {
       aria-current={item.to === "/projects" && projectSection ? "page" : undefined}
       className={({ isActive }) => (isActive || (item.to === "/projects" && projectSection) ? "nav-item active" : "nav-item")}
       key={item.to}
+      state={queueSelection ? { queueSelection } : undefined}
       to={{ pathname: item.to, search: location.search }}
     >
       <item.icon aria-hidden="true" size={15} />
