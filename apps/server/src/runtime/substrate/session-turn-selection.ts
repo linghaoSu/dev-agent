@@ -28,7 +28,7 @@ interface SelectionDependencies {
   /** Abort on attachment loss. Revalidate owner, provider and MR access on every call. */
   lifetime: AbortSignal;
   authorize(signal: AbortSignal): Promise<Scope | undefined>;
-  read(signal: AbortSignal, expectedTurnId?: string): Promise<Selection | undefined>;
+  read(signal: AbortSignal, expectedTurnId: string | undefined, scope: Scope): Promise<Selection | undefined>;
   redact(text: string): string;
   /** Atomically recheck the live scope and deadline. Never store message text. */
   reserve(pin: SessionTurnApproval, signal: AbortSignal, replaceUnboundId?: string): Promise<boolean>;
@@ -65,7 +65,7 @@ export function createSessionTurnSelection(deps: SelectionDependencies) {
     const binding = await authorized(signal);
     if (!binding) return;
     if (expected && (!isDeepStrictEqual(binding, expected.binding) || expected.confirmBefore <= Date.now())) return;
-    const turn = await deps.read(signal, expected?.turnId);
+    const turn = await deps.read(signal, expected?.turnId, binding);
     if (!turn || !uuid.safeParse(turn.threadId).success || !uuid.safeParse(turn.turnId).success ||
         !isDeepStrictEqual(binding, await authorized(signal))) return;
     const preview = { text: deps.redact(turn.preview.text), answer: deps.redact(turn.preview.answer) };

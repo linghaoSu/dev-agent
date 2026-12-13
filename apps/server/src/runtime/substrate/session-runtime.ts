@@ -9,6 +9,7 @@ import type { ActorRunPlan, SubstrateActorService } from "./actor-service.ts";
 import type { ActorRunStore } from "./actor-run-store.ts";
 import { deriveSessionIngressCapability, type SessionBootIdentity } from "./session-boot-proof.ts";
 import { SessionActorChannel, type SessionActorEndpoint } from "./session-actor-channel.ts";
+import { TurnReadWindow, type ForegroundSessionTurns } from "./session-turn-foreground.ts";
 import { SubstrateSessionProcess } from "./session-process.ts";
 import { monitorSubstrateSessionIdle } from "./session-idle-monitor.ts";
 import type { SubstrateSessionIdleStore } from "./session-idle-store.ts";
@@ -38,6 +39,7 @@ interface NativeSessionRuntimeDeps {
   runs: Pick<ActorRunStore, "get">;
   control: Pick<SubstrateControlClient, "getActor" | "checkpointActor">;
   idle: SubstrateSessionIdleStore;
+  turns?: ForegroundSessionTurns;
   plan(task: Task, opening: SessionOpening, user: AuthenticatedGitLabUser, signal: AbortSignal): Promise<SessionPlan>;
   stageModel(binding: SessionModelBinding): Promise<boolean>;
   currentBoot(taskId: string, sessionId: string, actorUid: string): Promise<Boot | undefined>;
@@ -49,6 +51,10 @@ export class NativeSubstrateSessionRuntime implements SubstrateInteractiveSessio
   private readonly handles = new Set<SubstrateSessionProcess>();
 
   constructor(private readonly deps: NativeSessionRuntimeDeps) {}
+
+  attachTurn(input: Parameters<NonNullable<SubstrateInteractiveSessions["attachTurn"]>>[0]) {
+    return this.deps.turns?.attach(input);
+  }
 
   acceptsProject(projectId: number): boolean { return projectId === this.deps.project.id; }
 
@@ -90,6 +96,7 @@ export class NativeSubstrateSessionRuntime implements SubstrateInteractiveSessio
         throw new Error("Native Session checkpoint changed");
       }
     };
+    const window = this.deps.turns && new TurnReadWindow();
     let actor: SubstrateActor | undefined;
     let boot: Boot | undefined;
     let channel: SessionActorChannel | undefined;
@@ -99,7 +106,7 @@ export class NativeSubstrateSessionRuntime implements SubstrateInteractiveSessio
       boot = actor && await this.deps.currentBoot(task.id, opening.id, actor.metadata.uid);
       if (actor && boot) {
         if (boot.headSha !== task.headSha || boot.gitlabUserId !== user.id) throw new Error("Substrate Session boot ownership changed");
-        const candidate = await this.channel(task, opening, actor, boot, assertOpening);
+        const candidate = await this.channel(task, opening, actor, boot, assertOpening, window);
         if (await candidate.output(0, signal).catch(() => undefined)) channel = candidate;
         else candidate.close();
       }
@@ -132,6 +139,7 @@ export class NativeSubstrateSessionRuntime implements SubstrateInteractiveSessio
           if (!reserved) return false;
           retired = true;
           await handle.detach();
+          this.deps.turns?.remove(handle);
           this.handles.delete(handle);
           const saved = await this.deps.control.checkpointActor(boundActor.metadata, AbortSignal.timeout(90_000));
           const snapshotUid = sessionSnapshot(saved, owner.actorUid);
@@ -148,8 +156,11 @@ export class NativeSubstrateSessionRuntime implements SubstrateInteractiveSessio
     try { await assertOpening(); }
     catch (error) { channel.close(); throw error; }
     this.handles.add(process);
-    process.once("close", () => this.handles.delete(process));
-    process.once("transportError", () => this.handles.delete(process));
+    if (window) this.deps.turns?.register(process, { owner, bootId: boot.bootId, credentialId: model.credentialId,
+      tokenExpiresAt: Date.parse(user.accessTokenExpiresAt), channel, window });
+    const forget = () => { this.handles.delete(process); this.deps.turns?.remove(process); };
+    process.once("close", forget);
+    process.once("transportError", forget);
     return { process, redactor: createSecretRedactor([]) };
   }
 
@@ -236,13 +247,14 @@ export class NativeSubstrateSessionRuntime implements SubstrateInteractiveSessio
 
   async detachAll(): Promise<void> {
     this.detached.abort();
+    for (const process of this.handles) this.deps.turns?.remove(process);
     await Promise.all([...this.handles].map(process => process.detach()));
     this.handles.clear();
   }
 
-  private async channel(task: Task, opening: SessionOpening, actor: SubstrateActor, boot: Boot, assertOpening: () => Promise<void>) {
+  private async channel(task: Task, opening: SessionOpening, actor: SubstrateActor, boot: Boot, assertOpening: () => Promise<void>, window?: TurnReadWindow) {
     const { uid: actorUid, atespace, name: actorName } = actor.metadata;
-    return new SessionActorChannel({ endpoint: await this.deps.readEndpoint(),
+    return new SessionActorChannel({ authorizeTurn: window?.authorize, endpoint: await this.deps.readEndpoint(),
       binding: { atespace, actorName, actorUid, sessionId: opening.id, generation: boot.bootId,
         capability: deriveSessionIngressCapability(this.deps.capabilitySecret, boot, boot.bootId) },
       assertAccess: async operation => {

@@ -1,4 +1,5 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { foregroundFixture } from "./session-turn-foreground.ts";
+import { randomBytes } from "node:crypto";
 import { createServer as createSecureServer } from "node:https";
 import { SessionActorChannel } from "../../apps/server/src/runtime/substrate/session-actor-channel.ts";
 import { createSessionServer, turnSelectionEnabled } from "../../docker/substrate-session/session-ingress.mjs";
@@ -27,7 +28,8 @@ async function throughIngress(observer: CodexSessionObserver, signal: AbortSigna
     { stdio: "ignore", timeout: 5000 });
     const cert = await readFile(crtPath);
     const tls = { key: await readFile(keyPath), cert, ca: cert };
-    const binding = { sessionId: randomUUID(), actorUid: randomUUID(), generation: randomUUID(),
+    const f = await foregroundFixture();
+    const binding = { sessionId: f.owner.sessionId, actorUid: f.owner.actorUid, generation: f.bootId,
       capability: randomBytes(32).toString("base64url"), actorName: "session", atespace: "test" };
     const origin = "https://synthetic.example";
     const ingress = createSessionServer({
@@ -43,10 +45,10 @@ async function throughIngress(observer: CodexSessionObserver, signal: AbortSigna
       ingress.emit("request", req, res);
     });
     await once(router.listen(0, "127.0.0.1"), "listening", { signal });
-    let allowed = false, checks = 0;
+    let allowed = false, checks = 0, direct = true;
     const channel = new SessionActorChannel({
       binding, endpoint: { origin: `https://127.0.0.1:${(router.address() as AddressInfo).port}`, tls },
-      async authorizeTurn(deadline) { deadline.throwIfAborted(); return allowed; },
+      async authorizeTurn(deadline) { deadline.throwIfAborted(); return direct ? allowed : f.window.authorize(deadline); },
       async assertAccess(operation, deadline) {
         deadline.throwIfAborted();
         if (operation === "output") return;
@@ -68,6 +70,22 @@ async function throughIngress(observer: CodexSessionObserver, signal: AbortSigna
       expect(requests).toBe(1);
       const value = await channel.readLatestCompletedTurn(signal, turnId);
       expect({ requests, checks }).toEqual({ requests: 2, checks: 2 });
+      direct = false;
+      f.register(channel);
+      const selection = f.attach()!;
+      f.live.owner = false;
+      expect(await selection.select()).toBeUndefined();
+      f.live.owner = true;
+      const preview = await selection.select();
+      expect(preview?.preview.text === value?.preview.text).toBe(true);
+      const approval = await selection.confirm(preview!.turnId);
+      expect(!!approval).toBe(true);
+      const scope = f.scope(approval!);
+      expect(await f.attachments.bind(scope, signal)).toBe(true);
+      const answer = await f.attachments.read(scope, signal);
+      expect(!!answer && answer.answer === value?.preview.answer).toBe(true);
+      expect(await f.attachments.read(scope, signal)).toBeUndefined();
+      expect({ requests, checks }).toEqual({ requests: 5, checks: 8 });
       return value;
     } finally {
       channel.close();
@@ -162,7 +180,7 @@ export async function verifyCodexTurnSelection(cli: string) {
     oversized = true;
     expect(await observer.readLatestCompletedTurn(signal, turn.id) === undefined).toBe(true);
     expect(await observer.snapshot(signal)).toEqual({ main: "idle", descendants: "idle" });
-    expect({ reads: selections.size, suppressed, leaked, calls }).toEqual({ reads: 3, suppressed: 3, leaked: false, calls: 1 });
+    expect({ reads: selections.size, suppressed, leaked, calls }).toEqual({ reads: 6, suppressed: 6, leaked: false, calls: 1 });
   } finally {
     observer.disconnect();
     socket?.terminate();
