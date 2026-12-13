@@ -77,7 +77,7 @@ window.fetch = (input, options) => {
     if (data) return Promise.resolve(Response.json(data));
   }
   if (location.pathname === "/settings/system") {
-    const systemResponse = runtimeResponse(pathname, options);
+    const systemResponse = runtimeResponse(pathname, options, url);
     if (systemResponse) return Promise.resolve(systemResponse);
   }
   if (lifecycle && pathname === "/api/task-groups" && url.searchParams.get("scope") === "starred") {
@@ -356,7 +356,7 @@ it.skipIf(!chrome).each([
       const credentialFrame = frame.startsWith("credentials");
       const wideProjectFrame = frame.includes("-project-settings-") || frame.includes("-projects-");
       const narrow = frame.includes("narrow");
-      const runtime = /^(system|worker|routes|variables|version|registry)-/.test(frame);
+      const runtime = /^(system|worker|routes|variables|version|registry|override)-/.test(frame);
       const viewport = runtime ? {
         width: frame === "system-dark" ? 1920 : 1440, height: frame === "system-dark" ? 1080 : 900,
         check: `(() => {
@@ -374,7 +374,7 @@ it.skipIf(!chrome).each([
           if (Math.abs(runner.width - worker.width)>1 || Math.abs(runner.left - worker.left)>1) return "Misaligned runtime tables";
           const pane = rect(document.querySelector(".view-scroll"));
           const part = ${JSON.stringify(frame.split("-")[0])};
-          if (["routes","variables","registry","version"].includes(part)) {
+          if (["routes","variables","registry","version","override"].includes(part)) {
             const section = document.querySelector("#system-" + part);
             const box = rect(section), heading = rect(section.querySelector("h3"));
             const reference = rect(document.querySelector("#system-runners"));
@@ -387,6 +387,13 @@ it.skipIf(!chrome).each([
               for (const action of editor.querySelectorAll("button,a")) {
                 if (rect(action).height<32 || rect(editor).right-rect(action).right<12) return "Route action inset";
               }
+            }
+            if (part==="override") {
+              const form = section.querySelector("details[open] form");
+              const action = rect(form.querySelector("[type=submit]"));
+              const field = rect(form.querySelector("input:last-of-type"));
+              if (field.left-box.left<12 || box.right-action.right<12 || action.left-field.right<8 ||
+                  action.bottom>pane.bottom || action.top<heading.bottom+12) return "Scope editor action spacing";
             }
             if (part==="version") {
               const copy=rect(section.querySelector('[data-testid="version-info-copy"]'));

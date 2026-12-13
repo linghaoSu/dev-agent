@@ -29,7 +29,19 @@ const inventory=[
   {label:"studio-open",method:"openai_chat"},{label:"personal-code",agent:"codex",method:"apikey"},
   {label:"model-lab",method:"anthropic_messages"}
 ].map((entry,i)=>({...entry,id:"demo-"+i,ownerGitlabUserId:i%2?31:42,ownerUsername:i%2?"sample":"alice",updatedAt:observedAt,createdAt:observedAt}));
+const reviewPath="/api/system/review-view", groupPath="/api/groups/example%2Fstudio/review-view";
+const projectPath="/api/projects/103/review-view", scopeRequests=[];
+const effective={enabled:true,source:{layer:"system",mode:"default_on"}};
+const timing={timing:"on_open",source:{layer:"system"}};
+const scopeReview={deploymentEnabled:true,systemMode:"default_on",mode:"inherit",effective,inherited:effective,
+  actingAsSystemManager:true,timing:"inherit",effectiveTiming:timing,inheritedTiming:timing,lock:null};
 const runtimeResponses={
+  [reviewPath]:{scope:"system",readOnly:!manager,mode:"default_on",systemMode:"default_on",effective,
+    timing:"on_open",deploymentEnabled:true,lock:null},
+  [groupPath]:{...scopeReview,scope:"group",groupPath:"example/studio"},
+  [projectPath]:{...scopeReview,scope:"project",projectId:103,operatorDisabled:true,lock:"operator",
+    effective:{enabled:false,source:{layer:"operator"}}},
+  [projectPath+"/usage"]:{view:{taskCount:0}},
   [versionPath]:versionInfo,[adminPath]:{credentials:inventory},"/api/credentials/demo-0/audit":{events:[]},
   "/api/runners":{ runners, defaultAgent:"codex", readOnly:!manager,
     defaultAgentSelection:{agent:"codex",source:"deployment",deploymentDefault:"codex",writable:manager} },
@@ -54,7 +66,14 @@ const routeBindings = [[0,"codex"],[3,"claude"],[4,"opencode"],[1,"claude"]].map
 }));
 const adminRequests=[];
 const stopRequests=[];
-function runtimeResponse(path,options){
+function runtimeResponse(path,options,url){
+  if(path===groupPath || path===projectPath){
+    scopeRequests.push([options?.method||"GET",path,url.searchParams.get("path")]);
+    if(options?.method==="PUT"){
+      check(path===groupPath && JSON.parse(options.body).mode==="off","scope change targeted the wrong setting");
+      return Response.json({...runtimeResponses[path],mode:"off",effective:{enabled:false,source:{layer:"group",groupPath:"example/studio"}}});
+    }
+  }
   if(path===versionPath||path.startsWith(adminPath))adminRequests.push(options?.method||"GET");
   if(path==="/api/system/credential-bindings"){
     adminRequests.push(options?.method||"GET");
@@ -73,7 +92,9 @@ async function verifyRuntime(){
   const workers=()=>q("#system-workers");
   const choose=part=>q('.system-rail [aria-controls="system-'+part+'"]').click();
   await waitFor(()=>q('#system-runners tbody th')&&runner().textContent.includes("已验证可用"),"runner state did not resolve");
+  await waitFor(()=>q('#system-review [data-testid="review-view-effective"]'),"review permissions unresolved");
   if(!manager){
+    check(!q("#system-override")&&!q('[aria-controls=system-override]')&&!scopeRequests.length,"read-only override leaked");
     check(!workers()&&!poolReads&&!q("#system-routes")&&!q("#system-variables")&&!q("#system-version")&&!q("#system-registry")&&!adminRequests.length,"leaked management controls");
     return;
   }
@@ -174,7 +195,48 @@ async function verifyRuntime(){
   cancelDelete.click();
   await waitFor(()=>!q(".admin-creds .auth-confirm"),"delete dialog did not close after cancel");
   check(bound.isConnected&&adminRequests.every(method=>method==="GET"),"cancel performed a write");
+  choose("override");
+  const admin=q("#system-override"), panel=admin.querySelector("details"), summary=admin.querySelector("summary");
+  const field=label=>admin.querySelector('input[aria-label="'+label+'"]');
+  const edit=(label,value)=>{
+    const control=field(label);
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(control,value);
+    control.dispatchEvent(new Event("input",{bubbles:true}));
+  };
+  const submitScope=()=>admin.querySelector("[type=submit]").click();
+  const decision=()=>admin.querySelector('[data-testid="review-view-effective"]');
+  check(document.activeElement===admin&&!panel.open,"admin scope must start collapsed");
+  summary.focus();
+  summary.click();
+  await waitFor(()=>document.activeElement===field("群组路径"),"missing group path focus");
+  check(!scopeRequests.length,"opening scope editor made a request");
+  edit("群组路径","example/studio");
+  submitScope();
+  await waitFor(()=>decision()&&admin.querySelector('[data-testid="review-view-timing-effective"]'),"missing group values");
+  check(summary.textContent.includes("example/studio")&&admin.textContent.includes("记入审计"),"group identity or audit missing");
+  checkPosition(admin);
+  await capture("override-light");
   await toggleTheme("dark","切换到深色主题");
+  await capture("override-dark");
+  admin.querySelector('[aria-label="审查视图"] [data-mode=off]').click();
+  await waitFor(()=>admin.querySelector('[data-mode=off][aria-checked=true]'),"group update lost");
+  admin.querySelector('[data-mode=project]').click();
+  await waitFor(()=>field("项目 ID")&&!decision(),"stale scope controls");
+  edit("项目 ID","0");
+  submitScope();
+  await waitFor(()=>admin.textContent.includes("请输入项目的数字 ID"),"invalid project accepted");
+  edit("项目 ID","103");
+  edit("项目路径（可选）","example/studio/docs");
+  submitScope();
+  await waitFor(()=>decision()&&admin.querySelector('[data-testid="review-view-usage"]'),"missing project value or usage");
+  check(summary.textContent.includes("#103")&&admin.textContent.includes("运维已在")&&
+    !admin.querySelector('[data-testid="review-view-setting"] [role=radio]:enabled'),"project lock lost");
+  edit("项目路径（可选）","example/other/docs");
+  await waitFor(()=>!decision()&&!summary.textContent.includes("#103"),"project path still targets old project");
+  keyEscape(field("项目 ID"));
+  check(!panel.open&&document.activeElement===summary,"admin editor escape lost focus");
+  check(JSON.stringify(scopeRequests)===JSON.stringify([["GET",groupPath,null],["PUT",groupPath,null],
+    ["GET",projectPath,"example/studio/docs"]]),"unexpected scope reads or writes: "+JSON.stringify(scopeRequests));
   choose("version");
   await capture("version-dark");
   const image=info.querySelector("details");

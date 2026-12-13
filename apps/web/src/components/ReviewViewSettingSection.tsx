@@ -1,3 +1,4 @@
+import { ChevronDown } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import {
@@ -580,7 +581,7 @@ export function ReviewViewScopeCard({
 }
 
 /** System: 默认开启 / 默认关闭 / 关闭. */
-export function SystemReviewViewSection({ onUnauthorized }: { onUnauthorized?: (error: unknown) => void }) {
+export function useSystemReviewViewSettings(onUnauthorized?: (error: unknown) => void) {
   // A saved system mode changes what every scope card below inherits and
   // whether it is locked, so they re-read after each save.
   const [revision, setRevision] = useState(0);
@@ -596,23 +597,7 @@ export function SystemReviewViewSection({ onUnauthorized }: { onUnauthorized?: (
       savedText: (next) => `已保存 · 默认生成时机：${next.timing ? TIMING_LABEL[next.timing] : "—"} · 从下一次 bot review 起生效`,
     },
   );
-  return (
-    <>
-      <SystemReviewViewCard
-        feedback={state.feedback}
-        loadError={state.loadError}
-        loadState={state.loadState}
-        onChange={state.choose}
-        onRetry={state.retry}
-        onTimingChange={state.chooseTiming}
-        saving={state.saving}
-        settings={state.settings}
-      />
-      {state.settings && !state.settings.readOnly ? (
-        <AdminScopeReviewViewSection refreshToken={revision} {...(onUnauthorized ? { onUnauthorized } : {})} />
-      ) : null}
-    </>
-  );
+  return { ...state, revision };
 }
 
 export type AdminScopeKind = "group" | "project";
@@ -657,6 +642,12 @@ export function AdminScopeReviewViewSection({
   const [projectPath, setProjectPath] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [opened, setOpened] = useState<Exclude<ReturnType<typeof parseAdminScopeInput>, { error: string }> | null>(null);
+  const target = opened?.scope === "group" ? `群组 ${opened.groupPath}`
+    : opened ? `项目 #${opened.projectId}${opened.projectPath ? " · " + opened.projectPath : ""}` : "";
+  const resetTarget = () => {
+    setOpened(null);
+    setError(null);
+  };
 
   const open = () => {
     const parsed = parseAdminScopeInput(kind, ref, projectPath);
@@ -671,64 +662,78 @@ export function AdminScopeReviewViewSection({
   };
 
   return (
-    <>
-      <section className="settings-section" data-testid="review-view-admin-scope">
-        <div className="settings-label">
-          <h3>按群组 / 项目修改审查视图</h3>
-          <p>系统管理员可以修改任意群组或项目的审查视图设置，不需要是它的成员。修改会记入审计。</p>
-        </div>
-        <div className="settings-card review-view-setting-card">
-          <form
-            className="pref-row review-view-admin-form"
-            onSubmit={(event) => {
-              event.preventDefault();
-              open();
-            }}
-          >
-            <ReviewViewModeControl
-              disabled={false}
-              label="范围类型"
-              onChange={(next) => {
-                setKind(next);
-                setError(null);
+    <section className="runtime-panel" id="system-override" tabIndex={-1} data-testid="review-view-admin-scope">
+      <div className="runtime-heading"><h3>按范围修改审查视图</h3></div>
+      <div className="group-setting-list">
+        <details className="group-editor" onToggle={event => {
+          const panel = event.currentTarget;
+          if (panel.open && document.activeElement === panel.querySelector("summary")) {
+            panel.querySelector("input")?.focus({ preventScroll: true });
+          }
+        }} onKeyDown={event => {
+          if (event.key !== "Escape" || event.defaultPrevented || !event.currentTarget.open) return;
+          event.preventDefault();
+          event.currentTarget.open = false;
+          event.currentTarget.querySelector("summary")?.focus();
+        }}>
+          <summary>
+            <span className="group-setting-row">
+              <span>指定项目或群组</span>
+              <span className="group-setting-value"><strong>{target || "选择要查看的范围"}</strong><small>管理员操作</small></span>
+              <ChevronDown aria-hidden="true" size={14} />
+            </span>
+          </summary>
+          <div className="admin-scope-editor">
+            {!opened && <InlineNotice tone="warning">系统管理员可修改任意群组或项目的审查视图设置，无需成员权限。修改会记入审计。</InlineNotice>}
+            <form
+              className="review-view-admin-form"
+              onSubmit={(event) => {
+                event.preventDefault();
+                open();
               }}
-              options={[{ value: "group", label: "群组" }, { value: "project", label: "项目" }]}
-              value={kind}
-            />
-            <input
-              aria-label={kind === "group" ? "群组路径" : "项目 ID"}
-              className="agent-auth-input mono"
-              onChange={(event) => setRef(event.currentTarget.value)}
-              placeholder={kind === "group" ? "群组路径，例如 org/team" : "项目 ID，例如 1002"}
-              value={ref}
-            />
-            {kind === "project" ? (
-              <input
-                aria-label="项目路径（可选）"
-                className="agent-auth-input mono"
-                onChange={(event) => setProjectPath(event.currentTarget.value)}
-                placeholder="项目路径（可选，用来读取所属 group）"
-                value={projectPath}
+            >
+              <ReviewViewModeControl
+                disabled={false}
+                label="范围类型"
+                onChange={(next) => {
+                  if (next === kind) return;
+                  setKind(next);
+                  setRef("");
+                  setProjectPath("");
+                  resetTarget();
+                }}
+                options={[{ value: "group", label: "群组" }, { value: "project", label: "项目" }]}
+                value={kind}
               />
-            ) : null}
-            <button className="btn" type="submit">打开</button>
-          </form>
-          {error ? (
-            <div className="pref-row">
-              <InlineNotice tone="error">{error}</InlineNotice>
-            </div>
-          ) : null}
-        </div>
-      </section>
-      {opened ? (
-        <ReviewViewSettingSection
-          key={opened.scope === "group" ? `group:${opened.groupPath}` : `project:${opened.projectId}:${opened.projectPath ?? ""}`}
-          {...opened}
-          refreshToken={refreshToken + openCount}
-          {...(onUnauthorized ? { onUnauthorized } : {})}
-        />
-      ) : null}
-    </>
+              <input
+                aria-label={kind === "group" ? "群组路径" : "项目 ID"}
+                className="agent-auth-input mono"
+                onChange={(event) => { setRef(event.currentTarget.value); resetTarget(); }}
+                placeholder={kind === "group" ? "群组路径，例如 org/team" : "项目 ID，例如 1002"}
+                value={ref}
+              />
+              {kind === "project" ? (
+                <input
+                  aria-label="项目路径（可选）"
+                  className="agent-auth-input mono"
+                  onChange={(event) => { setProjectPath(event.currentTarget.value); resetTarget(); }}
+                  placeholder="项目路径（可选，用于读取所属群组）"
+                  value={projectPath}
+                />
+              ) : null}
+              <button className="btn" type="submit">打开</button>
+            </form>
+            {error && <InlineNotice tone="error">{error}</InlineNotice>}
+            {opened && <ReviewViewSettingSection
+              key={reviewViewScopeLoadKey(opened)}
+              {...opened}
+              refreshToken={refreshToken + openCount}
+              {...(onUnauthorized ? { onUnauthorized } : {})}
+            />}
+          </div>
+        </details>
+      </div>
+    </section>
   );
 }
 
