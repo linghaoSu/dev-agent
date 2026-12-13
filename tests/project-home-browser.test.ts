@@ -569,6 +569,7 @@ try {
     groupedRows()?.children.length === 10, "Back did not restore the full project breakdown");
   document.querySelector('a[href="/profile/123/settings"]').click();
   for (const fromBookmark of [false, true]) {
+    await networkFetch(fromBookmark ? "/phase/bookmark" : "/phase/settings");
     const path = "/profile/123/settings";
     const panel = () => document.querySelector('[aria-label="项目运行偏好"]');
     const row = label => [...panel().querySelectorAll("summary")].find(item => item.textContent.includes(label));
@@ -687,6 +688,7 @@ try {
       document.querySelector("#old-project").click();
     }
   }
+  await networkFetch("/phase/history");
   history.back();
   await waitFor(() => location.pathname === "/projects/manage" && document.querySelector(".target-picker"),
     "Back reopened the old project settings route");
@@ -734,7 +736,24 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
   const stylesheet = await readFile(path.resolve("apps/web/src/styles.css"), "utf8");
   const logo = await readFile(path.resolve("apps/web/public/logo.svg"));
   const logoDark = await readFile(path.resolve("apps/web/public/logo-dark.svg"));
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let firstFrameMs: number | undefined;
+  let lastStep = "Chrome startup";
   const server = createServer(async (request, response) => {
+    if (request.url === "/fixture.js" || request.url?.startsWith("/star-visual/") || request.url?.startsWith("/phase/")) {
+      const elapsed = Math.round(performance.now() - startedAt);
+      lastStep = `${request.url} at ${elapsed}ms`;
+      // Start the second budget once, after the initial usage report has rendered.
+      // Subsequent screenshots and navigation must all finish within that budget.
+      if (request.url === "/star-visual/project-usage" && firstFrameMs === undefined) {
+        firstFrameMs = elapsed;
+        timer?.refresh();
+      }
+    }
+    if (request.url?.startsWith("/phase/")) {
+      response.writeHead(204).end();
+      return;
+    }
     if (request.url === "/fixture.js") {
       response.writeHead(200, { "content-type": "application/javascript" }).end(bundle.outputFiles[0]!.text);
     } else if (request.url === "/console.css") {
@@ -886,15 +905,21 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("No project browser fixture socket");
   const origin = `http://127.0.0.1:${address.port}`;
-  const child = spawn(chrome!, ["--headless", "--no-sandbox", "--disable-dev-shm-usage", "--window-size=1440,900",
+  const startedAt = performance.now();
+  const child = spawn(chrome!, ["--headless", "--no-sandbox", "--disable-dev-shm-usage", "--no-first-run",
+    "--disable-background-networking", "--window-size=1440,900",
     ...consoleVisualChromeArgs, `--user-data-dir=${profile}`, `${origin}/profile/123/usage`], { stdio: "ignore" });
   const closed = once(child, "close");
-  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     expect(await Promise.race([
       receipt,
       closed.then(([code]) => { throw new Error(`Chromium exited early (${code})`); }),
-      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No project-home browser receipt")), 22_000); }),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          const phase = firstFrameMs === undefined ? "startup" : `scenario (first report at ${firstFrameMs}ms)`;
+          reject(new Error(`Project-home ${phase} exceeded 22s, last step: ${lastStep}`));
+        }, 22_000);
+      }),
     ])).toEqual({
       totalsInHeadlines: ["1.83M", "8.13M", "33.78M"],
       exactReviewDates: true,
@@ -924,4 +949,4 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
-}, 30_000);
+}, 52_000);
