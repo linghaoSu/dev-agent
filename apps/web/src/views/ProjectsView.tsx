@@ -135,7 +135,7 @@ export function ProjectsView() {
         // A timed-out listing is still running in the viewer's shared server cache.
         // Join it once. Missing paths alone can mean the viewer has no access.
         if (result.pathsPending) {
-          const next = await fetchConnectedProjects();
+          const next = await fetchConnectedProjects({ waitForPaths: true });
           if (live) setData(next.projects);
         }
       } catch (caught) {
