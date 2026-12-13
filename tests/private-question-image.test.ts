@@ -21,7 +21,7 @@ it("requires signed ordinary Codex and an exact private launcher label, even wit
 [[ "$1 $2 $3" == "attestation verify oci://${image}" && "$*" == *"--source-digest ${recipe}"* && "$SIGNED" == yes ]]
 `, { mode: 0o700 });
     writeFileSync(join(dir, "docker"), `#!/bin/bash
-[[ "${!#}" == "${image}" ]] || exit 1
+[[ "\${!#}" == "${image}" ]] || exit 1
 case "$*" in
   *" pull "*) exit 0 ;;
   *Architecture*) echo linux/amd64 ;;
