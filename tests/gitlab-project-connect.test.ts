@@ -563,6 +563,36 @@ describe("POST /api/gitlab/projects/disconnect", () => {
 });
 
 describe("connected project display paths", () => {
+  it("reports a pending lookup only until the same viewer's background listing settles", async () => {
+    const { app, store, sessionCookie, fetcher } = await signedInApp(() => new FakeGitLab(), {
+      agentAuthManagerUsers: ["alice"],
+    });
+    let finish!: (response: Response) => void;
+    const listing = new Promise<Response>(resolve => { finish = resolve; });
+    try {
+      for (const projectId of [1, 2]) {
+        await store.createAuditEvent({ action: "repo_connect", source: "console", result: "ok member=added hook=created", projectId });
+      }
+      let scans = 0;
+      vi.stubGlobal("fetch", (input: string | URL | Request) => {
+        if (new URL(String(input)).pathname !== "/api/v4/projects") return fetcher(input);
+        scans++;
+        return listing;
+      });
+      const directory = () => app.inject({ url: "/api/projects/connected", headers: { cookie: sessionCookie } });
+      const first = await directory();
+      expect(first.json()).toEqual({ projects: [{ projectId: 1 }, { projectId: 2 }], pathsPending: true });
+      const followup = directory();
+      finish(Response.json([project(1, "team/app")]));
+      expect((await followup).json()).toEqual({ projects: [{ projectId: 1, path: "team/app" }, { projectId: 2 }] });
+      expect(scans).toBe(1);
+    } finally {
+      finish(Response.json([]));
+      await app.close();
+    }
+  });
+
+
   it.each([true, false])("fills legacy rows from one viewer listing, manager=%s", async (manager) => {
     const { app, store, sessionCookie, fetcher } = await signedInApp(() => new FakeGitLab(), {
       agentAuthManagerUsers: manager ? ["alice"] : [],

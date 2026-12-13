@@ -22,6 +22,8 @@ import { ProjectsView } from "./src/views/ProjectsView.tsx";
 
 const reads = [];
 const writes = [];
+let directoryReads = 0;
+let stale;
 const config = {
   gitlabUrl: "https://gitlab.example", publicBaseUrl: "https://console.example",
   webhookUrl: "https://console.example/gitlab/webhook", sslVerification: true,
@@ -35,7 +37,14 @@ const nativeFetch = window.fetch.bind(window);
 window.fetch = async (input, options) => {
   const url = new URL(input, location.origin);
   const endpoint = "/api/gitlab/projects";
-  if (url.pathname === "/api/projects/connected") return Response.json({ all: false, scope: { integrated: 0, upstream: 0, mirrors: 0, lastScannedAt: null }, projects: [], upstream: [] });
+  if (url.pathname === "/api/projects/connected") {
+    directoryReads++;
+    if (directoryReads === 1) return Response.json({ pathsPending: true, projects: [{ projectId: 88 }] });
+    if (directoryReads === 2) return new Promise(resolve => {
+      stale = () => resolve(Response.json({ projects: [{ projectId: 88, path: "previous/stale" }] }));
+    });
+    return Response.json({ projects: [{ projectId: 88 }, { projectId: 21, path: "sample/newly-connected" }] });
+  }
   if (url.pathname === "/api/gitlab/connect-config") return Response.json(config);
   if (url.pathname === endpoint + "/connect-candidates") {
     const page = Number(url.searchParams.get("page"));
@@ -119,6 +128,8 @@ try {
   find("dialog button", "确认接入 3 个").click();
   const retry = () => find("button", "仅重试失败项目");
   await waitFor(() => retry() && document.activeElement === retry(), "Audit-only failure did not focus retry");
+  await waitFor(() => stale && find(".project-tree a", "newly-connected"), "A pending lookup blocked the connection refresh");
+  stale();
   async function confirmRetry() {
     retry().click();
     await waitFor(() => find("dialog.repo-confirm button", "确认重试 1 个"), "Retry confirmation did not name the audit failure");
@@ -127,6 +138,8 @@ try {
   await confirmRetry();
   await waitFor(() => writes.length === 2 && find('[role="alert"]', "gitlab unavailable")
     && document.activeElement === retry(), "Transport failure lost retry or its focus");
+  if (directoryReads !== 3 || !find(".project-tree a", "newly-connected") || !find(".project-tree a", "项目 #88"))
+    throw new Error("A stale lookup replaced the connected repository or missing names retried without a pending flag");
   await confirmRetry();
   await waitFor(() => writes.length === 3 && !retry() && document.activeElement === input, "Successful retry did not restore search focus");
   await nativeFetch("/receipt", { method: "POST", body: JSON.stringify({

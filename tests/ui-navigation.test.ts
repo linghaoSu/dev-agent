@@ -125,7 +125,7 @@ describe("task detail transcript navigation", () => {
 
   it("routes the project catalog and preserves profile deep links", () => {
     expect(appComponentSource).toContain('to: "/projects"');
-    expect(appComponentSource).toContain('path="/projects" element={<ProjectsView />}');
+    expect(appComponentSource).toContain('path="/projects" element={<ProjectsView key={auth.user?.id} />}');
     expect(appComponentSource).toContain('path="/profile/*" element={<ProjectProfileView');
   });
 
