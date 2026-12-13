@@ -1798,7 +1798,8 @@ describePrisma("private review view questions", () => {
     const task = await store.getTask(taskId);
     expect(task).toMatchObject({ privateReviewQuestion: true, trigger: "SESSION_ASK", payload: { runnerSubstratePrivateQuestion: true } });
     expect(JSON.stringify(task)).not.toContain(question);
-    expect((await store.listTasks()).some(row => row.id === taskId)).toBe(false);
+    expect((await store.listTaskPage({ limit: 50 })).tasks.map(row => row.id)).not.toContain(taskId);
+    expect(await store.listTaskGroupTasks(`task:${taskId}`)).toEqual([]);
 
     const actor = { atespace: "ci", name: "question", uid: randomUUID() };
     const runId = randomUUID();
