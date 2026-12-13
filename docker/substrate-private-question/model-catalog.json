@@ -3,6 +3,7 @@
     {
       "slug": "gpt-6.2-sol",
       "display_name": "GPT-6.2-Sol",
+      "base_instructions": "Answer the evidence question without tool calls.",
       "supported_reasoning_levels": [{ "effort": "low", "description": "Low reasoning effort" }],
       "default_reasoning_level": "low",
       "shell_type": "disabled",
