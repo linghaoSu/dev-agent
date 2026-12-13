@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useLocation } from "react-router-dom";
 
 import {
   CodedApiError,
@@ -16,7 +17,7 @@ import {
   type ReviewViewSettingsScope,
 } from "../api.ts";
 import { reviewViewErrorMessage } from "./ReviewViewSettingSection.tsx";
-import { GroupEditor } from "./GroupEditor.tsx";
+import { GroupEditor, GroupRows, useActiveField, useGroupField } from "./GroupEditor.tsx";
 import { InlineNotice } from "./ui/inline-notice.tsx";
 
 /**
@@ -53,13 +54,13 @@ export function ignoreRuleMatchText(match: ReviewViewIgnoreRule["match"]): strin
   return match.kind === "glob" ? match.pattern : FILE_TYPE_OPTIONS.find((option) => option.value === match.type)?.label ?? match.type;
 }
 
-/** 「系统」「group org」「本项目」…: where an inherited (or matched) rule comes from. */
+/** 「系统」「群组 org」「本项目」…: where an inherited (or matched) rule comes from. */
 export function ignoreRuleSourceText(source: ReviewViewIgnoreRuleSource, scope?: ReviewViewSettingsScope): string {
   switch (source.layer) {
     case "system":
       return scope?.kind === "system" ? "本层" : "系统";
     case "group":
-      return scope?.kind === "group" && scope.groupPath === source.groupPath ? "本 group" : `group ${source.groupPath}`;
+      return scope?.kind === "group" && scope.groupPath === source.groupPath ? "本群组" : `群组 ${source.groupPath}`;
     case "project":
       return scope?.kind === "project" ? "本项目" : `项目 ${source.projectId}`;
   }
@@ -127,6 +128,11 @@ export function ReviewViewIgnoreRulesSection({
   onUnauthorized?: (error: unknown) => void;
 }) {
   const scopeKey = JSON.stringify(scope);
+  const localField = useGroupField();
+  const field = useActiveField() ?? localField;
+  const { hash, key } = useLocation();
+  const opened = useRef<string | null>(null);
+  const [adding, setAdding] = useState(false);
   const [settings, setSettings] = useState<ReviewViewIgnoreRuleSettings | null>(null);
   const [draft, setDraft] = useState<ReviewViewIgnoreRule[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -160,8 +166,20 @@ export function ReviewViewIgnoreRulesSection({
   }, [scopeKey, retryToken]);
 
   const dirty = settings !== null && !sameIgnoreRules(settings.rules, draft);
+  const reset = () => {
+    setDraft(settings?.rules ?? []);
+    setAdding(false);
+    setFeedback(null);
+  };
+  useEffect(() => {
+    if (!settings || scope.kind === "system" || hash !== "#ignore-rules" || opened.current === key) return;
+    opened.current = key;
+    // A delayed read must not steal focus from a row the user has already opened.
+    if (!field[0]) field[1]("ignore-rules", reset);
+  }, [settings, scope.kind, hash, key, field, reset]);
+
   const save = () => {
-    if (!settings || saving) return;
+    if (!settings || settings.readOnly || !dirty || adding || saving) return;
     setSaving(true);
     setFeedback(null);
     void saveReviewViewIgnoreRules(scope, draft.map(normalized))
@@ -174,13 +192,16 @@ export function ReviewViewIgnoreRulesSection({
       .finally(() => setSaving(false));
   };
 
-  const editor = (
-    <section className="settings-section" data-testid="review-view-ignore-rules">
+  const name = scope.kind === "system" ? "系统" : scope.kind === "group" ? "本群组" : "本项目";
+  const scopeLabel = scope.kind === "system" ? "部署级" : settings?.groupPathMissing ? "群组路径缺失，仅继承系统规则"
+    : `上层 ${settings?.inherited.length ?? 0} 条`;
+  return (
+    <section className="settings-section group-settings ignore-rules-section" data-testid="review-view-ignore-rules">
       <div className="settings-label">
         <h3>忽略规则</h3>
         <p>{IGNORE_RULES_HINT}</p>
       </div>
-      <div className="settings-card review-view-setting-card ignore-rules-card">
+      <div className="group-setting-list">
         {loadError ? (
           <div className="pref-row">
             <InlineNotice
@@ -192,61 +213,64 @@ export function ReviewViewIgnoreRulesSection({
             </InlineNotice>
           </div>
         ) : settings === null ? (
-          <div className="pref-row"><span className="ignore-rules-muted">正在读取…</span></div>
+          <p className="ignore-rules-muted" role="status">正在读取…</p>
         ) : (
-          <>
-            <IgnoreRulesEditor
-              disabled={saving}
-              draft={draft}
-              onChange={(next) => {
-                setDraft(next);
-                setFeedback(null);
-              }}
-              scope={scope}
-              settings={settings}
-            />
-            {settings.actingAsSystemManager ? (
-              <div className="pref-row">
-                <InlineNotice tone="info">以系统管理员身份修改：不校验你在这个 group / 项目上的 GitLab 权限，修改会记入审计。</InlineNotice>
+          <GroupRows value={field}>
+            <GroupEditor field="ignore-rules" dirty={dirty || adding} busy={saving} onSelect={reset}
+              rows={[{ label: "文件匹配", value: `${name} ${settings.rules.length} 条 · 生效 ${settings.effective.length} 条`,
+                source: settings.readOnly ? scopeLabel + " · 只读" : scopeLabel }]}>
+              <div className="ignore-rules-card">
+                <IgnoreRulesEditor
+                  adding={adding}
+                  setAdding={setAdding}
+                  disabled={saving}
+                  draft={draft}
+                  onChange={(next) => {
+                    setDraft(next);
+                    setFeedback(null);
+                  }}
+                  scope={scope}
+                  settings={settings}
+                />
+                {settings.actingAsSystemManager ? (
+                  <div className="pref-row">
+                    <InlineNotice tone="info">以系统管理员身份修改：不校验你在这个群组或项目的 GitLab 权限，修改会记入审计。</InlineNotice>
+                  </div>
+                ) : null}
+                {settings.groupPathMissing ? (
+                  <div className="pref-row">
+                    <InlineNotice tone="warning">没有项目路径，无法读取所属群组的规则，继承的规则只显示系统层。</InlineNotice>
+                  </div>
+                ) : null}
+                {/* System previews read every project's diffs: system managers only (§18.2.5). */}
+                {settings.readOnly ? null : <IgnoreRulesPreview draft={draft} dirty={dirty} onError={fail} scope={scope} />}
+                {feedback?.tone === "err" && <div className="pref-row"><InlineNotice tone="error">{feedback.text}</InlineNotice></div>}
+                {dirty ? (
+                  <div className="pref-row ignore-rules-savebar" data-testid="ignore-rules-savebar">
+                    <div className="pref-label">
+                      <strong>有未保存的修改</strong>
+                      <span>{adding ? "请先添加或取消正在填写的规则。" : "保存后从下一次 bot review 起生效。预览不会保存规则。"}</span>
+                    </div>
+                    <div className="ignore-rules-actions">
+                      <button className="btn" disabled={saving || adding} onClick={reset} type="button">放弃</button>
+                      <button className="btn btn-primary" disabled={saving || adding} onClick={save} type="button">{saving ? "保存中…" : "保存"}</button>
+                    </div>
+                  </div>
+                ) : null}
               </div>
-            ) : null}
-            {settings.groupPathMissing ? (
-              <div className="pref-row">
-                <InlineNotice tone="warning">没有项目路径，无法读取所属 group 的规则，继承的规则只显示系统层。</InlineNotice>
-              </div>
-            ) : null}
-            {/* System previews read every project's diffs: system managers only (§18.2.5). */}
-            {settings.readOnly ? null : <IgnoreRulesPreview draft={draft} dirty={dirty} onError={fail} scope={scope} />}
-            {dirty ? (
-              <div className="pref-row ignore-rules-savebar" data-testid="ignore-rules-savebar">
-                <div className="pref-label">
-                  <strong>有未保存的修改</strong>
-                  <span>保存后从下一次 bot review 起生效。预览已按未保存的规则计算。</span>
-                </div>
-                <div className="ignore-rules-actions">
-                  <button className="btn" disabled={saving} onClick={() => setDraft(settings.rules)} type="button">放弃</button>
-                  <button className="btn btn-primary" disabled={saving} onClick={save} type="button">{saving ? "保存中…" : "保存"}</button>
-                </div>
-              </div>
-            ) : null}
-          </>
+            </GroupEditor>
+          </GroupRows>
         )}
-        <p
-          className={feedback ? (feedback.tone === "ok" ? "agent-auth-feedback ok" : "agent-auth-feedback err") : "agent-auth-feedback visually-hidden"}
-          role={feedback?.tone === "err" ? "alert" : "status"}
-        >
-          {feedback?.text ?? ""}
-        </p>
+        {feedback?.tone === "ok" && <p className="agent-auth-feedback ok" role="status">{feedback.text}</p>}
       </div>
     </section>
   );
-  return scope.kind === "group" && settings
-    ? <GroupEditor rows={[{ label: "忽略规则", value: `本群组 ${settings.rules.length} 条` }]}>{editor}</GroupEditor>
-    : editor;
 }
 
 /** Stateless so each state can be rendered in a test: the layer's rules, the inherited ones, the add form. */
 export function IgnoreRulesEditor({
+  adding,
+  setAdding,
   settings,
   scope,
   draft,
@@ -254,18 +278,19 @@ export function IgnoreRulesEditor({
   onChange,
 }: {
   settings: ReviewViewIgnoreRuleSettings;
+  adding: boolean;
+  setAdding: (next: boolean) => void;
   scope: ReviewViewSettingsScope;
   draft: ReviewViewIgnoreRule[];
   disabled: boolean;
   onChange: (next: ReviewViewIgnoreRule[]) => void;
 }) {
-  const [adding, setAdding] = useState(false);
   const readOnly = settings.readOnly;
   const own = draft.filter((rule) => rule.action === "ignore");
   const cancelled = draft.filter((rule) => rule.action === "off");
   const inherited = inheritedGroups(settings.inherited);
   const ownAction = new Map(draft.map((rule) => [ignoreRuleIdOf(rule.match), rule.action]));
-  const layerName = scope.kind === "system" ? "系统" : scope.kind === "group" ? "本 group" : "本项目";
+  const layerName = scope.kind === "system" ? "系统" : scope.kind === "group" ? "本群组" : "本项目";
   const update = (index: number, patch: Partial<ReviewViewIgnoreRule>) =>
     onChange(draft.map((rule, at) => (at === index ? { ...rule, ...patch } : rule)));
   const remove = (index: number) => onChange(draft.filter((_, at) => at !== index));
@@ -274,7 +299,7 @@ export function IgnoreRulesEditor({
     <>
       <div className="pref-row ignore-rules-head">
         <div className="pref-label">
-          <strong>有效规则 {settings.effective.length} 条{cancelled.length > 0 ? ` · 本层取消 ${cancelled.length} 条` : ""}</strong>
+          <strong>已保存的有效规则 {settings.effective.length} 条</strong>
           <span>{IGNORE_RULES_MERGE_HINT}</span>
         </div>
         {readOnly ? null : (
@@ -284,7 +309,9 @@ export function IgnoreRulesEditor({
       <div className="ignore-rules-layer" data-testid="ignore-rules-own">
         <div className="ignore-rules-layer-head">
           <strong>{layerName}</strong>
-          <span>{readOnly ? "只读" : own.length === 0 && cancelled.length === 0 ? "还没有规则" : `${own.length} 条${cancelled.length > 0 ? ` · ${cancelled.length} 条取消` : ""}`}</span>
+          <span>{draft.length ? `${own.length} 条` : "还没有规则"}
+            {cancelled.length > 0 && ` · 本层取消 ${cancelled.length} 条`}{readOnly && " · 只读"}
+          </span>
         </div>
         {draft.map((rule, index) => rule.action === "off" ? (
           <div className="ignore-rules-row is-cancel" data-testid="ignore-rules-cancel" key={`off:${ignoreRuleIdOf(rule.match)}`}>
@@ -416,6 +443,7 @@ export function AddIgnoreRuleForm({
       </div>
       {kind === "glob" ? (
         <input
+          autoFocus
           aria-invalid={touched && error !== null}
           aria-label="路径模式"
           className="agent-auth-input mono"
@@ -463,10 +491,14 @@ function IgnoreRulesPreview({
   const [viewId, setViewId] = useState<string | null>(null);
   const [preview, setPreview] = useState<ReviewViewIgnoreRulePreview | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [readRetry, setReadRetry] = useState(0);
+  const [previewRetry, setPreviewRetry] = useState(0);
+  const [expanded, setExpanded] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     setTargets(null);
+    setError(null);
     void fetchIgnoreRulePreviewTargets(scope)
       .then((next) => {
         if (cancelled) return;
@@ -480,7 +512,7 @@ function IgnoreRulesPreview({
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scopeKey]);
+  }, [scopeKey, readRetry]);
 
   // Only complete rules are sent: a half-typed pattern would fail the whole preview.
   const sendable = useMemo(() => draft.filter((rule) => rule.match.kind === "type" || (rule.match.pattern.trim() !== "" && !rule.match.pattern.trim().endsWith("/"))), [draft]);
@@ -488,6 +520,7 @@ function IgnoreRulesPreview({
   useEffect(() => {
     if (!viewId) return;
     let cancelled = false;
+    setPreview(null);
     setError(null);
     const timer = setTimeout(() => {
       void previewReviewViewIgnoreRules(scope, viewId, sendable.map(normalized))
@@ -503,39 +536,48 @@ function IgnoreRulesPreview({
       clearTimeout(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scopeKey, viewId, draftKey]);
+  }, [scopeKey, viewId, draftKey, previewRetry]);
 
   return (
     <div className="ignore-rules-preview" data-testid="ignore-rules-preview">
       <div className="ignore-rules-layer-head">
-        <strong>预览</strong>
+        <strong>预览 MR</strong>
         <span className={dirty ? "ignore-rules-draft" : ""}>{dirty ? "按未保存的规则预览" : "按当前规则预览"}</span>
       </div>
-      <p className="ignore-rules-muted">这个 MR 里哪些文件会被忽略。不会保存规则，也不会修改已有审查视图。</p>
-      {error ? <InlineNotice tone="error">{error}</InlineNotice> : null}
+      {error && <InlineNotice tone="error" action={
+        <button className="btn" type="button" onClick={() => targets ? setPreviewRetry(i => i + 1) : setReadRetry(i => i + 1)}>重试</button>
+      }>{error}</InlineNotice>}
+      {sendable.length < draft.length && <p className="ignore-rules-muted">本次预览跳过了未填完整的路径模式。</p>}
       {targets === null && !error ? <span className="ignore-rules-muted">正在读取…</span> : null}
       {targets && targets.length === 0 ? (
         <span className="ignore-rules-muted">这个范围内还没有生成过审查视图的 MR，生成后可以在这里预览。</span>
       ) : null}
       {targets && targets.length > 0 ? (
-        <select aria-label="预览的 MR" className="agent-auth-input" onChange={(event) => setViewId(event.currentTarget.value)} value={viewId ?? ""}>
-          {targets.map((target) => (
-            <option key={target.viewId} value={target.viewId}>{previewTargetLabel(target, scope)}</option>
-          ))}
-        </select>
+        <div className="ignore-rules-target">
+          <select aria-label="预览的 MR" className="agent-auth-input" onChange={(event) => setViewId(event.currentTarget.value)} value={viewId ?? ""}>
+            {targets.map((target) => (
+              <option key={target.viewId} value={target.viewId}>{previewTargetLabel(target, scope)}</option>
+            ))}
+          </select>
+          <span className="ignore-rules-muted" role="status">{!preview && !error ? "正在预览…" : "预览不会保存规则，也不会修改已有审查视图。"}</span>
+        </div>
       ) : null}
-      {preview && targets && targets.length > 0 ? <IgnoreRulesPreviewResult preview={preview} scope={scope} /> : null}
+      {preview && targets && targets.length > 0 ? (
+        <IgnoreRulesPreviewResult preview={preview} scope={scope} expanded={expanded} onToggle={setExpanded} />
+      ) : null}
     </div>
   );
 }
 
-export function IgnoreRulesPreviewResult({ preview, scope }: { preview: ReviewViewIgnoreRulePreview; scope: ReviewViewSettingsScope }) {
+export function IgnoreRulesPreviewResult({ preview, scope, expanded, onToggle }: {
+  preview: ReviewViewIgnoreRulePreview; scope: ReviewViewSettingsScope; expanded?: boolean; onToggle?: (next: boolean) => void;
+}) {
   const ignored = preview.files.filter((file) => file.ignoredBy);
   const generated = preview.files.filter((file) => file.generatedByV3);
   const reviewed = preview.files.filter((file) => !file.ignoredBy && !file.generatedByV3);
   return (
-    <div className="ignore-rules-result">
-      <div className="ignore-rules-counts" data-testid="ignore-rules-counts">{previewCountsText(preview)}</div>
+    <details className="ignore-rules-result" open={expanded} onToggle={event => onToggle?.(event.currentTarget.open)}>
+      <summary className="ignore-rules-counts" data-testid="ignore-rules-counts">{previewCountsText(preview)}</summary>
       <div className="ignore-rules-block">
         <strong>会被忽略 {ignored.length}</strong>
         {ignored.length === 0 ? <span className="ignore-rules-muted">没有文件命中忽略规则。</span> : ignored.map((file) => (
@@ -569,6 +611,6 @@ export function IgnoreRulesPreviewResult({ preview, scope }: { preview: ReviewVi
           </div>
         ))}
       </details>
-    </div>
+    </details>
   );
 }

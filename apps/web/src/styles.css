@@ -11085,7 +11085,35 @@ button.slot-summary:focus-visible { outline-offset: -3px; }
 .review-view-setting-card > .agent-auth-feedback { margin: 0; padding: 0 20px 14px; }
 .review-view-setting-card > .agent-auth-feedback.visually-hidden { padding: 0; }
 
-/* Project / system settings · 忽略规则 (review-view-design §18.2.7). */
+/* Project, group and system settings · 忽略规则 (review-view-design §18.2.7). */
+.settings-section.ignore-rules-section { gap: 0; border: 0; }
+.ignore-rules-section .settings-label { margin-bottom: 8px; min-height: 32px; align-items: center; }
+.ignore-rules-section .settings-label h3 { font-size: 15px; font-weight: 650; }
+.ignore-rules-card { background: var(--surface-2); min-width: 0; }
+.ignore-rules-card .pref-row { border-bottom: 0; padding: 14px 20px; }
+.ignore-rules-card .pref-row .inline-notice { flex: 1; margin: 0; }
+.ignore-rules-card .ignore-rules-head .pref-label span { color: var(--text-muted); }
+.ignore-rules-card .ignore-rules-head .pref-label strong { margin-bottom: 4px; }
+.ignore-rules-card .ignore-rules-row, .ignore-rules-card .ignore-rules-file { min-height: 32px; }
+.ignore-rules-card .ignore-rules-row > * { min-width: 0; overflow-wrap: anywhere; }
+.ignore-rules-card .agent-auth-input { font: inherit; min-width: 0; min-height: 34px; background: var(--surface); }
+.ignore-rules-card .agent-auth-input:focus { border-color: var(--focus); box-shadow: 0 0 0 3px var(--accent-soft); }
+.ignore-rules-card .agent-auth-input.mono { font-family: var(--mono); }
+.ignore-rules-card .ignore-rules-add { padding: 16px; gap: 12px; background: var(--surface); }
+.ignore-rules-card .ignore-rules-add .agent-auth-input { background: var(--surface-2); }
+.ignore-rules-card .segmented button { min-height: 32px; }
+.ignore-rules-card .segmented button.selected { color: var(--accent-strong); background: var(--accent-soft); }
+.ignore-rules-card .ignore-rules-preview { grid-template-columns: minmax(0, 1fr); font-size: 13px; padding-block: 16px; }
+.ignore-rules-card .ignore-rules-layer { grid-template-columns: minmax(0, 1fr); gap: 12px; padding-block: 16px; }
+.ignore-rules-card .ignore-rules-layer-head { font-size: 13px; align-items: baseline; }
+.ignore-rules-card .ignore-rules-actions { align-items: center; }
+.ignore-rules-target { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.ignore-rules-target .agent-auth-input { flex: 1 1 300px; max-width: 360px; }
+.ignore-rules-result > summary { padding: 6px 8px; color: var(--accent-strong); border-radius: 6px; min-height: 32px; }
+.ignore-rules-result > summary:hover { background: var(--surface-3); }
+.ignore-rules-result > .ignore-rules-block { margin-top: 8px; padding-left: 8px; }
+.ignore-rules-card .ignore-rules-block > summary { line-height: 32px; padding-inline: 8px; border-radius: 6px; }
+.ignore-rules-card .ignore-rules-block > summary:hover { background: var(--surface-3); }
 .ignore-rules-muted { color: var(--text-faint); font-size: 12px; }
 .ignore-rules-layer, .ignore-rules-preview { border-top: 1px solid var(--border); padding: 12px 20px; display: grid; gap: 8px; }
 .ignore-rules-layer.is-inherited { background: color-mix(in srgb, var(--text) 2%, transparent); }
@@ -11100,8 +11128,6 @@ button.slot-summary:focus-visible { outline-offset: -3px; }
 .ignore-rules-add > .segmented { justify-self: start; }
 .ignore-rules-actions { display: flex; gap: 8px; justify-content: flex-end; }
 .ignore-rules-savebar { border-top: 1px solid var(--border); }
-.ignore-rules-preview > .agent-auth-input { max-width: 100%; }
-.ignore-rules-result { display: grid; gap: 10px; }
 .ignore-rules-counts { font-size: 12px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .ignore-rules-block { display: grid; gap: 4px; font-size: 12px; }
 .ignore-rules-block > summary { cursor: pointer; color: var(--text); }
