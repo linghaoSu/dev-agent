@@ -609,14 +609,22 @@ describe("connected project display paths", () => {
   });
 
   it.each([true, false])("never borrows another viewer's names or widens access, manager=%s", async (manager) => {
-    const { app, store, sessionCookie } = await signedInApp(() => new FakeGitLab(), {
+    const { app, store, sessionCookie, fetcher } = await signedInApp(() => new FakeGitLab(), {
       agentAuthManagerUsers: manager ? ["alice"] : [],
     });
     try {
       await store.createAuditEvent({ action: "repo_connect", source: "console", result: "ok member=added hook=created", projectId: 1 });
-      vi.stubGlobal("fetch", async (input: string | URL | Request) =>
-        Response.json(String(input).endsWith("/user") ? { id: 999 } : [project(1, "hidden/path")]));
+      // The request first authenticates the session. Only the later identity
+      // check accompanying the membership listing should see a different user.
+      let identityChecks = 0;
+      vi.stubGlobal("fetch", async (input: string | URL | Request) => {
+        const url = new URL(String(input));
+        if (url.pathname === "/api/v4/user" && ++identityChecks > 1) return Response.json({ id: 999 });
+        if (url.pathname === "/api/v4/projects") return Response.json([project(1, "hidden/path")]);
+        return fetcher(input);
+      });
       const response = await app.inject({ url: "/api/projects/connected", headers: { cookie: sessionCookie } });
+      expect(identityChecks).toBe(2);
       expect(response.statusCode).toBe(manager ? 200 : 503);
       expect(response.body).not.toContain("hidden/path");
       if (manager) expect(response.json()).toEqual({ projects: [{ projectId: 1 }] });
