@@ -869,7 +869,7 @@ describe("task transcript rendering", () => {
     expect(samplesRule).toContain("overflow-y: auto;");
   });
 
-  it("uses a timestamped action list and previews the latest available screenshot without a video clock", () => {
+  it("renders each screenshot at its own step, selecting only the latest screenshot without video", () => {
     const html = renderToStaticMarkup(createElement(BrowserArtifactsPanel, {
       browserArtifacts: {
         available: true,
@@ -883,12 +883,43 @@ describe("task transcript rendering", () => {
 
     expect(html).not.toContain("browser-timeline");
     expect(html).not.toContain("browser-recording-empty");
-    expect(html).toContain('href="/latest.png"');
-    expect(html).not.toContain("/old.png");
+    expect(html).not.toContain('target="_blank"');
+    expect(html).toContain('src="/latest.png"');
+    expect(html).toContain('src="/old.png"');
     const list = html.slice(html.indexOf('class="browser-artifact-list"'));
-    expect(list.match(/<button /g)).toHaveLength(3);
+    expect(list.match(/aria-pressed="(true|false)"/g)).toEqual([
+      'aria-pressed="false"', 'aria-pressed="true"', 'aria-pressed="false"',
+    ]);
+    expect(list.indexOf("/old.png")).toBeLessThan(list.indexOf("/latest.png"));
     for (const index of [1, 2, 3]) expect(list).toContain(timestamp(index));
-    expect(list).toContain("click（失败）");
+    expect(list).toContain("click");
+    expect(list).toContain("失败");
+  });
+
+  it("never uses wall time or a missing video file as a seekable recording", () => {
+    const operation = { sessionId: "native", operationId: "1", action: "screenshot" };
+    const render = (overrides: { videoTimeMs?: number; videoUrl?: string }) =>
+      renderToStaticMarkup(createElement(BrowserArtifactsPanel, {
+        browserArtifacts: { available: true, operations: [{ ...operation, ...overrides }] },
+      }));
+    const missing = render({ videoTimeMs: 1000 });
+    expect(missing).not.toContain("browser-timeline");
+    expect(missing).not.toContain("<video");
+    expect(missing).toContain("截图不可用或已过期");
+    const untimed = render({ videoUrl: "/session.webm" });
+    expect(untimed).toContain("<video");
+    expect(untimed).not.toContain("browser-timeline");
+  });
+
+  it("does not expose unavailable artifacts while showing preview status", () => {
+    const html = renderToStaticMarkup(createElement(BrowserArtifactsPanel, {
+      browserPreviewStatus: "pending",
+      browserArtifacts: { available: false, operations: [
+        { sessionId: "one", operationId: "1", screenshotUrl: "/private.png", videoUrl: "/private.webm" },
+      ] },
+    }));
+    expect(html).toContain("浏览器预览准备中");
+    expect(html).not.toContain("/private");
   });
 
   it("keeps the final action reachable when screenshots and timestamps are unavailable", () => {

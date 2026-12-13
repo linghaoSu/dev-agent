@@ -1,4 +1,5 @@
 import { formatDuration, formatTime } from "./shared.ts";
+import { ZoomIn } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { BrowserArtifactOperation, TaskDetail } from "../api.ts";
 
@@ -13,8 +14,8 @@ export function BrowserArtifactsPanel({
   browserPreviewStatus?: TaskDetail["browserPreviewStatus"];
   showHeader?: boolean;
 }) {
-  const operations = browserArtifacts?.operations ?? [];
-  const resources = browserArtifacts?.resources ?? [];
+  const operations = browserArtifacts?.available ? browserArtifacts.operations : [];
+  const resources = browserArtifacts?.available ? browserArtifacts.resources ?? [] : [];
   const uncleanedResources = resources.filter((resource) => resource.status === "created").length;
   const sessions = useMemo(() => groupSessions(operations), [operations]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(sessions.at(-1)?.id ?? null);
@@ -23,7 +24,9 @@ export function BrowserArtifactsPanel({
   const recordingUrl = sessionOperations.find((operation) => operation.videoUrl)?.videoUrl;
   // Native reviews provide wall-clock timestamps without a video time base.
   // An action after a screenshot should not hide the image on first open.
-  const listOnly = !recordingUrl && !sessionOperations.some((operation) => typeof operation.videoTimeMs === "number");
+  const [videoError, setVideoError] = useState(false);
+  const listOnly = !recordingUrl || videoError;
+  const timed = sessionOperations.filter((operation) => typeof operation.videoTimeMs === "number");
   const lastImage = listOnly ? sessionOperations.filter((operation) => operation.screenshotUrl).at(-1) : undefined;
   const [selection, setSelection] = useState<string | null>(null);
   const selected = sessionOperations.find((operation) => operationKey(operation) === selection)
@@ -32,7 +35,6 @@ export function BrowserArtifactsPanel({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const pendingVideoTimeRef = useRef<number | null>(null);
   const [videoDurationMs, setVideoDurationMs] = useState(0);
-  const [videoError, setVideoError] = useState(false);
 
   useEffect(() => {
     if (!activeSession || sessions.some((session) => session.id === activeSessionId)) {
@@ -103,27 +105,28 @@ export function BrowserArtifactsPanel({
           浏览器调试进行中 · 打开实时视图
         </a>
       ) : null}
-      {sessions.length > 1 ? (
-        <div className="browser-session-tabs" role="tablist">
-          {sessions.map((session) => (
-            <button
-              aria-selected={session.id === activeSession?.id}
-              className={session.id === activeSession?.id ? "selected" : ""}
-              key={session.id}
-              onClick={() => {
-                setActiveSessionId(session.id);
+      {activeSession ? (
+        <div className="browser-artifacts-head">
+          <strong>浏览器操作</strong>
+          {sessions.length > 1 ? (
+            <select
+              aria-label="录制会话"
+              value={activeSession.id}
+              onChange={(event) => {
+                setActiveSessionId(event.target.value);
                 setSelection(null);
               }}
-              role="tab"
-              type="button"
             >
-              {session.id}
-            </button>
-          ))}
+              {sessions.map((session, index) => (
+                <option key={session.id} value={session.id} title={session.id}>会话 {index + 1}</option>
+              ))}
+            </select>
+          ) : null}
         </div>
       ) : null}
-      {listOnly ? null : recordingUrl && !videoError ? (
+      {!listOnly ? (
         <video
+          key={recordingUrl}
           className="browser-recording"
           controls
           onError={() => setVideoError(true)}
@@ -133,12 +136,12 @@ export function BrowserArtifactsPanel({
         >
           Browser recording
         </video>
-      ) : (
-        <div className="browser-recording-empty">尚无完整的视频录制。</div>
-      )}
-      {!listOnly && (
+      ) : videoError || timed.length > 0 ? (
+        <div className="browser-recording-empty" role="status">视频不可用或已过期。</div>
+      ) : null}
+      {!listOnly && timed.length > 0 && (
       <div className="browser-timeline" aria-label="Browser operation timeline">
-        {sessionOperations.map((operation) => {
+        {timed.map((operation) => {
           const left = `${Math.min(100, Math.max(0, ((operation.videoTimeMs ?? 0) / timelineDurationMs) * 100))}%`;
           return (
             <button
@@ -168,59 +171,51 @@ export function BrowserArtifactsPanel({
         })}
       </div>
       )}
-      {selected ? (
-        <div className="browser-artifact-preview">
-          {selected.screenshotUrl ? (
-            <a href={selected.screenshotUrl} rel="noreferrer" target="_blank">
-              <img
-                alt={`Screenshot ${selected.operationId}`}
-                onError={(event) => {
-                  (event.target as HTMLImageElement).style.display = "none";
-                }}
-                src={selected.screenshotUrl}
-              />
-            </a>
-          ) : null}
-          <div className="browser-artifact-meta">
-            {operationTime(selected.timestamp)}
-            {typeof selected.videoTimeMs === "number" ? <span>{formatDuration(selected.videoTimeMs)}</span> : null}
-            {selected.url ? <span title={selected.url}>{selected.url}</span> : null}
-            {/* MR !84 review round 5: the row label prefers `action`, so a
-                derived `degraded` status alone would never be shown. Render the
-                capture failure itself — that is the audit signal. */}
-            {selected.screenshotError
-              ? <span title={selected.screenshotError}>screenshot failed: {selected.screenshotError}</span>
-              : null}
-          </div>
-        </div>
-      ) : null}
       <div className="browser-artifact-list">
-        {sessionOperations.map((operation) => (
-          <button
-            aria-pressed={operation === selected}
-            className={operationKey(operation) === selectedOperationKey ? "selected" : ""}
-            key={operationKey(operation)}
-            onClick={() => seekToOperation(operation)}
-            type="button"
-          >
-            <strong>
-              {operation.action ?? operation.status ?? "browser action"}
-              {listOnly && operation.status === "failed" ? "（失败）" : null}
-            </strong>
-            {operation.screenshotError ? <span title={operation.screenshotError}>screenshot failed</span> : null}
-            <span>
-              {listOnly ? operationTime(operation.timestamp, " · ") : null}
-              {typeof operation.videoTimeMs === "number" ? formatDuration(operation.videoTimeMs) : operation.operationId}
-            </span>
-          </button>
+        {sessionOperations.map((operation, index) => (
+          <div className="browser-step" key={operationKey(operation)}>
+            <button
+              aria-pressed={operation === selected}
+              className="browser-step-head"
+              onClick={() => seekToOperation(operation)}
+              type="button"
+            >
+              <strong>{operation.action ?? operation.status ?? "浏览器操作"}</strong>
+              <span className="browser-step-status" data-status={operation.status}>
+                {operation.status === "failed" ? "失败" : operation.status === "ok" ? "成功" : operation.status}
+              </span>
+              <span title={operation.operationId}>
+                {listOnly ? operationTime(operation.timestamp, " · ") : null}
+                {!listOnly && typeof operation.videoTimeMs === "number"
+                  ? formatDuration(operation.videoTimeMs) : `操作 ${index + 1}`}
+              </span>
+            </button>
+            {operation === selected && (operation.url || (!listOnly && operation.timestamp)) ? (
+              <div className="browser-artifact-meta">
+                {!listOnly ? operationTime(operation.timestamp) : null}
+                {operation.url ? <span title={operation.url}>{operation.url}</span> : null}
+              </div>
+            ) : null}
+            {operation.screenshotUrl ? (
+              <Screenshot
+                key={operation.screenshotUrl}
+                url={operation.screenshotUrl}
+                step={index + 1}
+                onSelect={() => seekToOperation(operation)}
+              />
+            ) : operation.screenshotError || (operation.action === "screenshot" && operation.status === "failed") ? (
+              <p className="browser-capture-error">截图未生成，操作失败。{operation.screenshotError}</p>
+            ) : operation.action === "screenshot" ? (
+              <p className="browser-recording-empty">截图不可用或已过期。</p>
+            ) : null}
+          </div>
         ))}
       </div>
       {resources.length ? (
-        <div className="browser-artifacts__test-data">
-          <div className={uncleanedResources > 0 ? "browser-artifacts__resource-summary browser-artifacts__resource-summary--warning" : "browser-artifacts__resource-summary"}>
-            <span>测试数据</span>
-            <strong>{resources.length} 条测试数据，{uncleanedResources} 条未清理</strong>
-          </div>
+        <details className="browser-artifacts__test-data" open={uncleanedResources > 0}>
+          <summary className={uncleanedResources > 0 ? "browser-artifacts__resource-summary browser-artifacts__resource-summary--warning" : "browser-artifacts__resource-summary"}>
+            <strong>测试数据 · {resources.length} 条，{uncleanedResources} 条未清理</strong>
+          </summary>
           <div className="browser-artifacts__resource-list">
             {resources.map((resource) => (
               <div
@@ -235,9 +230,48 @@ export function BrowserArtifactsPanel({
               </div>
             ))}
           </div>
-        </div>
+        </details>
       ) : null}
     </section>
+  );
+}
+
+function Screenshot({ url, step, onSelect }: { url: string; step: number; onSelect: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [unavailable, setUnavailable] = useState(false);
+  const [open, setOpen] = useState(false);
+  const label = `操作 ${step} 的截图`;
+  const missing = <p className="browser-recording-empty" role="status">截图不可用或已过期。</p>;
+  if (unavailable && !open) return missing;
+  return (
+    <>
+      <button
+        aria-label={`放大${label}`}
+        className="browser-thumbnail"
+        onClick={(event) => {
+          event.currentTarget.focus();
+          onSelect();
+          setOpen(true);
+          dialog.current?.showModal();
+        }}
+        type="button"
+      >
+        <img alt={label} loading="lazy" onError={() => setUnavailable(true)} src={url} />
+        <span><ZoomIn aria-hidden="true" size={15} />放大截图</span>
+      </button>
+      <dialog
+        aria-label={label}
+        className="browser-zoom"
+        onClose={() => setOpen(false)}
+        ref={dialog}
+      >
+        <header>
+          <strong>{label}</strong>
+          <button type="button" onClick={() => dialog.current?.close()}>关闭</button>
+        </header>
+        {open && (unavailable ? missing : <img alt={label} onError={() => setUnavailable(true)} src={url} />)}
+      </dialog>
+    </>
   );
 }
 

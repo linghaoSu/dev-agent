@@ -3925,9 +3925,9 @@ a.actor-badge:hover .actor-name {
 }
 
 .recording-body .browser-artifacts {
-  border: 0;
-  padding: 0;
-  background: transparent;
+  width: min(840px, 100%);
+  flex: 0 0 auto;
+  margin-inline: auto;
 }
 
 /* Terminal frame, styled as the design's ".tty" card. */
@@ -6865,9 +6865,10 @@ a.actor-badge:hover .actor-name {
    ============================================================ */
 .browser-artifacts {
   display: grid;
-  gap: 10px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
   min-width: 0;
-  padding: 12px;
+  padding: 16px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--surface);
@@ -6887,36 +6888,52 @@ a.actor-badge:hover .actor-name {
   font-size: 12px;
 }
 
-.browser-artifact-list {
-  display: grid;
-  gap: 6px;
-  max-height: 220px;
-  overflow: auto;
+.browser-artifacts-head select,
+.browser-zoom button {
+  min-height: 32px;
+  padding: 5px 12px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
 }
 
-.browser-artifact-list button {
+.browser-step {
+  padding: 8px;
+}
+
+.browser-step + .browser-step {
+  border-top: 1px solid var(--border);
+}
+
+.browser-step-head {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  width: 100%;
+  grid-template-columns: minmax(0, 1fr) auto auto;
   gap: 8px;
   align-items: center;
   min-height: 34px;
-  padding: 7px 10px;
-  border: 1px solid var(--border);
+  padding: 8px 12px;
+  border: 0;
   border-radius: var(--radius-sm);
-  background: var(--surface-2);
+  background: transparent;
   color: var(--text);
   text-align: left;
 }
 
-.browser-artifact-list button.selected,
-.browser-artifact-list button.selected:hover {
-  border-color: var(--accent-border);
+.browser-step-head:hover,
+.browser-zoom button:hover {
+  background: var(--surface-3);
+}
+
+.browser-step-head[aria-pressed="true"] {
+  color: var(--accent-strong);
   background: var(--accent-soft);
 }
 
-.browser-artifact-list button:hover {
-  background: var(--surface-3);
-}
+.browser-step-head .browser-step-status[data-status="ok"] { color: var(--ok-fg); }
+.browser-step-head .browser-step-status[data-status="failed"],
+.browser-capture-error { color: var(--danger-fg); }
 
 .browser-artifact-list strong,
 .browser-artifact-meta span {
@@ -6926,7 +6943,7 @@ a.actor-badge:hover .actor-name {
   white-space: nowrap;
 }
 
-.browser-artifact-list span {
+.browser-step-head span {
   color: var(--text-muted);
   font-size: 12px;
 }
@@ -6944,34 +6961,6 @@ a.actor-badge:hover .actor-name {
   font-size: 12px;
   font-weight: 640;
   text-decoration: none;
-}
-
-.browser-session-tabs {
-  display: flex;
-  gap: 6px;
-  min-width: 0;
-  overflow-x: auto;
-}
-
-.browser-session-tabs button {
-  flex: 0 0 auto;
-  max-width: 180px;
-  min-height: 30px;
-  padding: 5px 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  color: var(--text-muted);
-  background: var(--surface-2);
-  font-size: 12px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.browser-session-tabs button.selected {
-  border-color: var(--accent-border);
-  color: var(--accent-strong);
-  background: var(--accent-soft);
 }
 
 .browser-timeline {
@@ -7068,58 +7057,85 @@ a.actor-badge:hover .actor-name {
   font-size: 11px;
 }
 
-.browser-artifact-preview {
-  display: grid;
-  gap: 8px;
-  min-width: 0;
-}
-
-.browser-artifact-preview a {
+.browser-thumbnail {
   display: block;
-  min-width: 0;
+  max-width: min(420px, 100% - 24px);
+  margin: 10px 12px;
+  padding: 6px;
+  border-radius: 7px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  cursor: zoom-in;
 }
 
-.browser-artifact-preview img,
-.browser-recording {
-  width: 100%;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: #0f1720;
-  object-fit: contain;
-}
+.browser-thumbnail:hover { border-color: var(--accent); }
 
-.browser-artifact-preview img {
-  max-height: min(52vh, 520px);
-}
-
-.browser-recording {
-  max-height: min(48vh, 460px);
-}
-
-.browser-recording-empty {
-  display: grid;
-  min-height: 148px;
-  place-items: center;
-  border: 1px dashed var(--border-strong);
-  border-radius: var(--radius-sm);
-  color: var(--text-muted);
-  background: var(--surface-2);
+.browser-thumbnail span {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  color: var(--accent-strong);
   font-size: 13px;
 }
 
+.browser-thumbnail img,
+.browser-zoom img,
+.browser-recording {
+  display: block;
+  width: 100%;
+  border-radius: var(--radius-sm);
+  object-fit: contain;
+}
+
+.browser-thumbnail img { max-height: 260px; }
+.browser-zoom img { max-height: calc(90vh - 92px); }
+.browser-recording {
+  max-height: min(48vh, 460px);
+  background: #0f1720;
+}
+
+.browser-zoom {
+  width: min(1100px, 86vw);
+  max-height: 90vh;
+  margin: auto;
+  padding: 16px 20px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-md);
+}
+
+.browser-zoom::backdrop { background: #11101a80; }
+.browser-zoom header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 16px;
+}
+
+.browser-artifact-meta,
+.browser-capture-error,
+.browser-recording-empty {
+  margin: 8px 12px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.browser-recording-empty { color: var(--text-muted); }
+
 .browser-artifacts__test-data {
-  display: grid;
-  gap: 8px;
+  display: block;
   min-width: 0;
   padding-top: 10px;
   border-top: 1px solid var(--border);
 }
 
 .browser-artifacts__resource-summary {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  cursor: pointer;
+  padding: 8px 12px;
   color: var(--text-muted);
   font-size: 12px;
 }

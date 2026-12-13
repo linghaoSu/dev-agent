@@ -110,12 +110,12 @@ export function TaskDetail({
   }, [activeTab, taskId]);
 
   const skills = detail?.skills ?? [];
-  const operations = detail?.browserArtifacts?.operations ?? [];
-  const resources = detail?.browserArtifacts?.resources ?? [];
-  const hasRecording = Boolean(detail?.browserArtifacts?.available && (operations.length || resources.length));
   // The detail payload carries the freshest task row; the list selection can lag
   // behind it by one poll.
   const selectedDetail = detail?.task.id === taskId ? detail : null;
+  const operations = selectedDetail?.browserArtifacts?.operations ?? [];
+  const resources = selectedDetail?.browserArtifacts?.resources ?? [];
+  const hasRecording = Boolean(selectedDetail?.browserArtifacts?.available && (operations.length || resources.length));
   const provenanceTask = selectedDetail?.task ?? selectedTask;
   const observedModels = useMemo(() => parseObservedModels(logs), [logs]);
   const funnel = provenanceTask?.reviewExtractionFunnel;
@@ -403,17 +403,18 @@ export function TaskDetail({
             ) : null}
 
             {activeTab === "recording" ? (
-              hasRecording || detail?.browserPreviewStatus ? (
+              hasRecording || selectedDetail?.browserPreviewStatus ? (
                 <div className="recording-body">
                   <BrowserArtifactsPanel
-                    browserArtifacts={detail?.browserArtifacts}
-                    browserPreviewUrl={detail?.browserPreviewUrl}
-                    browserPreviewStatus={detail?.browserPreviewStatus}
+                    key={taskId}
+                    browserArtifacts={selectedDetail?.browserArtifacts}
+                    browserPreviewUrl={selectedDetail?.browserPreviewUrl}
+                    browserPreviewStatus={selectedDetail?.browserPreviewStatus}
                     showHeader={false}
                   />
                 </div>
               ) : (
-                <EmptyPanel label="暂无浏览器录制。" />
+                <EmptyPanel label="暂无浏览器录制。" hint={selectedDetail ? "本次录制不可用或已过期。" : undefined} />
               )
             ) : null}
           </>
