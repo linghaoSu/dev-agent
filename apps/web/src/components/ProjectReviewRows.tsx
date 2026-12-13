@@ -10,8 +10,10 @@ export function ProjectReviewRows(props: {
     <section>
       <h3>评审设置</h3>
       <p>展开一项后选择即保存，选择「继承」可恢复上层设置。</p>
-      <ReviewViewSettingSection scope="project" compact {...props} />
-      <ReviewAutoResolveSettingSection scope="project" {...props} />
+      <div className="group-setting-list">
+        <ReviewViewSettingSection scope="project" compact {...props} />
+        <ReviewAutoResolveSettingSection scope="project" {...props} />
+      </div>
     </section>
   </section>;
 }

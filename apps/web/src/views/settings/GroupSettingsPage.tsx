@@ -4,7 +4,7 @@ import { Link, useLocation, useSearchParams } from "react-router-dom";
 
 import { fetchConnectedProjects } from "../../api.ts";
 import { CredentialBindingsSection } from "../../components/CredentialBindingsSection.tsx";
-import { GroupRows } from "../../components/GroupEditor.tsx";
+import { GroupRows, useGroupField } from "../../components/GroupEditor.tsx";
 import { ReviewAutoResolveSettingSection } from "../../components/ReviewAutoResolveSettingSection.tsx";
 import { ReviewViewIgnoreRulesSection } from "../../components/ReviewViewIgnoreRulesSection.tsx";
 import { ReviewViewSettingSection } from "../../components/ReviewViewSettingSection.tsx";
@@ -72,7 +72,7 @@ export function GroupSettingsPage({ path }: { path: string }) {
   const { state, hash } = useLocation();
   const [revision, setRevision] = useState(0);
   const [copyStatus, setCopyStatus] = useState("");
-  const activeField = useState("");
+  const activeField = useGroupField();
   const [showMore, setShowMore] = useState(false);
   const auth = onUnauthorized ? { onUnauthorized } : {};
   const scope = { kind: "group", ref: path } as const;
@@ -98,14 +98,20 @@ export function GroupSettingsPage({ path }: { path: string }) {
       <h3 className="group-default-heading">默认行为
         <button type="button" className="text-button group-preference-more" aria-expanded={showMore}
           onClick={() => {
-            if (showMore && activeField[0].startsWith("more.")) activeField[1]("");
+            if (showMore && activeField[0].startsWith("more.") && !activeField[1]("")) return;
             setShowMore(!showMore);
           }}>{showMore ? "收起其他模型与推理设置" : "其他模型与推理设置"}</button>
       </h3>
       <RunPreferenceSection scope={scope} scopeLabel={path} refreshToken={runnersRefreshToken + revision} showMoreAgents={showMore}
         opencodeCatalog={overview?.agents.find(agent => agent.agent === "opencode")?.catalog?.models} {...auth} />
-      <ReviewViewSettingSection scope="group" groupPath={path} compact {...auth} />
-      <ReviewAutoResolveSettingSection scope="group" groupPath={path} {...auth} />
+    </section>
+    <section>
+      <h3>评审设置</h3>
+      <p>选择后立即保存。选择「继承」可恢复上层设置。</p>
+      <div className="group-setting-list">
+        <ReviewViewSettingSection scope="group" groupPath={path} compact {...auth} />
+        <ReviewAutoResolveSettingSection scope="group" groupPath={path} {...auth} />
+      </div>
       {skillRegistryEnabled && <SkillBindingSection scope={scope} scopeLabel={path} openBinding={hash === "#skill-binding"}
         {...skillBindingFocus(params)} {...auth} />}
       <ReviewViewIgnoreRulesSection scope={{ kind: "group", groupPath: path }} {...auth} />

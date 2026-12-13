@@ -310,6 +310,16 @@ async function waitFor(check, description) {
           if (document.querySelectorAll(".group-editor[open]").length !== 1 ||
             editor.querySelectorAll("summary .group-setting-row, input, select, [role=radiogroup]").length !== 2 ||
             editor.querySelector(".run-pref-card")) throw new Error("Shared editor opened for " + label);
+          const row = summary.querySelector(".group-setting-row");
+          const value = row.querySelector("strong").getBoundingClientRect();
+          const source = row.querySelector("small").getBoundingClientRect();
+          if (row.offsetHeight < 48 || parseFloat(getComputedStyle(row).paddingLeft) < 16 || value.right > source.left)
+            throw new Error("Row density or source column mismatch for " + label);
+          for (const button of editor.querySelectorAll(".group-preference-actions button, .review-view-mode button")) {
+            const style = getComputedStyle(button);
+            if (button.offsetHeight < 32 || parseFloat(style.paddingInlineStart) < 12 || parseFloat(style.paddingTop) < 5)
+              throw new Error("Action is missing an inset for " + label);
+          }
           const control = editor.querySelector(selector);
           if (control.matches("input:enabled, select:enabled") && document.activeElement !== control) {
             throw new Error("Active field did not receive focus for " + label);
@@ -330,7 +340,11 @@ async function waitFor(check, description) {
         } else if (scenario === "group-model-desktop") {
           select.value = "claude";
           select.dispatchEvent(new Event("change", { bubbles: true }));
-          const model = await open("Codex 默认模型", modelSelector);
+          const originalConfirm = window.confirm;
+          let discarded = 0;
+          window.confirm = message => message.includes("未保存") && ++discarded === 1;
+          const model = await open("Codex 默认模型", modelSelector).finally(() => { window.confirm = originalConfirm; });
+          if (discarded !== 1) throw new Error("Switched fields without confirming discarded changes");
           if (model.value !== "gpt-5") throw new Error("Missing saved model");
           find('[data-testid="run-preference-clear"]').click();
           await waitFor(() => !model.value && model === document.activeElement, "Clear lost model focus");

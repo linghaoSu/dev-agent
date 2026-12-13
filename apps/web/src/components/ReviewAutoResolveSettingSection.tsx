@@ -78,13 +78,10 @@ export function ReviewAutoResolveSettingSection(
   const { effective } = state.settings;
   const unknown = unresolvedInheritance(state.settings);
   return <>
-    <GroupEditor field="review-auto-resolve" rows={[{ label: "评审讨论自动 resolve",
+    <GroupEditor field="review-auto-resolve" busy={state.saving} rows={[{ label: "评审讨论自动 resolve",
       value: unknown ? UNKNOWN_EFFECTIVE : effective.enabled ? "开启" : "关闭",
       source: unknown ? UNKNOWN_PARENT : reviewViewSourceText(effective, self),
-    }]}>{close => <>
-      {card}
-      {props.scope === "project" && <button type="button" className="btn" disabled={state.saving} onClick={close}>收起本项</button>}
-    </>}</GroupEditor>
+    }]}>{card}</GroupEditor>
     {props.scope === "project" && <FeedbackLine feedback={state.feedback} />}
   </>;
 }

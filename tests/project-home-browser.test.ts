@@ -601,7 +601,16 @@ try {
     panel().querySelector(".group-preference-more").click();
     await waitFor(() => row("Codex 推理强度"), "Missing effort row");
     if (panel().querySelectorAll("summary").length !== 7) throw new Error("Duplicate project model");
-    row("Codex 推理强度").click();
+    const originalConfirm = window.confirm;
+    let prompts = 0;
+    window.confirm = message => message.includes("未保存") && ++prompts === 2;
+    try {
+      row("Codex 推理强度").click();
+      if (prompts !== 1 || editor("default-agent")?.value !== "claude") throw new Error("Lost unconfirmed preference draft");
+      row("Codex 推理强度").click();
+    } finally {
+      window.confirm = originalConfirm;
+    }
     await waitFor(() => editor("effort-codex") && !editor("default-agent"), "Project kept two editors");
     const effort = editor("effort-codex");
     if (!fromBookmark) {
@@ -626,6 +635,10 @@ try {
     await waitFor(() => selectedMode() && !editor("effort-codex") && review().querySelector('[data-testid="review-view-usage"]'), "Missing review mode and 30-day stats");
     if (selectedMode() !== document.activeElement || review().querySelectorAll("[role=radiogroup]").length !== 1)
       throw new Error("Review switch did not receive independent focus");
+    const stats = review().querySelector(".group-review-usage");
+    if (stats.open || review().textContent.includes("收起本项")) throw new Error("Usage is not a compact disclosure");
+    stats.querySelector("summary").click();
+    await waitFor(() => stats.querySelector("[data-testid=review-view-usage]").checkVisibility(), "Hidden usage details");
     const timing = reviewRow("审查视图生成时机");
     timing.click();
     await waitFor(() => review().querySelector("[data-testid=review-view-timing]") && !review().querySelector("[data-testid=review-view-usage]"),
@@ -634,13 +647,16 @@ try {
     review().querySelector('[data-mode="' + choice + '"]').click();
     await waitFor(() => selectedMode()?.dataset.mode === choice && !selectedMode().disabled &&
       timing.textContent.includes(choice === "inherit" ? "系统设置" : "本项目设置"), "Timing did not reflect the server result");
-    timing.parentElement.querySelector(":scope > button").click();
+    selectedMode().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     await waitFor(() => !selectedMode() && document.activeElement === timing, "Timing focus not restored");
     reviewRow("评审讨论自动 resolve").click();
     await waitFor(() => selectedMode(), "Missing auto-resolve editor");
     review().querySelector("[data-mode=off]").click();
     await waitFor(() => review().textContent.includes("你没有修改这一层设置的权限"), "Denied write was not reported");
     if (selectedMode()?.dataset.mode !== "inherit") throw new Error("Denied setting changed");
+    const resolve = reviewRow("评审讨论自动 resolve");
+    resolve.click();
+    await waitFor(() => !selectedMode() && document.activeElement === resolve, "Closing the review header lost focus");
     if (!fromBookmark) {
       const previous = panel();
       document.querySelector('.pp-page a[href="/projects/manage"]').click();
