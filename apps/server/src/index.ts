@@ -348,6 +348,7 @@ const reviewLifecycle = {
   ports: modulePorts,
 };
 const privateReviewQuestions = await modulePrivateReviewQuestions({
+  substrate: substrateRuntime?.privateQuestion,
   db: prisma,
   docker: { store, config, credentialGitLab: gitlabClient, modelUpstream },
   userAuth,
@@ -406,9 +407,10 @@ if (userAuth.enabled) {
 }
 const app = await createServerApp({
   dockerLiveQuestionWorker: Boolean(dockerLiveQuestion),
-  ...(privateReviewQuestions.docker ? { privateReviewQuestions: {
+  ...(privateReviewQuestions.worker ? { privateReviewQuestions: {
     questions: privateReviewQuestions.questions,
     docker: privateReviewQuestions.docker,
+    native: privateReviewQuestions.native,
     expiresAt: () => new Date(Date.now() + effectiveReviewViewTtlDays(config.retention ?? DEFAULT_RETENTION_CONFIG) * 86_400_000),
   } } : {}),
   hoverDiffPostgres,
@@ -450,6 +452,7 @@ const app = await createServerApp({
   gitlabBot: gitlabClient,
 });
 substrateRuntime?.interactive?.register(app);
+privateReviewQuestions.register?.(app);
 if (config.substrateActorJwtIssuer) {
   const { registerConfiguredSubstrateReviewIntake, substrateActorVerifier } = await import("./runtime/substrate/review-intake.ts");
   registerConfiguredSubstrateReviewIntake(app, prisma, config.substrateActorJwtIssuer, config.browserArtifactRoot);

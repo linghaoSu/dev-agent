@@ -385,7 +385,10 @@ it("hands the private question runtime to the queue Worker", async () => {
   expect(worker).toContain("privateQuestions: privateReviewQuestions.worker");
   expect(source).toContain("privateReviewQuestions.questions.retention");
   const app = source.slice(source.indexOf("const app = await createServerApp({"));
-  expect(app).toContain("privateReviewQuestions.docker ? { privateReviewQuestions:");
+  expect(factory).toContain("substrate: substrateRuntime?.privateQuestion");
+  expect(app).toContain("privateReviewQuestions.worker ? { privateReviewQuestions:");
+  expect(app).toContain("native: privateReviewQuestions.native");
+  expect(app).toContain("privateReviewQuestions.register?.(app)");
   expect(app).toContain("questions: privateReviewQuestions.questions");
   expect(app).toContain("docker: privateReviewQuestions.docker");
 });

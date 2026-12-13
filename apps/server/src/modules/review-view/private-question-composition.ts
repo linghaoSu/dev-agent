@@ -3,6 +3,12 @@ import path from "node:path";
 import { inspectPrivateDockerQuestionImage } from "@ci-agent/runner/src/docker-private-evidence.ts";
 import type { PrismaClient } from "@prisma/client";
 
+import { createNativeCodexModelAuthorization } from "../../agents/codex/native-oauth-gateway.ts";
+import type { ExecuteSubstratePrivateQuestion } from "../../ports/review-view-question.ts";
+import { createSubstrateQuestionAccess } from "./substrate-question-access.ts";
+import { createSubstrateQuestionDispatch } from "./substrate-question-dispatch.ts";
+import { registerPrivateQuestionIntake } from "./substrate-question-intake.ts";
+import { postgresSubstrateQuestions } from "./substrate-question-postgres.ts";
 import type { AppConfig } from "../../config.ts";
 import { resolveCredential, type CredentialResolverGitLab } from "../../credential-resolver.ts";
 import type { GitLabUserAuth } from "../../http/gitlab-user-auth.ts";
@@ -21,6 +27,11 @@ export async function composePrivateReviewQuestions(input: {
   db: PrismaClient;
   userAuth: Pick<GitLabUserAuth, "enabled" | "authenticateUserId">;
   gitlab: Pick<GitLabAccessPort, "asUser" | "projectAccess">;
+  substrate?: {
+    project: { id: number; pathWithNamespace: string };
+    issuer: string;
+    execute: ExecuteSubstratePrivateQuestion;
+  };
   docker?: { store: TaskStore; config: AppConfig; credentialGitLab: CredentialResolverGitLab; modelUpstream: ModelUpstream;
     connectOAuth?: Parameters<typeof createDockerPrivateQuestionOAuth>[0]["connect"] };
 }) {
@@ -65,6 +76,29 @@ export async function composePrivateReviewQuestions(input: {
       }
     }
   }
-  if (!dispatchDocker || !dockerAdmission) return { questions };
-  return { questions, worker: { dispatchDocker }, docker: dockerAdmission };
+  const native = input.substrate;
+  if (!docker || !apiKey) return { questions };
+  const readProducer = (id: string) => docker.store.getTask(id);
+  if (!native || !docker.config.credentialsRoot) {
+    if (!dispatchDocker || !dockerAdmission) return { questions };
+    return { questions, worker: { dispatchDocker }, docker: dockerAdmission, native: { readProducer } };
+  }
+  const store = postgresSubstrateQuestions(input.db, native.project);
+  const getAuthorization = createNativeCodexModelAuthorization({
+    config: docker.config, db: input.db, store: docker.store, fetcher: docker.modelUpstream.fetch,
+  });
+  const intake = {
+    issuer: native.issuer,
+    store,
+    access: createSubstrateQuestionAccess({ ...access, ...docker, getAuthorization }),
+  };
+  return {
+    questions, docker: dockerAdmission,
+    native: { readProducer, deployment: {
+      project: native.project, admission: { ...apiKey, allowNativeOAuth: true, create: store.create },
+    } },
+    worker: { dispatchDocker, dispatchSubstrate: createSubstrateQuestionDispatch(store, native.execute) },
+    register: (app: Parameters<typeof registerPrivateQuestionIntake>[0], key?: Parameters<typeof registerPrivateQuestionIntake>[2]) =>
+      registerPrivateQuestionIntake(app, intake, key),
+  };
 }

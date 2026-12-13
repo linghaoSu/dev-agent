@@ -335,9 +335,15 @@ export async function loadSubstrateRuntime(input: {
           vueRegistry: mixed.vueRegistry, durableVueCache: mixed.durableVueCache }, "vue"),
       }) : dispatch(viewHover);
     }
+    const privateExecute = review?.privateQuestion
+      ? (await import("./private-question-runtime.ts")).createPrivateQuestionExecutor({
+        atespace, review, control, runs, actors, onCleanupError: input.onCleanupError,
+      }) : undefined;
     const readPool = workerPoolReader(connection);
     return {
       dispatcher,
+      privateQuestion: review && privateExecute && input.issuer
+        ? { project: review.project, issuer: input.issuer, execute: privateExecute } : undefined,
       workers: readPool && input.store
         ? workerPoolSource(atespace, readPool, input.db, control, input.store, {
           review, session: interactive && review, reviewIndex: index && review,
