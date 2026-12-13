@@ -794,8 +794,8 @@ function BindingEditor({ scope, scopeLabel, onUnauthorized, focusSlot, openBindi
                 </button>
               ) : null}
               {view.staleExtraSkills?.length ? (
-                <p className="run-pref-note err" data-testid="skill-binding-extra-stale">
-                  以下按需技能的包已被删除或重新登记，不再生效：{view.staleExtraSkills.join("、")}
+                <p className="run-pref-note err run-pref-control-line" data-testid="skill-binding-extra-stale">
+                  <span>以下按需技能的包已被删除或重新登记，不再生效：{view.staleExtraSkills.join("、")}</span>
                   <button className="btn" disabled={disabled || invalid} onClick={() => void save(undefined, { dropStaleExtras: true })} type="button">
                     移除并保存
                   </button>
