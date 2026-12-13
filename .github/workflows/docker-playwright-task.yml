@@ -90,8 +90,9 @@ jobs:
         run: |
           docker build -f docker/substrate-review-manager.Dockerfile -t dev-agent-manager:browser-fixture .
           manager=$(docker create dev-agent-manager:browser-fixture)
-          trap 'docker rm "$manager"' EXIT
+          trap 'rm -f "$RUNNER_TEMP/bundle-recording.json"; docker rm "$manager"' EXIT
           docker cp "$manager:/opt/review" "$RUNNER_TEMP/browser-review"
+          umask 077
           for mode in accept reject timeout recording recording-reject; do
             docker run --rm --network none --pull never --entrypoint node -e mode="$mode" \
               -v "$RUNNER_TEMP/browser-review:/opt/review:ro" \
@@ -100,10 +101,14 @@ jobs:
           done
           pnpm exec tsx -e '
             import { parseBrowserBundle } from "./apps/server/src/runtime/substrate/browser-artifacts.ts";
+            import { validBrowserRecording } from "./apps/server/src/runtime/substrate/browser-recording.ts";
             import { readFileSync } from "node:fs";
             const raw = readFileSync(process.env.RUNNER_TEMP + "/bundle-accept.json", "utf8");
             if (!parseBrowserBundle(JSON.parse(raw))) throw Error("Chromium bundle not accepted");
-            console.log("Chromium PNG, signed retry, startup and rejection verified");'
+            const { bundle, video } = JSON.parse(readFileSync(process.env.RUNNER_TEMP + "/bundle-recording.json", "utf8"));
+            if (!parseBrowserBundle(bundle)) throw Error("Chromium recording bundle not accepted");
+            if (!validBrowserRecording(Buffer.from(video, "base64"))) throw Error("Chromium WebM not accepted");
+            console.log("Chromium PNG and WebM accepted, signed retry, startup and rejection verified");'
       - name: Verify the native OAuth tunnel for an approved isolated Issue
         run: pnpm exec tsx fixtures/docker-issue-plan/verify.mts --playwright --native-oauth-connect --cancel-playwright
       - name: Complete an approved isolated Issue with stock native OAuth and Playwright

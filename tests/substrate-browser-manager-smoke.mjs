@@ -170,7 +170,10 @@ try {
     assert.equal(shots.length, 2);
     assert.equal(shots[0].pngBase64, expected);
     assert(bundle.operations.some(op => Number.isSafeInteger(op.videoTimeMs)));
-    if (mode === "recording") await verifyPlayback(recording);
+    if (mode === "recording") {
+      await verifyPlayback(recording);
+      process.stdout.write(JSON.stringify({ bundle, video: recording.toString("base64") }));
+    }
   }
 } finally {
   await session.close();
