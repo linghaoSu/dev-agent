@@ -62,6 +62,7 @@ export interface GitLabWebhookRouteDeps {
   skillResolver: ServerAppDependencies["skillResolver"];
   sessions: NonNullable<ServerAppDependencies["sessions"]>;
   dockerLiveQuestionWorker?: boolean;
+  nativeTurnAnswers?: Parameters<typeof queueSubstratePublicMrQuestion>[0]["turns"];
   nativeReviewScope?: ServerAppDependencies["nativeReviewScope"];
   autoFixDecider: NonNullable<ServerAppDependencies["autoFixDecider"]>;
   launchGate: NonNullable<ServerAppDependencies["launchGate"]>;
@@ -89,7 +90,7 @@ export interface GitLabWebhookRouteDeps {
 }
 
 export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
-  config, store, queue, runner, gitlabClient, statusReporter, skillResolver, sessions, dockerLiveQuestionWorker, autoFixDecider, launchGate, userAuth, gitlabUserClientFactory, nativeReviewScope,
+  config, store, queue, runner, gitlabClient, statusReporter, skillResolver, sessions, dockerLiveQuestionWorker, nativeTurnAnswers, autoFixDecider, launchGate, userAuth, gitlabUserClientFactory, nativeReviewScope,
   revokeProxyTaskTokens: REVOKE_PROXY_TASK_TOKENS, onLifecycleClosed, onHeadMoved, onMerged,
 }: GitLabWebhookRouteDeps): void {
   /**
@@ -184,6 +185,7 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
   };
   const replayDockerAsk = async (task: Task) => {
     // A replay acknowledges its original Docker task. Never dispatch it on a new route.
+    if ((task.payload as Record<string, unknown>)?.substrateTurnNoteDigest) return { status: "ask_skipped", reason: "ask_note_already_used" };
     if (task.status === "PENDING" && task.mergeRequest && !sessions.substrateSessionsAvailable(task.project.id)) {
       const lifecycle = await store.getMergeRequestLifecycle(task.project.id, task.mergeRequest.iid);
       if (!lifecycle || (lifecycle.status === "OPEN" && lifecycle.generation === (task.generation ?? 1))) {
@@ -643,6 +645,10 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
         const noteId = gitLabWebhookNoteId(payload);
         const prior = mergeRequest && noteId !== undefined
           ? await store.findTaskByDedupeKey(dockerAskNoteDedupeKey(project.id, mergeRequest.iid, noteId)) : undefined;
+        const priorTurn = !!(prior?.payload as Record<string, unknown> | undefined)?.substrateTurnNoteDigest;
+        if (priorTurn && (!nativeQuestion || !nativeTurnAnswers || !command.message.startsWith("approved-terminal-turn="))) {
+          return commandReply.send({ status: "ask_skipped", reason: "ask_note_already_used" });
+        }
         if (mergeRequest && ((!nativeQuestion && command.message.startsWith("approved-terminal-turn=")) ||
             (prior && readDockerLiveQuestionPin(prior)))) {
           const release = webhookAuthenticated ? undefined : tryAdmitUnsignedDockerAskNote();
@@ -653,7 +659,7 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
               queue, statusReporter, workerAvailable: Boolean(dockerLiveQuestionWorker) }));
           } finally { release?.(); }
         }
-        if (mergeRequest && noteId !== undefined) {
+        if (!priorTurn && mergeRequest && noteId !== undefined) {
           // A verified replay follows its original Docker task even if dispatch now selects Substrate.
           const verified = payload.object_attributes?.system !== true && (prior || !nativeQuestion) && (webhookAuthenticated ||
             await verifyUnsignedDockerAskNote(payload, project.id, mergeRequest.iid, noteId));
@@ -668,7 +674,7 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
           if (!webhookAuthenticated && !release) return commandReply.send({ status: "ask_skipped", reason: "session_note_rate_limited" });
           try {
             return commandReply.send(await queueSubstratePublicMrQuestion({
-              payload, command, webhookAuthenticated, webhookDecisionConfig, config, store, gitlabClient, userAuth, gitlabUserClientFactory,
+              turns: nativeTurnAnswers, payload, command, webhookAuthenticated, webhookDecisionConfig, config, store, gitlabClient, userAuth, gitlabUserClientFactory,
               launchGate, queue, statusReporter,
             }));
           } finally {

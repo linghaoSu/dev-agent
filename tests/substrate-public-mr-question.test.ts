@@ -1,3 +1,5 @@
+import { createHash, randomUUID } from "node:crypto";
+import { dockerAskNoteDedupeKey } from "../apps/server/src/store.ts";
 import { GitLabRequestError } from "../packages/gitlab/src/index.ts";
 import { describe, expect, it, vi } from "vitest";
 
@@ -340,4 +342,72 @@ describe("Substrate public MR question admission", () => {
     expect(matchesPublicMrQuestionCommand("/ask something else", expected)).toBe(false);
     expect(matchesPublicMrQuestionCommand("/ask --agent missing what changed?", expected)).toBe(false);
   });
+});
+
+async function turnFixture() {
+  const f = await fixture(true);
+  const { store, userAuth } = f.request;
+  const approvalId = randomUUID();
+  const message = "approved-terminal-turn=" + approvalId + "\nWhy?";
+  Object.assign(f.note, { project_id: 42, noteable_id: 80, noteable_iid: 8, noteable_type: "MergeRequest", body: "/ask " + message });
+  f.request.command.message = message;
+  f.request.payload.object_attributes!.note = f.note.body;
+  vi.mocked(userAuth.projectAccessLevel).mockResolvedValue(30);
+  await store.updateTask(f.source.id, { payload: { ...(f.source.payload as Record<string, unknown>), runnerSubstrateReview: true } });
+  await store.addLog(f.source.id, "stdout", "unrelated-private-output");
+  const session = await store.createSession(f.source.id, "codex", undefined, new Date(Date.now() + 60_000).toISOString());
+  await store.bindSessionUser(f.source.id, 9, "sample");
+  const bind = vi.fn(async () => true);
+  f.request.turns = { bind, source: (id, user) => id === approvalId && user === 9
+    ? { taskId: f.source.id, sessionId: session.id } : undefined };
+  return { ...f, bind, approvalId, session, deliver: () => queueSubstratePublicMrQuestion(f.request) };
+}
+
+describe("explicit native terminal turn webhook", () => {
+  it("reserves one canonical note across deliveries, never posts an intermediate comment or stores a preview", async () => {
+    const f = await turnFixture();
+    const store = f.request.store;
+    const rows = await store.listOpenMergeRequestSessions(42, 8);
+    const older = structuredClone(rows[0]!);
+    older.session.id = randomUUID();
+    older.task.id = older.session.taskId = randomUUID();
+    vi.spyOn(store, "listOpenMergeRequestSessions").mockResolvedValue([older, ...rows]);
+    const queued = await f.deliver();
+    expect(queued.status).toBe("queued");
+    const task = await f.request.store.findTaskByDedupeKey(dockerAskNoteDedupeKey(42, 8, f.note.id));
+    expect(task?.id).toBe(queued.taskId);
+    const noteDigest = createHash("sha256").update(f.note.body).digest("hex");
+    expect(f.bind).toHaveBeenCalledWith({
+      projectId: 42, mergeRequestIid: 8, noteId: f.note.id, noteDigest, gitlabUserId: 9, generation: 1, headSha,
+      taskId: f.source.id, credentialId: "owner-oauth", sessionId: f.session.id, approvalId: f.approvalId,
+    }, expect.any(AbortSignal));
+    expect(task?.payload).toMatchObject({ runnerSubstrateReview: true, substrateTurnNoteDigest: noteDigest,
+      axPublicMrQuestion: { liveSelection: { sessionId: f.session.id, turnId: f.approvalId } } });
+    expect(JSON.stringify(task)).not.toContain("unrelated-private-output");
+    expect(task?.statusNoteId).toBeUndefined();
+    expect(await f.deliver()).toEqual({ ...queued, deduped: true });
+    expect(f.enqueue.mock.calls).toEqual([[queued.taskId], [queued.taskId]]);
+    f.note.body += " ";
+    f.request.payload.object_attributes!.note = f.note.body;
+    expect(await f.deliver()).toMatchObject({ status: "ask_skipped" });
+    expect(f.enqueue).toHaveBeenCalledTimes(2);
+    expect(f.createMergeRequestNote).not.toHaveBeenCalled();
+  });
+
+  it.each(["revoked", "missing grant", "wrong source", "other MR", "different question", "closed session", "wrong credential"])(
+    "refuses %s without publishing or falling back to an ordinary question", async reason => {
+      const f = await turnFixture();
+      if (reason === "revoked") vi.mocked(f.request.userAuth.projectAccessLevel).mockResolvedValue(20);
+      if (reason === "wrong source") f.request.turns!.source = () => undefined;
+      if (reason === "missing grant") f.bind.mockResolvedValue(false);
+      if (reason === "other MR") Object.assign(f.note, { noteable_id: 81 });
+      if (reason === "different question") f.request.command.message += " Extra";
+      if (reason === "closed session") await f.request.store.closeSession(f.source.id, f.session.id, 9);
+      if (reason === "wrong credential") f.preflight.mockResolvedValueOnce({ admit: true,
+        payload: { providerPreResolved: { agent: "codex", credentialId: "other", method: "oauth", resolvedAt: new Date().toISOString() } } });
+      expect(await f.deliver()).toMatchObject({ status: "ask_skipped" });
+      expect(f.createMergeRequestNote).not.toHaveBeenCalled();
+      expect(f.enqueue).not.toHaveBeenCalled();
+      expect(await f.request.store.findTaskByDedupeKey(dockerAskNoteDedupeKey(42, 8, f.note.id))).toBeUndefined();
+    });
 });
