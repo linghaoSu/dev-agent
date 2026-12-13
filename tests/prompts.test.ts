@@ -151,6 +151,33 @@ describe("buildPrompt", () => {
     expect(prompt(true)).not.toContain("ci-agent-selenium");
   });
 
+  it("distinguishes native capture receipts from visual inspection and preserves required verification", () => {
+    const prompt = buildPrompt(createApprovedImplementationTask(), [], undefined, undefined, undefined, [], {
+      nativeApprovedPlanMarkdown: "Require a visual comparison.", playwrightBrowser: true,
+      playwrightPreviewOrigin: "http://127.0.0.1:4173",
+    });
+    expect(prompt).toContain("Compare `text` output with the expected page text");
+    expect(prompt).toContain("A successful capture returns `screenshotPath`");
+    expect(prompt).toContain("a missing path or `screenshotError` does not prove capture");
+    expect(prompt).toContain("A returned `videoPath` identifies a finalized recording");
+    expect(prompt).toContain("Capture receipts cannot satisfy a required visual check");
+    expect(prompt).toContain("required verification failed or could not run");
+    expect(prompt).toContain("无法安全修复:");
+    expect(prompt).not.toContain("BROWSER_TASK_ARTIFACT_DIR");
+  });
+
+  it("only describes the artifact directory for the workspace-mounted Playwright client", () => {
+    const task = createReviewTask("MR_ASSIGNED_REVIEW");
+    const mounted = buildPrompt(task, [], undefined, undefined, undefined, [], { playwrightBrowser: true });
+    expect(mounted).toContain("The tool records browser evidence under BROWSER_TASK_ARTIFACT_DIR");
+    expect(mounted).not.toContain("browser-side references");
+    const isolated = buildPrompt(task, [], undefined, undefined, undefined, [], {
+      playwrightBrowser: true, playwrightPreviewOrigin: "https://preview.example.invalid",
+    });
+    expect(isolated).toContain("These paths are browser-side references");
+    expect(isolated).not.toContain("BROWSER_TASK_ARTIFACT_DIR");
+  });
+
   it("names the exact allowed origin only for a task browser and scopes local preview to loopback", () => {
     const review = createReviewTask("MR_ASSIGNED_REVIEW");
     const prompt = (enabled: boolean, origin: string) =>
