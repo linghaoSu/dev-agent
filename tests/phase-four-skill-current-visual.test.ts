@@ -342,6 +342,26 @@ async function waitFor(check, description) {
         if (!find(".pp-page #ignore-rules") || find('.workspace a[href^="/settings/project"]')) {
           throw new Error("Binding destination is not the project settings tab");
         }
+        const checkLanding = async stage => {
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          const pane = find(".view-scroll");
+          const header = find("#slot-heading-review");
+          const selector = find(reviewSelector);
+          const frame = pane.getBoundingClientRect();
+          const field = selector.getBoundingClientRect();
+          const metrics = {
+            [stage + "Top"]: find(".topbar").getBoundingClientRect().top,
+            [stage + "Sidebar"]: find(".sidebar").getBoundingClientRect().top,
+            [stage + "Scroll"]: scrollY, [stage + "Pane"]: pane.scrollTop, [stage + "Slot"]: field.top,
+          };
+          if (scrollY || metrics[stage + "Top"] !== 0 || metrics[stage + "Sidebar"] !== 0 ||
+              pane.scrollTop <= 0 || !header.checkVisibility() || !selector.checkVisibility() ||
+              header.getBoundingClientRect().top < frame.top || field.bottom > frame.bottom ||
+              document.activeElement !== header || header.tabIndex !== 0 || header.getAttribute("aria-expanded") !== "true")
+            throw new Error("Incorrect slot landing " + JSON.stringify(metrics) + " focus=" + document.activeElement.id);
+          return metrics;
+        };
+        if (scenario === "skills-binding-destination-desktop") window.bindingEntry = await checkLanding("initial");
         byText(".pp-page a", "切换范围").click();
         await waitFor(() => location.pathname === "/projects/manage" && find(".target-picker .target-filter"),
           "Project settings did not open the scope picker");
@@ -363,6 +383,7 @@ async function waitFor(check, description) {
           location.hash === "#skill-binding" && find(reviewSelector)?.value === "fe-review:ts-review",
           "Back did not restore the original project and review slot");
         if (scenario === "skills-binding-destination-desktop") {
+          Object.assign(window.bindingEntry, await checkLanding("back"));
           const original = location.href;
           const emptyLink = () => find('#credentials .inline-notice a[href="/settings/credentials"]');
           await waitFor(() => emptyLink()?.textContent === "我的凭证", "Missing credential setup link");
@@ -372,8 +393,10 @@ async function waitFor(check, description) {
           find(".personal-settings-nav .settings-return").click();
           await waitFor(() => location.href === original && find(reviewSelector)?.value === "fe-review:ts-review",
             "Credential setup did not return to the same project and slot");
+          Object.assign(window.bindingEntry, await checkLanding("return"));
+        } else {
+          find('[data-skill-slot="review"]').scrollIntoView({ block: "center" });
         }
-        find('[data-skill-slot="review"]').scrollIntoView({ block: "center" });
       }
     } else if (scenario.includes("register")) {
       await waitFor(() => byText("button", "登记技能包"), "Catalog registration action did not render");
@@ -531,17 +554,26 @@ it.skipIf(!chrome || !visual)("captures the actual skill package pages in CI wit
             range.selectNodeContents(node);
             return range.getClientRects().length === 1;
           });
+        })()` : name === "skills-binding-destination-desktop" ? `(() => {
+          // Observe the application's scroll after returning from credentials. Centering the slot
+          // again from CDP would hide a wrong landing or move the outer page.
+          const slot = document.querySelector('[data-skill-slot="review"] [data-testid="skill-binding-review"]');
+          if (!window.bindingEntry || !slot?.checkVisibility() || slot.getBoundingClientRect().bottom > innerHeight ||
+              scrollY || document.querySelector(".topbar").getBoundingClientRect().top !== 0)
+            return "Restored slot or global header moved before capture";
+          return { measurements: window.bindingEntry };
         })()` : "true";
         await captureConsoleVisual(profile, origin, "skills", `${name}.png`, undefined, {
           width, height, check: `document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1 && (${check})`,
-          ...(state === "binding-destination" ? { scrollTo: '[data-skill-slot="review"]' } : {}),
+          ...(state === "binding-destination" && name !== "skills-binding-destination-desktop" ? { scrollTo: '[data-skill-slot="review"]' } : {}),
         });
         // Capture the shared project header with the actual Vite entry, including Tailwind's resets.
         if (name === "skills-binding-destination-desktop") {
           for (const theme of ["light", "dark"]) {
             await captureConsoleVisual(profile, origin, "settings", `project-header-${theme}.png`, undefined, {
-              width, height, scrollTo: ".project-summary",
+              width, height,
               check: `(async () => {
+                document.querySelector(".view-scroll").scrollTop = 0;
                 const theme = ${JSON.stringify(theme)};
                 if (document.documentElement.dataset.theme !== theme) {
                   const label = theme === "dark" ? "切换到深色主题" : "切换到浅色主题";
@@ -562,7 +594,8 @@ it.skipIf(!chrome || !visual)("captures the actual skill package pages in CI wit
                     css.textDecorationLine === "none" && parseFloat(css.paddingLeft) >= 6 && parseFloat(css.paddingRight) >= 6 &&
                     link.getBoundingClientRect().height >= 32 && link.checkVisibility();
                 })) return "Project links lost their theme or spacing";
-                return header.getBoundingClientRect().top >= document.querySelector(".topbar").getBoundingClientRect().bottom &&
+                return !scrollY && document.querySelector(".topbar").getBoundingClientRect().top === 0 &&
+                  header.getBoundingClientRect().top >= document.querySelector(".topbar").getBoundingClientRect().bottom &&
                   document.documentElement.scrollWidth <= innerWidth;
               })()`,
             });
