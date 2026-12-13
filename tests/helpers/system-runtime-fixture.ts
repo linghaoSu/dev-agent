@@ -14,7 +14,23 @@ const assignments = ["canvas-kit","docs"].map((name,i)=>({
   task:{id:"demo-"+i,projectPath:"example/studio/"+name,mergeRequestIid:i?25:18,trigger:"MR_ASSIGNED_REVIEW",status:"RUNNING",owner:i?"演示账号":"示例成员"}
 }));
 const poolPath="/api/system/substrate/worker-pool";
+const versionPath="/api/system/version-info", adminPath="/api/admin/credentials";
+const versionInfo={
+  server:{commit:"ab4c".repeat(10),builtAt:"2026-12-02T05:00:00.000Z",node:"22.16.0",startedAt:"2026-12-02T05:05:00.000Z"},
+  backend:"docker",database:{appliedCount:34,latestApplied:"20261201_sample",latestBundled:"20261202_sample"},
+  runners:runners.map(({id,image,version})=>({agent:id,image,imageId:image.split("@")[1],cliVersion:version})),
+  codegraph:"0.9.0",gitlab:{version:"18.2",revision:"aabbcc"}
+};
+const inventory=[
+  {label:"studio-code",agent:"codex",method:"apikey",systemBound:true,verifiedOk:true},
+  {label:"archive-code",agent:"claude",method:"oauth",disabledReason:"expired",disabledReasonText:"需要重新登录"},
+  {label:"team-provider",method:"openai_responses",verifiedOk:false,verificationText:"未能确认上游是否接受凭证"},
+  {label:"studio-copilot",method:"copilot"},
+  {label:"studio-open",method:"openai_chat"},{label:"personal-code",agent:"codex",method:"apikey"},
+  {label:"model-lab",method:"anthropic_messages"}
+].map((entry,i)=>({...entry,id:"demo-"+i,ownerGitlabUserId:i%2?31:42,ownerUsername:i%2?"sample":"alice",updatedAt:observedAt,createdAt:observedAt}));
 const runtimeResponses={
+  [versionPath]:versionInfo,[adminPath]:{credentials:inventory},"/api/credentials/demo-0/audit":{events:[]},
   "/api/runners":{ runners, defaultAgent:"codex", readOnly:!manager,
     defaultAgentSelection:{agent:"codex",source:"deployment",deploymentDefault:"codex",writable:manager} },
   "/api/auth-sources":{readOnly:!manager, agents:runners.map(({id},i)=>({
@@ -30,8 +46,10 @@ const runtimeResponses={
   },
 };
 let poolReads=0;
+const adminRequests=[];
 const stopRequests=[];
 function runtimeResponse(path,options){
+  if(path===versionPath||path.startsWith(adminPath))adminRequests.push(options?.method||"GET");
   if(path===poolPath)poolReads++;
   if(path===poolPath+"/stop"){
     stopRequests.push({method:options.method,...JSON.parse(options.body)});
@@ -46,7 +64,7 @@ async function verifyRuntime(){
   const choose=part=>q('.system-rail [aria-controls="system-'+part+'"]').click();
   await waitFor(()=>q('#system-runners tbody th')&&runner().textContent.includes("已验证可用"),"runner state did not resolve");
   if(!manager){
-    check(!workers()&&!poolReads&&!q("#system-routes")&&!q("#system-version")&&!q("#system-registry"),"leaked management controls");
+    check(!workers()&&!poolReads&&!q("#system-routes")&&!q("#system-variables")&&!q("#system-version")&&!q("#system-registry")&&!adminRequests.length,"leaked management controls");
     return;
   }
   if(lifecycle)return;
@@ -96,7 +114,61 @@ async function verifyRuntime(){
   document.activeElement?.blur();
   q(".view-scroll").scrollTop=0;
   await capture("system-light");
+  choose("variables");
+  const variables=q("#system-variables details");
+  check(!variables.open,"variables opened by default");
+  variables.querySelector("summary").click();
+  check(variables.open&&variables.querySelectorAll("code").length===5&&variables.textContent.includes("@alice"),"variable names or account missing");
+  check([...variables.querySelectorAll("dd")].slice(0,5).every(node=>node.textContent==="由部署环境注入"),"unexpected variable contents");
+  await capture("variables-light");
+  variables.querySelector("summary").click();
+  choose("version");
+  const copy=q('[data-testid="version-info-copy"]'), info=q("#system-version");
+  await waitFor(()=>!copy.disabled,"version did not resolve");
+  check(info.querySelectorAll("h4").length===3&&info.textContent.includes("默认运行后端")&&info.textContent.includes("前后端版本不一致")&&
+    info.textContent.includes("有迁移未应用")&&info.textContent.includes("任务详情"),"missing deployment diagnostics");
+  await capture("version-light");
+  choose("registry");
+  const bound=q('[data-testid="admin-cred-demo-0"]');
+  check(bound.textContent.includes("系统兜底")&&bound.textContent.includes("@alice")&&q("#system-registry table").textContent.includes("需要重新登录"),"admin metadata missing");
+  await capture("registry-light");
+  bound.querySelector('[data-testid="admin-cred-audit-demo-0"]').click();
+  await waitFor(()=>q('[data-testid="cred-audit-empty"]'),"history unavailable");
+  q(".cred-audit-drawer .auth-confirm-foot button").click();
+  await waitFor(()=>!q(".cred-audit-drawer"),"history remained open");
+  bound.querySelector(".btn-danger").click();
+  await waitFor(()=>q(".auth-confirm[open]"),"delete did not require confirmation");
+  const cancelDelete=q(".admin-creds .auth-confirm-foot button");
+  check(document.activeElement===cancelDelete&&q(".auth-confirm").textContent.includes("未单独绑定凭证的项目"),"unsafe default or missing impact");
+  await capture("registry-confirm-light");
+  cancelDelete.click();
+  await waitFor(()=>!q(".admin-creds .auth-confirm"),"delete dialog did not close after cancel");
+  check(bound.isConnected&&adminRequests.every(method=>method==="GET"),"cancel performed a write");
   await toggleTheme("dark","切换到深色主题");
+  choose("version");
+  await capture("version-dark");
+  const image=info.querySelector("details");
+  image.querySelector("summary").click();
+  const first=versionInfo.runners[0];
+  check(image.open&&image.querySelector(":scope > code").textContent===first.image+"（本机 "+first.imageId+"）","incomplete local image");
+  await capture("version-expanded-dark");
+  const exec=document.execCommand;
+  let copied="";
+  try {
+    Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:async text=>{copied=text;}}});
+    document.execCommand=()=>false;
+    copy.click();
+    await waitFor(()=>info.querySelector('[role="status"]').textContent==="已复制全部","copy success was not announced");
+    check([versionInfo.server.commit,"feed".repeat(10),versionInfo.server.builtAt,versionInfo.server.startedAt,
+      "运行后端: Docker","20261202_sample",...versionInfo.runners.map(r=>r.image+"（本机 "+r.imageId+"）"),"CodeGraph: 0.9.0","GitLab: 18.2（aabbcc）"].every(value=>copied.includes(value)),
+      "incomplete version text");
+    navigator.clipboard.writeText=async()=>{throw Error("declined")};
+    copy.click();
+    await waitFor(()=>info.querySelector("textarea")?.value===copied,"manual copy lost full diagnostics");
+  } finally {
+    delete navigator.clipboard;
+    document.execCommand=exec;
+  }
   choose("workers");
   open("worker-node-alpha").click();
   await waitFor(()=>!q("#worker-node-alpha").hidden,"worker details not restored");

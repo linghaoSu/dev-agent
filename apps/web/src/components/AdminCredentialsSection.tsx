@@ -128,66 +128,69 @@ export function AdminCredentialsSection({ canManage }: { canManage: boolean }) {
   if (!canManage) return null;
 
   return (
-    <section className="settings-section">
-      <div className="settings-label">
+    <section className="runtime-panel">
+      <div className="runtime-heading">
         <h3>全部凭证</h3>
-        <p>部署内所有用户登记的 Agent 凭证，只读元数据。无法查看密钥内容，也无法接管他人凭证。</p>
+        <span className="admin-creds-note">仅展示元数据，不含密钥。各 Runner 的实际选择请查看对应的凭证路由。</span>
       </div>
-      <div className="settings-card admin-creds">
-        <p className="admin-creds-note">
-          此处只做登记与清理；每个 Runner 当前使用哪份凭证，请在项目设置或系统管理的凭证路由中查看。
-        </p>
+      <div className="runtime-surface admin-creds">
         {error ? <InlineNotice title="加载失败" tone="error">{error}</InlineNotice> : null}
         {notice ? <InlineNotice tone="success">{notice}</InlineNotice> : null}
-        {rows === null && !error ? <p className="admin-creds-note">正在加载凭证列表…</p> : null}
-        {rows !== null && rows.length === 0 ? <p className="admin-creds-note">部署内还没有登记任何凭证。</p> : null}
+        {rows === null && !error ? <p className="runtime-note">正在加载凭证列表…</p> : null}
+        {rows !== null && rows.length === 0 ? <p className="runtime-note">部署内还没有登记任何凭证。</p> : null}
         {rows !== null && rows.length > 0 ? (
-          <ul aria-label="部署内全部凭证" className="binding-list admin-creds-list">
-            {rows.map((row) => {
-              const status = statusOf(row);
-              const tone = status.tone === "ok" ? "ok" : status.tone === "warn" ? "warn" : status.tone === "bad" ? "off" : "";
-              return (
-                <li className="binding-item" data-testid={`admin-cred-${row.id}`} key={row.id}>
-                  <span aria-hidden="true" className={`binding-dot ${tone}`} />
-                  <span className="binding-main">
-                    <span className="binding-title">
-                      <strong className="admin-creds-label">{row.label}</strong>
-                      <span className={`cred-status ${tone || "unset"}`}>{status.text}</span>
-                      {/* Unreachable today: readOnlyMigrated needs a
-                          deployment-level copilot row with no ciphertext of
-                          its own, and the startup migration gives its row
-                          ciphertext. Waits for P4-3; if P4-3 mints no such
-                          row, delete the badge with the flag. */}
-                      {row.readOnlyMigrated ? <span className="admin-creds-badge">只读（不可验证）</span> : null}
-                      {isStartupMigrated(row) ? <span className="admin-creds-badge">启动迁移登记</span> : null}
-                      {row.systemBound ? <span className="binding-tag bound">system 兜底</span> : null}
-                    </span>
-                    <span className="binding-meta">
-                      {adminCredentialTypeText(row)} · {adminCredentialMethodText(row.method)} · @{row.ownerUsername} · 更新于 {formatTimestamp(row.updatedAt)}
-                    </span>
-                  </span>
-                  <span className="binding-act admin-creds-acts">
-                    <button
-                      className="btn"
-                      data-testid={`admin-cred-audit-${row.id}`}
-                      onClick={() => setAuditRow(row)}
-                      type="button"
-                    >
-                      使用历史
-                    </button>
-                    <button
-                      className="btn btn-danger"
-                      disabled={busy}
-                      onClick={() => { setNotice(null); setPending(row); }}
-                      type="button"
-                    >
-                      删除
-                    </button>
-                  </span>
-                </li>
-              );
-            })}
-          </ul>
+          <div className="runtime-table">
+            <table aria-label="部署内全部凭证">
+              <colgroup>{[23, 13, 21, 18, 25].map((width, i) => <col key={i} style={{ width: width + "%" }} />)}</colgroup>
+              <thead><tr>
+                <th scope="col">凭证名称</th><th scope="col">归属</th><th scope="col">方式</th>
+                <th scope="col">验证状态</th><th scope="col">操作</th>
+              </tr></thead>
+              <tbody>
+                {rows.map((row) => {
+                  const status = statusOf(row);
+                  const tone = status.tone === "ok" ? "ok" : status.tone === "warn" ? "warn" : status.tone === "bad" ? "off" : "";
+                  return (
+                    <tr data-testid={`admin-cred-${row.id}`} key={row.id}>
+                      <th scope="row">
+                        <code>{row.label}</code>
+                        {/* Unreachable today: readOnlyMigrated needs a
+                            deployment-level copilot row with no ciphertext of
+                            its own, and the startup migration gives its row
+                            ciphertext. Waits for P4-3; if P4-3 mints no such
+                            row, delete the badge with the flag. */}
+                        {row.readOnlyMigrated ? <span className="admin-creds-badge">只读（不可验证）</span> : null}
+                        {isStartupMigrated(row) ? <span className="admin-creds-badge">启动迁移登记</span> : null}
+                        {row.systemBound ? <span className="admin-creds-badge">系统兜底</span> : null}
+                        <small>更新于 {formatTimestamp(row.updatedAt)}</small>
+                      </th>
+                      <td>@{row.ownerUsername}</td>
+                      <td>{adminCredentialTypeText(row)}<small>{adminCredentialMethodText(row.method)}</small></td>
+                      <td><span className={`cred-status ${tone || "unset"}`}>{status.text}</span></td>
+                      <td><div className="admin-creds-acts">
+                        <button
+                          className="btn"
+                          data-testid={`admin-cred-audit-${row.id}`}
+                          onClick={() => setAuditRow(row)}
+                          type="button"
+                        >
+                          使用历史
+                        </button>
+                        <button
+                          className="btn btn-danger"
+                          disabled={busy}
+                          onClick={() => { setNotice(null); setPending(row); }}
+                          type="button"
+                        >
+                          删除
+                        </button>
+                      </div></td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         ) : null}
         {auditRow ? (
           <CredentialAuditDrawer

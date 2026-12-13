@@ -112,7 +112,8 @@ describe("VersionInfoSection", () => {
     expect(html).toContain("<h3>版本信息</h3>");
     expect(html).toContain("仅管理员可见");
     expect(html).toContain("正在读取版本信息…");
-    expect(html).not.toContain("复制全部");
+    expect(html).toContain("复制全部");
+    expect(html).toMatch(/<button[^>]+data-testid="version-info-copy"[^>]+disabled/);
   });
 
   it("sits after 部署变量 on the system page, behind the same manager gate", () => {

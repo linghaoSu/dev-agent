@@ -319,7 +319,8 @@ it.skipIf(!chrome).each([
 ] as const)("has accessible responsive navigation, settings return and feature gates from %s", async (entry, manager) => {
   const bundle = await esbuild.build({
     bundle: true, write: false, jsx: "automatic", platform: "browser", format: "esm",
-    define: { "import.meta.env.DEV": "false" }, alias: { "@": path.resolve("apps/web/src") },
+    define: { "import.meta.env.DEV": "false", __CI_AGENT_BUILD_SHA__: JSON.stringify("feed".repeat(10)) },
+    alias: { "@": path.resolve("apps/web/src") },
     stdin: { contents: fixture, loader: "tsx", resolveDir: path.resolve("apps/web") },
   });
   const profile = await mkdtemp(path.join(os.tmpdir(), "console-shell-chromium-"));
@@ -342,11 +343,11 @@ it.skipIf(!chrome).each([
       const credentialFrame = frame.startsWith("credentials");
       const wideProjectFrame = frame.includes("-project-settings-") || frame.includes("-projects-");
       const narrow = frame.includes("narrow");
-      const runtime = /^(system|worker)-/.test(frame);
+      const runtime = /^(system|worker|variables|version|registry)-/.test(frame);
       const viewport = runtime ? {
         width: frame === "system-dark" ? 1920 : 1440, height: frame === "system-dark" ? 1080 : 900,
         check: `(() => {
-          const tables = [...document.querySelectorAll(".runtime-table")];
+          const tables = [...document.querySelectorAll("#system-runners .runtime-table, #system-workers .runtime-table")];
           const tablesFit = tables.length === 2 && tables.every(t => t.scrollWidth <= t.clientWidth + 1);
           if (!tablesFit || document.documentElement.scrollWidth > innerWidth) return "Runtime overflow";
           const rect = el => el.getBoundingClientRect();
@@ -358,8 +359,31 @@ it.skipIf(!chrome).each([
           }
           const runner = rect(tables[0]), worker = rect(tables[1]);
           if (Math.abs(runner.width - worker.width)>1 || Math.abs(runner.left - worker.left)>1) return "Misaligned runtime tables";
-          const focused = ${frame.startsWith("worker")} ? rect(document.querySelector("#worker-node-alpha .btn-danger")) : runner;
           const pane = rect(document.querySelector(".view-scroll"));
+          const part = ${JSON.stringify(frame.split("-")[0])};
+          if (["variables","registry","version"].includes(part)) {
+            const section = document.querySelector("#system-" + part);
+            const box = rect(section), heading = rect(section.querySelector("h3"));
+            const reference = rect(document.querySelector("#system-runners"));
+            if (window.scrollY || heading.top < pane.top-1 || heading.bottom > pane.bottom ||
+                Math.abs(box.left-reference.left)>1 || Math.abs(box.width-reference.width)>1 || section.scrollWidth > section.clientWidth+1)
+              return "Diagnostics heading offscreen or misaligned: " + part;
+            if (part==="version") {
+              const copy=rect(section.querySelector('[data-testid="version-info-copy"]'));
+              if (Math.abs(copy.right-box.right)>1 || Math.abs(copy.top+copy.height/2-heading.top-heading.height/2)>1)
+                return "Copy button outside heading";
+            }
+            if (part==="registry") {
+              const list=section.querySelector(".runtime-table");
+              if (list.scrollWidth>list.clientWidth+1) return "Credentials table overflow";
+              for (const actions of section.querySelectorAll(".admin-creds-acts, .auth-confirm-foot")) {
+                const a=rect(actions.firstElementChild), b=rect(actions.lastElementChild);
+                if (b.left-a.right<8 || rect(actions.parentElement).right-b.right<12) return "Credential actions too close";
+              }
+            }
+            return {measurements:{width:innerWidth,height:innerHeight,sectionLeft:box.left,sectionWidth:box.width,headingTop:heading.top}};
+          }
+          const focused = ${frame.startsWith("worker")} ? rect(document.querySelector("#worker-node-alpha .btn-danger")) : runner;
           const table = ${frame.startsWith("worker")} ? worker : runner;
           if (window.scrollY || pane.top < 0 || pane.bottom > innerHeight + 1 || table.top < pane.top - 1 ||
               focused.top < pane.top - 1 || focused.bottom > Math.min(innerHeight,pane.bottom) + 1 || !focused.height)

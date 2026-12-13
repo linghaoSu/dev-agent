@@ -5726,26 +5726,11 @@ a.actor-badge:hover .actor-name {
 
 /* ---- #82 · 管理员凭证全局视图 --------------------------------------------- */
 
-.admin-creds {
-  display: grid;
-  gap: 12px;
-  padding: 16px 20px;
-}
-
-.admin-creds .notice {
-  margin: 0;
-}
-
 .admin-creds-note {
   margin: 0;
   color: var(--text-faint);
   font-size: 12px;
   line-height: 1.6;
-}
-
-.admin-creds-label {
-  color: var(--text);
-  font-family: var(--mono);
 }
 
 .admin-creds-badge {
@@ -5761,37 +5746,10 @@ a.actor-badge:hover .actor-name {
 
 .admin-creds-acts {
   display: flex;
-  gap: 6px;
-  white-space: nowrap;
-}
-
-.admin-creds-list {
-  margin: 0 -20px -16px;
-  border-top: 1px solid var(--border);
-}
-
-.admin-creds-list .binding-title {
-  flex-wrap: wrap;
-}
-
-.admin-creds .btn,
-.version-info .btn {
-  height: 28px;
-  padding: 0 10px;
-  font-size: 12px;
-}
-
-/* 系统设置 · 版本信息: the 复制全部 row under the ConfigRows. */
-.version-info-acts {
-  display: flex;
-  align-items: center;
   justify-content: flex-end;
   gap: 8px;
-  margin-top: 8px;
+  white-space: nowrap;
 }
-
-/* Owner / agent / method are short tokens; letting them wrap mid-word
-   (@sample|user, Copilo|t) is worse than a horizontal scroll. */
 /* ---- #83 · GitLab 仓库接入 ------------------------------------------------ */
 
 .repo-section {
