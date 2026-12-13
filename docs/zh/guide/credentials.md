@@ -6,7 +6,7 @@
 
 ## 第一步：录入凭证
 
-进入 **个人设置 → 我的凭证 → 新建凭证**，先选凭证来源。Codex、Claude Code、opencode、GitHub Copilot 和自定义 Provider 是同一层级；选择原生 Runner 后再选择凭证类型：
+点击右上角头像，选择 **凭证**。如果项目、群组或部署级路由还没有可选凭证，也可以直接点击空状态中的 **我的凭证**，通过侧栏的返回箭头回到原页面。点击 **新建凭证**，先选凭证来源。Codex、Claude Code、opencode、GitHub Copilot 和自定义 Provider 是同一层级；选择原生 Runner 后再选择凭证类型：
 
 | 类型 | 适用 | 你要做的 |
 | --- | --- | --- |

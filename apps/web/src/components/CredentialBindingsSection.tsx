@@ -479,7 +479,9 @@ export function CredentialBindingsSection({
       {!bindingsLoading && !bindingsError && (credentialsError ? (
         <InlineNotice title="无法读取你的凭证" tone="error">{credentialsError}</InlineNotice>
       ) : credentials.length === 0 && bindings.length === 0 ? (
-        <InlineNotice tone="info">还没有可选凭证，请先到「个人设置」创建。</InlineNotice>
+        <InlineNotice tone="info">
+          还没有可选凭证，请先在「{inRouter ? <PersonalCredentialsLink /> : "我的凭证"}」中新建凭证。
+        </InlineNotice>
       ) : null)}
       {error && error !== credentialsError ? <InlineNotice title="操作失败" tone="error">{error}</InlineNotice> : null}
       {success && !bindingsLoading && !bindingsError ? <InlineNotice tone="success">{success}</InlineNotice> : null}

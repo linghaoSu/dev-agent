@@ -362,6 +362,17 @@ async function waitFor(check, description) {
         await waitFor(() => location.pathname === "/profile/43/settings" &&
           location.hash === "#skill-binding" && find(reviewSelector)?.value === "fe-review:ts-review",
           "Back did not restore the original project and review slot");
+        if (scenario === "skills-binding-destination-desktop") {
+          const original = location.href;
+          const emptyLink = () => find('#credentials .inline-notice a[href="/settings/credentials"]');
+          await waitFor(() => emptyLink()?.textContent === "我的凭证", "Missing credential setup link");
+          emptyLink().click();
+          await waitFor(() => location.pathname === "/settings/credentials" && find('[data-testid="cred-new"]'),
+            "Empty credential setup did not reach the New credential action");
+          find(".personal-settings-nav .settings-return").click();
+          await waitFor(() => location.href === original && find(reviewSelector)?.value === "fe-review:ts-review",
+            "Credential setup did not return to the same project and slot");
+        }
         find('[data-skill-slot="review"]').scrollIntoView({ block: "center" });
       }
     } else if (scenario.includes("register")) {
