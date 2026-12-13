@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ComponentProps, type SyntheticEvent } from "react";
 
+import { Link, useInRouterContext, useLocation } from "react-router-dom";
+
 import {
   bindingErrorMessage,
   createCredentialBinding,
@@ -16,7 +18,7 @@ import {
   type CredentialView,
 } from "../api.ts";
 import { formatTimestamp, labelForAgent } from "./shared.ts";
-import { GroupEditor, useActiveField } from "./GroupEditor.tsx";
+import { GroupEditor, GroupRows, useActiveField, useGroupField } from "./GroupEditor.tsx";
 import { InlineNotice } from "./ui/inline-notice.tsx";
 
 type RunnerAgent = NonNullable<CredentialView["agent"]>;
@@ -90,6 +92,7 @@ export function CredentialBindingsSection({
   hint,
   currentUserId,
   defaultAgent,
+  focusRequest,
   initialCanUnbindOthers = false,
   refreshToken = 0,
   initialBindings,
@@ -104,6 +107,7 @@ export function CredentialBindingsSection({
   hint?: string;
   currentUserId?: number;
   defaultAgent?: RunnerAgent | undefined;
+  focusRequest?: string | undefined;
   /** Ready-data companion for static rendering in tests; live requests replace it. */
   initialCanUnbindOthers?: boolean;
   refreshToken?: number;
@@ -127,12 +131,16 @@ export function CredentialBindingsSection({
   const [clearing, setClearing] = useState<DeploymentClear | null>(null);
   const [clearError, setClearError] = useState<string | null>(null);
   const clearTrigger = useRef<HTMLSelectElement | null>(null);
+  const mappingTrigger = useRef<HTMLElement | null>(null);
+  const section = useRef<HTMLDivElement | null>(null);
   const [confirming, setConfirming] = useState<CredentialBinding | null>(null);
   const [mapping, setMapping] = useState<{ binding: CredentialBinding; prioritizeAfterSave: boolean } | null>(null);
   const [canUnbindOthers, setCanUnbindOthers] = useState(initialCanUnbindOthers);
   const requestSeq = useRef(0);
   const active = useActiveField();
-  const [expanded, setExpanded] = useState(false);
+  const systemField = useGroupField();
+  const inRouter = useInRouterContext();
+  const opened = useRef<string>();
   const targetKey = target.kind === "system" ? "system" : `${target.kind}:${target.ref}`;
 
   const load = useCallback(() => {
@@ -165,6 +173,17 @@ export function CredentialBindingsSection({
   }, [targetKey]);
 
   useEffect(() => load(), [load, refreshToken]);
+
+  // The checklist arrives before either the selected Agent or its routes.
+  // A later refresh must never reopen a dismissed row or steal focus.
+  useEffect(() => {
+    if (!focusRequest) { opened.current = undefined; return; }
+    if (!active || target.kind !== "project" || focusRequest === opened.current) return;
+    if (active[0]) { opened.current = focusRequest; return; }
+    if (!defaultAgent || bindingsLoading || bindingsError) return;
+    opened.current = focusRequest;
+    active[1]("credential." + defaultAgent);
+  }, [active, target.kind, focusRequest, defaultAgent, bindingsLoading, bindingsError]);
 
   const clearDeployment = async ({ runner, rows }: DeploymentClear) => {
     if (target.kind !== "system" || busy || !canUnbindOthers || bindingsLoading || bindingsError) return;
@@ -235,6 +254,7 @@ export function CredentialBindingsSection({
     setError(null);
     setSuccess(null);
     try {
+      mappingTrigger.current = select;
       if (value.startsWith("binding:")) {
         const binding = bindings.find((item) => item.id === value.slice("binding:".length));
         if (!binding) throw new Error("绑定已变化，请刷新后重试");
@@ -298,152 +318,141 @@ export function CredentialBindingsSection({
     );
   }
 
-  const editor = (onlyRunner?: RunnerAgent) => (
-    <div className="settings-card runner-routes" data-testid="credential-bindings">
-      {!onlyRunner && <div className="binding-head">
-        <strong>{heading}</strong>
-        <span>{targetLabel}</span>
-      </div>}
-      {hint ? <p className="binding-hint">{hint}</p> : null}
-
-      {bindingsError ? (
-        <InlineNotice
-          action={<button className="btn" disabled={bindingsLoading} onClick={load} type="button">{bindingsLoading ? "重试中…" : "重试"}</button>}
-          title="无法确认凭证路由"
-          tone="error"
-        >
-          {bindingsError}
-        </InlineNotice>
-      ) : bindingsLoading ? <p className="binding-hint">正在读取凭证路由…</p> : null}
-
-      {!bindingsLoading && !bindingsError ? <>
-      <div className="runner-route-list">
-        {(onlyRunner ? [onlyRunner] : RUNNER_AGENTS).map((runner) => {
-          const runnerBindings = bindings.filter((binding) => bindingMatchesRunner(binding, runner));
-          const current = selectedRunnerBinding(bindings, runner);
-          const deployment = target.kind === "system";
-          const inactive = deployment && runnerBindings.length > 0 && !current;
-          const boundIds = new Set(runnerBindings.map((binding) => binding.credentialId));
-          const candidates = credentials.filter((credential) =>
-            credential.disabledReason === undefined &&
-            credentialMatchesRunner(credential, runner) &&
-            !boundIds.has(credential.id));
-          return (
-            <div className="runner-route" data-runner={runner} data-testid={`runner-route-${runner}`} key={runner}>
-              {!onlyRunner && <span aria-hidden="true" className="runner-route-rail" />}
-              {!onlyRunner && <div className="runner-route-name">
-                <strong>{labelForAgent(runner)}</strong>
-                <span className="mono">ci/{runner === "claude" ? "claude-runner" : `${runner}-runner`}</span>
-              </div>}
-              <div className="runner-route-control">
-                <label>
-                  <span className="runner-route-control-label">当前凭证</span>
-                  <span className="runner-route-select">
-                    <select
-                      aria-label={`${labelForAgent(runner)} 使用的凭证`}
-                      data-testid={`runner-credential-${runner}`}
-                      disabled={busy}
-                      onChange={(event) => void selectCredential(runner, event.currentTarget)}
-                      value={current ? `binding:${current.id}` : inactive ? "inactive" : ""}
-                    >
-                      {inactive && <option disabled value="inactive">暂无可用凭证</option>}
-                      <option value="" disabled={deployment && !canUnbindOthers}>{deployment ? "不设置" : "未选择凭证"}</option>
-                      {runnerBindings.map((binding) => (
-                        <option
-                          disabled={binding.disabledReason !== undefined}
-                          key={binding.id}
-                          value={`binding:${binding.id}`}
-                        >
-                          {optionText(binding, currentUserId)}{deployment && sharedRoute(binding) ? " · Codex、Claude Code 共用" : ""}{binding.disabledReason ? " · 已失效" : ""}
-                        </option>
-                      ))}
-                      {candidates.map((credential) => (
-                        <option key={credential.id} value={`credential:${credential.id}`}>
-                          {credential.label} · 我的未绑定凭证 · {methodText(credential.method)}
-                        </option>
-                      ))}
-                    </select>
-                  </span>
-                </label>
-                {current ? (
-                  <div className="runner-route-meta">
-                    <span className="route-status ok">当前生效</span>
-                    <span>@{current.ownerUsername}</span>
-                    <span>{methodText(current.method)}</span>
-                    <span>切换于 {formatTimestamp(current.boundAt)}</span>
-                    {canUnbind(current) ? (
-                      <button
-                        aria-label={`解绑「${current.label}」`}
-                        className="runner-route-unbind"
-                        data-testid={`unbind-${current.id}`}
-                        disabled={busy}
-                        onClick={event => { unbindTrigger.current = event.currentTarget; setConfirming(current); }}
-                        type="button"
-                      >
-                        解绑
-                      </button>
-                    ) : null}
-                  </div>
-                ) : (
-                  <div className="runner-route-meta"><span className="route-status off">未配置</span></div>
-                )}
-                {current?.modelSlots ? (
-                  <div className="runner-route-mapping">
-                    <span className="runner-route-mapping-label">模型映射</span>
-                    <span className="runner-route-mapping-value mono">
-                      {current.modelSlots.map((slot) => `${slot.label} ${(slot.model ?? slot.defaultModel) || "未配置"}`).join(" · ")}
-                    </span>
+  const system = target.kind === "system";
+  const project = target.kind === "project";
+  const scope = project ? "本项目" : system ? "部署级" : "本群组";
+  const route = (runner: RunnerAgent) => {
+    const runnerBindings = bindings.filter(binding => bindingMatchesRunner(binding, runner));
+    const current = selectedRunnerBinding(bindings, runner);
+    const inactive = runnerBindings.length > 0 && !current;
+    const boundIds = new Set(runnerBindings.map(binding => binding.credentialId));
+    const candidates = credentials.filter(credential => credential.disabledReason === undefined &&
+      credentialMatchesRunner(credential, runner) && !boundIds.has(credential.id));
+    const row = {
+      label: labelForAgent(runner) + (system ? "" : " 凭证") + (runner === defaultAgent ? "（默认 Agent）" : ""),
+      value: current?.label ?? (inactive ? "暂无可用凭证" : system ? "未设置" : scope + "未绑定"),
+      source: current ? methodText(current.method) + " · @" + current.ownerUsername
+        : inactive ? "请检查绑定状态或模型映射" : system ? "无部署级路由" : project ? "未查询上层凭证" : "按上级群组和系统路由查找",
+    };
+    return <GroupEditor key={runner} field={"credential." + runner} busy={busy} rows={[row]} onSelect={() => {
+      if (busy || confirming || mapping || clearing) return false;
+      setError(null);
+      setSuccess(null);
+    }}>
+      <div className="runner-route" data-runner={runner} data-testid={`runner-route-${runner}`}>
+        <div className="runner-route-controls">
+          <span className="runner-route-select">
+            <select
+              aria-label={`${labelForAgent(runner)} 使用的凭证`}
+              data-testid={`runner-credential-${runner}`}
+              disabled={busy}
+              onChange={(event) => void selectCredential(runner, event.currentTarget)}
+              value={current ? `binding:${current.id}` : inactive ? "inactive" : ""}
+            >
+              {inactive && <option disabled value="inactive">暂无可用凭证</option>}
+              <option value="" disabled={!system || !canUnbindOthers}>{system ? "不设置" : "未选择凭证"}</option>
+              {runnerBindings.map((binding) => (
+                <option
+                  disabled={binding.disabledReason !== undefined}
+                  key={binding.id}
+                  value={`binding:${binding.id}`}
+                >
+                  {optionText(binding, currentUserId)}{system && sharedRoute(binding) ? " · Codex、Claude Code 共用" : ""}{binding.disabledReason ? " · 已失效" : ""}
+                </option>
+              ))}
+              {candidates.map((credential) => (
+                <option key={credential.id} value={`credential:${credential.id}`}>
+                  {credential.label} · 我的未绑定凭证 · {methodText(credential.method)}
+                </option>
+              ))}
+            </select>
+          </span>
+          <small>{busy ? "正在保存…" : "选择即保存"}</small>
+          {inRouter && <PersonalCredentialsLink />}
+        </div>
+        {current ? (
+          <div className="runner-route-meta">
+            <span className="route-status ok">当前生效</span>
+            <span>@{current.ownerUsername}</span>
+            <span>{methodText(current.method)}</span>
+            <span>切换于 {formatTimestamp(current.boundAt)}</span>
+            {canUnbind(current) ? (
+              <button
+                aria-label={`解绑「${current.label}」`}
+                className="runner-route-unbind"
+                data-testid={`unbind-${current.id}`}
+                disabled={busy}
+                onClick={event => { unbindTrigger.current = event.currentTarget; setConfirming(current); }}
+                type="button"
+              >
+                解绑
+              </button>
+            ) : null}
+          </div>
+        ) : (
+          <div className="runner-route-meta"><span className="route-status off">{runnerBindings.length ? "暂无可用凭证" : "未配置"}</span></div>
+        )}
+        {current?.modelSlots ? (
+          <div className="runner-route-mapping">
+            <span className="runner-route-mapping-label">模型映射</span>
+            <span className="runner-route-mapping-value mono">
+              {current.modelSlots.map((slot) => `${slot.label} ${(slot.model ?? slot.defaultModel) || "未配置"}`).join(" · ")}
+            </span>
+            <button
+              className="runner-route-map-edit"
+              disabled={busy}
+              onClick={event => {
+                mappingTrigger.current = event.currentTarget;
+                setMapping({ binding: current, prioritizeAfterSave: false });
+              }}
+              type="button"
+            >
+              模型映射
+            </button>
+          </div>
+        ) : null}
+        {runnerBindings.some((binding) => binding.id !== current?.id) ? (
+          <div className="runner-route-pool">
+            <p>已绑定 {runnerBindings.length} 份凭证{current ? " · 其余绑定" : ""}</p>
+            <div>
+              {runnerBindings.filter(binding => binding.id !== current?.id).map((binding) => (
+                <span key={binding.id}>
+                  <span>{optionText(binding, currentUserId)}{binding.disabledReason ? " · 已失效" :
+                    bindingNeedsModelMapping(binding) ? " · 需模型映射" : ""}</span>
+                  {binding.modelSlots ? (
                     <button
                       className="runner-route-map-edit"
                       disabled={busy}
-                      onClick={() => setMapping({ binding: current, prioritizeAfterSave: false })}
+                      onClick={event => {
+                        mappingTrigger.current = event.currentTarget;
+                        setMapping({ binding, prioritizeAfterSave: false });
+                      }}
                       type="button"
                     >
                       模型映射
                     </button>
-                  </div>
-                ) : null}
-                {runnerBindings.some((binding) => binding.id !== current?.id) ? (
-                  <details className="runner-route-pool">
-                    <summary>已绑定 {runnerBindings.length} 份凭证</summary>
-                    <div>
-                      {runnerBindings.map((binding) => (
-                        <span key={binding.id}>
-                          {binding.label}{bindingNeedsModelMapping(binding) ? " · 需模型映射" : ""}
-                          {binding.modelSlots ? (
-                            <button
-                              disabled={busy}
-                              onClick={() => setMapping({ binding, prioritizeAfterSave: false })}
-                              type="button"
-                            >
-                              模型映射
-                            </button>
-                          ) : null}
-                          {canUnbind(binding) ? (
-                            <button
-                              data-testid={`unbind-${binding.id}`}
-                              disabled={busy}
-                              onClick={event => { unbindTrigger.current = event.currentTarget; setConfirming(binding); }}
-                              type="button"
-                            >
-                              移除
-                            </button>
-                          ) : null}
-                        </span>
-                      ))}
-                    </div>
-                  </details>
-                ) : null}
-              </div>
+                  ) : null}
+                  {canUnbind(binding) ? (
+                    <button
+                      className="runner-route-unbind"
+                      data-testid={`unbind-${binding.id}`}
+                      disabled={busy}
+                      onClick={event => { unbindTrigger.current = event.currentTarget; setConfirming(binding); }}
+                      type="button"
+                    >
+                      移除
+                    </button>
+                  ) : null}
+                </span>
+              ))}
             </div>
-          );
-        })}
-      </div>
+          </div>
+        ) : null}
 
-      </> : null}
-      {!onlyRunner && feedback}
-    </div>
-  );
+        {system && <small className="mono">ci/{runner === "claude" ? "claude-runner" : `${runner}-runner`}</small>}
+      </div>
+    </GroupEditor>;
+  };
 
   // A credential request can finish after another row has opened. Keep the
   // response, confirmation and required mapping outside the collapsible row.
@@ -474,7 +483,7 @@ export function CredentialBindingsSection({
           busy={busy}
           onCancel={() => {
             setConfirming(null);
-            if (target.kind === "project") requestAnimationFrame(() => unbindTrigger.current?.focus({ preventScroll: true }));
+            requestAnimationFrame(() => unbindTrigger.current?.focus({ preventScroll: true }));
           }}
           onConfirm={() => void unbind(confirming)}
         />
@@ -482,7 +491,13 @@ export function CredentialBindingsSection({
       {mapping ? (
         <ModelMappingDialog
           binding={mapping.binding}
-          onCancel={() => setMapping(null)}
+          onCancel={() => {
+            setMapping(null);
+            requestAnimationFrame(() => {
+              const control = mappingTrigger.current;
+              (control?.isConnected ? control : section.current?.querySelector("select"))?.focus({ preventScroll: true });
+            });
+          }}
           prioritizeAfterSave={mapping.prioritizeAfterSave}
           onSaved={(updated) => {
             setBindings((items) => items.some((item) => item.id === updated.id)
@@ -499,53 +514,38 @@ export function CredentialBindingsSection({
         />
       ) : null}
   </>;
-  if (target.kind === "system" || bindingsLoading || bindingsError) return editor();
-  const project = target.kind === "project";
-  const scope = project ? "本项目" : "本群组";
-  const routes = RUNNER_AGENTS.map(runner => {
-    const current = selectedRunnerBinding(bindings, runner);
-    const hasBindings = bindings.some(binding => bindingMatchesRunner(binding, runner));
-    const row = { label: labelForAgent(runner) + " 凭证", value: current?.label ?? scope + (hasBindings ? "暂无可用凭证" : "未绑定"),
-      source: current ? scope + " · @" + current.ownerUsername
-        : !project ? "按上级群组和系统路由查找" : hasBindings ? "展开检查绑定状态或模型映射" : "未查询上层凭证" };
-    return { runner, row };
-  });
-  const editors = routes.map(({ runner, row }) =>
-    <GroupEditor key={runner} field={"credential." + runner} rows={[row]} onSelect={() => {
-      if (busy || confirming || mapping) return false;
-      setError(null);
-      setSuccess(null);
-    }}>{close => <>
-      {editor(runner)}
-      {project && <button type="button" className="btn" disabled={busy} onClick={close}>收起本项</button>}
-    </>}</GroupEditor>);
-  if (!project) return <>{editors}{feedback}</>;
-  const primary = routes.find(route => route.runner === defaultAgent);
-  return <>
-    <div className="group-setting-row">
-      <span>凭证</span>
-      <span>
-        <strong>{primary ? primary.row.value + "（" + labelForAgent(primary.runner) + "，默认 Agent）" : "默认 Agent 未确认"}</strong>
-        {primary && <small>{primary.row.source}</small>}
-        {!expanded && <small>{routes.filter(route => route !== primary)
-          .map(({ runner, row }) => labelForAgent(runner) + " · " + row.value).join("；")}</small>}
-      </span>
-      <button type="button" className="text-button" aria-expanded={expanded} disabled={busy}
-        onClick={() => {
-          if (active?.[0].startsWith("credential.")) active[1]("");
-          setExpanded(!expanded);
-        }}>{expanded ? "收起" : "各 Agent 的凭证"}</button>
-    </div>
-    <div hidden={!expanded}>{editors}</div>
+  const rows = !bindingsLoading && !bindingsError && (
+    <div className="group-setting-list credential-route-list">{RUNNER_AGENTS.map(route)}</div>
+  );
+  return <div ref={section} className="runner-routes" data-testid="credential-bindings">
+    {system && <div className="binding-head"><strong>{heading}</strong><span>{targetLabel}</span></div>}
+    {hint && <p className="binding-hint">{hint}</p>}
+    {project && !defaultAgent && <p className="binding-hint">默认 Agent 未确认</p>}
+    {bindingsError ? (
+      <InlineNotice
+        action={<button className="btn" disabled={bindingsLoading} onClick={load} type="button">{bindingsLoading ? "重试中…" : "重试"}</button>}
+        title="无法确认凭证路由"
+        tone="error"
+      >
+        {bindingsError}
+      </InlineNotice>
+    ) : bindingsLoading ? <p className="binding-hint">正在读取凭证路由…</p> : null}
+    {system ? <GroupRows value={systemField}>{rows}</GroupRows> : rows}
     {feedback}
-  </>;
+  </div>;
+}
+
+function PersonalCredentialsLink() {
+  const { pathname, search, hash } = useLocation();
+  return <Link to="/settings/credentials" state={{ settingsReturn: { pathname, search, hash } }}>我的凭证</Link>;
 }
 
 export function ProjectCredentialRows({ projectId, ...props }: {
   projectId: string;
-} & Pick<ComponentProps<typeof CredentialBindingsSection>, "defaultAgent" | "currentUserId" | "refreshToken" | "onChanged" | "onBindingsChanged">) {
+} & Pick<ComponentProps<typeof CredentialBindingsSection>, "defaultAgent" | "focusRequest" | "currentUserId" | "refreshToken" | "onChanged" | "onBindingsChanged">) {
   return <section className="group-settings" aria-label="项目凭证">
     <section>
+      <h3>凭证</h3>
       <p>项目 #{projectId} · 选择凭证后立即保存。默认只能解绑自己的绑定，Maintainer 及以上也能解绑其他人的绑定。</p>
       <CredentialBindingsSection target={{ kind: "project", ref: projectId }} targetLabel={"#" + projectId}
         heading="凭证" {...props} />

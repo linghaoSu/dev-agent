@@ -570,12 +570,13 @@ try {
     const credentials = () => document.querySelector('[aria-label="项目凭证"]');
     const route = name => credentials()?.querySelector('[data-testid="runner-credential-' + name + '"]');
     const summaryFor = label => [...credentials().querySelectorAll("summary")].find(item => item.textContent.includes(label));
-    await waitFor(() => credentials()?.querySelector(".group-setting-row")?.textContent.includes("sample-codex（Codex，默认 Agent）"),
+    await waitFor(() => credentials()?.querySelectorAll(".group-setting-row").length === 3 &&
+      summaryFor("Codex 凭证")?.textContent.includes("默认 Agent") && summaryFor("Codex 凭证")?.textContent.includes("sample-codex"),
       "Missing project credential summary on " + path);
     if (credentials().querySelector("select") || credentials().textContent.includes("sample/frontend/"))
       throw new Error("Credential form expanded or used stale label");
-    credentials().querySelector("button[aria-expanded]").click();
-    await waitFor(() => summaryFor("Codex 凭证")?.checkVisibility(), "Credential details unavailable");
+    if (!summaryFor("opencode 凭证")?.checkVisibility() || !summaryFor("Claude Code 凭证")?.checkVisibility() ||
+      credentials().textContent.includes("各 Agent 的凭证")) throw new Error("Extra disclosure hid credential rows");
     const codex = summaryFor("Codex 凭证");
     codex.click();
     await waitFor(() => route("codex") && !editor("default-agent"), "Credential editor did not replace preference editor");
@@ -587,7 +588,9 @@ try {
     await waitFor(() => credentials().querySelector("dialog[open]"), "Missing unbind confirmation");
     credentials().querySelector("dialog footer button").click();
     await waitFor(() => !credentials().querySelector("dialog") && document.activeElement === unbind, "Cancel lost focus");
-    codex.parentElement.querySelector(":scope > button").click();
+    if (credentials().textContent.includes("收起本项") || !credentials().querySelector('a[href="/settings/credentials"]'))
+      throw new Error("Redundant close or missing personal credentials link");
+    codex.click();
     await waitFor(() => !route("codex") && document.activeElement === codex, "Credential row did not restore focus");
     summaryFor("Claude Code 凭证").click();
     await waitFor(() => route("claude"), "Missing Claude credential row");
