@@ -8004,8 +8004,7 @@ a.actor-badge:hover .actor-name {
 }
 
 .runner-routes { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
-.runner-routes .binding-head { display: flex; align-items: center; justify-content: space-between; min-height: 32px; }
-.runner-routes .binding-head span, .runner-routes .binding-hint,
+.runner-routes .binding-hint,
 .runner-route small { color: var(--text-muted); font-size: 12px; overflow-wrap: anywhere; }
 .credential-route-list .group-editor > .runner-route {
   display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 16px 20px;

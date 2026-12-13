@@ -17,6 +17,7 @@ import { useSettingsContext } from "./SettingsLayout.tsx";
 export function SystemSettingsPage() {
   const [searchParams] = useSearchParams();
   const { hash } = useLocation();
+  const [routeRequest, setRouteRequest] = useState<{ agent: AgentName }>();
   const [activeSection, setActiveSection] = useState("runners");
   const {
     canManageAgentAuth,
@@ -96,18 +97,24 @@ export function SystemSettingsPage() {
       <div className="system-sections" onFocusCapture={event => {
         const section = event.target.closest(".system-sections > [id]");
         if (section) setActiveSection(section.id.slice("system-".length));
+        if (section?.id !== "system-routes") setRouteRequest(undefined);
       }}>
         <section className="runtime-panel" id="system-runners" tabIndex={-1}>
           <div className="runtime-heading"><h3>Runner 状态</h3></div>
           <div className="runtime-surface">
             {overviewError ? <p className="runner-load-note" role="alert">凭证路由加载失败：{overviewError}</p> : null}
-            <RunnerSection authSources={overview} canManage={canManageAgentAuth} error={runnersError} overview={runners} />
+            <RunnerSection authSources={overview} error={runnersError} overview={runners}
+              onOpenRoute={canManageAgentAuth ? agent => {
+                focusSystemSection("routes");
+                setRouteRequest({ agent });
+              } : undefined} />
             <p className="runtime-note">新任务可按项目、群组、命令或重跑选项覆盖默认 Agent。镜像由部署环境管理。</p>
           </div>
         </section>
         {canManageAgentAuth && <WorkerAssignments key={gitlabUserId} />}
 
         <RunnerCredentialRoutesSection
+          routeRequest={routeRequest}
           canManage={canManageAgentAuth}
           onChanged={reloadAfterSettingsChange}
           refreshToken={runnersRefreshToken}
@@ -175,6 +182,7 @@ export function systemPreferenceReadOnly(overview: { readOnly: boolean } | null 
  * non-managers takes nothing away that used to be readable.
  */
 function RunnerCredentialRoutesSection({
+  routeRequest,
   canManage,
   currentUserId,
   onChanged,
@@ -182,6 +190,7 @@ function RunnerCredentialRoutesSection({
 }: {
   canManage: boolean;
   currentUserId?: number;
+  routeRequest: { agent: AgentName } | undefined;
   onChanged: () => void;
   refreshToken: number;
 }) {
@@ -190,11 +199,11 @@ function RunnerCredentialRoutesSection({
     <section className="settings-section" id="system-routes" tabIndex={-1}>
       <div className="settings-label">
         <h3>Runner 凭证路由</h3>
-        <p>分别选择三个 Runner 使用的部署级凭证；项目或 group 可覆盖这里的选择。</p>
+        <p>项目和群组可以覆盖部署级路由。切换只影响新任务，解绑可能会停止相关容器和任务。</p>
       </div>
       <CredentialBindingsSection
         heading="部署级路由"
-        hint="切换只影响新任务；运行中的容器继续使用启动时注入的凭证。"
+        routeRequest={routeRequest}
         onChanged={onChanged}
         refreshToken={refreshToken}
         target={{ kind: "system" }}
