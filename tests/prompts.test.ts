@@ -23,6 +23,21 @@ import { MODULE_PROMPT_OPTIONS } from "./helpers/module-prompts.ts";
 
 describe("buildPrompt", () => {
   it.each([
+    createApprovedImplementationTask(), createReviewTask("MR_FIX_PLAN_APPROVED_IMPLEMENTATION"),
+    createPlannedImplementationTask(), createFixTask(), createBatchTask(),
+  ])("gives only native $trigger implementations exact plain-text confirmation lines", task => {
+    const approved = task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION" || task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION";
+    const options = approved ? { nativeApprovedPlanMarkdown: "Approved fixture" } : { nativeDirectWrite: true };
+    const prompt = buildPrompt(task, [], undefined, undefined, undefined, [], options);
+    expect(prompt.match(/^实施候选已准备:$/gm)).toHaveLength(1);
+    expect(prompt.match(/^无法安全修复:$/gm)).toHaveLength(1);
+    expect(prompt).toContain("required verification failed or could not run");
+    expect(prompt).toContain("The server handles publication. Do not commit or push.");
+    expect(prompt).not.toContain("`实施候选已准备:");
+    expect(buildPrompt(task, [])).not.toContain("实施候选已准备:");
+  });
+
+  it.each([
     createReviewTask("MR_ASSIGNED_REVIEW"), createAskTask(), createIssuePlanTask(), createFixTask(),
     createApprovedImplementationTask(), createPlannedImplementationTask(), createReviewTask("MR_FIX_PLAN_APPROVED_IMPLEMENTATION"),
   ])(
