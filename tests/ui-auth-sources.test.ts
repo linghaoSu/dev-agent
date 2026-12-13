@@ -287,7 +287,8 @@ describe("settings view source contract", () => {
     expect(personalPageSource).toContain("export function PersonalCredentialsPage()");
     expect(systemPageSource).toContain("部署级操作");
     expect(systemPageSource).toContain("AGENT_AUTH_MANAGER_USERS");
-    expect(systemPageSource).toContain("分别选择三个 Runner 使用的部署级凭证");
+    expect(systemPageSource).toContain("项目和群组可以覆盖部署级路由");
+    expect(systemPageSource).toContain("解绑可能会停止相关容器和任务");
     // Deployment-level order: Runner 状态 → Runner 凭证路由 → 部署变量.
     expect(systemPageSource.indexOf("<h3>Runner 状态</h3>"))
       .toBeLessThan(systemPageSource.indexOf("<h3>Runner 凭证路由</h3>"));
