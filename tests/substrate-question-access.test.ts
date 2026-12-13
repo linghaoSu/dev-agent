@@ -68,8 +68,9 @@ async function fixture(method: "apikey" | "oauth") {
   if (!input) throw new Error("Expected private evidence");
   binding.inputSha256 = input.inputSha256;
   const payload = { model: binding.model, input: input.prompt, store: false };
-  const send = (body: unknown = payload) => resolver.responses(binding, body, current, consume, controller.signal);
-  return { fetch, send, current, consume, controller, payload, input, user, task, getAuthorization, binding, membership, credential, version };
+  const refusal = vi.fn();
+  const send = (body: unknown = payload) => resolver.responses(binding, body, current, consume, controller.signal, refusal);
+  return { fetch, send, refusal, current, consume, controller, payload, input, user, task, getAuthorization, binding, membership, credential, version };
 }
 
 describe("private Substrate evidence-only Responses authority", () => {
@@ -128,6 +129,7 @@ describe("private Substrate evidence-only Responses authority", () => {
       if (reason === "cancel") f.consume.mockImplementation(async () => { f.controller.abort(); return true; });
       expect(await f.send()).toBeUndefined();
       expect(f.fetch).not.toHaveBeenCalled();
+      expect(f.refusal).not.toHaveBeenCalled();
     });
 
   it("does not relay upstream failure details or follow redirects", async () => {
@@ -172,6 +174,7 @@ describe("generic private OAuth Responses are validated before the CLI sees any 
         },
       }), { headers: media ? { "content-type": media } : {} }));
       const result = await f.send();
+      expect(f.refusal).not.toHaveBeenCalled();
       expect(result?.contentType).toBe("text/event-stream");
       const projected = await new Response(result?.stream).text();
       expect(projected).not.toMatch(/metadata|reasoning|thought|synthetic-access/);
@@ -181,6 +184,63 @@ describe("generic private OAuth Responses are validated before the CLI sees any 
       expect(f.consume).toHaveBeenCalledOnce();
       expect(f.fetch).toHaveBeenCalledOnce();
     });
+
+  it("drops the CLI model header only in documented control envelopes and requires the same final message", async () => {
+    const f = await fixture("oauth");
+    const control = frame("response.metadata", { response_id: "resp_fixture", sequence_number: 1,
+      metadata: { note: "discard" }, headers: { "OpenAI-Model": "discard" } });
+    f.fetch.mockResolvedValueOnce(new Response(control + "\n\n" +
+      wire.replaceAll('"object"', '"headers":{"openai-model":"discard"},"object"')));
+    const body = await new Response((await f.send())?.stream).text();
+    expect(body).toContain(answer);
+    expect(body).not.toMatch(/discard|metadata|headers|openai-model/i);
+    expect(f.refusal).not.toHaveBeenCalled();
+  });
+
+  const meta = (attrs: object) => frame("response.metadata", attrs) + "\n\n" + wire;
+  it.each([
+    ["header_shape", meta({ headers: { "untrusted-detail": "discard" } })],
+    ["header_shape", meta({ headers: { "OpenAI-Model": ["discard"] } })],
+    ["header_scope", meta({ metadata: { headers: { "openai-model": "discard" } } })],
+    ["echo", meta({ headers: { "OpenAI-Model": "synthetic-account" } })],
+    ["echo", meta({ metadata: { note: "synthetic-access" } })],
+    ["protected", meta({ headers: { authorization: "untrusted-detail" } })],
+    ["control", meta({ response: { id: "resp_fixture" } })],
+    ["identity", meta({ response_id: "resp_other" })],
+    ["tool", meta({ metadata: { type: "function_call" } })],
+    ["provider_error", meta({ error: "secret-upstream-text" })],
+    ["event", frame("secret-upstream-event") + "\n\n" + wire],
+    ["tail", wire + frame("response.metadata") + "\n\n"],
+    ["stored", wire.replace('"model"', '"store":true,"model"')],
+    ["state", wire.replace('"status":"completed"', '"status":"failed"')],
+    ["chain", wire.replace('"model"', '"previous_response_id":"resp_other","model"')],
+    ["message_reference", wire.replace("msg_fixture", "msg_other")],
+    ["fragment_reference", extra.replace('"content_index":0', '"content_index":1')],
+    ["text_mismatch", extra.replace(answer, "another")],
+    ["output_mismatch", wire.replace(answer, "another")],
+    ["truncated", wire.trimEnd()],
+    ["upstream_auth", "private rejection", 403],
+    ["upstream_request", "private rejection", 400],
+    ["upstream_limit", "private rejection", 429],
+    ["upstream_server", "private rejection", 502],
+    ["mime", "private rejection", 200, "text/html"],
+    ["body_missing", null, 204],
+  ] as [string, string | null, number?, string?][])("reports one fixed refusal (%s) after consumption", async (reason, body, status = 200, mime = "text/plain") => {
+    const f = await fixture("oauth");
+    f.fetch.mockResolvedValueOnce(new Response(body, { status, headers: { "content-type": mime } }));
+    expect(await f.send()).toBeUndefined();
+    expect(f.refusal.mock.calls).toEqual([[reason]]);
+    expect(f.fetch).toHaveBeenCalledOnce();
+    expect(f.consume).toHaveBeenCalledOnce();
+  });
+
+  it("does not expose upstream exceptions or change failure handling if reporting fails", async () => {
+    const f = await fixture("oauth");
+    f.fetch.mockRejectedValueOnce(new Error("private details"));
+    f.refusal.mockImplementationOnce(() => { throw new Error("diagnostic failure"); });
+    await expect(f.send()).rejects.toThrow("private details");
+    expect(f.refusal.mock.calls).toEqual([["transport"]]);
+  });
 
   it("accepts the v0.174 minimal completed stream and never promotes commentary", async () => {
     const f = await fixture("oauth");
@@ -240,6 +300,7 @@ describe("generic private OAuth Responses are validated before the CLI sees any 
     const api = await fixture("apikey");
     api.fetch.mockResolvedValueOnce(new Response(wire));
     expect(await api.send()).toBeUndefined();
+    expect(api.refusal).not.toHaveBeenCalled();
     const f = await fixture("oauth");
     f.fetch.mockImplementationOnce(async () => new Response(new ReadableStream({
       pull(controller) {
@@ -248,6 +309,7 @@ describe("generic private OAuth Responses are validated before the CLI sees any 
       },
     })));
     expect(await f.send()).toBeUndefined();
+    expect(f.refusal.mock.calls).toEqual([["cancelled"]]);
     expect(f.fetch).toHaveBeenCalledOnce();
   });
 });

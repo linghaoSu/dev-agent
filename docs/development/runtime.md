@@ -29,3 +29,9 @@ The server owns task admission, GitLab authorization, approvals and reporting. A
 GitHub Actions exercises the production Manager image and PostgreSQL intake for both profile draft types with fixture checkout, Actor identity and Runner output. Production acceptance still needs an eligible source event and project authorization. Track incremental index use, mixed-language hover and browser interaction separately with their own results. Verify report delivery and resource release for each run.
 
 [Archived AX notes](./ax-runtime) preserve the earlier design and incident history.
+
+## Diagnosing private review questions
+
+For a native OAuth question the internal responses endpoint can return 403 after the one-time grant was consumed. That status alone cannot identify an upstream authentication error. Look for `Private evidence response unavailable` in the server operator log. Its only application field is a fixed refusal category. It distinguishes transport, upstream status classes, media and stream validation. A successful response, an API key request or an unconsumed grant emits no such diagnostic. The category contains no request identifier and cannot be used to attribute concurrent failures to an individual.
+
+For a generic media type, the fixed OAuth endpoint requires a complete Responses stream. Codex model metadata is discarded. Only the checked assistant message and matching completion may supply an answer. Keep access logging disabled and never collect the question or the model stream for troubleshooting.
