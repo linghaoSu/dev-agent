@@ -13,6 +13,7 @@ export interface PlaywrightPreviewFrame extends PlaywrightPreviewLease {
 export interface PlaywrightPreviewFrameSource {
   /** Read an existing frame from the trusted publisher for this exact execution. */
   latestFrame(lease: Readonly<PlaywrightPreviewLease>, signal: AbortSignal): Promise<PlaywrightPreviewFrame | undefined>;
+  stillCurrent?(frame: PlaywrightPreviewFrame): boolean;
 }
 
 export function activePlaywrightPreviewLease(task: Task | undefined): PlaywrightPreviewLease | undefined {
