@@ -367,7 +367,22 @@ async function waitFor(check, description) {
         await waitFor(() => location.pathname === "/profile/43/settings" &&
           location.hash === "#skill-binding" && find(reviewSelector)?.value === "fe-review:ts-review",
           "Back did not restore the original project and review slot");
-        if (scenario !== "skills-binding-destination-desktop") find('[data-skill-slot="review"]').scrollIntoView({ block: "center" });
+        if (scenario === "skills-binding-destination-desktop") {
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          Object.assign(window.bindingEntry, { backTop: find(".topbar").getBoundingClientRect().top,
+            backScroll: scrollY, backSlot: find(reviewSelector).getBoundingClientRect().top });
+          const original = location.href;
+          const emptyLink = () => find('#credentials .inline-notice a[href="/settings/credentials"]');
+          await waitFor(() => emptyLink()?.textContent === "我的凭证", "Missing credential setup link");
+          emptyLink().click();
+          await waitFor(() => location.pathname === "/settings/credentials" && find('[data-testid="cred-new"]'),
+            "Empty credential setup did not reach the New credential action");
+          find(".personal-settings-nav .settings-return").click();
+          await waitFor(() => location.href === original && find(reviewSelector)?.value === "fe-review:ts-review",
+            "Credential setup did not return to the same project and slot");
+        } else {
+          find('[data-skill-slot="review"]').scrollIntoView({ block: "center" });
+        }
       }
     } else if (scenario.includes("register")) {
       await waitFor(() => byText("button", "登记技能包"), "Catalog registration action did not render");
@@ -526,13 +541,13 @@ it.skipIf(!chrome || !visual)("captures the actual skill package pages in CI wit
             return range.getClientRects().length === 1;
           });
         })()` : name === "skills-binding-destination-desktop" ? `(() => {
-          // Observe the application's scroll after Back. Centering the slot
+          // Observe the application's scroll after returning from credentials. Centering the slot
           // again from CDP would hide a wrong landing or move the outer page.
           const slot = document.querySelector('[data-skill-slot="review"] [data-testid="skill-binding-review"]');
           if (!window.bindingEntry || !slot?.checkVisibility()) return "Missing restored binding";
           return { measurements: { ...window.bindingEntry,
-            backTop: document.querySelector(".topbar").getBoundingClientRect().top, backScroll: scrollY,
-            backSlot: slot.getBoundingClientRect().top } };
+            returnTop: document.querySelector(".topbar").getBoundingClientRect().top, returnScroll: scrollY,
+            returnSlot: slot.getBoundingClientRect().top } };
         })()` : "true";
         await captureConsoleVisual(profile, origin, "skills", `${name}.png`, undefined, {
           width, height, check: `document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1 && (${check})`,
