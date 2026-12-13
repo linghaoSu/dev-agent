@@ -73,8 +73,8 @@ const task = id => ({ id, agent: "codex", status: "COMPLETED", trigger: "MR_ASSI
   mergeRequest: { iid: 47, title: "浏览器验证" } });
 function render(id, detailId) {
   const detail = { task: task(detailId), auditEvents: [], logs: [], skills: [], browserArtifacts: { available: true, operations, resources: [
-    { name: "demo-service", type: "service", url: "https://example.com/demo", status: "created", createdAt: task(id).createdAt },
-    { name: "temp-group", type: "group", status: "cleaned", cleanedAt: task(id).createdAt },
+    { name: "demo-service", type: "service", note: "评审后删除", url: "https://example.com/demo", status: "created", createdAt: task(id).createdAt },
+    { name: "temp-group", type: "group", url: "javascript:void(0)", status: "cleaned", cleanedAt: task(id).createdAt },
   ] } };
   root.render(<TaskDetail detail={detail} logs={[]} selectedTask={task(id)} loading={false} rerunInProgress={false}
     onCancelTask={() => {}} onRerunTask={() => {}} />);
@@ -121,8 +121,27 @@ try {
     selected(2), "Screenshots not shown at both actions");
   if (query("video, .browser-timeline, .browser-artifact-list a")) throw new Error("Unexpected link or video");
   if (query(".browser-enlarge img")?.src !== last || !text().includes("操作时间轴") ||
-      !text().includes("2 条测试数据，1 条未清理") || query(".browser-artifacts__resource a")?.textContent !== "https://example.com/demo" ||
-      !query(".browser-artifacts__resource--cleaned time")?.offsetHeight) throw new Error("Expected initial image and expanded test data");
+      !text().includes("测试资源 · 2 条") || !text().includes("1 条未清理") || !text().includes("评审后删除") ||
+      !query(".browser-artifacts__resource--cleaned")?.textContent.includes("已清理") ||
+      !query(".browser-artifacts__resource--cleaned time")?.offsetHeight) throw new Error("Expected initial image and expanded test resources");
+  const resource = query(".browser-artifacts__resource a");
+  if (all(".browser-artifacts__resource a").length !== 1 || resource.href !== "https://example.com/demo" ||
+      resource.title !== resource.href || resource.target !== "_blank" || resource.rel !== "noreferrer" ||
+      !resource.textContent.includes("查看资源")) throw new Error("Incorrect resource link");
+  // Closed details can retain the child's layout box. Check what users see
+  // and the space the disclosure occupies, rather than that cached box.
+  const resources = query(".browser-artifacts__test-data");
+  const expandedHeight = resources.offsetHeight;
+  if (!resources.open || !resource.checkVisibility()) throw new Error("Resources must start expanded");
+  resources.querySelector("summary").click();
+  await waitFor(() => !resources.open && !resource.checkVisibility() && resources.offsetHeight < expandedHeight,
+    "Cannot collapse the resource list");
+  const collapsedHeight = resources.offsetHeight;
+  resources.querySelector("summary").click();
+  await waitFor(() => resources.open && resource.checkVisibility() && resources.offsetHeight > collapsedHeight,
+    "Cannot restore resources");
+  if (query(".browser-steps").getBoundingClientRect().left <= query(".browser-recording-stage").getBoundingClientRect().left)
+    throw new Error("Desktop recording did not place the timeline beside the preview");
   actions()[1].click();
   await waitFor(() => selected(1) && query(".browser-enlarge img")?.src === first, "Wrong image from action selection");
   await capture("desktop-screenshots");
@@ -189,6 +208,11 @@ try {
     open().click();
     await waitFor(() => query(partial.operations.length ? ".browser-step" : ".browser-artifacts__resource"),
       "No readable content for partial recording");
+    if (!partial.operations.length) {
+      if (query(".browser-recording-grid, .browser-artifacts__resource a") ||
+          !text().includes("测试资源 · 1 条") || !text().includes("demo-service")) throw new Error("Resources-only fallback lost");
+      await capture("desktop-resources-only");
+    }
     query("#task-detail-tab-overview").click();
     await waitFor(summary, "Overview was not restored");
   }
@@ -230,6 +254,21 @@ try {
     Math.abs(query("video").currentTime - 0.1) < 0.01, "Did not reach the exact screenshot and video time");
   actions()[0].click();
   await waitFor(() => selected(0), "Jump locked the selected step");
+
+  // A Native review may have two screenshots and a video without creating any business resources.
+  const native = ["open", "click", "screenshot", "navigate", "screenshot", "click"].map((action, i) => ({
+    sessionId: "native", operationId: String(i), action, status: "ok", videoTimeMs: i * 50,
+    timestamp: new Date(Date.UTC(2026, 1, 1, 9, 15, i)).toISOString(), videoUrl: "/fixture.webm",
+    screenshotUrl: i === 2 ? first : i === 4 ? last : undefined,
+  }));
+  review(original, { available: true, operations: native }, split);
+  await waitFor(() => actions().length === 6 && thumbnails().length === 2 && query("video")?.videoWidth &&
+    text().includes("测试资源 · 0 条") && text().includes("本次录制未登记测试资源。"), "Missing explicit resource empty state");
+  if (query(".browser-artifacts__resource")) throw new Error("Screenshots wrongly counted as test resources");
+  actions()[4].click();
+  await waitFor(() => selected(4) && query(".browser-enlarge img")?.src === last &&
+    Math.abs(query("video").currentTime - 0.2) < 0.01, "Native steps lost screenshot or video seeking");
+  await capture("desktop-empty-resources", ".browser-artifacts__test-data");
   await network("/receipt", { method: "POST", body: JSON.stringify({ preview: true, seek: true, expired: true, stale: false }) });
 } catch (error) {
   await network("/receipt", { method: "POST", body: JSON.stringify({ error: String(error) }) });
