@@ -20,7 +20,7 @@ chmod 755 "$fixture" "$fixture/workspace"
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=evidence.test \
   -addext subjectAltName=DNS:evidence.test -keyout "$fixture/key.pem" -out "$fixture/cert.pem" 2>/dev/null
 
-for mode in oauth apikey oauth-incomplete oauth-tool-call apikey-oversized; do
+for mode in oauth apikey oauth-incomplete oauth-tool-call apikey-oversized oauth-delayed-input; do
   gateway=$(docker run -d --network "$network" --network-alias evidence.test \
     --mount "type=bind,src=$PWD,dst=/repo,readonly" --mount "type=bind,src=$fixture,dst=/fixtures,readonly" \
     --entrypoint /usr/local/bin/node "$tag" /repo/fixtures/docker-private-evidence/native-actor-gateway.mjs "$mode")
@@ -33,7 +33,12 @@ for mode in oauth apikey oauth-incomplete oauth-tool-call apikey-oversized; do
     test "$attempt" -lt 20
     sleep 0.2
   done
-  if ! docker run --rm --network "$network" --cap-drop ALL --cap-add SETUID --cap-add SETGID --read-only \
+  clock_args=()
+  if [[ "$mode" == oauth-delayed-input ]]; then
+    clock_args=(--mount "type=bind,src=$PWD/fixtures/docker-private-evidence/native-actor-clock.mjs,dst=/fixture-clock.mjs,readonly"
+      -e NODE_OPTIONS=--import=/fixture-clock.mjs)
+  fi
+  if ! docker run --rm --network "$network" --cap-drop ALL --cap-add SETUID --cap-add SETGID --read-only "${clock_args[@]}" \
     --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777 \
     --mount "type=bind,src=$fixture/workspace,dst=/workspace,readonly" \
     --mount "type=bind,src=$fixture/cert.pem,dst=/run/ci-agent-trust/roots.pem,readonly" \
