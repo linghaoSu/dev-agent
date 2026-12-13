@@ -3,7 +3,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { PrismaClient } from "@prisma/client";
 import { createRemoteJWKSet, errors, jwtVerify, type JWTVerifyGetKey } from "jose";
 import { createTaskRedactor } from "@ci-agent/shared";
-import { browserBundleBodyLimit } from "./browser-artifacts.ts";
+import { browserBundleBodyLimit, browserRecordingLimit } from "./browser-artifacts.ts";
 import { isManagerPublicKey } from "./review-manager-proof.ts";
 import {
   substrateGitCandidateBodyLimit, substrateGitCandidateReceipt, substrateReviewResult, substrateRunId, type SubstrateActorIdentity, SubstrateReviewReceipts,
@@ -92,7 +92,7 @@ function sanitizeResult(result: SubstrateReviewResult, token: string): Substrate
 }
 
 export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pick<SubstrateReviewReceipts, "input" | "bindManagerKey" | "recordResult">
-  & Partial<Pick<SubstrateReviewReceipts, "recordGitCandidate" | "recordBrowserArtifacts">>,
+  & Partial<Pick<SubstrateReviewReceipts, "recordGitCandidate" | "recordBrowserArtifacts" | "authorizeBrowserRecording">>,
   verify: ReturnType<typeof substrateActorVerifier>): void {
   async function authenticate(authorization: string | undefined, reply: FastifyReply) {
     const token = authorization && /^Bearer ([A-Za-z0-9_.-]{1,8192})$/.exec(authorization)?.[1];
@@ -107,6 +107,7 @@ export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pi
       const status = error.statusCode && error.statusCode < 500 ? error.statusCode : 503;
       return reply.code(status).send({ error: "Substrate review request failed" });
     });
+    const authorizeRecording = receipts.authorizeBrowserRecording?.bind(receipts);
     const readInput = async (request: FastifyRequest<{ Params: { runId?: string } }>, reply: FastifyReply) => {
       const identity = await authenticate(request.headers.authorization, reply);
       if (!identity) return reply.code(401).send();
@@ -114,7 +115,8 @@ export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pi
       if (!runId.success) return reply.code(404).send();
       const input = await receipts.input(identity.actor, runId.data);
       if (!input) return reply.code(404).send();
-      return reply.header("cache-control", "no-store").send({ ...input, supportsFailureStage: true });
+      return reply.header("cache-control", "no-store").send({ ...input, supportsFailureStage: true,
+        ...(authorizeRecording && input.browserArtifactsVersion === 1 && { supportsBrowserRecording: true }) });
     };
     route.get<{ Params: { runId?: string } }>("/internal/substrate/run/input", readInput);
     route.get<{ Params: { runId?: string } }>(`${ROUTE}/input`, readInput);
@@ -129,6 +131,42 @@ export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pi
       const disposition = await receipts.bindManagerKey(runId.data, identity.actor, key);
       return reply.code(disposition === "accepted" ? 204 : disposition === "conflict" ? 409 : 404).send();
     });
+    const stillAuthenticated = (identity: { token: string; actor: SubstrateActorIdentity }, reply: FastifyReply) => async () => {
+      const current = await verify(identity.token, reply.raw);
+      const { actor } = identity;
+      return current?.uid === actor.uid && current.name === actor.name && current.atespace === actor.atespace && current.epoch === actor.epoch;
+    };
+    const mediaStatus = { accepted: 204, conflict: 409, invalid: 400, unverified: 403, missing: 404, storage: 507 };
+    if (authorizeRecording) void route.register(async media => {
+      media.addContentTypeParser("video/webm", { parseAs: "buffer" }, (_request, body, done) => done(null, body));
+      type Receive = NonNullable<Awaited<ReturnType<typeof authorizeRecording>>>;
+      const authorized = new WeakMap<FastifyRequest, (body: Buffer) => ReturnType<Receive>>();
+      let inflight = 0;
+      media.put<{ Params: { runId: string } }>(`${ROUTE}/browser-recording`, {
+        bodyLimit: browserRecordingLimit,
+        async onRequest(request, reply) {
+          if (Number(request.headers["content-length"]) > browserRecordingLimit) return reply.code(413).send();
+          if (request.headers["content-type"] !== "video/webm") return reply.code(415).send();
+          const identity = await authenticate(request.headers.authorization, reply);
+          if (!identity) return reply.code(401).send();
+          const runId = substrateRunId.safeParse(request.params.runId);
+          if (!runId.success) return reply.code(404).send();
+          const signature = request.headers["x-dev-agent-manager-signature"];
+          if (typeof signature !== "string" || !/^[a-zA-Z0-9_-]{86}$/.test(signature)) return reply.code(403).send();
+          const receive = await authorizeRecording(runId.data, identity.actor);
+          if (!receive) return reply.code(404).send();
+          if (inflight >= 4) return reply.code(503).send();
+          if (reply.raw.destroyed) return;
+          ++inflight;
+          reply.raw.once("close", () => { --inflight; });
+          authorized.set(request, rawBody => receive({ rawBody, signature }, stillAuthenticated(identity, reply)));
+        },
+      }, async (request, reply) => {
+        const receive = authorized.get(request);
+        if (!receive || !Buffer.isBuffer(request.body)) return reply.code(400).send();
+        return reply.code(mediaStatus[await receive(request.body)]).send();
+      });
+    });
     const recordArtifacts = receipts.recordBrowserArtifacts?.bind(receipts);
     if (recordArtifacts) route.put<{ Params: { runId: string } }>(`${ROUTE}/browser-artifacts`,
       { bodyLimit: browserBundleBodyLimit }, async (request, reply) => {
@@ -138,12 +176,8 @@ export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pi
         if (!runId.success) return reply.code(404).send();
         const signature = request.headers["x-dev-agent-manager-signature"];
         if (typeof signature !== "string" || !Buffer.isBuffer(request.body)) return reply.code(403).send();
-        const disposition = await recordArtifacts(runId.data, identity.actor, { rawBody: request.body, signature }, async () => {
-          const current = await verify(identity.token, reply.raw);
-          const { actor } = identity;
-          return current?.uid === actor.uid && current.name === actor.name && current.atespace === actor.atespace && current.epoch === actor.epoch;
-        });
-        return reply.code(({ accepted: 204, conflict: 409, invalid: 400, unverified: 403, missing: 404, storage: 507 })[disposition]).send();
+        const disposition = await recordArtifacts(runId.data, identity.actor, { rawBody: request.body, signature }, stillAuthenticated(identity, reply));
+        return reply.code(mediaStatus[disposition]).send();
       });
     const recordCandidate = receipts.recordGitCandidate?.bind(receipts);
     if (recordCandidate) route.put<{ Params: { runId: string } }>(`${ROUTE}/git-candidate`,

@@ -875,7 +875,7 @@ describePrisma("Substrate review intake receipts", () => {
     expect(await tasks.getMergeRequestPlanArtifactForTask(task.id)).toBeUndefined();
   });
 
-  it("binds Playwright delivery to a live signed review and applies project access to the saved PNG", async () => {
+  it.each([1, 2])("binds Playwright V%i to a live review and applies project access to saved evidence", async version => {
     const db = await freshPrismaClient();
     const store = new PrismaTaskStore(db);
     const root = await mkdtemp(path.join(tmpdir(), "native-browser-receipt-"));
@@ -917,11 +917,14 @@ describePrisma("Substrate review intake receipts", () => {
     const png = Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"),
       pngChunk("IHDR", Buffer.from("00000001000000010802000000", "hex")),
       pngChunk("IDAT", deflateSync(Buffer.from([0, 255, 0, 0]))), pngChunk("IEND", Buffer.alloc(0))]);
-    const bundle = { version: 1, targetSha, operations: [operation,
+    const movie = await readFile(new URL("./fixtures/browser-blue.webm", import.meta.url));
+    const recording = { bytes: movie.length, sha256: createHash("sha256").update(movie).digest("hex") };
+    const bundle = { version, targetSha, ...(version === 2 && { recording }), operations: [
+      { ...operation, ...(version === 2 && { videoTimeMs: 0 }) },
       { action: "text", status: "failed", timestamp: "2026-01-01T00:00:00.001Z" },
       { ...operation, action: "screenshot", timestamp: "2026-01-01T00:00:00.002Z", pngBase64: png.toString("base64") }] };
     function proof(value: unknown, kind = "browser-artifacts", pair = manager) {
-      const rawBody = Buffer.from(JSON.stringify(value));
+      const rawBody = Buffer.isBuffer(value) ? value : Buffer.from(JSON.stringify(value));
       const prefix = Buffer.from(`ci-agent.substrate.review.${kind}.v1\n${runId}\n${actor.uid}\n`);
       return { rawBody, signature: sign(null, Buffer.concat([prefix, createHash("sha256").update(rawBody).digest()]),
         pair.privateKey).toString("base64url") };
@@ -929,10 +932,25 @@ describePrisma("Substrate review intake receipts", () => {
     const upload = async ({ rawBody, signature } = proof(bundle), endpoint = "browser-artifacts") =>
       (await app.inject({ method: "PUT", url: route + "/" + endpoint, payload: rawBody,
         headers: { ...headers, "x-dev-agent-manager-signature": signature } })).statusCode;
+    const video = proof(movie, "browser-recording");
+    const sendVideo = async (signed = video, extra: Record<string, string> = {}) =>
+      (await app.inject({ method: "PUT", url: route + "/browser-recording", payload: signed.rawBody,
+        headers: { ...headers, "content-type": "video/webm", "x-dev-agent-manager-signature": signed.signature, ...extra } })).statusCode;
     try {
-      expect((await app.inject({ url: route + "/input", headers })).json()).toMatchObject({ browserArtifactsVersion: 1, supportsReviewActivity: true });
+      expect((await app.inject({ url: route + "/input", headers })).json()).toMatchObject({
+        browserArtifactsVersion: 1, supportsBrowserRecording: true, supportsReviewActivity: true,
+      });
+      expect(await sendVideo(video, { authorization: "Bearer invalid" })).toBe(401);
+      expect(await sendVideo(video, { "content-type": "application/json" })).toBe(415);
+      expect(await sendVideo()).toBe(404);
       expect(await upload()).toBe(403);
       expect(await receipts.bindManagerKey(runId, actor, manager.publicKey.export({ format: "jwk" }).x!)).toBe("accepted");
+      expect(await sendVideo()).toBe(404);
+      expect(await sendVideo(proof(movie, "browser-artifacts"))).toBe(403);
+      expect(await sendVideo(proof(movie, "browser-recording", generateKeyPairSync("ed25519")))).toBe(403);
+      expect(await sendVideo({ ...video, rawBody: Buffer.from("invalid") })).toBe(403);
+      expect(await sendVideo(proof(Buffer.alloc(8_388_609), "browser-recording"))).toBe(413);
+      expect(await sendVideo(proof(Buffer.from("invalid"), "browser-recording"))).toBe(400);
       expect(await upload(proof(bundle, "result"))).toBe(403);
       expect(await upload(proof(bundle, "browser-artifacts", generateKeyPairSync("ed25519")))).toBe(403);
       expect(await upload({ ...proof(bundle), rawBody: Buffer.from("invalid") })).toBe(403);
@@ -944,6 +962,7 @@ describePrisma("Substrate review intake receipts", () => {
       const unavailable = new SubstrateReviewReceipts(db, "not-absolute");
       expect(await unavailable.recordBrowserArtifacts(runId, actor, proof(bundle), async () => true)).toBe("storage");
       for (const other of [{ ...actor, uid: randomUUID() }, { ...actor, epoch: "previous" }]) {
+        expect(await receipts.authorizeBrowserRecording(runId, other)).toBeUndefined();
         expect(await receipts.recordBrowserArtifacts(runId, other, proof(bundle), async () => true)).toBe("missing");
       }
       await db.$executeRawUnsafe('UPDATE "SubstrateReviewReceipt" SET input = input - \'browserArtifactsVersion\' WHERE "runId" = $1', runId);
@@ -958,7 +977,18 @@ describePrisma("Substrate review intake receipts", () => {
       expect((await store.getLogs(task.id)).some(row => row.message.includes("browser_action"))).toBe(false);
       expect(await upload()).toBe(204);
       expect(await upload()).toBe(204);
-      expect(await upload(proof({ ...bundle, operations: [operation] }))).toBe(409);
+      expect(await upload(proof({ ...bundle, operations: [...bundle.operations, operation] }))).toBe(409);
+      if (version === 2) {
+        const receive = await receipts.authorizeBrowserRecording(runId, actor);
+        expect(await receive!(video, async () => false)).toBe("missing");
+        await store.updateTask(task.id, { runOwner: "next" });
+        expect(await receive!(video, async () => true)).toBe("missing");
+        const preview = await app.inject({ url: "/api/tasks/" + task.id, headers: { "x-reader": "7" } });
+        expect(preview.json().browserArtifacts.operations[0].videoUrl).toBeUndefined();
+        expect(preview.json().browserArtifacts.operations.at(-1).screenshotUrl).toBeTruthy();
+        expect(await sendVideo()).toBe(204);
+        expect(await sendVideo()).toBe(204);
+      } else expect(await sendVideo()).toBe(404);
       expect(await readdir(root)).toEqual([task.id]);
       const failure = { targetSha, status: "failed", stage: "browser-artifacts", activity: {
         steps: [{ tool: "git diff", status: "completed", exitCode: 0 }, { tool: "shell", status: "failed", exitCode: 9 }],
@@ -972,6 +1002,7 @@ describePrisma("Substrate review intake receipts", () => {
       expect(await Promise.all([1, 2].map(() => upload(proof(failure, "result"), "result")))).toEqual([204, 204]);
       expect(await upload(proof({ ...failure, stage: "process" }, "result"), "result")).toBe(409);
       expect(await upload()).toBe(404);
+      expect(await sendVideo()).toBe(404);
       await store.updateTask(task.id, { status: "FAILED", completedAt: new Date().toISOString() });
       const detail = "/api/tasks/" + task.id;
       const reader = { "x-reader": "7" };
@@ -992,6 +1023,17 @@ describePrisma("Substrate review intake receipts", () => {
       expect(JSON.stringify(response.json().logs)).not.toContain(png.toString("base64"));
       expect(url).toContain(detail + "/browser-artifacts/file");
       expect((await app.inject({ url, headers: reader })).rawPayload.equals(png)).toBe(true);
+      const videoUrl = response.json().browserArtifacts.operations[0].videoUrl;
+      if (version === 2) {
+        expect(videoUrl).toContain(detail + "/browser-artifacts/file");
+        const bytes = await app.inject({ url: videoUrl, headers: { ...reader, range: "bytes=4-19" } });
+        expect(bytes.statusCode).toBe(206);
+        expect(bytes.headers["content-type"]).toBe("video/webm");
+        expect(bytes.headers["content-range"]).toBe("bytes 4-19/" + movie.length);
+        expect(bytes.rawPayload).toEqual(movie.subarray(4, 20));
+        expect((await app.inject({ url: videoUrl, headers: reader })).rawPayload).toEqual(movie);
+        expect((await app.inject({ url: videoUrl, headers: { "x-reader": "8" } })).statusCode).toBe(404);
+      } else expect(videoUrl).toBeUndefined();
       for (const path of [url, detail]) {
         expect((await app.inject({ url: path, headers: { "x-reader": "8" } })).statusCode).toBe(404);
       }
