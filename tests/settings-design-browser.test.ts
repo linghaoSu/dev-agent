@@ -98,6 +98,7 @@ const interactions = String.raw`
     element.dispatchEvent(new Event("change",{bubbles:true}));
   };
   require($("#slot-skill").value==="components" && !model.bindings.fix, "unsaved deep link");
+  require(byAction("cancel").textContent==="撤销全部更改", "skill changes apply to the entire scope");
   change("#package-picker","doc-kit");
   require($("#slot-skill").value==="", "reset skill after package selection");
   require($("[data-action=save]").disabled, "incomplete skill must not clear the previous binding");

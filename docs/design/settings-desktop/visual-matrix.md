@@ -5,7 +5,7 @@
 | 样本前缀 | 重点检查 |
 | --- | --- |
 | project、prompt、profile、project-route、group、review、ignore | 单行展开，输入与说明同起点。取消焦点回原行。开关即时保存，关停后时机不可写。Prompt 清除和重试，画像原约束，规则添加/移除、继承和草稿预览。 |
-| slot-matrix、skills、extra | 5 个任务槽位 + 按需技能。展示生效项和来源。先看现状再编辑；包变更使技能选择失效；取消还原，保存不覆盖其他角色。「沿用上层」与「通用方法」分开。 |
+| slot-matrix、skills、extra | 5 个任务槽位和按需技能。展示生效项和来源，切换技能包后重选技能。「沿用上层」与「通用方法」分开。原型示范一次改一项，真实保存和撤销均涵盖本层所有待提交更改，未编辑的槽位原样保留。 |
 | slot-readonly、slot-prefill、slot-invalid、slot-empty、slot-conflict、slot-unknown | 详情入口一次定位，未保存预填、只读、续绑和无权限时的可用动作，来源未知不冒认。补充说明与自定义文本各限 8,192 字。 |
 | directory、directory-projects、directory-bound、unselected | 分别查找项目与群组，保留编号、星标及已有绑定过滤。接入仅在主动入口检索。扫描已接入时可以停止，保留当前会话已检查结果，再次操作从头扫描。 |
 | system、worker、worker-stop、stale、private、readonly | Runner 可逐列比对，Worker 空闲、可用、未配置、快照过期、部分可见、确认终止和取消。无授权隐藏管理数据，缺凭据或不新鲜时禁止终止。 |

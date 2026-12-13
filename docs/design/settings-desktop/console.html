@@ -265,7 +265,7 @@ const isBusy=()=>s.scenario==="saving";
 const disabled=()=>!writable()||isBusy();
 const retry=()=>btn("重新读取","retry");
 const pending=()=>s.scenario==="failed"?note("读取失败，未确认当前状态。","bad",retry()):s.scenario==="loading"?empty("正在读取…"):"";
-const actionRow=(label="保存",action="save",extra="",locked=disabled())=>`<div class="actions">${btn(isBusy()?"保存中…":label,action,"primary",locked)}${btn("取消","cancel","",isBusy())}${extra}</div>`;
+const actionRow=(label="保存",action="save",extra="",locked=disabled(),cancelLabel="取消")=>`<div class="actions">${btn(isBusy()?"保存中…":label,action,"primary",locked)}${btn(cancelLabel,"cancel","",isBusy())}${extra}</div>`;
 function row(id,label,value,origin,editor,wide=false) {
   const open=s.open===id;
   return `<div class="row" id="row-${id}">
@@ -511,8 +511,8 @@ function skillSettings(){
     <small>以上为拼装示例。实际按触发器返回的块顺序、嵌套关系及约定展示。</small></div></details>`;
    return `<p class="sub">${methods[key]}</p>${current}
     ${readOnly?note("本范围仅供查看，不能修改技能绑定。"):s.prefilled?note("来自技能包页的选择尚未保存，请核对槽位和范围。","warn"):""}
-    ${editor}<div class="between">
-    ${actionRow("保存绑定","save",prior&&!readOnly?btn(system()?"清除本层绑定":"恢复继承","revertSlot","link",locked):"",locked||key!=="extra"&&draft.mode==="技能包"&&(!Object.hasOwn(slotNames,draft.ref)||s.scenario==="noPackages"))}
+    ${editor}${readOnly?"":'<p class="sub">保存或撤销会应用到本层所有任务槽位和按需技能的未提交更改。</p>'}<div class="between">
+    ${actionRow("保存绑定","save",prior&&!readOnly?btn(system()?"清除本层绑定":"恢复继承","revertSlot","link",locked):"",locked||key!=="extra"&&draft.mode==="技能包"&&(!Object.hasOwn(slotNames,draft.ref)||s.scenario==="noPackages"),"撤销全部更改")}
      ${key==="extra"?btn("在预览中查看位置","preview:extra","",isBusy()):btn("预览 Prompt","preview","",isBusy())}</div>`;
   },true);
  }).join("");

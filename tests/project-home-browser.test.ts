@@ -866,7 +866,7 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
       }
     } else if (/^\/star-visual\/project-(settings|credential|review)-(dark|light)$/.test(request.url ?? "")) {
       try {
-        const frame = request.url.split("/").at(-1);
+        const frame = request.url?.slice("/star-visual/".length) ?? "";
         const target = frame.includes("credential") ? '[data-testid="runner-credential-codex"]'
           : frame.includes("review") ? '#review-settings [role="radio"][aria-checked="true"]' : "";
         await captureConsoleVisual(profile, origin, "settings", `${frame}.png`, undefined, {

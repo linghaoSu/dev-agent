@@ -23,6 +23,7 @@ for (const theme of ["light", "dark"]) {
   add("project", "settings/project-settings-" + theme, "layout", "项目名称、来源、权限与技能开关不同。");
   add("project-codex", "settings/project-credential-" + theme, "layout", "项目 Codex 凭证，实际为自己的绑定。");
   add("project-review", "settings/project-review-" + theme, "layout", "审查视图单行展开，来源与用量折叠状态单独核对。");
+  add("ignore", "settings/project-ignore-" + theme, "layout", "忽略规则示例与草稿不同，核对继承、编辑和预览。");
   add("group-collapsed", "groups/group-desktop" + suffix, "layout", "群组名称和上层设置不同。");
   add("group", "groups/group-model-desktop" + suffix, "layout", "已恢复继承，原稿与组件的滚动锚点不同。");
   add("group-route", "groups/group-credential-desktop" + suffix, "layout", "Claude Code 凭证访问方式不同。");
@@ -78,4 +79,9 @@ export async function compareSettingsDesktop(root: string, output: string, compa
     cells.push({ ...pair, status: "measured", viewport, bounds, diff: file, ...metrics });
   }
   await writeFile(join(output, "settings-desktop.json"), JSON.stringify({ source, sha256, cells }, null, 2));
+  const gaps = cells.filter(cell => cell.status === "missing capture" || cell.status === "viewport mismatch");
+  if (gaps.length) {
+    const message = gaps.map(({ product, status }) => product + " (" + status + ")").join(", ");
+    console.warn("::warning title=桌面对照有缺项::未纳入对照 " + message);
+  }
 }
