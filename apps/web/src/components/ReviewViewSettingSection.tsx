@@ -34,9 +34,9 @@ export const REVIEW_VIEW_SWITCH_HINT = "每次 bot review 后额外生成按语�
 export const REVIEW_VIEW_REFERENCE_TEXT = "全站经验值：小 MR 不走缓存的部分约 +20%–35%，大 MR 可能达到数倍。";
 export const REVIEW_VIEW_NO_DATA_TEXT = "暂无数据";
 export const REVIEW_VIEW_SYSTEM_HINT =
-  "默认开启：没有单独设置的 group 和项目都生成审查视图。默认关闭：只有 group 或项目显式开启时才生成。关闭：全站都不生成，group 和项目也不能开启。";
+  "默认开启：没有单独设置的群组和项目都生成审查视图。默认关闭：只有群组或项目显式开启时才生成。关闭：全站都不生成，群组和项目也不能开启。";
 export const REVIEW_VIEW_ADMIN_TEXT =
-  "以系统管理员身份修改：不校验你在这个 group / 项目上的 GitLab 权限，修改会记入审计。";
+  "以系统管理员身份修改：不校验你在该群组或项目上的 GitLab 权限，修改会记入审计。";
 export const REVIEW_VIEW_SCOPE_HINT = "改动从下一次 bot review 起生效，已生成的审查视图仍可查看。";
 
 const ERROR_TEXT: Record<string, string> = {
@@ -90,16 +90,20 @@ export function systemReviewViewTimingDisabledText(settings: Pick<SystemReviewVi
   return null;
 }
 
-/** 「生成时机：打开时生成（来自 group org）」 */
+function groupSourceText(path: string, currentPath?: string): string {
+  return path === currentPath ? "本群组设置" : `群组 ${path}`;
+}
+
+/** 「生成时机：打开时生成（来自群组 org）」 */
 export function reviewViewTimingEffectiveText(
   decision: ReviewViewTimingDecision,
   self?: { groupPath?: string; projectId?: number },
 ): string {
-  return `生成时机：${TIMING_LABEL[decision.timing]}（${fromText(reviewViewTimingSourceText(decision, self))}）`;
+  return `生成时机：${TIMING_LABEL[decision.timing]}（来自${reviewViewTimingSourceText(decision, self)}）`;
 }
 
 export function reviewViewTimingInheritText(inherited: ReviewViewTimingDecision): string {
-  return `继承时为${TIMING_LABEL[inherited.timing]}（${fromText(reviewViewTimingSourceText(inherited))}）`;
+  return `继承时为${TIMING_LABEL[inherited.timing]}（来自${reviewViewTimingSourceText(inherited)}）`;
 }
 
 function reviewViewTimingSourceText(
@@ -111,7 +115,7 @@ function reviewViewTimingSourceText(
     case "system":
       return "系统设置";
     case "group":
-      return source.groupPath === self?.groupPath ? "本 group 设置" : `group ${source.groupPath}`;
+      return groupSourceText(source.groupPath, self?.groupPath);
     case "project":
       return source.projectId === self?.projectId ? "本项目设置" : `项目 ${source.projectId}`;
   }
@@ -125,7 +129,7 @@ export const SCOPE_MODE_OPTIONS: ReadonlyArray<{ value: ReviewViewScopeMode; lab
 
 /**
  * Where a decision came from, in words. `self` names the scope on screen, so
- * its own choice reads 「本 group 设置」 rather than repeating its path.
+ * its own choice reads 「本群组设置」 rather than repeating its path.
  */
 export function reviewViewSourceText(
   decision: ReviewViewDecision,
@@ -140,7 +144,7 @@ export function reviewViewSourceText(
     case "system":
       return source.mode === "disabled" ? "系统设置「关闭」" : `系统设置「${source.mode === "default_on" ? "默认开启" : "默认关闭"}」`;
     case "group":
-      return source.groupPath === self?.groupPath ? "本 group 设置" : `group ${source.groupPath}`;
+      return groupSourceText(source.groupPath, self?.groupPath);
     case "project":
       return source.projectId === self?.projectId ? "本项目设置" : `项目 ${source.projectId}`;
   }
@@ -157,22 +161,17 @@ export function unresolvedInheritance(settings: {
 export const UNKNOWN_PARENT = "所属群组未确认";
 export const UNKNOWN_EFFECTIVE = "生效值未确认";
 
-/** 「当前生效：开启（来自 group org/team）」 */
+/** 「当前生效：开启（来自群组 org/team）」 */
 export function reviewViewEffectiveText(
   decision: ReviewViewDecision,
   self?: { groupPath?: string; projectId?: number },
 ): string {
-  return `当前生效：${decision.enabled ? "开启" : "关闭"}（${fromText(reviewViewSourceText(decision, self))}）`;
+  return `当前生效：${decision.enabled ? "开启" : "关闭"}（来自${reviewViewSourceText(decision, self)}）`;
 }
 
 /** The 继承 option's own hint: what choosing it would give right now. */
 export function reviewViewInheritText(inherited: ReviewViewDecision): string {
-  return `继承时为${inherited.enabled ? "开启" : "关闭"}（${fromText(reviewViewSourceText(inherited))}）`;
-}
-
-/** 「来自 group x」 but 「来自系统设置」: a space only before a Latin word. */
-function fromText(source: string): string {
-  return /^[A-Za-z]/.test(source) ? `来自 ${source}` : `来自${source}`;
+  return `继承时为${inherited.enabled ? "开启" : "关闭"}（来自${reviewViewSourceText(inherited)}）`;
 }
 
 /** Why the group / project options are disabled, or null when they are not. */
@@ -181,7 +180,7 @@ export function reviewViewLockText(lock: ReviewViewLock | null): string | null {
     case "deployment":
       return "部署已用 REVIEW_VIEW_ENABLED=false 关闭审查视图，各层设置暂不生效，也不能修改。";
     case "system":
-      return "系统设置为「关闭」，group 和项目不能开启审查视图。如需开启，请联系系统管理员修改「设置 → 系统管理 → 审查视图」。";
+      return "系统设置为「关闭」，群组和项目不能开启审查视图。如需开启，请联系系统管理员修改「更多 → 系统管理 → 审查视图」。";
     case "operator":
       return "运维已在 REVIEW_VIEW_DISABLED_PROJECTS 中关闭本项目的审查视图，此处暂不能修改。";
     default:
@@ -503,14 +502,14 @@ export function ReviewViewScopeCard({
         <h3>审查视图</h3>
         <p>
           {isProject
-            ? "按「系统 → group → 项目」三级设置，取最近一层的显式选择。项目设为「继承」时沿用所属 group，再往上是系统设置。"
-            : "按「系统 → group → 项目」三级设置。子 group 和项目设为「继承」时沿用这里的选择。"}
+            ? "按「系统 → 群组 → 项目」三级设置，取最近一层的显式选择。项目设为「继承」时沿用所属群组的设置，再逐级向上查找，直至系统设置。"
+            : "按「系统 → 群组 → 项目」三级设置。子群组和项目设为「继承」时沿用这里的选择。"}
         </p>
       </div>}
       <div className="settings-card review-view-setting-card">
         {inline !== "timing" && <div className="pref-row">
           <div className="pref-label">
-            <strong>{isProject ? "本项目" : "本 group"}</strong>
+            <strong>{isProject ? "本项目" : "本群组"}</strong>
             <span>{REVIEW_VIEW_SWITCH_HINT}</span>
           </div>
           <ReviewViewModeControl
@@ -567,7 +566,7 @@ export function ReviewViewScopeCard({
         ) : null}
         {settings && "groupPathMissing" in settings && settings.groupPathMissing ? (
           <div className="pref-row">
-            <InlineNotice tone="warning">没有项目路径，无法读取所属 group 的设置。继承值待确认。</InlineNotice>
+            <InlineNotice tone="warning">没有项目路径，无法读取所属群组的设置。继承值待确认。</InlineNotice>
           </div>
         ) : null}
         {usage && (inline ? <details className="group-review-usage">
@@ -630,7 +629,7 @@ export function parseAdminScopeInput(
 ): { scope: "group"; groupPath: string } | { scope: "project"; projectId: string; projectPath?: string } | { error: string } {
   const trimmed = ref.trim().replace(/^\/+|\/+$/g, "");
   if (kind === "group") {
-    if (!trimmed || trimmed.split("/").some((segment) => segment.trim() === "")) return { error: "请输入 group 的完整路径，例如 org/team" };
+    if (!trimmed || trimmed.split("/").some((segment) => segment.trim() === "")) return { error: "请输入群组的完整路径，例如 org/team" };
     return { scope: "group", groupPath: trimmed };
   }
   if (!/^[1-9]\d*$/.test(trimmed)) return { error: "请输入项目的数字 ID" };
@@ -675,8 +674,8 @@ export function AdminScopeReviewViewSection({
     <>
       <section className="settings-section" data-testid="review-view-admin-scope">
         <div className="settings-label">
-          <h3>按 group / 项目修改审查视图</h3>
-          <p>系统管理员可以修改任意 group 或项目的审查视图设置，不需要是它的成员；修改会记入审计。</p>
+          <h3>按群组 / 项目修改审查视图</h3>
+          <p>系统管理员可以修改任意群组或项目的审查视图设置，不需要是它的成员。修改会记入审计。</p>
         </div>
         <div className="settings-card review-view-setting-card">
           <form
@@ -693,14 +692,14 @@ export function AdminScopeReviewViewSection({
                 setKind(next);
                 setError(null);
               }}
-              options={[{ value: "group", label: "group" }, { value: "project", label: "项目" }]}
+              options={[{ value: "group", label: "群组" }, { value: "project", label: "项目" }]}
               value={kind}
             />
             <input
-              aria-label={kind === "group" ? "group 路径" : "项目 ID"}
+              aria-label={kind === "group" ? "群组路径" : "项目 ID"}
               className="agent-auth-input mono"
               onChange={(event) => setRef(event.currentTarget.value)}
-              placeholder={kind === "group" ? "group 路径，例如 org/team" : "项目 ID，例如 1002"}
+              placeholder={kind === "group" ? "群组路径，例如 org/team" : "项目 ID，例如 1002"}
               value={ref}
             />
             {kind === "project" ? (
@@ -758,7 +757,7 @@ export function SystemReviewViewCard({
     <section className="settings-section" data-testid="review-view-system-setting">
       <div className="settings-label">
         <h3>审查视图</h3>
-        <p>系统层是「系统 → group → 项目」三级设置的最上层：决定没有单独设置的 group 和项目是否生成审查视图，或者全站关闭。</p>
+        <p>系统层是「系统 → 群组 → 项目」三级设置的最上层：决定没有单独设置的群组和项目是否生成审查视图，或者全站关闭。</p>
       </div>
       <div className="settings-card review-view-setting-card">
         <div className="pref-row">
@@ -790,7 +789,7 @@ export function SystemReviewViewCard({
           <div className="pref-row" data-testid="review-view-timing">
             <div className="pref-label">
               <strong>默认生成时机</strong>
-              <span>{systemReviewViewTimingDisabledText(settings) ?? `没有单独选择生成时机的 group 和项目使用这里的值。${REVIEW_VIEW_TIMING_HINT}`}</span>
+              <span>{systemReviewViewTimingDisabledText(settings) ?? `没有单独选择生成时机的群组和项目使用这里的值。${REVIEW_VIEW_TIMING_HINT}`}</span>
             </div>
             <ReviewViewModeControl
               disabled={loadState !== "ready" || saving || settings.readOnly || systemReviewViewTimingDisabledText(settings) !== null}
