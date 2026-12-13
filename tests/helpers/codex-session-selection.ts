@@ -38,7 +38,7 @@ export async function verifyCodexTurnSelection(cli: string) {
   let oversized = false, suppressed = 0, leaked = false;
   const observer = new CodexSessionObserver(root, async line => {
     const { id, method } = JSON.parse(line);
-    if (method === "thread/turns/list") selections.add(id);
+    if (method === "thread/items/read") selections.add(id);
     socket!.send(line);
   });
   try {
@@ -83,7 +83,7 @@ export async function verifyCodexTurnSelection(cli: string) {
     const ready = JSON.stringify({ method: "initialized" });
     observer.relayFrame("tui", Buffer.from(ready), false);
     native.send(ready);
-    const { thread } = await rpc("thread/start", { cwd: root, sandbox: "read-only", approvalPolicy: "never" });
+    const { thread } = await rpc("thread/start", { cwd: root, historyMode: "paginated", sandbox: "read-only", approvalPolicy: "never" });
     expect(observer.ownedRootThreadId()).toBe(thread.id);
     const { turn } = await rpc("turn/start", { threadId: thread.id, input: [{ type: "text", text, text_elements: [] }] });
     expect(await Promise.race([completed, timeout])).toBe("completed");
