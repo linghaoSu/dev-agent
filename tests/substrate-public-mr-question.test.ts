@@ -358,13 +358,20 @@ async function turnFixture() {
   const session = await store.createSession(f.source.id, "codex", undefined, new Date(Date.now() + 60_000).toISOString());
   await store.bindSessionUser(f.source.id, 9, "sample");
   const bind = vi.fn(async () => true);
-  f.request.turns = { bind };
+  f.request.turns = { bind, source: (id, user) => id === approvalId && user === 9
+    ? { taskId: f.source.id, sessionId: session.id } : undefined };
   return { ...f, bind, approvalId, session, deliver: () => queueSubstratePublicMrQuestion(f.request) };
 }
 
 describe("explicit native terminal turn webhook", () => {
   it("reserves one canonical note across deliveries, never posts an intermediate comment or stores a preview", async () => {
     const f = await turnFixture();
+    const store = f.request.store;
+    const rows = await store.listOpenMergeRequestSessions(42, 8);
+    const older = structuredClone(rows[0]!);
+    older.session.id = randomUUID();
+    older.task.id = older.session.taskId = randomUUID();
+    vi.spyOn(store, "listOpenMergeRequestSessions").mockResolvedValue([older, ...rows]);
     const queued = await f.deliver();
     expect(queued.status).toBe("queued");
     const task = await f.request.store.findTaskByDedupeKey(dockerAskNoteDedupeKey(42, 8, f.note.id));
@@ -387,10 +394,11 @@ describe("explicit native terminal turn webhook", () => {
     expect(f.createMergeRequestNote).not.toHaveBeenCalled();
   });
 
-  it.each(["revoked", "missing grant", "other MR", "different question", "closed session", "wrong credential"])(
+  it.each(["revoked", "missing grant", "wrong source", "other MR", "different question", "closed session", "wrong credential"])(
     "refuses %s without publishing or falling back to an ordinary question", async reason => {
       const f = await turnFixture();
       if (reason === "revoked") vi.mocked(f.request.userAuth.projectAccessLevel).mockResolvedValue(20);
+      if (reason === "wrong source") f.request.turns!.source = () => undefined;
       if (reason === "missing grant") f.bind.mockResolvedValue(false);
       if (reason === "other MR") Object.assign(f.note, { noteable_id: 81 });
       if (reason === "different question") f.request.command.message += " Extra";

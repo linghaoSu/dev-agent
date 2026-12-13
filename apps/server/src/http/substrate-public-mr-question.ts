@@ -23,7 +23,9 @@ function missingGitLabEvidence(error: unknown): undefined {
 
 export async function queueSubstratePublicMrQuestion(input: Pick<GitLabWebhookRouteDeps,
   "config" | "store" | "gitlabClient" | "userAuth" | "gitlabUserClientFactory" | "launchGate" | "queue" | "statusReporter"> & {
-  turns?: Pick<NativeTurnPort, "bind">;
+  turns?: Pick<NativeTurnPort, "bind"> & {
+    source(approvalId: string, gitlabUserId: number): { taskId: string; sessionId: string } | undefined;
+  };
   payload: GitLabWebhookPayload;
   command: Extract<SlashCommand, { kind: "ask" }>;
   webhookAuthenticated: boolean;
@@ -95,7 +97,9 @@ export async function queueSubstratePublicMrQuestion(input: Pick<GitLabWebhookRo
     store.listOpenMergeRequestSessions(projectId, mergeRequestIid),
   ]);
   const scope = { projectId, iid: mergeRequestIid, generation, headSha };
-  const owned = active.find(({ session, task }) => session.gitlabUserId === userId && Date.parse(session.expiresAt) > Date.now() && isPinnedSubstrateReview(task));
+  const source = request && input.turns?.source(request.turnId, userId);
+  const owned = active.find(({ session, task }) => session.gitlabUserId === userId && Date.parse(session.expiresAt) > Date.now() &&
+    isPinnedSubstrateReview(task) && (!request || (source && task.id === source.taskId && session.id === source.sessionId)));
   let botIdentity: ReturnType<NonNullable<typeof gitlabClient.getCurrentUser>> | undefined;
   let review: { taskId: string; credentialId: string } | undefined;
   if (request && (!owned || owned.session.agent !== "codex" || owned.session.status !== "OPEN" ||
