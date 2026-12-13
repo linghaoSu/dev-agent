@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ChevronDown } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import {
@@ -22,7 +23,6 @@ import {
 import { skillPackagePath } from "../views/skills/model.ts";
 import { SlotPromptPreview } from "./SlotPromptPreview.tsx";
 import { SlotPromptRules } from "./SlotPromptRules.tsx";
-import { GroupEditor } from "./GroupEditor.tsx";
 
 /**
  * A slot's draft: "" inherits, "-" unbinds at this layer, "@text" uses the
@@ -34,19 +34,20 @@ const INHERIT = "";
 const UNBIND = "-";
 /** Not a valid `<package>:<skill>`, so it cannot collide with a candidate. */
 const TEXT = "@text";
+const PICK = "@choose";
 /** How much of an effective text the collapsed row shows. */
 const TEXT_PREVIEW_LENGTH = 200;
 
 function scopeLabelText(scope: SkillBindingScope, label: string): string {
   if (scope.kind === "system") return "系统层对所有项目生效，项目和 group 可以覆盖。";
   return scope.kind === "project"
-    ? `项目 ${label} 的任务使用这里的技能；未设置的槽位沿用 group / 系统层。`
-    : `group ${label} 及其子项目的任务使用这里的技能；未设置的槽位沿用上级 group / 系统层。`;
+    ? `项目 ${label} 未单独设置时，沿用群组或系统配置。`
+    : `群组 ${label} 的配置也适用于下级项目。未单独设置时，沿用上级群组或系统配置。`;
 }
 
 function layerLabel(scopeKind: string, scopeRef?: string): string {
   if (scopeKind === "system") return "系统";
-  if (scopeKind === "group") return `group ${scopeRef ?? ""}`;
+  if (scopeKind === "group") return `群组 ${scopeRef ?? ""}`;
   return "本项目";
 }
 
@@ -131,7 +132,7 @@ function siblingNote(packages: readonly SkillPackage[] | null, skill: string): s
 
 /** A skill draft value, as opposed to inherit / unbind / text. */
 function isSkillDraft(value: string): boolean {
-  return value !== INHERIT && value !== UNBIND && value !== TEXT;
+  return value !== INHERIT && value !== UNBIND && value !== TEXT && value !== PICK;
 }
 
 /** Why a slot's text cannot be saved, or undefined when it can. */
@@ -249,14 +250,19 @@ export function skillBindingFocus(params: URLSearchParams): { focusSlot?: string
   };
 }
 
-export function SkillBindingSection({
-  scope,
-  scopeLabel,
-  onUnauthorized,
-  focusSlot,
-  openBinding,
-  prefillSkill,
-}: {
+function SlotHeader({ id, label, value, source, expanded, toggle }: {
+  id: string; label: string; value: ReactNode; source: string; expanded: boolean; toggle: () => void;
+}) {
+  return <button className="slot-summary" id={`slot-heading-${id}`} type="button" aria-expanded={expanded}
+    aria-controls={`slot-body-${id}`} onClick={toggle}>
+    <span>{label}</span>
+    <strong>{value}</strong>
+    <small>{source}</small>
+    <ChevronDown size={15} aria-hidden="true" />
+  </button>;
+}
+
+type BindingProps = {
   scope: SkillBindingScope;
   scopeLabel: string;
   onUnauthorized?: (error: unknown) => void;
@@ -265,7 +271,18 @@ export function SkillBindingSection({
   openBinding?: boolean;
   /** `<package>:<skill>` to put in `focusSlot` as an unsaved draft; nothing is saved until the user saves. */
   prefillSkill?: string;
-}) {
+};
+
+export function SkillBindingSection(props: BindingProps) {
+  const { scope } = props;
+  // Treat drafts and late PUTs from the previous scope as part of the old editor.
+  return <BindingEditor key={scope.kind === "system" ? "system" : `${scope.kind}:${scope.ref}`} {...props} />;
+}
+
+function BindingEditor({ scope, scopeLabel, onUnauthorized, focusSlot, openBinding, prefillSkill }: BindingProps) {
+  const [expanded, setExpanded] = useState("");
+  const [upgrade, setUpgrade] = useState("");
+  const toggle = (id: string) => { setUpgrade(""); setExpanded(expanded === id ? "" : id); };
   const [view, setView] = useState<SkillBindingView | null>(null);
   const [slotRoles, setSlotRoles] = useState<SkillRoleView[]>([]);
   const [packages, setPackages] = useState<SkillPackage[] | null>(null);
@@ -295,6 +312,19 @@ export function SkillBindingSection({
     setMessage({ tone: "err", text: caught instanceof Error ? caught.message : String(caught) });
   }, [onUnauthorized]);
 
+  const restore = useCallback((saved: SkillBindingView, roles: readonly SkillRoleView[]) => {
+    const restored = draftFromView(saved, roles);
+    setDraft(restored.draft);
+    setTextDraft(restored.texts);
+    setSupplementDraft(restored.supplements);
+    setExtraDraft(saved.own?.extraSkills ?? []);
+    setExtraChoice("");
+    setPrefilledExtra(null);
+    setRebind({});
+    setUpgrade("");
+    setMessage(null);
+  }, []);
+
   // `scope` is a fresh object on every parent render; key reloads on its identity.
   const scopeKey = scope.kind === "system" ? "system" : `${scope.kind}:${scope.ref}`;
   // A superseded read must not restore the stored value over a prefilled draft.
@@ -313,11 +343,7 @@ export function SkillBindingSection({
       setView(nextView);
       setPackages(nextPackages);
       setSlotRoles(nextRoles);
-      const restored = draftFromView(nextView, nextRoles);
-      setDraft(restored.draft);
-      setTextDraft(restored.texts);
-      setSupplementDraft(restored.supplements);
-      setExtraDraft(nextView.own?.extraSkills ?? []);
+      restore(nextView, nextRoles);
       setState("ready");
     } catch (caught) {
       if (request !== reads.current) return;
@@ -325,36 +351,12 @@ export function SkillBindingSection({
       handleError(caught);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on scopeKey, see above
-  }, [scopeKey, handleError]);
+  }, [scopeKey, handleError, restore]);
 
   useEffect(() => {
     void load();
     return () => { reads.current++; };
   }, [load]);
-
-  // Arriving from a skill package: scroll to the slot, and put the skill in
-  // it as an unsaved draft once, when the binding has loaded and is writable.
-  const focusedRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (state !== "ready" || !view || !focusSlot) return;
-    const key = `${scopeKey}|${focusSlot}|${prefillSkill ?? ""}`;
-    if (focusedRef.current === key) return;
-    focusedRef.current = key;
-    document.querySelector(`[data-skill-slot="${focusSlot}"]`)?.scrollIntoView({ block: "center" });
-    if (!prefillSkill || view.canWrite === false) return;
-    if (focusSlot === "extra") {
-      // Straight into the draft: a pre-selected dropdown would need an extra
-      // 添加 click, and saving without it silently bound nothing.
-      setExtraDraft((current) => prefillExtraDraft(current, prefillSkill));
-      setPrefilledExtra(prefillSkill);
-      setMessage({ tone: "ok", text: `已把 ${prefillSkill} 加入按需技能（未保存），确认无误后点「保存绑定」` });
-      return;
-    }
-    if (!slotRoles.some((slot) => slot.id === focusSlot) || draft[focusSlot] === prefillSkill) return;
-    setDraft((current) => ({ ...current, [focusSlot]: prefillSkill }));
-    setMessage({ tone: "ok", text: `已预填 ${prefillSkill}，确认无误后点「保存绑定」` });
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once per arrival, keyed above
-  }, [state, view, focusSlot, prefillSkill, scopeKey, slotRoles]);
 
   // Any visible skill may fill any slot: skills declare nothing for ci-agent,
   // and choosing the right one for a slot is the maintainer's call.
@@ -367,13 +369,58 @@ export function SkillBindingSection({
     return all;
   }, [packages]);
 
+  // Arriving from a skill package: scroll to the slot, and put the skill in
+  // it as an unsaved draft once, when the binding has loaded and is writable.
+  const focusedRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!focusSlot && !openBinding) { focusedRef.current = null; return; }
+    if (state !== "ready" || !view) return;
+    const key = JSON.stringify([scopeKey, focusSlot, prefillSkill]);
+    if (focusedRef.current === key) return;
+    focusedRef.current = key;
+    if (!focusSlot || (focusSlot !== "extra" && !slotRoles.some(slot => slot.id === focusSlot))) {
+      document.getElementById("skill-binding")?.scrollIntoView({ block: "start" });
+      if (focusSlot) setMessage({ tone: "err", text: "找不到指定的任务槽位，请重新选择。" });
+      return;
+    }
+    setExpanded(focusSlot);
+    const heading = document.getElementById(`slot-heading-${focusSlot}`);
+    heading?.scrollIntoView({ block: "center" });
+    heading?.focus({ preventScroll: true });
+    if (!prefillSkill || view.canWrite !== true) return;
+    if (!candidates.some(option => option.value === prefillSkill)) {
+      setMessage({ tone: "err", text: "当前范围没有可用的对应技能，请重新选择。" });
+      return;
+    }
+    if (focusSlot === "extra") {
+      // Straight into the draft: a pre-selected dropdown would need an extra
+      // 添加 click, and saving without it silently bound nothing.
+      setExtraDraft((current) => prefillExtraDraft(current, prefillSkill));
+      setPrefilledExtra(prefillSkill);
+      setMessage({ tone: "ok", text: `已把 ${prefillSkill} 加入按需技能（未保存），确认无误后点「保存绑定」` });
+      return;
+    }
+    if (draft[focusSlot] === prefillSkill) return;
+    setDraft((current) => ({ ...current, [focusSlot]: prefillSkill }));
+    setMessage({ tone: "ok", text: `已预填 ${prefillSkill}，确认无误后点「保存绑定」` });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once per arrival, keyed above
+  }, [state, view, focusSlot, openBinding, prefillSkill, scopeKey, slotRoles, candidates]);
+
+  const readOnly = Boolean(view && view.canWrite !== true);
+  const disabled = state !== "ready" || readOnly;
+  const incomplete = slotRoles.find(slot => draft[slot.id] === PICK);
+  const textInvalid = slotRoles.find((slot) => draft[slot.id] === TEXT
+    ? textProblem(textDraft[slot.id]) !== undefined
+    : isSkillDraft(draft[slot.id] ?? INHERIT) && supplementProblem(supplementDraft[slot.id]) !== undefined);
+
+  const invalid = Boolean(incomplete || textInvalid);
   const form: BindingForm = { draft, textDraft, supplementDraft, rebind, extraDraft };
   /**
    * What the preview shows in place of the saved binding: the form, when it
    * differs from what is saved and the viewer could save it.
    */
   const previewDraft = (): SkillBindingInput | undefined => {
-    if (!view || view.canWrite === false) return undefined;
+    if (!view || view.canWrite !== true || incomplete) return undefined;
     const current = formBindingInput(view, slotRoles, form);
     const restored = draftFromView(view, slotRoles);
     const saved = formBindingInput(view, slotRoles, {
@@ -387,7 +434,8 @@ export function SkillBindingSection({
   };
 
   const save = async (override?: { role: string; pinnedSha: string }, options: { dropStaleExtras?: boolean } = {}) => {
-    if (!view) return;
+    if (!view || disabled || invalid) return;
+    setUpgrade("");
     setState("saving");
     setMessage(null);
     const input = formBindingInput(view, slotRoles, form, override, options);
@@ -396,14 +444,7 @@ export function SkillBindingSection({
       setLint(next.lint ?? []);
       // PUT returns the view without the permission bit; keep the one GET gave.
       setView({ ...next, canWrite: view.canWrite });
-      const restored = draftFromView(next, slotRoles);
-      setDraft(restored.draft);
-      setTextDraft(restored.texts);
-      setSupplementDraft(restored.supplements);
-      setExtraDraft(next.own?.extraSkills ?? []);
-      setExtraChoice("");
-      setPrefilledExtra(null);
-      setRebind({});
+      restore(next, slotRoles);
       setState("ready");
       setMessage({ tone: "ok", text: override ? "已升级到新版本" : "已保存技能绑定" });
     } catch (caught) {
@@ -412,20 +453,21 @@ export function SkillBindingSection({
     }
   };
 
-  const readOnly = view?.canWrite === false;
-  const disabled = state !== "ready" || readOnly;
-  const textInvalid = slotRoles.some((slot) => draft[slot.id] === TEXT
-    ? textProblem(textDraft[slot.id]) !== undefined
-    : isSkillDraft(draft[slot.id] ?? INHERIT) && supplementProblem(supplementDraft[slot.id]) !== undefined);
-
-  const editor = (
+  const generic = scope.kind === "system" ? INHERIT : UNBIND;
+  const modes = [
+    ...(scope.kind === "system" ? [] : [{ label: "沿用上层", value: INHERIT }]),
+    { label: "技能包", value: PICK }, { label: "自定义文本", value: TEXT }, { label: "通用方法", value: generic },
+  ];
+  const pending = Boolean(incomplete || previewDraft());
+  return (
     <section className="settings-section skill-binding-section" data-testid="skill-binding" id="skill-binding">
       <div className="settings-label">
         <h3>槽位技能</h3>
-        <p>{scopeLabelText(scope, scopeLabel)} 槽位也可以直接填一段方法论文本代替技能。既没有技能也没有文本的槽位使用内置的通用方法。</p>
+        <p>{scopeLabelText(scope, scopeLabel)}</p>
       </div>
       <div className="settings-card run-pref-card">
-        {message ? <p className={message.tone === "err" ? "run-pref-note err" : "run-pref-note"}>{message.text}</p> : null}
+        {message ? <p role="status" className={message.tone === "err" ? "run-pref-note err" : "run-pref-note"}>{message.text}</p> : null}
+        {state === "error" && <div className="run-pref-actions"><button className="btn" onClick={() => void load()} type="button">重试</button></div>}
         {state === "loading" ? <p className="run-pref-note">正在读取技能绑定…</p> : null}
         {packages && candidates.length === 0 ? (
           <p className="run-pref-note" data-testid="skill-binding-empty">
@@ -437,6 +479,9 @@ export function SkillBindingSection({
             {scope.kind === "system" ? "只有技能管理员可以修改系统层技能绑定，这里仅供查看。" : "修改需要该范围的 Developer 及以上权限，这里仅供查看。"}
           </p>
         ) : null}
+        {view && <div className="slot-summary slot-heading" aria-hidden="true">
+          <span>任务槽位</span><span>当前生效的方法</span><span>来源</span>
+        </div>}
         {slotRoles.map((slot) => {
           const slotView = view?.slots.find((entry) => entry.role === slot.id);
           const options = candidates;
@@ -445,36 +490,57 @@ export function SkillBindingSection({
           const supplement = supplementDraft[slot.id] ?? "";
           const ownValue = view?.own?.roles[slot.id];
           const effective = slotView?.effective;
+          const mode = isSkillDraft(current) ? PICK : current === UNBIND ? generic : current;
+          const open = expanded === slot.id;
+          const source = effective ? layerLabel(effective.scopeKind, effective.scopeRef)
+            : ownValue === null ? (scope.kind === "project" ? "本项目不绑定" : scope.kind === "group" ? "本群组不绑定" : "系统") : "内置";
           return (
-            <div className={focusSlot === slot.id ? "pref-row run-pref-row skill-slot-focus" : "pref-row run-pref-row"} data-skill-slot={slot.id} key={slot.id}>
-              <div className="pref-label">
-                <strong>{slot.label}</strong>
+            <div className={focusSlot === slot.id && open ? "skill-slot-focus" : ""} data-skill-slot={slot.id} key={slot.id}>
+              <SlotHeader id={slot.id} label={slot.label} expanded={open} toggle={() => toggle(slot.id)} source={source}
+                value={<>{effective ? slotValueLabel(effective) : "通用方法"}
+                  {slotView?.stale && <small className="slot-warn">原绑定失效</small>}
+                  {slotView?.upgradeAvailable && <small>有更新</small>}
+                  {current === PICK && <small className="slot-warn">待选择技能</small>}
+                  {textInvalid?.id === slot.id && <small className="slot-warn">请检查文本</small>}
+                  {lint.some(item => item.role === slot.id) && <small className="slot-warn">有提示</small>}
+                </>} />
+              <div id={`slot-body-${slot.id}`} className="slot-editor run-pref-field" hidden={!open}>
                 <span>{slot.description}</span>
-              </div>
-              <div className="run-pref-field">
-                <div className="run-pref-control-line">
+                <div role="group" className="segmented segmented-wrap" aria-label={`${slot.label}本层配置`}>
+                  {modes.map(({ value, label }) => <button key={label} disabled={disabled} type="button"
+                    aria-pressed={mode === value} className={mode === value ? "selected" : ""} onClick={() => {
+                      if (value === mode) return;
+                      setMessage(null);
+                      setUpgrade("");
+                      const choice = value === PICK && ownValue && !isSlotText(ownValue) ? ownValue.skill : value;
+                      setDraft({ ...draft, [slot.id]: choice });
+                    }}>{label}</button>)}
+                </div>
+                {mode === PICK ? <div className="run-pref-control-line">
                   <select
                     aria-label={`${slot.label}槽位技能`}
                     className="agent-select"
                     data-testid={`skill-binding-${slot.id}`}
                     disabled={disabled}
-                    onChange={(event) => setDraft({ ...draft, [slot.id]: event.currentTarget.value })}
+                    onChange={(event) => { setUpgrade(""); setDraft({ ...draft, [slot.id]: event.currentTarget.value }); }}
                     value={current}
                   >
-                    <option value={INHERIT}>{scope.kind === "system" ? "不绑定（通用方法）" : "沿用上层"}</option>
-                    {scope.kind !== "system" ? <option value={UNBIND}>本层不绑定（通用方法）</option> : null}
-                    {current !== INHERIT && current !== UNBIND && current !== TEXT && !options.some((option) => option.value === current)
+                    <option value={PICK} disabled>选择可见的技能</option>
+                    {isSkillDraft(current) && !options.some((option) => option.value === current)
                       ? <option value={current}>{current}（不在可见列表中）</option>
                       : null}
                     {options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-                    <option value={TEXT}>自定义文本…</option>
                   </select>
                   {isSkillDraft(current) ? (
                     <Link className="skill-package-link" data-testid={`skill-binding-${slot.id}-package`} to={skillPackagePath(current.slice(0, current.indexOf(":")))}>
                       查看包
                     </Link>
                   ) : null}
-                </div>
+                </div> : mode === TEXT ? null : <span className="run-pref-state">
+                  {mode === generic ? scope.kind === "system" ? "清除系统层指定，使用内置通用方法。"
+                    : "本层明确不绑定，使用通用方法，不继承上层技能或文本。"
+                    : "跟随上层变更。保存后清除本层设置。"}
+                </span>}
                 {current === TEXT ? (
                   <>
                     <textarea
@@ -493,7 +559,7 @@ export function SkillBindingSection({
                     >
                       {text.length > SLOT_TEXT_MAX_LENGTH
                         ? textProblem(text)
-                        : `还可输入 ${SLOT_TEXT_MAX_LENGTH - text.length} 字`}
+                        : text.trim() ? `还可输入 ${SLOT_TEXT_MAX_LENGTH - text.length} 字` : "自定义文本不能为空"}
                     </span>
                     <span className="run-pref-state" data-testid={`skill-binding-${slot.id}-text-boundary`}>
                       这段文本只替换通用方法。它之前是权限与环境，之后是输出格式与结果契约，冲突时以契约为准。
@@ -530,6 +596,9 @@ export function SkillBindingSection({
                     </span>
                   </details>
                 ) : null}
+                {effective && !isSlotText(effective) && effective.skill !== current && packageOf(packages, effective.skill) ? (
+                  <Link className="skill-package-link" to={skillPackagePath(effective.skill.split(":")[0]!)}>查看生效技能包</Link>
+                ) : null}
                 {effective && isSlotText(effective) ? (
                   <details className="run-pref-state" data-testid={`skill-binding-${slot.id}-effective`}>
                     <summary>{`生效：自定义文本（${layerLabel(effective.scopeKind, effective.scopeRef)}）`}</summary>
@@ -540,13 +609,7 @@ export function SkillBindingSection({
                     <summary>{`生效：${slotValueLabel(effective)}（${layerLabel(effective.scopeKind, effective.scopeRef)}）+ 补充说明`}</summary>
                     <pre className="skill-slot-text-preview">{textPreview(effective.text)}</pre>
                   </details>
-                ) : (
-                  <span className="run-pref-state" data-testid={`skill-binding-${slot.id}-effective`}>
-                    {effective
-                      ? `生效：${slotValueLabel(effective)}（${layerLabel(effective.scopeKind, effective.scopeRef)}）`
-                      : "生效：通用方法"}
-                  </span>
-                )}
+                ) : null}
                 {lint.some((item) => item.role === slot.id) ? (
                   <ul className="prompt-warning-list" data-testid={`skill-binding-${slot.id}-lint`}>
                     {lint.filter((item) => item.role === slot.id).map((item) => (
@@ -560,20 +623,20 @@ export function SkillBindingSection({
                   <button
                     className="btn"
                     data-testid={`skill-binding-${slot.id}-preview-prompt`}
-                    disabled={state === "loading"}
+                    disabled={state !== "ready" || Boolean(incomplete)}
                     onClick={() => setPreviewing({ role: slot.id })}
                     type="button"
                   >
-                    预览 prompt
+                    预览 Prompt
                   </button>
                   <span className="run-pref-state">用占位符样例任务生成完整提示词；未保存的修改也会体现在预览里。</span>
                 </div>
                 <SlotPromptRules
-                  onPreview={(trigger) => setPreviewing({ role: slot.id, trigger })}
+                  {...(!incomplete && { onPreview: (trigger: string) => setPreviewing({ role: slot.id, trigger }) })}
                   replaced={Boolean(effective)}
                   slot={slot}
                 />
-                {slotView?.stale ? (
+                {slotView?.stale && ownValue && !isSlotText(ownValue) && current === ownValue.skill ? (
                   <span className="run-pref-state err" data-testid={`skill-binding-${slot.id}-stale`}>
                     该技能包已被删除或重新登记，原绑定不再生效。
                     <label>
@@ -588,15 +651,19 @@ export function SkillBindingSection({
                   </span>
                 ) : null}
                 {slotView?.upgradeAvailable && slotView.own && !isSlotText(slotView.own) ? (
-                  <button
-                    className="btn"
-                    data-testid={`skill-binding-${slot.id}-upgrade`}
-                    disabled={disabled}
-                    onClick={() => void save({ role: slot.id, pinnedSha: slotView.upgradeAvailable!.to })}
-                    type="button"
-                  >
-                    有新版本 {shortVersion(slotView.upgradeAvailable.to)}，升级
-                  </button>
+                  current === slotView.own.skill && <div className="run-pref-control-line">
+                    {upgrade === slot.id && <span>将保留补充说明，并保存本层全部草稿。</span>}
+                    <button
+                      className="btn"
+                      data-testid={`skill-binding-${slot.id}-upgrade`}
+                      disabled={disabled || invalid}
+                      onClick={() => upgrade === slot.id ? void save({ role: slot.id, pinnedSha: slotView.upgradeAvailable!.to }) : setUpgrade(slot.id)}
+                      type="button"
+                    >
+                      {upgrade === slot.id ? "确认升级至" : "升级至"} {shortVersion(slotView.upgradeAvailable.to)}
+                    </button>
+                    {upgrade === slot.id && <button className="btn" type="button" onClick={() => setUpgrade("")}>取消</button>}
+                  </div>
                 ) : slotView?.upgradeAvailable ? (
                   <span className="run-pref-state">
                     上层锁定的版本有更新（{shortVersion(slotView.upgradeAvailable.to)}），需在该层升级
@@ -607,14 +674,14 @@ export function SkillBindingSection({
           );
         })}
         {view ? (
-          <div className={focusSlot === "extra" ? "pref-row run-pref-row skill-slot-focus" : "pref-row run-pref-row"} data-skill-slot="extra" data-testid="skill-binding-extras">
-            <div className="pref-label">
-              <strong>按需技能</strong>
+          <div className={focusSlot === "extra" && expanded === "extra" ? "skill-slot-focus" : ""} data-skill-slot="extra" data-testid="skill-binding-extras">
+            <SlotHeader id="extra" label="按需技能" expanded={expanded === "extra"} toggle={() => toggle("extra")}
+              value={<>{view.extraSkills.length} 项生效{Boolean(view.staleExtraSkills?.length) && <small className="slot-warn">含失效项</small>}</>}
+              source={scope.kind === "system" ? "系统" : "各层合并"} />
+            <div id="slot-body-extra" className="slot-editor run-pref-field" hidden={expanded !== "extra"}>
               <span data-testid="skill-binding-extras-help">
                 不替换任何槽位的方法。添加后，该技能所在技能包里的全部技能会以「名称 + 说明 + 文件路径」的索引出现在每个任务（含 rebase 与会话）提示词的开头，agent 判断需要时自己读取全文——例如设计稿走查。加载任一技能包还会让提示词带上浏览器工具说明。各层取并集，本层可以移除上层添加的。
               </span>
-            </div>
-            <div className="run-pref-field">
               {view.extraSkills.length > 0 ? (
                 <span className="run-pref-state" data-testid="skill-binding-extra">
                   生效：{view.extraSkills.map(refLabel).join("、")}
@@ -667,6 +734,7 @@ export function SkillBindingSection({
                 <button
                   className="btn"
                   data-testid="skill-binding-extra-preview"
+                  disabled={Boolean(incomplete)}
                   onClick={() => setPreviewing({ role: slotRoles[0]!.id, scrollTo: "skill-prompt" })}
                   type="button"
                 >
@@ -700,33 +768,32 @@ export function SkillBindingSection({
                   添加
                 </button>
               </div>
+              {view.staleExtraSkills?.length ? (
+                <p className="run-pref-note err" data-testid="skill-binding-extra-stale">
+                  以下按需技能的包已被删除或重新登记，不再生效：{view.staleExtraSkills.join("、")}
+                  <button className="btn" disabled={disabled || invalid} onClick={() => void save(undefined, { dropStaleExtras: true })} type="button">
+                    移除并保存
+                  </button>
+                </p>
+              ) : null}
             </div>
           </div>
         ) : null}
-        {view?.staleExtraSkills?.length ? (
-          <p className="run-pref-note err" data-testid="skill-binding-extra-stale">
-            以下按需技能的包已被删除或重新登记，不再生效：{view.staleExtraSkills.join("、")}
-            <button className="btn" disabled={disabled} onClick={() => void save(undefined, { dropStaleExtras: true })} type="button">
-              移除并保存
-            </button>
-          </p>
-        ) : null}
-        <div className="run-pref-actions">
-          <span className="run-pref-state">候选技能来自你可见的包：全局包、当前范围所在 group（及其上级 group）的包、自己登记的、自己引入的，以及引入到当前范围（及其上级 group）的包。</span>
-          {state === "error" ? (
-            <button className="btn" onClick={() => void load()} type="button">重试</button>
-          ) : null}
+        {!readOnly && (expanded || pending) ? <div className="run-pref-actions">
+          <span className="run-pref-state" role="status">{incomplete ? `请先为${incomplete.label}选择技能。`
+            : textInvalid ? `请检查${textInvalid.label}的自定义文本或补充说明。` : pending ? "保存将应用本层所有槽位和按需技能的更改。" : "没有未保存的更改"}</span>
+          {pending && <button type="button" className="btn" disabled={disabled} onClick={() => view && restore(view, slotRoles)}>撤销全部更改</button>}
           <button
             className="btn btn-primary"
             data-testid="skill-binding-save"
-            disabled={disabled || textInvalid}
+            disabled={disabled || invalid || !pending}
             title={textInvalid ? "有槽位的自定义文本为空，或自定义文本 / 补充说明超出字数上限" : undefined}
             onClick={() => void save()}
             type="button"
           >
             {state === "saving" ? "保存中" : "保存绑定"}
           </button>
-        </div>
+        </div> : null}
       </div>
       {previewing && slotRoles.some((slot) => slot.id === previewing.role) ? (
         <SlotPromptPreview
@@ -740,12 +807,4 @@ export function SkillBindingSection({
       ) : null}
     </section>
   );
-  if (scope.kind !== "group" || !view) return editor;
-  const review = view.slots.find(slot => slot.role === "review")?.effective;
-  return <GroupEditor expanded={Boolean(focusSlot || openBinding)} rows={[{
-    label: "评审方法（评审槽位）", value: review ? slotValueLabel(review) : "通用方法",
-    source: !review ? "查看全部槽位技能" : review.scopeKind === "group"
-      ? (review.scopeRef === scope.ref ? "来源为本群组" : "来源为群组 " + (review.scopeRef ?? ""))
-      : "来源为" + layerLabel(review.scopeKind, review.scopeRef),
-  }]}>{editor}</GroupEditor>;
 }

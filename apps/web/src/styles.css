@@ -10194,7 +10194,7 @@ a.actor-badge:hover .actor-name {
 }
 
 /* Slot settings reached from a skill package's "where bound" link. */
-.run-pref-row.skill-slot-focus {
+.skill-slot-focus > .slot-summary {
   background: var(--accent-soft);
   box-shadow: inset 3px 0 0 var(--accent);
 }
@@ -10209,31 +10209,43 @@ a.actor-badge:hover .actor-name {
 
 .skill-package-link:hover { text-decoration: underline; }
 
-/* 槽位技能 rows. The shared `.pref-label` (flex: 1, min-width: 0) next to a
-   basis-less `.run-pref-field` lets a wide field — the block list, a sibling
-   skill list — squeeze the label to one character. Here the label gets a fixed
-   track that does not depend on what the field holds or which <details> is open. */
-.skill-binding-section .pref-row {
-  align-items: flex-start;
+/* The summary tracks line up with the preference and review rows; expanded
+   content spans the full editor so a long prompt never squeezes a label. */
+.skill-binding-section .settings-label { min-height: 32px; margin-bottom: 8px; align-items: center; }
+.skill-binding-section .settings-label h3 { font-size: 15px; }
+.skill-binding-section .settings-label p { color: var(--text-muted); overflow-wrap: anywhere; }
+.skill-binding-section > .settings-card { border-radius: 9px; background: var(--surface); box-shadow: none; }
+.slot-summary {
+  display: grid; grid-template-columns: var(--setting-label, 180px) minmax(0, 1fr) minmax(170px, 33%) 18px;
+  gap: 12px; align-items: center; min-height: 48px; width: 100%; padding: 10px 16px;
+  overflow-wrap: anywhere; text-align: left; color: var(--text-muted); font-size: 13px;
+  border: 0; border-top: 1px solid var(--border); border-radius: 0; background: transparent;
 }
-
-.skill-binding-section .pref-row > .pref-label {
-  flex: 0 0 clamp(200px, 26%, 300px);
-  min-width: 0;
-  overflow-wrap: anywhere;
+.slot-summary.slot-heading { min-height: 36px; padding-block: 8px; border-top: none; background: var(--surface-2); font-size: 12px; }
+.slot-summary strong { color: var(--text); font-weight: 550; }
+.slot-summary small { font-size: 12px; font-weight: 400; }
+.slot-summary strong small { display: inline-block; margin-left: 10px; color: var(--text-muted); }
+.slot-summary strong .slot-warn { color: var(--warn-fg); }
+.slot-summary svg { justify-self: end; }
+button.slot-summary:hover { background: var(--surface-3); }
+button.slot-summary:focus-visible { outline-offset: -3px; }
+.slot-summary[aria-expanded=true] { background: var(--accent-soft); }
+.slot-summary[aria-expanded=true] strong, .slot-summary[aria-expanded=true] svg { color: var(--accent-strong); }
+.slot-summary[aria-expanded=true] svg { transform: rotate(180deg); }
+.slot-editor[hidden] { display: none; }
+.slot-editor.run-pref-field {
+  align-items: stretch; gap: 12px; padding: 16px 20px; background: var(--surface-2);
+  font-size: 13px; line-height: 1.55; overflow-wrap: anywhere;
 }
-
-.skill-binding-section .pref-row > .pref-label span {
-  display: block;
-  margin-top: 2px;
-}
-
-.skill-binding-section .pref-row > .run-pref-field {
-  flex: 1 1 0;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
+.slot-editor > :is(.segmented, .btn, a) { align-self: flex-start; }
+.slot-editor > span:first-child, .skill-binding-section .run-pref-state { color: var(--text-muted); }
+.slot-editor .run-pref-state.err { color: var(--danger-fg); }
+.slot-editor summary { display: list-item; cursor: pointer; min-height: 32px; padding-block: 6px; }
+.slot-editor > .run-pref-state:empty { display: none; }
+.slot-editor > span > .btn { margin-inline-start: 8px; }
+.skill-binding-section :is(.btn, .segmented button, .skill-package-link) { min-height: 32px; padding: 6px 12px; }
+.skill-binding-section .run-pref-actions { padding: 12px 16px; gap: 8px; flex-wrap: wrap; }
+.skill-binding-section .run-pref-actions .run-pref-state { flex: 1; }
 .skill-binding-section .run-pref-field pre {
   max-width: 100%;
   overflow: auto;
@@ -10247,17 +10259,10 @@ a.actor-badge:hover .actor-name {
 }
 
 @media (max-width: 900px) {
-  .skill-binding-section .pref-row {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 10px;
-  }
-
-  .skill-binding-section .pref-row > .pref-label,
-  .skill-binding-section .pref-row > .run-pref-field {
-    flex: none;
-    width: 100%;
-  }
+  .slot-summary { grid-template-columns: minmax(0, 1fr) 18px; gap: 3px 8px; }
+  .slot-summary > :not(svg) { grid-column: 1; }
+  .slot-summary > svg { grid-column: 2; grid-row: 1; }
+  .slot-summary.slot-heading { display: none; }
 }
 
 .skill-prefill-note {

@@ -181,13 +181,11 @@ describe("slot text methodology (D17)", () => {
     expect(SLOT_TEXT_MAX_LENGTH).toBe(SLOT_TEXT_PROMPT_MAX_LENGTH);
   });
 
-  it("offers a custom text after the skill candidates and edits it in a textarea with the remaining count", () => {
-    expect(bindingSource).toContain("<option value={TEXT}>自定义文本…</option>");
-    expect(bindingSource.indexOf("<option value={TEXT}>自定义文本…</option>"))
-      .toBeGreaterThan(bindingSource.indexOf("{options.map((option) => <option key={option.value}"));
+  it("presents a custom text method separate from skill candidates and edits it with the remaining count", () => {
+    expect(bindingSource).toContain('{ label: "技能包", value: PICK }, { label: "自定义文本", value: TEXT }');
     expect(bindingSource).toContain("data-testid={`skill-binding-${slot.id}-text`}");
     expect(bindingSource).toContain("`还可输入 ${SLOT_TEXT_MAX_LENGTH - text.length} 字`");
-    expect(bindingSource).toContain("disabled={disabled || textInvalid}");
+    expect(bindingSource).toContain("disabled={disabled || invalid || !pending}");
   });
 
   it("round-trips a stored text through the draft and back to the save payload", () => {
@@ -471,7 +469,8 @@ describe("settings round-trip and slot preview (brief §9, P3/P4)", () => {
     expect(bindingSource).toContain('id="skill-binding"');
     expect(bindingSource).toContain("data-skill-slot={slot.id}");
     expect(bindingSource).toContain('setMessage({ tone: "ok", text: `已预填 ${prefillSkill}，确认无误后点「保存绑定」` });');
-    expect(bindingSource).toContain("if (!prefillSkill || view.canWrite === false) return;");
+    expect(bindingSource).toContain("if (!prefillSkill || view.canWrite !== true) return;");
+    expect(bindingSource).toContain("candidates.some(option => option.value === prefillSkill)");
     expect(bindingSource).toContain('data-testid={`skill-binding-${slot.id}-package`}');
     const projectPage = readFileSync(new URL("../apps/web/src/views/profile/ProjectProfileTabs.tsx", import.meta.url), "utf8");
     expect(projectPage).toContain('openBinding={hash === "#skill-binding"}');

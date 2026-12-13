@@ -128,8 +128,8 @@ describe("slot row layout", () => {
 
   it("gives the slot label a fixed track so wide field content cannot squeeze it to one character", () => {
     expect(bindingSource).toContain('<section className="settings-section skill-binding-section" data-testid="skill-binding"');
-    expect(styles).toMatch(/\.skill-binding-section \.pref-row > \.pref-label \{\s*flex: 0 0 clamp\(200px, 26%, 300px\);/);
-    expect(styles).toMatch(/\.skill-binding-section \.pref-row > \.run-pref-field \{\s*flex: 1 1 0;\s*min-width: 0;/);
+    expect(styles).toMatch(/\.slot-summary \{\s*display: grid; grid-template-columns: var\(--setting-label, 180px\) minmax\(0, 1fr\)/);
+    expect(styles).toContain(".slot-editor[hidden] { display: none; }");
     // The shared preference-row rules keep their definitions for the other settings rows.
     expect(styles).toMatch(/\n\.pref-label \{\s*flex: 1;\s*min-width: 0;\s*\}/);
   });

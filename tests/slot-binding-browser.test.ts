@@ -1,0 +1,226 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import { createRequire } from "node:module";
+import os from "node:os";
+import path from "node:path";
+import { expect, it } from "vitest";
+import { captureConsoleVisual, consoleVisualChromeArgs } from "./helpers/console-visual-capture.ts";
+
+const require = createRequire(import.meta.url);
+const esbuild = createRequire(require.resolve("../apps/web/node_modules/vite/package.json"))("esbuild") as {
+  build(options: Record<string, unknown>): Promise<{ outputFiles: Array<{ text: string }> }>;
+};
+const chrome = process.env.WEBTTY_TEST_CHROMIUM;
+
+const fixture = String.raw`
+import { createRoot } from "react-dom/client";
+
+import { MemoryRouter } from "react-router-dom";
+import { SkillBindingSection } from "./src/components/SkillBindingSection.tsx";
+const root = createRoot(document.querySelector("#fixture"));
+const query = selector => document.querySelector(selector);
+const all = selector => [...document.querySelectorAll(selector)];
+const network = window.fetch.bind(window);
+async function waitFor(check, description) {
+  const deadline = performance.now() + 5000;
+  while (!check()) {
+    if (performance.now() >= deadline) throw new Error(description + ": " + document.body.textContent.slice(0, 160));
+    await new Promise(resolve => requestAnimationFrame(resolve));
+  }
+}
+
+async function capture(name, scrollTo) {
+  const response = await network("/capture/" + name + ".png", {
+    method: "POST", body: JSON.stringify({ width: 1440, height: 900, scrollTo }),
+  });
+  if (!response.ok) throw new Error(await response.text());
+}
+const pinnedSha = "ab12".repeat(10), latest = "cd34".repeat(10);
+const fix = { skill: "ui-lab:forms", text: "保留已有补充", pinnedSha, incarnation: "forms-v1" };
+const review = { skill: "ui-lab:keyboard", text: "检查键盘操作", pinnedSha, scopeKind: "group", scopeRef: "sample/web" };
+const roles = Object.entries({ review: "评审", fix: "修复", "issue-plan": "Issue 计划",
+    "mr-plan": "MR 修复计划", "issue-implement": "Issue 实施" })
+  .map(([id, label]) => ({
+    id, label, description: label + "任务使用的方法", genericMethodology: "内置方法示例", contract: ["按约定返回结果"],
+    triggers: ["MR_ASSIGNED_REVIEW", "SLASH_REVIEW"], previewTrigger: "MR_ASSIGNED_REVIEW",
+    layouts: ["MR_ASSIGNED_REVIEW", "SLASH_REVIEW"].map(trigger => ({
+      trigger, triggerLabel: trigger === "SLASH_REVIEW" ? "评论评审" : "指派评审", blocks: [
+        { id: "env", label: "环境", summary: "示例任务上下文", layer: "context" },
+        { id: "slot", slot: true, summary: "通用方法", layer: "methodology" },
+        { id: "output", label: "输出", summary: "结构化结果", layer: "contract" },
+      ],
+    })),
+  }));
+const saved = { own: { roles: { fix, "issue-implement": null }, extraSkills: [{ remove: "docs:old" }] },
+  slots: [{ role: "review", effective: review, upgradeAvailable: { from: pinnedSha, to: latest } },
+    { role: "fix", own: fix, effective: { ...fix, scopeKind: "project", scopeRef: "22" },
+      upgradeAvailable: { from: pinnedSha, to: latest } }],
+  extraSkills: [{ skill: "docs:manual", pinnedSha }] };
+const sources = [{ scope: "group", name: "ui-lab", ownerGroupPath: "sample/web", status: "active",
+  skills: ["forms", "keyboard"].map(name => ({ name, description: "检查 " + name })) },
+  { scope: "global", name: "docs", status: "active", skills: [{ name: "manual", description: "文档检查" }] }];
+const writes = [];
+let preview, copied;
+Object.defineProperty(navigator, "clipboard", { value: { async writeText(text) { copied = text; } } });
+window.fetch = async (url, init) => {
+  const path = new URL(url, location.origin).pathname;
+  if (path.endsWith("/roles")) return Response.json({ roles });
+  if (path.endsWith("/sources")) return Response.json({ sources });
+  if (path.endsWith("/preview")) {
+    preview = JSON.parse(init.body);
+    return Response.json({ lint: [], previews: [{ chars: 580, approxTokens: 280,
+      skippedBlocks: [], warnings: ["合成预览"], skillIndex: [],
+      segments: [{ blockId: "skill-prompt", layer: "skill-index", text: "按需索引" },
+        { blockId: "slot", layer: "methodology", text: preview.draft?.roles?.review?.text ?? "继承" }] }] });
+  }
+  if (init?.method === "PUT") { writes.push(JSON.parse(init.body)); return Response.json(saved); }
+  return Response.json({ ...saved, canWrite: !path.endsWith("/private") });
+};
+const render = (kind, ref, focusSlot, prefillSkill) => root.render(<MemoryRouter>
+  <SkillBindingSection scope={{ kind, ref }} scopeLabel={ref} openBinding={Boolean(focusSlot)}
+    focusSlot={focusSlot} prefillSkill={prefillSkill} /></MemoryRouter>);
+const byText = (sel, text) => all(sel).find(item => item.textContent === text);
+const heading = role => query("#slot-heading-" + role);
+const save = () => query('[data-testid="skill-binding-save"]');
+const mode = name => byText(".slot-editor:not([hidden]) .segmented button", name);
+const select = (el, value) => { el.value = value; el.dispatchEvent(new Event("change", { bubbles: true })); };
+const open = async role => {
+  heading(role).click();
+  await waitFor(() => query("#slot-body-" + role)?.checkVisibility() &&
+    all(".slot-editor").filter(el => el.checkVisibility()).length === 1, role + " did not open exclusively");
+};
+try {
+  render("project", "22");
+  await waitFor(() => all("button.slot-summary").length === 6, "Five slots and on-demand skills");
+  if (all(".slot-editor").some(el => el.checkVisibility()) ||
+      !heading("review").textContent.includes("sample/web") || !heading("fix").textContent.includes("ab12")) {
+    throw new Error("Incorrect initial source, SHA or expansion");
+  }
+  await capture("summary", "#skill-binding");
+  await open("review");
+  if (query('[data-testid="skill-binding-review-upgrade"]') || !query("#slot-body-review").textContent.includes("需在该层升级"))
+    throw new Error("Inherited update must belong to its source layer");
+  mode("技能包").click();
+  await waitFor(() => query('[data-testid="skill-binding-review"]') && save()?.disabled, "Incomplete selection should not clear the binding");
+  mode("自定义文本").click();
+  await waitFor(() => query("#slot-body-review textarea") && save()?.disabled, "Empty text should not save");
+  const area = query("#slot-body-review textarea");
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(area, "检查键盘焦点");
+  area.dispatchEvent(new Event("input", { bubbles: true }));
+  await waitFor(() => !save().disabled, "Text draft failed");
+  query('[data-testid="skill-binding-review-generic"] > summary').click();
+  select(query('[data-testid="skill-binding-review-rules"] select'), "SLASH_REVIEW");
+  await waitFor(() => query('[data-testid="skill-binding-review-rules"] select').value === "SLASH_REVIEW", "Trigger choice");
+  await capture("rules", "#slot-heading-review");
+  query('[data-testid="skill-binding-review-preview"]').click();
+  await waitFor(() => query("dialog[open] pre")?.textContent.includes("检查键盘焦点"), "No draft preview");
+  if (preview.triggers.review !== "SLASH_REVIEW" || !query("dialog").textContent.includes("280 token")) throw new Error("Wrong trigger or size");
+  select(query('dialog [aria-label="联调验证分支"]'), "mandatory");
+  await waitFor(() => preview.sample.integration === "mandatory" && query("dialog pre"), "Integration preview");
+  byText("dialog button", "复制全文").click();
+  await waitFor(() => copied?.includes("检查键盘焦点"), "Copy prompt");
+  await capture("preview");
+  query('dialog [aria-label="关闭"]').click();
+  await waitFor(() => !query("dialog"), "Close preview");
+  await open("fix");
+  query('[data-testid="skill-binding-fix-upgrade"]').click();
+  await waitFor(() => byText("#slot-body-fix button", "取消"), "No confirmation step");
+  if (writes.length) throw new Error("Unexpected write before confirmation");
+  await capture("upgrade", "#slot-heading-fix");
+  query('[data-testid="skill-binding-fix-upgrade"]').click();
+  await waitFor(() => query("#skill-binding").textContent.includes("已升级到新版本"), "Expected upgrade completion");
+  const payload = writes[0];
+  if (payload.roles.review.text !== "检查键盘焦点" || payload.roles.fix.pinnedSha !== latest ||
+    payload.roles.fix.text !== fix.text || payload.roles["issue-implement"] !== null || payload.extraSkills[0].remove !== "docs:old")
+    throw new Error("Upgrade dropped untouched state or edited the wrong slot");
+  await open("extra");
+  byText("#slot-body-extra button", "本层移除").click();
+  await waitFor(() => query('[data-testid="skill-binding-extra-own-docs:manual"]')?.textContent.includes("恢复"), "Missing removal record");
+  query('[data-testid="skill-binding-extra-preview"]').click();
+  await waitFor(() => query('dialog [data-block="skill-prompt"]'), "Missing on-demand index in preview");
+  if (!preview.draft.extraSkills.some(item => item.remove === "docs:manual")) throw new Error("Removal missing from preview");
+  query('dialog [aria-label="关闭"]').click();
+  await waitFor(() => !query("dialog"), "Close index");
+  render("group", "private", "review", "ui-lab:forms");
+  await waitFor(() => query('[data-testid="skill-binding-readonly"]') && mode("沿用上层")?.disabled, "Read-only link");
+  if (save() || query('[data-testid="skill-binding-review"]')) throw new Error("Read-only prefill");
+  render("project", "23", 'review"]', "ui-lab:forms");
+  await waitFor(() => query("#skill-binding").textContent.includes("找不到指定"), "Invalid slot");
+  render("project", "23", "review", "private:hidden");
+  await waitFor(() => query("#skill-binding").textContent.includes("没有可用的对应技能"), "Invalid package");
+  render("project", "23", "review", "ui-lab:forms");
+  await waitFor(() => query('[data-testid="skill-binding-review"]')?.value === "ui-lab:forms", "No valid prefill");
+  if (query('[data-testid="skill-binding-extra-own-docs:manual"]'))
+    throw new Error("A previous scope’s draft leaked");
+  mode("通用方法").click();
+  await waitFor(() => mode("通用方法").getAttribute("aria-pressed") === "true" && !save()?.disabled, "Explicit generic");
+  mode("沿用上层").click();
+  await waitFor(() => save()?.disabled, "Restoring inheritance was not clean");
+  render("system", "system", "review");
+  await waitFor(() => mode("通用方法") && !mode("沿用上层"), "System cannot inherit from a parent");
+  await network("/receipt", { method: "POST", body: JSON.stringify({ slots: roles.length, preview: true, writes: writes.length }) });
+} catch (error) {
+  await network("/receipt", { method: "POST", body: JSON.stringify({ error: String(error) }) });
+}
+`;
+
+it.skipIf(!chrome)("edits slot methods, previews full prompts and keeps scoped draft permissions on desktop", async () => {
+  const [css, bundle] = await Promise.all([
+    readFile("apps/web/src/styles.css"),
+    esbuild.build({ bundle: true, write: false, jsx: "automatic", platform: "browser", format: "esm",
+      define: { "import.meta.env.DEV": "false" }, alias: { "@": path.resolve("apps/web/src") },
+      stdin: { contents: fixture, loader: "tsx", resolveDir: path.resolve("apps/web") } }),
+  ]);
+  const profile = await mkdtemp(path.join(os.tmpdir(), "slot-bindings-chromium-"));
+  let report!: (value: unknown) => void;
+  const receipt = new Promise<unknown>(resolve => { report = resolve; });
+  const server = createServer(async (request, response) => {
+    if (request.url === "/fixture.css") return response.writeHead(200, { "content-type": "text/css" }).end(css);
+    if (request.url === "/fixture.js") {
+      return response.writeHead(200, { "content-type": "application/javascript" }).end(bundle.outputFiles[0]!.text);
+    }
+    const name = request.url?.match(/^\/capture\/([a-z-]+\.png)$/)?.[1];
+    if (request.method === "POST" && (name || request.url === "/receipt")) {
+      let body = "";
+      for await (const chunk of request) body += chunk;
+      if (!name) {
+        report(JSON.parse(body));
+        return response.writeHead(204).end();
+      }
+      try {
+        await captureConsoleVisual(profile, origin, "slot-bindings", name, undefined, JSON.parse(body));
+        return response.writeHead(204).end();
+      } catch (error) {
+        return response.writeHead(500).end(String(error));
+      }
+    }
+    return response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(`<!doctype html><meta charset="utf-8">
+      <meta name="viewport" content="width=device-width, initial-scale=1">
+      <link rel="stylesheet" href="/fixture.css"><style>#fixture { max-width: 1040px; margin: 30px auto; height: calc(100vh - 60px); overflow: auto; }</style>
+      <main aria-label="槽位设置" id="fixture"></main><script type="module" src="/fixture.js"></script>`);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("No slot browser fixture socket");
+  const origin = `http://127.0.0.1:${address.port}`;
+  const child = spawn(chrome!, ["--headless", "--no-sandbox", "--disable-dev-shm-usage", "--no-first-run", "--window-size=1440,900",
+    ...consoleVisualChromeArgs, `--user-data-dir=${profile}`, `${origin}/profile/22/settings`], { stdio: "ignore" });
+  const closed = once(child, "close");
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    expect(await Promise.race([
+      receipt, closed.then(([code]) => { throw new Error(`Chromium exited before slot receipt (${code})`); }),
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No slot browser receipt")), 33_000); }),
+    ])).toEqual({ slots: 5, preview: true, writes: 1 });
+  } finally {
+    clearTimeout(timer);
+    child.kill();
+    await closed.catch(() => undefined);
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+}, 40_000);
