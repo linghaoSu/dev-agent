@@ -1340,10 +1340,7 @@ describePrisma("Substrate approved MR implementation stage", () => {
   });
 });
 
-describePrisma("Substrate approved Issue implementation stage", () => {
-  it.each(["off", "enabled", "not-started", "cancelled", "expired", "changed-owner"])(
-    "binds the exact Issue approval and owner with browser mode=%s", async mode => {
-    const browser = mode !== "off";
+async function prepareIssueStage(browser: boolean) {
     const db = await freshPrismaClient();
     const tasks = new PrismaTaskStore(db);
     const browserRoot = await mkdtemp(path.join(tmpdir(), "approved-issue-recording-"));
@@ -1382,6 +1379,29 @@ describePrisma("Substrate approved Issue implementation stage", () => {
     await runs.reserve({ actor, runId: task.id, taskId: task.id, targetSha: headSha, planHash, templateVersion: "test",
       actorTemplate: { atespace: "ci", name: "review-template" } });
     await runs.compareAndSet(task.id, 0, { state: "running", actorUid: actor.uid });
+    return { db, tasks, receipts, project, issue, approvalActor, headSha, planHash, plan, approvedPlan, payload, task, input, actor, browserRoot };
+}
+
+describePrisma("Substrate signed Issue preview", () => {
+  it.runIf(process.env.GITHUB_ACTIONS && process.env.ISSUE_PLAN_PLAYBACK_IMAGE)(
+    "streams a real loopback Chromium frame across the two release images", async () => {
+    const { tasks, task, actor, receipts } = await prepareIssueStage(true);
+    const { headers, verify } = await signedReviewActor(actor);
+    const preview = createNativePlaywrightPreview(receipts.browserPreviewBinding.bind(receipts));
+    const receiver = Fastify();
+    registerSubstrateReviewIntake(receiver, receipts, verify, preview);
+    onTestFinished(() => receiver.close());
+    const { exerciseIssuePreview } = await import("./helpers/issue-preview/hosted.ts");
+    await exerciseIssuePreview(tasks, task.id, receiver, headers.authorization, preview);
+  }, 65_000);
+});
+
+describePrisma("Substrate approved Issue implementation stage", () => {
+  it.each(["off", "enabled", "not-started", "cancelled", "expired", "changed-owner"])(
+    "binds the exact Issue approval and owner with browser mode=%s", async mode => {
+    const browser = mode !== "off";
+    const { db, tasks, receipts, project, issue, approvalActor, headSha, planHash, plan, approvedPlan, payload, task, input, actor } =
+      await prepareIssueStage(browser);
     const manager = generateKeyPairSync("ed25519");
     const { headers, verify } = await signedReviewActor(actor);
     const preview = createNativePlaywrightPreview(receipts.browserPreviewBinding.bind(receipts));
