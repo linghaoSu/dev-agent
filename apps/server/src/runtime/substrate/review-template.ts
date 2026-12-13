@@ -25,6 +25,7 @@ const mounts = {
   trust: { name: "trust", mountPath: "/run/ci-agent-trust" },
   browserCommands: { name: "browser-commands", mountPath: "/run/ci-agent-browser-command" },
   browserArtifacts: { name: "browser-artifacts", mountPath: "/run/ci-agent-browser-artifacts" },
+  browserFinalize: { name: "browser-finalize", mountPath: "/run/ci-agent-browser-finalize" },
 };
 
 function capabilities(...add: string[]) {
@@ -101,7 +102,7 @@ export function buildReviewActorTemplate(input: ReviewActorTemplateInput): {
       ...skillMounts.map(({ name }) => ({ name, durableDir: {} })),
       ...(referenceOrigin ? [{ name: projectReference.name, durableDir: {} }, { name: projectInput.name, durableDir: {} }] : []),
       ...["workspace", "checkout", "control", "output", mounts.manager.name,
-        ...(preview ? [mounts.browserCommands.name, mounts.browserArtifacts.name] : [])].map(name => ({ name, durableDir: {} })),
+        ...(preview ? [mounts.browserCommands.name, mounts.browserArtifacts.name, mounts.browserFinalize.name] : [])].map(name => ({ name, durableDir: {} })),
       { name: "trust", systemInfo: { dataSources: [{ trustBundle: { names: ["egress-mitm.ate.dev", "system-roots.ate.dev"], path: "roots.pem" } }] } },
     ],
     containers: [
@@ -121,13 +122,14 @@ export function buildReviewActorTemplate(input: ReviewActorTemplateInput): {
       },
       {
         name: "management", image: manager, env: intakeEnv,
-        volumeMounts: [mounts.checkout, mounts.control, mounts.output, mounts.trust, mounts.manager, ...(referenceOrigin ? [projectInput] : []), ...(preview ? [mounts.browserArtifacts] : [])],
+        volumeMounts: [mounts.checkout, mounts.control, mounts.output, mounts.trust, mounts.manager, ...(referenceOrigin ? [projectInput] : []),
+          ...(preview ? [mounts.browserArtifacts, mounts.browserFinalize] : [])],
         securityContext: capabilities(),
       },
       ...(input.playwright && preview ? [{
         name: "playwright", image: input.playwright.image,
         env: [{ name: "CI_AGENT_PLAYWRIGHT_PREVIEW_ORIGIN", value: preview.origin }],
-        volumeMounts: [mounts.browserCommands, mounts.browserArtifacts],
+        volumeMounts: [mounts.browserCommands, mounts.browserArtifacts, mounts.browserFinalize],
         securityContext: capabilities("CHOWN", "SETGID", "SETUID"),
       }] : []),
     ],

@@ -1,11 +1,13 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { chmod, link, lstat, rm, writeFile } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { startPlaywrightTaskSupervisor } from "./playwright-task-supervisor.mjs";
 
 const transportRoot = "/run/ci-agent-browser-command";
 const artifactRoot = "/run/ci-agent-browser-artifacts";
+const finalizeRoot = "/run/ci-agent-browser-finalize";
 const ready = transportRoot + "/ready.json";
 const staging = transportRoot + "/.ready-" + randomUUID();
 const controller = new AbortController();
@@ -13,7 +15,35 @@ const stopped = new Promise(resolve => controller.signal.addEventListener("abort
 const stop = () => controller.abort();
 for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, stop);
 
-let browser, ownsReady = false;
+async function optionalStat(file) {
+  try {
+    return await lstat(file);
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+}
+
+async function waitForFinalization() {
+  while (!controller.signal.aborted) {
+    const request = await optionalStat(finalizeRoot + "/request");
+    if (request) {
+      if (!request.isFile() || request.uid !== 0 || request.nlink !== 1 || request.size !== 0) {
+        throw new Error("Invalid browser finalization request");
+      }
+      return true;
+    }
+    await delay(100, undefined, { signal: controller.signal }).catch(error => {
+      if (!controller.signal.aborted) throw error;
+    });
+  }
+  return false;
+}
+
+function markRecording(status) {
+  return writeFile(artifactRoot + "/.recording-" + status, "", { flag: "wx", mode: 0o640 });
+}
+
+let browser, ownsReady = false, finalizationRequested = false;
 try {
   if (process.getuid() !== 1000 || process.getgid() !== 1000) throw new Error("Invalid Playwright owner");
   const origin = new URL(process.env.CI_AGENT_PLAYWRIGHT_PREVIEW_ORIGIN);
@@ -25,13 +55,17 @@ try {
   }
   await chmod(transportRoot, 0o700);
   await chmod(artifactRoot, 0o750);
+  const finalize = await optionalStat(finalizeRoot);
+  if (finalize && (!finalize.isDirectory() || finalize.uid !== 0 || finalize.gid !== 1000 || (finalize.mode & 0o777) !== 0o750)) {
+    throw new Error("Invalid browser finalization volume");
+  }
   browser = await startPlaywrightTaskSupervisor(undefined, {
     taskId: randomUUID(),
     artifactRoot,
     transportRoot,
     permittedOrigins: [origin.origin],
     chromiumSandbox: true,
-    recordVideo: false,
+    recordVideo: finalize ? "on-demand" : false,
     signal: controller.signal,
     ownArtifact: async destination => chmod(destination, (await lstat(destination)).isDirectory() ? 0o750 : 0o640),
     configureContext: async context => {
@@ -49,7 +83,12 @@ try {
   await link(staging, ready);
   ownsReady = true;
   await rm(staging);
-  await stopped;
+  if (finalize) {
+    await markRecording("ready");
+    finalizationRequested = await waitForFinalization();
+  } else {
+    await stopped;
+  }
 } catch {
   if (!controller.signal.aborted) {
     console.error("Substrate Playwright could not become ready");
@@ -60,7 +99,9 @@ try {
     if (ownsReady) await rm(ready, { force: true });
     await rm(staging, { force: true });
     await browser?.close();
+    if (finalizationRequested) await markRecording("finalized");
   } catch {
+    if (finalizationRequested) await markRecording("finalization-failed").catch(() => undefined);
     console.error("Substrate Playwright cleanup was not confirmed");
     process.exitCode = 1;
   }

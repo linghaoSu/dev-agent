@@ -80,6 +80,40 @@ try {
   assert((await stat(video)).size > 0);
   assert.equal((await readFile(video)).subarray(0, 4).toString("hex"), "1a45dfa3");
 
+  const openNativeRecording = (sessionId) => openPlaywrightBrowserSession(chromium, {
+    artifactRoot, sessionId, recordVideo: "on-demand", chromiumSandbox: false,
+    proxy: { server: `http://127.0.0.1:${server.address().port}` },
+  });
+  session = await openNativeRecording("native-unused");
+  assert.deepEqual(await readdir(path.join(artifactRoot, "sessions/native-unused/videos")), []);
+  assert.deepEqual(await session.close(), {});
+  assert.deepEqual(await readdir(path.join(artifactRoot, "sessions/native-unused/videos")), []);
+
+  session = await openNativeRecording("native-capture");
+  assert.equal((await session.navigate(fixtureUrl)).status, 200);
+  const before = await session.screenshot();
+  await session.click("#go");
+  const after = await session.screenshot();
+  assert.notDeepEqual(await readFile(path.join(artifactRoot, before.screenshotPath)),
+    await readFile(path.join(artifactRoot, after.screenshotPath)));
+  const captured = await session.close();
+  const capturedBytes = await readFile(path.join(artifactRoot, captured.videoPath));
+  assert.equal(capturedBytes.subarray(0, 4).toString("hex"), "1a45dfa3");
+  assert(capturedBytes.length < 8 * 1024 * 1024);
+  const capturedTimeline = (await readFile(path.join(artifactRoot, "sessions/native-capture/timeline.jsonl"), "utf8"))
+    .trimEnd().split("\n").map(JSON.parse);
+  assert.equal(capturedTimeline[0].action, "start");
+  assert.equal(capturedTimeline[0].videoTimeMs, undefined);
+  assert(capturedTimeline[1].videoTimeMs >= 0);
+  assert.equal(capturedTimeline[1].videoPath, captured.videoPath);
+
+  session = await openNativeRecording("native-video-unavailable");
+  assert.equal((await session.navigate(fixtureUrl)).status, 200);
+  const survivingShot = await session.screenshot();
+  await mkdir(path.join(artifactRoot, "sessions/native-video-unavailable/videos/session.webm"));
+  assert.deepEqual(await session.close(), {});
+  assert.equal((await readFile(path.join(artifactRoot, survivingShot.screenshotPath))).subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+
   // The build has no network beyond local sockets, and only serves this
   // synthetic HTTP origin. Chromium sandbox opt-out is confined to this smoke.
   const origin = new URL(fixtureUrl).origin;
