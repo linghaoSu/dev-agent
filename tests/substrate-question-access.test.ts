@@ -1,4 +1,8 @@
-import { createHash } from "node:crypto";
+import Fastify from "fastify";
+import { registerPrivateQuestionIntake, PRIVATE_QUESTION_AUDIENCE } from "../apps/server/src/modules/review-view/substrate-question-intake.ts";
+import { createLiveAnswerBridge } from "../apps/server/src/runtime/substrate/live-answer-bridge.ts";
+import { substrateActorName } from "../apps/server/src/runtime/substrate/actor-service.ts";
+import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -13,7 +17,7 @@ afterEach(async () => {
   for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true });
 });
 
-async function fixture(method: "apikey" | "oauth") {
+async function fixture(method: "apikey" | "oauth", turns?: ReturnType<typeof createLiveAnswerBridge>) {
   const root = await mkdtemp(path.join(tmpdir(), "private-question-"));
   dirs.push(root);
   await mkdir(path.join(root, "fixture"));
@@ -60,7 +64,7 @@ async function fixture(method: "apikey" | "oauth") {
     projectAccess: membership,
     credentialGitLab: { getUser: async () => ({ state: "active" }), getProjectMemberAll: async () => ({ access_level: 40 }),
       getGroupMemberAll: async () => undefined },
-  });
+  }, turns);
   const controller = new AbortController();
   const current = vi.fn(async () => true);
   const consume = vi.fn(async () => true);
@@ -70,7 +74,7 @@ async function fixture(method: "apikey" | "oauth") {
   const payload = { model: binding.model, input: input.prompt, store: false };
   const refusal = vi.fn();
   const send = (body: unknown = payload) => resolver.responses(binding, body, current, consume, controller.signal, refusal);
-  return { fetch, send, refusal, current, consume, controller, payload, input, user, task, getAuthorization, binding, membership, credential, version };
+  return { resolver, fetch, send, refusal, current, consume, controller, payload, input, user, task, getAuthorization, binding, membership, credential, version };
 }
 
 describe("private Substrate evidence-only Responses authority", () => {
@@ -313,4 +317,94 @@ describe("generic private OAuth Responses are validated before the CLI sees any 
     expect(f.refusal.mock.calls).toEqual([["cancelled"]]);
     expect(f.fetch).toHaveBeenCalledOnce();
   });
+});
+
+it("binds the approved turn to exactly one ephemeral Actor, forwards a fixed OAuth request and stages only in memory", async () => {
+  const runId = randomUUID(), taskId = randomUUID(), headSha = "a".repeat(40);
+  const actor = { name: substrateActorName(runId), atespace: "pilot" };
+  const actorUid = randomUUID();
+  const run = {
+    actor, taskId, runId, targetSha: headSha, progress: { actorUid, state: "running" as const },
+    actorTemplate: { ...actor, name: "evidence" }, templateVersion: "trusted", revision: 2, planHash: "plan",
+  };
+  const turns = createLiveAnswerBridge({ get: async id => id === runId ? run : undefined });
+  const f = await fixture("oauth", turns);
+  const prompt = "synthetic approved terminal context";
+  const inputSha256 = createHash("sha256").update(prompt).digest("hex");
+  const input = vi.fn(async () => prompt);
+  const stage = vi.fn(async (_digest: string, answer: string | null) => answer === "public answer");
+  let claimed = false;
+  const unregister = turns.register({
+    attempt: { runId, taskId, runOwner: "owner", scope: {
+      taskId: "source", sessionId: randomUUID(), projectId: 1001, mergeRequestIid: 46, generation: 8, headSha,
+      credentialId: "fixture", gitlabUserId: 42, approvalId: randomUUID(), noteId: 1, noteDigest: "b".repeat(64),
+    } },
+    inputSha256, input, stage, deadline: f.binding.deadline, signal: f.controller.signal,
+    consume: async digest => {
+      if (claimed || digest !== inputSha256) return false;
+      claimed = true;
+      return true;
+    },
+  });
+  const issuer = "https://idp.example.test";
+  const signing = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const proof = generateKeyPairSync("ed25519");
+  const publicKey = proof.publicKey.export({ format: "jwk" }).x!;
+  const now = Math.floor(Date.now() / 1000);
+  const encode = (object: unknown) => Buffer.from(JSON.stringify(object)).toString("base64url");
+  const jwt = encode({ alg: "ES256", typ: "JWT" }) + "." + encode({
+    sub: "actor/pilot/" + actor.name, iss: issuer, aud: [PRIVATE_QUESTION_AUDIENCE], iat: now, exp: now + 90, nbf: now - 5,
+    "actor.ate.dev": { atespace: actor.atespace, actorName: actor.name, actorUID: actorUid },
+  });
+  const authorization = "Bearer " + jwt + "." +
+    sign("sha256", Buffer.from(jwt), { key: signing.privateKey, dsaEncoding: "ieee-p1363" }).toString("base64url");
+  const app = Fastify();
+  const store = { read: vi.fn(async () => undefined), bind: vi.fn(async () => false),
+    consume: vi.fn(async () => false), stage: vi.fn(async () => false) };
+  registerPrivateQuestionIntake(app, { issuer, store, turns, access: f.resolver }, async () => signing.publicKey);
+  const route = "/internal/substrate/private-question";
+  const boot = (key = publicKey) => app.inject({ method: "POST", url: route + "/input", headers: { authorization }, payload: { publicKey: key } });
+  const signed = (kind: "responses" | "result", data: unknown, uid = actorUid) => {
+    const payload = JSON.stringify(data);
+    const domain = "ci-agent.substrate.private-question." + kind + ".v1\n" + runId + "\n" + uid + "\n";
+    const signature = sign(null, Buffer.concat([Buffer.from(domain), createHash("sha256").update(payload).digest()]), proof.privateKey);
+    return app.inject({ method: kind === "responses" ? "POST" : "PUT", url: route + "/" + runId + "/" + kind, payload,
+      headers: { authorization, "content-type": "application/json", "x-ci-agent-signature": signature.toString("base64url") } });
+  };
+  try {
+    run.targetSha = "b".repeat(40);
+    expect((await boot()).statusCode).toBe(404);
+    expect(input).not.toHaveBeenCalled();
+    run.targetSha = headSha;
+    const first = await boot();
+    expect(first.statusCode).toBe(200);
+    expect(first.json()).toMatchObject({ runId, prompt, actorUid, inputSha256, method: "oauth" });
+    expect((await boot(generateKeyPairSync("ed25519").publicKey.export({ format: "jwk" }).x!)).statusCode).toBe(403);
+    const body = { input: prompt, model: first.json().model, store: false };
+    const result = { inputSha256, status: "completed", answer: "public answer" };
+    expect((await signed("result", result)).statusCode).toBe(409);
+    expect((await signed("responses", body, randomUUID())).statusCode).toBe(404);
+    expect((await signed("responses", { ...body, input: "different" })).statusCode).toBe(403);
+    expect((await signed("responses", { ...body, store: true })).statusCode).toBe(403);
+    expect(f.fetch).not.toHaveBeenCalled();
+    expect((await signed("responses", body)).statusCode).toBe(200);
+    expect((await signed("responses", body)).statusCode).toBe(409);
+    expect(f.fetch).toHaveBeenCalledOnce();
+    expect(JSON.parse(String(f.fetch.mock.calls[0]![1]?.body))).toMatchObject({ store: false, stream: true, tools: [] });
+    run.progress.actorUid = randomUUID();
+    expect((await signed("result", result)).statusCode).toBe(404);
+    expect(stage).not.toHaveBeenCalled();
+    run.progress.actorUid = actorUid;
+    expect((await signed("result", result)).statusCode).toBe(204);
+    expect((await signed("result", result)).statusCode).toBe(204);
+    expect((await signed("result", { ...result, answer: "other" })).statusCode).toBe(409);
+    expect(store.bind).not.toHaveBeenCalled();
+    expect(store.consume).not.toHaveBeenCalled();
+    expect(store.stage).not.toHaveBeenCalled();
+    unregister();
+    expect((await signed("result", result)).statusCode).toBe(404);
+  } finally {
+    unregister();
+    await app.close();
+  }
 });
