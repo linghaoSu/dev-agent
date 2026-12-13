@@ -330,7 +330,6 @@ try {
       !query('[data-testid="skill-binding-extra-stale"]').innerText.includes("ui-lab:keyboard"))
     throw new Error("Missing stale entries or removal controls");
   await capture("stale-extra", "#slot-heading-extra");
-  await capture("stale-removal", '[data-testid="skill-binding-extra-stale"]');
   await open("fix");
   rebind().click();
   await waitFor(() => !save().disabled && query("#slot-body-fix").innerText.includes("检查 forms"), "Explicit rebind did not expose new package");
