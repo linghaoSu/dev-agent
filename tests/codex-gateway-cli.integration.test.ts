@@ -1,3 +1,4 @@
+import { verifyCodexTurnSelection } from "./helpers/codex-session-selection.ts";
 import { execFile, spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { cp, readdir, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -114,6 +115,8 @@ async function fixtureTls(root: string) {
 }
 
 describe.skipIf(!codex)("Codex gateway history compatibility", () => {
+  it("reads an explicit latest turn on the private app-server socket without losing idle on overflow",
+    () => verifyCodexTurnSelection(codex!), 35_000);
   it.each(["api-key", "oauth", "oauth-gateway"] as const)("advertises no content-reading tools for an evidence question with %s auth", async mode => {
     const root = await mkdtemp(path.join(tmpdir(), "codex-public-question-"));
     const codexHome = path.join(root, ".codex");

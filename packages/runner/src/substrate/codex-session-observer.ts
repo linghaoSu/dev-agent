@@ -52,6 +52,31 @@ export class CodexSessionObserver {
     this.onMainTurn = onMainTurn;
   }
 
+  relayFrame(direction: "tui" | "native", data: Buffer, binary: boolean): boolean {
+    if (binary || data.length > 1024 * 1024) {
+      // rust-v0.174.0 OutgoingResponse serializes id before result. Never
+      // parse an oversized transcript, forward it, or forget the idle census.
+      if (!binary && direction === "native") {
+        const response = /^\{"id":"([^"]{1,96})","result":/.exec(data.subarray(0, 128).toString("latin1"));
+        const id = response?.[1];
+        if (id?.startsWith(this.namespace + "turn-")) {
+          this.reads.get(id)?.reject(new Error("Session selection exceeds the frame limit"));
+          return false;
+        }
+      }
+      this.disconnect();
+      // The TUI still owns normal traffic. Only the idle watcher loses authority.
+      return direction === "tui" || !data.includes("ci-agent-census-");
+    }
+    try {
+      const frame = JSON.parse(data.toString("utf8"));
+      return direction === "tui" ? this.tuiFrame(frame) : this.nativeFrame(frame);
+    } catch {
+      this.disconnect();
+      return false;
+    }
+  }
+
   tuiFrame(value: unknown): boolean {
     const request = record(value);
     if (!request) return false;
@@ -193,7 +218,7 @@ export class CodexSessionObserver {
     signal: AbortSignal,
   ) => {
     signal.throwIfAborted();
-    const id = this.namespace + ++this.nextRead;
+    const id = this.namespace + (method === "thread/turns/list" ? "turn-" : "") + ++this.nextRead;
     let pending!: ReadRequest;
     const response = new Promise<unknown>((resolve, reject) => { pending = { resolve, reject }; });
     const abort = () => pending.reject(new Error("Codex census RPC timed out"));
