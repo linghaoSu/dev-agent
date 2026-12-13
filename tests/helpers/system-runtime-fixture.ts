@@ -36,6 +36,10 @@ const timing={timing:"on_open",source:{layer:"system"}};
 const scopeReview={deploymentEnabled:true,systemMode:"default_on",mode:"inherit",effective,inherited:effective,
   actingAsSystemManager:true,timing:"inherit",effectiveTiming:timing,inheritedTiming:timing,lock:null};
 const runtimeResponses={
+  "/api/system/review-auto-resolve":{scope:"system",readOnly:!manager,mode:"default_on",systemMode:"default_on",
+    effective,lock:null,updatedAt:null,updatedByUserId:null},
+  [reviewPath+"/ignore-rules"]:{scope:{layer:"system"},readOnly:!manager,rules:[],inherited:[],effective:[],
+    updatedAt:null,updatedByUserId:null},
   [reviewPath]:{scope:"system",readOnly:!manager,mode:"default_on",systemMode:"default_on",effective,
     timing:"on_open",deploymentEnabled:true,lock:null},
   [groupPath]:{...scopeReview,scope:"group",groupPath:"example/studio"},
@@ -214,6 +218,12 @@ async function verifyRuntime(){
   submitScope();
   await waitFor(()=>decision()&&admin.querySelector('[data-testid="review-view-timing-effective"]'),"missing group values");
   check(summary.textContent.includes("example/studio")&&admin.textContent.includes("记入审计"),"group identity or audit missing");
+  checkPosition(admin);
+  await waitFor(()=>q('#system-review [data-testid="review-auto-resolve-effective"]')&&
+    q("#system-ignore")?.textContent.includes("文件匹配"),"incomplete review settings around the scope editor");
+  // Opening the initially collapsed last section extends the page. Keep the
+  // original navigation assertion above, then frame the full editor via its rail.
+  choose("override");
   checkPosition(admin);
   await capture("override-light");
   await toggleTheme("dark","切换到深色主题");
