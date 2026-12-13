@@ -189,9 +189,9 @@ describe("Substrate review runtime composition", () => {
         getMergeRequest: async () => { throw new Error("Unexpected GitLab request"); },
         getBranchHeadSha: async () => { throw new Error("Unexpected GitLab request"); } },
     };
-    const load = async (settings: object) => {
+    const load = async (settings: object, enableLiveAnswers?: boolean) => {
       await writeFile(configFile, JSON.stringify(settings));
-      return loadSubstrateRuntime(input);
+      return loadSubstrateRuntime({ ...input, enableLiveAnswers });
     };
     try {
       const disabled = await load({ ...cleanup, review: oauth });
@@ -210,6 +210,22 @@ describe("Substrate review runtime composition", () => {
         expect((await app.inject({ method: "POST", url: "/internal/substrate/session/bootstrap" })).statusCode).toBe(401);
         expect((await app.inject({ url: "/internal/substrate/session/checkout" })).statusCode).toBe(401);
       } finally { await configured.close(); }
+      const verified = { ...oauth, privateQuestion: { codexImage: oauth.images.codex } };
+      const proof = { ...session, turnSelection: { sessionImage: session.images.session } };
+      for (const [settings, enabled] of [[proof, false], [session, true], [proof, true]] as const) {
+        const runtime = await load({ ...cleanup, review: verified, session: settings }, enabled);
+        try {
+          expect(runtime.privateQuestion).toBeDefined();
+          if (enabled && settings === proof) {
+            expect(runtime.liveAnswers).toBeDefined();
+            expect(runtime.privateQuestion?.turns).toBe(runtime.liveAnswers?.bridge);
+            expect(runtime.privateQuestion?.execute).toBe(runtime.liveAnswers?.execute);
+          } else {
+            expect(runtime.liveAnswers).toBeUndefined();
+            expect(runtime.privateQuestion?.turns).toBeUndefined();
+          }
+        } finally { await runtime.close(); }
+      }
       await writeFile(secret, Buffer.alloc(31, 1));
       await expect(load({ ...cleanup, review: oauth, session })).rejects.toThrow("router credentials could not be loaded");
     } finally {

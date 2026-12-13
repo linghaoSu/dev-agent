@@ -239,6 +239,8 @@ export async function loadSubstrateRuntime(input: {
   configFile: string;
   gitlabBaseUrl: string;
   issuer?: string;
+  /** Internal wiring only. Requires the matching, verified deployment pins. */
+  enableLiveAnswers?: boolean;
   hoverProtocol?: NativeHoverProtocol;
   goHoverNetwork?: GoHoverNetwork;
   db: PrismaClient;
@@ -317,9 +319,17 @@ export async function loadSubstrateRuntime(input: {
       project: viewDiff.project, gitlab: input.gitlab, gitlabBaseUrl: input.gitlabBaseUrl,
       receipts: viewDiffReceipts, runs, actors, plan: viewPlan.plan,
     });
+    const privateExecute = review?.privateQuestion
+      ? (await import("./private-question-runtime.ts")).createPrivateQuestionExecutor({
+        atespace, review, control, runs, actors, onCleanupError: input.onCleanupError,
+      }) : undefined;
+    // readSubstrateDeploymentConfig rejects a missing/mismatched private client or Session pin.
+    const liveAnswers = input.enableLiveAnswers && session?.turnSelection && privateExecute && input.issuer && input.store
+      ? (await import("./live-answer-composition.ts")).composeNativeTurnAnswers(input.db, runs, privateExecute)
+      : undefined;
     const interactive = session && review && input.issuer && input.store ? await createNativeSessionComposition({
       db: input.db, store: input.store, issuer: input.issuer, gitlabOrigin: input.gitlabBaseUrl, atespace,
-      review, settings: session, control, runs, actors,
+      review, settings: session, control, runs, actors, turnAnswers: liveAnswers,
     }) : undefined;
     const viewHoverReceipts = viewHover && input.hoverProtocol
       ? new SubstrateViewHoverReceipts(input.db, new URL(input.gitlabBaseUrl).origin, input.hoverProtocol) : undefined;
@@ -351,17 +361,14 @@ export async function loadSubstrateRuntime(input: {
           vueRegistry: mixed.vueRegistry, durableVueCache: mixed.durableVueCache }, "vue"),
       }) : dispatch(viewHover);
     }
-    const privateExecute = review?.privateQuestion
-      ? (await import("./private-question-runtime.ts")).createPrivateQuestionExecutor({
-        atespace, review, control, runs, actors, onCleanupError: input.onCleanupError,
-      }) : undefined;
     const readPool = workerPoolReader(connection);
     // A previous process can have reserved a recording before Playwright was disabled.
     reaper.watchSeals();
     return {
       dispatcher,
+      liveAnswers,
       privateQuestion: review && privateExecute && input.issuer
-        ? { project: review.project, issuer: input.issuer, execute: privateExecute } : undefined,
+        ? { project: review.project, issuer: input.issuer, execute: privateExecute, turns: liveAnswers?.bridge } : undefined,
       workers: readPool && input.store
         ? workerPoolSource(atespace, readPool, input.db, control, input.store, {
           review, session: interactive && review, reviewIndex: index && review,

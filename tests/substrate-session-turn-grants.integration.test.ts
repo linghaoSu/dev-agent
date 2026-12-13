@@ -1,3 +1,8 @@
+import { EventEmitter } from "node:events";
+import { PrismaTaskStore } from "../apps/server/src/prisma-store.ts";
+import { composeNativeTurnAnswers } from "../apps/server/src/runtime/substrate/live-answer-composition.ts";
+import { ForegroundSessionTurns, TurnReadWindow } from "../apps/server/src/runtime/substrate/session-turn-foreground.ts";
+import type { SessionTurnApproval } from "../apps/server/src/runtime/substrate/session-turn-selection.ts";
 import { postgresLiveAnswerAttempts } from "../apps/server/src/runtime/substrate/live-answer-attempt.ts";
 import { dockerAskNoteDedupeKey } from "../apps/server/src/store.ts";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -73,9 +78,7 @@ integration("Private turn reservation for a live Substrate Session", () => {
   const note = { noteId: 42, noteDigest: "b".repeat(64) };
   const signal = new AbortController().signal;
 
-  async function liveTask() {
-    const { pin, store } = await fixture();
-    const { binding, approvalId } = pin;
+  async function createAsk(binding: SessionTurnApproval["binding"], approvalId: string) {
     const { projectId, mergeRequestIid, gitlabUserId, generation, credentialId, taskId, sessionId, headSha } = binding;
     const scope = { projectId, mergeRequestIid, gitlabUserId, generation, credentialId, taskId, sessionId, headSha, approvalId, ...note };
     const attempt = { taskId: randomUUID(), runOwner: randomUUID(), runId: randomUUID(), scope };
@@ -94,6 +97,13 @@ integration("Private turn reservation for a live Substrate Session", () => {
       },
     };
     await db.$transaction(tx => tx.task.create({ data }));
+    return { data, attempt };
+  }
+
+  async function liveTask() {
+    const { pin, store } = await fixture();
+    const { binding, approvalId } = pin;
+    const { data, attempt } = await createAsk(binding, approvalId);
     const gate = postgresLiveAnswerAttempts(db);
     expect(await store.current(binding)).toBe(true);
     expect(await store.current({ ...binding, inputRevision: 1 })).toBe(false);
@@ -102,6 +112,92 @@ integration("Private turn reservation for a live Substrate Session", () => {
     expect(await store.bind(binding, approvalId, note, signal)).toBeDefined();
     return { attempt, gate, data, binding, store };
   }
+
+  async function foreground() {
+    const { pin } = await fixture();
+    const { taskId, sessionId, credentialId, gitlabUserId, actorUid, runOwner, openedAt, bootId, authorizedUntil } = pin.binding;
+    await db.$transaction(tx => tx.task.update({ where: { id: taskId }, data: {
+      reportStatus: "REPORTED", reportableGeneration: pin.binding.generation, reportableHeadSha: pin.binding.headSha,
+      startedAt: new Date(openedAt), triggerActorJson: { gitlabUserId, username: "fixture" },
+      payloadJson: { runnerSubstrateReview: true,
+        providerResolved: { credentialId, actual: "custom", gateway: "codex-native-oauth" } },
+    } }));
+    const store = new PrismaTaskStore(db as never);
+    const task = (await store.getTask(taskId))!;
+    const idle = new SubstrateSessionIdleStore(db);
+    const answers = composeNativeTurnAnswers(db, { get: async () => undefined }, async () => { throw Error("unused"); });
+    const owner = { taskId, sessionId, gitlabUserId, actorUid, runOwner, openedAt };
+    const live = new ForegroundSessionTurns(answers, store, idle);
+    const process = Object.assign(new EventEmitter(), { write() {}, async terminate() {} });
+    const window = new TurnReadWindow();
+    let reads = 0;
+    live.register(process, { owner, bootId, credentialId, tokenExpiresAt: authorizedUntil, window, channel: {
+      supportsTurns: true,
+      async readLatestCompletedTurn(deadline, expected) {
+        if (!await window.authorize(deadline) || (expected && expected !== pin.turnId)) return;
+        reads++;
+        return { threadId: pin.threadId, turnId: pin.turnId, preview: { text: "fixture request", answer: "fixture reply" } };
+      },
+    } });
+    const attach = (lifetime: AbortSignal, check?: () => Promise<void>) => live.attach({
+      process, task, opening: { id: sessionId, createdAt: openedAt }, gitlabUserId, lifetime,
+      redact: value => value, authorizeOwner: async () => { await check?.(); return authorizedUntil; },
+    })!;
+    return { answers, attach, binding: pin.binding, reads: () => reads, idle, owner };
+  }
+
+  it("withdraws an unseen confirmation on disconnect after PostgreSQL reserve and lets the owner reselect", async () => {
+    const f = await foreground();
+    const first = new AbortController();
+    let lost: string | undefined;
+    const inspect = () => other.$queryRawUnsafe<{ approval: string | null; spent: string | null }[]>(
+      `SELECT "turnGrant"->>'approvalId' AS approval, "turnGrant"->>'spent' AS spent
+        FROM "SubstrateSessionModel" WHERE "sessionId" = $1`, f.binding.sessionId);
+    const old = f.attach(first.signal, async () => {
+      const approval = (await inspect())[0]?.approval;
+      if (approval) { lost = approval; first.abort(); }
+    });
+    const before = await old.select();
+    expect(await old.confirm(before!.turnId)).toBeUndefined();
+    expect(lost).toBeTruthy();
+    expect(await inspect()).toEqual([{ approval: null, spent: lost }]);
+    const next = f.attach(signal);
+    const preview = await next.select();
+    const id = await next.confirm(preview!.turnId);
+    expect(id).toBeTruthy();
+    expect(id).not.toBe(lost);
+    const { attempt } = await createAsk(f.binding, id!);
+    const { attachments, attempts } = f.answers;
+    expect(await attachments.bind({ ...attempt.scope, approvalId: lost! }, signal)).toBe(false);
+    expect(await attachments.bind(attempt.scope, signal)).toBe(true);
+    expect(await attempts.reserve(attempt)).toBe(true);
+    expect(await attempts.live(attempt)).toBe(true);
+    expect(await attachments.read(attempt.scope, signal)).toBeDefined();
+    expect(await attachments.read(attempt.scope, signal)).toBeUndefined();
+    expect(f.reads()).toBe(5);
+    expect(await attempts.claimReply(attempt)).toBe(true);
+    expect(await attempts.claimReply(attempt)).toBe(false);
+    await attachments.finish(attempt.scope);
+  });
+
+  it.each(["owner", "input", "credential"])("blocks the foreground read after a concurrent %s change", async change => {
+    const f = await foreground();
+    const selection = f.attach(signal);
+    const preview = await selection.select();
+    const approval = await selection.confirm(preview!.turnId);
+    expect(approval).toBeTruthy();
+    const { attempt } = await createAsk(f.binding, approval!);
+    const { attachments, attempts } = f.answers;
+    expect(await attachments.bind(attempt.scope, signal)).toBe(true);
+    expect(await attempts.reserve(attempt)).toBe(true);
+    if (change === "credential") await other.$executeRawUnsafe(`UPDATE "AgentCredential" SET "disabledReason" = 'revoked'`);
+    if (change === "owner") await other.$executeRawUnsafe(`UPDATE "SubstrateSessionIdle" SET "runOwner" = $1`, randomUUID());
+    if (change === "input") await other.$executeRawUnsafe(
+      `UPDATE "SubstrateSessionIdle" SET "checkpointJson" = jsonb_set("checkpointJson", '{inputRevision}', '1')`);
+    expect(await attachments.read(attempt.scope, signal)).toBeUndefined();
+    expect(f.reads()).toBe(2);
+    expect(await attempts.claimReply(attempt)).toBe(false);
+  });
 
   it("burns the read and reply once across independent owners without persisting content", async () => {
     const { attempt, gate, data } = await liveTask();
