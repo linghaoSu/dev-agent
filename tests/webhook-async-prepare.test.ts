@@ -2952,7 +2952,12 @@ describe("webhook async preparation", () => {
     });
     expect(gitlabClient.createIssueNote).toHaveBeenCalledWith(
       expect.objectContaining({
-        body: expect.stringContaining("/plan revise"),
+        body: expect.stringContaining("/plan revise --no-inherit-context <你的要求>"),
+      }),
+    );
+    expect(gitlabClient.createIssueNote).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: expect.stringContaining("/plan revise <修改意见>"),
       }),
     );
 
@@ -5385,6 +5390,7 @@ describe("webhook async preparation", () => {
         feedback: DEFAULT_PLAN_REVISE_FEEDBACK,
         inheritContext: false,
       },
+      payload: { runnerContextReuse: { target: "issue_plan", inheritContext: false, disabledReason: "no_inherit_context_flag" } },
       rerunReason: "plan_revision",
     });
 
