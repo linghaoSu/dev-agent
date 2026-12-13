@@ -571,8 +571,25 @@ export class SubstrateReviewReceipts {
         if (!locked || !await stillAuthenticated()) return "missing" as const;
         const [current] = await tx.$queryRaw<Binding[]>(active);
         if (!isDeepStrictEqual(current, binding)) return "missing" as const;
-        try { return await staged.commit(); }
+        let outcome: Awaited<ReturnType<typeof staged.commit>>;
+        try { outcome = await staged.commit(); }
         catch { return "storage" as const; }
+        if (outcome !== "accepted") return outcome;
+        // Only committed, signed sidecar operations are evidence of browser actions.
+        // The filesystem rename can outlive a DB rollback or lost ACK. A replay
+        // repairs missing rows without re-emitting an accepted operation.
+        const data = bundle.operations.map(({ action, status, timestamp }, index) => {
+          const operationId = String(index + 1);
+          const id = createHash("sha256").update(JSON.stringify([binding.taskId, runId, actor.uid, operationId])).digest("hex");
+          return {
+            id: "browser-action-" + id, taskId: binding.taskId, stream: "stdout", timestamp: new Date(timestamp),
+            message: JSON.stringify({ type: "item.completed", item: {
+              type: "browser_action", operationId, action, status,
+            } }),
+          };
+        });
+        await tx.agentLog.createMany({ data, skipDuplicates: true });
+        return outcome;
       });
     } finally { await staged.dispose(); }
   }

@@ -9,6 +9,7 @@ import { crc32, deflateSync, gzipSync } from "node:zlib";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import Fastify from "fastify";
 
+import { parseAgentTranscript } from "../packages/shared/src/agent-transcript.ts";
 import { loadConfig } from "../apps/server/src/config.ts";
 import { moduleTaskConsoleHooks } from "../apps/server/src/modules/index.ts";
 import { ensureReviewViewHoverTask } from "../apps/server/src/modules/review-view/hover-task.ts";
@@ -917,7 +918,8 @@ describePrisma("Substrate review intake receipts", () => {
       pngChunk("IHDR", Buffer.from("00000001000000010802000000", "hex")),
       pngChunk("IDAT", deflateSync(Buffer.from([0, 255, 0, 0]))), pngChunk("IEND", Buffer.alloc(0))]);
     const bundle = { version: 1, targetSha, operations: [operation,
-      { ...operation, action: "screenshot", pngBase64: png.toString("base64") }] };
+      { action: "text", status: "failed", timestamp: "2026-01-01T00:00:00.001Z" },
+      { ...operation, action: "screenshot", timestamp: "2026-01-01T00:00:00.002Z", pngBase64: png.toString("base64") }] };
     function proof(value: unknown, kind = "browser-artifacts", pair = manager) {
       const rawBody = Buffer.from(JSON.stringify(value));
       const prefix = Buffer.from(`ci-agent.substrate.review.${kind}.v1\n${runId}\n${actor.uid}\n`);
@@ -953,6 +955,7 @@ describePrisma("Substrate review intake receipts", () => {
       await store.updateTask(task.id, { runClaimUntil: "2100-01-01T00:00:00.000Z" });
       expect(await receipts.recordBrowserArtifacts(runId, actor, proof(bundle), async () => false)).toBe("missing");
       expect(await readdir(root)).toEqual([]);
+      expect((await store.getLogs(task.id)).some(row => row.message.includes("browser_action"))).toBe(false);
       expect(await upload()).toBe(204);
       expect(await upload()).toBe(204);
       expect(await upload(proof({ ...bundle, operations: [operation] }))).toBe(409);
@@ -966,6 +969,13 @@ describePrisma("Substrate review intake receipts", () => {
       const response = await app.inject({ url: detail, headers: reader });
       expect(response.statusCode).toBe(200);
       const url = response.json().browserArtifacts.operations.find((item: { action: string }) => item.action === "screenshot").screenshotUrl;
+      const actions = parseAgentTranscript(response.json().logs).filter(item => item.kind === "browser_action");
+      expect(actions).toMatchObject([
+        { operationId: "1", action: "open", status: "succeeded", timestamp: operation.timestamp },
+        { operationId: "2", action: "text", status: "failed", timestamp: "2026-01-01T00:00:00.001Z" },
+        { operationId: "3", action: "screenshot", status: "succeeded", timestamp: "2026-01-01T00:00:00.002Z" },
+      ]);
+      expect(JSON.stringify(response.json().logs)).not.toContain(png.toString("base64"));
       expect(url).toContain(detail + "/browser-artifacts/file");
       expect((await app.inject({ url, headers: reader })).rawPayload.equals(png)).toBe(true);
       for (const path of [url, detail]) {
