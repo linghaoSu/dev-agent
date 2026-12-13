@@ -6,7 +6,7 @@ This page covers: entering a credential, the ways to do so (including logging in
 
 ## Step 1: enter a credential
 
-Go to **Personal settings → My credentials → New credential** and first pick the credential source. Codex, Claude Code, opencode, GitHub Copilot and Custom Provider are peers; after choosing a native runner, pick its credential type:
+Open the avatar menu in the top right and choose **Credentials**. If a project, group or deployment has no credentials to route, you can also follow **My credentials** from the empty state and use the sidebar arrow to return to that page. Select **New credential** and pick the credential source. Codex, Claude Code, opencode, GitHub Copilot and Custom Provider are peers; after choosing a native runner, pick its credential type:
 
 | Type | For | What you do |
 | --- | --- | --- |

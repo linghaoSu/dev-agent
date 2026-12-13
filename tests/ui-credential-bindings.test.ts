@@ -286,7 +286,7 @@ describe("binding error messages", () => {
       ["forbidden", "你在该作用域没有 Developer 及以上权限"],
       ["not_binding_owner", "只能解绑自己的绑定"],
       ["not_credential_owner", "只能绑定自己的凭证"],
-      ["credential_disabled", "该凭证已失效，请先在个人设置中处理"],
+      ["credential_disabled", "该凭证已失效，请先在「我的凭证」中处理"],
       ["binding_exists", "该凭证已绑定到此作用域"],
       ["binding_not_found", "该记录已不存在，列表已刷新"],
       ["access_check_unavailable", "暂时无法向 GitLab 确认凭证访问权限，请稍后重试"],
@@ -334,7 +334,7 @@ describe("credential bindings section", () => {
       initialBindings: [], initialCredentials: [],
     }));
     expect(html.match(/未配置/g)).toHaveLength(3);
-    expect(html).toContain("还没有可选凭证");
+    expect(html).toContain("还没有可选凭证，请先在「我的凭证」中新建凭证。");
     expect(html.match(/<select/g)).toHaveLength(3);
     expect(html).not.toContain("无法确认凭证路由");
   });

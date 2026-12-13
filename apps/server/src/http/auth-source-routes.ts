@@ -194,7 +194,7 @@ export function registerAuthSourceRoutes(fastify: FastifyInstance, {
     const source = body.source;
     if (source === "apiKey" || source === "oauth") {
       return reply.code(410).send({
-        error: "此入口已停用。请在「个人设置 → 我的凭证」录入原生凭证，再通过「Runner 凭证路由」绑定。",
+        error: "此入口已停用。请在「我的凭证」中录入原生凭证，再通过「Runner 凭证路由」绑定。",
         code: "legacy_native_credential_write_retired",
       });
     }

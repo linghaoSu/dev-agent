@@ -8144,6 +8144,10 @@ a.actor-badge:hover .actor-name {
 }
 
 .runner-routes { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.runner-routes .inline-notice-body a {
+  color: var(--accent-strong); text-decoration: underline; text-underline-offset: 3px;
+}
+.runner-routes .inline-notice-body a:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .runner-routes .binding-hint,
 .runner-route small { color: var(--text-muted); font-size: 12px; overflow-wrap: anywhere; }
 .credential-route-list .group-editor > .runner-route {
