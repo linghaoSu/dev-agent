@@ -2,7 +2,7 @@ import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import * as dockerEvidence from "@ci-agent/runner/src/docker-private-evidence.ts";
+import * as dockerEvidence from "../../packages/runner/src/docker-private-evidence.ts";
 import Fastify from "fastify";
 import { expect, vi } from "vitest";
 
