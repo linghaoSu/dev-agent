@@ -394,7 +394,7 @@ async function checkTaskLinks({ waitFor, go, scope, scopeButton, parents }) {
   };
   browse("/projects/456");
   await waitFor(() => !document.querySelector(".task-table"), "Previous queue still mounted");
-  const review = referenceTask("review-47", 300, "COMPLETED", "SLASH_REVIEW", frontend, "mr", 47, "Review 47");
+  const review = referenceTask("review-47", 300, "COMPLETED", "SLASH_REVIEW", "codex", frontend, "mr", 47, "Review 47");
   const view = { ...review, id: "view-47", trigger: "MR_REVIEW_VIEW" };
   const group = { ...galleryGroups[2], key: "mr:203:47", iid: 47, title: review.mergeRequest.title,
     latestTask: review, lastActivityAt: review.createdAt };
