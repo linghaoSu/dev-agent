@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { SubstrateSessionModelStore } from "../apps/server/src/runtime/substrate/session-model-store.ts";
 import { SessionTurnGrants } from "../apps/server/src/runtime/substrate/session-turn-grants.ts";
@@ -109,6 +109,42 @@ integration("Private turn reservation for a live Substrate Session", () => {
     expect(await store.reserve(next, signal)).toBe(true);
     expect(await peer.clear(binding.sessionId, approvalId)).toBe(false);
     expect(await peer.bind(binding, next.approvalId, note, signal)).toMatchObject({ digest: pin.digest });
+  });
+
+  it("waits for an ambiguous reservation commit before checking its confirmation UUID", async () => {
+    const { pin, store, peer } = await fixture();
+    const { binding, approvalId, threadId, turnId, digest } = pin;
+    let withdrawal!: Promise<boolean>;
+    await db.$transaction(async tx => {
+      await tx.substrateSessionModel.update({
+        where: { sessionId: binding.sessionId }, data: { turnGrant: { binding, approvalId, threadId, turnId, digest } },
+      });
+      withdrawal = peer.abandon(binding.sessionId, approvalId);
+      await vi.waitFor(async () => {
+        const [row] = await tx.$queryRaw<{ blocked: boolean }[]>`
+          SELECT EXISTS(SELECT 1 FROM pg_locks
+            WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))) AS blocked`;
+        expect(row?.blocked).toBe(true);
+      }, { timeout: 3000 });
+    });
+    expect(await withdrawal).toBe(true);
+    expect(await store.bind(binding, approvalId, note, signal)).toBeUndefined();
+    expect(await store.reserve({ ...pin, approvalId: randomUUID() }, signal)).toBe(true);
+  });
+
+  it("lets a new foreground lease replace a crashed opening without reviving its approval", async () => {
+    const { pin, store, peer } = await fixture();
+    const { binding, approvalId } = pin;
+    expect(await store.reserve(pin, signal)).toBe(true);
+    await db.$executeRawUnsafe(`UPDATE "SubstrateSessionIdle" SET "runClaimUntil" = '2001-01-01'`);
+    const resumed = { ...binding, runOwner: randomUUID() };
+    expect(await new SubstrateSessionIdleStore(other).claim(resumed, binding.bootId, minute)).toBe(true);
+    expect(await peer.bind(binding, approvalId, note, signal)).toBeUndefined();
+    expect(await peer.bind(resumed, approvalId, note, signal)).toBeUndefined();
+    const fresh = { ...pin, binding: resumed, approvalId: randomUUID() };
+    expect(await peer.reserve(fresh, signal)).toBe(true);
+    expect(await store.abandon(binding.sessionId, approvalId)).toBe(false);
+    expect(await peer.bind(resumed, fresh.approvalId, note, signal)).toMatchObject({ turnId: pin.turnId });
   });
 
   it("can rotate a lost approval once, but never replace an already-bound note", async () => {

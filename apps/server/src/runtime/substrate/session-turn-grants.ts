@@ -106,10 +106,15 @@ export class SessionTurnGrants {
 
   async clear(sessionId: string, approvalId: string, unboundOnly = false) {
     if (!uuid.safeParse(sessionId).success || !uuid.safeParse(approvalId).success) return false;
-    return this.db.$transaction(async tx => (await tx.$executeRaw`
-      UPDATE "SubstrateSessionModel" SET "turnGrant" = jsonb_build_object('spent', ${approvalId}::text)
-      WHERE "sessionId" = ${sessionId} AND "turnGrant"->>'approvalId' = ${approvalId}
-        AND (NOT ${unboundOnly} OR "turnGrant"->'note' IS NULL)`) === 1);
+    return this.db.$transaction(async tx => {
+      // A lost COMMIT reply can race this cleanup. Lock by the immutable key
+      // before inspecting the UUID so a prior version cannot skip the CAS.
+      await tx.$queryRaw`SELECT "sessionId" FROM "SubstrateSessionModel" WHERE "sessionId" = ${sessionId} FOR UPDATE`;
+      return (await tx.$executeRaw`
+        UPDATE "SubstrateSessionModel" SET "turnGrant" = jsonb_build_object('spent', ${approvalId}::text)
+        WHERE "sessionId" = ${sessionId} AND "turnGrant"->>'approvalId' = ${approvalId}
+          AND (NOT ${unboundOnly} OR "turnGrant"->'note' IS NULL)`) === 1;
+    });
   }
 }
 
