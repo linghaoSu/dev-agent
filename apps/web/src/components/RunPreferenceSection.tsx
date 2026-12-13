@@ -384,15 +384,15 @@ export function RunPreferenceSection({
   };
 
   if (scope.kind !== "system") {
-    const renderScope = (content: ReactNode, active?: AgentName) => scope.kind === "project"
-      ? <GroupRows value={projectField}>{content}{projectCredentials?.(active)}{children}</GroupRows>
+    const current = effective?.groupPathMissing && effective.layeredPreferenceEffective ? null : effective;
+    const active = current?.defaultAgent.value;
+    const renderScope = (content: ReactNode) => scope.kind === "project"
+      ? <GroupRows value={projectField}>{content}{projectCredentials?.(active ?? undefined)}{children}</GroupRows>
       : content;
     if (!view) return renderScope(<div className="run-pref-note" data-testid="run-preference">
       <span className={loadError ? "run-pref-note err" : ""} role={loadError ? "alert" : "status"}>{loadError ?? LOADING_TEXT}</span>
       {retryable && <button type="button" className="btn" onClick={() => setRetryToken(token => token + 1)}>重试</button>}
     </div>);
-    const current = effective?.groupPathMissing && effective.layeredPreferenceEffective ? null : effective;
-    const active = current?.defaultAgent.value;
     const project = scope.kind === "project";
     const source = (from: PreferenceSource) => from.scopeKind === scope.kind && from.scopeRef === scope.ref
       ? (project ? "来源为本项目" : "来源为本群组") : "来源为" + sourceLabel(from);
@@ -483,7 +483,7 @@ export function RunPreferenceSection({
         {effective?.groupPathMissing && <p className="run-pref-note warn">{GROUP_PATH_MISSING_TEXT}</p>}
         {rows}
       </section>
-    </section>, active ?? undefined);
+    </section>);
   }
   return (
     <RunPreferenceForm

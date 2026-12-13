@@ -38,6 +38,8 @@ const reviewSettings = { ...projectMode, timing: "immediate",
 };
 const fieldWrites = [];
 const credentialWrites = [];
+let resolveAgent;
+const delayedAgent = new Promise(resolve => { resolveAgent = resolve; });
 const projectPreference = {
   scopeKind: "project", scopeRef: "123", projectPath: "sample/moved/project-123", defaultAgent: null,
   perAgent: { codex: { model: null, effort: "high" } }, layeredPreferenceEffective: true,
@@ -97,6 +99,11 @@ window.fetch = (input, options) => {
     scope: { layer: "project", projectId: 123 }, rules: [], inherited: [], effective: [], readOnly: false,
   }));
   if (url.pathname === "/api/credentials") return Promise.resolve(Response.json({ credentials: [] }));
+  if (url.pathname === "/api/projects/789/credential-bindings") {
+    return Promise.resolve(Response.json({ canUnbindOthers: true, bindings: [] }));
+  }
+  if (url.pathname === "/api/preferences/project/789")
+    return Promise.resolve(Response.json({ ...projectPreference, scopeRef: "789", projectPath: "ndx/frontend-engineering/vue-cli-plugins/fe-agent" }));
   if (url.pathname.startsWith("/api/projects/123/credential-bindings")) {
     if (options?.method && options.method !== "GET") credentialWrites.push(options.method);
     return Promise.resolve(Response.json({
@@ -139,6 +146,8 @@ window.fetch = (input, options) => {
   if (url.pathname === "/api/preferences/effective") {
     if (url.searchParams.has("groupPath")) return Promise.resolve(new Response(null, { status: 403 }));
     const id = url.searchParams.get("projectId");
+    if (id === "789" && location.pathname === "/profile/789/settings")
+      return delayedAgent.then(() => Response.json({ ...preference, defaultAgent: { value: "claude", source } }));
     const parent = id === "789" ? "ndx/frontend-engineering/vue-cli-plugins" : id === "123" ? "sample/moved" : "";
     return Promise.resolve(Response.json({ ...preference, groupPathMissing: !parent,
       chain: [{ scopeKind: "project", scopeRef: id },
@@ -148,7 +157,7 @@ window.fetch = (input, options) => {
     projectPath: "ndx/frontend-engineering/vue-cli-plugins/fe-agent", projectPathSource: "gitlab",
     settings: [
       { key: "reviewView.mode", value: false, source: { layer: "project" } },
-      { key: "credential.binding", value: { agent: "codex", status: "none" }, source: { layer: "default" } },
+      { key: "credential.binding", value: { agent: "claude", status: "none" }, source: { layer: "default" } },
     ],
   }));
   if (url.pathname === "/api/gitlab/connect-config") return Promise.resolve(Response.json({
@@ -507,6 +516,16 @@ try {
         document.querySelector('#credentials [aria-label="项目凭证"]') &&
         document.querySelector('.topbar-copy .settings-return')?.getAttribute("href") === "/profile/789#first-review",
         "Credential settings lost their return to the checklist");
+      const credentialRows = () => document.querySelectorAll("#credentials .group-setting-row");
+      await waitFor(() => credentialRows().length === 3, "Missing checklist credential choices");
+      if (document.querySelector("#credentials select")) throw new Error("Guessed a default before effective preferences resolved");
+      resolveAgent();
+      const focused = () => document.querySelector('#credentials [data-testid="runner-credential-claude"]');
+      await waitFor(() => focused() && document.activeElement === focused(), "Checklist did not open the resolved Agent");
+      if (focused().getBoundingClientRect().bottom > innerHeight || focused().getBoundingClientRect().top < 0)
+        throw new Error("Checklist credential is not in view");
+      focused().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      await waitFor(() => !focused() && document.activeElement === credentialRows()[1].closest("summary"), "Did not keep the default row closed");
       history.back();
       await waitFor(() => document.querySelector("#first-review")?.textContent.includes("未找到可用凭证"),
         "Back did not restore readiness");
@@ -570,12 +589,13 @@ try {
     const credentials = () => document.querySelector('[aria-label="项目凭证"]');
     const route = name => credentials()?.querySelector('[data-testid="runner-credential-' + name + '"]');
     const summaryFor = label => [...credentials().querySelectorAll("summary")].find(item => item.textContent.includes(label));
-    await waitFor(() => credentials()?.querySelector(".group-setting-row")?.textContent.includes("sample-codex（Codex，默认 Agent）"),
+    await waitFor(() => credentials()?.querySelectorAll(".group-setting-row").length === 3 &&
+      summaryFor("Codex 凭证")?.textContent.includes("默认 Agent") && summaryFor("Codex 凭证")?.textContent.includes("sample-codex"),
       "Missing project credential summary on " + path);
     if (credentials().querySelector("select") || credentials().textContent.includes("sample/frontend/"))
       throw new Error("Credential form expanded or used stale label");
-    credentials().querySelector("button[aria-expanded]").click();
-    await waitFor(() => summaryFor("Codex 凭证")?.checkVisibility(), "Credential details unavailable");
+    if (!summaryFor("opencode 凭证")?.checkVisibility() || !summaryFor("Claude Code 凭证")?.checkVisibility() ||
+      credentials().textContent.includes("各 Agent 的凭证")) throw new Error("Extra disclosure hid credential rows");
     const codex = summaryFor("Codex 凭证");
     codex.click();
     await waitFor(() => route("codex") && !editor("default-agent"), "Credential editor did not replace preference editor");
@@ -587,7 +607,9 @@ try {
     await waitFor(() => credentials().querySelector("dialog[open]"), "Missing unbind confirmation");
     credentials().querySelector("dialog footer button").click();
     await waitFor(() => !credentials().querySelector("dialog") && document.activeElement === unbind, "Cancel lost focus");
-    codex.parentElement.querySelector(":scope > button").click();
+    if (credentials().textContent.includes("收起本项") || !credentials().querySelector('a[href="/settings/credentials"]'))
+      throw new Error("Redundant close or missing personal credentials link");
+    codex.click();
     await waitFor(() => !route("codex") && document.activeElement === codex, "Credential row did not restore focus");
     summaryFor("Claude Code 凭证").click();
     await waitFor(() => route("claude"), "Missing Claude credential row");

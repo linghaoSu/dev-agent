@@ -5208,11 +5208,7 @@ a.actor-badge:hover .actor-name {
   padding: 5px 12px; min-height: 32px; color: var(--accent-strong); font-size: 13px; font-weight: 500;
   border-color: transparent; background: transparent;
 }
-.group-editor .runner-route-list { margin-top: 0; border: none; }
-.group-editor .runner-route { display: block; padding: 0; }
-.group-editor .runner-route-control label { display: block; }
-.group-editor .runner-route-control-label { display: none; }
-.group-setting-list .group-editor > :is(.settings-section, .group-preference-field, .runner-routes) {
+.group-setting-list .group-editor > :is(.settings-section, .group-preference-field) {
   min-width: 0; padding: 14px 16px 16px clamp(16px, 100% - 430px, 28px + var(--setting-label));
   background: var(--surface-2); border: 0; box-shadow: none; border-radius: 0;
 }
@@ -8152,87 +8148,31 @@ a.actor-badge:hover .actor-name {
   font-size: 11.5px;
 }
 
-.binding-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 14px 16px;
-  border-bottom: 1px solid var(--border);
+.runner-routes { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.runner-routes .binding-head { display: flex; align-items: center; justify-content: space-between; min-height: 32px; }
+.runner-routes .binding-head span, .runner-routes .binding-hint,
+.runner-route small { color: var(--text-muted); font-size: 12px; overflow-wrap: anywhere; }
+.credential-route-list .group-editor > .runner-route {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 16px 20px;
+  background: var(--surface-2); overflow-wrap: anywhere;
 }
-
-.binding-head span {
-  color: var(--text-faint);
-  font-size: 12px;
+.runner-route-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.runner-route-controls > a, .runner-route button {
+  display: inline-flex; align-items: center; flex: none; padding: 5px 12px; min-height: 32px;
+  border: 1px solid transparent; border-radius: 6px; color: var(--accent-strong); background: transparent;
+  font-size: 13px; line-height: 20px; cursor: pointer; text-decoration: none;
 }
-
-.binding-hint {
-  padding: 0 16px;
-  margin-top: 12px;
-  color: var(--text-faint);
-  font-size: 12px;
-  line-height: 1.6;
+.runner-route-controls > a, .runner-route .runner-route-unbind { margin-left: auto; }
+.runner-route .runner-route-unbind {
+  color: var(--danger-fg); border-color: color-mix(in srgb, var(--danger-fg) 34%, var(--border));
 }
-
-.runner-route-list {
-  margin-top: 12px;
-  border-top: 1px solid var(--border);
-}
-
-.runner-route {
-  position: relative;
-  display: grid;
-  grid-template-columns: 4px 150px minmax(0, 1fr);
-  align-items: center;
-  gap: 16px;
-  min-width: 0;
-  padding: 16px;
-}
-
-.runner-route + .runner-route {
-  border-top: 1px solid var(--border);
-}
-
-.runner-route-rail {
-  align-self: stretch;
-  border-radius: 3px;
-  background: var(--accent);
-}
-
-.runner-route[data-runner="claude"] .runner-route-rail {
-  background: var(--warn-fg);
-}
-
-.runner-route[data-runner="opencode"] .runner-route-rail {
-  background: var(--ok-fg);
-}
-
-.runner-route-name,
-.runner-route-control {
-  display: grid;
-  gap: 6px;
-  min-width: 0;
-}
-
-.runner-route-name strong {
-  color: var(--text);
-  font-size: 13px;
-}
-
-.runner-route-name span,
-.runner-route-control-label {
-  color: var(--text-faint);
-  font-size: 11px;
-}
-
-.runner-route-control label {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: center;
-  gap: 10px;
-}
+.runner-route :is(a, button:enabled):hover { background: var(--surface-3); }
+.runner-route button:disabled { opacity: .5; cursor: default; }
+.runner-route :is(a, button):focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 
 .runner-route-select {
+  flex: 1 1 260px;
+  max-width: 336px;
   position: relative;
   display: block;
   min-width: 0;
@@ -8252,7 +8192,7 @@ a.actor-badge:hover .actor-name {
   transform: translateY(-70%) rotate(45deg);
 }
 
-.runner-route-control select {
+.runner-route-select select {
   width: 100%;
   min-width: 0;
   height: 34px;
@@ -8266,159 +8206,26 @@ a.actor-badge:hover .actor-name {
   appearance: none;
 }
 
-.runner-route-control select:focus-visible {
+.runner-route-select select:focus-visible {
   border-color: var(--accent);
   outline: 2px solid var(--accent-soft);
   outline-offset: 1px;
 }
 
-.runner-route-meta {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  min-height: 18px;
-  color: var(--text-faint);
-  font-size: 11.5px;
-  flex-wrap: wrap;
+.runner-route-meta, .runner-route-pool > div > span {
+  display: flex; gap: 8px; align-items: center; flex-wrap: wrap; color: var(--text-muted); font-size: 12px;
 }
-
-.runner-route-meta > span + span::before {
-  content: "·";
-  margin-right: 7px;
-  color: var(--border-strong);
-}
-
-.runner-route-meta .route-status.ok {
-  color: var(--ok-fg);
-}
-
-.runner-route-meta .route-status.off {
-  color: var(--text-faint);
-}
-
+.runner-route-meta .route-status.ok { color: var(--ok-fg); }
 .runner-route-mapping {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: baseline;
-  gap: 8px;
-  min-width: 0;
-  padding-top: 2px;
-  color: var(--text-faint);
-  font-size: 11.5px;
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center; gap: 12px; color: var(--text-muted); font-size: 12px;
 }
-
-.runner-route-mapping-label {
-  color: var(--text-muted);
-}
-
-.runner-route-mapping-value {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.runner-route-map-edit {
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--accent-strong);
-  font: inherit;
-  cursor: pointer;
-}
-
-.runner-route-map-edit:hover,
-.runner-route-map-edit:focus-visible {
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-
-.runner-route-map-edit:focus-visible {
-  border-radius: 2px;
-  outline: 2px solid var(--accent);
-  outline-offset: 3px;
-}
-
-.runner-route-map-edit:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-
-.runner-route-unbind {
-  margin-left: 2px;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--text-faint);
-  font: inherit;
-  cursor: pointer;
-}
-
-.runner-route-unbind::before {
-  content: "·";
-  margin-right: 7px;
-  color: var(--border-strong);
-}
-
-.runner-route-unbind:hover,
-.runner-route-unbind:focus-visible {
-  color: var(--danger-fg);
-}
-
-.runner-route-unbind:focus-visible {
-  border-radius: 2px;
-  outline: 2px solid var(--danger-fg);
-  outline-offset: 3px;
-}
-
-.runner-route-unbind:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-
-.runner-route-pool {
-  color: var(--text-faint);
-  font-size: 11.5px;
-}
-
-.runner-route-pool summary {
-  width: fit-content;
-  cursor: pointer;
-}
-
-.runner-route-pool > div {
-  display: flex;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding-top: 8px;
-}
-
-.runner-route-pool > div > span {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-
-.runner-route-pool button {
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--danger-fg);
-  font: inherit;
-  cursor: pointer;
-}
+.runner-route-mapping-value { color: var(--text); }
+.runner-route-pool { color: var(--text-muted); font-size: 12px; }
+.runner-route-pool > div > span { border-top: 1px solid var(--border); padding-top: 8px; margin-top: 8px; }
+.runner-route-pool > div > span > span { flex: 1 1 160px; }
 
 @media (max-width: 760px) {
-  .runner-route {
-    grid-template-columns: 4px minmax(0, 1fr);
-  }
-
-  .runner-route-control {
-    grid-column: 2 / -1;
-  }
-
-  .runner-route-control label {
-    grid-template-columns: 1fr;
-  }
-
   .runner-route-mapping {
     grid-template-columns: 1fr auto;
   }

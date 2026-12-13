@@ -28,7 +28,7 @@ export function ProjectRunnerSettings({ profile, onSaved, gitlabUserId, skillReg
   const [revision, setRevision] = useState(0);
   const [overview, setOverview] = useState<AuthSourcesOverview>();
   const [searchParams] = useSearchParams();
-  const { hash, state } = useLocation();
+  const { hash, state, key } = useLocation();
   const allowed = profile.role === "developer" || profile.role === "maintainer";
 
   useEffect(() => {
@@ -59,6 +59,7 @@ export function ProjectRunnerSettings({ profile, onSaved, gitlabUserId, skillReg
         refreshToken={runnersRefreshToken + revision}
         projectCredentials={agent => <div id="credentials">
           <ProjectCredentialRows projectId={projectId} defaultAgent={agent} refreshToken={runnersRefreshToken}
+            focusRequest={hash === "#credentials" ? key : undefined}
             {...(gitlabUserId !== undefined ? { currentUserId: gitlabUserId } : {})}
             onChanged={() => { setRevision(value => value + 1); onSaved(); }} />
         </div>}>

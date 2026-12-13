@@ -50,11 +50,20 @@ async function wait(test, message) {
     await new Promise(requestAnimationFrame);
   }
 }
+const summary = (runner="opencode") => [...document.querySelectorAll("summary")].find(row =>
+  row.querySelector(".group-setting-row span")?.textContent === ({codex:"Codex",claude:"Claude Code",opencode:"opencode"})[runner]);
+async function open(runner="opencode") {
+  if (!select(runner)) summary(runner).click();
+  await wait(() => select(runner) && !select(runner).disabled && document.activeElement === select(runner), "focus "+runner);
+  check(document.querySelectorAll(".runner-route").length === 1, "overlapping deployment controls");
+  return select(runner);
+}
 async function mount() {
-  const previous = select();
+  const previous = summary();
   root.render(<CredentialBindingsSection key={++revision} target={{kind:"system"}} heading="部署级路由" targetLabel="system" />);
-  await wait(() => select() && select() !== previous && !select().disabled && document.querySelector("main strong")?.textContent === "部署级路由", "load");
-  await new Promise(requestAnimationFrame);
+  await wait(() => summary() && summary() !== previous && document.querySelector("main strong")?.textContent === "部署级路由", "load");
+  check(!select() && summary("codex") && summary("claude"), "not three independent rows");
+  await open();
 }
 function unset(runner) {
   const target = select(runner);
@@ -91,11 +100,14 @@ try {
   await confirm();
   check(select().value==="" && select().selectedOptions[0].textContent==="不设置", "unset");
   await mount();
-  await wait(() => select()?.value==="" && select("codex")?.value==="binding:codex-current" &&
-    select("claude")?.value==="binding:claude-current", "did not persist or touched sibling");
+  check(select().value==="" && (await open("codex")).value==="binding:codex-current" &&
+    (await open("claude")).value==="binding:claude-current", "did not persist or touched sibling");
+  summary("claude").click();
+  await wait(() => !select("claude") && document.activeElement===summary("claude"), "header did not restore focus");
   rows = [{...fallback,disabledReason:"disabled"}, {...codex, runnerAgent: undefined, method:"copilot"}, claude];
   await mount();
   await wait(() => select()?.value==="inactive", "disabled binding hidden");
+  await open("codex");
   unset("codex");
   await wait(() => contains("共用") && contains("处理共享绑定"), "no shared warning");
   check(!dialog() && writes.length===3, "shared binding removed");
