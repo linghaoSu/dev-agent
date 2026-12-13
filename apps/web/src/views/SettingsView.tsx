@@ -1,6 +1,7 @@
 import { Fragment, useState } from "react";
 import { copyText } from "../lib/clipboard.ts";
 import {
+  type AuthSourceEntry,
   type AuthSourcesOverview,
   type RunnerStatusResponse,
 } from "../api.ts";

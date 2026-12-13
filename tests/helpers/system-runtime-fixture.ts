@@ -18,7 +18,7 @@ const runtimeResponses={
   "/api/runners":{ runners, defaultAgent:"codex", readOnly:!manager,
     defaultAgentSelection:{agent:"codex",source:"deployment",deploymentDefault:"codex",writable:manager} },
   "/api/auth-sources":{readOnly:!manager, agents:runners.map(({id},i)=>({
-    agent:id, source:["default","custom","copilot"][i], configured:true, nativeConfigured:!i, verified:i?null:{ok:true,code:"ok"}
+    agent:id, source:["apiKey","copilot","custom"][i], configured:true, nativeConfigured:!i, effortOptions:[], verified:i?null:{ok:true,code:"ok",at:observedAt}
   }))},
   [poolPath]:{observedAt, stale:false, pool:{name:"实验池 A + 实验池 B",readyReplicas:2,desiredReplicas:2},
     workers:["node-alpha","node-beta"].map((node,i)=>({
@@ -103,5 +103,8 @@ async function verifyRuntime(){
   workers().querySelector(".runtime-heading button").click();
   await waitFor(()=>workers().textContent.includes("已过期"),"missing stale state");
   check(!action()&&!workers().textContent.includes("canvas-kit")&&!workers().querySelector("details"),"stale data still operable");
+  runtimeResponses[poolPath]={configured:false};
+  workers().querySelector(".runtime-heading button").click();
+  await waitFor(()=>workers().textContent.includes("此部署尚未配置 Worker 池")&&!workers().querySelector("table"),"previous action hid unavailable pool");
 }
 `;

@@ -133,7 +133,7 @@ export function WorkerAssignments() {
       <button className="btn" type="button" disabled={busy} onClick={reload}>刷新占用</button>
     </div>
     <div className="runtime-surface">
-      {!failure && !snapshot && !notice && <p className="runtime-note">{snapshot === null ? "此部署尚未配置 Worker 池。" : "正在读取 Worker 快照…"}</p>}
+      {!failure && (snapshot === null || (snapshot === undefined && !notice)) && <p className="runtime-note">{snapshot === null ? "此部署尚未配置 Worker 池。" : "正在读取 Worker 快照…"}</p>}
       {failure && <InlineNotice title="加载失败" tone="error">{failure}</InlineNotice>}
       {notice && <p className="runtime-note" role="status">{notice}</p>}
       {snapshot && <WorkerDetails snapshot={snapshot} busy={busy} onStop={stop} />}
