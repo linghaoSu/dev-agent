@@ -180,7 +180,9 @@ try {
     if (url === review + "/internal/substrate/run/input") return Response.json(input);
     if (url === path + "/manager-key") {
       key = createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: JSON.parse(init.body).publicKey }, format: "jwk" });
-      return ok();
+      return cancelled ? new Response(null, { status: 204, headers: {
+        "x-dev-agent-browser-preview-nonce": "a".repeat(43),
+      } }) : ok();
     }
     if (url === runner + "/healthz" || (!cancelled && init.method === "DELETE")) return ok();
     if (url === runner + "/runs/" + runId) {
@@ -223,7 +225,7 @@ try {
     }
     if (kind === "browser-seal" && cancelled) {
       assert.deepEqual(JSON.parse(init.body), { targetSha, started: true });
-      if (receipt?.state !== "running") return ok();
+      if (receipt?.state !== "running" || !await lstat(finalizeRoot + "/preview-request").catch(() => undefined)) return ok();
       granted = true;
       order.push(kind);
       return new Response(null, { status: 202, headers: { "x-dev-agent-browser-seal-ms": "29000" } });
@@ -254,6 +256,7 @@ try {
   };
   await import("/opt/review/manager.mjs");
   await finalization;
+  if (cancelled) await assert.rejects(lstat(finalizeRoot + "/preview-request"), { code: "ENOENT" });
   if (mode === "timeout") {
     assert.equal(receipt, undefined);
     assert.deepEqual(order, ["result"]);

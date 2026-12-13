@@ -377,12 +377,16 @@ try {
   const key = await managerPrivateKey();
   const { x: publicKey } = createPublicKey(key).export({ format: "jwk" });
   const runPath = `${origin}/internal/substrate/runs/${input.runId}`;
-  await poll(() => request(`${runPath}/manager-key`, { method: "PUT", body: { publicKey }, signal,
-    codeOnly: true, pending: [404] }), signal);
+  const preview = input.outputKind === "approved-issue-implementation" ? await import("./manager-preview.mjs") : undefined;
+  const wantsPreview = preview?.acceptsBrowserPreview(input);
+  const bound = await poll(() => request(`${runPath}/manager-key`, { method: "PUT", body: { publicKey }, signal,
+    codeOnly: true, pending: [404], ...(wantsPreview && { responseHeader: preview.browserPreviewNonceHeader }) }), signal);
   const issueRecording = input.outputKind === "approved-issue-implementation" && input.supportsBrowserRecording === true;
   const seal = issueRecording && input.browserArtifactsVersion === 1 && input.supportsBrowserSeal === true
     ? (await import("./manager-browser-seal.mjs")).startBrowserSealWatch(runPath, key, input, signal) : undefined;
   const execution = seal ? AbortSignal.any([signal, seal.requested]) : signal;
+  const stopPreview = wantsPreview && bound.status === 204
+    ? preview.startBrowserPreviewHandoff(runPath, key, input, bound.value, execution) : undefined;
   let result;
   try {
     if (rebase) {
@@ -415,11 +419,12 @@ try {
         ...(rebase && [70, 71, 72].includes(error?.refusal) ? { exitCode: error.refusal } : {}) };
     }
   } finally {
+    const previewDone = stopPreview?.().catch(() => undefined);
     await seal?.close();
+    if (seal?.requested.aborted) await seal.finish(`${runnerUrl}/runs/${input.runId}`, token);
+    await previewDone;
   }
-  if (seal?.requested.aborted) {
-    await seal.finish(`${runnerUrl}/runs/${input.runId}`, token);
-  } else {
+  if (!seal?.requested.aborted) {
     await publishResult(runPath, key, input, result, controller.signal, rebase, rebaseRole);
   }
 } catch { console.error("Review manager failed"); process.exitCode = 1; }

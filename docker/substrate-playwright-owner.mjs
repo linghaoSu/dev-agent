@@ -100,9 +100,13 @@ try {
   if (finalize) {
     await markRecording("ready");
     finalizationRequested = await waitForFinalization(async () => {
-      if (preview || origin.origin !== "http://127.0.0.1:4173") return;
+      if (origin.origin !== "http://127.0.0.1:4173") return;
       const request = await optionalStat(finalizeRoot + "/" + protectedPreviewRequest);
-      if (!request?.isFile() || request.uid !== 0 || request.nlink !== 1 || request.size !== 0 || (request.mode & 0o022)) return;
+      if (!request?.isFile() || request.uid !== 0 || request.nlink !== 1 || request.size !== 0 || (request.mode & 0o022)) {
+        if (preview) previewController.abort();
+        return;
+      }
+      if (preview) return;
       preview = publishProtectedPlaywrightPreview(artifactRoot, browser.protectedPreviewFrame, previewController.signal)
         .catch(() => console.error("Protected Playwright preview is unavailable"));
     });
