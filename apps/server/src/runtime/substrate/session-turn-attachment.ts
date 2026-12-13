@@ -56,7 +56,7 @@ export class NativeTurnAttachments implements NativeTurnPort {
     }, { once: true });
     const selection = createSessionTurnSelection({
       lifetime: source.lifetime, authorize: signal => source.authorize(signal),
-      read: (signal, expected) => source.read(signal, expected), redact: text => source.redact(text),
+      read: (signal, expected, binding) => source.read(signal, expected, binding), redact: text => source.redact(text),
       reserve: async (pin, signal, replace) => {
         if (!await this.grants.reserve(pin, signal, replace)) return false;
         forget();
@@ -114,7 +114,7 @@ export class NativeTurnAttachments implements NativeTurnPort {
       // ambiguous projection is never retried by another Worker.
       entry.consumed = true;
       const { source, pin } = entry;
-      const turn = await source.read(AbortSignal.any([source.lifetime, signal]), pin.turnId);
+      const turn = await source.read(AbortSignal.any([source.lifetime, signal]), pin.turnId, pin.binding);
       if (!turn || turn.threadId !== pin.threadId || turn.turnId !== pin.turnId || signal.aborted || source.lifetime.aborted) return;
       const preview = { text: source.redact(turn.preview.text), answer: source.redact(turn.preview.answer) };
       if (sessionTurnDigest({ threadId: turn.threadId, turnId: turn.turnId, preview }) !== pin.digest ||
