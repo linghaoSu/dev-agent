@@ -510,6 +510,26 @@ function BindingEditor({ scope, scopeLabel, onUnauthorized, focusSlot, openBindi
     { label: "技能包", value: PICK }, { label: "自定义文本", value: TEXT }, { label: "通用方法", value: generic },
   ];
   const pending = Boolean(incomplete || previewDraft());
+  // The open editor hosts the scope-wide controls. Keep them in the footer if all rows are closed.
+  const actions = !readOnly && (expanded || pending) ? (
+    <div className="run-pref-actions">
+      <span className="run-pref-state" role="status">
+        {incomplete ? `请先为${incomplete.label}选择技能。` : textInvalid ? `请检查${textInvalid.label}的自定义文本或补充说明。` : null}
+        {pending ? "保存或撤销会应用到本层所有任务槽位和按需技能的未提交更改。" : !invalid && "没有未保存的更改"}
+      </span>
+      {pending && <button type="button" className="btn" disabled={disabled} onClick={() => view && restore(view, slotRoles)}>撤销全部更改</button>}
+      <button
+        className="btn btn-primary"
+        data-testid="skill-binding-save"
+        disabled={disabled || invalid || !pending}
+        title={textInvalid ? "有槽位的自定义文本为空，或自定义文本 / 补充说明超出字数上限" : undefined}
+        onClick={() => void save()}
+        type="button"
+      >
+        {state === "saving" ? "保存中" : "保存绑定"}
+      </button>
+    </div>
+  ) : null;
   // The API merges by name before flagging obsolete registrations. A new
   // registration with the same name must not supply the old one's metadata.
   const staleExtras = new Set(view?.staleExtraSkills);
@@ -636,6 +656,7 @@ function BindingEditor({ scope, scopeLabel, onUnauthorized, focusSlot, openBindi
                     </span>
                   </details>
                 ) : null}
+                {open && actions}
                 {effective && !isSlotText(effective) && effective.skill !== current && packageOf(packages, effective.skill) ? (
                   <Link className="skill-package-link" to={skillPackagePath(effective.skill.split(":")[0]!)}
                     target="_blank" rel="noopener noreferrer">查看生效技能包</Link>
@@ -781,6 +802,7 @@ function BindingEditor({ scope, scopeLabel, onUnauthorized, focusSlot, openBindi
                     </span>
                   ))}
               </div>
+              {expanded === "extra" && actions}
               {slotRoles[0] ? (
                 <button
                   className="btn"
@@ -803,21 +825,7 @@ function BindingEditor({ scope, scopeLabel, onUnauthorized, focusSlot, openBindi
             </div>
           </div>
         ) : null}
-        {!readOnly && (expanded || pending) ? <div className="run-pref-actions">
-          <span className="run-pref-state" role="status">{incomplete ? `请先为${incomplete.label}选择技能。`
-            : textInvalid ? `请检查${textInvalid.label}的自定义文本或补充说明。` : pending ? "保存将应用本层所有槽位和按需技能的更改。" : "没有未保存的更改"}</span>
-          {pending && <button type="button" className="btn" disabled={disabled} onClick={() => view && restore(view, slotRoles)}>撤销全部更改</button>}
-          <button
-            className="btn btn-primary"
-            data-testid="skill-binding-save"
-            disabled={disabled || invalid || !pending}
-            title={textInvalid ? "有槽位的自定义文本为空，或自定义文本 / 补充说明超出字数上限" : undefined}
-            onClick={() => void save()}
-            type="button"
-          >
-            {state === "saving" ? "保存中" : "保存绑定"}
-          </button>
-        </div> : null}
+        {!expanded && actions}
       </div>
       {previewing && slotRoles.some((slot) => slot.id === previewing.role) ? (
         <SlotPromptPreview

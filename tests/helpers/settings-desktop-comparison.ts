@@ -32,9 +32,9 @@ for (const theme of ["light", "dark"]) {
   add("directory-projects", "shell/directory-" + theme, "fixture", "同四个项目，含无路径星标项目 #104。");
   add("prompt", "project-prompt/desktop-edit" + suffix, "component", "独立组件。比较指令编辑区及操作。");
   add("profile", "project-prompt/profile-" + theme, "component", "独立组件。比较画像设置和编辑反馈。");
-  add("skill-picker", "slot-bindings/skill-picker-" + theme, "component", "独立组件。修复槽位预填 ui-lab:components，旧值及补充说明不同。");
+  add("skill-picker", "slot-bindings/skill-picker-" + theme, "component", "独立组件。修复槽位预填 ui-lab:components，旧值及补充说明不同。选择器与整层保存、撤销需同屏。");
   add("slot-matrix", "slot-bindings/summary" + suffix, "component", "独立组件。逐槽位比对来源和方法。");
-  add("extra", "slot-bindings/on-demand-draft" + suffix, "component", "独立组件。按需技能含未提交增删。");
+  add("extra", "slot-bindings/on-demand-draft" + suffix, "component", "独立组件。按需技能含未提交增删，展开行内显示整层保存、撤销。");
   add("recording-png", "task-recording/desktop-selected" + suffix, "component", "独立详情面板。四步两图，定位第三步。保留失败样本。");
   add("zoom", "task-recording/desktop-preview" + suffix, "component", "独立详情面板。放大截图与焦点返回。");
   add("recording", "task-recording/desktop-video" + suffix, "component", "独立详情面板。同一段 24 秒合成录像，第三步定位到第 16 秒。操作名、会话数量和失败状态不同。");
