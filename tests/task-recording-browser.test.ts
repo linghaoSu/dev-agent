@@ -31,9 +31,9 @@ async function waitFor(check, description) {
   }
 }
 
-async function capture(name) {
+async function capture(name, scrollTo) {
   const response = await network("/capture/" + name + ".png", {
-    method: "POST", body: JSON.stringify({ width: 1440, height: 900 }),
+    method: "POST", body: JSON.stringify({ width: 1440, height: 900, scrollTo }),
   });
   if (!response.ok) throw new Error(await response.text());
 }
@@ -72,14 +72,15 @@ const task = id => ({ id, agent: "codex", status: "COMPLETED", trigger: "MR_ASSI
   createdAt: "2026-12-03T00:00:00Z", project: { id: 1, path: "project", pathWithNamespace: "fixture/project" },
   mergeRequest: { iid: 47, title: "浏览器验证" } });
 function render(id, detailId) {
-  const detail = { task: task(detailId), auditEvents: [], logs: [], skills: [], browserArtifacts: { available: true, operations } };
+  const detail = { task: task(detailId), auditEvents: [], logs: [], skills: [], browserArtifacts: { available: true, operations, resources: [
+    { name: "demo-service", type: "service", url: "https://example.com/demo", status: "created", createdAt: task(id).createdAt },
+    { name: "temp-group", type: "group", status: "cleaned", cleanedAt: task(id).createdAt },
+  ] } };
   root.render(<TaskDetail detail={detail} logs={[]} selectedTask={task(id)} loading={false} rerunInProgress={false}
     onCancelTask={() => {}} onRerunTask={() => {}} />);
 }
 function selectSession(name) {
-  const select = query('[aria-label="录制会话"]');
-  select.value = name;
-  select.dispatchEvent(new Event("change", { bubbles: true }));
+  all(".browser-session-tabs button").find(tab => tab.title === name).click();
 }
 const thumbnails = () => all(".browser-artifact-list .browser-thumbnail");
 const actions = () => all(".browser-artifact-list button[aria-pressed]");
@@ -92,8 +93,15 @@ try {
   await waitFor(() => thumbnails().length === 2 && thumbnails().every(t => t.querySelector("img")?.naturalWidth) &&
     selected(2), "Screenshots not shown at both actions");
   if (query("video, .browser-timeline, .browser-artifact-list a")) throw new Error("Unexpected link or video");
+  if (query(".browser-enlarge img")?.src !== last || !text().includes("操作时间轴") ||
+      !text().includes("2 条测试数据，1 条未清理") || query(".browser-artifacts__resource a")?.textContent !== "https://example.com/demo" ||
+      !query(".browser-artifacts__resource--cleaned time")?.offsetHeight) throw new Error("Expected initial image and expanded test data");
+  actions()[1].click();
+  await waitFor(() => selected(1) && query(".browser-enlarge img")?.src === first, "Wrong image from action selection");
   await capture("desktop-screenshots");
+  await capture("desktop-resources", ".browser-artifacts__test-data");
   const trigger = thumbnails()[0];
+  trigger.scrollIntoView({ block: "nearest" });
   trigger.click();
   await waitFor(() => query("dialog[open] img")?.src === first && selected(1), "Wrong screenshot preview");
   await capture("desktop-preview");
@@ -106,7 +114,8 @@ try {
   await waitFor(() => selected(2) && Math.abs(query("video").currentTime - 0.2) < 0.01, "Action did not seek");
   all(".browser-timeline-marker")[1].click();
   await waitFor(() => selected(1) && Math.abs(query("video").currentTime - 0.1) < 0.01, "Marker did not seek");
-  await capture("desktop-video");
+  if (query(".browser-enlarge img")?.src !== first) throw new Error("Marker did not update screenshot");
+  await capture("desktop-video", "video");
   selectSession("expired");
   await waitFor(() => text().includes("截图不可用或已过期") && text().includes("视频不可用或已过期"), "404s not handled");
   if (query("video, .browser-timeline, .browser-thumbnail")) throw new Error("Broken controls left on screen");

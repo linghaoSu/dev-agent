@@ -6888,7 +6888,6 @@ a.actor-badge:hover .actor-name {
   font-size: 12px;
 }
 
-.browser-artifacts-head select,
 .browser-zoom button {
   min-height: 32px;
   padding: 5px 12px;
@@ -6898,9 +6897,49 @@ a.actor-badge:hover .actor-name {
   border-radius: var(--radius-sm);
 }
 
-.browser-step {
-  padding: 8px;
+.browser-session-tabs {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+  overflow-x: auto;
 }
+
+.browser-session-tabs button {
+  flex: 0 0 auto;
+  max-width: 180px;
+  min-height: 32px;
+  padding: 5px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  background: var(--surface-2);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.browser-session-tabs button.selected {
+  border-color: var(--accent-border);
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+}
+
+.browser-artifact-list {
+  max-height: 280px;
+  overflow: auto;
+}
+
+.browser-step {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+  padding: 6px 0;
+}
+
+.browser-step:has([aria-pressed="true"]) .browser-thumbnail { border-color: var(--accent); }
+.browser-step p { grid-column: 1 / -1; }
 
 .browser-step + .browser-step {
   border-top: 1px solid var(--border);
@@ -7057,10 +7096,10 @@ a.actor-badge:hover .actor-name {
   font-size: 11px;
 }
 
-.browser-thumbnail {
+.browser-thumbnail,
+.browser-enlarge {
   display: block;
-  max-width: min(420px, 100% - 24px);
-  margin: 10px 12px;
+  width: 100%;
   padding: 6px;
   border-radius: 7px;
   border: 1px solid var(--border-strong);
@@ -7068,9 +7107,10 @@ a.actor-badge:hover .actor-name {
   cursor: zoom-in;
 }
 
-.browser-thumbnail:hover { border-color: var(--accent); }
+.browser-thumbnail { width: 88px; padding: 3px; }
+.browser-thumbnail:hover, .browser-enlarge:hover { border-color: var(--accent); }
 
-.browser-thumbnail span {
+.browser-enlarge span {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -7081,6 +7121,7 @@ a.actor-badge:hover .actor-name {
 }
 
 .browser-thumbnail img,
+.browser-enlarge img,
 .browser-zoom img,
 .browser-recording {
   display: block;
@@ -7089,7 +7130,8 @@ a.actor-badge:hover .actor-name {
   object-fit: contain;
 }
 
-.browser-thumbnail img { max-height: 260px; }
+.browser-thumbnail img { max-height: 48px; }
+.browser-enlarge img { max-height: min(52vh, 520px); }
 .browser-zoom img { max-height: calc(90vh - 92px); }
 .browser-recording {
   max-height: min(48vh, 460px);
@@ -7127,15 +7169,18 @@ a.actor-badge:hover .actor-name {
 .browser-recording-empty { color: var(--text-muted); }
 
 .browser-artifacts__test-data {
-  display: block;
+  display: grid;
+  gap: 8px;
   min-width: 0;
   padding-top: 10px;
   border-top: 1px solid var(--border);
 }
 
 .browser-artifacts__resource-summary {
-  cursor: pointer;
-  padding: 8px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   color: var(--text-muted);
   font-size: 12px;
 }

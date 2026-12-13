@@ -105,23 +105,24 @@ export function BrowserArtifactsPanel({
           浏览器调试进行中 · 打开实时视图
         </a>
       ) : null}
-      {activeSession ? (
-        <div className="browser-artifacts-head">
-          <strong>浏览器操作</strong>
-          {sessions.length > 1 ? (
-            <select
-              aria-label="录制会话"
-              value={activeSession.id}
-              onChange={(event) => {
-                setActiveSessionId(event.target.value);
+      {sessions.length > 1 ? (
+        <div className="browser-session-tabs" aria-label="录制会话" role="tablist">
+          {sessions.map((session, index) => (
+            <button
+              aria-selected={session.id === activeSession?.id}
+              className={session.id === activeSession?.id ? "selected" : ""}
+              key={session.id}
+              onClick={() => {
+                setActiveSessionId(session.id);
                 setSelection(null);
               }}
+              role="tab"
+              title={session.id}
+              type="button"
             >
-              {sessions.map((session, index) => (
-                <option key={session.id} value={session.id} title={session.id}>会话 {index + 1}</option>
-              ))}
-            </select>
-          ) : null}
+              会话 {index + 1}
+            </button>
+          ))}
         </div>
       ) : null}
       {!listOnly ? (
@@ -171,6 +172,24 @@ export function BrowserArtifactsPanel({
         })}
       </div>
       )}
+      {selected ? (
+        <div className="browser-artifact-preview">
+          {selected.screenshotUrl ? (
+            <Screenshot
+              key={selected.screenshotUrl}
+              url={selected.screenshotUrl}
+              step={sessionOperations.indexOf(selected) + 1}
+            />
+          ) : null}
+          <div className="browser-artifact-meta">
+            <strong>操作 {sessionOperations.indexOf(selected) + 1} · {selected.action ?? selected.status}</strong>
+            {operationTime(selected.timestamp)}
+            {!listOnly && typeof selected.videoTimeMs === "number" ? <span>{formatDuration(selected.videoTimeMs)}</span> : null}
+            {selected.url ? <span title={selected.url}>{selected.url}</span> : null}
+          </div>
+        </div>
+      ) : null}
+      {sessionOperations.length > 0 ? <strong>操作时间轴</strong> : null}
       <div className="browser-artifact-list">
         {sessionOperations.map((operation, index) => (
           <div className="browser-step" key={operationKey(operation)}>
@@ -190,12 +209,6 @@ export function BrowserArtifactsPanel({
                   ? formatDuration(operation.videoTimeMs) : `操作 ${index + 1}`}
               </span>
             </button>
-            {operation === selected && (operation.url || (!listOnly && operation.timestamp)) ? (
-              <div className="browser-artifact-meta">
-                {!listOnly ? operationTime(operation.timestamp) : null}
-                {operation.url ? <span title={operation.url}>{operation.url}</span> : null}
-              </div>
-            ) : null}
             {operation.screenshotUrl ? (
               <Screenshot
                 key={operation.screenshotUrl}
@@ -212,10 +225,11 @@ export function BrowserArtifactsPanel({
         ))}
       </div>
       {resources.length ? (
-        <details className="browser-artifacts__test-data" open={uncleanedResources > 0}>
-          <summary className={uncleanedResources > 0 ? "browser-artifacts__resource-summary browser-artifacts__resource-summary--warning" : "browser-artifacts__resource-summary"}>
-            <strong>测试数据 · {resources.length} 条，{uncleanedResources} 条未清理</strong>
-          </summary>
+        <div className="browser-artifacts__test-data">
+          <div className={uncleanedResources > 0 ? "browser-artifacts__resource-summary browser-artifacts__resource-summary--warning" : "browser-artifacts__resource-summary"}>
+            <span>测试数据</span>
+            <strong>{resources.length} 条测试数据，{uncleanedResources} 条未清理</strong>
+          </div>
           <div className="browser-artifacts__resource-list">
             {resources.map((resource) => (
               <div
@@ -230,13 +244,13 @@ export function BrowserArtifactsPanel({
               </div>
             ))}
           </div>
-        </details>
+        </div>
       ) : null}
     </section>
   );
 }
 
-function Screenshot({ url, step, onSelect }: { url: string; step: number; onSelect: () => void }) {
+function Screenshot({ url, step, onSelect }: { url: string; step: number; onSelect?: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [unavailable, setUnavailable] = useState(false);
   const [open, setOpen] = useState(false);
@@ -246,18 +260,18 @@ function Screenshot({ url, step, onSelect }: { url: string; step: number; onSele
   return (
     <>
       <button
-        aria-label={`放大${label}`}
-        className="browser-thumbnail"
+        aria-label={onSelect ? `选择并放大${label}` : `放大${label}`}
+        className={onSelect ? "browser-thumbnail" : "browser-enlarge"}
         onClick={(event) => {
           event.currentTarget.focus();
-          onSelect();
+          onSelect?.();
           setOpen(true);
           dialog.current?.showModal();
         }}
         type="button"
       >
         <img alt={label} loading="lazy" onError={() => setUnavailable(true)} src={url} />
-        <span><ZoomIn aria-hidden="true" size={15} />放大截图</span>
+        {!onSelect ? <span><ZoomIn aria-hidden="true" size={15} />放大截图</span> : null}
       </button>
       <dialog
         aria-label={label}
