@@ -4,7 +4,7 @@ import type { PrismaClient } from "@prisma/client";
 const MAX_FRAME_LENGTH = 4 * 1024 * 1024;
 const terminalEvents = new Set(["response.completed", "response.incomplete", "response.failed"]);
 const terminalStatuses = new Set(["completed", "incomplete", "failed"]);
-const responseId = /^resp_[a-zA-Z0-9_-]{1,160}$/;
+export const responseId = /^resp_[a-zA-Z0-9_-]{1,160}$/;
 const modelId = /^[a-zA-Z0-9_.:/-]{1,128}$/;
 
 export interface ReviewModelUsage {
@@ -55,6 +55,13 @@ function modelUsage(text: string, sse: boolean, expectedEvent?: string): ReviewM
   return { responseId: result.id, model, inputTokens, outputTokens, cachedInputTokens, totalTokens };
 }
 
+/** Syntax only. Consumers decide which events are safe to accept. */
+export function strictResponseEvent(lines: string[]): string | undefined {
+  const events = lines.filter(line => line.startsWith("event:"));
+  if (events.length > 1 || lines.some(line => !/^(?:data:|event:|id:|retry:\s*\d+$|:)/u.test(line))) return;
+  return events[0]?.slice(6).trim() ?? "";
+}
+
 /** Observe only provider-terminal usage; relay every original response byte. */
 export function observeReviewModelUsage<T extends Uint8Array>(
   sse: boolean | "strict-sse",
@@ -96,10 +103,10 @@ export function observeReviewModelUsage<T extends Uint8Array>(
           if (sse === "strict-sse" && frame) {
             // Reject the whole fallback stream on an invalid frame: never search
             // arbitrary text, HTML or an error message for a later data: fragment.
-            const events = lines.filter(line => line.startsWith("event:"));
-            if (events.length > 1 || lines.some(line => !/^(?:data:|event:|id:|retry:\s*\d+$|:)/u.test(line))) return reject("invalid_response");
+            const event = strictResponseEvent(lines);
+            if (event === undefined) return reject("invalid_response");
             if (data === "[DONE]") { stopped = true; return; }
-            if (data) await accept(data, events[0]?.slice(6).trim() ?? "");
+            if (data) await accept(data, event);
           } else if (data) await accept(data);
         } else reject("frame_limit");
         if (stopped) return;

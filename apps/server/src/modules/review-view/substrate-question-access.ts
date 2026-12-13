@@ -6,6 +6,7 @@ import type { ModelUpstream } from "../../outbound-http.ts";
 import type { ReviewViewAskSelection } from "../../ports/review-view-question.ts";
 import { buildPrivateReviewQuestionPrompt } from "../../review-question-prompt.ts";
 import type { AgentCredentialRecord, TaskStore } from "../../store.ts";
+import { normalizePrivateQuestionStream } from "./substrate-question-stream.ts";
 import { createPrivateQuestionApiKeyAccess, type PrivateQuestionApiKeyDeps } from "./question-api-key.ts";
 import { readAuthorizedPrivateQuestionEvidence, type PrivateQuestionEvidenceAccess } from "./question-evidence.ts";
 
@@ -101,8 +102,13 @@ export function createSubstrateQuestionAccess(deps: PrivateQuestionAccessDeps) {
       : "https://api.openai.com/v1/responses", {
       method: "POST", redirect: "error", signal, headers, body: JSON.stringify(payload),
     });
-    if (!response.ok || !response.body || !live(binding, signal) ||
-        response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !== contentType) {
+    const media = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+    if (oauth && response.ok && !response.redirected && response.body && live(binding, signal) &&
+        ["", "text/plain", "application/octet-stream"].includes(media)) {
+      const stream = await normalizePrivateQuestionStream(response.body, signal, headers);
+      return stream && live(binding, signal) ? { contentType, stream } : undefined;
+    }
+    if (!response.ok || !response.body || !live(binding, signal) || media !== contentType) {
       await response.body?.cancel().catch(() => undefined);
       return;
     }

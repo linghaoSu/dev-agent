@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { responseStream } from "./helpers/codex-responses-fixture.mjs";
 import type { Task } from "../packages/shared/src/types.ts";
 import { createSubstrateQuestionAccess } from "../apps/server/src/modules/review-view/substrate-question-access.ts";
 
@@ -132,6 +133,120 @@ describe("private Substrate evidence-only Responses authority", () => {
   it("does not relay upstream failure details or follow redirects", async () => {
     const f = await fixture("apikey");
     f.fetch.mockResolvedValue(new Response("upstream detail", { status: 302, headers: { location: "https://example.invalid" } }));
+    expect(await f.send()).toBeUndefined();
+    expect(f.fetch).toHaveBeenCalledOnce();
+  });
+});
+
+describe("generic private OAuth Responses are validated before the CLI sees any bytes", () => {
+  const answer = "synthetic 回答";
+  const model = "review";
+  const wire = responseStream(answer, model);
+  const [created, added, finished, terminal] = wire.split("\n\n");
+  const base = { output_index: 0, content_index: 0, item_id: "msg_fixture" };
+  function frame(type: string, fields: object = {}) {
+    return "event: " + type + "\ndata: " + JSON.stringify({ type, ...fields });
+  }
+  const extra = [
+    ": keepalive",
+    frame("codex.response.metadata", { data: "private metadata" }),
+    created,
+    frame("response.output_item.added", { item: { type: "reasoning", summary: ["private thought"] } }),
+    frame("response.reasoning_summary_text.delta", { delta: "private thought" }),
+    frame("response.output_item.done", { item: { type: "reasoning" } }),
+    added,
+    frame("response.content_part.added", { ...base, part: { type: "output_text", text: "" } }),
+    frame("response.output_text.delta", { ...base, delta: answer }),
+    frame("response.output_text.done", { ...base, text: answer }),
+    frame("response.content_part.done", { ...base, part: { type: "output_text", text: answer } }),
+    finished, terminal, "data: [DONE]", "",
+  ].join("\n\n");
+  it.each([undefined, "TEXT/PLAIN; charset=utf-8", "application/octet-stream"])(
+    "accepts fragmented complete CLI evidence only (%s)", async media => {
+      const f = await fixture("oauth");
+      const bytes = Buffer.from(extra.replaceAll("\n", "\r\n"));
+      f.fetch.mockResolvedValueOnce(new Response(new ReadableStream({
+        start(controller) {
+          for (let i = 0; i < bytes.length; i += 3) controller.enqueue(bytes.subarray(i, i + 3));
+          controller.close();
+        },
+      }), { headers: media ? { "content-type": media } : {} }));
+      const result = await f.send();
+      expect(result?.contentType).toBe("text/event-stream");
+      const projected = await new Response(result?.stream).text();
+      expect(projected).not.toMatch(/metadata|reasoning|thought|synthetic-access/);
+      expect(projected).toContain(answer);
+      const events = (value: string) => value.split("\n").filter(line => line.startsWith("event:"));
+      expect(events(projected)).toEqual(events(wire));
+      expect(f.consume).toHaveBeenCalledOnce();
+      expect(f.fetch).toHaveBeenCalledOnce();
+    });
+
+  it("accepts the v0.174 minimal completed stream and never promotes commentary", async () => {
+    const f = await fixture("oauth");
+    const item = { type: "message", role: "assistant", content: [{ type: "output_text", text: answer }] };
+    const minimal = frame("response.output_item.done", { item }) + "\n\n" +
+      frame("response.completed", { response: { id: "resp_bound" } }) + "\n\n";
+    const commentary = frame("response.output_item.done", { item: { ...item, phase: "commentary",
+      content: [{ type: "output_text", text: "not final" }] } });
+    f.fetch.mockResolvedValueOnce(new Response(commentary + "\n\n" + minimal));
+    const result = await f.send();
+    expect(await new Response(result?.stream).text()).toBe(minimal);
+  });
+
+  it.each([
+    ["invalid UTF-8", Buffer.concat([Buffer.from(wire), Buffer.of(255)])],
+    ["limit", " ".repeat(1024 * 1024) + wire],
+    ["plain prefix", "error\n\n" + wire],
+    ["JSON error", 'data: {"error":"denied"}\n\n' + wire],
+    ["invalid json", "data: {\n\n" + wire],
+    ["bad ID", wire.replaceAll("resp_fixture", "unbound")],
+    ["wrong terminal", wire.replace("response.completed", "response.created")],
+    ["response swap", wire.replace("resp_fixture", "resp_swapped")],
+    ["message swap", wire.replace("msg_fixture", "msg_swapped")],
+    ["truncated", wire.trimEnd()],
+    ["no terminal", wire.slice(0, wire.indexOf("event: response.completed"))],
+    ["terminal alone", terminal + "\n\n"],
+    ["commentary alone", wire.replaceAll('"role"', '"phase":"commentary","role"')],
+    ["unfinished", wire.replaceAll('"object"', '"end_turn":false,"object"')],
+    ["incomplete", wire.replaceAll('"status":"completed"', '"status":"incomplete"')],
+    ["mismatched answer", wire.replace(answer, "another")],
+    ["mismatched delta", extra.replace(answer, "another")],
+    ["error after completion", wire + frame("response.failed") + "\n\n"],
+    ["trailing unknown", wire + "<html>"],
+    ["extra event", wire + terminal + "\n\n"],
+    ["early end", "data: [DONE]\n\n" + wire],
+    ["tool", wire.replaceAll('"type":"message"', '"type":"function_call"')],
+    ["tool side effect", wire.replace("event: response.completed", frame("response.function_call_arguments.delta") + "\n\nevent: response.completed")],
+    ["extra authorization", wire.replace('"role"', '"authorization":"private","role"')],
+    ["provider bearer", wire.replaceAll(answer, "synthetic-access")],
+    ["provider account", wire.replaceAll(answer, "synthetic-account")],
+    ["secret escaped", wire.replaceAll(answer, "synthetic-\\u0061ccess")],
+    ["invalid consent", wire.replace('"model"', '"store":true,"model"')],
+    ["failure status", wire, "text/plain", 502],
+    ["redirection", wire, "text/plain", 307],
+    ["HTML", wire, "text/html"],
+    ["unknown type", wire, "application/unknown"],
+    ["JSON", wire, "application/json"],
+  ] as [string, string | Buffer<ArrayBuffer>, string?, number?][])("returns no actor data for %s", async (_, bytes, mime = "text/plain", status = 200) => {
+    const f = await fixture("oauth");
+    f.fetch.mockResolvedValueOnce(new Response(bytes, { status, headers: { "content-type": mime } }));
+    expect(await f.send()).toBeUndefined();
+    expect(f.consume).toHaveBeenCalledOnce();
+    expect(f.fetch).toHaveBeenCalledOnce();
+  });
+
+  it("does not reinterpret API key responses or release a disconnected prefix", async () => {
+    const api = await fixture("apikey");
+    api.fetch.mockResolvedValueOnce(new Response(wire));
+    expect(await api.send()).toBeUndefined();
+    const f = await fixture("oauth");
+    f.fetch.mockImplementationOnce(async () => new Response(new ReadableStream({
+      pull(controller) {
+        controller.enqueue(Buffer.from(wire));
+        queueMicrotask(() => f.controller.abort());
+      },
+    })));
     expect(await f.send()).toBeUndefined();
     expect(f.fetch).toHaveBeenCalledOnce();
   });
