@@ -10,6 +10,7 @@ type Owner = Pick<Binding, "taskId" | "sessionId" | "gitlabUserId" | "credential
 /** taskId is the reviewed Task. No caller-provided thread ID, turn ID or message. */
 export type NativeTurnScope = Owner & { approvalId: string; noteId: number; noteDigest: string };
 export interface NativeTurnPort {
+  source(approvalId: string, gitlabUserId: number): { taskId: string; sessionId: string } | undefined;
   bind(scope: NativeTurnScope, signal: AbortSignal): Promise<boolean>;
   verify(scope: NativeTurnScope, signal: AbortSignal): Promise<boolean>;
   read(scope: NativeTurnScope, signal: AbortSignal): Promise<Preview | undefined>;
@@ -75,6 +76,17 @@ export class NativeTurnAttachments implements NativeTurnPort {
         return approvalId;
       },
     };
+  }
+
+  // Several tasks on the same MR can have an open Session. This is an
+  // owner-only locator, not authorization to read or to bind the note.
+  source(approvalId: string, gitlabUserId: number) {
+    const entry = this.active.get(approvalId);
+    if (!entry || entry.source.lifetime.aborted) return;
+    const { binding } = entry.pin;
+    if (binding.gitlabUserId === gitlabUserId && Math.min(binding.expiresAt, binding.authorizedUntil) > Date.now()) {
+      return { taskId: binding.taskId, sessionId: binding.sessionId };
+    }
   }
 
   // The caller verifies GitLab membership and the canonical public note. The

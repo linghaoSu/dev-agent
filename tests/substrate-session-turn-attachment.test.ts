@@ -42,6 +42,20 @@ async function fixture() {
 const signal = new AbortController().signal;
 
 describe("native owner v2 attachment and one approved public note", () => {
+  it("locates only the confirming owner and opening without reading the turn", async () => {
+    const { service, scope, read, grants, controller, authorize } = await fixture();
+    const { approvalId, gitlabUserId, taskId, sessionId } = scope;
+    authorize.mockClear();
+    expect(service.source(approvalId, gitlabUserId + 1)).toBeUndefined();
+    expect(service.source(randomUUID(), gitlabUserId)).toBeUndefined();
+    expect(service.source(approvalId, gitlabUserId)).toEqual({ taskId, sessionId });
+    expect(read).not.toHaveBeenCalled();
+    expect(authorize).not.toHaveBeenCalled();
+    expect(grants.bind).not.toHaveBeenCalled();
+    controller.abort();
+    expect(service.source(approvalId, gitlabUserId)).toBeUndefined();
+  });
+
   it("requires explicit binding and reads the original redacted digest only once across competing workers", async () => {
     const { service, scope, read, turn, grants } = await fixture();
     expect(await service.verify(scope, signal)).toBe(false);
