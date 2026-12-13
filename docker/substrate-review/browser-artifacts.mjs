@@ -110,14 +110,16 @@ export async function browserRecordingStarted() {
     && await flag(artifactRoot + "/.recording-started");
 }
 
-export async function finalizeBrowserRecording(cancellation) {
+export async function finalizeBrowserRecording(cancellation, interrupt) {
   if (!await flag(artifactRoot + "/.recording-ready")) return;
   const scope = await lstat(finalizeRoot);
   if (!scope.isDirectory() || scope.uid !== 0 || scope.gid !== 1000 || (scope.mode & 0o777) !== 0o750) throw invalid();
-  try {
-    await writeFile(finalizeRoot + "/request", "", { flag: "wx", mode: 0o640 });
-  } catch (error) {
-    if (error.code !== "EEXIST") throw error;
+  for (const name of interrupt ? ["interrupt", "request"] : ["request"]) {
+    try {
+      await writeFile(finalizeRoot + "/" + name, "", { flag: "wx", mode: 0o640 });
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+    }
   }
   const signal = AbortSignal.any([cancellation, AbortSignal.timeout(45_000)]);
   return poll(async () => {

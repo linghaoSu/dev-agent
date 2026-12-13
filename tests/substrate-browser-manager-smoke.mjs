@@ -15,7 +15,8 @@ const root = "/run/ci-agent-browser-artifacts";
 const output = "/run/ci-agent-output";
 const { mode } = process.env;
 const wrongRunner = mode === "issue-recording-cancelled-wrong-run";
-const cancelled = mode === "issue-recording-cancelled" || wrongRunner;
+const activeNavigation = mode === "issue-recording-cancelled-active";
+const cancelled = mode === "issue-recording-cancelled" || wrongRunner || activeNavigation;
 const approvedIssue = mode === "issue-recording" || mode === "issue-recording-reject" || cancelled;
 const origin = approvedIssue ? "http://127.0.0.1:4173" : "https://preview.example.test";
 const recordingMode = mode === "recording" || mode === "recording-reject" || approvedIssue;
@@ -46,8 +47,16 @@ const title = approvedIssue ? "Approved Issue loopback app" : "Test card";
 const html = `<h1>${title}</h1><input id="ordinary" style="position:absolute;top:80px;left:32px;width:150px;height:30px;background:red">` +
   '<input id="sensitive" type="password" style="position:absolute;top:140px;left:32px">' +
   '<button style="position:absolute;top:190px;left:32px">Toggle</button>';
-let issuePageRequests = 0;
+let issuePageRequests = 0, navigationStartedAt, navigationClosedAt, recordingReceivedAt;
 const issueApp = approvedIssue ? createServer((request, response) => {
+  if (activeNavigation && request.method === "GET" && request.url === "/stalled-navigation") {
+    navigationStartedAt = performance.now();
+    response.once("close", () => { navigationClosedAt = performance.now(); });
+    response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    response.write("<!doctype html><title>Still loading</title>");
+    issueApp.emit("navigation-pending");
+    return;
+  }
   if (request.method !== "GET" || request.url !== "/private-page") return response.writeHead(404).end();
   issuePageRequests++;
   response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(html);
@@ -79,7 +88,10 @@ async function finishForManager(signal) {
       await delay(25, undefined, { signal });
     }
   }
-  await session.close();
+  const interrupt = await lstat(finalizeRoot + "/interrupt").catch(() => undefined);
+  assert.equal(Boolean(interrupt), cancelled);
+  if (interrupt) assert(interrupt.isFile() && interrupt.uid === 0 && interrupt.size === 0);
+  await session.close({ interrupt: Boolean(interrupt) });
   await writeFile(root + "/.recording-finalized", "", { mode: 0o640 });
   await chown(root + "/.recording-finalized", 1000, 1000);
 }
@@ -168,7 +180,12 @@ try {
     await chmod(finalizeRoot, 0o750);
     await writeFile(root + "/.recording-ready", "", { mode: 0o640 });
     await chown(root + "/.recording-ready", 1000, 1000);
-    if (!wrongRunner) finalization = finishForManager(AbortSignal.timeout(20_000));
+    if (!wrongRunner) finalization = finishForManager(AbortSignal.timeout(activeNavigation ? 35_000 : 20_000));
+  }
+  if (activeNavigation) {
+    const waiting = once(issueApp, "navigation-pending", { signal: AbortSignal.timeout(8000) });
+    void cli("open", origin + "/stalled-navigation").catch(() => undefined);
+    await waiting;
   }
   const path = review + "/internal/substrate/runs/" + runId;
   const runner = "http://127.0.0.1:8091";
@@ -226,6 +243,7 @@ try {
     if (kind === "browser-seal" && cancelled) {
       assert.deepEqual(JSON.parse(init.body), { targetSha, started: true });
       if (receipt?.state !== "running" || !await lstat(finalizeRoot + "/preview-request").catch(() => undefined)) return ok();
+      if (activeNavigation) assert.equal(navigationClosedAt, undefined);
       granted = true;
       order.push(kind);
       return new Response(null, { status: 202, headers: { "x-dev-agent-browser-seal-ms": "29000" } });
@@ -243,6 +261,7 @@ try {
       assert.equal(init.headers["content-type"], "video/webm");
       assert(Buffer.isBuffer(init.body));
       recording = init.body;
+      recordingReceivedAt = performance.now();
       return mode === "recording-reject" ? new Response(null, { status: 413 }) : ok();
     }
     if (url !== path + "/browser-artifacts") return new Response(null, { status: 400 });
@@ -303,6 +322,14 @@ try {
       assert.deepEqual(order, ["browser-seal", "runner-stop", ...media]);
       assert.equal(terminal, undefined);
       assert.equal(candidateResult, undefined);
+      if (activeNavigation) {
+        assert(navigationStartedAt !== undefined && navigationClosedAt !== undefined && recordingReceivedAt !== undefined);
+        // This response never completes on its own. In the normal 15 s browser
+        // action budget, waiting for navigation would consume the seal window.
+        assert(recordingReceivedAt - navigationStartedAt < 12_000,
+          `Recording upload waited for stalled navigation: ${Math.round(recordingReceivedAt - navigationStartedAt)} ms`);
+        assert(navigationClosedAt <= recordingReceivedAt);
+      }
     } else assert.deepEqual(order, [...media, approvedIssue ? "git-candidate" : "result"]);
     if (approvedIssue && !cancelled) {
       assert.equal(terminal, undefined);
