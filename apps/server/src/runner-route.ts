@@ -10,6 +10,10 @@ function payloadRecord(payload: unknown): Record<string, unknown> | undefined {
   return payload && typeof payload === "object" && !Array.isArray(payload) ? payload as Record<string, unknown> : undefined;
 }
 
+export function isPinnedSubstratePrivateQuestion(task: Pick<Task, "payload">): boolean {
+  return payloadRecord(task.payload)?.runnerSubstratePrivateQuestion === true;
+}
+
 export function isPinnedSubstrateReview(task: Pick<Task, "payload">): boolean {
   return payloadRecord(task.payload)?.runnerSubstrateReview === true;
 }

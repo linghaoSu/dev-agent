@@ -1807,6 +1807,10 @@ describePrisma("private review view questions", () => {
     expect(claims.filter(Boolean)).toHaveLength(1);
     const owner = claims[0] ? "one" : "two";
     expect(await native.read(actor)).toBeUndefined();
+    expect(await native.live(taskId, owner, runId, headSha)).toBe(true);
+    expect(await native.live(taskId, "other", runId, headSha)).toBe(false);
+    expect(await native.live(taskId, owner, "bad", headSha)).toBe(false);
+    expect(await native.live(taskId, owner, runId, baseSha)).toBe(false);
     const runs = new PrismaActorRunStore(db);
     await runs.reserve({ actor, runId, taskId, targetSha: headSha, planHash: "test", templateVersion: "test",
       actorTemplate: { atespace: "ci", name: "question-template" } });

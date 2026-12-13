@@ -1,0 +1,57 @@
+import { describe, expect, it, vi } from "vitest";
+
+import { createSubstrateQuestionDispatch } from "../apps/server/src/modules/review-view/substrate-question-dispatch.ts";
+import type { ExecuteSubstratePrivateQuestion } from "../apps/server/src/ports/review-view-question.ts";
+
+function fixture() {
+  const claims = {
+    live: vi.fn(async () => true),
+    claim: vi.fn(async () => true), rejectStale: vi.fn(async () => false), fail: vi.fn(async () => true),
+    settle: vi.fn(async (): Promise<"COMPLETED" | "FAILED" | undefined> => undefined),
+    expire: vi.fn(async (): Promise<"COMPLETED" | "FAILED" | undefined> => undefined),
+  };
+  const execute = vi.fn<ExecuteSubstratePrivateQuestion>();
+  const stop = vi.fn(async () => {});
+  const task = { taskId: "private", runOwner: "owner", targetSha: "a".repeat(40),
+    claimUntil: new Date(Date.now() + 1800_000), watchClaim: () => stop };
+  const dispatch = createSubstrateQuestionDispatch(claims, execute);
+  return { claims, execute, stop, task, dispatch };
+}
+
+describe("native private question dispatch", () => {
+  it("starts only after winning the claim and commits a signed result despite a lost acknowledgement", async () => {
+    const { claims, execute, stop, task, dispatch } = fixture();
+    claims.settle.mockResolvedValueOnce(undefined).mockResolvedValueOnce("COMPLETED");
+    execute.mockImplementation(async input => {
+      expect(await input.settle()).toBe(false);
+      throw new Error("synthetic disconnect");
+    });
+    expect(await dispatch(task)).toBe("completed");
+    expect(execute).toHaveBeenCalledOnce();
+    const { runId, targetSha, taskId } = execute.mock.calls[0]![0];
+    expect(targetSha).toBe(task.targetSha);
+    expect(claims.claim).toHaveBeenCalledWith(taskId, task.runOwner, expect.any(Date), runId);
+    expect(stop).toHaveBeenCalledOnce();
+    expect(claims.fail).not.toHaveBeenCalled();
+  });
+
+  it("does not fail a concurrent winner, spawn with a cancelled signal or replay a consumed request", async () => {
+    const { claims, execute, dispatch, task } = fixture();
+    expect(await dispatch({ ...task, signal: AbortSignal.abort() })).toBeUndefined();
+    expect(claims.claim).not.toHaveBeenCalled();
+    claims.claim.mockResolvedValueOnce(false);
+    expect(await dispatch(task)).toBeUndefined();
+    claims.expire.mockResolvedValueOnce("COMPLETED");
+    expect(await dispatch({ ...task, expiredRunOwner: "prior" })).toBe("completed");
+    expect(claims.expire).toHaveBeenCalledWith(task.taskId, "prior");
+    expect(claims.claim).toHaveBeenCalledOnce();
+    expect(claims.fail).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("does not trust an unsigned launcher exit", async () => {
+    const { claims, dispatch, task } = fixture();
+    expect(await dispatch(task)).toBe("failed");
+    expect(claims.fail).toHaveBeenCalledWith(task.taskId, task.runOwner);
+  });
+});

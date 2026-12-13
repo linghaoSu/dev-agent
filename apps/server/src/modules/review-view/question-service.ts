@@ -16,7 +16,7 @@ interface ReviewViewQuestionServiceDeps {
   gitlabForUser: (user: AuthenticatedGitLabUser) => Pick<GitLabClient, "getMergeRequest"> & Partial<Pick<GitLabClient, "getProject" | "getProjectAccessLevel">>;
   projectAccess?: GitLabAccessPort["projectAccess"];
   expiresAt: () => Date;
-  acceptsRoute?: (route: PrivateQuestionRoute, scope: Parameters<ReviewViewQuestionStore["create"]>[0]) =>
+  acceptsRoute?: (route: PrivateQuestionRoute, scope: Parameters<ReviewViewQuestionStore["create"]>[0], view: ReviewViewRecord) =>
     boolean | Promise<boolean>;
   enqueue?: (scope: Parameters<ReviewViewQuestionStore["create"]>[0],
     requestId: string, selection: Parameters<ReviewViewQuestionStore["create"]>[2], question: string,
@@ -110,7 +110,7 @@ export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
       if (!owner.ok || !owner.view.diff) return false;
       try {
         const route = await owner.readRoute();
-        return Boolean(route && await deps.acceptsRoute(route, owner.scope));
+        return Boolean(route && await deps.acceptsRoute(route, owner.scope, owner.view));
       } catch (error) {
         if (error instanceof ReviewQuestionGitLabUnavailable) return false;
         throw error;

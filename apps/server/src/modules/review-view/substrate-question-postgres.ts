@@ -122,6 +122,15 @@ export function postgresSubstrateQuestions(db: Db, project: { id: number; pathWi
           AND (t."processAfter" IS NULL OR t."processAfter" <= ${now}) AND ${until} > ${now}
           AND EXISTS (SELECT 1 FROM "AgentCredential" c WHERE ${credential} FOR SHARE)`)) === 1;
     },
+    async live(taskId: string, owner: string, runId: string, targetSha: string) {
+      const [row] = await db.$queryRaw<{ id: string }[]>(Prisma.sql`
+        SELECT t.id FROM "Task" t JOIN "ReviewViewQuestion" q ON q."taskId" = t.id
+        JOIN "ReviewView" v ON v.id = q."viewId" JOIN "AgentCredential" c ON ${credential}
+        WHERE t.id = ${taskId} AND ${pinned} AND ${current} AND t.status = 'RUNNING'
+          AND t."runOwner" = ${owner} AND t."runClaimUntil" > ${now}
+          AND t."substrateReviewRunId" = ${runId} AND t."headSha" = ${targetSha}`);
+      return Boolean(row);
+    },
     // A rejected claim might just have lost to another worker. Retire only
     // pending rows whose original view or owner credential is no longer valid.
     async rejectStale(taskId: string) {

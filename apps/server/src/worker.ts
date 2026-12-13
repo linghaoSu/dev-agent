@@ -14,7 +14,7 @@ import type { PromptContribution, ReviewContextPort } from "./ports/review-conte
 import type { ModulePorts } from "./ports/capability-module.ts";
 import { createDockerTaskRuntime, dockerApprovedIssuePlanPath, isolatedCodexIssueBinding, isolatedCodexOAuthIssue } from "./runtime/docker/task-runtime.ts";
 import type { RetainedReviewExecutionRecovery } from "./ports/task-execution-recovery.ts";
-import type { DispatchDockerPrivateQuestion } from "./ports/review-view-question.ts";
+import type { DispatchPrivateQuestion } from "./ports/review-view-question.ts";
 import type { ReviewLifecycleHooks } from "./ports/review-lifecycle.ts";
 import {
   reviewHooksAfterWriteback as dispatchAfterWriteback,
@@ -27,7 +27,7 @@ import { applyTaskPrecheck, runLaneTask, type LaneTaskRunnerDeps } from "./lane-
 import type { AgentInputWriter, AgentMainRoundInput, AgentRoundOutcome, AgentRoundRunner, AgentTaskContext, AgentTaskHandler } from "./ports/task-handler.ts";
 import type { PreparedProjectPlatformInputs, ProjectReferenceInput } from "./ports/project-platform-input.ts";
 import { codexRolloutModel, findCodexExecSession, promoteLatestCodexExecSession, updateCodexExecSessionBinding } from "./agents/codex/session-history.ts";
-import { isPublicMergeRequestAsk, isPinnedSubstrateReview, isWaitingForSubstrateWorker, savedRunnerRoute, SUBSTRATE_WORKER_WAIT_KEY } from "./runner-route.ts";
+import { isPublicMergeRequestAsk, isPinnedSubstratePrivateQuestion, isPinnedSubstrateReview, isWaitingForSubstrateWorker, savedRunnerRoute, SUBSTRATE_WORKER_WAIT_KEY } from "./runner-route.ts";
 import type { SubstrateReviewDispatcher } from "./runtime/substrate/review-dispatch.ts";
 import { nativeViewInputFiles, nativeViewInputsPath, nativeViewRoundRunner } from "./runtime/substrate/view-round-runner.ts";
 import { reviewViewTaskPayloadOf } from "./ports/review-view-payload.ts";
@@ -253,7 +253,10 @@ export interface WorkerActorWriteAuth extends ActorWriteAuthResolver {
 }
 
 
-type PrivateQuestionRuntime = { dispatchDocker?: DispatchDockerPrivateQuestion };
+type PrivateQuestionRuntime = {
+  dispatchDocker?: DispatchPrivateQuestion;
+  dispatchSubstrate?: DispatchPrivateQuestion;
+};
 
 export interface WorkerPreparationDependencies {
   dockerLiveQuestion?: ReturnType<typeof createDockerLiveQuestionWorker>;
@@ -795,18 +798,22 @@ export class Worker {
     }
     if (task.privateReviewQuestion) {
       // A private question must never fall through to public execution or reporting.
-      if (savedRunnerRoute(task) !== "docker") return undefined;
+      const native = isPinnedSubstratePrivateQuestion(task);
+      const route = savedRunnerRoute(task);
+      if (isPinnedSubstrateReview(task) || (native ? route !== undefined : route !== "docker")) return undefined;
+      const dispatch = native ? this.preparation.privateQuestions?.dispatchSubstrate : this.preparation.privateQuestions?.dispatchDocker;
       if (task.trigger === "SESSION_ASK" && task.agent === "codex" && !task.command &&
           (task.status === "PENDING" || task.runOwner)) {
         const runOwner = processTaskRunOwner();
-        await this.preparation.privateQuestions?.dispatchDocker?.({
+        await dispatch?.({
+          ...(native && task.headSha ? { targetSha: task.headSha } : {}),
           taskId, runOwner, signal: runnerAbortController.signal,
           expiredRunOwner: task.status === "RUNNING" ? task.runOwner : undefined,
           claimUntil: new Date(Date.now() + PROCESS_TASK_CLAIM_TIMEOUT_MS),
           watchClaim: () => this.startRunnerCancellationWatcher(taskId, runOwner, runnerAbortController, () => undefined, true),
         }).catch(async () => {
           // The database owns retries. A failed BullMQ job retains this task's stable job ID.
-          await this.store.addLog(taskId, "system", "Private Docker question delivery interrupted; waiting for recovery").catch(() => undefined);
+          if (!native) await this.store.addLog(taskId, "system", "Private Docker question delivery interrupted; waiting for recovery").catch(() => undefined);
         });
       }
       return undefined;
