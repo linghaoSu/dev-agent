@@ -73,6 +73,7 @@ window.fetch = (input, options) => {
   if (!pathname.startsWith("/api/")) return networkFetch(input, options);
   if (managementEntry) {
     const data = managementApi(url, options);
+    if (data instanceof Response) return Promise.resolve(data);
     if (data) return Promise.resolve(Response.json(data));
   }
   if (location.pathname === "/settings/system") {

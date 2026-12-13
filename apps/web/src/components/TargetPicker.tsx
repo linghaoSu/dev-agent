@@ -162,7 +162,9 @@ export function TargetPicker({
   const [cache, setCache] = useState<Partial<Record<PickerKind, KindState>>>({});
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [listError, setListError] = useState<string | null>(null);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [retries, setRetries] = useState({ bound: 0, list: 0, search: 0 });
   const [query, setQuery] = useState("");
   const [search, setSearch] = useState("");
   const [searchState, setSearchState] = useState<SearchState | null>(null);
@@ -187,6 +189,7 @@ export function TargetPicker({
   useEffect(() => {
     if (projectsOnly) return;
     let cancelled = false;
+    setBoundError(null);
     void fetchBoundCredentialTargets()
       .then((data) => {
         if (!cancelled) setBound(data);
@@ -197,14 +200,14 @@ export function TargetPicker({
     return () => {
       cancelled = true;
     };
-  }, [projectsOnly]);
+  }, [projectsOnly, retries.bound]);
 
   useEffect(() => {
     const seq = ++requestSeq.current;
+    setListError(null);
     if (!missing) { setLoading(false); return; }
     const fetching = missing;
     setLoading(true);
-    setError(null);
     void fetchCredentialTargets(fetching, 1)
       .then((data) => {
         // A slow response for the kind the user has already toggled away from
@@ -220,12 +223,12 @@ export function TargetPicker({
         }));
       })
       .catch((caught: unknown) => {
-        if (seq === requestSeq.current) setError(bindingErrorMessage(caught));
+        if (seq === requestSeq.current) setListError(bindingErrorMessage(caught));
       })
       .finally(() => {
         if (seq === requestSeq.current) setLoading(false);
       });
-  }, [missing]);
+  }, [missing, kind, retries.list]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => setSearch(query.trim()), SEARCH_DELAY_MS);
@@ -234,6 +237,7 @@ export function TargetPicker({
 
   useEffect(() => {
     const seq = ++searchRequestSeq.current;
+    setSearchError(null);
     if (!search || boundOnly) {
       setSearchState(null);
       setSearching(false);
@@ -241,7 +245,6 @@ export function TargetPicker({
     }
     const fetching = kind;
     setSearching(true);
-    setError(null);
     void fetchCredentialTargets(fetching, 1, search)
       .then((data) => {
         if (seq !== searchRequestSeq.current) return;
@@ -254,12 +257,12 @@ export function TargetPicker({
         });
       })
       .catch((caught: unknown) => {
-        if (seq === searchRequestSeq.current) setError(bindingErrorMessage(caught));
+        if (seq === searchRequestSeq.current) setSearchError(bindingErrorMessage(caught));
       })
       .finally(() => {
         if (seq === searchRequestSeq.current) setSearching(false);
       });
-  }, [kind, search, boundOnly]);
+  }, [kind, search, boundOnly, retries.search]);
 
   const appliedChange = useRef(0);
   // Read inside the effect rather than listed as a dependency: the effect must
@@ -279,6 +282,7 @@ export function TargetPicker({
   }, [bindingCountChange]);
 
   const normalizedQuery = query.trim();
+  const error = normalizedQuery ? search === normalizedQuery ? searchError : null : listError;
   const searchedState = searchState?.kind === kind && searchState.query === normalizedQuery ? searchState : null;
   const state = normalizedQuery ? searchedState : cache[kind];
   const items = state?.items ?? [];
@@ -300,6 +304,10 @@ export function TargetPicker({
     setLoadingMore(true);
     const fetching = kind;
     const fetchingSearch = normalizedQuery;
+    const generation = fetchingSearch ? searchRequestSeq : requestSeq;
+    const seq = generation.current;
+    const setPageError = fetchingSearch ? setSearchError : setListError;
+    setPageError(null);
     void fetchCredentialTargets(fetching, nextPage, fetchingSearch)
       .then((data) => {
         if (fetchingSearch) {
@@ -318,7 +326,7 @@ export function TargetPicker({
         });
       })
       .catch((caught: unknown) => {
-        setError(bindingErrorMessage(caught));
+        if (generation.current === seq) setPageError(bindingErrorMessage(caught));
       })
       .finally(() => {
         loadMoreInFlight.current = false;
@@ -343,7 +351,6 @@ export function TargetPicker({
   };
 
   const switchKind = (option: PickerKind) => {
-    setError(null);
     setKind(option);
     setQuery("");
     setSearch("");
@@ -366,7 +373,12 @@ export function TargetPicker({
       if (known && !rows.some(item => item.ref === known.ref)) rows.unshift(known);
     }
     const problem = boundOnly ? boundError : error;
-    const pending = boundOnly ? !bound && !boundError : !problem && (loading || searchPending || !state);
+    const pending = boundOnly ? !bound && !boundError : !problem && (searchPending || !state);
+    const retry = () => {
+      if (!boundOnly && hasMore) return loadMore();
+      const source = boundOnly ? "bound" : normalizedQuery ? "search" : "list";
+      setRetries(current => ({ ...current, [source]: current[source] + 1 }));
+    };
     return <div className="target-picker scope-directory" data-testid="target-picker">
       <div className="scope-tools">
         <div className="segmented" role="group" aria-label="绑定范围类型">
@@ -383,7 +395,8 @@ export function TargetPicker({
         </label>
         <label><input type="checkbox" checked={boundOnly} onChange={e => setBoundOnly(e.currentTarget.checked)} />仅显示已有绑定</label>
       </div>
-      {problem && <InlineNotice tone="error" title={boundOnly ? "无法读取已绑定范围" : "无法读取范围"}>{problem}</InlineNotice>}
+      {problem && <InlineNotice tone="error" title={boundOnly ? "无法读取已绑定范围" : "无法读取范围"}
+        action={<button className="scope-action" type="button" onClick={retry}>重试</button>}>{problem}</InlineNotice>}
       {boundOnly && bound?.degraded && <InlineNotice tone="warning">部分范围的权限暂时无法向 GitLab 确认，列表可能不完整。</InlineNotice>}
       {pending ? <p className="scope-empty" role="status">正在查找{kindName}…</p>
         : !rows.length && !problem ? <p className="scope-empty" role="status">
@@ -407,7 +420,7 @@ export function TargetPicker({
           </li>;
         })}
       </ul>}
-      {!boundOnly && hasMore && <button type="button" className="text-button" disabled={loadingMore}
+      {!boundOnly && hasMore && !problem && <button type="button" className="text-button" disabled={loadingMore}
         onClick={loadMore}>{loadingMore ? "加载中…" : "加载更多"}</button>}
     </div>;
   }

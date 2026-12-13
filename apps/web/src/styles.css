@@ -5810,27 +5810,17 @@ a.actor-badge:hover .actor-name {
 /* Management uses the same scope and repository APIs as the small pickers,
    with a persistent result list and in-page navigation. */
 .project-management {
-  display: grid;
-  grid-template-columns: clamp(80px, 12%, 148px) minmax(0, 1fr);
-  align-items: start;
-  gap: 16px 28px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
   max-width: 1216px;
   margin: 0 auto 48px;
   font-size: 13px;
   line-height: 1.55;
 }
-.project-management > header { grid-column: 1 / -1; }
 .project-management h2 { font-size: 20px; }
 .project-management > header p, .project-management section > header span { color: var(--text-muted); }
 .project-management p[role="alert"] { color: var(--danger-fg); }
-.project-management > nav { position: sticky; top: 12px; display: grid; gap: 4px; }
-.project-management > nav button {
-  text-align: left; padding: 7px 12px; min-height: 34px;
-  color: var(--text-muted); border: none; border-radius: 6px; background: transparent;
-}
-.project-management > nav button:hover, .scope-results li:hover { background: var(--surface-3); }
-.project-management > nav button[aria-current] { background: var(--accent-soft); color: var(--accent-strong); font-weight: 600; }
-.project-management section { scroll-margin-block-start: 12px; min-width: 0; }
+.scope-results li:hover { background: var(--surface-3); }
 .project-management section + section { margin-top: 22px; }
 .project-management section > header {
   display: flex; align-items: center; justify-content: space-between;

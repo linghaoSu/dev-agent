@@ -15,12 +15,16 @@ const repos = scopeData.slice(0,3).map(({ref,label}) => ({ id:Number(ref), pathW
   webUrl:"https://gitlab.example.invalid/" + label }));
 let probes = 0;
 let listings = 0;
+let directoryPages = 0;
 const writes = [];
 function managementApi(url, options) {
   const path = url.pathname;
   if (path === "/api/credential-targets") {
     const kind = url.searchParams.get("kind");
     const query = url.searchParams.get("search") ?? "";
+    if (kind === "project" && !query && ++directoryPages === 1) {
+      return Response.json({ error:"Temporary failure" }, { status:503 });
+    }
     return { targets:scopeData.filter(item => item.kind === kind && item.label.includes(query)), truncated:false };
   }
   if (path === "/api/credential-targets/bound") return { targets:scopeData.filter(item => item.bindingCount), degraded:false };
@@ -55,9 +59,16 @@ async function checkManagement() {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(field,value);
     field.dispatchEvent(new Event("input",{bubbles:true}));
   };
-  await waitFor(() => location.pathname === "/projects/manage" && rowCount() === 4 &&
-    find(".project-star:enabled") && find("#repo-pattern"), "Legacy deep link did not resolve to scope directory");
+  await waitFor(() => location.pathname === "/projects/manage" && button("重试") &&
+    find("#repo-pattern"), "Legacy deep link did not resolve to a retryable scope directory");
   check(!location.search.includes("untrusted") && !find('.workspace a[href^="/settings/project"]'),"Old settings target retained");
+  const search = find(".scope-tools input[type=search]");
+  type(search, "demo");
+  await waitFor(() => rowCount() === 1 && !button("重试"),"Initial list failure hid successful keyword results");
+  type(search, "");
+  await waitFor(() => button("重试"), "Clearing keyword lost first-page retry");
+  button("重试").click();
+  await waitFor(() => rowCount() === 4 && find(".project-star:enabled"),"First page did not recover");
   const fallback = find('[aria-label="星标项目 项目 #104"]');
   fallback.click();
   await waitFor(() => fallback.getAttribute("aria-pressed") === "true", "Unknown path lost numeric star control");
@@ -65,7 +76,6 @@ async function checkManagement() {
   document.querySelector('button[aria-label="切换到浅色主题"]').click();
   await waitFor(() => document.documentElement.dataset.theme === "light","Directory light mode");
   await capture("directory-light");
-  const search = find(".scope-tools input[type=search]");
   type(search, "104");
   await waitFor(() => rowCount() === 1 && find('[aria-label="项目设置 项目 #104"]'),"Could not find loaded project by number");
   type(search, "");
@@ -79,6 +89,7 @@ async function checkManagement() {
   await capture("directory-bound-light");
   button("接入项目").click();
   await waitFor(() => document.activeElement === find("#repo-pattern"),"Jump did not focus repository search");
+  await waitFor(() => find('.scope-rail [aria-current="location"][aria-controls="project-connection"]'),"Directory rail lost the active section");
   check(!listings && !probes,"Inspection must not scan GitLab");
   type(find("#repo-pattern"),"example/studio/*");
   await waitFor(() => find(".repo-table .repo-conn-retry") && find(".repo-fold-btn"),"Missing failure, retry or configured fold");
@@ -99,15 +110,22 @@ async function checkManagement() {
   button("仅重试失败项目 (1)").click();
   await waitFor(() => button("确认重试 1 个"),"Missing retry confirmation");
   button("确认重试 1 个").click();
-  await waitFor(() => writes.length === 2 && !button("仅重试失败项目 (1)"),"Retry not settled");
+  await waitFor(() => writes.length === 2 && find(".repo-results.success"),"Retry not settled");
   check(writes[0].length === 2 && writes[0].includes(101) && writes[0].includes(102) &&
     writes[1].join() === "102","Configured or successful repository was written again");
   button("查看已接入").click();
-  await waitFor(() => find(".repo-connected[open]"),"Connected repositories did not expand");
+  await waitFor(() => find(".repo-connected[open]") && button("扫描已接入")?.disabled === false,
+    "Connected repositories did not expand or scan was disabled");
   check(listings === 1,"Opening scan controls should not start scanning");
   button("扫描已接入").click();
-  await waitFor(() => find(".repo-connected .repo-disconnect-btn"),"Scan results not visible");
-  check(listings === 2,"Missing explicit repository scan");
+  try {
+    await waitFor(() => button("重新扫描已接入") && find(".repo-connected .repo-disconnect-btn"),"Scan results not visible");
+  } catch (error) {
+    throw new Error(error + " listings=" + listings + " probes=" + probes + " " + find(".repo-connected")?.textContent);
+  }
+  check(listings === 2 && find(".repo-conn-list").textContent.includes("example/studio/docs"),"Missing explicit repository scan");
+  find(".repo-connected").scrollIntoView({block:"end"});
+  await capture("directory-scanned-light");
   find('.scope-results [aria-label="群组设置 example/studio"]').click();
   await waitFor(() => location.pathname === "/settings/group","Scope link did not resolve to group settings");
   const params = new URLSearchParams(location.search);
