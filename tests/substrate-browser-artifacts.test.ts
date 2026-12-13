@@ -7,7 +7,7 @@ import { loadConfig } from "../apps/server/src/config.ts";
 import { applyStoredStateRetention } from "../apps/server/src/retention.ts";
 import { parseBrowserBundle, stageBrowserBundle } from "../apps/server/src/runtime/substrate/browser-artifacts.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
-import { readBrowserArtifacts, browserArtifactsWithUrls } from "../apps/server/src/browser-artifacts.ts";
+import { readBrowserArtifacts, browserArtifactsWithUrls, openBrowserArtifactFile } from "../apps/server/src/browser-artifacts.ts";
 
 function chunk(name: string, data: Buffer) {
   const value = Buffer.concat([Buffer.alloc(4), Buffer.from(name), data, Buffer.alloc(4)]);
@@ -108,4 +108,48 @@ it("shows no fabricated screenshot and honors the existing browser artifact TTL"
   expect(await readdir(root)).toContain(scope.taskId);
   await applyStoredStateRetention({ config, store, now: new Date(Date.now() + 365 * 86_400_000) });
   expect(await readdir(root)).not.toContain(scope.taskId);
+});
+
+const recording = { bytes: 1024, sha256: "a".repeat(64) };
+const timed = { ...screenshot, videoTimeMs: 0 };
+const v2 = { ...input, version: 2, recording, operations: [operation, timed] };
+
+it("accepts only V2 explicit screenshot bytes and bounded playback coordinates", () => {
+  expect(parseBrowserBundle(v2)).toEqual(v2);
+  expect(parseBrowserBundle({ ...input, version: 2, operations: [operation] })).toBeDefined();
+  expect(parseBrowserBundle({ ...input, version: 2, operations: [{ ...operation, action: "screenshot" }] })).toBeDefined();
+  for (const invalid of [
+    { ...input, recording }, { ...v2, version: 1 }, { ...input, operations: [timed] },
+    { ...v2, recording: undefined }, { ...v2, operations: [operation] },
+    ...[0, -1, 1.5, 8_388_609].map(bytes => ({ ...v2, recording: { ...recording, bytes } })),
+    ...[{ sha256: "A".repeat(64) }, { filename: "foo" }].map(value => ({ ...v2, recording: { ...recording, ...value } })),
+    ...[{ action: "open" }, { status: "failed" }, { videoTimeMs: 1.5 }, { videoTimeMs: 1_800_001 },
+      { videoTimeMs: -1 }, { videoPath: "secret" }, { pngBase64: "not-png" },
+    ].map(value => ({ ...v2, operations: [{ ...timed, ...value }] })),
+    { ...v2, operations: Array(5).fill(timed) },
+  ]) expect(parseBrowserBundle(invalid)).toBeUndefined();
+  const large = { ...timed, pngBase64: Buffer.concat([
+    signature, chunk("IHDR", Buffer.from("00000200000002000802000000", "hex")),
+    chunk("IDAT", deflateSync(Buffer.alloc((512 * 3 + 1) * 512), { level: 0 })), end,
+  ]).toString("base64") };
+  expect(parseBrowserBundle({ ...v2, operations: [large] })).toBeDefined();
+  expect(parseBrowserBundle({ ...v2, operations: [large, large] })).toBeUndefined();
+});
+
+it("publishes up to four shots without exposing private recording bindings or an absent video", async () => {
+  const value = parseBrowserBundle({ ...v2, operations: [operation, screenshot, screenshot, timed, timed] })!;
+  const dir = path.join(root, scope.taskId);
+  for (const candidate of [value, value, bundle]) {
+    const staged = await stageBrowserBundle(root, scope, candidate);
+    try { expect(await staged.commit()).toBe(candidate === bundle ? "conflict" : "accepted"); }
+    finally { await staged.dispose(); }
+  }
+  const preview = await browserArtifactsWithUrls(dir, await readBrowserArtifacts(dir), file => file);
+  expect(preview.operations.filter(op => op.screenshotUrl)).toHaveLength(4);
+  expect(preview.operations.every(op => !op.videoUrl)).toBe(true);
+  expect(preview.operations.map(op => op.videoTimeMs)).toEqual([undefined, undefined, undefined, 0, 0]);
+  const privateName = "sessions/" + preview.operations[0].sessionId + "/recording.sha256";
+  expect((await lstat(path.join(dir, privateName))).mode & 0o777).toBe(0o600);
+  expect(await openBrowserArtifactFile(dir, privateName)).toBeUndefined();
+  expect(JSON.stringify(preview)).not.toContain(recording.sha256);
 });
