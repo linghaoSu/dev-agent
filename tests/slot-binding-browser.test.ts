@@ -266,7 +266,7 @@ try {
   await changeMethod("沿用上层");
   await changeMethod("技能包");
   if (skill("fix").value !== "ui-lab:keyboard" || !save().disabled) throw new Error("Discard restored an earlier draft");
-  render("group", "demo", "fix", "ui-lab:components");
+  render("project", "24", "fix", "ui-lab:components");
   await waitFor(() => skill("fix")?.value === "ui-lab:components" && pkg("fix").value === "ui-lab", "Missing package or skill prefill");
   const link = query('[data-testid="skill-binding-fix-package"]');
   const first = pkg("fix").getBoundingClientRect(), second = skill("fix").getBoundingClientRect();
@@ -275,11 +275,23 @@ try {
       first.height < 32 || second.height < 32 || second.left - first.right < 8 || link.getBoundingClientRect().left - second.right < 8 ||
       document.documentElement.scrollWidth > document.documentElement.clientWidth)
     throw new Error("Bad picker spacing, missing skill info or broken package link");
+  const checkButtons = () => {
+    const previewButton = query('[data-testid="skill-binding-fix-preview-prompt"]');
+    if ([previewButton, save()].some(button => {
+      const style = getComputedStyle(button);
+      return parseFloat(style.borderLeftWidth) < 1 || parseFloat(style.borderRadius) < 4 ||
+        parseFloat(style.paddingInlineStart) < 12 || button.offsetHeight < 32;
+    }) || save().disabled || getComputedStyle(previewButton).backgroundColor === getComputedStyle(save()).backgroundColor)
+      throw new Error("Skill actions did not inherit secondary and primary button styles");
+  };
+  checkButtons();
   await capture("skill-picker-dark", "#slot-heading-fix");
   document.documentElement.dataset.theme = "light";
+  await new Promise(resolve => requestAnimationFrame(resolve));
+  checkButtons();
   await capture("skill-picker-light", "#slot-heading-fix");
   document.documentElement.dataset.theme = "dark";
-  render("group", "demo", "extra", "ui-lab:components");
+  render("project", "24", "extra", "ui-lab:components");
   await waitFor(() => query('[data-testid="skill-binding-extra-prefilled"]')?.checkVisibility(), "Missing linked on-demand draft");
   ownExtra("ui-lab:components").querySelector("button").click();
   await waitFor(() => !ownExtra("ui-lab:components"), "Unable to dismiss linked draft");
@@ -361,8 +373,8 @@ it.skipIf(!chrome)("edits slot methods, previews full prompts and keeps scoped d
     }
     return response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(`<!doctype html><meta charset="utf-8">
       <meta name="viewport" content="width=device-width, initial-scale=1">
-      <link rel="stylesheet" href="/fixture.css"><style>#fixture { max-width: 1040px; margin: 30px auto; height: calc(100vh - 60px); overflow: auto; }</style>
-      <main aria-label="槽位设置" id="fixture"></main><script type="module" src="/fixture.js"></script>`);
+      <link rel="stylesheet" href="/fixture.css"><style>#fixture { width: min(1040px, 100%); grid-column: 2; margin: 30px auto; height: calc(100vh - 60px); overflow: auto; }</style>
+      <body class="app-shell"><main class="pp-page" aria-label="槽位设置" id="fixture"></main><script type="module" src="/fixture.js"></script>`);
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");

@@ -8297,7 +8297,7 @@ a.actor-badge:hover .actor-name {
    below only adjust size; primary/danger must read as actions at a glance,
    not as more grey text. */
 
-:is(.settings-view, .group-settings) .btn {
+:is(.settings-view, .group-settings, .skill-binding-section) .btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -8316,40 +8316,40 @@ a.actor-badge:hover .actor-name {
   transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 
-:is(.settings-view, .group-settings) .btn:hover:not(:disabled) {
+:is(.settings-view, .group-settings, .skill-binding-section) .btn:hover:not(:disabled) {
   border-color: var(--text-faint);
   background: var(--surface-3);
 }
 
-:is(.settings-view, .group-settings) .btn:disabled {
+:is(.settings-view, .group-settings, .skill-binding-section) .btn:disabled {
   opacity: 0.5;
   cursor: default;
 }
 
-:is(.settings-view, .group-settings) .btn-primary {
+:is(.settings-view, .group-settings, .skill-binding-section) .btn-primary {
   border-color: var(--accent);
   background: var(--accent);
   color: #fff;
 }
 
-:is(.settings-view, .group-settings) .btn-primary:hover:not(:disabled) {
+:is(.settings-view, .group-settings, .skill-binding-section) .btn-primary:hover:not(:disabled) {
   border-color: var(--accent-strong);
   background: var(--accent-strong);
 }
 
-:is(.settings-view, .group-settings) .btn-primary:disabled {
+:is(.settings-view, .group-settings, .skill-binding-section) .btn-primary:disabled {
   opacity: 1;
   border-color: var(--border-strong);
   background: var(--panel);
   color: var(--text-faint);
 }
 
-:is(.settings-view, .group-settings) .btn-danger {
+:is(.settings-view, .group-settings, .skill-binding-section) .btn-danger {
   border-color: var(--err);
   color: var(--err);
 }
 
-:is(.settings-view, .group-settings) .btn-danger:hover:not(:disabled) {
+:is(.settings-view, .group-settings, .skill-binding-section) .btn-danger:hover:not(:disabled) {
   background: var(--err-soft);
 }
 
