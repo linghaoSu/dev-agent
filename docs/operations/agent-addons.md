@@ -236,6 +236,15 @@ Before a rollback, drain private questions and remove the block when restoring
 the previous review pin. Reverify both the digest and the launcher label for
 each replacement before reinstating the block. Never resolve a mutable tag.
 
+### Deploy implementation failure details
+
+Deploy the server that advertises `supportsFinalAnswerFailure` before enabling
+a Manager image that uses it. The Manager retains the ordinary `final-answer`
+stage with an older server. Receipts with and without the optional detail
+remain readable by the new server. To roll the server back, drain running
+implementation tasks first so a task that saw the capability cannot send the
+new field after rollback. The change requires a Manager image update.
+
 ### Verify the Session image for turn selection
 
 The ordinary Session role needs no additional setting. To check a candidate for

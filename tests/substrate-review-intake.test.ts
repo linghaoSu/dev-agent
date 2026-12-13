@@ -190,6 +190,35 @@ describe("authenticated Substrate review intake", () => {
     } finally { await app.close(); }
   });
 
+  it("advertises and accepts only fixed final-answer failure details for implementation receipts", async () => {
+    const app = Fastify();
+    const staged = { runId: "review-run", actorUid: identity.uid, baseSha: targetSha, targetBranch: "main", targetSha,
+      issueIid: 7, outputKind: "approved-issue-implementation" as const, prompt: "Synthetic implementation",
+      repositoryUrl: "https://git.example.test/group/project.git" };
+    const recordResult = vi.fn(async (): Promise<"accepted"> => "accepted");
+    registerSubstrateReviewIntake(app, { input: async () => staged, bindManagerKey: async () => "missing", recordResult },
+      substrateActorVerifier(issuer, async () => signing.publicKey));
+    try {
+      const headers = { authorization: `Bearer ${await token()}`,
+        "content-type": "application/json", "x-dev-agent-manager-signature": "fixture-signature" };
+      const response = await app.inject({ method: "GET", url: `${runPath}/input`, headers });
+      expect(response.json()).toEqual({ ...staged, supportsFailureStage: true, supportsFinalAnswerFailure: true });
+      const put = (payload: object) => app.inject({ method: "PUT", url: `${runPath}/result`, headers, payload });
+      const failure = { targetSha, status: "failed", stage: "final-answer" } as const;
+      expect((await put(failure)).statusCode).toBe(204);
+      const scoped = { ...failure, finalAnswerFailure: "declined" } as const;
+      expect((await put(scoped)).statusCode).toBe(204);
+      expect(recordResult).toHaveBeenLastCalledWith("review-run", identity, scoped, expect.anything());
+      for (const invalid of [
+        { ...scoped, finalAnswerFailure: "synthetic answer body" },
+        { ...scoped, stage: "model" },
+        { ...scoped, exitCode: 2 },
+        { ...scoped, status: "completed", review: { comments: [] } },
+      ]) expect((await put(invalid)).statusCode).toBe(400);
+      expect(recordResult).toHaveBeenCalledTimes(2);
+    } finally { await app.close(); }
+  });
+
   it("keeps candidate bytes and the Manager signature bound to the authenticated run", async () => {
     const app = Fastify();
     const recordGitCandidate = vi.fn(async (): Promise<"accepted"> => "accepted");

@@ -107,6 +107,13 @@ const reviewInput = z.object({
 const nativeUsage = z.object({ input_tokens: z.number().int().nonnegative(), cached_input_tokens: z.number().int().nonnegative(),
   output_tokens: z.number().int().nonnegative() }).strict().optional();
 
+export function isImplementationOutputKind(kind: string | null | undefined): boolean {
+  return kind === "approved-mr-implementation" || kind === "approved-issue-implementation"
+    || kind === "direct-mr-implementation" || kind === "direct-issue-implementation";
+}
+
+const finalAnswerFailure = z.enum(["missing", "unreadable", "declined", "unexpected-format"]);
+
 export const substrateReviewResult = z.discriminatedUnion("status", [
   z.object({ targetSha: sha, status: z.literal("completed"), activity: reviewActivity.optional(), review: z.object({
     changeSummary: text.optional(),
@@ -132,8 +139,11 @@ export const substrateReviewResult = z.discriminatedUnion("status", [
   z.object({ targetSha: sha, status: z.literal("profile-harvest"), draft: z.string().trim().min(1).max(512 * 1024), usage: nativeUsage }).strict(),
   z.object({ targetSha: sha, status: z.literal("profile-draft"), draft: z.string().trim().min(1).max(512 * 1024) }).strict(),
   z.object({ targetSha: sha, status: z.literal("failed"), activity: reviewActivity.optional(), exitCode: z.number().int().min(1).max(255).optional(),
-    stage: z.enum(["checkout", "runner-start", "runner-receipt", "process", "model", "final-answer", "review-json", "review-schema", "candidate", "browser-start", "browser-artifacts"]).optional() }).strict(),
-]);
+    stage: z.enum(["checkout", "runner-start", "runner-receipt", "process", "model", "final-answer", "review-json", "review-schema", "candidate", "browser-start", "browser-artifacts"]).optional(),
+    finalAnswerFailure: finalAnswerFailure.optional() }).strict(),
+]).refine(result => result.status !== "failed" || !result.finalAnswerFailure
+  || (result.stage === "final-answer" && result.exitCode === undefined),
+"Final answer failure detail requires a successful Runner exit and the final-answer stage");
 
 const candidateCommit = z.string().regex(/^[a-f0-9]{40}$/);
 const bundleLimit = 8 * 1024 * 1024;
@@ -512,9 +522,9 @@ export class SubstrateReviewReceipts {
       `);
       if (!row) return "missing";
       if (!row.managerKey || !verifyManagerProof(row.managerKey, runId, actor.uid, proof)) return "unverified";
-      if (row.gitCandidate || (result.status !== "failed" && (row.outputKind === "rebase"
-        || row.outputKind === "direct-mr-implementation" || row.outputKind === "direct-issue-implementation"
-        || row.outputKind === "approved-mr-implementation" || row.outputKind === "approved-issue-implementation"))) return "conflict";
+      const implementation = isImplementationOutputKind(row.outputKind);
+      if (row.gitCandidate || (result.status !== "failed" && (row.outputKind === "rebase" || implementation))) return "conflict";
+      if (result.status === "failed" && result.finalAnswerFailure && !implementation) return "conflict";
       if (result.status !== "failed" && (row.trigger === "PROFILE_HARVEST") !== (result.status === "profile-harvest")) return "conflict";
       if (result.status !== "failed" && (row.trigger === "PROFILE_CHANGE_NOTICE") !== (result.status === "profile-draft")) return "conflict";
       if (result.status !== "failed" && (result.status === "view-round-completed") !== (row.outputKind === "view-round")) return "conflict";
@@ -728,7 +738,14 @@ export function substrateFailureMessage(result: Extract<SubstrateReviewResult, {
     process: "运行 Agent 进程", model: "调用模型", "final-answer": "读取最终答复",
     "review-json": "解析评审 JSON 数据", "review-schema": "校验评审结果格式", candidate: "生成或校验候选提交",
   };
+  const finalAnswerFailures = {
+    missing: "未提供最终答复",
+    unreadable: "无法读取最终答复",
+    declined: "Agent 报告未能安全完成实施",
+    "unexpected-format": "最终答复缺少约定的完成标记",
+  };
   const stage = result.stage ? stages[result.stage] : undefined;
-  const reason = stage ? `Substrate 在${stage}时失败` : "Substrate 任务失败，未记录失败阶段";
+  const reason = result.finalAnswerFailure ? `Substrate 实施失败（${finalAnswerFailures[result.finalAnswerFailure]}）`
+    : stage ? `Substrate 在${stage}时失败` : "Substrate 任务失败，未记录失败阶段";
   return result.exitCode === undefined ? reason : `${reason}（Runner 退出码 ${result.exitCode}）`;
 }
