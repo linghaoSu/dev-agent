@@ -43,6 +43,10 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
     const taskId = (request.params as { taskId: string }).taskId;
     const task = await taskForUser(request, reply, taskId, REPORTER_ACCESS);
     if (!task) return reply;
+    // Check before reading files: if the upload finishes between these two reads,
+    // another detail poll is harmless. The reverse order could miss the final video.
+    const browserRecordingPending = task.status === "CANCELLED" && task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION"
+      && isPinnedSubstrateReview(task) && await store.isBrowserRecordingPending?.(taskId);
     const logs = await store.getLogs(taskId);
     const previousTaskId = runnerContextReuseFromPayload(task.payload)?.previous?.taskId;
     const baselineLogs = previousTaskId ? await store.getLogs(previousTaskId) : [];
@@ -75,6 +79,7 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
         browserArtifacts,
         (relativePath) => browserArtifactUrl(taskId, relativePath),
       ),
+      ...(browserRecordingPending && { browserRecordingPending: true }),
       browserPreviewUrl: preview,
       ...(playwrightPreview ? { browserPreviewStatus: "ready" } : {}),
       auditEvents: (await store.listAuditEvents({ taskId }))

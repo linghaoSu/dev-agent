@@ -2578,6 +2578,7 @@ export interface TaskQueueStore {
   listTaskGroupTasks(groupKey: string): Promise<Task[]>;
   listTasksAwaitingActorOAuth(gitlabUserId: number): Promise<Task[]>;
   getTask(id: string): Promise<Task | undefined>;
+  isBrowserRecordingPending?(taskId: string): Promise<boolean>;
   /** Tasks with these ids, in no particular order; unknown ids are skipped. */
   listTasksByIds(ids: readonly string[]): Promise<Task[]>;
   updateTask(id: string, patch: UpdateTaskPatch): Promise<Task>;

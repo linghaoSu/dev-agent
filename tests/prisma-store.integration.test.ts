@@ -1449,6 +1449,7 @@ describePrisma("Substrate approved Issue implementation stage", () => {
       expect(cancelled?.status).toBe("CANCELLED");
       expect(cancelled?.runOwner).toBeUndefined();
       expect(cancelled?.runClaimUntil).toBeUndefined();
+      expect(await tasks.isBrowserRecordingPending(task.id)).toBe(mode === "cancelled" || mode === "expired");
       const cleanup = vi.fn(async () => undefined);
       const sweep = () => createSubstrateActorSweep(db, { cleanup }, "ci", vi.fn())(new AbortController().signal);
       if (mode === "not-started" || mode === "changed-owner") {
@@ -1482,6 +1483,7 @@ describePrisma("Substrate approved Issue implementation stage", () => {
       }
       expect((await pulse()).statusCode).toBe(404);
       expect(await receipts.authorizeBrowserRecording(task.id, actor)).toBeUndefined();
+      expect(await tasks.isBrowserRecordingPending(task.id)).toBe(false);
       // Recover after restart without relying on the minute sweep or the old browser setting.
       const restarted = createSubstrateActorReaper(db, { cleanup }, "ci", vi.fn());
       restarted.watchSeals();

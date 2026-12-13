@@ -122,6 +122,16 @@ describe("task-bound read-only Playwright preview", () => {
     await store.updateTask(task.id, { status: "CANCELLED" });
     expect((await get(image)).statusCode).toBe(404);
     expect((await get(detail)).json().browserPreviewUrl).toBeUndefined();
+    const pending = vi.fn(async (_id: string) => true);
+    Object.assign(store, { isBrowserRecordingPending: pending });
+    access.mockResolvedValue(false);
+    expect((await get(detail)).statusCode).toBe(404);
+    expect(pending).not.toHaveBeenCalled();
+    access.mockResolvedValue(true);
+    expect((await get(detail)).json().browserRecordingPending).toBe(true);
+    expect(pending).toHaveBeenCalledWith(task.id);
+    pending.mockResolvedValue(false);
+    expect((await get(detail)).json()).not.toHaveProperty("browserRecordingPending");
   });
 
   it("checks OAuth before task lookup and gives anonymous navigation only a login redirect", async () => {
