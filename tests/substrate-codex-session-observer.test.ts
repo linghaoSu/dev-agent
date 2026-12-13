@@ -220,9 +220,9 @@ describe("explicit selection of the latest completed Session turn", () => {
     expect(requests).toEqual([]);
   });
 
-  it.each(["aborted", "disconnect", "next input", "switch root", "failed", "oversized", "trailing turn"])(
+  it.each(["aborted", "disconnect", "next input", "switch root", "RPC error", "oversized", "trailing turn"])(
     "drops the entire projection on %s and keeps late RPC text out of WebTTY", async change => {
-      const { observer, complete, start, reply } = fixture();
+      const { observer, requests, complete, start, reply } = fixture();
       start();
       complete();
       const controller = new AbortController();
@@ -231,8 +231,11 @@ describe("explicit selection of the latest completed Session turn", () => {
       if (change === "disconnect") observer.disconnect();
       if (change === "next input") observer.tuiFrame({ id: 4, method: "turn/start", params: { threadId: root } });
       if (change === "switch root") observer.tuiFrame({ id: 4, method: "thread/start", params: { cwd: workspace } });
-      reply(change === "failed" ? [{ ...turn, status: "failed" }]
-        : change === "oversized" ? [{ ...turn, items: turn.items.map(item => item.id === "a" ? { ...item, text: "x".repeat(16_385) } : item) }]
+      if (change === "RPC error") {
+        expect(observer.nativeFrame({ id: requests[0].id, error: { code: -32603, message: "unavailable" } })).toBe(false);
+      }
+      // A late success cannot replace an error or invalidated selection.
+      reply(change === "oversized" ? [{ ...turn, items: turn.items.map(item => item.id === "a" ? { ...item, text: "x".repeat(16_385) } : item) }]
         : change === "trailing turn" ? [turn, turn] : [turn]);
       expect(await selected).toBeUndefined();
     });
