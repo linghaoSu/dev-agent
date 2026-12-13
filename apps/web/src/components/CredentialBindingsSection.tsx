@@ -72,6 +72,16 @@ function optionText(binding: CredentialBinding, currentUserId?: number): string 
   return `${binding.label} · ${mine} · ${methodText(binding.method)}`;
 }
 
+type DeploymentClear = { runner: RunnerAgent; rows: CredentialBinding[] };
+
+function sharedRoute(row: CredentialBinding) {
+  return !row.runnerAgent && row.method === "copilot";
+}
+
+function deploymentRows(rows: CredentialBinding[], runner: RunnerAgent) {
+  return rows.filter(row => row.targetKind === "system" && row.targetRef === undefined && bindingMatchesRunner(row, runner));
+}
+
 /** Fixed runner routes shared by project, group and system scopes. */
 export function CredentialBindingsSection({
   target,
@@ -114,6 +124,9 @@ export function CredentialBindingsSection({
   const [success, setSuccess] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const unbindTrigger = useRef<HTMLButtonElement | null>(null);
+  const [clearing, setClearing] = useState<DeploymentClear | null>(null);
+  const [clearError, setClearError] = useState<string | null>(null);
+  const clearTrigger = useRef<HTMLSelectElement | null>(null);
   const [confirming, setConfirming] = useState<CredentialBinding | null>(null);
   const [mapping, setMapping] = useState<{ binding: CredentialBinding; prioritizeAfterSave: boolean } | null>(null);
   const [canUnbindOthers, setCanUnbindOthers] = useState(initialCanUnbindOthers);
@@ -126,7 +139,7 @@ export function CredentialBindingsSection({
     const seq = ++requestSeq.current;
     setBindingsLoading(true);
     setError(null);
-    setCanUnbindOthers(target.kind === "system");
+    setCanUnbindOthers(false);
     void Promise.allSettled([fetchCredentialBindings(target), fetchMyCredentials()]).then(([list, mine]) => {
       if (seq !== requestSeq.current) return;
       setBindingsLoading(false);
@@ -153,8 +166,71 @@ export function CredentialBindingsSection({
 
   useEffect(() => load(), [load, refreshToken]);
 
-  const selectCredential = async (runner: RunnerAgent, value: string) => {
-    if (!value) return;
+  const clearDeployment = async ({ runner, rows }: DeploymentClear) => {
+    if (target.kind !== "system" || busy || !canUnbindOthers || bindingsLoading || bindingsError) return;
+    setBusy(true);
+    let removed = 0;
+    let failure = "";
+    try {
+      const fresh = await fetchCredentialBindings(target);
+      const latest = deploymentRows(fresh.bindings, runner);
+      if (!fresh.canUnbindOthers || latest.length !== rows.length || rows.some(row =>
+        !row.revision || sharedRoute(row) || !latest.some(item => item.id === row.id && item.revision === row.revision &&
+          item.label === row.label && item.ownerGitlabUserId === row.ownerGitlabUserId && !sharedRoute(item)))) {
+        throw new Error("绑定已变化，请核对后重试");
+      }
+      // Remove fallbacks before the current winner so a partial failure cannot promote an older credential.
+      const current = selectedRunnerBinding(latest, runner);
+      for (const row of [...rows.filter(item => item.id !== current?.id), ...(current ? [current] : [])]) {
+        await deleteCredentialBinding(target, row.id, row.revision);
+        removed++;
+      }
+    } catch (caught) {
+      failure = bindingErrorMessage(caught);
+    }
+    // A lost response may still have committed. Never infer success from the local selection.
+    ++requestSeq.current;
+    try {
+      const fresh = await fetchCredentialBindings(target);
+      setBindings(fresh.bindings);
+      setCanUnbindOthers(fresh.canUnbindOthers);
+      setBindingsError(null);
+      const remaining = deploymentRows(fresh.bindings, runner);
+      if (failure || remaining.length) {
+        setClearError([failure || "绑定已变化", `已确认解绑 ${removed}/${rows.length} 份`,
+          remaining.length ? "当前仍绑定：" + remaining.map(item => item.label).join("、") : "当前已无绑定"].join("。"));
+      } else {
+        setSuccess(`${labelForAgent(runner)} 部署级路由已清除`);
+      }
+    } catch (caught) {
+      setBindingsError(bindingErrorMessage(caught));
+      setCanUnbindOthers(false);
+      setClearError(`${failure} 已确认解绑 ${removed}/${rows.length} 份，无法确认最终状态，请重试读取。`);
+    } finally {
+      setBindingsLoading(false);
+      setBusy(false);
+      setClearing(null);
+      if (removed) onChanged?.();
+    }
+  };
+
+  const selectCredential = async (runner: RunnerAgent, select: HTMLSelectElement) => {
+    const value = select.value;
+    setClearError(null);
+    if (!value) {
+      if (target.kind !== "system" || !canUnbindOthers || busy || bindingsLoading || bindingsError) return;
+      const rows = deploymentRows(bindings, runner);
+      if (!rows.length) return;
+      setSuccess(null);
+      setError(null);
+      if (rows.some(sharedRoute)) {
+        setClearError("旧版 Copilot 绑定由 Codex 和 Claude Code 共用。请在对应行逐条检查并处理共享绑定后再试。");
+        return;
+      }
+      clearTrigger.current = select;
+      setClearing({ runner, rows });
+      return;
+    }
     setBusy(true);
     setError(null);
     setSuccess(null);
@@ -193,6 +269,7 @@ export function CredentialBindingsSection({
   const unbind = async (binding: CredentialBinding) => {
     setBusy(true);
     setError(null);
+    setClearError(null);
     setSuccess(null);
     try {
       await deleteCredentialBinding(target, binding.id);
@@ -244,6 +321,8 @@ export function CredentialBindingsSection({
         {(onlyRunner ? [onlyRunner] : RUNNER_AGENTS).map((runner) => {
           const runnerBindings = bindings.filter((binding) => bindingMatchesRunner(binding, runner));
           const current = selectedRunnerBinding(bindings, runner);
+          const deployment = target.kind === "system";
+          const inactive = deployment && runnerBindings.length > 0 && !current;
           const boundIds = new Set(runnerBindings.map((binding) => binding.credentialId));
           const candidates = credentials.filter((credential) =>
             credential.disabledReason === undefined &&
@@ -264,17 +343,18 @@ export function CredentialBindingsSection({
                       aria-label={`${labelForAgent(runner)} 使用的凭证`}
                       data-testid={`runner-credential-${runner}`}
                       disabled={busy}
-                      onChange={(event) => void selectCredential(runner, event.currentTarget.value)}
-                      value={current ? `binding:${current.id}` : ""}
+                      onChange={(event) => void selectCredential(runner, event.currentTarget)}
+                      value={current ? `binding:${current.id}` : inactive ? "inactive" : ""}
                     >
-                      <option value="">未选择凭证</option>
+                      {inactive && <option disabled value="inactive">暂无可用凭证</option>}
+                      <option value="" disabled={deployment && !canUnbindOthers}>{deployment ? "不设置" : "未选择凭证"}</option>
                       {runnerBindings.map((binding) => (
                         <option
                           disabled={binding.disabledReason !== undefined}
                           key={binding.id}
                           value={`binding:${binding.id}`}
                         >
-                          {optionText(binding, currentUserId)}{binding.disabledReason ? " · 已失效" : ""}
+                          {optionText(binding, currentUserId)}{deployment && sharedRoute(binding) ? " · Codex、Claude Code 共用" : ""}{binding.disabledReason ? " · 已失效" : ""}
                         </option>
                       ))}
                       {candidates.map((credential) => (
@@ -376,6 +456,18 @@ export function CredentialBindingsSection({
       {error && error !== credentialsError ? <InlineNotice title="操作失败" tone="error">{error}</InlineNotice> : null}
       {success && !bindingsLoading && !bindingsError ? <InlineNotice tone="success">{success}</InlineNotice> : null}
 
+      {clearError && <InlineNotice title="部署级路由" tone="error">{clearError}</InlineNotice>}
+      {clearing ? (
+        <UnbindConfirmDialog
+          deployment={clearing}
+          busy={busy}
+          onCancel={() => {
+            setClearing(null);
+            requestAnimationFrame(() => clearTrigger.current?.focus({ preventScroll: true }));
+          }}
+          onConfirm={() => void clearDeployment(clearing)}
+        />
+      ) : null}
       {confirming ? (
         <UnbindConfirmDialog
           binding={confirming}
@@ -601,15 +693,18 @@ function ModelMappingDialog({
 
 function UnbindConfirmDialog({
   binding,
+  deployment,
   busy,
   onCancel,
   onConfirm,
 }: {
-  binding: CredentialBinding;
+  binding?: CredentialBinding;
+  deployment?: DeploymentClear;
   busy: boolean;
   onCancel: () => void;
   onConfirm: () => void;
 }) {
+  const title = deployment ? `清除 ${labelForAgent(deployment.runner)} 的部署级路由？` : `解绑「${binding?.label}」？`;
   const dialogRef = useRef<HTMLDialogElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
 
@@ -623,21 +718,30 @@ function UnbindConfirmDialog({
 
   return (
     <dialog
-      aria-label={`解绑「${binding.label}」？`}
+      aria-label={title}
       className="skill-dialog auth-confirm"
-      onCancel={onCancel}
+      onCancel={event => cancelModelMapping(event, busy, onCancel)}
       ref={dialogRef}
     >
       <div className="skill-dialog-inner">
         <header className="skill-dialog-head">
-          <span className="skill-dialog-title"><strong>解绑「{binding.label}」？</strong></span>
+          <span className="skill-dialog-title"><strong>{title}</strong></span>
         </header>
         <div className="skill-dialog-body">
-          <p>会立即停止使用该凭证的保留容器并取消相关运行中任务；后续新任务改用下一份可用凭证。</p>
+          {deployment ? <>
+            <p>选择「不设置」将解绑以下 {deployment.rows.length} 份部署级凭证：</p>
+            <ul>{deployment.rows.map(row => <li key={row.id}>
+              {optionText(row)}{row.disabledReason ? " · 已失效" : bindingNeedsModelMapping(row) ? " · 需模型映射" : ""}
+            </li>)}</ul>
+            <p>后续任务不再使用该 Runner 的部署级兜底。不会删除凭证，也不更改其他 Runner、项目或群组的绑定。解绑会停止使用这些凭证的保留容器并取消相关运行中任务，包括其他范围共用这些凭证的任务。</p>
+          </> : <>
+            {binding && sharedRoute(binding) && <p>这是 Codex 和 Claude Code 共用的绑定，解绑会同时影响两个 Runner。</p>}
+            <p>会立即停止使用该凭证的保留容器并取消相关运行中任务；后续新任务改用下一份可用凭证。</p>
+          </>}
         </div>
         <footer className="skill-dialog-foot auth-confirm-foot">
           <button className="btn" disabled={busy} onClick={onCancel} ref={cancelRef} type="button">取消</button>
-          <button className="btn btn-danger" disabled={busy} onClick={onConfirm} type="button">确认解绑</button>
+          <button className="btn btn-danger" disabled={busy} onClick={onConfirm} type="button">{deployment ? "确认清除" : "确认解绑"}</button>
         </footer>
       </div>
     </dialog>

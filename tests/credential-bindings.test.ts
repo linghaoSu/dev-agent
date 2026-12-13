@@ -575,6 +575,25 @@ describe("credential binding API", () => {
     expect(groupAccessLevel).toHaveBeenCalled();
   });
 
+  it("checks the deployment binding revision before deleting and keeps the credential", async () => {
+    const { app, store, headers } = await bindingApp({ overrides: MANAGER_CONFIG });
+    const credential = await seedCredential(store);
+    const url = "/api/system/credential-bindings";
+    const binding = await store.createCredentialBinding({
+      credentialId: credential.id, targetKind: "system", boundByUserId: SIGNED_IN_USER_ID, runnerAgent: "codex",
+    });
+    const snapshot = async () => (await app.inject({ method: "GET", url, headers })).json().bindings[0].revision;
+    const remove = (revision: string) => app.inject({ method: "DELETE", url: url + "/" + binding.id,
+      headers: { ...headers, "if-match": JSON.stringify(revision) } });
+    const initial = await snapshot();
+    expect(initial).toMatch(/^[a-f0-9]{64}$/);
+    await store.prioritizeCredentialBinding(binding.id, "2099-01-01T00:00:00Z");
+    expect((await remove(initial)).statusCode).toBe(412);
+    expect(await store.getCredentialBinding(binding.id)).toBeDefined();
+    expect((await remove(await snapshot())).statusCode).toBe(204);
+    expect(await store.getCredential(credential.id)).toBeDefined();
+  });
+
   it("gates the system scope on the agent auth manager allowlist", async () => {
     const denied = await bindingApp({ overrides: { agentAuthManagerUsers: ["bob"] } });
     expect((await denied.app.inject({ method: "GET", url: "/api/system/credential-bindings", headers: denied.headers })).statusCode).toBe(403);

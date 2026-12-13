@@ -2374,7 +2374,7 @@ export interface AgentCredentialStore {
     modelMapping: Record<string, string>,
     expected?: { modelMapping?: Record<string, string> },
   ): Promise<CredentialBindingRecord | undefined>;
-  deleteCredentialBinding(id: string): Promise<boolean>;
+  deleteCredentialBinding(id: string, expected?: CredentialBindingRecord): Promise<boolean>;
   listCredentialBindingsByCredential(credentialId: string): Promise<CredentialBindingRecord[]>;
   listCredentialBindingsByTarget(
     targetKind: CredentialTargetKind,
@@ -4133,7 +4133,8 @@ export class InMemoryStore implements TaskStore {
     return cloneCredentialBinding(next);
   }
 
-  async deleteCredentialBinding(id: string): Promise<boolean> {
+  async deleteCredentialBinding(id: string, expected?: CredentialBindingRecord): Promise<boolean> {
+    if (expected && !isDeepStrictEqual(this.credentialBindings.get(id), expected)) return false;
     return this.credentialBindings.delete(id);
   }
 

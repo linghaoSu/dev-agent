@@ -4948,6 +4948,22 @@ export function defineTaskStoreContract({
         });
       });
 
+      it("does not remove a deployment binding reprioritized or remapped after confirmation", async () => {
+        await withStore(createStore, async (store) => {
+          const credential = await store.createCredential(credentialInput({ id: "cred-unset" }));
+          const initial = await store.createCredentialBinding({
+            ...bindingInput({ credentialId: credential.id, targetKind: "system" }), runnerAgent: "codex",
+          });
+          const current = await store.prioritizeCredentialBinding(initial.id, "2099-01-01T00:00:00.000Z");
+          expect(current).toBeDefined();
+          expect(await store.deleteCredentialBinding(initial.id, initial)).toBe(false);
+          const updated = await store.updateCredentialBindingModelMapping(initial.id, { model: "example" });
+          expect(updated).toBeDefined();
+          expect(await store.deleteCredentialBinding(initial.id, current!)).toBe(false);
+          expect(await store.deleteCredentialBinding(initial.id, updated!)).toBe(true);
+        });
+      });
+
       it("deletes a binding without touching its credential", async () => {
         await withStore(createStore, async (store) => {
           const credential = await store.createCredential(credentialInput({ id: "cred-unbind" }));

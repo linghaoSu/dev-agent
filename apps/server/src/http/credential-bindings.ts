@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
 import type { GitLabProject } from "@ci-agent/gitlab";
@@ -76,7 +77,15 @@ export interface CredentialBindingRoutesDeps {
   onCredentialBindingRemoved?: CredentialBindingRemovedHook;
 }
 
+function bindingRevision(binding: CredentialBindingRecord): string {
+  return createHash("sha256").update(JSON.stringify([
+    binding.id, binding.credentialId, binding.runnerAgent, binding.boundAt,
+    Object.entries(binding.modelMapping ?? {}).sort(),
+  ])).digest("hex");
+}
+
 export interface CredentialBindingView {
+  revision?: string;
   id: string;
   credentialId: string;
   label: string;
@@ -299,7 +308,12 @@ export function registerCredentialBindingRoutes(
     if (binding.boundByUserId !== user.id && !canUnbindOthers) {
       throw new BindingRouteError(403, "只能解绑自己的绑定", "not_binding_owner");
     }
-    if (!await store.deleteCredentialBinding(bindingId)) {
+    const match = target.targetKind === "system" ? request.headers["if-match"] : undefined;
+    if (match !== undefined) {
+      if (match !== `"${bindingRevision(binding)}"` || !await store.deleteCredentialBinding(bindingId, binding)) {
+        throw new BindingRouteError(412, "绑定已变化，请核对后重试", "binding_changed");
+      }
+    } else if (!await store.deleteCredentialBinding(bindingId)) {
       throw new BindingRouteError(404, "绑定不存在", "binding_not_found");
     }
     await audit(deps, request, user, "credential_unbind", target, binding);
@@ -519,6 +533,7 @@ function toBindingView(binding: CredentialBindingWithCredential, effectiveForAge
       : undefined;
   return {
     id: binding.id,
+    ...(binding.targetKind === "system" ? { revision: bindingRevision(binding) } : {}),
     credentialId: binding.credentialId,
     label: credential.label,
     ownerUsername: credential.ownerUsername,
