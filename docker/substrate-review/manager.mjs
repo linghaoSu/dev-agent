@@ -9,6 +9,8 @@ import { actorOrigin, checkoutReceipt, runnerFailureStage, validViewRound, disco
 
 let runnerVerified = false;
 let finalAnswerFailure;
+let finalAnswerDeclineReason;
+const issueDeclineReasons = new Set(["implementation-incomplete", "verification-failed", "verification-unavailable", "unsafe-or-unclear"]);
 const controller = new AbortController();
 for (const name of ["SIGTERM", "SIGINT"]) process.once(name, () => controller.abort());
 const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30 * 60_000)]);
@@ -276,13 +278,23 @@ async function runReview(input, token, browserHandoff, execution = signal) {
   if (implementationInput(input)) {
     let answer;
     try {
-      answer = (await readSmall(`${output}/answer/final.txt`, 128 * 1024)).trim();
+      answer = await readSmall(`${output}/answer/final.txt`, 128 * 1024);
     } catch (error) {
       finalAnswerFailure = error.code === "ENOENT" ? "missing" : "unreadable";
       throw error;
     }
-    if (!answer.startsWith("实施候选已准备:")) {
-      finalAnswerFailure = !answer ? "missing" : /^无法安全修复[:：]/.test(answer) ? "declined" : "unexpected-format";
+    const text = answer.trim();
+    if (!text.startsWith("实施候选已准备:")) {
+      finalAnswerFailure = !text ? "missing" : /^无法安全修复[:：]/.test(text) ? "declined" : "unexpected-format";
+      if (finalAnswerFailure === "declined" && input.outputKind === "approved-issue-implementation" &&
+        input.finalAnswerDeclineReasonVersion === 1) {
+        const [first, second] = answer.split(/\r?\n/, 2);
+        const prefix = "实施诊断: ";
+        if (first === "无法安全修复:" && second?.startsWith(prefix)) {
+          const reason = second.slice(prefix.length);
+          if (issueDeclineReasons.has(reason)) finalAnswerDeclineReason = reason;
+        }
+      }
       return { targetSha, status: "failed" };
     }
     stage = "candidate";
@@ -448,6 +460,7 @@ async function publishResult(runPath, key, input, result, cancellation, rebase, 
       result.stage = stage;
       if (input.supportsFinalAnswerFailure === true && stage === "final-answer" && finalAnswerFailure) {
         result.finalAnswerFailure = finalAnswerFailure;
+        if (finalAnswerDeclineReason) result.declineReason = finalAnswerDeclineReason;
       }
     }
   }

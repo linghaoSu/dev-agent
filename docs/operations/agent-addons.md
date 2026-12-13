@@ -245,6 +245,12 @@ remain readable by the new server. To roll the server back, drain running
 implementation tasks first so a task that saw the capability cannot send the
 new field after rollback. The change requires a Manager image update.
 
+For approved Issue implementations, `finalAnswerDeclineReasonVersion: 1`
+enables one optional fixed reason in the signed refusal. Enable the server
+before updating the Manager and drain already-running implementations before
+rolling back the server. The application records the first accepted reason in
+the task run trace and keeps the stored result in its existing format.
+
 ### Verify the Session image for turn selection
 
 The ordinary Session role needs no additional setting. To check a candidate for

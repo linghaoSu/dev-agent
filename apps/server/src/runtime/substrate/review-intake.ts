@@ -120,6 +120,7 @@ export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pi
       if (!input) return reply.code(404).send();
       return reply.header("cache-control", "no-store").send({ ...input, supportsFailureStage: true,
         ...(isImplementationOutputKind(input.outputKind) && { supportsFinalAnswerFailure: true }),
+        ...(input.outputKind === "approved-issue-implementation" && { finalAnswerDeclineReasonVersion: 1 }),
         ...(authorizeRecording && input.browserArtifactsVersion === 1 && {
           ...(receipts.browserSeal && input.outputKind === "approved-issue-implementation" && { supportsBrowserSeal: true }),
           supportsBrowserRecording: true, supportsBrowserOperationScreenshots: true, supportsBrowserTestResources: true,
