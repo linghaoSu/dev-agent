@@ -13,6 +13,7 @@ import { renderSkillPrompt } from "@ci-agent/runner";
 import { renderRunnerContextReuse, type ResolvedRunnerContextReuse } from "./context-reuse.ts";
 import {
   APPROVED_PLAN_RESULT_CONTRACT,
+  NATIVE_IMPLEMENTATION_RESULT_CONTRACT,
   CONTRACT_PRECEDENCE,
   AUTO_FIX_RESULT_CONTRACT,
   CI_REBASE_PUSH_PERMISSION,
@@ -746,7 +747,7 @@ function buildPromptInternal(
         + "CI Agent rechecks the live branch before publishing your working tree changes.",
       )] : [commitRules()]),
       resultContract(options.nativeApprovedPlanMarkdown
-        ? "Start the final response with `实施候选已准备:` only when the working-tree changes are complete, or `无法安全修复:` when you could not complete the approved plan."
+        ? NATIVE_IMPLEMENTATION_RESULT_CONTRACT
         : APPROVED_PLAN_RESULT_CONTRACT),
       contractPrecedence,
     ].join("\n\n"));
@@ -817,16 +818,11 @@ function buildPromptInternal(
         ? track("approved-plan-source", options.nativeApprovedPlanMarkdown)
         : track("approved-plan", renderApprovedPlan(task, options.approvedIssuePlanFile)),
       issueContext(),
-      ...(options.nativeApprovedPlanMarkdown ? [resultContract(
-        "Start the final response with `实施候选已准备:` only when the working-tree changes are complete, or `无法安全修复:` when you could not complete the approved plan.",
-      )] : []),
+      ...(options.nativeApprovedPlanMarkdown ? [resultContract(NATIVE_IMPLEMENTATION_RESULT_CONTRACT)] : []),
       contractPrecedence,
     ].join("\n\n"));
   }
 
-  const directContract = () => resultContract(
-    "Start the final response with `实施候选已准备:` only when working-tree changes are complete, otherwise start with `无法安全修复:`.",
-  );
   if (task.trigger === "ISSUE_PLANNED_IMPLEMENTATION") {
     return result([
       header,
@@ -843,7 +839,7 @@ function buildPromptInternal(
       statement("Modify files as needed and run focused verification. Do not commit or push; the CI Agent server will create the branch, commit with a commitlint-compatible Conventional Commit message, push, and open a Draft MR after you finish."),
       track("issue-automation", renderIssueAutomation(task)),
       issueContext(),
-      ...(options.nativeDirectWrite ? [directContract()] : []),
+      ...(options.nativeDirectWrite ? [resultContract(NATIVE_IMPLEMENTATION_RESULT_CONTRACT)] : []),
       contractPrecedence,
     ].join("\n\n"));
   }
@@ -862,7 +858,7 @@ function buildPromptInternal(
       ...slotMethodology("fix-methodology", fixMethodology()),
       ...projectProfile(),
       mergeRequestContext(),
-      options.nativeDirectWrite ? directContract() : commitRules(),
+      options.nativeDirectWrite ? resultContract(NATIVE_IMPLEMENTATION_RESULT_CONTRACT) : commitRules(),
       contractPrecedence,
     ].join("\n\n"));
   }
@@ -880,7 +876,7 @@ function buildPromptInternal(
       ...routedSkillBlock(),
       ...slotMethodology("fix-methodology", fixMethodology()),
       ...projectProfile(),
-      options.nativeDirectWrite ? directContract() : commitRules(),
+      options.nativeDirectWrite ? resultContract(NATIVE_IMPLEMENTATION_RESULT_CONTRACT) : commitRules(),
       contractPrecedence,
     ].join("\n\n"));
   }

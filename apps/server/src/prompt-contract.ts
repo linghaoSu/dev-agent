@@ -167,6 +167,15 @@ export const AUTO_FIX_RESULT_CONTRACT =
   "Final response result contract: start with `已修复:` when you handled, committed, and pushed the fix; start with `拒绝修复:` or `无法安全修复:` when a requested change cannot be handled safely, and explain the reason in Chinese without inventing changes."
   + STRUCTURED_RESULT_SUFFIX;
 
+export const NATIVE_IMPLEMENTATION_RESULT_CONTRACT = [
+  "Begin your final answer with exactly one plain-text line below, including the ASCII colon. No heading, backticks, bullet or other Markdown.",
+  "Only when the requested changes are complete in the working tree and required verification succeeded, use this first line:",
+  "实施候选已准备:",
+  "If the work is incomplete or unsafe, or required verification failed or could not run, use this first line:",
+  "无法安全修复:",
+  "On subsequent lines, summarize the actual changes, checks and any limitations or blockers. The server handles publication. Do not commit or push.",
+].join("\n");
+
 export const APPROVED_PLAN_RESULT_CONTRACT =
   "Final response result contract: start with `已修复:` when you handled, committed, and pushed the approved plan; start with `拒绝修复:` or `无法安全修复:` when the approved plan cannot be handled safely, and explain the reason in Chinese without inventing changes."
   + STRUCTURED_RESULT_SUFFIX;
