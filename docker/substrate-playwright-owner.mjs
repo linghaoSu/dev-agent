@@ -45,6 +45,13 @@ function markRecording(status) {
   return writeFile(artifactRoot + "/.recording-" + status, "", { flag: "wx", mode: 0o640 });
 }
 
+async function markRecordingStarted() {
+  try { await markRecording("started"); }
+  catch (error) {
+    if (error.code !== "EEXIST") console.error("Native browser recording start could not be reported");
+  }
+}
+
 let browser, ownsReady = false, finalizationRequested = false;
 const previewController = new AbortController();
 let preview;
@@ -70,6 +77,7 @@ try {
     permittedOrigins: [origin.origin],
     chromiumSandbox: true,
     recordVideo: finalize ? "on-demand" : false,
+    ...(finalize && { onRecordingStarted: markRecordingStarted }),
     protectedScreenshotOrigin: origin.origin,
     testResources: true,
     signal: controller.signal,

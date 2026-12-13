@@ -14,7 +14,8 @@ import { startPlaywrightTaskSupervisor } from "/opt/ci-agent/playwright-task-sup
 const root = "/run/ci-agent-browser-artifacts";
 const output = "/run/ci-agent-output";
 const { mode } = process.env;
-const approvedIssue = mode === "issue-recording" || mode === "issue-recording-reject";
+const cancelled = mode === "issue-recording-cancelled";
+const approvedIssue = mode === "issue-recording" || mode === "issue-recording-reject" || cancelled;
 const origin = approvedIssue ? "http://127.0.0.1:4173" : "https://preview.example.test";
 const recordingMode = mode === "recording" || mode === "recording-reject" || approvedIssue;
 const resourceOnly = mode === "resources-only";
@@ -31,6 +32,7 @@ if (approvedIssue) Object.assign(input, {
   outputKind: "approved-issue-implementation", issueIid: 42, baseSha: targetSha,
   approvedPlan: { artifactId: randomUUID(), planHash: "c".repeat(64) },
 });
+if (cancelled) input.supportsBrowserSeal = true;
 if (recordingMode || resourceOnly) {
   input.supportsBrowserRecording = true;
   input.supportsBrowserOperationScreenshots = true;
@@ -54,6 +56,11 @@ const session = await startPlaywrightTaskSupervisor(undefined, {
   permittedOrigins: [origin], chromiumSandbox: false,
   ...(recordingMode && { protectedScreenshotOrigin: origin }),
   testResources: recordingMode || resourceOnly,
+  ...(cancelled && { onRecordingStarted: async () => {
+    const marker = root + "/.recording-started";
+    await writeFile(marker, "", { mode: 0o640, flag: "wx" });
+    await chown(marker, 1000, 1000);
+  } }),
   configureContext: context => context.route("**/*", route => new URL(route.request().url()).origin === origin
     ? approvedIssue ? route.continue() : route.fulfill({ contentType: "text/html", body: html }) : route.abort()),
 });
@@ -125,7 +132,15 @@ try {
   let opened, filled, expected;
   if (!resourceOnly) {
     await cli("start");
+    if (cancelled) await assert.rejects(lstat(root + "/.recording-started"), { code: "ENOENT" });
     opened = JSON.parse(await cli("open", origin + "/private-page"));
+    if (cancelled) {
+      const marker = await lstat(root + "/.recording-started");
+      assert.equal(marker.size, 0);
+      assert.equal(marker.uid, 1000);
+      await chown(root, 1000, 1000);
+      await chmod(root, 0o750);
+    }
     filled = JSON.parse(await cli("fill", "#ordinary", "private-field", "--shot"));
     assert.equal(await cli("text", "h1"), title);
     if (approvedIssue) {
@@ -156,7 +171,7 @@ try {
   }
   const path = review + "/internal/substrate/runs/" + runId;
   const runner = "http://127.0.0.1:8091";
-  let key, receipt, first, terminal, recording, candidateResult, calls = 0;
+  let key, receipt, first, terminal, recording, candidateResult, calls = 0, granted = false, observedStop = false;
   const candidateBundle = Buffer.from("signed fixture candidate bundle");
   const order = [];
   const ok = () => new Response(null, { status: 204 });
@@ -166,13 +181,24 @@ try {
       key = createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: JSON.parse(init.body).publicKey }, format: "jwk" });
       return ok();
     }
-    if (url === runner + "/healthz" || init.method === "DELETE") return ok();
+    if (url === runner + "/healthz" || (!cancelled && init.method === "DELETE")) return ok();
     if (url === runner + "/runs/" + runId) {
-      if (init.method === "GET") return Response.json(receipt);
+      if (init.method === "DELETE") {
+        assert(granted && receipt.state === "running");
+        await assert.rejects(lstat(finalizeRoot + "/request"), { code: "ENOENT" });
+        order.push("runner-stop");
+        receipt = { ...receipt, state: "cancelled" };
+        return new Response(null, { status: 202 });
+      }
+      if (init.method === "GET") {
+        if (cancelled && receipt.state === "cancelled") observedStop = true;
+        return Response.json(receipt);
+      }
       if (calls++ === 0 || mode === "timeout") return new Response(null, { status: 425 });
       const { prompt, implementation } = JSON.parse(init.body);
       assert.equal(implementation, approvedIssue ? true : undefined);
-      receipt = { runId, targetSha, state: "exited", exitCode: 0, promptDigest: createHash("sha256").update(prompt).digest("hex") };
+      receipt = { runId, targetSha, state: cancelled ? "running" : "exited", exitCode: 0, promptDigest: createHash("sha256").update(prompt).digest("hex") };
+      if (cancelled) { receipt.implementation = true; return ok(); }
       if (approvedIssue) {
         receipt.implementation = true;
         receipt.candidate = { candidateSha: "d".repeat(40), candidateTree: "e".repeat(40),
@@ -193,6 +219,13 @@ try {
     const signed = Buffer.concat([domain, createHash("sha256").update(init.body).digest()]);
     if (init.method !== "PUT" || !verify(null, signed, key, Buffer.from(signature, "base64url"))) {
       return new Response(null, { status: 403 });
+    }
+    if (kind === "browser-seal" && cancelled) {
+      assert.deepEqual(JSON.parse(init.body), { targetSha, started: true });
+      if (receipt?.state !== "running") return ok();
+      granted = true;
+      order.push(kind);
+      return new Response(null, { status: 202, headers: { "x-dev-agent-browser-seal-ms": "29000" } });
     }
     order.push(kind);
     if (url === path + "/result") {
@@ -253,12 +286,18 @@ try {
     assert.doesNotMatch(first.body, /private-data|Not registered/);
     process.stdout.write(first.body);
   } else if (recordingMode) {
-    assert.deepEqual(order, ["browser-artifacts", "browser-artifacts", "browser-recording", approvedIssue ? "git-candidate" : "result"]);
-    if (approvedIssue) {
+    const media = ["browser-artifacts", "browser-artifacts", "browser-recording"];
+    if (cancelled) {
+      assert(granted && observedStop);
+      assert.deepEqual(order, ["browser-seal", "runner-stop", ...media]);
+      assert.equal(terminal, undefined);
+      assert.equal(candidateResult, undefined);
+    } else assert.deepEqual(order, [...media, approvedIssue ? "git-candidate" : "result"]);
+    if (approvedIssue && !cancelled) {
       assert.equal(terminal, undefined);
       assert.equal(candidateResult.bundleSha256, receipt.candidate.bundleSha256);
       assert.equal(candidateResult.bundle, candidateBundle.toString("base64url"));
-    } else assert.equal(terminal.status, "completed");
+    } else if (!cancelled) assert.equal(terminal.status, "completed");
     const bundle = JSON.parse(first.body);
     assert.equal(bundle.version, 2);
     assert.equal(bundle.recording.bytes, recording.length);

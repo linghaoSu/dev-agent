@@ -10,6 +10,7 @@ on:
       - 'docker/substrate-review/manager.mjs'
       - 'docker/substrate-review/actor-io.mjs'
       - 'docker/substrate-review/manager-result.mjs'
+      - 'docker/substrate-review/manager-browser-seal.mjs'
       - 'docker/substrate-review/browser-artifacts.mjs'
       - 'apps/server/src/runtime/substrate/browser-artifacts.ts'
       - 'tests/substrate-browser-manager-smoke.mjs'
@@ -92,10 +93,10 @@ jobs:
         run: |
           docker build -f docker/substrate-review-manager.Dockerfile -t dev-agent-manager:browser-fixture .
           manager=$(docker create dev-agent-manager:browser-fixture)
-          trap 'rm -f "$RUNNER_TEMP/bundle-recording.json" "$RUNNER_TEMP/bundle-issue-recording.json"; docker rm "$manager"' EXIT
+          trap 'rm -f "$RUNNER_TEMP/bundle-recording.json" "$RUNNER_TEMP/bundle-issue-recording.json" "$RUNNER_TEMP/bundle-issue-recording-cancelled.json"; docker rm "$manager"' EXIT
           docker cp "$manager:/opt/review" "$RUNNER_TEMP/browser-review"
           umask 077
-          for mode in accept reject timeout recording recording-reject resources-only issue-recording issue-recording-reject; do
+          for mode in accept reject timeout recording recording-reject resources-only issue-recording issue-recording-reject issue-recording-cancelled; do
             docker run --rm --network none --pull never --entrypoint node -e mode="$mode" \
               -v "$RUNNER_TEMP/browser-review:/opt/review:ro" \
               -v "$PWD/tests/substrate-browser-manager-smoke.mjs:/tmp/smoke.mjs:ro" \
@@ -107,7 +108,7 @@ jobs:
             import { readFileSync } from "node:fs";
             const raw = readFileSync(process.env.RUNNER_TEMP + "/bundle-accept.json", "utf8");
             if (!parseBrowserBundle(JSON.parse(raw))) throw Error("Chromium bundle not accepted");
-            for (const mode of ["recording", "issue-recording"]) {
+            for (const mode of ["recording", "issue-recording", "issue-recording-cancelled"]) {
               const { bundle, video } = JSON.parse(readFileSync(`${process.env.RUNNER_TEMP}/bundle-${mode}.json`, "utf8"));
               if (!parseBrowserBundle(bundle)) throw Error(`Chromium ${mode} bundle not accepted`);
               if (!validBrowserRecording(Buffer.from(video, "base64"))) throw Error(`Chromium ${mode} WebM not accepted`);

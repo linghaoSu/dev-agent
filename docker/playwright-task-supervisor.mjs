@@ -144,6 +144,7 @@ async function recordTestResource(root, event, name, ownArtifact) {
 export async function startPlaywrightTaskSupervisor(chromium, {
   taskId, artifactRoot, ownArtifact, signal, permittedOrigins, configureContext, transportRoot = tmpdir(),
   chromiumSandbox, proxy, recordVideo = true, captureFrames = false, replayCommands = false, protectedScreenshotOrigin, testResources = false,
+  onRecordingStarted,
 }) {
   signal.throwIfAborted();
   if (!/^[A-Za-z0-9_-]{1,100}$/.test(taskId) || !path.isAbsolute(artifactRoot)
@@ -201,7 +202,7 @@ export async function startPlaywrightTaskSupervisor(chromium, {
       const sessionId = randomUUID();
       session = await openPlaywrightBrowserSession(browserType, {
         sessionId, artifactRoot, ownArtifact, signal: controller.signal, configureContext,
-        chromiumSandbox, proxy, recordVideo, captureFrames, protectedScreenshotOrigin,
+        chromiumSandbox, proxy, recordVideo, captureFrames, protectedScreenshotOrigin, onRecordingStarted,
       });
       try {
         await registerSession(artifactRoot, session, ownArtifact);
