@@ -7,7 +7,7 @@ const project = { id: 17, pathWithNamespace: "example/project" };
 const actor = { atespace: "trial", name: "review-1", uid: "21bc855f-ca2a-4998-ab3f-5b1f999baed1" };
 const token = "synthetic.actor.token";
 
-async function scope() {
+async function scope(unavailable = false) {
   const store = new InMemoryStore();
   const credential = await store.createCredential({ method: "oauth", agent: "codex", label: "fixture",
     ownerGitlabUserId: 1, ownerUsername: "alice" });
@@ -15,7 +15,10 @@ async function scope() {
     targetSha: "a".repeat(40), managerKey: "public-fixture", native: true, detached: false };
   let current: CodexModelState | undefined = original;
   const modelBinding = vi.fn(async () => current);
-  const getAuthorization = vi.fn(async () => ({ bearer: "synthetic-upstream" }));
+  const getAuthorization = vi.fn<Parameters<typeof authorizeSubstrateCodexModel>[0]["getAuthorization"]>(async (_credential, denied) => {
+    if (unavailable) { denied?.("oauth_refresh_http_error"); return; }
+    return { bearer: "synthetic-upstream" };
+  });
   const recordUsage = vi.fn(async () => undefined);
   const verify = vi.fn(async (candidate: string) => candidate === token ? actor : undefined);
   const authorize = authorizeSubstrateCodexModel({
@@ -26,6 +29,21 @@ async function scope() {
 }
 
 describe("Substrate's server-held review model binding", () => {
+  it("distinguishes refusal before and after finding a trusted task without any credential fields", async () => {
+    const { authorize, update, original } = await scope(true);
+    const denied = vi.fn();
+    expect(await authorize("invalid", undefined, denied)).toBeUndefined();
+    expect(await authorize(token, undefined, denied)).toBeUndefined();
+    update();
+    expect(await authorize(token, undefined, denied)).toBeUndefined();
+    update({ ...original, credentialId: "unavailable" });
+    expect(await authorize(token, undefined, denied)).toBeUndefined();
+    expect(denied.mock.calls).toEqual([
+      ["actor_invalid", undefined], ["oauth_refresh_http_error", "task-1"],
+      ["binding_unavailable", undefined], ["credential_unavailable", "task-1"],
+    ]);
+  });
+
   it("passes only the verified Actor and pinned project to the lookup", async () => {
     const { authorize, credential, getAuthorization, modelBinding } = await scope();
     expect(await authorize("synthetic.other.token")).toBeUndefined();

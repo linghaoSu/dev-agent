@@ -19,6 +19,7 @@ import { claudeAnthropicBaseUrl, CustomProviderError, isBlockedAddress, loadCust
 import type { CredentialDelivery } from "../credential-delivery.ts";
 import { credentialServerDir } from "../credential-dirs.ts";
 import { readNativeClaudeApiKey, readNativeCodexApiKey } from "../credential-storage.ts";
+import type { ReviewModelDenial } from "../runtime/substrate/review-model-binding.ts";
 import type { NativeCodexModelAuthorization } from "../agents/codex/native-oauth-gateway.ts";
 import type { AppConfig } from "../config.ts";
 import type { ModelUpstream } from "../outbound-http.ts";
@@ -520,7 +521,8 @@ export const SUBSTRATE_CODEX_GATEWAY_BASE_PATH = "/internal/substrate/model/v1";
 /** Register separately from public credentials. The caller binds the signed Actor to a live, frozen review model. */
 export async function registerSubstrateCodexGateway(fastify: FastifyInstance, deps: {
   lane?: "session";
-  authorize(token: string, cancellation?: AbortSignal): Promise<SubstrateCodexLease | undefined>;
+  authorize(token: string, cancellation?: AbortSignal,
+    denied?: (reason: ReviewModelDenial, taskId?: string) => void): Promise<SubstrateCodexLease | undefined>;
   modelUpstream: Pick<ModelUpstream, "fetch">;
 }): Promise<void> {
   const authenticated = new WeakMap<FastifyRequest, { presented: string; lease: SubstrateCodexLease }>();
@@ -544,7 +546,9 @@ export async function registerSubstrateCodexGateway(fastify: FastifyInstance, de
         reply.raw.once("close", stop);
         try {
           const signal = AbortSignal.any([closing.signal, disconnected.signal]);
-          const lease = await deps.authorize(token, signal);
+          const lease = await deps.authorize(token, signal, (reason, taskId) => {
+            request.log.warn({ reason, taskId }, "Native Codex review authorization denied");
+          });
           if (!lease || signal.aborted) return reply.code(401).send({ error: "Invalid gateway credential" });
           authenticated.set(request, { presented: token, lease });
         } finally { reply.raw.off("close", stop); }
