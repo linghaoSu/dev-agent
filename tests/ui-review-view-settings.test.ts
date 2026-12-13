@@ -17,6 +17,7 @@ import {
   REVIEW_VIEW_NO_DATA_TEXT,
   REVIEW_VIEW_REFERENCE_TEXT,
   REVIEW_VIEW_SWITCH_HINT,
+  REVIEW_VIEW_SCOPE_HINT,
   REVIEW_VIEW_ADMIN_TEXT,
   REVIEW_VIEW_SYSTEM_HINT,
   parseAdminScopeInput,
@@ -268,8 +269,19 @@ describe("project / group card", () => {
     expect(options.on).toContain('aria-checked="false"');
     expect(options.off).not.toContain("disabled");
     expect(html).toContain("当前生效：开启（来自群组 org）");
-    expect(html).toContain("继承时为开启（来自群组 org）");
+    expect(html).not.toContain("继承时为");
     expect(html).toContain(REVIEW_VIEW_SWITCH_HINT);
+    expect(html).toContain(REVIEW_VIEW_SCOPE_HINT);
+  });
+
+  it("retains the parent even when a project override has the same value", () => {
+    const html = renderScope({ settings: project({
+      mode: "on",
+      effective: { enabled: true, source: { layer: "project", projectId: 7 } },
+      inherited: { enabled: true, source: { layer: "group", groupPath: "org" } },
+    }) });
+    expect(html).toContain("当前生效：开启（来自本项目设置）");
+    expect(html).toContain("继承时为开启（来自群组 org）");
   });
 
   it("keeps the project's 30-day figures, and 「暂无数据」 without views", () => {
@@ -452,6 +464,9 @@ describe("generation timing (§20.2)", () => {
     expect(renderScope({ onTimingChange: () => undefined })).not.toContain("review-view-timing");
     const on = renderScope({ settings: withTiming(), onTimingChange: () => undefined });
     expect(on).toContain("生成时机：打开时生成（来自群组 org）");
+    expect(on).not.toContain("继承时为打开时生成");
+    const override = withTiming({ timing: "on_open", effectiveTiming: { timing: "on_open", source: ON.source } });
+    expect(renderScope({ settings: override, onTimingChange: () => undefined })).toContain("继承时为打开时生成（来自群组 org）");
     expect(on).toMatch(/data-testid="review-view-timing"[\s\S]*aria-checked="true"[^>]*data-mode="inherit"(?![^>]*disabled)/);
     const off = renderScope({ settings: withTiming({ effective: SYSTEM_DEFAULT_OFF }), onTimingChange: () => undefined });
     expect(off).toContain("先开启审查视图");

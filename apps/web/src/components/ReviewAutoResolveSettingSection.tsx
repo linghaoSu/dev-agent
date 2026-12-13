@@ -13,7 +13,7 @@ import {
   REVIEW_VIEW_ADMIN_TEXT,
   ReviewViewModeControl,
   reviewViewEffectiveText,
-  reviewViewInheritText,
+  reviewScopeHint,
   reviewViewScopeLoadKey,
   reviewViewSourceText,
   SCOPE_MODE_OPTIONS,
@@ -118,7 +118,7 @@ export function ReviewAutoResolveScopeCard({
       <div className="settings-card review-view-setting-card">
         <div className="pref-row">
           <div className="pref-label">
-            <strong>{isProject ? "本项目" : "本群组"}</strong>
+            {!inline && <strong>{isProject ? "本项目" : "本群组"}</strong>}
             <span>{REVIEW_AUTO_RESOLVE_HINT}</span>
           </div>
           <ReviewViewModeControl
@@ -132,8 +132,8 @@ export function ReviewAutoResolveScopeCard({
         {settings ? (
           <div className="pref-row review-view-effective" data-testid="review-auto-resolve-effective">
             <div className="pref-label">
-              <strong>{unresolvedInheritance(settings) ? UNKNOWN_EFFECTIVE : reviewViewEffectiveText(settings.effective, self)}</strong>
-              <span>{settings.scope === "project" && settings.groupPathMissing ? UNKNOWN_PARENT : reviewViewInheritText(settings.inherited)}。{SCOPE_HINT}</span>
+              {!inline && <strong>{unresolvedInheritance(settings) ? UNKNOWN_EFFECTIVE : reviewViewEffectiveText(settings.effective, self)}</strong>}
+              <span>{reviewScopeHint(settings, SCOPE_HINT)}</span>
             </div>
           </div>
         ) : null}

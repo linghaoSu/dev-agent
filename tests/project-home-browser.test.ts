@@ -804,6 +804,15 @@ try {
       throw new Error("Review switch did not receive independent focus");
     const stats = review().querySelector(".group-review-usage");
     if (stats.open || review().textContent.includes("收起本项")) throw new Error("Usage is not a compact disclosure");
+    const checkInherited = (row) => {
+      const text = row.parentElement.textContent;
+      if (text.split("群组 sample/moved").length !== 2 || !row.textContent.includes("开启") ||
+          !row.textContent.includes("群组 sample/moved") || text.includes("继承时为"))
+        throw new Error("Expected a single effective value and source in the summary: " + text);
+    };
+    checkInherited(reviewRow("审查视图"));
+    if (!review().textContent.includes("token 消耗") || !review().textContent.includes("已生成的审查视图仍可查看"))
+      throw new Error("Review cost or effect hint missing");
     await captureThemes("review");
     stats.querySelector("summary").click();
     await waitFor(() => stats.querySelector("[data-testid=review-view-usage]").checkVisibility(), "Hidden usage details");
@@ -815,10 +824,14 @@ try {
     review().querySelector('[data-mode="' + choice + '"]').click();
     await waitFor(() => selectedMode()?.dataset.mode === choice && !selectedMode().disabled &&
       timing.textContent.includes(choice === "inherit" ? "系统设置" : "本项目设置"), "Timing did not reflect the server result");
+    const fallback = review().querySelector("[data-testid=review-view-timing-effective]");
+    if (choice === "inherit" ? fallback : !fallback?.textContent.includes("继承时为打开时生成（来自系统设置）"))
+      throw new Error("Timing fallback repeated or missing");
     selectedMode().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     await waitFor(() => !selectedMode() && document.activeElement === timing, "Timing focus not restored");
     reviewRow("评审讨论自动 resolve").click();
     await waitFor(() => selectedMode(), "Missing auto-resolve editor");
+    checkInherited(reviewRow("评审讨论自动 resolve"));
     review().querySelector("[data-mode=off]").click();
     await waitFor(() => review().textContent.includes("你没有修改这一层设置的权限"), "Denied write was not reported");
     if (selectedMode()?.dataset.mode !== "inherit") throw new Error("Denied setting changed");
