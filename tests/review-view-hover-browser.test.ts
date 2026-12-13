@@ -9,6 +9,7 @@ import path from "node:path";
 import { expect, it } from "vitest";
 import type { DiffFile, ReviewViewCompareResponse, ReviewViewVersion } from "../packages/shared/src/review-view.ts";
 
+import { captureConsoleVisual, consoleVisualChromeArgs } from "./helpers/console-visual-capture.ts";
 import { devReviewView } from "../apps/web/src/views/review/dev-fixture.ts";
 import { hoverLanguage } from "../apps/web/src/views/review/hover.ts";
 
@@ -141,6 +142,11 @@ if (location.pathname === "/reviews/signed-out") {
       throw new Error("Private question overflow: " + theme);
     }
     body.scrollTop = 0;
+    if (${Boolean(process.env.CONSOLE_VISUAL_ARTIFACTS)}) {
+      await document.fonts.ready;
+      const captured = await fetch("/private-dialog-" + theme);
+      if (!captured.ok) throw new Error("Private dialog capture failed: " + theme);
+    }
   }
   if (savedTheme === undefined) delete page.dataset.theme;
   else page.dataset.theme = savedTheme;
@@ -232,6 +238,16 @@ it.skipIf(!chrome)("renders hover, private questions, regeneration and fixed-ver
   const submitted: Array<Record<string, unknown>> = [];
   let regenerations = 0;
   const server = createServer((req, res) => {
+    const theme = /^\/private-dialog-(light|dark)$/.exec(req.url ?? "")?.[1];
+    if (theme && process.env.CONSOLE_VISUAL_ARTIFACTS) {
+      const origin = "http://127.0.0.1:" + req.socket.localPort;
+      void captureConsoleVisual(profile, origin, "review", `private-question-desktop-${theme}.png`, undefined,
+        { width: 1440, height: 900 }).then(() => res.writeHead(204).end(), error => {
+          console.error(error);
+          res.writeHead(500).end();
+        });
+      return;
+    }
     if (req.url === "/api/review-views/signed-out") {
       res.writeHead(401, { "Content-Type": "application/json" }).end("{}");
       return;
@@ -276,8 +292,9 @@ it.skipIf(!chrome)("renders hover, private questions, regeneration and fixed-ver
       }
       const first = submitted[0];
       const questions = first ? [
-        { ...first, id: "private-answer", status: "COMPLETED", answer: "Synthetic answer for the old lines.\n" + "identifier".repeat(400) },
-        { ...first, id: "private-failure", status: "FAILED", question: "long-path".repeat(80), answer: null },
+        { ...first, id: "private-answer", status: "COMPLETED", answer: "Synthetic answer for the old lines." },
+        { ...first, id: "private-failure", status: "FAILED", question: "旧版本的回退条件是什么？", answer: null },
+        { ...first, id: "long-question", status: "COMPLETED", question: "long-path".repeat(80), answer: "identifier".repeat(400) },
       ] : [];
       res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ questions }));
       return;
@@ -310,7 +327,7 @@ it.skipIf(!chrome)("renders hover, private questions, regeneration and fixed-ver
   await once(server, "listening");
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("No review view fixture socket");
-  const child = spawn(chrome!, ["--headless", "--window-size=1440,900", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
+  const child = spawn(chrome!, [...consoleVisualChromeArgs, "--headless", "--window-size=1440,900", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
     `--user-data-dir=${profile}`, `http://127.0.0.1:${address.port}/reviews/fixture?view=files`], { stdio: "ignore" });
   const closed = once(child, "close");
   let timer: ReturnType<typeof setTimeout> | undefined;
