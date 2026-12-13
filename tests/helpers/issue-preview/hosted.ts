@@ -1,5 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import { expect, vi } from "vitest";
@@ -17,15 +18,15 @@ const manager = "dev-agent-manager:browser-fixture";
 const isolated = ["--network", "none", "--pull", "never"];
 const origin = "https://ci-agent.example";
 const cookie = "ci_agent_session=synthetic";
-const viewer = { id: 8, username: "approver", scopes: ["read_api"], accessToken: "synthetic",
+const viewer = { id: 8, username: "approver", scopes: ["api", "write_repository"], accessToken: "synthetic",
   accessTokenExpiresAt: "2099-01-01T00:00:00.000Z" };
 const docker = (...args: string[]) => promisify(execFile)("docker", args, { timeout: 15_000 });
 
 type Uplink = { id: number; method: "GET" | "PUT"; path: string; body?: string; signature?: string; contentType?: string };
 
 export async function exerciseIssuePreview(store: PrismaTaskStore, taskId: string, receiver: FastifyInstance,
-  authorization: string, preview: NativePlaywrightPreview) {
-  const config = loadConfig({ PUBLIC_BASE_URL: origin, GITLAB_OAUTH_CLIENT_ID: "preview-client",
+  authorization: string, preview: NativePlaywrightPreview, browserRoot: string) {
+  const config = loadConfig({ PUBLIC_BASE_URL: origin, BROWSER_ARTIFACT_ROOT: browserRoot, GITLAB_OAUTH_CLIENT_ID: "preview-client",
     GITLAB_OAUTH_CLIENT_SECRET: "synthetic", GITLAB_USER_TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString("base64") });
   const userAuth = new GitLabUserAuth(config, store);
   vi.spyOn(userAuth, "authenticate").mockImplementation(async request => request.headers.cookie === cookie ? viewer : undefined);
@@ -50,7 +51,8 @@ export async function exerciseIssuePreview(store: PrismaTaskStore, taskId: strin
       "-v", f + ":" + finalize, "-v", mount("relay.mjs"), "-e", "NODE_OPTIONS=--import=/tmp/relay.mjs", manager],
     { stdio: ["pipe", "pipe", "inherit"] });
     processManager.stdin.on("error", () => {});
-    const watchdog = setTimeout(() => processManager.kill(), 35_000);
+    let armed = false, viewed = false, cancelled = false, sealed = false, received = false;
+    const watchdog = setTimeout(() => processManager.kill(), 49_000);
     try {
       for await (const line of createInterface({ input: processManager.stdout })) {
         const message: Uplink = JSON.parse(line);
@@ -59,25 +61,51 @@ export async function exerciseIssuePreview(store: PrismaTaskStore, taskId: strin
         const payload = body ? Buffer.from(body, "base64") : undefined;
         const result = await receiver.inject({ method, url: path, payload, headers: { authorization,
           ...(contentType && { "content-type": contentType }), ...(signature && { "x-dev-agent-manager-signature": signature }) } });
-        expect([200, 204]).toContain(result.statusCode);
+        const live = path.endsWith("/browser-preview");
+        if (live && cancelled) expect(result.statusCode).toBe(404);
+        else if (live && viewed) expect([204, 429]).toContain(result.statusCode);
+        else if (path.endsWith("/browser-seal")) {
+          expect(result.statusCode).toBe(cancelled ? 202 : 204);
+          if (cancelled) sealed = true;
+          else armed = true;
+        } else if (path.endsWith("/browser-artifacts") || path.endsWith("/browser-recording")) {
+          expect(sealed).toBe(true);
+          expect(result.statusCode).toBe(204);
+          if (path.endsWith("/browser-recording")) received = true;
+        } else {
+          expect(path.endsWith("/input") || path.endsWith("/manager-key") || live).toBe(true);
+          expect([200, 204]).toContain(result.statusCode);
+        }
         processManager.stdin.write(JSON.stringify({ id, status: result.statusCode, headers: result.headers,
           body: result.rawPayload.toString("base64") }) + "\n");
-        if (!path.endsWith("/browser-preview") || !payload) continue;
-        const sample = JSON.parse(payload.toString());
-        if (sample.kind !== "frame") continue;
-        const frame = await get(image);
-        expect(frame.statusCode).toBe(200);
-        expect(frame.rawPayload.length).toBeGreaterThan(1000);
-        expect(frame.rawPayload.equals(Buffer.from(sample.jpegBase64, "base64"))).toBe(true);
-        expect((await get(detail)).json()).toMatchObject({ browserPreviewStatus: "ready",
-          browserPreviewUrl: "/web/tasks/" + taskId + "/playwright-preview" });
-        expect((await app.inject({ url: image })).statusCode).toBe(401);
-        access.mockResolvedValue(false);
-        expect((await get(image)).statusCode).toBe(404);
-        console.log("Verified live Chromium JPEG via Manager signature, PostgreSQL and Reporter revocation");
-        return;
+        if (received) {
+          await verifyArchive(app, detail, mount, enabled => access.mockResolvedValue(enabled));
+          console.log("Verified live Chromium JPEG via Manager signature, PostgreSQL, cancellation and authorized WebM playback");
+          return;
+        }
+        if (live && !viewed && payload && JSON.parse(payload.toString()).kind === "frame") {
+          const sample = JSON.parse(payload.toString());
+          const frame = await get(image);
+          expect(frame.statusCode).toBe(200);
+          expect(frame.rawPayload.length).toBeGreaterThan(1000);
+          expect(frame.rawPayload.equals(Buffer.from(sample.jpegBase64, "base64"))).toBe(true);
+          expect((await get(detail)).json()).toMatchObject({ browserPreviewStatus: "ready",
+            browserPreviewUrl: "/web/tasks/" + taskId + "/playwright-preview" });
+          expect((await app.inject({ url: image })).statusCode).toBe(401);
+          access.mockResolvedValue(false);
+          expect((await get(image)).statusCode).toBe(404);
+          access.mockResolvedValue(true);
+          viewed = true;
+        }
+        if (armed && viewed && !cancelled) {
+          const reply = await app.inject({ method: "POST", url: detail + "/cancel", headers: { cookie, origin } });
+          expect(reply.statusCode).toBe(200);
+          expect(reply.json().cancelled).toBe(true);
+          cancelled = true;
+          expect((await get(image)).statusCode).toBe(404);
+        }
       }
-      throw new Error("Manager ended before a verified live image");
+      throw new Error("Manager ended before the cancelled video was accepted");
     } finally { clearTimeout(watchdog); }
   } catch (error) {
     const logs = await docker("logs", owner).catch(() => undefined);
@@ -88,4 +116,36 @@ export async function exerciseIssuePreview(store: PrismaTaskStore, taskId: strin
     await docker("rm", "-f", producer, owner).catch(() => {});
     await docker("volume", "rm", a, f);
   }
+}
+
+async function verifyArchive(app: FastifyInstance, detail: string, mount: (path: string) => string,
+  setAccess: (enabled: boolean) => void) {
+  const get = (url: string, range?: string) => app.inject({ url, headers: { cookie, origin, ...(range && { range }) } });
+  const state = (await get(detail)).json();
+  expect(state.task.status).toBe("CANCELLED");
+  expect(state.browserPreviewUrl).toBeUndefined();
+  const ops: Array<{ videoUrl?: string; screenshotUrl?: string }> = state.browserArtifacts.operations;
+  const video = ops.find(op => op.videoUrl)?.videoUrl;
+  const png = ops.find(op => op.screenshotUrl)?.screenshotUrl;
+  if (!video || !png) throw new Error("Missing task-bound video or screenshot");
+  for (const url of [video, png]) {
+    expect(url.startsWith(detail + "/browser-artifacts/file?")).toBe(true);
+    setAccess(false);
+    expect((await get(url)).statusCode).toBe(404);
+    setAccess(true);
+  }
+  const first = await get(video, "bytes=0-31");
+  expect(first.statusCode).toBe(206);
+  const rest = await get(video, "bytes=32-");
+  expect(rest.statusCode).toBe(206);
+  expect(first.headers["content-range"]).toBe("bytes 0-31/" + (32 + rest.rawPayload.length));
+  const poster = await get(png);
+  expect(poster.statusCode).toBe(200);
+  const player = spawn("docker", ["run", "--rm", "-i", ...isolated, "-v", mount("playback.mjs"),
+    "--entrypoint", "node", chromium, "/tmp/playback.mjs"], { stdio: ["pipe", "inherit", "inherit"], timeout: 18_000 });
+  player.stdin.on("error", () => {});
+  const done = once(player, "close");
+  player.stdin.end(JSON.stringify({ video: Buffer.concat([first.rawPayload, rest.rawPayload]).toString("base64"),
+    png: poster.rawPayload.toString("base64") }));
+  expect((await done)[0]).toBe(0);
 }

@@ -1385,15 +1385,19 @@ async function prepareIssueStage(browser: boolean) {
 describePrisma("Substrate signed Issue preview", () => {
   it.runIf(process.env.GITHUB_ACTIONS && process.env.ISSUE_PLAN_PLAYBACK_IMAGE)(
     "streams a real loopback Chromium frame across the two release images", async () => {
-    const { tasks, task, actor, receipts } = await prepareIssueStage(true);
+    const { db, tasks, task, actor, receipts, browserRoot } = await prepareIssueStage(true);
     const { headers, verify } = await signedReviewActor(actor);
     const preview = createNativePlaywrightPreview(receipts.browserPreviewBinding.bind(receipts));
     const receiver = Fastify();
     registerSubstrateReviewIntake(receiver, receipts, verify, preview);
     onTestFinished(() => receiver.close());
     const { exerciseIssuePreview } = await import("./helpers/issue-preview/hosted.ts");
-    await exerciseIssuePreview(tasks, task.id, receiver, headers.authorization, preview);
-  }, 65_000);
+    await exerciseIssuePreview(tasks, task.id, receiver, headers.authorization, preview, browserRoot);
+    const [stored] = await db.$queryRaw<{ empty: boolean }[]>`SELECT "gitCandidate" IS NULL AND result IS NULL AS empty
+      FROM "SubstrateReviewReceipt" WHERE "taskId" = ${task.id}`;
+    expect(stored.empty).toBe(true);
+    expect(await receipts.authorizeBrowserRecording(task.id, actor)).toBeUndefined();
+  }, 85_000);
 });
 
 describePrisma("Substrate approved Issue implementation stage", () => {

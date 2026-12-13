@@ -18,6 +18,7 @@ const signal = AbortSignal.timeout(42_000);
 const browser = await startPlaywrightTaskSupervisor(undefined, {
   taskId: "hosted-preview", artifactRoot: root, signal, permittedOrigins: [origin],
   protectedScreenshotOrigin: origin, chromiumSandbox: false, recordVideo: "on-demand", testResources: true,
+  onRecordingStarted: () => writeFile(root + "/.recording-started", "", { flag: "wx", mode: 0o640 }),
   ownArtifact: async destination => {
     await chmod(destination, (await lstat(destination)).isDirectory() ? 0o750 : 0o640);
   },
