@@ -6,16 +6,28 @@ import { z } from "zod";
 
 export const browserBundleBodyLimit = 1_572_864;
 const maxPng = 1_048_576;
-const schema = z.object({
-  version: z.literal(1),
-  targetSha: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/),
-  operations: z.array(z.object({
-    action: z.enum(["open", "navigate", "click", "fill", "press", "text", "title", "url", "screenshot", "focus"]),
-    status: z.enum(["ok", "failed"]),
-    timestamp: z.string().datetime({ precision: 3 }),
-    pngBase64: z.string().max(4 * Math.ceil(maxPng / 3)).optional(),
-  }).strict()).min(1).max(32),
+export const browserRecordingDurationMs = 30 * 60_000;
+export const browserRecordingLimit = 8 * 1024 * 1024;
+const targetSha = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
+const action = z.object({
+  action: z.enum(["open", "navigate", "click", "fill", "press", "text", "title", "url", "screenshot", "focus"]),
+  status: z.enum(["ok", "failed"]),
+  timestamp: z.string().datetime({ precision: 3 }),
+  pngBase64: z.string().max(4 * Math.ceil(maxPng / 3)).optional(),
 }).strict();
+const recording = z.object({
+  sha256: z.string().regex(/^[a-f0-9]{64}$/),
+  bytes: z.number().int().positive().max(browserRecordingLimit),
+}).strict();
+const schema = z.discriminatedUnion("version", [
+  z.object({ version: z.literal(1), targetSha, operations: z.array(action).min(1).max(32) }).strict(),
+  z.object({
+    version: z.literal(2),
+    targetSha,
+    operations: z.array(action.extend({ videoTimeMs: z.number().int().nonnegative().max(browserRecordingDurationMs).optional() })).min(1).max(32),
+    recording: recording.optional(),
+  }).strict(),
+]);
 export type BrowserBundle = z.infer<typeof schema>;
 
 // Only Chromium's 8-bit, non-interlaced RGB/RGBA screenshots. Reject ancillary
@@ -67,16 +79,35 @@ export function parseBrowserBundle(value: unknown): BrowserBundle | undefined {
   const parsed = schema.safeParse(value);
   if (!parsed.success) return;
   const { operations } = parsed.data;
-  const last = operations.filter(op => op.action === "screenshot" && op.status === "ok").at(-1);
-  for (const operation of operations) {
-    if (operation === last) {
-      if (!operation.pngBase64 || !validScreenshot(operation.pngBase64)) return;
-    } else if (operation.pngBase64 !== undefined) return;
+  if (parsed.data.version === 1) {
+    const last = operations.filter(op => op.action === "screenshot" && op.status === "ok").at(-1);
+    for (const operation of operations) {
+      if (operation === last) {
+        if (!operation.pngBase64 || !validScreenshot(operation.pngBase64)) return;
+      } else if (operation.pngBase64 !== undefined) return;
+    }
+  } else {
+    const timed = parsed.data.operations.some(op => op.videoTimeMs !== undefined);
+    if (timed !== Boolean(parsed.data.recording)) return;
+    let count = 0;
+    let total = 0;
+    for (const { action, status, pngBase64 } of operations) {
+      if (pngBase64 === undefined) continue;
+      total += Buffer.byteLength(pngBase64, "base64");
+      if (action !== "screenshot" || status !== "ok" || ++count > 4 || total > maxPng || !validScreenshot(pngBase64)) return;
+    }
   }
   return parsed.data;
 }
 
 type Scope = { taskId: string; runId: string; actorUid: string };
+// Keep this binding outside manifest.json, which is returned with the task preview.
+export function recordingBinding(scope: Scope, head: string, media: z.infer<typeof recording>): string {
+  return createHash("sha256").update(JSON.stringify([
+    scope.taskId, scope.runId, scope.actorUid, head, media.sha256, media.bytes,
+  ])).digest("hex");
+}
+
 type Outcome = "accepted" | "conflict";
 type Staged = { commit(): Promise<Outcome>; dispose(): Promise<void> };
 const fileOptions = { flag: "wx", mode: 0o600 } as const;
@@ -131,10 +162,16 @@ export async function stageBrowserBundle(root: string, scope: Scope, bundle: Bro
     const screenshots = path.join(session, "screenshots");
     await mkdir(screenshots, { recursive: true, mode: 0o700 });
     const rows: string[] = [];
-    for (const [index, { action, status, timestamp, pngBase64 }] of bundle.operations.entries()) {
+    if (bundle.version === 2 && bundle.recording) {
+      await writeFile(path.join(session, "recording.sha256"), recordingBinding(scope, bundle.targetSha, bundle.recording), fileOptions);
+    }
+    for (const [index, operation] of bundle.operations.entries()) {
+      const { action, status, timestamp, pngBase64 } = operation;
+      const time = "videoTimeMs" in operation ? operation.videoTimeMs : undefined;
       const operationId = String(index + 1);
       if (pngBase64) await writeFile(path.join(screenshots, operationId + ".png"), Buffer.from(pngBase64, "base64"), fileOptions);
       rows.push(JSON.stringify({ operationId, action, status, timestamp,
+        ...(time !== undefined && { videoTimeMs: time, videoPath: "videos/session.webm" }),
         ...(pngBase64 && { screenshotPath: "screenshots/" + operationId + ".png" }) }));
     }
     await writeFile(path.join(session, "timeline.jsonl"), rows.join("\n") + "\n", fileOptions);
