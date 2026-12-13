@@ -1,4 +1,6 @@
+import { FolderGit2, Layers, Search } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
+import { ProjectStarButton } from "./ProjectStarButton.tsx";
 import { InlineNotice } from "./ui/inline-notice.tsx";
 
 import {
@@ -144,12 +146,15 @@ export function TargetPicker({
   onChange,
   bindingCountChange = null,
   projectsOnly = false,
+  directory = false,
 }: {
   value: BindingTarget | null;
   onChange: (target: BindingTarget, item: CredentialTargetItem) => void;
   bindingCountChange?: BindingCountChange | null;
   /** Project search alone: no group switch and no 已绑定凭证 fold (the project profile page). */
   projectsOnly?: boolean;
+  /** Persistent results in project management. Dialogs keep the combobox. */
+  directory?: boolean;
 }) {
   const linkedKind = value?.kind === "group" && !projectsOnly ? "group" : "project";
   const [kind, setKind] = useState<PickerKind>(linkedKind);
@@ -174,9 +179,10 @@ export function TargetPicker({
   // bindings table rather than by how far this picker's paging has walked: a
   // scope bound on a later page used to read as "nothing bound here".
   const [boundOpen, setBoundOpen] = useState(true);
+  const [boundOnly, setBoundOnly] = useState(false);
   const [bound, setBound] = useState<BoundState | null>(null);
   const [boundError, setBoundError] = useState<string | null>(null);
-  const missing = cache[kind] ? undefined : kind;
+  const missing = boundOnly || cache[kind] ? undefined : kind;
 
   useEffect(() => {
     if (projectsOnly) return;
@@ -194,8 +200,8 @@ export function TargetPicker({
   }, [projectsOnly]);
 
   useEffect(() => {
-    if (!missing) return;
     const seq = ++requestSeq.current;
+    if (!missing) { setLoading(false); return; }
     const fetching = missing;
     setLoading(true);
     setError(null);
@@ -228,7 +234,7 @@ export function TargetPicker({
 
   useEffect(() => {
     const seq = ++searchRequestSeq.current;
-    if (!search) {
+    if (!search || boundOnly) {
       setSearchState(null);
       setSearching(false);
       return;
@@ -253,7 +259,7 @@ export function TargetPicker({
       .finally(() => {
         if (seq === searchRequestSeq.current) setSearching(false);
       });
-  }, [kind, search]);
+  }, [kind, search, boundOnly]);
 
   const appliedChange = useRef(0);
   // Read inside the effect rather than listed as a dependency: the effect must
@@ -281,7 +287,7 @@ export function TargetPicker({
       ?? cache[kind]?.items.find((item) => item.ref === value.ref)
       ?? (selectedItem?.kind === kind && selectedItem.ref === value.ref ? selectedItem : null)
     : null;
-  const ranked = rankTargets(items, query);
+  const ranked = directory ? items : rankTargets(items, query);
   const suggestions = ranked;
   const hasMore = Boolean(state?.truncated && state.nextPage);
   const searchPending = Boolean(normalizedQuery && (search !== normalizedQuery || searching));
@@ -337,12 +343,74 @@ export function TargetPicker({
   };
 
   const switchKind = (option: PickerKind) => {
+    setError(null);
     setKind(option);
     setQuery("");
     setSearch("");
     setSearchState(null);
     setOpen(false);
   };
+
+  if (directory) {
+    const project = kind === "project";
+    const kindName = project ? "项目" : "群组";
+    const rows = boundOnly
+      ? (bound?.targets ?? []).filter(item => item.kind === kind &&
+          ((item.label || "").toLowerCase().includes(normalizedQuery.toLowerCase()) || item.ref === normalizedQuery))
+      : [...items];
+    // GitLab searches names and paths. Keep exact IDs from previously loaded
+    // authorized rows discoverable, including projects with no path.
+    if (!boundOnly && project && /^\d+$/.test(normalizedQuery)) {
+      const known = cache.project?.items.find(item => item.ref === normalizedQuery)
+        ?? bound?.targets.find(item => item.kind === kind && item.ref === normalizedQuery);
+      if (known && !rows.some(item => item.ref === known.ref)) rows.unshift(known);
+    }
+    const problem = boundOnly ? boundError : error;
+    const pending = boundOnly ? !bound && !boundError : !problem && (loading || searchPending || !state);
+    return <div className="target-picker scope-directory" data-testid="target-picker">
+      <div className="scope-tools">
+        <div className="segmented" role="group" aria-label="绑定范围类型">
+          {(["project", "group"] as const).map(option =>
+            <button key={option} aria-pressed={option === kind} className={option === kind ? "selected" : undefined}
+              onClick={() => switchKind(option)} type="button">{option === "project" ? "项目" : "群组"}</button>)}
+        </div>
+        <label className="target-combobox">
+          <Search aria-hidden="true" className="target-search-icon" />
+          <input type="search" className="target-filter" aria-label={`查找${kindName}`} value={query}
+            placeholder={project ? "项目名称、路径或已加载的编号" : "群组名称或路径"}
+            onKeyDown={e => { if (e.key === "Enter") setSearch(normalizedQuery); }}
+            onChange={e => setQuery(e.currentTarget.value)} />
+        </label>
+        <label><input type="checkbox" checked={boundOnly} onChange={e => setBoundOnly(e.currentTarget.checked)} />仅显示已有绑定</label>
+      </div>
+      {problem && <InlineNotice tone="error" title={boundOnly ? "无法读取已绑定范围" : "无法读取范围"}>{problem}</InlineNotice>}
+      {boundOnly && bound?.degraded && <InlineNotice tone="warning">部分范围的权限暂时无法向 GitLab 确认，列表可能不完整。</InlineNotice>}
+      {pending ? <p className="scope-empty" role="status">正在查找{kindName}…</p>
+        : !rows.length && !problem ? <p className="scope-empty" role="status">
+          {normalizedQuery || boundOnly ? <>没有符合条件的{kindName}。
+            <button type="button" className="text-button" onClick={() => { setQuery(""); setBoundOnly(false); }}>重置筛选</button></>
+            : <>没有你拥有 Developer 及以上权限的{kindName}。</>}
+        </p> : null}
+      {rows.length > 0 && <ul key={`${kind}:${normalizedQuery}:${boundOnly}`} className="scope-results"
+        aria-label={`${kindName}列表`} onScroll={boundOnly ? undefined : onSuggestionsScroll}>
+        {rows.map(item => {
+          const name = item.label?.split("/").at(-1) || `${kindName} #${item.ref}`;
+          const ScopeIcon = project ? FolderGit2 : Layers;
+          return <li key={item.ref}>
+            <ScopeIcon aria-hidden="true" size={17} />
+            <div><strong>{name}</strong>
+              <small>{item.label ? <HighlightedLabel label={item.label} query={query} /> : "名称和路径暂不可用"}</small></div>
+            {item.bindingCount > 0 && <span>{item.bindingCount} 个凭证绑定</span>}
+            {project && <ProjectStarButton projectId={Number(item.ref)} name={item.label || name} />}
+            <button type="button" className="scope-action" aria-label={`${kindName}设置 ${item.label || name}`}
+              onClick={() => choose(item)}>{kindName}设置</button>
+          </li>;
+        })}
+      </ul>}
+      {!boundOnly && hasMore && <button type="button" className="text-button" disabled={loadingMore}
+        onClick={loadMore}>{loadingMore ? "加载中…" : "加载更多"}</button>}
+    </div>;
+  }
 
   return (
     <div className="target-picker" data-testid="target-picker">

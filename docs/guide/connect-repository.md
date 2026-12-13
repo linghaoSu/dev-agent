@@ -9,7 +9,7 @@ For the bot to receive a project's events, two things must hold: the bot is a **
 
 ## One-click onboarding in the console
 
-1. Open the console, sign in with GitLab, then open **Projects → Connect project**. The repository onboarding section in Project settings provides the same search.
+1. Open the console, sign in with GitLab, then open **Projects → Connect project**. For bulk operations, open **Projects → Manage projects and groups → Repository connections**.
 2. Type a project name, namespace or partial keyword. The console searches GitLab as you type and fetches more results when you choose **Load more**. You can also enter:
    - full path `group/project`
    - project URL `https://gitlab.example.com/group/project` (current instance only)
@@ -31,7 +31,7 @@ The `*` pattern is not saved. Repositories created later are not onboarded autom
 
 ## Disconnect
 
-In the "Connected repositories" section on the same page, tick projects and click "Disconnect". This deletes the webhook pointing at this deployment and removes the bot's **direct** membership; access inherited from a group is left alone, and running tasks are unaffected. Writes a `repo_disconnect` audit record.
+In **Projects → Manage projects and groups → Repository connections**, open **查看已接入** and select **扫描已接入**. You can stop the scan or start a new one. Results stay in the current tab for the signed-in account. Click **解除接入** on the target row and confirm. This deletes the webhook pointing at this deployment and removes the bot's **direct** membership; access inherited from a group is left alone, and running tasks are unaffected. Writes a `repo_disconnect` audit record.
 
 ## Manual configuration (fallback)
 

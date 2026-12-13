@@ -510,7 +510,7 @@ export function PackageListPage({
 
           {packages && packages.length > 0 && packages.every((item) => (item.referenceCount ?? 0) === 0) ? (
             <div className="notice info-notice" role="note">
-              这些技能还没有在任何槽位生效。到「设置 → 项目设置」或「系统管理」的槽位技能里选择它们，或把它们加为按需技能。
+              这些技能还没有在任何槽位生效。在「项目 → 管理项目与群组」选择范围，或打开「系统管理」，将技能绑定到槽位或添加为按需技能。
               <Link state={{ settingsReturn: { pathname: location.pathname, search: location.search, hash: location.hash } }}
                 to="/projects/manage#skill-binding">去绑定</Link>
             </div>

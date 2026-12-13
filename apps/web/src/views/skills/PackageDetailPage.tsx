@@ -467,7 +467,7 @@ export function PackageDetailPage({
                 {references.references.length === 0 ? (
                   <div className="empty-state">
                     <div className="empty-title">{references.hiddenCount > 0 ? "你能查看的范围里没有绑定" : "还没有任何范围绑定这个包"}</div>
-                    <div className="empty-hint">展开技能后点击「去绑定…」，或在项目设置 / 系统管理的槽位里选择技能。</div>
+                    <div className="empty-hint">展开技能后点击「去绑定…」，或在「项目 → 管理项目与群组」选择范围后绑定。系统级绑定请前往「系统管理」。</div>
                   </div>
                 ) : (
                   <ul className="skill-bind-list" aria-label="可见绑定">

@@ -429,8 +429,8 @@ describe("project connect source contract", () => {
   });
 
   it("is mounted in the project management directory", () => {
-    expect(projectPageSource).toContain("<h2>仓库接入</h2>");
-    expect(projectPageSource).toContain("<h3>GitLab 仓库接入</h3>");
+    expect(projectPageSource).toContain('<h3 id="connection-title">仓库接入</h3>');
+    expect(projectPageSource).toContain('aria-labelledby="connection-title"');
     expect(projectPageSource).toContain("<ProjectConnectSection onSummary={setRepoSummary} {...(gitlabUserId !== undefined ? { gitlabUserId } : {})} />");
     expect(appComponentSource).toContain('path="/projects/manage" element={<ProjectManagement');
     for (const selector of [".repo-card", ".repo-table", ".st.connected", ".st.partial", ".st.unknown", ".repo-step", ".rc-list", ".sc-fold", ".repo-pager", ".repo-scan-progress"]) {
