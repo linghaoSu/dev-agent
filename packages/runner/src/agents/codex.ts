@@ -2,6 +2,8 @@ import { finalAssistantMessage, parseAgentTranscript } from "@ci-agent/shared";
 import type { BatchExecutionContinuation } from "../agent-runner.ts";
 import type { AgentModelPreference, RunnerCommandOptions } from "../commands.ts";
 
+export { buildCodexEvidenceCommand, CODEX_EVIDENCE_MODEL } from "./codex-evidence.mjs";
+
 export function codexModelOverrides({ model, effort }: AgentModelPreference): string[] {
   const overrides: string[] = [];
   if (model) overrides.push(`model=${model}`);
@@ -21,33 +23,6 @@ export function codexModelFailureHint(line: string): string | undefined {
     return line;
   }
   return undefined;
-}
-
-export const CODEX_EVIDENCE_MODEL = "gpt-6.2-sol";
-
-/** A noninteractive evidence-only question, fed on stdin with no file or shell tool. */
-export function buildCodexEvidenceCommand(input: {
-  executable?: string; workspace: string; config?: string[];
-  /** The server builds these after checking the task token and the fixed provider route. */
-  gatewayOverrides?: string[];
-}): string[] {
-  const config = input.config ?? [];
-  const model = CODEX_EVIDENCE_MODEL;
-  if (config.some(value => /^\s*model\s*=/.test(value) &&
-      value !== `model="${model}"` && value !== `model=${model}`)) {
-    throw new Error("AX evidence-only questions require the verified Codex model");
-  }
-  const overrides = config.filter(value => /^model_reasoning_effort=(?:"[A-Za-z0-9_./:-]+"|[A-Za-z0-9_./:-]+)$/.test(value))
-    .flatMap(value => ["-c", value]);
-  const gateway = (input.gatewayOverrides ?? []).flatMap(value => ["-c", value]);
-  return [input.executable ?? "codex", "-a", "never", "-c", `model="${model}"`, ...overrides, ...gateway,
-    "--disable", "shell_tool", "--disable", "unified_exec", "--disable", "view_image",
-    "--disable", "image_generation",
-    "--disable", "multi_agent", "--disable", "multi_agent_v2", "--disable", "skill_mcp_dependency_install",
-    "--disable", "apps", "--disable", "plugins", "--disable", "in_app_browser",
-    "-c", 'web_search="disabled"', "-c", "mcp_servers={}", "-c", "check_for_update_on_startup=false",
-    "exec", "--sandbox", "read-only", "--ephemeral", "--skip-git-repo-check",
-    "--ignore-user-config", "--ignore-rules", "--json", "-C", input.workspace, "-"];
 }
 
 export function codexCommandOverrides(

@@ -24,3 +24,7 @@ FROM codex-runtime AS substrate-codex-playwright-client
 COPY --chmod=0755 docker/ci-agent-playwright.mjs /usr/local/bin/ci-agent-playwright
 
 FROM codex-runtime AS substrate-codex
+LABEL io.dev-agent.substrate.private-question="v1"
+COPY --chmod=0555 packages/runner/src/agents/codex-evidence.mjs docker/substrate-private-question/*.mjs /opt/ci-agent/private-question/
+COPY --chmod=0444 docker/substrate-private-question/model-catalog.json /opt/ci-agent/private-question/
+RUN test -x /usr/bin/setpriv && test -x /opt/ci-agent/private-question/entrypoint.mjs
