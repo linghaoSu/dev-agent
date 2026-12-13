@@ -6,6 +6,8 @@ import { normalizePrivateQuestionStream } from "../../apps/server/src/modules/re
 const message = (text: string, phase?: string) => ({ type: "message", role: "assistant", phase,
   content: [{ type: "output_text", text }] });
 const upstream = [
+  { type: "response.metadata", response_id: "resp_fixture", headers: { "OpenAI-Model": "discard" },
+    metadata: { note: "discard" } },
   { type: "codex.response.metadata", metadata: { note: "discard" } },
   { type: "response.output_item.done", item: { type: "reasoning", summary: [] } },
   { type: "response.output_item.done", item: message("discard", "commentary") },
