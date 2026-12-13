@@ -19,6 +19,19 @@
 }
 .system-sections > div > .settings-section + .settings-section { margin-top: 22px; }
 .system-sections .settings-label { margin-bottom: 10px; flex-wrap: wrap; }
+.system-settings .admin-scope-editor {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px;
+  padding: 14px 16px 16px; background: var(--surface-2);
+}
+.admin-scope-editor .review-view-admin-form { display: flex; align-items: center; gap: 10px; }
+.admin-scope-editor > .settings-section { padding: 0; border: 0; min-width: 0; }
+.admin-scope-editor .review-view-admin-form .btn { min-height: 32px; padding: 5px 14px; }
+.admin-scope-editor .review-view-setting-card .pref-row:has(> .review-view-mode) {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px;
+  border-top: 1px solid var(--border); padding-top: 12px;
+}
+.admin-scope-editor .pref-label { flex: 1 1 320px; }
+.admin-scope-editor .review-view-mode { flex-wrap: wrap; }
 .runtime-surface { min-width: 0; background: var(--panel); border: 1px solid var(--border); border-radius: 9px; }
 .runtime-heading, .runtime-line { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; }
 .runtime-heading { min-height: 32px; margin-bottom: 8px; }
