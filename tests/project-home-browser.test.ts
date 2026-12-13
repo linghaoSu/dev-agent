@@ -38,6 +38,8 @@ const reviewSettings = { ...projectMode, timing: "immediate",
 };
 const fieldWrites = [];
 const credentialWrites = [];
+let directoryReads = 0;
+let releasePaths;
 let resolveAgent;
 const delayedAgent = new Promise(resolve => { resolveAgent = resolve; });
 const projectPreference = {
@@ -273,6 +275,14 @@ window.fetch = (input, options) => {
     reads.push(["connection", JSON.parse(options.body).projectIds]);
     return Promise.resolve(Response.json({ projects: [{ id: 123, status: "configured", missing: [], botAccessLevel: 30 }] }));
   }
+  if (url.pathname === "/api/projects/connected" && ++directoryReads === 1) {
+    return Promise.resolve(Response.json({ pathsPending: true, projects: [{ projectId: 123 }, { projectId: 456 }] }));
+  }
+  if (url.pathname === "/api/projects/connected" && directoryReads === 2) {
+    return new Promise(resolve => { releasePaths = () => resolve(Response.json({
+      projects: [{ projectId: 123, path: "sample/frontend/project-123" }, { projectId: 456 }], pathsPending: true,
+    })); });
+  }
   if (url.pathname === "/api/projects/connected") return Promise.resolve(Response.json({
     projects: [
       { projectId: 123, path: "sample/frontend/project-123" },
@@ -391,7 +401,23 @@ try {
     document.querySelector('.project-usage-overview .token-period-grid').textContent.includes("59");
   summary().querySelector('a[href="/projects"]').click();
   const catalogLink = () => document.querySelector('.project-tree a[href="/profile/123"]');
-  await waitFor(() => catalogLink(), "Grouped project directory did not load");
+  const unnamed = () => document.querySelector('.project-tree a[href="/profile/456"]');
+  await waitFor(() => catalogLink()?.textContent === "项目 #123" && unnamed()?.textContent === "项目 #456" && releasePaths,
+    "The project directory blocked on path enrichment");
+  const filter = document.querySelector(".project-directory-tools input");
+  const typeFilter = value => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(filter, value);
+    filter.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  typeFilter("123");
+  await waitFor(() => catalogLink() && !unnamed(), "Pending project could not be filtered by ID");
+  releasePaths();
+  await waitFor(() => catalogLink()?.title === "sample/frontend/project-123", "Project name did not fill in");
+  if (filter.value !== "123" || unnamed() || pressed(catalogLink().closest("tr")) !== "true")
+    throw new Error("Path lookup reset the search or star");
+  typeFilter("");
+  await waitFor(() => unnamed()?.textContent === "项目 #456", "Unmatched project lost its ID");
+  if (directoryReads !== 2) throw new Error("The directory retried the pending lookup more than once");
   const catalogRow = catalogLink().closest("tr");
   const group = catalogRow.previousElementSibling?.querySelector('button[title="sample/frontend"]');
   const catalog = group?.getAttribute("aria-expanded") === "true" && group.textContent.includes("frontend");

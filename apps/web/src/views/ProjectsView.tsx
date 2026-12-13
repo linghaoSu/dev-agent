@@ -4,7 +4,7 @@ import { Link, useLocation } from "react-router-dom";
 
 import { scopeSettingsLink } from "./settings/scope-links.ts";
 import type { ConnectedProject } from "@ci-agent/shared";
-import { fetchConnectedProjects } from "../api.ts";
+import { ApiError, fetchConnectedProjects } from "../api.ts";
 import { ProjectConnectPicker } from "../components/ProjectConnectSection.tsx";
 import { ProjectStarButton } from "../components/ProjectStarButton.tsx";
 import { InlineNotice } from "../components/ui/inline-notice.tsx";
@@ -124,10 +124,28 @@ export function ProjectsView() {
 
   useEffect(() => {
     let live = true;
-    fetchConnectedProjects().then(
-      ({ projects }) => { if (live) { setData(projects); setError(undefined); } },
-      (caught: unknown) => { if (live) setError(caught instanceof Error ? caught.message : "无法读取项目"); },
-    );
+    async function load() {
+      let displayed = false;
+      try {
+        const result = await fetchConnectedProjects();
+        if (!live) return;
+        setData(result.projects);
+        setError(undefined);
+        displayed = true;
+        // A timed-out listing is still running in the viewer's shared server cache.
+        // Join it once. Missing paths alone can mean the viewer has no access.
+        if (result.pathsPending) {
+          const next = await fetchConnectedProjects();
+          if (live) setData(next.projects);
+        }
+      } catch (caught) {
+        if (!live) return;
+        if (displayed && !(caught instanceof ApiError && [401, 403].includes(caught.status))) return;
+        setData(undefined);
+        setError(caught instanceof Error ? caught.message : "无法读取项目");
+      }
+    }
+    void load();
     return () => { live = false; };
   }, [attempt]);
 

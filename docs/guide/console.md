@@ -152,7 +152,7 @@ Slots with no skill bound use the built-in generic methodology.
 
 ## Project profile
 
-Open **项目** (Projects) to browse connected repositories by GitLab group. The directory includes newly connected projects with no task history. When a path is missing, the directory and project home use your GitLab Reporter or higher memberships to fill it in. If the lookup is unavailable or has no match, you can still open and star a listed project by ID. Use the latest run state, subgroup, project path or ID to filter the list. Select a repository to open its project home or use the star to include it in your default task queue. **依赖画像** (Dependencies) includes the picker for opening other repositories you can work on.
+Open **项目** (Projects) to browse connected repositories by GitLab group. The directory includes newly connected projects with no task history. When a path is missing, the directory and project home use your GitLab Reporter or higher memberships to fill it in. If GitLab is still responding, the directory shows project IDs first and checks once more for names. If the lookup is unavailable or has no match, you can still open and star a listed project by ID. Use the latest run state, subgroup, project path or ID to filter the list. Select a repository to open its project home or use the star to include it in your default task queue. **依赖画像** (Dependencies) includes the picker for opening other repositories you can work on.
 
 The project header stays above the profile tabs. It shows the project path and your GitLab role. Developer and Maintainer users can also see the configured default Agent and model, with the scope supplying each value.
 
