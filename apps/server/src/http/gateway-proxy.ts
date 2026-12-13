@@ -576,12 +576,14 @@ export async function registerSubstrateCodexGateway(fastify: FastifyInstance, de
         const contentType = review ? media?.toLowerCase() : media;
         // A generic upstream media type is not evidence of a stream. Only the bound
         // native review can opt into inspecting a strictly framed Responses stream.
-        const checkFrames = review &&
-          (body as { stream?: unknown }).stream === true &&
-          (!contentType || contentType === "application/octet-stream" || contentType === "text/plain");
+        const requestStream = (body as { stream?: unknown }).stream === true;
+        const mediaKind = !contentType ? "missing" : contentType === "text/plain" ? "plain"
+          : contentType === "application/octet-stream" ? "binary" : contentType === "text/event-stream" ? "sse"
+            : contentType === "application/json" ? "json" : contentType === "text/html" ? "html" : "other";
+        const checkFrames = review && requestStream && ["missing", "binary", "plain"].includes(mediaKind);
         // Only fixed categories, even for an unexpected provider response. No request bindings.
         const miss = (reason: ReviewUsageMiss | "unbound" | "empty_body" | "content_type") =>
-          fastify.log.warn({ reason }, "Native Codex review usage not observed");
+          fastify.log.warn({ reason, mediaKind, requestStream }, "Native Codex review usage not observed");
         if (!response.body || !recordUsage ||
           (!checkFrames && contentType !== "text/event-stream" && contentType !== "application/json")) {
           if (!deps.lane) miss(!recordUsage ? "unbound" : !response.body ? "empty_body" : "content_type");

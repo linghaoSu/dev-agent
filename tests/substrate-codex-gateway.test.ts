@@ -231,7 +231,10 @@ describe("native review usage for streamed Responses with a generic media type",
   it.each([undefined, "text/plain; charset=utf-8", "application/octet-stream", "Text/Event-Stream; charset=UTF-8"])(
     "relays original bytes and accepts only a complete upstream terminal frame (%s)", async contentType => {
       const recordUsage = vi.fn(async () => undefined);
-      const wire = ': keepalive\r\n\r\ndata: {"type":"response.created"}\r\n\r\nevent: response.completed\r\n' + terminal + "data: [DONE]\n\n";
+      const metadata = JSON.stringify({ type: "codex.response.metadata", response });
+      const wire = ': keepalive\r\n\r\ndata: {"type":"response.created"}\r\n\r\n' +
+        `event: codex.response.metadata\r\ndata: ${metadata}\r\n\r\n` +
+        "event: response.completed\r\n" + terminal + "data: [DONE]\n\n";
       const bytes = new TextEncoder().encode(wire);
       const { app, post, lines, upstream } = await gateway({
         recordUsage,
@@ -260,10 +263,12 @@ describe("native review usage for streamed Responses with a generic media type",
     { label: "string flag", stream: "true" },
     { label: "session", lane: "session" as const },
     { label: "HTML", mime: "text/html" },
+    { label: "unknown format", mime: "application/vnd.private-data" },
     { label: "embedded text", wire: "private-data\n\n" + terminal },
     { label: "prefixed error", wire: "data: {\"error\":\"private-data\"}\n\n" + terminal },
     { label: "JSON without SSE", wire: JSON.stringify(response) },
     { label: "terminated stream", wire: "data: [DONE]\n\n" + terminal },
+    { label: "metadata mislabeled as a terminal", wire: "event: codex.response.metadata\n" + terminal },
     { label: "untrusted mismatch", wire: "event: response.created\n" + terminal },
     { label: "open frame", wire: terminal.trimEnd() },
     { label: "unknown ID", wire: terminal.replace("resp_1", "private-data") },
@@ -281,6 +286,12 @@ describe("native review usage for streamed Responses with a generic media type",
       if (status === 200) expect(result.body).toBe(wire);
       expect(recordUsage).not.toHaveBeenCalled();
       expect(usageDiagnostics(lines).length).toBeLessThanOrEqual(1);
+      if (!lane && status === 200 && (stream !== true || mime !== "text/plain")) {
+        expect(lines.map(line => JSON.parse(line)).find(item => item.msg === missed)).toMatchObject({
+          reason: "content_type", requestStream: stream === true,
+          mediaKind: mime === "text/html" ? "html" : mime === "text/plain" ? "plain" : "other",
+        });
+      }
     } finally { await app.close(); }
   });
 });

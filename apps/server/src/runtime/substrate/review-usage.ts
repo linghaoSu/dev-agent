@@ -32,8 +32,11 @@ function modelUsage(text: string, sse: boolean, expectedEvent?: string): ReviewM
   try { parsed = JSON.parse(text); } catch { return sse && text === "[DONE]" ? undefined : "invalid_json"; }
   const payload = record(parsed);
   if (!payload) return "invalid_response";
-  if (expectedEvent !== undefined && (typeof payload.type !== "string" || !payload.type.startsWith("response.")
-    || (expectedEvent && expectedEvent !== payload.type))) return "invalid_response";
+  // Codex may precede a Responses terminal frame with its own metadata event.
+  // This control event never contributes usage, even if it carries a response.
+  if (expectedEvent !== undefined && (typeof payload.type !== "string"
+    || (!payload.type.startsWith("response.") && payload.type !== "codex.response.metadata")
+    || (expectedEvent !== "" && expectedEvent !== payload.type))) return "invalid_response";
   if (sse && (typeof payload.type !== "string" || !terminalEvents.has(payload.type))) return;
   const result = sse ? record(payload.response) : payload;
   if (!result) return "invalid_response";
