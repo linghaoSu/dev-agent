@@ -3444,6 +3444,29 @@ a.actor-badge:hover .actor-name {
   background: color-mix(in srgb, currentColor 13%, transparent);
 }
 
+.recording-reference {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.recording-reference button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  min-height: 32px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--accent-border);
+  background: var(--surface);
+  color: var(--accent-strong);
+}
+
+.recording-reference button:hover { background: var(--accent-soft); }
+
 .review-overview-report .inline-notice-body { display: grid; gap: 4px; }
 .review-overview-report .inline-notice-body > span:empty { display: none; }
 

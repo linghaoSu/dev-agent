@@ -860,6 +860,22 @@ describe("GitLabReporter", () => {
     expect(body).not.toContain("PASS tests/reporter.test.ts\\n2 passed");
   });
 
+  it("points a review screenshot to the existing task record without rewriting source paths", () => {
+    const path = "sessions/96166e61-b2ef-46cf-8454-67528fa144cf/screenshots/a55e66e2-5939-4ea7-9a85-aa0e8a9e42bb.png";
+    const changeSummary = "核对服务列表。截图已保存至任务产物 `" + path + "`。其余检查通过。修改 src/" + path;
+    const log = agentLog("stdout", JSON.stringify({
+      type: "item.completed", item: { type: "assistant_message", text: JSON.stringify({ changeSummary, comments: [] }) },
+    }), 0);
+    const note = formatGitLabTaskNote({
+      task: baseTask({}), logs: [log], status: "COMPLETED", title: "Task completed", taskUrl: "https://bot.example/task",
+    });
+    expect(note).toContain("完整任务记录: https://bot.example/task");
+    expect(note).toContain("核对服务列表。其余检查通过。修改 src/" + path);
+    expect(note).toContain("「完整任务记录」的「录制」中查看截图");
+    expect(note).not.toContain("截图已保存");
+    expect(log.message).toContain("截图已保存至任务产物");
+  });
+
   it("formats structured review success with a clear pass result", async () => {
     const calls: Array<{ projectId: number | string; mergeRequestIid: number; body: string }> = [];
     const reporter = new GitLabReporter(

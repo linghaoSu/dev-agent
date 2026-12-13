@@ -761,7 +761,7 @@ describe("task transcript rendering", () => {
     expect(html).not.toContain("thread-child");
   });
 
-  it("renders every browser action field the parser produces", () => {
+  it("hides the private screenshot path when no recording manifest is available", () => {
     const html = renderToStaticMarkup(createElement(TranscriptStream, {
       items: [
         {
@@ -781,7 +781,8 @@ describe("task transcript rendering", () => {
     expect(html).toContain("click");
     expect(html).toContain("1.5s");
     expect(html).toContain("https://example.com/page");
-    expect(html).toContain("sessions/s1/screenshots/op_123_abcd.png");
+    expect(html).not.toContain("sessions/s1/screenshots/op_123_abcd.png");
+    expect(html).toContain("截图不可用或已过期");
   });
 
   it("keeps a tool call's duration visible", () => {

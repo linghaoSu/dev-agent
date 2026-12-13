@@ -3,6 +3,7 @@ export * from "./ansi.ts";
 export * from "./command-intent.ts";
 export * from "./commands.ts";
 export * from "./review-payload.ts";
+export * from "./review-screenshots.ts";
 export * from "./review-view.ts";
 export * from "./review-view-ignore-rules.ts";
 export * from "./secret-redaction.ts";

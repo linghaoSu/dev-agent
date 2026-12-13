@@ -6,6 +6,7 @@ import { Reasoning, ReasoningContent, ReasoningTrigger } from "./ai-elements/rea
 import { Task, TaskContent, TaskItemFile, TaskTrigger } from "./ai-elements/task.tsx";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "./ui/collapsible.tsx";
 import { cn } from "../lib/utils.ts";
+import { RecordingReference, RecordingText } from "./RecordingReference.tsx";
 import { TerminalLogOutput } from "./TerminalLogOutput.tsx";
 import {
   ChevronDownIcon,
@@ -803,11 +804,7 @@ export function TranscriptBody({
           {item.action ? <span className="text-[11px] text-fg-muted">{item.action}</span> : null}
         </div>
         {item.url ? <p className="break-all text-fg-muted">{item.url}</p> : null}
-        {item.screenshotPath ? (
-          <p className="truncate font-mono text-[11px] text-fg-faint" title={item.screenshotPath}>
-            {item.screenshotPath}
-          </p>
-        ) : null}
+        {item.screenshotPath ? <RecordingReference paths={[item.screenshotPath]} /> : null}
       </div>
     );
   }
@@ -1043,7 +1040,9 @@ function ReviewPayloadBlock({ payload, streaming = false }: { payload: ReviewPay
       {payload.changeSummary ? (
         <div className="space-y-1.5">
           <div className="text-[11.5px] tracking-wide text-fg-faint uppercase">变更摘要</div>
-          <Markdown className="text-fg" isStreaming={streaming}>{payload.changeSummary}</Markdown>
+          <RecordingText text={payload.changeSummary}>
+            {text => <Markdown className="text-fg" isStreaming={streaming}>{text}</Markdown>}
+          </RecordingText>
         </div>
       ) : null}
       {payload.comments.length > 0 ? (
@@ -1066,7 +1065,9 @@ function ReviewMessageBlock({ review, streaming = false }: { review: ReviewMessa
   return (
     <div className="space-y-3">
       {review.prose ? (
-        <Markdown className="text-fg" isStreaming={streaming}>{review.prose}</Markdown>
+        <RecordingText text={review.prose}>
+          {text => <Markdown className="text-fg" isStreaming={streaming}>{text}</Markdown>}
+        </RecordingText>
       ) : null}
       <ReviewPayloadBlock payload={review.payload} streaming={streaming} />
     </div>
