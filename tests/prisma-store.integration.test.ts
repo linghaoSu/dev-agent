@@ -938,7 +938,7 @@ describePrisma("Substrate review intake receipts", () => {
         headers: { ...headers, "content-type": "video/webm", "x-dev-agent-manager-signature": signed.signature, ...extra } })).statusCode;
     try {
       expect((await app.inject({ url: route + "/input", headers })).json()).toMatchObject({
-        browserArtifactsVersion: 1, supportsBrowserRecording: true, supportsReviewActivity: true,
+        browserArtifactsVersion: 1, supportsBrowserRecording: true, supportsBrowserOperationScreenshots: true, supportsReviewActivity: true,
       });
       expect(await sendVideo(video, { authorization: "Bearer invalid" })).toBe(401);
       expect(await sendVideo(video, { "content-type": "application/json" })).toBe(415);

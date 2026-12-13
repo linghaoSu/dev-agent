@@ -116,7 +116,9 @@ export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pi
       const input = await receipts.input(identity.actor, runId.data);
       if (!input) return reply.code(404).send();
       return reply.header("cache-control", "no-store").send({ ...input, supportsFailureStage: true,
-        ...(authorizeRecording && input.browserArtifactsVersion === 1 && { supportsBrowserRecording: true }) });
+        ...(authorizeRecording && input.browserArtifactsVersion === 1 && {
+          supportsBrowserRecording: true, supportsBrowserOperationScreenshots: true,
+        }) });
     };
     route.get<{ Params: { runId?: string } }>("/internal/substrate/run/input", readInput);
     route.get<{ Params: { runId?: string } }>(`${ROUTE}/input`, readInput);

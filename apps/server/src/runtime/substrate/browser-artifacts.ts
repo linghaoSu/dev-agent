@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
 import { lstat, mkdir, mkdtemp, readFile, rename, rm, statfs, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { crc32, inflateSync } from "node:zlib";
 import { z } from "zod";
 
+import { browserPngLimit as maxPng, validBrowserScreenshot } from "../../../../../docker/substrate-review/browser-screenshot.mjs";
+
 export const browserBundleBodyLimit = 1_572_864;
-const maxPng = 1_048_576;
 export const browserRecordingDurationMs = 30 * 60_000;
 export const browserRecordingLimit = 8 * 1024 * 1024;
 const targetSha = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
@@ -15,6 +15,7 @@ const action = z.object({
   timestamp: z.string().datetime({ precision: 3 }),
   pngBase64: z.string().max(4 * Math.ceil(maxPng / 3)).optional(),
 }).strict();
+const recordingPhotoActions = new Set(["screenshot", "open", "click", "fill"]);
 const recording = z.object({
   sha256: z.string().regex(/^[a-f0-9]{64}$/),
   bytes: z.number().int().positive().max(browserRecordingLimit),
@@ -30,49 +31,9 @@ const schema = z.discriminatedUnion("version", [
 ]);
 export type BrowserBundle = z.infer<typeof schema>;
 
-// Only Chromium's 8-bit, non-interlaced RGB/RGBA screenshots. Reject ancillary
-// text, profiles, animation, trailing streams and unbounded decompression.
 function validScreenshot(base64: string): boolean {
   const png = Buffer.from(base64, "base64");
-  if (png.length > maxPng || png.toString("base64") !== base64 || png.toString("hex", 0, 8) !== "89504e470d0a1a0a") return false;
-  const data: Buffer[] = [];
-  let stride = 0;
-  let height = 0;
-  let srgb = false;
-  for (let pos = 8; pos + 12 <= png.length;) {
-    const size = png.readUInt32BE(pos);
-    const end = pos + 8 + size;
-    if (end + 4 > png.length || crc32(png.subarray(pos + 4, end)) !== png.readUInt32BE(end)) return false;
-    const name = png.toString("latin1", pos + 4, pos + 8);
-    const bytes = png.subarray(pos + 8, end);
-    if (pos === 8) {
-      if (name !== "IHDR" || size !== 13 || bytes[8] !== 8 || ![2, 6].includes(bytes[9]) || bytes.readUIntBE(10, 3) !== 0) return false;
-      const width = bytes.readUInt32BE(0);
-      height = bytes.readUInt32BE(4);
-      if (!width || !height || width > 4096 || height > 4096 || width * height > 4_194_304) return false;
-      stride = width * (bytes[9] === 2 ? 3 : 4) + 1;
-    } else if (name === "sRGB" && !srgb && !data.length && size === 1 && bytes[0] <= 3) {
-      srgb = true;
-    } else if (name === "IDAT" && data.length < 512) {
-      data.push(bytes);
-    } else if (name === "IEND" && !size && end + 4 === png.length && data.length) {
-      const compressed = Buffer.concat(data);
-      const expected = stride * height;
-      try {
-        const { buffer, engine } = inflateSync(compressed, { info: true, maxOutputLength: expected }) as unknown as
-          { buffer: Buffer; engine: { bytesWritten: number } };
-        if (buffer.length !== expected || engine.bytesWritten !== compressed.length) return false;
-        for (let i = 0; i < expected; i += stride) if (buffer[i] > 4) return false;
-        return true;
-      } catch {
-        return false;
-      }
-    } else {
-      return false;
-    }
-    pos = end + 4;
-  }
-  return false;
+  return png.toString("base64") === base64 && validBrowserScreenshot(png);
 }
 
 export function parseBrowserBundle(value: unknown): BrowserBundle | undefined {
@@ -94,7 +55,7 @@ export function parseBrowserBundle(value: unknown): BrowserBundle | undefined {
     for (const { action, status, pngBase64 } of operations) {
       if (pngBase64 === undefined) continue;
       total += Buffer.byteLength(pngBase64, "base64");
-      if (action !== "screenshot" || status !== "ok" || ++count > 4 || total > maxPng || !validScreenshot(pngBase64)) return;
+      if (!recordingPhotoActions.has(action) || status !== "ok" || ++count > 4 || total > maxPng || !validScreenshot(pngBase64)) return;
     }
   }
   return parsed.data;

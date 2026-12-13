@@ -114,8 +114,10 @@ const recording = { bytes: 1024, sha256: "a".repeat(64) };
 const timed = { ...screenshot, videoTimeMs: 0 };
 const v2 = { ...input, version: 2, recording, operations: [operation, timed] };
 
-it("accepts only V2 explicit screenshot bytes and bounded playback coordinates", () => {
+it("accepts PNGs only for successful V2 capture actions and bounds playback coordinates", () => {
   expect(parseBrowserBundle(v2)).toEqual(v2);
+  const operations = ["open", "click", "fill", "screenshot"].map(action => ({ ...timed, action }));
+  expect(parseBrowserBundle({ ...v2, operations })).toEqual({ ...v2, operations });
   expect(parseBrowserBundle({ ...input, version: 2, operations: [operation] })).toBeDefined();
   expect(parseBrowserBundle({ ...input, version: 2, operations: [{ ...operation, action: "screenshot" }] })).toBeDefined();
   for (const invalid of [
@@ -123,7 +125,8 @@ it("accepts only V2 explicit screenshot bytes and bounded playback coordinates",
     { ...v2, recording: undefined }, { ...v2, operations: [operation] },
     ...[0, -1, 1.5, 8_388_609].map(bytes => ({ ...v2, recording: { ...recording, bytes } })),
     ...[{ sha256: "A".repeat(64) }, { filename: "foo" }].map(value => ({ ...v2, recording: { ...recording, ...value } })),
-    ...[{ action: "open" }, { status: "failed" }, { videoTimeMs: 1.5 }, { videoTimeMs: 1_800_001 },
+    ...[{ action: "text" }, { action: "navigate" }, { status: "failed" }, { screenshotPolicy: "preview-masked-v1" },
+      { videoTimeMs: 1.5 }, { videoTimeMs: 1_800_001 },
       { videoTimeMs: -1 }, { videoPath: "secret" }, { pngBase64: "not-png" },
     ].map(value => ({ ...v2, operations: [{ ...timed, ...value }] })),
     { ...v2, operations: Array(5).fill(timed) },
@@ -137,7 +140,9 @@ it("accepts only V2 explicit screenshot bytes and bounded playback coordinates",
 });
 
 it("publishes up to four shots without exposing private recording bindings or an absent video", async () => {
-  const value = parseBrowserBundle({ ...v2, operations: [operation, screenshot, screenshot, timed, timed] })!;
+  const value = parseBrowserBundle({ ...v2, operations: [
+    operation, { ...screenshot, action: "open" }, { ...screenshot, action: "click" }, { ...timed, action: "fill" }, timed,
+  ] })!;
   const dir = path.join(root, scope.taskId);
   for (const candidate of [value, value, bundle]) {
     const staged = await stageBrowserBundle(root, scope, candidate);

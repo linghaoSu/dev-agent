@@ -23,15 +23,22 @@ const input = {
   prompt: "Review", repositoryUrl: "https://git.example.test/team/repo.git",
   supportsFailureStage: true, browserArtifactsVersion: 1, supportsReviewActivity: mode === "accept",
 };
-if (recordingMode) input.supportsBrowserRecording = true;
+if (recordingMode) {
+  input.supportsBrowserRecording = true;
+  input.supportsBrowserOperationScreenshots = true;
+}
 const checkout = "/run/ci-agent-checkout";
 for (const dir of [checkout, root, output + "/answer", "/run/ci-agent-manager"]) await mkdir(dir, { recursive: true });
 await writeFile(checkout + "/checkout.json", JSON.stringify({ ...input, state: "ready" }));
 const session = await startPlaywrightTaskSupervisor(undefined, {
   taskId: runId, artifactRoot: root, signal: new AbortController().signal, recordVideo: recordingMode ? "on-demand" : false,
   permittedOrigins: [origin], chromiumSandbox: false,
+  ...(recordingMode && { protectedScreenshotOrigin: origin }),
   configureContext: context => context.route("**/*", route => new URL(route.request().url()).origin === origin
-    ? route.fulfill({ contentType: "text/html", body: "<h1>Test card</h1><input>" }) : route.abort()),
+    ? route.fulfill({ contentType: "text/html", body:
+      '<h1>Test card</h1><input id="ordinary" style="position:absolute;top:80px;left:32px;width:150px;height:30px;background:red">' +
+      '<input id="sensitive" type="password" style="position:absolute;top:140px;left:32px">' +
+      '<button style="position:absolute;top:190px;left:32px">Toggle</button>' }) : route.abort()),
 });
 const cli = async (...args) => (await promisify(execFile)("/usr/local/bin/ci-agent-playwright", args, {
   env: { ...process.env, ...session.env }, timeout: 30_000,
@@ -52,7 +59,7 @@ async function finishForManager(signal) {
   await chown(root + "/.recording-finalized", 1000, 1000);
 }
 
-async function verifyPlayback(bytes) {
+async function verifyPlayback(bytes, screenshot) {
   const chromium = await loadPackagedPlaywrightChromium();
   const browser = await chromium.launch({ channel: "chromium", chromiumSandbox: false });
   try {
@@ -70,22 +77,42 @@ async function verifyPlayback(bytes) {
     assert.equal(trace.width, 960);
     assert.equal(trace.height, 540);
     assert(trace.frames > 0);
+    const pixels = await page.evaluate(async data => {
+      const image = new Image();
+      image.src = "data:image/png;base64," + data;
+      await image.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = image.width;
+      canvas.height = image.height;
+      const context = canvas.getContext("2d");
+      context.drawImage(image, 0, 0);
+      return [[40, 90], [20, 90]].map(([x, y]) => Array.from(context.getImageData(x, y, 1, 1).data));
+    }, screenshot);
+    assert.deepEqual(pixels, [[0, 0, 0, 255], [255, 255, 255, 255]]);
   } finally {
     await browser.close();
   }
 }
 
 try {
-  // Real browser commands, including an automatic capture which must stay local.
   await cli("start");
-  await cli("open", origin + "/private-page");
-  await cli("fill", "input", "private-field", "--shot");
+  const opened = JSON.parse(await cli("open", origin + "/private-page"));
+  const filled = JSON.parse(await cli("fill", "#ordinary", "private-field", "--shot"));
   assert.equal(await cli("text", "h1"), "Test card");
+  if (recordingMode) {
+    assert.equal(JSON.parse(await cli("click", "button")).screenshotPath, undefined);
+    assert(JSON.parse(await cli("click", "button", "--shot")).screenshotPath);
+  }
   const shot = JSON.parse(await cli("shot", "private-label", "--selector", "h1"));
   const expected = (await readFile(root + "/" + shot.screenshotPath)).toString("base64");
   let finalization;
   if (recordingMode) {
-    await cli("shot", "second-frame", "--selector", "input");
+    const withheld = JSON.parse(await cli("fill", "#sensitive", "private-secret", "--shot"));
+    assert.equal(withheld.screenshotPath, undefined);
+    assert.equal(withheld.screenshotError, "Screenshot could not be captured");
+    const reopened = JSON.parse(await cli("open", origin + "/private-page"));
+    assert.equal(reopened.status, 200);
+    assert.equal(reopened.screenshotPath, undefined);
     await mkdir(finalizeRoot, { mode: 0o750 });
     await chown(finalizeRoot, 0, 1000);
     await chmod(finalizeRoot, 0o750);
@@ -171,12 +198,16 @@ try {
     assert.equal(bundle.version, 2);
     assert.equal(bundle.recording.bytes, recording.length);
     assert.equal(bundle.recording.sha256, createHash("sha256").update(recording).digest("hex"));
+    assert.doesNotMatch(first.body, /private-|preview\.example|screenshotPath|screenshotPolicy|operationId/);
     const shots = bundle.operations.filter(op => op.pngBase64);
-    assert.equal(shots.length, 2);
-    assert.equal(shots[0].pngBase64, expected);
+    assert.deepEqual(shots.map(op => op.action), ["open", "fill", "click", "screenshot"]);
+    const openPng = (await readFile(root + "/" + opened.screenshotPath)).toString("base64");
+    assert.equal(shots[0].pngBase64, openPng);
+    assert.equal(shots[1].pngBase64, (await readFile(root + "/" + filled.screenshotPath)).toString("base64"));
+    assert.equal(shots[3].pngBase64, expected);
     assert(bundle.operations.some(op => Number.isSafeInteger(op.videoTimeMs)));
     if (mode === "recording") {
-      await verifyPlayback(recording);
+      await verifyPlayback(recording, openPng);
       process.stdout.write(JSON.stringify({ bundle, video: recording.toString("base64") }));
     }
   }
