@@ -217,7 +217,7 @@ function fixture(page,variant) {
     ignores:variant==="empty"?[]:[{pattern:"build/**",note:"由构建生成"}], cancelled:false,
     credentials:variant==="empty"?{codex:[],claude:[],opencode:[]}:{
       codex:page==="project"?[]:["studio-code","archive-code"],
-      claude:["team-provider"],opencode:page==="system"?["studio-open"]:[]
+      claude:[page==="system"?"studio-copilot":"team-provider"],opencode:page==="system"?["studio-open"]:[]
     },
     mappings:{"team-provider":"sandbox-text-2","studio-open":"sandbox-code"},
     bindings:{review:"ui-lab:components"}, texts:{}, extra:[], deleted:[], stopped:[], scanned:false, connected:false
@@ -225,7 +225,7 @@ function fixture(page,variant) {
 }
 const sampleCredentials = {
  "legacy-copilot":["GitHub Copilot","我"],"studio-code":["API Key","我"],"archive-code":["登录产物","示例成员"],"team-provider":["自定义 Provider","我"],
- "studio-open":["GitHub Copilot","示例成员"],"personal-code":["API Key","我"],"model-lab":["自定义 Provider","我"]
+ "studio-copilot":["GitHub Copilot","示例成员"],"studio-open":["自定义 Provider","我"],"personal-code":["API Key","我"],"model-lab":["自定义 Provider","我"]
 };
 let s,model,draft={},timer,restoreFocus,returnFocus;
 const modal=$("#modal");
@@ -238,7 +238,7 @@ function reset(options={}) {
     slot:Object.hasOwn(slots,options.slot)?options.slot:"review",more:/Effort|claudeModel|opencodeModel/.test(options.open||""),
     mapped:false,dirty:false,level:"project",expanded:"",unnamed:options.target==="unnamed",target:["child","parent"].includes(options.target)?options.target:"root",boundOnly:false};
   if(s.open==="skills")s.open="binding-"+s.slot;
-  if (s.open==="mapping")s.open="route-claude";
+  if (s.open==="mapping")s.open=page==="system"?"route-opencode":"route-claude";
   if (s.open==="clear")s.open="route-codex";
   const key=[s.page,s.role,s.scenario,s.target,s.unnamed].join("/");
   model=fixtures[key]??=fixture(page,scenario);
@@ -250,7 +250,7 @@ function reset(options={}) {
   const target=s.jump?$("#section-"+CSS.escape(s.jump)):s.open?$("#row-"+CSS.escape(s.open)):null;
   if(target)target.scrollIntoView({block:"start"});
   if(options.open==="clear"&&$("#route-codex")){$("#route-codex").focus();confirmClear("codex")}if(options.open==="zoom"&&$("#shot")){$("#shot").focus();handle("zoom")}if(options.open==="stop"&&byAction("stop:0")){byAction("stop:0").focus();stopJob("0")}
-  if(options.open==="mapping"&&$("#route-claude"))mapping("claude","team-provider");
+  if(options.open==="mapping"){const agent=system()?"opencode":"claude";if($("#route-"+agent)&&assigned(agent))mapping(agent,assigned(agent))}
 }
 const system=()=>s.page==="system", project=()=>s.page==="project";
 const admin=()=>s.role==="admin", canManage=()=>["owner","admin"].includes(s.role);
@@ -567,7 +567,7 @@ function runners(){
   const key="runner-"+id,def=model.prefs.agent===label;
   return `<tr><th scope="row">${label} ${def?tag("默认"):""}<div class="sub">${def?(model.explicit.agent?"控制台覆盖":"部署默认"):""}${def?" · ":""}${id==="codex"?"2 项任务":"暂无任务"}</div></th><td>${s.scenario==="unknown"?status("未确认","warn"):id==="opencode"?status("待启用","muted"):status("运行中")}</td>
    <td class="mono">${s.scenario==="unknown"?"—":cli[id]}</td><td class="mono">${compact("runner-"+id+"@"+digest(id),27)}</td>
-   <td>${s.scenario==="unknown"?"—":!assigned(id)?status("未配置","muted"):id==="codex"?status("已验证可用"):status("已配置","muted")}${assigned(id)&&s.scenario!=="unknown"&&id!=="codex"?`<div class="sub">${id==="opencode"?"Copilot":"自定义 Provider"}</div>`:""}</td><td>${detailBtn(key)}</td></tr>`+
+   <td>${s.scenario==="unknown"?"—":!assigned(id)?status("未配置","muted"):id==="codex"?status("已验证可用"):status("已配置","muted")}${assigned(id)&&s.scenario!=="unknown"&&id!=="codex"?`<div class="sub">${method(assigned(id))==="GitHub Copilot"?"Copilot":method(assigned(id))}</div>`:""}</td><td>${detailBtn(key)}</td></tr>`+
    rowDetails(key,6,`<div class="flex"><div class="stretch"><small>完整镜像引用</small><div class="mono break">${image(id)}</div></div>${btn(ico("copy")+"复制","copyImage:"+id)}</div>${admin()?`<div class="buttons">${btn("查看部署级路由","gotoRoute:"+id)}</div>`:""}`);
  }).join(""),"Runner 状态")+`<p class="pad sub">新任务采用默认 Agent，命令或重跑可按任务覆盖。镜像由部署环境维护。</p>`);
 }
@@ -594,7 +594,7 @@ function workers(){
     ${privateMode&&count>1?note("仅展示已核实且有权查看的占用。"):""}`));
  }).join("");
  return section("workers",`<div class="pad between"><strong>${status("2 / 2 就绪",stale?"muted":"good")}</strong><span class="sub">实验池 A + 实验池 B · 14:08:16 采集</span></div>${stale?note("快照已过期，当前数据只供参考。","warn"):""}`+
- grid([["工作节点",20],["状态",13],["Actor",9],["CPU · 已用 / 总量 (m)",22],["内存 · 已用 / 总量 (MiB)",25],["占用",11]],rows,"Worker 占用"),controls);
+ grid([["工作节点",20],["状态",13],["Actor",9],["CPU · 已分配 / 总量 (m)",22],["内存 · 已分配 / 总量 (MiB)",25],["占用",11]],rows,"Worker 占用"),controls);
 }
 
 function registry(){

@@ -116,6 +116,7 @@ const interactions = String.raw`
   reset({page:"system",role:"viewer"});
   require(!$("#section-routes")&&!$("#section-workers")&&!$("#section-version"), "admin-only content");
   reset({page:"system",open:"route-codex"});
+  require(method(assigned("claude"))==="GitHub Copilot" && method(assigned("opencode"))==="自定义 Provider", "unsupported provider combination");
   const dropdown=$("#route-codex");
   dropdown.focus();
   dropdown.value="";
