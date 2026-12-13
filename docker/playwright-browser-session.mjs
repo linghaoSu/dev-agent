@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, mkdtemp, open, rename, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, open, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -81,6 +81,7 @@ export async function openPlaywrightBrowserSession(chromium, {
 
   let timeline;
   let profile;
+  let recordingSpool;
   let browser;
   let context;
   let page;
@@ -189,11 +190,18 @@ export async function openPlaywrightBrowserSession(chromium, {
     recordingStartedAt = start;
     if (closing) return;
     recordingSizeTimer = setInterval(() => {
-      void stat(stagedVideo).then(file => {
-        if (file.size > MAX_NATIVE_RECORDING_BYTES) return stopOnDemandRecording();
-      }).catch(() => undefined);
+      void checkRecordingSize().catch(() => undefined);
     }, 500);
     recordingSizeTimer.unref();
+  }
+
+  async function checkRecordingSize() {
+    // Playwright copies its private encoded artifact to stagedVideo only on stop.
+    const files = await readdir(recordingSpool, { withFileTypes: true });
+    const encoded = files.find(file => file.isFile() && /^[a-f0-9]{32}\.webm$/.test(file.name));
+    if (encoded && (await stat(path.join(recordingSpool, encoded.name))).size > MAX_NATIVE_RECORDING_BYTES) {
+      await stopOnDemandRecording();
+    }
   }
 
   async function finish() {
@@ -330,10 +338,15 @@ export async function openPlaywrightBrowserSession(chromium, {
     timeline = await open(timelinePath, "wx", 0o600);
     await ownArtifact?.(timelinePath);
     profile = await mkdtemp(path.join(tmpdir(), "ci-agent-playwright-"));
+    if (onDemand) {
+      recordingSpool = path.join(profile, "recording");
+      await mkdir(recordingSpool, { mode: 0o700 });
+    }
     browser = await chromium.launch({
       channel: "chromium", headless: true, chromiumSandbox, timeout: START_TIMEOUT_MS,
       // The task owner drains recording and closes Chromium in its own signal handler.
       handleSIGTERM: false, handleSIGINT: false, handleSIGHUP: false,
+      ...(recordingSpool ? { artifactsDir: recordingSpool } : {}),
       proxy,
       env: { HOME: profile, PATH: process.env.PATH, LANG: process.env.LANG },
     });

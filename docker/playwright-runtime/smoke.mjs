@@ -80,7 +80,12 @@ try {
   assert((await stat(video)).size > 0);
   assert.equal((await readFile(video)).subarray(0, 4).toString("hex"), "1a45dfa3");
 
-  const openNativeRecording = (sessionId) => openPlaywrightBrowserSession(chromium, {
+  let nativeSpool;
+  const nativeBrowser = { launch: (options) => {
+    nativeSpool = options.artifactsDir;
+    return chromium.launch(options);
+  } };
+  const openNativeRecording = (sessionId) => openPlaywrightBrowserSession(nativeBrowser, {
     artifactRoot, sessionId, recordVideo: "on-demand", chromiumSandbox: false,
     proxy: { server: `http://127.0.0.1:${server.address().port}` },
   });
@@ -96,6 +101,11 @@ try {
   const after = await session.screenshot();
   assert.notDeepEqual(await readFile(path.join(artifactRoot, before.screenshotPath)),
     await readFile(path.join(artifactRoot, after.screenshotPath)));
+  const recordingDeadline = AbortSignal.timeout(10_000);
+  while (!(await readdir(nativeSpool)).some(file => /^[a-f0-9]{32}\.webm$/.test(file))) {
+    await setTimeout(25, undefined, { signal: recordingDeadline });
+  }
+  assert.deepEqual(await readdir(path.join(artifactRoot, "sessions/native-capture/videos")), []);
   const captured = await session.close();
   const capturedBytes = await readFile(path.join(artifactRoot, captured.videoPath));
   assert.equal(capturedBytes.subarray(0, 4).toString("hex"), "1a45dfa3");
@@ -106,6 +116,7 @@ try {
   assert.equal(capturedTimeline[0].videoTimeMs, undefined);
   assert(capturedTimeline[1].videoTimeMs >= 0);
   assert.equal(capturedTimeline[1].videoPath, captured.videoPath);
+  await assert.rejects(lstat(nativeSpool), { code: "ENOENT" });
 
   session = await openNativeRecording("native-video-unavailable");
   assert.equal((await session.navigate(fixtureUrl)).status, 200);
