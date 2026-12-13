@@ -941,6 +941,27 @@ describe("task transcript rendering", () => {
     }));
     expect(html).toContain("浏览器预览准备中");
     expect(html).not.toContain("/private");
+    expect(html).not.toContain("测试资源");
+  });
+
+  it("keeps registered resources visible with no media and never links untrusted or authenticated URLs", () => {
+    const html = renderToStaticMarkup(createElement(BrowserArtifactsPanel, {
+      browserArtifacts: {
+        available: true, operations: [],
+        resources: [
+          { name: "one", type: "服务", note: "测试完成", status: "cleaned", createdAt: timestamp(1), cleanedAt: timestamp(2) },
+          { name: "two", status: "created", url: "https://user:pwd@example.com/demo" },
+          { name: "three", status: "created", url: "javascript:alert(1)" },
+        ],
+      },
+    }));
+    expect(html).toContain("测试资源 · 3 条");
+    expect(html).toContain("2 条未清理");
+    expect(html).toContain("服务");
+    expect(html).toContain("测试完成");
+    expect(html).toContain(timestamp(1));
+    expect(html).toContain(timestamp(2));
+    expect(html).not.toMatch(/href=|pwd|javascript:|<video|<img/);
   });
 
   it("keeps the final action reachable when screenshots and timestamps are unavailable", () => {

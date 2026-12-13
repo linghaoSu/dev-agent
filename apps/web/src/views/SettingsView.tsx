@@ -1,3 +1,4 @@
+import { focusSettingsSection } from "../components/ScopeSections.tsx";
 import { Fragment, useState } from "react";
 import { copyText } from "../lib/clipboard.ts";
 import {
@@ -95,17 +96,7 @@ export function RunnerSection({
 }
 
 export function focusSystemSection(id: string) {
-  const section = document.getElementById("system-" + id);
-  if (!section) return;
-  section.focus({ preventScroll: true });
-  const pane = section.closest<HTMLElement>(".view-scroll");
-  if (!pane || getComputedStyle(pane).overflowY !== "auto") {
-    section.scrollIntoView({ block: "start" });
-    return;
-  }
-  // On desktop, scrollIntoView can also shift the viewport past the fixed header.
-  const margin = parseFloat(getComputedStyle(section).scrollMarginTop) || 0;
-  pane.scrollTop += section.getBoundingClientRect().top - pane.getBoundingClientRect().top - margin;
+  focusSettingsSection("system-" + id);
 }
 
 function RunnerImage({ image, onRoute }: { image: string; onRoute: (() => void) | undefined }) {

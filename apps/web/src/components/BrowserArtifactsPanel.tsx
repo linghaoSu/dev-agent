@@ -1,7 +1,7 @@
 import { formatDuration, formatTime } from "./shared.ts";
-import { ZoomIn } from "lucide-react";
+import { ExternalLink, ZoomIn } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { BrowserArtifactOperation, TaskDetail } from "../api.ts";
+import type { BrowserArtifactOperation, BrowserArtifactResource, TaskDetail } from "../api.ts";
 
 export function BrowserArtifactsPanel({
   browserArtifacts,
@@ -18,7 +18,6 @@ export function BrowserArtifactsPanel({
 }) {
   const operations = browserArtifacts?.available ? browserArtifacts.operations : [];
   const resources = browserArtifacts?.available ? browserArtifacts.resources ?? [] : [];
-  const uncleanedResources = resources.filter((resource) => resource.status === "created").length;
   const sessions = useMemo(() => groupSessions(operations), [operations]);
   const [initial] = useState(() => initialMediaUrl
     ? operations.find(op => op.screenshotUrl === initialMediaUrl || op.videoUrl === initialMediaUrl) : undefined);
@@ -118,148 +117,192 @@ export function BrowserArtifactsPanel({
           浏览器调试进行中 · 打开实时视图
         </a>
       ) : null}
-      {sessions.length > 1 ? (
-        <div className="browser-session-tabs" aria-label="录制会话" role="tablist">
-          {sessions.map((session, index) => (
-            <button
-              aria-selected={session.id === activeSession?.id}
-              className={session.id === activeSession?.id ? "selected" : ""}
-              key={session.id}
-              onClick={() => {
-                setActiveSessionId(session.id);
-                setSelection(null);
-              }}
-              role="tab"
-              title={session.id}
-              type="button"
-            >
-              会话 {index + 1}
-            </button>
-          ))}
-        </div>
-      ) : null}
-      {!listOnly ? (
-        <video
-          key={recordingUrl}
-          className="browser-recording"
-          controls
-          onError={() => setVideoError(true)}
-          onLoadedMetadata={flushPendingSeek}
-          ref={videoRef}
-          src={recordingUrl}
-        >
-          Browser recording
-        </video>
-      ) : videoError || timed.length > 0 ? (
-        <div className="browser-recording-empty" role="status">视频不可用或已过期。</div>
-      ) : null}
-      {!listOnly && timed.length > 0 && (
-      <div className="browser-timeline" aria-label="Browser operation timeline">
-        {timed.map((operation) => {
-          const left = `${Math.min(100, Math.max(0, ((operation.videoTimeMs ?? 0) / timelineDurationMs) * 100))}%`;
-          return (
-            <button
-              className={operationKey(operation) === selectedOperationKey ? "browser-timeline-marker selected" : "browser-timeline-marker"}
-              key={operationKey(operation)}
-              onClick={() => seekToOperation(operation)}
-              style={{ left }}
-              type="button"
-            >
-              <span className="browser-timeline-dot" />
-              <span className="browser-timeline-tooltip">
-                {operation.screenshotUrl ? (
-                  <img
-                    alt=""
-                    loading="lazy"
-                    onError={(event) => {
-                      (event.target as HTMLImageElement).style.display = "none";
-                    }}
-                    src={operation.screenshotUrl}
+      {sessionOperations.length > 0 ? (
+        <div className="browser-recording-grid">
+          <div className="browser-recording-stage">
+            <div className="browser-recording-title">
+              <strong>浏览器操作 · {sessionOperations.length} 步</strong>
+              {sessions.length > 1 ? (
+                <div className="browser-session-tabs" aria-label="录制会话" role="tablist">
+                  {sessions.map((session, index) => (
+                    <button
+                      aria-selected={session.id === activeSession?.id}
+                      className={session.id === activeSession?.id ? "selected" : ""}
+                      key={session.id}
+                      onClick={() => {
+                        setActiveSessionId(session.id);
+                        setSelection(null);
+                      }}
+                      role="tab"
+                      title={session.id}
+                      type="button"
+                    >
+                      会话 {index + 1}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+            {!listOnly ? (
+              <video
+                key={recordingUrl}
+                className="browser-recording"
+                aria-label="浏览器录像"
+                controls
+                onError={() => setVideoError(true)}
+                onLoadedMetadata={flushPendingSeek}
+                ref={videoRef}
+                src={recordingUrl}
+              >
+                Browser recording
+              </video>
+            ) : videoError || timed.length > 0 ? (
+              <div className="browser-recording-empty" role="status">视频不可用或已过期。</div>
+            ) : null}
+            {!listOnly && timed.length > 0 && (
+              <div className="browser-timeline" aria-label="浏览器操作时间轴">
+                {timed.map((operation) => {
+                  const left = `${Math.min(100, Math.max(0, ((operation.videoTimeMs ?? 0) / timelineDurationMs) * 100))}%`;
+                  return (
+                    <button
+                      aria-pressed={operationKey(operation) === selectedOperationKey}
+                      aria-label={`${operation.action ?? "浏览器操作"} · ${formatDuration(operation.videoTimeMs ?? 0)}`}
+                      className={operationKey(operation) === selectedOperationKey ? "browser-timeline-marker selected" : "browser-timeline-marker"}
+                      key={operationKey(operation)}
+                      onClick={() => seekToOperation(operation)}
+                      style={{ left }}
+                      type="button"
+                    >
+                      <span className="browser-timeline-dot" />
+                      <span className="browser-timeline-tooltip">
+                        {operation.screenshotUrl ? (
+                          <img
+                            alt=""
+                            loading="lazy"
+                            onError={(event) => {
+                              (event.target as HTMLImageElement).style.display = "none";
+                            }}
+                            src={operation.screenshotUrl}
+                          />
+                        ) : null}
+                        <strong>{operation.action ?? operation.status ?? "browser action"}</strong>
+                        <span>{typeof operation.videoTimeMs === "number" ? formatDuration(operation.videoTimeMs) : operation.operationId}</span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            {selected ? (
+              <div className="browser-artifact-preview" aria-label="当前操作">
+                <div className="browser-artifact-meta">
+                  <strong>操作 {sessionOperations.indexOf(selected) + 1} · {selected.action ?? selected.status}</strong>
+                  {selected.status ? <span className="browser-step-status" data-status={selected.status}>
+                    {selected.status === "failed" ? "失败" : selected.status === "ok" ? "成功" : selected.status}
+                  </span> : null}
+                  {operationTime(selected.timestamp)}
+                  {!listOnly && typeof selected.videoTimeMs === "number" ? <span>{formatDuration(selected.videoTimeMs)}</span> : null}
+                </div>
+                {selected.url ? <span className="browser-operation-url">{selected.url}</span> : null}
+                {selected.screenshotUrl ? (
+                  <Screenshot
+                    key={selected.screenshotUrl}
+                    url={selected.screenshotUrl}
+                    step={sessionOperations.indexOf(selected) + 1}
                   />
-                ) : null}
-                <strong>{operation.action ?? operation.status ?? "browser action"}</strong>
-                <span>{typeof operation.videoTimeMs === "number" ? formatDuration(operation.videoTimeMs) : operation.operationId}</span>
-              </span>
-            </button>
-          );
-        })}
-      </div>
-      )}
-      {selected ? (
-        <div className="browser-artifact-preview">
-          {selected.screenshotUrl ? (
-            <Screenshot
-              key={selected.screenshotUrl}
-              url={selected.screenshotUrl}
-              step={sessionOperations.indexOf(selected) + 1}
-            />
-          ) : null}
-          <div className="browser-artifact-meta">
-            <strong>操作 {sessionOperations.indexOf(selected) + 1} · {selected.action ?? selected.status}</strong>
-            {operationTime(selected.timestamp)}
-            {!listOnly && typeof selected.videoTimeMs === "number" ? <span>{formatDuration(selected.videoTimeMs)}</span> : null}
-            {selected.url ? <span title={selected.url}>{selected.url}</span> : null}
-          </div>
-        </div>
-      ) : null}
-      {sessionOperations.length > 0 ? <strong>操作时间轴</strong> : null}
-      <div className="browser-artifact-list">
-        {sessionOperations.map((operation, index) => (
-          <div className="browser-step" key={operationKey(operation)} ref={operation === selected ? selectedRow : null}>
-            <button
-              aria-pressed={operation === selected}
-              className="browser-step-head"
-              onClick={() => seekToOperation(operation)}
-              type="button"
-            >
-              <strong>{operation.action ?? operation.status ?? "浏览器操作"}</strong>
-              <span className="browser-step-status" data-status={operation.status}>
-                {operation.status === "failed" ? "失败" : operation.status === "ok" ? "成功" : operation.status}
-              </span>
-              <span title={operation.operationId}>
-                {listOnly ? operationTime(operation.timestamp, " · ") : null}
-                {!listOnly && typeof operation.videoTimeMs === "number"
-                  ? formatDuration(operation.videoTimeMs) : `操作 ${index + 1}`}
-              </span>
-            </button>
-            {operation.screenshotUrl ? (
-              <Screenshot
-                key={operation.screenshotUrl}
-                url={operation.screenshotUrl}
-                step={index + 1}
-                onSelect={() => seekToOperation(operation)}
-              />
-            ) : operation.screenshotError || (operation.action === "screenshot" && operation.status === "failed") ? (
-              <p className="browser-capture-error">截图未生成，操作失败。{operation.screenshotError}</p>
-            ) : operation.action === "screenshot" ? (
-              <p className="browser-recording-empty">截图不可用或已过期。</p>
+                ) : <p className="browser-recording-empty">{selected.screenshotError ||
+                  (selected.action === "screenshot" ? "截图不可用或已过期。" : "此操作没有截图。")}</p>}
+              </div>
             ) : null}
           </div>
-        ))}
-      </div>
-      {resources.length ? (
-        <div className="browser-artifacts__test-data">
-          <div className={uncleanedResources > 0 ? "browser-artifacts__resource-summary browser-artifacts__resource-summary--warning" : "browser-artifacts__resource-summary"}>
-            <span>测试数据</span>
-            <strong>{resources.length} 条测试数据，{uncleanedResources} 条未清理</strong>
-          </div>
-          <div className="browser-artifacts__resource-list">
-            {resources.map((resource) => (
-              <div
-                className={resource.status === "created" ? "browser-artifacts__resource browser-artifacts__resource--warning" : "browser-artifacts__resource browser-artifacts__resource--cleaned"}
-                key={resource.name}
-              >
-                <strong>{resource.name}</strong>
-                {resource.type ? <span>{resource.type}</span> : null}
-                {resource.url ? <a href={resource.url} rel="noreferrer" target="_blank">{resource.url}</a> : null}
-                {resource.createdAt ? <time>创建 {formatTime(resource.createdAt)}</time> : null}
-                {resource.status === "cleaned" && resource.cleanedAt ? <time>清理 {formatTime(resource.cleanedAt)}</time> : null}
-              </div>
-            ))}
+          <div className="browser-steps">
+            <div className="browser-recording-title">
+              <strong>操作时间轴</strong>
+              <small>{!listOnly && timed.length ? "点击步骤定位录像" : "按操作顺序"}</small>
+            </div>
+            <div className="browser-artifact-list">
+              {sessionOperations.map((operation, index) => (
+                <div className="browser-step" key={operationKey(operation)} ref={operation === selected ? selectedRow : null}>
+                  <button
+                    data-step={index + 1}
+                    aria-pressed={operation === selected}
+                    className="browser-step-head"
+                    onClick={() => seekToOperation(operation)}
+                    type="button"
+                  >
+                    <strong>{operation.action ?? operation.status ?? "浏览器操作"}</strong>
+                    <span className="browser-step-status" data-status={operation.status}>
+                      {operation.status === "failed" ? "失败" : operation.status === "ok" ? "成功" : operation.status}
+                    </span>
+                    <span title={operation.operationId}>
+                      {operationTime(operation.timestamp, " · ")}
+                      {!listOnly && typeof operation.videoTimeMs === "number"
+                        ? formatDuration(operation.videoTimeMs) : `操作 ${index + 1}`}
+                    </span>
+                  </button>
+                  {operation.screenshotUrl ? (
+                    <Screenshot
+                      key={operation.screenshotUrl}
+                      url={operation.screenshotUrl}
+                      step={index + 1}
+                      onSelect={() => seekToOperation(operation)}
+                    />
+                  ) : operation.screenshotError || (operation.action === "screenshot" && operation.status === "failed") ? (
+                    <p className="browser-capture-error">{operation.status === "failed" ? "截图未生成，操作失败。" : "截图未生成。"}{operation.screenshotError}</p>
+                  ) : operation.action === "screenshot" ? (
+                    <p className="browser-recording-empty">截图不可用或已过期。</p>
+                  ) : null}
+                </div>
+              ))}
+            </div>
           </div>
         </div>
       ) : null}
+      {browserArtifacts?.available ? <TestResources resources={resources} /> : null}
     </section>
+  );
+}
+
+function resourceLink(value?: string) {
+  if (!value || !URL.canParse(value)) return;
+  const url = new URL(value);
+  if ((url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password) return url.href;
+}
+
+function TestResources({ resources }: { resources: BrowserArtifactResource[] }) {
+  const uncleaned = resources.filter(resource => resource.status === "created").length;
+  return (
+    <details className="browser-artifacts__test-data" open>
+      <summary>
+        测试资源 · {resources.length} 条
+        {uncleaned ? <span className="browser-resource-status">{uncleaned} 条未清理</span> : null}
+      </summary>
+      {resources.length === 0 ? <p>本次录制未登记测试资源。</p> : null}
+      {resources.map(resource => {
+        const cleaned = resource.status === "cleaned";
+        const link = resourceLink(resource.url);
+        return (
+          <div className={`browser-artifacts__resource browser-artifacts__resource--${cleaned ? "cleaned" : "warning"}`}
+            key={resource.name}>
+            <div>
+              <strong>{resource.name}</strong>
+              <span className="browser-resource-status">{cleaned ? "已清理" : "未清理"}</span>
+              <div className="browser-resource-meta">
+                {resource.type ? <span>{resource.type}</span> : null}
+                {resource.createdAt ? <span>创建于 {operationTime(resource.createdAt)}</span> : null}
+                {cleaned && resource.cleanedAt ? <span>清理于 {operationTime(resource.cleanedAt)}</span> : null}
+              </div>
+              {resource.note ? <p>{resource.note}</p> : null}
+            </div>
+            {link ? (
+              <a href={link} rel="noreferrer" target="_blank" title={link} aria-label={`查看资源 ${resource.name}`}>
+                查看资源 <ExternalLink aria-hidden="true" size={14} />
+              </a>
+            ) : null}
+          </div>
+        );
+      })}
+    </details>
   );
 }
 

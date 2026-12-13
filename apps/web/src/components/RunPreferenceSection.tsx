@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 
 import { AGENT_EFFORT_LABEL, WEB_AGENT_EFFORT_OPTIONS } from "../agent-effort.ts";
 import { labelForAgent } from "./shared.ts";
-import { GroupEditor, GroupRows, useGroupField, type GroupRow } from "./GroupEditor.tsx";
+import { GroupEditor, GroupRows, useActiveField, useGroupField, type GroupRow } from "./GroupEditor.tsx";
 import {
   PREFERENCE_AGENTS,
   emptyPreferenceDraft,
@@ -295,7 +295,8 @@ export function RunPreferenceSection({
   // the targets API at all and guessing it here would need a second rule.
   const [refusal, setRefusal] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const projectField = useGroupField();
+  const localField = useGroupField();
+  const projectField = useActiveField() ?? localField;
   const [moreProjectRows, setMoreProjectRows] = useState(false);
   const [feedback, setFeedback] = useState<{ tone: "ok" | "err" | "warn"; text: string } | null>(null);
 
@@ -387,7 +388,11 @@ export function RunPreferenceSection({
     const current = effective?.groupPathMissing && effective.layeredPreferenceEffective ? null : effective;
     const active = current?.defaultAgent.value;
     const renderScope = (content: ReactNode) => scope.kind === "project"
-      ? <GroupRows value={projectField}>{content}{projectCredentials?.(active ?? undefined)}{children}</GroupRows>
+      ? <GroupRows value={projectField}>
+        <div id="defaults">{content}</div>
+        {projectCredentials?.(active ?? undefined)}
+        {children}
+      </GroupRows>
       : content;
     if (!view) return renderScope(<div className="run-pref-note" data-testid="run-preference">
       <span className={loadError ? "run-pref-note err" : ""} role={loadError ? "alert" : "status"}>{loadError ?? LOADING_TEXT}</span>

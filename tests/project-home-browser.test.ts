@@ -97,6 +97,7 @@ window.fetch = (input, options) => {
     projectId: 901, settings: DEFAULT_PROFILE_SETTINGS, rules: [], role: "reporter",
   }));
   if (url.pathname === "/api/projects/902/profile") return Promise.resolve(Response.json({ code: "forbidden" }, { status: 403 }));
+  if (url.pathname === "/api/projects/123/prompt") return Promise.resolve(Response.json({ prompt: "", canEdit: false }));
   if (url.pathname === "/api/projects/123/review-view/ignore-rules") return Promise.resolve(Response.json({
     scope: { layer: "project", projectId: 123 }, rules: [], inherited: [], effective: [], readOnly: false,
   }));
@@ -611,6 +612,24 @@ try {
       throw new Error("Project settings presented the stale profile or URL label as the save target");
     if (panel().querySelector("input,select") || panel().querySelectorAll("summary").length !== 2)
       throw new Error("Project preferences opened more than the basic rows");
+    const rail = document.querySelector('.scope-rail[aria-label="项目设置分区"]');
+    const targets = [...rail.querySelectorAll("button")].map(item => item.getAttribute("aria-controls"));
+    if (targets.join() !== "defaults,credentials,review-settings,project-prompt,ignore-rules,profile-settings" ||
+        targets.some(id => !document.getElementById(id))) throw new Error("Project navigation does not match available sections");
+    if (fromBookmark && !rail.querySelector('[aria-current="location"][aria-controls="ignore-rules"]'))
+      throw new Error("Bookmark did not locate ignore rules");
+    if (!fromBookmark) {
+      const pane = document.querySelector(".view-scroll");
+      pane.scrollTop = 0;
+      for (const theme of ["light", "dark"]) {
+        if (document.documentElement.dataset.theme !== theme)
+          document.querySelector(".topbar [aria-label='切换到" + (theme === "dark" ? "深色" : "浅色") + "主题']").click();
+        await waitFor(() => document.documentElement.dataset.theme === theme, "Project theme did not switch");
+        await new Promise(requestAnimationFrame);
+        await Promise.allSettled(document.getAnimations().filter(a => a instanceof CSSTransition).map(a => a.finished));
+        await capture("project-settings-" + theme);
+      }
+    }
     row("默认 Agent").click();
     await waitFor(() => editor("default-agent"), "Default agent not editable");
     const credentials = () => document.querySelector('[aria-label="项目凭证"]');
@@ -647,6 +666,15 @@ try {
     const agent = editor("default-agent");
     agent.value = "claude";
     agent.dispatchEvent(new Event("change", { bubbles: true }));
+    const originalUrl = location.href;
+    for (const id of ["profile-settings", "credentials", "defaults"]) {
+      const jump = rail.querySelector('[aria-controls="'+id+'"]');
+      jump.click();
+      await waitFor(() => document.activeElement === document.getElementById(id) &&
+        jump.getAttribute("aria-current") === "location", "Section link did not focus " + id);
+      if (editor("default-agent")?.value !== "claude" || location.href !== originalUrl || window.scrollY)
+        throw new Error("Section link lost a pending edit, changed the bookmark or scrolled the page header");
+    }
     panel().querySelector(".group-preference-more").click();
     await waitFor(() => row("Codex 推理强度"), "Missing effort row");
     if (panel().querySelectorAll("summary").length !== 7) throw new Error("Duplicate project model");
@@ -726,7 +754,7 @@ try {
   document.querySelector("#old-reporter").click();
   await waitFor(() => location.pathname === "/profile/901/settings" &&
     document.body.textContent.includes("项目运行设置需要 Developer"), "Reporter privilege check missing");
-  if (document.querySelector("#credentials, #skill-binding, #ignore-rules")) throw new Error("Reporter got project settings");
+  if (document.querySelector("#credentials, #skill-binding, #ignore-rules, .scope-rail, .scope-switch")) throw new Error("Reporter got project settings");
   document.querySelector("#old-denied").click();
   await waitFor(() => location.pathname === "/profile/902/settings" && document.body.textContent.includes("无法打开项目画像"),
     "Forbidden project was replaced by another project");
@@ -829,6 +857,26 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
             })()`,
           });
         }
+        response.writeHead(204).end();
+      } catch (error) {
+        response.writeHead(500).end(String(error));
+      }
+    } else if (request.url === "/star-visual/project-settings-dark" || request.url === "/star-visual/project-settings-light") {
+      try {
+        const frame = request.url.split("/").at(-1);
+        await captureConsoleVisual(profile, origin, "settings", `${frame}.png`, undefined, {
+          width: 1440, height: 900,
+          check: `(() => {
+            const rect = selector => document.querySelector(selector).getBoundingClientRect();
+            const rail = rect(".scope-rail"), action = rect(".scope-switch"), first = rect("#defaults .group-setting-list");
+            const inactive = getComputedStyle(document.querySelector(".scope-rail button:not([aria-current]):not(:hover)"));
+            const sections = [...document.querySelectorAll(".scope-sections > [id]")].map(el => el.getBoundingClientRect());
+            return rail.width === 148 && first.left - rail.right === 28 && action.height >= 32 && action.width < 160 &&
+              inactive.backgroundColor === "rgba(0, 0, 0, 0)" && !parseFloat(inactive.borderWidth) &&
+              sections.every((box, i) => Math.abs(box.width-first.width) < 1 && Math.abs(box.left-first.left) < 1 &&
+                (!i || Math.abs(box.top-sections[i-1].bottom-22) < 1)) && document.documentElement.scrollWidth <= innerWidth;
+          })()`,
+        });
         response.writeHead(204).end();
       } catch (error) {
         response.writeHead(500).end(String(error));

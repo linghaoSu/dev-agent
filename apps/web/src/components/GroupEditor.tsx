@@ -20,15 +20,20 @@ const ActiveField = createContext<ReturnType<typeof useGroupField> | null>(null)
 
 export const GroupRows = ActiveField.Provider;
 
+export function ProjectSettingsFields({ children }: { children: ReactNode }) {
+  const field = useGroupField();
+  return <GroupRows value={field}>{children}</GroupRows>;
+}
+
 export function useActiveField() {
   return useContext(ActiveField);
 }
 
 // Only single-field editors participate in the accordion. Leave a skill draft
 // opened by a deep link mounted while the user edits another setting.
-export function GroupEditor({ rows, children, expanded = false, field, onSelect, dirty = false, busy = false }: {
+export function GroupEditor({ rows, children, expanded = false, field, onSelect, dirty = false, busy = false, saved = false }: {
   rows: GroupRow[]; children: ReactNode | ((cancel: () => void) => ReactNode); expanded?: boolean;
-  field?: string; onSelect?: () => boolean | void; dirty?: boolean; busy?: boolean;
+  field?: string; onSelect?: () => boolean | void; dirty?: boolean; busy?: boolean; saved?: boolean;
 }) {
   const active = useContext(ActiveField);
   const open = field && active ? active[0] === field : expanded;
@@ -39,6 +44,10 @@ export function GroupEditor({ rows, children, expanded = false, field, onSelect,
     policy.current = { busy, dirty };
     return () => { policy.current = { busy: false, dirty: false }; };
   }, [field, open, policy, busy, dirty]);
+  useLayoutEffect(() => {
+    // Close an explicit-save editor after the server responds, keeping the receipt visible.
+    if (field && open && saved && !busy && active?.[1]("", undefined, true)) summary.current?.focus();
+  }, [field, open, active, saved, busy]);
   useLayoutEffect(() => {
     if (!field || !open) return;
     const panel = summary.current?.nextElementSibling;

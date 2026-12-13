@@ -16,6 +16,10 @@ const chrome = process.env.WEBTTY_TEST_CHROMIUM;
 
 const fixture = String.raw`
 import { createRoot } from "react-dom/client";
+import { MemoryRouter } from "react-router-dom";
+import { DEFAULT_PROFILE_SETTINGS } from "@ci-agent/shared";
+import { ProjectSettingsFields } from "./src/components/GroupEditor.tsx";
+import { SettingsCard } from "./src/views/profile/ProjectProfileView.tsx";
 import { ProjectPromptSettingSection } from "./src/components/ProjectPromptSettingSection.tsx";
 
 const root = createRoot(document.querySelector("#fixture"));
@@ -23,11 +27,28 @@ const network = window.fetch.bind(window);
 const initial = "请检查权限校验与错误处理。\n优先复用项目已有组件。";
 const updated = "请检查权限校验与错误处理。\n追加测试说明和边界条件。";
 let prompt = initial;
-let writes = 0;
+let writes = 0, failRead = true, failSave = true, resolveWrite;
+let profileSettings = { ...DEFAULT_PROFILE_SETTINGS, injectTokenBudget: 2300, injectMaxRules: 12, citeFooter: false };
+let profilePatch;
+function render(projectId) {
+  const profile = { settings: profileSettings, role: projectId === "7" ? "maintainer" : "reporter" };
+  const putSettings = settings => { profileSettings = settings; render(projectId); };
+  root.render(<MemoryRouter><ProjectSettingsFields key={projectId}>
+    <ProjectPromptSettingSection projectId={projectId} />
+    <SettingsCard context={{ profile, projectId, putSettings }} />
+  </ProjectSettingsFields></MemoryRouter>);
+}
 window.fetch = async (input, options) => {
   const path = new URL(input, location.origin).pathname;
   if (!path.startsWith("/api/projects/")) return network(input, options);
+  if (path === "/api/projects/7/profile/settings" && options?.method === "PUT") {
+    profilePatch = JSON.parse(options.body);
+    return Response.json({ ...profileSettings, ...profilePatch });
+  }
+  if (failRead) { failRead = false; return Response.json({}, { status: 503 }); }
   if (options?.method === "PUT") {
+    if (failSave) { failSave = false; return Response.json({}, { status: 503 }); }
+    if (!writes) await new Promise(resolve => { resolveWrite = resolve; });
     prompt = JSON.parse(options.body).prompt;
     writes++;
   }
@@ -36,7 +57,16 @@ window.fetch = async (input, options) => {
 const query = selector => document.querySelector(selector);
 const button = name => [...document.querySelectorAll("button")].find(item => item.textContent.trim() === name);
 const input = () => query("textarea");
-const preview = () => query(".project-prompt-value");
+const preview = () => query(".project-prompt-setting summary strong");
+const summary = () => query(".project-prompt-setting summary");
+const profileRow = () => query(".pp-settings summary");
+const budget = () => query(".pp-settings input");
+function checkInset(button) {
+  const { left, right, bottom, height } = button.getBoundingClientRect();
+  const box = button.closest(".project-setting-body").getBoundingClientRect();
+  if (height < 32 || left - box.left < 16 || box.right - right < 16 || box.bottom - bottom < 12 ||
+      parseFloat(getComputedStyle(button).paddingInlineStart) < 12) throw new Error("Missing action inset");
+}
 async function waitFor(check, description) {
   const deadline = performance.now() + 5000;
   while (!check()) {
@@ -56,46 +86,92 @@ async function capture(name, narrow = false) {
   if (!response.ok) throw new Error(await response.text());
 }
 try {
-  root.render(<ProjectPromptSettingSection key="7" projectId="7" />);
-  await waitFor(() => preview()?.textContent === initial && button("编辑") && !input(), "The saved Prompt did not open as a summary");
+  render("7");
+  await waitFor(() => query('[role="alert"]') && button("重试"), "Missing Prompt retry");
+  button("重试").click();
+  await waitFor(() => preview()?.textContent === initial && summary() && !input(), "The saved Prompt did not open as a summary");
   await capture("desktop-summary");
   await capture("narrow-summary", true);
-  button("编辑").click();
+  summary().click();
   await waitFor(() => input()?.value === initial && document.activeElement === input(), "Edit did not open or focus");
   const clear = button("清空内容").getBoundingClientRect();
   const cancel = button("取消").getBoundingClientRect();
   const save = button("保存").getBoundingClientRect();
-  if (!(clear.left < cancel.left && cancel.right <= save.left) || input().rows !== 5) {
+  if (!(clear.left < cancel.left && cancel.right <= save.left) || input().rows !== 6) {
     throw new Error("The project Prompt editor action layout regressed");
   }
+  checkInset(button("清空内容"));
+  checkInset(button("保存"));
   await capture("desktop-edit");
+  document.documentElement.dataset.theme = "light";
+  await capture("desktop-edit-light");
   await capture("narrow-edit", true);
   change("未保存的编辑");
   button("取消").click();
-  await waitFor(() => !input() && preview()?.textContent === initial && button("编辑") === document.activeElement,
+  await waitFor(() => !input() && preview()?.textContent === initial && summary() === document.activeElement,
     "Cancel did not restore the saved summary");
   if (writes !== 0) throw new Error("Cancel wrote to the server");
   await capture("desktop-cancel");
   await capture("narrow-cancel", true);
-  button("编辑").click();
+  summary().click();
   await waitFor(input, "The editor did not reopen");
   change(updated);
   await waitFor(() => !button("保存").disabled, "Changing the Prompt did not enable save");
   button("保存").click();
-  await waitFor(() => !input() && preview()?.textContent === updated && button("编辑") === document.activeElement &&
+  await waitFor(() => input()?.value === updated && query('[role="alert"]') && !button("保存").disabled,
+    "Failed save lost the draft or prevented retry");
+  window.confirm = () => false;
+  profileRow().click();
+  if (budget() || input()?.value !== updated) throw new Error("Discarded dirty Prompt");
+  button("保存").click();
+  await waitFor(() => resolveWrite && input()?.readOnly && button("取消").disabled, "Busy Prompt did not lock");
+  window.confirm = () => true;
+  profileRow().click();
+  await new Promise(requestAnimationFrame);
+  if (budget() || !input()) throw new Error("Switched away during save");
+  resolveWrite();
+  await waitFor(() => !input() && preview()?.textContent === updated && summary() === document.activeElement &&
     query('[role="status"]')?.textContent.includes("已保存"), "Save did not return to the new summary");
   await capture("desktop-save");
   await capture("narrow-save", true);
-  button("编辑").click();
+  summary().click();
   await waitFor(input, "The editor did not open to clear");
   button("清空内容").click();
   await waitFor(() => input().value === "" && !button("保存").disabled, "Clear did not empty the draft");
   button("保存").click();
-  await waitFor(() => !input() && !preview() && document.body.textContent.includes("未配置"), "Clearing did not persist");
+  await waitFor(() => !input() && preview()?.textContent === "未配置", "Clearing did not persist");
+
+  profileRow().click();
+  await waitFor(() => budget()?.value === "2300" && document.activeElement === budget(), "Profile did not open");
+  if (query(".pp-settings a")?.getAttribute("href") !== "/profile/7/harvest") throw new Error("Lost harvest link");
+  button("恢复默认").click();
+  await waitFor(() => budget().value === "1500" && !button("保存设置").disabled, "Defaults did not update draft");
+  checkInset(button("恢复默认"));
+  checkInset(button("保存设置"));
+  await capture("profile-light");
+  document.documentElement.dataset.theme = "dark";
+  await capture("profile-dark");
+  summary().click();
+  await waitFor(() => input() && !budget(), "Confirmed switch did not open Prompt");
+  profileRow().click();
+  await waitFor(() => budget()?.value === "2300" && !input() && button("保存设置").disabled, "Profile draft persisted after discard");
+  button("恢复默认").click();
+  await waitFor(() => !button("保存设置").disabled, "Defaults did not reset");
+  button("保存设置").click();
+  await waitFor(() => !budget() && profileRow() === document.activeElement && profileRow().textContent.includes("1500 token"),
+    "Profile did not return to summary");
+  if (JSON.stringify(profilePatch) !== JSON.stringify({ injectTokenBudget: 1500, injectMaxRules: 20, citeFooter: true }))
+    throw new Error("Wrong profile patch");
 
   prompt = initial;
-  root.render(<ProjectPromptSettingSection key="8" projectId="8" />);
-  await waitFor(() => preview()?.textContent === initial && !button("编辑") && !input(), "Read-only access rendered an editor");
+  render("8");
+  await waitFor(() => preview()?.textContent === initial && !button("保存") && !input(), "Read-only access rendered an editor");
+  profileRow().click();
+  await waitFor(() => budget()?.disabled && !button("保存设置"), "Reporter could edit profile");
+  summary().click();
+  await waitFor(() => query(".project-prompt-value")?.textContent === initial && !input() && !button("保存"),
+    "Read-only Prompt could not show the full value");
+  await capture("desktop-read-only");
   await capture("narrow-read-only", true);
   await network("/receipt", { method: "POST", body: JSON.stringify({ cancelled: true, saved: true, cleared: true, readOnly: true, writes }) });
 } catch (error) {
@@ -103,7 +179,7 @@ try {
 }
 `;
 
-it.skipIf(!chrome)("opens the project Prompt only for editing and keeps save and clear behavior", async () => {
+it.skipIf(!chrome)("edits project instructions and profile limits without dropping drafts or bypassing permissions", async () => {
   const [css, bundle] = await Promise.all([
     readFile("apps/web/src/styles.css"),
     esbuild.build({ bundle: true, write: false, jsx: "automatic", platform: "browser", format: "esm",
@@ -135,8 +211,8 @@ it.skipIf(!chrome)("opens the project Prompt only for editing and keeps save and
     }
     return response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(`<!doctype html><meta charset="utf-8">
       <meta name="viewport" content="width=device-width, initial-scale=1">
-      <link rel="stylesheet" href="/fixture.css"><style>#fixture { padding: 24px; } @media (max-width:600px) { #fixture { padding: 14px; } }</style>
-      <main class="settings-view" aria-label="fe-agent 项目设置" id="fixture"></main><script type="module" src="/fixture.js"></script>`);
+      <link rel="stylesheet" href="/fixture.css"><style>#fixture { padding: 24px; max-width: 1050px; margin: auto; gap: 22px; overflow: auto; max-height: 100%; } @media (max-width:600px) { #fixture { padding: 14px; } }</style>
+      <div class="app-shell" style="display: block"><main class="pp-page" aria-label="fe-agent 项目设置" id="fixture"></main></div><script type="module" src="/fixture.js"></script>`);
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
