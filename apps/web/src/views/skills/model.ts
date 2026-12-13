@@ -3,6 +3,7 @@
  * labels, the list's marketplace grouping and filters, each package's state,
  * and links to the settings page a binding lives on.
  */
+import { scopeSettingsLink } from "../settings/scope-links.ts";
 import {
   relativeTime,
 } from "../../components/shared.ts";
@@ -176,14 +177,9 @@ export function settingsLink(
   options: { label?: string; slot?: string; skill?: string } = {},
 ): string {
   const params = new URLSearchParams();
-  if (scope.kind !== "system") {
-    params.set("scope", `${scope.kind}:${scope.ref}`);
-    if (options.label) params.set("label", options.label);
-  }
   if (options.slot) params.set("slot", options.slot);
   if (options.skill) params.set("skill", options.skill);
-  const query = params.toString();
-  return `/settings/${scope.kind === "system" ? "system" : "project"}${query ? `?${query}` : ""}#skill-binding`;
+  return scopeSettingsLink(scope, params, "#skill-binding");
 }
 
 export const dateTimeFormatter = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short", timeZone: "Asia/Shanghai" });

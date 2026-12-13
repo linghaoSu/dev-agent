@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { ProjectConnectionTab, ProjectRunnerSettings, ProjectUsageTab } from "./ProjectProfileTabs.tsx";
+import { projectIdValid } from "../settings/scope-links.ts";
+import { type ProjectSettingsProps, ProjectConnectionTab, ProjectRunnerSettings, ProjectUsageTab } from "./ProjectProfileTabs.tsx";
 import { BreakingCard, DependenciesPage, DependencyCard, NoticesPage } from "./ProfileDependencies.tsx";
 import { IntegratedDetailPage, IntegratedListPage } from "./ProfileIntegrated.tsx";
 import { Link, Navigate, NavLink, Route, Routes, useLocation, useParams } from "react-router-dom";
@@ -27,14 +28,14 @@ import { ProjectRelatedTasks } from "./ProjectRelatedTasks.tsx";
  * candidate queue and the false-positive page; phase 3 the dependency and
  * change-notice cards and pages (ProfileDependencies.tsx).
  */
-export function ProjectProfileView({ gitlabUserId }: { gitlabUserId?: number | undefined }) {
+export function ProjectProfileView(settings: ProjectSettingsProps) {
   return (
     <Routes>
       {/* §2.7.5: the default page is 依赖画像; the project search moved into its head. */}
       <Route index element={<Navigate to="integrated" replace />} />
       <Route path="integrated" element={<IntegratedListPage />} />
       <Route path="integrated/:projectId" element={<IntegratedDetailPage />} />
-      <Route path=":projectId/*" element={<ProjectProfileRoute gitlabUserId={gitlabUserId} />} />
+      <Route path=":projectId/*" element={<ProjectProfileRoute {...settings} />} />
     </Routes>
   );
 }
@@ -58,12 +59,14 @@ export interface ProfileContext {
   now: Date;
 }
 
-function ProjectProfileRoute({ gitlabUserId }: { gitlabUserId: number | undefined }) {
+function ProjectProfileRoute(settings: ProjectSettingsProps) {
   const { projectId = "" } = useParams();
-  return <ProjectProfileShell gitlabUserId={gitlabUserId} key={projectId} projectId={projectId} />;
+  if (!projectIdValid(projectId)) return <Navigate replace to="/projects/manage" />;
+  return <ProjectProfileShell settings={settings} key={projectId} projectId={projectId} />;
 }
 
-function ProjectProfileShell({ projectId, gitlabUserId }: { projectId: string; gitlabUserId: number | undefined }) {
+function ProjectProfileShell({ projectId, settings }: { projectId: string; settings: ProjectSettingsProps }) {
+  const { onUnauthorized } = settings;
   const location = useLocation();
   const activeTab = location.pathname.split("/")[3] ?? "";
   const inConventions = conventionPages.some(([page]) => page === activeTab);
@@ -78,14 +81,24 @@ function ProjectProfileShell({ projectId, gitlabUserId }: { projectId: string; g
   const [outputFilter, setOutputFilter] = useState<ProfileOutputFilterView | null>(null);
   const [outputFilterError, setOutputFilterError] = useState<string | null>(null);
 
+  const profileRequest = useRef(0);
   const reload = useCallback(async () => {
+    const request = ++profileRequest.current;
     try {
-      setProfile(await fetchProjectProfile(projectId));
+      const next = await fetchProjectProfile(projectId);
+      if (request !== profileRequest.current) return;
+      if (String(next.projectId) !== projectId) throw new Error("项目编号不匹配");
+      setProfile(next);
       setError(null);
     } catch (caught) {
+      if (request !== profileRequest.current) return;
+      if (caught instanceof ApiError && [401, 403, 404].includes(caught.status)) {
+        setProfile(null);
+        onUnauthorized?.(caught);
+      }
       setError(caught instanceof ApiError ? caught.message : "无法读取项目画像");
     }
-  }, [projectId]);
+  }, [projectId, onUnauthorized]);
 
   const reloadHarvest = useCallback(async () => {
     try {
@@ -114,6 +127,7 @@ function ProjectProfileShell({ projectId, gitlabUserId }: { projectId: string; g
     void reload();
     void reloadHarvest();
     void reloadOutputFilter();
+    return () => { profileRequest.current++; };
   }, [reload, reloadHarvest, reloadOutputFilter]);
 
   // A harvest still pending or running is followed until it ends; then the
@@ -134,7 +148,7 @@ function ProjectProfileShell({ projectId, gitlabUserId }: { projectId: string; g
         <InlineNotice title="无法打开项目画像" tone="error" action={<button className="text-button" onClick={() => void reload()} type="button">重试</button>}>
           {error}
         </InlineNotice>
-        <p className="pp-note"><Link to="/profile">换一个项目</Link></p>
+        <p className="pp-note"><Link to="/projects/manage">换一个项目</Link></p>
       </div>
     );
   }
@@ -173,7 +187,7 @@ function ProjectProfileShell({ projectId, gitlabUserId }: { projectId: string; g
         <OverviewPage context={context} />
       </>} />
       <Route path="settings" element={<>
-        <ProjectRunnerSettings profile={profile} gitlabUserId={gitlabUserId} onSaved={() => setPreferenceRevision((value) => value + 1)} />
+        <ProjectRunnerSettings profile={profile} {...settings} onSaved={() => setPreferenceRevision((value) => value + 1)} />
         <SettingsCard context={context} />
       </>} />
       <Route path="usage" element={<ProjectUsageTab projectId={profile.projectId} />} />

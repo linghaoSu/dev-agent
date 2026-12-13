@@ -602,12 +602,15 @@ describe("target autocomplete ranking", () => {
     expect(applyBindingCountChange(cache, { target: { kind: "system" }, delta: 1, seq: 5 })).toBe(cache);
   });
 
-  it("wires binding changes from the bindings section back into the picker and lets the list overflow the card", () => {
-    const page = readFileSync(new URL("../apps/web/src/views/settings/ProjectSettingsPage.tsx", import.meta.url), "utf8");
+  it("remounts the scope picker with fresh counts after leaving a project and lets the list overflow its card", () => {
+    const page = readFileSync(new URL("../apps/web/src/views/settings/ProjectManagement.tsx", import.meta.url), "utf8");
     const bindings = readFileSync(new URL("../apps/web/src/components/CredentialBindingsSection.tsx", import.meta.url), "utf8");
     const css = readFileSync(new URL("../apps/web/src/styles.css", import.meta.url), "utf8");
-    expect(page).toContain("bindingCountChange={bindingCountChange}");
-    expect(page).toContain("onBindingsChanged=");
+    const picker = readFileSync(new URL("../apps/web/src/components/TargetPicker.tsx", import.meta.url), "utf8");
+    expect(page).toContain("<TargetPicker value={null}");
+    expect(page).toContain("navigate(scopeSettingsLink(item,");
+    expect(picker).toContain("void fetchBoundCredentialTargets()");
+    expect(picker).toContain("void fetchCredentialTargets(fetching, 1)");
     expect(page).not.toContain("canUnbindOthers");
     expect(bindings).toContain("onBindingsChanged?.(target, 1)");
     expect(bindings).toContain("onBindingsChanged?.(target, -1)");

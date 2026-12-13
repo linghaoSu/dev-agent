@@ -4,6 +4,7 @@ import type { ReviewPayloadComment } from "@ci-agent/shared";
 
 import { credentialSourceLabel, operationalStatusLabel, reportNoticeTone, reportTimeLabel, workerPhaseLabel } from "../task-status.ts";
 import { TaskFact } from "./BrowserArtifactsPanel.tsx";
+import { Link, useInRouterContext, useLocation } from "react-router-dom";
 import { AuditTimeline } from "./AuditTimeline.tsx";
 import { InlineNotice } from "./ui/inline-notice.tsx";
 import { TokenUsagePanel } from "./TokenUsagePanel.tsx";
@@ -219,6 +220,13 @@ function lastReviewPayload(logs: AgentLog[], isReviewTask: boolean) {
   }
 }
 
+function ProjectSettingsLink({ to }: { to: string }) {
+  const { pathname, search, hash } = useLocation();
+  return <Link state={{ settingsReturn: { pathname, search, hash } }} to={to}>
+    <SlidersHorizontal size={13} />查看项目设置
+  </Link>;
+}
+
 export function TaskSummary({
   auditEvents = [],
   isReviewTask = false,
@@ -249,6 +257,7 @@ export function TaskSummary({
   onOpenTask?: (taskId: string, tab?: "transcript") => void;
   onOpenTrace?: () => void;
 }) {
+  const inRouter = useInRouterContext();
   const lastLog = logs.at(-1);
   const reviewPayload = lastReviewPayload(logs, isReviewTask || reviewOverview);
   const extractedComments = reviewPayload?.comments ?? [];
@@ -342,7 +351,8 @@ export function TaskSummary({
       {reviewOverview ? (
         <>
           <a href={`/profile/${task.project.id}`}><FolderGit2 size={13} />打开项目</a>
-          <a href={`/profile/${task.project.id}/settings`}><SlidersHorizontal size={13} />查看项目设置</a>
+          {inRouter ? <ProjectSettingsLink to={`/profile/${task.project.id}/settings`} />
+            : <a href={`/profile/${task.project.id}/settings`}><SlidersHorizontal size={13} />查看项目设置</a>}
         </>
       ) : null}
       {task.project.webUrl ? (

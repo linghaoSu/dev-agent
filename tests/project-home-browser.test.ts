@@ -88,6 +88,14 @@ window.fetch = (input, options) => {
       since, filtered30d: 0, restored30d: 0, overrideRate: null, sampleCount: 0, samples: [],
     }));
   }
+  if (url.pathname === "/api/auth-sources") return Promise.resolve(Response.json({ agents: [], readOnly: true }));
+  if (url.pathname === "/api/projects/901/profile") return Promise.resolve(Response.json({
+    projectId: 901, settings: DEFAULT_PROFILE_SETTINGS, rules: [], role: "reporter",
+  }));
+  if (url.pathname === "/api/projects/902/profile") return Promise.resolve(Response.json({ code: "forbidden" }, { status: 403 }));
+  if (url.pathname === "/api/projects/123/review-view/ignore-rules") return Promise.resolve(Response.json({
+    scope: { layer: "project", projectId: 123 }, rules: [], inherited: [], effective: [], readOnly: false,
+  }));
   if (url.pathname === "/api/credentials") return Promise.resolve(Response.json({ credentials: [] }));
   if (url.pathname.startsWith("/api/projects/123/credential-bindings")) {
     if (options?.method && options.method !== "GET") credentialWrites.push(options.method);
@@ -273,6 +281,11 @@ createRoot(document.getElementById("root")).render(<BrowserRouter>
   <Link style={{ position: "absolute", clipPath: "inset(50%)" }} to="/profile/456/usage">Other project usage</Link>
   <Link style={{ position: "absolute", clipPath: "inset(50%)" }} to="/profile/789/usage">Design project usage</Link>
   <Link style={{ position: "absolute", clipPath: "inset(50%)" }} to="/profile/123/settings">Edit project preferences</Link>
+  <Link hidden id="old-project" to="/settings/project?scope=project%3A123&label=untrusted#ignore-rules"
+    state={{ settingsReturn: { pathname: "/dashboard", search: "?from=2026-11-17&to=2026-11-21" } }}>Bookmark</Link>
+  <Link hidden id="old-reporter" to="/settings/project?scope=project%3A901#skill-binding">Reporter</Link>
+  <Link hidden id="old-denied" to="/settings/project?scope=project%3A902">Denied</Link>
+  <Link hidden id="old-connect" to="/settings/project#project-connection">Repositories</Link>
   <App />
 </BrowserRouter>);
 
@@ -489,8 +502,9 @@ try {
       if (!document.querySelector('#first-review [aria-label="已确认 2 项，共 4 项"]') ||
         !document.querySelector("#first-review").textContent.includes("尚未检测")) throw new Error("Unsupported readiness count");
       await capture("header-readiness");
-      document.querySelector('#first-review a[href^="/settings/project?scope=project"]').click();
-      await waitFor(() => location.pathname === "/settings/project" && new URLSearchParams(location.search).get("scope") === "project:789" &&
+      document.querySelector('#first-review a[href="/profile/789/settings#credentials"]').click();
+      await waitFor(() => location.pathname === "/profile/789/settings" && location.hash === "#credentials" &&
+        document.querySelector('#credentials [aria-label="项目凭证"]') &&
         document.querySelector('.topbar-copy .settings-return')?.getAttribute("href") === "/profile/789#first-review",
         "Credential settings lost their return to the checklist");
       history.back();
@@ -535,13 +549,18 @@ try {
   await waitFor(() => location.pathname === "/dashboard" && location.search === rangeQuery &&
     groupedRows()?.children.length === 10, "Back did not restore the full project breakdown");
   document.querySelector('a[href="/profile/123/settings"]').click();
-  for (const path of ["/profile/123/settings", "/settings/project"]) {
+  for (const fromBookmark of [false, true]) {
+    const path = "/profile/123/settings";
     const panel = () => document.querySelector('[aria-label="项目运行偏好"]');
-    const isTargetPage = () => path === "/profile/123/settings" ? summary() : document.querySelector("#project-connection");
     const row = label => [...panel().querySelectorAll("summary")].find(item => item.textContent.includes(label));
     const editor = name => panel()?.querySelector('[data-testid="run-preference-' + name + '"]');
-    await waitFor(() => location.pathname === path && isTargetPage() && panel() && row("Codex 默认模型")?.textContent.includes("群组 sample"),
+    await waitFor(() => location.pathname === path && summary() && panel() && row("Codex 默认模型")?.textContent.includes("群组 sample"),
       "Missing project source on " + path);
+    await waitFor(() => document.querySelector('#ignore-rules [data-testid="ignore-rules-own"]'),
+      "Project ignore rules were not available in place");
+    if (document.querySelector('.workspace a[href^="/settings/project"], #skill-binding, #project-connection, .target-picker') ||
+      document.body.textContent.includes("untrusted") || (fromBookmark && (location.search || location.hash !== "#ignore-rules")))
+      throw new Error("Legacy navigation, untrusted label or disabled skills leaked into project settings");
     if (!panel().textContent.includes("sample/moved/project-123") || panel().textContent.includes("sample/frontend/"))
       throw new Error("Project settings presented the stale profile or URL label as the save target");
     if (panel().querySelector("input,select") || panel().querySelectorAll("summary").length !== 2)
@@ -585,7 +604,7 @@ try {
     row("Codex 推理强度").click();
     await waitFor(() => editor("effort-codex") && !editor("default-agent"), "Project kept two editors");
     const effort = editor("effort-codex");
-    if (path === "/profile/123/settings") {
+    if (!fromBookmark) {
       if (effort.value !== "high") throw new Error("Missing saved effort");
       editor("clear").click();
     } else {
@@ -595,7 +614,7 @@ try {
     }
     await waitFor(() => !editor("save").disabled, "Project single field did not become saveable");
     editor("save").click();
-    const status = path === "/profile/123/settings" ? "已保存 · 下一次任务启动生效" : "已保存，分层偏好暂未生效";
+    const status = !fromBookmark ? "已保存 · 下一次任务启动生效" : "已保存，分层偏好暂未生效";
     await waitFor(() => panel().querySelector('[role="status"]')?.textContent.includes(status), "Missing " + status);
     const review = () => document.querySelector('[aria-label="项目评审设置"]');
     const reviewRow = label => [...review().querySelectorAll("summary")].find(item => item.querySelector("span > span")?.textContent === label);
@@ -611,7 +630,7 @@ try {
     timing.click();
     await waitFor(() => review().querySelector("[data-testid=review-view-timing]") && !review().querySelector("[data-testid=review-view-usage]"),
       "Overlapping switch and timing editors");
-    const choice = path === "/profile/123/settings" ? "inherit" : "immediate";
+    const choice = !fromBookmark ? "inherit" : "immediate";
     review().querySelector('[data-mode="' + choice + '"]').click();
     await waitFor(() => selectedMode()?.dataset.mode === choice && !selectedMode().disabled &&
       timing.textContent.includes(choice === "inherit" ? "系统设置" : "本项目设置"), "Timing did not reflect the server result");
@@ -622,15 +641,33 @@ try {
     review().querySelector("[data-mode=off]").click();
     await waitFor(() => review().textContent.includes("你没有修改这一层设置的权限"), "Denied write was not reported");
     if (selectedMode()?.dataset.mode !== "inherit") throw new Error("Denied setting changed");
-    if (path === "/profile/123/settings") {
+    if (!fromBookmark) {
       const previous = panel();
-      document.querySelector('a[href^="/settings/project?scope=project"]').click();
-      await waitFor(() => !previous.isConnected, "Profile editor survived project navigation");
+      document.querySelector('.pp-page a[href="/projects/manage"]').click();
+      await waitFor(() => !previous.isConnected && location.pathname === "/projects/manage" && document.querySelector(".target-picker"),
+        "Scope change did not replace the previous editor with the directory");
+      document.querySelector("#old-project").click();
     }
   }
+  history.back();
+  await waitFor(() => location.pathname === "/projects/manage" && document.querySelector(".target-picker"),
+    "Back reopened the old project settings route");
+  history.forward();
+  await waitFor(() => location.pathname === "/profile/123/settings" && document.querySelector("#ignore-rules"),
+    "Forward did not restore the project");
   document.querySelector(".topbar-copy .settings-return").click();
-  await waitFor(() => location.pathname === "/profile/123/settings" && summary()?.textContent.includes("project-123"),
-    "Returning from ignore rules and skill bindings did not restore the project settings tab");
+  await waitFor(() => location.pathname === "/dashboard" && location.search === rangeQuery, "Bookmark lost its original date range");
+  document.querySelector("#old-reporter").click();
+  await waitFor(() => location.pathname === "/profile/901/settings" &&
+    document.body.textContent.includes("项目运行设置需要 Developer"), "Reporter privilege check missing");
+  if (document.querySelector("#credentials, #skill-binding, #ignore-rules")) throw new Error("Reporter got project settings");
+  document.querySelector("#old-denied").click();
+  await waitFor(() => location.pathname === "/profile/902/settings" && document.body.textContent.includes("无法打开项目画像"),
+    "Forbidden project was replaced by another project");
+  if (document.querySelector("#credentials, #skill-binding, #ignore-rules, .target-picker")) throw new Error("Denied scope retained an editor");
+  document.querySelector("#old-connect").click();
+  await waitFor(() => location.pathname === "/projects/manage" && location.hash === "#project-connection" &&
+    document.querySelector("#project-connection .repo-section"), "Repository bookmark lost the management tools");
   if (JSON.stringify(reviewSettingsWrites) !== JSON.stringify(["inherit", "immediate"].flatMap(timing => [
     ["/api/projects/123/review-view/timing", { timing }], ["/api/projects/123/review-auto-resolve", { mode: "off" }],
   ]))) throw new Error("Project sent unrelated review settings");

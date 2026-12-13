@@ -874,14 +874,16 @@ describe("run preference loading state", () => {
 });
 
 describe("settings pages wiring", () => {
-  it("mounts the block on project and system settings only", () => {
-    for (const page of ["ProjectSettingsPage", "SystemSettingsPage"]) {
-      expect(source(`views/settings/${page}.tsx`)).toContain("<RunPreferenceSection");
-    }
+  it("uses the same project scope as credentials, review and skill bindings", () => {
+    const project = source("views/profile/ProjectProfileTabs.tsx");
+    expect(project).toContain("<RunPreferenceSection scope={scope} scopeLabel={label}");
+    expect(project).toContain("opencodeCatalog={overview?.agents.find");
+    expect(project).toContain("<ProjectCredentialRows projectId={projectId}");
+    expect(project).toContain("<ReviewViewIgnoreRulesSection");
+    expect(project).not.toContain("<TargetPicker");
+    expect(project).not.toContain("/settings/project");
+    expect(source("views/settings/SystemSettingsPage.tsx")).toContain("<RunPreferenceSection");
     expect(source("views/settings/PersonalSettingsPage.tsx")).not.toContain("<RunPreferenceSection");
-    // The project page must consume the TargetPicker already on the page; a
-    // second selector would let the two blocks disagree about the scope.
-    expect(source("views/settings/ProjectSettingsPage.tsx")).toContain("scopeLabel={targetItem.label}");
   });
 
   it("keeps the system block writable on an OAuth-less deployment", () => {

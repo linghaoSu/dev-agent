@@ -126,7 +126,7 @@ describe("task detail transcript navigation", () => {
   it("routes the project catalog and preserves profile deep links", () => {
     expect(appComponentSource).toContain('to: "/projects"');
     expect(appComponentSource).toContain('path="/projects" element={<ProjectsView />}');
-    expect(appComponentSource).toContain('path="/profile/*" element={<ProjectProfileView gitlabUserId={auth.user?.id} />}');
+    expect(appComponentSource).toContain('path="/profile/*" element={<ProjectProfileView');
   });
 
   it("exposes pending approvals and system settings navigation", () => {
@@ -143,7 +143,7 @@ describe("task detail transcript navigation", () => {
     expect(appSource).toContain("GitLab 目标");
     expect(appSource).toContain("系统管理");
     expect(appComponentSource).toContain('to="/settings/system"');
-    expect(appSource).toContain('to="/settings/project">管理项目与群组');
+    expect(appSource).toContain('to="/projects/manage">管理项目与群组');
     expect(appComponentSource).toContain('to="/settings/personal#preferences"');
     expect(appComponentSource).toContain('to="/settings/credentials"');
     expect(appComponentSource).not.toContain("nav-settings-sub");

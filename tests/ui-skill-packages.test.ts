@@ -147,10 +147,10 @@ describe("skill binding client and settings wiring (stage 4b)", () => {
   });
 
   it("mounts the slot binding section only when the registry is enabled", () => {
-    const projectPage = readFileSync(new URL("../apps/web/src/views/settings/ProjectSettingsPage.tsx", import.meta.url), "utf8");
+    const projectPage = readFileSync(new URL("../apps/web/src/views/profile/ProjectProfileTabs.tsx", import.meta.url), "utf8");
     const systemPage = readFileSync(new URL("../apps/web/src/views/settings/SystemSettingsPage.tsx", import.meta.url), "utf8");
-    expect(projectPage).toContain("skillRegistryEnabled && target && targetItem ? (");
-    expect(projectPage).toContain('kind !== "project" && kind !== "group"');
+    expect(projectPage).toContain("skillRegistryEnabled && <SkillBindingSection");
+    expect(projectPage).toContain('const scope = { kind: "project", ref: projectId }');
     expect(systemPage).toContain("{skillRegistryEnabled ? <SkillBindingSection scope={{ kind: \"system\" }}");
     expect(appSource).toContain("skillRegistryEnabled={Boolean(auth.skillRegistryEnabled)}");
   });
@@ -421,7 +421,9 @@ describe("skill packages redesign (brief §4–§10)", () => {
     expect(compactLocation(pkg({ kind: "npm", location: "@demo/legacy-skill-pack" }))).toBe("@demo/legacy-skill-pack");
     expect(settingsLink({ kind: "system" }, { slot: "review" })).toBe("/settings/system?slot=review#skill-binding");
     expect(settingsLink({ kind: "project", ref: "7" }, { label: "fe/app", slot: "fix", skill: "p:s" }))
-      .toBe("/settings/project?scope=project%3A7&label=fe%2Fapp&slot=fix&skill=p%3As#skill-binding");
+      .toBe("/profile/7/settings?slot=fix&skill=p%3As#skill-binding");
+    expect(settingsLink({ kind: "group", ref: "fe/web" }, { slot: "extra" }))
+      .toBe("/settings/group?slot=extra&scope=group%3Afe%2Fweb#skill-binding");
   });
 
   it("explains each name check", () => {
@@ -471,8 +473,8 @@ describe("settings round-trip and slot preview (brief §9, P3/P4)", () => {
     expect(bindingSource).toContain('setMessage({ tone: "ok", text: `已预填 ${prefillSkill}，确认无误后点「保存绑定」` });');
     expect(bindingSource).toContain("if (!prefillSkill || view.canWrite === false) return;");
     expect(bindingSource).toContain('data-testid={`skill-binding-${slot.id}-package`}');
-    const projectPage = readFileSync(new URL("../apps/web/src/views/settings/ProjectSettingsPage.tsx", import.meta.url), "utf8");
-    expect(projectPage).toContain("const linked = linkedTarget(searchParams);");
+    const projectPage = readFileSync(new URL("../apps/web/src/views/profile/ProjectProfileTabs.tsx", import.meta.url), "utf8");
+    expect(projectPage).toContain('openBinding={hash === "#skill-binding"}');
     expect(projectPage).toContain("skillBindingFocus(searchParams)");
   });
 

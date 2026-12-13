@@ -233,7 +233,7 @@ const groupFits = (edit: boolean, credential: boolean) => `(() => {
   const heading = document.querySelector("#group-title");
   const topbar = document.querySelector(".topbar");
   const agent = document.querySelector('[data-testid="run-preference-default-agent"]');
-  const slot = document.querySelector('[data-skill-slot="review"].skill-slot-focus select');
+  const slot = document.querySelector('[data-skill-slot="review"].skill-slot-focus [data-testid="skill-binding-review"]');
   const area = ${edit} ? agent : ${credential} ? document.querySelector('[data-testid="runner-credential-claude"]') : heading;
   const rect = area?.getBoundingClientRect();
   return document.readyState === "complete" && heading?.textContent === "frontend-engineering"
@@ -278,7 +278,7 @@ async function waitFor(check, description) {
       }
       const checkParent = async () => {
         await waitFor(ready, "Group details did not load");
-        if (new URLSearchParams(location.search).get("scope") !== "group:" + target ||
+        if (location.pathname !== "/settings/group" || new URLSearchParams(location.search).get("scope") !== "group:" + target ||
             find(".topbar h1").textContent !== "frontend-engineering · 群组设置" ||
             find(".target-picker, #project-connection") || document.querySelectorAll(".group-children a").length !== 2 ||
             byText(".group-children", "internal") || byText(".group-children", "design-system")) {
@@ -287,7 +287,7 @@ async function waitFor(check, description) {
       };
       await checkParent();
       if (scenario === "group-edit") {
-        const draft = () => find('[data-skill-slot="review"].skill-slot-focus select');
+        const draft = () => find('[data-skill-slot="review"].skill-slot-focus [data-testid="skill-binding-review"]');
         await waitFor(() => draft()?.checkVisibility() && draft().value === "fe-review:ts-review",
           "Group skill link should focus and prefill a draft");
         mainRow("默认 Agent").closest("summary").click();
@@ -538,7 +538,7 @@ it.skipIf(!chrome || !visual)("captures the connected project directory, onboard
       response.writeHead(204).end();
     } else if (url.pathname === "/visual-fixture.js") {
       response.writeHead(200, { "content-type": "application/javascript" }).end(browserScript);
-    } else if (url.pathname === "/projects" || url.pathname === "/settings/project") {
+    } else if (url.pathname === "/projects" || url.pathname === "/settings/project" || url.pathname === "/settings/group") {
       const entry = activeScenario.endsWith("-light")
         ? html.replace("<head>", '<head><script>localStorage.setItem("ci-agent.theme","light")</script>') : html;
       response.writeHead(200, { "content-type": "text/html" }).end(entry);

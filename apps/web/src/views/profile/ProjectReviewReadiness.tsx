@@ -116,8 +116,6 @@ export function ProjectReviewReadiness({ projectId, connection, overview = false
   const reviewUrl = connection?.status === "configured" && connection.webUrl
     ? `${connection.webUrl.replace(/\/+$/, "")}/-/merge_requests`
     : undefined;
-  const repairScope = new URLSearchParams({ scope: `project:${projectId}` });
-  if (pathMatches && effective?.projectPath) repairScope.set("label", effective.projectPath);
   const connectionReady = connection?.status === "configured";
   const connectionUnknown = !connection || connection.status === "unknown";
   const viewKnown = typeof viewEnabled === "boolean";
@@ -149,8 +147,9 @@ export function ProjectReviewReadiness({ projectId, connection, overview = false
               <dd className="pp-note">{activeBinding?.label ? `${activeBinding.label} · ` : ""}来源 {settingSource(credential.source)}</dd>
             )}
             {(credentialMissing || credentialInvalid) && <dd>
-              <Link state={overview ? { settingsReturn: { pathname: `/profile/${projectId}`, hash: "#first-review" } } : undefined}
-                to={`/settings/project?${repairScope}`}>检查项目凭证</Link>
+              <Link state={{ settingsReturn: overview ? { pathname: `/profile/${projectId}`, hash: "#first-review" }
+                : { pathname: `/profile/${projectId}/connection` } }}
+                to={`/profile/${projectId}/settings#credentials`}>检查项目凭证</Link>
             </dd>}
           </ReadinessRow>
           <ReadinessRow label="审查视图（可选）" status={viewKnown ? "confirmed" : "unknown"}>
