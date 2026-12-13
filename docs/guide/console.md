@@ -260,6 +260,8 @@ Only available fields appear. Expand an image to inspect its complete reference 
 
 The 审查视图 (review view) card is visible to every signed-in user and editable by system administrators only: 默认开启 / 默认关闭 / 关闭 (on by default / off by default / off). See [Review view](#review-view) for how it combines with group and project settings. The 忽略规则 (ignore rules) card below it holds the system layer's ignore rules, editable and previewable by system administrators only.
 
+When the server confirms administrator access, **系统管理 → 按范围修改审查视图** lets you change a group or project's review settings without membership. Expand **指定项目或群组**, enter a full group path or a project ID and select **打开**. For projects, optionally enter the project path to load inherited group settings. Reopen and verify the target after changing the input. Changes to the review mode and generation timing are audited.
+
 On a Substrate deployment, system managers can select **Worker 占用** in the section list on **系统管理**. The CPU and memory columns compare allocations with capacity. Select **查看** for the available resources, assignments and individual estimates.
 Each Worker can host several Actors. Read the collection time and resource estimates for a single
 template at a time. Different templates share the same remaining CPU and memory.

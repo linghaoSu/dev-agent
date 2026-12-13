@@ -3,7 +3,7 @@ import { AdminCredentialsSection } from "../../components/AdminCredentialsSectio
 import { WorkerAssignments } from "../../components/WorkerAssignments.tsx";
 import { CredentialBindingsSection } from "../../components/CredentialBindingsSection.tsx";
 import { ReviewViewIgnoreRulesSection } from "../../components/ReviewViewIgnoreRulesSection.tsx";
-import { SystemReviewViewSection } from "../../components/ReviewViewSettingSection.tsx";
+import { AdminScopeReviewViewSection, SystemReviewViewCard, useSystemReviewViewSettings } from "../../components/ReviewViewSettingSection.tsx";
 import { SystemReviewAutoResolveSection } from "../../components/ReviewAutoResolveSettingSection.tsx";
 import { RunPreferenceSection } from "../../components/RunPreferenceSection.tsx";
 import { SkillBindingSection, skillBindingFocus } from "../../components/SkillBindingSection.tsx";
@@ -78,10 +78,13 @@ export function SystemSettingsPage() {
         ? ("writable" as const)
         : ("unwritable" as const);
 
+  const review = useSystemReviewViewSettings(onUnauthorized);
+  const canReviewScopes = review.settings?.readOnly === false;
   const sections = {
     runners: "Runner 状态",
     ...(canManageAgentAuth ? { workers: "Worker 占用", routes: "部署级路由", variables: "部署变量", version: "版本信息", registry: "全部凭证" } : {}),
-    defaults: "运行偏好", review: "评审设置", ignore: "忽略规则", ...(skillRegistryEnabled ? { skills: "技能绑定" } : {}),
+    defaults: "运行偏好", review: "评审设置", ...(canReviewScopes ? { adminReview: "按范围修改审查视图" } : {}),
+    ignore: "忽略规则", ...(skillRegistryEnabled ? { skills: "技能绑定" } : {}),
   };
   return (
     <div className="set-group system-settings">
@@ -147,9 +150,13 @@ export function SystemSettingsPage() {
             : {})}
         /></div>
         {/* Top layer of §14.8; readable by everyone, writable by the same managers. */}
-        <div id="system-review" tabIndex={-1}><SystemReviewViewSection {...(onUnauthorized ? { onUnauthorized } : {})} />
+        <div id="system-review" tabIndex={-1}>
+          <SystemReviewViewCard feedback={review.feedback} loadError={review.loadError} loadState={review.loadState}
+            onChange={review.choose} onRetry={review.retry} onTimingChange={review.chooseTiming}
+            saving={review.saving} settings={review.settings} />
         {/* Auto-resolve of the bot's review threads: top layer, same managers. */}
         <SystemReviewAutoResolveSection {...(onUnauthorized ? { onUnauthorized } : {})} /></div>
+        {canReviewScopes && <AdminScopeReviewViewSection refreshToken={review.revision} {...(onUnauthorized ? { onUnauthorized } : {})} />}
         {/* §18.2: readable by everyone; editing and the preview are for the same managers. */}
         <div id="system-ignore" tabIndex={-1}><ReviewViewIgnoreRulesSection scope={{ kind: "system" }} {...(onUnauthorized ? { onUnauthorized } : {})} /></div>
         {/* Writes are admin-only (AGENT_AUTH_MANAGER_USERS); the server refuses others. */}
