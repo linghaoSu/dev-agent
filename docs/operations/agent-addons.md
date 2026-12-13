@@ -235,3 +235,21 @@ Without the optional block the deployment declares no native private launcher.
 Before a rollback, drain private questions and remove the block when restoring
 the previous review pin. Reverify both the digest and the launcher label for
 each replacement before reinstating the block. Never resolve a mutable tag.
+
+### Verify the Session image for turn selection
+
+The ordinary Session role needs no additional setting. To check a candidate for
+turn selection, verify its immutable release receipt and the approved Codex base.
+
+```bash
+bash scripts/verify-substrate-addon-image.sh --session-turn "$RECEIPT" codex-session \
+  "$RELEASE_TAG" "$RELEASE_COMMIT" "$RECIPE_COMMIT" 0.174.0 "$SESSION_IMAGE" \
+  "$CODEX_BASE" "$BASE_RECIPE_COMMIT"
+```
+
+The check requires the signed Session image to carry
+`io.dev-agent.substrate.session-turn=v1`. Verify the mirror digest separately.
+The optional deployment pin `session.turnSelection.sessionImage` must equal
+`session.images.session` and requires the verified private question image above.
+These checks alone cannot authorize reading a terminal turn. Remove the pin
+before changing the Session image or rolling back to an older server.

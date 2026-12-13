@@ -84,6 +84,7 @@ export function createSessionServer({ actorUid, sessionId, generation, capabilit
         case "/ci-agent/session/stop": result = await pty.stop(); break;
       }
       if (!result) { response.writeHead(400).end(); return; }
+      if (selection && request.url === "/ci-agent/session/output") response.setHeader("x-ci-agent-session-turn", "v1");
       response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ...identity, ...result }));
     } catch { response.writeHead(409).end(); }
   });

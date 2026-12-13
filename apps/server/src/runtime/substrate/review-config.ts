@@ -64,6 +64,7 @@ const sessionOptions = z.object({
   }),
   routerCaFile: absoluteFile, routerCertFile: absoluteFile, routerKeyFile: absoluteFile,
   capabilityKeyFile: absoluteFile,
+  turnSelection: z.object({ sessionImage: pinnedImage }).strict().optional(),
   images: z.object({
     session: z.string().regex(/^[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}$/),
     checkout: z.string().regex(/^[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}$/),
@@ -151,6 +152,10 @@ export function parseSubstrateDeploymentConfig(value: unknown) {
   const selectedSession = session === undefined ? undefined : sessionOptions.parse(session);
   if (selectedSession && selectedReview?.model.provider !== "codex-native-oauth") {
     throw new Error("Substrate Session requires the configured Codex OAuth review project");
+  }
+  if (selectedSession?.turnSelection && (!selectedReview?.privateQuestion ||
+    selectedSession.turnSelection.sessionImage !== selectedSession.images.session)) {
+    throw new Error("Turn selection requires the verified active Session and private question images");
   }
   return {
     cleanup: parseSubstrateCleanupConfig(cleanup),
