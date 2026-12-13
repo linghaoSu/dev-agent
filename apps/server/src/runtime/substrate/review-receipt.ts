@@ -633,7 +633,7 @@ export class SubstrateReviewReceipts {
             } }),
           };
         });
-        await tx.agentLog.createMany({ data, skipDuplicates: true });
+        if (data.length) await tx.agentLog.createMany({ data, skipDuplicates: true });
         return outcome;
       });
     } finally { await staged.dispose(); }

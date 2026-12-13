@@ -46,6 +46,8 @@ Switching between Starred projects and All projects keeps the current task and i
 
     Select a session and an action on its timeline to preview the corresponding screenshot. Click the preview or a thumbnail to enlarge it. Press Esc to return. On desktop the timeline sits beside the preview when space permits. Expand **Test resources** to see registered names, cleanup status, times and notes. Open a resource when a link is available. The list also works without a video or screenshots. It shows an explicit empty state when no resources were registered. When a recording has playback offsets, select a timed step to seek to it. Without a playable video you can still see the screenshots. An unavailable or expired file is marked in place.
 
+    Reported test resources and their cleanup status appear under the timeline, even when the task has no video or screenshots. Native task browsers that report `testResources` accept `ci-agent-playwright resource create <name>` and `resource cleanup <same name>`. Use up to 32 short descriptive names of letters, digits, spaces, hyphens or underscores. The commands record what the agent reports. The task still has to create or clean up its own test data. The report follows the same artifact expiry as recordings.
+
     Run history also lists the saved, signed Playwright operations. Each row shows the sequence number, action, browser timestamp and status. URLs, selectors, field values and image data stay out of the log.
 
     With the built-in Playwright runner, use `ci-agent-playwright pages` to list pages and `ci-agent-playwright focus <id>` to select one. Actions and live preview follow the selected page. The WebM records the original page, which must stay open until the recording is finalized.

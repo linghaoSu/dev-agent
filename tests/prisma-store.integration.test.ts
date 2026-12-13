@@ -875,7 +875,8 @@ describePrisma("Substrate review intake receipts", () => {
     expect(await tasks.getMergeRequestPlanArtifactForTask(task.id)).toBeUndefined();
   });
 
-  it.each([1, 2])("binds Playwright V%i to a live review and applies project access to saved evidence", async version => {
+  it.each([1, 2, "resources-only"])("binds Playwright %s to a live review and applies project access to saved evidence", async mode => {
+    const version = mode === 1 ? 1 : 2;
     const db = await freshPrismaClient();
     const store = new PrismaTaskStore(db);
     const root = await mkdtemp(path.join(tmpdir(), "native-browser-receipt-"));
@@ -938,13 +939,33 @@ describePrisma("Substrate review intake receipts", () => {
         headers: { ...headers, "content-type": "video/webm", "x-dev-agent-manager-signature": signed.signature, ...extra } })).statusCode;
     try {
       expect((await app.inject({ url: route + "/input", headers })).json()).toMatchObject({
-        browserArtifactsVersion: 1, supportsBrowserRecording: true, supportsBrowserOperationScreenshots: true, supportsReviewActivity: true,
+        browserArtifactsVersion: 1, supportsBrowserRecording: true, supportsBrowserOperationScreenshots: true, supportsBrowserTestResources: true, supportsReviewActivity: true,
       });
       expect(await sendVideo(video, { authorization: "Bearer invalid" })).toBe(401);
       expect(await sendVideo(video, { "content-type": "application/json" })).toBe(415);
       expect(await sendVideo()).toBe(404);
       expect(await upload()).toBe(403);
       expect(await receipts.bindManagerKey(runId, actor, manager.publicKey.export({ format: "jwk" }).x!)).toBe("accepted");
+      if (mode === "resources-only") {
+        const name = "Temporary item";
+        const resources = [{ name, createdAt: operation.timestamp }];
+        const noMedia = { version, targetSha, operations: [], resources };
+        expect(await upload(proof({ ...noMedia, resources: [{ ...resources[0], url: "https://private.example" }] }))).toBe(400);
+        expect(await upload(proof(noMedia, "browser-artifacts", generateKeyPairSync("ed25519")))).toBe(403);
+        expect(await upload(proof(noMedia))).toBe(204);
+        expect(await upload(proof(noMedia))).toBe(204);
+        expect(await sendVideo()).toBe(404);
+        expect(await upload(proof({ targetSha, status: "completed", review: { comments: [] } }, "result"), "result")).toBe(204);
+        await store.updateTask(task.id, { status: "COMPLETED", completedAt: new Date().toISOString() });
+        const detail = "/api/tasks/" + task.id;
+        const read = await app.inject({ url: detail, headers: { "x-reader": "7" } });
+        expect(read.statusCode).toBe(200);
+        expect(read.json().browserArtifacts).toMatchObject({ available: true, operations: [],
+          resources: [{ name, status: "created", createdAt: operation.timestamp }] });
+        expect(await store.getLogs(task.id)).toEqual([]);
+        expect((await app.inject({ url: detail, headers: { "x-reader": "8" } })).statusCode).toBe(404);
+        return;
+      }
       expect(await sendVideo()).toBe(404);
       expect(await sendVideo(proof(movie, "browser-artifacts"))).toBe(403);
       expect(await sendVideo(proof(movie, "browser-recording", generateKeyPairSync("ed25519")))).toBe(403);
