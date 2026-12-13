@@ -6,6 +6,7 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { expect, it } from "vitest";
+import { runtimeFixture } from "./helpers/system-runtime-fixture.ts";
 import { captureConsoleVisual, consoleVisualChromeArgs } from "./helpers/console-visual-capture.ts";
 
 const require = createRequire(import.meta.url);
@@ -63,10 +64,15 @@ const responses = {
   },
   "/api/skills/v1/sources": { sources: [] },
 };
+${runtimeFixture}
 window.fetch = (input, options) => {
   const url = new URL(input, location.origin);
   const pathname = url.pathname;
   if (!pathname.startsWith("/api/")) return networkFetch(input, options);
+  if (location.pathname === "/settings/system") {
+    const systemResponse = runtimeResponse(pathname, options);
+    if (systemResponse) return Promise.resolve(systemResponse);
+  }
   if (lifecycle && pathname === "/api/task-groups" && url.searchParams.get("scope") === "starred") {
     return starredQueuePending.then(() => Response.json(responses[pathname]));
   }
@@ -157,6 +163,7 @@ try {
   await waitFor(() => pathname() === "/settings/system" &&
     document.querySelector(".topbar h1")?.textContent === (manager ? "系统管理" : "部署状态"),
   "System destination changed across navigation");
+  await verifyRuntime();
   check(returnLink().getAttribute("href") === beforeSystem, "System settings lost the origin");
   returnLink().click();
   await waitFor(() => location.pathname + location.search + location.hash === beforeSystem &&
@@ -316,8 +323,9 @@ it.skipIf(!chrome).each([
     stdin: { contents: fixture, loader: "tsx", resolveDir: path.resolve("apps/web") },
   });
   const profile = await mkdtemp(path.join(os.tmpdir(), "console-shell-chromium-"));
-  const [stylesheet, darkLogo, lightLogo] = await Promise.all([
+  const [stylesheet, darkLogo, lightLogo, systemStylesheet] = await Promise.all([
     readFile("apps/web/src/styles.css", "utf8"), readFile("apps/web/public/logo-dark.svg"), readFile("apps/web/public/logo.svg"),
+    readFile("apps/web/src/views/settings/system-settings.css", "utf8"),
   ]);
   let report!: (value: unknown) => void;
   const receipt = new Promise<unknown>((resolve) => { report = resolve; });
@@ -326,7 +334,7 @@ it.skipIf(!chrome).each([
     if (url === "/fixture.js") {
       response.writeHead(200, { "content-type": "application/javascript" }).end(bundle.outputFiles[0]!.text);
     } else if (url === "/console.css") {
-      response.writeHead(200, { "content-type": "text/css" }).end(stylesheet);
+      response.writeHead(200, { "content-type": "text/css" }).end(stylesheet + systemStylesheet);
     } else if (url === "/logo.svg" || url === "/logo-dark.svg") {
       response.writeHead(200, { "content-type": "image/svg+xml" }).end(url === "/logo.svg" ? lightLogo : darkLogo);
     } else if (url.startsWith("/capture/")) {
@@ -334,7 +342,32 @@ it.skipIf(!chrome).each([
       const credentialFrame = frame.startsWith("credentials");
       const wideProjectFrame = frame.includes("-project-settings-") || frame.includes("-projects-");
       const narrow = frame.includes("narrow");
-      const viewport = wideProjectFrame ? {
+      const runtime = /^(system|worker)-/.test(frame);
+      const viewport = runtime ? {
+        width: frame === "system-dark" ? 1920 : 1440, height: frame === "system-dark" ? 1080 : 900,
+        check: `(() => {
+          const tables = [...document.querySelectorAll(".runtime-table")];
+          const tablesFit = tables.length === 2 && tables.every(t => t.scrollWidth <= t.clientWidth + 1);
+          if (!tablesFit || document.documentElement.scrollWidth > innerWidth) return "Runtime overflow";
+          const rect = el => el.getBoundingClientRect();
+          for (const button of document.querySelectorAll(".runtime-panel .btn")) {
+            if (!button.getClientRects().length) continue;
+            const b = rect(button), t = rect(button.closest(".runtime-panel"));
+            if (b.height < 32 || parseFloat(getComputedStyle(button).paddingLeft)<12 || t.right - b.right < (button.closest("table") ? 12 : -1))
+              return "Runtime button inset: " + button.textContent;
+          }
+          const runner = rect(tables[0]), worker = rect(tables[1]);
+          if (Math.abs(runner.width - worker.width)>1 || Math.abs(runner.left - worker.left)>1) return "Misaligned runtime tables";
+          const focused = ${frame.startsWith("worker")} ? rect(document.querySelector("#worker-node-alpha .btn-danger")) : runner;
+          const pane = rect(document.querySelector(".view-scroll"));
+          const table = ${frame.startsWith("worker")} ? worker : runner;
+          if (window.scrollY || pane.top < 0 || pane.bottom > innerHeight + 1 || table.top < pane.top - 1 ||
+              focused.top < pane.top - 1 || focused.bottom > Math.min(innerHeight,pane.bottom) + 1 || !focused.height)
+            return "Runtime frame offscreen " + JSON.stringify({ outer:window.scrollY, pane:pane.top, table:table.top, target:focused.top });
+          return { measurements: { width:innerWidth, height:innerHeight, runnerLeft:runner.left, runnerWidth:runner.width, runnerTop:runner.top,
+            workerTop:worker.top, workerWidth:worker.width, targetTop:focused.top, targetHeight:focused.height } };
+        })()`,
+      } : wideProjectFrame ? {
         width: narrow ? 390 : 1440, height: narrow ? 844 : 900,
         check: `(() => {
           const viewport = document.documentElement;
@@ -390,7 +423,7 @@ it.skipIf(!chrome).each([
         })()`,
       } : { width: 1440, height: 900 };
       try {
-        await captureConsoleVisual(profile, origin, credentialFrame ? "credentials" : frame.startsWith("retired-source") ? "artifact-source-retirement" : "shell", frame + ".png", undefined, viewport);
+        await captureConsoleVisual(profile, origin, runtime ? "system-runtime" : credentialFrame ? "credentials" : frame.startsWith("retired-source") ? "artifact-source-retirement" : "shell", frame + ".png", undefined, viewport);
         response.writeHead(204).end();
       } catch (error) {
         response.writeHead(500).end(String(error));
@@ -411,7 +444,10 @@ it.skipIf(!chrome).each([
   if (!address || typeof address === "string") throw new Error("No shell fixture socket");
   const origin = `http://127.0.0.1:${address.port}`;
   const child = spawn(chrome!, [
-    "--headless", "--no-sandbox", "--disable-dev-shm-usage", "--window-size=800,1024", ...consoleVisualChromeArgs,
+    "--headless", "--no-sandbox", "--disable-dev-shm-usage",
+    // CDP releases the viewport after each capture. Keep the manager's section
+    // navigation on the desktop scroller between the Runner and Worker frames.
+    entry === "/skills" ? "--window-size=1440,900" : "--window-size=800,1024", ...consoleVisualChromeArgs,
     `--user-data-dir=${profile}`, origin + entry,
   ], { stdio: "ignore" });
   const closed = once(child, "close");

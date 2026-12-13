@@ -5483,107 +5483,6 @@ a.actor-badge:hover .actor-name {
   gap: 8px;
 }
 
-.runner-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-  gap: 16px;
-}
-
-.runner-card {
-  display: grid;
-  gap: 2px;
-  align-content: start;
-  min-width: 0;
-  padding: 16px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--panel-grad);
-  box-shadow: var(--shadow-sm);
-  transition: border-color 0.15s ease;
-}
-
-.runner-card:hover {
-  border-color: var(--border-strong);
-}
-
-.runner-card.on {
-  border-color: var(--ok-fg);
-}
-
-.runner-top {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.runner-dot {
-  width: 8px;
-  height: 8px;
-  flex: none;
-  border-radius: 50%;
-  background: var(--text-faint);
-}
-
-.runner-card.on .runner-dot {
-  background: var(--ok-fg);
-}
-
-.runner-card h3 {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text);
-  font-size: 13px;
-  line-height: 1.4;
-  font-weight: 500;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.runner-state {
-  flex: 0 0 auto;
-  color: var(--text-faint);
-  font-family: var(--mono);
-  font-size: 11px;
-}
-
-.runner-card.on .runner-state {
-  color: var(--ok-fg);
-}
-
-.runner-sub {
-  color: var(--text-faint);
-  font-size: 12px;
-}
-
-.runner-kv {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-  margin-top: 8px;
-  padding-top: 8px;
-  border-top: 1px dashed var(--border);
-  font-family: var(--mono);
-  font-size: 11px;
-}
-
-.runner-k {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex: none;
-  color: var(--text-faint);
-  white-space: nowrap;
-}
-
-.runner-v {
-  color: var(--text-muted);
-  text-align: right;
-  word-break: break-all;
-  line-height: 1.5;
-}
 
 /* Missing version / image. The deployment injects no value and the server
    refuses to guess one, so the cell reads as an explicit gap rather than
@@ -7597,7 +7496,6 @@ a.actor-badge:hover .actor-name {
 }
 
 @media (max-width: 860px) {
-  .runner-grid,
   .task-facts {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -7753,8 +7651,7 @@ a.actor-badge:hover .actor-name {
 
   .task-facts,
   .token-usage-grid,
-  .subagent-state,
-  .runner-grid {
+  .subagent-state {
     grid-template-columns: 1fr;
   }
 

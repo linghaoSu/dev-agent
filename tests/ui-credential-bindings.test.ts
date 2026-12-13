@@ -659,5 +659,24 @@ describe("system settings page gating", () => {
     const html = renderSystemPage({ canManageAgentAuth: false });
     expect(html).toContain("Runner 状态");
     expect(html).not.toContain("<h3>Runner 凭证路由</h3>");
+    expect(html).not.toContain("全部凭证");
+    expect(html).not.toContain("system-registry");
+    expect(html).not.toContain("system-workers");
+  });
+
+  it("renders both the credentials destination and section for a manager", () => {
+    const html = renderSystemPage({ canManageAgentAuth: true });
+    expect(html).toContain('aria-controls="system-registry"');
+    expect(html).toContain("<h3>全部凭证</h3>");
+  });
+
+  it.each([false, true])("gates the skill destination and editor together for manager=%s", (canManageAgentAuth) => {
+    const disabled = renderSystemPage({ canManageAgentAuth, skillRegistryEnabled: false });
+    expect(disabled).not.toContain("system-skills");
+    expect(disabled).not.toContain('id="skill-binding"');
+    const enabled = renderSystemPage({ canManageAgentAuth, skillRegistryEnabled: true });
+    expect(enabled).toContain('aria-controls="system-skills"');
+    expect(enabled).toContain('id="system-skills"');
+    expect(enabled).toContain('id="skill-binding"');
   });
 });

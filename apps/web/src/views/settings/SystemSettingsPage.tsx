@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { AdminCredentialsSection } from "../../components/AdminCredentialsSection.tsx";
 import { WorkerAssignments } from "../../components/WorkerAssignments.tsx";
 import { ConfigRow } from "../../components/ConfigRow.tsx";
@@ -11,12 +12,13 @@ import { VersionInfoSection } from "../../components/VersionInfoSection.tsx";
 import { useLocation, useSearchParams } from "react-router-dom";
 import { WEB_AGENT_EFFORT_OPTIONS } from "../../agent-effort.ts";
 import type { AgentName } from "../../api.ts";
-import { RunnerSection, deploymentVariables } from "../SettingsView.tsx";
+import { RunnerSection, deploymentVariables, focusSystemSection } from "../SettingsView.tsx";
 import { useSettingsContext } from "./SettingsLayout.tsx";
 
 export function SystemSettingsPage() {
   const [searchParams] = useSearchParams();
   const { hash } = useLocation();
+  const [activeSection, setActiveSection] = useState("runners");
   const {
     canManageAgentAuth,
     skillRegistryEnabled,
@@ -76,66 +78,80 @@ export function SystemSettingsPage() {
         ? ("writable" as const)
         : ("unwritable" as const);
 
+  const sections = {
+    runners: "Runner 状态",
+    ...(canManageAgentAuth ? { workers: "Worker 占用", routes: "部署级路由", variables: "部署变量", version: "版本信息", registry: "全部凭证" } : {}),
+    defaults: "运行偏好", review: "评审设置", ignore: "忽略规则", ...(skillRegistryEnabled ? { skills: "技能绑定" } : {}),
+  };
   return (
-    <div className="set-group">
+    <div className="set-group system-settings">
       <div className="set-group-head">
-        <h2>部署级操作</h2>
-        <span>
-          写入服务端，对所有用户生效 · 需要 <span className="mono">AGENT_AUTH_MANAGER_USERS</span> 白名单 + write scope
-        </span>
+        <h2>{canManageAgentAuth ? "部署级操作" : "部署状态"}</h2>
+        <span title="部署级管理需要 AGENT_AUTH_MANAGER_USERS 白名单和写权限">部署配置对所有用户生效，具体权限见各分区。</span>
       </div>
 
-      <section className="settings-section">
-        <div className="settings-label">
-          <h3>Runner 状态</h3>
-          <p>执行容器镜像与版本，由部署环境管理。凭证一行跟随下方「Runner 凭证路由」。默认 Runner 决定新任务由哪个 Agent 执行；GitLab 评论中的 <span className="mono">--agent</span> 与控制台重跑可逐任务覆盖。</p>
-        </div>
-        {overviewError ? <p className="runner-load-note" role="alert">凭证路由加载失败：{overviewError}</p> : null}
-        <RunnerSection authSources={overview} error={runnersError} overview={runners} />
+      <nav className="system-rail" aria-label="部署设置分区">
+        {Object.entries(sections).map(([key, label]) => <button key={key} type="button"
+          aria-current={activeSection === key ? "location" : undefined} aria-controls={"system-" + key} onClick={() => focusSystemSection(key)}>{label}</button>)}
+      </nav>
+      <div className="system-sections" onFocusCapture={event => {
+        const section = event.target.closest(".system-sections > [id]");
+        if (section) setActiveSection(section.id.slice("system-".length));
+      }}>
+        <section className="runtime-panel" id="system-runners" tabIndex={-1}>
+          <div className="runtime-heading"><h3>Runner 状态</h3></div>
+          <div className="runtime-surface">
+            {overviewError ? <p className="runner-load-note" role="alert">凭证路由加载失败：{overviewError}</p> : null}
+            <RunnerSection authSources={overview} canManage={canManageAgentAuth} error={runnersError} overview={runners} />
+            <p className="runtime-note">新任务可按项目、群组、命令或重跑选项覆盖默认 Agent。镜像由部署环境管理。</p>
+          </div>
+        </section>
         {canManageAgentAuth && <WorkerAssignments key={gitlabUserId} />}
-      </section>
 
-      <RunnerCredentialRoutesSection
-        canManage={canManageAgentAuth}
-        onChanged={reloadAfterSettingsChange}
-        refreshToken={runnersRefreshToken}
-        {...(gitlabUserId !== undefined ? { currentUserId: gitlabUserId } : {})}
-      />
+        <RunnerCredentialRoutesSection
+          canManage={canManageAgentAuth}
+          onChanged={reloadAfterSettingsChange}
+          refreshToken={runnersRefreshToken}
+          {...(gitlabUserId !== undefined ? { currentUserId: gitlabUserId } : {})}
+        />
 
-      <DeploymentVariablesSection canManage={canManageAgentAuth} {...(gitlabUsername ? { gitlabUsername } : {})} />
+        <DeploymentVariablesSection canManage={canManageAgentAuth} {...(gitlabUsername ? { gitlabUsername } : {})} />
 
-      {/* 系统设置 · 版本信息 (consolidation-plan-2026-11 exception): same managers as 部署变量. */}
-      <VersionInfoSection canManage={canManageAgentAuth} />
+        {/* 系统设置 · 版本信息 (consolidation-plan-2026-11 exception): same managers as 部署变量. */}
+        {canManageAgentAuth && <div id="system-version" tabIndex={-1}><VersionInfoSection canManage={canManageAgentAuth} /></div>}
 
-      <AdminCredentialsSection canManage={canManageAgentAuth} />
-      {/*
-        `readOnly` is the SERVER's answer (`isAgentAuthManager`), not the
-        context's — the latter folds in `canManageAgentAuth`, which is false on
-        every OAuth-less deployment because `/api/auth/gitlab/me` cannot answer
-        there. Using it would lock a page that is writable today.
-      */}
-      <RunPreferenceSection
-        providerRoutedAgents={providerRouted}
-        defaultAgentState={defaultAgentState}
-        onSaved={reloadAfterSettingsChange}
-        readOnly={systemPreferenceReadOnly(overview)}
-        refreshToken={runnersRefreshToken}
-        scope={{ kind: "system" }}
-        scopeLabel="部署"
-        {...(effortCatalog ? { effortCatalog } : {})}
-        {...(overview?.agents.find((agent) => agent.agent === "opencode")?.catalog
-          ? { opencodeCatalog: overview.agents.find((agent) => agent.agent === "opencode")!.catalog!.models }
-          : {})}
-      />
-      {/* Top layer of §14.8; readable by everyone, writable by the same managers. */}
-      <SystemReviewViewSection {...(onUnauthorized ? { onUnauthorized } : {})} />
-      {/* Auto-resolve of the bot's review threads: top layer, same managers. */}
-      <SystemReviewAutoResolveSection {...(onUnauthorized ? { onUnauthorized } : {})} />
-      {/* §18.2: readable by everyone; editing and the preview are for the same managers. */}
-      <ReviewViewIgnoreRulesSection scope={{ kind: "system" }} {...(onUnauthorized ? { onUnauthorized } : {})} />
-      {/* Writes are admin-only (AGENT_AUTH_MANAGER_USERS); the server refuses others. */}
-      {skillRegistryEnabled ? <SkillBindingSection scope={{ kind: "system" }} scopeLabel="系统"
-        openBinding={hash === "#skill-binding"} {...skillBindingFocus(searchParams)} {...(onUnauthorized ? { onUnauthorized } : {})} /> : null}
+        {canManageAgentAuth && <div id="system-registry" tabIndex={-1}><AdminCredentialsSection canManage={canManageAgentAuth} /></div>}
+        {/*
+          `readOnly` is the SERVER's answer (`isAgentAuthManager`), not the
+          context's — the latter folds in `canManageAgentAuth`, which is false on
+          every OAuth-less deployment because `/api/auth/gitlab/me` cannot answer
+          there. Using it would lock a page that is writable today.
+        */}
+        <div id="system-defaults" tabIndex={-1}><RunPreferenceSection
+          providerRoutedAgents={providerRouted}
+          defaultAgentState={defaultAgentState}
+          onSaved={reloadAfterSettingsChange}
+          readOnly={systemPreferenceReadOnly(overview)}
+          refreshToken={runnersRefreshToken}
+          scope={{ kind: "system" }}
+          scopeLabel="部署"
+          {...(effortCatalog ? { effortCatalog } : {})}
+          {...(overview?.agents.find((agent) => agent.agent === "opencode")?.catalog
+            ? { opencodeCatalog: overview.agents.find((agent) => agent.agent === "opencode")!.catalog!.models }
+            : {})}
+        /></div>
+        {/* Top layer of §14.8; readable by everyone, writable by the same managers. */}
+        <div id="system-review" tabIndex={-1}><SystemReviewViewSection {...(onUnauthorized ? { onUnauthorized } : {})} />
+        {/* Auto-resolve of the bot's review threads: top layer, same managers. */}
+        <SystemReviewAutoResolveSection {...(onUnauthorized ? { onUnauthorized } : {})} /></div>
+        {/* §18.2: readable by everyone; editing and the preview are for the same managers. */}
+        <div id="system-ignore" tabIndex={-1}><ReviewViewIgnoreRulesSection scope={{ kind: "system" }} {...(onUnauthorized ? { onUnauthorized } : {})} /></div>
+        {/* Writes are admin-only (AGENT_AUTH_MANAGER_USERS); the server refuses others. */}
+        {skillRegistryEnabled ? <div id="system-skills" tabIndex={-1}>
+          <SkillBindingSection scope={{ kind: "system" }} scopeLabel="系统"
+            openBinding={hash === "#skill-binding"} {...skillBindingFocus(searchParams)} {...(onUnauthorized ? { onUnauthorized } : {})} />
+        </div> : null}
+      </div>
     </div>
   );
 }
@@ -172,7 +188,7 @@ function RunnerCredentialRoutesSection({
 }) {
   if (!canManage) return null;
   return (
-    <section className="settings-section">
+    <section className="settings-section" id="system-routes" tabIndex={-1}>
       <div className="settings-label">
         <h3>Runner 凭证路由</h3>
         <p>分别选择三个 Runner 使用的部署级凭证；项目或 group 可覆盖这里的选择。</p>
@@ -207,7 +223,7 @@ function RunnerCredentialRoutesSection({
 function DeploymentVariablesSection({ canManage, gitlabUsername }: { canManage: boolean; gitlabUsername?: string }) {
   if (!canManage) return null;
   return (
-    <section className="settings-section">
+    <section className="settings-section" id="system-variables" tabIndex={-1}>
       <div className="settings-label">
         <h3>部署变量</h3><span className="admin-creds-badge">仅管理员可见</span>
         <p>只读，由部署环境注入。控制台不读取其值。</p>

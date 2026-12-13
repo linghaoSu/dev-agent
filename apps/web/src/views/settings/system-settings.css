@@ -1,0 +1,83 @@
+.system-settings {
+  display: grid;
+  grid-template-columns: 148px minmax(0, 1fr);
+  align-items: start;
+  gap: 18px 28px;
+  width: 100%;
+  max-width: 1216px;
+  min-width: 0;
+  margin-inline: auto;
+  line-height: 1.5;
+}
+.system-settings > .set-group-head { grid-column: 1 / -1; padding: 0; margin: 0; border: 0; }
+.system-rail { display: grid; gap: 4px; position: sticky; top: 14px; max-height: calc(100vh - 140px); overflow: auto; }
+.system-rail button {
+  padding: 7px 12px;
+  border-radius: 6px;
+  font-size: 13px;
+  text-align: left;
+  color: var(--text-muted);
+}
+.system-rail button:hover { background: var(--panel-hi); }
+.system-rail [aria-current] { color: var(--accent-strong); background: var(--accent-soft); font-weight: 600; }
+.system-rail button:focus-visible { outline-offset: -2px; }
+.system-sections { display: grid; min-width: 0; grid-template-columns: minmax(0, 1fr); gap: 22px; }
+.system-sections > * { min-width: 0; scroll-margin-top: 14px; }
+.system-sections > .settings-section, .system-sections > div > .settings-section {
+  min-width: 0;
+  padding: 0;
+  border-bottom: 0;
+}
+.system-sections > div > .settings-section + .settings-section { margin-top: 22px; }
+.system-sections .settings-label { margin-bottom: 10px; flex-wrap: wrap; }
+.runtime-surface { min-width: 0; background: var(--panel); border: 1px solid var(--border); border-radius: 9px; }
+.runtime-heading, .runtime-line { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; }
+.runtime-heading { min-height: 32px; margin-bottom: 8px; }
+.runtime-heading h3 { font-size: 16px; font-weight: 600; }
+.runtime-panel .runtime-note, .runtime-panel .runner-load-note, .runtime-panel > .notice {
+  margin: 0;
+  padding: 12px 16px;
+  font-size: 12px;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+.runtime-panel [role="alert"].runtime-note { color: var(--warn); }
+.runtime-surface > .runtime-line { padding-block: 16px; }
+.runtime-table { overflow-x: auto; border-radius: 9px; }
+.runtime-table table { width: 100%; min-width: 872px; table-layout: fixed; border-collapse: separate; border-spacing: 0; font-size: 13px; line-height: 1.45; }
+.runtime-table th, .runtime-table td {
+  padding: 10px 12px;
+  text-align: left;
+  vertical-align: middle;
+  border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.runtime-table th:first-child { padding-left: 16px; }
+.runtime-table td:last-child, .runtime-table th:last-child { padding-right: 16px; text-align: right; }
+.runtime-table thead th { padding-block: 9px; border-top: none; color: var(--text-muted); background: var(--bg-raise); font-weight: 500; font-size: 12px; }
+.runtime-table tbody th { font-weight: 600; }
+.runtime-table tr:has([aria-expanded="true"]) { background: var(--accent-soft); }
+.runtime-table td[colspan] { padding: 14px 16px; text-align: left; background: var(--bg-raise); }
+.runtime-table td[colspan] > * + * { margin-top: 12px; }
+.runtime-table code { font-family: var(--mono); font-size: 12px; }
+.runtime-table meter { display: block; width: 100%; margin-top: 6px; height: 5px; appearance: none; }
+.runtime-table meter::-webkit-meter-bar { background: var(--border); border: 0; }
+.runtime-table meter::-webkit-meter-optimum-value { background: var(--accent-strong); border-radius: 4px; }
+.runtime-table small { display: block; color: var(--text-muted); font-size: 12px; font-weight: 400; }
+.runtime-table small:not(:empty) { margin-top: 3px; }
+.runtime-table summary { cursor: pointer; min-height: 32px; padding-block: 6px; }
+.runtime-table .runtime-compact { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.runtime-table .runtime-badge { padding: 2px 6px; border-radius: 6px; font-size: 12px; color: var(--accent-strong); background: var(--accent-soft); }
+.runtime-active { color: var(--ok); }
+.runtime-active::before { content: ""; display: inline-block; inline-size: 6px; height: 6px; margin: 0 6px 2px 0; border-radius: 50%; background: currentColor; }
+.runtime-line > :first-child { flex: 1 1 280px; min-width: 0; }
+.runtime-line + .runtime-line { border-top: 1px solid var(--border); padding-top: 10px; margin-top: 10px; }
+.runtime-panel .btn { padding: 5px 12px; min-height: 32px; font-size: 12px; }
+@media (max-width: 1340px) {
+  .system-settings { grid-template-columns: 130px minmax(0, 1fr); column-gap: 20px; }
+  .runtime-table th, .runtime-table td { padding-inline: 9px; }
+}
+@media (max-width: 1290px) {
+  .system-settings { grid-template-columns: minmax(0, 1fr); }
+  .system-rail { position: static; display: flex; flex-wrap: wrap; max-height: none; }
+}
