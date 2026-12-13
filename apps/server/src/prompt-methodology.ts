@@ -131,7 +131,17 @@ export function browserToolContract(playwright = false, previewOrigin?: string):
     ] : []),
     "Use `ci-agent-playwright status` for the current session and `ci-agent-playwright open <url>` for an allowed page and screenshot.",
     "Use `text <selector>`, `click <selector>`, `fill <selector> <value>`, `press <key>`, or `shot [label]` through the same tool. Click and fill accept `--shot`.",
-    "The tool records browser evidence under BROWSER_TASK_ARTIFACT_DIR. Use `ci-agent-playwright end` to finish the session and save its WebM when recording is enabled.",
+    // Only Substrate supplies an exact preview origin. Its browser volume is
+    // private to the browser and Manager, separate from the agent workspace.
+    ...(previewOrigin ? [
+      "The Substrate browser owns the evidence files. Use each command's actual result. Compare `text` output with the expected page text.",
+      "A successful capture returns `screenshotPath`. Verify each requested capture from that receipt. An interaction alone, a missing path or `screenshotError` does not prove capture.",
+      "Use `ci-agent-playwright end` to finish the session. A returned `videoPath` identifies a finalized recording.",
+      "These paths are browser-side references. You cannot open the files in your workspace. Do not try to access private storage, claim visual inspection or assume delivery to the console.",
+      "If visual inspection, pixel comparison or another required check is unavailable, report the unmet requirement. Capture receipts cannot satisfy a required visual check.",
+    ] : [
+      "The tool records browser evidence under BROWSER_TASK_ARTIFACT_DIR. Use `ci-agent-playwright end` to finish the session and save its WebM when recording is enabled.",
+    ]),
     "Keep credentials out of browser logs and evidence. Report any part of browser validation you could not perform.",
   ].join("\n");
   return [
