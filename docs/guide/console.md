@@ -97,6 +97,8 @@ After the bot writes its review back to GitLab it runs one more task, `MR_REVIEW
 
 In the current, ready review view, select a line or range in the diff using the line numbers. Click one line, drag over a range, or hold Shift to extend your selection. With the keyboard, focus a line number and press Enter, or Shift+Enter to extend the selection. Choose **询问 Agent** (Ask Agent), enter your question, and submit it. Open **私有提问** (Private questions) in the review view to check progress or read your answer. When the panel has no questions, it shows how to start from the diff.
 
+If Substrate generated the review view, private questions require a verified private launcher for the same project. Each question uses your own bound Codex OAuth credential or API key in a separate Actor. Only selected evidence goes to the model. If this route is unavailable, the console cannot send your question through Docker or a public MR comment.
+
 Docker can use a Codex API key you own and have bound to the project, with a configured Codex model.
 
 Only the GitLab account that asked the question can read it and its answer in the review view. They are not posted to the merge request. Eligible signed-in viewers, including Reporters, can ask when the project has a supported private-question route. Docker needs a compatible local runner and a Codex credential owned by the viewer and bound to the project. The stock runner supports native Codex OAuth when the credential is available for a read-only snapshot. Docker also supports Codex API keys. The action is separate from the permission to post a GitLab comment.
