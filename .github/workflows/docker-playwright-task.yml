@@ -13,8 +13,10 @@ on:
       - 'docker/substrate-review/browser-artifacts.mjs'
       - 'apps/server/src/runtime/substrate/browser-artifacts.ts'
       - 'tests/substrate-browser-manager-smoke.mjs'
+      - 'tests/substrate-protected-playwright-preview.mjs'
       - 'docker/runner-entrypoint.sh'
       - 'docker/playwright-*.mjs'
+      - 'docker/substrate-playwright-*.mjs'
       - 'docker/ci-agent-playwright.mjs'
       - 'docker/codex-responses-loopback.mjs'
       - 'apps/server/src/runtime/docker/codex-responses-relay.ts'
@@ -113,6 +115,15 @@ jobs:
             const only = parseBrowserBundle(JSON.parse(readFileSync(process.env.RUNNER_TEMP + "/bundle-resources-only.json", "utf8")));
             if (!only?.resources?.length || only.operations.length) throw Error("Resource-only bundle not accepted");
             console.log("Chromium PNG, WebM and resource-only bundle accepted, signed retry, startup and rejection verified");'
+      - name: Verify the protected preview sampler on real loopback Chromium
+        timeout-minutes: 4
+        run: |
+          docker build --target substrate-playwright -f docker/runner.Dockerfile -t dev-agent-playwright:protected-preview .
+          for mode in fill press; do
+            docker run --rm --network none --pull never --entrypoint node -e mode="$mode" \
+              -v "$PWD/tests/substrate-protected-playwright-preview.mjs:/tmp/protected-preview.mjs:ro" \
+              dev-agent-playwright:protected-preview /tmp/protected-preview.mjs
+          done
       - name: Verify the native OAuth tunnel for an approved isolated Issue
         run: pnpm exec tsx fixtures/docker-issue-plan/verify.mts --playwright --native-oauth-connect --cancel-playwright
       - name: Complete an approved isolated Issue with stock native OAuth and Playwright
