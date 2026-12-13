@@ -1339,7 +1339,9 @@ describePrisma("Substrate approved MR implementation stage", () => {
 });
 
 describePrisma("Substrate approved Issue implementation stage", () => {
-  it.each([false, true])("binds the exact Issue approval and owner with browser enabled=%s", async browser => {
+  it.each(["off", "enabled", "not-started", "cancelled", "expired", "changed-owner"])(
+    "binds the exact Issue approval and owner with browser mode=%s", async mode => {
+    const browser = mode !== "off";
     const db = await freshPrismaClient();
     const tasks = new PrismaTaskStore(db);
     const browserRoot = await mkdtemp(path.join(tmpdir(), "approved-issue-recording-"));
@@ -1398,6 +1400,71 @@ describePrisma("Substrate approved Issue implementation stage", () => {
     ] };
     const authentic = async () => true;
     const browserProof = proof(metadata, "browser-artifacts");
+    if (!["off", "enabled"].includes(mode)) {
+      const app = Fastify();
+      onTestFinished(async () => { await app.close(); });
+      const { headers, verify } = await signedReviewActor(actor);
+      registerSubstrateReviewIntake(app, receipts, verify);
+      const route = `/internal/substrate/runs/${task.id}`;
+      const started = { targetSha: headSha, started: mode !== "not-started" };
+      const seal = proof(started, "browser-seal");
+      const pulse = () => app.inject({ method: "PUT", url: route + "/browser-seal", payload: seal.rawBody,
+        headers: { ...headers, "x-dev-agent-manager-signature": seal.signature } });
+      expect((await app.inject({ url: route + "/input", headers })).json().supportsBrowserSeal).toBe(true);
+      expect(await receipts.browserSeal(task.id, actor, proof(started), authentic)).toBe("unverified");
+      expect(await receipts.browserSeal(task.id, actor, proof({ ...started, targetSha: "b".repeat(40) }, "browser-seal"), authentic)).toBe("missing");
+      expect(await receipts.browserSeal(task.id, actor, seal, async () => false)).toBe("missing");
+      expect((await pulse()).statusCode).toBe(204);
+      const inFlight = await receipts.authorizeBrowserRecording(task.id, actor);
+      expect(inFlight).toBeDefined();
+      const patch = { status: "CANCELLED" as const, runOwner: undefined, runClaimUntil: undefined, workerPhase: undefined };
+      expect(await tasks.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", "other", patch)).toBeUndefined();
+      expect((await pulse()).statusCode).toBe(204);
+      if (mode === "changed-owner") await tasks.updateTask(task.id, { runOwner: "new-owner" });
+      const cancelled = mode === "cancelled"
+        ? await tasks.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", "owner", patch)
+        : await tasks.updateTaskIfStatus(task.id, "RUNNING", patch);
+      expect(cancelled?.status).toBe("CANCELLED");
+      expect(cancelled?.runOwner).toBeUndefined();
+      expect(cancelled?.runClaimUntil).toBeUndefined();
+      const cleanup = vi.fn(async () => undefined);
+      const sweep = () => createSubstrateActorSweep(db, { cleanup }, "ci", vi.fn())(new AbortController().signal);
+      if (mode === "not-started" || mode === "changed-owner") {
+        expect((await pulse()).statusCode).toBe(404);
+        await sweep();
+        expect(cleanup).toHaveBeenCalledOnce();
+        return;
+      }
+      const response = await pulse();
+      expect(response.statusCode).toBe(202);
+      const budget = Number(response.headers["x-dev-agent-browser-seal-ms"]);
+      expect(budget).toBeGreaterThan(0);
+      expect(budget).toBeLessThanOrEqual(30_000);
+      await sweep();
+      expect(cleanup).not.toHaveBeenCalled();
+      expect(await receipts.input(actor, task.id)).toBeUndefined();
+      expect(await receipts.browserPreviewBinding(task.id, actor)).toBeUndefined();
+      expect(await receipts.codexModelState(actor, project)).toBeUndefined();
+      const rejected = candidate("cancelled");
+      expect(await receipts.recordGitCandidate(task.id, actor, rejected, proof(rejected))).toBe("missing");
+      const failed = { status: "failed" as const, targetSha: headSha };
+      expect(await receipts.recordResult(task.id, actor, failed, proof(failed, "result"))).toBe("missing");
+      expect(await receipts.recordBrowserArtifacts(task.id, { ...actor, uid: randomUUID() }, browserProof, authentic)).toBe("missing");
+      expect(await receipts.recordBrowserArtifacts(task.id, actor, browserProof, authentic)).toBe("accepted");
+      if (mode === "expired") {
+        await db.$queryRaw`UPDATE "SubstrateActorRun" SET "browserSealUntil" = TIMESTAMP '2000-01-01'
+          WHERE "runId" = ${task.id} RETURNING "runId"`;
+        expect(await inFlight?.(proof(movie, "browser-recording"), authentic)).toBe("missing");
+      } else {
+        expect(await inFlight?.(proof(movie, "browser-recording"), authentic)).toBe("accepted");
+      }
+      expect((await pulse()).statusCode).toBe(404);
+      expect(await receipts.authorizeBrowserRecording(task.id, actor)).toBeUndefined();
+      await sweep();
+      expect(cleanup).toHaveBeenCalledOnce();
+      expect((await tasks.getTask(task.id))?.status).toBe("CANCELLED");
+      return;
+    }
     expect(await receipts.recordBrowserArtifacts(task.id, { ...actor, uid: randomUUID() }, browserProof, authentic)).toBe("missing");
     expect(await receipts.recordBrowserArtifacts(task.id, actor, browserProof, authentic)).toBe(browser ? "accepted" : "missing");
     const upload = await receipts.authorizeBrowserRecording(task.id, actor);

@@ -94,7 +94,7 @@ function sanitizeResult(result: SubstrateReviewResult, token: string): Substrate
 }
 
 export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pick<SubstrateReviewReceipts, "input" | "bindManagerKey" | "recordResult">
-  & Partial<Pick<SubstrateReviewReceipts, "recordGitCandidate" | "recordBrowserArtifacts" | "authorizeBrowserRecording">>,
+  & Partial<Pick<SubstrateReviewReceipts, "recordGitCandidate" | "recordBrowserArtifacts" | "authorizeBrowserRecording" | "browserSeal">>,
   verify: ReturnType<typeof substrateActorVerifier>, browserPreview?: NativePlaywrightPreview): void {
   if (browserPreview) registerNativePlaywrightPreviewIntake(app, browserPreview, verify);
   async function authenticate(authorization: string | undefined, reply: FastifyReply) {
@@ -120,6 +120,7 @@ export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pi
       if (!input) return reply.code(404).send();
       return reply.header("cache-control", "no-store").send({ ...input, supportsFailureStage: true,
         ...(authorizeRecording && input.browserArtifactsVersion === 1 && {
+          ...(receipts.browserSeal && input.outputKind === "approved-issue-implementation" && { supportsBrowserSeal: true }),
           supportsBrowserRecording: true, supportsBrowserOperationScreenshots: true, supportsBrowserTestResources: true,
         }) });
     };
@@ -146,6 +147,20 @@ export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pi
       return current?.uid === actor.uid && current.name === actor.name && current.atespace === actor.atespace && current.epoch === actor.epoch;
     };
     const mediaStatus = { accepted: 204, conflict: 409, invalid: 400, unverified: 403, missing: 404, storage: 507 };
+    const seal = receipts.browserSeal?.bind(receipts);
+    if (seal) route.put<{ Params: { runId: string } }>(`${ROUTE}/browser-seal`,
+      { bodyLimit: 512, logLevel: "silent" }, async (request, reply) => {
+        const identity = await authenticate(request.headers.authorization, reply);
+        if (!identity) return reply.code(401).send();
+        const runId = substrateRunId.safeParse(request.params.runId);
+        if (!runId.success) return reply.code(404).send();
+        const signature = request.headers["x-dev-agent-manager-signature"];
+        if (typeof signature !== "string" || !Buffer.isBuffer(request.body)) return reply.code(403).send();
+        const disposition = await seal(runId.data, identity.actor, { rawBody: request.body, signature }, stillAuthenticated(identity, reply));
+        if (typeof disposition !== "number") return reply.code(mediaStatus[disposition]).send();
+        if (!disposition) return reply.code(204).send();
+        return reply.header("cache-control", "no-store").header("x-dev-agent-browser-seal-ms", String(disposition)).code(202).send();
+      });
     if (authorizeRecording) void route.register(async media => {
       media.addContentTypeParser("video/webm", { parseAs: "buffer" }, (_request, body, done) => done(null, body));
       type Receive = NonNullable<Awaited<ReturnType<typeof authorizeRecording>>>;

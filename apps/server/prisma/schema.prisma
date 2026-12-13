@@ -812,6 +812,9 @@ model SubstrateActorRun {
   sessionBootId   String?
   sessionBootIssuedAt DateTime?
   sessionTeardownUntil DateTime?
+  /// Signature-bound recording identity. This deadline never grants a task lease.
+  browserSeal Json?
+  browserSealUntil DateTime?
   atespace        String
   actorName       String
   actorUid        String?
