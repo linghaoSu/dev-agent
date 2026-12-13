@@ -59,7 +59,10 @@ const saved = { own: { roles: { fix, "issue-implement": null }, extraSkills: [{ 
       upgradeAvailable: { from: pinnedSha, to: latest } }],
   extraSkills: [{ skill: "docs:manual", pinnedSha }] };
 const sources = [{ scope: "group", name: "ui-lab", ownerGroupPath: "sample/web", status: "active",
-  skills: ["forms", "keyboard"].map(name => ({ name, description: "检查 " + name })) },
+  skills: ["forms", "keyboard", "components"].map(name => ({ name, description: "检查 " + name })) },
+  { scope: "personal", owner: "alice", name: "mine", status: "active", skills: [{ name: "test" }] },
+  { scope: "global", name: "empty", status: "active", skills: [] },
+  { scope: "global", name: "archived", status: "delisted", skills: [{ name: "hidden" }] },
   { scope: "global", name: "docs", status: "active", skills: [{ name: "manual", description: "文档检查" }] }];
 const writes = [];
 let preview, copied;
@@ -87,6 +90,20 @@ window.fetch = async (url, init) => {
     }
     return Response.json(saved);
   }
+  if (path.endsWith("/local")) {
+    const local = { skill: "ui-lab:forms", pinnedSha };
+    return Response.json({ ...saved, canWrite: true, own: { ...saved.own, extraSkills: [local] },
+      extraSkills: [...saved.extraSkills, local] });
+  }
+  if (path.endsWith("/stale")) {
+    // Registry returns merged entries (including stale names) plus separate
+    // stale flags. A new registration may have a different SHA under the same name.
+    const extraSkills = [{ skill: "ui-lab:keyboard", incarnation: "gone" },
+      { skill: "ui-lab:forms", incarnation: "current" }, { skill: "removed:gone", incarnation: "gone" }];
+    return Response.json({ ...saved, canWrite: true, own: { ...saved.own, extraSkills },
+      slots: saved.slots.map(slot => slot.role === "fix" ? { ...slot, stale: true } : slot),
+      extraSkills, staleExtraSkills: ["ui-lab:keyboard", "removed:gone"] });
+  }
   return Response.json({ ...saved, canWrite: !path.endsWith("/private") });
 };
 const render = (kind, ref, focusSlot, prefillSkill) => root.render(<MemoryRouter>
@@ -101,6 +118,12 @@ const changeMethod = async name => {
   await waitFor(() => mode(name)?.getAttribute("aria-pressed") === "true", "Did not switch to " + name);
 };
 const skill = role => query('[data-testid="skill-binding-' + role + '"]');
+const pkg = role => query('[data-testid="skill-binding-' + role + '-package-choice"]');
+const extraChoice = () => query('[data-testid="skill-binding-extra-choice"]');
+const extraAdd = () => query('[data-testid="skill-binding-extra-add"]');
+const ownExtra = name => query('[data-testid="skill-binding-extra-own-' + name + '"]');
+const inheritedExtra = name => query('[data-testid="skill-binding-extra-inherited-' + name + '"]');
+const options = select => [...select.options].map(item => item.value);
 const select = (el, value) => { el.value = value; el.dispatchEvent(new Event("change", { bubbles: true })); };
 const open = async role => {
   heading(role).click();
@@ -122,9 +145,20 @@ try {
     throw new Error("Inherited update must belong to its source layer");
   mode("技能包").click();
   await waitFor(() => query('[data-testid="skill-binding-review"]') && save()?.disabled, "Incomplete selection should not clear the binding");
+  const labels = [...pkg("review").options].map(item => item.textContent);
+  if (pkg("review").value || !skill("review").disabled || !labels.includes("sample/web/ui-lab") ||
+      !labels.includes("@alice/mine") || !labels.includes("docs") || labels.includes("empty") || labels.includes("archived"))
+    throw new Error("Expected visible, active, nonempty packages with their owners and no automatic selection");
+  select(pkg("review"), "docs");
+  await waitFor(() => options(skill("review")).join() === "@choose,docs:manual", "Skill list should be restricted to the selected package");
+  select(skill("review"), "docs:manual");
+  await waitFor(() => !save().disabled, "Qualified skill was not accepted");
+  select(pkg("review"), "ui-lab");
+  await waitFor(() => save().disabled && !options(skill("review")).includes("docs:manual"), "Previous package's choice was retained");
   await changeMethod("沿用上层");
   await changeMethod("技能包");
-  if (!save().disabled || skill("review").value !== "@choose") throw new Error("Empty choice rebound to an inherited skill");
+  if (!save().disabled || pkg("review").value !== "ui-lab" || skill("review").value !== "@choose")
+    throw new Error("Partial choice lost or rebound to an inherited skill");
   mode("自定义文本").click();
   await waitFor(() => query("#slot-body-review textarea") && save()?.disabled, "Empty text should not save");
   const area = query("#slot-body-review textarea");
@@ -163,13 +197,30 @@ try {
       !help.innerText.includes("加载任一技能包还会让提示词带上浏览器工具说明"))
     throw new Error("Missing on-demand skill index or browser explanation");
   await capture("on-demand", "#slot-heading-extra");
+  if (!extraChoice().disabled || !extraAdd().disabled) throw new Error("An empty addition must be disabled");
+  select(pkg("extra"), "ui-lab");
+  await waitFor(() => options(extraChoice()).includes("ui-lab:components"), "Missing on-demand option");
+  select(extraChoice(), "ui-lab:components");
+  await waitFor(() => !extraAdd().disabled && query("#slot-body-extra").innerText.includes("ui-lab:forms"), "Siblings not shown before adding");
+  extraAdd().click();
+  await waitFor(() => ownExtra("ui-lab:components") && extraAdd().disabled, "Missing draft or add was left active");
+  select(pkg("extra"), "ui-lab");
+  await waitFor(() => options(extraChoice()).includes("ui-lab:forms"), "Other skills from the package went missing");
+  if (options(extraChoice()).includes("ui-lab:components")) throw new Error("Duplicate on-demand addition offered");
   byText("#slot-body-extra button", "本层移除").click();
   await waitFor(() => query('[data-testid="skill-binding-extra-own-docs:manual"]')?.textContent.includes("恢复"), "Missing removal record");
+  await capture("on-demand-draft", "#slot-heading-extra");
   query('[data-testid="skill-binding-extra-preview"]').click();
   await waitFor(() => query('dialog [data-block="skill-prompt"]'), "Missing on-demand index in preview");
-  if (!preview.draft.extraSkills.some(item => item.remove === "docs:manual")) throw new Error("Removal missing from preview");
+  if (!preview.draft.extraSkills.some(item => item.remove === "docs:manual") ||
+      !preview.draft.extraSkills.some(item => item.remove === "docs:old") ||
+      !preview.draft.extraSkills.includes("ui-lab:components")) throw new Error("Addition or removal missing from preview");
   query('dialog [aria-label="关闭"]').click();
   await waitFor(() => !query("dialog"), "Close index");
+  ownExtra("docs:manual").querySelector("button").click();
+  await waitFor(() => inheritedExtra("docs:manual") && ownExtra("docs:old"), "Removing a tombstone lost the wrong record");
+  ownExtra("ui-lab:components").querySelector("button").click();
+  await waitFor(() => !ownExtra("ui-lab:components") && save().disabled, "Manual undo did not return to the original draft");
   render("group", "private", "review", "ui-lab:forms");
   await waitFor(() => query('[data-testid="skill-binding-readonly"]') && mode("沿用上层")?.disabled, "Read-only link");
   if (save() || query('[data-testid="skill-binding-review"]')) throw new Error("Read-only prefill");
@@ -215,6 +266,73 @@ try {
   await changeMethod("沿用上层");
   await changeMethod("技能包");
   if (skill("fix").value !== "ui-lab:keyboard" || !save().disabled) throw new Error("Discard restored an earlier draft");
+  render("project", "24", "fix", "ui-lab:components");
+  await waitFor(() => skill("fix")?.value === "ui-lab:components" && pkg("fix").value === "ui-lab", "Missing package or skill prefill");
+  const link = query('[data-testid="skill-binding-fix-package"]');
+  const first = pkg("fix").getBoundingClientRect(), second = skill("fix").getBoundingClientRect();
+  if (!link?.checkVisibility() || link.getAttribute("href") !== "/skills/ui-lab" || link.target !== "_blank" ||
+      !query("#slot-body-fix").innerText.includes("检查 components") || !query("#slot-body-fix").innerText.includes("ui-lab:keyboard") ||
+      first.height < 32 || second.height < 32 || second.left - first.right < 8 || link.getBoundingClientRect().left - second.right < 8 ||
+      document.documentElement.scrollWidth > document.documentElement.clientWidth)
+    throw new Error("Bad picker spacing, missing skill info or broken package link");
+  const checkButtons = () => {
+    const previewButton = query('[data-testid="skill-binding-fix-preview-prompt"]');
+    if ([previewButton, save()].some(button => {
+      const style = getComputedStyle(button);
+      return parseFloat(style.borderLeftWidth) < 1 || parseFloat(style.borderRadius) < 4 ||
+        parseFloat(style.paddingInlineStart) < 12 || button.offsetHeight < 32;
+    }) || save().disabled || getComputedStyle(previewButton).backgroundColor === getComputedStyle(save()).backgroundColor)
+      throw new Error("Skill actions did not inherit secondary and primary button styles");
+  };
+  checkButtons();
+  await capture("skill-picker-dark", "#slot-heading-fix");
+  document.documentElement.dataset.theme = "light";
+  await new Promise(resolve => requestAnimationFrame(resolve));
+  checkButtons();
+  await capture("skill-picker-light", "#slot-heading-fix");
+  document.documentElement.dataset.theme = "dark";
+  render("project", "24", "extra", "ui-lab:components");
+  await waitFor(() => query('[data-testid="skill-binding-extra-prefilled"]')?.checkVisibility(), "Missing linked on-demand draft");
+  ownExtra("ui-lab:components").querySelector("button").click();
+  await waitFor(() => !ownExtra("ui-lab:components"), "Unable to dismiss linked draft");
+  await open("review");
+  await open("extra");
+  if (ownExtra("ui-lab:components")) throw new Error("Repeated the same prefill after user removal");
+  render("group", "local", "extra");
+  await waitFor(() => ownExtra("ui-lab:forms")?.checkVisibility(), "Missing own on-demand skill");
+  ownExtra("ui-lab:forms").querySelector("button").click();
+  await waitFor(() => !ownExtra("ui-lab:forms") && !save().disabled, "Local removal did not become dirty");
+  if (inheritedExtra("ui-lab:forms") || !inheritedExtra("docs:manual")) throw new Error("Guessed inheritance after local removal");
+  save().click();
+  await waitFor(() => writes.length === 4 && save().disabled, "No local removal write");
+  if (writes[3].extraSkills.length || writes[3].roles.fix.skill !== fix.skill) throw new Error("On-demand save carried over another scope's draft");
+  render("group", "stale", "fix");
+  const rebind = () => query('[data-testid="skill-binding-fix-stale"] input');
+  await waitFor(() => rebind()?.checkVisibility(), "Stale slot has no explicit rebind option");
+  if (!heading("fix").innerText.includes("原绑定失效") || heading("fix").innerText.includes("有更新") ||
+      query('#slot-body-fix a.skill-package-link, [data-testid="skill-binding-fix-upgrade"], [data-testid="skill-binding-fix-effective"]') ||
+      query("#slot-body-fix").textContent.includes("检查 forms") || query("#slot-body-fix").textContent.includes("同包技能也会"))
+    throw new Error("New registration was shown as the old slot's active package");
+  if (!heading("extra").innerText.includes("1 项生效") || !heading("extra").innerText.includes("2 项失效") ||
+      query('[data-testid="skill-binding-extra-detail-ui-lab:keyboard"], [data-testid="skill-binding-extra-detail-removed:gone"]') ||
+      !query('[data-testid="skill-binding-extra-detail-ui-lab:forms"]')?.textContent.includes("检查 forms") ||
+      !heading("review").innerText.includes("ui-lab:keyboard")) throw new Error("Stale filters crossed skill or slot boundaries");
+  await capture("stale-slot", "#slot-heading-fix");
+  await open("extra");
+  if (!ownExtra("ui-lab:keyboard")?.checkVisibility() || !ownExtra("removed:gone")?.checkVisibility() ||
+      !query('[data-testid="skill-binding-extra-stale"]').innerText.includes("ui-lab:keyboard"))
+    throw new Error("Missing stale entries or removal controls");
+  await capture("stale-extra", "#slot-heading-extra");
+  await open("fix");
+  rebind().click();
+  await waitFor(() => !save().disabled && query("#slot-body-fix").innerText.includes("检查 forms"), "Explicit rebind did not expose new package");
+  await open("extra");
+  byText("#slot-body-extra button", "移除并保存").click();
+  await waitFor(() => writes.length === 5 && !ownExtra("ui-lab:keyboard"), "No stale extras write");
+  const clean = writes[4];
+  if (clean.roles.fix.incarnation || clean.roles.fix.pinnedSha || clean.roles.fix.skill !== fix.skill || clean.roles.fix.text !== fix.text ||
+      clean.extraSkills[0].remove !== "ui-lab:keyboard" || clean.extraSkills[1].incarnation !== "current" ||
+      clean.extraSkills[2].remove !== "removed:gone") throw new Error("Removal damaged a sibling or bound the obsolete version");
   render("system", "system", "review");
   await waitFor(() => mode("通用方法") && !mode("沿用上层"), "System cannot inherit from a parent");
   await network("/receipt", { method: "POST", body: JSON.stringify({ slots: roles.length, preview: true, writes: writes.length }) });
@@ -255,8 +373,8 @@ it.skipIf(!chrome)("edits slot methods, previews full prompts and keeps scoped d
     }
     return response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(`<!doctype html><meta charset="utf-8">
       <meta name="viewport" content="width=device-width, initial-scale=1">
-      <link rel="stylesheet" href="/fixture.css"><style>#fixture { max-width: 1040px; margin: 30px auto; height: calc(100vh - 60px); overflow: auto; }</style>
-      <main aria-label="槽位设置" id="fixture"></main><script type="module" src="/fixture.js"></script>`);
+      <link rel="stylesheet" href="/fixture.css"><style>#fixture { width: min(1040px, 100%); grid-column: 2; margin: 30px auto; height: calc(100vh - 60px); overflow: auto; }</style>
+      <body class="app-shell"><main class="pp-page" aria-label="槽位设置" id="fixture"></main><script type="module" src="/fixture.js"></script>`);
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -271,7 +389,7 @@ it.skipIf(!chrome)("edits slot methods, previews full prompts and keeps scoped d
     expect(await Promise.race([
       receipt, closed.then(([code]) => { throw new Error(`Chromium exited before slot receipt (${code})`); }),
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No slot browser receipt")), 33_000); }),
-    ])).toEqual({ slots: 5, preview: true, writes: 3 });
+    ])).toEqual({ slots: 5, preview: true, writes: 5 });
   } finally {
     clearTimeout(timer);
     child.kill();

@@ -73,8 +73,8 @@ const task = id => ({ id, agent: "codex", status: "COMPLETED", trigger: "MR_ASSI
   mergeRequest: { iid: 47, title: "浏览器验证" } });
 function render(id, detailId) {
   const detail = { task: task(detailId), auditEvents: [], logs: [], skills: [], browserArtifacts: { available: true, operations, resources: [
-    { name: "demo-service", type: "service", url: "https://example.com/demo", status: "created", createdAt: task(id).createdAt },
-    { name: "temp-group", type: "group", status: "cleaned", cleanedAt: task(id).createdAt },
+    { name: "demo-service", type: "service", note: "评审后删除", url: "https://example.com/demo", status: "created", createdAt: task(id).createdAt },
+    { name: "temp-group", type: "group", url: "javascript:void(0)", status: "cleaned", cleanedAt: task(id).createdAt },
   ] } };
   root.render(<TaskDetail detail={detail} logs={[]} selectedTask={task(id)} loading={false} rerunInProgress={false}
     onCancelTask={() => {}} onRerunTask={() => {}} />);
@@ -83,16 +83,23 @@ function selectSession(name) {
   all(".browser-session-tabs button").find(tab => tab.title === name).click();
 }
 const original = "sessions/96166e61-b2ef-46cf-8454-67528fa144cf/screenshots/a55e66e2-5939-4ea7-9a85-aa0e8a9e42bb.png";
-const archived = "sessions/" + "f".repeat(64) + "/screenshots/2.png";
+const saved = "f".repeat(64);
+const dir = "sessions/" + saved + "/";
+const archived = dir + "screenshots/2.png";
+const videoUrl = "/api/tasks/a/browser-artifacts/file?path=" + encodeURIComponent(dir + "videos/session.webm");
+const code = String.fromCharCode(96);
+const inline = path => code + path + code;
+const split = "已核实两处变化。录制目录 " + inline(original.slice(0, original.indexOf("screenshots/"))) +
+  "\n- 提交前 " + inline(original.slice(original.indexOf("screenshots/"))) +
+  "\n- 提交后 " + inline("screenshots/92ca44ae-2095-45ab-be6c-2207aca15ebc.png") +
+  "\n- 回放 " + inline("videos/session.webm");
 const screenshotUrl = "/api/tasks/a/browser-artifacts/file?path=" + encodeURIComponent(archived);
 const media = [
-  { ...steps[0], sessionId: "saved", videoUrl: "/fixture.webm" },
-  { ...steps[1], sessionId: "saved", screenshotUrl },
+  { ...steps[0], sessionId: saved, videoUrl },
+  { ...steps[1], sessionId: saved, screenshotUrl, videoUrl },
   ...steps.map(op => ({ ...op, sessionId: "other" })),
 ];
-function review(path, supplied) {
-  const code = String.fromCharCode(96);
-  const changeSummary = "核对服务列表。截图已保存至任务产物 " + code + path + code + "。其余检查通过。";
+function review(path, supplied, changeSummary = "核对服务列表。截图已保存至任务产物 " + inline(path) + "。其余检查通过。") {
   const message = JSON.stringify({ type: "item.completed", item: {
     type: "assistant_message", text: JSON.stringify({ changeSummary, comments: [] }),
   } });
@@ -114,8 +121,27 @@ try {
     selected(2), "Screenshots not shown at both actions");
   if (query("video, .browser-timeline, .browser-artifact-list a")) throw new Error("Unexpected link or video");
   if (query(".browser-enlarge img")?.src !== last || !text().includes("操作时间轴") ||
-      !text().includes("2 条测试数据，1 条未清理") || query(".browser-artifacts__resource a")?.textContent !== "https://example.com/demo" ||
-      !query(".browser-artifacts__resource--cleaned time")?.offsetHeight) throw new Error("Expected initial image and expanded test data");
+      !text().includes("测试资源 · 2 条") || !text().includes("1 条未清理") || !text().includes("评审后删除") ||
+      !query(".browser-artifacts__resource--cleaned")?.textContent.includes("已清理") ||
+      !query(".browser-artifacts__resource--cleaned time")?.offsetHeight) throw new Error("Expected initial image and expanded test resources");
+  const resource = query(".browser-artifacts__resource a");
+  if (all(".browser-artifacts__resource a").length !== 1 || resource.href !== "https://example.com/demo" ||
+      resource.title !== resource.href || resource.target !== "_blank" || resource.rel !== "noreferrer" ||
+      !resource.textContent.includes("查看资源")) throw new Error("Incorrect resource link");
+  // Closed details can retain the child's layout box. Check what users see
+  // and the space the disclosure occupies, rather than that cached box.
+  const resources = query(".browser-artifacts__test-data");
+  const expandedHeight = resources.offsetHeight;
+  if (!resources.open || !resource.checkVisibility()) throw new Error("Resources must start expanded");
+  resources.querySelector("summary").click();
+  await waitFor(() => !resources.open && !resource.checkVisibility() && resources.offsetHeight < expandedHeight,
+    "Cannot collapse the resource list");
+  const collapsedHeight = resources.offsetHeight;
+  resources.querySelector("summary").click();
+  await waitFor(() => resources.open && resource.checkVisibility() && resources.offsetHeight > collapsedHeight,
+    "Cannot restore resources");
+  if (query(".browser-steps").getBoundingClientRect().left <= query(".browser-recording-stage").getBoundingClientRect().left)
+    throw new Error("Desktop recording did not place the timeline beside the preview");
   actions()[1].click();
   await waitFor(() => selected(1) && query(".browser-enlarge img")?.src === first, "Wrong image from action selection");
   await capture("desktop-screenshots");
@@ -157,6 +183,21 @@ try {
       summary().textContent.includes("已保存") || open()) throw new Error("Broken path in unavailable review");
   await capture("desktop-unavailable-summary");
 
+  review(original, { available: false, operations: media }, split);
+  await waitFor(() => summary()?.textContent.includes("视频不可用或已过期"), "Missing expired video notice");
+  if (!summary().textContent.includes("截图不可用或已过期") || open() || /sessions\/|screenshots\/|videos\//.test(text()))
+    throw new Error("Expired split paths not handled");
+  review(original, { available: true, operations: media }, split);
+  await waitFor(() => open()?.textContent.includes("查看本次录制") && !text().includes("已过期"), "Missing split media link");
+  if (!summary().textContent.includes("提交后") || /sessions\/|screenshots\/|videos\//.test(text()) ||
+    summary().querySelector("a")) throw new Error("Private file path was rendered in summary");
+  await capture("desktop-split-summary");
+  query("#task-detail-tab-transcript").click();
+  await waitFor(() => text().includes("提交后") && open()?.textContent.includes("查看本次录制"), "Missing split evidence in transcript");
+  if (/sessions\/|screenshots\/|videos\//.test(text())) throw new Error("Split paths in rendered transcript");
+  query("#task-detail-tab-overview").click();
+  await waitFor(summary, "Missing overview after split evidence");
+
   for (const partial of [
     { available: true, operations: [{ ...steps[0], sessionId: "only-steps" }] },
     { available: true, operations: [], resources: [{ name: "demo-service", status: "created" }] },
@@ -167,10 +208,30 @@ try {
     open().click();
     await waitFor(() => query(partial.operations.length ? ".browser-step" : ".browser-artifacts__resource"),
       "No readable content for partial recording");
+    if (!partial.operations.length) {
+      if (query(".browser-recording-grid, .browser-artifacts__resource a") ||
+          !text().includes("测试资源 · 1 条") || !text().includes("demo-service")) throw new Error("Resources-only fallback lost");
+      await capture("desktop-resources-only");
+    }
     query("#task-detail-tab-overview").click();
     await waitFor(summary, "Overview was not restored");
   }
 
+  for (const op of [
+    { ...media[1], sessionId: "foreign" },
+    { ...media[1], screenshotUrl: screenshotUrl.replace("/tasks/a/", "/tasks/b/") },
+  ]) {
+    review(archived, { available: true, operations: [op] });
+    await waitFor(() => summary()?.textContent.includes("核对服务列表") && text().includes("截图不可用或已过期"),
+      "Unreadable media had a direct action");
+    if (open()?.textContent.includes("查看截图")) throw new Error("Focused another task or session");
+  }
+  review(archived, { available: true, operations: media }, "视频回放 " + inline(dir + "videos/session.webm"));
+  await waitFor(() => open()?.textContent.includes("在录制中查看视频"), "No exact match for the video");
+  open().click();
+  await waitFor(() => query('.browser-session-tabs [aria-selected="true"]')?.title === saved &&
+    query("video[controls]")?.videoWidth, "Could not open the exact video session");
+  query("#task-detail-tab-overview").click();
   review(original, { available: true, operations: media });
   await waitFor(() => open()?.textContent.includes("查看本次录制"), "Renamed file did not target the session list");
   if (text().includes(original)) throw new Error("Leaked private UUID path");
@@ -184,15 +245,30 @@ try {
   all(".log-toolbar button").find(button => button.textContent === "原始日志").click();
   await waitFor(() => query(".log-stream")?.textContent.includes(original), "Lost raw path");
   query("#task-detail-tab-overview").click();
-  review(archived, { available: true, operations: media });
+  review(archived, { available: true, operations: media }, "目录 " + inline(dir) + "，证据 " + inline("screenshots/2.png"));
   await waitFor(() => open()?.textContent.includes("在录制中查看截图"), "No exact match from summary");
   open().click();
   await waitFor(() => selected(1) && query(".browser-enlarge img")?.naturalWidth &&
     query(".browser-enlarge img")?.getAttribute("src") === screenshotUrl &&
-    query('.browser-session-tabs [aria-selected="true"]')?.title === "saved" &&
+    query('.browser-session-tabs [aria-selected="true"]')?.title === saved &&
     Math.abs(query("video").currentTime - 0.1) < 0.01, "Did not reach the exact screenshot and video time");
   actions()[0].click();
   await waitFor(() => selected(0), "Jump locked the selected step");
+
+  // A Native review may have two screenshots and a video without creating any business resources.
+  const native = ["open", "click", "screenshot", "navigate", "screenshot", "click"].map((action, i) => ({
+    sessionId: "native", operationId: String(i), action, status: "ok", videoTimeMs: i * 50,
+    timestamp: new Date(Date.UTC(2026, 1, 1, 9, 15, i)).toISOString(), videoUrl: "/fixture.webm",
+    screenshotUrl: i === 2 ? first : i === 4 ? last : undefined,
+  }));
+  review(original, { available: true, operations: native }, split);
+  await waitFor(() => actions().length === 6 && thumbnails().length === 2 && query("video")?.videoWidth &&
+    text().includes("测试资源 · 0 条") && text().includes("本次录制未登记测试资源。"), "Missing explicit resource empty state");
+  if (query(".browser-artifacts__resource")) throw new Error("Screenshots wrongly counted as test resources");
+  actions()[4].click();
+  await waitFor(() => selected(4) && query(".browser-enlarge img")?.src === last &&
+    Math.abs(query("video").currentTime - 0.2) < 0.01, "Native steps lost screenshot or video seeking");
+  await capture("desktop-empty-resources", ".browser-artifacts__test-data");
   await network("/receipt", { method: "POST", body: JSON.stringify({ preview: true, seek: true, expired: true, stale: false }) });
 } catch (error) {
   await network("/receipt", { method: "POST", body: JSON.stringify({ error: String(error) }) });
@@ -218,11 +294,12 @@ it.skipIf(!chrome)("browses the current task’s recordings, screenshots and una
       fixturePng = Buffer.concat(chunks);
       return response.writeHead(204).end();
     }
-    if (request.url?.startsWith("/api/tasks/a/browser-artifacts/file?") && fixturePng) {
+    const managed = request.url?.startsWith("/api/tasks/a/browser-artifacts/file?");
+    if (managed && request.url?.endsWith(".png") && fixturePng) {
       return response.writeHead(200, { "content-type": "image/png" }).end(fixturePng);
     }
     if (request.url?.startsWith("/missing.")) return response.writeHead(404).end();
-    if (request.url === "/fixture.webm") {
+    if (request.url === "/fixture.webm" || (managed && request.url?.endsWith(".webm"))) {
       const range = request.headers.range?.match(/^bytes=(\d+)-$/);
       const start = Number(range?.[1] ?? 0);
       if (start >= movie.length) return response.writeHead(416).end();

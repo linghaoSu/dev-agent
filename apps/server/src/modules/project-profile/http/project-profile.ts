@@ -204,7 +204,7 @@ export function registerProjectProfileRoutes(fastify: FastifyInstance, deps: Pro
       const caller = await authorize(request, projectId, "reporter");
       const profile = await view(Number(projectId), caller);
       if (profile.projectPath) return profile;
-      const projectPath = (await memberPaths(caller.user, deps.viewerAccess))?.get(Number(projectId));
+      const projectPath = (await memberPaths(caller.user, deps.viewerAccess)).paths?.get(Number(projectId));
       return projectPath ? { ...profile, projectPath } : profile;
     }));
 

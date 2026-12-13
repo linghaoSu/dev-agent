@@ -239,14 +239,6 @@ describe("binding write permission (D19)", () => {
   });
 });
 
-describe("binding candidates", () => {
-  it("labels each candidate with its package's owner", () => {
-    expect(bindingSource).toContain("if (item.scope === \"group\" && item.ownerGroupPath) return `${item.ownerGroupPath}/${qualified}`;");
-    expect(bindingSource).toContain("if (item.scope === \"personal\") return `@${item.owner}/${qualified}`;");
-    expect(bindingSource).toContain("<option key={option.value} value={option.value}>{option.label}</option>");
-  });
-});
-
 describe("stale extra skills", () => {
   it("drops a stale own extra as a remove tombstone so an upper layer's same-named extra is not inherited", () => {
     expect(bindingSource).toContain("!isRemoval(entry) && stale.has(extraName(entry)) ? { remove: extraName(entry) } : entry");
@@ -260,8 +252,8 @@ describe("extra skill editing", () => {
   });
 
   it("adds a chosen skill by name and removes an inherited one with a tombstone", () => {
-    expect(bindingSource).toContain("setExtraDraft([...extraDraft, extraChoice]);");
-    expect(bindingSource).toContain("setExtraDraft([...extraDraft, { remove: ref.skill }])");
+    expect(bindingSource).toContain("changeExtras([...extraDraft, extraChoice])");
+    expect(bindingSource).toContain("changeExtras([...extraDraft, { remove: ref.skill }])");
     expect(bindingSource).toContain('data-testid="skill-binding-extra-add"');
   });
 
@@ -473,8 +465,8 @@ describe("settings round-trip and slot preview (brief §9, P3/P4)", () => {
     expect(bindingSource).toContain("data-skill-slot={slot.id}");
     expect(bindingSource).toContain('setMessage({ tone: "ok", text: `已预填 ${prefillSkill}，确认无误后点「保存绑定」` });');
     expect(bindingSource).toContain("if (!prefillSkill || view.canWrite !== true) return;");
-    expect(bindingSource).toContain("candidates.some(option => option.value === prefillSkill)");
-    expect(bindingSource).toContain('data-testid={`skill-binding-${slot.id}-package`}');
+    expect(bindingSource).toContain("const pkg = packageOf(candidates, prefillSkill);");
+    expect(bindingSource).toContain('pkg?.skills.some(skill => `${pkg.name}:${skill.name}` === prefillSkill)');
     const projectPage = readFileSync(new URL("../apps/web/src/views/profile/ProjectProfileTabs.tsx", import.meta.url), "utf8");
     expect(projectPage).toContain('openBinding={hash === "#skill-binding"}');
     expect(projectPage).toContain("skillBindingFocus(searchParams)");

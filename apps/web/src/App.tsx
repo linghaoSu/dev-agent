@@ -890,7 +890,7 @@ export function App() {
                 }
               />
             ) : null}
-            <Route path="/projects" element={<ProjectsView />} />
+            <Route path="/projects" element={<ProjectsView key={auth.user?.id} />} />
             <Route path="/projects/manage" element={<ProjectManagement key={auth.user?.id} gitlabUserId={auth.user?.id}
               skillRegistryEnabled={Boolean(auth.skillRegistryEnabled)} />} />
             <Route path="/profile/*" element={<ProjectProfileView key={auth.user?.id} gitlabUserId={auth.user?.id}
