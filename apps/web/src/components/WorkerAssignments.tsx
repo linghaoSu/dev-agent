@@ -1,13 +1,17 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { ApiError, fetchWorkerPool, stopWorkerAssignment, type WorkerAssignment, type WorkerPool } from "../api.ts";
-import { ConfigRow } from "./ConfigRow.tsx";
 import { formatTimestamp } from "./shared.ts";
 import { InlineNotice } from "./ui/inline-notice.tsx";
 
 function resources(request: WorkerAssignment["request"]) {
   return request ? `${request.cpuMillicores}m CPU · ${Math.floor(request.memoryBytes / 2 ** 20)} MiB` : "待确认";
+}
+
+function Capacity({ used, total }: { used: number; total: number }) {
+  return <><span>{used.toLocaleString()} / {total.toLocaleString()}</span>
+    {total > 0 && <meter aria-hidden="true" max={total} value={used} />}</>;
 }
 
 function target(row: WorkerAssignment) {
@@ -19,39 +23,57 @@ export function WorkerDetails({ snapshot, busy, onStop }: {
   snapshot: WorkerPool; busy: boolean; onStop: (entry: WorkerAssignment) => void;
 }) {
   const { pool, workers, stale, observedAt } = snapshot;
+  const [selected, setSelected] = useState("");
   return <>
-    <ConfigRow label={pool.name} value={`就绪 ${pool.readyReplicas} / 目标 ${pool.desiredReplicas} · 采集于 ${formatTimestamp(observedAt)}`} />
-    {stale && <p role="alert">快照已过期，请刷新后再操作。</p>}
-    {workers.map(worker => (
-      <div key={worker.uid}>
-        <ConfigRow label={worker.node} title={worker.name}
-          value={`${worker.state.replace("WORKER_STATE_", "")} · ${worker.allocated.actors} 个 Actor`} />
-        <ConfigRow label="总容量" value={resources(worker.capacity)} />
-        <ConfigRow label="已分配" value={resources(worker.allocated)} />
-        <ConfigRow label="可用" value={resources(stale ? null : worker.available)} />
-        {!stale && worker.available && worker.templates.length > 0 && <details>
-          <summary>可新增 Actor 估算（各模板共享余量）</summary>
-          {worker.templates.map(template =>
-            <ConfigRow key={template.name} label={template.name} value={`${resources(template.request)} · ${template.slots ?? "未知"} 个`} />)}
-        </details>}
-        {!stale && worker.assignments.length > 0 && <ul className="binding-list admin-creds-list">
-          {worker.assignments.map(entry => (
-            <li key={entry.runId} className="binding-item">
-              <div>
-                <Link to={`/tasks?scope=all&task=${encodeURIComponent(entry.task.id)}`}>{target(entry)}</Link>
-                <p className="admin-creds-note" title={entry.actorUid}>
-                  Actor {entry.actorUid.slice(0, 8)} · {resources(entry.request)} · 创建于 {formatTimestamp(entry.createdAt)}
-                </p>
-              </div>
-              {entry.stopKey && <button type="button" className="btn btn-danger"
-                disabled={busy} onClick={() => onStop(entry)}>{entry.sessionId ? "关闭会话" : "终止任务"}</button>}
-            </li>
-          ))}
-        </ul>}
-        {!stale && worker.allocated.actors > worker.assignments.length &&
-          <p className="admin-creds-note">仅展示已核实且有权查看的占用。</p>}
-      </div>
-    ))}
+    <div className="runtime-line runtime-note">
+      <strong className={!stale && pool.readyReplicas === pool.desiredReplicas && pool.readyReplicas ? "runtime-active" : undefined}>{pool.readyReplicas} / {pool.desiredReplicas} 就绪</strong>
+      <span>{pool.name} · {formatTimestamp(observedAt)} 采集</span>
+    </div>
+    {stale && <p role="alert" className="runtime-note">快照已过期，请刷新后再操作。</p>}
+    {!workers.length ? <p className="runtime-note">本次快照没有 Worker。</p> : <div className="runtime-table">
+      <table aria-label="Worker 占用">
+        <colgroup>{[22, 14, 11, 21, 21, 11].map((width, i) => <col key={i} style={{ width: width + "%" }} />)}</colgroup>
+        <thead><tr>
+          <th scope="col">工作节点</th><th scope="col">状态</th><th scope="col">Actor</th>
+          <th scope="col">CPU · 已分配 / 总量 (m)</th><th scope="col">内存 · 已分配 / 总量 (MiB)</th><th scope="col">占用</th>
+        </tr></thead>
+        <tbody>{workers.map(worker => {
+          const open = worker.uid === selected;
+          const state = worker.state.replace("WORKER_STATE_", "");
+          const node = worker.node || worker.name;
+          return <Fragment key={worker.uid}>
+            <tr>
+              <th scope="row" title={node}><span className="runtime-compact">{node}</span></th>
+              <td><span className={!stale && state === "ACTIVE" ? "runtime-active" : undefined}>{state}</span></td>
+              <td>{worker.allocated.actors} 个 Actor</td>
+              <td><Capacity used={worker.allocated.cpuMillicores} total={worker.capacity.cpuMillicores} /></td>
+              <td><Capacity used={Math.floor(worker.allocated.memoryBytes / 2 ** 20)} total={Math.floor(worker.capacity.memoryBytes / 2 ** 20)} /></td>
+              <td><button className="btn" type="button" aria-expanded={open} aria-controls={"worker-" + worker.uid}
+                aria-label={node + (open ? " 收起" : " 查看")} onClick={() => setSelected(open ? "" : worker.uid)}>{open ? "收起" : "查看"}</button></td>
+            </tr>
+            <tr id={"worker-" + worker.uid} hidden={!open}><td colSpan={6}>
+              <div className="runtime-line"><strong>{node} · {worker.name}</strong><span>可用 · {resources(stale ? null : worker.available)}</span></div>
+              {!stale && worker.available && worker.templates.length > 0 && <details>
+                <summary>可新增 Actor 估算（各模板共享余量）</summary>
+                {worker.templates.map(template => <div className="runtime-line" key={template.name}>
+                  <span>{template.name}</span><span>{resources(template.request)} · {template.slots ?? "未知"} 个</span>
+                </div>)}
+              </details>}
+              {!stale && worker.assignments.map(entry => <div key={entry.runId} className="runtime-line">
+                <div>
+                  <Link to={`/tasks?scope=all&task=${encodeURIComponent(entry.task.id)}`}>{target(entry)}</Link>
+                  <small title={entry.actorUid}>Actor {entry.actorUid.slice(0, 8)} · {resources(entry.request)} · 创建于 {formatTimestamp(entry.createdAt)}</small>
+                </div>
+                {entry.stopKey && <button type="button" className="btn btn-danger"
+                  disabled={busy} onClick={() => onStop(entry)}>{entry.sessionId ? "关闭会话" : "终止任务"}</button>}
+              </div>)}
+              {!stale && !worker.allocated.actors && !worker.assignments.length && <small>此 Worker 当前没有占用。</small>}
+              {!stale && worker.allocated.actors > worker.assignments.length && <small>仅展示已核实且有权查看的占用。</small>}
+            </td></tr>
+          </Fragment>;
+        })}</tbody>
+      </table>
+    </div>}
   </>;
 }
 
@@ -105,14 +127,16 @@ export function WorkerAssignments() {
     }
   }
 
-  if (snapshot === null || (!snapshot && !failure && !notice)) return null;
-  return <div className="settings-card admin-creds">
-    <div className="settings-label">
+  return <section className="runtime-panel" id="system-workers" tabIndex={-1}>
+    <div className="runtime-heading">
       <h3>Worker 占用</h3>
       <button className="btn" type="button" disabled={busy} onClick={reload}>刷新占用</button>
     </div>
-    {failure && <InlineNotice title="加载失败" tone="error">{failure}</InlineNotice>}
-    {notice && <p role="status">{notice}</p>}
-    {snapshot && <WorkerDetails snapshot={snapshot} busy={busy} onStop={stop} />}
-  </div>;
+    <div className="runtime-surface">
+      {!failure && !snapshot && !notice && <p className="runtime-note">{snapshot === null ? "此部署尚未配置 Worker 池。" : "正在读取 Worker 快照…"}</p>}
+      {failure && <InlineNotice title="加载失败" tone="error">{failure}</InlineNotice>}
+      {notice && <p className="runtime-note" role="status">{notice}</p>}
+      {snapshot && <WorkerDetails snapshot={snapshot} busy={busy} onStop={stop} />}
+    </div>
+  </section>;
 }

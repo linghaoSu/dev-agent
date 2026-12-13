@@ -7,6 +7,7 @@ import { Root } from "./App.tsx";
 // tailwind.css re-exports those tokens as Tailwind theme values, so it must
 // come after.
 import "./styles.css";
+import "./views/settings/system-settings.css";
 import "./tailwind.css";
 import "@xterm/xterm/css/xterm.css";
 

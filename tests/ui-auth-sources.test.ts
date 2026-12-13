@@ -295,14 +295,14 @@ describe("settings view source contract", () => {
       .toBeLessThan(systemPageSource.indexOf("<h3>部署变量</h3>"));
   });
 
-  it("shows an em dash on a runner card with no auth-source entry", () => {
+  it("shows an em dash in a runner row with no auth-source entry", () => {
     // opencode has no provider support, so RunnerSection finds no entry for
     // it; the row must read "—" rather than crash or imply 未配置.
     expect(settingsSource).toContain("<span className=\"runner-v-empty\">—</span>");
   });
 
-  it("mirrors the credential badge onto the runner card", () => {
-    expect(settingsSource).toContain("<span className=\"runner-k\">凭证</span>");
+  it("shows credential state in its own column", () => {
+    expect(settingsSource).toContain("<th scope=\"col\">凭证状态</th>");
     expect(settingsSource).toContain("· Copilot");
   });
 

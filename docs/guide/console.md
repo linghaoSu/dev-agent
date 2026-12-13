@@ -237,7 +237,7 @@ The project’s **设置** tab shows the default Agent’s project credential un
 
 ### System
 
-Deployment-level information visible only to administrators: runner status (image, tool versions, default agent), auth sources, deployment default credentials and system-layer bindings, deployment variables, and the system-layer slot skills (editable by skill admins only). This content belongs to the [operations handbook](../operations/deploy.md).
+Open **更多 → 系统管理** (administrators) or **更多 → 部署状态** (other signed-in users). The Runner table shows each Agent’s state, pending and active task count, CLI version and credential status. The default Agent includes the source when available. Select **详情** to inspect and copy the complete image reference. A dash means the value was unavailable. Administrators can jump to deployment routes, deployment variables and the credential inventory. See the [operations handbook](../operations/deploy.md).
 
 The 版本信息 (version information) card, also administrators only, lists what the deployment is actually running, for troubleshooting:
 - the console server's and the web front end's commits (flagged when they differ, meaning a deploy only half rolled out), the server build time, the Node version and the server start time;
@@ -248,7 +248,7 @@ Anything that cannot be read is left out rather than shown as a placeholder. 复
 
 The 审查视图 (review view) card is visible to every signed-in user and editable by system administrators only: 默认开启 / 默认关闭 / 关闭 (on by default / off by default / off). See [Review view](#review-view) for how it combines with group and project settings. The 忽略规则 (ignore rules) card below it holds the system layer's ignore rules, editable and previewable by system administrators only.
 
-On a Substrate deployment, system managers can check **系统管理 → Runner 状态 → Worker 占用**.
+On a Substrate deployment, system managers can select **Worker 占用** in the section list on **系统管理**. The CPU and memory columns compare allocations with capacity. Select **查看** for the available resources, assignments and individual estimates.
 Each Worker can host several Actors. Read the collection time and resource estimates for a single
 template at a time. Different templates share the same remaining CPU and memory.
 When the deployment reports multiple pools, the heading shows their combined readiness.
