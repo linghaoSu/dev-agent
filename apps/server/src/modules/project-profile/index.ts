@@ -44,22 +44,29 @@ export function createProjectProfileModule(deps: ProjectProfileModuleDeps): Capa
     registerRoutes(fastify, ports) {
       const { store, config, userAuth } = deps;
       const gitlab = botClientOrUndefined(ports);
-      registerProjectProfileRoutes(fastify, {
-        store,
-        config,
-        userAuth,
-        viewerGitLab: (user) => ports.gitlab.asUser(user),
-        ...(gitlab ? { gitlab } : {}),
-        tasks: ports.tasks,
-        outputFilter: deps.outputFilter,
-        ...(deps.reporter ? { reporter: deps.reporter } : {}),
-      });
       // One per-user cache for the dependency page and the 依赖画像 page (project-profile-design §2.5.9, §2.7.6).
       const viewerAccess = cachedViewerProjects(async (user) => {
         // The viewer's own token: their memberships, and whether GitLab marks them external.
         const client = ports.gitlab.asUser(user);
         const [projects, me] = await Promise.all([client.listMemberProjects({ minAccessLevel: 20, maxPages: 50 }), client.getCurrentUser()]);
-        return { memberIds: projects.items.map((project) => project.id), external: me.external === true };
+        if (me.id !== user.id) throw new Error("Unexpected GitLab viewer");
+        const paths = new Map<number, string>();
+        for (const { id, path_with_namespace: path, archived } of projects.items) {
+          if (archived || typeof path !== "string" || !path.includes("/")) continue;
+          if (path.split("/").every((part) => /^[\p{L}\p{N}_.-]+$/u.test(part) && part !== "." && part !== "..")) paths.set(id, path);
+        }
+        return { memberIds: projects.items.map((project) => project.id), external: me.external === true, paths };
+      });
+      registerProjectProfileRoutes(fastify, {
+        store,
+        config,
+        userAuth,
+        viewerAccess,
+        viewerGitLab: (user) => ports.gitlab.asUser(user),
+        ...(gitlab ? { gitlab } : {}),
+        tasks: ports.tasks,
+        outputFilter: deps.outputFilter,
+        ...(deps.reporter ? { reporter: deps.reporter } : {}),
       });
       registerProjectDependencyRoutes(fastify, {
         store,

@@ -76,6 +76,7 @@ export interface ProjectDependencyRoutesDeps {
 type Caller = { user?: AuthenticatedGitLabUser; all: boolean; asSystemManager: boolean; maintainer: boolean };
 
 export interface ViewerAccess {
+  paths?: ReadonlyMap<number, string>;
   memberIds: Set<number>;
   /** A GitLab external user reads internal projects only as a member. */
   external: boolean;
@@ -99,18 +100,26 @@ export function viewerCanRead(scan: Pick<DependencyScanProjectRecord, "projectId
 
 /** Rule A member sets, per user for 10 minutes (one GitLab listing instead of one call per project). */
 export function cachedViewerProjects(
-  list: (user: AuthenticatedGitLabUser) => Promise<{ memberIds: number[]; external: boolean }>,
+  list: (user: AuthenticatedGitLabUser) => Promise<{ memberIds: number[]; external: boolean; paths?: ReadonlyMap<number, string> }>,
   ttlMs = 10 * 60 * 1000,
   now: () => number = Date.now,
 ): (user: AuthenticatedGitLabUser) => Promise<ViewerAccess> {
   const cache = new Map<number, { at: number; access: ViewerAccess }>();
+  const pending = new Map<number, Promise<ViewerAccess>>();
   return async (user) => {
     const hit = cache.get(user.id);
     if (hit && now() - hit.at < ttlMs) return hit.access;
-    const listed = await list(user);
-    const access = { memberIds: new Set(listed.memberIds), external: listed.external };
-    cache.set(user.id, { at: now(), access });
-    return access;
+    const loading = pending.get(user.id);
+    if (loading) return loading;
+    const refresh = list(user).then((listed) => {
+      const access = { ...listed, memberIds: new Set(listed.memberIds) };
+      const at = now();
+      for (const [id, entry] of cache) if (at - entry.at >= ttlMs) cache.delete(id);
+      cache.set(user.id, { at, access });
+      return access;
+    }).finally(() => pending.delete(user.id));
+    pending.set(user.id, refresh);
+    return refresh;
   };
 }
 

@@ -1,4 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { memberPaths } from "./member-paths.ts";
+import type { ViewerAccess } from "./project-dependency.ts";
 
 import {
   PROFILE_HARVEST_LIMITS,
@@ -103,6 +105,7 @@ export interface ProjectProfileRoutesDeps {
   /** Creates and queues a manual harvest task through the module task port; absent = 「立即收集」 answers 503. */
   tasks?: Pick<TaskEnqueuePort, "create" | "enqueue">;
   userAuth: Pick<GitLabUserAuth, "enabled" | "projectAccessLevel">;
+  viewerAccess?: (user: AuthenticatedGitLabUser) => Promise<ViewerAccess>;
   viewerGitLab?: (user: AuthenticatedGitLabUser) => Pick<GitLabClient, "getProject" | "getBranchHeadSha" | "downloadProjectFileRaw">;
   /** The bot's client: the caller's own access was checked first. */
   gitlab?: {
@@ -199,7 +202,10 @@ export function registerProjectProfileRoutes(fastify: FastifyInstance, deps: Pro
     guard(reply, async () => {
       const { projectId } = params(request);
       const caller = await authorize(request, projectId, "reporter");
-      return view(Number(projectId), caller);
+      const profile = await view(Number(projectId), caller);
+      if (profile.projectPath) return profile;
+      const projectPath = (await memberPaths(caller.user, deps.viewerAccess))?.get(Number(projectId));
+      return projectPath ? { ...profile, projectPath } : profile;
     }));
 
   fastify.get("/api/projects/:projectId/profile/repository-conventions", async (request, reply) =>
