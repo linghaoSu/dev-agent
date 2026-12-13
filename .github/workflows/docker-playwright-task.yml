@@ -10,9 +10,11 @@ on:
       - 'docker/substrate-review/manager.mjs'
       - 'docker/substrate-review/actor-io.mjs'
       - 'docker/substrate-review/manager-result.mjs'
+      - 'docker/substrate-review/manager-preview.mjs'
       - 'docker/substrate-review/browser-artifacts.mjs'
       - 'apps/server/src/runtime/substrate/browser-artifacts.ts'
       - 'tests/substrate-browser-manager-smoke.mjs'
+      - 'tests/substrate-manager-browser-preview.mjs'
       - 'tests/substrate-protected-playwright-preview.mjs'
       - 'docker/runner-entrypoint.sh'
       - 'docker/playwright-*.mjs'
@@ -94,6 +96,9 @@ jobs:
           manager=$(docker create dev-agent-manager:browser-fixture)
           trap 'rm -f "$RUNNER_TEMP/bundle-recording.json" "$RUNNER_TEMP/bundle-issue-recording.json"; docker rm "$manager"' EXIT
           docker cp "$manager:/opt/review" "$RUNNER_TEMP/browser-review"
+          docker run --rm --network none --pull never --entrypoint node \
+            -v "$PWD/tests/substrate-manager-browser-preview.mjs:/tmp/manager-preview.mjs:ro" \
+            dev-agent-manager:browser-fixture /tmp/manager-preview.mjs
           umask 077
           for mode in accept reject timeout recording recording-reject resources-only issue-recording issue-recording-reject; do
             docker run --rm --network none --pull never --entrypoint node -e mode="$mode" \
