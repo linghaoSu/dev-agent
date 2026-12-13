@@ -8320,7 +8320,7 @@ a.actor-badge:hover .actor-name {
    below only adjust size; primary/danger must read as actions at a glance,
    not as more grey text. */
 
-:is(.settings-view, .group-settings) .btn {
+:is(.settings-view, .group-settings, .skill-binding-section) .btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -8339,40 +8339,40 @@ a.actor-badge:hover .actor-name {
   transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 
-:is(.settings-view, .group-settings) .btn:hover:not(:disabled) {
+:is(.settings-view, .group-settings, .skill-binding-section) .btn:hover:not(:disabled) {
   border-color: var(--text-faint);
   background: var(--surface-3);
 }
 
-:is(.settings-view, .group-settings) .btn:disabled {
+:is(.settings-view, .group-settings, .skill-binding-section) .btn:disabled {
   opacity: 0.5;
   cursor: default;
 }
 
-:is(.settings-view, .group-settings) .btn-primary {
+:is(.settings-view, .group-settings, .skill-binding-section) .btn-primary {
   border-color: var(--accent);
   background: var(--accent);
   color: #fff;
 }
 
-:is(.settings-view, .group-settings) .btn-primary:hover:not(:disabled) {
+:is(.settings-view, .group-settings, .skill-binding-section) .btn-primary:hover:not(:disabled) {
   border-color: var(--accent-strong);
   background: var(--accent-strong);
 }
 
-:is(.settings-view, .group-settings) .btn-primary:disabled {
+:is(.settings-view, .group-settings, .skill-binding-section) .btn-primary:disabled {
   opacity: 1;
   border-color: var(--border-strong);
   background: var(--panel);
   color: var(--text-faint);
 }
 
-:is(.settings-view, .group-settings) .btn-danger {
+:is(.settings-view, .group-settings, .skill-binding-section) .btn-danger {
   border-color: var(--err);
   color: var(--err);
 }
 
-:is(.settings-view, .group-settings) .btn-danger:hover:not(:disabled) {
+:is(.settings-view, .group-settings, .skill-binding-section) .btn-danger:hover:not(:disabled) {
   background: var(--err-soft);
 }
 
@@ -9928,6 +9928,28 @@ button.slot-summary:focus-visible { outline-offset: -3px; }
 .slot-editor summary { display: list-item; cursor: pointer; min-height: 32px; padding-block: 6px; }
 .slot-editor > .run-pref-state:empty { display: none; }
 .slot-editor > span > .btn { margin-inline-start: 8px; }
+.slot-skill-picker {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
+  align-items: end; gap: 8px 12px;
+}
+.slot-skill-picker label { display: grid; gap: 6px; min-width: 0; color: var(--text-muted); }
+.slot-skill-picker .agent-select { width: 100%; min-width: 0; min-height: 34px; text-overflow: ellipsis; }
+.slot-skill-picker > small { grid-column: 1 / -1; }
+.slot-skill-picker small, .slot-extra-item small {
+  display: block; color: var(--text-muted); font-size: 12px; overflow-wrap: anywhere;
+}
+.slot-extras-current {
+  display: grid; gap: 8px; padding: 12px 16px; border: 1px solid var(--border);
+  border-radius: 6px; background: var(--surface);
+}
+.slot-extra-item { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
+.slot-extra-item > div { min-width: 0; }
+.slot-extra-item > .btn { margin-left: auto; flex: none; }
+.slot-extra-item + .slot-extra-item { border-top: 1px solid var(--border); padding-top: 8px; margin-top: 8px; }
+.slot-extras-draft:empty { display: none; }
+.slot-extras-draft { padding-block: 4px; }
+.slot-editor .skill-package-link { display: inline-flex; align-items: center; }
+.slot-editor .skill-package-link:hover { background: var(--surface-3); border-radius: 6px; }
 .skill-binding-section :is(.btn, .segmented button, .skill-package-link) { min-height: 32px; padding: 6px 12px; }
 .skill-binding-section .run-pref-actions { padding: 12px 16px; gap: 8px; flex-wrap: wrap; }
 .skill-binding-section .run-pref-actions .run-pref-state { flex: 1; }
