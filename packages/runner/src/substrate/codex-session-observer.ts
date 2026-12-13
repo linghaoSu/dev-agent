@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { projectCodexCompletedTurn } from "../agents/codex-completed-turn.ts";
 import {
   CodexSessionCensus,
   type CodexCensusRequest,
@@ -30,6 +31,7 @@ function isUuid(value: unknown): value is string {
 export class CodexSessionObserver {
   private readonly namespace = `ci-agent-census-${randomUUID()}-`;
   private nextRead = 0;
+  private selecting = false;
   private connected = true;
   private initialized = false;
   private pristine = true;
@@ -143,6 +145,33 @@ export class CodexSessionObserver {
 
   ownedRootThreadId(): string | undefined { return this.rootThreadId; }
 
+  /** Only a direct selection can request text. Never invoked by the idle monitor.
+   * A confirmation may narrow the selection, but cannot address an older turn. */
+  async readLatestCompletedTurn(signal: AbortSignal, expectedTurnId?: string) {
+    const census = this.census;
+    const threadId = this.rootThreadId;
+    const turnId = census?.latestSuccessfulMainTurn();
+    if (!census || !threadId || !turnId || this.selecting || this.temporaryStarts.size ||
+      (expectedTurnId !== undefined && expectedTurnId !== turnId) || signal.aborted) return;
+    this.selecting = true;
+    try {
+      // In rust-v0.174.0 thread/turns/list is newest first. Do not page past
+      // a different or still active turn, even if our completion arrived first.
+      const deadline = AbortSignal.any([signal, AbortSignal.timeout(3000)]);
+      const page = record(await this.request("thread/turns/list", { threadId, limit: 1, itemsView: "full" }, deadline));
+      if (deadline.aborted || this.census !== census || this.temporaryStarts.size ||
+          census.latestSuccessfulMainTurn() !== turnId || !Array.isArray(page?.data) || page.data.length !== 1) return;
+      const preview = projectCodexCompletedTurn(page.data, turnId);
+      if (!preview || preview.text.length > 16_384 || preview.answer.length > 16_384) return;
+      return { threadId, turnId, preview };
+    } catch {
+      // No raw reply or provider error crosses this boundary.
+      return;
+    } finally {
+      this.selecting = false;
+    }
+  }
+
   disconnect(): void {
     this.connected = false;
     this.temporaryStarts.clear();
@@ -158,7 +187,11 @@ export class CodexSessionObserver {
     this.reads.clear();
   }
 
-  private readonly request: CodexCensusRequest = async (method, params, signal) => {
+  private readonly request = async (
+    method: Parameters<CodexCensusRequest>[0] | "thread/turns/list",
+    params: Parameters<CodexCensusRequest>[1] | { threadId: string; limit: 1; itemsView: "full" },
+    signal: AbortSignal,
+  ) => {
     signal.throwIfAborted();
     const id = this.namespace + ++this.nextRead;
     let pending!: ReadRequest;

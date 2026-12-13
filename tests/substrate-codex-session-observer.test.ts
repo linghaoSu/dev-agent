@@ -143,3 +143,83 @@ describe("the private Codex session observer", () => {
     expect(await result).toEqual(unknown);
   });
 });
+
+describe("explicit selection of the latest completed Session turn", () => {
+  const turnId = "00000000-0000-0000-0000-000000000013";
+  const other = "00000000-0000-0000-0000-000000000014";
+  const turn = { id: turnId, status: "completed", items: [
+    { type: "userMessage", content: [{ type: "text", text: "selected input" }] },
+    { type: "commandExecution", output: "hidden output" },
+    { type: "reasoning", summary: ["hidden reasoning"] },
+    { type: "agentMessage", phase: "commentary", text: "hidden commentary" },
+    { type: "agentMessage", phase: "final_answer", text: "selected answer" },
+  ] };
+  const signal = new AbortController().signal;
+
+  function fixture() {
+    const requests: Array<{ id: string; method: string; params: unknown }> = [];
+    const observer = new CodexSessionObserver(workspace, async line => { requests.push(JSON.parse(line)); });
+    observer.tuiFrame({ id: 1, method: "thread/resume", params: { threadId: root } });
+    observer.nativeFrame({ id: 1, result: { thread: { ...thread, turns: [turn] } } });
+    function complete(status = "completed", threadId = root, id = turnId) {
+      observer.nativeFrame({ method: "turn/completed", params: { threadId, turn: { id, status } } });
+    }
+    function start() {
+      observer.tuiFrame({ id: 2, method: "turn/start", params: { threadId: root } });
+      observer.nativeFrame({ id: 2, result: { turn: { id: turnId } } });
+    }
+    function reply(data: unknown[]) {
+      const { id } = requests.at(-1)!;
+      expect(observer.nativeFrame({ id, result: { data } })).toBe(false);
+    }
+    return { observer, requests, complete, start, reply };
+  }
+
+  it("never reads resumed history or an unrelated turn, then projects one explicit selection and reads confirmation afresh", async () => {
+    const { observer, requests, complete, start, reply } = fixture();
+    observer.nativeFrame({ method: "turn/started", params: { threadId: root, turn: { id: other } } });
+    complete("completed", root, other);
+    expect(await observer.readLatestCompletedTurn(signal)).toBeUndefined();
+    start();
+    complete("completed", other);
+    expect(requests).toEqual([]);
+    complete();
+    expect(await observer.readLatestCompletedTurn(signal, other)).toBeUndefined();
+    expect(requests).toEqual([]);
+    const selected = observer.readLatestCompletedTurn(signal);
+    expect(await observer.readLatestCompletedTurn(signal)).toBeUndefined();
+    expect(requests).toEqual([{ id: expect.any(String), method: "thread/turns/list", params: { threadId: root, limit: 1, itemsView: "full" } }]);
+    reply([turn]);
+    expect(await selected).toEqual({ threadId: root, turnId, preview: { text: "selected input", answer: "selected answer" } });
+    const confirmation = observer.readLatestCompletedTurn(signal, turnId);
+    expect(requests).toHaveLength(2);
+    reply([{ ...turn, id: other }]);
+    expect(await confirmation).toBeUndefined();
+  });
+
+  it.each(["failed", "interrupted", "inProgress", "other thread"])("does not query the transcript after %s", async state => {
+    const { observer, requests, complete, start } = fixture();
+    start();
+    if (state === "other thread") complete("completed", other);
+    else complete(state);
+    expect(await observer.readLatestCompletedTurn(signal)).toBeUndefined();
+    expect(requests).toEqual([]);
+  });
+
+  it.each(["aborted", "disconnect", "next input", "switch root", "failed", "oversized", "trailing turn"])(
+    "drops the entire projection on %s and keeps late RPC text out of WebTTY", async change => {
+      const { observer, complete, start, reply } = fixture();
+      start();
+      complete();
+      const controller = new AbortController();
+      const selected = observer.readLatestCompletedTurn(controller.signal);
+      if (change === "aborted") controller.abort();
+      if (change === "disconnect") observer.disconnect();
+      if (change === "next input") observer.tuiFrame({ id: 4, method: "turn/start", params: { threadId: root } });
+      if (change === "switch root") observer.tuiFrame({ id: 4, method: "thread/start", params: { cwd: workspace } });
+      reply(change === "failed" ? [{ ...turn, status: "failed" }]
+        : change === "oversized" ? [{ ...turn, items: [...turn.items, { type: "agentMessage", phase: "final_answer", text: "x".repeat(16_385) }] }]
+        : change === "trailing turn" ? [turn, turn] : [turn]);
+      expect(await selected).toBeUndefined();
+    });
+});
