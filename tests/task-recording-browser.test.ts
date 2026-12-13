@@ -128,10 +128,18 @@ try {
   if (all(".browser-artifacts__resource a").length !== 1 || resource.href !== "https://example.com/demo" ||
       resource.title !== resource.href || resource.target !== "_blank" || resource.rel !== "noreferrer" ||
       !resource.textContent.includes("查看资源")) throw new Error("Incorrect resource link");
-  query(".browser-artifacts__test-data summary").click();
-  await waitFor(() => !resource.offsetHeight, "Cannot collapse the resource list");
-  query(".browser-artifacts__test-data summary").click();
-  await waitFor(() => resource.offsetHeight, "Cannot restore resources");
+  // Closed details can retain the child's layout box. Check what users see
+  // and the space the disclosure occupies, rather than that cached box.
+  const resources = query(".browser-artifacts__test-data");
+  const expandedHeight = resources.offsetHeight;
+  if (!resources.open || !resource.checkVisibility()) throw new Error("Resources must start expanded");
+  resources.querySelector("summary").click();
+  await waitFor(() => !resources.open && !resource.checkVisibility() && resources.offsetHeight < expandedHeight,
+    "Cannot collapse the resource list");
+  const collapsedHeight = resources.offsetHeight;
+  resources.querySelector("summary").click();
+  await waitFor(() => resources.open && resource.checkVisibility() && resources.offsetHeight > collapsedHeight,
+    "Cannot restore resources");
   if (query(".browser-steps").getBoundingClientRect().left <= query(".browser-recording-stage").getBoundingClientRect().left)
     throw new Error("Desktop recording did not place the timeline beside the preview");
   actions()[1].click();
