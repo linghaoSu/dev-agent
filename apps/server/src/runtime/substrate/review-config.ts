@@ -32,6 +32,7 @@ const reviewOptions = z.object({
   }).strict(),
   images: z.object({ codex: z.string(), checkout: z.string(), manager: z.string() }).strict(),
   inFlightCodex: inFlightCodexApproval.optional(),
+  privateQuestion: z.object({ codexImage: pinnedImage }).strict().optional(),
   playwright: z.object({ image: pinnedImage, codexImage: pinnedImage, previewOrigin: z.string() }).strict().optional(),
   gitlabCredentialUri: z.string(),
   skillCheckoutImage: pinnedImage.optional(),
@@ -131,6 +132,10 @@ export function parseSubstrateDeploymentConfig(value: unknown) {
   }
   if (selectedReview?.rebaseManagerImage && selectedReview.model.provider !== "codex-native-oauth") {
     throw new Error("Trusted rebase requires a production review deployment");
+  }
+  if (selectedReview?.privateQuestion && (selectedReview.model.provider !== "codex-native-oauth"
+    || selectedReview.privateQuestion.codexImage !== selectedReview.images.codex)) {
+    throw new Error("Private questions require the verified active Codex image in an OAuth review project");
   }
   const selectedSession = session === undefined ? undefined : sessionOptions.parse(session);
   if (selectedSession && selectedReview?.model.provider !== "codex-native-oauth") {
