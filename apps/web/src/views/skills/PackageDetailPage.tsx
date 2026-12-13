@@ -1,6 +1,6 @@
 import { AlertTriangle, ArrowLeft, Boxes, Check, ChevronDown, Copy, Download, Eye, GitBranch, Link2, Lock, Package, RefreshCw, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 import {
   ApiError,
@@ -125,6 +125,8 @@ export function PackageDetailPage({
 }) {
   const { name = "" } = useParams();
   const navigate = useNavigate();
+  const { pathname, search, hash } = useLocation();
+  const bindingState = { settingsReturn: { pathname, search, hash } };
   const [searchParams, setSearchParams] = useSearchParams();
   const tab: DetailTab = searchParams.get("tab") === "bindings" ? "bindings" : searchParams.get("tab") === "settings" ? "settings" : "skills";
   const roles = useSkillRoles();
@@ -427,6 +429,7 @@ export function PackageDetailPage({
                               <Link
                                 className="skill-binding-chip"
                                 key={`${entry.scopeText}:${entry.slot ?? "extra"}`}
+                                state={bindingState}
                                 to={settingsLink(entry.scope, { label: entry.label, slot: entry.slot ?? "extra" })}
                               >
                                 <b>{entry.slot ? roleLabels[entry.slot] ?? entry.slot : "按需技能"}</b>
@@ -477,7 +480,7 @@ export function PackageDetailPage({
                         const link = settingsLink(scope, { label, slot: entry.role ?? "extra" });
                         return (
                           <li className="skill-bind-entry" key={`${reference.scopeKind}:${reference.scopeRef ?? ""}:${entry.role ?? entry.skill}`}>
-                            <div className="skill-bind-scope"><span>范围</span><Link to={link}>{scopeLabel(reference)}</Link></div>
+                            <div className="skill-bind-scope"><span>范围</span><Link state={bindingState} to={link}>{scopeLabel(reference)}</Link></div>
                             <div><span>槽位</span>{slotLabel}</div>
                             <div><span>技能</span><code>{entry.skill.slice(entry.skill.indexOf(":") + 1)}</code></div>
                             <div>
@@ -486,7 +489,7 @@ export function PackageDetailPage({
                                 <>
                                   固定 <code>{shortVersion(entry.pinnedSha)}</code>
                                   {item.currentSha && entry.pinnedSha !== item.currentSha ? (
-                                    <> · <Link to={link}>可升级到 {shortVersion(item.currentSha)}</Link></>
+                                    <> · <Link state={bindingState} to={link}>可升级到 {shortVersion(item.currentSha)}</Link></>
                                   ) : null}
                                 </>
                               ) : "跟随最新同步"}
@@ -641,7 +644,7 @@ export function PackageDetailPage({
             const { skill, mode } = slotTarget;
             setSlotTarget(null);
             if (mode === "bind") {
-              navigate(settingsLink(choice.scope, { label: choice.label, slot: choice.slot ?? "extra", skill }));
+              navigate(settingsLink(choice.scope, { label: choice.label, slot: choice.slot ?? "extra", skill }), { state: bindingState });
             } else {
               void openPreview(choice, skill);
             }

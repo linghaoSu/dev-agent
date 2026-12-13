@@ -11,10 +11,11 @@ import { ReviewViewSettingSection } from "../../components/ReviewViewSettingSect
 import { RunPreferenceSection } from "../../components/RunPreferenceSection.tsx";
 import { SkillBindingSection, skillBindingFocus } from "../../components/SkillBindingSection.tsx";
 import { copyText } from "../../lib/clipboard.ts";
+import { scopeSettingsLink } from "./scope-links.ts";
 import { useSettingsContext } from "./SettingsLayout.tsx";
 
 function groupUrl(path: string) {
-  return `/settings/project?${new URLSearchParams({ scope: "group:" + path, label: path })}`;
+  return scopeSettingsLink({ kind: "group", ref: path });
 }
 
 function parents(path: string) {
@@ -79,7 +80,7 @@ export function GroupSettingsPage({ path }: { path: string }) {
   return <article className="group-settings" aria-labelledby="group-title">
     <header>
       <h2 id="group-title">{path.split("/").at(-1)}</h2>
-      <Link className="settings-return" state={state} to="/settings/project">切换范围</Link>
+      <Link className="settings-return" state={state} to="/projects/manage">切换范围</Link>
       <p>{path} <button aria-label="复制群组路径" className="text-button" type="button"
         onClick={async () => setCopyStatus(await copyText(path) ? "已复制" : "复制失败")}><Copy size={12} /></button>
         <span role="status">{copyStatus}</span></p>

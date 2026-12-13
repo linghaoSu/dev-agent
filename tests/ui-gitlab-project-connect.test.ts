@@ -29,7 +29,7 @@ const { renderToStaticMarkup } = require("../apps/web/node_modules/react-dom/ser
 
 const sectionSource = readFileSync(new URL("../apps/web/src/components/ProjectConnectSection.tsx", import.meta.url), "utf8");
 const apiSource = readFileSync(new URL("../apps/web/src/api.ts", import.meta.url), "utf8");
-const projectPageSource = readFileSync(new URL("../apps/web/src/views/settings/ProjectSettingsPage.tsx", import.meta.url), "utf8");
+const projectPageSource = readFileSync(new URL("../apps/web/src/views/settings/ProjectManagement.tsx", import.meta.url), "utf8");
 const appComponentSource = readFileSync(new URL("../apps/web/src/App.tsx", import.meta.url), "utf8");
 const cssSource = readFileSync(new URL("../apps/web/src/styles.css", import.meta.url), "utf8");
 
@@ -428,11 +428,11 @@ describe("project connect source contract", () => {
     expect(sectionSource).toContain("return item.status === \"configured\" ? { ...item, status: \"partial\", missing: [\"webhook\"] } : item;");
   });
 
-  it("is mounted as its own group on the 项目设置 sub-page", () => {
+  it("is mounted in the project management directory", () => {
     expect(projectPageSource).toContain("<h2>仓库接入</h2>");
     expect(projectPageSource).toContain("<h3>GitLab 仓库接入</h3>");
     expect(projectPageSource).toContain("<ProjectConnectSection onSummary={setRepoSummary} {...(gitlabUserId !== undefined ? { gitlabUserId } : {})} />");
-    expect(appComponentSource).toContain('path="project" element={<ProjectSettingsPage />}');
+    expect(appComponentSource).toContain('path="/projects/manage" element={<ProjectManagement');
     for (const selector of [".repo-card", ".repo-table", ".st.connected", ".st.partial", ".st.unknown", ".repo-step", ".rc-list", ".sc-fold", ".repo-pager", ".repo-scan-progress"]) {
       expect(cssSource).toContain(selector);
     }

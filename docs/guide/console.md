@@ -160,7 +160,7 @@ When the parent group is known, select any group in the project header to open i
 
 The header shows the last connection check from **接入** (Connection) while you stay in the project. Select **查看清单** (View checklist) to see the first-review checks on Overview. Only confirmed items count. Opening Usage or the checklist does not start a new GitLab connection check.
 
-If you open **检查项目凭证** (Check project credentials) from the Overview checklist or **管理忽略规则和技能绑定** (Manage ignore rules and skill bindings) from Settings, select **返回** (Return) in the header to return to that project's checklist or settings tab.
+Open **检查项目凭证** (Check project credentials) from the Overview checklist to go straight to the project’s credentials. **返回** (Return) in the header restores the checklist. You can also open Settings from a task’s **查看项目设置** and return to that task.
 
 Use **概览** (Overview), **项目约定** (Conventions), **设置** (Settings), **用量** (Usage), and **接入** (Connection) within the project. Usage is calculated for the selected project. On Connection, users with the required GitLab access can recheck bot and webhook status.
 
@@ -201,6 +201,10 @@ Entering a credential does not mean tasks will use it — it must be **bound** t
 
 ### Project settings
 
+Select a project and open **设置** (Settings). You can edit **忽略规则** (ignore rules) and, when enabled, **槽位技能** (skill bindings) on this tab. A skill package link opens the requested slot. Check the proposed skill and save it to apply the change.
+
+Use **项目 → 管理项目与群组** (Projects → Manage projects and groups) to search scopes, check binding counts and manage repository connections. Choosing another scope with **切换范围** discards unsaved edits. Existing bookmarks open the corresponding project or group. A bookmark without a scope opens the picker.
+
 Open **查看群组** in the project directory to see that group's defaults, credentials and visible child groups. **查看继承顺序** lists the group and its ancestors, nearest first, followed by system settings. Opening a skill link only fills in a draft. Use **切换范围** to select a different target or manage repository connections.
 
 Expand the default Agent or model to edit just that row. **其他模型与推理设置**, next to **默认行为**, lists each agent's model and reasoning level or variant. The summary shows the effective value and its source. An empty input means this group inherits the value. **清除本项** followed by **保存** restores inheritance for that field. Cancel returns focus to the row. Selecting a different row also discards an unsaved edit. The Review View switch, its generation timing and automatic discussion resolution each save immediately when you select an option.
@@ -209,7 +213,7 @@ Under **凭证**, expand the corresponding Runner to view its bindings, switch c
 
 Maintainers can set a **Project prompt** (全局 Prompt) under the project's Settings tab. Choose **编辑** (Edit) to change the saved instructions. Save returns to the summary. Cancel discards the draft. Use it for instructions shared by reviews, planning, implementation, fixes, and automated questions in that project. It applies to new agent runs on Docker and Substrate, including a new MR answer generated from an approved terminal turn. Private Review View questions capture the project prompt at submission and use that version for the same question. Empty the field and save to remove it. The task's rules and permissions still apply. Keep secrets out of this field.
 
-In the project’s **设置** tab or in **项目设置** after selecting a project, expand one row under **运行偏好**. **其他模型与推理设置** lists the other model and reasoning choices. **保存** updates only the selected project field. **清除本项** followed by **保存** restores inheritance for that field. Switching rows discards your draft. You need Developer access or higher and GitLab write authorization to save.
+In the project’s **设置** tab, expand one row under **运行偏好**. **其他模型与推理设置** lists the other model and reasoning choices. **保存** updates only the selected project field. **清除本项** followed by **保存** restores inheritance for that field. Switching rows discards your draft. You need Developer access or higher and GitLab write authorization to save.
 
 With GitLab project authorization, Review View, generation timing and automatic discussion resolution inherit from the project’s current GitLab group. After a transfer, a Review View operator lock on the last recorded task path remains in effect until a new task records the current path.
 
@@ -217,9 +221,7 @@ Project run preferences use the current GitLab project path, even when a saved l
 
 Under **评审设置**, expand Review View, generation timing or automatic discussion resolution. Each choice saves immediately, including **继承**. **收起本项** returns focus to the row. Expand Review View for the project’s 30-day usage. A missing project path leaves inherited values unconfirmed.
 
-Both project settings pages show the default Agent’s project credential under **凭证**. Use **各 Agent 的凭证** to open one Runner at a time. A selection saves immediately. **收起本项** returns focus to the row. An unbound project row tells you nothing about credentials at higher levels. Unbinding requires confirmation.
-
-First choose a project or group under "Scope".
+The project’s **设置** tab shows the default Agent’s project credential under **凭证**. Use **各 Agent 的凭证** to open one Runner at a time. A selection saves immediately. **收起本项** returns focus to the row. An unbound project row tells you nothing about credentials at higher levels. Unbinding requires confirmation.
 
 - **Credential bindings**: bind one of your own credentials to this project / group so that tasks in that scope can use it. Binding and unbinding your own bindings require **Developer or higher** on the target; a Maintainer / Owner can also unbind bindings created by others. Group bindings require the bot to be a member of that group.
 - **Run preferences**: project / group level agent / model / reasoning effort.

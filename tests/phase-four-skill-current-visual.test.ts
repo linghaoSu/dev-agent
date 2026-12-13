@@ -95,6 +95,11 @@ function fixtureApi(url: URL, method: string, requestBody: string): { status?: n
     case "/api/credential-targets/bound": return { value: { targets: [], degraded: false } };
     case "/api/auth-sources": return { value: { agents: [], readOnly: true } };
     case "/api/runners": return { value: { runners: [], defaultAgent: "codex", readOnly: true } };
+    case "/api/projects/42/profile":
+    case "/api/projects/43/profile": return { value: {
+      projectId, projectPath: project.path, role: "developer", rules: [],
+      settings: { injectTokenBudget: 1500, injectMaxRules: 20, citeFooter: true },
+    } };
     case "/api/credentials": return { value: { credentials: [] } };
     case "/api/preferences/project/42":
     case "/api/preferences/project/43": return { value: {
@@ -317,33 +322,41 @@ async function waitFor(check, description) {
         }
       } else {
         reviewLink().click();
-        await waitFor(() => location.pathname === "/settings/project",
+        await waitFor(() => location.pathname === "/profile/43/settings",
           () => "Binding did not navigate to project settings: " + location.pathname);
         const query = new URLSearchParams(location.search);
         if (location.hash !== "#skill-binding") throw new Error("Wrong binding hash: " + location.hash);
-        if (query.get("scope") !== "project:43" || query.get("slot") !== "review") {
+        if (query.has("scope") || query.has("label") || query.get("slot") !== "review") {
           throw new Error("Wrong project scope or review slot in " + location.search);
         }
-        const reviewSelector = '[data-skill-slot="review"].skill-slot-focus select';
+        const reviewSelector = '[data-skill-slot="review"].skill-slot-focus [data-testid="skill-binding-review"]';
         await waitFor(() => find(reviewSelector), () => "Focused review slot missing: "
           + (find("#skill-binding")?.textContent.slice(0, 220) ?? "skill section not mounted"));
         await waitFor(() => find(reviewSelector).value === "fe-review:ts-review" && !find(reviewSelector).disabled,
           () => "Expected writable ts-review binding, got " + find(reviewSelector).value
             + " (disabled: " + find(reviewSelector).disabled + ")");
         await waitFor(() => !document.body.textContent.includes("无法读取忽略规则"), "The skill destination has an invalid ignore-rule fixture");
+        if (!find(".pp-page #ignore-rules") || find('.workspace a[href^="/settings/project"]')) {
+          throw new Error("Binding destination is not the project settings tab");
+        }
+        byText(".pp-page a", "切换范围").click();
+        await waitFor(() => location.pathname === "/projects/manage" && find(".target-picker .target-filter"),
+          "Project settings did not open the scope picker");
         const picker = find(".target-picker .target-filter");
         await waitFor(() => !picker.disabled, "Project switcher did not load");
         picker.focus();
         const other = () => byText('.target-picker [role="option"]', ${JSON.stringify(feAgent.path)});
         await waitFor(other, "The alternative project was not offered");
         other().dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
-        await waitFor(() => new URLSearchParams(location.search).get("scope") === "project:42" &&
-          find('[data-skill-slot="fix"] select')?.value === "fe-review:vue-fix", "Project switch lost the selected binding");
+        await waitFor(() => location.pathname === "/profile/42/settings" &&
+          find('[data-skill-slot="fix"] [data-testid="skill-binding-fix"]')?.value === "fe-review:vue-fix", "Project switch lost the selected binding");
         if (location.hash || new URLSearchParams(location.search).has("slot") || find(reviewSelector)) {
           throw new Error("The previous slot deep link leaked into another project");
         }
         history.back();
-        await waitFor(() => new URLSearchParams(location.search).get("scope") === "project:43" &&
+        await waitFor(() => location.pathname === "/projects/manage" && find(".target-picker"), "Back did not restore the scope picker");
+        history.back();
+        await waitFor(() => location.pathname === "/profile/43/settings" &&
           location.hash === "#skill-binding" && find(reviewSelector)?.value === "fe-review:ts-review",
           "Back did not restore the original project and review slot");
         find('[data-skill-slot="review"]').scrollIntoView({ block: "center" });
@@ -448,7 +461,7 @@ it.skipIf(!chrome || !visual)("captures the actual skill package pages in CI wit
       response.writeHead(204).end();
     } else if (url.pathname === "/visual-fixture.js") {
       response.writeHead(200, { "content-type": "application/javascript" }).end(browserScript);
-    } else if (url.pathname.startsWith("/skills") || url.pathname === "/settings/project" || url.pathname === "/tasks") {
+    } else if (url.pathname.startsWith("/skills") || url.pathname.startsWith("/profile/") || url.pathname === "/projects/manage" || url.pathname === "/tasks") {
       response.writeHead(200, { "content-type": "text/html" }).end(await vite.transformIndexHtml(url.pathname, html));
     } else {
       vite.middlewares(request, response);

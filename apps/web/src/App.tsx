@@ -12,8 +12,9 @@ import { ProjectsView } from "./views/ProjectsView.tsx";
 import { ProjectProfileView } from "./views/profile/ProjectProfileView.tsx";
 import { PersonalCredentialsPage, PersonalSettingsPage } from "./views/settings/PersonalSettingsPage.tsx";
 import { SkillPackagesView } from "./views/skills/SkillPackagesView.tsx";
-import { GroupBreadcrumbs } from "./views/settings/GroupSettingsPage.tsx";
-import { ProjectSettingsPage, linkedTarget } from "./views/settings/ProjectSettingsPage.tsx";
+import { GroupBreadcrumbs, GroupSettingsPage } from "./views/settings/GroupSettingsPage.tsx";
+import { ProjectManagement } from "./views/settings/ProjectManagement.tsx";
+import { groupScope, legacySettingsLink, localSettingsReturn } from "./views/settings/scope-links.ts";
 import { SettingsLayout } from "./views/settings/SettingsLayout.tsx";
 import { SystemSettingsPage } from "./views/settings/SystemSettingsPage.tsx";
 import { TasksView } from "./views/TasksView.tsx";
@@ -70,7 +71,7 @@ function viewFromPath(pathname: string): View {
   if (pathname.startsWith("/skills")) {
     return "skills";
   }
-  if (pathname.startsWith("/profile") || (pathname === "/projects" || pathname === "/projects/")) {
+  if (pathname.startsWith("/profile") || pathname === "/projects" || pathname.startsWith("/projects/")) {
     return "profile";
   }
   if (pathname.startsWith("/settings")) {
@@ -81,7 +82,7 @@ function viewFromPath(pathname: string): View {
 
 const settingsSubTitles: Array<[string, string]> = [
   ["/settings/credentials", "我的凭证"],
-  ["/settings/project", "项目设置"],
+  ["/settings/group", "群组设置"],
   ["/settings/system", "系统管理"],
 ];
 
@@ -165,10 +166,12 @@ export function App() {
   const [accountOpen, setAccountOpen] = useState(false);
   const moreButton = useRef<HTMLButtonElement>(null);
   const accountButton = useRef<HTMLButtonElement>(null);
-  const settingsTarget = matchPath("/settings/project", location.pathname) ? linkedTarget(searchParams)?.target : null;
-  const groupPath = settingsTarget?.kind === "group" ? settingsTarget.ref : null;
+  const groupPath = matchPath("/settings/group", location.pathname) ? groupScope(searchParams) : null;
+  const managingProjects = Boolean(matchPath("/projects/manage", location.pathname));
+  const projectSettings = Boolean(matchPath("/profile/:projectId/settings", location.pathname));
+  const settingsOrigin = localSettingsReturn(location.state?.settingsReturn);
   const settingsReturn = requestedView === "settings"
-    ? location.state?.settingsReturn ?? { pathname: groupPath ? "/projects" : "/tasks" }
+    ? settingsOrigin ?? { pathname: groupPath ? "/projects" : "/tasks" }
     : { pathname: location.pathname, search: location.search, hash: location.hash };
 
   useEffect(() => {
@@ -516,10 +519,10 @@ export function App() {
       refreshDetail(),
       ...(activeView === "dashboard" ? [refreshDashboard()] : []),
     ]);
-    if (activeView === "settings") {
+    if (activeView === "settings" || projectSettings) {
       setRunnersRefreshToken((value) => value + 1);
     }
-  }, [activeView, refreshApprovals, refreshDashboard, refreshDetail, refreshTasks]);
+  }, [activeView, projectSettings, refreshApprovals, refreshDashboard, refreshDetail, refreshTasks]);
 
   useEffect(() => {
     setDetail(null);
@@ -595,7 +598,7 @@ export function App() {
     );
   }
   if (auth === null) {
-    const returnTo = encodeURIComponent(`${window.location.pathname}${window.location.search}`);
+    const returnTo = encodeURIComponent(`${window.location.pathname}${window.location.search}${window.location.hash}`);
     return (
       <main className="oauth-login">
         <h1>使用 GitLab 登录</h1>
@@ -720,7 +723,9 @@ export function App() {
               <h1 title={groupPath ?? instanceCrumb(auth.user)}>{personalSettings ? (inPreferences ? "偏好" : "凭证") : activeCopy.title}</h1>
             {activeView === "settings" && !personalSettings
               ? <Link className="settings-return" to={settingsReturn}>返回</Link>
-              : null}
+              : managingProjects || (projectSettings && settingsOrigin)
+                ? <Link className="settings-return" to={settingsOrigin ?? "/projects"}>返回</Link>
+                : null}
           </div>
           <div className="topbar-actions">
             <a
@@ -798,7 +803,7 @@ export function App() {
               {!auth.canWrite ? (
                 <a
                   className="text-button"
-                  href={`/api/auth/gitlab/start?returnTo=${encodeURIComponent(window.location.pathname + window.location.search)}`}
+                  href={`/api/auth/gitlab/start?returnTo=${encodeURIComponent(window.location.pathname + window.location.search + window.location.hash)}`}
                 >
                   提升授权
                 </a>
@@ -886,11 +891,19 @@ export function App() {
               />
             ) : null}
             <Route path="/projects" element={<ProjectsView />} />
-            <Route path="/profile/*" element={<ProjectProfileView gitlabUserId={auth.user?.id} />} />
+            <Route path="/projects/manage" element={<ProjectManagement key={auth.user?.id} gitlabUserId={auth.user?.id}
+              skillRegistryEnabled={Boolean(auth.skillRegistryEnabled)} />} />
+            <Route path="/profile/*" element={<ProjectProfileView key={auth.user?.id} gitlabUserId={auth.user?.id}
+              skillRegistryEnabled={Boolean(auth.skillRegistryEnabled)} runnersRefreshToken={runnersRefreshToken}
+              onUnauthorized={handleUnauthorized} />} />
+            <Route path="/settings/project" element={
+              <Navigate replace state={location.state} to={legacySettingsLink(searchParams, location.hash)} />
+            } />
             <Route
               path="/settings"
               element={
                 <SettingsLayout
+                  key={auth.user?.id}
                   approvalNotificationsEnabled={approvalNotificationsEnabled}
                   approvalNotificationScope={approvalNotificationScope}
                   canManageAgentAuth={auth.canManageAgentAuth}
@@ -917,7 +930,9 @@ export function App() {
               />
               <Route path="personal" element={<PersonalSettingsPage />} />
               <Route path="credentials" element={<PersonalCredentialsPage />} />
-              <Route path="project" element={<ProjectSettingsPage />} />
+              <Route path="group" element={groupPath
+                ? <GroupSettingsPage key={groupPath} path={groupPath} />
+                : <Navigate replace state={location.state} to="/projects/manage" />} />
               <Route path="system" element={<SystemSettingsPage />} />
               <Route
                 path="*"

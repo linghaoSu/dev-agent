@@ -8,7 +8,7 @@ import { SystemReviewAutoResolveSection } from "../../components/ReviewAutoResol
 import { RunPreferenceSection } from "../../components/RunPreferenceSection.tsx";
 import { SkillBindingSection, skillBindingFocus } from "../../components/SkillBindingSection.tsx";
 import { VersionInfoSection } from "../../components/VersionInfoSection.tsx";
-import { useSearchParams } from "react-router-dom";
+import { useLocation, useSearchParams } from "react-router-dom";
 import { WEB_AGENT_EFFORT_OPTIONS } from "../../agent-effort.ts";
 import type { AgentName } from "../../api.ts";
 import { RunnerSection, deploymentVariables } from "../SettingsView.tsx";
@@ -16,6 +16,7 @@ import { useSettingsContext } from "./SettingsLayout.tsx";
 
 export function SystemSettingsPage() {
   const [searchParams] = useSearchParams();
+  const { hash } = useLocation();
   const {
     canManageAgentAuth,
     skillRegistryEnabled,
@@ -133,7 +134,8 @@ export function SystemSettingsPage() {
       {/* §18.2: readable by everyone; editing and the preview are for the same managers. */}
       <ReviewViewIgnoreRulesSection scope={{ kind: "system" }} {...(onUnauthorized ? { onUnauthorized } : {})} />
       {/* Writes are admin-only (AGENT_AUTH_MANAGER_USERS); the server refuses others. */}
-      {skillRegistryEnabled ? <SkillBindingSection scope={{ kind: "system" }} scopeLabel="系统" {...skillBindingFocus(searchParams)} {...(onUnauthorized ? { onUnauthorized } : {})} /> : null}
+      {skillRegistryEnabled ? <SkillBindingSection scope={{ kind: "system" }} scopeLabel="系统"
+        openBinding={hash === "#skill-binding"} {...skillBindingFocus(searchParams)} {...(onUnauthorized ? { onUnauthorized } : {})} /> : null}
     </div>
   );
 }

@@ -144,7 +144,7 @@ try {
     visibleCount: bindings().textContent.includes("1 处") && document.querySelectorAll(".skill-bind-entry").length === 2
       && Boolean(find(".skill-bind-foot", "1 个可见范围，按槽位和按需技能分为 2 条绑定")),
     hiddenCount: Boolean(find(".skill-bind-foot", "另有 2 处")),
-    bindingTarget: destination?.href.includes("scope=project%3A42") &&
+    bindingTarget: destination?.pathname === "/profile/42/settings" &&
       destination.href.includes("slot=review") && destination.hash === "#skill-binding" &&
       Boolean(find(".skill-bind-entry", "固定 bbbbbbbbbbbb")),
   };

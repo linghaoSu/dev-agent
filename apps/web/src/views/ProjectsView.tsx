@@ -2,6 +2,7 @@ import { CheckCircle2, ChevronDown, ChevronRight, CircleAlert, Clock3 } from "lu
 import { Fragment, useEffect, useState, type CSSProperties } from "react";
 import { Link, useLocation } from "react-router-dom";
 
+import { scopeSettingsLink } from "./settings/scope-links.ts";
 import type { ConnectedProject } from "@ci-agent/shared";
 import { fetchConnectedProjects } from "../api.ts";
 import { ProjectConnectPicker } from "../components/ProjectConnectSection.tsx";
@@ -71,7 +72,6 @@ function ProjectRows({ branch, depth, collapsed, toggle, settingsReturn }: Proje
         }
         const open = !collapsed.has(tail.path);
         const Icon = open ? ChevronDown : ChevronRight;
-        const query = new URLSearchParams({ scope: `group:${tail.path}`, label: tail.path });
         return (
           <Fragment key={tail.path}>
             <tr className="project-table-group" style={indent}>
@@ -82,7 +82,7 @@ function ProjectRows({ branch, depth, collapsed, toggle, settingsReturn }: Proje
                     <strong>{names.join(" / ")}</strong>
                     <span>{tail.count} 个项目</span>
                   </button>
-                  <Link className="text-button" state={{ settingsReturn }} to={`/settings/project?${query}`}>查看群组</Link>
+                  <Link className="text-button" state={{ settingsReturn }} to={scopeSettingsLink({ kind: "group", ref: tail.path })}>查看群组</Link>
                 </div>
               </td>
             </tr>
@@ -161,7 +161,7 @@ export function ProjectsView() {
       </div>
       <div className="project-directory-tools">
         <input aria-label="按群组、项目或 ID 过滤已接入项目" onChange={(event) => setQuery(event.target.value)} placeholder="过滤项目" type="search" value={query} />
-        <Link className="text-button" state={{ settingsReturn }} to="/settings/project">管理项目与群组</Link>
+        <Link className="text-button" state={{ settingsReturn }} to="/projects/manage">管理项目与群组</Link>
         <Link className="text-button" to="/profile/integrated">依赖画像</Link>
       </div>
       {error ? (

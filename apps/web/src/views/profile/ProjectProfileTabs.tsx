@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 
 import type { ProjectProfileView } from "@ci-agent/shared";
-import { fetchProjectConnectStatus, fetchTokenUsageDashboard, type ProjectConnectPreviewItem, type TokenUsageDashboard } from "../../api.ts";
+import { fetchAuthSources, type AuthSourcesOverview, fetchProjectConnectStatus, fetchTokenUsageDashboard, type ProjectConnectPreviewItem, type TokenUsageDashboard } from "../../api.ts";
 import { PROJECT_CONNECT_MISSING_LABELS, ProjectConnectionBadge, ProjectConnectPicker } from "../../components/ProjectConnectSection.tsx";
+import { ReviewViewIgnoreRulesSection } from "../../components/ReviewViewIgnoreRulesSection.tsx";
+import { SkillBindingSection, skillBindingFocus } from "../../components/SkillBindingSection.tsx";
 import { ProjectReviewRows } from "../../components/ProjectReviewRows.tsx";
 import { ProjectPromptSettingSection } from "../../components/ProjectPromptSettingSection.tsx";
 import { ProjectCredentialRows } from "../../components/CredentialBindingsSection.tsx";
@@ -12,26 +14,62 @@ import { ProjectUsageOverview, TokenUsageRangeView } from "../TokenUsageDashboar
 
 import { ProjectReviewReadiness } from "./ProjectReviewReadiness.tsx";
 
-export function ProjectRunnerSettings({ profile, onSaved, gitlabUserId }: {
-  profile: ProjectProfileView; onSaved: () => void; gitlabUserId: number | undefined;
+export interface ProjectSettingsProps {
+  gitlabUserId?: number;
+  skillRegistryEnabled?: boolean;
+  runnersRefreshToken?: number;
+  onUnauthorized?: (error: unknown) => void;
+}
+
+export function ProjectRunnerSettings({ profile, onSaved, gitlabUserId, skillRegistryEnabled,
+  runnersRefreshToken = 0, onUnauthorized }: ProjectSettingsProps & {
+  profile: ProjectProfileView; onSaved: () => void;
 }) {
   const [revision, setRevision] = useState(0);
-  if (profile.role === "reporter") return <p className="pp-note">项目运行设置需要 Developer 及以上权限。</p>;
+  const [overview, setOverview] = useState<AuthSourcesOverview>();
+  const [searchParams] = useSearchParams();
+  const { hash, state } = useLocation();
+  const allowed = profile.role === "developer" || profile.role === "maintainer";
+
+  useEffect(() => {
+    if (!allowed) return;
+    let live = true;
+    void fetchAuthSources().then(data => { if (live) setOverview(data); }, error => {
+      if (live) { setOverview(undefined); onUnauthorized?.(error); }
+    });
+    return () => { live = false; };
+  }, [allowed, runnersRefreshToken, onUnauthorized]);
+
+  useEffect(() => {
+    if (hash === "#credentials" || hash === "#skill-binding" || hash === "#ignore-rules") {
+      document.getElementById(hash.slice(1))?.scrollIntoView({ block: "start" });
+    }
+  }, [hash, allowed, skillRegistryEnabled]);
+
+  if (!allowed) return <p className="pp-note">项目运行设置需要 Developer 及以上权限。</p>;
   const projectId = String(profile.projectId);
-  const label = profile.projectPath ?? `项目 ${projectId}`;
-  const query = new URLSearchParams({ scope: `project:${projectId}`, label });
+  const label = profile.projectPath ?? `项目 #${projectId}`;
+  const scope = { kind: "project", ref: projectId } as const;
+  const auth = onUnauthorized ? { onUnauthorized } : {};
   return (
     <>
-      <RunPreferenceSection scope={{ kind: "project", ref: projectId }} scopeLabel={label} onSaved={onSaved}
-        refreshToken={revision}
-        projectCredentials={agent => <ProjectCredentialRows projectId={projectId} defaultAgent={agent}
-          {...(gitlabUserId !== undefined ? { currentUserId: gitlabUserId } : {})}
-          onChanged={() => { setRevision(value => value + 1); onSaved(); }} />}>
-        <ProjectReviewRows projectId={projectId} projectPath={profile.projectPath} />
+      <Link className="text-button" to="/projects/manage" state={state}>切换范围</Link>
+      <RunPreferenceSection scope={scope} scopeLabel={label} onSaved={onSaved} {...auth}
+        opencodeCatalog={overview?.agents.find(agent => agent.agent === "opencode")?.catalog?.models}
+        refreshToken={runnersRefreshToken + revision}
+        projectCredentials={agent => <div id="credentials">
+          <ProjectCredentialRows projectId={projectId} defaultAgent={agent} refreshToken={runnersRefreshToken}
+            {...(gitlabUserId !== undefined ? { currentUserId: gitlabUserId } : {})}
+            onChanged={() => { setRevision(value => value + 1); onSaved(); }} />
+        </div>}>
+        <ProjectReviewRows projectId={projectId} projectPath={profile.projectPath} {...auth} />
       </RunPreferenceSection>
       <ProjectPromptSettingSection key={projectId} projectId={projectId} />
-      <Link state={{ settingsReturn: { pathname: `/profile/${projectId}/settings` } }}
-        to={`/settings/project?${query}`}>管理忽略规则和技能绑定</Link>
+      <div id="ignore-rules">
+        <ReviewViewIgnoreRulesSection scope={{ kind: "project", projectId }} {...auth} />
+      </div>
+      {skillRegistryEnabled && <SkillBindingSection scope={scope} scopeLabel={label}
+        openBinding={hash === "#skill-binding"} {...skillBindingFocus(searchParams)} {...auth} />}
     </>
   );
 }
@@ -100,7 +138,8 @@ export function ProjectConnectionTab({ projectId, status, setStatus }: {
           {status?.status === "unconfigured" || status?.status === "partial" ? (
             <button className="text-button" type="button" onClick={() => setFixOpen(true)}>检查并修复接入</button>
           ) : null}
-          <Link className="text-button" to="/settings/project#project-connection">管理接入</Link>
+          <Link className="text-button" state={{ settingsReturn: { pathname: `/profile/${projectId}/connection` } }}
+            to="/projects/manage#project-connection">管理接入</Link>
         </div>
         {fixOpen && <ProjectConnectPicker initialProjectId={projectId} onClose={() => { setFixOpen(false); recheck(); }} />}
       </section>
