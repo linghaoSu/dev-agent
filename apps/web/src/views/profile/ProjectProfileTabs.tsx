@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 
 import type { ProjectProfileView } from "@ci-agent/shared";
@@ -6,6 +6,7 @@ import { fetchAuthSources, type AuthSourcesOverview, fetchProjectConnectStatus, 
 import { PROJECT_CONNECT_MISSING_LABELS, ProjectConnectionBadge, ProjectConnectPicker } from "../../components/ProjectConnectSection.tsx";
 import { ReviewViewIgnoreRulesSection } from "../../components/ReviewViewIgnoreRulesSection.tsx";
 import { SkillBindingSection, skillBindingFocus } from "../../components/SkillBindingSection.tsx";
+import { ScopeSections } from "../../components/ScopeSections.tsx";
 import { ProjectReviewRows } from "../../components/ProjectReviewRows.tsx";
 import { ProjectPromptSettingSection } from "../../components/ProjectPromptSettingSection.tsx";
 import { ProjectCredentialRows } from "../../components/CredentialBindingsSection.tsx";
@@ -21,14 +22,14 @@ export interface ProjectSettingsProps {
   onUnauthorized?: (error: unknown) => void;
 }
 
-export function ProjectRunnerSettings({ profile, onSaved, gitlabUserId, skillRegistryEnabled,
+export function ProjectRunnerSettings({ profile, children, onSaved, gitlabUserId, skillRegistryEnabled,
   runnersRefreshToken = 0, onUnauthorized }: ProjectSettingsProps & {
-  profile: ProjectProfileView; onSaved: () => void;
+  profile: ProjectProfileView; children: ReactNode; onSaved: () => void;
 }) {
   const [revision, setRevision] = useState(0);
   const [overview, setOverview] = useState<AuthSourcesOverview>();
   const [searchParams] = useSearchParams();
-  const { hash, state, key } = useLocation();
+  const { hash, key } = useLocation();
   const allowed = profile.role === "developer" || profile.role === "maintainer";
 
   useEffect(() => {
@@ -40,20 +41,13 @@ export function ProjectRunnerSettings({ profile, onSaved, gitlabUserId, skillReg
     return () => { live = false; };
   }, [allowed, runnersRefreshToken, onUnauthorized]);
 
-  useEffect(() => {
-    if (hash === "#credentials" || hash === "#skill-binding" || hash === "#ignore-rules") {
-      document.getElementById(hash.slice(1))?.scrollIntoView({ block: "start" });
-    }
-  }, [hash, allowed, skillRegistryEnabled]);
-
-  if (!allowed) return <p className="pp-note">项目运行设置需要 Developer 及以上权限。</p>;
+  if (!allowed) return <><p className="pp-note">项目运行设置需要 Developer 及以上权限。</p>{children}</>;
   const projectId = String(profile.projectId);
   const label = profile.projectPath ?? `项目 #${projectId}`;
   const scope = { kind: "project", ref: projectId } as const;
   const auth = onUnauthorized ? { onUnauthorized } : {};
   return (
-    <>
-      <Link className="text-button" to="/projects/manage" state={state}>切换范围</Link>
+    <ScopeSections scope="project" skills={Boolean(skillRegistryEnabled)}>
       <RunPreferenceSection scope={scope} scopeLabel={label} onSaved={onSaved} {...auth}
         opencodeCatalog={overview?.agents.find(agent => agent.agent === "opencode")?.catalog?.models}
         refreshToken={runnersRefreshToken + revision}
@@ -63,15 +57,16 @@ export function ProjectRunnerSettings({ profile, onSaved, gitlabUserId, skillReg
             {...(gitlabUserId !== undefined ? { currentUserId: gitlabUserId } : {})}
             onChanged={() => { setRevision(value => value + 1); onSaved(); }} />
         </div>}>
-        <ProjectReviewRows projectId={projectId} projectPath={profile.projectPath} {...auth} />
+        <div id="review-settings"><ProjectReviewRows projectId={projectId} projectPath={profile.projectPath} {...auth} /></div>
       </RunPreferenceSection>
-      <ProjectPromptSettingSection key={projectId} projectId={projectId} />
+      <div id="project-prompt"><ProjectPromptSettingSection key={projectId} projectId={projectId} /></div>
       <div id="ignore-rules">
         <ReviewViewIgnoreRulesSection scope={{ kind: "project", projectId }} {...auth} />
       </div>
       {skillRegistryEnabled && <SkillBindingSection scope={scope} scopeLabel={label}
         openBinding={hash === "#skill-binding"} {...skillBindingFocus(searchParams)} {...auth} />}
-    </>
+      <div id="profile-settings">{children}</div>
+    </ScopeSections>
   );
 }
 

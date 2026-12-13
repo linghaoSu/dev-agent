@@ -288,6 +288,24 @@ async function waitFor(check, description) {
         }
       };
       await checkParent();
+      if (innerWidth > 900) {
+        const rail = find('.scope-rail[aria-label="群组设置分区"]');
+        const items = [...rail.querySelectorAll("button")];
+        if (items.map(el => el.getAttribute("aria-controls")).join() !==
+            "defaults,credentials,review-settings,ignore-rules,skill-binding,child-groups") throw new Error("Group section order");
+        for (const item of items) {
+          const section = document.getElementById(item.getAttribute("aria-controls"));
+          item.click();
+          await waitFor(() => section && document.activeElement === section && item.getAttribute("aria-current") === "location",
+            "Group section did not take focus: " + item.textContent);
+          const box = section.getBoundingClientRect();
+          if (window.scrollY || box.top < find(".view-scroll").getBoundingClientRect().top - 1 ||
+              box.top >= innerHeight || Math.abs(box.left - rail.getBoundingClientRect().right - 28) > 1)
+            throw new Error("Group section not aligned " + item.textContent);
+        }
+        items[0].click();
+        find(".view-scroll").scrollTop = 0;
+      }
       if (scenario === "group-edit") {
         const draft = () => find('[data-skill-slot="review"].skill-slot-focus [data-testid="skill-binding-review"]');
         await waitFor(() => draft()?.checkVisibility() && draft().value === "fe-review:ts-review",
@@ -397,6 +415,7 @@ async function waitFor(check, description) {
           (find(".group-inheritance").open || find(".group-editor[open]"))) {
         throw new Error("A reload reopened the previous editor");
       }
+      if (scenario === "group-model-desktop") find(".view-scroll").scrollTop = 0;
       if (document.documentElement.dataset.theme !== (scenario.endsWith("-light") ? "light" : "dark")) {
         throw new Error("Wrong group theme");
       }

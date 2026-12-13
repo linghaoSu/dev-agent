@@ -1,0 +1,52 @@
+import { useEffect, useState, type ReactNode } from "react";
+import { useLocation } from "react-router-dom";
+
+export function focusSettingsSection(id: string) {
+  const section = document.getElementById(id);
+  if (!section) return;
+  section.tabIndex = -1;
+  section.focus({ preventScroll: true });
+  const pane = section.closest<HTMLElement>(".view-scroll");
+  if (!pane || getComputedStyle(pane).overflowY !== "auto") {
+    section.scrollIntoView({ block: "start" });
+    return;
+  }
+  // On desktop, scrollIntoView can also shift the viewport past the fixed header.
+  const margin = parseFloat(getComputedStyle(section).scrollMarginTop) || 0;
+  pane.scrollTop += section.getBoundingClientRect().top - pane.getBoundingClientRect().top - margin;
+}
+
+export function ScopeSections({ scope, skills, subgroups, children }: {
+  scope: "group" | "project"; skills: boolean; subgroups?: boolean; children: ReactNode;
+}) {
+  const project = scope === "project";
+  const { hash, key } = useLocation();
+  const [active, setActive] = useState("defaults");
+  const items = {
+    defaults: project ? "运行偏好" : "默认行为",
+    credentials: "凭证",
+    "review-settings": "评审设置",
+    ...(project ? { "project-prompt": "全局 Prompt" } : {}),
+    "ignore-rules": "忽略规则",
+    ...(skills ? { "skill-binding": "槽位技能" } : {}),
+    ...(project ? { "profile-settings": "画像设置" } : {}),
+    ...(subgroups ? { "child-groups": "子群组" } : {}),
+  };
+  // Keep bookmarks and return links intact. Local jumps only move focus.
+  useEffect(() => {
+    if (hash === "#credentials" || hash === "#ignore-rules" || (skills && hash === "#skill-binding")) {
+      focusSettingsSection(hash.slice(1));
+    }
+  }, [hash, key, skills]);
+  return <div className="scope-layout">
+    <nav className="scope-rail" aria-label={project ? "项目设置分区" : "群组设置分区"}>
+      {Object.entries(items).map(([id, label]) => <button key={id} type="button" aria-controls={id}
+        aria-current={(active in items ? active : "defaults") === id ? "location" : undefined}
+        onClick={() => focusSettingsSection(id)}>{label}</button>)}
+    </nav>
+    <div className="group-settings scope-sections" onFocusCapture={event => {
+      const target = event.target.closest(".scope-sections > [id]");
+      if (target) setActive(target.id);
+    }}>{children}</div>
+  </div>;
+}

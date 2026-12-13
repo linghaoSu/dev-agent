@@ -387,7 +387,11 @@ export function RunPreferenceSection({
     const current = effective?.groupPathMissing && effective.layeredPreferenceEffective ? null : effective;
     const active = current?.defaultAgent.value;
     const renderScope = (content: ReactNode) => scope.kind === "project"
-      ? <GroupRows value={projectField}>{content}{projectCredentials?.(active ?? undefined)}{children}</GroupRows>
+      ? <GroupRows value={projectField}>
+        <div id="defaults">{content}</div>
+        {projectCredentials?.(active ?? undefined)}
+        {children}
+      </GroupRows>
       : content;
     if (!view) return renderScope(<div className="run-pref-note" data-testid="run-preference">
       <span className={loadError ? "run-pref-note err" : ""} role={loadError ? "alert" : "status"}>{loadError ?? LOADING_TEXT}</span>

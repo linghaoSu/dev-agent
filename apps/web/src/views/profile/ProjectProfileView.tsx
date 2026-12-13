@@ -186,10 +186,11 @@ function ProjectProfileShell({ projectId, settings }: { projectId: string; setti
         {checklistOpen && <ProjectReviewReadiness projectId={profile.projectId} connection={connection} overview />}
         <OverviewPage context={context} />
       </>} />
-      <Route path="settings" element={<>
-        <ProjectRunnerSettings profile={profile} {...settings} onSaved={() => setPreferenceRevision((value) => value + 1)} />
-        <SettingsCard context={context} />
-      </>} />
+      <Route path="settings" element={
+        <ProjectRunnerSettings profile={profile} {...settings} onSaved={() => setPreferenceRevision((value) => value + 1)}>
+          <SettingsCard context={context} />
+        </ProjectRunnerSettings>
+      } />
       <Route path="usage" element={<ProjectUsageTab projectId={profile.projectId} />} />
       <Route path="connection" element={<ProjectConnectionTab projectId={profile.projectId}
         status={connection} setStatus={setConnection} />} />
@@ -211,6 +212,8 @@ function ProjectProfileShell({ projectId, settings }: { projectId: string; setti
     <div className="pp-page">
       <div className="pp-head">
         <ProjectSummary profile={profile} preferenceRevision={preferenceRevision} connection={connection} checklistOpen={checklistOpen} />
+        {activeTab === "settings" && (profile.role === "developer" || profile.role === "maintainer") &&
+          <Link className="text-button scope-switch" to="/projects/manage" state={location.state}>切换范围</Link>}
       </div>
       {profile.actingAsSystemManager ? (
         <InlineNotice tone="info">你以系统管理员身份查看本项目，修改会在审计里标注。</InlineNotice>

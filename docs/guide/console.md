@@ -201,6 +201,8 @@ Entering a credential does not mean tasks will use it — it must be **bound** t
 
 ### Project settings
 
+On desktop, use the section list on the left to move between defaults, credentials and review settings in a project or group. The list reflects what you can access. Selecting a section keeps you in the same scope and preserves edits. On a project, it also takes you to the project prompt and profile settings.
+
 Select a project and open **设置** (Settings). You can edit **忽略规则** (ignore rules) and, when enabled, **槽位技能** (skill bindings) on this tab. A skill package link opens the requested slot. Check the proposed skill and save it to apply the change.
 
 Use **项目 → 管理项目与群组** (Projects → Manage projects and groups) to search scopes, check binding counts and manage repository connections. Choosing another scope with **切换范围** discards unsaved edits. Existing bookmarks open the corresponding project or group. A bookmark without a scope opens the picker.
