@@ -138,6 +138,8 @@
 
 ### `/plan`
 
+在新 Issue 上首次手动生成计划时，使用 `/plan revise --no-inherit-context <你的要求>`。原生 Substrate 无法继承尚不存在的计划。已有计划时，使用 `/plan revise <修改意见>` 保留原计划上下文。
+
 ```text
 /plan status
 /plan revise 目标：分页改为服务端；约束：不改 API 路径

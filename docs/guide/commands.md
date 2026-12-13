@@ -151,6 +151,8 @@ On deployments using the native Substrate rebase manager, use a same-project MR 
 
 ### `/plan`
 
+For the first manual plan on a new Issue, use `/plan revise --no-inherit-context <requirements>`. Native Substrate needs an existing plan to inherit context. Once you have a plan, use `/plan revise <feedback>` to revise it with that context.
+
 ```text
 /plan status
 /plan revise goal: switch pagination to the server; constraint: don't change API paths

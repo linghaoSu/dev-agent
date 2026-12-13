@@ -195,7 +195,7 @@ export async function handleIssuePlanCommand(input: TaskCreationDeps & {
 
   if (!latest) {
     await writeCommandNote(
-      "### CI Agent 计划审批被拒绝\n\n还没有可审批的 issue plan 制品。请运行 `/plan revise ...` 生成或重新生成计划。",
+      "### CI Agent 计划审批被拒绝\n\n还没有可审批的 issue plan 制品。请运行 `/plan revise --no-inherit-context <你的要求>` 生成首份计划。",
     );
     return recordAction({ status: "ignored", reason: "missing_plan" }, undefined);
   }
@@ -598,7 +598,8 @@ export function formatIssueAssignmentHandoffNote(): string {
     "我不会因为被指派就自动生成计划或开始实现。请在本 issue 下发送明确命令选择下一步：",
     "",
     "- `/plan status`：查看当前计划状态。",
-    "- `/plan revise <你的要求>`：生成或修订 issue plan。",
+    "- `/plan revise --no-inherit-context <你的要求>`：首次生成计划，不继承历史上下文。",
+    "- `/plan revise <修改意见>`：基于已有计划修订。",
     "- `/plan approve`：在计划可审批后批准，并创建实现任务。",
     "",
     "指派本身只发送这条下一步提示，不会启动 runner 任务。",
