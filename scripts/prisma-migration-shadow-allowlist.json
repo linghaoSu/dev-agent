@@ -16,6 +16,12 @@
   "pinnedDefinitions": [
     {
       "kind": "index",
+      "name": "SubstrateActorRun_browserSealUntil_idx",
+      "definition": "CREATE INDEX \"SubstrateActorRun_browserSealUntil_idx\" ON public.\"SubstrateActorRun\" USING btree (\"browserSealUntil\") WHERE (\"browserSealUntil\" IS NOT NULL)",
+      "migration": "20261213215500_substrate_browser_seal"
+    },
+    {
+      "kind": "index",
       "name": "AxBrowserSessionBinding_one_open_request",
       "definition": "CREATE UNIQUE INDEX \"AxBrowserSessionBinding_one_open_request\" ON public.\"AxBrowserSessionBinding\" USING btree (\"taskId\", generation) WHERE (\"closedAt\" IS NULL)",
       "migration": "20261205040000_ax_browser_session_binding"
