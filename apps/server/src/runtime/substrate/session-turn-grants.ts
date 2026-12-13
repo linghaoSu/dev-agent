@@ -62,7 +62,7 @@ export class SessionTurnGrants {
   private readonly db: Pick<PrismaClient, "$transaction">;
   constructor(db: Pick<PrismaClient, "$transaction">) { this.db = db; }
 
-  async reserve(pin: SessionTurnApproval, signal: AbortSignal): Promise<boolean> {
+  async reserve(pin: SessionTurnApproval, signal: AbortSignal, replaceUnboundId?: string): Promise<boolean> {
     const { confirmBefore, ...input } = pin;
     const parsed = approval.safeParse(input);
     if (!parsed.success || signal.aborted || !(confirmBefore > Date.now())) return false;
@@ -71,8 +71,13 @@ export class SessionTurnGrants {
       const live = await lock(tx, binding);
       if (!live || signal.aborted || !(confirmBefore > Date.now())) return false;
       const { previous } = live;
-      if (previous && ("spent" in previous ? previous.spent === input.approvalId :
-          previous.approvalId === input.approvalId || isDeepStrictEqual(previous.binding, binding))) return false;
+      if (previous && "spent" in previous) {
+        if (previous.spent === input.approvalId) return false;
+      } else if (previous) {
+        if (previous.approvalId === input.approvalId) return false;
+        if (isDeepStrictEqual(previous.binding, binding) &&
+            (previous.note || previous.approvalId !== replaceUnboundId)) return false;
+      }
       await save(tx, parsed.data);
       signal.throwIfAborted();
       return true;
@@ -95,11 +100,16 @@ export class SessionTurnGrants {
     });
   }
 
-  async clear(sessionId: string, approvalId: string) {
+  abandon(sessionId: string, approvalId: string) {
+    return this.clear(sessionId, approvalId, true);
+  }
+
+  async clear(sessionId: string, approvalId: string, unboundOnly = false) {
     if (!uuid.safeParse(sessionId).success || !uuid.safeParse(approvalId).success) return false;
     return this.db.$transaction(async tx => (await tx.$executeRaw`
       UPDATE "SubstrateSessionModel" SET "turnGrant" = jsonb_build_object('spent', ${approvalId}::text)
-      WHERE "sessionId" = ${sessionId} AND "turnGrant"->>'approvalId' = ${approvalId}`) === 1);
+      WHERE "sessionId" = ${sessionId} AND "turnGrant"->>'approvalId' = ${approvalId}
+        AND (NOT ${unboundOnly} OR "turnGrant"->'note' IS NULL)`) === 1);
   }
 }
 

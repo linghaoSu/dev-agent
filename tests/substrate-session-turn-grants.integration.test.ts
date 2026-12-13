@@ -81,6 +81,7 @@ integration("Private turn reservation for a live Substrate Session", () => {
     const bound = await Promise.all([store.bind(binding, approvalId, note, signal), peer.bind(binding, approvalId, competing, signal)]);
     expect(bound.filter(Boolean)).toEqual([{ threadId, turnId, digest }]);
     const winner = bound[0] ? note : competing;
+    expect(await store.abandon(binding.sessionId, approvalId)).toBe(false);
     expect(await peer.bind(binding, approvalId, winner, signal)).toEqual({ threadId, turnId, digest });
     expect(await store.bind(binding, approvalId, { ...winner, noteDigest: "e".repeat(64) }, signal)).toBeUndefined();
     const model = await models.active({ uid: binding.actorUid, name: "fixture", atespace: "test" });
@@ -101,13 +102,27 @@ integration("Private turn reservation for a live Substrate Session", () => {
     expect(await store.reserve(invalid, signal)).toBe(false);
     expect(await store.reserve(pin, signal)).toBe(true);
     expect(await peer.bind(binding, approvalId, note, AbortSignal.abort())).toBeUndefined();
-    expect(await peer.clear(binding.sessionId, approvalId)).toBe(true);
+    expect(await peer.abandon(binding.sessionId, approvalId)).toBe(true);
     expect(await store.reserve(pin, signal)).toBe(false);
     expect(await store.bind(binding, approvalId, note, signal)).toBeUndefined();
     const next = { ...pin, approvalId: randomUUID() };
     expect(await store.reserve(next, signal)).toBe(true);
     expect(await peer.clear(binding.sessionId, approvalId)).toBe(false);
     expect(await peer.bind(binding, next.approvalId, note, signal)).toMatchObject({ digest: pin.digest });
+  });
+
+  it("can rotate a lost approval once, but never replace an already-bound note", async () => {
+    const { pin, store, peer } = await fixture();
+    const { binding, approvalId } = pin;
+    const changed = { ...pin, approvalId: randomUUID() };
+    expect(await store.reserve(pin, signal)).toBe(true);
+    expect(await peer.reserve(changed, signal, randomUUID())).toBe(false);
+    expect(await peer.reserve(changed, signal, approvalId)).toBe(true);
+    expect(await store.abandon(binding.sessionId, approvalId)).toBe(false);
+    expect(await store.bind(binding, approvalId, note, signal)).toBeUndefined();
+    expect(await store.bind(binding, changed.approvalId, note, signal)).toMatchObject({ turnId: pin.turnId });
+    expect(await peer.reserve({ ...pin, approvalId: randomUUID() }, signal, changed.approvalId)).toBe(false);
+    expect(await store.bind(binding, changed.approvalId, note, signal)).toMatchObject({ turnId: pin.turnId });
   });
 
   it.each([

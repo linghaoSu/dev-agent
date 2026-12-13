@@ -31,7 +31,9 @@ interface SelectionDependencies {
   read(signal: AbortSignal, expectedTurnId?: string): Promise<Selection | undefined>;
   redact(text: string): string;
   /** Atomically recheck the live scope and deadline. Never store message text. */
-  reserve(pin: SessionTurnApproval, signal: AbortSignal): Promise<boolean>;
+  reserve(pin: SessionTurnApproval, signal: AbortSignal, replaceUnboundId?: string): Promise<boolean>;
+  /** Drop this exact reservation if no canonical note has claimed it. */
+  abandon(sessionId: string, approvalId: string): Promise<boolean>;
 }
 
 export function sessionTurnDigest(turn: Selection) {
@@ -44,6 +46,13 @@ export function sessionTurnDigest(turn: Selection) {
 export function createSessionTurnSelection(deps: SelectionDependencies) {
   let pending = false;
   let selected: { nonce: string; pin: SessionTurnApproval } | undefined;
+
+  let granted: Pick<SessionTurnApproval, "binding" | "approvalId"> | undefined;
+  deps.lifetime.addEventListener("abort", () => {
+    selected = undefined;
+    if (granted) void deps.abandon(granted.binding.sessionId, granted.approvalId).catch(() => {});
+    granted = undefined;
+  }, { once: true });
 
   async function authorized(signal: AbortSignal) {
     signal.throwIfAborted();
@@ -96,8 +105,26 @@ export function createSessionTurnSelection(deps: SelectionDependencies) {
         const projection = await project(signal, before);
         if (!projection || projection.turnId !== before.turnId || projection.threadId !== before.threadId ||
             projection.digest !== before.digest || signal.aborted || before.confirmBefore <= Date.now()) return;
-        if (await deps.reserve(structuredClone(before), signal) && isDeepStrictEqual(projection.binding, await authorized(signal)) &&
-            !signal.aborted && before.confirmBefore > Date.now()) return before.approvalId;
+        // Also withdraw on an ambiguous commit response. The exact UUID can
+        // only release this attachment's unbound reservation.
+        let withdraw = true;
+        try {
+          // A browser may miss the previous confirmation on this attachment.
+          // Only an explicit new preview, confirmation and fresh scope check
+          // can replace that exact unclaimed UUID.
+          const replace = granted && isDeepStrictEqual(granted.binding, before.binding) ? granted.approvalId : undefined;
+          if (!await deps.reserve(structuredClone(before), signal, replace)) {
+            withdraw = false;
+            return;
+          }
+          if (!isDeepStrictEqual(projection.binding, await authorized(signal)) || signal.aborted ||
+              before.confirmBefore <= Date.now()) return;
+          granted = { binding: before.binding, approvalId: before.approvalId };
+          withdraw = false;
+          return before.approvalId;
+        } finally {
+          if (withdraw) await deps.abandon(before.binding.sessionId, before.approvalId);
+        }
       } catch { return; }
       finally { pending = false; }
     },
