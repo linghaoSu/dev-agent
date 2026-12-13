@@ -14,7 +14,11 @@ For task failures, open the task’s run history and choose **Export redacted lo
 
 Every review, fix, or plan the bot has run is a task. From a project profile, select **查看项目任务** to open its queue. The status totals and the Issue and Merge Request groups follow the selected project. The queue shows the project above the status filters. Select **查看全部项目** next to its name to return to the full queue while keeping your status filter and selected task.
 
-Use the star in the project list or project header to add or remove a project from your personal stars. The main task queue opens in **星标项目** (Starred projects) when starred projects have tasks. If the initial starred queue is empty, it opens **全部项目** (All projects). You can choose either scope at any time. An explicit scope or status filter stays active when it has no matches. Totals follow the selected scope. A direct task link can open any task that you have permission to read.
+Use the star in the project list or project header to add or remove a project from your personal stars. The main task queue opens in **星标项目** (Starred projects) when starred projects have tasks. If the initial starred queue is empty, it opens **全部项目** (All projects). Totals follow the selected scope.
+
+Open a task link from GitLab or the console to locate a task you can read. The queue uses Starred projects if you starred its project and All projects otherwise. Links that specify a project or All projects keep that scope. A status filter can hide the matching row.
+
+Switching between Starred projects and All projects keeps the current task and its open tab, even when the new list has no matching row. Use Back or Forward to revisit your choice.
 
 - The queue header shows the number of loaded objects and the total matching runs. Select a status to find matching runs, even when an object has newer runs with a different status.
 - Click an object row to reveal its runs or to collapse them again. The columns show the object, its MR or Issue identifier, the matching run count, and the latest matching activity. Select a run to view its technical details.
