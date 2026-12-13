@@ -23,9 +23,7 @@ function missingGitLabEvidence(error: unknown): undefined {
 
 export async function queueSubstratePublicMrQuestion(input: Pick<GitLabWebhookRouteDeps,
   "config" | "store" | "gitlabClient" | "userAuth" | "gitlabUserClientFactory" | "launchGate" | "queue" | "statusReporter"> & {
-  turns?: Pick<NativeTurnPort, "bind"> & {
-    source(approvalId: string, gitlabUserId: number): { taskId: string; sessionId: string } | undefined;
-  };
+  turns?: Pick<NativeTurnPort, "bind" | "source">;
   payload: GitLabWebhookPayload;
   command: Extract<SlashCommand, { kind: "ask" }>;
   webhookAuthenticated: boolean;

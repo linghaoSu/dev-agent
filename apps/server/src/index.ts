@@ -43,6 +43,7 @@ import { createAgentRunner } from "./runner-backend.ts";
 import { prepareDockerRetainedExecAssembly } from "./runtime/docker/retained-exec-assembly.ts";
 import { startServer } from "./startup.ts";
 import { createLanedTaskQueue, createTaskQueue } from "./task-queue.ts";
+import { secretIntegrationValues } from "./integration-params.ts";
 import { createWorkerForQueue } from "./worker.ts";
 import { createDockerCredentialProbeOwner, createDockerDisposableCredentialOwner, createDockerSessionCredentialOwner, reconcileDockerCredentialReservations } from "./runtime/docker/credential-reservation.ts";
 import { WorkspaceProvider } from "./workspace.ts";
@@ -174,6 +175,8 @@ const substrateRuntime = substrateActorCleanupConfigFile
   ? await import("./runtime/substrate/review-runtime.ts").then(({ loadSubstrateRuntime }) => loadSubstrateRuntime({
     configFile: substrateActorCleanupConfigFile, db: prisma, store, gitlab: gitlabClient, gitlabBaseUrl: config.gitlabUrl,
     issuer: config.substrateActorJwtIssuer,
+    enableLiveAnswers: Boolean(userAuth.enabled && config.credentialsRoot && config.gitlabToken &&
+      !Object.keys(config.integrationParams ?? {}).length),
     hoverProtocol: moduleNativeHoverProtocol,
     ...(goHoverNetwork ? { goHoverNetwork } : {}),
     onCleanupError: runId => deferredLogger.warn({ runId }, "Substrate Actor cleanup remains pending"),
@@ -355,6 +358,19 @@ const privateReviewQuestions = await modulePrivateReviewQuestions({
   userAuth,
   gitlab: modulePorts.gitlab,
 });
+const workerCredentials = workerCredentialHooks(credentialGateDeps);
+const nativeAnswers = substrateRuntime?.liveAnswers;
+if (nativeAnswers && (!privateReviewQuestions.register || !substrateRuntime?.interactive || !substrateRuntime.dispatcher)) {
+  throw new Error("Approved terminal answers require a Session, review dispatcher and evidence intake");
+}
+const answerPorts = nativeAnswers
+  ? (await import("./runtime/substrate/live-answer-wiring.ts")).liveAnswerPorts(nativeAnswers, {
+    store, userAuth, gitlab: gitlabClient,
+    gitlabForUser: token => new GitLabClient({ baseUrl: config.gitlabUrl, token, authType: "bearer" }),
+    gate: workerCredentials.credentialScopeGate,
+    resolveCredentialAttribution: workerCredentials.resolveCredentialAttribution,
+    secrets: [config.gitlabToken, config.providerProxyToken, ...secretIntegrationValues(config.integrationParams)],
+  }) : undefined;
 const dockerLiveQuestion = config.runnerBackend === "docker" && !config.serverEgressProxy && reporter && userAuth.enabled
   ? createDockerLiveQuestionWorker({ db: prisma, store, config, sessions, userAuth,
     resolveCredentialAttribution: createCredentialAttributionResolver(credentialGateDeps) }) : undefined;
@@ -365,6 +381,7 @@ if (substrateRuntime?.interactive) {
 const worker = createWorkerForQueue({
   substrateReview: substrateRuntime?.dispatcher,
   dockerLiveQuestion,
+  nativeTurnDispatch: answerPorts?.nativeTurnDispatch,
   ownDockerMrWorkspace: createDockerMrWorkspaceFence(prisma),
   ownDockerDisposableCredential: createDockerDisposableCredentialOwner(prisma),
   ...(privateReviewQuestions.worker ? { privateQuestions: privateReviewQuestions.worker } : {}),
@@ -380,7 +397,7 @@ const worker = createWorkerForQueue({
   queue,
   plannotatorProxy,
   userAuth: workerUserAuth,
-  ...workerCredentialHooks(credentialGateDeps),
+  ...workerCredentials,
   credentialDelivery,
   // phase2 2.8 N7b: issuance picks its delivery by the credential's method (Copilot, custom gateway), as the sessions' does.
   credentialDeliveries,
@@ -415,6 +432,7 @@ const app = await createServerApp({
   ...(reviewIntake?.frames && { nativePreviewFrames: (task: Task) =>
     previewOriginFor?.(task) === "http://127.0.0.1:4173" ? reviewIntake.frames : undefined }),
   dockerLiveQuestionWorker: Boolean(dockerLiveQuestion),
+  nativeTurnAnswers: answerPorts?.nativeTurnAnswers,
   ...(privateReviewQuestions.worker ? { privateReviewQuestions: {
     questions: privateReviewQuestions.questions,
     docker: privateReviewQuestions.docker,

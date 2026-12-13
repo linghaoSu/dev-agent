@@ -55,6 +55,7 @@ import { registerCredentialRoutes } from "./http/credentials.ts";
 import { createSystemCredentialRouting } from "./http/system-credential-routing.ts";
 import { developerOAuthExpiry, DEVELOPER_ACCESS, createRouteAccess } from "./http/route-access.ts";
 import type { SubstrateReviewScope } from "./runtime/substrate/review-dispatch.ts";
+import type { NativeTurnPort } from "./runtime/substrate/session-turn-attachment.ts";
 import { registerGitLabWebhookRoute } from "./http/gitlab-webhook.ts";
 import { registerTaskListRoutes } from "./http/task-list.ts";
 import { createModuleConsole } from "./http/module-console.ts";
@@ -97,6 +98,7 @@ export interface ServerAppDependencies {
   queue: TaskQueueAdapter;
   runner: AgentRunner;
   dockerLiveQuestionWorker?: boolean;
+  nativeTurnAnswers?: Pick<NativeTurnPort, "bind" | "source">;
   nativeWorkers?: import("./runtime/substrate/worker-pool.ts").NativeWorkers;
   /** Trusted read-only publisher port. Omit until the backend supplies task-bound frames. */
   playwrightPreviewFrames?: PlaywrightPreviewFrameSource;
@@ -245,7 +247,7 @@ export async function createServerApp({
   store,
   queue,
   runner,
-  dockerLiveQuestionWorker,
+  dockerLiveQuestionWorker, nativeTurnAnswers,
   dockerCredentialProbeOwner,
   nativeWorkers,
   playwrightPreviewFrames: suppliedPlaywrightPreviewFrames,
@@ -391,7 +393,7 @@ export async function createServerApp({
   const lifecycleHooks = moduleLifecycleHooks({ store, config, tasks: () => modulePorts.tasks });
   registerGitLabWebhookRoute(fastify, {
     config, store, queue, runner, gitlabClient, statusReporter, skillResolver, sessions, autoFixDecider, launchGate,
-    userAuth, gitlabUserClientFactory, dockerLiveQuestionWorker, nativeReviewScope,
+    userAuth, gitlabUserClientFactory, dockerLiveQuestionWorker, nativeTurnAnswers, nativeReviewScope,
     revokeProxyTaskTokens: REVOKE_PROXY_TASK_TOKENS, onLifecycleClosed: lifecycleClosedDispatcher(lifecycleHooks),
     onHeadMoved: headMovedDispatcher(lifecycleHooks), onMerged: mergedDispatcher(lifecycleHooks),
   });
