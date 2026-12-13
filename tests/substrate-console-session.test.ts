@@ -6,7 +6,7 @@ import { createServerApp } from "../apps/server/src/app.ts";
 import type { AppConfig } from "../apps/server/src/config.ts";
 import { GitLabUserAuth, type AuthenticatedGitLabUser } from "../apps/server/src/http/gitlab-user-auth.ts";
 import { createEnforceServerApp } from "./helpers/enforce-app.ts";
-import { SessionManager } from "../apps/server/src/session.ts";
+import { SessionManager, type SubstrateInteractiveSessions } from "../apps/server/src/session.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
 import { createSecretRedactor } from "../packages/shared/src/index.ts";
@@ -41,7 +41,7 @@ function deferred<T>() {
   const promise = new Promise<T>(done => { resolve = done; });
   return { promise, resolve };
 }
-async function fixture(overrides: Partial<AppConfig> = {}) {
+async function fixture(overrides: Partial<AppConfig> = {}, attachTurn?: SubstrateInteractiveSessions["attachTurn"]) {
   const receipts = new Set<string>();
   const consumeAxMrSessionNote = vi.fn(async (projectId: number, iid: number, noteId: number) => {
     const key = JSON.stringify([projectId, iid, noteId]);
@@ -62,7 +62,7 @@ async function fixture(overrides: Partial<AppConfig> = {}) {
   const start = vi.fn(async () => ({ process, redactor: createSecretRedactor([]) }));
   const sessions = new SessionManager(store, cfg, runner);
   sessions.installSubstrateSessions({
-      acceptsProject: id => id === 123, start, close: vi.fn(async () => {}),
+      acceptsProject: id => id === 123, start, attachTurn, close: vi.fn(async () => {}),
   });
   const userAuth = new GitLabUserAuth(cfg, store);
   let signedIn: AuthenticatedGitLabUser | undefined = user();
@@ -102,6 +102,87 @@ async function fixture(overrides: Partial<AppConfig> = {}) {
 }
 
 describe("Substrate task console and GitLab Session alias", () => {
+  it("keeps v2 selection scoped to a signed-in browser owner and the returned nonce", async () => {
+    const terminal = new Socket(), cli = new Socket(), legacy = new Socket(), other = new Socket();
+    const options = { terminalProtocol: "ci-agent-terminal.v2" as const, browserOAuth: true };
+    const preview = { text: "synthetic question", answer: "synthetic answer" };
+    type Factory = NonNullable<SubstrateInteractiveSessions["attachTurn"]>;
+    const confirm = vi.fn(async (_nonce: string) => "approval");
+    const attach = vi.fn<Factory>(source => ({
+      async select() {
+        if (await source.authorizeOwner(source.lifetime)) {
+          return { turnId: "nonce", preview: { ...preview, internal: "never send" }, threadId: "never send" };
+        }
+      },
+      confirm,
+    }));
+    const f = await fixture({ webhookSecret: "synthetic-webhook" }, attach);
+    try {
+      expect((await f.post("open")).statusCode).toBe(200);
+      await f.sessions.attach(f.task.id, user(2, "bob"), other, options);
+      await f.sessions.attach(f.task.id, user(), cli, { terminalProtocol: options.terminalProtocol });
+      await f.sessions.attach(f.task.id, user(), legacy, { terminalProtocol: "ci-agent-terminal.v1", browserOAuth: true });
+      expect(attach).not.toHaveBeenCalled();
+      await f.sessions.attach(f.task.id, user(), terminal, options);
+      expect(attach).toHaveBeenCalledTimes(1);
+      expect(terminal.send).toHaveBeenCalledWith(JSON.stringify({ type: "ready", selectCompletedTurn: true, confirmCompletedTurn: true }));
+      const select = () => terminal.emit("message", JSON.stringify({ type: "select-completed-turn" }));
+      const echo = (turnId: string) => terminal.emit("message", JSON.stringify({ type: "confirm-completed-turn", turnId }));
+      select();
+      await vi.waitFor(() => expect(terminal.send).toHaveBeenLastCalledWith(JSON.stringify({ type: "completed-turn", turnId: "nonce", preview })));
+      echo("forged-turn-id");
+      expect(confirm).not.toHaveBeenCalled();
+      echo("nonce");
+      await vi.waitFor(() => expect(terminal.send).toHaveBeenLastCalledWith(JSON.stringify({ type: "confirmed-completed-turn", approvalId: "approval" })));
+      echo("nonce");
+      expect(confirm).toHaveBeenCalledTimes(1);
+      f.access.mockResolvedValue(false);
+      select();
+      await vi.waitFor(() => expect(terminal.send).toHaveBeenLastCalledWith(JSON.stringify({ type: "completed-turn", turnId: null })));
+      for (const socket of [legacy, cli]) expect(socket.send.mock.calls).toEqual([[JSON.stringify({ type: "ready" })]]);
+      expect(f.process.write).not.toHaveBeenCalled();
+      terminal.emit("close");
+      expect(attach.mock.calls[0]![0].lifetime.aborted).toBe(true);
+    } finally { await f.sessions.close(f.task.id); await f.app.close(); }
+  });
+
+  it("does not advertise without an authenticated runtime or forward forged selection data as input", async () => {
+    const f = await fixture({ webhookSecret: "synthetic-webhook" }, () => undefined);
+    const socket = new Socket();
+    try {
+      expect((await f.post("open")).statusCode).toBe(200);
+      await f.sessions.attach(f.task.id, user(), socket, { terminalProtocol: "ci-agent-terminal.v2", browserOAuth: true });
+      expect(socket.send.mock.calls).toEqual([[JSON.stringify({ type: "ready" })]]);
+      socket.emit("message", JSON.stringify({ type: "select-completed-turn", data: "forged" }));
+      expect(socket.close).toHaveBeenCalledWith(1002, "Invalid terminal input packet");
+      expect(f.process.write).not.toHaveBeenCalled();
+    } finally { await f.sessions.close(f.task.id); await f.app.close(); }
+  });
+
+  it.each(["close", "transportError"])("discards a pending preview on %s", async event => {
+    const socket = new Socket();
+    const pending = deferred<{ turnId: string; preview: { text: string; answer: string } }>();
+    let lifetime: AbortSignal | undefined;
+    const select = vi.fn(() => pending.promise);
+    const f = await fixture({ webhookSecret: "synthetic-webhook" }, input => {
+      lifetime = input.lifetime;
+      return { select, confirm: async () => undefined };
+    });
+    try {
+      expect((await f.post("open")).statusCode).toBe(200);
+      await f.sessions.attach(f.task.id, user(), socket, { terminalProtocol: "ci-agent-terminal.v2", browserOAuth: true });
+      socket.emit("message", JSON.stringify({ type: "select-completed-turn" }));
+      expect(select).toHaveBeenCalledOnce();
+      if (event === "close") socket.emit(event);
+      else f.process.emit(event);
+      expect(lifetime?.aborted).toBe(true);
+      pending.resolve({ turnId: "nonce", preview: { text: "late", answer: "late" } });
+      await pending.promise;
+      expect(socket.send).toHaveBeenCalledTimes(1);
+      expect(f.process.write).not.toHaveBeenCalled();
+    } finally { await f.sessions.close(f.task.id); await f.app.close(); }
+  });
+
   it("keeps only owned native terminal sockets alive without writing input or delaying the warning", async () => {
     const f = await fixture({ runnerBackend: "docker", webhookSecret: "synthetic-webhook" });
     const signedIn = user();
