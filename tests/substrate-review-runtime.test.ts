@@ -120,6 +120,16 @@ describe("Substrate review runtime composition", () => {
       capabilityKeyFile: "/run/secrets/session-key", images: { session: pin("session", "d"), checkout: pin("checkout", "b") },
     };
     expect(parseSubstrateDeploymentConfig({ ...cleanup, review: oauth, session }).session).toEqual(session);
+    const turnSelection = { sessionImage: session.images.session };
+    const checked = { ...oauth, privateQuestion: { codexImage: oauth.images.codex } };
+    const parseSelection = (selection: unknown, review = checked) =>
+      parseSubstrateDeploymentConfig({ ...cleanup, review, session: { ...session, turnSelection: selection } });
+    expect(parseSelection(turnSelection).session?.turnSelection).toEqual(turnSelection);
+    expect(() => parseSubstrateDeploymentConfig({ ...cleanup, review: oauth, session: { ...session, turnSelection } }))
+      .toThrow("verified active Session");
+    expect(() => parseSelection({ sessionImage: pin("session", "e") })).toThrow();
+    expect(() => parseSelection({ sessionImage: pin("other", "d") })).toThrow();
+    expect(() => parseSelection({ ...turnSelection, enabled: true })).toThrow();
     const dependencyScan = { project: review.project, workerSelector: review.workerSelector, resources: review.resources,
       scanOrigin: "https://scan.example.invalid", image: pin("scan", "e"), gitlabReadCredentialUri: review.gitlabCredentialUri };
     expect(parseSubstrateDeploymentConfig({ ...cleanup, review: oauth, session, dependencyScan }))

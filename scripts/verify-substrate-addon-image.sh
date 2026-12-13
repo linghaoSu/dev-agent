@@ -6,18 +6,25 @@ if [[ "${1:-}" == --private-question ]]; then
   private_question=true
   shift
 fi
+session_turn=false
+if [[ "${1:-}" == --session-turn ]]; then
+  [[ "$private_question" == false ]]
+  session_turn=true
+  shift
+fi
 schema_only=false
 if [[ "${1:-}" == --schema-only ]]; then
-  [[ "$private_question" == false ]]
+  [[ "$private_question" == false && "$session_turn" == false ]]
   schema_only=true
   shift
 fi
 if (( $# != 7 && $# != 9 )); then
-  printf 'Usage: %s [--schema-only | --private-question] RECEIPT COMPONENT RELEASE_TAG RELEASE_COMMIT RECIPE_COMMIT IMAGE_VERSION APPROVED_IMAGE [APPROVED_CODEX_BASE APPROVED_CODEX_BASE_RECIPE]\n' "$0" >&2
+  printf 'Usage: %s [--schema-only | --private-question | --session-turn] RECEIPT COMPONENT RELEASE_TAG RELEASE_COMMIT RECIPE_COMMIT IMAGE_VERSION APPROVED_IMAGE [APPROVED_CODEX_BASE APPROVED_CODEX_BASE_RECIPE]\n' "$0" >&2
   exit 2
 fi
 receipt=$1 component=$2 release_tag=$3 release_commit=$4 recipe_commit=$5 image_version=$6 approved_image=$7
 if [[ "$private_question" == true ]]; then [[ "$component" == codex ]]; fi
+if [[ "$session_turn" == true ]]; then [[ "$component" == codex-session ]]; fi
 base_image=${8:-} base_recipe=${9:-}
 if [[ "$component" != codex-session ]]; then (( $# == 7 )); fi
 repo=linghaoSu/dev-agent
@@ -66,6 +73,9 @@ if [[ "$schema_only" == false ]]; then
     [[ "$(docker image inspect --format '{{ index .Config.Labels "io.dev-agent.claude-cli.version" }}' "$approved_image")" == "$image_version" ]]
   fi
   if [[ "$component" == codex-session ]]; then
+    if [[ "$session_turn" == true ]]; then
+      [[ "$(docker image inspect --format '{{ index .Config.Labels "io.dev-agent.substrate.session-turn" }}' "$approved_image")" == v1 ]]
+    fi
     source "$(dirname "${BASH_SOURCE[0]}")/substrate-codex-base.sh"
     verify_substrate_codex_base "$base_image" "$base_recipe" "$image_version" --config "$config"
     [[ "$(docker image inspect --format '{{ index .Config.Labels "io.dev-agent.substrate.codex-base" }}' "$approved_image")" == "$base_image" ]]

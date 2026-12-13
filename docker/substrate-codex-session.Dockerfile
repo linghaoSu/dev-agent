@@ -12,4 +12,6 @@ COPY packages/runner/src/substrate/codex-session-census.ts \
 COPY packages/runner/src/agents/codex-completed-turn.ts /opt/ci-agent/agents/
 # Verify the observer loads in the same plain Node runtime as the terminal peer.
 RUN ["/usr/local/bin/node", "--input-type=module", "-e", "await import('/opt/ci-agent/session/codex-session-observer.ts')"]
+RUN ["/usr/local/bin/node", "--input-type=module", "-e", "await import('/opt/ci-agent/session/session-ingress.mjs'); await import('/opt/ci-agent/session/turn-channel.mjs')"]
+LABEL io.dev-agent.substrate.session-turn=v1
 ENTRYPOINT ["/usr/local/bin/node", "/opt/ci-agent/session/actor-runner.mjs"]
