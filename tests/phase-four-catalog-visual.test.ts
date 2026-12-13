@@ -624,6 +624,19 @@ it.skipIf(!chrome || !visual)("captures the connected project directory, onboard
             : width === 390 && (name.includes("limit") || name.includes("retry")) ? { check: retryFitsNarrow }
             : name.includes("search") ? { check: rowsFit } : {}),
         });
+        if (name === "group-model-desktop" || name === "group-credential-desktop") {
+          const credential = name === "group-credential-desktop";
+          await captureConsoleVisual(profile, origin, area, `${name}-light.png`, undefined, {
+            width, height, check: `(async () => {
+              document.querySelector('.topbar button[aria-label="切换到浅色主题"]').click();
+              await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+              await Promise.allSettled(document.getAnimations().filter(a => a instanceof CSSTransition).map(a => a.finished));
+              if (document.documentElement.dataset.theme !== "light" ||
+                  document.querySelectorAll(".group-editor[open]").length !== 1) return "Missing single light editor";
+              return ${groupFits(false, credential)};
+            })()`,
+          });
+        }
         if (name.startsWith("connect-default-")) expect(candidateReads).toBe(0);
         if (name.startsWith("group-")) expect(writes).toEqual(name === "group-edit" ? [{
           method: "PATCH", path: "/api/preferences/group/" + encoded,

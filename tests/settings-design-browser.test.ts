@@ -15,6 +15,10 @@ const chrome = process.env.WEBTTY_TEST_CHROMIUM;
 // towards the Phase 4 product comparisons, or exercise any real app endpoint.
 const frames = [
   ["project", "page=project", "#row-agent"],
+  ["project-codex", "page=project&open=route-codex", "#route-codex"],
+  ["project-review", "page=project&open=mode", "#field-mode .chip"],
+  ["group-collapsed", "page=group", "#row-agent"],
+  ["group-route", "page=group&open=route-claude", "#route-claude"],
   ["prompt", "page=project&open=prompt", "#prompt-text"],
   ["profile", "page=project&open=profile", "#budget"],
   ["project-route", "page=project&open=route-claude", "#route-claude"],
@@ -23,11 +27,14 @@ const frames = [
   ["ignore", "page=project&open=ignore", "#pattern-0"],
   ["skills", "page=group&open=skills&case=version", "#slot-skill"],
   ["slot-matrix", "page=project&jump=skills", "#row-binding-review"],
+  ["skill-picker", "page=project&open=skills&slot=fix&skill=ui-lab:components", "#slot-skill"],
   ["extra", "page=project&open=skills&slot=extra", "#package-picker"],
   ["directory", "page=directory&open=search", "#repo"],
+  ["directory-projects", "page=directory", "#scope-query"],
   ["system", "page=system", "#section-runners table"],
   ["worker", "page=system&jump=workers&detail=node-0", "button[data-action='stop:0']"],
   ["routes", "page=system&open=route-codex", "#route-codex"],
+  ["routes-claude", "page=system&open=route-claude", "#route-claude"],
   ["clear", "page=system&open=clear", "#modal[open]"],
   ["version", "page=system&jump=version&case=conflict", "#section-version button"],
   ["recording", "page=recording", "#shot"],
@@ -41,11 +48,13 @@ const variants = [
   ["readonly", "page=system&role=viewer", "#row-agent"],
   ["mapping", "page=system&open=mapping", "#mapping-0"],
   ["audit", "page=system&jump=registry", "#section-registry table"],
+  ["variables", "page=system&open=variables", "#field-variables"],
   ["admin-review", "page=system&open=scope-review", "#admin-id"],
   ["injection", "page=group&open=skills&case=injection", "#trigger"],
   ["error", "page=group&open=mode&case=error", "#field-error"],
   ["busy", "page=project&open=prompt&case=saving", "#prompt-text:disabled"],
   ["unselected", "page=directory&case=empty", "#section-directory .empty"],
+  ["directory-bound", "page=directory&kind=group&bound=yes", "#scope-query"],
   ["video", "page=recording&case=video", "#video-time"],
   ["unavailable", "page=recording&case=missing", "main .empty"],
   ["slot-readonly", "page=group&open=skills&role=viewer", "#package-picker:disabled"],
@@ -134,6 +143,17 @@ const interactions = String.raw`
   require($("#route-codex").value==="studio-code" && $("#field-error").textContent.includes("未解绑"), "partial clear");
   reset({page:"system",case:"stale",detail:"node-0"});
   require(!byAction("stop:0"), "stale snapshot");
+  reset({page:"directory"});
+  require(!s.scanning && !model.scanned && byAction("scope:unnamed"), "directory must not start a scan");
+  $("#bound-only").click();
+  click("kind:群组");
+  require(byAction("scope:group") && !byAction("scope:child") && !byAction("scope:project"), "bound groups only");
+  click("scan");
+  require(s.scanning && !byAction("scan"), "one active scan");
+  click("stopScan");
+  require(!s.scanning && model.scanned && byAction("scan").textContent==="重新扫描已接入", "restart, no resume");
+  click("scan");
+  require(s.scanning && byAction("stopScan"), "fresh scan");
   reset({page:"recording",open:"overview"});
   click("locate");
   require(document.activeElement===$("#shot"), "located screenshot");

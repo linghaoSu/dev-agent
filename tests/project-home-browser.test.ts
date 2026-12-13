@@ -618,18 +618,19 @@ try {
         targets.some(id => !document.getElementById(id))) throw new Error("Project navigation does not match available sections");
     if (fromBookmark && !rail.querySelector('[aria-current="location"][aria-controls="ignore-rules"]'))
       throw new Error("Bookmark did not locate ignore rules");
-    if (!fromBookmark) {
-      const pane = document.querySelector(".view-scroll");
-      pane.scrollTop = 0;
+    const captureThemes = async section => {
+      if (fromBookmark) return;
       for (const theme of ["light", "dark"]) {
         if (document.documentElement.dataset.theme !== theme)
           document.querySelector(".topbar [aria-label='切换到" + (theme === "dark" ? "深色" : "浅色") + "主题']").click();
         await waitFor(() => document.documentElement.dataset.theme === theme, "Project theme did not switch");
         await new Promise(requestAnimationFrame);
         await Promise.allSettled(document.getAnimations().filter(a => a instanceof CSSTransition).map(a => a.finished));
-        await capture("project-settings-" + theme);
+        await capture("project-" + section + "-" + theme);
       }
-    }
+    };
+    if (!fromBookmark) document.querySelector(".view-scroll").scrollTop = 0;
+    await captureThemes("settings");
     row("默认 Agent").click();
     await waitFor(() => editor("default-agent"), "Default agent not editable");
     const credentials = () => document.querySelector('[aria-label="项目凭证"]');
@@ -647,6 +648,7 @@ try {
     await waitFor(() => route("codex") && !editor("default-agent"), "Credential editor did not replace preference editor");
     if (document.activeElement !== route("codex") || credentials().querySelectorAll("select").length !== 1)
       throw new Error("Expected focus on a single credential control");
+    await captureThemes("credential");
     const unbind = credentials().querySelector('[data-testid="unbind-codex"]');
     if (!unbind) throw new Error("Current user's binding should be removable");
     unbind.click();
@@ -714,6 +716,7 @@ try {
       throw new Error("Review switch did not receive independent focus");
     const stats = review().querySelector(".group-review-usage");
     if (stats.open || review().textContent.includes("收起本项")) throw new Error("Usage is not a compact disclosure");
+    await captureThemes("review");
     stats.querySelector("summary").click();
     await waitFor(() => stats.querySelector("[data-testid=review-view-usage]").checkVisibility(), "Hidden usage details");
     const timing = reviewRow("审查视图生成时机");
@@ -861,13 +864,19 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
       } catch (error) {
         response.writeHead(500).end(String(error));
       }
-    } else if (request.url === "/star-visual/project-settings-dark" || request.url === "/star-visual/project-settings-light") {
+    } else if (/^\/star-visual\/project-(settings|credential|review)-(dark|light)$/.test(request.url ?? "")) {
       try {
         const frame = request.url.split("/").at(-1);
+        const target = frame.includes("credential") ? '[data-testid="runner-credential-codex"]'
+          : frame.includes("review") ? '#review-settings [role="radio"][aria-checked="true"]' : "";
         await captureConsoleVisual(profile, origin, "settings", `${frame}.png`, undefined, {
-          width: 1440, height: 900,
+          width: 1440, height: 900, ...(target ? { scrollTo: target } : {}),
           check: `(() => {
             const rect = selector => document.querySelector(selector).getBoundingClientRect();
+            const target = ${JSON.stringify(target)};
+            if (target && (rect(target).height < 1 || rect(target).top < rect(".topbar").bottom ||
+                rect(target).bottom > innerHeight || document.querySelectorAll(".scope-sections .group-editor[open]").length !== 1))
+              return "Expected one visible project editor";
             const rail = rect(".scope-rail"), action = rect(".scope-switch"), first = rect("#defaults .group-setting-list");
             const inactive = getComputedStyle(document.querySelector(".scope-rail button:not([aria-current]):not(:hover)"));
             const sections = [...document.querySelectorAll(".scope-sections > [id]")].map(el => el.getBoundingClientRect());

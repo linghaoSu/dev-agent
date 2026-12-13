@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
+import { compareSettingsDesktop } from "./settings-desktop-comparison.ts";
 
 const source = "docs/design/phase-four/console.html";
 const expected = "796f7849594d15a3577960ed5b1e1c5de96220c18760f39d310fdc6b4cfb57a9";
@@ -204,6 +205,10 @@ async function collect(socket: WebSocket, reference: URL, root: string, output: 
   }
   await writeFile(join(output, "metrics.json"), JSON.stringify({ source, sha256: expected, cells: cells.slice(0, frames.length) }, null, 2));
   await writeFile(join(output, "groups.json"), JSON.stringify({ source, sha256: expected, cells: cells.slice(frames.length) }, null, 2));
+  await compareSettingsDesktop(root, output, async (before, after, bounds, size) => {
+    const input = [before, after, bounds, size];
+    return evaluate(`(${compare.toString()})(...${JSON.stringify(input)})`);
+  });
 }
 
 export default function setup() {

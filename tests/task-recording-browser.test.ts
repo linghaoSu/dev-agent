@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { expect, it } from "vitest";
 import { captureConsoleVisual, consoleVisualChromeArgs } from "./helpers/console-visual-capture.ts";
+import { componentThemes } from "./helpers/component-theme-capture.ts";
 
 const require = createRequire(import.meta.url);
 const esbuild = createRequire(require.resolve("../apps/web/node_modules/vite/package.json"))("esbuild") as {
@@ -15,6 +16,7 @@ const esbuild = createRequire(require.resolve("../apps/web/node_modules/vite/pac
 const chrome = process.env.WEBTTY_TEST_CHROMIUM;
 
 const fixture = String.raw`
+${componentThemes}
 import { createRoot } from "react-dom/client";
 
 import { TaskDetail } from "./src/components/TaskDetail.tsx";
@@ -37,31 +39,45 @@ async function capture(name, scrollTo) {
   });
   if (!response.ok) throw new Error(await response.text());
 }
-function image(title) {
+// Recreate the two service snapshots as synthetic task files. Only TaskDetail
+// renders the surrounding controls, timeline, resource list and preview.
+function image(synced) {
   const canvas = document.createElement("canvas");
-  canvas.width = 960;
-  canvas.height = 480;
+  canvas.width = 840;
+  canvas.height = 246;
   const ctx = canvas.getContext("2d");
-  ctx.fillStyle = "#f1f5f9";
-  ctx.fillRect(0, 0, 960, 480);
-  ctx.fillStyle = "#243450";
-  ctx.fillRect(0, 0, 960, 70);
-  ctx.font = "24px sans-serif";
-  ctx.fillStyle = "#ffffff";
-  ctx.fillText("Demo  /  Browser verification", 32, 42);
-  ctx.fillStyle = "#243450";
-  ctx.font = "bold 48px sans-serif";
-  ctx.fillText(title, 48, 230);
+  ctx.fillStyle = "#fafafa";
+  ctx.fillRect(0, 0, 840, 246);
+  ctx.fillStyle = "#242936";
+  ctx.fillRect(0, 0, 840, 46);
+  ctx.font = "600 17px system-ui";
+  ctx.fillStyle = "white";
+  ctx.fillText("Studio  /  服务管理", 20, 30);
+  ctx.fillRect(20, 100, 800, 125);
+  ctx.strokeStyle = "#ddd";
+  ctx.strokeRect(20, 100, 800, 125);
+  ctx.fillStyle = "#354051";
+  ctx.font = "21px system-ui";
+  ctx.fillText("服务列表", 22, 84);
+  ctx.font = "17px system-ui";
+  [["名称","状态","实例数"],["web-client",synced?"已同步":"更新中",synced?"2 / 2":"1 / 2"],
+    ["gateway","已同步","3 / 3"]].forEach((row,i) => {
+    if (i) ctx.strokeRect(20, 100 + 41*i, 800, 0);
+    row.forEach((value,j) => {
+      ctx.fillStyle = j===1 && i ? (value==="已同步" ? "#157d49" : "#ad6f11") : "#354051";
+      ctx.fillText(value, [36,342,580][j], 127 + 41*i);
+    });
+  });
   return canvas.toDataURL();
 }
-const first = image("Project overview");
-const last = image("Task details");
+const first = image(false);
+const last = image(true);
 const steps = [
   { operationId: "1", action: "open", videoTimeMs: 0 },
   { operationId: "2", action: "screenshot", screenshotUrl: first, videoTimeMs: 100 },
   { operationId: "3", action: "screenshot", screenshotUrl: last, videoTimeMs: 200 },
   { operationId: "4", action: "click", status: "failed" },
-].map((op, i) => ({ ...op, status: op.status || "ok", timestamp: new Date(Date.UTC(2026, 1, 1, 9, 15, i)).toISOString() }));
+].map((op, i) => ({ ...op, status: op.status || "ok", timestamp: new Date(Date.UTC(2026, 11, 2, 14, 7, [32,39,46,51][i])).toISOString() }));
 const operations = [
   ...steps.map(op => ({ ...op, sessionId: "video", videoUrl: "/fixture.webm" })),
   { sessionId: "expired", operationId: "1", action: "screenshot", videoUrl: "/missing.webm",
@@ -69,12 +85,12 @@ const operations = [
   ...steps.map(({ videoTimeMs, ...op }) => ({ ...op, sessionId: "screenshots" })),
 ];
 const task = id => ({ id, agent: "codex", status: "COMPLETED", trigger: "MR_ASSIGNED_REVIEW", command: {kind: "review"},
-  createdAt: "2026-12-03T00:00:00Z", project: { id: 1, path: "project", pathWithNamespace: "fixture/project" },
-  mergeRequest: { iid: 47, title: "浏览器验证" } });
+  createdAt: "2026-12-02T14:07:30Z", project: { id: 1, path: "canvas-kit", pathWithNamespace: "example/studio/canvas-kit" },
+  mergeRequest: { iid: 47, title: "检查部署状态" } });
 function render(id, detailId) {
   const detail = { task: task(detailId), auditEvents: [], logs: [], skills: [], browserArtifacts: { available: true, operations, resources: [
-    { name: "demo-service", type: "service", note: "评审后删除", url: "https://example.com/demo", status: "created", createdAt: task(id).createdAt },
-    { name: "temp-group", type: "group", url: "javascript:void(0)", status: "cleaned", cleanedAt: task(id).createdAt },
+    { name: "studio-demo", type: "service", note: "评审后删除", url: "https://example.com/demo", status: "created", createdAt: task(id).createdAt },
+    { name: "web-client", type: "service", url: "javascript:void(0)", status: "cleaned", createdAt: task(id).createdAt, cleanedAt: "2026-12-02T14:08:01Z" },
   ] } };
   root.render(<TaskDetail detail={detail} logs={[]} selectedTask={task(id)} loading={false} rerunInProgress={false}
     onCancelTask={() => {}} onRerunTask={() => {}} />);
@@ -142,15 +158,16 @@ try {
     "Cannot restore resources");
   if (query(".browser-steps").getBoundingClientRect().left <= query(".browser-recording-stage").getBoundingClientRect().left)
     throw new Error("Desktop recording did not place the timeline beside the preview");
+  await capturePair("desktop-selected");
   actions()[1].click();
   await waitFor(() => selected(1) && query(".browser-enlarge img")?.src === first, "Wrong image from action selection");
-  await capture("desktop-screenshots");
+  await capturePair("desktop-screenshots");
   await capture("desktop-resources", ".browser-artifacts__test-data");
   const trigger = thumbnails()[0];
   trigger.scrollIntoView({ block: "nearest" });
   trigger.click();
   await waitFor(() => query("dialog[open] img")?.src === first && selected(1), "Wrong screenshot preview");
-  await capture("desktop-preview");
+  await capturePair("desktop-preview");
   query("dialog[open]").requestClose();
   await waitFor(() => !query("dialog[open]") && document.activeElement === trigger, "Modal did not return focus");
   selectSession("video");
@@ -161,11 +178,12 @@ try {
   all(".browser-timeline-marker")[1].click();
   await waitFor(() => selected(1) && Math.abs(query("video").currentTime - 0.1) < 0.01, "Marker did not seek");
   if (query(".browser-enlarge img")?.src !== first) throw new Error("Marker did not update screenshot");
-  await capture("desktop-video", "video");
+  await waitFor(() => !query("video").seeking && query("video").readyState >= 2, "Video frame not ready");
+  await capturePair("desktop-video", "video");
   selectSession("expired");
   await waitFor(() => text().includes("截图不可用或已过期") && text().includes("视频不可用或已过期"), "404s not handled");
   if (query("video, .browser-timeline, .browser-thumbnail")) throw new Error("Broken controls left on screen");
-  await capture("desktop-expired");
+  await capturePair("desktop-expired");
   selectSession("screenshots");
   await waitFor(() => thumbnails().length === 2, "Screenshots did not return");
   thumbnails()[1].click();
@@ -211,7 +229,7 @@ try {
     if (!partial.operations.length) {
       if (query(".browser-recording-grid, .browser-artifacts__resource a") ||
           !text().includes("测试资源 · 1 条") || !text().includes("demo-service")) throw new Error("Resources-only fallback lost");
-      await capture("desktop-resources-only");
+      await capturePair("desktop-resources-only");
     }
     query("#task-detail-tab-overview").click();
     await waitFor(summary, "Overview was not restored");

@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { expect, it } from "vitest";
 import { captureConsoleVisual, consoleVisualChromeArgs } from "./helpers/console-visual-capture.ts";
+import { componentThemes } from "./helpers/component-theme-capture.ts";
 
 const require = createRequire(import.meta.url);
 const esbuild = createRequire(require.resolve("../apps/web/node_modules/vite/package.json"))("esbuild") as {
@@ -15,6 +16,7 @@ const esbuild = createRequire(require.resolve("../apps/web/node_modules/vite/pac
 const chrome = process.env.WEBTTY_TEST_CHROMIUM;
 
 const fixture = String.raw`
+${componentThemes}
 import { createRoot } from "react-dom/client";
 
 import { MemoryRouter } from "react-router-dom";
@@ -139,7 +141,7 @@ try {
       !heading("review").textContent.includes("sample/web") || !heading("fix").textContent.includes("ab12")) {
     throw new Error("Incorrect initial source, SHA or expansion");
   }
-  await capture("summary", "#skill-binding");
+  await capturePair("summary", "#skill-binding");
   await open("review");
   if (query('[data-testid="skill-binding-review-upgrade"]') || !query("#slot-body-review").textContent.includes("需在该层升级"))
     throw new Error("Inherited update must belong to its source layer");
@@ -209,7 +211,7 @@ try {
   if (options(extraChoice()).includes("ui-lab:components")) throw new Error("Duplicate on-demand addition offered");
   byText("#slot-body-extra button", "本层移除").click();
   await waitFor(() => query('[data-testid="skill-binding-extra-own-docs:manual"]')?.textContent.includes("恢复"), "Missing removal record");
-  await capture("on-demand-draft", "#slot-heading-extra");
+  await capturePair("on-demand-draft", "#slot-heading-extra");
   query('[data-testid="skill-binding-extra-preview"]').click();
   await waitFor(() => query('dialog [data-block="skill-prompt"]'), "Missing on-demand index in preview");
   if (!preview.draft.extraSkills.some(item => item.remove === "docs:manual") ||
@@ -288,6 +290,7 @@ try {
   await capture("skill-picker-dark", "#slot-heading-fix");
   document.documentElement.dataset.theme = "light";
   await new Promise(resolve => requestAnimationFrame(resolve));
+  await Promise.allSettled(document.getAnimations().filter(a => a instanceof CSSTransition).map(a => a.finished));
   checkButtons();
   await capture("skill-picker-light", "#slot-heading-fix");
   document.documentElement.dataset.theme = "dark";

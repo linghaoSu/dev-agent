@@ -22,6 +22,7 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.57;cur
 .btn.primary{background:var(--ac);border-color:var(--ac);color:white}.btn.primary:not(:disabled):hover,.btn.danger:not(:disabled):hover{filter:brightness(1.12)}
 .btn.danger{color:white;border-color:#a83850;background:#a83850}.btn.remove{color:var(--bad);border-color:color-mix(in srgb,var(--bad) 34%,var(--line))}
 .btn.link,.icon{color:var(--link);background:none;border-color:transparent}.icon{color:var(--sub);width:32px;padding:7px}
+.icon[aria-pressed=true] svg{fill:currentColor;color:var(--link)}
 .tag{padding:2px 7px;font-size:12px;line-height:18px;background:var(--tint);color:var(--link);font-weight:530;white-space:nowrap}
 .tag.neutral{background:var(--hover);color:var(--sub)}.status{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;font-size:13px}
 .status:before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
@@ -187,7 +188,7 @@ const $$ = (q,root=document) => [...root.querySelectorAll(q)];
 const esc = x => String(x??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const ico = name => `<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${ICONS[name]}</svg>`;
 const btn = (label,action,cls="",disabled=false,attrs="") => `<button type="button" class="btn ${cls}" data-action="${esc(action)}" ${disabled?"disabled":""} ${attrs}>${label}</button>`;
-const icon = (name,label,action) => `<button type="button" class="icon" title="${esc(label)}" aria-label="${esc(label)}" data-action="${esc(action)}">${ico(name)}</button>`;
+const icon = (name,label,action,pressed=null) => `<button type="button" class="icon" ${pressed===null?"":`aria-pressed="${pressed}"`} title="${esc(label)}" aria-label="${esc(label)}" data-action="${esc(action)}">${ico(name)}</button>`;
 const tag = (text,cls="") => `<span class="tag ${cls}">${text}</span>`;
 const status = (text,cls="good") => `<span class="status ${cls}">${text}</span>`;
 const note = (text,cls="",action="") => `<div class="note ${cls}" role="${cls==="bad"?"alert":"status"}">${ico(cls==="bad"?"circle-alert":cls==="good"?"circle-check":"info")}<span>${text}</span>${action}</div>`;
@@ -236,7 +237,8 @@ function reset(options={}) {
   const scenario = Object.hasOwn(cases,options.case)?options.case:"ready";
   s={page,role,scenario,theme:options.theme==="dark"?"dark":"light",open:options.open||"",jump:options.jump||"",
     slot:Object.hasOwn(slots,options.slot)?options.slot:"review",more:/Effort|claudeModel|opencodeModel/.test(options.open||""),
-    mapped:false,dirty:false,level:"project",expanded:"",unnamed:options.target==="unnamed",target:["child","parent"].includes(options.target)?options.target:"root",boundOnly:false};
+    mapped:false,dirty:false,level:"project",expanded:"",unnamed:options.target==="unnamed",target:["child","parent","demo","docs"].includes(options.target)?options.target:"root",
+    scopeKind:options.kind==="group"?"群组":"项目",boundOnly:options.bound==="yes",stars:["unnamed"]};
   if(s.open==="skills")s.open="binding-"+s.slot;
   if (s.open==="mapping")s.open=page==="system"?"route-opencode":"route-claude";
   if (s.open==="clear")s.open="route-codex";
@@ -630,30 +632,32 @@ function version(){
  return section("version",pending()||group("服务与部署",rows.slice(0,7))+group("执行镜像",rows.slice(7,10))+group("工具与集成",rows.slice(10)),
  `<div class="buttons"><span role="status" id="copy-status" class="sub"></span>${btn(ico("copy")+"复制全部","copyAll","",!!pending())}</div>`);
 }
-const projects=[["group","studio",path,3],["child","design",path+"/design",0],["project","canvas-kit",path+"/"+leaf,2],["unnamed","项目 #104","",0]];
+const projects=[["group","studio",path,1],["child","design",path+"/design",0],["project",leaf,path+"/"+leaf,2,101],
+ ["demo","demo",path+"/demo",0,102],["docs","docs",path+"/docs",1,103],["unnamed","项目 #104","",0,104]];
 function groups(){
  return section("groups",`<div class="pad stack"><div class="line"><div class="stretch"><strong>${s.target==="parent"?"studio":"design"}</strong><p class="sub">${s.target==="parent"?path:path+"/design"}</p></div>${btn("查看设置",s.target==="parent"?"scope:group":"scope:child")}</div></div>`);
 }
 function directory(){
- return section("directory",`<div class="pad block"><div class="between"><div class="flex">${input("scope-query","查找群组或项目",s.query||"",`placeholder="按名称、路径或编号搜索"`)}
+ return section("directory",`<div class="pad block"><div class="between"><div class="flex">${seg("范围类型","kind",["项目","群组"],s.scopeKind)}${input("scope-query","查找群组或项目",s.query||"",`placeholder="按名称、路径或编号搜索"`)}
  ${btn(ico("search")+"搜索","find")}</div><label class="flex"><input type="checkbox" id="bound-only" ${s.boundOnly?"checked":""}>仅显示已有绑定</label></div>
  ${pending()||scopeRows()}</div>`,btn(ico("plus")+"接入项目","connect"));
 }
 function scopeRows(){
- const items=projects.filter(([type,name,loc,count])=>(!s.boundOnly||count)&&(!s.query||(name+loc).toLowerCase().includes(s.query.toLowerCase())));
+ const items=projects.filter(([,name,loc,count,id])=>(s.scopeKind==="项目")===Boolean(id)&&
+   (!s.boundOnly||count)&&(!s.query||[name,loc,String(id||"")].some(value=>value.toLowerCase().includes(s.query.toLowerCase()))));
  if(!items.length||s.scenario==="empty")return empty("没有符合条件的范围。",btn("重置筛选","clearFilter"));
  return `<div class="stack">${items.map(([type,name,loc,count])=>{
   const isGroup=type==="group"||type==="child";
-  return `<div class="line">${ico(isGroup?"layers":"folder-git-2")}<div class="stretch"><strong>${name}</strong><div class="sub">${loc||"名称和路径暂不可用，按项目编号展示"}</div></div>${count?tag(count+" 个绑定","neutral"):""}${!isGroup?icon("star",s.stars?.includes(type)?"取消星标":"星标","star:"+type):""}${btn(isGroup?"群组设置":"项目设置","scope:"+type)}</div>`;
+  return `<div class="line">${ico(isGroup?"layers":"folder-git-2")}<div class="stretch"><strong>${name}</strong><div class="sub">${loc||"名称和路径暂不可用，按项目编号展示"}</div></div>${count?tag(count+" 个绑定","neutral"):""}${!isGroup?icon("star",(s.stars.includes(type)?"取消星标 ":"星标 ")+name,"star:"+type,s.stars.includes(type)):""}${btn(isGroup?"群组设置":"项目设置","scope:"+type)}</div>`;
  }).join("")}</div>`;
 }
 function connection(){
  if(s.role==="public")return section("connection",note("仓库接入需要 GitLab OAuth 登录。","warn"));
  const checked=s.detected||model.scanned,limited=s.scenario==="limited";
- return section("connection",`<div class="pad block"><div class="flex">${input("repo","要接入的项目",s.keyword||"",`placeholder="名称、完整路径、项目 URL、编号或 *"`)}${btn("搜索","probe","primary",isBusy())}${btn("查看已接入","scan")}</div>
+ return section("connection",`<div class="pad block"><div class="flex">${input("repo","要接入的项目",s.keyword||"",`placeholder="名称、完整路径、项目 URL、编号或 *"`)}${btn("搜索","probe","primary",isBusy())}${model.scanned?"":btn("扫描已接入","scan","",isBusy())}</div>
  ${note("只列出有权配置且未归档的项目。搜索后只检测当前页。")}
  ${pending()||!checked?(pending()||empty("输入关键词查找可接入的项目，或手动扫描已接入仓库。")):
-  `${model.scanned?`<div class="between"><strong>${s.scanning?"正在扫描 · 已检测 20 个":"已接入结果 · 当前登录会话"}</strong><div class="buttons">${btn(s.scanning?"停止扫描":"继续扫描","scan")}${btn("重新扫描","rescan")}</div></div>`:""}
+  `${model.scanned?`<div class="between"><strong role="status">${s.scanning?"已检查 20/32":"已检查 20/32 · 已停止"}</strong>${s.scanning?btn("停止","stopScan"):btn("重新扫描已接入","scan","",isBusy())}</div>`:""}
   ${limited?note("GitLab 请求受限，未能确认部分项目。","warn",btn("重新检查","retry")):""}
   <div class="stack">${model.connected||!model.scanned?`<div class="line"><label class="stretch flex"><input type="checkbox" id="connect-one" ${model.connected||isBusy()?"disabled":""} ${s.checked?"checked":""}>${path}/canvas-kit</label>
   ${model.connected?status("已接入")+btn("解除接入","disconnect","remove",isBusy()):status("可接入","muted")}</div>`:""}
@@ -758,8 +762,9 @@ function pageSections(){
  return {runtime,credentials,review,...project()?{prompt:promptSettings}:{},ignore,skills:skillSettings,...project()?{profile}:s.target!=="child"?{groups}:{}};
 }
 function heading(){
- const title=system()?(admin()?"系统管理":"部署状态"):project()?(s.unnamed?"项目 #104":leaf):s.page==="directory"?"项目与群组":groupPath().split("/").at(-1);
- const pathLabel=system()?"部署配置对所有用户生效":s.page==="directory"?"选择有权查看的项目或群组":s.unnamed?"名称和路径暂不可用":project()?groupPath()+"/"+leaf:groupPath();
+ const selectedLeaf=["demo","docs"].includes(s.target)?s.target:leaf;
+ const title=system()?(admin()?"系统管理":"部署状态"):project()?(s.unnamed?"项目 #104":selectedLeaf):s.page==="directory"?"项目与群组":groupPath().split("/").at(-1);
+ const pathLabel=system()?"部署配置对所有用户生效":s.page==="directory"?"选择有权查看的项目或群组":s.unnamed?"名称和路径暂不可用":project()?groupPath()+"/"+selectedLeaf:groupPath();
  const role=system()?admin()?"可管理部署":s.role==="public"?"按服务授权":"只读":roles[s.role];
  return `<div class="heading between"><div><div class="title"><h1>${title}</h1>${tag(role,"neutral")}</div><div class="path">${pathLabel}${s.page==="group"?icon("copy","复制群组路径","copyGroup"):""}</div></div>
  ${system()||s.page==="directory"?"":`<div class="buttons">${s.page==="group"?btn("查看继承顺序","layers","link"):""}${btn("切换范围","page:directory")}</div>`}</div>
@@ -922,11 +927,13 @@ function handle(action){
   case "page":guard(()=>go({page:a}));break;
   case "scope":if(modal.open)closeModal();guard(()=>go({page:["group","child","parent"].includes(a)?"group":"project",target:a}));break;
   case "connect":guard(()=>go({page:"directory",jump:"connection"}));break;
+  case "kind":s.scopeKind=a;s.query=$("#scope-query").value.trim();render();point(byAction(action));break;
   case "find":s.query=$("#scope-query").value.trim();render();break;
   case "clearFilter":s.boundOnly=false;s.query="";s.scenario="ready";render();point($("#scope-query"));break;
   case "star":s.stars??=[];s.stars=s.stars.includes(a)?s.stars.filter(key=>key!==a):[...s.stars,a];render();break;
   case "probe":s.keyword=$("#repo").value.trim();s.detected=true;s.scanning=model.scanned=false;render();jump("connection");break;
-  case "rescan":case "scan":model.scanned=true;s.scanning=act==="rescan"||!s.scanning;render();jump("connection");break;
+  case "scan":model.scanned=s.scanning=true;render();jump("connection");point(byAction("stopScan"));break;
+  case "stopScan":s.scanning=false;render();point(byAction("scan"));break;
   case "selectAll":s.checked=true;render();break;
   case "recheck":s.rechecked=true;render();break;
   case "next":case "prev":s.second=act==="next";s.checked=false;render();break;
