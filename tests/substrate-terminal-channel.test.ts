@@ -134,11 +134,11 @@ describe("opt-in Session turn reads", () => {
     expect(channel.supportsTurns).toBe(true);
     expect(reads.shift()).toEqual({ ...identity, after: 0 });
     assertAccess.mockClear();
-    return { channel, signal, reads, authorizeTurn, assertAccess };
+    return { channel, signal, reads, authorizeTurn, assertAccess, options };
   }
 
   it("uses the existing authenticated route and reauthorizes both preview and confirmation", async () => {
-    const { channel, signal, reads, assertAccess, authorizeTurn } = await authenticated(response, response);
+    const { channel, signal, reads, assertAccess, authorizeTurn, options } = await authenticated(response, response);
     expect(await channel.readLatestCompletedTurn(signal)).toEqual(selected);
     expect(await channel.readLatestCompletedTurn(signal, selected.turnId)).toEqual(selected);
     expect(reads).toEqual([identity, { ...identity, expectedTurnId: selected.turnId }]);
