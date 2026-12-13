@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { Task } from "@ci-agent/shared";
+import type { Task } from "../packages/shared/src/types.ts";
 import { createSubstrateQuestionAccess } from "../apps/server/src/modules/review-view/substrate-question-access.ts";
 
 const dirs: string[] = [];
