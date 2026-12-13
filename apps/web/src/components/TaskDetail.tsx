@@ -351,6 +351,7 @@ export function TaskDetail({
         ) : (
           <RecordingContext.Provider value={{
             taskId: run.id,
+            hasRecording,
             operations: hasRecording ? operations : [],
             open: (screenshotUrl) => {
               setRequested(screenshotUrl ? { taskId: run.id, screenshotUrl } : undefined);

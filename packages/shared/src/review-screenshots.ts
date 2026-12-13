@@ -12,9 +12,10 @@ const reference = new RegExp(
   "(。)?", "gi",
 );
 
-export function reviewScreenshots(source: string): { text: string; paths: string[] } {
+export function reviewScreenshots(source: string, { savedOnly = false } = {}): { text: string; paths: string[] } {
   const paths = new Set<string>();
-  const text = source.replace(reference, (_full, saved, inline, linked, bare, punctuation) => {
+  const text = source.replace(reference, (full, saved, inline, linked, bare, punctuation) => {
+    if (savedOnly && !saved) return full;
     paths.add(inline ?? linked ?? bare);
     return saved ? "" : "浏览器截图" + (punctuation ?? "");
   });

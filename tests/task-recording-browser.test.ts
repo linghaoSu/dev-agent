@@ -157,6 +157,20 @@ try {
       summary().textContent.includes("已保存") || open()) throw new Error("Broken path in unavailable review");
   await capture("desktop-unavailable-summary");
 
+  for (const partial of [
+    { available: true, operations: [{ ...steps[0], sessionId: "only-steps" }] },
+    { available: true, operations: [], resources: [{ name: "demo-service", status: "created" }] },
+  ]) {
+    review(original, partial);
+    await waitFor(() => summary()?.textContent.includes("截图不可用或已过期") &&
+      open()?.textContent.includes("查看本次录制"), "Missing recording fallback for readable operations or test data");
+    open().click();
+    await waitFor(() => query(partial.operations.length ? ".browser-step" : ".browser-artifacts__resource"),
+      "No readable content for partial recording");
+    query("#task-detail-tab-overview").click();
+    await waitFor(summary, "Overview was not restored");
+  }
+
   review(original, { available: true, operations: media });
   await waitFor(() => open()?.textContent.includes("查看本次录制"), "Renamed file did not target the session list");
   if (text().includes(original)) throw new Error("Leaked private UUID path");

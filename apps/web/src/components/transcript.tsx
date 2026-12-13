@@ -726,6 +726,13 @@ export function TranscriptBody({
     if (review) {
       return <ReviewMessageBlock review={review} streaming={streaming} />;
     }
+    if (item.kind === "assistant" && item.message.includes("截图已保存至任务产物")) {
+      return (
+        <RecordingText text={item.message} savedOnly>
+          {text => <Markdown className="text-fg" isStreaming={streaming}>{text}</Markdown>}
+        </RecordingText>
+      );
+    }
     return <Markdown className="text-fg" isStreaming={streaming}>{item.message}</Markdown>;
   }
 

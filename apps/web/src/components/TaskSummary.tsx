@@ -389,7 +389,7 @@ export function TaskSummary({
           // anything. Commands and tool calls have no prose, so they keep
           // their semantic title.
           <strong className={`last-log-item tone-${transcriptTone(lastItem)}`}>
-            {(lastItem.kind === "assistant" && gist ? reviewScreenshots(gist).text : gist) || transcriptTitle(lastItem)}
+            {(lastItem.kind === "assistant" && gist ? reviewScreenshots(gist, { savedOnly: !reviewPayload }).text : gist) || transcriptTitle(lastItem)}
           </strong>
         ) : (
           <strong>{lastLog ? trimLine(lastLog.message) : "暂无输出"}</strong>

@@ -761,6 +761,20 @@ describe("task transcript rendering", () => {
     expect(html).not.toContain("thread-child");
   });
 
+  it("only replaces explicit artifact notices in unstructured assistant prose", () => {
+    const path = "sessions/96166e61-b2ef-46cf-8454-67528fa144cf/screenshots/a55e66e2-5939-4ea7-9a85-aa0e8a9e42bb.png";
+    const notice = "已核验。截图已保存至任务产物 ![截图](" + path + ")。";
+    const render = (kind: "assistant" | "user", message: string) => renderToStaticMarkup(createElement(TranscriptStream, {
+      items: [{ kind, message, timestamp: timestamp(1) }],
+    }));
+    const assistant = render("assistant", notice);
+    expect(assistant).toContain("已核验。");
+    expect(assistant).toContain("截图不可用或已过期");
+    expect(assistant).not.toContain(path);
+    expect(render("user", notice)).toContain(path);
+    expect(render("assistant", "源码示例 `" + path + "`")).toContain(path);
+  });
+
   it("hides the private screenshot path when no recording manifest is available", () => {
     const html = renderToStaticMarkup(createElement(TranscriptStream, {
       items: [
