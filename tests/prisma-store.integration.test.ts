@@ -928,7 +928,7 @@ describePrisma("Substrate review intake receipts", () => {
       (await app.inject({ method: "PUT", url: route + "/" + endpoint, payload: rawBody,
         headers: { ...headers, "x-dev-agent-manager-signature": signature } })).statusCode;
     try {
-      expect((await app.inject({ url: route + "/input", headers })).json().browserArtifactsVersion).toBe(1);
+      expect((await app.inject({ url: route + "/input", headers })).json()).toMatchObject({ browserArtifactsVersion: 1, supportsReviewActivity: true });
       expect(await upload()).toBe(403);
       expect(await receipts.bindManagerKey(runId, actor, manager.publicKey.export({ format: "jwk" }).x!)).toBe("accepted");
       expect(await upload(proof(bundle, "result"))).toBe(403);
@@ -957,14 +957,28 @@ describePrisma("Substrate review intake receipts", () => {
       expect(await upload()).toBe(204);
       expect(await upload(proof({ ...bundle, operations: [operation] }))).toBe(409);
       expect(await readdir(root)).toEqual([task.id]);
-      const failure = { targetSha, status: "failed", stage: "browser-artifacts" };
-      expect(await upload(proof(failure, "result"), "result")).toBe(204);
+      const failure = { targetSha, status: "failed", stage: "browser-artifacts", activity: {
+        steps: [{ tool: "git diff", status: "completed", exitCode: 0 }, { tool: "shell", status: "failed", exitCode: 9 }],
+        usage: { input_tokens: 45, cached_input_tokens: 10, output_tokens: 5 },
+      } };
+      expect(await upload(proof(failure, "result", generateKeyPairSync("ed25519")), "result")).toBe(403);
+      await store.updateTask(task.id, { runClaimUntil: "2000-01-01T00:00:00.000Z" });
+      expect(await upload(proof(failure, "result"), "result")).toBe(404);
+      expect(JSON.stringify(await store.getLogs(task.id))).not.toContain("command_execution");
+      await store.updateTask(task.id, { runClaimUntil: "2100-01-01T00:00:00.000Z" });
+      expect(await Promise.all([1, 2].map(() => upload(proof(failure, "result"), "result")))).toEqual([204, 204]);
+      expect(await upload(proof({ ...failure, stage: "process" }, "result"), "result")).toBe(409);
       expect(await upload()).toBe(404);
       await store.updateTask(task.id, { status: "FAILED", completedAt: new Date().toISOString() });
       const detail = "/api/tasks/" + task.id;
       const reader = { "x-reader": "7" };
       const response = await app.inject({ url: detail, headers: reader });
       expect(response.statusCode).toBe(200);
+      const commands = (await store.getLogs(task.id)).filter(log => log.message.includes("command_execution"));
+      expect(commands.map(log => JSON.parse(log.message).item)).toMatchObject([
+        { command: "git diff", exit_code: 0 }, { command: "执行命令", exit_code: 9 },
+      ]);
+      expect(response.json().tokenUsage.total).toMatchObject({ totalTokens: 50, cachedInputTokens: 10 });
       const url = response.json().browserArtifacts.operations.find((item: { action: string }) => item.action === "screenshot").screenshotUrl;
       expect(url).toContain(detail + "/browser-artifacts/file");
       expect((await app.inject({ url, headers: reader })).rawPayload.equals(png)).toBe(true);
