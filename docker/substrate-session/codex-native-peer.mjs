@@ -1,3 +1,4 @@
+import { serveTurns, peerChildStdio } from "./turn-channel.mjs";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createReadStream, unlinkSync, writeSync } from "node:fs";
@@ -10,6 +11,7 @@ import WebSocket, { WebSocketServer } from "ws";
 import { CodexSessionObserver } from "./codex-session-observer.ts";
 import { codexSessionCommands } from "./codex-commands.mjs";
 
+const selection = process.argv[2] === "--selection-fd3";
 const codex = "/usr/local/bin/codex";
 const workspace = "/workspace";
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -25,7 +27,7 @@ let launchPhase = "binding";
 for (const name of ["SIGINT", "SIGTERM", "SIGHUP"]) process.once(name, () => { requestedStop = true; abort(); });
 
 function child(args, stdio) {
-  const process = spawn(codex, args, { cwd: workspace, stdio, env: childEnv });
+  const process = spawn(codex, args, { cwd: workspace, stdio: peerChildStdio(stdio, selection), env: childEnv });
   const result = new Promise(resolve => {
     process.once("error", () => resolve(1));
     process.once("exit", code => resolve(code ?? 1));
@@ -140,7 +142,7 @@ async function run(resume) {
   const startup = AbortSignal.any([lifecycle.signal, AbortSignal.timeout(15_000)]);
   const nativePath = join(directory, "native.sock");
   const terminalPath = join(directory, "terminal.sock");
-  let server, terminal, native, observer, closeFront, closeActivity;
+  let server, terminal, native, observer, closeFront, closeActivity, closeSelection;
   try {
     const commands = codexSessionCommands(modelSettings(), nativePath, terminalPath, resume);
     server = child(commands.server, "ignore");
@@ -159,6 +161,7 @@ async function run(resume) {
     observer = new CodexSessionObserver(workspace, data => send(native, data));
     closeFront = await openPeer(terminalPath, native, observer, startup);
     closeActivity = ownActivity(observer);
+    if (selection) closeSelection = serveTurns(observer);
     startup.throwIfAborted();
     launchPhase = "terminal";
     terminal = child(commands.terminal, "inherit");
@@ -167,6 +170,7 @@ async function run(resume) {
     return requestedStop ? 0 : code;
   } finally {
     observer?.disconnect();
+    closeSelection?.();
     closeActivity?.();
     closeFront?.();
     native?.terminate();
@@ -176,7 +180,7 @@ async function run(resume) {
 }
 
 try {
-  const [resume, ...unexpected] = process.argv.slice(2);
+  const [resume, ...unexpected] = process.argv.slice(selection ? 3 : 2);
   if (!process.stdin.isTTY || !process.stdout.isTTY || !Number.isSafeInteger(outwardFd) || inwardFd === outwardFd ||
       !Number.isSafeInteger(inwardFd) || outwardFd < 3 || inwardFd < 3 || unexpected.length || (resume !== undefined && !uuid.test(resume))) throw new Error("Invalid Codex session binding");
   process.exitCode = await run(resume);

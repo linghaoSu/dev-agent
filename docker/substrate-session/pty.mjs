@@ -1,3 +1,4 @@
+import { turnClient } from "./turn-channel.mjs";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 
@@ -7,14 +8,15 @@ const unknown = { main: "unknown", descendants: "unknown" };
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const isActivity = status => ["active", "idle", "unknown"].includes(status);
 
-export function openPty({ home, resume, modelEnv, startingRevision, persistRootThread }) {
+export function openPty({ home, resume, modelEnv, startingRevision, persistRootThread, selection = false }) {
   const program = spawn("/usr/bin/python3", [
-    "/opt/ci-agent/session/docker-session-pty.py", "--substrate-codex-peer",
-    process.execPath, "/opt/ci-agent/session/codex-native-peer.mjs", ...(resume ? [resume] : []),
+    "/opt/ci-agent/session/docker-session-pty.py", selection ? "--substrate-codex-peer-fd3" : "--substrate-codex-peer",
+    process.execPath, "/opt/ci-agent/session/codex-native-peer.mjs", ...(selection ? ["--selection-fd3"] : []), ...(resume ? [resume] : []),
   ], {
-    cwd: "/workspace", uid: 1000, gid: 1000, stdio: ["pipe", "pipe", "pipe"],
+    cwd: "/workspace", uid: 1000, gid: 1000, stdio: selection ? ["pipe", "pipe", "pipe", "pipe"] : ["pipe", "pipe", "pipe"],
     env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: home, TERM: "xterm-256color", ...modelEnv },
   });
+  const readTurn = selection ? turnClient(program.stdio[3]) : undefined;
   let tail = Buffer.alloc(0);
   let start = 0, sequence = 0, inputRevision = startingRevision;
   let stopped = false, inputQueued = false, inputUnknown = false;
@@ -78,6 +80,14 @@ export function openPty({ home, resume, modelEnv, startingRevision, persistRootT
   }
 
   return {
+    ...(readTurn ? {
+      async readLatestCompletedTurn(signal, expectedTurnId) {
+        if (stopped || inputQueued || inputUnknown || signal.aborted) return;
+        const revision = inputRevision;
+        const value = await readTurn(signal, expectedTurnId);
+        if (!stopped && !inputQueued && !inputUnknown && !signal.aborted && inputRevision === revision) return value;
+      },
+    } : {}),
     output(after) {
       if (after < start || after > start + tail.length) throw new Error("Session PTY output is no longer retained");
       const bytes = tail.subarray(after - start, after - start + 32 * 1024);

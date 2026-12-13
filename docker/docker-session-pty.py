@@ -102,7 +102,11 @@ def relay(master, control, requests, substrate_peer):
 
 
 def main(command):
-    substrate_peer = command[:1] == ["--substrate-codex-peer"]
+    selection = command[:1] == ["--substrate-codex-peer-fd3"]
+    substrate_peer = selection or command[:1] == ["--substrate-codex-peer"]
+    if selection:
+        # Preserve the anonymous runner socket only for the trusted peer exec.
+        os.set_inheritable(3, False)
     owned_peer = command[:1] == ["--owned-codex-peer"] or substrate_peer
     if owned_peer:
         command = command[1:]
@@ -121,9 +125,13 @@ def main(command):
             os.set_inheritable(reader, True)
             request_env = "CI_AGENT_SUBSTRATE_PEER_REQUEST_FD" if substrate_peer else "CI_AGENT_DOCKER_PEER_REQUEST_FD"
             os.environ[request_env] = str(reader)
+        if selection:
+            os.set_inheritable(3, True)
         set_size(0, 120, 40)
         os.execvp(command[0], command)
 
+    if selection:
+        os.close(3)
     if owned_peer:
         os.close(publisher)
         os.close(reader)
