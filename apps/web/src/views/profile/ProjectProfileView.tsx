@@ -9,6 +9,7 @@ import type { ProfileHarvestView, ProfileOutputFilterView, ProfileRule, ProfileS
 import { DEFAULT_PROFILE_SETTINGS, PROFILE_SETTINGS_LIMITS } from "@ci-agent/shared";
 import { ApiError, fetchProfileHarvest, fetchProfileOutputFilter, fetchProjectProfile, saveProfileSettings, type ProjectConnectPreviewItem } from "../../api.ts";
 import { InlineNotice } from "../../components/ui/inline-notice.tsx";
+import { GroupEditor, ProjectSettingsFields } from "../../components/GroupEditor.tsx";
 import { autoDisabledCount, autoPromotedSince, PROFILE_HARVEST_POLL_MS, profileEvents, profileHarvestInFlight, queueCounts, relativeDay, ruleId, statusCounts, summarizeActiveProfileRules } from "./model.ts";
 import { HarvestCard, HarvestRunsSection, HarvestSettingsPage } from "./ProfileHarvest.tsx";
 import { OutputFilterCard, OutputFilterPage } from "./ProfileOutputFilter.tsx";
@@ -229,6 +230,7 @@ function ProjectProfileShell({ projectId, settings }: { projectId: string; setti
       </nav>
       {inConventions
         ? <ProfileConventionsLayout activePage={activeTab} context={context}>{routes}</ProfileConventionsLayout>
+        : activeTab === "settings" ? <ProjectSettingsFields>{routes}</ProjectSettingsFields>
         : routes}
     </div>
   );
@@ -300,7 +302,7 @@ function OverviewPage({ context }: { context: ProfileContext }) {
   );
 }
 
-function SettingsCard({ context }: { context: ProfileContext }) {
+export function SettingsCard({ context }: { context: Pick<ProfileContext, "profile" | "projectId" | "putSettings"> }) {
   const { profile, projectId, putSettings } = context;
   const editable = profile.role === "maintainer";
   const [draft, setDraft] = useState(profile.settings);
@@ -311,7 +313,12 @@ function SettingsCard({ context }: { context: ProfileContext }) {
   const dirty = differs(draft, profile.settings);
   const limits = PROFILE_SETTINGS_LIMITS;
 
+  const valid = Number.isInteger(draft.injectTokenBudget) && Number.isInteger(draft.injectMaxRules)
+    && draft.injectTokenBudget >= limits.injectTokenBudget.min && draft.injectTokenBudget <= limits.injectTokenBudget.max
+    && draft.injectMaxRules >= limits.injectMaxRules.min && draft.injectMaxRules <= limits.injectMaxRules.max;
   const save = async () => {
+    if (!editable || !dirty || saving || !valid) return;
+    setMessage(null);
     setSaving(true);
     try {
       putSettings(await saveProfileSettings(projectId, Object.fromEntries(SETTING_KEYS.map((key) => [key, draft[key]]))));
@@ -324,63 +331,55 @@ function SettingsCard({ context }: { context: ProfileContext }) {
   };
 
   return (
-    <section className="settings-section pp-settings">
+    <section className="settings-section group-settings pp-settings">
       <div className="settings-label">
         <h3>画像设置</h3>
-        <p>注入预算按中文 1 字 ≈ 1 token 估算；超出时先裁掉正反示例，再按排序截掉规则。{editable ? "" : "只有 Maintainer 能修改。"}</p>
+        {!editable && <p>只有 Maintainer 能修改。</p>}
+        <Link to={`/profile/${projectId}/harvest`}>收集设置</Link>
       </div>
-      <div className="settings-card pp-settings-card">
-        <label className="pp-field">
-          <span>注入预算（token）</span>
-          <input
-            disabled={!editable}
-            max={limits.injectTokenBudget.max}
-            min={limits.injectTokenBudget.min}
-            onChange={(event) => setDraft({ ...draft, injectTokenBudget: Number(event.currentTarget.value) })}
-            step={100}
-            type="number"
-            value={draft.injectTokenBudget}
-          />
-        </label>
-        <label className="pp-field">
-          <span>条数上限</span>
-          <input
-            disabled={!editable}
-            max={limits.injectMaxRules.max}
-            min={limits.injectMaxRules.min}
-            onChange={(event) => setDraft({ ...draft, injectMaxRules: Number(event.currentTarget.value) })}
-            type="number"
-            value={draft.injectMaxRules}
-          />
-        </label>
-        <label className="pp-check">
-          <input
-            checked={draft.citeFooter}
-            disabled={!editable}
-            onChange={(event) => setDraft({ ...draft, citeFooter: event.currentTarget.checked })}
-            type="checkbox"
-          />
-          评论尾部注明「依据项目约定 P-n」
-        </label>
-        <p className="pp-faint pp-settings-more">
-          候选生效策略与负信号自动停用在 <Link to={`/profile/${projectId}/harvest`}>收集设置</Link>。
-        </p>
-        {editable ? (
-          <div className="pp-settings-actions">
-            <button
-              className="text-button"
-              disabled={saving || !differs(draft, { ...draft, ...DEFAULT_PROFILE_SETTINGS })}
-              onClick={() => setDraft({ ...draft, ...Object.fromEntries(SETTING_KEYS.map((key) => [key, DEFAULT_PROFILE_SETTINGS[key]])) })}
-              type="button"
-            >
-              恢复默认
-            </button>
-            <button className="text-button primary-button" disabled={!dirty || saving} onClick={() => void save()} type="button">
-              {saving ? "保存中…" : "保存设置"}
-            </button>
-          </div>
-        ) : null}
-        {message ? <InlineNotice tone={message.tone}>{message.text}</InlineNotice> : null}
+      <div className="group-setting-list">
+        <GroupEditor field="profile-settings" busy={saving} dirty={editable && dirty}
+          saved={message?.tone === "success"} onSelect={() => { setDraft(profile.settings); setMessage(null); }}
+          rows={[{ label: "注入与引用", value: `${profile.settings.injectTokenBudget} token · 最多 ${profile.settings.injectMaxRules} 条规则`,
+            source: profile.settings.citeFooter ? "附带引用" : "不附引用" }]}>
+          {cancel => <div className="project-setting-body">
+            <div className="pp-settings-card">
+              <label className="pp-field">
+                <span>注入预算（token）</span>
+                <input disabled={!editable || saving} max={limits.injectTokenBudget.max} min={limits.injectTokenBudget.min}
+                  onChange={(event) => setDraft({ ...draft, injectTokenBudget: Number(event.currentTarget.value) })}
+                  step={100} type="number" value={draft.injectTokenBudget} />
+              </label>
+              <label className="pp-field">
+                <span>条数上限</span>
+                <input disabled={!editable || saving} max={limits.injectMaxRules.max} min={limits.injectMaxRules.min}
+                  onChange={(event) => setDraft({ ...draft, injectMaxRules: Number(event.currentTarget.value) })}
+                  type="number" value={draft.injectMaxRules} />
+              </label>
+              <label className="pp-check">
+                <input checked={draft.citeFooter} disabled={!editable || saving}
+                  onChange={(event) => setDraft({ ...draft, citeFooter: event.currentTarget.checked })} type="checkbox" />
+                评论尾部注明「依据项目约定 P-n」
+              </label>
+            </div>
+            <p className={valid ? "" : "run-pref-note err"} role={valid ? undefined : "alert"}>
+              注入预算 {limits.injectTokenBudget.min}–{limits.injectTokenBudget.max} token，最多注入 {limits.injectMaxRules.min}–{limits.injectMaxRules.max} 条规则。
+              中文按 1 字 ≈ 1 token 估算，超出预算时先裁掉正反示例，再按排序截掉规则。
+            </p>
+            <p>候选生效策略与负信号自动停用可在「收集设置」中调整。</p>
+            {editable && <div className="pp-settings-actions">
+              <button className="btn" disabled={saving || !differs(draft, { ...draft, ...DEFAULT_PROFILE_SETTINGS })}
+                onClick={() => setDraft({ ...draft, ...Object.fromEntries(SETTING_KEYS.map((key) => [key, DEFAULT_PROFILE_SETTINGS[key]])) })}
+                type="button">恢复默认</button>
+              <button className="btn" disabled={saving} onClick={cancel} type="button">取消</button>
+              <button className="btn btn-primary" disabled={!dirty || saving || !valid} onClick={() => void save()} type="button">
+                {saving ? "保存中…" : "保存设置"}
+              </button>
+            </div>}
+            {message?.tone === "error" && <InlineNotice tone="error">{message.text}</InlineNotice>}
+          </div>}
+        </GroupEditor>
+        {message?.tone === "success" && <p className="run-pref-note" role="status">{message.text}</p>}
       </div>
     </section>
   );
