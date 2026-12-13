@@ -328,6 +328,13 @@ export async function startPlaywrightTaskSupervisor(chromium, {
   return {
     env: { CI_AGENT_PLAYWRIGHT_TASK: taskId, CI_AGENT_PLAYWRIGHT_SOCKET: socketPath, CI_AGENT_PLAYWRIGHT_TOKEN: token },
     latestFrame: () => !closing && session?.isActive() ? session.latestFrame() : undefined,
+    async protectedPreviewFrame() {
+      const current = session;
+      if (closing || !current?.isActive()) return;
+      const frame = await current.protectedPreviewFrame();
+      const stillSafe = () => !closing && session === current && Boolean(frame?.stillSafe());
+      if (frame && stillSafe()) return { jpeg: frame.jpeg, stillSafe };
+    },
     close,
   };
 }

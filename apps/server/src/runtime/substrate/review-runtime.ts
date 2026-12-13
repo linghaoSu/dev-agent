@@ -110,6 +110,13 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
   const browser = playwright && { atespace, ...review, reviewOrigin, images: { ...images, codex: playwright.codexImage } };
   const browserRules = browser && reviewEgressSettings(review, gitlabBaseUrl).rules;
   if (browser) buildReviewActorTemplate(browser);
+  const approvedIssue = review.approvedIssueImplementation;
+  const issueBrowser = approvedIssue?.playwright && {
+    ...plainTemplate, playwright: approvedIssue.playwright,
+    images: { codex: approvedIssue.playwright.codexImage, checkout: approvedIssue.images.checkout,
+      manager: approvedIssue.playwright.managerImage },
+  };
+  if (issueBrowser) buildReviewActorTemplate(issueBrowser);
   if (review.claude) {
     if (review.model.provider !== "codex-native-oauth") throw new Error("Substrate Claude requires a production model gateway configuration");
     const claudeDigest = review.claude.image.split("@")[1];
@@ -119,12 +126,21 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
     buildReviewActorTemplate({ ...plainTemplate,
       modelGateway: { model: "claude", claudeImage: review.claude.image } });
   }
-  const usesPlaywright = (task: Task | undefined) => Boolean(browser && task?.agent === "codex" &&
-    (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW" || task.trigger === "MR_UPDATED_REVIEW"));
+  const browserFor = (task: Task | undefined) => {
+    if (task?.agent !== "codex") return;
+    if (task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION" && task.project.id === review.project.id
+        && task.project.pathWithNamespace === review.project.pathWithNamespace) return issueBrowser;
+    if (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW" || task.trigger === "MR_UPDATED_REVIEW") {
+      return browser;
+    }
+  };
   return {
     gitlabOrigin,
-    usesPlaywright,
-    previewOriginFor: (task: Task) => playwright && usesPlaywright(task) ? new URL(playwright.previewOrigin).origin : undefined,
+    usesPlaywright: (task: Task | undefined) => Boolean(browserFor(task)),
+    previewOriginFor: (task: Task) => {
+      const origin = browserFor(task)?.playwright?.previewOrigin;
+      return origin && new URL(origin).origin;
+    },
     plan: async (task: Task | undefined, prior: ActorRun | undefined, signal: AbortSignal): Promise<ReviewLaunchPlan> => {
       const gateway = task?.agent === "claude"
         ? review.claude && "claude-apikey"
@@ -158,10 +174,10 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
         throw new Error("Substrate approved implementation is outside its configured Codex project");
       }
       const projectNotice = (task?.trigger === "PROFILE_CHANGE_NOTICE" || task?.trigger === "PROFILE_HARVEST") ? review.changeNotice : undefined;
-      const browserForTask = usesPlaywright(task) ? browser : undefined;
+      const browserForTask = browserFor(task);
       const templateInput = browserForTask ?? plainTemplate;
       const skillCheckout = !projectNotice && review.skillCheckoutImage;
-      const imagesForTask = approvedImplementation?.images ?? templateInput.images;
+      const imagesForTask = browserForTask?.images ?? approvedImplementation?.images ?? templateInput.images;
       const templateFor = (selectedImages: ReviewActorTemplateInput["images"]) => gateway && saved?.model
         ? buildReviewActorTemplate({ ...templateInput,
           modelGateway: { model: saved.model, effort: saved.modelEffort,
@@ -214,7 +230,7 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
         return { atespace, actorTemplate: template.metadata, templateVersion, reviewScope,
           rules: reviewEgressSettings(plain, gitlabBaseUrl, task.id).rules, ...(continuation && { continuation }) };
       }
-      return { atespace, actorTemplate: template.metadata, templateVersion, rules: browserForTask && browserRules ? browserRules : rules };
+      return { atespace, actorTemplate: template.metadata, templateVersion, rules: browserForTask === browser ? browserRules ?? rules : rules };
     },
   };
 }

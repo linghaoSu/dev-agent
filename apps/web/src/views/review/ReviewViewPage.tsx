@@ -865,6 +865,11 @@ function ReviewWorkspace({
   const [questionDialog, setQuestionDialog] = useState<{ scope: string; open: boolean; selection: QuestionSelection | null } | null>(null);
   const privateDialog = questionDialog?.scope === questionScope ? questionDialog : null;
   const openQuestion = (selection: QuestionSelection | null) => setQuestionDialog({ scope: questionScope, open: true, selection });
+  const questionTrigger = (questionVersion || privateDialog) && (
+    <button aria-haspopup="dialog" className="rv-btn rv-question-trigger" onClick={() => openQuestion(privateDialog?.selection ?? null)} type="button">
+      <Icon name="lock" />私有提问
+    </button>
+  );
   const closeQuestion = () => setQuestionDialog((current) => current && { ...current, open: false });
 
   // ---- comment environment --------------------------------------------------------
@@ -1263,7 +1268,7 @@ function ReviewWorkspace({
           <ViewBanners data={data} filesOnly={progressRoute ? null : (filesOnly?.state ?? null)} />
           <div className="rv-main-inner">
             {(questionVersion || privateDialog) && <>
-              <button className="rv-btn" onClick={() => openQuestion(privateDialog?.selection ?? null)} type="button">私有提问</button>
+              {(!home || fullscreen) && questionTrigger}
               <PrivateReviewQuestions
                 key={questionScope} viewId={view.id} revision={questionVersion} open={privateDialog?.open ?? false}
                 selection={privateDialog?.selection ?? null}
@@ -1279,6 +1284,7 @@ function ReviewWorkspace({
                     MR !{view.mergeRequestIid} · {guide ? "完整 diff" : "总览"}
                   </div>
                   {versions ? <VersionPicker versions={versions} viewId={view.id} /> : null}
+                  {questionTrigger}
                 </div>
                 <LayoutSwitch current={layout} />
               </div>

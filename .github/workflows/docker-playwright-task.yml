@@ -15,8 +15,10 @@ on:
       - 'apps/server/src/runtime/substrate/browser-artifacts.ts'
       - 'tests/substrate-browser-manager-smoke.mjs'
       - 'tests/substrate-manager-browser-preview.mjs'
+      - 'tests/substrate-protected-playwright-preview.mjs'
       - 'docker/runner-entrypoint.sh'
       - 'docker/playwright-*.mjs'
+      - 'docker/substrate-playwright-*.mjs'
       - 'docker/ci-agent-playwright.mjs'
       - 'docker/codex-responses-loopback.mjs'
       - 'apps/server/src/runtime/docker/codex-responses-relay.ts'
@@ -92,13 +94,13 @@ jobs:
         run: |
           docker build -f docker/substrate-review-manager.Dockerfile -t dev-agent-manager:browser-fixture .
           manager=$(docker create dev-agent-manager:browser-fixture)
-          trap 'rm -f "$RUNNER_TEMP/bundle-recording.json"; docker rm "$manager"' EXIT
+          trap 'rm -f "$RUNNER_TEMP/bundle-recording.json" "$RUNNER_TEMP/bundle-issue-recording.json"; docker rm "$manager"' EXIT
           docker cp "$manager:/opt/review" "$RUNNER_TEMP/browser-review"
           docker run --rm --network none --pull never --entrypoint node \
             -v "$PWD/tests/substrate-manager-browser-preview.mjs:/tmp/manager-preview.mjs:ro" \
             dev-agent-manager:browser-fixture /tmp/manager-preview.mjs
           umask 077
-          for mode in accept reject timeout recording recording-reject resources-only; do
+          for mode in accept reject timeout recording recording-reject resources-only issue-recording issue-recording-reject; do
             docker run --rm --network none --pull never --entrypoint node -e mode="$mode" \
               -v "$RUNNER_TEMP/browser-review:/opt/review:ro" \
               -v "$PWD/tests/substrate-browser-manager-smoke.mjs:/tmp/smoke.mjs:ro" \
@@ -110,12 +112,23 @@ jobs:
             import { readFileSync } from "node:fs";
             const raw = readFileSync(process.env.RUNNER_TEMP + "/bundle-accept.json", "utf8");
             if (!parseBrowserBundle(JSON.parse(raw))) throw Error("Chromium bundle not accepted");
-            const { bundle, video } = JSON.parse(readFileSync(process.env.RUNNER_TEMP + "/bundle-recording.json", "utf8"));
-            if (!parseBrowserBundle(bundle)) throw Error("Chromium recording bundle not accepted");
-            if (!validBrowserRecording(Buffer.from(video, "base64"))) throw Error("Chromium WebM not accepted");
+            for (const mode of ["recording", "issue-recording"]) {
+              const { bundle, video } = JSON.parse(readFileSync(`${process.env.RUNNER_TEMP}/bundle-${mode}.json`, "utf8"));
+              if (!parseBrowserBundle(bundle)) throw Error(`Chromium ${mode} bundle not accepted`);
+              if (!validBrowserRecording(Buffer.from(video, "base64"))) throw Error(`Chromium ${mode} WebM not accepted`);
+            }
             const only = parseBrowserBundle(JSON.parse(readFileSync(process.env.RUNNER_TEMP + "/bundle-resources-only.json", "utf8")));
             if (!only?.resources?.length || only.operations.length) throw Error("Resource-only bundle not accepted");
             console.log("Chromium PNG, WebM and resource-only bundle accepted, signed retry, startup and rejection verified");'
+      - name: Verify the protected preview sampler on real loopback Chromium
+        timeout-minutes: 4
+        run: |
+          docker build --target substrate-playwright -f docker/runner.Dockerfile -t dev-agent-playwright:protected-preview .
+          for mode in fill press; do
+            docker run --rm --network none --pull never --entrypoint node -e mode="$mode" \
+              -v "$PWD/tests/substrate-protected-playwright-preview.mjs:/tmp/protected-preview.mjs:ro" \
+              dev-agent-playwright:protected-preview /tmp/protected-preview.mjs
+          done
       - name: Verify the native OAuth tunnel for an approved isolated Issue
         run: pnpm exec tsx fixtures/docker-issue-plan/verify.mts --playwright --native-oauth-connect --cancel-playwright
       - name: Complete an approved isolated Issue with stock native OAuth and Playwright

@@ -4,6 +4,7 @@ import { chmod, link, lstat, rm, writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { startPlaywrightTaskSupervisor } from "./playwright-task-supervisor.mjs";
+import { protectedPreviewRequest, publishProtectedPlaywrightPreview } from "./substrate-playwright-preview.mjs";
 
 const transportRoot = "/run/ci-agent-browser-command";
 const artifactRoot = "/run/ci-agent-browser-artifacts";
@@ -23,7 +24,7 @@ async function optionalStat(file) {
   }
 }
 
-async function waitForFinalization() {
+async function waitForFinalization(maybeStartPreview) {
   while (!controller.signal.aborted) {
     const request = await optionalStat(finalizeRoot + "/request");
     if (request) {
@@ -32,6 +33,7 @@ async function waitForFinalization() {
       }
       return true;
     }
+    await maybeStartPreview();
     await delay(100, undefined, { signal: controller.signal }).catch(error => {
       if (!controller.signal.aborted) throw error;
     });
@@ -44,6 +46,8 @@ function markRecording(status) {
 }
 
 let browser, ownsReady = false, finalizationRequested = false;
+const previewController = new AbortController();
+let preview;
 try {
   if (process.getuid() !== 1000 || process.getgid() !== 1000) throw new Error("Invalid Playwright owner");
   const origin = new URL(process.env.CI_AGENT_PLAYWRIGHT_PREVIEW_ORIGIN);
@@ -87,7 +91,13 @@ try {
   await rm(staging);
   if (finalize) {
     await markRecording("ready");
-    finalizationRequested = await waitForFinalization();
+    finalizationRequested = await waitForFinalization(async () => {
+      if (preview || origin.origin !== "http://127.0.0.1:4173") return;
+      const request = await optionalStat(finalizeRoot + "/" + protectedPreviewRequest);
+      if (!request?.isFile() || request.uid !== 0 || request.nlink !== 1 || request.size !== 0 || (request.mode & 0o022)) return;
+      preview = publishProtectedPlaywrightPreview(artifactRoot, browser.protectedPreviewFrame, previewController.signal)
+        .catch(() => console.error("Protected Playwright preview is unavailable"));
+    });
   } else {
     await stopped;
   }
@@ -98,6 +108,8 @@ try {
   }
 } finally {
   try {
+    previewController.abort();
+    await preview;
     if (ownsReady) await rm(ready, { force: true });
     await rm(staging, { force: true });
     await browser?.close();

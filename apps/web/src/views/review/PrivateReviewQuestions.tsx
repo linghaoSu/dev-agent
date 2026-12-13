@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { DiffFile } from "@ci-agent/shared";
 import { ApiError } from "../../api.ts";
+import { Icon } from "./icons.tsx";
 import { useModalDialog } from "./Dialogs.tsx";
 import { questionAnchorLabel, listPrivateQuestions, postPrivateQuestion, questionAttempt, sameQuestionRevision, type QuestionAttempt, type QuestionRevision, type QuestionSelection } from "./private-questions.ts";
 
@@ -85,35 +86,55 @@ export function PrivateReviewQuestions({ viewId, revision, open, selection, file
   };
 
   return (
-    <dialog aria-label="私有提问" className="rv-evidence-dialog" ref={ref}>
+    <dialog aria-label="私有提问" className="rv-question-dialog" ref={ref}>
       {open ? <>
         <div className="rv-dialog-head">
-          <h2>私有提问</h2>
-          <button className="rv-btn" onClick={onClose} type="button">关闭</button>
+          <h2><Icon name="lock" />私有提问</h2>
+          <button aria-label="关闭私有提问" className="rv-icon-btn" onClick={onClose} type="button">
+            <Icon name="close" />
+          </button>
         </div>
         <div className="rv-dialog-body">
           {!selection && questions.length === 0 && !loadError && !submitted &&
             <p>在差异中选择代码行，再点击「询问 Agent」。</p>}
           {selection && <form className="rv-composer" onSubmit={event => { event.preventDefault(); void send(); }}>
-            <p className="rv-composer-anchor"><code>{selection.label}</code><code>{selection.headSha}</code></p>
+            <div className="rv-composer-anchor">
+              <code className="rv-mono">{selection.label}</code>
+              <code className="rv-question-sha">HEAD {selection.headSha}</code>
+            </div>
             {unavailable && <p role="status">此审查版本已不可提问。草稿保留在这里。</p>}
             <div className="rv-composer-editor">
               <textarea aria-label="问题" maxLength={4000} onChange={event => {
                 attempt.current = null;
                 setDraft({ selectionKey, text: event.target.value });
-              }} readOnly={busy} rows={4} value={text} />
+              }} placeholder="针对所选代码行提问…" readOnly={busy} rows={4} value={text} />
             </div>
             {error && <p className="rv-composer-error" role="alert">{error}</p>}
-            <button className="rv-btn rv-primary" disabled={unavailable || busy || !text.trim()} type="submit">提交私有提问</button>
+            <div className="rv-composer-footer">
+              <div className="rv-composer-buttons">
+                <span>仅自己可见</span>
+                <button className="rv-btn rv-primary" disabled={unavailable || busy || !text.trim()} type="submit">提交私有提问</button>
+              </div>
+            </div>
           </form>}
           {loadError === "retrying" && <p role="status">暂时无法读取私有提问，正在重试。</p>}
           {loadError === "stopped" && <p role="status">无法读取私有提问。关闭后重新打开可重试。</p>}
           {submitted && !questions.some(({ id }) => id === submitted) && <p role="status">等待处理</p>}
+          {questions.length > 0 && <h3>提问记录</h3>}
           {questions.map(question => (
             <section className="rv-discussion" key={question.id}>
-              <p><code>{questionAnchorLabel(files.get(question.fileId), question.fileId, question.anchor)}</code> · {labels[question.status]}</p>
-              <p>{question.question}</p>
-              {question.answer && <p style={{ whiteSpace: "pre-wrap" }}>{question.answer}</p>}
+              <div className="rv-discussion-head">
+                <code>{questionAnchorLabel(files.get(question.fileId), question.fileId, question.anchor)}</code>
+                <span className="rv-question-status" data-status={question.status}>{labels[question.status]}</span>
+              </div>
+              <div className="rv-discussion-body">
+                <strong>我的问题</strong>
+                <p>{question.question}</p>
+              </div>
+              {question.answer && <div className="rv-discussion-body">
+                <strong>Agent 回答</strong>
+                <p>{question.answer}</p>
+              </div>}
             </section>
           ))}
         </div>

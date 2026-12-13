@@ -9,6 +9,7 @@ import path from "node:path";
 import { expect, it } from "vitest";
 import type { DiffFile, ReviewViewCompareResponse, ReviewViewVersion } from "../packages/shared/src/review-view.ts";
 
+import { captureConsoleVisual, consoleVisualChromeArgs } from "./helpers/console-visual-capture.ts";
 import { devReviewView } from "../apps/web/src/views/review/dev-fixture.ts";
 import { hoverLanguage } from "../apps/web/src/views/review/hover.ts";
 
@@ -82,7 +83,7 @@ if (location.pathname === "/reviews/signed-out") {
   const noFalseToast = !document.body.textContent.includes("类型信息已加载");
   await render("private-selection", 14);
   const questionDialog = 'dialog[aria-label="私有提问"][open]';
-  const openQuestions = () => [...document.querySelectorAll(".rv-main-inner > button")]
+  const openQuestions = () => [...document.querySelectorAll(".rv-main-inner .rv-question-trigger")]
     .find(button => button.textContent === "私有提问");
   await wait(openQuestions, "private questions button missing");
   openQuestions().click();
@@ -113,6 +114,43 @@ if (location.pathname === "/reviews/signed-out") {
   submit.click();
   await wait(() => dialog.textContent.includes("Synthetic answer for the old lines."), "private answer not displayed");
   const answerVisible = dialog.open;
+  const fullHead = dialog.querySelector(".rv-question-sha").textContent;
+  const body = dialog.querySelector(".rv-dialog-body");
+  const head = dialog.querySelector(".rv-dialog-head");
+  const card = body.querySelector(".rv-discussion");
+  const page = document.documentElement;
+  const savedTheme = page.dataset.theme;
+  const surfaces = new Set();
+  for (const theme of ["light", "dark"]) {
+    page.dataset.theme = theme;
+    surfaces.add(getComputedStyle(dialog).backgroundColor);
+    const form = submit.form.getBoundingClientRect();
+    const buttonRect = submit.getBoundingClientRect();
+    const record = card.getBoundingClientRect();
+    const answer = card.querySelector(".rv-discussion-body:last-child p").getBoundingClientRect();
+    if (form.right - buttonRect.right < 10 || form.bottom - buttonRect.bottom < 8 ||
+        answer.left - record.left < 12 || record.bottom - answer.bottom < 10 ||
+        !card.textContent.includes("我的问题") || !card.textContent.includes("Agent 回答") ||
+        card.querySelector(".rv-question-status").textContent !== "已回答" ||
+        !body.querySelector('[data-status="FAILED"]') || !head.querySelector('[aria-label="关闭私有提问"]')) {
+      throw new Error("Private question gutters, history or close control missing: " + theme);
+    }
+    const top = head.getBoundingClientRect().top;
+    body.scrollTop = body.scrollHeight;
+    if (!body.scrollTop || head.getBoundingClientRect().top !== top || body.scrollWidth > body.clientWidth ||
+        dialog.scrollWidth > dialog.clientWidth || dialog.getBoundingClientRect().bottom > innerHeight) {
+      throw new Error("Private question overflow: " + theme);
+    }
+    body.scrollTop = 0;
+    if (${Boolean(process.env.CONSOLE_VISUAL_ARTIFACTS)}) {
+      await document.fonts.ready;
+      const captured = await fetch("/private-dialog-" + theme);
+      if (!captured.ok) throw new Error("Private dialog capture failed: " + theme);
+    }
+  }
+  if (savedTheme === undefined) delete page.dataset.theme;
+  else page.dataset.theme = savedTheme;
+  const distinctThemes = surfaces.size;
   draft("Keep this draft");
   await wait(() => !submit.disabled, "second private question composer did not enable");
   submit.click();
@@ -145,7 +183,7 @@ if (location.pathname === "/reviews/signed-out") {
   const [added, reverted] = [...patch().querySelectorAll(".rv-range-lines")].map(section => section.innerText);
   const comparison = { from: new URLSearchParams(location.search).get("from"), pair: pair(),
     file: patch().querySelector(".rv-range-path").textContent, added, reverted };
-  await fetch("/receipt", {method: "POST", body: JSON.stringify({signedOutDesktop, signedOutMobile, absentQuiet, historical, waiting, unavailableWithoutReady, refreshAvailable, noFalseToast, oldPathVisible, answerVisible, staleDraftRetained, regenerated, comparison})});
+  await fetch("/receipt", {method: "POST", body: JSON.stringify({signedOutDesktop, signedOutMobile, absentQuiet, historical, waiting, unavailableWithoutReady, refreshAvailable, noFalseToast, oldPathVisible, answerVisible, fullHead, distinctThemes, staleDraftRetained, regenerated, comparison})});
 } catch (error) {
   await fetch("/receipt", {method: "POST", body: JSON.stringify({error: String(error)})});
 }
@@ -200,6 +238,16 @@ it.skipIf(!chrome)("renders hover, private questions, regeneration and fixed-ver
   const submitted: Array<Record<string, unknown>> = [];
   let regenerations = 0;
   const server = createServer((req, res) => {
+    const theme = /^\/private-dialog-(light|dark)$/.exec(req.url ?? "")?.[1];
+    if (theme && process.env.CONSOLE_VISUAL_ARTIFACTS) {
+      const origin = "http://127.0.0.1:" + req.socket.localPort;
+      void captureConsoleVisual(profile, origin, "review", `private-question-desktop-${theme}.png`, undefined,
+        { width: 1440, height: 900 }).then(() => res.writeHead(204).end(), error => {
+          console.error(error);
+          res.writeHead(500).end();
+        });
+      return;
+    }
     if (req.url === "/api/review-views/signed-out") {
       res.writeHead(401, { "Content-Type": "application/json" }).end("{}");
       return;
@@ -243,7 +291,11 @@ it.skipIf(!chrome)("renders hover, private questions, regeneration and fixed-ver
         return;
       }
       const first = submitted[0];
-      const questions = first ? [{ ...first, id: "private-answer", status: "COMPLETED", answer: "Synthetic answer for the old lines." }] : [];
+      const questions = first ? [
+        { ...first, id: "private-answer", status: "COMPLETED", answer: "Synthetic answer for the old lines." },
+        { ...first, id: "private-failure", status: "FAILED", question: "旧版本的回退条件是什么？", answer: null },
+        { ...first, id: "long-question", status: "COMPLETED", question: "long-path".repeat(80), answer: "identifier".repeat(400) },
+      ] : [];
       res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ questions }));
       return;
     }
@@ -275,7 +327,7 @@ it.skipIf(!chrome)("renders hover, private questions, regeneration and fixed-ver
   await once(server, "listening");
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("No review view fixture socket");
-  const child = spawn(chrome!, ["--headless", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
+  const child = spawn(chrome!, [...consoleVisualChromeArgs, "--headless", "--window-size=1440,900", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
     `--user-data-dir=${profile}`, `http://127.0.0.1:${address.port}/reviews/fixture?view=files`], { stdio: "ignore" });
   const closed = once(child, "close");
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -287,7 +339,7 @@ it.skipIf(!chrome)("renders hover, private questions, regeneration and fixed-ver
     ]);
     console.log("Review hover browser receipt", observed);
     expect(observed).toEqual({ signedOutDesktop: true, signedOutMobile: true, absentQuiet: true, historical: true, waiting: true, unavailableWithoutReady: true,
-      refreshAvailable: true, noFalseToast: true, oldPathVisible: true, answerVisible: true, staleDraftRetained: true, regenerated: true,
+      refreshAvailable: true, noFalseToast: true, oldPathVisible: true, answerVisible: true, fullHead: "HEAD " + selectionView.diff.headSha, distinctThemes: 2, staleDraftRetained: true, regenerated: true,
       comparison: { from: previous.id, pair: [previous.headSha.slice(0, 7), current.headSha.slice(0, 7)], file: "src/review-after.ts",
         added: expect.stringMatching(/本版新增的改动行\s+\+.*return input \* 3;/),
         reverted: expect.stringMatching(/本版撤回的改动行\s+\+.*return input \* 2;/) } });
