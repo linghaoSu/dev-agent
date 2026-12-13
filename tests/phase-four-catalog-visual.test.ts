@@ -237,7 +237,7 @@ const groupFits = (edit: boolean, credential: boolean) => `(() => {
   const area = ${edit} ? agent : ${credential} ? document.querySelector('[data-testid="runner-credential-claude"]') : heading;
   const rect = area?.getBoundingClientRect();
   return document.readyState === "complete" && heading?.textContent === "frontend-engineering"
-    && [...document.querySelectorAll(".group-setting-row")].filter(row => row.checkVisibility()).length >= 10
+    && [...document.querySelectorAll(".group-setting-row, #slot-heading-review")].filter(row => row.checkVisibility()).length >= 10
     && area?.checkVisibility() && rect.width > 0 && rect.top >= 0 && rect.bottom <= innerHeight
     && topbar.scrollWidth <= topbar.clientWidth + 1 && (innerWidth !== 390 || topbar.offsetHeight <= 46)
     && (!${edit} || (agent.value === "claude" && slot?.value === "fe-review:ts-review"))
@@ -262,8 +262,10 @@ async function waitFor(check, description) {
     if (scenario.startsWith("group-")) {
       const target = "ndx/frontend-engineering";
       const mainRow = label => byText('[data-testid="run-preference"] > .group-editor > summary .group-setting-row', label);
-      const ready = () => [...document.querySelectorAll(".group-setting-row")].filter(row => row.checkVisibility()).length >= 10
-        && byText(".group-setting-row", "fe-review:vue-strict") && byText(".group-setting-row", "fe-claude")
+      // The saved review method now has its own slot row. Its draft lives in
+      // the editor below, and must not replace the value in the visible heading.
+      const ready = () => [...document.querySelectorAll(".group-setting-row, #slot-heading-review")].filter(row => row.checkVisibility()).length >= 10
+        && byText("#slot-heading-review", "fe-review:vue-strict")?.checkVisibility() && byText(".group-setting-row", "fe-claude")
         && mainRow("Codex 默认模型")?.checkVisibility() && find(".group-children");
       const go = (link) => {
         if (link.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, view: window }))) {
