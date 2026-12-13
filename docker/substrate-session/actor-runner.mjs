@@ -1,10 +1,9 @@
 import { execFile } from "node:child_process";
-import { timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
 import { constants } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { chmod, chown, lstat, open, rename, rm } from "node:fs/promises";
-import { createServer } from "node:http";
+import { createSessionServer, turnSelectionEnabled } from "./session-ingress.mjs";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { openPty } from "./pty.mjs";
@@ -19,7 +18,6 @@ const effortPattern = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$/;
 const capabilityPattern = /^[a-zA-Z0-9_-]{43}$/;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const counter = value => Number.isSafeInteger(value) && value >= 0;
-const dimension = (value, limit) => Number.isSafeInteger(value) && value >= 2 && value <= limit;
 
 async function binding() {
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -71,18 +69,6 @@ async function storeOwnedRoot(receipt) {
   } finally { await rm(temporary, { force: true }); }
 }
 
-async function json(request) {
-  if (request.headers["content-type"] !== "application/json") throw new Error("Invalid Session request");
-  const chunks = [];
-  let size = 0;
-  for await (const chunk of request) {
-    size += chunk.length;
-    if (size > 96 * 1024) throw new Error("Invalid Session request size");
-    chunks.push(chunk);
-  }
-  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
-}
-
 async function waitForBinding() {
   const signal = AbortSignal.timeout(20_000);
   for (;;) {
@@ -120,7 +106,9 @@ let startupPhase = "binding";
 
 async function run() {
   const bootstrapOrigin = process.env.CI_AGENT_SESSION_ORIGIN;
-  const fixed = verifyBinding(bootstrapOrigin ? await requestSessionBinding(bootstrapOrigin) : await waitForBinding());
+  const raw = bootstrapOrigin ? await requestSessionBinding(bootstrapOrigin) : await waitForBinding();
+  const fixed = verifyBinding(raw);
+  const selection = turnSelectionEnabled(bootstrapOrigin, raw);
   startupPhase = "home";
   const homeInfo = await lstat(home);
   if (!homeInfo.isDirectory()) throw new Error("Session home volume is unavailable");
@@ -141,7 +129,7 @@ async function run() {
   let ownedRoot = await loadOwnedRoot(actorUid, sessionId, headSha);
   if (resume !== undefined && resume !== ownedRoot) throw new Error("Session thread was not observed in this Actor");
   startupPhase = "terminal";
-  const pty = openPty({ home, resume: ownedRoot, startingRevision: inputRevision,
+  const pty = openPty({ home, selection, resume: ownedRoot, startingRevision: inputRevision,
     async persistRootThread(rootThreadId) {
       if (rootThreadId === ownedRoot) return;
       await storeOwnedRoot({ actorUid, sessionId, headSha, rootThreadId });
@@ -150,43 +138,7 @@ async function run() {
     CI_AGENT_SUBSTRATE_MODEL_ORIGIN: origin, CI_AGENT_SUBSTRATE_MODEL: model, CI_AGENT_SUBSTRATE_MODEL_EFFORT: effort ?? "",
     CODEX_CA_CERTIFICATE: "/run/ci-agent-trust/roots.pem", CODEX_API_KEY: "substrate-egress-placeholder",
   } });
-  const expected = Buffer.from(`Bearer ${capability}`);
-  const identity = { actorUid, sessionId, generation };
-  const server = createServer({ headersTimeout: 3000, requestTimeout: 4000 }, async (request, response) => {
-    const received = Buffer.from(request.headers.authorization ?? "");
-    if (received.length !== expected.length || !timingSafeEqual(received, expected)) {
-      response.writeHead(401).end();
-      return;
-    }
-    if (request.method !== "POST" || !/^\/ci-agent\/session\/(output|input|activity|resize|stop)$/.test(request.url)) {
-      response.writeHead(404).end();
-      return;
-    }
-    try {
-      const input = await json(request);
-      if (input.actorUid !== actorUid || input.sessionId !== sessionId || input.generation !== generation) {
-        response.writeHead(409).end();
-        return;
-      }
-      let result;
-      switch (request.url) {
-        case "/ci-agent/session/output":
-          if (counter(input.after)) result = pty.output(input.after);
-          break;
-        case "/ci-agent/session/input":
-          if (counter(input.inputRevision) && typeof input.data === "string" && /^[A-Za-z0-9+/]+={0,2}$/.test(input.data)
-              && Buffer.from(input.data, "base64").length <= 64 * 1024) result = await pty.input(input.inputRevision, input.data);
-          break;
-        case "/ci-agent/session/activity": result = await pty.activity(); break;
-        case "/ci-agent/session/resize":
-          if (dimension(input.cols, 500) && dimension(input.rows, 400)) result = await pty.resize(input.cols, input.rows);
-          break;
-        case "/ci-agent/session/stop": result = await pty.stop(); break;
-      }
-      if (!result) { response.writeHead(400).end(); return; }
-      response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ...identity, ...result }));
-    } catch { response.writeHead(409).end(); }
-  });
+  const server = createSessionServer({ actorUid, sessionId, generation, capability, pty, selection, currentRoot: () => ownedRoot });
   startupPhase = "listener";
   try { await once(server.listen(80, "0.0.0.0"), "listening"); }
   catch (error) { await pty.stop().catch(() => {}); throw error; }
