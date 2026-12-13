@@ -43,7 +43,7 @@ let ignorePreview;
 const ruleWrites = [];
 const inheritedRule = { id: "glob:vendor/**", match: { kind: "glob", pattern: "vendor/**" }, source: { layer: "group", groupPath: "sample/moved" } };
 const ruleTarget = { viewId: "sample-view", projectId: 123, mergeRequestIid: 18, title: "合成样例" };
-let directoryReads = 0;
+const directoryQueries = [];
 let releasePaths;
 let resolveAgent;
 const delayedAgent = new Promise(resolve => { resolveAgent = resolve; });
@@ -297,10 +297,11 @@ window.fetch = (input, options) => {
     reads.push(["connection", JSON.parse(options.body).projectIds]);
     return Promise.resolve(Response.json({ projects: [{ id: 123, status: "configured", missing: [], botAccessLevel: 30 }] }));
   }
-  if (url.pathname === "/api/projects/connected" && ++directoryReads === 1) {
+  if (url.pathname === "/api/projects/connected") directoryQueries.push(url.search);
+  if (url.pathname === "/api/projects/connected" && directoryQueries.length === 1) {
     return Promise.resolve(Response.json({ pathsPending: true, projects: [{ projectId: 123 }, { projectId: 456 }] }));
   }
-  if (url.pathname === "/api/projects/connected" && directoryReads === 2) {
+  if (url.pathname === "/api/projects/connected" && directoryQueries.length === 2) {
     return new Promise(resolve => { releasePaths = () => resolve(Response.json({
       projects: [{ projectId: 123, path: "sample/frontend/project-123" }, { projectId: 456 }], pathsPending: true,
     })); });
@@ -497,7 +498,8 @@ try {
     throw new Error("Path lookup reset the search or star");
   typeFilter("");
   await waitFor(() => unnamed()?.textContent === "项目 #456", "Unmatched project lost its ID");
-  if (directoryReads !== 2) throw new Error("The directory retried the pending lookup more than once");
+  if (JSON.stringify(directoryQueries) !== JSON.stringify(["", "?followup=paths"]))
+    throw new Error("Expected one foreground read and one path follow-up, received " + JSON.stringify(directoryQueries));
   const catalogRow = catalogLink().closest("tr");
   const group = catalogRow.previousElementSibling?.querySelector('button[title="sample/frontend"]');
   const catalog = group?.getAttribute("aria-expanded") === "true" && group.textContent.includes("frontend");

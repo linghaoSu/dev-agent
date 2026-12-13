@@ -3187,7 +3187,10 @@ import type { ChangeNoticeItem, ChangeNoticeRecord, ConnectedProject, Integrated
 export const fetchProfileDependencies = (projectId: string | number) =>
   profileJson<ProjectDependencyOverview>(`${profileBase(projectId)}/dependencies`, "无法读取依赖关系");
 
-export const fetchConnectedProjects = () => profileJson<{ projects: ConnectedProject[]; pathsPending?: boolean }>("/api/projects/connected", "无法读取已接入项目");
+export const fetchConnectedProjects = (options?: { waitForPaths?: boolean }) =>
+  profileJson<{ projects: ConnectedProject[]; pathsPending?: boolean }>(
+    options?.waitForPaths ? "/api/projects/connected?followup=paths" : "/api/projects/connected", "无法读取已接入项目",
+  );
 
 /** Project profile §2.7.5: the 依赖画像 page. */
 export const fetchIntegratedProjects = () => profileJson<IntegratedProjectsView>("/api/profile/integrated", "无法读取依赖画像");

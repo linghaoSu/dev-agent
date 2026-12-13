@@ -563,7 +563,7 @@ describe("POST /api/gitlab/projects/disconnect", () => {
 });
 
 describe("connected project display paths", () => {
-  it("reports a pending lookup only until the same viewer's background listing settles", async () => {
+  it.each([true, false])("joins a slow viewer listing beyond two foreground budgets, settles=%s", async (settles) => {
     const { app, store, sessionCookie, fetcher } = await signedInApp(() => new FakeGitLab(), {
       agentAuthManagerUsers: ["alice"],
     });
@@ -579,14 +579,29 @@ describe("connected project display paths", () => {
         scans++;
         return listing;
       });
-      const directory = () => app.inject({ url: "/api/projects/connected", headers: { cookie: sessionCookie } });
-      const first = await directory();
-      expect(first.json()).toEqual({ projects: [{ projectId: 1 }, { projectId: 2 }], pathsPending: true });
-      const followup = directory();
-      finish(Response.json([project(1, "team/app")]));
-      expect((await followup).json()).toEqual({ projects: [{ projectId: 1, path: "team/app" }, { projectId: 2 }] });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const directory = (query = "") => app.inject({
+        url: "/api/projects/connected" + query, headers: { cookie: sessionCookie },
+      }).then(response => response.json());
+      const projects = [{ projectId: 1 }, { projectId: 2 }];
+      const first = directory();
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(await first).toEqual({ projects, pathsPending: true });
+      const followup = directory("?followup=paths");
+      // A second foreground load still returns promptly, even as the follow-up waits.
+      const foreground = directory();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(await foreground).toEqual({ projects, pathsPending: true });
+      if (settles) {
+        finish(Response.json([project(1, "team/app")]));
+        expect(await followup).toEqual({ projects: [{ projectId: 1, path: "team/app" }, { projectId: 2 }] });
+      } else {
+        await vi.advanceTimersByTimeAsync(18_000);
+        expect(await followup).toEqual({ projects });
+      }
       expect(scans).toBe(1);
     } finally {
+      vi.useRealTimers();
       finish(Response.json([]));
       await app.close();
     }
@@ -638,7 +653,9 @@ describe("connected project display paths", () => {
     }
   });
 
-  it.each([true, false])("never borrows another viewer's names or widens access, manager=%s", async (manager) => {
+  it.each([
+    [true, ""], [false, ""], [true, "?followup=paths"], [false, "?followup=paths"],
+  ] as const)("never borrows another viewer's names or widens access, manager=%s, query=%s", async (manager, query) => {
     const { app, store, sessionCookie, fetcher } = await signedInApp(() => new FakeGitLab(), {
       agentAuthManagerUsers: manager ? ["alice"] : [],
     });
@@ -653,7 +670,7 @@ describe("connected project display paths", () => {
         if (url.pathname === "/api/v4/projects") return Response.json([project(1, "hidden/path")]);
         return fetcher(input);
       });
-      const response = await app.inject({ url: "/api/projects/connected", headers: { cookie: sessionCookie } });
+      const response = await app.inject({ url: "/api/projects/connected" + query, headers: { cookie: sessionCookie } });
       expect(identityChecks).toBe(2);
       expect(response.statusCode).toBe(manager ? 200 : 503);
       expect(response.body).not.toContain("hidden/path");

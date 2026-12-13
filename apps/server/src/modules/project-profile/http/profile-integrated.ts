@@ -236,12 +236,12 @@ export function registerProfileIntegratedRoutes(fastify: FastifyInstance, deps: 
     return { viewer: { all: false, memberIds: access.memberIds, external: access.external }, user };
   };
 
-  fastify.get("/api/projects/connected", async (request, reply) =>
+  fastify.get<{ Querystring: { followup?: string } }>("/api/projects/connected", async (request, reply) =>
     guard(reply, async () => {
       const { viewer, user } = await viewerOf(request);
       const projects = await store.listConnectedProjects(viewer.all ? undefined : [...viewer.memberIds]);
       if (projects.every((project) => project.path)) return { projects };
-      const { paths, pending } = await memberPaths(user, deps.viewerAccess);
+      const { paths, pending } = await memberPaths(user, deps.viewerAccess, request.query.followup === "paths");
       const rows = projects.map((project) => {
         const path = !project.path && paths?.get(project.projectId);
         return path ? { ...project, path } : project;
