@@ -1460,8 +1460,12 @@ describePrisma("Substrate approved Issue implementation stage", () => {
       }
       expect((await pulse()).statusCode).toBe(404);
       expect(await receipts.authorizeBrowserRecording(task.id, actor)).toBeUndefined();
-      await sweep();
-      expect(cleanup).toHaveBeenCalledOnce();
+      // Recover after restart without relying on the minute sweep or the old browser setting.
+      const restarted = createSubstrateActorReaper(db, { cleanup }, "ci", vi.fn());
+      restarted.watchSeals();
+      try {
+        await vi.waitFor(() => expect(cleanup).toHaveBeenCalledOnce(), { timeout: 4000 });
+      } finally { await restarted.close(); }
       expect((await tasks.getTask(task.id))?.status).toBe("CANCELLED");
       return;
     }

@@ -356,7 +356,8 @@ export async function loadSubstrateRuntime(input: {
         atespace, review, control, runs, actors, onCleanupError: input.onCleanupError,
       }) : undefined;
     const readPool = workerPoolReader(connection);
-    if (review?.approvedIssueImplementation?.playwright) reaper.watchSeals();
+    // A previous process can have reserved a recording before Playwright was disabled.
+    reaper.watchSeals();
     return {
       dispatcher,
       privateQuestion: review && privateExecute && input.issuer
