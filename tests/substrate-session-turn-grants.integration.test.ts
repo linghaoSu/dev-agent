@@ -185,11 +185,11 @@ integration("Private turn reservation for a live Substrate Session", () => {
       expect(await bridge.bind(exchange, Buffer.alloc(32, 1).toString("base64url"), input!.inputSha256)).toBe(true);
       expect(await bridge.consume(await read())).toBe(true);
       expect(await bridge.consume(await read())).toBe(false);
-      expect(await bridge.stage(await read(), "Safe answer fake-secret")).toBe(true);
+      expect(await bridge.stage(await read(), "Safe answer synthetic-bot-credential")).toBe(true);
       expect(await settle()).toBe(true);
     });
     const { nativeTurnAnswers, nativeTurnDispatch } = liveAnswerPorts({ ...answers, execute }, {
-      store, userAuth, gitlabForUser, gitlab: { createMergeRequestNote }, secrets: ["fake-secret"],
+      store, userAuth, gitlabForUser, gitlab: { createMergeRequestNote }, secrets: ["synthetic-bot-credential"],
       resolveCredentialAttribution: async () => attribution,
       gate: async () => ({ kind: "allowed", halt: false, attribution,
         resolution: { ...attribution, method: "oauth", ownerGitlabUserId: 7, bindingId: "one", ok: true, exclusions: [] } }),
@@ -216,11 +216,11 @@ integration("Private turn reservation for a live Substrate Session", () => {
     const terminal = await store.getTask(String(queued.taskId));
     expect(terminal).toMatchObject({ status: "COMPLETED", reportStatus: "REPORTED",
       payload: { substrateTurnAttempt: { phase: "publishing" } } });
-    expect(JSON.stringify(terminal)).not.toMatch(/fixture (request|reply)|Safe answer|fake-secret/);
+    expect(JSON.stringify(terminal)).not.toMatch(/fixture (request|reply)|Safe answer|synthetic-bot-credential/);
     expect(execute).toHaveBeenCalledTimes(1);
     expect(createMergeRequestNote).toHaveBeenCalledTimes(1);
-    expect(createMergeRequestNote.mock.calls[0]![0].body).toContain("Safe answer");
-    expect(createMergeRequestNote.mock.calls[0]![0].body).not.toContain("fake-secret");
+    expect(createMergeRequestNote.mock.calls[0]![0].body).toBe("Safe answer [REDACTED]");
+    expect(createMergeRequestNote.mock.calls[0]![0].body).not.toContain("synthetic-bot-credential");
     expect(await queueSubstratePublicMrQuestion(request)).toMatchObject({ status: "ask_skipped" });
     expect(createMergeRequestNote).toHaveBeenCalledTimes(1);
   });
