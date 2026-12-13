@@ -342,6 +342,11 @@ async function waitFor(check, description) {
         if (!find(".pp-page #ignore-rules") || find('.workspace a[href^="/settings/project"]')) {
           throw new Error("Binding destination is not the project settings tab");
         }
+        if (scenario === "skills-binding-destination-desktop") {
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          window.bindingEntry = { initialTop: find(".topbar").getBoundingClientRect().top,
+            initialScroll: scrollY, initialSlot: find(reviewSelector).getBoundingClientRect().top };
+        }
         byText(".pp-page a", "切换范围").click();
         await waitFor(() => location.pathname === "/projects/manage" && find(".target-picker .target-filter"),
           "Project settings did not open the scope picker");
@@ -362,7 +367,7 @@ async function waitFor(check, description) {
         await waitFor(() => location.pathname === "/profile/43/settings" &&
           location.hash === "#skill-binding" && find(reviewSelector)?.value === "fe-review:ts-review",
           "Back did not restore the original project and review slot");
-        find('[data-skill-slot="review"]').scrollIntoView({ block: "center" });
+        if (scenario !== "skills-binding-destination-desktop") find('[data-skill-slot="review"]').scrollIntoView({ block: "center" });
       }
     } else if (scenario.includes("register")) {
       await waitFor(() => byText("button", "登记技能包"), "Catalog registration action did not render");
@@ -520,10 +525,18 @@ it.skipIf(!chrome || !visual)("captures the actual skill package pages in CI wit
             range.selectNodeContents(node);
             return range.getClientRects().length === 1;
           });
+        })()` : name === "skills-binding-destination-desktop" ? `(() => {
+          // Observe the application's scroll after Back. Centering the slot
+          // again from CDP would hide a wrong landing or move the outer page.
+          const slot = document.querySelector('[data-skill-slot="review"] [data-testid="skill-binding-review"]');
+          if (!window.bindingEntry || !slot?.checkVisibility()) return "Missing restored binding";
+          return { measurements: { ...window.bindingEntry,
+            backTop: document.querySelector(".topbar").getBoundingClientRect().top, backScroll: scrollY,
+            backSlot: slot.getBoundingClientRect().top } };
         })()` : "true";
         await captureConsoleVisual(profile, origin, "skills", `${name}.png`, undefined, {
           width, height, check: `document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1 && (${check})`,
-          ...(state === "binding-destination" ? { scrollTo: '[data-skill-slot="review"]' } : {}),
+          ...(state === "binding-destination" && name !== "skills-binding-destination-desktop" ? { scrollTo: '[data-skill-slot="review"]' } : {}),
         });
         // Capture the shared project header with the actual Vite entry, including Tailwind's resets.
         if (name === "skills-binding-destination-desktop") {
