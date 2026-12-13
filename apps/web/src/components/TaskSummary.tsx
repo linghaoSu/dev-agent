@@ -269,7 +269,14 @@ export function TaskSummary({
   // command's completion back to where the command started, so the last
   // element can be an older stderr warning that has since been resolved.
   const lastItem = latestTranscriptItem(parseAgentTranscript(logs, { terminalOutput: true }));
-  const gist = lastItem && transcriptItemGist(lastItem);
+  // Resolve split recording references before truncating the first line.
+  const gist = lastItem && transcriptItemGist(lastItem.kind === "assistant" ? {
+    ...lastItem,
+    message: reviewScreenshots(
+      (reviewPayload && parseReviewMessage(lastItem.message)?.payload.changeSummary) ?? lastItem.message,
+      { savedOnly: !reviewPayload },
+    ).text,
+  } : lastItem);
   const reportNoticeToneValue = reportNoticeTone(task.reportStatus);
   const modelFact = modelFactFor(task, observedModels ?? parseObservedModels(logs));
   const targetUrl = task.mergeRequest?.webUrl ?? task.issue?.webUrl;
@@ -399,7 +406,7 @@ export function TaskSummary({
           // anything. Commands and tool calls have no prose, so they keep
           // their semantic title.
           <strong className={`last-log-item tone-${transcriptTone(lastItem)}`}>
-            {(lastItem.kind === "assistant" && gist ? reviewScreenshots(gist, { savedOnly: !reviewPayload }).text : gist) || transcriptTitle(lastItem)}
+            {gist || transcriptTitle(lastItem)}
           </strong>
         ) : (
           <strong>{lastLog ? trimLine(lastLog.message) : "暂无输出"}</strong>

@@ -1678,7 +1678,14 @@ function summarizeFinalAssistantMessage(message: string, hidden?: ReadonlySet<nu
   if (structured) {
     return { value: structured, structured: true };
   }
-  return { value: readableTextSummary(message), structured: false };
+  const summary = reviewScreenshots(message, { savedOnly: true });
+  return { value: [readableTextSummary(summary.text), ...recordingNotice(summary.paths)].join("\n"), structured: false };
+}
+
+function recordingNotice(paths: string[]): string[] {
+  if (!paths.length) return [];
+  const media = [...new Set(paths.map(path => /\.webm$/i.test(path) ? "视频" : "截图"))].join("和");
+  return [`如有保留，可在「完整任务记录」的「录制」中查看${media}。`];
 }
 
 function summarizeStructuredReviewMessage(message: string, hidden?: ReadonlySet<number>): string | undefined {
@@ -1703,7 +1710,7 @@ function summarizeStructuredReviewValue(value: unknown, hidden: ReadonlySet<numb
   const summary = reviewScreenshots(result.changeSummary ?? "");
   const lines = result.changeSummary ? [
     "#### 变更摘要", summary.text,
-    ...(summary.paths.length ? ["如有保留，可在「完整任务记录」的「录制」中查看截图。"] : []),
+    ...recordingNotice(summary.paths),
     "", "#### 审查结果",
   ] : ["#### 审查结果"];
   if (comments.length === 0) {

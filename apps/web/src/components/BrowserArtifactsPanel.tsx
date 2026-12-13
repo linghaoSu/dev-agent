@@ -7,21 +7,21 @@ export function BrowserArtifactsPanel({
   browserArtifacts,
   browserPreviewUrl,
   browserPreviewStatus,
-  initialScreenshotUrl,
+  initialMediaUrl,
   showHeader = true,
 }: {
   browserArtifacts?: TaskDetail["browserArtifacts"];
   browserPreviewUrl?: TaskDetail["browserPreviewUrl"];
   browserPreviewStatus?: TaskDetail["browserPreviewStatus"];
-  initialScreenshotUrl?: string;
+  initialMediaUrl?: string;
   showHeader?: boolean;
 }) {
   const operations = browserArtifacts?.available ? browserArtifacts.operations : [];
   const resources = browserArtifacts?.available ? browserArtifacts.resources ?? [] : [];
   const uncleanedResources = resources.filter((resource) => resource.status === "created").length;
   const sessions = useMemo(() => groupSessions(operations), [operations]);
-  const [initial] = useState(() => initialScreenshotUrl
-    ? operations.find(op => op.screenshotUrl === initialScreenshotUrl) : undefined);
+  const [initial] = useState(() => initialMediaUrl
+    ? operations.find(op => op.screenshotUrl === initialMediaUrl || op.videoUrl === initialMediaUrl) : undefined);
   const selectedRow = useRef<HTMLDivElement>(null);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(initial?.sessionId ?? sessions.at(-1)?.id ?? null);
   const activeSession = sessions.find((session) => session.id === activeSessionId) ?? sessions.at(-1);

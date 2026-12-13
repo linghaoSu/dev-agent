@@ -726,7 +726,7 @@ export function TranscriptBody({
     if (review) {
       return <ReviewMessageBlock review={review} streaming={streaming} />;
     }
-    if (item.kind === "assistant" && item.message.includes("截图已保存至任务产物")) {
+    if (item.kind === "assistant" && item.message.includes("sessions/")) {
       return (
         <RecordingText text={item.message} savedOnly>
           {text => <Markdown className="text-fg" isStreaming={streaming}>{text}</Markdown>}

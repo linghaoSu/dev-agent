@@ -7,7 +7,7 @@ export const RecordingContext = createContext<{
   taskId: string;
   hasRecording: boolean;
   operations: BrowserArtifactOperation[];
-  open: (screenshotUrl?: string) => void;
+  open: (mediaUrl?: string) => void;
 } | null>(null);
 
 export function RecordingText({ text, children, savedOnly }: {
@@ -30,17 +30,27 @@ export function RecordingReference({ paths }: { paths: string[] }) {
   // A UUID from the runner cannot be joined to a renamed archive by position.
   const prefix = `/api/tasks/${encodeURIComponent(recording?.taskId ?? "")}/browser-artifacts/file?`;
   const operations = recording?.operations ?? [];
-  const screenshots = operations.filter(op => op.screenshotUrl?.startsWith(prefix));
-  const matches = paths.length === 1 ? screenshots.filter(op =>
-    new URLSearchParams(op.screenshotUrl?.slice(prefix.length)).get("path") === paths[0]) : [];
-  const target = matches.length === 1 ? matches[0].screenshotUrl : undefined;
+  const readable = (op: BrowserArtifactOperation, url?: string) => {
+    if (!url?.startsWith(prefix)) return;
+    const path = new URLSearchParams(url.slice(prefix.length)).get("path");
+    return path?.startsWith(`sessions/${op.sessionId}/`) ? path : undefined;
+  };
+  const images = paths.filter(path => !/\.webm$/i.test(path));
+  const videos = paths.filter(path => /\.webm$/i.test(path));
+  const screenshots = operations.filter(op => readable(op, op.screenshotUrl));
+  const movies = operations.filter(op => readable(op, op.videoUrl));
+  const matches = images.length === 1 ? screenshots.filter(op => readable(op, op.screenshotUrl) === images[0]) : [];
+  const video = videos.length === 1 ? movies.find(op => readable(op, op.videoUrl) === videos[0]) : undefined;
+  const target = matches.length === 1 && (!videos.length || video?.sessionId === matches[0]?.sessionId)
+    ? matches[0]?.screenshotUrl : !images.length ? video?.videoUrl : undefined;
   return (
     <span className="recording-reference">
-      {!screenshots.length ? <span>截图不可用或已过期</span> : null}
+      {images.length && !screenshots.length ? <span>截图不可用或已过期</span> : null}
+      {videos.length && !movies.length ? <span>视频不可用或已过期</span> : null}
       {recording?.hasRecording ? (
         <button type="button" onClick={() => recording.open(target)}>
           <PlayCircle aria-hidden="true" size={14} />
-          {target ? "在录制中查看截图" : "查看本次录制"}
+          {target ? (images.length ? "在录制中查看截图" : "在录制中查看视频") : "查看本次录制"}
         </button>
       ) : null}
     </span>

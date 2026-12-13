@@ -103,7 +103,7 @@ export function TaskDetail({
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const panelRef = useRef<HTMLDivElement>(null);
   const taskId = selectedTask?.id;
-  const [requested, setRequested] = useState<{ taskId: string; screenshotUrl: string }>();
+  const [requested, setRequested] = useState<{ taskId: string; mediaUrl: string }>();
   useLayoutEffect(() => {
     if (activeTab !== "recording" || requested?.taskId !== taskId) setRequested(undefined);
   }, [activeTab, taskId, requested]);
@@ -353,8 +353,8 @@ export function TaskDetail({
             taskId: run.id,
             hasRecording,
             operations: hasRecording ? operations : [],
-            open: (screenshotUrl) => {
-              setRequested(screenshotUrl ? { taskId: run.id, screenshotUrl } : undefined);
+            open: (mediaUrl) => {
+              setRequested(mediaUrl ? { taskId: run.id, mediaUrl } : undefined);
               focusTab(tabs.findIndex(tab => tab.id === "recording"));
             },
           }}>
@@ -420,7 +420,7 @@ export function TaskDetail({
                 <div className="recording-body">
                   <BrowserArtifactsPanel
                     key={taskId}
-                    initialScreenshotUrl={requested?.taskId === taskId ? requested?.screenshotUrl : undefined}
+                    initialMediaUrl={requested?.taskId === taskId ? requested?.mediaUrl : undefined}
                     browserArtifacts={selectedDetail?.browserArtifacts}
                     browserPreviewUrl={selectedDetail?.browserPreviewUrl}
                     browserPreviewStatus={selectedDetail?.browserPreviewStatus}
