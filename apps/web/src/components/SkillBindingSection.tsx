@@ -70,16 +70,16 @@ function packageLabel(item: SkillPackage): string {
   return item.name;
 }
 
-function SkillPicker({ id, label, packages, partial, value, disabled, onPick }: {
+function SkillPicker({ id, label, packages, partial, value, disabled, inactive, onPick }: {
   id: string; label: string; packages: readonly SkillPackage[]; partial: string; value: string;
-  disabled: boolean; onPick: (name: string, skill: string) => void;
+  disabled: boolean; inactive?: boolean; onPick: (name: string, skill: string) => void;
 }) {
   // A complete binding (including a link prefill) always wins over a partial
   // package selection. The second field still holds the API's qualified name.
   const selected = value ? value.slice(0, value.indexOf(":")) : partial;
   const item = packages.find(pkg => pkg.name === selected);
   const entry = item?.skills.find(skill => `${selected}:${skill.name}` === value);
-  const description = entry?.description || item?.description;
+  const description = !inactive && (entry?.description || item?.description);
   const prefix = `skill-binding-${id}`;
   return <div className="slot-skill-picker">
     <label>技能包
@@ -87,7 +87,9 @@ function SkillPicker({ id, label, packages, partial, value, disabled, onPick }: 
         disabled={disabled || !packages.length} value={selected} onChange={event => onPick(event.currentTarget.value, "")}>
         <option value="">{packages.length ? "选择可见的技能包" : "暂无可选的技能包"}</option>
         {selected && !item && <option disabled value={selected}>{selected}（不可用）</option>}
-        {packages.map(pkg => <option value={pkg.name} key={pkg.name}>{packageLabel(pkg)}</option>)}
+        {packages.map(pkg => <option value={pkg.name} key={pkg.name}>
+          {inactive && item === pkg ? `${selected}（原登记已失效）` : packageLabel(pkg)}
+        </option>)}
       </select>
     </label>
     <label>技能
@@ -99,7 +101,7 @@ function SkillPicker({ id, label, packages, partial, value, disabled, onPick }: 
         {item?.skills.map(skill => <option key={skill.name} value={`${selected}:${skill.name}`}>{skill.name}</option>)}
       </select>
     </label>
-    {item && <Link className="skill-package-link" data-testid={`${prefix}-package`} to={skillPackagePath(item.name)}
+    {item && !inactive && <Link className="skill-package-link" data-testid={`${prefix}-package`} to={skillPackagePath(item.name)}
       target="_blank" rel="noopener noreferrer" title="在新标签页查看包，保留当前草稿">查看包</Link>}
     {description && <small>{description}</small>}
   </div>;
@@ -509,6 +511,10 @@ function BindingEditor({ scope, scopeLabel, onUnauthorized, focusSlot, openBindi
     { label: "技能包", value: PICK }, { label: "自定义文本", value: TEXT }, { label: "通用方法", value: generic },
   ];
   const pending = Boolean(incomplete || previewDraft());
+  // The API merges by name before flagging obsolete registrations. A new
+  // registration with the same name must not supply the old one's metadata.
+  const staleExtras = new Set(view?.staleExtraSkills);
+  const effectiveExtras = view?.extraSkills.filter(ref => !staleExtras.has(ref.skill)) ?? [];
   return (
     <section className="settings-section skill-binding-section" data-testid="skill-binding" id="skill-binding">
       <div className="settings-label">
@@ -538,17 +544,19 @@ function BindingEditor({ scope, scopeLabel, onUnauthorized, focusSlot, openBindi
           const text = textDraft[slot.id] ?? "";
           const supplement = supplementDraft[slot.id] ?? "";
           const ownValue = view?.own?.roles[slot.id];
-          const effective = slotView?.effective;
+          const effective = slotView?.stale ? undefined : slotView?.effective;
+          const staleChoice = Boolean(slotView?.stale && ownValue && !isSlotText(ownValue) && current === ownValue.skill);
+          const inactive = staleChoice && !rebind[slot.id];
           const mode = isSkillDraft(current) ? PICK : current === UNBIND ? generic : current;
           const open = expanded === slot.id;
-          const source = effective ? layerLabel(effective.scopeKind, effective.scopeRef)
+          const source = slotView?.effective ? layerLabel(slotView.effective.scopeKind, slotView.effective.scopeRef)
             : ownValue === null ? (scope.kind === "project" ? "本项目不绑定" : scope.kind === "group" ? "本群组不绑定" : "系统") : "内置";
           return (
             <div className={focusSlot === slot.id && open ? "skill-slot-focus" : ""} data-skill-slot={slot.id} key={slot.id}>
               <SlotHeader id={slot.id} label={slot.label} expanded={open} toggle={() => toggle(slot.id)} source={source}
-                value={<>{effective ? slotValueLabel(effective) : "通用方法"}
-                  {slotView?.stale && <small className="slot-warn">原绑定失效</small>}
-                  {slotView?.upgradeAvailable && <small>有更新</small>}
+                value={<>{slotView?.stale ? <small className="slot-warn">原绑定失效 {ownValue && slotValueLabel(ownValue)}</small>
+                  : effective ? slotValueLabel(effective) : "通用方法"}
+                  {!slotView?.stale && slotView?.upgradeAvailable && <small>有更新</small>}
                   {current === PICK && <small className="slot-warn">待选择技能</small>}
                   {textInvalid?.id === slot.id && <small className="slot-warn">请检查文本</small>}
                   {lint.some(item => item.role === slot.id) && <small className="slot-warn">有提示</small>}
@@ -567,7 +575,7 @@ function BindingEditor({ scope, scopeLabel, onUnauthorized, focusSlot, openBindi
                       setDraft({ ...draft, [slot.id]: choice });
                     }}>{label}</button>)}
                 </div>
-                {mode === PICK ? <SkillPicker id={slot.id} label={`${slot.label}槽位`} packages={candidates}
+                {mode === PICK ? <SkillPicker id={slot.id} label={`${slot.label}槽位`} packages={candidates} inactive={inactive}
                   partial={partialPackages[slot.id] ?? ""} value={current === PICK ? "" : current} disabled={disabled}
                   onPick={(name, skill) => pick(slot.id, name, skill)} /> : mode === TEXT ? null : <span className="run-pref-state">
                   {mode === generic ? scope.kind === "system" ? "清除系统层指定，使用内置通用方法。"
@@ -599,7 +607,7 @@ function BindingEditor({ scope, scopeLabel, onUnauthorized, focusSlot, openBindi
                     </span>
                   </>
                 ) : null}
-                {isSkillDraft(current) ? (
+                {isSkillDraft(current) && !inactive ? (
                   <span className="run-pref-state" data-testid={`skill-binding-${slot.id}-siblings`}>
                     {siblingNote(packages, current)}
                   </span>
@@ -670,7 +678,7 @@ function BindingEditor({ scope, scopeLabel, onUnauthorized, focusSlot, openBindi
                   replaced={Boolean(effective)}
                   slot={slot}
                 />
-                {slotView?.stale && ownValue && !isSlotText(ownValue) && current === ownValue.skill ? (
+                {staleChoice ? (
                   <span className="run-pref-state err" data-testid={`skill-binding-${slot.id}-stale`}>
                     该技能包已被删除或重新登记，原绑定不再生效。
                     <label>
@@ -684,7 +692,7 @@ function BindingEditor({ scope, scopeLabel, onUnauthorized, focusSlot, openBindi
                     </label>
                   </span>
                 ) : null}
-                {slotView?.upgradeAvailable && slotView.own && !isSlotText(slotView.own) ? (
+                {!slotView?.stale && slotView?.upgradeAvailable && slotView.own && !isSlotText(slotView.own) ? (
                   current === slotView.own.skill && <div className="run-pref-control-line">
                     {upgrade === slot.id && <span>将保留补充说明，并保存本层全部草稿。</span>}
                     <button
@@ -698,7 +706,7 @@ function BindingEditor({ scope, scopeLabel, onUnauthorized, focusSlot, openBindi
                     </button>
                     {upgrade === slot.id && <button className="btn" type="button" onClick={() => setUpgrade("")}>取消</button>}
                   </div>
-                ) : slotView?.upgradeAvailable ? (
+                ) : !slotView?.stale && slotView?.upgradeAvailable ? (
                   <span className="run-pref-state">
                     上层锁定的版本有更新（{shortVersion(slotView.upgradeAvailable.to)}），需在该层升级
                   </span>
@@ -710,7 +718,7 @@ function BindingEditor({ scope, scopeLabel, onUnauthorized, focusSlot, openBindi
         {view ? (
           <div className={focusSlot === "extra" && expanded === "extra" ? "skill-slot-focus" : ""} data-skill-slot="extra" data-testid="skill-binding-extras">
             <SlotHeader id="extra" label="按需技能" expanded={expanded === "extra"} toggle={() => toggle("extra")}
-              value={<>{view.extraSkills.length} 项生效{Boolean(view.staleExtraSkills?.length) && <small className="slot-warn">含失效项</small>}</>}
+              value={<>{effectiveExtras.length} 项生效{staleExtras.size > 0 && <small className="slot-warn">{staleExtras.size} 项失效</small>}</>}
               source={scope.kind === "system" ? "系统" : "各层合并"} />
             <div id="slot-body-extra" className="slot-editor run-pref-field" hidden={expanded !== "extra"}>
               <span data-testid="skill-binding-extras-help">
@@ -718,8 +726,8 @@ function BindingEditor({ scope, scopeLabel, onUnauthorized, focusSlot, openBindi
               </span>
               <div className="slot-extras-current" data-testid="skill-binding-extra">
                 <strong>当前生效</strong>
-                {!view.extraSkills.length && <span className="run-pref-state">暂无生效的按需技能</span>}
-                {view.extraSkills.map(ref => {
+                {!effectiveExtras.length && <span className="run-pref-state">暂无生效的按需技能</span>}
+                {effectiveExtras.map(ref => {
                   const pkg = packageOf(packages, ref.skill);
                   return <div className="slot-extra-item" data-testid={`skill-binding-extra-detail-${ref.skill}`} key={ref.skill}>
                     <div><strong>{refLabel(ref)}</strong>
@@ -756,7 +764,7 @@ function BindingEditor({ scope, scopeLabel, onUnauthorized, focusSlot, openBindi
                     </span>
                   );
                 })}
-                {view.extraSkills
+                {effectiveExtras
                   // Removing a local override does not prove a parent has the same skill.
                   .filter(ref => !view.own?.extraSkills.some(entry => extraName(entry) === ref.skill)
                     && !extraDraft.some(entry => extraName(entry) === ref.skill))

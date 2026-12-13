@@ -95,6 +95,15 @@ window.fetch = async (url, init) => {
     return Response.json({ ...saved, canWrite: true, own: { ...saved.own, extraSkills: [local] },
       extraSkills: [...saved.extraSkills, local] });
   }
+  if (path.endsWith("/stale")) {
+    // Registry returns merged entries (including stale names) plus separate
+    // stale flags. A new registration may have a different SHA under the same name.
+    const extraSkills = [{ skill: "ui-lab:keyboard", incarnation: "gone" },
+      { skill: "ui-lab:forms", incarnation: "current" }, { skill: "removed:gone", incarnation: "gone" }];
+    return Response.json({ ...saved, canWrite: true, own: { ...saved.own, extraSkills },
+      slots: saved.slots.map(slot => slot.role === "fix" ? { ...slot, stale: true } : slot),
+      extraSkills, staleExtraSkills: ["ui-lab:keyboard", "removed:gone"] });
+  }
   return Response.json({ ...saved, canWrite: !path.endsWith("/private") });
 };
 const render = (kind, ref, focusSlot, prefillSkill) => root.render(<MemoryRouter>
@@ -285,6 +294,33 @@ try {
   save().click();
   await waitFor(() => writes.length === 4 && save().disabled, "No local removal write");
   if (writes[3].extraSkills.length || writes[3].roles.fix.skill !== fix.skill) throw new Error("On-demand save carried over another scope's draft");
+  render("group", "stale", "fix");
+  const rebind = () => query('[data-testid="skill-binding-fix-stale"] input');
+  await waitFor(() => rebind()?.checkVisibility(), "Stale slot has no explicit rebind option");
+  if (!heading("fix").innerText.includes("原绑定失效") || heading("fix").innerText.includes("有更新") ||
+      query('#slot-body-fix a.skill-package-link, [data-testid="skill-binding-fix-upgrade"], [data-testid="skill-binding-fix-effective"]') ||
+      query("#slot-body-fix").textContent.includes("检查 forms") || query("#slot-body-fix").textContent.includes("同包技能也会"))
+    throw new Error("New registration was shown as the old slot's active package");
+  if (!heading("extra").innerText.includes("1 项生效") || !heading("extra").innerText.includes("2 项失效") ||
+      query('[data-testid="skill-binding-extra-detail-ui-lab:keyboard"], [data-testid="skill-binding-extra-detail-removed:gone"]') ||
+      !query('[data-testid="skill-binding-extra-detail-ui-lab:forms"]')?.textContent.includes("检查 forms") ||
+      !heading("review").innerText.includes("ui-lab:keyboard")) throw new Error("Stale filters crossed skill or slot boundaries");
+  await capture("stale-slot", "#slot-heading-fix");
+  await open("extra");
+  if (!ownExtra("ui-lab:keyboard")?.checkVisibility() || !ownExtra("removed:gone")?.checkVisibility() ||
+      !query('[data-testid="skill-binding-extra-stale"]').innerText.includes("ui-lab:keyboard"))
+    throw new Error("Missing stale entries or removal controls");
+  await capture("stale-extra", "#slot-heading-extra");
+  await open("fix");
+  rebind().click();
+  await waitFor(() => !save().disabled && query("#slot-body-fix").innerText.includes("检查 forms"), "Explicit rebind did not expose new package");
+  await open("extra");
+  byText("#slot-body-extra button", "移除并保存").click();
+  await waitFor(() => writes.length === 5 && !ownExtra("ui-lab:keyboard"), "No stale extras write");
+  const clean = writes[4];
+  if (clean.roles.fix.incarnation || clean.roles.fix.pinnedSha || clean.roles.fix.skill !== fix.skill || clean.roles.fix.text !== fix.text ||
+      clean.extraSkills[0].remove !== "ui-lab:keyboard" || clean.extraSkills[1].incarnation !== "current" ||
+      clean.extraSkills[2].remove !== "removed:gone") throw new Error("Removal damaged a sibling or bound the obsolete version");
   render("system", "system", "review");
   await waitFor(() => mode("通用方法") && !mode("沿用上层"), "System cannot inherit from a parent");
   await network("/receipt", { method: "POST", body: JSON.stringify({ slots: roles.length, preview: true, writes: writes.length }) });
@@ -341,7 +377,7 @@ it.skipIf(!chrome)("edits slot methods, previews full prompts and keeps scoped d
     expect(await Promise.race([
       receipt, closed.then(([code]) => { throw new Error(`Chromium exited before slot receipt (${code})`); }),
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No slot browser receipt")), 33_000); }),
-    ])).toEqual({ slots: 5, preview: true, writes: 4 });
+    ])).toEqual({ slots: 5, preview: true, writes: 5 });
   } finally {
     clearTimeout(timer);
     child.kill();
