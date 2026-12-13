@@ -43,7 +43,7 @@ export function sessionTurnDigest(turn: Selection) {
 /** One instance per authenticated v2 attachment. No history or transcript cache. */
 export function createSessionTurnSelection(deps: SelectionDependencies) {
   let pending = false;
-  let selected: SessionTurnApproval | undefined;
+  let selected: { nonce: string; pin: SessionTurnApproval } | undefined;
 
   async function authorized(signal: AbortSignal) {
     signal.throwIfAborted();
@@ -77,22 +77,24 @@ export function createSessionTurnSelection(deps: SelectionDependencies) {
         const { binding, preview, threadId, turnId, digest } = projection;
         const confirmBefore = Math.min(Date.now() + 60_000, binding.expiresAt, binding.authorizedUntil);
         if (confirmBefore <= Date.now()) return;
-        selected = { binding, approvalId: randomUUID(), threadId, turnId, digest, confirmBefore };
-        return { turnId, preview };
+        // v2 echoes this opaque UUID on confirmation. A new preview, even of
+        // the same turn, must not accept a delayed confirmation of the old one.
+        selected = { nonce: randomUUID(), pin: { binding, approvalId: randomUUID(), threadId, turnId, digest, confirmBefore } };
+        return { turnId: selected.nonce, preview };
       } catch { return; }
       finally { pending = false; }
     },
 
-    async confirm(turnId: string) {
-      if (pending) return;
-      const before = selected;
+    async confirm(nonce: string) {
+      if (pending || !selected || nonce !== selected.nonce) return;
+      const before = selected.pin;
       selected = undefined;
-      if (!before || turnId !== before.turnId || before.confirmBefore <= Date.now()) return;
+      if (before.confirmBefore <= Date.now()) return;
       pending = true;
       try {
         const signal = AbortSignal.any([deps.lifetime, AbortSignal.timeout(Math.min(5000, before.confirmBefore - Date.now()))]);
         const projection = await project(signal, before);
-        if (!projection || projection.turnId !== turnId || projection.threadId !== before.threadId ||
+        if (!projection || projection.turnId !== before.turnId || projection.threadId !== before.threadId ||
             projection.digest !== before.digest || signal.aborted || before.confirmBefore <= Date.now()) return;
         if (await deps.reserve(structuredClone(before), signal) && isDeepStrictEqual(projection.binding, await authorized(signal)) &&
             !signal.aborted && before.confirmBefore > Date.now()) return before.approvalId;
