@@ -11,14 +11,19 @@ import { isPinnedSubstratePrivateQuestion, isPinnedSubstrateReview, savedRunnerR
 export const nativeTurnNoteDigest = "substrateTurnNoteDigest";
 
 export function nativeAnswerScope(task: Task) {
+  const scope = nativeNoteScope(task);
+  const provider = providerResolvedFromTask(task);
+  if (scope && provider?.actual === "custom" && provider.gateway === "codex-native-oauth" &&
+      provider.credentialId === scope.credentialId) return scope;
+}
+
+export function nativeNoteScope(task: Task) {
   const pin = publicMrQuestionFromTask(task);
   const data = task.payload as Record<string, unknown> | undefined;
   const noteDigest = data?.[nativeTurnNoteDigest];
-  const provider = providerResolvedFromTask(task);
   if (!pin?.liveSelection || !isPinnedSubstrateReview(task) || savedRunnerRoute(task) || isPinnedSubstratePrivateQuestion(task) ||
       task.runnerExecution || data?.[DOCKER_LIVE_QUESTION_KEY] !== undefined || !task.mergeRequest || !task.generation || !task.headSha || !/^[0-9a-f]{40}$/.test(task.headSha) ||
-      typeof noteDigest !== "string" || !/^[0-9a-f]{64}$/.test(noteDigest) || provider?.actual !== "custom" ||
-      provider.gateway !== "codex-native-oauth" || provider.credentialId !== pin.credentialId) return;
+      typeof noteDigest !== "string" || !/^[0-9a-f]{64}$/.test(noteDigest)) return;
   return {
     taskId: pin.reviewTaskId, sessionId: pin.liveSelection.sessionId, gitlabUserId: pin.gitlabUserId,
     projectId: task.project.id, mergeRequestIid: task.mergeRequest.iid, generation: task.generation,

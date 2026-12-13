@@ -739,7 +739,7 @@ async function enqueueTerminalStatusNoteRetry(
 }
 
 function shouldCreateQueuedStatusNote(task: Task): boolean {
-  if (task.privateReviewQuestion) return false;
+  if (task.privateReviewQuestion || publicMrQuestionFromTask(task)?.liveSelection) return false;
   if (task.trigger === "SESSION_ASK") {
     return isPublicMergeRequestAsk(task) && Boolean(publicMrQuestionFromTask(task));
   }

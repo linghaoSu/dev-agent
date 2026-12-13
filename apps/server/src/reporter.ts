@@ -57,7 +57,7 @@ import {
 const MAX_NOTE_LENGTH = 60_000;
 
 /** GitLab executes quick actions on note creation and update, before Markdown rendering. */
-function renderPublicAskAnswer(answer: string): string {
+export function renderPublicAskAnswer(answer: string): string {
   return answer.replaceAll("\r", "").replace(/^([^\S\n]*)\//gm, "$1&#47;").slice(0, MAX_NOTE_LENGTH);
 }
 const REPORT_RETRY_DELAYS_MS = [60_000, 5 * 60_000, 15 * 60_000] as const;

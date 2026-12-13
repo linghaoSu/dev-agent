@@ -139,6 +139,7 @@ import { isDueReportSend, isReportFailureStatus, isReportSuccessStatus, isReport
 import { actorOAuthExpiredComment, actorOAuthPromptComment, actorOAuthTimeoutComment, actorOAuthUnavailableComment } from "./worker-support/actor-oauth.ts";
 import { GitLabUserAuthUnavailableError, hasReadScope } from "./http/gitlab-user-auth.ts";
 import { REPORTER_ACCESS } from "./http/route-access.ts";
+import { createLiveAnswerDispatch, isNativeTurnTask, suppressUnavailableTurn } from "./runtime/substrate/live-answer-dispatch.ts";
 import { readDockerLiveQuestionExecution, readDockerLiveQuestionPin } from "./runtime/docker/live-question-task.ts";
 import type { createDockerLiveQuestionWorker } from "./runtime/docker/live-question-worker.ts";
 import { PUBLIC_MR_QUESTION_EVIDENCE_KEY, publicMrQuestionEvidenceHash, publicMrQuestionFromTask, matchesPublicMrQuestionCommand } from "./review-question/public-task.ts";
@@ -259,6 +260,7 @@ type PrivateQuestionRuntime = {
 };
 
 export interface WorkerPreparationDependencies {
+  nativeTurnDispatch?: ReturnType<typeof createLiveAnswerDispatch>;
   dockerLiveQuestion?: ReturnType<typeof createDockerLiveQuestionWorker>;
   ownDockerMrWorkspace?: ReturnType<typeof import("./runtime/docker/mr-workspace-fence.ts").createDockerMrWorkspaceFence>;
   ownDockerDisposableCredential?: ReturnType<typeof import("./runtime/docker/credential-reservation.ts").createDockerDisposableCredentialOwner>;
@@ -326,6 +328,7 @@ export interface WorkerPreparationDependencies {
 
 export interface CreateWorkerForQueueInput {
   substrateReview?: WorkerPreparationDependencies["substrateReview"];
+  nativeTurnDispatch?: WorkerPreparationDependencies["nativeTurnDispatch"];
   dockerLiveQuestion?: WorkerPreparationDependencies["dockerLiveQuestion"];
   ownDockerMrWorkspace?: WorkerPreparationDependencies["ownDockerMrWorkspace"];
   ownDockerDisposableCredential?: WorkerPreparationDependencies["ownDockerDisposableCredential"];
@@ -415,6 +418,7 @@ export function createWorkerPreparationDependencies({
 
 export function createWorkerForQueue({
   substrateReview,
+  nativeTurnDispatch,
   dockerLiveQuestion,
   ownDockerMrWorkspace,
   ownDockerDisposableCredential,
@@ -461,6 +465,7 @@ export function createWorkerForQueue({
     moduleLifecycleHooks,
     taskHandlers,
   });
+  if (nativeTurnDispatch) preparation.nativeTurnDispatch = nativeTurnDispatch;
   if (dockerLiveQuestion) preparation.dockerLiveQuestion = dockerLiveQuestion;
   if (substrateReview) preparation.substrateReview = substrateReview;
   preparation.ownDockerMrWorkspace = ownDockerMrWorkspace;
@@ -784,6 +789,13 @@ export class Worker {
     }
     if (task.status !== "PENDING" && task.status !== "RUNNING") {
       this.workspaceWaits.forget(taskId);
+      return undefined;
+    }
+    if (isNativeTurnTask(task)) {
+      if (runnerAbortController.signal.aborted) return undefined;
+      if (!this.preparation.nativeTurnDispatch) await suppressUnavailableTurn(task, this.store);
+      else await this.preparation.nativeTurnDispatch(task, runnerAbortController.signal, owner =>
+        this.startRunnerCancellationWatcher(taskId, owner, runnerAbortController, () => undefined, true));
       return undefined;
     }
     const dockerQuestion = readDockerLiveQuestionPin(task);
