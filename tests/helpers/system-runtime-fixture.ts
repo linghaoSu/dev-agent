@@ -119,9 +119,6 @@ async function verifyRuntime(){
     await new Promise(requestAnimationFrame);
     await Promise.allSettled(document.getAnimations().filter(a=>a instanceof CSSTransition).map(a=>a.finished));
   };
-  document.activeElement?.blur();
-  q(".view-scroll").scrollTop=0;
-  await capture("system-dark");
   open("runner-codex").click();
   await waitFor(()=>q("#runner-codex code")?.textContent===runners[0].image,"full image was lost");
   open("runner-claude").click();
@@ -144,8 +141,14 @@ async function verifyRuntime(){
   q("#runner-claude .runtime-line .btn:last-child").click();
   await checkRoute("claude",3);
   await capture("routes-dark");
+  q("#system-routes details[open] summary").click();
+  await waitFor(()=>!q("#system-routes details[open]"),"route did not collapse after inspection");
   open("runner-claude").click();
   await waitFor(()=>q("#runner-claude").hidden,"runner details still open");
+  choose("runners");
+  document.activeElement?.blur();
+  q(".view-scroll").scrollTop=0;
+  await capture("system-dark");
   choose("workers");
   check(document.activeElement===workers(),"worker landmark not focused");
   checkPosition(workers());

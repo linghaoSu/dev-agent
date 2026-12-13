@@ -351,7 +351,8 @@ it.skipIf(!chrome)("browses the current task’s recordings, screenshots and una
     return response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(`<!doctype html><meta charset="utf-8">
       <meta name="viewport" content="width=device-width, initial-scale=1">
       <link rel="stylesheet" href="/fixture.css"><style>#fixture { width: 900px; margin: auto; } .detail-panel { height: 100vh; }</style>
-      <main aria-label="任务详情" id="fixture"></main><script type="module" src="/fixture.js"></script>`);
+      <div class="app-shell" style="display:block"><main aria-label="任务详情" id="fixture"></main></div>
+      <script type="module" src="/fixture.js"></script>`);
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
