@@ -26,6 +26,7 @@ export class CodexSessionCensus {
   private revision = 0;
   private connected = true;
   private mainTurn?: string;
+  private submittedTurn?: string;
   private incompleteActivity = false;
   private pendingStart?: string | number;
   private terminal?: CodexMainTurnReceipt;
@@ -45,6 +46,7 @@ export class CodexSessionCensus {
   disconnect(): void {
     this.connected = false;
     this.mainTurn = undefined;
+    this.submittedTurn = undefined;
     this.pendingStart = undefined;
     this.terminal = undefined;
     this.earlyTerminal = undefined;
@@ -63,6 +65,7 @@ export class CodexSessionCensus {
   nativeRequest(value: unknown): void {
     if (!this.connected || !frame(value) || value.method !== "turn/start" || !frame(value.params) ||
       value.params.threadId !== this.root.threadId || !requestId(value.id)) return;
+    this.submittedTurn = undefined;
     if (this.pendingStart !== undefined) this.incompleteActivity = true;
     else this.pendingStart = value.id;
     this.revision++;
@@ -79,8 +82,11 @@ export class CodexSessionCensus {
       if (value.error) return;
       const turn = frame(value.result) ? value.result.turn : undefined;
       if (!frame(turn) || !id(turn.id)) this.incompleteActivity = true;
-      else if (turn.id === early?.turnId) return this.complete(early);
-      else if (turn.id !== this.terminal?.turnId) this.mainTurn = turn.id;
+      else {
+        this.submittedTurn = turn.id;
+        if (turn.id === early?.turnId) return this.complete(early);
+        if (turn.id !== this.terminal?.turnId) this.mainTurn = turn.id;
+      }
       return;
     }
     if (!frame(value.params)) return;
@@ -104,6 +110,7 @@ export class CodexSessionCensus {
       }
       return;
     }
+    if (value.method === "thread/closed" && params.threadId === this.root.threadId) this.submittedTurn = undefined;
     if (value.method === "thread/closed" || value.method === "thread/status/changed" || value.method === "thread/started") {
       this.revision++;
       return;
@@ -138,6 +145,12 @@ export class CodexSessionCensus {
     if (this.mainTurn === receipt.turnId) this.mainTurn = undefined;
     this.terminal = receipt;
     return receipt;
+  }
+
+  /** Never select history from a resumed thread or infer a turn from a roster read. */
+  latestSuccessfulMainTurn(): string | undefined {
+    if (!this.connected || this.incompleteActivity || this.pendingStart !== undefined || this.mainTurn) return;
+    return this.terminal?.status === "completed" && this.terminal.turnId === this.submittedTurn ? this.submittedTurn : undefined;
   }
 
   private async loadedThreads(signal: AbortSignal): Promise<Set<string>> {
