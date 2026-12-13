@@ -73,6 +73,35 @@
 .runtime-line > :first-child { flex: 1 1 280px; min-width: 0; }
 .runtime-line + .runtime-line { border-top: 1px solid var(--border); padding-top: 10px; margin-top: 10px; }
 .runtime-panel .btn { padding: 5px 12px; min-height: 32px; font-size: 12px; }
+.version-info .runtime-heading { justify-content: start; }
+.version-status { margin-left: auto; color: var(--text-muted); font-size: 12px; }
+.version-warning { margin-left: 8px; color: var(--warn); }
+.version-info textarea {
+  margin: 12px 16px; width: calc(100% - 32px); padding: 10px;
+  background: var(--bg-raise); border: 1px solid var(--border-strong); border-radius: 6px; font: 12px/1.5 var(--mono);
+}
+.version-info h4 { margin: 0; padding: 9px 16px; font-size: 12px; font-weight: 600; background: var(--bg-raise); }
+.version-info .runtime-surface > div:first-child h4 { border-radius: 9px 9px 0 0; }
+.system-facts { margin: 0; font-size: 13px; }
+.system-facts > div {
+  display: grid; grid-template-columns: minmax(150px, 26%) minmax(0, 1fr); align-items: baseline;
+  gap: 16px; padding: 8px 16px; border-top: 1px solid var(--border); overflow-wrap: anywhere;
+}
+.system-facts dt, .system-facts small, #system-variables small { color: var(--text-muted); }
+.system-facts small, #system-variables small { margin-left: 8px; font-size: 12px; }
+.system-facts dd { margin: 0; }
+.system-facts code { font: 12px/1.5 var(--mono); white-space: normal; overflow-wrap: anywhere; }
+.system-facts summary, #system-variables summary { cursor: pointer; line-height: 32px; }
+.system-facts details > code { display: block; margin: 4px 0 8px; padding: 10px 12px; border-radius: 6px; background: var(--bg-raise); }
+#system-variables summary { padding: 8px 16px; }
+#system-variables dt { color: var(--text); }
+#system-variables .system-facts > div { grid-template-columns: minmax(240px, 38%) minmax(0, 1fr); }
+.admin-creds .cred-status { display: inline-block; border-radius: 5px; }
+.admin-creds .runtime-table :is(th, td) { overflow-wrap: anywhere; }
+.admin-creds .auth-impact-list, .admin-creds .skill-dialog-title strong, .admin-creds .cred-audit-drawer h4 { overflow-wrap: anywhere; }
+.admin-creds .auth-confirm-foot { gap: 10px; }
+.admin-creds .cred-audit-drawer .auth-confirm-foot { margin-top: 12px; }
+.admin-creds .skill-dialog-foot { padding: 14px 20px; font-family: inherit; }
 @media (max-width: 1340px) {
   .system-settings { grid-template-columns: 130px minmax(0, 1fr); column-gap: 20px; }
   .runtime-table th, .runtime-table td { padding-inline: 9px; }

@@ -240,12 +240,14 @@ The project’s **设置** tab shows one row per Runner under **凭证**. The fi
 
 Open **更多 → 系统管理** (administrators) or **更多 → 部署状态** (other signed-in users). The Runner table shows each Agent’s state, pending and active task count, CLI version and credential status. The default Agent includes the source when available. Select **详情** to inspect and copy the complete image reference. A dash means the value was unavailable. Administrators can jump to deployment routes, deployment variables and the credential inventory. See the [operations handbook](../operations/deploy.md).
 
-The 版本信息 (version information) card, also administrators only, lists what the deployment is actually running, for troubleshooting:
-- the console server's and the web front end's commits (flagged when they differ, meaning a deploy only half rolled out), the server build time, the Node version and the server start time;
-- the runner backend and the database migrations applied (flagged when the image ships a newer migration that has not been applied; when the database is ahead of the image instead, as after rolling the image back, it says so and nothing is pending);
-- the runner image and its local image ID, each agent's CLI version and the CodeGraph version (read from the image labels), and the GitLab instance version.
+Administrators can expand **部署变量** to check variable names and the signed-in account. Variable values stay private. **全部凭证** lists each credential's owner, method, verification status and any system fallback role. Select **使用历史** to view activity. Review the impact on bindings and active tasks before confirming or cancelling deletion.
 
-Anything that cannot be read is left out rather than shown as a placeholder. 复制全部 (copy all) copies the full values as plain text for pasting to someone else.
+Administrators can use **版本信息** to check the following details.
+- The console server and web front end commits, build time, Node version and server start time. Different commits can indicate a partial deployment.
+- The default backend and database migration differences. A task may run on Substrate even when the default is Docker. Check the task details for the actual backend. A newer migration in the image is pending. A database ahead of the image after a rollback has no pending migrations.
+- The Runner image and local ID, each Agent’s CLI version, the CodeGraph version and the GitLab instance version.
+
+Only available fields appear. Expand an image to inspect its complete reference and local ID. **复制全部** beside the heading copies full commit IDs, original timestamps and collapsed image details. If clipboard access fails, select the diagnostic text in the box below.
 
 The 审查视图 (review view) card is visible to every signed-in user and editable by system administrators only: 默认开启 / 默认关闭 / 关闭 (on by default / off by default / off). See [Review view](#review-view) for how it combines with group and project settings. The 忽略规则 (ignore rules) card below it holds the system layer's ignore rules, editable and previewable by system administrators only.
 

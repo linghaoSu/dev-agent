@@ -1,7 +1,6 @@
 import { useState } from "react";
 import { AdminCredentialsSection } from "../../components/AdminCredentialsSection.tsx";
 import { WorkerAssignments } from "../../components/WorkerAssignments.tsx";
-import { ConfigRow } from "../../components/ConfigRow.tsx";
 import { CredentialBindingsSection } from "../../components/CredentialBindingsSection.tsx";
 import { ReviewViewIgnoreRulesSection } from "../../components/ReviewViewIgnoreRulesSection.tsx";
 import { SystemReviewViewSection } from "../../components/ReviewViewSettingSection.tsx";
@@ -223,25 +222,18 @@ function RunnerCredentialRoutesSection({
 function DeploymentVariablesSection({ canManage, gitlabUsername }: { canManage: boolean; gitlabUsername?: string }) {
   if (!canManage) return null;
   return (
-    <section className="settings-section" id="system-variables" tabIndex={-1}>
-      <div className="settings-label">
-        <h3>部署变量</h3><span className="admin-creds-badge">仅管理员可见</span>
-        <p>只读，由部署环境注入。控制台不读取其值。</p>
-      </div>
-      <div className="settings-card">
-        {deploymentVariables.map((variable) => (
-          <ConfigRow
-            key={variable.name}
-            label={variable.name}
-            title={variable.note}
-            tone="placeholder"
-            value="由部署环境注入"
-          />
-        ))}
-        {gitlabUsername ? (
-          <ConfigRow label="当前登录账号" value={`@${gitlabUsername}`} />
-        ) : null}
-      </div>
+    <section className="runtime-panel" id="system-variables" tabIndex={-1}>
+      <div className="runtime-heading"><h3>部署变量</h3><span className="admin-creds-note">仅管理员可见</span></div>
+      <details className="runtime-surface">
+        <summary>部署环境变量 <small>只读，控制台不读取变量值。</small></summary>
+        <dl className="system-facts">
+          {deploymentVariables.map(variable => <div key={variable.name}>
+            <dt title={variable.note}><code>{variable.name}</code></dt>
+            <dd>由部署环境注入</dd>
+          </div>)}
+          {gitlabUsername && <div><dt>当前登录账号</dt><dd>@{gitlabUsername}</dd></div>}
+        </dl>
+      </details>
     </section>
   );
 }

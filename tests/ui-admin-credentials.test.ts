@@ -192,12 +192,12 @@ describe("isStartupMigrated", () => {
 });
 
 describe("admin credential list", () => {
-  it("renders the same row anatomy as the binding list, without a 最近使用 field", () => {
+  it("compares inventory metadata in five labelled columns without a 最近使用 field", () => {
     expect(sectionSource).not.toContain("最近使用");
-    expect(sectionSource).not.toContain("<table");
-    // Same classes as CredentialBindingsSection so 个人 / 项目 / 系统 lists match.
-    for (const cls of ["binding-list", "binding-item", "binding-dot", "binding-title", "binding-meta", "binding-act"]) {
-      expect(sectionSource).toContain(cls);
+    expect(sectionSource).toContain('<table aria-label="部署内全部凭证">');
+    expect(sectionSource).toContain('<th scope="row">');
+    for (const column of ["凭证名称", "归属", "方式", "验证状态", "操作"]) {
+      expect(sectionSource).toContain(`<th scope="col">${column}</th>`);
     }
     // Every former column still surfaces on the row.
     expect(sectionSource).toContain("labelForAgent(row.agent)");
