@@ -16,6 +16,7 @@ interface BootDependencies {
     effort?: string;
     resume?: string;
     inputRevision: number;
+    turnSelectionVersion?: 1;
   } | undefined>;
 }
 

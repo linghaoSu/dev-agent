@@ -33,7 +33,8 @@ async function throughIngress(observer: CodexSessionObserver, signal: AbortSigna
     const ingress = createSessionServer({
       ...binding, selection: turnSelectionEnabled(origin, { origin, turnSelectionVersion: 1 }),
       currentRoot: () => observer.ownedRootThreadId(),
-      pty: { readLatestCompletedTurn: (deadline, expected) => observer.readLatestCompletedTurn(deadline, expected) },
+      pty: { output: after => ({ offset: after, chunks: [], exited: false }),
+        readLatestCompletedTurn: (deadline, expected) => observer.readLatestCompletedTurn(deadline, expected) },
     });
     let requests = 0;
     const router = createSecureServer({ ...tls, requestCert: true, rejectUnauthorized: true }, (req, res) => {
@@ -48,6 +49,7 @@ async function throughIngress(observer: CodexSessionObserver, signal: AbortSigna
       async authorizeTurn(deadline) { deadline.throwIfAborted(); return allowed; },
       async assertAccess(operation, deadline) {
         deadline.throwIfAborted();
+        if (operation === "output") return;
         if (operation !== "turn" || !allowed) throw new Error("Unexpected Session operation");
         checks++;
       },
@@ -55,10 +57,17 @@ async function throughIngress(observer: CodexSessionObserver, signal: AbortSigna
     try {
       expect(await channel.readLatestCompletedTurn(signal)).toBeUndefined();
       allowed = true;
-      expect(await channel.readLatestCompletedTurn(AbortSignal.abort())).toBeUndefined();
+      expect(await channel.readLatestCompletedTurn(signal)).toBeUndefined();
       expect(requests).toBe(0);
+      await channel.output(0, signal);
+      expect(channel.supportsTurns).toBe(true);
+      allowed = false;
+      expect(await channel.readLatestCompletedTurn(signal)).toBeUndefined();
+      allowed = true;
+      expect(await channel.readLatestCompletedTurn(AbortSignal.abort())).toBeUndefined();
+      expect(requests).toBe(1);
       const value = await channel.readLatestCompletedTurn(signal, turnId);
-      expect({ requests, checks }).toEqual({ requests: 1, checks: 2 });
+      expect({ requests, checks }).toEqual({ requests: 2, checks: 2 });
       return value;
     } finally {
       channel.close();
