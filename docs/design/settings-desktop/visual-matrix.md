@@ -1,6 +1,6 @@
 # 桌面校验矩阵
 
-所有关键帧都从 [Open Design 导出](console.html) 读取，仅使用合成数据。既有 GitHub Actions validate 启动的专用 Chromium 访问回环临时页，不加载外部资源或生产凭证。测试入口为 [settings-design-browser.test.ts](../../../tests/settings-design-browser.test.ts)，证据存入现有 `console-visual-artifacts/settings-design/`。这些是设计截图及交互断言，产品实现需另行按相同路由、身份、主题和数据复核。第四阶段已批准的产品样本及群组四图按 [独立口径](../phase-four/visual-evidence.md) 保留，不以重绘后的稿重新解释历史数字。此次不新增窄屏用例；终端、运行过程、溯源不做像素对照。
+所有关键帧都从 [Open Design 导出](https://github.com/linghaoSu/dev-agent/blob/main/docs/design/settings-desktop/console.html) 读取，仅使用合成数据。既有 GitHub Actions validate 启动的专用 Chromium 访问回环临时页，不加载外部资源或生产凭证。测试入口为 [settings-design-browser.test.ts](https://github.com/linghaoSu/dev-agent/blob/main/tests/settings-design-browser.test.ts)，证据存入现有 `console-visual-artifacts/settings-design/`。这些是设计截图及交互断言，产品实现需另行按相同路由、身份、主题和数据复核。第四阶段已批准的产品样本及群组四图按 [独立口径](../phase-four/visual-evidence.md) 保留，不以重绘后的稿重新解释历史数字。此次不新增窄屏用例；终端、运行过程、溯源不做像素对照。
 
 | 样本前缀 | 重点检查 |
 | --- | --- |

@@ -41,6 +41,8 @@ const variants = [
   ["readonly", "page=system&role=viewer", "#row-agent"],
   ["mapping", "page=system&open=mapping", "#mapping-0"],
   ["audit", "page=system&jump=registry", "#section-registry table"],
+  ["admin-review", "page=system&open=scope-review", "#admin-id"],
+  ["injection", "page=group&open=skills&case=injection", "#trigger"],
   ["error", "page=group&open=mode&case=error", "#field-error"],
   ["busy", "page=project&open=prompt&case=saving", "#prompt-text:disabled"],
   ["unselected", "page=directory&case=empty", "#section-directory .empty"],
@@ -96,6 +98,16 @@ const interactions = String.raw`
   click("revertSlot");
   click("save");
   require(!model.bindings.fix && $("#row-binding-fix").textContent.includes("群组"), "restore inherited method");
+  click("open:binding-extra");
+  click("preview:extra");
+  require(modal.open && modal.textContent.includes("按需技能索引"), "locate extra skill index");
+  $(".dialog-actions button").click();
+  click("open:binding-review");
+  $("#trigger").closest("details").open=true;
+  change("#trigger","SLASH_REVIEW");
+  click("preview:trigger");
+  require(modal.textContent.includes("SLASH_REVIEW"), "preview trigger-specific instructions");
+  $(".dialog-actions button").click();
   reset({page:"system",role:"viewer"});
   require(!$("#section-routes")&&!$("#section-workers")&&!$("#section-version"), "admin-only content");
   reset({page:"system",open:"route-codex"});
@@ -131,6 +143,8 @@ const interactions = String.raw`
   require(clip.duration>=23 && clip.duration<=25 && clip.controls, "playable demo video");
   click("op:1");
   require($("#shot").getAttribute("aria-label").includes("2"), "select earlier screenshot");
+  click("session:1");
+  require(!$("#video-time") && $$(".record-step").length===2, "switch recording sessions");
   reset({page:"recording",case:"noVideo"});
   require(!$("#video-time") && $$(".record-step").length===4 && $$(".thumbnail").length===2, "ordered list without clip");
   reset({page:"recording",case:"mismatch",open:"overview"});
@@ -188,12 +202,13 @@ it.skipIf(!chrome || !process.env.CONSOLE_VISUAL_ARTIFACTS)("renders desktop Ope
   const exit = once(child, "exit");
   try {
     await Promise.race([ready, exit.then(() => { throw new Error("Browser exited before fixture loaded"); })]);
+    const failures: string[] = [];
     for (const theme of ["light", "dark"]) {
       for (const [name, args, selector] of theme === "light" ? [...frames, ...variants] : frames) {
         const check = `(async()=>{
           try {
             if (window.visualErrors.length) throw Error(window.visualErrors.join("\\n"));
-            ${name === "project" ? interactions : ""}
+            ${name === "missing-shot" ? interactions : ""}
             const target=${JSON.stringify(selector)};
             reset({...Object.fromEntries(new URLSearchParams(${JSON.stringify(args)})),theme:${JSON.stringify(theme)}});
             await document.fonts.ready;
@@ -202,11 +217,16 @@ it.skipIf(!chrome || !process.env.CONSOLE_VISUAL_ARTIFACTS)("renders desktop Ope
           }catch(e){return String(e.stack || e)}
         })()`;
         const wide = name === "system" && theme === "dark";
-        await captureConsoleVisual(profile, origin, "settings-design", `${name}-${theme}.png`, undefined, {
-          width: wide ? 1920 : 1440, height: wide ? 1080 : 900, check,
-        });
+        try {
+          await captureConsoleVisual(profile, origin, "settings-design", `${name}-${theme}.png`, undefined, {
+            width: wide ? 1920 : 1440, height: wide ? 1080 : 900, check,
+          });
+        } catch (error) {
+          failures.push(`${name}-${theme}: ${String(error)}`);
+        }
       }
     }
+    if (failures.length) throw new Error(failures.join("\n"));
   } finally {
     child.kill();
     await exit;

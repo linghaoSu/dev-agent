@@ -32,7 +32,7 @@ textarea{resize:vertical;width:100%;min-height:96px}.field{display:grid;gap:6px;
 .between{justify-content:space-between;gap:12px}.buttons{justify-content:flex-end}.pair{gap:16px}.actions{gap:8px;margin-top:12px}
 .seg{border-radius:8px;background:var(--panel);border:1px solid var(--line);padding:4px;gap:4px;width:fit-content}
 .chip{background:transparent;color:var(--sub);border-color:transparent}
-.chip[aria-pressed=true],.side[aria-current],.jump[aria-current],.slot[aria-pressed=true]{background:var(--tint);color:var(--link);font-weight:610}
+.chip[aria-selected=true],.chip[aria-pressed=true],.side[aria-current],.jump[aria-current],.slot[aria-pressed=true]{background:var(--tint);color:var(--link);font-weight:610}
 #shell{display:grid;grid-template-columns:196px minmax(0,1fr);height:100dvh}
 aside{display:flex;flex-direction:column;gap:5px;padding:18px 12px;overflow:auto}
 .brand{display:flex;align-items:center;gap:10px;padding:8px 6px 17px;border-bottom:1px solid var(--line);margin-bottom:6px}
@@ -202,10 +202,10 @@ const seg = (label,action,list,current,locked=false) => `<div class="seg" role="
 const empty = (text,control="") => `<div class="empty"><span class="sub">${text}</span>${control}</div>`;
 const pageNames = {project:"项目",group:"群组",system:"系统管理",directory:"项目目录"};
 const roles = {owner:"Maintainer",developer:"Developer",viewer:"只读授权",reporter:"Reporter",admin:"系统管理员",public:"未启用 OAuth"};
-const cases = {ready:"正常",loading:"正在读取",empty:"暂无数据",failed:"加载失败",saving:"正在保存",error:"写入失败",unknown:"上层未知",locked:"部署锁定",disabled:"分层偏好未启用",provider:"Provider 路由",noSkills:"技能包未启用",noPackages:"无可选技能包",version:"技能有新版本",staleSkill:"技能包重新登记",expired:"登录失效",stale:"Worker 快照过期",private:"仅可见部分占用",idle:"Worker 空闲",unconfigured:"Worker 未接入",conflict:"绑定已变化",partial:"部分解绑失败",shared:"旧版 Copilot 共用",long:"超长字段",limited:"接入限流"};
+const cases = {ready:"正常",loading:"正在读取",empty:"暂无数据",failed:"加载失败",saving:"正在保存",error:"写入失败",unknown:"上层未知",locked:"部署锁定",disabled:"分层偏好未启用",provider:"Provider 路由",noSkills:"技能包未启用",noPackages:"无可选技能包",version:"技能有新版本",injection:"注入规则",staleSkill:"技能包重新登记",expired:"登录失效",stale:"Worker 快照过期",private:"仅可见部分占用",idle:"Worker 空闲",unconfigured:"Worker 未接入",conflict:"绑定已变化",partial:"部分解绑失败",shared:"旧版 Copilot 共用",long:"超长字段",limited:"接入限流"};
 const ids = {codex:"Codex",claude:"Claude Code",opencode:"opencode"};
 const slots = {review:"评审",fix:"修复","issue-plan":"Issue 计划","mr-plan":"MR 修复计划","issue-implement":"Issue 实施",extra:"按需技能"};
-const names = {directory:"切换范围",connection:"仓库接入",runtime:"运行偏好",credentials:"凭证",review:"评审设置",prompt:"全局 Prompt",ignore:"忽略规则",skills:"技能绑定",profile:"画像设置",groups:"子群组",runners:"Runner 状态",workers:"Worker 占用",routes:"部署级路由",registry:"全部凭证",variables:"部署变量",version:"版本信息"};
+const names = {directory:"切换范围",connection:"仓库接入",runtime:"运行偏好",credentials:"凭证",review:"评审设置",adminReview:"按范围修改审查视图",prompt:"全局 Prompt",ignore:"忽略规则",skills:"技能绑定",profile:"画像设置",groups:"子群组",runners:"Runner 状态",workers:"Worker 占用",routes:"部署级路由",registry:"全部凭证",variables:"部署变量",version:"版本信息"};
 const fields = {agent:"默认 Agent",codexModel:"Codex 默认模型",codexEffort:"Codex 推理强度",claudeModel:"Claude Code 默认模型",claudeEffort:"Claude Code 推理强度",opencodeModel:"opencode 默认模型",opencodeEffort:"opencode variant"};
 const initial = {agent:"Codex",codexModel:"ocean-code-2",codexEffort:"medium",claudeModel:"sonnet",claudeEffort:"high",opencodeModel:"sample/engine",opencodeEffort:"standard"};
 const samples = {mode:"开启",timing:"打开时生成",resolve:"开启"};
@@ -360,7 +360,7 @@ function closeModal(){
 function confirmClear(agent,only){
  if(blocked())return;
  const names=only?[only]:[...model.credentials[agent]].reverse();
- if(!only&&names.includes("legacy-copilot"))return warn("旧版 Copilot 同时供 Codex 和 Claude Code 使用，请检查共享绑定后单独解绑。");
+ if(!only&&names.includes("legacy-copilot"))return warn("旧版 Copilot 绑定由 Codex 和 Claude Code 共用。请在对应行逐条检查并处理共享绑定后再试。");
  if(!names.length)return;
  showModal(only?`解绑「${only}」？`:`清除 ${ids[agent]} 的部署级路由？`,
   `<p>${only==="legacy-copilot"?"解绑将同时影响 Codex 和 Claude Code 两个 Runner。":(only?"":"选择「不设置」将")+"解绑"+thisScope()+" "+ids[agent]+" 的 "+names.length+" 份凭证。"}保留凭证本身和其他范围的绑定。</p>
@@ -406,7 +406,7 @@ function ignore(){
     ${input("note-"+i,"规则说明",item.note,`placeholder="说明（可选）" maxlength="80" ${disabled()?"disabled":""}`)}
     ${btn("移除","dropRule:"+i,"remove",disabled())}</div>`).join(""):empty("本层没有规则")}
     ${system()?"":`<div class="line"><div class="stretch"><code>vendor/**</code>   ${tag(draft.cancelled?"已停用":"继承","neutral")}<div class="sub">${source()}</div></div>${btn(draft.cancelled?"恢复继承":"停用此规则","maskRule","",disabled())}</div>`}
-    <div class="flex">${select("previewTarget","预览 MR",["!18 · 合成样例","!25 · 文档更新"],draft.mr)}${btn("预览草稿","previewRules","",isBusy())}<small>不保存规则</small></div>
+    <div class="flex">${select("previewTarget","预览 MR",["!18 · 合成样例","!25 · 文档更新"],draft.mr)}${btn("预览草稿","previewRules","",isBusy()||system()&&!admin())}<small>不保存规则</small></div>
     <div id="rule-result" aria-live="polite"></div>${actionRow()}`;
  },true));
 }
@@ -419,6 +419,13 @@ const methods={
  "mr-plan":"MR 修复计划与后续修订。批准后使用「修复」。",
  "issue-implement":"批准后的 Issue 实施及直接实施。建分支、推送与创建 MR 仍由 CI Agent 统一处理。",
  extra:"每个任务都会看到整包的技能索引，Agent 按需读取。各层按并集处理，不替换任务槽位的方法。"
+};
+const triggers={
+ review:["MR_ASSIGNED_REVIEW","MR_UPDATED_REVIEW","SLASH_REVIEW"],
+ fix:["MR_REVIEW_FOLLOWUP","MR_AUTO_FIX","MR_FIX_PLAN_APPROVED_IMPLEMENTATION","SLASH_FIX","SLASH_BATCH"],
+ "issue-plan":["ISSUE_ASSIGNED_PLAN","ISSUE_PLAN_REVISED"],
+ "mr-plan":["MR_FIX_PLAN","MR_FIX_PLAN_REVISED"],
+ "issue-implement":["ISSUE_PLAN_APPROVED_IMPLEMENTATION","ISSUE_PLANNED_IMPLEMENTATION"]
 };
 const packages={"ui-lab":{description:"界面评审与回归",skills:{components:"组件结构与键盘交互",tests:"检查组件测试与断言"}},"doc-kit":{description:"技术文档检查",skills:{manual:"核实步骤、术语和示例"}}};
 const skillWritable=()=>system()?admin():writable();
@@ -456,15 +463,18 @@ function skillSettings(){
    const data=draft.binding??=structuredClone({bindings:model.bindings,texts:model.texts,extra:model.extra,hide:model.hide,upgraded:model.upgraded,drop:model.drop});
    const prior=ownSkill(key),val=data.bindings[key]||"";
    draft.ref??=Object.hasOwn(slotNames,val)?val:"";
+   if(key==="extra"&&s.prefilled&&!draft.extraReady){data.extra=[...new Set([...data.extra,draft.ref])];draft.extraReady=true}
    draft.mode??=val==="none"?"通用方法":val==="text"?"自定义文本":val?"技能包":system()?"通用方法":"沿用上层";
    draft.custom??=prior==="text"?model.texts[key]||"":"";
    draft.addendum??=prior!=="text"?model.texts[key]||"":"";
    const text=draft.mode==="自定义文本"?draft.custom:draft.addendum;
    const inherited=key==="extra"&&!system();
-   const current=`<div class="skill-impact"><div><small>当前生效</small><strong>${active.value}</strong> · ${active.from}</div>
+   const current=`<div class="skill-impact"><div><small>当前生效</small><strong>${active.value}</strong>${active.skill?` <code>@ ${model.upgraded?"ef34abc1":"ac249b7e"}</code>`:""} · ${active.from}</div>
      ${active.skill&&s.scenario!=="noPackages"?btn("查看技能详情","skillInfo:"+active.skill,"link"):""}</div>
+     ${key==="fix"&&!prior&&active.skill?`<details><summary>查看继承的补充说明</summary><p class="break">检查修复是否覆盖键盘操作。</p></details>`:""}
      ${model.texts[key]?`<details><summary>查看已保存的${prior==="text"?"方法":"补充说明"}</summary><p class="break">${esc(model.texts[key])}</p></details>`:""}`;
    const editor=key==="extra"?`
+    ${[...new Set([...model.extra,...!system()&&!model.hide?["doc-kit:manual"]:[]])].map(value=>`<div class="between"><div><strong>${slotNames[value]}</strong> <code>@ ac249b7e</code><div class="sub">${packages[value.split(":")[0]]?.skills[value.split(":")[1]]||"说明不可用"}${value.startsWith("ui-lab:")?" · 同包的 "+(value.endsWith(":tests")?"components":"tests")+" 也会出现在索引中。":""}</div></div>${btn("查看包","skillInfo:"+value,"link")}</div>`).join("")}
     ${pickSkill(draft.ref,locked)}
     <div class="buttons">${btn("添加到本层","addExtra","",locked||!Object.hasOwn(slotNames,draft.ref)||data.extra.includes(draft.ref))}</div>
     <div class="stack">
@@ -480,13 +490,17 @@ function skillSettings(){
       <summary>${draft.mode==="自定义文本"?"自定义方法":"补充说明（可选）"}</summary>
       <textarea maxlength="8192" rows="4" aria-label="绑定方法与补充说明" id="slot-text" ${off}>${esc(text)}</textarea><small id="slot-length">${text.length} / 8,192</small></details>`:""}
     ${active.stale?note("原技能包已删除或重新登记，原绑定不生效。","warn",btn(data.upgraded?"已确认重新绑定":"使用当前同名包","upgrade","",locked||data.upgraded)):""}
-    ${flag&&!active.stale?(prior?note("本层锁定的版本可以升级。","",btn("升级至新版本","upgradeNow","",locked)):note("版本由上层锁定，请在来源层升级。")):""}
-    ${s.scenario==="conflict"?note("方法与结果约定冲突，保存后仍以结果约定为准。","warn"):""}`;
+    ${flag&&!active.stale?(prior?note("本层锁定的版本可以升级至 ef34abc1。","",btn("升级至新版本","upgradeNow","",locked)):note("版本由上层锁定，请在来源层升级至 ef34abc1。")):""}
+    ${s.scenario==="conflict"?note("方法与结果约定冲突，保存后仍以结果约定为准。","warn"):""}
+    <details ${s.scenario==="injection"?"open":""}><summary>查看注入规则${active.skill?" · 通用方法已替换":""}</summary>
+    <div class="block"><div class="flex">${select("trigger","示例触发器",triggers[key],draft.trigger||triggers[key][0])}${btn("在预览中查看","preview:trigger","link")}</div>
+    <div class="sub">1　权限与环境　→　2　方法与补充　→　3　输出格式及结果约定</div>
+    <p class="sub">本槽位只控制方法。样例输入、操作权限和最终输出格式由当前任务决定。</p></div></details>`;
    return `<p class="sub">${methods[key]}</p>${current}
     ${readOnly?note("本范围仅供查看，不能修改技能绑定。"):s.prefilled?note("来自技能包页的选择尚未保存，请核对槽位和范围。","warn"):""}
     ${editor}<div class="between">
     ${actionRow("保存绑定","save",prior&&!readOnly?btn(system()?"清除本层绑定":"恢复继承","revertSlot","link",locked):"",locked)}
-     ${key==="extra"?"":btn("预览 Prompt","preview","",isBusy())}</div>`;
+     ${key==="extra"?btn("在预览中查看位置","preview:extra","",isBusy()):btn("预览 Prompt","preview","",isBusy())}</div>`;
   },true);
  }).join("");
  return section("skills",pending()||`<div class="trigger skill-header"><span>任务槽位</span><span>当前生效的方法</span><span>来源</span></div>${list}`);
@@ -517,11 +531,11 @@ const digest=id=>"sha256:"+({codex:"ab55",claude:"e531",opencode:"aa27"})[id].re
 const image=id=>"registry.example.invalid/studio/runner-"+id+"@"+digest(id);
 const cli={codex:"0.81.0",claude:"2.0.0",opencode:"1.0.1"};
 function runners(){
- return section("runners",pending()||grid([["Agent",19],["状态",12],["CLI",12],["镜像",29],["部署路由",18],["操作",10]],Object.entries(ids).map(([id,label])=>{
+ return section("runners",pending()||grid([["Agent",19],["状态",12],["CLI",12],["镜像",29],["凭证状态",18],["操作",10]],Object.entries(ids).map(([id,label])=>{
   const key="runner-"+id,def=model.prefs.agent===label;
   return `<tr><th scope="row">${label} ${def?tag("默认"):""}<div class="sub">${def?(model.explicit.agent?"控制台覆盖":"部署默认"):""}${def?" · ":""}${id==="codex"?"2 项任务":"暂无任务"}</div></th><td>${s.scenario==="unknown"?status("未确认","warn"):id==="opencode"?status("待启用","muted"):status("运行中")}</td>
-   <td class="mono">${cli[id]}</td><td class="mono">${compact("runner-"+id+"@"+digest(id),27)}</td>
-   <td>${admin()?ellipsis(assigned(id)||"未设置"):"—"}</td><td>${detailBtn(key)}</td></tr>`+
+   <td class="mono">${s.scenario==="unknown"?"—":cli[id]}</td><td class="mono">${compact("runner-"+id+"@"+digest(id),27)}</td>
+   <td>${s.scenario==="unknown"?"—":!assigned(id)?status("未配置","muted"):id==="codex"?status("已验证可用"):status("已配置","muted")}${assigned(id)&&s.scenario!=="unknown"&&id!=="codex"?`<div class="sub">${id==="opencode"?"Copilot":"自定义 Provider"}</div>`:""}</td><td>${detailBtn(key)}</td></tr>`+
    rowDetails(key,6,`<div class="flex"><div class="stretch"><small>完整镜像引用</small><div class="mono break">${image(id)}</div></div>${btn(ico("copy")+"复制","copyImage:"+id)}</div>${admin()?`<div class="buttons">${btn("查看部署级路由","gotoRoute:"+id)}</div>`:""}`);
  }).join(""),"Runner 状态")+`<p class="pad sub">新任务采用默认 Agent，命令或重跑可按任务覆盖。镜像由部署环境维护。</p>`);
 }
@@ -532,19 +546,19 @@ function workers(){
  if(pending()||s.scenario==="unconfigured")return section("workers",pending()||empty("此部署尚未配置 Worker 池。"),controls);
  const rows=["node-alpha",s.scenario==="long"?"worker-node-with-a-very-long-lab-name-in-a-long-zone-02":"node-beta"].map((node,i)=>{
    const key="node-"+i;
-   const active=i||s.scenario==="idle"?[]:jobs.filter(job=>!model.stopped.includes(job.key));
-   const used=k=>active.reduce((v,x)=>v+x[k],0);
-   const count=active.length,remainingCpu=6000-used("cpu"),remainingRam=8192-used("ram");
+   const idle=i||s.scenario==="idle";
+   const active=idle?[]:jobs;
+   const [count,cpuUsed,ramUsed,remainingCpu,remainingRam,reviewEstimate,sessionEstimate]=idle?[0,0,0,6000,8192,4,10]:[2,2000,2816,4000,5376,2,7];
    const progress=(v,total)=>`<span class="num">${v.toLocaleString("en-US")} / ${total.toLocaleString("en-US")}</span><meter min="0" max="${total}" value="${v}"></meter>`;
    return `<tr class="${s.expanded===key?"active":""}"><th scope="row">${ellipsis(node)}</th><td>${status("Active",stale?"muted":"good")}</td>
-   <td class="num">${count}</td><td>${progress(used("cpu"),6000)}</td><td>${progress(used("ram"),8192)}</td>
+   <td class="num">${count}</td><td>${progress(cpuUsed,6000)}</td><td>${progress(ramUsed,8192)}</td>
    <td>${detailBtn(key,"查看")}</td></tr>`+rowDetails(key,6,
    `<div class="between"><strong class="break">${node}</strong><small>可用 · ${stale?"待确认":remainingCpu+"m CPU · "+remainingRam+" MiB"}</small></div>`+
    (stale?note("上次采集的快照已过期，刷新后才能确认占用。","warn"):
-   `<details><summary>可新增 Actor 估算 · 各模板共享余量</summary>${[["标准评审",1500,2048],["终端会话",500,768]].map(([template,cpu,mem])=>`<div class="line"><span class="stretch">${template} · ${cpu}m CPU / ${mem} MiB</span><strong>${Math.floor(Math.min(remainingCpu/cpu,remainingRam/mem))} 个</strong></div>`).join("")}</details>
+   `<details><summary>可新增 Actor 估算 · 各模板共享余量</summary>${[["标准评审",1500,2048,reviewEstimate],["终端会话",500,768,sessionEstimate]].map(([template,cpu,mem,estimate])=>`<div class="line"><span class="stretch">${template} · ${cpu}m CPU / ${mem} MiB</span><strong>${estimate} 个</strong></div>`).join("")}</details>
     <div class="stack">${!count?empty("此 Worker 当前没有占用。"):active.slice(0,privateMode?1:count).map(job=>`<div class="line">
      <div class="stretch">${btn(job.target,"task:"+job.key,"link")}<small>${job.type} · ${job.owner}</small><div class="sub">Actor <code>${job.actor}</code> · ${job.cpu}m CPU · ${job.ram} MiB · 创建于 14:06</div></div>
-     ${btn(job.verb,"stop:"+job.key,"remove",isBusy())}</div>`).join("")}</div>
+     ${model.stopped.includes(job.key)?tag("待确认释放","warn"):s.scenario==="unknown"?"":btn(job.verb,"stop:"+job.key,"remove",isBusy())}</div>`).join("")}</div>
     ${privateMode&&count>1?note("仅展示已核实且有权查看的占用。"):""}`));
  }).join("");
  return section("workers",`<div class="pad between"><strong>${status("2 / 2 就绪",stale?"muted":"good")}</strong><span class="sub">实验池 A + 实验池 B · 14:08:16 采集</span></div>${stale?note("快照已过期，当前数据只供参考。","warn"):""}`+
@@ -653,7 +667,7 @@ function recording(){
  const clock=offset=>"00:"+String(offset).padStart(2,"0");
  const pageUrl="https://studio.example.invalid/services"+(s.op===1?"/web-client":"");
  const stage=`<div class="record-stage">
-  <div class="between"><strong>浏览器操作 · ${list.length} 步</strong>${select("session","录制会话",["会话 1","会话 2"],s.session)}</div>
+  <div class="between"><strong>浏览器操作 · ${list.length} 步</strong><div class="seg" role="tablist" aria-label="录制会话">${["会话 1","会话 2"].map((label,i)=>`<button class="chip" role="tab" aria-selected="${Number(older)===i}" data-action="session:${i}">${label}</button>`).join("")}</div></div>
   ${state==="live"?note("浏览器调试进行中。","",btn("打开实时视图","outside")):""}
   ${video?`<video id="video-time" preload="auto" controls aria-label="浏览器录像" src="${mediaSample}"></video>
    <div class="timeline-axis" aria-label="浏览器操作时间轴"><span class="duration">00:00</span><div class="line-track">
@@ -693,9 +707,21 @@ function positionMedia(){
  if(video.readyState>=1)seek();else video.addEventListener("loadedmetadata",seek,{once:true});
  video.addEventListener("error",()=>{if(video.isConnected){s.scenario="videoError";render()}},{once:true});
 }
+function adminReview(){
+ const group=!s.adminProject,ref=group?"群组路径":"项目 ID";
+ return section("adminReview",row("scope-review","指定项目或群组","选择要查看的范围","管理员操作",()=>
+  note("可在没有该范围成员权限时修改审查视图，修改将记入审计。","warn")+
+  `<div class="flex">${select("admin-kind","范围类型",["群组","项目"],group?"群组":"项目")}
+     ${input("admin-id",ref,s.adminRef||(group?path:"103"),`placeholder="${ref}"`)}
+     ${group?"":input("admin-path","项目路径（可选）","",`placeholder="项目路径（可选）"`)}
+     ${btn("打开","readAdmin")}</div>
+  ${s.verifiedScope?`<div class="block"><strong>已打开 · ${esc(s.verifiedScope)}</strong>
+    <div class="between">审查视图 ${seg("指定范围的审查视图","adminMode",["继承","开启","关闭"],s.override||"继承",s.scenario==="locked")}</div>
+    <div class="between">生成时机 ${seg("指定范围的生成时机","adminWhen",["继承","立即生成","打开时生成"],s.when||"继承",s.scenario==="locked"||s.override==="关闭")}</div></div>`:""}`,true));
+}
 function pageSections(){
  if(s.page==="directory")return {directory,connection};
- if(system())return {runners,...admin()?{workers,routes:credentials,registry,variables,version}:{},runtime,review,ignore,skills:skillSettings};
+ if(system())return {runners,...admin()?{workers,routes:credentials,variables,version,registry}:{},runtime,review,...admin()?{adminReview}:{},ignore,skills:skillSettings};
  if(s.role==="reporter")return {};
  return {runtime,credentials,review,...project()?{prompt:promptSettings}:{},ignore,skills:skillSettings,...project()?{profile}:s.target!=="child"?{groups}:{}};
 }
@@ -849,7 +875,7 @@ function detach(agent,single){
 }
 function stopJob(key){
  const job=jobs.find(row=>row.key===key);
- if(!job||!admin()||s.scenario==="stale")return;
+ if(!job||!admin()||s.scenario==="stale"||s.scenario==="unknown")return;
  showModal(job.verb+"？",facts([["目标",job.target],["类型",job.type],["Actor",`<code>${job.actor}</code>`],["占用",`${job.cpu}m CPU · ${job.ram} MiB`]])+note("此操作不可撤销。提交前将重新核对当前占用。","warn"),"terminate:"+key,"确认"+job.verb,true);
 }
 function handle(action){
@@ -884,6 +910,12 @@ function handle(action){
    if(s.open&&Object.hasOwn(fields,s.open))guard(change);else change();break
   }
   case "clearPref":$("#pref").value="";$("#pref").focus();s.dirty=true;break;
+  case "readAdmin":{
+    const value=$("#admin-id").value.trim();
+    if(s.adminProject?!/^[1-9]\d*$/.test(value):!value||value.split("/").some(item=>!item.trim()))return warn(s.adminProject?"请输入项目的数字 ID":"请输入有效的完整群组路径");
+    s.adminRef=value;s.verifiedScope=(s.adminProject?"项目 #":"群组 ")+value;s.override=s.when="继承";render();break
+  }
+  case "adminMode":case "adminWhen":if(!admin()||!s.verifiedScope||!mutationAllowed())return;s[act==="adminMode"?"override":"when"]=a;render();toast("已保存 · "+s.verifiedScope);break;
   case "choice":if(!mutationAllowed())return;model.explicit[s.open]=a!=="继承";model.rules[s.open]=a==="继承"?samples[s.open]:a;render();toast("已保存");break;
   case "defaults":$("#budget").value=1500;$("#limit").value=20;$("#cite").checked=true;s.dirty=true;toast("已填入默认值，保存后生效。");break;
   case "gotoRoute":guard(()=>expand("route-"+a));break;
@@ -914,10 +946,10 @@ function handle(action){
   case "addExtra":if(!draft.binding.extra.includes(draft.ref))draft.binding.extra.push(draft.ref);s.dirty=true;render();break;
   case "dropExtra":draft.binding.extra=draft.binding.extra.filter(name=>name!==a+":"+b);s.dirty=true;render();point($("#package-picker"));break;
   case "hide":draft.binding.hide=!draft.binding.hide;s.dirty=true;render();break;
-  case "preview":showModal("Prompt 预览",facts([["任务说明","请检查示例界面的交互。"],["项目指令",esc(model.prompt||"未设置")],["方法",esc(draft.mode==="技能包"?slotNames[draft.ref]||"未选择技能":draft.mode)],["补充内容",esc((draft.mode==="自定义文本"?draft.custom:draft.mode==="技能包"?draft.addendum:"")||"无")],["输出约定","按示例任务约定返回结果。"]]));break;
+  case "preview":showModal("Prompt 预览",`<p class="sub">${a==="extra"?triggers.review[0]:draft.trigger||triggers[s.slot][0]} · 合成样例，含草稿</p>`+(a==="extra"?note("按需技能索引 · "+([...new Set([...draft.binding.extra,...!system()&&!draft.binding.hide?["doc-kit:manual"]:[]])].join("、")||"无")):"")+facts([["任务说明","请检查示例界面的交互。"],["项目指令",esc(model.prompt||"未设置")],["方法",esc(draft.mode==="技能包"?slotNames[draft.ref]||"未选择技能":draft.mode)],["补充内容",esc((draft.mode==="自定义文本"?draft.custom:draft.mode==="技能包"?draft.addendum:"")||"无")],["输出约定","按示例任务约定返回结果。"]]));break;
   case "detail":s.expanded=s.expanded===a?"":a;render();focusAction(action);break;
   case "stop":stopJob(a);break;
-  case "terminate":if(s.scenario==="conflict"){warn("占用已变化，未执行终止。请刷新后核对。");return}if(!mutationAllowed())return;model.stopped.push(a);closeModal();render();focusAction("detail:node-0");toast("已核对终止结果并刷新快照");break;
+  case "terminate":if(s.scenario==="conflict"){warn("占用已变化，未执行终止。请刷新后核对。");return}if(!mutationAllowed())return;model.stopped.push(a);closeModal();render();focusAction("detail:node-0");toast("已提交终止请求，等待释放占用。");break;
   case "audit":showModal("使用历史 · "+a,s.scenario==="empty"?empty("没有使用记录。"):facts([["14:06","示例项目 · 评审 · 已完成"],["12:21","示例项目 · 修复 · 已完成"]]));break;
   case "remove":showModal("删除凭证「"+a+"」？",`<p>归属 · ${sampleCredentials[a][1]}</p>${note("同时移除全部绑定，可能中断运行中的任务或持久容器。","warn")}
    ${Object.values(model.credentials).some(list=>list.includes(a))?"<p>这是部署兜底凭证，未单独绑定的项目可能失去可用凭证。</p>":""}`,"delete:"+a,"确认删除",true);break;
@@ -928,6 +960,7 @@ function handle(action){
   case "copyImage":copyDiagnostics(image(a));break;
   case "overview":s.playing=false;s.recordOverview=true;render();break;
   case "recording":case "locate":s.recordOverview=false;if(act==="locate"){s.op=2;s.session="会话 1";s.time=16}render();if(act==="locate")point($("#shot"));break;
+  case "session":s.session=a==="0"?"会话 1":"会话 2";s.op=a==="0"?2:1;s.playing=false;s.time=steps[s.op][1];render();focusAction(action);break;
   case "op":s.playing=$("#video-time")?.paused===false;s.op=Number(a);s.time=steps[s.op][1];render();point($(".step-list button[aria-pressed=true]"));break;
   case "zoom":{const button=document.activeElement.id==="shot"?"#shot":".step-list [data-action=\u0027zoom:"+a+"\u0027]";s.op=Number(a??s.op);s.time=steps[s.op][1];s.playing=false;render();$(button)?.focus({preventScroll:true});showModal(steps[s.op][0]+" · 操作 "+(s.op+1),still(s.op));modal.classList.add("large");break}
   case "outside":case "package":case "mine":case "harvest":case "task":showModal(({package:"技能包详情",mine:"我的凭证",harvest:"项目画像",task:"任务详情"})[act]||"现有控制台入口","<p>此处保留现有页面入口。本原型不会访问外部服务或提交真实数据。</p>");break;
@@ -963,10 +996,11 @@ document.addEventListener("change",event=>{
  else if(id.startsWith("kind-"))render();
  else if(id==="package-picker"){draft.ref=v;s.dirty=true;render();point($("#slot-skill"))}
  else if(id==="slot-skill"){draft.ref=$("#package-picker").value+(v?":"+v:"");s.dirty=true;render();point($("#slot-skill"))}
+ else if(id==="admin-kind"){s.adminProject=v==="项目";s.adminRef=s.verifiedScope="";render();point($("#admin-id"))}
+ else if(id==="trigger"){draft.trigger=v}
  else if(id==="previewTarget"){draft.mr=v;$("#rule-result").innerHTML=""}
  else if(id==="bound-only"){s.boundOnly=el.checked;s.query=$("#scope-query").value;render()}
  else if(id==="connect-one"){s.checked=el.checked;render()}
- else if(id==="session"){s.session=v;s.op=v==="会话 2"?1:2;s.playing=false;s.time=steps[s.op][1];render()}
  else if(id==="video-time"){s.time=Number(v);render()}
 });
 reset(parse());
