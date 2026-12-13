@@ -82,6 +82,8 @@ Keep the full versioned endpoint for Anthropic Messages, for example `https://ga
 
 After entering, the credential is still not used by any task. Go to **Project settings**, choose a project or group under "Scope", then select a credential for each of the Codex, Claude Code and opencode rows under **Runner credential routing**. Administrators get the same three deployment-fallback rows under "System".
 
+To remove a deployment fallback, select **不设置** under **System → Deployment routing**. Check the runner, count and names before confirming. This unbinds all its deployment credentials, including inactive and backup entries. Credentials and other runner, group and project bindings stay intact. Unbinding stops retained containers and cancels running tasks using those credentials, even in other scopes. If interrupted, check the refreshed list of remaining bindings. Manage legacy Copilot bindings shared by Codex and Claude Code individually in their rows.
+
 - Each selector contains credentials already bound to the scope plus your own credentials that can be added. Selecting one makes it first priority for that runner at this layer.
 - You need **Developer or higher** access on the target project or group. You can add only your own credentials and, by default, unbind only bindings you created. A project or group **Maintainer / Owner** can also unbind someone else's binding.
 - A **group** binding applies to the group and all descendant projects, provided **the bot account itself is a member of that group** — otherwise the binding saves fine but never takes effect.

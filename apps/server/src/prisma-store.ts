@@ -2555,9 +2555,18 @@ export class PrismaTaskStore implements TaskStore {
     }
   }
 
-  async deleteCredentialBinding(id: string): Promise<boolean> {
+  async deleteCredentialBinding(id: string, expected?: CredentialBindingRecord): Promise<boolean> {
     try {
-      await this.prisma.credentialBinding.delete({ where: { id } });
+      await this.prisma.credentialBinding.delete({ where: {
+        id,
+        ...(expected ? {
+          targetKind: expected.targetKind, targetRef: expected.targetRef ?? null,
+          credentialId: expected.credentialId, runnerAgent: expected.runnerAgent ?? null,
+          boundAt: new Date(expected.boundAt),
+          ...(expected.modelMapping ? { modelMapping: { equals: toJson(expected.modelMapping) } }
+            : { OR: [{ modelMapping: { equals: Prisma.AnyNull } }, { modelMapping: { equals: {} } }] }),
+        } : {}),
+      } });
       return true;
     } catch (error) {
       if (isRecordNotFound(error)) return false;

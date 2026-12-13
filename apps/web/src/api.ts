@@ -1933,6 +1933,7 @@ export interface CredentialTargetItem {
 
 /** Outbound projection of a binding; carries no secret material by construction. */
 export interface CredentialBinding {
+  revision?: string;
   id: string;
   credentialId: string;
   label: string;
@@ -2075,9 +2076,10 @@ export async function fetchCredentialBindingModels(
   return response.json() as Promise<{ models: CopilotCatalogModel[]; fetchedAt: string }>;
 }
 
-export async function deleteCredentialBinding(target: BindingTarget, bindingId: string): Promise<void> {
+export async function deleteCredentialBinding(target: BindingTarget, bindingId: string, revision?: string): Promise<void> {
   const response = await fetch(`${bindingBasePath(target)}/${encodeURIComponent(bindingId)}`, {
     method: "DELETE",
+    ...(revision ? { headers: { "If-Match": `"${revision}"` } } : {}),
     credentials: "same-origin",
   });
   if (!response.ok) throw await codedError(response, "解绑失败");
