@@ -20,6 +20,12 @@ type NativeAuth = Record<string, unknown> & {
   tokens: Record<string, unknown> & { access_token: string; refresh_token: string; account_id?: string };
 };
 
+// Only fixed categories cross into gateway diagnostics. Never retain refresh bodies or exceptions.
+export type OAuthDenial = "oauth_material_unavailable" | "oauth_refresh_unavailable" | "oauth_credential_changed"
+  | "oauth_issuer_mismatch" | "oauth_refresh_rejected" | "oauth_refresh_http_error" | "oauth_refresh_invalid"
+  | "oauth_refresh_failed" | "oauth_writer_busy" | "oauth_no_valid_bearer";
+type RefreshOutcome = NativeAuth | OAuthDenial | undefined;
+
 export interface NativeCodexModelAuthorization {
   bearer: string;
   accountId?: string;
@@ -85,26 +91,26 @@ export function createNativeCodexModelAuthorization(deps: {
   db?: PrismaClient;
   fetcher: typeof fetch;
 }) {
-  const pending = new Map<string, Promise<NativeAuth | undefined>>();
+  const pending = new Map<string, Promise<RefreshOutcome>>();
 
-  async function renew(credential: AgentCredentialRecord, dir: string, original: NativeAuth) {
-    if (!deps.db) return;
-    return withNativeRefresh(deps.db, nativeCredentialKey("codex", credential.id), async () => {
+  async function renew(credential: AgentCredentialRecord, dir: string, original: NativeAuth): Promise<RefreshOutcome> {
+    if (!deps.db) return "oauth_refresh_unavailable";
+    return withNativeRefresh<RefreshOutcome>(deps.db, nativeCredentialKey("codex", credential.id), async () => {
       const current = await deps.store.getCredential(credential.id);
       if (!current || current.disabledReason !== undefined || current.agent !== "codex" || current.method !== "oauth" ||
-          current.storageDir !== credential.storageDir) return;
+          current.storageDir !== credential.storageDir) return "oauth_credential_changed";
       const auth = await readAuth(dir);
       if (!auth || auth.tokens.refresh_token !== original.tokens.refresh_token || expiresAt(auth) > Date.now() + MINUTE) return auth;
 
       const provenance = auth.tokens.oauth_provenance as { issuer?: string; client_id?: string } | undefined;
-      if (provenance?.issuer && provenance.issuer.replace(/\/$/, "") !== "https://auth.openai.com") return;
+      if (provenance?.issuer && provenance.issuer.replace(/\/$/, "") !== "https://auth.openai.com") return "oauth_issuer_mismatch";
       const clientId = headerToken(provenance?.client_id) ? provenance.client_id : CODEX_CLIENT;
       const response = await deps.fetcher(TOKEN_URL, { method: "POST", redirect: "error",
         headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(10_000),
         body: JSON.stringify({ grant_type: "refresh_token", client_id: clientId, refresh_token: auth.tokens.refresh_token }) });
-      if (!response.ok) return;
+      if (!response.ok) return [400, 401, 403].includes(response.status) ? "oauth_refresh_rejected" : "oauth_refresh_http_error";
       const next = await response.json() as { access_token?: unknown; refresh_token?: unknown; id_token?: unknown };
-      if (!headerToken(next.access_token)) return;
+      if (!headerToken(next.access_token)) return "oauth_refresh_invalid";
       const refreshed: NativeAuth = { ...auth, last_refresh: new Date().toISOString(), tokens: {
         ...auth.tokens, access_token: next.access_token,
         ...(headerToken(next.refresh_token) ? { refresh_token: next.refresh_token } : {}),
@@ -116,20 +122,25 @@ export function createNativeCodexModelAuthorization(deps: {
     });
   }
 
-  return async (credential: AgentCredentialRecord): Promise<NativeCodexModelAuthorization | undefined> => {
+  const authorize = async (credential: AgentCredentialRecord, denied?: (reason: OAuthDenial) => void): Promise<NativeCodexModelAuthorization | undefined> => {
     const dir = credentialServerDir(deps.config, credential.storageDir ?? credential.id);
     const auth = await readAuth(dir);
-    if (!auth || expiresAt(auth) > Date.now() + MINUTE) return authorization(auth);
+    if (!auth) {
+      denied?.("oauth_material_unavailable");
+      return;
+    }
+    if (expiresAt(auth) > Date.now() + MINUTE) return authorization(auth);
     let exchange = pending.get(credential.id);
     if (!exchange) {
-      exchange = renew(credential, dir, auth).catch(async (error: unknown) => {
-        if ((error as { code?: string } | undefined)?.code !== "credential_in_use") return;
+      exchange = renew(credential, dir, auth).catch(async (error: unknown): Promise<RefreshOutcome> => {
+        if ((error as { code?: string } | undefined)?.code !== "credential_in_use") return "oauth_refresh_failed";
         // A different replica or a draining native writer may publish the replacement.
         for (let attempt = 0; attempt < 40; attempt++) {
           await sleep(250);
           const latest = await readAuth(dir);
           if (latest?.tokens.access_token !== auth.tokens.access_token && authorization(latest)) return latest;
         }
+        return "oauth_writer_busy";
       }).finally(() => pending.delete(credential.id));
       pending.set(credential.id, exchange);
     }
@@ -139,6 +150,15 @@ export function createNativeCodexModelAuthorization(deps: {
       void exchange.catch(() => undefined);
       return active;
     }
-    return authorization(await exchange);
+    const result = await exchange;
+    if (typeof result === "string") {
+      denied?.(result);
+      return;
+    }
+    const refreshed = authorization(result);
+    if (!refreshed) denied?.(result ? "oauth_no_valid_bearer" : "oauth_material_unavailable");
+    return refreshed;
   };
+  // Docker callers already pass a task scope as their second argument.
+  return Object.assign((credential: AgentCredentialRecord) => authorize(credential), { withDiagnostics: authorize });
 }

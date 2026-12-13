@@ -105,7 +105,7 @@ export async function createProviderAssembly({ fastify, config, store, userAuth,
       modelUpstream: modelUpstream ?? { fetch },
       authorize: authorizeSubstrateCodexModel({
         project: substrateCodexModel.project, store, receipts: new SubstrateReviewReceipts(nativeCodexRefreshDb),
-        verify: substrateActorVerifier(substrateCodexModel.issuer), getAuthorization: nativeCodexAuthorization,
+        verify: substrateActorVerifier(substrateCodexModel.issuer), getAuthorization: nativeCodexAuthorization.withDiagnostics,
         recordUsage: (binding, usage) => writeReviewModelUsage(nativeCodexRefreshDb, { ...binding, project: substrateCodexModel.project }, usage),
       }),
     });

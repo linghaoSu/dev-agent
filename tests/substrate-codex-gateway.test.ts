@@ -28,6 +28,33 @@ async function gateway(options: { isActive?: () => Promise<boolean>; fetch?: typ
 }
 
 describe("Substrate native OAuth Responses route", () => {
+  it("keeps a local refusal in the server log only", async () => {
+    const lines: string[] = [];
+    const app = Fastify({ logger: { level: "warn", stream: { write(line: string) { lines.push(line); } } } });
+    const upstream = vi.fn<typeof fetch>();
+    await registerSubstrateCodexGateway(app, {
+      async authorize(_token, _signal, denied) {
+        denied?.("oauth_refresh_rejected", "task-1");
+        return undefined;
+      },
+      modelUpstream: { fetch: upstream },
+    });
+    try {
+      const reply = await app.inject({
+        method: "POST", url: SUBSTRATE_CODEX_GATEWAY_BASE_PATH + "/responses",
+        headers: { authorization: "Bearer " + actorToken }, payload: { model, input: "private-input" },
+      });
+      expect(reply.statusCode).toBe(401);
+      expect(reply.body).toBe('{"error":"Invalid gateway credential"}');
+      expect(lines.map(line => JSON.parse(line))).toEqual([expect.objectContaining({
+        reason: "oauth_refresh_rejected", taskId: "task-1",
+      })]);
+      expect(lines.join("")).not.toContain(actorToken);
+      expect(lines.join("")).not.toContain("private-input");
+      expect(upstream).not.toHaveBeenCalled();
+    } finally { await app.close(); }
+  });
+
   it("forwards only the bound model using server-held credentials on the fixed endpoint", async () => {
     const { app, post, upstream } = await gateway();
     try {

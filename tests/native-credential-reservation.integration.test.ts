@@ -129,6 +129,25 @@ integration("Native credential ownership in PostgreSQL", () => {
     await nextWorker!();
   });
 
+  it("diagnoses a rejected renewal without exposing its response or changing Docker authorization", async () => {
+    const store = new PrismaTaskStore(first);
+    const credential = await store.createCredential({
+      agent: "codex", method: "oauth", label: "fixture", ownerGitlabUserId: 7, ownerUsername: "alice",
+    });
+    const fetcher = vi.fn<typeof fetch>(async () => new Response("private-provider-error", { status: 401 }));
+    const authorize = createNativeCodexModelAuthorization({ config: { credentialsRoot: root }, store, db: first, fetcher });
+    const denied = vi.fn();
+    await writeCredentialMaterial(path.join(root, credential.id), "codex", "json", JSON.stringify({
+      auth_mode: "chatgpt", tokens: { access_token: "fixture-expired", refresh_token: "fixture-refresh" },
+    }));
+    expect(await authorize.withDiagnostics(credential, denied)).toBeUndefined();
+    expect(denied.mock.calls).toEqual([["oauth_refresh_rejected"]]);
+    expect(fetcher).toHaveBeenCalledOnce();
+    expect(await authorize(credential)).toBeUndefined();
+    expect(denied).toHaveBeenCalledOnce();
+    expect(await first.axCredentialReservation.count()).toBe(0);
+  });
+
   it("exchanges the same expired Codex OAuth generation once across gateway replicas", async () => {
     const store = new PrismaTaskStore(first);
     const credential = await store.createCredential({
