@@ -6,7 +6,7 @@ import type { ModelUpstream } from "../../outbound-http.ts";
 import type { ReviewViewAskSelection } from "../../ports/review-view-question.ts";
 import { buildPrivateReviewQuestionPrompt } from "../../review-question-prompt.ts";
 import type { AgentCredentialRecord, TaskStore } from "../../store.ts";
-import { normalizePrivateQuestionStream } from "./substrate-question-stream.ts";
+import { normalizePrivateQuestionStream, type ProjectionFailure } from "./substrate-question-stream.ts";
 import { createPrivateQuestionApiKeyAccess, type PrivateQuestionApiKeyDeps } from "./question-api-key.ts";
 import { readAuthorizedPrivateQuestionEvidence, type PrivateQuestionEvidenceAccess } from "./question-evidence.ts";
 
@@ -16,6 +16,9 @@ export interface PrivateQuestionAccessDeps extends PrivateQuestionApiKeyDeps {
   getAuthorization(credential: AgentCredentialRecord): Promise<NativeCodexModelAuthorization | undefined>;
   modelUpstream: Pick<ModelUpstream, "fetch">;
 }
+
+export type PrivateResponseFailure = ProjectionFailure | "cancelled" | "expired" | "redirect" | "body_missing" |
+  "upstream_request" | "upstream_auth" | "upstream_limit" | "upstream_server" | "mime";
 
 interface Binding {
   taskId: string;
@@ -69,7 +72,7 @@ export function createSubstrateQuestionAccess(deps: PrivateQuestionAccessDeps) {
   }
 
   async function responses(binding: Binding, body: unknown, current: () => Promise<boolean>,
-    consume: () => Promise<boolean>, signal: AbortSignal) {
+    consume: () => Promise<boolean>, signal: AbortSignal, refused?: (reason: PrivateResponseFailure) => void) {
     if (!binding.inputSha256 || !body || typeof body !== "object" || Array.isArray(body) ||
         Object.keys(body).length !== 3 || !("model" in body) || body.model !== binding.model ||
         !("store" in body) || body.store !== false || !("input" in body) || typeof body.input !== "string") return;
@@ -97,22 +100,42 @@ export function createSubstrateQuestionAccess(deps: PrivateQuestionAccessDeps) {
       instructions: "Answer the private review question using only the supplied evidence. Return only the answer.",
       input: [{ type: "message", role: "user", content: [{ type: "input_text", text: input.prompt }] }],
     } : { model: binding.model, input: input.prompt, store: false };
-    if (!await current() || !live(binding, signal) || !await consume() || !live(binding, signal)) return;
-    const response = await deps.modelUpstream.fetch(oauth ? "https://chatgpt.com/backend-api/codex/responses"
-      : "https://api.openai.com/v1/responses", {
-      method: "POST", redirect: "error", signal, headers, body: JSON.stringify(payload),
-    });
-    const media = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
-    if (oauth && response.ok && !response.redirected && response.body && live(binding, signal) &&
-        ["", "text/plain", "application/octet-stream"].includes(media)) {
-      const stream = await normalizePrivateQuestionStream(response.body, signal, headers);
-      return stream && live(binding, signal) ? { contentType, stream } : undefined;
+    if (!await current() || !live(binding, signal) || !await consume()) return;
+    // A consumed OAuth grant can be diagnosed at most once. Never log a request,
+    // an upstream field, an exception or an identifier, even on parse failure.
+    let failure: PrivateResponseFailure | undefined = "transport";
+    try {
+      if (!live(binding, signal)) return;
+      const response = await deps.modelUpstream.fetch(oauth ? "https://chatgpt.com/backend-api/codex/responses"
+        : "https://api.openai.com/v1/responses", {
+        method: "POST", redirect: "error", signal, headers, body: JSON.stringify(payload),
+      });
+      const media = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+      if (oauth && response.ok && !response.redirected && response.body && live(binding, signal) &&
+          ["", "text/plain", "application/octet-stream"].includes(media)) {
+        const stream = await normalizePrivateQuestionStream(response.body, signal, headers, reason => { failure = reason; });
+        if (!stream || !live(binding, signal)) return;
+        failure = undefined;
+        return { contentType, stream };
+      }
+      if (!response.ok || response.redirected || !response.body || !live(binding, signal) || media !== contentType) {
+        if (response.redirected || (response.status >= 300 && response.status < 400)) failure = "redirect";
+        else if (response.status === 401 || response.status === 403) failure = "upstream_auth";
+        else if (response.status === 429) failure = "upstream_limit";
+        else if (response.status >= 500) failure = "upstream_server";
+        else if (!response.ok) failure = "upstream_request";
+        else failure = !response.body ? "body_missing" : "mime";
+        await response.body?.cancel().catch(() => undefined);
+        return;
+      }
+      failure = undefined;
+      return { contentType, stream: response.body };
+    } finally {
+      if (oauth && failure) {
+        const reason = signal.aborted ? "cancelled" : !live(binding, signal) ? "expired" : failure;
+        try { refused?.(reason); } catch { /* Diagnostics cannot alter the private reply. */ }
+      }
     }
-    if (!response.ok || !response.body || !live(binding, signal) || media !== contentType) {
-      await response.body?.cancel().catch(() => undefined);
-      return;
-    }
-    return { contentType, stream: response.body };
   }
 
   return { prompt, responses };

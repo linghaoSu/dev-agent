@@ -89,7 +89,8 @@ export function registerPrivateQuestionIntake(app: FastifyInstance, { issuer, st
       if (!context) return reply.code(404).send();
       const { binding, current, signal } = context;
       if (binding.staged || binding.consumed) return reply.code(409).send();
-      const response = await access.responses(binding, context.body, current, () => store.consume(binding), signal);
+      const response = await access.responses(binding, context.body, current, () => store.consume(binding), signal,
+        reason => app.log.warn({ reason }, "Private evidence response unavailable"));
       if (!response) return reply.code(403).send();
       reply.hijack();
       reply.raw.writeHead(200, { "Content-Type": response.contentType, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
