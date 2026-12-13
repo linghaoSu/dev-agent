@@ -61,11 +61,17 @@ describe("rendered review screenshot references", () => {
   );
 
   it.each([shot, video])("treats standalone %s as unscoped, never inferring a session", path => {
-    for (const source of [path, "（`" + path + "`）", "保留结果，见 `" + path + "`。"]) {
+    const label = path === video ? "视频" : "截图";
+    for (const source of [path, "（`" + path + "`）", "查看" + label + " `" + path + "`。"]) {
       const result = reviewScreenshots(source);
       expect(result.paths).toEqual([path]);
       expect(result.text).not.toContain(path);
     }
+  });
+
+  it("recognizes an explicit saved notice amid unrelated prose without inferring a session", () => {
+    expect(reviewScreenshots("已核验。视频已保存至任务产物 `" + video + "`。结果一致。", { savedOnly: true }))
+      .toEqual({ text: "已核验。结果一致。", paths: [video] });
   });
 
   it("does not share a session across blocks, and deduplicates repeated directory declarations", () => {
@@ -78,6 +84,8 @@ describe("rendered review screenshot references", () => {
   });
 
   it.each([
+    "删除生成脚本对 `videos/session.webm` 的引用",
+    "改动文件 `" + shot + "` 的名称",
     "screenshots/1.png",
     "录制 `videos/other.webm`、`screenshots/model.png`",
     "点击前 https://example.test/path?file=" + shot,

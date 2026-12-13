@@ -39,7 +39,7 @@ export function reviewScreenshots(source: string, { savedOnly = false } = {}): {
   const mediaOnly = /^[\s\p{P}\p{S}]*$/u.test(context);
   const described = /截图|录制|录像|录屏|视频|产物|回放|点击[前后]|\b(?:screenshots?|recording|video|artifacts?)\b/i.test(context);
   const hasArchive = [...roots].some(dir => /^sessions\/[0-9a-f]{64}\/$/i.test(dir));
-  const allowRelative = roots.size > 0 || mediaOnly || described || (!savedOnly && !/sessions\//i.test(context));
+  const allowRelative = roots.size > 0 || mediaOnly || described;
   // An unscoped numbered PNG is indistinguishable from a repository image.
   const isEvidence = (path: string) => (allowRelative && relative.test(path)) ||
     (hasArchive && /^screenshots\/[0-9]+\.png$/i.test(path));
@@ -50,7 +50,7 @@ export function reviewScreenshots(source: string, { savedOnly = false } = {}): {
     if (path.endsWith("/")) {
       return split || (tokens.length === 1 && (mediaOnly || described)) ? "浏览器录制" + (punctuation ?? "") : full;
     }
-    if (isEvidence(path)) {
+    if (isEvidence(path) || (saved && relative.test(path))) {
       paths.add(root && complete.test(root + path) ? root + path : path);
     } else if (complete.test(path) && (saved || !savedOnly)) {
       paths.add(conflict ? path.replace(/^sessions\/[^/]+\//i, "") : path);
