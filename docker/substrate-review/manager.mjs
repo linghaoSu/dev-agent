@@ -7,6 +7,7 @@ import { deliverBrowserArtifacts, deliverManagerResult } from "./manager-result.
 import { prepareProjectNotice } from "./profile-input.mjs";
 import { actorOrigin, checkoutReceipt, runnerFailureStage, validViewRound, discoverReview, poll, readSmall, request } from "./actor-io.mjs";
 
+let runnerVerified = false;
 const controller = new AbortController();
 for (const name of ["SIGTERM", "SIGINT"]) process.once(name, () => controller.abort());
 const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30 * 60_000)]);
@@ -256,6 +257,7 @@ async function runReview(input, token, browserHandoff) {
   validateReceipt(saved, input, digest);
   if (saved.state !== terminal.state || saved.exitCode !== terminal.exitCode || saved.signal !== terminal.signal
     || !["exited", "failed", "cancelled"].includes(saved.state)) throw new Error("Runner result was not durable");
+  runnerVerified = true;
   if (browserHandoff) {
     stage = "browser-artifacts";
     await browserHandoff();
@@ -402,6 +404,13 @@ try {
     if ((stage === "process" || stage === "final-answer") && await failedModelTurn()) stage = "model";
     console.error("Native task failed at " + stage);
     if (input.supportsFailureStage === true) result.stage = stage;
+  }
+  if (runnerVerified && input.supportsReviewActivity === true && !rebaseRole &&
+      input.outputKind === undefined && input.workspaceKind === undefined) {
+    try {
+      const { withReviewActivity } = await import("./review-activity.mjs");
+      result = await withReviewActivity(result, output);
+    } catch { console.error("Optional review activity unavailable"); }
   }
   await deliverManagerResult(runPath, key, input, result, controller.signal);
 } catch { console.error("Review manager failed"); process.exitCode = 1; }
