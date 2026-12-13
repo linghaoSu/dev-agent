@@ -129,7 +129,8 @@ describe("private Substrate evidence-only Responses authority", () => {
       if (reason === "cancel") f.consume.mockImplementation(async () => { f.controller.abort(); return true; });
       expect(await f.send()).toBeUndefined();
       expect(f.fetch).not.toHaveBeenCalled();
-      expect(f.refusal).not.toHaveBeenCalled();
+      // Only this cancellation happens *after* the atomic grant succeeded.
+      expect(f.refusal.mock.calls).toEqual(reason === "cancel" ? [["cancelled"]] : []);
     });
 
   it("does not relay upstream failure details or follow redirects", async () => {
