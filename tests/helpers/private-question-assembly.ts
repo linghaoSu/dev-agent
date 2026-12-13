@@ -2,6 +2,7 @@ import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import * as dockerEvidence from "@ci-agent/runner/src/docker-private-evidence.ts";
 import Fastify from "fastify";
 import { expect, vi } from "vitest";
 
@@ -17,7 +18,7 @@ import { createEnforceWorker } from "./enforce-worker.ts";
 type Composition = Parameters<typeof composePrivateReviewQuestions>[0];
 
 export async function exercisePrivateQuestion(db: Composition["db"], store: PrismaTaskStore, runs: PrismaActorRunStore,
-  mode: "oauth" | "apikey" | "revoked") {
+  mode: "oauth" | "apikey" | "revoked" | "disabled") {
   const method = mode === "oauth" ? "oauth" : "apikey";
   const project = { id: 7, pathWithNamespace: "sample/review" };
   const mergeRequest = { iid: 3, sourceBranch: "feature", targetBranch: "main" };
@@ -62,8 +63,9 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
   await store.upsertRunPreference({ scopeKind: "project", scopeRef: "7" }, { perAgent: { codex: { model: "project-model" } } });
   const root = await mkdtemp(path.join(tmpdir(), "ask-private-"));
   const app = Fastify();
+  const inspect = vi.spyOn(dockerEvidence, "inspectPrivateDockerQuestionImage").mockResolvedValue("sha256:" + "d".repeat(64));
   try {
-    const config = { ...loadConfig({ RUNNER_IMAGE: "runner:fixture" }), credentialsRoot: root };
+    const config = { ...loadConfig({ RUNNER_IMAGE: "runner:fixture" }), workspaceRoot: root, credentialsRoot: root, runnerBackend: "docker" as const };
     await mkdir(path.join(root, credential.id), { mode: 0o700 });
     await writeFile(path.join(root, credential.id, "auth.json"), JSON.stringify(method === "apikey"
       ? { OPENAI_API_KEY: "synthetic-key" }
@@ -77,11 +79,11 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
     const observed: number[] = [];
     const composition = await composePrivateReviewQuestions({
       db, userAuth: { enabled: true, authenticateUserId: async () => user }, gitlab,
-      docker: { store, config, modelUpstream: { fetch }, credentialGitLab: {
+      docker: { store, config, modelUpstream: { fetch, redactionSecrets: [] }, credentialGitLab: {
         getUser: async () => ({ state: "active" }), getProjectMemberAll: async () => ({ access_level: 40 }),
         getGroupMemberAll: async () => undefined,
       } },
-      substrate: { issuer, project, async execute({ runId, taskId, targetSha, assertLive, settle }) {
+      substrate: mode === "disabled" ? undefined : { issuer, project, async execute({ runId, taskId, targetSha, assertLive, settle }) {
         await assertLive();
         const actor = { atespace: "private", name: "only", uid: randomUUID() };
         await runs.reserve({ actor, runId, taskId, targetSha, planHash: "fixture", templateVersion: "fixture",
@@ -123,7 +125,7 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
         await settle();
       } },
     });
-    if (!composition.register || !composition.worker?.dispatchSubstrate) throw new Error("Missing private executor");
+    expect(await composition.docker?.available()).toBe(true);
     const origin = "https://console.example.test";
     registerRequestGuards(app, {
       config: { ...config, publicBaseUrl: origin }, isReaderPost: isReviewViewQuestionReaderPost,
@@ -131,16 +133,30 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
         return request.headers.viewer ? { ...user, id: Number(request.headers.viewer) } : undefined;
       } },
     });
-    composition.register(app, async () => signer.publicKey);
+    composition.register?.(app, async () => signer.publicKey);
     const tasks: string[] = [];
-    registerReviewViewQuestionRoutes(app, {
+    const available = registerReviewViewQuestionRoutes(app, {
       views: store, gitlab, questions: composition.questions, native: composition.native, docker: composition.docker,
       expiresAt: () => new Date(Date.now() + 60_000), tasks: { enqueue: async id => { tasks.push(id); } },
     });
+    app.get("/api/review-views/" + view.id, async request => ({ enabled: await available(request, view.id) }));
     const url = "/api/review-views/" + view.id + "/questions";
     const payload = { requestId: randomUUID(), fileId: "f", anchor: { hunkId: "h", side: "new", line: 1 },
       question: "Only my question", startSha, baseSha, headSha, viewTaskId: producer.id };
     const submit = () => app.inject({ method: "POST", url, headers: { viewer: "31", origin }, payload });
+    const get = await app.inject({ method: "GET", url: "/api/review-views/" + view.id, headers: { viewer: "31" } });
+    expect(get.json()).toEqual({ enabled: mode !== "disabled" });
+    if (mode === "disabled") {
+      expect(composition.register).toBeUndefined();
+      const blocked = await submit();
+      expect(blocked.statusCode).toBe(422);
+      expect(blocked.json().error).toBe("review_view_question_rejected");
+      expect(tasks).toEqual([]);
+      expect(await db.task.count()).toBe(1);
+      expect(fetch).not.toHaveBeenCalled();
+      return;
+    }
+    if (!composition.register || !composition.worker?.dispatchSubstrate) throw new Error("Missing private executor");
     expect((await submit()).statusCode).toBe(202);
     expect((await submit()).statusCode).toBe(202);
     expect(tasks[0]).toBeTruthy();
@@ -164,6 +180,7 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
     expect(await db.tokenUsageEvent.count({ where: { taskId: tasks[0]! } })).toBe(0);
     expect(JSON.stringify(await store.getLogs(tasks[0]!))).not.toMatch(/selected|synthetic|Only my question|viewer-only answer/);
   } finally {
+    inspect.mockRestore();
     await app.close();
     await rm(root, { recursive: true, force: true });
   }

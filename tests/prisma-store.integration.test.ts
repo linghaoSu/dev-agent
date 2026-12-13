@@ -1750,7 +1750,7 @@ describePrisma("private review view questions", () => {
     expect(await events()).toMatchObject([{ taskId: ordinary.id, totalTokens: 50 }]);
   });
 
-  it.each(["oauth", "apikey", "revoked"] as const)("runs the assembled private %s question through signed actor callbacks", async mode => {
+  it.each(["oauth", "apikey", "revoked", "disabled"] as const)("runs the assembled private %s question through signed actor callbacks", async mode => {
     const db = await freshPrismaClient();
     const { exercisePrivateQuestion } = await import("./helpers/private-question-assembly.ts");
     await exercisePrivateQuestion(db as unknown as Parameters<typeof composePrivateReviewQuestions>[0]["db"],
