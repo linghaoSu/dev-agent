@@ -8,6 +8,7 @@ import { prepareProjectNotice } from "./profile-input.mjs";
 import { actorOrigin, checkoutReceipt, runnerFailureStage, validViewRound, discoverReview, poll, readSmall, request } from "./actor-io.mjs";
 
 let runnerVerified = false;
+let finalAnswerFailure;
 const controller = new AbortController();
 for (const name of ["SIGTERM", "SIGINT"]) process.once(name, () => controller.abort());
 const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30 * 60_000)]);
@@ -273,8 +274,17 @@ async function runReview(input, token, browserHandoff, execution = signal) {
 
   stage = "final-answer";
   if (implementationInput(input)) {
-    const answer = (await readSmall(`${output}/answer/final.txt`, 128 * 1024)).trim();
-    if (!answer.startsWith("实施候选已准备:")) return { targetSha, status: "failed" };
+    let answer;
+    try {
+      answer = (await readSmall(`${output}/answer/final.txt`, 128 * 1024)).trim();
+    } catch (error) {
+      finalAnswerFailure = error.code === "ENOENT" ? "missing" : "unreadable";
+      throw error;
+    }
+    if (!answer.startsWith("实施候选已准备:")) {
+      finalAnswerFailure = !answer ? "missing" : /^无法安全修复[:：]/.test(answer) ? "declined" : "unexpected-format";
+      return { targetSha, status: "failed" };
+    }
     stage = "candidate";
     return implementationCandidate(input, saved, terminal);
   }
@@ -434,7 +444,12 @@ async function publishResult(runPath, key, input, result, cancellation, rebase, 
     if (rebase) stage = "candidate";
     if ((stage === "process" || stage === "final-answer") && await failedModelTurn()) stage = "model";
     console.error("Native task failed at " + stage);
-    if (input.supportsFailureStage === true) result.stage = stage;
+    if (input.supportsFailureStage === true) {
+      result.stage = stage;
+      if (input.supportsFinalAnswerFailure === true && stage === "final-answer" && finalAnswerFailure) {
+        result.finalAnswerFailure = finalAnswerFailure;
+      }
+    }
   }
   if (runnerVerified && input.supportsReviewActivity === true && !rebaseRole &&
       input.outputKind === undefined && input.workspaceKind === undefined) {

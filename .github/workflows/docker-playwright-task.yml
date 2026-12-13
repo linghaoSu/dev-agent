@@ -9,6 +9,7 @@ on:
       - 'docker/substrate-codex-runner.Dockerfile'
       - 'docker/substrate-codex-runner/**'
       - 'tests/substrate-playwright-runner-start.mjs'
+      - 'tests/substrate-implementation-final-answer.mjs'
       - 'docker/substrate-review-manager.Dockerfile'
       - 'docker/substrate-review/manager.mjs'
       - 'docker/substrate-review/actor-io.mjs'
@@ -138,6 +139,15 @@ jobs:
               -v "$RUNNER_TEMP/manager-start:/tmp/manager-start:ro" \
               -v "$PWD/tests/substrate-playwright-runner-start.mjs:/tmp/start.mjs:ro" \
               dev-agent-codex:browser-contract /tmp/start.mjs "$mode"
+          done
+      - name: Verify signed final-answer outcomes from the production Runner and Manager
+        timeout-minutes: 4
+        run: |
+          for mode in missing empty unreadable declined declined-fullwidth format legacy accepted; do
+            docker run --rm --network none --pull never --entrypoint node \
+              -v "$RUNNER_TEMP/browser-review:/opt/review:ro" \
+              -v "$PWD/tests/substrate-implementation-final-answer.mjs:/tmp/final-answer.mjs:ro" \
+              dev-agent-codex:browser-contract /tmp/final-answer.mjs "$mode"
           done
       - name: Verify the protected preview sampler on real loopback Chromium
         timeout-minutes: 4

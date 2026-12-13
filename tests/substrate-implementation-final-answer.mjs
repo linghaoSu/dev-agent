@@ -1,0 +1,97 @@
+// Hosted fixture. The production Go and Manager processes share the actual
+// output volume and Runner requests. Only Codex and the signed receipt sink
+// are synthetic.
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { createHash, createPublicKey, randomUUID, verify } from "node:crypto";
+import { once } from "node:events";
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+
+const mode = process.argv[2];
+const variants = {
+  missing: { reason: "missing" },
+  empty: { answer: " \n", reason: "missing" },
+  unreadable: { answer: "a".repeat(128 * 1024 + 1), reason: "unreadable" },
+  declined: { answer: "无法安全修复: SYNTHETIC_DETAILS", reason: "declined" },
+  "declined-fullwidth": { answer: "无法安全修复：SYNTHETIC_DETAILS", reason: "declined" },
+  format: { answer: "实施候选已准备：SYNTHETIC_DETAILS", reason: "unexpected-format" },
+  legacy: { answer: "SYNTHETIC_DETAILS" },
+  accepted: { answer: "实施候选已准备: SYNTHETIC_DETAILS" },
+};
+const fixture = variants[mode];
+assert(fixture);
+const agent = "/usr/local/bin/codex";
+unlinkSync(agent);
+writeFileSync(agent, `#!/usr/local/bin/node
+const fs = require("node:fs");
+const index = process.argv.indexOf("--output-last-message");
+if (index < 0) process.exit(1);
+fs.writeFileSync("candidate.txt", "Synthetic change");
+const answer = JSON.parse(fs.readFileSync("/tmp/final-answer-fixture.json", "utf8"));
+if (answer !== null) fs.writeFileSync(process.argv[index + 1], answer);
+`, { mode: 0o755, flag: "wx" });
+writeFileSync("/tmp/final-answer-fixture.json", JSON.stringify(fixture.answer ?? null), { mode: 0o644 });
+const git = (...args) => execFileSync("git", args, { cwd: "/workspace", uid: 1000, gid: 1000, encoding: "utf8" }).trim();
+git("init", "-q");
+git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "--allow-empty", "-qm", "base");
+const targetSha = git("rev-parse", "HEAD");
+const origin = "https://review.example.test";
+process.env.CI_AGENT_REVIEW_ORIGIN = origin;
+const runId = randomUUID(), actorUid = randomUUID();
+const input = {
+  runId, actorUid, targetSha, baseSha: targetSha, targetBranch: "main", prompt: "Synthetic implementation",
+  repositoryUrl: "https://git.example.test/team/repo.git",
+  outputKind: "approved-issue-implementation", issueIid: 42,
+  approvedPlan: { artifactId: randomUUID(), planHash: "a".repeat(64) },
+  supportsFailureStage: true, ...(mode !== "legacy" && { supportsFinalAnswerFailure: true }),
+};
+mkdirSync("/run/ci-agent-checkout", { recursive: true });
+mkdirSync("/run/ci-agent-manager", { recursive: true });
+writeFileSync("/run/ci-agent-checkout/checkout.json", JSON.stringify({ ...input, state: "ready" }));
+
+const network = globalThis.fetch;
+const runPath = `${origin}/internal/substrate/runs/${runId}`;
+let key, callback;
+globalThis.fetch = async (url, init) => {
+  if (url.startsWith("http://127.0.0.1:8091/")) return network(url, init);
+  if (url === origin + "/internal/substrate/run/input") return Response.json(input);
+  if (url === runPath + "/manager-key") {
+    key = createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: JSON.parse(init.body).publicKey }, format: "jwk" });
+    return new Response(null, { status: 204 });
+  }
+  assert.equal(callback, undefined);
+  assert(url === runPath + "/result" || url === runPath + "/git-candidate");
+  const kind = url.slice(runPath.length + 1);
+  const domain = Buffer.from(`ci-agent.substrate.review.${kind}.v1\n${runId}\n${actorUid}\n`);
+  const signed = Buffer.concat([domain, createHash("sha256").update(init.body).digest()]);
+  assert.equal(init.method, "PUT");
+  assert(verify(null, signed, key, Buffer.from(init.headers["x-dev-agent-manager-signature"], "base64url")));
+  callback = { kind, body: JSON.parse(init.body) };
+  assert(!init.body.includes("SYNTHETIC_DETAILS"));
+  return new Response(null, { status: 204 });
+};
+
+const runner = spawn("/usr/local/bin/ci-agent-runner", [], { stdio: ["ignore", "ignore", "inherit"] });
+const exited = once(runner, "exit");
+try {
+  await import("/opt/review/manager.mjs");
+  assert.equal(process.exitCode ?? 0, 0);
+  const runnerResult = JSON.parse(readFileSync("/run/ci-agent-output/result.json", "utf8"));
+  assert.equal(runnerResult.state, "exited");
+  assert.equal(runnerResult.exitCode, 0);
+  assert(runnerResult.candidate?.candidateSha);
+  if (mode === "accepted") {
+    assert.equal(callback.kind, "git-candidate");
+    assert.equal(callback.body.candidateSha, runnerResult.candidate.candidateSha);
+  } else {
+    assert.deepEqual(callback, {
+      kind: "result",
+      body: { targetSha, status: "failed", stage: "final-answer",
+        ...(fixture.reason && { finalAnswerFailure: fixture.reason }) },
+    });
+  }
+  console.log("Verified Manager final-answer result:", mode);
+} finally {
+  runner.kill("SIGTERM");
+  await exited;
+}

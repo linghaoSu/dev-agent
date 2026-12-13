@@ -90,6 +90,13 @@ bash scripts/verify-substrate-addon-image.sh --private-question "$RECEIPT" codex
 
 省略该配置块表示未声明原生私有提问入口。回退前等私有提问结束，恢复旧评审摘要时移除配置块。每次更新都要重新验签并核对标记后再写入配置，禁止按可变标签自动选取镜像。
 
+### 部署实施失败分类
+
+先部署会宣告 `supportsFinalAnswerFailure` 的服务端，再启用实现该能力的
+Manager 镜像。Manager 连接旧服务端时沿用 `final-answer` 阶段，新服务端
+可读取带分类和旧格式回执。回退服务端前先排空在途实施任务，避免已经收到
+能力声明的任务在回退后提交新字段。此变更需更新 Manager 镜像。
+
 ### 验证支持选轮的 Session 镜像
 
 普通 Session 无需额外配置。验证候选镜像时，使用正式回执、固定镜像摘要及已批准的 Codex 基础镜像。
