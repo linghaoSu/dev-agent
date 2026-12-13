@@ -25,6 +25,7 @@ import {
   preferenceOriginSuffix,
   profileCiteFooter,
   reviewPayloadTextOf,
+  reviewScreenshots,
   stripAnsi,
   type AgentLog,
   type AgentTranscriptItem,
@@ -1699,7 +1700,12 @@ function summarizeStructuredReviewValue(value: unknown, hidden: ReadonlySet<numb
 
   // project-profile-design §2.2.10: findings the output filter held back are not named in the note.
   const comments = result.comments.filter((_comment, index) => !hidden.has(index));
-  const lines = result.changeSummary ? ["#### 变更摘要", result.changeSummary, "", "#### 审查结果"] : ["#### 审查结果"];
+  const summary = reviewScreenshots(result.changeSummary ?? "");
+  const lines = result.changeSummary ? [
+    "#### 变更摘要", summary.text,
+    ...(summary.paths.length ? ["如有保留，可在「完整任务记录」的「录制」中查看截图。"] : []),
+    "", "#### 审查结果",
+  ] : ["#### 审查结果"];
   if (comments.length === 0) {
     lines.push("无明显问题，审查通过。");
     return lines.join("\n");

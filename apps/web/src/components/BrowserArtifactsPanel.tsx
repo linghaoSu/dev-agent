@@ -7,18 +7,23 @@ export function BrowserArtifactsPanel({
   browserArtifacts,
   browserPreviewUrl,
   browserPreviewStatus,
+  initialScreenshotUrl,
   showHeader = true,
 }: {
   browserArtifacts?: TaskDetail["browserArtifacts"];
   browserPreviewUrl?: TaskDetail["browserPreviewUrl"];
   browserPreviewStatus?: TaskDetail["browserPreviewStatus"];
+  initialScreenshotUrl?: string;
   showHeader?: boolean;
 }) {
   const operations = browserArtifacts?.available ? browserArtifacts.operations : [];
   const resources = browserArtifacts?.available ? browserArtifacts.resources ?? [] : [];
   const uncleanedResources = resources.filter((resource) => resource.status === "created").length;
   const sessions = useMemo(() => groupSessions(operations), [operations]);
-  const [activeSessionId, setActiveSessionId] = useState<string | null>(sessions.at(-1)?.id ?? null);
+  const [initial] = useState(() => initialScreenshotUrl
+    ? operations.find(op => op.screenshotUrl === initialScreenshotUrl) : undefined);
+  const selectedRow = useRef<HTMLDivElement>(null);
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(initial?.sessionId ?? sessions.at(-1)?.id ?? null);
   const activeSession = sessions.find((session) => session.id === activeSessionId) ?? sessions.at(-1);
   const sessionOperations = activeSession?.operations ?? [];
   const recordingUrl = sessionOperations.find((operation) => operation.videoUrl)?.videoUrl;
@@ -28,7 +33,7 @@ export function BrowserArtifactsPanel({
   const listOnly = !recordingUrl || videoError;
   const timed = sessionOperations.filter((operation) => typeof operation.videoTimeMs === "number");
   const lastImage = listOnly ? sessionOperations.filter((operation) => operation.screenshotUrl).at(-1) : undefined;
-  const [selection, setSelection] = useState<string | null>(null);
+  const [selection, setSelection] = useState<string | null>(initial ? operationKey(initial) : null);
   const selected = sessionOperations.find((operation) => operationKey(operation) === selection)
     ?? lastImage ?? sessionOperations.at(-1);
   const selectedOperationKey = selected ? operationKey(selected) : null;
@@ -67,6 +72,14 @@ export function BrowserArtifactsPanel({
     video.currentTime = seconds;
     pendingVideoTimeRef.current = null;
   };
+
+  // A link from the task summary is consumed only on mount. Later polls and
+  // manual step selections must not jump back to the original screenshot.
+  useEffect(() => {
+    if (!initial) return;
+    seekToOperation(initial);
+    selectedRow.current?.scrollIntoView({ block: "center" });
+  }, [initial]);
 
   const flushPendingSeek = () => {
     const video = videoRef.current;
@@ -192,7 +205,7 @@ export function BrowserArtifactsPanel({
       {sessionOperations.length > 0 ? <strong>操作时间轴</strong> : null}
       <div className="browser-artifact-list">
         {sessionOperations.map((operation, index) => (
-          <div className="browser-step" key={operationKey(operation)}>
+          <div className="browser-step" key={operationKey(operation)} ref={operation === selected ? selectedRow : null}>
             <button
               aria-pressed={operation === selected}
               className="browser-step-head"

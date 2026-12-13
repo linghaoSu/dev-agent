@@ -1,8 +1,9 @@
-import { latestTranscriptItem, parseAgentTranscript, parseObservedModels, parseReviewMessage, preferenceOriginSuffix, reviewViewOwnerTaskId, transcriptItemGist } from "@ci-agent/shared";
+import { latestTranscriptItem, parseAgentTranscript, parseObservedModels, parseReviewMessage, preferenceOriginSuffix, reviewScreenshots, reviewViewOwnerTaskId, transcriptItemGist } from "@ci-agent/shared";
 import type { TaskGroupRowReviewView } from "@ci-agent/shared";
 import type { ReviewPayloadComment } from "@ci-agent/shared";
 
 import { credentialSourceLabel, operationalStatusLabel, reportNoticeTone, reportTimeLabel, workerPhaseLabel } from "../task-status.ts";
+import { RecordingText } from "./RecordingReference.tsx";
 import { TaskFact } from "./BrowserArtifactsPanel.tsx";
 import { AuditTimeline } from "./AuditTimeline.tsx";
 import { InlineNotice } from "./ui/inline-notice.tsx";
@@ -259,6 +260,7 @@ export function TaskSummary({
   // command's completion back to where the command started, so the last
   // element can be an older stderr warning that has since been resolved.
   const lastItem = latestTranscriptItem(parseAgentTranscript(logs, { terminalOutput: true }));
+  const gist = lastItem && transcriptItemGist(lastItem);
   const reportNoticeToneValue = reportNoticeTone(task.reportStatus);
   const modelFact = modelFactFor(task, observedModels ?? parseObservedModels(logs));
   const targetUrl = task.mergeRequest?.webUrl ?? task.issue?.webUrl;
@@ -387,7 +389,7 @@ export function TaskSummary({
           // anything. Commands and tool calls have no prose, so they keep
           // their semantic title.
           <strong className={`last-log-item tone-${transcriptTone(lastItem)}`}>
-            {transcriptItemGist(lastItem) ?? transcriptTitle(lastItem)}
+            {(lastItem.kind === "assistant" && gist ? reviewScreenshots(gist, { savedOnly: !reviewPayload }).text : gist) || transcriptTitle(lastItem)}
           </strong>
         ) : (
           <strong>{lastLog ? trimLine(lastLog.message) : "暂无输出"}</strong>
@@ -411,7 +413,8 @@ export function TaskSummary({
             title={reportComplete ? "评审结果已写回 GitLab" : formatReportStatus(task)}
             tone={reportComplete ? "success" : reportNoticeToneValue ?? "info"}
           >
-            {hasOpenReport ? task.lastReportError : reviewPayload?.changeSummary}
+            {hasOpenReport ? task.lastReportError : reviewPayload?.changeSummary
+              ? <RecordingText text={reviewPayload.changeSummary} /> : null}
           </InlineNotice>
         ) : null}
         {task.errorMessage ? <div className="notice error">{task.errorMessage}</div> : null}

@@ -12,6 +12,7 @@ import {
 import { Tooltip } from "radix-ui";
 import { AuditTimeline } from "./AuditTimeline.tsx";
 import { BrowserArtifactsPanel } from "./BrowserArtifactsPanel.tsx";
+import { RecordingContext } from "./RecordingReference.tsx";
 import { EmptyPanel } from "./EmptyPanel.tsx";
 import { SkillsPanel } from "./SkillsPanel.tsx";
 import { LoadingPanel } from "./LoadingPanel.tsx";
@@ -102,6 +103,10 @@ export function TaskDetail({
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const panelRef = useRef<HTMLDivElement>(null);
   const taskId = selectedTask?.id;
+  const [requested, setRequested] = useState<{ taskId: string; screenshotUrl: string }>();
+  useLayoutEffect(() => {
+    if (activeTab !== "recording" || requested?.taskId !== taskId) setRequested(undefined);
+  }, [activeTab, taskId, requested]);
   const panelScroll = useRef<{ taskId?: string; offsets: Partial<Record<DetailTab, number>> }>({ offsets: {} });
   useLayoutEffect(() => {
     if (panelScroll.current.taskId !== taskId) panelScroll.current = { taskId, offsets: {} };
@@ -344,7 +349,15 @@ export function TaskDetail({
         {loading ? (
           <LoadingPanel label="正在加载任务详情…" />
         ) : (
-          <>
+          <RecordingContext.Provider value={{
+            taskId: run.id,
+            hasRecording,
+            operations: hasRecording ? operations : [],
+            open: (screenshotUrl) => {
+              setRequested(screenshotUrl ? { taskId: run.id, screenshotUrl } : undefined);
+              focusTab(tabs.findIndex(tab => tab.id === "recording"));
+            },
+          }}>
             {activeTab === "overview" ? (
               <>
                 <TaskSummary
@@ -407,6 +420,7 @@ export function TaskDetail({
                 <div className="recording-body">
                   <BrowserArtifactsPanel
                     key={taskId}
+                    initialScreenshotUrl={requested?.taskId === taskId ? requested?.screenshotUrl : undefined}
                     browserArtifacts={selectedDetail?.browserArtifacts}
                     browserPreviewUrl={selectedDetail?.browserPreviewUrl}
                     browserPreviewStatus={selectedDetail?.browserPreviewStatus}
@@ -417,7 +431,7 @@ export function TaskDetail({
                 <EmptyPanel label="暂无浏览器录制。" hint={selectedDetail ? "本次录制不可用或已过期。" : undefined} />
               )
             ) : null}
-          </>
+          </RecordingContext.Provider>
         )}
       </div>
     </aside>

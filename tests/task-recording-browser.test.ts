@@ -82,6 +82,26 @@ function render(id, detailId) {
 function selectSession(name) {
   all(".browser-session-tabs button").find(tab => tab.title === name).click();
 }
+const original = "sessions/96166e61-b2ef-46cf-8454-67528fa144cf/screenshots/a55e66e2-5939-4ea7-9a85-aa0e8a9e42bb.png";
+const archived = "sessions/" + "f".repeat(64) + "/screenshots/2.png";
+const screenshotUrl = "/api/tasks/a/browser-artifacts/file?path=" + encodeURIComponent(archived);
+const media = [
+  { ...steps[0], sessionId: "saved", videoUrl: "/fixture.webm" },
+  { ...steps[1], sessionId: "saved", screenshotUrl },
+  ...steps.map(op => ({ ...op, sessionId: "other" })),
+];
+function review(path, supplied) {
+  const code = String.fromCharCode(96);
+  const changeSummary = "核对服务列表。截图已保存至任务产物 " + code + path + code + "。其余检查通过。";
+  const message = JSON.stringify({ type: "item.completed", item: {
+    type: "assistant_message", text: JSON.stringify({ changeSummary, comments: [] }),
+  } });
+  const selected = { ...task("a"), command: undefined, reportStatus: "REPORTED" };
+  const logs = [{ id: "report", taskId: "a", timestamp: selected.createdAt, stream: "stdout", message }];
+  const detail = { task: selected, logs, skills: [], auditEvents: [], browserArtifacts: supplied };
+  root.render(<TaskDetail detail={detail} logs={logs} selectedTask={selected} loading={false} rerunInProgress={false}
+    onCancelTask={() => {}} onRerunTask={() => {}} />);
+}
 const thumbnails = () => all(".browser-artifact-list .browser-thumbnail");
 const actions = () => all(".browser-artifact-list button[aria-pressed]");
 const selected = i => actions()[i]?.getAttribute("aria-pressed") === "true" &&
@@ -127,6 +147,52 @@ try {
   render("b", "a");
   await waitFor(() => text().includes("暂无浏览器录制"), "Stale recording exposed");
   if (query("dialog, .browser-artifacts, .detail-tab#task-detail-tab-recording .tab-dot")) throw new Error("Stale media");
+  await network("/fixture-png", { method: "POST", body: await (await network(first)).blob() });
+  query("#task-detail-tab-overview").click();
+  review(original, { available: false, operations: media });
+  const summary = () => query(".review-overview-report");
+  const open = () => query(".recording-reference button");
+  await waitFor(() => summary()?.textContent.includes("截图不可用或已过期"), "Missing availability notice");
+  if (!summary().textContent.includes("核对服务列表。其余检查通过。") || text().includes("sessions/") ||
+      summary().textContent.includes("已保存") || open()) throw new Error("Broken path in unavailable review");
+  await capture("desktop-unavailable-summary");
+
+  for (const partial of [
+    { available: true, operations: [{ ...steps[0], sessionId: "only-steps" }] },
+    { available: true, operations: [], resources: [{ name: "demo-service", status: "created" }] },
+  ]) {
+    review(original, partial);
+    await waitFor(() => summary()?.textContent.includes("截图不可用或已过期") &&
+      open()?.textContent.includes("查看本次录制"), "Missing recording fallback for readable operations or test data");
+    open().click();
+    await waitFor(() => query(partial.operations.length ? ".browser-step" : ".browser-artifacts__resource"),
+      "No readable content for partial recording");
+    query("#task-detail-tab-overview").click();
+    await waitFor(summary, "Overview was not restored");
+  }
+
+  review(original, { available: true, operations: media });
+  await waitFor(() => open()?.textContent.includes("查看本次录制"), "Renamed file did not target the session list");
+  if (text().includes(original)) throw new Error("Leaked private UUID path");
+  await capture("desktop-summary");
+  open().click();
+  await waitFor(() => query('.browser-session-tabs [aria-selected="true"]')?.title === "other",
+    "Unmatched reference incorrectly jumped to another session");
+  query("#task-detail-tab-transcript").click();
+  await waitFor(() => open()?.textContent.includes("查看本次录制"), "No action from transcript");
+  if (text().includes(original)) throw new Error("Leaked UUID path in rendered transcript");
+  all(".log-toolbar button").find(button => button.textContent === "原始日志").click();
+  await waitFor(() => query(".log-stream")?.textContent.includes(original), "Lost raw path");
+  query("#task-detail-tab-overview").click();
+  review(archived, { available: true, operations: media });
+  await waitFor(() => open()?.textContent.includes("在录制中查看截图"), "No exact match from summary");
+  open().click();
+  await waitFor(() => selected(1) && query(".browser-enlarge img")?.naturalWidth &&
+    query(".browser-enlarge img")?.getAttribute("src") === screenshotUrl &&
+    query('.browser-session-tabs [aria-selected="true"]')?.title === "saved" &&
+    Math.abs(query("video").currentTime - 0.1) < 0.01, "Did not reach the exact screenshot and video time");
+  actions()[0].click();
+  await waitFor(() => selected(0), "Jump locked the selected step");
   await network("/receipt", { method: "POST", body: JSON.stringify({ preview: true, seek: true, expired: true, stale: false }) });
 } catch (error) {
   await network("/receipt", { method: "POST", body: JSON.stringify({ error: String(error) }) });
@@ -144,7 +210,17 @@ it.skipIf(!chrome)("browses the current task’s recordings, screenshots and una
   const profile = await mkdtemp(path.join(os.tmpdir(), "task-recording-chromium-"));
   let report!: (value: unknown) => void;
   const receipt = new Promise<unknown>(resolve => { report = resolve; });
+  let fixturePng: Buffer | undefined;
   const server = createServer(async (request, response) => {
+    if (request.method === "POST" && request.url === "/fixture-png") {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(chunk);
+      fixturePng = Buffer.concat(chunks);
+      return response.writeHead(204).end();
+    }
+    if (request.url?.startsWith("/api/tasks/a/browser-artifacts/file?") && fixturePng) {
+      return response.writeHead(200, { "content-type": "image/png" }).end(fixturePng);
+    }
     if (request.url?.startsWith("/missing.")) return response.writeHead(404).end();
     if (request.url === "/fixture.webm") {
       const range = request.headers.range?.match(/^bytes=(\d+)-$/);
