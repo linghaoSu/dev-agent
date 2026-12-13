@@ -1,3 +1,5 @@
+import { postgresLiveAnswerAttempts } from "../apps/server/src/runtime/substrate/live-answer-attempt.ts";
+import { dockerAskNoteDedupeKey } from "../apps/server/src/store.ts";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { SubstrateSessionModelStore } from "../apps/server/src/runtime/substrate/session-model-store.ts";
@@ -70,6 +72,81 @@ integration("Private turn reservation for a live Substrate Session", () => {
 
   const note = { noteId: 42, noteDigest: "b".repeat(64) };
   const signal = new AbortController().signal;
+
+  async function liveTask() {
+    const { pin, store } = await fixture();
+    const { binding, approvalId } = pin;
+    const { projectId, mergeRequestIid, gitlabUserId, generation, credentialId, taskId, sessionId, headSha } = binding;
+    const scope = { projectId, mergeRequestIid, gitlabUserId, generation, credentialId, taskId, sessionId, headSha, approvalId, ...note };
+    const attempt = { taskId: randomUUID(), runOwner: randomUUID(), runId: randomUUID(), scope };
+    const data = {
+      id: attempt.taskId, runOwner: attempt.runOwner, runClaimUntil: new Date(binding.authorizedUntil),
+      projectId, projectPath: "test/project", mergeRequestIid, generation, headSha,
+      trigger: "SESSION_ASK" as const, agent: "codex" as const, status: "RUNNING" as const,
+      triggerActorJson: { gitlabUserId, username: "fixture" },
+      dedupeKey: dockerAskNoteDedupeKey(projectId, mergeRequestIid, note.noteId),
+      commandJson: { kind: "ask", message: "approved-terminal-turn=" + approvalId + "\nWhy?" },
+      payloadJson: {
+        runnerSubstrateReview: true, substrateTurnNoteDigest: note.noteDigest,
+        providerResolved: { actual: "custom", gateway: "codex-native-oauth", credentialId },
+        axPublicMrQuestion: { reviewTaskId: taskId, noteId: note.noteId, gitlabUserId, credentialId,
+          liveSelection: { sessionId, turnId: approvalId } },
+      },
+    };
+    await db.$transaction(tx => tx.task.create({ data }));
+    const gate = postgresLiveAnswerAttempts(db);
+    expect(await store.current(binding)).toBe(true);
+    expect(await store.current({ ...binding, inputRevision: 1 })).toBe(false);
+    expect(await store.reserve(pin, signal)).toBe(true);
+    expect(await gate.reserve(attempt)).toBe(false);
+    expect(await store.bind(binding, approvalId, note, signal)).toBeDefined();
+    return { attempt, gate, data, binding, store };
+  }
+
+  it("burns the read and reply once across independent owners without persisting content", async () => {
+    const { attempt, gate, data } = await liveTask();
+    const second = postgresLiveAnswerAttempts(other);
+    const next = { ...attempt, runId: randomUUID() };
+    expect(await gate.reserve({ ...attempt, runOwner: randomUUID() })).toBe(false);
+    expect(await gate.reserve({ ...attempt, scope: { ...attempt.scope, noteDigest: "a".repeat(64) } })).toBe(false);
+    const won = await Promise.all([gate.reserve(attempt), second.reserve(next)]);
+    expect(won.filter(Boolean)).toHaveLength(1);
+    const winner = won[0] ? attempt : next;
+    expect(await gate.live(won[0] ? next : attempt)).toBe(false);
+    expect(await gate.live(winner)).toBe(true);
+    const posted = await Promise.all([gate.claimReply(winner), second.claimReply(winner)]);
+    expect(posted.filter(Boolean)).toHaveLength(1);
+    expect(await second.live(winner)).toBe(false);
+    expect(await second.reserve(winner)).toBe(false);
+    expect(await second.claimReply(winner)).toBe(false);
+    const row = await db.$transaction(tx => tx.task.findUniqueOrThrow({ where: { id: winner.taskId } }));
+    expect(row.payloadJson).toEqual({ ...data.payloadJson,
+      substrateTurnAttempt: { digest: expect.stringMatching(/^[a-f0-9]{64}$/), phase: "publishing" } });
+  });
+
+  it.each(["detach", "revoked", "owner", "expired", "cancelled", "head"])(
+    "rejects a pending reply after %s without permitting another model call", async mode => {
+      const { attempt, gate, store, binding } = await liveTask();
+      expect(await gate.reserve(attempt)).toBe(true);
+      const replacement = randomUUID();
+      if (mode === "detach") expect(await store.clear(binding.sessionId, attempt.scope.approvalId)).toBe(true);
+      if (mode === "revoked") await db.$executeRawUnsafe(`UPDATE "AgentCredential" SET "disabledReason" = 'revoked'`);
+      if (mode === "head") await db.$executeRawUnsafe(`UPDATE "MergeRequestLifecycle" SET generation = 2`);
+      if (mode === "owner") await db.$executeRawUnsafe(`UPDATE "Task" SET "runOwner" = $1 WHERE id = $2`, replacement, attempt.taskId);
+      if (mode === "expired") await db.$executeRawUnsafe(`UPDATE "Task" SET "runClaimUntil" = '2001-01-01' WHERE id = $1`, attempt.taskId);
+      if (mode === "cancelled") await db.$executeRawUnsafe(`UPDATE "Task" SET status = 'CANCELLED' WHERE id = $1`, attempt.taskId);
+      expect(await gate.live(attempt)).toBe(false);
+      expect(await gate.claimReply(attempt)).toBe(false);
+      expect(await gate.reserve({ ...attempt, runOwner: mode === "owner" ? replacement : attempt.runOwner })).toBe(false);
+      expect(await gate.claimReply({ ...attempt, runOwner: replacement })).toBe(false);
+    });
+
+  it("does not reuse an existing historical public note under a new generation-specific key", async () => {
+    const { attempt, gate, data } = await liveTask();
+    await db.$transaction(tx => tx.task.create({ data: { ...data, id: randomUUID(), dedupeKey: "previous",
+      generation: 0, status: "COMPLETED", payloadJson: { axPublicMrQuestion: { noteId: note.noteId } } } }));
+    expect(await gate.reserve(attempt)).toBe(false);
+  });
 
   it("serializes two confirmations and two different notes across replicas without granting the second note access", async () => {
     const { pin, models, store, peer } = await fixture();

@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { z } from "zod";
+import type { NativeTurnScope } from "./session-turn-attachment.ts";
 import { sessionTurnScope, type SessionTurnApproval } from "./session-turn-selection.ts";
 
 const uuid = z.string().uuid().refine(value => value !== "00000000-0000-0000-0000-000000000000");
@@ -56,11 +57,35 @@ async function lock(tx: Tx, binding: Binding) {
   return { previous: row.grant === null ? undefined : slot.parse(row.grant) };
 }
 
+/** Hold the foreground grant in the same transaction that claims a model
+ * attempt or a public reply. A detached or replaced reservation is never
+ * reconstructed from the task. The caller must also check the in-memory port. */
+export async function lockBoundSessionTurn(tx: Tx, scope: NativeTurnScope): Promise<boolean> {
+  const { approvalId, noteId, noteDigest, ...owner } = scope;
+  const row = await tx.substrateSessionModel.findUnique({
+    where: { sessionId: owner.sessionId }, select: { turnGrant: true },
+  });
+  const candidate = stored.safeParse(row?.turnGrant);
+  if (!candidate.success || candidate.data.approvalId !== approvalId ||
+      !isDeepStrictEqual(candidate.data.note, { noteId, noteDigest })) return false;
+  const { binding } = candidate.data;
+  for (const key of Object.keys(owner) as (keyof typeof owner)[]) {
+    if (owner[key] !== binding[key]) return false;
+  }
+  const held = await lock(tx, binding);
+  return isDeepStrictEqual(held?.previous, candidate.data);
+}
+
 /** Internal storage only. Caller must separately revalidate GitLab access,
  * the canonical public note and credential scope before attempting a bind. */
 export class SessionTurnGrants {
   private readonly db: Pick<PrismaClient, "$transaction">;
   constructor(db: Pick<PrismaClient, "$transaction">) { this.db = db; }
+
+  async current(binding: Binding): Promise<boolean> {
+    const parsed = sessionTurnScope.safeParse(binding);
+    return parsed.success && this.db.$transaction(async tx => !!await lock(tx, parsed.data));
+  }
 
   async reserve(pin: SessionTurnApproval, signal: AbortSignal, replaceUnboundId?: string): Promise<boolean> {
     const { confirmBefore, ...input } = pin;
