@@ -14,7 +14,8 @@ import { startPlaywrightTaskSupervisor } from "/opt/ci-agent/playwright-task-sup
 const root = "/run/ci-agent-browser-artifacts";
 const output = "/run/ci-agent-output";
 const { mode } = process.env;
-const cancelled = mode === "issue-recording-cancelled";
+const wrongRunner = mode === "issue-recording-cancelled-wrong-run";
+const cancelled = mode === "issue-recording-cancelled" || wrongRunner;
 const approvedIssue = mode === "issue-recording" || mode === "issue-recording-reject" || cancelled;
 const origin = approvedIssue ? "http://127.0.0.1:4173" : "https://preview.example.test";
 const recordingMode = mode === "recording" || mode === "recording-reject" || approvedIssue;
@@ -167,7 +168,7 @@ try {
     await chmod(finalizeRoot, 0o750);
     await writeFile(root + "/.recording-ready", "", { mode: 0o640 });
     await chown(root + "/.recording-ready", 1000, 1000);
-    finalization = finishForManager(AbortSignal.timeout(20_000));
+    if (!wrongRunner) finalization = finishForManager(AbortSignal.timeout(20_000));
   }
   const path = review + "/internal/substrate/runs/" + runId;
   const runner = "http://127.0.0.1:8091";
@@ -187,7 +188,7 @@ try {
         assert(granted && receipt.state === "running");
         await assert.rejects(lstat(finalizeRoot + "/request"), { code: "ENOENT" });
         order.push("runner-stop");
-        receipt = { ...receipt, state: "cancelled" };
+        receipt = { ...receipt, state: "cancelled", ...(wrongRunner && { runId: randomUUID() }) };
         return new Response(null, { status: 202 });
       }
       if (init.method === "GET") {
@@ -285,6 +286,13 @@ try {
       [["Temporary item", true], ["预览测试 1", false]]);
     assert.doesNotMatch(first.body, /private-data|Not registered/);
     process.stdout.write(first.body);
+  } else if (wrongRunner) {
+    assert(granted && observedStop);
+    assert.deepEqual(order, ["browser-seal", "runner-stop"]);
+    assert.equal(terminal, undefined);
+    assert.equal(candidateResult, undefined);
+    assert.equal(recording, undefined);
+    await assert.rejects(lstat(finalizeRoot + "/request"), { code: "ENOENT" });
   } else if (recordingMode) {
     const media = ["browser-artifacts", "browser-artifacts", "browser-recording"];
     if (cancelled) {
