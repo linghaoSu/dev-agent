@@ -329,6 +329,20 @@ try {
   if (!ownExtra("ui-lab:keyboard")?.checkVisibility() || !ownExtra("removed:gone")?.checkVisibility() ||
       !query('[data-testid="skill-binding-extra-stale"]').innerText.includes("ui-lab:keyboard"))
     throw new Error("Missing stale entries or removal controls");
+  const notice = query('[data-testid="skill-binding-extra-stale"]');
+  const remove = notice.querySelector("button");
+  for (const theme of ["light", "dark"]) {
+    document.documentElement.dataset.theme = theme;
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    await Promise.allSettled(document.getAnimations().filter(a => a instanceof CSSTransition).map(a => a.finished));
+    const text = notice.querySelector("span").getBoundingClientRect();
+    const action = remove.getBoundingClientRect();
+    const box = notice.getBoundingClientRect();
+    if (!remove.checkVisibility() || action.height < 32 || (action.left - text.right < 8 && action.top - text.bottom < 8) ||
+        action.left - box.left < 12 || box.right - action.right < 12 || action.top - box.top < 8 || box.bottom - action.bottom < 8)
+      throw new Error("Stale skill removal is touching the warning text or the notice edge in " + theme);
+    await capture("stale-notice-" + theme, '[data-testid="skill-binding-extra-stale"]');
+  }
   await capture("stale-extra", "#slot-heading-extra");
   await open("fix");
   rebind().click();

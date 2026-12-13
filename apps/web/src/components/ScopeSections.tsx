@@ -1,19 +1,22 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useLocation } from "react-router-dom";
 
-export function focusSettingsSection(id: string) {
+export function focusSettingsSection(id: string, block: "start" | "center" = "start") {
   const section = document.getElementById(id);
   if (!section) return;
-  section.tabIndex = -1;
+  // A slot heading is a button. Keep it reachable by Tab after a deep link.
+  if (section.tabIndex < 0) section.tabIndex = -1;
   section.focus({ preventScroll: true });
   const pane = section.closest<HTMLElement>(".view-scroll");
   if (!pane || getComputedStyle(pane).overflowY !== "auto") {
-    section.scrollIntoView({ block: "start" });
+    section.scrollIntoView({ block });
     return;
   }
   // On desktop, scrollIntoView can also shift the viewport past the fixed header.
-  const margin = parseFloat(getComputedStyle(section).scrollMarginTop) || 0;
-  pane.scrollTop += section.getBoundingClientRect().top - pane.getBoundingClientRect().top - margin;
+  const box = section.getBoundingClientRect();
+  const inset = block === "center" ? Math.max(0, (pane.clientHeight - box.height) / 2)
+    : parseFloat(getComputedStyle(section).scrollMarginTop) || 0;
+  pane.scrollTop += box.top - pane.getBoundingClientRect().top - inset;
 }
 
 export function ScopeSections({ scope, skills, subgroups, children }: {

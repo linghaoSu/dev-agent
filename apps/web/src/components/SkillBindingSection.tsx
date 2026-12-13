@@ -21,6 +21,7 @@ import {
   type SlotValueView,
 } from "../api.ts";
 import { skillPackagePath } from "../views/skills/model.ts";
+import { focusSettingsSection } from "./ScopeSections.tsx";
 import { SlotPromptPreview } from "./SlotPromptPreview.tsx";
 import { SlotPromptRules } from "./SlotPromptRules.tsx";
 
@@ -428,14 +429,12 @@ function BindingEditor({ scope, scopeLabel, onUnauthorized, focusSlot, openBindi
     if (focusedRef.current === key) return;
     focusedRef.current = key;
     if (!focusSlot || (focusSlot !== "extra" && !slotRoles.some(slot => slot.id === focusSlot))) {
-      document.getElementById("skill-binding")?.scrollIntoView({ block: "start" });
+      focusSettingsSection("skill-binding");
       if (focusSlot) setMessage({ tone: "err", text: "找不到指定的任务槽位，请重新选择。" });
       return;
     }
     setExpanded(focusSlot);
-    const heading = document.getElementById(`slot-heading-${focusSlot}`);
-    heading?.scrollIntoView({ block: "center" });
-    heading?.focus({ preventScroll: true });
+    focusSettingsSection(`slot-heading-${focusSlot}`, "center");
     if (!prefillSkill || view.canWrite !== true) return;
     const pkg = packageOf(candidates, prefillSkill);
     if (!pkg?.skills.some(skill => `${pkg.name}:${skill.name}` === prefillSkill)) {
@@ -794,8 +793,8 @@ function BindingEditor({ scope, scopeLabel, onUnauthorized, focusSlot, openBindi
                 </button>
               ) : null}
               {view.staleExtraSkills?.length ? (
-                <p className="run-pref-note err" data-testid="skill-binding-extra-stale">
-                  以下按需技能的包已被删除或重新登记，不再生效：{view.staleExtraSkills.join("、")}
+                <p className="run-pref-note err run-pref-control-line" data-testid="skill-binding-extra-stale">
+                  <span>以下按需技能的包已被删除或重新登记，不再生效：{view.staleExtraSkills.join("、")}</span>
                   <button className="btn" disabled={disabled || invalid} onClick={() => void save(undefined, { dropStaleExtras: true })} type="button">
                     移除并保存
                   </button>
