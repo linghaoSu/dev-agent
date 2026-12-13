@@ -4,6 +4,7 @@ import path from "node:path";
 import { z } from "zod";
 
 import { browserPngLimit as maxPng, validBrowserScreenshot } from "../../../../../docker/substrate-review/browser-screenshot.mjs";
+import { parseBrowserResources, type BrowserResource } from "../../../../../docker/substrate-review/browser-resources.mjs";
 
 export const browserBundleBodyLimit = 1_572_864;
 export const browserRecordingDurationMs = 30 * 60_000;
@@ -25,8 +26,9 @@ const schema = z.discriminatedUnion("version", [
   z.object({
     version: z.literal(2),
     targetSha,
-    operations: z.array(action.extend({ videoTimeMs: z.number().int().nonnegative().max(browserRecordingDurationMs).optional() })).min(1).max(32),
+    operations: z.array(action.extend({ videoTimeMs: z.number().int().nonnegative().max(browserRecordingDurationMs).optional() })).max(32),
     recording: recording.optional(),
+    resources: z.custom<BrowserResource[]>(value => parseBrowserResources(value) !== undefined).optional(),
   }).strict(),
 ]);
 export type BrowserBundle = z.infer<typeof schema>;
@@ -48,6 +50,7 @@ export function parseBrowserBundle(value: unknown): BrowserBundle | undefined {
       } else if (operation.pngBase64 !== undefined) return;
     }
   } else {
+    if (!operations.length && !parsed.data.resources) return;
     const timed = parsed.data.operations.some(op => op.videoTimeMs !== undefined);
     if (timed !== Boolean(parsed.data.recording)) return;
     let count = 0;
@@ -137,6 +140,20 @@ export async function stageBrowserBundle(root: string, scope: Scope, bundle: Bro
     }
     await writeFile(path.join(session, "timeline.jsonl"), rows.join("\n") + "\n", fileOptions);
     await writeFile(path.join(staging, "manifest.json"), JSON.stringify({ sessions: [id] }), fileOptions);
+    if (bundle.version === 2 && bundle.resources) {
+      const ledger = bundle.resources.flatMap(({ name, createdAt, cleanedAt }) => [
+        { name, event: "create", timestamp: createdAt },
+        ...(cleanedAt ? [{ name, event: "cleanup", timestamp: cleanedAt }] : []),
+      ]).map(row => JSON.stringify(row)).join("\n") + "\n";
+      const pendingLedger = path.join(staging, ".resources-pending");
+      try {
+        await writeFile(pendingLedger, ledger, fileOptions);
+        await rename(pendingLedger, path.join(staging, "resources.jsonl"));
+      } catch {
+        // An unavailable advisory ledger must not invalidate signed screenshots or video.
+        await rm(pendingLedger, { force: true }).catch(() => undefined);
+      }
+    }
     return {
       dispose,
       async commit() {

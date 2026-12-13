@@ -38,6 +38,11 @@ const reviewSettings = { ...projectMode, timing: "immediate",
 };
 const fieldWrites = [];
 const credentialWrites = [];
+let releaseIgnore;
+let ignorePreview;
+const ruleWrites = [];
+const inheritedRule = { id: "glob:vendor/**", match: { kind: "glob", pattern: "vendor/**" }, source: { layer: "group", groupPath: "sample/moved" } };
+const ruleTarget = { viewId: "sample-view", projectId: 123, mergeRequestIid: 18, title: "合成样例" };
 let directoryReads = 0;
 let releasePaths;
 let resolveAgent;
@@ -98,9 +103,25 @@ window.fetch = (input, options) => {
   }));
   if (url.pathname === "/api/projects/902/profile") return Promise.resolve(Response.json({ code: "forbidden" }, { status: 403 }));
   if (url.pathname === "/api/projects/123/prompt") return Promise.resolve(Response.json({ prompt: "", canEdit: false }));
-  if (url.pathname === "/api/projects/123/review-view/ignore-rules") return Promise.resolve(Response.json({
-    scope: { layer: "project", projectId: 123 }, rules: [], inherited: [], effective: [], readOnly: false,
-  }));
+  if (url.pathname === "/api/projects/123/review-view/ignore-rules") {
+    const saved = { scope: { layer: "project", projectId: 123 }, rules: [], inherited: [inheritedRule], effective: [inheritedRule], readOnly: false };
+    if (options?.method === "PUT") {
+      const { rules } = JSON.parse(options.body);
+      ruleWrites.push(rules);
+      return Promise.resolve(ruleWrites.length === 1 ? Response.json({ error: "retry" }, { status: 503 })
+        : Response.json({ ...saved, rules, effective: [inheritedRule, { match: rules[0].match, id: "glob:build/**", source: saved.scope }] }));
+    }
+    if (location.hash === "#ignore-rules") return new Promise(resolve => { releaseIgnore = () => resolve(Response.json(saved)); });
+    return Promise.resolve(Response.json(saved));
+  }
+  if (url.pathname === "/api/review-view/ignore-rules/preview-targets")
+    return Promise.resolve(Response.json([ruleTarget]));
+  if (url.pathname === "/api/review-view/ignore-rules/preview") {
+    ignorePreview = JSON.parse(options.body);
+    return Promise.resolve(Response.json({ target: ruleTarget, counts: { ignored: 0, reviewed: 1, generatedByV3: 0 }, files: [
+      { fileId: "file", path: "src/index.ts", additions: 3, deletions: 1, generatedByV3: false, ignoredBy: null },
+    ] }));
+  }
   if (url.pathname === "/api/credentials") return Promise.resolve(Response.json({ credentials: [] }));
   if (url.pathname === "/api/projects/789/credential-bindings") {
     return Promise.resolve(Response.json({ canUnbindOthers: true, bindings: [] }));
@@ -322,6 +343,63 @@ async function waitFor(check, description) {
 async function capture(page) {
   const response = await fetch("/star-visual/" + page);
   if (!response.ok) throw new Error(await response.text());
+}
+
+async function exerciseIgnoreRules() {
+  const q = selector => document.querySelector("#ignore-rules " + selector);
+  const button = label => [...document.querySelectorAll("#ignore-rules button")].find(el => el.textContent.includes(label));
+  await waitFor(() => releaseIgnore && q('[role="status"]'), "Missing pending rules");
+  releaseIgnore();
+  await waitFor(() => q('[data-testid="ignore-rules-own"]')?.checkVisibility() && button("在本层取消"),
+    "Project ignore rules were not available in place");
+  if (!q("summary").textContent.includes("本项目 0 条") || !q(".ignore-rules-layer").textContent.includes("还没有规则"))
+    throw new Error("Unexpected empty or inherited state");
+  button("在本层取消").click();
+  await waitFor(() => button("撤销取消") && q(".ignore-rules-savebar"), "Inherited cancellation missing");
+  button("撤销取消").click();
+  await waitFor(() => button("在本层取消") && !q(".ignore-rules-savebar"), "Inherited cancellation stuck");
+  button("新增规则").click();
+  await waitFor(() => q(".ignore-rules-add input"), "Missing add form");
+  const setInput = (label, value) => {
+    const input = q('.ignore-rules-add [aria-label="' + label + '"]');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  setInput("路径模式", "build/**");
+  setInput("说明", "由构建生成");
+  await new Promise(requestAnimationFrame);
+  const confirm = window.confirm;
+  let prompted = false;
+  window.confirm = () => { prompted = true; return false; };
+  q("summary").click();
+  window.confirm = confirm;
+  if (!prompted || !q(".ignore-rules-add")?.checkVisibility()) throw new Error("Lost a pending new rule");
+  button("添加规则").click();
+  await waitFor(() => q(".ignore-rules-counts") && ignorePreview?.rules[0]?.match.pattern === "build/**", "Missing draft preview");
+  if (ignorePreview.viewId !== ruleTarget.viewId || ignorePreview.scope.projectId !== 123 || ruleWrites.length)
+    throw new Error("Wrong preview scope or early save");
+  q(".ignore-rules-counts").click();
+  await waitFor(() => q(".ignore-rules-block")?.checkVisibility(), "Cannot expand file preview");
+  q("details.ignore-rules-block summary").click();
+  if (!q(".ignore-rules-file")?.textContent.includes("src/index.ts")) throw new Error("Missing reviewed files");
+  q(".ignore-rules-counts").click();
+  for (const theme of ["light", "dark"]) {
+    if (document.documentElement.dataset.theme !== theme)
+      document.querySelector(".topbar [aria-label='切换到" + (theme === "dark" ? "深色" : "浅色") + "主题']").click();
+    await waitFor(() => document.documentElement.dataset.theme === theme, "Ignore rules theme did not switch");
+    await new Promise(requestAnimationFrame);
+    await Promise.allSettled(document.getAnimations().filter(a => a instanceof CSSTransition).map(a => a.finished));
+    await capture("project-ignore-" + theme);
+  }
+  button("保存").click();
+  await waitFor(() => q('[role="alert"]') && !button("保存").disabled, "Missing retry after failed save");
+  if (q('[aria-label="路径模式"]').value !== "build/**") throw new Error("Lost failed draft");
+  button("保存").click();
+  await waitFor(() => q(".agent-auth-feedback.ok") && q("summary").textContent.includes("本项目 1 条"), "Save receipt missing");
+  if (ruleWrites.length !== 2 || ruleWrites[1].length !== 1 || ruleWrites[1][0].note !== "由构建生成")
+    throw new Error("Save changed the selected layer");
+  q("summary").click();
+  await waitFor(() => !q(".ignore-rules-card") && document.activeElement === q("summary"), "Bookmark reopened after collapse");
 }
 
 async function applyDates(from, to) {
@@ -603,8 +681,11 @@ try {
     const editor = name => panel()?.querySelector('[data-testid="run-preference-' + name + '"]');
     await waitFor(() => location.pathname === path && summary() && panel() && row("Codex 默认模型")?.textContent.includes("群组 sample"),
       "Missing project source on " + path);
-    await waitFor(() => document.querySelector('#ignore-rules [data-testid="ignore-rules-own"]'),
-      "Project ignore rules were not available in place");
+    if (fromBookmark) await exerciseIgnoreRules();
+    else {
+      await waitFor(() => document.querySelector("#ignore-rules summary"), "Missing ignore rules summary");
+      if (document.querySelector("#ignore-rules .ignore-rules-card") || ignorePreview) throw new Error("Rules opened without a bookmark");
+    }
     if (document.querySelector('.workspace a[href^="/settings/project"], #skill-binding, #project-connection, .target-picker') ||
       document.body.textContent.includes("untrusted") || (fromBookmark && (location.search || location.hash !== "#ignore-rules")))
       throw new Error("Legacy navigation, untrusted label or disabled skills leaked into project settings");
@@ -817,6 +898,25 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
       response.writeHead(200, { "content-type": "text/css" }).end(stylesheet);
     } else if (request.url === "/logo.svg" || request.url === "/logo-dark.svg") {
       response.writeHead(200, { "content-type": "image/svg+xml" }).end(request.url === "/logo.svg" ? logo : logoDark);
+    } else if (request.url === "/star-visual/project-ignore-light" || request.url === "/star-visual/project-ignore-dark") {
+      try {
+        const frame = request.url.split("/").at(-1);
+        await captureConsoleVisual(profile, origin, "settings", `${frame}.png`, undefined, {
+          width: 1440, height: 900, scrollTo: "#ignore-rules",
+          check: `(() => {
+            const body = document.querySelector(".ignore-rules-card").getBoundingClientRect();
+            const actions = [...document.querySelectorAll(".ignore-rules-card .btn")];
+            return actions.length >= 5 && actions.every(el => {
+              const box = el.getBoundingClientRect();
+              return box.height >= 32 && body.right - box.right >= 16 && body.bottom - box.bottom >= 12 &&
+                parseFloat(getComputedStyle(el).paddingInlineStart) >= 12;
+            }) && document.documentElement.scrollWidth <= innerWidth;
+          })()`,
+        });
+        response.writeHead(204).end();
+      } catch (error) {
+        response.writeHead(500).end(String(error));
+      }
     } else if (request.url === "/star-visual/long-breakdown") {
       try {
         await captureConsoleVisual(profile, origin, "usage", "long-breakdown-desktop.png", undefined, {

@@ -67,6 +67,7 @@ try {
     chromiumSandbox: true,
     recordVideo: finalize ? "on-demand" : false,
     protectedScreenshotOrigin: origin.origin,
+    testResources: true,
     signal: controller.signal,
     ownArtifact: async destination => chmod(destination, (await lstat(destination)).isDirectory() ? 0o750 : 0o640),
     configureContext: async context => {

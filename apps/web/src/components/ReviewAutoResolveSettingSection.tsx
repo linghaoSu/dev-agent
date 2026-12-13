@@ -36,9 +36,9 @@ import { GroupEditor } from "./GroupEditor.tsx";
 export const REVIEW_AUTO_RESOLVE_HINT =
   "源分支有新提交触发重新评审时，agent 会在新代码上逐条验证 bot 之前提出、仍未 resolve 的评审讨论；确认已修复、且讨论里没有人表示不修或有异议的，自动回复验证依据并 resolve。";
 export const REVIEW_AUTO_RESOLVE_SYSTEM_HINT =
-  "默认开启：没有单独设置的 group 和项目都自动 resolve。默认关闭：只有 group 或项目显式开启时才自动 resolve。关闭：全站都不自动 resolve，group 和项目也不能开启。";
+  "默认开启：没有单独设置的群组和项目都自动 resolve。默认关闭：只有群组或项目显式开启时才自动 resolve。关闭：全站都不自动 resolve，群组和项目也不能开启。";
 export const REVIEW_AUTO_RESOLVE_LOCK_TEXT =
-  "系统设置为「关闭」，group 和项目不能开启评审讨论自动 resolve。如需开启，请联系系统管理员修改「设置 → 系统管理」。";
+  "系统设置为「关闭」，群组和项目不能开启评审讨论自动 resolve。如需开启，请联系系统管理员修改「更多 → 系统管理」。";
 const SCOPE_HINT = "改动从下一次新提交触发的重新评审起生效。";
 
 /** Group or project: 继承 / 开启 / 关闭. */
@@ -113,12 +113,12 @@ export function ReviewAutoResolveScopeCard({
     <section className="settings-section" data-testid="review-auto-resolve-setting">
       {!inline && <div className="settings-label">
         <h3>评审讨论自动 resolve</h3>
-        <p>按「系统 → group → 项目」三级设置，取最近一层的显式选择；「继承」沿用上一层。</p>
+        <p>按「系统 → 群组 → 项目」三级设置，取最近一层的显式选择。「继承」沿用上一层。</p>
       </div>}
       <div className="settings-card review-view-setting-card">
         <div className="pref-row">
           <div className="pref-label">
-            <strong>{isProject ? "本项目" : "本 group"}</strong>
+            <strong>{isProject ? "本项目" : "本群组"}</strong>
             <span>{REVIEW_AUTO_RESOLVE_HINT}</span>
           </div>
           <ReviewViewModeControl
@@ -150,7 +150,7 @@ export function ReviewAutoResolveScopeCard({
         ) : null}
         {settings && "groupPathMissing" in settings && settings.groupPathMissing ? (
           <div className="pref-row">
-            <InlineNotice tone="warning">没有项目路径，无法读取所属 group 的设置。继承值待确认。</InlineNotice>
+            <InlineNotice tone="warning">没有项目路径，无法读取所属群组的设置。继承值待确认。</InlineNotice>
           </div>
         ) : null}
         <FeedbackLine feedback={feedback} />

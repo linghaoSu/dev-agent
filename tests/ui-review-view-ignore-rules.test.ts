@@ -61,8 +61,8 @@ describe("ignore rule helpers", () => {
     expect(ignoreRuleMatchText({ kind: "type", type: "lockfile" })).toBe("锁文件");
     expect(ignoreRuleMatchText({ kind: "glob", pattern: "gen/**" })).toBe("gen/**");
     expect(ignoreRuleSourceText({ layer: "system" })).toBe("系统");
-    expect(ignoreRuleSourceText({ layer: "group", groupPath: "org" }, PROJECT_SCOPE)).toBe("group org");
-    expect(ignoreRuleSourceText({ layer: "group", groupPath: "org" }, { kind: "group", groupPath: "org" })).toBe("本 group");
+    expect(ignoreRuleSourceText({ layer: "group", groupPath: "org" }, PROJECT_SCOPE)).toBe("群组 org");
+    expect(ignoreRuleSourceText({ layer: "group", groupPath: "org" }, { kind: "group", groupPath: "org" })).toBe("本群组");
     expect(ignoreRuleSourceText({ layer: "project", projectId: 7 }, PROJECT_SCOPE)).toBe("本项目");
     expect(ignoreRuleSourceText({ layer: "project", projectId: 7 }, { kind: "system" })).toBe("项目 7");
   });
@@ -109,6 +109,8 @@ describe("IgnoreRulesEditor", () => {
       scope: PROJECT_SCOPE,
       draft: base.rules,
       disabled: false,
+      adding: false,
+      setAdding: () => undefined,
       onChange: () => undefined,
       ...props,
     }));
@@ -119,7 +121,7 @@ describe("IgnoreRulesEditor", () => {
     expect(html).toContain("本项目");
     expect(html).toContain('value="mock/**"');
     expect(html).toContain('value="假数据"');
-    expect(html).toContain("group org/team");
+    expect(html).toContain("群组 org/team");
     expect(html).toContain("翻译生成");
     expect(html).toContain("二进制文件");
     expect(html.match(/在本层取消/g)).toHaveLength(3);
@@ -129,7 +131,7 @@ describe("IgnoreRulesEditor", () => {
   it("shows a cancelled inherited rule as such, both in the layer and on the inherited row", () => {
     const draft = [glob("mock/**"), glob("docs/en/**", "off")];
     const html = render({ draft });
-    expect(html).toContain("取消：<s class=\"mono\">docs/en/**</s>（来自 group org/team）");
+    expect(html).toContain("取消：<s class=\"mono\">docs/en/**</s>（来自 群组 org/team）");
     expect(html).toContain("撤销取消");
     expect(html).toContain("已在本层取消");
     expect(html).toContain("本层取消 1 条");
@@ -173,7 +175,7 @@ describe("IgnoreRulesPreviewResult", () => {
     expect(html).toContain("忽略 1 · V3 生成 1 · 照常整理 1 · 共 3 个文件");
     expect(html).toContain("api/gen/x.ts");
     expect(html).toContain("api/gen/**");
-    expect(html).toContain("（来自 group org）");
+    expect(html).toContain("（来自 群组 org）");
     expect(html).toContain("接口生成");
     expect(html).toContain("+120 −4");
     expect(html).toContain("V3 · 生成文件");

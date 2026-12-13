@@ -164,23 +164,25 @@ describe("review view source text", () => {
     [{ enabled: false, source: { layer: "system", mode: "disabled" } }, "系统设置「关闭」"],
     [{ enabled: true, source: { layer: "system", mode: "default_on" } }, "系统设置「默认开启」"],
     [SYSTEM_DEFAULT_OFF, "系统设置「默认关闭」"],
-    [{ enabled: true, source: { layer: "group", groupPath: "org" } }, "group org"],
+    [{ enabled: true, source: { layer: "group", groupPath: "org" } }, "群组 org"],
     [{ enabled: true, source: { layer: "project", projectId: 9 } }, "项目 9"],
   ] as const)("%j → %s", (decision, text) => {
     expect(reviewViewSourceText(decision)).toBe(text);
   });
 
   it("calls the scope on screen 「本 …」", () => {
-    expect(reviewViewSourceText({ enabled: true, source: { layer: "group", groupPath: "org" } }, { groupPath: "org" })).toBe("本 group 设置");
+    expect(reviewViewSourceText({ enabled: true, source: { layer: "group", groupPath: "org" } }, { groupPath: "org" })).toBe("本群组设置");
+    expect(reviewViewSourceText({ enabled: true, source: { layer: "group", groupPath: "sample/moved" } }, { groupPath: "sample/moved/team" }))
+      .toBe("群组 sample/moved");
     expect(reviewViewSourceText({ enabled: true, source: { layer: "project", projectId: 7 } }, { projectId: 7 })).toBe("本项目设置");
   });
 
   it("states what is in effect and where it came from", () => {
     expect(reviewViewEffectiveText({ enabled: true, source: { layer: "group", groupPath: "org/team" } }))
-      .toBe("当前生效：开启（来自 group org/team）");
+      .toBe("当前生效：开启（来自群组 org/team）");
     expect(reviewViewEffectiveText(SYSTEM_DEFAULT_OFF)).toBe("当前生效：关闭（来自系统设置「默认关闭」）");
     expect(reviewViewInheritText({ enabled: true, source: { layer: "group", groupPath: "org" } }))
-      .toBe("继承时为开启（来自 group org）");
+      .toBe("继承时为开启（来自群组 org）");
   });
 
   it("explains each lock", () => {
@@ -265,8 +267,8 @@ describe("project / group card", () => {
     expect(options.inherit).toContain('aria-checked="true"');
     expect(options.on).toContain('aria-checked="false"');
     expect(options.off).not.toContain("disabled");
-    expect(html).toContain("当前生效：开启（来自 group org）");
-    expect(html).toContain("继承时为开启（来自 group org）");
+    expect(html).toContain("当前生效：开启（来自群组 org）");
+    expect(html).toContain("继承时为开启（来自群组 org）");
     expect(html).toContain(REVIEW_VIEW_SWITCH_HINT);
   });
 
@@ -280,7 +282,7 @@ describe("project / group card", () => {
     expect(renderScope({ usage: { summary: null, failed: true } })).toContain("用量暂时读取失败");
   });
 
-  it("has no usage block on a group, and names its own choice 「本 group 设置」", () => {
+  it("has no usage block on a group, and names its own choice 「本群组设置」", () => {
     const html = renderToStaticMarkup(createElement(ReviewViewScopeCard, {
       settings: group({ mode: "on", effective: { enabled: true, source: { layer: "group", groupPath: "org/team" } } }),
       self: { groupPath: "org/team" },
@@ -291,7 +293,7 @@ describe("project / group card", () => {
       onChange: () => undefined,
     }));
     expect(html).not.toContain("review-view-usage");
-    expect(html).toContain("当前生效：开启（来自本 group 设置）");
+    expect(html).toContain("当前生效：开启（来自本群组设置）");
     expect(buttons(html).on).toContain('aria-checked="true"');
   });
 
@@ -322,7 +324,7 @@ describe("project / group card", () => {
 
   it("warns when the project's path was not available", () => {
     const unknown = renderScope({ settings: project({ groupPathMissing: true }) });
-    expect(unknown).toContain("无法读取所属 group 的设置");
+    expect(unknown).toContain("无法读取所属群组的设置");
     expect(unknown).toContain("生效值未确认");
     expect(unknown).not.toContain("来自系统设置");
     const locked = renderScope({ settings: project({ groupPathMissing: true, lock: "operator",
@@ -426,7 +428,8 @@ describe("generation timing (§20.2)", () => {
   });
 
   it("says what is in effect and what 继承 gives", () => {
-    expect(reviewViewTimingEffectiveText(GROUP_ON_OPEN)).toBe("生成时机：打开时生成（来自 group org）");
+    expect(reviewViewTimingEffectiveText(GROUP_ON_OPEN)).toBe("生成时机：打开时生成（来自群组 org）");
+    expect(reviewViewTimingEffectiveText(GROUP_ON_OPEN, { groupPath: "org" })).toBe("生成时机：打开时生成（来自本群组设置）");
     expect(reviewViewTimingEffectiveText({ timing: "immediate", source: { layer: "project", projectId: 7 } }, { projectId: 7 }))
       .toBe("生成时机：立即生成（来自本项目设置）");
     expect(reviewViewTimingInheritText({ timing: "on_open", source: { layer: "system" } })).toBe("继承时为打开时生成（来自系统设置）");
@@ -448,7 +451,7 @@ describe("generation timing (§20.2)", () => {
   it("renders the timing row only for a server that sends it, disabled while off", () => {
     expect(renderScope({ onTimingChange: () => undefined })).not.toContain("review-view-timing");
     const on = renderScope({ settings: withTiming(), onTimingChange: () => undefined });
-    expect(on).toContain("生成时机：打开时生成（来自 group org）");
+    expect(on).toContain("生成时机：打开时生成（来自群组 org）");
     expect(on).toMatch(/data-testid="review-view-timing"[\s\S]*aria-checked="true"[^>]*data-mode="inherit"(?![^>]*disabled)/);
     const off = renderScope({ settings: withTiming({ effective: SYSTEM_DEFAULT_OFF }), onTimingChange: () => undefined });
     expect(off).toContain("先开启审查视图");

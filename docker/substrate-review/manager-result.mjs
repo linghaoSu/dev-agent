@@ -19,6 +19,7 @@ export async function deliverBrowserArtifacts(runPath, key, input, cancellation)
   if (finalized === false) console.error("Native browser recording did not finalize");
   const bundle = await browserRecordingBundle(input.targetSha, finalized, {
     operationScreenshots: input.supportsBrowserOperationScreenshots === true,
+    testResources: input.supportsBrowserTestResources === true,
   });
   if (!bundle) return;
   await deliverSigned(runPath, key, input, "browser-artifacts", JSON.stringify(bundle.payload), cancellation);
