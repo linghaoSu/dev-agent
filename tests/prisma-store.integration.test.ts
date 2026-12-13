@@ -1490,6 +1490,7 @@ describePrisma("Substrate approved Issue implementation stage", () => {
       expect(cleanup).not.toHaveBeenCalled();
       expect(await receipts.input(actor, task.id)).toBeUndefined();
       expect(await receipts.browserPreviewBinding(task.id, actor)).toBeUndefined();
+      expect(await liveFrame()).toBeUndefined();
       expect(await receipts.codexModelState(actor, project)).toBeUndefined();
       const rejected = candidate("cancelled");
       expect(await receipts.recordGitCandidate(task.id, actor, rejected, proof(rejected))).toBe("missing");

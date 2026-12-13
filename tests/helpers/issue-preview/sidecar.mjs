@@ -18,6 +18,11 @@ const signal = AbortSignal.timeout(42_000);
 const browser = await startPlaywrightTaskSupervisor(undefined, {
   taskId: "hosted-preview", artifactRoot: root, signal, permittedOrigins: [origin],
   protectedScreenshotOrigin: origin, chromiumSandbox: false, recordVideo: "on-demand", testResources: true,
+  configureContext: async context => {
+    await context.route("**/*", route => new URL(route.request().url()).origin === origin
+      ? route.continue() : route.abort("blockedbyclient"));
+    await context.routeWebSocket("**/*", socket => socket.close({ code: 1008, reason: "Task browser policy" }));
+  },
   onRecordingStarted: () => writeFile(root + "/.recording-started", "", { flag: "wx", mode: 0o640 }),
   ownArtifact: async destination => {
     await chmod(destination, (await lstat(destination)).isDirectory() ? 0o750 : 0o640);

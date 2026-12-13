@@ -87,6 +87,7 @@ export async function exerciseIssuePreview(store: PrismaTaskStore, taskId: strin
           const sample = JSON.parse(payload.toString());
           const frame = await get(image);
           expect(frame.statusCode).toBe(200);
+          expect(access).toHaveBeenLastCalledWith(viewer, 1, 20);
           expect(frame.rawPayload.length).toBeGreaterThan(1000);
           expect(frame.rawPayload.equals(Buffer.from(sample.jpegBase64, "base64"))).toBe(true);
           expect((await get(detail)).json()).toMatchObject({ browserPreviewStatus: "ready",
@@ -100,16 +101,17 @@ export async function exerciseIssuePreview(store: PrismaTaskStore, taskId: strin
         if (armed && viewed && !cancelled) {
           const reply = await app.inject({ method: "POST", url: detail + "/cancel", headers: { cookie, origin } });
           expect(reply.statusCode).toBe(200);
+          expect(access).toHaveBeenLastCalledWith(viewer, 1, 30);
           expect(reply.json().cancelled).toBe(true);
           cancelled = true;
           expect((await get(image)).statusCode).toBe(404);
         }
       }
-      throw new Error("Manager ended before the cancelled video was accepted");
+      throw new Error("Manager ended before the cancelled video was accepted " + JSON.stringify({ viewed, armed, cancelled, sealed }));
     } finally { clearTimeout(watchdog); }
   } catch (error) {
     const logs = await docker("logs", owner).catch(() => undefined);
-    if (logs?.stderr.includes("Error")) console.error(logs.stderr.slice(0, 800));
+    if (logs?.stderr) console.error("Fixture sidecar failure class", logs.stderr.match(/(?:TypeError|SyntaxError|EACCES|ENOENT|Error)/)?.[0] ?? "unknown");
     throw error;
   } finally {
     await app.close();

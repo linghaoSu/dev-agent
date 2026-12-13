@@ -24,4 +24,3 @@ try {
   assert(proof.width === 960 && proof.height === 540 && proof.frames > 0 && proof.imageWidth > 0);
   console.log("Verified recording playback and PNG decode");
 } finally { await browser.close(); }
-
