@@ -5641,7 +5641,7 @@ describe("webhook async preparation", () => {
     expect(gitlabClient.createIssueNote).toHaveBeenCalledWith({
       projectId: 123,
       issueIid: 7,
-      body: expect.stringContaining("还没有可审批的 issue plan 制品"),
+      body: expect.stringContaining("还没有可审批的 issue plan 制品。请运行 `/plan revise --no-inherit-context <你的要求>`"),
     });
 
     await app.close();

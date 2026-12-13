@@ -195,7 +195,7 @@ export async function handleIssuePlanCommand(input: TaskCreationDeps & {
 
   if (!latest) {
     await writeCommandNote(
-      "### CI Agent 计划审批被拒绝\n\n还没有可审批的 issue plan 制品。请运行 `/plan revise ...` 生成或重新生成计划。",
+      "### CI Agent 计划审批被拒绝\n\n还没有可审批的 issue plan 制品。请运行 `/plan revise --no-inherit-context <你的要求>` 生成首份计划。",
     );
     return recordAction({ status: "ignored", reason: "missing_plan" }, undefined);
   }
