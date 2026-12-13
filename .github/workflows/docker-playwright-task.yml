@@ -17,6 +17,8 @@ on:
       - 'tests/substrate-browser-manager-smoke.mjs'
       - 'tests/substrate-manager-browser-preview.mjs'
       - 'tests/substrate-protected-playwright-preview.mjs'
+      - 'tests/helpers/issue-preview/**'
+      - 'apps/server/src/runtime/substrate/browser-preview*.ts'
       - 'docker/runner-entrypoint.sh'
       - 'docker/playwright-*.mjs'
       - 'docker/substrate-playwright-*.mjs'
@@ -130,6 +132,26 @@ jobs:
               -v "$PWD/tests/substrate-protected-playwright-preview.mjs:/tmp/protected-preview.mjs:ro" \
               dev-agent-playwright:protected-preview /tmp/protected-preview.mjs
           done
+      - name: Verify signed Issue preview across both images and PostgreSQL
+        timeout-minutes: 4
+        shell: bash
+        run: |
+          set -euo pipefail
+          postgres=$(docker run -d --rm -p 127.0.0.1::5432 -e POSTGRES_PASSWORD=integration \
+            ghcr.io/linghaosu/dev-agent-postgres@sha256:3138f3b65ca2ed72ecc7ba70f13a83e9afaf201aa27b4a557212153d3f7248b7)
+          trap 'docker stop "$postgres" >/dev/null' EXIT
+          port=$(docker port "$postgres" 5432/tcp)
+          for attempt in {1..60}; do
+            if docker exec "$postgres" pg_isready -h 127.0.0.1 -U postgres >/dev/null; then break; fi
+            if (( attempt == 60 )); then exit 1; fi
+            sleep 1
+          done
+          export TEST_DATABASE_URL="postgresql://postgres:integration@127.0.0.1:${port##*:}/ci_agent_test" ALLOW_TEST_DATABASE_RESET=1
+          pnpm --filter @ci-agent/server prisma:generate
+          pnpm exec vitest run tests/prisma-store.integration.test.ts -t 'real loopback Chromium' --reporter=verbose \
+            | tee "$RUNNER_TEMP/issue-preview.log"
+          grep -F 'Verified Manager interruption marker and production Playwright owner shutdown' "$RUNNER_TEMP/issue-preview.log"
+          grep -F 'Verified live Chromium JPEG via Manager signature' "$RUNNER_TEMP/issue-preview.log"
       - name: Verify the native OAuth tunnel for an approved isolated Issue
         run: pnpm exec tsx fixtures/docker-issue-plan/verify.mts --playwright --native-oauth-connect --cancel-playwright
       - name: Complete an approved isolated Issue with stock native OAuth and Playwright
