@@ -1,3 +1,4 @@
+import type { createLiveAnswerBridge, LiveAnswerBinding } from "../../runtime/substrate/live-answer-bridge.ts";
 import { createHash } from "node:crypto";
 import { CODEX_EVIDENCE_MODEL } from "@ci-agent/runner/src/agents/codex.ts";
 
@@ -20,7 +21,8 @@ export interface PrivateQuestionAccessDeps extends PrivateQuestionApiKeyDeps {
 export type PrivateResponseFailure = ProjectionFailure | "cancelled" | "expired" | "redirect" | "body_missing" |
   "upstream_request" | "upstream_auth" | "upstream_limit" | "upstream_server" | "mime";
 
-interface Binding {
+type Binding = ReviewBinding | LiveAnswerBinding;
+interface ReviewBinding {
   taskId: string;
   runOwner: string;
   gitlabUserId: number;
@@ -39,18 +41,26 @@ function live(binding: Binding, signal: AbortSignal) {
 }
 
 function owner(binding: Binding) {
-  return { gitlabUserId: binding.gitlabUserId, projectId: binding.selection.projectId, credentialId: binding.credentialId };
+  return { gitlabUserId: binding.gitlabUserId, projectId: "kind" in binding ? binding.projectId : binding.selection.projectId, credentialId: binding.credentialId };
 }
 
 /** The Actor owns the client and answer extraction. Its only model capability
  * is a single exact request for a fresh, owner-authorized evidence snapshot. */
-export function createSubstrateQuestionAccess(deps: PrivateQuestionAccessDeps) {
+export function createSubstrateQuestionAccess(deps: PrivateQuestionAccessDeps, turns?: ReturnType<typeof createLiveAnswerBridge>) {
   const keys = createPrivateQuestionApiKeyAccess(deps);
   const access = { ...deps, userAuth: { authenticateUserId: keys.authenticate } };
 
   async function authorize(binding: Binding, current: () => Promise<boolean>, signal: AbortSignal) {
     if (!live(binding, signal) || (binding.method === "oauth" ? binding.model !== CODEX_EVIDENCE_MODEL
       : binding.method !== "apikey" || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(binding.model))) return;
+    if ("kind" in binding) {
+      if (!turns || binding.method !== "oauth") return;
+      const credential = await keys.ownerCredential(owner(binding), signal, "oauth");
+      if (!credential || !await current()) return;
+      const input = await turns.input(binding);
+      if (!input || !await current() || !live(binding, signal)) return;
+      return { ...input, credential };
+    }
     const task = await deps.store.getTask(binding.taskId);
     if (!task?.privateReviewQuestion || task.status !== "RUNNING" || task.runOwner !== binding.runOwner) return;
     const evidence = await readAuthorizedPrivateQuestionEvidence(access, {
@@ -97,7 +107,9 @@ export function createSubstrateQuestionAccess(deps: PrivateQuestionAccessDeps) {
     // Never forward actor headers, opaque continuation state, tools or arbitrary model options.
     const payload = oauth ? {
       model: binding.model, store: false, stream: true, tools: [],
-      instructions: "Answer the private review question using only the supplied evidence. Return only the answer.",
+      instructions: "kind" in binding
+        ? "Answer the public question using only the approved evidence. Never quote terminal contents. Return only the answer."
+        : "Answer the private review question using only the supplied evidence. Return only the answer.",
       input: [{ type: "message", role: "user", content: [{ type: "input_text", text: input.prompt }] }],
     } : { model: binding.model, input: input.prompt, store: false };
     if (!await current() || !live(binding, signal) || !await consume()) return;

@@ -33,6 +33,8 @@ export type LiveAnswerAttempt = { taskId: string; runOwner: string; runId: strin
 /** Accessible only to the authenticated single-container evidence intake. No Task receipt. */
 export interface LiveAnswerExchange {
   attempt: LiveAnswerAttempt;
+  signal: AbortSignal;
+  deadline: string;
   inputSha256: string;
   input(): Promise<string | undefined>;
   consume(inputSha256: string): Promise<boolean>;
@@ -69,6 +71,7 @@ export function createNativeLiveAnswerWorker(deps: Dependencies) {
         task.status !== "RUNNING" || !runOwner || task.runOwner !== runOwner || parent.aborted) throw unavailable();
     const attempt = { taskId: task.id, runOwner, runId: randomUUID(), scope };
     const ended = new AbortController();
+    const deadline = new Date(Date.now() + 170_000).toISOString();
     const signal = AbortSignal.any([parent, ended.signal, AbortSignal.timeout(170_000)]);
     const attached = async () => !signal.aborted && await deps.turns.verify(scope, signal) && !signal.aborted;
     const live = async () => !signal.aborted && await deps.live(attempt) && await attached();
@@ -87,7 +90,7 @@ export function createNativeLiveAnswerWorker(deps: Dependencies) {
       let consumed = false;
       let staged: string | null | undefined;
       const unregister = deps.register({
-        attempt, inputSha256,
+        attempt, inputSha256, deadline, signal,
         async input() {
           if (!await authorized() || !accepting || consumed || staged !== undefined) return;
           issued = true;

@@ -41,6 +41,10 @@ function grpcCode(error: unknown, code: number): boolean {
   return error instanceof SubstrateControlError && error.code === code;
 }
 
+export function substrateActorName(runId: string): string {
+  return `ci-agent-${digest(runId).slice(0, 40)}`;
+}
+
 function digest(input: string): string {
   return createHash("sha256").update(input).digest("hex");
 }
@@ -99,7 +103,7 @@ export class SubstrateActorService {
     await assertOwner?.();
     const { atespace, rules, ...input } = plan;
     // A fresh name is allocated unless the store atomically transfers a parked review.
-    const actor = { atespace, name: `ci-agent-${digest(input.runId).slice(0, 40)}` };
+    const actor = { atespace, name: substrateActorName(input.runId) };
     const expectedRules = policyKey(rules);
     let run = await this.store.reserve({ ...input, actor, planHash: digest(expectedRules) });
     if (run.progress.state === "planned") {

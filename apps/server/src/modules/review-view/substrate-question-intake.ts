@@ -8,6 +8,7 @@ import { createTaskRedactor } from "@ci-agent/shared";
 import { substrateActorVerifier } from "../../runtime/substrate/review-intake.ts";
 import { isManagerPublicKey, verifyPrivateQuestionProof } from "../../runtime/substrate/review-manager-proof.ts";
 import { substrateRunId } from "../../runtime/substrate/review-receipt.ts";
+import type { createLiveAnswerBridge } from "../../runtime/substrate/live-answer-bridge.ts";
 import type { createSubstrateQuestionAccess } from "./substrate-question-access.ts";
 import type { postgresSubstrateQuestions } from "./substrate-question-postgres.ts";
 
@@ -23,6 +24,7 @@ const result = z.discriminatedUnion("status", [
 
 type Dependencies = {
   issuer: string;
+  turns?: ReturnType<typeof createLiveAnswerBridge>;
   store: Pick<ReturnType<typeof postgresSubstrateQuestions>, "read" | "bind" | "consume" | "stage">;
   access: ReturnType<typeof createSubstrateQuestionAccess>;
 };
@@ -32,7 +34,7 @@ function decode(raw: Buffer): unknown {
   catch { return; }
 }
 
-export function registerPrivateQuestionIntake(app: FastifyInstance, { issuer, store, access }: Dependencies,
+export function registerPrivateQuestionIntake(app: FastifyInstance, { issuer, store, access, turns }: Dependencies,
   getKey?: Parameters<typeof substrateActorVerifier>[1]) {
   const verify = substrateActorVerifier(issuer, getKey, PRIVATE_QUESTION_AUDIENCE);
   const closing = new AbortController();
@@ -51,7 +53,8 @@ export function registerPrivateQuestionIntake(app: FastifyInstance, { issuer, st
       if (!actor || !Buffer.isBuffer(request.body)) return;
       const runId = kind === "input" ? undefined : substrateRunId.safeParse((request.params as { runId: string }).runId).data;
       if (kind !== "input" && !runId) return;
-      const binding = await store.read(actor, runId);
+      const read = async (id?: string) => await turns?.read(actor, id) ?? await store.read(actor, id);
+      const binding = await read(runId);
       if (!binding) return;
       if (kind !== "input") {
         const signature = request.headers["x-ci-agent-signature"];
@@ -62,9 +65,10 @@ export function registerPrivateQuestionIntake(app: FastifyInstance, { issuer, st
       reply.raw.once("close", () => disconnected.abort());
       const remaining = Math.min(Date.parse(binding.deadline) - Date.now(), 120_000);
       if (!(remaining > 0) || reply.raw.destroyed) return;
-      const signal = AbortSignal.any([closing.signal, disconnected.signal, AbortSignal.timeout(remaining)]);
+      const signal = AbortSignal.any([closing.signal, disconnected.signal, AbortSignal.timeout(remaining),
+        ...("kind" in binding ? [binding.signal] : [])]);
       const authenticated = async () => !signal.aborted && isDeepStrictEqual(actor, await verify(token, reply.raw));
-      const current = async () => await authenticated() && isDeepStrictEqual(binding, await store.read(actor, binding.runId)) && !signal.aborted;
+      const current = async () => await authenticated() && isDeepStrictEqual(binding, await read(binding.runId)) && !signal.aborted;
       return { token, binding, signal, current, authenticated, body: decode(request.body) };
     }
 
@@ -77,7 +81,9 @@ export function registerPrivateQuestionIntake(app: FastifyInstance, { issuer, st
       if (!payload.success || binding.consumed || binding.staged ||
           (binding.publicKey && payload.data.publicKey !== binding.publicKey)) return reply.code(403).send();
       const input = await access.prompt(binding, current, signal);
-      if (!input || !await store.bind(binding, payload.data.publicKey, input.inputSha256) ||
+      if (!input || !("kind" in binding
+        ? await turns?.bind(binding, payload.data.publicKey, input.inputSha256)
+        : await store.bind(binding, payload.data.publicKey, input.inputSha256)) ||
           !await authenticated() || signal.aborted) return reply.code(403).send();
       const { actor, runId, method, model, deadline } = binding;
       return reply.send({ runId, actorUid: actor.uid, method, model, deadline, prompt: input.prompt, inputSha256: input.inputSha256 });
@@ -89,7 +95,8 @@ export function registerPrivateQuestionIntake(app: FastifyInstance, { issuer, st
       if (!context) return reply.code(404).send();
       const { binding, current, signal } = context;
       if (binding.staged || binding.consumed) return reply.code(409).send();
-      const response = await access.responses(binding, context.body, current, () => store.consume(binding), signal,
+      const response = await access.responses(binding, context.body, current, () => "kind" in binding
+        ? turns!.consume(binding) : store.consume(binding), signal,
         reason => app.log.warn({ reason }, "Private evidence response unavailable"));
       if (!response) return reply.code(403).send();
       reply.hijack();
@@ -109,11 +116,16 @@ export function registerPrivateQuestionIntake(app: FastifyInstance, { issuer, st
       const payload = result.safeParse(context.body);
       if (!payload.success || payload.data.inputSha256 !== binding.inputSha256) return reply.code(400).send();
       if (payload.data.status === "completed" && !binding.consumed) return reply.code(409).send();
-      const evidence = await access.prompt(binding, current, signal);
+      // A turn cannot issue input again after consumption. The exchange checks
+      // the live note, grant, credential and claim in stage() before accepting.
+      const evidence = "kind" in binding ? await current() : await access.prompt(binding, current, signal);
       if (!evidence || signal.aborted) return reply.code(403).send();
       const outcome = payload.data.status === "failed" ? { status: "failed" as const }
         : { status: "completed" as const, answer: createTaskRedactor({ secrets: [context.token] }).redact(payload.data.answer) };
-      return reply.code(await store.stage(binding, outcome) ? 204 : 409).send();
+      const accepted = "kind" in binding
+        ? await turns?.stage(binding, outcome.status === "failed" ? null : outcome.answer)
+        : await store.stage(binding, outcome);
+      return reply.code(accepted ? 204 : 409).send();
     });
   });
 }
