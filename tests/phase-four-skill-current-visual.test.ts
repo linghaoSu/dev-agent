@@ -106,7 +106,10 @@ function fixtureApi(url: URL, method: string, requestBody: string): { status?: n
       scopeKind: "project", scopeRef: String(projectId), defaultAgent: null, perAgent: null, updatedAt: null, updatedByUserId: null, layeredPreferenceEffective: true,
     } };
     case "/api/preferences/effective": return { value: {
-      defaultAgent: { value: "codex", source: preferenceSource }, perAgent: {}, chain: [preferenceSource], layeredPreferenceEffective: true,
+      defaultAgent: { value: "codex", source: preferenceSource }, perAgent: {}, layeredPreferenceEffective: true,
+      chain: activeScenario === "skills-binding-destination-desktop" && url.searchParams.get("projectId") === String(cliTools.id)
+        ? [{ scopeKind: "project", scopeRef: String(cliTools.id) }, { scopeKind: "group", scopeRef: group + "/vue-cli-plugins" }, preferenceSource]
+        : [preferenceSource],
     } };
     case "/api/projects/42/review-auto-resolve":
     case "/api/projects/43/review-auto-resolve": return { value: { ...inheritedReviewPreference, projectId } };
@@ -522,6 +525,38 @@ it.skipIf(!chrome || !visual)("captures the actual skill package pages in CI wit
           width, height, check: `document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1 && (${check})`,
           ...(state === "binding-destination" ? { scrollTo: '[data-skill-slot="review"]' } : {}),
         });
+        // Capture the shared project header with the actual Vite entry, including Tailwind's resets.
+        if (name === "skills-binding-destination-desktop") {
+          for (const theme of ["light", "dark"]) {
+            await captureConsoleVisual(profile, origin, "settings", `project-header-${theme}.png`, undefined, {
+              width, height, scrollTo: ".project-summary",
+              check: `(async () => {
+                const theme = ${JSON.stringify(theme)};
+                if (document.documentElement.dataset.theme !== theme) {
+                  const label = theme === "dark" ? "切换到深色主题" : "切换到浅色主题";
+                  document.querySelector('.topbar [aria-label="' + label + '"]').click();
+                }
+                await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+                await Promise.allSettled(document.getAnimations().filter(a => a instanceof CSSTransition).map(a => a.finished));
+                const header = document.querySelector(".project-summary");
+                const crumbs = header.querySelector(".group-crumbs");
+                const links = [...header.querySelectorAll("a")];
+                const accent = getComputedStyle(document.querySelector(".scope-rail [aria-current]")).color;
+                if (document.documentElement.dataset.theme !== theme || crumbs?.querySelectorAll("a").length !== 4 ||
+                    !header.querySelector('a[href$="#first-review"]') || !header.querySelector('a[href="/tasks?project=43"]') ||
+                    !header.querySelector('a[href="/profile/43/settings"]')) return "Missing project navigation";
+                if (!links.every(link => {
+                  const css = getComputedStyle(link);
+                  return css.color === (crumbs.contains(link) ? getComputedStyle(crumbs).color : accent) &&
+                    css.textDecorationLine === "none" && parseFloat(css.paddingLeft) >= 6 && parseFloat(css.paddingRight) >= 6 &&
+                    link.getBoundingClientRect().height >= 32 && link.checkVisibility();
+                })) return "Project links lost their theme or spacing";
+                return header.getBoundingClientRect().top >= document.querySelector(".topbar").getBoundingClientRect().bottom &&
+                  document.documentElement.scrollWidth <= innerWidth;
+              })()`,
+            });
+          }
+        }
         if (state === "detail" && width === 390) {
           await captureConsoleVisual(profile, origin, "skills", "skills-file-narrow.png", undefined, {
             width, height, scrollTo: ".skill-file-content",
