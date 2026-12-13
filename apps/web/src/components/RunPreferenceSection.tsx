@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 
 import { AGENT_EFFORT_LABEL, WEB_AGENT_EFFORT_OPTIONS } from "../agent-effort.ts";
 import { labelForAgent } from "./shared.ts";
-import { GroupEditor, GroupRows, type GroupRow } from "./GroupEditor.tsx";
+import { GroupEditor, GroupRows, useGroupField, type GroupRow } from "./GroupEditor.tsx";
 import {
   PREFERENCE_AGENTS,
   emptyPreferenceDraft,
@@ -295,7 +295,7 @@ export function RunPreferenceSection({
   // the targets API at all and guessing it here would need a second rule.
   const [refusal, setRefusal] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const projectField = useState("");
+  const projectField = useGroupField();
   const [moreProjectRows, setMoreProjectRows] = useState(false);
   const [feedback, setFeedback] = useState<{ tone: "ok" | "err" | "warn"; text: string } | null>(null);
 
@@ -411,7 +411,8 @@ export function RunPreferenceSection({
           [patch.agent]: { ...draft.perAgent[patch.agent], [patch.field]: value } } });
         setFeedback(null);
       };
-      return <GroupEditor key={key} field={key} onSelect={() => saving ? false : reset()} rows={[summary]}>{close =>
+      return <GroupEditor key={key} field={key} busy={saving} dirty={!fixed && (saved ?? null) !== patch.value}
+        onSelect={() => saving ? false : reset()} rows={[summary]}>{close =>
         <div className="group-preference-field">
           {patch.field === "defaultAgent" ? (
             <select aria-label="默认 Agent" className="agent-select" data-testid="run-preference-default-agent"
@@ -435,7 +436,7 @@ export function RunPreferenceSection({
                 event.currentTarget.closest(".group-preference-field")
                   ?.querySelector<HTMLElement>("select:enabled, input:enabled")?.focus({ preventScroll: true });
               }}>清除本项</button>}
-            <button className="btn" type="button" disabled={saving} onClick={() => { reset(); close(); }}>取消</button>
+            <button className="btn" type="button" disabled={saving} onClick={close}>取消</button>
             {!fixed && <button className="btn btn-primary" type="button" data-testid="run-preference-save"
               disabled={disabled || (saved ?? null) === patch.value} onClick={() => save(patch)}>{saving ? "保存中…" : "保存"}</button>}
           </div>
@@ -456,7 +457,7 @@ export function RunPreferenceSection({
           : !current ? "展开查看已保存的设置" : "未指定" + label,
       }, { agent, field, value: draft.perAgent[agent][field].trim() || null });
     };
-    const rows = <div data-testid="run-preference">
+    const rows = <div className="group-setting-list" data-testid="run-preference">
       {row({ label: "默认 Agent", value: active ? labelForAgent(active) : "无法确认生效偏好",
         source: !view.layeredPreferenceEffective ? "未启用分层偏好，仅使用系统设置"
           : active && current ? source(current.defaultAgent.source) : "展开查看已保存的设置",
@@ -473,7 +474,7 @@ export function RunPreferenceSection({
         <h3 className="group-default-heading">运行偏好
           <button type="button" className="text-button group-preference-more" aria-expanded={moreProjectRows}
             onClick={() => {
-              if (projectField[0].startsWith("more.")) { projectField[1](""); reset(); }
+              if (projectField[0].startsWith("more.") && !projectField[1]("", reset)) return;
               setMoreProjectRows(!moreProjectRows);
             }} disabled={saving}>{moreProjectRows ? "收起其他模型与推理设置" : "其他模型与推理设置"}</button>
         </h3>

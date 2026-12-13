@@ -451,19 +451,15 @@ export function ReviewViewSettingSection(
   const project = props.scope === "project";
   const unknown = unresolvedInheritance(state.settings);
   const timingUnknown = state.settings.scope === "project" && state.settings.groupPathMissing && timing === "inherit";
-  const field = (kind: "mode" | "timing", close: () => void) => <>
-    {card(kind)}
-    {project && <button type="button" className="btn" disabled={state.saving} onClick={close}>收起本项</button>}
-  </>;
   return <>
-    <GroupEditor field="review-view" rows={[{ label: "审查视图",
+    <GroupEditor field="review-view" busy={state.saving} rows={[{ label: "审查视图",
       value: unknown ? UNKNOWN_EFFECTIVE : effective.enabled ? "开启" : "关闭",
       source: unknown ? UNKNOWN_PARENT : reviewViewSourceText(effective, self),
-    }]}>{close => field("mode", close)}</GroupEditor>
-    {timing && <GroupEditor field="review-timing" rows={[{ label: "审查视图生成时机",
+    }]}>{card("mode")}</GroupEditor>
+    {timing && <GroupEditor field="review-timing" busy={state.saving} rows={[{ label: "审查视图生成时机",
       value: effectiveTiming && !timingUnknown ? TIMING_LABEL[effectiveTiming.timing] : UNKNOWN_EFFECTIVE,
       ...(timingUnknown ? { source: UNKNOWN_PARENT } : effectiveTiming ? { source: reviewViewTimingSourceText(effectiveTiming, self) } : {}),
-    }]}>{close => field("timing", close)}</GroupEditor>}
+    }]}>{card("timing")}</GroupEditor>}
     {project && <FeedbackLine feedback={state.feedback} />}
   </>;
 }
@@ -574,7 +570,10 @@ export function ReviewViewScopeCard({
             <InlineNotice tone="warning">没有项目路径，无法读取所属 group 的设置。继承值待确认。</InlineNotice>
           </div>
         ) : null}
-        {usage ? <UsageRow failed={usage.failed} summary={usage.summary} /> : null}
+        {usage && (inline ? <details className="group-review-usage">
+          <summary>近 30 天本项目用量</summary>
+          <UsageRow failed={usage.failed} summary={usage.summary} inline />
+        </details> : <UsageRow failed={usage.failed} summary={usage.summary} />)}
         <FeedbackLine feedback={feedback} />
       </div>
     </section>
@@ -828,13 +827,13 @@ export function LoadErrorRow({ loadError, onRetry }: { loadError: string | null;
   );
 }
 
-function UsageRow({ summary, failed }: { summary: ReviewViewUsageSummary | null; failed: boolean }) {
+function UsageRow({ summary, failed, inline }: { summary: ReviewViewUsageSummary | null; failed: boolean; inline?: boolean }) {
   const lines = reviewViewUsageLines(summary);
   const usageText = failed ? "用量暂时读取失败" : summary === null ? "正在读取…" : REVIEW_VIEW_NO_DATA_TEXT;
   return (
     <div className="pref-row review-view-usage" data-testid="review-view-usage">
       <div className="pref-label">
-        <strong>近 30 天本项目用量</strong>
+        {!inline && <strong>近 30 天本项目用量</strong>}
         <span>{REVIEW_VIEW_REFERENCE_TEXT}</span>
       </div>
       {lines ? (
