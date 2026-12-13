@@ -95,8 +95,16 @@ export function RunnerSection({
 
 export function focusSystemSection(id: string) {
   const section = document.getElementById("system-" + id);
-  section?.focus({ preventScroll: true });
-  section?.scrollIntoView({ block: "start" });
+  if (!section) return;
+  section.focus({ preventScroll: true });
+  const pane = section.closest<HTMLElement>(".view-scroll");
+  if (!pane || getComputedStyle(pane).overflowY !== "auto") {
+    section.scrollIntoView({ block: "start" });
+    return;
+  }
+  // On desktop, scrollIntoView can also shift the viewport past the fixed header.
+  const margin = parseFloat(getComputedStyle(section).scrollMarginTop) || 0;
+  pane.scrollTop += section.getBoundingClientRect().top - pane.getBoundingClientRect().top - margin;
 }
 
 function RunnerImage({ image, canManage }: { image: string; canManage: boolean }) {
