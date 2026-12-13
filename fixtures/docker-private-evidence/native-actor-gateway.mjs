@@ -7,6 +7,7 @@ import { responseStream } from "../../tests/helpers/codex-responses-fixture.mjs"
 const scenario = process.argv[2];
 const method = scenario.startsWith("oauth") ? "oauth" : "apikey";
 const model = method === "oauth" ? "gpt-6.2-sol" : "fixture-api-key";
+const completes = method === scenario || scenario === "oauth-delayed-input";
 const prompt = "Standalone synthetic evidence. Characters remain literal: \`$HOME\` ; &&";
 const answer = "Answer from the isolated fixture.";
 const actorUid = "baf1e8f8-64c8-44d1-9f82-d4a3db0fa076";
@@ -34,7 +35,8 @@ createServer({ key: readFileSync("/fixtures/key.pem"), cert: readFileSync("/fixt
       assert.match(input.publicKey, /^[A-Za-z0-9_-]{43}$/);
       publicKey = createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: input.publicKey }, format: "jwk" });
       return reply.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
-        runId, actorUid, inputSha256, method, model, prompt, deadline: new Date(Date.now() + 60_000).toISOString(),
+        runId, actorUid, inputSha256, method, model, prompt,
+        deadline: new Date(Date.now() + (scenario === "oauth-delayed-input" ? 180_000 : 60_000)).toISOString(),
       }));
     }
     const kind = request.url === prefix + "/" + runId + "/responses" ? "responses" : "result";
@@ -59,7 +61,7 @@ createServer({ key: readFileSync("/fixtures/key.pem"), cert: readFileSync("/fixt
       }));
     }
     assert(!settled && responses === 1);
-    assert.deepEqual(JSON.parse(body), method === scenario
+    assert.deepEqual(JSON.parse(body), completes
       ? { inputSha256, status: "completed", answer }
       : { inputSha256, status: "failed" });
     settled = true;

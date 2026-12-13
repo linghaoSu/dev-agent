@@ -9,6 +9,7 @@ const prefix = "/internal/substrate/private-question";
 const maxPrompt = 128 * 1024;
 const maxWire = 1024 * 1024;
 const timeout = 120_000;
+const resultReserve = 5_000;
 const digest = bytes => createHash("sha256").update(bytes).digest();
 
 async function assertIsolation() {
@@ -96,17 +97,20 @@ async function main() {
   await assertIsolation();
   const origin = new URL(process.env.CI_AGENT_REVIEW_ORIGIN);
   if (origin.protocol !== "https:" || origin.username || origin.password || origin.href !== origin.origin + "/") throw new Error();
+  const outerDeadline = performance.now() + timeout;
   const outer = AbortSignal.timeout(timeout);
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   const binding = await acquire(origin, publicKey, outer);
-  // Reserve a separate bounded write window even when the model exhausts its time.
-  const budget = Math.max(1, Math.min(timeout, binding.expires - Date.now()));
+  // The initial binding also spends time from the launcher's deadline.
+  const budget = Math.max(1, Math.min(Math.floor(outerDeadline - performance.now()), binding.expires - Date.now()));
   const receipt = AbortSignal.any([outer, AbortSignal.timeout(budget)]);
-  const model = AbortSignal.any([receipt, AbortSignal.timeout(Math.max(1, budget - 5_000))]);
+  const model = budget > resultReserve
+    ? AbortSignal.any([receipt, AbortSignal.timeout(budget - resultReserve)]) : AbortSignal.abort();
   const request = boundRequest(origin, binding, privateKey);
   const oneResponse = () => request("responses", { model: binding.model, input: binding.prompt, store: false }, model);
   let result = { inputSha256: binding.inputSha256, status: "failed" };
   try {
+    model.throwIfAborted();
     const answer = binding.method === "oauth" ? await runEvidenceCli(binding, oneResponse, model) : await apiAnswer(await oneResponse());
     result = { ...result, status: "completed", answer };
   } catch {

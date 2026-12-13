@@ -11,7 +11,8 @@ import { substrateRunId } from "../../runtime/substrate/review-receipt.ts";
 import type { createSubstrateQuestionAccess } from "./substrate-question-access.ts";
 import type { postgresSubstrateQuestions } from "./substrate-question-postgres.ts";
 
-export const PRIVATE_QUESTION_AUDIENCE = "dev-agent-substrate-private-question-v1";
+import { PRIVATE_QUESTION_AUDIENCE } from "../../runtime/substrate/private-question-template.ts";
+export { PRIVATE_QUESTION_AUDIENCE };
 const prefix = "/internal/substrate/private-question";
 const key = z.object({ publicKey: z.string().refine(isManagerPublicKey) }).strict();
 const inputSha256 = z.string().regex(/^[a-f0-9]{64}$/);
