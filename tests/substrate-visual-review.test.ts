@@ -26,11 +26,11 @@ function fixture(overrides: Partial<VisualRules>, enabled = true, task = base) {
     title: "View layout", description: "Visual changes", labels: ["ui"] };
   const gitlab = {
     getMergeRequest: vi.fn(async () => details),
-    listMergeRequestClosesIssues: vi.fn(async () => [
+    listMergeRequestClosesIssuesPage: vi.fn(async () => ({ truncated: false, items: [
       { iid: 9, project_id: 4, confidential: false, labels: ["foreign"] },
       { iid: 10, project_id: 3, confidential: true, labels: ["private"] },
       { iid: 11, project_id: 3, confidential: false, labels: ["approved"] },
-    ]),
+    ] })),
   };
   const run = (available = true, target = task) => pinVisualReview(target, "owner", store as unknown as TaskStore, gitlab,
     probe => available && (probe.payload as typeof data).substrateVisualVerification === "enabled", signal);
@@ -44,7 +44,7 @@ describe("native visual verification", () => {
       await f.run();
       expect(f.data.substrateVisualVerification).toBe(enabled ? "unmatched" : "off");
       expect(f.gitlab.getMergeRequest).not.toHaveBeenCalled();
-      expect(f.gitlab.listMergeRequestClosesIssues).not.toHaveBeenCalled();
+      expect(f.gitlab.listMergeRequestClosesIssuesPage).not.toHaveBeenCalled();
     }
     const { payload } = processClaimRoute({ substrateReview: true } as Parameters<typeof processClaimRoute>[0],
       "PENDING", { substrateVisualVerification: "enabled", substrateVisualVerificationTrigger: "all" })!;
@@ -76,6 +76,24 @@ describe("native visual verification", () => {
     changed.details.sha = "b".repeat(40);
     await changed.run();
     expect(changed.data.substrateVisualVerification).toBe("settings-error");
+  });
+  it("stops on the first matching page and reports incomplete lookups as unknown", async () => {
+    const next = { items: [], truncated: true };
+    const f = fixture({ issueLabels: ["approved"] });
+    f.gitlab.listMergeRequestClosesIssuesPage.mockResolvedValueOnce(next);
+    await f.run();
+    expect(f.gitlab.listMergeRequestClosesIssuesPage).toHaveBeenCalledTimes(2);
+    expect(f.gitlab.listMergeRequestClosesIssuesPage).toHaveBeenLastCalledWith(3, 42, 2, expect.any(AbortSignal));
+    expect(f.data.substrateVisualVerification).toBe("enabled");
+    for (const denied of [true, false]) {
+      const incomplete = fixture({ issueLabels: ["approved"] });
+      const pages = incomplete.gitlab.listMergeRequestClosesIssuesPage.mockResolvedValueOnce(next);
+      if (denied) pages.mockRejectedValue(new Error("403"));
+      else pages.mockResolvedValue(next);
+      await incomplete.run();
+      expect(pages).toHaveBeenCalledTimes(denied ? 2 : 10);
+      expect(incomplete.data).toEqual({ substrateVisualVerification: "settings-error" });
+    }
   });
   it("keeps independent approved Issue recording outside the all-MR rule", async () => {
     const f = fixture({ all: true });

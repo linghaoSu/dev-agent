@@ -3,7 +3,7 @@ import type { Task } from "@ci-agent/shared";
 import { decideReviewVisualVerification, matchVisualVerification, type VisualRules } from "../../review-visual-verification.ts";
 import type { TaskStore } from "../../store.ts";
 
-type ReadAccess = Partial<Pick<GitLabClient, "getMergeRequest" | "listMergeRequestClosesIssues">>;
+type ReadAccess = Partial<Pick<GitLabClient, "getMergeRequest" | "listMergeRequestClosesIssuesPage">>;
 type Decision = { status: "off" | "unmatched" | "enabled" | "unavailable" | "settings-error"; trigger?: keyof VisualRules };
 
 export async function reviewVisualTrigger(task: Task, rules: VisualRules, gitlab: ReadAccess | undefined, signal: AbortSignal) {
@@ -23,12 +23,16 @@ export async function reviewVisualTrigger(task: Task, rules: VisualRules, gitlab
   }
   const direct = matchVisualVerification(rules, { isMergeRequest: true, mrTitle: mr.title, mrDescription: mr.description, mrLabels: mr.labels });
   if (direct || !rules.issueLabels.length) return direct;
-  if (!gitlab.listMergeRequestClosesIssues) throw new Error("Visual review linked issues unavailable");
+  if (!gitlab.listMergeRequestClosesIssuesPage) throw new Error("Visual review linked issues unavailable");
   // The GitLab bot can see tickets outside this reviewer's project. Do not
   // infer labels from issue references, foreign projects or confidential rows.
-  const linked = await gitlab.listMergeRequestClosesIssues(project, iid, bounded);
-  const issueLabels = linked.flatMap(issue => issue.project_id === project && issue.confidential === false ? issue.labels ?? [] : []);
-  return matchVisualVerification(rules, { isMergeRequest: true, issueLabels });
+  for (let page = 1; page <= 10; page++) {
+    const linked = await gitlab.listMergeRequestClosesIssuesPage(project, iid, page, bounded);
+    const issueLabels = linked.items.flatMap(issue => issue.project_id === project && issue.confidential === false ? issue.labels ?? [] : []);
+    const match = matchVisualVerification(rules, { isMergeRequest: true, issueLabels });
+    if (match || !linked.truncated) return match;
+  }
+  throw new Error("Visual review linked issue page budget exceeded");
 }
 
 async function resolveVisualReview(task: Task, store: TaskStore, gitlab: ReadAccess | undefined,
