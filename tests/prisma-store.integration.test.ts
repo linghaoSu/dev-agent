@@ -513,7 +513,17 @@ describePrisma("Substrate Actor run reservations", () => {
     const { sessionPackLease } = await import("../apps/server/src/runtime/substrate/session-pack-lease.ts");
     const db = await freshPrismaClient();
     const tasks = new PrismaTaskStore(db), runs = new PrismaActorRunStore(db);
-    const targetSha = "a".repeat(40), baseSha = "b".repeat(40);
+    const root = await mkdtemp(path.join(tmpdir(), "checkout-intake-"));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const git = async (...args: string[]) => (await promisify(execFile)("git",
+      ["-c", "core.hooksPath=/dev/null", "-c", "user.name=Test", "-c", "user.email=test@example.test", ...args],
+      { cwd: root })).stdout.trim();
+    await git("init", "--template=", "--object-format=sha1");
+    await git("commit", "--allow-empty", "-m", "base");
+    const baseSha = await git("rev-parse", "HEAD");
+    await git("commit", "--allow-empty", "-m", "head");
+    const targetSha = await git("rev-parse", "HEAD");
+
     const project = { id: 21, pathWithNamespace: "fixture/secondary" };
     const route = { project, gitlabOrigin: "https://fixture.example", templateVersion: "c".repeat(40) };
     const source = await tasks.createTask({ agent: "codex", trigger: "SLASH_REVIEW", headSha: targetSha,
@@ -555,9 +565,55 @@ describePrisma("Substrate Actor run reservations", () => {
     await expect(read()).resolves.toBeUndefined();
     await db.mergeRequestLifecycle.update({ where: { key }, data: { generation: 1 } });
     await expect(read()).resolves.toEqual(lease);
+    const { SUBSTRATE_SESSION_AUDIENCE } = await import("../apps/server/src/runtime/substrate/session-boot-intake.ts");
+    const { registerSessionPackIntake } = await import("../apps/server/src/runtime/substrate/session-pack-intake.ts");
+    const { authorizeChatGptSessionModel } = await import("../apps/server/src/http/route-access.ts");
+    const { headers, keySource, issuer, actorKey } = await signedReviewActor(actor, SUBSTRATE_SESSION_AUDIENCE);
+    const url = "/internal/substrate/session/checkout.pack";
+    const mr = { iid: 17, project_id: 21, target_project_id: 21, source_project_id: 21, source_branch: "topic",
+      target_branch: "main", state: "opened", diff_refs: { head_sha: targetSha, base_sha: baseSha } };
+    let allowed = true, revoke = false;
+    const workspace = { prepareVerifiedViewEvidence: vi.fn(async () => {
+      const workspacePath = path.join(root, "copy.git");
+      await git("clone", "--bare", "--no-local", root, workspacePath);
+      if (revoke) allowed = false;
+      return { workspacePath, release: () => rm(workspacePath, { recursive: true, force: true }) };
+    }) };
+    const intake = () => {
+      const app = Fastify();
+      registerSessionPackIntake(app, { issuer, key: keySource, store: tasks, workspace,
+        lease: identity => sessionPackLease(db, identity, route),
+        authorizeOwner: authorizeChatGptSessionModel(tasks, {
+          authenticateUserId: async id => ({ id, scopes: ["api"], username: "tester", accessToken: "fixture",
+            accessTokenExpiresAt: "2100-01-01T00:00:00Z" }),
+          hasProjectAccess: async (user, id, level) => allowed && user.id === 17 && id === 21 && level === 30,
+        }, "substrate"),
+        gitlab: { getProject: async () => ({ id: 21, path_with_namespace: project.pathWithNamespace }),
+          getMergeRequest: async () => mr },
+      });
+      onTestFinished(() => app.close());
+      return app;
+    };
+    const app = intake();
+    expect((await app.inject({ url, headers: (await signedReviewActor(actor, SUBSTRATE_REVIEW_AUDIENCE, actorKey)).headers })).statusCode).toBe(401);
+    expect((await app.inject({ url: url + "?task=other", headers })).statusCode).toBe(404);
+    mr.source_project_id = 9;
+    expect((await intake().inject({ url, headers })).statusCode).toBe(404);
+    expect(workspace.prepareVerifiedViewEvidence).not.toHaveBeenCalled();
+    mr.source_project_id = 21;
+    const response = await app.inject({ url, headers });
+    expect(response.statusCode).toBe(200);
+    expect(response.headers["cache-control"]).toBe("no-store");
+    expect(response.rawPayload.subarray(0, 4).toString()).toBe("PACK");
+    expect((await app.inject({ url, headers })).statusCode).toBe(429);
+    revoke = true;
+    const denied = await intake().inject({ url, headers });
+    expect(denied.statusCode).toBe(404);
+    expect(denied.rawPayload.length).toBe(0);
+    expect(workspace.prepareVerifiedViewEvidence).toHaveBeenCalledTimes(2);
     await tasks.closeSession(taskId, sessionId, 17);
     await expect(read()).resolves.toBeUndefined();
-  });
+  }, 45_000);
 
   it("serves only the selected signed review's read-only checkout to the current native Session Actor", async () => {
     const db = await freshPrismaClient();
@@ -1660,19 +1716,22 @@ describePrisma("Substrate rebase candidate receipts", () => {
   });
 });
 
-async function signedReviewActor(actor: { atespace: string; name: string; uid: string }) {
+const actorSigningKey = () => crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]);
+async function signedReviewActor(actor: { atespace: string; name: string; uid: string },
+  audience = SUBSTRATE_REVIEW_AUDIENCE, signer?: Awaited<ReturnType<typeof actorSigningKey>>) {
   const issuer = "https://identity.example.test";
-  const actorKey = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]);
+  const actorKey = signer ?? await actorSigningKey();
   const jwtPart = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
   const issuedAt = Math.floor(Date.now() / 1000);
-  const payload = { iss: issuer, aud: SUBSTRATE_REVIEW_AUDIENCE, sub: `actor/${actor.atespace}/${actor.name}`,
+  const payload = { iss: issuer, aud: audience, sub: `actor/${actor.atespace}/${actor.name}`,
     iat: issuedAt, nbf: issuedAt, exp: issuedAt + 60,
     "actor.ate.dev": { atespace: actor.atespace, actorName: actor.name, actorUID: actor.uid } };
   const unsigned = `${jwtPart({ alg: "ES256", typ: "JWT" })}.${jwtPart(payload)}`;
   const jwt = `${unsigned}.${Buffer.from(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" },
     actorKey.privateKey, Buffer.from(unsigned))).toString("base64url")}`;
   const headers = { authorization: `Bearer ${jwt}`, "content-type": "application/json" };
-  return { jwt, headers, verify: substrateActorVerifier(issuer, async () => actorKey.publicKey) };
+  const keySource = async () => actorKey.publicKey;
+  return { jwt, headers, keySource, issuer, actorKey, verify: substrateActorVerifier(issuer, keySource) };
 }
 
 describePrisma("Substrate Plannotator plan actions", () => {

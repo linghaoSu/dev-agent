@@ -36,10 +36,10 @@ export interface ReviewCheckoutBinding {
 type CheckoutTask = Pick<Task, "id" | "project" | "mergeRequest" | "headSha" | "agent" | "payload"
   | "status" | "privateReviewQuestion" | "trigger">;
 
-function validate(task: CheckoutTask, binding: ReviewCheckoutBinding) {
+function validate(task: CheckoutTask, binding: ReviewCheckoutBinding, status: "RUNNING" | "COMPLETED" = "RUNNING") {
   const { project, headSha, baseSha } = binding;
   const mr = task.mergeRequest;
-  if (!mr || !task.id || task.id !== binding.runId || task.id !== binding.taskId || task.status !== "RUNNING"
+  if (!mr || !task.id || task.id !== binding.runId || task.id !== binding.taskId || task.status !== status
     || task.agent !== "codex" || task.privateReviewQuestion || !isPinnedSubstrateReview(task)
     || !["MR_ASSIGNED_REVIEW", "SLASH_REVIEW", "MR_UPDATED_REVIEW"].includes(task.trigger)
     || !Number.isSafeInteger(project.id) || project.id <= 0 || !projectMatches(task.project, project)
@@ -119,17 +119,29 @@ export async function streamLargeReviewCheckoutPack(
   }
 }
 
+// Admission is a separate Session lease. Never relax the running-review entry point.
+export async function withSessionCheckoutPack(
+  task: CheckoutTask, lease: import("./session-pack-lease.ts").SessionPackLease,
+  workspace: Pick<WorkspaceProvider, "prepareVerifiedViewEvidence">, signal: AbortSignal,
+  consume: (artifact: { path: string; size: number }, signal: AbortSignal) => Promise<void>,
+) {
+  const scope = { project: { id: lease.projectId, pathWithNamespace: lease.projectPath },
+    taskId: lease.taskId, runId: lease.taskId, sourceProjectId: lease.projectId, targetProjectId: lease.projectId,
+    headSha: lease.headSha, baseSha: lease.baseSha, mergeRequestIid: lease.mergeRequestIid };
+  return produceCheckoutPack(task, scope, workspace, signal, consume, undefined, "COMPLETED");
+}
+
 async function produceCheckoutPack<T>(
   task: CheckoutTask, binding: ReviewCheckoutBinding,
   workspace: Pick<WorkspaceProvider, "prepareVerifiedViewEvidence">,
   signal: AbortSignal, consume: (artifact: { path: string; size: number; binding: ReviewCheckoutBinding }, signal: AbortSignal) => Promise<T>,
-  scratchRoot?: string,
+  scratchRoot?: string, status: "RUNNING" | "COMPLETED" = "RUNNING",
 ): Promise<T> {
   const packLimit = scratchRoot ? largePackBytes : maxBytes;
   const treeLimit = scratchRoot ? largeTreeBytes : maxTreeBytes;
   const limits = `ulimit -v 786432 && ulimit -t 45 && ulimit -f ${packLimit / 1024} && exec git "$@"`;
   const scope = { ...binding, project: { id: binding.project.id, pathWithNamespace: binding.project.pathWithNamespace } };
-  validate(task, scope);
+  validate(task, scope, status);
   const { headSha, baseSha } = scope;
   const budget = AbortSignal.any([signal, AbortSignal.timeout(120_000)]);
   budget.throwIfAborted();
