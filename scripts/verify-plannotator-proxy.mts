@@ -134,8 +134,9 @@ try {
   // denial as approval. Wait for the button to become interactive again.
   await page.getByText(selections[0], { exact: true }).first().waitFor();
   const approve = page.locator('button[title="Approve — no changes requested"]:visible').first();
-  console.log("Synthetic editor controls", await page.locator("button:visible").evaluateAll(
-    items => items.slice(0, 16).map(item => (item.title || item.innerText).slice(0, 66))));
+  // A fresh Chromium profile opens the pinned editor's look-and-feel tour.
+  // Dismiss its actual first page without following the workspace teaser.
+  await page.getByRole("button", { name: "Got it", exact: true }).click();
   await approve.click({ trial: true });
   const [rejected] = await Promise.all([api("approve"), approve.click()]);
   assert.equal(rejected.status(), 404);
