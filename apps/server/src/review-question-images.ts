@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 
+import { decrypt, encrypt } from "./token-cipher.ts";
+
 export interface ReviewQuestionImage {
   mimeType: "image/png" | "image/jpeg" | "image/webp";
   data: string;
@@ -34,4 +36,29 @@ export function parseReviewQuestionImages(value: unknown): ReviewQuestionImage[]
     images.push({ mimeType, data: item.data, sha256: createHash("sha256").update(bytes).digest("hex") });
   }
   return images;
+}
+
+interface ImageScope {
+  viewId: string;
+  gitlabUserId: number;
+  questionId: string;
+}
+
+function imageBinding(scope: ImageScope) {
+  return Buffer.from(JSON.stringify(["review-question-images-v1", scope.viewId, scope.gitlabUserId, scope.questionId]));
+}
+
+export function sealReviewQuestionImages(images: ReviewQuestionImage[], key: Buffer | undefined, scope: ImageScope) {
+  const payload = images.map(({ mimeType, data }) => ({ mimeType, data }));
+  return encrypt(JSON.stringify(payload), key, imageBinding(scope));
+}
+
+export function readReviewQuestionImages(value: unknown, key: Buffer | undefined, scope: ImageScope) {
+  if (value == null) return [];
+  if (typeof value !== "string" || !key) return;
+  try {
+    return parseReviewQuestionImages(JSON.parse(decrypt(value, key, imageBinding(scope))));
+  } catch {
+    return;
+  }
 }

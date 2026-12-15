@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { expect, it } from "vitest";
-import { parseReviewQuestionImages } from "../apps/server/src/review-question-images.ts";
+import { parseReviewQuestionImages, readReviewQuestionImages, sealReviewQuestionImages } from "../apps/server/src/review-question-images.ts";
 
 const image = (mimeType: string, header: string, size = 32) => {
   const bytes = Buffer.alloc(size);
@@ -28,4 +28,19 @@ it("caps decoded bytes per image and per private question", () => {
   expect(parseReviewQuestionImages([full, full])).toHaveLength(2);
   expect(parseReviewQuestionImages([full, full, png])).toBeUndefined();
   expect(parseReviewQuestionImages([image("image/jpeg", "ffd8ff", 1024 * 1024 + 1)])).toBeUndefined();
+});
+
+it("binds encrypted image data to the owner, question and view", () => {
+  const key = Buffer.alloc(32, 3);
+  const scope = { questionId: "q", viewId: "v", gitlabUserId: 3 };
+  const images = parseReviewQuestionImages([png])!;
+  const stored = sealReviewQuestionImages(images, key, scope);
+  expect(stored).not.toContain(png.data);
+  expect(readReviewQuestionImages(stored, key, scope)).toEqual(images);
+  expect(readReviewQuestionImages(null, undefined, scope)).toEqual([]);
+  expect(readReviewQuestionImages(images, key, scope)).toBeUndefined();
+  expect(readReviewQuestionImages(stored, undefined, scope)).toBeUndefined();
+  for (const wrong of [{ questionId: "other" }, { viewId: "other" }, { gitlabUserId: 4 }]) {
+    expect(readReviewQuestionImages(stored, key, { ...scope, ...wrong })).toBeUndefined();
+  }
 });
