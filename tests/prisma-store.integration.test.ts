@@ -509,6 +509,56 @@ describePrisma("Substrate Actor run reservations", () => {
     await expect(models.active(actor)).resolves.toBeUndefined();
   });
 
+  it("leases a completed review only to the current project-bound Session checkout", async () => {
+    const { sessionPackLease } = await import("../apps/server/src/runtime/substrate/session-pack-lease.ts");
+    const db = await freshPrismaClient();
+    const tasks = new PrismaTaskStore(db), runs = new PrismaActorRunStore(db);
+    const targetSha = "a".repeat(40), baseSha = "b".repeat(40);
+    const project = { id: 21, pathWithNamespace: "fixture/secondary" };
+    const route = { project, gitlabOrigin: "https://fixture.example", templateVersion: "c".repeat(40) };
+    const source = await tasks.createTask({ agent: "codex", trigger: "SLASH_REVIEW", headSha: targetSha,
+      generation: 1, project, mergeRequest: { iid: 17, sourceBranch: "topic", targetBranch: "main" },
+      payload: { runnerSubstrateReview: true } });
+    const taskId = source.id;
+    await db.substrateReviewReceipt.create({ data: { runId: taskId, taskId, targetSha, managerKey: "test-key",
+      input: { targetSha, baseSha, targetBranch: "main", repositoryUrl: "https://fixture.example/fixture/secondary.git",
+        prompt: "must never be returned" }, result: { status: "completed", targetSha } } });
+    await db.task.update({ where: { id: taskId }, data: { status: "COMPLETED", substrateReviewRunId: taskId } });
+    const key = "21:17";
+    await db.mergeRequestLifecycle.create({ data: { key, projectId: 21, mergeRequestIid: 17,
+      headSha: targetSha, generation: 1, containerId: "", workspacePath: "", status: "OPEN" } });
+    const opening = await tasks.createSession(taskId, "codex", undefined, "2100-01-01T00:00:00.000Z");
+    const sessionId = opening.id;
+    await db.agentSession.update({ where: { id: sessionId }, data: { gitlabUserId: 17 } });
+    const actor = { ...intent.actor, uid: randomUUID() };
+    await runs.reserve({ ...intent, taskId, runId: sessionId, sessionId, targetSha, templateVersion: route.templateVersion,
+      actorTemplate: { atespace: actor.atespace, name: "ci-session-" + route.templateVersion } });
+    await runs.compareAndSet(sessionId, 0, { state: "starting", actorUid: actor.uid });
+    const read = () => sessionPackLease(db, actor, route);
+    await expect(read()).resolves.toBeUndefined();
+    const credential = await tasks.createCredential({ agent: "codex", method: "oauth", label: "session-fixture",
+      ownerGitlabUserId: 17, ownerUsername: "tester" });
+    await expect(new SubstrateSessionModelStore(db).stage({ sessionId, taskId, targetSha, gitlabUserId: 17,
+      credentialId: credential.id, model: "fixture-model", authorizedUntil: new Date("2100-01-01T00:00:00Z") })).resolves.toBe(true);
+    const lease = { sessionId, taskId, gitlabUserId: 17, projectId: 21, projectPath: project.pathWithNamespace,
+      mergeRequestIid: 17, generation: 1, headSha: targetSha, baseSha, sourceBranch: "topic", targetBranch: "main" };
+    await expect(read()).resolves.toEqual(lease);
+    await expect(sessionPackLease(db, { ...actor, uid: randomUUID() }, route)).resolves.toBeUndefined();
+    for (const wrong of [{ project: { ...project, id: 22 } }, { project: { ...project, pathWithNamespace: "other/path" } },
+      { gitlabOrigin: "https://other.example" }, { templateVersion: "d".repeat(40) }]) {
+      await expect(sessionPackLease(db, actor, { ...route, ...wrong })).resolves.toBeUndefined();
+    }
+    await db.agentSession.update({ where: { id: sessionId }, data: { gitlabUserId: 18 } });
+    await expect(read()).resolves.toBeUndefined();
+    await db.agentSession.update({ where: { id: sessionId }, data: { gitlabUserId: 17 } });
+    await db.mergeRequestLifecycle.update({ where: { key }, data: { generation: 2 } });
+    await expect(read()).resolves.toBeUndefined();
+    await db.mergeRequestLifecycle.update({ where: { key }, data: { generation: 1 } });
+    await expect(read()).resolves.toEqual(lease);
+    await tasks.closeSession(taskId, sessionId, 17);
+    await expect(read()).resolves.toBeUndefined();
+  });
+
   it("serves only the selected signed review's read-only checkout to the current native Session Actor", async () => {
     const db = await freshPrismaClient();
     const tasks = new PrismaTaskStore(db), runs = new PrismaActorRunStore(db);
