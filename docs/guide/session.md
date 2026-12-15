@@ -13,6 +13,8 @@ project with Substrate sessions enabled, opening Terminal from a completed
 review and commenting `/session open` on that MR open the same session. Both
 actions require GitLab Developer access, and only the session owner may attach.
 
+An administrator can separately enable an isolated terminal for completed Codex MR reviews in an additional project. This terminal opens the reviewed commit with history limited to the MR diff base. It has no GitLab remote. If access is revoked or the MR changes before checkout, reopen from a current review after confirming access.
+
 On first attach, Codex may ask whether you trust the checked-out repository.
 Select **Trust and continue** only if you trust that repository. The server
 counts idle time even at this prompt once it confirms that no turn or subagent is running.
