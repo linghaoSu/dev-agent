@@ -69,6 +69,8 @@ import { reviewViewConsoleHooks, type ReviewViewConsoleDeps } from "./review-vie
 
 import { SubstrateMixedViewHover } from "./review-view/view-hover-mixed.ts";
 
+export { retryReviewStore as moduleRetryReviewStore } from "./review-view/lifecycle-hooks.ts";
+
 export const moduleNativeHoverProtocol: NativeHoverProtocol = {
   composeMixed: lanes => new SubstrateMixedViewHover(lanes),
   parseInput: (value, origin) => parseSubstrateViewHoverInput(value, origin)

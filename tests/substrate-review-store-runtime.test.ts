@@ -45,8 +45,9 @@ it("joins the exact hover parent only, keeps the ordinary lane separate, and res
   const getTask = vi.fn(async () => task);
   const producer = vi.fn().mockResolvedValue({ status: "prewarmed", preparedRoots: 1, cachePublished: true });
   const ordinary = vi.fn().mockResolvedValue({ status: "prewarmed", preparedRoots: 2 });
-  const prepare = withReviewStore({ supports: () => true, run: vi.fn(), runPrewarm: ordinary },
-    { getTask }, build, () => producer).runPrewarm!;
+  const lane = withReviewStore({ supports: () => true, run: vi.fn(), runPrewarm: ordinary },
+    { getTask }, build, () => producer);
+  const prepare = lane.runPrewarm!;
   const signal = new AbortController();
   const ctx = { task: { ...task, trigger: "MR_REVIEW_VIEW_HOVER", payload: {
     reviewViewHover: { reviewTaskId: task.id } } }, signal: signal.signal } as unknown as Parameters<NonNullable<NativeViewHoverPort["runPrewarm"]>>[0];
@@ -63,9 +64,13 @@ it("joins the exact hover parent only, keeps the ordinary lane separate, and res
   await expect(prepare(ctx, input)).resolves.toEqual({ status: "partial", preparedRoots: 1,
     vueFailure: "base-lockfile", reviewStoreFailure: "head-timeout" });
   expect(ordinary).toHaveBeenCalledTimes(4);
+  await expect(lane.runReviewStorePrewarm!(ctx, input)).resolves.toMatchObject({ cachePublished: true });
+  getTask.mockResolvedValueOnce({ ...task, generation: 2 });
+  await expect(lane.runReviewStorePrewarm!(ctx, input)).resolves.toMatchObject({ preparedRoots: 0 });
+  expect(ordinary).toHaveBeenCalledTimes(4);
   signal.abort();
   await expect(prepare(ctx, input)).rejects.toThrow();
-  expect(producer).toHaveBeenCalledTimes(3);
+  expect(producer).toHaveBeenCalledTimes(4);
 });
 
 const claim = { runOwner: "review-1", baseSha: "b".repeat(40), startSha: "c".repeat(40) };
@@ -134,4 +139,24 @@ it("waits during a live first prewarm only and aborts with the review", async ()
     abort.abort();
     await expect(consume()).rejects.toThrow();
   } finally { clock.mockRestore(); }
+});
+
+it("rechecks a skipped ordinary producer once and shares the original wait deadline", async () => {
+  let elapsed = 0;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => elapsed);
+  try {
+    const base = fixture();
+    const retry = vi.fn(async () => {});
+    const after = vi.fn(async (): Promise<string | undefined> => elapsed >= 3000 ? "skipped" : undefined);
+    const consumer = { ...base, retry, receipts: { ...base.receipts, reviewStoreRetryAfter: after } };
+    base.receipts.reviewStoreDigest.mockResolvedValue(undefined);
+    base.receipts.reviewStorePending.mockResolvedValueOnce(undefined);
+    await expect(waitForReviewStore(consumer, build(task)!, task, claim, uid, signal,
+      async ms => { elapsed += ms; })).resolves.toBeUndefined();
+    expect(retry).toHaveBeenCalledTimes(1);
+    expect(retry).toHaveBeenCalledWith(task, claim, "skipped", expect.any(AbortSignal));
+    expect(elapsed).toBe(365_000);
+  } finally {
+    clock.mockRestore();
+  }
 });

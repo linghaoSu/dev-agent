@@ -47,6 +47,15 @@ export interface ReviewViewLifecycleDeps {
   mergeRequestClient: () => { getMergeRequest?(projectId: number, mergeRequestIid: number): Promise<GitLabMergeRequestDetails> } | undefined;
 }
 
+export async function retryReviewStore(deps: Pick<ReviewViewLifecycleDeps, "store" | "config">, tasks: ModulePorts["tasks"],
+  review: import("@ci-agent/shared").Task, refs: { baseSha: string; startSha: string }, retryStoreAfter: string, signal: AbortSignal) {
+  if (!reviewViewHoverConfig(deps.config) || !(await reviewViewGate(deps, review.project)).enabled
+    || await reviewViewRunnerRefusal(tasks, review) !== undefined) return;
+  signal.throwIfAborted();
+  const task = await createReviewViewHoverPrewarmTask({ tasks, review, baseSha: refs.baseSha, startSha: refs.startSha, retryStoreAfter });
+  if (task) await tasks.enqueue(task.id);
+}
+
 function messageFromError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }

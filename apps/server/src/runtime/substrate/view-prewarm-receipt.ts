@@ -81,6 +81,35 @@ export class SubstrateViewPrewarmReceipts {
     });
   }
 
+  // Only replace a finished prewarm on the same head. Concurrent consumers
+  // see the same predecessor id and use it as the serializable enqueue key.
+  async reviewStoreRetryAfter(claim: Claim, parent: import("@ci-agent/shared").Task) {
+    if (parent.id !== claim.taskId || !parent.headSha || !parent.mergeRequest || !parent.generation) return;
+    const [row] = await this.db.$queryRaw<{ id: string; blocked: boolean }[]>(Prisma.sql`
+      SELECT task.id, bool_or(task.status IN ('PENDING','RUNNING') OR (source.id = current_review.id AND (
+        task."payloadJson"->${partitionKeys.reviewVue}::text IS NOT NULL
+        OR COALESCE(task."payloadJson"#>>'{reviewViewHover,prewarm,reviewStoreOnly}', 'false') = 'true'
+      ))) OVER () AS blocked
+      ${scope}
+      JOIN "Task" AS current_review ON current_review.id = ${claim.taskId}
+        AND current_review."projectId" = task."projectId" AND current_review."projectPath" = task."projectPath"
+        AND current_review."mergeRequestIid" = task."mergeRequestIid" AND current_review.generation = task.generation
+        AND current_review."headSha" = task."headSha" AND current_review.agent = task.agent
+      WHERE current_review."runOwner" = ${claim.runOwner} AND current_review.status = 'RUNNING'
+        AND current_review."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
+        AND current_review.trigger IN ('MR_ASSIGNED_REVIEW','MR_UPDATED_REVIEW','SLASH_REVIEW')
+        AND NOT current_review."privateReviewQuestion"
+        AND current_review."payloadJson"->'runnerSubstrateReview' = 'true'::jsonb
+        AND current_review."payloadJson"->>'substrateVisualVerification' = 'enabled'
+        AND lifecycle.status = 'OPEN' AND task.trigger = 'MR_REVIEW_VIEW_HOVER' AND task.agent = 'codex'
+        AND task."projectId" = ${parent.project.id} AND task."projectPath" = ${parent.project.pathWithNamespace}
+        AND task."mergeRequestIid" = ${parent.mergeRequest.iid} AND task.generation = ${parent.generation}
+        AND task."headSha" = ${parent.headSha} AND task."payloadJson"#>>'{reviewViewHover,viewId}' IS NULL
+        AND task."payloadJson"#>>'{reviewViewHover,prewarm,baseSha}' IS NOT NULL
+      ORDER BY task."createdAt" DESC, task.id DESC LIMIT 1`);
+    return row && !row.blocked ? row.id : undefined;
+  }
+
   async reviewStorePending(claim: Claim, refs: { headSha: string; baseSha: string; startSha: string }) {
     const entry = Prisma.sql`task."payloadJson"->${partitionKeys.reviewVue}::text`;
     const [row] = await this.db.$queryRaw<{ staged: boolean }[]>(Prisma.sql`

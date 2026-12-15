@@ -11,13 +11,17 @@ export interface ReviewStoreClaim {
   startSha: string;
 }
 
+export type RetryReviewStore = (task: Task, refs: ReviewStoreClaim, predecessor: string, signal: AbortSignal) => Promise<void>;
+
 export interface ReviewStoreConsumer {
-  receipts: Pick<SubstrateViewPrewarmReceipts, "reviewStoreDigest" | "reviewStorePending">;
+  retry?: RetryReviewStore;
+  receipts: Pick<SubstrateViewPrewarmReceipts, "reviewStoreDigest" | "reviewStorePending">
+    & Partial<Pick<SubstrateViewPrewarmReceipts, "reviewStoreRetryAfter">>;
   cache: Pick<SubstrateHoverPreparedCache, "get">;
   recipe(task: Task): ReviewStoreRecipe | undefined;
 }
 
-export async function waitForReviewStore({ receipts, cache }: ReviewStoreConsumer, recipe: ReviewStoreRecipe,
+export async function waitForReviewStore({ receipts, cache, retry }: ReviewStoreConsumer, recipe: ReviewStoreRecipe,
   task: Task, { runOwner, baseSha, startSha }: ReviewStoreClaim, templateUid: string, signal: AbortSignal,
   wait = (ms: number) => delay(ms, undefined, { signal })) {
   if (!task.headSha || ![baseSha, startSha, task.headSha].every(value => /^[a-f0-9]{40}$/.test(value))) return;
@@ -33,6 +37,11 @@ export async function waitForReviewStore({ receipts, cache }: ReviewStoreConsume
   const stopped = new Promise<undefined>(resolve => { end = () => resolve(undefined); });
   stop.addEventListener("abort", end, { once: true });
   try {
+    // Read the predecessor before checking the Tag. If the producer finishes
+    // during these reads we can consume its Tag but never schedule over it.
+    const candidate = async () => retry && await Promise.race([receipts.reviewStoreRetryAfter?.(claim, task), stopped]);
+    let predecessor = await candidate();
+    let retryAt: number | undefined;
     let finalRead = false;
     for (;;) {
       signal.throwIfAborted();
@@ -46,15 +55,26 @@ export async function waitForReviewStore({ receipts, cache }: ReviewStoreConsume
           language: "vue", ...refs, dependencyDigest, imageDigest, preparerDigest, networkDigest });
         const source = await Promise.race([cache.get(key, templateUid), stopped]);
         signal.throwIfAborted();
-        return expired() ? undefined : source;
+        if (expired()) return;
+        if (source) return source;
+      }
+      if (retry && predecessor) {
+        retryAt = performance.now();
+        await Promise.race([retry(task, { runOwner, baseSha, startSha }, predecessor, stop), stopped]);
+        predecessor = undefined;
+        signal.throwIfAborted();
+        if (expired()) return;
       }
       if (finalRead) return;
       // Never wait for an unclaimed sibling on a saturated queue.
-      const elapsed = performance.now() - started;
+      const elapsed = performance.now() - (retryAt ?? started);
       if (elapsed >= 3000) {
         const pending = await Promise.race([receipts.reviewStorePending(claim, refs), stopped]);
         if (!pending || (pending === "starting" && elapsed >= 20_000)) {
-          finalRead = true; // The Task can complete between the two reads.
+          // The original hook may have finished while the visual decision
+          // was still pending. Recheck once before the final Tag lookup.
+          if (!pending && retryAt === undefined && elapsed < 20_000) predecessor = await candidate();
+          finalRead = !predecessor;
           continue;
         }
       }

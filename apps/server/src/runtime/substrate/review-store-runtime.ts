@@ -68,6 +68,7 @@ export function withReviewStore(hover: NativeViewHoverPort, store: Pick<TaskStor
   return {
     language: hover.language, supports: hover.supports.bind(hover), supportsTargets: hover.supportsTargets?.bind(hover),
     run: hover.run.bind(hover),
+    runReviewStorePrewarm: extra,
     async runPrewarm(ctx, input) {
       const [ordinary, review] = await Promise.allSettled([hover.runPrewarm!(ctx, input), extra(ctx, input)]);
       ctx.signal.throwIfAborted();
