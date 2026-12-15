@@ -1469,6 +1469,7 @@ export interface CompleteIssuePlanDraftMergeRequestInput {
 }
 
 export interface RetryMergeRequestPlanArtifactImplementationInput {
+  expectedPrevious?: { taskId: string; updatedAt: string };
   artifactId: string;
   approvalNoteId: string;
   approvedByUsername?: string;
@@ -5318,7 +5319,7 @@ export class InMemoryStore implements TaskStore {
     if (!artifact) {
       return undefined;
     }
-    const latest = await this.getLatestMergeRequestPlanArtifact(
+    const latest = this.latestMergeRequestPlanArtifact(
       artifact.projectId,
       artifact.mergeRequestIid,
       artifact.headSha,
@@ -5326,6 +5327,8 @@ export class InMemoryStore implements TaskStore {
     );
     if (
       latest?.id !== artifact.id ||
+      (input.expectedPrevious && (artifact.implementationTaskId !== input.expectedPrevious.taskId ||
+        artifact.updatedAt !== input.expectedPrevious.updatedAt)) ||
       artifact.approvalStatus !== "APPROVED" ||
       (input.expectedHeadSha !== undefined && input.expectedHeadSha !== artifact.headSha) ||
       (input.expectedGeneration !== undefined && input.expectedGeneration !== artifact.generation)

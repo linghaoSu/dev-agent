@@ -1799,6 +1799,18 @@ describePrisma("Substrate Plannotator plan actions", () => {
     expect((await approve(current, implementation.id)).status).toBe("approved");
     expect(await revise(current, "late")).toBeUndefined();
     expect((await approve(current, implementation.id)).status).toBe("stale");
+    if (!issueScope) {
+      const saved = (await store.getMergeRequestPlanArtifact(current.artifactId))!;
+      await store.updateTask(implementation.id, { status: "FAILED" });
+      const retry = (implementationTaskId: string) => store.retryMergeRequestPlanArtifactImplementation({
+        artifactId: saved.id, approvalNoteId: "fixture", implementationTaskId,
+        expectedPrevious: { taskId: implementation.id, updatedAt: saved.updatedAt },
+      });
+      const bindings = await Promise.all([retry(randomUUID()), retry(randomUUID())]);
+      expect(bindings.filter(Boolean)).toHaveLength(1);
+      expect((await store.getMergeRequestPlanArtifact(saved.id))?.implementationTaskId)
+        .toBe(bindings.find(Boolean)?.implementationTaskId);
+    }
   });
 });
 
