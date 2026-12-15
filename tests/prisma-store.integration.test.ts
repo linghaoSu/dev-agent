@@ -986,6 +986,94 @@ describePrisma("Substrate review intake receipts", () => {
     expect(await tasks.getMergeRequestPlanArtifactForTask(task.id)).toBeUndefined();
   });
 
+  it("requires live Actor, admitted template, same-project refs and a current lease through pack delivery", async () => {
+    const { registerReviewCheckoutIntake } = await import("../apps/server/src/runtime/substrate/review-checkout-intake.ts");
+    const db = await freshPrismaClient();
+    const tasks = new PrismaTaskStore(db);
+    const runs = new PrismaActorRunStore(db);
+    const receipts = new SubstrateReviewReceipts(db);
+    const project = { id: 17, pathWithNamespace: "sample/project" };
+    const credential = await tasks.createCredential({ agent: "codex", method: "oauth", label: "checkout-fixture",
+      ownerGitlabUserId: 1, ownerUsername: "tester" });
+    const root = await mkdtemp(path.join(tmpdir(), "checkout-intake-"));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const git = async (...args: string[]) => (await promisify(execFile)("git",
+      ["-c", "core.hooksPath=/dev/null", "-c", "user.name=Test", "-c", "user.email=test@example.test", ...args],
+      { cwd: root })).stdout.trim();
+    await git("init", "--template=", "--object-format=sha1");
+    await git("commit", "--allow-empty", "-m", "base");
+    const baseSha = await git("rev-parse", "HEAD");
+    await git("commit", "--allow-empty", "-m", "head");
+    const headSha = await git("rev-parse", "HEAD");
+    const task = await tasks.createTask({ trigger: "MR_ASSIGNED_REVIEW", agent: "codex", headSha, project,
+      mergeRequest: { iid: 17, sourceBranch: "topic", targetBranch: "main" },
+      payload: { runnerSubstrateReview: true, providerResolved: { actual: "custom", gateway: "codex-native-oauth",
+        model: "fixture", credentialId: credential.id } } });
+    const runId = task.id;
+    await tasks.updateTask(runId, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00.000Z" });
+    expect(await receipts.stageInput(runId, "owner", runId, { targetSha: headSha, baseSha, targetBranch: "main",
+      prompt: "Review", repositoryUrl: "https://git.example.test/sample/project.git" })).toBe(true);
+    const actor = { atespace: "ci", name: "checkout-actor", uid: randomUUID() };
+    await runs.reserve({ actor, runId, taskId: runId, targetSha: headSha, planHash: "test", templateVersion: "bounded",
+      actorTemplate: { atespace: "ci", name: "checkout-template" } });
+    await runs.compareAndSet(runId, 0, { state: "running", actorUid: actor.uid });
+    const { headers, verify } = await signedReviewActor(actor);
+    const mr = { iid: 17, project_id: 17, target_project_id: 17, source_project_id: 17, target_branch: "main",
+      state: "opened", diff_refs: { head_sha: headSha, base_sha: baseSha } };
+    const gitlab = { getProject: vi.fn(async () => ({ id: 17, path_with_namespace: project.pathWithNamespace })),
+      getMergeRequest: vi.fn(async () => mr) };
+    let revoke = false;
+    const workspace = { prepareVerifiedViewEvidence: vi.fn(async () => {
+      const workspacePath = path.join(root, "copy.git");
+      await git("clone", "--bare", "--no-local", root, workspacePath);
+      if (revoke) await tasks.updateTask(runId, { runClaimUntil: "2000-01-01T00:00:00.000Z" });
+      return { workspacePath, release: () => rm(workspacePath, { recursive: true, force: true }) };
+    }) };
+    function intake() {
+      const app = Fastify();
+      registerReviewCheckoutIntake(app, { gitlabOrigin: "https://git.example.test", projects: [
+        { ...project, templateVersions: ["bounded"] },
+      ], receipts, tasks, workspace, gitlab, verify });
+      onTestFinished(() => app.close());
+      return app;
+    }
+    const app = intake();
+    const url = `/internal/substrate/runs/${runId}/checkout.pack`;
+    expect((await app.inject({ url, headers: { authorization: "Bearer invalid" } })).statusCode).toBe(401);
+    expect((await app.inject({ url, headers })).statusCode).toBe(404);
+    const manager = generateKeyPairSync("ed25519");
+    expect(await receipts.bindManagerKey(runId, actor, manager.publicKey.export({ format: "jwk" }).x!)).toBe("accepted");
+    const change = (templateVersion: string) => db.substrateActorRun.update({ where: { runId }, data: { templateVersion } });
+    await change("other");
+    expect((await app.inject({ url, headers })).statusCode).toBe(404);
+    await change("bounded");
+    const actorId = (actorUid: string) => db.substrateActorRun.update({ where: { runId }, data: { actorUid } });
+    await actorId(randomUUID());
+    expect((await app.inject({ url, headers })).statusCode).toBe(404);
+    await actorId(actor.uid);
+    await db.$executeRawUnsafe('UPDATE "AgentCredential" SET "disabledReason" = $1 WHERE id = $2', "manual", credential.id);
+    expect((await app.inject({ url, headers })).statusCode).toBe(404);
+    await db.$executeRawUnsafe('UPDATE "AgentCredential" SET "disabledReason" = NULL WHERE id = $1', credential.id);
+    expect(gitlab.getProject).not.toHaveBeenCalled();
+    gitlab.getProject.mockResolvedValueOnce({ id: 17, path_with_namespace: "other/project" });
+    expect((await app.inject({ url, headers })).statusCode).toBe(404);
+    gitlab.getMergeRequest.mockResolvedValueOnce({ ...mr, source_project_id: 42 });
+    expect((await app.inject({ url, headers })).statusCode).toBe(404);
+    expect(workspace.prepareVerifiedViewEvidence).not.toHaveBeenCalled();
+    const result = await app.inject({ url, headers });
+    expect(result.statusCode).toBe(200);
+    expect(result.rawPayload.subarray(0, 4).toString()).toBe("PACK");
+    expect(result.headers["cache-control"]).toBe("no-store");
+    expect((await app.inject({ url, headers })).statusCode).toBe(429);
+    revoke = true;
+    const next = intake();
+    const rejected = await next.inject({ url, headers });
+    expect(rejected.statusCode).toBe(404);
+    expect(rejected.rawPayload.length).toBe(0);
+    expect((await next.inject({ url, headers })).statusCode).toBe(404);
+    expect(workspace.prepareVerifiedViewEvidence).toHaveBeenCalledTimes(2);
+  });
+
   it("only serves the pinned project environment to the current signed review manager", async () => {
     const db = await freshPrismaClient();
     const store = new PrismaTaskStore(db);

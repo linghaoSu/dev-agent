@@ -1,0 +1,90 @@
+import { createReadStream } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
+import type { FastifyInstance } from "fastify";
+import type { GitLabClient } from "@ci-agent/gitlab";
+import type { TaskStore } from "../../store.ts";
+import type { WorkspaceProvider } from "../../workspace.ts";
+import { withReviewCheckoutPack } from "./review-checkout-pack.ts";
+import type { substrateActorVerifier } from "./review-intake.ts";
+import { substrateRunId, type AdditionalReviewProject, type SubstrateReviewReceipts } from "./review-receipt.ts";
+
+interface CheckoutDependencies {
+  verify: ReturnType<typeof substrateActorVerifier>;
+  receipts: Pick<SubstrateReviewReceipts, "checkoutLease">;
+  tasks: Pick<TaskStore, "getTask">;
+  workspace: Pick<WorkspaceProvider, "prepareVerifiedViewEvidence">;
+  gitlab: Pick<GitLabClient, "getProject" | "getMergeRequest">;
+  gitlabOrigin: string;
+  projects: readonly (AdditionalReviewProject & { templateVersions: readonly string[] })[];
+}
+
+// Register only for templates whose checkout uses the intake and has no GitLab egress.
+export function registerReviewCheckoutIntake(app: FastifyInstance, deps: CheckoutDependencies) {
+  if (!deps.projects.length) return;
+  const active = new Set<string>();
+  const cooldown = new Map<string, number>();
+  app.get<{ Params: { runId: string } }>("/internal/substrate/runs/:runId/checkout.pack",
+    { exposeHeadRoute: false }, async (request, reply) => {
+      reply.header("cache-control", "no-store");
+      const token = /^Bearer ([A-Za-z0-9_.-]{1,8192})$/.exec(request.headers.authorization ?? "")?.[1];
+      const actor = token && await deps.verify(token, reply.raw);
+      if (!token || !actor) return reply.code(401).send();
+      const run = substrateRunId.safeParse(request.params.runId);
+      if (!run.success || request.url.includes("?")) return reply.code(404).send();
+      const runId = run.data;
+      const busy = () => reply.header("retry-after", "10").code(429).send();
+      const lease = await deps.receipts.checkoutLease(runId, actor);
+      if (!lease) return reply.code(404).send();
+      const project = deps.projects.find(p => p.id === lease.projectId && p.pathWithNamespace === lease.projectPath
+        && p.templateVersions.includes(lease.templateVersion));
+      if (!project || lease.repositoryUrl !== deps.gitlabOrigin + "/" + project.pathWithNamespace + ".git") {
+        return reply.code(404).send();
+      }
+      for (const [id, until] of cooldown) if (!active.has(id) && until <= performance.now()) cooldown.delete(id);
+      if (active.size >= 2 || active.has(runId) || cooldown.size >= 128 || cooldown.has(runId)) return busy();
+      active.add(runId);
+      const controller = new AbortController();
+      const closed = () => controller.abort();
+      reply.raw.once("close", closed);
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(130_000)]);
+      try {
+        const task = await deps.tasks.getTask(runId);
+        if (!task || task.runOwner !== lease.runOwner || task.mergeRequest?.targetBranch !== lease.targetBranch
+          || (task.trigger === "MR_UPDATED_REVIEW" && !project.allowUpdatedReview)) return reply.code(404).send();
+        const authorize = async (budget: AbortSignal) => {
+          const [identity, mr] = await Promise.all([deps.gitlab.getProject(project.id, budget),
+            deps.gitlab.getMergeRequest(project.id, lease.mergeRequestIid, budget)]);
+          if (identity.id !== project.id || identity.archived || identity.path_with_namespace !== project.pathWithNamespace
+            || mr.project_id !== project.id || mr.iid !== lease.mergeRequestIid || mr.state !== "opened"
+            || mr.source_project_id !== project.id || mr.target_project_id !== project.id
+            || mr.target_branch !== lease.targetBranch || mr.diff_refs?.base_sha !== lease.baseSha
+            || mr.diff_refs?.head_sha !== lease.headSha || (mr.sha && mr.sha !== lease.headSha)) return;
+          const current = await deps.verify(token, reply.raw);
+          if (!isDeepStrictEqual(actor, current)
+            || !isDeepStrictEqual(lease, await deps.receipts.checkoutLease(runId, actor))) return;
+          budget.throwIfAborted();
+          return { project, taskId: runId, runId, mergeRequestIid: lease.mergeRequestIid,
+            sourceProjectId: mr.source_project_id, targetProjectId: mr.target_project_id,
+            headSha: lease.headSha, baseSha: lease.baseSha };
+        };
+        const scope = await authorize(signal);
+        if (!scope) return reply.code(404).send();
+        cooldown.set(runId, performance.now() + 10_000);
+        await withReviewCheckoutPack(task, scope, deps.workspace, signal, async ({ path, size }, budget) => {
+          if (!await authorize(budget)) {
+            await reply.code(404).send();
+            return;
+          }
+          await reply.type("application/octet-stream").header("content-length", size)
+            .send(createReadStream(path, { signal: budget }));
+        });
+      } catch {
+        if (!reply.sent && !reply.raw.headersSent && !reply.raw.destroyed) return reply.code(503).send();
+        if (!reply.raw.writableEnded) reply.raw.destroy();
+      } finally {
+        reply.raw.off("close", closed);
+        if (cooldown.has(runId)) cooldown.set(runId, performance.now() + 10_000);
+        active.delete(runId);
+      }
+    });
+}

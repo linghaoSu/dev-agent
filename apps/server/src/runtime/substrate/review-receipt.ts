@@ -682,6 +682,33 @@ export class SubstrateReviewReceipts {
     });
   }
 
+  async checkoutLease(runId: string, actor: SubstrateActorIdentity) {
+    type Lease = { projectId: number; projectPath: string; mergeRequestIid: number; generation: number | null;
+      runOwner: string; targetBranch: string; headSha: string; baseSha: string; templateVersion: string;
+      credentialId: string; managerKey: string; repositoryUrl: string };
+    const [lease] = await this.db.$queryRaw<Lease[]>(Prisma.sql`
+      SELECT task."projectId", task."projectPath", task."mergeRequestIid", task.generation, task."runOwner",
+        task."targetBranch", task."headSha", receipt.input->>'baseSha' AS "baseSha", run."templateVersion",
+        task."payloadJson"#>>'{providerResolved,credentialId}' AS "credentialId", receipt."managerKey",
+        receipt.input->>'repositoryUrl' AS "repositoryUrl"
+      ${matchingReceipt(actor, runId)}
+        AND ${activityScope} AND task.id = receipt."runId" AND NOT task."privateReviewQuestion"
+        AND task."mergeRequestIid" IS NOT NULL AND task."issueIid" IS NULL
+        AND (task."sourceProjectId" IS NULL OR task."sourceProjectId" = task."projectId")
+        AND (task."sourceProjectPath" IS NULL OR task."sourceProjectPath" = task."projectPath")
+        AND run."historyKey" = '' AND run."sessionId" IS NULL
+        AND receipt."managerKey" IS NOT NULL AND receipt.result IS NULL AND receipt."gitCandidate" IS NULL
+        AND receipt.input->>'targetSha' = task."headSha"
+        AND task."payloadJson"#>>'{providerResolved,actual}' = 'custom'
+        AND task."payloadJson"#>>'{providerResolved,gateway}' = 'codex-native-oauth'
+        AND task."payloadJson"#>>'{providerResolved,model}' <> ''
+        AND EXISTS (SELECT 1 FROM "AgentCredential" AS c
+          WHERE c.id = task."payloadJson"#>>'{providerResolved,credentialId}'
+            AND c.agent = 'codex' AND c.method = 'oauth' AND c."disabledReason" IS NULL)
+    `);
+    return lease;
+  }
+
   async browserPreviewBinding(runId: string, actor: SubstrateActorIdentity,
     previewReviews: readonly AdditionalReviewProject[] = []): Promise<NativePreviewBinding | undefined> {
     const scope = previewReviews.length ? Prisma.sql`(${Prisma.join(previewReviews.map(row => Prisma.sql`
