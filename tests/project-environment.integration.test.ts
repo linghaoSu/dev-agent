@@ -113,8 +113,10 @@ integration("Encrypted project environment", () => {
       const changed = await environment.read(42);
       expect(changed?.revision).not.toBe(initial?.revision);
       expect(changed?.values).toEqual({ TEST_PROJECT_KEY: "" });
-      expect((await app.inject({ method: "PUT", url: root + "/node_options", headers: { origin },
-        payload: { value: "fixture" } })).statusCode).toBe(400);
+      for (const reserved of ["node_options", "lang", "LC_ALL", "LC_MESSAGES", "TERM", "NODE_VERSION", "YARN_VERSION"]) {
+        expect((await app.inject({ method: "PUT", url: root + "/" + reserved, headers: { origin },
+          payload: { value: "fixture" } })).statusCode).toBe(400);
+      }
       expect((await app.inject({ method: "DELETE", url: name, headers: { origin } })).statusCode).toBe(204);
       expect((await app.inject({ method: "DELETE", url: name, headers: { origin } })).statusCode).toBe(204);
       expect((await app.inject(root)).json()).toEqual({ names: [] });
