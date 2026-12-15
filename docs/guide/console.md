@@ -105,9 +105,15 @@ In the current, ready review view, select code and click **添加到对话** (Ad
 
 Choose fragments from the same review version. Each fragment belongs to one side of one diff hunk. The server checks the selected text against the pinned GitLab diff before sending it to the agent. If any fragment is unavailable or changed, the whole question stops.
 
-If Substrate generated the review view, private questions require a verified private launcher for the same project. Each question uses your own bound Codex OAuth credential or API key in a separate Actor. You can ask about the entire review or attach selected excerpts. When follow-ups are available, the composer links to the submitted question. Click **追问** to follow up on a previous answer or × to detach. Click **停止** to interrupt an answer. Enter new instructions and choose **引导** to stop the active answer before submitting the follow-up. If the answer has already finished, check it before retrying.
+If Substrate generated the review view, private questions require a verified private launcher for the same project. Each question uses your own bound Codex OAuth credential or API key. If this route is unavailable, the console cannot send your question through Docker or a public MR comment.
 
-Where supported, paste PNG, JPEG or WebP images into the composer. Check the previews before sending. You can include up to four images, each up to 1 MiB and 2 MiB total. History shows the image count only. Paste the images again to include them in a follow-up. If this route is unavailable, the console cannot send your question through Docker or a public MR comment.
+Ask about the review or attach selected excerpts. Without a selection, the agent receives the review title, summary and a sample of the pinned diff. Each file contributes up to its first 4,096 UTF-16 code units, with a 40 KiB total budget for file excerpts. Large diffs may be omitted. Attach specific code if you need it checked.
+
+For a Substrate question, its owner can stop pending or running work and follow up on a completed or stopped question. Without a new selection, the follow-up reuses the previous selection. To redirect the agent, stop the current question and submit a follow-up with new instructions. The new turn uses its own Actor.
+
+Click **追问** to follow up on a previous answer or × to detach. Click **停止** to interrupt an answer. Type new instructions and click the arrow or press Enter to redirect. If the answer has already finished, check it before retrying.
+
+Where supported, paste PNG, JPEG or WebP images into the composer. Click a thumbnail to preview or × to remove it. Include up to four images, each up to 1 MiB and 2 MiB total. History shows the image count only. Paste the images again to include them in a follow-up.
 
 Docker can use a Codex API key you own and have bound to the project, with a configured Codex model.
 
