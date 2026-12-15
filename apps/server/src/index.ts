@@ -466,6 +466,13 @@ privateReviewQuestions.register?.(app);
 if (config.substrateActorJwtIssuer && reviewIntake) {
   const { substrateActorVerifier } = await import("./runtime/substrate/review-intake.ts");
   reviewIntake.register(app);
+  if (substrateRuntime?.checkoutProjects.length) {
+    const { registerReviewCheckoutIntake } = await import("./runtime/substrate/review-checkout-intake.ts");
+    const { SubstrateReviewReceipts } = await import("./runtime/substrate/review-receipt.ts");
+    registerReviewCheckoutIntake(app, { projects: substrateRuntime.checkoutProjects,
+      verify: substrateActorVerifier(config.substrateActorJwtIssuer), receipts: new SubstrateReviewReceipts(prisma),
+      gitlab: gitlabClient, gitlabOrigin: new URL(config.gitlabUrl).origin, tasks: store, workspace: workspaceProvider });
+  }
   if (substrateRuntime?.scanReceipts) {
     const { registerSubstrateDependencyScanIntake } = await import("./runtime/substrate/dependency-scan-intake.ts");
     registerSubstrateDependencyScanIntake(app, substrateRuntime.scanReceipts, config.substrateActorJwtIssuer);

@@ -21,7 +21,8 @@ async function checkout(input) {
   const { runId, targetSha, baseSha, targetBranch, repositoryUrl } = input;
   const skillsDigest = input.skillPackages === undefined ? undefined
     : createHash("sha256").update(JSON.stringify(input.skillPackages)).digest("hex");
-  const identity = { runId, targetSha, baseSha, skillsDigest };
+  const bounded = process.argv[2] === "--checkout-pack-v1";
+  const identity = { runId, targetSha, baseSha, skillsDigest, ...(bounded && { checkoutPack: 1 }) };
   await mkdir(workspace, { recursive: true });
   await mkdir(dirname(checkoutReceipt), { recursive: true, mode: 0o700 });
   const saved = await readSmall(checkoutReceipt, 8192).then(JSON.parse).catch(error => {
@@ -34,10 +35,15 @@ async function checkout(input) {
     const targetRef = `refs/remotes/origin/${targetBranch}`;
     await git(["check-ref-format", targetRef]);
     await git(["init", "--quiet"]);
-    await git(["remote", "add", "origin", repositoryUrl]);
-    await git(["-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "http.followRedirects=false",
-      "-c", "credential.helper=", "-c", "http.extraHeader=Authorization: Bearer substrate-egress-placeholder",
-      "fetch", "--no-tags", "--", repositoryUrl, targetSha, ...(input.outputKind === "rebase" ? [baseSha] : [])]);
+    if (bounded) {
+      await (await import("./checkout-pack.mjs")).importReviewPack(input, workspace, signal);
+      await git(["fsck", "--connectivity-only", "--no-dangling", targetSha]);
+    } else {
+      await git(["remote", "add", "origin", repositoryUrl]);
+      await git(["-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "http.followRedirects=false",
+        "-c", "credential.helper=", "-c", "http.extraHeader=Authorization: Bearer substrate-egress-placeholder",
+        "fetch", "--no-tags", "--", repositoryUrl, targetSha, ...(input.outputKind === "rebase" ? [baseSha] : [])]);
+    }
     if (input.outputKind === "rebase") await git(["merge-base", baseSha, targetSha]);
     else await git(["merge-base", "--is-ancestor", baseSha, targetSha]);
     await git(["checkout", "--quiet", "--detach", targetSha]);

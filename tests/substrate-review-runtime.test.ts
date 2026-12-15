@@ -5,7 +5,7 @@ import Fastify from "fastify";
 import { describe, expect, it, vi } from "vitest";
 import type { Task } from "../packages/shared/src/index.ts";
 import { parseSubstrateDeploymentConfig, readSubstrateSessionRouter, reviewEgressSettings, type InFlightCodexApproval } from "../apps/server/src/runtime/substrate/review-config.ts";
-import { dependencyScanActorPlan, loadSubstrateRuntime, reviewActorPlan, viewDiffActorPlan } from "../apps/server/src/runtime/substrate/review-runtime.ts";
+import { packCheckoutProject, dependencyScanActorPlan, loadSubstrateRuntime, reviewActorPlan, viewDiffActorPlan } from "../apps/server/src/runtime/substrate/review-runtime.ts";
 import { SubstrateActorService } from "../apps/server/src/runtime/substrate/actor-service.ts";
 import type { ActorRun, ActorRunStore } from "../apps/server/src/runtime/substrate/actor-run-store.ts";
 import { SubstrateReviewDispatcher } from "../apps/server/src/runtime/substrate/review-dispatch.ts";
@@ -306,6 +306,42 @@ describe("Substrate review runtime composition", () => {
     expect(rules[2]?.https?.effects?.replaceHeaders[0]?.credentialUri).toBe(review.model.credentialUri);
     expect(() => reviewEgressSettings(review, review.reviewOrigin)).toThrow("distinct");
     expect(() => reviewEgressSettings({ ...review, gitlabCredentialUri: "synthetic-raw-value" }, gitlab)).toThrow("secret reference");
+  });
+
+  it("admits only intake-bound pack checkout templates with no GitLab egress", async () => {
+    const primary = { ...review, model: { provider: "codex-native-oauth" as const } };
+    const secondary = { ...primary, project: { id: 19, pathWithNamespace: "example/another" },
+      checkoutSource: "review-pack-v1", gitlabCredentialUri: undefined,
+      skillCheckoutImage: pin("checkout", "d"),
+      playwright: { image: pin("browser", "e"), codexImage: pin("browser-agent", "f"), previewOrigin: "http://127.0.0.1:4173" } };
+    const parse = (extra: object) => parseSubstrateDeploymentConfig({ ...cleanup, review: primary,
+      additionalReviews: [{ ...secondary, ...extra }] }).additionalReviews![0]!;
+    for (const bad of [{ gitlabCredentialUri: primary.gitlabCredentialUri }, { checkoutSource: undefined },
+      { indexImage: pin("index", "8"), allowUpdatedReview: true },
+      { playwright: { ...secondary.playwright, previewOrigin: "https://other.invalid" } }]) {
+      expect(() => parse(bad)).toThrow();
+    }
+    const row = parse({});
+    const control = { getActorTemplate: vi.fn(async () => undefined),
+      createActorTemplate: vi.fn(async (template: SubstrateActorTemplateSpec) => ({
+        ...template, metadata: { ...template.metadata, uid: "85f6e8ef-c2a2-4cd2-b64b-460e809c5eaf", version: "1" },
+      })) };
+    const runtime = reviewActorPlan(control, cleanup.atespace, row, "https://gitlab.example.invalid");
+    for (const substrateVisualVerification of ["off", "enabled"]) {
+      const task = { agent: "codex", trigger: "MR_ASSIGNED_REVIEW", project: row.project,
+        payload: { substrateVisualVerification, providerResolved: {
+          actual: "custom", gateway: "codex-native-oauth", credentialId: "synthetic", model: "fixture",
+        } } } as Task;
+      const plan = await runtime.plan(task, undefined, new AbortController().signal);
+      expect(plan.templateVersion).toBe(packCheckoutProject(cleanup.atespace, row)?.templateVersion(task));
+      const created = control.createActorTemplate.mock.calls.at(-1)![0];
+      expect(created.containers.find(c => c.name === "gitlab-checkout")).toMatchObject({
+        image: row.skillCheckoutImage, command: ["node", "/opt/review/checkout.mjs"], args: ["--checkout-pack-v1"],
+      });
+      expect(plan.rules).toHaveLength(1);
+      expect(plan.rules[0]).toMatchObject({ https: { hostnames: ["review.example.invalid"] } });
+      expect(JSON.stringify(plan.rules)).not.toContain("credentialUri");
+    }
   });
 
   it("keeps the Browser image and preview route scoped to Codex MR reviews", async () => {

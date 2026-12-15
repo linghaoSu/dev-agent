@@ -86,7 +86,11 @@ http {
   }
   assert.equal(denied?.status, 401);
   const headers = { authorization };
-  for (const [url, method] of [[discovery, "GET"], [run + "/input", "GET"], [run + "/manager-key", "PUT"], [run + "/result", "PUT"],
+  const checkout = run + "/checkout.pack";
+  assert.equal((await call(checkout)).status, 401);
+  assert.equal((await call(checkout, { method: "POST", headers })).status, 404);
+  assert.equal((await call(checkout, { method: "HEAD", headers })).status, 404);
+  for (const [url, method] of [[checkout, "GET"], [discovery, "GET"], [run + "/input", "GET"], [run + "/manager-key", "PUT"], [run + "/result", "PUT"],
     [sessionBoot, "POST"], [sessionCheckout, "GET"], [indexInput, "GET"], [indexResult, "PUT"], [claude + "/count_tokens", "POST"]]) {
     assert.equal((await call(url, { method, headers })).status, 204);
     assert.deepEqual(received.at(-1), { url, method, authorization, bodyBytes: 0 });

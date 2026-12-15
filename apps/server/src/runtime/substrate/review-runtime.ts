@@ -95,6 +95,21 @@ function viewHoverActorPlan(control: Control, atespace: string, options: Substra
   };
 }
 
+export function packCheckoutProject(atespace: string, review: SubstrateReviewOptions) {
+  if (review.checkoutSource !== "review-pack-v1") return;
+  return { ...review.project, templateVersion(task: Task) {
+    const saved = providerResolvedFromTask(task);
+    if (saved?.gateway !== "codex-native-oauth" || !saved.model || !saved.credentialId) return;
+    const playwright = (task.payload as Record<string, unknown>).substrateVisualVerification === "enabled"
+      ? review.playwright : undefined;
+    return buildReviewActorTemplate({ ...review, atespace, playwright, skillStore: Boolean(review.skillCheckoutImage),
+      images: { ...review.images, codex: playwright?.codexImage ?? review.images.codex,
+        checkout: review.skillCheckoutImage ?? review.images.checkout },
+      modelGateway: { model: saved.model, effort: saved.modelEffort },
+    }).templateVersion;
+  } };
+}
+
 export function reviewActorPlan(control: Control, atespace: string, review: SubstrateReviewOptions,
   gitlabBaseUrl: string, park?: (scope: string, head: string, signal: AbortSignal) => Promise<void>,
   readContinuation?: () => Promise<InFlightCodexApproval | undefined>, consumer?: ReviewStoreConsumer) {
@@ -310,7 +325,7 @@ export async function loadSubstrateRuntime(input: {
       ? new SubstrateReviewIndexReceipts(input.db, new URL(input.gitlabBaseUrl).origin) : undefined;
     const primary = review;
     const makeDispatcher = (review: SubstrateReviewOptions, additional: SubstrateReviewDispatcher[] = []) => {
-      const index = review?.allowUpdatedReview && review.indexImage ? buildReadOnlyActorTemplate({
+      const index = review?.allowUpdatedReview && review.gitlabCredentialUri && review.indexImage ? buildReadOnlyActorTemplate({
         atespace, image: review.indexImage, workerSelector: review.workerSelector, resources: review.resources,
         scanOrigin: review.reviewOrigin, repositoryOrigin: new URL(input.gitlabBaseUrl).origin,
         gitlabReadCredentialUri: review.gitlabCredentialUri,
@@ -426,6 +441,7 @@ export async function loadSubstrateRuntime(input: {
     reaper.watchSeals();
     return {
       dispatcher,
+      checkoutProjects: additionalReviews.flatMap(row => packCheckoutProject(atespace, row) ?? []),
       previewReviews: [review, ...additionalReviews].flatMap(row =>
         row?.model.provider === "codex-native-oauth" && row.playwright &&
           new URL(row.playwright.previewOrigin).origin === "http://127.0.0.1:4173"

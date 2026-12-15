@@ -64,8 +64,13 @@ const additionalReviewsSchema = z.array(reviewOptions.pick({
   skillCheckoutImage: true, allowUpdatedReview: true, indexImage: true,
 }).extend({
   model: z.object({ provider: z.literal("codex-native-oauth") }).strict(),
+  gitlabCredentialUri: z.string().optional(),
+  checkoutSource: z.literal("review-pack-v1").optional(),
   playwright: reviewOptions.shape.playwright.unwrap().omit({ preparedVueStore: true }).optional(),
-}).strict()).max(64);
+}).strict().refine(route => route.checkoutSource
+  ? route.gitlabCredentialUri === undefined && !route.allowUpdatedReview && !route.indexImage
+    && (!route.playwright || route.playwright.previewOrigin === "http://127.0.0.1:4173")
+  : Boolean(route.gitlabCredentialUri), "Pack checkout excludes GitLab credentials, indexes and external previews")).max(64);
 
 const absoluteFile = z.string().refine(path => isAbsolute(path) && !/[\0\r\n]/.test(path));
 const sessionOptions = z.object({
@@ -108,7 +113,10 @@ export async function readSubstrateSessionRouter(settings: SubstrateSessionOptio
   }
 }
 
-export type SubstrateReviewOptions = z.infer<typeof reviewOptions>;
+export type SubstrateReviewOptions = Omit<z.infer<typeof reviewOptions>, "gitlabCredentialUri"> & {
+  gitlabCredentialUri?: string;
+  checkoutSource?: "review-pack-v1";
+};
 
 const dependencyScanOptions = reviewOptions.pick({ project: true, workerSelector: true, resources: true }).extend({
   scanOrigin: z.string(),
@@ -164,16 +172,17 @@ export function parseSubstrateDeploymentConfig(value: unknown) {
   if (routes.length) {
     if (selectedReview?.model.provider !== "codex-native-oauth") throw new Error("Additional reviews require an OAuth deployment");
     const all = [selectedReview, ...routes];
+    const refs = all.flatMap(row => row.gitlabCredentialUri ? [row.gitlabCredentialUri] : []);
     const paths = all.map(row => row.project.pathWithNamespace.toLowerCase());
     if (new Set(all.map(row => row.project.id)).size !== all.length || new Set(paths).size !== all.length ||
-        new Set(all.map(row => row.gitlabCredentialUri)).size !== all.length ||
+        new Set(refs).size !== refs.length ||
         all.some(row => !Number.isSafeInteger(row.project.id) || row.project.pathWithNamespace.split("/").some(p => p === "." || p === "..")) ||
         routes.some(row => row.reviewOrigin !== selectedReview.reviewOrigin || (row.allowUpdatedReview && !row.indexImage))) {
       throw new Error("Additional reviews require distinct projects, paths and read credentials on the configured intake");
     }
     for (const raw of [dependencyScan, viewDiff, viewHover]) {
       if (!raw || typeof raw !== "object" || !("gitlabReadCredentialUri" in raw)) continue;
-      if (routes.some(row => row.gitlabCredentialUri === raw.gitlabReadCredentialUri)) {
+      if (routes.some(row => row.gitlabCredentialUri && row.gitlabCredentialUri === raw.gitlabReadCredentialUri)) {
         throw new Error("Additional reviews need dedicated GitLab read credentials");
       }
     }
@@ -243,10 +252,15 @@ export function reviewEgressSettings(settings: SubstrateReviewOptions, gitlabBas
       effects: { replaceHeaders: [{ header: "Authorization", prefix, ...source }] },
     },
   });
-  const rules = [
-    authorizationRule(intake, jwt),
-    authorizationRule(gitlab, credential(settings.gitlabCredentialUri), "Basic "),
-  ];
+  const rules = [authorizationRule(intake, jwt)];
+  if (settings.checkoutSource) {
+    if (settings.gitlabCredentialUri !== undefined || model || gitlab.hostname === intake.hostname ||
+      (settings.playwright && settings.playwright.previewOrigin !== "http://127.0.0.1:4173")) {
+      throw new Error("Pack checkout only permits review intake egress");
+    }
+    return { reviewOrigin: intake.origin, gitlabOrigin: gitlab.origin, rules };
+  }
+  rules.push(authorizationRule(gitlab, credential(settings.gitlabCredentialUri ?? ""), "Basic "));
   if (model && settings.model.provider === "openai-api-key-fixture") rules.push(authorizationRule(model, credential(settings.model.credentialUri)));
   if (settings.playwright) {
     const preview = playwrightPreviewOrigin(settings.playwright.previewOrigin);
