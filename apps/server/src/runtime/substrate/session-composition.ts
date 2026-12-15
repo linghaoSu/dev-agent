@@ -85,5 +85,5 @@ export async function createNativeSessionComposition(config: CompositionInput) {
       },
     });
   }
-  return { sessions, register, issuer };
+  return { sessions, register, issuer, readEndpoint: router.readEndpoint };
 }

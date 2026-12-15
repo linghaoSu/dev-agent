@@ -120,6 +120,11 @@ describe("Substrate review runtime composition", () => {
       capabilityKeyFile: "/run/secrets/session-key", images: { session: pin("session", "d"), checkout: pin("checkout", "b") },
     };
     expect(parseSubstrateDeploymentConfig({ ...cleanup, review: oauth, session }).session).toEqual(session);
+    const plannotator = { image: pin("dev-agent-substrate-plannotator", "e") };
+    expect(parseSubstrateDeploymentConfig({ ...cleanup, review: { ...oauth, plannotator }, session }).review?.plannotator)
+      .toEqual(plannotator);
+    expect(() => parseSubstrateDeploymentConfig({ ...cleanup, review: { ...oauth, plannotator } })).toThrow("Session router");
+    expect(() => parseSubstrateDeploymentConfig({ ...cleanup, review: { ...oauth, plannotator: { image: pin("wrong", "e") } }, session })).toThrow();
     const turnSelection = { sessionImage: session.images.session };
     const checked = { ...oauth, privateQuestion: { codexImage: oauth.images.codex } };
     const parseSelection = (selection: unknown, review = checked) =>
@@ -197,6 +202,7 @@ describe("Substrate review runtime composition", () => {
       const disabled = await load({ ...cleanup, review: oauth });
       try {
         expect(disabled.interactive).toBeUndefined();
+        expect(disabled.planActors).toBeUndefined();
         expect(disabled.reviewIndexReceipts).toBeDefined();
       } finally { await disabled.close(); }
       await Promise.all([writeFile(ca, "synthetic-ca"), writeFile(cert, "synthetic-cert"),
@@ -210,6 +216,13 @@ describe("Substrate review runtime composition", () => {
         expect((await app.inject({ method: "POST", url: "/internal/substrate/session/bootstrap" })).statusCode).toBe(401);
         expect((await app.inject({ url: "/internal/substrate/session/checkout" })).statusCode).toBe(401);
       } finally { await configured.close(); }
+      const editors = await load({ ...cleanup, review: { ...oauth,
+        plannotator: { image: pin("dev-agent-substrate-plannotator", "f") } }, session });
+      try {
+        expect(editors.planActors?.project).toEqual(review.project);
+        expect(await editors.planActors?.get({ projectId: review.project.id, gitlabUserId: 13,
+          artifactId: "bf188bf6-d682-4c19-9400-0e917053a683", planHash: "0".repeat(64) })).toBeUndefined();
+      } finally { await editors.close(); }
       const verified = { ...oauth, privateQuestion: { codexImage: oauth.images.codex } };
       const proof = { ...session, turnSelection: { sessionImage: session.images.session } };
       for (const [settings, enabled] of [[proof, false], [session, true], [proof, true]] as const) {
