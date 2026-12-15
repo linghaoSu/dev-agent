@@ -51,7 +51,7 @@ export function plannotatorChannel(endpoint: SessionActorEndpoint, binding: Bind
   const capability = randomBytes(32).toString("base64url");
   const agent = new Agent({ ...endpoint.tls, minVersion: "TLSv1.2", rejectUnauthorized: true, maxSockets: 4, keepAlive: true });
 
-  function call(operation: "open" | "request" | "stop", extra: object, signal: AbortSignal): Promise<PlanActorResponse> {
+  function call(operation: "open" | "request" | "stop", extra: object, signal: AbortSignal, responseLimit = 0): Promise<PlanActorResponse> {
     signal.throwIfAborted();
     const packet = JSON.stringify({ actorUid, artifactId, planHash, ...extra });
     return new Promise((resolve, reject) => {
@@ -80,7 +80,7 @@ export function plannotatorChannel(endpoint: SessionActorEndpoint, binding: Bind
         let length = 0;
         res.on("data", (chunk: Buffer) => {
           length += chunk.length;
-          if (length > 16 * MiB) { fail(); res.destroy(); }
+          if (length > responseLimit) { fail(); res.destroy(); }
           else chunks.push(chunk);
         }).on("end", () => {
           if (!res.complete) return fail();
@@ -112,9 +112,9 @@ export function plannotatorChannel(endpoint: SessionActorEndpoint, binding: Bind
         throw new Error("Invalid Plannotator operation");
       }
       const timeout = AbortSignal.timeout(15_000);
-      const result = await call("request", { method, path, body }, signal ? AbortSignal.any([signal, timeout]) : timeout);
-      if (method === "HEAD" && result.body.length) throw new Error("Invalid Plannotator response");
-      return result;
+      // The pinned CLI embeds its assets into the entry HTML (over 20 MiB).
+      const limit = method === "HEAD" ? 0 : method === "GET" && path === "/" ? 32 * MiB : 7 * MiB;
+      return call("request", { method, path, body }, signal ? AbortSignal.any([signal, timeout]) : timeout, limit);
     },
     async stop() { await call("stop", {}, AbortSignal.timeout(2500)); },
     close() { agent.destroy(); },

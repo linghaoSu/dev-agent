@@ -79,7 +79,7 @@ it.each(["x-ci-agent-actor-uid", "x-ci-agent-artifact-id", "x-ci-agent-plan-hash
 });
 
 it("blocks path confusion, changed plans and oversized content without replaying decisions", async () => {
-  const { channel } = fixture([503, 200], undefined, 16 * 1024 * 1024 + 1);
+  const { channel } = fixture([503, 200], undefined, 7 * 1024 * 1024 + 1);
   await expect(channel.open(markdown + "!", AbortSignal.timeout(5000))).rejects.toThrow();
   await expect(channel.open("a".repeat(1048577), AbortSignal.timeout(5000))).rejects.toThrow();
   for (const path of ["/api/approve", "/api/plan?file=x", "//outside", "/api/file"]) {
@@ -92,4 +92,15 @@ it("blocks path confusion, changed plans and oversized content without replaying
   expect(https).toHaveBeenCalledTimes(1);
   await expect(channel.request({ method: "GET", path: "/api/plan" })).rejects.toThrow();
   channel.close();
+});
+
+it("accepts the embedded CLI page only on root GET and limits it to 32 MiB", async () => {
+  const { channel } = fixture([200, 200, 200],  undefined, 21_035_099);
+  expect((await channel.request({ method: "GET", path: "/" })).body.length).toBe(21_035_099);
+  await expect(channel.request({ method: "HEAD", path: "/" })).rejects.toThrow();
+  await expect(channel.request({ method: "GET", path: "/api/plan" })).rejects.toThrow();
+  channel.close();
+  const huge = fixture([200], undefined, 32 * 1024 * 1024 + 1);
+  await expect(huge.channel.request({ method: "GET", path: "/" })).rejects.toThrow();
+  huge.channel.close();
 });
