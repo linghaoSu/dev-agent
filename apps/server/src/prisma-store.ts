@@ -153,6 +153,9 @@ import {
   type CreateSessionContext,
   type CreateTaskResult,
   type CreateTaskInput,
+  type PendingPlanVersion,
+  type PlanRevisionTaskInput,
+  matchesPendingPlanVersion,
   type FinalizeMergeRequestReviewTaskInput,
   type FinalizeMergeRequestReviewTaskResult,
   type GetLatestContextClearMarkerInput,
@@ -1050,6 +1053,28 @@ export class PrismaTaskStore implements TaskStore {
     return this.withSerializableRetry(async () =>
       this.prisma.$transaction(async (tx) => {
         return this.findOrCreateTask(tx, input, dedupeKey);
+      }, { isolationLevel: "Serializable" }),
+    );
+  }
+
+  async tryCreatePlanRevisionTask(input: PlanRevisionTaskInput, expected: PendingPlanVersion): Promise<CreateTaskResult | undefined> {
+    const dedupeKey = makeTaskDedupeKey(input);
+    return this.withSerializableRetry(() =>
+      this.prisma.$transaction(async (tx) => {
+        const latest = input.trigger === "ISSUE_PLAN_REVISED"
+          ? await tx.issuePlanArtifact.findFirst({
+              where: { projectId: input.project.id, issueIid: input.issue.iid, approvalStatus: { not: "SUPERSEDED" } },
+              orderBy: { createdAt: "desc" },
+            })
+          : await tx.mergeRequestPlanArtifact.findFirst({
+              where: { projectId: input.project.id, mergeRequestIid: input.mergeRequest.iid,
+                headSha: input.headSha, generation: input.generation, approvalStatus: { not: "SUPERSEDED" } },
+              orderBy: { createdAt: "desc" },
+            });
+        if (!matchesPendingPlanVersion(latest, expected)) return undefined;
+        const active = await tx.task.findFirst({ where: activePlanAsideFrom(latest) });
+        if (active) return { task: taskFromRow(active), created: false, conflict: true };
+        return this.findOrCreateTask(tx, { ...input, dedupeAcrossStatuses: true }, dedupeKey);
       }, { isolationLevel: "Serializable" }),
     );
   }
@@ -4151,6 +4176,10 @@ export class PrismaTaskStore implements TaskStore {
         if (latest?.id !== current.id || current.approvalStatus === "SUPERSEDED") {
           return { status: "stale", artifact: issuePlanArtifactFromRow(current) };
         }
+        if (input.expectedPendingPlan && (!matchesPendingPlanVersion(current, input.expectedPendingPlan) ||
+            await tx.task.findFirst({ where: activePlanAsideFrom(current), select: { id: true } }))) {
+          return { status: "stale", artifact: issuePlanArtifactFromRow(current) };
+        }
         if (current.implementationTaskId || current.approvalStatus === "APPROVED") {
           return { status: "duplicate", artifact: issuePlanArtifactFromRow(current) };
         }
@@ -4365,6 +4394,10 @@ export class PrismaTaskStore implements TaskStore {
           (input.expectedHeadSha !== undefined && input.expectedHeadSha !== current.headSha) ||
           (input.expectedGeneration !== undefined && input.expectedGeneration !== current.generation)
         ) {
+          return { status: "stale", artifact: mergeRequestPlanArtifactFromRow(current) };
+        }
+        if (input.expectedPendingPlan && (!matchesPendingPlanVersion(current, input.expectedPendingPlan) ||
+            await tx.task.findFirst({ where: activePlanAsideFrom(current), select: { id: true } }))) {
           return { status: "stale", artifact: mergeRequestPlanArtifactFromRow(current) };
         }
         if (current.implementationTaskId || current.approvalStatus === "APPROVED") {
@@ -6803,6 +6836,22 @@ async function createTaskRow(
   }
   // A dependency scan without a batch id is the batch itself (`scan:<own id>`).
   return tx.task.update({ where: { id: row.id }, data: { groupKey: taskGroupKey({ id: row.id, project: { id: row.projectId }, trigger: row.trigger, payload: row.payloadJson }) } });
+}
+
+function activePlanAsideFrom(artifact: PrismaIssuePlanArtifactModel | PrismaMergeRequestPlanArtifactModel): Prisma.TaskWhereInput {
+  return {
+    id: { not: artifact.taskId },
+    projectId: artifact.projectId,
+    status: { in: ["PENDING", "RUNNING"] },
+    ...("mergeRequestIid" in artifact ? {
+      mergeRequestIid: artifact.mergeRequestIid, headSha: artifact.headSha,
+      ...taskGenerationWhere(artifact.generation),
+      trigger: { in: ["MR_FIX_PLAN", "MR_FIX_PLAN_REVISED"] },
+    } : {
+      issueIid: artifact.issueIid,
+      trigger: { in: ["ISSUE_ASSIGNED_PLAN", "ISSUE_PLAN_REVISED"] },
+    }),
+  };
 }
 
 function taskCreateData(input: CreateTaskInput, dedupeKey: string): Prisma.TaskUncheckedCreateInput {

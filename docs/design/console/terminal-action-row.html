@@ -1,0 +1,139 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Dev Agent · 任务 · 终端操作行</title><style>
+/* ============================================================
+   Dev Agent design tokens
+
+   Layer 1 defines the theme primitives:
+   surfaces, lines, text ramp, accent and status hues.
+   Layer 2 (semantic aliases) maps the primitives onto the names the
+   component rules below already speak, so there is exactly one place
+   to retune a colour.
+   ============================================================ */
+:root {
+  /* -- layer 1: primitives (dark is the default theme) -- */
+  --bg: #0d0e12;
+  --bg-side: #0a0b0e;
+  --bg-raise: #111218;
+  --panel: #16171d;
+  --panel-hi: #1b1d24;
+  --panel-grad: linear-gradient(180deg, #191b22, #15161c);
+  --line: #23252d;
+  --line-hi: #2f323c;
+  --t1: #e8eaee;
+  --t2: #9ba1ad;
+  --t3: #7d8290;
+  --ac: #7c88dd;
+  --ac-strong: #8f9af0;
+  --sb-thumb: #31343e;
+  --sb-hover: #424652;
+  --ac-bg: rgba(124, 136, 221, 0.13);
+  --ac-line: rgba(124, 136, 221, 0.4);
+  --ok: #5cb894;
+  --ok-soft: rgba(92, 184, 148, 0.11);
+  --warn: #d2a24c;
+  --warn-soft: rgba(210, 162, 76, 0.11);
+  --err: #d97a7a;
+  --err-soft: rgba(217, 122, 122, 0.11);
+  --mut: #8b909c;
+  --mut-soft: rgba(139, 144, 156, 0.1);
+  --sh: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --sh-lg: 0 4px 24px rgba(0, 0, 0, 0.3);
+  --tty-bg: #101116;
+  --tty-line: #22242c;
+  --seg-active: #262933;
+  --seg-active-shadow: 0 1px 3px rgba(0, 0, 0, 0.3), inset 0 0 0 1px var(--line-hi);
+  --mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+  --body-font: system-ui, "Inter", "PingFang SC", "Microsoft YaHei", sans-serif;
+
+  /* -- layer 2: semantic aliases consumed by the component rules -- */
+  --surface: var(--panel);
+  --surface-2: var(--bg-raise);
+  --surface-3: var(--panel-hi);
+  --surface-muted: var(--panel-hi);
+  --border: var(--line);
+  --border-strong: var(--line-hi);
+  --text: var(--t1);
+  --text-muted: var(--t2);
+  --text-faint: var(--t3);
+  --accent: var(--ac);
+  --accent-strong: var(--ac-strong);
+  --accent-contrast: #ffffff;
+  --accent-soft: var(--ac-bg);
+  --accent-border: var(--ac-line);
+  --sidebar-bg: var(--bg-side);
+  --sidebar-surface: transparent;
+  --sidebar-hover: var(--panel-hi);
+  --sidebar-border: var(--line);
+  --sidebar-text: var(--t2);
+  --sidebar-text-strong: var(--t1);
+  --ok-fg: var(--ok);
+  --ok-bg: var(--ok-soft);
+  --warn-fg: var(--warn);
+  --warn-bg: var(--warn-soft);
+  --danger-fg: var(--err);
+  --danger-bg: var(--err-soft);
+  --neutral-fg: var(--t2);
+  --neutral-bg: var(--mut-soft);
+  --code-bg: var(--tty-bg);
+  --code-fg: #c2c7d2;
+  --shadow-sm: var(--sh);
+  --shadow-md: var(--sh-lg);
+  --radius: 12px;
+  --radius-sm: 8px;
+  --radius-pill: 999px;
+  color-scheme: dark;
+}
+
+:root[data-theme="light"] {
+  --bg: #f7f7f8;
+  --bg-side: #f2f2f4;
+  --bg-raise: #fbfbfc;
+  --panel: #ffffff;
+  --panel-hi: #f5f5f7;
+  --panel-grad: linear-gradient(180deg, #ffffff, #fcfcfd);
+  --line: #e5e6e9;
+  --line-hi: #d4d6db;
+  --t1: #25272d;
+  --t2: #5a5e68;
+  --t3: #6d717b;
+  --ac: #5e6ad2;
+  --ac-strong: #4f5bc4;
+  --sb-thumb: #d0d2d8;
+  --sb-hover: #b4b7c0;
+  --ac-bg: rgba(94, 106, 210, 0.1);
+  --ac-line: rgba(94, 106, 210, 0.35);
+  --ok: #1d8a63;
+  --ok-soft: rgba(29, 138, 99, 0.09);
+  --warn: #966a12;
+  --warn-soft: rgba(150, 106, 18, 0.09);
+  --err: #c04f4f;
+  --err-soft: rgba(192, 79, 79, 0.08);
+  --mut: #666b76;
+  --mut-soft: rgba(102, 107, 118, 0.08);
+  --sh: 0 1px 2px rgba(30, 32, 40, 0.06);
+  --sh-lg: 0 6px 24px rgba(30, 32, 40, 0.08);
+  --tty-bg: #15161b;
+  --tty-line: #2a2c34;
+  --seg-active: #ffffff;
+  --seg-active-shadow: 0 1px 3px rgba(30, 32, 40, 0.12), inset 0 0 0 1px var(--line-hi);
+  color-scheme: light;
+}
+*{box-sizing:border-box}body{font:14px/1.65 var(--body-font);background:var(--bg);color:var(--t1);margin:0}main{display:grid;grid-template-columns:180px minmax(350px,38%) 1fr;min-height:100vh}nav,aside,section{border-right:1px solid var(--line-hi)}nav{background:var(--bg-side);padding:18px}aside{background:var(--bg-raise)}section{background:var(--panel)}header,footer{padding:12px 22px;border-bottom:1px solid var(--line-hi);color:var(--t2)}article{padding:20px}p,div{padding:10px;border-bottom:1px solid var(--line);margin:0}p{padding:15px 22px}em{font-style:normal;color:var(--ok);background:var(--ok-soft);border-radius:20px;padding:5px 12px}small{color:var(--t2)}b{color:var(--ac-strong);border-bottom:2px solid;padding-bottom:11px}h2{margin:6px 0}button{background:var(--panel-hi);color:var(--t1);padding:7px 13px;border:1px solid var(--line-hi);border-radius:6px;font:inherit;white-space:nowrap}button.primary{background:var(--ac);color:var(--bg-side)}button:disabled{color:var(--t2)}.active{background:var(--ac-bg);box-shadow:inset 2px 0 var(--ac)}.actions{display:flex;gap:9px;flex-wrap:wrap;margin:12px 0 16px}.screen{background:var(--tty-bg);color:#dce3eb;border-radius:10px}.screen header{color:#bcc1cd;font-size:13px;display:flex;gap:26px}pre{font:13px/1.86 var(--mono);padding:20px;height:45vh;margin:0}i{font-style:normal;color:#88d8b9}footer{border:0;font-size:12px}
+</style>
+<main>
+<nav><strong>❯_　CI Agent</strong><br><small>GitLab 机器人</small><hr><div class="active">任务</div><div>项目</div><div>用量</div><div>技能包</div><div>更多</div><br><small>最近项目</small><div>demo-shop</div><div>catalog</div></nav>
+<aside><header>任务队列　<small>5 个对象 · 8 次运行</small></header><p>星标项目　　全部项目</p><p>全部　　运行中　　认证阻塞　　失败　　完成</p>
+<p>修复优惠券生效日期<br><small>demo-shop · Issue #9</small></p><p>补充包装费说明<br><small>catalog · MR !21</small></p><p class="active">核对订单中重复退款的处理<br><small>demo-shop · MR !18</small></p><p>　└　评审　　审查视图　　依赖预热</p><p>完善库存查询<br><small>demo-shop · MR !17</small></p><p>文案调整<br><small>demo-shop · MR !16</small></p></aside>
+<section><header>demo-shop　›　MR !18 <button style="float:right" onclick="document.documentElement.dataset.theme=document.documentElement.dataset.theme==='light'?'dark':'light'">切换深浅色</button></header>
+<article><h2>核对订单中重复退款的处理</h2><small>Agent　Codex　　　状态　已完成　　　触发者　@demo</small></article>
+<header>概览　　运行过程　　<b>终端</b>　　技能　　溯源　　录制</header>
+<article><em>▣ 会话已开启 · @demo</em>　<small>会话最晚于 2027/01/08 14:30:00 到期。GitLab 登录凭证可能更早到期。</small>
+<div class="actions"><button class="primary">重新连接</button><button>生成 CLI / iTerm 令牌</button><button>关闭会话</button></div>
+<section class="screen"><header><span>使用当前 GitLab 登录连接</span><span>终端已连接，请按屏幕提示操作。</span></header><pre>› 订单退款的入口在哪里？
+
+<i>•</i> 在 src/refund.ts 的 refundOrder 函数中。
+  这里会先检查订单的退款状态。
+
+  ───────────────────────────────────
+› <span style="color:#9ba1ad">继续提问</span>
+  ───────────────────────────────────
+  <i>Codex  ·  /workspace</i></pre></section></article><footer>桌面设计稿 · 仅主题可切换 · 全部为合成示意</footer></section></main></html>
