@@ -1,6 +1,7 @@
-import type { ReviewViewCommentAnchor } from "@ci-agent/shared";
+import { hunkLines, type ReviewViewCommentAnchor } from "@ci-agent/shared";
 
-import type { ReviewViewAskSelection } from "../../ports/review-view-question.ts";
+import { fragmentReader, maxFragments } from "../../review-question-fragment.ts";
+import type { ReviewViewAskSelection, ReviewViewFragment } from "../../ports/review-view-question.ts";
 import type { ReviewViewRecord } from "../../store.ts";
 import { anchorToPosition } from "./anchor.ts";
 
@@ -41,3 +42,31 @@ export function reviewViewAskSelection(view: ReviewViewRecord, input: SelectionR
 }
 
 export type { ReviewViewAskSelection } from "../../ports/review-view-question.ts";
+
+interface MultiRequest {
+  baseSha: string;
+  headSha: string;
+  selections: Pick<ReviewViewFragment, "fileId" | "anchor" | "startColumn" | "endColumn">[];
+}
+
+export function reviewViewAskSelections(view: ReviewViewRecord, input: MultiRequest) {
+  const invalid = { ok: false, error: "review_view_invalid_selection" } as const;
+  if ("fileId" in input || "anchor" in input || input.selections.length > maxFragments) return invalid;
+  const read = fragmentReader();
+  const selections: ReviewViewFragment[] = [];
+  let first: ReviewViewAskSelection | undefined;
+  for (const part of input.selections) {
+    const { fileId, anchor, startColumn, endColumn } = part;
+    const resolved = reviewViewAskSelection(view, { fileId, anchor, baseSha: input.baseSha, headSha: input.headSha });
+    if (!resolved.ok) return resolved;
+    const file = view.diff!.files.find(candidate => candidate.fileId === fileId)!;
+    const hunk = file.hunks.find(candidate => candidate.hunkId === anchor.hunkId)!;
+    const clip = read(hunkLines(hunk), part);
+    if (!clip) return invalid;
+    first ??= resolved.selection;
+    selections.push({ fileId, anchor: resolved.selection.anchor, position: resolved.selection.position,
+      ...(startColumn === undefined ? {} : { startColumn, endColumn }), contentHash: clip.contentHash });
+  }
+  if (!first) return invalid;
+  return { ok: true, selection: { ...first, selections } } as const;
+}

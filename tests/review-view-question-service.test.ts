@@ -260,6 +260,22 @@ it("requires actual Docker admission before writing or enqueueing a private revi
     );
     expect(submitTask).toHaveBeenCalledTimes(1);
     expect(submitTask).toHaveBeenCalledWith("hidden-task");
+
+    const { fileId, anchor, ...rest } = test.input;
+    const send = (fields: object) => test.app.inject({
+      method: "POST", url: `/api/review-views/${test.view.id}/questions`,
+      headers: { origin: "https://console.example.test", "test-user": "21" },
+      payload: { ...rest, startSha: test.view.startSha, viewTaskId: "producer", ...fields },
+    });
+    const selections = [{ fileId, anchor }, { fileId, anchor: { ...anchor, side: "new" }, startColumn: 2, endColumn: 3 }];
+    expect((await send({ selections, fileId, anchor })).statusCode).toBe(400);
+    expect((await send({ selections: Array(9).fill(selections[0]) })).statusCode).toBe(400);
+    expect((await send({ selections: [...selections, { fileId, anchor, startColumn: 1 }] })).statusCode).toBe(400);
+    expect(create).toHaveBeenCalledTimes(1);
+    expect((await send({ selections })).statusCode).toBe(202);
+    expect(create.mock.calls.at(-1)).toMatchObject([
+      expect.anything(), rest.requestId, { selections }, rest.question, expect.anything(), expect.anything(), expect.anything(),
+    ]);
   } finally {
     await test.app.close();
   }

@@ -103,6 +103,8 @@ After the bot writes its review back to GitLab it runs one more task, `MR_REVIEW
 
 In the current, ready review view, select a line or range in the diff using the line numbers. Click one line, drag over a range, or hold Shift to extend your selection. With the keyboard, focus a line number and press Enter, or Shift+Enter to extend the selection. Choose **询问 Agent** (Ask Agent), check the file, line range and full HEAD commit SHA, then enter and submit your question. Open **私有提问** (Private questions) in the review view to check progress or read your answer. When the panel has no questions, it shows how to start from the diff.
 
+The private question API accepts up to eight code fragments from the same review version, totaling at most 100 lines and 16 KiB of selected text. Each fragment belongs to one side of one diff hunk. The server checks the selected text against the pinned GitLab diff before sending it to the agent. If any fragment is unavailable or changed, the whole question stops.
+
 If Substrate generated the review view, private questions require a verified private launcher for the same project. Each question uses your own bound Codex OAuth credential or API key in a separate Actor. Only selected evidence goes to the model. If this route is unavailable, the console cannot send your question through Docker or a public MR comment.
 
 Docker can use a Codex API key you own and have bound to the project, with a configured Codex model.
