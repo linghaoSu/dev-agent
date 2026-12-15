@@ -49,6 +49,20 @@ describe("native private question dispatch", () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
+  it("reserves cold startup and cleanup without extending a shorter worker lease", async () => {
+    vi.useFakeTimers();
+    try {
+      for (const limit of [60_000, 300_000]) {
+        const { claims, dispatch, task } = fixture();
+        const now = Date.now();
+        await dispatch({ ...task, claimUntil: new Date(now + limit) });
+        expect(claims.claim).toHaveBeenCalledWith(task.taskId, task.runOwner, new Date(now + Math.min(limit, 220_000)), expect.any(String));
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("does not trust an unsigned launcher exit", async () => {
     const { claims, dispatch, task } = fixture();
     expect(await dispatch(task)).toBe("failed");

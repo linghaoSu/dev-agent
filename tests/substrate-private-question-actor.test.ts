@@ -36,7 +36,7 @@ function fixture(enabled = true) {
   return { execute, run, rules, execution, controller, template, actual, actor, actors, runs, control, onCleanupError };
 }
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
 describe("native private question Actor", () => {
   it("uses the reviewed launcher with only an empty workspace and trusted callback", () => {
@@ -105,4 +105,28 @@ describe("native private question Actor", () => {
     expect(f.actors.cleanup).toHaveBeenCalledOnce();
     expect(f.actors.cleanup).toHaveBeenCalledWith(intent.runId, expect.anything());
   });
+});
+
+it.each([56_000, 81_000])("bounds cold start at 80s and cleans only the owned run (%i ms)", async ms => {
+  vi.useFakeTimers();
+  vi.spyOn(AbortSignal, "timeout").mockImplementation(delay => {
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(new Error("expired")), delay);
+    return controller.signal;
+  });
+  const f = fixture();
+  f.actors.start.mockImplementationOnce(async (_plan, signal) => {
+    await new Promise<void>((resolve, reject) => {
+      setTimeout(resolve, ms);
+      signal!.addEventListener("abort", () => reject(signal!.reason), { once: true });
+    });
+    return f.run;
+  });
+  const promise = f.execute!(f.execution);
+  const check = ms > 80_000 ? expect(promise).rejects.toThrow("expired") : expect(promise).resolves.toBeUndefined();
+  await vi.advanceTimersByTimeAsync(ms);
+  await check;
+  expect(f.actors.start).toHaveBeenCalledOnce();
+  expect(f.actors.cleanup).toHaveBeenCalledWith(intent.runId, expect.anything());
+  expect(f.execution.settle).toHaveBeenCalledTimes(ms > 80_000 ? 0 : 1);
 });
