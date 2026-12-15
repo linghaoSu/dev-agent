@@ -1651,20 +1651,34 @@ async function prepareIssueStage(browser: boolean) {
 }
 
 describePrisma("Substrate signed MR preview", () => {
-  async function setup() {
+  async function setup(head?: string) {
     const db = await freshPrismaClient();
     const tasks = new PrismaTaskStore(db);
     const root = await mkdtemp(path.join(tmpdir(), "mr-live-preview-"));
     onTestFinished(() => rm(root, { recursive: true, force: true }));
     const receipts = new SubstrateReviewReceipts(db, root);
-    const targetSha = "b".repeat(40);
+    const targetSha = head ?? "b".repeat(40);
     const payload = { runnerSubstrateReview: true, substrateVisualVerification: "enabled",
       substrateVisualVerificationTrigger: "mrLabels",
       providerResolved: { actual: "custom", gateway: "codex-native-oauth", model: "fixture", credentialId: "synthetic" } };
     const task = await tasks.createTask({ trigger: "MR_UPDATED_REVIEW", agent: "codex", headSha: targetSha,
       mergeRequest: { iid: 17, sourceBranch: "topic", targetBranch: "main" },
-      project: { id: 1, pathWithNamespace: "sample/project" }, payload });
+      project: { id: 1, pathWithNamespace: "sample/project" },
+      payload: head ? { runnerSubstrateReview: true, providerResolved: payload.providerResolved } : payload });
     await tasks.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00Z" });
+    if (head) {
+      const { pinVisualReview } = await import("../apps/server/src/runtime/substrate/visual-review.ts");
+      await tasks.updateProjectSettings(task.project.id, { reviewVisualVerification: true, reviewVisualRules: {
+        all: false, promptKeywords: [], mrKeywords: [], mrLabels: ["visual-verify"], issueLabels: [],
+      } });
+      const decision = await pinVisualReview(task, "owner", tasks, {
+        getMergeRequest: async (project, iid) => {
+          expect([project, iid]).toEqual([1, 17]);
+          return { iid, source_project_id: 1, target_project_id: 1, state: "opened", sha: head, labels: ["visual-verify"] };
+        },
+      }, () => true, new AbortController().signal);
+      expect(decision.task.payload).toMatchObject({ substrateVisualVerification: "enabled", substrateVisualVerificationTrigger: "mrLabels" });
+    }
     const input = { targetSha, baseSha: "a".repeat(40), targetBranch: "main", browserArtifactsVersion: 1 as const,
       prompt: "Review", repositoryUrl: "https://git.example.test/sample/project.git", reviewMode: "updated" as const };
     expect(await receipts.stageInput(task.id, "owner", task.id, input)).toBe(true);
@@ -1698,14 +1712,15 @@ describePrisma("Substrate signed MR preview", () => {
 
   it.runIf(process.env.GITHUB_ACTIONS && process.env.ISSUE_PLAN_PLAYBACK_IMAGE)(
     "streams a real loopback Chromium frame on a matched MR", async () => {
-    const { tasks, task, actor, receipts, root } = await setup();
+    const { exerciseIssuePreview, offlineMrRunner } = await import("./helpers/issue-preview/hosted.ts");
+    const runner = await offlineMrRunner();
+    const { tasks, task, actor, receipts, root } = await setup(runner.head);
     const { headers, verify } = await signedReviewActor(actor);
     const preview = createNativePlaywrightPreview((id, identity) => receipts.browserPreviewBinding(id, identity, true));
     const receiver = Fastify();
     registerSubstrateReviewIntake(receiver, receipts, verify, preview);
     onTestFinished(() => receiver.close());
-    const { exerciseIssuePreview } = await import("./helpers/issue-preview/hosted.ts");
-    await exerciseIssuePreview(tasks, task.id, receiver, headers.authorization, preview, root, true);
+    await exerciseIssuePreview(tasks, task.id, receiver, headers.authorization, preview, root, runner);
   }, 85_000);
 });
 

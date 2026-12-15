@@ -16,13 +16,15 @@ createInterface({ input: process.stdin }).on("line", line => {
   pending.delete(id);
   resolve(new Response(body ? Buffer.from(body, "base64") : null, { status, headers }));
 });
+const request = globalThis.fetch;
 globalThis.fetch = async (url, init) => {
   if (url.startsWith("http://127.0.0.1:8091/")) {
+    if (process.env.FIXTURE_MR === "1") return request(url, init);
     if (url.endsWith("/healthz")) return new Response(null, { status: 204 });
     const runId = url.split("/").at(-1);
     if (init.method === "PUT") {
       const { targetSha, prompt, implementation } = JSON.parse(init.body);
-      assert.equal(implementation, process.env.FIXTURE_MR === "1" ? undefined : true);
+      assert.equal(implementation, true);
       runner = { runId, targetSha, implementation, state: "running",
         promptDigest: createHash("sha256").update(prompt).digest("hex") };
       return new Response(null, { status: 204 });
@@ -35,7 +37,7 @@ globalThis.fetch = async (url, init) => {
     return Response.json(runner);
   }
   assert.equal(new URL(url).origin, review);
-  if (url.endsWith("/browser-artifacts")) assert.equal(runner?.state, "cancelled");
+  if (process.env.FIXTURE_MR !== "1" && url.endsWith("/browser-artifacts")) assert.equal(runner?.state, "cancelled");
   const id = ++sequence;
   const next = new Promise(resolve => pending.set(id, resolve));
   process.stdout.write(JSON.stringify({ id, path: new URL(url).pathname, method: init.method,

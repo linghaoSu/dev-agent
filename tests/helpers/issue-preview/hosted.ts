@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
-import { expect, vi } from "vitest";
+import { expect, onTestFinished, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { loadConfig } from "../../../apps/server/src/config.ts";
 import { GitLabUserAuth } from "../../../apps/server/src/http/gitlab-user-auth.ts";
@@ -24,8 +24,37 @@ const docker = (...args: string[]) => promisify(execFile)("docker", args, { time
 
 type Uplink = { id: number; method: "GET" | "PUT"; path: string; body?: string; signature?: string; contentType?: string };
 
+// Renderer, Runner and Manager share loopback only. Keep Runner control
+// and result volumes off the Chromium sidecar.
+export async function offlineMrRunner() {
+  const name = "offline-mr-" + randomUUID();
+  const command = name + "-command:/run/ci-agent-browser-command";
+  const control = name + "-control:/run/ci-agent-control";
+  const output = name + "-output:/run/ci-agent-output";
+  const cache = name + "-store:/run/ci-agent-vue-cache", workspace = name + "-checkout:/workspace";
+  const volumes = [command, control, output, cache, workspace].map(v => v.split(":")[0]!);
+  onTestFinished(async () => {
+    await docker("rm", "-f", name).catch(() => {});
+    await docker("volume", "rm", ...volumes);
+  });
+  const mounts = ["-v", cache, "-v", workspace,
+    "-v", process.cwd() + "/tests/substrate-playwright-offline.mjs:/tmp/substrate-playwright-offline.mjs:ro",
+    "-v", process.cwd() + "/tests/helpers/issue-preview/mr-runner.mjs:/tmp/mr-runner.mjs:ro"];
+  const runnerImage = "dev-agent-codex:browser-contract";
+  // Reuse only the package store and checkout. No registry, HOME or
+  // node_modules survive the disposable seed container.
+  await docker("run", "--rm", ...isolated, ...mounts, "--entrypoint", "node", runnerImage, "/tmp/mr-runner.mjs", "seed");
+  await docker("run", "--name", name, "-d", ...isolated, ...mounts, "-v", command + ":ro", "-v", control + ":ro", "-v", output,
+    "-e", "CI_AGENT_PLAYWRIGHT_CAPABILITY_FILE=/run/ci-agent-browser-command/ready.json",
+    "--entrypoint", "bash", runnerImage, "-ec", "node /tmp/mr-runner.mjs && exec /usr/local/bin/ci-agent-runner");
+  const head = await docker("exec", name, "bash", "-ec", "until test -s /tmp/mr-head; do sleep .1; done; cat /tmp/mr-head");
+  expect(head.stdout).toMatch(/^[a-f0-9]{40}$/);
+  const network = ["--network", "container:" + name, "--pull", "never"];
+  return { name, head: head.stdout, command, managerArgs: [...network, "-v", control, "-v", output + ":ro"], network };
+}
+
 export async function exerciseIssuePreview(store: PrismaTaskStore, taskId: string, receiver: FastifyInstance,
-  authorization: string, preview: NativePlaywrightPreview, browserRoot: string, mr = false) {
+  authorization: string, preview: NativePlaywrightPreview, browserRoot: string, mr?: Awaited<ReturnType<typeof offlineMrRunner>>) {
   const config = loadConfig({ PUBLIC_BASE_URL: origin, BROWSER_ARTIFACT_ROOT: browserRoot, GITLAB_OAUTH_CLIENT_ID: "preview-client",
     GITLAB_OAUTH_CLIENT_SECRET: "synthetic", GITLAB_USER_TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString("base64") });
   const userAuth = new GitLabUserAuth(config, store);
@@ -42,15 +71,17 @@ export async function exerciseIssuePreview(store: PrismaTaskStore, taskId: strin
   try {
     await docker("volume", "create", a);
     await docker("volume", "create", f);
-    await docker("run", "--rm", ...isolated, "-v", a + ":/a", "-v", f + ":/f", "--entrypoint", "sh", manager,
-      "-ec", "chown 1000:1000 /a; chown 0:1000 /f; chmod 0750 /a /f");
-    await docker("run", "--name", owner, "-d", ...isolated, "--user", "1000:1000",
+    await docker("run", "--rm", ...isolated, "-v", a + ":/a", "-v", f + ":/f",
+      ...(mr ? ["-v", mr.command] : []), "--entrypoint", "sh", manager,
+      "-ec", "chown 1000:1000 /a; chown 0:1000 /f; chmod 0750 /a /f" +
+        (mr ? "; chown 1000:1000 /run/ci-agent-browser-command; chmod 0700 /run/ci-agent-browser-command" : ""));
+    await docker("run", "--name", owner, "-d", ...(mr?.network ?? isolated), "--user", "1000:1000",
       "-v", a + ":" + artifacts, "-v", f + ":" + finalize + ":ro", "-v", mount("sidecar.mjs"),
-      "--tmpfs", "/run/ci-agent-browser-command:uid=1000,gid=1000,mode=0700",
+      ...(mr ? ["-v", mr.command, "-e", "FIXTURE_MR=1"] : ["--tmpfs", "/run/ci-agent-browser-command:uid=1000,gid=1000,mode=0700"]),
       "--entrypoint", "node", chromium, "/tmp/sidecar.mjs");
     await docker("exec", owner, "node", "-e",
       "const poll = setInterval(() => { if(require('node:fs').existsSync('/tmp/preview-ready')) clearInterval(poll); }, 50)");
-    const processManager = spawn("docker", ["run", "--name", producer, "-i", ...isolated, "-v", a + ":" + artifacts + ":ro",
+    const processManager = spawn("docker", ["run", "--name", producer, "-i", ...(mr?.managerArgs ?? isolated), "-v", a + ":" + artifacts + ":ro",
       "-v", f + ":" + finalize, "-v", mount("relay.mjs"), "-e", "NODE_OPTIONS=--import=/tmp/relay.mjs", "-e", "FIXTURE_MR=" + (mr ? "1" : "0"), manager],
     { stdio: ["pipe", "pipe", "inherit"] });
     processManager.stdin.on("error", () => {});
@@ -72,16 +103,30 @@ export async function exerciseIssuePreview(store: PrismaTaskStore, taskId: strin
           if (cancelled) sealed = true;
           else armed = true;
         } else if (path.endsWith("/browser-artifacts") || path.endsWith("/browser-recording")) {
-          expect(sealed).toBe(true);
+          if (!mr) expect(sealed).toBe(true);
           expect(result.statusCode).toBe(204);
           if (path.endsWith("/browser-recording")) received = true;
+        } else if (mr && path.endsWith("/result")) {
+          expect(JSON.parse(payload!.toString())).toMatchObject({
+            targetSha: mr.head, status: "completed", review: { changeSummary: "offline-installed" },
+          });
+          expect(result.statusCode).toBe(204);
+          expect(viewed && received).toBe(true);
         } else {
           expect(path.endsWith("/input") || path.endsWith("/manager-key") || live).toBe(true);
           expect([200, 204]).toContain(result.statusCode);
         }
         processManager.stdin.write(JSON.stringify({ id, status: result.statusCode, headers: result.headers,
           body: result.rawPayload.toString("base64") }) + "\n");
-        if (received) {
+        if (mr && path.endsWith("/result")) {
+          expect((await docker("wait", owner)).stdout.trim()).toBe("0");
+          await store.updateTask(taskId, { status: "COMPLETED" });
+          expect((await get(image)).statusCode).toBe(404);
+          await verifyArchive(app, detail, mount, enabled => access.mockResolvedValue(enabled), "COMPLETED");
+          console.log("Verified live MR Chromium JPEG and access revocation with offline Runner and WebM playback");
+          return;
+        }
+        if (!mr && received) {
           expect((await docker("wait", owner)).stdout.trim()).toBe("0");
           console.log("Verified Manager interruption marker and production Playwright owner shutdown");
           await verifyArchive(app, detail, mount, enabled => access.mockResolvedValue(enabled));
@@ -102,11 +147,7 @@ export async function exerciseIssuePreview(store: PrismaTaskStore, taskId: strin
           expect((await get(image)).statusCode).toBe(404);
           access.mockResolvedValue(true);
           if (mr) {
-            await store.updateTask(taskId, { status: "COMPLETED" });
-            expect((await get(image)).statusCode).toBe(404);
-            expect((await get(detail)).json().browserPreviewUrl).toBeUndefined();
-            console.log("Verified live MR Chromium JPEG and access revocation");
-            return;
+            await docker("exec", mr.name, "bash", "-ec", "until test -f /tmp/mr-rendered; do sleep .1; done; touch /tmp/mr-viewed");
           }
           viewed = true;
         }
@@ -134,10 +175,10 @@ export async function exerciseIssuePreview(store: PrismaTaskStore, taskId: strin
 }
 
 async function verifyArchive(app: FastifyInstance, detail: string, mount: (path: string) => string,
-  setAccess: (enabled: boolean) => void) {
+  setAccess: (enabled: boolean) => void, status = "CANCELLED") {
   const get = (url: string, range?: string) => app.inject({ url, headers: { cookie, origin, ...(range && { range }) } });
   const state = (await get(detail)).json();
-  expect(state.task.status).toBe("CANCELLED");
+  expect(state.task.status).toBe(status);
   expect(state.browserRecordingPending).toBeUndefined();
   expect(state.browserPreviewUrl).toBeUndefined();
   const ops: Array<{ videoUrl?: string; screenshotUrl?: string }> = state.browserArtifacts.operations;
