@@ -12,7 +12,8 @@ function capture(range: Range, revision: QuestionRevision, files: ReadonlyMap<st
   if (!first || !last || !table || table !== last.closest("table")) return [];
   const split = table.classList.contains("rv-split-table");
   if (split && first.dataset.side !== last.dataset.side) return [];
-  const excerpts: QuestionSelection[] = [];
+  type Row = { fileId: string; hunkId: string; side: "old" | "new"; line: number; text: string; start: number; end: number };
+  const groups: Row[][] = [];
   for (const code of table.querySelectorAll<HTMLElement>("code[data-question-file]")) {
     if (!range.intersectsNode(code) || (split && first.dataset.side !== code.dataset.side)) continue;
     const { questionFile: fileId, side } = code.dataset;
@@ -26,21 +27,22 @@ function capture(range: Range, revision: QuestionRevision, files: ReadonlyMap<st
     if (last === code) slice.setEnd(range.endContainer, range.endOffset);
     prefix.setEnd(slice.startContainer, slice.startOffset);
     const text = slice.toString();
-    if (!text && (first === code || last === code)) continue;
     const start = prefix.toString().length + 1;
-    const end = start + Math.max(0, text.length - 1);
-    const previous = excerpts.at(-1);
-    if (previous && previous.anchor.side === side && (previous.anchor.endLine ?? previous.anchor.line) === line - 1) {
-      previous.anchor.endLine = line;
-      previous.end = end;
-      previous.excerpt += "\n" + text;
-      previous.label = questionAnchorLabel(files.get(fileId), fileId, previous.anchor);
-    } else {
-      const anchor = { hunkId, side, line } as const;
-      excerpts.push({ ...revision, fileId, anchor, label: questionAnchorLabel(files.get(fileId), fileId, anchor), start, end, excerpt: text });
-    }
+    const row: Row = { fileId, hunkId, side, line, text, start, end: start + text.length - 1 };
+    const group = groups.at(-1);
+    const previous = group?.at(-1);
+    if (group && previous && previous.side === side && previous.line + 1 === line) group.push(row);
+    else if (text) groups.push([row]);
   }
-  return excerpts;
+  // Empty rows can occur inside a range but cannot supply a first or last character.
+  return groups.map(rows => {
+    while (!rows.at(-1)!.text) rows.pop();
+    const { fileId, hunkId, side, line, start } = rows[0]!;
+    const tail = rows.at(-1)!;
+    const anchor = { hunkId, side, line, ...(tail.line === line ? {} : { endLine: tail.line }) };
+    return { ...revision, fileId, anchor, start, end: tail.end, excerpt: rows.map(row => row.text).join("\n"),
+      label: questionAnchorLabel(files.get(fileId), fileId, anchor) };
+  });
 }
 
 export function NativeQuestionSelection({ revision, files, add }: {
@@ -69,7 +71,7 @@ export function NativeQuestionSelection({ revision, files, add }: {
       const left = Math.max(rect.left, pane?.left ?? 0, 0);
       const right = Math.min(rect.right, pane?.right ?? innerWidth, innerWidth);
       if (bottom <= top || right <= left) return setAction(null);
-      const obstacles = [...document.querySelectorAll(".rv-question-dialog,.rv-chat-launcher,.rv-composer")].map(el => el.getBoundingClientRect());
+      const obstacles = [...document.querySelectorAll(".rv-question-dialog,.rv-chat-launcher,.rv-composer,.rv-action-dock")].map(el => el.getBoundingClientRect());
       for (const y of [top - 42, bottom + 6]) {
         if (y < 4 || y > innerHeight - 40) continue;
         for (const x of [left, right - 124]) {

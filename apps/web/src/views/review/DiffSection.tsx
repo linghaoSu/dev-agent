@@ -615,7 +615,7 @@ function IndentedCode({ text, other, side, rest }: { text: string; other: string
   const prefix = leadingWhitespace(text);
   const change = indentChange(text, other, side);
   return (
-    <code>
+    <>
       <span className="rv-indent-prefix" style={{ width: `${indentColumns(prefix)}ch` }}>
         {prefix}
         {change ? (
@@ -627,7 +627,7 @@ function IndentedCode({ text, other, side, rest }: { text: string; other: string
         ) : null}
       </span>
       {rest}
-    </code>
+    </>
   );
 }
 
@@ -708,16 +708,16 @@ function DiffTable({ file, hunk, variant, raw: forcedRaw }: { file: DiffFile; hu
     ...new Set(rows.flatMap((row) => (row ? [row.line, ...(row.partner ? [row.partner] : [])] : [])).map(rowKey)),
   ];
   const code = (row: DiffRow, side: "old" | "new") => {
-    if (row.kind === "reindent") {
-      const prefix = leadingWhitespace(row.line.text).length;
-      return <IndentedCode other={row.partner!.text} rest={runsOf(row, side, prefix)} side={side} text={row.line.text} />;
-    }
     return (
       <>
         {isChange(row) ? <MoveMarker hunk={hunk} line={row.line} /> : null}
         <code data-question-file={env.askQuestion ? file.fileId : undefined}
           data-side={row.kind === "del" ? "old" : side}
-          data-number={row.kind === "del" || side === "old" ? row.oldLine : row.newLine}>{runsOf(row, side)}</code>
+          data-number={row.kind === "del" || side === "old" ? row.oldLine : row.newLine}>
+          {row.kind === "reindent"
+            ? <IndentedCode other={row.partner!.text} rest={runsOf(row, side, leadingWhitespace(row.line.text).length)} side={side} text={row.line.text} />
+            : runsOf(row, side)}
+        </code>
       </>
     );
   };
