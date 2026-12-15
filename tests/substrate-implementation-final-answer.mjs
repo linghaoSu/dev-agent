@@ -17,6 +17,7 @@ const variants = {
   "declined-check-failed": { answer: "无法安全修复:\r\n实施诊断: verification-failed", reason: "declined", diagnostic: "verification-failed" },
   "declined-check-unavailable": { answer: "无法安全修复:\n实施诊断: verification-unavailable", reason: "declined", diagnostic: "verification-unavailable" },
   "declined-unsafe": { answer: "无法安全修复:\n实施诊断: unsafe-or-unclear", reason: "declined", diagnostic: "unsafe-or-unclear" },
+  "declined-mr": { answer: "无法安全修复:\n实施诊断: verification-unavailable\nSYNTHETIC_DETAILS", reason: "declined", diagnostic: "verification-unavailable" },
   "declined-unknown": { answer: "无法安全修复:\n实施诊断: verification-failed SYNTHETIC_DETAILS", reason: "declined" },
   "declined-misplaced": { answer: "无法安全修复:\nSYNTHETIC_DETAILS\n实施诊断: verification-failed", reason: "declined" },
   "declined-old-server": { answer: "无法安全修复:\n实施诊断: verification-failed", reason: "declined" },
@@ -48,7 +49,8 @@ const runId = randomUUID(), actorUid = randomUUID();
 const input = {
   runId, actorUid, targetSha, baseSha: targetSha, targetBranch: "main", prompt: "Synthetic implementation",
   repositoryUrl: "https://git.example.test/team/repo.git",
-  outputKind: "approved-issue-implementation", issueIid: 42,
+  ...(mode === "declined-mr" ? { outputKind: "approved-mr-implementation", sourceBranch: "topic" }
+    : { outputKind: "approved-issue-implementation", issueIid: 42 }),
   approvedPlan: { artifactId: randomUUID(), planHash: "a".repeat(64) },
   supportsFailureStage: true, ...(mode !== "legacy" && { supportsFinalAnswerFailure: true }),
   ...(!["legacy", "declined-old-server"].includes(mode) && { finalAnswerDeclineReasonVersion: 1 }),

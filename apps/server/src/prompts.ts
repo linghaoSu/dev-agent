@@ -13,7 +13,7 @@ import { renderSkillPrompt } from "@ci-agent/runner";
 import { renderRunnerContextReuse, type ResolvedRunnerContextReuse } from "./context-reuse.ts";
 import {
   APPROVED_PLAN_RESULT_CONTRACT,
-  NATIVE_APPROVED_ISSUE_RESULT_CONTRACT,
+  NATIVE_APPROVED_IMPLEMENTATION_RESULT_CONTRACT,
   NATIVE_IMPLEMENTATION_RESULT_CONTRACT,
   CONTRACT_PRECEDENCE,
   AUTO_FIX_RESULT_CONTRACT,
@@ -515,7 +515,11 @@ function buildPromptInternal(
     ? ["Runtime warnings:", ...runtimeWarnings.map((warning) => `- ${warning}`)].join("\n")
     : undefined;
   const trackedRuntimeWarningBlock = trackOptional("runtime-warnings", runtimeWarningBlock);
-  const trackedRuntimeValidation = track("runtime-validation-contract", runtimeValidationContract());
+  const requiredReviewOrigin = options.playwrightBrowser === true &&
+    (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW" || task.trigger === "MR_UPDATED_REVIEW") &&
+    (task.payload as Record<string, unknown> | undefined)?.substrateVisualVerification === "enabled"
+    ? options.playwrightPreviewOrigin : undefined;
+  const trackedRuntimeValidation = track("runtime-validation-contract", runtimeValidationContract(requiredReviewOrigin));
   const trackedEvidenceBudget = track("evidence-budget", evidenceBudgetInstructions());
   const header = track("header", [
     "You are a GitLab webhook review robot.",
@@ -748,7 +752,7 @@ function buildPromptInternal(
         + "CI Agent rechecks the live branch before publishing your working tree changes.",
       )] : [commitRules()]),
       resultContract(options.nativeApprovedPlanMarkdown
-        ? NATIVE_IMPLEMENTATION_RESULT_CONTRACT
+        ? NATIVE_APPROVED_IMPLEMENTATION_RESULT_CONTRACT
         : APPROVED_PLAN_RESULT_CONTRACT),
       contractPrecedence,
     ].join("\n\n"));
@@ -819,7 +823,7 @@ function buildPromptInternal(
         ? track("approved-plan-source", options.nativeApprovedPlanMarkdown)
         : track("approved-plan", renderApprovedPlan(task, options.approvedIssuePlanFile)),
       issueContext(),
-      ...(options.nativeApprovedPlanMarkdown ? [resultContract(NATIVE_APPROVED_ISSUE_RESULT_CONTRACT)] : []),
+      ...(options.nativeApprovedPlanMarkdown ? [resultContract(NATIVE_APPROVED_IMPLEMENTATION_RESULT_CONTRACT)] : []),
       contractPrecedence,
     ].join("\n\n"));
   }

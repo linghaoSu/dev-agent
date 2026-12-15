@@ -1,3 +1,4 @@
+import { waitForReviewStore, type ReviewStoreClaim, type ReviewStoreConsumer } from "./review-store-consumer.ts";
 import { createHash } from "node:crypto";
 import { runnerContextReuseFromPayload } from "../../context-reuse.ts";
 import type { GitLabClient } from "@ci-agent/gitlab";
@@ -31,6 +32,7 @@ import { SubstrateViewHoverReceipts, type HoverReceiptPartition } from "./view-h
 import { SubstrateHoverCachePublisher } from "./hover-cache-publisher.ts";
 import { createSubstrateHoverCacheSweep } from "./hover-cache-reaper.ts";
 import { SubstrateHoverPreparedCache } from "./hover-prepared-cache.ts";
+import { reviewStoreFor, withReviewStore } from "./review-store-runtime.ts";
 import { SubstrateViewHoverDispatcher } from "./view-hover-dispatch.ts";
 import { buildViewDiffActorTemplate, buildViewHoverActorTemplate, type GoHoverNetwork } from "./view-diff-template.ts";
 
@@ -95,7 +97,7 @@ function viewHoverActorPlan(control: Control, atespace: string, options: Substra
 
 export function reviewActorPlan(control: Control, atespace: string, review: SubstrateReviewOptions,
   gitlabBaseUrl: string, park?: (scope: string, head: string, signal: AbortSignal) => Promise<void>,
-  readContinuation?: () => Promise<InFlightCodexApproval | undefined>) {
+  readContinuation?: () => Promise<InFlightCodexApproval | undefined>, consumer?: ReviewStoreConsumer) {
   const { images, playwright } = review;
   const plain = { ...review, playwright: undefined };
   const { gitlabOrigin, reviewOrigin, rules } = reviewEgressSettings(plain, gitlabBaseUrl);
@@ -148,7 +150,7 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
       const origin = browserFor(task)?.playwright?.previewOrigin;
       return origin && new URL(origin).origin;
     },
-    plan: async (task: Task | undefined, prior: ActorRun | undefined, signal: AbortSignal): Promise<ReviewLaunchPlan> => {
+    plan: async (task: Task | undefined, prior: ActorRun | undefined, signal: AbortSignal, claim?: ReviewStoreClaim): Promise<ReviewLaunchPlan> => {
       const gateway = task?.agent === "claude"
         ? review.claude && "claude-apikey"
         : review.model.provider === "codex-native-oauth" ? "codex-native-oauth" : undefined;
@@ -196,6 +198,28 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
             images: { codex: review.images.codex, checkout: projectNotice.checkoutImage, manager: projectNotice.managerImage } } : {}),
         })
         : browserForTask ? buildReviewActorTemplate(browserForTask) : baseTemplate;
+      let refreshAfterStore = false;
+      if (consumer && task && claim && browser && browserForTask === browser && (!prior || prior.sourceCache)) {
+        try {
+          const recipe = consumer.recipe(task);
+          if (recipe) {
+            refreshAfterStore = true;
+            const { template, templateVersion } = recipe;
+            const uid = (await ensureActorTemplate(control, template, signal)).metadata.uid;
+            const sourceCache = prior?.sourceCache ?? await waitForReviewStore(consumer, recipe, task, claim, uid, signal);
+            signal.throwIfAborted();
+            if (sourceCache && (!prior || (prior.templateVersion === templateVersion && prior.taskId === task.id &&
+              prior.targetSha === task.headSha && prior.actorTemplate.name === template.metadata.name))) {
+              return { atespace, actorTemplate: template.metadata, templateVersion, sourceCache, rules: browserRules ?? rules };
+            }
+          }
+        } catch (error) {
+          signal.throwIfAborted();
+          if (prior) throw error;
+          // An unavailable optional store must not suppress an ordinary review.
+        }
+      }
+      if (prior?.sourceCache) throw new Error("Cannot resume a prepared review on a different template");
       let { template, templateVersion } = templateFor(imagesForTask);
       // Private sessions, browser profiles, and inherited workspaces cannot use stateless review recovery.
       const scope = !browserForTask && task?.agent === "codex" && gateway === "codex-native-oauth" &&
@@ -237,7 +261,7 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
         return { atespace, actorTemplate: template.metadata, templateVersion, reviewScope,
           rules: reviewEgressSettings(plain, gitlabBaseUrl, task.id).rules, ...(continuation && { continuation }) };
       }
-      return { atespace, actorTemplate: template.metadata, templateVersion, rules: browserForTask === browser ? browserRules ?? rules : rules };
+      return { atespace, actorTemplate: template.metadata, templateVersion, ...(refreshAfterStore && { refreshAfterStore }), rules: browserForTask === browser ? browserRules ?? rules : rules };
     },
   };
 }
@@ -279,8 +303,13 @@ export async function loadSubstrateRuntime(input: {
     if ((review?.allowMrFixPlan || review?.allowIssuePlan || review?.allowViewExplanation || review?.allowViewGeneration) && review.model.provider !== "codex-native-oauth") {
       throw new Error("Substrate plans and review view explanations require native Codex OAuth");
     }
+    const viewHoverReceipts = viewHover && input.hoverProtocol
+      ? new SubstrateViewHoverReceipts(input.db, new URL(input.gitlabBaseUrl).origin, input.hoverProtocol) : undefined;
+    const viewPrewarmReceipts = viewHover && (viewHover.language === "go" || viewHover.language === "vue" || viewHover.mixed)
+      ? new SubstrateViewPrewarmReceipts(input.db, new URL(input.gitlabBaseUrl).origin) : undefined;
     const reviewIndexReceipts = [review, ...additionalReviews].some(row => row?.allowUpdatedReview && row.indexImage)
       ? new SubstrateReviewIndexReceipts(input.db, new URL(input.gitlabBaseUrl).origin) : undefined;
+    const primary = review;
     const makeDispatcher = (review: SubstrateReviewOptions, additional: SubstrateReviewDispatcher[] = []) => {
       const index = review?.allowUpdatedReview && review.indexImage ? buildReadOnlyActorTemplate({
         atespace, image: review.indexImage, workerSelector: review.workerSelector, resources: review.resources,
@@ -310,7 +339,10 @@ export async function loadSubstrateRuntime(input: {
         allowProjectChangeNotice: review.changeNotice !== undefined,
         claudeEnabled: Boolean(review.claude),
         ...reviewActorPlan(control, atespace, review, input.gitlabBaseUrl, reaper.parkPredecessor,
-          review.inFlightCodex ? async () => (await readSubstrateDeploymentConfig(input.configFile)).review?.inFlightCodex : undefined),
+          review === primary ? async () => (await readSubstrateDeploymentConfig(input.configFile)).review?.inFlightCodex : undefined,
+          review === primary && review.playwright?.preparedVueStore && viewHover && viewPrewarmReceipts && input.hoverProtocol && input.store
+            ? { receipts: viewPrewarmReceipts, cache: cacheStore,
+              recipe: task => reviewStoreFor(task, review, viewHover, atespace, input.gitlabBaseUrl) } : undefined),
       }, additional);
     };
     const dispatcher = review && makeDispatcher(review, additionalReviews.map(row => makeDispatcher(row)));
@@ -344,10 +376,6 @@ export async function loadSubstrateRuntime(input: {
         db: input.db, project: review.project, workerSelector: review.workerSelector, image: review.plannotator.image,
         atespace, control, actors, readEndpoint: interactive.readEndpoint, onCleanupError: input.onCleanupError,
       }) : undefined;
-    const viewHoverReceipts = viewHover && input.hoverProtocol
-      ? new SubstrateViewHoverReceipts(input.db, new URL(input.gitlabBaseUrl).origin, input.hoverProtocol) : undefined;
-    const viewPrewarmReceipts = viewHover && (viewHover.language === "go" || viewHover.language === "vue" || viewHover.mixed)
-      ? new SubstrateViewPrewarmReceipts(input.db, new URL(input.gitlabBaseUrl).origin) : undefined;
     let nativeViewHover: NativeViewHoverPort | undefined;
     if (viewHover && viewHoverReceipts && input.hoverProtocol) {
       const dispatch = (options: SubstrateViewHoverOptions, partition?: HoverReceiptPartition) => {
@@ -373,6 +401,26 @@ export async function loadSubstrateRuntime(input: {
         vue: dispatch({ ...viewHover, language: "vue", image: mixed.vueImage,
           vueRegistry: mixed.vueRegistry, durableVueCache: mixed.durableVueCache }, "vue"),
       }) : dispatch(viewHover);
+      if (review?.playwright?.preparedVueStore && viewPrewarmReceipts && input.store) {
+        nativeViewHover = withReviewStore(nativeViewHover, input.store,
+          task => reviewStoreFor(task, review, viewHover, atespace, input.gitlabBaseUrl),
+          ({ template, templateVersion, prewarmRules, imageDigest, preparerDigest, networkDigest }) => {
+            const producer = new SubstrateViewHoverDispatcher({
+              project: viewHover.project, language: "vue", reviewStoreOnly: true, gitlab: input.gitlab,
+              gitlabBaseUrl: input.gitlabBaseUrl, receipts: viewHoverReceipts, prewarmReceipts: viewPrewarmReceipts,
+              runs, actors, preparedCache: {
+                publisher: new SubstrateHoverCachePublisher(cacheStore, control), imageDigest, preparerDigest, networkDigest,
+                templateUid: async signal => (await ensureActorTemplate(control, template, signal)).metadata.uid,
+              },
+              plan: async (prior, signal) => {
+                if (prior && prior.templateVersion !== templateVersion) throw new Error("Review store template changed");
+                await ensureActorTemplate(control, template, signal);
+                return { atespace, actorTemplate: template.metadata, templateVersion, rules: prewarmRules };
+              },
+            });
+            return producer.runPrewarm.bind(producer);
+          });
+      }
     }
     const readPool = workerPoolReader(connection);
     // A previous process can have reserved a recording before Playwright was disabled.

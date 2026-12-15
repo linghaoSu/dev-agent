@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { omitUnavailableVueBase, vueHoverSnapshots } from "../docker/substrate-vue-hover/snapshots.ts";
-import { MissingVueDependencies, prepareVueWorkspace } from "../docker/substrate-vue-hover/prepare.ts";
+import { MissingVueDependencies, prepareVueWorkspace, prewarmReviewRoot, prewarmVueSnapshots, vuePrewarmScope } from "../docker/substrate-vue-hover/prepare.ts";
 
 describe("native Vue workspace preparation", () => {
   it("uses one fixed package manager to install the nearest pinned workspace, with hooks disabled", async () => {
@@ -129,4 +129,106 @@ it("keeps a prepared head only for cold Vue-only base dependency gaps", async ()
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+it("warms identical head/base descriptors once per durable store and installs both when restored", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "vue-store-")));
+  try {
+    const warmedStores = new Set<string>();
+    const sides = [join(root, "head"), join(root, "base")].map(dir => ({
+      root: dir, registry: "https://packages.example.test/", cache: join(root, "store"),
+      files: ["App.vue"], deadline: performance.now() + 30_000, cacheMode: "prepare" as const, warmedStores,
+    }));
+    for (const side of sides) {
+      await mkdir(side.root);
+      await writeFile(join(side.root, "App.vue"), side.root);
+      await writeFile(join(side.root, "package.json"), "{}");
+      await writeFile(join(side.root, "pnpm-lock.yaml"), "lockfileVersion: '9.0'");
+    }
+    const install = vi.fn().mockRejectedValueOnce(new Error("aborted")).mockResolvedValue(undefined);
+    await expect(prepareVueWorkspace(sides[0]!, install)).rejects.toThrow();
+    expect(warmedStores.size).toBe(0);
+    const head = await prepareVueWorkspace(sides[0]!, install);
+    const base = await prepareVueWorkspace(sides[1]!, install);
+    expect(head.dependencyDigest).toEqual(base.dependencyDigest);
+    expect(install).toHaveBeenCalledTimes(2);
+    const verifyDigest = vi.fn();
+    for (const side of sides) await prepareVueWorkspace({ ...side, cacheMode: "offline", verifyDigest }, install);
+    expect(verifyDigest).toHaveBeenCalledTimes(2);
+    expect(install).toHaveBeenCalledTimes(4);
+    await prepareVueWorkspace({ ...sides[0]!, cache: join(root, "different") }, install);
+    await writeFile(join(sides[1]!.root, ".npmrc"), "strict-peer-dependencies=false");
+    await prepareVueWorkspace(sides[1]!, install);
+    expect(install).toHaveBeenCalledTimes(6);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it.each(["same", "different", "space", "lockfile", "registry", "timeout", "inspect"])(
+  "prewarms two disposable Vue checkouts without retaining head modules: %s", async scenario => {
+    const workspace = await realpath(await mkdtemp(join(tmpdir(), "vue-pair-")));
+    try {
+      const cache = join(workspace, "cache");
+      const sides = ["head", "base"].map(side => ({ root: join(workspace, side), files: ["App.vue"], cache,
+        cacheMode: "prepare" as const, registry: "https://packages.example.test/", deadline: performance.now() + 30_000 }));
+      for (const [index, side] of sides.entries()) {
+        await mkdir(side.root);
+        await writeFile(join(side.root, "App.vue"), "<template/>");
+        if (scenario === "inspect" && index) continue;
+        await writeFile(join(side.root, "package.json"), "{}");
+        await writeFile(join(side.root, "pnpm-lock.yaml"), index && scenario !== "same" ? "old" : "new");
+      }
+      let headRemoved = false;
+      const run = vi.fn(async (directory: string) => {
+        if (directory === sides[0]!.root) {
+          await mkdir(join(directory, "node_modules"));
+          await writeFile(join(cache, "marker"), "ok");
+          return;
+        }
+        headRemoved = !(await realpath(sides[0]!.root).catch(() => undefined));
+        if (scenario !== "different") throw Object.assign(new Error("private path"), {
+          code: scenario === "timeout" ? 124 : 1, stderr: scenario === "space" ? "ENOSPC"
+            : scenario === "registry" ? "ERR_PNPM_FETCH_403" : "ERR_PNPM_OUTDATED_LOCKFILE",
+        });
+      });
+      const result = await prewarmVueSnapshots(workspace, sides, run);
+      expect(run).toHaveBeenCalledTimes(["same", "inspect"].includes(scenario) ? 1 : 2);
+      if (run.mock.calls.length === 2) expect(headRemoved).toBe(true);
+      expect(await realpath(join(cache, "marker"))).toBe(join(cache, "marker"));
+      if (["same", "different"].includes(scenario)) {
+        expect(result).toEqual({ status: "prewarmed", preparedRoots: 2, dependencyDigest: expect.stringMatching(/^[a-f0-9]{64}$/) });
+      } else {
+        expect(result).toEqual({ status: "partial", preparedRoots: 1, vueFailure: "base-" + scenario });
+      }
+    } finally { await rm(workspace, { recursive: true, force: true }); }
+  });
+
+it("only the gated review producer prepares the root pnpm store without a base checkout or Vue diff", async () => {
+  const gate = "/opt/vue-hover/review-cache-gate.mjs";
+  expect(vuePrewarmScope(["node", gate, "preparer"])).toBe("review-root");
+  for (const entry of ["actor", "cache-entry"]) {
+    expect(vuePrewarmScope(["node", "/opt/vue-hover/" + entry + ".mjs", "preparer"])).toBe("diff");
+  }
+  expect(vuePrewarmScope(["node", gate, "manager"])).toBe("diff");
+  const workspace = await realpath(await mkdtemp(join(tmpdir(), "review-vue-root-")));
+  try {
+    const head = join(workspace, "head");
+    const nested = join(head, "subproject");
+    await mkdir(nested, { recursive: true });
+    for (const root of [head, nested]) await writeFile(join(root, "package.json"), "{}");
+    await writeFile(join(nested, "pnpm-lock.yaml"), "nested");
+    const install = vi.fn(async () => {});
+    const options = { cache: join(workspace, "cache"), registry: "https://packages.example.test/",
+      deadline: performance.now() + 30_000 };
+    await expect(prewarmReviewRoot(workspace, options, install)).resolves.toEqual({
+      status: "failed", preparedRoots: 0, vueFailure: "head-inspect",
+    });
+    expect(install).not.toHaveBeenCalled();
+    await writeFile(join(head, "pnpm-lock.yaml"), "root");
+    await expect(prewarmReviewRoot(workspace, options, install)).resolves.toEqual({
+      status: "prewarmed", preparedRoots: 1, dependencyDigest: expect.stringMatching(/^[a-f0-9]{64}$/),
+    });
+    expect(install).toHaveBeenCalledWith(head, expect.arrayContaining(["--store-dir", join(options.cache, "store"),
+      "--ignore-scripts", "--ignore-pnpmfile", "--frozen-lockfile"]), expect.any(Object), expect.any(Number));
+    expect(install).toHaveBeenCalledOnce();
+  } finally { await rm(workspace, { recursive: true, force: true }); }
 });

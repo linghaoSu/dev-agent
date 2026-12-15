@@ -48,6 +48,7 @@ export function tabAccessibleName(label: string, alert?: boolean, count?: number
 }
 
 export function TaskDetail({
+  recordingRequest,
   detail,
   logs,
   selectedRow,
@@ -61,6 +62,7 @@ export function TaskDetail({
   onSelectTask,
   onReturnToQueue,
 }: {
+  recordingRequest?: { taskId: string };
   detail: TaskDetailData | null;
   logs: TaskDetailData["logs"];
   /** The queue row of the selection; a review row carries its folded review view. */
@@ -145,6 +147,16 @@ export function TaskDetail({
     { id: "provenance", label: "溯源", dot: hasProvenance, alert: hasFunnelParseLoss },
     { id: "recording", label: "录制", dot: hasRecording },
   ] satisfies Array<{ id: DetailTab; label: string; count?: number; dot?: boolean; alert?: boolean }>;
+
+  const consumedRecording = useRef<typeof recordingRequest>(undefined);
+  const recordingIndex = tabs.findIndex(tab => tab.id === "recording");
+  useLayoutEffect(() => {
+    if (!recordingRequest || recordingRequest === consumedRecording.current || recordingRequest.taskId !== taskId) return;
+    consumedRecording.current = recordingRequest;
+    setActiveTab("recording");
+    setRequested(undefined);
+    tabRefs.current[recordingIndex]?.focus();
+  }, [recordingRequest, taskId, recordingIndex]);
 
   const backToQueue = onReturnToQueue && (
     <button aria-label="返回任务队列" className="task-mobile-return" type="button" onClick={onReturnToQueue}>

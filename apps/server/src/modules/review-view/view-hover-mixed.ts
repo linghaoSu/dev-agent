@@ -42,7 +42,8 @@ export class SubstrateMixedViewHover implements NativeViewHoverPort {
     const results = outcomes.flatMap(outcome => outcome.status === "fulfilled" ? [outcome.value] : []);
     const status = results.every(result => result.status === "prewarmed") && results.length === outcomes.length ? "prewarmed"
       : results.some(result => result.status !== "failed") ? "partial" : "failed";
-    return { status, preparedRoots: results.reduce((total, result) => total + result.preparedRoots, 0),
+    const vueFailure = results.find(result => result.vueFailure)?.vueFailure;
+    return { status, ...(vueFailure && { vueFailure }), preparedRoots: results.reduce((total, result) => total + result.preparedRoots, 0),
       ...(results.some(result => result.cachePublished) && { cachePublished: true as const }) } as const;
   }
 

@@ -1,3 +1,4 @@
+import { taskRecordingProjection } from "./task-recording.ts";
 // Console task queue: the paged task list and the task groups (list, locate,
 // a group's tasks). Moved out of createServerApp (app.ts)
 // (consolidation-plan-2026-11 §5 1.1).
@@ -11,6 +12,7 @@ import type { ModuleChildTaskSummary } from "../ports/task-handler.ts";
 
 export interface TaskListRouteDeps {
   store: TaskStore;
+  browserArtifactRoot?: string;
   userAuth: Pick<GitLabUserAuth, "enabled">;
   hasProjectAccess: RouteAccess["hasProjectAccess"];
   isSystemManager: RouteAccess["isSystemManager"];
@@ -28,9 +30,10 @@ export interface TaskListRouteDeps {
 }
 
 export function registerTaskListRoutes(fastify: FastifyInstance, {
-  store, userAuth, hasProjectAccess, isSystemManager, taskForUser, taskApiOptions,
+  store, browserArtifactRoot, userAuth, hasProjectAccess, isSystemManager, taskForUser, taskApiOptions,
   moduleParentTaskId, moduleParentRowFields, describeModuleChildTask,
 }: TaskListRouteDeps): void {
+  const projectRuns = taskRecordingProjection(browserArtifactRoot);
   fastify.get("/api/project-stars", async (request, reply) => {
     const user = oauthUserFromRequest(request);
     if (!user) return reply.code(401).send({ error: "GitLab authentication required" });
@@ -133,8 +136,10 @@ export function registerTaskListRoutes(fastify: FastifyInstance, {
     // they have no access to.
     const visibleCounts = await keepReadable(projectCounts, (counts) => counts.projectId);
     const apiOptions = taskApiOptions();
+    const visibleTasks = tasks.map((item) => taskForOperatorApi(item, apiOptions));
+    await projectRuns(visibleTasks);
     return {
-      tasks: tasks.map((item) => taskForOperatorApi(item, apiOptions)),
+      tasks: visibleTasks,
       // Absent means the end of the queue; the console stops scrolling on it.
       ...(nextCursor ? { nextCursor: encodeTaskCursor(nextCursor) } : {}),
       statusCounts: sumTaskStatusCounts(visibleCounts),
@@ -211,8 +216,10 @@ export function registerTaskListRoutes(fastify: FastifyInstance, {
     const nextCursor = reachedEnd || !lastSent ? undefined : { lastActivityAt: storePosition.get(lastSent.key) ?? lastSent.lastActivityAt, key: lastSent.key };
     const countsAllowed = await Promise.all(projectCounts.map((counts) => canRead(counts.projectId)));
     const apiOptions = taskApiOptions();
+    const visibleGroups = groups.map((group) => taskGroupForOperatorApi(group, apiOptions));
+    await projectRuns(visibleGroups.map(group => group.latestTask));
     return {
-      groups: groups.map((group) => taskGroupForOperatorApi(group, apiOptions)),
+      groups: visibleGroups,
       ...(nextCursor ? { nextCursor: encodeTaskGroupCursor(nextCursor) } : {}),
       statusCounts: sumTaskStatusCounts(projectCounts.filter((_, index) => countsAllowed[index])),
     };
@@ -245,6 +252,7 @@ export function registerTaskListRoutes(fastify: FastifyInstance, {
     const owner = reviewViewOwnerTaskId(task);
     const ownerTask = owner ? await store.getTask(owner) : undefined;
     const rowTaskId = ownerTask && taskGroupKey(ownerTask) === groupKey ? ownerTask.id : task.id;
+    if (group) await projectRuns([group.latestTask]);
     return { groupKey, rowTaskId, group };
   });
 
@@ -267,6 +275,7 @@ export function registerTaskListRoutes(fastify: FastifyInstance, {
         ((scope !== undefined && projectId !== scope) || (stars && !stars.has(projectId)) || !await canRead(projectId)))) {
       return reply.code(404).send({ error: "Task group not found" });
     }
+    await projectRuns(rows.map(row => row.task));
     return { group, tasks: rows };
   });
 

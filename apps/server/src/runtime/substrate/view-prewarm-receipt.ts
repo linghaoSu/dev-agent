@@ -2,16 +2,18 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { REVIEW_TRIGGERS } from "../../trigger-traits.ts";
-import { parseSubstrateViewPrewarmInput, type SubstrateViewPrewarmInput, type SubstrateViewPrewarmResult } from "../../ports/review-view-hover.ts";
+import { parseSubstrateViewPrewarmInput, vueWarmReasons, type SubstrateViewPrewarmInput, type SubstrateViewPrewarmResult } from "../../ports/review-view-hover.ts";
 import type { SubstrateActorIdentity } from "./review-receipt.ts";
 
 const taskKey = "substrateViewPrewarm";
-const partitionKeys = { go: "substrateViewPrewarmGo", vue: "substrateViewPrewarmVue" };
+const partitionKeys = { go: "substrateViewPrewarmGo", vue: "substrateViewPrewarmVue", reviewVue: "substrateReviewPrewarmVue" };
 export type PrewarmPartition = keyof typeof partitionKeys;
 
-export function prewarmLedgerRows(payload: Prisma.Sql) {
+export function prewarmLedgerRows(payload: Prisma.Sql, hoverOnly = false) {
+  const keys = [taskKey, partitionKeys.go, partitionKeys.vue];
+  if (!hoverOnly) keys.push(partitionKeys.reviewVue);
   return Prisma.sql`(SELECT key, ${payload}->key AS value
-    FROM unnest(ARRAY[${Prisma.join([taskKey, ...Object.values(partitionKeys)])}]::text[]) AS keys(key)) AS prewarm`;
+    FROM unnest(ARRAY[${Prisma.join(keys)}]::text[]) AS keys(key)) AS prewarm`;
 }
 
 const scope = Prisma.sql`
@@ -55,7 +57,7 @@ export class SubstrateViewPrewarmReceipts {
 
   stage(claim: Claim, value: Omit<SubstrateViewPrewarmInput, "runId" | "mode">,
     partition?: PrewarmPartition): Promise<SubstrateViewPrewarmInput | undefined> {
-    if (partition && partition !== value.language) return Promise.resolve(undefined);
+    if (partition && (partition === "reviewVue" ? "vue" : partition) !== value.language) return Promise.resolve(undefined);
     const key = partition ? partitionKeys[partition] : taskKey;
     const input = parseSubstrateViewPrewarmInput({ ...value, mode: "prewarm", runId: runIdFor(claim.taskId, partition) }, this.repositoryOrigin);
     if (!input) return Promise.resolve(undefined);
@@ -79,6 +81,51 @@ export class SubstrateViewPrewarmReceipts {
     });
   }
 
+  async reviewStorePending(claim: Claim, refs: { headSha: string; baseSha: string; startSha: string }) {
+    const entry = Prisma.sql`task."payloadJson"->${partitionKeys.reviewVue}::text`;
+    const [row] = await this.db.$queryRaw<{ staged: boolean }[]>(Prisma.sql`
+      SELECT (${entry}->>'runOwner' = task."runOwner") AS staged ${scope}
+      WHERE ${live} AND source.id = ${claim.taskId} AND source."runOwner" = ${claim.runOwner}
+        AND source.status = 'RUNNING' AND source."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
+        AND task."projectPath" = source."projectPath" AND task."headSha" = ${refs.headSha}
+        AND task."payloadJson"#>>'{reviewViewHover,prewarm,baseSha}' = ${refs.baseSha}
+        AND COALESCE(task."payloadJson"#>>'{reviewViewHover,prewarm,startSha}',
+                     task."payloadJson"#>>'{reviewViewHover,prewarm,baseSha}') = ${refs.startSha}
+        AND (${entry}->'result' IS NULL OR ${entry}#>>'{result,dependencyDigest}' IS NOT NULL)
+      LIMIT 1`);
+    return row ? row.staged ? "preparing" : "starting" : undefined;
+  }
+
+  // Restore only an independently published prewarm. An ordinary review
+  // Actor and a regular Vue hover producer are never eligible sources.
+  async reviewStoreDigest(claim: Claim, refs: { headSha: string; baseSha: string; startSha: string }, templateUid: string) {
+    const entry = Prisma.sql`producer."payloadJson"->${partitionKeys.reviewVue}::text`;
+    const rows = await this.db.$queryRaw<{ digest: string }[]>(Prisma.sql`
+      SELECT DISTINCT ${entry}#>>'{result,dependencyDigest}' AS digest
+      FROM "Task" AS task
+      JOIN "MergeRequestLifecycle" AS lifecycle ON lifecycle."projectId" = task."projectId"
+        AND lifecycle."mergeRequestIid" = task."mergeRequestIid" AND lifecycle.generation = task.generation
+        AND lifecycle.status = 'OPEN' AND lifecycle."headSha" = task."headSha"
+      JOIN "Task" AS producer ON producer."projectId" = task."projectId" AND producer."projectPath" = task."projectPath"
+        AND producer."mergeRequestIid" = task."mergeRequestIid" AND producer.generation = task.generation
+        AND producer."headSha" = task."headSha" AND producer.trigger = 'MR_REVIEW_VIEW_HOVER'
+        AND producer.status = 'COMPLETED' AND producer."payloadJson"#>>'{reviewViewHover,viewId}' IS NULL
+      JOIN "SubstrateActorRun" AS run ON run."taskId" = producer.id AND run."runId" = ${entry}#>>'{input,runId}'
+        AND run."targetSha" = task."headSha" AND run."sourceCacheKey" IS NULL
+      JOIN "SubstrateHoverCache" AS cache ON cache."sourceRunId" = run."runId" AND cache."sourceActorUid" = run."actorUid"
+        AND cache."templateUid" = ${templateUid} AND cache.state = 'ready' AND cache."expiresAt" > (clock_timestamp() AT TIME ZONE 'UTC')
+      WHERE task.id = ${claim.taskId} AND task."runOwner" = ${claim.runOwner} AND task.status = 'RUNNING'
+        AND task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
+        AND task.trigger::text IN (${Prisma.join([...REVIEW_TRIGGERS])}) AND task."headSha" = ${refs.headSha}
+        AND ${entry}#>>'{input,language}' = 'vue' AND ${entry}#>>'{input,headSha}' = task."headSha"
+        AND ${entry}#>>'{input,baseSha}' = ${refs.baseSha} AND ${entry}#>>'{input,startSha}' = ${refs.startSha}
+        AND ${entry}#>>'{result,status}' = 'prewarmed'
+        AND ${entry}#>>'{result,dependencyDigest}' ~ '^[a-f0-9]{64}$'
+      LIMIT 2
+    `);
+    return rows.length === 1 ? rows[0]?.digest : undefined;
+  }
+
   async input(actor: SubstrateActorIdentity) {
     const [row] = await this.db.$queryRaw<{ input: unknown }[]>(Prisma.sql`
       SELECT ${ledger}->'input' AS input ${actorScope(actor)} AND ${ledger}->'result' IS NULL
@@ -89,7 +136,7 @@ export class SubstrateViewPrewarmReceipts {
   record(actor: SubstrateActorIdentity, runId: string, value: unknown): Promise<"accepted" | "conflict" | "missing" | "invalid"> {
     if (!value || typeof value !== "object") return Promise.resolve("invalid");
     const received = value as SubstrateViewPrewarmResult & Pick<SubstrateViewPrewarmInput, "headSha" | "baseSha" | "startSha">;
-    const { status, preparedRoots, dependencyDigest } = received;
+    const { status, preparedRoots, dependencyDigest, vueFailure } = received;
     if (!["prewarmed", "partial", "failed"].includes(status) || !Number.isSafeInteger(preparedRoots)
       || preparedRoots < 0 || preparedRoots > 64 || (status === "failed" && preparedRoots !== 0)
       || (dependencyDigest !== undefined && (status !== "prewarmed" || preparedRoots === 0
@@ -102,7 +149,9 @@ export class SubstrateViewPrewarmReceipts {
       if (!row) return "missing";
       const { headSha, baseSha, startSha } = row.ledger.input;
       if (headSha !== received.headSha || baseSha !== received.baseSha || startSha !== received.startSha) return "invalid";
-      const result = { status, preparedRoots, ...(dependencyDigest && { dependencyDigest }) };
+      if (vueFailure !== undefined && (status === "prewarmed" || row.ledger.input.language !== "vue"
+        || !vueWarmReasons.some(reason => vueFailure === "head-" + reason || vueFailure === "base-" + reason))) return "invalid";
+      const result = { status, preparedRoots, ...(vueFailure && { vueFailure }), ...(dependencyDigest && { dependencyDigest }) };
       if (row.ledger.result) return isDeepStrictEqual(row.ledger.result, result) ? "accepted" : "conflict";
       await tx.$executeRaw(Prisma.sql`UPDATE "Task"
         SET "payloadJson" = jsonb_set("payloadJson"::jsonb, ARRAY[${row.key}::text, 'result'], ${JSON.stringify(result)}::jsonb)

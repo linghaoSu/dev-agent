@@ -34,7 +34,7 @@ const reviewOptions = z.object({
   inFlightCodex: inFlightCodexApproval.optional(),
   plannotator: z.object({ image: pinnedImage.regex(/\/dev-agent-substrate-plannotator@sha256:/) }).strict().optional(),
   privateQuestion: z.object({ codexImage: pinnedImage }).strict().optional(),
-  playwright: z.object({ image: pinnedImage, codexImage: pinnedImage, previewOrigin: z.string() }).strict().optional(),
+  playwright: z.object({ image: pinnedImage, codexImage: pinnedImage, previewOrigin: z.string(), preparedVueStore: z.boolean().optional() }).strict().optional(),
   gitlabCredentialUri: z.string(),
   skillCheckoutImage: pinnedImage.optional(),
   allowMrFixPlan: z.boolean().optional(),
@@ -61,8 +61,11 @@ const reviewOptions = z.object({
 // Only ordinary Codex MR reviews cross this boundary. No primary settings are inherited.
 const additionalReviewsSchema = z.array(reviewOptions.pick({
   project: true, reviewOrigin: true, workerSelector: true, resources: true, images: true, gitlabCredentialUri: true,
-  skillCheckoutImage: true, playwright: true, allowUpdatedReview: true, indexImage: true,
-}).extend({ model: z.object({ provider: z.literal("codex-native-oauth") }).strict() }).strict()).max(64);
+  skillCheckoutImage: true, allowUpdatedReview: true, indexImage: true,
+}).extend({
+  model: z.object({ provider: z.literal("codex-native-oauth") }).strict(),
+  playwright: reviewOptions.shape.playwright.unwrap().omit({ preparedVueStore: true }).optional(),
+}).strict()).max(64);
 
 const absoluteFile = z.string().refine(path => isAbsolute(path) && !/[\0\r\n]/.test(path));
 const sessionOptions = z.object({

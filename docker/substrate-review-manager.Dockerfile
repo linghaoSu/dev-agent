@@ -7,4 +7,5 @@ COPY docker/substrate-review/manager-preview.mjs ./
 COPY packages/shared/src/review-payload.ts ./review-payload.ts
 COPY docker/substrate-review/manager-browser-seal.mjs ./
 USER 0:1000
+COPY docker/substrate-review/review-cache-gate.mjs /opt/review/review-cache-gate.mjs
 ENTRYPOINT ["node", "/opt/review/manager.mjs"]

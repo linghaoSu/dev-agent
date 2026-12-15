@@ -1,0 +1,50 @@
+import { setTimeout as delay } from "node:timers/promises";
+import type { Task } from "@ci-agent/shared";
+import { hoverPreparedCacheKey, type SubstrateHoverPreparedCache } from "./hover-prepared-cache.ts";
+import type { ReviewStoreRecipe } from "./review-store-runtime.ts";
+import type { SubstrateViewPrewarmReceipts } from "./view-prewarm-receipt.ts";
+
+export interface ReviewStoreClaim {
+  runOwner: string;
+  baseSha: string;
+  startSha: string;
+}
+
+export interface ReviewStoreConsumer {
+  receipts: Pick<SubstrateViewPrewarmReceipts, "reviewStoreDigest" | "reviewStorePending">;
+  cache: Pick<SubstrateHoverPreparedCache, "get">;
+  recipe(task: Task): ReviewStoreRecipe | undefined;
+}
+
+export async function waitForReviewStore({ receipts, cache }: ReviewStoreConsumer, recipe: ReviewStoreRecipe,
+  task: Task, { runOwner, baseSha, startSha }: ReviewStoreClaim, templateUid: string, signal: AbortSignal,
+  wait = (ms: number) => delay(ms, undefined, { signal })) {
+  if (!task.headSha || ![baseSha, startSha, task.headSha].every(value => /^[a-f0-9]{40}$/.test(value))) return;
+  const refs = { headSha: task.headSha, baseSha, startSha };
+  const claim = { taskId: task.id, runOwner };
+  const started = performance.now();
+  let finalRead = false;
+  for (;;) {
+    signal.throwIfAborted();
+    const dependencyDigest = await receipts.reviewStoreDigest(claim, refs, templateUid);
+    if (dependencyDigest) {
+      const { imageDigest, preparerDigest, networkDigest } = recipe;
+      const key = hoverPreparedCacheKey({ projectId: task.project.id, projectPath: task.project.pathWithNamespace,
+        language: "vue", ...refs, dependencyDigest, imageDigest, preparerDigest, networkDigest });
+      return cache.get(key, templateUid);
+    }
+    // Never wait for an unclaimed sibling on a saturated queue. Allow a short
+    // scheduling gap and extend only for this review's live, matching producer.
+    const elapsed = performance.now() - started;
+    if (finalRead || elapsed >= 300_000) return;
+    if (elapsed >= 3000) {
+      const pending = await receipts.reviewStorePending(claim, refs);
+      if (!pending || (pending === "starting" && elapsed >= 20_000)) {
+        // The Task can complete between the two reads.
+        finalRead = true;
+        continue;
+      }
+    }
+    await wait(elapsed < 3000 ? 500 : 2000);
+  }
+}

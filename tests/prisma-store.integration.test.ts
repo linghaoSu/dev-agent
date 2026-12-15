@@ -1526,7 +1526,7 @@ describePrisma("Substrate Plannotator plan actions", () => {
 });
 
 describePrisma("Substrate approved MR implementation stage", () => {
-  it("admits a native candidate scope only for the approved artifact bound to the same task and commit", async () => {
+  it.each(["candidate", "declined", "legacy"])("binds the approved MR %s to the same task and commit", async mode => {
     const db = await freshPrismaClient();
     const tasks = new PrismaTaskStore(db);
     const receipts = new SubstrateReviewReceipts(db);
@@ -1566,18 +1566,26 @@ describePrisma("Substrate approved MR implementation stage", () => {
       const discovery = await app.inject({ method: "GET", url: `${route}/input`, headers: { authorization: headers.authorization } });
       expect(discovery.statusCode).toBe(200);
       expect(discovery.json().approvedPlan).toEqual({ artifactId: plan.id, planHash });
-      expect(discovery.json()).not.toHaveProperty("finalAnswerDeclineReasonVersion");
+      expect(discovery.json()).toMatchObject({ supportsFinalAnswerFailure: true, finalAnswerDeclineReasonVersion: 1 });
       expect((await app.inject({ method: "PUT", url: `${route}/manager-key`, headers, payload: {
         publicKey: manager.publicKey.export({ format: "jwk" }).x!,
       } })).statusCode).toBe(204);
-      const declineBody = Buffer.from(JSON.stringify({
-        targetSha: headSha, status: "failed", stage: "final-answer", finalAnswerFailure: "declined", declineReason: "verification-failed",
-      }));
-      const declineContext = Buffer.from(`ci-agent.substrate.review.result.v1\n${task.id}\n${actor.uid}\n`);
-      const declineSignature = sign(null, Buffer.concat([declineContext, createHash("sha256").update(declineBody).digest()]),
-        manager.privateKey).toString("base64url");
-      expect((await app.inject({ method: "PUT", url: `${route}/result`,
-        headers: { ...headers, "x-dev-agent-manager-signature": declineSignature }, payload: declineBody })).statusCode).toBe(409);
+      if (mode !== "candidate") {
+        const failure = { targetSha: headSha, status: "failed", stage: "final-answer",
+          ...(mode === "declined" && { finalAnswerFailure: "declined" }) };
+        const payload = Buffer.from(JSON.stringify({ ...failure, ...(mode === "declined" && { declineReason: "verification-failed" }) }));
+        const context = Buffer.from(`ci-agent.substrate.review.result.v1\n${task.id}\n${actor.uid}\n`);
+        const signature = sign(null, Buffer.concat([context, createHash("sha256").update(payload).digest()]),
+          manager.privateKey).toString("base64url");
+        const put = () => app.inject({ method: "PUT", url: `${route}/result`,
+          headers: { ...headers, "x-dev-agent-manager-signature": signature }, payload });
+        expect((await put()).statusCode).toBe(204);
+        expect((await put()).statusCode).toBe(204);
+        expect(await receipts.result(task.id, task.id)).toEqual(failure);
+        expect(await db.agentLog.findMany({ where: { taskId: task.id, stream: "system", message: { startsWith: "Agent 报告未完成实施" } },
+          select: { message: true } })).toEqual(mode === "declined" ? [{ message: "Agent 报告未完成实施（必要验证未通过）" }] : []);
+        return;
+      }
       const bytes = Buffer.from("fixture bundle bytes");
       const candidate = { baseSha: headSha, targetSha: headSha, candidateSha: "c".repeat(40), candidateTree: "d".repeat(40),
         bundleSha256: createHash("sha256").update(bytes).digest("hex"), bundle: bytes.toString("base64url") };
@@ -4483,6 +4491,10 @@ describePrisma("Substrate early view dependency prewarm", () => {
     await expect(receipts.stage(reclaimed, { ...input, budgetMs: 20_000 }, "go")).resolves.toEqual(saved);
     await expect(receipts.stage(reclaimed, { ...input, language: "vue" }, "vue")).resolves.toEqual(vueWarm);
     await expect(receipts.record(vueActor, saved.runId, outcome)).resolves.toBe("missing");
+    const partial = { headSha, baseSha, startSha, status: "partial", preparedRoots: 1, vueFailure: "base-registry" };
+    await expect(receipts.record(actor, saved.runId, partial)).resolves.toBe("invalid");
+    await expect(receipts.record(vueActor, vueWarm.runId, { ...partial, vueFailure: "private path" })).resolves.toBe("invalid");
+    await expect(receipts.record(vueActor, vueWarm.runId, { ...outcome, vueFailure: "base-timeout" })).resolves.toBe("invalid");
     await expect(receipts.record(vueActor, vueWarm.runId, { ...outcome, dependencyDigest: "0".repeat(64) })).resolves.toBe("accepted");
     await expect(receipts.record(actor, saved.runId, { ...outcome, startSha: baseSha })).resolves.toBe("invalid");
     await expect(receipts.record(actor, saved.runId, outcome)).resolves.toBe("accepted");
@@ -4502,7 +4514,33 @@ describePrisma("Substrate early view dependency prewarm", () => {
     await runs.compareAndSet(saved.runId, 1, { state: "running", actorUid: actor.uid });
     await expect(cache.recordReadyForClaim({ ...claim, scope, runId: saved.runId }, actor.uid, tag)).resolves.toBe(false);
     await expect(cache.recordReadyForClaim({ ...reclaimed, scope, runId: saved.runId }, actor.uid, tag)).resolves.toBe(true);
+    await expect(receipts.stage(reclaimed, input, "reviewVue")).resolves.toBeUndefined();
+    const storeWarm = (await receipts.stage(reclaimed, { ...input, language: "vue" }, "reviewVue"))!;
+    expect(storeWarm.runId).not.toBe(vueWarm.runId);
+    const storeActor = { atespace: "ci", name: "review-warm", uid: randomUUID() };
+    await runs.reserve({ actor: storeActor, runId: storeWarm.runId, taskId: task.id, targetSha: headSha, planHash: "test",
+      templateVersion: "test", actorTemplate: { atespace: "ci", name: "review-store-template" } });
+    await runs.compareAndSet(storeWarm.runId, 0, { state: "running", actorUid: storeActor.uid });
+    await expect(receipts.record(vueActor, storeWarm.runId, outcome)).resolves.toBe("missing");
+    await expect(receipts.record(storeActor, storeWarm.runId, outcome)).resolves.toBe("accepted");
+    const reviewScope = { ...scope, language: "vue" as const };
+    const reviewIntent = (await cache.reserve({ key: hoverPreparedCacheKey(reviewScope), atespace: storeActor.atespace,
+      sourceRunId: storeWarm.runId, sourceActorName: storeActor.name, sourceActorUid: storeActor.uid, templateUid,
+      expiresAt: new Date("2099-01-01T00:00:00Z") }))!;
+    const reviewTag = { ...tag, sourceActor: storeActor, metadata: { ...tag.metadata, name: reviewIntent.tagName, uid: randomUUID() } };
+    await expect(cache.recordReadyForClaim({ ...reclaimed, scope: reviewScope, runId: storeWarm.runId }, storeActor.uid, reviewTag)).resolves.toBe(true);
+    const reviewClaim = { taskId: source.id, runOwner: "review" };
+    await tasks.updateTask(source.id, { status: "RUNNING", runOwner: "review", runClaimUntil: "2100-01-01T00:00:00Z" });
+    await expect(receipts.reviewStorePending(reviewClaim, input)).resolves.toBe("preparing");
+    await expect(receipts.reviewStorePending({ ...reviewClaim, runOwner: "stale" }, input)).resolves.toBeUndefined();
+    await expect(receipts.reviewStorePending(reviewClaim, { ...input, startSha: baseSha })).resolves.toBeUndefined();
+    await expect(receipts.reviewStoreDigest(reviewClaim, input, templateUid)).resolves.toBeUndefined();
     await tasks.updateTask(task.id, { status: "COMPLETED" });
+    await expect(receipts.reviewStorePending(reviewClaim, input)).resolves.toBeUndefined();
+    await expect(receipts.reviewStoreDigest(reviewClaim, input, templateUid)).resolves.toBe(dependencyDigest);
+    await expect(receipts.reviewStoreDigest(reviewClaim, input, randomUUID())).resolves.toBeUndefined();
+    await expect(receipts.reviewStoreDigest(reviewClaim, { ...input, startSha: baseSha }, templateUid)).resolves.toBeUndefined();
+    await expect(receipts.reviewStoreDigest({ ...reviewClaim, runOwner: "stale" }, input, templateUid)).resolves.toBeUndefined();
     const { view } = await tasks.createReviewView({ projectId: project.id, mergeRequestIid: mergeRequest.iid, generation,
       headSha, baseSha, startSha, reviewTaskId: source.id, status: "GENERATING" });
     const diff = { headSha, baseSha, startSha, files: [], truncated: false };

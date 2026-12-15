@@ -11,7 +11,7 @@ let runnerVerified = false;
 let activityReader;
 let finalAnswerFailure;
 let finalAnswerDeclineReason;
-const issueDeclineReasons = new Set(["implementation-incomplete", "verification-failed", "verification-unavailable", "unsafe-or-unclear"]);
+const implementationDeclineReasons = new Set(["implementation-incomplete", "verification-failed", "verification-unavailable", "unsafe-or-unclear"]);
 const controller = new AbortController();
 for (const name of ["SIGTERM", "SIGINT"]) process.once(name, () => controller.abort());
 const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30 * 60_000)]);
@@ -296,13 +296,13 @@ async function runReview(input, token, browserHandoff, execution = signal, resol
     const text = answer.trim();
     if (!text.startsWith("实施候选已准备:")) {
       finalAnswerFailure = !text ? "missing" : /^无法安全修复[:：]/.test(text) ? "declined" : "unexpected-format";
-      if (finalAnswerFailure === "declined" && input.outputKind === "approved-issue-implementation" &&
-        input.finalAnswerDeclineReasonVersion === 1) {
+      if (finalAnswerFailure === "declined" && input.finalAnswerDeclineReasonVersion === 1 &&
+        (input.outputKind === "approved-issue-implementation" || input.outputKind === "approved-mr-implementation")) {
         const [first, second] = answer.split(/\r?\n/, 2);
         const prefix = "实施诊断: ";
         if (first === "无法安全修复:" && second?.startsWith(prefix)) {
           const reason = second.slice(prefix.length);
-          if (issueDeclineReasons.has(reason)) finalAnswerDeclineReason = reason;
+          if (implementationDeclineReasons.has(reason)) finalAnswerDeclineReason = reason;
         }
       }
       return { targetSha, status: "failed" };
@@ -380,7 +380,6 @@ async function runReview(input, token, browserHandoff, execution = signal, resol
 try {
   const origin = actorOrigin();
   const rebaseRole = process.env.CI_AGENT_TRUSTED_REBASE_ROLE === "1";
-  const token = await provisionToken();
   const input = await discoverReview(origin, signal);
   const rebase = input.outputKind === "rebase";
   const implementation = implementationInput(input);
@@ -406,6 +405,8 @@ try {
       || !/^[a-f0-9]{64}$/.test(input.approvedPlan?.planHash ?? ""))
       || (issue ? input.sourceBranch !== undefined : typeof input.sourceBranch !== "string" || !input.sourceBranch)))
     || (!implementation && !rebase && (input.approvedPlan !== undefined || input.sourceBranch !== undefined))) throw new Error("Invalid manager input");
+  // No control credential belongs on an idle Actor that has never received a review.
+  const token = await provisionToken();
   const key = await managerPrivateKey();
   const { x: publicKey } = createPublicKey(key).export({ format: "jwk" });
   const runPath = `${origin}/internal/substrate/runs/${input.runId}`;

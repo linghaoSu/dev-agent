@@ -1,6 +1,7 @@
+import type { SubstrateViewPrewarmResult, VueWarmReason } from "../../apps/server/src/ports/review-view-hover.ts";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstat, mkdir, readFile, realpath } from "node:fs/promises";
+import { lstat, mkdir, readFile, realpath, rm } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { hasPnpmConfigDependencies } from "../../packages/shared/src/pnpm-workspace.ts";
@@ -17,6 +18,9 @@ interface Options {
   cache: string;
   scratchRoot?: string;
   cacheMode?: "prepare" | "offline";
+  /** One prewarm Actor only. Never suppress installs that materialize node_modules for extraction. */
+  warmedStores?: Set<string>;
+  stage?: (reason: VueWarmReason) => void;
   verifyDigest?: (digest: string) => void;
   files: string[];
   deadline: number;
@@ -96,6 +100,12 @@ export async function prepareVueWorkspace(options: Options, run: Install = insta
     if (!dependencyDigest || !options.verifyDigest) throw new Error("Restored Vue cache requires a pinned dependency digest");
     options.verifyDigest(dependencyDigest);
   }
+  const key = options.cacheMode === "prepare" && dependencyDigest
+    ? JSON.stringify([options.cache, registry.href, dependencyDigest]) : undefined;
+  // Both sides still contribute to the ordered receipt digest. The persisted
+  // object contains the shared pnpm store, not either checkout's node_modules.
+  if (key && options.warmedStores?.has(key)) return { roots, dependencyDigest };
+  options.stage?.("cache");
   await mkdir(options.cache, { mode: 0o700, recursive: true });
   const args = ["install", "--frozen-lockfile", "--ignore-scripts", "--ignore-pnpmfile",
     options.cacheMode === "offline" ? "--offline" : "--prefer-offline",
@@ -108,10 +118,12 @@ export async function prepareVueWorkspace(options: Options, run: Install = insta
     ...(options.caFile ? { NODE_EXTRA_CA_CERTS: options.caFile } : {}),
   };
   for (const directory of roots) {
+    options.stage?.("timeout");
     const remaining = Math.floor(options.deadline - performance.now());
     if (remaining < 1000 || remaining > 10 * 60_000) throw new Error("Native Vue preparation exceeded its time budget");
     try { await run(directory, args, env, remaining); }
     catch (error) {
+      options.stage?.(installFailure(error));
       // A normal pnpm install failure is distinct from timeout, cancellation or process launch failure.
       if (error instanceof Error && "code" in error && error.code === 1) {
         throw new MissingVueDependencies("Native Vue dependency preparation failed");
@@ -119,5 +131,56 @@ export async function prepareVueWorkspace(options: Options, run: Install = insta
       throw new Error("Native Vue dependency preparation failed");
     }
   }
+  if (key) options.warmedStores?.add(key);
   return { roots, ...(dependencyDigest && { dependencyDigest }) };
+}
+
+function installFailure(error: unknown): VueWarmReason {
+  if (!(error instanceof Error)) return "process";
+  const { code, stdout, stderr } = error as Error & { code?: number | string; stdout?: string; stderr?: string };
+  if (code === 124) return "timeout";
+  const text = String(stdout ?? "") + String(stderr ?? "");
+  if (code === "ENOSPC" || /\bENOSPC\b/.test(text)) return "space";
+  if (/ERR_PNPM_(?:OUTDATED_LOCKFILE|FROZEN_LOCKFILE|LOCKFILE)/.test(text)) return "lockfile";
+  if (/ERR_PNPM_(?:FETCH|META_FETCH)|\b(?:EAI_AGAIN|ECONNREFUSED|ENOTFOUND)\b/.test(text)) return "registry";
+  return code === 1 ? "install" : "process";
+}
+
+// The caller owns both disposable checkouts. Only the external store survives prewarm.
+export async function prewarmVueSnapshots(workspace: string, sides: Options[], run?: Install): Promise<SubstrateViewPrewarmResult> {
+  let preparedRoots = 0;
+  const digests: string[] = [];
+  const warmedStores = new Set<string>();
+  for (const options of sides) {
+    const side = options.root === join(workspace, "head") ? "head" : "base";
+    let reason: VueWarmReason = "inspect";
+    try {
+      const result = await prepareVueWorkspace({ ...options, warmedStores, stage: value => { reason = value; } }, run);
+      preparedRoots += result.roots.length;
+      if (result.dependencyDigest) digests.push(result.dependencyDigest);
+      if (side === "head" && sides.length > 1) {
+        reason = "cleanup";
+        await rm(join(workspace, "head"), { recursive: true, force: true });
+      }
+    } catch {
+      return { status: preparedRoots ? "partial" : "failed", preparedRoots, vueFailure: `${side}-${reason}` };
+    }
+  }
+  return { status: "prewarmed", preparedRoots,
+    ...(digests.length ? { dependencyDigest: combinedDigest(digests) } : {}) };
+}
+
+export function combinedDigest(digests: readonly string[]): string {
+  return createHash("sha256").update(JSON.stringify(digests)).digest("hex");
+}
+
+// Only the reserved entrypoint chooses this mode, never the MR, repository or intake payload.
+export function vuePrewarmScope(argv: readonly string[]) {
+  return argv[1] === "/opt/vue-hover/review-cache-gate.mjs" && argv[2] === "preparer" ? "review-root" : "diff";
+}
+
+export function prewarmReviewRoot(workspace: string, options: Pick<Options, "cache" | "deadline" | "registry" | "caFile">,
+  run?: Install) {
+  return prewarmVueSnapshots(workspace, [{ ...options, scratchRoot: workspace, root: join(workspace, "head"),
+    cacheMode: "prepare", files: ["package.json"] }], run);
 }

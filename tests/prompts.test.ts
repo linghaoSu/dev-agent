@@ -34,7 +34,7 @@ describe("buildPrompt", () => {
     expect(prompt).toContain("required verification failed or could not run");
     expect(prompt).toContain("The server handles publication. Do not commit or push.");
     expect(prompt).not.toContain("`实施候选已准备:");
-    if (task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION") {
+    if (approved) {
       expect(prompt).toContain("After the refusal line only, you may put one plain-text reason on the second line");
       expect(prompt).toContain("`实施诊断: CODE`");
       expect(prompt).toContain("Omit the reason line if none applies or you are unsure");
@@ -184,6 +184,32 @@ describe("buildPrompt", () => {
     });
     expect(isolated).toContain("These paths are browser-side references");
     expect(isolated).not.toContain("BROWSER_TASK_ARTIFACT_DIR");
+  });
+
+  it("requires a real browser attempt only for matched MR reviews assigned a browser", () => {
+    const local = "http://127.0.0.1:4173";
+    const prompt = (trigger: TriggerType, status: string, enabled = true, origin = local) =>
+      buildPrompt({ ...createReviewTask(trigger), payload: { substrateVisualVerification: status } },
+        [capableFixSkill], undefined, undefined, undefined, [], {
+          playwrightBrowser: enabled, playwrightPreviewOrigin: origin,
+        });
+    for (const trigger of ["MR_ASSIGNED_REVIEW", "SLASH_REVIEW", "MR_UPDATED_REVIEW"] as const) {
+      const matched = prompt(trigger, "enabled");
+      expect(matched).not.toContain("is optional unless");
+      for (const text of ["A status probe alone is insufficient", "frozen offline install", "without lifecycle scripts",
+        "Probe " + local, "exact loopback address and port", "substitute a mock page", "ci-agent-playwright open",
+        "safe, non-destructive interaction", "capture a screenshot", "ci-agent-playwright end", "precise blocker"]) {
+        expect(matched).toContain(text);
+      }
+      for (const state of ["unmatched", "off", "unavailable", "settings-error"]) {
+        expect(prompt(trigger, state)).not.toContain("This MR matched");
+      }
+      expect(prompt(trigger, "enabled", false)).not.toContain("This MR matched");
+    }
+    const external = prompt("SLASH_REVIEW", "enabled", true, "https://preview.example.invalid");
+    expect(external).toContain("Do not start a server");
+    expect(external).not.toContain("frozen offline install");
+    expect(prompt("ISSUE_PLANNED_IMPLEMENTATION", "enabled")).not.toContain("This MR matched");
   });
 
   it("names the exact allowed origin only for a task browser and scopes local preview to loopback", () => {

@@ -8,7 +8,7 @@ import { nativePreviewNonceHeader, registerNativePlaywrightPreviewIntake } from 
 import { createNativePlaywrightPreview, type NativePlaywrightPreview } from "./browser-preview.ts";
 import { isManagerPublicKey } from "./review-manager-proof.ts";
 import {
-  activityRequest, isImplementationOutputKind, substrateGitCandidateBodyLimit, substrateGitCandidateReceipt, substrateReviewResult, substrateRunId, type SubstrateActorIdentity, SubstrateReviewReceipts,
+  activityRequest, isApprovedImplementationOutputKind, isImplementationOutputKind, substrateGitCandidateBodyLimit, substrateGitCandidateReceipt, substrateReviewResult, substrateRunId, type SubstrateActorIdentity, SubstrateReviewReceipts,
   type SubstrateReviewResult, type ReadReviewEnvironment,
 } from "./review-receipt.ts";
 
@@ -128,7 +128,7 @@ export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pi
       if (!input) return reply.code(404).send();
       return reply.header("cache-control", "no-store").send({ ...input, supportsFailureStage: true,
         ...(isImplementationOutputKind(input.outputKind) && { supportsFinalAnswerFailure: true }),
-        ...(input.outputKind === "approved-issue-implementation" && { finalAnswerDeclineReasonVersion: 1 }),
+        ...(isApprovedImplementationOutputKind(input.outputKind) && { finalAnswerDeclineReasonVersion: 1 }),
         ...(authorizeRecording && input.browserArtifactsVersion === 1 && {
           ...(receipts.browserSeal && input.outputKind === "approved-issue-implementation" && { supportsBrowserSeal: true }),
           supportsBrowserRecording: true, supportsBrowserOperationScreenshots: true, supportsBrowserTestResources: true,

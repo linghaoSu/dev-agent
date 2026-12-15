@@ -9,6 +9,7 @@ on:
       - 'docker/substrate-codex-runner.Dockerfile'
       - 'docker/substrate-codex-runner/**'
       - 'tests/substrate-playwright-runner-start.mjs'
+      - 'tests/substrate-playwright-offline.mjs'
       - 'tests/substrate-implementation-final-answer.mjs'
       - 'tests/substrate-project-environment.mjs'
       - 'docker/substrate-review-manager.Dockerfile'
@@ -27,6 +28,9 @@ on:
       - 'docker/runner-entrypoint.sh'
       - 'docker/playwright-*.mjs'
       - 'docker/substrate-playwright-*.mjs'
+      - 'docker/substrate-playwright-start.sh'
+      - 'docker/substrate-review/review-cache-gate.mjs'
+      - 'tests/substrate-playwright-store.sh'
       - 'docker/ci-agent-playwright.mjs'
       - 'docker/codex-responses-loopback.mjs'
       - 'apps/server/src/runtime/docker/codex-responses-relay.ts'
@@ -148,6 +152,11 @@ jobs:
               -v "$PWD/tests/substrate-playwright-runner-start.mjs:/tmp/start.mjs:ro" \
               dev-agent-codex:browser-contract /tmp/start.mjs "$mode"
           done
+          docker run --rm --network none --pull never --entrypoint node \
+            -v "$RUNNER_TEMP/manager-start:/tmp/manager-start:ro" \
+            -v "$PWD/tests/substrate-playwright-runner-start.mjs:/tmp/start.mjs:ro" \
+            -v "$PWD/tests/substrate-playwright-offline.mjs:/tmp/substrate-playwright-offline.mjs:ro" \
+            dev-agent-codex:browser-contract /tmp/start.mjs recording restored
       - name: Check signed project variables and echo rejection with the real Codex Runner
         timeout-minutes: 2
         run: |
@@ -162,7 +171,7 @@ jobs:
         run: |
           for mode in missing empty unreadable declined declined-fullwidth format legacy accepted \
             declined-incomplete declined-check-failed declined-check-unavailable declined-unsafe \
-            declined-unknown declined-misplaced declined-old-server; do
+            declined-unknown declined-misplaced declined-old-server declined-mr; do
             docker run --rm --network none --pull never --entrypoint node \
               -v "$RUNNER_TEMP/browser-review:/opt/review:ro" \
               -v "$PWD/tests/substrate-implementation-final-answer.mjs:/tmp/final-answer.mjs:ro" \
@@ -177,6 +186,9 @@ jobs:
               -v "$PWD/tests/substrate-protected-playwright-preview.mjs:/tmp/protected-preview.mjs:ro" \
               dev-agent-playwright:protected-preview /tmp/protected-preview.mjs
           done
+      - name: Verify the isolated store producer and two fresh loopback browser consumers
+        timeout-minutes: 3
+        run: bash tests/substrate-playwright-store.sh
       - name: Verify signed Issue preview across both images and PostgreSQL
         timeout-minutes: 4
         shell: bash

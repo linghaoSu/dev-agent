@@ -182,6 +182,10 @@ describe("Substrate review runtime composition", () => {
       gitlabCredentialUri: "ate-secret://k8s.io/fixtures/second/read" };
     const parse = (route: object) => parseSubstrateDeploymentConfig({ ...cleanup, review: primary, additionalReviews: [route] });
     expect(parse(second).additionalReviews).toEqual([second]);
+    const playwright = { image: pin("playwright", "a"), codexImage: pin("codex-playwright", "f"),
+      previewOrigin: "http://127.0.0.1:4173" };
+    expect(parse({ ...second, playwright }).additionalReviews?.[0]?.playwright).toEqual(playwright);
+    expect(() => parse({ ...second, playwright: { ...playwright, preparedVueStore: true } })).toThrow();
     expect(parseSubstrateDeploymentConfig({ ...cleanup, review: primary })).not.toHaveProperty("additionalReviews");
     for (const invalid of [
       { project: { ...second.project, id: primary.project.id } },

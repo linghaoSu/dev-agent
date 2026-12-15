@@ -1,3 +1,4 @@
+import type { ReviewStoreClaim } from "./review-store-consumer.ts";
 import { setTimeout as delay } from "node:timers/promises";
 import type { GitLabClient } from "@ci-agent/gitlab";
 import type { Task } from "@ci-agent/shared";
@@ -7,7 +8,7 @@ import { isPinnedSubstrateReview } from "../../runner-route.ts";
 import { frozenRebaseRefs } from "../../rebase-task-payload.ts";
 import { runnerContextReuseFromPayload } from "../../context-reuse.ts";
 import type { ProjectReferenceInput } from "../../ports/project-platform-input.ts";
-import type { ActorRun, ActorRunStore } from "./actor-run-store.ts";
+import { ActorCacheUnavailable, type ActorRun, type ActorRunStore } from "./actor-run-store.ts";
 import type { ActorRunPlan, SubstrateActorService } from "./actor-service.ts";
 import type { SubstrateReviewIndexDispatcher } from "./review-index-dispatch.ts";
 import { directWriteBinding, isNativeDirectMr } from "./direct-implementation.ts";
@@ -16,6 +17,7 @@ import type { SubstrateGitCandidate } from "./git-candidate.ts";
 import { substrateViewRoundRunId, type SubstrateReviewInput, type SubstrateReviewReceipts, type SubstrateReviewResult } from "./review-receipt.ts";
 
 export type ReviewLaunchPlan = Omit<ActorRunPlan, "taskId" | "runId" | "targetSha"> & {
+  refreshAfterStore?: boolean;
   continuation?: { original: ActorRun; assertApproved: () => Promise<void> };
 };
 
@@ -42,7 +44,7 @@ interface ReviewDispatchDependencies {
   actors: Pick<SubstrateActorService, "start"> & Partial<Pick<SubstrateActorService, "cleanup" | "resumeExistingReview">>;
   runs: Pick<ActorRunStore, "get">;
   receipts: Pick<SubstrateReviewReceipts, "stageInput" | "stagedInput" | "result"> & Partial<Pick<SubstrateReviewReceipts, "gitCandidate">>;
-  plan(task: Task, prior: ActorRun | undefined, signal: AbortSignal): Promise<ReviewLaunchPlan>;
+  plan(task: Task, prior: ActorRun | undefined, signal: AbortSignal, claim?: ReviewStoreClaim): Promise<ReviewLaunchPlan>;
 }
 
 type ViewRoundReceipt = Extract<SubstrateReviewResult, { status: "view-round-completed" | "failed" }>;
@@ -376,11 +378,15 @@ export class SubstrateReviewDispatcher {
       if (!await receipts.stageInput(task.id, runOwner, runId, staged)) throw new Error("Substrate review input claim changed");
     }
     if (staged.skillPackages && (!this.skillStore || notice)) throw new Error("Substrate checkout cannot deliver pinned skills");
+    let storeClaim: ReviewStoreClaim | undefined;
     if (staged.outputKind !== outputKind) throw new Error("Substrate task changed its pinned output kind");
     if (notice) {
       if (staged.workspaceKind !== "project-reference" || staged.targetBranch !== profileProject?.default_branch
         || (harvest ? staged.profileHarvest : staged.changeNotice)?.inputJson !== changeNotice?.inputJson
         || staged.changeNotice?.mergeRequestIid !== changeNotice?.mergeRequestIid) throw new Error("Saved project notice evidence changed");
+    } else if (!explanation && !issuePlan && !rebase) {
+      const { baseSha, startSha } = await this.verifyMergeRequest(task, signal, staged);
+      storeClaim = { runOwner, baseSha, startSha };
     } else await (explanation ? this.verifyProject(task, signal) : issuePlan ? this.verifyIssueTarget(task, signal, staged) : rebase ? this.verifyRebase(task, signal, staged) : this.verifyMergeRequest(task, signal, staged));
     let plan: (ActorRunPlan & Pick<ReviewLaunchPlan, "continuation">) | undefined;
     for (;;) {
@@ -415,7 +421,13 @@ export class SubstrateReviewDispatcher {
       const prior = await runs.get(runId);
       if (prior?.progress.state === "cleanup" || prior?.progress.state === "released") throw new Error("Substrate review Actor was released without a result");
       if (prior?.progress.state !== "running") {
-        plan ??= { ...await this.deps.plan(task, prior, signal), taskId: task.id, runId, targetSha: staged.targetSha };
+        if (!plan) {
+          const { refreshAfterStore, ...selected } = await this.deps.plan(task, prior, signal, storeClaim);
+          if ((selected.sourceCache || refreshAfterStore) && (await this.verifyMergeRequest(task, signal, staged)).startSha !== storeClaim?.startSha) {
+            throw new Error("Prepared Substrate review diff changed before launch");
+          }
+          plan = { ...selected, taskId: task.id, runId, targetSha: staged.targetSha };
+        }
         try {
           const { continuation, ...runPlan } = plan;
           const checkOwner = async () => {
@@ -430,7 +442,16 @@ export class SubstrateReviewDispatcher {
           } else run = await actors.start(runPlan, signal, checkOwner);
           if (run?.capacityWait) await onWorkerWait?.(true);
           else if (run?.progress.state === "running") await onWorkerWait?.(false);
-        } catch (error) { if (!(error instanceof SubstrateControlError) || !RETRYABLE_CONTROL_ERRORS.has(error.code)) throw error; }
+        } catch (error) {
+          if (error instanceof ActorCacheUnavailable && plan.sourceCache && !prior && !await runs.get(runId)) {
+            // The Tag expired before reservation. Never change an existing run
+            // or retry a cache failure after any Actor side effect.
+            plan = { ...await this.deps.plan(task, undefined, signal), taskId: task.id, runId, targetSha: staged.targetSha };
+            await this.verifyMergeRequest(task, signal, staged);
+            continue;
+          }
+          if (!(error instanceof SubstrateControlError) || !RETRYABLE_CONTROL_ERRORS.has(error.code)) throw error;
+        }
       } else await onWorkerWait?.(false);
       await delay(1000, undefined, { signal });
     }
@@ -505,6 +526,6 @@ export class SubstrateReviewDispatcher {
         || await this.deps.gitlab.getBranchHeadSha(task.project.id, details.source_branch) !== task.headSha)) {
       throw new Error("GitLab source branch no longer matches the approved Substrate MR plan");
     }
-    return { baseSha, targetBranch };
+    return { baseSha, startSha: details.diff_refs?.start_sha ?? baseSha, targetBranch };
   }
 }

@@ -19,6 +19,7 @@ COPY --from=bundle /out/vue-hover-actor.mjs /opt/vue-hover/actor.mjs
 FROM workload AS durable
 COPY docker/substrate-review/hover-cache-entry.mjs /opt/vue-hover/hover-cache-entry.mjs
 COPY docker/substrate-vue-hover/cache-entry.mjs /opt/vue-hover/cache-entry.mjs
+COPY docker/substrate-review/review-cache-gate.mjs /opt/vue-hover/review-cache-gate.mjs
 ENTRYPOINT ["node", "/opt/vue-hover/cache-entry.mjs"]
 
 FROM workload AS default-runner

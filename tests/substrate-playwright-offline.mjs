@@ -1,0 +1,67 @@
+// The end-to-end Runner fixture runs in Docker --network none. Seed pnpm's
+// package store through a loopback-only registry, then remove the registry,
+// tarball and all installed modules before submitting the signed launch.
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { execFile } from "node:child_process";
+import { once } from "node:events";
+import { chmodSync, chownSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { promisify } from "node:util";
+
+export async function prepareStore() {
+  const workspace = "/workspace";
+  const cache = "/run/ci-agent-vue-cache/store";
+  const pack = "/tmp/package";
+  for (const dir of [pack, cache]) {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    chownSync(dir, 1000, 1000);
+  }
+  chownSync("/run/ci-agent-vue-cache", 1000, 1000);
+  const asUser = { uid: 1000, gid: 1000, cwd: workspace, env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: "/home/node", CI: "1" } };
+  const pkg = { name: "fixture-preview", version: "1.0.0", main: "index.js" };
+  writeFileSync(pack + "/package.json", JSON.stringify(pkg));
+  writeFileSync(pack + "/index.js", 'module.exports = "offline-installed";');
+  await promisify(execFile)("tar", ["-czf", "/tmp/preview.tgz", "-C", "/tmp", "package"], asUser);
+  const bytes = readFileSync("/tmp/preview.tgz");
+  const integrity = "sha512-" + createHash("sha512").update(bytes).digest("base64");
+  const registry = "http://127.0.0.1:4873";
+  const server = createServer((req, res) => {
+    if (req.url === "/preview.tgz") return res.end(bytes);
+    assert.equal(req.url, "/fixture-preview");
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify({ name: pkg.name, "dist-tags": { latest: pkg.version },
+      versions: { [pkg.version]: { ...pkg, dist: { integrity, tarball: registry + "/preview.tgz" } } } }));
+  });
+  server.listen(4873, "127.0.0.1");
+  await once(server, "listening");
+  writeFileSync(workspace + "/package.json", JSON.stringify({
+    name: "offline-root", version: "1.0.0", packageManager: "pnpm@10.30.0",
+    scripts: { postinstall: "touch /tmp/forbidden-hook" }, dependencies: { [pkg.name]: pkg.version },
+  }));
+  try {
+    await promisify(execFile)("pnpm", ["install", "--ignore-scripts", "--registry", registry, "--store-dir", cache], asUser);
+  } finally {
+    server.close();
+    server.closeAllConnections();
+    await once(server, "close");
+  }
+  for (const path of [workspace + "/node_modules", pack, "/tmp/preview.tgz"]) rmSync(path, { recursive: true });
+  writeFileSync(workspace + "/.pnpmfile.cjs", 'require("node:fs").writeFileSync("/tmp/forbidden-hook", "bad");');
+  writeFileSync(workspace + "/preview.cjs", `
+    const text = require("fixture-preview");
+    require("node:http").createServer((req, res) => res.end(text)).listen(4173, "127.0.0.1");
+  `);
+  // Replace only the final model executable. The real supervisor and wrapper
+  // must finish installing first and preserve the request on stdin.
+  rmSync("/usr/local/bin/codex");
+  writeFileSync("/usr/local/bin/codex", `#!/bin/bash
+set -eu
+test "$(id -u)" = 1000
+test -n "$(cat)"
+test -f node_modules/fixture-preview/index.js
+test ! -e /tmp/forbidden-hook
+exec node preview.cjs
+`);
+  chmodSync("/usr/local/bin/codex", 0o755);
+}
