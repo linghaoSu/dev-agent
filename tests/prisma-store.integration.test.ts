@@ -586,7 +586,11 @@ describePrisma("Substrate Actor run reservations", () => {
     const mr = { iid: 17, project_id: 21, target_project_id: 21, source_project_id: 21, source_branch: "topic",
       target_branch: "main", state: "opened", diff_refs: { head_sha: targetSha, base_sha: baseSha } };
     let allowed = true, revoke = false;
+    let onFetch: (() => Promise<void>) | undefined;
     const workspace = { prepareVerifiedViewEvidence: vi.fn(async () => {
+      const callback = onFetch;
+      onFetch = undefined;
+      await callback?.();
       const workspacePath = path.join(root, "copy.git");
       await git("clone", "--bare", "--no-local", root, workspacePath);
       if (revoke) allowed = false;
@@ -614,7 +618,14 @@ describePrisma("Substrate Actor run reservations", () => {
     expect((await intake().inject({ url, headers })).statusCode).toBe(404);
     expect(workspace.prepareVerifiedViewEvidence).not.toHaveBeenCalled();
     mr.source_project_id = 21;
+    let concurrent: unknown;
+    onFetch = async () => {
+      const busy = await app.inject({ url, headers });
+      concurrent = [busy.statusCode, busy.headers["retry-after"], busy.rawPayload.length];
+    };
     const response = await app.inject({ url, headers });
+    expect(concurrent).toEqual([429, "10", 0]);
+    expect(workspace.prepareVerifiedViewEvidence).toHaveBeenCalledTimes(1);
     expect(response.statusCode).toBe(200);
     expect(response.headers["cache-control"]).toBe("no-store");
     expect(response.rawPayload.subarray(0, 4).toString()).toBe("PACK");
