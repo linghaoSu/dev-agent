@@ -135,6 +135,12 @@ jobs:
         run: |
           trap 'rm -f "$RUNNER_TEMP/manager-start/"{issue-recording,recording}.json' EXIT
           docker build --target substrate-codex-playwright-client -f docker/substrate-codex-runner.Dockerfile -t dev-agent-codex:browser-contract .
+          docker run --rm --network none --pull never --user node --entrypoint bash dev-agent-codex:browser-contract -ec '
+            cd "$(mktemp -d)"
+            echo "{\"packageManager\":\"pnpm@10.30.0\",\"scripts\":{\"verify\":\"node --version\"}}" > package.json
+            test "$(pnpm --version)" = 10.33.4
+            pnpm install --offline --ignore-scripts
+            pnpm run verify'
           for mode in issue-recording recording; do
             docker run --rm --network none --pull never --entrypoint node \
               -v "$RUNNER_TEMP/manager-start:/tmp/manager-start:ro" \
