@@ -11,6 +11,14 @@ WITH recent AS NOT MATERIALIZED (
 ), bindings AS (
   SELECT id AS task, "substrateReviewRunId" AS run FROM recent WHERE "substrateReviewRunId" IS NOT NULL
   UNION ALL
+  SELECT "taskId", "runId" FROM "SubstrateReviewReceipt"
+  UNION ALL
+  -- Prewarm partitions keep their ledger on the task, unlike on-demand hovers.
+  SELECT id, ledger.run FROM recent
+    CROSS JOIN LATERAL (VALUES (p#>>'{substrateViewPrewarm,input,runId}'),
+      (p#>>'{substrateViewPrewarmGo,input,runId}'), (p#>>'{substrateViewPrewarmVue,input,runId}')) ledger(run)
+    WHERE trigger = 'MR_REVIEW_VIEW_HOVER' AND status <> 'PENDING' AND ledger.run IS NOT NULL
+  UNION ALL
   SELECT "taskId", "runId" FROM "SubstrateViewHoverReceipt"
   UNION ALL
   SELECT "taskId", "runId" FROM "SubstrateViewDiffReceipt"
