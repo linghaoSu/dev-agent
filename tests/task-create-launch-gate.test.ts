@@ -663,8 +663,14 @@ describe("creation-site source guards", () => {
       // `input.command` rather than `SlashCommand`: the /plan handlers type it
       // as a plan command and would slip past the preflight check's filter.
       if (!body.includes("input.command")) continue;
-      for (const call of preflightCalls(body, "input.store.tryCreateTask")) {
-        if (!call.includes("triggerActor")) violations.push(`${name}: ${call.slice(0, 80)}`);
+      const creates = ["input.store.tryCreateTask", "input.store.tryCreatePlanRevisionTask"];
+      for (const call of creates.flatMap(callee => preflightCalls(body, callee))) {
+        // Both revision paths consume the same locally constructed typed input.
+        const namedRevision = /^input\.store\.tryCreate(?:PlanRevision)?Task\(revisionTask[,)]/.test(call);
+        const revisionInput = namedRevision && /const revisionTask = \{([\s\S]*?)\} satisfies PlanRevisionTaskInput;/.exec(body)?.[1];
+        if (!call.includes("triggerActor") && !(revisionInput && /\btriggerActor:/.test(revisionInput))) {
+          violations.push(`${name}: ${call.slice(0, 80)}`);
+        }
       }
     }
     expect(violations).toEqual([]);
