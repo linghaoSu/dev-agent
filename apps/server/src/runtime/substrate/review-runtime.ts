@@ -383,7 +383,7 @@ export async function loadSubstrateRuntime(input: {
         ? { project: review.project, issuer: input.issuer, execute: privateExecute } : undefined,
       workers: readPool && input.store
         ? workerPoolSource(atespace, readPool, input.db, control, input.store, {
-          review, session: interactive && review, reviewIndex: index && review,
+          review, session: interactive && review, reviewIndex: review?.allowUpdatedReview && review.indexImage ? review : undefined,
           playwright: review?.playwright && review, claude: review?.claude && review,
           rebase: review?.rebaseManagerImage ? review : undefined,
           mrImplementation: review?.approvedMrImplementation && review,
