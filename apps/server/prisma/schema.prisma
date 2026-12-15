@@ -348,6 +348,8 @@ model MergeRequestLifecycle {
 }
 
 model AgentLog {
+  /// Detailed command frame for authenticated task readers only.
+  operatorMessage String?
   id        String   @id @default(uuid())
   taskId    String
   stream    String
