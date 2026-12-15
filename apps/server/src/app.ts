@@ -343,7 +343,7 @@ export async function createServerApp({
     if (!isPinnedSubstrateReview(task) || task.agent !== "codex" || task.privateReviewQuestion) return;
     if (task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION" && task.issue) return nativePreviewFrames(task);
     if (!task.mergeRequest || task.issue) return;
-    const visual = visualReviewSnapshot(task);
+    const visual: Readonly<Record<string, unknown>> = visualReviewSnapshot(task);
     const model = providerResolvedFromTask(task);
     if (visual.substrateVisualVerification === "enabled" && visual.substrateVisualVerificationTrigger &&
         model?.actual === "custom" && model.gateway === "codex-native-oauth" && model.credentialId && model.model) {
