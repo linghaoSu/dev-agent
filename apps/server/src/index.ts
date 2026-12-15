@@ -48,6 +48,7 @@ import { createWorkerForQueue } from "./worker.ts";
 import { createDockerCredentialProbeOwner, createDockerDisposableCredentialOwner, createDockerSessionCredentialOwner, reconcileDockerCredentialReservations } from "./runtime/docker/credential-reservation.ts";
 import { WorkspaceProvider } from "./workspace.ts";
 import { GitLabUserAuth, hasWriteScope } from "./http/gitlab-user-auth.ts";
+import { createProjectEnvironment } from "./project-environment.ts";
 import { createModulePorts } from "./module-ports.ts";
 import { SkillRegistry } from "./skills/registry.ts";
 import { SkillResolver } from "./skills/resolver.ts";
@@ -67,6 +68,7 @@ const defaultAgentSelection = new DefaultAgentSelection({
 await defaultAgentSelection.load();
 bindDefaultAgent(config, defaultAgentSelection);
 const { store, prisma } = await createTaskPersistence(config);
+const projectEnvironment = createProjectEnvironment(prisma, parseEncryptionKey(config.gitlabUserTokenEncryptionKey));
 const hoverDiffPostgres = moduleReviewViewHoverDiffStore(prisma);
 const codexGatewayHistory = config.credentialsRoot && config.credentialsRootHost
   ? new CodexGatewayHistory(prisma, config.credentialsRoot, config.credentialsRootHost) : undefined;
@@ -442,6 +444,7 @@ const app = await createServerApp({
   hoverDiffPostgres,
   config,
   codexGatewayHistory,
+  projectEnvironment,
   actorTokenFeed,
   store,
   queue,

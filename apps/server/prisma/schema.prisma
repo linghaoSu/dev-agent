@@ -1297,6 +1297,13 @@ model ProjectSetting {
   updatedAt             DateTime @updatedAt
 }
 
+/// Dedicated encrypted data. Ordinary project settings never select this table.
+model ProjectEnvironment {
+  projectId   Int    @id
+  revision    String @db.Uuid
+  ciphertexts Json
+}
+
 /// Per-group switches, keyed like RunPreference's group scope: the group's
 /// GitLab full path (`path_with_namespace`), matched exactly. A subgroup
 /// without a row inherits from its parent.
