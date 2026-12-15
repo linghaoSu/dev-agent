@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { DiffHunk } from "../packages/shared/src/index.ts";
 import { dragTo, extendLineSelection, selectionAnchor } from "../apps/web/src/views/review/comments.ts";
-import { listPrivateQuestions, postPrivateQuestion, questionAnchorLabel, questionAttempt, questionRevision, sameQuestionRevision } from "../apps/web/src/views/review/private-questions.ts";
+import { cancelPrivateQuestion, pastePrivateImages, listPrivateQuestions, postPrivateQuestion, questionAnchorLabel, questionAttempt, questionRevision, sameQuestionRevision } from "../apps/web/src/views/review/private-questions.ts";
 
 const headSha = "a".repeat(40), baseSha = "b".repeat(40), startSha = "c".repeat(40);
 const diff = { headSha, baseSha, startSha };
@@ -93,11 +93,25 @@ describe("review view private question contract", () => {
     expect(sameQuestionRevision(selection, { ...revision, startSha: "d".repeat(40) })).toBe(false);
   });
 
+  it("keeps a failed interruption distinct from a confirmed stop", async () => {
+    const fetch = vi.fn().mockResolvedValueOnce(new Response("{}", { status: 409 }));
+    vi.stubGlobal("fetch", fetch);
+    await expect(cancelPrivateQuestion("view", "active")).rejects.toMatchObject({ status: 409 });
+    expect(fetch).toHaveBeenCalledWith("/api/review-views/view/questions/active/cancel",
+      expect.objectContaining({ credentials: "same-origin", method: "POST", body: "{}" }));
+  });
+
+  it("rejects excess or unsupported images before attempting a read", async () => {
+    const image = { type: "image/png", size: 1024 * 1024 } as File;
+    await expect(pastePrivateImages([], [image, image, image])).rejects.toThrow("2 MiB");
+    await expect(pastePrivateImages([], [{ ...image, type: "image/svg+xml" }])).rejects.toThrow("PNG");
+  });
+
   it("loads the account-scoped history without browser caching", async () => {
     const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ ok: true, questions: [] })));
     vi.stubGlobal("fetch", fetch);
     const controller = new AbortController();
-    await expect(listPrivateQuestions("view", controller.signal)).resolves.toEqual([]);
+    await expect(listPrivateQuestions("view", controller.signal)).resolves.toEqual({ questions: [], canAskReview: false });
     expect(fetch).toHaveBeenCalledWith("/api/review-views/view/questions", {
       credentials: "same-origin", cache: "no-store", signal: controller.signal,
     });

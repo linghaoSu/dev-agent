@@ -138,10 +138,12 @@ if (location.pathname === "/reviews/signed-out") {
   submit.click();
   await wait(() => dialog.textContent.includes("Synthetic answer for the old lines."), "private answer not displayed");
   const answerVisible = dialog.open;
+  if (dialog.querySelector('[data-status="FAILED"]')?.closest(".rv-discussion")?.querySelector("button"))
+    throw new Error("failed turn cannot be used as a parent");
   const fullHead = dialog.querySelector(".rv-question-sha").textContent;
   const body = dialog.querySelector(".rv-dialog-body");
   const head = dialog.querySelector(".rv-dialog-head");
-  const card = body.querySelector(".rv-discussion");
+  const card = body.querySelector(".rv-discussion:last-of-type");
   const page = document.documentElement;
   const savedTheme = page.dataset.theme;
   const surfaces = new Set();
@@ -151,6 +153,9 @@ if (location.pathname === "/reviews/signed-out") {
     const form = submit.form.getBoundingClientRect();
     const buttonRect = submit.getBoundingClientRect();
     const record = card.getBoundingClientRect();
+    const mine = card.querySelector(".rv-chat-mine").getBoundingClientRect();
+    if (Math.abs(mine.right - record.right) > 1 || mine.width > record.width * .91 || !dialog.querySelector(".rv-chat-privacy"))
+      throw new Error("Private chat lost message alignment or visibility notice");
     const answer = card.querySelector(".rv-discussion-body:last-child p").getBoundingClientRect();
     if (form.right - buttonRect.right < 10 || form.bottom - buttonRect.bottom < 8 ||
         answer.left - record.left < 12 || record.bottom - answer.bottom < 10 ||
@@ -165,7 +170,7 @@ if (location.pathname === "/reviews/signed-out") {
         dialog.scrollWidth > dialog.clientWidth || dialog.getBoundingClientRect().bottom > innerHeight) {
       throw new Error("Private question overflow: " + theme);
     }
-    body.scrollTop = 0;
+    body.scrollTop = body.scrollHeight;
     if (${Boolean(process.env.CONSOLE_VISUAL_ARTIFACTS)}) {
       await document.fonts.ready;
       const captured = await fetch("/private-dialog-" + theme);
@@ -191,6 +196,32 @@ if (location.pathname === "/reviews/signed-out") {
   button.click();
   await wait(() => document.title.includes("MR !15") && document.querySelector(".rv-diff-toolbar") && !missingSource(), "view did not recover after regeneration");
   const regenerated = Boolean(document.querySelector('button[aria-label^="选择旧代码第 12 行"]'));
+  openQuestions().click();
+  const nativeInput = () => document.querySelector(questionDialog + " textarea");
+  await wait(nativeInput, "native whole-review composer missing");
+  const transfer = new DataTransfer();
+  const canvas = document.createElement("canvas");
+  canvas.height = canvas.width = 1;
+  const image = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
+  transfer.items.add(new File([image], "draft.png", { type: "image/png" }));
+  nativeInput().dispatchEvent(new ClipboardEvent("paste", { bubbles: true, clipboardData: transfer }));
+  await wait(() => document.querySelector(".rv-private-images img")?.naturalWidth === 1, "image preview missing");
+  document.querySelector('[aria-label="预览图片 1"]').click();
+  await wait(() => document.querySelector(".rv-chat-preview img")?.naturalWidth === 1, "no full preview");
+  document.querySelector(".rv-chat-preview").click();
+  const askNative = async text => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(nativeInput(), text);
+    nativeInput().dispatchEvent(new Event("input", { bubbles: true }));
+    await wait(() => !nativeInput().form.querySelector('button[type="submit"]').disabled, "native submit unavailable");
+    nativeInput().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  };
+  await askNative("Check this review");
+  await wait(() => nativeInput().form.textContent.includes("引导会先停止"), "steer was not offered");
+  if (document.querySelector(".rv-private-images")) throw new Error("private image reused");
+  await askNative("Focus on the condition");
+  await wait(() => nativeInput().form.textContent.includes("提交失败") && nativeInput().value === "Focus on the condition", "draft lost after interruption");
+  nativeInput().form.querySelector('button[type="submit"]').click();
+  await wait(() => document.querySelector(questionDialog)?.textContent.includes("Guided answer"), "guide failed");
   window.history.replaceState(null, "", "/reviews/regenerate-source");
   root.render(<BrowserRouter key="comparison"><Routes>
     <Route path="/reviews/regenerate-source" element={<ReviewViewPage id="regenerate-source" />} />
@@ -262,6 +293,9 @@ it.skipIf(!chrome)("renders hover, private questions, regeneration and fixed-ver
     estimate: { tokens: null, samples: 0 }, capabilities: { explain: false },
   };
   const submitted: Array<Record<string, unknown>> = [];
+  const turns: Array<Record<string, unknown>> = [];
+  let stops = 0;
+  let retried: unknown;
   let regenerations = 0;
   const server = createServer((req, res) => {
     const theme = /^\/private-dialog-(light|dark)$/.exec(req.url ?? "")?.[1];
@@ -284,6 +318,31 @@ it.skipIf(!chrome)("renders hover, private questions, regeneration and fixed-ver
     }
     if (req.url === "/api/review-views/regenerate-source/compare?from=previous-review") {
       res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(comparison));
+      return;
+    }
+    if (req.url === "/api/review-views/regenerate-source/questions/initial/cancel" && req.method === "POST") {
+      stops++;
+      res.writeHead(200).end("{}");
+      return;
+    }
+    if (req.url === "/api/review-views/regenerate-source/questions") {
+      if (req.method === "POST") {
+        let body = "";
+        req.setEncoding("utf8").on("data", chunk => { body += chunk; }).on("end", () => {
+          if (turns.length && !stops) return res.writeHead(409).end("{}");
+          if (turns.length && !retried) {
+            retried = JSON.parse(body).requestId;
+            return res.writeHead(503).end("{}");
+          }
+          turns.push(JSON.parse(body));
+          res.writeHead(202).end(JSON.stringify({ id: turns.length === 1 ? "initial" : "guided" }));
+        });
+        return;
+      }
+      const questions = turns.map((turn, i) => ({ id: i ? "guided" : "initial", question: turn.question,
+        scope: "review", canFollowUp: true, replyToQuestionId: turn.replyToQuestionId,
+        status: i ? "COMPLETED" : stops ? "CANCELLED" : "RUNNING", answer: i ? "Guided answer" : null }));
+      res.writeHead(200).end(JSON.stringify({ canAskReview: true, questions }));
       return;
     }
     if (req.url === "/api/review-views/regenerate-source") {
@@ -319,7 +378,7 @@ it.skipIf(!chrome)("renders hover, private questions, regeneration and fixed-ver
       const first = submitted[0] && { ...submitted[0], ...(submitted[0].selections as Array<Record<string, unknown>>)[0] };
       const questions = first ? [
         { ...first, id: "private-answer", status: "COMPLETED", answer: "Synthetic answer for the old lines." },
-        { ...first, id: "private-failure", status: "FAILED", question: "旧版本的回退条件是什么？", answer: null },
+        { ...first, id: "private-failure", status: "FAILED", canFollowUp: true, question: "旧版本的回退条件是什么？", answer: null },
         { ...first, id: "long-question", status: "COMPLETED", question: "long-path".repeat(80), answer: "identifier".repeat(400) },
       ] : [];
       res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ questions }));
@@ -370,6 +429,14 @@ it.skipIf(!chrome)("renders hover, private questions, regeneration and fixed-ver
         added: expect.stringMatching(/本版新增的改动行\s+\+.*return input \* 3;/),
         reverted: expect.stringMatching(/本版撤回的改动行\s+\+.*return input \* 2;/) } });
     expect(regenerations).toBe(1);
+    expect(stops).toBe(1);
+    expect(turns).toHaveLength(2);
+    expect(turns[1]?.requestId).toBe(retried);
+    expect(turns[0]).toMatchObject({ scope: "review", viewTaskId: "regenerated-view-task",
+      images: [{ mimeType: "image/png", data: expect.stringMatching(/^iVBOR/) }] });
+    expect(turns[1]).toMatchObject({ replyToQuestionId: "initial", question: "Focus on the condition" });
+    expect(turns[1]).not.toHaveProperty("images");
+    expect(turns[1]).not.toHaveProperty("scope");
     expect(submitted).toHaveLength(2);
     expect(submitted[0]).toEqual({
       selections: [

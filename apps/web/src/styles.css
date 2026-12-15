@@ -11070,19 +11070,34 @@ button.slot-summary:focus-visible { outline-offset: -3px; }
 /* Private questions reuse the diff composer and discussion surfaces. */
 .review-view .rv-question-trigger{min-height:34px;padding:6px 12px;font-size:12px}
 .review-view .rv-btn.rv-chat-add{position:fixed;z-index:45;width:124px;height:36px;box-shadow:var(--shadow-md)}
-.review-view .rv-chat-ref{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start}
-.review-view .rv-chat-ref summary{cursor:pointer;overflow-wrap:anywhere;padding:6px 0}
+.review-view .rv-private-images{display:flex;flex-wrap:wrap;gap:4px}
+.review-view .rv-private-images img{object-fit:contain}
+.review-view .rv-private-images .rv-btn{padding:3px;gap:4px}
+.review-view .rv-chat-ref,.review-view .rv-private-images span{display:flex;align-items:center;gap:3px;max-width:100%;border:1px solid var(--border-strong);border-radius:8px;background:var(--surface-2);padding-left:7px}
+.review-view .rv-chat-ref details{min-width:0}
+.review-view .rv-chat-ref:has(details[open]){width:100%;justify-content:space-between}
+.review-view .rv-chat-preview{display:block;width:100%;border:0;background:transparent}
+.review-view .rv-chat-preview img{display:block;max-width:100%;max-height:172px;object-fit:contain;margin:auto}
+.review-view .rv-chat-ref summary{cursor:pointer;overflow-wrap:anywhere;padding:3px 0}
 .review-view .rv-chat-ref pre{overflow:auto;max-height:130px;font-size:12px}
 .review-view .rv-btn.rv-chat-launcher,.review-view dialog.rv-question-dialog{position:fixed;inset:auto 20px 20px auto;z-index:40;margin:0;box-shadow:var(--shadow-md)}
 .review-view .rv-btn.rv-chat-launcher{border-radius:24px;min-height:44px;padding:0 18px;font-size:13px;gap:8px}
 .review-view .rv-btn.rv-chat-launcher[data-left=true],.review-view dialog.rv-question-dialog[data-left=true]{left:20px;right:auto}
-.review-view dialog.rv-question-dialog{width:min(422px,calc(100vw - 40px));height:min(650px,calc(100dvh - 96px));border-radius:16px}
+.review-view dialog.rv-question-dialog{width:min(422px,calc(100vw - 40px));height:min(760px,calc(100dvh - 96px));border-radius:16px}
 .review-view .rv-question-dialog .rv-dialog-body{flex:1;padding:14px}
-.review-view .rv-question-dialog .rv-dialog-head h2{margin-right:auto;font-size:15px}
-.review-view .rv-question-dialog .rv-composer{flex:none;margin:0 12px 12px;max-height:55%;overflow:auto;overflow-wrap:anywhere}
-.review-view .rv-question-dialog .rv-discussion{margin-bottom:12px}
-.review-view .rv-question-dialog .rv-discussion-body:first-of-type{background:var(--surface-2)}
-.review-view .rv-question-dialog .rv-discussion-head code{min-width:0;overflow-wrap:anywhere}
+.review-view .rv-chat-heading{display:flex;align-items:center;gap:10px;margin-right:auto;line-height:1.4}
+.review-view .rv-chat-heading small{font-size:12px;color:var(--text-muted)}
+.review-view .rv-chat-heading svg.rv-icon,.review-view .rv-chat-empty svg.rv-icon{width:32px;height:32px;padding:7px;background:var(--accent-soft);color:var(--accent-strong);border-radius:9px}
+.review-view .rv-chat-empty{margin:18% auto;text-align:center;color:var(--text-muted)}
+.review-view .rv-question-dialog .rv-dialog-head h2{font-size:15px}
+.review-view .rv-chat-privacy{display:flex;gap:5px;align-items:center;justify-content:center;font-size:12px;color:var(--text-muted);padding:6px 0 12px}
+.review-view .rv-question-dialog .rv-composer:focus-within{border-color:var(--accent)}
+.review-view .rv-question-dialog .rv-composer{flex:none;margin:0 13px;border-radius:14px;max-height:55%;overflow:auto;overflow-wrap:anywhere}
+.review-view .rv-question-dialog .rv-discussion{margin-bottom:10px;border:none;background:none;font-size:14px}
+.review-view .rv-chat-mine{width:fit-content;max-width:90%;padding:10px 14px;background:var(--accent-soft);border-radius:15px 15px 3px 15px;margin:0 0 12px auto;white-space:pre-wrap}
+.review-view .rv-chat-mine code,.review-view .rv-chat-mine small{display:block;font-size:11px;color:var(--text-muted);margin-top:4px;white-space:normal;overflow-wrap:anywhere}
+.review-view .rv-chat-mine strong,.review-view .rv-question-dialog .rv-discussion-body strong{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.review-view .rv-question-dialog .rv-discussion>.rv-btn{font-size:12px;margin-left:8px}
 .review-view .rv-question-dialog .rv-composer-anchor code{white-space:normal;overflow-wrap:anywhere}
 @media(max-width:900px){.review-view .rv-btn.rv-chat-launcher{bottom:88px}}
 .review-view .rv-thread-cell .rv-question-trigger:not(:last-child){margin-bottom:10px}
@@ -11091,19 +11106,19 @@ button.slot-summary:focus-visible { outline-offset: -3px; }
 .review-view .rv-question-dialog h2{display:flex;align-items:center;gap:8px}
 .review-view .rv-question-dialog .rv-icon-btn{width:34px;min-height:34px}
 .review-view .rv-question-dialog .rv-dialog-body{overflow:auto;overscroll-behavior:contain;min-height:0;overflow-wrap:anywhere}
-.review-view .rv-question-dialog .rv-composer-anchor{display:grid;grid-template-columns:minmax(0,1fr);gap:2px;padding:10px 14px;background:var(--surface-2);border-radius:var(--radius-sm) var(--radius-sm) 0 0}
-.review-view .rv-question-dialog .rv-question-sha{font-size:11px}
-.review-view .rv-question-dialog .rv-composer-editor{padding:12px}
-.review-view .rv-question-dialog textarea{display:block;font:13px/1.7 var(--font-body);padding:8px 10px}
+.review-view .rv-question-dialog .rv-composer-anchor{display:flex;flex-wrap:wrap;gap:5px;padding:8px 10px 0;max-height:135px;overflow:auto}
+.review-view .rv-question-dialog .rv-question-sha{width:100%;font-size:11px;color:var(--text-muted)}
+.review-view .rv-question-dialog .rv-composer-editor{padding:4px 6px}
+.review-view .rv-question-dialog .rv-composer-editor textarea{display:block;font:14px/1.7 var(--font-body);padding:6px;min-height:60px;outline:none;border:none;resize:none}
+.review-view .rv-question-dialog .rv-composer-footer{border:0;padding:5px 12px 10px}
+.review-view .rv-question-dialog .rv-composer-buttons button[type=submit]{border-radius:50%;width:34px;height:34px;padding:0;justify-content:center}
+.review-view .rv-question-dialog button[type=submit] svg{transform:rotate(-90deg)}
 .review-view .rv-question-dialog .rv-composer-buttons{justify-content:space-between;color:var(--text-muted)}
 .review-view .rv-question-dialog .rv-composer-buttons .rv-btn{font-size:12px}
 .review-view .rv-question-dialog p[role="status"]{padding:8px 12px;font-size:12px;color:var(--status-warn);background:var(--warn-bg)}
 .review-view .rv-question-dialog h3{font-size:13px;margin:0 0 10px}
 .review-view .rv-question-dialog h3:not(:first-child){margin-top:20px}
-.review-view .rv-question-dialog .rv-discussion-head{flex-wrap:nowrap;align-items:baseline;justify-content:space-between;background:var(--surface-2);border-radius:var(--radius-sm) var(--radius-sm) 0 0;padding:9px 14px}
-.review-view .rv-question-dialog .rv-discussion-body{padding:12px 14px;font-size:13px}
-.review-view .rv-question-dialog .rv-discussion-body+.rv-discussion-body{border-top:1px solid var(--border)}
-.review-view .rv-question-dialog .rv-discussion-body strong{display:block;color:var(--text-muted);font-size:12px;margin-bottom:4px}
+.review-view .rv-question-dialog .rv-discussion-body{padding:6px 14px 12px;font-size:14px}
 .review-view .rv-question-dialog .rv-discussion-body p{white-space:pre-wrap}
 .review-view .rv-question-status{flex:none;font-size:11px;font-weight:550;border-radius:999px;padding:1px 8px;background:var(--neutral-bg);color:var(--text-muted)}
 .review-view .rv-question-status:is([data-status="PENDING"],[data-status="RUNNING"]){background:var(--warn-bg);color:var(--status-warn)}
