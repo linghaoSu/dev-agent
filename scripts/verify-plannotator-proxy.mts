@@ -96,6 +96,16 @@ const app = await createEnforceServerApp({
   },
 });
 
+// Collect the tiny success receipt on the server. A large embedded editor
+// can evict Chromium's inspector responses, independently of page delivery.
+let feedbackReceipt: unknown;
+app.addHook("onSend", async (request, reply, payload) => {
+  if (request.method === "POST" && request.url === prefix + "/api/feedback" && reply.statusCode === 200) {
+    feedbackReceipt = JSON.parse(String(payload));
+  }
+  return payload;
+});
+
 mark("browser");
 const browser = await chromium.launch({ executablePath, args: ["--disable-background-networking"] });
 try {
@@ -189,10 +199,12 @@ try {
   assert.equal(enqueued.length, 0);
   mark("accept feedback");
   level = 30;
-  const [accepted] = await Promise.all([api("feedback"), send.click()]);
+  const [accepted] = await Promise.all([api("feedback"), send.click({ noWaitAfter: true })]);
   assert.equal(accepted.status(), 200);
-  assert.deepEqual(await accepted.json(), { ok: true });
+  mark("feedback delivered");
+  assert.deepEqual(feedbackReceipt, { ok: true });
   await page.getByText("Feedback Sent", { exact: true }).first().waitFor();
+  mark("verify persisted feedback");
   assert.equal(enqueued.length, 1);
   const revision = await store.getTask(enqueued[0]);
   assert.equal(revision?.trigger, "ISSUE_PLAN_REVISED");
