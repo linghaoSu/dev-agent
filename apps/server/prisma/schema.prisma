@@ -1118,6 +1118,7 @@ model ReviewViewQuestion {
   baseSha      String
   startSha     String
   headSha      String
+  images       Json?
   selection    Json
   question     String
   projectPromptSnapshot String?
