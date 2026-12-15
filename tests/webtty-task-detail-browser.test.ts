@@ -470,6 +470,30 @@ const checkLayout = String.raw`
     await showTab("overview");
     const ordinaryTabRestoresScroll = panel().scrollTop === 48;
     const axDetailRefreshes = detailRefreshes;
+    // Observe the browser end of the real socket. An early server ACK and
+    // "connected" from a previous render can both precede the final fit.
+    let wire;
+    let generationNumber = 7;
+    window.WebSocket = class extends WebSocket {
+      constructor(...args) {
+        super(...args);
+        const current = this.observed = wire = { generation: ++generationNumber, sent: 0, ack: 0, inputs: 0 };
+        this.addEventListener("message", ({ data }) => {
+          const packet = JSON.parse(data);
+          if (packet.type === "resized" && packet.sequence === current.sent &&
+              packet.cols === current.cols && packet.rows === current.rows) current.ack = packet.sequence;
+        });
+      }
+      send(data) {
+        super.send(data);
+        const packet = JSON.parse(data);
+        if (packet.type === "resize") Object.assign(this.observed, {
+          sent: packet.sequence, cols: packet.cols, rows: packet.rows,
+        });
+        if (packet.type === "input") this.observed.inputs++;
+      }
+    };
+    const writableFrames = [];
     renderTask("fixture", false, "docker-fixture");
     await paint();
     await showTab("terminal");
@@ -489,19 +513,29 @@ const checkLayout = String.raw`
         try {
           const ack = await fetch("/docker-ack/" + generation, { method: "POST" });
           if (!ack.ok) throw new Error("Unexpected Docker generation " + generation);
-          await waitFor(() => visible && dockerResizeConfirmed(),
-            "synchronize visible signed-in Docker terminal " + generation);
+          let stable;
+          await waitFor(() => {
+            const current = wire?.generation === generation && wire.sent > 0 && wire.sent === wire.ack &&
+              wire.rows === mount()?.querySelector(".xterm-rows")?.childElementCount &&
+              visible && dockerResizeConfirmed() ? wire.sent : undefined;
+            const writable = current !== undefined && current === stable;
+            stable = current;
+            if (!writable) return false;
+            // No await between the final check and the sole paste: a new
+            // resize would intentionally disable input until its own ACK.
+            writableFrames.push({ ...wire });
+            const transfer = new DataTransfer();
+            transfer.setData("text/plain", "ping-" + generation);
+            mount().querySelector("textarea").dispatchEvent(new ClipboardEvent("paste", {
+              clipboardData: transfer, bubbles: true, cancelable: true,
+            }));
+            return true;
+          }, "synchronize visible signed-in Docker terminal " + generation);
         } finally { observer.disconnect(); }
-        await paint();
-        const transfer = new DataTransfer();
-        transfer.setData("text/plain", "ping-" + generation);
-        mount().querySelector("textarea").dispatchEvent(new ClipboardEvent("paste", {
-          clipboardData: transfer, bubbles: true, cancelable: true,
-        }));
         await waitFor(() => dockerResizeConfirmed() && painted(), "render signed-in Docker terminal " + generation);
       } catch (error) {
         throw Error(error.message + ": " + JSON.stringify({
-          synchronized: dockerResizeConfirmed(), painted: painted(), rows: mount()?.querySelector(".xterm-rows")?.childElementCount,
+          wire, writableFrames, synchronized: dockerResizeConfirmed(), painted: painted(), rows: mount()?.querySelector(".xterm-rows")?.childElementCount,
           offset: mount()?.querySelector(".xterm-viewport")?.scrollTop,
           screen: mount()?.querySelector(".xterm-screen")?.getBoundingClientRect().toJSON(),
           panel: panel().getBoundingClientRect().toJSON(),
@@ -527,7 +561,7 @@ const checkLayout = String.raw`
     if (!close.ok) throw new Error("Missing live terminal to close");
     await waitFor(() => fixture.textContent.includes("会话已关闭") && !mount(), "read the closed session without reconnecting");
     await fetch("/result", { method: "POST", body: JSON.stringify({
-      observed, taskDetails, actionLayout, axDetailRefreshes, dockerDetailRefreshes: detailRefreshes - axDetailRefreshes, fixedOnOpen, canClose, canConnect, historyPreserved, resumedAfterInput, overviewStartsAtTop, terminalVisibleAgain,
+      observed, writableFrames, taskDetails, actionLayout, axDetailRefreshes, dockerDetailRefreshes: detailRefreshes - axDetailRefreshes, fixedOnOpen, canClose, canConnect, historyPreserved, resumedAfterInput, overviewStartsAtTop, terminalVisibleAgain,
       overviewRestoresScroll, anotherTaskStartsAtTop, transcriptStartsAtTop, ordinaryTabRestoresScroll, dockerResizeConfirmed: synchronizedBeforeClose, dockerUsedGitLabLogin,
       reconnectToolbarVisible, fixedToolbarVisible, readyBeforeReplay, replayedCursorVisibleWithoutInput, answerAndCaretVisible, manualPositionPreserved, returnedToLiveFollow, preservesLaterInput, completionPreservesDraft, pastePreservesMovedDraft, prioritizesOffscreenCaret, followsAfterSubmission, replayHistoryPreserved,
       historyBefore, historyAfter, replayLiveOffset, rowHeight,
