@@ -9,13 +9,14 @@ type PrivateRow = Awaited<ReturnType<typeof listPrivateQuestions>>["questions"][
 
 const labels = { PENDING: "等待处理", RUNNING: "正在回答", COMPLETED: "已回答", FAILED: "提问失败", CANCELLED: "已取消" };
 
-export function PrivateReviewQuestions({ viewId, revision, open, items, onJump, onRemove, files, onOpen, onClose }: {
+export function PrivateReviewQuestions({ viewId, revision, open, items, onJump, onRemove, onSent, files, onOpen, onClose }: {
   viewId: string;
   revision: QuestionRevision | null;
   open: boolean;
   items: QuestionSelection[];
   onJump: (item: ChatTarget) => void;
   onRemove: (index: number) => void;
+  onSent: (sent: readonly QuestionSelection[]) => void;
   files: ReadonlyMap<string, DiffFile>;
   onOpen: () => void;
   onClose: () => void;
@@ -61,7 +62,11 @@ export function PrivateReviewQuestions({ viewId, revision, open, items, onJump, 
     items.reduce((total, item) => total + (item.anchor.endLine ?? item.anchor.line) - item.anchor.line + 1, 0) > 100 ||
     new TextEncoder().encode(items.map(item => item.excerpt).join("")).length > 16 * 1024;
   useEffect(() => {
+    // Selection changes are already in the request key. Adding a new
+    // reference during a POST must not invalidate that POST's receipt.
     attempt.current = null;
+  }, [images]);
+  useEffect(() => {
     setError("");
   }, [selectionKey, images]);
 
@@ -184,6 +189,7 @@ export function PrivateReviewQuestions({ viewId, revision, open, items, onJump, 
       const next = await postPrivateQuestion(viewId, items, question, id, { replyToQuestionId: reply?.id, revision: selection, images });
       following.current = true;
       setSubmitted(next);
+      if (items.length) onSent(items);
       if (attempt.current?.id === id) {
         setText("");
         attempt.current = null;

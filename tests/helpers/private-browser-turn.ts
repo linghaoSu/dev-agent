@@ -16,6 +16,7 @@ const esbuild = createRequire(require.resolve("../../apps/web/node_modules/vite/
 };
 
 const script = String.raw`
+import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { PrivateReviewQuestions } from "./src/views/review/PrivateReviewQuestions.tsx";
 const root = createRoot(document.querySelector(".rv-workspace"));
@@ -23,8 +24,12 @@ const field = () => document.querySelector("textarea");
 async function wait(predicate) {
   while (!predicate()) await new Promise(resolve => requestAnimationFrame(resolve));
 }
-function show(items) {
-  root.render(<PrivateReviewQuestions open {...window.fixture} files={new Map()} items={items} onRemove={() => show([])} />);
+let show;
+function Fixture() {
+  const [items, setItems] = useState([]);
+  show = setItems;
+  return <PrivateReviewQuestions open {...window.fixture} files={new Map()} items={items}
+    onSent={sent => setItems(current => current.filter(item => !sent.includes(item)))} />;
 }
 async function ask(text) {
   Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(field(), text);
@@ -32,10 +37,10 @@ async function ask(text) {
   await wait(() => !field().form.querySelector('button[type="submit"]').disabled);
   field().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
 }
-show([]);
+root.render(<Fixture />);
 await wait(field);
 show([{ ...window.fixture.revision, fileId: "f", label: "a.ts:1", excerpt: "selected", anchor: { hunkId: "h", side: "new", line: 1 } }]);
-await wait(() => document.querySelector(".rv-chat-ref"));
+await wait(() => document.querySelector(".rv-chat-ref details"));
 const canvas = document.createElement("canvas");
 canvas.width = 3;
 canvas.height = 2;
@@ -46,11 +51,13 @@ field().dispatchEvent(new ClipboardEvent("paste", { bubbles: true, clipboardData
 await wait(() => document.querySelector(".rv-private-images img")?.naturalWidth === 3);
 await ask("Only my question");
 await wait(() => field().value === "" && !document.querySelector(".rv-private-images"));
-document.querySelector('[aria-label="移除 a.ts:1"]').click();
+await wait(() => field().form.querySelector('[aria-label="取消追问"]') && !field().form.querySelector(".rv-chat-ref details"));
+await fetch("/consumed");
 await wait(() => field().form.textContent.includes("引导当前回答，不中断"));
 await fetch("/model-started");
 await ask("Focus on ordering");
 await wait(() => document.querySelector(".rv-discussion-body")?.textContent.includes("viewer-only answer"));
+if (!document.querySelector(".rv-discussion .rv-chat-target")) throw Error("sent message lost its reference");
 if (document.querySelectorAll(".rv-discussion").length !== 1 || !document.body.textContent.includes("附图 1 张")) throw Error();
 await fetch("/finished");
 `;
@@ -68,6 +75,7 @@ function deferred() {
 export function browserTurn(root: string) {
   let image = "", questionId = "";
   const events: string[] = [];
+  let consumed = false;
   const started = deferred();
   const confirmed = deferred();
   const submitted = deferred();
@@ -117,7 +125,8 @@ export function browserTurn(root: string) {
             '<main class="rv-workspace"></main><script>window.fixture=' + JSON.stringify({ viewId, revision }) +
             '</script><script type="module" src="/fixture.js"></script>');
           if (req.url === "/fixture.js") return res.writeHead(200, { "content-type": "text/javascript" }).end(bundle.outputFiles[0]!.text);
-          if (req.url === "/model-started") { await started.promise; return res.end(); }
+          if (req.url === "/consumed") { consumed = true; return res.end(); }
+          if (req.url === "/model-started") { await started.promise; expect(consumed).toBe(true); events.push("ready"); return res.end(); }
           if (req.url === "/finished") { finished.resolve(); return res.end(); }
           if (req.url !== base && req.url !== base + "/" + questionId + "/steer") return res.writeHead(404).end();
           const post = req.method === "POST";
@@ -148,11 +157,11 @@ export function browserTurn(root: string) {
       const child = spawn(process.env.WEBTTY_TEST_CHROMIUM!, ["--headless", "--no-sandbox", "--disable-gpu", "--disable-background-networking",
         "--user-data-dir=" + path.join(root, "profile"), "http://127.0.0.1:" + addr.port], { stdio: "ignore" });
       const closed = once(child, "close");
-      const timer = setTimeout(() => finished.reject(new Error("Browser timeout: " + events.join(","))), 32000);
+      const timer = setTimeout(() => finished.reject(new Error("Browser timeout: " + events.join(",") + ", consumed=" + consumed)), 32000);
       try {
         await Promise.race([Promise.all([finished.promise, submitted.promise.then(processTask)]),
           closed.then(() => { throw new Error("Chrome exited before receipt"); })]);
-        expect(events).toEqual(["question", "model:initial", "steer", "confirmed", "model:guided"]);
+        expect(events).toEqual(["question", "model:initial", "ready", "steer", "confirmed", "model:guided"]);
         expect(operations.sort()).toEqual(["confirm", "model", "responses", "take"]);
       } finally {
         clearTimeout(timer);
