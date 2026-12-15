@@ -99,6 +99,10 @@ const app = await createEnforceServerApp({
 // Collect the tiny success receipt on the server. A large embedded editor
 // can evict Chromium's inspector responses, independently of page delivery.
 let feedbackReceipt: unknown;
+let externalAnnotationRequests = 0;
+app.addHook("onRequest", async request => {
+  if (request.method === "GET" && request.url === prefix + "/api/external-annotations") externalAnnotationRequests++;
+});
 app.addHook("onSend", async (request, reply, payload) => {
   if (request.method === "POST" && request.url === prefix + "/api/feedback" && reply.statusCode === 200) {
     feedbackReceipt = JSON.parse(String(payload));
@@ -198,6 +202,9 @@ try {
   assert.equal(await page.getByText("Feedback Sent", { exact: true }).count(), 0);
   assert.equal(enqueued.length, 0);
   mark("accept feedback");
+  // The editor loops on this unsupported feature. Keep its settled 404
+  // contract, including an explicit browser probe even if polling has paused.
+  assert.equal(await page.evaluate(async () => (await fetch("/api/external-annotations")).status), 404);
   level = 30;
   const [accepted] = await Promise.all([api("feedback"), send.click({ noWaitAfter: true })]);
   assert.equal(accepted.status(), 200);
@@ -223,6 +230,7 @@ try {
   await page.goto(root);
   await page.getByRole("heading", { name: "CI Agent Plan Archive" }).waitFor();
   assert.equal(enqueued.length, 1);
+  assert.equal(externalAnnotationRequests, 0);
   assert.equal(escaped.size, 0);
   console.log("Real editor through mTLS, pending archive, rejection, two annotations, revision and expiry passed", bytes);
 } finally {

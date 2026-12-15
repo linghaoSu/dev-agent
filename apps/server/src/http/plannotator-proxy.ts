@@ -308,6 +308,9 @@ export function injectPlannotatorProxyScript(html: string, artifactId: string,
     "  const originalFetch = window.fetch.bind(window);",
     ...(native ? [
       "  window.fetch = async (input, init) => {",
+      // The native editor omits external collaboration. Keep the pinned
+      // client's fallback poll local while preserving its unsupported status.
+      "    if (input === '/api/external-annotations' && init === undefined) return new Response(null, { status: 404 });",
       "    const original = input instanceof Request ? new URL(input.url) : new URL(input, location.href);",
       "    const next = rewrite(original);",
       "    if (next === original) return originalFetch(input, init);",
