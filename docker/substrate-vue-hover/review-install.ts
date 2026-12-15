@@ -9,8 +9,8 @@ export async function installReviewStore(cwd: string, args: string[], env: NodeJ
   signal?.throwIfAborted();
   const child = exec("timeout", ["--kill-after=2s", `${timeoutMs / 1000}s`,
     process.execPath, "--require=/opt/vue-hover/review-transfer.cjs", "/opt/ci-agent-hover/node_modules/pnpm/bin/pnpm.cjs",
-    ...args, "--config.network-concurrency=8", "--config.fetch-retries=1",
-    "--config.fetch-retry-mintimeout=1000", "--config.fetch-retry-maxtimeout=2000"],
+    ...args, "--network-concurrency=8", "--fetch-retries=1",
+    "--fetch-retry-mintimeout=1000", "--fetch-retry-maxtimeout=2000"],
     { cwd, env, maxBuffer: 512 * 1024 });
   // GNU timeout forwards TERM to its group. Wait for exit before workspace deletion.
   const stop = () => child.child.kill("SIGTERM");
