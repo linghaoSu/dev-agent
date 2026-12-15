@@ -22,7 +22,7 @@ const viewer = { id: 8, username: "approver", scopes: ["api", "write_repository"
   accessTokenExpiresAt: "2099-01-01T00:00:00.000Z" };
 const docker = (...args: string[]) => promisify(execFile)("docker", args, { timeout: 15_000 });
 
-type Uplink = { id: number; method: "GET" | "PUT"; path: string; body?: string; signature?: string; contentType?: string };
+type Uplink = { id: number; method: "GET" | "PUT" | "POST"; path: string; body?: string; signature?: string; contentType?: string };
 
 // Renderer, Runner and Manager share loopback only. Keep Runner control
 // and result volumes off the Chromium sidecar.
