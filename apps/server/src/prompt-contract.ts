@@ -176,7 +176,7 @@ export const NATIVE_IMPLEMENTATION_RESULT_CONTRACT = [
   "On subsequent lines, summarize the actual changes, checks and any limitations or blockers. The server handles publication. Do not commit or push.",
 ].join("\n");
 
-export const NATIVE_APPROVED_ISSUE_RESULT_CONTRACT = [
+export const NATIVE_APPROVED_IMPLEMENTATION_RESULT_CONTRACT = [
   NATIVE_IMPLEMENTATION_RESULT_CONTRACT,
   "After the refusal line only, you may put one plain-text reason on the second line using exactly `实施诊断: CODE`. Use one of these codes without any explanation on that line:",
   "- implementation-incomplete — the requested changes are incomplete.",

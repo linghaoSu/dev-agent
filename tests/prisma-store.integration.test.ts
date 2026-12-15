@@ -1519,7 +1519,7 @@ describePrisma("Substrate Plannotator plan actions", () => {
 });
 
 describePrisma("Substrate approved MR implementation stage", () => {
-  it("admits a native candidate scope only for the approved artifact bound to the same task and commit", async () => {
+  it.each(["candidate", "declined", "legacy"])("binds the approved MR %s to the same task and commit", async mode => {
     const db = await freshPrismaClient();
     const tasks = new PrismaTaskStore(db);
     const receipts = new SubstrateReviewReceipts(db);
@@ -1559,18 +1559,26 @@ describePrisma("Substrate approved MR implementation stage", () => {
       const discovery = await app.inject({ method: "GET", url: `${route}/input`, headers: { authorization: headers.authorization } });
       expect(discovery.statusCode).toBe(200);
       expect(discovery.json().approvedPlan).toEqual({ artifactId: plan.id, planHash });
-      expect(discovery.json()).not.toHaveProperty("finalAnswerDeclineReasonVersion");
+      expect(discovery.json()).toMatchObject({ supportsFinalAnswerFailure: true, finalAnswerDeclineReasonVersion: 1 });
       expect((await app.inject({ method: "PUT", url: `${route}/manager-key`, headers, payload: {
         publicKey: manager.publicKey.export({ format: "jwk" }).x!,
       } })).statusCode).toBe(204);
-      const declineBody = Buffer.from(JSON.stringify({
-        targetSha: headSha, status: "failed", stage: "final-answer", finalAnswerFailure: "declined", declineReason: "verification-failed",
-      }));
-      const declineContext = Buffer.from(`ci-agent.substrate.review.result.v1\n${task.id}\n${actor.uid}\n`);
-      const declineSignature = sign(null, Buffer.concat([declineContext, createHash("sha256").update(declineBody).digest()]),
-        manager.privateKey).toString("base64url");
-      expect((await app.inject({ method: "PUT", url: `${route}/result`,
-        headers: { ...headers, "x-dev-agent-manager-signature": declineSignature }, payload: declineBody })).statusCode).toBe(409);
+      if (mode !== "candidate") {
+        const failure = { targetSha: headSha, status: "failed", stage: "final-answer",
+          ...(mode === "declined" && { finalAnswerFailure: "declined" }) };
+        const payload = Buffer.from(JSON.stringify({ ...failure, ...(mode === "declined" && { declineReason: "verification-failed" }) }));
+        const context = Buffer.from(`ci-agent.substrate.review.result.v1\n${task.id}\n${actor.uid}\n`);
+        const signature = sign(null, Buffer.concat([context, createHash("sha256").update(payload).digest()]),
+          manager.privateKey).toString("base64url");
+        const put = () => app.inject({ method: "PUT", url: `${route}/result`,
+          headers: { ...headers, "x-dev-agent-manager-signature": signature }, payload });
+        expect((await put()).statusCode).toBe(204);
+        expect((await put()).statusCode).toBe(204);
+        expect(await receipts.result(task.id, task.id)).toEqual(failure);
+        expect(await db.agentLog.findMany({ where: { taskId: task.id, stream: "system", message: { startsWith: "Agent 报告未完成实施" } },
+          select: { message: true } })).toEqual(mode === "declined" ? [{ message: "Agent 报告未完成实施（必要验证未通过）" }] : []);
+        return;
+      }
       const bytes = Buffer.from("fixture bundle bytes");
       const candidate = { baseSha: headSha, targetSha: headSha, candidateSha: "c".repeat(40), candidateTree: "d".repeat(40),
         bundleSha256: createHash("sha256").update(bytes).digest("hex"), bundle: bytes.toString("base64url") };
