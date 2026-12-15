@@ -19,7 +19,7 @@ const approval = { targetSha: head, status: "completed" as const, review: { chan
 const liveMr = { source_branch: "topic", target_project_id: project.id, state: "opened", iid: 7, project_id: 42, source_project_id: 42, sha: head,
   target_branch: "main", diff_refs: { head_sha: head, base_sha: base } };
 
-function fixture(options: { usesPlaywright?: (task: Task) => boolean; allowViewGeneration?: boolean; allowRebase?: boolean; allowViewExplanation?: boolean; skillStore?: boolean; allowIssuePlan?: boolean; allowMrFixPlan?: boolean; allowApprovedMrImplementation?: boolean; allowApprovedIssueImplementation?: boolean; allowUpdatedReview?: boolean; claudeEnabled?: boolean; modelProvider?: "codex-native-oauth" | "openai-api-key-fixture" } = {}) {
+function fixture(options: { projectEnvironmentRevision?: (id: number) => Promise<string | undefined>; usesPlaywright?: (task: Task) => boolean; allowViewGeneration?: boolean; allowRebase?: boolean; allowViewExplanation?: boolean; skillStore?: boolean; allowIssuePlan?: boolean; allowMrFixPlan?: boolean; allowApprovedMrImplementation?: boolean; allowApprovedIssueImplementation?: boolean; allowUpdatedReview?: boolean; claudeEnabled?: boolean; modelProvider?: "codex-native-oauth" | "openai-api-key-fixture" } = {}) {
   let staged: SubstrateReviewInput | undefined;
   const stageInput = vi.fn(async (_taskId: string, _owner: string, _runId: string, input: SubstrateReviewInput) => {
     staged = input;
@@ -452,4 +452,32 @@ describe("native manual review-view explanation", () => {
     }));
     expect(gitlab.getMergeRequest).not.toHaveBeenCalled();
   });
+});
+
+it.each(["MR_ASSIGNED_REVIEW", "SLASH_REVIEW", "MR_UPDATED_REVIEW"] as const)(
+  "pins only the environment revision on first %s dispatch", async trigger => {
+    const revision = "eeeeeeee-eeee-4eee-beee-eeeeeeeeeeee";
+    const lookup = vi.fn(async () => revision);
+    const { dispatcher, receipts } = fixture({ projectEnvironmentRevision: lookup, allowUpdatedReview: true,
+      modelProvider: "codex-native-oauth", usesPlaywright: () => true });
+    const run = () => dispatcher.dispatch({ ...task, trigger, mergeRequest: { ...task.mergeRequest!, sourceBranch: "topic" } },
+      "owner", async () => "Inspect $QA_TOKEN", async () => undefined, new AbortController().signal);
+    await run();
+    await run();
+    expect(lookup.mock.calls).toHaveLength(1);
+    expect(lookup).toHaveBeenCalledWith(project.id);
+    expect(receipts.stageInput).toHaveBeenCalledTimes(1);
+    expect(receipts.stageInput.mock.calls[0]![3]).toMatchObject({
+      prompt: "Inspect $QA_TOKEN", browserArtifactsVersion: 1, projectEnvironmentRevision: revision,
+    });
+  });
+
+it("keeps empty and non-Codex environments out of the staged input", async () => {
+  const lookup = vi.fn(async () => undefined);
+  for (const agent of ["codex", "claude"] as const) {
+    const { dispatcher, receipts, prompt } = fixture({ projectEnvironmentRevision: lookup, claudeEnabled: true });
+    await dispatcher.dispatch({ ...task, agent }, "owner", prompt, async () => undefined, new AbortController().signal);
+    expect(receipts.stageInput.mock.calls[0]![3]).not.toHaveProperty("projectEnvironmentRevision");
+  }
+  expect(lookup).toHaveBeenCalledTimes(1);
 });

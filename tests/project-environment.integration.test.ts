@@ -31,12 +31,15 @@ integration("Encrypted project environment", () => {
     const disabled = createProjectEnvironment(db, undefined);
     expect(await environment.names(42)).toEqual([]);
     expect(await disabled.read(42)).toBeUndefined();
+    expect(await disabled.revision(42)).toBeUndefined();
 
     const first = randomUUID(), second = randomUUID();
     expect(await Promise.all([environment.set(42, "Example_A", first), environment.set(42, "Example_B", second)]))
       .toEqual(["saved", "saved"]);
     expect(await environment.names(42)).toEqual(["Example_A", "Example_B"]);
     const snapshot = await environment.read(42);
+    expect(await environment.revision(42)).toBe(snapshot?.revision);
+    await expect(disabled.revision(42)).rejects.toThrow("not configured");
     expect(snapshot?.values).toEqual({ Example_A: first, Example_B: second });
     await expect(disabled.read(42)).rejects.toThrow("not configured");
 
@@ -47,6 +50,7 @@ integration("Encrypted project environment", () => {
     await db.projectEnvironment.create({ data: {
       projectId: 43, revision: randomUUID(), ciphertexts: { Example_A: ciphertext },
     } });
+    expect(await environment.revision(43)).toBeDefined(); // Staging never decrypts ciphertexts.
     await expect(environment.read(43)).rejects.toThrow();
     await db.projectEnvironment.update({ where: { projectId: 43 }, data: { ciphertexts: { Example_X: ciphertext } } });
     await expect(environment.read(43)).rejects.toThrow();

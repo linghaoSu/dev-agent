@@ -540,15 +540,17 @@ export class SubstrateReviewReceipts {
     return row?.input;
   }
 
-  bindManagerKey(runId: string, actor: SubstrateActorIdentity, key: string): Promise<"accepted" | "conflict" | "missing"> {
+  bindManagerKey(runId: string, actor: SubstrateActorIdentity, key: string, revision?: string): Promise<"accepted" | "conflict" | "missing"> {
     if (!isManagerPublicKey(key)) return Promise.resolve("conflict");
     return this.db.$transaction(async tx => {
-      const [row] = await tx.$queryRaw<{ managerKey: string | null }[]>(Prisma.sql`
-        SELECT receipt."managerKey" ${matchingReceipt(actor, runId)}
+      const [row] = await tx.$queryRaw<{ managerKey: string | null; revision: string | null }[]>(Prisma.sql`
+        SELECT receipt."managerKey", receipt.input->>'projectEnvironmentRevision' AS revision ${matchingReceipt(actor, runId)}
         AND receipt.result IS NULL AND receipt."gitCandidate" IS NULL AND task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
         FOR UPDATE OF task, run, receipt
       `);
       if (!row) return "missing";
+      // An older Manager must not silently start an unconfigured process for a pinned review.
+      if ((row.revision ?? undefined) !== revision) return "conflict";
       if (row.managerKey !== null) return row.managerKey === key ? "accepted" : "conflict";
       await tx.substrateReviewReceipt.update({ where: { runId }, data: { managerKey: key } });
       return "accepted";
