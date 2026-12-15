@@ -116,19 +116,20 @@ it.skipIf(!executable)("pinned Codex private Actor relays one in-flight directio
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "controlled-private-"));
   const model = "gpt-6.2-sol";
   const binding = { ...scope, model, prompt: "initial question", method: "oauth", control: "steer-v1" };
-  const first = Promise.withResolvers<Response>();
+  let release!: (response: Response) => void;
+  const first = new Promise<Response>(resolve => { release = resolve; });
   const ticket = "f24b98d4-878f-4b94-9052-645893f47066";
   const stream = (text: string, id: string) => new Response(responseStream(text, model, id),
     { headers: { "content-type": "text/event-stream" } });
   const seen: Array<[string, Record<string, unknown>]> = [];
   const send = async (kind: string, payload: Record<string, unknown>) => {
     seen.push([kind, payload]);
-    if (kind === "responses") return first.promise;
+    if (kind === "responses") return first;
     if (kind !== "direction") throw new Error("unexpected request");
     if (payload.op === "poll") return payload.sequence === 1 ? Response.json({ ticket }) : new Response(null, { status: 204 });
     if (payload.op === "take") return Response.json(command);
     if (payload.op === "confirm") {
-      first.resolve(stream("initial answer", "initial"));
+      release(stream("initial answer", "initial"));
       return new Response(null, { status: 204 });
     }
     if (payload.op === "model") return stream("guided answer", "guided");
@@ -149,3 +150,34 @@ it.skipIf(!executable)("pinned Codex private Actor relays one in-flight directio
     fs.rmSync(root, { recursive: true, force: true });
   }
 }, 25000);
+
+it.skipIf(!executable).each(["normal", "unconfirmed"] as const)(
+  "pinned Codex private Actor handles %s without a second grant", async mode => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "controlled-private-"));
+    const model = "gpt-6.2-sol";
+    const binding = { ...scope, model, prompt: "initial question", method: "oauth", control: "steer-v1" };
+    const seen: string[] = [];
+    const send = async (kind: string, payload: { op?: string }, signal: AbortSignal) => {
+      seen.push(payload.op ?? kind);
+      if (kind === "responses") {
+        if (mode === "unconfirmed") await once(signal, "abort");
+        return new Response(responseStream("original answer", model), { headers: { "content-type": "text/event-stream" } });
+      }
+      if (payload.op === "poll") return mode === "normal"
+        ? new Response(null, { status: 204 }) : Response.json({ ticket: "one-ticket" });
+      if (payload.op === "take") return Response.json(command);
+      return new Response(null, { status: 409 });
+    };
+    try {
+      const result = runControlledTurn(binding, send, AbortSignal.timeout(15000), executable, root);
+      if (mode === "normal") {
+        await expect(result).resolves.toEqual({ answer: "original answer" });
+        expect(seen.filter(item => item !== "poll")).toEqual(["responses"]);
+      } else {
+        await expect(result).rejects.toThrow("private_turn_unavailable");
+        expect(seen).toEqual(["responses", "poll", "take", "confirm"]);
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }, 20000);

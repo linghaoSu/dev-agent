@@ -59,9 +59,13 @@ export async function runControlledTurn(binding, send, outer, executable = "/usr
         nextModel = undefined;
         if (!next || !body.input.some(item => item.role === "user" &&
             item.content?.some(part => part.type === "input_text" && part.text === next.text))) throw invalid();
-        await next.ready;
+        await Promise.race([next.ready, finished]);
+        signal.throwIfAborted();
         remote = await send("direction", { op: "model", ...next.scope }, signal);
-        if (remote.status === 200) applied = next.scope.sequence;
+        if (remote.status === 200) {
+          applied = next.scope.sequence;
+          answer = undefined;
+        }
       }
       if (remote.status !== 200 || !remote.headers.get("content-type")?.startsWith("text/event-stream")) throw invalid();
       const wire = await bounded(remote.body);
@@ -132,7 +136,7 @@ export async function runControlledTurn(binding, send, outer, executable = "/usr
     turnId = (await rpc("turn/start", { threadId, input: input(binding.prompt) })).result.turn.id;
     control = privateTurnControl({ ...binding, threadId, turnId }, rpc, signal);
     const poll = async () => {
-      await first.promise;
+      await Promise.race([first.promise, finished]);
       while (acknowledged < 4) {
         await delay(500, undefined, { signal });
         if (applied !== acknowledged) continue;
