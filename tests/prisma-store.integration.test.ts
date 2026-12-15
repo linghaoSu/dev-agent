@@ -160,6 +160,26 @@ describePrisma("native Plannotator Actor reservations", () => {
     expect((await runs.get(next.plan.runId))?.progress.state).toBe("planned");
   });
 
+  it("protects a two-minute cold pull but sweeps an abandoned startup without a reopen", async () => {
+    const db = await freshPrismaClient();
+    const { plan } = await reservePlanEditor(db, scope, actorTemplate, version);
+    const actorUid = randomUUID();
+    await db.substrateActorRun.update({ where: { runId: plan.runId }, data: { state: "starting", actorUid, policyUid: randomUUID() } });
+    const age = (seconds: number) => db.$executeRawUnsafe(`UPDATE "SubstrateActorRun"
+      SET "createdAt" = (clock_timestamp() AT TIME ZONE 'UTC') - $1::double precision * interval '1 second'
+      WHERE "runId" = $2`, seconds, plan.runId);
+    const cleanup = vi.fn(async () => undefined);
+    const sweep = createSubstrateActorSweep(db, { cleanup }, "ci", vi.fn());
+    await age(120);
+    await sweep(new AbortController().signal);
+    expect(cleanup).not.toHaveBeenCalled();
+    await expect(reservePlanEditor(db, scope, actorTemplate, version)).rejects.toThrow("busy");
+    await age(166);
+    await sweep(new AbortController().signal);
+    expect(cleanup).toHaveBeenCalledWith(plan.runId, expect.anything());
+    expect(await renewPlanEditor(db, plan, actorUid)).toBe(false);
+  });
+
   it("isolates owner, artifact, pool, project and revision, with fixed startup and lifetime bounds", async () => {
     const db = await freshPrismaClient();
     const scopes = [scope, { ...scope, artifactId: randomUUID() }, { ...scope, gitlabUserId: 9 },
@@ -168,7 +188,7 @@ describePrisma("native Plannotator Actor reservations", () => {
     expect(new Set(reservations.map(r => r.plan.taskId)).size).toBe(scopes.length);
     const { plan } = reservations[0]!;
     expect(planActorKey("other", scope)).not.toBe(plan.taskId);
-    await db.$executeRawUnsafe('UPDATE "SubstrateActorRun" SET "createdAt" = CURRENT_TIMESTAMP - interval \'91 seconds\' WHERE "runId" = $1', plan.runId);
+    await db.$executeRawUnsafe('UPDATE "SubstrateActorRun" SET "createdAt" = CURRENT_TIMESTAMP - interval \'166 seconds\' WHERE "runId" = $1', plan.runId);
     const { plan: next } = await reservePlanEditor(db, scope, actorTemplate, version);
     expect((await new PrismaActorRunStore(db).get(plan.runId))?.progress.state).toBe("released");
     const actorUid = randomUUID();

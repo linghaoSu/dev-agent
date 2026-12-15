@@ -18,7 +18,7 @@ const scope = { projectId: 17, gitlabUserId: 7, artifactId: randomUUID(), planHa
 const input = { ...scope, markdown };
 const key = planActorKey("fixture", scope);
 beforeEach(() => { vi.useFakeTimers(); vi.resetAllMocks(); });
-afterEach(() => { vi.useRealTimers(); });
+afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
 function fixture() {
   const actorUid = randomUUID();
@@ -109,4 +109,48 @@ it("does not reset activity on renewal and aborts pending startup on shutdown", 
   await expect(pending).rejects.toThrow();
   await closing;
   expect(channel.open).toHaveBeenCalledTimes(1);
+});
+
+// Native AbortSignal.timeout uses an internal clock outside Vitest fake timers.
+function useStartupClock() {
+  vi.spyOn(AbortSignal, "timeout").mockImplementation(ms => {
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(new Error("deadline")), ms);
+    return controller.signal;
+  });
+}
+
+it("shares a two-minute cold pull across review opens without queuing API requests", async () => {
+  useStartupClock();
+  const { service, start, channel } = fixture();
+  const resume = start.getMockImplementation()!;
+  start.mockImplementationOnce(async (plan, signal) => {
+    await new Promise(resolve => setTimeout(resolve, 120_000));
+    return resume(plan, signal);
+  });
+  const first = service.ensure(input);
+  await vi.advanceTimersByTimeAsync(100_000);
+  const retry = service.ensure(input);
+  expect(await service.get(scope)).toBeUndefined();
+  expect(channel.open).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(await retry).toBe(await first);
+  expect(await service.get(scope)).toBe(await first);
+  expect(start).toHaveBeenCalledTimes(1);
+  await service.close();
+});
+
+it("aborts a stalled pull at 150s, cleans up the run and allows a fresh open", async () => {
+  useStartupClock();
+  const { service, start, cleanup, runId } = fixture();
+  start.mockImplementationOnce((_plan, signal) => new Promise<never>((_, reject) =>
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true })));
+  const failed = expect(service.ensure(input)).rejects.toThrow("deadline");
+  await vi.advanceTimersByTimeAsync(150_000);
+  await failed;
+  expect(cleanup).toHaveBeenLastCalledWith(runId, expect.anything());
+  expect(await service.get(scope)).toBeUndefined();
+  await service.ensure(input);
+  expect(start).toHaveBeenCalledTimes(2);
+  await service.close();
 });

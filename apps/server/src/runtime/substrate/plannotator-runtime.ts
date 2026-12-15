@@ -3,7 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { SubstrateControlClient } from "@ci-agent/runner/src/substrate/control.ts";
 import type { SubstrateActorService } from "./actor-service.ts";
 import { plannotatorChannel, plannotatorTemplate, type PlanActorRequest, type PlanActorResponse } from "./plannotator-channel.ts";
-import { planActorKey, renewPlanEditor, reservePlanEditor, type PlanActorScope } from "./plannotator-lease.ts";
+import { PLAN_STARTUP_MS, planActorKey, renewPlanEditor, reservePlanEditor, type PlanActorScope } from "./plannotator-lease.ts";
 import { ensureActorTemplate, type ActorTemplateControl } from "./review-template.ts";
 import type { SessionActorEndpoint } from "./session-actor-channel.ts";
 
@@ -36,7 +36,8 @@ export function createPlanActors(deps: Dependencies): NativePlanActors {
   const { atespace, project, db, actors, control } = deps;
   const { template, version } = plannotatorTemplate(atespace, deps.workerSelector, deps.image);
   type Current = NativePlanHandle & { verify(): Promise<void> };
-  const openings = new Map<string, Promise<Current>>();
+  type Opening = { pending: Promise<Current>; ready?: Current };
+  const openings = new Map<string, Opening>();
   const shutdown = new AbortController();
 
   async function cleanup(runId: string) {
@@ -45,7 +46,7 @@ export function createPlanActors(deps: Dependencies): NativePlanActors {
   }
 
   async function launch(scope: PlanActorScope, markdown: string, forget: () => void) {
-    const startup = AbortSignal.any([shutdown.signal, AbortSignal.timeout(85_000)]);
+    const startup = AbortSignal.any([shutdown.signal, AbortSignal.timeout(PLAN_STARTUP_MS)]);
     const actual = await ensureActorTemplate(control, template, startup);
     if (!actual.volumes?.every(volume => volume.systemInfo != null)) throw new Error("Writable plan editor volume");
     startup.throwIfAborted();
@@ -150,22 +151,26 @@ export function createPlanActors(deps: Dependencies): NativePlanActors {
           createHash("sha256").update(scope.markdown).digest("hex") !== scope.planHash) throw new Error("Invalid plan document");
       const key = planActorKey(atespace, scope);
       const active = openings.get(key);
-      if (active) { const handle = await active; await handle.verify(); return handle; }
-      const forget = (): void => { if (openings.get(key) === opened) openings.delete(key); };
+      if (active) { const handle = await active.pending; await handle.verify(); return handle; }
+      const forget = (): void => { if (openings.get(key)?.pending === opened) openings.delete(key); };
       const { markdown, ...identity } = scope;
       const opened: Promise<Current> = launch(identity, markdown, forget).catch(error => { forget(); throw error; });
-      openings.set(key, opened);
-      return opened;
+      const entry: Opening = { pending: opened };
+      openings.set(key, entry);
+      entry.ready = await opened;
+      return entry.ready;
     },
     async get(scope) {
       if (scope.projectId !== project.id || shutdown.signal.aborted) return;
-      const handle = await openings.get(planActorKey(atespace, scope));
+      // API requests belong to a page already served. Never queue a stale
+      // approval or feedback behind the next cold start.
+      const handle = openings.get(planActorKey(atespace, scope))?.ready;
       await handle?.verify();
       return handle;
     },
     async close() {
       shutdown.abort();
-      await Promise.allSettled([...openings.values()].map(async current => (await current).stop()));
+      await Promise.allSettled([...openings.values()].map(async ({ pending }) => (await pending).stop()));
     },
   };
 }
