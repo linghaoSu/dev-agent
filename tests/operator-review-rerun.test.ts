@@ -52,8 +52,10 @@ describe("operator review rerun API", () => {
         expect((await submit()).statusCode).toBe(409);
         expect(queue.enqueue).not.toHaveBeenCalled();
         await store.updateTask(source.id, { payload: payloadWithSubstrateReview(pinned) });
-        const response = await submit();
-        expect(response.statusCode, response.body).toBe(200);
+        const clicks = await Promise.all([submit(), submit()]);
+        const response = clicks.find(reply => reply.statusCode === 200 && !reply.json().deduped)!;
+        expect(response, clicks.map(reply => reply.body).join(",")).toBeDefined();
+        expect(queue.enqueue).toHaveBeenCalledTimes(1);
         const { taskId } = response.json<{ taskId: string }>();
         const task = (await store.getTask(taskId))!;
         expect(task.payload).toMatchObject({ providerPreResolved: { agent: "codex", method: "oauth", resolvedAt: expect.not.stringMatching(/^old$/) } });
@@ -66,13 +68,23 @@ describe("operator review rerun API", () => {
         if (approved) {
           expect(task.approvalActor).toMatchObject(approvalActor);
           expect(await store.getMergeRequestPlanArtifact(artifactId)).toMatchObject({ implementationTaskId: taskId, approvalActor, approvalNoteId });
-          expect((await submit()).json()).toMatchObject({ taskId });
+          const stale = await submit();
+          expect(stale.statusCode).toBe(409);
+          expect(stale.json()).toMatchObject({ taskId });
+          await store.updateTask(task.id, { status: "FAILED",
+            payload: payloadWithSubstrateReview({ ...pinned, providerRequest: { agent: "codex" } }) });
+          const retry = await app.inject({ method: "POST", url: `/api/tasks/${taskId}/rerun`, payload: { agent: "codex" } });
+          expect(retry.statusCode, retry.body).toBe(200);
+          const nextId = retry.json<{ taskId: string }>().taskId;
+          expect(nextId).not.toBe(taskId);
+          expect(await store.getMergeRequestPlanArtifact(artifactId)).toMatchObject({ implementationTaskId: nextId, approvalActor, approvalNoteId });
+          expect((await store.getTask(nextId))?.payload).not.toHaveProperty("providerRequest");
         } else {
           await store.updateTask(taskId, { status: "COMPLETED" });
           await store.createMergeRequestPlanArtifact({ ...artifact, id: "replacement", taskId, planHash: "c".repeat(64) });
           expect((await submit()).statusCode).toBe(409);
         }
-        expect(queue.enqueue).toHaveBeenCalledTimes(1);
+        expect(queue.enqueue).toHaveBeenCalledTimes(approved ? 2 : 1);
       } finally { await app.close(); }
     },
   );

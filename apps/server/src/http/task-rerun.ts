@@ -264,7 +264,7 @@ function nativePlanOrWrite(task: Task): boolean {
 
 // Check before rerunGeneration: a stale plan must not reopen a closed lifecycle.
 async function checkNativeMrPlan(input: NativeReviewRerunDeps & { store: TaskStore }):
-  Promise<TaskRerunResult | { approved?: MergeRequestPlanArtifact }> {
+  Promise<TaskRerunResult | { approved?: MergeRequestPlanArtifact; revision?: MergeRequestPlanArtifact }> {
   const { sourceTask: task, store } = input;
   if (!nativePlanOrWrite(task) || !task.trigger.startsWith("MR_FIX_PLAN")) return {};
   const mr = task.mergeRequest;
@@ -279,7 +279,7 @@ async function checkNativeMrPlan(input: NativeReviewRerunDeps & { store: TaskSto
   if (task.trigger === "MR_FIX_PLAN_REVISED") {
     const revision = isRecord(task.payload) && task.payload["mrFixPlan"];
     return latest.approvalStatus === "PENDING" && isRecord(revision) &&
-      revision["previousArtifactId"] === latest.id && revision["previousPlanHash"] === latest.planHash ? {} : changed;
+      revision["previousArtifactId"] === latest.id && revision["previousPlanHash"] === latest.planHash ? { revision: latest } : changed;
   }
   const pin = approvedPlanRerunPayload(task);
   if (latest.approvalStatus !== "APPROVED" || !latest.approvedAt || !pin?.approvalNoteId ||
@@ -289,6 +289,9 @@ async function checkNativeMrPlan(input: NativeReviewRerunDeps & { store: TaskSto
     return { statusCode: 409, body: {
       error: `请从当前批准计划绑定的实施任务 ${latest.implementationTaskId ?? ""} 重跑`, taskId: latest.implementationTaskId,
     } };
+  }
+  if (isRecord(task.payload) && task.payload["substrateApprovedMrPublication"] !== undefined) {
+    return { statusCode: 409, body: { error: "原实施任务已经进入发布阶段，请先核对提交状态" } };
   }
   if (task.status !== "FAILED" && task.status !== "CANCELLED") {
     return { statusCode: 409, body: { error: "只能重跑失败或已取消的实施任务" } };
@@ -336,7 +339,9 @@ export async function rerunTask(input: NativeReviewRerunDeps & {
 
   const mrPlan = await checkNativeMrPlan(input);
   if ("statusCode" in mrPlan) return mrPlan;
-  const generation = await rerunGeneration(sourceTask, store, gitlabClient);
+  const generation = nativePlanOrWrite(sourceTask) && sourceTask.trigger.startsWith("MR_FIX_PLAN")
+    ? sourceTask.generation
+    : await rerunGeneration(sourceTask, store, gitlabClient);
   if (generation === "closed") {
     return { statusCode: 409, body: { error: "Merge request lifecycle is closed" } };
   }
@@ -439,13 +444,24 @@ export async function rerunTask(input: NativeReviewRerunDeps & {
     }
     delete payload["providerRequest"];
   }
-  const reservation = await store.tryCreateTask({
+  const requested: CreateTaskInput = {
     ...createInput,
     ...(approvedPlan ? { dedupeSuffix: issueImplementationRetryDedupeSuffix(approvedPlan.artifactId, sourceTask.id) } : {}),
     payload,
     triggerActor: input.actor,
     approvalActor: noPlan ? input.actor : sourceTask.approvalActor,
-  });
+  };
+  // Reserve the exact pending version inside the same transaction as the check.
+  const reservation = mrPlan.revision
+    ? await store.tryCreatePlanRevisionTask({
+        ...requested, trigger: "MR_FIX_PLAN_REVISED", mergeRequest: sourceTask.mergeRequest!,
+        generation: mrPlan.revision.generation, headSha: mrPlan.revision.headSha, dedupeSuffix: `rerun:${sourceTask.id}`,
+      }, { artifactId: mrPlan.revision.id, planHash: mrPlan.revision.planHash })
+    : await store.tryCreateTask(requested);
+  if (!reservation) return { statusCode: 409, body: { error: "修订的计划版本已失效，请刷新当前计划" } };
+  if (mrPlan.revision && !reservation.created && isTerminalTaskStatus(reservation.task.status)) {
+    return { statusCode: 409, body: { error: "此修订已有重跑记录，请打开最新任务", taskId: reservation.task.id } };
+  }
   if (reservation.conflict) {
     return {
       statusCode: 409,
