@@ -21,7 +21,7 @@ import { createDockerPrivateQuestionExecution } from "./docker-question-executio
 import { createDockerPrivateQuestionOAuth } from "./docker-question-oauth.ts";
 import { createDockerPrivateQuestionProvider } from "./docker-question-provider.ts";
 import { createDockerQuestionResponsesGrants } from "./docker-question-responses.ts";
-import { postgresDockerPrivateQuestionGrants, postgresDockerPrivateQuestionReceipts, postgresPrivateQuestionTasks } from "./question-task-postgres.ts";
+import { nativeQuestionCancellation, postgresDockerPrivateQuestionGrants, postgresDockerPrivateQuestionReceipts, postgresPrivateQuestionTasks } from "./question-task-postgres.ts";
 
 export async function composePrivateReviewQuestions(input: {
   db: PrismaClient;
@@ -95,7 +95,7 @@ export async function composePrivateReviewQuestions(input: {
   return {
     questions, docker: dockerAdmission,
     native: { readProducer, deployment: {
-      project: native.project, admission: { ...apiKey, allowNativeOAuth: true, create: store.create },
+      project: native.project, cancel: nativeQuestionCancellation(input.db), admission: { ...apiKey, allowNativeOAuth: true, create: store.create },
     } },
     worker: { dispatchDocker, dispatchSubstrate: createSubstrateQuestionDispatch(store, native.execute) },
     register: (app: Parameters<typeof registerPrivateQuestionIntake>[0], key?: Parameters<typeof registerPrivateQuestionIntake>[2]) =>

@@ -35,7 +35,7 @@ export function createPrivateQuestionExecutor(deps: Dependencies) {
     signal.throwIfAborted();
     await assertLive();
     if (await runs.get(runId)) throw new Error("Private question Actor run already exists");
-    const startup = AbortSignal.any([signal, AbortSignal.timeout(40_000)]);
+    const startup = AbortSignal.any([signal, AbortSignal.timeout(80_000)]);
     const actual = await ensureActorTemplate(control, template, startup);
     if (!actual.volumes?.every(volume => volume.systemInfo != null)) {
       throw new Error("Private question Actor requires read-only volumes");

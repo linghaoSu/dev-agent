@@ -82,7 +82,7 @@ async function fixture(enqueue?: NonNullable<Parameters<typeof reviewViewQuestio
   app.get("/", request => service.list(request, view.id));
   const use = (userId: number, payload?: typeof input) =>
     app.inject({ method: payload ? "POST" : "GET", url: "/", headers: { "test-user": String(userId) }, payload });
-  return { app, store, view, lifecycle, input, use, mr, getMergeRequest, getProjectAccessLevel, projectAccess, gitlabForUser, getProject };
+  return { app, store, view, lifecycle, input, use, mr, questions, getMergeRequest, getProjectAccessLevel, projectAccess, gitlabForUser, getProject };
 }
 
 it("takes the owner from the read-only OAuth session and prevents another authorized viewer from reading the question", async () => {
@@ -152,6 +152,7 @@ it.each(["native", "docker", "unsupported", "moved", "unfinished", "missing", "m
     const enqueue = vi.fn(async () => {});
     const docker = vi.fn(async () => ({ questionId: "docker", taskId: "d" }));
     const native = vi.fn(async () => ({ questionId: "native", taskId: "n" }));
+    const cancel = vi.fn(async () => true);
     const project = { id: 3, pathWithNamespace: "sample/review" };
     const admission = {
       create: docker, allowNativeOAuth: true, preferences: new InMemoryStore(),
@@ -170,7 +171,7 @@ it.each(["native", "docker", "unsupported", "moved", "unfinished", "missing", "m
     const test = await fixture(undefined, { tasks: { enqueue }, docker: admission, native: {
       readProducer, deployment: mode === "unsupported" ? undefined : {
         project: mode === "moved" ? { ...project, pathWithNamespace: "other/review" } : project,
-        admission: { ...admission, create: native },
+        admission: { ...admission, create: native }, cancel,
       },
     } });
     try {
@@ -187,6 +188,32 @@ it.each(["native", "docker", "unsupported", "moved", "unfinished", "missing", "m
       expect(native).toHaveBeenCalledTimes(mode === "native" ? 1 : 0);
       expect(enqueue).toHaveBeenCalledTimes(accepted ? 1 : 0);
       if (accepted) expect(enqueue).toHaveBeenCalledWith(mode === "docker" ? "d" : "n");
+      if (mode === "native") {
+        const id = randomUUID();
+        const stop = (user: number, origin = headers.origin) => test.app.inject({
+          method: "POST", url: url + "/questions/" + id + "/cancel",
+          headers: { origin, "test-user": String(user) }, payload: {},
+        });
+        expect((await stop(23)).statusCode).toBe(404);
+        expect((await stop(21, "https://other.example.test")).statusCode).toBe(403);
+        expect(cancel).not.toHaveBeenCalled();
+        expect((await stop(21)).statusCode).toBe(200);
+        expect(cancel).toHaveBeenCalledWith({ viewId: test.view.id, gitlabUserId: 21, projectId: 3 }, id);
+        const reply = () => test.app.inject({ method: "POST", url: url + "/questions", headers, payload: {
+          requestId: randomUUID(), question: "Narrow this down", baseSha: test.input.baseSha, headSha: test.input.headSha,
+          startSha: test.view.startSha, viewTaskId: "producer", replyToQuestionId: id,
+        } });
+        expect((await reply()).statusCode).toBe(422);
+        const selection = (native.mock.calls[0] as unknown as [unknown, unknown, Parameters<typeof test.questions.create>[2]])[2];
+        vi.spyOn(test.questions, "listForOwner").mockResolvedValueOnce([{
+          id, selection, question: "Earlier", answer: null, createdAt: new Date(), status: "CANCELLED", canFollowUp: true,
+        }]);
+        expect((await reply()).statusCode).toBe(202);
+        expect(native.mock.calls.at(-1)).toMatchObject([
+          expect.anything(), expect.anything(), { ...selection, replyToQuestionId: id }, "Narrow this down",
+          expect.anything(), expect.anything(), expect.anything(),
+        ]);
+      }
     } finally {
       await test.app.close();
     }

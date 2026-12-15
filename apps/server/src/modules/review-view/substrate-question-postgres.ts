@@ -3,6 +3,7 @@ import { Prisma, type PrismaClient } from "@prisma/client";
 
 import type { ReviewViewAskSelection } from "../../ports/review-view-question.ts";
 import { isManagerPublicKey } from "../../runtime/substrate/review-manager-proof.ts";
+import { privateHistory } from "./substrate-question-history.ts";
 import { privateQuestionProducer, questionSql } from "./question-task-postgres.ts";
 
 type Actor = { atespace: string; name: string; uid: string };
@@ -20,6 +21,7 @@ export interface SubstrateQuestionBinding {
   model: string;
   deadline: string;
   question: string;
+  history?: string;
   projectPromptSnapshot: string | null;
   publicKey: string | null;
   inputSha256: string | null;
@@ -66,7 +68,14 @@ export function postgresSubstrateQuestions(db: Db, project: { id: number; pathWi
         ${runId === undefined ? Prisma.empty : Prisma.sql`AND r."runId" = ${runId}`}
         ${lock ? Prisma.sql`FOR UPDATE OF t,q FOR SHARE OF r,v,c,l` : Prisma.empty}`);
     if (rows.length !== 1) return;
-    return { ...rows[0]!, actor, deadline: rows[0]!.deadline.toISOString() };
+    const row = rows[0]!;
+    const binding = { ...row, actor, deadline: row.deadline.toISOString() };
+    if (!("replyToQuestionId" in row.selection)) return binding;
+    const parent = row.selection.replyToQuestionId;
+    if (typeof parent !== "string" || !parent) return;
+    const history = await privateHistory(client, row.questionId, parent);
+    if (!history) return;
+    return { ...binding, history };
   }
 
   // The caller checked the Actor JWT, current GitLab access and the signed body

@@ -5,6 +5,7 @@ export type AskScope = { viewId: string; projectId: number; gitlabUserId: number
 export type AskStatus = "PENDING" | "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLED";
 
 export interface VisibleQuestion {
+  canFollowUp?: boolean;
   id: string;
   question: string;
   answer: string | null;
