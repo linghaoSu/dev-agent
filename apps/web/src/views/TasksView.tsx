@@ -45,6 +45,7 @@ export function TasksView({
   onSessionChange,
   currentUsername,
 }: TasksViewProps) {
+  const [recording, setRecording] = useState<{ taskId: string }>();
   const [mobileDetail, setMobileDetail] = useState(Boolean(selectedId));
   const rerunInProgress = selectedTask ? rerunningTaskId === selectedTask.id : false;
   const detailLoading = Boolean(selectedId) && !detail;
@@ -82,9 +83,14 @@ export function TasksView({
           }}
           onLoadMore={() => void queue.loadMore()}
           onRetry={() => void queue.refresh()}
-          onSelectTask={(taskId) => { onSelectTask(taskId); setMobileDetail(true); }}
+          onSelectTask={(taskId, openRecording) => {
+            setRecording(openRecording ? { taskId } : undefined);
+            onSelectTask(taskId);
+            setMobileDetail(true);
+          }}
         />
         <TaskDetail
+          recordingRequest={recording?.taskId === selectedId ? recording : undefined}
           onReturnToQueue={() => setMobileDetail(false)}
           detail={detail}
           loading={detailLoading}

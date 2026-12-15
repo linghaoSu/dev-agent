@@ -68,7 +68,7 @@ export function TaskQueuePanel({
   onGroupClick: (group: TaskGroup) => void;
   onLoadMore: () => void;
   onRetry: () => void;
-  onSelectTask: (taskId: string) => void;
+  onSelectTask: (taskId: string, recording?: boolean) => void;
 }) {
   const [attentionOpen, setAttentionOpen] = useState(false);
   const attentionId = useId();

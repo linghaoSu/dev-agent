@@ -30,6 +30,7 @@ Switching between Starred projects and All projects keeps the current task and i
 
 - The queue header shows the number of loaded objects and the total matching runs. Select a status to find matching runs, even when an object has newer runs with a different status.
 - Click an object row to reveal its runs or to collapse them again. The columns show the object, its MR or Issue identifier, the matching run count, and the latest matching activity. Select a run to view its technical details.
+- Select **录制** to open a run’s recording directly. The queue marks only runs with a confirmed video. Expand an object for earlier recordings. Its header shows the latest matching run by default and uses **所选轮录制** when you select an earlier run with video.
 - The toolbar shows the project and target. Open **审查视图** or **版本对比** for the selected run when available. Hover over the shortcut for status. A running task has a cancel button. Eligible finished tasks show the agent selector and **重跑**.
 - When a Substrate Worker reports insufficient capacity, the task shows **等待 Worker 就绪** in the queue, task details, and its existing GitLab status note. CI Agent retries the same task and resumes normal progress when the Worker is ready. The task remains cancellable while waiting.
 - On a narrow screen, use **任务队列** (Back to the task queue) to return from a run's details to its queue. If the task detail temporarily fails to load, the banner clears when the next request succeeds, even if the task has no new output.

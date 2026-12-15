@@ -1,4 +1,4 @@
-import { AlertTriangle, CheckCircle2, ChevronRight, CircleAlert, CircleDashed, CircleX, Clock3, SearchX } from "lucide-react";
+import { AlertTriangle, CheckCircle2, ChevronRight, CircleAlert, CircleDashed, CircleX, Clock3, MonitorPlay, SearchX } from "lucide-react";
 import { useCallback, useEffect, useRef, type ReactNode } from "react";
 import type { ReviewViewStatus, Task } from "@ci-agent/shared";
 
@@ -76,7 +76,7 @@ export function TaskTable({
   onLoadMore?: () => void;
   onRetry?: () => void;
   showAllProjects?: { from: "project" | "starred"; onClick: () => void };
-  onSelectTask: (taskId: string) => void;
+  onSelectTask: (taskId: string, recording?: boolean) => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   /** Set while the list scrolls itself to a selection, so that scroll does not page. */
@@ -166,6 +166,7 @@ export function TaskTable({
           {groups.map((group) => (
             <GroupBlock
               activeRowId={activeRowId}
+              selectedId={selectedId}
               expanded={expanded.has(group.key)}
               group={group}
               key={group.key}
@@ -213,6 +214,7 @@ export function TaskTable({
 }
 
 function GroupBlock({
+  selectedId,
   activeRowId,
   expanded,
   group,
@@ -224,6 +226,7 @@ function GroupBlock({
   onSelectTask,
 }: {
   activeRowId: string | null;
+  selectedId: string | null;
   expanded: boolean;
   group: TaskGroup;
   loadingMore: boolean;
@@ -232,7 +235,7 @@ function GroupBlock({
   unloaded: boolean;
   onGroupClick: (group: TaskGroup) => void;
   onLoadMore?: () => void;
-  onSelectTask: (taskId: string) => void;
+  onSelectTask: (taskId: string, recording?: boolean) => void;
 }) {
   const latest = group.latestTask;
   const lone = group.kind === "task";
@@ -282,42 +285,50 @@ function GroupBlock({
     );
   }
 
+  const selectedRun = rowsByKey.get(group.key)?.find(row => row.task.id === selectedId)?.task;
+  const recordingRun = selectedRun ?? (holdsSelection && selectedId !== latest.id ? undefined : latest);
   const children = showChildren ? visibleChildRows(group, rowsByKey) : [];
   const childrenId = `task-group-children-${group.key.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
   return (
     <>
       {gap}
       <section aria-label={`${group.project.pathWithNamespace} ${label} ${group.title ?? ""}`.trim()} className="task-group">
-        <button
-          aria-controls={expandable ? childrenId : undefined}
-          aria-current={!expandable && holdsSelection ? "true" : undefined}
-          aria-expanded={expandable ? showChildren : undefined}
-          className={`task-row group-parent queue-object-grid${holdsSelection ? " contains-current" : ""}`}
-          data-task-id={expandable ? undefined : latest.id}
-          onClick={() => onGroupClick(group)}
-          type="button"
-        >
-          <span className="queue-object-main">
-            <QueueStatusIcon task={latest} />
-            <span className="group-info">
-              <strong className="group-title">{group.kind === "scan" ? scanBatchTitle(group) : group.title ?? label}</strong>
-              <span className="queue-object-meta" title={group.project.pathWithNamespace}>
-                {group.kind === "scan" ? scanBatchProgress(group) : group.project.pathWithNamespace.split("/").at(-1)}
-                {" · "}{operationalStatusLabel(latest)}
+        <div className="queue-recording-host">
+          <button
+            aria-controls={expandable ? childrenId : undefined}
+            aria-current={!expandable && holdsSelection ? "true" : undefined}
+            aria-expanded={expandable ? showChildren : undefined}
+            className={`task-row group-parent queue-object-grid${holdsSelection ? " contains-current" : ""}`}
+            data-task-id={expandable ? undefined : latest.id}
+            onClick={() => onGroupClick(group)}
+            type="button"
+          >
+            <span className="queue-object-main">
+              <QueueStatusIcon task={latest} />
+              <span className="group-info">
+                <strong className="group-title">{group.kind === "scan" ? scanBatchTitle(group) : group.title ?? label}</strong>
+                <span className="queue-object-meta" title={group.project.pathWithNamespace}>
+                  {group.kind === "scan" ? scanBatchProgress(group) : group.project.pathWithNamespace.split("/").at(-1)}
+                  {" · "}{operationalStatusLabel(latest)}
+                </span>
               </span>
             </span>
-          </span>
-          <span className="queue-object-id">{group.kind === "mr" ? "MR " : group.kind === "issue" ? "Issue " : ""}<code>{label}</code></span>
-          <span className="queue-object-count">{group.taskCount} 次</span>
-          <span className="queue-object-activity">
-            <span title={formatTimestamp(group.lastActivityAt)}>{relativeTime(group.lastActivityAt)}</span>
-            {expandable ? <ChevronRight aria-hidden="true" className="group-chevron" size={14} /> : null}
-          </span>
-        </button>
+            <span className="queue-object-id">{group.kind === "mr" ? "MR " : group.kind === "issue" ? "Issue " : ""}<code>{label}</code></span>
+            <span className="queue-object-count">{group.taskCount} 次</span>
+            <span className="queue-object-activity">
+              <span title={formatTimestamp(group.lastActivityAt)}>{relativeTime(group.lastActivityAt)}</span>
+              {expandable ? <ChevronRight aria-hidden="true" className="group-chevron" size={14} /> : null}
+            </span>
+          </button>
+          {recordingRun && <QueueRecording task={recordingRun} onSelect={onSelectTask} older={recordingRun.id !== latest.id} />}
+        </div>
         {expandable ? <div className="group-children" hidden={!showChildren} id={childrenId}>
           {children.map((row) => (
             <div className="child-row-block" key={row.task.id}>
-              <ChildRow active={row.task.id === activeRowId} row={row} onSelect={onSelectTask} />
+              <div className="queue-recording-host">
+                <ChildRow active={row.task.id === activeRowId} row={row} onSelect={onSelectTask} />
+                <QueueRecording task={row.task} onSelect={onSelectTask} />
+              </div>
               {row.viewTasks?.length ? (
                 <div aria-label={`${row.task.trigger} 的审查视图任务`} className="nested-view-rows" role="group">
                   {row.viewTasks.map((child) => (
@@ -330,6 +341,28 @@ function GroupBlock({
         </div> : null}
       </section>
     </>
+  );
+}
+
+function QueueRecording({ task, older, onSelect }: {
+  task: Task;
+  older?: boolean;
+  onSelect: (taskId: string, recording: true) => void;
+}) {
+  if (!("hasPlayableRecording" in task) || task.hasPlayableRecording !== true) return null;
+  const text = older ? "所选轮录制" : "录制";
+  const label = `打开${text} · ${task.trigger} · ${formatTimestamp(task.createdAt)}`;
+  return (
+    <button
+      aria-label={label}
+      className={`queue-recording${older ? " older" : ""}`}
+      data-recording-task={task.id}
+      onClick={() => onSelect(task.id, true)}
+      title={label}
+      type="button"
+    >
+      <MonitorPlay aria-hidden="true" size={14} />{text}
+    </button>
   );
 }
 
