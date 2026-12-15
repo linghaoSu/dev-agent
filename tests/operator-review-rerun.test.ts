@@ -427,7 +427,8 @@ describe("operator review rerun API", () => {
     } finally { await app.close(); }
   });
 
-  it.each(["OPEN", "CLOSED"] as const)("retries a cancelled auto-fix only as a native approval plan (%s)", async status => {
+  it.each(["OPEN", "CLOSED", "concurrent reopen"] as const)("retries a cancelled auto-fix only as a native approval plan (%s)", async mode => {
+    const status = mode === "OPEN" ? "OPEN" : "CLOSED";
     const store = new InMemoryStore();
     const queue = createQueue();
     const headSha = "a".repeat(40);
@@ -454,6 +455,17 @@ describe("operator review rerun API", () => {
       expect((await submit("claude")).statusCode).toBe(409);
       expect((await store.getMergeRequestLifecycle(123, 45))?.status).toBe(status);
       expect(queue.enqueue).not.toHaveBeenCalled();
+      if (mode === "concurrent reopen") {
+        getMergeRequest.mockResolvedValueOnce(details).mockImplementationOnce(async () => {
+          await store.upsertMergeRequestLifecycle({ projectId: 123, mergeRequestIid: 45, generation: 2, headSha,
+            status: "OPEN", containerId: "", workspacePath: "", activeTaskId: "webhook-task" });
+          return details;
+        });
+        expect((await submit()).statusCode).toBe(409);
+        expect(await store.getMergeRequestLifecycle(123, 45)).toMatchObject({ generation: 2, activeTaskId: "webhook-task" });
+        expect(queue.enqueue).not.toHaveBeenCalled();
+        return;
+      }
       const response = await submit();
       expect(response.statusCode, response.body).toBe(200);
       const task = (await store.getTask(response.json().taskId))!;

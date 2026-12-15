@@ -19,7 +19,7 @@ import type { AppConfig } from "../config.ts";
 import { isRetiredTerminalTurnQuestion, publicMrQuestionFromTask } from "../review-question/public-task.ts";
 import type { PlanRevisionContext, RunnerContextReuse } from "../context-reuse.ts";
 import type { StatusReporter } from "../status-note.ts";
-import { isNoPlanTask, type ContextClearMarker, type CreateTaskInput, type IssuePlanArtifact, type MergeRequestPlanArtifact, type TaskStore } from "../store.ts";
+import { StaleReopenError, isNoPlanTask, type ContextClearMarker, type CreateTaskInput, type IssuePlanArtifact, type MergeRequestPlanArtifact, type TaskStore } from "../store.ts";
 import type { TaskQueueAdapter } from "../task-queue.ts";
 import type { ActorIdentity, AgentName, ReviewScope, SlashCommand, Task, TriggerType } from "@ci-agent/shared";
 
@@ -472,7 +472,10 @@ export async function rerunTask(input: NativeReviewRerunDeps & {
   }
   if (legacyPlan) {
     // Defer reopening a cancelled lifecycle until both the live pin and OAuth pass.
-    const current = await rerunGeneration(sourceTask, store, gitlabClient, true);
+    const current = await rerunGeneration(sourceTask, store, gitlabClient, true).catch(error => {
+      if (error instanceof StaleReopenError) return "closed" as const;
+      throw error;
+    });
     if (current === "closed" || current === undefined) return unverifiedHead;
     createInput.generation = current;
   }
@@ -592,6 +595,7 @@ export async function rerunGeneration(
         projectId: sourceTask.project.id,
         mergeRequestIid: sourceTask.mergeRequest.iid,
         generation,
+        ...(verifyLegacyPlan ? { reopenFromGeneration: lifecycle.generation } : {}),
         generationStartedAt: new Date().toISOString(),
         containerId: "",
         workspacePath: "",

@@ -175,6 +175,7 @@ import {
   type MergeRequestPlanArtifact,
   type MergeRequestLifecycle,
   type MergeRequestLifecycleInput,
+  StaleReopenError,
   type OpenMergeRequestSession,
   type PendingPlanArtifact,
   type ReserveMergeRequestReviewTaskResult,
@@ -4513,6 +4514,8 @@ export class PrismaTaskStore implements TaskStore {
       this.prisma.$transaction(async (tx) => {
         const where = { projectId_mergeRequestIid: { projectId: input.projectId, mergeRequestIid: input.mergeRequestIid } };
         const current = await tx.mergeRequestLifecycle.findUnique({ where });
+        if (input.reopenFromGeneration !== undefined && (current?.status !== "CLOSED" ||
+          current.generation !== input.reopenFromGeneration || current.headSha !== input.headSha)) throw new StaleReopenError();
         if (current && input.onlyIfMissing) return lifecycleFromRow(current);
         if (current && input.onlyIfHeadSha !== undefined && current.headSha !== input.onlyIfHeadSha) return lifecycleFromRow(current);
         if (
