@@ -26,11 +26,16 @@ export function planActorKey(atespace: string, scope: PlanActorScope) {
 type Database = Pick<PrismaClient, "$transaction" | "$queryRaw">;
 const now = Prisma.sql`(clock_timestamp() AT TIME ZONE 'UTC')`;
 
+// A cold image pull can take two minutes. Let the owner abort and begin
+// cleanup before a new process can retire the same starting run.
+export const PLAN_STARTUP_MS = 150_000;
+const STARTUP_LEASE_MS = PLAN_STARTUP_MS + 15_000;
+
 // All predicates use database time. Recheck after the sweeper has selected its candidate:
 // the process may have renewed since the initial non-locking scan.
 export const activePlanEditor = Prisma.sql`
   run."taskId" LIKE 'plan-editor:%' AND run."sessionId" IS NULL AND run."reviewScope" IS NULL
-  AND ((run.state IN ('planned', 'creating', 'policy', 'starting') AND run."createdAt" > ${now} - interval '90 seconds')
+  AND ((run.state IN ('planned', 'creating', 'policy', 'starting') AND run."createdAt" > ${now} - ${STARTUP_LEASE_MS}::double precision * interval '1 millisecond')
     OR (run.state = 'running' AND run."updatedAt" > ${now} - interval '30 seconds'
         AND run."createdAt" > ${now} - interval '30 minutes'))
 `;
