@@ -8,6 +8,8 @@ import { isPinnedSubstrateReview } from "../../runner-route.ts";
 const sha = /^[0-9a-f]{40}$/;
 const maxObjects = 100_000;
 const maxBytes = 64 * 1024 * 1024;
+const maxTreeBytes = maxBytes * 4;
+const blockSize = 4096;
 const limits = 'ulimit -v 786432 && ulimit -t 45 && ulimit -f 65536 && exec git "$@"';
 const projectMatches = (project: ProjectRef, expected: ProjectRef) =>
   project.id === expected.id && project.pathWithNamespace === expected.pathWithNamespace;
@@ -90,7 +92,21 @@ export async function withReviewCheckoutPack<T>(
     const list = objects.join("\n") + "\n";
     const sizes = (await git(["cat-file", "--batch-check=%(objectsize)"], list)).split("\n").map(Number);
     if (sizes.length !== objects.length || !sizes.every(Number.isSafeInteger)
-      || sizes.reduce((sum, n) => sum + n, 0) > maxBytes * 4) throw new Error("Native review checkout exceeds inflated size");
+      || sizes.some(n => n < 0 || n > maxBytes)
+      || sizes.reduce((sum, n) => sum + n, 0) > maxTreeBytes) throw new Error("Native review checkout exceeds inflated size");
+    // A single Git object can be checked out at thousands of paths. Count each
+    // path (including repeated subtrees) before packing, without reading names.
+    const tree = await git(["ls-tree", "-rt", "--format=%(objectmode) %(objectsize)", headSha]);
+    let expanded = 0;
+    let entries = 0;
+    for (const line of tree ? tree.split("\n") : []) {
+      const [mode, raw] = line.split(" ");
+      const n = mode === "040000" || mode === "160000" ? 0 : Number(raw);
+      expanded += Math.max(1, Math.ceil(n / blockSize)) * blockSize;
+      if (!Number.isSafeInteger(n) || n < 0 || ++entries > maxObjects || expanded > maxTreeBytes) {
+        throw new Error("Native review checkout exceeds expanded tree limit");
+      }
+    }
     await git(["pack-objects", "--stdout", "--no-reuse-delta", "--no-reuse-object"], list, true);
     const path = join(cwd, "review.pack");
     const { size } = await stat(path);

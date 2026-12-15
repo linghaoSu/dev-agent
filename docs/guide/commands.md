@@ -88,6 +88,8 @@ When the selected agent is Codex, `/review --agent codex` uses the same commit v
 
 A first native `/review` also establishes the MR generation for review views, even when no reviewer was assigned before the command.
 
+For intake-only checkouts, a Git object above 64 MiB or an estimated checkout above 256 MiB stops source delivery. Multiple paths to the same file each count toward the checkout size. See [bounded transfer limits](../development/substrate-review-containers.md#bounded-source-preparation-opt-in).
+
 After a successful stateless Codex review, Substrate can keep the Actor identity suspended for up to an hour. A new commit on the same MR can reuse it when the requester, credential and template still match. Each run starts with a clean checkout, a new manager key and its own authorization. This does not reset a private terminal session or restore the previous review workspace.
 
 When the Substrate indexer cannot verify all callers, the task log shows which stage failed. For example, an archived project containing Vue components receives a full review because the isolated indexer cannot resolve Vue callers.

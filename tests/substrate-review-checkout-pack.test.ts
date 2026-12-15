@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rm, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -36,6 +36,36 @@ describe("bounded native MR checkout", () => {
     }
     expect(workspace.prepareVerifiedViewEvidence).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { bytes: 65 * 1024 * 1024, copies: 1, reason: "inflated size" },
+    { bytes: 1024 * 1024, copies: 257, reason: "expanded tree" },
+    { bytes: 4097, copies: 32769, reason: "expanded tree" },
+  ])("rejects $copies paths to a $bytes-byte object before delivery", async ({ bytes, copies, reason }) => {
+    const root = await mkdtemp(join(tmpdir(), "checkout-limits-"));
+    const local = (...args: string[]) => git(root, ...args);
+    try {
+      await local("init", "--bare", "--template=", "--object-format=sha1");
+      await writeFile(join(root, "sample"), "");
+      await truncate(join(root, "sample"), bytes);
+      const blob = await local("hash-object", "-w", "sample");
+      // Build a tree directly. Do not expand the synthetic checkout in CI.
+      const list = Array.from({ length: copies }, (_, i) => `100644 blob ${blob}\titem-${i}\n`).join("");
+      await writeFile(join(root, "entries"), list);
+      const tree = (await exec("/bin/bash", ["-c", "git mktree < entries"], { cwd: root })).stdout.trim();
+      const headSha = await local("-c", "user.name=Fixture", "-c", "user.email=test@example.test", "commit-tree", tree, "-m", "fixture");
+      const release = vi.fn(async () => undefined);
+      const workspace = { prepareVerifiedViewEvidence: async () => ({ workspacePath: root, release }) };
+      const consume = vi.fn();
+      await expect(withReviewCheckoutPack({ ...task, headSha }, { ...scope, headSha, baseSha: headSha },
+        workspace, signal, consume)).rejects.toThrow(reason);
+      expect(consume).not.toHaveBeenCalled();
+      expect(release).toHaveBeenCalledOnce();
+      await expect(access(join(root, "review.pack"))).rejects.toThrow();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 30_000);
 
   it("restores the exact diff offline with no earlier or unrelated objects and always releases the source", async () => {
     const root = await mkdtemp(join(tmpdir(), "checkout-source-"));
