@@ -40,7 +40,7 @@ async function ask(text) {
 root.render(<Fixture />);
 await wait(field);
 show([{ ...window.fixture.revision, fileId: "f", label: "a.ts:1", excerpt: "selected", anchor: { hunkId: "h", side: "new", line: 1 } }]);
-await wait(() => document.querySelector(".rv-chat-ref"));
+await wait(() => document.querySelector(".rv-chat-ref details"));
 const canvas = document.createElement("canvas");
 canvas.width = 3;
 canvas.height = 2;
@@ -51,7 +51,7 @@ field().dispatchEvent(new ClipboardEvent("paste", { bubbles: true, clipboardData
 await wait(() => document.querySelector(".rv-private-images img")?.naturalWidth === 3);
 await ask("Only my question");
 await wait(() => field().value === "" && !document.querySelector(".rv-private-images"));
-await wait(() => !field().form.querySelector(".rv-chat-ref"));
+await wait(() => field().form.querySelector('[aria-label="取消追问"]') && !field().form.querySelector(".rv-chat-ref details"));
 await fetch("/consumed");
 await wait(() => field().form.textContent.includes("引导当前回答，不中断"));
 await fetch("/model-started");

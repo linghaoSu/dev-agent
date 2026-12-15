@@ -126,7 +126,7 @@ if (location.pathname === "/reviews/signed-out") {
   const dialog = document.querySelector(questionDialog);
   const editor = dialog.querySelector('textarea[aria-label="问题"]');
   const submit = dialog.querySelector('button[type="submit"]');
-  if (dialog.querySelectorAll(".rv-chat-ref").length !== 2 ||
+  if (dialog.querySelectorAll(".rv-chat-ref details").length !== 2 ||
       !dialog.querySelector(".rv-chat-ref:last-of-type pre")?.textContent.includes("ew line")) throw new Error("lost excerpt or added duplicate");
   const oldPathVisible = dialog.querySelector(".rv-composer-anchor").textContent.includes("src/review-before.ts");
   const draft = text => {
@@ -149,13 +149,13 @@ if (location.pathname === "/reviews/signed-out") {
     selection.setBaseAndExtent(from, start, to, to.length);
     document.dispatchEvent(new Event("selectionchange"));
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", altKey: true }));
-    await wait(() => dialog.querySelectorAll(".rv-chat-ref").length === (start ? 4 : 3), "concurrent selection missing");
+    await wait(() => dialog.querySelectorAll(".rv-chat-ref details").length === (start ? 4 : 3), "concurrent selection missing");
   }
   window.fetch = sendFetch;
   release();
   await wait(() => dialog.textContent.includes("Synthetic answer for the old lines."), "private answer not displayed");
   const answerVisible = dialog.open;
-  if (editor.value || dialog.querySelectorAll(".rv-chat-ref").length !== 2 ||
+  if (editor.value || dialog.querySelectorAll(".rv-chat-ref details").length !== 2 ||
       !dialog.querySelector(".rv-chat-ref:last-of-type pre")?.textContent.includes("w line") ||
       dialog.querySelector(".rv-composer-anchor").textContent.includes("src/review-before.ts"))
     throw new Error("submission did not clear only the sent references");
@@ -203,12 +203,12 @@ if (location.pathname === "/reviews/signed-out") {
   const distinctThemes = surfaces.size;
   draft("Keep this draft");
   await wait(() => !submit.disabled, "second private question composer did not enable");
-  dialog.querySelector(".rv-chat-ref .rv-icon-btn").click();
-  await wait(() => dialog.querySelectorAll(".rv-chat-ref").length === 1 && editor.value === "Keep this draft", "removing a reference lost draft");
+  dialog.querySelector(".rv-chat-ref details + .rv-icon-btn").click();
+  await wait(() => dialog.querySelectorAll(".rv-chat-ref details").length === 1 && editor.value === "Keep this draft", "removing a reference lost draft");
   submit.click();
   await wait(() => dialog.textContent.includes("此审查版本已不可提问"), "stale notice not displayed");
   const staleDraftRetained = editor.value === "Keep this draft" && submit.disabled &&
-    dialog.querySelectorAll(".rv-chat-ref").length === 1;
+    dialog.querySelectorAll(".rv-chat-ref details").length === 1;
 
   card.querySelectorAll(".rv-chat-target")[1].click();
   await wait(() => CSS.highlights?.has("rv-chat-reference"), "missing jump highlight");
