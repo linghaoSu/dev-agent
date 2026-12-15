@@ -20,6 +20,7 @@ import { MemoryRouter } from "react-router-dom";
 import { DEFAULT_PROFILE_SETTINGS } from "@ci-agent/shared";
 import { ProjectSettingsFields } from "./src/components/GroupEditor.tsx";
 import { SettingsCard } from "./src/views/profile/ProjectProfileView.tsx";
+import { ProjectEnvironmentVariables } from "./src/components/ProjectEnvironmentVariables.tsx";
 import { ProjectPromptSettingSection } from "./src/components/ProjectPromptSettingSection.tsx";
 
 const root = createRoot(document.querySelector("#fixture"));
@@ -173,6 +174,105 @@ try {
     "Read-only Prompt could not show the full value");
   await capture("desktop-read-only");
   await capture("narrow-read-only", true);
+  const variables = new Set(["SCENARIO", "A".repeat(64)]);
+  const secret = "only-synthetic-value";
+  const multiline = secret + String.fromCharCode(13, 10) + "second-line" + String.fromCharCode(10) + "third-line";
+  let forbidden = false, readVariables = 0, variableWrites = [];
+  window.fetch = async (input, options) => {
+    const path = new URL(input, location.origin).pathname;
+    if (!path.startsWith("/api/projects/7/environment-variables")) throw new Error("Wrong scope");
+    if (forbidden) return Response.json({ error: secret }, { status: 403 });
+    if (path.endsWith("/STALE")) return Response.json({ error: secret }, { status: 412 });
+    if (!options?.method || options.method === "GET") {
+      readVariables++;
+      return Response.json({ names: [...variables] });
+    }
+    const name = path.split("/").at(-1);
+    variableWrites.push([options.method, name]);
+    if (options.method === "PUT") {
+      const conditional = variableWrites.length === 1 ? "if-none-match" : "if-match";
+      if (new Headers(options.headers).get(conditional) !== "*") throw new Error("Missing precondition");
+      const body = JSON.parse(options.body);
+      if (Object.keys(body).join() !== "value" || body.value !== (variableWrites.length === 1 ? multiline : "")) {
+        throw new Error("Wrong mutation shape");
+      }
+      variables.add(name);
+    } else if (options.method === "DELETE" && !options.body) variables.delete(name);
+    else throw new Error("Unexpected request");
+    return new Response(null, { status: 204 });
+  };
+  const renderVariables = (projectId, canManage) => root.render(<ProjectSettingsFields key={projectId}>
+    <ProjectEnvironmentVariables key={projectId} projectId={projectId} canManage={canManage} />
+  </ProjectSettingsFields>);
+  const secretField = () => query('.project-env input[type=password]');
+  const nameField = () => query('.project-env input[type=text]');
+  const edit = (name, action) => query('button[aria-label="' + action + ' ' + name + '"]');
+  const setValue = (field, value) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(field, value);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  const envShot = async (name, width) => {
+    const result = await network("/capture/env-" + name + ".png", {
+      method: "POST", body: JSON.stringify({ width, height: 900, scrollTo: ".project-env",
+        check: 'Array.from(document.querySelectorAll(".project-env, .project-env button, .project-env input")).every(e=>e.getBoundingClientRect().left>=0 && e.getBoundingClientRect().right<=innerWidth && e.scrollWidth<=e.clientWidth+1)' }),
+    });
+    if (!result.ok) throw new Error(await result.text());
+  };
+  renderVariables("8", false);
+  await waitFor(()=>query(".project-env")?.textContent.includes("Maintainer"), "Missing access notice");
+  if (readVariables || button("添加变量")) throw new Error("List visible without permission");
+  renderVariables("7", true);
+  await waitFor(()=>edit("SCENARIO","替换"), "Variable list not ready");
+  button("添加变量").click();
+  await waitFor(()=>nameField() && document.activeElement===nameField(), "Variable name missing");
+  setValue(nameField(),"SCENARIO");
+  setValue(secretField(),secret);
+  await waitFor(()=>!button("保存").disabled,"Cannot add");
+  button("保存").click();
+  await waitFor(()=>query('[role="alert"]')?.textContent.includes("已存在"),"Duplicate was not blocked");
+  if(variableWrites.length) throw new Error("Silent replacement");
+  setValue(nameField(),"STALE");
+  await waitFor(()=>!button("保存").disabled,"Cannot recheck");
+  button("保存").click();
+  await waitFor(()=>query('[role="alert"]')?.textContent.includes("刷新"),"Missing conflict");
+  if (document.body.textContent.includes(secret) || !secretField()?.value) throw new Error("Conflict lost the private draft or leaked it");
+  setValue(nameField(),"SYNTHETIC");
+  const clipboardData = new DataTransfer();
+  clipboardData.setData("text/plain", multiline);
+  secretField().dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles:true, cancelable:true }));
+  await waitFor(()=>secretField().readOnly && button("重新输入"), "Lost multiline paste");
+  await waitFor(()=>!button("保存").disabled,"Cannot recover from duplicate");
+  button("保存").click();
+  await waitFor(()=>edit("SYNTHETIC","替换")&&!secretField(), "Add did not settle");
+  if(document.body.innerHTML.includes(secret)) throw new Error("Value reflected");
+  document.documentElement.dataset.theme="light";
+  await envShot("light", 1440);
+  edit("SYNTHETIC","替换").click();
+  await waitFor(()=>secretField() && document.activeElement===secretField(), "Replacement field missing");
+  if(secretField().value) throw new Error("Replacement prefilled");
+  document.documentElement.dataset.theme="dark";
+  await envShot("dark", 390);
+  query(".project-env input[type=checkbox]").click();
+  await waitFor(()=>secretField().disabled, "Empty value must be explicit");
+  button("保存新值").click();
+  await waitFor(()=>!secretField()&&edit("SYNTHETIC","删除"), "Replace did not settle");
+  edit("SYNTHETIC","删除").click();
+  await waitFor(()=>button("确认删除"),"Missing confirmation");
+  button("取消").click();
+  await waitFor(()=>!button("确认删除") && document.activeElement===edit("SYNTHETIC","删除"), "Cancel did not restore focus");
+  edit("SYNTHETIC","删除").click();
+  await waitFor(()=>button("确认删除"),"Cannot reopen confirmation");
+  button("确认删除").click();
+  await waitFor(()=>!edit("SYNTHETIC","删除")&&edit("SCENARIO","替换"),"Delete did not settle");
+  if(JSON.stringify(variableWrites)!==JSON.stringify(["PUT","PUT","DELETE"].map(method=>[method,"SYNTHETIC"]))) throw new Error("Unexpected variable writes");
+  edit("SCENARIO","替换").click();
+  await waitFor(()=>secretField(),"Missing edit");
+  forbidden=true;
+  setValue(secretField(),secret);
+  await waitFor(()=>!button("保存新值").disabled,"Edit not ready");
+  button("保存新值").click();
+  await waitFor(()=>!secretField()&&!edit("SCENARIO","替换")&&!button("添加变量"),"Revocation left names or draft");
+  if(document.body.innerHTML.includes(secret)) throw new Error("Reflected error");
   await network("/receipt", { method: "POST", body: JSON.stringify({ cancelled: true, saved: true, cleared: true, readOnly: true, writes }) });
 } catch (error) {
   await network("/receipt", { method: "POST", body: JSON.stringify({ error: String(error) }) });
@@ -226,7 +326,7 @@ it.skipIf(!chrome)("edits project instructions and profile limits without droppi
   try {
     expect(await Promise.race([
       receipt, closed.then(([code]) => { throw new Error(`Chromium exited before project Prompt receipt (${code})`); }),
-      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No project Prompt browser receipt")), 33_000); }),
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No project Prompt browser receipt")), 50_000); }),
     ])).toEqual({ cancelled: true, saved: true, cleared: true, readOnly: true, writes: 2 });
   } finally {
     clearTimeout(timer);
@@ -236,4 +336,4 @@ it.skipIf(!chrome)("edits project instructions and profile limits without droppi
     await new Promise<void>(resolve => server.close(() => resolve()));
     await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
-}, 40_000);
+}, 60_000);

@@ -5333,11 +5333,11 @@ a.actor-badge:hover .actor-name {
   line-height: 1.6;
 }
 
-.settings-section:is(.project-prompt-setting, .pp-settings) { gap: 0; border: 0; }
-:is(.project-prompt-setting, .pp-settings) .settings-label {
+.settings-section:is(.project-prompt-setting, .pp-settings, .project-env) { gap: 0; border: 0; }
+:is(.project-prompt-setting, .pp-settings, .project-env) .settings-label {
   min-height: 32px; margin-bottom: 8px; align-items: center; flex-wrap: wrap;
 }
-:is(.project-prompt-setting, .pp-settings) .settings-label h3 { font-size: 15px; font-weight: 650; }
+:is(.project-prompt-setting, .pp-settings, .project-env) .settings-label h3 { font-size: 15px; font-weight: 650; }
 .pp-settings .settings-label a {
   margin-left: auto; color: var(--accent-strong); padding: 6px 12px; font-size: 13px; text-decoration: none;
 }
@@ -5347,6 +5347,33 @@ a.actor-badge:hover .actor-name {
   padding: 16px 20px; background: var(--surface-2); font-size: 13px;
 }
 .project-setting-body > p:not(.err), .project-prompt-counter { font-size: 12px; color: var(--text-muted); }
+.project-env { container-type: inline-size; }
+.project-env .env-warning, .project-env .env-context {
+  margin: 0 0 10px; font-size: 13px; line-height: 1.6; color: var(--text-muted);
+}
+.project-env .env-warning { padding: 9px 12px; border-radius: 7px; background: var(--warn-bg); color: var(--warn-fg); }
+.project-env code { overflow-wrap: anywhere; font-family: var(--mono); color: var(--text); }
+.project-env .env-line {
+  display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(124px, .9fr) minmax(175px, 1fr);
+  align-items: center; gap: 14px; padding: 9px 16px; min-height: 51px; color: var(--text-muted); font-size: 13px;
+}
+.project-env .env-head { background: var(--surface-2); font-size: 12px; min-height: 33px; border-radius: 8px 8px 0 0; }
+.project-env .env-head span:last-child { text-align: right; }
+.project-env .group-setting-list > * + * { border-top: 1px solid var(--border); }
+.project-env .env-fields { display: grid; gap: 12px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.project-env .env-fields label { display: grid; gap: 6px; min-width: 0; }
+.project-env .env-fields input { min-width: 0; }
+.project-env .env-actions { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+.project-env .project-prompt-actions { color: var(--text-muted); font-size: 12px; }
+.project-env .run-pref-note { overflow-wrap: anywhere; }
+.project-env .run-pref-note button { margin-left: 10px; }
+.project-env .project-setting-body { padding: 16px; border-radius: 8px; }
+@container (max-width: 540px) {
+  .project-env .env-line { grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+  .project-env .env-line code { grid-column: 1/-1; }
+  .project-env .env-head { display: none; }
+  .project-env .env-fields { grid-template-columns: minmax(0, 1fr); }
+}
 .project-prompt-setting summary strong { display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 .project-prompt-setting .run-pref-note button { margin-left: 12px; }
 .project-prompt-counter,
