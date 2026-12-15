@@ -1,7 +1,19 @@
 import type { GitLabDiscussionPosition } from "@ci-agent/gitlab";
 import type { MergeRequestRef, ProjectRef, ReviewViewCommentAnchor } from "@ci-agent/shared";
 
+export interface ReviewViewFragment {
+  fileId: string;
+  anchor: ReviewViewCommentAnchor;
+  position: GitLabDiscussionPosition;
+  /** UTF-16, one-based, inclusive. Omit both to select whole lines. */
+  startColumn?: number;
+  endColumn?: number;
+  contentHash: string;
+}
+
 export interface ReviewViewAskSelection {
+  /** With fragments, the legacy locator mirrors the first one for older history readers. */
+  selections?: ReviewViewFragment[];
   viewId: string;
   viewTaskId: string;
   projectId: number;

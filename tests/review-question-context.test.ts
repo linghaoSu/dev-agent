@@ -5,7 +5,7 @@ import type { Task } from "../packages/shared/src/types.ts";
 import { loadReviewQuestionContext } from "../apps/server/src/review-question-context.ts";
 import { buildDockerLiveQuestionPrompt } from "../apps/server/src/runtime/docker/live-question-worker.ts";
 import { createPrivateQuestionEvidenceReader } from "../apps/server/src/modules/review-view/question-evidence.ts";
-import { reviewViewAskSelection } from "../apps/server/src/modules/review-view/ask-selection.ts";
+import { reviewViewAskSelection, reviewViewAskSelections } from "../apps/server/src/modules/review-view/ask-selection.ts";
 import type { ReviewViewRecord } from "../apps/server/src/store.ts";
 
 const headSha = "a".repeat(40);
@@ -68,6 +68,40 @@ describe("AX MR /ask diff context", () => {
     }] },
   };
   const range = { fileId: "run", baseSha, headSha, anchor: { hunkId: "first", side: "old", line: 1 } } as const;
+
+  it("revalidates every fragment from the pinned diff and includes only selected columns", async () => {
+    const second = { ...range, anchor: { ...range.anchor, side: "new" as const }, startColumn: 2, endColumn: 3 };
+    const input = { baseSha, headSha, selections: [range, second] };
+    const result = reviewViewAskSelections(view, input);
+    if (!result.ok) throw new Error(result.error);
+    const { selection } = result;
+    const evidence = await loadReviewQuestionContext({ ...fixture(), selection, selectionOnly: true });
+    expect(JSON.parse(evidence).selections).toMatchObject([
+      { text: "old", position: { oldLine: 1 } },
+      { text: "ew", position: { newLine: 1 }, startColumn: 2, endColumn: 3 },
+    ]);
+    expect(evidence).not.toContain("contentHash");
+    const changed = fixture();
+    changed.gitlab.getMergeRequestDiffVersion.mockResolvedValueOnce({
+      ...version, diffs: [{ old_path: "src/run.ts", new_path: "src/run.ts", diff: "@@ -1 +1 @@\n-old\n+now" }],
+    });
+    await expect(loadReviewQuestionContext({ ...changed, selection, selectionOnly: true })).rejects.toThrow("fragments");
+    selection.selections[1]!.position.headSha = "f".repeat(40);
+    await expect(loadReviewQuestionContext({ ...fixture(), selection, selectionOnly: true })).rejects.toThrow("fragments");
+  });
+
+  it("rejects invalid later ranges, split surrogate pairs and combined oversize selections", () => {
+    const copy = structuredClone(view);
+    const line = copy.diff!.files[0]!.hunks[0]!.lines![0]!;
+    line.text = "😀" + "x".repeat(8192);
+    const valid = { ...range, startColumn: 1, endColumn: 2 };
+    for (const bad of [range, { ...valid, startColumn: 2 }, { ...valid, endColumn: 1 },
+      { ...valid, endColumn: 9000 }, { ...valid, endColumn: undefined }, { ...range, fileId: "missing" },
+      { ...range, anchor: { ...range.anchor, endLine: 1, endSide: "new" as const } }]) {
+      expect(reviewViewAskSelections(copy, { baseSha, headSha, selections: [range, bad] }).ok).toBe(false);
+    }
+    expect(reviewViewAskSelections(copy, { baseSha, headSha, selections: [range, valid] }).ok).toBe(true);
+  });
 
   it("keeps deleted and mixed-side lines attached to their own commits within the selected hunk", async () => {
     const oldLine = reviewViewAskSelection(view, range);

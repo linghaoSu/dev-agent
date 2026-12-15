@@ -6,7 +6,7 @@ import { REPORTER_ACCESS } from "../../http/route-access.ts";
 import type { GitLabAccessPort } from "../../ports/gitlab-access.ts";
 import type { PrivateQuestionRoute } from "../../ports/review-view-question.ts";
 import type { ReviewViewRecord } from "../../store.ts";
-import { reviewViewAskSelection } from "./ask-selection.ts";
+import { reviewViewAskSelection, reviewViewAskSelections } from "./ask-selection.ts";
 import { ReviewViewQuestionConflictError, type ReviewViewQuestionStore } from "./ask-store.ts";
 import { notCurrentReason, type CurrentViewStore } from "./hover.ts";
 
@@ -23,7 +23,7 @@ interface ReviewViewQuestionServiceDeps {
     expiresAt: Date, readRoute: () => Promise<PrivateQuestionRoute | undefined>) => Promise<{ id: string } | undefined>;
 }
 
-type SelectionRequest = Parameters<typeof reviewViewAskSelection>[1];
+type SelectionRequest = Parameters<typeof reviewViewAskSelection | typeof reviewViewAskSelections>[1];
 type QuestionRequest = SelectionRequest & { requestId: string; question: string; startSha?: string; viewTaskId?: string };
 
 function sameSnapshot(a: ReviewViewRecord, b: ReviewViewRecord) {
@@ -123,7 +123,9 @@ export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
           (input.viewTaskId !== undefined && input.viewTaskId !== owner.view.viewTaskId)) {
         return { ok: false, error: "review_view_stale" } as const;
       }
-      const selection = reviewViewAskSelection(owner.view, input);
+      const selection = "selections" in input
+        ? reviewViewAskSelections(owner.view, input)
+        : reviewViewAskSelection(owner.view, input);
       if (!selection.ok) return selection;
       try {
         const args = [owner.scope, input.requestId, selection.selection, input.question, deps.expiresAt()] as const;
@@ -147,6 +149,8 @@ export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
       return { ok: true, questions: rows.map(({ id, question, answer, selection, status, createdAt }) => ({
         id, question, answer, status, createdAt,
         fileId: selection.fileId, anchor: selection.anchor, position: selection.position,
+        ...(selection.selections && { selections: selection.selections.map(({ fileId, anchor, position, startColumn, endColumn }) =>
+          ({ fileId, anchor, position, startColumn, endColumn })) }),
       })) } as const;
     },
   };

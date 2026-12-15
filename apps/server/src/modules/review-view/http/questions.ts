@@ -10,6 +10,7 @@ import { groupPathFromProjectPath, resolveRunPreference, type PreferenceResolver
 import type { AskScope, ReviewViewQuestionStore } from "../ask-store.ts";
 import type { CurrentViewStore } from "../hover.ts";
 import type { DockerPrivateQuestionLaunch, PrivateQuestionRoute, ReviewViewAskSelection } from "../../../ports/review-view-question.ts";
+import { maxFragments } from "../../../review-question-fragment.ts";
 import { reviewViewQuestionService } from "../question-service.ts";
 
 interface CredentialQuestionAdmission {
@@ -39,28 +40,43 @@ export interface ReviewViewQuestionRoutesDeps {
   expiresAt(): Date;
 }
 
+const fileSchema = { type: "string", minLength: 1, maxLength: 128 } as const;
+const anchorSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["hunkId", "side", "line"],
+  properties: {
+    hunkId: { type: "string", minLength: 1, maxLength: 128 },
+    side: { enum: ["old", "new"] },
+    line: { type: "integer", minimum: 1 },
+    endSide: { enum: ["old", "new"] },
+    endLine: { type: "integer", minimum: 1 },
+  },
+} as const;
+
 const requestSchema = {
   type: "object",
   additionalProperties: false,
-  required: ["requestId", "question", "fileId", "baseSha", "headSha", "startSha", "viewTaskId", "anchor"],
+  required: ["requestId", "question", "baseSha", "headSha", "startSha", "viewTaskId"],
+  oneOf: [{ required: ["fileId", "anchor"] }, { required: ["selections"] }],
   properties: {
     requestId: { type: "string", minLength: 36, maxLength: 36 },
     question: { type: "string", minLength: 1, maxLength: 4000 },
-    fileId: { type: "string", minLength: 1, maxLength: 128 },
+    fileId: fileSchema,
     baseSha: { type: "string", pattern: "^[0-9a-f]{40}$" },
     headSha: { type: "string", pattern: "^[0-9a-f]{40}$" },
     startSha: { type: "string", pattern: "^[0-9a-f]{40}$" },
     viewTaskId: { type: "string", minLength: 1, maxLength: 128 },
-    anchor: {
-      type: "object",
-      additionalProperties: false,
-      required: ["hunkId", "side", "line"],
-      properties: {
-        hunkId: { type: "string", minLength: 1, maxLength: 128 },
-        side: { enum: ["old", "new"] },
-        line: { type: "integer", minimum: 1 },
-        endSide: { enum: ["old", "new"] },
-        endLine: { type: "integer", minimum: 1 },
+    anchor: anchorSchema,
+    selections: {
+      type: "array", minItems: 1, maxItems: maxFragments,
+      items: {
+        type: "object", additionalProperties: false, required: ["fileId", "anchor"],
+        properties: {
+          fileId: fileSchema, anchor: anchorSchema,
+          startColumn: { type: "integer", minimum: 1 },
+          endColumn: { type: "integer", minimum: 1 },
+        },
       },
     },
   },

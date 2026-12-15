@@ -2,14 +2,13 @@ import { GitLabResponseTooLargeError, type GitLabClient, type GitLabFileDiff, ty
 import type { Task } from "@ci-agent/shared";
 
 import type { ReviewViewAskSelection } from "./ports/review-view-question.ts";
+import { fragmentReader, maxFragments, maxSelectionBytes, maxSelectionLines } from "./review-question-fragment.ts";
 import { parseUnifiedDiff } from "./gitlab-unified-diff.ts";
 
 export type GitLabAskReader = Pick<GitLabClient, "getMergeRequest" | "listMergeRequestDiffVersions" | "getMergeRequestDiffVersion">;
 const maxFileBytes = 64 * 1024;
 const maxContextBytes = 256 * 1024;
 const selectedContextLines = 3;
-const selectedMaxLines = 100;
-const selectedMaxBytes = 16 * 1024;
 const isSha = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{40}$/.test(value);
 const isId = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 
@@ -74,6 +73,27 @@ export async function loadReviewQuestionContext(input: {
 
   const binding = { projectId, iid, generation: task.generation, versionId: version.id, headSha,
     baseSha: refs.base_sha, startSha: refs.start_sha };
+  if (selection?.selections) {
+    const unavailable = new Error("The selected fragments are unavailable in the pinned GitLab diff");
+    if (!input.selectionOnly || response.omittedAll || !selection.selections.length ||
+        selection.selections.length > maxFragments) throw unavailable;
+    const read = fragmentReader();
+    const selections = selection.selections.map(part => {
+      const { position, anchor, startColumn, endColumn } = part;
+      if (position.baseSha !== binding.baseSha || position.startSha !== binding.startSha ||
+          position.headSha !== binding.headSha) throw unavailable;
+      const file = selectedFile(position, response.detail.diffs!);
+      if (!file) throw unavailable;
+      for (const hunk of parseUnifiedDiff(file.diff!)) {
+        const clip = read(hunk.lines, part);
+        if (!clip) continue;
+        if (clip.contentHash !== part.contentHash) throw unavailable;
+        return { anchor, position, startColumn, endColumn, text: clip.text };
+      }
+      throw unavailable;
+    });
+    return JSON.stringify({ mergeRequest: binding, selections }) + "\n";
+  }
   const selected = selection ? evidenceForSelection(selection, response.omittedAll ? [] : response.detail.diffs!, input.selectionOnly) : undefined;
   if (input.selectionOnly) {
     if (selected?.status !== "available") throw new Error("The selected lines are unavailable in the pinned GitLab diff");
@@ -123,6 +143,12 @@ export async function loadReviewQuestionContext(input: {
   }
 }
 
+function selectedFile(position: ReviewViewAskSelection["position"], files: GitLabFileDiff[]) {
+  const matches = files.filter(file => file?.old_path === position.oldPath && file.new_path === position.newPath);
+  const file = matches[0];
+  if (matches.length === 1 && file && !file.collapsed && !file.too_large && typeof file.diff === "string") return file;
+}
+
 function evidenceForSelection(selection: ReviewViewAskSelection, files: GitLabFileDiff[], sideOnly = false) {
   const { position, anchor } = selection;
   const { hunkId, side, line, endSide, endLine } = anchor;
@@ -132,10 +158,9 @@ function evidenceForSelection(selection: ReviewViewAskSelection, files: GitLabFi
   };
   const locator = { anchor: bounds, position };
   const missing = { ...locator, status: "unavailable" as const, reason: "selected_lines_not_in_gitlab_diff" };
-  const matches = files.filter(file => file?.old_path === position.oldPath && file.new_path === position.newPath);
-  const file = matches[0];
-  if (matches.length !== 1 || !file || file.collapsed || file.too_large || typeof file.diff !== "string") return missing;
-  for (const hunk of parseUnifiedDiff(file.diff)) {
+  const file = selectedFile(position, files);
+  if (!file) return missing;
+  for (const hunk of parseUnifiedDiff(file.diff!)) {
     const rows = sideOnly && (endSide ?? side) === side
       ? hunk.lines.filter(row => (side === "old" ? row.oldLine : row.newLine) !== undefined)
       : hunk.lines;
@@ -144,11 +169,11 @@ function evidenceForSelection(selection: ReviewViewAskSelection, files: GitLabFi
     const end = endLine === undefined ? start : rows.findIndex(row =>
       ((endSide ?? side) === "old" ? row.oldLine : row.newLine) === endLine);
     if (end < start) continue;
-    if (end - start + 1 > selectedMaxLines) break;
+    if (end - start + 1 > maxSelectionLines) break;
     const required = rows.slice(start, end + 1);
-    if (Buffer.byteLength(JSON.stringify(required)) > selectedMaxBytes) break;
+    if (Buffer.byteLength(JSON.stringify(required)) > maxSelectionBytes) break;
     const context = rows.slice(Math.max(start - selectedContextLines, 0), end + selectedContextLines + 1);
-    const lines = Buffer.byteLength(JSON.stringify(context)) <= selectedMaxBytes ? context : required;
+    const lines = Buffer.byteLength(JSON.stringify(context)) <= maxSelectionBytes ? context : required;
     return { ...locator, status: "available" as const, lines };
   }
   return missing;
