@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 
 import type { createServerApp as createServerAppBase } from "../apps/server/src/app.ts";
@@ -105,6 +106,10 @@ describe("authenticated native slash review", () => {
     const config = ownCredentialSetup({ ...createConfig(), webhookSecret: "test-token" });
     const project = { id: 123, pathWithNamespace: "group/project" };
     const headSha = "a".repeat(40), baseSha = "b".repeat(40);
+    const sensitive = command === "/review";
+    const token = ["eyJ" + "a".repeat(12), "b".repeat(13), "c".repeat(14)].join(".");
+    const projectPrompt = sensitive ? "Test token: " + token + "\nPassword: example-private-pass" : "Check the synthetic migration.";
+    await store.updateProjectSettings(project.id, { projectPrompt });
     const getMergeRequest = vi.fn(async () => ({
       state: "opened", iid: 45, project_id: project.id, source_project_id: project.id,
       sha: headSha, target_branch: "main", diff_refs: { head_sha: headSha, base_sha: baseSha },
@@ -167,6 +172,21 @@ describe("authenticated native slash review", () => {
       expect(await store.getMergeRequestLifecycle(project.id, 45)).toMatchObject({ generation: 1, headSha, status: "OPEN" });
       expect(stageInput).toHaveBeenCalledWith(body.taskId, expect.any(String), body.taskId,
         expect.objectContaining({ targetSha: headSha, baseSha }));
+      expect((await store.getProjectSettings(project.id)).projectPrompt).toBe(projectPrompt);
+      expect(saved?.promptComposition?.promptHash).toBe(createHash("sha256").update(staged!.prompt).digest("hex"));
+      const blocks = await store.getPromptBlocks(body.taskId);
+      const logs = await store.getLogs(body.taskId);
+      expect(logs.some(log => log.message.includes("已跳过该项目指令"))).toBe(sensitive);
+      if (sensitive) {
+        expect(staged?.prompt).toContain("Project instructions omitted for credential safety");
+        expect(blocks.some(block => block.blockId === "project-prompt")).toBe(false);
+        const projection = JSON.stringify({ staged, blocks, logs });
+        expect(projection).not.toContain(token);
+        expect(projection).not.toContain("example-private-pass");
+      } else {
+        expect(staged?.prompt).toContain(projectPrompt);
+        expect(blocks.some(block => block.blockId === "project-prompt" && block.content.includes(projectPrompt))).toBe(true);
+      }
       expect(start).toHaveBeenCalledTimes(1);
       expect(start).toHaveBeenCalledWith(expect.objectContaining({ targetSha: headSha, taskId: body.taskId }), expect.any(AbortSignal), expect.any(Function));
       expect(getMergeRequest).toHaveBeenCalledWith(project.id, 45, expect.any(AbortSignal));
