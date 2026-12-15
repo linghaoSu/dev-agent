@@ -4019,6 +4019,18 @@ a.actor-badge:hover .actor-name {
   background: var(--accent-strong);
 }
 
+.terminal-turn-scroll {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-gutter: stable;
+}
+
+.terminal-turn-scroll > .terminal-frame {
+  box-sizing: border-box;
+  height: 100%;
+}
+
 .terminal-turn-preview {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));

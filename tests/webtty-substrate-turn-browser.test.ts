@@ -25,7 +25,7 @@ const fixture = String.raw`
     createdAt: "2026-12-13T00:00:00Z", project: { id: 42, pathWithNamespace: "sample/project" },
     mergeRequest: { iid: 8, sourceBranch: "fixture", targetBranch: "main" },
     generation: 1, headSha: "a".repeat(40), payload: { runnerSubstrateReview: true } };
-  createRoot(root).render(<TerminalPanel selectedTask={task} showTerminal oauth />);
+  createRoot(root).render(<TerminalPanel selectedTask={task} frameless showTerminal oauth />);
   const button = label => [...root.querySelectorAll("button")].find(element => element.textContent === label);
   const preview = () => root.querySelector(".terminal-turn-preview");
   const ready = () => root.querySelector(".terminal-toolbar [role=status]")?.textContent.includes("终端已连接");
@@ -47,11 +47,26 @@ const fixture = String.raw`
       !root.querySelector('[aria-label="会话令牌"]') && !button(select);
     button("重新连接").click();
     await waitFor(() => connected() && button(select), "The confirmed v2 capability did not reveal turn selection");
+    const height = () => root.querySelector(".xterm-screen").clientHeight;
+    const tty = root.querySelector(".xterm-helper-textarea");
+    await waitFor(() => root.querySelector(".xterm-rows").textContent.includes("focus-mode-ready") &&
+      connected() && button(select), "xterm did not parse DECSET 1004");
+    tty.focus();
+    const before = height();
+    button(select).dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    button(select).focus();
     button(select).click();
     await waitFor(preview, "The selected preview was not rendered");
     const previewIsText = [...preview().querySelectorAll("pre")].map(part => part.textContent).join("\n") ===
       "Synthetic input <em>literal</em>\nSynthetic answer" && !preview().querySelector("em");
     const question = root.querySelector('[aria-label="MR /ask 问题"]');
+    question.focus();
+    await paint();
+    await paint();
+    if (height() !== before || document.activeElement !== question) throw Error("Preview disturbed terminal geometry or focus");
+    root.style.height = "600px";
+    await waitFor(() => height() < before && connected(), "No resize after manual height change");
+    if (document.activeElement !== question) throw Error("Resize stole question focus");
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(question, "Synthetic question");
     question.dispatchEvent(new Event("input", { bubbles: true }));
     const copied = [];
@@ -70,6 +85,16 @@ const fixture = String.raw`
     await waitFor(() => button(copy) && !button(copy).disabled, "The approval did not enable copying in the UI");
     button(copy).click();
     await waitFor(() => copied.length === 1, "The confirmed comment was not copied");
+    // User-originated input with the very same bytes must still be sent.
+    tty.focus();
+    tty.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", code: "ArrowUp", keyCode: 38,
+      bubbles: true, cancelable: true }));
+    for (const data of ["\x1b[I", "\x1b[O"]) {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", data);
+      tty.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+    }
+    await waitFor(() => root.querySelector(".xterm-rows").textContent.includes("paste-arrived"), "No real paste receipt");
     button("重新连接").click();
     const reconnected = await fetch("/await-reconnect", { signal: AbortSignal.timeout(5_000) });
     if (!reconnected.ok) throw Error("The terminal did not reconnect");
@@ -88,7 +113,7 @@ it.skipIf(!browser)("requires a confirmed OAuth terminal turn before copying a S
       stdin: { contents: fixture, loader: "tsx", resolveDir: path.resolve("apps/web") } }),
   ]);
   const previewId = "33000000-0000-4000-8000-000000000003", approvalId = "44000000-0000-4000-8000-000000000004";
-  const frames: unknown[] = [], attachPaths: string[] = [];
+  const frames: Array<{ type: string; data?: string }> = [], attachPaths: string[] = [];
   let confirmSocket: { send(data: string): void } | undefined;
   let confirmed!: () => void, reconnected!: () => void, report!: (value: unknown) => void;
   const confirmation = new Promise<void>(resolve => { confirmed = resolve; });
@@ -134,7 +159,11 @@ it.skipIf(!browser)("requires a confirmed OAuth terminal turn before copying a S
       const frame = JSON.parse(data.toString());
       frames.push(frame);
       if (connection !== 2) return;
-      if (frame.type === "select-completed-turn") {
+      if (frame.type === "resize") {
+        socket.send(JSON.stringify({ ...frame, type: "resized" }));
+      } else if (frame.type === "input" && frame.data === "\x1b[O") {
+        socket.send(JSON.stringify({ type: "data", data: "paste-arrived" }));
+      } else if (frame.type === "select-completed-turn") {
         socket.send(JSON.stringify({ type: "completed-turn", turnId: previewId,
           preview: { text: "Synthetic input <em>literal</em>", answer: "Synthetic answer" } }));
       } else if (frame.type === "confirm-completed-turn") {
@@ -142,8 +171,8 @@ it.skipIf(!browser)("requires a confirmed OAuth terminal turn before copying a S
         confirmed();
       }
     });
-    socket.send(JSON.stringify({ type: "ready", selectCompletedTurn: true, confirmCompletedTurn: connection === 2 }));
-    socket.send(JSON.stringify({ type: "data", data: "Synthetic terminal ready> " }));
+    socket.send(JSON.stringify({ type: "ready", resize: connection === 2, selectCompletedTurn: true, confirmCompletedTurn: connection === 2 }));
+    socket.send(JSON.stringify({ type: "data", data: connection === 2 ? "\x1b[?1004hfocus-mode-ready" : "Synthetic terminal ready> " }));
     if (connection === 3) reconnected();
   });
   const profile = await mkdtemp(path.join(os.tmpdir(), "substrate-turn-chromium-"));
@@ -164,7 +193,13 @@ it.skipIf(!browser)("requires a confirmed OAuth terminal turn before copying a S
       copied: [`/ask approved-terminal-turn=${approvalId}\nSynthetic question`], cleared: true });
     expect(attachPaths).toHaveLength(3);
     expect(attachPaths.every(route => !new URL(route, "https://console.example.test").searchParams.has("token"))).toBe(true);
-    expect(frames).toEqual([{ type: "select-completed-turn" }, { type: "confirm-completed-turn", turnId: previewId }]);
+    expect(frames.filter(frame => frame.type !== "resize")).toEqual([
+      { type: "select-completed-turn" }, { type: "confirm-completed-turn", turnId: previewId },
+      { type: "input", data: "\x1b[A" }, { type: "input", data: "\x1b[I" }, { type: "input", data: "\x1b[O" },
+    ]);
+    const start = frames.findIndex(frame => frame.type === "select-completed-turn");
+    const end = frames.findIndex(frame => frame.type === "confirm-completed-turn");
+    expect(frames.slice(start + 1, end).map(frame => frame.type)).toEqual(["resize"]);
   } finally {
     clearTimeout(timer);
     child.kill();

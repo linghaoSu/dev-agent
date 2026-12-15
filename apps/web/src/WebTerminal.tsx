@@ -46,6 +46,7 @@ const confirmTurnPublication = "允许 MR /ask 使用选中轮次的输入和回
 
 function TaskWebTerminal({ taskId, oauth = false, backend, resizeOnConnect = false, onResizeConfirmed, onDisconnect }: WebTerminalProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
+  const turnCapable = useRef(false);
   const terminalRef = useRef<Terminal | null>(null);
   const socketRef = useRef<WebSocket | null>(null);
   const inputRef = useRef<((input: string, options?: TerminalInputOptions) => void) | null>(null);
@@ -106,6 +107,11 @@ function TaskWebTerminal({ taskId, oauth = false, backend, resizeOnConnect = fal
         cursor: "#67d2bd",
       },
     });
+    // Codex enables focus reporting with standalone DECSET 1004. xterm
+    // would otherwise emit CSI I/O through onData on toolbar focus changes.
+    // Consume this output mode, never filter keyboard, paste or PTY input.
+    const focusMode = terminal.parser.registerCsiHandler({ prefix: "?", final: "h" }, params =>
+      turnCapable.current && params.length === 1 && params[0] === 1004);
     terminal.open(mountRef.current);
     const frame = mountRef.current;
     const fit = () => {
@@ -133,6 +139,7 @@ function TaskWebTerminal({ taskId, oauth = false, backend, resizeOnConnect = fal
       viewport?.dispose();
       disposeWheel();
       dataDisposable.dispose();
+      focusMode.dispose();
       terminal.dispose();
       terminalRef.current = null;
     };
@@ -168,6 +175,7 @@ function TaskWebTerminal({ taskId, oauth = false, backend, resizeOnConnect = fal
     const socket = new WebSocket(sessionWebSocketUrl(taskId, window.location, oauth ? undefined : token, requestResize), SESSION_TERMINAL_PROTOCOL);
     socketRef.current = socket;
     let firstFocus = true;
+    turnCapable.current = false;
     inputRef.current = bindSessionTerminalSocket(socket, terminal, {
       isCurrent: () => socketRef.current === socket,
       onStatus: (next) => {
@@ -179,6 +187,7 @@ function TaskWebTerminal({ taskId, oauth = false, backend, resizeOnConnect = fal
         setIdleDeadline(remaining === null ? null : performance.now() + remaining);
       },
       focusTerminal: () => {
+        if (turnCapable.current && !firstFocus) return;
         const focusPrompt = focusPromptRef.current;
         if (focusPrompt) focusPrompt(firstFocus || !resizeSupportedRef.current);
         else terminal.focus();
@@ -188,7 +197,10 @@ function TaskWebTerminal({ taskId, oauth = false, backend, resizeOnConnect = fal
       // AX Session server always negotiates v2.
       allowLegacy: backend !== "ax",
       ...(oauth && (backend === "ax" || docker) ? {
-        ...(docker ? { onConfirmCompletedTurnSupported: setCanSelectTurn } : { onSelectCompletedTurnSupported: setCanSelectTurn }),
+        ...(docker ? { onConfirmCompletedTurnSupported: (enabled: boolean) => {
+          turnCapable.current = enabled;
+          setCanSelectTurn(enabled);
+        } } : { onSelectCompletedTurnSupported: setCanSelectTurn }),
         onCompletedTurn: (turnId: string | null, preview?: CompletedTurnPreview) => {
           // Without a turn ID in the acknowledgement, keep a superseded
           // confirmation in flight until its response can be discarded.
@@ -292,6 +304,14 @@ function TaskWebTerminal({ taskId, oauth = false, backend, resizeOnConnect = fal
     }
   }
 
+  // Keep the PTY geometry independent of preview/status height. A resize
+  // can make the TUI request an automatic cursor response after selection.
+  const turnPanel = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const panel = turnPanel.current;
+    if (panel && canSelectTurn && (questionStatus || selectedTurn)) panel.scrollTop = panel.scrollHeight;
+  }, [canSelectTurn, questionStatus, selectedTurn, manualQuestionCommand]);
+
   const fixed = backend === "ax" && !resizeSupported;
   return (
     <div className="webtty">
@@ -324,6 +344,8 @@ function TaskWebTerminal({ taskId, oauth = false, backend, resizeOnConnect = fal
           )}
         </div>
       </div>
+      <div ref={turnPanel} className={docker && canSelectTurn && resizeSupported ? "terminal-turn-scroll" : undefined}
+        style={docker && canSelectTurn && resizeSupported ? undefined : { display: "contents" }}>
       <div
         className={fixed ? "terminal-frame terminal-frame-fixed" : resizeSupported ? "terminal-frame terminal-frame-resizable" : "terminal-frame"}
         ref={mountRef}
@@ -356,6 +378,7 @@ function TaskWebTerminal({ taskId, oauth = false, backend, resizeOnConnect = fal
           onFocus={event => event.currentTarget.select()} />
       </div> : null}
       {questionStatus ? <span role="status">{questionStatus}</span> : null}
+      </div>
     </div>
   );
 }
