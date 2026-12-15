@@ -7,7 +7,7 @@ import { savedRunnerRoute } from "../runner-route.ts";
 import { issueFromPayload, projectFromPayload } from "@ci-agent/gitlab";
 import { planReviewUrl } from "../plan-artifacts.ts";
 import type { ServerAppDependencies } from "../app.ts";
-import type { IssuePlanActionSource, IssuePlanArtifact } from "../store.ts";
+import { matchesPendingPlanVersion, type IssuePlanActionSource, type IssuePlanArtifact, type PendingPlanVersion, type PlanRevisionTaskInput } from "../store.ts";
 import type { GitLabWebhookPayload, SlashCommand } from "@ci-agent/shared";
 import { resolveGitLabActor } from "../actor-identity.ts";
 import { buildProviderRequest, deniedCommandNote, deniedLaunchBody, preflightLaunch } from "../task-launch-request.ts";
@@ -23,6 +23,7 @@ export async function handleIssuePlanCommand(input: TaskCreationDeps & {
   gitlabClient: ServerAppDependencies["gitlabClient"];
   source?: IssuePlanActionSource;
   expectedArtifactId?: string;
+  expectedPendingPlan?: PendingPlanVersion & { actorUid: string };
 }): Promise<Record<string, unknown>> {
   const project = projectFromPayload(input.payload);
   const issue = issueFromPayload(input.payload);
@@ -87,6 +88,8 @@ export async function handleIssuePlanCommand(input: TaskCreationDeps & {
   }
 
   const latest = await input.store.getLatestIssuePlanArtifact(project.id, issue.iid);
+  const expected = input.expectedPendingPlan;
+  if (expected && !matchesPendingPlanVersion(latest, expected)) return { status: "ignored", reason: "stale_plan" };
   if (input.expectedArtifactId && latest?.id !== input.expectedArtifactId) {
     const selected = await input.store.getIssuePlanArtifact(input.expectedArtifactId);
     await writeCommandNote(
@@ -99,6 +102,7 @@ export async function handleIssuePlanCommand(input: TaskCreationDeps & {
     const activePlanTasks = await input.store.listActiveIssuePlanTasks(project.id, issue.iid);
     const activePlanTask = activePlanTasks.find((task) => task.id !== latest?.taskId);
     if (activePlanTask) {
+      if (expected) return { status: "deferred", reason: "active_plan_task" };
       await writeCommandNote(
         [
           "### CI Agent 计划修订已延后",
@@ -149,7 +153,7 @@ export async function handleIssuePlanCommand(input: TaskCreationDeps & {
     const statusNoteTakeover = await takePlanStatusNote(input.store, latest, {
       enqueueReportRetry: (taskId, delayMs) => input.queue.enqueueReportRetry(taskId, delayMs),
     });
-    const reservation = await input.store.tryCreateTask({
+    const revisionTask = {
       trigger: "ISSUE_PLAN_REVISED",
       project,
       issue,
@@ -161,11 +165,20 @@ export async function handleIssuePlanCommand(input: TaskCreationDeps & {
         ...revisePreflight.payload,
       },
       ...(actor ? { triggerActor: actor } : {}),
+      ...(expected ? { dedupeSuffix: `annotation:${expected.artifactId}:${expected.actorUid}` } : {}),
       rerunReason: "plan_revision",
       statusNoteId: statusNoteTakeover.statusNoteId,
-    });
+    } satisfies PlanRevisionTaskInput;
+    const reservation = expected
+      ? await input.store.tryCreatePlanRevisionTask(revisionTask, expected)
+      : await input.store.tryCreateTask(revisionTask);
+    if (!reservation) {
+      await statusNoteTakeover.restore();
+      return { status: "ignored", reason: "stale_plan" };
+    }
     if (!reservation.created) {
       await statusNoteTakeover.restore();
+      if (expected) return { status: "deferred", reason: "active_plan_task" };
       await writeCommandNote(
         [
           "### CI Agent 计划修订已延后",
@@ -386,6 +399,7 @@ export async function handleIssuePlanCommand(input: TaskCreationDeps & {
     approvedByUsername: input.payload.user?.username,
     approvalActor: actor,
     implementationTaskId: reservation.task.id,
+    expectedPendingPlan: expected,
   });
   if (approval.status !== "approved") {
     if (reservation.created && approval.artifact.implementationTaskId !== reservation.task.id) {
@@ -396,6 +410,7 @@ export async function handleIssuePlanCommand(input: TaskCreationDeps & {
       });
     }
     await statusNoteTakeover.restore();
+    if (expected) return { status: approval.status };
     await writeCommandNote(
       approval.status === "duplicate"
         ? `### CI Agent 计划审批已存在\n\n实现任务 \`${approval.artifact.implementationTaskId}\` 已绑定到计划 \`${approval.artifact.planHash}\`。`
