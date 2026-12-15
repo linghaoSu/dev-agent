@@ -126,5 +126,6 @@ export async function prepareVueWorkspace(options: Options, run: Install = insta
       throw new Error("Native Vue dependency preparation failed");
     }
   }
+  if (key) options.warmedStores?.add(key);
   return { roots, ...(dependencyDigest && { dependencyDigest }) };
 }
