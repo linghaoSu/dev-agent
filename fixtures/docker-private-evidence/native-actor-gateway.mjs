@@ -8,6 +8,10 @@ const scenario = process.argv[2];
 const method = scenario.startsWith("oauth") ? "oauth" : "apikey";
 const model = method === "oauth" ? "gpt-6.2-sol" : "fixture-api-key";
 const completes = method === scenario || scenario === "oauth-delayed-input" || scenario === "oauth-normalized";
+const steer = scenario === "oauth-steer" || scenario === "oauth-revoked";
+const ticket = "93fec589-7167-47e5-8277-0c8f29afb742";
+let held;
+const operations = [];
 const prompt = "Standalone synthetic evidence. Characters remain literal: \`$HOME\` ; &&";
 const answer = "Answer from the isolated fixture.";
 const actorUid = "baf1e8f8-64c8-44d1-9f82-d4a3db0fa076";
@@ -32,22 +36,44 @@ createServer({ key: readFileSync("/fixtures/key.pem"), cert: readFileSync("/fixt
     if (request.method === "POST" && request.url === prefix + "/input") {
       const input = JSON.parse(body);
       assert.deepEqual(Object.keys(input), ["publicKey"]);
+      assert.equal(request.headers["x-ci-agent-private-control"], "steer-v1");
       assert.match(input.publicKey, /^[A-Za-z0-9_-]{43}$/);
       publicKey = createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: input.publicKey }, format: "jwk" });
       return reply.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
-        runId, actorUid, inputSha256, method, model, prompt,
+        runId, actorUid, inputSha256, method, model, prompt, ...(steer ? { control: "steer-v1" } : {}),
         deadline: new Date(Date.now() + (scenario === "oauth-delayed-input" ? 180_000 : 60_000)).toISOString(),
       }));
     }
-    const kind = request.url === prefix + "/" + runId + "/responses" ? "responses" : "result";
+    const kind = request.url === prefix + "/" + runId + "/direction" ? "direction"
+      : request.url === prefix + "/" + runId + "/responses" ? "responses" : "result";
     assert.equal(request.url, prefix + "/" + runId + "/" + kind);
     assert.equal(request.method, kind === "result" ? "PUT" : "POST");
     const signed = Buffer.concat([Buffer.from("ci-agent.substrate.private-question." + kind + ".v1\n" + runId + "\n" + actorUid + "\n"), hash(body)]);
     assert.match(request.headers["x-ci-agent-signature"], /^[A-Za-z0-9_-]{86}$/);
     assert(verify(null, signed, publicKey, Buffer.from(request.headers["x-ci-agent-signature"], "base64url")));
+    if (kind === "direction") {
+      assert(steer && !settled && responses === 1);
+      const { op, sequence } = JSON.parse(body);
+      assert.deepEqual(JSON.parse(body), { op, sequence, inputSha256, ...(op === "poll" ? {} : { ticket }) });
+      if (op === "poll" && sequence === 2 && operations.at(-1) === "model") return reply.writeHead(204).end();
+      assert.equal(sequence, 1);
+      assert.equal(op, ["poll", "take", "confirm", "model"][operations.length]);
+      operations.push(op);
+      if (op === "poll") return reply.writeHead(200).end(JSON.stringify({ ticket }));
+      if (op === "take") return reply.writeHead(200).end(JSON.stringify({
+        runId, actorUid, inputSha256, sequence, kind: "steer", text: "Explain only the count",
+      }));
+      if (op === "confirm") {
+        if (scenario === "oauth-revoked") return reply.writeHead(403).end();
+        held.writeHead(200, { "Content-Type": "text/event-stream" }).end(responseStream("Unsteered", model));
+        return reply.writeHead(204).end();
+      }
+      return reply.writeHead(200, { "Content-Type": "text/event-stream" }).end(responseStream(answer, model, "next"));
+    }
     if (kind === "responses") {
       assert.equal(++responses, 1);
       assert.deepEqual(JSON.parse(body), { model, input: prompt, store: false });
+      if (steer) { held = reply; return; }
       if (method === "oauth") {
         if (scenario === "oauth-normalized") {
           return reply.writeHead(200, { "Content-Type": "text/event-stream" }).end(readFileSync("/fixtures/normalized-sse"));
@@ -64,8 +90,10 @@ createServer({ key: readFileSync("/fixtures/key.pem"), cert: readFileSync("/fixt
       }));
     }
     assert(!settled && responses === 1);
-    assert.deepEqual(JSON.parse(body), completes
-      ? { inputSha256, status: "completed", answer }
+    if (steer) assert.deepEqual(operations, scenario === "oauth-steer"
+      ? ["poll", "take", "confirm", "model"] : ["poll", "take", "confirm"]);
+    assert.deepEqual(JSON.parse(body), completes || scenario === "oauth-steer"
+      ? { inputSha256, status: "completed", answer, ...(steer ? { applied: 1 } : {}) }
       : { inputSha256, status: "failed" });
     settled = true;
     reply.writeHead(204).end();

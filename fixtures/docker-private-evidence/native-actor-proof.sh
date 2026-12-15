@@ -21,7 +21,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=evidence.test \
   -addext subjectAltName=DNS:evidence.test -keyout "$fixture/key.pem" -out "$fixture/cert.pem" 2>/dev/null
 
 pnpm exec tsx fixtures/docker-private-evidence/normalize-private-question.mts "$fixture/normalized-sse"
-for mode in oauth apikey oauth-incomplete oauth-tool-call apikey-oversized oauth-delayed-input oauth-normalized; do
+for mode in oauth apikey oauth-incomplete oauth-tool-call apikey-oversized oauth-delayed-input oauth-normalized oauth-steer oauth-revoked; do
   gateway=$(docker run -d --network "$network" --network-alias evidence.test \
     --mount "type=bind,src=$PWD,dst=/repo,readonly" --mount "type=bind,src=$fixture,dst=/fixtures,readonly" \
     --entrypoint /usr/local/bin/node "$tag" /repo/fixtures/docker-private-evidence/native-actor-gateway.mjs "$mode")
