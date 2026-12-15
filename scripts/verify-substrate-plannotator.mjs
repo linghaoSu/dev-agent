@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { setTimeout as wait } from "node:timers/promises";
 
 const uidFile = "/run/ci-agent-trust/actor-uid";
@@ -17,6 +17,13 @@ for (const action of [process.argv[2]]) {
   const markdown = "# Approval\n\n" + marker + "\n";
   const planHash = createHash("sha256").update(markdown).digest("hex");
   const binding = { actorUid, artifactId: randomUUID(), planHash };
+  // Simulate a slow first bind in the disposable stop fixture only.
+  // The real CLI must still serve the exact plan and embedded HTML.
+  if (action === "stop") {
+    const cli = "/usr/local/bin/plannotator";
+    await rename(cli, cli + ".real");
+    await writeFile(cli, '#!/bin/sh\nsleep 10\nexec /usr/local/bin/plannotator.real "$@"\n', { mode: 0o755 });
+  }
   const server = spawn("node", ["/opt/ci-agent/plannotator.mjs"], { stdio: ["ignore", "inherit", "inherit"] });
   // The fixture drops to the same uid as the role so it can reap a failed
   // run without CAP_KILL. Production has no supervising root test process.
@@ -27,7 +34,7 @@ for (const action of [process.argv[2]]) {
   const watchdog = setTimeout(() => server.kill("SIGKILL"), 45_000);
   async function call(op, args = {}, bearer = authorization) {
     const r = await fetch("http://127.0.0.1/ci-agent/plannotator/" + op, {
-      method: "POST", signal: AbortSignal.timeout(18_000), redirect: "error",
+      method: "POST", signal: AbortSignal.timeout(op === "open" ? 40_000 : 18_000), redirect: "error",
       headers: { authorization: bearer, "content-type": "application/json" },
       body: JSON.stringify({ ...binding, ...args }),
     });
