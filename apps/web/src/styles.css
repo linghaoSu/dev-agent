@@ -2150,7 +2150,11 @@ a.token-top-ref:hover {
   bottom: auto;
   transform: translateY(-50%);
 }
-.child-row:has(+ .queue-recording) .child-time { min-width: calc(64px + var(--recording-slot)); text-align: end; }
+.child-row:has(+ .queue-recording) .child-time {
+  min-width: calc(64px + var(--recording-slot));
+  text-align: end;
+  justify-content: flex-end;
+}
 @media (max-width: 550px) {
   .group-parent + .queue-recording { inset-inline-end: calc(11px + 57px + 33px + 96px + 9px); }
 }

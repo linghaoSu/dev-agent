@@ -106,8 +106,9 @@ async function captureQueue(profile: string, root: string, scenario: QueueScenar
             if (icons.length !== 2 || [...icons].some(icon => {
               const rect = icon.getBoundingClientRect();
               const next = icon.previousElementSibling.querySelector('.child-time, .queue-object-id');
-              const nextRect = next.getBoundingClientRect();
-              return !rect.width || rect.left < bounds.x || rect.right > nextRect.right ||
+              const text = document.createRange();
+              text.selectNodeContents(next);
+              return !rect.width || rect.left < bounds.x || rect.right > text.getBoundingClientRect().left ||
                 !icon.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
             })) return resolve(null);
           }
