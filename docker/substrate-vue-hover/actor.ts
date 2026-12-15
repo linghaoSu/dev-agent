@@ -51,9 +51,10 @@ try {
     const ready = await runHoverPrewarm(prewarm, origin, repositoryOrigin, signal, async (workspace, changed, deadline) => {
       let preparedRoots = 0;
       const digests: string[] = [];
+      const warmedStores = new Set<string>();
       for (const options of changedOptions(workspace, changed, deadline, cacheVolume ? "prepare" : undefined)) {
         try {
-          const { roots, dependencyDigest } = await prepareVueWorkspace(options);
+          const { roots, dependencyDigest } = await prepareVueWorkspace({ ...options, warmedStores });
           preparedRoots += roots.length;
           if (dependencyDigest) digests.push(dependencyDigest);
         } catch {
