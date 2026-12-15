@@ -12,9 +12,12 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends bash ca-certificates git ripgrep \
     && rm -rf /var/lib/apt/lists/* \
     && npm install --global --ignore-scripts --no-audit --no-fund \
-        --registry "${NPM_REGISTRY}" "@openai/codex@${CODEX_CLI_VERSION}" \
+        --registry "${NPM_REGISTRY}" "@openai/codex@${CODEX_CLI_VERSION}" pnpm@10.33.4 \
+    && test "$(pnpm --version)" = 10.33.4 \
     && codex --version \
     && install -d -o node -g node /workspace
+# Do not fetch an alternate CLI when a reviewed package pins a different version.
+ENV npm_config_manage_package_manager_versions=false
 LABEL io.dev-agent.codex-cli.version="${CODEX_CLI_VERSION}"
 COPY --from=supervisor /out/ci-agent-runner /usr/local/bin/ci-agent-runner
 WORKDIR /workspace

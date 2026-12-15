@@ -18,6 +18,10 @@ const origin = "https://review.example.test";
 process.env.CI_AGENT_REVIEW_ORIGIN = origin;
 const runId = randomUUID(), actorUid = randomUUID();
 
+const live = process.argv[2] === "ordinary";
+let releaseModel;
+const progressReceived = new Promise(resolve => { releaseModel = resolve; });
+let attempts = 0;
 const echo = process.argv[2] === "echo";
 const revision = randomUUID();
 const values = { QA_TOKEN: randomBytes(20).toString("hex"), custom_SECRET: randomUUID(), EmptyVar: "", APP_KEY: randomUUID() };
@@ -25,7 +29,7 @@ const input = {
   runId, actorUid, targetSha, baseSha: targetSha, targetBranch: "main",
   prompt: "Review fixture with literal $QA_TOKEN. Do not print environment values.",
   repositoryUrl: "https://git.example.test/team/repo.git",
-  projectEnvironmentRevision: revision, supportsFailureStage: true, supportsReviewActivity: true,
+  projectEnvironmentRevision: revision, supportsFailureStage: true, supportsReviewActivity: true, supportsLiveReviewActivity: live,
 };
 const digest = createHash("sha256").update(JSON.stringify(values)).digest("hex");
 const script = 'const env=process.env;if(env.CODEX_API_KEY||env.CI_AGENT_CODEX_MODEL||' +
@@ -55,14 +59,15 @@ const model = createServer({ cert: readFileSync(cert), key: readFileSync(dir + "
   const { tools, input } = JSON.parse(raw);
   assert(++calls <= 2);
   let item;
-  if (shell && calls === 1) {
+  if ((shell || live) && calls === 1) {
     assert(raw.includes("$QA_TOKEN"));
     const name = ["exec_command", "shell_command", "shell"].find(n => tools.some(t => t.name === n));
     assert(name, "Missing shell tool");
-    const command = "node -e '" + script + "'";
+    const command = live ? "git status --short" : "node -e '" + script + "'";
     item = { type: "function_call", call_id: "call_check", id: "fc_check", name, status: "completed",
       arguments: JSON.stringify(name === "exec_command" ? { cmd: command } : { command: name === "shell" ? ["bash", "-c", command] : command }) };
   } else {
+    if (live) await progressReceived;
     if (shell) {
       const reply = input.find(x => x.type === "function_call_output" && x.call_id === "call_check");
       assert(reply, "No shell response");
@@ -127,12 +132,22 @@ if (shell) {
 
     noValues(init.body);
     assert.equal(callback, undefined);
-    assert(url === runPath + "/result" || url === runPath + "/task-env");
+    assert(url === runPath + "/result" || url === runPath + "/task-env" || (live && url === runPath + "/activity"));
     const kind = url.slice(runPath.length + 1);
     const domain = Buffer.from(`ci-agent.substrate.review.${kind}.v1\n${runId}\n${actorUid}\n`);
     const signed = Buffer.concat([domain, createHash("sha256").update(init.body).digest()]);
 
     assert(verify(null, signed, key, Buffer.from(init.headers["x-dev-agent-manager-signature"], "base64url")));
+    if (kind === "activity") {
+      assert.equal(init.method, "POST");
+      const packet = JSON.parse(init.body);
+      assert.equal(packet.targetSha, targetSha);
+      const step = packet.activity.steps[0];
+      assert(step.command.includes("git status --short"));
+      if (++attempts === 1) return new Response(null, { status: 503 });
+      if (step.status !== "running") releaseModel();
+      return new Response(null, { status: 204 });
+    }
     if (kind === "task-env") {
       assert.equal(init.method, "POST");
       assert.deepEqual(JSON.parse(init.body), { targetSha, revision });
@@ -162,7 +177,12 @@ if (shell) {
     assert.equal(process.exitCode ?? 0, 0);
     assert.equal(JSON.parse(receipt).projectEnvironmentRevision, revision);
     assert.equal(loaded, 1);
-    assert.equal(calls, 1);
+    assert.equal(calls, live ? 2 : 1);
+    if (live) {
+      assert(attempts >= 2);
+      assert.equal(callback.activity.steps.length, 1);
+      assert(callback.activity.steps[0].command.includes("git status --short"));
+    }
     assert.equal(callback?.status, echo ? "failed" : "completed");
     if (echo) assert.equal(callback.stage, "review-schema");
   } finally {

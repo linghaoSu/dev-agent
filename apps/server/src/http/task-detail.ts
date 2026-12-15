@@ -47,7 +47,7 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
     // another detail poll is harmless. The reverse order could miss the final video.
     const browserRecordingPending = task.status === "CANCELLED" && task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION"
       && isPinnedSubstrateReview(task) && await store.isBrowserRecordingPending?.(taskId);
-    const logs = await store.getLogs(taskId);
+    const logs = await store.getLogs(taskId, { operatorDetail: Boolean(oauthUserFromRequest(request)) });
     const previousTaskId = runnerContextReuseFromPayload(task.payload)?.previous?.taskId;
     const baselineLogs = previousTaskId ? await store.getLogs(previousTaskId) : [];
     const browserTaskDir = await resolveBrowserTaskArtifactDir(browserTaskArtifactDirCandidates(task, config));
@@ -265,7 +265,7 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
   fastify.get("/api/tasks/:taskId/logs", async (request, reply) => {
     const taskId = (request.params as { taskId: string }).taskId;
     if (!(await taskForUser(request, reply, taskId, REPORTER_ACCESS))) return reply;
-    return { logs: logsForOperatorApi(await store.getLogs(taskId), operatorLogRedactor) };
+    return { logs: logsForOperatorApi(await store.getLogs(taskId, { operatorDetail: Boolean(oauthUserFromRequest(request)) }), operatorLogRedactor) };
   });
 }
 
