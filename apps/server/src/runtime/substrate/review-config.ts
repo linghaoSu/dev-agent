@@ -66,6 +66,7 @@ const additionalReviewsSchema = z.array(reviewOptions.pick({
   model: z.object({ provider: z.literal("codex-native-oauth") }).strict(),
   gitlabCredentialUri: z.string().optional(),
   checkoutSource: z.literal("review-pack-v1").optional(),
+  largeReviewScratch: z.string().refine(p => isAbsolute(p) && p.endsWith("/ci-agent-review-packs") && !/[\0\r\n]/.test(p)).optional(),
   playwright: reviewOptions.shape.playwright.unwrap().omit({ preparedVueStore: true }).optional(),
 }).strict().refine(route => route.checkoutSource
   ? route.gitlabCredentialUri === undefined && route.indexImage === undefined
@@ -116,6 +117,7 @@ export async function readSubstrateSessionRouter(settings: SubstrateSessionOptio
 export type SubstrateReviewOptions = Omit<z.infer<typeof reviewOptions>, "gitlabCredentialUri"> & {
   gitlabCredentialUri?: string;
   checkoutSource?: "review-pack-v1";
+  largeReviewScratch?: string;
 };
 
 const dependencyScanOptions = reviewOptions.pick({ project: true, workerSelector: true, resources: true }).extend({
@@ -171,6 +173,9 @@ export function parseSubstrateDeploymentConfig(value: unknown) {
   const routes = additionalReviewsSchema.parse(additionalReviews === undefined ? [] : additionalReviews);
   if (routes.length) {
     if (selectedReview?.model.provider !== "codex-native-oauth") throw new Error("Additional reviews require an OAuth deployment");
+    if (routes.some(row => row.largeReviewScratch && (!row.checkoutSource || "sessionImages" in row))) {
+      throw new Error("Large checkout requires a review-only pack project");
+    }
     const all = [selectedReview, ...routes];
     const refs = all.flatMap(row => row.gitlabCredentialUri ? [row.gitlabCredentialUri] : []);
     const paths = all.map(row => row.project.pathWithNamespace.toLowerCase());
