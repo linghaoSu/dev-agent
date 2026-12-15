@@ -1,3 +1,4 @@
+import { visualDecision, visualPatch, resolvedRules } from "../../../review-visual-verification.ts";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
 import {
@@ -462,6 +463,77 @@ export function registerReviewViewSettingsRoutes(fastify: FastifyInstance, deps:
   // -------------------------------------------------------------------------
   // Auto-resolve of the bot's review threads, layered like the review view
   // -------------------------------------------------------------------------
+
+  function visualMode(raw: unknown) {
+    const parsed = visualPatch.safeParse(raw);
+    if (!parsed.success) throw new ScopeGateError(400, "无效的视觉验证设置", "invalid_request");
+    return parsed.data;
+  }
+
+  fastify.route({ method: ["GET", "PUT"], url: "/api/system/review-visual-verification",
+    handler: (request, reply) => guard(reply, async () => {
+      const user = signedIn(request);
+      const readOnly = !isSystemManager(user);
+      if (request.method === "PUT") {
+        if (readOnly) throw new ScopeGateError(403, "需要凭证管理员权限", "forbidden");
+        const { mode, rules } = visualMode(request.body);
+        if (mode === null) throw new ScopeGateError(400, "系统设置不能继承", "invalid_request");
+        await store.updateSystemSettings({ reviewVisualVerification: mode, reviewVisualRules: rules }, user?.id);
+        await audit(request, user, "system_setting_update", NON_PROJECT_AUDIT_PROJECT_ID, `reviewVisualVerification=${mode}`);
+      }
+      const record = await store.getSystemSettings();
+      const mode = record.reviewVisualVerification;
+      return { scope: "system", mode, rules: resolvedRules(record, []), effectiveRules: resolvedRules(record, []), systemMode: mode, readOnly, lock: null, effective: visualDecision(mode, []),
+        updatedAt: record.updatedAt ?? null, updatedByUserId: record.updatedByUserId ?? null };
+    }),
+  });
+
+  fastify.route({ method: ["GET", "PUT"], url: "/api/groups/:groupPath/review-visual-verification",
+    handler: (request, reply) => guard(reply, async () => {
+      const groupPath = parseGroupPath((request.params as { groupPath?: string }).groupPath);
+      const caller = await authorizeGroup(request, groupPath);
+      if (request.method === "PUT") {
+        const { mode, rules } = visualMode(request.body);
+        const reviewVisualRules = mode === null ? null : rules ?? resolvedRules(
+          await store.getSystemSettings(), await store.listGroupSettings(groupChain(groupPath)));
+        await store.updateGroupSettings(groupPath, { reviewVisualVerification: mode, reviewVisualRules }, caller.user?.id);
+        await audit(request, caller.user, "group_setting_update", NON_PROJECT_AUDIT_PROJECT_ID,
+          `group=${groupPath} reviewVisualVerification=${mode}`, caller.asSystemManager);
+      }
+      const [system, groups] = await Promise.all([store.getSystemSettings(), store.listGroupSettings(groupChain(groupPath))]);
+      const own = groups[0]!;
+      const systemMode = system.reviewVisualVerification;
+      return withCaller({ scope: "group", groupPath, mode: own.reviewVisualVerification, systemMode, lock: null,
+        rules: own.reviewVisualRules ?? null, effectiveRules: resolvedRules(system, groups), inheritedRules: resolvedRules(system, groups.slice(1)),
+        effective: visualDecision(systemMode, groups), inherited: visualDecision(systemMode, groups.slice(1)),
+        updatedAt: own.updatedAt ?? null, updatedByUserId: own.updatedByUserId ?? null }, caller);
+    }),
+  });
+
+  fastify.route({ method: ["GET", "PUT"], url: "/api/projects/:projectId/review-visual-verification",
+    handler: (request, reply) => guard(reply, async () => {
+      const id = parseProjectId((request.params as { projectId?: string }).projectId);
+      const { caller, verifiedPath } = await authorizeProjectInheritance(request, id);
+      const path = verifiedPath ?? projectPathQuery(request);
+      const projectId = Number(id);
+      if (request.method === "PUT") {
+        const { mode, rules } = visualMode(request.body);
+        const reviewVisualRules = mode === null ? null : rules ?? resolvedRules(await store.getSystemSettings(),
+          await store.listGroupSettings(path ? projectGroupChain(path) : []), await store.getProjectSettings(projectId));
+        await store.updateProjectSettings(projectId, { reviewVisualVerification: mode, reviewVisualRules }, caller.user?.id);
+        await audit(request, caller.user, "project_setting_update", projectId,
+          `reviewVisualVerification=${mode}`, caller.asSystemManager);
+      }
+      const [system, groups, own] = await Promise.all([store.getSystemSettings(),
+        store.listGroupSettings(path ? projectGroupChain(path) : []), store.getProjectSettings(projectId)]);
+      const systemMode = system.reviewVisualVerification;
+      return withCaller({ scope: "project", projectId, mode: own.reviewVisualVerification, systemMode, lock: null,
+        rules: own.reviewVisualRules ?? null, effectiveRules: resolvedRules(system, groups, own), inheritedRules: resolvedRules(system, groups),
+        effective: visualDecision(systemMode, groups, own), inherited: visualDecision(systemMode, groups),
+        updatedAt: own.updatedAt ?? null, updatedByUserId: own.updatedByUserId ?? null,
+        ...(!path && { groupPathMissing: true }) }, caller);
+    }),
+  });
 
   const autoResolveSystemView = async (user: AuthenticatedGitLabUser | undefined): Promise<SystemReviewAutoResolveSettings> => {
     const record = await store.getSystemSettings();

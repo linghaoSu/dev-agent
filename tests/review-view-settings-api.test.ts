@@ -531,7 +531,7 @@ describe("system review view setting", () => {
     const store = new InMemoryStore();
     const { fastify } = await app({ ...options, store });
     expect((await put(fastify, "/api/system/review-view", "default_on")).statusCode).toBe(status);
-    expect(await store.getSystemSettings()).toEqual({ reviewViewMode: "default_off", reviewViewIgnoreRules: [], reviewAutoResolveMode: "default_off", reviewViewTiming: "on_open" });
+    expect(await store.getSystemSettings()).toEqual({ reviewViewMode: "default_off", reviewViewIgnoreRules: [], reviewAutoResolveMode: "default_off", reviewVisualVerification: false, reviewViewTiming: "on_open" });
   });
 
   it("lets a manager switch it, and audits the change", async () => {
@@ -988,4 +988,66 @@ describe("review auto-resolve settings", () => {
     const { fastify } = await app({ access: REPORTER });
     expect((await fastify.inject({ method: "GET", url: "/api/projects/7/review-auto-resolve" })).statusCode).toBe(403);
   });
+});
+
+describe("visual verification settings", () => {
+  const system = "/api/system/review-visual-verification";
+  const group = "/api/groups/org/review-visual-verification";
+  const project = "/api/projects/7/review-visual-verification?path=org/sub/app";
+  it("inherits the closest boolean and restores inheritance with null", async () => {
+    const store = new InMemoryStore();
+    const { fastify } = await app({ store, ...SYSTEM_MANAGER });
+    const change = (url: string, mode: boolean | null | string) => fastify.inject({ method: "PUT", url, payload: { mode } });
+    expect((await fastify.inject({ method: "GET", url: system })).json()).toMatchObject({ mode: false, readOnly: false });
+    expect((await change(system, null)).statusCode).toBe(400);
+    expect((await change(group, "false")).statusCode).toBe(400);
+    expect((await change(group, true)).statusCode).toBe(200);
+    const inherited = { enabled: true, source: { layer: "group", groupPath: "org" } };
+    expect((await change(project, false)).json()).toMatchObject({ mode: false, inherited,
+      effective: { enabled: false, source: { layer: "project", projectId: 7 } } });
+    expect((await change(project, null)).json()).toMatchObject({ mode: null, effective: inherited });
+    const { decideReviewVisualVerification } = await import("../apps/server/src/review-visual-verification.ts");
+    const decide = () => decideReviewVisualVerification(store, { id: 7, pathWithNamespace: "org/sub/app" });
+    expect(await decide()).toMatchObject(inherited);
+    await store.updateGroupSettings("org/sub", { reviewVisualVerification: false });
+    expect(await decide()).toMatchObject({ enabled: false, source: { layer: "group", groupPath: "org/sub" } });
+    await store.updateGroupSettings("org/sub", { reviewVisualVerification: null });
+    await change(group, null);
+    await change(system, true);
+    expect(await decide()).toMatchObject({ enabled: true, source: { layer: "system" } });
+  });
+
+  it("checks scope access before writes", async () => {
+    const { fastify } = await app({ access: REPORTER });
+    for (const url of [system, group, project]) {
+      expect((await fastify.inject({ method: "PUT", url, payload: { mode: true } })).statusCode).toBe(403);
+    }
+  });
+});
+
+it("inherits the entire trigger set and matches plain strings and whole labels", async () => {
+  const store = new InMemoryStore();
+  const { fastify } = await app({ store, ...SYSTEM_MANAGER });
+  const { matchVisualVerification, decideReviewVisualVerification } = await import("../apps/server/src/review-visual-verification.ts");
+  const decide = () => decideReviewVisualVerification(store, { id: 7, pathWithNamespace: "org/app" });
+  const empty = (await decide()).rules;
+  expect(matchVisualVerification(empty, { isMergeRequest: true, prompt: "browser" })).toBeUndefined();
+  const rules = { all: false, promptKeywords: ["a.*"], mrKeywords: ["button"], mrLabels: ["UI"], issueLabels: ["UX"] };
+  const group = "/api/groups/org/review-visual-verification";
+  const project = "/api/projects/7/review-visual-verification?path=org/app";
+  const change = (url: string, mode: boolean | null, custom?: unknown) =>
+    fastify.inject({ method: "PUT", url, payload: { mode, rules: custom } });
+  expect((await change(group, true, { ...rules, mrLabels: [" "] })).statusCode).toBe(400);
+  expect((await change(group, true, rules)).statusCode).toBe(200);
+  expect((await decide()).rules).toEqual(rules);
+  expect((await change(project, false, empty)).json()).toMatchObject({ effectiveRules: empty, inheritedRules: rules });
+  expect((await change(project, null)).json()).toMatchObject({ mode: null, rules: null, effectiveRules: rules });
+  expect(matchVisualVerification(rules, { isMergeRequest: true, prompt: "abc", mrLabels: ["build-ui"] })).toBeUndefined();
+  expect(matchVisualVerification(rules, { isMergeRequest: true, prompt: "test A.*" })).toBe("promptKeywords");
+  expect(matchVisualVerification(rules, { isMergeRequest: true, mrDescription: "Buttons" })).toBe("mrKeywords");
+  expect(matchVisualVerification(rules, { isMergeRequest: true, mrLabels: ["ui"] })).toBe("mrLabels");
+  expect(matchVisualVerification(rules, { isMergeRequest: true, issueLabels: ["ux"] })).toBe("issueLabels");
+  expect(matchVisualVerification({ ...empty, all: true }, { isMergeRequest: true })).toBe("all");
+  expect(matchVisualVerification({ ...rules, all: true }, { isMergeRequest: false })).toBeUndefined();
+  expect(matchVisualVerification({ ...rules, all: true }, { isMergeRequest: false, issueLabels: ["UX"] })).toBe("issueLabels");
 });

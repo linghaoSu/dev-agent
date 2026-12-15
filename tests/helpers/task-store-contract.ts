@@ -5048,14 +5048,14 @@ export function defineTaskStoreContract({
     describe("scope settings", () => {
       it("defaults the project's review view to inherit and keeps one row per project", async () => {
         await withStore(createStore, async (store) => {
-          expect(await store.getProjectSettings(42)).toEqual({ projectId: 42, reviewViewMode: "inherit", reviewViewIgnoreRules: [], reviewAutoResolveMode: "inherit", reviewViewTiming: "inherit" });
+          expect(await store.getProjectSettings(42)).toEqual({ projectId: 42, reviewViewMode: "inherit", reviewViewIgnoreRules: [], reviewAutoResolveMode: "inherit", reviewVisualVerification: null, reviewViewTiming: "inherit" });
 
           const enabled = await store.updateProjectSettings(42, { reviewViewMode: "on" }, 7);
           expect(enabled).toMatchObject({ projectId: 42, reviewViewMode: "on", updatedByUserId: 7 });
           expect(enabled.updatedAt).toEqual(expect.any(String));
           expect(await store.getProjectSettings(42)).toMatchObject({ reviewViewMode: "on", updatedByUserId: 7 });
           // Another project is untouched.
-          expect(await store.getProjectSettings(43)).toEqual({ projectId: 43, reviewViewMode: "inherit", reviewViewIgnoreRules: [], reviewAutoResolveMode: "inherit", reviewViewTiming: "inherit" });
+          expect(await store.getProjectSettings(43)).toEqual({ projectId: 43, reviewViewMode: "inherit", reviewViewIgnoreRules: [], reviewAutoResolveMode: "inherit", reviewVisualVerification: null, reviewViewTiming: "inherit" });
 
           // An empty patch keeps the value; a new author replaces the old one.
           expect(await store.updateProjectSettings(42, {}, 8)).toMatchObject({ reviewViewMode: "on", updatedByUserId: 8 });
@@ -5189,7 +5189,7 @@ export function defineTaskStoreContract({
 
       it("defaults the system review view to default_off and keeps a single row", async () => {
         await withStore(createStore, async (store) => {
-          expect(await store.getSystemSettings()).toEqual({ reviewViewMode: "default_off", reviewViewIgnoreRules: [], reviewAutoResolveMode: "default_off", reviewViewTiming: "on_open" });
+          expect(await store.getSystemSettings()).toEqual({ reviewViewMode: "default_off", reviewViewIgnoreRules: [], reviewAutoResolveMode: "default_off", reviewVisualVerification: false, reviewViewTiming: "on_open" });
           expect(await store.updateSystemSettings({ reviewViewMode: "default_on" }, 3)).toMatchObject({
             reviewViewMode: "default_on",
             updatedByUserId: 3,

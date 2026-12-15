@@ -1,3 +1,4 @@
+import { decideReviewVisualVerification } from "../review-visual-verification.ts";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 
 import type { AgentName, ReviewViewDecisionSource } from "@ci-agent/shared";
@@ -206,8 +207,9 @@ interface Logger {
 async function projectResolvers(deps: SettingsEffectiveRoutesDeps, projectId: number, projectPath: string | null, log?: Logger): Promise<Map<string, Resolver>> {
   const { store, config } = deps;
   const project = { id: projectId, pathWithNamespace: projectPath ?? "" };
-  const [moduleResults, autoResolve, preference, profile, harvest, skillRows] = await Promise.all([
+  const [moduleResults, visual, autoResolve, preference, profile, harvest, skillRows] = await Promise.all([
     Promise.all((deps.moduleSettings ?? []).map((resolve) => resolve(project))),
+    decideReviewVisualVerification(store, project),
     decideReviewAutoResolve(store, project),
     resolveRunPreference({
       store,
@@ -219,6 +221,7 @@ async function projectResolvers(deps: SettingsEffectiveRoutesDeps, projectId: nu
     store.listSkillBindings(skillBindingChain(projectId, projectPath ?? undefined)),
   ]);
   const resolvers = new Map<string, Resolver>([
+    ["review.visualVerification", () => ({ value: visual.enabled, source: fromReviewView(visual.source) })],
     ["review.autoResolve", () => ({ value: autoResolve.enabled, source: fromReviewView(autoResolve.source) })],
     ["runPreference.defaultAgent", () => ({ value: preference.agent, source: fromPreference(preference.agentSource) })],
     // Model and effort resolve field by field, so each carries its own layer; the entry's source is the nearer one.
