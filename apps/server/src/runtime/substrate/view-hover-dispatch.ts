@@ -16,6 +16,7 @@ interface DispatchDeps {
   project: { id: number; pathWithNamespace: string };
   language?: HoverReceiptPartition;
   partition?: HoverReceiptPartition;
+  reviewStoreOnly?: boolean;
   gitlabBaseUrl: string;
   gitlab: Pick<GitLabClient, "getProject" | "getMergeRequest">;
   receipts: Pick<SubstrateViewHoverReceipts, "stage" | "read"> & Partial<Pick<SubstrateViewHoverReceipts, "preparedDependencyDigest">>;
@@ -66,7 +67,7 @@ export class SubstrateViewHoverDispatcher implements NativeViewHoverPort {
     const pathname = project.pathWithNamespace.split("/").map(encodeURIComponent).join("/");
     const repositoryUrl = `${this.deps.gitlabBaseUrl.replace(/\/$/, "")}/${pathname}.git`;
     const staged = await prewarmReceipts.stage(claim, { ...input, language, repositoryUrl, headSha: task.headSha },
-      this.deps.partition ? language : undefined);
+      this.deps.reviewStoreOnly ? "reviewVue" : this.deps.partition ? language : undefined);
     if (!staged) throw new Error("Prewarm claim or source review changed");
     const { runId } = staged;
     let plan: ActorRunPlan | undefined;
@@ -105,6 +106,7 @@ export class SubstrateViewHoverDispatcher implements NativeViewHoverPort {
   }
 
   async run(...[context, input]: Parameters<NativeViewHoverPort["run"]>): ReturnType<NativeViewHoverPort["run"]> {
+    if (this.deps.reviewStoreOnly) throw new Error("A review store cannot run hover extraction");
     const { task, runOwner } = context;
     const claim = { taskId: task.id, runOwner };
     const { receipts, gitlab, project, actors, runs, preparedCache, language } = this.deps;

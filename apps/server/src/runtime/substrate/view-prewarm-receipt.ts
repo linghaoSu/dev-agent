@@ -6,12 +6,14 @@ import { parseSubstrateViewPrewarmInput, type SubstrateViewPrewarmInput, type Su
 import type { SubstrateActorIdentity } from "./review-receipt.ts";
 
 const taskKey = "substrateViewPrewarm";
-const partitionKeys = { go: "substrateViewPrewarmGo", vue: "substrateViewPrewarmVue" };
+const partitionKeys = { go: "substrateViewPrewarmGo", vue: "substrateViewPrewarmVue", reviewVue: "substrateReviewPrewarmVue" };
 export type PrewarmPartition = keyof typeof partitionKeys;
 
-export function prewarmLedgerRows(payload: Prisma.Sql) {
+export function prewarmLedgerRows(payload: Prisma.Sql, hoverOnly = false) {
+  const keys = [taskKey, partitionKeys.go, partitionKeys.vue];
+  if (!hoverOnly) keys.push(partitionKeys.reviewVue);
   return Prisma.sql`(SELECT key, ${payload}->key AS value
-    FROM unnest(ARRAY[${Prisma.join([taskKey, ...Object.values(partitionKeys)])}]::text[]) AS keys(key)) AS prewarm`;
+    FROM unnest(ARRAY[${Prisma.join(keys)}]::text[]) AS keys(key)) AS prewarm`;
 }
 
 const scope = Prisma.sql`
@@ -55,7 +57,7 @@ export class SubstrateViewPrewarmReceipts {
 
   stage(claim: Claim, value: Omit<SubstrateViewPrewarmInput, "runId" | "mode">,
     partition?: PrewarmPartition): Promise<SubstrateViewPrewarmInput | undefined> {
-    if (partition && partition !== value.language) return Promise.resolve(undefined);
+    if (partition && (partition === "reviewVue" ? "vue" : partition) !== value.language) return Promise.resolve(undefined);
     const key = partition ? partitionKeys[partition] : taskKey;
     const input = parseSubstrateViewPrewarmInput({ ...value, mode: "prewarm", runId: runIdFor(claim.taskId, partition) }, this.repositoryOrigin);
     if (!input) return Promise.resolve(undefined);
@@ -77,6 +79,36 @@ export class SubstrateViewPrewarmReceipts {
         WHERE id = ${claim.taskId}`);
       return entry.input;
     });
+  }
+
+  // Restore only an independently published prewarm. An ordinary review
+  // Actor and a regular Vue hover producer are never eligible sources.
+  async reviewStoreDigest(claim: Claim, refs: { headSha: string; baseSha: string; startSha: string }, templateUid: string) {
+    const entry = Prisma.sql`producer."payloadJson"->${partitionKeys.reviewVue}::text`;
+    const rows = await this.db.$queryRaw<{ digest: string }[]>(Prisma.sql`
+      SELECT DISTINCT ${entry}#>>'{result,dependencyDigest}' AS digest
+      FROM "Task" AS task
+      JOIN "MergeRequestLifecycle" AS lifecycle ON lifecycle."projectId" = task."projectId"
+        AND lifecycle."mergeRequestIid" = task."mergeRequestIid" AND lifecycle.generation = task.generation
+        AND lifecycle.status = 'OPEN' AND lifecycle."headSha" = task."headSha"
+      JOIN "Task" AS producer ON producer."projectId" = task."projectId" AND producer."projectPath" = task."projectPath"
+        AND producer."mergeRequestIid" = task."mergeRequestIid" AND producer.generation = task.generation
+        AND producer."headSha" = task."headSha" AND producer.trigger = 'MR_REVIEW_VIEW_HOVER'
+        AND producer.status = 'COMPLETED' AND producer."payloadJson"#>>'{reviewViewHover,viewId}' IS NULL
+      JOIN "SubstrateActorRun" AS run ON run."taskId" = producer.id AND run."runId" = ${entry}#>>'{input,runId}'
+        AND run."targetSha" = task."headSha" AND run."sourceCacheKey" IS NULL
+      JOIN "SubstrateHoverCache" AS cache ON cache."sourceRunId" = run."runId" AND cache."sourceActorUid" = run."actorUid"
+        AND cache."templateUid" = ${templateUid} AND cache.state = 'ready' AND cache."expiresAt" > (clock_timestamp() AT TIME ZONE 'UTC')
+      WHERE task.id = ${claim.taskId} AND task."runOwner" = ${claim.runOwner} AND task.status = 'RUNNING'
+        AND task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
+        AND task.trigger::text IN (${Prisma.join([...REVIEW_TRIGGERS])}) AND task."headSha" = ${refs.headSha}
+        AND ${entry}#>>'{input,language}' = 'vue' AND ${entry}#>>'{input,headSha}' = task."headSha"
+        AND ${entry}#>>'{input,baseSha}' = ${refs.baseSha} AND ${entry}#>>'{input,startSha}' = ${refs.startSha}
+        AND ${entry}#>>'{result,status}' = 'prewarmed'
+        AND ${entry}#>>'{result,dependencyDigest}' ~ '^[a-f0-9]{64}$'
+      LIMIT 2
+    `);
+    return rows.length === 1 ? rows[0]?.digest : undefined;
   }
 
   async input(actor: SubstrateActorIdentity) {

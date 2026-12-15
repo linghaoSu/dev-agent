@@ -12,7 +12,7 @@ interface Claim { taskId: string; runOwner: string; }
 export type HoverReceiptPartition = "go" | "ts" | "vue";
 type Db = Pick<PrismaClient, "$transaction" | "$queryRaw">;
 
-const producerLedger = prewarmLedgerRows(Prisma.sql`producer."payloadJson"`);
+const producerLedger = prewarmLedgerRows(Prisma.sql`producer."payloadJson"`, true);
 
 const diffDigest = Prisma.sql`encode(sha256(convert_to(view."diffJson"::text, 'UTF8')), 'hex')`;
 const scope = Prisma.sql`

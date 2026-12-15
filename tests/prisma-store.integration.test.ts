@@ -4495,7 +4495,29 @@ describePrisma("Substrate early view dependency prewarm", () => {
     await runs.compareAndSet(saved.runId, 1, { state: "running", actorUid: actor.uid });
     await expect(cache.recordReadyForClaim({ ...claim, scope, runId: saved.runId }, actor.uid, tag)).resolves.toBe(false);
     await expect(cache.recordReadyForClaim({ ...reclaimed, scope, runId: saved.runId }, actor.uid, tag)).resolves.toBe(true);
+    await expect(receipts.stage(reclaimed, input, "reviewVue")).resolves.toBeUndefined();
+    const storeWarm = (await receipts.stage(reclaimed, { ...input, language: "vue" }, "reviewVue"))!;
+    expect(storeWarm.runId).not.toBe(vueWarm.runId);
+    const storeActor = { atespace: "ci", name: "review-warm", uid: randomUUID() };
+    await runs.reserve({ actor: storeActor, runId: storeWarm.runId, taskId: task.id, targetSha: headSha, planHash: "test",
+      templateVersion: "test", actorTemplate: { atespace: "ci", name: "review-store-template" } });
+    await runs.compareAndSet(storeWarm.runId, 0, { state: "running", actorUid: storeActor.uid });
+    await expect(receipts.record(vueActor, storeWarm.runId, outcome)).resolves.toBe("missing");
+    await expect(receipts.record(storeActor, storeWarm.runId, outcome)).resolves.toBe("accepted");
+    const reviewScope = { ...scope, language: "vue" as const };
+    const reviewIntent = (await cache.reserve({ key: hoverPreparedCacheKey(reviewScope), atespace: storeActor.atespace,
+      sourceRunId: storeWarm.runId, sourceActorName: storeActor.name, sourceActorUid: storeActor.uid, templateUid,
+      expiresAt: new Date("2099-01-01T00:00:00Z") }))!;
+    const reviewTag = { ...tag, sourceActor: storeActor, metadata: { ...tag.metadata, name: reviewIntent.tagName, uid: randomUUID() } };
+    await expect(cache.recordReadyForClaim({ ...reclaimed, scope: reviewScope, runId: storeWarm.runId }, storeActor.uid, reviewTag)).resolves.toBe(true);
+    const reviewClaim = { taskId: source.id, runOwner: "review" };
+    await tasks.updateTask(source.id, { status: "RUNNING", runOwner: "review", runClaimUntil: "2100-01-01T00:00:00Z" });
+    await expect(receipts.reviewStoreDigest(reviewClaim, input, templateUid)).resolves.toBeUndefined();
     await tasks.updateTask(task.id, { status: "COMPLETED" });
+    await expect(receipts.reviewStoreDigest(reviewClaim, input, templateUid)).resolves.toBe(dependencyDigest);
+    await expect(receipts.reviewStoreDigest(reviewClaim, input, randomUUID())).resolves.toBeUndefined();
+    await expect(receipts.reviewStoreDigest(reviewClaim, { ...input, startSha: baseSha }, templateUid)).resolves.toBeUndefined();
+    await expect(receipts.reviewStoreDigest({ ...reviewClaim, runOwner: "stale" }, input, templateUid)).resolves.toBeUndefined();
     const { view } = await tasks.createReviewView({ projectId: project.id, mergeRequestIid: mergeRequest.iid, generation,
       headSha, baseSha, startSha, reviewTaskId: source.id, status: "GENERATING" });
     const diff = { headSha, baseSha, startSha, files: [], truncated: false };
