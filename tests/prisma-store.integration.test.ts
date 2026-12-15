@@ -568,7 +568,7 @@ describePrisma("Substrate Actor run reservations", () => {
     const { SUBSTRATE_SESSION_AUDIENCE } = await import("../apps/server/src/runtime/substrate/session-boot-intake.ts");
     const { registerSessionPackIntake } = await import("../apps/server/src/runtime/substrate/session-pack-intake.ts");
     const { authorizeChatGptSessionModel } = await import("../apps/server/src/http/route-access.ts");
-    const { headers, keySource, issuer } = await signedReviewActor(actor, SUBSTRATE_SESSION_AUDIENCE);
+    const { headers, keySource, issuer, actorKey } = await signedReviewActor(actor, SUBSTRATE_SESSION_AUDIENCE);
     const url = "/internal/substrate/session/checkout.pack";
     const mr = { iid: 17, project_id: 21, target_project_id: 21, source_project_id: 21, source_branch: "topic",
       target_branch: "main", state: "opened", diff_refs: { head_sha: targetSha, base_sha: baseSha } };
@@ -595,7 +595,7 @@ describePrisma("Substrate Actor run reservations", () => {
       return app;
     };
     const app = intake();
-    expect((await app.inject({ url, headers: (await signedReviewActor(actor)).headers })).statusCode).toBe(401);
+    expect((await app.inject({ url, headers: (await signedReviewActor(actor, SUBSTRATE_REVIEW_AUDIENCE, actorKey)).headers })).statusCode).toBe(401);
     expect((await app.inject({ url: url + "?task=other", headers })).statusCode).toBe(404);
     mr.source_project_id = 9;
     expect((await intake().inject({ url, headers })).statusCode).toBe(404);
@@ -1716,9 +1716,11 @@ describePrisma("Substrate rebase candidate receipts", () => {
   });
 });
 
-async function signedReviewActor(actor: { atespace: string; name: string; uid: string }, audience = SUBSTRATE_REVIEW_AUDIENCE) {
+const actorSigningKey = () => crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]);
+async function signedReviewActor(actor: { atespace: string; name: string; uid: string },
+  audience = SUBSTRATE_REVIEW_AUDIENCE, signer?: Awaited<ReturnType<typeof actorSigningKey>>) {
   const issuer = "https://identity.example.test";
-  const actorKey = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]);
+  const actorKey = signer ?? await actorSigningKey();
   const jwtPart = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
   const issuedAt = Math.floor(Date.now() / 1000);
   const payload = { iss: issuer, aud: audience, sub: `actor/${actor.atespace}/${actor.name}`,
@@ -1729,7 +1731,7 @@ async function signedReviewActor(actor: { atespace: string; name: string; uid: s
     actorKey.privateKey, Buffer.from(unsigned))).toString("base64url")}`;
   const headers = { authorization: `Bearer ${jwt}`, "content-type": "application/json" };
   const keySource = async () => actorKey.publicKey;
-  return { jwt, headers, keySource, issuer, verify: substrateActorVerifier(issuer, keySource) };
+  return { jwt, headers, keySource, issuer, actorKey, verify: substrateActorVerifier(issuer, keySource) };
 }
 
 describePrisma("Substrate Plannotator plan actions", () => {
@@ -2549,6 +2551,14 @@ describePrisma("private review view questions", () => {
     expect(await tasks.getTask(ordinary.id)).toBeUndefined();
     expect(await events()).toMatchObject([{ taskId: ordinary.id, totalTokens: 50 }]);
   });
+
+  it.skipIf(!process.env.WEBTTY_TEST_CHROMIUM || !process.env.CODEX_CONTROLLED_BRIDGE_TEST_EXECUTABLE)(
+    "drives browser image and live steering through the signed private Actor", async () => {
+      const db = await freshPrismaClient();
+      const { exercisePrivateQuestion } = await import("./helpers/private-question-assembly.ts");
+      await exercisePrivateQuestion(db as unknown as Parameters<typeof composePrivateReviewQuestions>[0]["db"],
+        new PrismaTaskStore(db), new PrismaActorRunStore(db), "browser");
+    }, 50_000);
 
   it.each(["oauth", "steer", "apikey", "revoked", "disabled"] as const)("runs the assembled private %s question through signed actor callbacks", async mode => {
     const db = await freshPrismaClient();
