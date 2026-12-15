@@ -27,6 +27,7 @@ import { applyTaskPrecheck, runLaneTask, type LaneTaskRunnerDeps } from "./lane-
 import type { AgentInputWriter, AgentMainRoundInput, AgentRoundOutcome, AgentRoundRunner, AgentTaskContext, AgentTaskHandler } from "./ports/task-handler.ts";
 import type { PreparedProjectPlatformInputs, ProjectReferenceInput } from "./ports/project-platform-input.ts";
 import { codexRolloutModel, findCodexExecSession, promoteLatestCodexExecSession, updateCodexExecSessionBinding } from "./agents/codex/session-history.ts";
+import { pinVisualReview } from "./runtime/substrate/visual-review.ts";
 import { isPublicMergeRequestAsk, isPinnedSubstratePrivateQuestion, isPinnedSubstrateReview, isWaitingForSubstrateWorker, savedRunnerRoute, SUBSTRATE_WORKER_WAIT_KEY } from "./runner-route.ts";
 import type { SubstrateReviewDispatcher } from "./runtime/substrate/review-dispatch.ts";
 import { nativeViewInputFiles, nativeViewInputsPath, nativeViewRoundRunner } from "./runtime/substrate/view-round-runner.ts";
@@ -172,7 +173,7 @@ type DraftMergeRequestClient = {
   getCurrentUser?(signal?: AbortSignal): Promise<{ id?: number; username?: string }>;
   // 1.2 M8d-4: only the reads the worker itself makes (the lifecycle head after a push, the incremental re-review's base,
   // the profile's diffs); the review view's other reads go through its handler's deps since M8d-3.
-} & Partial<Pick<GitLabClient, "getMergeRequest" | "getMergeRequestDiscussion" | "getMergeRequestNote" | "listMergeRequestDiffs" | "listMergeRequestDiffVersions" | "getMergeRequestDiffVersion">>;
+} & Partial<Pick<GitLabClient, "getMergeRequest" | "listMergeRequestClosesIssuesPage" | "getMergeRequestDiscussion" | "getMergeRequestNote" | "listMergeRequestDiffs" | "listMergeRequestDiffVersions" | "getMergeRequestDiffVersion">>;
 
 
 /** A custom gateway task's per-task token could not be issued (phase2 2.8 N7b); the cause is in the task log. */
@@ -1207,6 +1208,8 @@ export class Worker {
     if (prepared.viewExplanation && state.persistRedactor.redact(prepared.viewExplanation.text) !== prepared.viewExplanation.text) {
       throw new Error("Native comparison input contains credentials");
     }
+    const visual = await pinVisualReview(task, runOwner, this.store, this.preparation.gitlabClient, substrateReview?.usesPlaywright, signal);
+    prepared.executionTask = task = visual.task;
     let publicAnswerPrompt: string | undefined;
     if (task.trigger === "SESSION_ASK") {
       const pin = publicMrQuestionFromTask(task);
@@ -1287,6 +1290,7 @@ export class Worker {
       const warnings = omitProjectInstructions
         ? ["Project instructions omitted for credential safety. Report any checks requiring unavailable credentials as unverified."]
         : [];
+      if (visual.warning) warnings.push(visual.warning);
       const { prompt, composition, blockTexts } = buildPromptWithComposition(task, resolved?.snapshots ?? [], prepared.gitLabContextSnapshot, contextReuse, undefined, warnings, {
         incrementalReview, reviewAutoResolve, projectInputPath: prepared.projectInputPath,
         playwrightBrowser: substrateReview?.usesPlaywright?.(task) ?? false,

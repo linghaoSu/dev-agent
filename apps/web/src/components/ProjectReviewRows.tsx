@@ -1,3 +1,4 @@
+import { VisualVerificationSetting } from "./VisualVerificationSetting.tsx";
 import { ReviewAutoResolveSettingSection } from "./ReviewAutoResolveSettingSection.tsx";
 import { ReviewViewSettingSection } from "./ReviewViewSettingSection.tsx";
 
@@ -13,6 +14,7 @@ export function ProjectReviewRows(props: {
       <div className="group-setting-list">
         <ReviewViewSettingSection scope="project" compact {...props} />
         <ReviewAutoResolveSettingSection scope="project" {...props} />
+        <VisualVerificationSetting scope={{ kind: "project", projectId: props.projectId, ...(props.projectPath && { projectPath: props.projectPath }) }} onUnauthorized={props.onUnauthorized} />
       </div>
     </section>
   </section>;

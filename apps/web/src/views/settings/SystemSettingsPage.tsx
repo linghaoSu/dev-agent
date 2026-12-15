@@ -1,3 +1,4 @@
+import { VisualVerificationSetting } from "../../components/VisualVerificationSetting.tsx";
 import { useState } from "react";
 import { AdminCredentialsSection } from "../../components/AdminCredentialsSection.tsx";
 import { WorkerAssignments } from "../../components/WorkerAssignments.tsx";
@@ -155,7 +156,8 @@ export function SystemSettingsPage() {
             onChange={review.choose} onRetry={review.retry} onTimingChange={review.chooseTiming}
             saving={review.saving} settings={review.settings} />
         {/* Auto-resolve of the bot's review threads: top layer, same managers. */}
-        <SystemReviewAutoResolveSection {...(onUnauthorized ? { onUnauthorized } : {})} /></div>
+        <SystemReviewAutoResolveSection {...(onUnauthorized ? { onUnauthorized } : {})} />
+        <VisualVerificationSetting scope={{ kind: "system" }} onUnauthorized={onUnauthorized} /></div>
         {canReviewScopes && <AdminScopeReviewViewSection refreshToken={review.revision} {...(onUnauthorized ? { onUnauthorized } : {})} />}
         {/* §18.2: readable by everyone; editing and the preview are for the same managers. */}
         <div id="system-ignore" tabIndex={-1}><ReviewViewIgnoreRulesSection scope={{ kind: "system" }} {...(onUnauthorized ? { onUnauthorized } : {})} /></div>
