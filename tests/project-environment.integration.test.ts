@@ -1,10 +1,10 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import type { PrismaClient } from "../apps/server/node_modules/@prisma/client/index.js";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../apps/server/src/config.ts";
 import { GitLabUserAuth, type AuthenticatedGitLabUser } from "../apps/server/src/http/gitlab-user-auth.ts";
 import { createProjectEnvironment } from "../apps/server/src/project-environment.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
+import type { PrismaClientConstructor } from "../apps/server/src/store-factory.ts";
 import type { DockerAgentRunner } from "../packages/runner/src/index.ts";
 import { createEnforceServerApp } from "./helpers/enforce-app.ts";
 import { deriveTestDatabaseUrl, requireSafeTestDatabaseUrl, resetPrismaDatabase, truncateAllTables } from "./helpers/test-database.ts";
@@ -14,7 +14,7 @@ const key = randomBytes(32);
 const origin = "https://console.example.invalid";
 
 integration("Encrypted project environment", () => {
-  let db: PrismaClient;
+  let db: InstanceType<PrismaClientConstructor>;
 
   beforeAll(async () => {
     const url = deriveTestDatabaseUrl(requireSafeTestDatabaseUrl(), "project_environment");
@@ -78,7 +78,7 @@ integration("Encrypted project environment", () => {
     const root = "/api/projects/42/environment-variables";
     const name = root + "/TEST_PROJECT_KEY";
     const secret = randomUUID();
-    const put = (condition?: "if-match" | "if-none-match", value = secret) => app.inject({
+    const put = (condition?: "if-match" | "if-none-match", value: string = secret) => app.inject({
       method: "PUT", url: name, headers: { origin, ...(condition ? { [condition]: "*" } : {}) }, payload: { value },
     });
     try {
