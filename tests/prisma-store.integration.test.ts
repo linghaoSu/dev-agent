@@ -23,6 +23,7 @@ import { createRouteAccess } from "../apps/server/src/http/route-access.ts";
 import { registerSubstrateWorkers } from "../apps/server/src/http/substrate-workers.ts";
 import { workerPoolSource, type NativeWorkers } from "../apps/server/src/runtime/substrate/worker-pool.ts";
 import { cancelTaskIfActive } from "../apps/server/src/http/task-enqueue.ts";
+import { attachReservedPlanStatusNote } from "../apps/server/src/http/plan-chain.ts";
 import { composePrivateReviewQuestions } from "../apps/server/src/modules/review-view/private-question-composition.ts";
 import { postgresSubstrateQuestions } from "../apps/server/src/modules/review-view/substrate-question-postgres.ts";
 import { postgresDockerPrivateQuestionGrants, postgresDockerPrivateQuestionReceipts, postgresPrivateQuestionTasks } from "../apps/server/src/modules/review-view/question-task-postgres.ts";
@@ -1278,7 +1279,8 @@ describePrisma("Substrate Plannotator plan actions", () => {
     const target = issueScope ? { issue } : mr;
     const baseTask = { ...target, project, agent: "codex", payload: {} } as const;
     const planTask = await store.createTask({ ...baseTask, trigger: issueScope ? "ISSUE_ASSIGNED_PLAN" : "MR_FIX_PLAN" });
-    await store.updateTask(planTask.id, { status: "COMPLETED" });
+    await store.updateTask(planTask.id, { status: "COMPLETED", statusNoteId: "fixture-note",
+      reportStatus: "RETRY_SCHEDULED", nextReportAt: "2100-01-01T00:00:00Z" });
     const publish = (planHash: string) => {
       const common = { taskId: planTask.id, projectId: project.id, planHash, sourcePath: "/synthetic/source.md",
         sourceTokenHash: "fixture", publicSourceUrl: "https://example.test/plan", plannotatorUrl: "https://example.test/annotation" };
@@ -1309,6 +1311,10 @@ describePrisma("Substrate Plannotator plan actions", () => {
     const admitted = competing.findIndex(result => result?.created);
     const reservation = competing[admitted]!;
     expect(competing[1 - admitted]?.task.id).toBe(reservation.task.id);
+    expect((await store.getTask(planTask.id))?.reportStatus).toBe("RETRY_SCHEDULED");
+    await attachReservedPlanStatusNote(store, { taskId: planTask.id }, reservation.task.id, async () => undefined);
+    expect((await store.getTask(planTask.id))?.reportStatus).toBe("SUPPRESSED");
+    expect((await store.getTask(reservation.task.id))?.statusNoteId).toBe("fixture-note");
     expect((await approve(current, planTask.id)).status).toBe("stale");
     await store.updateTask(reservation.task.id, { status: "FAILED" });
     expect((await revise(current, admitted === 0 ? "actor-one" : "actor-two"))?.created).toBe(false);

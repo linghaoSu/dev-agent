@@ -14,7 +14,7 @@ import { buildProviderRequest, preflightLaunch, type PreflightResult, type TaskL
 import { explicitFromCommand, noteIdFromPayload, enqueueWithQueuedStatusNote, messageFromError, type TaskCreationDeps } from "./task-enqueue.ts";
 import { markPlanActionNote, isPlanAnnotationPending, buildPlanArchiveUrl } from "./plan-archive.ts";
 import { resolveMergeRequestHeadSha, mergeRequestWithDetails } from "./merge-request-review.ts";
-import { planChainAgent, takePlanStatusNote, taskPlanContext } from "./plan-chain.ts";
+import { attachReservedPlanStatusNote, planChainAgent, takePlanStatusNote, taskPlanContext } from "./plan-chain.ts";
 import { agentFromCommand } from "./slash-commands.ts";
 import { buildMergeRequestRunnerContextReuse, contextAfterClearMarker } from "./task-rerun.ts";
 import { planReviewUrl } from "../plan-artifacts.ts";
@@ -97,6 +97,7 @@ export async function createMergeRequestPlanImplementationTask(input: {
   contextReuse?: RunnerContextReuse;
   approvalActor?: ActorIdentity;
   previousImplementationTask?: Task;
+  deferStatusNoteTakeover?: boolean;
   enqueueReportRetry?: (taskId: string, delayMs: number) => Promise<void>;
   launchGate: TaskLaunchGate | undefined;
 }): Promise<
@@ -132,7 +133,7 @@ export async function createMergeRequestPlanImplementationTask(input: {
   // Locked above, so the snapshot always echoes the chain agent; the read
   // keeps this site uniform with the other creation sites.
   const launchAgent = preflight.payload.providerPreResolved?.agent ?? agent;
-  const statusNoteTakeover = await takePlanStatusNote(input.store, input.artifact, {
+  const statusNoteTakeover = await takePlanStatusNote(input.store, input.deferStatusNoteTakeover ? undefined : input.artifact, {
     previousImplementationTask: input.previousImplementationTask,
     enqueueReportRetry: input.enqueueReportRetry,
   });
@@ -366,7 +367,7 @@ export async function handleMergeRequestPlanCommand(input: TaskCreationDeps & {
       return recordAction(deniedLaunchBody(mrRevisePreflight), latest);
     }
     const mrReviseLaunchAgent = mrRevisePreflight.payload.providerPreResolved?.agent ?? mrReviseAgent;
-    const statusNoteTakeover = await takePlanStatusNote(input.store, latest, {
+    const statusNoteTakeover = await takePlanStatusNote(input.store, expected ? undefined : latest, {
       enqueueReportRetry: (taskId, delayMs) => input.queue.enqueueReportRetry(taskId, delayMs),
     });
     const revisionTask = {
@@ -431,6 +432,8 @@ export async function handleMergeRequestPlanCommand(input: TaskCreationDeps & {
         return recordAction({ status: "ignored", reason: "stale_plan" }, recheck);
       }
     }
+    if (expected) await attachReservedPlanStatusNote(input.store, latest, reservation.task.id,
+      (taskId, delayMs) => input.queue.enqueueReportRetry(taskId, delayMs)).catch(() => undefined);
     await enqueueWithQueuedStatusNote(reservation.task.id, input.queue, input.store, input.statusReporter);
     return recordAction({ status: "queued", taskId: reservation.task.id }, latest);
   }
@@ -552,6 +555,7 @@ export async function handleMergeRequestPlanCommand(input: TaskCreationDeps & {
     rerunReason: "mr_plan_approved",
     approvalActor: actor,
     launchGate: input.launchGate,
+    deferStatusNoteTakeover: Boolean(expected),
     enqueueReportRetry: (taskId, delayMs) => input.queue.enqueueReportRetry(taskId, delayMs),
   });
   if (reservation.denied) {
@@ -593,6 +597,8 @@ export async function handleMergeRequestPlanCommand(input: TaskCreationDeps & {
     return recordAction({ status: approval.status, taskId: approval.artifact.implementationTaskId }, approval.artifact);
   }
 
+  if (expected) await attachReservedPlanStatusNote(input.store, approval.artifact, reservation.task.id,
+    (taskId, delayMs) => input.queue.enqueueReportRetry(taskId, delayMs)).catch(() => undefined);
   await enqueueWithQueuedStatusNote(reservation.task.id, input.queue, input.store, input.statusReporter);
   return recordAction({ status: "queued", taskId: reservation.task.id }, approval.artifact);
 }

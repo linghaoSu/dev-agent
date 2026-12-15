@@ -13,7 +13,7 @@ import { resolveGitLabActor } from "../actor-identity.ts";
 import { buildProviderRequest, deniedCommandNote, deniedLaunchBody, preflightLaunch } from "../task-launch-request.ts";
 import { explicitFromCommand, noteIdFromPayload, enqueueWithQueuedStatusNote, type TaskCreationDeps } from "./task-enqueue.ts";
 import { isPlanAnnotationPending, buildPlanArchiveUrl } from "./plan-archive.ts";
-import { issueImplementationRetryDedupeSuffix, taskPlanContext, planChainAgent, takePlanStatusNote } from "./plan-chain.ts";
+import { attachReservedPlanStatusNote, issueImplementationRetryDedupeSuffix, taskPlanContext, planChainAgent, takePlanStatusNote } from "./plan-chain.ts";
 
 import { isRetryableIssuePlanImplementationTask } from "../worker-support/issue-plan.ts";
 
@@ -150,7 +150,7 @@ export async function handleIssuePlanCommand(input: TaskCreationDeps & {
       return recordAction(deniedLaunchBody(revisePreflight), latest);
     }
     const reviseLaunchAgent = revisePreflight.payload.providerPreResolved?.agent ?? reviseAgent;
-    const statusNoteTakeover = await takePlanStatusNote(input.store, latest, {
+    const statusNoteTakeover = await takePlanStatusNote(input.store, expected ? undefined : latest, {
       enqueueReportRetry: (taskId, delayMs) => input.queue.enqueueReportRetry(taskId, delayMs),
     });
     const revisionTask = {
@@ -202,6 +202,8 @@ export async function handleIssuePlanCommand(input: TaskCreationDeps & {
         return recordAction({ status: "ignored", reason: "stale_plan" }, recheck);
       }
     }
+    if (expected) await attachReservedPlanStatusNote(input.store, latest, reservation.task.id,
+      (taskId, delayMs) => input.queue.enqueueReportRetry(taskId, delayMs)).catch(() => undefined);
     await enqueueWithQueuedStatusNote(reservation.task.id, input.queue, input.store, input.statusReporter);
     return recordAction({ status: "queued", taskId: reservation.task.id }, latest);
   }
@@ -367,7 +369,7 @@ export async function handleIssuePlanCommand(input: TaskCreationDeps & {
   // Locked above, so the snapshot always echoes the chain agent; the read
   // keeps this site uniform with the other creation sites.
   const approveLaunchAgent = approvePreflight.payload.providerPreResolved?.agent ?? approveAgent;
-  const statusNoteTakeover = await takePlanStatusNote(input.store, latest, {
+  const statusNoteTakeover = await takePlanStatusNote(input.store, expected ? undefined : latest, {
     enqueueReportRetry: (taskId, delayMs) => input.queue.enqueueReportRetry(taskId, delayMs),
   });
   const reservation = await input.store.tryCreateTask({
@@ -419,6 +421,8 @@ export async function handleIssuePlanCommand(input: TaskCreationDeps & {
     return recordAction({ status: approval.status, taskId: approval.artifact.implementationTaskId }, approval.artifact);
   }
 
+  if (expected) await attachReservedPlanStatusNote(input.store, approval.artifact, reservation.task.id,
+    (taskId, delayMs) => input.queue.enqueueReportRetry(taskId, delayMs)).catch(() => undefined);
   await enqueueWithQueuedStatusNote(reservation.task.id, input.queue, input.store, input.statusReporter);
   return recordAction({ status: "queued", taskId: reservation.task.id }, approval.artifact);
 }
