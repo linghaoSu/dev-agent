@@ -47,3 +47,9 @@ Keep verification scoped to the entry point exercised. A successful checkout and
 `apps/server/src/index.ts` assembles the components and runs the steps from `startup-steps.ts` before the HTTP server starts. Startup re-enqueues eligible pending tasks and abandoned claims. Substrate records the Actor UID and run ID so startup and periodic cleanup can identify the original workload.
 
 Review view and project profile live under `apps/server/src/modules/`. The composition root wires their ports and settings. Follow the registered module routes when changing review behavior.
+
+### Private review questions
+
+The owner-authenticated `POST /api/review-views/:viewId/questions` binds each question to the current view task, merge request generation and GitLab diff refs. On a supported Substrate view, `scope: "review"` supplies the published review title and summary plus at most 40 KiB of versioned GitLab diff excerpts. Each excerpt includes up to 4,096 UTF-16 code units. Omitted or shortened files set `incomplete`. Explicit code selections take a separate path that verifies the exact ranges and avoids unrelated files.
+
+Optional `images` contain PNG, JPEG or WebP data in canonical Base64. The server checks the file signatures, up to four files, at most 1 MiB each and 2 MiB total. The private question row retains ordered content hashes for request deduplication and stores ciphertext bound to the viewer, question and view. The model proxy verifies those hashes before forwarding image data. Completion, failure and interruption clear the ciphertext. A retention sweep clears abandoned attachments older than one hour or past the question expiry. The history endpoint exposes only the attachment count. A follow-up can reuse a prior selection but must provide its own images.

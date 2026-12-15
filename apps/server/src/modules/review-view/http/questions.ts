@@ -10,6 +10,7 @@ import { groupPathFromProjectPath, resolveRunPreference, type PreferenceResolver
 import type { AskScope, ReviewViewQuestionStore } from "../ask-store.ts";
 import type { CurrentViewStore } from "../hover.ts";
 import type { DockerPrivateQuestionLaunch, PrivateQuestionRoute, ReviewViewAskSelection } from "../../../ports/review-view-question.ts";
+import { maxQuestionImages, type ReviewQuestionImage } from "../../../review-question-images.ts";
 import { maxFragments } from "../../../review-question-fragment.ts";
 import { reviewViewQuestionService } from "../question-service.ts";
 
@@ -21,7 +22,7 @@ interface CredentialQuestionAdmission {
   resolveOwnerCredential(scope: AskScope, route: PrivateQuestionRoute): Promise<CredentialResolution>;
   /** Supplied only once the same queue and Worker can consume this route. */
   create(scope: AskScope, requestId: string, selection: ReviewViewAskSelection, question: string, expiresAt: Date,
-    route: PrivateQuestionRoute, launch: DockerPrivateQuestionLaunch): Promise<{ questionId: string; taskId: string } | undefined>;
+    route: PrivateQuestionRoute, launch: DockerPrivateQuestionLaunch, images?: ReviewQuestionImage[]): Promise<{ questionId: string; taskId: string } | undefined>;
 }
 
 export interface ReviewViewQuestionRoutesDeps {
@@ -58,8 +59,19 @@ const requestSchema = {
   type: "object",
   additionalProperties: false,
   required: ["requestId", "question", "baseSha", "headSha", "startSha", "viewTaskId"],
-  anyOf: [{ required: ["fileId", "anchor"] }, { required: ["selections"] }, { required: ["replyToQuestionId"] }],
+  anyOf: [{ required: ["fileId", "anchor"] }, { required: ["selections"] }, { required: ["replyToQuestionId"] }, { required: ["scope"] }],
   properties: {
+    images: {
+      type: "array", minItems: 1, maxItems: maxQuestionImages,
+      items: {
+        type: "object", additionalProperties: false, required: ["mimeType", "data"],
+        properties: {
+          mimeType: { enum: ["image/png", "image/jpeg", "image/webp"] },
+          data: { type: "string" },
+        },
+      },
+    },
+    scope: { const: "review" },
     replyToQuestionId: { type: "string", format: "uuid" },
     requestId: { type: "string", minLength: 36, maxLength: 36 },
     question: { type: "string", minLength: 1, maxLength: 4000 },
@@ -140,17 +152,27 @@ export function registerReviewViewQuestionRoutes(app: FastifyInstance, deps: Rev
   }
   const service = reviewViewQuestionService({
     views: deps.views, questions: deps.questions, cancel: deps.native?.deployment?.cancel,
+    async canAskReview(view) {
+      const native = deps.native;
+      if (!native?.deployment || !view.viewTaskId || view.projectId !== native.deployment.project.id) return false;
+      const source = await native.readProducer(view.viewTaskId);
+      return Boolean(source && source.id === view.viewTaskId && source.trigger === "MR_REVIEW_VIEW" &&
+        source.status === "COMPLETED" && source.project.id === view.projectId &&
+        source.project.pathWithNamespace === native.deployment.project.pathWithNamespace &&
+        isPinnedSubstrateReview(source) && savedRunnerRoute(source) === undefined);
+    },
     gitlabForUser: user => deps.gitlab.asUser(user),
     projectAccess: (user, projectId) => deps.gitlab.projectAccess(user, projectId),
     expiresAt: deps.expiresAt,
     acceptsRoute: async (route, scope, view) => Boolean(await planRoute(route, scope, view.viewTaskId)),
-    async enqueue(scope, requestId, selection, question, expiresAt, readRoute) {
+    async enqueue(scope, requestId, selection, question, expiresAt, readRoute, images) {
       const route = await readRoute();
       const plan = route && await planRoute(route, scope, selection.viewTaskId);
       if (!route || !plan) return;
+      if ((images?.length || selection.scope === "review") && plan.admission !== deps.native?.deployment?.admission) return;
       const saved = await plan.admission.create(scope, requestId, selection, question, expiresAt, route, {
         model: plan.model, credentialId: plan.credentialId, ...(plan.oauth ? { oauth: true } : {}),
-      });
+      }, ...(images?.length ? [images] as const : [] as const));
       if (!saved) return;
       await deps.tasks.enqueue(saved.taskId);
       return { id: saved.questionId };
@@ -165,7 +187,7 @@ export function registerReviewViewQuestionRoutes(app: FastifyInstance, deps: Rev
   app.get<{ Params: Params }>("/api/review-views/:viewId/questions", async (request, reply) =>
     respond(reply, 200, await service.list(request, request.params.viewId)));
   app.post<{ Params: Params; Body: Body }>("/api/review-views/:viewId/questions", {
-    bodyLimit: 24_000, schema: { body: requestSchema },
+    bodyLimit: 3 * 1024 * 1024, schema: { body: requestSchema },
   }, async (request, reply) => respond(reply, 202, await service.submit(request, request.params.viewId, request.body)));
   app.post<{ Params: Params & { questionId: string } }>("/api/review-views/:viewId/questions/:questionId/cancel", {
     bodyLimit: 128, schema: { params: { type: "object", properties: { questionId: { type: "string", format: "uuid" } } } },
