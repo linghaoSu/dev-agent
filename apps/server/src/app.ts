@@ -416,6 +416,7 @@ export async function createServerApp({
   });
 
   registerTaskListRoutes(fastify, {
+    browserArtifactRoot: config.browserArtifactRoot,
     store, userAuth, hasProjectAccess, isSystemManager, taskForUser, taskApiOptions,
     moduleParentTaskId, moduleParentRowFields, describeModuleChildTask,
   });

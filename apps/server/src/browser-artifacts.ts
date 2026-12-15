@@ -196,7 +196,45 @@ export function browserArtifactSessionIds(manifest: unknown): string[] {
   }).slice(0, MAX_SESSIONS);
 }
 
-async function readTimeline(taskDir: string, sessionId: string, remaining: number): Promise<BrowserArtifactOperation[]> {
+// Queue polling uses a bounded hint. A long or malformed manifest or a missing
+// file is inconclusive. The detail endpoint still authorizes each media read.
+export async function hasBrowserVideo(taskDir: string, preview?: BrowserArtifactsPreview): Promise<boolean> {
+  const paths = new Set<string>();
+  async function check(operations: BrowserArtifactOperation[]) {
+    for (const { videoPath } of operations) {
+      if (!videoPath || !/\.(webm|mp4)$/i.test(videoPath) || paths.has(videoPath)) continue;
+      if (paths.size >= 8) break;
+      paths.add(videoPath);
+      const opened = await openSafeTaskFile(taskDir, videoPath);
+      if (!opened) continue;
+      try {
+        // Native WebM is validated before atomic publication. Docker may leave
+        // an empty or incomplete video behind. Never load a whole media file.
+        if (opened.stat.size < 32) continue;
+        const header = Buffer.alloc(12);
+        const { bytesRead } = await opened.file.read(header, 0, header.length, 0);
+        if (bytesRead === header.length && (/\.webm$/i.test(videoPath)
+          ? header.readUInt32BE() === 0x1a45dfa3 : header.toString("ascii", 4, 8) === "ftyp")) return true;
+      } finally {
+        await opened.file.close();
+      }
+    }
+    return false;
+  }
+  if (preview) return check(preview.operations);
+  const manifest = await readUtf8Prefix(taskDir, "manifest.json", 16 * 1024);
+  if (!manifest) return false;
+  let remaining = MAX_OPERATIONS;
+  for (const session of browserArtifactSessionIds(JSON.parse(manifest)).slice(0, 4)) {
+    const rows = await readTimeline(taskDir, session, remaining, 32 * 1024);
+    if (await check(rows)) return true;
+    remaining -= rows.length;
+    if (!remaining) break;
+  }
+  return false;
+}
+
+async function readTimeline(taskDir: string, sessionId: string, remaining: number, maxBytes = MAX_TIMELINE_BYTES): Promise<BrowserArtifactOperation[]> {
   if (remaining <= 0) {
     return [];
   }
@@ -204,7 +242,7 @@ async function readTimeline(taskDir: string, sessionId: string, remaining: numbe
   const content = await readUtf8Prefix(
     taskDir,
     path.relative(taskDir, path.join(sessionDir, "timeline.jsonl")),
-    MAX_TIMELINE_BYTES,
+    maxBytes,
   );
   if (content === undefined) {
     return [];

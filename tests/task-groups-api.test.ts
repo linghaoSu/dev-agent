@@ -1,3 +1,6 @@
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import { createEnforceServerApp } from "./helpers/enforce-app.ts";
@@ -25,6 +28,62 @@ interface GroupTasksResponse {
  * reviews, and the deep-link lookup.
  */
 describe("task group API", () => {
+  it("projects only the selected run’s frozen decision and independently verified media", async () => {
+    const { store, seed } = await seededStore();
+    const root = await mkdtemp(join(tmpdir(), "task-recording-"));
+    const payload = { runnerSubstrateReview: true, substrateVisualVerification: "enabled",
+      substrateVisualVerificationTrigger: "mrLabels", hasPlayableRecording: true };
+    const first = await store.createTask({ trigger: "MR_ASSIGNED_REVIEW", project: seed.review.project,
+      mergeRequest: seed.review.mergeRequest, agent: "codex", headSha: "visual", payload });
+    const app = await createApp(store, root);
+    const tree = join(root, first.id);
+    const session = join(tree, "sessions", "one");
+    const video = join(session, "videos", "session.webm");
+    const list = async (url: string) => (await app.inject({ method: "GET", url })).json();
+    const group = async () => (await list("/api/task-groups?kind=mr")).groups[0].latestTask;
+    const getLogs = vi.spyOn(store, "getLogs");
+    try {
+      const pending = await group();
+      expect(pending.id).toBe(first.id);
+      expect(pending).not.toHaveProperty("substrateVisualVerification");
+      expect(pending).not.toHaveProperty("hasPlayableRecording");
+      await store.updateTask(first.id, { status: "RUNNING" });
+      expect(await group()).toMatchObject({ substrateVisualVerification: "enabled", substrateVisualVerificationTrigger: "mrLabels" });
+      await mkdir(join(session, "videos"), { recursive: true });
+      await writeFile(join(tree, "manifest.json"), JSON.stringify({ sessions: ["one"] }));
+      await writeFile(join(session, "timeline.jsonl"), JSON.stringify({ operationId: "1", videoPath: "videos/session.webm" }));
+      await writeFile(video, Buffer.concat([Buffer.from("1a45dfa3", "hex"), Buffer.alloc(60)]));
+      expect(await group()).not.toHaveProperty("hasPlayableRecording");
+      await store.updateTask(first.id, { status: "CANCELLED" });
+      expect(await group()).toMatchObject({ id: first.id, hasPlayableRecording: true });
+      const rows = (await list("/api/task-groups/mr%3A123%3A45/tasks")).tasks;
+      expect(rows[0].task).toMatchObject({ id: first.id, hasPlayableRecording: true, substrateVisualVerification: "enabled" });
+      expect(rows.find((row: TaskGroupRow) => row.task.id === seed.review.id).task).not.toHaveProperty("hasPlayableRecording");
+      expect((await list("/api/tasks")).tasks[0].hasPlayableRecording).toBe(true);
+      expect((await list("/api/task-groups/locate?task=" + first.id)).group.latestTask.hasPlayableRecording).toBe(true);
+      expect(getLogs).not.toHaveBeenCalled();
+      const clock = vi.spyOn(Date, "now");
+      const now = Date.now();
+      try {
+        await rm(video);
+        clock.mockReturnValue(now + 4_000);
+        expect(await group()).not.toHaveProperty("hasPlayableRecording");
+        await symlink(join(tree, "manifest.json"), video);
+        clock.mockReturnValue(now + 8_000);
+        expect(await group()).not.toHaveProperty("hasPlayableRecording");
+        await rm(video);
+        await writeFile(video, "");
+        clock.mockReturnValue(now + 12_000);
+        expect(await group()).not.toHaveProperty("hasPlayableRecording");
+      } finally {
+        clock.mockRestore();
+      }
+    } finally {
+      await app.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("hides private question tasks from ordinary detail, logs and prompt previews", async () => {
     const { store, seed } = await seededStore();
     const app = await createApp(store);
@@ -277,9 +336,9 @@ async function seededStore() {
   return { store, seed: { plan, review, viewId: view.id, viewTask, failedReview, fix, standalone } };
 }
 
-async function createApp(store: InMemoryStore) {
+async function createApp(store: InMemoryStore, browserArtifactRoot?: string) {
   return createEnforceServerApp({
-    config: createConfig(),
+    config: { ...createConfig(), browserArtifactRoot },
     store,
     queue: {
       enqueue: vi.fn(async () => undefined),
