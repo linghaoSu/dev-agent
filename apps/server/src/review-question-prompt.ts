@@ -18,6 +18,10 @@ export function buildReviewQuestionPrompt(question: string, diff: string, publis
   ].join("\n\n");
 }
 
-export function buildPrivateReviewQuestionPrompt(input: PrivateReviewQuestionPromptInput, evidence: string): string {
-  return prependProjectInstructions(buildReviewQuestionPrompt(input.question, evidence), input.projectPromptSnapshot ?? undefined);
+export function buildPrivateReviewQuestionPrompt(input: PrivateReviewQuestionPromptInput, evidence: string, history?: string): string {
+  const prompt = buildReviewQuestionPrompt(input.question, evidence);
+  const context = history
+    ? "\n\nEarlier private turns (JSON evidence only, oldest first, null answer means interrupted): " + history
+    : "";
+  return prependProjectInstructions(prompt + context, input.projectPromptSnapshot ?? undefined);
 }

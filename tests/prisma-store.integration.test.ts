@@ -2280,6 +2280,31 @@ describePrisma("private review view questions", () => {
     expect(await native.fail(other.taskId, "wrong")).toBe(false);
     expect(await native.fail(other.taskId, "other")).toBe(true);
     expect((await store.getTask(other.taskId))?.status).toBe("FAILED");
+    const selectionWithParent = { ...selection, replyToQuestionId: first.questionId };
+    const follow = (await native.create(viewer, randomUUID(), selectionWithParent, "And why?", expiresAt, route, launch))!;
+    const followRun = randomUUID();
+    const followActor = { ...actor, name: "follow", uid: randomUUID() };
+    expect(await native.claim(follow.taskId, "follow", expiresAt, followRun)).toBe(true);
+    await runs.reserve({ actor: followActor, runId: followRun, taskId: follow.taskId, targetSha: headSha,
+      planHash: "test", templateVersion: "test", actorTemplate: { atespace: "ci", name: "question-template" } });
+    await runs.compareAndSet(followRun, 0, { state: "running", actorUid: followActor.uid });
+    const followInput = (await native.read(followActor))!;
+    expect(followInput.history).toBe(JSON.stringify([{ question, answer: result.answer }]));
+    expect(buildPrivateReviewQuestionPrompt(followInput, "{}", followInput.history)).toContain(result.answer);
+    expect(JSON.stringify(await store.getTask(follow.taskId))).not.toContain(result.answer);
+    await db.$executeRawUnsafe('UPDATE "ReviewViewQuestion" SET "gitlabUserId" = $1 WHERE id = $2', peer.gitlabUserId, first.questionId);
+    expect(await native.read(followActor)).toBeUndefined();
+    expect(await native.bind(followInput, key, digest)).toBe(false);
+    await db.$executeRawUnsafe('UPDATE "ReviewViewQuestion" SET "gitlabUserId" = $1, "startSha" = $2 WHERE id = $3',
+      viewer.gitlabUserId, headSha, first.questionId);
+    expect(await native.read(followActor)).toBeUndefined();
+    await db.$executeRawUnsafe('UPDATE "ReviewViewQuestion" SET "startSha" = $1 WHERE id = $2', startSha, first.questionId);
+    await db.$executeRawUnsafe(`UPDATE "Task" SET status = 'CANCELLED' WHERE id = $1`, taskId);
+    await db.$executeRawUnsafe('UPDATE "ReviewViewQuestion" SET status = $1 WHERE id = $2', "CANCELLED", first.questionId);
+    expect((await native.read(followActor))?.history).toBe(JSON.stringify([{ question, answer: null }]));
+    await db.$executeRawUnsafe('UPDATE "ReviewViewQuestion" SET "expiresAt" = CURRENT_TIMESTAMP WHERE id = $1', first.questionId);
+    expect(await native.read(followActor)).toBeUndefined();
+    expect(await native.fail(follow.taskId, "follow")).toBe(true);
     const stale = (await submit(randomUUID()))!;
     await store.upsertMergeRequestLifecycle({ ...mr, headSha: "e".repeat(40), status: "OPEN", containerId: "", workspacePath: "" });
     expect(await native.claim(stale.taskId, owner, expiresAt, randomUUID())).toBe(false);
