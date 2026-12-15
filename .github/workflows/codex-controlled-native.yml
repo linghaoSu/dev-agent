@@ -8,6 +8,7 @@ on:
       - "docker/runner.Dockerfile"
       - "packages/runner/src/codex-controlled-bridge.ts"
       - "tests/codex-controlled-bridge.test.ts"
+      - "tests/private-native-steer.test.ts"
       - "tests/helpers/codex-responses-fixture.mjs"
   workflow_dispatch:
 
@@ -42,4 +43,4 @@ jobs:
           test -x "$executable"
           test "$("$executable" --version)" = "codex-cli $version"
           printf 'Testing Codex CLI %s\n' "$version"
-          CODEX_CONTROLLED_BRIDGE_TEST_EXECUTABLE="$executable" pnpm exec vitest run tests/codex-controlled-bridge.test.ts -t 'real Codex|pinned Codex'
+          CODEX_CONTROLLED_BRIDGE_TEST_EXECUTABLE="$executable" pnpm exec vitest run tests/codex-controlled-bridge.test.ts tests/private-native-steer.test.ts -t 'real Codex|pinned Codex'
