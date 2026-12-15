@@ -316,7 +316,7 @@ it.skipIf(!chrome)("renders hover, private questions, regeneration and fixed-ver
         });
         return;
       }
-      const first = submitted[0];
+      const first = submitted[0] && { ...submitted[0], ...(submitted[0].selections as Array<Record<string, unknown>>)[0] };
       const questions = first ? [
         { ...first, id: "private-answer", status: "COMPLETED", answer: "Synthetic answer for the old lines." },
         { ...first, id: "private-failure", status: "FAILED", question: "旧版本的回退条件是什么？", answer: null },
@@ -372,9 +372,12 @@ it.skipIf(!chrome)("renders hover, private questions, regeneration and fixed-ver
     expect(regenerations).toBe(1);
     expect(submitted).toHaveLength(2);
     expect(submitted[0]).toEqual({
-      fileId: "question-file", anchor: { hunkId: "question-hunk", side: "old", line: 12, endLine: 13 },
+      selections: [
+        {fileId: "question-file", anchor: { hunkId: "question-hunk", side: "old", line: 12, endLine: 13 }},
+        {fileId: "question-file", anchor: { hunkId: "question-hunk", side: "new", line: 12 }, startColumn: 2, endColumn: 8},
+      ],
       headSha: selectionView.diff.headSha, baseSha: selectionView.diff.baseSha, startSha: selectionView.diff.startSha,
-      viewTaskId: "pinned-view-task", question: expect.stringMatching(/^Why did these two lines change[?][\s\S]*old first\nold second[\s\S]*src\/review-after[.]ts:12[\s\S]*ew line$/), requestId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+      viewTaskId: "pinned-view-task", question: "Why did these two lines change?", requestId: expect.stringMatching(/^[0-9a-f-]{36}$/),
     });
   } finally {
     clearTimeout(timer);

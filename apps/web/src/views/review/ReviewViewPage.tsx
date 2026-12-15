@@ -31,7 +31,7 @@ import { DiffProvider, DiffToolbar, FilesDiff, GuideDiff, UnitDiff, type DiffEnv
 import { anchorRows } from "./comments.ts";
 import { NativeQuestionSelection } from "./NativeQuestionSelection.tsx";
 import { PrivateReviewQuestions } from "./PrivateReviewQuestions.tsx";
-import { questionRevision, type QuestionSelection } from "./private-questions.ts";
+import { questionAnchorLabel, questionRevision, type QuestionSelection } from "./private-questions.ts";
 import { fileFetcher, useComments, useHoverFiles, useLazyLines, type CommentActions, type CommentsState } from "./hooks.ts";
 import { fileWithLines } from "./lazy.ts";
 import { currentHover, hoverToolbarState, hoverTurnedFinal, isHistoricalView, probeApplies, probePollDelay, reconcileHover, showsHistoricalHoverLine } from "./hover.ts";
@@ -980,12 +980,29 @@ function ReviewWorkspace({
     composerTarget,
     ...(questionVersion ? { askQuestion: {
       target: lines.questionTarget,
-      open: ({ fileId, anchor, label }) => {
+      open: ({ fileId, anchor }) => {
         const hunk = lines.linedHunk(anchor.hunkId);
         const bounds = hunk && anchorRows(hunk, anchor);
         if (!bounds || !hunk) return;
-        const excerpt = hunkLines(hunk).slice(bounds[0], bounds[1]+1).map(line => line.text).join("\n");
-        addQuestions([{ ...questionVersion, fileId, anchor, label, excerpt }]);
+        const rows = hunkLines(hunk).slice(bounds[0], bounds[1] + 1);
+        const items: QuestionSelection[] = [];
+        for (const row of rows) {
+          const side = row.kind === "context" ? anchor.side : row.kind === "del" ? "old" : "new";
+          if (composer?.selection.side && composer.selection.side !== side) continue;
+          const line = side === "old" ? row.oldLine : row.newLine;
+          if (line === undefined) continue;
+          const previous = items.at(-1);
+          if (previous && previous.anchor.side === side && (previous.anchor.endLine ?? previous.anchor.line) === line - 1) {
+            previous.anchor.endLine = line;
+            previous.excerpt += "\n" + row.text;
+            previous.label = questionAnchorLabel(questionFiles.get(fileId), fileId, previous.anchor);
+          } else {
+            const target = { hunkId: anchor.hunkId, side, line } as const;
+            items.push({ ...questionVersion, fileId, anchor: target,
+              label: questionAnchorLabel(questionFiles.get(fileId), fileId, target), excerpt: row.text });
+          }
+        }
+        addQuestions(items);
       },
     } } : {}),
     setComposerText: lines.setComposerText,

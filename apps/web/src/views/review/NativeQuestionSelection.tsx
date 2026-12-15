@@ -27,8 +27,8 @@ function capture(range: Range, revision: QuestionRevision, files: ReadonlyMap<st
     prefix.setEnd(slice.startContainer, slice.startOffset);
     const text = slice.toString();
     if (!text && (first === code || last === code)) continue;
-    const start = Array.from(prefix.toString()).length + 1;
-    const end = start + Math.max(0, Array.from(text).length - 1);
+    const start = prefix.toString().length + 1;
+    const end = start + Math.max(0, text.length - 1);
     const previous = excerpts.at(-1);
     if (previous && previous.anchor.side === side && (previous.anchor.endLine ?? previous.anchor.line) === line - 1) {
       previous.anchor.endLine = line;

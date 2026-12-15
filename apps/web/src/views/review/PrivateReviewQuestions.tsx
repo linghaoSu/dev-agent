@@ -35,8 +35,10 @@ export function PrivateReviewQuestions({ viewId, revision, open, items, onRemove
     const columns = item.start ? " 第" + item.start + "列至末行第" + item.end + "列" : "";
     return item.label + " " + side + columns + "\n" + item.excerpt;
   });
-  const question = text.trim() + "\n\n引用代码（仅供分析）\n" + references.join("\n\n");
-  const tooLong = question.length > 4000;
+  const question = text.trim();
+  const tooLong = items.length > 8 ||
+    items.reduce((total, item) => total + (item.anchor.endLine ?? item.anchor.line) - item.anchor.line + 1, 0) > 100 ||
+    new TextEncoder().encode(items.map(item => item.excerpt).join("")).length > 16 * 1024;
   useEffect(() => {
     attempt.current = null;
     setError("");
@@ -92,7 +94,7 @@ export function PrivateReviewQuestions({ viewId, revision, open, items, onRemove
     try {
       attempt.current = questionAttempt(attempt.current, key);
       const { id } = attempt.current;
-      setSubmitted(await postPrivateQuestion(viewId, selection, question, id));
+      setSubmitted(await postPrivateQuestion(viewId, items, question, id));
       if (attempt.current?.id === id) {
         setText("");
         attempt.current = null;
@@ -139,7 +141,9 @@ export function PrivateReviewQuestions({ viewId, revision, open, items, onRemove
           {questions.map(question => (
             <section className="rv-discussion" key={question.id}>
               <div className="rv-discussion-head">
-                <code>{questionAnchorLabel(files.get(question.fileId), question.fileId, question.anchor)}</code>
+                <code>{question.selections?.map(({ fileId, anchor, startColumn, endColumn }) =>
+                  questionAnchorLabel(files.get(fileId), fileId, anchor) + (startColumn ? " · 列 " + startColumn + "–" + endColumn : "")
+                ).join("、") ?? questionAnchorLabel(files.get(question.fileId), question.fileId, question.anchor)}</code>
                 <span className="rv-question-status" data-status={question.status}>{labels[question.status]}</span>
               </div>
               <div className="rv-discussion-body">
@@ -175,7 +179,7 @@ export function PrivateReviewQuestions({ viewId, revision, open, items, onRemove
                 setText(event.target.value);
               }} placeholder="针对所选代码行提问…" readOnly={busy} rows={2} value={text} />
             </div>
-            {tooLong && <p role="status">问题与引用共 {question.length} 字，最多 4000 字。请缩短问题或移除部分引用。</p>}
+            {tooLong && <p role="status">最多引用 8 段代码，共 100 行、16 KiB。请移除部分引用。</p>}
             {error && <p className="rv-composer-error" role="alert">{error}</p>}
             <div className="rv-composer-footer">
               <div className="rv-composer-buttons">
