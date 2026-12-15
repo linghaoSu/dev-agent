@@ -36,7 +36,7 @@ const scenarios = [
   { area: "groups", name: "group-edit", route: "/settings/project", width: 390, height: 844 },
   { area: "groups", name: "group-agent-desktop", route: "/settings/project", width: 1440, height: 900 },
   { area: "groups", name: "group-model-desktop", route: "/settings/project", width: 1440, height: 900 },
-  { area: "groups", name: "group-credential-desktop", route: "/settings/project", width: 1440, height: 900 },
+  { area: "groups", name: "group-credential-desktop", route: "/settings/project", width: 1920, height: 1080 },
   { area: "groups", name: "group-navigation", route: "/projects", width: 1440, height: 900 },
   { area: "groups", name: "group-navigation-narrow", route: "/projects", width: 390, height: 844 },
 ] as const;
@@ -425,6 +425,15 @@ async function waitFor(check, description) {
       const page = find(".group-settings");
       if (page.scrollWidth > page.clientWidth + 1 || find(".topbar").scrollWidth > innerWidth + 1) {
         throw new Error("Group settings overflow the viewport " + [page.scrollWidth, page.clientWidth, find(".topbar").scrollWidth]);
+      }
+      if (scenario === "group-credential-desktop") {
+        const scroll = find(".view-scroll");
+        const css = getComputedStyle(scroll);
+        const available = scroll.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight);
+        const rail = find(".scope-rail").getBoundingClientRect();
+        const sections = find(".scope-sections").getBoundingClientRect();
+        if (available <= 1216 || page.clientWidth !== 1216 || rail.width !== 148 || sections.left - rail.right !== 28)
+          throw new Error("Wide project layout changed the independently centered group settings");
       }
       await fetch("/visual-receipt", { method: "POST", body: JSON.stringify({ scenario }) });
       return;

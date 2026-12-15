@@ -5172,7 +5172,7 @@ a.actor-badge:hover .actor-name {
   font-size: 13px; line-height: 20px; text-decoration: none;
 }
 @media (min-width: 901px) {
-  .pp-page:has(.scope-layout), .group-settings:has(> .scope-layout) {
+  .group-settings:has(> .scope-layout) {
     max-width: 1216px; width: 100%; margin-inline: auto;
   }
   .scope-layout {
