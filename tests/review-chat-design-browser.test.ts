@@ -113,6 +113,13 @@ it.skipIf(!chrome || !process.env.CONSOLE_VISUAL_ARTIFACTS)("renders desktop Ope
           await new Promise(r => requestAnimationFrame(()=>requestAnimationFrame(r)));
           ${scene === "selection" ? "await ready();" : ""}
           const frame = document.querySelector("${scene === "selection" ? "#pick" : scene === "pinned" ? "#bubble" : "#chat"}");
+          if (["selection", "pinned"].includes("${scene}")) {
+            document.getElementById("bubble").focus();
+            const background = getComputedStyle(document.activeElement).backgroundColor;
+            if (background !== getComputedStyle(document.querySelector("#reviewbar .primary")).backgroundColor) {
+              throw Error("Collapsed chat lost its primary button background at keyboard focus");
+            }
+          }
           const box=frame.getBoundingClientRect();
           if (!box.width || !box.height || box.left<0 || box.right>innerWidth || box.bottom>innerHeight) throw Error("frame clipping");
           if ("${scene}"==="pinned" && document.getElementById("count").textContent!=="4") throw Error("missing pin");
