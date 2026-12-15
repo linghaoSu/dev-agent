@@ -2277,12 +2277,12 @@ describePrisma("private review view questions", () => {
     expect(JSON.stringify(await store.getTask(taskId))).not.toContain(result.answer);
     const cancel = nativeQuestionCancellation(db as Parameters<typeof nativeQuestionCancellation>[0]);
     expect(await cancel(viewer, first.questionId)).toBe(false);
-    const follow = (replyToQuestionId: string, model = launch.model) => native.create(viewer, randomUUID(),
+    const submitFollowUp = (replyToQuestionId: string, model = launch.model) => native.create(viewer, randomUUID(),
       { ...selection, replyToQuestionId }, "Explain that part", expiresAt, route, { ...launch, model });
-    expect(await follow(randomUUID())).toBeUndefined();
-    expect(await follow(first.questionId, "changed-model")).toBeUndefined();
-    const active = (await follow(first.questionId))!;
-    expect(await follow(active.questionId)).toBeUndefined();
+    expect(await submitFollowUp(randomUUID())).toBeUndefined();
+    expect(await submitFollowUp(first.questionId, "changed-model")).toBeUndefined();
+    const active = (await submitFollowUp(first.questionId))!;
+    expect(await submitFollowUp(active.questionId)).toBeUndefined();
     const activeRun = randomUUID();
     expect(await native.claim(active.taskId, "active-owner", expiresAt, activeRun)).toBe(true);
     expect(await cancel(peer, active.questionId)).toBe(false);
@@ -2295,7 +2295,7 @@ describePrisma("private review view questions", () => {
       id: active.questionId, canFollowUp: true, status: "CANCELLED", answer: null,
       selection: expect.objectContaining({ replyToQuestionId: first.questionId }),
     }));
-    const guided = (await follow(active.questionId))!;
+    const guided = (await submitFollowUp(active.questionId))!;
     expect(await cancel(viewer, guided.questionId)).toBe(true);
     expect(await native.claim(guided.taskId, "late", expiresAt, randomUUID())).toBe(false);
     const other = (await submit(randomUUID()))!;
