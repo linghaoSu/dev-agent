@@ -2380,32 +2380,41 @@ describePrisma("private review view questions", () => {
       }
       const send = () => native.enqueueDirection(used, scope, id, direction);
       expect((await Promise.all([send(), send()])).filter(Boolean)).toHaveLength(1);
+      const ticket = (await native.directionTicket(used, 1))!;
+      expect(ticket).toBeTruthy();
+      expect(await native.directionTicket(used, 2)).toBeUndefined();
+      expect(await native.takeDirection(used, 1, randomUUID())).toBeUndefined();
+      expect(await native.takeDirection(used, 2, ticket)).toBeUndefined();
       expect(await native.stage(used, result)).toBe(false);
-      expect(await native.confirmDirection(used, 1)).toBe(false);
+      expect(await native.confirmDirection(used, 1, ticket)).toBe(false);
       expect(JSON.stringify(await store.getTask(taskId))).not.toContain(direction);
       expect(JSON.stringify(await questions.listForOwner(viewer))).not.toContain(direction);
-      expect(await native.takeDirection({ ...used, actor: { ...actor, uid: randomUUID() } })).toBeUndefined();
-      expect(await native.takeDirection({ ...used, runId: randomUUID() })).toBeUndefined();
+      expect(await native.takeDirection({ ...used, actor: { ...actor, uid: randomUUID() } }, 1, ticket)).toBeUndefined();
+      expect(await native.takeDirection({ ...used, runId: randomUUID() }, 1, ticket)).toBeUndefined();
       if (mode === "cancel-steer") {
         const stop = nativeQuestionCancellation(db as Parameters<typeof nativeQuestionCancellation>[0]);
         expect(await stop(viewer, first.questionId)).toBe(true);
-        expect(await native.takeDirection(used)).toBeUndefined();
+        expect(await native.takeDirection(used, 1, ticket)).toBeUndefined();
         expect(await send()).toBe(false);
         expect(await native.stage(used, result, 1)).toBe(false);
         return;
       }
-      const deliveries = await Promise.all([native.takeDirection(used), native.takeDirection(used)]);
+      const deliveries = await Promise.all([native.takeDirection(used, 1, ticket), native.takeDirection(used, 1, ticket)]);
       expect(deliveries.filter(Boolean)).toEqual([{ runId, actorUid: actor.uid, inputSha256: digest,
         kind: "steer", sequence: 1, text: direction }]);
       expect(await native.stage(used, result, 1)).toBe(false);
-      expect(await native.confirmDirection(used, 2)).toBe(false);
-      expect(await native.confirmDirection(used, 1)).toBe(true);
-      expect(await native.confirmDirection(used, 1)).toBe(false);
+      expect(await native.confirmDirection(used, 2, ticket)).toBe(false);
+      expect(await native.confirmDirection(used, 1, ticket)).toBe(true);
+      expect(await native.confirmDirection(used, 1, ticket)).toBe(false);
       expect(await send()).toBe(false);
       for (let sequence = 2; sequence <= 4; sequence++) {
         expect(await native.enqueueDirection(used, scope, randomUUID(), direction)).toBe(true);
-        expect(await native.takeDirection(used)).toMatchObject({ sequence });
-        expect(await native.confirmDirection(used, sequence)).toBe(true);
+        const next = (await native.directionTicket(used, sequence))!;
+        expect(await native.takeDirection(used, sequence, ticket)).toBeUndefined();
+        expect(await native.takeDirection(used, sequence, next)).toMatchObject({ sequence });
+        expect(await native.directionTicket(used, sequence)).toBeUndefined();
+        expect(await native.confirmDirection(used, sequence, ticket)).toBe(false);
+        expect(await native.confirmDirection(used, sequence, next)).toBe(true);
       }
       expect(await native.enqueueDirection(used, scope, randomUUID(), direction)).toBe(false);
       expect(await native.stage(used, result)).toBe(false);

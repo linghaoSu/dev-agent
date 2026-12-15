@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { Prisma, type PrismaClient } from "@prisma/client";
 
@@ -41,7 +42,7 @@ interface DirectionOwner {
 }
 interface Directions {
   requests: string[];
-  pending?: { text: string; issued: boolean };
+  pending?: { text: string; issued: boolean; ticket: string };
 }
 const now = Prisma.sql`(clock_timestamp() AT TIME ZONE 'UTC')`;
 const current = Prisma.sql`${questionSql.binding} AND ${questionSql.currentBinding} AND ${questionSql.newestReadyView}
@@ -220,15 +221,28 @@ export function postgresSubstrateQuestions(db: Db, project: { id: number; pathWi
       return updateDirections(binding, state => {
         if (state.pending || state.requests.length >= 4 || state.requests.includes(requestId)) return false;
         state.requests.push(requestId);
-        state.pending = { text, issued: false };
+        state.pending = { text, issued: false, ticket: randomUUID() };
         return true;
       });
     },
+    // An empty signed poll can never be reused to obtain a future instruction.
+    async directionTicket(binding: SubstrateQuestionBinding, sequence: number) {
+      if (!binding.consumed || binding.staged || !binding.inputSha256) return;
+      const [row] = await db.$queryRaw<{ ticket: string }[]>(Prisma.sql`
+        SELECT q."stagedExecution"#>>'{directions,pending,ticket}' AS ticket
+        FROM "ReviewViewQuestion" q WHERE q.id = ${binding.questionId} AND q.status = 'PENDING'
+          AND q."stagedExecution"->>'runId' = ${binding.runId}
+          AND q."stagedExecution"->>'actorUid' = ${binding.actor.uid}
+          AND q."stagedExecution"->>'inputSha256' = ${binding.inputSha256}
+          AND q."stagedExecution"#>'{directions,pending,issued}' = 'false'::jsonb
+          AND jsonb_array_length(q."stagedExecution"#>'{directions,requests}') = ${sequence}`);
+      return row?.ticket;
+    },
     // At most one delivery. Ambiguous RPCs must fail closed, never retry on another turn.
-    async takeDirection(binding: SubstrateQuestionBinding) {
+    async takeDirection(binding: SubstrateQuestionBinding, sequence: number, ticket: string) {
       let command: { sequence: number; text: string } | undefined;
       const taken = await updateDirections(binding, state => {
-        if (!state.pending || state.pending.issued) return false;
+        if (!state.pending || state.pending.issued || state.pending.ticket !== ticket || state.requests.length !== sequence) return false;
         state.pending.issued = true;
         command = { sequence: state.requests.length, text: state.pending.text };
         return true;
@@ -236,9 +250,9 @@ export function postgresSubstrateQuestions(db: Db, project: { id: number; pathWi
       if (taken && command) return { ...command, kind: "steer" as const, runId: binding.runId,
         actorUid: binding.actor.uid, inputSha256: binding.inputSha256! };
     },
-    confirmDirection(binding: SubstrateQuestionBinding, sequence: number) {
+    confirmDirection(binding: SubstrateQuestionBinding, sequence: number, ticket: string) {
       return updateDirections(binding, state => {
-        if (!state.pending?.issued || sequence !== state.requests.length) return false;
+        if (!state.pending?.issued || state.pending.ticket !== ticket || sequence !== state.requests.length) return false;
         delete state.pending;
         return true;
       });

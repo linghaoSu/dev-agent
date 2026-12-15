@@ -18,7 +18,7 @@ export function verifyManagerProof(publicKey: string, runId: string, actorUid: s
 }
 
 export function verifyPrivateQuestionProof(publicKey: string, runId: string, actorUid: string, proof: ManagerProof,
-  kind: "responses" | "result"): boolean {
+  kind: "responses" | "result" | "direction"): boolean {
   return verifyActorProof(publicKey, runId, actorUid, proof, "private-question." + kind);
 }
 
