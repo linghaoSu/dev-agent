@@ -447,6 +447,8 @@ try {
   ]) {
     projectTab(tab).click();
     await waitFor(() => location.pathname === "/profile/123" + path && document.body.textContent.includes(content), tab + " did not load");
+    if (path === "/settings")
+      await waitFor(() => document.querySelector("#defaults .group-setting-list"), "Project settings rows did not load");
     await capture("project-wide-" + (path.slice(1) || "overview"));
     if (path === "/rules") {
       await waitFor(() => document.querySelector('.profile-repository-conventions summary'), "Repository conventions did not load");
