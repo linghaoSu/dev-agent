@@ -133,12 +133,11 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
       modelGateway: { model: "claude", claudeImage: review.claude.image } });
   }
   const browserFor = (task: Task | undefined) => {
-    if (task?.agent !== "codex") return;
-    if (task.trigger === "ISSUE_PLANNED_IMPLEMENTATION" && task.project.id === review.project.id
-        && task.project.pathWithNamespace === review.project.pathWithNamespace
+    if (task?.agent !== "codex" || task.project.id !== review.project.id
+      || task.project.pathWithNamespace !== review.project.pathWithNamespace) return;
+    if (task.trigger === "ISSUE_PLANNED_IMPLEMENTATION"
         && (task.payload as Record<string, unknown> | undefined)?.substrateVisualVerification === "enabled") return directBrowser;
-    if (task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION" && task.project.id === review.project.id
-        && task.project.pathWithNamespace === review.project.pathWithNamespace) return issueBrowser;
+    if (task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION") return issueBrowser;
     if (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW" || task.trigger === "MR_UPDATED_REVIEW") {
       if ((task.payload as Record<string, unknown> | undefined)?.substrateVisualVerification === "enabled") return browser;
     }
@@ -427,6 +426,10 @@ export async function loadSubstrateRuntime(input: {
     reaper.watchSeals();
     return {
       dispatcher,
+      previewReviews: [review, ...additionalReviews].flatMap(row =>
+        row?.model.provider === "codex-native-oauth" && row.playwright &&
+          new URL(row.playwright.previewOrigin).origin === "http://127.0.0.1:4173"
+          ? [row.project] : []),
       privateQuestion: review && privateExecute && input.issuer
         ? { project: review.project, issuer: input.issuer, execute: privateExecute } : undefined,
       workers: readPool && input.store

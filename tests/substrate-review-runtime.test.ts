@@ -230,6 +230,8 @@ describe("Substrate review runtime composition", () => {
       await Promise.all([writeFile(ca, "synthetic-ca"), writeFile(cert, "synthetic-cert"),
         writeFile(key, "synthetic-key"), writeFile(secret, Buffer.alloc(32, 1))]);
       const secondary = { ...oauth, project: { id: 18, pathWithNamespace: "example/two" },
+        playwright: { image: pin("playwright", "0"), codexImage: pin("codex-playwright", "f"),
+          previewOrigin: "http://127.0.0.1:4173" },
         gitlabCredentialUri: "ate-secret://k8s.io/fixtures/second/read" };
       const configured = await load({ ...cleanup, review: oauth, session, additionalReviews: [secondary] });
       try {
@@ -238,6 +240,10 @@ describe("Substrate review runtime composition", () => {
         const task = { agent: "codex", project: secondary.project, mergeRequest: { iid: 1 }, headSha: "a".repeat(40),
           trigger: "SLASH_REVIEW", payload: {} } as Task;
         const child = primary.forTask(task);
+        expect(configured.previewReviews).toEqual([secondary.project]);
+        const visible = { ...task, payload: { substrateVisualVerification: "enabled" } };
+        expect(primary.previewOriginFor?.(visible)).toBeUndefined();
+        expect(child.previewOriginFor?.(visible)).toBe(secondary.playwright.previewOrigin);
         expect(child).not.toBe(primary);
         expect(child.buildCodeIndexes).not.toBe(primary.buildCodeIndexes);
         expect(configured.additionalGatewayProjects).toEqual([{ ...secondary.project, allowUpdatedReview: true }]);
@@ -321,7 +327,9 @@ describe("Substrate review runtime composition", () => {
     const control = { getActorTemplate: vi.fn(async () => undefined), createActorTemplate };
     const signal = new AbortController().signal;
     const { plan, usesPlaywright, previewOriginFor } = reviewActorPlan(control, cleanup.atespace, settings, gitlab);
-    const task = { agent: "codex", trigger: "MR_ASSIGNED_REVIEW", payload: { substrateVisualVerification: "enabled" } } as Task;
+    const task = { agent: "codex", trigger: "MR_ASSIGNED_REVIEW", project: review.project,
+      payload: { substrateVisualVerification: "enabled" } } as Task;
+    expect(previewOriginFor({ ...task, project: { ...review.project, id: 18 } })).toBeUndefined();
     expect(usesPlaywright({ ...task, payload: {} })).toBe(false);
     for (const value of ["off", "unmatched", "unavailable", "settings-error"]) {
       const ordinary = { ...task, payload: { substrateVisualVerification: value } };

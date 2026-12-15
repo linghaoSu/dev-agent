@@ -22,7 +22,7 @@ globalThis.fetch = async (url, init) => {
     const runId = url.split("/").at(-1);
     if (init.method === "PUT") {
       const { targetSha, prompt, implementation } = JSON.parse(init.body);
-      assert.equal(implementation, true);
+      assert.equal(implementation, process.env.FIXTURE_MR === "1" ? undefined : true);
       runner = { runId, targetSha, implementation, state: "running",
         promptDigest: createHash("sha256").update(prompt).digest("hex") };
       return new Response(null, { status: 204 });
