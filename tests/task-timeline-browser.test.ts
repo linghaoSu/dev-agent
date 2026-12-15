@@ -81,7 +81,12 @@ const fixture = String.raw`
     await until(() => rows(".command.failed").length === 1 && content().includes("有失败"), "actual command failure was not marked");
     assert(rows(".raw").every(row => !row.querySelector(".bg-danger-fg")), "unrecognized event was marked red");
     await until(() => document.querySelector("main").dataset.status === "COMPLETED", "missing terminal status");
-    assert(rows(".assistant").length === 1 && rows(".command").length === 2, "duplicate rows after completion");
+    // Completion of the second turn folds the first. Expand it before counting both turns.
+    const folded = () => [...document.querySelectorAll('.transcript-stream button[data-state="closed"]')]
+      .find(node => node.textContent.includes("轮次 1"));
+    await until(folded, "previous command turn was not folded");
+    folded().click();
+    await until(() => rows(".assistant").length === 1 && rows(".command").length === 2, "wrong row count after expanding prior turn");
     const failed = rows(".command.failed")[0].textContent;
     assert(failed.includes("ls -l /workspace/unknown") && failed.includes("exit 2") &&
       failed.includes("not found\n  /workspace/unknown"), "failed command or multiline diagnostic missing");
