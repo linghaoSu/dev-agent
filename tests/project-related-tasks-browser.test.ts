@@ -101,6 +101,16 @@ async function captureQueue(profile: string, root: string, scenario: QueueScenar
           const run = panel.querySelector('[data-task-id="gallery-review"]');
           const view = panel.querySelector('[data-task-id="gallery-view"]');
           const activeRun = run?.getBoundingClientRect();
+          if (run) {
+            const icons = panel.querySelectorAll('[data-recording-task="gallery-review"]');
+            if (icons.length !== 2 || [...icons].some(icon => {
+              const rect = icon.getBoundingClientRect();
+              const next = icon.previousElementSibling.querySelector('.child-time, .queue-object-id');
+              const nextRect = next.getBoundingClientRect();
+              return !rect.width || rect.left < bounds.x || rect.right > nextRect.right ||
+                !icon.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+            })) return resolve(null);
+          }
           const runs = run?.closest('.group-children');
           const first = runs?.firstElementChild.getBoundingClientRect();
           const last = runs?.lastElementChild.getBoundingClientRect();
@@ -196,6 +206,7 @@ const run = (id, day, status, target) => {
 };
 const recent = run("mr-latest", "05", "COMPLETED", { mergeRequest: mr });
 const older = run("mr-older", "01", "FAILED", { mergeRequest: mr });
+older.hasPlayableRecording = true;
 const issueRun = run("issue-latest", "03", "FAILED", { issue });
 const nested = { ...run("review-view", "06", "COMPLETED", { mergeRequest: mr }), trigger: "MR_REVIEW_VIEW" };
 const comparison = { ...run("review-comparison", "06", "COMPLETED", { mergeRequest: mr }), trigger: "MR_REVIEW_VIEW_COMPARE" };
@@ -215,6 +226,7 @@ const galleryBlocked = referenceTask("gallery-blocked", 10, "BLOCKED_AUTH", "MR_
 const galleryEarlier = referenceTask("gallery-earlier", 1440, "COMPLETED", "MR_ASSIGNED_REVIEW", "codex", gateway, "mr", 214, blockedTitle);
 const galleryReview = referenceTask("gallery-review", 32, "COMPLETED", "MR_ASSIGNED_REVIEW", "codex", frontend, "mr", 205, mr.title);
 const galleryReviewOld = referenceTask("gallery-review-old", 60, "FAILED", "MR_UPDATED_REVIEW", "codex", frontend, "mr", 205, mr.title);
+galleryReview.hasPlayableRecording = true;
 const galleryIssue = referenceTask("gallery-issue", 120, "COMPLETED", "ISSUE_PLAN", "codex", frontend, "issue", 42, issue.title);
 const galleryIssueOld = referenceTask("gallery-issue-old", 1440, "CANCELLED", "ISSUE_PLAN", "codex", frontend, "issue", 42, issue.title);
 const galleryView = { ...nested, ...galleryReview, id: "gallery-view", trigger: "MR_REVIEW_VIEW" };
@@ -541,6 +553,19 @@ try {
   parents()[0].click();
   await waitFor(() => parents()[0].getAttribute("aria-expanded") === "true", "Whole-row click did not expand");
   if (history.length !== beforeToggle) throw new Error("Reopening the selected group added another history entry");
+  const marker = () => document.querySelector('.child-row + [data-recording-task="mr-older"]');
+  if (!marker() || marker().closest("button.task-row") || parents()[0].parentElement.querySelector(".queue-recording")) {
+    throw new Error("A previous run must have its own control without marking the latest run");
+  }
+  marker().focus();
+  if (document.activeElement !== marker()) throw new Error("Recording control is unreachable by keyboard");
+  marker().click();
+  await waitFor(() => location.search.includes("task=mr-older") &&
+    document.querySelector('#task-detail-tab-recording[aria-selected="true"]') &&
+    parents()[0].parentElement.querySelector(".older")?.textContent === "所选轮录制", "Wrong run or recording tab");
+  document.querySelector("#task-detail-tab-overview").click();
+  document.querySelector('[data-task-id="mr-latest"]').click();
+  await waitFor(() => !parents()[0].parentElement.querySelector(".queue-recording"), "Old marker remained");
   document.querySelector(".queue-attention-toggle").click();
   await waitFor(() => link("Own plan"), "Personal pending plan did not appear");
   const ownAttention = link("Own plan").getAttribute("href") === "/web/plans/own-plan" && !link("Other plan");

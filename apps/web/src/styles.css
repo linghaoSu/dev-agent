@@ -2113,6 +2113,42 @@ a.token-top-ref:hover {
 .queue-object-status.failed, .queue-object-status.failed_policy, .queue-object-status.report_failed { color: var(--danger-fg); }
 .task-row .queue-object-activity .group-chevron { flex: none; margin-top: 0; margin-inline-start: auto; pointer-events: none; }
 .task-row.group-parent.queue-object-grid.contains-current { background: var(--accent-soft); box-shadow: inset 2px 0 var(--focus, var(--accent)); }
+/* Keep the queue's existing row buttons and the recording action as siblings. */
+.queue-recording-host { position: relative; --recording-slot: 56px; }
+.queue-recording-host:has(> .older) { --recording-slot: 92px; }
+.queue-recording-host:has(> .queue-recording) .queue-object-meta {
+  padding-inline-end: var(--recording-slot);
+  min-height: 18px;
+}
+.queue-recording {
+  position: absolute;
+  inset-inline-end: calc(11px + 63px + 40px + 101px + 9px);
+  bottom: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 0 4px;
+  min-height: 24px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--accent-strong);
+  font-size: 12px;
+  cursor: pointer;
+}
+.queue-recording:hover, .queue-recording:focus-visible { background: var(--surface-3); text-decoration: underline; }
+.queue-recording:focus-visible { outline: 2px solid var(--focus, var(--accent)); }
+.child-row + .queue-recording {
+  inset-inline-end: calc(39px + 6px + 64px);
+  top: 50%;
+  bottom: auto;
+  transform: translateY(-50%);
+}
+.child-row:has(+ .queue-recording) .child-time { min-width: calc(64px + var(--recording-slot)); text-align: end; }
+@media (max-width: 550px) {
+  .group-parent + .queue-recording { inset-inline-end: calc(11px + 57px + 33px + 96px + 9px); }
+}
 .task-table .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 @media (max-width: 550px) {
