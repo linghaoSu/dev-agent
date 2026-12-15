@@ -86,7 +86,7 @@ const previousIndex = new CodeIndex({
 const enabled = { ...DEFAULT_REVIEW_INCREMENTAL_CONFIG, enabled: true, maxChangedRatio: 0.5 };
 
 describe("§19.6.2 incremental re-review", () => {
-  it("uses the latest prior review and pinned Git evidence through an authenticated MR push and native Worker", async () => {
+  it.each([true, false])("runs a native update through an authenticated MR push (intake-only: %s)", async fullUpdateOnly => {
     const { cwd, base, reviewed, head } = repo();
     const project = { id: 7, pathWithNamespace: "fixture/review" };
     const mergeRequest = { iid: 11, title: "Scoped review", sourceBranch: "topic", targetBranch: "main" };
@@ -141,7 +141,7 @@ describe("§19.6.2 incremental re-review", () => {
     });
     const dispatcher = new SubstrateReviewDispatcher({
       project, gitlabOrigin: config.gitlabUrl, modelProvider: "codex-native-oauth", allowUpdatedReview: true,
-      buildCodeIndexes: indexBuilder.build.bind(indexBuilder), gitlab, actors: { start }, runs: { get: async () => undefined },
+      fullUpdateOnly, buildCodeIndexes: fullUpdateOnly ? undefined : indexBuilder.build.bind(indexBuilder), gitlab, actors: { start }, runs: { get: async () => undefined },
       receipts: {
         stageInput: async (_taskId, _owner, _runId, value) => { staged = value; return true; },
         stagedInput: async () => staged,
@@ -176,10 +176,12 @@ describe("§19.6.2 incremental re-review", () => {
       writeFileSync(fixtureIndex, gzipSync(JSON.stringify(previousIndex.data)));
       await indexes.save(project.id, reviewed, fixtureIndex);
       expect(await indexes.has(project.id, head)).toBe(false);
+      const impact = codeImpactProvider(indexes);
+      const snapshot = vi.spyOn(impact, "snapshot");
       const reportSuccess = vi.fn(async () => undefined);
       const reporter = { reportSuccess, reportFailure: vi.fn() } as unknown as GitLabReporter;
       const worker = await createEnforceWorker(store, config, runner, reporter, { ...workerDeps, gitlabClient: gitlab,
-        substrateReview: dispatcher, reviewContext: { promptContext: async () => [], codeImpact: codeImpactProvider(indexes) },
+        substrateReview: dispatcher, reviewContext: { promptContext: async () => [], codeImpact: impact },
         workspaceProvider: { prepareMergeRequest, fetchMergeRequestCommits,
           prepareIssue: vi.fn(), isWorkspaceDirty: vi.fn(), discardIssueWorkspace: vi.fn() },
       });
@@ -190,21 +192,31 @@ describe("§19.6.2 incremental re-review", () => {
       expect(completed?.payload).toMatchObject({ providerResolved: { gateway: "codex-native-oauth",
         credentialId: credentials.codex?.id, model } });
       const reviewDecision = (await store.getLogs(taskId)).find(log => log.message.startsWith("增量重审："))?.message;
-      expect(incrementalReviewMarkerOf(completed?.payload), reviewDecision).toEqual({ fromHeadSha: reviewed });
-      expect(fetchMergeRequestCommits).toHaveBeenCalledWith(expect.any(String), expect.objectContaining(project),
-        expect.any(Object), [head], expect.any(AbortSignal));
-      expect(staged).toMatchObject({ baseSha: base, targetSha: head, reviewMode: "updated" });
-      expect(staged?.prompt).toContain(`the previous review covered ${reviewed}`);
-      expect(staged?.prompt).toContain("Previous exact-head finding");
-      expect(staged?.prompt).not.toContain("Older finding");
-      expect(indexStage).toHaveBeenCalledWith(expect.objectContaining({ taskId }), expect.objectContaining({
-        headSha: head, previousHeadSha: reviewed, commits: [head],
-      }));
-      expect(indexStart).toHaveBeenCalledOnce();
-      expect(indexStart).toHaveBeenCalledWith(expect.objectContaining({ targetSha: head, taskId, runId: indexRunId }),
-        expect.any(AbortSignal), expect.any(Function));
-      expect(indexCleanup).toHaveBeenCalledWith(indexRunId, expect.any(AbortSignal));
-      expect(await indexes.has(project.id, head)).toBe(true);
+      if (fullUpdateOnly) {
+        expect(reviewDecision).toContain("隔离取源");
+        expect(incrementalReviewMarkerOf(completed?.payload)).toBeUndefined();
+        expect(staged).toMatchObject({ baseSha: base, targetSha: head, reviewMode: "updated" });
+        expect(staged?.prompt).not.toContain("the previous review covered");
+        expect(fetchMergeRequestCommits).not.toHaveBeenCalled();
+        expect(snapshot).not.toHaveBeenCalled();
+        expect(indexStart).not.toHaveBeenCalled();
+      } else {
+        expect(incrementalReviewMarkerOf(completed?.payload), reviewDecision).toEqual({ fromHeadSha: reviewed });
+        expect(fetchMergeRequestCommits).toHaveBeenCalledWith(expect.any(String), expect.objectContaining(project),
+          expect.any(Object), [head], expect.any(AbortSignal));
+        expect(staged).toMatchObject({ baseSha: base, targetSha: head, reviewMode: "updated" });
+        expect(staged?.prompt).toContain(`the previous review covered ${reviewed}`);
+        expect(staged?.prompt).toContain("Previous exact-head finding");
+        expect(staged?.prompt).not.toContain("Older finding");
+        expect(indexStage).toHaveBeenCalledWith(expect.objectContaining({ taskId }), expect.objectContaining({
+          headSha: head, previousHeadSha: reviewed, commits: [head],
+        }));
+        expect(indexStart).toHaveBeenCalledOnce();
+        expect(indexStart).toHaveBeenCalledWith(expect.objectContaining({ targetSha: head, taskId, runId: indexRunId }),
+          expect.any(AbortSignal), expect.any(Function));
+        expect(indexCleanup).toHaveBeenCalledWith(indexRunId, expect.any(AbortSignal));
+        expect(await indexes.has(project.id, head)).toBe(true);
+      }
       expect(start).toHaveBeenCalledWith(expect.objectContaining({ targetSha: head, taskId }), expect.any(AbortSignal), expect.any(Function));
       expect(reportSuccess).toHaveBeenCalledTimes(1);
       expect((await push(reviewed, base)).json()).toMatchObject({ status: "ignored", reason: "stale_merge_request_head" });

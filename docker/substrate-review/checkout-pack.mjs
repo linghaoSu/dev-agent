@@ -10,7 +10,8 @@ const limit = 64 * 1024 * 1024;
 // Wait for the Manager to bind its key. Never switch to a repository URL.
 export async function importReviewPack(input, cwd, signal) {
   const { baseSha, targetSha, runId } = input;
-  if (input.outputKind || input.workspaceKind || input.reviewMode || !/^[a-f0-9]{40}$/.test(baseSha)
+  if (input.outputKind || input.workspaceKind || (input.reviewMode !== undefined && input.reviewMode !== "updated")
+    || !/^[a-f0-9]{40}$/.test(baseSha)
     || !/^[a-f0-9]{40}$/.test(targetSha) || !/^[a-zA-Z0-9_-]{1,128}$/.test(runId)) {
     throw new Error("Invalid checkout binding");
   }

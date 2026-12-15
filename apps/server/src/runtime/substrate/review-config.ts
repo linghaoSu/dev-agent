@@ -68,7 +68,7 @@ const additionalReviewsSchema = z.array(reviewOptions.pick({
   checkoutSource: z.literal("review-pack-v1").optional(),
   playwright: reviewOptions.shape.playwright.unwrap().omit({ preparedVueStore: true }).optional(),
 }).strict().refine(route => route.checkoutSource
-  ? route.gitlabCredentialUri === undefined && !route.allowUpdatedReview && !route.indexImage
+  ? route.gitlabCredentialUri === undefined && route.indexImage === undefined
     && (!route.playwright || route.playwright.previewOrigin === "http://127.0.0.1:4173")
   : Boolean(route.gitlabCredentialUri), "Pack checkout excludes GitLab credentials, indexes and external previews")).max(64);
 
@@ -177,7 +177,7 @@ export function parseSubstrateDeploymentConfig(value: unknown) {
     if (new Set(all.map(row => row.project.id)).size !== all.length || new Set(paths).size !== all.length ||
         new Set(refs).size !== refs.length ||
         all.some(row => !Number.isSafeInteger(row.project.id) || row.project.pathWithNamespace.split("/").some(p => p === "." || p === "..")) ||
-        routes.some(row => row.reviewOrigin !== selectedReview.reviewOrigin || (row.allowUpdatedReview && !row.indexImage))) {
+        routes.some(row => row.reviewOrigin !== selectedReview.reviewOrigin || (row.allowUpdatedReview && !row.checkoutSource && !row.indexImage))) {
       throw new Error("Additional reviews require distinct projects, paths and read credentials on the configured intake");
     }
     for (const raw of [dependencyScan, viewDiff, viewHover]) {

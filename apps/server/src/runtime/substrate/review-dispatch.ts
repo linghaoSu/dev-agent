@@ -33,6 +33,7 @@ interface ReviewDispatchDependencies {
   allowViewGeneration?: boolean;
   allowViewExplanation?: boolean;
   allowUpdatedReview?: boolean;
+  fullUpdateOnly?: boolean;
   projectEnvironmentRevision?: (projectId: number) => Promise<string | undefined>;
   skillStore?: boolean;
   usesPlaywright?: (task: Task) => boolean;
@@ -114,6 +115,7 @@ export class SubstrateReviewDispatcher {
   get previewOriginFor() { return this.deps.previewOriginFor; }
   get skillStore() { return this.deps.skillStore === true; }
   get modelProvider() { return this.deps.modelProvider; }
+  get fullUpdateOnly() { return this.deps.fullUpdateOnly === true; }
   get buildCodeIndexes() { return this.deps.buildCodeIndexes; }
 
   modelProviderFor(task: Task) {
