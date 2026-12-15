@@ -176,7 +176,7 @@ try {
   await capture("narrow-read-only", true);
   const variables = new Set(["SCENARIO", "A".repeat(64)]);
   const secret = "only-synthetic-value";
-  const multiline = secret + String.fromCharCode(10) + "second-line";
+  const multiline = secret + String.fromCharCode(13, 10) + "second-line" + String.fromCharCode(10) + "third-line";
   let forbidden = false, readVariables = 0, variableWrites = [];
   window.fetch = async (input, options) => {
     const path = new URL(input, location.origin).pathname;
@@ -259,7 +259,7 @@ try {
   edit("SYNTHETIC","删除").click();
   await waitFor(()=>button("确认删除"),"Missing confirmation");
   button("取消").click();
-  await waitFor(()=>!button("确认删除"), "Delete not canceled");
+  await waitFor(()=>!button("确认删除") && document.activeElement===edit("SYNTHETIC","删除"), "Cancel did not restore focus");
   edit("SYNTHETIC","删除").click();
   await waitFor(()=>button("确认删除"),"Cannot reopen confirmation");
   button("确认删除").click();

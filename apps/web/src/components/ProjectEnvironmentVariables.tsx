@@ -60,13 +60,13 @@ function Variables({ projectId }: { projectId: string }) {
     setPasted(false); setNotice(""); setError(""); setEmpty(false); setDirty(false);
     setEdit({ opener, action, name });
   }
-  function close() {
+  function close(deleted = false) {
     if (policy && active?.[0] === field) policy.current = { busy: false, dirty: false };
     if (!active?.[1]("", undefined, true)) return;
     multiline.current = undefined; setPasted(false);
     setEdit(undefined);
     setError("");
-    const target = open?.action === "delete" ? add.current : open?.opener;
+    const target = deleted ? add.current : open?.opener;
     requestAnimationFrame(() => { if (target?.isConnected) target.focus(); });
   }
 
@@ -83,7 +83,7 @@ function Variables({ projectId }: { projectId: string }) {
     try {
       await changeProjectEnvironment(projectId, name, open.action === "delete" ? { action: "delete" } : { action: open.action, value: next });
       if (!panel.current) return;
-      close();
+      close(open.action === "delete");
       setNames(open.action === "delete" ? names.filter(item => item !== name) : open.action === "create" ? [...names, name].sort() : names);
       setNotice((open.action === "delete" ? "已删除 " : "已保存 ") + name + "。");
     } catch (cause) {
@@ -129,7 +129,7 @@ function Variables({ projectId }: { projectId: string }) {
     </>}
     {error && <p role="alert" className="run-pref-note err">{error}</p>}
     <div className="env-actions">
-      <button className="btn" type="button" onClick={close} disabled={busy}>取消</button>
+      <button className="btn" type="button" onClick={() => close()} disabled={busy}>取消</button>
       <button className={open.action === "delete" ? "btn btn-danger" : "btn btn-primary"} disabled={busy} type="submit">
         {open.action === "delete" ? "确认删除" : open.action === "replace" ? "保存新值" : "保存"}
       </button>
