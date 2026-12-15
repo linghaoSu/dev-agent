@@ -861,6 +861,8 @@ try {
     allMr().click();
     await waitFor(() => setting().querySelectorAll("textarea:disabled").length === 2, "MR conditions not scoped to MR");
     if (setting().querySelectorAll("textarea")[3].disabled) throw new Error("Issue labels locked by all MR");
+    if (!fromBookmark) setting().scrollIntoView({block:"center"});
+    await captureThemes("review-visual");
     setting().querySelector(".primary-button").click();
     await waitFor(() => setting().textContent.includes("已保存") && allMr().checked, "Rules not saved");
     setting().querySelector('[data-mode="inherit"]').click();
@@ -1058,7 +1060,7 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
       } catch (error) {
         response.writeHead(500).end(String(error));
       }
-    } else if (/^\/star-visual\/project-(settings|credential|review)-(dark|light)$/.test(request.url ?? "")) {
+    } else if (/^\/star-visual\/project-(settings|credential|review|review-visual)-(dark|light)$/.test(request.url ?? "")) {
       try {
         const frame = request.url?.slice("/star-visual/".length) ?? "";
         const target = frame.includes("credential") ? '[data-testid="runner-credential-codex"]'

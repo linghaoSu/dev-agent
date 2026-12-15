@@ -46,7 +46,7 @@ function VisualEditor({ scope, onUnauthorized }: Props) {
     return list.length > 32 || list.some(word => word.length > 128);
   });
   const empty = !rules.all && fields.every(field => !words(rules[field]).length);
-  const content = <section className="settings-card review-view-setting-card" data-testid="visual-setting">
+  const content = <section className="settings-card review-view-setting-card visual-setting" data-testid="visual-setting">
     <div className="pref-row">
       <div className="pref-label"><strong>{system ? "系统默认" : "评审时使用浏览器"}</strong>
         <span>开启后，满足任一触发条件即可使用浏览器检查页面。修改从下一次评审生效。</span>
@@ -67,17 +67,17 @@ function VisualEditor({ scope, onUnauthorized }: Props) {
           onChange={event => edit({ ...rules, all: event.target.checked })} /> 所有 MR</label>
       </div>
       {rules.all && <p className="pref-row">所有 MR 均触发，其他 MR 条件不再限制。Issue 仍按适用规则判断。</p>}
-      {fields.map(field => <label className="pref-row" key={field}>
+      <div className="visual-rule-fields">{fields.map(field => <label className="pref-row" key={field}>
         <span className="pref-label">{labels[field]}</span>
-        <textarea rows={2} className="min-w-0 flex-1 rounded-md border bg-transparent p-2" placeholder="未配置"
+        <textarea rows={2} placeholder="未配置"
           value={rules[field]} readOnly={inherited || Boolean(value.readOnly)}
           disabled={state.saving || (rules.all && (field === "mrKeywords" || field === "mrLabels"))}
           onChange={event => edit({ ...rules, [field]: event.target.value })} />
-      </label>)}
+      </label>)}</div>
       {empty && <p className="pref-row" role="status">未配置规则，不会触发视觉验证。</p>}
       {invalid && <p className="pref-row" role="alert">每组最多 32 项，每项最多 128 字符。</p>}
-      {!inherited && !value.readOnly && <div className="pref-row">
-        <button className="primary-button" type="button" disabled={!draft || disabled || invalid} onClick={() => state.choose("on")}>保存规则</button>
+      {!inherited && !value.readOnly && <div className="group-preference-actions visual-actions">
+        <button className="text-button primary-button" type="button" disabled={!draft || disabled || invalid} onClick={() => state.choose("on")}>保存规则</button>
         <button className="text-button" type="button" disabled={!draft || disabled} onClick={() => edit(undefined)}>取消</button>
       </div>}
     </>}
