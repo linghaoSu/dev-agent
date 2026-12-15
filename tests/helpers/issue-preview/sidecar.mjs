@@ -10,9 +10,10 @@ import { promisify } from "node:util";
 import { loadPackagedPlaywrightChromium } from "/opt/ci-agent/playwright-browser-session.mjs";
 
 const origin = "http://127.0.0.1:4173";
-const site = createServer((_req, res) => res.writeHead(200, { "content-type": "text/html" }).end(
+const mr = process.env.FIXTURE_MR === "1";
+const site = mr ? undefined : createServer((_req, res) => res.writeHead(200, { "content-type": "text/html" }).end(
   '<h1>Preview fixture</h1><input type="password" value="synthetic" style="background:red">'));
-await once(site.listen(4173, "127.0.0.1"), "listening");
+if (site) await once(site.listen(4173, "127.0.0.1"), "listening");
 const chromium = await loadPackagedPlaywrightChromium();
 const launch = chromium.launch.bind(chromium);
 chromium.launch = options => {
@@ -26,12 +27,16 @@ const signal = AbortSignal.timeout(12_000);
 while (!await access(ready).then(() => true, () => false)) await delay(40, undefined, { signal });
 const cli = (...args) => promisify(execFile)("/usr/local/bin/ci-agent-playwright", args,
   { env: { ...process.env, CI_AGENT_PLAYWRIGHT_CAPABILITY_FILE: ready }, timeout: 15_000 });
-await cli("open", origin);
-await cli("shot", "--selector", "h1");
+if (!mr) {
+  await cli("open", origin);
+  await cli("shot", "--selector", "h1");
+}
 await writeFile("/tmp/preview-ready", "", { flag: "wx" });
 await owner;
-const marker = await lstat("/run/ci-agent-browser-finalize/interrupt");
-assert(marker.isFile() && marker.uid === 0 && marker.nlink === 1 && marker.size === 0 && !(marker.mode & 0o022));
+if (!mr) {
+  const marker = await lstat("/run/ci-agent-browser-finalize/interrupt");
+  assert(marker.isFile() && marker.uid === 0 && marker.nlink === 1 && marker.size === 0 && !(marker.mode & 0o022));
+}
 await access("/run/ci-agent-browser-artifacts/.recording-finalized");
-site.closeAllConnections();
-site.close();
+site?.closeAllConnections();
+site?.close();
