@@ -112,44 +112,46 @@ it.skipIf(!executable)("pinned Codex steers the same running private turn and in
 // @ts-expect-error The Actor image runs plain ESM.
 import { runControlledTurn } from "../docker/substrate-private-question/controlled-turn.mjs";
 
-it.skipIf(!executable)("pinned Codex private Actor relays one in-flight direction and publishes only the guided answer", async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "controlled-private-"));
-  const model = "gpt-6.2-sol";
-  const binding = { ...scope, model, prompt: "initial question", method: "oauth", control: "steer-v1" };
-  let release!: (response: Response) => void;
-  const first = new Promise<Response>(resolve => { release = resolve; });
-  const ticket = "f24b98d4-878f-4b94-9052-645893f47066";
-  const stream = (text: string, id: string) => new Response(responseStream(text, model, id),
-    { headers: { "content-type": "text/event-stream" } });
-  const seen: Array<[string, Record<string, unknown>]> = [];
-  const send = async (kind: string, payload: Record<string, unknown>) => {
-    seen.push([kind, payload]);
-    if (kind === "responses") return first;
-    if (kind !== "direction") throw new Error("unexpected request");
-    if (payload.op === "poll") return payload.sequence === 1 ? Response.json({ ticket }) : new Response(null, { status: 204 });
-    if (payload.op === "take") return Response.json(command);
-    if (payload.op === "confirm") {
-      release(stream("initial answer", "initial"));
-      return new Response(null, { status: 204 });
+it.skipIf(!executable).each(["guided", "empty"] as const)(
+  "pinned Codex private Actor accepts only the new answer when the direction response is %s", async mode => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "controlled-private-"));
+    const model = "gpt-6.2-sol";
+    const binding = { ...scope, model, prompt: "initial question", method: "oauth", control: "steer-v1" };
+    let release!: (response: Response) => void;
+    const first = new Promise<Response>(resolve => { release = resolve; });
+    const ticket = "f24b98d4-878f-4b94-9052-645893f47066";
+    const stream = (text: string, id: string) => new Response(responseStream(text, model, id),
+      { headers: { "content-type": "text/event-stream" } });
+    const seen: Array<[string, Record<string, unknown>]> = [];
+    const send = async (kind: string, payload: Record<string, unknown>) => {
+      seen.push([kind, payload]);
+      if (kind === "responses") return first;
+      if (kind !== "direction") throw new Error("unexpected request");
+      if (payload.op === "poll") return payload.sequence === 1 ? Response.json({ ticket }) : new Response(null, { status: 204 });
+      if (payload.op === "take") return Response.json(command);
+      if (payload.op === "confirm") {
+        release(stream("initial answer", "initial"));
+        return new Response(null, { status: 204 });
+      }
+      if (payload.op === "model") return stream(mode === "guided" ? "guided answer" : "", "guided");
+      throw new Error("unexpected action");
+    };
+    try {
+      const answer = runControlledTurn(binding, send, AbortSignal.timeout(18000), executable, root);
+      if (mode === "guided") await expect(answer).resolves.toEqual({ applied: 1, answer: "guided answer" });
+      else await expect(answer).rejects.toThrow("private_turn_unavailable");
+      const poll = { sequence: 1, inputSha256: scope.inputSha256 };
+      expect(seen.filter(([, payload]) => payload.sequence !== 2)).toEqual([
+        ["responses", { model, input: binding.prompt, store: false }],
+        ["direction", { op: "poll", ...poll }],
+        ...["take", "confirm", "model"].map(op => ["direction", { op, ticket, ...poll }]),
+      ]);
+    } catch (error) {
+      throw new Error("Controlled private Actor failed after: " + seen.map(([k, x]) => x.op ?? k).join(", "), { cause: error });
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
     }
-    if (payload.op === "model") return stream("guided answer", "guided");
-    throw new Error("unexpected action");
-  };
-  try {
-    const answer = await runControlledTurn(binding, send, AbortSignal.timeout(18000), executable, root);
-    expect(answer).toEqual({ applied: 1, answer: "guided answer" });
-    const poll = { sequence: 1, inputSha256: scope.inputSha256 };
-    expect(seen.filter(([, payload]) => payload.sequence !== 2)).toEqual([
-      ["responses", { model, input: binding.prompt, store: false }],
-      ["direction", { op: "poll", ...poll }],
-      ...["take", "confirm", "model"].map(op => ["direction", { op, ticket, ...poll }]),
-    ]);
-  } catch (error) {
-    throw new Error("Controlled private Actor failed after: " + seen.map(([k, x]) => x.op ?? k).join(", "), { cause: error });
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-}, 25000);
+  }, 25000);
 
 it.skipIf(!executable).each(["normal", "unconfirmed"] as const)(
   "pinned Codex private Actor handles %s without a second grant", async mode => {

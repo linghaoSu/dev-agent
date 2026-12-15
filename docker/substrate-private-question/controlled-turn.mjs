@@ -45,7 +45,7 @@ export async function runControlledTurn(binding, send, outer, executable = "/usr
       const body = JSON.parse((await bounded(req)).toString());
       if (body.model !== binding.model || body.stream !== true || body.store !== false ||
           !Array.isArray(body.tools) || body.tools.length || !Array.isArray(body.input)) throw invalid();
-      let remote;
+      let remote, guided;
       if (!requested) {
         const users = body.input.filter(item => item.role === "user");
         if (users.length !== 1 || users[0].content.length !== 1 ||
@@ -62,13 +62,18 @@ export async function runControlledTurn(binding, send, outer, executable = "/usr
         await Promise.race([next.ready, finished]);
         signal.throwIfAborted();
         remote = await send("direction", { op: "model", ...next.scope }, signal);
-        if (remote.status === 200) {
-          applied = next.scope.sequence;
-          answer = undefined;
-        }
+        guided = next.scope.sequence;
       }
       if (remote.status !== 200 || !remote.headers.get("content-type")?.startsWith("text/event-stream")) throw invalid();
       const wire = await bounded(remote.body);
+      signal.throwIfAborted();
+      if (!wire.length || res.destroyed) throw invalid();
+      if (guided) {
+        // A delayed agentMessage from the original response can arrive after
+        // confirm. Only a new message after this delivery may finish the turn.
+        answer = undefined;
+        applied = guided;
+      }
       res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store" }).end(wire);
     })().catch(() => { res.destroy(); fail(); });
   });
