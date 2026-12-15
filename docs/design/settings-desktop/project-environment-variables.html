@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; media-src data:; base-uri 'none'; form-action 'none'">
+<title>Dev Agent · 项目环境变量</title>
+<style>
+/* Same tokens as apps/web/src/styles.css, Phase 4 desktop. */
+:root{color-scheme:light;--bg:#eeece8;--raise:#f5f3ef;--panel:#faf8f4;--hover:#efede8;--line:#dedcd9;--hard:#c8c4c0;--ink:#292630;--sub:#50505a;--muted:#646371;--ac:#5146a1;--link:#514193;--tint:#eeebfb;--ok:#2a765d;--warn:#885114;--bad:#a83850;--focus:#5c4bae;--mono:ui-monospace,SFMono-Regular,Consolas,monospace;--label:clamp(172px,14vw,202px)}
+:root[data-theme=dark]{color-scheme:dark;--bg:#141318;--raise:#1a191f;--panel:#211f26;--hover:#29272f;--line:#37343d;--hard:#47434f;--ink:#f1eef4;--sub:#bdbcc6;--muted:#a19faa;--ac:#5753ab;--link:#c1bbff;--tint:#302b45;--ok:#78cfaa;--warn:#dfb672;--bad:#f0949f;--focus:#aaa1ff}
+*{box-sizing:border-box;min-width:0}
+body,button,input,select,textarea{font:14px/1.5 system-ui,"PingFang SC","Microsoft YaHei",sans-serif;color:var(--ink);margin:0}
+body{background:var(--bg);font-variant-numeric:tabular-nums} h1,h2,h3,p,ul{margin:0}h1{font-size:22px;letter-spacing:-.4px}h2{font-size:16px}h3{font-size:14px}b,strong,h1,h2,h3{font-weight:620}
+small,.muted{color:var(--muted);font-size:12px} .sub{color:var(--sub);font-size:13px} .good{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}
+code,.mono{font:12px/1.55 var(--mono)}code{color:var(--sub)}.truncate{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+button,a,summary,select{cursor:pointer}button,a{color:inherit;text-decoration:none}button{background:none;border:0;padding:0}svg{display:inline-block;flex:0 0 auto;vertical-align:middle}
+button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.57;cursor:not-allowed}
+:focus-visible{outline:2px solid var(--focus);outline-offset:2px;border-radius:5px}
+.btn,.icon,.tag,.tab,.side,.jump,.crumb,.chip,.slot{display:inline-flex;align-items:center;justify-content:center;gap:6px;border-radius:6px}
+.btn,.icon,.chip{flex:0 0 auto;align-self:center;white-space:nowrap;padding:5px 12px;min-height:32px;border:1px solid var(--hard);font-size:13px;line-height:20px;font-weight:530;background:var(--panel)}
+.btn:not(:disabled):hover,.icon:hover,.side:hover,.jump:hover,.slot:hover,.crumb:hover,.chip:hover,summary:hover{background:var(--hover)}
+.btn.primary{background:var(--ac);border-color:var(--ac);color:white}.btn.primary:not(:disabled):hover,.btn.danger:not(:disabled):hover{filter:brightness(1.12)}
+.btn.danger{color:white;border-color:#a83850;background:#a83850}.btn.remove{color:var(--bad);border-color:color-mix(in srgb,var(--bad) 34%,var(--line))}
+.btn.link,.icon{color:var(--link);background:none;border-color:transparent}.icon{color:var(--sub);width:32px;padding:7px}
+.icon[aria-pressed=true] svg{fill:currentColor;color:var(--link)}
+.tag{padding:2px 7px;font-size:12px;line-height:18px;background:var(--tint);color:var(--link);font-weight:530;white-space:nowrap}
+.tag.neutral{background:var(--hover);color:var(--sub)}.status{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;font-size:13px}
+.status:before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+input:not([type=checkbox]),select,textarea{border:1px solid var(--hard);background:var(--panel);padding:6px 10px;border-radius:6px;line-height:20px;min-height:34px;max-width:100%}
+select{padding-right:24px}input[type=checkbox]{width:16px;height:16px;accent-color:var(--ac)}
+textarea{resize:vertical;width:100%;min-height:96px}.field{display:grid;gap:6px;font-size:13px}.field input,.field select{width:100%}
+.flex,.between,.actions,.buttons,.pair,.seg{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.between{justify-content:space-between;gap:12px}.buttons{justify-content:flex-end}.pair{gap:16px}.actions{gap:8px;margin-top:12px}
+.seg{border-radius:8px;background:var(--panel);border:1px solid var(--line);padding:4px;gap:4px;width:fit-content}
+.chip{background:transparent;color:var(--sub);border-color:transparent}
+.chip[aria-selected=true],.chip[aria-pressed=true],.side[aria-current],.jump[aria-current],.slot[aria-pressed=true]{background:var(--tint);color:var(--link);font-weight:610}
+html,body{height:100%;overflow:hidden}#shell{display:grid;grid-template-columns:196px minmax(0,1fr);grid-template-rows:minmax(0,1fr);height:100%;overflow:hidden}
+aside{display:flex;flex-direction:column;gap:5px;padding:18px 12px;overflow:auto}
+.brand{display:flex;align-items:center;gap:10px;padding:8px 6px 17px;border-bottom:1px solid var(--line);margin-bottom:6px}
+.brand .mark{display:grid;place-items:center;border-radius:8px;background:var(--hover);color:var(--link);width:32px;height:32px}.brand b{display:block}
+aside .split{margin:16px 0 4px;border-top:1px solid var(--line);padding:14px 10px 0;font-size:12px;color:var(--muted)}
+.side,.jump,.slot{padding:8px 10px;gap:10px;justify-content:start;width:100%;color:var(--sub);min-height:36px;white-space:nowrap;text-align:left}
+aside footer{margin-top:auto;padding-top:30px}.stage{min-height:0;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:48px minmax(0,1fr);background:var(--panel);border-left:1px solid var(--line)}
+.topbar{padding:0 26px;background:var(--raise);border-bottom:1px solid var(--line);display:flex;gap:8px;align-items:center;justify-content:space-between}
+.crumb{min-height:32px;padding:4px 6px;color:var(--sub);font-size:13px}.avatar{display:grid;place-items:center;border-radius:50%;width:30px;height:30px;background:var(--tint);color:var(--link);font-weight:650;font-size:12px}
+main{min-height:0;overflow:auto;scroll-padding-top:12px;scrollbar-gutter:stable}.wrap{max-width:1280px;margin:auto;padding:21px 32px 80px}
+.heading{min-height:44px;margin-bottom:14px}.title{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.path{display:flex;align-items:center;gap:6px;color:var(--muted);margin-top:2px}.tabs{display:flex;gap:22px;border-bottom:1px solid var(--line);margin-bottom:21px}
+.tab{min-height:38px;padding:6px 2px;border-radius:0;border-bottom:2px solid transparent;color:var(--sub)}.tab[aria-current]{color:var(--link);border-color:var(--link);font-weight:630}
+.body-grid{display:grid;grid-template-columns:148px minmax(0,1fr);gap:28px;align-items:start}
+.sections{display:grid;grid-template-columns:minmax(0,1fr);gap:22px}.rail{display:grid;gap:4px;align-content:start;position:sticky;top:14px;max-height:calc(100vh - 94px);overflow:auto}
+.jump{font-size:13px;padding:7px 12px}.rail .extra{border-top:1px solid var(--line);margin-top:10px;padding-top:12px}
+section{scroll-margin-top:12px}.section-title{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:32px;margin:0 0 8px}
+.surface{border:1px solid var(--line);border-radius:9px;background:var(--panel)}
+.row+.row,.divide,.surface>.row:not(:first-child){border-top:1px solid var(--line)}
+.trigger,.facts{display:grid;align-items:center;grid-template-columns:var(--label) minmax(0,1fr) minmax(192px,33%) 18px;gap:12px;padding:10px 16px;width:100%;min-height:48px;text-align:left}
+.trigger:hover{background:var(--hover)}.trigger[aria-expanded=true]{color:var(--link);background:var(--tint)}
+.trigger:focus-visible{outline-offset:-3px}.row:first-child .trigger{border-radius:8px 8px 0 0}.row:last-child .trigger[aria-expanded=false]{border-radius:0 0 8px 8px}
+.trigger .label{font-size:13px;color:var(--sub)}.trigger .source{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+.trigger .value{font-weight:550;overflow-wrap:anywhere}.trigger svg:last-child{justify-self:end}
+.editor{background:var(--raise);padding:14px 16px 16px calc(28px + var(--label));display:grid;gap:12px;font-size:13px;scroll-margin-top:10px}
+.row:last-child .editor{border-radius:0 0 8px 8px}.editor.wide{padding:16px 20px}
+.editor .actions,.dialog-actions .actions{margin:0}.editor input[type=text],.editor select{width:min(100%,336px)}.editor input[type=number]{width:128px}
+.pad{padding:16px}.note{display:flex;align-items:center;gap:10px;padding:10px 12px;background:var(--hover);border-radius:6px;font-size:13px;line-height:1.6;overflow-wrap:anywhere}
+.note.warn,.note.bad,.note.good{background:color-mix(in srgb,currentColor 8%,var(--panel))}.note .btn{margin-left:auto}
+</style>
+<style>
+.wrap{max-width:none}
+.grid{display:grid;grid-template-columns:minmax(170px,1.35fr) minmax(124px,.9fr) minmax(175px,1fr);align-items:center;gap:14px;padding:9px 16px;min-height:51px}
+.grid+.grid,.grid+.editor,.editor+.grid{border-top:1px solid var(--line)}.grid code{overflow-wrap:anywhere;font-size:13px;color:var(--ink)}
+.grid.head{background:var(--raise);color:var(--muted);font-size:12px;min-height:33px;border-radius:8px 8px 0 0}
+.editor.wide{padding:16px}.fields{display:grid;gap:12px;grid-template-columns:1fr 1fr}
+.editor.wide input{width:100%}.tip{margin:12px 0;line-height:1.65}
+footer{display:grid;gap:8px}#receipt{color:var(--link);font-size:13px;min-height:22px}
+[hidden]{display:none!important}.alert{color:var(--bad)}.alert:empty{display:none}
+code.ref{color:var(--link);background:var(--tint);padding:2px 5px;border-radius:4px}
+h2 small{margin-left:10px;font-weight:400}.grid .btn{font-size:12px}.grid .remove{border-color:transparent;background:none}
+details summary{list-style:none}details[open] .trigger{background:var(--tint)}
+details[open] .angle{transform:rotate(180deg)}textarea{font-family:var(--mono);font-size:13px}
+</style>
+<div id="shell"><aside>
+<div class="brand"><strong class="mark mono">&gt;_</strong><div><b>Dev Agent</b><br><small>工作台</small></div></div>
+<span class="side">任务</span><span class="side" aria-current="page">项目</span><span class="side">群组</span><span class="side">用量</span>
+<footer><label class="field">合成场景<select id="scene"><option value="ready">已配置</option><option value="new">新增</option><option value="replace">替换</option><option value="delete">删除</option><option value="empty">空列表</option><option value="forbidden">无管理权限</option><option value="locked">加密不可用</option></select></label>
+<small>桌面原型 · 请勿输入真实值</small></footer></aside>
+<div class="stage"><header class="topbar"><div class="flex"><span class="crumb">项目</span> / <b>checkout-ui</b></div><div class="flex"><button id="theme" class="btn">深色</button><span class="avatar">林</span></div></header>
+<main><div class="wrap"><div class="heading"><h1>checkout-ui</h1><div class="path mono">sample / storefront / checkout-ui</div></div>
+<div class="tabs"><span class="tab">概览</span><span class="tab" aria-current="page">设置</span><span class="tab">用量</span><span class="tab">接入</span></div>
+<div class="body-grid"><nav class="rail"><span class="jump">运行偏好</span><span class="jump">凭证</span><span class="jump">评审设置</span><a href="#project-prompt" class="jump" aria-current="location">全局 Prompt</a><span class="jump">忽略规则</span><span class="jump">槽位技能</span><span class="jump">画像设置</span></nav>
+<div class="sections" id="project-prompt">
+<section><div class="section-title"><h2>全局 Prompt</h2></div>
+<details class="surface" id="instructions"><summary class="trigger"><span class="label">项目指令</span><span class="truncate" id="excerpt"></span><span class="source">跨任务类型</span><span class="angle">⌄</span></summary>
+<div class="editor wide"><label class="field">全局 Prompt<textarea rows="4" id="promptField" maxlength="12000" spellcheck="false"></textarea></label>
+<div class="between"><small>只写变量名。Prompt 中的 $NAME 和 ${NAME} 会保留原样。</small><div class="buttons"><button class="btn" id="resetPrompt">取消</button><button class="btn primary" id="savePrompt">保存</button></div></div></div></details>
+</section>
+<section><div class="section-title"><h2>项目环境变量<small id="count"></small></h2><button id="add" class="btn">＋ 添加变量</button></div>
+<p class="note warn" id="warning">任务容器内的命令、项目代码和 MR 提交的代码都能读取这些值。请仅使用权限受限的测试凭据，不要放入生产密钥。</p>
+<p class="sub tip" id="hint">适用于本项目的原生 Codex MR 指派评审、/review 和更新重审。值保存后无法查看。在项目指令中写 <code class="ref">$NAME</code> 或 <code class="ref">${NAME}</code>，由容器内的命令在运行时读取。</p>
+<div id="list" class="surface"></div><p role="status" class="tip" id="receipt"></p>
+</section>
+</div></div></div></main></div></div>
+<template id="panel">
+<form class="editor wide" autocomplete="off">
+<div class="fields">
+<label class="field">名称<input class="mono" id="name" placeholder="例如 BUILD_REGION" required maxlength="64" pattern="[A-Za-z_][A-Za-z0-9_]{0,63}" spellcheck="false" autocapitalize="none"></label>
+<label class="field">值<input id="value" type="password" autocomplete="new-password" placeholder="输入新值" required></label>
+</div>
+<div class="between"><small>名称由字母、数字和下划线组成，首位不能是数字，最多 64 个字符。</small><label class="flex sub"><input id="useEmpty" type="checkbox">设为空值</label></div>
+<div class="alert" role="alert"></div>
+<div class="buttons"><button type="button" class="btn cancel">取消</button><button class="btn primary">保存</button></div>
+</form></template>
+<script>
+const $=id=>document.getElementById(id)
+let names=[],editable=true,opened=null
+const samples=["BUILD_REGION","DEMO_WORKSPACE","SMOKE_PROFILE"]
+const example='验证时使用 "$SMOKE_PROFILE"，并在报告中列出检查结果。'
+$('excerpt').textContent=example
+$('theme').onclick=()=>{const d=document.documentElement.dataset;d.theme=d.theme==='dark'?'light':'dark';$('theme').textContent=d.theme==='dark'?'浅色':'深色'}
+$('instructions').ontoggle=()=>{$('promptField').value=$('excerpt').textContent}
+$('resetPrompt').onclick=()=>{$('instructions').open=false}
+$('savePrompt').onclick=()=>{$('excerpt').textContent=$('promptField').value;$('instructions').open=false}
+function render(status='',focus=''){
+  opened=null
+  const root=$('list')
+  root.replaceChildren()
+  $('count').textContent=editable?names.length+' / 32':''
+  $('add').hidden=!editable
+  $('add').disabled=names.length>=32
+  $('receipt').textContent=status
+  $('warning').hidden=$('hint').hidden=!editable
+  if(!editable||!names.length){
+    root.innerHTML='<p class="pad sub"></p>'
+    root.firstChild.textContent=!editable?($('scene').value==='locked'?'当前无法安全保存变量。请联系部署管理员。':'仅项目 Maintainer 及以上成员可以查看和管理变量。'):'暂无环境变量。添加后，新启动的原生 Codex MR 评审可按名称读取。'
+  }else{
+    root.innerHTML='<div class="grid head"><span>名称</span><span>值</span><span style="text-align:right">操作</span></div>'
+    for(const key of names){
+      const row=document.createElement('div')
+      row.className='grid'
+      row.innerHTML='<code></code><span class="sub">已保存 · 不回显</span><div class="buttons"><button class="btn link">替换</button><button class="btn remove">删除</button></div>'
+      row.firstChild.textContent=key
+      root.append(row)
+      for(const btn of row.querySelectorAll('button')){
+        const remove=btn.classList.contains('remove')
+        btn.setAttribute('aria-label',btn.textContent+' '+key)
+        btn.onclick=()=>edit(key,remove,row,btn)
+        if(focus===key&&!remove)btn.focus()
+      }
+    }
+  }
+}
+function edit(key='',remove=false,row,opener=$('add')){
+  if(!editable)return
+  if(opened && $('value')?.value && !confirm('放弃未保存的更改？'))return
+  opened?.remove()
+  $('receipt').textContent=''
+  const form=$('panel').content.firstElementChild.cloneNode(true)
+  opened=form
+  if(row)row.after(form);else $('list').prepend(form)
+  const cancel=()=>{form.remove();opened=null;opener.focus()}
+  form.querySelector('.cancel').onclick=cancel
+  form.onkeydown=e=>{if(e.key==='Escape')cancel()}
+  const submit=form.querySelector('.primary')
+  if(remove){
+    form.querySelector('.fields').textContent='删除 '+key+'？新任务将无法读取这个变量，已在运行的任务仍可能持有原值。'
+    form.querySelector('.between').remove()
+    submit.className='btn danger'
+    submit.textContent='确认删除'
+    form.querySelector('.cancel').focus()
+  }else{
+    $('name').value=key
+    $('name').readOnly=Boolean(key)
+    $('useEmpty').onchange=()=>{$('value').value='';$('value').disabled=$('useEmpty').checked}
+    if(key)submit.textContent='保存新值'
+    $(key?'value':'name').focus()
+  }
+  form.onsubmit=e=>{
+    e.preventDefault()
+    const name=key||$('name').value
+    const error=form.querySelector('.alert')
+    if(!key&&names.includes(name)){error.textContent='名称已存在。请在对应行替换值。';return}
+    if(!remove&&new TextEncoder().encode($('value').value).length>4096){error.textContent='值不能超过 4096 字节。';return}
+    if(remove)names=names.filter(n=>n!==name)
+    else if(!key)names.push(name)
+    render((remove?'已删除 ':'已保存 ')+name+'。',name)
+    if(remove)$('add').focus()
+  }
+}
+$('add').onclick=()=>edit()
+function scene(){
+ const state=$('scene').value
+ editable=!['forbidden','locked'].includes(state)
+ names=editable&&state!=='empty'?[...samples]:[]
+ $('instructions').open=false
+ $('promptField').readOnly=state==='forbidden'
+ $('savePrompt').hidden=state==='forbidden'
+ render()
+ if(state==='new')edit()
+ if(state==='replace'||state==='delete')document.querySelectorAll('#list button')[state==='delete'?3:2].click()
+}
+$('scene').onchange=scene
+if(new URLSearchParams(location.search).get('theme')==='dark')$('theme').click()
+if(['new','replace','delete','empty','forbidden','locked'].includes(location.hash.slice(1)))$('scene').value=location.hash.slice(1)
+scene()
+</script></html>
