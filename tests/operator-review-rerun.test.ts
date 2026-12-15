@@ -4,6 +4,7 @@ import { createEnforceServerApp } from "./helpers/enforce-app.ts";
 import type { AppConfig } from "../apps/server/src/config.ts";
 import { mergeRunnerContextReusePayload, runnerContextReuseEnabled } from "../apps/server/src/context-reuse.ts";
 import { payloadWithSubstrateReview } from "../apps/server/src/runner-route.ts";
+import { SubstrateReviewDispatcher } from "../apps/server/src/runtime/substrate/review-dispatch.ts";
 import { rerunTask } from "../apps/server/src/http/task-rerun.ts";
 import { DOCKER_LIVE_QUESTION_KEY } from "../apps/server/src/review-question/public-task.ts";
 import { InMemoryStore, type CreateTaskInput } from "../apps/server/src/store.ts";
@@ -12,6 +13,70 @@ import type { DockerAgentRunner } from "../packages/runner/src/index.ts";
 import { MANUAL_REVIEW_RERUN_REASON } from "../packages/shared/src/index.ts";
 
 describe("operator review rerun API", () => {
+  it.each(["MR_FIX_PLAN_REVISED", "MR_FIX_PLAN_APPROVED_IMPLEMENTATION"] as const)(
+    "passes native admission after real console POST for %s without changing the approved source", async trigger => {
+      const store = new InMemoryStore();
+      const queue = createQueue();
+      const headSha = "a".repeat(40);
+      const details = { state: "opened", iid: 45, project_id: 123, source_project_id: 123, source_branch: "feature",
+        target_branch: "main", sha: headSha, diff_refs: { head_sha: headSha, base_sha: "b".repeat(40) } };
+      const getMergeRequest = vi.fn(async () => details);
+      const app = await createEnforceServerApp({ config: createConfig(), store, queue,
+        runner: createRunner() as unknown as DockerAgentRunner, gitlabClient: { getMergeRequest } });
+      try {
+        const projectId = 123, mergeRequestIid = 45, generation = 1;
+        const scope = { projectId, mergeRequestIid, headSha, generation };
+        await store.upsertMergeRequestLifecycle({ ...scope, status: "OPEN", generationStartedAt: new Date().toISOString(),
+          containerId: "", workspacePath: "" });
+        const plan = await store.createTask(createReviewInput({ trigger: "MR_FIX_PLAN", headSha }));
+        await store.updateTask(plan.id, { status: "COMPLETED" });
+        const planHash = "b".repeat(64);
+        const artifact = await store.createMergeRequestPlanArtifact({ ...scope, taskId: plan.id, planHash,
+          sourceBranch: "feature", targetBranch: "main", sourcePath: "/tmp/fake", sourceTokenHash: "token",
+          publicSourceUrl: "https://example.org/source", plannotatorUrl: "https://example.org/plan" });
+        const approvalActor = { gitlabUserId: 42, username: "approver" };
+        const artifactId = artifact.id, approvalNoteId = "445";
+        const approved = trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION";
+        const base = { providerPreResolved: { agent: "codex", method: "oauth", resolvedAt: "old" } };
+        const pinned = approved ? { ...base, approvedPlan: { artifactId, planHash, approvalNoteId } }
+          : mergeRunnerContextReusePayload({ ...base, mrFixPlan: { previousArtifactId: artifactId, previousPlanHash: planHash } },
+            runnerContextReuseEnabled("mr_fix_plan", { ...scope, source: "plan_artifact", taskId: plan.id, artifactId, planHash }));
+        const source = await store.createTask(createReviewInput({ trigger, headSha, payload: payloadWithSubstrateReview(pinned),
+          ...(approved ? { approvalActor } : { command: { kind: "plan" as const, action: "revise" as const, feedback: "adjust" } }) }));
+        await store.updateTask(source.id, { status: "FAILED" });
+        if (approved) await store.approveMergeRequestPlanArtifact({ artifactId, approvalActor, approvalNoteId, implementationTaskId: source.id });
+        const submit = () => app.inject({ method: "POST", url: `/api/tasks/${source.id}/rerun`, payload: { agent: "codex" } });
+        getMergeRequest.mockResolvedValueOnce({ ...details, source_branch: "changed" });
+        expect((await submit()).statusCode).toBe(409);
+        await store.updateTask(source.id, { payload: payloadWithSubstrateReview({ ...pinned, providerRequest: { provider: "copilot" } }) });
+        expect((await submit()).statusCode).toBe(409);
+        expect(queue.enqueue).not.toHaveBeenCalled();
+        await store.updateTask(source.id, { payload: payloadWithSubstrateReview(pinned) });
+        const response = await submit();
+        expect(response.statusCode, response.body).toBe(200);
+        const { taskId } = response.json<{ taskId: string }>();
+        const task = (await store.getTask(taskId))!;
+        expect(task.payload).toMatchObject({ providerPreResolved: { agent: "codex", method: "oauth", resolvedAt: expect.not.stringMatching(/^old$/) } });
+        expect(task.payload).not.toHaveProperty("providerRequest");
+        const dispatcher = new SubstrateReviewDispatcher({ project: source.project, modelProvider: "codex-native-oauth",
+          allowMrFixPlan: true, allowApprovedMrImplementation: true, receipts: { gitCandidate: vi.fn() }, gitlab: {},
+        } as unknown as ConstructorParameters<typeof SubstrateReviewDispatcher>[0]);
+        dispatcher.assertPlanPrerequisites(task, false);
+        expect(dispatcher.supports(task)).toBe(true);
+        if (approved) {
+          expect(task.approvalActor).toMatchObject(approvalActor);
+          expect(await store.getMergeRequestPlanArtifact(artifactId)).toMatchObject({ implementationTaskId: taskId, approvalActor, approvalNoteId });
+          expect((await submit()).json()).toMatchObject({ taskId });
+        } else {
+          await store.updateTask(taskId, { status: "COMPLETED" });
+          await store.createMergeRequestPlanArtifact({ ...artifact, id: "replacement", taskId, planHash: "c".repeat(64) });
+          expect((await submit()).statusCode).toBe(409);
+        }
+        expect(queue.enqueue).toHaveBeenCalledTimes(1);
+      } finally { await app.close(); }
+    },
+  );
+
   it.each([
     ["review", "MR_ASSIGNED_REVIEW"], ["rerun", "MR_ASSIGNED_REVIEW"], ["rerun", "SLASH_REVIEW"],
   ] as const)("pins live GitLab HEAD for %s of %s and refuses stale or unverified metadata", async (action, trigger) => {

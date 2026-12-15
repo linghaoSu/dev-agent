@@ -6,6 +6,7 @@ import { agentNames, reviewScopes } from "./slash-commands.ts";
 import { payloadWithoutProviderPreResolved, payloadWithoutProviderResolved } from "../provider-config.ts";
 import {
   buildRerunProviderRequest,
+  providerPreResolvedFromTask,
   deniedLaunchBody,
   explicitLaunchFromSourceTask,
   preflightLaunch,
@@ -110,6 +111,11 @@ const unverifiedHead = { statusCode: 409, body: { error: "无法确认当前合�
 async function nativeReviewHead(input: NativeReviewRerunDeps, agent: AgentName, lifecycleHead?: string) {
   const { project, mergeRequest } = input.sourceTask;
   if (!input.nativeReviewScope?.({ trigger: "SLASH_REVIEW", project, mergeRequest, agent, payload: {} })) return undefined;
+  return liveMrHead(input, lifecycleHead);
+}
+
+async function liveMrHead(input: NativeReviewRerunDeps, lifecycleHead?: string) {
+  const { project, mergeRequest } = input.sourceTask;
   if (!mergeRequest || !input.gitlabClient) return null;
   const mr = await input.gitlabClient.getMergeRequest(project.id, mergeRequest.iid).catch(() => undefined);
   const sha = mr?.diff_refs?.head_sha;
@@ -243,6 +249,53 @@ export async function rerunReviewTask(input: NativeReviewRerunDeps & {
   return { statusCode: 200, body: { status: "queued", taskId: reservation.task.id, deduped: false } };
 }
 
+function onlyCodex(value: unknown): boolean {
+  return isRecord(value) && value["agent"] === "codex" && Object.keys(value).length === 1;
+}
+
+function nativePlanOrWrite(task: Task): boolean {
+  return isPinnedSubstrateReview(task) && task.agent === "codex" && (
+    task.trigger === "MR_FIX_PLAN" || task.trigger === "MR_FIX_PLAN_REVISED" ||
+    task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" || task.trigger === "ISSUE_ASSIGNED_PLAN" ||
+    task.trigger === "ISSUE_PLAN_REVISED" || task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION" ||
+    task.trigger === "ISSUE_PLANNED_IMPLEMENTATION" || isNoPlanTask(task) || task.trigger === "CI_REBASE"
+  );
+}
+
+// Check before rerunGeneration: a stale plan must not reopen a closed lifecycle.
+async function checkNativeMrPlan(input: NativeReviewRerunDeps & { store: TaskStore }):
+  Promise<TaskRerunResult | { approved?: MergeRequestPlanArtifact }> {
+  const { sourceTask: task, store } = input;
+  if (!nativePlanOrWrite(task) || !task.trigger.startsWith("MR_FIX_PLAN")) return {};
+  const mr = task.mergeRequest;
+  const head = task.headSha;
+  const lifecycle = mr && await store.getMergeRequestLifecycle(task.project.id, mr.iid);
+  if (!mr || !head || lifecycle?.status !== "OPEN" || lifecycle.generation !== task.generation ||
+      lifecycle.headSha !== head || await liveMrHead(input, head) !== head) return unverifiedHead;
+  const latest = await store.getLatestMergeRequestPlanArtifact(task.project.id, mr.iid, head, task.generation);
+  const changed = { statusCode: 409, body: { error: "修复计划已变更或已批准，请查看当前计划后再操作" } };
+  if (task.trigger === "MR_FIX_PLAN") return latest ? changed : {};
+  if (!latest || latest.sourceBranch !== mr.sourceBranch || latest.targetBranch !== mr.targetBranch) return changed;
+  if (task.trigger === "MR_FIX_PLAN_REVISED") {
+    const revision = isRecord(task.payload) && task.payload["mrFixPlan"];
+    return latest.approvalStatus === "PENDING" && isRecord(revision) &&
+      revision["previousArtifactId"] === latest.id && revision["previousPlanHash"] === latest.planHash ? {} : changed;
+  }
+  const pin = approvedPlanRerunPayload(task);
+  if (latest.approvalStatus !== "APPROVED" || !latest.approvedAt || !pin?.approvalNoteId ||
+      pin.artifactId !== latest.id || pin.planHash !== latest.planHash || pin.approvalNoteId !== latest.approvalNoteId ||
+      !task.approvalActor?.gitlabUserId || task.approvalActor.gitlabUserId !== latest.approvalActor?.gitlabUserId) return changed;
+  if (latest.implementationTaskId !== task.id) {
+    return { statusCode: 409, body: {
+      error: `请从当前批准计划绑定的实施任务 ${latest.implementationTaskId ?? ""} 重跑`, taskId: latest.implementationTaskId,
+    } };
+  }
+  if (task.status !== "FAILED" && task.status !== "CANCELLED") {
+    return { statusCode: 409, body: { error: "只能重跑失败或已取消的实施任务" } };
+  }
+  return { approved: latest };
+}
+
 export async function rerunTask(input: NativeReviewRerunDeps & {
   /** 模块触发类型能否重跑（控制台钩子的 rerunnable，1.3 H6b-2）；返回 undefined 时由下面的内核排除表判断。 */
   moduleRerunnable: (trigger: TriggerType) => boolean | undefined;
@@ -281,6 +334,8 @@ export async function rerunTask(input: NativeReviewRerunDeps & {
     });
   }
 
+  const mrPlan = await checkNativeMrPlan(input);
+  if ("statusCode" in mrPlan) return mrPlan;
   const generation = await rerunGeneration(sourceTask, store, gitlabClient);
   if (generation === "closed") {
     return { statusCode: 409, body: { error: "Merge request lifecycle is closed" } };
@@ -371,12 +426,23 @@ export async function rerunTask(input: NativeReviewRerunDeps & {
   if (!preflight.admit) {
     return { statusCode: 409, body: deniedLaunchBody(preflight) };
   }
+  const payload = isRecord(createInput.payload)
+    ? { ...createInput.payload, ...buildRerunProviderRequest(sourceTask, explicit), ...preflight.payload }
+    : createInput.payload;
+  if (nativePlanOrWrite(sourceTask)) {
+    // Keep the locked CLI at the launch gate. An agent-only echo isn't a provider override.
+    const fresh = providerPreResolvedFromTask({ payload: preflight.payload });
+    const prior = isRecord(sourceTask.payload) ? sourceTask.payload["providerRequest"] : undefined;
+    if (createInput.agent !== "codex" || fresh?.agent !== "codex" || fresh.method !== "oauth" || fresh.denied ||
+        (prior !== undefined && !onlyCodex(prior)) || !isRecord(payload) || !onlyCodex(payload["providerRequest"])) {
+      return { statusCode: 409, body: { error: "原生计划与实施重跑需要原 Codex 和有效的 OAuth 授权，不支持更换提供方" } };
+    }
+    delete payload["providerRequest"];
+  }
   const reservation = await store.tryCreateTask({
     ...createInput,
     ...(approvedPlan ? { dedupeSuffix: issueImplementationRetryDedupeSuffix(approvedPlan.artifactId, sourceTask.id) } : {}),
-    payload: isRecord(createInput.payload)
-      ? { ...createInput.payload, ...buildRerunProviderRequest(sourceTask, explicit), ...preflight.payload }
-      : createInput.payload,
+    payload,
     triggerActor: input.actor,
     approvalActor: noPlan ? input.actor : sourceTask.approvalActor,
   });
@@ -385,6 +451,19 @@ export async function rerunTask(input: NativeReviewRerunDeps & {
       statusCode: 409,
       body: { error: "Merge request plan or write task already active", taskId: reservation.task.id },
     };
+  }
+  if (mrPlan.approved && reservation.created) {
+    const artifact = mrPlan.approved;
+    const retry = await store.retryMergeRequestPlanArtifactImplementation({
+      artifactId: artifact.id, implementationTaskId: reservation.task.id,
+      expectedPrevious: { taskId: sourceTask.id, updatedAt: artifact.updatedAt },
+      expectedHeadSha: artifact.headSha, expectedGeneration: artifact.generation,
+      approvedByUsername: artifact.approvedByUsername, approvalNoteId: artifact.approvalNoteId!,
+    });
+    if (retry?.implementationTaskId !== reservation.task.id) {
+      await supersedeRejectedRerun(reservation.task.id, store, "MR implementation binding changed");
+      return { statusCode: 409, body: { error: "实施任务绑定已变更，请刷新当前计划" } };
+    }
   }
   if (approvedPlan && approvedPlanArtifact) {
     const retry = await store.retryIssuePlanArtifactImplementation({

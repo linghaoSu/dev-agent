@@ -4448,6 +4448,8 @@ export class PrismaTaskStore implements TaskStore {
         });
         if (
           latest?.id !== current.id ||
+          (input.expectedPrevious && (current.implementationTaskId !== input.expectedPrevious.taskId ||
+            current.updatedAt.toISOString() !== input.expectedPrevious.updatedAt)) ||
           current.approvalStatus !== "APPROVED" ||
           (input.expectedHeadSha !== undefined && input.expectedHeadSha !== current.headSha) ||
           (input.expectedGeneration !== undefined && input.expectedGeneration !== current.generation)
