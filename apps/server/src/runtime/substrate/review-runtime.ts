@@ -286,6 +286,7 @@ export async function loadSubstrateRuntime(input: {
   issuer?: string;
   /** Internal wiring only. Requires the matching, verified deployment pins. */
   projectEnvironmentRevision?: (projectId: number) => Promise<string | undefined>;
+  retryReviewStore?: ReviewStoreConsumer["retry"];
   hoverProtocol?: NativeHoverProtocol;
   goHoverNetwork?: GoHoverNetwork;
   db: PrismaClient;
@@ -356,7 +357,7 @@ export async function loadSubstrateRuntime(input: {
         ...reviewActorPlan(control, atespace, review, input.gitlabBaseUrl, reaper.parkPredecessor,
           review === primary ? async () => (await readSubstrateDeploymentConfig(input.configFile)).review?.inFlightCodex : undefined,
           review === primary && review.playwright?.preparedVueStore && viewHover && viewPrewarmReceipts && input.hoverProtocol && input.store
-            ? { receipts: viewPrewarmReceipts, cache: cacheStore,
+            ? { receipts: viewPrewarmReceipts, cache: cacheStore, retry: input.retryReviewStore,
               recipe: task => reviewStoreFor(task, review, viewHover, atespace, input.gitlabBaseUrl) } : undefined),
       }, additional);
     };

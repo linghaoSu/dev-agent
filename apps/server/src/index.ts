@@ -29,7 +29,7 @@ import { startProcessTaskReclaim } from "./reconciliation.ts";
 import { buildReconcileSteps, workerCredentialHooks } from "./startup-steps.ts";
 import { startStoredStateRetentionSweep } from "./retention.ts";
 import { createRateLimiter } from "./gitlab-rate-limit.ts";
-import { createModuleOutputFilter, interruptModuleBackfills, moduleLifecycleHooks, modulePrivateReviewQuestions, moduleNativeHoverProtocol, moduleRetentionRules, moduleReviewContext, moduleReviewLifecycleHooks, moduleReviewViewHoverDiffStore, moduleTaskHandlers, profileWorkerDeps, startModuleSchedulers, startModuleStartupCleanup } from "./modules/index.ts";
+import { createModuleOutputFilter, interruptModuleBackfills, moduleLifecycleHooks, modulePrivateReviewQuestions, moduleNativeHoverProtocol, moduleRetryReviewStore, moduleRetentionRules, moduleReviewContext, moduleReviewLifecycleHooks, moduleReviewViewHoverDiffStore, moduleTaskHandlers, profileWorkerDeps, startModuleSchedulers, startModuleStartupCleanup } from "./modules/index.ts";
 import { createTaskHandlerRegistry } from "./task-handlers.ts";
 import { sweepProxyTokenDirs } from "./proxy-token-file.ts";
 import { parseEncryptionKey } from "./token-cipher.ts";
@@ -176,6 +176,8 @@ const substrateRuntime = substrateActorCleanupConfigFile
     issuer: config.substrateActorJwtIssuer,
     projectEnvironmentRevision: projectEnvironment.revision,
     hoverProtocol: moduleNativeHoverProtocol,
+    retryReviewStore: (task, refs, predecessor, signal): Promise<void> =>
+      moduleRetryReviewStore({ config, store }, modulePorts.tasks, task, refs, predecessor, signal),
     ...(goHoverNetwork ? { goHoverNetwork } : {}),
     onCleanupError: runId => deferredLogger.warn({ runId }, "Substrate Actor cleanup remains pending"),
   })) : undefined;

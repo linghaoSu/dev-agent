@@ -83,6 +83,7 @@ export function parseSubstrateViewPrewarmInput(value: unknown, repositoryOrigin:
 export interface NativeViewHoverPort {
   readonly language?: "ts" | "go" | "vue" | "mixed";
   supportsTargets?(targets: readonly NativeHoverTarget[]): boolean;
+  runReviewStorePrewarm?: NativeViewHoverPort["runPrewarm"];
   runPrewarm?(context: import("./task-handler.ts").TaskExecutionContext,
     input: { baseSha: string; startSha: string; budgetMs: number }): Promise<SubstrateViewPrewarmResult>;
   supports(task: import("@ci-agent/shared").Task): boolean;

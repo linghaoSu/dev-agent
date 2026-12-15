@@ -140,6 +140,7 @@ export async function ensureReviewViewHoverTask(input: EnsureReviewViewHoverTask
  * task proper; nested under the review in the console.
  */
 export interface ReviewViewHoverPrewarmPayload {
+  reviewStoreOnly?: true;
   reviewTaskId: string;
   baseSha: string;
   startSha: string;
@@ -153,16 +154,17 @@ export function reviewViewHoverPrewarmOf(payload: unknown): ReviewViewHoverPrewa
   if (!isRecord(prewarm) || typeof reviewTaskId !== "string" || !reviewTaskId) return undefined;
   const { baseSha, startSha } = prewarm;
   if (typeof baseSha !== "string" || !baseSha) return undefined;
-  return { reviewTaskId, baseSha, startSha: typeof startSha === "string" && startSha ? startSha : baseSha };
+  return { reviewTaskId, baseSha, ...(prewarm.reviewStoreOnly === true ? { reviewStoreOnly: true as const } : {}), startSha: typeof startSha === "string" && startSha ? startSha : baseSha };
 }
 
 /**
- * review-view-design §18.8.5: prewarm once per review head while the task
- * record is retained, including after it has finished.
+ * review-view-design §18.8.5: ordinary hover warms once per head while the
+ * task is retained. A browser-only retry is keyed by its last predecessor.
  */
 export async function createReviewViewHoverPrewarmTask(input: {
   /** 建任务与建任务日志经任务入队端口（M7b）。 */
   tasks: ReviewViewTasks;
+  retryStoreAfter?: string;
   review: Pick<Task, "id" | "project" | "mergeRequest" | "agent" | "headSha" | "generation" | "triggerActor">;
   baseSha: string;
   startSha: string;
@@ -174,16 +176,18 @@ export async function createReviewViewHoverPrewarmTask(input: {
     project: review.project,
     mergeRequest: review.mergeRequest,
     agent: review.agent,
-    payload: { [REVIEW_VIEW_HOVER_PAYLOAD_KEY]: { reviewTaskId: review.id, prewarm: { baseSha: input.baseSha, startSha: input.startSha } } },
+    payload: { [REVIEW_VIEW_HOVER_PAYLOAD_KEY]: { reviewTaskId: review.id, prewarm: {
+      baseSha: input.baseSha, startSha: input.startSha, ...(input.retryStoreAfter ? { reviewStoreOnly: true } : {}),
+    } } },
     headSha: review.headSha,
     lastReviewedSha: review.headSha,
     ...(typeof review.generation === "number" ? { generation: review.generation } : {}),
-    dedupeSuffix: "prewarm",
+    dedupeSuffix: input.retryStoreAfter ? `review-store-after:${input.retryStoreAfter}` : "prewarm",
     dedupeAcrossStatuses: true,
     ...(review.triggerActor ? { triggerActor: review.triggerActor } : {}),
   });
   if (!created.created) return undefined;
-  await tasks.addLog(created.task.id, `Dependency pre-warm for the hover types of review ${review.id}`).catch(() => undefined);
+  await tasks.addLog(created.task.id, input.retryStoreAfter ? `补充浏览器评审依赖缓存（评审 ${review.id}）` : `Dependency pre-warm for the hover types of review ${review.id}`).catch(() => undefined);
   return created.task;
 }
 

@@ -112,12 +112,23 @@ export function reviewViewHoverLaneHandler(deps: ReviewViewHoverLaneDeps): LaneT
   async function runPrewarm(
     ctx: TaskExecutionContext,
     prewarmTask: Task,
-    prewarmPayload: { baseSha: string; startSha: string },
+    prewarmPayload: { baseSha: string; startSha: string; reviewStoreOnly?: true },
     prewarmExtra: Pick<ReviewViewHoverDeps, "signal" | "run">,
   ): Promise<TaskSettlement> {
     try {
       const native = deps.nativeViewHover;
       const hover = reviewViewHoverConfig(config);
+      if (prewarmPayload.reviewStoreOnly) {
+        if (!hover || !native?.runReviewStorePrewarm || !native.supports(prewarmTask)) {
+          return { status: "FAILED", reason: "未配置原生浏览器评审依赖预热" };
+        }
+        await ctx.markExecuting();
+        const { baseSha, startSha } = prewarmPayload;
+        const result = await native.runReviewStorePrewarm(ctx, { baseSha, startSha, budgetMs: Math.min(300_000, hover.installTimeoutMs) });
+        if (ctx.signal.aborted) return { endedElsewhere: true };
+        return { status: "COMPLETED", log: result.cachePublished ? "浏览器评审依赖缓存已保存"
+          : result.vueFailure ? `浏览器评审依赖缓存未发布（${result.vueFailure}）` : "未确认浏览器评审依赖缓存已发布" };
+      }
       if (native?.supports(prewarmTask)) {
         if (!native.language || native.language === "ts") {
           return { status: "COMPLETED", log: "使用镜像内置 TypeScript，无需预热项目依赖" };

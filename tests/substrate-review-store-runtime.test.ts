@@ -45,8 +45,9 @@ it("joins the exact hover parent only, keeps the ordinary lane separate, and res
   const getTask = vi.fn(async () => task);
   const producer = vi.fn().mockResolvedValue({ status: "prewarmed", preparedRoots: 1, cachePublished: true });
   const ordinary = vi.fn().mockResolvedValue({ status: "prewarmed", preparedRoots: 2 });
-  const prepare = withReviewStore({ supports: () => true, run: vi.fn(), runPrewarm: ordinary },
-    { getTask }, build, () => producer).runPrewarm!;
+  const lane = withReviewStore({ supports: () => true, run: vi.fn(), runPrewarm: ordinary },
+    { getTask }, build, () => producer);
+  const prepare = lane.runPrewarm!;
   const signal = new AbortController();
   const ctx = { task: { ...task, trigger: "MR_REVIEW_VIEW_HOVER", payload: {
     reviewViewHover: { reviewTaskId: task.id } } }, signal: signal.signal } as unknown as Parameters<NonNullable<NativeViewHoverPort["runPrewarm"]>>[0];
@@ -63,9 +64,13 @@ it("joins the exact hover parent only, keeps the ordinary lane separate, and res
   await expect(prepare(ctx, input)).resolves.toEqual({ status: "partial", preparedRoots: 1,
     vueFailure: "base-lockfile", reviewStoreFailure: "head-timeout" });
   expect(ordinary).toHaveBeenCalledTimes(4);
+  await expect(lane.runReviewStorePrewarm!(ctx, input)).resolves.toMatchObject({ cachePublished: true });
+  getTask.mockResolvedValueOnce({ ...task, generation: 2 });
+  await expect(lane.runReviewStorePrewarm!(ctx, input)).resolves.toMatchObject({ preparedRoots: 0 });
+  expect(ordinary).toHaveBeenCalledTimes(4);
   signal.abort();
   await expect(prepare(ctx, input)).rejects.toThrow();
-  expect(producer).toHaveBeenCalledTimes(3);
+  expect(producer).toHaveBeenCalledTimes(4);
 });
 
 const claim = { runOwner: "review-1", baseSha: "b".repeat(40), startSha: "c".repeat(40) };

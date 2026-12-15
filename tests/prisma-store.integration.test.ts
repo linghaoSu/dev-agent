@@ -13,7 +13,10 @@ import { createProjectEnvironment } from "../apps/server/src/project-environment
 import { parseAgentTranscript } from "../packages/shared/src/agent-transcript.ts";
 import { loadConfig } from "../apps/server/src/config.ts";
 import { moduleTaskConsoleHooks } from "../apps/server/src/modules/index.ts";
-import { ensureReviewViewHoverTask } from "../apps/server/src/modules/review-view/hover-task.ts";
+import { moduleRetryReviewStore } from "../apps/server/src/modules/index.ts";
+import { waitForReviewStore } from "../apps/server/src/runtime/substrate/review-store-consumer.ts";
+import type { ReviewStoreRecipe } from "../apps/server/src/runtime/substrate/review-store-runtime.ts";
+import { createReviewViewHoverPrewarmTask, ensureReviewViewHoverTask } from "../apps/server/src/modules/review-view/hover-task.ts";
 import { taskEnqueuePort } from "../apps/server/src/module-ports.ts";
 import { fileReviewViewHoverDiffStore } from "../apps/server/src/modules/review-view/hover-diff-store.ts";
 import { postgresReviewViewHoverDiffStore } from "../apps/server/src/modules/review-view/hover-diff-postgres.ts";
@@ -4925,7 +4928,7 @@ describePrisma("Substrate early view dependency prewarm", () => {
     const source = await tasks.createTask({ project, mergeRequest, generation, agent: "codex", headSha,
       trigger: "MR_ASSIGNED_REVIEW", payload: {} });
     const task = await tasks.createTask({ project, mergeRequest, generation, agent: "codex", headSha,
-      trigger: "MR_REVIEW_VIEW_HOVER", payload: { reviewViewHover: { reviewTaskId: source.id, prewarm: { baseSha, startSha } } } });
+      trigger: "MR_REVIEW_VIEW_HOVER", dedupeSuffix: "prewarm", payload: { reviewViewHover: { reviewTaskId: source.id, prewarm: { baseSha, startSha } } } });
     await tasks.upsertMergeRequestLifecycle({ projectId: project.id, mergeRequestIid: mergeRequest.iid, generation,
       status: "OPEN", headSha, containerId: "", workspacePath: "" });
     await tasks.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00Z" });
@@ -5008,6 +5011,48 @@ describePrisma("Substrate early view dependency prewarm", () => {
     await expect(receipts.reviewStoreDigest(reviewClaim, input, randomUUID())).resolves.toBeUndefined();
     await expect(receipts.reviewStoreDigest(reviewClaim, { ...input, startSha: baseSha }, templateUid)).resolves.toBeUndefined();
     await expect(receipts.reviewStoreDigest({ ...reviewClaim, runOwner: "stale" }, input, templateUid)).resolves.toBeUndefined();
+    // A second review of the same head consumes the valid Tag. After expiry
+    // concurrent callers elect one browser-only retry, never another ordinary job.
+    const config = loadConfig({ RUNNER_IMAGE: "runner:latest", REVIEW_VIEW_HOVER_ENABLED: "true" });
+    await tasks.updateProjectSettings(project.id, { reviewViewMode: "on" }, 31);
+    const enqueue = vi.fn(async (_id: string) => {});
+    const port = taskEnqueuePort({ store: tasks, enqueue });
+    const retry = moduleRetryReviewStore.bind(undefined, { store: tasks, config }, port);
+    const recipe = { imageDigest: scope.imageDigest, preparerDigest: scope.preparerDigest, networkDigest: scope.networkDigest } as ReviewStoreRecipe;
+    const next = async () => {
+      const row = await tasks.createTask({ project, mergeRequest, generation, agent: "codex", headSha, dedupeSuffix: randomUUID(),
+        trigger: "SLASH_REVIEW", payload: { runnerSubstrateReview: true, substrateVisualVerification: "enabled" } });
+      await tasks.updateTask(row.id, { status: "RUNNING", runOwner: "current", runClaimUntil: "2100-01-01T00:00:00Z" });
+      return (await tasks.getTask(row.id))!;
+    };
+    const rerun = await next(), competitor = await next();
+    const owner = { runOwner: "current", taskId: rerun.id };
+    const consume = () => waitForReviewStore({ receipts, cache, retry, recipe: () => recipe }, recipe, rerun,
+      { ...owner, baseSha, startSha }, templateUid, new AbortController().signal);
+    await expect(consume()).resolves.toMatchObject({ uid: reviewTag.metadata.uid });
+    expect(enqueue).not.toHaveBeenCalled();
+    await db.substrateHoverCache.updateMany({ where: { key: hoverPreparedCacheKey(reviewScope) }, data: { expiresAt: new Date(0) } });
+    await expect(receipts.reviewStoreDigest(owner, input, templateUid)).resolves.toBeUndefined();
+    await expect(receipts.reviewStoreRetryAfter({ ...owner, runOwner: "lost" }, rerun)).resolves.toBeUndefined();
+    await expect(receipts.reviewStoreRetryAfter(owner, competitor)).resolves.toBeUndefined();
+    await expect(receipts.reviewStoreRetryAfter(owner, { ...rerun, generation: 2 })).resolves.toBeUndefined();
+    await expect(receipts.reviewStoreRetryAfter(owner, rerun)).resolves.toBe(task.id);
+    await Promise.all([consume(), consume()]);
+    expect(enqueue).toHaveBeenCalledOnce();
+    const retryId = enqueue.mock.calls[0]![0];
+    expect(await tasks.getTask(retryId)).toMatchObject({ status: "PENDING", payload: { reviewViewHover: {
+      reviewTaskId: rerun.id, prewarm: { baseSha, startSha, reviewStoreOnly: true } } } });
+    const other = { ...owner, taskId: competitor.id };
+    await expect(receipts.reviewStoreRetryAfter(other, competitor)).resolves.toBeUndefined();
+    await tasks.updateTask(retryId, { status: "RUNNING", runOwner: "preparing", runClaimUntil: "2100-01-01T00:00:00Z" });
+    await expect(receipts.reviewStoreRetryAfter(other, competitor)).resolves.toBeUndefined();
+    await expect(receipts.reviewStorePending(owner, input)).resolves.toBe("starting");
+    await expect(receipts.reviewStorePending(other, input)).resolves.toBeUndefined();
+    await tasks.updateTask(retryId, { status: "COMPLETED" }); // no dedicated receipt
+    await expect(receipts.reviewStoreRetryAfter(owner, rerun)).resolves.toBeUndefined();
+    await expect(receipts.reviewStoreRetryAfter(other, competitor)).resolves.toBe(retryId);
+    await expect(createReviewViewHoverPrewarmTask({ tasks: port, review: rerun, baseSha, startSha })).resolves.toBeUndefined();
+
     const { view } = await tasks.createReviewView({ projectId: project.id, mergeRequestIid: mergeRequest.iid, generation,
       headSha, baseSha, startSha, reviewTaskId: source.id, status: "GENERATING" });
     const diff = { headSha, baseSha, startSha, files: [], truncated: false };
@@ -5033,7 +5078,7 @@ describePrisma("Substrate early view dependency prewarm", () => {
     await tasks.upsertMergeRequestLifecycle({ projectId: project.id, mergeRequestIid: mergeRequest.iid, generation,
       status: "OPEN", headSha: "d".repeat(40), containerId: "", workspacePath: "" });
     await expect(receipts.read(reclaimed, saved.runId)).resolves.toBeUndefined();
-  });
+  }, 15_000);
 });
 
 describePrisma("native dependency cache borrowers", () => {
