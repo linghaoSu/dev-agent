@@ -196,7 +196,7 @@ export async function renderMissingPlannotatorSession(
   if (!artifactId || !isPlannotatorRootRequest(request, artifactId)) {
     return reply.code(404).send({ error: "Local Plannotator session not found" });
   }
-  return renderPlanArchiveReply(reply, store, config, artifactId, "Plannotator session is no longer active.");
+  return renderPlanArchiveReply(reply, store, config, artifactId, { localAnnotationUnavailable: true });
 }
 
 export function isPlannotatorRootRequest(request: FastifyRequest, artifactId: string): boolean {

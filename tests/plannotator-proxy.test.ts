@@ -1,6 +1,9 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { createEnforceServerApp } from "./helpers/enforce-app.ts";
 import type { AppConfig } from "../apps/server/src/config.ts";
@@ -937,7 +940,7 @@ describe("local Plannotator proxy", () => {
 
       expect(response.statusCode).toBe(200);
       expect(response.body).toContain("CI Agent Plan Archive");
-      expect(response.body).toContain("Plannotator session is no longer active.");
+      expect(response.body).toContain("Interactive annotation is unavailable.");
       expect(startAnnotation).toHaveBeenCalledWith({
         artifactId: oldArtifact.id,
         executable: "plannotator",
@@ -1018,7 +1021,7 @@ describe("local Plannotator proxy", () => {
 
       expect(response.statusCode).toBe(200);
       expect(response.body).toContain("CI Agent Plan Archive");
-      expect(response.body).toContain("Plannotator session is no longer active.");
+      expect(response.body).toContain("Interactive annotation is unavailable.");
       expect(getSession).toHaveBeenCalledWith(oldArtifact.id);
       expect(stop).toHaveBeenCalledWith(oldArtifact.id);
       expect(startAnnotation).not.toHaveBeenCalled();
@@ -1027,7 +1030,7 @@ describe("local Plannotator proxy", () => {
     }
   });
 
-  it("falls back to the durable plan archive when the local session is gone", async () => {
+  it.each([false, true])("shows the archive without looping back when local annotation is unavailable (missing executable %s)", async (missingExecutable) => {
     const store = new InMemoryStore();
     const task = await store.createTask({
       trigger: "ISSUE_ASSIGNED_PLAN",
@@ -1036,36 +1039,57 @@ describe("local Plannotator proxy", () => {
       agent: "codex",
       payload: { object_kind: "issue" },
     });
+    const dir = await mkdtemp(join(tmpdir(), "plan-archive-fallback-"));
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    const sourcePath = join(dir, "source.md");
+    await writeFile(sourcePath, "# Saved implementation plan");
     const artifact = await store.createIssuePlanArtifact({
       id: "artifact-archive",
       taskId: task.id,
       projectId: 123,
       issueIid: 7,
       planHash: "plan-sha",
-      sourcePath: "/tmp/missing-plan.md",
+      sourcePath,
       sourceTokenHash: "source-token-hash",
       publicSourceUrl: "https://ci-agent.example/web/plans/artifact-archive/source.md?token=raw-token",
-      plannotatorUrl: "https://ci-agent.example/web/plannotator/artifact-archive/",
-      plannotatorJson: { mode: "local-proxy" },
+      plannotatorUrl: missingExecutable
+        ? "https://ci-agent.example/web/plans/artifact-archive/source.md?token=raw-token"
+        : "https://ci-agent.example/web/plannotator/artifact-archive",
+      plannotatorJson: missingExecutable ? { fallback: true } : { mode: "local-proxy" },
     });
+    const startAnnotation = vi.fn().mockRejectedValue(new Error("spawn plannotator ENOENT"));
     const app = await createEnforceServerApp({
-      config: createConfig(),
+      config: missingExecutable ? { ...createConfig(), plannotatorExecutable: "plannotator" } : createConfig(),
       store,
       queue: createQueue(),
       runner: {} as DockerAgentRunner,
       plannotatorProxy: {
         getSession: () => undefined,
+        startAnnotation,
       } as unknown as LocalPlannotatorProxy,
     });
 
     try {
       const page = await app.inject({ method: "GET", url: `/web/plannotator/${artifact.id}` });
       const api = await app.inject({ method: "GET", url: `/web/plannotator/${artifact.id}/api/plan` });
+      const archive = await app.inject({ method: "GET", url: `/web/plans/${artifact.id}` });
 
       expect(page.statusCode).toBe(200);
       expect(page.body).toContain("CI Agent Plan Archive");
-      expect(page.body).toContain("Plannotator session is no longer active.");
+      expect(page.body).toContain("Interactive annotation is unavailable.");
+      expect(page.body).toContain("<dt>Review</dt><dd>Unavailable</dd>");
+      expect(page.body).not.toContain(`/web/plannotator/${artifact.id}`);
+      expect(page.body).not.toContain("ENOENT");
+      expect(page.body).not.toContain("raw-token");
+      expect(page.body).toContain("<h1>Saved implementation plan</h1>");
       expect(page.body).toContain(`/web/plans/${artifact.id}/actions`);
+      expect(archive.body).toContain(`/web/plannotator/${artifact.id}`);
+      expect(archive.body).not.toContain("Interactive annotation is unavailable.");
+      if (missingExecutable) {
+        expect(startAnnotation).toHaveBeenCalledWith(expect.objectContaining({ artifactId: artifact.id, executable: "plannotator" }));
+      } else {
+        expect(startAnnotation).not.toHaveBeenCalled();
+      }
       expect(api.statusCode).toBe(404);
     } finally {
       await app.close();
