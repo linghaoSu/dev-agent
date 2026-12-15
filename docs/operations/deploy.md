@@ -28,7 +28,7 @@ psql -X -v ON_ERROR_STOP=1 -c 'BEGIN READ ONLY' -c "SET LOCAL statement_timeout 
 Each task counts once. Interpret the categories before estimating coverage.
 
 - `substrate_actor` joins the task and run IDs to a non-session Actor UID.
-  `substrate_run` has only a review run ID or a view or scan receipt.
+  `substrate_run` has only a review run ID, a receipt or a prewarm ledger.
   Neither proves a model response. Auxiliary indexing and independent
   terminal sessions do not determine the parent task's route.
 - `docker_retained` identifies a Docker execution intent bound to this task.

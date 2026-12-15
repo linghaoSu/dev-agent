@@ -26,7 +26,7 @@ WITH recent AS NOT MATERIALIZED (
   SELECT "taskId", "runId" FROM "SubstrateDependencyScanReceipt"
 ), native AS (
   SELECT b.task, bool_or(a."actorUid" IS NOT NULL) AS actor
-  FROM bindings b
+  FROM bindings b JOIN recent r ON r.id = b.task
   LEFT JOIN "SubstrateActorRun" a ON a."taskId" = b.task AND a."runId" = b.run AND a."sessionId" IS NULL
   GROUP BY b.task
 ), evidence AS (
