@@ -85,6 +85,11 @@ export interface GitLabMergeRequestContextRequest {
 }
 
 export interface GitLabMergeRequestContextClient {
+  listMergeRequestContextPages?(projectId: number | string, iid: number): Promise<{
+    notes: GitLabMergeRequestNoteLike[];
+    discussions: GitLabMergeRequestDiscussionLike[];
+    pagesTruncated: boolean;
+  }>;
   getMergeRequest(projectId: number | string, mergeRequestIid: number): Promise<GitLabMergeRequestDetailsLike>;
   listMergeRequestNotes(projectId: number | string, mergeRequestIid: number): Promise<GitLabMergeRequestNoteLike[]>;
   listMergeRequestDiscussions(
@@ -260,10 +265,12 @@ export class GitLabContextProvider implements GitLabContextProviderLike {
     if (!this.client.getMergeRequest || !this.client.listMergeRequestNotes || !this.client.listMergeRequestDiscussions) {
       throw new Error("GitLab merge request context APIs are unavailable");
     }
-    const [mergeRequest, notes, discussions] = await Promise.all([
+    const [mergeRequest, { notes, discussions, pagesTruncated }] = await Promise.all([
       this.client.getMergeRequest(input.projectId, input.mergeRequestIid),
-      this.client.listMergeRequestNotes(input.projectId, input.mergeRequestIid),
-      this.client.listMergeRequestDiscussions(input.projectId, input.mergeRequestIid),
+      this.client.listMergeRequestContextPages?.(input.projectId, input.mergeRequestIid) ?? Promise.all([
+        this.client.listMergeRequestNotes(input.projectId, input.mergeRequestIid),
+        this.client.listMergeRequestDiscussions(input.projectId, input.mergeRequestIid),
+      ]).then(([notes, discussions]) => ({ notes, discussions, pagesTruncated: false })),
     ]);
     const contextFetchedAt = this.now().toISOString();
     const inspectedDescription = inspectIntegrationDescription(mergeRequest.description, this.integrationParamPrefixes);
@@ -309,7 +316,8 @@ export class GitLabContextProvider implements GitLabContextProviderLike {
       maxItems: input.maxItems,
       maxBytes: input.maxBytes,
       includedBytes,
-      truncated: omittedItemCount > 0,
+      truncated: pagesTruncated || omittedItemCount > 0,
+      ...(pagesTruncated ? { pagesTruncated } : {}),
       omittedItemCount,
       latestIncludedNoteId: latestIncluded?.id,
       latestIncludedDiscussionId: latestIncludedDiscussion,

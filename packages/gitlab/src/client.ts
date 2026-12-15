@@ -1103,6 +1103,20 @@ export class GitLabClient {
     return JSON.parse(await readBodyUpTo(response, 512 * 1024)) as Promise<GitLabMergeRequestNote[]>;
   }
 
+  /** Keep recent replies even when their original discussion falls outside the page budget. */
+  async listMergeRequestContextPages(projectId: number | string, iid: number) {
+    const base = mergeRequestPath(projectId, iid);
+    const [notes, discussions] = await Promise.all([
+      this.requestPagesUpTo<GitLabMergeRequestNote>(
+        base + "/notes?per_page=100&sort=desc&order_by=created_at", 10, "truncate", true,
+      ),
+      this.requestPagesUpTo<GitLabMergeRequestDiscussion>(
+        base + "/discussions?per_page=100", 10, "truncate", true,
+      ),
+    ]);
+    return { notes: notes.items, discussions: discussions.items, pagesTruncated: notes.truncated || discussions.truncated };
+  }
+
   async listMergeRequestNotes(projectId: number | string, mergeRequestIid: number): Promise<GitLabMergeRequestNote[]> {
     const response = await this.request(
       `/projects/${encodeURIComponent(String(projectId))}/merge_requests/${mergeRequestIid}/notes?per_page=100&sort=asc&order_by=created_at`,
@@ -1642,6 +1656,7 @@ export class GitLabClient {
     path: string,
     maxPages: number,
     onLimit: "throw" | "truncate",
+    fixedResource = false,
   ): Promise<{ items: T[]; truncated: boolean }> {
     const items: T[] = [];
     let next: string | undefined = `${this.apiBase}${path}`;
@@ -1659,6 +1674,17 @@ export class GitLabClient {
       }
       items.push(...page);
       next = nextLinkUrl(response.headers.get("link"));
+      if (fixedResource) {
+        // Only copy the next page number. Never switch projects or change the requested order.
+        const url = new URL(this.apiBase + path);
+        const link = next ? new URL(next, url) : undefined;
+        const pageNumber = link?.searchParams.get("page") || response.headers.get("x-next-page");
+        if (!next && !pageNumber) break;
+        if ((link && (link.origin !== url.origin || link.pathname !== url.pathname)) ||
+            Number(pageNumber) !== pages + 1) return { items, truncated: true };
+        url.searchParams.set("page", String(pages + 1));
+        next = url.href;
+      }
       if (next && !this.isSameApiOrigin(next)) {
         throw new Error("GitLab pagination Link pointed outside the configured API origin");
       }

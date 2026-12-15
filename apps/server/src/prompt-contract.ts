@@ -584,7 +584,8 @@ export function renderMergeRequestContext(task: Task, snapshot?: MergeRequestCon
     `Context snapshot: ${snapshot.contextSnapshotId}`,
     `Context fetched at: ${snapshot.contextFetchedAt}`,
     `Included MR discussion groups: ${snapshot.discussions.length}`,
-    snapshot.truncated ? `Context truncated: omitted ${snapshot.omittedItemCount} relevant comment(s).` : "Context truncated: no.",
+    snapshot.pagesTruncated ? `Context truncated: unread GitLab pages, plus ${snapshot.omittedItemCount} known omitted comment(s).`
+      : snapshot.truncated ? `Context truncated: omitted ${snapshot.omittedItemCount} relevant comment(s).` : "Context truncated: no.",
     snapshot.mergeRequest.webUrl ? `Merge Request URL: ${snapshot.mergeRequest.webUrl}` : undefined,
     ...discussionLines,
   ].filter((line) => line !== undefined).join("\n");
