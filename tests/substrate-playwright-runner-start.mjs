@@ -9,6 +9,8 @@ import { chmodSync, chownSync, mkdirSync, readFileSync, writeFileSync } from "no
 import { createServer } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 
+const restored = process.argv[3] === "restored";
+if (restored) await (await import("./substrate-playwright-offline.mjs")).prepareStore();
 const issue = process.argv[2] === "issue-recording";
 const start = JSON.parse(readFileSync(`/tmp/manager-start/${process.argv[2]}.json`, "utf8"));
 assert.equal(start.implementation, issue ? true : undefined);
@@ -87,6 +89,15 @@ try {
   assert.equal(receipt.implementation, start.implementation);
   assert.equal((await put(start)).status, 200);
   assert.equal((await put({ ...start, implementation: !issue })).status, 409);
+  if (restored) {
+    let page;
+    for (let i = 0; i < 200 && !page; i++) {
+      page = await fetch("http://127.0.0.1:4173/", { signal: AbortSignal.timeout(1000) }).catch(() => undefined);
+      if (!page) await delay(100);
+    }
+    assert.equal(await page?.text(), "offline-installed");
+    console.log("Restored dependency served a real loopback page before any model command");
+  }
   console.log(process.argv[2], "Runner rejected unknown field, waited for browser, started once and rejected mode change");
 } finally {
   peer.close();
