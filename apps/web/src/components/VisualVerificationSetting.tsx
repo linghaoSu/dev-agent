@@ -87,6 +87,6 @@ function VisualEditor({ scope, onUnauthorized }: Props) {
     <p>默认关闭。群组和项目可以覆盖系统设置。</p></div>{content}</section>
     : <GroupEditor field="visual-verification" dirty={Boolean(draft)} busy={state.saving} onSelect={() => edit(undefined)}
         rows={[{ label: title, value: unknown ? UNKNOWN_EFFECTIVE : value.effective.enabled ? "开启" : "关闭", source }]}>
-        {content}
+        <section className="settings-section">{content}</section>
       </GroupEditor>;
 }

@@ -849,15 +849,6 @@ try {
       throw new Error("Timing fallback repeated or missing");
     selectedMode().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     await waitFor(() => !selectedMode() && document.activeElement === timing, "Timing focus not restored");
-    reviewRow("评审讨论自动 resolve").click();
-    await waitFor(() => selectedMode(), "Missing auto-resolve editor");
-    checkInherited(reviewRow("评审讨论自动 resolve"));
-    review().querySelector("[data-mode=off]").click();
-    await waitFor(() => review().textContent.includes("你没有修改这一层设置的权限"), "Denied write was not reported");
-    if (selectedMode()?.dataset.mode !== "inherit") throw new Error("Denied setting changed");
-    const resolve = reviewRow("评审讨论自动 resolve");
-    resolve.click();
-    await waitFor(() => !selectedMode() && document.activeElement === resolve, "Closing the review header lost focus");
     const visual = reviewRow("浏览器视觉验证");
     visual.click();
     const setting = () => review().querySelector('[data-testid="visual-setting"]');
@@ -868,6 +859,12 @@ try {
     allMr().click();
     await waitFor(() => setting().querySelectorAll("textarea:disabled").length === 2, "MR conditions not scoped to MR");
     if (setting().querySelectorAll("textarea")[3].disabled) throw new Error("Issue labels locked by all MR");
+    const fields = [...setting().querySelectorAll("textarea")].map(field => field.getBoundingClientRect());
+    const columns = setting().clientWidth > 630 ? 2 : 1;
+    if (fields.length !== 4 || new Set(fields.map(field => field.left)).size !== columns ||
+        new Set(fields.map(field => field.top)).size !== fields.length / columns ||
+        fields[0].left < visual.getBoundingClientRect().left + 12 || setting().scrollWidth > setting().clientWidth + 1)
+      throw new Error("Visual verification rules lost their inset or responsive layout");
     if (!fromBookmark) setting().scrollIntoView({block:"center"});
     await captureThemes("review-visual");
     setting().querySelector(".primary-button").click();
@@ -881,6 +878,16 @@ try {
     setting().querySelector('[data-mode="inherit"]').click();
     await waitFor(() => visualWrites.at(-1)?.mode === null && !allMr().checked && visual.textContent.includes("sample/moved"), "Rules did not reset on inherit");
     visual.click();
+    await waitFor(() => !setting() && document.activeElement === visual, "Closing visual settings lost focus");
+    reviewRow("评审讨论自动 resolve").click();
+    await waitFor(() => selectedMode(), "Missing auto-resolve editor");
+    checkInherited(reviewRow("评审讨论自动 resolve"));
+    review().querySelector("[data-mode=off]").click();
+    await waitFor(() => review().textContent.includes("你没有修改这一层设置的权限"), "Denied write was not reported");
+    if (selectedMode()?.dataset.mode !== "inherit") throw new Error("Denied setting changed");
+    const resolve = reviewRow("评审讨论自动 resolve");
+    resolve.click();
+    await waitFor(() => !selectedMode() && document.activeElement === resolve, "Closing the review header lost focus");
     if (!fromBookmark) {
       const previous = panel();
       document.querySelector('.pp-page a[href="/projects/manage"]').click();
