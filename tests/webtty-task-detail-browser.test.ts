@@ -480,7 +480,7 @@ const checkLayout = String.raw`
     for (const generation of [9, 10]) {
       actions().find(b => b.textContent === "重新连接").click();
       await waitFor(() => dockerResizeConfirmed() &&
-        fixture.querySelector(".xterm-rows").textContent.includes("ready-" + generation), "reconnect the signed-in terminal");
+        mount().querySelector(".xterm-rows").textContent.includes("ready-" + generation), "reconnect the signed-in terminal " + generation);
       if (fixture.querySelector(".terminal-toolbar button, .terminal-turn-preview") || fixture.textContent.includes("MR /ask")) {
         throw Error("Legacy server controls leaked into the terminal");
       }
@@ -637,6 +637,10 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
           const { sequence, cols, rows } = packet;
           socket.send(JSON.stringify({ type: "resized", sequence, cols, rows }));
           acknowledgedConnections.add(connection);
+          if (connection >= 9) {
+            // Paint after fitting at a known column, independent of the previous TUI cursor.
+            socket.send(JSON.stringify({ type: "data", data: "\x1b[1;1H\x1b[2Kready-" + connection }));
+          }
           if (connection === 4) {
             nativeGeometry.push({ cols, rows });
             // Reproduce a TUI querying the cursor after a resize. xterm answers
@@ -652,7 +656,7 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
         ...(connection >= 9 ? { confirmCompletedTurn: true } : {}),
       }));
       if (connection === 3 && !request.url?.includes("terminalResize")) { replaySocket = socket; return; }
-      if (connection >= 9) { socket.send(JSON.stringify({ type: "data", data: "ready-" + connection })); return; }
+      if (connection >= 9) return;
       const past = Array.from({ length: 60 }, (_, index) => `previous ${index}\r\n`).join("");
       socket.send(JSON.stringify({ type: "data", data: past + "\x1b[40;100Hfixture prompt> " }));
     });
