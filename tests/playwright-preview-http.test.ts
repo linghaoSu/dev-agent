@@ -108,6 +108,20 @@ describe("task-bound read-only Playwright preview", () => {
     expect((await get(image)).rawPayload).toEqual(jpeg);
     expect(access).toHaveBeenLastCalledWith(viewer, project.id, 20);
     expect((await get(`/api/tasks/${review.id}/playwright-preview.jpg`)).statusCode).toBe(404);
+    for (const trigger of ["MR_ASSIGNED_REVIEW", "MR_UPDATED_REVIEW", "SLASH_REVIEW"] as const) {
+      const mr = await store.createTask({ trigger, project, agent: "codex",
+        mergeRequest: { iid: 2, sourceBranch: "topic", targetBranch: "main" },
+        payload: { runnerSubstrateReview: true, substrateVisualVerification: "enabled",
+          substrateVisualVerificationTrigger: "all", providerResolved: { actual: "custom", gateway: "codex-native-oauth",
+            model: "fixture", credentialId: "synthetic" } } });
+      await store.updateTask(mr.id, lease);
+      const path = `/api/tasks/${mr.id}/playwright-preview.jpg`;
+      expect((await get(path)).rawPayload).toEqual(jpeg);
+      expect(access).toHaveBeenLastCalledWith(viewer, project.id, 20);
+      access.mockResolvedValue(false);
+      expect((await get(path)).statusCode).toBe(404);
+      access.mockResolvedValue(true);
+    }
     expect((await app.inject({ url: image })).statusCode).toBe(401);
     expect((await app.inject({ url: image, headers: { cookie, origin: "https://outside.example" } })).statusCode).toBe(403);
     access.mockResolvedValue(false);

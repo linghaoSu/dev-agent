@@ -671,12 +671,21 @@ export class SubstrateReviewReceipts {
     });
   }
 
-  async browserPreviewBinding(runId: string, actor: SubstrateActorIdentity): Promise<NativePreviewBinding | undefined> {
+  async browserPreviewBinding(runId: string, actor: SubstrateActorIdentity, previewReviews = false): Promise<NativePreviewBinding | undefined> {
     const [binding] = await this.db.$queryRaw<NativePreviewBinding[]>(Prisma.sql`
       SELECT task.id AS "taskId", COALESCE(task.generation, 1) AS generation, task."runOwner",
         receipt."targetSha", receipt."managerKey", run.state = 'running' AS running
       ${matchingReceipt(actor, runId)}
-        AND task.trigger = 'ISSUE_PLAN_APPROVED_IMPLEMENTATION' AND task.agent = 'codex'
+        AND NOT task."privateReviewQuestion" AND task.agent = 'codex'
+        AND (task.trigger = 'ISSUE_PLAN_APPROVED_IMPLEMENTATION' OR (
+          ${previewReviews} AND ${activityScope} AND task."mergeRequestIid" IS NOT NULL AND task."issueIid" IS NULL
+          AND task."payloadJson"->>'substrateVisualVerification' = 'enabled'
+          AND task."payloadJson"->>'substrateVisualVerificationTrigger' IN ('all', 'promptKeywords', 'mrKeywords', 'mrLabels', 'issueLabels')
+          AND task."payloadJson"#>>'{providerResolved,actual}' = 'custom'
+          AND task."payloadJson"#>>'{providerResolved,gateway}' = 'codex-native-oauth'
+          AND task."payloadJson"#>>'{providerResolved,model}' <> ''
+          AND task."payloadJson"#>>'{providerResolved,credentialId}' <> ''
+        ))
         AND task."payloadJson"->'runnerSubstrateReview' = 'true'::jsonb
         AND receipt.input->'browserArtifactsVersion' = '1'::jsonb
         AND receipt."managerKey" IS NOT NULL AND receipt.result IS NULL AND receipt."gitCandidate" IS NULL

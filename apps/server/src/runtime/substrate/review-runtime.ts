@@ -422,6 +422,8 @@ export async function loadSubstrateRuntime(input: {
     reaper.watchSeals();
     return {
       dispatcher,
+      previewReviews: review?.model.provider === "codex-native-oauth" && review.playwright !== undefined &&
+        new URL(review.playwright.previewOrigin).origin === "http://127.0.0.1:4173",
       privateQuestion: review && privateExecute && input.issuer
         ? { project: review.project, issuer: input.issuer, execute: privateExecute } : undefined,
       workers: readPool && input.store

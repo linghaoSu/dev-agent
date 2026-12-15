@@ -69,6 +69,12 @@ try {
   await chown(ready, 1000, 1000);
   await chmod(ready, 0o640);
   assert(acceptsBrowserPreview(input));
+  const review = { ...input, outputKind: undefined, supportsLiveReviewActivity: true };
+  assert(acceptsBrowserPreview(review));
+  assert(!acceptsBrowserPreview({ ...review, workspaceKind: "project-reference" }));
+  assert(!acceptsBrowserPreview({ ...review, browserArtifactsVersion: undefined }));
+  assert(!acceptsBrowserPreview({ ...review, outputKind: "public-answer" }));
+  assert.equal(startBrowserPreviewHandoff(runPath, key.privateKey, review, null, controller.signal, dirs), undefined);
   for (const outputKind of [undefined, "issue-plan", "direct-issue-implementation", "approved-mr-implementation"]) {
     assert.equal(startBrowserPreviewHandoff(runPath, key.privateKey, { ...input, outputKind }, nonce, controller.signal, dirs), undefined);
   }
