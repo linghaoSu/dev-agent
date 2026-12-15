@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useEffect, useRef, useState } from "react";
 import type { DiffFile } from "@ci-agent/shared";
 import { ApiError } from "../../api.ts";
 import { Icon } from "./icons.tsx";
@@ -20,6 +20,9 @@ export function PrivateReviewQuestions({ viewId, revision, open, items, onRemove
   const launcher = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDialogElement>(null);
   const opened = useRef(false);
+  const history = useRef<HTMLDivElement>(null);
+  const following = useRef(true);
+  const [preview, setPreview] = useState<PrivateImage | null>(null);
   const [text, setText] = useState("");
   const [questions, setQuestions] = useState<Awaited<ReturnType<typeof listPrivateQuestions>>["questions"]>([]);
   const [canAskReview, setCanAskReview] = useState(false);
@@ -87,6 +90,12 @@ export function PrivateReviewQuestions({ viewId, revision, open, items, onRemove
     return () => { controller.abort(); window.clearTimeout(timer); };
   }, [open, viewId, submitted, refresh]);
 
+  useLayoutEffect(() => {
+    const log = history.current;
+    if (!log) { following.current = true; return; }
+    if (following.current) log.scrollTop = log.scrollHeight;
+  }, [open, questions, submitted]);
+
   const focusReply = (id: string) => {
     setReplyId(id);
     requestAnimationFrame(() => panel.current?.querySelector("textarea")?.focus());
@@ -144,10 +153,12 @@ export function PrivateReviewQuestions({ viewId, revision, open, items, onRemove
       const { id } = attempt.current;
       if (reply && active && !await interrupt(reply.id)) return;
       const next = await postPrivateQuestion(viewId, items, question, id, { replyToQuestionId: reply?.id, revision: selection, images });
+      following.current = true;
       setSubmitted(next);
       if (attempt.current?.id === id) {
         setText("");
         attempt.current = null;
+        setPreview(null);
         setImages([]);
         setReplyId(canAskReview || reply ? next : null);
       }
@@ -162,7 +173,7 @@ export function PrivateReviewQuestions({ viewId, revision, open, items, onRemove
   if (!open) return (
     <button className="rv-btn rv-primary rv-chat-launcher" aria-haspopup="dialog" data-left={left}
       type="button" ref={launcher} onClick={onOpen}>
-      <Icon name="lock" />询问 Agent{items.length > 0 && <span aria-live="polite">{items.length}</span>}
+      <Icon name="finding" />询问 Agent{items.length > 0 && <span aria-live="polite">{items.length}</span>}
     </button>
   );
 
@@ -175,7 +186,10 @@ export function PrivateReviewQuestions({ viewId, revision, open, items, onRemove
         }
       }}>
         <div className="rv-dialog-head">
-          <h2><Icon name="lock" />询问 Agent</h2>
+          <div className="rv-chat-heading">
+            <Icon name="finding" />
+            <div><h2>询问 Agent</h2><small>本次审查 · {active ? "正在回答" : "私聊"}</small></div>
+          </div>
           <button className="rv-btn" onClick={() => setLeft(!left)} type="button">
             {left ? "移至右侧" : "移至左侧"}
           </button>
@@ -183,26 +197,29 @@ export function PrivateReviewQuestions({ viewId, revision, open, items, onRemove
             <span aria-hidden="true">−</span>
           </button>
         </div>
-        <div className="rv-dialog-body">
+        <div className="rv-dialog-body" role="log" aria-label="私聊记录" ref={history}
+          onScroll={event => {
+            const log = event.currentTarget;
+            following.current = log.scrollHeight - log.scrollTop - log.clientHeight < 24;
+          }}>
           {!selection && !loadError &&
             <p>在差异中选择代码行，再点击「添加到对话」。</p>}
           {loadError === "retrying" && <p role="status">暂时无法读取私有提问，正在重试。</p>}
           {loadError === "stopped" && <p role="status">无法读取私有提问。关闭后重新打开可重试。</p>}
-          {submitted && !questions.some(({ id }) => id === submitted) && <p role="status">等待处理</p>}
-          {questions.length > 0 && <h3>提问记录</h3>}
-          {questions.map(question => (
+          {!questions.length && selection && !loadError && !submitted &&
+            <div className="rv-chat-empty"><Icon name="finding" /><h3>想了解这次变更的哪一部分？</h3>
+              <p>在差异中拖选代码，点击「添加到对话」即可引用。</p></div>}
+          {[...questions].reverse().map(question => (
             <section className="rv-discussion" key={question.id}>
-              <div className="rv-discussion-head">
+              <div className="rv-chat-mine">
+                <strong>{question.replyToQuestionId ? "我的追问" : "我的问题"}</strong>
+                <p>{question.question}</p>
                 <code>{question.scope === "review" ? "本次审查" : question.selections?.map(({ fileId, anchor, startColumn, endColumn }) =>
                   questionAnchorLabel(files.get(fileId), fileId, anchor) + (startColumn ? " · 列 " + startColumn + "–" + endColumn : "")
                 ).join("、") ?? questionAnchorLabel(files.get(question.fileId), question.fileId, question.anchor)}</code>
-                <span className="rv-question-status" data-status={question.status}>{labels[question.status]}</span>
-              </div>
-              <div className="rv-discussion-body">
-                <strong>{question.replyToQuestionId ? "我的追问" : "我的问题"}</strong>
-                <p>{question.question}</p>
                 {Boolean(question.attachmentCount) && <small>附图 {question.attachmentCount} 张 · 仅本轮可用</small>}
               </div>
+              <span className="rv-question-status" data-status={question.status}>{labels[question.status]}</span>
               {question.answer && <div className="rv-discussion-body">
                 <strong>Agent 回答</strong>
                 <p>{question.answer}</p>
@@ -213,6 +230,7 @@ export function PrivateReviewQuestions({ viewId, revision, open, items, onRemove
               </button>}
             </section>
           ))}
+          {submitted && !questions.some(({ id }) => id === submitted) && <p role="status">等待处理</p>}
         </div>
           {selection && <form className="rv-composer" onSubmit={event => { event.preventDefault(); void send(); }}>
             <div className="rv-composer-anchor">
@@ -228,10 +246,20 @@ export function PrivateReviewQuestions({ viewId, revision, open, items, onRemove
               </div>)}
               {!items.length && !replyId && <span>本次审查</span>}
               {images.length > 0 && <div className="rv-private-images">{images.map((image, index) =>
-                <button type="button" key={index} disabled={busy} className="rv-btn" aria-label={"移除图片 " + (index + 1)}
-                  onClick={() => setImages(images.filter((_, i) => i !== index))}>
-                  <img alt="" width={40} height={36} src={"data:" + image.mimeType + ";base64," + image.data} />×
-                </button>)}</div>}
+                <span key={index}>
+                  <button type="button" className="rv-btn" aria-label={"预览图片 " + (index + 1)}
+                    onClick={() => setPreview(preview === image ? null : image)}>
+                    <img alt="" width={50} height={36} src={"data:" + image.mimeType + ";base64," + image.data} />
+                  </button>
+                  <button type="button" disabled={busy} className="rv-icon-btn" aria-label={"移除图片 " + (index + 1)}
+                    onClick={() => {
+                      if (preview === image) setPreview(null);
+                      setImages(images.filter((_, i) => i !== index));
+                    }}>×</button>
+                </span>)}</div>}
+              {preview && <button type="button" className="rv-chat-preview" onClick={() => setPreview(null)} aria-label="收起图片预览">
+                <img alt="所选配图" src={"data:" + preview.mimeType + ";base64," + preview.data} />
+              </button>}
               <code className="rv-question-sha">HEAD {selection.headSha}</code>
             </div>
             {unavailable && <p role="status">此审查版本已不可提问。草稿保留在这里。</p>}
@@ -255,12 +283,13 @@ export function PrivateReviewQuestions({ viewId, revision, open, items, onRemove
             {error && <p className="rv-composer-error" role="alert">{error}</p>}
             <div className="rv-composer-footer">
               <div className="rv-composer-buttons">
-                <span>{active ? "引导会先停止当前回答" : reply ? "仅自己可见 · 继续对话" : "仅自己可见 · 独立提问"}</span>
+                <span>{active ? "引导会先停止当前回答" : reply ? "继续对话" : "独立提问"}</span>
                 {active && <button className="rv-btn" type="button" disabled={busy} onClick={() => void stop()}>停止</button>}
-                <button className="rv-btn rv-primary" disabled={unavailable || waiting || busy || tooLong || !question} type="submit">{active ? "引导" : "发送"}</button>
+                <button className="rv-btn rv-primary" aria-label={active ? "引导" : "发送"} title={active ? "停止并发送引导" : "发送"} disabled={unavailable || waiting || busy || tooLong || !question} type="submit"><Icon name="arrow" /></button>
               </div>
             </div>
           </form>}
+        <footer className="rv-chat-privacy"><Icon name="lock" />仅你可见 · 不发布到 GitLab</footer>
     </dialog>
   );
 }

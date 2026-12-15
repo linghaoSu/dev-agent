@@ -143,7 +143,7 @@ if (location.pathname === "/reviews/signed-out") {
   const fullHead = dialog.querySelector(".rv-question-sha").textContent;
   const body = dialog.querySelector(".rv-dialog-body");
   const head = dialog.querySelector(".rv-dialog-head");
-  const card = body.querySelector(".rv-discussion");
+  const card = body.querySelector(".rv-discussion:last-of-type");
   const page = document.documentElement;
   const savedTheme = page.dataset.theme;
   const surfaces = new Set();
@@ -153,6 +153,9 @@ if (location.pathname === "/reviews/signed-out") {
     const form = submit.form.getBoundingClientRect();
     const buttonRect = submit.getBoundingClientRect();
     const record = card.getBoundingClientRect();
+    const mine = card.querySelector(".rv-chat-mine").getBoundingClientRect();
+    if (Math.abs(mine.right - record.right) > 1 || mine.width > record.width * .91 || !dialog.querySelector(".rv-chat-privacy"))
+      throw new Error("Private chat lost message alignment or visibility notice");
     const answer = card.querySelector(".rv-discussion-body:last-child p").getBoundingClientRect();
     if (form.right - buttonRect.right < 10 || form.bottom - buttonRect.bottom < 8 ||
         answer.left - record.left < 12 || record.bottom - answer.bottom < 10 ||
@@ -167,7 +170,7 @@ if (location.pathname === "/reviews/signed-out") {
         dialog.scrollWidth > dialog.clientWidth || dialog.getBoundingClientRect().bottom > innerHeight) {
       throw new Error("Private question overflow: " + theme);
     }
-    body.scrollTop = 0;
+    body.scrollTop = body.scrollHeight;
     if (${Boolean(process.env.CONSOLE_VISUAL_ARTIFACTS)}) {
       await document.fonts.ready;
       const captured = await fetch("/private-dialog-" + theme);
@@ -203,6 +206,9 @@ if (location.pathname === "/reviews/signed-out") {
   transfer.items.add(new File([image], "draft.png", { type: "image/png" }));
   nativeInput().dispatchEvent(new ClipboardEvent("paste", { bubbles: true, clipboardData: transfer }));
   await wait(() => document.querySelector(".rv-private-images img")?.naturalWidth === 1, "image preview missing");
+  document.querySelector('[aria-label="预览图片 1"]').click();
+  await wait(() => document.querySelector(".rv-chat-preview img")?.naturalWidth === 1, "no full preview");
+  document.querySelector(".rv-chat-preview").click();
   const askNative = async text => {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(nativeInput(), text);
     nativeInput().dispatchEvent(new Event("input", { bubbles: true }));
