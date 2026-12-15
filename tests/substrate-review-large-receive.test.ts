@@ -4,6 +4,8 @@ import { createReadStream, openAsBlob } from "node:fs";
 import { appendFile, mkdir, mkdtemp, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough, Readable } from "node:stream";
+import { streamLargeReviewCheckoutPack } from "../apps/server/src/runtime/substrate/review-checkout-pack.ts";
 import { promisify } from "node:util";
 import { expect, it, vi } from "vitest";
 // @ts-expect-error Native checkout is a plain ESM container entry point.
@@ -40,7 +42,7 @@ it("accepts a 72 MiB stream only with an explicit large budget and matching dige
     const digest = hash.digest("hex");
     const blob = await openAsBlob(file);
     expect(blob.size).toBeGreaterThan(64 * 1024 ** 2);
-    const signal = AbortSignal.timeout(60_000);
+    const signal = AbortSignal.timeout(110_000);
     let i = 0;
     const fixture = async (sha?: string) => {
       const cwd = join(root, "checkout-" + ++i);
@@ -57,8 +59,37 @@ it("accepts a 72 MiB stream only with an explicit large budget and matching dige
     const invalid = await fixture("0".repeat(64));
     await expect(importLargeReviewPack(input, invalid, signal)).rejects.toThrow("Checkout digest mismatch");
     expect(await readdir(invalid)).toEqual([".git"]);
-    const cwd = await fixture(digest);
+    const cwd = join(root, "receiver");
+    const scratch = join(root, "private");
+    await mkdir(cwd);
+    await mkdir(scratch, { mode: 0o700 });
+    await exec("git", ["init", "--template=", "--object-format=sha1"], { cwd });
+    const project = { id: 35, pathWithNamespace: "fixture/tools" };
+    const task = { id: input.runId, project, agent: "codex", trigger: "MR_UPDATED_REVIEW", status: "RUNNING",
+      mergeRequest: { iid: 9, sourceBranch: "feature", targetBranch: "main" }, headSha: targetSha,
+      payload: { runnerSubstrateReview: true } } as const;
+    const binding = { project, taskId: task.id, runId: task.id, mergeRequestIid: 9, sourceProjectId: 35,
+      targetProjectId: 35, headSha: targetSha, baseSha };
+    const transfer = new PassThrough({ highWaterMark: 64 * 1024 });
+    const current = vi.fn(async () => true);
+    let sent: Promise<void> | undefined;
+    fetch.mockImplementationOnce(() => new Promise<Response>((resolve, reject) => {
+      sent = streamLargeReviewCheckoutPack(task, binding, { async prepareVerifiedViewEvidence() {
+        const workspacePath = join(scratch, "active", "bare");
+        await git("clone", "--bare", "--no-local", root, workspacePath);
+        return { workspacePath, release: () => rm(workspacePath, { recursive: true, force: true }) };
+      } }, signal, scratch, current, meta => {
+        resolve(new Response(Readable.toWeb(transfer, { strategy: { highWaterMark: 1 } }) as ReadableStream<Uint8Array>, { headers: {
+          "content-type": "application/octet-stream", "content-length": String(meta.size), "x-checkout-sha256": meta.sha256,
+        } }));
+        return transfer;
+      });
+      void sent.catch(reject);
+    }));
     await importLargeReviewPack(input, cwd, signal);
+    await sent;
+    expect(current).toHaveBeenCalledTimes(2);
+    expect(await readdir(scratch)).toEqual([]);
     await exec("git", ["checkout", "--detach", targetSha], { cwd });
     for (const path of (await readdir(cwd)).filter(path => path !== ".git")) {
       expect((await stat(join(cwd, path))).size).toBe(24 * 1024 ** 2);
