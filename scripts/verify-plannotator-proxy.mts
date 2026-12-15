@@ -120,7 +120,10 @@ try {
   const api = path => page.waitForResponse(r => new URL(r.url()).pathname === prefix + "/api/" + path);
   const [read, html] = await Promise.all([api("plan"), page.goto(root)]);
   assert.equal(html.status(), 200);
-  const bytes = (await html.body()).length;
+  // Chromium evicts the 20 MiB embedded editor from the inspector's body cache.
+  // Navigation timing counts the decoded response bytes actually received.
+  const bytes = await page.evaluate(() => performance.getEntriesByType("navigation")[0].decodedBodySize);
+  assert.equal(bytes, Number(html.headers()["content-length"]));
   assert.ok(bytes > 16 * 1024 * 1024 && bytes < 32 * 1024 * 1024);
   assert.equal(read.status(), 200);
   assert.equal(read.request().headers()["x-ci-agent-plan-actor"], actorUid);
