@@ -290,7 +290,7 @@ function position(){
  if(!best){popup.hidden=true;return}
  popup.style.left=best[0]+'px';popup.style.top=best[1]+'px';activeRange=hit;
 }
-function reposition(){cancelAnimationFrame(queued);queued=requestAnimationFrame(position)}
+function reposition(){if(!queued)queued=requestAnimationFrame(()=>{queued=0;position()})}
 document.addEventListener('selectionchange',reposition);
 document.addEventListener('pointerdown',e=>{if(e.target===popup)return;dragging=true;suppressed='';popup.hidden=true});
 for(const name of ['pointerup','pointercancel','blur'])window.addEventListener(name,e=>{dragging=false;if(e.target!==popup)reposition()});

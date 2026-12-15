@@ -24,6 +24,17 @@ const interactions = String.raw`
   const expected = "ction refund(order: Order) {\n  const key = order.id\n  return client.refund(order, key)\n}";
   const popup = by('pick');
   const selection = getSelection();
+  const ready = async () => {
+    const until = performance.now() + 2000;
+    do {
+      await paint();
+      if (hit(popup)) return;
+    } while (performance.now() < until && !window.visualErrors.length);
+    throw Error("selection action unavailable " + JSON.stringify({
+      errors:window.visualErrors, hidden:popup.hidden, rect:popup.getBoundingClientRect(),
+      selected:selection.toString().length, scrollY, height:innerHeight
+    }));
+  };
   const exact = () => {
     check(selection.toString() === expected, 'exact characters including indentation');
     check(hit(popup), 'selection action must be clickable');
@@ -33,19 +44,20 @@ const interactions = String.raw`
     }
   };
   setup('selection');
-  await paint();
+  await ready();
   exact();
   popup.click();
   check(selection.toString() === expected && popup.hidden, 'preserve selection on pin');
   check(hit(by('bubble')) && by('count').textContent === '1','pin remains collapsed');
   setup('reverse');
-  await paint();
+  await ready();
   exact();
   popup.click();
   const source=by('source0').firstChild;
   const from=source.data.indexOf('orders.read');
+  by('source0').scrollIntoView({block:'center'});
   selection.setBaseAndExtent(source,from,source,from+11);
-  await paint();
+  await ready();
   check(hit(popup), 'second file action');
   popup.click();
   check(by('count').textContent === '2' && hit(by('bubble')), 'cross-file pins');
@@ -61,7 +73,7 @@ const interactions = String.raw`
   check(by('count').textContent === '1', 'remove a single reference');
   by('min').click();
   setup('selection');
-  await paint();
+  await ready();
   document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
   check(popup.hidden,'dismiss selection action');
   selection.removeAllRanges();
@@ -99,6 +111,7 @@ it.skipIf(!chrome || !process.env.CONSOLE_VISUAL_ARTIFACTS)("renders desktop Ope
           theme("${palette}");
           setup("${scene}");
           await new Promise(r => requestAnimationFrame(()=>requestAnimationFrame(r)));
+          ${scene === "selection" ? "await ready();" : ""}
           const frame = document.querySelector("${scene === "selection" ? "#pick" : scene === "pinned" ? "#bubble" : "#chat"}");
           const box=frame.getBoundingClientRect();
           if (!box.width || !box.height || box.left<0 || box.right>innerWidth || box.bottom>innerHeight) throw Error("frame clipping");
