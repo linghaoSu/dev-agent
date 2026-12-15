@@ -103,9 +103,9 @@ it("waits during a live first prewarm only and aborts with the review", async ()
     const abort = new AbortController();
     const consume = () => waitForReviewStore(consumer, build(task)!, task, claim, uid, abort.signal,
       async ms => { elapsed += ms; });
-    consumer.receipts.reviewStoreDigest.mockImplementation(async () => elapsed >= 130_000 ? "9".repeat(64) : undefined);
+    consumer.receipts.reviewStoreDigest.mockImplementation(async () => elapsed >= 308_000 ? "9".repeat(64) : undefined);
     await expect(consume()).resolves.toEqual(source);
-    expect(elapsed).toBeGreaterThanOrEqual(130_000);
+    expect(elapsed).toBeGreaterThanOrEqual(308_000);
     elapsed = 0;
     consumer.receipts.reviewStorePending.mockResolvedValueOnce(undefined);
     await expect(consume()).resolves.toBeUndefined();
@@ -113,7 +113,20 @@ it("waits during a live first prewarm only and aborts with the review", async ()
     elapsed = 0;
     consumer.receipts.reviewStoreDigest.mockResolvedValue(undefined);
     await expect(consume()).resolves.toBeUndefined();
-    expect(elapsed).toBeLessThanOrEqual(302_000);
+    expect(elapsed).toBe(365_000);
+    elapsed = 0;
+    consumer.receipts.reviewStoreDigest.mockImplementationOnce(async () => {
+      elapsed = 365_001;
+      return "9".repeat(64);
+    });
+    await expect(consume()).resolves.toBeUndefined();
+    expect(consumer.cache.get).toHaveBeenCalledTimes(1);
+    elapsed = 0;
+    consumer.receipts.reviewStoreDigest.mockImplementationOnce(async () => {
+      abort.abort();
+      return "9".repeat(64);
+    });
+    await expect(consume()).rejects.toThrow();
     abort.abort();
     await expect(consume()).rejects.toThrow();
   } finally { clock.mockRestore(); }

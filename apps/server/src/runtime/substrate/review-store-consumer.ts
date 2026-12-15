@@ -1,6 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { Task } from "@ci-agent/shared";
 import { hoverPreparedCacheKey, type SubstrateHoverPreparedCache } from "./hover-prepared-cache.ts";
+import { reviewStoreWaitMs } from "./review-store-budget.ts";
 import type { ReviewStoreRecipe } from "./review-store-runtime.ts";
 import type { SubstrateViewPrewarmReceipts } from "./view-prewarm-receipt.ts";
 
@@ -23,28 +24,45 @@ export async function waitForReviewStore({ receipts, cache }: ReviewStoreConsume
   const refs = { headSha: task.headSha, baseSha, startSha };
   const claim = { taskId: task.id, runOwner };
   const started = performance.now();
-  let finalRead = false;
-  for (;;) {
-    signal.throwIfAborted();
-    const dependencyDigest = await receipts.reviewStoreDigest(claim, refs, templateUid);
-    if (dependencyDigest) {
-      const { imageDigest, preparerDigest, networkDigest } = recipe;
-      const key = hoverPreparedCacheKey({ projectId: task.project.id, projectPath: task.project.pathWithNamespace,
-        language: "vue", ...refs, dependencyDigest, imageDigest, preparerDigest, networkDigest });
-      return cache.get(key, templateUid);
-    }
-    // Never wait for an unclaimed sibling on a saturated queue. Allow a short
-    // scheduling gap and extend only for this review's live, matching producer.
-    const elapsed = performance.now() - started;
-    if (finalRead || elapsed >= 300_000) return;
-    if (elapsed >= 3000) {
-      const pending = await receipts.reviewStorePending(claim, refs);
-      if (!pending || (pending === "starting" && elapsed >= 20_000)) {
-        // The Task can complete between the two reads.
-        finalRead = true;
-        continue;
+  const deadline = AbortSignal.timeout(reviewStoreWaitMs);
+  const stop = AbortSignal.any([signal, deadline]);
+  signal.throwIfAborted();
+  const expired = () => performance.now() - started >= reviewStoreWaitMs || deadline.aborted;
+  // A slow ledger read must not extend the review's wait past the deadline.
+  let end!: () => void;
+  const stopped = new Promise<undefined>(resolve => { end = () => resolve(undefined); });
+  stop.addEventListener("abort", end, { once: true });
+  try {
+    let finalRead = false;
+    for (;;) {
+      signal.throwIfAborted();
+      if (expired()) return;
+      const dependencyDigest = await Promise.race([receipts.reviewStoreDigest(claim, refs, templateUid), stopped]);
+      signal.throwIfAborted();
+      if (expired()) return;
+      if (dependencyDigest) {
+        const { imageDigest, preparerDigest, networkDigest } = recipe;
+        const key = hoverPreparedCacheKey({ projectId: task.project.id, projectPath: task.project.pathWithNamespace,
+          language: "vue", ...refs, dependencyDigest, imageDigest, preparerDigest, networkDigest });
+        const source = await Promise.race([cache.get(key, templateUid), stopped]);
+        signal.throwIfAborted();
+        return expired() ? undefined : source;
       }
+      if (finalRead) return;
+      // Never wait for an unclaimed sibling on a saturated queue.
+      const elapsed = performance.now() - started;
+      if (elapsed >= 3000) {
+        const pending = await Promise.race([receipts.reviewStorePending(claim, refs), stopped]);
+        if (!pending || (pending === "starting" && elapsed >= 20_000)) {
+          finalRead = true; // The Task can complete between the two reads.
+          continue;
+        }
+      }
+      const remaining = reviewStoreWaitMs - (performance.now() - started);
+      if (remaining <= 0) return;
+      await Promise.race([wait(Math.min(remaining, elapsed < 3000 ? 500 : 2000)), stopped]);
     }
-    await wait(elapsed < 3000 ? 500 : 2000);
+  } finally {
+    stop.removeEventListener("abort", end);
   }
 }
