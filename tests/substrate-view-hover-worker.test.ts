@@ -82,7 +82,7 @@ describe("native early hover preparation", () => {
 });
 
 
-it("publishes an authenticated Go dependency checkpoint through the ordinary prewarm handler", async () => {
+it.each([false, true])("publishes an authenticated checkpoint with reviewStoreOnly=%s and preserves the Actor cap", async reviewStoreOnly => {
   const store = new InMemoryStore();
   const project = { id: 18, pathWithNamespace: "sample/cache" };
   const mergeRequest = { iid: 2, sourceBranch: "topic", targetBranch: "main" };
@@ -97,8 +97,9 @@ it("publishes an authenticated Go dependency checkpoint through the ordinary pre
   const publish = vi.fn().mockResolvedValue({ atespace: "ci", uid: "tag", name: "tag", cacheKey: "cache" });
   const actors = { start: vi.fn() };
   const result = { status: "prewarmed" as const, preparedRoots: 1, dependencyDigest };
+  const stage = vi.fn().mockResolvedValue({ runId, headSha, baseSha, startSha });
   const dispatcher = new SubstrateViewHoverDispatcher({
-    project, language: "go", gitlabBaseUrl: "https://gitlab.example.test", actors,
+    project, reviewStoreOnly, language: reviewStoreOnly ? "vue" : "go", gitlabBaseUrl: "https://gitlab.example.test", actors,
     gitlab: {
       getProject: vi.fn().mockResolvedValue({ id: project.id, path_with_namespace: project.pathWithNamespace }),
       getMergeRequest: vi.fn().mockResolvedValue({ iid: mergeRequest.iid, project_id: project.id, source_project_id: project.id,
@@ -106,7 +107,7 @@ it("publishes an authenticated Go dependency checkpoint through the ordinary pre
     },
     receipts: { stage: vi.fn(), read: vi.fn() },
     prewarmReceipts: {
-      stage: vi.fn().mockResolvedValue({ runId, headSha, baseSha, startSha }),
+      stage,
       read: vi.fn().mockResolvedValue({ result }),
     },
     plan: vi.fn(), runs: { get: vi.fn().mockResolvedValue(prior) },
@@ -117,7 +118,14 @@ it("publishes an authenticated Go dependency checkpoint through the ordinary pre
   const handler = reviewViewHoverLaneHandler({ store, config, hoverDiffs: undefined, nativeViewHover: dispatcher });
   const ctx = { task, runOwner: "owner", signal: new AbortController().signal, markExecuting: vi.fn(), snapshotWorkspace: vi.fn() };
   const ports = { containers: { cancellable: () => ({ run: vi.fn(), kill: vi.fn() }) } } as unknown as ModulePorts;
-  expect(await handler.run(ctx, ports)).toEqual({ status: "COMPLETED", log: "Go 依赖缓存已保存（1 处）" });
+  const timer = vi.spyOn(AbortSignal, "timeout");
+  try {
+    expect(await handler.run(ctx, ports)).toEqual({ status: "COMPLETED",
+      log: (reviewStoreOnly ? "Vue" : "Go") + " 依赖缓存已保存（1 处）" });
+    expect(timer).toHaveBeenCalledWith(reviewStoreOnly ? 360_000 : 300_000);
+    expect(stage).toHaveBeenCalledWith({ taskId: task.id, runOwner: "owner" }, expect.objectContaining({ budgetMs: 300_000 }),
+      reviewStoreOnly ? "reviewVue" : undefined);
+  } finally { timer.mockRestore(); }
   expect(publish).toHaveBeenCalledWith(expect.objectContaining({ producer: prior, runOwner: ctx.runOwner, templateUid,
     scope: expect.objectContaining({ projectId: project.id, headSha, baseSha, startSha, dependencyDigest }) }), expect.any(AbortSignal));
   expect(actors.start).not.toHaveBeenCalled();

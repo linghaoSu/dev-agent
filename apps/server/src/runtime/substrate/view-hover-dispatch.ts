@@ -9,6 +9,7 @@ import type { SubstrateViewPrewarmReceipts } from "./view-prewarm-receipt.ts";
 import type { SubstrateHoverCachePublisher } from "./hover-cache-publisher.ts";
 import { hoverPreparedCacheKey, type SubstrateHoverPreparedCache } from "./hover-prepared-cache.ts";
 import type { HoverReceiptPartition, SubstrateViewHoverReceipts } from "./view-hover-receipt.ts";
+import { reviewStoreDeliveryMs } from "./review-store-budget.ts";
 
 const retryable = new Set([4, 8, 10, 14]);
 
@@ -52,7 +53,8 @@ export class SubstrateViewHoverDispatcher implements NativeViewHoverPort {
     if (!this.supports(task) || (language !== "go" && language !== "vue") || !prewarmReceipts || !task.mergeRequest || !task.headSha) {
       throw new Error("Prewarm task is outside native scope");
     }
-    const signal = AbortSignal.any([context.signal, AbortSignal.timeout(input.budgetMs)]);
+    const deliveryMs = this.deps.reviewStoreOnly ? reviewStoreDeliveryMs : 0;
+    const signal = AbortSignal.any([context.signal, AbortSignal.timeout(input.budgetMs + deliveryMs)]);
     const claim = { taskId: task.id, runOwner };
     const [mr, current] = await Promise.all([
       gitlab.getMergeRequest(project.id, task.mergeRequest.iid, signal), gitlab.getProject(project.id, signal),
@@ -66,6 +68,7 @@ export class SubstrateViewHoverDispatcher implements NativeViewHoverPort {
     }
     const pathname = project.pathWithNamespace.split("/").map(encodeURIComponent).join("/");
     const repositoryUrl = `${this.deps.gitlabBaseUrl.replace(/\/$/, "")}/${pathname}.git`;
+    signal.throwIfAborted();
     const staged = await prewarmReceipts.stage(claim, { ...input, language, repositoryUrl, headSha: task.headSha },
       this.deps.reviewStoreOnly ? "reviewVue" : this.deps.partition ? language : undefined);
     if (!staged) throw new Error("Prewarm claim or source review changed");
@@ -77,6 +80,7 @@ export class SubstrateViewHoverDispatcher implements NativeViewHoverPort {
       const latest = await prewarmReceipts.read(claim, runId);
       if (!latest) throw new Error("Prewarm claim or source review changed");
       const prior = await runs.get(runId);
+      signal.throwIfAborted();
       if (latest.result) {
         if (!latest.result.dependencyDigest || !preparedCache) return latest.result;
         if (!prior || prior.progress.state !== "running") throw new Error("Prepared cache producer is no longer active");
@@ -90,6 +94,7 @@ export class SubstrateViewHoverDispatcher implements NativeViewHoverPort {
             dependencyDigest, imageDigest, preparerDigest, networkDigest },
           verifyPreparedClaim: async () => (await prewarmReceipts.read(claim, runId))?.result?.dependencyDigest === dependencyDigest,
         }, signal);
+        signal.throwIfAborted();
         if (source) return { ...latest.result, cachePublished: true as const };
         await delay(1000, undefined, { signal });
         continue;
