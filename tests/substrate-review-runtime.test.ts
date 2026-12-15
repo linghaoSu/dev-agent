@@ -334,12 +334,12 @@ describe("Substrate review runtime composition", () => {
       { playwright: { ...secondary.playwright, previewOrigin: "https://other.invalid" } }]) {
       expect(() => parse(bad)).toThrow();
     }
-    for (const bad of [{ largeReviewScratch: "relative" }, { largeReviewScratch: "/" },
-      { checkoutSource: undefined, gitlabCredentialUri: primary.gitlabCredentialUri, largeReviewScratch: "/private" }]) {
+    for (const bad of [{ largeReviewScratch: "relative" }, { largeReviewScratch: "/" }, { largeReviewScratch: "/private" },
+      { checkoutSource: undefined, gitlabCredentialUri: primary.gitlabCredentialUri, largeReviewScratch: "/private/ci-agent-review-packs" }]) {
       expect(() => parse(bad)).toThrow();
     }
     const row = parse({});
-    const large = parse({ largeReviewScratch: "/private" });
+    const large = parse({ largeReviewScratch: "/private/ci-agent-review-packs" });
     const control = { getActorTemplate: vi.fn(async () => undefined),
       createActorTemplate: vi.fn(async (template: SubstrateActorTemplateSpec) => ({
         ...template, metadata: { ...template.metadata, uid: "85f6e8ef-c2a2-4cd2-b64b-460e809c5eaf", version: "1" },

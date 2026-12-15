@@ -5,7 +5,7 @@ import { appendFile, mkdir, mkdtemp, readdir, rm, stat } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Fastify from "fastify";
-import type { Task } from "@ci-agent/shared";
+import type { Task } from "../packages/shared/src/index.ts";
 import { registerReviewCheckoutIntake } from "../apps/server/src/runtime/substrate/review-checkout-intake.ts";
 import { promisify } from "node:util";
 import { expect, it, vi } from "vitest";
@@ -63,7 +63,7 @@ it("accepts a 72 MiB stream only with an explicit large budget and matching dige
     await expect(importLargeReviewPack(input, invalid, signal)).rejects.toThrow("Checkout digest mismatch");
     expect(await readdir(invalid)).toEqual([".git"]);
     const cwd = join(root, "receiver");
-    const scratch = join(root, "private");
+    const scratch = join(root, "ci-agent-review-packs");
     await mkdir(cwd);
     await mkdir(scratch, { mode: 0o700 });
     await exec("git", ["init", "--template=", "--object-format=sha1"], { cwd });
@@ -75,7 +75,7 @@ it("accepts a 72 MiB stream only with an explicit large budget and matching dige
     registerReviewCheckoutIntake(app, {
       gitlabOrigin: "https://git.example.test",
       projects: [{ ...project, allowUpdatedReview: true, largeReviewScratch: scratch, templateVersion: () => "large" }],
-      tasks: { getTask: async () => ({ ...task, runOwner: "worker" } as Task) },
+      tasks: { getTask: async (id) => ({ ...task, id, runOwner: "worker" } as Task) },
       receipts: { checkoutLease: async () => ({
         projectId: project.id, projectPath: project.pathWithNamespace, mergeRequestIid: 9, generation: 1,
         runOwner: "worker", targetBranch: "main", headSha: targetSha, baseSha, templateVersion: "large",
@@ -87,6 +87,10 @@ it("accepts a 72 MiB stream only with an explicit large budget and matching dige
       }) },
       verify: async () => ({ atespace: "fixture", name: "checkout", uid: "actor" }),
       workspace: { async prepareVerifiedViewEvidence() {
+        const other = await app.inject({ method: "GET", url: "/internal/substrate/runs/other/checkout.pack",
+          headers: { authorization: "Bearer fixture", "x-checkout-budget": "large" } });
+        expect(other.statusCode).toBe(429);
+        expect(other.headers["retry-after"]).toBe("10");
         const workspacePath = join(scratch, "active", "bare");
         await git("clone", "--bare", "--no-local", root, workspacePath);
         return { workspacePath, release: () => rm(workspacePath, { recursive: true, force: true }) };
@@ -97,6 +101,10 @@ it("accepts a 72 MiB stream only with an explicit large budget and matching dige
     const denied = await realFetch(origin + endpoint, { headers: { authorization: "Bearer fixture" } });
     expect(denied.status).toBe(404);
     expect(current).not.toHaveBeenCalled();
+    const busy = () => new Response(null, { status: 429, headers: { "retry-after": "10" } });
+    fetch.mockResolvedValueOnce(busy()).mockResolvedValueOnce(busy());
+    await expect(importLargeReviewPack(input, cwd, signal)).rejects.toThrow("Checkout pack unavailable");
+    expect(fetch).toHaveBeenCalledTimes(5);
     fetch.mockImplementationOnce(async (url, options) => {
       expect(url).toBe("https://fixture.example" + endpoint);
       const response = await realFetch(origin + endpoint, options);
@@ -104,7 +112,7 @@ it("accepts a 72 MiB stream only with an explicit large budget and matching dige
       return response;
     });
     await importLargeReviewPack(input, cwd, signal);
-    expect(current).toHaveBeenCalledTimes(2);
+    expect(current).toHaveBeenCalledTimes(3);
     expect(await readdir(scratch)).toEqual([]);
     await exec("git", ["checkout", "--detach", targetSha], { cwd });
     for (const path of (await readdir(cwd)).filter(path => path !== ".git")) {
@@ -113,7 +121,7 @@ it("accepts a 72 MiB stream only with an explicit large budget and matching dige
     expect(await readdir(cwd)).toHaveLength(13);
     vi.stubEnv("CI_AGENT_SESSION_ORIGIN", "https://session.example");
     await expect(importLargeReviewPack(input, cwd, signal)).rejects.toThrow("review-only");
-    expect(fetch).toHaveBeenCalledTimes(4);
+    expect(fetch).toHaveBeenCalledTimes(6);
   } finally {
     fetch.mockRestore();
     await app.close();

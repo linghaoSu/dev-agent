@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1133,9 +1133,11 @@ describePrisma("Substrate review intake receipts", () => {
       state: "opened", diff_refs: { head_sha: headSha, base_sha: baseSha } };
     const gitlab = { getProject: vi.fn(async () => ({ id: 17, path_with_namespace: project.pathWithNamespace })),
       getMergeRequest: vi.fn(async () => mr) };
+    const scratch = path.join(root, "ci-agent-review-packs");
+    if (large) await mkdir(scratch, { mode: 0o700 });
     let revoke = false;
     const workspace = { prepareVerifiedViewEvidence: vi.fn(async () => {
-      const workspacePath = path.join(root, large ? "active" : ".", "copy.git");
+      const workspacePath = path.join(large ? path.join(scratch, "active") : root, "copy.git");
       await git("clone", "--bare", "--no-local", root, workspacePath);
       if (revoke) await tasks.updateTask(runId, { runClaimUntil: "2000-01-01T00:00:00.000Z" });
       return { workspacePath, release: () => rm(workspacePath, { recursive: true, force: true }) };
@@ -1149,7 +1151,7 @@ describePrisma("Substrate review intake receipts", () => {
     const deployment = parseSubstrateDeploymentConfig({ address: "control.example.test:443", atespace: "ci",
       tokenFile: "/run/test/token", review: { ...route, project: { id: 10, pathWithNamespace: "sample/primary" },
         gitlabCredentialUri: "ate-secret://k8s.io/fixture/primary/read" },
-      additionalReviews: [{ ...route, checkoutSource: "review-pack-v1", allowUpdatedReview: updated, ...(large && { largeReviewScratch: root }) }] });
+      additionalReviews: [{ ...route, checkoutSource: "review-pack-v1", allowUpdatedReview: updated, ...(large && { largeReviewScratch: scratch }) }] });
     const secondary = deployment.additionalReviews![0]!;
     expect(packCheckoutProject("ci", deployment.review!)).toBeUndefined();
     const runtime = reviewActorPlan({ getActorTemplate: async () => undefined,
@@ -1254,7 +1256,7 @@ describePrisma("Substrate review intake receipts", () => {
         ...(large ? ["-e", "EXPECT_LARGE_DIGEST=" + sha256] : []),
         image, "--checkout-pack-v1", ...(large ? ["--large-review"] : []));
       expect(container.stdout).toContain("Verified bounded checkout " + headSha);
-      if (!updated) {
+      if (!updated && !large) {
         await writeFile(path.join(root, "fixture.json"), JSON.stringify({ runId: randomUUID(), actorUid: actor.uid,
           targetSha: headSha, baseSha, targetBranch: "main", repositoryUrl: "https://git.example.test/sample/project.git" }));
         const session = await docker("run", "--rm", "--network", "none", "--pull", "never",

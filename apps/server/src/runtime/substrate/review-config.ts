@@ -66,7 +66,7 @@ const additionalReviewsSchema = z.array(reviewOptions.pick({
   model: z.object({ provider: z.literal("codex-native-oauth") }).strict(),
   gitlabCredentialUri: z.string().optional(),
   checkoutSource: z.literal("review-pack-v1").optional(),
-  largeReviewScratch: z.string().refine(p => isAbsolute(p) && p !== "/" && !/[\0\r\n]/.test(p)).optional(),
+  largeReviewScratch: z.string().refine(p => isAbsolute(p) && p.endsWith("/ci-agent-review-packs") && !/[\0\r\n]/.test(p)).optional(),
   playwright: reviewOptions.shape.playwright.unwrap().omit({ preparedVueStore: true }).optional(),
 }).strict().refine(route => route.checkoutSource
   ? route.gitlabCredentialUri === undefined && route.indexImage === undefined

@@ -77,7 +77,7 @@ async function receive(input, cwd, signal, budget) {
   const url = sessionOrigin === undefined
     ? actorOrigin() + "/internal/substrate/runs/" + runId + "/checkout.pack"
     : actorOrigin(sessionOrigin) + "/internal/substrate/session/checkout.pack";
-  let response;
+  let response, retriedBusy = false;
   for (let attempt = 0; attempt < 30; attempt++) {
     response = await fetch(url, { signal, redirect: "error",
       headers: { authorization: "Bearer substrate-egress-placeholder", ...(budget === large && { "x-checkout-budget": "large" }) } });
@@ -88,6 +88,11 @@ async function receive(input, cwd, signal, budget) {
       if (attempt !== 0 || response.status !== 429 || response.headers.get("retry-after") !== "10") {
         throw new Error("Session checkout unavailable");
       }
+      await delay(10_000, undefined, { signal });
+      continue;
+    }
+    if (budget === large && !retriedBusy && response.status === 429 && response.headers.get("retry-after") === "10") {
+      retriedBusy = true;
       await delay(10_000, undefined, { signal });
       continue;
     }

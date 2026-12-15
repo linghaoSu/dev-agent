@@ -6,7 +6,7 @@ import type { GitLabClient } from "@ci-agent/gitlab";
 import type { Task } from "@ci-agent/shared";
 import type { TaskStore } from "../../store.ts";
 import type { WorkspaceProvider } from "../../workspace.ts";
-import { streamLargeReviewCheckoutPack, withReviewCheckoutPack } from "./review-checkout-pack.ts";
+import { LargeReviewBusy, streamLargeReviewCheckoutPack, withReviewCheckoutPack } from "./review-checkout-pack.ts";
 import type { substrateActorVerifier } from "./review-intake.ts";
 import { substrateRunId, type AdditionalReviewProject, type SubstrateReviewReceipts } from "./review-receipt.ts";
 
@@ -104,8 +104,11 @@ export function registerReviewCheckoutIntake(app: FastifyInstance, deps: Checkou
           await reply.type("application/octet-stream").header("content-length", size)
             .send(createReadStream(path, { signal: budget }));
         });
-      } catch {
-        if (!reply.sent && !reply.raw.headersSent && !reply.raw.destroyed) return reply.code(revoked ? 404 : 503).send();
+      } catch (error) {
+        if (!reply.sent && !reply.raw.headersSent && !reply.raw.destroyed) {
+          if (error instanceof LargeReviewBusy) return busy();
+          return reply.code(revoked ? 404 : 503).send();
+        }
         if (!reply.raw.writableEnded) reply.raw.destroy();
       } finally {
         reply.raw.off("close", closed);
