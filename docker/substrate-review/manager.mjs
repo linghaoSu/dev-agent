@@ -265,6 +265,7 @@ async function runReview(input, token, browserHandoff, execution = signal, resol
     const status = await request(runUrl, { signal: execution, token });
     if (!status) return undefined;
     validateReceipt(status, input, digest);
+    await activityReader?.prepare?.().catch(() => undefined);
     if (status.state === "running") activityReader?.tick();
     return status.state === "running" ? undefined : status;
   }, execution);
@@ -456,15 +457,28 @@ try {
         input.supportsLiveReviewActivity === true && input.supportsReviewActivity === true &&
           !rebaseRole && input.outputKind === undefined && input.workspaceKind === undefined
           ? async environment => {
-            const { liveReviewActivity } = await import("./review-activity.mjs");
-            return liveReviewActivity(output, async (activity, stopped) => {
-              if (echoesEnvironment(activity, environment)) return false;
-              const body = JSON.stringify({ targetSha: input.targetSha, activity });
+            const { liveReviewActivity, readReviewStore } = await import("./review-activity.mjs");
+            const post = async (data, stopped) => {
+              const body = JSON.stringify({ targetSha: input.targetSha, ...data });
               return await request(runPath + "/activity", {
                 method: "POST", body, signature: signManagerBody(key, input, "activity", body),
                 signal: AbortSignal.any([execution, stopped]), codeOnly: true, timeoutMs: 1500,
               }) === 204;
-            }, [token, ...Object.values(environment?.values ?? {})]);
+            };
+            const reader = liveReviewActivity(output, (activity, stopped) =>
+              !echoesEnvironment(activity, environment) && post({ activity }, stopped),
+            [token, ...Object.values(environment?.values ?? {})]);
+            if (browser && input.supportsReviewPreparation === true) {
+              let attempts = 0;
+              reader.prepare = async () => {
+                if (attempts >= 2) return;
+                const reviewStore = await readReviewStore(output);
+                if (!reviewStore) return;
+                attempts++;
+                if (await post({ reviewStore }, execution)) attempts = 2;
+              };
+            }
+            return reader;
           } : undefined);
     }
   }

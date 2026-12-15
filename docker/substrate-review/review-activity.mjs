@@ -225,3 +225,18 @@ export function liveReviewActivity(output, post, secrets) {
     },
   };
 }
+
+// No inference from model events, stderr or old Runners without this file.
+export async function readReviewStore(output) {
+  const file = await open(output + "/review-store.status", constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const info = await file.stat();
+    if (!info.isFile() || info.uid !== 0 || info.mode & 0o022 || info.nlink !== 1 || !info.size || info.size > 32) return;
+    const bytes = Buffer.alloc(33);
+    if ((await file.read(bytes)).bytesRead !== info.size) return;
+    const line = bytes.toString("utf8", 0, info.size);
+    if (/^(unmounted|unavailable|skipped|scratch)\n$/.test(line)) return { state: line.slice(0, -1) };
+    const match = /^exit:(0|[1-9][0-9]{0,2})\n$/.exec(line);
+    if (match && Number(match[1]) <= 255) return { state: "exit", exitCode: Number(match[1]) };
+  } finally { await file.close(); }
+}

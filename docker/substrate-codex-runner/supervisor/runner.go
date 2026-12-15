@@ -220,9 +220,25 @@ func (r *Runner) start(id string, input StartRequest) StartStatus {
 	// Only the restored browser review mounts this package volume. The wrapper
 	// stays in the supervised process group and execs the original Codex argv.
 	if r.browserEnabled && !input.Implementation && r.claude == nil && r.reference == "" {
-		if info, err := os.Lstat("/run/ci-agent-vue-cache/store"); err == nil && info.IsDir() {
+		// The root-owned output directory is read-only to the agent. Only the
+		// trusted wrapper inherits this optional status descriptor.
+		const volume = "/run/ci-agent-vue-cache"
+		status, err := os.OpenFile(filepath.Join(r.output, "review-store.status"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0640)
+		if err == nil {
+			defer status.Close()
+		}
+		if info, err := os.Lstat(volume + "/store"); err == nil && info.IsDir() {
+			if status != nil {
+				cmd.ExtraFiles = []*os.File{status}
+			}
 			cmd.Path = "/opt/ci-agent/restore-review-store.sh"
 			cmd.Args = append([]string{cmd.Path}, cmd.Args...)
+		} else if status != nil {
+			if _, err := os.Lstat(volume); os.IsNotExist(err) {
+				status.WriteString("unmounted\n")
+			} else {
+				status.WriteString("unavailable\n")
+			}
 		}
 	}
 	cmd.Dir, cmd.SysProcAttr = r.workdir, childAttributes()

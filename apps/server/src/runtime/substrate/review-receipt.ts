@@ -339,7 +339,25 @@ export type ReadReviewEnvironment = (projectId: number) => Promise<{
   values: Record<string, string>;
 } | undefined>;
 
-export const activityRequest = z.object({ targetSha: sha, activity: liveActivity }).strict();
+const preparation = z.union([
+  z.object({ state: z.enum(["unmounted", "unavailable", "skipped", "scratch"]) }).strict(),
+  z.object({ state: z.literal("exit"), exitCode: z.number().int().min(0).max(255) }).strict(),
+]);
+export const activityRequest = z.union([
+  z.object({ targetSha: sha, activity: liveActivity }).strict(),
+  z.object({ targetSha: sha, reviewStore: preparation }).strict(),
+]);
+
+function preparationMessage(result: z.infer<typeof preparation>) {
+  if (result.state === "exit") return result.exitCode === 0 ? "离线安装成功（退出码 0）"
+    : `离线安装失败（退出码 ${result.exitCode}），继续评审`;
+  return {
+    unmounted: "未挂载缓存，未执行离线安装",
+    unavailable: "缓存目录不可用，未执行离线安装",
+    skipped: "已有依赖目录或缺少可用清单，未执行离线安装",
+    scratch: "无法创建临时目录，未执行离线安装",
+  }[result.state];
+}
 
 // The caller holds the receipt lock. One id per ordinal and lifecycle phase
 // prevents duplicate snapshots and stale starts after completion.
@@ -600,10 +618,16 @@ export class SubstrateReviewReceipts {
       const [row] = await tx.$queryRaw<{ taskId: string; managerKey: string | null }[]>(Prisma.sql`
         SELECT receipt."taskId", receipt."managerKey" ${matchingReceipt(actor, runId)}
         AND ${activityScope} AND receipt."targetSha" = ${data.targetSha}
+        ${"reviewStore" in data ? Prisma.sql`AND receipt.input->'browserArtifactsVersion' = '1'::jsonb` : Prisma.empty}
         AND receipt.result IS NULL AND receipt."gitCandidate" IS NULL FOR UPDATE OF task, run, receipt`);
       if (!row) return "missing";
       if (!row.managerKey || !verifyManagerProof(row.managerKey, runId, actor.uid, proof, "activity")) return "unverified";
-      await appendActivity(tx, row.taskId, runId, data.activity);
+      if ("reviewStore" in data) {
+        await tx.agentLog.createMany({ skipDuplicates: true, data: [{
+          id: "review-store:" + runId, taskId: row.taskId, stream: "system",
+          message: "系统预处理 · 浏览器评审依赖：" + preparationMessage(data.reviewStore),
+        }] });
+      } else await appendActivity(tx, row.taskId, runId, data.activity);
       return "accepted";
     });
   }

@@ -1398,14 +1398,24 @@ describePrisma("Substrate review intake receipts", () => {
         headers: { ...headers, "content-type": "video/webm", "x-dev-agent-manager-signature": signed.signature, ...extra } })).statusCode;
     try {
       expect((await app.inject({ url: route + "/input", headers })).json()).toMatchObject({
-        browserArtifactsVersion: 1, supportsBrowserRecording: true, supportsBrowserOperationScreenshots: true, supportsBrowserTestResources: true, supportsReviewActivity: true, supportsLiveReviewActivity: true,
+        browserArtifactsVersion: 1, supportsBrowserRecording: true, supportsBrowserOperationScreenshots: true, supportsBrowserTestResources: true, supportsReviewActivity: true, supportsLiveReviewActivity: true, supportsReviewPreparation: true,
       });
       expect(await sendVideo(video, { authorization: "Bearer invalid" })).toBe(401);
       expect(await sendVideo(video, { "content-type": "application/json" })).toBe(415);
       expect(await sendVideo()).toBe(404);
       expect(await upload()).toBe(403);
       expect(await receipts.bindManagerKey(runId, actor, manager.publicKey.export({ format: "jwk" }).x!)).toBe("accepted");
+      const prep = async (reviewStore: unknown, kind = "activity") => {
+        const { rawBody, signature } = proof({ targetSha, reviewStore }, kind);
+        return (await app.inject({ method: "POST", url: route + "/activity", payload: rawBody,
+          headers: { ...headers, "x-dev-agent-manager-signature": signature } })).statusCode;
+      };
       if (mode === "resources-only") {
+        expect(await prep({ state: "exit", exitCode: 256 })).toBe(400);
+        expect(await prep({ state: "unmounted", stderr: "never" })).toBe(400);
+        expect(await prep({ state: "skipped" }, "result")).toBe(403);
+        expect(await prep({ state: "exit", exitCode: 124 })).toBe(204);
+        expect(await prep({ state: "exit", exitCode: 124 })).toBe(204);
         const name = "Temporary item";
         const resources = [{ name, createdAt: operation.timestamp }];
         const noMedia = { version, targetSha, operations: [], resources };
@@ -1421,7 +1431,10 @@ describePrisma("Substrate review intake receipts", () => {
         expect(read.statusCode).toBe(200);
         expect(read.json().browserArtifacts).toMatchObject({ available: true, operations: [],
           resources: [{ name, status: "created", createdAt: operation.timestamp }] });
-        expect(await store.getLogs(task.id)).toEqual([]);
+        expect(await prep({ state: "unmounted" })).toBe(404);
+        const logs = [{ stream: "system", message: "系统预处理 · 浏览器评审依赖：离线安装失败（退出码 124），继续评审" }];
+        expect(await store.getLogs(task.id)).toMatchObject(logs);
+        expect(read.json().logs).toMatchObject(logs);
         expect((await app.inject({ url: detail, headers: { "x-reader": "8" } })).statusCode).toBe(404);
         return;
       }
@@ -1446,6 +1459,7 @@ describePrisma("Substrate review intake receipts", () => {
         expect(await receipts.recordBrowserArtifacts(runId, other, proof(bundle), async () => true)).toBe("missing");
       }
       await db.$executeRawUnsafe('UPDATE "SubstrateReviewReceipt" SET input = input - \'browserArtifactsVersion\' WHERE "runId" = $1', runId);
+      expect(await prep({ state: "unmounted" })).toBe(404);
       expect(await upload()).toBe(404);
       expect(await receipts.stageInput(task.id, "owner", runId, input)).toBe(false);
       await db.$executeRawUnsafe('UPDATE "SubstrateReviewReceipt" SET input = $1::jsonb WHERE "runId" = $2', JSON.stringify(input), runId);
