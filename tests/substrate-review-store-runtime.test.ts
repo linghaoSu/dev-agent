@@ -1,4 +1,4 @@
-import type { Task } from "@ci-agent/shared";
+import type { Task } from "../packages/shared/src/index.ts";
 import { expect, it, vi } from "vitest";
 import type { NativeViewHoverPort } from "../apps/server/src/ports/review-view-hover.ts";
 import { reviewStoreFor, withReviewStore } from "../apps/server/src/runtime/substrate/review-store-runtime.ts";
@@ -17,7 +17,7 @@ const hover = { project, workerSelector, resources, viewHoverOrigin: review.revi
 const task = { id: "review", project, headSha: "a".repeat(40), mergeRequest: { iid: 9 }, generation: 1,
   trigger: "SLASH_REVIEW", status: "RUNNING", agent: "codex", payload: { runnerSubstrateReview: true,
     substrateVisualVerification: "enabled", providerResolved: { actual: "custom", gateway: "codex-native-oauth",
-      model: "fixture", credentialId: "private-id" } } } as Task;
+      model: "fixture", credentialId: "private-id" } } } as unknown as Task;
 const build = (source: Task) => reviewStoreFor(source, { ...review, playwright: { ...browser, preparedVueStore: true } },
   hover, "ci-agent", "https://git.example.test");
 
