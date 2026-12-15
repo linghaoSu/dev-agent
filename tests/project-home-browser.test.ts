@@ -28,6 +28,7 @@ const networkFetch = window.fetch.bind(window);
 const source = { scopeKind: "group", scopeRef: "sample" };
 const since = "2026-10-25T00:00:00.000Z";
 const reviewSettingsWrites = [];
+const visualWrites = [];
 const projectMode = { scope: "project", projectId: 123, mode: "inherit", lock: null,
   effective: { enabled: true, source: { layer: "group", groupPath: "sample/moved" } },
   inherited: { enabled: true, source: { layer: "group", groupPath: "sample/moved" } },
@@ -145,6 +146,7 @@ window.fetch = (input, options) => {
   if (url.pathname === "/api/projects/123/review-visual-verification") {
     const rules = { all: false, promptKeywords: ["visual"], mrKeywords: ["layout"], mrLabels: ["ui"], issueLabels: ["ui-check"] };
     const patch = options?.method === "PUT" ? JSON.parse(options.body) : { mode: null };
+    if (options?.method === "PUT") visualWrites.push(patch);
     return Promise.resolve(Response.json({ ...projectMode, mode: patch.mode, effectiveRules: patch.rules ?? rules,
       effective: patch.mode === null ? projectMode.effective : { enabled: patch.mode, source: { layer:"project", projectId:123 } } }));
   }
@@ -864,9 +866,10 @@ try {
     if (!fromBookmark) setting().scrollIntoView({block:"center"});
     await captureThemes("review-visual");
     setting().querySelector(".primary-button").click();
-    await waitFor(() => setting().textContent.includes("已保存") && allMr().checked, "Rules not saved");
+    await waitFor(() => visualWrites.at(-1)?.rules?.all === true && setting().textContent.includes("已保存") &&
+      !setting().querySelector('[data-mode="inherit"]').disabled && allMr().checked, "Rules not saved");
     setting().querySelector('[data-mode="inherit"]').click();
-    await waitFor(() => !allMr().checked && visual.textContent.includes("sample/moved"), "Rules did not reset on inherit");
+    await waitFor(() => visualWrites.at(-1)?.mode === null && !allMr().checked && visual.textContent.includes("sample/moved"), "Rules did not reset on inherit");
     visual.click();
     if (!fromBookmark) {
       const previous = panel();

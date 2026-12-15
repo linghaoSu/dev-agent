@@ -9,6 +9,12 @@ it("projects only the visual decision and trigger category for reviews", () => {
     substrateVisualVerification: "enabled", substrateVisualVerificationTrigger: "issueLabels",
   });
   expect(visualReviewSnapshot({ trigger: "SLASH_FIX", payload })).toEqual({});
+  expect(visualReviewSnapshot({ trigger: "ISSUE_PLANNED_IMPLEMENTATION", payload })).toEqual({
+    substrateVisualVerification: "enabled", substrateVisualVerificationTrigger: "issueLabels",
+  });
+  expect(visualReviewSnapshot({ trigger: "ISSUE_PLANNED_IMPLEMENTATION", payload: {
+    ...payload, substrateVisualVerificationTrigger: "all",
+  } })).toEqual({ substrateVisualVerification: "enabled" });
   expect(visualReviewSnapshot({ trigger: "MR_ASSIGNED_REVIEW", payload: {} })).toEqual({});
   expect(visualReviewSnapshot({ trigger: "MR_UPDATED_REVIEW", payload: {
     ...payload, substrateVisualVerificationTrigger: "private sample",
