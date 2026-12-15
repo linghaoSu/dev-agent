@@ -32,6 +32,17 @@ export interface SubstrateQuestionBinding {
 }
 export type SubstrateQuestionResult = { status: "completed"; answer: string } | { status: "failed" };
 
+interface DirectionOwner {
+  gitlabUserId: number;
+  projectId: number;
+  viewId: string;
+  questionId: string;
+  credentialId: string;
+}
+interface Directions {
+  requests: string[];
+  pending?: { text: string; issued: boolean };
+}
 const now = Prisma.sql`(clock_timestamp() AT TIME ZONE 'UTC')`;
 const current = Prisma.sql`${questionSql.binding} AND ${questionSql.currentBinding} AND ${questionSql.newestReadyView}
   AND q.status = 'PENDING' AND q."expiresAt" > ${now}`;
@@ -93,6 +104,20 @@ export function postgresSubstrateQuestions(db: Db, project: { id: number; pathWi
       const fresh = await lookup(tx, binding.actor, binding.runId, true);
       if (!fresh || !isDeepStrictEqual({ ...binding, staged: fresh.staged }, fresh)) return false;
       return action(tx, fresh);
+    });
+  }
+
+  // Opt-in happens once at bind, never in response to a viewer request.
+  // Keep transient data off the public Task, the binding and owner history.
+  function updateDirections(binding: SubstrateQuestionBinding, edit: (state: Directions) => boolean) {
+    return change(binding, async (tx, fresh) => {
+      if (!fresh.consumed || fresh.staged || !fresh.publicKey || !fresh.inputSha256) return false;
+      const [row] = await tx.$queryRaw<{ directions: Directions | null }[]>(Prisma.sql`
+        SELECT "stagedExecution"->'directions' AS directions FROM "ReviewViewQuestion" WHERE id = ${fresh.questionId}`);
+      if (!row?.directions || !edit(row.directions)) return false;
+      return (await tx.$executeRaw(Prisma.sql`UPDATE "ReviewViewQuestion"
+        SET "stagedExecution" = jsonb_set("stagedExecution", '{directions}', ${JSON.stringify(row.directions)}::jsonb)
+        WHERE id = ${fresh.questionId}`)) === 1;
     });
   }
 
@@ -164,12 +189,17 @@ export function postgresSubstrateQuestions(db: Db, project: { id: number; pathWi
         WHERE q."taskId" = stopped.id AND q.status = 'PENDING'`)) === 1;
     },
     read: (actor: Actor, runId?: string) => lookup(db, actor, runId),
-    bind(binding: SubstrateQuestionBinding, publicKey: string, inputSha256: string) {
+    bind(binding: SubstrateQuestionBinding, publicKey: string, inputSha256: string, control?: "steer-v1") {
       if (!isManagerPublicKey(publicKey) || !/^[a-f0-9]{64}$/.test(inputSha256)) return Promise.resolve(false);
       return change(binding, async (tx, fresh) => {
         if (fresh.consumed || fresh.staged) return false;
-        if (fresh.publicKey) return fresh.publicKey === publicKey && fresh.inputSha256 === inputSha256;
-        const state = { runId: fresh.runId, actorUid: fresh.actor.uid, runOwner: fresh.runOwner, publicKey, inputSha256 };
+        const state = { runId: fresh.runId, actorUid: fresh.actor.uid, runOwner: fresh.runOwner, publicKey, inputSha256,
+          ...(control === "steer-v1" ? { directions: { requests: [] } } : {}) };
+        if (fresh.publicKey) {
+          const [row] = await tx.$queryRaw<{ matches: boolean }[]>(Prisma.sql`
+            SELECT "stagedExecution" = ${JSON.stringify(state)}::jsonb AS matches FROM "ReviewViewQuestion" WHERE id = ${fresh.questionId}`);
+          return row?.matches === true;
+        }
         return (await tx.$executeRaw(Prisma.sql`UPDATE "ReviewViewQuestion"
           SET "stagedExecution" = ${JSON.stringify(state)}::jsonb WHERE id = ${fresh.questionId}`)) === 1;
       });
@@ -181,14 +211,49 @@ export function postgresSubstrateQuestions(db: Db, project: { id: number; pathWi
           SET "stagedExecution" = "stagedExecution" || '{"consumed":true}'::jsonb WHERE id = ${fresh.questionId}`)) === 1;
       });
     },
-    stage(binding: SubstrateQuestionBinding, result: SubstrateQuestionResult) {
+    // Owner comes from a reauthorized viewer, not from the Actor or request body.
+    async enqueueDirection(binding: SubstrateQuestionBinding, owner: DirectionOwner, requestId: string, text: string) {
+      if (owner.gitlabUserId !== binding.gitlabUserId || owner.projectId !== binding.selection.projectId ||
+          owner.viewId !== binding.selection.viewId || owner.questionId !== binding.questionId ||
+          owner.credentialId !== binding.credentialId || !/^[a-zA-Z0-9_-]{1,128}$/.test(requestId) ||
+          !text.trim() || text.length > 4000 || /[\u0000\uD800-\uDFFF]/u.test(text)) return false;
+      return updateDirections(binding, state => {
+        if (state.pending || state.requests.length >= 4 || state.requests.includes(requestId)) return false;
+        state.requests.push(requestId);
+        state.pending = { text, issued: false };
+        return true;
+      });
+    },
+    // At most one delivery. Ambiguous RPCs must fail closed, never retry on another turn.
+    async takeDirection(binding: SubstrateQuestionBinding) {
+      let command: { sequence: number; text: string } | undefined;
+      const taken = await updateDirections(binding, state => {
+        if (!state.pending || state.pending.issued) return false;
+        state.pending.issued = true;
+        command = { sequence: state.requests.length, text: state.pending.text };
+        return true;
+      });
+      if (taken && command) return { ...command, kind: "steer" as const, runId: binding.runId,
+        actorUid: binding.actor.uid, inputSha256: binding.inputSha256! };
+    },
+    confirmDirection(binding: SubstrateQuestionBinding, sequence: number) {
+      return updateDirections(binding, state => {
+        if (!state.pending?.issued || sequence !== state.requests.length) return false;
+        delete state.pending;
+        return true;
+      });
+    },
+    stage(binding: SubstrateQuestionBinding, result: SubstrateQuestionResult, applied = 0) {
       return change(binding, async (tx, fresh) => {
         const answer = result.status === "completed" ? result.answer.trim() : null;
         if (!fresh.publicKey || (answer !== null && (!fresh.consumed || !answer || answer.length > 24_000))) return false;
         return (await tx.$executeRaw(Prisma.sql`UPDATE "ReviewViewQuestion"
           SET "stagedExecution" = "stagedExecution" || jsonb_build_object('status', ${result.status}::text),
             "stagedAnswer" = ${answer}
-          WHERE id = ${fresh.questionId} AND ("stagedExecution"->>'status' IS NULL OR
+          WHERE id = ${fresh.questionId}
+            AND (${result.status === "failed"} OR ("stagedExecution"#>'{directions,pending}' IS NULL
+              AND COALESCE(jsonb_array_length("stagedExecution"#>'{directions,requests}'), 0) = ${applied}))
+            AND ("stagedExecution"->>'status' IS NULL OR
             ("stagedExecution"->>'status' = ${result.status} AND "stagedAnswer" IS NOT DISTINCT FROM ${answer}))`)) === 1;
       });
     },
