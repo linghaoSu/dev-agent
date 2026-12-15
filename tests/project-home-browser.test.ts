@@ -29,6 +29,7 @@ const source = { scopeKind: "group", scopeRef: "sample" };
 const since = "2026-10-25T00:00:00.000Z";
 const reviewSettingsWrites = [];
 const visualWrites = [];
+let rejectRules = true;
 const projectMode = { scope: "project", projectId: 123, mode: "inherit", lock: null,
   effective: { enabled: true, source: { layer: "group", groupPath: "sample/moved" } },
   inherited: { enabled: true, source: { layer: "group", groupPath: "sample/moved" } },
@@ -147,6 +148,10 @@ window.fetch = (input, options) => {
     const rules = { all: false, promptKeywords: ["visual"], mrKeywords: ["layout"], mrLabels: ["ui"], issueLabels: ["ui-check"] };
     const patch = options?.method === "PUT" ? JSON.parse(options.body) : { mode: null };
     if (options?.method === "PUT") visualWrites.push(patch);
+    if (patch.rules && rejectRules) {
+      rejectRules = false;
+      return Promise.resolve(Response.json({ code: "forbidden" }, { status: 403 }));
+    }
     return Promise.resolve(Response.json({ ...projectMode, mode: patch.mode, effectiveRules: patch.rules ?? rules,
       effective: patch.mode === null ? projectMode.effective : { enabled: patch.mode, source: { layer:"project", projectId:123 } } }));
   }
@@ -866,6 +871,11 @@ try {
     if (!fromBookmark) setting().scrollIntoView({block:"center"});
     await captureThemes("review-visual");
     setting().querySelector(".primary-button").click();
+    if (!fromBookmark) {
+      await waitFor(() => setting().textContent.includes("你没有修改这一层设置的权限") && allMr().checked,
+        "Failed rule write lost the error or draft");
+      setting().querySelector(".primary-button").click();
+    }
     await waitFor(() => visualWrites.at(-1)?.rules?.all === true && setting().textContent.includes("已保存") &&
       !setting().querySelector('[data-mode="inherit"]').disabled && allMr().checked, "Rules not saved");
     setting().querySelector('[data-mode="inherit"]').click();

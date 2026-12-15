@@ -81,7 +81,7 @@ function VisualEditor({ scope, onUnauthorized }: Props) {
         <button className="text-button" type="button" disabled={!draft || disabled} onClick={() => edit(undefined)}>取消</button>
       </div>}
     </>}
-    <FeedbackLine feedback={draft ? null : state.feedback} />
+    <FeedbackLine feedback={draft && state.feedback?.tone === "ok" ? null : state.feedback} />
   </section>;
   return system ? <section className="settings-section"><div className="settings-label"><h3>{title}</h3>
     <p>默认关闭。群组和项目可以覆盖系统设置。</p></div>{content}</section>
