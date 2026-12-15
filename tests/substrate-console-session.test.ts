@@ -113,7 +113,7 @@ describe("Substrate task console and GitLab Session alias", () => {
       await f.sessions.attach(f.task.id, user(), socket, { terminalProtocol: "ci-agent-terminal.v2" });
       expect(socket.send.mock.calls).toEqual([[JSON.stringify({ type: "ready" })]]);
       socket.emit("message", JSON.stringify({ type: "input", data: "ordinary input" }));
-      expect(f.process.write).toHaveBeenCalledExactlyOnceWith("ordinary input");
+      expect(f.process.write.mock.calls).toEqual([["ordinary input"]]);
       socket.emit("message", JSON.stringify(packet));
       expect(socket.close).toHaveBeenCalledWith(1002, "Invalid terminal input packet");
       expect(f.process.write).toHaveBeenCalledTimes(1);
