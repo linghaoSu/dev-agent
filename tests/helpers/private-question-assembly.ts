@@ -1,4 +1,4 @@
-import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -18,8 +18,8 @@ import { createEnforceWorker } from "./enforce-worker.ts";
 type Composition = Parameters<typeof composePrivateReviewQuestions>[0];
 
 export async function exercisePrivateQuestion(db: Composition["db"], store: PrismaTaskStore, runs: PrismaActorRunStore,
-  mode: "oauth" | "steer" | "apikey" | "revoked" | "disabled") {
-  const method = mode === "oauth" || mode === "steer" ? "oauth" : "apikey";
+  mode: "oauth" | "steer" | "browser" | "apikey" | "revoked" | "disabled") {
+  const method = mode === "oauth" || mode === "steer" || mode === "browser" ? "oauth" : "apikey";
   const project = { id: 7, pathWithNamespace: "sample/review" };
   const mergeRequest = { iid: 3, sourceBranch: "feature", targetBranch: "main" };
   const headSha = "a".repeat(40), baseSha = "b".repeat(40), startSha = "c".repeat(40);
@@ -62,16 +62,21 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
     targetKind: "project", targetRef: "7", boundByUserId: user.id });
   await store.upsertRunPreference({ scopeKind: "project", scopeRef: "7" }, { perAgent: { codex: { model: "project-model" } } });
   const root = await mkdtemp(path.join(tmpdir(), "ask-private-"));
+  const browser = mode === "browser" ? (await import("./private-browser-turn.ts")).browserTurn(root) : undefined;
   const app = Fastify();
   const inspect = vi.spyOn(dockerEvidence, "inspectPrivateDockerQuestionImage").mockResolvedValue("sha256:" + "d".repeat(64));
   try {
     const config = { ...loadConfig({ RUNNER_IMAGE: "runner:fixture" }), workspaceRoot: root, credentialsRoot: root, runnerBackend: "docker" as const };
+    if (browser) {
+      config.gitlabUserTokenEncryptionKey = randomBytes(32).toString("base64");
+      await mkdir(path.join(root, "workspace"));
+    }
     await mkdir(path.join(root, credential.id), { mode: 0o700 });
     await writeFile(path.join(root, credential.id, "auth.json"), JSON.stringify(method === "apikey"
       ? { OPENAI_API_KEY: "synthetic-key" }
       : { last_refresh: new Date().toISOString(), tokens: { access_token: "synthetic-owner", refresh_token: "synthetic-renew" } }),
     { mode: 0o600 });
-    const fetch = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => new Response("synthetic-wire", {
+    const fetch = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => browser ? browser.upstream(_init) : new Response("synthetic-wire", {
       headers: { "content-type": method === "oauth" ? "text/event-stream" : "application/json" },
     }));
     const issuer = "https://issuer.example.test";
@@ -106,7 +111,7 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
           payload: { publicKey: keys.publicKey.export({ format: "jwk" }).x! } });
         observed.push(boot.statusCode);
         const { model, prompt, inputSha256 } = boot.json();
-        expect(boot.json().control).toBe(mode === "steer" ? "steer-v1" : undefined);
+        expect(boot.json().control).toBe(mode === "steer" || browser ? "steer-v1" : undefined);
         if (mode === "revoked") access = 10;
         async function send(kind: "responses" | "result" | "direction", data: unknown) {
           const payload = JSON.stringify(data);
@@ -119,6 +124,11 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
             url: url + "/" + runId + "/" + kind, headers: { ...headers, "x-ci-agent-signature": signature } });
           observed.push(response.statusCode);
           return response;
+        }
+        if (browser) {
+          await browser.actor(boot.json(), send).catch(error => { browser.fail(error); throw error; });
+          await settle();
+          return;
         }
         const body = { model, input: prompt, store: false };
         await send("responses", body);
@@ -185,18 +195,27 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
       return;
     }
     if (!composition.register || !composition.worker?.dispatchSubstrate) throw new Error("Missing private executor");
-    expect((await submit()).statusCode).toBe(202);
-    expect((await submit()).statusCode).toBe(202);
-    expect(tasks[0]).toBeTruthy();
-    expect(tasks).toEqual([tasks[0], tasks[0]]);
     const executePrompt = vi.fn();
     const worker = await createEnforceWorker(store, config, { executePrompt } as never, undefined, { privateQuestions: composition.worker });
-    for (const taskId of tasks) await worker.processTask(taskId);
-    expect(observed).toEqual(mode === "revoked" ? [200, 403] : mode === "steer"
-      ? [200, 200, 409, 200, 200, 204, 200, 403, 409, 204] : [200, 200, 409, 204]);
+    if (browser) {
+      await browser.run(app, view.id, { headSha, baseSha, startSha, viewTaskId: producer.id }, async () => {
+        expect(tasks).toHaveLength(1);
+        await worker.processTask(tasks[0]!);
+      });
+      expect(tasks).toHaveLength(1);
+      expect(observed.at(-1)).toBe(204);
+    } else {
+      expect((await submit()).statusCode).toBe(202);
+      expect((await submit()).statusCode).toBe(202);
+      expect(tasks[0]).toBeTruthy();
+      expect(tasks).toEqual([tasks[0], tasks[0]]);
+      for (const taskId of tasks) await worker.processTask(taskId);
+      expect(observed).toEqual(mode === "revoked" ? [200, 403] : mode === "steer"
+        ? [200, 200, 409, 200, 200, 204, 200, 403, 409, 204] : [200, 200, 409, 204]);
+    }
     expect(executePrompt).not.toHaveBeenCalled();
-    expect(fetch).toHaveBeenCalledTimes(mode === "revoked" ? 0 : mode === "steer" ? 2 : 1);
-    if (mode === "steer") expect(String(fetch.mock.calls[1]![1]?.body)).toContain("Focus on ordering");
+    expect(fetch).toHaveBeenCalledTimes(mode === "revoked" ? 0 : mode === "steer" || browser ? 2 : 1);
+    if (mode === "steer" || browser) expect(String(fetch.mock.calls[1]![1]?.body)).toContain("Focus on ordering");
     expect((await store.getTask(tasks[0]!))?.status).toBe(mode === "revoked" ? "FAILED" : "COMPLETED");
     if (mode !== "revoked") {
       const [, init] = fetch.mock.calls[0]!;
@@ -212,6 +231,6 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
   } finally {
     inspect.mockRestore();
     await app.close();
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 5 });
   }
 }
