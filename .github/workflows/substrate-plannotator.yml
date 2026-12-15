@@ -27,6 +27,8 @@ jobs:
         run: |
           docker build --platform linux/amd64 --target substrate-plannotator --build-arg SERVER_BASE_IMAGE=scratch \
             -f docker/server-with-plannotator.Dockerfile -t ci-agent-plannotator:check .
-          docker run --rm -i --network none --cap-drop ALL --cap-add NET_BIND_SERVICE --cap-add SETUID --cap-add SETGID \
-            --security-opt no-new-privileges --memory 512m --cpus .5 --entrypoint node ci-agent-plannotator:check \
-            --input-type=module - < scripts/verify-substrate-plannotator.mjs
+          for action in approve feedback stop; do
+            docker run --rm -i --network none --cap-drop ALL --cap-add NET_BIND_SERVICE --cap-add SETUID --cap-add SETGID \
+              --security-opt no-new-privileges --memory 512m --cpus .5 --entrypoint node ci-agent-plannotator:check \
+              --input-type=module - "$action" < scripts/verify-substrate-plannotator.mjs
+          done

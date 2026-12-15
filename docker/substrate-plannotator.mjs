@@ -108,7 +108,7 @@ async function handle(req, res) {
   }
   const write = method === "POST";
   if (write) {
-    if (!["/api/approve", "/api/feedback", "/api/deny"].includes(path) ||
+    if (!["/api/approve", "/api/feedback"].includes(path) ||
         typeof body !== "string" || Buffer.byteLength(body) > MiB) return end(400);
     const action = JSON.parse(body);
     if (!action || typeof action !== "object" || Array.isArray(action)) return end(400);
@@ -125,8 +125,21 @@ async function handle(req, res) {
   });
   if (!upstream.ok || method === "HEAD") await upstream.body?.cancel();
   if (!upstream.ok) return end(upstream.status);
-  return reply(upstream.status, method === "HEAD" ? undefined : await bytes(upstream.body, 16 * MiB),
-    upstream.headers.get("content-type"));
+  const type = upstream.headers.get("content-type");
+  if (method === "HEAD") return reply(upstream.status, undefined, type);
+  const raw = await bytes(upstream.body, 16 * MiB);
+  if (path === "/") return reply(upstream.status, raw, type);
+  const data = JSON.parse(raw.toString("utf8"));
+  if (write) {
+    if (data.ok !== true) return end(502);
+    return reply(upstream.status, JSON.stringify({ ok: true }), "application/json");
+  }
+  if (typeof data.plan !== "string" || data.mode !== "annotate" || data.gate !== true ||
+      data.renderAs !== "markdown") return end(502);
+  return reply(upstream.status, JSON.stringify({
+    plan: data.plan, mode: data.mode, gate: true, renderAs: data.renderAs,
+    sharingEnabled: false, agentTerminal: { enabled: false },
+  }), "application/json");
 }
 
 const server = createServer({ requestTimeout: 15_000, headersTimeout: 5000 }, (req, res) => {

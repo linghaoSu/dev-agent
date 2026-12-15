@@ -8,7 +8,7 @@ import { setTimeout as wait } from "node:timers/promises";
 
 const uidFile = "/run/ci-agent-trust/actor-uid";
 await mkdir("/run/ci-agent-trust", { recursive: true });
-for (const action of ["approve", "feedback", "stop"]) {
+for (const action of [process.argv[2]]) {
   const actorUid = randomUUID();
   await writeFile(uidFile, actorUid);
   const secret = () => "Bearer " + randomBytes(32).toString("base64url");
@@ -18,6 +18,11 @@ for (const action of ["approve", "feedback", "stop"]) {
   const planHash = createHash("sha256").update(markdown).digest("hex");
   const binding = { actorUid, artifactId: randomUUID(), planHash };
   const server = spawn("node", ["/opt/ci-agent/plannotator.mjs"], { stdio: ["ignore", "inherit", "inherit"] });
+  // The fixture drops to the same uid as the role so it can reap a failed
+  // run without CAP_KILL. Production has no supervising root test process.
+  process.setgroups([]);
+  process.setgid(65534);
+  process.setuid(65534);
   const closed = once(server, "close");
   const watchdog = setTimeout(() => server.kill("SIGKILL"), 45_000);
   async function call(op, args = {}, bearer = authorization) {
@@ -61,7 +66,11 @@ for (const action of ["approve", "feedback", "stop"]) {
     assert.ok(/plannotator/i.test(await html.text()));
     const plan = await call("request", read);
     assert.equal(plan.status, 200);
-    assert.ok(JSON.stringify(await plan.json()).includes(marker));
+    const result = await plan.json();
+    assert.ok(result.plan.includes(marker));
+    assert.deepEqual(result, { plan: result.plan, mode: "annotate", gate: true, renderAs: "markdown",
+      sharingEnabled: false, agentTerminal: { enabled: false } });
+    assert.equal((await call("request", { method: "POST", path: "/api/deny", body: "{}" })).status, 400);
     const head = await call("request", { ...read, method: "HEAD" });
     assert.equal(head.status, 200);
     assert.equal(await head.text(), "");
@@ -74,13 +83,13 @@ for (const action of ["approve", "feedback", "stop"]) {
       });
       const decision = await call("request", { method: "POST", path: "/api/" + action, body });
       assert.ok(decision.ok);
-      await decision.arrayBuffer();
+      assert.deepEqual(await decision.json(), { ok: true });
     }
     assert.equal((await closed)[0], 0);
     console.log("Plannotator Actor smoke passed", action);
   } finally {
     clearTimeout(watchdog);
-    if (server.exitCode === null) server.kill("SIGKILL");
+    if (server.exitCode === null && !server.signalCode) server.kill("SIGKILL");
     await closed;
   }
 }
