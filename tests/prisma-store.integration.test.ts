@@ -1055,12 +1055,20 @@ describePrisma("Substrate review intake receipts", () => {
     expect((await app.inject({ url, headers })).statusCode).toBe(404);
     await db.$executeRawUnsafe('UPDATE "AgentCredential" SET "disabledReason" = NULL WHERE id = $1', credential.id);
     expect(gitlab.getProject).not.toHaveBeenCalled();
+    const moved = intake();
     gitlab.getProject.mockResolvedValueOnce({ id: 17, path_with_namespace: "other/project" });
-    expect((await app.inject({ url, headers })).statusCode).toBe(404);
+    expect((await moved.inject({ url, headers })).statusCode).toBe(404);
+    expect((await moved.inject({ url, headers })).statusCode).toBe(429);
     gitlab.getMergeRequest.mockResolvedValueOnce({ ...mr, source_project_id: 42 });
-    expect((await app.inject({ url, headers })).statusCode).toBe(404);
+    expect((await intake().inject({ url, headers })).statusCode).toBe(404);
     expect(workspace.prepareVerifiedViewEvidence).not.toHaveBeenCalled();
+    let concurrent: number | undefined;
+    gitlab.getProject.mockImplementationOnce(async () => {
+      concurrent = (await app.inject({ url, headers })).statusCode;
+      return { id: project.id, path_with_namespace: project.pathWithNamespace };
+    });
     const result = await app.inject({ url, headers });
+    expect(concurrent).toBe(429);
     expect(result.statusCode).toBe(200);
     expect(result.rawPayload.subarray(0, 4).toString()).toBe("PACK");
     expect(result.headers["cache-control"]).toBe("no-store");

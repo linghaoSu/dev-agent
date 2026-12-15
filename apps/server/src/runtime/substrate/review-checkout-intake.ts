@@ -67,9 +67,9 @@ export function registerReviewCheckoutIntake(app: FastifyInstance, deps: Checkou
             sourceProjectId: mr.source_project_id, targetProjectId: mr.target_project_id,
             headSha: lease.headSha, baseSha: lease.baseSha };
         };
+        cooldown.set(runId, performance.now() + 10_000);
         const scope = await authorize(signal);
         if (!scope) return reply.code(404).send();
-        cooldown.set(runId, performance.now() + 10_000);
         await withReviewCheckoutPack(task, scope, deps.workspace, signal, async ({ path, size }, budget) => {
           if (!await authorize(budget)) {
             await reply.code(404).send();
