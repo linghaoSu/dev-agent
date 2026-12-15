@@ -277,7 +277,13 @@ describe("Substrate review runtime composition", () => {
     const control = { getActorTemplate: vi.fn(async () => undefined), createActorTemplate };
     const signal = new AbortController().signal;
     const { plan, usesPlaywright, previewOriginFor } = reviewActorPlan(control, cleanup.atespace, settings, gitlab);
-    const task = { agent: "codex", trigger: "MR_ASSIGNED_REVIEW" } as Task;
+    const task = { agent: "codex", trigger: "MR_ASSIGNED_REVIEW", payload: { substrateVisualVerification: "enabled" } } as Task;
+    expect(usesPlaywright({ ...task, payload: {} })).toBe(false);
+    for (const value of ["off", "unmatched", "unavailable", "settings-error"]) {
+      const ordinary = { ...task, payload: { substrateVisualVerification: value } };
+      expect(usesPlaywright(ordinary)).toBe(false);
+      expect(previewOriginFor(ordinary)).toBeUndefined();
+    }
     expect(usesPlaywright(task)).toBe(true);
     expect(previewOriginFor(task)).toBe(playwright.previewOrigin);
     expect(previewOriginFor({ ...task, trigger: "MR_FIX_PLAN" })).toBeUndefined();

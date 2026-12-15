@@ -68,6 +68,8 @@ export interface GitLabMergeRequestDiffVersion {
 
 /** One entry of `GET /merge_requests/:iid/closes_issues`. */
 export interface GitLabClosesIssue {
+  labels?: string[];
+  confidential?: boolean;
   iid: number;
   project_id?: number;
   title?: string;
@@ -316,6 +318,7 @@ export interface GitLabProjectHookInput {
 }
 
 export interface GitLabMergeRequestDetails {
+  labels?: string[];
   id?: number;
   iid?: number;
   /** Target project (the MR's own project). */
@@ -1080,10 +1083,15 @@ export class GitLabClient {
     return page.items;
   }
 
+  listMergeRequestClosesIssuesPage(projectId: number, iid: number, page: number, signal: AbortSignal) {
+    return this.requestOnePage<GitLabClosesIssue>(
+      `/projects/${projectId}/merge_requests/${iid}/closes_issues?per_page=100&page=${page}`, signal);
+  }
+
   /** Issues this MR closes when merged (`Closes #12` in the description, or linked by GitLab). */
-  async listMergeRequestClosesIssues(projectId: number | string, mergeRequestIid: number): Promise<GitLabClosesIssue[]> {
+  async listMergeRequestClosesIssues(projectId: number | string, mergeRequestIid: number, signal?: AbortSignal): Promise<GitLabClosesIssue[]> {
     const response = await this.request(
-      `/projects/${encodeURIComponent(String(projectId))}/merge_requests/${mergeRequestIid}/closes_issues?per_page=100`,
+      `/projects/${encodeURIComponent(String(projectId))}/merge_requests/${mergeRequestIid}/closes_issues?per_page=100`, { signal },
     );
     return response.json() as Promise<GitLabClosesIssue[]>;
   }
@@ -1613,8 +1621,8 @@ export class GitLabClient {
    * One GitLab page. `truncated` is true when Link rel=next is present; the
    * next URL is not followed. Off-origin Links are ignored rather than fetched.
    */
-  private async requestOnePage<T>(path: string): Promise<{ items: T[]; truncated: boolean }> {
-    const response = await this.request(`${this.apiBase}${path}`, {}, { absolute: true });
+  private async requestOnePage<T>(path: string, signal?: AbortSignal): Promise<{ items: T[]; truncated: boolean }> {
+    const response = await this.request(`${this.apiBase}${path}`, { signal }, { absolute: true });
     const page = await response.json() as T[];
     if (!Array.isArray(page)) {
       throw new Error("GitLab paginated response was not an array");
