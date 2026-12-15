@@ -25,7 +25,7 @@ const docker = (...args: string[]) => promisify(execFile)("docker", args, { time
 type Uplink = { id: number; method: "GET" | "PUT"; path: string; body?: string; signature?: string; contentType?: string };
 
 export async function exerciseIssuePreview(store: PrismaTaskStore, taskId: string, receiver: FastifyInstance,
-  authorization: string, preview: NativePlaywrightPreview, browserRoot: string) {
+  authorization: string, preview: NativePlaywrightPreview, browserRoot: string, mr = false) {
   const config = loadConfig({ PUBLIC_BASE_URL: origin, BROWSER_ARTIFACT_ROOT: browserRoot, GITLAB_OAUTH_CLIENT_ID: "preview-client",
     GITLAB_OAUTH_CLIENT_SECRET: "synthetic", GITLAB_USER_TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString("base64") });
   const userAuth = new GitLabUserAuth(config, store);
@@ -51,7 +51,7 @@ export async function exerciseIssuePreview(store: PrismaTaskStore, taskId: strin
     await docker("exec", owner, "node", "-e",
       "const poll = setInterval(() => { if(require('node:fs').existsSync('/tmp/preview-ready')) clearInterval(poll); }, 50)");
     const processManager = spawn("docker", ["run", "--name", producer, "-i", ...isolated, "-v", a + ":" + artifacts + ":ro",
-      "-v", f + ":" + finalize, "-v", mount("relay.mjs"), "-e", "NODE_OPTIONS=--import=/tmp/relay.mjs", manager],
+      "-v", f + ":" + finalize, "-v", mount("relay.mjs"), "-e", "NODE_OPTIONS=--import=/tmp/relay.mjs", "-e", "FIXTURE_MR=" + (mr ? "1" : "0"), manager],
     { stdio: ["pipe", "pipe", "inherit"] });
     processManager.stdin.on("error", () => {});
     let armed = false, viewed = false, cancelled = false, sealed = false, received = false;
@@ -101,6 +101,13 @@ export async function exerciseIssuePreview(store: PrismaTaskStore, taskId: strin
           access.mockResolvedValue(false);
           expect((await get(image)).statusCode).toBe(404);
           access.mockResolvedValue(true);
+          if (mr) {
+            await store.updateTask(taskId, { status: "COMPLETED" });
+            expect((await get(image)).statusCode).toBe(404);
+            expect((await get(detail)).json().browserPreviewUrl).toBeUndefined();
+            console.log("Verified live MR Chromium JPEG and access revocation");
+            return;
+          }
           viewed = true;
         }
         if (armed && viewed && !cancelled) {

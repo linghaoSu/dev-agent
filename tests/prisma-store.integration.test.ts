@@ -1519,7 +1519,7 @@ describePrisma("Substrate Plannotator plan actions", () => {
 });
 
 describePrisma("Substrate approved MR implementation stage", () => {
-  it("admits a native candidate scope only for the approved artifact bound to the same task and commit", async () => {
+  it.each(["candidate", "declined", "legacy"])("binds the approved MR %s to the same task and commit", async mode => {
     const db = await freshPrismaClient();
     const tasks = new PrismaTaskStore(db);
     const receipts = new SubstrateReviewReceipts(db);
@@ -1559,18 +1559,26 @@ describePrisma("Substrate approved MR implementation stage", () => {
       const discovery = await app.inject({ method: "GET", url: `${route}/input`, headers: { authorization: headers.authorization } });
       expect(discovery.statusCode).toBe(200);
       expect(discovery.json().approvedPlan).toEqual({ artifactId: plan.id, planHash });
-      expect(discovery.json()).not.toHaveProperty("finalAnswerDeclineReasonVersion");
+      expect(discovery.json()).toMatchObject({ supportsFinalAnswerFailure: true, finalAnswerDeclineReasonVersion: 1 });
       expect((await app.inject({ method: "PUT", url: `${route}/manager-key`, headers, payload: {
         publicKey: manager.publicKey.export({ format: "jwk" }).x!,
       } })).statusCode).toBe(204);
-      const declineBody = Buffer.from(JSON.stringify({
-        targetSha: headSha, status: "failed", stage: "final-answer", finalAnswerFailure: "declined", declineReason: "verification-failed",
-      }));
-      const declineContext = Buffer.from(`ci-agent.substrate.review.result.v1\n${task.id}\n${actor.uid}\n`);
-      const declineSignature = sign(null, Buffer.concat([declineContext, createHash("sha256").update(declineBody).digest()]),
-        manager.privateKey).toString("base64url");
-      expect((await app.inject({ method: "PUT", url: `${route}/result`,
-        headers: { ...headers, "x-dev-agent-manager-signature": declineSignature }, payload: declineBody })).statusCode).toBe(409);
+      if (mode !== "candidate") {
+        const failure = { targetSha: headSha, status: "failed", stage: "final-answer",
+          ...(mode === "declined" && { finalAnswerFailure: "declined" }) };
+        const payload = Buffer.from(JSON.stringify({ ...failure, ...(mode === "declined" && { declineReason: "verification-failed" }) }));
+        const context = Buffer.from(`ci-agent.substrate.review.result.v1\n${task.id}\n${actor.uid}\n`);
+        const signature = sign(null, Buffer.concat([context, createHash("sha256").update(payload).digest()]),
+          manager.privateKey).toString("base64url");
+        const put = () => app.inject({ method: "PUT", url: `${route}/result`,
+          headers: { ...headers, "x-dev-agent-manager-signature": signature }, payload });
+        expect((await put()).statusCode).toBe(204);
+        expect((await put()).statusCode).toBe(204);
+        expect(await receipts.result(task.id, task.id)).toEqual(failure);
+        expect(await db.agentLog.findMany({ where: { taskId: task.id, stream: "system", message: { startsWith: "Agent 报告未完成实施" } },
+          select: { message: true } })).toEqual(mode === "declined" ? [{ message: "Agent 报告未完成实施（必要验证未通过）" }] : []);
+        return;
+      }
       const bytes = Buffer.from("fixture bundle bytes");
       const candidate = { baseSha: headSha, targetSha: headSha, candidateSha: "c".repeat(40), candidateTree: "d".repeat(40),
         bundleSha256: createHash("sha256").update(bytes).digest("hex"), bundle: bytes.toString("base64url") };
@@ -1641,6 +1649,65 @@ async function prepareIssueStage(browser: boolean) {
     await runs.compareAndSet(task.id, 0, { state: "running", actorUid: actor.uid });
     return { db, tasks, receipts, project, issue, approvalActor, headSha, planHash, plan, approvedPlan, payload, task, input, actor, browserRoot };
 }
+
+describePrisma("Substrate signed MR preview", () => {
+  async function setup() {
+    const db = await freshPrismaClient();
+    const tasks = new PrismaTaskStore(db);
+    const root = await mkdtemp(path.join(tmpdir(), "mr-live-preview-"));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const receipts = new SubstrateReviewReceipts(db, root);
+    const targetSha = "b".repeat(40);
+    const payload = { runnerSubstrateReview: true, substrateVisualVerification: "enabled",
+      substrateVisualVerificationTrigger: "mrLabels",
+      providerResolved: { actual: "custom", gateway: "codex-native-oauth", model: "fixture", credentialId: "synthetic" } };
+    const task = await tasks.createTask({ trigger: "MR_UPDATED_REVIEW", agent: "codex", headSha: targetSha,
+      mergeRequest: { iid: 17, sourceBranch: "topic", targetBranch: "main" },
+      project: { id: 1, pathWithNamespace: "sample/project" }, payload });
+    await tasks.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00Z" });
+    const input = { targetSha, baseSha: "a".repeat(40), targetBranch: "main", browserArtifactsVersion: 1 as const,
+      prompt: "Review", repositoryUrl: "https://git.example.test/sample/project.git", reviewMode: "updated" as const };
+    expect(await receipts.stageInput(task.id, "owner", task.id, input)).toBe(true);
+    const actor = { atespace: "ci", name: "review-actor", uid: randomUUID() };
+    const runs = new PrismaActorRunStore(db);
+    await runs.reserve({ actor, runId: task.id, taskId: task.id, targetSha, planHash: "test", templateVersion: "test",
+      actorTemplate: { atespace: "ci", name: "review-template" } });
+    await runs.compareAndSet(task.id, 0, { state: "running", actorUid: actor.uid });
+    return { db, tasks, task, receipts, actor, root, payload };
+  }
+
+  it("requires a matched live OAuth review and the exact Actor", async () => {
+    const { db, task, receipts, actor, payload } = await setup();
+    const key = generateKeyPairSync("ed25519").publicKey.export({ format: "jwk" }).x!;
+    expect(await receipts.bindManagerKey(task.id, actor, key)).toBe("accepted");
+    expect(await receipts.browserPreviewBinding(task.id, actor)).toBeUndefined();
+    expect(await receipts.browserPreviewBinding(task.id, { ...actor, uid: randomUUID() }, true)).toBeUndefined();
+    const binding = () => receipts.browserPreviewBinding(task.id, actor, true);
+    expect(await binding()).toMatchObject({ taskId: task.id, running: true });
+    for (const data of [{ privateReviewQuestion: true }, { runClaimUntil: new Date(0) },
+      { payloadJson: { ...payload, substrateVisualVerification: "off" } },
+      { payloadJson: { ...payload, substrateVisualVerificationTrigger: null } },
+      { payloadJson: { ...payload, providerResolved: { ...payload.providerResolved, gateway: "codex-apikey" } } }]) {
+      await db.task.update({ where: { id: task.id }, data });
+      expect(await binding()).toBeUndefined();
+      await db.task.update({ where: { id: task.id }, data: { privateReviewQuestion: false,
+        runClaimUntil: new Date("2100-01-01T00:00:00Z"), payloadJson: payload } });
+      expect(await binding()).toBeDefined();
+    }
+  });
+
+  it.runIf(process.env.GITHUB_ACTIONS && process.env.ISSUE_PLAN_PLAYBACK_IMAGE)(
+    "streams a real loopback Chromium frame on a matched MR", async () => {
+    const { tasks, task, actor, receipts, root } = await setup();
+    const { headers, verify } = await signedReviewActor(actor);
+    const preview = createNativePlaywrightPreview((id, identity) => receipts.browserPreviewBinding(id, identity, true));
+    const receiver = Fastify();
+    registerSubstrateReviewIntake(receiver, receipts, verify, preview);
+    onTestFinished(() => receiver.close());
+    const { exerciseIssuePreview } = await import("./helpers/issue-preview/hosted.ts");
+    await exerciseIssuePreview(tasks, task.id, receiver, headers.authorization, preview, root, true);
+  }, 85_000);
+});
 
 describePrisma("Substrate signed Issue preview", () => {
   it.runIf(process.env.GITHUB_ACTIONS && process.env.ISSUE_PLAN_PLAYBACK_IMAGE)(

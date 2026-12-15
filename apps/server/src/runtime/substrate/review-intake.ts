@@ -8,7 +8,7 @@ import { nativePreviewNonceHeader, registerNativePlaywrightPreviewIntake } from 
 import { createNativePlaywrightPreview, type NativePlaywrightPreview } from "./browser-preview.ts";
 import { isManagerPublicKey } from "./review-manager-proof.ts";
 import {
-  activityRequest, isImplementationOutputKind, substrateGitCandidateBodyLimit, substrateGitCandidateReceipt, substrateReviewResult, substrateRunId, type SubstrateActorIdentity, SubstrateReviewReceipts,
+  activityRequest, isApprovedImplementationOutputKind, isImplementationOutputKind, substrateGitCandidateBodyLimit, substrateGitCandidateReceipt, substrateReviewResult, substrateRunId, type SubstrateActorIdentity, SubstrateReviewReceipts,
   type SubstrateReviewResult, type ReadReviewEnvironment,
 } from "./review-receipt.ts";
 
@@ -128,7 +128,7 @@ export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pi
       if (!input) return reply.code(404).send();
       return reply.header("cache-control", "no-store").send({ ...input, supportsFailureStage: true,
         ...(isImplementationOutputKind(input.outputKind) && { supportsFinalAnswerFailure: true }),
-        ...(input.outputKind === "approved-issue-implementation" && { finalAnswerDeclineReasonVersion: 1 }),
+        ...(isApprovedImplementationOutputKind(input.outputKind) && { finalAnswerDeclineReasonVersion: 1 }),
         ...(authorizeRecording && input.browserArtifactsVersion === 1 && {
           ...(receipts.browserSeal && input.outputKind === "approved-issue-implementation" && { supportsBrowserSeal: true }),
           supportsBrowserRecording: true, supportsBrowserOperationScreenshots: true, supportsBrowserTestResources: true,
@@ -286,10 +286,12 @@ function jsonBody(body: unknown): unknown {
 
 /** The signed PUT and both authenticated GETs must see the same in-memory frames. */
 export function createConfiguredSubstrateReviewIntake(db: PrismaClient, issuer: string,
-  browserArtifactRoot: string | undefined, enablePreview: boolean, readEnvironment?: ReadReviewEnvironment, secrets: (string | undefined)[] = []) {
+  browserArtifactRoot: string | undefined, enablePreview: boolean, readEnvironment?: ReadReviewEnvironment, secrets: (string | undefined)[] = [],
+  previewReviews = false) {
   const receipts = new SubstrateReviewReceipts(db, browserArtifactRoot);
   const verify = substrateActorVerifier(issuer);
-  const preview = enablePreview ? createNativePlaywrightPreview(receipts.browserPreviewBinding.bind(receipts)) : undefined;
+  const preview = enablePreview ? createNativePlaywrightPreview((runId, actor) =>
+    receipts.browserPreviewBinding(runId, actor, previewReviews)) : undefined;
   return {
     frames: preview?.source,
     register(app: FastifyInstance) { registerSubstrateReviewIntake(app, receipts, verify, preview, readEnvironment, secrets); },

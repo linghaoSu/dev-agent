@@ -157,6 +157,8 @@ On deployments using the native Substrate rebase manager, use a same-project MR 
 
 ### `/plan`
 
+When an agent declines to submit changes for an approved MR or Issue plan, a compatible Substrate deployment shows any reported reason category in the task log. For example, a required check may have failed or been unavailable. Older Managers may report only the failure stage.
+
 For the first manual plan on a new Issue, use `/plan revise --no-inherit-context <requirements>`. Native Substrate needs an existing plan to inherit context. Once you have a plan, use `/plan revise <feedback>` to revise it with that context.
 
 ```text

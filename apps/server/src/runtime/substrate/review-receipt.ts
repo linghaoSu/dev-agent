@@ -108,16 +108,20 @@ const reviewInput = z.object({
 const nativeUsage = z.object({ input_tokens: z.number().int().nonnegative(), cached_input_tokens: z.number().int().nonnegative(),
   output_tokens: z.number().int().nonnegative() }).strict().optional();
 
+export function isApprovedImplementationOutputKind(kind: string | null | undefined): boolean {
+  return kind === "approved-mr-implementation" || kind === "approved-issue-implementation";
+}
+
 export function isImplementationOutputKind(kind: string | null | undefined): boolean {
-  return kind === "approved-mr-implementation" || kind === "approved-issue-implementation"
+  return isApprovedImplementationOutputKind(kind)
     || kind === "direct-mr-implementation" || kind === "direct-issue-implementation";
 }
 
 const finalAnswerFailure = z.enum(["missing", "unreadable", "declined", "unexpected-format"]);
-const issueDeclineReason = z.enum([
+const implementationDeclineReason = z.enum([
   "implementation-incomplete", "verification-failed", "verification-unavailable", "unsafe-or-unclear",
 ]);
-const issueDeclineReasons: Record<z.infer<typeof issueDeclineReason>, string> = {
+const implementationDeclineReasons: Record<z.infer<typeof implementationDeclineReason>, string> = {
   "implementation-incomplete": "实施尚未完成",
   "verification-failed": "必要验证未通过",
   "verification-unavailable": "必要验证无法运行",
@@ -150,7 +154,7 @@ export const substrateReviewResult = z.discriminatedUnion("status", [
   z.object({ targetSha: sha, status: z.literal("profile-draft"), draft: z.string().trim().min(1).max(512 * 1024) }).strict(),
   z.object({ targetSha: sha, status: z.literal("failed"), activity: reviewActivity.optional(), exitCode: z.number().int().min(1).max(255).optional(),
     stage: z.enum(["checkout", "runner-start", "runner-receipt", "process", "model", "final-answer", "review-json", "review-schema", "candidate", "browser-start", "browser-artifacts"]).optional(),
-    finalAnswerFailure: finalAnswerFailure.optional(), declineReason: issueDeclineReason.optional() }).strict(),
+    finalAnswerFailure: finalAnswerFailure.optional(), declineReason: implementationDeclineReason.optional() }).strict(),
 ]).refine(result => result.status !== "failed" || !result.finalAnswerFailure
   || (result.stage === "final-answer" && result.exitCode === undefined),
 "Final answer failure detail requires a successful Runner exit and the final-answer stage")
@@ -599,7 +603,7 @@ export class SubstrateReviewReceipts {
       // Keep stored results readable by older Workers. The optional reason is
       // diagnostic only and is emitted once under the receipt lock.
       let storedResult = result;
-      let declineReason: z.infer<typeof issueDeclineReason> | undefined;
+      let declineReason: z.infer<typeof implementationDeclineReason> | undefined;
       if (result.status === "failed") {
         const { declineReason: reason, ...failure } = result;
         declineReason = reason;
@@ -622,7 +626,7 @@ export class SubstrateReviewReceipts {
       const implementation = isImplementationOutputKind(row.outputKind);
       if (row.gitCandidate || (result.status !== "failed" && (row.outputKind === "rebase" || implementation))) return "conflict";
       if (result.status === "failed" && result.finalAnswerFailure && !implementation) return "conflict";
-      if (declineReason && row.outputKind !== "approved-issue-implementation") return "conflict";
+      if (declineReason && !isApprovedImplementationOutputKind(row.outputKind)) return "conflict";
       if (result.status !== "failed" && (row.trigger === "PROFILE_HARVEST") !== (result.status === "profile-harvest")) return "conflict";
       if (result.status !== "failed" && (row.trigger === "PROFILE_CHANGE_NOTICE") !== (result.status === "profile-draft")) return "conflict";
       if (result.status !== "failed" && (result.status === "view-round-completed") !== (row.outputKind === "view-round")) return "conflict";
@@ -634,7 +638,7 @@ export class SubstrateReviewReceipts {
       if (row.result !== null) return isDeepStrictEqual(row.result, storedResult) ? "accepted" : "conflict";
       if (activity) await appendActivity(tx, row.taskId, runId, activity);
       if (declineReason) await tx.agentLog.create({ data: {
-        taskId: row.taskId, stream: "system", message: `Agent 报告未完成实施（${issueDeclineReasons[declineReason]}）`,
+        taskId: row.taskId, stream: "system", message: `Agent 报告未完成实施（${implementationDeclineReasons[declineReason]}）`,
       } });
       await tx.substrateReviewReceipt.update({ where: { runId }, data: { result: storedResult } });
       return "accepted";
@@ -667,12 +671,21 @@ export class SubstrateReviewReceipts {
     });
   }
 
-  async browserPreviewBinding(runId: string, actor: SubstrateActorIdentity): Promise<NativePreviewBinding | undefined> {
+  async browserPreviewBinding(runId: string, actor: SubstrateActorIdentity, previewReviews = false): Promise<NativePreviewBinding | undefined> {
     const [binding] = await this.db.$queryRaw<NativePreviewBinding[]>(Prisma.sql`
       SELECT task.id AS "taskId", COALESCE(task.generation, 1) AS generation, task."runOwner",
         receipt."targetSha", receipt."managerKey", run.state = 'running' AS running
       ${matchingReceipt(actor, runId)}
-        AND task.trigger = 'ISSUE_PLAN_APPROVED_IMPLEMENTATION' AND task.agent = 'codex'
+        AND NOT task."privateReviewQuestion" AND task.agent = 'codex'
+        AND (task.trigger = 'ISSUE_PLAN_APPROVED_IMPLEMENTATION' OR (
+          ${previewReviews} AND ${activityScope} AND task."mergeRequestIid" IS NOT NULL AND task."issueIid" IS NULL
+          AND task."payloadJson"->>'substrateVisualVerification' = 'enabled'
+          AND task."payloadJson"->>'substrateVisualVerificationTrigger' IN ('all', 'promptKeywords', 'mrKeywords', 'mrLabels', 'issueLabels')
+          AND task."payloadJson"#>>'{providerResolved,actual}' = 'custom'
+          AND task."payloadJson"#>>'{providerResolved,gateway}' = 'codex-native-oauth'
+          AND task."payloadJson"#>>'{providerResolved,model}' <> ''
+          AND task."payloadJson"#>>'{providerResolved,credentialId}' <> ''
+        ))
         AND task."payloadJson"->'runnerSubstrateReview' = 'true'::jsonb
         AND receipt.input->'browserArtifactsVersion' = '1'::jsonb
         AND receipt."managerKey" IS NOT NULL AND receipt.result IS NULL AND receipt."gitCandidate" IS NULL
