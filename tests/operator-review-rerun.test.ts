@@ -410,6 +410,65 @@ describe("operator review rerun API", () => {
     });
   });
 
+  it.each(["IGNORED", "CANCELLED"] as const)("never turns an ignored auto-fix decision (%s) into a write", async status => {
+    const store = new InMemoryStore();
+    const queue = createQueue();
+    const app = await createEnforceServerApp({ config: createConfig(), store, queue,
+      runner: createRunner() as unknown as DockerAgentRunner });
+    try {
+      const source = await store.createTask(createReviewInput({ trigger: "MR_AUTO_FIX", payload: {
+        autoFix: { source: { kind: "discussion" }, ...(status === "IGNORED" ? {} : { ignoredReason: "auto_fix_decision_no_fix" }) },
+      } }));
+      await store.updateTask(source.id, { status });
+      const response = await app.inject({ method: "POST", url: `/api/tasks/${source.id}/rerun`, payload: { agent: "codex" } });
+      expect(response.statusCode).toBe(409);
+      expect(response.json().error).toContain("/fix");
+      expect(queue.enqueue).not.toHaveBeenCalled();
+    } finally { await app.close(); }
+  });
+
+  it.each(["OPEN", "CLOSED"] as const)("retries a cancelled auto-fix only as a native approval plan (%s)", async status => {
+    const store = new InMemoryStore();
+    const queue = createQueue();
+    const headSha = "a".repeat(40);
+    const details = { state: "opened", iid: 45, project_id: 123, source_project_id: 123, source_branch: "feature",
+      target_branch: "main", sha: headSha, diff_refs: { head_sha: headSha, base_sha: "b".repeat(40) } };
+    const getMergeRequest = vi.fn(async () => details);
+    const source = await store.createTask(createReviewInput({ trigger: "MR_AUTO_FIX", headSha, payload: {
+      runnerRoute: "docker", autoFix: { source: { kind: "discussion", discussionId: "d1" } },
+      runnerContextReuse: { previous: { sessionId: "old" } },
+    } }));
+    await store.updateTask(source.id, { status: "CANCELLED" });
+    await store.upsertMergeRequestLifecycle({ projectId: 123, mergeRequestIid: 45, generation: 1, headSha, status,
+      generationStartedAt: new Date().toISOString(), containerId: "", workspacePath: "" });
+    const dispatcher = new SubstrateReviewDispatcher({ project: source.project, modelProvider: "codex-native-oauth",
+      allowMrFixPlan: true, gitlab: {}, receipts: {},
+    } as unknown as ConstructorParameters<typeof SubstrateReviewDispatcher>[0]);
+    const app = await createEnforceServerApp({ config: createConfig(), store, queue,
+      runner: createRunner() as unknown as DockerAgentRunner, gitlabClient: { getMergeRequest },
+      nativeReviewScope: task => dispatcher.supportsScope(task) });
+    try {
+      const submit = (agent = "codex") => app.inject({ method: "POST", url: `/api/tasks/${source.id}/rerun`, payload: { agent } });
+      getMergeRequest.mockResolvedValueOnce({ ...details, source_branch: "changed" });
+      expect((await submit()).statusCode).toBe(409);
+      expect((await submit("claude")).statusCode).toBe(409);
+      expect((await store.getMergeRequestLifecycle(123, 45))?.status).toBe(status);
+      expect(queue.enqueue).not.toHaveBeenCalled();
+      const response = await submit();
+      expect(response.statusCode, response.body).toBe(200);
+      const task = (await store.getTask(response.json().taskId))!;
+      expect(task).toMatchObject({ trigger: "MR_FIX_PLAN", headSha, generation: status === "OPEN" ? 1 : 2,
+        payload: { providerPreResolved: { method: "oauth" }, runnerContextReuse: { inheritContext: false },
+          mrFixPlan: { source: { kind: "comment_auto_fix" } }, autoFix: { source: { discussionId: "d1" } } } });
+      expect(task.approvalActor).toBeUndefined();
+      expect(task.payload).not.toHaveProperty("providerRequest");
+      expect(task.payload).not.toHaveProperty("runnerRoute");
+      dispatcher.assertPlanPrerequisites(task, false);
+      expect(dispatcher.supports(task)).toBe(true);
+      expect(queue.enqueue).toHaveBeenCalledTimes(1);
+    } finally { await app.close(); }
+  });
+
   it("reopens a closed MR lifecycle for an auto-fix rerun when the GitLab MR is still open", async () => {
     const store = new InMemoryStore();
     const queue = createQueue();

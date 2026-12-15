@@ -1,3 +1,4 @@
+import { autoFixFromTaskPayload } from "../auto-fix-payload.ts";
 import { commandInheritsContext, mergeRunnerContextReusePayload, runnerContextReuseDisabled, runnerContextReuseEnabled, runnerContextReuseFromPayload } from "../context-reuse.ts";
 import { enqueueWithQueuedStatusNote, isRecord } from "./task-enqueue.ts";
 import { issueImplementationRetryDedupeSuffix, taskPlanContext } from "./plan-chain.ts";
@@ -263,18 +264,19 @@ function nativePlanOrWrite(task: Task): boolean {
 }
 
 // Check before rerunGeneration: a stale plan must not reopen a closed lifecycle.
-async function checkNativeMrPlan(input: NativeReviewRerunDeps & { store: TaskStore }):
+async function checkNativeMrPlan(input: NativeReviewRerunDeps & { store: TaskStore }, legacyPlan: boolean):
   Promise<TaskRerunResult | { approved?: MergeRequestPlanArtifact; revision?: MergeRequestPlanArtifact }> {
   const { sourceTask: task, store } = input;
-  if (!nativePlanOrWrite(task) || !task.trigger.startsWith("MR_FIX_PLAN")) return {};
+  if (!legacyPlan && (!nativePlanOrWrite(task) || !task.trigger.startsWith("MR_FIX_PLAN"))) return {};
   const mr = task.mergeRequest;
   const head = task.headSha;
   const lifecycle = mr && await store.getMergeRequestLifecycle(task.project.id, mr.iid);
-  if (!mr || !head || lifecycle?.status !== "OPEN" || lifecycle.generation !== task.generation ||
+  if (!mr || !head || !lifecycle || (lifecycle.status !== "OPEN" && !(legacyPlan && lifecycle.status === "CLOSED")) ||
+      lifecycle.generation !== task.generation ||
       lifecycle.headSha !== head || await liveMrHead(input, head) !== head) return unverifiedHead;
   const latest = await store.getLatestMergeRequestPlanArtifact(task.project.id, mr.iid, head, task.generation);
   const changed = { statusCode: 409, body: { error: "修复计划已变更或已批准，请查看当前计划后再操作" } };
-  if (task.trigger === "MR_FIX_PLAN") return latest ? changed : {};
+  if (legacyPlan || task.trigger === "MR_FIX_PLAN") return latest ? changed : {};
   if (!latest || latest.sourceBranch !== mr.sourceBranch || latest.targetBranch !== mr.targetBranch) return changed;
   if (task.trigger === "MR_FIX_PLAN_REVISED") {
     const revision = isRecord(task.payload) && task.payload["mrFixPlan"];
@@ -337,9 +339,19 @@ export async function rerunTask(input: NativeReviewRerunDeps & {
     });
   }
 
-  const mrPlan = await checkNativeMrPlan(input);
+  // Current auto-fix decisions create a plan or an audit record. Never replay a
+  // negative decision (including a decider failure) as a legacy direct write.
+  const legacy = sourceTask.trigger === "MR_AUTO_FIX";
+  const raw = legacy && isRecord(sourceTask.payload) && sourceTask.payload["autoFix"];
+  if (legacy && (sourceTask.status === "IGNORED" || (isRecord(raw) && raw["ignoredReason"] !== undefined))) {
+    return { statusCode: 409, body: { error: "已忽略的自动修复不能重跑，请在当前 MR 使用 /fix 发起修复计划" } };
+  }
+  const legacyPlan = legacy && Boolean(input.nativeReviewScope?.({
+    trigger: "MR_FIX_PLAN", agent: "codex", project: sourceTask.project, mergeRequest: sourceTask.mergeRequest, payload: {},
+  }));
+  const mrPlan = await checkNativeMrPlan(input, legacyPlan);
   if ("statusCode" in mrPlan) return mrPlan;
-  const generation = nativePlanOrWrite(sourceTask) && sourceTask.trigger.startsWith("MR_FIX_PLAN")
+  const generation = legacyPlan || (nativePlanOrWrite(sourceTask) && sourceTask.trigger.startsWith("MR_FIX_PLAN"))
     ? sourceTask.generation
     : await rerunGeneration(sourceTask, store, gitlabClient);
   if (generation === "closed") {
@@ -376,6 +388,20 @@ export async function rerunTask(input: NativeReviewRerunDeps & {
 
   const noPlan = isNoPlanTask(sourceTask);
   const createInput = rerunTaskInput(sourceTask, config, generation, input.options);
+  if (legacyPlan) {
+    const autoFix = autoFixFromTaskPayload(sourceTask.payload);
+    if (!autoFix || sourceTask.agent !== "codex") {
+      return { statusCode: 409, body: { error: "无法复用旧自动修复，请在当前 MR 使用 /fix 发起修复计划" } };
+    }
+    createInput.trigger = "MR_FIX_PLAN";
+    createInput.command = undefined;
+    createInput.payload = {
+      autoFix,
+      mrFixPlan: { source: { kind: autoFix.pipeline ? "pipeline_auto_fix" : "comment_auto_fix",
+        triggerKind: autoFix.source.kind }, inheritContext: false },
+      runnerContextReuse: runnerContextReuseDisabled("mr_fix_plan"),
+    };
+  }
   if (sourceTask.trigger === "SLASH_REVIEW" && sourceTask.mergeRequest) {
     const lifecycle = await store.getMergeRequestLifecycle(sourceTask.project.id, sourceTask.mergeRequest.iid);
     const headSha = await nativeReviewHead(input, createInput.agent, lifecycle?.headSha);
@@ -418,7 +444,7 @@ export async function rerunTask(input: NativeReviewRerunDeps & {
     ...(sourceTask.mergeRequest ? { mergeRequest: sourceTask.mergeRequest } : {}),
     ...(sourceTask.issue ? { issue: sourceTask.issue } : {}),
     agent: createInput.agent,
-    trigger: sourceTask.trigger,
+    trigger: createInput.trigger,
     explicit,
     payload: createInput.payload,
     // Same rule as the review rerun: the rerun's agent is inherited from the
@@ -434,7 +460,7 @@ export async function rerunTask(input: NativeReviewRerunDeps & {
   const payload = isRecord(createInput.payload)
     ? { ...createInput.payload, ...buildRerunProviderRequest(sourceTask, explicit), ...preflight.payload }
     : createInput.payload;
-  if (nativePlanOrWrite(sourceTask)) {
+  if (legacyPlan || nativePlanOrWrite(sourceTask)) {
     // Keep the locked CLI at the launch gate. An agent-only echo isn't a provider override.
     const fresh = providerPreResolvedFromTask({ payload: preflight.payload });
     const prior = isRecord(sourceTask.payload) ? sourceTask.payload["providerRequest"] : undefined;
@@ -444,12 +470,18 @@ export async function rerunTask(input: NativeReviewRerunDeps & {
     }
     delete payload["providerRequest"];
   }
+  if (legacyPlan) {
+    // Defer reopening a cancelled lifecycle until both the live pin and OAuth pass.
+    const current = await rerunGeneration(sourceTask, store, gitlabClient, true);
+    if (current === "closed" || current === undefined) return unverifiedHead;
+    createInput.generation = current;
+  }
   const requested: CreateTaskInput = {
     ...createInput,
     ...(approvedPlan ? { dedupeSuffix: issueImplementationRetryDedupeSuffix(approvedPlan.artifactId, sourceTask.id) } : {}),
     payload,
     triggerActor: input.actor,
-    approvalActor: noPlan ? input.actor : sourceTask.approvalActor,
+    approvalActor: legacyPlan ? undefined : noPlan ? input.actor : sourceTask.approvalActor,
   };
   // Reserve the exact pending version inside the same transaction as the check.
   const reservation = mrPlan.revision
@@ -543,13 +575,18 @@ export async function rerunGeneration(
   sourceTask: Task,
   store: TaskStore,
   gitlabClient: ServerAppDependencies["gitlabClient"],
+  verifyLegacyPlan = false,
 ): Promise<number | undefined | "closed"> {
   if (!sourceTask.mergeRequest) {
     return undefined;
   }
   const lifecycle = await store.getMergeRequestLifecycle(sourceTask.project.id, sourceTask.mergeRequest.iid);
+  if (verifyLegacyPlan && (!lifecycle || lifecycle.generation !== sourceTask.generation ||
+      lifecycle.headSha !== sourceTask.headSha)) return "closed";
   if (lifecycle?.status === "CLOSED") {
-    if (isFixOnlyMergeRequestTask(sourceTask) && await isMergeRequestStillOpen(sourceTask, gitlabClient)) {
+    if (isFixOnlyMergeRequestTask(sourceTask) && (verifyLegacyPlan
+      ? await liveMrHead({ sourceTask, gitlabClient }, sourceTask.headSha) === sourceTask.headSha
+      : await isMergeRequestStillOpen(sourceTask, gitlabClient))) {
       const generation = lifecycle.generation + 1;
       await store.upsertMergeRequestLifecycle({
         projectId: sourceTask.project.id,

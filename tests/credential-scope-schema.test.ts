@@ -24,6 +24,12 @@ function taskWith(trigger: Task["trigger"]): Task {
   return { status, trigger } as Task;
 }
 
+it("only suppresses auto-fix decisions that were ignored, not cancelled work or other triggers", () => {
+  expect(canRerunTask({ ...taskWith("MR_AUTO_FIX"), status: "IGNORED" })).toBe(false);
+  expect(canRerunTask({ ...taskWith("MR_AUTO_FIX"), status: "CANCELLED" })).toBe(true);
+  expect(canRerunTask({ ...taskWith("MR_UPDATED_REVIEW"), status: "IGNORED" })).toBe(true);
+});
+
 describe("BLOCKED_CREDENTIAL_SCOPE status wiring", () => {
   it("counts as a terminal status on both server and web", () => {
     expect(TERMINAL_TASK_STATUSES).toContain(status);
