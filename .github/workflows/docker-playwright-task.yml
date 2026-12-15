@@ -138,9 +138,10 @@ jobs:
           docker run --rm --network none --pull never --user node --entrypoint bash dev-agent-codex:browser-contract -ec '
             cd "$(mktemp -d)"
             echo "{\"packageManager\":\"pnpm@10.30.0\",\"scripts\":{\"verify\":\"node --version\"}}" > package.json
-            test "$(pnpm --version)" = 10.33.4
-            pnpm install --offline --ignore-scripts
-            pnpm run verify'
+            sandbox_pnpm() { env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/home/node pnpm "$@"; }
+            test "$(sandbox_pnpm --version)" = 10.33.4
+            sandbox_pnpm install --offline --ignore-scripts
+            sandbox_pnpm run verify'
           for mode in issue-recording recording; do
             docker run --rm --network none --pull never --entrypoint node \
               -v "$RUNNER_TEMP/manager-start:/tmp/manager-start:ro" \
