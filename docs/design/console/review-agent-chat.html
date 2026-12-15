@@ -266,7 +266,7 @@ function selected(){
  flush();if(!spans.length)return;
  return {id:[index,start,end].join('-'),forward:measure(s.focusNode,s.focusOffset)===end,r,spans,f}
 }
-function rects(){return [$('chat'),$('bubble'),$('reviewbar'),$('imageDialog')].map(n=>n.getBoundingClientRect()).filter(b=>b.width)}
+function rects(){return [$('chat'),$('bubble'),$('reviewbar'),$('imageDialog'),...document.querySelectorAll('.comment')].map(n=>n.getBoundingClientRect()).filter(b=>b.width)}
 function position(){
  popup.hidden=true;if(dragging)return;
  const hit=selected();if(!hit){suppressed='';return}

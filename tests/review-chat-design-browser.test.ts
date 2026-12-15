@@ -39,8 +39,8 @@ const interactions = String.raw`
     check(selection.toString() === expected, 'exact characters including indentation');
     check(hit(popup), 'selection action must be clickable');
     const r=popup.getBoundingClientRect();
-    for (const box of selection.getRangeAt(0).getClientRects()) {
-      if (box.width) check(r.bottom <= box.top || r.top >= box.bottom || r.right <= box.left || r.left >= box.right, 'selection obscured');
+    for (const box of [...selection.getRangeAt(0).getClientRects(), document.querySelector(".comment").getBoundingClientRect()]) {
+      if (box.width) check(r.bottom <= box.top || r.top >= box.bottom || r.right <= box.left || r.left >= box.right, 'selection or inline comment obscured');
     }
   };
   setup('selection');
