@@ -49,7 +49,11 @@ for actor in aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa bbbbbbbb-bbbb-bbbb-bbbb-bbbbbb
     docker exec "$id" bash -ec 'test -z "$(find /run/ci-agent-browser-* -mindepth 1 -print -quit)"'
   else
     docker exec "$id" bash -ec 'for i in {1..180}; do if test -s /run/ci-agent-browser-command/ready.json; then exit 0; fi; sleep .2; done; exit 1'
-    fingerprint=$(docker exec "$id" sha256sum "$ready")
+    fingerprint=$(docker exec "$id" node -e '
+      const { CI_AGENT_PLAYWRIGHT_TOKEN: token } = JSON.parse(require("node:fs").readFileSync(process.argv[1]));
+      if (!token) process.exit(1);
+      process.stdout.write(require("node:crypto").createHash("sha256").update(token).digest("hex"));
+    ' "$ready")
     test "$previous" != "$fingerprint"
     previous=$fingerprint
     docker exec --user 1000:1000 -e CI_AGENT_PLAYWRIGHT_CAPABILITY_FILE="$ready" "$id" \
