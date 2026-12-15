@@ -76,7 +76,9 @@ To clear it once and stop inheriting from then on: `/clear-context` (everything)
 
 ### `/review`
 
-MR reviews read up to ten pages each of comments and discussion threads. Recent comments take priority within the context budget. Replies in resolved threads are eligible. The context indicates when more pages remain. A recent reply brings its original comment forward within the same budget. If that comment is excluded or too large, the thread is marked incomplete. Comments without a known thread stay separate.
+MR reviews read up to ten pages each of comments and discussion threads. Recent comments take priority within the context budget. Replies in resolved threads are eligible. The context indicates when more pages remain.
+
+A recent reply brings its original comment forward within the same budget. If that comment is excluded or too large, the thread is marked incomplete. Comments without a known thread stay separate.
 
 For projects and agents explicitly configured for native Substrate review, a new assignment or review command requires a verified MR commit. If the commit is missing or the execution context is unsupported, the task fails before starting a Docker workspace.
 
