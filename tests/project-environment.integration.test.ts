@@ -64,7 +64,7 @@ integration("Encrypted project environment", () => {
     });
     const userAuth = new GitLabUserAuth(config, store);
     const owner: AuthenticatedGitLabUser = { id: 7, username: "maintainer", accessToken: "synthetic-oauth-token",
-      scopes: ["api"], accessTokenExpiresAt: new Date(Date.now() + 60_000).toISOString() };
+      scopes: ["api", "write_repository"], accessTokenExpiresAt: new Date(Date.now() + 60_000).toISOString() };
     let user: AuthenticatedGitLabUser | undefined = owner;
     let accessLevel = 40;
     vi.spyOn(userAuth, "authenticate").mockImplementation(async () => user);
