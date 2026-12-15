@@ -43,6 +43,28 @@ describe("Review Vue package store", () => {
     ]);
   });
 
+  it("shares the exact template only between the loopback preparer and its own consumers", () => {
+    const playwright = { image: pinned("playwright", "f"), previewOrigin: "http://127.0.0.1:4173" };
+    const request = { ...input, playwright };
+    const { template, templateVersion, prewarmRules } = buildReviewStoreTemplate(request, review, hover, repository);
+    expect(buildReviewStoreTemplate(request, review, hover, repository).templateVersion).toBe(templateVersion);
+    expect(buildReviewStoreTemplate(input, review, hover, repository).templateVersion).not.toBe(templateVersion);
+    expect(buildReviewStoreTemplate(input, review, hover, repository).prewarmRules).toEqual(prewarmRules);
+    const rpc = loadSubstrateControlServiceDefinition().CreateActorTemplate!;
+    const wire = rpc.requestDeserialize(rpc.requestSerialize({ actorTemplate: template })) as { actorTemplate: SubstrateActorTemplateSpec };
+    expect(matchesReviewActorTemplate(wire.actorTemplate, template)).toBe(true);
+    const mounts = (name: string) => template.containers.find(c => c.name === name)!.volumeMounts!.map(m => m.name);
+    expect(mounts("review-store-preparer")).toEqual(["trust", "vue-cache", "store-owner", "store-identity"]);
+    expect(mounts("playwright")).toEqual(["browser-commands", "browser-artifacts", "browser-finalize", "store-owner", "store-identity"]);
+    expect(mounts("coding-agent")).not.toContain("store-owner");
+    expect(template.containers.find(c => c.name === "playwright")).toMatchObject({
+      command: ["/bin/bash", "/opt/ci-agent/substrate-playwright-start.sh"], args: ["review-store"],
+    });
+    for (const invalid of [{ ...playwright, image: hover.image }, { ...playwright, previewOrigin: "https://external.invalid" }]) {
+      expect(() => buildReviewStoreTemplate({ ...input, playwright: invalid }, review, hover, repository)).toThrow();
+    }
+  });
+
   it("refuses different projects, a non-durable cache and unrelated actor roles", () => {
     for (const other of [{ ...hover, project: { ...project, id: 2 } },
       { ...hover, project: { ...project, pathWithNamespace: "else/project" } }, { ...hover, durableVueCache: undefined }]) {
@@ -61,6 +83,8 @@ describe("Review Vue package store", () => {
       expect(await manager).toBeUndefined();
       expect(await activeEntry("checkout", producer, directory)).toBeUndefined();
       expect(await activeEntry("preparer", consumer, directory)).toBeUndefined();
+      expect(await activeEntry("playwright", producer, directory)).toBeUndefined();
+      expect(await activeEntry("playwright", consumer, directory)).toBe("browser-owner");
       expect(await activeEntry("manager", consumer, directory)).toBe("./manager.mjs");
       expect(await activeEntry("checkout", consumer, directory)).toBe("./checkout.mjs");
       await writeFile(join(directory, "producer"), "unknown");

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { actorTemplateComparisonKey, buildReviewActorTemplate, type ReviewActorTemplateInput } from "./review-template.ts";
+import { actorTemplateComparisonKey, buildReviewActorTemplate, playwrightPreviewOrigin, type ReviewActorTemplateInput } from "./review-template.ts";
 import { buildViewHoverActorTemplate } from "./view-diff-template.ts";
 import type { SubstrateReviewOptions, SubstrateViewHoverOptions } from "./review-config.ts";
 
@@ -11,7 +11,12 @@ export function buildReviewStoreTemplate(input: ReviewActorTemplateInput,
   hover: SubstrateViewHoverOptions, repositoryOrigin: string) {
   const vue = hover.mixed ?? hover;
   const image = hover.mixed?.vueImage ?? hover.image;
-  if (!input.modelGateway || input.modelGateway.claudeImage || input.projectReferenceOrigin || input.playwright
+  const browser = input.playwright;
+  if (browser && (playwrightPreviewOrigin(browser.previewOrigin).hostname !== "127.0.0.1"
+      || browser.image.split("@")[1] === image.split("@")[1])) {
+    throw new Error("Prepared browser reviews require a distinct loopback Playwright owner");
+  }
+  if (!input.modelGateway || input.modelGateway.claudeImage || input.projectReferenceOrigin
       || review.model.provider !== "codex-native-oauth" || (!hover.mixed && hover.language !== "vue")
       || review.project.id !== hover.project.id || review.project.pathWithNamespace !== hover.project.pathWithNamespace
       || !vue.durableVueCache || !vue.vueRegistry || !/\/dev-agent-substrate-vue-hover-durable@sha256:/.test(image)
@@ -45,6 +50,15 @@ export function buildReviewStoreTemplate(input: ReviewActorTemplateInput,
     const directory = role === "preparer" ? "vue-hover" : "review";
     container.command = ["node", `/opt/${directory}/review-cache-gate.mjs`];
     container.args = [role];
+  }
+  if (browser) {
+    // A missing entrypoint on an older browser image must fail closed rather
+    // than creating a live ready.json or browser profile on the producer.
+    const owner = template.containers.find(entry => entry.name === "playwright")!;
+    owner.command = ["/bin/bash", "/opt/ci-agent/substrate-playwright-start.sh"];
+    owner.args = ["review-store"];
+    owner.volumeMounts!.push({ name: "store-owner", mountPath: "/run/ci-agent-store-owner" },
+      { name: "store-identity", mountPath: "/run/ci-agent-store-identity" });
   }
   const templateVersion = createHash("sha256").update(actorTemplateComparisonKey(template)).digest("hex").slice(0, 40);
   template.metadata.name = `ci-review-${templateVersion}`;
