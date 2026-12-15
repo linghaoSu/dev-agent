@@ -2004,6 +2004,7 @@ describePrisma("private review view questions", () => {
       "20261204055000_review_view_questions",
       "20261204130000_private_review_question_task",
       "20261210150000_private_question_project_prompt",
+      "20261215144500_review_question_images",
     ]) {
       const migration = await readFile(new URL(`../apps/server/prisma/migrations/${name}/migration.sql`, import.meta.url), "utf8");
       for (const statement of migration.split(";").map(sql => sql.trim()).filter(Boolean)) await db.$executeRawUnsafe(statement);
