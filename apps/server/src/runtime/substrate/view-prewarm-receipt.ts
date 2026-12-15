@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { REVIEW_TRIGGERS } from "../../trigger-traits.ts";
-import { parseSubstrateViewPrewarmInput, type SubstrateViewPrewarmInput, type SubstrateViewPrewarmResult } from "../../ports/review-view-hover.ts";
+import { parseSubstrateViewPrewarmInput, vueWarmReasons, type SubstrateViewPrewarmInput, type SubstrateViewPrewarmResult } from "../../ports/review-view-hover.ts";
 import type { SubstrateActorIdentity } from "./review-receipt.ts";
 
 const taskKey = "substrateViewPrewarm";
@@ -121,7 +121,7 @@ export class SubstrateViewPrewarmReceipts {
   record(actor: SubstrateActorIdentity, runId: string, value: unknown): Promise<"accepted" | "conflict" | "missing" | "invalid"> {
     if (!value || typeof value !== "object") return Promise.resolve("invalid");
     const received = value as SubstrateViewPrewarmResult & Pick<SubstrateViewPrewarmInput, "headSha" | "baseSha" | "startSha">;
-    const { status, preparedRoots, dependencyDigest } = received;
+    const { status, preparedRoots, dependencyDigest, vueFailure } = received;
     if (!["prewarmed", "partial", "failed"].includes(status) || !Number.isSafeInteger(preparedRoots)
       || preparedRoots < 0 || preparedRoots > 64 || (status === "failed" && preparedRoots !== 0)
       || (dependencyDigest !== undefined && (status !== "prewarmed" || preparedRoots === 0
@@ -134,7 +134,9 @@ export class SubstrateViewPrewarmReceipts {
       if (!row) return "missing";
       const { headSha, baseSha, startSha } = row.ledger.input;
       if (headSha !== received.headSha || baseSha !== received.baseSha || startSha !== received.startSha) return "invalid";
-      const result = { status, preparedRoots, ...(dependencyDigest && { dependencyDigest }) };
+      if (vueFailure !== undefined && (status === "prewarmed" || row.ledger.input.language !== "vue"
+        || !vueWarmReasons.some(reason => vueFailure === "head-" + reason || vueFailure === "base-" + reason))) return "invalid";
+      const result = { status, preparedRoots, ...(vueFailure && { vueFailure }), ...(dependencyDigest && { dependencyDigest }) };
       if (row.ledger.result) return isDeepStrictEqual(row.ledger.result, result) ? "accepted" : "conflict";
       await tx.$executeRaw(Prisma.sql`UPDATE "Task"
         SET "payloadJson" = jsonb_set("payloadJson"::jsonb, ARRAY[${row.key}::text, 'result'], ${JSON.stringify(result)}::jsonb)

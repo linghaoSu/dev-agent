@@ -51,7 +51,11 @@ export interface SubstrateViewPrewarmInput {
   startSha: string;
   budgetMs: number;
 }
+export const vueWarmReasons = ["inspect", "cache", "timeout", "space", "lockfile", "registry", "install", "process", "cleanup"] as const;
+export type VueWarmReason = typeof vueWarmReasons[number];
+
 export interface SubstrateViewPrewarmResult {
+  vueFailure?: `${"head" | "base"}-${VueWarmReason}`;
   status: "prewarmed" | "partial" | "failed";
   preparedRoots: number;
   dependencyDigest?: string;

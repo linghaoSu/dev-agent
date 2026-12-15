@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { omitUnavailableVueBase, vueHoverSnapshots } from "../docker/substrate-vue-hover/snapshots.ts";
-import { MissingVueDependencies, prepareVueWorkspace } from "../docker/substrate-vue-hover/prepare.ts";
+import { MissingVueDependencies, prepareVueWorkspace, prewarmVueSnapshots } from "../docker/substrate-vue-hover/prepare.ts";
 
 describe("native Vue workspace preparation", () => {
   it("uses one fixed package manager to install the nearest pinned workspace, with hooks disabled", async () => {
@@ -162,3 +162,42 @@ it("warms identical head/base descriptors once per durable store and installs bo
     expect(install).toHaveBeenCalledTimes(6);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+it.each(["same", "different", "space", "lockfile", "registry", "timeout", "inspect"])(
+  "prewarms two disposable Vue checkouts without retaining head modules: %s", async scenario => {
+    const workspace = await realpath(await mkdtemp(join(tmpdir(), "vue-pair-")));
+    try {
+      const cache = join(workspace, "cache");
+      const sides = ["head", "base"].map(side => ({ root: join(workspace, side), files: ["App.vue"], cache,
+        cacheMode: "prepare" as const, registry: "https://packages.example.test/", deadline: performance.now() + 30_000 }));
+      for (const [index, side] of sides.entries()) {
+        await mkdir(side.root);
+        await writeFile(join(side.root, "App.vue"), "<template/>");
+        if (scenario === "inspect" && index) continue;
+        await writeFile(join(side.root, "package.json"), "{}");
+        await writeFile(join(side.root, "pnpm-lock.yaml"), index && scenario !== "same" ? "old" : "new");
+      }
+      let headRemoved = false;
+      const run = vi.fn(async (directory: string) => {
+        if (directory === sides[0]!.root) {
+          await mkdir(join(directory, "node_modules"));
+          await writeFile(join(cache, "marker"), "ok");
+          return;
+        }
+        headRemoved = !(await realpath(sides[0]!.root).catch(() => undefined));
+        if (scenario !== "different") throw Object.assign(new Error("private path"), {
+          code: scenario === "timeout" ? 124 : 1, stderr: scenario === "space" ? "ENOSPC"
+            : scenario === "registry" ? "ERR_PNPM_FETCH_403" : "ERR_PNPM_OUTDATED_LOCKFILE",
+        });
+      });
+      const result = await prewarmVueSnapshots(workspace, sides, run);
+      expect(run).toHaveBeenCalledTimes(["same", "inspect"].includes(scenario) ? 1 : 2);
+      if (run.mock.calls.length === 2) expect(headRemoved).toBe(true);
+      expect(await realpath(join(cache, "marker"))).toBe(join(cache, "marker"));
+      if (["same", "different"].includes(scenario)) {
+        expect(result).toEqual({ status: "prewarmed", preparedRoots: 2, dependencyDigest: expect.stringMatching(/^[a-f0-9]{64}$/) });
+      } else {
+        expect(result).toEqual({ status: "partial", preparedRoots: 1, vueFailure: "base-" + scenario });
+      }
+    } finally { await rm(workspace, { recursive: true, force: true }); }
+  });

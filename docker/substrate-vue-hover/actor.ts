@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { execFile } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -11,7 +10,7 @@ import { materializeHoverSnapshots } from "../substrate-review/hover-snapshots.t
 import { omitUnavailableVueBase, vueHoverSnapshots } from "./snapshots.ts";
 import { parseSubstrateViewHoverInput, supportsNativeVueWorkspace } from "../../apps/server/src/modules/review-view/hover-workload-contract.ts";
 import { parseSubstrateViewPrewarmInput, VIEW_HOVER_INPUT_MAX_BYTES, VIEW_HOVER_RESULT_MAX_BYTES } from "../../apps/server/src/ports/review-view-hover.ts";
-import { inspectVueWorkspace, prepareVueWorkspace } from "./prepare.ts";
+import { combinedDigest, inspectVueWorkspace, prepareVueWorkspace, prewarmVueSnapshots } from "./prepare.ts";
 
 const signal = AbortSignal.timeout(10 * 60_000);
 const exec = promisify(execFile);
@@ -37,10 +36,6 @@ function changedOptions(workspace: string, changed: { head: string[]; base: stri
   });
 }
 
-function combinedDigest(digests: readonly string[]): string {
-  return createHash("sha256").update(JSON.stringify(digests)).digest("hex");
-}
-
 try {
   const value = await poll(() => request(`${origin}/internal/substrate/view-hover/input`, {
     signal, pending, maxJsonBytes: VIEW_HOVER_INPUT_MAX_BYTES,
@@ -49,19 +44,7 @@ try {
   if (prewarm) {
     if (prewarm.language !== "vue") throw new Error("Wrong native prewarm workload");
     const ready = await runHoverPrewarm(prewarm, origin, repositoryOrigin, signal, async (workspace, changed, deadline) => {
-      let preparedRoots = 0;
-      const digests: string[] = [];
-      const warmedStores = new Set<string>();
-      for (const options of changedOptions(workspace, changed, deadline, cacheVolume ? "prepare" : undefined)) {
-        try {
-          const { roots, dependencyDigest } = await prepareVueWorkspace({ ...options, warmedStores });
-          preparedRoots += roots.length;
-          if (dependencyDigest) digests.push(dependencyDigest);
-        } catch {
-          return { status: preparedRoots ? "partial" : "failed", preparedRoots };
-        }
-      }
-      return { status: "prewarmed", preparedRoots, ...(digests.length ? { dependencyDigest: combinedDigest(digests) } : {}) };
+      return prewarmVueSnapshots(workspace, changedOptions(workspace, changed, deadline, cacheVolume ? "prepare" : undefined));
     });
     if (ready.dependencyDigest) await delay(10 * 60_000, undefined, { signal }).catch(error => {
       if (!signal.aborted) throw error;
