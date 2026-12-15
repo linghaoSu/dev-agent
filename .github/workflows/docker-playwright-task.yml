@@ -141,7 +141,7 @@ jobs:
               -v "$PWD/tests/substrate-playwright-runner-start.mjs:/tmp/start.mjs:ro" \
               dev-agent-codex:browser-contract /tmp/start.mjs "$mode"
           done
-      - name: Check signed project variables in a real Codex shell against a local provider
+      - name: Check signed project variables and echo rejection with the real Codex Runner
         timeout-minutes: 2
         run: |
           for mode in ordinary echo; do

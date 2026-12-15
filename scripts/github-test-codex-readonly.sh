@@ -9,6 +9,7 @@ codex="$fixture/cli/node_modules/.bin/codex"
 test "$("$codex" --version)" = "codex-cli $codex_version"
 printf '%s\n' "codex-cli $codex_version"
 
+repo="$PWD"
 cd "$fixture"
 umask 077
 export CODEX_HOME="$fixture/.codex"
@@ -21,3 +22,10 @@ timeout 15 "$codex" -c 'sandbox_mode="read-only"' sandbox -- /bin/sh -c '
   printf "%s\n" "write denied"
 '
 grep -Fx "original evidence" evidence.txt
+
+# Run the production Codex shell policy where the existing bubblewrap probe
+# runs. Nested Docker in the browser contract job cannot launch bubblewrap.
+mkdir "$fixture/command"
+(cd "$repo/docker/substrate-codex-runner" && go test -c -o "$fixture/command/policy" ./supervisor)
+cd "$fixture/command"
+node "$repo/tests/substrate-project-environment.mjs" shell "$codex"
