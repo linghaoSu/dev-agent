@@ -34,6 +34,7 @@ export function PrivateReviewQuestions({ viewId, revision, open, items, onRemove
   const attempt = useRef<QuestionAttempt | null>(null);
   const [replyId, setReplyId] = useState<string | null>(null);
   const [refresh, setRefresh] = useState(0);
+  const stopped = useRef(new Set<string>());
   const reply = questions.find(row => row.id === replyId && row.canFollowUp === true);
   const active = reply?.status === "PENDING" || reply?.status === "RUNNING";
   const selection = items[0] ?? (replyId || canAskReview || images.length ? revision : null);
@@ -62,8 +63,8 @@ export function PrivateReviewQuestions({ viewId, revision, open, items, onRemove
         const { questions: rows, canAskReview } = await listPrivateQuestions(viewId, controller.signal);
         if (controller.signal.aborted) return;
         setCanAskReview(canAskReview === true);
-        setQuestions(rows);
-        setReplyId(id => rows.some(row => row.id === id && row.canFollowUp !== true) ? null : id);
+        // A poll started before a confirmed stop may still report the old running state.
+        setQuestions(rows.map(row => stopped.current.has(row.id) ? { ...row, status: "CANCELLED" as const } : row));
         setLoadError(null);
         retryDelay = 4000;
         if (rows.some(({ status }) => status === "PENDING" || status === "RUNNING") ||
@@ -114,6 +115,7 @@ export function PrivateReviewQuestions({ viewId, revision, open, items, onRemove
   const interrupt = async (id: string) => {
     try {
       await cancelPrivateQuestion(viewId, id);
+      stopped.current.add(id);
       setQuestions(rows => rows.map(row => row.id === id ? { ...row, status: "CANCELLED" as const } : row));
       return true;
     } catch (failure) {
@@ -214,7 +216,7 @@ export function PrivateReviewQuestions({ viewId, revision, open, items, onRemove
           {selection && <form className="rv-composer" onSubmit={event => { event.preventDefault(); void send(); }}>
             <div className="rv-composer-anchor">
               {replyId && <div className="rv-chat-ref">
-                <span>{reply ? (active ? "引导 · " : "追问 · ") + reply.question.slice(0, 70) : "正在确认本轮状态…"}</span>
+                <span>{reply ? (active ? "引导 · " : "追问 · ") + reply.question.slice(0, 70) : questions.some(row => row.id === replyId) ? "本轮不可追问，请取消关联。" : "正在确认本轮状态…"}</span>
                 <button type="button" className="rv-icon-btn" disabled={busy} onClick={() => setReplyId(null)} aria-label="取消追问">×</button>
               </div>}
               {items.map((item, i) => <div className="rv-chat-ref" key={JSON.stringify(item)}>

@@ -211,6 +211,8 @@ if (location.pathname === "/reviews/signed-out") {
   await wait(() => nativeInput().form.textContent.includes("引导会先停止"), "steer was not offered");
   if (document.querySelector(".rv-private-images")) throw new Error("private image reused");
   await askNative("Focus on the condition");
+  await wait(() => nativeInput().form.textContent.includes("提交失败") && nativeInput().value === "Focus on the condition", "draft lost after interruption");
+  nativeInput().form.querySelector('button[type="submit"]').click();
   await wait(() => document.querySelector(questionDialog)?.textContent.includes("Guided answer"), "guide failed");
   window.history.replaceState(null, "", "/reviews/regenerate-source");
   root.render(<BrowserRouter key="comparison"><Routes>
@@ -284,7 +286,8 @@ it.skipIf(!chrome)("renders hover, private questions, regeneration and fixed-ver
   };
   const submitted: Array<Record<string, unknown>> = [];
   const turns: Array<Record<string, unknown>> = [];
-  let stopped = false;
+  let stops = 0;
+  let retried: unknown;
   let regenerations = 0;
   const server = createServer((req, res) => {
     const theme = /^\/private-dialog-(light|dark)$/.exec(req.url ?? "")?.[1];
@@ -310,7 +313,7 @@ it.skipIf(!chrome)("renders hover, private questions, regeneration and fixed-ver
       return;
     }
     if (req.url === "/api/review-views/regenerate-source/questions/initial/cancel" && req.method === "POST") {
-      stopped = true;
+      stops++;
       res.writeHead(200).end("{}");
       return;
     }
@@ -318,7 +321,11 @@ it.skipIf(!chrome)("renders hover, private questions, regeneration and fixed-ver
       if (req.method === "POST") {
         let body = "";
         req.setEncoding("utf8").on("data", chunk => { body += chunk; }).on("end", () => {
-          if (turns.length && !stopped) return res.writeHead(409).end("{}");
+          if (turns.length && !stops) return res.writeHead(409).end("{}");
+          if (turns.length && !retried) {
+            retried = JSON.parse(body).requestId;
+            return res.writeHead(503).end("{}");
+          }
           turns.push(JSON.parse(body));
           res.writeHead(202).end(JSON.stringify({ id: turns.length === 1 ? "initial" : "guided" }));
         });
@@ -326,7 +333,7 @@ it.skipIf(!chrome)("renders hover, private questions, regeneration and fixed-ver
       }
       const questions = turns.map((turn, i) => ({ id: i ? "guided" : "initial", question: turn.question,
         scope: "review", canFollowUp: true, replyToQuestionId: turn.replyToQuestionId,
-        status: i ? "COMPLETED" : stopped ? "CANCELLED" : "RUNNING", answer: i ? "Guided answer" : null }));
+        status: i ? "COMPLETED" : stops ? "CANCELLED" : "RUNNING", answer: i ? "Guided answer" : null }));
       res.writeHead(200).end(JSON.stringify({ canAskReview: true, questions }));
       return;
     }
@@ -414,7 +421,9 @@ it.skipIf(!chrome)("renders hover, private questions, regeneration and fixed-ver
         added: expect.stringMatching(/本版新增的改动行\s+\+.*return input \* 3;/),
         reverted: expect.stringMatching(/本版撤回的改动行\s+\+.*return input \* 2;/) } });
     expect(regenerations).toBe(1);
+    expect(stops).toBe(1);
     expect(turns).toHaveLength(2);
+    expect(turns[1]?.requestId).toBe(retried);
     expect(turns[0]).toMatchObject({ scope: "review", viewTaskId: "regenerated-view-task",
       images: [{ mimeType: "image/png", data: expect.stringMatching(/^iVBOR/) }] });
     expect(turns[1]).toMatchObject({ replyToQuestionId: "initial", question: "Focus on the condition" });
