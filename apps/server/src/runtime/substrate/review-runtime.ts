@@ -117,6 +117,10 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
       manager: approvedIssue.playwright.managerImage },
   };
   if (issueBrowser) buildReviewActorTemplate(issueBrowser);
+  const directManager = approvedIssue?.playwright?.directManagerImage;
+  const directBrowser = issueBrowser && directManager
+    ? { ...issueBrowser, images: { ...issueBrowser.images, manager: directManager } } : undefined;
+  if (directBrowser) buildReviewActorTemplate(directBrowser);
   if (review.claude) {
     if (review.model.provider !== "codex-native-oauth") throw new Error("Substrate Claude requires a production model gateway configuration");
     const claudeDigest = review.claude.image.split("@")[1];
@@ -128,6 +132,9 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
   }
   const browserFor = (task: Task | undefined) => {
     if (task?.agent !== "codex") return;
+    if (task.trigger === "ISSUE_PLANNED_IMPLEMENTATION" && task.project.id === review.project.id
+        && task.project.pathWithNamespace === review.project.pathWithNamespace
+        && (task.payload as Record<string, unknown> | undefined)?.substrateVisualVerification === "enabled") return directBrowser;
     if (task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION" && task.project.id === review.project.id
         && task.project.pathWithNamespace === review.project.pathWithNamespace) return issueBrowser;
     if (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW" || task.trigger === "MR_UPDATED_REVIEW") {

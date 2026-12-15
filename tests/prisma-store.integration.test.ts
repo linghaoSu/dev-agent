@@ -876,6 +876,13 @@ describePrisma("Substrate review intake receipts", () => {
       repositoryUrl: "https://git.example.test/sample/project.git", directActorId: 79,
       ...(issue ? { outputKind: "direct-issue-implementation" as const, issueIid: 9 }
         : { outputKind: "direct-mr-implementation" as const, sourceBranch: "topic", directNoteId: "44" }) };
+    const visual = { ...input, browserArtifactsVersion: 1 as const };
+    expect(await receipts.stageInput(task.id, "owner", task.id, visual)).toBe(false);
+    if (issue) {
+      await tasks.updateTask(task.id, { payload: { ...(task.payload as object), runnerSubstrateReview: true,
+        substrateVisualVerification: "enabled", substrateVisualVerificationTrigger: "issueLabels" } });
+      Object.assign(input, { browserArtifactsVersion: 1 });
+    }
     expect(await receipts.stageInput(task.id, "owner", task.id, { ...input, directActorId: 80 })).toBe(false);
     expect(await receipts.stageInput(task.id, "owner", task.id, { ...input, targetBranch: "other" })).toBe(false);
     expect(await receipts.stageInput(task.id, "owner", task.id, input)).toBe(true);

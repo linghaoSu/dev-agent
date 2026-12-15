@@ -489,6 +489,9 @@ export class GitLabResponseTooLargeError extends Error {
 }
 
 export interface GitLabIssueDetails {
+  project_id?: number;
+  confidential?: boolean;
+  labels?: string[];
   iid: number;
   title?: string;
   description?: string;
@@ -1223,9 +1226,9 @@ export class GitLabClient {
     );
   }
 
-  async getIssue(projectId: number | string, issueIid: number): Promise<GitLabIssueDetails> {
+  async getIssue(projectId: number | string, issueIid: number, signal?: AbortSignal): Promise<GitLabIssueDetails> {
     const response = await this.request(
-      `/projects/${encodeURIComponent(String(projectId))}/issues/${issueIid}`,
+      `/projects/${encodeURIComponent(String(projectId))}/issues/${issueIid}`, { signal },
     );
     return response.json() as Promise<GitLabIssueDetails>;
   }

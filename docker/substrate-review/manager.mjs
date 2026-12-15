@@ -413,8 +413,9 @@ try {
   const wantsPreview = preview?.acceptsBrowserPreview(input);
   const bound = await poll(() => request(`${runPath}/manager-key`, { method: "PUT", body: { publicKey, projectEnvironmentRevision: input.projectEnvironmentRevision }, signal,
     codeOnly: true, pending: [404], ...(wantsPreview && { responseHeader: preview.browserPreviewNonceHeader }) }), signal);
-  const issueRecording = input.outputKind === "approved-issue-implementation" && input.supportsBrowserRecording === true;
-  const seal = issueRecording && input.browserArtifactsVersion === 1 && input.supportsBrowserSeal === true
+  const issueRecording = (input.outputKind === "approved-issue-implementation" || input.outputKind === "direct-issue-implementation")
+    && input.supportsBrowserRecording === true;
+  const seal = issueRecording && input.outputKind === "approved-issue-implementation" && input.browserArtifactsVersion === 1 && input.supportsBrowserSeal === true
     ? (await import("./manager-browser-seal.mjs")).startBrowserSealWatch(runPath, key, input, signal) : undefined;
   const execution = seal ? AbortSignal.any([signal, seal.requested]) : signal;
   const stopPreview = wantsPreview && bound.status === 204
@@ -448,7 +449,7 @@ try {
           try { await deliverBrowserArtifacts(runPath, key, input, execution); }
           catch (error) {
             if (!issueRecording || execution.aborted) throw error;
-            console.error("Approved Issue browser artifacts could not be saved");
+            console.error("Issue browser artifacts could not be saved");
           }
         } : undefined, execution, resolveEnvironment,
         input.supportsLiveReviewActivity === true && input.supportsReviewActivity === true &&

@@ -332,6 +332,19 @@ describe("Substrate review runtime composition", () => {
     expect(plan.reviewScope).toBeUndefined();
     const direct = { ...task, trigger: "ISSUE_PLANNED_IMPLEMENTATION" as const };
     const directPlan = await runtime.plan(direct, undefined, signal);
+    const enabled = { ...direct, payload: { ...(task.payload as object), substrateVisualVerification: "enabled",
+      substrateVisualVerificationTrigger: "issueLabels" } };
+    expect(runtime.usesPlaywright(enabled)).toBe(false);
+    const directManagerImage = pin("dev-agent-substrate-manager", "7");
+    const scoped = reviewActorPlan(control, cleanup.atespace, { ...parsed,
+      approvedIssueImplementation: { images, playwright: { ...playwright, directManagerImage, previewOrigin: "http://127.0.0.1:4173" } },
+    }, gitlab);
+    expect(scoped.usesPlaywright(direct)).toBe(false);
+    expect(scoped.usesPlaywright({ ...enabled, project: { ...review.project, id: 123 } })).toBe(false);
+    expect(scoped.usesPlaywright(enabled)).toBe(true);
+    await scoped.plan(enabled, undefined, signal);
+    expect(createActorTemplate.mock.calls.at(-1)![0].containers.map(item => item.image))
+      .toEqual([playwright.codexImage, images.checkout, directManagerImage, playwright.image]);
     const ordinary = reviewActorPlan(control, cleanup.atespace, { ...parsed, approvedIssueImplementation: { images } }, gitlab);
     expect(ordinary.usesPlaywright(task)).toBe(false);
     expect(directPlan).toEqual(await ordinary.plan(direct, undefined, signal));

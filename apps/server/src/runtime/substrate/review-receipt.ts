@@ -417,7 +417,7 @@ export class SubstrateReviewReceipts {
     const input = reviewInput.parse(value);
     if (input.projectEnvironmentRevision && (input.workspaceKind || input.outputKind)) return Promise.resolve(false);
     if (input.browserArtifactsVersion && (input.workspaceKind
-      || (input.outputKind && input.outputKind !== "approved-issue-implementation"))) return Promise.resolve(false);
+      || (input.outputKind && input.outputKind !== "approved-issue-implementation" && input.outputKind !== "direct-issue-implementation"))) return Promise.resolve(false);
     const round = input.viewRound;
     if (round && runId !== substrateViewRoundRunId(taskId, round.attempt)) return Promise.resolve(false);
     const notice = input.changeNotice;
@@ -496,7 +496,9 @@ export class SubstrateReviewReceipts {
           ${input.projectEnvironmentRevision ? Prisma.sql`AND agent = 'codex' AND "payloadJson"->'runnerSubstrateReview' = 'true'::jsonb
             AND trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW', 'MR_UPDATED_REVIEW')` : Prisma.empty}
           ${input.browserArtifactsVersion ? Prisma.sql`AND agent = 'codex' AND "payloadJson"->'runnerSubstrateReview' = 'true'::jsonb
-            AND trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW', 'MR_UPDATED_REVIEW', 'ISSUE_PLAN_APPROVED_IMPLEMENTATION')` : Prisma.empty}
+            AND (trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW', 'MR_UPDATED_REVIEW', 'ISSUE_PLAN_APPROVED_IMPLEMENTATION')
+              OR (trigger = 'ISSUE_PLANNED_IMPLEMENTATION' AND "payloadJson"->>'substrateVisualVerification' = 'enabled'
+                AND "payloadJson"->>'substrateVisualVerificationTrigger' = 'issueLabels'))` : Prisma.empty}
           ${round ? Prisma.empty : Prisma.sql`AND ("substrateReviewRunId" IS NULL OR "substrateReviewRunId" = ${substrateRunId.parse(runId)})`} FOR UPDATE
       `);
       if (!task) return false;
@@ -722,6 +724,9 @@ export class SubstrateReviewReceipts {
         AND receipt.input->'browserArtifactsVersion' = '1'::jsonb
         AND receipt.input->>'workspaceKind' IS NULL
         AND ((task.trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW', 'MR_UPDATED_REVIEW') AND receipt.input->>'outputKind' IS NULL)
+          OR (task.trigger = 'ISSUE_PLANNED_IMPLEMENTATION' AND receipt.input->>'outputKind' = 'direct-issue-implementation'
+            AND task."payloadJson"->>'substrateVisualVerification' = 'enabled'
+            AND task."payloadJson"->>'substrateVisualVerificationTrigger' = 'issueLabels')
           OR (task.trigger = 'ISSUE_PLAN_APPROVED_IMPLEMENTATION' AND receipt.input->>'outputKind' = 'approved-issue-implementation'))
         AND receipt.result IS NULL AND receipt."gitCandidate" IS NULL
         AND (task.status = 'CANCELLED' OR (task."runOwner" IS NOT NULL AND task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')))`;
