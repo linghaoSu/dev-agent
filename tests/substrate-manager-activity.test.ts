@@ -73,3 +73,12 @@ it("binds the running command to one completion, preserves line breaks and exclu
   expect(JSON.stringify(result)).not.toMatch(/api-private|sensitive-fixture|private-blob|private-reasoning|duplicate/);
   expect(result.activity.usage).toEqual(usage);
 });
+
+it("does not attach orphaned output to a missing or blank command", () => {
+  for (const cmd of [undefined, "", "   "]) {
+    const raw = JSON.parse(command("one", "cat"));
+    raw.item.command = cmd;
+    const result = reviewActivityResult(completed, JSON.stringify(raw), undefined, []);
+    expect(result.activity.steps).toEqual([{ tool: "shell", exitCode: 0, status: "completed", durationMs: 16 }]);
+  }
+});

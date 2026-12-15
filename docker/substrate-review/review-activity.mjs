@@ -95,9 +95,11 @@ function collect(state, lines) {
       for (const [key, raw, limit] of [
         ["command", index === undefined && item.command, 4096], ["output", !started && item.aggregated_output, 8192],
       ]) {
-        if (typeof raw !== "string") continue;
+        if (typeof raw !== "string" || (key === "output" && !step.command)) continue;
         const text = state.clean(raw);
-        step[key] = text.slice(0, limit).toWellFormed();
+        const value = text.slice(0, limit).toWellFormed();
+        if (key === "command" && !value.trim()) continue;
+        step[key] = value;
         if (text.length > limit) step.truncated = true;
       }
       if (size(step) > state.remaining) {
