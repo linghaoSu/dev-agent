@@ -123,6 +123,20 @@ export function postgresSubstrateQuestions(db: Db, project: { id: number; pathWi
     });
   }
 
+  // Owner comes from a reauthorized viewer, not from the Actor or request body.
+  async function enqueueDirection(binding: SubstrateQuestionBinding, owner: DirectionOwner, requestId: string, text: string) {
+    if (owner.gitlabUserId !== binding.gitlabUserId || owner.projectId !== binding.selection.projectId ||
+        owner.viewId !== binding.selection.viewId || owner.questionId !== binding.questionId ||
+        owner.credentialId !== binding.credentialId || !/^[a-zA-Z0-9_-]{1,128}$/.test(requestId) ||
+        !text.trim() || text.length > 4000 || /[\u0000\uD800-\uDFFF]/u.test(text)) return false;
+    return updateDirections(binding, state => {
+      if (state.pending || state.requests.length >= 4 || state.requests.includes(requestId)) return false;
+      state.requests.push(requestId);
+      state.pending = { text, issued: false, ticket: randomUUID() };
+      return true;
+    });
+  }
+
   async function finish(taskId: string, owner: string, mode: "settle" | "fail" | "expire"): Promise<"COMPLETED" | "FAILED" | undefined> {
     const rows = await db.$queryRaw<{ status: "COMPLETED" | "FAILED" }[]>(Prisma.sql`
       WITH t AS MATERIALIZED (
@@ -213,18 +227,24 @@ export function postgresSubstrateQuestions(db: Db, project: { id: number; pathWi
           SET "stagedExecution" = "stagedExecution" || '{"consumed":true}'::jsonb WHERE id = ${fresh.questionId}`)) === 1;
       });
     },
-    // Owner comes from a reauthorized viewer, not from the Actor or request body.
-    async enqueueDirection(binding: SubstrateQuestionBinding, owner: DirectionOwner, requestId: string, text: string) {
-      if (owner.gitlabUserId !== binding.gitlabUserId || owner.projectId !== binding.selection.projectId ||
-          owner.viewId !== binding.selection.viewId || owner.questionId !== binding.questionId ||
-          owner.credentialId !== binding.credentialId || !/^[a-zA-Z0-9_-]{1,128}$/.test(requestId) ||
-          !text.trim() || text.length > 4000 || /[\u0000\uD800-\uDFFF]/u.test(text)) return false;
-      return updateDirections(binding, state => {
-        if (state.pending || state.requests.length >= 4 || state.requests.includes(requestId)) return false;
-        state.requests.push(requestId);
-        state.pending = { text, issued: false, ticket: randomUUID() };
-        return true;
-      });
+    enqueueDirection,
+    async direct(owner: DirectionOwner, launch: { model: string; method: "oauth" | "apikey" },
+      requestId: string, text: string) {
+      if (owner.projectId !== project.id) return false;
+      // Resolve the private Actor server-side. The browser supplies no execution identifier.
+      const rows = await db.$queryRaw<(Actor & { runId: string })[]>(Prisma.sql`
+        SELECT r.atespace, r."actorName" AS name, r."actorUid" AS uid, r."runId"
+        FROM "ReviewViewQuestion" q JOIN "Task" t ON t.id = q."taskId"
+        JOIN "SubstrateActorRun" r ON r."taskId" = t.id AND r."runId" = t."substrateReviewRunId"
+        WHERE q.id = ${owner.questionId} AND q."viewId" = ${owner.viewId}
+          AND q."gitlabUserId" = ${owner.gitlabUserId} AND q.status = 'PENDING'
+          AND ${pinned} AND t.status = 'RUNNING' AND r."actorUid" IS NOT NULL
+          AND q."stagedExecution" ? 'directions' AND q."stagedExecution"->>'status' IS NULL`);
+      if (rows.length !== 1) return false;
+      const { runId, ...actor } = rows[0]!;
+      const binding = await lookup(db, actor, runId);
+      if (!binding || binding.model !== launch.model || binding.method !== launch.method) return false;
+      return enqueueDirection(binding, owner, requestId, text);
     },
     // An empty signed poll can never be reused to obtain a future instruction.
     async directionTicket(binding: SubstrateQuestionBinding, sequence: number) {

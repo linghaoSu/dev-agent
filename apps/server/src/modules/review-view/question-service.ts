@@ -14,6 +14,8 @@ import { notCurrentReason, type CurrentViewStore } from "./hover.ts";
 interface ReviewViewQuestionServiceDeps {
   views: CurrentViewStore;
   cancel?: ReviewViewQuestionStore["cancel"];
+  direct?(route: PrivateQuestionRoute, scope: Parameters<ReviewViewQuestionStore["create"]>[0], viewTaskId: string,
+    questionId: string, requestId: string, text: string): Promise<boolean>;
   canAskReview?(view: ReviewViewRecord): Promise<boolean>;
   questions: Pick<ReviewViewQuestionStore, "listForOwner"> & Partial<Pick<ReviewViewQuestionStore, "create">>;
   gitlabForUser: (user: AuthenticatedGitLabUser) => Pick<GitLabClient, "getMergeRequest"> & Partial<Pick<GitLabClient, "getProject" | "getProjectAccessLevel">>;
@@ -117,6 +119,28 @@ export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
         return Boolean(route && await deps.acceptsRoute(route, owner.scope, owner.view));
       } catch (error) {
         if (error instanceof ReviewQuestionGitLabUnavailable) return false;
+        throw error;
+      }
+    },
+    async direct(request: FastifyRequest, viewId: string, questionId: string, input: {
+      requestId: string; text: string; baseSha: string; headSha: string; startSha: string; viewTaskId: string;
+    }) {
+      const owner = await authorize(request, viewId);
+      if (!owner.ok) return owner;
+      const view = owner.view;
+      if (input.viewTaskId !== view.viewTaskId || input.baseSha !== view.baseSha ||
+          input.headSha !== view.headSha || input.startSha !== view.startSha) {
+        return { ok: false, error: "review_view_stale" } as const;
+      }
+      if (!input.text.trim() || input.text.length > 4000) return { ok: false, error: "review_view_question_rejected" } as const;
+      try {
+        const route = await owner.readRoute();
+        if (route && await deps.direct?.(route, owner.scope, input.viewTaskId, questionId, input.requestId, input.text)) {
+          return { ok: true } as const;
+        }
+        return { ok: false, error: "review_view_question_changed" } as const;
+      } catch (error) {
+        if (error instanceof ReviewQuestionGitLabUnavailable) return { ok: false, error: "gitlab_unavailable" } as const;
         throw error;
       }
     },

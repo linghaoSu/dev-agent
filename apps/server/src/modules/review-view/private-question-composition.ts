@@ -97,7 +97,7 @@ export async function composePrivateReviewQuestions(input: {
   return {
     questions, docker: dockerAdmission,
     native: { readProducer, deployment: {
-      project: native.project, cancel: nativeQuestionCancellation(input.db), admission: { ...apiKey, allowNativeOAuth: true, create: store.create },
+      project: native.project, direct: store.direct, cancel: nativeQuestionCancellation(input.db), admission: { ...apiKey, allowNativeOAuth: true, create: store.create },
     } },
     worker: { dispatchDocker, dispatchSubstrate: createSubstrateQuestionDispatch(store, native.execute) },
     register: (app: Parameters<typeof registerPrivateQuestionIntake>[0], key?: Parameters<typeof registerPrivateQuestionIntake>[2]) =>
