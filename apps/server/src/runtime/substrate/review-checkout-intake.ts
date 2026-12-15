@@ -2,6 +2,7 @@ import { createReadStream } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import type { FastifyInstance } from "fastify";
 import type { GitLabClient } from "@ci-agent/gitlab";
+import type { Task } from "@ci-agent/shared";
 import type { TaskStore } from "../../store.ts";
 import type { WorkspaceProvider } from "../../workspace.ts";
 import { withReviewCheckoutPack } from "./review-checkout-pack.ts";
@@ -15,7 +16,7 @@ interface CheckoutDependencies {
   workspace: Pick<WorkspaceProvider, "prepareVerifiedViewEvidence">;
   gitlab: Pick<GitLabClient, "getProject" | "getMergeRequest">;
   gitlabOrigin: string;
-  projects: readonly (AdditionalReviewProject & { templateVersions: readonly string[] })[];
+  projects: readonly (AdditionalReviewProject & { templateVersion(task: Task): string | undefined })[];
 }
 
 // Register only for templates whose checkout uses the intake and has no GitLab egress.
@@ -35,8 +36,7 @@ export function registerReviewCheckoutIntake(app: FastifyInstance, deps: Checkou
       const busy = () => reply.header("retry-after", "10").code(429).send();
       const lease = await deps.receipts.checkoutLease(runId, actor);
       if (!lease) return reply.code(404).send();
-      const project = deps.projects.find(p => p.id === lease.projectId && p.pathWithNamespace === lease.projectPath
-        && p.templateVersions.includes(lease.templateVersion));
+      const project = deps.projects.find(p => p.id === lease.projectId && p.pathWithNamespace === lease.projectPath);
       if (!project || lease.repositoryUrl !== deps.gitlabOrigin + "/" + project.pathWithNamespace + ".git") {
         return reply.code(404).send();
       }
@@ -49,7 +49,7 @@ export function registerReviewCheckoutIntake(app: FastifyInstance, deps: Checkou
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(130_000)]);
       try {
         const task = await deps.tasks.getTask(runId);
-        if (!task || task.runOwner !== lease.runOwner || task.mergeRequest?.targetBranch !== lease.targetBranch
+        if (!task || project.templateVersion(task) !== lease.templateVersion || task.runOwner !== lease.runOwner || task.mergeRequest?.targetBranch !== lease.targetBranch
           || (task.trigger === "MR_UPDATED_REVIEW" && !project.allowUpdatedReview)) return reply.code(404).send();
         const authorize = async (budget: AbortSignal) => {
           const [identity, mr] = await Promise.all([deps.gitlab.getProject(project.id, budget),

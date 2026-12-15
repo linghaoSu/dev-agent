@@ -11,6 +11,7 @@ export interface ReviewActorTemplateInput {
   modelGateway?: { model: string; effort?: string; claudeImage?: string };
   projectReferenceOrigin?: string;
   skillStore?: boolean;
+  checkoutSource?: "review-pack-v1";
 }
 
 const imagePattern = /^[a-z0-9][a-z0-9./:_-]*@sha256:[0-9a-f]{64}$/;
@@ -116,6 +117,7 @@ export function buildReviewActorTemplate(input: ReviewActorTemplateInput): {
       },
       {
         name: "gitlab-checkout", image: checkout,
+        ...(input.checkoutSource && { command: ["node", "/opt/review/checkout.mjs"], args: ["--checkout-pack-v1"] }),
         env: [...intakeEnv, ...(referenceOrigin ? [{ name: "CI_AGENT_PROJECT_REFERENCE_REPOSITORY_ORIGIN", value: referenceOrigin }] : [])],
         volumeMounts: [referenceOrigin ? projectReference : mounts.workspace, mounts.checkout, mounts.trust, ...skillMounts],
         securityContext: capabilities(...(referenceOrigin ? [] : ["CHOWN"])),

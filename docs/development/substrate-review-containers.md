@@ -2,7 +2,7 @@
 
 The review manager and the read-only GitLab checkout run alongside the Coding Agent Runner in one Actor. Build each image separately. The checkout image contains Git, and the manager image contains the shared review payload parser.
 
-Both containers take the HTTPS server origin from `CI_AGENT_REVIEW_ORIGIN`. They call `/internal/substrate/run/input`, where CI Agent resolves the injected Actor identity to its current run and returns `runId`, `targetSha`, `baseSha`, `targetBranch`, `repositoryUrl` and `prompt`. The EgressPolicy must replace their `Authorization` header to CI Agent with a bearer Actor JWT for audience `dev-agent-substrate-run-v1`. It must separately inject a read-only GitLab credential on the repository host. Git is configured to reject redirected URLs.
+Both containers take the HTTPS server origin from `CI_AGENT_REVIEW_ORIGIN`. They call `/internal/substrate/run/input`, where CI Agent resolves the injected Actor identity to its current run and returns `runId`, `targetSha`, `baseSha`, `targetBranch`, `repositoryUrl` and `prompt`. The EgressPolicy must replace their `Authorization` header to CI Agent with a bearer Actor JWT for audience `dev-agent-substrate-run-v1`. For direct checkout, it must separately inject a read-only GitLab credential on the repository host. Git is configured to reject redirected URLs.
 
 The checkout verifies that both commit objects exist and that the MR base is an ancestor of its head. It leaves HEAD detached at `targetSha` and creates `refs/remotes/origin/<targetBranch>` at the fixed MR base used by the prompt. The server must supply the GitLab diff base for `baseSha`.
 
@@ -27,14 +27,16 @@ The version 1 bundle contains `targetSha` and up to 32 operations with an action
 
 首次拉取、解包和恢复发生在同一次 `ResumeActor` 调用中。默认单次调用上限为 5 分钟，其余控制面请求仍为 30 秒。显式设置的 RPC 限时、上层任务超时、取消和关闭信号仍然生效。转发层须保留 gRPC 截止时间、取消和响应状态，避免更短的空闲超时中断正在等待的启动请求。超过限时后仅按已有逻辑复核租约、Actor UID、版本及分配，再决定是否对同一实例恢复一次。
 
-## Bounded source preparation (inactive)
+## Bounded source preparation (opt-in)
 
-`withReviewCheckoutPack` is a server-only building block for same-project Codex MR reviews. No HTTP route, deployment flag or Actor consumes it yet. It expects an admission decision bound to a live run and a freshly verified MR, including both project IDs. A future caller must revalidate ownership before delivery and never accept Actor-supplied fetch coordinates.
+`withReviewCheckoutPack` is a server-only building block for same-project Codex MR reviews. Only an additional project with `checkoutSource: "review-pack-v1"` uses this path. It expects an admission decision bound to a live run and a freshly verified MR, including both project IDs. Callers must revalidate ownership before delivery and never accept Actor-supplied fetch coordinates.
 
 The trusted server fetches the pinned head into a disposable bare repository. That fetch can include older history. Export starts at the MR diff base, which the reader must register as shallow. Histories with another root are rejected. The pack contains only the enumerated commits, trees and blobs, with limits of 1,024 commits, 100,000 objects, 256 MiB inflated and 64 MiB packed. The 120-second budget covers fetch, export and consumption. The caller must honor the supplied abort signal and finish consuming the file within the callback. No Git configuration, remote URL, unreferenced object or credential file is transported. Repository files and commit messages in the selected range are source data and may themselves contain sensitive information.
 
-### Checkout intake contract (not registered by the production server)
+### Checkout intake contract
 
 `registerReviewCheckoutIntake` serves a no-store GET to `/internal/substrate/runs/:runId/checkout.pack` only when given explicit project and template pairs. The route accepts no query parameters. It requires an Actor JWT, a current ordinary Codex MR receipt with a bound Manager, the active claim, and an enabled OAuth credential. The server rechecks GitLab project and open MR metadata as well as the JWT and live lease after preparation, before sending any bytes. A checkout client must wait for Manager key binding. It must not retry a partial stream as a continuation.
 
 Each intake instance permits two preparations or transfers at once and one per run, then requires a ten-second cooldown. Client disconnect aborts work. A denied or revoked binding yields no source. Once a response starts, already delivered bytes cannot be recalled. Do not register the route for legacy templates with a GitLab credential or for other workload types.
+
+The pack template runs the checkout image with `--checkout-pack-v1`. Its only outbound permission is the intake host with the Actor token. Checkout streams the bounded response into Git, records the shallow base, checks connectivity, detaches HEAD, and creates the target ref without configuring a remote. It never falls back to a remote fetch. Both the browser and ordinary template versions are recomputed from deployment pins and the task's saved model on the server.
