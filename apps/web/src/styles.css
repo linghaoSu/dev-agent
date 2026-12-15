@@ -2114,8 +2114,13 @@ a.token-top-ref:hover {
 .task-row .queue-object-activity .group-chevron { flex: none; margin-top: 0; margin-inline-start: auto; pointer-events: none; }
 .task-row.group-parent.queue-object-grid.contains-current { background: var(--accent-soft); box-shadow: inset 2px 0 var(--focus, var(--accent)); }
 /* Keep the queue's existing row buttons and the recording action as siblings. */
-.queue-recording-host { position: relative; --recording-slot: 56px; }
-.queue-recording-host:has(> .older) { --recording-slot: 92px; }
+.queue-recording-host {
+  position: relative;
+  --recording-slot: 56px;
+}
+.queue-recording-host:has(> .older) {
+  --recording-slot: 92px;
+}
 .queue-recording-host:has(> .queue-recording) .queue-object-meta {
   padding-inline-end: var(--recording-slot);
   min-height: 18px;
