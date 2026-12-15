@@ -410,7 +410,7 @@ try {
   const key = await managerPrivateKey();
   const { x: publicKey } = createPublicKey(key).export({ format: "jwk" });
   const runPath = `${origin}/internal/substrate/runs/${input.runId}`;
-  const preview = input.outputKind === "approved-issue-implementation" ? await import("./manager-preview.mjs") : undefined;
+  const preview = input.browserArtifactsVersion === 1 ? await import("./manager-preview.mjs") : undefined;
   const wantsPreview = preview?.acceptsBrowserPreview(input);
   const bound = await poll(() => request(`${runPath}/manager-key`, { method: "PUT", body: { publicKey, projectEnvironmentRevision: input.projectEnvironmentRevision }, signal,
     codeOnly: true, pending: [404], ...(wantsPreview && { responseHeader: preview.browserPreviewNonceHeader }) }), signal);

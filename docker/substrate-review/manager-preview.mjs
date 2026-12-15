@@ -14,7 +14,9 @@ const previewTimeout = 750;
 const paths = { artifacts: "/run/ci-agent-browser-artifacts", finalize: "/run/ci-agent-browser-finalize" };
 
 export function acceptsBrowserPreview(input) {
-  return input.outputKind === "approved-issue-implementation" && input.workspaceKind === undefined &&
+  // The intake releases a nonce only for an eligible run. Never infer it from recording capability.
+  const review = input.outputKind === undefined && input.supportsLiveReviewActivity === true;
+  return (review || input.outputKind === "approved-issue-implementation") && input.workspaceKind === undefined &&
     input.browserArtifactsVersion === 1 && input.supportsBrowserRecording === true;
 }
 

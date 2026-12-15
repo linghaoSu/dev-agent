@@ -408,7 +408,7 @@ const previewOriginFor = substrateRuntime?.dispatcher?.previewOriginFor;
 const reviewIntake = config.substrateActorJwtIssuer
   ? (await import("./runtime/substrate/review-intake.ts")).createConfiguredSubstrateReviewIntake(
     prisma, config.substrateActorJwtIssuer, config.browserArtifactRoot, Boolean(userAuth.enabled && previewOriginFor), projectEnvironment.read,
-    [config.gitlabToken, config.providerProxyToken, config.gitlabUserTokenEncryptionKey])
+    [config.gitlabToken, config.providerProxyToken, config.gitlabUserTokenEncryptionKey], substrateRuntime?.previewReviews)
   : undefined;
 const app = await createServerApp({
   ...(reviewIntake?.frames && { nativePreviewFrames: (task: Task) =>

@@ -60,7 +60,7 @@ import { registerGitLabWebhookRoute } from "./http/gitlab-webhook.ts";
 import { registerTaskListRoutes } from "./http/task-list.ts";
 import { createModuleConsole } from "./http/module-console.ts";
 import { registerHealthRoute } from "./http/health.ts";
-import { registerTaskDetailRoutes } from "./http/task-detail.ts";
+import { registerTaskDetailRoutes, visualReviewSnapshot } from "./http/task-detail.ts";
 import { isPlaywrightPreviewPath, registerPlaywrightPreviewRoutes } from "./http/playwright-preview.ts";
 import { createDockerPlaywrightPreviewFrames, isDockerPreviewTask, usesDockerPlaywright } from "./docker-playwright-preview.ts";
 import type { PlaywrightPreviewFrameSource } from "./ports/playwright-preview.ts";
@@ -339,10 +339,17 @@ export async function createServerApp({
   }
   const dockerPlaywrightFrames = suppliedPlaywrightPreviewFrames ??
     (userAuth.enabled && config.playwrightBrowser ? createDockerPlaywrightPreviewFrames(config) : undefined);
-  const nativeFrames = userAuth.enabled && nativePreviewFrames ? (task: Task) =>
-    isPinnedSubstrateReview(task) && task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION" &&
-    task.agent === "codex" && task.issue && !task.privateReviewQuestion ? nativePreviewFrames(task) : undefined
-    : undefined;
+  const nativeFrames = userAuth.enabled && nativePreviewFrames ? (task: Task) => {
+    if (!isPinnedSubstrateReview(task) || task.agent !== "codex" || task.privateReviewQuestion) return;
+    if (task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION" && task.issue) return nativePreviewFrames(task);
+    if (!task.mergeRequest || task.issue) return;
+    const visual = visualReviewSnapshot(task);
+    const model = providerResolvedFromTask(task);
+    if (visual.substrateVisualVerification === "enabled" && visual.substrateVisualVerificationTrigger &&
+        model?.actual === "custom" && model.gateway === "codex-native-oauth" && model.credentialId && model.model) {
+      return nativePreviewFrames(task);
+    }
+  } : undefined;
   const hasPlaywrightPreview = Boolean(dockerPlaywrightFrames || nativeFrames);
   const framesForTask = (task: Task) => {
     if (!isDockerPreviewTask(task)) return undefined;

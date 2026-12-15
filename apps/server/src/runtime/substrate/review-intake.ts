@@ -286,10 +286,12 @@ function jsonBody(body: unknown): unknown {
 
 /** The signed PUT and both authenticated GETs must see the same in-memory frames. */
 export function createConfiguredSubstrateReviewIntake(db: PrismaClient, issuer: string,
-  browserArtifactRoot: string | undefined, enablePreview: boolean, readEnvironment?: ReadReviewEnvironment, secrets: (string | undefined)[] = []) {
+  browserArtifactRoot: string | undefined, enablePreview: boolean, readEnvironment?: ReadReviewEnvironment, secrets: (string | undefined)[] = [],
+  previewReviews = false) {
   const receipts = new SubstrateReviewReceipts(db, browserArtifactRoot);
   const verify = substrateActorVerifier(issuer);
-  const preview = enablePreview ? createNativePlaywrightPreview(receipts.browserPreviewBinding.bind(receipts)) : undefined;
+  const preview = enablePreview ? createNativePlaywrightPreview((runId, actor) =>
+    receipts.browserPreviewBinding(runId, actor, previewReviews)) : undefined;
   return {
     frames: preview?.source,
     register(app: FastifyInstance) { registerSubstrateReviewIntake(app, receipts, verify, preview, readEnvironment, secrets); },
