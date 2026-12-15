@@ -1339,6 +1339,9 @@ function ReviewWorkspace({
               <PrivateReviewQuestions
                 key={questionScope} onJump={revealReference} viewId={view.id} revision={questionVersion} open={privateDialog?.open ?? false}
                 items={privateDialog?.items ?? []} onRemove={index => setQuestions((privateDialog?.items ?? []).filter((_, i) => i !== index))}
+                onSent={sent => setQuestionDialog(current => current?.scope === questionScope
+                  ? { ...current, items: current.items.filter(item => !sent.includes(item)) }
+                  : current)}
                 files={questionFiles}
                 onOpen={() => setQuestions(privateDialog?.items ?? [], true)} onClose={() => setQuestions(privateDialog?.items ?? [], false)}
               />

@@ -135,9 +135,30 @@ if (location.pathname === "/reviews/signed-out") {
   };
   draft("Why did these two lines change?");
   await wait(() => !submit.disabled, "private question composer did not enable");
+  const sendFetch = window.fetch;
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  window.fetch = async (...args) => {
+    const response = await sendFetch(...args);
+    if (args[0] === "/api/review-views/private-selection/questions" && args[1]?.method === "POST") await held;
+    return response;
+  };
   submit.click();
+  await wait(() => editor.readOnly, "missing in-flight question");
+  for (const start of [0, 2]) {
+    selection.setBaseAndExtent(from, start, to, to.length);
+    document.dispatchEvent(new Event("selectionchange"));
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", altKey: true }));
+    await wait(() => dialog.querySelectorAll(".rv-chat-ref").length === (start ? 4 : 3), "concurrent selection missing");
+  }
+  window.fetch = sendFetch;
+  release();
   await wait(() => dialog.textContent.includes("Synthetic answer for the old lines."), "private answer not displayed");
   const answerVisible = dialog.open;
+  if (editor.value || dialog.querySelectorAll(".rv-chat-ref").length !== 2 ||
+      !dialog.querySelector(".rv-chat-ref:last-of-type pre")?.textContent.includes("w line") ||
+      dialog.querySelector(".rv-composer-anchor").textContent.includes("src/review-before.ts"))
+    throw new Error("submission did not clear only the sent references");
   if (dialog.querySelector('[data-status="FAILED"]')?.closest(".rv-discussion")?.querySelector(".rv-btn"))
     throw new Error("failed turn cannot be used as a parent");
   const fullHead = dialog.querySelector(".rv-question-sha").textContent;
@@ -186,7 +207,8 @@ if (location.pathname === "/reviews/signed-out") {
   await wait(() => dialog.querySelectorAll(".rv-chat-ref").length === 1 && editor.value === "Keep this draft", "removing a reference lost draft");
   submit.click();
   await wait(() => dialog.textContent.includes("此审查版本已不可提问"), "stale notice not displayed");
-  const staleDraftRetained = editor.value === "Keep this draft" && submit.disabled;
+  const staleDraftRetained = editor.value === "Keep this draft" && submit.disabled &&
+    dialog.querySelectorAll(".rv-chat-ref").length === 1;
 
   card.querySelectorAll(".rv-chat-target")[1].click();
   await wait(() => CSS.highlights?.has("rv-chat-reference"), "missing jump highlight");

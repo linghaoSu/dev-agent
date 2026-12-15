@@ -24,7 +24,7 @@ async function wait(predicate) {
   while (!predicate()) await new Promise(resolve => requestAnimationFrame(resolve));
 }
 function show(items) {
-  root.render(<PrivateReviewQuestions open {...window.fixture} files={new Map()} items={items} onRemove={() => show([])} />);
+  root.render(<PrivateReviewQuestions open {...window.fixture} files={new Map()} items={items} onSent={sent => show(items.filter(item => !sent.includes(item)))} />);
 }
 async function ask(text) {
   Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(field(), text);
@@ -46,11 +46,12 @@ field().dispatchEvent(new ClipboardEvent("paste", { bubbles: true, clipboardData
 await wait(() => document.querySelector(".rv-private-images img")?.naturalWidth === 3);
 await ask("Only my question");
 await wait(() => field().value === "" && !document.querySelector(".rv-private-images"));
-document.querySelector('[aria-label="移除 a.ts:1"]').click();
+if (field().form.querySelector(".rv-chat-ref")) throw Error("already sent selection still attached");
 await wait(() => field().form.textContent.includes("引导当前回答，不中断"));
 await fetch("/model-started");
 await ask("Focus on ordering");
 await wait(() => document.querySelector(".rv-discussion-body")?.textContent.includes("viewer-only answer"));
+if (!document.querySelector(".rv-discussion .rv-chat-target")) throw Error("sent message lost its reference");
 if (document.querySelectorAll(".rv-discussion").length !== 1 || !document.body.textContent.includes("附图 1 张")) throw Error();
 await fetch("/finished");
 `;
