@@ -31,7 +31,6 @@ export async function composePrivateReviewQuestions(input: {
     project: { id: number; pathWithNamespace: string };
     issuer: string;
     execute: ExecuteSubstratePrivateQuestion;
-    turns?: Parameters<typeof createSubstrateQuestionAccess>[1];
   };
   docker?: { store: TaskStore; config: AppConfig; credentialGitLab: CredentialResolverGitLab; modelUpstream: ModelUpstream;
     connectOAuth?: Parameters<typeof createDockerPrivateQuestionOAuth>[0]["connect"] };
@@ -91,8 +90,7 @@ export async function composePrivateReviewQuestions(input: {
   const intake = {
     issuer: native.issuer,
     store,
-    turns: native.turns,
-    access: createSubstrateQuestionAccess({ ...access, ...docker, getAuthorization }, native.turns),
+    access: createSubstrateQuestionAccess({ ...access, ...docker, getAuthorization }),
   };
   return {
     questions, docker: dockerAdmission,

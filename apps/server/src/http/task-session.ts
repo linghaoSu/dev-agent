@@ -20,11 +20,10 @@ export interface TaskSessionRouteDeps {
   sessions: NonNullable<ServerAppDependencies["sessions"]>;
   gitlabUserClientFactory: NonNullable<ServerAppDependencies["gitlabUserClientFactory"]>;
   taskForUser: RouteAccess["taskForUser"];
-  dockerLiveQuestionWorker?: boolean;
 }
 
 export function registerTaskSessionRoutes(fastify: FastifyInstance, {
-  store, userAuth, sessions, gitlabUserClientFactory, taskForUser, dockerLiveQuestionWorker,
+  store, userAuth, sessions, gitlabUserClientFactory, taskForUser,
 }: TaskSessionRouteDeps): void {
   const sessionSummary = (session: NonNullable<Awaited<ReturnType<TaskStore["getSession"]>>>) => ({
     id: session.id, status: session.status, expiresAt: session.expiresAt, gitlabUsername: session.gitlabUsername,
@@ -111,7 +110,6 @@ export function registerTaskSessionRoutes(fastify: FastifyInstance, {
       if (!userAuth.enabled) return options ? sessions.attach(taskId, query.token ?? "", socket, options)
         : sessions.attach(taskId, query.token ?? "", socket);
       let user = oauthUserFromRequest(request);
-      const browserOAuth = Boolean(user && !query.token);
       if (!user && query.token) {
         const userId = await sessions.consumeCliToken(taskId, query.token);
         if (userId) user = await userAuth.authenticateUserId(userId);
@@ -120,9 +118,7 @@ export function registerTaskSessionRoutes(fastify: FastifyInstance, {
       if (!task || !(await userAuth.hasProjectAccess(user, task.project.id, DEVELOPER_ACCESS))) {
         return socket.close(4404, "No active session");
       }
-      return options ? sessions.attach(taskId, user, socket, { ...options,
-        ...(browserOAuth ? { browserOAuth } : {}),
-        ...(browserOAuth && dockerLiveQuestionWorker ? { advertiseDockerTurnConfirmation: true } : {}) })
+      return options ? sessions.attach(taskId, user, socket, options)
         : sessions.attach(taskId, user, socket);
     })().catch(() => socket.close(1011, "Session attach failed"));
   });

@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { GitLabRequestError } from "@ci-agent/gitlab";
 import type { Task } from "@ci-agent/shared";
-import { publicMrQuestionFromTask } from "./review-question/public-task.ts";
+import { isRetiredTerminalTurnQuestion, publicMrQuestionFromTask } from "./review-question/public-task.ts";
 import { readDockerLiveQuestionPin } from "./runtime/docker/live-question-task.ts";
 import { classifyGitLabReportError, nextReportDelayMs, type GitLabReporter } from "./reporter.ts";
 import { isPinnedSubstrateReview, isPublicMergeRequestAsk, isWaitingForSubstrateWorker } from "./runner-route.ts";
@@ -220,7 +220,7 @@ export async function updateWaitingStatusNote(
   statusReporter: TerminalStatusReporter | undefined,
 ): Promise<boolean> {
   const task = await store.getTask(taskId);
-  if (!task?.statusNoteId || task.status !== "PENDING" || !statusReporter?.reportSuppressedStatus) {
+  if (!task?.statusNoteId || task.status !== "PENDING" || isRetiredTerminalTurnQuestion(task) || !statusReporter?.reportSuppressedStatus) {
     return false;
   }
   try {
@@ -255,7 +255,7 @@ async function updateRunningStatusNote(
   transition?: { runOwner: string; waiting: boolean },
 ): Promise<boolean> {
   const task = await store.getTask(taskId);
-  if (!task?.statusNoteId || task.status !== "RUNNING" || task.statusNoteState === "CREATING"
+  if (!task?.statusNoteId || task.status !== "RUNNING" || isRetiredTerminalTurnQuestion(task) || task.statusNoteState === "CREATING"
       || !statusReporter?.reportSuppressedStatus) {
     return false;
   }
@@ -292,7 +292,7 @@ async function createClaimedQueuedStatusNote(
   if (!claimedTask || !statusReporter) return;
   try {
     const latestTask = await store.getTask(claimedTask.id);
-    if (!latestTask || latestTask.statusNoteState !== "CREATING" || latestTask.statusNoteId) return;
+    if (!latestTask || isRetiredTerminalTurnQuestion(latestTask) || latestTask.statusNoteState !== "CREATING" || latestTask.statusNoteId) return;
     const publicQuestion = isBoundPublicQuestion(latestTask);
     const eligible = reportingPublicQuestion
       ? publicQuestion && isReportableStatus(latestTask.status)
@@ -428,7 +428,7 @@ async function scheduleTerminalStatusNoteUpdateWork(
   options: StatusNoteWritebackOptions = {},
 ): Promise<void> {
   const task = await store.getTask(taskId);
-  if (!task || task.privateReviewQuestion || (!task.statusNoteId && task.statusNoteState !== "CREATING")) {
+  if (!task || task.privateReviewQuestion || isRetiredTerminalTurnQuestion(task) || (!task.statusNoteId && task.statusNoteState !== "CREATING")) {
     return;
   }
   const pendingTask = await store.updateTask(taskId, {
@@ -495,7 +495,7 @@ async function updateTerminalStatusNoteWork(
       task = await store.getTask(taskId);
     }
   }
-  if (!task?.statusNoteId || task.privateReviewQuestion || !statusReporter?.reportSuppressedStatus) {
+  if (!task?.statusNoteId || task.privateReviewQuestion || isRetiredTerminalTurnQuestion(task) || !statusReporter?.reportSuppressedStatus) {
     return false;
   }
   const noteStatus = terminalStatusNoteStatus(task.status) ?? status;
@@ -739,7 +739,7 @@ async function enqueueTerminalStatusNoteRetry(
 }
 
 function shouldCreateQueuedStatusNote(task: Task): boolean {
-  if (task.privateReviewQuestion || publicMrQuestionFromTask(task)?.liveSelection) return false;
+  if (task.privateReviewQuestion || isRetiredTerminalTurnQuestion(task)) return false;
   if (task.trigger === "SESSION_ASK") {
     return isPublicMergeRequestAsk(task) && Boolean(publicMrQuestionFromTask(task));
   }

@@ -1,7 +1,4 @@
 import { queueSubstratePublicMrQuestion } from "../apps/server/src/http/substrate-public-mr-question.ts";
-import { substrateActorName } from "../apps/server/src/runtime/substrate/actor-service.ts";
-import { liveAnswerPorts } from "../apps/server/src/runtime/substrate/live-answer-wiring.ts";
-import { Worker } from "../apps/server/src/worker.ts";
 import { EventEmitter } from "node:events";
 import { PrismaTaskStore } from "../apps/server/src/prisma-store.ts";
 import { composeNativeTurnAnswers } from "../apps/server/src/runtime/substrate/live-answer-composition.ts";
@@ -152,77 +149,21 @@ integration("Private turn reservation for a live Substrate Session", () => {
     return { answers, attach, store, runs, binding: pin.binding, reads: () => reads, idle, owner };
   }
 
-  it("shares a PostgreSQL foreground grant from authenticated admission through one sanitized public answer", async () => {
-    const { store, runs, answers, attach, binding } = await foreground();
-    const { credentialId, headSha } = binding;
+  it("refuses a historical PostgreSQL terminal grant before public question admission", async () => {
+    const { store, attach } = await foreground();
     const selection = attach(signal);
     const preview = await selection.select();
     const approvalId = await selection.confirm(preview!.turnId);
     expect(approvalId).toBeTruthy();
+    const enqueue = vi.fn();
+    const createMergeRequestNote = vi.fn();
     const message = "approved-terminal-turn=" + approvalId + "\nWhy?";
-    const published = { id: 292, author: { id: 7 }, project_id: 42, noteable_id: 80, noteable_iid: 9,
-      noteable_type: "MergeRequest", body: "/ask " + message, system: false, internal: false };
-    const getMergeRequestNote = async () => published;
-    const gitlabForUser = () => ({ getMergeRequestNote, getMergeRequest: async () =>
-      ({ id: 80, project_id: 42, iid: 9, state: "opened", sha: headSha }) });
-    const userAuth = {
-      authenticateUserId: async () => ({ id: 7, username: "fixture", scopes: ["read_api"], accessToken: "synthetic",
-        accessTokenExpiresAt: new Date(binding.authorizedUntil).toISOString() }),
-      projectAccessLevel: async (): Promise<number> => 30,
-    };
-    const attribution = { credentialId, label: "fixture", ownerUsername: "fixture", source: "explicit" as const };
-    const createMergeRequestNote = vi.fn(async (_request: { body: string }) => ({ id: 700 }));
-    const { bridge } = answers;
-    const execute = vi.fn<typeof answers.execute>(async ({ runId, taskId, targetSha, assertLive, settle }) => {
-      await assertLive();
-      const actor = { name: substrateActorName(runId), atespace: "test" }, uid = randomUUID();
-      runs.get = async id => id === runId ? { taskId, runId, actor, targetSha, progress: { actorUid: uid, state: "running" },
-        actorTemplate: { ...actor, name: "evidence" }, templateVersion: "trusted", revision: 2, planHash: "plan" } : undefined;
-      const read = async () => (await bridge.read({ ...actor, uid }, runId))!;
-      const exchange = await read();
-      const input = await bridge.input(exchange);
-      expect(input?.prompt).toContain("fixture reply");
-      expect(await bridge.bind(exchange, Buffer.alloc(32, 1).toString("base64url"), input!.inputSha256)).toBe(true);
-      expect(await bridge.consume(await read())).toBe(true);
-      expect(await bridge.consume(await read())).toBe(false);
-      expect(await bridge.stage(await read(), "Safe answer synthetic-bot-credential")).toBe(true);
-      expect(await settle()).toBe(true);
-    });
-    const { nativeTurnAnswers, nativeTurnDispatch } = liveAnswerPorts({ ...answers, execute }, {
-      store, userAuth, gitlabForUser, gitlab: { createMergeRequestNote }, secrets: ["synthetic-bot-credential"],
-      resolveCredentialAttribution: async () => attribution,
-      gate: async () => ({ kind: "allowed", halt: false, attribution,
-        resolution: { ...attribution, method: "oauth", ownerGitlabUserId: 7, bindingId: "one", ok: true, exclusions: [] } }),
-    });
-    const enqueue = vi.fn(async () => {});
     const request = {
-      config: { gitlabUrl: "https://gitlab.example.com", webhookSecret: "synthetic" }, webhookAuthenticated: true,
-      command: { kind: "ask", message }, turns: nativeTurnAnswers, store, queue: { enqueue },
-      payload: { project: { id: 42, path_with_namespace: "test/project" }, user: { id: 7 },
-        merge_request: { iid: 9, source_branch: "topic", target_branch: "main", last_commit: { id: headSha } },
-        object_attributes: { id: published.id, note: published.body } },
-      userAuth, gitlabClient: { getMergeRequestNote, createMergeRequestNote }, gitlabUserClientFactory: gitlabForUser,
-      launchGate: { preflight: async () => ({ admit: true, payload: { providerPreResolved: { agent: "codex",
-        credentialId, method: "oauth", resolvedAt: new Date().toISOString() } } }) },
+      command: { kind: "ask", message }, store, queue: { enqueue }, gitlabClient: { createMergeRequestNote },
     } as unknown as Parameters<typeof queueSubstratePublicMrQuestion>[0];
-    const queued = await queueSubstratePublicMrQuestion(request);
-    expect(queued.status).toBe("queued");
-    expect(enqueue).toHaveBeenCalledWith(queued.taskId);
+    expect(await queueSubstratePublicMrQuestion(request)).toEqual({ status: "ask_skipped", reason: "approved_terminal_turn_unavailable" });
+    expect(enqueue).not.toHaveBeenCalled();
     expect(createMergeRequestNote).not.toHaveBeenCalled();
-    const worker = new Worker(store, {} as ConstructorParameters<typeof Worker>[1],
-      {} as ConstructorParameters<typeof Worker>[2], undefined, { nativeTurnDispatch });
-    await worker.processTask(String(queued.taskId));
-    await worker.processTask(String(queued.taskId));
-    const terminal = await store.getTask(String(queued.taskId));
-    expect(terminal).toMatchObject({ status: "COMPLETED", reportStatus: "REPORTED",
-      payload: { substrateTurnAttempt: { phase: "publishing" } } });
-    expect(JSON.stringify(terminal)).not.toMatch(/fixture (request|reply)|Safe answer|synthetic-bot-credential/);
-    expect(execute).toHaveBeenCalledTimes(1);
-    expect(createMergeRequestNote).toHaveBeenCalledTimes(1);
-    expect(createMergeRequestNote.mock.calls[0]![0].body).toBe("Safe answer [REDACTED]");
-    expect(createMergeRequestNote.mock.calls[0]![0].body).not.toContain("synthetic-bot-credential");
-    expect(await queueSubstratePublicMrQuestion(request)).toMatchObject({ status: "ask_skipped" });
-    expect(createMergeRequestNote).toHaveBeenCalledTimes(1);
   });
 
   it("withdraws an unseen confirmation on disconnect after PostgreSQL reserve and lets the owner reselect", async () => {

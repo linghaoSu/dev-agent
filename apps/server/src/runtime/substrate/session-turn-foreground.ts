@@ -1,6 +1,6 @@
 import type { Task } from "@ci-agent/shared";
-import type { SubstrateInteractiveSessions } from "../../session.ts";
-import type { TaskStore } from "../../store.ts";
+import type { InteractiveProcessHandle } from "@ci-agent/runner/src/agent-runner.ts";
+import type { SessionOpening, TaskStore } from "../../store.ts";
 import { isReportedCodexReview, publishedReviewOAuthCredentialId } from "../../review-question/published-review.ts";
 import { isPinnedSubstrateReview } from "../../runner-route.ts";
 import type { NativeTurnAttachments } from "./session-turn-attachment.ts";
@@ -8,7 +8,18 @@ import type { SessionTurnApproval } from "./session-turn-selection.ts";
 import type { SessionActorChannel } from "./session-actor-channel.ts";
 import type { SubstrateIdleOwner, SubstrateSessionIdleStore } from "./session-idle-store.ts";
 
-type Attach = NonNullable<SubstrateInteractiveSessions["attachTurn"]>;
+type Attach = (input: {
+  process: InteractiveProcessHandle;
+  task: Task;
+  opening: SessionOpening;
+  gitlabUserId: number;
+  lifetime: AbortSignal;
+  authorizeOwner(signal: AbortSignal): Promise<number | undefined>;
+  redact(text: string): string;
+}) => {
+  select(): Promise<{ turnId: string; preview: { text: string; answer: string } } | undefined>;
+  confirm(nonce: string): Promise<string | undefined>;
+} | undefined;
 type Binding = SessionTurnApproval["binding"];
 type Read = Pick<SessionActorChannel, "supportsTurns" | "readLatestCompletedTurn">;
 type LiveOpening = {

@@ -12,7 +12,8 @@ import { handleIssuePlanCommand, postIssueAssignmentHandoff, queueIssueAutomatio
 import { headShaFromMergeRequestDetails, interruptWorkOnMergeRequestPush, liveBotReviewAssignment, queueAssignedMergeRequestReview, closeTimeForConfirmedRemoval, queueMergeRequestReviewFollowup, resolveAssignedReviewTask, resolveAutoAssignedBotReviewerTask } from "./merge-request-review.ts";
 import { handleMergeRequestPlanCommand, isMergeRequestPlanCommandPayload, queueMergeRequestPlanFromSlashCommand } from "./merge-request-plan.ts";
 import { queueCiRebaseFromSlashCommand, queueMergeRequestAutoFixFromComment, queueMergeRequestPipelineAutoFix } from "./merge-request-auto-fix.ts";
-import { DOCKER_LIVE_QUESTION_EXECUTION_KEY, DOCKER_LIVE_QUESTION_KEY, DOCKER_LIVE_TURN_APPROVAL_KEY, DOCKER_SESSION_OPEN_HEAD_KEY } from "../review-question/public-task.ts";
+import { DOCKER_LIVE_QUESTION_EXECUTION_KEY, DOCKER_LIVE_QUESTION_KEY, DOCKER_LIVE_TURN_APPROVAL_KEY, DOCKER_SESSION_OPEN_HEAD_KEY,
+  isRemovedTerminalTurnCommand, isRetiredTerminalTurnQuestion } from "../review-question/public-task.ts";
 import { agentFromCommand, formatNoResumableSessionOpenNote, resolveAskAgent, formatSessionUrlNote, handleClearContextCommand, handleExistingSessionOpenCommand, handleHelpCommand, helpMergeRequestFromPayload, handleSessionCloseCommand, handleSessionUrlCommand, sessionOpenContextFromLifecycle, triggerFromCommand } from "./slash-commands.ts";
 import { buildProviderRequest, deniedCommandNote, deniedLaunchBody, preflightLaunch } from "../task-launch-request.ts";
 import { resolveGitLabActor } from "../actor-identity.ts";
@@ -28,8 +29,6 @@ import { gitLabRetryDelay, gitLabRetryErrorCategory } from "../gitlab-retry.ts";
 import { explainClosedCommand, isClosedCommandAnswer } from "./closed-lifecycle-reply.ts";
 import { commentMatchesCurrentDiff, createUnsignedMrSessionAdmission, handleSubstrateMrSessionCommand, verifyUnsignedSessionNote } from "./substrate-mr-session.ts";
 import { queueSubstratePublicMrQuestion } from "./substrate-public-mr-question.ts";
-import { bindCanonicalDockerLiveQuestion } from "./docker-live-question-note.ts";
-import { readDockerLiveQuestionPin } from "../runtime/docker/live-question-task.ts";
 import { isPinnedSubstrateReview } from "../runner-route.ts";
 
 const REQUEST_PATH_WRITEBACK = { writebackTimeoutMs: REQUEST_PATH_STATUS_NOTE_WRITEBACK_TIMEOUT_MS } as const;
@@ -61,8 +60,6 @@ export interface GitLabWebhookRouteDeps {
   statusReporter: ServerAppDependencies["statusReporter"];
   skillResolver: ServerAppDependencies["skillResolver"];
   sessions: NonNullable<ServerAppDependencies["sessions"]>;
-  dockerLiveQuestionWorker?: boolean;
-  nativeTurnAnswers?: Parameters<typeof queueSubstratePublicMrQuestion>[0]["turns"];
   nativeReviewScope?: ServerAppDependencies["nativeReviewScope"];
   autoFixDecider: NonNullable<ServerAppDependencies["autoFixDecider"]>;
   launchGate: NonNullable<ServerAppDependencies["launchGate"]>;
@@ -90,7 +87,7 @@ export interface GitLabWebhookRouteDeps {
 }
 
 export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
-  config, store, queue, runner, gitlabClient, statusReporter, skillResolver, sessions, dockerLiveQuestionWorker, nativeTurnAnswers, autoFixDecider, launchGate, userAuth, gitlabUserClientFactory, nativeReviewScope,
+  config, store, queue, runner, gitlabClient, statusReporter, skillResolver, sessions, autoFixDecider, launchGate, userAuth, gitlabUserClientFactory, nativeReviewScope,
   revokeProxyTaskTokens: REVOKE_PROXY_TASK_TOKENS, onLifecycleClosed, onHeadMoved, onMerged,
 }: GitLabWebhookRouteDeps): void {
   /**
@@ -639,27 +636,19 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
       let askAgentFromSession = false;
       let verifiedDockerAskNoteId: number | undefined;
       if (command.kind === "ask") {
+        if (isRemovedTerminalTurnCommand(command.message)) {
+          return commandReply.send({ status: "ask_skipped", reason: "approved_terminal_turn_unavailable" });
+        }
         const project = projectFromPayload(payload);
         const mergeRequest = helpMergeRequestFromPayload(payload);
         const nativeQuestion = sessions.substrateSessionsAvailable(project.id);
         const noteId = gitLabWebhookNoteId(payload);
         const prior = mergeRequest && noteId !== undefined
           ? await store.findTaskByDedupeKey(dockerAskNoteDedupeKey(project.id, mergeRequest.iid, noteId)) : undefined;
-        const priorTurn = !!(prior?.payload as Record<string, unknown> | undefined)?.substrateTurnNoteDigest;
-        if (priorTurn && (!nativeQuestion || !nativeTurnAnswers || !command.message.startsWith("approved-terminal-turn="))) {
+        if (prior && isRetiredTerminalTurnQuestion(prior)) {
           return commandReply.send({ status: "ask_skipped", reason: "ask_note_already_used" });
         }
-        if (mergeRequest && ((!nativeQuestion && command.message.startsWith("approved-terminal-turn=")) ||
-            (prior && readDockerLiveQuestionPin(prior)))) {
-          const release = webhookAuthenticated ? undefined : tryAdmitUnsignedDockerAskNote();
-          if (!webhookAuthenticated && !release) return commandReply.send({ status: "ask_skipped", reason: "session_note_rate_limited" });
-          try {
-            return commandReply.send(await bindCanonicalDockerLiveQuestion({ project, mergeRequest, command, payload,
-              webhookAuthenticated, webhookDecisionConfig, config, store, gitlabClient, userAuth, gitlabUserClientFactory, launchGate,
-              queue, statusReporter, workerAvailable: Boolean(dockerLiveQuestionWorker) }));
-          } finally { release?.(); }
-        }
-        if (!priorTurn && mergeRequest && noteId !== undefined) {
+        if (mergeRequest && noteId !== undefined) {
           // A verified replay follows its original Docker task even if dispatch now selects Substrate.
           const verified = payload.object_attributes?.system !== true && (prior || !nativeQuestion) && (webhookAuthenticated ||
             await verifyUnsignedDockerAskNote(payload, project.id, mergeRequest.iid, noteId));
@@ -674,7 +663,7 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
           if (!webhookAuthenticated && !release) return commandReply.send({ status: "ask_skipped", reason: "session_note_rate_limited" });
           try {
             return commandReply.send(await queueSubstratePublicMrQuestion({
-              turns: nativeTurnAnswers, payload, command, webhookAuthenticated, webhookDecisionConfig, config, store, gitlabClient, userAuth, gitlabUserClientFactory,
+              payload, command, webhookAuthenticated, webhookDecisionConfig, config, store, gitlabClient, userAuth, gitlabUserClientFactory,
               launchGate, queue, statusReporter,
             }));
           } finally {
