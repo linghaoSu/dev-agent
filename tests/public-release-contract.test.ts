@@ -71,6 +71,7 @@ describe("public release workflow", () => {
     { component: "rebase-manager", recipe: "docker/substrate-rebase-manager.Dockerfile", cliVersion: undefined },
     { component: "view-diff", recipe: "docker/substrate-view-diff.Dockerfile", cliVersion: undefined },
     { component: "view-hover", recipe: "docker/substrate-view-hover.Dockerfile", cliVersion: undefined },
+    { component: "plannotator", recipe: "docker/server-with-plannotator.Dockerfile", cliVersion: undefined },
     { component: "go-hover", recipe: "docker/substrate-go-hover-prewarm.Dockerfile", cliVersion: undefined },
     { component: "go-hover-durable", recipe: "docker/substrate-go-hover-prewarm.Dockerfile", cliVersion: undefined },
     { component: "vue-hover", recipe: "docker/substrate-vue-hover.Dockerfile", cliVersion: undefined },
@@ -90,6 +91,7 @@ describe("public release workflow", () => {
       expect(roleSource).toContain("--target durable");
       expect(read(recipe)).toContain("AS durable");
     }
+    if (component === "plannotator") expect(roleSource).toContain("--target substrate-plannotator --build-arg SERVER_BASE_IMAGE=scratch");
     if (component === "codex-playwright") expect(roleSource).toContain("--target substrate-codex-playwright-client");
 
     const directory = mkdtempSync(join(tmpdir(), "substrate-addon-receipt-"));

@@ -95,6 +95,12 @@ case "$COMPONENT" in
     image_version=$RELEASE_TAG
     build_args=()
     ;;
+  plannotator)
+    [[ -z "$CODEX_VERSION" ]]
+    recipe=docker/server-with-plannotator.Dockerfile
+    image_version=$RELEASE_TAG
+    build_args=(--target substrate-plannotator --build-arg SERVER_BASE_IMAGE=scratch)
+    ;;
   playwright)
     [[ -z "$CODEX_VERSION" ]]
     recipe=docker/runner.Dockerfile
