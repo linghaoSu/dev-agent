@@ -30,6 +30,7 @@ import { buildPrivateReviewQuestionPrompt, buildReviewQuestionPrompt } from "../
 import { postgresReviewViewQuestions } from "../apps/server/src/modules/review-view/ask-store-postgres.ts";
 import { purgeHistoricalReviewViewHovers } from "../apps/server/src/modules/review-view/hover.ts";
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../apps/server/src/prisma-store.ts";
+import { planActorKey, renewPlanEditor, reservePlanEditor } from "../apps/server/src/runtime/substrate/plannotator-lease.ts";
 import { SubstrateActorService } from "../apps/server/src/runtime/substrate/actor-service.ts";
 import { PrismaActorRunStore } from "../apps/server/src/runtime/substrate/actor-run-store.ts";
 import { holdSubstrateSessionTeardown } from "../apps/server/src/runtime/substrate/session-teardown.ts";
@@ -106,6 +107,76 @@ async function freshPrismaClient(options: { truncate: boolean } = { truncate: tr
 
 afterEach(async () => {
   await Promise.all(openClients.splice(0).map((client) => client.$disconnect()));
+});
+
+describePrisma("native Plannotator Actor reservations", () => {
+  const actorTemplate = { name: "ci-plannotator-test", atespace: "ci" };
+  const scope = { artifactId: randomUUID(), projectId: 7, gitlabUserId: 8, planHash: "a".repeat(64) };
+  const version = "b".repeat(40);
+  it("serializes first opens, excludes active editors from generic orphan cleanup, and retires a crashed owner by UID", async () => {
+    const db = await freshPrismaClient();
+    const other = await freshPrismaClient({ truncate: false });
+    const results = await Promise.allSettled([db, other].map(client => reservePlanEditor(client, scope, actorTemplate, version)));
+    expect(results.filter(r => r.status === "fulfilled")).toHaveLength(1);
+    const first = results.find(r => r.status === "fulfilled");
+    if (first?.status !== "fulfilled") throw new Error("missing reservation");
+    const { plan } = first.value;
+    const { runId, taskId } = plan;
+    expect(taskId).toBe(planActorKey("ci", scope));
+    expect(taskId).not.toContain(scope.artifactId);
+    const runs = new PrismaActorRunStore(db);
+    const sweep = () => createSubstrateActorSweep(db, { cleanup }, "ci", vi.fn())(new AbortController().signal);
+    const actorUid = randomUUID();
+    const cleanup = vi.fn(async (id: string) => {
+      const r = await runs.get(id);
+      expect(r?.progress.actorUid).toBe(actorUid);
+      return r && runs.compareAndSet(id, r.revision, { state: "released", actorUid });
+    });
+    await sweep();
+    expect((await runs.get(runId))?.progress.state).toBe("planned");
+    const stored = await runs.get(runId);
+    const control = { getActor: vi.fn(async () => { throw new Error("fixture interruption"); }) };
+    const actors = new SubstrateActorService(runs, control as never);
+    await expect(actors.start(plan)).rejects.toThrow("fixture interruption");
+    expect(stored?.actorTemplate).toEqual(plan.actorTemplate);
+    expect((await runs.get(runId))?.progress.state).toBe("creating");
+    await db.substrateActorRun.update({ where: { runId }, data: { state: "starting", actorUid, policyUid: randomUUID() } });
+    expect(await renewPlanEditor(db, plan, randomUUID())).toBe(false);
+    expect(await renewPlanEditor(db, plan, actorUid)).toBe(true);
+    await expect(reservePlanEditor(other, scope, actorTemplate, version)).rejects.toThrow("busy");
+    await sweep();
+    expect(cleanup).not.toHaveBeenCalled();
+    await db.$executeRawUnsafe('UPDATE "SubstrateActorRun" SET "updatedAt" = CURRENT_TIMESTAMP - interval \'31 seconds\' WHERE "runId" = $1', runId);
+    expect(await renewPlanEditor(db, plan, actorUid)).toBe(false);
+    const next = await reservePlanEditor(other, scope, actorTemplate, version);
+    expect(next.retired).toEqual([runId]);
+    expect(next.plan.runId).not.toBe(runId);
+    expect(await renewPlanEditor(db, plan, actorUid)).toBe(false);
+    await sweep();
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    expect((await runs.get(runId))?.progress.state).toBe("released");
+    expect((await runs.get(next.plan.runId))?.progress.state).toBe("planned");
+  });
+
+  it("isolates owner, artifact, pool, project and revision, with fixed startup and lifetime bounds", async () => {
+    const db = await freshPrismaClient();
+    const scopes = [scope, { ...scope, artifactId: randomUUID() }, { ...scope, gitlabUserId: 9 },
+      { ...scope, planHash: "c".repeat(64) }, { ...scope, projectId: 4 }];
+    const reservations = await Promise.all(scopes.map(s => reservePlanEditor(db, s, actorTemplate, version)));
+    expect(new Set(reservations.map(r => r.plan.taskId)).size).toBe(scopes.length);
+    const { plan } = reservations[0]!;
+    expect(planActorKey("other", scope)).not.toBe(plan.taskId);
+    await db.$executeRawUnsafe('UPDATE "SubstrateActorRun" SET "createdAt" = CURRENT_TIMESTAMP - interval \'91 seconds\' WHERE "runId" = $1', plan.runId);
+    const { plan: next } = await reservePlanEditor(db, scope, actorTemplate, version);
+    expect((await new PrismaActorRunStore(db).get(plan.runId))?.progress.state).toBe("released");
+    const actorUid = randomUUID();
+    await db.substrateActorRun.update({ where: { runId: next.runId }, data: { actorUid, state: "running", createdAt: new Date(0) } });
+    expect(await renewPlanEditor(db, next, actorUid)).toBe(false);
+    const cleanup = vi.fn(async () => undefined);
+    await createSubstrateActorSweep(db, { cleanup }, "ci", vi.fn())(new AbortController().signal);
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    expect(cleanup).toHaveBeenCalledWith(next.runId, expect.anything());
+  });
 });
 
 describePrisma("scoped run preferences", () => {
