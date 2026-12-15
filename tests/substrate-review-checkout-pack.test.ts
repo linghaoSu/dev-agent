@@ -61,8 +61,7 @@ describe("bounded native MR checkout", () => {
       await writeFile(join(source, "app"), "review\n");
       await local("commit", "-am", "head");
       const headSha = await local("rev-parse", "HEAD");
-      await local("checkout", "--orphan", "other");
-      await local("rm", "app");
+      await local("switch", "--orphan", "other");
       await local("commit", "--allow-empty", "-m", "other");
       const unrelated = await local("rev-parse", "HEAD");
       await local("checkout", "main");
