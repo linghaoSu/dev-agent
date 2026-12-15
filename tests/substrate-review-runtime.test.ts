@@ -233,6 +233,19 @@ describe("Substrate review runtime composition", () => {
         playwright: { image: pin("playwright", "0"), codexImage: pin("codex-playwright", "f"),
           previewOrigin: "http://127.0.0.1:4173" },
         gitlabCredentialUri: "ate-secret://k8s.io/fixtures/second/read" };
+      const pack = await load({ ...cleanup, review: oauth, additionalReviews: [{
+        ...secondary, checkoutSource: "review-pack-v1", gitlabCredentialUri: undefined, indexImage: undefined,
+      }] });
+      try {
+        const task = { agent: "codex", trigger: "MR_UPDATED_REVIEW", project: secondary.project,
+          mergeRequest: { iid: 1 }, headSha: "a".repeat(40), payload: {} } as Task;
+        const child = pack.dispatcher!.forTask(task);
+        expect(child.supports(task)).toBe(true);
+        expect(child.fullUpdateOnly).toBe(true);
+        expect(child.buildCodeIndexes).toBeUndefined();
+        expect(pack.dispatcher!.fullUpdateOnly).toBe(false);
+        expect(pack.dispatcher!.buildCodeIndexes).toBeDefined();
+      } finally { await pack.close(); }
       const configured = await load({ ...cleanup, review: oauth, session, additionalReviews: [secondary] });
       try {
         expect(configured.reviewIndexReceipts).toBeDefined();

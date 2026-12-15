@@ -57,6 +57,7 @@ export function registerReviewCheckoutIntake(app: FastifyInstance, deps: Checkou
           if (identity.id !== project.id || identity.archived || identity.path_with_namespace !== project.pathWithNamespace
             || mr.project_id !== project.id || mr.iid !== lease.mergeRequestIid || mr.state !== "opened"
             || mr.source_project_id !== project.id || mr.target_project_id !== project.id
+            || (task.trigger === "MR_UPDATED_REVIEW" && mr.source_branch !== task.mergeRequest!.sourceBranch)
             || mr.target_branch !== lease.targetBranch || mr.diff_refs?.base_sha !== lease.baseSha
             || mr.diff_refs?.head_sha !== lease.headSha || (mr.sha && mr.sha !== lease.headSha)) return;
           const current = await deps.verify(token, reply.raw);

@@ -20,7 +20,7 @@ Check usage and where a command applies with `/help <command>` first. Missing pe
 
 When the MR was `/cancel`led, merged or closed, or the bot was removed, commands that start tasks or act on plans do not run; the bot replies with a comment giving the reason and how to resume (`/help` still replies), until the bot is requested for review again.
 
-If your project uses intake-only checkout, assigned reviews and `/review` see the MR diff base and its changes through HEAD. Earlier history and direct GitLab access are unavailable in the task container. A fork, unrelated history or oversized source pack cannot be opened in this mode.
+If your project uses intake-only checkout, assigned reviews and `/review` see the MR diff base and its changes through HEAD. If automatic update reviews are enabled in this mode, each push gets a full review of the current MR diff, including checks on existing discussions. Earlier history and direct GitLab access are unavailable in the task container. A fork, unrelated history or oversized source pack cannot be opened in this mode.
 
 For native Substrate tasks, the console and GitLab status note show the failed stage when reported by the manager. An exit code appears only when the task recorded one. Failure messages omit raw model responses and process output.
 

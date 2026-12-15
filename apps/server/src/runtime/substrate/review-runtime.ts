@@ -97,7 +97,7 @@ function viewHoverActorPlan(control: Control, atespace: string, options: Substra
 
 export function packCheckoutProject(atespace: string, review: SubstrateReviewOptions) {
   if (review.checkoutSource !== "review-pack-v1") return;
-  return { ...review.project, templateVersion(task: Task) {
+  return { ...review.project, allowUpdatedReview: review.allowUpdatedReview, templateVersion(task: Task) {
     const saved = providerResolvedFromTask(task);
     if (saved?.gateway !== "codex-native-oauth" || !saved.model || !saved.credentialId) return;
     const playwright = (task.payload as Record<string, unknown>).substrateVisualVerification === "enabled"
@@ -348,6 +348,7 @@ export async function loadSubstrateRuntime(input: {
         allowViewGeneration: review.allowViewGeneration,
         allowViewExplanation: review.allowViewExplanation,
         allowUpdatedReview: review.allowUpdatedReview,
+        fullUpdateOnly: review.checkoutSource === "review-pack-v1",
         skillStore: Boolean(review.skillCheckoutImage && review.model.provider === "codex-native-oauth"),
         buildCodeIndexes: reviewIndexes ? reviewIndexes.build.bind(reviewIndexes) : undefined,
         allowProjectChangeNotice: review.changeNotice !== undefined,

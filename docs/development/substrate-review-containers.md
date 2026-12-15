@@ -39,4 +39,6 @@ The trusted server fetches the pinned head into a disposable bare repository. Th
 
 Each intake instance permits two preparations or transfers at once and one per run, then requires a ten-second cooldown. Client disconnect aborts work. A denied or revoked binding yields no source. Once a response starts, already delivered bytes cannot be recalled. Do not register the route for legacy templates with a GitLab credential or for other workload types.
 
+With update reviews enabled, the intake checks the source branch as well as the target branch and current diff base and head. The Worker skips previous-head Git fetches, shared impact snapshots and index Actors for this project. It still checks open discussions during a full review.
+
 The pack template runs the checkout image with `--checkout-pack-v1`. Its only outbound permission is the intake host with the Actor token. Checkout streams the bounded response into Git, records the shallow base, checks connectivity, detaches HEAD, and creates the target ref without configuring a remote. It never falls back to a remote fetch. Both the browser and ordinary template versions are recomputed from deployment pins and the task's saved model on the server.

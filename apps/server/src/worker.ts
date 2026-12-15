@@ -267,7 +267,7 @@ export interface WorkerPreparationDependencies {
   dockerPlaywrightBrowser?: (task: Task) => BatchExecutionOptions["playwrightBrowser"];
   workspaceProvider?: WorkerWorkspaceProvider;
   substrateReview?: Pick<SubstrateReviewDispatcher, "supports" | "dispatch"> & Partial<Pick<SubstrateReviewDispatcher,
-    "forTask" | "supportsViewGeneration" | "dispatchViewRound" | "skillStore" | "usesPlaywright" | "previewOriginFor" | "modelProvider" | "modelProviderFor" | "resolveIssueHead" | "buildCodeIndexes"
+    "forTask" | "supportsViewGeneration" | "dispatchViewRound" | "skillStore" | "usesPlaywright" | "previewOriginFor" | "modelProvider" | "modelProviderFor" | "resolveIssueHead" | "buildCodeIndexes" | "fullUpdateOnly"
     | "requiresInitialReview" | "requiresViewTask" | "requiresRebase" | "requiresUpdatedReview" | "requiresProjectChangeNotice" | "requiresPlan"
     | "requiresApprovedMrImplementation" | "requiresApprovedIssueImplementation" | "assertPlanPrerequisites">>;
   /** Resolves bound skill packages; absent means the deployment has no skill registry. */
@@ -5611,6 +5611,13 @@ export class Worker {
     const config = reviewIncrementalConfig(this.config);
     if (!config.enabled || !task.mergeRequest || (!native && !task.workspacePath) || !task.headSha) return undefined;
     const log = (message: string) => this.store.addLog(task.id, "system", message).catch(() => undefined);
+    // An intake-only checkout has no history before the diff base or separate GitLab index Actor.
+    const dispatcher = native ? this.preparation.substrateReview : undefined;
+    const nativeReview = dispatcher?.forTask?.(task) ?? dispatcher;
+    if (nativeReview?.fullUpdateOnly) {
+      await log("增量重审：隔离取源仅提供本次 MR 范围，全量审查");
+      return undefined;
+    }
     try {
       const tasks = await this.store.listTaskGroupTasks(`mr:${task.project.id}:${task.mergeRequest.iid}`);
       const found = previousCompletedReview(tasks, task);
@@ -5627,8 +5634,7 @@ export class Worker {
       }
       // The code index service, through the review context port (consolidation-plan-2026-11 §2.3); none → review it all.
       const codeImpactProvider = this.preparation.reviewContext?.codeImpact;
-      const buildNativeIndexes = native
-        ? (this.preparation.substrateReview?.forTask?.(task) ?? this.preparation.substrateReview)?.buildCodeIndexes : undefined;
+      const buildNativeIndexes = nativeReview?.buildCodeIndexes;
       const codeImpact = found && !buildNativeIndexes
         ? await codeImpactProvider?.snapshot(task.project.id, task.headSha, found.review.headSha!) : undefined;
       const prepare = this.preparation.workspaceProvider?.fetchMergeRequestCommits?.bind(this.preparation.workspaceProvider);
