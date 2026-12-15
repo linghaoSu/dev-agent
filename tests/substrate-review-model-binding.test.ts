@@ -77,6 +77,17 @@ describe("Substrate's server-held review model binding", () => {
     expect(recordUsage).toHaveBeenCalledWith({ taskId: original.taskId, model: original.model }, usage);
   });
 
+  it("keeps usage on the original project and revokes access when the scope changes", async () => {
+    const { authorize, original, recordUsage, update } = await scope();
+    update({ ...original, project });
+    const authorized = await authorize(token);
+    update({ ...original, project: { ...project, pathWithNamespace: "example/other" } });
+    expect(await authorized?.isActive()).toBe(false);
+    const usage = { responseId: "resp_fixture", inputTokens: 19, outputTokens: 4, cachedInputTokens: 2, totalTokens: 23 };
+    await authorized?.recordUsage?.(usage);
+    expect(recordUsage).toHaveBeenCalledWith({ taskId: original.taskId, model: original.model, project }, usage);
+  });
+
   it("rechecks the Actor after getting the upstream authorization", async () => {
     const { authorize, update, getAuthorization } = await scope();
     getAuthorization.mockImplementationOnce(async () => {

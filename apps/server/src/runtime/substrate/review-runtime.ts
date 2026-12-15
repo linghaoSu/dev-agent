@@ -133,12 +133,11 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
       modelGateway: { model: "claude", claudeImage: review.claude.image } });
   }
   const browserFor = (task: Task | undefined) => {
-    if (task?.agent !== "codex") return;
-    if (task.trigger === "ISSUE_PLANNED_IMPLEMENTATION" && task.project.id === review.project.id
-        && task.project.pathWithNamespace === review.project.pathWithNamespace
+    if (task?.agent !== "codex" || task.project.id !== review.project.id
+      || task.project.pathWithNamespace !== review.project.pathWithNamespace) return;
+    if (task.trigger === "ISSUE_PLANNED_IMPLEMENTATION"
         && (task.payload as Record<string, unknown> | undefined)?.substrateVisualVerification === "enabled") return directBrowser;
-    if (task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION" && task.project.id === review.project.id
-        && task.project.pathWithNamespace === review.project.pathWithNamespace) return issueBrowser;
+    if (task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION") return issueBrowser;
     if (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW" || task.trigger === "MR_UPDATED_REVIEW") {
       if ((task.payload as Record<string, unknown> | undefined)?.substrateVisualVerification === "enabled") return browser;
     }
@@ -279,7 +278,7 @@ export async function loadSubstrateRuntime(input: {
   gitlab: Pick<GitLabClient, "getProject" | "getMergeRequest" | "getBranchHeadSha"> & Partial<Pick<GitLabClient, "getIssue">>;
   onCleanupError(runId: string): void;
 }) {
-  const { cleanup: { atespace, ...connection }, review, session, dependencyScan, viewDiff, viewHover } = await readSubstrateDeploymentConfig(input.configFile);
+  const { cleanup: { atespace, ...connection }, review, additionalReviews = [], session, dependencyScan, viewDiff, viewHover } = await readSubstrateDeploymentConfig(input.configFile);
   if (review?.allowUpdatedReview && review.model.provider !== "codex-native-oauth") {
     throw new Error("Native updated review requires native Codex OAuth");
   }
@@ -303,44 +302,49 @@ export async function loadSubstrateRuntime(input: {
     if ((review?.allowMrFixPlan || review?.allowIssuePlan || review?.allowViewExplanation || review?.allowViewGeneration) && review.model.provider !== "codex-native-oauth") {
       throw new Error("Substrate plans and review view explanations require native Codex OAuth");
     }
-    const index = review?.allowUpdatedReview && review.indexImage ? buildReadOnlyActorTemplate({
-      atespace, image: review.indexImage, workerSelector: review.workerSelector, resources: review.resources,
-      scanOrigin: review.reviewOrigin, repositoryOrigin: new URL(input.gitlabBaseUrl).origin,
-      gitlabReadCredentialUri: review.gitlabCredentialUri,
-    }, { name: "review-index", originKey: "CI_AGENT_REVIEW_INDEX", audience: REVIEW_INDEX_AUDIENCE }) : undefined;
-    const reviewIndexReceipts = index && new SubstrateReviewIndexReceipts(input.db, new URL(input.gitlabBaseUrl).origin);
-    const reviewIndexes = index && reviewIndexReceipts && review && new SubstrateReviewIndexDispatcher({
-      project: review.project, gitlabBaseUrl: input.gitlabBaseUrl, runs, actors, receipts: reviewIndexReceipts,
-      plan: async (prior, signal) => {
-        if (prior && prior.templateVersion !== index.templateVersion) throw new Error("Substrate review index template changed");
-        await ensureActorTemplate(control, index.template, signal);
-        return { atespace, actorTemplate: index.template.metadata, templateVersion: index.templateVersion, rules: index.rules };
-      },
-    });
     const viewHoverReceipts = viewHover && input.hoverProtocol
       ? new SubstrateViewHoverReceipts(input.db, new URL(input.gitlabBaseUrl).origin, input.hoverProtocol) : undefined;
     const viewPrewarmReceipts = viewHover && (viewHover.language === "go" || viewHover.language === "vue" || viewHover.mixed)
       ? new SubstrateViewPrewarmReceipts(input.db, new URL(input.gitlabBaseUrl).origin) : undefined;
-    const dispatcher = review ? new SubstrateReviewDispatcher({
-      projectEnvironmentRevision: input.projectEnvironmentRevision,
-      project: review.project, gitlab: input.gitlab, runs, actors, receipts: new SubstrateReviewReceipts(input.db),
-      modelProvider: review.model.provider, allowMrFixPlan: review.allowMrFixPlan, allowIssuePlan: review.allowIssuePlan,
-      allowRebase: review.rebaseManagerImage !== undefined,
-      allowApprovedMrImplementation: review.approvedMrImplementation !== undefined,
-      allowApprovedIssueImplementation: review.approvedIssueImplementation !== undefined,
-      allowViewGeneration: review.allowViewGeneration,
-      allowViewExplanation: review.allowViewExplanation,
-      allowUpdatedReview: review.allowUpdatedReview,
-      skillStore: Boolean(review.skillCheckoutImage && review.model.provider === "codex-native-oauth"),
-      buildCodeIndexes: reviewIndexes ? reviewIndexes.build.bind(reviewIndexes) : undefined,
-      allowProjectChangeNotice: review.changeNotice !== undefined,
-      claudeEnabled: Boolean(review.claude),
-      ...reviewActorPlan(control, atespace, review, input.gitlabBaseUrl, reaper.parkPredecessor,
-        async () => (await readSubstrateDeploymentConfig(input.configFile)).review?.inFlightCodex,
-        review.playwright?.preparedVueStore && viewHover && viewPrewarmReceipts && input.hoverProtocol && input.store
-          ? { receipts: viewPrewarmReceipts, cache: cacheStore,
-            recipe: task => reviewStoreFor(task, review, viewHover, atespace, input.gitlabBaseUrl) } : undefined),
-    }) : undefined;
+    const reviewIndexReceipts = [review, ...additionalReviews].some(row => row?.allowUpdatedReview && row.indexImage)
+      ? new SubstrateReviewIndexReceipts(input.db, new URL(input.gitlabBaseUrl).origin) : undefined;
+    const primary = review;
+    const makeDispatcher = (review: SubstrateReviewOptions, additional: SubstrateReviewDispatcher[] = []) => {
+      const index = review?.allowUpdatedReview && review.indexImage ? buildReadOnlyActorTemplate({
+        atespace, image: review.indexImage, workerSelector: review.workerSelector, resources: review.resources,
+        scanOrigin: review.reviewOrigin, repositoryOrigin: new URL(input.gitlabBaseUrl).origin,
+        gitlabReadCredentialUri: review.gitlabCredentialUri,
+      }, { name: "review-index", originKey: "CI_AGENT_REVIEW_INDEX", audience: REVIEW_INDEX_AUDIENCE }) : undefined;
+      const reviewIndexes = index && reviewIndexReceipts && review && new SubstrateReviewIndexDispatcher({
+        project: review.project, gitlabBaseUrl: input.gitlabBaseUrl, runs, actors, receipts: reviewIndexReceipts,
+        plan: async (prior, signal) => {
+          if (prior && prior.templateVersion !== index.templateVersion) throw new Error("Substrate review index template changed");
+          await ensureActorTemplate(control, index.template, signal);
+          return { atespace, actorTemplate: index.template.metadata, templateVersion: index.templateVersion, rules: index.rules };
+        },
+      });
+      return new SubstrateReviewDispatcher({
+        projectEnvironmentRevision: input.projectEnvironmentRevision,
+        project: review.project, gitlab: input.gitlab, runs, actors, receipts: new SubstrateReviewReceipts(input.db),
+        modelProvider: review.model.provider, allowMrFixPlan: review.allowMrFixPlan, allowIssuePlan: review.allowIssuePlan,
+        allowRebase: review.rebaseManagerImage !== undefined,
+        allowApprovedMrImplementation: review.approvedMrImplementation !== undefined,
+        allowApprovedIssueImplementation: review.approvedIssueImplementation !== undefined,
+        allowViewGeneration: review.allowViewGeneration,
+        allowViewExplanation: review.allowViewExplanation,
+        allowUpdatedReview: review.allowUpdatedReview,
+        skillStore: Boolean(review.skillCheckoutImage && review.model.provider === "codex-native-oauth"),
+        buildCodeIndexes: reviewIndexes ? reviewIndexes.build.bind(reviewIndexes) : undefined,
+        allowProjectChangeNotice: review.changeNotice !== undefined,
+        claudeEnabled: Boolean(review.claude),
+        ...reviewActorPlan(control, atespace, review, input.gitlabBaseUrl, reaper.parkPredecessor,
+          review === primary ? async () => (await readSubstrateDeploymentConfig(input.configFile)).review?.inFlightCodex : undefined,
+          review === primary && review.playwright?.preparedVueStore && viewHover && viewPrewarmReceipts && input.hoverProtocol && input.store
+            ? { receipts: viewPrewarmReceipts, cache: cacheStore,
+              recipe: task => reviewStoreFor(task, review, viewHover, atespace, input.gitlabBaseUrl) } : undefined),
+      }, additional);
+    };
+    const dispatcher = review && makeDispatcher(review, additionalReviews.map(row => makeDispatcher(row)));
     const scanPlan = dependencyScan && dependencyScanActorPlan(control, atespace, dependencyScan, input.gitlabBaseUrl);
     const scanReceipts = scanPlan && new SubstrateDependencyScanReceipts(input.db, scanPlan.repositoryOrigin);
     const indexPlans = dependencyScan?.index && {
@@ -422,13 +426,15 @@ export async function loadSubstrateRuntime(input: {
     reaper.watchSeals();
     return {
       dispatcher,
-      previewReviews: review?.model.provider === "codex-native-oauth" && review.playwright !== undefined &&
-        new URL(review.playwright.previewOrigin).origin === "http://127.0.0.1:4173",
+      previewReviews: [review, ...additionalReviews].flatMap(row =>
+        row?.model.provider === "codex-native-oauth" && row.playwright &&
+          new URL(row.playwright.previewOrigin).origin === "http://127.0.0.1:4173"
+          ? [row.project] : []),
       privateQuestion: review && privateExecute && input.issuer
         ? { project: review.project, issuer: input.issuer, execute: privateExecute } : undefined,
       workers: readPool && input.store
         ? workerPoolSource(atespace, readPool, input.db, control, input.store, {
-          review, session: interactive && review, reviewIndex: index && review,
+          review, session: interactive && review, reviewIndex: review?.allowUpdatedReview && review.indexImage ? review : undefined,
           playwright: review?.playwright && review, claude: review?.claude && review,
           rebase: review?.rebaseManagerImage ? review : undefined,
           mrImplementation: review?.approvedMrImplementation && review,
@@ -451,6 +457,7 @@ export async function loadSubstrateRuntime(input: {
       scanReceipts,
       reviewIndexReceipts,
       claudeGatewayProject: review?.claude ? review.project : undefined,
+      additionalGatewayProjects: additionalReviews.map(({ project, allowUpdatedReview }) => ({ ...project, allowUpdatedReview })),
       modelGatewayProject: review?.model.provider === "codex-native-oauth" ? review.project : undefined,
       reap: async () => {
         await Promise.all([reaper.reap(), interactive?.sessions.reconcileSuspensions(atespace)]);

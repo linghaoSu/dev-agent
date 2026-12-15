@@ -101,7 +101,14 @@ export class SubstratePlanPrerequisiteError extends Error {
 
 /** Native trial dispatcher. The Worker still owns task claims and publication. */
 export class SubstrateReviewDispatcher {
-  constructor(private readonly deps: ReviewDispatchDependencies) {}
+  constructor(private readonly deps: ReviewDispatchDependencies,
+    private readonly additional: readonly SubstrateReviewDispatcher[] = []) {}
+
+  forTask(task: SubstrateReviewScope): SubstrateReviewDispatcher {
+    if (task.agent !== "codex" || !["SLASH_REVIEW", "MR_ASSIGNED_REVIEW", "MR_UPDATED_REVIEW"].includes(task.trigger)) return this;
+    return this.additional.find(route => route.deps.project.id === task.project.id
+      && route.deps.project.pathWithNamespace === task.project.pathWithNamespace) ?? this;
+  }
 
   get usesPlaywright() { return this.deps.usesPlaywright; }
   get previewOriginFor() { return this.deps.previewOriginFor; }

@@ -761,6 +761,13 @@ describePrisma("Substrate review intake receipts", () => {
       expect(await receipts.codexModelState(actor, project)).toBeUndefined(); // No native route.
       await tasks.updateTask(task.id, { payload: { runnerSubstrateReview: true,
         providerResolved: { actual: "custom", gateway, model, credentialId: credential.id } } });
+      const other = { id: 2, pathWithNamespace: "another/project" };
+      const admitted = { ...project, allowUpdatedReview: true };
+      expect(await receipts.codexModelState(actor, other, [admitted])).toMatchObject({ taskId: task.id, project });
+      expect(await receipts.codexModelState(actor, other, [project])).toBeUndefined();
+      expect(await receipts.codexModelState(actor, other, [{ ...admitted, id: 9 }])).toBeUndefined();
+      expect(await receipts.codexModelState(actor, other, [{ ...admitted, pathWithNamespace: "other/path" }])).toBeUndefined();
+      expect(await receipts.codexModelState(stale, other, [admitted])).toBeUndefined();
       const observed = await receipts.codexModelState(actor, project);
       expect(observed).toMatchObject({ detached: true, native: true, targetSha: sha, runId: task.id, taskId: task.id });
       expect(await receipts.modelBinding(actor, project)).toBeUndefined();
@@ -1681,8 +1688,10 @@ describePrisma("Substrate signed MR preview", () => {
     const key = generateKeyPairSync("ed25519").publicKey.export({ format: "jwk" }).x!;
     expect(await receipts.bindManagerKey(task.id, actor, key)).toBe("accepted");
     expect(await receipts.browserPreviewBinding(task.id, actor)).toBeUndefined();
-    expect(await receipts.browserPreviewBinding(task.id, { ...actor, uid: randomUUID() }, true)).toBeUndefined();
-    const binding = () => receipts.browserPreviewBinding(task.id, actor, true);
+    expect(await receipts.browserPreviewBinding(task.id, { ...actor, uid: randomUUID() }, [task.project])).toBeUndefined();
+    expect(await receipts.browserPreviewBinding(task.id, actor, [{ ...task.project, id: 2 }])).toBeUndefined();
+    expect(await receipts.browserPreviewBinding(task.id, actor, [{ ...task.project, pathWithNamespace: "sample/other" }])).toBeUndefined();
+    const binding = () => receipts.browserPreviewBinding(task.id, actor, [task.project]);
     expect(await binding()).toMatchObject({ taskId: task.id, running: true });
     for (const data of [{ privateReviewQuestion: true }, { runClaimUntil: new Date(0) },
       { payloadJson: { ...payload, substrateVisualVerification: "off" } },
@@ -1700,7 +1709,7 @@ describePrisma("Substrate signed MR preview", () => {
     "streams a real loopback Chromium frame on a matched MR", async () => {
     const { tasks, task, actor, receipts, root } = await setup();
     const { headers, verify } = await signedReviewActor(actor);
-    const preview = createNativePlaywrightPreview((id, identity) => receipts.browserPreviewBinding(id, identity, true));
+    const preview = createNativePlaywrightPreview((id, identity) => receipts.browserPreviewBinding(id, identity, [task.project]));
     const receiver = Fastify();
     registerSubstrateReviewIntake(receiver, receipts, verify, preview);
     onTestFinished(() => receiver.close());

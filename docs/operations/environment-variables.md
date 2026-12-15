@@ -208,7 +208,7 @@ The private cleanup JSON can optionally include a `review` object. Removing the 
 
 | JSON field within `review` | Value |
 | --- | --- |
-| `project.id`, `project.pathWithNamespace` | Numeric GitLab project ID and its exact namespace path. Only this project can use the review dispatcher |
+| `project.id`, `project.pathWithNamespace` | Numeric GitLab project ID and its exact namespace path. Only this pair can use this dispatcher |
 | `workerSelector` | Nonempty key/value labels selecting the trial WorkerPool |
 | `resources.cpuMillicores`, `resources.memoryBytes` | Positive integer budget for the whole Actor |
 | `images.codex`, `images.checkout`, `images.manager` | Three distinct, verified OCI references pinned by SHA-256 digest |
@@ -223,6 +223,10 @@ The private cleanup JSON can optionally include a `review` object. Removing the 
 | `model.credentialUri` | `ate-secret://` reference to an isolated test key, required only for `openai-api-key-fixture` |
 | `allowUpdatedReview` | Optional. Routes new Codex MR update reviews in the configured project to Substrate. Requires `codex-native-oauth` and a manager image that signs updated-review discussion verdicts |
 | `changeNotice.checkoutImage`, `changeNotice.managerImage` | Optional digest-pinned profile runtime images for the selected project. Requires `codex-native-oauth` and a Coding Runner image that supports the fixed read-only project reference. The normal change-notice publisher still produces a Maintainer-reviewed draft |
+
+The private deployment file can also include a top-level `additionalReviews` array (up to 64 entries). Omit it to retain the single-project deployment. Each entry independently specifies `project`, `reviewOrigin` (the same trusted intake), `workerSelector`, `resources`, `images`, `gitlabCredentialUri` and `model.provider`. Both primary and secondary reviews require `codex-native-oauth`. Provision a dedicated project-only GitLab read secret for each project. Do not alias secrets across tenants. Duplicate IDs, paths or read references reject startup. Optional `skillCheckoutImage` and `playwright` apply only to that entry. Only projects configured for the loopback preview on port 4173 can upload MR preview frames, checked by both project ID and full path. Secondary projects cannot set `playwright.preparedVueStore` or consume the primary project's package cache. To admit update reviews set `allowUpdatedReview` and supply `indexImage`. Drain tasks before removing an entry.
+
+The additional dispatchers cover Codex MR assignment and `/review`, plus explicitly enabled updates. Each keeps its own signed review and index plans. OAuth, task environment and usage are scoped to the exact project. Interactive sessions, plans, implementations, private questions, view generation, dependency scans and Claude retain their existing admission.
 
 The profile ActorTemplate sets `CI_AGENT_CODEX_PROJECT_REFERENCE` for its Coding Runner and `CI_AGENT_PROJECT_REFERENCE_REPOSITORY_ORIGIN` for its read-only checkout. The configured GitLab origin supplies the latter.
 

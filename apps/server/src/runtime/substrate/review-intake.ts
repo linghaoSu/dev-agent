@@ -9,7 +9,7 @@ import { createNativePlaywrightPreview, type NativePlaywrightPreview } from "./b
 import { isManagerPublicKey } from "./review-manager-proof.ts";
 import {
   activityRequest, isApprovedImplementationOutputKind, isImplementationOutputKind, substrateGitCandidateBodyLimit, substrateGitCandidateReceipt, substrateReviewResult, substrateRunId, type SubstrateActorIdentity, SubstrateReviewReceipts,
-  type SubstrateReviewResult, type ReadReviewEnvironment,
+  type SubstrateReviewResult, type ReadReviewEnvironment, type AdditionalReviewProject,
 } from "./review-receipt.ts";
 
 export const SUBSTRATE_REVIEW_AUDIENCE = "dev-agent-substrate-run-v1";
@@ -287,7 +287,7 @@ function jsonBody(body: unknown): unknown {
 /** The signed PUT and both authenticated GETs must see the same in-memory frames. */
 export function createConfiguredSubstrateReviewIntake(db: PrismaClient, issuer: string,
   browserArtifactRoot: string | undefined, enablePreview: boolean, readEnvironment?: ReadReviewEnvironment, secrets: (string | undefined)[] = [],
-  previewReviews = false) {
+  previewReviews: readonly AdditionalReviewProject[] = []) {
   const receipts = new SubstrateReviewReceipts(db, browserArtifactRoot);
   const verify = substrateActorVerifier(issuer);
   const preview = enablePreview ? createNativePlaywrightPreview((runId, actor) =>

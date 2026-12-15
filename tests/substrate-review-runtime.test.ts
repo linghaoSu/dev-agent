@@ -176,6 +176,28 @@ describe("Substrate review runtime composition", () => {
     }
   });
 
+  it("requires distinct deployment identities and dedicated GitLab read references for secondary reviews", () => {
+    const primary = { ...review, model: { provider: "codex-native-oauth" } };
+    const second = { ...primary, project: { id: 18, pathWithNamespace: "example/two" },
+      gitlabCredentialUri: "ate-secret://k8s.io/fixtures/second/read" };
+    const parse = (route: object) => parseSubstrateDeploymentConfig({ ...cleanup, review: primary, additionalReviews: [route] });
+    expect(parse(second).additionalReviews).toEqual([second]);
+    const playwright = { image: pin("playwright", "a"), codexImage: pin("codex-playwright", "f"),
+      previewOrigin: "http://127.0.0.1:4173" };
+    expect(parse({ ...second, playwright }).additionalReviews?.[0]?.playwright).toEqual(playwright);
+    expect(() => parse({ ...second, playwright: { ...playwright, preparedVueStore: true } })).toThrow();
+    expect(parseSubstrateDeploymentConfig({ ...cleanup, review: primary })).not.toHaveProperty("additionalReviews");
+    for (const invalid of [
+      { project: { ...second.project, id: primary.project.id } },
+      { project: { ...second.project, pathWithNamespace: primary.project.pathWithNamespace.toUpperCase() } },
+      { gitlabCredentialUri: primary.gitlabCredentialUri }, { model: review.model }, { allowIssuePlan: true },
+      { reviewOrigin: "https://elsewhere.example.invalid" }, { allowUpdatedReview: true },
+    ]) expect(() => parse({ ...second, ...invalid })).toThrow();
+    expect(() => parseSubstrateDeploymentConfig({ ...cleanup, additionalReviews: [second] })).toThrow();
+    expect(() => parseSubstrateDeploymentConfig({ ...cleanup, review, additionalReviews: [second] })).toThrow();
+    expect(() => parseSubstrateDeploymentConfig({ ...cleanup, review: primary, additionalReviews: [second, second] })).toThrow();
+  });
+
   it("registers private Session intake on a configured runtime alongside native review indexing", async () => {
     const directory = await mkdtemp(join(tmpdir(), "ci-agent-session-runtime-"));
     const app = Fastify();
@@ -207,9 +229,37 @@ describe("Substrate review runtime composition", () => {
       } finally { await disabled.close(); }
       await Promise.all([writeFile(ca, "synthetic-ca"), writeFile(cert, "synthetic-cert"),
         writeFile(key, "synthetic-key"), writeFile(secret, Buffer.alloc(32, 1))]);
-      const configured = await load({ ...cleanup, review: oauth, session });
+      const secondary = { ...oauth, project: { id: 18, pathWithNamespace: "example/two" },
+        playwright: { image: pin("playwright", "0"), codexImage: pin("codex-playwright", "f"),
+          previewOrigin: "http://127.0.0.1:4173" },
+        gitlabCredentialUri: "ate-secret://k8s.io/fixtures/second/read" };
+      const configured = await load({ ...cleanup, review: oauth, session, additionalReviews: [secondary] });
       try {
         expect(configured.reviewIndexReceipts).toBeDefined();
+        const primary = configured.dispatcher!;
+        const task = { agent: "codex", project: secondary.project, mergeRequest: { iid: 1 }, headSha: "a".repeat(40),
+          trigger: "SLASH_REVIEW", payload: {} } as Task;
+        const child = primary.forTask(task);
+        expect(configured.previewReviews).toEqual([secondary.project]);
+        const visible = { ...task, payload: { substrateVisualVerification: "enabled" } };
+        expect(primary.previewOriginFor?.(visible)).toBeUndefined();
+        expect(child.previewOriginFor?.(visible)).toBe(secondary.playwright.previewOrigin);
+        expect(child).not.toBe(primary);
+        expect(child.buildCodeIndexes).not.toBe(primary.buildCodeIndexes);
+        expect(configured.additionalGatewayProjects).toEqual([{ ...secondary.project, allowUpdatedReview: true }]);
+        expect(primary.supports(task)).toBe(false);
+        for (const trigger of ["SLASH_REVIEW", "MR_ASSIGNED_REVIEW", "MR_UPDATED_REVIEW"] as const) {
+          const input = { ...task, trigger };
+          expect(primary.forTask(input)).toBe(child);
+          expect(child.supports(input)).toBe(true);
+        }
+        for (const excluded of [
+          { ...task, project: { ...task.project, id: review.project.id } },
+          { ...task, project: { ...task.project, pathWithNamespace: "example/other" } },
+          { ...task, agent: "claude" as const }, { ...task, trigger: "ISSUE_ASSIGNED_PLAN" as const },
+          { ...task, trigger: "SESSION_ASK" as const },
+        ]) expect(primary.forTask(excluded).supports(excluded)).toBe(false);
+        expect(primary.forTask({ ...task, project: { ...task.project, ...review.project } })).toBe(primary);
         expect(configured.interactive?.sessions.acceptsProject(review.project.id)).toBe(true);
         expect(configured.interactive?.sessions.acceptsProject(review.project.id + 1)).toBe(false);
         configured.interactive?.register(app);
@@ -277,7 +327,9 @@ describe("Substrate review runtime composition", () => {
     const control = { getActorTemplate: vi.fn(async () => undefined), createActorTemplate };
     const signal = new AbortController().signal;
     const { plan, usesPlaywright, previewOriginFor } = reviewActorPlan(control, cleanup.atespace, settings, gitlab);
-    const task = { agent: "codex", trigger: "MR_ASSIGNED_REVIEW", payload: { substrateVisualVerification: "enabled" } } as Task;
+    const task = { agent: "codex", trigger: "MR_ASSIGNED_REVIEW", project: review.project,
+      payload: { substrateVisualVerification: "enabled" } } as Task;
+    expect(previewOriginFor({ ...task, project: { ...review.project, id: 18 } })).toBeUndefined();
     expect(usesPlaywright({ ...task, payload: {} })).toBe(false);
     for (const value of ["off", "unmatched", "unavailable", "settings-error"]) {
       const ordinary = { ...task, payload: { substrateVisualVerification: value } };

@@ -32,7 +32,8 @@ export interface ProviderAssemblyDeps {
   /** 2.8 N1：模型上游出站（outbound-http.ts）；不传时用全局 fetch，与以前相同。 */
   modelUpstream?: ModelUpstream;
   nativeCodexRefreshDb?: PrismaClient;
-  substrateCodexModel?: { issuer: string; project: { id: number; pathWithNamespace: string } };
+  substrateCodexModel?: { issuer: string; project: { id: number; pathWithNamespace: string };
+    additional?: readonly import("../runtime/substrate/review-receipt.ts").AdditionalReviewProject[] };
   substrateSessionIssuer?: string;
 }
 
@@ -104,9 +105,9 @@ export async function createProviderAssembly({ fastify, config, store, userAuth,
     await registerSubstrateCodexGateway(fastify, {
       modelUpstream: modelUpstream ?? { fetch },
       authorize: authorizeSubstrateCodexModel({
-        project: substrateCodexModel.project, store, receipts: new SubstrateReviewReceipts(nativeCodexRefreshDb),
+        project: substrateCodexModel.project, additional: substrateCodexModel.additional, store, receipts: new SubstrateReviewReceipts(nativeCodexRefreshDb),
         verify: substrateActorVerifier(substrateCodexModel.issuer), getAuthorization: nativeCodexAuthorization.withDiagnostics,
-        recordUsage: (binding, usage) => writeReviewModelUsage(nativeCodexRefreshDb, { ...binding, project: substrateCodexModel.project }, usage),
+        recordUsage: (binding, usage) => writeReviewModelUsage(nativeCodexRefreshDb, { ...binding, project: binding.project ?? substrateCodexModel.project }, usage),
       }),
     });
   }

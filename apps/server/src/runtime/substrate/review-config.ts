@@ -58,6 +58,15 @@ const reviewOptions = z.object({
   ]),
 }).strict();
 
+// Only ordinary Codex MR reviews cross this boundary. No primary settings are inherited.
+const additionalReviewsSchema = z.array(reviewOptions.pick({
+  project: true, reviewOrigin: true, workerSelector: true, resources: true, images: true, gitlabCredentialUri: true,
+  skillCheckoutImage: true, allowUpdatedReview: true, indexImage: true,
+}).extend({
+  model: z.object({ provider: z.literal("codex-native-oauth") }).strict(),
+  playwright: reviewOptions.shape.playwright.unwrap().omit({ preparedVueStore: true }).optional(),
+}).strict()).max(64);
+
 const absoluteFile = z.string().refine(path => isAbsolute(path) && !/[\0\r\n]/.test(path));
 const sessionOptions = z.object({
   routerOrigin: z.string().refine(origin => {
@@ -130,7 +139,7 @@ export type SubstrateViewHoverOptions = z.infer<typeof viewHoverOptions>;
 
 export function parseSubstrateDeploymentConfig(value: unknown) {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid Substrate deployment configuration");
-  const { review, session, dependencyScan, viewDiff, viewHover, ...cleanup } = value as Record<string, unknown>;
+  const { review, additionalReviews, session, dependencyScan, viewDiff, viewHover, ...cleanup } = value as Record<string, unknown>;
   const selectedReview = review === undefined ? undefined : reviewOptions.parse(review);
   if ((selectedReview?.approvedMrImplementation || selectedReview?.approvedIssueImplementation)
     && selectedReview.model.provider !== "codex-native-oauth") {
@@ -151,6 +160,24 @@ export function parseSubstrateDeploymentConfig(value: unknown) {
     || selectedReview.privateQuestion.codexImage !== selectedReview.images.codex)) {
     throw new Error("Private questions require the verified active Codex image in an OAuth review project");
   }
+  const routes = additionalReviewsSchema.parse(additionalReviews === undefined ? [] : additionalReviews);
+  if (routes.length) {
+    if (selectedReview?.model.provider !== "codex-native-oauth") throw new Error("Additional reviews require an OAuth deployment");
+    const all = [selectedReview, ...routes];
+    const paths = all.map(row => row.project.pathWithNamespace.toLowerCase());
+    if (new Set(all.map(row => row.project.id)).size !== all.length || new Set(paths).size !== all.length ||
+        new Set(all.map(row => row.gitlabCredentialUri)).size !== all.length ||
+        all.some(row => !Number.isSafeInteger(row.project.id) || row.project.pathWithNamespace.split("/").some(p => p === "." || p === "..")) ||
+        routes.some(row => row.reviewOrigin !== selectedReview.reviewOrigin || (row.allowUpdatedReview && !row.indexImage))) {
+      throw new Error("Additional reviews require distinct projects, paths and read credentials on the configured intake");
+    }
+    for (const raw of [dependencyScan, viewDiff, viewHover]) {
+      if (!raw || typeof raw !== "object" || !("gitlabReadCredentialUri" in raw)) continue;
+      if (routes.some(row => row.gitlabCredentialUri === raw.gitlabReadCredentialUri)) {
+        throw new Error("Additional reviews need dedicated GitLab read credentials");
+      }
+    }
+  }
   const selectedSession = session === undefined ? undefined : sessionOptions.parse(session);
   if (selectedSession && selectedReview?.model.provider !== "codex-native-oauth") {
     throw new Error("Substrate Session requires the configured Codex OAuth review project");
@@ -164,6 +191,7 @@ export function parseSubstrateDeploymentConfig(value: unknown) {
   }
   return {
     cleanup: parseSubstrateCleanupConfig(cleanup),
+    ...(routes.length ? { additionalReviews: routes } : {}),
     ...(selectedReview ? { review: selectedReview } : {}),
     ...(selectedSession ? { session: selectedSession } : {}),
     ...(dependencyScan === undefined ? {} : { dependencyScan: dependencyScanOptions.parse(dependencyScan) }),
