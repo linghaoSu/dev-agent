@@ -55,3 +55,21 @@ describe("Codex Manager activity", () => {
     expect(reviewActivityResult(large, raw)).toBe(large);
   });
 });
+
+it("binds the running command to one completion, preserves line breaks and excludes unrelated frames", () => {
+  const started = command("one", "pnpm -C /workspace/订单 test --filter payments").replace("item.completed", "item.started");
+  const output = "line 1\n  line 2\nAuthorization: Bearer api-private-value\nQA=sensitive-fixture\n" +
+    "-----BEGIN PRIVATE KEY-----\nprivate-blob\n-----END PRIVATE KEY-----\n" + "x".repeat(9000);
+  const done = JSON.parse(command("one", "pnpm", 1));
+  done.item.aggregated_output = output;
+  const part = reviewActivityResult(completed, started, undefined, ["sensitive-fixture"]);
+  expect(part.activity.steps).toEqual([{ tool: "pnpm", status: "running", command: "pnpm -C /workspace/订单 test --filter payments" }]);
+  const result = reviewActivityResult(completed, [started, started, JSON.stringify(done), command("one", "duplicate"),
+    '{"type":"item.completed","item":{"type":"reasoning","text":"private-reasoning"}}', turn].join("\n"),
+    undefined, ["sensitive-fixture"]);
+  expect(result.activity.steps).toHaveLength(1);
+  expect(result.activity.steps[0]).toMatchObject({ command: part.activity.steps[0].command, exitCode: 1,
+    output: expect.stringContaining("line 1\n  line 2\n"), truncated: true, status: "failed" });
+  expect(JSON.stringify(result)).not.toMatch(/api-private|sensitive-fixture|private-blob|private-reasoning|duplicate/);
+  expect(result.activity.usage).toEqual(usage);
+});

@@ -8,6 +8,7 @@ import { prepareProjectNotice } from "./profile-input.mjs";
 import { actorOrigin, checkoutReceipt, runnerFailureStage, validViewRound, discoverReview, poll, readSmall, request } from "./actor-io.mjs";
 
 let runnerVerified = false;
+let activityReader;
 let finalAnswerFailure;
 let finalAnswerDeclineReason;
 const issueDeclineReasons = new Set(["implementation-incomplete", "verification-failed", "verification-unavailable", "unsafe-or-unclear"]);
@@ -222,7 +223,7 @@ async function provideViewRound(input) {
 
 // Each Manager handles exactly one run. Only fixed labels may leave the Actor.
 let stage = "checkout";
-async function runReview(input, token, browserHandoff, execution = signal, resolveEnvironment) {
+async function runReview(input, token, browserHandoff, execution = signal, resolveEnvironment, startActivity) {
   await waitForCheckout(input, execution);
   stage = "runner-start";
   if (input.workspaceKind === "project-reference") await prepareProjectNotice(input);
@@ -259,12 +260,15 @@ async function runReview(input, token, browserHandoff, execution = signal, resol
     }
   }
   stage = "runner-receipt";
+  if (startActivity) activityReader = await startActivity(taskEnvironment).catch(() => undefined);
   const terminal = await poll(async () => {
     const status = await request(runUrl, { signal: execution, token });
     if (!status) return undefined;
     validateReceipt(status, input, digest);
+    if (status.state === "running") activityReader?.tick();
     return status.state === "running" ? undefined : status;
   }, execution);
+  activityReader?.stop();
   const saved = JSON.parse(await readSmall(`${output}/result.json`, 16 * 1024));
   validateReceipt(saved, input, digest);
   if (saved.state !== terminal.state || saved.exitCode !== terminal.exitCode || saved.signal !== terminal.signal
@@ -446,7 +450,20 @@ try {
             if (!issueRecording || execution.aborted) throw error;
             console.error("Approved Issue browser artifacts could not be saved");
           }
-        } : undefined, execution, resolveEnvironment);
+        } : undefined, execution, resolveEnvironment,
+        input.supportsLiveReviewActivity === true && input.supportsReviewActivity === true &&
+          !rebaseRole && input.outputKind === undefined && input.workspaceKind === undefined
+          ? async environment => {
+            const { liveReviewActivity } = await import("./review-activity.mjs");
+            return liveReviewActivity(output, async (activity, stopped) => {
+              if (echoesEnvironment(activity, environment)) return false;
+              const body = JSON.stringify({ targetSha: input.targetSha, activity });
+              return await request(runPath + "/activity", {
+                method: "POST", body, signature: signManagerBody(key, input, "activity", body),
+                signal: AbortSignal.any([execution, stopped]), codeOnly: true, timeoutMs: 1500,
+              }) === 204;
+            }, [token, ...Object.values(environment?.values ?? {})]);
+          } : undefined);
     }
   }
   catch (error) {
@@ -459,6 +476,7 @@ try {
         ...(rebase && [70, 71, 72].includes(error?.refusal) ? { exitCode: error.refusal } : {}) };
     }
   } finally {
+    activityReader?.stop();
     const previewDone = stopPreview?.().catch(() => undefined);
     await seal?.close();
     if (seal?.requested.aborted) await seal.finish(`${runnerUrl}/runs/${input.runId}`, token);
@@ -486,18 +504,20 @@ async function publishResult(runPath, key, input, result, cancellation, rebase, 
       input.outputKind === undefined && input.workspaceKind === undefined) {
     try {
       const { withReviewActivity } = await import("./review-activity.mjs");
-      result = await withReviewActivity(result, output);
+      result = activityReader ? await activityReader.finish(result) : await withReviewActivity(result, output);
     } catch { console.error("Optional review activity unavailable"); }
   }
-  if (environment) {
-    // Match the shared redactor's 12-character boundary on direct echoes, even after rotation.
-    // Short flags and arbitrary transformations cannot safely be inferred from free text.
-    const values = Object.values(environment.values).filter(value => typeof value === "string" && value.length >= 12);
-    const echoed = part => typeof part === "string" ? values.some(value => part.includes(value))
-      : part && typeof part === "object" && Object.values(part).some(echoed);
-    if (echoed(result.review) || echoed(result.activity)) {
-      result = { targetSha: input.targetSha, status: "failed", ...(input.supportsFailureStage === true && { stage: "review-schema" }) };
-    }
+  if (echoesEnvironment(result.review, environment) || echoesEnvironment(result.activity, environment)) {
+    result = { targetSha: input.targetSha, status: "failed", ...(input.supportsFailureStage === true && { stage: "review-schema" }) };
   }
   await deliverManagerResult(runPath, key, input, result, cancellation);
+}
+
+function echoesEnvironment(value, environment) {
+  if (!environment) return false;
+  // Match the shared redactor's 12-character boundary even after rotation.
+  const values = Object.values(environment.values).filter(item => typeof item === "string" && item.length >= 12);
+  const echoed = part => typeof part === "string" ? values.some(secret => part.includes(secret))
+    : part && typeof part === "object" && Object.values(part).some(echoed);
+  return echoed(value);
 }
