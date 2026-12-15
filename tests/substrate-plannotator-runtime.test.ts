@@ -32,7 +32,7 @@ function fixture() {
   });
   const getActor = vi.fn(async () => ({ metadata: { ...actor, uid: actorUid },
     actorTemplate: mock.reserve.mock.calls[0]![2], status: { state: 2 } }));
-  const channel = { open: vi.fn(), stop: vi.fn(), request: vi.fn(), close: vi.fn() };
+  const channel = { open: vi.fn().mockResolvedValue(undefined), stop: vi.fn().mockResolvedValue(undefined), request: vi.fn().mockResolvedValue({ statusCode: 200, contentType: "text/html", body: Buffer.from("fixture") }), close: vi.fn() };
   mock.renew.mockResolvedValue(true);
   mock.reserve.mockImplementation(async (_db, _scope, actorTemplate, templateVersion) => ({
     plan: { taskId: key, runId, targetSha: scope.planHash, rules: [], actorTemplate, templateVersion }, retired: [retired],
