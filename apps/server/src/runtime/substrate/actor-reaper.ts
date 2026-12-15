@@ -1,6 +1,7 @@
 import { isAbsolute } from "node:path";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { TERMINAL_TASK_STATUSES } from "../../prisma-store.ts";
+import { activePlanEditor } from "./plannotator-lease.ts";
 import type { SubstrateActorService } from "./actor-service.ts";
 
 interface CleanupConfig {
@@ -54,7 +55,7 @@ function claimCleanup(db: ReaperDb, candidate: CleanupCandidate): Promise<string
       return;
     }
     const [claimed] = await tx.$queryRaw<{ state: string }[]>(Prisma.sql`
-      UPDATE "SubstrateActorRun"
+      UPDATE "SubstrateActorRun" run
       SET state = (CASE WHEN state = 'planned' THEN 'released'
           WHEN state = 'running' AND "reviewScope" IS NOT NULL AND "sessionId" IS NULL AND ${task?.status === "COMPLETED"}
             AND EXISTS (SELECT 1 FROM "SubstrateReviewReceipt" receipt WHERE receipt."runId" = ${runId}
@@ -62,6 +63,7 @@ function claimCleanup(db: ReaperDb, candidate: CleanupCandidate): Promise<string
           THEN 'parking' ELSE 'cleanup' END)::"SubstrateActorRunState",
         revision = revision + 1, "updatedAt" = CURRENT_TIMESTAMP, "browserSealUntil" = NULL, "browserSeal" = NULL
       WHERE "runId" = ${runId} AND revision = ${revision} AND state <> 'released'
+        AND NOT (${activePlanEditor})
         AND ("browserSealUntil" IS NULL OR "browserSealUntil" <= (clock_timestamp() AT TIME ZONE 'UTC'))
         AND "sessionId" IS NOT DISTINCT FROM ${sessionId}::text
         AND ("sessionTeardownUntil" IS NULL OR "sessionTeardownUntil" <= (clock_timestamp() AT TIME ZONE 'UTC'))
@@ -83,6 +85,7 @@ export function createSubstrateActorSweep(db: ReaperDb, service: Cleanup, atespa
       LEFT JOIN "Task" AS task ON task.id = run."taskId"
       LEFT JOIN "AgentSession" AS opening ON opening.id = run."sessionId" AND opening."taskId" = run."taskId"
       WHERE run.atespace = ${atespace} AND run.state <> 'released' AND run."runId" > ${after}
+        AND NOT (${activePlanEditor})
         AND (run.state <> 'parked' OR run."updatedAt" <= (clock_timestamp() AT TIME ZONE 'UTC') - interval '1 hour')
         AND (run.state <> 'parking' OR run."updatedAt" <= (clock_timestamp() AT TIME ZONE 'UTC') - interval '30 seconds')
         AND ((run."sessionId" IS NULL AND (run.state = 'cleanup' OR task.id IS NULL OR task.status::text IN (${terminal})))
