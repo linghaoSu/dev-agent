@@ -42,3 +42,9 @@ Each intake instance permits two preparations or transfers at once and one per r
 With update reviews enabled, the intake checks the source branch as well as the target branch and current diff base and head. The Worker skips previous-head Git fetches, shared impact snapshots and index Actors for this project. It still checks open discussions during a full review.
 
 The pack template runs the checkout image with `--checkout-pack-v1`. Its only outbound permission is the intake host with the Actor token. Checkout streams the bounded response into Git, records the shallow base, checks connectivity, detaches HEAD, and creates the target ref without configuring a remote. It never falls back to a remote fetch. Both the browser and ordinary template versions are recomputed from deployment pins and the task's saved model on the server.
+
+### Secondary Session checkout eligibility
+
+`sessionPackLease` is a server-only database check. It does not enable sessions, register an endpoint or grant repository access. A Session has its own opening ID, Actor UID and pinned template. It may refer only to a completed ordinary native review in the admitted project at the current open MR generation and head. It never reuses a running review's lease.
+
+Before connecting a transport, verify the Session audience, derive the project and template from the admitted configuration and recheck the owner's current GitLab access, repository identity and exact MR refs. Repeat these checks and compare the lease before serving bytes. The checkout projection excludes prompts, credentials and the original review response.
