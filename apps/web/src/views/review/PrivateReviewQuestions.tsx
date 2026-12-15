@@ -1,16 +1,18 @@
 import { useLayoutEffect, useEffect, useRef, useState } from "react";
 import type { DiffFile } from "@ci-agent/shared";
 import { ApiError } from "../../api.ts";
+import type { ChatTarget } from "./question-jump.ts";
 import { Icon } from "./icons.tsx";
 import { pastePrivateImages, type PrivateImage, cancelPrivateQuestion, questionAnchorLabel, listPrivateQuestions, postPrivateQuestion, questionAttempt, sameQuestionRevision, type QuestionAttempt, type QuestionRevision, type QuestionSelection } from "./private-questions.ts";
 
 const labels = { PENDING: "等待处理", RUNNING: "正在回答", COMPLETED: "已回答", FAILED: "提问失败", CANCELLED: "已取消" };
 
-export function PrivateReviewQuestions({ viewId, revision, open, items, onRemove, files, onOpen, onClose }: {
+export function PrivateReviewQuestions({ viewId, revision, open, items, onJump, onRemove, files, onOpen, onClose }: {
   viewId: string;
   revision: QuestionRevision | null;
   open: boolean;
   items: QuestionSelection[];
+  onJump: (item: ChatTarget) => void;
   onRemove: (index: number) => void;
   files: ReadonlyMap<string, DiffFile>;
   onOpen: () => void;
@@ -170,10 +172,36 @@ export function PrivateReviewQuestions({ viewId, revision, open, items, onRemove
     }
   };
 
+  useLayoutEffect(() => {
+    const node = panel.current ?? launcher.current;
+    const workspace = node?.closest(".rv-workspace");
+    if (!node || !workspace) return;
+    const adjust = () => {
+      let bottom = 20;
+      const bounds = node.getBoundingClientRect();
+      for (const dock of workspace.querySelectorAll(".rv-action-dock")) {
+        const area = dock.getBoundingClientRect();
+        if (area.width && area.left < bounds.right + 8 && area.right > bounds.left - 8) {
+          bottom = Math.max(bottom, Math.ceil(innerHeight - area.top) + 8);
+        }
+      }
+      node.style.bottom = bottom + "px";
+      if (open) node.style.maxHeight = "calc(100dvh - " + (bottom + 76) + "px)";
+    };
+    const observer = new ResizeObserver(adjust);
+    observer.observe(node);
+    observer.observe(workspace);
+    for (const dock of workspace.querySelectorAll(".rv-action-dock")) observer.observe(dock);
+    window.addEventListener("resize", adjust);
+    adjust();
+    return () => { observer.disconnect(); window.removeEventListener("resize", adjust); };
+  }, [left, open]);
+
+  const count = items.length + images.length;
   if (!open) return (
     <button className="rv-btn rv-primary rv-chat-launcher" aria-haspopup="dialog" data-left={left}
       type="button" ref={launcher} onClick={onOpen}>
-      <Icon name="finding" />询问 Agent{items.length > 0 && <span aria-live="polite">{items.length}</span>}
+      <Icon name="finding" />询问 Agent{count > 0 && <span aria-live="polite">{count}</span>}
     </button>
   );
 
@@ -182,6 +210,9 @@ export function PrivateReviewQuestions({ viewId, revision, open, items, onRemove
       onKeyDown={event => {
         if (event.key === "Escape" && !event.nativeEvent.isComposing) {
           event.stopPropagation();
+          if (preview) return setPreview(null);
+          const expanded = panel.current?.querySelector<HTMLDetailsElement>(".rv-chat-ref details[open]");
+          if (expanded) { expanded.open = false; return; }
           onClose();
         }
       }}>
@@ -214,9 +245,13 @@ export function PrivateReviewQuestions({ viewId, revision, open, items, onRemove
               <div className="rv-chat-mine">
                 <strong>{question.replyToQuestionId ? "我的追问" : "我的问题"}</strong>
                 <p>{question.question}</p>
-                <code>{question.scope === "review" ? "本次审查" : question.selections?.map(({ fileId, anchor, startColumn, endColumn }) =>
-                  questionAnchorLabel(files.get(fileId), fileId, anchor) + (startColumn ? " · 列 " + startColumn + "–" + endColumn : "")
-                ).join("、") ?? questionAnchorLabel(files.get(question.fileId), question.fileId, question.anchor)}</code>
+                {question.scope === "review" ? <code>本次审查</code> :
+                  (question.selections ?? [{ fileId: question.fileId, anchor: question.anchor, startColumn: undefined, endColumn: undefined }]).map(({ fileId, anchor, startColumn, endColumn }, i) =>
+                    <button key={i} type="button" className="rv-chat-target" title="定位代码"
+                      onClick={() => onJump({ fileId, anchor, start: startColumn, end: endColumn })}>
+                      <code>{questionAnchorLabel(files.get(fileId), fileId, anchor)}
+                        {startColumn ? " · 列 " + startColumn + "–" + endColumn : ""} ↗</code>
+                    </button>)}
                 {Boolean(question.attachmentCount) && <small>附图 {question.attachmentCount} 张 · 仅本轮可用</small>}
               </div>
               <span className="rv-question-status" data-status={question.status}>{labels[question.status]}</span>
@@ -240,7 +275,8 @@ export function PrivateReviewQuestions({ viewId, revision, open, items, onRemove
               </div>}
               {items.map((item, i) => <div className="rv-chat-ref" key={JSON.stringify(item)}>
                 <details><summary>{item.label} · {item.anchor.side === "old" ? "旧" : "新"}</summary>
-                  <pre>{references[i]}</pre></details>
+                  <pre>{references[i]}</pre>
+                  <button className="rv-btn" type="button" onClick={() => onJump(item)}>定位代码 ↗</button></details>
                 <button type="button" className="rv-icon-btn" disabled={busy} onClick={() => onRemove(i)}
                   aria-label={"移除 " + item.label}>×</button>
               </div>)}

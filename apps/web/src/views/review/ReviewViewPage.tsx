@@ -29,6 +29,7 @@ import { evidenceGroup, groupIdsAround, isSourceEvidence } from "./evidence-sour
 import { applyComparisonViewed, withoutHunks, comparisonFileSearch, comparisonHoverSummary, comparisonOf, comparisonSearch, comparisonViewed, partlySeen, unmappedHunks, type Comparison } from "./comparison.ts";
 import { DiffProvider, DiffToolbar, FilesDiff, GuideDiff, UnitDiff, type DiffEnv } from "./DiffSection.tsx";
 import { anchorRows } from "./comments.ts";
+import { findChatCode, revealChatCode, type ChatTarget } from "./question-jump.ts";
 import { NativeQuestionSelection } from "./NativeQuestionSelection.tsx";
 import { PrivateReviewQuestions } from "./PrivateReviewQuestions.tsx";
 import { questionAnchorLabel, questionRevision, type QuestionSelection } from "./private-questions.ts";
@@ -927,6 +928,42 @@ function ReviewWorkspace({
     main.scrollTop += element.getBoundingClientRect().top - main.getBoundingClientRect().top - jumpOffset(main, element) - 41;
     setPendingScroll(null);
   });
+  const [reference, setReference] = useState<ChatTarget | null>(null);
+  const revealReference = (target: ChatTarget) => {
+    const { hunkId, line, side } = target.anchor;
+    if (!mainRef.current || !index.hunkById.has(hunkId)) return setToast("当前视图无法定位这段代码。");
+    setReference({ ...target });
+    if (findChatCode(mainRef.current, target).length) return;
+    openAndScroll([hunkId, fileFoldKey(target.fileId)], null);
+    const next = new URLSearchParams(searchParams);
+    next.set("hunk", hunkId);
+    next.set("side", side);
+    next.set("line", String(line));
+    setSearchParams(next);
+  };
+  useEffect(() => {
+    const main = mainRef.current;
+    if (!reference || !main) return;
+    let done = false;
+    let dispose: (() => void) | undefined;
+    const locate = () => {
+      const codes = findChatCode(main, reference);
+      if (done || !codes.length) return;
+      done = true;
+      observer.disconnect();
+      dispose = revealChatCode(codes, reference, main.querySelector(".rv-question-dialog"), () =>
+        setQuestionDialog(current => current && { ...current, open: false }));
+    };
+    const observer = new MutationObserver(locate);
+    observer.observe(main, { childList: true, subtree: true });
+    const frame = requestAnimationFrame(locate);
+    const timer = window.setTimeout(() => {
+      if (!done) setToast("请展开对应的差异或切换为原始 diff，再定位这段代码。");
+      setReference(null);
+    }, 3500);
+    return () => { cancelAnimationFrame(frame); observer.disconnect(); clearTimeout(timer); dispose?.(); };
+  }, [reference, setToast, questionScope]);
+
   const foldClosed = (hunkId: string | null, fileId: string | null) => {
     const ref = hunkId ? index.hunkById.get(hunkId) : undefined;
     if (ref && !ref.file.generated && isHunkClosed(ref.hunk.hunkId, foldContext)) return true;
@@ -1300,7 +1337,7 @@ function ReviewWorkspace({
               {questionVersion && <NativeQuestionSelection key={"selection-" + questionScope}
                 files={questionFiles} revision={questionVersion} add={addQuestions} />}
               <PrivateReviewQuestions
-                key={questionScope} viewId={view.id} revision={questionVersion} open={privateDialog?.open ?? false}
+                key={questionScope} onJump={revealReference} viewId={view.id} revision={questionVersion} open={privateDialog?.open ?? false}
                 items={privateDialog?.items ?? []} onRemove={index => setQuestions((privateDialog?.items ?? []).filter((_, i) => i !== index))}
                 files={questionFiles}
                 onOpen={() => setQuestions(privateDialog?.items ?? [], true)} onClose={() => setQuestions(privateDialog?.items ?? [], false)}
