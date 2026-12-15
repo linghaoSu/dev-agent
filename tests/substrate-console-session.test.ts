@@ -102,6 +102,20 @@ async function fixture(overrides: Partial<AppConfig> = {}) {
 }
 
 describe("Substrate task console and GitLab Session alias", () => {
+  it("distinguishes a secondary native review from the legacy Runner session flow", async () => {
+    const f = await fixture();
+    try {
+      const read = async () => (await f.app.inject({ url: `/api/tasks/${f.task.id}`,
+        headers: { cookie: "synthetic-test-cookie" } })).json();
+      expect((await read()).sessionTerminalOpen).toBe(true);
+      vi.spyOn(f.sessions, "substrateSessionsAvailable").mockImplementation(id => id === 456);
+      expect((await read()).sessionTerminalOpen).toBe(false);
+      expect((await f.post("open")).statusCode).toBe(503);
+      expect(f.start).not.toHaveBeenCalled();
+      expect(f.runner.startInteractive).not.toHaveBeenCalled();
+    } finally { await f.app.close(); }
+  });
+
   it.each([
     { type: "select-completed-turn" },
     { type: "confirm-completed-turn", turnId: "85dfe02d-734a-474e-a27a-dc305c8744dc" },
@@ -234,7 +248,7 @@ describe("Substrate task console and GitLab Session alias", () => {
       const status = await f.app.inject({ url: taskUrl, headers: authHeaders });
       expect(status.statusCode).toBe(200);
       expect(status.json()).not.toHaveProperty("session");
-      expect(status.json()).not.toHaveProperty("sessionTerminalOpen");
+      expect(status.json().sessionTerminalOpen).toBe(false);
       for (const response of [deniedClose, deniedUrl, deniedConsoleClose, deniedTerminal, status]) {
         expect(response.body).not.toContain(opening.id);
         expect(response.body).not.toContain(priorOpeningId);

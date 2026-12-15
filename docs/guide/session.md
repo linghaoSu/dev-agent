@@ -13,6 +13,8 @@ project with Substrate sessions enabled, opening Terminal from a completed
 review and commenting `/session open` on that MR open the same session. Both
 actions require GitLab Developer access, and only the session owner may attach.
 
+A project enabled only for additional native MR reviews has no interactive access to those review tasks. Its Terminal tab shows that access is unavailable. A separate Runner session opened from an MR cannot attach to that review.
+
 On first attach, Codex may ask whether you trust the checked-out repository.
 Select **Trust and continue** only if you trust that repository. The server
 counts idle time even at this prompt once it confirms that no turn or subagent is running.
