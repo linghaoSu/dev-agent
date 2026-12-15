@@ -118,7 +118,7 @@ describe("private Substrate evidence-only Responses authority", () => {
     expect(await ask()).toBeUndefined();
     expect(consume).not.toHaveBeenCalled();
     f.current.mockResolvedValueOnce(false);
-    expect(await ask()).toBeUndefined();
+    await expect(ask()).rejects.toThrow("AX /ask merge request generation or task claim changed");
     expect(consume).not.toHaveBeenCalled();
     consume.mockResolvedValueOnce(undefined);
     expect(await ask()).toBeUndefined();
