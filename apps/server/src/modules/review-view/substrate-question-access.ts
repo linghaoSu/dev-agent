@@ -5,6 +5,7 @@ import { CODEX_EVIDENCE_MODEL } from "@ci-agent/runner/src/agents/codex.ts";
 import type { NativeCodexModelAuthorization } from "../../agents/codex/native-oauth-gateway.ts";
 import type { ModelUpstream } from "../../outbound-http.ts";
 import type { ReviewViewAskSelection } from "../../ports/review-view-question.ts";
+import type { ReviewQuestionImage } from "../../review-question-images.ts";
 import { buildPrivateReviewQuestionPrompt } from "../../review-question-prompt.ts";
 import type { AgentCredentialRecord, TaskStore } from "../../store.ts";
 import { normalizePrivateQuestionStream, type ProjectionFailure } from "./substrate-question-stream.ts";
@@ -32,6 +33,7 @@ interface ReviewBinding {
   model: string;
   question: string;
   history?: string;
+  images?: ReviewQuestionImage[];
   projectPromptSnapshot: string | null;
   inputSha256: string | null;
   deadline: string;
@@ -68,7 +70,11 @@ export function createSubstrateQuestionAccess(deps: PrivateQuestionAccessDeps, t
       task, gitlabUserId: binding.gitlabUserId, selection: binding.selection, signal, stillCurrent: current,
     });
     if (evidence === undefined) return;
-    const text = buildPrivateReviewQuestionPrompt(binding, evidence, binding.history);
+    // The Actor signs only the prompt with ordered content digests. Raw bytes
+    // stay on the server until this exact request consumes its one grant.
+    const manifest = binding.images?.map(({ mimeType, sha256 }) => ({ mimeType, sha256 }));
+    const text = buildPrivateReviewQuestionPrompt(binding, evidence, binding.history)
+      + (manifest?.length ? "\n\nAttached review images: " + JSON.stringify(manifest) : "");
     if (Buffer.byteLength(text) > 128 * 1024) return;
     const inputSha256 = createHash("sha256").update(text).digest("hex");
     if (binding.inputSha256 !== null && binding.inputSha256 !== inputSha256) return;
@@ -106,13 +112,18 @@ export function createSubstrateQuestionAccess(deps: PrivateQuestionAccessDeps, t
     const contentType = oauth ? "text/event-stream" : "application/json";
     headers.set("accept", contentType);
     // Never forward actor headers, opaque continuation state, tools or arbitrary model options.
+    const images = "kind" in binding ? [] : binding.images ?? [];
+    const messages = [{ type: "message", role: "user", content: [
+      { type: "input_text", text: input.prompt },
+      ...images.map(image => ({ type: "input_image", image_url: "data:" + image.mimeType + ";base64," + image.data })),
+    ] }];
     const payload = oauth ? {
       model: binding.model, store: false, stream: true, tools: [],
       instructions: "kind" in binding
         ? "Answer the public question using only the approved evidence. Never quote terminal contents. Return only the answer."
         : "Answer the private review question using only the supplied evidence. Return only the answer.",
-      input: [{ type: "message", role: "user", content: [{ type: "input_text", text: input.prompt }] }],
-    } : { model: binding.model, input: input.prompt, store: false };
+      input: messages,
+    } : { model: binding.model, input: images.length ? messages : input.prompt, store: false };
     if (!await current() || !live(binding, signal) || !await consume()) return;
     // A consumed OAuth grant can be diagnosed at most once. Never log a request,
     // an upstream field, an exception or an identifier, even on parse failure.

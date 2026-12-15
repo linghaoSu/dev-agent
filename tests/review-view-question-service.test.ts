@@ -188,6 +188,25 @@ it.each(["native", "docker", "unsupported", "moved", "unfinished", "missing", "m
       expect(native).toHaveBeenCalledTimes(mode === "native" ? 1 : 0);
       expect(enqueue).toHaveBeenCalledTimes(accepted ? 1 : 0);
       if (accepted) expect(enqueue).toHaveBeenCalledWith(mode === "docker" ? "d" : "n");
+      if (accepted) {
+        const listing = await test.app.inject({ method: "GET", url: url + "/questions", headers });
+        expect(listing.json().canAskReview).toBe(mode === "native" ? true : undefined);
+        const overview = { scope: "review", question: "What changed?", requestId: randomUUID(), viewTaskId: "producer",
+          headSha: test.input.headSha, baseSha: test.input.baseSha, startSha: test.view.startSha };
+        const send = (payload: object) => test.app.inject({ method: "POST", url: url + "/questions", headers, payload });
+        expect((await send({ ...overview, ...test.input })).statusCode).toBe(422);
+        expect((await send(overview)).statusCode).toBe(mode === "native" ? 202 : 422);
+        const image = { mimeType: "image/png", data: "iVBORw0KGgo=" };
+        expect((await send({ ...overview, images: [{ ...image, mimeType: "image/jpeg" }] })).statusCode).toBe(422);
+        expect((await send({ ...overview, images: [image] })).statusCode).toBe(mode === "native" ? 202 : 422);
+        if (mode === "native") {
+          expect(native.mock.calls.at(-1)).toMatchObject([
+            expect.anything(), overview.requestId, { imageHashes: [expect.stringMatching(/^[a-f0-9]{64}$/)] },
+            overview.question, expect.anything(), expect.anything(), expect.anything(), [image],
+          ]);
+        }
+        expect(docker).toHaveBeenCalledTimes(mode === "docker" ? 1 : 0);
+      }
       if (mode === "native") {
         const id = randomUUID();
         const stop = (user: number, origin = headers.origin) => test.app.inject({

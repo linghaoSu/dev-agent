@@ -138,7 +138,7 @@ if (location.pathname === "/reviews/signed-out") {
   submit.click();
   await wait(() => dialog.textContent.includes("Synthetic answer for the old lines."), "private answer not displayed");
   const answerVisible = dialog.open;
-  if (dialog.querySelector('[data-status="FAILED"]')?.closest(".rv-discussion")?.querySelector("button"))
+  if (dialog.querySelector('[data-status="FAILED"]')?.closest(".rv-discussion")?.querySelector(".rv-btn"))
     throw new Error("failed turn cannot be used as a parent");
   const fullHead = dialog.querySelector(".rv-question-sha").textContent;
   const body = dialog.querySelector(".rv-dialog-body");
@@ -182,12 +182,16 @@ if (location.pathname === "/reviews/signed-out") {
   const distinctThemes = surfaces.size;
   draft("Keep this draft");
   await wait(() => !submit.disabled, "second private question composer did not enable");
-  dialog.querySelector(".rv-chat-ref button").click();
+  dialog.querySelector(".rv-chat-ref .rv-icon-btn").click();
   await wait(() => dialog.querySelectorAll(".rv-chat-ref").length === 1 && editor.value === "Keep this draft", "removing a reference lost draft");
   submit.click();
   await wait(() => dialog.textContent.includes("此审查版本已不可提问"), "stale notice not displayed");
   const staleDraftRetained = editor.value === "Keep this draft" && submit.disabled;
 
+  card.querySelectorAll(".rv-chat-target")[1].click();
+  await wait(() => CSS.highlights?.has("rv-chat-reference"), "missing jump highlight");
+  if ([...CSS.highlights.get("rv-chat-reference")].map(range => range.toString()).join("") !== "ew line")
+    throw new Error("jump did not restore the exact selected text");
   root.render(<BrowserRouter><ReviewViewPage key="regenerate-source" id="regenerate-source" /></BrowserRouter>);
   const missingSource = () => document.querySelector(".rv-fatal-card");
   await wait(() => missingSource()?.textContent.includes("评审沙箱已不可用"), "source-loss reason did not render");
@@ -208,7 +212,12 @@ if (location.pathname === "/reviews/signed-out") {
   await wait(() => document.querySelector(".rv-private-images img")?.naturalWidth === 1, "image preview missing");
   document.querySelector('[aria-label="预览图片 1"]').click();
   await wait(() => document.querySelector(".rv-chat-preview img")?.naturalWidth === 1, "no full preview");
-  document.querySelector(".rv-chat-preview").click();
+  nativeInput().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  await wait(() => nativeInput() && !document.querySelector(".rv-chat-preview"), "Escape should dismiss the preview first");
+  document.querySelector('[aria-label="关闭私有提问"]').click();
+  await wait(() => openQuestions()?.textContent.endsWith("1"), "image missing from launcher count");
+  openQuestions().click();
+  await wait(nativeInput, "chat did not reopen");
   const askNative = async text => {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(nativeInput(), text);
     nativeInput().dispatchEvent(new Event("input", { bubbles: true }));

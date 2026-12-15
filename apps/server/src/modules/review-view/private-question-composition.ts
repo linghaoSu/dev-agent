@@ -3,6 +3,7 @@ import path from "node:path";
 import { inspectPrivateDockerQuestionImage } from "@ci-agent/runner/src/docker-private-evidence.ts";
 import type { PrismaClient } from "@prisma/client";
 
+import { parseEncryptionKey } from "../../token-cipher.ts";
 import { createNativeCodexModelAuthorization } from "../../agents/codex/native-oauth-gateway.ts";
 import type { ExecuteSubstratePrivateQuestion } from "../../ports/review-view-question.ts";
 import { createSubstrateQuestionAccess } from "./substrate-question-access.ts";
@@ -83,7 +84,7 @@ export async function composePrivateReviewQuestions(input: {
     if (!dispatchDocker || !dockerAdmission) return { questions };
     return { questions, worker: { dispatchDocker }, docker: dockerAdmission, native: { readProducer } };
   }
-  const store = postgresSubstrateQuestions(input.db, native.project);
+  const store = postgresSubstrateQuestions(input.db, native.project, parseEncryptionKey(docker.config.gitlabUserTokenEncryptionKey));
   const getAuthorization = createNativeCodexModelAuthorization({
     config: docker.config, db: input.db, store: docker.store, fetcher: docker.modelUpstream.fetch,
   });
