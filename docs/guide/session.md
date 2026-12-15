@@ -99,9 +99,7 @@ While task detail follows the cursor in a fixed-size terminal, it keeps more rec
 
 The task detail terminal requests size synchronization for signed-in Docker sessions. Images that include the Runner PTY helper confirm the new size before input resumes. Older images keep a fixed-size terminal, and the standalone terminal link also uses a fixed size.
 
-When your signed-in Codex terminal offers **选取轮次用于 MR /ask**, finish the latest turn and select it before starting another one. The browser shows this control for supported Docker terminals and for Substrate projects where terminal-turn selection is enabled. On Substrate, use the task detail's Terminal tab for your own published review on the current MR revision with your matching Codex OAuth credential.
-
-Review the selected input and answer, enter your question, and choose **确认公开使用轮次** to approve using that turn in the reply. After the server confirms the selection, **复制 MR 评论** copies an approval reference and your question. Paste the command into a public comment on the same MR. Keep the same session and browser connection open without starting another turn while the bot prepares the reply. If you reconnect before posting or the approval expires, select and confirm again. Use the browser for this flow.
+In task detail, the Terminal tab shows session status and expiration above the action buttons. Choose **重新连接** to reconnect to the existing session. Public questions can no longer reference a terminal turn. Regular MR `/ask` remains available.
 
 ## Write boundaries
 

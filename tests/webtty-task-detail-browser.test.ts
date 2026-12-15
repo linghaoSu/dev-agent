@@ -30,7 +30,7 @@ const checkLayout = String.raw`
     const task = { id, agent: "codex", status: "COMPLETED", trigger: "SLASH_REVIEW",
       createdAt: "2026-12-03T00:00:00Z", project: { id: 1, path: "project", pathWithNamespace: id + "/project" },
       ...(fixed ? { runnerExecution: { backend: "ax", phase: "exited" } } : {}) };
-    const detail = { task, auditEvents: [], logs: [], skills: [],
+    const detail = { task, sessionTerminalOpen: true, auditEvents: [], logs: [], skills: [],
       ...(sessionId ? { session: { id: sessionId, status: serverClosed ? "CLOSED" : "OPEN", expiresAt: "2030-01-01T00:00:00Z", gitlabUsername: "fixture" } } : {}) };
     root.render(<TaskDetail detail={detail} logs={[]} selectedTask={task} loading={false} rerunInProgress={false}
       onCancelTask={() => {}} onRerunTask={() => {}} onSessionChange={async () => { detailRefreshes++; if (serverClosed) renderTask(id, fixed, sessionId); }} currentUsername="fixture" />);
@@ -187,8 +187,14 @@ const checkLayout = String.raw`
     fixture.style.height = "600px";
     await paint();
     observed.push(measure());
-    const canClose = hit(document.querySelector(".terminal-session-bar button"));
-    const canConnect = hit(document.querySelector(".terminal-toolbar button"));
+    const actions = () => [...fixture.querySelectorAll(".terminal-session-actions button")];
+    const canClose = hit(actions().find(b => b.textContent === "关闭会话"));
+    const canConnect = hit(actions().find(b => b.textContent === "重新连接"));
+    const separated = actions().map(b => b.textContent).join("|") === "重新连接|生成 CLI / iTerm 令牌|关闭会话" &&
+      !fixture.querySelector(".terminal-session-bar button") &&
+      fixture.querySelector(".terminal-session-actions").getBoundingClientRect().top >=
+        fixture.querySelector(".terminal-session-bar").getBoundingClientRect().bottom;
+    if (!separated) throw Error("Terminal controls must have a separate row");
     const frame = mount().querySelector(".terminal-frame-fixed");
     const historyViewport = frame.querySelector(".xterm-viewport");
     const live = historyViewport.scrollTop;
@@ -403,7 +409,7 @@ const checkLayout = String.raw`
         frame: viewport(nativeFrame),
       }));
     }
-    toolbarButton("重新连接").click();
+    actions().find(b => b.textContent === "重新连接").click();
     await paint();
     await waitFor(() => mount().querySelector('[role="status"]').textContent.includes("终端已连接") &&
       !mount().querySelector(".terminal-frame-fixed"), "reconnect with confirmed size synchronization");
@@ -450,49 +456,14 @@ const checkLayout = String.raw`
     await waitFor(dockerResizeConfirmed, "connect the signed-in Docker terminal and confirm native size synchronization");
     const dockerUsedGitLabLogin = !fixture.querySelector('input[aria-label="会话令牌"]') &&
       fixture.querySelector(".terminal-toolbar")?.textContent.includes("使用当前 GitLab 登录连接");
-    const dockerButton = label => [...fixture.querySelectorAll(".terminal-toolbar button")].find(button => button.textContent === label);
-    const selectTurn = "选取轮次用于 MR /ask";
-    const copyQuestion = "复制 MR 评论";
-    const preview = () => fixture.querySelector(".terminal-turn-preview");
-    const legacyDockerHidesTurnSelection = !dockerButton(selectTurn);
-    dockerButton("重新连接").click();
-    await paint();
-    await waitFor(() => dockerResizeConfirmed() && dockerButton(selectTurn), "offer selection on a confirmation-capable Docker terminal");
-    dockerButton(selectTurn).click();
-    await waitFor(() => preview(), "show the selected Docker input and answer");
-    const dockerPreviewVisible = [...preview().querySelectorAll("pre")].map(part => part.textContent).join("\n") ===
-      "fixture input <em>literal</em>\nfixture answer" && !preview().querySelector("em");
-    const copied = [];
-    Object.defineProperty(navigator, "clipboard", { value: { writeText: async text => { copied.push(text); } } });
-    const question = fixture.querySelector('[aria-label="MR /ask 问题"]');
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(question, "fixture follow-up question");
-    question.dispatchEvent(new Event("input", { bubbles: true }));
-    const confirmTurn = "确认公开使用轮次";
-    await waitFor(() => dockerButton(confirmTurn) && !dockerButton(confirmTurn).disabled, "accept the typed Docker question");
-    let consentPrompt;
-    let consent = false;
-    window.confirm = message => { consentPrompt = message; return consent; };
-    dockerButton(confirmTurn).click();
-    consent = true;
-    dockerButton(confirmTurn).click();
-    await waitFor(() => fixture.querySelector(".xterm-rows")?.textContent.includes("fixture confirmation requested"),
-      "send the selected native turn after consent");
-    const dockerWaitedForApproval = Boolean(consentPrompt?.includes("发布到 MR")) && !dockerButton(copyQuestion) && copied.length === 0;
-    const acknowledgement = await fetch("/confirm-docker-turn", { method: "POST" });
-    if (!acknowledgement.ok) throw new Error("The WebTTY fixture had no Docker confirmation to acknowledge");
-    await waitFor(() => dockerButton(copyQuestion), "offer copying after the Docker approval receipt");
-    dockerButton(copyQuestion).click();
-    await waitFor(() => copied.length === 1, "copy the approved comment");
-    navigator.clipboard.writeText = async () => { throw new Error("Clipboard is unavailable"); };
-    document.execCommand = () => false;
-    dockerButton(copyQuestion).click();
-    const manualCommand = () => fixture.querySelector('[aria-label="MR /ask 评论命令"]');
-    await waitFor(() => manualCommand()?.value === copied[0], "offer manual copying when the browser rejects clipboard access");
-    const manualCommandReadOnly = manualCommand().readOnly;
-    dockerButton("重新连接").click();
-    await paint();
-    await waitFor(() => dockerResizeConfirmed() && dockerButton(selectTurn), "reattach to the confirmation-capable Docker terminal");
-    const dockerReconnectedWithoutSelection = !preview() && !dockerButton(copyQuestion) && !dockerButton(confirmTurn) && !manualCommand();
+    for (const generation of [9, 10]) {
+      actions().find(b => b.textContent === "重新连接").click();
+      await waitFor(() => dockerResizeConfirmed() &&
+        fixture.querySelector(".xterm-rows").textContent.includes("ready-" + generation), "reconnect the signed-in terminal");
+      if (fixture.querySelector(".terminal-toolbar button, .terminal-turn-preview") || fixture.textContent.includes("MR /ask")) {
+        throw Error("Legacy server controls leaked into the terminal");
+      }
+    }
     const synchronizedBeforeClose = dockerResizeConfirmed();
     serverClosed = true;
     const close = await fetch("/close-session", { method: "POST" });
@@ -501,7 +472,6 @@ const checkLayout = String.raw`
     await fetch("/result", { method: "POST", body: JSON.stringify({
       observed, taskDetails, axDetailRefreshes, dockerDetailRefreshes: detailRefreshes - axDetailRefreshes, fixedOnOpen, canClose, canConnect, historyPreserved, resumedAfterInput, overviewStartsAtTop, terminalVisibleAgain,
       overviewRestoresScroll, anotherTaskStartsAtTop, transcriptStartsAtTop, ordinaryTabRestoresScroll, dockerResizeConfirmed: synchronizedBeforeClose, dockerUsedGitLabLogin,
-      legacyDockerHidesTurnSelection, dockerPreviewVisible, dockerWaitedForApproval, dockerReconnectedWithoutSelection, manualCommandReadOnly, copied,
       reconnectToolbarVisible, fixedToolbarVisible, readyBeforeReplay, replayedCursorVisibleWithoutInput, answerAndCaretVisible, manualPositionPreserved, returnedToLiveFollow, preservesLaterInput, completionPreservesDraft, pastePreservesMovedDraft, prioritizesOffscreenCaret, followsAfterSubmission, replayHistoryPreserved,
       historyBefore, historyAfter, replayLiveOffset, rowHeight,
     }) });
@@ -532,11 +502,9 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
     let report!: (value: unknown) => void;
     const result = new Promise(resolve => { report = resolve; });
     const nativeTurn = "11000000-0000-4000-8000-000000000001";
-    const approvedTurn = "22000000-0000-4000-8000-000000000002";
     let idleSocket: { send(data: string): void } | undefined;
     let idleFrames: string[] | undefined;
     let replaySocket: { send(data: string): void } | undefined;
-    let dockerConfirmation: { send(data: string): void } | undefined;
     let finalSocket: { close(code: number, reason: string): void } | undefined;
     let lastRoute = "starting Chromium";
     const server = createServer((req, res) => {
@@ -566,12 +534,6 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
             ordinal: 0, blockId: "task-statement", contentHash: "fixture-hash", content: "fixture retained prompt",
           }));
           break;
-        case "/confirm-docker-turn": {
-          if (!dockerConfirmation) { res.writeHead(409).end(); break; }
-          dockerConfirmation.send(JSON.stringify({ type: "confirmed-completed-turn", approvalId: approvedTurn }));
-          res.writeHead(204).end();
-          break;
-        }
         case "/release-replay":
         case "/release-prompt":
         case "/finish-turn":
@@ -623,7 +585,6 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
     });
     const sockets = new WebSocketServer({ server, path: "/api/tasks/fixture/session" });
     const packets: unknown[] = [];
-    const dockerTurnPackets: unknown[] = [];
     const resizeRequests: boolean[] = [];
     const acknowledgedConnections = new Set<number>();
     const nativeGeometry: Array<{ cols: number; rows: number }> = [];
@@ -662,14 +623,6 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
             const output = idleFrames ? "\x1b[6n" : "native fixture prompt> ";
             socket.send(JSON.stringify({ type: "data", data: `\x1b[${rows};1H${output}` }));
           }
-        } else if (connection === 9 && packet.type === "select-completed-turn") {
-          dockerTurnPackets.push(packet);
-          socket.send(JSON.stringify({ type: "completed-turn", turnId: nativeTurn,
-            preview: { text: "fixture input <em>literal</em>", answer: "fixture answer" } }));
-        } else if (connection === 9 && packet.type === "confirm-completed-turn") {
-          dockerTurnPackets.push(packet);
-          dockerConfirmation = socket;
-          socket.send(JSON.stringify({ type: "data", data: "\r\nfixture confirmation requested" }));
         } else packets.push(packet);
       });
       socket.send(JSON.stringify({
@@ -678,6 +631,7 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
         ...(connection >= 9 ? { confirmCompletedTurn: true } : {}),
       }));
       if (connection === 3 && !request.url?.includes("terminalResize")) { replaySocket = socket; return; }
+      if (connection >= 9) { socket.send(JSON.stringify({ type: "data", data: "ready-" + connection })); return; }
       const past = Array.from({ length: 60 }, (_, index) => `previous ${index}\r\n`).join("");
       socket.send(JSON.stringify({ type: "data", data: past + "\x1b[40;100Hfixture prompt> " }));
     });
@@ -709,14 +663,11 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
         axDetailRefreshes: 2, dockerDetailRefreshes: 2, fixedOnOpen: true, canConnect: true, canClose: true, historyPreserved: true, resumedAfterInput: true,
         overviewStartsAtTop: true, terminalVisibleAgain: true, overviewRestoresScroll: true,
         anotherTaskStartsAtTop: true, transcriptStartsAtTop: true, ordinaryTabRestoresScroll: true, dockerResizeConfirmed: true, dockerUsedGitLabLogin: true,
-        legacyDockerHidesTurnSelection: true, dockerPreviewVisible: true, dockerWaitedForApproval: true,
-        dockerReconnectedWithoutSelection: true, manualCommandReadOnly: true, copied: [`/ask approved-terminal-turn=${approvedTurn}\nfixture follow-up question`],
         reconnectToolbarVisible: true, fixedToolbarVisible: true, readyBeforeReplay: true,
         replayedCursorVisibleWithoutInput: true, answerAndCaretVisible: true, manualPositionPreserved: true, returnedToLiveFollow: true, preservesLaterInput: true, completionPreservesDraft: true, pastePreservesMovedDraft: true, prioritizesOffscreenCaret: true, followsAfterSubmission: true, replayHistoryPreserved: true,
       });
       expect(resizeRequests).toEqual([false, true, false, true, true, true, false, true, true, true]);
       expect([...acknowledgedConnections]).toEqual([4, 5, 8, 9, 10]);
-      expect(dockerTurnPackets).toEqual([{ type: "select-completed-turn" }, { type: "confirm-completed-turn", turnId: nativeTurn }]);
       // Only the explicit height change after the warning should resize the PTY.
       console.log("WebTTY frame types through warning and manual resize", idleFrames);
       expect(idleFrames).toEqual(["resize", "cursor-reply"]);

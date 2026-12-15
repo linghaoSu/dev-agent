@@ -119,6 +119,7 @@ export function TerminalTab({
   const [mutating, setMutating] = useState(false);
   const [mutationError, setMutationError] = useState<string | null>(null);
   const [needsRefresh, setNeedsRefresh] = useState(false);
+  const [connectTarget, setConnectTarget] = useState<HTMLSpanElement | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const currentIdentity = useRef(identity);
   const currentSessionIdentity = useRef(sessionIdentity);
@@ -243,6 +244,13 @@ export function TerminalTab({
           {session?.gitlabUsername ? ` · @${session.gitlabUsername}` : ""}
         </span>
         {deadline ? <span className="session-expiry">{deadline}</span> : null}
+      </div>
+      <div className="terminal-session-actions">
+        {state === "open" && oauth ? <span ref={setConnectTarget} /> : null}
+        {state === "open" ? <button className="text-button" disabled={generating || mutating || needsRefresh} onClick={() => void generateToken()} type="button">
+          <RefreshCw size={13} />
+          {generating ? "生成中" : attach ? "重新生成接入令牌" : "生成 CLI / iTerm 令牌"}
+        </button> : null}
         {sessionControls ? (
           <button className="text-button" disabled={mutating || needsRefresh || !onSessionChange || (state === "open" && otherOwner)}
             title={state === "open" && otherOwner ? "只能关闭当前登录用户的会话" : undefined}
@@ -250,10 +258,6 @@ export function TerminalTab({
             {mutating ? (state === "open" ? "关闭中…" : "开启中…") : state === "open" ? "关闭会话" : state === "closed" ? "重新开启会话" : "开启会话"}
           </button>
         ) : null}
-        {state === "open" ? <button className="text-button" disabled={generating || mutating || needsRefresh} onClick={() => void generateToken()} type="button">
-          <RefreshCw size={13} />
-          {generating ? "生成中" : attach ? "重新生成接入令牌" : "生成 CLI / iTerm 令牌"}
-        </button> : null}
       </div>
 
       {mutationError ? <div className="notice error">{mutationError}{needsRefresh ? (
@@ -286,7 +290,7 @@ export function TerminalTab({
         </div>
       ) : null}
 
-      {state === "open" ? <TerminalPanel key={session?.id} frameless selectedTask={task ?? selectedTask} showTerminal oauth={oauth}
+      {state === "open" ? <TerminalPanel connectTarget={connectTarget} key={session?.id} frameless selectedTask={task ?? selectedTask} showTerminal oauth={oauth}
         onDisconnect={() => void refreshSessionState()}
         resizeOnConnect={freshDetail?.sessionTerminalResize || confirmedResizeIdentity === identity}
         onResizeConfirmed={() => {
