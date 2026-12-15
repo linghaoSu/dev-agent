@@ -8,6 +8,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 // @ts-expect-error ws is used directly in the integration harnesses.
 import { WebSocketServer } from "ws";
+import { captureConsoleVisual, consoleVisualChromeArgs } from "./helpers/console-visual-capture.ts";
 import { XTERM_CSS_PATH } from "../apps/server/src/http/operator-auth.ts";
 import { SESSION_TERMINAL_PROTOCOL } from "../apps/web/src/session-terminal.ts";
 
@@ -474,13 +475,48 @@ const checkLayout = String.raw`
     await showTab("terminal");
     const dockerResizeConfirmed = () => Boolean(fixture.querySelector(".terminal-frame-resizable")) &&
       fixture.querySelector(".terminal-toolbar [role=status]")?.textContent.includes("终端已连接");
-    await waitFor(dockerResizeConfirmed, "connect the signed-in Docker terminal and confirm native size synchronization");
+    async function dockerReady(generation) {
+      const painted = () => Boolean(mount()?.querySelector(".xterm-rows")?.textContent.includes("ready-" + generation));
+      try {
+        // Do not race the reconnect click's pending React commit against
+        // controls that still show the previous socket as connected.
+        await paint();
+        const screen = mount().querySelector(".xterm-screen");
+        screen.scrollIntoView({ block: "center" });
+        let visible = false;
+        const observer = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; });
+        observer.observe(screen);
+        try {
+          const ack = await fetch("/docker-ack/" + generation, { method: "POST" });
+          if (!ack.ok) throw new Error("Unexpected Docker generation " + generation);
+          await waitFor(() => visible && dockerResizeConfirmed(),
+            "synchronize visible signed-in Docker terminal " + generation);
+        } finally { observer.disconnect(); }
+        await paint();
+        const transfer = new DataTransfer();
+        transfer.setData("text/plain", "ping-" + generation);
+        mount().querySelector("textarea").dispatchEvent(new ClipboardEvent("paste", {
+          clipboardData: transfer, bubbles: true, cancelable: true,
+        }));
+        await waitFor(() => dockerResizeConfirmed() && painted(), "render signed-in Docker terminal " + generation);
+      } catch (error) {
+        throw Error(error.message + ": " + JSON.stringify({
+          synchronized: dockerResizeConfirmed(), painted: painted(), rows: mount()?.querySelector(".xterm-rows")?.childElementCount,
+          offset: mount()?.querySelector(".xterm-viewport")?.scrollTop,
+          screen: mount()?.querySelector(".xterm-screen")?.getBoundingClientRect().toJSON(),
+          panel: panel().getBoundingClientRect().toJSON(),
+          frame: mount()?.getBoundingClientRect().toJSON(),
+          rowSpans: [...(mount()?.querySelectorAll(".xterm-rows > div") ?? [])].map(row => row.childElementCount),
+          rowLengths: [...(mount()?.querySelectorAll(".xterm-rows > div") ?? [])].map(row => row.textContent.length),
+        }));
+      }
+    }
+    await dockerReady(8);
     const dockerUsedGitLabLogin = !fixture.querySelector('input[aria-label="会话令牌"]') &&
       fixture.querySelector(".terminal-toolbar")?.textContent.includes("使用当前 GitLab 登录连接");
     for (const generation of [9, 10]) {
       actions().find(b => b.textContent === "重新连接").click();
-      await waitFor(() => dockerResizeConfirmed() &&
-        mount().querySelector(".xterm-rows").textContent.includes("ready-" + generation), "reconnect the signed-in terminal " + generation);
+      await dockerReady(generation);
       if (fixture.querySelector(".terminal-toolbar button, .terminal-turn-preview") || fixture.textContent.includes("MR /ask")) {
         throw Error("Legacy server controls leaked into the terminal");
       }
@@ -501,7 +537,7 @@ const checkLayout = String.raw`
 `;
 
 describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
-  it("keeps fixed PTY input and session buttons reachable after shrinking the task viewport", async () => {
+  it.each([1, 2, 3])("keeps fixed PTY input and session buttons reachable after shrinking the task viewport (run %i)", async attempt => {
     const [xtermCss, consoleCss, compiled] = await Promise.all([
       readFile(XTERM_CSS_PATH), readFile("apps/web/src/styles.css"),
       esbuild.build({
@@ -528,9 +564,21 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
     let replaySocket: { send(data: string): void } | undefined;
     let finalSocket: { close(code: number, reason: string): void } | undefined;
     let lastRoute = "starting Chromium";
+    const pendingAcks = new Map<number, () => void>();
     const server = createServer((req, res) => {
       lastRoute = req.url?.split("?")[0] ?? "unknown";
       switch (req.url) {
+        case "/docker-ack/8":
+        case "/docker-ack/9":
+        case "/docker-ack/10": {
+          const generation = Number(req.url.split("/").at(-1));
+          if (acknowledgedConnections.has(generation)) res.writeHead(204).end();
+          else {
+            const timer = setTimeout(() => res.writeHead(409).end(), 2000);
+            pendingAcks.set(generation, () => { clearTimeout(timer); if (!res.writableEnded) res.writeHead(204).end(); });
+          }
+          break;
+        }
         case "/close-session":
           if (!finalSocket) { res.writeHead(409).end(); break; }
           finalSocket.close(1000, "Session ended");
@@ -607,6 +655,9 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
     const sockets = new WebSocketServer({ server, path: "/api/tasks/fixture/session" });
     const packets: unknown[] = [];
     const resizeRequests: boolean[] = [];
+    const dockerInput: Array<{ connection: number; paste: boolean; bracketed: boolean }> = [];
+    const dockerGeometry: Array<{ connection: number; rows: number; cols: number }> = [];
+    const echoedConnections: number[] = [];
     const acknowledgedConnections = new Set<number>();
     const nativeGeometry: Array<{ cols: number; rows: number }> = [];
     let connectionCount = 0;
@@ -621,8 +672,17 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
       if (connection === 4) idleSocket = socket;
       if (connection === 10) finalSocket = socket;
       const resize = connection === 4 || connection === 5 || connection >= 8;
+      let dockerRows = 0;
       socket.on("message", data => {
         const packet = JSON.parse(data.toString());
+        if (connection >= 8 && packet.type === "input") dockerInput.push({
+          connection, paste: packet.data === "ping-" + connection, bracketed: packet.data.startsWith("\x1b[200~"),
+        });
+        if (connection >= 8 && dockerRows && packet.type === "input" && packet.data === "ping-" + connection) {
+          echoedConnections.push(connection);
+          socket.send(JSON.stringify({ type: "data", data: "\x1b[" + dockerRows + ";1H\x1b[2Kready-" + connection }));
+          return;
+        }
         if (connection === 4 && idleFrames) {
           if (packet.type === "input" && /^\x1b\[\d+;\d+R$/.test(packet.data)) {
             idleFrames.push("cursor-reply");
@@ -637,9 +697,11 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
           const { sequence, cols, rows } = packet;
           socket.send(JSON.stringify({ type: "resized", sequence, cols, rows }));
           acknowledgedConnections.add(connection);
-          if (connection >= 9) {
-            // Paint after fitting at a known column, independent of the previous TUI cursor.
-            socket.send(JSON.stringify({ type: "data", data: "\x1b[1;1H\x1b[2Kready-" + connection }));
+          if (connection >= 8) {
+            dockerRows = rows;
+            dockerGeometry.push({ connection, rows, cols });
+            pendingAcks.get(connection)?.();
+            pendingAcks.delete(connection);
           }
           if (connection === 4) {
             nativeGeometry.push({ cols, rows });
@@ -656,7 +718,7 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
         ...(connection >= 9 ? { confirmCompletedTurn: true } : {}),
       }));
       if (connection === 3 && !request.url?.includes("terminalResize")) { replaySocket = socket; return; }
-      if (connection >= 9) return;
+      if (connection >= 8) return;
       const past = Array.from({ length: 60 }, (_, index) => `previous ${index}\r\n`).join("");
       socket.send(JSON.stringify({ type: "data", data: past + "\x1b[40;100Hfixture prompt> " }));
     });
@@ -665,7 +727,7 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
     await once(server, "listening");
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("No fixture socket");
-    const child = spawn(browser!, ["--headless", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
+    const child = spawn(browser!, [...consoleVisualChromeArgs, "--headless", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
       "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows",
       "--no-first-run", "--window-size=1360,1000", `--user-data-dir=${profile}`, `http://127.0.0.1:${address.port}/`],
     { stdio: "ignore" });
@@ -677,11 +739,15 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
         browserClosed.then(([code]) => { throw new Error(`Chromium exited early (${code})`); }),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(new Error("No browser layout receipt " + JSON.stringify({
-            lastRoute, connectionCount, nativeGeometry, idleFrames, acknowledgements: [...acknowledgedConnections],
+            lastRoute, connectionCount, nativeGeometry, idleFrames, echoedConnections, acknowledgements: [...acknowledgedConnections],
           }))), 30_000);
         }),
       ]);
-      console.log("Task detail WebTTY browser receipt", { ...(observed as object), resizeRequests, acknowledgedConnections: [...acknowledgedConnections] });
+      console.log("Task detail WebTTY browser receipt", { ...(observed as object), resizeRequests, echoedConnections, dockerGeometry, dockerInput, packetCount: packets.length, acknowledgedConnections: [...acknowledgedConnections] });
+      if (observed && typeof observed === "object" && "error" in observed) {
+        await captureConsoleVisual(profile, "http://127.0.0.1:" + address.port, "webtty", "failure-" + attempt + ".png")
+          .catch(() => console.warn("Synthetic terminal failure screenshot unavailable"));
+      }
       expect(observed).toMatchObject({
         actionLayout: [{ width: 840, wrapped: false }, { width: 320, wrapped: true }],
         taskDetails: [{ width: 440, spacing: 10 }, { width: 320, spacing: 10 }],
@@ -693,6 +759,7 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
         replayedCursorVisibleWithoutInput: true, answerAndCaretVisible: true, manualPositionPreserved: true, returnedToLiveFollow: true, preservesLaterInput: true, completionPreservesDraft: true, pastePreservesMovedDraft: true, prioritizesOffscreenCaret: true, followsAfterSubmission: true, replayHistoryPreserved: true,
       });
       expect(resizeRequests).toEqual([false, true, false, true, true, true, false, true, true, true]);
+      expect(echoedConnections).toEqual([8, 9, 10]);
       expect([...acknowledgedConnections]).toEqual([4, 5, 8, 9, 10]);
       // Only the explicit height change after the warning should resize the PTY.
       console.log("WebTTY frame types through warning and manual resize", idleFrames);
