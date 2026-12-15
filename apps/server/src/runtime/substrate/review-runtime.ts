@@ -384,7 +384,7 @@ export async function loadSubstrateRuntime(input: {
       }) : undefined;
     const interactive = session && review && input.issuer && input.store ? await createNativeSessionComposition({
       db: input.db, store: input.store, issuer: input.issuer, gitlabOrigin: input.gitlabBaseUrl, atespace,
-      review, settings: session, control, runs, actors,
+      review, settings: session, control, runs, actors, additional: additionalReviews,
     }) : undefined;
     const planActors = interactive && review?.plannotator
       ? (await import("./plannotator-runtime.ts")).createPlanActors({

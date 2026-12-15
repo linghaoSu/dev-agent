@@ -66,6 +66,7 @@ const additionalReviewsSchema = z.array(reviewOptions.pick({
   model: z.object({ provider: z.literal("codex-native-oauth") }).strict(),
   gitlabCredentialUri: z.string().optional(),
   checkoutSource: z.literal("review-pack-v1").optional(),
+  sessionImages: z.object({ session: pinnedImage, checkout: pinnedImage }).strict().optional(),
   playwright: reviewOptions.shape.playwright.unwrap().omit({ preparedVueStore: true }).optional(),
 }).strict().refine(route => route.checkoutSource
   ? route.gitlabCredentialUri === undefined && route.indexImage === undefined
@@ -190,6 +191,12 @@ export function parseSubstrateDeploymentConfig(value: unknown) {
   const selectedSession = session === undefined ? undefined : sessionOptions.parse(session);
   if (selectedSession && selectedReview?.model.provider !== "codex-native-oauth") {
     throw new Error("Substrate Session requires the configured Codex OAuth review project");
+  }
+  for (const row of routes) {
+    if (row.sessionImages && (!selectedSession || row.checkoutSource !== "review-pack-v1"
+      || row.sessionImages.session.split("@")[1] === row.sessionImages.checkout.split("@")[1])) {
+      throw new Error("Secondary Sessions require a router and dedicated pack checkout");
+    }
   }
   if (selectedReview?.plannotator && !selectedSession) {
     throw new Error("Native Plannotator requires a Session router");

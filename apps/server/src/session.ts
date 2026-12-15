@@ -202,6 +202,8 @@ export interface SubstrateSessionLaunchModel {
 
 export interface SubstrateInteractiveSessions {
   acceptsProject(projectId: number): boolean;
+  acceptsPublicAsk?(projectId: number): boolean;
+  acceptsTask?(task: Task): boolean;
   start(task: Task, opening: SessionOpening, user: AuthenticatedGitLabUser, signal: AbortSignal,
     resolveModel: () => Promise<SubstrateSessionLaunchModel>,
     holdDetached?: (process: InteractiveProcessHandle) => ((retired: boolean) => void) | undefined): Promise<{
@@ -364,8 +366,13 @@ export class SessionManager {
     return this.substrateSessions?.acceptsProject(projectId) === true;
   }
 
+  substratePublicAskAvailable(projectId: number): boolean {
+    return this.substrateSessionsAvailable(projectId) && this.substrateSessions?.acceptsPublicAsk?.(projectId) !== false;
+  }
+
   acceptsSubstrateSession(task: Task | undefined): boolean {
-    return isSubstrateSessionSource(task) && this.substrateSessionsAvailable(task.project.id);
+    return isSubstrateSessionSource(task) && this.substrateSessionsAvailable(task.project.id)
+      && this.substrateSessions?.acceptsTask?.(task) !== false;
   }
 
   /** 每会话令牌的文件交付句柄，close 时删目录。 */
