@@ -1031,7 +1031,7 @@ it("inherits the entire trigger set and matches plain strings and whole labels",
   const { matchVisualVerification, decideReviewVisualVerification } = await import("../apps/server/src/review-visual-verification.ts");
   const decide = () => decideReviewVisualVerification(store, { id: 7, pathWithNamespace: "org/app" });
   const empty = (await decide()).rules;
-  expect(matchVisualVerification(empty, { prompt: "browser" })).toBeUndefined();
+  expect(matchVisualVerification(empty, { isMergeRequest: true, prompt: "browser" })).toBeUndefined();
   const rules = { all: false, promptKeywords: ["a.*"], mrKeywords: ["button"], mrLabels: ["UI"], issueLabels: ["UX"] };
   const group = "/api/groups/org/review-visual-verification";
   const project = "/api/projects/7/review-visual-verification?path=org/app";
@@ -1042,10 +1042,12 @@ it("inherits the entire trigger set and matches plain strings and whole labels",
   expect((await decide()).rules).toEqual(rules);
   expect((await change(project, false, empty)).json()).toMatchObject({ effectiveRules: empty, inheritedRules: rules });
   expect((await change(project, null)).json()).toMatchObject({ mode: null, rules: null, effectiveRules: rules });
-  expect(matchVisualVerification(rules, { prompt: "abc", mrLabels: ["build-ui"] })).toBeUndefined();
-  expect(matchVisualVerification(rules, { prompt: "test A.*" })).toBe("promptKeywords");
-  expect(matchVisualVerification(rules, { mrDescription: "Buttons" })).toBe("mrKeywords");
-  expect(matchVisualVerification(rules, { mrLabels: ["ui"] })).toBe("mrLabels");
-  expect(matchVisualVerification(rules, { issueLabels: ["ux"] })).toBe("issueLabels");
-  expect(matchVisualVerification({ ...empty, all: true }, {})).toBe("all");
+  expect(matchVisualVerification(rules, { isMergeRequest: true, prompt: "abc", mrLabels: ["build-ui"] })).toBeUndefined();
+  expect(matchVisualVerification(rules, { isMergeRequest: true, prompt: "test A.*" })).toBe("promptKeywords");
+  expect(matchVisualVerification(rules, { isMergeRequest: true, mrDescription: "Buttons" })).toBe("mrKeywords");
+  expect(matchVisualVerification(rules, { isMergeRequest: true, mrLabels: ["ui"] })).toBe("mrLabels");
+  expect(matchVisualVerification(rules, { isMergeRequest: true, issueLabels: ["ux"] })).toBe("issueLabels");
+  expect(matchVisualVerification({ ...empty, all: true }, { isMergeRequest: true })).toBe("all");
+  expect(matchVisualVerification({ ...rules, all: true }, { isMergeRequest: false })).toBeUndefined();
+  expect(matchVisualVerification({ ...rules, all: true }, { isMergeRequest: false, issueLabels: ["UX"] })).toBe("issueLabels");
 });

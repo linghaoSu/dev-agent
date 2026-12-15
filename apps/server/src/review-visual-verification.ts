@@ -12,16 +12,17 @@ export const visualPatch = z.object({ mode: z.boolean().nullable(), rules: visua
   .refine(value => value.mode !== null || value.rules == null);
 
 export function matchVisualVerification(rules: VisualRules, input: {
-  prompt?: string; mrTitle?: string; mrDescription?: string; mrLabels?: string[]; issueLabels?: string[];
+  isMergeRequest: boolean; prompt?: string; mrTitle?: string; mrDescription?: string; mrLabels?: string[]; issueLabels?: string[];
 }): keyof VisualRules | undefined {
-  if (rules.all) return "all";
+  if (input.isMergeRequest && rules.all) return "all";
   const contains = (text: string | undefined, terms: string[]) => {
     const lower = text?.toLowerCase();
     return terms.some(term => lower?.includes(term.toLowerCase()));
   };
   if (contains(input.prompt, rules.promptKeywords)) return "promptKeywords";
-  if (contains(input.mrTitle, rules.mrKeywords) || contains(input.mrDescription, rules.mrKeywords)) return "mrKeywords";
+  if (input.isMergeRequest && (contains(input.mrTitle, rules.mrKeywords) || contains(input.mrDescription, rules.mrKeywords))) return "mrKeywords";
   for (const kind of ["mrLabels", "issueLabels"] as const) {
+    if (kind === "mrLabels" && !input.isMergeRequest) continue;
     const labels = new Set(input[kind]?.map(label => label.toLowerCase()));
     if (rules[kind].some(label => labels.has(label.toLowerCase()))) return kind;
   }
