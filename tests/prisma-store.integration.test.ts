@@ -5051,6 +5051,15 @@ describePrisma("Substrate early view dependency prewarm", () => {
     await tasks.updateTask(retryId, { status: "COMPLETED" }); // no dedicated receipt
     await expect(receipts.reviewStoreRetryAfter(owner, rerun)).resolves.toBeUndefined();
     await expect(receipts.reviewStoreRetryAfter(other, competitor)).resolves.toBe(retryId);
+    // A missed 20s decision window can skip the original producer entirely.
+    // A same-parent retry is allowed only before a dedicated attempt.
+    const missed = await tasks.createTask({ project, mergeRequest, generation, headSha, agent: "codex",
+      trigger: "MR_REVIEW_VIEW_HOVER", dedupeSuffix: "skipped",
+      payload: { reviewViewHover: { reviewTaskId: competitor.id, prewarm: { baseSha, startSha } } } });
+    await tasks.updateTask(missed.id, { status: "COMPLETED" });
+    await expect(receipts.reviewStoreRetryAfter(other, competitor)).resolves.toBe(missed.id);
+    await tasks.updateTask(missed.id, { payload: { ...(missed.payload as object), substrateReviewPrewarmVue: { input: {} } } });
+    await expect(receipts.reviewStoreRetryAfter(other, competitor)).resolves.toBeUndefined();
     await expect(createReviewViewHoverPrewarmTask({ tasks: port, review: rerun, baseSha, startSha })).resolves.toBeUndefined();
 
     const { view } = await tasks.createReviewView({ projectId: project.id, mergeRequestIid: mergeRequest.iid, generation,

@@ -140,3 +140,23 @@ it("waits during a live first prewarm only and aborts with the review", async ()
     await expect(consume()).rejects.toThrow();
   } finally { clock.mockRestore(); }
 });
+
+it("rechecks a skipped ordinary producer once and shares the original wait deadline", async () => {
+  let elapsed = 0;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => elapsed);
+  try {
+    const base = fixture();
+    const retry = vi.fn(async () => {});
+    const after = vi.fn(async (): Promise<string | undefined> => elapsed >= 3000 ? "skipped" : undefined);
+    const consumer = { ...base, retry, receipts: { ...base.receipts, reviewStoreRetryAfter: after } };
+    base.receipts.reviewStoreDigest.mockResolvedValue(undefined);
+    base.receipts.reviewStorePending.mockResolvedValueOnce(undefined);
+    await expect(waitForReviewStore(consumer, build(task)!, task, claim, uid, signal,
+      async ms => { elapsed += ms; })).resolves.toBeUndefined();
+    expect(retry).toHaveBeenCalledTimes(1);
+    expect(retry).toHaveBeenCalledWith(task, claim, "skipped", expect.any(AbortSignal));
+    expect(elapsed).toBe(365_000);
+  } finally {
+    clock.mockRestore();
+  }
+});

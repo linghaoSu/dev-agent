@@ -86,7 +86,10 @@ export class SubstrateViewPrewarmReceipts {
   async reviewStoreRetryAfter(claim: Claim, parent: import("@ci-agent/shared").Task) {
     if (parent.id !== claim.taskId || !parent.headSha || !parent.mergeRequest || !parent.generation) return;
     const [row] = await this.db.$queryRaw<{ id: string; blocked: boolean }[]>(Prisma.sql`
-      SELECT task.id, bool_or(task.status IN ('PENDING','RUNNING') OR source.id = current_review.id) OVER () AS blocked
+      SELECT task.id, bool_or(task.status IN ('PENDING','RUNNING') OR (source.id = current_review.id AND (
+        task."payloadJson"->${partitionKeys.reviewVue}::text IS NOT NULL
+        OR COALESCE(task."payloadJson"#>>'{reviewViewHover,prewarm,reviewStoreOnly}', 'false') = 'true'
+      ))) OVER () AS blocked
       ${scope}
       JOIN "Task" AS current_review ON current_review.id = ${claim.taskId}
         AND current_review."projectId" = task."projectId" AND current_review."projectPath" = task."projectPath"
