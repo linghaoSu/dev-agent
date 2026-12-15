@@ -165,9 +165,9 @@ describePrisma("native Plannotator Actor reservations", () => {
     const { plan } = await reservePlanEditor(db, scope, actorTemplate, version);
     const actorUid = randomUUID();
     await db.substrateActorRun.update({ where: { runId: plan.runId }, data: { state: "starting", actorUid, policyUid: randomUUID() } });
-    const age = (seconds: number) => db.$executeRaw`UPDATE "SubstrateActorRun"
-      SET "createdAt" = (clock_timestamp() AT TIME ZONE 'UTC') - ${seconds}::double precision * interval '1 second'
-      WHERE "runId" = ${plan.runId}`;
+    const age = (seconds: number) => db.$executeRawUnsafe(`UPDATE "SubstrateActorRun"
+      SET "createdAt" = (clock_timestamp() AT TIME ZONE 'UTC') - $1::double precision * interval '1 second'
+      WHERE "runId" = $2`, seconds, plan.runId);
     const cleanup = vi.fn(async () => undefined);
     const sweep = createSubstrateActorSweep(db, { cleanup }, "ci", vi.fn());
     await age(120);
