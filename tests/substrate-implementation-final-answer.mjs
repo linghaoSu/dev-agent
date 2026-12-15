@@ -55,6 +55,17 @@ const input = {
   supportsFailureStage: true, ...(mode !== "legacy" && { supportsFinalAnswerFailure: true }),
   ...(!["legacy", "declined-old-server"].includes(mode) && { finalAnswerDeclineReasonVersion: 1 }),
 };
+const route = process.argv[3];
+if (route) {
+  assert(["approved-mr", "direct-mr"].includes(route));
+  delete input.issueIid;
+  input.outputKind = route + "-implementation";
+  input.sourceBranch = "topic";
+  if (route === "direct-mr") {
+    delete input.approvedPlan;
+    delete input.finalAnswerDeclineReasonVersion;
+  }
+}
 mkdirSync("/run/ci-agent-checkout", { recursive: true });
 mkdirSync("/run/ci-agent-manager", { recursive: true });
 writeFileSync("/run/ci-agent-checkout/checkout.json", JSON.stringify({ ...input, state: "ready" }));
@@ -93,6 +104,10 @@ try {
   if (mode === "accepted") {
     assert.equal(callback.kind, "git-candidate");
     assert.equal(callback.body.candidateSha, runnerResult.candidate.candidateSha);
+    assert.equal(callback.body.candidateTree, runnerResult.candidate.candidateTree);
+    assert.equal(callback.body.baseSha, targetSha);
+    assert.equal(createHash("sha256").update(Buffer.from(callback.body.bundle, "base64url")).digest("hex"),
+      runnerResult.candidate.bundleSha256);
   } else {
     assert.deepEqual(callback, {
       kind: "result",
@@ -101,7 +116,7 @@ try {
         ...(fixture.diagnostic && { declineReason: fixture.diagnostic }) },
     });
   }
-  console.log("Verified Manager final-answer result:", mode);
+  console.log("Verified Manager final-answer result:", mode, input.outputKind);
 } finally {
   runner.kill("SIGTERM");
   await exited;
