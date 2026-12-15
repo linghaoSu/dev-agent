@@ -260,6 +260,49 @@ if (location.pathname === "/reviews/signed-out") {
   await askNative("Focus on concurrency");
   await wait(() => document.querySelector(questionDialog)?.textContent.includes("Guided answer") && nativeInput().value === "", "live steer failed");
   if (!nativeInput().form.textContent.includes("继续对话")) throw new Error("did not keep the same reply target");
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(nativeInput(), "Private draft");
+  nativeInput().dispatchEvent(new Event("input", { bubbles: true }));
+  const pendingReads = [];
+  const listPath = "/api/review-views/regenerate-source/questions";
+  window.fetch = (url, options) => {
+    if (url !== listPath || options?.method === "POST") return sendFetch(url, options);
+    // Deliberately ignore AbortSignal so a stale success can arrive after a denial.
+    return new Promise(resolve => pendingReads.push({ resolve, options }));
+  };
+  const expectHidden = () => {
+    const contents = document.querySelector(questionDialog).textContent;
+    if (nativeInput() || contents.includes("Guided answer") || contents.includes("Focus on the condition"))
+      throw new Error("history or composer restored without fresh access");
+  };
+  const reopen = async count => {
+    document.querySelector('[aria-label="关闭私有提问"]').click();
+    await wait(openQuestions, "chat did not collapse");
+    openQuestions().click();
+    await wait(() => pendingReads.length === count, "missing fresh authorization");
+    if (!pendingReads[count - 1].options.headers?.["x-review-viewer"]) throw new Error("missing viewer check");
+    expectHidden();
+  };
+  await reopen(1);
+  await reopen(2);
+  const restored = await sendFetch(listPath);
+  pendingReads[1].resolve(restored.clone());
+  await wait(() => nativeInput()?.value === "Private draft" &&
+    document.querySelector(questionDialog).textContent.includes("Guided answer"), "authorized reopen lost draft or history");
+  await reopen(3);
+  pendingReads[2].resolve(new Response("{}", { status: 403 }));
+  await wait(() => document.querySelector(questionDialog).textContent.includes("无法读取私有提问"), "no access denial");
+  expectHidden();
+  let staleRead = false;
+  pendingReads[0].resolve({ ok: true, json: async () => {
+    const body = await restored.json();
+    staleRead = true;
+    return body;
+  } });
+  await wait(() => staleRead, "stale response was never delivered");
+  await new Promise(resolve => requestAnimationFrame(resolve));
+  expectHidden();
+  window.fetch = sendFetch;
+
   window.history.replaceState(null, "", "/reviews/regenerate-source");
   root.render(<BrowserRouter key="comparison"><Routes>
     <Route path="/reviews/regenerate-source" element={<ReviewViewPage id="regenerate-source" />} />

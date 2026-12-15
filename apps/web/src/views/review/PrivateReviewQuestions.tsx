@@ -9,7 +9,8 @@ type PrivateRow = Awaited<ReturnType<typeof listPrivateQuestions>>["questions"][
 
 const labels = { PENDING: "等待处理", RUNNING: "正在回答", COMPLETED: "已回答", FAILED: "提问失败", CANCELLED: "已取消" };
 
-export function PrivateReviewQuestions({ viewId, revision, open, items, onJump, onRemove, onSent, files, onOpen, onClose }: {
+export function PrivateReviewQuestions({ viewer, viewId, revision, open, items, onJump, onRemove, onSent, files, onOpen, onClose }: {
+  viewer?: string;
   viewId: string;
   revision: QuestionRevision | null;
   open: boolean;
@@ -30,6 +31,7 @@ export function PrivateReviewQuestions({ viewId, revision, open, items, onJump, 
   const [preview, setPreview] = useState<PrivateImage | null>(null);
   const [text, setText] = useState("");
   const [questions, setQuestions] = useState<PrivateRow[]>([]);
+  const [verified, setVerified] = useState(false);
   const [canAskReview, setCanAskReview] = useState(false);
   const [images, setImages] = useState<PrivateImage[]>([]);
   const [reading, setReading] = useState(false);
@@ -71,14 +73,19 @@ export function PrivateReviewQuestions({ viewId, revision, open, items, onJump, 
   }, [selectionKey, images]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setVerified(false);
+      setLoadError(null);
+      return;
+    }
     const controller = new AbortController();
     let timer: number | undefined;
     let retryDelay = 4000;
     const load = async () => {
       try {
-        const { questions: rows, canAskReview } = await listPrivateQuestions(viewId, controller.signal);
+        const { questions: rows, canAskReview } = await listPrivateQuestions(viewId, controller.signal, viewer);
         if (controller.signal.aborted) return;
+        setVerified(true);
         setCanAskReview(canAskReview === true);
         // A poll started before a confirmed stop may still report the old running state.
         setQuestions(previous => {
@@ -97,6 +104,7 @@ export function PrivateReviewQuestions({ viewId, revision, open, items, onJump, 
       } catch (failure) {
         if (controller.signal.aborted) return;
         if (failure instanceof ApiError && failure.status < 500 && failure.status !== 429) {
+          setVerified(false);
           setQuestions([]);
           setCanAskReview(false);
           setLoadError("stopped");
@@ -109,7 +117,7 @@ export function PrivateReviewQuestions({ viewId, revision, open, items, onJump, 
     };
     void load();
     return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [open, viewId, submitted, refresh]);
+  }, [open, viewer, viewId, submitted, refresh]);
 
   useLayoutEffect(() => {
     const log = history.current;
@@ -130,7 +138,7 @@ export function PrivateReviewQuestions({ viewId, revision, open, items, onJump, 
     } else if (opened.current) {
       launcher.current?.focus({ preventScroll: true });
     }
-  }, [open]);
+  }, [open, verified]);
 
   const unavailable = selection !== null &&
     (!sameQuestionRevision(selection, revision) || sameQuestionRevision(selection, staleRevision));
@@ -145,7 +153,7 @@ export function PrivateReviewQuestions({ viewId, revision, open, items, onJump, 
   };
   const interrupt = async (id: string) => {
     try {
-      await cancelPrivateQuestion(viewId, id);
+      await cancelPrivateQuestion(viewId, id, viewer);
       stopped.current.add(id);
       setQuestions(rows => rows.map(row => row.id === id ? { ...row, status: "CANCELLED" as const } : row));
       return true;
@@ -165,7 +173,7 @@ export function PrivateReviewQuestions({ viewId, revision, open, items, onJump, 
     setBusy(false);
   };
   const send = async () => {
-    if (!selection || unavailable || waiting || busy || tooLong || !question) return;
+    if (!verified || !selection || unavailable || waiting || busy || tooLong || !question) return;
     const key = JSON.stringify([selectionKey, question]);
     setBusy(true);
     setError("");
@@ -174,7 +182,7 @@ export function PrivateReviewQuestions({ viewId, revision, open, items, onJump, 
       const { id } = attempt.current;
       if (steer && reply) {
         try {
-          await steerPrivateQuestion(viewId, reply.id, selection, question, id);
+          await steerPrivateQuestion(viewId, reply.id, selection, question, id, viewer);
           setQueuedFor(reply.id);
           if (attempt.current?.id === id) {
             setText("");
@@ -186,7 +194,7 @@ export function PrivateReviewQuestions({ viewId, revision, open, items, onJump, 
         return;
       }
       if (reply && active && !await interrupt(reply.id)) return;
-      const next = await postPrivateQuestion(viewId, items, question, id, { replyToQuestionId: reply?.id, revision: selection, images });
+      const next = await postPrivateQuestion(viewId, items, question, id, { viewer, replyToQuestionId: reply?.id, revision: selection, images });
       following.current = true;
       setSubmitted(next);
       if (items.length) onSent(items);
@@ -255,7 +263,7 @@ export function PrivateReviewQuestions({ viewId, revision, open, items, onJump, 
         <div className="rv-dialog-head">
           <div className="rv-chat-heading">
             <Icon name="finding" />
-            <div><h2>询问 Agent</h2><small>本次审查 · {active ? "正在回答" : "私聊"}</small></div>
+            <div><h2>询问 Agent</h2><small>本次审查 · {verified && active ? "正在回答" : "私聊"}</small></div>
           </div>
           <button className="rv-btn" onClick={() => setLeft(!left)} type="button">
             {left ? "移至右侧" : "移至左侧"}
@@ -269,14 +277,15 @@ export function PrivateReviewQuestions({ viewId, revision, open, items, onJump, 
             const log = event.currentTarget;
             following.current = log.scrollHeight - log.scrollTop - log.clientHeight < 24;
           }}>
-          {!selection && !loadError &&
+          {!verified && !loadError && <p role="status">正在读取私有提问…</p>}
+          {verified && !selection && !loadError &&
             <p>在差异中选择代码行，再点击「添加到对话」。</p>}
           {loadError === "retrying" && <p role="status">暂时无法读取私有提问，正在重试。</p>}
           {loadError === "stopped" && <p role="status">无法读取私有提问。关闭后重新打开可重试。</p>}
-          {!questions.length && selection && !loadError && !submitted &&
+          {verified && !questions.length && selection && !loadError && !submitted &&
             <div className="rv-chat-empty"><Icon name="finding" /><h3>想了解这次变更的哪一部分？</h3>
               <p>在差异中拖选代码，点击「添加到对话」即可引用。</p></div>}
-          {[...questions].reverse().map(question => (
+          {verified && [...questions].reverse().map(question => (
             <section className="rv-discussion" key={question.id}>
               <div className="rv-chat-mine">
                 <strong>{question.replyToQuestionId ? "我的追问" : "我的问题"}</strong>
@@ -301,9 +310,9 @@ export function PrivateReviewQuestions({ viewId, revision, open, items, onJump, 
               </button>}
             </section>
           ))}
-          {submitted && !questions.some(({ id }) => id === submitted) && <p role="status">等待处理</p>}
+          {verified && submitted && !questions.some(({ id }) => id === submitted) && <p role="status">等待处理</p>}
         </div>
-          {selection && <form className="rv-composer" onSubmit={event => { event.preventDefault(); void send(); }}>
+          {verified && selection && <form className="rv-composer" onSubmit={event => { event.preventDefault(); void send(); }}>
             <div className="rv-composer-anchor">
               {replyId && <div className="rv-chat-ref">
                 <span>{reply ? (active ? "引导 · " : "追问 · ") + reply.question.slice(0, 70) : questions.some(row => row.id === replyId) ? "本轮不可追问，请取消关联。" : "正在确认本轮状态…"}</span>

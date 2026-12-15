@@ -190,7 +190,15 @@ it.each(["native", "docker", "unsupported", "moved", "unfinished", "missing", "m
       expect(enqueue).toHaveBeenCalledTimes(accepted ? 1 : 0);
       if (accepted) expect(enqueue).toHaveBeenCalledWith(mode === "docker" ? "d" : "n");
       if (accepted) {
-        const listing = await test.app.inject({ method: "GET", url: url + "/questions", headers });
+        const listing = await test.app.inject({ method: "GET", url: url + "/questions",
+          headers: { ...headers, "x-review-viewer": "viewer" } });
+        expect(listing.statusCode).toBe(200);
+        const changed = { ...headers, "x-review-viewer": "previous-user" };
+        for (const method of ["GET", "POST"] as const) {
+          const denied = await test.app.inject({ method, url: url + "/questions", headers: changed,
+            ...(method === "POST" && { payload: { ...test.input, startSha: test.view.startSha, viewTaskId: "producer" } }) });
+          expect(denied.statusCode).toBe(401);
+        }
         expect(listing.json().canAskReview).toBe(mode === "native" ? true : undefined);
         const overview = { scope: "review", question: "What changed?", requestId: randomUUID(), viewTaskId: "producer",
           headSha: test.input.headSha, baseSha: test.input.baseSha, startSha: test.view.startSha };

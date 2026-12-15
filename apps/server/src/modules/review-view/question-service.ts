@@ -55,6 +55,11 @@ export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
   async function authorize(request: FastifyRequest, viewId: string) {
     const user = oauthUserFromRequest(request);
     if (!user || !hasReadScope(user)) return { ok: false, error: "gitlab_login_required" } as const;
+    // This optional stale-page check can only deny. OAuth remains authoritative.
+    const viewer = request.headers?.["x-review-viewer"];
+    if (viewer !== undefined && viewer !== encodeURIComponent(user.username)) {
+      return { ok: false, error: "gitlab_login_required" } as const;
+    }
     const original = await deps.views.getReviewView(viewId);
     if (!original || original.status === "EXPIRED") return { ok: false, error: "review_view_not_found" } as const;
 
