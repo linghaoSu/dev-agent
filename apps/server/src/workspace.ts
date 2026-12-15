@@ -408,7 +408,7 @@ export class WorkspaceProvider {
       await runGit(["init", "--bare", "--template=", "--object-format=sha1"], workspacePath, local);
       const fetchSha = (sha: string) => runGit(["-c", "protocol.allow=never", "-c", "protocol.https.allow=always",
         "-c", "http.followRedirects=false", "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=30",
-        "fetch", "--no-tags", "--recurse-submodules=no", "--", origin, sha], workspacePath, network);
+        "fetch", "--no-tags", "--recurse-submodules=no", "--", origin, sha], workspacePath, network, {}, signal);
       await fetchSha(headSha);
       signal.throwIfAborted();
       if ((await runGit(["rev-parse", "--verify", "FETCH_HEAD^{commit}"], workspacePath, local)).trim() !== headSha) {
