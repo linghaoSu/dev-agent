@@ -474,13 +474,20 @@ const checkLayout = String.raw`
     await showTab("terminal");
     const dockerResizeConfirmed = () => Boolean(fixture.querySelector(".terminal-frame-resizable")) &&
       fixture.querySelector(".terminal-toolbar [role=status]")?.textContent.includes("终端已连接");
-    await waitFor(dockerResizeConfirmed, "connect the signed-in Docker terminal and confirm native size synchronization");
+    async function dockerReady(generation) {
+      const painted = () => Boolean(mount()?.querySelector(".xterm-rows")?.textContent.includes("ready-" + generation));
+      try {
+        await waitFor(() => dockerResizeConfirmed() && painted(), "render signed-in Docker terminal " + generation);
+      } catch (error) {
+        throw Error(error.message + ": " + JSON.stringify({ synchronized: dockerResizeConfirmed(), painted: painted() }));
+      }
+    }
+    await dockerReady(8);
     const dockerUsedGitLabLogin = !fixture.querySelector('input[aria-label="会话令牌"]') &&
       fixture.querySelector(".terminal-toolbar")?.textContent.includes("使用当前 GitLab 登录连接");
     for (const generation of [9, 10]) {
       actions().find(b => b.textContent === "重新连接").click();
-      await waitFor(() => dockerResizeConfirmed() &&
-        mount().querySelector(".xterm-rows").textContent.includes("ready-" + generation), "reconnect the signed-in terminal " + generation);
+      await dockerReady(generation);
       if (fixture.querySelector(".terminal-toolbar button, .terminal-turn-preview") || fixture.textContent.includes("MR /ask")) {
         throw Error("Legacy server controls leaked into the terminal");
       }
@@ -637,9 +644,9 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
           const { sequence, cols, rows } = packet;
           socket.send(JSON.stringify({ type: "resized", sequence, cols, rows }));
           acknowledgedConnections.add(connection);
-          if (connection >= 9) {
-            // Paint after fitting at a known column, independent of the previous TUI cursor.
-            socket.send(JSON.stringify({ type: "data", data: "\x1b[1;1H\x1b[2Kready-" + connection }));
+          if (connection >= 8) {
+            // Docker reconnect shares one xterm. Keep the long AX replay out of its initial paint too.
+            socket.send(JSON.stringify({ type: "data", data: "\x1b[H\x1b[2Jready-" + connection }));
           }
           if (connection === 4) {
             nativeGeometry.push({ cols, rows });
@@ -656,7 +663,7 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
         ...(connection >= 9 ? { confirmCompletedTurn: true } : {}),
       }));
       if (connection === 3 && !request.url?.includes("terminalResize")) { replaySocket = socket; return; }
-      if (connection >= 9) return;
+      if (connection >= 8) return;
       const past = Array.from({ length: 60 }, (_, index) => `previous ${index}\r\n`).join("");
       socket.send(JSON.stringify({ type: "data", data: past + "\x1b[40;100Hfixture prompt> " }));
     });
