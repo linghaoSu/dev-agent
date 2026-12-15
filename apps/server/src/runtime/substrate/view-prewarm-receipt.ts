@@ -81,6 +81,21 @@ export class SubstrateViewPrewarmReceipts {
     });
   }
 
+  async reviewStorePending(claim: Claim, refs: { headSha: string; baseSha: string; startSha: string }) {
+    const entry = Prisma.sql`task."payloadJson"->${partitionKeys.reviewVue}::text`;
+    const [row] = await this.db.$queryRaw<{ staged: boolean }[]>(Prisma.sql`
+      SELECT (${entry}->>'runOwner' = task."runOwner") AS staged ${scope}
+      WHERE ${live} AND source.id = ${claim.taskId} AND source."runOwner" = ${claim.runOwner}
+        AND source.status = 'RUNNING' AND source."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
+        AND task."projectPath" = source."projectPath" AND task."headSha" = ${refs.headSha}
+        AND task."payloadJson"#>>'{reviewViewHover,prewarm,baseSha}' = ${refs.baseSha}
+        AND COALESCE(task."payloadJson"#>>'{reviewViewHover,prewarm,startSha}',
+                     task."payloadJson"#>>'{reviewViewHover,prewarm,baseSha}') = ${refs.startSha}
+        AND (${entry}->'result' IS NULL OR ${entry}#>>'{result,dependencyDigest}' IS NOT NULL)
+      LIMIT 1`);
+    return row ? row.staged ? "preparing" : "starting" : undefined;
+  }
+
   // Restore only an independently published prewarm. An ordinary review
   // Actor and a regular Vue hover producer are never eligible sources.
   async reviewStoreDigest(claim: Claim, refs: { headSha: string; baseSha: string; startSha: string }, templateUid: string) {

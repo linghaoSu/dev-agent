@@ -1,3 +1,4 @@
+import { waitForReviewStore, type ReviewStoreClaim, type ReviewStoreConsumer } from "./review-store-consumer.ts";
 import { createHash } from "node:crypto";
 import { runnerContextReuseFromPayload } from "../../context-reuse.ts";
 import type { GitLabClient } from "@ci-agent/gitlab";
@@ -96,7 +97,7 @@ function viewHoverActorPlan(control: Control, atespace: string, options: Substra
 
 export function reviewActorPlan(control: Control, atespace: string, review: SubstrateReviewOptions,
   gitlabBaseUrl: string, park?: (scope: string, head: string, signal: AbortSignal) => Promise<void>,
-  readContinuation?: () => Promise<InFlightCodexApproval | undefined>) {
+  readContinuation?: () => Promise<InFlightCodexApproval | undefined>, consumer?: ReviewStoreConsumer) {
   const { images, playwright } = review;
   const plain = { ...review, playwright: undefined };
   const { gitlabOrigin, reviewOrigin, rules } = reviewEgressSettings(plain, gitlabBaseUrl);
@@ -149,7 +150,7 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
       const origin = browserFor(task)?.playwright?.previewOrigin;
       return origin && new URL(origin).origin;
     },
-    plan: async (task: Task | undefined, prior: ActorRun | undefined, signal: AbortSignal): Promise<ReviewLaunchPlan> => {
+    plan: async (task: Task | undefined, prior: ActorRun | undefined, signal: AbortSignal, claim?: ReviewStoreClaim): Promise<ReviewLaunchPlan> => {
       const gateway = task?.agent === "claude"
         ? review.claude && "claude-apikey"
         : review.model.provider === "codex-native-oauth" ? "codex-native-oauth" : undefined;
@@ -197,6 +198,26 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
             images: { codex: review.images.codex, checkout: projectNotice.checkoutImage, manager: projectNotice.managerImage } } : {}),
         })
         : browserForTask ? buildReviewActorTemplate(browserForTask) : baseTemplate;
+      if (consumer && task && claim && browser && browserForTask === browser && (!prior || prior.sourceCache)) {
+        try {
+          const recipe = consumer.recipe(task);
+          if (recipe) {
+            const { template, templateVersion } = recipe;
+            const uid = (await ensureActorTemplate(control, template, signal)).metadata.uid;
+            const sourceCache = prior?.sourceCache ?? await waitForReviewStore(consumer, recipe, task, claim, uid, signal);
+            signal.throwIfAborted();
+            if (sourceCache && (!prior || (prior.templateVersion === templateVersion && prior.taskId === task.id &&
+              prior.targetSha === task.headSha && prior.actorTemplate.name === template.metadata.name))) {
+              return { atespace, actorTemplate: template.metadata, templateVersion, sourceCache, rules: browserRules ?? rules };
+            }
+          }
+        } catch (error) {
+          signal.throwIfAborted();
+          if (prior) throw error;
+          // An unavailable optional store must not suppress an ordinary review.
+        }
+      }
+      if (prior?.sourceCache) throw new Error("Cannot resume a prepared review on a different template");
       let { template, templateVersion } = templateFor(imagesForTask);
       // Private sessions, browser profiles, and inherited workspaces cannot use stateless review recovery.
       const scope = !browserForTask && task?.agent === "codex" && gateway === "codex-native-oauth" &&
@@ -313,7 +334,10 @@ export async function loadSubstrateRuntime(input: {
       allowProjectChangeNotice: review.changeNotice !== undefined,
       claudeEnabled: Boolean(review.claude),
       ...reviewActorPlan(control, atespace, review, input.gitlabBaseUrl, reaper.parkPredecessor,
-        async () => (await readSubstrateDeploymentConfig(input.configFile)).review?.inFlightCodex),
+        async () => (await readSubstrateDeploymentConfig(input.configFile)).review?.inFlightCodex,
+        review.playwright?.preparedVueStore && viewHover && viewPrewarmReceipts && input.hoverProtocol && input.store
+          ? { receipts: viewPrewarmReceipts, cache: cacheStore,
+            recipe: task => reviewStoreFor(task, review, viewHover, atespace, input.gitlabBaseUrl) } : undefined),
     }) : undefined;
     const scanPlan = dependencyScan && dependencyScanActorPlan(control, atespace, dependencyScan, input.gitlabBaseUrl);
     const scanReceipts = scanPlan && new SubstrateDependencyScanReceipts(input.db, scanPlan.repositoryOrigin);

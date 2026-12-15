@@ -1,3 +1,4 @@
+import type { ReviewStoreClaim } from "./review-store-consumer.ts";
 import { setTimeout as delay } from "node:timers/promises";
 import type { GitLabClient } from "@ci-agent/gitlab";
 import type { Task } from "@ci-agent/shared";
@@ -42,7 +43,7 @@ interface ReviewDispatchDependencies {
   actors: Pick<SubstrateActorService, "start"> & Partial<Pick<SubstrateActorService, "cleanup" | "resumeExistingReview">>;
   runs: Pick<ActorRunStore, "get">;
   receipts: Pick<SubstrateReviewReceipts, "stageInput" | "stagedInput" | "result"> & Partial<Pick<SubstrateReviewReceipts, "gitCandidate">>;
-  plan(task: Task, prior: ActorRun | undefined, signal: AbortSignal): Promise<ReviewLaunchPlan>;
+  plan(task: Task, prior: ActorRun | undefined, signal: AbortSignal, claim?: ReviewStoreClaim): Promise<ReviewLaunchPlan>;
 }
 
 type ViewRoundReceipt = Extract<SubstrateReviewResult, { status: "view-round-completed" | "failed" }>;
@@ -369,11 +370,15 @@ export class SubstrateReviewDispatcher {
       if (!await receipts.stageInput(task.id, runOwner, runId, staged)) throw new Error("Substrate review input claim changed");
     }
     if (staged.skillPackages && (!this.skillStore || notice)) throw new Error("Substrate checkout cannot deliver pinned skills");
+    let storeClaim: ReviewStoreClaim | undefined;
     if (staged.outputKind !== outputKind) throw new Error("Substrate task changed its pinned output kind");
     if (notice) {
       if (staged.workspaceKind !== "project-reference" || staged.targetBranch !== profileProject?.default_branch
         || (harvest ? staged.profileHarvest : staged.changeNotice)?.inputJson !== changeNotice?.inputJson
         || staged.changeNotice?.mergeRequestIid !== changeNotice?.mergeRequestIid) throw new Error("Saved project notice evidence changed");
+    } else if (!explanation && !issuePlan && !rebase) {
+      const { baseSha, startSha } = await this.verifyMergeRequest(task, signal, staged);
+      storeClaim = { runOwner, baseSha, startSha };
     } else await (explanation ? this.verifyProject(task, signal) : issuePlan ? this.verifyIssueTarget(task, signal, staged) : rebase ? this.verifyRebase(task, signal, staged) : this.verifyMergeRequest(task, signal, staged));
     let plan: (ActorRunPlan & Pick<ReviewLaunchPlan, "continuation">) | undefined;
     for (;;) {
@@ -408,7 +413,13 @@ export class SubstrateReviewDispatcher {
       const prior = await runs.get(runId);
       if (prior?.progress.state === "cleanup" || prior?.progress.state === "released") throw new Error("Substrate review Actor was released without a result");
       if (prior?.progress.state !== "running") {
-        plan ??= { ...await this.deps.plan(task, prior, signal), taskId: task.id, runId, targetSha: staged.targetSha };
+        if (!plan) {
+          const selected = await this.deps.plan(task, prior, signal, storeClaim);
+          if (selected.sourceCache && (await this.verifyMergeRequest(task, signal, staged)).startSha !== storeClaim?.startSha) {
+            throw new Error("Prepared Substrate review diff changed before launch");
+          }
+          plan = { ...selected, taskId: task.id, runId, targetSha: staged.targetSha };
+        }
         try {
           const { continuation, ...runPlan } = plan;
           const checkOwner = async () => {
@@ -498,6 +509,6 @@ export class SubstrateReviewDispatcher {
         || await this.deps.gitlab.getBranchHeadSha(task.project.id, details.source_branch) !== task.headSha)) {
       throw new Error("GitLab source branch no longer matches the approved Substrate MR plan");
     }
-    return { baseSha, targetBranch };
+    return { baseSha, startSha: details.diff_refs?.start_sha ?? baseSha, targetBranch };
   }
 }
