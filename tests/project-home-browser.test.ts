@@ -865,7 +865,7 @@ try {
         new Set(fields.map(field => field.top)).size !== fields.length / columns ||
         fields[0].left < visual.getBoundingClientRect().left + 12 || setting().scrollWidth > setting().clientWidth + 1)
       throw new Error("Visual verification rules lost their inset or responsive layout");
-    if (!fromBookmark) setting().scrollIntoView({block:"center"});
+    if (!fromBookmark) setting().scrollIntoView({block:"center", container:"nearest"});
     await captureThemes("review-visual");
     setting().querySelector(".primary-button").click();
     if (!fromBookmark) {
