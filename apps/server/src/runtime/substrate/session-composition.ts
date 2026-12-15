@@ -12,8 +12,6 @@ import { SubstrateSessionIdleStore } from "./session-idle-store.ts";
 import { SubstrateSessionModelStore } from "./session-model-store.ts";
 import { NativeSubstrateSessionRuntime } from "./session-runtime.ts";
 import { ensureSessionActorTemplate } from "./session-template.ts";
-import { supportsTurnBoot } from "./session-turn-boot.ts";
-import { ForegroundSessionTurns, type SessionTurnAnswers } from "./session-turn-foreground.ts";
 import { holdSubstrateSessionTeardown } from "./session-teardown.ts";
 
 interface CompositionInput {
@@ -27,8 +25,6 @@ interface CompositionInput {
   control: SubstrateControlClient;
   runs: ActorRunStore;
   actors: SubstrateActorService;
-  /** Supplied only by the server with an operational answer path. */
-  turnAnswers?: SessionTurnAnswers;
 }
 
 export async function createNativeSessionComposition(config: CompositionInput) {
@@ -53,10 +49,7 @@ export async function createNativeSessionComposition(config: CompositionInput) {
   const templateInput = {
     atespace, workerSelector: review.workerSelector, resources: review.resources, sessionOrigin: reviewOrigin, images: settings.images,
   };
-  const turns = settings.turnSelection?.sessionImage === settings.images.session && review.privateQuestion?.codexImage === review.images.codex
-    ? config.turnAnswers : undefined;
   const sessions = new NativeSubstrateSessionRuntime({
-    turns: turns && new ForegroundSessionTurns(turns, store, idle),
     sessions: store, project: review.project, actors, runs, control, idle, ...router,
     currentBoot: (taskId, sessionId, actorUid) => boot.current(taskId, sessionId, actorUid),
     reserveTeardown: owner => holdSubstrateSessionTeardown(db, owner),
@@ -75,13 +68,12 @@ export async function createNativeSessionComposition(config: CompositionInput) {
       async launch(binding) {
         const [run, opening] = await Promise.all([runs.get(binding.sessionId), store.getSession(binding.taskId)]);
         if (!run || opening?.id !== binding.sessionId || run.progress.actorUid !== binding.actorUid) return;
-        const enabled = turns && await supportsTurnBoot(control, templateInput, run, binding, AbortSignal.timeout(1500));
         const [selected, inputRevision] = await Promise.all([
           model.active({ ...run.actor, uid: binding.actorUid }),
           idle.inputRevision({ taskId: opening.taskId, sessionId: opening.id, openedAt: opening.createdAt, gitlabUserId: binding.gitlabUserId }),
         ]);
         if (selected?.bootId !== binding.bootId || inputRevision === undefined) return;
-        return { ...(enabled && { turnSelectionVersion: 1 as const }), origin: reviewOrigin, model: selected.model, ...(selected.effort ? { effort: selected.effort } : {}), inputRevision };
+        return { origin: reviewOrigin, model: selected.model, ...(selected.effort ? { effort: selected.effort } : {}), inputRevision };
       },
     });
   }

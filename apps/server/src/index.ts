@@ -4,8 +4,6 @@ import type { Task } from "@ci-agent/shared";
 import { GitLabClient } from "@ci-agent/gitlab";
 import { registerStatusNoteDrain } from "./status-note.ts";
 import { createServerApp } from "./app.ts";
-import { createDockerLiveQuestionWorker } from "./runtime/docker/live-question-worker.ts";
-import { startDockerLiveQuestionOwnerRecovery } from "./runtime/docker/live-question-recovery.ts";
 import { createCredentialResolverCache, resolveCredential } from "./credential-resolver.ts";
 import { createTaskLaunchGate } from "./task-launch-request.ts";
 import { createRunnerMergeRequestAutoFixDecider } from "./auto-fix-decider.ts";
@@ -43,11 +41,11 @@ import { createAgentRunner } from "./runner-backend.ts";
 import { prepareDockerRetainedExecAssembly } from "./runtime/docker/retained-exec-assembly.ts";
 import { startServer } from "./startup.ts";
 import { createLanedTaskQueue, createTaskQueue } from "./task-queue.ts";
-import { secretIntegrationValues } from "./integration-params.ts";
 import { createWorkerForQueue } from "./worker.ts";
 import { createDockerCredentialProbeOwner, createDockerDisposableCredentialOwner, createDockerSessionCredentialOwner, reconcileDockerCredentialReservations } from "./runtime/docker/credential-reservation.ts";
 import { WorkspaceProvider } from "./workspace.ts";
 import { GitLabUserAuth, hasWriteScope } from "./http/gitlab-user-auth.ts";
+import { createProjectEnvironment } from "./project-environment.ts";
 import { createModulePorts } from "./module-ports.ts";
 import { SkillRegistry } from "./skills/registry.ts";
 import { SkillResolver } from "./skills/resolver.ts";
@@ -67,6 +65,7 @@ const defaultAgentSelection = new DefaultAgentSelection({
 await defaultAgentSelection.load();
 bindDefaultAgent(config, defaultAgentSelection);
 const { store, prisma } = await createTaskPersistence(config);
+const projectEnvironment = createProjectEnvironment(prisma, parseEncryptionKey(config.gitlabUserTokenEncryptionKey));
 const hoverDiffPostgres = moduleReviewViewHoverDiffStore(prisma);
 const codexGatewayHistory = config.credentialsRoot && config.credentialsRootHost
   ? new CodexGatewayHistory(prisma, config.credentialsRoot, config.credentialsRootHost) : undefined;
@@ -175,8 +174,7 @@ const substrateRuntime = substrateActorCleanupConfigFile
   ? await import("./runtime/substrate/review-runtime.ts").then(({ loadSubstrateRuntime }) => loadSubstrateRuntime({
     configFile: substrateActorCleanupConfigFile, db: prisma, store, gitlab: gitlabClient, gitlabBaseUrl: config.gitlabUrl,
     issuer: config.substrateActorJwtIssuer,
-    enableLiveAnswers: Boolean(userAuth.enabled && config.credentialsRoot && config.gitlabToken &&
-      !Object.keys(config.integrationParams ?? {}).length),
+    projectEnvironmentRevision: projectEnvironment.revision,
     hoverProtocol: moduleNativeHoverProtocol,
     ...(goHoverNetwork ? { goHoverNetwork } : {}),
     onCleanupError: runId => deferredLogger.warn({ runId }, "Substrate Actor cleanup remains pending"),
@@ -359,29 +357,12 @@ const privateReviewQuestions = await modulePrivateReviewQuestions({
   gitlab: modulePorts.gitlab,
 });
 const workerCredentials = workerCredentialHooks(credentialGateDeps);
-const nativeAnswers = substrateRuntime?.liveAnswers;
-if (nativeAnswers && (!privateReviewQuestions.register || !substrateRuntime?.interactive || !substrateRuntime.dispatcher)) {
-  throw new Error("Approved terminal answers require a Session, review dispatcher and evidence intake");
-}
-const answerPorts = nativeAnswers
-  ? (await import("./runtime/substrate/live-answer-wiring.ts")).liveAnswerPorts(nativeAnswers, {
-    store, userAuth, gitlab: gitlabClient,
-    gitlabForUser: token => new GitLabClient({ baseUrl: config.gitlabUrl, token, authType: "bearer" }),
-    gate: workerCredentials.credentialScopeGate,
-    resolveCredentialAttribution: workerCredentials.resolveCredentialAttribution,
-    secrets: [config.gitlabToken, config.providerProxyToken, ...secretIntegrationValues(config.integrationParams)],
-  }) : undefined;
-const dockerLiveQuestion = config.runnerBackend === "docker" && !config.serverEgressProxy && reporter && userAuth.enabled
-  ? createDockerLiveQuestionWorker({ db: prisma, store, config, sessions, userAuth,
-    resolveCredentialAttribution: createCredentialAttributionResolver(credentialGateDeps) }) : undefined;
 if (substrateRuntime?.interactive) {
   if (!userAuth.enabled) throw new Error("Substrate Session requires GitLab OAuth");
   sessions.installSubstrateSessions(substrateRuntime.interactive.sessions);
 }
 const worker = createWorkerForQueue({
   substrateReview: substrateRuntime?.dispatcher,
-  dockerLiveQuestion,
-  nativeTurnDispatch: answerPorts?.nativeTurnDispatch,
   ownDockerMrWorkspace: createDockerMrWorkspaceFence(prisma),
   ownDockerDisposableCredential: createDockerDisposableCredentialOwner(prisma),
   ...(privateReviewQuestions.worker ? { privateQuestions: privateReviewQuestions.worker } : {}),
@@ -426,13 +407,11 @@ if (userAuth.enabled) {
 const previewOriginFor = substrateRuntime?.dispatcher?.previewOriginFor;
 const reviewIntake = config.substrateActorJwtIssuer
   ? (await import("./runtime/substrate/review-intake.ts")).createConfiguredSubstrateReviewIntake(
-    prisma, config.substrateActorJwtIssuer, config.browserArtifactRoot, Boolean(userAuth.enabled && previewOriginFor))
+    prisma, config.substrateActorJwtIssuer, config.browserArtifactRoot, Boolean(userAuth.enabled && previewOriginFor), projectEnvironment.read)
   : undefined;
 const app = await createServerApp({
   ...(reviewIntake?.frames && { nativePreviewFrames: (task: Task) =>
     previewOriginFor?.(task) === "http://127.0.0.1:4173" ? reviewIntake.frames : undefined }),
-  dockerLiveQuestionWorker: Boolean(dockerLiveQuestion),
-  nativeTurnAnswers: answerPorts?.nativeTurnAnswers,
   ...(privateReviewQuestions.worker ? { privateReviewQuestions: {
     questions: privateReviewQuestions.questions,
     docker: privateReviewQuestions.docker,
@@ -442,11 +421,13 @@ const app = await createServerApp({
   hoverDiffPostgres,
   config,
   codexGatewayHistory,
+  projectEnvironment,
   actorTokenFeed,
   store,
   queue,
   runner,
   nativeWorkers: substrateRuntime?.workers,
+  planActors: substrateRuntime?.planActors,
   ...(config.runnerBackend === "docker" ? { dockerCredentialProbeOwner: createDockerCredentialProbeOwner(prisma) } : {}),
   ...(skillRegistry ? { skillRegistry } : {}),
   ...(skillStore ? { skillStore } : {}),
@@ -527,15 +508,11 @@ let stopModuleSchedulers: (() => void) | undefined;
 let stopCredentialOwnerSweep: (() => Promise<void>) | undefined;
 let stopSessionExpirySweep: (() => Promise<void>) | undefined;
 let stopProcessReclaim: (() => Promise<void>) | undefined;
-let stopDockerLiveQuestionRecovery: (() => Promise<void>) | undefined;
 if (substrateRuntime) {
   if (substrateRuntime.dispatcher) registerStatusNoteDrain(app, store);
   app.addHook("onClose", async () => {
     await Promise.allSettled([substrateRuntime.close(), stopProcessReclaim?.()]);
   });
-}
-if (dockerLiveQuestion) {
-  app.addHook("onClose", async () => { await stopDockerLiveQuestionRecovery?.(); });
 }
 
 const SUBSTRATE_SHUTDOWN_DEADLINE_MS = 28_000;
@@ -703,9 +680,3 @@ stopProcessReclaim = substrateClosing ? undefined : startProcessTaskReclaim({
   reapSubstrateActorRuns: substrateRuntime?.reap,
   onError: (error) => app.log.error(error, "Task recovery sweep failed"),
 });
-if (dockerLiveQuestion && !substrateClosing) {
-  stopDockerLiveQuestionRecovery = startDockerLiveQuestionOwnerRecovery({
-    db: prisma, sessions, processTask: (taskId) => worker.processTask(taskId),
-    onError: () => app.log.warn("Docker terminal reply recovery failed"),
-  });
-}

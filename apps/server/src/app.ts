@@ -11,6 +11,7 @@ import { isPinnedSubstrateReview } from "./runner-route.ts";
 import type { AppConfig } from "./config.ts";
 import { permissiveMergeRequestAutoFixDecider, type MergeRequestAutoFixDecider } from "./auto-fix-decider.ts";
 import type { LocalPlannotatorProxy } from "./local-plannotator.ts";
+import type { NativePlanActors } from "./runtime/substrate/plannotator-runtime.ts";
 import { SessionManager } from "./session.ts";
 import type { TaskStore } from "./store.ts";
 import { REQUEST_PATH_STATUS_NOTE_WRITEBACK_TIMEOUT_MS, type StatusReporter } from "./status-note.ts";
@@ -55,7 +56,6 @@ import { registerCredentialRoutes } from "./http/credentials.ts";
 import { createSystemCredentialRouting } from "./http/system-credential-routing.ts";
 import { developerOAuthExpiry, DEVELOPER_ACCESS, createRouteAccess } from "./http/route-access.ts";
 import type { SubstrateReviewScope } from "./runtime/substrate/review-dispatch.ts";
-import type { NativeTurnPort } from "./runtime/substrate/session-turn-attachment.ts";
 import { registerGitLabWebhookRoute } from "./http/gitlab-webhook.ts";
 import { registerTaskListRoutes } from "./http/task-list.ts";
 import { createModuleConsole } from "./http/module-console.ts";
@@ -67,6 +67,8 @@ import type { PlaywrightPreviewFrameSource } from "./ports/playwright-preview.ts
 import { registerTaskActionRoutes } from "./http/task-actions.ts";
 import { registerTaskSessionRoutes } from "./http/task-session.ts";
 import { registerCliRoutes } from "./http/cli-routes.ts";
+import { registerProjectEnvironmentRoutes } from "./http/project-environment.ts";
+import type { ProjectEnvironment } from "./project-environment.ts";
 import { registerGitLabLoginRoutes } from "./http/gitlab-login.ts";
 import { registerApprovalRoutes, registerPlanArchiveRoutes } from "./http/plan-archive-routes.ts";
 import { registerGitLabProjectConnectRoutes } from "./http/gitlab-project-connect-routes.ts";
@@ -97,8 +99,6 @@ export interface ServerAppDependencies {
   store: TaskStore;
   queue: TaskQueueAdapter;
   runner: AgentRunner;
-  dockerLiveQuestionWorker?: boolean;
-  nativeTurnAnswers?: Pick<NativeTurnPort, "bind" | "source">;
   nativeWorkers?: import("./runtime/substrate/worker-pool.ts").NativeWorkers;
   /** Trusted read-only publisher port. Omit until the backend supplies task-bound frames. */
   playwrightPreviewFrames?: PlaywrightPreviewFrameSource;
@@ -157,8 +157,10 @@ export interface ServerAppDependencies {
   statusReporter?: StatusReporter;
   sessions?: SessionManager;
   plannotatorProxy?: LocalPlannotatorProxy;
+  planActors?: NativePlanActors;
   autoFixDecider?: MergeRequestAutoFixDecider;
   userAuth?: GitLabUserAuth;
+  projectEnvironment?: ProjectEnvironment;
   /** Builds a GitLab client acting as the signed-in operator; overridable for tests. */
   gitlabUserClientFactory?: (accessToken: string) => ProjectConnectGitLab & Pick<CredentialTargetsGitLab, "listMemberGroups" | "getGroupMemberAll"> & Partial<Pick<GitLabClient, "getMergeRequest">>;
   /** Live default-agent selection; when absent the runner overview is read-only. */
@@ -247,7 +249,6 @@ export async function createServerApp({
   store,
   queue,
   runner,
-  dockerLiveQuestionWorker, nativeTurnAnswers,
   dockerCredentialProbeOwner,
   nativeWorkers,
   playwrightPreviewFrames: suppliedPlaywrightPreviewFrames,
@@ -260,8 +261,10 @@ export async function createServerApp({
   statusReporter,
   sessions = new SessionManager(store, config, runner),
   plannotatorProxy,
+  planActors,
   autoFixDecider = permissiveMergeRequestAutoFixDecider,
   userAuth = new GitLabUserAuth(config, store),
+  projectEnvironment,
   gitlabUserClientFactory = (accessToken) => new GitLabClient({ baseUrl: config.gitlabUrl, token: accessToken, authType: "bearer" }),
   defaultAgentSelection,
   launchGate,
@@ -293,6 +296,9 @@ export async function createServerApp({
     throw new Error(
       "Credential scope requires a credential launch gate, but none was provided to createServerApp",
     );
+  }
+  if (planActors && !userAuth.enabled) {
+    throw new Error("Native Plannotator requires GitLab user OAuth");
   }
   const fastify = Fastify({ logger: true });
   if (dockerCredentialProbeOwner) {
@@ -371,6 +377,7 @@ export async function createServerApp({
   registerRequestGuards(fastify, { userAuth, config, cliControl, isReaderPost: readerPostClassifier(moduleRequestHooks(Boolean(privateReviewQuestions)), fastify.log) });
 
   registerHealthRoute(fastify);
+  registerProjectEnvironmentRoutes(fastify, { environment: projectEnvironment, userAuth, store, gitlabUrl: config.gitlabUrl });
   if (userAuth.enabled) {
     registerGitCredentialRoute(fastify, {
       key: credentialEncryptionKey,
@@ -385,7 +392,7 @@ export async function createServerApp({
   registerGitLabLoginRoutes(fastify, { config, userAuth, sessions, skillRegistry });
 
   registerPlanArchiveRoutes(fastify, {
-    config, store, queue, gitlabClient, statusReporter, launchGate, userAuth, plannotatorProxy, hasProjectAccess,
+    config, store, queue, gitlabClient, statusReporter, launchGate, userAuth, plannotatorProxy, planActors, hasProjectAccess,
   });
 
   // The capability modules' MR lifecycle hooks (ports/module-hooks.ts): close, head move and, since P2-6, merge
@@ -393,7 +400,7 @@ export async function createServerApp({
   const lifecycleHooks = moduleLifecycleHooks({ store, config, tasks: () => modulePorts.tasks });
   registerGitLabWebhookRoute(fastify, {
     config, store, queue, runner, gitlabClient, statusReporter, skillResolver, sessions, autoFixDecider, launchGate,
-    userAuth, gitlabUserClientFactory, dockerLiveQuestionWorker, nativeTurnAnswers, nativeReviewScope,
+    userAuth, gitlabUserClientFactory, nativeReviewScope,
     revokeProxyTaskTokens: REVOKE_PROXY_TASK_TOKENS, onLifecycleClosed: lifecycleClosedDispatcher(lifecycleHooks),
     onHeadMoved: headMovedDispatcher(lifecycleHooks), onMerged: mergedDispatcher(lifecycleHooks),
   });
@@ -477,7 +484,7 @@ export async function createServerApp({
     revokeProxyTaskTokens: REVOKE_PROXY_TASK_TOKENS, cancelModuleTaskOnly, moduleRerunnable, moduleCancelRequiresSystemManager,
   });
 
-  registerTaskSessionRoutes(fastify, { store, userAuth, sessions, gitlabUserClientFactory, taskForUser, dockerLiveQuestionWorker });
+  registerTaskSessionRoutes(fastify, { store, userAuth, sessions, gitlabUserClientFactory, taskForUser });
 
   if (skillRegistry) {
     registerSkillRoutes(fastify, {

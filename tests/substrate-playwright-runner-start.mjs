@@ -26,7 +26,7 @@ const socket = dir + "/browser.sock";
 const capability = "/run/ci-agent-browser-command/ready.json";
 const taskId = "start-contract";
 const runner = spawn("/usr/local/bin/ci-agent-runner", [], {
-  env: { ...process.env, CI_AGENT_PLAYWRIGHT_CAPABILITY_FILE: capability },
+  env: { ...process.env, RESERVEDDYNAMIC: "platform", CI_AGENT_PLAYWRIGHT_CAPABILITY_FILE: capability },
   stdio: ["ignore", "ignore", "inherit"],
 });
 const exited = once(runner, "exit");
@@ -55,6 +55,18 @@ try {
     await delay(50);
   }
   assert.equal((await put({ ...start, unexpected: true })).status, 400);
+  const withEnv = (values, revision = "eeeeeeee-eeee-4eee-beee-eeeeeeeeeeee") => put({ ...start, taskEnvironment: { revision, values } });
+  for (const key of ["HOME", "Path", "LD_PRELOAD", "GIT_CONFIG", "http_proxy", "CODEX_HOME", "docker_host",
+    "SSH_AUTH_SOCK", "node_options", "CI_AGENT_PLAYWRIGHT_TOKEN", "ReservedDynamic", "1key", "foo.bar", "*", "lang", "lc_foo", "term", "node_version", "yarn_version"]) {
+    assert.equal((await withEnv({ [key]: "blocked" })).status, 409);
+  }
+  for (const values of [{}, { a: "x", A: "" }, { a: "\0" }, { a: "中".repeat(1366) },
+    Object.fromEntries(Array.from({ length: 33 }, (_, i) => ["v" + i, ""])),
+    Object.fromEntries(Array.from({ length: 5 }, (_, i) => ["v" + i, "x".repeat(4096)]))]) {
+    assert.equal((await withEnv(values)).status, 409);
+  }
+  assert.equal((await withEnv({ key: "ok" }, "invalid")).status, 409);
+  assert.equal((await withEnv({ key: "", TEST_TOKEN: "ok" })).status, issue ? 409 : 425);
   assert.equal((await put(start)).status, 425);
   mkdirSync(dir, { recursive: true });
   peer.listen(socket);

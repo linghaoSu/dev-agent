@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import path from "node:path";
 
 import { DOCKER_NATIVE_TERMINAL_IMAGE_LABEL, DOCKER_OWNED_CODEX_PEER_IMAGE_LABEL, InteractiveExecutableUnavailableError, RETAINED_CREDENTIAL_OWNER_LABEL, terminalResizeCapability, type AgentRunner, type InteractiveProcessHandle, type InteractiveSessionOptions, type RunnerVolumeMount } from "@ci-agent/runner";
@@ -82,8 +82,6 @@ interface SocketLike {
 type SessionAttachOptions = {
   terminalProtocol?: SessionTerminalProtocol;
   terminalResize?: boolean;
-  browserOAuth?: boolean;
-  advertiseDockerTurnConfirmation?: boolean;
 };
 type SessionAuthorizationValidator = (gitlabUserId: number, projectId: number) => Promise<boolean | string>;
 
@@ -210,20 +208,6 @@ export interface SubstrateInteractiveSessions {
     process: InteractiveProcessHandle;
     redactor: SecretRedactor;
   }>;
-  /** Return a port only for an authenticated selection-capable boot with the
-   * answering runtime available. Call authorizeOwner on each authority check. */
-  attachTurn?(input: {
-    process: InteractiveProcessHandle;
-    task: Task;
-    opening: SessionOpening;
-    gitlabUserId: number;
-    lifetime: AbortSignal;
-    authorizeOwner(signal: AbortSignal): Promise<number | undefined>;
-    redact(text: string): string;
-  }): {
-    select(): Promise<{ turnId: string; preview: { text: string; answer: string } } | undefined>;
-    confirm(nonce: string): Promise<string | undefined>;
-  } | undefined;
   prepareClose?(taskId: string, opening: SessionOpening): Promise<void>;
   close(taskId: string, opening: SessionOpening): Promise<void>;
 }
@@ -1619,18 +1603,6 @@ export class SessionManager {
     }
 
     const resize = resizeTerminal;
-    const supportsSelection = options?.terminalProtocol === "ci-agent-terminal.v2";
-    const dockerAuthorization = supportsSelection && typeof userOrToken !== "string" && process.readOwnedDockerCodexTurn
-      ? this.authorizations.get(taskId) : undefined;
-    const selectionAuthorization = dockerAuthorization;
-    const readDockerCompletedTurn = async (turnId?: string) => {
-      const turn = await process.readOwnedDockerCodexTurn?.(turnId);
-      return turn ? { ...turn, backend: "docker" as const } : undefined;
-    };
-    const readCompletedTurn = dockerAuthorization ? readDockerCompletedTurn : undefined;
-    // The existing copy action stays gated on the answering runtime.
-    const canSelectCompletedTurn = Boolean(readCompletedTurn);
-    const canConfirmDockerTurn = Boolean(dockerAuthorization && options?.advertiseDockerTurnConfirmation);
     if (socketDisconnected()) return;
 
     // 实时终端与 scrollback / 任务日志用同一个脱敏器：否则同一段 stdout 在三个出口
@@ -1650,39 +1622,6 @@ export class SessionManager {
       const cutoff = this.ownedSessionOAuthExpiries.get(process);
       return cutoff === undefined || Math.min(cutoff, Date.parse(attachedSession.expiresAt)) > Date.now();
     };
-    const nativeLifetime = new AbortController();
-    const attachNative = () => {
-      if (!supportsSelection || !options?.browserOAuth || typeof userOrToken === "string" || dockerAuthorization ||
-          !isSubstrateSessionSource(task) || !this.substrateHandles.has(process) || !redactor ||
-          !this.substrateSessions?.attachTurn || !this.authorizationValidator) return;
-      const authorization = this.authorizations.get(taskId);
-      const gitlabUserId = userOrToken.id;
-      if (authorization?.gitlabUserId !== gitlabUserId || authorization.projectId !== task.project.id) return;
-      const current = () => !nativeLifetime.signal.aborted && !socketDisconnected() && liveOAuth() &&
-        this.processes.get(taskId) === process && !this.unconfirmedProcesses.has(process) &&
-        this.authorizations.get(taskId) === authorization && authorization.sockets.has(socket) &&
-        (!resize || this.terminalGeometryOwners.get(process) === socket);
-      if (!current()) return;
-      return this.substrateSessions.attachTurn({
-        process, task, gitlabUserId, opening: { id: attachedSession.id, createdAt: attachedSession.createdAt },
-        lifetime: nativeLifetime.signal, redact: text => redactor.redact(text),
-        authorizeOwner: async signal => {
-          if (signal.aborted || !current()) return;
-          const expiry = await this.authorizationValidator?.(gitlabUserId, task.project.id);
-          if (typeof expiry !== "string" || signal.aborted || !current()) return;
-          const session = await assertGeometrySession();
-          const until = Math.min(Date.parse(expiry), Date.parse(session.expiresAt));
-          if (session.gitlabUserId === gitlabUserId && until > Date.now() && !signal.aborted && current()) return until;
-        },
-      });
-    };
-    const nativeSelection = attachNative();
-    let previewNonce: string | undefined;
-    const endNative = () => nativeLifetime.abort();
-    if (nativeSelection) {
-      process.once("close", endNative);
-      process.once("transportError", endNative);
-    }
     let keepalive: ReturnType<typeof setInterval> | undefined;
     const stopKeepalive = () => clearInterval(keepalive);
     const onData = (chunk: string) => {
@@ -1703,8 +1642,6 @@ export class SessionManager {
     if (process.getIdleWarning) process.on("idleWarning", sendIdleWarning);
     process.on("data", onData);
     let inputClosed = false;
-    let selectingTurn = false;
-    let dockerSelection: { turnId: string; digest: string; approvalId: string } | undefined;
     let resizeSequence = 0, resizing = false;
     const closeExpiredSocket = () => {
       if (inputClosed) return;
@@ -1722,80 +1659,9 @@ export class SessionManager {
       let data: string | Buffer = isBinary && Buffer.isBuffer(message) ? message : message.toString(), wheel = false;
       // Control frames are opt-in text only. v1 binary terminal bytes remain
       // byte-exact; a pasted JSON string in a legacy stream is still input.
-      if ((resize || canSelectCompletedTurn || nativeSelection) && !isBinary) {
-        let packet: { type?: unknown; sequence?: unknown; cols?: unknown; rows?: unknown; turnId?: unknown } | undefined;
+      if (resize && !isBinary) {
+        let packet: { type?: unknown; sequence?: unknown; cols?: unknown; rows?: unknown } | undefined;
         try { packet = JSON.parse(data.toString()); } catch { /* v1 text input stays input */ }
-        const selectTurn = packet?.type === "select-completed-turn" && Object.keys(packet).length === 1;
-        const confirmTurn = (dockerAuthorization || nativeSelection) && packet?.type === "confirm-completed-turn" &&
-          typeof packet.turnId === "string" && Object.keys(packet).length === 2 ? packet.turnId : undefined;
-        if ((selectTurn || confirmTurn !== undefined) && nativeSelection) {
-          if (selectingTurn || nativeLifetime.signal.aborted) return;
-          if (confirmTurn !== undefined && confirmTurn !== previewNonce) {
-            socket.send(JSON.stringify({ type: "confirmed-completed-turn", approvalId: null }));
-            return;
-          }
-          previewNonce = undefined;
-          selectingTurn = true;
-          void (async () => {
-            try {
-              const selected = selectTurn ? await nativeSelection.select() : undefined;
-              const approvalId = confirmTurn !== undefined ? await nativeSelection.confirm(confirmTurn) : undefined;
-              if (nativeLifetime.signal.aborted || socketDisconnected() || !liveOAuth() || inputClosed) return;
-              if (confirmTurn !== undefined) {
-                socket.send(JSON.stringify({ type: "confirmed-completed-turn", approvalId: approvalId ?? null }));
-              } else {
-                // Match the browser v2 limit after redaction. Never issue a
-                // confirmation nonce for text the browser cannot display.
-                const preview = selected && [selected.preview.text, selected.preview.answer].every(part => part.trim() && Buffer.byteLength(part) <= 16 * 1024)
-                  ? { text: selected.preview.text, answer: selected.preview.answer } : undefined;
-                previewNonce = preview ? selected?.turnId : undefined;
-                socket.send(JSON.stringify({ type: "completed-turn", turnId: previewNonce ?? null, ...(preview ? { preview } : {}) }));
-              }
-            } catch { endNative(); }
-            finally { selectingTurn = false; }
-          })();
-          return;
-        }
-        if ((selectTurn || confirmTurn !== undefined) && canSelectCompletedTurn && selectionAuthorization && readCompletedTurn) {
-          if (selectingTurn) return;
-          const before = dockerSelection;
-          if (confirmTurn !== undefined && before?.turnId !== confirmTurn) {
-            socket.send(JSON.stringify({ type: "confirmed-completed-turn", approvalId: null }));
-            return;
-          }
-          selectingTurn = true;
-          void (async () => {
-            try {
-              await assertGeometrySession();
-              const { gitlabUserId, projectId } = selectionAuthorization;
-              const allowed = await this.authorizationValidator?.(gitlabUserId, projectId);
-              const turn = allowed ? await (confirmTurn === undefined ? readCompletedTurn() : readDockerCompletedTurn(confirmTurn)) : undefined;
-              const stillAllowed = !dockerAuthorization || !turn || await this.authorizationValidator?.(gitlabUserId, projectId);
-              const current = await assertGeometrySession();
-              if (dockerAuthorization && (current.gitlabUserId !== gitlabUserId || this.authorizations.get(taskId) !== dockerAuthorization)) return;
-              const selected = stillAllowed && turn && turn.isCurrent() ? turn : undefined;
-              const owned = selected?.backend === "docker" ? selected : undefined;
-              const preview = owned ? {
-                text: redactor?.redact(owned.preview.text) ?? owned.preview.text,
-                answer: redactor?.redact(owned.preview.answer) ?? owned.preview.answer,
-              } : undefined;
-              const digest = owned && preview && dockerLiveTurnDigest(owned, preview);
-              if (confirmTurn !== undefined) {
-                const approvalId = before && digest === before.digest && owned?.turnId === before.turnId &&
-                  await owned.confirm?.(before.approvalId, before.digest) ? before.approvalId : null;
-                const authorized = approvalId && await this.authorizationValidator?.(gitlabUserId, projectId);
-                await assertGeometrySession();
-                socket.send(JSON.stringify({ type: "confirmed-completed-turn", approvalId: authorized && owned?.isCurrent() ? approvalId : null }));
-                return;
-              }
-              dockerSelection = owned?.confirm && digest ? { turnId: owned.turnId, digest,
-                approvalId: before && before.digest === digest ? before.approvalId : randomUUID() } : undefined;
-              socket.send(JSON.stringify({ type: "completed-turn", turnId: selected?.turnId ?? null, ...(preview ? { preview } : {}) }));
-            } catch { /* The attachment lost authority while selecting the turn. */ }
-            finally { selectingTurn = false; }
-          })();
-          return;
-        }
         if (resize && packet?.type === "resize") {
           if (resizing || Object.keys(packet).length !== 4 || !Number.isSafeInteger(packet.sequence) || (packet.sequence as number) <= resizeSequence
               || !Number.isSafeInteger(packet.cols) || (packet.cols as number) < 2 || (packet.cols as number) > 500
@@ -1845,11 +1711,6 @@ export class SessionManager {
     });
     socket.on("close", () => {
       stopKeepalive();
-      if (nativeSelection) {
-        endNative();
-        process.off("close", endNative);
-        process.off("transportError", endNative);
-      }
       if (this.terminalGeometryOwners.get(process) === socket) this.terminalGeometryOwners.delete(process);
       process.off("data", onData);
       process.off("idleWarning", sendIdleWarning);
@@ -1860,7 +1721,6 @@ export class SessionManager {
     // Only opted-in clients receive packets; existing raw CLI/Docker streams are unchanged.
     if (options?.terminalProtocol) socket.send(JSON.stringify({
       type: "ready", ...(resize ? { resize: true } : {}),
-      ...(canConfirmDockerTurn || nativeSelection ? { selectCompletedTurn: true, confirmCompletedTurn: true } : {}),
     }));
     if (scrollback && liveOAuth()) sendOutput(scrollback);
     const warning = process.getIdleWarning?.();

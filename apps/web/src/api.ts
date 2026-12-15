@@ -2823,6 +2823,35 @@ export async function saveReviewViewSettings<Scope extends ReviewViewSettingsSco
   return response.json() as Promise<ReviewViewSettingsOf<Scope>>;
 }
 
+function projectEnvironmentPath(projectId: string) {
+  return `/api/projects/${encodeURIComponent(projectId)}/environment-variables`;
+}
+
+export async function fetchProjectEnvironmentNames(projectId: string): Promise<string[]> {
+  const response = await fetch(projectEnvironmentPath(projectId), { credentials: "same-origin", cache: "no-store", redirect: "error" });
+  if (!response.ok) throw new ApiError(response.status, "无法读取变量名称");
+  const { names } = await response.json() as { names: unknown };
+  if (!Array.isArray(names) || !names.every(name => typeof name === "string" && /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(name))) {
+    throw new ApiError(502, "变量列表不可用");
+  }
+  return names;
+}
+
+export type EnvironmentChange = { action: "delete" } | { action: "create" | "replace"; value: string };
+
+export async function changeProjectEnvironment(projectId: string, name: string, change: EnvironmentChange) {
+  const response = await fetch(projectEnvironmentPath(projectId) + "/" + encodeURIComponent(name), {
+    credentials: "same-origin", redirect: "error",
+    ...(change.action === "delete" ? { method: "DELETE" } : {
+      method: "PUT",
+      headers: { "content-type": "application/json", [change.action === "create" ? "If-None-Match" : "If-Match"]: "*" },
+      body: JSON.stringify({ value: change.value }),
+    }),
+  });
+  // Never reflect an error body from a write-only endpoint.
+  if (response.status !== 204) throw new ApiError(response.status, "未能确认变更");
+}
+
 export interface ProjectPromptSettings {
   prompt: string;
   canEdit: boolean;

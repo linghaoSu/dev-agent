@@ -31,6 +31,7 @@ interface ReviewDispatchDependencies {
   allowViewGeneration?: boolean;
   allowViewExplanation?: boolean;
   allowUpdatedReview?: boolean;
+  projectEnvironmentRevision?: (projectId: number) => Promise<string | undefined>;
   skillStore?: boolean;
   usesPlaywright?: (task: Task) => boolean;
   previewOriginFor?: (task: Task) => string | undefined;
@@ -346,9 +347,13 @@ export class SubstrateReviewDispatcher {
       const project = profileProject ?? issueTarget?.project ?? await this.verifyProject(task, signal);
       const repo = project.path_with_namespace.split("/").map(encodeURIComponent).join("/");
       const repositoryUrl = `${this.deps.gitlabOrigin.replace(/\/$/, "")}/${repo}.git`;
+      const projectEnvironmentRevision = task.agent === "codex" &&
+        (this.requiresInitialReview(task) || this.requiresUpdatedReview(task))
+        ? await this.deps.projectEnvironmentRevision?.(task.project.id) : undefined;
       const promptText = await prompt();
       const skillPackages = await readSkills?.();
       staged = { baseSha: approvedMr ? task.headSha : gitlabBase, targetBranch, targetSha: task.headSha, repositoryUrl, prompt: promptText,
+        ...(projectEnvironmentRevision && { projectEnvironmentRevision }),
         ...(skillPackages ? { skillPackages } : {}),
         ...(rebaseTarget ? { sourceBranch: rebaseTarget.sourceBranch, gitIdentity } : {}),
         ...(direct ? directWriteBinding(task) : approvedMr || approvedIssue ? { approvedPlan: nativeApprovalBinding(task) } : {}),

@@ -939,7 +939,7 @@ describe("operator review rerun API", () => {
     await app.close();
   });
 
-  it("directs a bound Docker question rerun back to a new MR /ask", async () => {
+  it("rejects rerunning a retired Docker terminal turn", async () => {
     const store = new InMemoryStore();
     const queue = createQueue();
     const app = await createEnforceServerApp({
@@ -961,7 +961,7 @@ describe("operator review rerun API", () => {
       const response = await app.inject({ method: "POST", url: `/api/tasks/${source.id}/rerun` });
 
       expect(response.statusCode).toBe(400);
-      expect(response.json()).toEqual({ error: "请在当前 MR 重新发送 /ask" });
+      expect(response.json()).toEqual({ error: "终端选轮问答已停用" });
       expect(queue.enqueue).not.toHaveBeenCalled();
       expect((await store.listTasks()).map(task => task.id)).toEqual([source.id]);
     } finally {
