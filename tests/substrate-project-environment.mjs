@@ -15,6 +15,7 @@ const origin = "https://review.example.test";
 process.env.CI_AGENT_REVIEW_ORIGIN = origin;
 const runId = randomUUID(), actorUid = randomUUID();
 
+const echo = process.argv[2] === "echo";
 const revision = randomUUID();
 const values = { QA_TOKEN: randomBytes(20).toString("hex"), custom_SECRET: randomUUID(), EmptyVar: "", APP_KEY: randomUUID() };
 const input = {
@@ -28,9 +29,15 @@ const script = 'const env=process.env;if(env.CODEX_API_KEY||env.CI_AGENT_CODEX_M
   'require("crypto").createHash("sha256").update(JSON.stringify({' +
   'QA_TOKEN:env.QA_TOKEN,custom_SECRET:env.custom_SECRET,EmptyVar:env.EmptyVar,APP_KEY:env.APP_KEY' +
   '})).digest("hex")!=="' + digest + '")process.exit(2);console.log("SHELL_CONFIRMED")';
-const cert = "/tmp/gateway.pem";
-execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "/tmp/key.pem",
-  "-out", cert, "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1"], { stdio: "ignore" });
+const cert = "/tmp/gateway.pem", ca = "/tmp/ca.pem";
+const openssl = args => execFileSync("openssl", args, { stdio: "ignore" });
+openssl(["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "/tmp/ca.key", "-days", "1",
+  "-out", ca, "-subj", "/CN=QA-CA", "-addext", "basicConstraints=critical,CA:true"]);
+writeFileSync("/tmp/extensions", "subjectAltName=IP:127.0.0.1\nbasicConstraints=CA:false\nextendedKeyUsage=serverAuth\n");
+openssl(["req", "-new", "-newkey", "rsa:2048", "-nodes", "-keyout", "/tmp/key.pem",
+  "-out", "/tmp/request", "-subj", "/CN=localhost"]);
+openssl(["x509", "-req", "-in", "/tmp/request", "-CA", ca, "-CAkey", "/tmp/ca.key", "-CAcreateserial",
+  "-extfile", "/tmp/extensions", "-out", cert, "-days", "1"]);
 function noValues(text) {
   assert(!Object.values(values).some(value => value && text.includes(value)));
 }
@@ -39,7 +46,8 @@ const model = createServer({ cert: readFileSync(cert), key: readFileSync("/tmp/k
   if (req.url !== "/internal/substrate/model/v1/responses") { res.writeHead(404).end(); return; }
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
-  const raw = Buffer.concat(chunks).toString();
+  const bytes = Buffer.concat(chunks);
+  const raw = req.headers["content-encoding"] === "zstd" ? (await import("node:zlib")).zstdDecompressSync(bytes).toString() : bytes.toString();
   noValues(raw);
   const { tools, input } = JSON.parse(raw);
   assert(++calls <= 2);
@@ -58,7 +66,7 @@ const model = createServer({ cert: readFileSync(cert), key: readFileSync("/tmp/k
     confirmed = output.includes("SHELL_CONFIRMED");
     if (!confirmed) console.log("Shell diagnostic", { sandbox: /sandbox|bwrap|namespace/i.test(output), missing: /not found/i.test(output), mismatch: /code 2/i.test(output) });
     item = { type: "message", id: "msg_done", role: "assistant", status: "completed",
-      content: [{ type: "output_text", text: JSON.stringify({ changeSummary: "完成验证", comments: [] }) }] };
+      content: [{ type: "output_text", text: JSON.stringify({ changeSummary: echo ? values.QA_TOKEN : "完成验证", comments: [] }) }] };
   }
   const id = "resp_" + calls;
   res.writeHead(200, { "Content-Type": "text/event-stream" });
@@ -69,6 +77,8 @@ const model = createServer({ cert: readFileSync(cert), key: readFileSync("/tmp/k
   ]) res.write("data: " + JSON.stringify(event) + "\n\n");
   res.end();
 });
+let tlsFailed = false;
+model.on("tlsClientError", () => { tlsFailed = true; });
 model.listen(0, "127.0.0.1");
 await once(model, "listening");
 mkdirSync("/run/ci-agent-checkout", { recursive: true });
@@ -82,6 +92,7 @@ globalThis.fetch = async (url, init) => {
   if (url.startsWith("http://127.0.0.1:8091/")) return network(url, init);
   if (url === origin + "/internal/substrate/run/input") return Response.json(input);
   if (url === runPath + "/manager-key") {
+    assert.equal(JSON.parse(init.body).projectEnvironmentRevision, revision);
     key = createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: JSON.parse(init.body).publicKey }, format: "jwk" });
     return new Response(null, { status: 204 });
   }
@@ -107,12 +118,17 @@ globalThis.fetch = async (url, init) => {
 
 const runner = spawn("/usr/local/bin/ci-agent-runner", [], {
   env: { ...process.env, CI_AGENT_CODEX_MODEL: "gpt-5.4", CODEX_API_KEY: "synthetic",
-    CI_AGENT_CODEX_GATEWAY_ORIGIN: "https://127.0.0.1:" + model.address().port, SSL_CERT_FILE: cert },
+    CI_AGENT_CODEX_GATEWAY_ORIGIN: "https://127.0.0.1:" + model.address().port, CODEX_CA_CERTIFICATE: ca },
   stdio: ["ignore", "ignore", "inherit"],
 });
 const exited = once(runner, "exit");
 try {
+  const diagnostic = setTimeout(() => {
+    console.log("Incomplete synthetic environment", { loaded, calls, tlsFailed, bound: Boolean(key) });
+    process.exit(1);
+  }, 45000);
   await import("/opt/review/manager.mjs");
+  clearTimeout(diagnostic);
   const receipt = readFileSync("/run/ci-agent-output/result.json", "utf8");
   noValues(receipt);
   console.log("Synthetic signed environment", { loaded, calls, confirmed, stage: callback?.stage });
@@ -121,7 +137,8 @@ try {
   assert.equal(loaded, 1);
   assert.equal(calls, 2);
   assert(confirmed);
-  assert.equal(callback?.status, "completed");
+  assert.equal(callback?.status, echo ? "failed" : "completed");
+  if (echo) assert.equal(callback.stage, "review-schema");
 } finally {
   runner.kill("SIGTERM");
   model.close();

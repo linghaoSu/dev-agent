@@ -407,7 +407,7 @@ try {
   const runPath = `${origin}/internal/substrate/runs/${input.runId}`;
   const preview = input.outputKind === "approved-issue-implementation" ? await import("./manager-preview.mjs") : undefined;
   const wantsPreview = preview?.acceptsBrowserPreview(input);
-  const bound = await poll(() => request(`${runPath}/manager-key`, { method: "PUT", body: { publicKey }, signal,
+  const bound = await poll(() => request(`${runPath}/manager-key`, { method: "PUT", body: { publicKey, projectEnvironmentRevision: input.projectEnvironmentRevision }, signal,
     codeOnly: true, pending: [404], ...(wantsPreview && { responseHeader: preview.browserPreviewNonceHeader }) }), signal);
   const issueRecording = input.outputKind === "approved-issue-implementation" && input.supportsBrowserRecording === true;
   const seal = issueRecording && input.browserArtifactsVersion === 1 && input.supportsBrowserSeal === true
@@ -490,12 +490,13 @@ async function publishResult(runPath, key, input, result, cancellation, rebase, 
     } catch { console.error("Optional review activity unavailable"); }
   }
   if (environment) {
-    // Never publish an echoed project value, even if the setting has since rotated.
+    // Match the shared redactor's 12-character boundary on direct echoes, even after rotation.
+    // Short flags and arbitrary transformations cannot safely be inferred from free text.
     const values = Object.values(environment.values).filter(value => typeof value === "string" && value.length >= 12);
     const echoed = part => typeof part === "string" ? values.some(value => part.includes(value))
       : part && typeof part === "object" && Object.values(part).some(echoed);
     if (echoed(result.review) || echoed(result.activity)) {
-      result = { targetSha: input.targetSha, status: "failed" };
+      result = { targetSha: input.targetSha, status: "failed", ...(input.supportsFailureStage === true && { stage: "review-schema" }) };
     }
   }
   await deliverManagerResult(runPath, key, input, result, cancellation);

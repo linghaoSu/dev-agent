@@ -57,7 +57,7 @@ try {
   assert.equal((await put({ ...start, unexpected: true })).status, 400);
   const withEnv = (values, revision = "eeeeeeee-eeee-4eee-beee-eeeeeeeeeeee") => put({ ...start, taskEnvironment: { revision, values } });
   for (const key of ["HOME", "Path", "LD_PRELOAD", "GIT_CONFIG", "http_proxy", "CODEX_HOME", "docker_host",
-    "SSH_AUTH_SOCK", "node_options", "CI_AGENT_PLAYWRIGHT_TOKEN", "ReservedDynamic", "1key", "foo.bar", "*"]) {
+    "SSH_AUTH_SOCK", "node_options", "CI_AGENT_PLAYWRIGHT_TOKEN", "ReservedDynamic", "1key", "foo.bar", "*", "lang", "lc_foo", "term", "node_version", "yarn_version"]) {
     assert.equal((await withEnv({ [key]: "blocked" })).status, 409);
   }
   for (const values of [{}, { a: "x", A: "" }, { a: "\0" }, { a: "中".repeat(1366) },

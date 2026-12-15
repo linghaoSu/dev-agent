@@ -144,10 +144,12 @@ jobs:
       - name: Check signed project variables in a real Codex shell against a local provider
         timeout-minutes: 2
         run: |
-          docker run --rm --network none --pull never --entrypoint node \
-            -v "$RUNNER_TEMP/browser-review:/opt/review:ro" \
-            -v "$PWD/tests/substrate-project-environment.mjs:/tmp/environment.mjs:ro" \
-            dev-agent-codex:browser-contract /tmp/environment.mjs
+          for mode in ordinary echo; do
+            docker run --rm --network none --pull never --entrypoint node \
+              -v "$RUNNER_TEMP/browser-review:/opt/review:ro" \
+              -v "$PWD/tests/substrate-project-environment.mjs:/tmp/environment.mjs:ro" \
+              dev-agent-codex:browser-contract /tmp/environment.mjs "$mode"
+          done
       - name: Verify signed final-answer outcomes from the production Runner and Manager
         timeout-minutes: 4
         run: |
