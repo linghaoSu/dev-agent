@@ -35,7 +35,7 @@ export function PrivateReviewQuestions({ viewId, revision, open, items, onRemove
   const [replyId, setReplyId] = useState<string | null>(null);
   const [refresh, setRefresh] = useState(0);
   const stopped = useRef(new Set<string>());
-  const reply = questions.find(row => row.id === replyId && row.canFollowUp === true);
+  const reply = questions.find(row => row.id === replyId && row.canFollowUp === true && row.status !== "FAILED");
   const active = reply?.status === "PENDING" || reply?.status === "RUNNING";
   const selection = items[0] ?? (replyId || canAskReview || images.length ? revision : null);
   const selectionKey = JSON.stringify([items, replyId]);
@@ -65,6 +65,7 @@ export function PrivateReviewQuestions({ viewId, revision, open, items, onRemove
         setCanAskReview(canAskReview === true);
         // A poll started before a confirmed stop may still report the old running state.
         setQuestions(rows.map(row => stopped.current.has(row.id) ? { ...row, status: "CANCELLED" as const } : row));
+        setReplyId(id => rows.some(row => row.id === id && row.status === "FAILED") ? null : id);
         setLoadError(null);
         retryDelay = 4000;
         if (rows.some(({ status }) => status === "PENDING" || status === "RUNNING") ||
@@ -206,7 +207,7 @@ export function PrivateReviewQuestions({ viewId, revision, open, items, onRemove
                 <strong>Agent 回答</strong>
                 <p>{question.answer}</p>
               </div>}
-              {question.canFollowUp === true && question.id !== replyId && <button type="button" disabled={busy}
+              {question.canFollowUp === true && question.status !== "FAILED" && question.id !== replyId && <button type="button" disabled={busy}
                 className="rv-btn" onClick={() => focusReply(question.id)}>
                 {question.status === "PENDING" || question.status === "RUNNING" ? "引导或停止" : "追问"}
               </button>}

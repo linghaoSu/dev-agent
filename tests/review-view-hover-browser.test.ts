@@ -138,6 +138,8 @@ if (location.pathname === "/reviews/signed-out") {
   submit.click();
   await wait(() => dialog.textContent.includes("Synthetic answer for the old lines."), "private answer not displayed");
   const answerVisible = dialog.open;
+  if (dialog.querySelector('[data-status="FAILED"]')?.closest(".rv-discussion")?.querySelector("button"))
+    throw new Error("failed turn cannot be used as a parent");
   const fullHead = dialog.querySelector(".rv-question-sha").textContent;
   const body = dialog.querySelector(".rv-dialog-body");
   const head = dialog.querySelector(".rv-dialog-head");
@@ -370,7 +372,7 @@ it.skipIf(!chrome)("renders hover, private questions, regeneration and fixed-ver
       const first = submitted[0] && { ...submitted[0], ...(submitted[0].selections as Array<Record<string, unknown>>)[0] };
       const questions = first ? [
         { ...first, id: "private-answer", status: "COMPLETED", answer: "Synthetic answer for the old lines." },
-        { ...first, id: "private-failure", status: "FAILED", question: "旧版本的回退条件是什么？", answer: null },
+        { ...first, id: "private-failure", status: "FAILED", canFollowUp: true, question: "旧版本的回退条件是什么？", answer: null },
         { ...first, id: "long-question", status: "COMPLETED", question: "long-path".repeat(80), answer: "identifier".repeat(400) },
       ] : [];
       res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ questions }));
