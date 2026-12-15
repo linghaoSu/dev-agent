@@ -3,6 +3,7 @@ import {
   BROWSER_ARTIFACT_WIRE_FORMAT_LINES,
   REVIEW_JSON_WIRE_FORMAT_LINES,
 } from "./prompt-contract.ts";
+import { reviewDependencyProbe } from "./review-dependency-probe.ts";
 import { hasIntegrationParams, renderPrefixList } from "./integration-params.ts";
 
 /**
@@ -99,8 +100,11 @@ function requiredReviewBrowserCheck(origin: string): string[] {
   return [
     "This MR matched a visual verification rule. Attempt browser verification of the actual change during this review, even if static review or unit tests are complete. A status probe alone is insufficient.",
     ...(loopback ? [
-      "Check the repository's documented preview entry point, package manager, lockfile and installed dependencies. If needed and available, restore from an authorized local cache using the project's frozen offline install, without lifecycle scripts or lockfile changes. Never fetch missing dependencies from the network or change registry, permissions or network policy.",
-      "Probe " + origin + " for readiness. If needed, start the project's real preview bound only to that exact loopback address and port. Do not expose a public listener, serve the repository root, substitute a mock page or use another origin. Recheck readiness within the task budget and stop only a process you started.",
+      "Check the documented preview entry point. Probe " + origin + " first. If it is down and the project needs pnpm, check the actual checkout from the repository root with this read-only probe:",
+      reviewDependencyProbe,
+      "For modules-present, verify the required local executable before starting the preview. For no-store, no usable review store was found. For store-only, a package index exists but usable dependencies were not restored. A green hover task does not establish either condition.",
+      "The Runner handles a prepared pnpm store before you start, using a temporary writable HOME and --store-dir /run/ci-agent-vue-cache/store for a frozen offline install without lifecycle scripts or lockfile changes. Do not run another install, create a store, or use a default home cache. If required tools are missing, skip commands that depend on them and report the observed blocker. Never fetch missing dependencies from the network or change registry, permissions or network policy.",
+      "If the preview is down and the required tools are available, start the project's real preview bound only to that exact loopback address and port. Do not expose a public listener, serve the repository root, substitute a mock page or use another origin. Recheck readiness within the task budget and stop only a process you started.",
     ] : [
       "Use only the configured preview at " + origin + ". Do not start a server or substitute a mock page or another origin.",
     ]),

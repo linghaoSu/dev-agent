@@ -57,11 +57,15 @@ it("joins the exact hover parent only, keeps the ordinary lane separate, and res
   await expect(prepare(ctx, input)).resolves.toEqual({ status: "prewarmed", preparedRoots: 2 });
   expect(producer).toHaveBeenCalledOnce();
   producer.mockRejectedValueOnce(new Error("unavailable"));
-  await expect(prepare(ctx, input)).resolves.toEqual({ status: "partial", preparedRoots: 2 });
-  expect(ordinary).toHaveBeenCalledTimes(3);
+  await expect(prepare(ctx, input)).resolves.toEqual({ status: "partial", preparedRoots: 2, reviewStoreFailure: "unconfirmed" });
+  producer.mockResolvedValueOnce({ status: "failed", preparedRoots: 0, vueFailure: "head-timeout" });
+  ordinary.mockResolvedValueOnce({ status: "partial", preparedRoots: 1, vueFailure: "base-lockfile" });
+  await expect(prepare(ctx, input)).resolves.toEqual({ status: "partial", preparedRoots: 1,
+    vueFailure: "base-lockfile", reviewStoreFailure: "head-timeout" });
+  expect(ordinary).toHaveBeenCalledTimes(4);
   signal.abort();
   await expect(prepare(ctx, input)).rejects.toThrow();
-  expect(producer).toHaveBeenCalledTimes(2);
+  expect(producer).toHaveBeenCalledTimes(3);
 });
 
 const claim = { runOwner: "review-1", baseSha: "b".repeat(40), startSha: "c".repeat(40) };

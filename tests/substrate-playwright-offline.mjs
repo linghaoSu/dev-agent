@@ -9,7 +9,7 @@ import { chmodSync, chownSync, mkdirSync, readFileSync, rmSync, writeFileSync } 
 import { createServer } from "node:http";
 import { promisify } from "node:util";
 
-export async function prepareStore() {
+export async function prepareStore(probe) {
   const workspace = "/workspace";
   const cache = "/run/ci-agent-vue-cache/store";
   const pack = "/tmp/package";
@@ -19,6 +19,12 @@ export async function prepareStore() {
   }
   chownSync("/run/ci-agent-vue-cache", 1000, 1000);
   const asUser = { uid: 1000, gid: 1000, cwd: workspace, env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: "/home/node", CI: "1" } };
+  const check = async expected => {
+    if (!probe) return;
+    const { stdout } = await promisify(execFile)("/bin/sh", ["-ec", probe], asUser);
+    assert.equal(stdout.trim(), expected);
+  };
+  await check("no-store");
   const pkg = { name: "fixture-preview", version: "1.0.0", main: "index.js" };
   writeFileSync(pack + "/package.json", JSON.stringify(pkg));
   writeFileSync(pack + "/index.js", 'module.exports = "offline-installed";');
@@ -47,6 +53,7 @@ export async function prepareStore() {
     await once(server, "close");
   }
   for (const path of [workspace + "/node_modules", pack, "/tmp/preview.tgz"]) rmSync(path, { recursive: true });
+  await check("store-only");
   writeFileSync(workspace + "/.pnpmfile.cjs", 'require("node:fs").writeFileSync("/tmp/forbidden-hook", "bad");');
   writeFileSync(workspace + "/preview.cjs", `
     const text = require("fixture-preview");

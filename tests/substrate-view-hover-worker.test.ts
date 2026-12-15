@@ -205,6 +205,13 @@ it("warm-prepares both languages under the same mixed task without requesting a 
   vue.mockResolvedValueOnce({ status: "partial", preparedRoots: 1, vueFailure: "base-lockfile" });
   expect(await handler.run(ctx, ports)).toEqual({ status: "COMPLETED",
     log: "包代理预热未全部完成（3 处），Vue 缓存未发布（base-lockfile）" });
+  const warm = vi.fn();
+  const reporting = reviewViewHoverLaneHandler({ store, config, hoverDiffs: undefined,
+    nativeViewHover: { ...lane, language: "mixed", runPrewarm: warm } });
+  warm.mockResolvedValueOnce({ status: "partial", preparedRoots: 3, reviewStoreFailure: "head-timeout" });
+  expect(await reporting.run(ctx, ports)).toMatchObject({ log: "包代理预热未全部完成（3 处），浏览器评审依赖缓存未发布（head-timeout）" });
+  warm.mockResolvedValueOnce({ status: "partial", preparedRoots: 3, reviewStoreFailure: "unconfirmed" });
+  expect(await reporting.run(ctx, ports)).toMatchObject({ log: "包代理预热未全部完成（3 处），未确认浏览器评审依赖缓存已发布" });
   expect(lane.run).not.toHaveBeenCalled();
   expect(ctx.snapshotWorkspace).not.toHaveBeenCalled();
 });

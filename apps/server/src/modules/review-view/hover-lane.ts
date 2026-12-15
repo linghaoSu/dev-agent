@@ -131,8 +131,10 @@ export function reviewViewHoverLaneHandler(deps: ReviewViewHoverLaneDeps): LaneT
         const log = result.cachePublished && result.status === "prewarmed" ? `${label} 依赖缓存已保存（${result.preparedRoots} 处）`
           : result.status === "prewarmed" ? `包代理预热完成（${result.preparedRoots} 处）`
             : `包代理预热未全部完成（${result.preparedRoots} 处）`;
-        return { status: "COMPLETED", log: result.vueFailure
-          ? log + "，Vue 缓存未发布（" + result.vueFailure + "）" : log };
+        const hoverFailure = result.vueFailure ? "，Vue 缓存未发布（" + result.vueFailure + "）" : "";
+        const reviewFailure = result.reviewStoreFailure === "unconfirmed" ? "，未确认浏览器评审依赖缓存已发布"
+          : result.reviewStoreFailure ? "，浏览器评审依赖缓存未发布（" + result.reviewStoreFailure + "）" : "";
+        return { status: "COMPLETED", log: log + hoverFailure + reviewFailure };
       }
       const prewarmSnapshot = await ctx.snapshotWorkspace({ shas: [prewarmPayload.baseSha, prewarmPayload.startSha], readOnly: false });
       const limits = reviewViewConfig(config);

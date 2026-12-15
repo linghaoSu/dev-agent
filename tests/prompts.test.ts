@@ -203,7 +203,8 @@ describe("buildPrompt", () => {
       const matched = prompt(trigger, "enabled");
       expect(matched).not.toContain("is optional unless");
       for (const text of ["A status probe alone is insufficient", "frozen offline install", "without lifecycle scripts",
-        "Probe " + local, "exact loopback address and port", "substitute a mock page", "ci-agent-playwright open",
+        "Probe " + local, "modules-present", "store-only", "no-store", "Do not run another install",
+        "temporary writable HOME", "--store-dir /run/ci-agent-vue-cache/store", "exact loopback address and port", "substitute a mock page", "ci-agent-playwright open",
         "safe, non-destructive interaction", "capture a screenshot", "ci-agent-playwright end", "precise blocker"]) {
         expect(matched).toContain(text);
       }
