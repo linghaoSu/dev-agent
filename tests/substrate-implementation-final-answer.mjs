@@ -53,11 +53,16 @@ const input = {
   supportsFailureStage: true, ...(mode !== "legacy" && { supportsFinalAnswerFailure: true }),
   ...(!["legacy", "declined-old-server"].includes(mode) && { finalAnswerDeclineReasonVersion: 1 }),
 };
-if (process.argv[3] === "approved-mr") {
+const route = process.argv[3];
+if (route) {
+  assert(["approved-mr", "direct-mr"].includes(route));
   delete input.issueIid;
-  delete input.finalAnswerDeclineReasonVersion;
-  input.outputKind = "approved-mr-implementation";
+  input.outputKind = route + "-implementation";
   input.sourceBranch = "topic";
+  if (route === "direct-mr") {
+    delete input.approvedPlan;
+    delete input.finalAnswerDeclineReasonVersion;
+  }
 }
 mkdirSync("/run/ci-agent-checkout", { recursive: true });
 mkdirSync("/run/ci-agent-manager", { recursive: true });
@@ -109,7 +114,7 @@ try {
         ...(fixture.diagnostic && { declineReason: fixture.diagnostic }) },
     });
   }
-  console.log("Verified Manager final-answer result:", mode);
+  console.log("Verified Manager final-answer result:", mode, input.outputKind);
 } finally {
   runner.kill("SIGTERM");
   await exited;

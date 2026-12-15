@@ -177,18 +177,22 @@ jobs:
               -v "$PWD/tests/substrate-implementation-final-answer.mjs:/tmp/final-answer.mjs:ro" \
               dev-agent-codex:browser-contract /tmp/final-answer.mjs "$mode"
           done
-      - name: Check approved MR Manager with the pinned legacy Codex Runner, without publication
+      - name: Check approved and direct MR Manager with the pinned legacy Codex Runner, without publication
         timeout-minutes: 4
         run: |
           set -euo pipefail
           runner=ghcr.io/linghaosu/dev-agent-substrate-codex@sha256:ce04eb20ea34471de1bc6e509bc6fd779514d689eca3d02d72fe31a72f50e6ac
           docker pull --platform linux/amd64 "$runner"
           test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$runner")" = ef665816e97114799902b25f400d94f030316078
-          for mode in accepted declined format missing unreadable; do
-            docker run --rm --network none --pull never --entrypoint node \
-              -v "$RUNNER_TEMP/browser-review:/opt/review:ro" \
-              -v "$PWD/tests/substrate-implementation-final-answer.mjs:/tmp/final-answer.mjs:ro" \
-              "$runner" /tmp/final-answer.mjs "$mode" approved-mr
+          for route in approved-mr direct-mr; do
+            modes=(accepted declined format missing unreadable)
+            if [[ "$route" == approved-mr ]]; then modes+=(declined-check-failed declined-check-unavailable declined-old-server); fi
+            for mode in "${modes[@]}"; do
+              docker run --rm --network none --pull never --entrypoint node \
+                -v "$RUNNER_TEMP/browser-review:/opt/review:ro" \
+                -v "$PWD/tests/substrate-implementation-final-answer.mjs:/tmp/final-answer.mjs:ro" \
+                "$runner" /tmp/final-answer.mjs "$mode" "$route"
+            done
           done
       - name: Verify the protected preview sampler on real loopback Chromium
         timeout-minutes: 4
