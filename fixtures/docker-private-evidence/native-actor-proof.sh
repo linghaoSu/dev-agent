@@ -2,7 +2,13 @@
 set -euo pipefail
 
 tag=private-evidence-substrate:ci
-docker build --target substrate-codex -f docker/substrate-codex-runner.Dockerfile -t "$tag" .
+if [[ $# == 1 ]]; then
+  [[ "$1" =~ ^ghcr.io/linghaosu/dev-agent-substrate-codex@sha256:[a-f0-9]{64}$ ]]
+  tag=$1
+else
+  [[ $# == 0 ]]
+  docker build --target substrate-codex -f docker/substrate-codex-runner.Dockerfile -t "$tag" .
+fi
 test "$(docker image inspect --format '{{ index .Config.Labels "io.dev-agent.substrate.private-question" }}' "$tag")" = v1
 test "$(docker image inspect --format '{{ json .Config.Entrypoint }}' "$tag")" = '["/usr/local/bin/ci-agent-runner"]'
 

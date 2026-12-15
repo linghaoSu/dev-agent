@@ -7,13 +7,26 @@ import { createHash, createPublicKey, randomUUID, verify } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 
+const harvest = process.argv[2] === "harvest";
+const profile = harvest || process.argv[2] === "notice";
+const reference = "/run/ci-agent-project-reference";
+const files = "/run/ci-agent-project-input";
+const envelope = harvest ? { version: 1, project: { id: 7, path: "team/repo" }, window: { mergeRequests: [] } }
+  : { mergeRequest: { iid: 42 }, changes: [] };
+const draft = harvest ? { candidates: [] } : { items: [] };
+if (profile) {
+  mkdirSync(reference);
+  mkdirSync(files);
+  process.env.CI_AGENT_CODEX_PROJECT_REFERENCE = "1";
+}
 const shell = process.argv[2] === "shell";
 const dir = shell ? process.cwd() : "/tmp";
 if (shell) mkdirSync("answer");
-const git = (...args) => execFileSync("git", args, { cwd: shell ? dir : "/workspace", ...(!shell && { uid: 1000, gid: 1000 }), encoding: "utf8" }).trim();
+const git = (...args) => execFileSync("git", args, { cwd: profile ? reference : shell ? dir : "/workspace", ...(!shell && !profile && { uid: 1000, gid: 1000 }), encoding: "utf8" }).trim();
 git("init", "-q");
 git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "--allow-empty", "-qm", "base");
 const targetSha = git("rev-parse", "HEAD");
+if (profile) execFileSync("chmod", ["-R", "a-w", reference]);
 const origin = "https://review.example.test";
 process.env.CI_AGENT_REVIEW_ORIGIN = origin;
 const runId = randomUUID(), actorUid = randomUUID();
@@ -23,7 +36,7 @@ let releaseModel;
 const progressReceived = new Promise(resolve => { releaseModel = resolve; });
 let attempts = 0;
 const echo = process.argv[2] === "echo";
-const revision = randomUUID();
+const revision = profile ? undefined : randomUUID();
 const values = { QA_TOKEN: randomBytes(20).toString("hex"), custom_SECRET: randomUUID(), EmptyVar: "", APP_KEY: randomUUID() };
 const input = {
   runId, actorUid, targetSha, baseSha: targetSha, targetBranch: "main",
@@ -31,6 +44,13 @@ const input = {
   repositoryUrl: "https://git.example.test/team/repo.git",
   projectEnvironmentRevision: revision, supportsFailureStage: true, supportsReviewActivity: true, supportsLiveReviewActivity: live,
 };
+if (profile) {
+  input.workspaceKind = "project-reference";
+  const binding = { projectId: 7, projectPath: "team/repo", inputJson: JSON.stringify(envelope) };
+  if (harvest) input.profileHarvest = binding;
+  else input.changeNotice = { ...binding, mergeRequestIid: 42 };
+  input.prompt = "Read " + files + (harvest ? "/harvest-input.json" : "/change-notice.json");
+}
 const digest = createHash("sha256").update(JSON.stringify(values)).digest("hex");
 const script = 'const env=process.env;if(env.CODEX_API_KEY||env.CI_AGENT_CODEX_MODEL||' +
   'require("crypto").createHash("sha256").update(JSON.stringify({' +
@@ -57,6 +77,7 @@ const model = createServer({ cert: readFileSync(cert), key: readFileSync(dir + "
   const raw = req.headers["content-encoding"] === "zstd" ? (await import("node:zlib")).zstdDecompressSync(bytes).toString() : bytes.toString();
   noValues(raw);
   const { tools, input } = JSON.parse(raw);
+  if (profile) assert(raw.includes(process.argv[2] === "harvest" ? "/harvest-input.json" : "/change-notice.json"));
   assert(++calls <= 2);
   let item;
   if ((shell || live) && calls === 1) {
@@ -76,7 +97,7 @@ const model = createServer({ cert: readFileSync(cert), key: readFileSync(dir + "
       if (!confirmed) console.log("Shell diagnostic", { sandbox: /sandbox|bwrap|namespace/i.test(output), missing: /not found/i.test(output), mismatch: /code 2/i.test(output) });
     }
     item = { type: "message", id: "msg_done", role: "assistant", status: "completed",
-      content: [{ type: "output_text", text: JSON.stringify({ changeSummary: echo ? values.QA_TOKEN : "完成验证", comments: [] }) }] };
+      content: [{ type: "output_text", text: JSON.stringify(profile ? draft : { changeSummary: echo ? values.QA_TOKEN : "完成验证", comments: [] }) }] };
   }
   const id = "resp_" + calls;
   res.writeHead(200, { "Content-Type": "text/event-stream" });
@@ -117,6 +138,14 @@ if (shell) {
     if (url.startsWith("http://127.0.0.1:8091/")) {
       if (init.method === "PUT") {
         const start = JSON.parse(init.body);
+        if (profile) {
+          assert.equal(start.prompt, input.prompt);
+          assert.equal(start.taskEnvironment, undefined);
+          const path = input.prompt.slice("Read ".length);
+          const read = execFileSync("cat", [path], { uid: 1000, gid: 1000 });
+          assert.deepEqual(JSON.parse(read), { ...envelope, projectReference: { path: reference, headSha: targetSha } });
+          return network(url, init);
+        }
         assert(start.prompt.includes("$QA_TOKEN"));
         noValues(start.prompt);
         assert(JSON.stringify(start.taskEnvironment) === JSON.stringify({ revision, values }));
@@ -182,14 +211,19 @@ if (shell) {
     assert.equal(process.exitCode ?? 0, 0);
     assert.equal(JSON.parse(receipt).projectEnvironmentRevision, revision);
     assert.equal(discoveries, 2);
-    assert.equal(loaded, 1);
+    assert.equal(loaded, profile ? 0 : 1);
     assert.equal(calls, live ? 2 : 1);
     if (live) {
       assert(attempts >= 2);
       assert.equal(callback.activity.steps.length, 1);
       assert(callback.activity.steps[0].command.includes("git status --short"));
     }
-    assert.equal(callback?.status, echo ? "failed" : "completed");
+    if (profile) {
+      assert.equal(callback.targetSha, targetSha);
+      assert.equal(callback.status, harvest ? "profile-harvest" : "profile-draft");
+      assert.deepEqual(JSON.parse(callback.draft), draft);
+      assert.equal(JSON.parse(receipt).exitCode, 0);
+    } else assert.equal(callback?.status, echo ? "failed" : "completed");
     if (echo) assert.equal(callback.stage, "review-schema");
   } finally {
     runner.kill("SIGTERM");
