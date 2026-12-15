@@ -627,6 +627,7 @@ export interface GitLabDiscussionContext {
 }
 
 export interface MergeRequestContextSnapshot extends GitLabContextSnapshotBase {
+  pagesTruncated?: boolean;
   selector: "mr-review" | "mr-status-note" | "mr-auto-fix";
   mergeRequest: {
     iid: number;
