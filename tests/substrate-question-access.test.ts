@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { responseStream } from "./helpers/codex-responses-fixture.mjs";
 import type { Task } from "../packages/shared/src/types.ts";
+import { parseReviewQuestionImages } from "../apps/server/src/review-question-images.ts";
 import { createSubstrateQuestionAccess } from "../apps/server/src/modules/review-view/substrate-question-access.ts";
 
 const dirs: string[] = [];
@@ -106,6 +107,31 @@ describe("private Substrate evidence-only Responses authority", () => {
       expect(body).toEqual(f.payload);
       expect(f.getAuthorization).not.toHaveBeenCalled();
     }
+  });
+
+  it.each(["oauth", "apikey"] as const)("binds private images to a single %s model request", async method => {
+    const f = await fixture(method);
+    const data = Buffer.from("89504e470d0a1a0a8800", "hex").toString("base64");
+    const images = parseReviewQuestionImages([{ mimeType: "image/png", data }])!;
+    const binding = { ...f.binding, images, inputSha256: null as string | null };
+    const input = (await f.resolver.prompt(binding, f.current, f.controller.signal))!;
+    expect(input.prompt).toContain(images[0]!.sha256);
+    expect(input.prompt).not.toContain(data);
+    expect(input.inputSha256).not.toBe(f.input.inputSha256);
+    binding.inputSha256 = input.inputSha256;
+    const body = { ...f.payload, input: input.prompt };
+    const send = (bound: typeof binding) =>
+      f.resolver.responses(bound, body, f.current, f.consume, f.controller.signal);
+    expect(await send({ ...binding, images: [] })).toBeUndefined();
+    expect(f.consume).not.toHaveBeenCalled();
+    expect(await send(binding)).toBeDefined();
+    expect(f.consume).toHaveBeenCalledOnce();
+    const payload = JSON.parse(String(f.fetch.mock.calls[0]![1]!.body));
+    expect(payload.input).toEqual([{ type: "message", role: "user", content: [
+      { type: "input_text", text: input.prompt },
+      { type: "input_image", image_url: "data:image/png;base64," + data },
+    ] }]);
+    expect(payload.store).toBe(false);
   });
 
   it.each(["oauth", "apikey"] as const)("rejects %s changes, previous turns, tools and additional input before grant consumption", async method => {

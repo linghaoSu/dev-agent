@@ -3,6 +3,7 @@ import { Prisma, type PrismaClient } from "@prisma/client";
 
 import type { ReviewViewAskSelection } from "../../ports/review-view-question.ts";
 import { isManagerPublicKey } from "../../runtime/substrate/review-manager-proof.ts";
+import { readReviewQuestionImages, type ReviewQuestionImage } from "../../review-question-images.ts";
 import { privateHistory } from "./substrate-question-history.ts";
 import { privateQuestionProducer, questionSql } from "./question-task-postgres.ts";
 
@@ -22,6 +23,7 @@ export interface SubstrateQuestionBinding {
   deadline: string;
   question: string;
   history?: string;
+  images?: ReviewQuestionImage[];
   projectPromptSnapshot: string | null;
   publicKey: string | null;
   inputSha256: string | null;
@@ -39,7 +41,7 @@ const credential = Prisma.sql`c.id = t."payloadJson"#>>'{providerResolved,creden
     OR (c.method = 'apikey' AND t."payloadJson" @> '{"providerResolved":{"actual":"custom","gateway":"codex-apikey","nativeMethod":"apiKey"}}'::jsonb))`;
 
 /** Only the private row ever receives the prompt, execution fence or answer. */
-export function postgresSubstrateQuestions(db: Db, project: { id: number; pathWithNamespace: string }) {
+export function postgresSubstrateQuestions(db: Db, project: { id: number; pathWithNamespace: string }, imageKey?: Buffer) {
   const pinned = Prisma.sql`t."privateReviewQuestion" AND t.trigger = 'SESSION_ASK' AND t.agent = 'codex'
     AND t."projectId" = ${project.id} AND t."projectPath" = ${project.pathWithNamespace}
     AND t."payloadJson"->'runnerSubstratePrivateQuestion' = 'true'::jsonb
@@ -47,10 +49,10 @@ export function postgresSubstrateQuestions(db: Db, project: { id: number; pathWi
     AND t."runnerExecutionJson" IS NULL`;
 
   async function lookup(client: Pick<Db, "$queryRaw">, actor: Actor, runId?: string, lock = false) {
-    const rows = await client.$queryRaw<(Omit<SubstrateQuestionBinding, "actor" | "deadline"> & { deadline: Date })[]>(Prisma.sql`
+    const rows = await client.$queryRaw<(Omit<SubstrateQuestionBinding, "actor" | "deadline" | "images"> & { deadline: Date; encrypted: unknown })[]>(Prisma.sql`
       SELECT t.id AS "taskId", q.id AS "questionId", r."runId", t."runOwner", q."gitlabUserId", q.selection,
         c.id AS "credentialId", c.method::text AS method, t."payloadJson"#>>'{providerResolved,model}' AS model,
-        LEAST(t."runClaimUntil", q."expiresAt") AS deadline, q.question, q."projectPromptSnapshot",
+        LEAST(t."runClaimUntil", q."expiresAt") AS deadline, q.question, q."projectPromptSnapshot", q.images AS encrypted,
         q."stagedExecution"->>'publicKey' AS "publicKey", q."stagedExecution"->>'inputSha256' AS "inputSha256",
         coalesce(q."stagedExecution"->'consumed' = 'true'::jsonb, false) AS consumed,
         (q."stagedExecution"->>'status' IS NOT NULL) AS staged
@@ -68,8 +70,13 @@ export function postgresSubstrateQuestions(db: Db, project: { id: number; pathWi
         ${runId === undefined ? Prisma.empty : Prisma.sql`AND r."runId" = ${runId}`}
         ${lock ? Prisma.sql`FOR UPDATE OF t,q FOR SHARE OF r,v,c,l` : Prisma.empty}`);
     if (rows.length !== 1) return;
-    const row = rows[0]!;
-    const binding = { ...row, actor, deadline: row.deadline.toISOString() };
+    const { encrypted, ...row } = rows[0]!;
+    const images = readReviewQuestionImages(encrypted, imageKey, {
+      questionId: row.questionId, viewId: row.selection.viewId, gitlabUserId: row.gitlabUserId,
+    });
+    const hashes = "imageHashes" in row.selection ? row.selection.imageHashes : [];
+    if (!images || !isDeepStrictEqual(hashes, images.map(image => image.sha256))) return;
+    const binding = { ...row, actor, deadline: row.deadline.toISOString(), ...(images.length ? { images } : {}) };
     if (!("replyToQuestionId" in row.selection)) return binding;
     const parent = row.selection.replyToQuestionId;
     if (typeof parent !== "string" || !parent) return;
@@ -105,7 +112,7 @@ export function postgresSubstrateQuestions(db: Db, project: { id: number; pathWi
         WHERE q.status = 'PENDING' ${mode === "settle" ? Prisma.sql`AND q."stagedExecution"->>'status' IS NOT NULL` : Prisma.empty}
         FOR UPDATE OF q
       ), done AS (
-        UPDATE "ReviewViewQuestion" q SET status = o.status, "stagedExecution" = NULL, "stagedAnswer" = NULL,
+        UPDATE "ReviewViewQuestion" q SET status = o.status, images = NULL, "stagedExecution" = NULL, "stagedAnswer" = NULL,
           answer = CASE WHEN o.status = 'COMPLETED' THEN q."stagedAnswer" ELSE NULL END
         FROM outcome o WHERE o.id = q.id RETURNING q."taskId", q.status
       )
@@ -153,7 +160,7 @@ export function postgresSubstrateQuestions(db: Db, project: { id: number; pathWi
               WHERE ${current} AND ${credential})
           RETURNING t.id
         )
-        UPDATE "ReviewViewQuestion" q SET status = 'FAILED' FROM stopped
+        UPDATE "ReviewViewQuestion" q SET status = 'FAILED', images = NULL FROM stopped
         WHERE q."taskId" = stopped.id AND q.status = 'PENDING'`)) === 1;
     },
     read: (actor: Actor, runId?: string) => lookup(db, actor, runId),
