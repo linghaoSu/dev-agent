@@ -48,3 +48,10 @@ The pack template runs the checkout image with `--checkout-pack-v1`. Its only ou
 `sessionPackLease` is a server-only database check. It does not enable sessions, register an endpoint or grant repository access. A Session has its own opening ID, Actor UID and pinned template. It may refer only to a completed ordinary native review in the admitted project at the current open MR generation and head. It never reuses a running review's lease.
 
 Before connecting a transport, verify the Session audience, derive the project and template from the admitted configuration and recheck the owner's current GitLab access, repository identity and exact MR refs. Repeat these checks and compare the lease before serving bytes. The checkout projection excludes prompts, credentials and the original review response.
+
+The separate Session delivery handler accepts only a Session-audience JWT on
+`GET /internal/substrate/session/checkout.pack`. It derives the source from
+the lease and revalidates the opening, current Developer access, repository
+and both MR refs before export and again before writing bytes. The existing
+review route still requires a running task. Registration requires an explicit
+deployment admission. No repository URL or credential is passed in this GET.

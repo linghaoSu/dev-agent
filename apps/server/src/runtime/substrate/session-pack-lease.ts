@@ -1,13 +1,13 @@
 import { Prisma, type PrismaClient } from "@prisma/client";
 import type { SubstrateActorIdentity } from "./review-receipt.ts";
 
-interface SessionPackRoute {
+export interface SessionPackRoute {
   project: { id: number; pathWithNamespace: string };
   templateVersion: string;
   gitlabOrigin: string;
 }
 
-interface SessionPackLease {
+export interface SessionPackLease {
   taskId: string;
   sessionId: string;
   gitlabUserId: number;
