@@ -10,6 +10,7 @@ on:
       - 'docker/substrate-codex-runner/**'
       - 'tests/substrate-playwright-runner-start.mjs'
       - 'tests/substrate-implementation-final-answer.mjs'
+      - 'tests/substrate-project-environment.mjs'
       - 'docker/substrate-review-manager.Dockerfile'
       - 'docker/substrate-review/manager.mjs'
       - 'docker/substrate-review/actor-io.mjs'
@@ -140,6 +141,13 @@ jobs:
               -v "$PWD/tests/substrate-playwright-runner-start.mjs:/tmp/start.mjs:ro" \
               dev-agent-codex:browser-contract /tmp/start.mjs "$mode"
           done
+      - name: Check signed project variables in a real Codex shell against a local provider
+        timeout-minutes: 2
+        run: |
+          docker run --rm --network none --pull never --entrypoint node \
+            -v "$RUNNER_TEMP/browser-review:/opt/review:ro" \
+            -v "$PWD/tests/substrate-project-environment.mjs:/tmp/environment.mjs:ro" \
+            dev-agent-codex:browser-contract /tmp/environment.mjs
       - name: Verify signed final-answer outcomes from the production Runner and Manager
         timeout-minutes: 4
         run: |

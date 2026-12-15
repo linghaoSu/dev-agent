@@ -3,7 +3,7 @@ import { chmod, link, lstat, mkdir, open, unlink, writeFile } from "node:fs/prom
 import { constants } from "node:fs";
 import { dirname } from "node:path";
 import { finalReviewJson, parseReviewPayload } from "./review-payload.ts";
-import { deliverBrowserArtifacts, deliverManagerResult } from "./manager-result.mjs";
+import { deliverBrowserArtifacts, deliverManagerResult, signManagerBody } from "./manager-result.mjs";
 import { prepareProjectNotice } from "./profile-input.mjs";
 import { actorOrigin, checkoutReceipt, runnerFailureStage, validViewRound, discoverReview, poll, readSmall, request } from "./actor-io.mjs";
 
@@ -94,6 +94,7 @@ function implementationInput(input) {
 
 function validateReceipt(receipt, input, digest) {
   if (receipt.runId !== input.runId || receipt.targetSha !== input.targetSha || receipt.promptDigest !== digest
+    || receipt.projectEnvironmentRevision !== input.projectEnvironmentRevision
     || (receipt.implementation === true) !== implementationInput(input)) {
     throw new Error("Runner receipt does not match review input");
   }
@@ -221,7 +222,7 @@ async function provideViewRound(input) {
 
 // Each Manager handles exactly one run. Only fixed labels may leave the Actor.
 let stage = "checkout";
-async function runReview(input, token, browserHandoff, execution = signal) {
+async function runReview(input, token, browserHandoff, execution = signal, resolveEnvironment) {
   await waitForCheckout(input, execution);
   stage = "runner-start";
   if (input.workspaceKind === "project-reference") await prepareProjectNotice(input);
@@ -237,7 +238,12 @@ async function runReview(input, token, browserHandoff, execution = signal) {
   }
   const runUrl = `${runnerUrl}/runs/${runId}`;
   const digest = createHash("sha256").update(prompt).digest("hex");
-  const body = { targetSha, prompt, ...(implementationInput(input) ? { implementation: true } : {}) };
+  let taskEnvironment;
+  if (input.projectEnvironmentRevision !== undefined) {
+    if (input.workspaceKind || input.outputKind || !resolveEnvironment) throw new Error("Unsupported task environment");
+    taskEnvironment = await resolveEnvironment();
+  }
+  const body = { targetSha, prompt, ...(taskEnvironment && { taskEnvironment }), ...(implementationInput(input) ? { implementation: true } : {}) };
   if (Buffer.byteLength(JSON.stringify(body)) > 1024 * 1024) throw new Error("Review input exceeds Runner request limit");
   const start = { method: "PUT", body, token, codeOnly: true };
   const status = await poll(() => request(runUrl, { ...start, signal: execution, allowedStatus: browserPending }), execution);
@@ -409,6 +415,18 @@ try {
   const execution = seal ? AbortSignal.any([signal, seal.requested]) : signal;
   const stopPreview = wantsPreview && bound.status === 204
     ? preview.startBrowserPreviewHandoff(runPath, key, input, bound.value, execution) : undefined;
+  let environment;
+  async function resolveEnvironment() {
+    const revision = input.projectEnvironmentRevision;
+    const body = JSON.stringify({ targetSha: input.targetSha, revision });
+    const response = await request(runPath + "/task-env", {
+      method: "POST", body, signature: signManagerBody(key, input, "task-env", body), signal: execution, maxJsonBytes: 128 * 1024,
+    });
+    if (!response || response.revision !== revision || !response.values || typeof response.values !== "object" ||
+      Array.isArray(response.values) || !Object.keys(response.values).length) throw new Error("Project environment unavailable");
+    environment = { revision, values: response.values };
+    return environment;
+  }
   let result;
   try {
     if (rebase) {
@@ -428,7 +446,7 @@ try {
             if (!issueRecording || execution.aborted) throw error;
             console.error("Approved Issue browser artifacts could not be saved");
           }
-        } : undefined, execution);
+        } : undefined, execution, resolveEnvironment);
     }
   }
   catch (error) {
@@ -447,11 +465,11 @@ try {
     await previewDone;
   }
   if (!seal?.requested.aborted) {
-    await publishResult(runPath, key, input, result, controller.signal, rebase, rebaseRole);
+    await publishResult(runPath, key, input, result, controller.signal, rebase, rebaseRole, environment);
   }
 } catch { console.error("Review manager failed"); process.exitCode = 1; }
 
-async function publishResult(runPath, key, input, result, cancellation, rebase, rebaseRole) {
+async function publishResult(runPath, key, input, result, cancellation, rebase, rebaseRole, environment) {
   if (result.status === "failed") {
     if (rebase) stage = "candidate";
     if ((stage === "process" || stage === "final-answer") && await failedModelTurn()) stage = "model";
@@ -470,6 +488,15 @@ async function publishResult(runPath, key, input, result, cancellation, rebase, 
       const { withReviewActivity } = await import("./review-activity.mjs");
       result = await withReviewActivity(result, output);
     } catch { console.error("Optional review activity unavailable"); }
+  }
+  if (environment) {
+    // Never publish an echoed project value, even if the setting has since rotated.
+    const values = Object.values(environment.values).filter(value => typeof value === "string" && value.length >= 12);
+    const echoed = part => typeof part === "string" ? values.some(value => part.includes(value))
+      : part && typeof part === "object" && Object.values(part).some(echoed);
+    if (echoed(result.review) || echoed(result.activity)) {
+      result = { targetSha: input.targetSha, status: "failed" };
+    }
   }
   await deliverManagerResult(runPath, key, input, result, cancellation);
 }

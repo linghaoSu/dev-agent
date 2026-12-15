@@ -31,21 +31,23 @@ const (
 )
 
 type StartRequest struct {
-	Prompt         string `json:"prompt"`
-	TargetSHA      string `json:"targetSha"`
-	Implementation bool   `json:"implementation,omitempty"`
+	TaskEnvironment *TaskEnvironment `json:"taskEnvironment,omitempty"`
+	Prompt          string           `json:"prompt"`
+	TargetSHA       string           `json:"targetSha"`
+	Implementation  bool             `json:"implementation,omitempty"`
 }
 
 type Receipt struct {
-	RunID          string        `json:"runId"`
-	TargetSHA      string        `json:"targetSha"`
-	PromptDigest   string        `json:"promptDigest"`
-	State          string        `json:"state"`
-	ExitCode       *int          `json:"exitCode,omitempty"`
-	Signal         string        `json:"signal,omitempty"`
-	Error          string        `json:"error,omitempty"`
-	Implementation bool          `json:"implementation,omitempty"`
-	Candidate      *GitCandidate `json:"candidate,omitempty"`
+	ProjectEnvironmentRevision string        `json:"projectEnvironmentRevision,omitempty"`
+	RunID                      string        `json:"runId"`
+	TargetSHA                  string        `json:"targetSha"`
+	PromptDigest               string        `json:"promptDigest"`
+	State                      string        `json:"state"`
+	ExitCode                   *int          `json:"exitCode,omitempty"`
+	Signal                     string        `json:"signal,omitempty"`
+	Error                      string        `json:"error,omitempty"`
+	Implementation             bool          `json:"implementation,omitempty"`
+	Candidate                  *GitCandidate `json:"candidate,omitempty"`
 }
 
 type Runner struct {
@@ -177,7 +179,7 @@ func (r *Runner) agentCommand() *exec.Cmd {
 func (r *Runner) start(id string, input StartRequest) StartStatus {
 	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(input.Prompt)))
 	if r.current != nil {
-		if r.current.RunID == id && r.current.TargetSHA == input.TargetSHA && r.current.PromptDigest == hash && r.current.Implementation == input.Implementation {
+		if r.current.ProjectEnvironmentRevision == input.TaskEnvironment.revision() && r.current.RunID == id && r.current.TargetSHA == input.TargetSHA && r.current.PromptDigest == hash && r.current.Implementation == input.Implementation {
 			return AlreadyStarted
 		}
 		return Conflict
@@ -189,6 +191,12 @@ func (r *Runner) start(id string, input StartRequest) StartStatus {
 	}
 	if !r.verifyHead(ctx, input.TargetSHA) {
 		return InvalidHead
+	}
+	cmd := r.agentCommand()
+	if env := input.TaskEnvironment; env != nil {
+		if input.Implementation || r.reference != "" || r.claude != nil || !env.apply(cmd) {
+			return Conflict
+		}
 	}
 	if r.browserEnabled && !browserReady() {
 		return BrowserPending
@@ -202,14 +210,13 @@ func (r *Runner) start(id string, input StartRequest) StartStatus {
 		stdout.Close()
 		return StartFailed
 	}
-	r.current = &Receipt{RunID: id, TargetSHA: input.TargetSHA, PromptDigest: hash, State: "running", Implementation: input.Implementation}
+	r.current = &Receipt{ProjectEnvironmentRevision: input.TaskEnvironment.revision(), RunID: id, TargetSHA: input.TargetSHA, PromptDigest: hash, State: "running", Implementation: input.Implementation}
 	if err := r.persist(); err != nil {
 		stdout.Close()
 		stderr.Close()
 		r.current.State, r.current.Error = "failed", "result_unavailable"
 		return StartFailed
 	}
-	cmd := r.agentCommand()
 	cmd.Dir, cmd.SysProcAttr = r.workdir, childAttributes()
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(input.Prompt), stdout, stderr
 	if err := cmd.Start(); err != nil {
