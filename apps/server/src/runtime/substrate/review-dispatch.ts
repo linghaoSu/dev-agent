@@ -8,7 +8,7 @@ import { isPinnedSubstrateReview } from "../../runner-route.ts";
 import { frozenRebaseRefs } from "../../rebase-task-payload.ts";
 import { runnerContextReuseFromPayload } from "../../context-reuse.ts";
 import type { ProjectReferenceInput } from "../../ports/project-platform-input.ts";
-import type { ActorRun, ActorRunStore } from "./actor-run-store.ts";
+import { ActorCacheUnavailable, type ActorRun, type ActorRunStore } from "./actor-run-store.ts";
 import type { ActorRunPlan, SubstrateActorService } from "./actor-service.ts";
 import type { SubstrateReviewIndexDispatcher } from "./review-index-dispatch.ts";
 import { directWriteBinding, isNativeDirectMr } from "./direct-implementation.ts";
@@ -17,6 +17,7 @@ import type { SubstrateGitCandidate } from "./git-candidate.ts";
 import { substrateViewRoundRunId, type SubstrateReviewInput, type SubstrateReviewReceipts, type SubstrateReviewResult } from "./review-receipt.ts";
 
 export type ReviewLaunchPlan = Omit<ActorRunPlan, "taskId" | "runId" | "targetSha"> & {
+  refreshAfterStore?: boolean;
   continuation?: { original: ActorRun; assertApproved: () => Promise<void> };
 };
 
@@ -414,8 +415,8 @@ export class SubstrateReviewDispatcher {
       if (prior?.progress.state === "cleanup" || prior?.progress.state === "released") throw new Error("Substrate review Actor was released without a result");
       if (prior?.progress.state !== "running") {
         if (!plan) {
-          const selected = await this.deps.plan(task, prior, signal, storeClaim);
-          if (selected.sourceCache && (await this.verifyMergeRequest(task, signal, staged)).startSha !== storeClaim?.startSha) {
+          const { refreshAfterStore, ...selected } = await this.deps.plan(task, prior, signal, storeClaim);
+          if ((selected.sourceCache || refreshAfterStore) && (await this.verifyMergeRequest(task, signal, staged)).startSha !== storeClaim?.startSha) {
             throw new Error("Prepared Substrate review diff changed before launch");
           }
           plan = { ...selected, taskId: task.id, runId, targetSha: staged.targetSha };
@@ -434,7 +435,16 @@ export class SubstrateReviewDispatcher {
           } else run = await actors.start(runPlan, signal, checkOwner);
           if (run?.capacityWait) await onWorkerWait?.(true);
           else if (run?.progress.state === "running") await onWorkerWait?.(false);
-        } catch (error) { if (!(error instanceof SubstrateControlError) || !RETRYABLE_CONTROL_ERRORS.has(error.code)) throw error; }
+        } catch (error) {
+          if (error instanceof ActorCacheUnavailable && plan.sourceCache && !prior && !await runs.get(runId)) {
+            // The Tag expired before reservation. Never change an existing run
+            // or retry a cache failure after any Actor side effect.
+            plan = { ...await this.deps.plan(task, undefined, signal), taskId: task.id, runId, targetSha: staged.targetSha };
+            await this.verifyMergeRequest(task, signal, staged);
+            continue;
+          }
+          if (!(error instanceof SubstrateControlError) || !RETRYABLE_CONTROL_ERRORS.has(error.code)) throw error;
+        }
       } else await onWorkerWait?.(false);
       await delay(1000, undefined, { signal });
     }

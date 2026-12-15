@@ -198,10 +198,12 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
             images: { codex: review.images.codex, checkout: projectNotice.checkoutImage, manager: projectNotice.managerImage } } : {}),
         })
         : browserForTask ? buildReviewActorTemplate(browserForTask) : baseTemplate;
+      let refreshAfterStore = false;
       if (consumer && task && claim && browser && browserForTask === browser && (!prior || prior.sourceCache)) {
         try {
           const recipe = consumer.recipe(task);
           if (recipe) {
+            refreshAfterStore = true;
             const { template, templateVersion } = recipe;
             const uid = (await ensureActorTemplate(control, template, signal)).metadata.uid;
             const sourceCache = prior?.sourceCache ?? await waitForReviewStore(consumer, recipe, task, claim, uid, signal);
@@ -259,7 +261,7 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
         return { atespace, actorTemplate: template.metadata, templateVersion, reviewScope,
           rules: reviewEgressSettings(plain, gitlabBaseUrl, task.id).rules, ...(continuation && { continuation }) };
       }
-      return { atespace, actorTemplate: template.metadata, templateVersion, rules: browserForTask === browser ? browserRules ?? rules : rules };
+      return { atespace, actorTemplate: template.metadata, templateVersion, ...(refreshAfterStore && { refreshAfterStore }), rules: browserForTask === browser ? browserRules ?? rules : rules };
     },
   };
 }
