@@ -17,9 +17,10 @@ const { mode } = process.env;
 const wrongRunner = mode === "issue-recording-cancelled-wrong-run";
 const activeNavigation = mode === "issue-recording-cancelled-active";
 const cancelled = mode === "issue-recording-cancelled" || wrongRunner || activeNavigation;
-const approvedIssue = mode === "issue-recording" || mode === "issue-recording-reject" || cancelled;
-const origin = approvedIssue ? "http://127.0.0.1:4173" : "https://preview.example.test";
-const recordingMode = mode === "recording" || mode === "recording-reject" || approvedIssue;
+const directIssue = mode === "direct-issue-recording";
+const issueImplementation = directIssue || mode === "issue-recording" || mode === "issue-recording-reject" || cancelled;
+const origin = issueImplementation ? "http://127.0.0.1:4173" : "https://preview.example.test";
+const recordingMode = mode === "recording" || mode === "recording-reject" || issueImplementation;
 const resourceOnly = mode === "resources-only";
 const finalizeRoot = "/run/ci-agent-browser-finalize";
 const review = "https://review.example.test";
@@ -30,7 +31,10 @@ const input = {
   prompt: "Review", repositoryUrl: "https://git.example.test/team/repo.git",
   supportsFailureStage: true, browserArtifactsVersion: 1, supportsReviewActivity: mode === "accept",
 };
-if (approvedIssue) Object.assign(input, {
+if (directIssue) Object.assign(input, {
+  outputKind: "direct-issue-implementation", issueIid: 42, baseSha: targetSha, directActorId: 9,
+});
+else if (issueImplementation) Object.assign(input, {
   outputKind: "approved-issue-implementation", issueIid: 42, baseSha: targetSha,
   approvedPlan: { artifactId: randomUUID(), planHash: "c".repeat(64) },
 });
@@ -43,12 +47,12 @@ if (recordingMode || resourceOnly) {
 const checkout = "/run/ci-agent-checkout";
 for (const dir of [checkout, root, output + "/answer", "/run/ci-agent-manager"]) await mkdir(dir, { recursive: true });
 await writeFile(checkout + "/checkout.json", JSON.stringify({ ...input, state: "ready" }));
-const title = approvedIssue ? "Approved Issue loopback app" : "Test card";
+const title = issueImplementation ? "Approved Issue loopback app" : "Test card";
 const html = `<h1>${title}</h1><input id="ordinary" style="position:absolute;top:80px;left:32px;width:150px;height:30px;background:red">` +
   '<input id="sensitive" type="password" style="position:absolute;top:140px;left:32px">' +
   '<button style="position:absolute;top:190px;left:32px">Toggle</button>';
 let issuePageRequests = 0, navigationStartedAt, navigationClosedAt, recordingReceivedAt;
-const issueApp = approvedIssue ? createServer((request, response) => {
+const issueApp = issueImplementation ? createServer((request, response) => {
   if (activeNavigation && request.method === "GET" && request.url === "/stalled-navigation") {
     navigationStartedAt = performance.now();
     response.once("close", () => { navigationClosedAt = performance.now(); });
@@ -72,7 +76,7 @@ const session = await startPlaywrightTaskSupervisor(undefined, {
     await chown(marker, 1000, 1000);
   } }),
   configureContext: context => context.route("**/*", route => new URL(route.request().url()).origin === origin
-    ? approvedIssue ? route.continue() : route.fulfill({ contentType: "text/html", body: html }) : route.abort()),
+    ? issueImplementation ? route.continue() : route.fulfill({ contentType: "text/html", body: html }) : route.abort()),
 });
 const cli = async (...args) => (await promisify(execFile)("/usr/local/bin/ci-agent-playwright", args, {
   env: { ...process.env, ...session.env }, timeout: 30_000,
@@ -156,7 +160,7 @@ try {
     }
     filled = JSON.parse(await cli("fill", "#ordinary", "private-field", "--shot"));
     assert.equal(await cli("text", "h1"), title);
-    if (approvedIssue) {
+    if (issueImplementation) {
       assert(issuePageRequests > 0);
       await assert.rejects(cli("open", "http://127.0.0.1:4174/private-page"), /Browser entry origin is outside this task's scope/);
     }
@@ -220,10 +224,10 @@ try {
         await writeFile(`/tmp/manager-start/${mode}.json`, init.body, { flag: "wx", mode: 0o600 });
       }
       const { prompt, implementation } = JSON.parse(init.body);
-      assert.equal(implementation, approvedIssue ? true : undefined);
+      assert.equal(implementation, issueImplementation ? true : undefined);
       receipt = { runId, targetSha, state: cancelled ? "running" : "exited", exitCode: 0, promptDigest: createHash("sha256").update(prompt).digest("hex") };
       if (cancelled) { receipt.implementation = true; return ok(); }
-      if (approvedIssue) {
+      if (issueImplementation) {
         receipt.implementation = true;
         receipt.candidate = { candidateSha: "d".repeat(40), candidateTree: "e".repeat(40),
           bundleSha256: createHash("sha256").update(candidateBundle).digest("hex") };
@@ -234,7 +238,7 @@ try {
         id: "item_1", type: "command_execution", command: "git status -- private-field",
         aggregated_output: "private-output", exit_code: 0,
       } }), { mode: 0o640 });
-      await writeFile(output + "/answer/final.txt", approvedIssue ? "实施候选已准备: verified" : JSON.stringify({ changeSummary: "Verified", comments: [] }));
+      await writeFile(output + "/answer/final.txt", issueImplementation ? "实施候选已准备: verified" : JSON.stringify({ changeSummary: "Verified", comments: [] }));
       return ok();
     }
     const kind = url.slice(path.length + 1);
@@ -257,7 +261,7 @@ try {
       terminal = JSON.parse(init.body);
       return ok();
     }
-    if (url === path + "/git-candidate" && approvedIssue) {
+    if (url === path + "/git-candidate" && issueImplementation) {
       candidateResult = JSON.parse(init.body);
       return ok();
     }
@@ -334,8 +338,8 @@ try {
           `Recording upload waited for stalled navigation: ${Math.round(recordingReceivedAt - navigationStartedAt)} ms`);
         assert(navigationClosedAt <= recordingReceivedAt);
       }
-    } else assert.deepEqual(order, [...media, approvedIssue ? "git-candidate" : "result"]);
-    if (approvedIssue && !cancelled) {
+    } else assert.deepEqual(order, [...media, issueImplementation ? "git-candidate" : "result"]);
+    if (issueImplementation && !cancelled) {
       assert.equal(terminal, undefined);
       assert.equal(candidateResult.bundleSha256, receipt.candidate.bundleSha256);
       assert.equal(candidateResult.bundle, candidateBundle.toString("base64url"));
@@ -354,7 +358,7 @@ try {
     assert.equal(shots[1].pngBase64, (await readFile(root + "/" + filled.screenshotPath)).toString("base64"));
     assert.equal(shots[3].pngBase64, expected);
     assert(bundle.operations.some(op => Number.isSafeInteger(op.videoTimeMs)));
-    if (mode === "recording" || approvedIssue) {
+    if (mode === "recording" || issueImplementation) {
       await verifyPlayback(recording, openPng);
       process.stdout.write(JSON.stringify({ bundle, video: recording.toString("base64") }));
     }

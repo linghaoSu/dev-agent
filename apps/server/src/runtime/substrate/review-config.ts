@@ -42,6 +42,7 @@ const reviewOptions = z.object({
   approvedMrImplementation: approvedImplementationOptions.optional(),
   approvedIssueImplementation: approvedImplementationOptions.extend({
     playwright: z.object({ image: pinnedImage, codexImage: pinnedImage, managerImage: pinnedImage,
+      directManagerImage: pinnedImage.regex(/\/dev-agent-substrate-manager@sha256:/).optional(),
       previewOrigin: z.literal("http://127.0.0.1:4173") }).strict().optional(),
   }).optional(),
   allowViewExplanation: z.boolean().optional(),

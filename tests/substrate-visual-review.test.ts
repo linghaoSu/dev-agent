@@ -25,6 +25,7 @@ function fixture(overrides: Partial<VisualRules>, enabled = true, task = base) {
   const details = { iid: 42, source_project_id: 3, target_project_id: 3, state: "opened", sha,
     title: "View layout", description: "Visual changes", labels: ["ui"] };
   const gitlab = {
+    getIssue: vi.fn(async () => ({ iid: 9, project_id: 3, confidential: false, state: "opened", labels: ["UI"] })),
     getMergeRequest: vi.fn(async () => details),
     listMergeRequestClosesIssuesPage: vi.fn(async () => ({ truncated: false, items: [
       { iid: 9, project_id: 4, confidential: false, labels: ["foreign"] },
@@ -93,6 +94,33 @@ describe("native visual verification", () => {
       await incomplete.run();
       expect(pages).toHaveBeenCalledTimes(denied ? 2 : 10);
       expect(incomplete.data).toEqual({ substrateVisualVerification: "settings-error" });
+    }
+  });
+  it("only checks fresh scoped Issue labels for direct implementations", async () => {
+    const task = { ...base, trigger: "ISSUE_PLANNED_IMPLEMENTATION", mergeRequest: undefined,
+      issue: { iid: 9, title: "visual", labels: ["webhook"] } } as Task;
+    const mr = { all: true, mrKeywords: ["visual"], mrLabels: ["UI"], promptKeywords: ["visual"] };
+    const ordinary = fixture(mr, true, task);
+    await ordinary.run();
+    expect(ordinary.data).toEqual({ substrateVisualVerification: "unmatched" });
+    expect(ordinary.gitlab.getIssue).not.toHaveBeenCalled();
+    const rules = { ...mr, issueLabels: ["ui"] };
+    const matched = fixture(rules, true, task);
+    await matched.run();
+    expect(matched.gitlab.getMergeRequest).not.toHaveBeenCalled();
+    expect(matched.data).toEqual({ substrateVisualVerification: "enabled", substrateVisualVerificationTrigger: "issueLabels" });
+    const disabled = fixture(rules, false, task);
+    await disabled.run();
+    expect(disabled.gitlab.getIssue).not.toHaveBeenCalled();
+    const stale = fixture({ issueLabels: ["webhook"] }, true, task);
+    await stale.run();
+    expect(stale.data.substrateVisualVerification).toBe("unmatched");
+    for (const invalid of [{ iid: 8 }, { project_id: 5 }, { confidential: true }, { state: "closed" }, null]) {
+      const f = fixture(rules, true, task);
+      if (invalid) f.gitlab.getIssue.mockResolvedValue({ ...await f.gitlab.getIssue(), ...invalid });
+      else f.gitlab.getIssue.mockRejectedValue(new Error("403"));
+      await f.run();
+      expect(f.data).toEqual({ substrateVisualVerification: "settings-error" });
     }
   });
   it("keeps independent approved Issue recording outside the all-MR rule", async () => {
