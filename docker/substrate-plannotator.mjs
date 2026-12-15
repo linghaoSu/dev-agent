@@ -127,7 +127,7 @@ async function handle(req, res) {
   if (!upstream.ok) return end(upstream.status);
   const type = upstream.headers.get("content-type");
   if (method === "HEAD") return reply(upstream.status, undefined, type);
-  const raw = await bytes(upstream.body, 16 * MiB);
+  const raw = await bytes(upstream.body, (path === "/" ? 32 : 7) * MiB);
   if (path === "/") return reply(upstream.status, raw, type);
   const data = JSON.parse(raw.toString("utf8"));
   if (write) {

@@ -63,7 +63,9 @@ for (const action of [process.argv[2]]) {
     const html = await call("request", { method: "GET", path: "/" });
     assert.equal(html.status, 200);
     assert.match(html.headers.get("content-type"), /text\/html/);
-    assert.ok(/plannotator/i.test(await html.text()));
+    const page = await html.text();
+    console.log("Embedded page bytes", Buffer.byteLength(page));
+    assert.ok(/plannotator/i.test(page));
     const plan = await call("request", read);
     assert.equal(plan.status, 200);
     const result = await plan.json();
