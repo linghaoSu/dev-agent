@@ -5,13 +5,28 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes, createHash } from "node:crypto";
 import { once } from "node:events";
-import { chmodSync, chownSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, mkdirSync, readFileSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 
 const restored = process.argv[3] === "restored";
 const probe = restored ? (await import("/tmp/probe.mts")).reviewDependencyProbe : undefined;
 if (restored) await (await import("./substrate-playwright-offline.mjs")).prepareStore(probe);
+const mode = process.argv[3];
+if (mode && !restored) {
+  mkdirSync("/run/ci-agent-vue-cache", { recursive: true });
+  if (mode !== "unavailable") mkdirSync("/run/ci-agent-vue-cache/store");
+  writeFileSync("/workspace/package.json", '{"name":"fixture","dependencies":{"missing":"1.0.0"}}');
+  writeFileSync("/workspace/pnpm-lock.yaml", 'lockfileVersion: "9.0"\n');
+  if (mode === "skipped") mkdirSync("/workspace/node_modules");
+  rmSync("/usr/local/bin/codex");
+  writeFileSync("/usr/local/bin/codex", `#!/bin/bash
+set -eu
+test ! -e /proc/self/fd/3
+test -n "$(cat)"
+touch /tmp/continued
+`, { mode: 0o755 });
+}
 const issue = process.argv[2] === "issue-recording";
 const start = JSON.parse(readFileSync(`/tmp/manager-start/${process.argv[2]}.json`, "utf8"));
 assert.equal(start.implementation, issue ? true : undefined);
@@ -101,6 +116,18 @@ try {
       cwd: "/workspace", uid: 1000, gid: 1000, encoding: "utf8",
     }).trim(), "modules-present");
     console.log("Restored dependency served a real loopback page before any model command");
+  }
+  const statusFile = "/run/ci-agent-output/review-store.status";
+  if (mode && !restored) {
+    for (let i = 0; i < 200 && !existsSync("/tmp/continued"); i++) await delay(100);
+    assert(existsSync("/tmp/continued"), "review must continue after skipped or failed install");
+  }
+  if (issue) assert(!existsSync(statusFile));
+  else {
+    const status = readFileSync(statusFile, "utf8");
+    if (mode === "failed") assert.match(status, /^exit:[1-9][0-9]{0,2}\n$/);
+    else assert.equal(status, (restored ? "exit:0" : mode ?? "unmounted") + "\n");
+    console.log("Bounded system preparation", status.trim());
   }
   console.log(process.argv[2], "Runner rejected unknown field, waited for browser, started once and rejected mode change");
 } finally {

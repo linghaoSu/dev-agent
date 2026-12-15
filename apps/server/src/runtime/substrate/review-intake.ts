@@ -130,6 +130,7 @@ export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pi
         ...(isImplementationOutputKind(input.outputKind) && { supportsFinalAnswerFailure: true }),
         ...(isApprovedImplementationOutputKind(input.outputKind) && { finalAnswerDeclineReasonVersion: 1 }),
         ...(authorizeRecording && input.browserArtifactsVersion === 1 && {
+          ...(receipts.recordActivity && input.supportsLiveReviewActivity && { supportsReviewPreparation: true }),
           ...(receipts.browserSeal && input.outputKind === "approved-issue-implementation" && { supportsBrowserSeal: true }),
           supportsBrowserRecording: true, supportsBrowserOperationScreenshots: true, supportsBrowserTestResources: true,
         }) });
@@ -257,7 +258,7 @@ export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pi
         if (typeof signature !== "string" || !Buffer.isBuffer(request.body)) return reply.code(403).send();
         const data = activityRequest.safeParse(jsonBody(request.body));
         if (!data.success) return reply.code(400).send();
-        cleanCommands(data.data, identity.token);
+        if ("activity" in data.data) cleanCommands(data.data, identity.token);
         const status = await recordActivity(runId.data, identity.actor, data.data, { rawBody: request.body, signature });
         return reply.code(status === "accepted" ? 204 : status === "unverified" ? 403 : 404).send();
       });

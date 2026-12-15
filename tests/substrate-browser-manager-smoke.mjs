@@ -29,7 +29,8 @@ const runId = randomUUID(), actorUid = randomUUID(), targetSha = "a".repeat(40);
 const input = {
   runId, actorUid, targetSha, baseSha: "b".repeat(40), targetBranch: "main",
   prompt: "Review", repositoryUrl: "https://git.example.test/team/repo.git",
-  supportsFailureStage: true, browserArtifactsVersion: 1, supportsReviewActivity: mode === "accept",
+  supportsFailureStage: true, browserArtifactsVersion: 1, supportsReviewActivity: mode === "accept" || resourceOnly,
+  supportsReviewPreparation: resourceOnly, supportsLiveReviewActivity: resourceOnly,
 };
 if (directIssue) Object.assign(input, {
   outputKind: "direct-issue-implementation", issueIid: 42, baseSha: targetSha, directActorId: 9,
@@ -233,6 +234,8 @@ try {
           bundleSha256: createHash("sha256").update(candidateBundle).digest("hex") };
         await writeFile(output + "/git-candidate.bundle", candidateBundle, { mode: 0o640 });
       }
+      await writeFile(output + "/review-store.status", "exit:124\n", { mode: 0o640 });
+      await writeFile(output + "/stderr.log", "Review package store: offline install completed\n");
       await writeFile(output + "/result.json", JSON.stringify(receipt));
       await writeFile(output + "/stdout.jsonl", JSON.stringify({ type: "item.completed", item: {
         id: "item_1", type: "command_execution", command: "git status -- private-field",
@@ -245,8 +248,14 @@ try {
     const signature = init.headers["x-dev-agent-manager-signature"];
     const domain = Buffer.from(`ci-agent.substrate.review.${kind}.v1\n${runId}\n${actorUid}\n`);
     const signed = Buffer.concat([domain, createHash("sha256").update(init.body).digest()]);
-    if (init.method !== "PUT" || !verify(null, signed, key, Buffer.from(signature, "base64url"))) {
+    if (init.method !== (kind === "activity" ? "POST" : "PUT") || !verify(null, signed, key, Buffer.from(signature, "base64url"))) {
       return new Response(null, { status: 403 });
+    }
+    if (kind === "activity") {
+      assert(resourceOnly);
+      assert.deepEqual(JSON.parse(init.body), { targetSha, reviewStore: { state: "exit", exitCode: 124 } });
+      order.push(kind);
+      return ok();
     }
     if (kind === "browser-seal" && cancelled) {
       assert.deepEqual(JSON.parse(init.body), { targetSha, started: true });
@@ -306,7 +315,7 @@ try {
     assert.ok(ops.at(-1).pngBase64 === expected);
     process.stdout.write(first.body);
   } else if (resourceOnly) {
-    assert.deepEqual(order, ["browser-artifacts", "browser-artifacts", "result"]);
+    assert.deepEqual(order, ["activity", "browser-artifacts", "browser-artifacts", "result"]);
     assert.equal(terminal.status, "completed");
     const bundle = JSON.parse(first.body);
     assert.equal(bundle.version, 2);
