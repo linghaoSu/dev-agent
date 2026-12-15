@@ -8,6 +8,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 // @ts-expect-error ws is used directly in the integration harnesses.
 import { WebSocketServer } from "ws";
+import { captureConsoleVisual, consoleVisualChromeArgs } from "./helpers/console-visual-capture.ts";
 import { XTERM_CSS_PATH } from "../apps/server/src/http/operator-auth.ts";
 import { SESSION_TERMINAL_PROTOCOL } from "../apps/web/src/session-terminal.ts";
 
@@ -503,6 +504,9 @@ const checkLayout = String.raw`
           synchronized: dockerResizeConfirmed(), painted: painted(), rows: mount()?.querySelector(".xterm-rows")?.childElementCount,
           offset: mount()?.querySelector(".xterm-viewport")?.scrollTop,
           screen: mount()?.querySelector(".xterm-screen")?.getBoundingClientRect().toJSON(),
+          panel: panel().getBoundingClientRect().toJSON(),
+          frame: mount()?.getBoundingClientRect().toJSON(),
+          rowSpans: [...(mount()?.querySelectorAll(".xterm-rows > div") ?? [])].map(row => row.childElementCount),
           rowLengths: [...(mount()?.querySelectorAll(".xterm-rows > div") ?? [])].map(row => row.textContent.length),
         }));
       }
@@ -533,7 +537,7 @@ const checkLayout = String.raw`
 `;
 
 describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
-  it("keeps fixed PTY input and session buttons reachable after shrinking the task viewport", async () => {
+  it.each([1, 2, 3])("keeps fixed PTY input and session buttons reachable after shrinking the task viewport (run %i)", async attempt => {
     const [xtermCss, consoleCss, compiled] = await Promise.all([
       readFile(XTERM_CSS_PATH), readFile("apps/web/src/styles.css"),
       esbuild.build({
@@ -651,6 +655,7 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
     const sockets = new WebSocketServer({ server, path: "/api/tasks/fixture/session" });
     const packets: unknown[] = [];
     const resizeRequests: boolean[] = [];
+    const dockerInput: Array<{ connection: number; paste: boolean; bracketed: boolean }> = [];
     const dockerGeometry: Array<{ connection: number; rows: number; cols: number }> = [];
     const echoedConnections: number[] = [];
     const acknowledgedConnections = new Set<number>();
@@ -670,6 +675,9 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
       let dockerRows = 0;
       socket.on("message", data => {
         const packet = JSON.parse(data.toString());
+        if (connection >= 8 && packet.type === "input") dockerInput.push({
+          connection, paste: packet.data === "ping-" + connection, bracketed: packet.data.startsWith("\x1b[200~"),
+        });
         if (connection >= 8 && dockerRows && packet.type === "input" && packet.data === "ping-" + connection) {
           echoedConnections.push(connection);
           socket.send(JSON.stringify({ type: "data", data: "\x1b[" + dockerRows + ";1H\x1b[2Kready-" + connection }));
@@ -719,7 +727,7 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
     await once(server, "listening");
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("No fixture socket");
-    const child = spawn(browser!, ["--headless", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
+    const child = spawn(browser!, [...consoleVisualChromeArgs, "--headless", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
       "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows",
       "--no-first-run", "--window-size=1360,1000", `--user-data-dir=${profile}`, `http://127.0.0.1:${address.port}/`],
     { stdio: "ignore" });
@@ -735,7 +743,11 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
           }))), 30_000);
         }),
       ]);
-      console.log("Task detail WebTTY browser receipt", { ...(observed as object), resizeRequests, echoedConnections, dockerGeometry, packetCount: packets.length, acknowledgedConnections: [...acknowledgedConnections] });
+      console.log("Task detail WebTTY browser receipt", { ...(observed as object), resizeRequests, echoedConnections, dockerGeometry, dockerInput, packetCount: packets.length, acknowledgedConnections: [...acknowledgedConnections] });
+      if (observed && typeof observed === "object" && "error" in observed) {
+        await captureConsoleVisual(profile, "http://127.0.0.1:" + address.port, "webtty", "failure-" + attempt + ".png")
+          .catch(() => console.warn("Synthetic terminal failure screenshot unavailable"));
+      }
       expect(observed).toMatchObject({
         actionLayout: [{ width: 840, wrapped: false }, { width: 320, wrapped: true }],
         taskDetails: [{ width: 440, spacing: 10 }, { width: 320, spacing: 10 }],
