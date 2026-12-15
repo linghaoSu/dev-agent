@@ -15,14 +15,14 @@ const task = {
   mergeRequest: { iid: 6, sourceBranch: "feature", targetBranch: "main" },
   headSha: "a".repeat(40), payload: { runnerSubstrateReview: true },
 } as const;
-const scope = { taskId: task.id, runId: "run", project, mergeRequestIid: 6, headSha: task.headSha,
+const scope = { taskId: task.id, runId: task.id, project, mergeRequestIid: 6, headSha: task.headSha,
   baseSha: "b".repeat(40), sourceProjectId: project.id, targetProjectId: project.id };
 const signal = new AbortController().signal;
 
 describe("bounded native MR checkout", () => {
   it("rejects changed identities, forks and out-of-scope runs before fetching", async () => {
     const workspace = { prepareVerifiedViewEvidence: vi.fn() };
-    for (const invalid of [{ taskId: "other" }, { runId: "" }, { project: { ...project, id: 41 } },
+    for (const invalid of [{ taskId: "other" }, { runId: "other" }, { project: { ...project, id: 41 } },
       { project: { ...project, pathWithNamespace: "example/other" } }, { mergeRequestIid: 7 },
       { targetProjectId: 40 }, { sourceProjectId: 41 }, { headSha: scope.baseSha }, { baseSha: "HEAD" }]) {
       await expect(withReviewCheckoutPack(task, { ...scope, ...invalid }, workspace, signal, vi.fn())).rejects.toThrow("binding");

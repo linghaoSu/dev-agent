@@ -31,7 +31,7 @@ type CheckoutTask = Pick<Task, "id" | "project" | "mergeRequest" | "headSha" | "
 function validate(task: CheckoutTask, binding: ReviewCheckoutBinding) {
   const { project, headSha, baseSha } = binding;
   const mr = task.mergeRequest;
-  if (!mr || !task.id || !binding.runId || task.id !== binding.taskId || task.status !== "RUNNING"
+  if (!mr || !task.id || task.id !== binding.runId || task.id !== binding.taskId || task.status !== "RUNNING"
     || task.agent !== "codex" || task.privateReviewQuestion || !isPinnedSubstrateReview(task)
     || !["MR_ASSIGNED_REVIEW", "SLASH_REVIEW", "MR_UPDATED_REVIEW"].includes(task.trigger)
     || !Number.isSafeInteger(project.id) || project.id <= 0 || !projectMatches(task.project, project)
