@@ -94,6 +94,21 @@ export const GENERIC_METHODOLOGY_BLOCKS: Readonly<Record<string, () => string>> 
   "plan-methodology": planMethodology,
 };
 
+function requiredReviewBrowserCheck(origin: string): string[] {
+  const loopback = new URL(origin).hostname === "127.0.0.1";
+  return [
+    "This MR matched a visual verification rule. Attempt browser verification of the actual change during this review, even if static review or unit tests are complete. A status probe alone is insufficient.",
+    ...(loopback ? [
+      "Check the repository's documented preview entry point, package manager, lockfile and installed dependencies. If needed and available, restore from an authorized local cache using the project's frozen offline install, without lifecycle scripts or lockfile changes. Never fetch missing dependencies from the network or change registry, permissions or network policy.",
+      "Probe " + origin + " for readiness. If needed, start the project's real preview bound only to that exact loopback address and port. Do not expose a public listener, serve the repository root, substitute a mock page or use another origin. Recheck readiness within the task budget and stop only a process you started.",
+    ] : [
+      "Use only the configured preview at " + origin + ". Do not start a server or substitute a mock page or another origin.",
+    ]),
+    "Once ready, run `ci-agent-playwright open <url>` on the permitted origin. Exercise the affected UI with a safe, non-destructive interaction, check the expected text or state and capture a screenshot with `shot` or `--shot`. Use `ci-agent-playwright end` to finalize the session even after a failed interaction. Stop any local preview you started only after the check.",
+    "If blocked, continue the code review. In the Chinese changeSummary state what actually ran, the precise blocker and what remains unverified, including any missing capture or recording receipt. Never disclose credentials or raw logs. Do not turn an environment problem into a code finding or claim visual verification from status, tests or file paths.",
+  ];
+}
+
 /**
  * Runtime validation contract: shell-owned, injected for every trigger.
  *
@@ -101,10 +116,12 @@ export const GENERIC_METHODOLOGY_BLOCKS: Readonly<Record<string, () => string>> 
  * hitting an integration environment, or driving a browser are all "runtime
  * validation"; which of them applies is the job of an installed skill.
  */
-export function runtimeValidationContract(): string {
+export function runtimeValidationContract(requiredReviewOrigin?: string): string {
   return [
     "Runtime validation contract:",
-    "Runtime validation (running the project, hitting an integration environment, driving a browser) is optional unless task-specific instructions below require it; static review and the project's own test suite are the default evidence.",
+    ...(requiredReviewOrigin ? requiredReviewBrowserCheck(requiredReviewOrigin) : [
+      "Runtime validation (running the project, hitting an integration environment, driving a browser) is optional unless task-specific instructions below require it; static review and the project's own test suite are the default evidence.",
+    ]),
     "Never invent validation results. If a required environment, entry point, or dependency is unavailable, report the exact reason and the affected confidence or plan risk.",
     "Validation is verification only: if it finds no problem, do not create a commit for validation itself, and never commit validation artifacts such as screenshots, videos, logs, or timeline files.",
     "Secrets found in env or in the issue/MR description are inputs only: use them for the requested validation target and never print their values.",
