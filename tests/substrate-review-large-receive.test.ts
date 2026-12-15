@@ -31,7 +31,9 @@ it("accepts a 72 MiB stream only with an explicit large budget and matching dige
     await git("commit", "-m", "repeated");
     const targetSha = await git("rev-parse", "HEAD");
     const input = { targetSha, baseSha, runId: "example" };
-    const suffix = await git("pack-objects", "--all", "--threads=1", "source");
+    const pack = exec("git", ["pack-objects", "--all", "--threads=1", "source"], { cwd: root });
+    pack.child.stdin?.end();
+    const suffix = (await pack).stdout.trim();
     const file = join(root, "source-" + suffix + ".pack");
     const hash = createHash("sha256");
     for await (const bytes of createReadStream(file)) hash.update(bytes);
