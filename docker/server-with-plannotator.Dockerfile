@@ -97,6 +97,16 @@ RUN set -eux; \
   chmod +x /usr/local/bin/plannotator; \
   rm -rf "$plannotator_source_tmp"
 
+# Isolated Actor role. Only the pinned musl runtime and application cross
+# from the builder. This target never contains the product server.
+FROM ${DOCKERHUB_MIRROR}library/node:26-alpine AS substrate-plannotator
+COPY --from=plannotator-builder /usr/local/bin/bun /usr/local/bin/bun
+COPY --from=plannotator-builder /usr/local/bin/plannotator /usr/local/bin/plannotator
+COPY --from=plannotator-builder /opt/plannotator /opt/plannotator
+COPY docker/third-party/plannotator.LICENSE /usr/share/licenses/dev-agent/plannotator.LICENSE
+COPY docker/substrate-plannotator.mjs /opt/ci-agent/plannotator.mjs
+ENTRYPOINT ["node", "/opt/ci-agent/plannotator.mjs"]
+
 FROM ${SERVER_BASE_IMAGE}
 
 ARG PLANNOTATOR_VERSION=0.21.1
