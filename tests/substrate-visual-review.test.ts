@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { Task } from "@ci-agent/shared";
+import type { Task } from "../packages/shared/src/index.ts";
 import type { VisualRules } from "../apps/server/src/review-visual-verification.ts";
 import { pinVisualReview } from "../apps/server/src/runtime/substrate/visual-review.ts";
 import { processClaimRoute, type TaskStore } from "../apps/server/src/store.ts";
