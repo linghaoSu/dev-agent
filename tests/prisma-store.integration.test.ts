@@ -543,13 +543,16 @@ describePrisma("Substrate Actor run reservations", () => {
     await db.substrateReviewReceipt.create({ data: { runId: taskId, taskId, targetSha, managerKey: "test-key",
       input: { targetSha, baseSha, targetBranch: "main", repositoryUrl: "https://fixture.example/fixture/secondary.git",
         prompt: "must never be returned" }, result: { status: "completed", targetSha } } });
-    await db.task.update({ where: { id: taskId }, data: { status: "COMPLETED", substrateReviewRunId: taskId } });
+    await db.task.update({ where: { id: taskId }, data: { startedAt: new Date(), status: "COMPLETED", substrateReviewRunId: taskId } });
     const key = "21:17";
     await db.mergeRequestLifecycle.upsert({ where: { key }, update: {}, create: { key, projectId: 21, mergeRequestIid: 17,
       headSha: targetSha, generation: 1, containerId: "", workspacePath: "", status: "OPEN" } });
-    const opening = await tasks.createSession(taskId, "codex", undefined, "2100-01-01T00:00:00.000Z");
+    const open = (gitlabUserId: number) => tasks.createSession(taskId, "codex", undefined, "2100-01-01T00:00:00.000Z", {
+      owner: { gitlabUserId, gitlabUsername: "tester" }, substrateSource: { headSha: targetSha, generation: 1 },
+    });
+    const opening = await open(17);
     const sessionId = opening.id;
-    await db.agentSession.update({ where: { id: sessionId }, data: { gitlabUserId: 17 } });
+    await expect(open(18)).rejects.toMatchObject({ reason: "session_owned_by_other_user" });
     const actor = { ...intent.actor, uid: randomUUID() };
     await runs.reserve({ ...intent, taskId, runId: sessionId, sessionId, targetSha, templateVersion: route.templateVersion,
       actorTemplate: template.metadata });
