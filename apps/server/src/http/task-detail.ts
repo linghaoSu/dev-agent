@@ -10,7 +10,7 @@ import { agentTokenUsageBaseline, parseAgentTokenUsage, parseSkillContent, type 
   type ReviewViewProfileFiltered, type SecretRedactor, type Task } from "@ci-agent/shared";
 import type { ServerAppDependencies } from "../app.ts";
 import { dockerPlaywrightPreviewUrl, isDockerPreviewTask, usesDockerPlaywright } from "../docker-playwright-preview.ts";
-import { browserArtifactsWithUrls, browserPreviewUrlForTask, openBrowserArtifactFile, readBrowserArtifacts, resolveBrowserTaskArtifactDir } from "../browser-artifacts.ts";
+import { hasBrowserVideo, browserArtifactsWithUrls, browserPreviewUrlForTask, openBrowserArtifactFile, readBrowserArtifacts, resolveBrowserTaskArtifactDir } from "../browser-artifacts.ts";
 import { browserTaskArtifactDirCandidates } from "../runner-options.ts";
 import { runnerContextReuseFromPayload } from "../context-reuse.ts";
 import { type TaskSnapshotStore } from "../store.ts";
@@ -65,7 +65,11 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
     const session = !native || (gitlabUserId !== undefined && storedSession?.gitlabUserId === gitlabUserId)
       ? storedSession : undefined;
     return {
-      task: taskForOperatorApi(task, taskApiOptions()),
+      task: {
+        ...taskForOperatorApi(task, taskApiOptions()),
+        ...(browserTaskDir && task.status !== "RUNNING" && task.status !== "PENDING" &&
+          await hasBrowserVideo(browserTaskDir, browserArtifacts).catch(() => false) && { hasPlayableRecording: true }),
+      },
       ...(native && task.status !== "PENDING" && visualReviewSnapshot(task)),
       logs: logsForOperatorApi(logs, operatorLogRedactor),
       tokenUsage: parseAgentTokenUsage(logs, { baselineLogs }),

@@ -106,6 +106,7 @@ export async function browserArtifactsWithUrls(
 
 export async function readBrowserArtifacts(
   taskDir: string | undefined,
+  includeResources = true,
 ): Promise<BrowserArtifactsPreview> {
   if (!taskDir) {
     return { available: false, operations: [] };
@@ -115,7 +116,7 @@ export async function readBrowserArtifacts(
   try {
     const manifestText = await readUtf8Prefix(resolvedTaskDir, "manifest.json", MAX_TIMELINE_BYTES);
     if (manifestText === undefined) {
-      const resources = await readResources(resolvedTaskDir);
+      const resources = includeResources ? await readResources(resolvedTaskDir) : [];
       return { available: resources.length > 0, operations: [], resources };
     }
     manifest = JSON.parse(manifestText) as unknown;
@@ -123,7 +124,7 @@ export async function readBrowserArtifacts(
     if (error instanceof SyntaxError) {
       // The resource ledger is task-level and can exist before (or without)
       // any browser session writing a manifest.
-      const resources = await readResources(resolvedTaskDir);
+      const resources = includeResources ? await readResources(resolvedTaskDir) : [];
       return { available: resources.length > 0, operations: [], resources };
     }
     throw error;
@@ -138,7 +139,7 @@ export async function readBrowserArtifacts(
   }
   operations.sort((left, right) => (left.timestamp ?? "9999").localeCompare(right.timestamp ?? "9999"));
   const seen = new Set<string>();
-  const resources = await readResources(resolvedTaskDir);
+  const resources = includeResources ? await readResources(resolvedTaskDir) : [];
   return {
     available: true,
     manifest,
@@ -194,6 +195,34 @@ export function browserArtifactSessionIds(manifest: unknown): string[] {
     const id = stringValue(session.id) ?? stringValue(session.sessionId) ?? stringValue(session.browserSessionId);
     return id && safeName(id) ? [id] : [];
   }).slice(0, MAX_SESSIONS);
+}
+
+// Queue polling uses a bounded hint. A long or malformed manifest or a missing
+// file is inconclusive. The detail endpoint still authorizes each media read.
+export async function hasBrowserVideo(taskDir: string, preview?: BrowserArtifactsPreview): Promise<boolean> {
+  const paths = new Set<string>();
+  async function check(operations: BrowserArtifactOperation[]) {
+    for (const { videoPath } of operations) {
+      if (!videoPath || !/\.(webm|mp4)$/i.test(videoPath) || paths.has(videoPath)) continue;
+      paths.add(videoPath);
+      const opened = await openSafeTaskFile(taskDir, videoPath);
+      if (!opened) continue;
+      try {
+        // Native WebM is validated before atomic publication. Docker may leave
+        // an empty or incomplete video behind. Never load a whole media file.
+        if (opened.stat.size < 32) continue;
+        const header = Buffer.alloc(12);
+        const { bytesRead } = await opened.file.read(header, 0, header.length, 0);
+        if (bytesRead === header.length && (/\.webm$/i.test(videoPath)
+          ? header.readUInt32BE() === 0x1a45dfa3 : header.toString("ascii", 4, 8) === "ftyp")) return true;
+      } finally {
+        await opened.file.close();
+      }
+    }
+    return false;
+  }
+  const artifacts = preview ?? await readBrowserArtifacts(taskDir, false);
+  return check(artifacts.operations);
 }
 
 async function readTimeline(taskDir: string, sessionId: string, remaining: number): Promise<BrowserArtifactOperation[]> {
