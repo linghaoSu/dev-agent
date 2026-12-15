@@ -2268,7 +2268,9 @@ describePrisma("private review view questions", () => {
       new PrismaTaskStore(db), new PrismaActorRunStore(db), mode);
   }, 20_000);
 
-  it.each(["oauth", "apikey"] as const)("fences private Substrate %s requests to the viewer, run and one model call", async method => {
+  it.each(["oauth", "apikey", "steering", "cancel-steer"] as const)("fences private Substrate %s requests to the viewer, run and one model call", async mode => {
+    const controls = mode === "steering" || mode === "cancel-steer";
+    const method = mode === "apikey" ? "apikey" : "oauth";
     const db = await freshPrismaClient();
     const store = new PrismaTaskStore(db);
     const privateTasks = postgresPrivateQuestionTasks(db as unknown as Parameters<typeof postgresPrivateQuestionTasks>[0]);
@@ -2343,9 +2345,15 @@ describePrisma("private review view questions", () => {
       method, credentialId: credential.id, consumed: false, staged: false, publicKey: null, deadline: expiresAt.toISOString() });
     const key = generateKeyPairSync("ed25519").publicKey.export({ format: "jwk" }).x!;
     const digest = "f".repeat(64);
-    expect(await native.bind(input, key, digest)).toBe(true);
+    const protocol = controls ? "steer-v1" : undefined;
+    const scope = { ...viewer, questionId: first.questionId, credentialId: credential.id };
+    const direction = "Only explain the concurrency issue";
+    const id = randomUUID();
+    expect(await native.bind(input, key, digest, protocol)).toBe(true);
     const bound = (await native.read(actor, runId))!;
-    expect(await native.bind(bound, key, digest)).toBe(true);
+    expect(await native.bind(bound, key, digest, protocol)).toBe(true);
+    expect(await native.bind(bound, key, digest, controls ? undefined : "steer-v1")).toBe(false);
+    expect(await native.enqueueDirection(bound, scope, id, direction)).toBe(false);
     expect(await native.bind(bound, key, "e".repeat(64))).toBe(false);
     expect(await native.consume({ ...bound, runOwner: "wrong" })).toBe(false);
     const result = { status: "completed" as const, answer: "only this viewer" };
@@ -2353,6 +2361,53 @@ describePrisma("private review view questions", () => {
     expect((await Promise.all([native.consume(bound), native.consume(bound)])).filter(Boolean)).toHaveLength(1);
     expect(await native.settle(taskId, owner)).toBeUndefined();
     const used = (await native.read(actor, runId))!;
+    if (controls) {
+      for (const wrong of [{ gitlabUserId: peer.gitlabUserId }, { projectId: 90 }, { viewId: randomUUID() },
+        { questionId: randomUUID() }, { credentialId: randomUUID() }]) {
+        expect(await native.enqueueDirection(used, { ...scope, ...wrong }, id, direction)).toBe(false);
+      }
+      for (const text of [" ", "x".repeat(4001), "\u0000"]) {
+        expect(await native.enqueueDirection(used, scope, id, text)).toBe(false);
+      }
+      const send = () => native.enqueueDirection(used, scope, id, direction);
+      expect((await Promise.all([send(), send()])).filter(Boolean)).toHaveLength(1);
+      expect(await native.stage(used, result)).toBe(false);
+      expect(await native.confirmDirection(used, 1)).toBe(false);
+      expect(JSON.stringify(await store.getTask(taskId))).not.toContain(direction);
+      expect(JSON.stringify(await questions.listForOwner(viewer))).not.toContain(direction);
+      expect(await native.takeDirection({ ...used, actor: { ...actor, uid: randomUUID() } })).toBeUndefined();
+      expect(await native.takeDirection({ ...used, runId: randomUUID() })).toBeUndefined();
+      if (mode === "cancel-steer") {
+        const stop = nativeQuestionCancellation(db as Parameters<typeof nativeQuestionCancellation>[0]);
+        expect(await stop(viewer, first.questionId)).toBe(true);
+        expect(await native.takeDirection(used)).toBeUndefined();
+        expect(await send()).toBe(false);
+        expect(await native.stage(used, result, 1)).toBe(false);
+        return;
+      }
+      const deliveries = await Promise.all([native.takeDirection(used), native.takeDirection(used)]);
+      expect(deliveries.filter(Boolean)).toEqual([{ runId, actorUid: actor.uid, inputSha256: digest,
+        kind: "steer", sequence: 1, text: direction }]);
+      expect(await native.stage(used, result, 1)).toBe(false);
+      expect(await native.confirmDirection(used, 2)).toBe(false);
+      expect(await native.confirmDirection(used, 1)).toBe(true);
+      expect(await native.confirmDirection(used, 1)).toBe(false);
+      expect(await send()).toBe(false);
+      for (let sequence = 2; sequence <= 4; sequence++) {
+        expect(await native.enqueueDirection(used, scope, randomUUID(), direction)).toBe(true);
+        expect(await native.takeDirection(used)).toMatchObject({ sequence });
+        expect(await native.confirmDirection(used, sequence)).toBe(true);
+      }
+      expect(await native.enqueueDirection(used, scope, randomUUID(), direction)).toBe(false);
+      expect(await native.stage(used, result)).toBe(false);
+      expect(await native.stage(used, result, 3)).toBe(false);
+      expect(await native.stage(used, result, 4)).toBe(true);
+      expect(await native.settle(taskId, owner)).toBe("COMPLETED");
+      expect(await questions.listForOwner(peer)).toEqual([]);
+      expect(await questions.listForOwner(viewer)).toMatchObject([{ status: "COMPLETED", answer: result.answer }]);
+      return;
+    }
+    expect(await native.enqueueDirection(used, scope, id, direction)).toBe(false);
     expect(await native.stage(used, { ...result, answer: "x".repeat(24001) })).toBe(false);
     expect(await native.stage(used, result)).toBe(true);
     expect(await native.stage(used, result)).toBe(true);

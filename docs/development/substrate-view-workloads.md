@@ -21,3 +21,9 @@ The initial scope covers published TypeScript-only views whose extraction does n
 ## Other modes
 
 Prewarm installs selected dependencies from the saved MR snapshot and populates the existing code-index cache. Hover extraction with workspace dependencies consumes the diff, pinned source snapshots and dependency index. These paths still require an Actor-side dependency and cache contract, including Go downloads and Vue extraction. Comparison explanations still require a coding agent and the review-view explanation producer's result contract.
+
+## Private review directions (storage only)
+
+The private Substrate question store supports an internal `steer-v1` binding for one running question. The current HTTP intake never negotiates it. Browser guidance still cancels and follows up. A future caller must reauthorize the viewer against GitLab, derive the owner and credential from the authenticated session, and authenticate the signed Actor request before delivery or confirmation. The existing one-request model grant remains unchanged.
+
+A direction stays on the private question until confirmed or cleared by cancellation or finalization. A transaction rechecks the original view, credential, lifecycle, lease, run, Actor UID and input binding under lock. Only one text instruction can be outstanding. Up to four distinct request IDs are accepted, each with at most 4,000 UTF-16 units. The Actor receives the next sequence at most once and binds it to its own native thread and turn. On an ambiguous RPC, fail the question without redelivery. Completion must attest to the last confirmed sequence and cannot overtake an outstanding instruction.
