@@ -2945,6 +2945,32 @@ export async function saveReviewAutoResolveSettings<Scope extends ReviewViewSett
   return response.json() as Promise<ReviewAutoResolveSettingsOf<Scope>>;
 }
 
+export interface VisualRules {
+  all: boolean;
+  promptKeywords: string[];
+  mrKeywords: string[];
+  mrLabels: string[];
+  issueLabels: string[];
+}
+
+export interface VisualSettings {
+  mode: boolean | null;
+  effective: import("@ci-agent/shared").ReviewViewDecision;
+  effectiveRules: VisualRules;
+  readOnly?: boolean;
+  groupPathMissing?: boolean;
+}
+
+export async function reviewVisualSettings(scope: ReviewViewSettingsScope, update?: { mode: boolean | null; rules?: VisualRules }): Promise<VisualSettings> {
+  const path = reviewAutoResolveSettingsPath(scope).replace(/review-auto-resolve(?=\?|$)/, "review-visual-verification");
+  const response = await fetch(path, {
+    credentials: "same-origin",
+    ...(update && { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(update) }),
+  });
+  if (!response.ok) throw await codedError(response, "浏览器视觉验证设置请求失败");
+  return response.json() as Promise<VisualSettings>;
+}
+
 // ---- Review view ignore rules (review-view-design §18.2.5) ----
 
 export type {

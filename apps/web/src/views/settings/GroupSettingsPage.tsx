@@ -1,3 +1,4 @@
+import { VisualVerificationSetting } from "../../components/VisualVerificationSetting.tsx";
 import { ChevronRight, Copy } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
@@ -121,6 +122,7 @@ export function GroupSettingsPage({ path }: { path: string }) {
           <div className="group-setting-list">
             <ReviewViewSettingSection scope="group" groupPath={path} compact {...auth} />
             <ReviewAutoResolveSettingSection scope="group" groupPath={path} {...auth} />
+            <VisualVerificationSetting scope={{ kind: "group", groupPath: path }} {...auth} />
           </div>
         </section>
         <div id="ignore-rules">

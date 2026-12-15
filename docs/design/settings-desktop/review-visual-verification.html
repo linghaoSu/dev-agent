@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; media-src data:; base-uri 'none'; form-action 'none'">
+<title>Dev Agent · 浏览器视觉验证</title>
+<style>
+/* Same tokens as apps/web/src/styles.css, Phase 4 desktop. */
+:root{color-scheme:light;--bg:#eeece8;--raise:#f5f3ef;--panel:#faf8f4;--hover:#efede8;--line:#dedcd9;--hard:#c8c4c0;--ink:#292630;--sub:#50505a;--muted:#646371;--ac:#5146a1;--link:#514193;--tint:#eeebfb;--ok:#2a765d;--warn:#885114;--bad:#a83850;--focus:#5c4bae;--mono:ui-monospace,SFMono-Regular,Consolas,monospace;--label:clamp(172px,14vw,202px)}
+:root[data-theme=dark]{color-scheme:dark;--bg:#141318;--raise:#1a191f;--panel:#211f26;--hover:#29272f;--line:#37343d;--hard:#47434f;--ink:#f1eef4;--sub:#bdbcc6;--muted:#a19faa;--ac:#5753ab;--link:#c1bbff;--tint:#302b45;--ok:#78cfaa;--warn:#dfb672;--bad:#f0949f;--focus:#aaa1ff}
+*{box-sizing:border-box;min-width:0}
+body,button,input,select,textarea{font:14px/1.5 system-ui,"PingFang SC","Microsoft YaHei",sans-serif;color:var(--ink);margin:0}
+body{background:var(--bg);font-variant-numeric:tabular-nums} h1,h2,h3,p,ul{margin:0}h1{font-size:22px;letter-spacing:-.4px}h2{font-size:16px}h3{font-size:14px}b,strong,h1,h2,h3{font-weight:620}
+small,.muted{color:var(--muted);font-size:12px} .sub{color:var(--sub);font-size:13px} .good{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}
+code,.mono{font:12px/1.55 var(--mono)}code{color:var(--sub)}.truncate{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+button,a,summary,select{cursor:pointer}button,a{color:inherit;text-decoration:none}button{background:none;border:0;padding:0}svg{display:inline-block;flex:0 0 auto;vertical-align:middle}
+button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.57;cursor:not-allowed}
+:focus-visible{outline:2px solid var(--focus);outline-offset:2px;border-radius:5px}
+.btn,.icon,.tag,.tab,.side,.jump,.crumb,.chip,.slot{display:inline-flex;align-items:center;justify-content:center;gap:6px;border-radius:6px}
+.btn,.icon,.chip{flex:0 0 auto;align-self:center;white-space:nowrap;padding:5px 12px;min-height:32px;border:1px solid var(--hard);font-size:13px;line-height:20px;font-weight:530;background:var(--panel)}
+.btn:not(:disabled):hover,.icon:hover,.side:hover,.jump:hover,.slot:hover,.crumb:hover,.chip:hover,summary:hover{background:var(--hover)}
+.btn.primary{background:var(--ac);border-color:var(--ac);color:white}.btn.primary:not(:disabled):hover,.btn.danger:not(:disabled):hover{filter:brightness(1.12)}
+header,nav,.row,footer{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+header{padding:12px 28px;border-bottom:1px solid var(--line);background:var(--raise)}
+main{width:min(1250px,95%);margin:30px auto}
+nav{margin:22px 0;border-bottom:1px solid var(--line)}
+nav span{padding:11px 14px}
+.on{color:var(--link);border-bottom:2px solid}
+article{display:grid;grid-template-columns:150px 1fr;gap:26px}
+aside div{padding:9px 12px;font-size:13px;color:var(--sub)}
+aside .active,button[aria-pressed=true]{color:var(--link);background:var(--tint);border-radius:6px}
+section{border:1px solid var(--line);border-radius:9px;margin:10px 0 24px;background:var(--panel)}
+.row{padding:14px 16px;border-bottom:1px solid var(--line);font-size:13px}
+.row:last-child{border:0}
+.row span:first-child{width:205px;color:var(--sub)}
+.row small,header .btn{margin-left:auto}
+fieldset{margin:0;padding:0;border:1px solid var(--line);border-radius:7px;background:var(--bg)}
+fieldset button{padding:6px 15px;font-size:13px}
+fieldset button:hover{background:var(--hover)}
+h2+p{margin-top:6px}
+footer{border-top:1px dashed var(--hard);padding-top:16px}
+@media(max-width:720px){aside{display:none}article{display:block}.row span:first-child{width:100%}.row small{margin-left:0}}
+#rules{margin-top:14px;border-top:1px solid var(--line);padding-top:14px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(245px,1fr));gap:12px;margin:14px 0}
+.grid input{background:var(--bg);color:var(--ink);padding:8px 10px;border:1px solid var(--hard);border-radius:6px;display:block;width:100%;margin-top:6px}
+label{font-size:13px}.ruleheader{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+</style>
+<header><b>CI Agent</b>　项目 <button class="btn" onclick="document.documentElement.dataset.theme=document.documentElement.dataset.theme==='light'?'dark':'light'">切换主题</button></header>
+<main>
+<p class="sub">项目　›　sample　›　web　›　<strong>storefront</strong></p>
+<nav><span>概览</span><span>项目约定</span><span class="on">设置</span><span>用量</span><span>接入</span></nav>
+<article><aside><div>运行偏好</div><div>凭证</div><div class="active">评审设置</div><div>全局 Prompt</div><div>环境变量</div><div>忽略规则</div></aside>
+<div>
+<h2>评审设置</h2>
+<p class="sub">选择「继承」同时沿用上层的开关和触发规则。</p>
+<section>
+<div class="row"><span>审查视图</span><b>开启</b><small>群组 sample/web　⌄</small></div>
+<div class="row"><span>评审讨论自动 resolve</span><b>开启</b><small>系统设置　⌄</small></div>
+<div class="row"><span>浏览器视觉验证</span><b id="effective"></b><small id="origin"></small></div>
+<div style="padding:16px">
+<p class="sub">开启后，评审 Agent 可以使用浏览器检查页面。更改从下一次评审生效。</p>
+<div id="scopes"></div>
+<p id="effect" class="good" aria-live="polite"></p>
+<div id="rules">
+<div class="ruleheader"><h3>触发规则</h3><small id="ruleSource"></small><button id="override" class="btn">在本项目覆盖</button></div>
+<p class="sub">满足任一条件即触发。关键词不区分大小写，标签需完整匹配。每组用逗号分隔。</p>
+<div style="margin-top:12px"><label><input type="checkbox" id="all"> 所有 MR</label></div>
+<div class="grid" id="fields"></div><div class="ruleheader"><button class="btn primary" id="save">保存规则</button><p id="ruleNote" class="sub" aria-live="polite"></p></div>
+</div>
+</div>
+</section>
+<h2>任务概览 · 浏览器视觉验证</h2>
+<p class="sub">记录本次执行情况，修改设置不会改变历史结果。</p>
+<section><div class="row"><span id="state"></span><p class="sub" id="detail"></p></div></section>
+<footer><small>原型演示 · 合成数据</small><fieldset id="fixtures" aria-label="任务场景"></fieldset></footer>
+</div></article></main>
+<script>
+const names=['系统默认','群组 sample/web','项目 storefront'], modes=[false,true,null], choices=['继承','开启','关闭'];
+const by=id=>document.getElementById(id);
+const types=['Prompt 关键词','MR 标题或描述关键词','MR 标签','Issue 标签'];
+const rules=[{all:false,values:['','','','']},{all:false,values:['视觉检查','布局, 样式','ui-review','ui-check']},null];
+let scenario=0;
+function renderRules(index){
+  by('rules').hidden=!modes[index];
+  if(!modes[index])return;
+  const own=index===2, data=rules[index];
+  by('override').hidden=own;by('save').hidden=!own;
+  by('ruleSource').textContent=(own?'当前设置 · ':'继承自 ')+names[index];
+  by('override').onclick=()=>{modes[2]=true;rules[2]=structuredClone(data);draw()};
+  by('fields').replaceChildren();
+  by('all').disabled=!own;by('all').checked=data.all;
+  const inputs=types.map((name,j)=>{
+    const label=document.createElement('label');label.textContent=name;
+    const field=document.createElement('input');field.value=data.values[j];field.readOnly=!own;field.placeholder='未配置';
+    label.append(field);by('fields').append(label);return field;
+  });
+  function hint(){
+    inputs.forEach((input,i)=>input.disabled=by('all').checked&&(i===1||i===2));
+    const any=inputs.some(input=>input.value.split(/[,，]/).some(word=>word.trim()));
+    by('ruleNote').textContent=by('all').checked?'所有 MR 均触发，其他 MR 条件不再限制。Issue 仍按适用规则判断。':any?'任一规则命中时触发。':'未配置规则，不会触发视觉验证。';
+    by('ruleNote').className=any||by('all').checked?'sub':'warn';
+  }
+  by('all').onchange=hint;inputs.forEach(input=>input.oninput=hint);hint();
+  by('save').onclick=()=>{rules[2]={all:by('all').checked,values:inputs.map(input=>input.value)};draw();by('ruleNote').textContent='已保存 · '+by('ruleNote').textContent};
+}
+function draw(){
+  by('scopes').replaceChildren();
+  const source=i=>modes[i]===null?source(i-1):i;
+  const label=i=>modes[source(i)]?'开启':'关闭';
+  names.forEach((name,i)=>{
+    const row=document.createElement('div');
+    row.className='row';
+    row.innerHTML='<span>'+name+'</span><fieldset aria-label="'+name+'"></fieldset><small>'+label(i)+' · '+names[source(i)]+'</small>';
+    [null,true,false].forEach((value,j)=>{
+      if(!i&&!j)return;
+      const b=document.createElement('button');b.textContent=choices[j];b.setAttribute('aria-pressed',modes[i]===value);
+      b.onclick=()=>{if(i===2)rules[i]=value===null?null:rules[i]??structuredClone(rules[source(1)]);modes[i]=value;draw()};row.children[1].append(b);
+    });
+    by('scopes').append(row);
+  });
+  by('effective').textContent=label(2);
+  by('origin').textContent=names[source(2)]+'　⌃';
+  by('effect').textContent='当前项目已'+label(2)+' · 来源为'+names[source(2)];
+  renderRules(source(2));
+  const cases=[['未开启','本次评审未开启浏览器视觉验证。'],['未命中','本次任务未命中触发规则。'],['运行器缺失','命中 MR 标签 · 无可用的浏览器运行器。'],['未执行','命中 Prompt 关键词 · 本次任务未执行视觉验证。'],['已执行','命中 MR 标题或描述关键词 · 查看录制'],['不可用','本次任务无法读取视觉验证设置。']];
+  const data=rules[source(2)];
+  const current=!modes[source(2)]?0:!data.all&&!data.values.some(word=>word.trim())?1:scenario||2;
+  by('state').textContent=cases[current][0];by('detail').textContent=cases[current][1];
+  by('fixtures').replaceChildren();
+  cases.forEach(([title],i)=>{const b=document.createElement('button');b.textContent=title;b.setAttribute('aria-pressed',i===current);b.onclick=()=>{modes[2]=i?null:false;modes[1]=true;scenario=i;draw()};by('fixtures').append(b)});
+}
+draw();
+</script>
