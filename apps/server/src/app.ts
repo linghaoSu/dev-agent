@@ -480,7 +480,7 @@ export async function createServerApp({
   });
 
   registerTaskActionRoutes(fastify, {
-    config, store, queue, runner, gitlabClient, statusReporter, sessions, launchGate, userAuth, taskForUser,
+    nativeReviewScope, config, store, queue, runner, gitlabClient, statusReporter, sessions, launchGate, userAuth, taskForUser,
     revokeProxyTaskTokens: REVOKE_PROXY_TASK_TOKENS, cancelModuleTaskOnly, moduleRerunnable, moduleCancelRequiresSystemManager,
   });
 

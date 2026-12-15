@@ -97,8 +97,30 @@ export function sourceReviewScope(task: Task): ReviewScope {
   return task.command?.kind === "review" ? task.command.scope : "diff";
 }
 
-export async function rerunReviewTask(input: {
+interface NativeReviewRerunDeps {
+  nativeReviewScope?: ServerAppDependencies["nativeReviewScope"];
+  gitlabClient?: ServerAppDependencies["gitlabClient"];
   sourceTask: Task;
+}
+
+const unverifiedHead = { statusCode: 409, body: { error: "无法确认当前合并请求版本，请刷新后重试" } };
+
+// A console click has no authenticated delivery. Resolve a fresh pin for both
+// rerun routes. The dispatcher checks this same pin again before staging.
+async function nativeReviewHead(input: NativeReviewRerunDeps, agent: AgentName, lifecycleHead?: string) {
+  const { project, mergeRequest } = input.sourceTask;
+  if (!input.nativeReviewScope?.({ trigger: "SLASH_REVIEW", project, mergeRequest, agent, payload: {} })) return undefined;
+  if (!mergeRequest || !input.gitlabClient) return null;
+  const mr = await input.gitlabClient.getMergeRequest(project.id, mergeRequest.iid).catch(() => undefined);
+  const sha = mr?.diff_refs?.head_sha;
+  if (!mr || mr.state !== "opened" || mr.iid !== mergeRequest.iid || mr.project_id !== project.id ||
+      mr.source_project_id !== project.id || mr.target_branch !== mergeRequest.targetBranch ||
+      mr.source_branch !== mergeRequest.sourceBranch || !sha || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha) ||
+      (mr.sha !== undefined && mr.sha !== sha) || (lifecycleHead && lifecycleHead !== sha)) return null;
+  return sha;
+}
+
+export async function rerunReviewTask(input: NativeReviewRerunDeps & {
   options: ReviewRerunOptions;
   config: AppConfig;
   store: TaskStore;
@@ -121,13 +143,15 @@ export async function rerunReviewTask(input: {
   if (lifecycle?.status === "CLOSED") {
     return { statusCode: 409, body: { error: "Merge request lifecycle is closed" } };
   }
-  const generation = lifecycle?.status === "OPEN" ? lifecycle.generation : undefined;
+  const headSha = await nativeReviewHead(input, agent, lifecycle?.headSha);
+  if (headSha === null) return unverifiedHead;
+  const generation = lifecycle?.status === "OPEN" ? lifecycle.generation : headSha ? 1 : undefined;
   const activeTasks = await store.listActiveMergeRequestTasks(sourceTask.project.id, sourceTask.mergeRequest.iid);
   // A rerun repeats the same review: the reviewer's focus carries over, and an
   // active rerun only stands in for this one when its focus is the same.
   const instruction = reviewInstructionOf(sourceTask);
   const matchingRerun = activeTasks.find((task) =>
-    isMatchingManualReviewRerunTask(task, agent, generation) && reviewInstructionOf(task) === instruction
+    isMatchingManualReviewRerunTask(task, agent, generation, headSha) && reviewInstructionOf(task) === instruction
   );
   if (matchingRerun) {
     return {
@@ -170,7 +194,7 @@ export async function rerunReviewTask(input: {
     // legacy rows with an empty agent column, where nothing pins it.
     lockAgent: true,
     ...(input.actor ? { triggerActor: input.actor } : {}),
-    ...(sourceTask.headSha !== undefined ? { headSha: sourceTask.headSha } : {}),
+    ...(headSha ? { headSha } : sourceTask.headSha !== undefined ? { headSha: sourceTask.headSha } : {}),
   });
   if (!preflight.admit) {
     return { statusCode: 409, body: deniedLaunchBody(preflight) };
@@ -189,6 +213,7 @@ export async function rerunReviewTask(input: {
     triggerActor: input.actor,
     approvalActor: sourceTask.approvalActor,
     generation,
+    ...(headSha ? { headSha } : {}),
     rerunReason: MANUAL_REVIEW_RERUN_REASON,
   });
   if (!reservation.created) {
@@ -218,15 +243,13 @@ export async function rerunReviewTask(input: {
   return { statusCode: 200, body: { status: "queued", taskId: reservation.task.id, deduped: false } };
 }
 
-export async function rerunTask(input: {
-  sourceTask: Task;
+export async function rerunTask(input: NativeReviewRerunDeps & {
   /** 模块触发类型能否重跑（控制台钩子的 rerunnable，1.3 H6b-2）；返回 undefined 时由下面的内核排除表判断。 */
   moduleRerunnable: (trigger: TriggerType) => boolean | undefined;
   options?: TaskRerunOptions;
   config: AppConfig;
   store: TaskStore;
   queue: TaskQueueAdapter;
-  gitlabClient?: ServerAppDependencies["gitlabClient"];
   statusReporter?: StatusReporter;
   actor?: ActorIdentity;
   launchGate?: TaskLaunchGate;
@@ -246,6 +269,7 @@ export async function rerunTask(input: {
   }
   if (isAutomaticMergeRequestReviewTrigger(sourceTask.trigger)) {
     return rerunReviewTask({
+      nativeReviewScope: input.nativeReviewScope, gitlabClient,
       sourceTask,
       options: input.options ?? {},
       config,
@@ -292,6 +316,15 @@ export async function rerunTask(input: {
 
   const noPlan = isNoPlanTask(sourceTask);
   const createInput = rerunTaskInput(sourceTask, config, generation, input.options);
+  if (sourceTask.trigger === "SLASH_REVIEW" && sourceTask.mergeRequest) {
+    const lifecycle = await store.getMergeRequestLifecycle(sourceTask.project.id, sourceTask.mergeRequest.iid);
+    const headSha = await nativeReviewHead(input, createInput.agent, lifecycle?.headSha);
+    if (headSha === null) return unverifiedHead;
+    if (headSha) {
+      createInput.headSha = headSha;
+      createInput.generation ??= 1;
+    }
+  }
   const priorContext = approvedPlan ? runnerContextReuseFromPayload(createInput.payload)?.previous : undefined;
   const nativeSource = isPinnedSubstrateReview(sourceTask);
   if (approvedPlan && approvedPlanArtifact && sourceTask.issue && (nativeSource || priorContext)) {
