@@ -108,3 +108,44 @@ it.skipIf(!executable)("pinned Codex steers the same running private turn and in
     fs.rmSync(root, { recursive: true, force: true });
   }
 }, 45000);
+
+// @ts-expect-error The Actor image runs plain ESM.
+import { runControlledTurn } from "../docker/substrate-private-question/controlled-turn.mjs";
+
+it.skipIf(!executable)("pinned Codex private Actor relays one in-flight direction and publishes only the guided answer", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "controlled-private-"));
+  const model = "gpt-6.2-sol";
+  const binding = { ...scope, model, prompt: "initial question", method: "oauth", control: "steer-v1" };
+  const first = Promise.withResolvers<Response>();
+  const ticket = "f24b98d4-878f-4b94-9052-645893f47066";
+  const stream = (text: string, id: string) => new Response(responseStream(text, model, id),
+    { headers: { "content-type": "text/event-stream" } });
+  const seen: Array<[string, Record<string, unknown>]> = [];
+  const send = async (kind: string, payload: Record<string, unknown>) => {
+    seen.push([kind, payload]);
+    if (kind === "responses") return first.promise;
+    if (kind !== "direction") throw new Error("unexpected request");
+    if (payload.op === "poll") return payload.sequence === 1 ? Response.json({ ticket }) : new Response(null, { status: 204 });
+    if (payload.op === "take") return Response.json(command);
+    if (payload.op === "confirm") {
+      first.resolve(stream("initial answer", "initial"));
+      return new Response(null, { status: 204 });
+    }
+    if (payload.op === "model") return stream("guided answer", "guided");
+    throw new Error("unexpected action");
+  };
+  try {
+    const answer = await runControlledTurn(binding, send, AbortSignal.timeout(18000), executable, root);
+    expect(answer).toEqual({ applied: 1, answer: "guided answer" });
+    const poll = { sequence: 1, inputSha256: scope.inputSha256 };
+    expect(seen.filter(([, payload]) => payload.sequence !== 2)).toEqual([
+      ["responses", { model, input: binding.prompt, store: false }],
+      ["direction", { op: "poll", ...poll }],
+      ...["take", "confirm", "model"].map(op => ["direction", { op, ticket, ...poll }]),
+    ]);
+  } catch (error) {
+    throw new Error("Controlled private Actor failed after: " + seen.map(([k, x]) => x.op ?? k).join(", "), { cause: error });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}, 25000);
