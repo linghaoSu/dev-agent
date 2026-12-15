@@ -67,7 +67,7 @@ export async function withReviewCheckoutPack<T>(
 }
 
 // This server-only entry point is intentionally not wired into deployment
-// configuration or HTTP intake. The directory must be a dedicated disk mount.
+// configuration or HTTP intake. A service-owned scratch directory serializes use.
 export async function streamLargeReviewCheckoutPack(
   task: CheckoutTask, binding: ReviewCheckoutBinding,
   workspace: Pick<WorkspaceProvider, "prepareVerifiedViewEvidence">,
@@ -88,14 +88,16 @@ export async function streamLargeReviewCheckoutPack(
   };
   try {
     await recheck();
-    const [root, parent, fs] = await Promise.all([stat(volume), stat(dirname(volume)), statfs(volume)]);
-    const capacity = fs.blocks * fs.bsize;
-    if (await realpath(volume) !== volume || !root.isDirectory() || parent.dev === root.dev
-      || root.uid !== process.getuid?.() || (root.mode & 0o077) !== 0
-      || ![0xef53, 0x58465342].includes(fs.type)
-      || capacity > 4 * 1024 ** 3 || fs.bavail * fs.bsize < 2 * 1024 ** 3) {
-      throw new Error("Large review requires a dedicated quota disk");
+    const root = await stat(volume);
+    if (await realpath(volume) !== volume || !root.isDirectory()
+      || root.uid !== process.getuid?.() || (root.mode & 0o077) !== 0) {
+      throw new Error("Large review requires private scratch");
     }
+    const space = async (reserveGiB: number) => {
+      const fs = await statfs(volume);
+      if (fs.bavail * fs.bsize < reserveGiB * 1024 ** 3) throw new Error("Insufficient review scratch space");
+    };
+    await space(4);
     // Atomic across server processes. Never reuse or delete a stale lease.
     await mkdir(lease, { mode: 0o700 });
     try {
@@ -103,6 +105,7 @@ export async function streamLargeReviewCheckoutPack(
         const hash = createHash("sha256");
         for await (const chunk of createReadStream(path, { signal: transfer })) hash.update(chunk);
         const sha256 = hash.digest("hex");
+        await space(1);
         await recheck();
         transfer.throwIfAborted();
         const output = open({ size, sha256 });

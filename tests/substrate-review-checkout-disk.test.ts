@@ -1,11 +1,12 @@
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { appendFile, mkdir, mkdtemp, readdir, rm, rmdir, truncate, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readdir, rm, rmdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Writable } from "node:stream";
 import { promisify } from "node:util";
 import { expect, it, vi } from "vitest";
+import { WorkspaceProvider } from "../apps/server/src/workspace.ts";
 import { streamLargeReviewCheckoutPack } from "../apps/server/src/runtime/substrate/review-checkout-pack.ts";
 
 const exec = promisify(execFile);
@@ -22,31 +23,20 @@ const current = async () => true;
 it("rejects the server temp directory before fetching any source", async () => {
   const workspace = { prepareVerifiedViewEvidence: vi.fn() };
   await expect(streamLargeReviewCheckoutPack(task, scope, workspace, new AbortController().signal,
-    tmpdir(), current, vi.fn())).rejects.toThrow("dedicated quota disk");
+    tmpdir(), current, vi.fn())).rejects.toThrow("private scratch");
   expect(workspace.prepareVerifiedViewEvidence).not.toHaveBeenCalled();
 });
 
-// Use a disposable block device only on an ephemeral, GitHub-hosted Linux VM.
-it.runIf(process.platform === "linux" && process.env.GITHUB_ACTIONS === "true" && process.env.RUNNER_ENVIRONMENT === "github-hosted")(
-  "streams a pack above 64 MiB and a repeated checkout above 256 MiB on a quota disk", async () => {
+it.runIf(process.platform === "linux")(
+  "streams a pack above 64 MiB and a repeated checkout above 256 MiB under fetch limits", async () => {
     const dir = await mkdtemp(join(tmpdir(), "checkout-quota-"));
     const volume = join(dir, "volume");
-    const device = join(dir, "disk.ext4");
     const src = join(dir, "fixture");
-    const sudo = (...args: string[]) => exec("sudo", ["-n", ...args]);
     const git = async (...args: string[]) => (await exec("git", ["-c", "core.hooksPath=/dev/null",
       "-c", "user.name=Fixture", "-c", "user.email=test@example.test", ...args], { cwd: src })).stdout.trim();
-    let mounted = false;
     try {
-      await mkdir(volume);
+      await mkdir(volume, { mode: 0o700 });
       await mkdir(src);
-      await writeFile(device, "");
-      await truncate(device, 3 * 1024 ** 3);
-      await exec("mkfs.ext4", ["-q", "-F", device]);
-      await sudo("mount", "-o", "loop,nosuid,nodev,noexec", device, volume);
-      mounted = true;
-      await sudo("chmod", "0700", volume);
-      await sudo("chown", String(process.getuid!()), volume);
       await git("init", "--template=", "--object-format=sha1");
       await git("commit", "--allow-empty", "-m", "base");
       const baseSha = await git("rev-parse", "HEAD");
@@ -60,12 +50,22 @@ it.runIf(process.platform === "linux" && process.env.GITHUB_ACTIONS === "true" &
       await git("commit", "-m", "synthetic pack");
       const headSha = await git("rev-parse", "HEAD");
       const lease = join(volume, "active");
-      const workspace = { prepareVerifiedViewEvidence: vi.fn(async (_project, _sha, _budget, _extra, root) => {
-        expect(root).toBe(lease);
-        const path = join(lease, "source");
-        await git("clone", "--bare", "--no-local", src, path);
-        return { workspacePath: path, release: () => rm(path, { recursive: true, force: true }) };
-      }) };
+      const workspace = new WorkspaceProvider({ gitlabUrl: "https://fixture.example", gitlabToken: "",
+        workspaceRoot: dir, defaultBranch: "main" });
+      // Substitute only the fixture transport. Keep process group, limits and cleanup.
+      await writeFile(join(dir, "git"), `#!/bin/bash
+set -eu
+if [[ " $* " == *" fetch "* ]]; then
+  [[ "$(ulimit -f)" == 1572864 && "$(ulimit -v)" == 1048576 && "$(ulimit -t)" == 60 ]]
+  [[ " $* " == *" fetch.unpackLimit=1 "* && " $* " == *" --no-auto-maintenance "* ]]
+  [[ " $* " == *" https://fixture.example/example/tools.git "* ]]
+  for sha in "$@"; do :; done
+  exec /usr/bin/git -c fetch.unpackLimit=1 fetch --no-auto-maintenance --no-tags -- "$(/usr/bin/dirname "$0")/fixture" "$sha"
+fi
+exec /usr/bin/git "$@"
+`, { mode: 0o700 });
+      vi.stubEnv("PATH", dir + ":" + process.env.PATH);
+      const prepare = vi.spyOn(workspace, "prepareVerifiedViewEvidence");
       const run = (authorized: () => Promise<boolean>, open: (metadata: { size: number; sha256: string }) => Writable,
         signal = new AbortController().signal) => streamLargeReviewCheckoutPack({ ...task, headSha },
         { ...scope, baseSha, headSha }, workspace, signal, volume, authorized, open);
@@ -73,7 +73,10 @@ it.runIf(process.platform === "linux" && process.env.GITHUB_ACTIONS === "true" &
       await mkdir(lease);
       await expect(run(current, closed)).rejects.toMatchObject({ code: "EEXIST" });
       await rmdir(lease);
-      expect(workspace.prepareVerifiedViewEvidence).not.toHaveBeenCalled();
+      expect(prepare).not.toHaveBeenCalled();
+      await expect(streamLargeReviewCheckoutPack(task, scope, workspace, new AbortController().signal,
+        volume, current, closed)).rejects.toThrow("Bounded Git fetch failed");
+      expect(await readdir(volume)).not.toContain("active");
       const deny = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
       await expect(run(deny, closed)).rejects.toThrow("authorization expired");
       expect(closed).not.toHaveBeenCalled();
@@ -105,7 +108,7 @@ it.runIf(process.platform === "linux" && process.env.GITHUB_ACTIONS === "true" &
       expect(sent).toEqual({ size: count, sha256: hash.digest("hex") });
       expect(await readdir(volume)).not.toContain("active");
     } finally {
-      if (mounted) await sudo("umount", volume);
+      vi.unstubAllEnvs();
       await rm(dir, { recursive: true, force: true });
     }
   }, 150_000);
