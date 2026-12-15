@@ -21,6 +21,23 @@ export interface LiveQuestionSelection {
   turnId: string;
 }
 
+export function isRemovedTerminalTurnCommand(message: string): boolean {
+  return message.trimStart().startsWith("approved-terminal-turn=");
+}
+
+export function isRetiredTerminalTurnQuestion(task: Pick<Task, "trigger" | "command" | "payload" | "privateReviewQuestion">): boolean {
+  if (task.trigger !== "SESSION_ASK" || task.privateReviewQuestion) return false;
+  const payload = task.payload as {
+    axPublicMrQuestion?: { liveSelection?: unknown };
+    [LEGACY_LIVE_QUESTION_DISPATCH_KEY]?: unknown;
+    dockerLiveQuestion?: unknown;
+    substrateTurnNoteDigest?: unknown;
+  } | null | undefined;
+  return (task.command?.kind === "ask" && isRemovedTerminalTurnCommand(task.command.message)) ||
+    payload?.substrateTurnNoteDigest !== undefined || payload?.dockerLiveQuestion !== undefined ||
+    payload?.axPublicMrQuestion?.liveSelection !== undefined || payload?.[LEGACY_LIVE_QUESTION_DISPATCH_KEY] !== undefined;
+}
+
 export function readApprovedTurnRequest(message: string): { turnId: string; question: string } | undefined {
   const match = /^approved-terminal-turn=([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\n(\S[\s\S]*)$/.exec(message);
   if (match?.[1] && match[1] !== "00000000-0000-0000-0000-000000000000" && match[2]) return { turnId: match[1], question: match[2] };
@@ -75,7 +92,7 @@ export function matchesPublicMrQuestionCommand(body: string | undefined, expecte
 export function isReportedPublicAnswer(task: Task | undefined, scope: {
   projectId: number; iid: number; generation: number; headSha: string;
 }, current: PublicMrQuestion): task is Task & { statusNoteId: string } {
-  if (!task || task.project.id !== scope.projectId || task.mergeRequest?.iid !== scope.iid ||
+  if (!task || isRetiredTerminalTurnQuestion(task) || task.project.id !== scope.projectId || task.mergeRequest?.iid !== scope.iid ||
       task.generation !== scope.generation || task.headSha !== scope.headSha ||
       task.reportableGeneration !== scope.generation || task.reportableHeadSha !== scope.headSha ||
       task.status !== "COMPLETED" || task.reportStatus !== "REPORTED" || !task.statusNoteId ||

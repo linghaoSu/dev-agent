@@ -538,7 +538,7 @@ async function verify() {
 
   function attach(id: string) {
     const url = `${address.replace("http:", "ws:")}/api/tasks/${id}/session`;
-    const socket = stockTerminal ? new WebSocket(`${url}?terminalResize=1`, "ci-agent-terminal.v2", { headers }) : new WebSocket(url, { headers });
+    const socket = stockTerminal ? new WebSocket(`${url}?terminalResize=1`, "ci-agent-terminal.v1", { headers }) : new WebSocket(url, { headers });
     sockets.add(socket);
     socket.once("close", () => sockets.delete(socket));
     let output = "";

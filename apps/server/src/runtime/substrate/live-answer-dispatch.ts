@@ -38,16 +38,6 @@ async function claim(task: Task, store: Dependencies["store"]) {
   return { claimed, runOwner };
 }
 
-// A new process without the feature cannot recover a foreground approval.
-// Reuse normal claim eligibility so an unexpired live owner is never displaced.
-export async function suppressUnavailableTurn(task: Task, store: Dependencies["store"]) {
-  const lease = await claim(task, store);
-  if (lease) await store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", lease.runOwner, {
-    ...releaseProcessClaimPatch(), status: "FAILED", reportStatus: "SUPPRESSED",
-    completedAt: new Date().toISOString(), errorMessage: "Approved terminal reply unavailable",
-  });
-}
-
 /** Isolate this single-use path before ordinary workspace, transcript, queued
  * status and report handling. A stale or interrupted attempt cannot be resumed. */
 export function createLiveAnswerDispatch(deps: Dependencies) {

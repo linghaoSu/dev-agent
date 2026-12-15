@@ -139,10 +139,8 @@ import { isDueReportSend, isReportFailureStatus, isReportSuccessStatus, isReport
 import { actorOAuthExpiredComment, actorOAuthPromptComment, actorOAuthTimeoutComment, actorOAuthUnavailableComment } from "./worker-support/actor-oauth.ts";
 import { GitLabUserAuthUnavailableError, hasReadScope } from "./http/gitlab-user-auth.ts";
 import { REPORTER_ACCESS } from "./http/route-access.ts";
-import { createLiveAnswerDispatch, isNativeTurnTask, suppressUnavailableTurn } from "./runtime/substrate/live-answer-dispatch.ts";
-import { readDockerLiveQuestionExecution, readDockerLiveQuestionPin } from "./runtime/docker/live-question-task.ts";
-import type { createDockerLiveQuestionWorker } from "./runtime/docker/live-question-worker.ts";
-import { PUBLIC_MR_QUESTION_EVIDENCE_KEY, publicMrQuestionEvidenceHash, publicMrQuestionFromTask, matchesPublicMrQuestionCommand } from "./review-question/public-task.ts";
+import { retireTerminalTurnQuestion } from "./review-question/retired-terminal-turn.ts";
+import { isRetiredTerminalTurnQuestion, PUBLIC_MR_QUESTION_EVIDENCE_KEY, publicMrQuestionEvidenceHash, publicMrQuestionFromTask, matchesPublicMrQuestionCommand } from "./review-question/public-task.ts";
 import type { PublishedReviewEvidence } from "./review-question/published-evidence.ts";
 
 type WorkerWorkspaceProvider =
@@ -260,8 +258,6 @@ type PrivateQuestionRuntime = {
 };
 
 export interface WorkerPreparationDependencies {
-  nativeTurnDispatch?: ReturnType<typeof createLiveAnswerDispatch>;
-  dockerLiveQuestion?: ReturnType<typeof createDockerLiveQuestionWorker>;
   ownDockerMrWorkspace?: ReturnType<typeof import("./runtime/docker/mr-workspace-fence.ts").createDockerMrWorkspaceFence>;
   ownDockerDisposableCredential?: ReturnType<typeof import("./runtime/docker/credential-reservation.ts").createDockerDisposableCredentialOwner>;
   privateQuestions?: PrivateQuestionRuntime;
@@ -328,8 +324,6 @@ export interface WorkerPreparationDependencies {
 
 export interface CreateWorkerForQueueInput {
   substrateReview?: WorkerPreparationDependencies["substrateReview"];
-  nativeTurnDispatch?: WorkerPreparationDependencies["nativeTurnDispatch"];
-  dockerLiveQuestion?: WorkerPreparationDependencies["dockerLiveQuestion"];
   ownDockerMrWorkspace?: WorkerPreparationDependencies["ownDockerMrWorkspace"];
   ownDockerDisposableCredential?: WorkerPreparationDependencies["ownDockerDisposableCredential"];
   privateQuestions?: PrivateQuestionRuntime;
@@ -418,8 +412,6 @@ export function createWorkerPreparationDependencies({
 
 export function createWorkerForQueue({
   substrateReview,
-  nativeTurnDispatch,
-  dockerLiveQuestion,
   ownDockerMrWorkspace,
   ownDockerDisposableCredential,
   privateQuestions,
@@ -465,8 +457,6 @@ export function createWorkerForQueue({
     moduleLifecycleHooks,
     taskHandlers,
   });
-  if (nativeTurnDispatch) preparation.nativeTurnDispatch = nativeTurnDispatch;
-  if (dockerLiveQuestion) preparation.dockerLiveQuestion = dockerLiveQuestion;
   if (substrateReview) preparation.substrateReview = substrateReview;
   preparation.ownDockerMrWorkspace = ownDockerMrWorkspace;
   if (receipts) preparation.retainedDockerReceipts = receipts;
@@ -791,22 +781,10 @@ export class Worker {
       this.workspaceWaits.forget(taskId);
       return undefined;
     }
-    if (isNativeTurnTask(task)) {
+    if (isRetiredTerminalTurnQuestion(task)) {
       if (runnerAbortController.signal.aborted) return undefined;
-      if (!this.preparation.nativeTurnDispatch) await suppressUnavailableTurn(task, this.store);
-      else await this.preparation.nativeTurnDispatch(task, runnerAbortController.signal, owner =>
-        this.startRunnerCancellationWatcher(taskId, owner, runnerAbortController, () => undefined, true));
+      await retireTerminalTurnQuestion(task, this.store);
       return undefined;
-    }
-    const dockerQuestion = readDockerLiveQuestionPin(task);
-    if (dockerQuestion) {
-      const runtime = this.preparation.dockerLiveQuestion;
-      if (!runtime) {
-        if (!this.shuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: STARTUP_CONFLICT_RETRY_MS });
-        return undefined;
-      }
-      // Only the original Session process can read an undispatched approved turn. Leave it due for that process.
-      if (await runtime.shouldDeferToOwner(task, dockerQuestion)) return undefined;
     }
     if (task.privateReviewQuestion) {
       // A private question must never fall through to public execution or reporting.
@@ -2907,13 +2885,6 @@ export class Worker {
     let workspaceExecutionStarted = false;
     let workspaceExecutionUnconfirmed = false;
     try {
-      if (readDockerLiveQuestionPin(runningTask) || (runningTask.trigger === "SESSION_ASK" && runningTask.command?.kind === "ask" &&
-          runningTask.command.message.startsWith("approved-terminal-turn="))) {
-        state.stopRunnerCancellationWatch = this.startRunnerCancellationWatcher(
-          runningTask.id, runOwner, runnerAbortController, () => undefined, true);
-        await this.runDockerLiveQuestion(runningTask, runOwner, runnerAbortController.signal);
-        return;
-      }
       const run = await this.prepareRun(state, admitted, runnerAbortController);
       if (!run) return;
       workspaceExecutionStarted = Boolean(state.releaseDockerMrWorkspace);
@@ -2938,27 +2909,6 @@ export class Worker {
       // finalizeRun returns true where the original finally body returned early; returning here keeps that early
       // return discarding an exception still pending from the try or the catch, as it did inside the finally.
       if (await this.finalizeRun(state, admitted, taskId, stopClaimHeartbeat)) return;
-    }
-  }
-
-  private async runDockerLiveQuestion(task: Task, runOwner: string, signal: AbortSignal): Promise<void> {
-    const runtime = this.preparation.dockerLiveQuestion;
-    if (!runtime || !readDockerLiveQuestionPin(task)) throw new Error("Approved Docker terminal reply is unavailable");
-    const result = await runtime.run(task, runOwner, signal).catch(error => {
-      if (error instanceof GitLabRequestError && (error.statusCode === 429 || error.statusCode >= 500)) return "wait";
-      throw new Error("Approved Docker terminal reply is unavailable");
-    });
-    if (result === "wait") {
-      const delayMs = STARTUP_CONFLICT_RETRY_MS;
-      if (await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, {
-        status: "PENDING", ...releaseProcessClaimPatch(), processAfter: new Date(Date.now() + delayMs).toISOString(),
-      })) await this.preparation.enqueueTask?.(task.id, { delayMs });
-      return;
-    }
-    const finalized = await this.finalizeMergeRequestTask(task, { status: "COMPLETED", completedAt: new Date().toISOString() }, runOwner);
-    const reportable = finalized.shouldReport && await this.store.getTask(task.id);
-    if (reportable && await this.shouldReportSuccess(reportable)) {
-      await this.reportSuccessWithRetry(reportable, await this.agentReportLogs(reportable), new Date());
     }
   }
 
@@ -3701,6 +3651,11 @@ export class Worker {
       return;
     }
     const existingAttempts = task.reportAttempts ?? 0;
+    if (isRetiredTerminalTurnQuestion(task)) {
+      await this.updateReportState(task, { reportStatus: "SUPPRESSED", nextReportAt: undefined,
+        lastReportError: undefined, ...releaseProcessClaimPatch() });
+      return;
+    }
     const terminalStatusNoteFallback = terminalStatusNoteUpdate
       ? terminalStatusNoteFallbackReason(task)
       : undefined;
@@ -3887,7 +3842,6 @@ export class Worker {
     const reporter = this.reporter;
     if (!reporter) return;
     let target = task;
-    if (readDockerLiveQuestionPin(task)) target = await this.verifiedDockerLiveQuestionReport(task, signal);
     if (publicMrQuestionFromTask(task) && !task.statusNoteId && task.statusNoteState === "RETRYABLE") {
       if (!await this.publicMrQuestionAuthorized(task, signal)) {
         throw new PublicationRefusedError("公开问答的 MR、评论或登录授权已变更");
@@ -4799,7 +4753,6 @@ export class Worker {
       ...(hooks?.summaryLines?.length ? { footerLines: hooks.summaryLines } : {}),
     };
     let target = task;
-    if (readDockerLiveQuestionPin(task)) target = await this.verifiedDockerLiveQuestionReport(task, signal);
     if (publicQuestion && this.reporter) {
       const fingerprint = publicMrQuestionEvidenceHash(task);
       if (!fingerprint) throw new PublicationRefusedError("公开问答缺少原始评审意见绑定");
@@ -5355,28 +5308,6 @@ export class Worker {
     const original = publicMrQuestionFromTask(task);
     if (!original || JSON.stringify(pin) !== JSON.stringify(original)) return false;
     return this.publicMrQuestionAuthorized(current);
-  }
-
-  private async verifiedDockerLiveQuestionReport(task: Task, signal: AbortSignal): Promise<Task> {
-    const runtime = this.preparation.dockerLiveQuestion;
-    const pin = readDockerLiveQuestionPin(task);
-    const refuse = () => new Error("Docker public question no longer has its verified GitLab note and authorization");
-    const authorized = async () => runtime && await runtime.authorized(task, signal).catch(error => {
-      if (error instanceof GitLabRequestError && (error.statusCode === 429 || error.statusCode >= 500)) {
-        throw new GitLabRequestError(error.statusCode, "Docker public question authorization is temporarily unavailable");
-      }
-      throw refuse();
-    });
-    if (!pin || !this.reporter || !await authorized() ||
-        (isReportSuccessStatus(task.status) && readDockerLiveQuestionExecution(task)?.phase !== "answered")) throw refuse();
-    const target = task.statusNoteId ? task : await ensurePublicQuestionStatusNote(task, this.store, this.reporter, signal);
-    if (!target.statusNoteId || (!task.statusNoteId && !await authorized())) throw refuse();
-    const current = await this.store.getTask(task.id);
-    signal.throwIfAborted();
-    if (!current || current.status !== task.status || current.reportStatus !== "SENDING" || current.nextReportAt !== task.nextReportAt ||
-        current.statusNoteId !== target.statusNoteId || current.headSha !== task.headSha || current.generation !== task.generation ||
-        JSON.stringify(readDockerLiveQuestionPin(current)) !== JSON.stringify(pin)) throw refuse();
-    return target;
   }
 
   private async publicMrQuestionAuthorized(task: Task, signal?: AbortSignal): Promise<boolean> {
@@ -6857,6 +6788,7 @@ export class Worker {
   }
 
   private async mergeRequestReportSuppressionReason(task: Task): Promise<string | undefined> {
+    if (isRetiredTerminalTurnQuestion(task)) return "terminal turn questions were removed";
     if (!task.mergeRequest) {
       return undefined;
     }
@@ -6929,7 +6861,7 @@ export class Worker {
       return "newer pending merge request head was observed";
     }
     if (
-      !isPublicMergeRequestAsk(task) && !readDockerLiveQuestionPin(task) &&
+      !isPublicMergeRequestAsk(task) &&
       reportableHeadSha &&
       lifecycle.activeHeadSha &&
       lifecycle.activeTaskId !== task.id &&

@@ -47,6 +47,31 @@ describe("operator/API auth boundary", () => {
     }
   });
 
+  it("rejects a retired terminal approval at the real GitLab webhook without queuing an ask", async () => {
+    const harness = await createHarness();
+    try {
+      const response = await harness.app.inject({
+        method: "POST",
+        url: "/gitlab/webhook",
+        headers: { "x-gitlab-token": WEBHOOK_SECRET },
+        payload: {
+          object_kind: "note", event_type: "note", user: { id: 42, username: "fixture" },
+          project: { id: 123, path_with_namespace: "synthetic/project" },
+          merge_request: { iid: 8, state: "opened", source_branch: "feature", target_branch: "main",
+            last_commit: { id: "a".repeat(40) } },
+          object_attributes: { id: 125, noteable_type: "MergeRequest", system: false,
+            note: "/ask approved-terminal-turn=854b3cc4-63c6-479f-a84a-9b78648389e7\nExplain the model turn" },
+        },
+      });
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toEqual({ status: "ask_skipped", reason: "approved_terminal_turn_unavailable" });
+      expect(harness.queue.enqueue).not.toHaveBeenCalled();
+      expect(await harness.store.listTasks()).toEqual([]);
+    } finally {
+      await harness.close();
+    }
+  });
+
   it("allows operator HTTP routes and websocket attach without OAuth configured", async () => {
     const harness = await createHarness();
     try {
@@ -98,10 +123,10 @@ describe("operator/API auth boundary", () => {
       await harness.app.listen({ host: "127.0.0.1", port: 0 });
       const url = `${websocketBaseUrl(harness.app.server.address())}/api/tasks/${task.id}/session?token=session-token`;
       for (const [header, expected] of [
-        ["ci-agent-terminal.v2, ci-agent-terminal.v1", "ci-agent-terminal.v2"],
+        ["ci-agent-terminal.v2, ci-agent-terminal.v1", "ci-agent-terminal.v1"],
         ["ci-agent-terminal.v1", "ci-agent-terminal.v1"],
-        // A future version first must not be echoed: the server falls back to v2.
-        ["ci-agent-terminal.v3, ci-agent-terminal.v2", "ci-agent-terminal.v2"],
+        // Retired and unknown versions cannot negotiate terminal commands.
+        ["ci-agent-terminal.v3, ci-agent-terminal.v2", undefined],
         ["some-other-protocol", undefined],
         [undefined, undefined],
       ] as const) {
@@ -400,7 +425,7 @@ describe("operator/API auth boundary", () => {
         WebSocket: class {
           static readonly OPEN = 1;
           readonly readyState = 1;
-          constructor(_url: string, protocol: string) { expect(protocol).toBe("ci-agent-terminal.v2"); }
+          constructor(_url: string, protocol: string) { expect(protocol).toBe("ci-agent-terminal.v1"); }
           readonly send = send;
           addEventListener(event: string, handler: (input: { code?: number; reason?: string; data?: string }) => void) {
             handlers.set(event, handler);

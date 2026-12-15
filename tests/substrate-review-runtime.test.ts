@@ -194,9 +194,9 @@ describe("Substrate review runtime composition", () => {
         getMergeRequest: async () => { throw new Error("Unexpected GitLab request"); },
         getBranchHeadSha: async () => { throw new Error("Unexpected GitLab request"); } },
     };
-    const load = async (settings: object, enableLiveAnswers?: boolean) => {
+    const load = async (settings: object) => {
       await writeFile(configFile, JSON.stringify(settings));
-      return loadSubstrateRuntime({ ...input, enableLiveAnswers });
+      return loadSubstrateRuntime(input);
     };
     try {
       const disabled = await load({ ...cleanup, review: oauth });
@@ -225,18 +225,12 @@ describe("Substrate review runtime composition", () => {
       } finally { await editors.close(); }
       const verified = { ...oauth, privateQuestion: { codexImage: oauth.images.codex } };
       const proof = { ...session, turnSelection: { sessionImage: session.images.session } };
-      for (const [settings, enabled] of [[proof, false], [session, true], [proof, true]] as const) {
-        const runtime = await load({ ...cleanup, review: verified, session: settings }, enabled);
+      for (const settings of [session, proof]) {
+        const runtime = await load({ ...cleanup, review: verified, session: settings });
         try {
           expect(runtime.privateQuestion).toBeDefined();
-          if (enabled && settings === proof) {
-            expect(runtime.liveAnswers).toBeDefined();
-            expect(runtime.privateQuestion?.turns).toBe(runtime.liveAnswers?.bridge);
-            expect(runtime.privateQuestion?.execute).toBe(runtime.liveAnswers?.execute);
-          } else {
-            expect(runtime.liveAnswers).toBeUndefined();
-            expect(runtime.privateQuestion?.turns).toBeUndefined();
-          }
+          expect(runtime.interactive?.sessions.acceptsProject(review.project.id)).toBe(true);
+          expect(runtime).not.toHaveProperty("liveAnswers");
         } finally { await runtime.close(); }
       }
       await writeFile(secret, Buffer.alloc(31, 1));

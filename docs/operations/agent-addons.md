@@ -264,7 +264,8 @@ bash scripts/verify-substrate-addon-image.sh --session-turn "$RECEIPT" codex-ses
 
 The check requires the signed Session image to carry
 `io.dev-agent.substrate.session-turn=v1`. Verify the mirror digest separately.
-The optional deployment pin `session.turnSelection.sessionImage` must equal
-`session.images.session` and requires the verified private question image above.
-These checks alone cannot authorize reading a terminal turn. Remove the pin
-before changing the Session image or rolling back to an older server.
+Current servers accept a previously valid `session.turnSelection.sessionImage`
+pin for configuration compatibility. The terminal no longer offers turn
+selection, and GitLab rejects the retired approval reference. Remove the old
+pin before replacing the Session image. Keep the independently configured
+private review questions if your deployment uses them.
