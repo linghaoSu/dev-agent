@@ -515,7 +515,11 @@ function buildPromptInternal(
     ? ["Runtime warnings:", ...runtimeWarnings.map((warning) => `- ${warning}`)].join("\n")
     : undefined;
   const trackedRuntimeWarningBlock = trackOptional("runtime-warnings", runtimeWarningBlock);
-  const trackedRuntimeValidation = track("runtime-validation-contract", runtimeValidationContract());
+  const requiredReviewOrigin = options.playwrightBrowser === true &&
+    (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW" || task.trigger === "MR_UPDATED_REVIEW") &&
+    (task.payload as Record<string, unknown> | undefined)?.substrateVisualVerification === "enabled"
+    ? options.playwrightPreviewOrigin : undefined;
+  const trackedRuntimeValidation = track("runtime-validation-contract", runtimeValidationContract(requiredReviewOrigin));
   const trackedEvidenceBudget = track("evidence-budget", evidenceBudgetInstructions());
   const header = track("header", [
     "You are a GitLab webhook review robot.",
