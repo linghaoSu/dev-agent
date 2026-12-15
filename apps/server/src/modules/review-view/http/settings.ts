@@ -1,4 +1,4 @@
-import { visualDecision } from "../../../review-visual-verification.ts";
+import { visualDecision, visualPatch, resolvedRules } from "../../../review-visual-verification.ts";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
 import {
@@ -465,9 +465,9 @@ export function registerReviewViewSettingsRoutes(fastify: FastifyInstance, deps:
   // -------------------------------------------------------------------------
 
   function visualMode(raw: unknown) {
-    if (raw && typeof raw === "object" && !Array.isArray(raw) && Object.keys(raw).length === 1 &&
-        "mode" in raw && (typeof raw.mode === "boolean" || raw.mode === null)) return raw.mode;
-    throw new ScopeGateError(400, "mode 必须是布尔值或 null", "invalid_request");
+    const parsed = visualPatch.safeParse(raw);
+    if (!parsed.success) throw new ScopeGateError(400, "无效的视觉验证设置", "invalid_request");
+    return parsed.data;
   }
 
   fastify.route({ method: ["GET", "PUT"], url: "/api/system/review-visual-verification",
@@ -476,14 +476,14 @@ export function registerReviewViewSettingsRoutes(fastify: FastifyInstance, deps:
       const readOnly = !isSystemManager(user);
       if (request.method === "PUT") {
         if (readOnly) throw new ScopeGateError(403, "需要凭证管理员权限", "forbidden");
-        const mode = visualMode(request.body);
+        const { mode, rules } = visualMode(request.body);
         if (mode === null) throw new ScopeGateError(400, "系统设置不能继承", "invalid_request");
-        await store.updateSystemSettings({ reviewVisualVerification: mode }, user?.id);
+        await store.updateSystemSettings({ reviewVisualVerification: mode, reviewVisualRules: rules }, user?.id);
         await audit(request, user, "system_setting_update", NON_PROJECT_AUDIT_PROJECT_ID, `reviewVisualVerification=${mode}`);
       }
       const record = await store.getSystemSettings();
       const mode = record.reviewVisualVerification;
-      return { scope: "system", mode, systemMode: mode, readOnly, lock: null, effective: visualDecision(mode, []),
+      return { scope: "system", mode, rules: resolvedRules(record, []), effectiveRules: resolvedRules(record, []), systemMode: mode, readOnly, lock: null, effective: visualDecision(mode, []),
         updatedAt: record.updatedAt ?? null, updatedByUserId: record.updatedByUserId ?? null };
     }),
   });
@@ -493,8 +493,10 @@ export function registerReviewViewSettingsRoutes(fastify: FastifyInstance, deps:
       const groupPath = parseGroupPath((request.params as { groupPath?: string }).groupPath);
       const caller = await authorizeGroup(request, groupPath);
       if (request.method === "PUT") {
-        const mode = visualMode(request.body);
-        await store.updateGroupSettings(groupPath, { reviewVisualVerification: mode }, caller.user?.id);
+        const { mode, rules } = visualMode(request.body);
+        const reviewVisualRules = mode === null ? null : rules ?? resolvedRules(
+          await store.getSystemSettings(), await store.listGroupSettings(groupChain(groupPath)));
+        await store.updateGroupSettings(groupPath, { reviewVisualVerification: mode, reviewVisualRules }, caller.user?.id);
         await audit(request, caller.user, "group_setting_update", NON_PROJECT_AUDIT_PROJECT_ID,
           `group=${groupPath} reviewVisualVerification=${mode}`, caller.asSystemManager);
       }
@@ -502,6 +504,7 @@ export function registerReviewViewSettingsRoutes(fastify: FastifyInstance, deps:
       const own = groups[0]!;
       const systemMode = system.reviewVisualVerification;
       return withCaller({ scope: "group", groupPath, mode: own.reviewVisualVerification, systemMode, lock: null,
+        rules: own.reviewVisualRules ?? null, effectiveRules: resolvedRules(system, groups), inheritedRules: resolvedRules(system, groups.slice(1)),
         effective: visualDecision(systemMode, groups), inherited: visualDecision(systemMode, groups.slice(1)),
         updatedAt: own.updatedAt ?? null, updatedByUserId: own.updatedByUserId ?? null }, caller);
     }),
@@ -514,8 +517,10 @@ export function registerReviewViewSettingsRoutes(fastify: FastifyInstance, deps:
       const path = verifiedPath ?? projectPathQuery(request);
       const projectId = Number(id);
       if (request.method === "PUT") {
-        const mode = visualMode(request.body);
-        await store.updateProjectSettings(projectId, { reviewVisualVerification: mode }, caller.user?.id);
+        const { mode, rules } = visualMode(request.body);
+        const reviewVisualRules = mode === null ? null : rules ?? resolvedRules(await store.getSystemSettings(),
+          await store.listGroupSettings(path ? projectGroupChain(path) : []), await store.getProjectSettings(projectId));
+        await store.updateProjectSettings(projectId, { reviewVisualVerification: mode, reviewVisualRules }, caller.user?.id);
         await audit(request, caller.user, "project_setting_update", projectId,
           `reviewVisualVerification=${mode}`, caller.asSystemManager);
       }
@@ -523,6 +528,7 @@ export function registerReviewViewSettingsRoutes(fastify: FastifyInstance, deps:
         store.listGroupSettings(path ? projectGroupChain(path) : []), store.getProjectSettings(projectId)]);
       const systemMode = system.reviewVisualVerification;
       return withCaller({ scope: "project", projectId, mode: own.reviewVisualVerification, systemMode, lock: null,
+        rules: own.reviewVisualRules ?? null, effectiveRules: resolvedRules(system, groups, own), inheritedRules: resolvedRules(system, groups),
         effective: visualDecision(systemMode, groups, own), inherited: visualDecision(systemMode, groups),
         updatedAt: own.updatedAt ?? null, updatedByUserId: own.updatedByUserId ?? null,
         ...(!path && { groupPathMissing: true }) }, caller);

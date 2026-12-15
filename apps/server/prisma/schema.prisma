@@ -1290,6 +1290,7 @@ model ProjectSetting {
   reviewViewIgnoreRules Json?
   /// Auto-resolve the bot's review threads a re-review verified fixed: inherit | on | off.
   reviewAutoResolveMode String   @default("inherit")
+  reviewVisualRules Json?
   reviewVisualVerification Boolean?
   /// docs/design/review-view-design.md §20.2: inherit | immediate | on_open.
   reviewViewTiming      String   @default("inherit")
@@ -1317,6 +1318,7 @@ model GroupSetting {
   reviewViewIgnoreRules Json?
   /// Auto-resolve the bot's review threads a re-review verified fixed: inherit | on | off.
   reviewAutoResolveMode String   @default("inherit")
+  reviewVisualRules Json?
   reviewVisualVerification Boolean?
   /// docs/design/review-view-design.md §20.2: inherit | immediate | on_open.
   reviewViewTiming      String   @default("inherit")
@@ -1335,6 +1337,7 @@ model SystemSetting {
   reviewViewIgnoreRules Json?
   /// Auto-resolve the bot's review threads a re-review verified fixed: default_on | default_off | disabled.
   reviewAutoResolveMode String   @default("default_off")
+  reviewVisualRules Json?
   reviewVisualVerification Boolean @default(false)
   /// docs/design/review-view-design.md §20.2: immediate | on_open.
   reviewViewTiming      String   @default("on_open")

@@ -1,3 +1,4 @@
+import { visualRules } from "./review-visual-verification.ts";
 import { cancelledUpload, reserveBrowserSeal } from "./runtime/substrate/browser-seal.ts";
 import { CATALOG_INTERNAL_TRIGGERS, CONNECTED_RECEIPT_PATTERN, DISCONNECTED_RECEIPT_PATTERN, connectedProject } from "./project-catalog.ts";
 import type { ConnectedProject } from "@ci-agent/shared";
@@ -2759,6 +2760,7 @@ export class PrismaTaskStore implements TaskStore {
       ...ignoreRulesData(patch.reviewViewIgnoreRules),
       ...(patch.reviewAutoResolveMode !== undefined ? { reviewAutoResolveMode: patch.reviewAutoResolveMode } : {}),
       ...(patch.reviewVisualVerification !== undefined ? { reviewVisualVerification: patch.reviewVisualVerification } : {}),
+      ...(patch.reviewVisualRules !== undefined && { reviewVisualRules: patch.reviewVisualRules ?? Prisma.DbNull }),
       ...(patch.reviewViewTiming !== undefined ? { reviewViewTiming: patch.reviewViewTiming } : {}),
       ...(updatedByUserId !== undefined ? { updatedByUserId } : {}),
     };
@@ -2788,6 +2790,7 @@ export class PrismaTaskStore implements TaskStore {
       ...ignoreRulesData(patch.reviewViewIgnoreRules),
       ...(patch.reviewAutoResolveMode !== undefined ? { reviewAutoResolveMode: patch.reviewAutoResolveMode } : {}),
       ...(patch.reviewVisualVerification !== undefined ? { reviewVisualVerification: patch.reviewVisualVerification } : {}),
+      ...(patch.reviewVisualRules !== undefined && { reviewVisualRules: patch.reviewVisualRules ?? Prisma.DbNull }),
       ...(patch.reviewViewTiming !== undefined ? { reviewViewTiming: patch.reviewViewTiming } : {}),
       ...(updatedByUserId !== undefined ? { updatedByUserId } : {}),
     };
@@ -2810,6 +2813,7 @@ export class PrismaTaskStore implements TaskStore {
       ...ignoreRulesData(patch.reviewViewIgnoreRules),
       ...(patch.reviewAutoResolveMode !== undefined ? { reviewAutoResolveMode: patch.reviewAutoResolveMode } : {}),
       ...(patch.reviewVisualVerification !== undefined ? { reviewVisualVerification: patch.reviewVisualVerification } : {}),
+      ...(patch.reviewVisualRules !== undefined && { reviewVisualRules: patch.reviewVisualRules ?? Prisma.DbNull }),
       ...(patch.reviewViewTiming !== undefined ? { reviewViewTiming: patch.reviewViewTiming } : {}),
       ...(updatedByUserId !== undefined ? { updatedByUserId } : {}),
     };
@@ -7374,6 +7378,7 @@ function projectSettingsFromRow(row: PrismaProjectSettingRow): ProjectSettingsRe
     reviewViewIgnoreRules: ignoreRulesFromColumn(row.reviewViewIgnoreRules, true),
     reviewAutoResolveMode: parseReviewViewScopeMode(row.reviewAutoResolveMode),
     reviewVisualVerification: row.reviewVisualVerification,
+    ...(row.reviewVisualRules !== null && { reviewVisualRules: visualRules.parse(row.reviewVisualRules) }),
     reviewViewTiming: parseReviewViewTimingScopeMode(row.reviewViewTiming),
     ...(row.updatedByUserId !== null ? { updatedByUserId: row.updatedByUserId } : {}),
     updatedAt: toIso(row.updatedAt),
@@ -7387,6 +7392,7 @@ function groupSettingsFromRow(row: PrismaGroupSettingRow): GroupSettingsRecord {
     reviewViewIgnoreRules: ignoreRulesFromColumn(row.reviewViewIgnoreRules, true),
     reviewAutoResolveMode: parseReviewViewScopeMode(row.reviewAutoResolveMode),
     reviewVisualVerification: row.reviewVisualVerification,
+    ...(row.reviewVisualRules !== null && { reviewVisualRules: visualRules.parse(row.reviewVisualRules) }),
     reviewViewTiming: parseReviewViewTimingScopeMode(row.reviewViewTiming),
     ...(row.updatedByUserId !== null ? { updatedByUserId: row.updatedByUserId } : {}),
     updatedAt: toIso(row.updatedAt),
@@ -7399,6 +7405,7 @@ function systemSettingsFromRow(row: PrismaSystemSettingRow): SystemSettingsRecor
     reviewViewIgnoreRules: ignoreRulesFromColumn(row.reviewViewIgnoreRules, false),
     reviewAutoResolveMode: parseReviewViewSystemMode(row.reviewAutoResolveMode, DEFAULT_REVIEW_AUTO_RESOLVE_SYSTEM_MODE),
     reviewVisualVerification: row.reviewVisualVerification,
+    ...(row.reviewVisualRules !== null && { reviewVisualRules: visualRules.parse(row.reviewVisualRules) }),
     reviewViewTiming: parseReviewViewTiming(row.reviewViewTiming),
     ...(row.updatedByUserId !== null ? { updatedByUserId: row.updatedByUserId } : {}),
     updatedAt: toIso(row.updatedAt),

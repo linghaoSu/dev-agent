@@ -1,3 +1,4 @@
+import type { VisualRules } from "./review-visual-verification.ts";
 import { CATALOG_INTERNAL_TRIGGERS, CONNECTED_RECEIPT_PATTERN, DISCONNECTED_RECEIPT_PATTERN, connectedProject } from "./project-catalog.ts";
 import { randomUUID } from "node:crypto";
 import { readDockerLiveQuestionPin } from "./runtime/docker/live-question-task.ts";
@@ -1034,6 +1035,7 @@ export interface ProjectSettingsRecord {
   /** Auto-resolve verified bot review threads on a new commit; layered like `reviewViewMode`. */
   reviewAutoResolveMode: ReviewViewScopeMode;
   reviewVisualVerification: boolean | null;
+  reviewVisualRules?: VisualRules | null;
   /** §20.2: when this project's views are generated. */
   reviewViewTiming: ReviewViewTimingScopeMode;
   updatedByUserId?: number;
@@ -1048,6 +1050,7 @@ export interface ProjectSettingsPatch {
   reviewViewIgnoreRules?: ReviewViewIgnoreRule[];
   reviewAutoResolveMode?: ReviewViewScopeMode;
   reviewVisualVerification?: boolean | null;
+  reviewVisualRules?: VisualRules | null;
   reviewViewTiming?: ReviewViewTimingScopeMode;
 }
 
@@ -1063,6 +1066,7 @@ export interface GroupSettingsRecord {
   reviewViewIgnoreRules: ReviewViewIgnoreRule[];
   reviewAutoResolveMode: ReviewViewScopeMode;
   reviewVisualVerification: boolean | null;
+  reviewVisualRules?: VisualRules | null;
   reviewViewTiming: ReviewViewTimingScopeMode;
   updatedByUserId?: number;
   updatedAt?: string;
@@ -1073,6 +1077,7 @@ export interface GroupSettingsPatch {
   reviewViewIgnoreRules?: ReviewViewIgnoreRule[];
   reviewAutoResolveMode?: ReviewViewScopeMode;
   reviewVisualVerification?: boolean | null;
+  reviewVisualRules?: VisualRules | null;
   reviewViewTiming?: ReviewViewTimingScopeMode;
 }
 
@@ -1087,6 +1092,7 @@ export interface SystemSettingsRecord {
   reviewViewIgnoreRules: ReviewViewIgnoreRule[];
   reviewAutoResolveMode: ReviewViewSystemMode;
   reviewVisualVerification: boolean;
+  reviewVisualRules?: VisualRules | null;
   /** §20.2: the default timing for every scope that did not choose. */
   reviewViewTiming: ReviewViewTiming;
   updatedByUserId?: number;
@@ -1098,6 +1104,7 @@ export interface SystemSettingsPatch {
   reviewViewIgnoreRules?: ReviewViewIgnoreRule[];
   reviewAutoResolveMode?: ReviewViewSystemMode;
   reviewVisualVerification?: boolean;
+  reviewVisualRules?: VisualRules | null;
   reviewViewTiming?: ReviewViewTiming;
 }
 
@@ -4306,6 +4313,7 @@ export class InMemoryStore implements TaskStore {
       ...(patch.reviewViewIgnoreRules !== undefined ? { reviewViewIgnoreRules: patch.reviewViewIgnoreRules } : {}),
       ...(patch.reviewAutoResolveMode !== undefined ? { reviewAutoResolveMode: patch.reviewAutoResolveMode } : {}),
       ...(patch.reviewVisualVerification !== undefined ? { reviewVisualVerification: patch.reviewVisualVerification } : {}),
+      ...(patch.reviewVisualRules !== undefined ? { reviewVisualRules: patch.reviewVisualRules } : {}),
       ...(patch.reviewViewTiming !== undefined ? { reviewViewTiming: patch.reviewViewTiming } : {}),
       ...(typeof patch.projectPrompt === "string" ? { projectPrompt: patch.projectPrompt } : {}),
       ...(updatedByUserId !== undefined ? { updatedByUserId } : {}),
@@ -4335,6 +4343,7 @@ export class InMemoryStore implements TaskStore {
       ...(patch.reviewViewIgnoreRules !== undefined ? { reviewViewIgnoreRules: patch.reviewViewIgnoreRules } : {}),
       ...(patch.reviewAutoResolveMode !== undefined ? { reviewAutoResolveMode: patch.reviewAutoResolveMode } : {}),
       ...(patch.reviewVisualVerification !== undefined ? { reviewVisualVerification: patch.reviewVisualVerification } : {}),
+      ...(patch.reviewVisualRules !== undefined ? { reviewVisualRules: patch.reviewVisualRules } : {}),
       ...(patch.reviewViewTiming !== undefined ? { reviewViewTiming: patch.reviewViewTiming } : {}),
       ...(updatedByUserId !== undefined ? { updatedByUserId } : {}),
       updatedAt: new Date().toISOString(),
@@ -4354,6 +4363,7 @@ export class InMemoryStore implements TaskStore {
       ...(patch.reviewViewIgnoreRules !== undefined ? { reviewViewIgnoreRules: patch.reviewViewIgnoreRules } : {}),
       ...(patch.reviewAutoResolveMode !== undefined ? { reviewAutoResolveMode: patch.reviewAutoResolveMode } : {}),
       ...(patch.reviewVisualVerification !== undefined ? { reviewVisualVerification: patch.reviewVisualVerification } : {}),
+      ...(patch.reviewVisualRules !== undefined ? { reviewVisualRules: patch.reviewVisualRules } : {}),
       ...(patch.reviewViewTiming !== undefined ? { reviewViewTiming: patch.reviewViewTiming } : {}),
       ...(updatedByUserId !== undefined ? { updatedByUserId } : {}),
       updatedAt: new Date().toISOString(),

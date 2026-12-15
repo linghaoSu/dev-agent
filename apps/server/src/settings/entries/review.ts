@@ -31,8 +31,11 @@ export const reviewSettings: SettingDefinition[] = [
     merge: "replace",
     storage: [
       { model: "SystemSetting", field: "reviewVisualVerification" },
+      { model: "SystemSetting", field: "reviewVisualRules" },
       { model: "GroupSetting", field: "reviewVisualVerification" },
+      { model: "GroupSetting", field: "reviewVisualRules" },
       { model: "ProjectSetting", field: "reviewVisualVerification" },
+      { model: "ProjectSetting", field: "reviewVisualRules" },
     ],
   },
   deploymentSetting({
