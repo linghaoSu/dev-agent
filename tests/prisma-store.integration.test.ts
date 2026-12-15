@@ -4476,6 +4476,10 @@ describePrisma("Substrate early view dependency prewarm", () => {
     await expect(receipts.stage(reclaimed, { ...input, budgetMs: 20_000 }, "go")).resolves.toEqual(saved);
     await expect(receipts.stage(reclaimed, { ...input, language: "vue" }, "vue")).resolves.toEqual(vueWarm);
     await expect(receipts.record(vueActor, saved.runId, outcome)).resolves.toBe("missing");
+    const partial = { headSha, baseSha, startSha, status: "partial", preparedRoots: 1, vueFailure: "base-registry" };
+    await expect(receipts.record(actor, saved.runId, partial)).resolves.toBe("invalid");
+    await expect(receipts.record(vueActor, vueWarm.runId, { ...partial, vueFailure: "private path" })).resolves.toBe("invalid");
+    await expect(receipts.record(vueActor, vueWarm.runId, { ...outcome, vueFailure: "base-timeout" })).resolves.toBe("invalid");
     await expect(receipts.record(vueActor, vueWarm.runId, { ...outcome, dependencyDigest: "0".repeat(64) })).resolves.toBe("accepted");
     await expect(receipts.record(actor, saved.runId, { ...outcome, startSha: baseSha })).resolves.toBe("invalid");
     await expect(receipts.record(actor, saved.runId, outcome)).resolves.toBe("accepted");

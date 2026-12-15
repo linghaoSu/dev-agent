@@ -194,6 +194,9 @@ it("warm-prepares both languages under the same mixed task without requesting a 
     expect(prepare).toHaveBeenCalledTimes(1);
     expect(prepare).toHaveBeenCalledWith(ctx, expect.objectContaining({ baseSha, startSha, budgetMs: expect.any(Number) }));
   }
+  vue.mockResolvedValueOnce({ status: "partial", preparedRoots: 1, vueFailure: "base-lockfile" });
+  expect(await handler.run(ctx, ports)).toEqual({ status: "COMPLETED",
+    log: "包代理预热未全部完成（3 处），Vue 缓存未发布（base-lockfile）" });
   expect(lane.run).not.toHaveBeenCalled();
   expect(ctx.snapshotWorkspace).not.toHaveBeenCalled();
 });
