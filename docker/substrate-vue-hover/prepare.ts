@@ -17,6 +17,8 @@ interface Options {
   cache: string;
   scratchRoot?: string;
   cacheMode?: "prepare" | "offline";
+  /** One prewarm Actor only. Never suppress installs that materialize node_modules for extraction. */
+  warmedStores?: Set<string>;
   verifyDigest?: (digest: string) => void;
   files: string[];
   deadline: number;
@@ -96,6 +98,11 @@ export async function prepareVueWorkspace(options: Options, run: Install = insta
     if (!dependencyDigest || !options.verifyDigest) throw new Error("Restored Vue cache requires a pinned dependency digest");
     options.verifyDigest(dependencyDigest);
   }
+  const key = options.cacheMode === "prepare" && dependencyDigest
+    ? JSON.stringify([options.cache, registry.href, dependencyDigest]) : undefined;
+  // Both sides still contribute to the ordered receipt digest. The persisted
+  // object contains the shared pnpm store, not either checkout's node_modules.
+  if (key && options.warmedStores?.has(key)) return { roots, dependencyDigest };
   await mkdir(options.cache, { mode: 0o700, recursive: true });
   const args = ["install", "--frozen-lockfile", "--ignore-scripts", "--ignore-pnpmfile",
     options.cacheMode === "offline" ? "--offline" : "--prefer-offline",
@@ -119,5 +126,6 @@ export async function prepareVueWorkspace(options: Options, run: Install = insta
       throw new Error("Native Vue dependency preparation failed");
     }
   }
+  if (key) options.warmedStores?.add(key);
   return { roots, ...(dependencyDigest && { dependencyDigest }) };
 }

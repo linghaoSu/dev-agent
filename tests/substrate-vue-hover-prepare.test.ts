@@ -130,3 +130,35 @@ it("keeps a prepared head only for cold Vue-only base dependency gaps", async ()
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it("warms identical head/base descriptors once per durable store and installs both when restored", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "vue-store-")));
+  try {
+    const warmedStores = new Set<string>();
+    const sides = [join(root, "head"), join(root, "base")].map(dir => ({
+      root: dir, registry: "https://packages.example.test/", cache: join(root, "store"),
+      files: ["App.vue"], deadline: performance.now() + 30_000, cacheMode: "prepare" as const, warmedStores,
+    }));
+    for (const side of sides) {
+      await mkdir(side.root);
+      await writeFile(join(side.root, "App.vue"), side.root);
+      await writeFile(join(side.root, "package.json"), "{}");
+      await writeFile(join(side.root, "pnpm-lock.yaml"), "lockfileVersion: '9.0'");
+    }
+    const install = vi.fn().mockRejectedValueOnce(new Error("aborted")).mockResolvedValue(undefined);
+    await expect(prepareVueWorkspace(sides[0]!, install)).rejects.toThrow();
+    expect(warmedStores.size).toBe(0);
+    const head = await prepareVueWorkspace(sides[0]!, install);
+    const base = await prepareVueWorkspace(sides[1]!, install);
+    expect(head.dependencyDigest).toEqual(base.dependencyDigest);
+    expect(install).toHaveBeenCalledTimes(2);
+    const verifyDigest = vi.fn();
+    for (const side of sides) await prepareVueWorkspace({ ...side, cacheMode: "offline", verifyDigest }, install);
+    expect(verifyDigest).toHaveBeenCalledTimes(2);
+    expect(install).toHaveBeenCalledTimes(4);
+    await prepareVueWorkspace({ ...sides[0]!, cache: join(root, "different") }, install);
+    await writeFile(join(sides[1]!.root, ".npmrc"), "strict-peer-dependencies=false");
+    await prepareVueWorkspace(sides[1]!, install);
+    expect(install).toHaveBeenCalledTimes(6);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
