@@ -13,6 +13,9 @@ export interface QuestionSelection extends QuestionRevision {
   fileId: string;
   anchor: ReviewViewCommentAnchor;
   label: string;
+  excerpt?: string;
+  start?: number;
+  end?: number;
 }
 
 export interface QuestionAttempt {
@@ -40,6 +43,7 @@ interface ReviewQuestion {
   fileId: string;
   anchor: ReviewViewCommentAnchor;
   position: Omit<QuestionRevision, "viewTaskId">;
+  selections?: Array<{ fileId: string; anchor: ReviewViewCommentAnchor; startColumn?: number; endColumn?: number }>;
 }
 
 interface QuestionAvailability {
@@ -65,13 +69,19 @@ export async function listPrivateQuestions(viewId: string, signal?: AbortSignal)
   return ((await response.json()) as { questions: ReviewQuestion[] }).questions;
 }
 
-export async function postPrivateQuestion(viewId: string, selection: QuestionSelection, question: string, requestId: string): Promise<string> {
-  const { label: _label, ...anchor } = selection;
+export async function postPrivateQuestion(viewId: string, input: QuestionSelection | QuestionSelection[], question: string, requestId: string): Promise<string> {
+  const items = Array.isArray(input) ? input : [input];
+  const selection = items[0];
+  if (!selection || items.some(item => !sameQuestionRevision(item, selection))) throw new Error("所选代码不在同一审查版本");
+  const { fileId, anchor, headSha, baseSha, startSha, viewTaskId } = selection;
+  const target = items.length === 1 && selection.start === undefined ? { fileId, anchor } : {
+    selections: items.map(({ fileId, anchor, start, end }) => ({ fileId, anchor, startColumn: start, endColumn: end })),
+  };
   const response = await fetch(path(viewId), {
     method: "POST",
     credentials: "same-origin",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ ...anchor, question, requestId }),
+    body: JSON.stringify({ ...target, headSha, baseSha, startSha, viewTaskId, question, requestId }),
   });
   if (!response.ok) {
     const body = await response.json().catch(() => null) as { error?: string } | null;
