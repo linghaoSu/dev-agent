@@ -8,6 +8,7 @@ import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { Marked } from "marked";
 import { decodeHTMLAttribute } from "entities";
+import { buildLocalPlannotatorProxyUrl } from "../local-plannotator.ts";
 import { planReviewUrl } from "../plan-artifacts.ts";
 import type { AppConfig } from "../config.ts";
 import type { IssuePlanAction, IssuePlanArtifact, MergeRequestPlanAction, MergeRequestPlanArtifact, PlanArtifactStore, TaskStore } from "../store.ts";
@@ -28,6 +29,10 @@ export interface PlanArchiveContext {
   artifact: PlanArtifact;
   task: Task;
   markdown: string;
+}
+
+interface PlanArchiveDisplay {
+  localAnnotationUnavailable?: true;
 }
 
 export function isMergeRequestPlanArtifact(artifact: PlanArtifact): artifact is MergeRequestPlanArtifact {
@@ -66,7 +71,7 @@ export async function renderPlanArchiveReply(
   store: TaskStore,
   config: AppConfig,
   artifactId: string,
-  banner?: string,
+  display: PlanArchiveDisplay = {},
 ): Promise<FastifyReply> {
   const context = await loadPlanArchiveContext(store, artifactId);
   if (!context) {
@@ -89,7 +94,7 @@ export async function renderPlanArchiveReply(
       publicBaseUrl: config.publicBaseUrl,
       archiveUrl,
       scriptNonce,
-      banner,
+      ...display,
     }));
 }
 
@@ -322,7 +327,7 @@ export function mergeRequestPayloadFromRef(
   };
 }
 
-export function renderPlanArchivePage(input: {
+export function renderPlanArchivePage(input: PlanArchiveDisplay & {
   artifact: PlanArtifact;
   task: Task;
   markdown: string;
@@ -330,7 +335,6 @@ export function renderPlanArchivePage(input: {
   publicBaseUrl: string;
   archiveUrl: string;
   scriptNonce: string;
-  banner?: string;
 }): string {
   const artifact = input.artifact;
   const targetTitle = isMergeRequestPlanArtifact(artifact)
@@ -343,7 +347,13 @@ export function renderPlanArchivePage(input: {
   const canApprove = (artifact.approvalStatus === "PENDING" || artifact.approvalStatus === "APPROVED") &&
     !isPlanAnnotationPending(artifact);
   const actionUrl = `${input.archiveUrl.replace(/\/$/, "")}/actions`;
-  const reviewUrl = planReviewUrl(artifact, input.publicBaseUrl);
+  const annotationUrl = planReviewUrl(artifact, input.publicBaseUrl);
+  const proxyUrl = input.localAnnotationUnavailable
+    ? buildLocalPlannotatorProxyUrl(input.publicBaseUrl, artifact.id)
+    : undefined;
+  const reviewUrl = proxyUrl && annotationUrl?.replace(/\/$/, "") === proxyUrl.replace(/\/$/, "")
+    ? undefined
+    : annotationUrl;
   const actionRows = input.actions.length === 0
     ? "<p class=\"muted\">No feedback or approval actions recorded yet.</p>"
     : `<ol>${input.actions.map((action) => [
@@ -409,7 +419,9 @@ export function renderPlanArchivePage(input: {
       <div class="muted">${escapeHtml(input.task.project.pathWithNamespace)} ${isMergeRequestPlanArtifact(artifact) ? "merge request" : "issue"} ${escapeHtml(targetTitle)}</div>
     </header>
     <main>
-      ${input.banner ? `<section class="banner">${escapeHtml(input.banner)}</section>` : ""}
+      ${input.localAnnotationUnavailable
+        ? '<section class="banner">Interactive annotation is unavailable. The archived plan is shown below.</section>'
+        : ""}
       <section>
         <h2>Status</h2>
         <dl>
@@ -418,7 +430,8 @@ export function renderPlanArchivePage(input: {
           <dt>Approval</dt><dd><code>${escapeHtml(artifact.approvalStatus)}</code></dd>
           <dt>Created</dt><dd>${escapeHtml(artifact.createdAt)}</dd>
           <dt>Archive</dt><dd><a href="${escapeHtml(input.archiveUrl)}">${escapeHtml(input.archiveUrl)}</a></dd>
-          <dt>Review</dt><dd>${reviewUrl ? `<a href="${escapeHtml(reviewUrl)}">${escapeHtml(reviewUrl)}</a>` : "generating"}</dd>
+          <dt>Review</dt><dd>${reviewUrl ? `<a href="${escapeHtml(reviewUrl)}">${escapeHtml(reviewUrl)}</a>`
+            : input.localAnnotationUnavailable ? "Unavailable" : "generating"}</dd>
           <dt>Implementation</dt><dd>${artifact.implementationTaskId ? `<code>${escapeHtml(artifact.implementationTaskId)}</code>` : "not queued"}</dd>
           ${isMergeRequestPlanArtifact(artifact) ? "" : `<dt>Draft MR</dt><dd>${artifact.draftMergeRequestWebUrl ? `<a href="${escapeHtml(artifact.draftMergeRequestWebUrl)}">${escapeHtml(artifact.draftMergeRequestWebUrl)}</a>` : "not created"}</dd>`}
         </dl>
