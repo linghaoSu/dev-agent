@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { Writable } from "node:stream";
 import Fastify from "fastify";
@@ -117,6 +118,15 @@ function fixture() {
 }
 
 describe("private question callback", () => {
+  it("forwards only the exact private callback paths without proxy buffering or access logs", () => {
+    const nginx = readFileSync(new URL("../apps/web/nginx.conf", import.meta.url), "utf8");
+    const location = nginx.split('location ~ "^' + route + '/')[1]!.split("\n  }")[0]!;
+    expect(location.startsWith('(input|[a-zA-Z0-9_-]{1,128}/(responses|result|direction))$" {')).toBe(true);
+    for (const setting of ["proxy_request_buffering off;", "proxy_buffering off;", "access_log off;"]) {
+      expect(location).toContain(setting);
+    }
+  });
+
   it("isolates JWT audiences and actor identities before disclosing input", async () => {
     const f = fixture();
     for (const token of [jwt({ aud: ["dev-agent-substrate-run-v1"] }), jwt({ exp: 1 }), jwt({ sub: "actor/private/other" }),
