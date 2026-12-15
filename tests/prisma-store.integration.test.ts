@@ -26,6 +26,7 @@ import { workerPoolSource, type NativeWorkers } from "../apps/server/src/runtime
 import { cancelTaskIfActive } from "../apps/server/src/http/task-enqueue.ts";
 import { attachReservedPlanStatusNote } from "../apps/server/src/http/plan-chain.ts";
 import { composePrivateReviewQuestions } from "../apps/server/src/modules/review-view/private-question-composition.ts";
+import { parseReviewQuestionImages, sealReviewQuestionImages } from "../apps/server/src/review-question-images.ts";
 import { postgresSubstrateQuestions } from "../apps/server/src/modules/review-view/substrate-question-postgres.ts";
 import { nativeQuestionCancellation, postgresDockerPrivateQuestionGrants, postgresDockerPrivateQuestionReceipts, postgresPrivateQuestionTasks } from "../apps/server/src/modules/review-view/question-task-postgres.ts";
 import { buildPrivateReviewQuestionPrompt, buildReviewQuestionPrompt } from "../apps/server/src/review-question-prompt.ts";
@@ -2003,6 +2004,7 @@ describePrisma("private review view questions", () => {
       "20261204055000_review_view_questions",
       "20261204130000_private_review_question_task",
       "20261210150000_private_question_project_prompt",
+      "20261215144500_review_question_images",
     ]) {
       const migration = await readFile(new URL(`../apps/server/prisma/migrations/${name}/migration.sql`, import.meta.url), "utf8");
       for (const statement of migration.split(";").map(sql => sql.trim()).filter(Boolean)) await db.$executeRawUnsafe(statement);
@@ -2192,7 +2194,8 @@ describePrisma("private review view questions", () => {
     const viewer = { viewId: view.id, projectId: project.id, gitlabUserId: 31 };
     const expiresAt = new Date(Date.now() + 60_000);
     const question = "Private synthetic question";
-    const native = postgresSubstrateQuestions(db as Parameters<typeof postgresSubstrateQuestions>[0], project);
+    const imageKey = Buffer.alloc(32, 2);
+    const native = postgresSubstrateQuestions(db as Parameters<typeof postgresSubstrateQuestions>[0], project, imageKey);
     const credential = await store.createCredential({ agent: "codex", method, label: "owner",
       ownerGitlabUserId: viewer.gitlabUserId, ownerUsername: "viewer" });
     const launch = { credentialId: credential.id, model: method === "oauth" ? "gpt-6.2-sol" : "fixture",
@@ -2303,6 +2306,7 @@ describePrisma("private review view questions", () => {
     expect(await native.fail(other.taskId, "wrong")).toBe(false);
     expect(await native.fail(other.taskId, "other")).toBe(true);
     expect((await store.getTask(other.taskId))?.status).toBe("FAILED");
+    const images = parseReviewQuestionImages([{ mimeType: "image/jpeg", data: "/9j/" }])!;
     const selectionWithParent = { ...selection, replyToQuestionId: first.questionId };
     const follow = (await native.create(viewer, randomUUID(), selectionWithParent, "And why?", expiresAt, route, launch))!;
     const followRun = randomUUID();
@@ -2311,7 +2315,14 @@ describePrisma("private review view questions", () => {
     await runs.reserve({ actor: followActor, runId: followRun, taskId: follow.taskId, targetSha: headSha,
       planHash: "test", templateVersion: "test", actorTemplate: { atespace: "ci", name: "question-template" } });
     await runs.compareAndSet(followRun, 0, { state: "running", actorUid: followActor.uid });
+    await db.$executeRawUnsafe(`UPDATE "ReviewViewQuestion" SET selection = selection || $1::jsonb WHERE id = $2`,
+      JSON.stringify({ imageHashes: images.map(image => image.sha256) }), follow.questionId);
+    expect(await native.read(followActor)).toBeUndefined();
+    const encrypted = sealReviewQuestionImages(images, imageKey, { ...viewer, questionId: follow.questionId });
+    await db.$executeRawUnsafe(`UPDATE "ReviewViewQuestion" SET images = $1::jsonb WHERE id = $2`,
+      JSON.stringify(encrypted), follow.questionId);
     const followInput = (await native.read(followActor))!;
+    expect(followInput.images).toEqual(images);
     expect(followInput.history).toBe(JSON.stringify([{ question, answer: result.answer }]));
     expect(buildPrivateReviewQuestionPrompt(followInput, "{}", followInput.history)).toContain(result.answer);
     expect(JSON.stringify(await store.getTask(follow.taskId))).not.toContain(result.answer);
@@ -2328,6 +2339,8 @@ describePrisma("private review view questions", () => {
     await db.$executeRawUnsafe('UPDATE "ReviewViewQuestion" SET "expiresAt" = CURRENT_TIMESTAMP WHERE id = $1', first.questionId);
     expect(await native.read(followActor)).toBeUndefined();
     expect(await native.fail(follow.taskId, "follow")).toBe(true);
+    expect(await db.$executeRawUnsafe(`UPDATE "ReviewViewQuestion" SET images = NULL WHERE id = $1 AND images IS NOT NULL`,
+      follow.questionId)).toBe(0);
     const stale = (await submit(randomUUID()))!;
     await store.upsertMergeRequestLifecycle({ ...mr, headSha: "e".repeat(40), status: "OPEN", containerId: "", workspacePath: "" });
     expect(await native.claim(stale.taskId, owner, expiresAt, randomUUID())).toBe(false);
