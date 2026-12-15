@@ -90,6 +90,7 @@ export async function composePrivateReviewQuestions(input: {
   });
   const intake = {
     issuer: native.issuer,
+    directions: store,
     store,
     access: createSubstrateQuestionAccess({ ...access, ...docker, getAuthorization }),
   };

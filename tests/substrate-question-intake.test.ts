@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { Writable } from "node:stream";
 import Fastify from "fastify";
@@ -61,8 +62,16 @@ function fixture() {
     identity.uid === actor.uid && (!id || id === runId) ? structuredClone(binding) : undefined);
   const prepare = vi.fn(async () => ({ prompt, inputSha256 }) as {prompt: string; inputSha256: string} | undefined);
   const upstream = vi.fn(async () => new Response("synthetic-wire"));
+  const ticket = randomUUID();
+  const issued = { sequence: 1, kind: "steer" as const, text: "private instruction", runId, actorUid: actor.uid, inputSha256 };
+  const directions = {
+    directionTicket: vi.fn(async () => ticket as string | undefined),
+    takeDirection: vi.fn(async () => issued as typeof issued | undefined),
+    confirmDirection: vi.fn(async () => true),
+  };
+  const appliedSequences: (number | undefined)[] = [];
   registerPrivateQuestionIntake(app, {
-    issuer,
+    issuer, directions,
     store: {
       read, consume,
       async bind(_, key, digest) {
@@ -70,7 +79,8 @@ function fixture() {
         binding.inputSha256 = digest;
         return true;
       },
-      async stage(_, outcome) {
+      async stage(_, outcome, applied) {
+        appliedSequences.push(applied);
         if (binding.staged) return JSON.stringify(answer) === JSON.stringify(outcome);
         answer = outcome;
         binding.staged = true;
@@ -88,26 +98,35 @@ function fixture() {
     },
   }, async () => signing.publicKey);
   const modelRequest = { model, store: false, input: prompt };
-  const boot = (key = publicKey, actorToken = token) => app.inject({
-    method: "POST", url: route + "/input", headers: { ...headers, authorization: "Bearer " + actorToken }, payload: { publicKey: key },
+  const boot = (key = publicKey, actorToken = token, control?: string) => app.inject({
+    method: "POST", url: route + "/input", headers: { ...headers, authorization: "Bearer " + actorToken }, payload: { publicKey: key, ...(control ? { control } : {}) },
   });
-  const submit = (kind: "responses" | "result", payload: unknown,
+  const submit = (kind: "responses" | "result" | "direction", payload: unknown,
     options: { domain?: string; id?: string; uid?: string; change?: boolean; token?: string } = {}) => {
     const raw = JSON.stringify(payload);
     const prefix = "ci-agent.substrate." + (options.domain ?? "private-question." + kind) + ".v1\n" +
       (options.id ?? runId) + "\n" + (options.uid ?? actor.uid) + "\n";
     const bytes = Buffer.concat([Buffer.from(prefix), createHash("sha256").update(raw).digest()]);
     return app.inject({
-      method: kind === "responses" ? "POST" : "PUT", url: route + "/" + runId + "/" + kind,
+      method: kind === "result" ? "PUT" : "POST", url: route + "/" + runId + "/" + kind,
       payload: raw + (options.change ? " " : ""),
       headers: { ...headers, authorization: "Bearer " + (options.token ?? token),
         "x-ci-agent-signature": sign(null, bytes, keys.privateKey).toString("base64url") },
     });
   };
-  return { modelRequest, token, binding, consume, read, upstream, prepare, submit, boot, answer: () => answer, logs: () => logs };
+  return { ticket, issued, directions, appliedSequences, modelRequest, token, binding, consume, read, upstream, prepare, submit, boot, answer: () => answer, logs: () => logs };
 }
 
 describe("private question callback", () => {
+  it("forwards only the exact private callback paths without proxy buffering or access logs", () => {
+    const nginx = readFileSync(new URL("../apps/web/nginx.conf", import.meta.url), "utf8");
+    const location = nginx.split('location ~ "^' + route + '/')[1]!.split("\n  }")[0]!;
+    expect(location.startsWith('(input|[a-zA-Z0-9_-]{1,128}/(responses|result|direction))$" {')).toBe(true);
+    for (const setting of ["proxy_request_buffering off;", "proxy_buffering off;", "access_log off;"]) {
+      expect(location).toContain(setting);
+    }
+  });
+
   it("isolates JWT audiences and actor identities before disclosing input", async () => {
     const f = fixture();
     for (const token of [jwt({ aud: ["dev-agent-substrate-run-v1"] }), jwt({ exp: 1 }), jwt({ sub: "actor/private/other" }),
@@ -122,6 +141,49 @@ describe("private question callback", () => {
         inputSha256, deadline: f.binding.deadline });
     }
     expect((await f.boot(generateKeyPairSync("ed25519").publicKey.export({ format: "jwk" }).x!)).statusCode).toBe(403);
+  });
+
+  it("signs each private direction operation and reauthorizes both delivery and confirmation", async () => {
+    const f = fixture();
+    const poll = { op: "poll", sequence: 1, inputSha256 };
+    const take = { ...poll, op: "take", ticket: f.ticket };
+    const confirm = { ...take, op: "confirm" };
+    expect((await f.boot(publicKey, f.token, "invalid")).statusCode).toBe(403);
+    expect((await f.boot(publicKey, f.token, "steer-v1")).json().control).toBe("steer-v1");
+    expect((await f.submit("direction", poll)).statusCode).toBe(409);
+    await f.submit("responses", f.modelRequest);
+    for (const options of [{ domain: "private-question.responses" }, { domain: "private-question.result" },
+      { uid: randomUUID() }, { id: randomUUID() }, { change: true }, { token: jwt({ exp: 1 }) }]) {
+      expect((await f.submit("direction", poll, options)).statusCode).toBe(404);
+    }
+    for (const patch of [{ inputSha256: "0".repeat(64) }, { sequence: 0 }, { sequence: 5 },
+      { turnId: "spoofed" }, { text: "injected" }, { op: "take" }, { op: "confirm" }]) {
+      expect((await f.submit("direction", { ...poll, ...patch })).statusCode).toBe(400);
+    }
+    expect(f.directions.directionTicket).not.toHaveBeenCalled();
+    f.directions.directionTicket.mockResolvedValueOnce(undefined);
+    expect((await f.submit("direction", poll)).statusCode).toBe(204);
+    expect((await f.submit("direction", poll)).json()).toEqual({ ticket: f.ticket });
+    f.prepare.mockResolvedValueOnce(undefined);
+    expect((await f.submit("direction", take)).statusCode).toBe(403);
+    expect(f.directions.takeDirection).not.toHaveBeenCalled();
+    const response = await f.submit("direction", take);
+    expect(response.json()).toEqual(f.issued);
+    expect(response.headers["cache-control"]).toBe("no-store");
+    expect(f.directions.takeDirection).toHaveBeenCalledWith(f.binding, 1, f.ticket);
+    f.directions.takeDirection.mockResolvedValueOnce(undefined);
+    expect((await f.submit("direction", take)).statusCode).toBe(409);
+    f.prepare.mockResolvedValueOnce({ prompt, inputSha256: "0".repeat(64) });
+    expect((await f.submit("direction", confirm)).statusCode).toBe(403);
+    expect(f.directions.confirmDirection).not.toHaveBeenCalled();
+    expect((await f.submit("direction", confirm)).statusCode).toBe(204);
+    expect(f.directions.confirmDirection).toHaveBeenCalledWith(f.binding, 1, f.ticket);
+    expect((await f.submit("responses", f.modelRequest)).statusCode).toBe(409);
+    expect((await f.submit("result", { status: "completed", inputSha256, answer: "ok", applied: 1 })).statusCode).toBe(204);
+    expect(f.appliedSequences).toEqual([1]);
+    expect((await f.submit("direction", poll)).statusCode).toBe(409);
+    expect(f.logs()).not.toContain(f.ticket);
+    expect(f.logs()).not.toContain(f.issued.text);
   });
 
   it("accepts a single model grant and only identical signed result retries", async () => {
