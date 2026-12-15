@@ -619,6 +619,7 @@ export interface IssueContextSnapshot extends GitLabContextSnapshotBase {
 }
 
 export interface GitLabDiscussionContext {
+  rootOmitted?: boolean;
   id: number | string;
   notes: GitLabNoteContext[];
   resolved?: boolean;

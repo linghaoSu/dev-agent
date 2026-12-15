@@ -71,3 +71,35 @@ describe("MR discussion pagination", () => {
     expect(fetch.mock.calls.every(([path]) => String(path).includes("/merge_requests/17"))).toBe(true);
   });
 });
+
+describe("limited MR review budget", () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it("reserves the root of a recent response without bypassing relevance or budget", async () => {
+    const notes = Array.from({ length: 41 }, (_, i) => ({
+      id: i + 1, author: { username: i === 0 ? "first" : "reviewer" }, body: i ? "OK" : "较长的根评",
+      created_at: new Date(1700000000000 + i * 1000).toISOString(),
+    }));
+    vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/notes")) return Response.json(notes);
+      if (url.pathname.endsWith("/discussions")) {
+        return Response.json([{ id: "thread", notes: [notes[0], notes[40]] }]);
+      }
+      return Response.json({ iid: 17 });
+    });
+    const snapshot = await provider().getMergeRequestContext(request);
+    expect(snapshot.discussions).toMatchObject([{ id: "thread", notes: [{ id: 1 }, { id: 41 }] }]);
+    expect(snapshot.omittedItemCount).toBe(39);
+    for (const budget of [{ maxItems: 1 }, { maxBytes: 2 }, { ignoredUsers: ["first"] }]) {
+      const limited = await provider().getMergeRequestContext({ ...request, ...budget });
+      expect(limited.discussions.find(group => group.id === "thread")).toMatchObject({
+        rootOmitted: true, notes: [{ id: 41 }],
+      });
+      const { task } = previewTask("MR_UPDATED_REVIEW", { id: "123", pathWithNamespace: "sample/project" });
+      const { prompt } = buildPromptWithComposition(task, [], limited);
+      expect(prompt).toContain("thread [original comment unavailable]");
+      expect(prompt).not.toContain("较长的根评");
+    }
+  });
+});
