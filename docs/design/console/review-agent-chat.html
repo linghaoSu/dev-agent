@@ -128,13 +128,13 @@ header,.bar,.row,footer{display:flex;align-items:center;gap:8px}
 header{position:sticky;top:0;z-index:5;height:56px;background:var(--bg-raise);padding:0 22px;border-bottom:1px solid var(--line)}
 header strong{font-size:15px;margin-right:20px}
 nav{position:fixed;top:56px;bottom:0;width:222px;padding:20px 18px;border-right:1px solid var(--line);background:var(--bg-side);overflow:auto}nav h3{color:var(--t1);font-size:14px}nav .box{padding:10px;margin:10px 0}nav footer{position:absolute;bottom:12px;left:18px;right:18px;flex-wrap:wrap}select{width:100%;text-align:left;padding:6px}
-main{margin:0 0 0 222px;padding:22px clamp(20px,3.4vw,100px) 110px}body.open main{margin-right:442px;padding-inline:24px}.review{max-width:1140px;margin:auto}
+main{margin:0 0 0 222px;padding:22px clamp(20px,3.4vw,100px) 110px}.review{max-width:1140px;margin:auto}
 h2{margin:0;font-size:19px}.summary{padding:18px 20px}p{margin:8px 0}.seg{display:inline-flex;padding:3px;background:var(--bg-raise);border-radius:8px;gap:4px}.on{box-shadow:var(--seg-active-shadow);background:var(--seg-active)}.bar{flex-wrap:wrap}.tools{margin:18px 0 10px}
 .file{overflow:hidden}.file .bar{padding:10px 14px;border-bottom:1px solid var(--line-hi)}.diff{background:var(--bg-side);overflow:auto}.row{gap:0;min-width:555px;padding-right:14px}.add{background:var(--ok-soft)}.minus{background:var(--err-soft)}.row:has(:checked),.highlight{background:var(--ac-bg);box-shadow:inset 3px 0 var(--ac)}
 .row label{display:inline-flex;gap:9px;width:74px;flex:none;align-items:center;font:12px var(--mono);padding:6px;color:var(--t2);cursor:pointer}input{accent-color:var(--ac)}.row code{font-size:13px;white-space:pre}.ok{color:var(--ok)}.warn{color:var(--warn)}.link{color:var(--ac-strong)}
 .comment{margin:14px;padding:10px;border:1px solid var(--line-hi);border-radius:8px}.comment textarea{width:100%;background:var(--bg-raise);padding:10px;margin:6px 0;border:1px solid var(--line)}
 #reviewbar,#bubble,#chat{position:fixed;box-shadow:var(--sh-lg);z-index:4}
-#reviewbar{bottom:18px;left:calc(50% + 111px);padding:7px 10px;transform:translateX(-50%)}.open #reviewbar{left:calc(50% - 110px)}
+#reviewbar{bottom:18px;left:calc(50% + 111px);padding:7px 10px;transform:translateX(-50%)}
 #bubble{right:24px;bottom:22px;padding:13px 18px;border-radius:26px;font-size:14px}
 #chat{display:flex;flex-direction:column;right:20px;bottom:20px;width:422px;max-height:calc(100dvh - 96px);height:760px;border-radius:17px;overflow:hidden;border-color:var(--line-hi)}
 [hidden],.open #bubble,body:not(.open) #chat{display:none!important}
@@ -147,26 +147,48 @@ h2{margin:0;font-size:19px}.summary{padding:18px 20px}p{margin:8px 0}.seg{displa
 #chat footer{justify-content:center;padding:0 8px 12px}#notice{padding:8px 15px;background:var(--warn-soft);color:var(--warn);font-size:13px}
 .empty{text-align:center;margin:20% auto 24px}.empty .mark{margin:auto}.suggest{display:block;border:1px solid var(--line-hi);border-radius:12px;padding:10px 14px;margin:9px auto;width:100%;text-align:left;white-space:normal}
 #guide,#continue{margin:0 12px 8px;color:var(--ac-strong)}.icon{width:34px;height:34px;border-radius:50%}
+
+.left #chat,.left #bubble{left:20px;right:auto}#chat{z-index:6}
+#bubble .count{background:var(--bg-side);color:var(--ac-strong);font:600 12px var(--mono);border-radius:50%;padding:4px 7px}
+#chat .title button{border:1px solid var(--line-hi)}#chat .title button:disabled{opacity:1}
+#chat #attachments .pill{padding:3px}#chat #attachments button{max-width:320px}#attachments img,.mine img{display:block;width:50px;height:36px;object-fit:cover;border-radius:4px}
+#history .mine button{font:12px var(--mono);white-space:normal;text-align:left;overflow-wrap:anywhere;padding:3px 0}
+#composer{min-height:0;overflow:auto;max-height:60%}#preview pre{max-height:112px;font-size:11.5px}
+#preview img{display:block;width:100%;max-height:172px;object-fit:contain;background:var(--bg-side)}
+#attachments{max-height:124px}#composer button:hover{background:var(--ac-bg);color:var(--ac-strong)}
+#draft{height:60px}#preview .bar{justify-content:space-between}
+.row{scroll-margin-block:90px}.file+.file{margin-top:14px}.pin{border:1px solid var(--ac-line);background:var(--ac-bg);color:var(--ac-strong)}
+#restore{position:fixed;bottom:78px;right:20px;max-width:375px;box-shadow:var(--sh-lg);padding:10px 14px;z-index:5}
+.left #restore{left:20px;right:auto}#bubble{bottom:20px}nav footer{background:var(--bg-side);padding-top:12px}
+#counter{max-width:98px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.title strong{font-size:14px}
+dialog{position:fixed;padding:12px;color:var(--t1);max-width:85vw;max-height:85vh}dialog::backdrop{background:#08090dbb}dialog img{max-width:80vw;max-height:72vh;display:block}
+@media (max-width:1460px){#chat{bottom:72px;max-height:calc(100dvh - 148px)}}
 </style>
 <body class="open">
 <header><span class="mark" data-icon="code"></span><strong>CI Agent</strong><code>demo / storefront</code> / <span data-icon="branch"></span><code>fix/refund-replay</code><button id="commit" class="solid" title="将这个提交添加至私聊">c84e9d1 ＋</button><span class="space"></span> MR !18 ↗　<button id="theme">切换浅色</button></header>
-<nav>变更概览<h3>避免重复退款</h3><div class="seg"><button class="on">单元 1</button><button>文件 1</button></div><p>审阅进度　　0 / 1</p><hr>阅读顺序<div class="box"><strong>1　校验退款状态</strong><br><small>核心 · 1 个 hunk</small></div><code>　 ↳ src/refund.ts</code><footer><label for="scene">桌面原型 · 合成场景</label><select id="scene" class="solid"><option value="chat">连续追问</option><option value="folded">折叠入口</option><option value="empty">首次连接</option><option value="context">多段上下文</option><option value="streaming">流式回答</option><option value="stopped">已打断</option><option value="expired">连接失效</option><option value="stale">提交已更新</option><option value="legacy">旧版只读</option><option value="denied">权限已撤销</option></select></footer></nav>
-<main><div class="review"><section class="summary box"><div class="bar"><h2>避免重复退款</h2><span class="space"></span><small>1 个单元 · 1 个文件</small></div><p>订单已退款时直接返回，避免用户再次提交。</p><small>阅读顺序　　 ①　校验退款状态</small></section>
+<nav>变更概览<h3>避免重复退款</h3><div class="seg"><button class="on">单元 1</button><button>文件 2</button></div><p>审阅进度　　0 / 1</p><hr>阅读顺序<div class="box"><strong>1　校验退款状态</strong><br><small>核心 · 1 个 hunk</small></div><code>　 ↳ src/refund.ts<br>　 ↳ src/payment.ts</code><footer><label for="scene">桌面原型 · 合成场景</label><select id="scene" class="solid"><option value="chat">连续追问</option><option value="folded">折叠入口</option><option value="empty">首次连接</option><option value="context">跨文件 · 图片与多段</option><option value="left">左侧浮层</option><option value="pinned">收起后固定选区</option><option value="streaming">流式回答</option><option value="stopped">已打断</option><option value="expired">连接失效</option><option value="stale">提交已更新</option><option value="legacy">旧版只读</option><option value="denied">权限已撤销</option></select></footer></nav>
+<main><div class="review"><section class="summary box"><div class="bar"><h2>避免重复退款</h2><span class="space"></span><small>1 个单元 · 2 个文件</small></div><p>订单已退款时直接返回，避免用户再次提交。</p><small>阅读顺序　　 ①　校验退款状态</small></section>
 <div class="bar tools"><div class="seg"><button class="on">堆叠</button><button>并排</button></div><button class="solid">换行</button><label><input type="checkbox"> 显示原始 diff</label><span class="space"></span><small>智能视图</small><button class="solid">开始评审</button></div>
 <section class="box file"><div class="bar"><span>⌄　</span><code>src/refund.ts</code><button id="file" title="将文件名添加至私聊">＋ 文件</button><code class="ok">+3</code><code style="color:var(--err)">−1</code><span class="space"></span><label><input type="checkbox"> 已看</label></div>
 <div class="bar"><small>@@ −24,5 +24,7 @@　校验退款状态</small></div><div id="diff" class="diff"></div>
-<div class="bar"><small id="sel">勾选行号或拖选代码</small><span class="space"></span><button id="excerpt" class="solid">＋ 选中内容</button><button id="range" class="solid">＋ 行范围</button></div>
-<section class="comment"><small>行内评论 · src/refund.ts:25</small><textarea rows="2" placeholder="写下 GitLab 评论">建议补一条并发场景的用例。</textarea><button class="primary">开始评审</button> <button class="solid">立即评论</button>　<small>以本人身份发布到 GitLab</small></section></section></div></main>
+<div class="bar"><small id="sel">勾选行号或拖选代码</small><span class="space"></span><button id="excerpt" class="pin">固定选中内容</button><button id="range" class="pin">固定行范围</button></div>
+</section>
+<section class="box file"><div class="bar"><span>⌄　</span><code>src/payment.ts</code><button id="file2" title="将文件名添加至私聊">＋ 文件</button><code class="ok">+1</code><span class="space"></span><label><input type="checkbox"> 已看</label></div>
+<div class="bar"><small>@@ −52,3 +52,4 @@　支付服务</small></div><div id="diff2" class="diff"></div>
+<div class="bar"><small id="sel2">勾选行号或拖选代码</small><span class="space"></span><button id="excerpt2" class="pin">固定选中内容</button><button id="range2" class="pin">固定行范围</button></div>
+<section class="comment"><small>行内评论 · src/payment.ts:53</small><textarea rows="2" placeholder="写下 GitLab 评论">建议补一条并发场景的用例。</textarea><button class="primary">开始评审</button> <button class="solid">立即评论</button>　<small>以本人身份发布到 GitLab</small></section></section></div></main>
 <div id="reviewbar" class="box bar"><small>✓　已看 0 / 1　</small><button class="primary">开始评审　→</button></div>
-<button id="bubble" class="primary"><span data-icon="chat"></span>询问 Agent</button>
+<button id="bubble" class="primary"><span data-icon="chat"></span>询问 Agent <span id="count" class="count" hidden></span></button>
+<div id="restore" class="box" role="status" hidden></div>
+<dialog id="imageDialog" class="box"><div class="bar">图片预览<span class="space"></span><button id="done">关闭</button></div><img id="full" alt="已选配图"></dialog>
 <section id="chat" role="region" aria-label="评审 Agent 私聊" class="box">
-<div class="title bar"><span class="mark" data-icon="chat"></span><div><strong>询问 Agent</strong><small>Codex · 本次评审　<span class="ok" id="status">已连接</span></small></div><span class="space"></span><button id="min" aria-label="收起私聊" title="收起私聊" data-icon="min"></button></div>
+<div class="title bar"><span class="mark" data-icon="chat"></span><div><strong>询问 Agent</strong><small>Codex · 本次评审　<span class="ok" id="status">已连接</span></small></div><span class="space"></span><button id="side">移至左侧</button><button id="min" aria-label="收起私聊" title="收起私聊" data-icon="min"></button></div>
 <div id="notice" role="status" hidden></div><div id="history" role="log" aria-live="polite"></div>
 <button id="guide" hidden>用下方输入引导本轮　↘</button><button id="continue" class="solid" hidden>继续回答</button>
 <section id="composer">
 <div id="attachments"></div><div id="preview" hidden></div>
-<textarea id="draft" aria-label="私聊输入" placeholder="向本次评审的 Codex 追问…"></textarea>
-<div class="bar"><button id="at" aria-label="添加提交、文件或行段">＋ 上下文</button><small id="hint">↵ 发送</small><span class="space"></span><button id="stop" aria-label="打断回答" class="solid" hidden>■ 停止</button><button id="send" class="primary icon" aria-label="发送" data-icon="send"></button></div>
+<textarea id="draft" aria-label="私聊输入" placeholder="追问或粘贴图片…"></textarea>
+<div class="bar"><button id="at" aria-label="添加提交、文件或行段">＋ 上下文</button><small id="counter"></small><small id="hint">↵ 发送</small><span class="space"></span><button id="stop" aria-label="打断回答" class="solid" hidden>■ 停止</button><button id="send" class="primary icon" aria-label="发送" data-icon="send"></button></div>
 </section>
 <footer><span data-icon="lock"></span>仅你可见 · 不发布到 GitLab</footer>
 </section>
@@ -184,55 +206,98 @@ const lines=[
  ['29','    await payments.refund(order)'],
  ['30','  }']
 ];
-let mode, spans=[], selection=[], timer, focusReturn, fragment, viewed, frames=0;
+let mode, spans=[], timer, toastTimer;
 const hash='c84e9d17d6fc47eebc8804f160746f73bd05c61a';
-const commit=['提交 c84e9d1',hash+'\n避免重复退款','commit'], file=['src/refund.ts','src/refund.ts · c84e9d1','file'];
+const commit=['提交 c84e9d1',hash+'\n避免重复退款','commit'];
+const files=[['src/refund.ts','src/refund.ts · '+hash,'file'],['src/payment.ts','src/payment.ts · '+hash,'file2']];
+const payment=[['52','  export async function refund(order: Order) {'],['53','+   const key = order.id','add'],['54','    return client.refund(order, key)'],['55','  }']];
 const button=(text,act)=>{const b=el('button',text);b.onclick=act;return b};
-lines.forEach(([n,value,cls],i)=>{
+const locked=()=>['legacy','denied','stale','expired'].includes(mode);
+const sources=[{data:lines,suffix:'',start:0},{data:payment,suffix:'2',start:8}];
+for (const [index,f] of sources.entries()){
+ const {data,suffix,start}=f, diff=$('diff'+suffix);
+ f.data.forEach(([n,value,cls],i)=>{
  const row=el('div','','row '+(cls||'')), code=el('code',value), label=el('label'), check=el('input');
- row.id='line'+i;check.type='checkbox';check.setAttribute('aria-label','选择'+n+'行');check.onchange=()=>{fragment=null;sync()};
- label.append(check,n);row.append(label,code);$('diff').append(row);
-});
-function sync(){
- selection=lines.map((_,i)=>i).filter(i=>$('line'+i).querySelector('input').checked||fragment?.ids.includes(i));
- $('sel').textContent=selection.length?'已选 '+selection.length+' 行 · 私聊引用':'勾选行号或拖选代码';
- $('range').disabled=$('excerpt').disabled=!selection.length||locked();
-}
-$('diff').onmouseup=()=>{
- const s=getSelection();if(!s.rangeCount||s.isCollapsed||!$('diff').contains(s.anchorNode)||!$('diff').contains(s.focusNode))return;
+ row.id='line'+(i+start);check.type='checkbox';check.setAttribute('aria-label',files[index][0]+' 选择'+n+'行');check.onchange=()=>{f.fragment=null;sync()};
+ label.append(check,n);row.append(label,code);diff.append(row);
+ });
+ diff.onmouseup=()=>{
+ const s=getSelection();if(!s.rangeCount||s.isCollapsed||!diff.contains(s.anchorNode)||!diff.contains(s.focusNode))return;
  const r=s.getRangeAt(0),ids=[],texts=[];
- lines.forEach((_,i)=>{const c=$('line'+i).querySelector('code');if(!r.intersectsNode(c))return;
+ data.forEach((_,i)=>{const c=$('line'+(i+start)).querySelector('code');if(!r.intersectsNode(c))return;
   const p=r.cloneRange();if(!c.contains(r.startContainer))p.setStart(c,0);if(!c.contains(r.endContainer))p.setEnd(c,c.childNodes.length);
   if(p.toString()){ids.push(i);texts.push(p.toString())}});
- fragment={ids,texts};sync()
-};
-const locked=()=>['legacy','denied','stale','expired'].includes(mode);
-function openChat(){document.body.classList.add('open');$('draft').focus()}
+ f.fragment={ids,texts};sync()
+ };
+ $('file'+suffix).onclick=()=>add(files[index]);
+ $('range'+suffix).onclick=()=>pin(index,false);
+ $('excerpt'+suffix).onclick=()=>pin(index,true)
+}
+function sync(){
+ for(const f of sources){
+ const {data,suffix,start,fragment}=f;
+ f.selection=data.map((_,i)=>i).filter(i=>$('line'+(i+start)).querySelector('input').checked||fragment?.ids.includes(i));
+ $('sel'+suffix).textContent=f.selection.length?'已选 '+f.selection.length+' 行 · 私聊引用':'勾选行号或拖选代码';
+ $('range'+suffix).disabled=$('excerpt'+suffix).disabled=!f.selection.length||locked();
+ }
+}
+function pieces(index,content){
+ const {data,fragment,selection,start}=sources[index];
+ const groups=[];
+ selection.forEach(i=>{let row=groups.at(-1);if(!row||row.at(-1)+1!==i||data[i][0].endsWith('−')||data[row[0]][0].endsWith('−')){row=[];groups.push(row)}row.push(i)});
+ return groups.map(g=>{const first=g[0],n=data[first][0],side=n.endsWith('−')?'旧':'新',end=g.length>1?'–'+data[g.at(-1)][0]:'';
+ const key=files[index][0]+':'+n.replace('−','')+end+' '+side+(content?' · 选段':'');
+ return [key,hash+'\n'+key+'\n'+g.map(i=>content&&fragment?.ids.includes(i)?fragment.texts[fragment.ids.indexOf(i)]:data[i][1]).join('\n'),'line'+(start+first),g.map(i=>start+i)]})
+}
+function pin(index,content){
+ add(...pieces(index,content));const f=sources[index];f.fragment=null;
+ $('diff'+f.suffix).querySelectorAll('input').forEach(c=>c.checked=false);getSelection().removeAllRanges();sync();
+}
+function openChat(){document.body.classList.add('open');$('restore').hidden=true;$('draft').focus()}
 function fold(){document.body.classList.remove('open');$('bubble').focus()}
 $('bubble').onclick=openChat;$('min').onclick=fold;
-function display(items){
- $('preview').hidden=false;$('preview').replaceChildren(...items)
+function side(left){document.body.classList.toggle('left',left);$('side').textContent=left?'移至右侧':'移至左侧'}
+$('side').onclick=()=>side(!document.body.classList.contains('left'));
+function display(items){$('preview').hidden=false;$('preview').replaceChildren(...items)}
+function imageFor(url,label){const img=el('img');img.src=url;img.alt=label;return img}
+$('done').onclick=()=>$('imageDialog').close();
+$('imageDialog').onclose=()=>$('full').removeAttribute('src');
+function inspect([title,body,loc,ids]){
+ const link=button(loc==='image'?'放大':'定位原处',()=>{
+ if(loc==='image'){$('full').src=body;$('imageDialog').showModal();return}
+ const node=$(loc);node.scrollIntoView({block:'center'});
+ const rect=node.getBoundingClientRect(),box=$('chat').getBoundingClientRect();
+ if(rect.right>box.left&&rect.left<box.right&&rect.bottom>box.top)fold();
+ const nodes=ids?ids.map(i=>$('line'+i)):[node];for(const r of nodes)r.classList.add('highlight');
+ setTimeout(()=>nodes.forEach(r=>r.classList.remove('highlight')),1800)});
+ display([el('strong',title),loc==='image'?imageFor(body,title):el('pre',body),link,button('收起',()=>$('preview').hidden=true)]);
 }
-function inspect([title,body,loc]){
- const link=button('定位原处',()=>{const node=$(loc);node.scrollIntoView({block:'center'});node.classList.add('highlight');setTimeout(()=>node.classList.remove('highlight'),1400)});
- display([el('strong',title),el('pre',body),link,button('收起',()=>$('preview').hidden=true)]);
-}
+function chip(a){const b=button(a[0],()=>inspect(a));b.title=a[0];if(a[2]==='image')b.replaceChildren(imageFor(a[1],a[0]));return b}
 function refs(){
  $('attachments').replaceChildren();$('preview').hidden=true;
- spans.forEach((a,i)=>{const p=el('span','','pill');const remove=button('×',()=>{spans.splice(i,1);refs();$('draft').focus()});
- remove.setAttribute('aria-label','移除 '+a[0]);p.append(button(a[0],()=>inspect(a)),remove);$('attachments').append(p)})
+ spans.forEach((a,i)=>{const p=el('span','','pill');const remove=button('×',()=>{if(pasted.delete(a[1]))URL.revokeObjectURL(a[1]);spans.splice(i,1);refs();$('draft').focus()});
+ remove.setAttribute('aria-label','移除 '+a[0]);p.append(chip(a),remove);$('attachments').append(p)});
+ $('count').textContent=spans.length;$('count').hidden=!spans.length;$('counter').textContent=spans.length?'已固定 '+spans.length+' 项':'';
 }
-function add(...list){if(locked())return;for(const a of list)if(!spans.some(x=>x[0]===a[0]&&x[1]===a[1]))spans.push(a);refs();openChat()}
-function pieces(content){
- const groups=[];
- selection.forEach(i=>{let row=groups.at(-1);if(!row||row.at(-1)+1!==i||i===2||row[0]===2){row=[];groups.push(row)}row.push(i)});
- return groups.map(g=>{const first=g[0],n=lines[first][0],side=n.endsWith('−')?'旧':'新',end=g.length>1?'–'+lines[g.at(-1)][0]:'';
- const key=(content?'片段 ':'')+'refund.ts:'+n.replace('−','')+end+' '+side;
- return [key,hash+'\nsrc/refund.ts · '+side+'侧\n'+g.map(i=>content&&fragment?.ids.includes(i)?fragment.texts[fragment.ids.indexOf(i)]:lines[i][1]).join('\n'),'line'+first]})
+function toast(note){clearTimeout(toastTimer);$('restore').textContent=note;$('restore').hidden=false;toastTimer=setTimeout(()=>$('restore').hidden=true,2400)}
+function add(...list){if(locked())return;const old=spans.length;for(const a of list)if(!spans.some(x=>x[0]===a[0]&&x[1]===a[1]))spans.push(a);refs();
+ if(!document.body.classList.contains('open'))toast(old===spans.length?'已在私聊中':'已固定到私聊 · 共 '+spans.length+' 项')}
+$('commit').onclick=()=>add(commit);
+$('at').onclick=()=>display([button('提交 c84e9d1',()=>add(commit)),...files.map(f=>button(f[0],()=>add(f))),button('刷选代码',fold),button('粘贴图片',()=>{$('draft').focus();toast('在输入框粘贴剪贴板中的图片')})]);
+let imageCount=0;const pasted=new Set();
+$('draft').onpaste=e=>{
+ if(locked())return;const all=[...e.clipboardData.files];if(!all.length)return;e.preventDefault();
+ const valid=all.filter(f=>['image/png','image/jpeg','image/webp'].includes(f.type));
+ if(!valid.length){toast('仅演示 PNG、JPEG 或 WebP 图片');return}
+ for(const f of valid){const url=URL.createObjectURL(f);pasted.add(url);add(['图片 '+(++imageCount),url,'image'])}
+};
+function synthetic(){
+ const c=document.createElement('canvas');c.width=600;c.height=240;
+ const g=c.getContext('2d');g.fillStyle='#eef0ff';g.fillRect(0,0,600,240);
+ g.fillStyle='#262933';g.font='bold 26px system-ui';g.fillText('订单 A-07 · 退款记录',32,50);g.font='20px monospace';
+ g.fillText('09:21:03        请求提交           ¥ 128',32,116);g.fillStyle='#ad4c4c';g.fillText('09:21:04        重复提交           ¥ 128',32,172);
+ return ['图片 1',c.toDataURL(),'image']
 }
-$('commit').onclick=()=>add(commit);$('file').onclick=()=>add(file);
-$('range').onclick=()=>add(...pieces(false));$('excerpt').onclick=()=>add(...pieces(true));
-$('at').onclick=()=>display([button('提交 c84e9d1',()=>add(commit)),button('文件名',()=>add(file)),button('选择行或内容',()=>$('line0').querySelector('input').focus()),button('收起',()=>$('preview').hidden=true)]);
 function msg(text,cls='reply'){const p=el('div',text,cls);$('history').append(p);return p}
 function stage(next){
  mode=next;
@@ -241,10 +306,10 @@ function stage(next){
  $('status').textContent=({expired:'已断开',stale:'旧版本',legacy:'旧版',denied:'不可用',streaming:'回答中',stopped:'已停止'})[next]||'已连接';
  $('status').className=locked()?'warn':'ok';
  $('stop').hidden=$('guide').hidden=next!=='streaming';$('continue').hidden=next!=='stopped';
- $('draft').placeholder=next==='streaming'?'补充方向，引导本轮回答…':next==='stopped'?'补充要求再继续…':'向本次评审的 Codex 追问…';
+ $('draft').placeholder=next==='streaming'?'补充方向，引导本轮回答…':next==='stopped'?'补充要求再继续…':'追问或粘贴图片…';
  $('hint').textContent=next==='streaming'?'↵ 引导':'↵ 发送';
  $('composer').hidden=['legacy','denied','stale'].includes(next);
- for(const id of ['commit','file','draft','at'])$(id).disabled=locked();
+ for(const id of ['commit','file','file2','draft','at'])$(id).disabled=locked();
  $('send').disabled=locked()||!$('draft').value.trim();$('send').setAttribute('aria-label',next==='streaming'?'引导本轮':'发送');
  sync()
 }
@@ -261,16 +326,18 @@ $('send').onclick=()=>{
  if(locked()||!$('draft').value.trim())return;const interrupt=mode==='streaming';
  if(interrupt)$('history').lastChild.textContent='已按新方向调整';
  const mine=msg((interrupt?'引导 · ':'')+$('draft').value.trim(),'mine');
- for(const ref of spans){mine.append(el('br'),button('↗ '+ref[0],()=>inspect(ref)))}
+ for(const ref of spans){mine.append(el('br'),chip(ref))}
  spans=[];refs();$('draft').value='';$('draft').focus();
  stream(interrupt?'只看并发。两个请求可能先后读取同一份未退款快照，再分别调用支付接口。应把条件更新放在外部调用之前，并以订单号做幂等。':'判断放在调用支付接口之前，能挡住顺序重试。两个并发请求仍然可能读到相同的订单状态，建议增加原子状态更新和幂等键。')
 };
 $('draft').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();$('send').click()}};
 $('chat').onkeydown=e=>{if(e.key==='Escape'){if(!$('preview').hidden)$('preview').hidden=true;else fold()}};
 function setup(state){
- clearInterval(timer);$('history').replaceChildren();$('draft').value='';spans=[];refs();fragment=null;
- document.querySelectorAll('.row input').forEach((input,i)=>input.checked=state==='context'&&[3,4,6].includes(i));
- stage(state);document.body.classList.toggle('open',state!=='folded');
+ clearInterval(timer);$('history').replaceChildren();$('draft').value='';spans=[];refs();
+ for(const url of pasted)URL.revokeObjectURL(url);pasted.clear();imageCount=0;$('restore').hidden=true;
+ for(const source of sources)source.fragment=null;side(state==='left');
+ document.querySelectorAll('.row input').forEach((input,i)=>input.checked=['context','pinned','left'].includes(state)&&[3,4,6,9].includes(i));
+ stage(state);document.body.classList.toggle('open',!['folded','pinned'].includes(state));
  if(state==='denied')return;
  if(state==='empty'||state==='folded'){
  const intro=msg('','empty');intro.append(el('strong','从这次评审继续聊'),el('p','选中代码加入上下文，或直接提问。'));
@@ -280,14 +347,19 @@ function setup(state){
  msg('能挡住已完成的退款。第 26 行在调用支付接口前检查了 refunded，重复提交同一笔已完成的订单时，会直接返回。');
  if(state==='legacy')return;
  msg('但如果两个请求同时到达，它们可能都读到未退款状态。');
- if(state==='expired'||state==='stale'){const b=button(state==='expired'?'重新连接':'在新版开始新对话',()=>setup(state==='expired'?'chat':'empty'));b.className='solid';$('notice').append(el('br'),b);return}
- if(state==='context'){add(commit,file,...pieces(false));inspect(spans[2]);return}
+ if(state==='expired')$('draft').value='补充一项并发测试建议';
+ if(state==='expired'||state==='stale'){const b=button(state==='expired'?'重新连接':'在新版开始新对话',()=>{if(state==='expired'){stage('chat');openChat()}else setup('empty')});b.className='solid';$('notice').append(el('br'),b);return}
+ if(['context','left','pinned'].includes(state)){
+ add(...pieces(0,true),...pieces(1,true),synthetic());imageCount=1;
+ document.querySelectorAll('.row input').forEach(c=>c.checked=false);sync();
+ if(state!=='pinned'){inspect(spans[2]);$('draft').value='结合这两处修改和退款记录，重复请求会被挡住吗？';$('draft').oninput()}
+ return}
  msg('只看并发，怎么改动最小？','mine');
  if(state==='streaming'){stream('把读取和更新合并成一次带条件的操作。只有状态仍为待退款时，才把订单状态改成处理中。只有更新成功的请求才能继续调用支付接口。');return}
  msg('可以先尝试一次条件更新，只有成功把订单改成「退款中」的请求才能继续。');
  if(state==='stopped'){msg('已停止 · 保留以上回答','status');return}
  msg('再用订单号作为支付请求的幂等键，防止网络重试触发第二次退款。');
- msg('已完成','status');add(file);$('draft').blur()
+ msg('已完成','status');add(files[0]);$('draft').blur()
 }
 function theme(t){document.documentElement.dataset.theme=t;$('theme').textContent=t==='light'?'切换深色':'切换浅色'}
 $('theme').onclick=()=>theme(document.documentElement.dataset.theme==='light'?'dark':'light');
