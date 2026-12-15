@@ -3,6 +3,7 @@ import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { CODEX_EVIDENCE_MODEL } from "./codex-evidence.mjs";
+import { runControlledTurn } from "./controlled-turn.mjs";
 import { runEvidenceCli, readBounded, answerText } from "./evidence-cli.mjs";
 
 const prefix = "/internal/substrate/private-question";
@@ -32,13 +33,15 @@ function inputBinding(value) {
       (method !== "apikey" && (method !== "oauth" || model !== CODEX_EVIDENCE_MODEL)) ||
       typeof prompt !== "string" || !prompt.trim() || Buffer.byteLength(prompt) > maxPrompt ||
       digest(prompt).toString("hex") !== inputSha256 || !Number.isFinite(expires) || expires <= Date.now()) throw new Error();
-  return { runId, actorUid, inputSha256, model, method, prompt, expires };
+  if (value.control !== undefined && (value.control !== "steer-v1" || method !== "oauth")) throw new Error();
+  return { runId, actorUid, inputSha256, model, method, prompt, expires, control: value.control };
 }
 
 function post(origin, path, body, signal, method = "POST", signature) {
   return fetch(new URL(prefix + path, origin), {
     method, body, signal, redirect: "error",
     headers: { "Content-Type": "application/json", Authorization: "Bearer substrate-egress-placeholder",
+      ...(path === "/input" && { "x-ci-agent-private-control": "steer-v1" }),
       ...(signature && { "x-ci-agent-signature": signature }) },
   });
 }
@@ -111,8 +114,11 @@ async function main() {
   let result = { inputSha256: binding.inputSha256, status: "failed" };
   try {
     model.throwIfAborted();
-    const answer = binding.method === "oauth" ? await runEvidenceCli(binding, oneResponse, model) : await apiAnswer(await oneResponse());
-    result = { ...result, status: "completed", answer };
+    // Absence of a server capability preserves the original one-shot protocol.
+    // Never replay a consumed grant when a negotiated turn becomes ambiguous.
+    const output = binding.control === "steer-v1" ? await runControlledTurn(binding, request, model)
+      : { answer: binding.method === "oauth" ? await runEvidenceCli(binding, oneResponse, model) : await apiAnswer(await oneResponse()) };
+    result = { ...result, status: "completed", ...output };
   } catch {
     // No provider errors, transcript or input are written to container logs.
   }
