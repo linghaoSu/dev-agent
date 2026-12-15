@@ -1,4 +1,4 @@
-import { taskListVisualProjection } from "./task-visual.ts";
+import { taskRecordingProjection } from "./task-recording.ts";
 // Console task queue: the paged task list and the task groups (list, locate,
 // a group's tasks). Moved out of createServerApp (app.ts)
 // (consolidation-plan-2026-11 §5 1.1).
@@ -33,7 +33,7 @@ export function registerTaskListRoutes(fastify: FastifyInstance, {
   store, browserArtifactRoot, userAuth, hasProjectAccess, isSystemManager, taskForUser, taskApiOptions,
   moduleParentTaskId, moduleParentRowFields, describeModuleChildTask,
 }: TaskListRouteDeps): void {
-  const projectRuns = taskListVisualProjection(browserArtifactRoot);
+  const projectRuns = taskRecordingProjection(browserArtifactRoot);
   fastify.get("/api/project-stars", async (request, reply) => {
     const user = oauthUserFromRequest(request);
     if (!user) return reply.code(401).send({ error: "GitLab authentication required" });

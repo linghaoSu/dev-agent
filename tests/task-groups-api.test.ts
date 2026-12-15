@@ -28,7 +28,7 @@ interface GroupTasksResponse {
  * reviews, and the deep-link lookup.
  */
 describe("task group API", () => {
-  it("projects only the selected run’s frozen decision and independently verified media", async () => {
+  it("projects only the current run’s recording after it is available", async () => {
     const { store, seed } = await seededStore();
     const root = await mkdtemp(join(tmpdir(), "task-recording-"));
     const payload = { runnerSubstrateReview: true, substrateVisualVerification: "enabled",
@@ -48,16 +48,16 @@ describe("task group API", () => {
       expect(pending).not.toHaveProperty("substrateVisualVerification");
       expect(pending).not.toHaveProperty("hasPlayableRecording");
       await store.updateTask(first.id, { status: "RUNNING" });
-      expect(await group()).toMatchObject({ substrateVisualVerification: "enabled", substrateVisualVerificationTrigger: "mrLabels" });
+      expect(await group()).not.toHaveProperty("substrateVisualVerification");
       await mkdir(join(session, "videos"), { recursive: true });
-      await writeFile(join(tree, "manifest.json"), JSON.stringify({ sessions: ["one"] }));
-      await writeFile(join(session, "timeline.jsonl"), JSON.stringify({ operationId: "1", videoPath: "videos/session.webm" }));
+      await writeFile(join(tree, "manifest.json"), JSON.stringify({ sessions: ["a", "b", "c", "d", "one"] }));
+      await writeFile(join(session, "timeline.jsonl"), " ".repeat(40_000) + JSON.stringify({ operationId: "1", videoPath: "videos/session.webm" }));
       await writeFile(video, Buffer.concat([Buffer.from("1a45dfa3", "hex"), Buffer.alloc(60)]));
       expect(await group()).not.toHaveProperty("hasPlayableRecording");
       await store.updateTask(first.id, { status: "CANCELLED" });
       expect(await group()).toMatchObject({ id: first.id, hasPlayableRecording: true });
       const rows = (await list("/api/task-groups/mr%3A123%3A45/tasks")).tasks;
-      expect(rows[0].task).toMatchObject({ id: first.id, hasPlayableRecording: true, substrateVisualVerification: "enabled" });
+      expect(rows[0].task).toMatchObject({ id: first.id, hasPlayableRecording: true });
       expect(rows.find((row: TaskGroupRow) => row.task.id === seed.review.id).task).not.toHaveProperty("hasPlayableRecording");
       expect((await list("/api/tasks")).tasks[0].hasPlayableRecording).toBe(true);
       expect((await list("/api/task-groups/locate?task=" + first.id)).group.latestTask.hasPlayableRecording).toBe(true);

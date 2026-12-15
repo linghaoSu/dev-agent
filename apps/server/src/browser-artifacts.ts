@@ -106,6 +106,7 @@ export async function browserArtifactsWithUrls(
 
 export async function readBrowserArtifacts(
   taskDir: string | undefined,
+  includeResources = true,
 ): Promise<BrowserArtifactsPreview> {
   if (!taskDir) {
     return { available: false, operations: [] };
@@ -115,7 +116,7 @@ export async function readBrowserArtifacts(
   try {
     const manifestText = await readUtf8Prefix(resolvedTaskDir, "manifest.json", MAX_TIMELINE_BYTES);
     if (manifestText === undefined) {
-      const resources = await readResources(resolvedTaskDir);
+      const resources = includeResources ? await readResources(resolvedTaskDir) : [];
       return { available: resources.length > 0, operations: [], resources };
     }
     manifest = JSON.parse(manifestText) as unknown;
@@ -123,7 +124,7 @@ export async function readBrowserArtifacts(
     if (error instanceof SyntaxError) {
       // The resource ledger is task-level and can exist before (or without)
       // any browser session writing a manifest.
-      const resources = await readResources(resolvedTaskDir);
+      const resources = includeResources ? await readResources(resolvedTaskDir) : [];
       return { available: resources.length > 0, operations: [], resources };
     }
     throw error;
@@ -138,7 +139,7 @@ export async function readBrowserArtifacts(
   }
   operations.sort((left, right) => (left.timestamp ?? "9999").localeCompare(right.timestamp ?? "9999"));
   const seen = new Set<string>();
-  const resources = await readResources(resolvedTaskDir);
+  const resources = includeResources ? await readResources(resolvedTaskDir) : [];
   return {
     available: true,
     manifest,
@@ -203,7 +204,6 @@ export async function hasBrowserVideo(taskDir: string, preview?: BrowserArtifact
   async function check(operations: BrowserArtifactOperation[]) {
     for (const { videoPath } of operations) {
       if (!videoPath || !/\.(webm|mp4)$/i.test(videoPath) || paths.has(videoPath)) continue;
-      if (paths.size >= 8) break;
       paths.add(videoPath);
       const opened = await openSafeTaskFile(taskDir, videoPath);
       if (!opened) continue;
@@ -221,20 +221,11 @@ export async function hasBrowserVideo(taskDir: string, preview?: BrowserArtifact
     }
     return false;
   }
-  if (preview) return check(preview.operations);
-  const manifest = await readUtf8Prefix(taskDir, "manifest.json", 16 * 1024);
-  if (!manifest) return false;
-  let remaining = MAX_OPERATIONS;
-  for (const session of browserArtifactSessionIds(JSON.parse(manifest)).slice(0, 4)) {
-    const rows = await readTimeline(taskDir, session, remaining, 32 * 1024);
-    if (await check(rows)) return true;
-    remaining -= rows.length;
-    if (!remaining) break;
-  }
-  return false;
+  const artifacts = preview ?? await readBrowserArtifacts(taskDir, false);
+  return check(artifacts.operations);
 }
 
-async function readTimeline(taskDir: string, sessionId: string, remaining: number, maxBytes = MAX_TIMELINE_BYTES): Promise<BrowserArtifactOperation[]> {
+async function readTimeline(taskDir: string, sessionId: string, remaining: number): Promise<BrowserArtifactOperation[]> {
   if (remaining <= 0) {
     return [];
   }
@@ -242,7 +233,7 @@ async function readTimeline(taskDir: string, sessionId: string, remaining: numbe
   const content = await readUtf8Prefix(
     taskDir,
     path.relative(taskDir, path.join(sessionDir, "timeline.jsonl")),
-    maxBytes,
+    MAX_TIMELINE_BYTES,
   );
   if (content === undefined) {
     return [];

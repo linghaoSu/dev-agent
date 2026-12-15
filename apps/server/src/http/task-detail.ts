@@ -1,5 +1,3 @@
-import { visualReviewSnapshot, taskVisualFields } from "./task-visual.ts";
-export { visualReviewSnapshot } from "./task-visual.ts";
 import { nativePlaywrightPreviewUrl } from "./playwright-preview.ts";
 import { isPinnedSubstrateReview } from "../runner-route.ts";
 // Console task detail: the task with its logs, usage, subagent threads and
@@ -69,7 +67,6 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
     return {
       task: {
         ...taskForOperatorApi(task, taskApiOptions()),
-        ...taskVisualFields(task),
         ...(browserTaskDir && task.status !== "RUNNING" && task.status !== "PENDING" &&
           await hasBrowserVideo(browserTaskDir, browserArtifacts).catch(() => false) && { hasPlayableRecording: true }),
       },
@@ -298,4 +295,20 @@ async function currentPromptBlockOrdinals(
   }
   const stored = await store.listPromptBlockOrdinals(taskId);
   return stored.filter((block) => hashes.has(block.contentHash)).map((block) => block.ordinal);
+}
+
+// Expose only the frozen decision and category. The triggering text and rules
+// stay out of this projection, even if a task includes extra payload fields.
+export function visualReviewSnapshot(task: Pick<Task, "trigger" | "payload">) {
+  const directIssue = task.trigger === "ISSUE_PLANNED_IMPLEMENTATION";
+  if (!directIssue && !["SLASH_REVIEW", "MR_ASSIGNED_REVIEW", "MR_UPDATED_REVIEW"].includes(task.trigger)) return {};
+  const payload = task.payload as Record<string, unknown> | undefined;
+  const status = payload?.substrateVisualVerification;
+  const trigger = payload?.substrateVisualVerificationTrigger;
+  if (status !== "off" && status !== "settings-error" && status !== "unmatched" &&
+    status !== "enabled" && status !== "unavailable") return {};
+  const known = directIssue ? trigger === "issueLabels" : trigger === "promptKeywords" || trigger === "mrKeywords" || trigger === "mrLabels" ||
+    trigger === "issueLabels" || trigger === "all";
+  return { substrateVisualVerification: status,
+    ...(known && (status === "enabled" || status === "unavailable") && { substrateVisualVerificationTrigger: trigger }) };
 }
