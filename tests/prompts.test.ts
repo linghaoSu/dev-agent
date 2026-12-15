@@ -31,6 +31,11 @@ describe("buildPrompt", () => {
     const prompt = buildPrompt(task, [], undefined, undefined, undefined, [], options);
     expect(prompt.match(/^实施候选已准备:$/gm)).toHaveLength(1);
     expect(prompt.match(/^无法安全修复:$/gm)).toHaveLength(1);
+    expect(prompt).not.toContain("if nothing was pushed");
+    expect(prompt).not.toContain("before any push, fetch");
+    expect(prompt).toContain("Skip skill steps that fetch, commit, push, or write to GitLab");
+    expect(prompt).toContain("Do not create or reuse a git worktree");
+    expect(prompt).toContain("never widen write scope beyond what this header grants");
     expect(prompt).toContain("required verification failed or could not run");
     expect(prompt).toContain("The server handles publication. Do not commit or push.");
     expect(prompt).not.toContain("`实施候选已准备:");
@@ -43,6 +48,7 @@ describe("buildPrompt", () => {
     const ordinary = buildPrompt(task, []);
     expect(ordinary).not.toContain("实施诊断:");
     expect(ordinary).not.toContain("实施候选已准备:");
+    expect(ordinary).toContain(SKILL_PUSH_AUTHORITY_OVERRIDE);
   });
 
   it.each([

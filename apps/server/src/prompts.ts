@@ -22,6 +22,7 @@ import {
   FIX_WRITING_PUSH_PERMISSION,
   READ_ONLY_PUSH_BOUNDARY,
   REVIEW_FOLLOWUP_RESULT_CONTRACT,
+  NATIVE_IMPLEMENTATION_SKILL_AUTHORITY,
   SKILL_PUSH_AUTHORITY_OVERRIDE,
   WORKSPACE_READY_NO_WORKTREE,
   finalOutputInstructions,
@@ -540,7 +541,9 @@ function buildPromptInternal(
     ] : []),
     // #60 T3.0: `header` is element 0 of every trigger's prompt array, so the
     // override structurally precedes every skill statement.
-    SKILL_PUSH_AUTHORITY_OVERRIDE,
+    options.nativeApprovedPlanMarkdown || options.nativeDirectWrite
+      ? NATIVE_IMPLEMENTATION_SKILL_AUTHORITY
+      : SKILL_PUSH_AUTHORITY_OVERRIDE,
     "",
     // #65: the budget precedes any instruction that sends the agent to read code.
     trackedEvidenceBudget,
