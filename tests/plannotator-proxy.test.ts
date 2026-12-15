@@ -908,7 +908,7 @@ describe("local Plannotator proxy", () => {
       plannotatorUrl: source, plannotatorJson: { fallback: true } };
     await store.createIssuePlanArtifact({ ...planInput, id: artifactId });
 
-    const reporter = { id: 42, username: "reporter", scopes: ["api"], accessToken: "token",
+    const reporter = { id: 42, username: "reporter", scopes: ["api", "write_repository"], accessToken: "token",
       accessTokenExpiresAt: new Date(Date.now() + 60_000).toISOString() };
     const developer = { ...reporter, id: 43, username: "developer" };
     let viewer = reporter;
