@@ -18,6 +18,7 @@ const fixture = String.raw`
   import { createRoot } from "react-dom/client";
   import { fetchTaskDetail } from "./src/api.ts";
   import { LogPanel } from "./src/components/LogPanel.tsx";
+  import { isTaskDetailStable } from "./src/components/shared.ts";
   import { usePolling } from "./src/hooks.ts";
 
   const load = () => fetchTaskDetail("synthetic-timeline");
@@ -25,8 +26,10 @@ const fixture = String.raw`
     const [detail, setDetail] = useState(null);
     const [interrupted, setInterrupted] = useState(false);
     const onError = useCallback(() => setInterrupted(true), []);
-    usePolling({ intervalMs: 40, load, onData: setDetail, onError });
-    return <main data-interrupted={String(interrupted)}><LogPanel logs={detail?.logs ?? []} /></main>;
+    usePolling({ enabled: !detail || !isTaskDetailStable(detail.task), intervalMs: 40, load, onData: setDetail, onError });
+    return <main data-status={detail?.task.status} data-interrupted={String(interrupted)}>
+      <LogPanel embedded isReviewTask task={detail?.task} logs={detail?.logs ?? []} />
+    </main>;
   }
   createRoot(document.getElementById("fixture")).render(<Timeline />);
   const rows = selector => [...document.querySelectorAll(".transcript-item" + selector)];
@@ -42,8 +45,17 @@ const fixture = String.raw`
   const stage = phase => fetch("/stage/" + phase, {method: "POST"});
   const button = label => [...document.querySelectorAll("button")].find(value => value.textContent.trim() === label);
   async function run() {
-    await until(() => content().includes("Live"), "initial assistant chunk did not render");
-    await stage(1);
+    const running = () => document.querySelector("main")?.dataset.status === "RUNNING";
+    if (!location.hash) {
+      await until(() => running() && content().includes("Live"), "missing assistant chunk during review");
+      await stage(1);
+      await until(() => running() && content().includes("Live answer") && rows(".command").length === 1,
+        "incremental output missing while review is running");
+      location.hash = "resume";
+      location.reload();
+      return false;
+    }
+    await until(() => running() && rows(".assistant").length === 1, "running snapshot missing after reload");
     await until(() => content().includes("Live answer") && rows(".command").length === 1, "interleaved live chunks did not merge");
     assert(!content().includes("unknown event") && !content().includes("有失败"), "live chunks were marked as failures");
     const output = [...rows(".command")[0].querySelectorAll("button")].find(value => value.textContent.includes("输出"));
@@ -60,12 +72,14 @@ const fixture = String.raw`
     await stage(4);
     await until(() => rows(".command.failed").length === 1 && content().includes("有失败"), "actual command failure was not marked");
     assert(rows(".raw").every(row => !row.querySelector(".bg-danger-fg")), "unrecognized event was marked red");
+    await until(() => document.querySelector("main").dataset.status === "COMPLETED", "missing terminal status");
+    assert(rows(".assistant").length === 1 && rows(".command").length === 2, "duplicate rows after completion");
     button("原始日志").click();
     await until(() => document.querySelector(".log-stream")?.textContent.includes("controlled.output.delta"), "raw frame disappeared");
     const raw = document.querySelector(".log-stream").textContent;
     assert(raw.includes("item.started") && raw.includes("fixture.future") && raw.includes("Verified answer"), "original frames were altered");
   }
-  run().then(() => fetch("/receipt", {method: "POST", body: "passed"}))
+  run().then(done => done !== false && fetch("/receipt", {method: "POST", body: "passed"}))
     .catch(error => fetch("/receipt", {method: "POST", body: error.message}));
 `;
 
@@ -107,7 +121,9 @@ it.skipIf(!browser)("folds controlled output in live task detail polling and aft
       res.writeHead(200, { "content-type": "text/javascript" }).end(compiled.outputFiles[0]!.text);
     } else if (req.url === "/api/tasks/synthetic-timeline") {
       if (phase === 2) res.writeHead(503).end();
-      else res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ logs: events.slice(0, [5, 8, 0, 13, 16][phase]) }));
+      else res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
+        task: { id: "synthetic-timeline", trigger: "SLASH_REVIEW", status: phase === 4 ? "COMPLETED" : "RUNNING" },
+        logs: events.slice(0, [5, 8, 0, 13, 16][phase]) }));
     } else if (req.method === "POST" && req.url?.startsWith("/stage/")) {
       phase = Number(req.url.split("/").at(-1));
       res.writeHead(204).end();
