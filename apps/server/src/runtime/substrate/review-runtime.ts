@@ -31,6 +31,7 @@ import { SubstrateViewHoverReceipts, type HoverReceiptPartition } from "./view-h
 import { SubstrateHoverCachePublisher } from "./hover-cache-publisher.ts";
 import { createSubstrateHoverCacheSweep } from "./hover-cache-reaper.ts";
 import { SubstrateHoverPreparedCache } from "./hover-prepared-cache.ts";
+import { reviewStoreFor, withReviewStore } from "./review-store-runtime.ts";
 import { SubstrateViewHoverDispatcher } from "./view-hover-dispatch.ts";
 import { buildViewDiffActorTemplate, buildViewHoverActorTemplate, type GoHoverNetwork } from "./view-diff-template.ts";
 
@@ -293,6 +294,10 @@ export async function loadSubstrateRuntime(input: {
         return { atespace, actorTemplate: index.template.metadata, templateVersion: index.templateVersion, rules: index.rules };
       },
     });
+    const viewHoverReceipts = viewHover && input.hoverProtocol
+      ? new SubstrateViewHoverReceipts(input.db, new URL(input.gitlabBaseUrl).origin, input.hoverProtocol) : undefined;
+    const viewPrewarmReceipts = viewHover && (viewHover.language === "go" || viewHover.language === "vue" || viewHover.mixed)
+      ? new SubstrateViewPrewarmReceipts(input.db, new URL(input.gitlabBaseUrl).origin) : undefined;
     const dispatcher = review ? new SubstrateReviewDispatcher({
       projectEnvironmentRevision: input.projectEnvironmentRevision,
       project: review.project, gitlab: input.gitlab, runs, actors, receipts: new SubstrateReviewReceipts(input.db),
@@ -340,10 +345,6 @@ export async function loadSubstrateRuntime(input: {
         db: input.db, project: review.project, workerSelector: review.workerSelector, image: review.plannotator.image,
         atespace, control, actors, readEndpoint: interactive.readEndpoint, onCleanupError: input.onCleanupError,
       }) : undefined;
-    const viewHoverReceipts = viewHover && input.hoverProtocol
-      ? new SubstrateViewHoverReceipts(input.db, new URL(input.gitlabBaseUrl).origin, input.hoverProtocol) : undefined;
-    const viewPrewarmReceipts = viewHover && (viewHover.language === "go" || viewHover.language === "vue" || viewHover.mixed)
-      ? new SubstrateViewPrewarmReceipts(input.db, new URL(input.gitlabBaseUrl).origin) : undefined;
     let nativeViewHover: NativeViewHoverPort | undefined;
     if (viewHover && viewHoverReceipts && input.hoverProtocol) {
       const dispatch = (options: SubstrateViewHoverOptions, partition?: HoverReceiptPartition) => {
@@ -369,6 +370,26 @@ export async function loadSubstrateRuntime(input: {
         vue: dispatch({ ...viewHover, language: "vue", image: mixed.vueImage,
           vueRegistry: mixed.vueRegistry, durableVueCache: mixed.durableVueCache }, "vue"),
       }) : dispatch(viewHover);
+      if (review?.playwright?.preparedVueStore && viewPrewarmReceipts && input.store) {
+        nativeViewHover = withReviewStore(nativeViewHover, input.store,
+          task => reviewStoreFor(task, review, viewHover, atespace, input.gitlabBaseUrl),
+          ({ template, templateVersion, prewarmRules, imageDigest, preparerDigest, networkDigest }) => {
+            const producer = new SubstrateViewHoverDispatcher({
+              project: viewHover.project, language: "vue", reviewStoreOnly: true, gitlab: input.gitlab,
+              gitlabBaseUrl: input.gitlabBaseUrl, receipts: viewHoverReceipts, prewarmReceipts: viewPrewarmReceipts,
+              runs, actors, preparedCache: {
+                publisher: new SubstrateHoverCachePublisher(cacheStore, control), imageDigest, preparerDigest, networkDigest,
+                templateUid: async signal => (await ensureActorTemplate(control, template, signal)).metadata.uid,
+              },
+              plan: async (prior, signal) => {
+                if (prior && prior.templateVersion !== templateVersion) throw new Error("Review store template changed");
+                await ensureActorTemplate(control, template, signal);
+                return { atespace, actorTemplate: template.metadata, templateVersion, rules: prewarmRules };
+              },
+            });
+            return producer.runPrewarm.bind(producer);
+          });
+      }
     }
     const readPool = workerPoolReader(connection);
     // A previous process can have reserved a recording before Playwright was disabled.

@@ -34,7 +34,7 @@ const reviewOptions = z.object({
   inFlightCodex: inFlightCodexApproval.optional(),
   plannotator: z.object({ image: pinnedImage.regex(/\/dev-agent-substrate-plannotator@sha256:/) }).strict().optional(),
   privateQuestion: z.object({ codexImage: pinnedImage }).strict().optional(),
-  playwright: z.object({ image: pinnedImage, codexImage: pinnedImage, previewOrigin: z.string() }).strict().optional(),
+  playwright: z.object({ image: pinnedImage, codexImage: pinnedImage, previewOrigin: z.string(), preparedVueStore: z.boolean().optional() }).strict().optional(),
   gitlabCredentialUri: z.string(),
   skillCheckoutImage: pinnedImage.optional(),
   allowMrFixPlan: z.boolean().optional(),
