@@ -480,7 +480,17 @@ const checkLayout = String.raw`
         // Do not race the reconnect click's pending React commit against
         // controls that still show the previous socket as connected.
         await paint();
-        await waitFor(dockerResizeConfirmed, "synchronize signed-in Docker terminal " + generation);
+        const screen = mount().querySelector(".xterm-screen");
+        screen.scrollIntoView({ block: "center" });
+        let visible = false;
+        const observer = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; });
+        observer.observe(screen);
+        try {
+          const ack = await fetch("/docker-ack/" + generation, { method: "POST" });
+          if (!ack.ok) throw new Error("Unexpected Docker generation " + generation);
+          await waitFor(() => visible && dockerResizeConfirmed(),
+            "synchronize visible signed-in Docker terminal " + generation);
+        } finally { observer.disconnect(); }
         await paint();
         const transfer = new DataTransfer();
         transfer.setData("text/plain", "ping-" + generation);
@@ -492,6 +502,8 @@ const checkLayout = String.raw`
         throw Error(error.message + ": " + JSON.stringify({
           synchronized: dockerResizeConfirmed(), painted: painted(), rows: mount()?.querySelector(".xterm-rows")?.childElementCount,
           offset: mount()?.querySelector(".xterm-viewport")?.scrollTop,
+          screen: mount()?.querySelector(".xterm-screen")?.getBoundingClientRect().toJSON(),
+          rowLengths: [...(mount()?.querySelectorAll(".xterm-rows > div") ?? [])].map(row => row.textContent.length),
         }));
       }
     }
@@ -548,9 +560,21 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
     let replaySocket: { send(data: string): void } | undefined;
     let finalSocket: { close(code: number, reason: string): void } | undefined;
     let lastRoute = "starting Chromium";
+    const pendingAcks = new Map<number, () => void>();
     const server = createServer((req, res) => {
       lastRoute = req.url?.split("?")[0] ?? "unknown";
       switch (req.url) {
+        case "/docker-ack/8":
+        case "/docker-ack/9":
+        case "/docker-ack/10": {
+          const generation = Number(req.url.split("/").at(-1));
+          if (acknowledgedConnections.has(generation)) res.writeHead(204).end();
+          else {
+            const timer = setTimeout(() => res.writeHead(409).end(), 2000);
+            pendingAcks.set(generation, () => { clearTimeout(timer); if (!res.writableEnded) res.writeHead(204).end(); });
+          }
+          break;
+        }
         case "/close-session":
           if (!finalSocket) { res.writeHead(409).end(); break; }
           finalSocket.close(1000, "Session ended");
@@ -627,6 +651,7 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
     const sockets = new WebSocketServer({ server, path: "/api/tasks/fixture/session" });
     const packets: unknown[] = [];
     const resizeRequests: boolean[] = [];
+    const dockerGeometry: Array<{ connection: number; rows: number; cols: number }> = [];
     const echoedConnections: number[] = [];
     const acknowledgedConnections = new Set<number>();
     const nativeGeometry: Array<{ cols: number; rows: number }> = [];
@@ -664,7 +689,12 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
           const { sequence, cols, rows } = packet;
           socket.send(JSON.stringify({ type: "resized", sequence, cols, rows }));
           acknowledgedConnections.add(connection);
-          if (connection >= 8) dockerRows = rows;
+          if (connection >= 8) {
+            dockerRows = rows;
+            dockerGeometry.push({ connection, rows, cols });
+            pendingAcks.get(connection)?.();
+            pendingAcks.delete(connection);
+          }
           if (connection === 4) {
             nativeGeometry.push({ cols, rows });
             // Reproduce a TUI querying the cursor after a resize. xterm answers
@@ -705,7 +735,7 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
           }))), 30_000);
         }),
       ]);
-      console.log("Task detail WebTTY browser receipt", { ...(observed as object), resizeRequests, acknowledgedConnections: [...acknowledgedConnections] });
+      console.log("Task detail WebTTY browser receipt", { ...(observed as object), resizeRequests, echoedConnections, dockerGeometry, packetCount: packets.length, acknowledgedConnections: [...acknowledgedConnections] });
       expect(observed).toMatchObject({
         actionLayout: [{ width: 840, wrapped: false }, { width: 320, wrapped: true }],
         taskDetails: [{ width: 440, spacing: 10 }, { width: 320, spacing: 10 }],
