@@ -1107,7 +1107,7 @@ describePrisma("Substrate review intake receipts", () => {
         headers: { ...headers, "content-type": "video/webm", "x-dev-agent-manager-signature": signed.signature, ...extra } })).statusCode;
     try {
       expect((await app.inject({ url: route + "/input", headers })).json()).toMatchObject({
-        browserArtifactsVersion: 1, supportsBrowserRecording: true, supportsBrowserOperationScreenshots: true, supportsBrowserTestResources: true, supportsReviewActivity: true,
+        browserArtifactsVersion: 1, supportsBrowserRecording: true, supportsBrowserOperationScreenshots: true, supportsBrowserTestResources: true, supportsReviewActivity: true, supportsLiveReviewActivity: true,
       });
       expect(await sendVideo(video, { authorization: "Bearer invalid" })).toBe(401);
       expect(await sendVideo(video, { "content-type": "application/json" })).toBe(415);
@@ -1188,6 +1188,25 @@ describePrisma("Substrate review intake receipts", () => {
       expect(await upload(proof(failure, "result"), "result")).toBe(404);
       expect(JSON.stringify(await store.getLogs(task.id))).not.toContain("command_execution");
       await store.updateTask(task.id, { runClaimUntil: "2100-01-01T00:00:00.000Z" });
+      const step = { tool: "git diff", status: "running", command: "git diff -- src/synthetic.ts" };
+      const live = async (value: unknown, domain = "activity") => {
+        const { signature, rawBody } = proof({ targetSha, activity: { steps: [value] } }, domain);
+        return (await app.inject({ method: "POST", url: route + "/activity", payload: rawBody,
+          headers: { ...headers, "x-dev-agent-manager-signature": signature } })).statusCode;
+      };
+      expect(await live(step, "result")).toBe(403);
+      expect(await Promise.all([live(step), live(step)])).toEqual([204, 204]);
+      const readLive = async (id: string) => app.inject({ url: "/api/tasks/" + task.id + "/logs", headers: { "x-reader": id } });
+      expect((await readLive("8")).statusCode).toBe(404);
+      const before = await readLive("7");
+      expect(before.statusCode).toBe(200);
+      expect(before.body).toContain("git diff -- src/synthetic.ts");
+      expect(before.body).toContain("item.started");
+      expect(await live({ ...step, status: "completed", exitCode: 0, output: "changed lines" })).toBe(204);
+      expect(await live(step)).toBe(204);
+      expect((await readLive("7")).body).toContain("changed lines");
+      expect(JSON.stringify(await store.getLogs(task.id))).not.toContain("synthetic.ts");
+      expect((await store.getTask(task.id))?.status).toBe("RUNNING");
       expect(await Promise.all([1, 2].map(() => upload(proof(failure, "result"), "result")))).toEqual([204, 204]);
       expect(await upload(proof({ ...failure, stage: "process" }, "result"), "result")).toBe(409);
       expect(await upload()).toBe(404);
@@ -1198,7 +1217,9 @@ describePrisma("Substrate review intake receipts", () => {
       const response = await app.inject({ url: detail, headers: reader });
       expect(response.statusCode).toBe(200);
       const commands = (await store.getLogs(task.id)).filter(log => log.message.includes("command_execution"));
+      expect(await live(step)).toBe(404);
       expect(commands.map(log => JSON.parse(log.message).item)).toMatchObject([
+        { command: "git diff", status: "running" },
         { command: "git diff", exit_code: 0 }, { command: "执行命令", exit_code: 9 },
       ]);
       expect(response.json().tokenUsage.total).toMatchObject({ totalTokens: 50, cachedInputTokens: 10 });

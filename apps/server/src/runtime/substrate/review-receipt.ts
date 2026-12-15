@@ -1,5 +1,5 @@
 import { approvedBrowser, cancelledUpload, sealIdentity } from "./browser-seal.ts";
-import { activityLogs, reviewActivity } from "./review-activity.ts";
+import { activityLogs, reviewActivity, liveActivity, summary } from "./review-activity.ts";
 import { nativeViewExplanationInputBytes } from "./view-explanation-input.ts";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -169,7 +169,7 @@ export type SubstrateGitCandidateReceipt = z.infer<typeof substrateGitCandidateR
 
 export type SubstrateReviewInput = z.infer<typeof reviewInput>;
 export type SubstrateReviewDiscovery = Omit<SubstrateReviewInput, "approvedPlan" | "directActorId" | "directNoteId"> & {
-  runId: string; actorUid: string; supportsReviewActivity?: true;
+  runId: string; actorUid: string; supportsReviewActivity?: true; supportsLiveReviewActivity?: true;
   approvedPlan?: Pick<NonNullable<SubstrateReviewInput["approvedPlan"]>, "artifactId" | "planHash">;
 };
 export type SubstrateReviewResult = z.infer<typeof substrateReviewResult>;
@@ -333,6 +333,27 @@ export type ReadReviewEnvironment = (projectId: number) => Promise<{
   values: Record<string, string>;
 } | undefined>;
 
+export const activityRequest = z.object({ targetSha: sha, activity: liveActivity }).strict();
+
+// The caller holds the receipt lock. One id per ordinal and lifecycle phase
+// prevents duplicate snapshots and stale starts after completion.
+async function appendActivity(tx: Prisma.TransactionClient, taskId: string, runId: string,
+  activity: z.infer<typeof reviewActivity>) {
+  const prefix = "review:" + runId + ":";
+  const seen = new Set((await tx.agentLog.findMany({ where: { taskId, id: { startsWith: prefix } },
+    select: { id: true } })).map(row => row.id));
+  const fresh = activityLogs(taskId, activity).flatMap((log, index) => {
+    const ordinal = index - 1;
+    const step = activity.steps[ordinal];
+    if (step && seen.has(prefix + ordinal + ":done")) return [];
+    const key = step ? ordinal + (step.status === "running" ? ":start" : ":done")
+      : log.stream === "stdout" ? "usage" : index === 0 ? "header" : "limit";
+    const id = prefix + key;
+    return seen.has(id) ? [] : [{ ...log, id }];
+  });
+  if (fresh.length) await tx.agentLog.createMany({ data: fresh });
+}
+
 export class SubstrateReviewReceipts {
   constructor(private readonly db: ReceiptDb, private readonly browserArtifactRoot?: string) {}
 
@@ -495,7 +516,7 @@ export class SubstrateReviewReceipts {
     if (!row) return undefined;
     const { approvedPlan, directActorId: _actor, directNoteId: _note, ...input } = row.input;
     return { ...input, runId: row.runId, actorUid: actor.uid,
-      ...(row.activity ? { supportsReviewActivity: true as const } : {}),
+      ...(row.activity ? { supportsReviewActivity: true as const, supportsLiveReviewActivity: true as const } : {}),
       ...(approvedPlan ? { approvedPlan: { artifactId: approvedPlan.artifactId, planHash: approvedPlan.planHash } } : {}) };
   }
 
@@ -557,6 +578,19 @@ export class SubstrateReviewReceipts {
     });
   }
 
+  recordActivity(runId: string, actor: SubstrateActorIdentity, data: z.infer<typeof activityRequest>, proof: ManagerProof) {
+    return this.db.$transaction(async tx => {
+      const [row] = await tx.$queryRaw<{ taskId: string; managerKey: string | null }[]>(Prisma.sql`
+        SELECT receipt."taskId", receipt."managerKey" ${matchingReceipt(actor, runId)}
+        AND ${activityScope} AND receipt."targetSha" = ${data.targetSha}
+        AND receipt.result IS NULL AND receipt."gitCandidate" IS NULL FOR UPDATE OF task, run, receipt`);
+      if (!row) return "missing";
+      if (!row.managerKey || !verifyManagerProof(row.managerKey, runId, actor.uid, proof, "activity")) return "unverified";
+      await appendActivity(tx, row.taskId, runId, data.activity);
+      return "accepted";
+    });
+  }
+
   recordResult(runId: string, actor: SubstrateActorIdentity, result: SubstrateReviewResult,
     proof: ManagerProof): Promise<"accepted" | "conflict" | "missing" | "unverified"> {
     return this.db.$transaction(async tx => {
@@ -570,6 +604,9 @@ export class SubstrateReviewReceipts {
         storedResult = failure;
       }
       const activity = "activity" in result ? result.activity : undefined;
+      if (activity && (storedResult.status === "completed" || storedResult.status === "failed")) {
+        storedResult = { ...storedResult, activity: summary(activity) };
+      }
       const [row] = await tx.$queryRaw<{ taskId: string; result: Prisma.JsonValue | null; managerKey: string | null; outputKind: string | null; trigger: string; gitCandidate: Prisma.JsonValue | null }[]>(Prisma.sql`
         SELECT receipt."taskId", receipt.result, receipt."managerKey", receipt."gitCandidate", receipt.input->>'outputKind' AS "outputKind", task.trigger
         ${matchingReceipt(actor, runId)} AND receipt."targetSha" = ${result.targetSha}
@@ -593,7 +630,7 @@ export class SubstrateReviewReceipts {
       if (result.status === "completed" && result.review.resolvedDiscussions?.length
         && row.trigger !== "MR_UPDATED_REVIEW") return "conflict";
       if (row.result !== null) return isDeepStrictEqual(row.result, storedResult) ? "accepted" : "conflict";
-      if (activity) await tx.agentLog.createMany({ data: activityLogs(row.taskId, activity) });
+      if (activity) await appendActivity(tx, row.taskId, runId, activity);
       if (declineReason) await tx.agentLog.create({ data: {
         taskId: row.taskId, stream: "system", message: `Agent 报告未完成实施（${issueDeclineReasons[declineReason]}）`,
       } });
