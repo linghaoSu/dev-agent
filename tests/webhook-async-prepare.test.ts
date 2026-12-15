@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 
 import type { createServerApp as createServerAppBase } from "../apps/server/src/app.ts";
@@ -98,13 +99,18 @@ describe("first unsigned native slash review", () => {
   });
 });
 
-describe("authenticated native slash review", () => {
-  it.each(["/review", "/review --agent codex"])("pins the delivered HEAD for %s and reaches the native Worker without opening a Docker workspace", async command => {
+describe("authenticated native MR review", () => {
+  it.each(["/review", "/review --agent codex", "assignment"])("pins the delivered HEAD for %s and reaches the native Worker without opening a Docker workspace", async command => {
     const store = new InMemoryStore();
     const queue = createQueue();
     const config = ownCredentialSetup({ ...createConfig(), webhookSecret: "test-token" });
     const project = { id: 123, pathWithNamespace: "group/project" };
     const headSha = "a".repeat(40), baseSha = "b".repeat(40);
+    const assigned = command === "assignment";
+    const sensitive = command !== "/review --agent codex";
+    const token = ["eyJ" + "a".repeat(12), "b".repeat(13), "c".repeat(14)].join(".");
+    const projectPrompt = sensitive ? "Test token: " + token + "\nPassword: example-private-pass" : "Check the synthetic migration.";
+    await store.updateProjectSettings(project.id, { projectPrompt });
     const getMergeRequest = vi.fn(async () => ({
       state: "opened", iid: 45, project_id: project.id, source_project_id: project.id,
       sha: headSha, target_branch: "main", diff_refs: { head_sha: headSha, base_sha: baseSha },
@@ -131,9 +137,13 @@ describe("authenticated native slash review", () => {
       launchGate: { preflight, resolvePreferredAgent: vi.fn(async () => undefined) },
       nativeReviewScope: dispatcher.supportsScope.bind(dispatcher), gitlabClient: { getMergeRequest } });
     try {
-      const payload = reviewNotePayload(command);
-      payload.object_attributes!.id = 417;
-      payload.merge_request!.last_commit = { id: headSha };
+      const payload = assigned ? assignedMergeRequestPayload() : reviewNotePayload(command);
+      if (assigned) {
+        payload.object_attributes!.last_commit = { id: headSha };
+      } else {
+        payload.object_attributes!.id = 417;
+        payload.merge_request!.last_commit = { id: headSha };
+      }
       const request = { method: "POST" as const, url: "/gitlab/webhook", headers: reviewFollowupHeaders(), payload };
       expect((await app.inject({ ...request, headers: { "x-gitlab-token": "invalid" } })).statusCode).toBe(401);
       const response = await app.inject(request);
@@ -141,16 +151,20 @@ describe("authenticated native slash review", () => {
       expect(response.statusCode).toBe(200);
       expect(body.status).toBe("queued");
       expect(queue.enqueue).toHaveBeenCalledWith(body.taskId);
-      const explicit = command === "/review" ? undefined : { agent: "codex" };
-      expect(preflight).toHaveBeenCalledWith(expect.objectContaining({ headSha, trigger: "SLASH_REVIEW", explicit: explicit ?? {} }));
-      const queued = await store.getTask(body.taskId);
-      expect(queued).toMatchObject({ headSha, generation: 1, trigger: "SLASH_REVIEW", agent: "codex" });
-      expect((queued?.payload as { providerRequest?: unknown })?.providerRequest).toEqual(explicit);
+      if (assigned) {
+        expect(await store.getTask(body.taskId)).toMatchObject({ headSha, generation: 1, trigger: "MR_ASSIGNED_REVIEW", agent: "codex" });
+      } else {
+        const explicit = command === "/review" ? undefined : { agent: "codex" };
+        expect(preflight).toHaveBeenCalledWith(expect.objectContaining({ headSha, trigger: "SLASH_REVIEW", explicit: explicit ?? {} }));
+        const queued = await store.getTask(body.taskId);
+        expect(queued).toMatchObject({ headSha, generation: 1, trigger: "SLASH_REVIEW", agent: "codex" });
+        expect((queued?.payload as { providerRequest?: unknown })?.providerRequest).toEqual(explicit);
 
-      for (const lastCommit of [undefined, { id: "bad-head" }]) {
-        const rejected = await app.inject({ ...request, payload: { ...payload, merge_request: { ...payload.merge_request!, last_commit: lastCommit } } });
-        expect(rejected.statusCode).toBe(422);
-        expect(rejected.json()).toEqual({ status: "review_skipped", reason: "native_review_head_unavailable" });
+        for (const lastCommit of [undefined, { id: "bad-head" }]) {
+          const rejected = await app.inject({ ...request, payload: { ...payload, merge_request: { ...payload.merge_request!, last_commit: lastCommit } } });
+          expect(rejected.statusCode).toBe(422);
+          expect(rejected.json()).toEqual({ status: "review_skipped", reason: "native_review_head_unavailable" });
+        }
       }
       expect(queue.enqueue).toHaveBeenCalledTimes(1);
 
@@ -167,6 +181,21 @@ describe("authenticated native slash review", () => {
       expect(await store.getMergeRequestLifecycle(project.id, 45)).toMatchObject({ generation: 1, headSha, status: "OPEN" });
       expect(stageInput).toHaveBeenCalledWith(body.taskId, expect.any(String), body.taskId,
         expect.objectContaining({ targetSha: headSha, baseSha }));
+      expect((await store.getProjectSettings(project.id)).projectPrompt).toBe(projectPrompt);
+      expect(saved?.promptComposition?.promptHash).toBe(createHash("sha256").update(staged!.prompt).digest("hex"));
+      const blocks = await store.getPromptBlocks(body.taskId);
+      const logs = await store.getLogs(body.taskId);
+      expect(logs.some(log => log.message.includes("已跳过该项目指令"))).toBe(sensitive);
+      if (sensitive) {
+        expect(staged?.prompt).toContain("Project instructions omitted for credential safety");
+        expect(blocks.some(block => block.blockId === "project-prompt")).toBe(false);
+        const projection = JSON.stringify({ staged, blocks, logs });
+        expect(projection).not.toContain(token);
+        expect(projection).not.toContain("example-private-pass");
+      } else {
+        expect(staged?.prompt).toContain(projectPrompt);
+        expect(blocks.some(block => block.blockId === "project-prompt" && block.content.includes(projectPrompt))).toBe(true);
+      }
       expect(start).toHaveBeenCalledTimes(1);
       expect(start).toHaveBeenCalledWith(expect.objectContaining({ targetSha: headSha, taskId: body.taskId }), expect.any(AbortSignal), expect.any(Function));
       expect(getMergeRequest).toHaveBeenCalledWith(project.id, 45, expect.any(AbortSignal));

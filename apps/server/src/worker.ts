@@ -1279,17 +1279,28 @@ export class Worker {
       const updated = task.trigger === "MR_UPDATED_REVIEW";
       const incrementalReview = updated ? await this.incrementalReviewFor(task, runOwner, signal, true) : undefined;
       const reviewAutoResolve = updated ? await this.reviewAutoResolveFor(task, runOwner) : undefined;
-      const { prompt, composition, blockTexts } = buildPromptWithComposition(task, resolved?.snapshots ?? [], prepared.gitLabContextSnapshot, contextReuse, undefined, [], {
+      // Project instructions are free-form. A recognized token may sit beside
+      // unrecognized passwords, so never forward the partially masked block.
+      const omitProjectInstructions = Boolean(projectPrompt &&
+        (isAutomaticMergeRequestReviewTask(task) || task.trigger === "SLASH_REVIEW") &&
+        state.persistRedactor.redact(projectPrompt) !== projectPrompt);
+      const warnings = omitProjectInstructions
+        ? ["Project instructions omitted for credential safety. Report any checks requiring unavailable credentials as unverified."]
+        : [];
+      const { prompt, composition, blockTexts } = buildPromptWithComposition(task, resolved?.snapshots ?? [], prepared.gitLabContextSnapshot, contextReuse, undefined, warnings, {
         incrementalReview, reviewAutoResolve, projectInputPath: prepared.projectInputPath,
         playwrightBrowser: substrateReview?.usesPlaywright?.(task) ?? false,
         playwrightPreviewOrigin: substrateReview?.previewOriginFor?.(task),
-        projectPrompt, modulePrompts: this.modulePrompts(), roleText: this.roleTexts.get(task.id), projectProfile: profile?.text,
+        projectPrompt: omitProjectInstructions ? undefined : projectPrompt, modulePrompts: this.modulePrompts(), roleText: this.roleTexts.get(task.id), projectProfile: profile?.text,
         upstreamImpact: contributions.find(item => item.slot === "upstreamImpact")?.text,
         upstreamNotice: contributions.find(item => item.slot === "upstreamNotice")?.text,
         roleSkillText: this.roleSkillTexts.get(task.id),
         nativeApprovedPlanMarkdown: approved?.markdown, nativeDirectWrite: directWrite,
       });
       if (state.persistRedactor.redact(prompt) !== prompt) throw new Error("Substrate review prompt contains credentials");
+      if (omitProjectInstructions) {
+        await this.store.addLog(task.id, "system", "项目全局 Prompt 检测到凭据，本次评审已跳过该项目指令。需要这些凭据的检查仍待验证。");
+      }
       await this.persistPromptComposition(task.id, composition, blockTexts, state.persistRedactor);
       return prompt;
     }, async () => {
