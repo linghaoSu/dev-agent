@@ -837,7 +837,7 @@ export class Worker {
         return undefined;
       }
     }
-    if (task.status === "PENDING" && !dockerQuestion) {
+    if (task.status === "PENDING") {
       // H4: a registered agent task handler's precheck (PENDING only; the review view's stand-down since M8d-3).
       if (agentHandler && !(await applyTaskPrecheck(agentHandler, task, { store: this.store, ports: this.preparation.taskHandlers!.ports }))) {
         return undefined;
