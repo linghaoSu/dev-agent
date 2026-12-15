@@ -4,8 +4,9 @@ import { createReadStream, openAsBlob } from "node:fs";
 import { appendFile, mkdir, mkdtemp, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PassThrough, Readable } from "node:stream";
-import { streamLargeReviewCheckoutPack } from "../apps/server/src/runtime/substrate/review-checkout-pack.ts";
+import Fastify from "fastify";
+import type { Task } from "@ci-agent/shared";
+import { registerReviewCheckoutIntake } from "../apps/server/src/runtime/substrate/review-checkout-intake.ts";
 import { promisify } from "node:util";
 import { expect, it, vi } from "vitest";
 // @ts-expect-error Native checkout is a plain ESM container entry point.
@@ -17,6 +18,8 @@ it("accepts a 72 MiB stream only with an explicit large budget and matching dige
   const root = await mkdtemp(join(tmpdir(), "receive-large-"));
   const git = async (...args: string[]) => (await exec("git", ["-c", "user.name=Fixture", "-c",
     "user.email=fixture@example.test", ...args], { cwd: root })).stdout.trim();
+  const app = Fastify();
+  const realFetch = globalThis.fetch;
   const fetch = vi.spyOn(globalThis, "fetch");
   vi.stubEnv("CI_AGENT_REVIEW_ORIGIN", "https://fixture.example");
   try {
@@ -68,26 +71,39 @@ it("accepts a 72 MiB stream only with an explicit large budget and matching dige
     const task = { id: input.runId, project, agent: "codex", trigger: "MR_UPDATED_REVIEW", status: "RUNNING",
       mergeRequest: { iid: 9, sourceBranch: "feature", targetBranch: "main" }, headSha: targetSha,
       payload: { runnerSubstrateReview: true } } as const;
-    const binding = { project, taskId: task.id, runId: task.id, mergeRequestIid: 9, sourceProjectId: 35,
-      targetProjectId: 35, headSha: targetSha, baseSha };
-    const transfer = new PassThrough({ highWaterMark: 64 * 1024 });
-    const current = vi.fn(async () => true);
-    let sent: Promise<void> | undefined;
-    fetch.mockImplementationOnce(() => new Promise<Response>((resolve, reject) => {
-      sent = streamLargeReviewCheckoutPack(task, binding, { async prepareVerifiedViewEvidence() {
+    const current = vi.fn(async () => ({ id: project.id, path_with_namespace: project.pathWithNamespace }));
+    registerReviewCheckoutIntake(app, {
+      gitlabOrigin: "https://git.example.test",
+      projects: [{ ...project, allowUpdatedReview: true, largeReviewScratch: scratch, templateVersion: () => "large" }],
+      tasks: { getTask: async () => ({ ...task, runOwner: "worker" } as Task) },
+      receipts: { checkoutLease: async () => ({
+        projectId: project.id, projectPath: project.pathWithNamespace, mergeRequestIid: 9, generation: 1,
+        runOwner: "worker", targetBranch: "main", headSha: targetSha, baseSha, templateVersion: "large",
+        credentialId: "fixture", managerKey: "fixture", repositoryUrl: "https://git.example.test/fixture/tools.git",
+      }) },
+      gitlab: { getProject: current, getMergeRequest: async () => ({
+        iid: 9, project_id: 35, target_project_id: 35, source_project_id: 35, source_branch: "feature", target_branch: "main",
+        state: "opened", diff_refs: { head_sha: targetSha, base_sha: baseSha },
+      }) },
+      verify: async () => ({ atespace: "fixture", name: "checkout", uid: "actor" }),
+      workspace: { async prepareVerifiedViewEvidence() {
         const workspacePath = join(scratch, "active", "bare");
         await git("clone", "--bare", "--no-local", root, workspacePath);
         return { workspacePath, release: () => rm(workspacePath, { recursive: true, force: true }) };
-      } }, signal, scratch, current, meta => {
-        resolve(new Response(Readable.toWeb(transfer, { strategy: { highWaterMark: 1 } }) as ReadableStream<Uint8Array>, { headers: {
-          "content-type": "application/octet-stream", "content-length": String(meta.size), "x-checkout-sha256": meta.sha256,
-        } }));
-        return transfer;
-      });
-      void sent.catch(reject);
-    }));
+      } },
+    });
+    const origin = await app.listen({ host: "127.0.0.1", port: 0 });
+    const endpoint = "/internal/substrate/runs/example/checkout.pack";
+    const denied = await realFetch(origin + endpoint, { headers: { authorization: "Bearer fixture" } });
+    expect(denied.status).toBe(404);
+    expect(current).not.toHaveBeenCalled();
+    fetch.mockImplementationOnce(async (url, options) => {
+      expect(url).toBe("https://fixture.example" + endpoint);
+      const response = await realFetch(origin + endpoint, options);
+      expect(Number(response.headers.get("content-length"))).toBeGreaterThan(64 * 1024 ** 2);
+      return response;
+    });
     await importLargeReviewPack(input, cwd, signal);
-    await sent;
     expect(current).toHaveBeenCalledTimes(2);
     expect(await readdir(scratch)).toEqual([]);
     await exec("git", ["checkout", "--detach", targetSha], { cwd });
@@ -100,6 +116,7 @@ it("accepts a 72 MiB stream only with an explicit large budget and matching dige
     expect(fetch).toHaveBeenCalledTimes(4);
   } finally {
     fetch.mockRestore();
+    await app.close();
     vi.unstubAllEnvs();
     await rm(root, { recursive: true, force: true });
   }

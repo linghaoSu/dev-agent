@@ -80,7 +80,7 @@ async function receive(input, cwd, signal, budget) {
   let response;
   for (let attempt = 0; attempt < 30; attempt++) {
     response = await fetch(url, { signal, redirect: "error",
-      headers: { authorization: "Bearer substrate-egress-placeholder" } });
+      headers: { authorization: "Bearer substrate-egress-placeholder", ...(budget === large && { "x-checkout-budget": "large" }) } });
     if (response.status === 200) break;
     await response.body?.cancel();
     if (sessionOrigin !== undefined) {
