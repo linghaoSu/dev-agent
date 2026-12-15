@@ -2300,7 +2300,7 @@ describePrisma("private review view questions", () => {
     expect(await native.read(followActor)).toBeUndefined();
     await db.$executeRawUnsafe('UPDATE "ReviewViewQuestion" SET "startSha" = $1 WHERE id = $2', startSha, first.questionId);
     await db.$executeRawUnsafe(`UPDATE "Task" SET status = 'CANCELLED' WHERE id = $1`, taskId);
-    await db.$executeRawUnsafe('UPDATE "ReviewViewQuestion" SET status = $1 WHERE id = $2', "CANCELLED", first.questionId);
+    await db.$executeRawUnsafe('UPDATE "ReviewViewQuestion" SET status = $1, answer = NULL WHERE id = $2', "CANCELLED", first.questionId);
     expect((await native.read(followActor))?.history).toBe(JSON.stringify([{ question, answer: null }]));
     await db.$executeRawUnsafe('UPDATE "ReviewViewQuestion" SET "expiresAt" = CURRENT_TIMESTAMP WHERE id = $1', first.questionId);
     expect(await native.read(followActor)).toBeUndefined();
