@@ -392,14 +392,15 @@ export class WorkspaceProvider {
   }
 
   /** The server verifies model explanations against the fixed newer view head in a private bare repository. */
-  async prepareVerifiedViewEvidence(project: ProjectRef, headSha: string, signal: AbortSignal, extraShas: readonly string[] = []) {
+  async prepareVerifiedViewEvidence(project: ProjectRef, headSha: string, signal: AbortSignal, extraShas: readonly string[] = [],
+    scratchRoot = tmpdir()) {
     const origin = repoUrl(this.config.gitlabUrl, project.pathWithNamespace);
     const url = URL.parse(origin);
     const validSha = /^[a-f0-9]{40}$/;
     if (!validSha.test(headSha) || extraShas.some(sha => !validSha.test(sha)) || url?.protocol !== "https:" || url.username || url.password || url.search || url.hash) {
       throw new Error("Native view evidence requires a fixed SHA and HTTPS GitLab project");
     }
-    const workspacePath = await mkdtemp(path.join(tmpdir(), "ci-native-view-evidence-"));
+    const workspacePath = await mkdtemp(path.join(scratchRoot, "ci-native-view-evidence-"));
     const release = () => rm(workspacePath, { recursive: true, force: true });
     const local = { ...this.preparationGitAuth(), isolateConfig: true, hardenPreparation: true };
     const network = { ...this.preparationGitAuth(true), isolateConfig: true, hardenPreparation: true };
