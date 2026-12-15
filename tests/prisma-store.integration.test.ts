@@ -2443,6 +2443,14 @@ describePrisma("private review view questions", () => {
     expect(await events()).toMatchObject([{ taskId: ordinary.id, totalTokens: 50 }]);
   });
 
+  it.skipIf(!process.env.WEBTTY_TEST_CHROMIUM || !process.env.CODEX_CONTROLLED_BRIDGE_TEST_EXECUTABLE)(
+    "drives browser image and live steering through the signed private Actor", async () => {
+      const db = await freshPrismaClient();
+      const { exercisePrivateQuestion } = await import("./helpers/private-question-assembly.ts");
+      await exercisePrivateQuestion(db as unknown as Parameters<typeof composePrivateReviewQuestions>[0]["db"],
+        new PrismaTaskStore(db), new PrismaActorRunStore(db), "browser");
+    }, 50_000);
+
   it.each(["oauth", "steer", "apikey", "revoked", "disabled"] as const)("runs the assembled private %s question through signed actor callbacks", async mode => {
     const db = await freshPrismaClient();
     const { exercisePrivateQuestion } = await import("./helpers/private-question-assembly.ts");
