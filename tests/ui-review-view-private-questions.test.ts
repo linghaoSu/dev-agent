@@ -111,7 +111,7 @@ describe("review view private question contract", () => {
     const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ ok: true, questions: [] })));
     vi.stubGlobal("fetch", fetch);
     const controller = new AbortController();
-    await expect(listPrivateQuestions("view", controller.signal)).resolves.toEqual({ questions: [] });
+    await expect(listPrivateQuestions("view", controller.signal)).resolves.toEqual({ questions: [], canAskReview: false });
     expect(fetch).toHaveBeenCalledWith("/api/review-views/view/questions", {
       credentials: "same-origin", cache: "no-store", signal: controller.signal,
     });

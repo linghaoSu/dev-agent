@@ -70,7 +70,8 @@ function path(viewId: string): string {
 export async function listPrivateQuestions(viewId: string, signal?: AbortSignal) {
   const response = await fetch(path(viewId), { credentials: "same-origin", cache: "no-store", signal });
   if (!response.ok) throw new ApiError(response.status, "无法读取私有提问");
-  return await response.json() as { questions: ReviewQuestion[]; canAskReview?: boolean };
+  const { questions, canAskReview } = await response.json() as { questions: ReviewQuestion[]; canAskReview?: boolean };
+  return { questions, canAskReview: canAskReview === true };
 }
 
 export async function cancelPrivateQuestion(viewId: string, questionId: string): Promise<void> {
