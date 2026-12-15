@@ -6,11 +6,12 @@ import { questionAnchorLabel, listPrivateQuestions, postPrivateQuestion, questio
 
 const labels = { PENDING: "等待处理", RUNNING: "正在回答", COMPLETED: "已回答", FAILED: "提问失败", CANCELLED: "已取消" };
 
-export function PrivateReviewQuestions({ viewId, revision, open, selection, files, onOpen, onClose }: {
+export function PrivateReviewQuestions({ viewId, revision, open, items, onRemove, files, onOpen, onClose }: {
   viewId: string;
   revision: QuestionRevision | null;
   open: boolean;
-  selection: QuestionSelection | null;
+  items: QuestionSelection[];
+  onRemove: (index: number) => void;
   files: ReadonlyMap<string, DiffFile>;
   onOpen: () => void;
   onClose: () => void;
@@ -19,7 +20,7 @@ export function PrivateReviewQuestions({ viewId, revision, open, selection, file
   const launcher = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDialogElement>(null);
   const opened = useRef(false);
-  const [draft, setDraft] = useState<{ selectionKey: string; text: string } | null>(null);
+  const [text, setText] = useState("");
   const [questions, setQuestions] = useState<Awaited<ReturnType<typeof listPrivateQuestions>>>([]);
   const [loadError, setLoadError] = useState<"retrying" | "stopped" | null>(null);
   const [error, setError] = useState("");
@@ -27,8 +28,15 @@ export function PrivateReviewQuestions({ viewId, revision, open, selection, file
   const [busy, setBusy] = useState(false);
   const [submitted, setSubmitted] = useState<string | null>(null);
   const attempt = useRef<QuestionAttempt | null>(null);
-  const selectionKey = JSON.stringify(selection);
-  const text = draft?.selectionKey === selectionKey ? draft.text : "";
+  const selection = items[0] ?? null;
+  const selectionKey = JSON.stringify(items);
+  const references = items.map(item => {
+    const side = item.anchor.side === "old" ? "旧" : "新";
+    const columns = item.start ? " 第" + item.start + "列至末行第" + item.end + "列" : "";
+    return item.label + " " + side + columns + "\n" + item.excerpt;
+  });
+  const question = text.trim() + "\n\n引用代码（仅供分析）\n" + references.join("\n\n");
+  const tooLong = question.length > 4000;
   useEffect(() => {
     attempt.current = null;
     setError("");
@@ -72,13 +80,12 @@ export function PrivateReviewQuestions({ viewId, revision, open, selection, file
     } else if (opened.current) {
       launcher.current?.focus({ preventScroll: true });
     }
-  }, [open, selectionKey]);
+  }, [open]);
 
   const unavailable = selection !== null &&
     (!sameQuestionRevision(selection, revision) || sameQuestionRevision(selection, staleRevision));
   const send = async () => {
-    if (!selection || unavailable || busy || !text.trim()) return;
-    const question = text.trim();
+    if (!selection || unavailable || busy || tooLong || !text.trim()) return;
     const key = JSON.stringify([selectionKey, question]);
     setBusy(true);
     setError("");
@@ -87,7 +94,7 @@ export function PrivateReviewQuestions({ viewId, revision, open, selection, file
       const { id } = attempt.current;
       setSubmitted(await postPrivateQuestion(viewId, selection, question, id));
       if (attempt.current?.id === id) {
-        setDraft(null);
+        setText("");
         attempt.current = null;
       }
     } catch (failure) {
@@ -101,7 +108,7 @@ export function PrivateReviewQuestions({ viewId, revision, open, selection, file
   if (!open) return (
     <button className="rv-btn rv-primary rv-chat-launcher" aria-haspopup="dialog" data-left={left}
       type="button" ref={launcher} onClick={onOpen}>
-      <Icon name="lock" />询问 Agent
+      <Icon name="lock" />询问 Agent{items.length > 0 && <span aria-live="polite">{items.length}</span>}
     </button>
   );
 
@@ -148,7 +155,12 @@ export function PrivateReviewQuestions({ viewId, revision, open, selection, file
         </div>
           {selection && <form className="rv-composer" onSubmit={event => { event.preventDefault(); void send(); }}>
             <div className="rv-composer-anchor">
-              <code className="rv-mono">{selection.label}</code>
+              {items.map((item, i) => <div className="rv-chat-ref" key={JSON.stringify(item)}>
+                <details><summary>{item.label} · {item.anchor.side === "old" ? "旧" : "新"}</summary>
+                  <pre>{references[i]}</pre></details>
+                <button type="button" className="rv-icon-btn" disabled={busy} onClick={() => onRemove(i)}
+                  aria-label={"移除 " + item.label}>×</button>
+              </div>)}
               <code className="rv-question-sha">HEAD {selection.headSha}</code>
             </div>
             {unavailable && <p role="status">此审查版本已不可提问。草稿保留在这里。</p>}
@@ -160,14 +172,15 @@ export function PrivateReviewQuestions({ viewId, revision, open, selection, file
                 }
               }} onChange={event => {
                 attempt.current = null;
-                setDraft({ selectionKey, text: event.target.value });
+                setText(event.target.value);
               }} placeholder="针对所选代码行提问…" readOnly={busy} rows={2} value={text} />
             </div>
+            {tooLong && <p role="status">问题与引用共 {question.length} 字，最多 4000 字。请缩短问题或移除部分引用。</p>}
             {error && <p className="rv-composer-error" role="alert">{error}</p>}
             <div className="rv-composer-footer">
               <div className="rv-composer-buttons">
                 <span>仅自己可见 · 每次独立提问</span>
-                <button className="rv-btn rv-primary" disabled={unavailable || busy || !text.trim()} type="submit">发送</button>
+                <button className="rv-btn rv-primary" disabled={unavailable || busy || tooLong || !text.trim()} type="submit">发送</button>
               </div>
             </div>
           </form>}

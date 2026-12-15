@@ -582,7 +582,7 @@ function RowExtras({
     <tr className="rv-thread-row">
       <td className="rv-thread-cell" colSpan={colSpan}>
         {/* §13.8: the composer sits right under the selected lines, before any existing thread there. */}
-        {question && questionTarget && <button aria-haspopup="dialog" className="rv-btn rv-question-trigger" onClick={() => question.open(questionTarget)} type="button">
+        {question && questionTarget && <button className="rv-btn rv-question-trigger" onClick={() => question.open(questionTarget)} type="button">
           <Icon name="lock" />添加到对话
         </button>}
         {comments && commentTarget ? (
@@ -715,7 +715,9 @@ function DiffTable({ file, hunk, variant, raw: forcedRaw }: { file: DiffFile; hu
     return (
       <>
         {isChange(row) ? <MoveMarker hunk={hunk} line={row.line} /> : null}
-        <code>{runsOf(row, side)}</code>
+        <code data-question-file={env.askQuestion ? file.fileId : undefined}
+          data-side={row.kind === "del" ? "old" : side}
+          data-number={row.kind === "del" || side === "old" ? row.oldLine : row.newLine}>{runsOf(row, side)}</code>
       </>
     );
   };

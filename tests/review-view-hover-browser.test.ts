@@ -84,7 +84,7 @@ if (location.pathname === "/reviews/signed-out") {
   await render("private-selection", 14);
   const questionDialog = 'dialog[aria-label="私有提问"][open]';
   const openQuestions = () => [...document.querySelectorAll(".rv-main-inner .rv-chat-launcher")]
-    .find(button => button.textContent === "询问 Agent");
+    .find(button => button.textContent.startsWith("询问 Agent"));
   await wait(openQuestions, "private questions button missing");
   const diffWidth = document.querySelector(".rv-main-inner").clientWidth;
   openQuestions().click();
@@ -107,10 +107,27 @@ if (location.pathname === "/reviews/signed-out") {
   last.dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true }));
   await wait(() => last.closest("tr")?.nextElementSibling?.contains(ask() ?? null), "selection did not extend to the second old line");
   ask().click();
+  await wait(() => openQuestions()?.textContent.endsWith("1"), "adding a line must leave chat folded");
+  const code = document.querySelector('code[data-question-file="question-file"][data-side="new"]');
+  code.scrollIntoView({ block: "center" });
+  const walker = document.createTreeWalker(code, NodeFilter.SHOW_TEXT);
+  const from = walker.nextNode();
+  let to = from;
+  while (walker.nextNode()) to = walker.currentNode;
+  const selection = getSelection();
+  selection.setBaseAndExtent(to, to.length, from, 1);
+  await wait(() => document.querySelector(".rv-chat-add"), "floating add missing");
+  document.querySelector(".rv-chat-add").click();
+  await wait(() => openQuestions()?.textContent.endsWith("2"), "reverse selection was not added");
+  if (selection.isCollapsed || document.querySelector(questionDialog)) throw new Error("lost selection or expanded chat");
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", altKey: true }));
+  openQuestions().click();
   await wait(() => document.querySelector(questionDialog + " .rv-composer-anchor"), "private question form did not open");
   const dialog = document.querySelector(questionDialog);
   const editor = dialog.querySelector('textarea[aria-label="问题"]');
   const submit = dialog.querySelector('button[type="submit"]');
+  if (dialog.querySelectorAll(".rv-chat-ref").length !== 2 ||
+      !dialog.querySelector(".rv-chat-ref:last-of-type pre")?.textContent.includes("ew line")) throw new Error("lost excerpt or added duplicate");
   const oldPathVisible = dialog.querySelector(".rv-composer-anchor").textContent.includes("src/review-before.ts");
   const draft = text => {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(editor, text);
@@ -160,6 +177,8 @@ if (location.pathname === "/reviews/signed-out") {
   const distinctThemes = surfaces.size;
   draft("Keep this draft");
   await wait(() => !submit.disabled, "second private question composer did not enable");
+  dialog.querySelector(".rv-chat-ref button").click();
+  await wait(() => dialog.querySelectorAll(".rv-chat-ref").length === 1 && editor.value === "Keep this draft", "removing a reference lost draft");
   submit.click();
   await wait(() => dialog.textContent.includes("此审查版本已不可提问"), "stale notice not displayed");
   const staleDraftRetained = editor.value === "Keep this draft" && submit.disabled;
@@ -355,7 +374,7 @@ it.skipIf(!chrome)("renders hover, private questions, regeneration and fixed-ver
     expect(submitted[0]).toEqual({
       fileId: "question-file", anchor: { hunkId: "question-hunk", side: "old", line: 12, endLine: 13 },
       headSha: selectionView.diff.headSha, baseSha: selectionView.diff.baseSha, startSha: selectionView.diff.startSha,
-      viewTaskId: "pinned-view-task", question: "Why did these two lines change?", requestId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+      viewTaskId: "pinned-view-task", question: expect.stringMatching(/^Why did these two lines change[?][\s\S]*old first\nold second[\s\S]*src\/review-after[.]ts:12[\s\S]*ew line$/), requestId: expect.stringMatching(/^[0-9a-f-]{36}$/),
     });
   } finally {
     clearTimeout(timer);

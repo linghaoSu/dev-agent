@@ -13,6 +13,9 @@ export interface QuestionSelection extends QuestionRevision {
   fileId: string;
   anchor: ReviewViewCommentAnchor;
   label: string;
+  excerpt?: string;
+  start?: number;
+  end?: number;
 }
 
 export interface QuestionAttempt {
@@ -66,12 +69,12 @@ export async function listPrivateQuestions(viewId: string, signal?: AbortSignal)
 }
 
 export async function postPrivateQuestion(viewId: string, selection: QuestionSelection, question: string, requestId: string): Promise<string> {
-  const { label: _label, ...anchor } = selection;
+  const { fileId, anchor, headSha, baseSha, startSha, viewTaskId } = selection;
   const response = await fetch(path(viewId), {
     method: "POST",
     credentials: "same-origin",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ ...anchor, question, requestId }),
+    body: JSON.stringify({ fileId, anchor, headSha, baseSha, startSha, viewTaskId, question, requestId }),
   });
   if (!response.ok) {
     const body = await response.json().catch(() => null) as { error?: string } | null;

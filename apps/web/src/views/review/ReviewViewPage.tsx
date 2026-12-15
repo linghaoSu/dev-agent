@@ -28,6 +28,8 @@ import { EvidenceCodeDialog, EvidenceHoverLayer } from "./EvidenceCode.tsx";
 import { evidenceGroup, groupIdsAround, isSourceEvidence } from "./evidence-source.ts";
 import { applyComparisonViewed, withoutHunks, comparisonFileSearch, comparisonHoverSummary, comparisonOf, comparisonSearch, comparisonViewed, partlySeen, unmappedHunks, type Comparison } from "./comparison.ts";
 import { DiffProvider, DiffToolbar, FilesDiff, GuideDiff, UnitDiff, type DiffEnv } from "./DiffSection.tsx";
+import { anchorRows } from "./comments.ts";
+import { NativeQuestionSelection } from "./NativeQuestionSelection.tsx";
 import { PrivateReviewQuestions } from "./PrivateReviewQuestions.tsx";
 import { questionRevision, type QuestionSelection } from "./private-questions.ts";
 import { fileFetcher, useComments, useHoverFiles, useLazyLines, type CommentActions, type CommentsState } from "./hooks.ts";
@@ -858,14 +860,23 @@ function ReviewWorkspace({
   const previousCard = (compact: boolean) =>
     previous ? <PreviousSuggestions compact={compact} comparison={previous} evidenceById={evidenceOf} onOpenEvidence={openEvidence} versions={versions} /> : null;
 
-  const questionVersion = comparison ? null : questionRevision(data);
+  const questionVersion = useMemo(() => comparison ? null : questionRevision(data), [comparison, data]);
+  const questionFiles = useMemo(() => new Map(fullDiff.files.map(file => [file.fileId, file])), [fullDiff.files]);
   const lines = useLineComposer(index, omitted, lazy, !comparison && comments.controls.comment.enabled);
   const { composer, composerTarget, dragging } = lines;
   const questionScope = JSON.stringify([data.currentUser?.username, view.id, view.headSha, view.viewTaskId, fullDiff.baseSha, fullDiff.startSha]);
-  const [questionDialog, setQuestionDialog] = useState<{ scope: string; open: boolean; selection: QuestionSelection | null } | null>(null);
+  const [questionDialog, setQuestionDialog] = useState<{ scope: string; open: boolean; items: QuestionSelection[] } | null>(null);
   const privateDialog = questionDialog?.scope === questionScope ? questionDialog : null;
-  const openQuestion = (selection: QuestionSelection | null) => setQuestionDialog({ scope: questionScope, open: true, selection });
-  const closeQuestion = () => setQuestionDialog((current) => current && { ...current, open: false });
+  const setQuestions = (items: QuestionSelection[], open = privateDialog?.open ?? false) =>
+    setQuestionDialog({ scope: questionScope, open, items });
+  const addQuestions = (items: QuestionSelection[]) => {
+    const updated = [...(privateDialog?.items ?? [])];
+    for (const item of items) {
+      if (!updated.some(old => old.fileId === item.fileId && old.start === item.start && old.end === item.end &&
+        JSON.stringify(old.anchor) === JSON.stringify(item.anchor))) updated.push(item);
+    }
+    setQuestions(updated);
+  };
 
   // ---- comment environment --------------------------------------------------------
   const fullCommentEnv = useCommentEnv(comments, commentActions, backend, view.id, data.mergeRequest.webUrl, view.agent, setToast);
@@ -969,7 +980,13 @@ function ReviewWorkspace({
     composerTarget,
     ...(questionVersion ? { askQuestion: {
       target: lines.questionTarget,
-      open: ({ fileId, anchor, label }) => openQuestion({ ...questionVersion, fileId, anchor, label }),
+      open: ({ fileId, anchor, label }) => {
+        const hunk = lines.linedHunk(anchor.hunkId);
+        const bounds = hunk && anchorRows(hunk, anchor);
+        if (!bounds || !hunk) return;
+        const excerpt = hunkLines(hunk).slice(bounds[0], bounds[1]+1).map(line => line.text).join("\n");
+        addQuestions([{ ...questionVersion, fileId, anchor, label, excerpt }]);
+      },
     } } : {}),
     setComposerText: lines.setComposerText,
     closeComposer: lines.closeComposer,
@@ -1263,11 +1280,13 @@ function ReviewWorkspace({
           <ViewBanners data={data} filesOnly={progressRoute ? null : (filesOnly?.state ?? null)} />
           <div className="rv-main-inner">
             {(questionVersion || privateDialog) && <>
+              {questionVersion && <NativeQuestionSelection key={"selection-" + questionScope}
+                files={questionFiles} revision={questionVersion} add={addQuestions} />}
               <PrivateReviewQuestions
                 key={questionScope} viewId={view.id} revision={questionVersion} open={privateDialog?.open ?? false}
-                selection={privateDialog?.selection ?? null}
-                files={new Map(fullDiff.files.map((file) => [file.fileId, file]))}
-                onOpen={() => openQuestion(privateDialog?.selection ?? null)} onClose={closeQuestion}
+                items={privateDialog?.items ?? []} onRemove={index => setQuestions((privateDialog?.items ?? []).filter((_, i) => i !== index))}
+                files={questionFiles}
+                onOpen={() => setQuestions(privateDialog?.items ?? [], true)} onClose={() => setQuestions(privateDialog?.items ?? [], false)}
               />
             </>}
             {home && !fullscreen ? (
