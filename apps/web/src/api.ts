@@ -178,7 +178,8 @@ export interface TaskDetail {
     expiresAt: string;
     gitlabUsername?: string;
   };
-  sessionTerminalOpen?: true;
+  /** false: native task without controls. Omitted: existing Runner flow. */
+  sessionTerminalOpen?: boolean;
   /** Same-owner Session with a confirmed remote size. This is a negotiation hint. */
   sessionTerminalResize?: true;
   auditEvents: AuditEvent[];
