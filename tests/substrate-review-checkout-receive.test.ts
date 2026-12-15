@@ -19,8 +19,12 @@ it("checks split pack headers, object reachability and expanded paths before che
     await git("init", "--template=", "--object-format=sha1");
     await git("commit", "--allow-empty", "-m", "base");
     const baseSha = await git("rev-parse", "HEAD");
-    const pack = async () => (await exec("git", ["pack-objects", "--stdout", "--all"],
-      { cwd: root, encoding: "buffer" })).stdout;
+    const pack = async () => {
+      const process = exec("git", ["pack-objects", "--stdout", "--all"], { cwd: root, encoding: "buffer" });
+      // --all also reads any additional revisions through stdin.
+      process.child.stdin?.end();
+      return (await process).stdout;
+    };
     let seq = 0;
     const receive = async (data: Buffer, targetSha: string) => {
       const cwd = join(root, String(++seq));
