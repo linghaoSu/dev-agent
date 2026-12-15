@@ -38,6 +38,15 @@ describe("console task sessions", () => {
     expect(render(task(), nativeDetail(task({ id: "another" })))).not.toContain(">开启会话<");
   });
 
+  it("does not suggest attaching another Runner to an unavailable native review", () => {
+    for (const active of [undefined, { ...session, status: "CLOSED" as const }]) {
+      const html = render(task(), { ...detail(task(), active), sessionTerminalOpen: false });
+      expect(html).toContain("当前无法");
+      expect(html).not.toContain("/session open");
+    }
+    expect(render(task(), detail(task({ id: "previous" })))).not.toContain("/session open");
+  });
+
   it("keeps Docker opening and reopening on the existing slash-command flow", () => {
     const docker = task({ runnerExecution: undefined });
     const runningDocker = task({ status: "RUNNING", runnerExecution: undefined });
