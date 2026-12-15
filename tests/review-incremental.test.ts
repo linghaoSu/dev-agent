@@ -269,6 +269,8 @@ describe("§19.6.2 incremental re-review", () => {
     expect(statement).toContain("- a.ts: lines 5");
     expect(statement).toContain("- c.ts (c.ts#use calls a.ts#v5)");
     expect(statement).toContain("- [high] v5 越界 (a.ts:5 at");
+    expect(statement).toContain("Apply the same MR discussion history rules");
+    expect(statement).not.toContain("report again, with the same title");
   });
 
   it("builds only missing indexes after Git validation and keeps another builder's published result", async () => {

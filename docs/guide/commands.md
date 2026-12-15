@@ -76,6 +76,8 @@ To clear it once and stop inheriting from then on: `/clear-context` (everything)
 
 ### `/review`
 
+To decline a finding, reply directly in its discussion and explain why. Automatic reviews and `/review` use the available discussion history to avoid repeating the same risk after a line moves or a title changes. Marking a discussion resolved alone does not mean you rejected the finding. A regression, new evidence that changes the risk, or a separate problem on the same line can still be reported.
+
 For projects and agents explicitly configured for native Substrate review, a new assignment or review command requires a verified MR commit. If the commit is missing or the execution context is unsupported, the task fails before starting a Docker workspace.
 
 When the selected agent is Codex, `/review --agent codex` uses the same commit verification as `/review`. The same applies to `/review --agent claude` when Claude is selected and enabled for native review. Choosing an agent alone does not override the model or credential.

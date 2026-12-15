@@ -778,7 +778,28 @@ describe("buildPrompt", () => {
     expect(prompt).toContain("这个问题先不修复");
     expect(prompt).toContain("Do not submit a new comment for the same finding");
     expect(prompt).toContain("wontfix");
-    expect(prompt).toContain("Treat resolved discussions as maintainer decisions");
+  });
+
+  it.each([
+    [createReviewTask("MR_UPDATED_REVIEW"), false],
+    [createReviewTask("SLASH_REVIEW"), true],
+  ] as const)("applies explicit rejection to the same risk only, resolved=%s %s", (task, resolved) => {
+    const snapshot = createReviewMergeRequestSnapshot();
+    const thread = snapshot.discussions[0]!;
+    const prompt = buildPrompt(task, [], {
+      ...snapshot, trigger: task.trigger, taskId: task.id,
+      discussions: [{ ...thread, resolved, notes: [
+        thread.notes[0]!, { ...thread.notes[1]!, body: "过于低频了，不考虑" },
+      ] }],
+    });
+    expect(prompt).toContain("Discussion discussion-1 src/app.ts:12" + (resolved ? " [resolved]" : "\n"));
+    expect(prompt).toContain("#10 @labmate] 这里需要补充空值判断。");
+    expect(prompt).toContain("#11 @maintainer] 过于低频了，不考虑");
+    expect(prompt).toContain("Match the root cause, trigger and impact");
+    expect(prompt).toContain("even on an open thread");
+    expect(prompt).toContain("Do not infer rejection from [resolved] alone");
+    expect(prompt).toContain("Report distinct risks independently");
+    expect(prompt).toContain("new evidence materially changes the risk");
   });
 
   it("builds an MR auto-fix prompt with MR URL, comments, pipeline context, and skill guidance", () => {
