@@ -12,6 +12,13 @@ import { createEnforceServerApp } from "../tests/helpers/enforce-app.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import { plannotatorChannel } from "../apps/server/src/runtime/substrate/plannotator-channel.ts";
 
+let phase = "setup";
+const mark = (next: string) => { phase = next; console.log("plan proxy step", next); };
+setTimeout(() => {
+  console.error("Plan proxy deadline exceeded", phase, process.getActiveResourcesInfo());
+  process.exit(1);
+}, 100_000).unref();
+
 const [, , dir, ip, executablePath] = process.argv;
 assert.ok(dir && ip && isIPv4(ip) && executablePath);
 const key = await readFile(dir + "/key");
@@ -89,6 +96,7 @@ const app = await createEnforceServerApp({
   },
 });
 
+mark("browser");
 const browser = await chromium.launch({ executablePath, args: ["--disable-background-networking"] });
 try {
   await app.listen({ host: "127.0.0.1", port: 30742 });
@@ -110,12 +118,14 @@ try {
     }
     return route.continue();
   });
+  mark("pending archive");
   const root = origin + prefix + "/";
   const archive = await page.goto(root);
   assert.equal(archive.status(), 503);
   await page.getByRole("heading", { name: "CI Agent Plan Archive" }).waitFor();
   assert.equal(await page.locator('a[href="' + root + '"]').count(), 0);
   assert.equal(requests.size, 0);
+  mark("read plan");
   online = true;
   const api = path => page.waitForResponse(r => new URL(r.url()).pathname === prefix + "/api/" + path);
   const [read, html] = await Promise.all([api("plan"), page.goto(root)]);
@@ -136,7 +146,9 @@ try {
   const approve = page.locator('button[title="Approve — no changes requested"]:visible').first();
   // A fresh Chromium profile opens the pinned editor's look-and-feel tour.
   // Dismiss its actual first page without following the workspace teaser.
+  mark("tour");
   await page.getByRole("button", { name: "Got it", exact: true }).click();
+  mark("deny approval");
   await approve.click({ trial: true });
   const [rejected] = await Promise.all([api("approve"), approve.click()]);
   assert.equal(rejected.status(), 404);
@@ -147,6 +159,7 @@ try {
   assert.equal((await store.getIssuePlanArtifact(artifactId))?.approvalStatus, "PENDING");
 
   for (const [index, text] of selections.entries()) {
+    mark("comment " + index);
     const block = page.getByText(text, { exact: true }).first();
     await block.scrollIntoViewIfNeeded();
     const box = await block.evaluate(element => {
@@ -165,6 +178,7 @@ try {
     await editor.press("Control+Enter");
     await editor.waitFor({ state: "hidden" });
   }
+  mark("deny feedback");
   const send = page.locator('button[title="Send Feedback"]:visible').first();
   await send.click({ trial: true });
   const [failure] = await Promise.all([api("feedback"), send.click()]);
@@ -173,6 +187,7 @@ try {
   await send.click({ trial: true });
   assert.equal(await page.getByText("Feedback Sent", { exact: true }).count(), 0);
   assert.equal(enqueued.length, 0);
+  mark("accept feedback");
   level = 30;
   const [accepted] = await Promise.all([api("feedback"), send.click()]);
   assert.equal(accepted.status(), 200);
@@ -190,6 +205,7 @@ try {
   }
   assert.equal(active, false);
   assert.ok(requests.has("/ci-agent/plannotator/stop"));
+  mark("supersede");
   await store.supersedeIssuePlanArtifact(artifactId);
   assert.equal(await page.evaluate(async () => (await fetch("/api/approve", { method: "POST" }).catch(() => null))?.ok ?? false), false);
   await page.goto(root);
@@ -198,9 +214,15 @@ try {
   assert.equal(escaped.size, 0);
   console.log("Real editor through mTLS, pending archive, rejection, two annotations, revision and expiry passed", bytes);
 } finally {
+  mark("router cleanup");
   channel.close();
-  router.closeAllConnections();
+  const closing = once(router, "close");
   router.close();
+  router.closeAllConnections();
+  await closing;
+  mark("browser cleanup");
   await browser.close();
+  mark("server cleanup");
   await app.close();
+  mark("closed");
 }
