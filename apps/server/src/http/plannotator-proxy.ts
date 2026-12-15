@@ -289,10 +289,11 @@ export function shouldForwardResponseHeader(key: string): boolean {
   ].includes(key.toLowerCase());
 }
 
-export function injectPlannotatorProxyScript(html: string, artifactId: string): string {
+export function injectPlannotatorProxyScript(html: string, artifactId: string,
+  native?: { nonce: string; actorUid: string }): string {
   const prefix = `/web/plannotator/${escapeScriptString(artifactId)}`;
   const script = [
-    "<script>",
+    native ? `<script nonce="${escapeScriptString(native.nonce)}">` : "<script>",
     "(() => {",
     `  const prefix = "${prefix}";`,
     "  const rewrite = (value) => {",
@@ -305,6 +306,24 @@ export function injectPlannotatorProxyScript(html: string, artifactId: string): 
     "    return value;",
     "  };",
     "  const originalFetch = window.fetch.bind(window);",
+    ...(native ? [
+      "  window.fetch = async (input, init) => {",
+      // The native editor omits external collaboration. Keep the pinned
+      // client's fallback poll local while preserving its unsupported status.
+      "    if (input === '/api/external-annotations' && init === undefined) return new Response(null, { status: 404 });",
+      "    const original = input instanceof Request ? new URL(input.url) : new URL(input, location.href);",
+      "    const next = rewrite(original);",
+      "    if (next === original) return originalFetch(input, init);",
+      "    const request = input instanceof Request ? new Request(next, input) : new Request(next);",
+      "    const headers = new Headers(init?.headers ?? request.headers);",
+      `    headers.set("x-ci-agent-plan-actor", "${escapeScriptString(native.actorUid)}");`,
+      "    const result = await originalFetch(request, { ...init, headers });",
+      "    if ((init?.method ?? request.method) === 'POST' && next.pathname === prefix + '/api/approve' && !result.ok) {",
+      "      throw new Error('Approval was not accepted');",
+      "    }",
+      "    return result;",
+      "  };",
+    ] : [
     "  window.fetch = (input, init) => {",
     "    if (input instanceof Request) {",
     "      const nextUrl = rewrite(new URL(input.url));",
@@ -313,6 +332,7 @@ export function injectPlannotatorProxyScript(html: string, artifactId: string): 
     "    }",
     "    return originalFetch(rewrite(input), init);",
     "  };",
+    ]),
     "  if (window.EventSource) {",
     "    const OriginalEventSource = window.EventSource;",
     "    window.EventSource = function(url, config) { return new OriginalEventSource(rewrite(url), config); };",
