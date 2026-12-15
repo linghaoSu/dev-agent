@@ -220,7 +220,7 @@ export function incrementalReviewStatement(scope: IncrementalReviewScope): strin
     ...(affected.length > 0 ? ["Read these direct callers of what changed, and report where the change breaks them:", ...affected] : []),
     "Code outside these ranges was reviewed at the previous commit: do not report it again unless the changes above affect it.",
     ...(findings.length > 0
-      ? ["Findings of the previous review; report again, with the same title, every one that still holds on the current checkout:", ...findings]
+      ? ["Findings of the previous review for verification only. Apply the same MR discussion history rules before reporting any of them:", ...findings]
       : []),
   ].join("\n");
 }
