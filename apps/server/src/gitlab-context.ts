@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import { isRelevantMergeRequestAutoFixNote } from "@ci-agent/gitlab";
+import { isRelevantMergeRequestAutoFixNote, type GitLabMergeRequestNote } from "@ci-agent/gitlab";
 import { gitLabRetryErrorCategory, withGitLabRetry } from "./gitlab-retry.ts";
 import { integrationDescriptionLinePattern } from "./integration-params.ts";
 import { logWorkspaceGit, WORKSPACE_GIT_RETRY_DELAYS_MS } from "./workspace-git-retry.ts";
@@ -118,7 +118,8 @@ export interface GitLabMergeRequestDetailsLike {
   };
 }
 
-export interface GitLabMergeRequestNoteLike extends GitLabIssueNoteLike {
+export interface GitLabMergeRequestNoteLike extends GitLabIssueNoteLike,
+  Pick<GitLabMergeRequestNote, "resolved_by" | "resolved_at" | "resolved_by_push"> {
   type?: string | null;
   resolvable?: boolean;
   resolved?: boolean;
@@ -151,6 +152,8 @@ export interface GitLabMergeRequestNotePositionLike {
 interface MergeRequestContextCandidate {
   discussionId: number | string;
   note: GitLabMergeRequestNoteLike;
+  resolutionSource?: GitLabDiscussionContext["resolutionSource"];
+  resolutionTime?: number;
   resolved?: boolean;
   filePath?: string;
   line?: number;
@@ -274,7 +277,7 @@ export class GitLabContextProvider implements GitLabContextProviderLike {
     ]);
     const contextFetchedAt = this.now().toISOString();
     const inspectedDescription = inspectIntegrationDescription(mergeRequest.description, this.integrationParamPrefixes);
-    const candidates = mergeRequestContextCandidates(notes, discussions)
+    const candidates = mergeRequestContextCandidates(notes, discussions, input)
       .filter((candidate) => isRelevantMergeRequestContextCandidate(candidate, input));
     const latestQueried = newestMergeRequestNote([
       ...notes,
@@ -394,9 +397,21 @@ export function inspectIntegrationDescription(
   return { detected, redacted };
 }
 
+// Classify the current root on this thread only. Bulk resolve may have just
+// one system event for several discussions, and no human reply on any of them.
+function reviewResolution(root: GitLabMergeRequestNoteLike, botUsername: string): GitLabDiscussionContext["resolutionSource"] {
+  if (root.resolved_by_push === true) return "automatic";
+  const resolver = root.resolved_by;
+  const username = resolver?.username?.trim().toLowerCase();
+  if (resolver?.bot === true || (username && username === botUsername.trim().toLowerCase())) return "bot";
+  if (!username || !botUsername.trim()) return "unknown";
+  return "human";
+}
+
 function mergeRequestContextCandidates(
   notes: GitLabMergeRequestNoteLike[],
   discussions: GitLabMergeRequestDiscussionLike[],
+  input: Pick<GitLabMergeRequestContextRequest, "botUsername" | "selector">,
 ): MergeRequestContextCandidate[] {
   const seenNoteIds = new Set<string>();
   const candidates: MergeRequestContextCandidate[] = [];
@@ -410,12 +425,21 @@ function mergeRequestContextCandidates(
   };
 
   for (const discussion of discussions) {
+    const root = discussion.notes?.[0];
+    const review = input.selector === "mr-review";
+    const reopened = review && discussion.notes?.some(n => !n.system && n.resolvable !== false && n.resolved === false);
+    const source = review && root?.resolved === true && !root.system && !reopened
+      ? reviewResolution(root, input.botUsername) : undefined;
     for (const note of discussion.notes ?? []) {
       const position = mergeRequestNotePosition(note);
       addCandidate({
         discussionId: discussion.id,
         note,
-        resolved: note.resolved,
+        resolved: reopened ? false : note.resolved,
+        ...(note === root && source ? {
+          resolutionSource: source,
+          resolutionTime: source === "human" && note.resolved_at ? Date.parse(note.resolved_at) : undefined,
+        } : {}),
         filePath: position.filePath,
         line: position.line,
       });
@@ -473,6 +497,7 @@ function renderMergeRequestDiscussions(
     };
     if (existing) {
       existing.notes.push(contextNote);
+      if (candidate.resolutionSource) existing.resolutionSource = candidate.resolutionSource;
       existing.resolved = existing.resolved && candidate.resolved !== false;
       existing.filePath = existing.filePath ?? candidate.filePath;
       existing.line = existing.line ?? candidate.line;
@@ -482,6 +507,7 @@ function renderMergeRequestDiscussions(
       id: candidate.discussionId,
       notes: [contextNote],
       resolved: candidate.resolved,
+      ...(candidate.resolutionSource ? { resolutionSource: candidate.resolutionSource } : {}),
       filePath: candidate.filePath,
       line: candidate.line,
     });
@@ -542,7 +568,10 @@ function priorityMergeRequestCandidateComparator(
     if (leftPriority !== rightPriority) {
       return leftPriority ? -1 : 1;
     }
-    return compareMergeRequestCandidatesNewestFirst(left, right);
+    // A click updates the decision without adding a new comment.
+    const activity = (item: MergeRequestContextCandidate) =>
+      Math.max(noteTimestamp(item.note), item.resolutionTime || 0);
+    return activity(right) - activity(left) || compareMergeRequestCandidatesNewestFirst(left, right);
   };
 }
 

@@ -103,3 +103,63 @@ describe("limited MR review budget", () => {
     }
   });
 });
+
+describe("review resolution provenance", () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  const root = {
+    id: 965992, type: "DiffNote", author: { username: "agent" }, resolvable: true, resolved: true,
+    body: "<!-- ci-agent:comment-kind=review -->\nRetry could duplicate a refund",
+    position: { new_path: "src/refund.ts", new_line: 26 },
+    created_at: "2025-01-01T01:00:00Z", resolved_at: "2025-01-03T01:00:00Z",
+    resolved_by: { username: "maintainer" },
+  };
+  function fixture(notes: unknown[], flat: unknown[] = []) {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
+      const path = new URL(String(input)).pathname;
+      if (path.endsWith("/notes")) return Response.json(flat);
+      if (path.endsWith("/discussions")) return Response.json([{ id: "refund", notes }]);
+      return Response.json({ iid: 17, title: "Sample", state: "opened" });
+    });
+  }
+
+  it.each(["MR_UPDATED_REVIEW", "SLASH_REVIEW", "MR_ASSIGNED_REVIEW"] as const)(
+    "keeps a single-click or bulk decision without a written reply in %s", async trigger => {
+      // Synthetic !17: an old finding was resolved, then repeated under another title and line.
+      fixture([root], [
+        { ...root, id: 966052, created_at: "2025-01-04T01:00:00Z", resolved: false, resolved_by: null,
+          position: { new_path: "src/refund.ts", new_line: 32 }, body: "Double refund on retry" },
+        { id: 965999, system: true, body: "resolved all threads", created_at: root.resolved_at },
+        { id: 965998, author: { username: "reviewer" }, body: "Unrelated", created_at: "2025-01-02T01:00:00Z" },
+      ]);
+      const snapshot = await provider().getMergeRequestContext({ ...request, trigger });
+      const { task } = previewTask(trigger, { id: "123", pathWithNamespace: "sample/project" });
+      const { prompt } = buildPromptWithComposition(task, [], snapshot);
+      expect(prompt).toContain("Discussion refund src/refund.ts:26 [resolved] [resolution: human]");
+      expect(prompt).toContain("#965992 @agent]");
+      expect(prompt).toContain("#966052 @agent]");
+      expect(prompt).toContain("without a written reply, including bulk resolution");
+      expect(prompt).toContain("moves lines, or has a new title");
+      expect(prompt).toContain("A reopened discussion can be reassessed");
+      expect(prompt).not.toContain("resolved all threads");
+      expect(JSON.stringify(snapshot)).not.toContain("maintainer");
+    });
+
+  it.each([
+    [{ resolved_by: { username: "AgEnT", bot: false } }, "bot"],
+    [{ resolved_by: { username: "other", bot: true } }, "bot"],
+    [{ resolved_by_push: true }, "automatic"],
+    [{ resolved_by: { id: 2 } }, "unknown"],
+    [{ resolved_by: null }, "unknown"],
+    [{ resolved_by: undefined }, "unknown"],
+    [{ resolved: false }, undefined],
+  ] as const)("does not infer human dismissal from %j", async (patch, expected) => {
+    fixture([{ ...root, ...patch }], [{ ...root }]);
+    const snapshot = await provider().getMergeRequestContext(request);
+    expect(snapshot.discussions[0]?.resolutionSource).toBe(expected);
+    const { task } = previewTask("MR_UPDATED_REVIEW", { id: "123", pathWithNamespace: "sample/project" });
+    const { prompt } = buildPromptWithComposition(task, [], snapshot);
+    expect(prompt).toContain(expected ? "Discussion refund src/refund.ts:26 [resolved] [resolution: " + expected + "]"
+      : "Discussion refund src/refund.ts:26\n");
+  });
+});

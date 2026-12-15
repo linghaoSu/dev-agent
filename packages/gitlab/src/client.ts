@@ -92,6 +92,9 @@ export interface GitLabMergeRequestNote {
   noteable_iid?: number;
   resolvable?: boolean;
   resolved?: boolean;
+  resolved_by?: { id?: number; username?: string; bot?: boolean } | null;
+  resolved_at?: string | null;
+  resolved_by_push?: boolean;
   created_at?: string;
   updated_at?: string;
   author?: {

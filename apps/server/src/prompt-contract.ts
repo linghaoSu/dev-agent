@@ -571,6 +571,8 @@ export function renderMergeRequestContext(task: Task, snapshot?: MergeRequestCon
             discussion.filePath ? ` ${discussion.filePath}` : "",
             discussion.line ? `:${discussion.line}` : "",
             discussion.resolved === true ? " [resolved]" : "",
+            discussion.resolved && !discussion.rootOmitted && discussion.resolutionSource
+              ? ` [resolution: ${discussion.resolutionSource}]` : "",
             discussion.rootOmitted ? " [original comment unavailable]" : "",
           ].join("");
           return [

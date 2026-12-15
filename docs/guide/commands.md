@@ -76,7 +76,7 @@ To clear it once and stop inheriting from then on: `/clear-context` (everything)
 
 ### `/review`
 
-To decline a finding, reply directly in its discussion and explain why. Automatic reviews and `/review` use the available discussion history to avoid repeating the same risk after a line moves or a title changes. Marking a discussion resolved alone does not mean you rejected the finding. A regression, new evidence that changes the risk, or a separate problem on the same line can still be reported.
+To ignore a finding, resolve the thread individually or in bulk. No reply is required. Automatic reviews and `/review` use the current GitLab discussion to distinguish a named human resolver from the configured bot, explicitly flagged automation or an unknown resolver. A reply declining the finding also counts. Changing the title or moving the line does not make the same risk new. Reopened discussions, regressions and distinct risks can be assessed again. Deleted or omitted threads cannot be reconstructed from a bulk event.
 
 MR reviews read up to ten pages each of comments and discussion threads. Recent comments take priority within the context budget. Replies in resolved threads are eligible. The context indicates when more pages remain.
 
