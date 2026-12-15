@@ -129,6 +129,8 @@ Ask about the review or attach selected excerpts. Without a selection, the agent
 
 For a Substrate question, its owner can stop pending or running work and follow up on a completed or stopped question. Without a new selection, the follow-up reuses the previous selection.
 
+Collapsing the chat keeps your draft. When you reopen it, your draft and messages appear after the account and access checks succeed. Refresh the review view after switching accounts.
+
 Once a question is accepted, its code references stay in the message and leave the composer. Selections added while sending stay in your next draft. If submission fails, the draft keeps its references.
 
 When the composer says **引导当前回答，不中断**, send a text instruction to the running question. The same Actor can accept up to four instructions, one at a time. **引导已排队** confirms receipt only. If the service rejects an instruction or times out, your draft stays in place. Check the answer before retrying. The chat will not resend the instruction or cancel the question automatically.

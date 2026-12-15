@@ -1337,7 +1337,7 @@ function ReviewWorkspace({
               {questionVersion && <NativeQuestionSelection key={"selection-" + questionScope}
                 files={questionFiles} revision={questionVersion} add={addQuestions} />}
               <PrivateReviewQuestions
-                key={questionScope} onJump={revealReference} viewId={view.id} revision={questionVersion} open={privateDialog?.open ?? false}
+                key={questionScope} viewer={data.currentUser?.username} onJump={revealReference} viewId={view.id} revision={questionVersion} open={privateDialog?.open ?? false}
                 items={privateDialog?.items ?? []} onRemove={index => setQuestions((privateDialog?.items ?? []).filter((_, i) => i !== index))}
                 onSent={sent => setQuestionDialog(current => current?.scope === questionScope
                   ? { ...current, items: current.items.filter(item => !sent.includes(item)) }

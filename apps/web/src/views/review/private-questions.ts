@@ -68,26 +68,31 @@ function path(viewId: string): string {
   return `/api/review-views/${encodeURIComponent(viewId)}/questions`;
 }
 
-export async function listPrivateQuestions(viewId: string, signal?: AbortSignal) {
-  const response = await fetch(path(viewId), { credentials: "same-origin", cache: "no-store", signal });
+// Bind requests from a still-open view to the account that loaded it.
+function viewerHeaders(viewer?: string): Record<string, string> {
+  return viewer ? { "x-review-viewer": encodeURIComponent(viewer) } : {};
+}
+
+export async function listPrivateQuestions(viewId: string, signal?: AbortSignal, viewer?: string) {
+  const response = await fetch(path(viewId), { credentials: "same-origin", cache: "no-store", signal, ...(viewer && { headers: viewerHeaders(viewer) }) });
   if (!response.ok) throw new ApiError(response.status, "无法读取私有提问");
   const { questions, canAskReview } = await response.json() as { questions: ReviewQuestion[]; canAskReview?: boolean };
   return { questions, canAskReview: canAskReview === true };
 }
 
-export async function cancelPrivateQuestion(viewId: string, questionId: string): Promise<void> {
+export async function cancelPrivateQuestion(viewId: string, questionId: string, viewer?: string): Promise<void> {
   const response = await fetch(path(viewId) + "/" + encodeURIComponent(questionId) + "/cancel", {
-    method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: "{}",
+    method: "POST", credentials: "same-origin", headers: { "content-type": "application/json", ...viewerHeaders(viewer) }, body: "{}",
   });
   if (!response.ok) throw new ApiError(response.status, "无法中断回答");
 }
 
 export async function steerPrivateQuestion(viewId: string, questionId: string, revision: QuestionRevision,
-  text: string, requestId: string): Promise<void> {
+  text: string, requestId: string, viewer?: string): Promise<void> {
   const { headSha, baseSha, startSha, viewTaskId } = revision;
   const response = await fetch(path(viewId) + "/" + encodeURIComponent(questionId) + "/steer", {
     method: "POST", credentials: "same-origin", signal: AbortSignal.timeout(15_000),
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", ...viewerHeaders(viewer) },
     body: JSON.stringify({ headSha, baseSha, startSha, viewTaskId, text, requestId }),
   });
   if (response.status !== 202) {
@@ -118,7 +123,7 @@ export async function pastePrivateImages(current: PrivateImage[], files: File[])
 }
 
 export async function postPrivateQuestion(viewId: string, input: QuestionSelection | QuestionSelection[], question: string,
-  requestId: string, context?: { replyToQuestionId?: string; revision: QuestionRevision; images?: PrivateImage[] }): Promise<string> {
+  requestId: string, context?: { viewer?: string; replyToQuestionId?: string; revision: QuestionRevision; images?: PrivateImage[] }): Promise<string> {
   const items = Array.isArray(input) ? input : [input];
   const selection = items[0];
   const version = context?.revision ?? selection;
@@ -131,7 +136,7 @@ export async function postPrivateQuestion(viewId: string, input: QuestionSelecti
   const response = await fetch(path(viewId), {
     method: "POST",
     credentials: "same-origin",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", ...viewerHeaders(context?.viewer) },
     body: JSON.stringify({ ...target, headSha, baseSha, startSha, viewTaskId, question, requestId,
       replyToQuestionId: context?.replyToQuestionId, images: context?.images?.length ? context.images : undefined }),
   });
