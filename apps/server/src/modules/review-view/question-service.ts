@@ -6,13 +6,15 @@ import { REPORTER_ACCESS } from "../../http/route-access.ts";
 import type { GitLabAccessPort } from "../../ports/gitlab-access.ts";
 import type { PrivateQuestionRoute, ReviewViewAskSelection } from "../../ports/review-view-question.ts";
 import type { ReviewViewRecord } from "../../store.ts";
-import { reviewViewAskSelection, reviewViewAskSelections } from "./ask-selection.ts";
+import { parseReviewQuestionImages, type ReviewQuestionImage } from "../../review-question-images.ts";
+import { reviewOverview, reviewViewAskSelection, reviewViewAskSelections } from "./ask-selection.ts";
 import { ReviewViewQuestionConflictError, type ReviewViewQuestionStore } from "./ask-store.ts";
 import { notCurrentReason, type CurrentViewStore } from "./hover.ts";
 
 interface ReviewViewQuestionServiceDeps {
   views: CurrentViewStore;
   cancel?: ReviewViewQuestionStore["cancel"];
+  canAskReview?(view: ReviewViewRecord): Promise<boolean>;
   questions: Pick<ReviewViewQuestionStore, "listForOwner"> & Partial<Pick<ReviewViewQuestionStore, "create">>;
   gitlabForUser: (user: AuthenticatedGitLabUser) => Pick<GitLabClient, "getMergeRequest"> & Partial<Pick<GitLabClient, "getProject" | "getProjectAccessLevel">>;
   projectAccess?: GitLabAccessPort["projectAccess"];
@@ -21,12 +23,12 @@ interface ReviewViewQuestionServiceDeps {
     boolean | Promise<boolean>;
   enqueue?: (scope: Parameters<ReviewViewQuestionStore["create"]>[0],
     requestId: string, selection: Parameters<ReviewViewQuestionStore["create"]>[2], question: string,
-    expiresAt: Date, readRoute: () => Promise<PrivateQuestionRoute | undefined>) => Promise<{ id: string } | undefined>;
+    expiresAt: Date, readRoute: () => Promise<PrivateQuestionRoute | undefined>, images?: ReviewQuestionImage[]) => Promise<{ id: string } | undefined>;
 }
 
 type SelectionRequest = Parameters<typeof reviewViewAskSelection | typeof reviewViewAskSelections>[1];
 type FollowUp = { replyToQuestionId: string; headSha: string; baseSha: string };
-type QuestionRequest = (SelectionRequest | FollowUp) & { replyToQuestionId?: string; requestId: string; question: string; startSha?: string; viewTaskId?: string };
+type QuestionRequest = (SelectionRequest | FollowUp | { scope: "review"; headSha: string; baseSha: string }) & { images?: unknown; replyToQuestionId?: string; requestId: string; question: string; startSha?: string; viewTaskId?: string };
 
 function sameSnapshot(a: ReviewViewRecord, b: ReviewViewRecord) {
   return a.id === b.id && a.viewTaskId === b.viewTaskId && a.generation === b.generation &&
@@ -133,6 +135,8 @@ export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
       }
       const parentId = input.replyToQuestionId;
       const rejected = { ok: false, error: "review_view_question_rejected" } as const;
+      const images = parseReviewQuestionImages(input.images);
+      if (!images || (images.length && !deps.enqueue)) return rejected;
       let parent: ReviewViewAskSelection | undefined;
       if (parentId !== undefined) {
         const prior = (await deps.questions.listForOwner(owner.scope)).find(row => row.id === parentId);
@@ -145,14 +149,20 @@ export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
           return { ok: false, error: "review_view_stale" } as const;
         }
       }
-      const selection = "selections" in input ? reviewViewAskSelections(owner.view, input)
+      if ("scope" in input && ("anchor" in input || "fileId" in input || "selections" in input)) return rejected;
+      const selection = "scope" in input ? reviewOverview(owner.view, input)
+        : "selections" in input ? reviewViewAskSelections(owner.view, input)
         : "fileId" in input && "anchor" in input ? reviewViewAskSelection(owner.view, input)
         : parent && !("fileId" in input || "anchor" in input) ? { ok: true as const, selection: parent } : rejected;
       if (!selection.ok) return selection;
       try {
-        const target = parentId ? { ...selection.selection, replyToQuestionId: parentId } : selection.selection;
+        // Image material and digests belong to this turn only.
+        const target: ReviewViewAskSelection = { ...selection.selection };
+        delete target.imageHashes;
+        if (parentId) target.replyToQuestionId = parentId;
+        if (images.length) target.imageHashes = images.map(image => image.sha256);
         const args = [owner.scope, input.requestId, target, input.question, deps.expiresAt()] as const;
-        const saved = deps.enqueue ? await deps.enqueue(...args, owner.readRoute) : await deps.questions.create?.(...args);
+        const saved = deps.enqueue ? await deps.enqueue(...args, owner.readRoute, images) : await deps.questions.create?.(...args);
         return saved ? { ok: true, id: saved.id } as const : { ok: false, error: "review_view_question_rejected" } as const;
       } catch (error) {
         if (error instanceof ReviewQuestionGitLabUnavailable) return { ok: false, error: "gitlab_unavailable" } as const;
@@ -169,9 +179,12 @@ export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
         selection.generation === view.generation && selection.projectId === view.projectId &&
         selection.iid === view.mergeRequestIid && selection.position.headSha === view.headSha &&
         selection.position.baseSha === view.baseSha && selection.position.startSha === view.startSha);
-      return { ok: true, questions: rows.map(({ id, question, answer, selection, status, createdAt, canFollowUp }) => ({
+      const canAskReview = await deps.canAskReview?.(view);
+      return { ok: true, ...(canAskReview && { canAskReview }), questions: rows.map(({ id, question, answer, selection, status, createdAt, canFollowUp }) => ({
         id, question, answer, status, createdAt,
         ...(canFollowUp && deps.cancel ? { canFollowUp: true, replyToQuestionId: selection.replyToQuestionId } : {}),
+        ...(selection.imageHashes && { attachmentCount: selection.imageHashes.length }),
+        ...(selection.scope === "review" && { scope: selection.scope }),
         fileId: selection.fileId, anchor: selection.anchor, position: selection.position,
         ...(selection.selections && { selections: selection.selections.map(({ fileId, anchor, position, startColumn, endColumn }) =>
           ({ fileId, anchor, position, startColumn, endColumn })) }),

@@ -102,6 +102,13 @@ export function postgresReviewViewQuestions(db: AskDb): ReviewViewQuestionStore 
             SELECT id FROM "ReviewViewQuestion" WHERE status = 'RUNNING' AND "claimUntil" <= ${now}
             ORDER BY "claimUntil", id LIMIT 100 FOR UPDATE SKIP LOCKED
           )`);
+        // Bound orphaned ciphertext lifetime even if a Worker disappeared mid-run.
+        await db.$executeRaw(Prisma.sql`
+          UPDATE "ReviewViewQuestion" SET images = NULL WHERE id IN (
+            SELECT id FROM "ReviewViewQuestion" WHERE images IS NOT NULL
+              AND ("expiresAt" <= ${now} OR "createdAt" <= ${now} - INTERVAL '1 hour')
+            ORDER BY "createdAt", id LIMIT 100 FOR UPDATE SKIP LOCKED
+          )`);
         // Expire never-claimed tasks even if the process can no longer run AX.
         // Active/uncertain tasks keep their binding for the owning Worker's cleanup.
         const removed = await db.$executeRaw(Prisma.sql`

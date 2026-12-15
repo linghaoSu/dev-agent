@@ -73,6 +73,29 @@ export async function loadReviewQuestionContext(input: {
 
   const binding = { projectId, iid, generation: task.generation, versionId: version.id, headSha,
     baseSha: refs.base_sha, startSha: refs.start_sha };
+  if (selection?.scope === "review") {
+    if (!input.selectionOnly) throw new Error("Review overview requires a private question");
+    const files: GitLabFileDiff[] = response.omittedAll ? [] : response.detail.diffs!;
+    const excerpts = [];
+    let remaining = 40 * 1024;
+    let incomplete = response.omittedAll || response.detail.state === "overflow";
+    for (const file of files) {
+      if (!file || !file.old_path || !file.new_path || file.collapsed || file.too_large || typeof file.diff !== "string") {
+        incomplete = true;
+        continue;
+      }
+      const excerpt = { oldPath: file.old_path, newPath: file.new_path, diff: file.diff.slice(0, 4096) };
+      const size = Buffer.byteLength(JSON.stringify(excerpt)) + 1;
+      if (size > remaining) {
+        incomplete = true;
+        continue;
+      }
+      remaining -= size;
+      if (excerpt.diff !== file.diff) incomplete = true;
+      excerpts.push(excerpt);
+    }
+    return JSON.stringify({ mergeRequest: binding, review: selection.review, incomplete, files: excerpts }) + "\n";
+  }
   if (selection?.selections) {
     const unavailable = new Error("The selected fragments are unavailable in the pinned GitLab diff");
     if (!input.selectionOnly || response.omittedAll || !selection.selections.length ||
@@ -143,13 +166,15 @@ export async function loadReviewQuestionContext(input: {
   }
 }
 
-function selectedFile(position: ReviewViewAskSelection["position"], files: GitLabFileDiff[]) {
+type SelectedCode = Extract<ReviewViewAskSelection, { fileId: string }>;
+
+function selectedFile(position: SelectedCode["position"], files: GitLabFileDiff[]) {
   const matches = files.filter(file => file?.old_path === position.oldPath && file.new_path === position.newPath);
   const file = matches[0];
   if (matches.length === 1 && file && !file.collapsed && !file.too_large && typeof file.diff === "string") return file;
 }
 
-function evidenceForSelection(selection: ReviewViewAskSelection, files: GitLabFileDiff[], sideOnly = false) {
+function evidenceForSelection(selection: SelectedCode, files: GitLabFileDiff[], sideOnly = false) {
   const { position, anchor } = selection;
   const { hunkId, side, line, endSide, endLine } = anchor;
   const bounds = {

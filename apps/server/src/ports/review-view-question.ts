@@ -11,19 +11,29 @@ export interface ReviewViewFragment {
   contentHash: string;
 }
 
-export interface ReviewViewAskSelection {
+export type ReviewViewAskSelection = {
   replyToQuestionId?: string;
-  /** With fragments, the legacy locator mirrors the first one for older history readers. */
-  selections?: ReviewViewFragment[];
+  imageHashes?: string[];
   viewId: string;
   viewTaskId: string;
   projectId: number;
   iid: number;
   generation: number;
+} & ({
+  scope?: "selection";
+  /** With fragments, the legacy locator mirrors the first one for older history readers. */
+  selections?: ReviewViewFragment[];
   fileId: string;
   anchor: ReviewViewCommentAnchor;
   position: GitLabDiscussionPosition;
-}
+} | {
+  scope: "review";
+  review: { title: string; summary: string };
+  position: Pick<GitLabDiscussionPosition, "baseSha" | "headSha" | "startSha">;
+  selections?: never;
+  fileId?: never;
+  anchor?: never;
+});
 
 /** Obtained from the already authorized view and the viewer's current GitLab MR. */
 export interface PrivateQuestionRoute {

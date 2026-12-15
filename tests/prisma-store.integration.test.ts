@@ -26,7 +26,7 @@ import { workerPoolSource, type NativeWorkers } from "../apps/server/src/runtime
 import { cancelTaskIfActive } from "../apps/server/src/http/task-enqueue.ts";
 import { attachReservedPlanStatusNote } from "../apps/server/src/http/plan-chain.ts";
 import { composePrivateReviewQuestions } from "../apps/server/src/modules/review-view/private-question-composition.ts";
-import { parseReviewQuestionImages, sealReviewQuestionImages } from "../apps/server/src/review-question-images.ts";
+import { parseReviewQuestionImages, readReviewQuestionImages, sealReviewQuestionImages } from "../apps/server/src/review-question-images.ts";
 import { postgresSubstrateQuestions } from "../apps/server/src/modules/review-view/substrate-question-postgres.ts";
 import { nativeQuestionCancellation, postgresDockerPrivateQuestionGrants, postgresDockerPrivateQuestionReceipts, postgresPrivateQuestionTasks } from "../apps/server/src/modules/review-view/question-task-postgres.ts";
 import { buildPrivateReviewQuestionPrompt, buildReviewQuestionPrompt } from "../apps/server/src/review-question-prompt.ts";
@@ -2301,6 +2301,26 @@ describePrisma("private review view questions", () => {
     const guided = (await submitFollowUp(active.questionId))!;
     expect(await cancel(viewer, guided.questionId)).toBe(true);
     expect(await native.claim(guided.taskId, "late", expiresAt, randomUUID())).toBe(false);
+    {
+      const imageKey = Buffer.alloc(32, 9);
+      const withImage = postgresSubstrateQuestions(db as Parameters<typeof postgresSubstrateQuestions>[0], project, imageKey);
+      const images = parseReviewQuestionImages([{ mimeType: "image/png", data: "iVBORw0KGgo=" }])!;
+      const imageSelection = { ...selection, imageHashes: images.map(item => item.sha256) };
+      const imageRequest = randomUUID();
+      const attach = () => withImage.create(viewer, imageRequest, imageSelection, "Describe", expiresAt, route, launch, images);
+      const attachment = (await attach())!;
+      expect(await attach()).toEqual(attachment);
+      expect(JSON.stringify(await store.getTask(attachment.taskId))).not.toContain(images[0]!.data);
+      const storedImages = async () => (await db.$queryRawUnsafe<{ images: unknown }[]>(
+        'SELECT images FROM "ReviewViewQuestion" WHERE id = $1', attachment.questionId))[0]!.images;
+      const sealed = await storedImages();
+      expect(JSON.stringify(sealed)).not.toContain(images[0]!.data);
+      expect(readReviewQuestionImages(sealed, imageKey, { ...viewer, questionId: attachment.questionId })).toEqual(images);
+      expect(await cancel(viewer, attachment.questionId)).toBe(true);
+      expect(await storedImages()).toBeNull();
+      expect(await attach()).toEqual(attachment);
+      expect(await storedImages()).toBeNull();
+    }
     const other = (await submit(randomUUID()))!;
     expect(await native.claim(other.taskId, "other", expiresAt, randomUUID())).toBe(true);
     expect(await native.fail(other.taskId, "wrong")).toBe(false);

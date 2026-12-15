@@ -125,7 +125,7 @@ export function postgresSubstrateQuestions(db: Db, project: { id: number; pathWi
   }
 
   return {
-    create: privateQuestionProducer(db, project),
+    create: privateQuestionProducer(db, project, imageKey),
     async claim(taskId: string, owner: string, until: Date, runId: string) {
       if (!owner || !Number.isFinite(until.getTime()) || !/^[A-Za-z0-9_-]{1,128}$/.test(runId)) return false;
       return (await db.$executeRaw(Prisma.sql`
