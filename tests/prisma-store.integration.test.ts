@@ -9,6 +9,7 @@ import { crc32, deflateSync, gzipSync } from "node:zlib";
 import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import Fastify from "fastify";
 
+import { createProjectEnvironment } from "../apps/server/src/project-environment.ts";
 import { parseAgentTranscript } from "../packages/shared/src/agent-transcript.ts";
 import { loadConfig } from "../apps/server/src/config.ts";
 import { moduleTaskConsoleHooks } from "../apps/server/src/modules/index.ts";
@@ -75,7 +76,7 @@ const prismaClientModule = "../apps/server/node_modules/@prisma/client/index.js"
 
 type PrismaClientForTest = PrismaTaskStoreClient & ConstructorParameters<typeof PrismaActorRunStore>[0]
   & Parameters<typeof createSubstrateActorSweep>[0] & ConstructorParameters<typeof SubstrateReviewReceipts>[0]
-  & Parameters<typeof writeReviewModelUsage>[0]
+  & Parameters<typeof writeReviewModelUsage>[0] & Parameters<typeof createProjectEnvironment>[0]
   & ConstructorParameters<typeof SubstrateViewPrewarmReceipts>[0] & ConstructorParameters<typeof SubstrateHoverPreparedCache>[0] & {
   $disconnect(): Promise<void>;
   $executeRawUnsafe(query: string, ...values: unknown[]): Promise<number>;
@@ -963,7 +964,11 @@ describePrisma("Substrate review intake receipts", () => {
     await store.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00.000Z" });
     const runId = task.id;
     const actor = { atespace: "ci", name: "review-actor", uid: randomUUID() };
-    const revision = randomUUID();
+    const environment = createProjectEnvironment(db, Buffer.alloc(32, 37));
+    const values = { SYNTHETIC_VALUE: randomUUID() };
+    expect(await environment.set(project.id, "SYNTHETIC_VALUE", values.SYNTHETIC_VALUE)).toBe("saved");
+    const revision = (await environment.revision(project.id))!;
+    expect(revision).toBeDefined();
     const input = { targetSha, baseSha: "b".repeat(40), targetBranch: "main", projectEnvironmentRevision: revision,
       prompt: "Inspect $SYNTHETIC_VALUE", repositoryUrl: "https://git.example.test/sample/project.git" };
     expect(await receipts.stageInput(task.id, "owner", runId, input)).toBe(true);
@@ -975,8 +980,7 @@ describePrisma("Substrate review intake receipts", () => {
     const manager = generateKeyPairSync("ed25519");
     const route = `/internal/substrate/runs/${runId}`;
     const app = Fastify();
-    const values = { SYNTHETIC_VALUE: randomUUID() };
-    const read = vi.fn(async (_projectId: number) => ({ revision: String(revision), values }));
+    const read = vi.fn(environment.read);
     registerSubstrateReviewIntake(app, receipts, verify, undefined, read);
     const payload = JSON.stringify({ targetSha, revision });
     const signed = (domain = "task-env", uid: string = actor.uid) => {
@@ -1003,7 +1007,10 @@ describePrisma("Substrate review intake receipts", () => {
       expect(read).toHaveBeenCalledWith(project.id);
       expect(JSON.stringify(await receipts.input(actor))).not.toContain(values.SYNTHETIC_VALUE);
       expect(await receipts.stagedInput(task.id, "owner", runId)).toEqual(input);
-      read.mockResolvedValueOnce({ revision: randomUUID(), values });
+      expect(await environment.set(project.id, "SYNTHETIC_VALUE", randomUUID())).toBe("saved");
+      expect((await post()).statusCode).toBe(403);
+      expect(await environment.remove(project.id, "SYNTHETIC_VALUE")).toBe("saved");
+      expect(await environment.revision(project.id)).toBeUndefined();
       expect((await post()).statusCode).toBe(403);
       read.mockImplementationOnce(async () => {
         await store.updateTask(task.id, { status: "CANCELLED" });
@@ -1011,7 +1018,7 @@ describePrisma("Substrate review intake receipts", () => {
       });
       expect((await post()).statusCode).toBe(403);
       expect((await post()).statusCode).toBe(403);
-      expect(read).toHaveBeenCalledTimes(3);
+      expect(read).toHaveBeenCalledTimes(4);
     } finally { await app.close(); }
   });
 
