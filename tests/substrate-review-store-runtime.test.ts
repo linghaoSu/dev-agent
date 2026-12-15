@@ -1,4 +1,7 @@
 import type { Task } from "../packages/shared/src/index.ts";
+import type { SubstrateActorTemplateSpec } from "../packages/runner/src/substrate/control.ts";
+import { reviewActorPlan } from "../apps/server/src/runtime/substrate/review-runtime.ts";
+import { waitForReviewStore } from "../apps/server/src/runtime/substrate/review-store-consumer.ts";
 import { expect, it, vi } from "vitest";
 import type { NativeViewHoverPort } from "../apps/server/src/ports/review-view-hover.ts";
 import { reviewStoreFor, withReviewStore } from "../apps/server/src/runtime/substrate/review-store-runtime.ts";
@@ -59,4 +62,59 @@ it("joins the exact hover parent only, keeps the ordinary lane separate, and res
   signal.abort();
   await expect(prepare(ctx, input)).rejects.toThrow();
   expect(producer).toHaveBeenCalledTimes(2);
+});
+
+const claim = { runOwner: "review-1", baseSha: "b".repeat(40), startSha: "c".repeat(40) };
+const uid = "85f6e8ef-c2a2-4cd2-b64b-460e809c5eaf";
+const source = { cacheKey: "e".repeat(64), atespace: "ci-agent", name: "pkg", uid };
+const signal = new AbortController().signal;
+const fixture = () => ({
+  cache: { get: vi.fn(async () => source) },
+  receipts: { reviewStoreDigest: vi.fn(async (): Promise<string | undefined> => "9".repeat(64)),
+    reviewStorePending: vi.fn(async (): Promise<"preparing" | undefined> => "preparing") },
+  recipe: build,
+});
+
+it("launches the restored template with only the ordinary loopback review policy", async () => {
+  const consumer = fixture();
+  const control = { getActorTemplate: vi.fn(async () => undefined), createActorTemplate: vi.fn(async (template: SubstrateActorTemplateSpec) =>
+    ({ ...template, metadata: { ...template.metadata, uid, version: "1" } })) };
+  const runtime = reviewActorPlan(control, "ci-agent", { ...review, playwright: { ...browser, preparedVueStore: true } },
+    "https://git.example.test", undefined, undefined, consumer);
+  const result = await runtime.plan(task, undefined, signal, claim);
+  expect(result.sourceCache).toEqual(source);
+  expect(result.actorTemplate).toEqual(build(task)!.template.metadata);
+  expect(result.rules.map(rule => rule.https?.hostnames)).toEqual([["reviews.example.invalid"], ["git.example.test"]]);
+  expect(consumer.cache.get).toHaveBeenCalledWith(expect.stringMatching(/^[0-9a-f]{64}$/), uid);
+  expect(consumer.receipts.reviewStoreDigest).toHaveBeenCalledWith({ taskId: task.id, runOwner: claim.runOwner },
+    { headSha: task.headSha, baseSha: claim.baseSha, startSha: claim.startSha }, uid);
+  consumer.cache.get.mockRejectedValueOnce(new Error("cache unavailable"));
+  const fallback = await runtime.plan(task, undefined, signal, claim);
+  expect(fallback.sourceCache).toBeUndefined();
+  expect(fallback.actorTemplate).not.toEqual(result.actorTemplate);
+  expect(fallback.rules).toEqual(result.rules);
+});
+
+it("waits during a live first prewarm only and aborts with the review", async () => {
+  let elapsed = 0;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => elapsed);
+  try {
+    const consumer = fixture();
+    const abort = new AbortController();
+    const consume = () => waitForReviewStore(consumer, build(task)!, task, claim, uid, abort.signal,
+      async ms => { elapsed += ms; });
+    consumer.receipts.reviewStoreDigest.mockImplementation(async () => elapsed >= 130_000 ? "9".repeat(64) : undefined);
+    await expect(consume()).resolves.toEqual(source);
+    expect(elapsed).toBeGreaterThanOrEqual(130_000);
+    elapsed = 0;
+    consumer.receipts.reviewStorePending.mockResolvedValueOnce(undefined);
+    await expect(consume()).resolves.toBeUndefined();
+    expect(elapsed).toBe(3000);
+    elapsed = 0;
+    consumer.receipts.reviewStoreDigest.mockResolvedValue(undefined);
+    await expect(consume()).resolves.toBeUndefined();
+    expect(elapsed).toBeLessThanOrEqual(302_000);
+    abort.abort();
+    await expect(consume()).rejects.toThrow();
+  } finally { clock.mockRestore(); }
 });

@@ -2,6 +2,10 @@ import { Prisma, type PrismaClient, type SubstrateActorRun } from "@prisma/clien
 
 interface ActorRef { atespace: string; name: string; }
 
+export class ActorCacheUnavailable extends Error {
+  constructor() { super("Native Actor cache is no longer available"); }
+}
+
 export interface ActorRunCacheSource extends ActorRef {
   cacheKey: string;
   uid: string;
@@ -56,7 +60,7 @@ export class PrismaActorRunStore implements ActorRunStore {
         const [guard] = await tx.$queryRaw<Array<{ key: string }>>(Prisma.sql`
           SELECT key FROM "SubstrateHoverCache" WHERE key = ${sourceCache.cacheKey} FOR UPDATE
         `);
-        if (!guard) throw new Error("Native Actor cache is no longer available");
+        if (!guard) throw new ActorCacheUnavailable();
         const existing = await tx.substrateActorRun.findUnique({ where: { runId } });
         if (existing) {
           if (!matches(existing)) throw new Error("Substrate Actor run conflicts with an existing reservation");
@@ -64,7 +68,7 @@ export class PrismaActorRunStore implements ActorRunStore {
         }
         const ready = await tx.substrateHoverCache.findFirst({ where: { key: sourceCache.cacheKey, state: "ready",
           tagUid: sourceCache.uid, tagName: sourceCache.name, atespace: sourceCache.atespace, expiresAt: { gt: new Date() } } });
-        if (!ready) throw new Error("Native Actor cache is no longer available");
+        if (!ready) throw new ActorCacheUnavailable();
         return toActorRun(await tx.substrateActorRun.create({ data }));
       });
     }
