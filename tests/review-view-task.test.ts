@@ -222,8 +222,8 @@ describe("ensureReviewViewEntry (§2.1)", () => {
   it("reads no setting while a deployment override already decides", async () => {
     let reads = 0;
     const counting = {
-      getSystemSettings: async () => { reads += 1; return { reviewViewMode: "default_on" as const, reviewViewIgnoreRules: [], reviewAutoResolveMode: "default_off" as const, reviewViewTiming: "on_open" as const }; },
-      getProjectSettings: async (projectId: number) => { reads += 1; return { projectId, reviewViewMode: "on" as const, reviewViewIgnoreRules: [], reviewAutoResolveMode: "inherit" as const, reviewViewTiming: "inherit" as const }; },
+      getSystemSettings: async () => { reads += 1; return { reviewViewMode: "default_on" as const, reviewViewIgnoreRules: [], reviewAutoResolveMode: "default_off" as const, reviewVisualVerification: false, reviewViewTiming: "on_open" as const }; },
+      getProjectSettings: async (projectId: number) => { reads += 1; return { projectId, reviewViewMode: "on" as const, reviewViewIgnoreRules: [], reviewAutoResolveMode: "inherit" as const, reviewVisualVerification: null, reviewViewTiming: "inherit" as const }; },
       listGroupSettings: async () => { reads += 1; return []; },
     };
     const off = await reviewViewGate({

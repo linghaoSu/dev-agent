@@ -2758,6 +2758,7 @@ export class PrismaTaskStore implements TaskStore {
       ...(patch.reviewViewMode !== undefined ? { reviewViewMode: patch.reviewViewMode } : {}),
       ...ignoreRulesData(patch.reviewViewIgnoreRules),
       ...(patch.reviewAutoResolveMode !== undefined ? { reviewAutoResolveMode: patch.reviewAutoResolveMode } : {}),
+      ...(patch.reviewVisualVerification !== undefined ? { reviewVisualVerification: patch.reviewVisualVerification } : {}),
       ...(patch.reviewViewTiming !== undefined ? { reviewViewTiming: patch.reviewViewTiming } : {}),
       ...(updatedByUserId !== undefined ? { updatedByUserId } : {}),
     };
@@ -2786,6 +2787,7 @@ export class PrismaTaskStore implements TaskStore {
       ...(patch.reviewViewMode !== undefined ? { reviewViewMode: patch.reviewViewMode } : {}),
       ...ignoreRulesData(patch.reviewViewIgnoreRules),
       ...(patch.reviewAutoResolveMode !== undefined ? { reviewAutoResolveMode: patch.reviewAutoResolveMode } : {}),
+      ...(patch.reviewVisualVerification !== undefined ? { reviewVisualVerification: patch.reviewVisualVerification } : {}),
       ...(patch.reviewViewTiming !== undefined ? { reviewViewTiming: patch.reviewViewTiming } : {}),
       ...(updatedByUserId !== undefined ? { updatedByUserId } : {}),
     };
@@ -2807,6 +2809,7 @@ export class PrismaTaskStore implements TaskStore {
       ...(patch.reviewViewMode !== undefined ? { reviewViewMode: patch.reviewViewMode } : {}),
       ...ignoreRulesData(patch.reviewViewIgnoreRules),
       ...(patch.reviewAutoResolveMode !== undefined ? { reviewAutoResolveMode: patch.reviewAutoResolveMode } : {}),
+      ...(patch.reviewVisualVerification !== undefined ? { reviewVisualVerification: patch.reviewVisualVerification } : {}),
       ...(patch.reviewViewTiming !== undefined ? { reviewViewTiming: patch.reviewViewTiming } : {}),
       ...(updatedByUserId !== undefined ? { updatedByUserId } : {}),
     };
@@ -7370,6 +7373,7 @@ function projectSettingsFromRow(row: PrismaProjectSettingRow): ProjectSettingsRe
     reviewViewMode: parseReviewViewScopeMode(row.reviewViewMode),
     reviewViewIgnoreRules: ignoreRulesFromColumn(row.reviewViewIgnoreRules, true),
     reviewAutoResolveMode: parseReviewViewScopeMode(row.reviewAutoResolveMode),
+    reviewVisualVerification: row.reviewVisualVerification,
     reviewViewTiming: parseReviewViewTimingScopeMode(row.reviewViewTiming),
     ...(row.updatedByUserId !== null ? { updatedByUserId: row.updatedByUserId } : {}),
     updatedAt: toIso(row.updatedAt),
@@ -7382,6 +7386,7 @@ function groupSettingsFromRow(row: PrismaGroupSettingRow): GroupSettingsRecord {
     reviewViewMode: parseReviewViewScopeMode(row.reviewViewMode),
     reviewViewIgnoreRules: ignoreRulesFromColumn(row.reviewViewIgnoreRules, true),
     reviewAutoResolveMode: parseReviewViewScopeMode(row.reviewAutoResolveMode),
+    reviewVisualVerification: row.reviewVisualVerification,
     reviewViewTiming: parseReviewViewTimingScopeMode(row.reviewViewTiming),
     ...(row.updatedByUserId !== null ? { updatedByUserId: row.updatedByUserId } : {}),
     updatedAt: toIso(row.updatedAt),
@@ -7393,6 +7398,7 @@ function systemSettingsFromRow(row: PrismaSystemSettingRow): SystemSettingsRecor
     reviewViewMode: parseReviewViewSystemMode(row.reviewViewMode),
     reviewViewIgnoreRules: ignoreRulesFromColumn(row.reviewViewIgnoreRules, false),
     reviewAutoResolveMode: parseReviewViewSystemMode(row.reviewAutoResolveMode, DEFAULT_REVIEW_AUTO_RESOLVE_SYSTEM_MODE),
+    reviewVisualVerification: row.reviewVisualVerification,
     reviewViewTiming: parseReviewViewTiming(row.reviewViewTiming),
     ...(row.updatedByUserId !== null ? { updatedByUserId: row.updatedByUserId } : {}),
     updatedAt: toIso(row.updatedAt),

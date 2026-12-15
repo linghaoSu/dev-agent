@@ -20,6 +20,21 @@ export const reviewSettings: SettingDefinition[] = [
       { model: "ProjectSetting", field: "reviewAutoResolveMode" },
     ],
   },
+  {
+    key: "review.visualVerification",
+    owner: "review",
+    layer: "scoped",
+    scopes: ["system", "group", "project"],
+    default: { value: false },
+    visibility: "basic",
+    effect: "为支持的合并请求评审启用浏览器视觉验证。默认关闭，群组或项目可覆盖上级选择。",
+    merge: "replace",
+    storage: [
+      { model: "SystemSetting", field: "reviewVisualVerification" },
+      { model: "GroupSetting", field: "reviewVisualVerification" },
+      { model: "ProjectSetting", field: "reviewVisualVerification" },
+    ],
+  },
   deploymentSetting({
     key: "review.trigger",
     owner: "review",

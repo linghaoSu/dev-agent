@@ -1033,6 +1033,7 @@ export interface ProjectSettingsRecord {
   reviewViewIgnoreRules: ReviewViewIgnoreRule[];
   /** Auto-resolve verified bot review threads on a new commit; layered like `reviewViewMode`. */
   reviewAutoResolveMode: ReviewViewScopeMode;
+  reviewVisualVerification: boolean | null;
   /** §20.2: when this project's views are generated. */
   reviewViewTiming: ReviewViewTimingScopeMode;
   updatedByUserId?: number;
@@ -1046,11 +1047,12 @@ export interface ProjectSettingsPatch {
   reviewViewMode?: ReviewViewScopeMode;
   reviewViewIgnoreRules?: ReviewViewIgnoreRule[];
   reviewAutoResolveMode?: ReviewViewScopeMode;
+  reviewVisualVerification?: boolean | null;
   reviewViewTiming?: ReviewViewTimingScopeMode;
 }
 
 export function defaultProjectSettings(projectId: number): ProjectSettingsRecord {
-  return { projectId, reviewViewMode: "inherit", reviewViewIgnoreRules: [], reviewAutoResolveMode: "inherit", reviewViewTiming: "inherit" };
+  return { projectId, reviewViewMode: "inherit", reviewViewIgnoreRules: [], reviewAutoResolveMode: "inherit", reviewVisualVerification: null, reviewViewTiming: "inherit" };
 }
 
 /** Per-group switches, keyed by the group's full path like a run preference's group scope. */
@@ -1060,6 +1062,7 @@ export interface GroupSettingsRecord {
   /** §18.2: this group's own ignore rules. */
   reviewViewIgnoreRules: ReviewViewIgnoreRule[];
   reviewAutoResolveMode: ReviewViewScopeMode;
+  reviewVisualVerification: boolean | null;
   reviewViewTiming: ReviewViewTimingScopeMode;
   updatedByUserId?: number;
   updatedAt?: string;
@@ -1069,11 +1072,12 @@ export interface GroupSettingsPatch {
   reviewViewMode?: ReviewViewScopeMode;
   reviewViewIgnoreRules?: ReviewViewIgnoreRule[];
   reviewAutoResolveMode?: ReviewViewScopeMode;
+  reviewVisualVerification?: boolean | null;
   reviewViewTiming?: ReviewViewTimingScopeMode;
 }
 
 export function defaultGroupSettings(groupPath: string): GroupSettingsRecord {
-  return { groupPath, reviewViewMode: "inherit", reviewViewIgnoreRules: [], reviewAutoResolveMode: "inherit", reviewViewTiming: "inherit" };
+  return { groupPath, reviewViewMode: "inherit", reviewViewIgnoreRules: [], reviewAutoResolveMode: "inherit", reviewVisualVerification: null, reviewViewTiming: "inherit" };
 }
 
 /** The deployment-wide switches edited from the console (one row). */
@@ -1082,6 +1086,7 @@ export interface SystemSettingsRecord {
   /** §18.2: the system's ignore rules. */
   reviewViewIgnoreRules: ReviewViewIgnoreRule[];
   reviewAutoResolveMode: ReviewViewSystemMode;
+  reviewVisualVerification: boolean;
   /** §20.2: the default timing for every scope that did not choose. */
   reviewViewTiming: ReviewViewTiming;
   updatedByUserId?: number;
@@ -1092,6 +1097,7 @@ export interface SystemSettingsPatch {
   reviewViewMode?: ReviewViewSystemMode;
   reviewViewIgnoreRules?: ReviewViewIgnoreRule[];
   reviewAutoResolveMode?: ReviewViewSystemMode;
+  reviewVisualVerification?: boolean;
   reviewViewTiming?: ReviewViewTiming;
 }
 
@@ -1100,6 +1106,7 @@ export function defaultSystemSettings(): SystemSettingsRecord {
     reviewViewMode: DEFAULT_REVIEW_VIEW_SYSTEM_MODE,
     reviewViewIgnoreRules: [],
     reviewAutoResolveMode: DEFAULT_REVIEW_AUTO_RESOLVE_SYSTEM_MODE,
+    reviewVisualVerification: false,
     reviewViewTiming: DEFAULT_REVIEW_VIEW_TIMING,
   };
 }
@@ -4298,6 +4305,7 @@ export class InMemoryStore implements TaskStore {
       ...(patch.reviewViewMode !== undefined ? { reviewViewMode: patch.reviewViewMode } : {}),
       ...(patch.reviewViewIgnoreRules !== undefined ? { reviewViewIgnoreRules: patch.reviewViewIgnoreRules } : {}),
       ...(patch.reviewAutoResolveMode !== undefined ? { reviewAutoResolveMode: patch.reviewAutoResolveMode } : {}),
+      ...(patch.reviewVisualVerification !== undefined ? { reviewVisualVerification: patch.reviewVisualVerification } : {}),
       ...(patch.reviewViewTiming !== undefined ? { reviewViewTiming: patch.reviewViewTiming } : {}),
       ...(typeof patch.projectPrompt === "string" ? { projectPrompt: patch.projectPrompt } : {}),
       ...(updatedByUserId !== undefined ? { updatedByUserId } : {}),
@@ -4326,6 +4334,7 @@ export class InMemoryStore implements TaskStore {
       ...(patch.reviewViewMode !== undefined ? { reviewViewMode: patch.reviewViewMode } : {}),
       ...(patch.reviewViewIgnoreRules !== undefined ? { reviewViewIgnoreRules: patch.reviewViewIgnoreRules } : {}),
       ...(patch.reviewAutoResolveMode !== undefined ? { reviewAutoResolveMode: patch.reviewAutoResolveMode } : {}),
+      ...(patch.reviewVisualVerification !== undefined ? { reviewVisualVerification: patch.reviewVisualVerification } : {}),
       ...(patch.reviewViewTiming !== undefined ? { reviewViewTiming: patch.reviewViewTiming } : {}),
       ...(updatedByUserId !== undefined ? { updatedByUserId } : {}),
       updatedAt: new Date().toISOString(),
@@ -4344,6 +4353,7 @@ export class InMemoryStore implements TaskStore {
       ...(patch.reviewViewMode !== undefined ? { reviewViewMode: patch.reviewViewMode } : {}),
       ...(patch.reviewViewIgnoreRules !== undefined ? { reviewViewIgnoreRules: patch.reviewViewIgnoreRules } : {}),
       ...(patch.reviewAutoResolveMode !== undefined ? { reviewAutoResolveMode: patch.reviewAutoResolveMode } : {}),
+      ...(patch.reviewVisualVerification !== undefined ? { reviewVisualVerification: patch.reviewVisualVerification } : {}),
       ...(patch.reviewViewTiming !== undefined ? { reviewViewTiming: patch.reviewViewTiming } : {}),
       ...(updatedByUserId !== undefined ? { updatedByUserId } : {}),
       updatedAt: new Date().toISOString(),
