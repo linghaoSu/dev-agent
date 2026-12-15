@@ -27,7 +27,7 @@ import { cancelTaskIfActive } from "../apps/server/src/http/task-enqueue.ts";
 import { attachReservedPlanStatusNote } from "../apps/server/src/http/plan-chain.ts";
 import { composePrivateReviewQuestions } from "../apps/server/src/modules/review-view/private-question-composition.ts";
 import { postgresSubstrateQuestions } from "../apps/server/src/modules/review-view/substrate-question-postgres.ts";
-import { postgresDockerPrivateQuestionGrants, postgresDockerPrivateQuestionReceipts, postgresPrivateQuestionTasks } from "../apps/server/src/modules/review-view/question-task-postgres.ts";
+import { nativeQuestionCancellation, postgresDockerPrivateQuestionGrants, postgresDockerPrivateQuestionReceipts, postgresPrivateQuestionTasks } from "../apps/server/src/modules/review-view/question-task-postgres.ts";
 import { buildPrivateReviewQuestionPrompt, buildReviewQuestionPrompt } from "../apps/server/src/review-question-prompt.ts";
 import { postgresReviewViewQuestions } from "../apps/server/src/modules/review-view/ask-store-postgres.ts";
 import { purgeHistoricalReviewViewHovers } from "../apps/server/src/modules/review-view/hover.ts";
@@ -2275,6 +2275,29 @@ describePrisma("private review view questions", () => {
     expect(await questions.listForOwner(peer)).toEqual([]);
     expect(await questions.listForOwner(viewer)).toMatchObject([{ status: "COMPLETED", answer: result.answer }]);
     expect(JSON.stringify(await store.getTask(taskId))).not.toContain(result.answer);
+    const cancel = nativeQuestionCancellation(db as Parameters<typeof nativeQuestionCancellation>[0]);
+    expect(await cancel(viewer, first.questionId)).toBe(false);
+    const submitFollowUp = (replyToQuestionId: string, model = launch.model) => native.create(viewer, randomUUID(),
+      { ...selection, replyToQuestionId }, "Explain that part", expiresAt, route, { ...launch, model });
+    expect(await submitFollowUp(randomUUID())).toBeUndefined();
+    expect(await submitFollowUp(first.questionId, "changed-model")).toBeUndefined();
+    const active = (await submitFollowUp(first.questionId))!;
+    expect(await submitFollowUp(active.questionId)).toBeUndefined();
+    const activeRun = randomUUID();
+    expect(await native.claim(active.taskId, "active-owner", expiresAt, activeRun)).toBe(true);
+    expect(await cancel(peer, active.questionId)).toBe(false);
+    expect(await native.live(active.taskId, "active-owner", activeRun, headSha)).toBe(true);
+    expect(await cancel(viewer, active.questionId)).toBe(true);
+    expect(await native.live(active.taskId, "active-owner", activeRun, headSha)).toBe(false);
+    expect(await native.settle(active.taskId, "active-owner")).toBeUndefined();
+    expect((await store.getTask(active.taskId))?.status).toBe("CANCELLED");
+    expect(await questions.listForOwner(viewer)).toContainEqual(expect.objectContaining({
+      id: active.questionId, canFollowUp: true, status: "CANCELLED", answer: null,
+      selection: expect.objectContaining({ replyToQuestionId: first.questionId }),
+    }));
+    const guided = (await submitFollowUp(active.questionId))!;
+    expect(await cancel(viewer, guided.questionId)).toBe(true);
+    expect(await native.claim(guided.taskId, "late", expiresAt, randomUUID())).toBe(false);
     const other = (await submit(randomUUID()))!;
     expect(await native.claim(other.taskId, "other", expiresAt, randomUUID())).toBe(true);
     expect(await native.fail(other.taskId, "wrong")).toBe(false);
