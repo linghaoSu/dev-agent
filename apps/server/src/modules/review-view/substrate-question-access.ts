@@ -31,6 +31,7 @@ interface ReviewBinding {
   method: "oauth" | "apikey";
   model: string;
   question: string;
+  history?: string;
   projectPromptSnapshot: string | null;
   inputSha256: string | null;
   deadline: string;
@@ -67,7 +68,7 @@ export function createSubstrateQuestionAccess(deps: PrivateQuestionAccessDeps, t
       task, gitlabUserId: binding.gitlabUserId, selection: binding.selection, signal, stillCurrent: current,
     });
     if (evidence === undefined) return;
-    const text = buildPrivateReviewQuestionPrompt(binding, evidence);
+    const text = buildPrivateReviewQuestionPrompt(binding, evidence, binding.history);
     if (Buffer.byteLength(text) > 128 * 1024) return;
     const inputSha256 = createHash("sha256").update(text).digest("hex");
     if (binding.inputSha256 !== null && binding.inputSha256 !== inputSha256) return;
