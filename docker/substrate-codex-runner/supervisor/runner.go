@@ -217,6 +217,14 @@ func (r *Runner) start(id string, input StartRequest) StartStatus {
 		r.current.State, r.current.Error = "failed", "result_unavailable"
 		return StartFailed
 	}
+	// Only the restored browser review mounts this package volume. The wrapper
+	// stays in the supervised process group and execs the original Codex argv.
+	if r.browserEnabled && !input.Implementation && r.claude == nil && r.reference == "" {
+		if info, err := os.Lstat("/run/ci-agent-vue-cache/store"); err == nil && info.IsDir() {
+			cmd.Path = "/opt/ci-agent/restore-review-store.sh"
+			cmd.Args = append([]string{cmd.Path}, cmd.Args...)
+		}
+	}
 	cmd.Dir, cmd.SysProcAttr = r.workdir, childAttributes()
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(input.Prompt), stdout, stderr
 	if err := cmd.Start(); err != nil {

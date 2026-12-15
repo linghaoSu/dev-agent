@@ -5,6 +5,7 @@
 - The AX WorkerPool operator exception from 2026-12-11 ended with the switch to native Substrate Worker observation. The separate operator configuration has been retired.
 - The direct Substrate migration was approved during consolidation. Its opt-in maintenance connection file belongs to `kernel.runner` and is registered as `runner.substrate.actorCleanupConfigFile`.
 - The same migration registers the trusted review Actor JWT issuer as `runner.substrate.actorJwtIssuer` in `kernel.runner`.
+- The approved Substrate migration adds optional package-only preparation for loopback browser reviews. The deployment field belongs to `kernel.runner` with future registry key `runner.substrate.review.playwright.preparedVueStore`.
 - The approved Substrate migration keeps new-head reviews explicitly scoped during trial. The private review option belongs to `kernel.runner`, with registry keys `runner.substrate.review.allowUpdatedReview` and `runner.substrate.review.indexImage`.
 - The approved Substrate migration keeps project change notices private and opt-in while the isolated read-only reference is verified. Its profile image fields belong to `kernel.runner` under `runner.substrate.review.changeNotice`.
 - The approved Substrate migration restores browser recording for approved Issue implementation ([#123](https://github.com/linghaoSu/dev-agent/issues/123)) as a private deployment capability. Module and registry key if managed later: `kernel.runner` / `runner.substrate.review.approvedIssueImplementation.playwright`.

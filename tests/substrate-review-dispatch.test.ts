@@ -1,3 +1,5 @@
+import { ActorCacheUnavailable } from "../apps/server/src/runtime/substrate/actor-run-store.ts";
+import type { ReviewLaunchPlan } from "../apps/server/src/runtime/substrate/review-dispatch.ts";
 import { parseAgentTranscript, type Task } from "../packages/shared/src/index.ts";
 import { describe, expect, it, vi } from "vitest";
 
@@ -33,17 +35,40 @@ function fixture(options: { projectEnvironmentRevision?: (id: number) => Promise
     getBranchHeadSha: vi.fn(async () => head),
   };
   const start = vi.fn();
+  const plan = vi.fn(async (): Promise<ReviewLaunchPlan> => ({ atespace: "ci",
+    actorTemplate: { atespace: "ci", name: "review-template" }, templateVersion: "v1", rules: [] }));
   const dispatcher = new SubstrateReviewDispatcher({ project, gitlabOrigin: "https://git.example.test", gitlab, ...options,
     receipts, actors: { start }, runs: { get: vi.fn(async () => undefined) },
-    plan: vi.fn(async () => ({ atespace: "ci", actorTemplate: { atespace: "ci", name: "review-template" },
-      templateVersion: "v1", rules: [] })),
+    plan,
   });
   const prompt = vi.fn(async () => "Stable review prompt");
-  return { dispatcher, receipts, gitlab, start, prompt,
+  return { dispatcher, receipts, gitlab, start, prompt, plan,
     review: () => dispatcher.dispatch(task, "owner", prompt, async () => undefined, new AbortController().signal) };
 }
 
 describe("opt-in native Substrate review dispatcher", () => {
+  it("does not start a fallback review after a long wait on a now closed MR", async () => {
+    const { plan, receipts, gitlab, review, start } = fixture();
+    receipts.result.mockResolvedValue(undefined);
+    plan.mockImplementationOnce(async () => {
+      gitlab.getMergeRequest.mockResolvedValue({ ...liveMr, state: "closed" });
+      return { atespace: "ci", actorTemplate: { atespace: "ci", name: "ordinary" },
+        templateVersion: "v1", rules: [], refreshAfterStore: true };
+    });
+    await expect(review()).rejects.toThrow("no longer matches");
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it("falls back once on Tag expiry before reservation", async () => {
+    const { plan, receipts, start, review } = fixture();
+    plan.mockResolvedValueOnce({ atespace: "ci", actorTemplate: { atespace: "ci", name: "prepared" },
+      templateVersion: "v2", rules: [], sourceCache: { cacheKey: "cache", atespace: "ci", name: "tag", uid: "uid" } });
+    receipts.result.mockImplementation(async () => start.mock.calls.length >= 2 ? approval : undefined);
+    start.mockRejectedValueOnce(new ActorCacheUnavailable()).mockResolvedValueOnce({ progress: { state: "running" } });
+    await expect(review()).resolves.toEqual(approval);
+    expect(start.mock.calls.map(([selected]) => selected.actorTemplate.name)).toEqual(["prepared", "review-template"]);
+  });
+
   it("reports actual capacity waits while retrying the same run and clears the wait after readiness", async () => {
     const { dispatcher, receipts, start, prompt } = fixture();
     receipts.result.mockImplementation(async () => start.mock.calls.length === 3 ? approval : undefined);

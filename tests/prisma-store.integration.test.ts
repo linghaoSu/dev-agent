@@ -4524,8 +4524,12 @@ describePrisma("Substrate early view dependency prewarm", () => {
     await expect(cache.recordReadyForClaim({ ...reclaimed, scope: reviewScope, runId: storeWarm.runId }, storeActor.uid, reviewTag)).resolves.toBe(true);
     const reviewClaim = { taskId: source.id, runOwner: "review" };
     await tasks.updateTask(source.id, { status: "RUNNING", runOwner: "review", runClaimUntil: "2100-01-01T00:00:00Z" });
+    await expect(receipts.reviewStorePending(reviewClaim, input)).resolves.toBe("preparing");
+    await expect(receipts.reviewStorePending({ ...reviewClaim, runOwner: "stale" }, input)).resolves.toBeUndefined();
+    await expect(receipts.reviewStorePending(reviewClaim, { ...input, startSha: baseSha })).resolves.toBeUndefined();
     await expect(receipts.reviewStoreDigest(reviewClaim, input, templateUid)).resolves.toBeUndefined();
     await tasks.updateTask(task.id, { status: "COMPLETED" });
+    await expect(receipts.reviewStorePending(reviewClaim, input)).resolves.toBeUndefined();
     await expect(receipts.reviewStoreDigest(reviewClaim, input, templateUid)).resolves.toBe(dependencyDigest);
     await expect(receipts.reviewStoreDigest(reviewClaim, input, randomUUID())).resolves.toBeUndefined();
     await expect(receipts.reviewStoreDigest(reviewClaim, { ...input, startSha: baseSha }, templateUid)).resolves.toBeUndefined();
