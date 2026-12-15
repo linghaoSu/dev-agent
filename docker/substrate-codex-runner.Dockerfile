@@ -27,6 +27,7 @@ WORKDIR /workspace
 ENTRYPOINT ["/usr/local/bin/ci-agent-runner"]
 
 FROM codex-runtime AS substrate-codex-playwright-client
+COPY --chmod=0555 docker/substrate-codex-runner/restore-review-store.sh /opt/ci-agent/restore-review-store.sh
 COPY --chmod=0755 docker/ci-agent-playwright.mjs /usr/local/bin/ci-agent-playwright
 
 FROM codex-runtime AS substrate-codex

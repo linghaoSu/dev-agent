@@ -9,6 +9,7 @@ on:
       - 'docker/substrate-codex-runner.Dockerfile'
       - 'docker/substrate-codex-runner/**'
       - 'tests/substrate-playwright-runner-start.mjs'
+      - 'tests/substrate-playwright-offline.mjs'
       - 'tests/substrate-implementation-final-answer.mjs'
       - 'tests/substrate-project-environment.mjs'
       - 'docker/substrate-review-manager.Dockerfile'
@@ -148,6 +149,11 @@ jobs:
               -v "$PWD/tests/substrate-playwright-runner-start.mjs:/tmp/start.mjs:ro" \
               dev-agent-codex:browser-contract /tmp/start.mjs "$mode"
           done
+          docker run --rm --network none --pull never --entrypoint node \
+            -v "$RUNNER_TEMP/manager-start:/tmp/manager-start:ro" \
+            -v "$PWD/tests/substrate-playwright-runner-start.mjs:/tmp/start.mjs:ro" \
+            -v "$PWD/tests/substrate-playwright-offline.mjs:/tmp/substrate-playwright-offline.mjs:ro" \
+            dev-agent-codex:browser-contract /tmp/start.mjs recording restored
       - name: Check signed project variables and echo rejection with the real Codex Runner
         timeout-minutes: 2
         run: |
