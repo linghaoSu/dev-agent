@@ -7,6 +7,7 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { expect, it } from "vitest";
 import { codexControlledNativeCommand, CONTROLLED_SINGLE_THREAD_BRIDGE_HASH } from "../packages/runner/src/codex-controlled-bridge.ts";
+// @ts-expect-error The Actor image runs plain ESM.
 import { privateTurnControl } from "../docker/substrate-private-question/active-turn.mjs";
 import { responseStream } from "./helpers/codex-responses-fixture.mjs";
 
