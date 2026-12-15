@@ -121,6 +121,24 @@ export async function takePlanStatusNote(
   return { statusNoteId, restore };
 }
 
+export async function attachReservedPlanStatusNote(
+  store: TaskStore,
+  artifact: Pick<PlanArtifact, "taskId"> | undefined,
+  taskId: string,
+  enqueueReportRetry: (taskId: string, delayMs: number) => Promise<void>,
+): Promise<void> {
+  const task = await store.getTask(taskId);
+  if (task?.status !== "PENDING" || task.statusNoteId) return;
+  const takeover = await takePlanStatusNote(store, artifact, { enqueueReportRetry });
+  if (!takeover.statusNoteId) return;
+  let attached = false;
+  try {
+    attached = Boolean(await store.updateTaskIfStatus(taskId, "PENDING", { statusNoteId: takeover.statusNoteId }));
+  } finally {
+    if (!attached) await takeover.restore();
+  }
+}
+
 async function suppressPendingReportRetry(
   store: TaskStore,
   task: Task,

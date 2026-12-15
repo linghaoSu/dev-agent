@@ -3990,8 +3990,7 @@ a.actor-badge:hover .actor-name {
   font-variant-numeric: tabular-nums;
 }
 
-.terminal-toolbar input,
-.terminal-toolbar textarea {
+.terminal-toolbar input {
   min-width: 0;
   flex: 1;
   padding: 6px 11px;
@@ -4000,10 +3999,6 @@ a.actor-badge:hover .actor-name {
   background: rgba(255, 255, 255, 0.03);
   font-family: var(--mono);
   font-size: 12px;
-}
-
-.terminal-toolbar textarea {
-  resize: vertical;
 }
 
 .terminal-toolbar button {
@@ -4017,23 +4012,6 @@ a.actor-badge:hover .actor-name {
 .terminal-toolbar button:hover {
   border-color: var(--accent-strong);
   background: var(--accent-strong);
-}
-
-.terminal-turn-preview {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
-  gap: 12px;
-  padding: 10px 16px;
-  color: #d8dee8;
-  border-top: 1px solid var(--tty-line);
-}
-
-.terminal-turn-preview pre {
-  max-height: 9rem;
-  margin: 4px 0 0;
-  overflow: auto;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
 }
 
 .terminal-frame {
@@ -7895,6 +7873,11 @@ a.actor-badge:hover .actor-name {
   padding: 24px;
 }
 
+.terminal-session-actions > span { display: contents; }
+.terminal-session-actions button { white-space: nowrap; }
+.terminal-session-actions > span .text-button { color: var(--accent); }
+
+.terminal-session-actions,
 .terminal-session-bar {
   display: flex;
   align-items: center;
