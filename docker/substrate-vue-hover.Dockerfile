@@ -17,6 +17,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 COPY docker/ci-agent-hover-ts.mjs /usr/local/lib/ci-agent/ci-agent-hover-ts.mjs
 COPY --from=bundle /out/vue-hover-actor.mjs /opt/vue-hover/actor.mjs
 FROM workload AS durable
+COPY docker/substrate-vue-hover/review-transfer.cjs /opt/vue-hover/review-transfer.cjs
 COPY docker/substrate-review/hover-cache-entry.mjs /opt/vue-hover/hover-cache-entry.mjs
 COPY docker/substrate-vue-hover/cache-entry.mjs /opt/vue-hover/cache-entry.mjs
 COPY docker/substrate-review/review-cache-gate.mjs /opt/vue-hover/review-cache-gate.mjs

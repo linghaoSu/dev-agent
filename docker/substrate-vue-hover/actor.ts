@@ -48,7 +48,7 @@ try {
     const ready = await runHoverPrewarm(prewarm, origin, repositoryOrigin, signal, async (workspace, changed, deadline) => {
       if (scope === "review-root") {
         return prewarmReviewRoot(workspace, { cache: cacheVolume!, deadline, registry: process.env.CI_AGENT_VUE_REGISTRY ?? "",
-          caFile: process.env.NODE_EXTRA_CA_CERTS });
+          caFile: process.env.NODE_EXTRA_CA_CERTS }, undefined, signal);
       }
       return prewarmVueSnapshots(workspace, changedOptions(workspace, changed, deadline, cacheVolume ? "prepare" : undefined));
     }, scope);
