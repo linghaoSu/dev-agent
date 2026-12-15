@@ -5,14 +5,16 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, statSync } from "node:fs";
 
 const input = JSON.parse(readFileSync("/fixture.json", "utf8"));
-const origin = process.env.CI_AGENT_REVIEW_ORIGIN;
+const session = process.env.CI_AGENT_SESSION_ORIGIN;
+const origin = session ?? process.env.CI_AGENT_REVIEW_ORIGIN;
 const calls = [];
 globalThis.fetch = async (url, options) => {
   assert.equal(options.redirect, "error");
   assert.equal(options.headers.authorization, "Bearer substrate-egress-placeholder");
   calls.push(url);
-  if (url === origin + "/internal/substrate/run/input") return Response.json(input);
-  assert.equal(url, origin + "/internal/substrate/runs/" + input.runId + "/checkout.pack");
+  if (url === origin + (session ? "/internal/substrate/session/checkout" : "/internal/substrate/run/input")) return Response.json(input);
+  assert.equal(url, origin + (session ? "/internal/substrate/session/checkout.pack"
+    : "/internal/substrate/runs/" + input.runId + "/checkout.pack"));
   const pack = readFileSync("/fixture.pack");
   return new Response(pack, { headers: { "content-type": "application/octet-stream", "content-length": String(pack.length) } });
 };
@@ -27,5 +29,8 @@ process.once("beforeExit", () => {
   assert.equal(git("rev-parse", "HEAD"), input.targetSha);
   assert.equal(git("rev-parse", "refs/remotes/origin/main"), input.baseSha);
   assert.equal(git("remote"), "");
-  console.log("Verified bounded checkout " + input.targetSha);
+  if (process.env.EXPECT_REVIEWED_FILE === "1") {
+    assert.equal(readFileSync("/workspace/reviewed.txt", "utf8"), "private session fixture");
+  }
+  console.log("Verified bounded checkout " + input.targetSha + (session ? " (Session)" : ""));
 });

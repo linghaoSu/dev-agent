@@ -55,3 +55,5 @@ the lease and revalidates the opening, current Developer access, repository
 and both MR refs before export and again before writing bytes. The existing
 review route still requires a running task. Registration requires an explicit
 deployment admission. No repository URL or credential is passed in this GET.
+
+The v1 checkout image checks the declared object count across HTTP chunks and streams the exact response into single-threaded Git index-pack. Before materializing the tree, it checks object reachability, object sizes and repeated path costs against the export limits. At intake and before checkout it checks available filesystem space for the respective operation plus 256 MiB of headroom. These snapshots and logical bounds cannot reserve host storage for a durable directory. A failed import publishes no ready receipt. Direct GitLab checkouts are unaffected.
