@@ -9,6 +9,7 @@ on:
       - "packages/runner/src/codex-controlled-bridge.ts"
       - "tests/codex-controlled-bridge.test.ts"
       - "tests/private-native-steer.test.ts"
+      - "docker/substrate-private-question/active-turn.mjs"
       - "tests/helpers/codex-responses-fixture.mjs"
   workflow_dispatch:
 
