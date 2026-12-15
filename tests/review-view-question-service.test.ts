@@ -153,6 +153,7 @@ it.each(["native", "docker", "unsupported", "moved", "unfinished", "missing", "m
     const docker = vi.fn(async () => ({ questionId: "docker", taskId: "d" }));
     const native = vi.fn(async () => ({ questionId: "native", taskId: "n" }));
     const cancel = vi.fn(async () => true);
+    const direct = vi.fn(async () => true);
     const project = { id: 3, pathWithNamespace: "sample/review" };
     const admission = {
       create: docker, allowNativeOAuth: true, preferences: new InMemoryStore(),
@@ -171,7 +172,7 @@ it.each(["native", "docker", "unsupported", "moved", "unfinished", "missing", "m
     const test = await fixture(undefined, { tasks: { enqueue }, docker: admission, native: {
       readProducer, deployment: mode === "unsupported" ? undefined : {
         project: mode === "moved" ? { ...project, pathWithNamespace: "other/review" } : project,
-        admission: { ...admission, create: native }, cancel,
+        admission: { ...admission, create: native }, cancel, direct,
       },
     } });
     try {
@@ -207,8 +208,28 @@ it.each(["native", "docker", "unsupported", "moved", "unfinished", "missing", "m
         }
         expect(docker).toHaveBeenCalledTimes(mode === "docker" ? 1 : 0);
       }
+      const id = randomUUID();
+      const steer = (user = 21, patch = {}, origin = headers.origin) => test.app.inject({
+        method: "POST", url: url + "/questions/" + id + "/steer",
+        headers: { origin, "test-user": String(user) },
+        payload: { text: "Focus on concurrency", requestId: test.input.requestId, viewTaskId: "producer",
+          baseSha: test.input.baseSha, headSha: test.input.headSha, startSha: test.view.startSha, ...patch },
+      });
+      expect((await steer(23)).statusCode).toBe(404);
+      expect((await steer(22)).statusCode).toBe(409);
+      expect((await steer(21, {}, "https://other.example.test")).statusCode).toBe(403);
+      expect((await steer(21, { viewTaskId: "outdated" })).statusCode).toBe(409);
+      expect((await steer(21, { text: " " })).statusCode).toBe(422);
+      expect(direct).not.toHaveBeenCalled();
+      const receipt = await steer();
+      expect(receipt.statusCode).toBe(mode === "native" ? 202 : 409);
+      if (mode !== "native") expect(direct).not.toHaveBeenCalled();
       if (mode === "native") {
-        const id = randomUUID();
+        expect(receipt.json()).toEqual({ ok: true });
+        expect(direct).toHaveBeenCalledWith({ viewId: test.view.id, gitlabUserId: 21, projectId: 3, questionId: id,
+          credentialId: "mine" }, { method: "oauth", model: expect.any(String) }, test.input.requestId, "Focus on concurrency");
+        direct.mockResolvedValueOnce(false);
+        expect((await steer()).statusCode).toBe(409);
         const stop = (user: number, origin = headers.origin) => test.app.inject({
           method: "POST", url: url + "/questions/" + id + "/cancel",
           headers: { origin, "test-user": String(user) }, payload: {},

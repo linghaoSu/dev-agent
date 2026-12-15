@@ -2543,7 +2543,14 @@ describePrisma("private review view questions", () => {
       for (const text of [" ", "x".repeat(4001), "\u0000"]) {
         expect(await native.enqueueDirection(used, scope, id, text)).toBe(false);
       }
-      const send = () => native.enqueueDirection(used, scope, id, direction);
+      const target = { method, model: launch.model } as const;
+      for (const wrong of [{ gitlabUserId: 32 }, { viewId: randomUUID() }, { questionId: randomUUID() },
+        { credentialId: randomUUID() }, { projectId: 9 }]) {
+        expect(await native.direct({ ...scope, ...wrong }, target, id, direction)).toBe(false);
+      }
+      expect(await native.direct(scope, { ...target, model: "changed" }, id, direction)).toBe(false);
+      expect(await native.direct(scope, { ...target, method: "apikey" }, id, direction)).toBe(false);
+      const send = () => native.direct(scope, target, id, direction);
       expect((await Promise.all([send(), send()])).filter(Boolean)).toHaveLength(1);
       const ticket = (await native.directionTicket(used, 1))!;
       expect(ticket).toBeTruthy();
@@ -2601,6 +2608,7 @@ describePrisma("private review view questions", () => {
       return;
     }
     expect(await native.enqueueDirection(used, scope, id, direction)).toBe(false);
+    expect(await native.direct(scope, { method, model: launch.model }, id, direction)).toBe(false);
     expect(await native.stage(used, { ...result, answer: "x".repeat(24001) })).toBe(false);
     expect(await native.stage(used, result)).toBe(true);
     expect(await native.stage(used, result)).toBe(true);

@@ -8,6 +8,7 @@ import type { TaskEnqueuePort } from "../../../ports/task-enqueue.ts";
 import type { CredentialResolution } from "../../../credential-resolver.ts";
 import { groupPathFromProjectPath, resolveRunPreference, type PreferenceResolverStore } from "../../../preference-resolver.ts";
 import type { AskScope, ReviewViewQuestionStore } from "../ask-store.ts";
+import type { postgresSubstrateQuestions } from "../substrate-question-postgres.ts";
 import type { CurrentViewStore } from "../hover.ts";
 import type { DockerPrivateQuestionLaunch, PrivateQuestionRoute, ReviewViewAskSelection } from "../../../ports/review-view-question.ts";
 import { maxQuestionImages, type ReviewQuestionImage } from "../../../review-question-images.ts";
@@ -31,7 +32,8 @@ export interface ReviewViewQuestionRoutesDeps {
   docker?: CredentialQuestionAdmission;
   native?: {
     readProducer(viewTaskId: string): Promise<Pick<Task, "id" | "trigger" | "status" | "project" | "payload" | "runnerExecution"> | undefined>;
-    deployment?: { project: Pick<Task["project"], "id" | "pathWithNamespace">; admission: CredentialQuestionAdmission; cancel?: ReviewViewQuestionStore["cancel"] };
+    deployment?: { project: Pick<Task["project"], "id" | "pathWithNamespace">; admission: CredentialQuestionAdmission;
+      direct?: ReturnType<typeof postgresSubstrateQuestions>["direct"]; cancel?: ReviewViewQuestionStore["cancel"] };
   };
   gitlab: Pick<GitLabAccessPort, "projectAccess"> & {
     asUser: (user: Parameters<GitLabAccessPort["asUser"]>[0]) =>
@@ -108,7 +110,7 @@ function statusFor(error: string) {
 }
 
 export function isReviewViewQuestionReaderPost(method: string, path: string): boolean {
-  return method === "POST" && /^\/api\/review-views\/[^/]+\/questions(?:\/[0-9a-f-]{36}\/cancel)?$/.test(path);
+  return method === "POST" && /^\/api\/review-views\/[^/]+\/questions(?:\/[0-9a-f-]{36}\/(?:cancel|steer))?$/.test(path);
 }
 
 /** Register only with the same private executor and database used by the queue consumer. */
@@ -152,6 +154,14 @@ export function registerReviewViewQuestionRoutes(app: FastifyInstance, deps: Rev
   }
   const service = reviewViewQuestionService({
     views: deps.views, questions: deps.questions, cancel: deps.native?.deployment?.cancel,
+    async direct(route, scope, viewTaskId, questionId, requestId, text) {
+      const deployment = deps.native?.deployment;
+      if (!deployment?.direct) return false;
+      const plan = await planRoute(route, scope, viewTaskId);
+      if (!plan || plan.admission !== deployment.admission) return false;
+      return deployment.direct({ ...scope, questionId, credentialId: plan.credentialId },
+        { model: plan.model, method: plan.oauth ? "oauth" : "apikey" }, requestId, text);
+    },
     async canAskReview(view) {
       const native = deps.native;
       if (!native?.deployment || !view.viewTaskId || view.projectId !== native.deployment.project.id) return false;
@@ -192,5 +202,16 @@ export function registerReviewViewQuestionRoutes(app: FastifyInstance, deps: Rev
   app.post<{ Params: Params & { questionId: string } }>("/api/review-views/:viewId/questions/:questionId/cancel", {
     bodyLimit: 128, schema: { params: { type: "object", properties: { questionId: { type: "string", format: "uuid" } } } },
   }, async (request, reply) => respond(reply, 200, await service.cancel(request, request.params.viewId, request.params.questionId)));
+  const { baseSha, headSha, startSha, viewTaskId, question: text } = requestSchema.properties;
+  app.post<{ Params: Params & { questionId: string }; Body: Parameters<typeof service.direct>[3] }>(
+    "/api/review-views/:viewId/questions/:questionId/steer", {
+      bodyLimit: 32 * 1024, logLevel: "silent", schema: {
+        params: { type: "object", properties: { questionId: { type: "string", format: "uuid" } } },
+        body: { type: "object", additionalProperties: false,
+          required: ["requestId", "baseSha", "headSha", "startSha", "viewTaskId", "text"],
+          properties: { requestId: { type: "string", format: "uuid" }, baseSha, headSha, startSha, viewTaskId, text } },
+      },
+    }, async (request, reply) => respond(reply, 202,
+      await service.direct(request, request.params.viewId, request.params.questionId, request.body)));
   return service.available;
 }
