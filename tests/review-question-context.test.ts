@@ -5,7 +5,7 @@ import type { Task } from "../packages/shared/src/types.ts";
 import { loadReviewQuestionContext } from "../apps/server/src/review-question-context.ts";
 import { buildDockerLiveQuestionPrompt } from "../apps/server/src/runtime/docker/live-question-worker.ts";
 import { createPrivateQuestionEvidenceReader } from "../apps/server/src/modules/review-view/question-evidence.ts";
-import { reviewViewAskSelection, reviewViewAskSelections } from "../apps/server/src/modules/review-view/ask-selection.ts";
+import { reviewOverview, reviewViewAskSelection, reviewViewAskSelections } from "../apps/server/src/modules/review-view/ask-selection.ts";
 import type { ReviewViewRecord } from "../apps/server/src/store.ts";
 
 const headSha = "a".repeat(40);
@@ -68,6 +68,21 @@ describe("AX MR /ask diff context", () => {
     }] },
   };
   const range = { fileId: "run", baseSha, headSha, anchor: { hunkId: "first", side: "old", line: 1 } } as const;
+
+  it("can start from the authorized review summary and a bounded pinned diff without an anchor", async () => {
+    const result = reviewOverview(view, range);
+    if (!result.ok) throw new Error(result.error);
+    const selection = { ...result.selection, review: { title: "Role changes", summary: "Use the new roles." } };
+    const evidence = await loadReviewQuestionContext({ ...fixture(), selection, selectionOnly: true });
+    const body = JSON.parse(evidence);
+    expect(body).toMatchObject({ review: selection.review, mergeRequest: { baseSha, headSha, startSha }, incomplete: true });
+    expect(body.files[0]).toMatchObject({ newPath: "src/run.ts", diff: "@@ -1 +1 @@\n-old\n+new" });
+    expect(body.files[1].diff.length).toBe(4096);
+    expect(body).not.toHaveProperty("selection");
+    expect(evidence).not.toContain("private-metadata");
+    expect(reviewOverview(view, { ...range, headSha: "e".repeat(40) }).ok).toBe(false);
+    await expect(loadReviewQuestionContext({ ...fixture(), selection })).rejects.toThrow("private question");
+  });
 
   it("revalidates every fragment from the pinned diff and includes only selected columns", async () => {
     const second = { ...range, anchor: { ...range.anchor, side: "new" as const }, startColumn: 2, endColumn: 3 };

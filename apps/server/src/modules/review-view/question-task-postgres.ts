@@ -1,3 +1,4 @@
+import { sealReviewQuestionImages, type ReviewQuestionImage } from "../../review-question-images.ts";
 import { randomUUID } from "node:crypto";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import type { DockerPrivateEvidenceFailureReceipt, DockerPrivateEvidenceIdentity, DockerPrivateEvidenceResult } from "@ci-agent/runner/src/docker-private-evidence.ts";
@@ -46,10 +47,12 @@ function validDockerLaunch(launch: DockerPrivateQuestionLaunch) {
   return /^[A-Za-z0-9_-]{1,128}$/.test(launch.credentialId) && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(launch.model);
 }
 
-export function privateQuestionProducer(db: Pick<PrismaClient, "$transaction">, native?: { id: number; pathWithNamespace: string }) {
+export function privateQuestionProducer(db: Pick<PrismaClient, "$transaction">, native?: { id: number; pathWithNamespace: string }, imageKey?: Buffer) {
   return async function create(scope: AskScope, requestId: string, selection: ReviewViewAskSelection, question: string, expiresAt: Date,
-    route: PrivateQuestionRoute, launch: DockerPrivateQuestionLaunch) {
-    if (selection.replyToQuestionId !== undefined && !native) return;
+    route: PrivateQuestionRoute, launch: DockerPrivateQuestionLaunch, images: ReviewQuestionImage[] = []) {
+    if ((images.length && (!native || !imageKey)) || images.length !== (selection.imageHashes?.length ?? 0) ||
+        images.some((image, index) => image.sha256 !== selection.imageHashes?.[index])) return;
+    if (!native && (selection.replyToQuestionId !== undefined || selection.scope === "review")) return;
     if (!route || !validDockerLaunch(launch) || (native && (route.project.id !== native.id || route.project.pathWithNamespace !== native.pathWithNamespace))) return;
     const payload = JSON.stringify({
       ...(native ? { runnerSubstratePrivateQuestion: true } : { runnerRoute: "docker" }),
@@ -116,8 +119,11 @@ export function privateQuestionProducer(db: Pick<PrismaClient, "$transaction">, 
               AND c."ownerGitlabUserId" = q."gitlabUserId" AND c.agent = 'codex'
               AND c.method::text = ${launch.oauth ? "oauth" : "apikey"} AND c."disabledReason" IS NULL)` : Prisma.empty}`);
       if (count !== 1) throw new QuestionProducerUnavailable();
+      const ciphertext = images.length ? sealReviewQuestionImages(images, imageKey, {
+        viewId: scope.viewId, gitlabUserId: scope.gitlabUserId, questionId: created.id,
+      }) : null;
       await tx.$executeRaw(Prisma.sql`
-        UPDATE "ReviewViewQuestion" SET "taskId" = ${taskId} WHERE id = ${created.id}`);
+        UPDATE "ReviewViewQuestion" SET "taskId" = ${taskId}, images = to_jsonb(${ciphertext}::text) WHERE id = ${created.id}`);
       return { questionId: created.id, taskId };
     }).catch(error => {
       if (!(error instanceof QuestionProducerUnavailable)) throw error;
@@ -401,7 +407,7 @@ export function nativeQuestionCancellation(db: Pick<PrismaClient, "$executeRaw">
         AND t.status IN ('PENDING', 'RUNNING') AND q.status = 'PENDING'
       FOR UPDATE OF t, q
     ), stopped AS (
-      UPDATE "ReviewViewQuestion" q SET status = 'CANCELLED', "stagedAnswer" = NULL, "stagedExecution" = NULL
+      UPDATE "ReviewViewQuestion" q SET status = 'CANCELLED', images = NULL, "stagedAnswer" = NULL, "stagedExecution" = NULL
       FROM target WHERE q.id = target."questionId" RETURNING q."taskId"
     )
     UPDATE "Task" t SET status = 'CANCELLED', "completedAt" = (clock_timestamp() AT TIME ZONE 'UTC'),

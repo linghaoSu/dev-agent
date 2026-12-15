@@ -5,6 +5,8 @@ import type { ReviewViewAskSelection, ReviewViewFragment } from "../../ports/rev
 import type { ReviewViewRecord } from "../../store.ts";
 import { anchorToPosition } from "./anchor.ts";
 
+type SelectedCode = Extract<ReviewViewAskSelection, { fileId: string }>;
+
 interface SelectionRequest {
   fileId: string;
   baseSha: string;
@@ -28,7 +30,7 @@ export function reviewViewAskSelection(view: ReviewViewRecord, input: SelectionR
   const anchor: ReviewViewCommentAnchor = { hunkId, side, line, ...(endLine === undefined ? {} : { endLine, ...(endSide ? { endSide } : {}) }) };
   const mapped = anchorToPosition({ ...diff, files: [file] }, anchor);
   if (!mapped.ok) return { ok: false, error: mapped.error } as const;
-  const selection: ReviewViewAskSelection = {
+  const selection: SelectedCode = {
     viewId: view.id,
     viewTaskId: view.viewTaskId,
     projectId: view.projectId,
@@ -54,7 +56,7 @@ export function reviewViewAskSelections(view: ReviewViewRecord, input: MultiRequ
   if ("fileId" in input || "anchor" in input || input.selections.length > maxFragments) return invalid;
   const read = fragmentReader();
   const selections: ReviewViewFragment[] = [];
-  let first: ReviewViewAskSelection | undefined;
+  let first: SelectedCode | undefined;
   for (const part of input.selections) {
     const { fileId, anchor, startColumn, endColumn } = part;
     const resolved = reviewViewAskSelection(view, { fileId, anchor, baseSha: input.baseSha, headSha: input.headSha });
@@ -69,4 +71,17 @@ export function reviewViewAskSelections(view: ReviewViewRecord, input: MultiRequ
   }
   if (!first) return invalid;
   return { ok: true, selection: { ...first, selections } } as const;
+}
+
+export function reviewOverview(view: ReviewViewRecord, input: { baseSha: string; headSha: string }) {
+  if (!view.viewTaskId || view.headSha !== input.headSha || view.baseSha !== input.baseSha) {
+    return { ok: false, error: "review_view_stale" } as const;
+  }
+  const selection: ReviewViewAskSelection = {
+    scope: "review", viewId: view.id, viewTaskId: view.viewTaskId, projectId: view.projectId,
+    iid: view.mergeRequestIid, generation: view.generation,
+    review: { title: view.view?.batch.title ?? "", summary: view.view?.batch.summary ?? "" },
+    position: { baseSha: view.baseSha, headSha: view.headSha, startSha: view.startSha },
+  };
+  return { ok: true, selection } as const;
 }

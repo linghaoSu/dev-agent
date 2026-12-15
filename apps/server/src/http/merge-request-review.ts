@@ -14,13 +14,13 @@ import { actorIdentityFromGitLabUser, resolveGitLabActor } from "../actor-identi
 import { deniedLaunchBody, preflightLaunch } from "../task-launch-request.ts";
 import { isRecord, enqueueWithQueuedStatusNote, cancelTaskIfActive, cancelMergeRequestReviewTask, messageFromError, lifecycleReopenEligibleFromPayload, lifecycleEventTimeFromPayload, type TaskCreationDeps } from "./task-enqueue.ts";
 
-export function isMatchingManualReviewRerunTask(task: Task, agent: AgentName, generation: number | undefined): boolean {
+export function isMatchingManualReviewRerunTask(task: Task, agent: AgentName, generation: number | undefined, headSha?: string): boolean {
   return (
     task.trigger === "SLASH_REVIEW" &&
     task.command?.kind === "review" &&
     task.rerunReason === MANUAL_REVIEW_RERUN_REASON &&
     task.agent === agent &&
-    !task.headSha &&
+    task.headSha === headSha &&
     (generation === undefined || task.generation === generation)
   );
 }

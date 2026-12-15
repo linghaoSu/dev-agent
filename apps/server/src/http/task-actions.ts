@@ -11,6 +11,7 @@ import { isUsernameInList } from "./credentials.ts";
 import { DEVELOPER_ACCESS, type RouteAccess } from "./route-access.ts";
 
 export interface TaskActionRouteDeps {
+  nativeReviewScope?: ServerAppDependencies["nativeReviewScope"];
   config: ServerAppDependencies["config"];
   store: ServerAppDependencies["store"];
   queue: ServerAppDependencies["queue"];
@@ -37,7 +38,7 @@ export interface TaskActionRouteDeps {
 }
 
 export function registerTaskActionRoutes(fastify: FastifyInstance, {
-  config, store, queue, runner, gitlabClient, statusReporter, sessions, launchGate, userAuth, taskForUser,
+  nativeReviewScope, config, store, queue, runner, gitlabClient, statusReporter, sessions, launchGate, userAuth, taskForUser,
   revokeProxyTaskTokens: REVOKE_PROXY_TASK_TOKENS, cancelModuleTaskOnly, moduleRerunnable, moduleCancelRequiresSystemManager,
 }: TaskActionRouteDeps): void {
   fastify.post("/api/tasks/:taskId/review", async (request, reply) => {
@@ -52,6 +53,7 @@ export function registerTaskActionRoutes(fastify: FastifyInstance, {
       return reply.code(400).send({ error: messageFromError(error) });
     }
     const result = await rerunReviewTask({
+      nativeReviewScope, gitlabClient,
       sourceTask,
       options,
       config,
@@ -88,6 +90,7 @@ export function registerTaskActionRoutes(fastify: FastifyInstance, {
       return reply.code(400).send({ error: messageFromError(error) });
     }
     const result = await rerunTask({
+      nativeReviewScope,
       sourceTask,
       moduleRerunnable,
       options,

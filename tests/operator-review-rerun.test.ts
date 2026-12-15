@@ -12,6 +12,41 @@ import type { DockerAgentRunner } from "../packages/runner/src/index.ts";
 import { MANUAL_REVIEW_RERUN_REASON } from "../packages/shared/src/index.ts";
 
 describe("operator review rerun API", () => {
+  it.each([
+    ["review", "MR_ASSIGNED_REVIEW"], ["rerun", "MR_ASSIGNED_REVIEW"], ["rerun", "SLASH_REVIEW"],
+  ] as const)("pins live GitLab HEAD for %s of %s and refuses stale or unverified metadata", async (action, trigger) => {
+    const store = new InMemoryStore();
+    const queue = createQueue();
+    const head = "a".repeat(40);
+    const details = { state: "opened", iid: 45, project_id: 123, source_project_id: 123, source_branch: "feature",
+      target_branch: "main", sha: head, diff_refs: { head_sha: head, base_sha: "b".repeat(40) } };
+    const getMergeRequest = vi.fn(async () => details);
+    const app = await createEnforceServerApp({
+      config: createConfig(), store, queue, runner: createRunner() as unknown as DockerAgentRunner,
+      gitlabClient: { getMergeRequest }, nativeReviewScope: task => task.trigger === "SLASH_REVIEW" && task.agent === "codex",
+    });
+    try {
+      const source = await store.createTask(createReviewInput({
+        trigger, headSha: trigger === "SLASH_REVIEW" ? undefined : "f".repeat(40),
+        ...(trigger === "SLASH_REVIEW" ? { command: { kind: "review" as const, scope: "diff" as const } } : {}),
+      }));
+      await store.updateTask(source.id, { status: "FAILED" });
+      const submit = () => app.inject({ method: "POST", url: `/api/tasks/${source.id}/${action}` });
+      getMergeRequest.mockRejectedValueOnce(new Error("offline"))
+        .mockResolvedValueOnce({ ...details, sha: "c".repeat(40) })
+        .mockResolvedValueOnce({ ...details, source_project_id: 456 })
+        .mockResolvedValueOnce({ ...details, state: "closed" });
+      for (let i = 0; i < 4; ++i) expect((await submit()).statusCode).toBe(409);
+      expect(queue.enqueue).not.toHaveBeenCalled();
+      const response = await submit();
+      expect(response.statusCode).toBe(200);
+      const { taskId } = response.json<{ taskId: string }>();
+      expect(await store.getTask(taskId)).toMatchObject({ trigger: "SLASH_REVIEW", generation: 1, headSha: head });
+      expect((await submit()).json()).toMatchObject({ taskId, deduped: true });
+      expect(queue.enqueue).toHaveBeenCalledTimes(1);
+    } finally { await app.close(); }
+  });
+
   it("refuses to rerun the review view's and the profile's scan / notice tasks through the real route wiring (module console hooks, 1.3 H6b-2, P2-6)", async () => {
     const store = new InMemoryStore();
     const queue = createQueue();
