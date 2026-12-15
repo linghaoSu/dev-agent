@@ -47,8 +47,8 @@ function owner(binding: Binding) {
   return { gitlabUserId: binding.gitlabUserId, projectId: "kind" in binding ? binding.projectId : binding.selection.projectId, credentialId: binding.credentialId };
 }
 
-/** The Actor owns the client and answer extraction. Its only model capability
- * is a single exact request for a fresh, owner-authorized evidence snapshot. */
+/** Every model request needs a fresh owner-authorized snapshot and its own
+ * single-use grant. Only confirmed owner directions can extend the initial input. */
 export function createSubstrateQuestionAccess(deps: PrivateQuestionAccessDeps, turns?: ReturnType<typeof createLiveAnswerBridge>) {
   const keys = createPrivateQuestionApiKeyAccess(deps);
   const access = { ...deps, userAuth: { authenticateUserId: keys.authenticate } };
@@ -93,8 +93,20 @@ export function createSubstrateQuestionAccess(deps: PrivateQuestionAccessDeps, t
     if (!binding.inputSha256 || !body || typeof body !== "object" || Array.isArray(body) ||
         Object.keys(body).length !== 3 || !("model" in body) || body.model !== binding.model ||
         !("store" in body) || body.store !== false || !("input" in body) || typeof body.input !== "string") return;
+    return relay(binding, current, signal, refused, { input: body.input, consume });
+  }
+
+  async function directedResponses(binding: ReviewBinding, current: () => Promise<boolean>,
+    consume: () => Promise<string[] | undefined>, signal: AbortSignal, refused?: (reason: PrivateResponseFailure) => void) {
+    if ("kind" in binding || !binding.inputSha256) return;
+    return relay(binding, current, signal, refused, { consume });
+  }
+
+  async function relay(binding: Binding, current: () => Promise<boolean>, signal: AbortSignal,
+    refused: ((reason: PrivateResponseFailure) => void) | undefined,
+    grant: { input: string; consume(): Promise<boolean> } | { consume(): Promise<string[] | undefined> }) {
     const input = await authorize(binding, current, signal);
-    if (!input || body.input !== input.prompt) return;
+    if (!input || ("input" in grant && grant.input !== input.prompt)) return;
 
     const headers = new Headers({ "content-type": "application/json" });
     const oauth = binding.method === "oauth";
@@ -112,19 +124,22 @@ export function createSubstrateQuestionAccess(deps: PrivateQuestionAccessDeps, t
     const contentType = oauth ? "text/event-stream" : "application/json";
     headers.set("accept", contentType);
     // Never forward actor headers, opaque continuation state, tools or arbitrary model options.
+    if (!await current() || !live(binding, signal)) return;
+    const consumed = await grant.consume();
+    if (!consumed) return;
+    const directions = Array.isArray(consumed) ? consumed : [];
     const images = "kind" in binding ? [] : binding.images ?? [];
     const messages = [{ type: "message", role: "user", content: [
       { type: "input_text", text: input.prompt },
       ...images.map(image => ({ type: "input_image", image_url: "data:" + image.mimeType + ";base64," + image.data })),
-    ] }];
+    ] }, ...directions.map(text => ({ type: "message", role: "user", content: [{ type: "input_text", text }] }))];
     const payload = oauth ? {
       model: binding.model, store: false, stream: true, tools: [],
       instructions: "kind" in binding
         ? "Answer the public question using only the approved evidence. Never quote terminal contents. Return only the answer."
         : "Answer the private review question using only the supplied evidence. Return only the answer.",
       input: messages,
-    } : { model: binding.model, input: images.length ? messages : input.prompt, store: false };
-    if (!await current() || !live(binding, signal) || !await consume()) return;
+    } : { model: binding.model, input: images.length || directions.length ? messages : input.prompt, store: false };
     // A consumed OAuth grant can be diagnosed at most once. Never log a request,
     // an upstream field, an exception or an identifier, even on parse failure.
     let failure: PrivateResponseFailure | undefined = "transport";
@@ -162,5 +177,5 @@ export function createSubstrateQuestionAccess(deps: PrivateQuestionAccessDeps, t
     }
   }
 
-  return { prompt, responses };
+  return { prompt, responses, directedResponses };
 }

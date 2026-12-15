@@ -42,7 +42,8 @@ interface DirectionOwner {
 }
 interface Directions {
   requests: string[];
-  pending?: { text: string; issued: boolean; ticket: string };
+  pending?: { text: string; issued: boolean; ticket: string; confirmed?: boolean };
+  applied?: string[];
 }
 const now = Prisma.sql`(clock_timestamp() AT TIME ZONE 'UTC')`;
 const current = Prisma.sql`${questionSql.binding} AND ${questionSql.currentBinding} AND ${questionSql.newestReadyView}
@@ -252,10 +253,25 @@ export function postgresSubstrateQuestions(db: Db, project: { id: number; pathWi
     },
     confirmDirection(binding: SubstrateQuestionBinding, sequence: number, ticket: string) {
       return updateDirections(binding, state => {
-        if (!state.pending?.issued || state.pending.ticket !== ticket || sequence !== state.requests.length) return false;
+        if (!state.pending?.issued || state.pending.confirmed || state.pending.ticket !== ticket ||
+            sequence !== state.requests.length) return false;
+        state.pending.confirmed = true;
+        return true;
+      });
+    },
+    // Each confirmed turn/steer authorizes exactly one further model request.
+    // Use the original viewer text in order, never a transcript supplied by the Actor.
+    async consumeDirection(binding: SubstrateQuestionBinding, sequence: number, ticket: string) {
+      let applied: string[] | undefined;
+      const used = await updateDirections(binding, state => {
+        if (!state.pending?.confirmed || state.pending.ticket !== ticket || sequence !== state.requests.length ||
+            (state.applied?.length ?? 0) !== sequence - 1) return false;
+        applied = [...state.applied ?? [], state.pending.text];
+        state.applied = applied;
         delete state.pending;
         return true;
       });
+      return used ? applied : undefined;
     },
     stage(binding: SubstrateQuestionBinding, result: SubstrateQuestionResult, applied = 0) {
       return change(binding, async (tx, fresh) => {

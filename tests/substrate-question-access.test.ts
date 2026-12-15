@@ -109,6 +109,33 @@ describe("private Substrate evidence-only Responses authority", () => {
     }
   });
 
+  it.each(["oauth", "apikey"] as const)("rechecks the %s owner and uses only the ordered direction grant", async method => {
+    const f = await fixture(method);
+    const directions = ["Narrow to concurrency", "Only explain retries"];
+    const consume = vi.fn(async () => directions as string[] | undefined);
+    const ask = () => f.resolver.directedResponses(f.binding, f.current, consume, f.controller.signal);
+    f.membership.mockResolvedValueOnce(0);
+    expect(await ask()).toBeUndefined();
+    expect(consume).not.toHaveBeenCalled();
+    f.current.mockResolvedValueOnce(false);
+    expect(await ask()).toBeUndefined();
+    expect(consume).not.toHaveBeenCalled();
+    consume.mockResolvedValueOnce(undefined);
+    expect(await ask()).toBeUndefined();
+    expect(f.fetch).not.toHaveBeenCalled();
+    const response = await ask();
+    expect(await new Response(response?.stream).text()).toBe("synthetic output");
+    expect(f.fetch).toHaveBeenCalledOnce();
+    const payload = JSON.parse(String(f.fetch.mock.calls[0]![1]?.body));
+    expect(payload.input).toEqual([f.input.prompt, ...directions].map(text => ({
+      type: "message", role: "user", content: [{ type: "input_text", text }],
+    })));
+    expect(payload.model).toBe(f.binding.model);
+    expect(payload.store).toBe(false);
+    expect(payload.previous_response_id).toBeUndefined();
+    expect(payload.tools ?? []).toEqual([]);
+  });
+
   it.each(["oauth", "apikey"] as const)("binds private images to a single %s model request", async method => {
     const f = await fixture(method);
     const data = Buffer.from("89504e470d0a1a0a8800", "hex").toString("base64");

@@ -68,6 +68,7 @@ function fixture() {
     directionTicket: vi.fn(async () => ticket as string | undefined),
     takeDirection: vi.fn(async () => issued as typeof issued | undefined),
     confirmDirection: vi.fn(async () => true),
+    consumeDirection: vi.fn(async () => [issued.text] as string[] | undefined),
   };
   const appliedSequences: (number | undefined)[] = [];
   registerPrivateQuestionIntake(app, {
@@ -89,6 +90,10 @@ function fixture() {
     },
     access: {
       prompt: prepare,
+      async directedResponses(_, current, consume) {
+        if (!await current() || !await consume()) return;
+        return { contentType: "application/json", stream: new Response("guided answer").body! };
+      },
       async responses(_, body, current, once, _signal, refused) {
         if (JSON.stringify(body) !== JSON.stringify(modelRequest) || !await current() || !await once()) return;
         const remote = await upstream();
@@ -178,6 +183,15 @@ describe("private question callback", () => {
     expect(f.directions.confirmDirection).not.toHaveBeenCalled();
     expect((await f.submit("direction", confirm)).statusCode).toBe(204);
     expect(f.directions.confirmDirection).toHaveBeenCalledWith(f.binding, 1, f.ticket);
+    const model = { ...take, op: "model" };
+    for (const patch of [{ input: "injected" }, { model: "other" }, { tools: [] }, { previous_response_id: "other" }]) {
+      expect((await f.submit("direction", { ...model, ...patch })).statusCode).toBe(400);
+    }
+    expect(f.directions.consumeDirection).not.toHaveBeenCalled();
+    expect((await f.submit("direction", model)).body).toBe("guided answer");
+    expect(f.directions.consumeDirection).toHaveBeenCalledWith(f.binding, 1, f.ticket);
+    f.directions.consumeDirection.mockResolvedValueOnce(undefined);
+    expect((await f.submit("direction", model)).statusCode).toBe(403);
     expect((await f.submit("responses", f.modelRequest)).statusCode).toBe(409);
     expect((await f.submit("result", { status: "completed", inputSha256, answer: "ok", applied: 1 })).statusCode).toBe(204);
     expect(f.appliedSequences).toEqual([1]);
