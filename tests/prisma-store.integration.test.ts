@@ -525,7 +525,7 @@ describePrisma("Substrate Actor run reservations", () => {
         prompt: "must never be returned" }, result: { status: "completed", targetSha } } });
     await db.task.update({ where: { id: taskId }, data: { status: "COMPLETED", substrateReviewRunId: taskId } });
     const key = "21:17";
-    await db.mergeRequestLifecycle.create({ data: { key, projectId: 21, mergeRequestIid: 17,
+    await db.mergeRequestLifecycle.upsert({ where: { key }, update: {}, create: { key, projectId: 21, mergeRequestIid: 17,
       headSha: targetSha, generation: 1, containerId: "", workspacePath: "", status: "OPEN" } });
     const opening = await tasks.createSession(taskId, "codex", undefined, "2100-01-01T00:00:00.000Z");
     const sessionId = opening.id;
