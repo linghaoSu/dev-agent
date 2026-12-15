@@ -3,6 +3,7 @@
 run tests/store-parity.integration.test.ts
 run tests/prisma-store-retry.integration.test.ts
 run tests/prisma-store.integration.test.ts
+run tests/project-environment.integration.test.ts
 run tests/prisma-migration-shadow.integration.test.ts
 run tests/checkpoint-database-clock.integration.test.ts
 run tests/webhook-concurrency.integration.test.ts
