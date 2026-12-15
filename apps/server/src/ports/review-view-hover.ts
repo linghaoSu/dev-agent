@@ -55,6 +55,8 @@ export const vueWarmReasons = ["inspect", "cache", "timeout", "space", "lockfile
 export type VueWarmReason = typeof vueWarmReasons[number];
 
 export interface SubstrateViewPrewarmResult {
+  /** Local aggregation only. A review store is independent of the hover cache. */
+  reviewStoreFailure?: "unconfirmed" | "failed" | `${"head" | "base"}-${VueWarmReason}`;
   vueFailure?: `${"head" | "base"}-${VueWarmReason}`;
   status: "prewarmed" | "partial" | "failed";
   preparedRoots: number;

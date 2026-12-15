@@ -73,7 +73,8 @@ export function withReviewStore(hover: NativeViewHoverPort, store: Pick<TaskStor
       ctx.signal.throwIfAborted();
       if (ordinary.status === "rejected") throw ordinary.reason;
       if (review.status === "fulfilled" && review.value.status === "prewarmed") return ordinary.value;
-      return { ...ordinary.value, status: ordinary.value.status === "failed" ? "failed" : "partial" };
+      const reviewStoreFailure = review.status === "fulfilled" ? review.value.vueFailure ?? "failed" : "unconfirmed";
+      return { ...ordinary.value, reviewStoreFailure, status: ordinary.value.status === "failed" ? "failed" : "partial" };
     },
   };
 }
