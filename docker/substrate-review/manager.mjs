@@ -380,7 +380,6 @@ async function runReview(input, token, browserHandoff, execution = signal, resol
 try {
   const origin = actorOrigin();
   const rebaseRole = process.env.CI_AGENT_TRUSTED_REBASE_ROLE === "1";
-  const token = await provisionToken();
   const input = await discoverReview(origin, signal);
   const rebase = input.outputKind === "rebase";
   const implementation = implementationInput(input);
@@ -406,6 +405,8 @@ try {
       || !/^[a-f0-9]{64}$/.test(input.approvedPlan?.planHash ?? ""))
       || (issue ? input.sourceBranch !== undefined : typeof input.sourceBranch !== "string" || !input.sourceBranch)))
     || (!implementation && !rebase && (input.approvedPlan !== undefined || input.sourceBranch !== undefined))) throw new Error("Invalid manager input");
+  // No control credential belongs on an idle Actor that has never received a review.
+  const token = await provisionToken();
   const key = await managerPrivateKey();
   const { x: publicKey } = createPublicKey(key).export({ format: "jwk" });
   const runPath = `${origin}/internal/substrate/runs/${input.runId}`;

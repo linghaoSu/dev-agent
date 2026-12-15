@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, createPublicKey, randomUUID, verify } from "node:crypto";
 import { once } from "node:events";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 
 const shell = process.argv[2] === "shell";
 const dir = shell ? process.cwd() : "/tmp";
@@ -112,7 +112,7 @@ if (shell) {
 
   const network = globalThis.fetch;
   const runPath = `${origin}/internal/substrate/runs/${runId}`;
-  let key, callback;
+  let key, callback, discoveries = 0;
   globalThis.fetch = async (url, init) => {
     if (url.startsWith("http://127.0.0.1:8091/")) {
       if (init.method === "PUT") {
@@ -123,7 +123,12 @@ if (shell) {
       }
       return network(url, init);
     }
-    if (url === origin + "/internal/substrate/run/input") return Response.json(input);
+    if (url === origin + "/internal/substrate/run/input") {
+      assert(!existsSync("/run/ci-agent-control/token"));
+      assert(!existsSync("/run/ci-agent-manager/manager.pem"));
+      if (++discoveries === 1) return new Response(null, { status: 404 });
+      return Response.json(input);
+    }
     if (url === runPath + "/manager-key") {
       assert.equal(JSON.parse(init.body).projectEnvironmentRevision, revision);
       key = createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: JSON.parse(init.body).publicKey }, format: "jwk" });
@@ -176,6 +181,7 @@ if (shell) {
     console.log("Synthetic signed environment", { loaded, calls, confirmed, stage: callback?.stage });
     assert.equal(process.exitCode ?? 0, 0);
     assert.equal(JSON.parse(receipt).projectEnvironmentRevision, revision);
+    assert.equal(discoveries, 2);
     assert.equal(loaded, 1);
     assert.equal(calls, live ? 2 : 1);
     if (live) {
