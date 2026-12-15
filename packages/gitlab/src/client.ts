@@ -68,6 +68,8 @@ export interface GitLabMergeRequestDiffVersion {
 
 /** One entry of `GET /merge_requests/:iid/closes_issues`. */
 export interface GitLabClosesIssue {
+  labels?: string[];
+  confidential?: boolean;
   iid: number;
   project_id?: number;
   title?: string;
@@ -316,6 +318,7 @@ export interface GitLabProjectHookInput {
 }
 
 export interface GitLabMergeRequestDetails {
+  labels?: string[];
   id?: number;
   iid?: number;
   /** Target project (the MR's own project). */
@@ -1081,9 +1084,9 @@ export class GitLabClient {
   }
 
   /** Issues this MR closes when merged (`Closes #12` in the description, or linked by GitLab). */
-  async listMergeRequestClosesIssues(projectId: number | string, mergeRequestIid: number): Promise<GitLabClosesIssue[]> {
+  async listMergeRequestClosesIssues(projectId: number | string, mergeRequestIid: number, signal?: AbortSignal): Promise<GitLabClosesIssue[]> {
     const response = await this.request(
-      `/projects/${encodeURIComponent(String(projectId))}/merge_requests/${mergeRequestIid}/closes_issues?per_page=100`,
+      `/projects/${encodeURIComponent(String(projectId))}/merge_requests/${mergeRequestIid}/closes_issues?per_page=100`, { signal },
     );
     return response.json() as Promise<GitLabClosesIssue[]>;
   }

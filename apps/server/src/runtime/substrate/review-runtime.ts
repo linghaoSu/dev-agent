@@ -131,7 +131,7 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
     if (task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION" && task.project.id === review.project.id
         && task.project.pathWithNamespace === review.project.pathWithNamespace) return issueBrowser;
     if (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW" || task.trigger === "MR_UPDATED_REVIEW") {
-      return browser;
+      if ((task.payload as Record<string, unknown> | undefined)?.substrateVisualVerification === "enabled") return browser;
     }
   };
   return {

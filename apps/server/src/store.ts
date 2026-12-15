@@ -282,6 +282,8 @@ export function processClaimRoute(input: ClaimProcessTaskInput, status: string, 
   if (!input.substrateReview || status !== "PENDING") return {};
   const nativePayload = payloadWithSubstrateReview(payload);
   delete nativePayload[SUBSTRATE_WORKER_WAIT_KEY];
+  delete nativePayload.substrateVisualVerification;
+  delete nativePayload.substrateVisualVerificationTrigger;
   return { payload: nativePayload };
 }
 
