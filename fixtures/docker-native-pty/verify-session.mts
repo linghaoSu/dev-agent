@@ -234,6 +234,9 @@ async function verifyDurableOwnerRestart(): Promise<void> {
     payload: { [DOCKER_SESSION_OPEN_HEAD_KEY]: headSha },
     triggerActor: { gitlabUserId: 1, username: "owner" }, project: { id: 123, pathWithNamespace: "synthetic/project" },
     mergeRequest: { iid: 3, sourceBranch: "feature", targetBranch: "main", title: "Synthetic durable Docker owner" } });
+  await durableStore.createCredential({ id: credentialId, agent: "codex", method: "oauth", storageDir: credentialId,
+    label: "Synthetic Docker owner credential", ownerGitlabUserId: 1, ownerUsername: "owner" });
+  await durableStore.createCredentialBinding({ credentialId, runnerAgent: "codex", targetKind: "project", targetRef: "123", boundByUserId: 1 });
   await writeFile(join(codexHome, "config.toml"),
     `model = "gpt-5"\n[projects.${JSON.stringify(workspaceContainerPathForTask(task))}]\ntrust_level = "trusted"\n`);
   const wire = await startFixtureCodexOAuthWire(directory, codexHome, []);
