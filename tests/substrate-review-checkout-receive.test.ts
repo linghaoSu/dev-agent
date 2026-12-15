@@ -45,6 +45,16 @@ it("checks split pack headers, object reachability and expanded paths before che
     };
     const small = await pack();
     await receive(small, baseSha);
+    vi.stubEnv("CI_AGENT_SESSION_ORIGIN", "https://session.example.test");
+    fetch.mockResolvedValueOnce(new Response(null, { status: 429, headers: { "retry-after": "10" } }));
+    await receive(small, baseSha);
+    expect(fetch).toHaveBeenLastCalledWith("https://session.example.test/internal/substrate/session/checkout.pack",
+      expect.objectContaining({ redirect: "error" }));
+    vi.stubEnv("CI_AGENT_SESSION_ORIGIN", "");
+    await expect(receive(small, baseSha)).rejects.toThrow("Invalid review origin");
+    expect(fetch).toHaveBeenCalledTimes(3);
+    fetch.mockReset();
+    vi.stubEnv("CI_AGENT_SESSION_ORIGIN", undefined);
     const excess = Buffer.from(small);
     excess.writeUInt32BE(100_001, 8);
     await expect(receive(excess, baseSha)).rejects.toThrow("object count exceeded");
@@ -66,3 +76,22 @@ it("checks split pack headers, object reachability and expanded paths before che
     await rm(root, { recursive: true, force: true });
   }
 }, 45_000);
+
+it("stops a waiting Session on cancellation and never polls revoked or malformed leases", async () => {
+  vi.stubEnv("CI_AGENT_SESSION_ORIGIN", "https://session.example.test");
+  const input = { runId: "fixture", baseSha: "1".repeat(40), targetSha: "2".repeat(40) };
+  const busy = () => new Response(null, { status: 429, headers: { "retry-after": "10" } });
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => { throw new Error("Unexpected retry"); });
+  try {
+    fetch.mockResolvedValueOnce(busy());
+    await expect(importReviewPack(input, ".", AbortSignal.timeout(50))).rejects.toMatchObject({ name: "AbortError" });
+    for (const denied of [new Response(null, { status: 404 }), new Response(null, { status: 429 })]) {
+      fetch.mockResolvedValueOnce(denied);
+      await expect(importReviewPack(input, ".", AbortSignal.timeout(1000))).rejects.toThrow("Session checkout unavailable");
+    }
+    expect(fetch).toHaveBeenCalledTimes(3);
+  } finally {
+    fetch.mockRestore();
+    vi.unstubAllEnvs();
+  }
+});

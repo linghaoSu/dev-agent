@@ -60,13 +60,24 @@ export async function importReviewPack(input, cwd, signal) {
   }
   const stop = new AbortController();
   signal = AbortSignal.any([signal, stop.signal]);
-  const url = actorOrigin() + "/internal/substrate/runs/" + runId + "/checkout.pack";
+  const sessionOrigin = process.env.CI_AGENT_SESSION_ORIGIN;
+  const url = sessionOrigin === undefined
+    ? actorOrigin() + "/internal/substrate/runs/" + runId + "/checkout.pack"
+    : actorOrigin(sessionOrigin) + "/internal/substrate/session/checkout.pack";
   let response;
   for (let attempt = 0; attempt < 30; attempt++) {
     response = await fetch(url, { signal, redirect: "error",
       headers: { authorization: "Bearer substrate-egress-placeholder" } });
     if (response.status === 200) break;
     await response.body?.cancel();
+    if (sessionOrigin !== undefined) {
+      // Discovery already required a live opening. Never poll a denied Session.
+      if (attempt !== 0 || response.status !== 429 || response.headers.get("retry-after") !== "10") {
+        throw new Error("Session checkout unavailable");
+      }
+      await delay(10_000, undefined, { signal });
+      continue;
+    }
     if (response.status !== 404) throw new Error("Checkout pack unavailable");
     await delay(500, undefined, { signal });
   }
