@@ -44,9 +44,12 @@ async function launch(markdown) {
     // Let the final HTTP response flush before disposing the Actor's private files.
     if (!stopping) touch(2000);
   });
-  for (let i = 0; i < 60 && !stopping && child.exitCode === null; i++) {
+  // Under gVisor the CLI can need over 15s to bind, even with a warm
+  // image. Stay below the channel's 40s deadline regardless of retry rate.
+  const startupDeadline = AbortSignal.timeout(32_000);
+  while (!startupDeadline.aborted && !stopping && child.exitCode === null && child.signalCode === null) {
     try {
-      const response = await fetch(local + "/api/plan", { redirect: "error", signal: AbortSignal.timeout(500) });
+      const response = await fetch(local + "/api/plan", { redirect: "error", signal: AbortSignal.any([startupDeadline, AbortSignal.timeout(500)]) });
       await response.body?.cancel();
       if (response.ok) return;
     } catch { /* CLI is binding its loopback socket. */ }
