@@ -5,13 +5,16 @@ import { poll, request } from "./actor-io.mjs";
 import type { SubstrateViewPrewarmInput, SubstrateViewPrewarmResult } from "../../apps/server/src/ports/review-view-hover.ts";
 
 export async function runHoverPrewarm(input: SubstrateViewPrewarmInput, origin: string, repositoryOrigin: string,
-  signal: AbortSignal, prepare: (workspace: string, changed: { head: string[]; base: string[] }, deadline: number) => Promise<SubstrateViewPrewarmResult>) {
+  signal: AbortSignal, prepare: (workspace: string, changed: { head: string[]; base: string[] }, deadline: number) => Promise<SubstrateViewPrewarmResult>,
+  scope: "diff" | "review-root" = "diff") {
   const workspace = await mkdtemp(`${tmpdir()}/native-hover-prewarm-`);
   const deadline = performance.now() + input.budgetMs;
   try {
     let result: SubstrateViewPrewarmResult;
     try {
-      const changed = await materializeHoverSnapshots(input, repositoryOrigin, workspace,
+      // Keep receipt identity bound to all three refs. The browser opens the head checkout only.
+      const snapshot = scope === "review-root" ? { repositoryUrl: input.repositoryUrl, headSha: input.headSha } : input;
+      const changed = await materializeHoverSnapshots(snapshot, repositoryOrigin, workspace,
         AbortSignal.any([signal, AbortSignal.timeout(input.budgetMs)]));
       result = await prepare(workspace, changed, deadline);
     } catch {

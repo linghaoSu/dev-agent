@@ -173,3 +173,14 @@ export async function prewarmVueSnapshots(workspace: string, sides: Options[], r
 export function combinedDigest(digests: readonly string[]): string {
   return createHash("sha256").update(JSON.stringify(digests)).digest("hex");
 }
+
+// Only the reserved entrypoint chooses this mode, never the MR, repository or intake payload.
+export function vuePrewarmScope(argv: readonly string[]) {
+  return argv[1] === "/opt/vue-hover/review-cache-gate.mjs" && argv[2] === "preparer" ? "review-root" : "diff";
+}
+
+export function prewarmReviewRoot(workspace: string, options: Pick<Options, "cache" | "deadline" | "registry" | "caFile">,
+  run?: Install) {
+  return prewarmVueSnapshots(workspace, [{ ...options, scratchRoot: workspace, root: join(workspace, "head"),
+    cacheMode: "prepare", files: ["package.json"] }], run);
+}

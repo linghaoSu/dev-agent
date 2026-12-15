@@ -10,7 +10,7 @@ import { materializeHoverSnapshots } from "../substrate-review/hover-snapshots.t
 import { omitUnavailableVueBase, vueHoverSnapshots } from "./snapshots.ts";
 import { parseSubstrateViewHoverInput, supportsNativeVueWorkspace } from "../../apps/server/src/modules/review-view/hover-workload-contract.ts";
 import { parseSubstrateViewPrewarmInput, VIEW_HOVER_INPUT_MAX_BYTES, VIEW_HOVER_RESULT_MAX_BYTES } from "../../apps/server/src/ports/review-view-hover.ts";
-import { combinedDigest, inspectVueWorkspace, prepareVueWorkspace, prewarmVueSnapshots } from "./prepare.ts";
+import { combinedDigest, inspectVueWorkspace, prepareVueWorkspace, prewarmReviewRoot, prewarmVueSnapshots, vuePrewarmScope } from "./prepare.ts";
 
 const signal = AbortSignal.timeout(10 * 60_000);
 const exec = promisify(execFile);
@@ -41,11 +41,17 @@ try {
     signal, pending, maxJsonBytes: VIEW_HOVER_INPUT_MAX_BYTES,
   }), signal);
   const prewarm = parseSubstrateViewPrewarmInput(value, repositoryOrigin);
+  const scope = vuePrewarmScope(process.argv);
+  if (scope === "review-root" && (!prewarm || !cacheVolume)) throw new Error("Expected durable review store prewarm");
   if (prewarm) {
     if (prewarm.language !== "vue") throw new Error("Wrong native prewarm workload");
     const ready = await runHoverPrewarm(prewarm, origin, repositoryOrigin, signal, async (workspace, changed, deadline) => {
+      if (scope === "review-root") {
+        return prewarmReviewRoot(workspace, { cache: cacheVolume!, deadline, registry: process.env.CI_AGENT_VUE_REGISTRY ?? "",
+          caFile: process.env.NODE_EXTRA_CA_CERTS });
+      }
       return prewarmVueSnapshots(workspace, changedOptions(workspace, changed, deadline, cacheVolume ? "prepare" : undefined));
-    });
+    }, scope);
     if (ready.dependencyDigest) await delay(10 * 60_000, undefined, { signal }).catch(error => {
       if (!signal.aborted) throw error;
     });
