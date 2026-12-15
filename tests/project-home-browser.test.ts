@@ -142,6 +142,12 @@ window.fetch = (input, options) => {
   }
   if (url.pathname === "/api/projects/123/review-view/usage")
     return Promise.resolve(Response.json({ view: { taskCount: 0 } }));
+  if (url.pathname === "/api/projects/123/review-visual-verification") {
+    const rules = { all: false, promptKeywords: ["visual"], mrKeywords: ["layout"], mrLabels: ["ui"], issueLabels: ["ui-check"] };
+    const patch = options?.method === "PUT" ? JSON.parse(options.body) : { mode: null };
+    return Promise.resolve(Response.json({ ...projectMode, mode: patch.mode, effectiveRules: patch.rules ?? rules,
+      effective: patch.mode === null ? projectMode.effective : { enabled: patch.mode, source: { layer:"project", projectId:123 } } }));
+  }
   if (url.pathname === "/api/projects/123/review-auto-resolve") {
     if (options?.method === "PUT") {
       reviewSettingsWrites.push([url.pathname, JSON.parse(options.body)]);
@@ -801,7 +807,7 @@ try {
     const review = () => document.querySelector('[aria-label="项目评审设置"]');
     const reviewRow = label => [...review().querySelectorAll("summary")].find(item => item.querySelector("span > span")?.textContent === label);
     const selectedMode = () => review().querySelector('[role="radio"][aria-checked="true"]');
-    await waitFor(() => review()?.querySelectorAll("summary").length === 3, "Not all project review settings loaded");
+    await waitFor(() => review()?.querySelectorAll("summary").length === 4, "Not all project review settings loaded");
     if (review().querySelector("button[role=radio]") || !reviewRow("审查视图").textContent.includes("sample/moved"))
       throw new Error("Review settings missing source or initially open");
     if (!fromBookmark) await goToSection("review-settings");
@@ -845,6 +851,21 @@ try {
     const resolve = reviewRow("评审讨论自动 resolve");
     resolve.click();
     await waitFor(() => !selectedMode() && document.activeElement === resolve, "Closing the review header lost focus");
+    const visual = reviewRow("浏览器视觉验证");
+    visual.click();
+    const setting = () => review().querySelector('[data-testid="visual-setting"]');
+    await waitFor(() => setting()?.querySelector("textarea")?.readOnly && visual.textContent.includes("sample/moved"), "Missing inherited rules");
+    setting().querySelector('[data-mode="on"]').click();
+    await waitFor(() => visual.textContent.includes("本项目设置") && !setting().querySelector("textarea").readOnly, "Missing project override");
+    const allMr = () => setting().querySelector('input[type="checkbox"]');
+    allMr().click();
+    await waitFor(() => setting().querySelectorAll("textarea:disabled").length === 2, "MR conditions not scoped to MR");
+    if (setting().querySelectorAll("textarea")[3].disabled) throw new Error("Issue labels locked by all MR");
+    setting().querySelector(".primary-button").click();
+    await waitFor(() => setting().textContent.includes("已保存") && allMr().checked, "Rules not saved");
+    setting().querySelector('[data-mode="inherit"]').click();
+    await waitFor(() => !allMr().checked && visual.textContent.includes("sample/moved"), "Rules did not reset on inherit");
+    visual.click();
     if (!fromBookmark) {
       const previous = panel();
       document.querySelector('.pp-page a[href="/projects/manage"]').click();

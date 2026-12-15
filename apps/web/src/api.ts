@@ -160,6 +160,8 @@ export interface CodexSubagentThread {
 }
 
 export interface TaskDetail {
+  substrateVisualVerification?: "off" | "unmatched" | "enabled" | "unavailable" | "settings-error";
+  substrateVisualVerificationTrigger?: keyof VisualRules;
   task: Task;
   logs: AgentLog[];
   tokenUsage?: AgentTokenUsageSummary;

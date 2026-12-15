@@ -360,6 +360,9 @@ export function TaskDetail({
           }}>
             {activeTab === "overview" ? (
               <>
+                {selectedDetail?.substrateVisualVerification && <div className="pref-row" data-testid="visual-result">
+                  <strong>浏览器视觉验证</strong><span>{visualReviewStatus(selectedDetail)}</span>
+                </div>}
                 <TaskSummary
                   auditEvents={selectedDetail?.auditEvents}
                   isReviewTask={isReviewTask}
@@ -436,4 +439,21 @@ export function TaskDetail({
       </div>
     </aside>
   );
+}
+
+const triggerLabels = { all: "所有 MR", promptKeywords: "Prompt 关键词", mrKeywords: "MR 标题或描述关键词",
+  mrLabels: "MR 标签", issueLabels: "Issue 标签" };
+
+export function visualReviewStatus(detail: TaskDetailData): string {
+  const mode = detail.substrateVisualVerification;
+  if (mode === "off") return "未开启";
+  if (mode === "unmatched") return "未命中触发规则";
+  if (mode === "settings-error") return "不可用 · 无法读取设置或关联信息";
+  if (!mode) return "";
+  const trigger = detail.substrateVisualVerificationTrigger;
+  const reason = trigger ? "命中" + triggerLabels[trigger] + " · " : "";
+  if (mode === "unavailable") return reason + "运行器缺失";
+  const operations = detail.browserArtifacts?.operations ?? [];
+  if (operations.length) return reason + "已执行 · " + operations.length + " 次浏览器操作，详见录制";
+  return reason + (isTerminalStatus(detail.task.status) ? "未执行 · 无浏览器操作记录" : "等待浏览器操作");
 }

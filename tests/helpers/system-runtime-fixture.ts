@@ -36,6 +36,8 @@ const timing={timing:"on_open",source:{layer:"system"}};
 const scopeReview={deploymentEnabled:true,systemMode:"default_on",mode:"inherit",effective,inherited:effective,
   actingAsSystemManager:true,timing:"inherit",effectiveTiming:timing,inheritedTiming:timing,lock:null};
 const runtimeResponses={
+  "/api/system/review-visual-verification":{mode:false,readOnly:!manager,effective:{enabled:false,source:{layer:"system",mode:"default_off"}},
+    effectiveRules:{all:false,promptKeywords:[],mrKeywords:[],mrLabels:[],issueLabels:[]}},
   "/api/system/review-auto-resolve":{scope:"system",readOnly:!manager,mode:"default_on",systemMode:"default_on",
     effective,lock:null,updatedAt:null,updatedByUserId:null},
   [reviewPath+"/ignore-rules"]:{scope:{layer:"system"},readOnly:!manager,rules:[],inherited:[],effective:[],
