@@ -1422,6 +1422,7 @@ export interface ApproveIssuePlanArtifactInput {
   approvedByUsername?: string;
   approvalActor?: ActorIdentity;
   implementationTaskId: string;
+  expectedPendingPlan?: PendingPlanVersion;
 }
 
 export interface ApproveMergeRequestPlanArtifactInput {
@@ -1432,6 +1433,7 @@ export interface ApproveMergeRequestPlanArtifactInput {
   implementationTaskId: string;
   expectedHeadSha?: string;
   expectedGeneration?: number;
+  expectedPendingPlan?: PendingPlanVersion;
 }
 
 export interface ApproveIssuePlanArtifactResult {
@@ -2310,7 +2312,25 @@ export interface TaskSnapshotStore {
   getLatestGitLabContextSnapshotForTask(taskId: string): Promise<GitLabContextSnapshot | undefined>;
 }
 
+export interface PendingPlanVersion {
+  artifactId: string;
+  planHash: string;
+}
+
+export type PlanRevisionTaskInput = CreateTaskInput & (
+  | { trigger: "ISSUE_PLAN_REVISED"; issue: IssueRef }
+  | { trigger: "MR_FIX_PLAN_REVISED"; mergeRequest: MergeRequestRef; headSha: string; generation: number }
+);
+
+export function matchesPendingPlanVersion<T extends { id: string; planHash: string; approvalStatus: string }>(
+  artifact: T | undefined | null,
+  expected: PendingPlanVersion,
+): artifact is T {
+  return artifact?.id === expected.artifactId && artifact.planHash === expected.planHash && artifact.approvalStatus === "PENDING";
+}
+
 export interface PlanArtifactStore {
+  tryCreatePlanRevisionTask(input: PlanRevisionTaskInput, expected: PendingPlanVersion): Promise<CreateTaskResult | undefined>;
   createIssuePlanArtifact(input: CreateIssuePlanArtifactInput): Promise<IssuePlanArtifact>;
   getIssuePlanArtifact(id: string): Promise<IssuePlanArtifact | undefined>;
   getIssuePlanArtifactForTask(taskId: string): Promise<IssuePlanArtifact | undefined>;
@@ -2814,6 +2834,26 @@ export class InMemoryStore implements TaskStore {
 
   async tryCreateTask(input: CreateTaskInput): Promise<CreateTaskResult> {
     return this.tryCreateTaskUnlocked(input);
+  }
+
+  async tryCreatePlanRevisionTask(input: PlanRevisionTaskInput, expected: PendingPlanVersion): Promise<CreateTaskResult | undefined> {
+    const latest = input.trigger === "ISSUE_PLAN_REVISED"
+      ? this.latestIssuePlanArtifact(input.project.id, input.issue.iid)
+      : this.latestMergeRequestPlanArtifact(input.project.id, input.mergeRequest.iid, input.headSha, input.generation);
+    if (!matchesPendingPlanVersion(latest, expected)) return undefined;
+    const active = this.activePlanAsideFrom(latest);
+    if (active) return { task: active, created: false, conflict: true };
+    return this.tryCreateTaskUnlocked({ ...input, dedupeAcrossStatuses: true });
+  }
+
+  private activePlanAsideFrom(artifact: IssuePlanArtifact | MergeRequestPlanArtifact): Task | undefined {
+    return Array.from(this.tasks.values()).find(task =>
+      task.id !== artifact.taskId && task.project.id === artifact.projectId &&
+      (task.status === "PENDING" || task.status === "RUNNING") &&
+      ("mergeRequestIid" in artifact
+        ? task.mergeRequest?.iid === artifact.mergeRequestIid && task.headSha === artifact.headSha &&
+          (task.generation ?? 1) === artifact.generation && (task.trigger === "MR_FIX_PLAN" || task.trigger === "MR_FIX_PLAN_REVISED")
+        : task.issue?.iid === artifact.issueIid && (task.trigger === "ISSUE_ASSIGNED_PLAN" || task.trigger === "ISSUE_PLAN_REVISED")));
   }
 
   async findGitLabReviewNoteTask(input: CreateTaskInput): Promise<Task | undefined> {
@@ -4993,9 +5033,10 @@ export class InMemoryStore implements TaskStore {
 
   async approveIssuePlanArtifact(input: ApproveIssuePlanArtifactInput): Promise<ApproveIssuePlanArtifactResult> {
     const initial = this.requireIssuePlanArtifact(input.artifactId);
-    const latest = await this.getLatestIssuePlanArtifact(initial.projectId, initial.issueIid);
+    const latest = this.latestIssuePlanArtifact(initial.projectId, initial.issueIid);
     const artifact = this.requireIssuePlanArtifact(input.artifactId);
-    if (latest?.id !== artifact.id || artifact.approvalStatus === "SUPERSEDED") {
+    if (latest?.id !== artifact.id || artifact.approvalStatus === "SUPERSEDED" ||
+        (input.expectedPendingPlan && (!matchesPendingPlanVersion(artifact, input.expectedPendingPlan) || this.activePlanAsideFrom(artifact)))) {
       return { status: "stale", artifact };
     }
     if (artifact.implementationTaskId || artifact.approvalStatus === "APPROVED") {
@@ -5157,6 +5198,15 @@ export class InMemoryStore implements TaskStore {
     headSha?: string,
     generation?: number,
   ): Promise<MergeRequestPlanArtifact | undefined> {
+    return this.latestMergeRequestPlanArtifact(projectId, mergeRequestIid, headSha, generation);
+  }
+
+  private latestMergeRequestPlanArtifact(
+    projectId: number,
+    mergeRequestIid: number,
+    headSha?: string,
+    generation?: number,
+  ): MergeRequestPlanArtifact | undefined {
     return Array.from(this.mergeRequestPlanArtifacts.values())
       .filter((artifact) =>
         artifact.projectId === projectId &&
@@ -5205,7 +5255,7 @@ export class InMemoryStore implements TaskStore {
     input: ApproveMergeRequestPlanArtifactInput,
   ): Promise<ApproveMergeRequestPlanArtifactResult> {
     const initial = this.requireMergeRequestPlanArtifact(input.artifactId);
-    const latest = await this.getLatestMergeRequestPlanArtifact(
+    const latest = this.latestMergeRequestPlanArtifact(
       initial.projectId,
       initial.mergeRequestIid,
       initial.headSha,
@@ -5216,7 +5266,8 @@ export class InMemoryStore implements TaskStore {
       latest?.id !== artifact.id ||
       artifact.approvalStatus === "SUPERSEDED" ||
       (input.expectedHeadSha !== undefined && input.expectedHeadSha !== artifact.headSha) ||
-      (input.expectedGeneration !== undefined && input.expectedGeneration !== artifact.generation)
+      (input.expectedGeneration !== undefined && input.expectedGeneration !== artifact.generation) ||
+      (input.expectedPendingPlan && (!matchesPendingPlanVersion(artifact, input.expectedPendingPlan) || this.activePlanAsideFrom(artifact)))
     ) {
       return { status: "stale", artifact };
     }

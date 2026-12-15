@@ -23,6 +23,7 @@ import { createRouteAccess } from "../apps/server/src/http/route-access.ts";
 import { registerSubstrateWorkers } from "../apps/server/src/http/substrate-workers.ts";
 import { workerPoolSource, type NativeWorkers } from "../apps/server/src/runtime/substrate/worker-pool.ts";
 import { cancelTaskIfActive } from "../apps/server/src/http/task-enqueue.ts";
+import { attachReservedPlanStatusNote } from "../apps/server/src/http/plan-chain.ts";
 import { composePrivateReviewQuestions } from "../apps/server/src/modules/review-view/private-question-composition.ts";
 import { postgresSubstrateQuestions } from "../apps/server/src/modules/review-view/substrate-question-postgres.ts";
 import { postgresDockerPrivateQuestionGrants, postgresDockerPrivateQuestionReceipts, postgresPrivateQuestionTasks } from "../apps/server/src/modules/review-view/question-task-postgres.ts";
@@ -1337,6 +1338,64 @@ async function signedReviewActor(actor: { atespace: string; name: string; uid: s
   const headers = { authorization: `Bearer ${jwt}`, "content-type": "application/json" };
   return { jwt, headers, verify: substrateActorVerifier(issuer, async () => actorKey.publicKey) };
 }
+
+describePrisma("Substrate Plannotator plan actions", () => {
+  it.each(["issue", "merge request"] as const)("binds a %s decision to the current plan and serializes conflicting writes", async (kind) => {
+    const db = await freshPrismaClient();
+    const store = new PrismaTaskStore(db);
+    const project = { id: 1, pathWithNamespace: "sample/project" };
+    const issue = { iid: 27, title: "Plan fixture", state: "opened" };
+    const mr = { mergeRequest: { iid: 17, sourceBranch: "topic", targetBranch: "main" }, headSha: "a".repeat(40), generation: 1 };
+    const issueScope = kind === "issue";
+    const target = issueScope ? { issue } : mr;
+    const baseTask = { ...target, project, agent: "codex", payload: {} } as const;
+    const planTask = await store.createTask({ ...baseTask, trigger: issueScope ? "ISSUE_ASSIGNED_PLAN" : "MR_FIX_PLAN" });
+    await store.updateTask(planTask.id, { status: "COMPLETED", statusNoteId: "fixture-note",
+      reportStatus: "RETRY_SCHEDULED", nextReportAt: "2100-01-01T00:00:00Z" });
+    const publish = (planHash: string) => {
+      const common = { taskId: planTask.id, projectId: project.id, planHash, sourcePath: "/synthetic/source.md",
+        sourceTokenHash: randomUUID(), publicSourceUrl: "https://example.test/plan", plannotatorUrl: "https://example.test/annotation" };
+      return issueScope
+        ? store.createIssuePlanArtifact({ ...common, issueIid: issue.iid })
+        : store.createMergeRequestPlanArtifact({ ...common, mergeRequestIid: mr.mergeRequest.iid, ...mr.mergeRequest,
+          headSha: mr.headSha, generation: mr.generation });
+    };
+    const fromPlan = (plan: { id: string; planHash: string }) => ({ artifactId: plan.id, planHash: plan.planHash });
+    const approve = (expected: ReturnType<typeof fromPlan>, implementationTaskId: string) => {
+      const input = { artifactId: expected.artifactId, approvalNoteId: "fixture",
+        implementationTaskId, expectedPendingPlan: expected };
+      return issueScope ? store.approveIssuePlanArtifact(input) : store.approveMergeRequestPlanArtifact(input);
+    };
+    const revise = (expected: ReturnType<typeof fromPlan>, dedupeSuffix: string) => store.tryCreatePlanRevisionTask(
+      issueScope ? { ...baseTask, issue, trigger: "ISSUE_PLAN_REVISED", dedupeSuffix }
+        : { ...baseTask, ...mr, trigger: "MR_FIX_PLAN_REVISED", dedupeSuffix },
+      expected,
+    );
+    const old = fromPlan(await publish("b".repeat(64)));
+    const current = fromPlan(await publish("c".repeat(64)));
+    expect(await revise(old, "stale")).toBeUndefined();
+    expect((await approve({ ...current, planHash: old.planHash }, planTask.id)).status).toBe("stale");
+    expect(await revise({ ...current, planHash: old.planHash }, "wrong-bytes")).toBeUndefined();
+
+    const competing = await Promise.all([revise(current, "actor-one"), revise(current, "actor-two")]);
+    expect(competing.map(result => result?.created).sort()).toEqual([false, true]);
+    const admitted = competing.findIndex(result => result?.created);
+    const reservation = competing[admitted]!;
+    expect(competing[1 - admitted]?.task.id).toBe(reservation.task.id);
+    expect((await store.getTask(planTask.id))?.reportStatus).toBe("RETRY_SCHEDULED");
+    await attachReservedPlanStatusNote(store, { taskId: planTask.id }, reservation.task.id, async () => undefined);
+    expect((await store.getTask(planTask.id))?.reportStatus).toBe("SUPPRESSED");
+    expect((await store.getTask(reservation.task.id))?.statusNoteId).toBe("fixture-note");
+    expect((await approve(current, planTask.id)).status).toBe("stale");
+    await store.updateTask(reservation.task.id, { status: "FAILED" });
+    expect((await revise(current, admitted === 0 ? "actor-one" : "actor-two"))?.created).toBe(false);
+    const implementation = await store.createTask({ ...baseTask,
+      trigger: issueScope ? "ISSUE_PLAN_APPROVED_IMPLEMENTATION" : "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" });
+    expect((await approve(current, implementation.id)).status).toBe("approved");
+    expect(await revise(current, "late")).toBeUndefined();
+    expect((await approve(current, implementation.id)).status).toBe("stale");
+  });
+});
 
 describePrisma("Substrate approved MR implementation stage", () => {
   it("admits a native candidate scope only for the approved artifact bound to the same task and commit", async () => {
