@@ -1,0 +1,27 @@
+name: Verify the isolated preview package store
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/substrate-review-store.yml'
+      - 'docker/substrate-vue-hover.Dockerfile'
+      - 'docker/substrate-vue-hover/**'
+      - 'tests/substrate-review-download.mjs'
+permissions:
+  contents: read
+jobs:
+  package-transfer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: docker build --target durable -f docker/substrate-vue-hover.Dockerfile -t review-store:fixture .
+      - name: Exercise real pnpm downloads with only a loopback registry
+        timeout-minutes: 3
+        run: |
+          docker run --rm --network none --user 1000:1000 --memory 2g --cpus 1.5 --entrypoint node \
+            -v "$PWD/tests/substrate-review-download.mjs:/tmp/download.mjs:ro" \
+            -v "$PWD/docker/substrate-vue-hover/review-install.ts:/tmp/review-install.mts:ro" \
+            review-store:fixture /tmp/download.mjs

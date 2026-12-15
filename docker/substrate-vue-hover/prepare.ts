@@ -1,3 +1,4 @@
+import { installReviewStore } from "./review-install.ts";
 import type { SubstrateViewPrewarmResult, VueWarmReason } from "../../apps/server/src/ports/review-view-hover.ts";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -142,7 +143,7 @@ function installFailure(error: unknown): VueWarmReason {
   const text = String(stdout ?? "") + String(stderr ?? "");
   if (code === "ENOSPC" || /\bENOSPC\b/.test(text)) return "space";
   if (/ERR_PNPM_(?:OUTDATED_LOCKFILE|FROZEN_LOCKFILE|LOCKFILE)/.test(text)) return "lockfile";
-  if (/ERR_PNPM_(?:FETCH|META_FETCH)|\b(?:EAI_AGAIN|ECONNREFUSED|ENOTFOUND)\b/.test(text)) return "registry";
+  if (/ERR_PNPM_(?:FETCH|META_FETCH)|\b(?:REVIEW_TARBALL_IDLE|EAI_AGAIN|ECONNREFUSED|ENOTFOUND)\b/.test(text)) return "registry";
   return code === 1 ? "install" : "process";
 }
 
@@ -180,7 +181,7 @@ export function vuePrewarmScope(argv: readonly string[]) {
 }
 
 export function prewarmReviewRoot(workspace: string, options: Pick<Options, "cache" | "deadline" | "registry" | "caFile">,
-  run?: Install) {
+  run?: Install, signal?: AbortSignal) {
   return prewarmVueSnapshots(workspace, [{ ...options, scratchRoot: workspace, root: join(workspace, "head"),
-    cacheMode: "prepare", files: ["package.json"] }], run);
+    cacheMode: "prepare", files: ["package.json"] }], run ?? ((...args) => installReviewStore(...args, signal)));
 }
