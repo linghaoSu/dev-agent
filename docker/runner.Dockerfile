@@ -87,7 +87,8 @@ RUN --network=none --mount=type=bind,source=docker/playwright-runtime/smoke.mjs,
 
 FROM playwright-runtime AS substrate-playwright
 COPY docker/substrate-playwright-owner.mjs docker/substrate-playwright-preview.mjs /opt/ci-agent/
-ENTRYPOINT ["/bin/bash", "-euc", "chown 1000:1000 /run/ci-agent-browser-command /run/ci-agent-browser-artifacts; if [ -d /run/ci-agent-browser-finalize ]; then chown 0:1000 /run/ci-agent-browser-finalize && chmod 0750 /run/ci-agent-browser-finalize; fi; exec setpriv --reuid=1000 --regid=1000 --clear-groups /usr/local/bin/node /opt/ci-agent/substrate-playwright-owner.mjs"]
+COPY docker/substrate-review/review-cache-gate.mjs docker/substrate-playwright-start.sh /opt/ci-agent/
+ENTRYPOINT ["/bin/bash", "/opt/ci-agent/substrate-playwright-start.sh"]
 
 FROM playwright-dependencies AS runner
 

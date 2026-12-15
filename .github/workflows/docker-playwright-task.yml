@@ -27,6 +27,9 @@ on:
       - 'docker/runner-entrypoint.sh'
       - 'docker/playwright-*.mjs'
       - 'docker/substrate-playwright-*.mjs'
+      - 'docker/substrate-playwright-start.sh'
+      - 'docker/substrate-review/review-cache-gate.mjs'
+      - 'tests/substrate-playwright-store.sh'
       - 'docker/ci-agent-playwright.mjs'
       - 'docker/codex-responses-loopback.mjs'
       - 'apps/server/src/runtime/docker/codex-responses-relay.ts'
@@ -177,6 +180,9 @@ jobs:
               -v "$PWD/tests/substrate-protected-playwright-preview.mjs:/tmp/protected-preview.mjs:ro" \
               dev-agent-playwright:protected-preview /tmp/protected-preview.mjs
           done
+      - name: Verify the isolated store producer and two fresh loopback browser consumers
+        timeout-minutes: 3
+        run: bash tests/substrate-playwright-store.sh
       - name: Verify signed Issue preview across both images and PostgreSQL
         timeout-minutes: 4
         shell: bash
