@@ -60,7 +60,10 @@ export async function importReviewPack(input, cwd, signal) {
   }
   const stop = new AbortController();
   signal = AbortSignal.any([signal, stop.signal]);
-  const url = actorOrigin() + "/internal/substrate/runs/" + runId + "/checkout.pack";
+  const sessionOrigin = process.env.CI_AGENT_SESSION_ORIGIN;
+  const url = sessionOrigin === undefined
+    ? actorOrigin() + "/internal/substrate/runs/" + runId + "/checkout.pack"
+    : actorOrigin(sessionOrigin) + "/internal/substrate/session/checkout.pack";
   let response;
   for (let attempt = 0; attempt < 30; attempt++) {
     response = await fetch(url, { signal, redirect: "error",

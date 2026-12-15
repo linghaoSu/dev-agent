@@ -41,6 +41,15 @@ it("checks split pack headers, object reachability and expanded paths before che
     };
     const small = await pack();
     await receive(small, baseSha);
+    vi.stubEnv("CI_AGENT_SESSION_ORIGIN", "https://session.example.test");
+    await receive(small, baseSha);
+    expect(fetch).toHaveBeenLastCalledWith("https://session.example.test/internal/substrate/session/checkout.pack",
+      expect.objectContaining({ redirect: "error" }));
+    vi.stubEnv("CI_AGENT_SESSION_ORIGIN", "");
+    await expect(receive(small, baseSha)).rejects.toThrow("Invalid review origin");
+    expect(fetch).toHaveBeenCalledTimes(2);
+    fetch.mockReset();
+    vi.stubEnv("CI_AGENT_SESSION_ORIGIN", undefined);
     const excess = Buffer.from(small);
     excess.writeUInt32BE(100_001, 8);
     await expect(receive(excess, baseSha)).rejects.toThrow("object count exceeded");

@@ -1141,6 +1141,16 @@ describePrisma("Substrate review intake receipts", () => {
         "-e", "NODE_OPTIONS=--import=/fixture.mjs", "-e", "CI_AGENT_REVIEW_ORIGIN=" + route.reviewOrigin,
         image, "--checkout-pack-v1");
       expect(container.stdout).toContain("Verified bounded checkout " + headSha);
+      if (!updated) {
+        await writeFile(path.join(root, "fixture.json"), JSON.stringify({ runId: randomUUID(), actorUid: actor.uid,
+          targetSha: headSha, baseSha, targetBranch: "main", repositoryUrl: "https://git.example.test/sample/project.git" }));
+        const session = await docker("run", "--rm", "--network", "none", "--pull", "never",
+          "-v", path.join(root, "fixture.pack") + ":/fixture.pack:ro", "-v", path.join(root, "fixture.json") + ":/fixture.json:ro",
+          "-v", path.resolve("tests/helpers/checkout-response.mjs") + ":/fixture.mjs:ro",
+          "-e", "NODE_OPTIONS=--import=/fixture.mjs", "-e", "CI_AGENT_SESSION_ORIGIN=" + route.reviewOrigin,
+          image, "--checkout-pack-v1");
+        expect(session.stdout).toContain("Verified bounded checkout " + headSha + " (Session)");
+      }
     }
   }, 180_000);
 
