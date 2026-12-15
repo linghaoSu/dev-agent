@@ -16,6 +16,16 @@ import { InMemoryStore } from "../apps/server/src/store.ts";
 import type { TaskQueueAdapter } from "../apps/server/src/task-queue.ts";
 import type { DockerAgentRunner } from "../packages/runner/src/index.ts";
 
+it("rejects native Plannotator configuration without GitLab user OAuth", async () => {
+  const actors = { project: { id: 123, pathWithNamespace: "group/project" },
+    ensure: vi.fn(), get: vi.fn(), close: vi.fn() } satisfies NativePlanActors;
+  await expect(createEnforceServerApp({
+    config: createConfig(), store: new InMemoryStore(), queue: createQueue(),
+    runner: {} as DockerAgentRunner, planActors: actors,
+  })).rejects.toThrow("Native Plannotator requires GitLab user OAuth");
+  expect(actors.ensure).not.toHaveBeenCalled();
+});
+
 describe("local Plannotator proxy", () => {
   let localServer: Server | undefined;
 

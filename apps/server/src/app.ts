@@ -297,6 +297,9 @@ export async function createServerApp({
       "Credential scope requires a credential launch gate, but none was provided to createServerApp",
     );
   }
+  if (planActors && !userAuth.enabled) {
+    throw new Error("Native Plannotator requires GitLab user OAuth");
+  }
   const fastify = Fastify({ logger: true });
   if (dockerCredentialProbeOwner) {
     const defaultErrorHandler = fastify.errorHandler;
