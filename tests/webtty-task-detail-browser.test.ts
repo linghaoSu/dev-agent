@@ -477,9 +477,22 @@ const checkLayout = String.raw`
     async function dockerReady(generation) {
       const painted = () => Boolean(mount()?.querySelector(".xterm-rows")?.textContent.includes("ready-" + generation));
       try {
+        // Do not race the reconnect click's pending React commit against
+        // controls that still show the previous socket as connected.
+        await paint();
+        await waitFor(dockerResizeConfirmed, "synchronize signed-in Docker terminal " + generation);
+        await paint();
+        const transfer = new DataTransfer();
+        transfer.setData("text/plain", "ping-" + generation);
+        mount().querySelector("textarea").dispatchEvent(new ClipboardEvent("paste", {
+          clipboardData: transfer, bubbles: true, cancelable: true,
+        }));
         await waitFor(() => dockerResizeConfirmed() && painted(), "render signed-in Docker terminal " + generation);
       } catch (error) {
-        throw Error(error.message + ": " + JSON.stringify({ synchronized: dockerResizeConfirmed(), painted: painted() }));
+        throw Error(error.message + ": " + JSON.stringify({
+          synchronized: dockerResizeConfirmed(), painted: painted(), rows: mount()?.querySelector(".xterm-rows")?.childElementCount,
+          offset: mount()?.querySelector(".xterm-viewport")?.scrollTop,
+        }));
       }
     }
     await dockerReady(8);
@@ -614,6 +627,7 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
     const sockets = new WebSocketServer({ server, path: "/api/tasks/fixture/session" });
     const packets: unknown[] = [];
     const resizeRequests: boolean[] = [];
+    const echoedConnections: number[] = [];
     const acknowledgedConnections = new Set<number>();
     const nativeGeometry: Array<{ cols: number; rows: number }> = [];
     let connectionCount = 0;
@@ -628,8 +642,14 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
       if (connection === 4) idleSocket = socket;
       if (connection === 10) finalSocket = socket;
       const resize = connection === 4 || connection === 5 || connection >= 8;
+      let dockerRows = 0;
       socket.on("message", data => {
         const packet = JSON.parse(data.toString());
+        if (connection >= 8 && dockerRows && packet.type === "input" && packet.data === "ping-" + connection) {
+          echoedConnections.push(connection);
+          socket.send(JSON.stringify({ type: "data", data: "\x1b[" + dockerRows + ";1H\x1b[2Kready-" + connection }));
+          return;
+        }
         if (connection === 4 && idleFrames) {
           if (packet.type === "input" && /^\x1b\[\d+;\d+R$/.test(packet.data)) {
             idleFrames.push("cursor-reply");
@@ -644,10 +664,7 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
           const { sequence, cols, rows } = packet;
           socket.send(JSON.stringify({ type: "resized", sequence, cols, rows }));
           acknowledgedConnections.add(connection);
-          if (connection >= 8) {
-            // Docker reconnect shares one xterm. Keep the long AX replay out of its initial paint too.
-            socket.send(JSON.stringify({ type: "data", data: "\x1b[H\x1b[2Jready-" + connection }));
-          }
+          if (connection >= 8) dockerRows = rows;
           if (connection === 4) {
             nativeGeometry.push({ cols, rows });
             // Reproduce a TUI querying the cursor after a resize. xterm answers
@@ -684,7 +701,7 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
         browserClosed.then(([code]) => { throw new Error(`Chromium exited early (${code})`); }),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(new Error("No browser layout receipt " + JSON.stringify({
-            lastRoute, connectionCount, nativeGeometry, idleFrames, acknowledgements: [...acknowledgedConnections],
+            lastRoute, connectionCount, nativeGeometry, idleFrames, echoedConnections, acknowledgements: [...acknowledgedConnections],
           }))), 30_000);
         }),
       ]);
@@ -700,6 +717,7 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
         replayedCursorVisibleWithoutInput: true, answerAndCaretVisible: true, manualPositionPreserved: true, returnedToLiveFollow: true, preservesLaterInput: true, completionPreservesDraft: true, pastePreservesMovedDraft: true, prioritizesOffscreenCaret: true, followsAfterSubmission: true, replayHistoryPreserved: true,
       });
       expect(resizeRequests).toEqual([false, true, false, true, true, true, false, true, true, true]);
+      expect(echoedConnections).toEqual([8, 9, 10]);
       expect([...acknowledgedConnections]).toEqual([4, 5, 8, 9, 10]);
       // Only the explicit height change after the warning should resize the PTY.
       console.log("WebTTY frame types through warning and manual resize", idleFrames);
