@@ -112,8 +112,10 @@ export async function verifyCodexTurnSelection(cli: string) {
     'model_providers.fixture.wire_api="responses"', 'model_providers.fixture.env_key="CODEX_API_KEY"',
     'model_providers.fixture.requires_openai_auth=false', 'model_providers.fixture.supports_websockets=false',
     `model_providers.fixture.base_url="http://127.0.0.1:${(server.address() as AddressInfo).port}/v1"`];
+  // Keep plugin Git helpers in this fixture's group, never in the test runner's group.
+  const isolated = process.platform !== "win32";
   const child = spawn(cli, [...config.flatMap(value => ["-c", value]), "app-server", "--listen", "unix://" + path], {
-    cwd: root, stdio: "ignore", env: { PATH: process.env.PATH, HOME: root, CODEX_HOME: root, CODEX_API_KEY: "fixture" },
+    cwd: root, detached: isolated, stdio: "ignore", env: { PATH: process.env.PATH, HOME: root, CODEX_HOME: root, CODEX_API_KEY: "fixture" },
   });
   const exited = once(child, "close");
   let socket: { send(line: string): void; terminate(): void } | undefined;
@@ -184,10 +186,24 @@ export async function verifyCodexTurnSelection(cli: string) {
   } finally {
     observer.disconnect();
     socket?.terminate();
-    child.kill("SIGKILL");
-    await exited;
-    server.close();
-    server.closeAllConnections();
-    await rm(root, { recursive: true, force: true });
+    try {
+      if (child.exitCode === null && child.signalCode === null) {
+        if (isolated && child.pid !== undefined && child.pid > 1) {
+          try { process.kill(-child.pid, "SIGKILL"); }
+          catch (error) {
+            child.kill("SIGKILL");
+            if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+          }
+        } else {
+          // Windows does not implement POSIX process groups.
+          child.kill("SIGKILL");
+        }
+      }
+    } finally {
+      server.close();
+      server.closeAllConnections();
+      try { await exited; }
+      finally { await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
+    }
   }
 }
