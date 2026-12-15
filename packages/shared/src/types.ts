@@ -623,6 +623,7 @@ export interface GitLabDiscussionContext {
   id: number | string;
   notes: GitLabNoteContext[];
   resolved?: boolean;
+  resolutionSource?: "human" | "bot" | "automatic" | "unknown";
   filePath?: string;
   line?: number;
 }
