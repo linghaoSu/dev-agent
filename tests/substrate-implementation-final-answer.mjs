@@ -53,6 +53,12 @@ const input = {
   supportsFailureStage: true, ...(mode !== "legacy" && { supportsFinalAnswerFailure: true }),
   ...(!["legacy", "declined-old-server"].includes(mode) && { finalAnswerDeclineReasonVersion: 1 }),
 };
+if (process.argv[3] === "approved-mr") {
+  delete input.issueIid;
+  delete input.finalAnswerDeclineReasonVersion;
+  input.outputKind = "approved-mr-implementation";
+  input.sourceBranch = "topic";
+}
 mkdirSync("/run/ci-agent-checkout", { recursive: true });
 mkdirSync("/run/ci-agent-manager", { recursive: true });
 writeFileSync("/run/ci-agent-checkout/checkout.json", JSON.stringify({ ...input, state: "ready" }));
@@ -91,6 +97,10 @@ try {
   if (mode === "accepted") {
     assert.equal(callback.kind, "git-candidate");
     assert.equal(callback.body.candidateSha, runnerResult.candidate.candidateSha);
+    assert.equal(callback.body.candidateTree, runnerResult.candidate.candidateTree);
+    assert.equal(callback.body.baseSha, targetSha);
+    assert.equal(createHash("sha256").update(Buffer.from(callback.body.bundle, "base64url")).digest("hex"),
+      runnerResult.candidate.bundleSha256);
   } else {
     assert.deepEqual(callback, {
       kind: "result",
