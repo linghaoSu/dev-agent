@@ -18,3 +18,8 @@ The GitHub validate job uploads synthetic Chromium screenshots under `console-vi
 ## Runtime checks in GitHub Actions
 
 Changes to Worker routing run the core checks and the affected Docker scenarios. The previous AX control-plane matrix has been retired. Changes to snapshot and guest code still exercise the Docker session lifecycle, fixed-revision workspace, guest routing and Substrate cache reuse. The Vue parity workflow compares Docker with gVisor. The worker cache workflow checks a synthetic OCI index against two disposable registries and a single Substrate worker. These checks use synthetic inputs and do not validate a production deployment.
+
+
+### Private review chat in the PostgreSQL job
+
+GitHub Actions runs a dedicated browser case with the pinned Codex executable already installed for the gateway suite. The real composer pastes a generated PNG and sends a synthetic code question. A loopback fixture supplies the test viewer to Fastify. PostgreSQL, the worker and signed callback routes handle the question. The synthetic Responses provider holds its first reply until the running Codex turn acknowledges the browser instruction. Both model requests must include the same PNG bytes. The Actor receives the digest only. Chrome must show the guided answer on the original question. The fixture uses no production login, external inference or GitLab writes.

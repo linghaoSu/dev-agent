@@ -221,6 +221,10 @@ export function TerminalTab({
     }
   }, [mutating, onSessionChange, refreshing, sessionIdentity]);
 
+  if (!freshDetail) return <EmptyPanel label="正在读取会话状态…" />;
+  if (freshDetail.sessionTerminalOpen === false && state !== "open") {
+    return <EmptyPanel label="当前无法为此任务开启交互会话。" />;
+  }
   if (state === "none" && !sessionControls) {
     return (
       <EmptyPanel label="该任务尚未创建会话。在 MR 中使用 `/session open` 开启一个 Runner 会话后再接入终端。" />
