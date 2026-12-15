@@ -950,6 +950,68 @@ describePrisma("Substrate review intake receipts", () => {
     expect(await tasks.getMergeRequestPlanArtifactForTask(task.id)).toBeUndefined();
   });
 
+  it("only serves the pinned project environment to the current signed review manager", async () => {
+    const db = await freshPrismaClient();
+    const store = new PrismaTaskStore(db);
+    const receipts = new SubstrateReviewReceipts(db);
+    const runs = new PrismaActorRunStore(db);
+    const targetSha = "c".repeat(40);
+    const project = { id: 17, pathWithNamespace: "sample/project" };
+    const task = await store.createTask({ trigger: "MR_ASSIGNED_REVIEW", agent: "codex", headSha: targetSha,
+      mergeRequest: { iid: 17, sourceBranch: "topic", targetBranch: "main" },
+      project, payload: { runnerSubstrateReview: true } });
+    await store.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00.000Z" });
+    const runId = task.id;
+    const actor = { atespace: "ci", name: "review-actor", uid: randomUUID() };
+    const revision = randomUUID();
+    const input = { targetSha, baseSha: "b".repeat(40), targetBranch: "main", projectEnvironmentRevision: revision,
+      prompt: "Inspect $SYNTHETIC_VALUE", repositoryUrl: "https://git.example.test/sample/project.git" };
+    expect(await receipts.stageInput(task.id, "owner", runId, input)).toBe(true);
+    expect(await receipts.stageInput(task.id, "owner", runId, { ...input, projectEnvironmentRevision: randomUUID() })).toBe(false);
+    await runs.reserve({ actor, runId, taskId: task.id, targetSha, planHash: "test", templateVersion: "test",
+      actorTemplate: { atespace: "ci", name: "review-template" } });
+    await runs.compareAndSet(runId, 0, { state: "starting", actorUid: actor.uid });
+    const { headers, verify } = await signedReviewActor(actor);
+    const manager = generateKeyPairSync("ed25519");
+    const route = `/internal/substrate/runs/${runId}`;
+    const app = Fastify();
+    const values = { SYNTHETIC_VALUE: randomUUID() };
+    const read = vi.fn(async (_projectId: number) => ({ revision: String(revision), values }));
+    registerSubstrateReviewIntake(app, receipts, verify, undefined, read);
+    const payload = JSON.stringify({ targetSha, revision });
+    const signed = (domain = "task-env", uid: string = actor.uid) => {
+      const prefix = Buffer.from(`ci-agent.substrate.review.${domain}.v1\n${runId}\n${uid}\n`);
+      return sign(null, Buffer.concat([prefix, createHash("sha256").update(payload).digest()]), manager.privateKey).toString("base64url");
+    };
+    const post = (signature = signed(), body = payload) => app.inject({ method: "POST", url: route + "/task-env",
+      headers: { ...headers, "x-dev-agent-manager-signature": signature }, payload: body });
+    try {
+      expect((await post()).statusCode).toBe(403);
+      expect((await app.inject({ method: "PUT", url: route + "/manager-key", headers,
+        payload: { publicKey: manager.publicKey.export({ format: "jwk" }).x } })).statusCode).toBe(204);
+      expect((await post(signed("result"))).statusCode).toBe(403);
+      expect((await post(signed("task-env", randomUUID()))).statusCode).toBe(403);
+      expect((await post(signed(), payload + " ")).statusCode).toBe(403);
+      expect(read).not.toHaveBeenCalled();
+      const result = await post();
+      expect(result.statusCode).toBe(200);
+      expect(result.headers["cache-control"]).toBe("no-store");
+      expect(result.json()).toEqual({ revision, values });
+      expect(read).toHaveBeenCalledWith(project.id);
+      expect(JSON.stringify(await receipts.input(actor))).not.toContain(values.SYNTHETIC_VALUE);
+      expect(await receipts.stagedInput(task.id, "owner", runId)).toEqual(input);
+      read.mockResolvedValueOnce({ revision: randomUUID(), values });
+      expect((await post()).statusCode).toBe(403);
+      read.mockImplementationOnce(async () => {
+        await store.updateTask(task.id, { status: "CANCELLED" });
+        return { revision, values };
+      });
+      expect((await post()).statusCode).toBe(403);
+      expect((await post()).statusCode).toBe(403);
+      expect(read).toHaveBeenCalledTimes(3);
+    } finally { await app.close(); }
+  });
+
   it.each([1, 2, "resources-only"])("binds Playwright %s to a live review and applies project access to saved evidence", async mode => {
     const version = mode === 1 ? 1 : 2;
     const db = await freshPrismaClient();

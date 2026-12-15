@@ -43,6 +43,7 @@ const reviewInput = z.object({
     text: z.string().min(1).max(nativeViewExplanationInputBytes),
   }).strict().optional(),
   browserArtifactsVersion: z.literal(1).optional(),
+  projectEnvironmentRevision: z.string().uuid().optional(),
   reviewMode: z.literal("updated").optional(),
   sourceBranch: z.string().min(1).max(255).optional(),
   approvedPlan: z.object({ artifactId: z.string().min(1).max(128), planHash: z.string().regex(/^[a-f0-9]{64}$/),
@@ -327,6 +328,11 @@ function matchingReceipt(actor: SubstrateActorIdentity, runId?: string, media = 
 type BrowserBinding = { runId: string; taskId: string; targetSha: string; managerKey: string | null; runOwner: string };
 type BrowserOutcome = "accepted" | "conflict" | "missing" | "unverified" | "invalid" | "storage";
 
+export type ReadReviewEnvironment = (projectId: number) => Promise<{
+  revision: string;
+  values: Record<string, string>;
+} | undefined>;
+
 export class SubstrateReviewReceipts {
   constructor(private readonly db: ReceiptDb, private readonly browserArtifactRoot?: string) {}
 
@@ -388,6 +394,7 @@ export class SubstrateReviewReceipts {
 
   stageInput(taskId: string, runOwner: string, runId: string, value: SubstrateReviewInput): Promise<boolean> {
     const input = reviewInput.parse(value);
+    if (input.projectEnvironmentRevision && (input.workspaceKind || input.outputKind)) return Promise.resolve(false);
     if (input.browserArtifactsVersion && (input.workspaceKind
       || (input.outputKind && input.outputKind !== "approved-issue-implementation"))) return Promise.resolve(false);
     const round = input.viewRound;
@@ -465,6 +472,8 @@ export class SubstrateReviewReceipts {
           AND status = 'RUNNING' AND "runOwner" = ${runOwner}
           AND "runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
           AND ${target}
+          ${input.projectEnvironmentRevision ? Prisma.sql`AND agent = 'codex' AND "payloadJson"->'runnerSubstrateReview' = 'true'::jsonb
+            AND trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW', 'MR_UPDATED_REVIEW')` : Prisma.empty}
           ${input.browserArtifactsVersion ? Prisma.sql`AND agent = 'codex' AND "payloadJson"->'runnerSubstrateReview' = 'true'::jsonb
             AND trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW', 'MR_UPDATED_REVIEW', 'ISSUE_PLAN_APPROVED_IMPLEMENTATION')` : Prisma.empty}
           ${round ? Prisma.empty : Prisma.sql`AND ("substrateReviewRunId" IS NULL OR "substrateReviewRunId" = ${substrateRunId.parse(runId)})`} FOR UPDATE
@@ -488,6 +497,33 @@ export class SubstrateReviewReceipts {
     return { ...input, runId: row.runId, actorUid: actor.uid,
       ...(row.activity ? { supportsReviewActivity: true as const } : {}),
       ...(approvedPlan ? { approvedPlan: { artifactId: approvedPlan.artifactId, planHash: approvedPlan.planHash } } : {}) };
+  }
+
+  /** Read the project from the live claim, never from the caller. Only an opaque
+   * revision is durable. Recheck after reading it in case the claim changed. */
+  async taskEnvironment(runId: string, actor: SubstrateActorIdentity, proof: ManagerProof,
+    read: ReadReviewEnvironment, authenticated: () => Promise<boolean>) {
+    const request = z.object({ targetSha: sha, revision: z.string().uuid() }).strict();
+    let body: z.infer<typeof request>;
+    try { body = request.parse(JSON.parse(proof.rawBody.toString("utf8"))); } catch { return; }
+    const binding = async () => {
+      const [row] = await this.db.$queryRaw<{ projectId: number; managerKey: string; runOwner: string }[]>(Prisma.sql`
+        SELECT task."projectId", receipt."managerKey", task."runOwner" ${matchingReceipt(actor, runId)}
+          AND receipt."targetSha" = ${body.targetSha}
+          AND receipt.input->>'projectEnvironmentRevision' = ${body.revision}
+          AND receipt.input->>'workspaceKind' IS NULL AND receipt.input->>'outputKind' IS NULL
+          AND task.agent = 'codex' AND task."payloadJson"->'runnerSubstrateReview' = 'true'::jsonb
+          AND task.trigger IN ('MR_ASSIGNED_REVIEW','SLASH_REVIEW','MR_UPDATED_REVIEW')
+          AND task."runOwner" IS NOT NULL AND task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
+          AND receipt."managerKey" IS NOT NULL AND receipt.result IS NULL AND receipt."gitCandidate" IS NULL`);
+      return row;
+    };
+    const before = await binding();
+    if (!before || !verifyManagerProof(before.managerKey, runId, actor.uid, proof, "task-env")) return;
+    const current = await read(before.projectId);
+    if (!current || current.revision !== body.revision || !await authenticated() ||
+        !isDeepStrictEqual(before, await binding())) return;
+    return { revision: current.revision, values: current.values };
   }
 
   async stagedInput(taskId: string, runOwner: string, runId: string): Promise<SubstrateReviewInput | undefined> {
