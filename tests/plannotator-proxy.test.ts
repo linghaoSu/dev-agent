@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
@@ -9,6 +10,8 @@ import { createEnforceServerApp } from "./helpers/enforce-app.ts";
 import type { AppConfig } from "../apps/server/src/config.ts";
 import type { GitLabUserAuth } from "../apps/server/src/http/gitlab-user-auth.ts";
 import type { LocalPlannotatorProxy } from "../apps/server/src/local-plannotator.ts";
+import { planHash } from "../apps/server/src/plan-artifacts.ts";
+import type { NativePlanActors, NativePlanHandle } from "../apps/server/src/runtime/substrate/plannotator-runtime.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import type { TaskQueueAdapter } from "../apps/server/src/task-queue.ts";
 import type { DockerAgentRunner } from "../packages/runner/src/index.ts";
@@ -871,6 +874,101 @@ describe("local Plannotator proxy", () => {
       expect(getSession).not.toHaveBeenCalled();
       expect(startAnnotation).not.toHaveBeenCalled();
       await expect(store.getIssuePlanArtifact(artifact.id)).resolves.toMatchObject({ approvalStatus: "PENDING", plannotatorJson: { fallback: true } });
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("isolates native approval pages by viewer and opening while preserving selected plan text in feedback", async () => {
+    const store = new InMemoryStore();
+    const queue = { ...createQueue(), enqueue: vi.fn(async () => undefined) };
+    const project = { id: 123, pathWithNamespace: "sample/project" };
+    const issue = { iid: 7, title: "Plan fixture", state: "opened" };
+    const task = await store.createTask({ trigger: "ISSUE_ASSIGNED_PLAN", project, issue, agent: "codex", payload: {} });
+    await store.updateTask(task.id, { status: "COMPLETED" });
+    const dir = await mkdtemp(join(tmpdir(), "native-plannotator-route-"));
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    const markdown = "# Rollout\n\nSwitch the first service.\n\nKeep the previous release.\n";
+    const sourcePath = join(dir, "source.md");
+    await writeFile(sourcePath, markdown);
+    const artifactId = randomUUID();
+    const source = `https://ci-agent.example/web/plans/${artifactId}/source.md?token=private-test-token`;
+    const planInput = { taskId: task.id, projectId: project.id, issueIid: issue.iid,
+      planHash: planHash(markdown), publicSourceUrl: source, sourceTokenHash: "fixture", sourcePath,
+      plannotatorUrl: source, plannotatorJson: { fallback: true } };
+    await store.createIssuePlanArtifact({ ...planInput, id: artifactId });
+
+    const reporter = { id: 42, username: "reporter", scopes: ["api"], accessToken: "token",
+      accessTokenExpiresAt: new Date(Date.now() + 60_000).toISOString() };
+    const developer = { ...reporter, id: 43, username: "developer" };
+    let viewer = reporter;
+    let permitted = false;
+    const userAuth = {
+      enabled: true, authenticate: async () => viewer, authenticateUserId: async () => viewer,
+      hasProjectAccess: async (user: typeof reporter, id: number, access: number) =>
+        permitted && id === project.id && access <= (user === reporter ? 20 : 30),
+    } as unknown as GitLabUserAuth;
+    const openings = new Map<number, NativePlanHandle>();
+    const create = vi.fn<NativePlanActors["ensure"]>(async scope => {
+      expect(scope).toEqual({ artifactId, projectId: project.id, gitlabUserId: viewer.id, planHash: planInput.planHash, markdown });
+      const actorUid = randomUUID();
+      const handle: NativePlanHandle = { actorUid,
+        request: vi.fn<NativePlanHandle["request"]>(async ({ path }) => path === "/"
+          ? { statusCode: 200, contentType: "text/html", body: Buffer.from("<html><head><script>void 0</script></head><body></body></html>") }
+          : { statusCode: 200, contentType: "application/json", body: Buffer.from(JSON.stringify({ plan: markdown })) }),
+        stop: vi.fn(async () => { openings.delete(scope.gitlabUserId); }),
+      };
+      openings.set(scope.gitlabUserId, handle);
+      return handle;
+    });
+    const app = await createEnforceServerApp({
+      config: createConfig(), store, queue, runner: {} as DockerAgentRunner, userAuth,
+      planActors: { project, ensure: create, get: async scope => openings.get(scope.gitlabUserId), close: async () => undefined },
+    });
+    try {
+      const root = `/web/plannotator/${artifactId}`;
+      const open = () => app.inject({ method: "GET", url: root + "/" });
+      const post = (name: string, actorUid: string, body?: object) => app.inject({ method: "POST", url: root + "/api/" + name,
+        headers: { origin: "https://ci-agent.example", "x-ci-agent-plan-actor": actorUid }, payload: body });
+      expect((await open()).statusCode).toBe(404);
+      expect(create).not.toHaveBeenCalled();
+      permitted = true;
+      expect((await app.inject({ method: "GET", url: root + "/api/plan" })).statusCode).toBe(409);
+      expect(create).not.toHaveBeenCalled();
+      const page = await open();
+      const reportHandle = openings.get(reporter.id)!;
+      expect(page.statusCode).toBe(200);
+      expect(page.headers["cache-control"]).toBe("no-store");
+      expect(page.headers["content-security-policy"]).toContain("script-src 'nonce-");
+      expect(page.body).toContain("Approval was not accepted");
+      expect(page.body).toContain(reportHandle.actorUid);
+      expect(page.body).not.toContain("private-test-token");
+      expect((await post("approve", reportHandle.actorUid)).statusCode).toBe(404);
+
+      viewer = developer;
+      expect((await post("approve", reportHandle.actorUid)).statusCode).toBe(409);
+      expect((await open()).statusCode).toBe(200);
+      const ownHandle = openings.get(developer.id)!;
+      expect((await post("approve", reportHandle.actorUid)).statusCode).toBe(409);
+      expect((await post("feedback", ownHandle.actorUid, {})).statusCode).toBe(400);
+      expect(ownHandle.stop).not.toHaveBeenCalled();
+      const feedback = "> Switch the first service.\n\nStage behind a flag.\n\n> Keep the previous release.\n\nDocument the rollback owner.";
+      const payload = { feedback, annotations: [{ id: "first" }, { id: "second" }] };
+      expect((await post("feedback", ownHandle.actorUid, payload)).json()).toEqual({ ok: true });
+      expect(ownHandle.request).not.toHaveBeenCalledWith(expect.objectContaining({ method: "POST" }));
+      expect(ownHandle.stop).toHaveBeenCalledTimes(1);
+      expect(reportHandle.stop).not.toHaveBeenCalled();
+      expect(queue.enqueue).toHaveBeenCalledTimes(1);
+      expect(await store.listIssuePlanActions(project.id, issue.iid)).toEqual([expect.objectContaining({
+        artifactId, action: "revise", actorGitLabUserId: developer.id, feedback: feedback + "\n\nPlannotator annotations: 2 annotations.",
+      })]);
+      expect((await post("feedback", ownHandle.actorUid, payload)).statusCode).toBe(409);
+      expect((await open()).statusCode).toBe(200);
+      const closedVersion = openings.get(developer.id)!;
+      await store.createIssuePlanArtifact({ ...planInput, id: randomUUID(), sourceTokenHash: randomUUID() });
+      expect((await post("approve", closedVersion.actorUid)).statusCode).toBe(409);
+      expect((await open()).body).toContain("Interactive annotation is unavailable.");
+      expect(queue.enqueue).toHaveBeenCalledTimes(1);
     } finally {
       await app.close();
     }

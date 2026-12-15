@@ -11,6 +11,7 @@ import { isPinnedSubstrateReview } from "./runner-route.ts";
 import type { AppConfig } from "./config.ts";
 import { permissiveMergeRequestAutoFixDecider, type MergeRequestAutoFixDecider } from "./auto-fix-decider.ts";
 import type { LocalPlannotatorProxy } from "./local-plannotator.ts";
+import type { NativePlanActors } from "./runtime/substrate/plannotator-runtime.ts";
 import { SessionManager } from "./session.ts";
 import type { TaskStore } from "./store.ts";
 import { REQUEST_PATH_STATUS_NOTE_WRITEBACK_TIMEOUT_MS, type StatusReporter } from "./status-note.ts";
@@ -157,6 +158,7 @@ export interface ServerAppDependencies {
   statusReporter?: StatusReporter;
   sessions?: SessionManager;
   plannotatorProxy?: LocalPlannotatorProxy;
+  planActors?: NativePlanActors;
   autoFixDecider?: MergeRequestAutoFixDecider;
   userAuth?: GitLabUserAuth;
   /** Builds a GitLab client acting as the signed-in operator; overridable for tests. */
@@ -260,6 +262,7 @@ export async function createServerApp({
   statusReporter,
   sessions = new SessionManager(store, config, runner),
   plannotatorProxy,
+  planActors,
   autoFixDecider = permissiveMergeRequestAutoFixDecider,
   userAuth = new GitLabUserAuth(config, store),
   gitlabUserClientFactory = (accessToken) => new GitLabClient({ baseUrl: config.gitlabUrl, token: accessToken, authType: "bearer" }),
@@ -385,7 +388,7 @@ export async function createServerApp({
   registerGitLabLoginRoutes(fastify, { config, userAuth, sessions, skillRegistry });
 
   registerPlanArchiveRoutes(fastify, {
-    config, store, queue, gitlabClient, statusReporter, launchGate, userAuth, plannotatorProxy, hasProjectAccess,
+    config, store, queue, gitlabClient, statusReporter, launchGate, userAuth, plannotatorProxy, planActors, hasProjectAccess,
   });
 
   // The capability modules' MR lifecycle hooks (ports/module-hooks.ts): close, head move and, since P2-6, merge

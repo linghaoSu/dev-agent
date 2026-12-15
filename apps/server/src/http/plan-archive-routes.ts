@@ -6,6 +6,7 @@ import { readFile } from "node:fs/promises";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { SlashCommand } from "@ci-agent/shared";
 import type { ServerAppDependencies } from "../app.ts";
+import type { PendingPlanVersion } from "../store.ts";
 import { actorIdentityFromOAuth } from "../actor-identity.ts";
 import { hashArtifactAccessToken } from "../plan-artifacts.ts";
 import { type IssuePlanActionResult, type PlanArchiveActionBody, getPlanArtifactForSourceToken, isMergeRequestPlanArtifact, loadPlanArchiveContext, parsePlanArchiveActionBody, renderPlanArchiveReply, syntheticPlanActionPayload } from "./plan-archive.ts";
@@ -14,6 +15,7 @@ import { handleMergeRequestPlanCommand } from "./merge-request-plan.ts";
 import { approvalForOperatorApi, type TaskApiOptions } from "./operator-api.ts";
 import { hasWriteScope, oauthUserFromRequest, type GitLabUserAuth } from "./gitlab-user-auth.ts";
 import { isCurrentPlanArtifact, proxyLocalPlannotator } from "./plannotator-proxy.ts";
+import { proxyNativePlannotator } from "./native-plannotator-proxy.ts";
 import { DEVELOPER_ACCESS, REPORTER_ACCESS, type RouteAccess } from "./route-access.ts";
 
 export interface PlanArchiveRouteDeps {
@@ -25,16 +27,18 @@ export interface PlanArchiveRouteDeps {
   launchGate: NonNullable<ServerAppDependencies["launchGate"]>;
   userAuth: Pick<GitLabUserAuth, "enabled" | "hasProjectAccess">;
   plannotatorProxy: ServerAppDependencies["plannotatorProxy"];
+  planActors?: ServerAppDependencies["planActors"];
   hasProjectAccess: RouteAccess["hasProjectAccess"];
 }
 
 export function registerPlanArchiveRoutes(fastify: FastifyInstance, {
-  config, store, queue, gitlabClient, statusReporter, launchGate, userAuth, plannotatorProxy, hasProjectAccess,
+  config, store, queue, gitlabClient, statusReporter, launchGate, userAuth, plannotatorProxy, planActors, hasProjectAccess,
 }: PlanArchiveRouteDeps): void {
   const executePlanArchiveAction = async (
     artifactId: string,
     body: PlanArchiveActionBody,
     operator = undefined as ReturnType<typeof oauthUserFromRequest>,
+    expectedPendingPlan?: PendingPlanVersion & { actorUid: string },
   ): Promise<
     | { ok: true; result: IssuePlanActionResult }
     | { ok: false; statusCode: number; error: string }
@@ -79,6 +83,7 @@ export function registerPlanArchiveRoutes(fastify: FastifyInstance, {
         launchGate,
         source: "archive",
         expectedArtifactId: context.artifact.id,
+        expectedPendingPlan,
       })
       : await handleIssuePlanCommand({
         command,
@@ -91,6 +96,7 @@ export function registerPlanArchiveRoutes(fastify: FastifyInstance, {
         launchGate,
         source: "archive",
         expectedArtifactId: context.artifact.id,
+        expectedPendingPlan,
       });
     return { ok: true, result: { ...result, gitlabNoteId: noteId } };
   };
@@ -149,6 +155,22 @@ export function registerPlanArchiveRoutes(fastify: FastifyInstance, {
         : DEVELOPER_ACCESS;
       if (!context || !(await hasProjectAccess(request, context.task.project.id, minimumAccessLevel))) {
         return reply.code(404).send({ error: "Plan artifact not found" });
+      }
+      if (planActors?.project.id === context.task.project.id) {
+        const operator = oauthUserFromRequest(request);
+        if (!operator || planActors.project.pathWithNamespace !== context.task.project.pathWithNamespace ||
+            (minimumAccessLevel === DEVELOPER_ACCESS && !hasWriteScope(operator))) {
+          return reply.code(404).send({ error: "Plan artifact not found" });
+        }
+        return proxyNativePlannotator(request, reply, {
+          actors: planActors, config, store, context, gitlabUserId: operator.id,
+          async execute(action, actorUid) {
+            const recorded = await executePlanArchiveAction(artifactId, action, operator, {
+              artifactId, planHash: context.artifact.planHash, actorUid,
+            });
+            return recorded.ok && recorded.result.status === "queued" && Boolean(recorded.result.taskId);
+          },
+        });
       }
     }
     return proxyLocalPlannotator(request, reply, plannotatorProxy, store, config, async (id, body) =>
