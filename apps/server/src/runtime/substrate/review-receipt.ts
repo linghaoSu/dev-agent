@@ -175,7 +175,9 @@ export type SubstrateReviewDiscovery = Omit<SubstrateReviewInput, "approvedPlan"
 export type SubstrateReviewResult = z.infer<typeof substrateReviewResult>;
 export interface SubstrateActorIdentity { atespace: string; name: string; uid: string; epoch?: string; }
 export interface SubstrateReviewModelBinding { runId: string; taskId: string; model: string; credentialId: string; }
+export interface AdditionalReviewProject { id: number; pathWithNamespace: string; allowUpdatedReview?: boolean; }
 export interface CodexModelState extends SubstrateReviewModelBinding {
+  project?: { id: number; pathWithNamespace: string };
   targetSha: string;
   managerKey: string;
   native: boolean;
@@ -366,12 +368,13 @@ export class SubstrateReviewReceipts {
   }
 
   /** A detached observation is not an authorization. No upstream call may use it. */
-  codexModelState(actor: SubstrateActorIdentity, project: { id: number; pathWithNamespace: string }) {
-    return this.readModelState(actor, project, "codex-native-oauth", true);
+  codexModelState(actor: SubstrateActorIdentity, project: { id: number; pathWithNamespace: string },
+    additional?: readonly AdditionalReviewProject[]) {
+    return this.readModelState(actor, project, "codex-native-oauth", true, additional);
   }
 
   private async readModelState(actor: SubstrateActorIdentity, project: { id: number; pathWithNamespace: string },
-    gateway: "codex-native-oauth" | "claude-apikey", allowHandoff: boolean): Promise<CodexModelState | undefined> {
+    gateway: "codex-native-oauth" | "claude-apikey", allowHandoff: boolean, additional: readonly AdditionalReviewProject[] = []): Promise<CodexModelState | undefined> {
     const claude = gateway === "claude-apikey";
     const agent = claude ? "claude" : "codex";
     const method = claude ? "apikey" : "oauth";
@@ -393,13 +396,21 @@ export class SubstrateReviewReceipts {
       OR (${native} AND run.state = 'running' AND task."runOwner" IS NULL AND task."runClaimUntil" IS NULL
         AND task."workerPhase" IS NULL AND task."processAfter" IS NULL)
     )` : live;
+    // Only a pinned ordinary MR review can use a secondary deployment binding.
+    const additionalScope = !claude && additional.length ? Prisma.sql`OR (
+      ${native} AND receipt.input->>'outputKind' IS NULL AND (${Prisma.join(additional.map(row => Prisma.sql`
+        (task."projectId" = ${row.id} AND task."projectPath" = ${row.pathWithNamespace}
+          AND (task.trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW')
+            OR (${row.allowUpdatedReview === true} AND task.trigger = 'MR_UPDATED_REVIEW')))`), " OR ")})
+    )` : Prisma.empty;
     const rows = await this.db.$queryRaw<CodexModelState[]>(Prisma.sql`
       SELECT receipt."runId", task.id AS "taskId", task."payloadJson"#>>'{providerResolved,model}' AS model,
         task."payloadJson"#>>'{providerResolved,credentialId}' AS "credentialId", receipt."targetSha", receipt."managerKey",
+        jsonb_build_object('id', task."projectId", 'pathWithNamespace', task."projectPath") AS project,
         ${native} AS native, task."runClaimUntil" IS NULL AS detached
       ${matchingReceipt(actor)} AND receipt.result IS NULL AND receipt."gitCandidate" IS NULL AND receipt."managerKey" IS NOT NULL
         AND ${lease}
-        AND task."projectId" = ${project.id} AND task."projectPath" = ${project.pathWithNamespace}
+        AND ((task."projectId" = ${project.id} AND task."projectPath" = ${project.pathWithNamespace}) ${additionalScope})
         AND task.agent::text = ${agent} AND ${triggerScope}
         AND task."payloadJson"#>>'{providerResolved,actual}' = 'custom'
         AND task."payloadJson"#>>'{providerResolved,gateway}' = ${gateway}

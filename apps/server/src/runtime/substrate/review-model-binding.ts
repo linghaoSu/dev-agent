@@ -3,22 +3,24 @@ import type { NativeCodexModelAuthorization, OAuthDenial } from "../../agents/co
 import type { AgentCredentialRecord, AgentCredentialStore } from "../../store.ts";
 import type { substrateActorVerifier } from "./review-intake.ts";
 import type { ReviewModelUsage } from "./review-usage.ts";
-import type { CodexModelState, SubstrateReviewReceipts } from "./review-receipt.ts";
+import type { AdditionalReviewProject, CodexModelState, SubstrateReviewReceipts } from "./review-receipt.ts";
 
 export type ReviewModelDenial = OAuthDenial | "actor_invalid" | "binding_unavailable" | "handoff_full"
   | "handoff_timeout" | "lease_changed" | "credential_unavailable" | "oauth_unavailable" | "cancelled";
 
 function sameBinding(a: CodexModelState, b: CodexModelState) {
-  return a.runId === b.runId && a.taskId === b.taskId && a.model === b.model && a.credentialId === b.credentialId
+  return a.project?.id === b.project?.id && a.project?.pathWithNamespace === b.project?.pathWithNamespace
+    && a.runId === b.runId && a.taskId === b.taskId && a.model === b.model && a.credentialId === b.credentialId
     && a.targetSha === b.targetSha && a.managerKey === b.managerKey && a.native === b.native;
 }
 
 export function authorizeSubstrateCodexModel(input: {
   project: { id: number; pathWithNamespace: string };
+  additional?: readonly AdditionalReviewProject[];
   verify: ReturnType<typeof substrateActorVerifier>;
   receipts: Pick<SubstrateReviewReceipts, "codexModelState">;
   store: Pick<AgentCredentialStore, "getCredential">;
-  recordUsage?(binding: { taskId: string; model: string }, usage: ReviewModelUsage): Promise<void>;
+  recordUsage?(binding: { taskId: string; model: string; project?: CodexModelState["project"] }, usage: ReviewModelUsage): Promise<void>;
   getAuthorization(credential: AgentCredentialRecord, denied?: (reason: OAuthDenial) => void): Promise<NativeCodexModelAuthorization | undefined>;
 }) {
   let waiting = 0;
@@ -29,7 +31,9 @@ export function authorizeSubstrateCodexModel(input: {
     };
     const actor = await input.verify(token);
     if (!actor || cancellation?.aborted) return deny("actor_invalid");
-    const read = () => input.receipts.codexModelState(actor, input.project);
+    const read = () => input.additional?.length
+      ? input.receipts.codexModelState(actor, input.project, input.additional)
+      : input.receipts.codexModelState(actor, input.project);
     const binding = await read();
     if (!binding) return deny("binding_unavailable");
     const validActor = async () => {
@@ -73,7 +77,7 @@ export function authorizeSubstrateCodexModel(input: {
     const { recordUsage } = input;
     return { authorization, model: binding.model, isActive,
       ...(recordUsage ? { recordUsage: (usage: ReviewModelUsage) => recordUsage({
-        taskId: binding.taskId, model: binding.model,
+        taskId: binding.taskId, model: binding.model, ...(binding.project && { project: binding.project }),
       }, usage) } : {}),
     };
   };

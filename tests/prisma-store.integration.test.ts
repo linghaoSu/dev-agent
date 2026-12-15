@@ -761,6 +761,13 @@ describePrisma("Substrate review intake receipts", () => {
       expect(await receipts.codexModelState(actor, project)).toBeUndefined(); // No native route.
       await tasks.updateTask(task.id, { payload: { runnerSubstrateReview: true,
         providerResolved: { actual: "custom", gateway, model, credentialId: credential.id } } });
+      const other = { id: 2, pathWithNamespace: "another/project" };
+      const admitted = { ...project, allowUpdatedReview: true };
+      expect(await receipts.codexModelState(actor, other, [admitted])).toMatchObject({ taskId: task.id, project });
+      expect(await receipts.codexModelState(actor, other, [project])).toBeUndefined();
+      expect(await receipts.codexModelState(actor, other, [{ ...admitted, id: 9 }])).toBeUndefined();
+      expect(await receipts.codexModelState(actor, other, [{ ...admitted, pathWithNamespace: "other/path" }])).toBeUndefined();
+      expect(await receipts.codexModelState(stale, other, [admitted])).toBeUndefined();
       const observed = await receipts.codexModelState(actor, project);
       expect(observed).toMatchObject({ detached: true, native: true, targetSha: sha, runId: task.id, taskId: task.id });
       expect(await receipts.modelBinding(actor, project)).toBeUndefined();

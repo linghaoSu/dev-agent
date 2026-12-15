@@ -267,7 +267,7 @@ export interface WorkerPreparationDependencies {
   dockerPlaywrightBrowser?: (task: Task) => BatchExecutionOptions["playwrightBrowser"];
   workspaceProvider?: WorkerWorkspaceProvider;
   substrateReview?: Pick<SubstrateReviewDispatcher, "supports" | "dispatch"> & Partial<Pick<SubstrateReviewDispatcher,
-    "supportsViewGeneration" | "dispatchViewRound" | "skillStore" | "usesPlaywright" | "previewOriginFor" | "modelProvider" | "modelProviderFor" | "resolveIssueHead" | "buildCodeIndexes"
+    "forTask" | "supportsViewGeneration" | "dispatchViewRound" | "skillStore" | "usesPlaywright" | "previewOriginFor" | "modelProvider" | "modelProviderFor" | "resolveIssueHead" | "buildCodeIndexes"
     | "requiresInitialReview" | "requiresViewTask" | "requiresRebase" | "requiresUpdatedReview" | "requiresProjectChangeNotice" | "requiresPlan"
     | "requiresApprovedMrImplementation" | "requiresApprovedIssueImplementation" | "assertPlanPrerequisites">>;
   /** Resolves bound skill packages; absent means the deployment has no skill registry. */
@@ -821,7 +821,7 @@ export class Worker {
       return undefined;
     }
     const pinnedSubstrate = isPinnedSubstrateReview(task);
-    const nativeReview = this.preparation.substrateReview;
+    const nativeReview = this.preparation.substrateReview?.forTask?.(task) ?? this.preparation.substrateReview;
     const substrateReview = pinnedSubstrate || (task.status === "PENDING" && !savedRunnerRoute(task)
       && (agentHandler ? (nativeReview?.requiresProjectChangeNotice?.(task) || nativeReview?.requiresViewTask?.(task) || (agentHandler.runAgent && nativeReview?.supportsViewGeneration?.(task)) || (task.trigger === "MR_REVIEW_VIEW_COMPARE" && nativeReview?.supports(task))) : (nativeReview?.requiresInitialReview?.(task) || nativeReview?.requiresRebase?.(task) || nativeReview?.requiresUpdatedReview?.(task) || nativeReview?.requiresPlan?.(task) || nativeReview?.requiresApprovedMrImplementation?.(task) || nativeReview?.requiresApprovedIssueImplementation?.(task)
         || (!Object.keys(this.config.integrationParams ?? {}).length && nativeReview?.supports(task)))))
@@ -5627,7 +5627,8 @@ export class Worker {
       }
       // The code index service, through the review context port (consolidation-plan-2026-11 §2.3); none → review it all.
       const codeImpactProvider = this.preparation.reviewContext?.codeImpact;
-      const buildNativeIndexes = native ? this.preparation.substrateReview?.buildCodeIndexes : undefined;
+      const buildNativeIndexes = native
+        ? (this.preparation.substrateReview?.forTask?.(task) ?? this.preparation.substrateReview)?.buildCodeIndexes : undefined;
       const codeImpact = found && !buildNativeIndexes
         ? await codeImpactProvider?.snapshot(task.project.id, task.headSha, found.review.headSha!) : undefined;
       const prepare = this.preparation.workspaceProvider?.fetchMergeRequestCommits?.bind(this.preparation.workspaceProvider);

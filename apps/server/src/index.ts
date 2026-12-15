@@ -404,7 +404,8 @@ if (userAuth.enabled) {
     }
   });
 }
-const previewOriginFor = substrateRuntime?.dispatcher?.previewOriginFor;
+const dispatcher = substrateRuntime?.dispatcher;
+const previewOriginFor = dispatcher && ((task: Task) => dispatcher.forTask(task).previewOriginFor?.(task));
 const reviewIntake = config.substrateActorJwtIssuer
   ? (await import("./runtime/substrate/review-intake.ts")).createConfiguredSubstrateReviewIntake(
     prisma, config.substrateActorJwtIssuer, config.browserArtifactRoot, Boolean(userAuth.enabled && previewOriginFor), projectEnvironment.read,
@@ -448,10 +449,11 @@ const app = await createServerApp({
   modelUpstream,
   nativeCodexRefreshDb: prisma,
   nativeSymbolProjects: substrateRuntime?.nativeSymbolProjects,
-  ...(substrateRuntime?.dispatcher && !Object.keys(config.integrationParams ?? {}).length
-    ? { nativeReviewScope: substrateRuntime.dispatcher.supportsScope.bind(substrateRuntime.dispatcher) } : {}),
+  ...(dispatcher && !Object.keys(config.integrationParams ?? {}).length
+    ? { nativeReviewScope: task => dispatcher.forTask(task).supportsScope(task) } : {}),
   ...(config.substrateActorJwtIssuer && substrateRuntime?.modelGatewayProject
-    ? { substrateCodexModel: { issuer: config.substrateActorJwtIssuer, project: substrateRuntime.modelGatewayProject } } : {}),
+    ? { substrateCodexModel: { issuer: config.substrateActorJwtIssuer, project: substrateRuntime.modelGatewayProject,
+      additional: substrateRuntime.additionalGatewayProjects } } : {}),
   substrateSessionIssuer: substrateRuntime?.interactive?.issuer,
   profileOutputFilter,
   restoredFindingReporter: reporter,
