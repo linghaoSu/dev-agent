@@ -158,7 +158,7 @@ async function until<T>(description: string, read: () => T | undefined | Promise
 }
 
 function attach(address: string, taskId: string, cookieValue: string, resize = true) {
-  const ws = new WebSocket(`${address}/api/tasks/${taskId}/session${resize ? "?terminalResize=1" : ""}`, "ci-agent-terminal.v1", {
+  const ws = new WebSocket(`${address}/api/tasks/${taskId}/session${resize ? "?terminalResize=1" : ""}`, "ci-agent-terminal.v2", {
     headers: { origin, cookie: cookieValue },
   });
   sockets.push(ws);

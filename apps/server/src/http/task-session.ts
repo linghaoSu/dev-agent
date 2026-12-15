@@ -102,7 +102,7 @@ export function registerTaskSessionRoutes(fastify: FastifyInstance, {
     // handleProtocols confirms only a supported subprotocol; none keeps the
     // legacy raw stream.
     const protocol = socket.protocol;
-    const options = protocol === "ci-agent-terminal.v1"
+    const options = protocol === "ci-agent-terminal.v1" || protocol === "ci-agent-terminal.v2"
       ? { terminalProtocol: protocol, ...((request.query as { terminalResize?: unknown }).terminalResize === "1" ? { terminalResize: true } : {}) } : undefined;
     void (async () => {
       const task = await store.getTask(taskId);
@@ -110,7 +110,6 @@ export function registerTaskSessionRoutes(fastify: FastifyInstance, {
       if (!userAuth.enabled) return options ? sessions.attach(taskId, query.token ?? "", socket, options)
         : sessions.attach(taskId, query.token ?? "", socket);
       let user = oauthUserFromRequest(request);
-      const browserOAuth = Boolean(user && !query.token);
       if (!user && query.token) {
         const userId = await sessions.consumeCliToken(taskId, query.token);
         if (userId) user = await userAuth.authenticateUserId(userId);
@@ -119,7 +118,7 @@ export function registerTaskSessionRoutes(fastify: FastifyInstance, {
       if (!task || !(await userAuth.hasProjectAccess(user, task.project.id, DEVELOPER_ACCESS))) {
         return socket.close(4404, "No active session");
       }
-      return options ? sessions.attach(taskId, user, socket, { ...options, ...(browserOAuth ? { browserOAuth } : {}) })
+      return options ? sessions.attach(taskId, user, socket, options)
         : sessions.attach(taskId, user, socket);
     })().catch(() => socket.close(1011, "Session attach failed"));
   });

@@ -123,10 +123,10 @@ describe("operator/API auth boundary", () => {
       await harness.app.listen({ host: "127.0.0.1", port: 0 });
       const url = `${websocketBaseUrl(harness.app.server.address())}/api/tasks/${task.id}/session?token=session-token`;
       for (const [header, expected] of [
-        ["ci-agent-terminal.v2, ci-agent-terminal.v1", "ci-agent-terminal.v1"],
+        ["ci-agent-terminal.v2, ci-agent-terminal.v1", "ci-agent-terminal.v2"],
         ["ci-agent-terminal.v1", "ci-agent-terminal.v1"],
-        // Retired and unknown versions cannot negotiate terminal commands.
-        ["ci-agent-terminal.v3, ci-agent-terminal.v2", undefined],
+        // Unknown versions cannot be echoed back to the client.
+        ["ci-agent-terminal.v3, ci-agent-terminal.v2", "ci-agent-terminal.v2"],
         ["some-other-protocol", undefined],
         [undefined, undefined],
       ] as const) {
@@ -425,7 +425,7 @@ describe("operator/API auth boundary", () => {
         WebSocket: class {
           static readonly OPEN = 1;
           readonly readyState = 1;
-          constructor(_url: string, protocol: string) { expect(protocol).toBe("ci-agent-terminal.v1"); }
+          constructor(_url: string, protocol: string) { expect(protocol).toBe("ci-agent-terminal.v2"); }
           readonly send = send;
           addEventListener(event: string, handler: (input: { code?: number; reason?: string; data?: string }) => void) {
             handlers.set(event, handler);

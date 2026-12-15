@@ -270,7 +270,7 @@ export function renderTerminalPage(taskId: string, token: string, geometry: { co
       const protocol = location.protocol === "https:" ? "wss" : "ws";
       const socket = new WebSocket(
         protocol + "://" + location.host + "/api/tasks/${encodeURIComponent(taskId)}/session?${sessionQuery.toString()}",
-        "ci-agent-terminal.v1"
+        "ci-agent-terminal.v2"
       );
       let ready = false;
       terminal.options.disableStdin = true;

@@ -237,7 +237,7 @@ declare module "fastify" {
   }
 }
 
-const SESSION_TERMINAL_PROTOCOLS: ReadonlySet<string> = new Set(["ci-agent-terminal.v1"]);
+const SESSION_TERMINAL_PROTOCOLS: ReadonlySet<string> = new Set(["ci-agent-terminal.v1", "ci-agent-terminal.v2"]);
 
 export async function createServerApp({
   config,
