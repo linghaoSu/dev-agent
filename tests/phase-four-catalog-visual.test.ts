@@ -101,6 +101,9 @@ function fixtureApi(url: URL, body: string, scenario: string): { status?: number
           : { value: "gpt-5", source: own }, effort: { value: "high", source: own },
       } } : {}, chain: [preferenceSource], layeredPreferenceEffective: true,
     } };
+    case "/api/groups/" + encoded + "/review-visual-verification": return { value: {
+      mode: null, effective: decision, effectiveRules: { all: false, promptKeywords: [], mrKeywords: [], mrLabels: [], issueLabels: [] },
+    } };
     case "/api/groups/" + encoded + "/review-auto-resolve":
     case "/api/groups/" + encoded + "/review-view": return { value: {
       scope: "group", groupPath: group, mode: "inherit", systemMode: "default_off", lock: null, timing: "inherit",

@@ -10,6 +10,14 @@ The “文档” (Docs) button in the top action bar includes an external-link i
 
 For task failures, open the task’s run history and choose **Export redacted logs**. The download contains task status, recognized diagnostic events and relative timing. Repository names, URLs, credentials, prompts and raw output are omitted. Use **File a GitHub issue** to open the issue form, then attach the download yourself.
 
+## Browser visual verification
+
+Open **Review settings** in the project or group, or use system administration for the site default. The system starts off. **Inherit** restores the nearest parent’s switch and rules together. To override them, choose **On**, edit the rules, then save. A review must match at least one condition. Empty rules never trigger verification.
+
+**All MRs** covers every merge request regardless of other MR criteria. Otherwise match a keyword in the /review instruction, MR title or description, or a complete label on the MR or a non-confidential issue it closes in the same project. Matching ignores case. Separate entries with commas or newlines. Each category accepts up to 32 entries of 128 characters each.
+
+The task overview shows the matching category and whether the browser ran. Check **Recording** for individual results. A match alone does not establish that any check passed.
+
 ## Tasks
 
 Every review, fix, or plan the bot has run is a task. From a project profile, select **查看项目任务** to open its queue. The status totals and the Issue and Merge Request groups follow the selected project. The queue shows the project above the status filters. Select **查看全部项目** next to its name to return to the full queue while keeping your status filter and selected task.

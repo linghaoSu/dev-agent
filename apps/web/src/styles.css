@@ -5262,6 +5262,21 @@ a.actor-badge:hover .actor-name {
 .group-editor .review-view-setting-card .pref-row {
   display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; border: 0; padding: 0;
 }
+.visual-setting { container-type: inline-size; }
+.visual-rule-fields {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px;
+}
+@container (max-width: 630px) {
+  .visual-rule-fields { grid-template-columns: minmax(0, 1fr); }
+}
+.visual-setting .visual-rule-fields .pref-row { display: grid; gap: 6px; padding: 0; border: none; min-width: 0; }
+.visual-rule-fields textarea {
+  resize: vertical; min-width: 0; width: 100%; border: 1px solid var(--border); border-radius: 6px;
+  padding: 8px 10px; background: var(--surface-2); color: var(--text); font-size: 13px;
+}
+.visual-rule-fields textarea:disabled { opacity: .55; }
+.visual-rule-fields textarea:focus { border-color: var(--accent); box-shadow: var(--focus-ring); }
+.settings-label + .visual-setting :is(.visual-actions, .visual-rule-fields) { padding: 12px 20px; }
 .group-editor .review-view-mode { justify-self: start; grid-row: 1; }
 .group-editor .review-view-setting-card .pref-label strong { font-weight: 550; }
 .group-editor .review-view-setting-card .pref-label span { color: var(--text-muted); }
