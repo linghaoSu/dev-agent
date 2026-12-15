@@ -3,7 +3,9 @@ import type { DiffFile } from "@ci-agent/shared";
 import { ApiError } from "../../api.ts";
 import type { ChatTarget } from "./question-jump.ts";
 import { Icon } from "./icons.tsx";
-import { pastePrivateImages, type PrivateImage, cancelPrivateQuestion, questionAnchorLabel, listPrivateQuestions, postPrivateQuestion, questionAttempt, sameQuestionRevision, type QuestionAttempt, type QuestionRevision, type QuestionSelection } from "./private-questions.ts";
+import { pastePrivateImages, steerPrivateQuestion, type PrivateImage, cancelPrivateQuestion, questionAnchorLabel, listPrivateQuestions, postPrivateQuestion, questionAttempt, sameQuestionRevision, type QuestionAttempt, type QuestionRevision, type QuestionSelection } from "./private-questions.ts";
+
+type PrivateRow = Awaited<ReturnType<typeof listPrivateQuestions>>["questions"][number] & { hadControl?: boolean };
 
 const labels = { PENDING: "等待处理", RUNNING: "正在回答", COMPLETED: "已回答", FAILED: "提问失败", CANCELLED: "已取消" };
 
@@ -26,7 +28,7 @@ export function PrivateReviewQuestions({ viewId, revision, open, items, onJump, 
   const following = useRef(true);
   const [preview, setPreview] = useState<PrivateImage | null>(null);
   const [text, setText] = useState("");
-  const [questions, setQuestions] = useState<Awaited<ReturnType<typeof listPrivateQuestions>>["questions"]>([]);
+  const [questions, setQuestions] = useState<PrivateRow[]>([]);
   const [canAskReview, setCanAskReview] = useState(false);
   const [images, setImages] = useState<PrivateImage[]>([]);
   const [reading, setReading] = useState(false);
@@ -38,10 +40,15 @@ export function PrivateReviewQuestions({ viewId, revision, open, items, onJump, 
   const [submitted, setSubmitted] = useState<string | null>(null);
   const attempt = useRef<QuestionAttempt | null>(null);
   const [replyId, setReplyId] = useState<string | null>(null);
+  const [queuedFor, setQueuedFor] = useState<string | null>(null);
   const [refresh, setRefresh] = useState(0);
   const stopped = useRef(new Set<string>());
   const reply = questions.find(row => row.id === replyId && row.canFollowUp === true && row.status !== "FAILED");
   const active = reply?.status === "PENDING" || reply?.status === "RUNNING";
+  const steer = reply?.status === "RUNNING" && reply.canSteer === true && !items.length && !images.length;
+  // Once a running turn offered live steering, a transient capability loss
+  // must never turn Enter into cancellation. Stopping is still explicit.
+  const awaitingControl = active && reply?.hadControl && !reply.canSteer && !items.length && !images.length;
   const selection = items[0] ?? (replyId || canAskReview || images.length ? revision : null);
   const selectionKey = JSON.stringify([items, replyId]);
   const references = items.map(item => {
@@ -69,7 +76,14 @@ export function PrivateReviewQuestions({ viewId, revision, open, items, onJump, 
         if (controller.signal.aborted) return;
         setCanAskReview(canAskReview === true);
         // A poll started before a confirmed stop may still report the old running state.
-        setQuestions(rows.map(row => stopped.current.has(row.id) ? { ...row, status: "CANCELLED" as const } : row));
+        setQuestions(previous => {
+          const controlled = new Set(previous.filter(row => row.hadControl).map(row => row.id));
+          return rows.map(row => ({
+            ...row,
+            hadControl: row.canSteer === true || controlled.has(row.id),
+            status: stopped.current.has(row.id) ? "CANCELLED" as const : row.status,
+          }));
+        });
         setReplyId(id => rows.some(row => row.id === id && row.status === "FAILED") ? null : id);
         setLoadError(null);
         retryDelay = 4000;
@@ -115,7 +129,7 @@ export function PrivateReviewQuestions({ viewId, revision, open, items, onJump, 
 
   const unavailable = selection !== null &&
     (!sameQuestionRevision(selection, revision) || sameQuestionRevision(selection, staleRevision));
-  const waiting = Boolean(replyId && !reply) || (images.length > 0 && !canAskReview);
+  const waiting = Boolean(awaitingControl || (replyId && !reply)) || (images.length > 0 && !canAskReview);
   const paste = async (files: File[]) => {
     if (busy || !canAskReview) return;
     setReading(true);
@@ -153,6 +167,19 @@ export function PrivateReviewQuestions({ viewId, revision, open, items, onJump, 
     try {
       attempt.current = questionAttempt(attempt.current, key);
       const { id } = attempt.current;
+      if (steer && reply) {
+        try {
+          await steerPrivateQuestion(viewId, reply.id, selection, question, id);
+          setQueuedFor(reply.id);
+          if (attempt.current?.id === id) {
+            setText("");
+            attempt.current = null;
+          }
+        } finally {
+          setRefresh(value => value + 1);
+        }
+        return;
+      }
       if (reply && active && !await interrupt(reply.id)) return;
       const next = await postPrivateQuestion(viewId, items, question, id, { replyToQuestionId: reply?.id, revision: selection, images });
       following.current = true;
@@ -166,6 +193,9 @@ export function PrivateReviewQuestions({ viewId, revision, open, items, onJump, 
       }
     } catch (failure) {
       if (failure instanceof ApiError && failure.reason === "review_view_stale") setStaleRevision(selection);
+      else if (steer) setError(failure instanceof ApiError && failure.status === 409
+        ? "本轮暂不接受引导，已保留草稿。请核对回答状态。"
+        : "未确认引导是否送达，已保留草稿。请先核对回答，系统不会自动重发。");
       else setError("提交失败，请重试。");
     } finally {
       setBusy(false);
@@ -313,15 +343,17 @@ export function PrivateReviewQuestions({ viewId, revision, open, items, onJump, 
               }} onChange={event => {
                 attempt.current = null;
                 setText(event.target.value);
-              }} placeholder={active ? "补充方向，停止当前回答后继续…" : reply ? "继续追问…" : canAskReview ? "提问或粘贴图片…" : "针对所选代码行提问…"} readOnly={busy} rows={2} value={text} />
+              }} placeholder={steer || awaitingControl ? "补充当前回答的方向…" : active ? "补充方向，停止当前回答后继续…" : reply ? "继续追问…" : canAskReview ? "提问或粘贴图片…" : "针对所选代码行提问…"} readOnly={busy} rows={2} value={text} />
             </div>
             {tooLong && <p role="status">最多引用 8 段代码，共 100 行、16 KiB。请移除部分引用。</p>}
             {error && <p className="rv-composer-error" role="alert">{error}</p>}
             <div className="rv-composer-footer">
               <div className="rv-composer-buttons">
-                <span>{active ? "引导会先停止当前回答" : reply ? "继续对话" : "独立提问"}</span>
+                <span role="status">{awaitingControl ? "暂不能继续引导，可等待或手动停止" :
+                  steer ? (queuedFor === reply?.id && !question ? "引导已排队" : "引导当前回答，不中断") :
+                  active ? "引导会先停止当前回答" : reply ? "继续对话" : "独立提问"}</span>
                 {active && <button className="rv-btn" type="button" disabled={busy} onClick={() => void stop()}>停止</button>}
-                <button className="rv-btn rv-primary" aria-label={active ? "引导" : "发送"} title={active ? "停止并发送引导" : "发送"} disabled={unavailable || waiting || busy || tooLong || !question} type="submit"><Icon name="arrow" /></button>
+                <button className="rv-btn rv-primary" aria-label={active ? "引导" : "发送"} title={steer ? "引导当前回答" : active ? "停止并发送引导" : "发送"} disabled={unavailable || waiting || busy || tooLong || !question} type="submit"><Icon name="arrow" /></button>
               </div>
             </div>
           </form>}

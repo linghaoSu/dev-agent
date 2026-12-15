@@ -40,6 +40,7 @@ interface ReviewQuestion {
   question: string;
   replyToQuestionId?: string | null;
   canFollowUp?: boolean;
+  canSteer?: boolean;
   scope?: "review";
   attachmentCount?: number;
   answer: string | null;
@@ -79,6 +80,20 @@ export async function cancelPrivateQuestion(viewId: string, questionId: string):
     method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: "{}",
   });
   if (!response.ok) throw new ApiError(response.status, "无法中断回答");
+}
+
+export async function steerPrivateQuestion(viewId: string, questionId: string, revision: QuestionRevision,
+  text: string, requestId: string): Promise<void> {
+  const { headSha, baseSha, startSha, viewTaskId } = revision;
+  const response = await fetch(path(viewId) + "/" + encodeURIComponent(questionId) + "/steer", {
+    method: "POST", credentials: "same-origin", signal: AbortSignal.timeout(15_000),
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ headSha, baseSha, startSha, viewTaskId, text, requestId }),
+  });
+  if (response.status !== 202) {
+    const body = await response.json().catch(() => null) as { error?: string } | null;
+    throw new ApiError(response.status, "无法确认引导", body?.error);
+  }
 }
 
 export interface PrivateImage {

@@ -230,7 +230,14 @@ if (location.pathname === "/reviews/signed-out") {
   await askNative("Focus on the condition");
   await wait(() => nativeInput().form.textContent.includes("提交失败") && nativeInput().value === "Focus on the condition", "draft lost after interruption");
   nativeInput().form.querySelector('button[type="submit"]').click();
-  await wait(() => document.querySelector(questionDialog)?.textContent.includes("Guided answer"), "guide failed");
+  await wait(() => nativeInput().form.textContent.includes("引导当前回答，不中断"), "live steering missing");
+  await askNative("Address retries");
+  await wait(() => nativeInput().form.textContent.includes("暂不接受引导") && nativeInput().value === "Address retries", "409 lost draft");
+  await askNative("Check the other branch");
+  await wait(() => nativeInput().form.textContent.includes("系统不会自动重发") && nativeInput().value === "Check the other branch", "timeout lost draft");
+  await askNative("Focus on concurrency");
+  await wait(() => document.querySelector(questionDialog)?.textContent.includes("Guided answer") && nativeInput().value === "", "live steer failed");
+  if (!nativeInput().form.textContent.includes("继续对话")) throw new Error("did not keep the same reply target");
   window.history.replaceState(null, "", "/reviews/regenerate-source");
   root.render(<BrowserRouter key="comparison"><Routes>
     <Route path="/reviews/regenerate-source" element={<ReviewViewPage id="regenerate-source" />} />
@@ -303,6 +310,7 @@ it.skipIf(!chrome)("renders hover, private questions, regeneration and fixed-ver
   };
   const submitted: Array<Record<string, unknown>> = [];
   const turns: Array<Record<string, unknown>> = [];
+  const directions: Array<Record<string, unknown>> = [];
   let stops = 0;
   let retried: unknown;
   let regenerations = 0;
@@ -329,9 +337,17 @@ it.skipIf(!chrome)("renders hover, private questions, regeneration and fixed-ver
       res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(comparison));
       return;
     }
-    if (req.url === "/api/review-views/regenerate-source/questions/initial/cancel" && req.method === "POST") {
+    if (req.url === "/api/review-views/regenerate-source/questions/guided/steer" && req.method === "POST") {
+      let body = "";
+      req.setEncoding("utf8").on("data", chunk => { body += chunk; }).on("end", () => {
+        directions.push(JSON.parse(body));
+        res.writeHead(directions.length === 1 ? 409 : directions.length === 2 ? 504 : 202).end("{}");
+      });
+      return;
+    }
+    if (req.url?.startsWith("/api/review-views/regenerate-source/questions/") && req.method === "POST") {
       stops++;
-      res.writeHead(200).end("{}");
+      res.writeHead(req.url.endsWith("/initial/cancel") ? 200 : 409).end("{}");
       return;
     }
     if (req.url === "/api/review-views/regenerate-source/questions") {
@@ -348,9 +364,11 @@ it.skipIf(!chrome)("renders hover, private questions, regeneration and fixed-ver
         });
         return;
       }
+      const answered = directions.length === 3;
       const questions = turns.map((turn, i) => ({ id: i ? "guided" : "initial", question: turn.question,
         scope: "review", canFollowUp: true, replyToQuestionId: turn.replyToQuestionId,
-        status: i ? "COMPLETED" : stops ? "CANCELLED" : "RUNNING", answer: i ? "Guided answer" : null }));
+        ...(i && !answered ? { canSteer: true } : {}),
+        status: i ? (answered ? "COMPLETED" : "RUNNING") : stops ? "CANCELLED" : "RUNNING", answer: i && answered ? "Guided answer" : null }));
       res.writeHead(200).end(JSON.stringify({ canAskReview: true, questions }));
       return;
     }
@@ -439,6 +457,11 @@ it.skipIf(!chrome)("renders hover, private questions, regeneration and fixed-ver
         reverted: expect.stringMatching(/本版撤回的改动行\s+\+.*return input \* 2;/) } });
     expect(regenerations).toBe(1);
     expect(stops).toBe(1);
+    expect(directions).toEqual(["Address retries", "Check the other branch", "Focus on concurrency"].map(text => ({
+      text, headSha: selectionView.diff.headSha, baseSha: selectionView.diff.baseSha, startSha: selectionView.diff.startSha,
+      requestId: expect.stringMatching(/^[0-9a-f-]{36}$/), viewTaskId: "regenerated-view-task",
+    })));
+    expect(new Set(directions.map(d => d.requestId)).size).toBe(3);
     expect(turns).toHaveLength(2);
     expect(turns[1]?.requestId).toBe(retried);
     expect(turns[0]).toMatchObject({ scope: "review", viewTaskId: "regenerated-view-task",

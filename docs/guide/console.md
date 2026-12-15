@@ -126,7 +126,11 @@ If Substrate generated the review view, private questions require a verified pri
 
 Ask about the review or attach selected excerpts. Without a selection, the agent receives the review title, summary and a sample of the pinned diff. Each file contributes up to its first 4,096 UTF-16 code units, with a 40 KiB total budget for file excerpts. Large diffs may be omitted. Attach specific code if you need it checked.
 
-For a Substrate question, its owner can stop pending or running work and follow up on a completed or stopped question. Without a new selection, the follow-up reuses the previous selection. To redirect the agent, stop the current question and submit a follow-up with new instructions. The new turn uses its own Actor.
+For a Substrate question, its owner can stop pending or running work and follow up on a completed or stopped question. Without a new selection, the follow-up reuses the previous selection.
+
+When the composer says **引导当前回答，不中断**, send a text instruction to the running question. The same Actor can accept up to four instructions, one at a time. **引导已排队** confirms receipt only. If the service rejects an instruction or times out, your draft stays in place. Check the answer before retrying. The chat will not resend the instruction or cancel the question automatically.
+
+When the composer says **引导会先停止当前回答**, sending stops the question and starts a follow-up with a new Actor. This applies when live steering is unavailable or you add code or images.
 
 Click **追问** to follow up on a previous answer or × to detach. Click **停止** to interrupt an answer. Type new instructions and click the arrow or press Enter to redirect. If the answer has already finished, check it before retrying.
 
