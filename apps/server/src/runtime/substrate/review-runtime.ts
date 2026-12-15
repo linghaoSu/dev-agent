@@ -331,6 +331,11 @@ export async function loadSubstrateRuntime(input: {
       db: input.db, store: input.store, issuer: input.issuer, gitlabOrigin: input.gitlabBaseUrl, atespace,
       review, settings: session, control, runs, actors, turnAnswers: liveAnswers,
     }) : undefined;
+    const planActors = interactive && review?.plannotator
+      ? (await import("./plannotator-runtime.ts")).createPlanActors({
+        db: input.db, project: review.project, workerSelector: review.workerSelector, image: review.plannotator.image,
+        atespace, control, actors, readEndpoint: interactive.readEndpoint, onCleanupError: input.onCleanupError,
+      }) : undefined;
     const viewHoverReceipts = viewHover && input.hoverProtocol
       ? new SubstrateViewHoverReceipts(input.db, new URL(input.gitlabBaseUrl).origin, input.hoverProtocol) : undefined;
     const viewPrewarmReceipts = viewHover && (viewHover.language === "go" || viewHover.language === "vue" || viewHover.mixed)
@@ -383,6 +388,7 @@ export async function loadSubstrateRuntime(input: {
         }) : undefined,
       changeNoticeProject: review?.changeNotice ? review.project : undefined,
       interactive,
+      planActors,
       dependencyGoScan,
       nativeViewDiff,
       nativeViewHover,
@@ -398,7 +404,7 @@ export async function loadSubstrateRuntime(input: {
         await Promise.all([reaper.reap(), interactive?.sessions.reconcileSuspensions(atespace)]);
       },
       close: async () => {
-        try { await Promise.all([reaper.close(), interactive?.sessions.detachAll()]); }
+        try { await Promise.all([reaper.close(), interactive?.sessions.detachAll(), planActors?.close()]); }
         finally { control.close(); }
       },
     };

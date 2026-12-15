@@ -32,6 +32,7 @@ const reviewOptions = z.object({
   }).strict(),
   images: z.object({ codex: z.string(), checkout: z.string(), manager: z.string() }).strict(),
   inFlightCodex: inFlightCodexApproval.optional(),
+  plannotator: z.object({ image: pinnedImage.regex(/\/dev-agent-substrate-plannotator@sha256:/) }).strict().optional(),
   privateQuestion: z.object({ codexImage: pinnedImage }).strict().optional(),
   playwright: z.object({ image: pinnedImage, codexImage: pinnedImage, previewOrigin: z.string() }).strict().optional(),
   gitlabCredentialUri: z.string(),
@@ -152,6 +153,9 @@ export function parseSubstrateDeploymentConfig(value: unknown) {
   const selectedSession = session === undefined ? undefined : sessionOptions.parse(session);
   if (selectedSession && selectedReview?.model.provider !== "codex-native-oauth") {
     throw new Error("Substrate Session requires the configured Codex OAuth review project");
+  }
+  if (selectedReview?.plannotator && !selectedSession) {
+    throw new Error("Native Plannotator requires a Session router");
   }
   if (selectedSession?.turnSelection && (!selectedReview?.privateQuestion ||
     selectedSession.turnSelection.sessionImage !== selectedSession.images.session)) {

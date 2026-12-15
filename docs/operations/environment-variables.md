@@ -215,6 +215,7 @@ The private cleanup JSON can optionally include a `review` object. Removing the 
 | `inFlightCodex` | Optional, time-limited approval for one exact old Codex image and ActorTemplate to finish a previously bound review waiting for Worker capacity |
 | `reviewOrigin` | HTTPS origin reachable through the Actor egress gateway for intake and result callbacks |
 | `playwright.image`, `playwright.codexImage` | Optional digest-pinned Playwright sidecar and Codex image built with the browser client target |
+| `plannotator.image` | Optional digest-pinned `dev-agent-substrate-plannotator` image for the configured review project. Requires the Session mTLS router. Each authorized editor is isolated by user and plan revision with no checkout or external egress. Startup is bounded by 90 seconds, idle time by five minutes, and total lifetime by 30 minutes. A lost server process cannot resume the old editor. Reopen the archived plan after its lease expires. |
 | `playwright.previewOrigin` | Exact HTTPS origin on a separate preview hostname, or Actor-local `http://127.0.0.1` with the preview port |
 | `approvedIssueImplementation.playwright` | Optional signed-image deployment descriptor for approved Issue implementation. Set `image`, `codexImage`, `managerImage` and `previewOrigin` |
 | `gitlabCredentialUri` | `ate-secret://` reference to the base64-encoded `username:token` for Git HTTPS Basic authentication. Use a token with `read_repository` scoped to the selected project |
