@@ -38,6 +38,10 @@ export function questionAttempt(previous: QuestionAttempt | null, key: string): 
 interface ReviewQuestion {
   id: string;
   question: string;
+  replyToQuestionId?: string | null;
+  canFollowUp?: boolean;
+  scope?: "review";
+  attachmentCount?: number;
   answer: string | null;
   status: "PENDING" | "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLED";
   fileId: string;
@@ -63,25 +67,57 @@ function path(viewId: string): string {
   return `/api/review-views/${encodeURIComponent(viewId)}/questions`;
 }
 
-export async function listPrivateQuestions(viewId: string, signal?: AbortSignal): Promise<ReviewQuestion[]> {
+export async function listPrivateQuestions(viewId: string, signal?: AbortSignal) {
   const response = await fetch(path(viewId), { credentials: "same-origin", cache: "no-store", signal });
   if (!response.ok) throw new ApiError(response.status, "无法读取私有提问");
-  return ((await response.json()) as { questions: ReviewQuestion[] }).questions;
+  return await response.json() as { questions: ReviewQuestion[]; canAskReview?: boolean };
 }
 
-export async function postPrivateQuestion(viewId: string, input: QuestionSelection | QuestionSelection[], question: string, requestId: string): Promise<string> {
+export async function cancelPrivateQuestion(viewId: string, questionId: string): Promise<void> {
+  const response = await fetch(path(viewId) + "/" + encodeURIComponent(questionId) + "/cancel", {
+    method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: "{}",
+  });
+  if (!response.ok) throw new ApiError(response.status, "无法中断回答");
+}
+
+export interface PrivateImage {
+  mimeType: string;
+  data: string;
+}
+
+export async function pastePrivateImages(current: PrivateImage[], files: File[]): Promise<PrivateImage[]> {
+  const limit = 1024 * 1024;
+  const size = current.reduce((n, image) => n + atob(image.data).length, 0);
+  if (current.length + files.length > 4 || files.some(file => file.size > limit || !file.size) ||
+    files.reduce((n, file) => n + file.size, size) > 2 * limit) throw new Error("最多 4 张图片，每张不超过 1 MiB，合计不超过 2 MiB。");
+  if (files.some(file => !["image/png", "image/jpeg", "image/webp"].includes(file.type)))
+    throw new Error("仅支持 PNG、JPEG 或 WebP 图片。");
+  const incoming = await Promise.all(files.map(file => new Promise<PrivateImage>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve({ mimeType: file.type, data: String(reader.result).split(",")[1]! });
+    reader.onerror = () => reject(new Error("无法读取图片，请重新粘贴。"));
+    reader.readAsDataURL(file);
+  })));
+  return [...current, ...incoming];
+}
+
+export async function postPrivateQuestion(viewId: string, input: QuestionSelection | QuestionSelection[], question: string,
+  requestId: string, context?: { replyToQuestionId?: string; revision: QuestionRevision; images?: PrivateImage[] }): Promise<string> {
   const items = Array.isArray(input) ? input : [input];
   const selection = items[0];
-  if (!selection || items.some(item => !sameQuestionRevision(item, selection))) throw new Error("所选代码不在同一审查版本");
-  const { fileId, anchor, headSha, baseSha, startSha, viewTaskId } = selection;
-  const target = items.length === 1 && selection.start === undefined ? { fileId, anchor } : {
-    selections: items.map(({ fileId, anchor, start, end }) => ({ fileId, anchor, startColumn: start, endColumn: end })),
-  };
+  const version = context?.revision ?? selection;
+  if (!version || items.some(item => !sameQuestionRevision(item, version))) throw new Error("所选代码不在同一审查版本");
+  const { headSha, baseSha, startSha, viewTaskId } = version;
+  const target = !selection ? (context?.replyToQuestionId ? {} : { scope: "review" }) : items.length === 1 && selection.start === undefined
+    ? { fileId: selection.fileId, anchor: selection.anchor } : {
+      selections: items.map(({ fileId, anchor, start, end }) => ({ fileId, anchor, startColumn: start, endColumn: end })),
+    };
   const response = await fetch(path(viewId), {
     method: "POST",
     credentials: "same-origin",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ ...target, headSha, baseSha, startSha, viewTaskId, question, requestId }),
+    body: JSON.stringify({ ...target, headSha, baseSha, startSha, viewTaskId, question, requestId,
+      replyToQuestionId: context?.replyToQuestionId, images: context?.images?.length ? context.images : undefined }),
   });
   if (!response.ok) {
     const body = await response.json().catch(() => null) as { error?: string } | null;

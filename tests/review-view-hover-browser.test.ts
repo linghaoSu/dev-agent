@@ -191,6 +191,27 @@ if (location.pathname === "/reviews/signed-out") {
   button.click();
   await wait(() => document.title.includes("MR !15") && document.querySelector(".rv-diff-toolbar") && !missingSource(), "view did not recover after regeneration");
   const regenerated = Boolean(document.querySelector('button[aria-label^="选择旧代码第 12 行"]'));
+  openQuestions().click();
+  const nativeInput = () => document.querySelector(questionDialog + " textarea");
+  await wait(nativeInput, "native whole-review composer missing");
+  const transfer = new DataTransfer();
+  const canvas = document.createElement("canvas");
+  canvas.height = canvas.width = 1;
+  const image = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
+  transfer.items.add(new File([image], "draft.png", { type: "image/png" }));
+  nativeInput().dispatchEvent(new ClipboardEvent("paste", { bubbles: true, clipboardData: transfer }));
+  await wait(() => document.querySelector(".rv-private-images img")?.naturalWidth === 1, "image preview missing");
+  const askNative = async text => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(nativeInput(), text);
+    nativeInput().dispatchEvent(new Event("input", { bubbles: true }));
+    await wait(() => !nativeInput().form.querySelector('button[type="submit"]').disabled, "native submit unavailable");
+    nativeInput().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  };
+  await askNative("Check this review");
+  await wait(() => nativeInput().form.textContent.includes("引导会先停止"), "steer was not offered");
+  if (document.querySelector(".rv-private-images")) throw new Error("private image reused");
+  await askNative("Focus on the condition");
+  await wait(() => document.querySelector(questionDialog)?.textContent.includes("Guided answer"), "guide failed");
   window.history.replaceState(null, "", "/reviews/regenerate-source");
   root.render(<BrowserRouter key="comparison"><Routes>
     <Route path="/reviews/regenerate-source" element={<ReviewViewPage id="regenerate-source" />} />
@@ -262,6 +283,8 @@ it.skipIf(!chrome)("renders hover, private questions, regeneration and fixed-ver
     estimate: { tokens: null, samples: 0 }, capabilities: { explain: false },
   };
   const submitted: Array<Record<string, unknown>> = [];
+  const turns: Array<Record<string, unknown>> = [];
+  let stopped = false;
   let regenerations = 0;
   const server = createServer((req, res) => {
     const theme = /^\/private-dialog-(light|dark)$/.exec(req.url ?? "")?.[1];
@@ -284,6 +307,27 @@ it.skipIf(!chrome)("renders hover, private questions, regeneration and fixed-ver
     }
     if (req.url === "/api/review-views/regenerate-source/compare?from=previous-review") {
       res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(comparison));
+      return;
+    }
+    if (req.url === "/api/review-views/regenerate-source/questions/initial/cancel" && req.method === "POST") {
+      stopped = true;
+      res.writeHead(200).end("{}");
+      return;
+    }
+    if (req.url === "/api/review-views/regenerate-source/questions") {
+      if (req.method === "POST") {
+        let body = "";
+        req.setEncoding("utf8").on("data", chunk => { body += chunk; }).on("end", () => {
+          if (turns.length && !stopped) return res.writeHead(409).end("{}");
+          turns.push(JSON.parse(body));
+          res.writeHead(202).end(JSON.stringify({ id: turns.length === 1 ? "initial" : "guided" }));
+        });
+        return;
+      }
+      const questions = turns.map((turn, i) => ({ id: i ? "guided" : "initial", question: turn.question,
+        scope: "review", canFollowUp: true, replyToQuestionId: turn.replyToQuestionId,
+        status: i ? "COMPLETED" : stopped ? "CANCELLED" : "RUNNING", answer: i ? "Guided answer" : null }));
+      res.writeHead(200).end(JSON.stringify({ canAskReview: true, questions }));
       return;
     }
     if (req.url === "/api/review-views/regenerate-source") {
@@ -370,6 +414,12 @@ it.skipIf(!chrome)("renders hover, private questions, regeneration and fixed-ver
         added: expect.stringMatching(/本版新增的改动行\s+\+.*return input \* 3;/),
         reverted: expect.stringMatching(/本版撤回的改动行\s+\+.*return input \* 2;/) } });
     expect(regenerations).toBe(1);
+    expect(turns).toHaveLength(2);
+    expect(turns[0]).toMatchObject({ scope: "review", viewTaskId: "regenerated-view-task",
+      images: [{ mimeType: "image/png", data: expect.stringMatching(/^iVBOR/) }] });
+    expect(turns[1]).toMatchObject({ replyToQuestionId: "initial", question: "Focus on the condition" });
+    expect(turns[1]).not.toHaveProperty("images");
+    expect(turns[1]).not.toHaveProperty("scope");
     expect(submitted).toHaveLength(2);
     expect(submitted[0]).toEqual({
       selections: [

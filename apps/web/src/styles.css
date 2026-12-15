@@ -11070,6 +11070,9 @@ button.slot-summary:focus-visible { outline-offset: -3px; }
 /* Private questions reuse the diff composer and discussion surfaces. */
 .review-view .rv-question-trigger{min-height:34px;padding:6px 12px;font-size:12px}
 .review-view .rv-btn.rv-chat-add{position:fixed;z-index:45;width:124px;height:36px;box-shadow:var(--shadow-md)}
+.review-view .rv-private-images{display:flex;flex-wrap:wrap;gap:4px}
+.review-view .rv-private-images img{object-fit:contain}
+.review-view .rv-private-images .rv-btn{padding:3px;gap:4px}
 .review-view .rv-chat-ref{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start}
 .review-view .rv-chat-ref summary{cursor:pointer;overflow-wrap:anywhere;padding:6px 0}
 .review-view .rv-chat-ref pre{overflow:auto;max-height:130px;font-size:12px}
