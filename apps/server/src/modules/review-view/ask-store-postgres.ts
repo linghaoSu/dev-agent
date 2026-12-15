@@ -57,6 +57,14 @@ export function postgresReviewViewQuestions(db: AskDb): ReviewViewQuestionStore 
       return db.$queryRaw<VisibleQuestion[]>(Prisma.sql`
         SELECT q.id, q.question, q.answer, q.selection,
           (t."payloadJson"->'runnerSubstratePrivateQuestion' = 'true'::jsonb) AS "canFollowUp",
+          COALESCE(q.status = 'PENDING' AND t.status = 'RUNNING' AND t."runClaimUntil" > ${now}
+            AND t."payloadJson"->'runnerSubstratePrivateQuestion' = 'true'::jsonb
+            AND q."stagedExecution"->>'runId' = t."substrateReviewRunId"
+            AND q."stagedExecution"->>'runOwner' = t."runOwner"
+            AND q."stagedExecution"->'consumed' = 'true'::jsonb
+            AND q."stagedExecution"->>'status' IS NULL
+            AND q."stagedExecution"#>'{directions,pending}' IS NULL
+            AND jsonb_array_length(q."stagedExecution"#>'{directions,requests}') < 4, false) AS "canSteer",
           CASE WHEN q.status = 'PENDING' AND t.status IN ('RUNNING', 'CANCELLED', 'FAILED')
             THEN t.status::text ELSE q.status::text END AS status, q."createdAt"
         FROM "ReviewViewQuestion" q JOIN "ReviewView" v ON v.id = q."viewId"

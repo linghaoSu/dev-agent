@@ -18,8 +18,8 @@ import { createEnforceWorker } from "./enforce-worker.ts";
 type Composition = Parameters<typeof composePrivateReviewQuestions>[0];
 
 export async function exercisePrivateQuestion(db: Composition["db"], store: PrismaTaskStore, runs: PrismaActorRunStore,
-  mode: "oauth" | "apikey" | "revoked" | "disabled") {
-  const method = mode === "oauth" ? "oauth" : "apikey";
+  mode: "oauth" | "steer" | "apikey" | "revoked" | "disabled") {
+  const method = mode === "oauth" || mode === "steer" ? "oauth" : "apikey";
   const project = { id: 7, pathWithNamespace: "sample/review" };
   const mergeRequest = { iid: 3, sourceBranch: "feature", targetBranch: "main" };
   const headSha = "a".repeat(40), baseSha = "b".repeat(40), startSha = "c".repeat(40);
@@ -101,27 +101,55 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
         const headers = { authorization: "Bearer " + token, "content-type": "application/json" };
         const keys = generateKeyPairSync("ed25519");
         const url = "/internal/substrate/private-question";
-        const boot = await app.inject({ method: "POST", url: url + "/input", headers,
+        const boot = await app.inject({ method: "POST", url: url + "/input",
+          headers: { ...headers, ...(mode === "oauth" ? {} : { "x-ci-agent-private-control": "steer-v1" }) },
           payload: { publicKey: keys.publicKey.export({ format: "jwk" }).x! } });
         observed.push(boot.statusCode);
         const { model, prompt, inputSha256 } = boot.json();
+        expect(boot.json().control).toBe(mode === "steer" ? "steer-v1" : undefined);
         if (mode === "revoked") access = 10;
-        async function send(kind: "responses" | "result", data: unknown) {
+        async function send(kind: "responses" | "result" | "direction", data: unknown) {
           const payload = JSON.stringify(data);
           const bytes = Buffer.concat([
             Buffer.from(`ci-agent.substrate.private-question.${kind}.v1\n${runId}\n${actor.uid}\n`),
             createHash("sha256").update(payload).digest(),
           ]);
           const signature = sign(null, bytes, keys.privateKey).toString("base64url");
-          const response = await app.inject({ method: kind === "responses" ? "POST" : "PUT", payload,
+          const response = await app.inject({ method: kind === "result" ? "PUT" : "POST", payload,
             url: url + "/" + runId + "/" + kind, headers: { ...headers, "x-ci-agent-signature": signature } });
           observed.push(response.statusCode);
+          return response;
         }
         const body = { model, input: prompt, store: false };
         await send("responses", body);
         if (mode === "revoked") return;
         await send("responses", body);
-        await send("result", { status: "completed", answer: "viewer-only answer", inputSha256 });
+        if (mode === "steer") {
+          const ownerUrl = "/api/review-views/" + view.id + "/questions";
+          const list = async () => (await app.inject({ method: "GET", url: ownerUrl, headers: { viewer: "31" } })).json().questions[0];
+          const row = await list();
+          expect(row).toMatchObject({ status: "RUNNING", canSteer: true });
+          const direct = (viewer: string) => app.inject({ method: "POST", url: ownerUrl + "/" + row.id + "/steer",
+            headers: { viewer, origin: "https://console.example.test" }, payload: {
+              baseSha, headSha, startSha, viewTaskId: producer.id, requestId: randomUUID(), text: "Focus on ordering",
+            } });
+          expect((await direct("32")).statusCode).toBe(409);
+          expect((await direct("31")).statusCode).toBe(202);
+          expect((await list()).canSteer).toBeUndefined();
+          const fields = { sequence: 1, inputSha256 };
+          const { ticket } = (await send("direction", { ...fields, op: "poll" })).json();
+          const claim = { ...fields, ticket };
+          expect((await send("direction", { ...claim, op: "take" })).json()).toMatchObject({
+            text: "Focus on ordering", runId, actorUid: actor.uid, kind: "steer", ...fields,
+          });
+          await send("direction", { ...claim, op: "confirm" });
+          await send("direction", { ...claim, op: "model" });
+          await send("direction", { ...claim, op: "model" });
+          expect((await list()).canSteer).toBe(true);
+          await send("result", { status: "completed", answer: "stale", inputSha256 });
+        }
+        await send("result", { status: "completed", answer: "viewer-only answer", inputSha256,
+          ...(mode === "steer" ? { applied: 1 } : {}) });
         await settle();
       } },
     });
@@ -164,9 +192,11 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
     const executePrompt = vi.fn();
     const worker = await createEnforceWorker(store, config, { executePrompt } as never, undefined, { privateQuestions: composition.worker });
     for (const taskId of tasks) await worker.processTask(taskId);
-    expect(observed).toEqual(mode === "revoked" ? [200, 403] : [200, 200, 409, 204]);
+    expect(observed).toEqual(mode === "revoked" ? [200, 403] : mode === "steer"
+      ? [200, 200, 409, 200, 200, 204, 200, 403, 409, 204] : [200, 200, 409, 204]);
     expect(executePrompt).not.toHaveBeenCalled();
-    expect(fetch).toHaveBeenCalledTimes(mode === "revoked" ? 0 : 1);
+    expect(fetch).toHaveBeenCalledTimes(mode === "revoked" ? 0 : mode === "steer" ? 2 : 1);
+    if (mode === "steer") expect(String(fetch.mock.calls[1]![1]?.body)).toContain("Focus on ordering");
     expect((await store.getTask(tasks[0]!))?.status).toBe(mode === "revoked" ? "FAILED" : "COMPLETED");
     if (mode !== "revoked") {
       const [, init] = fetch.mock.calls[0]!;
@@ -178,7 +208,7 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
       expect(await list("32")).toEqual([]);
     }
     expect(await db.tokenUsageEvent.count({ where: { taskId: tasks[0]! } })).toBe(0);
-    expect(JSON.stringify(await store.getLogs(tasks[0]!))).not.toMatch(/selected|synthetic|Only my question|viewer-only answer/);
+    expect(JSON.stringify(await store.getLogs(tasks[0]!))).not.toMatch(/selected|synthetic|Only my question|viewer-only answer|Focus on ordering/);
   } finally {
     inspect.mockRestore();
     await app.close();

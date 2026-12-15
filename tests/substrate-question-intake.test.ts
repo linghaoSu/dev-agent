@@ -104,7 +104,8 @@ function fixture() {
   }, async () => signing.publicKey);
   const modelRequest = { model, store: false, input: prompt };
   const boot = (key = publicKey, actorToken = token, control?: string) => app.inject({
-    method: "POST", url: route + "/input", headers: { ...headers, authorization: "Bearer " + actorToken }, payload: { publicKey: key, ...(control ? { control } : {}) },
+    method: "POST", url: route + "/input", headers: { ...headers, authorization: "Bearer " + actorToken,
+      ...(control ? { "x-ci-agent-private-control": control } : {}) }, payload: { publicKey: key },
   });
   const submit = (kind: "responses" | "result" | "direction", payload: unknown,
     options: { domain?: string; id?: string; uid?: string; change?: boolean; token?: string } = {}) => {
@@ -153,7 +154,11 @@ describe("private question callback", () => {
     const poll = { op: "poll", sequence: 1, inputSha256 };
     const take = { ...poll, op: "take", ticket: f.ticket };
     const confirm = { ...take, op: "confirm" };
-    expect((await f.boot(publicKey, f.token, "invalid")).statusCode).toBe(403);
+    const api = fixture();
+    expect((await api.boot(publicKey, api.token, "steer-v1")).json().control).toBeUndefined();
+    f.binding.method = "oauth";
+    f.binding.model = "gpt-6.2-sol";
+    expect((await f.boot(publicKey, f.token, "unknown")).json().control).toBeUndefined();
     expect((await f.boot(publicKey, f.token, "steer-v1")).json().control).toBe("steer-v1");
     expect((await f.submit("direction", poll)).statusCode).toBe(409);
     await f.submit("responses", f.modelRequest);

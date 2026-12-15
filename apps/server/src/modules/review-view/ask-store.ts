@@ -6,6 +6,7 @@ export type AskStatus = "PENDING" | "RUNNING" | "COMPLETED" | "FAILED" | "CANCEL
 
 export interface VisibleQuestion {
   canFollowUp?: boolean;
+  canSteer?: boolean;
   id: string;
   question: string;
   answer: string | null;

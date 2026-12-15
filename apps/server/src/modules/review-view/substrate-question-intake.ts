@@ -4,6 +4,7 @@ import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
+import { CODEX_EVIDENCE_MODEL } from "@ci-agent/runner/src/agents/codex.ts";
 import { createTaskRedactor } from "@ci-agent/shared";
 import { substrateActorVerifier } from "../../runtime/substrate/review-intake.ts";
 import { isManagerPublicKey, verifyPrivateQuestionProof } from "../../runtime/substrate/review-manager-proof.ts";
@@ -15,7 +16,7 @@ import type { postgresSubstrateQuestions } from "./substrate-question-postgres.t
 import { PRIVATE_QUESTION_AUDIENCE } from "../../runtime/substrate/private-question-template.ts";
 export { PRIVATE_QUESTION_AUDIENCE };
 const prefix = "/internal/substrate/private-question";
-const key = z.object({ publicKey: z.string().refine(isManagerPublicKey), control: z.literal("steer-v1").optional() }).strict();
+const key = z.object({ publicKey: z.string().refine(isManagerPublicKey) }).strict();
 const inputSha256 = z.string().regex(/^[a-f0-9]{64}$/);
 const sequence = z.number().int().min(1).max(4);
 const direction = z.discriminatedUnion("op", [
@@ -87,15 +88,19 @@ export function registerPrivateQuestionIntake(app: FastifyInstance, { issuer, st
       if (!context) return reply.code(404).send();
       const { binding, current, signal, authenticated } = context;
       const payload = key.safeParse(context.body);
-      if (!payload.success || (payload.data.control && (!directions || "kind" in binding)) || binding.consumed || binding.staged ||
+      if (!payload.success || binding.consumed || binding.staged ||
           (binding.publicKey && payload.data.publicKey !== binding.publicKey)) return reply.code(403).send();
+      // Existing Actors send the exact same key body. Do not interpret an
+      // advertised capability as permission to steer an API key or public turn.
+      const control = directions && access.directedResponses && !("kind" in binding) && binding.method === "oauth" &&
+        binding.model === CODEX_EVIDENCE_MODEL && request.headers["x-ci-agent-private-control"] === "steer-v1" ? "steer-v1" : undefined;
       const input = await access.prompt(binding, current, signal);
       if (!input || !("kind" in binding
         ? await turns?.bind(binding, payload.data.publicKey, input.inputSha256)
-        : await store.bind(binding, payload.data.publicKey, input.inputSha256, payload.data.control)) ||
+        : await store.bind(binding, payload.data.publicKey, input.inputSha256, control)) ||
           !await authenticated() || signal.aborted) return reply.code(403).send();
       const { actor, runId, method, model, deadline } = binding;
-      return reply.send({ ...(payload.data.control ? { control: payload.data.control } : {}), runId, actorUid: actor.uid, method, model, deadline, prompt: input.prompt, inputSha256: input.inputSha256 });
+      return reply.send({ ...(control ? { control } : {}), runId, actorUid: actor.uid, method, model, deadline, prompt: input.prompt, inputSha256: input.inputSha256 });
     });
 
     route.post(prefix + "/:runId/responses", { bodyLimit: 1024 * 1024, logLevel: "silent" }, async (request, reply) => {
