@@ -11069,9 +11069,19 @@ button.slot-summary:focus-visible { outline-offset: -3px; }
 .review-view .rv-review-dialog{width:600px;margin:auto}
 /* Private questions reuse the diff composer and discussion surfaces. */
 .review-view .rv-question-trigger{min-height:34px;padding:6px 12px;font-size:12px}
-.review-view .rv-main-inner>.rv-question-trigger{display:flex;width:fit-content;margin:0 0 14px auto}
+.review-view .rv-btn.rv-chat-launcher,.review-view dialog.rv-question-dialog{position:fixed;inset:auto 20px 20px auto;z-index:40;margin:0;box-shadow:var(--shadow-md)}
+.review-view .rv-btn.rv-chat-launcher{border-radius:24px;min-height:44px;padding:0 18px;font-size:13px;gap:8px}
+.review-view .rv-btn.rv-chat-launcher[data-left=true],.review-view dialog.rv-question-dialog[data-left=true]{left:20px;right:auto}
+.review-view dialog.rv-question-dialog{width:min(422px,calc(100vw - 40px));height:min(650px,calc(100dvh - 96px));border-radius:16px}
+.review-view .rv-question-dialog .rv-dialog-body{flex:1;padding:14px}
+.review-view .rv-question-dialog .rv-dialog-head h2{margin-right:auto;font-size:15px}
+.review-view .rv-question-dialog .rv-composer{flex:none;margin:0 12px 12px;max-height:55%;overflow:auto;overflow-wrap:anywhere}
+.review-view .rv-question-dialog .rv-discussion{margin-bottom:12px}
+.review-view .rv-question-dialog .rv-discussion-body:first-of-type{background:var(--surface-2)}
+.review-view .rv-question-dialog .rv-discussion-head code{min-width:0;overflow-wrap:anywhere}
+.review-view .rv-question-dialog .rv-composer-anchor code{white-space:normal;overflow-wrap:anywhere}
+@media(max-width:900px){.review-view .rv-btn.rv-chat-launcher{bottom:88px}}
 .review-view .rv-thread-cell .rv-question-trigger:not(:last-child){margin-bottom:10px}
-.review-view .rv-question-dialog{width:656px;margin:auto}
 .review-view .rv-question-dialog[open]{display:flex;flex-direction:column;overflow:hidden}
 .review-view .rv-question-dialog .rv-dialog-head{flex:none;padding:12px 16px 12px 20px}
 .review-view .rv-question-dialog h2{display:flex;align-items:center;gap:8px}

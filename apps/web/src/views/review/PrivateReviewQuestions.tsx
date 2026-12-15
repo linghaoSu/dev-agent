@@ -2,20 +2,23 @@ import { useEffect, useRef, useState } from "react";
 import type { DiffFile } from "@ci-agent/shared";
 import { ApiError } from "../../api.ts";
 import { Icon } from "./icons.tsx";
-import { useModalDialog } from "./Dialogs.tsx";
 import { questionAnchorLabel, listPrivateQuestions, postPrivateQuestion, questionAttempt, sameQuestionRevision, type QuestionAttempt, type QuestionRevision, type QuestionSelection } from "./private-questions.ts";
 
 const labels = { PENDING: "等待处理", RUNNING: "正在回答", COMPLETED: "已回答", FAILED: "提问失败", CANCELLED: "已取消" };
 
-export function PrivateReviewQuestions({ viewId, revision, open, selection, files, onClose }: {
+export function PrivateReviewQuestions({ viewId, revision, open, selection, files, onOpen, onClose }: {
   viewId: string;
   revision: QuestionRevision | null;
   open: boolean;
   selection: QuestionSelection | null;
   files: ReadonlyMap<string, DiffFile>;
+  onOpen: () => void;
   onClose: () => void;
 }) {
-  const ref = useModalDialog(open, onClose);
+  const [left, setLeft] = useState(false);
+  const launcher = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDialogElement>(null);
+  const opened = useRef(false);
   const [draft, setDraft] = useState<{ selectionKey: string; text: string } | null>(null);
   const [questions, setQuestions] = useState<Awaited<ReturnType<typeof listPrivateQuestions>>>([]);
   const [loadError, setLoadError] = useState<"retrying" | "stopped" | null>(null);
@@ -61,6 +64,16 @@ export function PrivateReviewQuestions({ viewId, revision, open, selection, file
     return () => { controller.abort(); window.clearTimeout(timer); };
   }, [open, viewId, submitted]);
 
+  useEffect(() => {
+    if (open) {
+      opened.current = true;
+      const target = panel.current?.querySelector<HTMLElement>("[aria-label='关闭私有提问']");
+      (panel.current?.querySelector("textarea") ?? target)?.focus({ preventScroll: true });
+    } else if (opened.current) {
+      launcher.current?.focus({ preventScroll: true });
+    }
+  }, [open, selectionKey]);
+
   const unavailable = selection !== null &&
     (!sameQuestionRevision(selection, revision) || sameQuestionRevision(selection, staleRevision));
   const send = async () => {
@@ -85,38 +98,33 @@ export function PrivateReviewQuestions({ viewId, revision, open, selection, file
     }
   };
 
+  if (!open) return (
+    <button className="rv-btn rv-primary rv-chat-launcher" aria-haspopup="dialog" data-left={left}
+      type="button" ref={launcher} onClick={onOpen}>
+      <Icon name="lock" />询问 Agent
+    </button>
+  );
+
   return (
-    <dialog aria-label="私有提问" className="rv-question-dialog" ref={ref}>
-      {open ? <>
+    <dialog open aria-label="私有提问" className="rv-question-dialog" ref={panel} data-left={left}
+      onKeyDown={event => {
+        if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+          event.stopPropagation();
+          onClose();
+        }
+      }}>
         <div className="rv-dialog-head">
-          <h2><Icon name="lock" />私有提问</h2>
+          <h2><Icon name="lock" />询问 Agent</h2>
+          <button className="rv-btn" onClick={() => setLeft(!left)} type="button">
+            {left ? "移至右侧" : "移至左侧"}
+          </button>
           <button aria-label="关闭私有提问" className="rv-icon-btn" onClick={onClose} type="button">
-            <Icon name="close" />
+            <span aria-hidden="true">−</span>
           </button>
         </div>
         <div className="rv-dialog-body">
-          {!selection && questions.length === 0 && !loadError && !submitted &&
-            <p>在差异中选择代码行，再点击「询问 Agent」。</p>}
-          {selection && <form className="rv-composer" onSubmit={event => { event.preventDefault(); void send(); }}>
-            <div className="rv-composer-anchor">
-              <code className="rv-mono">{selection.label}</code>
-              <code className="rv-question-sha">HEAD {selection.headSha}</code>
-            </div>
-            {unavailable && <p role="status">此审查版本已不可提问。草稿保留在这里。</p>}
-            <div className="rv-composer-editor">
-              <textarea aria-label="问题" maxLength={4000} onChange={event => {
-                attempt.current = null;
-                setDraft({ selectionKey, text: event.target.value });
-              }} placeholder="针对所选代码行提问…" readOnly={busy} rows={4} value={text} />
-            </div>
-            {error && <p className="rv-composer-error" role="alert">{error}</p>}
-            <div className="rv-composer-footer">
-              <div className="rv-composer-buttons">
-                <span>仅自己可见</span>
-                <button className="rv-btn rv-primary" disabled={unavailable || busy || !text.trim()} type="submit">提交私有提问</button>
-              </div>
-            </div>
-          </form>}
+          {!selection && !loadError &&
+            <p>在差异中选择代码行，再点击「添加到对话」。</p>}
           {loadError === "retrying" && <p role="status">暂时无法读取私有提问，正在重试。</p>}
           {loadError === "stopped" && <p role="status">无法读取私有提问。关闭后重新打开可重试。</p>}
           {submitted && !questions.some(({ id }) => id === submitted) && <p role="status">等待处理</p>}
@@ -138,7 +146,31 @@ export function PrivateReviewQuestions({ viewId, revision, open, selection, file
             </section>
           ))}
         </div>
-      </> : null}
+          {selection && <form className="rv-composer" onSubmit={event => { event.preventDefault(); void send(); }}>
+            <div className="rv-composer-anchor">
+              <code className="rv-mono">{selection.label}</code>
+              <code className="rv-question-sha">HEAD {selection.headSha}</code>
+            </div>
+            {unavailable && <p role="status">此审查版本已不可提问。草稿保留在这里。</p>}
+            <div className="rv-composer-editor">
+              <textarea aria-label="问题" maxLength={4000} onKeyDown={event => {
+                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  void send();
+                }
+              }} onChange={event => {
+                attempt.current = null;
+                setDraft({ selectionKey, text: event.target.value });
+              }} placeholder="针对所选代码行提问…" readOnly={busy} rows={2} value={text} />
+            </div>
+            {error && <p className="rv-composer-error" role="alert">{error}</p>}
+            <div className="rv-composer-footer">
+              <div className="rv-composer-buttons">
+                <span>仅自己可见 · 每次独立提问</span>
+                <button className="rv-btn rv-primary" disabled={unavailable || busy || !text.trim()} type="submit">发送</button>
+              </div>
+            </div>
+          </form>}
     </dialog>
   );
 }

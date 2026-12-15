@@ -83,18 +83,25 @@ if (location.pathname === "/reviews/signed-out") {
   const noFalseToast = !document.body.textContent.includes("类型信息已加载");
   await render("private-selection", 14);
   const questionDialog = 'dialog[aria-label="私有提问"][open]';
-  const openQuestions = () => [...document.querySelectorAll(".rv-main-inner .rv-question-trigger")]
-    .find(button => button.textContent === "私有提问");
+  const openQuestions = () => [...document.querySelectorAll(".rv-main-inner .rv-chat-launcher")]
+    .find(button => button.textContent === "询问 Agent");
   await wait(openQuestions, "private questions button missing");
+  const diffWidth = document.querySelector(".rv-main-inner").clientWidth;
   openQuestions().click();
-  await wait(() => document.querySelector(questionDialog)?.textContent.includes("在差异中选择代码行，再点击「询问 Agent」"),
+  await wait(() => document.querySelector(questionDialog)?.textContent.includes("在差异中选择代码行，再点击「添加到对话」"),
     "private questions did not explain how to start");
-  document.querySelector(questionDialog + " .rv-dialog-head button").click();
+  const panel = document.querySelector(questionDialog);
+  if (panel.matches(":modal") || getComputedStyle(panel).position !== "fixed" ||
+      diffWidth !== document.querySelector(".rv-main-inner").clientWidth) throw new Error("Private chat changed diff layout");
+  panel.querySelector(".rv-dialog-head button").click();
+  await wait(() => panel.getBoundingClientRect().left <= 21, "chat did not move left");
+  panel.querySelector('[aria-label="关闭私有提问"]').click();
   await wait(() => !document.querySelector(questionDialog), "private questions did not close");
+  if (openQuestions().getBoundingClientRect().left > 21) throw new Error("collapsed launcher lost side");
   const first = document.querySelector('button[aria-label^="选择旧代码第 12 行"]');
   const last = document.querySelector('button[aria-label^="选择旧代码第 13 行"]');
   if (!first || !last) throw new Error("Old-side line selectors missing");
-  const ask = () => [...document.querySelectorAll(".rv-thread-row button")].find(button => button.textContent === "询问 Agent");
+  const ask = () => [...document.querySelectorAll(".rv-thread-row button")].find(button => button.textContent === "添加到对话");
   first.click();
   await wait(ask, "selected line did not offer a private question");
   last.dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true }));
