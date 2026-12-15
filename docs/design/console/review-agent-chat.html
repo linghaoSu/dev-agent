@@ -119,19 +119,19 @@
 }
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--t1);font:14px/1.65 var(--body-font);min-width:1200px}
 button,select,textarea{background:transparent;color:inherit;font:inherit;border:none;border-radius:7px}button,select,.flex{display:inline-flex;gap:8px;align-items:center}button,select{font-size:13px;cursor:pointer;min-height:32px;padding:5px 10px;justify-content:center;white-space:nowrap}
-button:hover,select:hover,.row:hover{background:var(--panel-hi)}:focus-visible{outline:2px solid var(--ac-strong);outline-offset:2px}
+button:hover,select:hover,button:focus-visible{background:var(--panel-hi)}:focus-visible{outline:2px solid var(--ac-strong);outline-offset:2px}
 option{background:var(--panel)}button:disabled{opacity:.48;cursor:default}
 .primary,.primary:hover{color:var(--bg-side);background:var(--ac);font-weight:600}.primary:hover{background:var(--ac-strong)}small,header,nav,footer{color:var(--t2);font-size:12px}strong{font-weight:600;color:var(--t1)}
 code,pre{font:12px/1.65 var(--mono);overflow-wrap:anywhere;white-space:pre-wrap}svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.7;flex:none}
 hr{border:0;border-top:1px solid var(--line-hi);margin:18px 0}.space{flex:1}.box,.solid{border:1px solid var(--line-hi)}.box{background:var(--panel);border-radius:10px}
-header,.bar,.row,footer{display:flex;align-items:center;gap:8px}
+header,.bar,footer{display:flex;align-items:center;gap:8px}
 header{position:sticky;top:0;z-index:5;height:56px;background:var(--bg-raise);padding:0 22px;border-bottom:1px solid var(--line)}
 header strong{font-size:15px;margin-right:20px}
 nav{position:fixed;top:56px;bottom:0;width:222px;padding:20px 18px;border-right:1px solid var(--line);background:var(--bg-side);overflow:auto}nav h3{color:var(--t1);font-size:14px}nav .box{padding:10px;margin:10px 0}nav footer{position:absolute;bottom:12px;left:18px;right:18px;flex-wrap:wrap}select{width:100%;text-align:left;padding:6px}
 main{margin:0 0 0 222px;padding:22px clamp(20px,3.4vw,100px) 110px}.review{max-width:1140px;margin:auto}
 h2{margin:0;font-size:19px}.summary{padding:18px 20px}p{margin:8px 0}.seg{display:inline-flex;padding:3px;background:var(--bg-raise);border-radius:8px;gap:4px}.on{box-shadow:var(--seg-active-shadow);background:var(--seg-active)}.bar{flex-wrap:wrap}.tools{margin:18px 0 10px}
-.file{overflow:hidden}.file .bar{padding:10px 14px;border-bottom:1px solid var(--line-hi)}.diff{background:var(--bg-side);overflow:auto}.row{gap:0;min-width:555px;padding-right:14px}.add{background:var(--ok-soft)}.minus{background:var(--err-soft)}.row:has(:checked),.highlight{background:var(--ac-bg);box-shadow:inset 3px 0 var(--ac)}
-.row label{display:inline-flex;gap:9px;width:74px;flex:none;align-items:center;font:12px var(--mono);padding:6px;color:var(--t2);cursor:pointer}input{accent-color:var(--ac)}.row code{font-size:13px;white-space:pre}.ok{color:var(--ok)}.warn{color:var(--warn)}.link{color:var(--ac-strong)}
+.file{overflow:hidden}.file .bar{padding:10px 14px;border-bottom:1px solid var(--line-hi)}.diff{background:var(--bg-side);overflow:auto}.add{background:var(--ok-soft)}.minus{background:var(--err-soft)}.highlight{background:var(--ac-bg);box-shadow:inset 3px 0 var(--ac)}
+.ok{color:var(--ok)}.warn{color:var(--warn)}.link{color:var(--ac-strong)}
 .comment{margin:14px;padding:10px;border:1px solid var(--line-hi);border-radius:8px}.comment textarea{width:100%;background:var(--bg-raise);padding:10px;margin:6px 0;border:1px solid var(--line)}
 #reviewbar,#bubble,#chat{position:fixed;box-shadow:var(--sh-lg);z-index:4}
 #reviewbar{bottom:18px;left:calc(50% + 111px);padding:7px 10px;transform:translateX(-50%)}
@@ -157,27 +157,37 @@ h2{margin:0;font-size:19px}.summary{padding:18px 20px}p{margin:8px 0}.seg{displa
 #preview img{display:block;width:100%;max-height:172px;object-fit:contain;background:var(--bg-side)}
 #attachments{max-height:124px}#composer button:hover{background:var(--ac-bg);color:var(--ac-strong)}
 #draft{height:60px}#preview .bar{justify-content:space-between}
-.row{scroll-margin-block:90px}.file+.file{margin-top:14px}.pin{border:1px solid var(--ac-line);background:var(--ac-bg);color:var(--ac-strong)}
+.file+.file{margin-top:14px}
 #restore{position:fixed;bottom:78px;right:20px;max-width:375px;box-shadow:var(--sh-lg);padding:10px 14px;z-index:5}
 .left #restore{left:20px;right:auto}#bubble{bottom:20px}nav footer{background:var(--bg-side);padding-top:12px}
 #counter{max-width:98px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.title strong{font-size:14px}
 dialog{position:fixed;padding:12px;color:var(--t1);max-width:85vw;max-height:85vh}dialog::backdrop{background:#08090dbb}dialog img{max-width:80vw;max-height:72vh;display:block}
 @media (max-width:1460px){#chat{bottom:72px;max-height:calc(100dvh - 148px)}}
+
+#pick{position:fixed;z-index:9;min-height:36px;box-shadow:0 4px 16px #0003;border:1px solid var(--ac-line);padding:6px 12px;border-radius:9px;user-select:none}
+.codegrid{position:relative;min-width:560px;min-height:30px}
+.gutter{inset:0;position:absolute;pointer-events:none;user-select:none;-webkit-user-select:none}
+.gutter span{display:block;scroll-margin-block:96px;color:var(--t3);font:12px/30px var(--mono);white-space:pre;padding-left:19px}
+.gutter span.add{color:var(--ok)}.gutter span.minus{color:var(--err)}
+.source{margin:0;position:relative;padding:0 12px 0 77px;white-space:pre;line-height:30px;font-size:13px;cursor:text;user-select:text}
+.source::selection{background:color-mix(in srgb,var(--ac) 50%,transparent);color:var(--t1)}
+.source::highlight(anchor){background:var(--ac);color:var(--bg-side)}
 </style>
 <body class="open">
 <header><span class="mark" data-icon="code"></span><strong>CI Agent</strong><code>demo / storefront</code> / <span data-icon="branch"></span><code>fix/refund-replay</code><button id="commit" class="solid" title="将这个提交添加至私聊">c84e9d1 ＋</button><span class="space"></span> MR !18 ↗　<button id="theme">切换浅色</button></header>
-<nav>变更概览<h3>避免重复退款</h3><div class="seg"><button class="on">单元 1</button><button>文件 2</button></div><p>审阅进度　　0 / 1</p><hr>阅读顺序<div class="box"><strong>1　校验退款状态</strong><br><small>核心 · 1 个 hunk</small></div><code>　 ↳ src/refund.ts<br>　 ↳ src/payment.ts</code><footer><label for="scene">桌面原型 · 合成场景</label><select id="scene" class="solid"><option value="chat">连续追问</option><option value="folded">折叠入口</option><option value="empty">首次连接</option><option value="context">跨文件 · 图片与多段</option><option value="left">左侧浮层</option><option value="pinned">收起后固定选区</option><option value="streaming">流式回答</option><option value="stopped">已打断</option><option value="expired">连接失效</option><option value="stale">提交已更新</option><option value="legacy">旧版只读</option><option value="denied">权限已撤销</option></select></footer></nav>
+<nav>变更概览<h3>避免重复退款</h3><div class="seg"><button class="on">单元 1</button><button>文件 2</button></div><p>审阅进度　　0 / 1</p><hr>阅读顺序<div class="box"><strong>1　校验退款状态</strong><br><small>核心 · 1 个 hunk</small></div><code>　 ↳ src/refund.ts<br>　 ↳ src/payment.ts</code><footer><label for="scene">桌面原型 · 合成场景</label><select id="scene" class="solid"><option value="chat">连续追问</option><option value="folded">折叠入口</option><option value="empty">首次连接</option><option value="selection">拖选 · 添加到对话</option><option value="reverse">反向选择</option><option value="context">跨文件 · 图片与多段</option><option value="left">左侧浮层</option><option value="pinned">收起后固定选区</option><option value="streaming">流式回答</option><option value="stopped">已打断</option><option value="expired">连接失效</option><option value="stale">提交已更新</option><option value="legacy">旧版只读</option><option value="denied">权限已撤销</option></select></footer></nav>
 <main><div class="review"><section class="summary box"><div class="bar"><h2>避免重复退款</h2><span class="space"></span><small>1 个单元 · 2 个文件</small></div><p>订单已退款时直接返回，避免用户再次提交。</p><small>阅读顺序　　 ①　校验退款状态</small></section>
 <div class="bar tools"><div class="seg"><button class="on">堆叠</button><button>并排</button></div><button class="solid">换行</button><label><input type="checkbox"> 显示原始 diff</label><span class="space"></span><small>智能视图</small><button class="solid">开始评审</button></div>
 <section class="box file"><div class="bar"><span>⌄　</span><code>src/refund.ts</code><button id="file" title="将文件名添加至私聊">＋ 文件</button><code class="ok">+3</code><code style="color:var(--err)">−1</code><span class="space"></span><label><input type="checkbox"> 已看</label></div>
 <div class="bar"><small>@@ −24,5 +24,7 @@　校验退款状态</small></div><div id="diff" class="diff"></div>
-<div class="bar"><small id="sel">勾选行号或拖选代码</small><span class="space"></span><button id="excerpt" class="pin">固定选中内容</button><button id="range" class="pin">固定行范围</button></div>
+
 </section>
 <section class="box file"><div class="bar"><span>⌄　</span><code>src/payment.ts</code><button id="file2" title="将文件名添加至私聊">＋ 文件</button><code class="ok">+1</code><span class="space"></span><label><input type="checkbox"> 已看</label></div>
 <div class="bar"><small>@@ −52,3 +52,4 @@　支付服务</small></div><div id="diff2" class="diff"></div>
-<div class="bar"><small id="sel2">勾选行号或拖选代码</small><span class="space"></span><button id="excerpt2" class="pin">固定选中内容</button><button id="range2" class="pin">固定行范围</button></div>
+
 <section class="comment"><small>行内评论 · src/payment.ts:53</small><textarea rows="2" placeholder="写下 GitLab 评论">建议补一条并发场景的用例。</textarea><button class="primary">开始评审</button> <button class="solid">立即评论</button>　<small>以本人身份发布到 GitLab</small></section></section></div></main>
 <div id="reviewbar" class="box bar"><small>✓　已看 0 / 1　</small><button class="primary">开始评审　→</button></div>
+<button id="pick" class="primary" title="添加所选代码 · Alt + Enter" hidden>添加到对话</button>
 <button id="bubble" class="primary"><span data-icon="chat"></span>询问 Agent <span id="count" class="count" hidden></span></button>
 <div id="restore" class="box" role="status" hidden></div>
 <dialog id="imageDialog" class="box"><div class="bar">图片预览<span class="space"></span><button id="done">关闭</button></div><img id="full" alt="已选配图"></dialog>
@@ -214,60 +224,111 @@ const payment=[['52','  export async function refund(order: Order) {'],['53','+ 
 const button=(text,act)=>{const b=el('button',text);b.onclick=act;return b};
 const locked=()=>['legacy','denied','stale','expired'].includes(mode);
 const sources=[{data:lines,suffix:'',start:0},{data:payment,suffix:'2',start:8}];
-for (const [index,f] of sources.entries()){
- const {data,suffix,start}=f, diff=$('diff'+suffix);
- f.data.forEach(([n,value,cls],i)=>{
- const row=el('div','','row '+(cls||'')), code=el('code',value), label=el('label'), check=el('input');
- row.id='line'+(i+start);check.type='checkbox';check.setAttribute('aria-label',files[index][0]+' 选择'+n+'行');check.onchange=()=>{f.fragment=null;sync()};
- label.append(check,n);row.append(label,code);diff.append(row);
+for(const [index,f] of sources.entries()){
+ const diff=$('diff'+f.suffix), grid=el('div','','codegrid'), pre=el('pre','','source');
+ pre.id='source'+index;pre.tabIndex=0;pre.setAttribute('aria-label',files[index][0]+' 代码');
+ const gutter=el('div','','gutter');gutter.setAttribute('aria-hidden','true');
+ f.values=f.data.map(([n,v,cls],i)=>{
+   const mark=el('span',n.replace('−','')+'   '+(cls==='minus'?'−':cls?'+':' '),cls);
+   mark.id='line'+(f.start+i);gutter.append(mark);
+   return v.slice(2);
  });
- diff.onmouseup=()=>{
- const s=getSelection();if(!s.rangeCount||s.isCollapsed||!diff.contains(s.anchorNode)||!diff.contains(s.focusNode))return;
- const r=s.getRangeAt(0),ids=[],texts=[];
- data.forEach((_,i)=>{const c=$('line'+(i+start)).querySelector('code');if(!r.intersectsNode(c))return;
-  const p=r.cloneRange();if(!c.contains(r.startContainer))p.setStart(c,0);if(!c.contains(r.endContainer))p.setEnd(c,c.childNodes.length);
-  if(p.toString()){ids.push(i);texts.push(p.toString())}});
- f.fragment={ids,texts};sync()
- };
- $('file'+suffix).onclick=()=>add(files[index]);
- $('range'+suffix).onclick=()=>pin(index,false);
- $('excerpt'+suffix).onclick=()=>pin(index,true)
+ f.text=f.values.join('\n');f.pre=pre;
+ pre.textContent=f.text;grid.append(gutter,pre);diff.append(grid);
+ $('file'+f.suffix).onclick=()=>add(files[index])
 }
-function sync(){
- for(const f of sources){
- const {data,suffix,start,fragment}=f;
- f.selection=data.map((_,i)=>i).filter(i=>$('line'+(i+start)).querySelector('input').checked||fragment?.ids.includes(i));
- $('sel'+suffix).textContent=f.selection.length?'已选 '+f.selection.length+' 行 · 私聊引用':'勾选行号或拖选代码';
- $('range'+suffix).disabled=$('excerpt'+suffix).disabled=!f.selection.length||locked();
- }
+const popup=$('pick');
+let dragging=false, queued=0, suppressed='', activeRange;
+function sync(){if(locked())popup.hidden=true}
+function ref(index,start,end){
+ const f=sources[index], point=at=>{const rows=f.text.slice(0,at).split('\n');return {row:rows.length-1,col:[...rows.at(-1)].length+1}};
+ const a=point(start),b=point(end-1), first=f.data[a.row][0],last=f.data[b.row][0];
+ const side=first.endsWith('−')?'旧':'新';
+ const name=files[index][0]+':'+first.replace('−','')+(a.row!==b.row?'–'+last:'')+' '+side;
+ const span='第 '+first.replace('−','')+' 行 '+a.col+' 列 至 '+last.replace('−','')+' 行 '+b.col+' 列';
+ const ids=Array.from({length:b.row-a.row+1},(_,i)=>f.start+a.row+i);
+ return [name,hash+'\n'+name+'侧 · '+span+'\n'+f.text.slice(start,end),'line'+ids[0],ids,{index,start,end}]
 }
-function pieces(index,content){
- const {data,fragment,selection,start}=sources[index];
- const groups=[];
- selection.forEach(i=>{let row=groups.at(-1);if(!row||row.at(-1)+1!==i||data[i][0].endsWith('−')||data[row[0]][0].endsWith('−')){row=[];groups.push(row)}row.push(i)});
- return groups.map(g=>{const first=g[0],n=data[first][0],side=n.endsWith('−')?'旧':'新',end=g.length>1?'–'+data[g.at(-1)][0]:'';
- const key=files[index][0]+':'+n.replace('−','')+end+' '+side+(content?' · 选段':'');
- return [key,hash+'\n'+key+'\n'+g.map(i=>content&&fragment?.ids.includes(i)?fragment.texts[fragment.ids.indexOf(i)]:data[i][1]).join('\n'),'line'+(start+first),g.map(i=>start+i)]})
+function selected(){
+ const s=getSelection();if(!s.rangeCount||s.isCollapsed||locked())return;
+ const r=s.getRangeAt(0), index=sources.findIndex(f=>f.pre.contains(r.startContainer)&&f.pre.contains(r.endContainer));
+ if(index===-1)return;
+ const f=sources[index], measure=(node,offset)=>{const x=document.createRange();x.selectNodeContents(f.pre);x.setEnd(node,offset);return x.toString().length};
+ const start=measure(r.startContainer,r.startOffset),end=measure(r.endContainer,r.endOffset);
+ if(!f.text.slice(start,end).trim())return;
+ const spans=[];let base=0,partStart,partEnd,old;
+ const flush=()=>{if(partStart!==undefined)spans.push(ref(index,partStart,partEnd));partStart=undefined};
+ f.values.forEach((v,i)=>{
+   const from=Math.max(start,base),to=Math.min(end,base+v.length+(i<f.values.length-1?1:0)),minus=f.data[i][2]==='minus';
+   if(from<to){if(old!==minus)flush();old=minus;partStart??=from;partEnd=to}
+   base+=v.length+1;
+ });
+ flush();if(!spans.length)return;
+ return {id:[index,start,end].join('-'),forward:measure(s.focusNode,s.focusOffset)===end,r,spans,f}
 }
-function pin(index,content){
- add(...pieces(index,content));const f=sources[index];f.fragment=null;
- $('diff'+f.suffix).querySelectorAll('input').forEach(c=>c.checked=false);getSelection().removeAllRanges();sync();
+function rects(){return [$('chat'),$('bubble'),$('reviewbar'),$('imageDialog')].map(n=>n.getBoundingClientRect()).filter(b=>b.width)}
+function position(){
+ popup.hidden=true;if(dragging)return;
+ const hit=selected();if(!hit){suppressed='';return}
+ if(suppressed===hit.id)return;
+ const box=$('diff'+hit.f.suffix).getBoundingClientRect();
+ const top=Math.max(box.top,58),bottom=Math.min(box.bottom,innerHeight);
+ const cells=[...hit.r.getClientRects()].filter(a=>a.width>0&&a.bottom>top&&a.top<bottom&&a.right>box.left&&a.left<box.right);
+ if(!cells.length)return;
+ const edge=hit.forward?cells.at(-1):cells[0];
+ popup.hidden=false;
+ const w=popup.offsetWidth,h=popup.offsetHeight;
+ const x=Math.min(innerWidth-w-10,Math.max(10,(hit.forward?edge.right:edge.left)-w/2));
+ const y=Math.min(innerHeight-h-8,Math.max(64,edge.top+(edge.height-h)/2));
+ const before=cells[0].top-h-7,after=cells.at(-1).bottom+7;
+ const options=[[x,hit.forward?after:before],[x,hit.forward?before:after],
+  [Math.max(...cells.map(a=>a.right))+9,y],[Math.min(...cells.map(a=>a.left))-w-9,y],
+  [box.left+12,after],[box.left+12,before]];
+ const overlap=[...rects(),...cells];
+ const best=options.find(([l,t])=>l>=5&&l+w<=innerWidth-5&&t>=58&&t+h<=innerHeight-5&&
+  !overlap.some(r=>l<r.right&&l+w>r.left&&t<r.bottom&&t+h>r.top));
+ if(!best){popup.hidden=true;return}
+ popup.style.left=best[0]+'px';popup.style.top=best[1]+'px';activeRange=hit;
 }
-function openChat(){document.body.classList.add('open');$('restore').hidden=true;$('draft').focus()}
+function reposition(){cancelAnimationFrame(queued);queued=requestAnimationFrame(position)}
+document.addEventListener('selectionchange',reposition);
+document.addEventListener('pointerdown',e=>{if(e.target===popup)return;dragging=true;suppressed='';popup.hidden=true});
+for(const name of ['pointerup','pointercancel','blur'])window.addEventListener(name,e=>{dragging=false;if(e.target!==popup)reposition()});
+window.addEventListener('scroll',reposition,true);window.addEventListener('resize',reposition);
+function dismiss(){suppressed=activeRange?.id;popup.hidden=true}
+document.addEventListener('keydown',e=>{
+ if(e.key==='Escape'&&!popup.hidden){dismiss();e.preventDefault();e.stopPropagation()}
+ if(e.altKey&&e.key==='Enter'&&!popup.hidden){e.preventDefault();popup.click()}
+},true);
+popup.onpointerdown=e=>e.preventDefault();popup.onmousedown=e=>e.preventDefault();
+popup.onclick=()=>{const hit=selected();if(!hit||hit.id!==activeRange?.id)return;add(...hit.spans);dismiss()};
+function example(index,a,b){
+ const f=sources[index],s=getSelection();s.removeAllRanges();s.setBaseAndExtent(f.pre.firstChild,a,f.pre.firstChild,b);
+ f.pre.scrollIntoView({block:'center'});reposition()
+}
+const samples=()=>[ref(0,lines[0][1].length-1,lines[0][1].length-1+sources[0].values[1].length),
+ ref(0,sources[0].text.indexOf('if (!order ||'),sources[0].text.indexOf('return\n  }')+6),
+ ref(1,16,sources[1].text.length),synthetic()];
+function openChat(){dismiss();document.body.classList.add('open');$('restore').hidden=true;$('draft').focus()}
 function fold(){document.body.classList.remove('open');$('bubble').focus()}
 $('bubble').onclick=openChat;$('min').onclick=fold;
-function side(left){document.body.classList.toggle('left',left);$('side').textContent=left?'移至右侧':'移至左侧'}
+function side(left){reposition();document.body.classList.toggle('left',left);$('side').textContent=left?'移至右侧':'移至左侧'}
 $('side').onclick=()=>side(!document.body.classList.contains('left'));
 function display(items){$('preview').hidden=false;$('preview').replaceChildren(...items)}
 function imageFor(url,label){const img=el('img');img.src=url;img.alt=label;return img}
 $('done').onclick=()=>$('imageDialog').close();
 $('imageDialog').onclose=()=>$('full').removeAttribute('src');
-function inspect([title,body,loc,ids]){
+function inspect([title,body,loc,ids,coords]){
  const link=button(loc==='image'?'放大':'定位原处',()=>{
  if(loc==='image'){$('full').src=body;$('imageDialog').showModal();return}
  const node=$(loc);node.scrollIntoView({block:'center'});
  const rect=node.getBoundingClientRect(),box=$('chat').getBoundingClientRect();
  if(rect.right>box.left&&rect.left<box.right&&rect.bottom>box.top)fold();
+ if(coords&&CSS.highlights){
+   const r=new Range(), text=sources[coords.index].pre.firstChild;r.setStart(text,coords.start);r.setEnd(text,coords.end);
+   const h=new Highlight(r);CSS.highlights.set('anchor',h);
+   setTimeout(()=>{if(CSS.highlights.get('anchor')===h)CSS.highlights.delete('anchor')},1900)
+ }
  const nodes=ids?ids.map(i=>$('line'+i)):[node];for(const r of nodes)r.classList.add('highlight');
  setTimeout(()=>nodes.forEach(r=>r.classList.remove('highlight')),1800)});
  display([el('strong',title),loc==='image'?imageFor(body,title):el('pre',body),link,button('收起',()=>$('preview').hidden=true)]);
@@ -283,7 +344,7 @@ function toast(note){clearTimeout(toastTimer);$('restore').textContent=note;$('r
 function add(...list){if(locked())return;const old=spans.length;for(const a of list)if(!spans.some(x=>x[0]===a[0]&&x[1]===a[1]))spans.push(a);refs();
  if(!document.body.classList.contains('open'))toast(old===spans.length?'已在私聊中':'已固定到私聊 · 共 '+spans.length+' 项')}
 $('commit').onclick=()=>add(commit);
-$('at').onclick=()=>display([button('提交 c84e9d1',()=>add(commit)),...files.map(f=>button(f[0],()=>add(f))),button('刷选代码',fold),button('粘贴图片',()=>{$('draft').focus();toast('在输入框粘贴剪贴板中的图片')})]);
+$('at').onclick=()=>display([button('提交 c84e9d1',()=>add(commit)),...files.map(f=>button(f[0],()=>add(f))),button('刷选代码',()=>{fold();$('source0').focus()}),button('粘贴图片',()=>{$('draft').focus();toast('在输入框粘贴剪贴板中的图片')})]);
 let imageCount=0;const pasted=new Set();
 $('draft').onpaste=e=>{
  if(locked())return;const all=[...e.clipboardData.files];if(!all.length)return;e.preventDefault();
@@ -335,9 +396,14 @@ $('chat').onkeydown=e=>{if(e.key==='Escape'){if(!$('preview').hidden)$('preview'
 function setup(state){
  clearInterval(timer);$('history').replaceChildren();$('draft').value='';spans=[];refs();
  for(const url of pasted)URL.revokeObjectURL(url);pasted.clear();imageCount=0;$('restore').hidden=true;
- for(const source of sources)source.fragment=null;side(state==='left');
- document.querySelectorAll('.row input').forEach((input,i)=>input.checked=['context','pinned','left'].includes(state)&&[3,4,6,9].includes(i));
- stage(state);document.body.classList.toggle('open',!['folded','pinned'].includes(state));
+ getSelection().removeAllRanges();suppressed='';popup.hidden=true;side(state==='left');
+
+ stage(state);document.body.classList.toggle('open',!['folded','pinned','selection','reverse'].includes(state));
+ if(state==='selection'||state==='reverse'){
+   const b=sources[1].text.length;
+   requestAnimationFrame(()=>state==='selection'?example(1,16,b):example(1,b,16));
+   $('draft').value='这里的幂等键会重复吗？';$('draft').oninput();return
+ }
  if(state==='denied')return;
  if(state==='empty'||state==='folded'){
  const intro=msg('','empty');intro.append(el('strong','从这次评审继续聊'),el('p','选中代码加入上下文，或直接提问。'));
@@ -350,8 +416,8 @@ function setup(state){
  if(state==='expired')$('draft').value='补充一项并发测试建议';
  if(state==='expired'||state==='stale'){const b=button(state==='expired'?'重新连接':'在新版开始新对话',()=>{if(state==='expired'){stage('chat');openChat()}else setup('empty')});b.className='solid';$('notice').append(el('br'),b);return}
  if(['context','left','pinned'].includes(state)){
- add(...pieces(0,true),...pieces(1,true),synthetic());imageCount=1;
- document.querySelectorAll('.row input').forEach(c=>c.checked=false);sync();
+ add(...samples());imageCount=1;
+
  if(state!=='pinned'){inspect(spans[2]);$('draft').value='结合这两处修改和退款记录，重复请求会被挡住吗？';$('draft').oninput()}
  return}
  msg('只看并发，怎么改动最小？','mine');
