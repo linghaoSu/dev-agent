@@ -48,32 +48,77 @@ function totals(usage) {
   }
 }
 
-export function reviewActivityResult(result, head, tail) {
-  const seen = new Set();
-  const steps = [];
-  let usage;
-  let truncated = tail !== undefined;
-  // A cut window may start or end inside a frame. Never interpret either fragment.
-  const first = head.split("\n");
-  if (truncated) first.pop();
-  const lines = truncated ? first.concat(tail.split("\n").slice(1)) : first;
+// Only the command event's own fields can enter this projection. Strip known
+// values before bounding the output so a cut cannot expose a secret prefix.
+export function activityText(secrets) {
+  const values = [...new Set(secrets.filter(s => typeof s === "string" && s))].sort((a, b) => b.length - a.length);
+  return text => {
+    let result = text
+      .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/giu, "[REDACTED]")
+      .replace(/\b((?:proxy-)?authorization|private-token|job-token|x-api-key|cookie|set-cookie)["']?\s*:\s*[^\r\n]*/giu, "$1: [REDACTED]")
+      .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9_+.\/=~-]{8,}/giu, "$1 [REDACTED]")
+      .replace(/\b(?:glpat-|glrt-|github_pat_|gh[pousr]_|sk-)[A-Za-z0-9_-]{12,}/gu, "[REDACTED]")
+      .replace(/(https?:\/\/)[^\s/@"']+@/giu, "$1[REDACTED]@");
+    for (const value of values) if (result.includes(value)) result = result.replaceAll(value, "[REDACTED]");
+    return result.replaceAll("\0", "�").toWellFormed();
+  };
+}
+
+// Reserve completion metadata for each still-running command.
+function size(step) { return Buffer.byteLength(JSON.stringify(step)) + (step.status === "running" ? 128 : 1); }
+
+function collect(state, lines) {
+  const { steps, seen } = state;
   for (const line of lines) {
-    if (!line.includes('"item.completed"') && !line.includes('"turn.completed"')) continue;
+    if (!line.includes('"item.completed"') && !line.includes('"turn.completed"') && !line.includes('"item.started"')) continue;
     let event;
     try { event = JSON.parse(line); } catch { continue; }
     if (event?.type === "turn.completed") {
-      usage = totals(event.usage);
+      state.usage = totals(event.usage);
       continue;
     }
     const item = event?.item;
-    if (event?.type !== "item.completed" || item?.type !== "command_execution") continue;
+    const started = !!state.clean && event?.type === "item.started";
+    if ((!started && event?.type !== "item.completed") || item?.type !== "command_execution") continue;
     if (typeof item.id !== "string" || !item.id || item.id.length > 256 || seen.has(item.id)) continue;
-    if (steps.length >= 80) { truncated = true; continue; }
-    const step = completedCommand(item);
+    const index = state.pending?.get(item.id);
+    if (started && index !== undefined) continue;
+    if (index === undefined && (state.full || steps.length >= 80)) { state.truncated = true; continue; }
+    const step = started ? { ...describe(item.command), status: "running" } : completedCommand(item);
     if (!step) continue;
-    seen.add(item.id);
-    steps.push(step);
+    if (state.clean) {
+      if (index !== undefined) {
+        const previous = steps[index];
+        state.remaining += size(previous);
+        Object.assign(step, previous, { status: step.status });
+      }
+      for (const [key, raw, limit] of [
+        ["command", index === undefined && item.command, 4096], ["output", !started && item.aggregated_output, 8192],
+      ]) {
+        if (typeof raw !== "string" || (key === "output" && !step.command)) continue;
+        const text = state.clean(raw);
+        const value = text.slice(0, limit).toWellFormed();
+        if (key === "command" && !value.trim()) continue;
+        step[key] = value;
+        if (text.length > limit) step.truncated = true;
+      }
+      if (size(step) > state.remaining) {
+        state.truncated = state.full = true;
+        if (index === undefined) continue;
+        delete step.output;
+        step.truncated = true;
+      }
+      state.remaining -= size(step);
+      state.version++;
+      if (started) state.pending.set(item.id, steps.length);
+      else state.pending.delete(item.id);
+    }
+    if (!started) seen.add(item.id);
+    steps[index ?? steps.length] = step;
   }
+}
+
+function appendActivity(result, { steps, usage, truncated }) {
   if (!steps.length && !usage && !truncated) return result;
   const activity = { steps, ...(usage && { usage }), ...(truncated && { truncated }) };
   const augmented = { ...result, activity };
@@ -97,4 +142,86 @@ export async function withReviewActivity(result, output) {
     if (info.size <= windowBytes * 2) return reviewActivityResult(result, await read(0, info.size));
     return reviewActivityResult(result, await read(0, windowBytes), await read(info.size - windowBytes, windowBytes));
   } finally { await file.close(); }
+}
+
+function liveState(secrets) {
+  return { seen: new Set(), pending: new Map(), version: 0, steps: [], truncated: false,
+    clean: activityText(secrets), remaining: 191 * 1024 };
+}
+
+export function reviewActivityResult(result, head, tail, secrets) {
+  const state = secrets ? liveState(secrets) : { seen: new Set(), steps: [] };
+  state.truncated = tail !== undefined;
+  const first = head.split("\n");
+  if (state.truncated) first.pop();
+  collect(state, state.truncated ? first.concat(tail.split("\n").slice(1)) : first);
+  return appendActivity(result, state);
+}
+
+// A single reader owns a bounded byte cursor. A trailing split UTF-8 sequence
+// stays in the carry buffer until a complete JSONL frame arrives.
+export function liveReviewActivity(output, post, secrets) {
+  const state = liveState(secrets);
+  const limit = 32 * 1024 * 1024;
+  let offset = 0, inode, skip = false, carry = Buffer.alloc(0);
+  let reading, sending, acknowledged = 0;
+  const end = new AbortController();
+
+  async function read(final) {
+    const file = await open(output + "/stdout.jsonl", constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const info = await file.stat();
+      if (!info.isFile() || info.uid !== 0 || info.mode & 0o022 || info.nlink !== 1 ||
+          info.size < offset || (inode !== undefined && inode !== info.ino)) throw new Error("Invalid activity file");
+      inode = info.ino;
+      const until = Math.min(info.size, limit, final ? limit : offset + windowBytes);
+      while (offset < until) {
+        const bytes = Buffer.alloc(Math.min(windowBytes, until - offset));
+        const { bytesRead } = await file.read(bytes, 0, bytes.length, offset);
+        if (!bytesRead) throw new Error("Activity read stalled");
+        const data = Buffer.concat([carry, bytes.subarray(0, bytesRead)]);
+        offset += bytesRead;
+        const frameEnd = data.lastIndexOf(10) + 1;
+        if (frameEnd) {
+          const start = skip ? data.indexOf(10) + 1 : 0;
+          collect(state, data.toString("utf8", start, frameEnd).split("\n"));
+          skip = false;
+        }
+        carry = data.subarray(frameEnd);
+        if (carry.length > windowBytes) {
+          skip = state.truncated = true;
+          carry = Buffer.alloc(0);
+        }
+      }
+      if (final && info.size <= limit && !skip && carry.length) collect(state, [carry.toString("utf8")]);
+      if (final && info.size > limit) {
+        state.truncated = true;
+        const tail = Buffer.alloc(windowBytes);
+        const { bytesRead } = await file.read(tail, 0, windowBytes, info.size - windowBytes);
+        collect(state, tail.toString("utf8", 0, bytesRead).split("\n").slice(1));
+      }
+    } finally { await file.close(); }
+  }
+  return {
+    tick() {
+      if (end.signal.aborted || reading) return;
+      reading = read(false).then(() => {
+        if (end.signal.aborted || sending || state.version <= acknowledged) return;
+        const snapshot = state.steps.slice(), version = state.version;
+        sending = Promise.resolve().then(() => post({ steps: snapshot }, end.signal))
+          .then(ok => { if (ok) acknowledged = version; })
+          .catch(() => undefined).finally(() => { sending = undefined; });
+      }).catch(() => undefined).finally(() => { reading = undefined; });
+    },
+    stop() { end.abort(); },
+    async finish(result) {
+      end.abort();
+      await reading;
+      await read(true);
+      for (const index of state.pending.values()) {
+        state.steps[index] = { ...state.steps[index], status: "failed", truncated: true };
+      }
+      return appendActivity(result, state);
+    },
+  };
 }

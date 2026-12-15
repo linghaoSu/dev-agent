@@ -8,7 +8,7 @@ import { nativePreviewNonceHeader, registerNativePlaywrightPreviewIntake } from 
 import { createNativePlaywrightPreview, type NativePlaywrightPreview } from "./browser-preview.ts";
 import { isManagerPublicKey } from "./review-manager-proof.ts";
 import {
-  isImplementationOutputKind, substrateGitCandidateBodyLimit, substrateGitCandidateReceipt, substrateReviewResult, substrateRunId, type SubstrateActorIdentity, SubstrateReviewReceipts,
+  activityRequest, isImplementationOutputKind, substrateGitCandidateBodyLimit, substrateGitCandidateReceipt, substrateReviewResult, substrateRunId, type SubstrateActorIdentity, SubstrateReviewReceipts,
   type SubstrateReviewResult, type ReadReviewEnvironment,
 } from "./review-receipt.ts";
 
@@ -94,9 +94,16 @@ function sanitizeResult(result: SubstrateReviewResult, token: string): Substrate
 }
 
 export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pick<SubstrateReviewReceipts, "input" | "bindManagerKey" | "recordResult">
-  & Partial<Pick<SubstrateReviewReceipts, "recordGitCandidate" | "recordBrowserArtifacts" | "authorizeBrowserRecording" | "browserSeal" | "taskEnvironment">>,
+  & Partial<Pick<SubstrateReviewReceipts, "recordGitCandidate" | "recordBrowserArtifacts" | "authorizeBrowserRecording" | "browserSeal" | "taskEnvironment" | "recordActivity">>,
   verify: ReturnType<typeof substrateActorVerifier>, browserPreview?: NativePlaywrightPreview,
-  readEnvironment?: ReadReviewEnvironment): void {
+  readEnvironment?: ReadReviewEnvironment, secrets: (string | undefined)[] = []): void {
+  function cleanCommands(message: { activity?: { steps: { command?: string; output?: string }[] } }, token: string) {
+    const redactor = createTaskRedactor({ secrets: [token, ...secrets] });
+    for (const step of message.activity?.steps ?? []) {
+      if (step.command) step.command = redactor.redact(step.command);
+      if (step.output) step.output = redactor.redact(step.output);
+    }
+  }
   if (browserPreview) registerNativePlaywrightPreviewIntake(app, browserPreview, verify);
   async function authenticate(authorization: string | undefined, reply: FastifyReply) {
     const token = authorization && /^Bearer ([A-Za-z0-9_.-]{1,8192})$/.exec(authorization)?.[1];
@@ -239,7 +246,22 @@ export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pi
         return reply.code(disposition === "accepted" ? 204 : disposition === "conflict" ? 409
           : disposition === "invalid" ? 400 : disposition === "unverified" ? 403 : 404).send();
       });
-    route.put<{ Params: { runId: string } }>(`${ROUTE}/result`, { bodyLimit: 512 * 1024 }, async (request, reply) => {
+    const recordActivity = receipts.recordActivity?.bind(receipts);
+    if (recordActivity) route.post<{ Params: { runId: string } }>(ROUTE + "/activity",
+      { bodyLimit: 192 * 1024, logLevel: "silent" }, async (request, reply) => {
+        const identity = await authenticate(request.headers.authorization, reply);
+        if (!identity) return reply.code(401).send();
+        const runId = substrateRunId.safeParse(request.params.runId);
+        if (!runId.success) return reply.code(404).send();
+        const signature = request.headers["x-dev-agent-manager-signature"];
+        if (typeof signature !== "string" || !Buffer.isBuffer(request.body)) return reply.code(403).send();
+        const data = activityRequest.safeParse(jsonBody(request.body));
+        if (!data.success) return reply.code(400).send();
+        cleanCommands(data.data, identity.token);
+        const status = await recordActivity(runId.data, identity.actor, data.data, { rawBody: request.body, signature });
+        return reply.code(status === "accepted" ? 204 : status === "unverified" ? 403 : 404).send();
+      });
+    route.put<{ Params: { runId: string } }>(`${ROUTE}/result`, { bodyLimit: 512 * 1024, logLevel: "silent" }, async (request, reply) => {
       const identity = await authenticate(request.headers.authorization, reply);
       if (!identity) return reply.code(401).send();
       const runId = substrateRunId.safeParse(request.params.runId);
@@ -248,6 +270,7 @@ export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pi
       if (typeof signature !== "string" || !Buffer.isBuffer(request.body)) return reply.code(403).send();
       const result = substrateReviewResult.safeParse(jsonBody(request.body));
       if (!result.success) return reply.code(400).send();
+      if ("activity" in result.data) cleanCommands(result.data, identity.token);
       const disposition = await receipts.recordResult(runId.data, identity.actor, sanitizeResult(result.data, identity.token),
         { rawBody: request.body, signature });
       return reply.code(disposition === "accepted" ? 204 : disposition === "conflict" ? 409 : disposition === "unverified" ? 403 : 404).send();
@@ -263,12 +286,12 @@ function jsonBody(body: unknown): unknown {
 
 /** The signed PUT and both authenticated GETs must see the same in-memory frames. */
 export function createConfiguredSubstrateReviewIntake(db: PrismaClient, issuer: string,
-  browserArtifactRoot: string | undefined, enablePreview: boolean, readEnvironment?: ReadReviewEnvironment) {
+  browserArtifactRoot: string | undefined, enablePreview: boolean, readEnvironment?: ReadReviewEnvironment, secrets: (string | undefined)[] = []) {
   const receipts = new SubstrateReviewReceipts(db, browserArtifactRoot);
   const verify = substrateActorVerifier(issuer);
   const preview = enablePreview ? createNativePlaywrightPreview(receipts.browserPreviewBinding.bind(receipts)) : undefined;
   return {
     frames: preview?.source,
-    register(app: FastifyInstance) { registerSubstrateReviewIntake(app, receipts, verify, preview, readEnvironment); },
+    register(app: FastifyInstance) { registerSubstrateReviewIntake(app, receipts, verify, preview, readEnvironment, secrets); },
   };
 }

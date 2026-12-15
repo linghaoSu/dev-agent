@@ -2164,7 +2164,7 @@ export class PrismaTaskStore implements TaskStore {
     );
   }
 
-  async getLogs(taskId: string): Promise<AgentLog[]> {
+  async getLogs(taskId: string, options?: { operatorDetail: boolean }): Promise<AgentLog[]> {
     const rows = await this.prisma.agentLog.findMany({
       where: { taskId },
       // Insertion order, not wall-clock. The runner splits one JSON frame
@@ -2175,7 +2175,8 @@ export class PrismaTaskStore implements TaskStore {
       // reassembly exists to prevent.
       orderBy: [{ sequence: "asc" }, { timestamp: "asc" }],
     });
-    return rows.map(logFromRow);
+    return rows.map(row => logFromRow(options?.operatorDetail && row.operatorMessage
+      ? { ...row, message: row.operatorMessage } : row));
   }
 
   getRetainedDockerReviewReportLogs(task: Pick<Task, "id" | "generation" | "headSha">): Promise<AgentLog[] | undefined> {
