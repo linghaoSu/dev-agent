@@ -93,7 +93,8 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
           ? { ...event, detail: undefined } : event)),
       session,
       ...(gitlabUserId !== undefined && (!storedSession || session || storedSession.status === "CLOSED") &&
-        sessions.acceptsSubstrateSession?.(task) ? { sessionTerminalOpen: true } : {}),
+        sessions.acceptsSubstrateSession?.(task) ? { sessionTerminalOpen: true }
+        : native ? { sessionTerminalOpen: false } : {}),
       // Frontmatter is parsed from the FULL content, not the preview: the
       // 240-character cut usually lands inside the block, before its closing
       // `---`, so parsing browser-side would fail on most skills. The body

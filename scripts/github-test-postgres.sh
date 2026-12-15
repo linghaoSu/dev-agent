@@ -43,4 +43,15 @@ codex_version="$(sed -n 's/^ARG CODEX_CLI_VERSION=//p' docker/runner.Dockerfile)
 [[ "$codex_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 npm install --prefix "$gateway_fixture" --no-save --no-package-lock "@openai/codex@$codex_version"
 CODEX_GATEWAY_TEST_CLI="$gateway_fixture/node_modules/.bin/codex" pnpm exec vitest run tests/codex-gateway-cli.integration.test.ts
+if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+  chrome="$(command -v google-chrome || command -v chromium)"
+  executable="$(node --input-type=module -e '
+    import { resolveCodexControlledNative } from "./docker/codex-controlled-image-pins.mjs";
+    process.stdout.write(resolveCodexControlledNative(process.argv[1], "amd64"));
+  ' "$gateway_fixture/node_modules/@openai/codex")"
+  test -x "$chrome"
+  test "$("$executable" --version)" = "codex-cli $codex_version"
+  WEBTTY_TEST_CHROMIUM="$chrome" CODEX_CONTROLLED_BRIDGE_TEST_EXECUTABLE="$executable" \
+    pnpm exec vitest run tests/prisma-store.integration.test.ts -t 'drives browser image and live steering'
+fi
 pnpm exec vitest run --no-file-parallelism "${integration_files[@]}"
