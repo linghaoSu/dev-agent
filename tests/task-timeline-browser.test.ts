@@ -44,6 +44,15 @@ const fixture = String.raw`
   }
   const stage = phase => fetch("/stage/" + phase, {method: "POST"});
   const button = label => [...document.querySelectorAll("button")].find(value => value.textContent.trim() === label);
+  async function checkCommand() {
+    const row = rows(".command")[0];
+    assert(row.textContent.includes("cat -n /workspace/src/example.ts") && row.textContent.includes("运行中"),
+      "running command is missing its arguments, path or status");
+    const output = [...row.querySelectorAll("button")].find(value => value.textContent.includes("输出"));
+    assert(output, "live command output is unavailable");
+    output.click();
+    await until(() => row.textContent.includes("one\n  two"), "multiline command output did not accumulate");
+  }
   async function run() {
     const running = () => document.querySelector("main")?.dataset.status === "RUNNING";
     if (!location.hash) {
@@ -51,6 +60,7 @@ const fixture = String.raw`
       await stage(1);
       await until(() => running() && content().includes("Live answer") && rows(".command").length === 1,
         "incremental output missing while review is running");
+      await checkCommand();
       location.hash = "resume";
       location.reload();
       return false;
@@ -58,10 +68,7 @@ const fixture = String.raw`
     await until(() => running() && rows(".assistant").length === 1, "running snapshot missing after reload");
     await until(() => content().includes("Live answer") && rows(".command").length === 1, "interleaved live chunks did not merge");
     assert(!content().includes("unknown event") && !content().includes("有失败"), "live chunks were marked as failures");
-    const output = [...rows(".command")[0].querySelectorAll("button")].find(value => value.textContent.includes("输出"));
-    assert(output, "live command output is unavailable");
-    output.click();
-    await until(() => rows(".command")[0].textContent.includes("one two"), "live command output did not accumulate");
+    await checkCommand();
     await stage(2);
     await until(() => document.querySelector("main").dataset.interrupted === "true", "failed poll was not observed");
     assert(content().includes("Live answer"), "interrupted poll cleared the prior snapshot");
@@ -69,11 +76,15 @@ const fixture = String.raw`
     await until(() => content().includes("Verified answer") && content().includes("fixture-model"), "full replay did not restore ordinary and controlled frames");
     assert(rows(".assistant").length === 1 && rows(".command").length === 1 && !content().includes("Live answer"), "replay duplicated or retained partial rows");
     assert(!content().includes("有失败") && rows(".raw").length === 1 && !rows(".raw")[0].querySelector(".bg-danger-fg"), "unknown frame was treated as failure");
+    assert(rows(".command")[0].textContent.includes("exit 0"), "missing successful command exit");
     await stage(4);
     await until(() => rows(".command.failed").length === 1 && content().includes("有失败"), "actual command failure was not marked");
     assert(rows(".raw").every(row => !row.querySelector(".bg-danger-fg")), "unrecognized event was marked red");
     await until(() => document.querySelector("main").dataset.status === "COMPLETED", "missing terminal status");
     assert(rows(".assistant").length === 1 && rows(".command").length === 2, "duplicate rows after completion");
+    const failed = rows(".command.failed")[0].textContent;
+    assert(failed.includes("ls -l /workspace/unknown") && failed.includes("exit 2") &&
+      failed.includes("not found\n  /workspace/unknown"), "failed command or multiline diagnostic missing");
     button("原始日志").click();
     await until(() => document.querySelector(".log-stream")?.textContent.includes("controlled.output.delta"), "raw frame disappeared");
     const raw = document.querySelector(".log-stream").textContent;
@@ -90,19 +101,19 @@ const frame = (value: object, index: number) => ({
 const events = [
   { type: "thread.started", thread_id: "fixture-thread" },
   { type: "turn.started" },
-  { type: "item.started", item: { type: "command_execution", id: "one", command: "echo fixture", status: "inProgress" } },
+  { type: "item.started", item: { type: "command_execution", id: "one", command: "cat -n /workspace/src/example.ts", status: "inProgress" } },
   { type: "item.started", item: { type: "agent_message", id: "reply", text: "" } },
   { type: "controlled.output.delta", kind: "assistant", item_id: "reply", text: "Live" },
-  { type: "controlled.output.delta", kind: "command", item_id: "one", text: "one " },
+  { type: "controlled.output.delta", kind: "command", item_id: "one", text: "one\n  " },
   { type: "controlled.output.delta", kind: "assistant", item_id: "reply", text: " answer" },
   { type: "controlled.output.delta", kind: "command", item_id: "one", text: "two" },
-  { type: "item.completed", item: { type: "command_execution", id: "one", command: "echo fixture", status: "completed", exit_code: 0, aggregated_output: "final output" } },
+  { type: "item.completed", item: { type: "command_execution", id: "one", command: "cat -n /workspace/src/example.ts", status: "completed", exit_code: 0, aggregated_output: "final output" } },
   { type: "item.completed", item: { type: "agent_message", id: "reply", text: "Verified answer" } },
   { type: "session.model", model: "fixture-model" },
   { type: "fixture.future" },
   { type: "turn.completed" },
   { type: "turn.started" },
-  { type: "item.completed", item: { type: "command_execution", id: "two", command: "false", status: "failed", exit_code: 1 } },
+  { type: "item.completed", item: { type: "command_execution", id: "two", command: "ls -l /workspace/unknown", status: "failed", exit_code: 2, aggregated_output: "not found\n  /workspace/unknown" } },
   { type: "turn.completed" },
 ].map(frame);
 
