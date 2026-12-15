@@ -195,6 +195,27 @@ const checkLayout = String.raw`
       fixture.querySelector(".terminal-session-actions").getBoundingClientRect().top >=
         fixture.querySelector(".terminal-session-bar").getBoundingClientRect().bottom;
     if (!separated) throw Error("Terminal controls must have a separate row");
+    const actionLayout = [];
+    const detailPanel = fixture.querySelector(".detail-panel");
+    for (const width of [840, 320]) {
+      detailPanel.style.width = width + "px";
+      await paint();
+      const group = fixture.querySelector(".terminal-session-actions");
+      const buttons = actions();
+      const reachable = buttons.every(button => !button.disabled && hit(button));
+      const bounds = group.getBoundingClientRect();
+      const info = fixture.querySelector(".terminal-session-bar");
+      const boxes = buttons.map(button => button.getBoundingClientRect());
+      const wrapped = new Set(boxes.map(box => Math.round(box.top + box.height / 2))).size > 1;
+      if (!reachable || boxes.length !== 3 || Math.round(detailPanel.getBoundingClientRect().width) !== width ||
+          bounds.top < info.getBoundingClientRect().bottom || info.scrollWidth > info.clientWidth ||
+          group.scrollWidth > group.clientWidth || boxes.some(box => box.left < bounds.left || box.right > bounds.right + 1)) {
+        throw Error("Terminal action clipping or unreachable button at panel width " + width);
+      }
+      actionLayout.push({ width, wrapped });
+    }
+    detailPanel.style.removeProperty("width");
+    await paint();
     const frame = mount().querySelector(".terminal-frame-fixed");
     const historyViewport = frame.querySelector(".xterm-viewport");
     const live = historyViewport.scrollTop;
@@ -470,7 +491,7 @@ const checkLayout = String.raw`
     if (!close.ok) throw new Error("Missing live terminal to close");
     await waitFor(() => fixture.textContent.includes("会话已关闭") && !mount(), "read the closed session without reconnecting");
     await fetch("/result", { method: "POST", body: JSON.stringify({
-      observed, taskDetails, axDetailRefreshes, dockerDetailRefreshes: detailRefreshes - axDetailRefreshes, fixedOnOpen, canClose, canConnect, historyPreserved, resumedAfterInput, overviewStartsAtTop, terminalVisibleAgain,
+      observed, taskDetails, actionLayout, axDetailRefreshes, dockerDetailRefreshes: detailRefreshes - axDetailRefreshes, fixedOnOpen, canClose, canConnect, historyPreserved, resumedAfterInput, overviewStartsAtTop, terminalVisibleAgain,
       overviewRestoresScroll, anotherTaskStartsAtTop, transcriptStartsAtTop, ordinaryTabRestoresScroll, dockerResizeConfirmed: synchronizedBeforeClose, dockerUsedGitLabLogin,
       reconnectToolbarVisible, fixedToolbarVisible, readyBeforeReplay, replayedCursorVisibleWithoutInput, answerAndCaretVisible, manualPositionPreserved, returnedToLiveFollow, preservesLaterInput, completionPreservesDraft, pastePreservesMovedDraft, prioritizesOffscreenCaret, followsAfterSubmission, replayHistoryPreserved,
       historyBefore, historyAfter, replayLiveOffset, rowHeight,
@@ -658,6 +679,7 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
       ]);
       console.log("Task detail WebTTY browser receipt", { ...(observed as object), resizeRequests, acknowledgedConnections: [...acknowledgedConnections] });
       expect(observed).toMatchObject({
+        actionLayout: [{ width: 840, wrapped: false }, { width: 320, wrapped: true }],
         taskDetails: [{ width: 440, spacing: 10 }, { width: 320, spacing: 10 }],
         observed: [720, 600].map(height => ({ height, overflow: "auto", promptReachable: true, focused: true })),
         axDetailRefreshes: 2, dockerDetailRefreshes: 2, fixedOnOpen: true, canConnect: true, canClose: true, historyPreserved: true, resumedAfterInput: true,
