@@ -1283,7 +1283,7 @@ describePrisma("Substrate Plannotator plan actions", () => {
       reportStatus: "RETRY_SCHEDULED", nextReportAt: "2100-01-01T00:00:00Z" });
     const publish = (planHash: string) => {
       const common = { taskId: planTask.id, projectId: project.id, planHash, sourcePath: "/synthetic/source.md",
-        sourceTokenHash: "fixture", publicSourceUrl: "https://example.test/plan", plannotatorUrl: "https://example.test/annotation" };
+        sourceTokenHash: randomUUID(), publicSourceUrl: "https://example.test/plan", plannotatorUrl: "https://example.test/annotation" };
       return issueScope
         ? store.createIssuePlanArtifact({ ...common, issueIid: issue.iid })
         : store.createMergeRequestPlanArtifact({ ...common, mergeRequestIid: mr.mergeRequest.iid, ...mr.mergeRequest,
