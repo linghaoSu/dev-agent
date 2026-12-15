@@ -70,6 +70,14 @@ export async function importReviewPack(input, cwd, signal) {
       headers: { authorization: "Bearer substrate-egress-placeholder" } });
     if (response.status === 200) break;
     await response.body?.cancel();
+    if (sessionOrigin !== undefined) {
+      // Discovery already required a live opening. Never poll a denied Session.
+      if (attempt !== 0 || response.status !== 429 || response.headers.get("retry-after") !== "10") {
+        throw new Error("Session checkout unavailable");
+      }
+      await delay(10_000, undefined, { signal });
+      continue;
+    }
     if (response.status !== 404) throw new Error("Checkout pack unavailable");
     await delay(500, undefined, { signal });
   }
