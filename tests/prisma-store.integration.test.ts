@@ -3734,6 +3734,18 @@ describePrisma("PrismaTaskStore", () => {
     expect(await store.getMergeRequestLifecycle(123, 45)).toEqual(advanced);
   });
 
+  it("does not overwrite the lifecycle when a webhook wins a conditional reopen", async () => {
+    const store = new PrismaTaskStore(await freshPrismaClient());
+    const base = { projectId: 123, mergeRequestIid: 45, containerId: "", workspacePath: "", headSha: "sha-a" };
+    const reopen = { ...base, generation: 2, status: "OPEN" as const, reopenFromGeneration: 1 };
+    await store.upsertMergeRequestLifecycle({ ...base, generation: 1, status: "CLOSED" });
+    await expect(store.upsertMergeRequestLifecycle({ ...reopen, headSha: "stale" })).rejects.toThrow("changed before reopening");
+    const winner = await store.upsertMergeRequestLifecycle({ ...reopen, activeTaskId: "new-task" });
+    expect(winner).toMatchObject({ generation: 2, status: "OPEN", activeTaskId: "new-task" });
+    await expect(store.upsertMergeRequestLifecycle(reopen)).rejects.toThrow("changed before reopening");
+    expect(await store.getMergeRequestLifecycle(123, 45)).toEqual(winner);
+  });
+
   it("applies retention in the Prisma-backed store without deleting active report work", async () => {
     const prisma = await freshPrismaClient();
     const store = new PrismaTaskStore(prisma);

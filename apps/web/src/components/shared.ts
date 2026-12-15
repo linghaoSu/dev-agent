@@ -33,7 +33,8 @@ export function isTaskDetailStable(task: Task): boolean {
 export function canRerunTask(task: Task | null): boolean {
   // Mirrors the server's rerun rule (isRerunnableTaskTrigger plus the profile's console hook, P2-6): a notice draft is
   // regenerated from the notices page.
-  return Boolean(task && isTerminalStatus(task.status) && task.trigger !== "SESSION_OPEN" && task.trigger !== "SESSION_CLOSE" && task.trigger !== "PROFILE_CHANGE_NOTICE");
+  return Boolean(task && isTerminalStatus(task.status) && !(task.trigger === "MR_AUTO_FIX" && task.status === "IGNORED") &&
+    task.trigger !== "SESSION_OPEN" && task.trigger !== "SESSION_CLOSE" && task.trigger !== "PROFILE_CHANGE_NOTICE");
 }
 
 export function getTaskTargetLabel(task: Task): string {

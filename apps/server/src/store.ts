@@ -1792,12 +1792,18 @@ export type UpdateTaskPatch = Partial<
   >
   >;
 
+export class StaleReopenError extends Error {
+  constructor() { super("Merge request lifecycle changed before reopening"); }
+}
+
 export type MergeRequestLifecycleInput =
   Omit<MergeRequestLifecycle, "key" | "updatedAt" | "generation" | "generationStartedAt" | "credentialId"> &
   Partial<Pick<MergeRequestLifecycle, "generation" | "generationStartedAt">> & {
     onlyIfMissing?: boolean;
     /** Write only while an existing row still records this HEAD; otherwise return it unchanged. */
     onlyIfHeadSha?: string;
+    /** Require a still-closed generation and matching HEAD, or reject the stale reopen. */
+    reopenFromGeneration?: number;
     /**
      * `undefined` = 不动（保留旧值）；`null` = 显式清空。清空是必需的：容器标签在
      * 本次没有凭证时不写该键，lifecycle 行若保留上一次的值，按凭证反查就会把这个
@@ -5422,7 +5428,9 @@ export class InMemoryStore implements TaskStore {
   private async upsertMergeRequestLifecycleUnlocked(input: MergeRequestLifecycleInput): Promise<MergeRequestLifecycle> {
     const key = makeMergeRequestLifecycleKey(input.projectId, input.mergeRequestIid);
     const current = this.mergeRequestLifecycles.get(key);
-    const { onlyIfMissing, onlyIfHeadSha, ...lifecycleInput } = input;
+    const { onlyIfMissing, onlyIfHeadSha, reopenFromGeneration, ...lifecycleInput } = input;
+    if (reopenFromGeneration !== undefined && (current?.status !== "CLOSED" ||
+      current.generation !== reopenFromGeneration || current.headSha !== input.headSha)) throw new StaleReopenError();
     if (current && onlyIfMissing) return current;
     if (current && onlyIfHeadSha !== undefined && current.headSha !== onlyIfHeadSha) return current;
     if (
