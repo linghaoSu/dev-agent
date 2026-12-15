@@ -30,7 +30,7 @@ export interface ReviewViewQuestionRoutesDeps {
   docker?: CredentialQuestionAdmission;
   native?: {
     readProducer(viewTaskId: string): Promise<Pick<Task, "id" | "trigger" | "status" | "project" | "payload" | "runnerExecution"> | undefined>;
-    deployment?: { project: Pick<Task["project"], "id" | "pathWithNamespace">; admission: CredentialQuestionAdmission };
+    deployment?: { project: Pick<Task["project"], "id" | "pathWithNamespace">; admission: CredentialQuestionAdmission; cancel?: ReviewViewQuestionStore["cancel"] };
   };
   gitlab: Pick<GitLabAccessPort, "projectAccess"> & {
     asUser: (user: Parameters<GitLabAccessPort["asUser"]>[0]) =>
@@ -58,8 +58,9 @@ const requestSchema = {
   type: "object",
   additionalProperties: false,
   required: ["requestId", "question", "baseSha", "headSha", "startSha", "viewTaskId"],
-  oneOf: [{ required: ["fileId", "anchor"] }, { required: ["selections"] }],
+  anyOf: [{ required: ["fileId", "anchor"] }, { required: ["selections"] }, { required: ["replyToQuestionId"] }],
   properties: {
+    replyToQuestionId: { type: "string", format: "uuid" },
     requestId: { type: "string", minLength: 36, maxLength: 36 },
     question: { type: "string", minLength: 1, maxLength: 4000 },
     fileId: fileSchema,
@@ -95,7 +96,7 @@ function statusFor(error: string) {
 }
 
 export function isReviewViewQuestionReaderPost(method: string, path: string): boolean {
-  return method === "POST" && /^\/api\/review-views\/[^/]+\/questions$/.test(path);
+  return method === "POST" && /^\/api\/review-views\/[^/]+\/questions(?:\/[0-9a-f-]{36}\/cancel)?$/.test(path);
 }
 
 /** Register only with the same private executor and database used by the queue consumer. */
@@ -138,7 +139,7 @@ export function registerReviewViewQuestionRoutes(app: FastifyInstance, deps: Rev
     return planCredential(deps.docker, route, scope);
   }
   const service = reviewViewQuestionService({
-    views: deps.views, questions: deps.questions,
+    views: deps.views, questions: deps.questions, cancel: deps.native?.deployment?.cancel,
     gitlabForUser: user => deps.gitlab.asUser(user),
     projectAccess: (user, projectId) => deps.gitlab.projectAccess(user, projectId),
     expiresAt: deps.expiresAt,
@@ -166,5 +167,8 @@ export function registerReviewViewQuestionRoutes(app: FastifyInstance, deps: Rev
   app.post<{ Params: Params; Body: Body }>("/api/review-views/:viewId/questions", {
     bodyLimit: 24_000, schema: { body: requestSchema },
   }, async (request, reply) => respond(reply, 202, await service.submit(request, request.params.viewId, request.body)));
+  app.post<{ Params: Params & { questionId: string } }>("/api/review-views/:viewId/questions/:questionId/cancel", {
+    bodyLimit: 128, schema: { params: { type: "object", properties: { questionId: { type: "string", format: "uuid" } } } },
+  }, async (request, reply) => respond(reply, 200, await service.cancel(request, request.params.viewId, request.params.questionId)));
   return service.available;
 }

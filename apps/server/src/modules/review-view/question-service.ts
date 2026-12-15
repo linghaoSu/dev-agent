@@ -4,7 +4,7 @@ import type { FastifyRequest } from "fastify";
 import { hasReadScope, oauthUserFromRequest, type AuthenticatedGitLabUser } from "../../http/gitlab-user-auth.ts";
 import { REPORTER_ACCESS } from "../../http/route-access.ts";
 import type { GitLabAccessPort } from "../../ports/gitlab-access.ts";
-import type { PrivateQuestionRoute } from "../../ports/review-view-question.ts";
+import type { PrivateQuestionRoute, ReviewViewAskSelection } from "../../ports/review-view-question.ts";
 import type { ReviewViewRecord } from "../../store.ts";
 import { reviewViewAskSelection, reviewViewAskSelections } from "./ask-selection.ts";
 import { ReviewViewQuestionConflictError, type ReviewViewQuestionStore } from "./ask-store.ts";
@@ -12,6 +12,7 @@ import { notCurrentReason, type CurrentViewStore } from "./hover.ts";
 
 interface ReviewViewQuestionServiceDeps {
   views: CurrentViewStore;
+  cancel?: ReviewViewQuestionStore["cancel"];
   questions: Pick<ReviewViewQuestionStore, "listForOwner"> & Partial<Pick<ReviewViewQuestionStore, "create">>;
   gitlabForUser: (user: AuthenticatedGitLabUser) => Pick<GitLabClient, "getMergeRequest"> & Partial<Pick<GitLabClient, "getProject" | "getProjectAccessLevel">>;
   projectAccess?: GitLabAccessPort["projectAccess"];
@@ -24,7 +25,8 @@ interface ReviewViewQuestionServiceDeps {
 }
 
 type SelectionRequest = Parameters<typeof reviewViewAskSelection | typeof reviewViewAskSelections>[1];
-type QuestionRequest = SelectionRequest & { requestId: string; question: string; startSha?: string; viewTaskId?: string };
+type FollowUp = { replyToQuestionId: string; headSha: string; baseSha: string };
+type QuestionRequest = (SelectionRequest | FollowUp) & { replyToQuestionId?: string; requestId: string; question: string; startSha?: string; viewTaskId?: string };
 
 function sameSnapshot(a: ReviewViewRecord, b: ReviewViewRecord) {
   return a.id === b.id && a.viewTaskId === b.viewTaskId && a.generation === b.generation &&
@@ -116,6 +118,12 @@ export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
         throw error;
       }
     },
+    async cancel(request: FastifyRequest, viewId: string, id: string) {
+      const owner = await authorize(request, viewId);
+      if (!owner.ok) return owner;
+      return await deps.cancel?.(owner.scope, id)
+        ? { ok: true } as const : { ok: false, error: "review_view_question_changed" } as const;
+    },
     async submit(request: FastifyRequest, viewId: string, input: QuestionRequest) {
       const owner = await authorize(request, viewId);
       if (!owner.ok) return owner;
@@ -123,12 +131,27 @@ export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
           (input.viewTaskId !== undefined && input.viewTaskId !== owner.view.viewTaskId)) {
         return { ok: false, error: "review_view_stale" } as const;
       }
-      const selection = "selections" in input
-        ? reviewViewAskSelections(owner.view, input)
-        : reviewViewAskSelection(owner.view, input);
+      const parentId = input.replyToQuestionId;
+      const rejected = { ok: false, error: "review_view_question_rejected" } as const;
+      let parent: ReviewViewAskSelection | undefined;
+      if (parentId !== undefined) {
+        const prior = (await deps.questions.listForOwner(owner.scope)).find(row => row.id === parentId);
+        if (!prior?.canFollowUp || (prior.status !== "COMPLETED" && prior.status !== "CANCELLED")) return rejected;
+        parent = prior.selection;
+        const view = owner.view;
+        if (parent.viewId !== view.id || parent.viewTaskId !== view.viewTaskId || parent.generation !== view.generation ||
+            parent.position.headSha !== view.headSha || parent.position.baseSha !== view.baseSha ||
+            parent.position.startSha !== view.startSha || input.headSha !== view.headSha || input.baseSha !== view.baseSha) {
+          return { ok: false, error: "review_view_stale" } as const;
+        }
+      }
+      const selection = "selections" in input ? reviewViewAskSelections(owner.view, input)
+        : "fileId" in input && "anchor" in input ? reviewViewAskSelection(owner.view, input)
+        : parent && !("fileId" in input || "anchor" in input) ? { ok: true as const, selection: parent } : rejected;
       if (!selection.ok) return selection;
       try {
-        const args = [owner.scope, input.requestId, selection.selection, input.question, deps.expiresAt()] as const;
+        const target = parentId ? { ...selection.selection, replyToQuestionId: parentId } : selection.selection;
+        const args = [owner.scope, input.requestId, target, input.question, deps.expiresAt()] as const;
         const saved = deps.enqueue ? await deps.enqueue(...args, owner.readRoute) : await deps.questions.create?.(...args);
         return saved ? { ok: true, id: saved.id } as const : { ok: false, error: "review_view_question_rejected" } as const;
       } catch (error) {
@@ -146,8 +169,9 @@ export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
         selection.generation === view.generation && selection.projectId === view.projectId &&
         selection.iid === view.mergeRequestIid && selection.position.headSha === view.headSha &&
         selection.position.baseSha === view.baseSha && selection.position.startSha === view.startSha);
-      return { ok: true, questions: rows.map(({ id, question, answer, selection, status, createdAt }) => ({
+      return { ok: true, questions: rows.map(({ id, question, answer, selection, status, createdAt, canFollowUp }) => ({
         id, question, answer, status, createdAt,
+        ...(canFollowUp && deps.cancel ? { canFollowUp: true, replyToQuestionId: selection.replyToQuestionId } : {}),
         fileId: selection.fileId, anchor: selection.anchor, position: selection.position,
         ...(selection.selections && { selections: selection.selections.map(({ fileId, anchor, position, startColumn, endColumn }) =>
           ({ fileId, anchor, position, startColumn, endColumn })) }),

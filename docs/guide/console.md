@@ -105,6 +105,8 @@ In the current, ready review view, select a line or range in the diff using the 
 
 The private question API accepts up to eight code fragments from the same review version, totaling at most 100 lines and 16 KiB of selected text. Each fragment belongs to one side of one diff hunk. The server checks the selected text against the pinned GitLab diff before sending it to the agent. If any fragment is unavailable or changed, the whole question stops.
 
+For a Substrate question, its owner can stop pending or running work and follow up on a completed or stopped question. Without a new selection, the follow-up reuses the previous selection. To redirect the agent, stop the current question and submit a follow-up with new instructions. The new turn uses its own Actor.
+
 If Substrate generated the review view, private questions require a verified private launcher for the same project. Each question uses your own bound Codex OAuth credential or API key in a separate Actor. Only selected evidence goes to the model. If this route is unavailable, the console cannot send your question through Docker or a public MR comment.
 
 Docker can use a Codex API key you own and have bound to the project, with a configured Codex model.

@@ -56,6 +56,7 @@ export function postgresReviewViewQuestions(db: AskDb): ReviewViewQuestionStore 
     async listForOwner(scope: AskScope) {
       return db.$queryRaw<VisibleQuestion[]>(Prisma.sql`
         SELECT q.id, q.question, q.answer, q.selection,
+          (t."payloadJson"->'runnerSubstratePrivateQuestion' = 'true'::jsonb) AS "canFollowUp",
           CASE WHEN q.status = 'PENDING' AND t.status IN ('RUNNING', 'CANCELLED', 'FAILED')
             THEN t.status::text ELSE q.status::text END AS status, q."createdAt"
         FROM "ReviewViewQuestion" q JOIN "ReviewView" v ON v.id = q."viewId"

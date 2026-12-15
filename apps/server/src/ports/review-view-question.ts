@@ -12,6 +12,7 @@ export interface ReviewViewFragment {
 }
 
 export interface ReviewViewAskSelection {
+  replyToQuestionId?: string;
   /** With fragments, the legacy locator mirrors the first one for older history readers. */
   selections?: ReviewViewFragment[];
   viewId: string;

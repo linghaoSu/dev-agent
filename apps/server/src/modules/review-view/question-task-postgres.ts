@@ -49,6 +49,7 @@ function validDockerLaunch(launch: DockerPrivateQuestionLaunch) {
 export function privateQuestionProducer(db: Pick<PrismaClient, "$transaction">, native?: { id: number; pathWithNamespace: string }) {
   return async function create(scope: AskScope, requestId: string, selection: ReviewViewAskSelection, question: string, expiresAt: Date,
     route: PrivateQuestionRoute, launch: DockerPrivateQuestionLaunch) {
+    if (selection.replyToQuestionId !== undefined && !native) return;
     if (!route || !validDockerLaunch(launch) || (native && (route.project.id !== native.id || route.project.pathWithNamespace !== native.pathWithNamespace))) return;
     const payload = JSON.stringify({
       ...(native ? { runnerSubstratePrivateQuestion: true } : { runnerRoute: "docker" }),
@@ -77,6 +78,18 @@ export function privateQuestionProducer(db: Pick<PrismaClient, "$transaction">, 
       if (row.taskId) {
         if (!row.matches) throw new ReviewViewQuestionConflictError("requestId is already bound to a different execution");
         return { questionId: created.id, taskId: row.taskId };
+      }
+      if (selection.replyToQuestionId !== undefined) {
+        // Bind to exactly the same private owner, version and launcher. The execution
+        // side checks the chain again before exposing any history to the model.
+        const [parent] = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
+          SELECT q.id FROM "ReviewViewQuestion" q JOIN "ReviewView" v ON v.id = q."viewId"
+          JOIN "Task" t ON ${binding}
+          WHERE q.id = ${selection.replyToQuestionId} AND q."gitlabUserId" = ${scope.gitlabUserId}
+            AND v.id = ${scope.viewId} AND v."projectId" = ${scope.projectId} AND ${currentBinding}
+            AND q.status IN ('COMPLETED', 'CANCELLED') AND q.status = t.status::text
+            AND t."payloadJson" @> ${payload}::jsonb FOR SHARE OF q`);
+        if (!parent) throw new QuestionProducerUnavailable();
       }
       const taskId = randomUUID();
       const count = await tx.$executeRaw(Prisma.sql`
@@ -372,4 +385,26 @@ export function postgresDockerPrivateQuestionReceipts(db: Pick<PrismaClient, "$e
         FROM finished WHERE task.id = finished."taskId"`)) === 1;
     },
   };
+}
+
+/** Lock in the same order as settlement. A late model response cannot publish
+ * once the owner has stopped the question. The runtime's live check reaps its Actor. */
+export function nativeQuestionCancellation(db: Pick<PrismaClient, "$executeRaw">) {
+  return async (scope: AskScope, id: string) => (await db.$executeRaw(Prisma.sql`
+    WITH target AS MATERIALIZED (
+      SELECT t.id, q.id AS "questionId" FROM "Task" t JOIN "ReviewViewQuestion" q ON q."taskId" = t.id
+      JOIN "ReviewView" v ON v.id = q."viewId"
+      WHERE q.id = ${id} AND q."gitlabUserId" = ${scope.gitlabUserId}
+        AND v.id = ${scope.viewId} AND v."projectId" = ${scope.projectId}
+        AND ${binding} AND ${currentBinding} AND ${newestReadyView}
+        AND t."payloadJson"->'runnerSubstratePrivateQuestion' = 'true'::jsonb
+        AND t.status IN ('PENDING', 'RUNNING') AND q.status = 'PENDING'
+      FOR UPDATE OF t, q
+    ), stopped AS (
+      UPDATE "ReviewViewQuestion" q SET status = 'CANCELLED', "stagedAnswer" = NULL, "stagedExecution" = NULL
+      FROM target WHERE q.id = target."questionId" RETURNING q."taskId"
+    )
+    UPDATE "Task" t SET status = 'CANCELLED', "completedAt" = (clock_timestamp() AT TIME ZONE 'UTC'),
+      "runOwner" = NULL, "runClaimUntil" = NULL, "workerPhase" = NULL
+    FROM stopped WHERE stopped."taskId" = t.id`)) === 1;
 }
