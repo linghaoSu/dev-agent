@@ -73,6 +73,7 @@ window.fetch = (input, options) => {
     projectId: Number(profile[1]), projectPath: profile[1] === "789" ? "ndx/frontend-engineering/vue-cli-plugins/fe-agent"
       : "sample/" + (profile[1] === "123" ? "frontend/" : "backend/") + "project-" + profile[1],
     settings: DEFAULT_PROFILE_SETTINGS, rules: [], role: profile[1] === "789" ? "maintainer" : "developer",
+    actingAsSystemManager: profile[1] === "123",
   }));
   if (url.pathname.endsWith("/repository-conventions")) {
     repositoryRequests.push(options?.method ?? "GET");
@@ -446,6 +447,9 @@ try {
   ]) {
     projectTab(tab).click();
     await waitFor(() => location.pathname === "/profile/123" + path && document.body.textContent.includes(content), tab + " did not load");
+    if (path === "/settings")
+      await waitFor(() => document.querySelector("#defaults .group-setting-list"), "Project settings rows did not load");
+    await capture("project-wide-" + (path.slice(1) || "overview"));
     if (path === "/rules") {
       await waitFor(() => document.querySelector('.profile-repository-conventions summary'), "Repository conventions did not load");
       document.querySelector('.profile-repository-conventions summary').click();
@@ -723,6 +727,7 @@ try {
     await captureThemes("settings");
     row("默认 Agent").click();
     await waitFor(() => editor("default-agent"), "Default agent not editable");
+    if (!fromBookmark) await capture("project-wide-settings-expanded");
     const credentials = () => document.querySelector('[aria-label="项目凭证"]');
     const route = name => credentials()?.querySelector('[data-testid="runner-credential-' + name + '"]');
     const summaryFor = label => [...credentials().querySelectorAll("summary")].find(item => item.textContent.includes(label));
@@ -984,6 +989,50 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
             })()`,
           });
         }
+        response.writeHead(204).end();
+      } catch (error) {
+        response.writeHead(500).end(String(error));
+      }
+    } else if (/^\/star-visual\/project-wide-(overview|rules|settings|usage|connection|settings-expanded)$/.test(request.url ?? "")) {
+      try {
+        const frame = request.url?.split("/").at(-1) ?? "";
+        await captureConsoleVisual(profile, origin, "settings", `${frame}.png`, undefined, {
+          width: 1920, height: 1080,
+          check: `(() => {
+            const rect = element => element.getBoundingClientRect();
+            const find = selector => document.querySelector(selector);
+            const scroll = find(".view-scroll");
+            const style = getComputedStyle(scroll);
+            const left = rect(scroll).left + scroll.clientLeft + parseFloat(style.paddingLeft);
+            const right = rect(scroll).left + scroll.clientLeft + scroll.clientWidth - parseFloat(style.paddingRight);
+            const tabs = find(".pp-tabs");
+            const fullWidth = [tabs.closest(".pp-page"), find(".pp-head"), tabs, tabs.nextElementSibling];
+            const notice = find(".pp-page > .inline-notice.info");
+            const noticeStyle = notice && getComputedStyle(notice);
+            const aligned = (a, b) => Math.abs(a - b) < 1;
+            if (right - left <= 1216 || !fullWidth.every(element => element &&
+                aligned(rect(element).left, left) && aligned(rect(element).right, right)) ||
+                !aligned(rect(find(".project-tree-row")).left, left) || !noticeStyle ||
+                !aligned(rect(notice).left - parseFloat(noticeStyle.marginLeft), left) ||
+                !aligned(rect(notice).right + parseFloat(noticeStyle.marginRight), right))
+              return "Project chrome or active tab did not fill the available width: " +
+                JSON.stringify({ left, right, edges: fullWidth.map(element => element && [rect(element).left, rect(element).right]) });
+            const expanded = ${frame === "project-wide-settings-expanded"};
+            if (${frame.startsWith("project-wide-settings")}) {
+              const rail = rect(find(".scope-rail"));
+              const settings = rect(find(".scope-sections"));
+              const first = rect(find("#defaults .group-setting-list"));
+              const editors = document.querySelectorAll(".scope-sections .group-editor[open]");
+              if (rail.width !== 148 || !aligned(settings.left - rail.right, 28) ||
+                  !aligned(settings.right, right) || !aligned(first.right, right) ||
+                  editors.length !== Number(expanded))
+                return "Project settings lost the rail, full-width sections or single expanded editor";
+              if (expanded && !find('[data-testid="run-preference-default-agent"]').checkVisibility())
+                return "Expanded project editor was not visible";
+            }
+            return { measurements: { left, right, width: right - left } };
+          })()`,
+        });
         response.writeHead(204).end();
       } catch (error) {
         response.writeHead(500).end(String(error));

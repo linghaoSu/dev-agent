@@ -624,6 +624,25 @@ it.skipIf(!chrome || !visual)("captures the connected project directory, onboard
             : width === 390 && (name.includes("limit") || name.includes("retry")) ? { check: retryFitsNarrow }
             : name.includes("search") ? { check: rowsFit } : {}),
         });
+        if (name === "group-credential-desktop") {
+          await captureConsoleVisual(profile, origin, area, "group-credential-wide.png", undefined, {
+            width: 1920, height: 1080, check: `(() => {
+              const find = selector => document.querySelector(selector);
+              const rect = selector => find(selector).getBoundingClientRect();
+              const scroll = find(".view-scroll");
+              const css = getComputedStyle(scroll);
+              const inset = parseFloat(css.paddingLeft);
+              const available = scroll.clientWidth - inset - parseFloat(css.paddingRight);
+              const page = rect("article.group-settings");
+              const rail = rect(".scope-rail"), sections = rect(".scope-sections");
+              const centered = rect(".view-scroll").left + scroll.clientLeft + inset + (available - page.width) / 2;
+              return available > 1216 && page.width === 1216 && Math.abs(page.left - centered) < 1 &&
+                rail.width === 148 && sections.left - rail.right === 28 &&
+                find('[data-testid="runner-credential-claude"]').checkVisibility()
+                || "Group settings lost their centered width, section rail or open editor";
+            })()`,
+          });
+        }
         if (name === "group-model-desktop" || name === "group-credential-desktop") {
           const credential = name === "group-credential-desktop";
           await captureConsoleVisual(profile, origin, area, `${name}-light.png`, undefined, {
