@@ -174,6 +174,7 @@ const substrateRuntime = substrateActorCleanupConfigFile
   ? await import("./runtime/substrate/review-runtime.ts").then(({ loadSubstrateRuntime }) => loadSubstrateRuntime({
     configFile: substrateActorCleanupConfigFile, db: prisma, store, gitlab: gitlabClient, gitlabBaseUrl: config.gitlabUrl,
     issuer: config.substrateActorJwtIssuer,
+    projectEnvironmentRevision: projectEnvironment.revision,
     hoverProtocol: moduleNativeHoverProtocol,
     ...(goHoverNetwork ? { goHoverNetwork } : {}),
     onCleanupError: runId => deferredLogger.warn({ runId }, "Substrate Actor cleanup remains pending"),
@@ -406,7 +407,7 @@ if (userAuth.enabled) {
 const previewOriginFor = substrateRuntime?.dispatcher?.previewOriginFor;
 const reviewIntake = config.substrateActorJwtIssuer
   ? (await import("./runtime/substrate/review-intake.ts")).createConfiguredSubstrateReviewIntake(
-    prisma, config.substrateActorJwtIssuer, config.browserArtifactRoot, Boolean(userAuth.enabled && previewOriginFor))
+    prisma, config.substrateActorJwtIssuer, config.browserArtifactRoot, Boolean(userAuth.enabled && previewOriginFor), projectEnvironment.read)
   : undefined;
 const app = await createServerApp({
   ...(reviewIntake?.frames && { nativePreviewFrames: (task: Task) =>

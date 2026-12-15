@@ -137,7 +137,11 @@ export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pi
       const body = jsonBody(request.body);
       const key = body && typeof body === "object" && "publicKey" in body ? body.publicKey : undefined;
       if (typeof key !== "string" || !isManagerPublicKey(key)) return reply.code(400).send();
-      const disposition = await receipts.bindManagerKey(runId.data, identity.actor, key);
+      const revision = body && typeof body === "object" && "projectEnvironmentRevision" in body ? body.projectEnvironmentRevision : undefined;
+      if (revision !== undefined && typeof revision !== "string") return reply.code(400).send();
+      const disposition = revision === undefined
+        ? await receipts.bindManagerKey(runId.data, identity.actor, key)
+        : await receipts.bindManagerKey(runId.data, identity.actor, key, revision);
       if (disposition === "accepted" && browserPreview) {
         const nonce = await browserPreview.nonceFor(runId.data, identity.actor).catch(() => undefined);
         if (nonce) reply.header("cache-control", "no-store").header(nativePreviewNonceHeader, nonce);
@@ -259,12 +263,12 @@ function jsonBody(body: unknown): unknown {
 
 /** The signed PUT and both authenticated GETs must see the same in-memory frames. */
 export function createConfiguredSubstrateReviewIntake(db: PrismaClient, issuer: string,
-  browserArtifactRoot: string | undefined, enablePreview: boolean) {
+  browserArtifactRoot: string | undefined, enablePreview: boolean, readEnvironment?: ReadReviewEnvironment) {
   const receipts = new SubstrateReviewReceipts(db, browserArtifactRoot);
   const verify = substrateActorVerifier(issuer);
   const preview = enablePreview ? createNativePlaywrightPreview(receipts.browserPreviewBinding.bind(receipts)) : undefined;
   return {
     frames: preview?.source,
-    register(app: FastifyInstance) { registerSubstrateReviewIntake(app, receipts, verify, preview); },
+    register(app: FastifyInstance) { registerSubstrateReviewIntake(app, receipts, verify, preview, readEnvironment); },
   };
 }

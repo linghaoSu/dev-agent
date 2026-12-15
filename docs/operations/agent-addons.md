@@ -186,6 +186,28 @@ The server collects the evidence window. The read-only Actor receives that input
 and a pinned default branch checkout. Only the server checks the returned evidence,
 records usage and stores proposed rules. Collection with no eligible evidence skips the Actor.
 
+### Project variables for native Codex reviews
+
+Deploy matching verified digests of the Manager and the active Codex review
+client (`codex` or `codex-playwright`) before saving any project variables.
+Use the server's existing GitLab user token encryption key. A review with
+variables rejects an older Manager at key binding or an older Runner at startup.
+Drain affected reviews before a rollback. Remove those project settings before
+returning to images without support.
+
+Only assigned, updated and `/review` Codex MR reviews running on Substrate
+receive the variables. The first staged input pins an opaque version. If the
+setting changes before the signed fetch, the old version cannot be fetched.
+Changing or removing it does not revoke values in processes already running.
+An unconfigured run retains its original environment on resume.
+
+Treat the entire MR, including commands and dependencies, as able to read and
+disclose these values. Use isolated test credentials only. The prompt keeps
+literal references such as `$QA_TOKEN`. The Manager rejects exact echoes of
+values of 12 or more characters in review text or activity. Short, encoded or
+transformed values, shell output sent to a model and captured browser media
+are outside this protection.
+
 ### Native Substrate Claude review image
 
 Select `claude-review` in **Publish Substrate add-on image**. Its version

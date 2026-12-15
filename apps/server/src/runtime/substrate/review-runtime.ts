@@ -240,6 +240,7 @@ export async function loadSubstrateRuntime(input: {
   gitlabBaseUrl: string;
   issuer?: string;
   /** Internal wiring only. Requires the matching, verified deployment pins. */
+  projectEnvironmentRevision?: (projectId: number) => Promise<string | undefined>;
   hoverProtocol?: NativeHoverProtocol;
   goHoverNetwork?: GoHoverNetwork;
   db: PrismaClient;
@@ -286,6 +287,7 @@ export async function loadSubstrateRuntime(input: {
       },
     });
     const dispatcher = review ? new SubstrateReviewDispatcher({
+      projectEnvironmentRevision: input.projectEnvironmentRevision,
       project: review.project, gitlab: input.gitlab, runs, actors, receipts: new SubstrateReviewReceipts(input.db),
       modelProvider: review.model.provider, allowMrFixPlan: review.allowMrFixPlan, allowIssuePlan: review.allowIssuePlan,
       allowRebase: review.rebaseManagerImage !== undefined,

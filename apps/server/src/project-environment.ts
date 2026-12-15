@@ -65,6 +65,12 @@ export function createProjectEnvironment(db: EnvironmentDb, key: Buffer | undefi
       const row = await rowFor(projectId);
       return row ? Object.keys(ciphertextsFromJson(row.ciphertexts)).sort() : [];
     },
+    async revision(projectId: number): Promise<string | undefined> {
+      const row = await rowFor(projectId);
+      if (!row || !Object.keys(ciphertextsFromJson(row.ciphertexts)).length) return;
+      requireEncryptionKey(key);
+      return row.revision;
+    },
     async read(projectId: number): Promise<ProjectEnvironmentValues | undefined> {
       const row = await rowFor(projectId);
       if (!row) return;

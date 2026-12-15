@@ -987,8 +987,11 @@ describePrisma("Substrate review intake receipts", () => {
       headers: { ...headers, "x-dev-agent-manager-signature": signature }, payload: body });
     try {
       expect((await post()).statusCode).toBe(403);
-      expect((await app.inject({ method: "PUT", url: route + "/manager-key", headers,
-        payload: { publicKey: manager.publicKey.export({ format: "jwk" }).x } })).statusCode).toBe(204);
+      const bind = (projectEnvironmentRevision?: string) => app.inject({ method: "PUT", url: route + "/manager-key", headers,
+        payload: { publicKey: manager.publicKey.export({ format: "jwk" }).x, projectEnvironmentRevision } });
+      expect((await bind()).statusCode).toBe(409);
+      expect((await bind(randomUUID())).statusCode).toBe(409);
+      expect((await bind(revision)).statusCode).toBe(204);
       expect((await post(signed("result"))).statusCode).toBe(403);
       expect((await post(signed("task-env", randomUUID()))).statusCode).toBe(403);
       expect((await post(signed(), payload + " ")).statusCode).toBe(403);
