@@ -29,6 +29,7 @@ export interface WorkspaceProviderConfig {
 }
 
 interface GitAuth {
+  boundedFetch?: boolean;
   token: string;
   username: string;
   hardenPreparation?: boolean;
@@ -392,14 +393,16 @@ export class WorkspaceProvider {
   }
 
   /** The server verifies model explanations against the fixed newer view head in a private bare repository. */
-  async prepareVerifiedViewEvidence(project: ProjectRef, headSha: string, signal: AbortSignal, extraShas: readonly string[] = []) {
+  async prepareVerifiedViewEvidence(project: ProjectRef, headSha: string, signal: AbortSignal, extraShas: readonly string[] = [],
+    scratchRoot?: string) {
+    if (scratchRoot && extraShas.length) throw new Error("Large review fetch requires a single commit");
     const origin = repoUrl(this.config.gitlabUrl, project.pathWithNamespace);
     const url = URL.parse(origin);
     const validSha = /^[a-f0-9]{40}$/;
     if (!validSha.test(headSha) || extraShas.some(sha => !validSha.test(sha)) || url?.protocol !== "https:" || url.username || url.password || url.search || url.hash) {
       throw new Error("Native view evidence requires a fixed SHA and HTTPS GitLab project");
     }
-    const workspacePath = await mkdtemp(path.join(tmpdir(), "ci-native-view-evidence-"));
+    const workspacePath = await mkdtemp(path.join(scratchRoot ?? tmpdir(), "ci-native-view-evidence-"));
     const release = () => rm(workspacePath, { recursive: true, force: true });
     const local = { ...this.preparationGitAuth(), isolateConfig: true, hardenPreparation: true };
     const network = { ...this.preparationGitAuth(true), isolateConfig: true, hardenPreparation: true };
@@ -408,7 +411,11 @@ export class WorkspaceProvider {
       await runGit(["init", "--bare", "--template=", "--object-format=sha1"], workspacePath, local);
       const fetchSha = (sha: string) => runGit(["-c", "protocol.allow=never", "-c", "protocol.https.allow=always",
         "-c", "http.followRedirects=false", "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=30",
-        "fetch", "--no-tags", "--recurse-submodules=no", "--", origin, sha], workspacePath, network, {}, signal);
+        ...(scratchRoot ? ["-c", "fetch.unpackLimit=1", "-c", "fetch.writeCommitGraph=false",
+          "-c", "core.packedGitLimit=64m", "-c", "core.packedGitWindowSize=8m", "-c", "pack.threads=1"] : []),
+        "fetch", ...(scratchRoot ? ["--no-auto-maintenance"] : []),
+        "--no-tags", "--recurse-submodules=no", "--", origin, sha], workspacePath,
+      { ...network, boundedFetch: Boolean(scratchRoot) }, {}, signal);
       await fetchSha(headSha);
       signal.throwIfAborted();
       if ((await runGit(["rev-parse", "--verify", "FETCH_HEAD^{commit}"], workspacePath, local)).trim() !== headSha) {
@@ -1398,6 +1405,32 @@ function shouldRetryCommitWithoutVerification(error: unknown): boolean {
     .test(output);
 }
 
+// Only the isolated single-SHA HTTPS fetch uses this path. Limits are KiB
+// under non-POSIX Bash. The descendants inherit the limits and process group.
+async function fetchLimited(args: string[], cwd: string, env: NodeJS.ProcessEnv, signal: AbortSignal) {
+  const budget = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
+  budget.throwIfAborted();
+  return new Promise<string>((resolve, reject) => {
+    const child = spawn("/bin/bash", ["-c",
+      'ulimit -f 1572864 && ulimit -v 1048576 && ulimit -t 60 && exec git "$@"', "bounded-fetch", ...args],
+    { cwd, env, detached: true, stdio: "ignore" });
+    const stop = () => {
+      if (!child.pid) return;
+      try { process.kill(-child.pid, "SIGKILL"); } catch { /* Group already exited. */ }
+    };
+    budget.addEventListener("abort", stop, { once: true });
+    child.once("error", reject);
+    child.once("close", code => {
+      budget.removeEventListener("abort", stop);
+      if (code === 0 && !budget.aborted) resolve("");
+      else {
+        stop();
+        reject(new Error("Bounded Git fetch failed"));
+      }
+    });
+  });
+}
+
 async function runGit(
   args: string[],
   cwd?: string,
@@ -1420,17 +1453,15 @@ async function runGit(
     : process.env;
   try {
     signal?.throwIfAborted();
-    const child = spawn("git", gitArgs, {
-      cwd, signal,
-      stdio: ["ignore", "pipe", "pipe"],
-      env: {
-        ...inheritedEnvironment,
-        ...authEnvironment.env,
-        ...extraEnv,
-        ...(auth?.hardenPreparation ? { GIT_NO_REPLACE_OBJECTS: "1" } : {}),
-        ...(auth?.isolateConfig ? { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } : {}),
-      },
-    });
+    const env = {
+      ...inheritedEnvironment,
+      ...authEnvironment.env,
+      ...extraEnv,
+      ...(auth?.hardenPreparation ? { GIT_NO_REPLACE_OBJECTS: "1" } : {}),
+      ...(auth?.isolateConfig ? { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } : {}),
+    };
+    if (auth?.boundedFetch && cwd && signal) return await fetchLimited(gitArgs, cwd, env, signal);
+    const child = spawn("git", gitArgs, { cwd, signal, stdio: ["ignore", "pipe", "pipe"], env });
     return await new Promise((resolve, reject) => {
       let stdout = "";
       let stderr = "";

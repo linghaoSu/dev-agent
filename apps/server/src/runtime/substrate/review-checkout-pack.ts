@@ -1,6 +1,10 @@
 import { execFile } from "node:child_process";
-import { stat, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { mkdir, realpath, rmdir, stat, statfs, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import type { Writable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import type { ProjectRef, Task } from "@ci-agent/shared";
 import type { WorkspaceProvider } from "../../workspace.ts";
 import { isPinnedSubstrateReview } from "../../runner-route.ts";
@@ -10,7 +14,9 @@ const maxObjects = 100_000;
 const maxBytes = 64 * 1024 * 1024;
 const maxTreeBytes = maxBytes * 4;
 const blockSize = 4096;
-const limits = 'ulimit -v 786432 && ulimit -t 45 && ulimit -f 65536 && exec git "$@"';
+const largePackBytes = 512 * 1024 * 1024;
+const largeTreeBytes = 768 * 1024 * 1024;
+let largeActive = false;
 const projectMatches = (project: ProjectRef, expected: ProjectRef) =>
   project.id === expected.id && project.pathWithNamespace === expected.pathWithNamespace;
 
@@ -57,9 +63,60 @@ export async function withReviewCheckoutPack<T>(
   workspace: Pick<WorkspaceProvider, "prepareVerifiedViewEvidence">,
   signal: AbortSignal, consume: (artifact: { path: string; size: number; binding: ReviewCheckoutBinding }, signal: AbortSignal) => Promise<T>,
 ): Promise<T> {
+  return produceCheckoutPack(task, binding, workspace, signal, consume);
+}
+
+// This server-only entry point is intentionally not wired into deployment
+// configuration or HTTP intake. A service-owned scratch directory serializes use.
+export async function streamLargeReviewCheckoutPack(
+  task: CheckoutTask, binding: ReviewCheckoutBinding,
+  workspace: Pick<WorkspaceProvider, "prepareVerifiedViewEvidence">,
+  signal: AbortSignal, volume: string,
+  isCurrent: (scope: ReviewCheckoutBinding, signal: AbortSignal) => Promise<boolean>,
+  open: (metadata: { size: number; sha256: string }) => Writable,
+) {
   const scope = { ...binding, project: { id: binding.project.id, pathWithNamespace: binding.project.pathWithNamespace } };
   validate(task, scope);
-  return exportPack(scope, workspace, signal, consume);
+  if (largeActive) throw new Error("Large review volume busy");
+  largeActive = true;
+  const lease = join(volume, "active");
+  const budget = AbortSignal.any([signal, AbortSignal.timeout(120_000)]);
+  const recheck = async () => {
+    budget.throwIfAborted();
+    if (!await isCurrent(scope, budget)) throw new Error("Large review authorization expired");
+    budget.throwIfAborted();
+  };
+  try {
+    await recheck();
+    const root = await stat(volume);
+    if (await realpath(volume) !== volume || !root.isDirectory()
+      || root.uid !== process.getuid?.() || (root.mode & 0o077) !== 0) {
+      throw new Error("Large review requires private scratch");
+    }
+    const space = async (reserveGiB: number) => {
+      const fs = await statfs(volume);
+      if (fs.bavail * fs.bsize < reserveGiB * 1024 ** 3) throw new Error("Insufficient review scratch space");
+    };
+    await space(4);
+    // Atomic across server processes. Never reuse or delete a stale lease.
+    await mkdir(lease, { mode: 0o700 });
+    try {
+      await produceCheckoutPack(task, scope, workspace, budget, async ({ path, size }, transfer) => {
+        const hash = createHash("sha256");
+        for await (const chunk of createReadStream(path, { signal: transfer })) hash.update(chunk);
+        const sha256 = hash.digest("hex");
+        await space(1);
+        await recheck();
+        transfer.throwIfAborted();
+        const output = open({ size, sha256 });
+        await pipeline(createReadStream(path, { signal: transfer }), output, { signal: transfer });
+      }, lease);
+    } finally {
+      await rmdir(lease);
+    }
+  } finally {
+    largeActive = false;
+  }
 }
 
 // Admission is a separate Session lease. Never relax the running-review entry point.
@@ -71,26 +128,37 @@ export async function withSessionCheckoutPack(
   const scope = { project: { id: lease.projectId, pathWithNamespace: lease.projectPath },
     taskId: lease.taskId, runId: lease.taskId, sourceProjectId: lease.projectId, targetProjectId: lease.projectId,
     headSha: lease.headSha, baseSha: lease.baseSha, mergeRequestIid: lease.mergeRequestIid };
-  validate(task, scope, "COMPLETED");
-  return exportPack(scope, workspace, signal, consume);
+  return produceCheckoutPack(task, scope, workspace, signal, consume, undefined, "COMPLETED");
 }
 
-async function exportPack<T>(
-  scope: ReviewCheckoutBinding, workspace: Pick<WorkspaceProvider, "prepareVerifiedViewEvidence">, signal: AbortSignal,
-  consume: (artifact: { path: string; size: number; binding: ReviewCheckoutBinding }, signal: AbortSignal) => Promise<T>,
-) {
+async function produceCheckoutPack<T>(
+  task: CheckoutTask, binding: ReviewCheckoutBinding,
+  workspace: Pick<WorkspaceProvider, "prepareVerifiedViewEvidence">,
+  signal: AbortSignal, consume: (artifact: { path: string; size: number; binding: ReviewCheckoutBinding }, signal: AbortSignal) => Promise<T>,
+  scratchRoot?: string, status: "RUNNING" | "COMPLETED" = "RUNNING",
+): Promise<T> {
+  const packLimit = scratchRoot ? largePackBytes : maxBytes;
+  const treeLimit = scratchRoot ? largeTreeBytes : maxTreeBytes;
+  const limits = `ulimit -v 786432 && ulimit -t 45 && ulimit -f ${packLimit / 1024} && exec git "$@"`;
+  const scope = { ...binding, project: { id: binding.project.id, pathWithNamespace: binding.project.pathWithNamespace } };
+  validate(task, scope, status);
   const { headSha, baseSha } = scope;
   const budget = AbortSignal.any([signal, AbortSignal.timeout(120_000)]);
   budget.throwIfAborted();
-  const source = await workspace.prepareVerifiedViewEvidence(scope.project, headSha, budget);
+  const source = scratchRoot
+    ? await workspace.prepareVerifiedViewEvidence(scope.project, headSha, budget, [], scratchRoot)
+    : await workspace.prepareVerifiedViewEvidence(scope.project, headSha, budget);
   try {
     const cwd = source.workspacePath;
+    if (scratchRoot && dirname(await realpath(cwd)) !== scratchRoot) throw new Error("Checkout source escaped its volume");
     const git = async (args: string[], stdin?: string, pack = false) => {
       budget.throwIfAborted();
       return new Promise<string>((resolve, reject) => {
         const failed = () => reject(new Error("Native review checkout pack failed"));
         const child = execFile("/bin/bash", ["-c", limits + (pack ? " >review.pack" : ""), "git-limited",
-          "-c", "protocol.allow=never", "-c", "core.hooksPath=/dev/null", "-c", "pack.threads=1", ...args],
+          "-c", "protocol.allow=never", "-c", "core.hooksPath=/dev/null", "-c", "pack.threads=1",
+          ...(scratchRoot ? ["-c", "core.packedGitLimit=64m", "-c", "core.packedGitWindowSize=8m",
+            "-c", "pack.windowMemory=32m", "-c", "pack.deltaCacheSize=8m"] : []), ...args],
         { cwd, signal: budget, timeout: 60_000, maxBuffer: maxObjects * 41, env: {
           PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: cwd, GIT_CONFIG_NOSYSTEM: "1",
           GIT_CONFIG_GLOBAL: "/dev/null", GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1",
@@ -113,7 +181,7 @@ async function exportPack<T>(
     const sizes = (await git(["cat-file", "--batch-check=%(objectsize)"], list)).split("\n").map(Number);
     if (sizes.length !== objects.length || !sizes.every(Number.isSafeInteger)
       || sizes.some(n => n < 0 || n > maxBytes)
-      || sizes.reduce((sum, n) => sum + n, 0) > maxTreeBytes) throw new Error("Native review checkout exceeds inflated size");
+      || sizes.reduce((sum, n) => sum + n, 0) > treeLimit) throw new Error("Native review checkout exceeds inflated size");
     // A single Git object can be checked out at thousands of paths. Count each
     // path (including repeated subtrees) before packing, without reading names.
     const tree = await git(["ls-tree", "-rt", "--format=%(objectmode) %(objectsize)", headSha]);
@@ -123,14 +191,14 @@ async function exportPack<T>(
       const [mode, raw] = line.split(" ");
       const n = mode === "040000" || mode === "160000" ? 0 : Number(raw);
       expanded += Math.max(1, Math.ceil(n / blockSize)) * blockSize;
-      if (!Number.isSafeInteger(n) || n < 0 || ++entries > maxObjects || expanded > maxTreeBytes) {
+      if (!Number.isSafeInteger(n) || n < 0 || ++entries > maxObjects || expanded > treeLimit) {
         throw new Error("Native review checkout exceeds expanded tree limit");
       }
     }
     await git(["pack-objects", "--stdout", "--no-reuse-delta", "--no-reuse-object"], list, true);
     const path = join(cwd, "review.pack");
     const { size } = await stat(path);
-    if (!size || size > maxBytes) throw new Error("Native review checkout exceeds pack size");
+    if (!size || size > packLimit) throw new Error("Native review checkout exceeds pack size");
     budget.throwIfAborted();
     return await consume({ path, size, binding: scope }, budget);
   } finally {
