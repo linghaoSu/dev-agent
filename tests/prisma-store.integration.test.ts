@@ -2515,17 +2515,27 @@ describePrisma("private review view questions", () => {
         kind: "steer", sequence: 1, text: direction }]);
       expect(await native.stage(used, result, 1)).toBe(false);
       expect(await native.confirmDirection(used, 2, ticket)).toBe(false);
+      expect(await native.consumeDirection(used, 1, ticket)).toBeUndefined();
       expect(await native.confirmDirection(used, 1, ticket)).toBe(true);
       expect(await native.confirmDirection(used, 1, ticket)).toBe(false);
+      expect(await native.stage(used, result, 1)).toBe(false);
+      expect(await native.consumeDirection(used, 1, randomUUID())).toBeUndefined();
+      expect(await native.consumeDirection(used, 2, ticket)).toBeUndefined();
+      const model = () => native.consumeDirection(used, 1, ticket);
+      expect((await Promise.all([model(), model()])).filter(Boolean)).toEqual([[direction]]);
       expect(await send()).toBe(false);
+      const expected = [direction];
       for (let sequence = 2; sequence <= 4; sequence++) {
-        expect(await native.enqueueDirection(used, scope, randomUUID(), direction)).toBe(true);
+        expected.push("clarification " + sequence);
+        expect(await native.enqueueDirection(used, scope, randomUUID(), expected[sequence - 1]!)).toBe(true);
         const next = (await native.directionTicket(used, sequence))!;
         expect(await native.takeDirection(used, sequence, ticket)).toBeUndefined();
         expect(await native.takeDirection(used, sequence, next)).toMatchObject({ sequence });
         expect(await native.directionTicket(used, sequence)).toBeUndefined();
         expect(await native.confirmDirection(used, sequence, ticket)).toBe(false);
         expect(await native.confirmDirection(used, sequence, next)).toBe(true);
+        expect(await native.consumeDirection(used, sequence, next)).toEqual(expected);
+        expect(await native.consumeDirection(used, sequence, next)).toBeUndefined();
       }
       expect(await native.enqueueDirection(used, scope, randomUUID(), direction)).toBe(false);
       expect(await native.stage(used, result)).toBe(false);

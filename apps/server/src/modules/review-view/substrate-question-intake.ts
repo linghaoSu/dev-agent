@@ -21,6 +21,7 @@ const sequence = z.number().int().min(1).max(4);
 const direction = z.discriminatedUnion("op", [
   z.object({ op: z.literal("poll"), inputSha256, sequence }).strict(),
   z.object({ op: z.literal("take"), inputSha256, sequence, ticket: z.string().uuid() }).strict(),
+  z.object({ op: z.literal("model"), inputSha256, sequence, ticket: z.string().uuid() }).strict(),
   z.object({ op: z.literal("confirm"), inputSha256, sequence, ticket: z.string().uuid() }).strict(),
 ]);
 const result = z.discriminatedUnion("status", [
@@ -30,10 +31,11 @@ const result = z.discriminatedUnion("status", [
 
 type Dependencies = {
   issuer: string;
-  directions?: Pick<ReturnType<typeof postgresSubstrateQuestions>, "directionTicket" | "takeDirection" | "confirmDirection">;
+  directions?: Pick<ReturnType<typeof postgresSubstrateQuestions>, "directionTicket" | "takeDirection" | "confirmDirection" | "consumeDirection">;
   turns?: ReturnType<typeof createLiveAnswerBridge>;
   store: Pick<ReturnType<typeof postgresSubstrateQuestions>, "read" | "bind" | "consume" | "stage">;
-  access: ReturnType<typeof createSubstrateQuestionAccess>;
+  access: Pick<ReturnType<typeof createSubstrateQuestionAccess>, "prompt" | "responses"> &
+    Partial<Pick<ReturnType<typeof createSubstrateQuestionAccess>, "directedResponses">>;
 };
 
 function decode(raw: Buffer): unknown {
@@ -105,6 +107,10 @@ export function registerPrivateQuestionIntake(app: FastifyInstance, { issuer, st
       const response = await access.responses(binding, context.body, current, () => "kind" in binding
         ? turns!.consume(binding) : store.consume(binding), signal,
         reason => app.log.warn({ reason }, "Private evidence response unavailable"));
+      return forward(reply, response, signal);
+    });
+
+    async function forward(reply: FastifyReply, response: Awaited<ReturnType<typeof access.responses>>, signal: AbortSignal) {
       if (!response) return reply.code(403).send();
       reply.hijack();
       reply.raw.writeHead(200, { "Content-Type": response.contentType, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
@@ -113,7 +119,7 @@ export function registerPrivateQuestionIntake(app: FastifyInstance, { issuer, st
       } catch {
         reply.raw.destroy();
       }
-    });
+    }
 
     if (directions) route.post(prefix + "/:runId/direction", { bodyLimit: 1024, logLevel: "silent" }, async (request, reply) => {
       reply.header("cache-control", "no-store");
@@ -131,6 +137,12 @@ export function registerPrivateQuestionIntake(app: FastifyInstance, { issuer, st
         if (!ticket) return reply.code(204).send();
         if (!await current()) return reply.code(403).send();
         return reply.send({ ticket });
+      }
+      if (action.op === "model") {
+        const response = await access.directedResponses?.(binding, current,
+          () => directions.consumeDirection(binding, action.sequence, action.ticket), signal,
+          reason => app.log.warn({ reason }, "Private evidence response unavailable"));
+        return forward(reply, response, signal);
       }
       const input = await access.prompt(binding, current, signal);
       if (!input || input.inputSha256 !== action.inputSha256 || !await current()) return reply.code(403).send();
