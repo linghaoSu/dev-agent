@@ -85,7 +85,7 @@ export async function exerciseIssuePreview(store: PrismaTaskStore, taskId: strin
       "-v", f + ":" + finalize, "-v", mount("relay.mjs"), "-e", "NODE_OPTIONS=--import=/tmp/relay.mjs", "-e", "FIXTURE_MR=" + (mr ? "1" : "0"), manager],
     { stdio: ["pipe", "pipe", "inherit"] });
     processManager.stdin.on("error", () => {});
-    let armed = false, viewed = false, cancelled = false, sealed = false, received = false;
+    let prepared = false, armed = false, viewed = false, cancelled = false, sealed = false, received = false;
     const watchdog = setTimeout(() => processManager.kill(), 49_000);
     try {
       for await (const line of createInterface({ input: processManager.stdout })) {
@@ -106,7 +106,17 @@ export async function exerciseIssuePreview(store: PrismaTaskStore, taskId: strin
           if (!mr) expect(sealed).toBe(true);
           expect(result.statusCode).toBe(204);
           if (path.endsWith("/browser-recording")) received = true;
+        } else if (mr && path.endsWith("/activity")) {
+          expect(prepared).toBe(false);
+          expect(method).toBe("POST");
+          expect(JSON.parse(payload!.toString())).toEqual({ targetSha: mr.head, reviewStore: { state: "exit", exitCode: 0 } });
+          expect(result.statusCode).toBe(204);
+          expect((await get(detail)).json().logs).toContainEqual(expect.objectContaining({
+            stream: "system", message: "系统预处理 · 浏览器评审依赖：离线安装成功（退出码 0）",
+          }));
+          prepared = true;
         } else if (mr && path.endsWith("/result")) {
+          expect(prepared).toBe(true);
           expect(JSON.parse(payload!.toString())).toMatchObject({
             targetSha: mr.head, status: "completed", review: { changeSummary: "offline-installed" },
           });
