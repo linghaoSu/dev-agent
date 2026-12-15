@@ -285,7 +285,15 @@ export class GitLabContextProvider implements GitLabContextProviderLike {
     let omittedItemCount = 0;
 
     const priorityNoteIds = new Set((input.priorityNoteIds ?? []).map(String));
-    for (const candidate of [...candidates].sort(priorityMergeRequestCandidateComparator(priorityNoteIds))) {
+    const ordered = [...candidates].sort(priorityMergeRequestCandidateComparator(priorityNoteIds));
+    const roots = new Map<string, string>();
+    if (input.selector === "mr-review") {
+      for (const discussion of discussions) {
+        const root = discussion.notes?.[0];
+        if (root) roots.set(String(discussion.id), String(root.id));
+      }
+    }
+    for (const candidate of orderWithDiscussionRoots(ordered, roots, priorityNoteIds)) {
       const priority = priorityNoteIds.has(String(candidate.note.id));
       if (!priority && selected.length >= input.maxItems) {
         omittedItemCount += 1;
@@ -302,6 +310,10 @@ export class GitLabContextProvider implements GitLabContextProviderLike {
     }
 
     const renderedDiscussions = renderMergeRequestDiscussions(selected.sort(compareMergeRequestCandidatesChronological), input);
+    for (const group of renderedDiscussions) {
+      const root = roots.get(String(group.id));
+      if (root && !group.notes.some(note => String(note.id) === root)) group.rootOmitted = true;
+    }
     const latestIncluded = newestMergeRequestNote(selected.map((candidate) => candidate.note));
     const latestIncludedDiscussion = newestMergeRequestCandidate(selected)?.discussionId;
     const latestQueriedDiscussion = newestMergeRequestCandidate(candidates)?.discussionId;
@@ -500,6 +512,25 @@ function compareMergeRequestCandidatesChronological(
   right: MergeRequestContextCandidate,
 ): number {
   return compareNotesChronological(left.note, right.note);
+}
+
+// A recent human decision needs its original finding. Only promote a root from
+// the same GitLab thread that already passed relevance and ignored-user checks.
+function orderWithDiscussionRoots(
+  ordered: MergeRequestContextCandidate[],
+  roots: Map<string, string>,
+  priority: Set<string>,
+): Iterable<MergeRequestContextCandidate> {
+  if (!roots.size) return ordered;
+  const byId = new Map(ordered.map(candidate => [String(candidate.note.id), candidate]));
+  const result = new Set(ordered.filter(candidate => priority.has(String(candidate.note.id))));
+  for (const candidate of ordered) {
+    result.add(candidate);
+    const rootId = roots.get(String(candidate.discussionId));
+    const root = rootId && byId.get(rootId);
+    if (root && root.discussionId === candidate.discussionId) result.add(root);
+  }
+  return result;
 }
 
 function priorityMergeRequestCandidateComparator(
