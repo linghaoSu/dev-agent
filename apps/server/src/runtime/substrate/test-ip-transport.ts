@@ -3,6 +3,7 @@ import http from "node:http";
 import https from "node:https";
 import { isIPv4 } from "node:net";
 import { z } from "zod";
+import { validTestCidr } from "../../project-test-ip.ts";
 import { parseTestEgressOrigins } from "../../project-test-egress.ts";
 
 const methods = ["GET", "HEAD", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"] as const;
@@ -55,7 +56,10 @@ export async function sendTestIpRequest(input: Resolved, signal: AbortSignal) {
     // cookie jar, redirect following or retry of a failed mutation.
     const options: https.RequestOptions = {
       hostname: url.hostname, family: 4, port: Number(url.port || (client === https ? 443 : 80)),
-      method, path, signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]), agent: false, rejectUnauthorized: true, maxHeaderSize: 16384,
+      method, path, signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]), agent: false, maxHeaderSize: 16384,
+      // The fixed policy entry has already passed the project, address and port checks.
+      // Only a literal RFC 1918 /32 may use a test certificate on this single connection.
+      rejectUnauthorized: client !== https || !validTestCidr(url.hostname + "/32"),
       headers: { ...headers, "accept-encoding": "identity", "content-length": body.length },
     };
     const req = client.request(options, resolve);

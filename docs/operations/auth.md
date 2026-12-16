@@ -36,7 +36,9 @@ Provide up to eight HTTP or HTTPS origins with DNS names and optional explicit p
 
 ### IPv4 test services
 
-The **server** makes the outbound connection. An authorized administrator of the primary project can save an exact public or private IPv4 origin without deploying a network list. Use a single HTTP or HTTPS port per entry, including the protocol default. Wildcards, all ports and raw network prefixes are not accepted for IP addresses. Project authorization still defaults to empty. TLS requires a valid chain and an IP certificate.
+The **server** makes the outbound connection. An authorized administrator of the primary project can save an exact public or private IPv4 origin without deploying a network list. Use a single HTTP or HTTPS port per entry, including the protocol default. Wildcards, all ports and raw network prefixes are not accepted for IP addresses. Project authorization still defaults to empty.
+
+For an approved HTTPS origin with a literal RFC 1918 address (10/8, 172.16/12 or 192.168/16), the server encrypts the request but skips peer certificate validation on that one connection. Self-signed, expired and mismatched certificates are accepted. This applies to existing entries too. Review them before upgrading and use only isolated test networks and disposable credentials, because an intermediary could impersonate the target. Use a DNS name with a valid certificate when peer identity is required. HTTPS to public addresses and DNS names still verifies certificates.
 
 The optional private runtime field `review.testEgressCidrs` remains an additional restriction for existing installations. An explicit empty list disables literal targets. An explicit list allows only entries in those ranges (up to 32 canonical RFC 1918 prefixes, including /32). Removing a restriction requires an operator decision and server restart. On downgrade to a release requiring a ceiling, addresses outside the configured ranges stop working. Review stored entries before changing a ceiling.
 
