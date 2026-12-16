@@ -14,7 +14,7 @@ const responseHeaders = new Set(["content-type", "content-language", "etag", "ac
 const requestBytes = 512 * 1024;
 const testRequest = z.object({
   policyDigest: z.string().regex(/^[a-f0-9]{64}$/), index: z.number().int().min(0).max(7),
-  path: z.string().max(8192).regex(/^\/(?!\/)[!-~]*$/).refine(value => !/[\\#]/.test(value)),
+  path: z.string().max(4096).regex(/^\/(?!\/)[!-~]*$/).refine(value => !/[\\#]/.test(value)),
   method: z.enum(methods), nonce: z.string().uuid(),
   headers: z.record(z.string().refine(key => requestHeaders.has(key)), z.string().max(8192).regex(/^[ -~]*$/)),
   body: z.string().max(4 * Math.ceil(requestBytes / 3)),
@@ -35,9 +35,9 @@ export function resolveTestIpRequest(payload: unknown, policy: TestIpPolicy) {
   const origin = origins[index];
   if (!origin || origin.endsWith(":*")) return;
   const url = new URL(origin);
-  if (!isIPv4(url.hostname) || path.trim() !== path || JSON.stringify(headers).length > 16384 ||
+  if (!isIPv4(url.hostname) || new URL(path, url).href !== origin + path || JSON.stringify(headers).length > 16384 ||
       (headers.origin !== undefined && headers.origin !== "http://127.0.0.1:4173") ||
-      (headers.authorization !== undefined && !/^(Basic|Bearer) [!-~]+$/i.test(headers.authorization))) return;
+      (headers.authorization !== undefined && !/^(Basic|Bearer) [a-zA-Z0-9._~+\/-]+=*$/i.test(headers.authorization))) return;
   const body = Buffer.from(parsed.data.body, "base64");
   if (body.length > requestBytes || body.toString("base64") !== parsed.data.body ||
       (["GET", "HEAD", "OPTIONS"].includes(method) && body.length)) return;
@@ -65,7 +65,7 @@ export async function sendTestIpRequest(input: Resolved, signal: AbortSignal) {
   });
   try {
     const status = response.statusCode ?? 0;
-    if (status < 200 || status > 599 || (status >= 300 && status < 400 && status !== 304) ||
+    if (status < 200 || status > 599 || (status >= 300 && status < 400) ||
         response.headers.location !== undefined || (response.headers["content-encoding"] ?? "identity") !== "identity") {
       throw new Error("Invalid test response");
     }
