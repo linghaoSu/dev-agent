@@ -144,6 +144,7 @@ window.fetch = (input, options) => {
   }
   if (url.pathname === "/api/projects/123/review-view/usage")
     return Promise.resolve(Response.json({ view: { taskCount: 0 } }));
+  if (url.pathname === "/api/projects/123/test-egress-origins") return Promise.resolve(Response.json({ origins: [], canWrite: true }));
   if (url.pathname === "/api/projects/123/review-visual-verification") {
     const rules = { all: false, promptKeywords: ["visual"], mrKeywords: ["layout"], mrLabels: ["ui"], issueLabels: ["ui-check"] };
     const patch = options?.method === "PUT" ? JSON.parse(options.body) : { mode: null };
