@@ -72,6 +72,12 @@ and both MR refs before export and again before writing bytes. The existing
 review route still requires a running task. Registration requires an explicit
 deployment admission. No repository URL or credential is passed in this GET.
 
+### IPv4 review API handoff
+
+For an authorized browser MR only, a trusted Manager command may pass `--review-test-apis` and the sorted JSON array of canonical project destinations. Each IPv4 entry at zero-based position `i` listens on `127.0.0.1:18440+i` for this run. The dev server may point its local proxy there; the Manager adds that mapping to the Runner prompt. The port selects a fixed policy slot. These are ordinary HTTP API endpoints and cannot proxy arbitrary URLs, WebSockets or CONNECT tunnels.
+
+The Manager signs a single POST per request with the `test-request` proof domain, complete policy digest, slot, new nonce and bounded request data. The receiving service must revalidate the live task, current policy and permitted IP and port. It alone contacts the approved origin. No Actor may receive wildcard network access as a substitute for an IP rule. Closing the Manager or cancelling its run drops the listeners and in-flight requests.
+
 For an authorized exact IPv4 API origin, the Playwright owner keeps the original
 URL in Chromium and sends only the path and query to the Manager on loopback
 port 18440 plus the zero-based position in the entire immutable origin list.
