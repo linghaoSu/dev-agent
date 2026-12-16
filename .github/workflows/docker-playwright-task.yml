@@ -15,6 +15,8 @@ on:
       - 'tests/substrate-project-environment.mjs'
       - 'docker/substrate-review-manager.Dockerfile'
       - 'docker/substrate-review/manager.mjs'
+      - 'docker/substrate-review/manager-test-api.mjs'
+      - 'apps/server/src/runtime/substrate/test-ip-*.ts'
       - 'docker/substrate-review/actor-io.mjs'
       - 'docker/substrate-review/manager-result.mjs'
       - 'docker/substrate-review/manager-browser-seal.mjs'
@@ -231,6 +233,7 @@ jobs:
           grep -F 'Verified Manager interruption marker and production Playwright owner shutdown' "$RUNNER_TEMP/issue-preview.log"
           grep -F 'Verified live Chromium JPEG via Manager signature' "$RUNNER_TEMP/issue-preview.log"
           grep -F 'Verified live MR Chromium JPEG and access revocation with offline Runner and WebM playback' "$RUNNER_TEMP/issue-preview.log"
+          grep -F 'Verified signed Manager IP relay for Chromium, local dev proxy and expired review lease' "$RUNNER_TEMP/issue-preview.log"
           grep -F 'Verified offline Rsbuild and Vitest with rendered PNG and WebM' "$RUNNER_TEMP/issue-preview.log"
       - name: Verify the native OAuth tunnel for an approved isolated Issue
         run: pnpm exec tsx fixtures/docker-issue-plan/verify.mts --playwright --native-oauth-connect --cancel-playwright

@@ -1,3 +1,4 @@
+import type { TestApiFixture } from "./test-api.ts";
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -26,7 +27,7 @@ type Uplink = { id: number; method: "GET" | "PUT" | "POST"; path: string; body?:
 
 // Renderer, Runner and Manager share loopback only. Keep Runner control
 // and result volumes off the Chromium sidecar.
-export async function offlineMrRunner(rsbuild = false) {
+export async function offlineMrRunner(rsbuild = false, ip = false) {
   const name = "offline-mr-" + randomUUID();
   const command = name + "-command:/run/ci-agent-browser-command";
   const control = name + "-control:/run/ci-agent-control";
@@ -40,6 +41,7 @@ export async function offlineMrRunner(rsbuild = false) {
   const mounts = ["-v", cache, "-v", workspace,
     "-v", process.cwd() + "/tests/substrate-playwright-offline.mjs:/tmp/substrate-playwright-offline.mjs:ro",
     "-v", process.cwd() + "/tests/helpers/issue-preview/mr-runner.mjs:/tmp/mr-runner.mjs:ro"];
+  if (ip) mounts.push("-v", process.cwd() + "/tests/helpers/issue-preview/test-api.mjs:/tmp/test-api.mjs:ro");
   const runnerImage = "dev-agent-codex:browser-contract";
   // Reuse only the package store and checkout. No registry, HOME or
   // node_modules survive the disposable seed container.
@@ -59,7 +61,7 @@ export async function offlineMrRunner(rsbuild = false) {
 }
 
 export async function exerciseIssuePreview(store: PrismaTaskStore, taskId: string, receiver: FastifyInstance,
-  authorization: string, preview: NativePlaywrightPreview, browserRoot: string, mr?: Awaited<ReturnType<typeof offlineMrRunner>>) {
+  authorization: string, preview: NativePlaywrightPreview, browserRoot: string, mr?: Awaited<ReturnType<typeof offlineMrRunner>>, api?: TestApiFixture) {
   const config = loadConfig({ PUBLIC_BASE_URL: origin, BROWSER_ARTIFACT_ROOT: browserRoot, GITLAB_OAUTH_CLIENT_ID: "preview-client",
     GITLAB_OAUTH_CLIENT_SECRET: "synthetic", GITLAB_USER_TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString("base64") });
   const userAuth = new GitLabUserAuth(config, store);
@@ -83,11 +85,12 @@ export async function exerciseIssuePreview(store: PrismaTaskStore, taskId: strin
     await docker("run", "--name", owner, "-d", ...(mr?.network ?? isolated), "--user", "1000:1000",
       "-v", a + ":" + artifacts, "-v", f + ":" + finalize + ":ro", "-v", mount("sidecar.mjs"),
       ...(mr ? ["-v", mr.command, "-e", "FIXTURE_MR=1"] : ["--tmpfs", "/run/ci-agent-browser-command:uid=1000,gid=1000,mode=0700"]),
-      "--entrypoint", "node", chromium, "/tmp/sidecar.mjs");
+      "--entrypoint", "node", chromium, "/tmp/sidecar.mjs", ...(api?.origins ?? []));
     await docker("exec", owner, "node", "-e",
       "const poll = setInterval(() => { if(require('node:fs').existsSync('/tmp/preview-ready')) clearInterval(poll); }, 50)");
     const processManager = spawn("docker", ["run", "--name", producer, "-i", ...(mr?.managerArgs ?? isolated), "-v", a + ":" + artifacts + ":ro",
-      "-v", f + ":" + finalize, "-v", mount("relay.mjs"), "-e", "NODE_OPTIONS=--import=/tmp/relay.mjs", "-e", "FIXTURE_MR=" + (mr ? "1" : "0"), manager],
+      "-v", f + ":" + finalize, "-v", mount("relay.mjs"), "-e", "NODE_OPTIONS=--import=/tmp/relay.mjs", "-e", "FIXTURE_MR=" + (mr ? "1" : "0"), manager,
+      ...(api ? ["--review-test-apis", JSON.stringify(api.origins)] : [])],
     { stdio: ["pipe", "pipe", "inherit"] });
     processManager.stdin.on("error", () => {});
     let prepared = false, armed = false, viewed = false, cancelled = false, sealed = false, received = false;
@@ -98,10 +101,16 @@ export async function exerciseIssuePreview(store: PrismaTaskStore, taskId: strin
         const { id, method, path, body, signature, contentType } = message;
         expect(path === "/internal/substrate/run/input" || path.startsWith("/internal/substrate/runs/" + taskId + "/")).toBe(true);
         const payload = body ? Buffer.from(body, "base64") : undefined;
+        const relay = api && path.endsWith("/test-request");
+        const revoked = relay && JSON.parse(payload!.toString()).path === "/revoked";
+        if (revoked) await api!.lease(false);
         const result = await receiver.inject({ method, url: path, payload, headers: { authorization,
           ...(contentType && { "content-type": contentType }), ...(signature && { "x-dev-agent-manager-signature": signature }) } });
         const live = path.endsWith("/browser-preview");
-        if (live && cancelled) expect(result.statusCode).toBe(404);
+        if (relay) {
+          if (revoked) await api!.lease(true);
+          expect(result.statusCode).toBe(revoked ? 403 : 200);
+        } else if (live && cancelled) expect(result.statusCode).toBe(404);
         else if (live && viewed) expect([204, 429]).toContain(result.statusCode);
         else if (path.endsWith("/browser-seal")) {
           expect(result.statusCode).toBe(cancelled ? 202 : 204);
@@ -122,6 +131,7 @@ export async function exerciseIssuePreview(store: PrismaTaskStore, taskId: strin
           prepared = true;
         } else if (mr && path.endsWith("/result")) {
           expect(prepared).toBe(true);
+          api?.check();
           expect(JSON.parse(payload!.toString())).toMatchObject({
             targetSha: mr.head, status: "completed", review: { changeSummary: "offline-installed" },
           });
@@ -163,7 +173,8 @@ export async function exerciseIssuePreview(store: PrismaTaskStore, taskId: strin
           access.mockResolvedValue(true);
           if (mr) {
             await promisify(execFile)("docker", ["exec", mr.name, "bash", "-ec",
-              "until test -f /tmp/mr-rendered; do sleep .1; done; touch /tmp/mr-viewed"], { timeout: mr.rsbuild ? 45_000 : 15_000 });
+              // The API page can still be waiting for a signed POST in this same loop.
+              api ? "touch /tmp/mr-viewed" : "until test -f /tmp/mr-rendered; do sleep .1; done; touch /tmp/mr-viewed"], { timeout: mr.rsbuild ? 45_000 : 15_000 });
           }
           viewed = true;
         }
