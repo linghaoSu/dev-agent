@@ -17,27 +17,48 @@ function embeddedAddress(host: string): string | undefined {
   return match[1];
 }
 
+function covers(pattern: string, host: string): boolean {
+  return pattern === host || (pattern.startsWith("*.") && host.includes(".") &&
+    host.slice(host.indexOf(".") + 1) === pattern.slice(2));
+}
+
+function port(url: URL): string {
+  return url.port || (url.protocol === "https:" ? "443" : "80");
+}
+
 export function parseTestEgressOrigins(input: unknown, reservedHosts: readonly string[] = []): string[] | undefined {
   if (!Array.isArray(input) || input.length > 8) return undefined;
-  const result = new Set<string>();
+  const result = new Map<string, { hostname: string; port: string }>();
   const blocked = [...reserved, ...reservedHosts.map((host) => host.toLowerCase().replace(/\.$/, ""))];
   for (const value of input) {
     if (typeof value !== "string" || value.length > 268 || value.trim() !== value) return undefined;
-    const match = /^https:\/\/([a-z0-9.-]+)(?::[1-9][0-9]{0,4})?\/?$/i.exec(value);
+    const raw = value.startsWith("*.") ? "https://" + value : value;
+    const match = /^https?:\/\/(\*\.)?([a-z0-9.-]+)(?::(\*|[1-9][0-9]{0,4}))?\/?$/i.exec(raw);
     if (!match) return undefined;
-    const host = match[1].toLowerCase();
+    const host = match[2].toLowerCase();
+    const pattern = (match[1] ?? "") + host;
     const labels = host.split(".");
-    if (host.length > 253 || labels.length < 2 || isIP(host) ||
+    if (pattern.length > 253 || labels.length < 2 || isIP(host) ||
         labels.some((label) => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label) ||
           ["metadata", "kubernetes", "localhost"].includes(label))) return undefined;
     const address = embeddedAddress(host);
-    if (address === "" || blocked.some((name) => host === name || host.endsWith("." + name) ||
-        (address && (address === name || address === embeddedAddress(name))))) return undefined;
-    const url = URL.parse(value);
-    if (!url || url.hostname !== host) return undefined;
-    result.add(url.origin);
+    if (address === "" || (match[1] && address) ||
+        blocked.some((name) => covers(pattern, name) || covers(name, host) || host.endsWith("." + name) ||
+          (address && (address === name || address === embeddedAddress(name))))) return undefined;
+    const all = match[3] === "*";
+    const url = URL.parse(all ? raw.replace(/:\*\/?$/, "") : raw);
+    if (!url || url.hostname !== pattern) return undefined;
+    const origin = all ? url.origin + ":*" : url.origin;
+    const destinationPort = all ? "*" : port(url);
+    if (result.has(origin)) continue;
+    // An ambiguous transport at one destination port cannot be installed.
+    for (const other of result.values()) {
+      if (!covers(pattern, other.hostname) && !covers(other.hostname, pattern)) continue;
+      if (all || other.port === "*" || destinationPort === other.port) return undefined;
+    }
+    result.set(origin, { hostname: pattern, port: destinationPort });
   }
-  return [...result];
+  return [...result.keys()];
 }
 
 export async function readProjectTestEgress(
