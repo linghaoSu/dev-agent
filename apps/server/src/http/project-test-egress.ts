@@ -12,6 +12,7 @@ interface Dependencies {
   isSystemManager(request: FastifyRequest): boolean;
   reservedHosts?: readonly string[];
   cidrs?: readonly string[];
+  ipProjectId?: number;
 }
 const path = "/api/projects/:projectId/test-egress-origins";
 const unavailable = (reply: FastifyReply) => reply.code(503).send({ error: "Project test egress unavailable" });
@@ -47,7 +48,7 @@ export function registerProjectTestEgressRoutes(fastify: FastifyInstance, deps: 
 
     const body = request.body as Record<string, unknown> | null;
     if (!body || typeof body !== "object" || Object.keys(body).length !== 2) return invalid(reply);
-    const origins = parseTestEgressOrigins(body.origins, reserved, deps.cidrs);
+    const origins = parseTestEgressOrigins(body.origins, reserved, projectId === deps.ipProjectId ? deps.cidrs : []);
     // Compare against the stored list verbatim so newly reserved destinations can still be removed.
     const expected = body.expectedOrigins;
     if (!origins || !Array.isArray(expected) || expected.length > 8 ||

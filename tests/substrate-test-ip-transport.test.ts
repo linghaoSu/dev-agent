@@ -69,3 +69,28 @@ it("uses one numeric TLS socket without redirects, retries, cookies or proxy hea
     expect(plain).not.toHaveBeenCalled();
   } finally { dial.mockRestore(); plain.mockRestore(); }
 });
+
+it("rejects an untrusted TLS server before sending a business request", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { mkdtemp, readFile, rm } = await import("node:fs/promises");
+  const dir = await mkdtemp(join(tmpdir(), "test-ip-tls-"));
+  try {
+    execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=127.0.0.1",
+      "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", "key.pem", "-out", "cert.pem"], { cwd: dir, stdio: "ignore" });
+    let received = false;
+    const server = https.createServer({ key: await readFile(join(dir, "key.pem")), cert: await readFile(join(dir, "cert.pem")) },
+      (_req, res) => { received = true; res.end("untrusted"); });
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const peer = server.address();
+      if (!peer || typeof peer === "string") throw new Error("No TLS fixture");
+      const call = resolveTestIpRequest(input, policy)!;
+      // Only the isolated test chooses this loopback peer. Production requires the approved literal.
+      call.url = new URL("https://127.0.0.1:" + peer.port);
+      await expect(sendTestIpRequest(call, new AbortController().signal)).rejects.toMatchObject({ code: "DEPTH_ZERO_SELF_SIGNED_CERT" });
+      expect(received).toBe(false);
+    } finally { server.close(); }
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});

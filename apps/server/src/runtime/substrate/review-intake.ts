@@ -6,6 +6,7 @@ import { createTaskRedactor } from "@ci-agent/shared";
 import { browserBundleBodyLimit, browserRecordingLimit } from "./browser-artifacts.ts";
 import { nativePreviewNonceHeader, registerNativePlaywrightPreviewIntake } from "./browser-preview-intake.ts";
 import { createNativePlaywrightPreview, type NativePlaywrightPreview } from "./browser-preview.ts";
+import { registerTestIpIntake, type TestIpConfig } from "./test-ip-intake.ts";
 import { isManagerPublicKey } from "./review-manager-proof.ts";
 import {
   activityRequest, isApprovedImplementationOutputKind, isImplementationOutputKind, substrateGitCandidateBodyLimit, substrateGitCandidateReceipt, substrateReviewResult, substrateRunId, type SubstrateActorIdentity, SubstrateReviewReceipts,
@@ -288,13 +289,16 @@ function jsonBody(body: unknown): unknown {
 /** The signed PUT and both authenticated GETs must see the same in-memory frames. */
 export function createConfiguredSubstrateReviewIntake(db: PrismaClient, issuer: string,
   browserArtifactRoot: string | undefined, enablePreview: boolean, readEnvironment?: ReadReviewEnvironment, secrets: (string | undefined)[] = [],
-  previewReviews: readonly AdditionalReviewProject[] = []) {
+  previewReviews: readonly AdditionalReviewProject[] = [], testIp?: TestIpConfig) {
   const receipts = new SubstrateReviewReceipts(db, browserArtifactRoot);
   const verify = substrateActorVerifier(issuer);
   const preview = enablePreview ? createNativePlaywrightPreview((runId, actor) =>
     receipts.browserPreviewBinding(runId, actor, previewReviews)) : undefined;
   return {
     frames: preview?.source,
-    register(app: FastifyInstance) { registerSubstrateReviewIntake(app, receipts, verify, preview, readEnvironment, secrets); },
+    register(app: FastifyInstance) {
+      registerSubstrateReviewIntake(app, receipts, verify, preview, readEnvironment, secrets);
+      if (testIp && enablePreview) registerTestIpIntake(app, db, verify, testIp, secrets);
+    },
   };
 }

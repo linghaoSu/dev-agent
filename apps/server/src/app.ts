@@ -166,6 +166,7 @@ export interface ServerAppDependencies {
   projectTestEgressDb?: ProjectTestEgressDb;
   testEgressReservedHosts?: readonly string[];
   testEgressCidrs?: readonly string[];
+  testEgressProjectId?: number;
   /** Builds a GitLab client acting as the signed-in operator; overridable for tests. */
   gitlabUserClientFactory?: (accessToken: string) => ProjectConnectGitLab & Pick<CredentialTargetsGitLab, "listMemberGroups" | "getGroupMemberAll"> & Partial<Pick<GitLabClient, "getMergeRequest">>;
   /** Live default-agent selection; when absent the runner overview is read-only. */
@@ -269,7 +270,7 @@ export async function createServerApp({
   planActors,
   autoFixDecider = permissiveMergeRequestAutoFixDecider,
   userAuth = new GitLabUserAuth(config, store),
-  projectEnvironment, projectTestEgressDb, testEgressReservedHosts, testEgressCidrs,
+  projectEnvironment, projectTestEgressDb, testEgressReservedHosts, testEgressCidrs, testEgressProjectId,
   gitlabUserClientFactory = (accessToken) => new GitLabClient({ baseUrl: config.gitlabUrl, token: accessToken, authType: "bearer" }),
   defaultAgentSelection,
   launchGate,
@@ -389,7 +390,7 @@ export async function createServerApp({
   registerRequestGuards(fastify, { userAuth, config, cliControl, isReaderPost: readerPostClassifier(moduleRequestHooks(Boolean(privateReviewQuestions)), fastify.log) });
 
   registerHealthRoute(fastify);
-  registerProjectTestEgressRoutes(fastify, { db: projectTestEgressDb, userAuth, config, isSystemManager, reservedHosts: testEgressReservedHosts, cidrs: testEgressCidrs });
+  registerProjectTestEgressRoutes(fastify, { db: projectTestEgressDb, userAuth, config, isSystemManager, reservedHosts: testEgressReservedHosts, cidrs: testEgressCidrs, ipProjectId: testEgressProjectId });
   registerProjectEnvironmentRoutes(fastify, { environment: projectEnvironment, userAuth, store, gitlabUrl: config.gitlabUrl });
   if (userAuth.enabled) {
     registerGitCredentialRoute(fastify, {

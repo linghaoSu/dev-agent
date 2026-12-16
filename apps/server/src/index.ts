@@ -411,7 +411,11 @@ const previewOriginFor = dispatcher && ((task: Task) => dispatcher.forTask(task)
 const reviewIntake = config.substrateActorJwtIssuer
   ? (await import("./runtime/substrate/review-intake.ts")).createConfiguredSubstrateReviewIntake(
     prisma, config.substrateActorJwtIssuer, config.browserArtifactRoot, Boolean(userAuth.enabled && previewOriginFor), projectEnvironment.read,
-    [config.gitlabToken, config.providerProxyToken, config.gitlabUserTokenEncryptionKey], substrateRuntime?.previewReviews)
+    [config.gitlabToken, config.providerProxyToken, config.gitlabUserTokenEncryptionKey], substrateRuntime?.previewReviews,
+    substrateRuntime?.testEgressProject && substrateRuntime.testEgressCidrs?.length ? {
+      project: substrateRuntime.testEgressProject, cidrs: substrateRuntime.testEgressCidrs,
+      reserved: [...substrateRuntime.testEgressReservedHosts, new URL(config.publicBaseUrl).hostname],
+    } : undefined)
   : undefined;
 const app = await createServerApp({
   ...(reviewIntake?.frames && { nativePreviewFrames: (task: Task) =>
@@ -429,6 +433,7 @@ const app = await createServerApp({
   projectTestEgressDb: prisma,
   testEgressReservedHosts: substrateRuntime?.testEgressReservedHosts,
   testEgressCidrs: substrateRuntime?.testEgressCidrs,
+  testEgressProjectId: reviewIntake ? substrateRuntime?.testEgressProject?.id : undefined,
   actorTokenFeed,
   store,
   queue,
