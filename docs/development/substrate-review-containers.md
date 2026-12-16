@@ -17,12 +17,14 @@ The manager compares the Runner's HTTP and on-disk terminal receipts with the ex
 
 ### Browser test APIs
 
-After the optional `review-store` marker, the Playwright entrypoint accepts up to eight canonical HTTP or HTTPS origins (including one-label host wildcards and explicit all-port grants) from the trusted template. Only a page at `http://127.0.0.1:4173` can use them for fetch or XHR. Direct API redirects are blocked. A deny-only Chromium proxy keeps local redirects from opening external pages. The owner verifies CORS and forwards only the allowed API requests with an 8 MiB response limit and 20-second timeout. Navigation, screenshot origin, WebSockets and CLI entry origins stay restricted. The browser still requires a trusted TLS certificate and a compatible CORS response. No arguments grant no additional access. The Actor network policy must independently allow each exact hostname and port.
+After the optional `review-store` marker, the Playwright entrypoint accepts up to eight canonical HTTP or HTTPS origins (including one-label host wildcards and explicit all-port grants) from the trusted template. Only a page at `http://127.0.0.1:4173` can use them for fetch or XHR. Direct API redirects are blocked. A deny-only Chromium proxy keeps local redirects from opening external pages. The owner verifies CORS and forwards only the allowed API requests with an 8 MiB response limit and 20-second timeout. Navigation, screenshot origin, WebSockets and CLI entry origins stay restricted. The browser requires a compatible CORS response. HTTPS requests to DNS names still require a trusted certificate. No arguments grant no additional access. The Actor network policy must independently allow each exact hostname and port.
 
 For an authorized exact IPv4 API origin, the Playwright owner keeps the original
 URL in Chromium and sends only the path and query to the Manager on loopback
 port 18440 plus the zero-based position in the entire immutable origin list.
-The control plane owns target selection and verifies upstream TLS. A hostname
+The control plane owns target selection. For HTTPS it skips server certificate
+verification only on the individual upstream connection to a project-approved
+literal RFC 1918 target. Public IPv4 targets still require verification. A hostname
 wildcard never admits an IP. Only preview-origin fetch/XHR may use this path.
 The owner enforces CORS including preflight, denies cookies, filters response
 headers, and rejects redirects, requests above 512 KiB and responses above

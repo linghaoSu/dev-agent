@@ -58,7 +58,7 @@ footer{margin-top:40px;border-top:1px dashed var(--hard);padding-top:14px}
 <h2>项目环境变量</h2><section><div class="row"><code>TEST_API_URL</code><small>已保存 · 不回显</small></div></section>
 <div class="actions"><h2>测试环境出口白名单</h2><small id="count"></small><button class="btn" id="add">＋ 添加地址</button></div>
 <p class="sub">仅对本项目后续命中浏览器视觉验证的原生 Codex MR 评审生效。任务内共享网络，项目代码及预览代理均能访问放行地址。</p>
-<p class="sub">浏览器仅允许本地 <code>127.0.0.1:4173</code> 预览页通过 fetch 或 XHR 请求这些地址，不开放外部导航和 WebSocket。TLS 证书校验和跨域限制仍生效。</p>
+<p class="sub">浏览器仅允许本地 <code>127.0.0.1:4173</code> 预览页通过 fetch 或 XHR 请求这些地址，不开放外部导航和 WebSocket。跨域限制仍生效。仅对本项目明确放行的内网 IPv4（RFC 1918）HTTPS 地址跳过服务端证书校验。公网 IPv4 和域名仍校验证书。</p>
 <p class="sub">精确匹配协议和端口。HTTP 默认 80，HTTPS 默认 443。通配符仅匹配一层子域，根域需单独添加。仅同时拥有系统管理员和项目 Maintainer 权限的用户可修改。</p>
 <p class="warn" id="readonly" hidden>当前为只读。</p>
 <p class="sub">HTTP 为明文传输。请使用独占、可信的测试地址。</p>
