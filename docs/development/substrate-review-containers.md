@@ -15,6 +15,10 @@ The checkout verifies that both commit objects exist and that the MR base is an 
 
 The manager compares the Runner's HTTP and on-disk terminal receipts with the exact run, prompt digest and HEAD. It uploads structured review JSON after a zero exit and successful parse. It reports a bounded failure outcome when execution or validation fails. GitLab writeback remains a CI Agent server operation.
 
+### Browser test APIs
+
+After the optional `review-store` marker, the Playwright entrypoint accepts up to eight canonical HTTP or HTTPS origins (including one-label host wildcards and explicit all-port grants) from the trusted template. Only a page at `http://127.0.0.1:4173` can use them for fetch or XHR. Direct API redirects are blocked. A deny-only Chromium proxy keeps local redirects from opening external pages. The owner verifies CORS and forwards only the allowed API requests with an 8 MiB response limit and 20-second timeout. Navigation, screenshot origin, WebSockets and CLI entry origins stay restricted. The browser still requires a trusted TLS certificate and a compatible CORS response. No arguments grant no additional access. The Actor network policy must independently allow each exact hostname and port.
+
 ### Playwright review recordings
 
 On the first dispatch, a Codex assigned, manual or updated review using the Playwright template receives `browserArtifactsVersion: 1`. Recovery uses that saved input. Other templates and reviews staged before support was enabled omit the field.
