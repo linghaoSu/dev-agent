@@ -116,13 +116,14 @@ const media = [
   { ...steps[1], sessionId: saved, screenshotUrl, videoUrl },
   ...steps.map(op => ({ ...op, sessionId: "other" })),
 ];
-function review(path, supplied, changeSummary = "核对服务列表。截图已保存至任务产物 " + inline(path) + "。其余检查通过。") {
+function review(path, supplied, changeSummary = "核对服务列表。截图已保存至任务产物 " + inline(path) + "。其余检查通过。", visual = false) {
   const message = JSON.stringify({ type: "item.completed", item: {
     type: "agent_message", text: JSON.stringify({ changeSummary, comments: [] }),
   } });
   const selected = { ...task("a"), command: undefined, reportStatus: "REPORTED" };
   const logs = [{ id: "report", taskId: "a", timestamp: selected.createdAt, stream: "stdout", message }];
-  const detail = { task: selected, logs, skills: [], auditEvents: [], browserArtifacts: supplied };
+  const detail = { task: selected, logs, skills: [], auditEvents: [], browserArtifacts: supplied,
+    ...(visual && { substrateVisualVerification: "enabled", substrateVisualVerificationTrigger: "mrLabels" }) };
   root.render(<TaskDetail detail={detail} logs={logs} selectedTask={selected} loading={false} rerunInProgress={false}
     onCancelTask={() => {}} onRerunTask={() => {}} />);
 }
@@ -263,6 +264,14 @@ try {
     query("#task-detail-tab-overview").click();
     await waitFor(summary, "Overview not restored after recording");
   }
+
+  review(original, { available: true, operations: [{ ...media[0], status: "failed" }] }, "页面未能打开。", true);
+  await waitFor(() => query('[data-testid="visual-result"] span')?.textContent ===
+    "命中MR 标签 · 浏览器操作 · 失败 1 次，详见录制", "Failed open was mistaken for verification");
+  query("#task-detail-tab-recording").click();
+  await waitFor(() => query(".browser-step-status")?.textContent === "失败" && query("video[controls]")?.readyState >= 2, "Failed open lost recording");
+  query("#task-detail-tab-overview").click();
+  await waitFor(summary, "Missing overview after failed open");
 
   for (const partial of [
     { available: true, operations: [{ ...steps[0], sessionId: "only-steps" }] },
