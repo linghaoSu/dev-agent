@@ -2,6 +2,7 @@
 // volume and checkout outlive it, but neither its HOME nor node_modules do.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
+import { createRequire } from "node:module";
 import { chmodSync, chownSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -17,7 +18,7 @@ if (process.argv[2] === "seed") {
   writeFileSync("package.json", JSON.stringify({
     name: "offline-mr", private: true, type: "module",
     scripts: { "test:unit": "vitest run --maxWorkers=1 --minWorkers=1", postinstall: "touch /workspace/forbidden-hook" },
-    devDependencies: { "@rsbuild/core": "1.5.13", vitest: "2.1.9" },
+    devDependencies: { "@rsbuild/core": "1.1.14", vitest: "1.6.1" },
   }));
   mkdirSync("src");
   writeFileSync("src/title.js", 'export const title = "offline-installed";');
@@ -40,6 +41,14 @@ if (process.argv[2] === "seed") {
 export async function serve() {
   const { mode, uid, gid } = statSync(cache);
   assert.deepEqual([mode & 0o777, uid, gid], [0o700, 1000, 1000]);
+  // Resolve the optional native dependency through pnpm's actual package links.
+  const project = createRequire("/workspace/package.json");
+  const builder = createRequire(project.resolve("@rsbuild/core"));
+  const rspack = createRequire(builder.resolve("@rspack/core"));
+  const binding = createRequire(rspack.resolve("@rspack/binding"));
+  const native = "@rspack/binding-linux-x64-gnu";
+  assert.equal(binding(native + "/package.json").version, "1.1.8");
+  binding(native);
   const env = { npm_config_ignore_pnpmfile: "true", HOME: "/home/node", PATH: process.env.PATH, CI: "1" };
   execFileSync("pnpm", ["run", "test:unit"], { env, timeout: 15_000, stdio: ["ignore", "ignore", "inherit"] });
   const server = spawn("./node_modules/.bin/rsbuild", ["dev", "--host", "127.0.0.1", "--port", "4173"],
