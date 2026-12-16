@@ -466,6 +466,13 @@ export function visualReviewStatus(detail: TaskDetailData): string {
   const reason = trigger ? "命中" + triggerLabels[trigger] + " · " : "";
   if (mode === "unavailable") return reason + "运行器缺失";
   const operations = detail.browserArtifacts?.operations ?? [];
-  if (operations.length) return reason + "已执行 · " + operations.length + " 次浏览器操作，详见录制";
+  if (operations.length) {
+    const failed = operations.filter(op => op.status === "failed").length;
+    const ok = operations.filter(op => op.status === "ok").length;
+    const unknown = operations.length - failed - ok;
+    const counts = [failed && `失败 ${failed} 次`, ok && `成功 ${ok} 次`, unknown && `结果未知 ${unknown} 次`];
+    const recording = detail.browserArtifacts?.available ? "，详见录制" : "";
+    return reason + "浏览器操作 · " + counts.filter(Boolean).join("、") + recording;
+  }
   return reason + (isTerminalStatus(detail.task.status) ? "未执行 · 无浏览器操作记录" : "等待浏览器操作");
 }

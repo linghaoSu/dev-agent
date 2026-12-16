@@ -30,3 +30,18 @@ it("keeps a visual match distinct from successful execution", () => {
   expect(visualReviewStatus({ ...detail, substrateVisualVerification: "unavailable" })).toContain("运行器缺失");
   expect(visualReviewStatus({ ...detail, substrateVisualVerification: "enabled" })).toContain("未执行");
 });
+
+it("reports browser action outcomes independently of task completion and video availability", () => {
+  const detail = { task: { status: "COMPLETED" }, substrateVisualVerification: "enabled" } as TaskDetail;
+  const summary = (statuses: (string | undefined)[], available = true) => visualReviewStatus({
+    ...detail, browserArtifacts: {
+      available, operations: statuses.map((status, index) => ({
+        operationId: String(index), sessionId: "test", action: "open", status,
+      })),
+    },
+  });
+  expect(summary(["failed", "failed"])).toBe("浏览器操作 · 失败 2 次，详见录制");
+  expect(summary(["failed", "ok"])).toBe("浏览器操作 · 失败 1 次、成功 1 次，详见录制");
+  expect(summary(["ok"])).toBe("浏览器操作 · 成功 1 次，详见录制");
+  expect(summary(["degraded", undefined], false)).toBe("浏览器操作 · 结果未知 2 次");
+});

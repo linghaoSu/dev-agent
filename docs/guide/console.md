@@ -16,7 +16,7 @@ Open **Review settings** in the project or group, or use system administration f
 
 **All MRs** covers every merge request regardless of other MR criteria. Otherwise match a keyword in the /review instruction, MR title or description, or a complete label on the MR or a non-confidential issue it closes in the same project. Matching ignores case. Separate entries with commas or newlines. Each category accepts up to 32 entries of 128 characters each.
 
-The task overview shows the matching category and whether the browser ran. Check **Recording** for individual results. A match alone does not establish that any check passed.
+The task overview shows the matching rule category and counts browser operations by outcome (failed, successful or unknown). A successful operation does not establish that the page met expectations. Open **Recording** for individual results and any available video.
 
 ## Tasks
 
