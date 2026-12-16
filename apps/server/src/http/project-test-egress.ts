@@ -26,6 +26,16 @@ const options: RouteShorthandOptions = {
   },
 };
 
+// A platform restriction may have invalidated more than one stored address.
+// Bypass admission only for an exact, ordered deletion. The database still
+// compares the entire expected list under the project key before committing.
+function reducedList(next: unknown, expected: readonly string[]): string[] | undefined {
+  if (!Array.isArray(next) || next.length >= expected.length) return;
+  let cursor = 0;
+  for (const item of expected) if (item === next[cursor]) cursor++;
+  return cursor === next.length ? next : undefined;
+}
+
 export function registerProjectTestEgressRoutes(fastify: FastifyInstance, deps: Dependencies): void {
   const { db, config, userAuth } = deps;
   const reserved = [config.gitlabUrl, config.publicBaseUrl].flatMap((url) => URL.parse(url)?.hostname ?? []);
@@ -48,11 +58,13 @@ export function registerProjectTestEgressRoutes(fastify: FastifyInstance, deps: 
 
     const body = request.body as Record<string, unknown> | null;
     if (!body || typeof body !== "object" || Object.keys(body).length !== 2) return invalid(reply);
-    const origins = parseTestEgressOrigins(body.origins, reserved, projectId === deps.ipProjectId ? deps.cidrs : []);
     // Compare against the stored list verbatim so newly reserved destinations can still be removed.
     const expected = body.expectedOrigins;
-    if (!origins || !Array.isArray(expected) || expected.length > 8 ||
+    if (!Array.isArray(expected) || expected.length > 8 ||
         expected.some((item) => typeof item !== "string" || item.length > 268)) return invalid(reply);
+    const origins = reducedList(body.origins, expected) ??
+      parseTestEgressOrigins(body.origins, reserved, projectId === deps.ipProjectId ? deps.cidrs : []);
+    if (!origins) return invalid(reply);
     const saved = await db.$transaction(async (tx) => {
       const where = { projectId, origins: { equals: expected } };
       if (expected.length) {

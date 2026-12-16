@@ -12,6 +12,7 @@ const run = "/internal/substrate/runs/receipt-fixture";
 const gitCandidate = run + "/git-candidate";
 const gitCandidateBodyLimit = Math.ceil(8 * 1024 * 1024 * 4 / 3) + 2048;
 const browserArtifacts = run + "/browser-artifacts";
+const testRequest = run + "/test-request";
 const recording = run + "/browser-recording";
 const recordingLimit = 8 * 1024 * 1024;
 const browserArtifactBodyLimit = 1536 * 1024;
@@ -39,7 +40,7 @@ const upstream = createServer((request, response) => {
     const { url, method, headers } = request;
     received.push({ url, method, authorization: headers.authorization, bodyBytes });
     if (headers.authorization !== authorization) return response.writeHead(401).end();
-    if (url === gitCandidate || url === browserArtifacts || url === recording) {
+    if (url === testRequest || url === gitCandidate || url === browserArtifacts || url === recording) {
       return response.writeHead(headers["x-dev-agent-manager-signature"] === "synthetic-signature" ? 204 : 403).end();
     }
     if (url === model || url === sessionModel || url === claude) {
@@ -135,6 +136,11 @@ http {
   assert.equal((await call(gitCandidate, { method: "PUT", headers })).status, 403);
   assert.equal((await call(gitCandidate, { method: "PUT" })).status, 401);
   const browserHeaders = { ...headers, "x-dev-agent-manager-signature": "synthetic-signature", "content-type": "application/json" };
+  assert.equal((await call(testRequest, { method: "POST", headers: browserHeaders, body: Buffer.alloc(768 * 1024) })).status, 204);
+  assert.deepEqual(received.at(-1), { url: testRequest, method: "POST", authorization, bodyBytes: 768 * 1024 });
+  assert.equal((await call(testRequest, { method: "POST", headers })).status, 403);
+  assert.equal((await call(testRequest, { headers })).status, 404);
+  assert.equal((await call(testRequest + "/alias", { method: "POST", headers: browserHeaders })).status, 404);
   assert.equal((await call(browserArtifacts, { method: "PUT", headers: browserHeaders,
     body: JSON.stringify("a".repeat(browserArtifactBodyLimit - 2)) })).status, 204);
   assert.deepEqual(received.at(-1), { url: browserArtifacts, method: "PUT", authorization, bodyBytes: browserArtifactBodyLimit });

@@ -196,6 +196,16 @@ integration("Encrypted project environment", () => {
       }));
       expect(JSON.stringify(events)).not.toContain(first[0]);
       expect(JSON.stringify(events)).not.toContain(owner.accessToken);
+
+      const old = ["https://192.168.247.24", "https://192.168.247.25", "https://192.168.247.26"];
+      await db.projectTestEgress.create({ data: { projectId: 42, origins: old } });
+      expect((await put([old[2], old[0]], old)).statusCode).toBe(400);
+      expect((await put([old[0], old[0]], old)).statusCode).toBe(400);
+      expect((await put([old[0], old[1] + ":8443"], old)).statusCode).toBe(400);
+      expect((await put(old.slice(1), old)).statusCode).toBe(200);
+      expect((await put(old.slice(0, 1), old)).statusCode).toBe(409);
+      expect((await put(old.slice(2), old.slice(1))).statusCode).toBe(200);
+      expect((await put([], old.slice(2))).statusCode).toBe(200);
     } finally { await app.close(); }
   });
 });
