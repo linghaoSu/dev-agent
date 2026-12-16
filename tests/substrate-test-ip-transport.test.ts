@@ -31,7 +31,7 @@ it("intersects canonical private ranges with exact origins and infrastructure ex
 });
 
 it("admits exact private and public origins without a deployment list, never a wildcard or a protected target", () => {
-  for (const origin of ["https://172.16.176.14:31212", "http://93.184.216.34:8080", "https://10.42.2.25"]) {
+  for (const origin of ["https://172.16.246.71:31212", "http://93.184.216.34:8080", "https://10.42.2.25"]) {
     const origins = [origin];
     const request = { ...input, index: 0, policyDigest: createHash("sha256").update(JSON.stringify(origins)).digest("hex") };
     expect(resolveTestIpRequest(request, { origins, reserved: [] })?.url.origin).toBe(origin);

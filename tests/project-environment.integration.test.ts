@@ -203,7 +203,7 @@ integration("Encrypted project environment", () => {
         queue: { enqueue: async () => {}, enqueueReportRetry: async () => {}, start() {}, close: async () => {} },
       });
       try {
-        const exact = ["https://172.16.176.14:31212", "http://93.184.216.34:8080"];
+        const exact = ["https://172.16.246.71:31212", "http://93.184.216.34:8080"];
         const save = (origins: string[], expectedOrigins: string[], url = root) =>
           defaults.inject({ method: "PUT", url, headers: { origin }, payload: { origins, expectedOrigins } });
         vi.mocked(userAuth.projectAccessLevel).mockResolvedValueOnce(40);
