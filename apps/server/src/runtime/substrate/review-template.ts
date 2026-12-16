@@ -9,6 +9,7 @@ export interface ReviewActorTemplateInput {
   images: { codex: string; checkout: string; manager: string };
   playwright?: { image: string; previewOrigin: string };
   modelGateway?: { model: string; effort?: string; claudeImage?: string };
+  testOrigins?: string[];
   projectReferenceOrigin?: string;
   skillStore?: boolean;
   checkoutSource?: "review-pack-v1";
@@ -130,6 +131,7 @@ export function buildReviewActorTemplate(input: ReviewActorTemplateInput): {
       },
       ...(input.playwright && preview ? [{
         name: "playwright", image: input.playwright.image,
+        ...(input.testOrigins?.length ? { command: ["/bin/bash", "/opt/ci-agent/substrate-playwright-start.sh"], args: input.testOrigins } : {}),
         env: [{ name: "CI_AGENT_PLAYWRIGHT_PREVIEW_ORIGIN", value: preview.origin }],
         volumeMounts: [mounts.browserCommands, mounts.browserArtifacts, mounts.browserFinalize],
         securityContext: capabilities("CHOWN", "SETGID", "SETUID"),

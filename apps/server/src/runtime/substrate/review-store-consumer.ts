@@ -18,7 +18,7 @@ export interface ReviewStoreConsumer {
   receipts: Pick<SubstrateViewPrewarmReceipts, "reviewStoreDigest" | "reviewStorePending">
     & Partial<Pick<SubstrateViewPrewarmReceipts, "reviewStoreRetryAfter">>;
   cache: Pick<SubstrateHoverPreparedCache, "get">;
-  recipe(task: Task): ReviewStoreRecipe | undefined;
+  recipe(task: Task, testOrigins?: string[]): ReviewStoreRecipe | undefined;
 }
 
 export async function waitForReviewStore({ receipts, cache, retry }: ReviewStoreConsumer, recipe: ReviewStoreRecipe,

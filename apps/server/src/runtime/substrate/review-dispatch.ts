@@ -18,6 +18,7 @@ import { substrateViewRoundRunId, type SubstrateReviewInput, type SubstrateRevie
 
 export type ReviewLaunchPlan = Omit<ActorRunPlan, "taskId" | "runId" | "targetSha"> & {
   refreshAfterStore?: boolean;
+  assertTestEgress?: () => Promise<void>;
   continuation?: { original: ActorRun; assertApproved: () => Promise<void> };
 };
 
@@ -390,7 +391,7 @@ export class SubstrateReviewDispatcher {
       const { baseSha, startSha } = await this.verifyMergeRequest(task, signal, staged);
       storeClaim = { runOwner, baseSha, startSha };
     } else await (explanation ? this.verifyProject(task, signal) : issuePlan ? this.verifyIssueTarget(task, signal, staged) : rebase ? this.verifyRebase(task, signal, staged) : this.verifyMergeRequest(task, signal, staged));
-    let plan: (ActorRunPlan & Pick<ReviewLaunchPlan, "continuation">) | undefined;
+    let plan: (ActorRunPlan & Pick<ReviewLaunchPlan, "continuation" | "assertTestEgress">) | undefined;
     for (;;) {
       signal.throwIfAborted();
       await assertClaim();
@@ -431,9 +432,10 @@ export class SubstrateReviewDispatcher {
           plan = { ...selected, taskId: task.id, runId, targetSha: staged.targetSha };
         }
         try {
-          const { continuation, ...runPlan } = plan;
+          const { continuation, assertTestEgress, ...runPlan } = plan;
           const checkOwner = async () => {
             await continuation?.assertApproved();
+            await assertTestEgress?.();
             await assertClaim();
             if (!await receipts.stagedInput(task.id, runOwner, runId)) throw new Error("Substrate review cannot start without its active task claim");
           };
