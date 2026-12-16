@@ -1,3 +1,4 @@
+import { filterIpResponse, ipApiUrl, validateIpRequest } from "./substrate-playwright-ip.mjs";
 import { once } from "node:events";
 import { isIP } from "node:net";
 import { createServer, request as forward } from "node:http";
@@ -8,8 +9,9 @@ function destination(value) {
   const text = all ? value.slice(0, -2) : value;
   const url = new URL(text);
   if (!["https:", "http:"].includes(url.protocol) || url.origin !== text ||
-      !/^(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(url.hostname) || isIP(url.hostname)) throw new Error("Invalid API origin");
-  return target => target.protocol === url.protocol && (all || target.port === url.port) &&
+      !/^(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(url.hostname) || (isIP(url.hostname) && all)) throw new Error("Invalid API origin");
+  if (isIP(url.hostname)) return target => target.origin === url.origin;
+  return target => !isIP(target.hostname) && target.protocol === url.protocol && (all || target.port === url.port) &&
     (url.hostname === target.hostname || (url.hostname.startsWith("*.") && target.hostname.indexOf(".") > 0 &&
       target.hostname.slice(target.hostname.indexOf(".")) === url.hostname.slice(1)));
 }
@@ -22,12 +24,18 @@ function permitCors(response, origin, credentials) {
 
 // Browser routing may synthesize OPTIONS, and a fulfilled response can be
 // given implicit CORS headers. Validate the actual API response independently.
-async function requestApi(request, url, preview) {
+async function requestApi(request, target, preview, index) {
+  const ip = isIP(target.hostname) === 4;
+  const url = ip ? ipApiUrl(target, index) : target;
+  const raw = await request.allHeaders();
+  if (raw.origin !== preview) throw new Error("Unexpected preview origin");
+  const body = request.postDataBuffer();
+  if (ip) validateIpRequest(raw, body, preview);
   const method = request.method();
   if (!["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"].includes(method)) throw new Error("Unsupported API method");
   const headers = new Headers({ origin: preview });
   const custom = [];
-  for (const [name, value] of Object.entries(await request.allHeaders())) {
+  for (const [name, value] of Object.entries(raw)) {
     if (/^(?:sec-|proxy-|host$|connection$|origin$|referer$|accept-encoding$|user-agent$|content-length$)/i.test(name)) continue;
     headers.set(name, value);
     if (["accept", "accept-language", "content-language", "cookie"].includes(name)) continue;
@@ -50,8 +58,8 @@ async function requestApi(request, url, preview) {
         (!["GET", "HEAD", "POST"].includes(method) && !permits("access-control-allow-methods", method)) ||
         !custom.every(name => permits("access-control-allow-headers", name))) throw new Error("Preflight denied");
   }
-  const response = await fetch(url, { ...options, method, headers, body: request.postDataBuffer() });
-  if (!permitCors(response, preview, credentials)) {
+  const response = await fetch(url, { ...options, method, headers, body });
+  if ((ip && response.status >= 300 && response.status < 400) || !permitCors(response, preview, credentials)) {
     await response.body?.cancel();
     throw new Error("API response denied");
   }
@@ -59,12 +67,12 @@ async function requestApi(request, url, preview) {
   let size = 0;
   if (response.body) for await (const chunk of response.body) {
     size += chunk.length;
-    if (size > 8 * 1024 * 1024) throw new Error("API response too large");
+    if (size > (ip ? 2 : 8) * 1024 * 1024) throw new Error("API response too large");
     chunks.push(chunk);
   }
   const reply = new Headers(response.headers);
   for (const key of ["content-encoding", "content-length", "transfer-encoding", "connection"]) reply.delete(key);
-  return { status: response.status, headers: Object.fromEntries(reply), body: Buffer.concat(chunks) };
+  return { status: response.status, headers: ip ? filterIpResponse(reply) : Object.fromEntries(reply), body: Buffer.concat(chunks) };
 }
 
 export async function reviewBrowserPolicy(preview, args) {
@@ -107,10 +115,11 @@ export async function reviewBrowserPolicy(preview, args) {
       const request = route.request();
       try {
         const target = new URL(request.url());
+        const index = allowed.findIndex(matches => matches(target));
         if (!target.username && !target.password && !request.isNavigationRequest() &&
-            ["fetch", "xhr"].includes(request.resourceType()) && allowed.some(matches => matches(target)) &&
+            ["fetch", "xhr"].includes(request.resourceType()) && index >= 0 &&
             new URL(request.frame().url()).origin === preview) {
-          return await route.fulfill(await requestApi(request, target, preview));
+          return await route.fulfill(await requestApi(request, target, preview, index));
         }
       } catch { /* Never return request data or transport errors to the app. */ }
       return route.abort("blockedbyclient").catch(() => {});

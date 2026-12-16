@@ -86,7 +86,7 @@ RUN --network=none --mount=type=bind,source=docker/playwright-runtime/smoke.mjs,
   node /tmp/playwright-smoke.mjs
 
 FROM playwright-runtime AS substrate-playwright
-COPY docker/substrate-playwright-api.mjs docker/substrate-playwright-owner.mjs docker/substrate-playwright-preview.mjs /opt/ci-agent/
+COPY docker/substrate-playwright-ip.mjs docker/substrate-playwright-api.mjs docker/substrate-playwright-owner.mjs docker/substrate-playwright-preview.mjs /opt/ci-agent/
 COPY docker/substrate-review/review-cache-gate.mjs docker/substrate-playwright-start.sh /opt/ci-agent/
 ENTRYPOINT ["/bin/bash", "/opt/ci-agent/substrate-playwright-start.sh"]
 
