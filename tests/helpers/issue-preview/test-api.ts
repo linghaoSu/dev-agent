@@ -5,7 +5,6 @@ import http from "node:http";
 import https from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkServerIdentity } from "node:tls";
 import { expect, onTestFinished, vi } from "vitest";
 import { registerTestIpIntake } from "../../../apps/server/src/runtime/substrate/test-ip-intake.ts";
 
@@ -17,7 +16,7 @@ async function testCertificate() {
   const dir = await mkdtemp(join(tmpdir(), "preview-tls-"));
   try {
     execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=fixture",
-      "-addext", "subjectAltName=IP:" + privateIp, "-keyout", "key.pem", "-out", "cert.pem"], { cwd: dir, stdio: "ignore" });
+      "-addext", "subjectAltName=DNS:unrelated.invalid", "-keyout", "key.pem", "-out", "cert.pem"], { cwd: dir, stdio: "ignore" });
     return { key: await readFile(join(dir, "key.pem")), cert: await readFile(join(dir, "cert.pem")) };
   } finally { await rm(dir, { recursive: true, force: true }); }
 }
@@ -25,7 +24,7 @@ async function testCertificate() {
 // Use the default deployment policy. Only the final sockets are replaced:
 // neither public nor private traffic leaves the isolated test environment.
 export async function testApiFixture(receiver: Receiver[0], db: Receiver[1], verify: Receiver[2], taskId: string) {
-  const origins = ["http://*.fixture.test:*", "http://" + publicIp + ":8080", "https://" + privateIp + ":31212"];
+  const origins = ["http://*.fixture.test:*", "http://" + publicIp + ":8080", "https://" + privateIp + ":31212", "https://" + publicIp + ":8443"];
   const project = { id: 1, pathWithNamespace: "sample/project" };
   await db.projectTestEgress.create({ data: { projectId: project.id, origins: [...origins].reverse() } });
   registerTestIpIntake(receiver, db, verify, { project, reserved: [] });
@@ -52,12 +51,15 @@ export async function testApiFixture(receiver: Receiver[0], db: Receiver[1], ver
     if (options.hostname !== publicIp || options.port !== 8080 || options.agent !== false) throw new Error("Unexpected destination");
     return dial({ ...options, hostname: "127.0.0.1", port: address.port }, receive);
   }) as typeof http.request);
+  const tlsChecks: Array<[string, boolean | undefined]> = [];
   const tlsSocket = vi.spyOn(https, "request").mockImplementation(((options: https.RequestOptions, receive: (r: http.IncomingMessage) => void) => {
-    if (options.hostname !== privateIp || options.port !== 31212 || options.agent !== false || options.rejectUnauthorized !== true) {
-      throw new Error("Unexpected TLS destination");
-    }
-    return dialTls({ ...options, hostname: "127.0.0.1", port: peer.port, ca: tls.cert,
-      checkServerIdentity: (_, cert) => checkServerIdentity(privateIp, cert) }, receive);
+    const approved = (options.hostname === privateIp && options.port === 31212) ||
+      (options.hostname === publicIp && options.port === 8443);
+    if (!approved || options.agent !== false) throw new Error("Unexpected TLS destination");
+    tlsChecks.push([options.hostname!, options.rejectUnauthorized]);
+    // The same self-signed certificate has no matching IP SAN. Preserve the real
+    // TLS decision, without installing a test CA or changing the process defaults.
+    return dialTls({ ...options, hostname: "127.0.0.1", port: peer.port }, receive);
   }) as typeof https.request);
   onTestFinished(() => {
     socket.mockRestore();
@@ -69,8 +71,9 @@ export async function testApiFixture(receiver: Receiver[0], db: Receiver[1], ver
       await db.task.update({ where: { id: taskId }, data: { runClaimUntil: active ? new Date("2100-01-01") : new Date(0) } });
     },
     check() {
+      expect(tlsChecks).toEqual([[privateIp, false], [privateIp, false], [publicIp, true], [publicIp, true]]);
       expect(hits).toEqual(["https/direct?q=1", "http/direct?q=2", "https/proxied?q=3", "http/proxied?q=4"]);
-      console.log("Verified signed Manager IP relay for Chromium, local dev proxy and expired review lease with public HTTP and private HTTPS IPv4 without deployment CIDRs");
+      console.log("Verified signed Manager IP relay for Chromium, local dev proxy and expired review lease with private self-signed HTTPS accepted and public TLS rejected without deployment CIDRs");
     },
   };
 }

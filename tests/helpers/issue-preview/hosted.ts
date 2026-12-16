@@ -102,14 +102,15 @@ export async function exerciseIssuePreview(store: PrismaTaskStore, taskId: strin
         expect(path === "/internal/substrate/run/input" || path.startsWith("/internal/substrate/runs/" + taskId + "/")).toBe(true);
         const payload = body ? Buffer.from(body, "base64") : undefined;
         const relay = api && path.endsWith("/test-request");
-        const revoked = relay && JSON.parse(payload!.toString()).path === "/revoked";
+        const target = relay && JSON.parse(payload!.toString()).path;
+        const revoked = target === "/revoked";
         if (revoked) await api!.lease(false);
         const result = await receiver.inject({ method, url: path, payload, headers: { authorization,
           ...(contentType && { "content-type": contentType }), ...(signature && { "x-dev-agent-manager-signature": signature }) } });
         const live = path.endsWith("/browser-preview");
         if (relay) {
           if (revoked) await api!.lease(true);
-          expect(result.statusCode).toBe(revoked ? 403 : 200);
+          expect(result.statusCode).toBe(revoked ? 403 : target === "/untrusted" ? 502 : 200);
         } else if (live && cancelled) expect(result.statusCode).toBe(404);
         else if (live && viewed) expect([204, 429]).toContain(result.statusCode);
         else if (path.endsWith("/browser-seal")) {
