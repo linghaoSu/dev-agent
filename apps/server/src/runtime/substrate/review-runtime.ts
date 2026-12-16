@@ -36,7 +36,7 @@ import { createSubstrateHoverCacheSweep } from "./hover-cache-reaper.ts";
 import { SubstrateHoverPreparedCache } from "./hover-prepared-cache.ts";
 import { reviewStoreFor, withReviewStore } from "./review-store-runtime.ts";
 import { SubstrateViewHoverDispatcher } from "./view-hover-dispatch.ts";
-import { buildViewDiffActorTemplate, buildViewHoverActorTemplate, type GoHoverNetwork } from "./view-diff-template.ts";
+import { buildViewDiffActorTemplate, buildViewHoverActorTemplate, goHoverServices, type GoHoverNetwork } from "./view-diff-template.ts";
 
 export function dependencyScanActorPlan(control: Control, atespace: string, scan: SubstrateDependencyScanOptions,
   gitlabBaseUrl: string, analysis?: IndexScanAnalysis) {
@@ -342,7 +342,7 @@ export async function loadSubstrateRuntime(input: {
       ? new SubstrateReviewIndexReceipts(input.db, new URL(input.gitlabBaseUrl).origin) : undefined;
     const testEgressReservedHosts = [`https://${connection.address}`, input.gitlabBaseUrl, input.issuer, review?.reviewOrigin, session?.routerOrigin,
       viewHover?.viewHoverOrigin, viewHover?.vueRegistry, viewHover?.mixed?.vueRegistry, viewDiff?.viewDiffOrigin,
-      dependencyScan?.scanOrigin, input.goHoverNetwork?.goProxy, input.goHoverNetwork?.goSumDb]
+      dependencyScan?.scanOrigin, ...(input.goHoverNetwork ? goHoverServices(input.goHoverNetwork).services : [])]
       .flatMap(value => value && URL.parse(value)?.hostname ? [new URL(value).hostname] : []);
     const readTestOrigins = reviewTestEgress(id => readProjectTestEgress(input.db, id), testEgressReservedHosts);
     const primary = review;

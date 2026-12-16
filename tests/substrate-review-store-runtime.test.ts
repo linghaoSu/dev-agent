@@ -1,3 +1,5 @@
+import { goHoverServices } from "../apps/server/src/runtime/substrate/view-diff-template.ts";
+import { defaultReviewViewHoverConfig } from "../apps/server/src/config.ts";
 import type { Task } from "../packages/shared/src/index.ts";
 import type { SubstrateActorTemplateSpec } from "../packages/runner/src/substrate/control.ts";
 import { reviewActorPlan } from "../apps/server/src/runtime/substrate/review-runtime.ts";
@@ -234,4 +236,16 @@ it("isolates explicit preview egress from producer, adjacent reviews and stale c
   }
   read.mockResolvedValue([git]);
   expect((await runtime.plan(task, undefined, signal)).rules).toEqual(ordinary.rules);
+});
+
+it("reserves the real Go service hosts without looking up a comma-separated GOPROXY or a checksum key", () => {
+  const hosts = (network: Parameters<typeof goHoverServices>[0]) =>
+    goHoverServices(network).services.map(value => new URL(value).hostname);
+  expect(hosts(defaultReviewViewHoverConfig("/tmp"))).toEqual(["proxy.golang.org", "sum.golang.org"]);
+  expect(hosts({ goProxy: "https://a.example.test, https://b.example.test/modules,direct",
+    goSumDb: "checksum.test+key https://mirror.example.test:4443/log" }))
+    .toEqual(["a.example.test", "b.example.test", "mirror.example.test"]);
+  expect(hosts({ goProxy: "https://a.example.test", goSumDb: "checksum.test+key" }))
+    .toEqual(["a.example.test", "checksum.test"]);
+  expect(hosts({ goProxy: "https://a.example.test", goSumDb: "off" })).toEqual(["a.example.test"]);
 });
