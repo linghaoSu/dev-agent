@@ -63,7 +63,7 @@ it("uses one numeric TLS socket without redirects, retries, cookies or proxy hea
   let size = 3;
   const dial = vi.spyOn(https, "request").mockImplementation(((options: https.RequestOptions, receive: (res: Readable) => void) => {
     expect(options).toMatchObject({ hostname: host, port: 8443, method: "POST", path: "/api?q=1", agent: false,
-      rejectUnauthorized: true, headers: { "accept-encoding": "identity" } });
+      rejectUnauthorized: false, headers: { "accept-encoding": "identity" } });
     const req = Object.assign(new EventEmitter(), { end(value: Buffer) {
       expect(value.toString("base64")).toBe(body);
       receive(Object.assign(Readable.from([Buffer.alloc(size)]), { statusCode, headers: { "set-cookie": "x", etag: "ok" } }));
@@ -85,7 +85,7 @@ it("uses one numeric TLS socket without redirects, retries, cookies or proxy hea
   } finally { dial.mockRestore(); plain.mockRestore(); }
 });
 
-it("rejects an untrusted TLS server before sending a business request", async () => {
+it("allows test certificates only on approved private IP sockets and still rejects the same certificate for public IPs", async () => {
   const { execFileSync } = await import("node:child_process");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
@@ -94,18 +94,35 @@ it("rejects an untrusted TLS server before sending a business request", async ()
   try {
     execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=127.0.0.1",
       "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", "key.pem", "-out", "cert.pem"], { cwd: dir, stdio: "ignore" });
-    let received = false;
+    let received = 0;
     const server = https.createServer({ key: await readFile(join(dir, "key.pem")), cert: await readFile(join(dir, "cert.pem")) },
-      (_req, res) => { received = true; res.end("untrusted"); });
+      (_req, res) => { received++; res.end("test"); });
     await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-    try {
+    const original = https.request.bind(https);
+    const dial = vi.spyOn(https, "request").mockImplementation(((options: https.RequestOptions, receive: (r: http.IncomingMessage) => void) => {
       const peer = server.address();
       if (!peer || typeof peer === "string") throw new Error("No TLS fixture");
-      const call = resolveTestIpRequest(input, policy)!;
-      // Only the isolated test chooses this loopback peer. Production requires the approved literal.
-      call.url = new URL("https://127.0.0.1:" + peer.port);
-      await expect(sendTestIpRequest(call, new AbortController().signal)).rejects.toMatchObject({ code: "DEPTH_ZERO_SELF_SIGNED_CERT" });
-      expect(received).toBe(false);
-    } finally { server.close(); }
+      expect(options.agent).toBe(false);
+      expect(options.port).toBe(8443);
+      // Keep all TLS options from the actual policy decision. Only replace the network endpoint.
+      return original({ ...options, hostname: "127.0.0.1", port: peer.port }, receive);
+    }) as typeof https.request);
+    try {
+      const send = (ip: string) => {
+        const origins = ["https://" + ip + ":8443"];
+        const policyDigest = createHash("sha256").update(JSON.stringify(origins)).digest("hex");
+        const call = resolveTestIpRequest({ ...input, index: 0, policyDigest }, { origins, reserved: [] })!;
+        return sendTestIpRequest(call, new AbortController().signal);
+      };
+      for (const ip of ["10.42.2.25", "172.16.246.71", "172.31.246.71", host]) {
+        await expect(send(ip)).resolves.toMatchObject({ status: 200 });
+      }
+      expect(received).toBe(4);
+      for (const ip of ["172.15.246.71", "172.32.246.71", "93.184.216.34"]) {
+        await expect(send(ip)).rejects.toMatchObject({ code: "DEPTH_ZERO_SELF_SIGNED_CERT" });
+      }
+      expect(received).toBe(4);
+      expect(dial).toHaveBeenCalledTimes(7);
+    } finally { dial.mockRestore(); server.close(); }
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
