@@ -45,6 +45,8 @@ The source fetch requests one pinned SHA with no tags, submodules or automatic m
 
 The caller must check the project, Actor and lease before preparation and again after hashing. The sink receives a SHA-256 and exact size and must consume the stream with backpressure. Enabling this path requires authenticated intake and a matching checkout client that verifies the digest and enforces its own budget. No project or runtime option enables it today.
 
+An isolated image helper can consume a large review stream. It requires a 64-digit lowercase hexadecimal SHA-256 in `x-checkout-sha256`, checks the digest before accepting the index, and allows 512 MiB packed and 768 MiB each of inflated and estimated checkout data. The per-object limit stays at 64 MiB. Session origins are rejected. No deployed template or CLI option selects this helper, and the standard receiver ignores the digest header when choosing its budget.
+
 ### Checkout intake contract
 
 `registerReviewCheckoutIntake` serves a no-store GET to `/internal/substrate/runs/:runId/checkout.pack` only when given explicit project and template pairs. The route accepts no query parameters. It requires an Actor JWT, a current ordinary Codex MR receipt with a bound Manager, the active claim, and an enabled OAuth credential. The server rechecks GitLab project and open MR metadata as well as the JWT and live lease after preparation, before sending any bytes. A checkout client must wait for Manager key binding. It must not retry a partial stream as a continuation.
