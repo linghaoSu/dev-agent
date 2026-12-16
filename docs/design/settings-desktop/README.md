@@ -40,4 +40,4 @@ Open Design 的 Dev Agent 项目源文件为 `Project-Environment-Variables.html
 
 ### 测试环境出口白名单
 
-Open Design 的 Dev Agent 项目源文件为 `Project-Test-Egress.html`。[交互原型](./project-test-egress.html) 默认空列表，可切换只读、已配置、达到上限和深浅主题。增删仅影响页面合成数据，不发起网络请求。
+Open Design 的 Dev Agent 项目源文件为 `Project-Test-Egress.html`。交互原型 `project-test-egress.html` 默认空列表，可切换只读、已配置、达到上限和深浅主题。增删仅影响页面合成数据，不发起网络请求。

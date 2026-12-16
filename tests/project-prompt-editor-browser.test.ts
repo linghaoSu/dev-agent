@@ -72,7 +72,7 @@ function checkInset(button) {
 async function waitFor(check, description) {
   const deadline = performance.now() + 5000;
   while (!check()) {
-    if (performance.now() >= deadline) throw new Error(description + ": " + document.body.textContent.slice(0, 160));
+    if (performance.now() >= deadline) throw new Error(description + ": " + (query(".project-egress")?.textContent?.slice(-220) ?? document.body.textContent.slice(0, 160)));
     await new Promise(resolve => requestAnimationFrame(resolve));
   }
 }
@@ -311,7 +311,8 @@ try {
   await waitFor(()=>query('[role="alert"]'), "Rejected input not explained");
   if (changes) throw new Error("Credentials sent to server");
   setValue(originField(), "  "+address+"/  ");
-  await waitFor(()=>!query('[role="alert"]'), "Error not cleared");
+  await waitFor(()=>!query('[role="alert"]') && query(".project-egress code")?.textContent===address &&
+    originField().value==="*.example.test" && !button("保存").disabled, "URL parse after error");
   button("保存").click();
   await waitFor(()=>edit(address,"删除"), "Origin did not save");
   button("添加地址").click();
