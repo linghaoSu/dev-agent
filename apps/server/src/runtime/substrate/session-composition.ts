@@ -11,7 +11,8 @@ import { registerSubstrateSessionCheckout, SubstrateSessionCheckoutStore } from 
 import { SubstrateSessionIdleStore } from "./session-idle-store.ts";
 import { SubstrateSessionModelStore } from "./session-model-store.ts";
 import { NativeSubstrateSessionRuntime } from "./session-runtime.ts";
-import { ensureSessionActorTemplate } from "./session-template.ts";
+import { sessionPackLease } from "./session-pack-lease.ts";
+import { sessionActorTemplate, ensureSessionActorTemplate } from "./session-template.ts";
 import { holdSubstrateSessionTeardown } from "./session-teardown.ts";
 
 interface CompositionInput {
@@ -22,6 +23,7 @@ interface CompositionInput {
   atespace: string;
   review: SubstrateReviewOptions;
   settings: SubstrateSessionOptions;
+  additional?: readonly (SubstrateReviewOptions & { sessionImages?: SubstrateSessionOptions["images"] | undefined })[];
   control: SubstrateControlClient;
   runs: ActorRunStore;
   actors: SubstrateActorService;
@@ -49,15 +51,31 @@ export async function createNativeSessionComposition(config: CompositionInput) {
   const templateInput = {
     atespace, workerSelector: review.workerSelector, resources: review.resources, sessionOrigin: reviewOrigin, images: settings.images,
   };
+  const packRules = rules.filter(rule => rule.https?.hostnames.includes(reviewHost));
+  const secondary = new Map((config.additional ?? []).flatMap(route => {
+    if (!route.sessionImages) return [];
+    if (route.checkoutSource !== "review-pack-v1" || packRules.length !== 1 || route.reviewOrigin !== review.reviewOrigin) {
+      throw new Error("Invalid secondary Session intake");
+    }
+    const input = { packProject: route.project, atespace, workerSelector: route.workerSelector, resources: route.resources,
+      sessionOrigin: reviewOrigin, images: route.sessionImages };
+    const templateVersion = sessionActorTemplate(input).version;
+    return [[route.project.id, { project: route.project, templateVersion, gitlabOrigin, input,
+      allowUpdatedReview: route.allowUpdatedReview === true }] as const];
+  }));
   const sessions = new NativeSubstrateSessionRuntime({
+    secondary,
     sessions: store, project: review.project, actors, runs, control, idle, ...router,
     currentBoot: (taskId, sessionId, actorUid) => boot.current(taskId, sessionId, actorUid),
     reserveTeardown: owner => holdSubstrateSessionTeardown(db, owner),
     stageModel: binding => model.stage(binding),
     async plan(task, opening, _user, signal) {
       if (!task.headSha) throw new Error("Substrate Session requires a fixed checkout revision");
-      const template = await ensureSessionActorTemplate(control, templateInput, signal);
-      return { ...template, runId: opening.id, sessionId: opening.id, taskId: task.id, targetSha: task.headSha, atespace, rules };
+      const extra = secondary.get(task.project.id);
+      if (!extra && task.project.id !== review.project.id) throw new Error("Session project changed");
+      const template = await ensureSessionActorTemplate(control, extra?.input ?? templateInput, signal);
+      return { ...template, runId: opening.id, sessionId: opening.id, taskId: task.id, targetSha: task.headSha, atespace,
+        rules: extra ? packRules : rules };
     },
   });
 
@@ -77,5 +95,17 @@ export async function createNativeSessionComposition(config: CompositionInput) {
       },
     });
   }
-  return { sessions, register, issuer, readEndpoint: router.readEndpoint };
+  async function packLease(actor: import("./review-receipt.ts").SubstrateActorIdentity) {
+    const run = await db.substrateActorRun.findUnique({
+      where: { actorUid_historyKey: { actorUid: actor.uid, historyKey: "" } },
+      select: { taskId: true, sessionId: true },
+    });
+    if (!run?.sessionId) return;
+    const task = await store.getTask(run.taskId);
+    const route = task && secondary.get(task.project.id);
+    if (!task || !route || !sessions.acceptsTask(task)) return;
+    return sessionPackLease(db, actor, route);
+  }
+  return { sessions, register, issuer, readEndpoint: router.readEndpoint,
+    ...(secondary.size && { packLease }) };
 }

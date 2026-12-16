@@ -7,6 +7,7 @@ interface SessionTemplateInput {
   workerSelector: Record<string, string>;
   resources: { cpuMillicores: number; memoryBytes: number };
   sessionOrigin: string;
+  packProject?: { id: number; pathWithNamespace: string };
   images: { session: string; checkout: string };
 }
 
@@ -49,6 +50,7 @@ export function sessionActorTemplate(input: SessionTemplateInput): { template: S
       },
       {
         name: "gitlab-checkout", image: images.checkout,
+        ...(input.packProject && { command: ["node", "/opt/review/checkout.mjs"], args: ["--checkout-pack-v1"] }),
         env: [{ name: "CI_AGENT_SESSION_ORIGIN", value: sessionOrigin }, { name: "NODE_EXTRA_CA_CERTS", value: caFile },
           { name: "GIT_SSL_CAINFO", value: caFile }],
         volumeMounts: [mount("workspace"), mount("checkout"), mount("trust")],
@@ -56,7 +58,9 @@ export function sessionActorTemplate(input: SessionTemplateInput): { template: S
       },
     ],
   };
-  const version = createHash("sha256").update(actorTemplateComparisonKey(template)).digest("hex").slice(0, 40);
+  const hash = createHash("sha256").update(actorTemplateComparisonKey(template));
+  if (input.packProject) hash.update(JSON.stringify([input.packProject.id, input.packProject.pathWithNamespace]));
+  const version = hash.digest("hex").slice(0, 40);
   return { version, template: { ...template, metadata: { atespace, name: `ci-session-${version}` } } };
 }
 
