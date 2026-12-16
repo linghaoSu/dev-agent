@@ -27,11 +27,10 @@ export async function testApiFixture(receiver: Receiver[0], db: Receiver[1], ver
     if (options.hostname !== target || options.port !== 8111 || options.agent !== false) throw new Error("Unexpected destination");
     return dial({ ...options, hostname: "127.0.0.1", port: address.port }, receive);
   }) as typeof http.request);
-  onTestFinished(async () => {
+  onTestFinished(() => {
     socket.mockRestore();
     server.closeAllConnections();
     server.close();
-    await db.projectTestEgress.deleteMany({ where: { projectId: project.id } });
   });
   return {
     origins,
