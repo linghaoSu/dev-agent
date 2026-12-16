@@ -80,6 +80,8 @@ The Manager signs a single POST per request with the `test-request` proof domain
 
 ### Project API access in local previews
 
+For approved IPv4 targets, the Manager and browser receive identical sorted, normalized origin lists, including DNS entries. A literal address at zero-based position i uses only the local Manager port 18440 + i. The gate starts the Manager only on a consumer. No literal target enters an Actor network grant. Entries require platform-approved private CIDRs and a compatible signed Manager, browser owner and intake. Removing the allowlist invalidates startup checks and subsequent relayed requests.
+
 Only a native, same-project Codex MR review selected for visual verification at `http://127.0.0.1:4173` reads project test destinations. Pack checkout, private questions, writes, Issue work, unselected reviews and preparation Actors have no new egress rules. A Vue producer uses the same template as the consumer but retains its separate registry-only dependency policy. Browser arguments participate in the template UID and cache key. The dispatcher checks configured destinations before reservation, policy installation and resume. An already running Actor retains its policy until released.
 
 All containers inside a review Actor share network access. A local development server may proxy requests to approved test APIs. An origin grants the whole host and port, not just a path. TLS passthrough checks the ClientHello and port without rewriting credentials. Only approve dedicated test servers with trusted DNS, including every matching subdomain. Do not rely on passthrough to restrict HTTP Host routing on a shared ingress.
