@@ -412,9 +412,10 @@ const reviewIntake = config.substrateActorJwtIssuer
   ? (await import("./runtime/substrate/review-intake.ts")).createConfiguredSubstrateReviewIntake(
     prisma, config.substrateActorJwtIssuer, config.browserArtifactRoot, Boolean(userAuth.enabled && previewOriginFor), projectEnvironment.read,
     [config.gitlabToken, config.providerProxyToken, config.gitlabUserTokenEncryptionKey], substrateRuntime?.previewReviews,
-    substrateRuntime?.testEgressProject && substrateRuntime.testEgressCidrs?.length ? {
+    substrateRuntime?.testEgressProject ? {
       project: substrateRuntime.testEgressProject, cidrs: substrateRuntime.testEgressCidrs,
-      reserved: [...substrateRuntime.testEgressReservedHosts, new URL(config.publicBaseUrl).hostname],
+      reserved: [...substrateRuntime.testEgressReservedHosts, new URL(config.publicBaseUrl).hostname,
+        ...[config.databaseUrl, config.redisUrl].flatMap(url => url && URL.parse(url)?.hostname ? [new URL(url).hostname] : [])],
     } : undefined)
   : undefined;
 const app = await createServerApp({

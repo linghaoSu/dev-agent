@@ -12,7 +12,7 @@ import { resolveTestIpRequest, sendTestIpRequest } from "./test-ip-transport.ts"
 export type TestIpConfig = {
   project: { id: number; pathWithNamespace: string };
   reserved: readonly string[];
-  cidrs: readonly string[];
+  cidrs?: readonly string[];
 };
 
 async function infrastructure(reserved: readonly string[]) {
@@ -27,7 +27,7 @@ async function infrastructure(reserved: readonly string[]) {
 
 export function registerTestIpIntake(app: FastifyInstance, db: PrismaClient,
   verify: ReturnType<typeof substrateActorVerifier>, config: TestIpConfig, secrets: (string | undefined)[] = []) {
-  if (!config.cidrs.length) return;
+  if (config.cidrs?.length === 0) return;
   const receipts = new SubstrateReviewReceipts(db);
   const { project, cidrs } = config;
   void app.register(async route => {

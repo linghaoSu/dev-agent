@@ -32,6 +32,17 @@ export function buildViewDiffActorTemplate(options: ViewDiffTemplateOptions) {
 
 export interface GoHoverNetwork { goProxy: string; goSumDb: string; }
 
+// Keep the reserved hosts in sync with the network the Go preparer actually uses.
+export function goHoverServices(go: GoHoverNetwork) {
+  const proxies = go.goProxy.split(",").map(value => value.trim());
+  if (proxies.at(-1) === "direct") proxies.pop();
+  const sumDb = go.goSumDb.trim();
+  const configuredSumDb = sumDb.split(/\s+/);
+  const checkOrigin = sumDb === "off" ? undefined
+    : configuredSumDb[1] || `https://${configuredSumDb[0]?.split("+")[0] || "sum.golang.org"}`;
+  return { proxies, sumDb, services: [...proxies, ...(checkOrigin ? [checkOrigin] : [])] };
+}
+
 export function buildViewHoverActorTemplate(options: Omit<ViewDiffTemplateOptions, "viewDiffOrigin"> & {
   viewHoverOrigin: string;
   goNetwork?: GoHoverNetwork;
@@ -60,14 +71,9 @@ export function buildViewHoverActorTemplate(options: Omit<ViewDiffTemplateOption
   const go = options.goNetwork;
   if (!go) return buildViewToolTemplate({ ...options, viewDiffOrigin: options.viewHoverOrigin },
     { name: "view-hover", env: "CI_AGENT_VIEW_HOVER", audience: VIEW_HOVER_AUDIENCE });
-  const proxies = go.goProxy.split(",").map(value => value.trim());
-  if (proxies.at(-1) === "direct") proxies.pop();
+  const { proxies, sumDb, services } = goHoverServices(go);
   if (!proxies.length) throw new Error("Native Go hover requires an HTTPS module proxy");
-  const sumDb = go.goSumDb.trim();
-  const configuredSumDb = sumDb.split(/\s+/);
-  const checkOrigin = sumDb === "off" ? undefined
-    : configuredSumDb[1] || `https://${configuredSumDb[0]?.split("+")[0] || "sum.golang.org"}`;
-  const hosts = [...proxies, ...(checkOrigin ? [checkOrigin] : [])].map(value => {
+  const hosts = services.map(value => {
     const url = URL.parse(value);
     if (!url || value.includes("|") || url.protocol !== "https:" || !/^[a-z0-9.-]+$/.test(url.hostname) || url.username || url.password || url.search || url.hash
       || [origin(options.viewHoverOrigin).hostname, origin(options.repositoryOrigin).hostname].includes(url.hostname)) {

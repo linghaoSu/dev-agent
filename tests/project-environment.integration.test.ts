@@ -197,6 +197,23 @@ integration("Encrypted project environment", () => {
       expect(JSON.stringify(events)).not.toContain(first[0]);
       expect(JSON.stringify(events)).not.toContain(owner.accessToken);
 
+      const defaults = await createEnforceServerApp({
+        config, store, userAuth, projectTestEgressDb: db, testEgressProjectId: 42,
+        runner: {} as DockerAgentRunner,
+        queue: { enqueue: async () => {}, enqueueReportRetry: async () => {}, start() {}, close: async () => {} },
+      });
+      try {
+        const exact = ["https://172.16.246.71:31212", "http://93.184.216.34:8080"];
+        const save = (origins: string[], expectedOrigins: string[], url = root) =>
+          defaults.inject({ method: "PUT", url, headers: { origin }, payload: { origins, expectedOrigins } });
+        vi.mocked(userAuth.projectAccessLevel).mockResolvedValueOnce(40);
+        expect((await save(exact, [], other)).statusCode).toBe(400);
+        expect((await save(["http://127.0.0.1"], [])).statusCode).toBe(400);
+        expect((await save(exact, [])).statusCode).toBe(200);
+        expect((await defaults.inject(root)).json()).toEqual({ origins: exact, canWrite: true });
+        expect((await save([], exact)).statusCode).toBe(200);
+      } finally { await defaults.close(); }
+
       const old = ["https://192.168.247.24", "https://192.168.247.25", "https://192.168.247.26"];
       await db.projectTestEgress.create({ data: { projectId: 42, origins: old } });
       expect((await put([old[2], old[0]], old)).statusCode).toBe(400);
