@@ -71,3 +71,12 @@ the lease and revalidates the opening, current Developer access, repository
 and both MR refs before export and again before writing bytes. The existing
 review route still requires a running task. Registration requires an explicit
 deployment admission. No repository URL or credential is passed in this GET.
+
+For an authorized exact IPv4 API origin, the Playwright owner keeps the original
+URL in Chromium and sends only the path and query to the Manager on loopback
+port 18440 plus the zero-based position in the entire immutable origin list.
+The control plane owns target selection and verifies upstream TLS. A hostname
+wildcard never admits an IP. Only preview-origin fetch/XHR may use this path.
+The owner enforces CORS including preflight, denies cookies, filters response
+headers, and rejects redirects, requests above 512 KiB and responses above
+2 MiB. The application never receives a Manager credential.

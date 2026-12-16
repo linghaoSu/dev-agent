@@ -44,7 +44,28 @@ for (const port of [8443, 8444, 8080]) {
     : createHttpsServer({ key: readFileSync("/tmp/key.pem"), cert: readFileSync("/tmp/cert.pem") }, api);
   await once(endpoint.listen(port, "127.0.0.1"), "listening");
 }
+for (const port of [18440, 18441, 18442, 18443]) {
+  const manager = createServer((req, res) => {
+    appendFileSync("/tmp/slots", port + " " + req.method + " " + req.url + "\n");
+    if (req.headers.origin !== "http://127.0.0.1:4173" || req.headers.cookie || req.headers.referer ||
+        req.headers["sec-fetch-site"] || req.headers["sec-fetch-dest"]) return res.writeHead(403).end();
+    if (req.url !== "/deny") res.setHeader("Access-Control-Allow-Origin", req.headers.origin);
+    if (req.url === "/jump") return res.writeHead(302, { location: "/escaped" }).end();
+    if (req.method === "OPTIONS") {
+      if (req.headers.authorization || req.headers["access-control-request-headers"] !== "authorization" ||
+          req.headers["access-control-request-method"] !== "GET" || req.url === "/not-allowed") return res.writeHead(403).end();
+      return res.writeHead(204, { "Access-Control-Allow-Headers": "authorization" }).end();
+    }
+    if (req.url === "/private" && req.headers.authorization !== "Bearer synthetic") return res.writeHead(403).end();
+    res.setHeader("X-Untrusted", "invalid");
+    res.setHeader("Access-Control-Expose-Headers", "X-Untrusted, ETag");
+    res.setHeader("ETag", "fixture");
+    res.end("slot" + port);
+  });
+  await once(manager.listen(port, "127.0.0.1"), "listening");
+}
 const server = createServer((req, res) => {
+  if (req.url === "/slot") return res.writeHead(302, { location: "http://127.0.0.1:18440/admin" }).end();
   if (req.url === "/bounce") return res.writeHead(302, { location: "http://www.team.test:8080/leak" }).end();
   res.writeHead(200, { "content-type": "text/html" }).end(`<h1>Loopback fixture</h1>
 <script>
@@ -60,7 +81,29 @@ const server = createServer((req, res) => {
       "http://www.team.test:8080/docs", "http://deep.www.team.test:8080/docs", "http://team.test:8080/docs"]) {
     calls.push(await probe(url));
   }
+  const httpIP = "http://192.0.2.18:8080";
+  const httpsIP = "https://192.0.2.18";
+  const credential = { headers: { authorization: "Bearer synthetic" } };
+  calls.push(await fetch(httpIP + "/check?q=1").then(async r => {
+    if (r.url !== httpIP + "/check?q=1" || r.headers.has("x-untrusted") || r.headers.get("etag") !== "fixture")
+      return "bad-response";
+    return r.text();
+  }).catch(() => "blocked"));
+  calls.push(await new Promise(resolve => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("GET", httpsIP + "/xhr");
+    xhr.onload = () => resolve(xhr.responseText);
+    xhr.onerror = () => resolve("blocked");
+    xhr.send();
+  }));
+  calls.push(await probe(httpsIP + "/private", credential));
+  calls.push(await probe(httpsIP + "/not-allowed", credential));
+  for (const url of [httpIP + "/deny", httpIP + "/jump", httpIP + "//wrong", "http://192.0.2.18:8081/no",
+      "https://192.0.2.19/no", "http://127.0.0.1:18440/admin"]) calls.push(await probe(url));
+  calls.push(await probe(httpIP + "/forged", { headers: { "x-ci-agent-jwt": "not-allowed" } }));
   if (calls.includes("verified")) {
+    calls.push(await probe("/slot"));
+    calls.push(await probe("/bounce"));
     for (const tag of ["img", "iframe"]) {
       await new Promise(resolve => {
         const node = document.createElement(tag);
@@ -82,7 +125,7 @@ previous=
 for actor in aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb cccccccc-cccc-cccc-cccc-cccccccccccc; do
   echo "$actor" > "$root/actor-uid"
   origins=()
-  if [[ "$actor" != c* ]]; then origins=(https://api.example.test:8443 "http://*.team.test:*"); fi
+  if [[ "$actor" != c* ]]; then origins=("http://*.team.test:*" "http://192.0.2.18:8080" "https://192.0.2.18" "https://api.example.test:8443"); fi
   id=$(docker run --network none --pull never -d \
     --add-host api.example.test:127.0.0.1 --add-host other.example.test:127.0.0.1 \
     --add-host www.team.test:127.0.0.1 --add-host deep.www.team.test:127.0.0.1 --add-host team.test:127.0.0.1 \
@@ -114,6 +157,11 @@ for actor in aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa bbbbbbbb-bbbb-bbbb-bbbb-bbbbbb
       ci-agent-playwright open http://127.0.0.1:4173 >/dev/null
     expected=blocked,blocked,blocked,blocked,blocked,blocked,blocked,blocked,blocked,blocked
     if [[ "$actor" == b* ]]; then expected=verified,blocked,blocked,blocked,verified,blocked,blocked,verified,blocked,blocked; fi
+    if [[ "$actor" == b* ]]; then
+      expected+=,slot18441,slot18442,slot18442,blocked,blocked,blocked,blocked,blocked,blocked,blocked,blocked,blocked,blocked
+    else
+      expected+=,blocked,blocked,blocked,blocked,blocked,blocked,blocked,blocked,blocked,blocked,blocked
+    fi
     for i in {1..30}; do
       result=$(docker exec --user 1000:1000 -e CI_AGENT_PLAYWRIGHT_CAPABILITY_FILE="$ready" "$id" ci-agent-playwright text h1)
       if [[ "$result" == "$expected" ]]; then break; fi
@@ -121,6 +169,13 @@ for actor in aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa bbbbbbbb-bbbb-bbbb-bbbb-bbbbbb
       sleep .2
     done
     if [[ "$actor" == b* ]]; then
+      test "$(docker exec "$id" cat /tmp/slots)" = '18441 GET /check?q=1
+18442 GET /xhr
+18442 OPTIONS /private
+18442 GET /private
+18442 OPTIONS /not-allowed
+18441 GET /deny
+18441 GET /jump'
       test "$(docker exec "$id" cat /tmp/api-log)" = 'GET api.example.test:8443/apis
 GET api.example.test:8443/redirect
 GET api.example.test:8443/no-cors
@@ -130,6 +185,7 @@ GET api.example.test:8443/auth
 GET www.team.test:8080/docs'
     else
       docker exec "$id" test ! -e /tmp/api-log
+      docker exec "$id" test ! -e /tmp/slots
     fi
   fi
   docker rm -f "$id" >/dev/null
