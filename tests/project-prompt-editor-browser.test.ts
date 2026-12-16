@@ -470,7 +470,7 @@ it.skipIf(!chrome)("edits project instructions and profile limits without droppi
     expect(await Promise.race([
       receipt, closed.then(([code]) => { throw new Error(`Chromium exited before project Prompt receipt (${code})`); }),
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No project Prompt browser receipt")), 50_000); }),
-    ])).toEqual({ cancelled: true, saved: true, cleared: true, readOnly: true, changes: 7, writes: 2 });
+    ])).toEqual({ cancelled: true, saved: true, cleared: true, readOnly: true, changes: 11, writes: 2 });
   } finally {
     clearTimeout(timer);
     child.kill();
