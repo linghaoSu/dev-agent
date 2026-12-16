@@ -13,7 +13,7 @@ if (process.argv[2] === "seed") {
 assert(!existsSync("/workspace/node_modules"));
 const git = (...args) => execFileSync("git", args, { cwd: "/workspace", uid: 1000, gid: 1000, encoding: "utf8" }).trim();
 git("init", "-q");
-git("add", "package.json", "pnpm-lock.yaml", ".pnpmfile.cjs");
+git("add", "package.json", "pnpm-lock.yaml", ".pnpmfile.cjs", ...(existsSync("/tmp/rsbuild.mjs") ? ["src"] : []));
 git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "Review fixture");
 rmSync("/usr/local/bin/codex");
 writeFileSync("/usr/local/bin/codex", `#!/usr/local/bin/node
@@ -25,11 +25,13 @@ async function review() {
   assert.equal(process.getuid(), 1000);
   assert(readFileSync(0, "utf8").includes("Review"));
   assert(!existsSync("/tmp/forbidden-hook"));
-  const text = require("/workspace/node_modules/fixture-preview");
+  const real = existsSync("/tmp/rsbuild.mjs");
+  assert(!existsSync("/workspace/forbidden-hook"));
+  const text = real ? "offline-installed" : require("/workspace/node_modules/fixture-preview");
   assert.equal(text, "offline-installed");
-  const server = require("node:http").createServer((req, res) =>
+  const server = real ? await (await import("/tmp/rsbuild.mjs")).serve() : require("node:http").createServer((req, res) =>
     res.writeHead(200, { "content-type": "text/html" }).end("<h1>" + text + "</h1>"));
-  await once(server.listen(4173, "127.0.0.1"), "listening");
+  if (!real) await once(server.listen(4173, "127.0.0.1"), "listening");
   // Async client calls leave the event loop free to serve Chromium.
   const cli = require("node:util").promisify(require("node:child_process").execFile);
   const call = (...args) => cli("ci-agent-playwright", args, { timeout: 12000, encoding: "utf8" });
@@ -41,6 +43,7 @@ async function review() {
   while (!existsSync("/tmp/mr-viewed")) await delay(60, null, { signal });
   writeFileSync(process.argv[process.argv.indexOf("--output-last-message") + 1],
     JSON.stringify({ changeSummary: text, comments: [] }));
+  if (real) { server.kill(); return; }
   server.closeAllConnections();
   server.close();
 }

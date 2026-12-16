@@ -211,7 +211,7 @@ jobs:
         timeout-minutes: 3
         run: bash tests/substrate-playwright-store.sh
       - name: Verify signed Issue cancellation and offline MR preview across Runner, Chromium, Manager and PostgreSQL
-        timeout-minutes: 4
+        timeout-minutes: 6
         shell: bash
         run: |
           set -euo pipefail
@@ -231,6 +231,7 @@ jobs:
           grep -F 'Verified Manager interruption marker and production Playwright owner shutdown' "$RUNNER_TEMP/issue-preview.log"
           grep -F 'Verified live Chromium JPEG via Manager signature' "$RUNNER_TEMP/issue-preview.log"
           grep -F 'Verified live MR Chromium JPEG and access revocation with offline Runner and WebM playback' "$RUNNER_TEMP/issue-preview.log"
+          grep -F 'Verified offline Rsbuild and Vitest with rendered PNG and WebM' "$RUNNER_TEMP/issue-preview.log"
       - name: Verify the native OAuth tunnel for an approved isolated Issue
         run: pnpm exec tsx fixtures/docker-issue-plan/verify.mts --playwright --native-oauth-connect --cancel-playwright
       - name: Complete an approved isolated Issue with stock native OAuth and Playwright
