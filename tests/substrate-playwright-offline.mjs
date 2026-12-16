@@ -17,6 +17,7 @@ export async function prepareStore(probe) {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     chownSync(dir, 1000, 1000);
   }
+  chmodSync("/run/ci-agent-vue-cache", 0o700);
   chownSync("/run/ci-agent-vue-cache", 1000, 1000);
   const asUser = { uid: 1000, gid: 1000, cwd: workspace, env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: "/home/node", CI: "1" } };
   const check = async expected => {
@@ -25,8 +26,9 @@ export async function prepareStore(probe) {
     assert.equal(stdout.trim(), expected);
   };
   await check("no-store");
-  const pkg = { name: "fixture-preview", version: "1.0.0", main: "index.js" };
+  const pkg = { name: "fixture-preview", version: "1.0.0", main: "index.js", bin: { "fixture-preview": "check.js" } };
   writeFileSync(pack + "/package.json", JSON.stringify(pkg));
+  writeFileSync(pack + "/check.js", '#!/usr/bin/env node\nconsole.log(require("./index.js"));\n', { mode: 0o755 });
   writeFileSync(pack + "/index.js", 'module.exports = "offline-installed";');
   await promisify(execFile)("tar", ["-czf", "/tmp/preview.tgz", "-C", "/tmp", "package"], asUser);
   const bytes = readFileSync("/tmp/preview.tgz");
@@ -43,7 +45,7 @@ export async function prepareStore(probe) {
   await once(server, "listening");
   writeFileSync(workspace + "/package.json", JSON.stringify({
     name: "offline-root", version: "1.0.0", packageManager: "pnpm@10.30.0",
-    scripts: { postinstall: "touch /tmp/forbidden-hook" }, dependencies: { [pkg.name]: pkg.version },
+    scripts: { postinstall: "touch /tmp/forbidden-hook" }, devDependencies: { [pkg.name]: pkg.version },
   }));
   try {
     await promisify(execFile)("pnpm", ["install", "--ignore-scripts", "--registry", registry, "--store-dir", cache], asUser);
@@ -66,7 +68,9 @@ export async function prepareStore(probe) {
 set -eu
 test "$(id -u)" = 1000
 test -n "$(cat)"
-test -f node_modules/fixture-preview/index.js
+test ! -e /proc/self/fd/3
+test -x node_modules/.bin/fixture-preview
+test "$(node_modules/.bin/fixture-preview)" = offline-installed
 test ! -e /tmp/forbidden-hook
 exec node preview.cjs
 `);
