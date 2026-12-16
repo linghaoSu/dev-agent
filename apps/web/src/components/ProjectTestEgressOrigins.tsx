@@ -15,9 +15,18 @@ function hostChange(draft: Draft, text: string): Draft {
 
 function compile(draft: Draft) {
   const host = draft.host.trim().toLowerCase();
-  if (!/^(?:\*\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(host)) return "请填写域名或 IPv4 地址，不能单独填写 * 或包含路径、参数及凭据。";
+  const wildcard = host.startsWith("*.");
+  const name = wildcard ? host.slice(2) : host;
+  const labels = name.split(".");
+  if (host.length > 253 || labels.length < 2 ||
+      labels.some(label => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) {
+    return "请填写域名或 IPv4 地址，不能单独填写 * 或包含路径、参数及凭据。";
+  }
+  // A wildcard is a policy prefix, not part of a browser URL.
   try {
-    if (new URL("https://" + host).hostname !== host) return "请填写完整的主机地址。";
+    if (new URL("https://" + name).hostname !== name || (wildcard && /^[\d.]+$/.test(name))) {
+      return "请填写完整的主机地址，IPv4 地址不支持通配符。";
+    }
   } catch { return "请检查主机地址。"; }
   const enabled = schemes.filter(scheme => draft[scheme]);
   if (!enabled.length) return "请选择协议。";
@@ -144,7 +153,8 @@ function Origins({ projectId }: { projectId: string }) {
       <label><input type="checkbox" checked={draft.all} disabled={busy}
         onChange={event => change({ all: event.currentTarget.checked })} /> 该域名的全部端口</label>
       <p className="env-context">全部端口仅限一种协议，不能与已有规则重叠。指定多个端口时用逗号分隔，如 443, 8443。每个协议和端口组合占用一个名额。</p>
-      {typeof entries !== "string" && <code>{entries.join(" · ")}</code>}
+      {typeof entries !== "string" ? <code>{entries.join(" · ")}</code>
+        : draft.host.trim() && !error && <p className="env-context">{entries}</p>}
     </>}
     {error && <p role="alert" className="run-pref-note err">{error}</p>}
     <div className="env-actions">

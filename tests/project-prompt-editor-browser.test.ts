@@ -305,10 +305,13 @@ try {
   await waitFor(()=>button("添加地址"), "Could not add origin");
   button("添加地址").click();
   await waitFor(()=>originField() && document.activeElement===originField(), "Origin field not focused");
-  setValue(originField(), "https://user:password@api.test.example/private");
-  await waitFor(()=>!button("保存").disabled, "Save unavailable");
-  button("保存").click();
-  await waitFor(()=>query('[role="alert"]'), "Rejected input not explained");
+  for (const bad of ["https://user:password@api.test.example", "https://api.test.example/private",
+    "ftp://api.test.example", "https://a.*.test", "*.192.168.1.1"]) {
+    setValue(originField(), bad);
+    await waitFor(()=>!button("保存").disabled && !query('[role="alert"]') && !query(".project-egress code"), "Invalid URL parsed");
+    button("保存").click();
+    await waitFor(()=>query('[role="alert"]'), "Rejected input not explained");
+  }
   if (changes) throw new Error("Credentials sent to server");
   setValue(originField(), "  "+address+"/  ");
   await waitFor(()=>!query('[role="alert"]') && query(".project-egress code")?.textContent===address &&
