@@ -20,6 +20,7 @@ import { MemoryRouter } from "react-router-dom";
 import { DEFAULT_PROFILE_SETTINGS } from "@ci-agent/shared";
 import { ProjectSettingsFields } from "./src/components/GroupEditor.tsx";
 import { SettingsCard } from "./src/views/profile/ProjectProfileView.tsx";
+import { ProjectTestEgressOrigins } from "./src/components/ProjectTestEgressOrigins.tsx";
 import { ProjectEnvironmentVariables } from "./src/components/ProjectEnvironmentVariables.tsx";
 import { ProjectPromptSettingSection } from "./src/components/ProjectPromptSettingSection.tsx";
 
@@ -71,7 +72,7 @@ function checkInset(button) {
 async function waitFor(check, description) {
   const deadline = performance.now() + 5000;
   while (!check()) {
-    if (performance.now() >= deadline) throw new Error(description + ": " + document.body.textContent.slice(0, 160));
+    if (performance.now() >= deadline) throw new Error(description + ": " + (query(".project-egress")?.textContent?.slice(-220) ?? document.body.textContent.slice(0, 160)));
     await new Promise(resolve => requestAnimationFrame(resolve));
   }
 }
@@ -273,7 +274,124 @@ try {
   button("保存新值").click();
   await waitFor(()=>!secretField()&&!edit("SCENARIO","替换")&&!button("添加变量"),"Revocation left names or draft");
   if(document.body.innerHTML.includes(secret)) throw new Error("Reflected error");
-  await network("/receipt", { method: "POST", body: JSON.stringify({ cancelled: true, saved: true, cleared: true, readOnly: true, writes }) });
+  const address = "https://*.example.test:8443";
+  let origins = [address], stale = false, canWrite = false, reads = 0, changes = 0, denied = false;
+  window.fetch = async (url, options) => {
+    if (url !== "/api/projects/7/test-egress-origins" || options.cache !== "no-store") throw new Error("Wrong project or cache");
+    if (options.method === "PUT") {
+      const body = JSON.parse(options.body);
+      changes++;
+      if (body.origins.includes("http://192.0.2.18:8080")) return Response.json({}, { status: 400 });
+      if (stale) return Response.json({}, { status: 409 });
+      if (denied) return Response.json({ error: secret }, { status: 403 });
+      if (!canWrite || JSON.stringify(body.expectedOrigins) !== JSON.stringify(origins)) throw new Error("Wrong base");
+      origins = body.origins;
+    } else reads++;
+    return Response.json({ origins, canWrite });
+  };
+  const renderOrigins = (key, canManage) => root.render(<ProjectSettingsFields key={key}>
+    <ProjectTestEgressOrigins projectId="7" canManage={canManage} />
+  </ProjectSettingsFields>);
+  const originField = () => query(".project-env input");
+  renderOrigins("member", false);
+  await waitFor(()=>query("h3")?.textContent==="测试环境出口白名单", "Missing section");
+  if (reads || button("添加地址")) throw new Error("Reporter could read origins");
+  renderOrigins("readonly", true);
+  await waitFor(()=>query("code")?.textContent===address, "Read-only origins missing");
+  if (button("删除") || button("添加地址")) throw new Error("Read-only changes available");
+  canWrite = true;
+  origins = [];
+  renderOrigins("write", true);
+  await waitFor(()=>button("添加地址"), "Could not add origin");
+  button("添加地址").click();
+  await waitFor(()=>originField() && document.activeElement===originField(), "Origin field not focused");
+  for (const bad of ["https://user:password@api.test.example", "https://api.test.example/private",
+    "ftp://api.test.example", "https://a.*.test", "*.192.168.1.1"]) {
+    setValue(originField(), bad);
+    await waitFor(()=>!button("保存").disabled && !query('[role="alert"]') && !query(".project-egress code"), "Invalid URL parsed");
+    button("保存").click();
+    await waitFor(()=>query('[role="alert"]'), "Rejected input not explained");
+  }
+  if (changes) throw new Error("Credentials sent to server");
+  setValue(originField(), "  "+address+"/  ");
+  await waitFor(()=>!query('[role="alert"]') && query(".project-egress code")?.textContent===address &&
+    originField().value==="*.example.test" && !button("保存").disabled, "URL parse after error");
+  button("保存").click();
+  await waitFor(()=>edit(address,"删除"), "Origin did not save");
+  button("添加地址").click();
+  await waitFor(()=>originField(), "Cannot reopen address");
+  setValue(originField(), "*.example.test:8443");
+  await waitFor(()=>!button("保存").disabled, "Cannot submit wildcard");
+  button("保存").click();
+  await waitFor(()=>query('[role="alert"]')?.textContent.includes("已放行"), "Duplicate wildcard not recognized");
+  if (changes !== 1) throw new Error("Duplicate written");
+  stale = true;
+  setValue(originField(), "http://api.example.test:8080");
+  await waitFor(()=>!query('[role="alert"]'), "Error not cleared");
+  button("保存").click();
+  await waitFor(()=>button("重新读取") && !edit(address,"删除"), "Conflict not shown");
+  stale = false;
+  button("重新读取").click();
+  await waitFor(()=>edit(address,"删除"), "Cannot recover from conflict");
+  document.documentElement.dataset.theme="light";
+  await envShot("egress-light", 1440);
+  edit(address,"删除").click();
+  await waitFor(()=>button("确认删除"), "Origin removal not confirmed");
+  button("取消").click();
+  await waitFor(()=>!button("确认删除") && edit(address,"删除")===document.activeElement, "Lost focus on cancel");
+  edit(address,"删除").click();
+  await waitFor(()=>button("确认删除"), "Cannot reopen removal");
+  button("确认删除").click();
+  await waitFor(()=>changes===3 && !origins.length && !edit(address,"删除"), "Cannot restore default");
+  button("添加地址").click();
+  await waitFor(()=>originField(), "Missing origin editor");
+  const httpsPorts = () => query('[aria-label="HTTPS 端口"]');
+  const httpPorts = () => query('[aria-label="HTTP 端口"]');
+  setValue(originField(), "http://192.0.2.18:8080");
+  await waitFor(()=>originField().value==="192.0.2.18" && httpPorts().value==="8080" && httpsPorts().disabled, "URL not split");
+  button("保存").click();
+  await waitFor(()=>query('[role="alert"]')?.textContent.includes("IPv4") && originField().value==="192.0.2.18", "Rejected IPv4 lost draft");
+  setValue(originField(), "https://api.example.test");
+  await waitFor(()=>!httpsPorts().disabled && httpPorts().disabled, "Protocol reset failed");
+  const protocols = () => document.querySelectorAll(".egress-protocol input[type=checkbox]");
+  protocols()[1].click();
+  await waitFor(()=>!httpPorts().disabled, "Dual protocol unavailable");
+  setValue(httpsPorts(), "443,8443");
+  setValue(httpPorts(), "8443");
+  await waitFor(()=>httpPorts().value==="8443", "Ports not editable");
+  button("保存").click();
+  await waitFor(()=>query('[role="alert"]')?.textContent.includes("不能相同"), "Cross protocol conflict accepted");
+  setValue(httpPorts(), "");
+  await waitFor(()=>!query('[role="alert"]'), "Error not cleared");
+  await envShot("egress-editor", 390);
+  button("保存").click();
+  await waitFor(()=>edit("http://api.example.test","删除") && edit("https://api.example.test:8443","删除")
+    && edit("https://api.example.test","删除") && origins.length===3, "Wrong protocol or port expansion");
+  button("添加地址").click();
+  await waitFor(()=>originField(), "Missing all-ports form");
+  const all = query(".project-egress form > label input[type=checkbox]");
+  if(all.checked) throw new Error("All ports must be explicit");
+  setValue(originField(), "*");
+  all.click();
+  await waitFor(()=>httpsPorts().disabled && all.checked, "All ports not selected");
+  button("保存").click();
+  await waitFor(()=>query('[role="alert"]'), "Bare wildcard accepted");
+  setValue(originField(), "*.edge.example.test");
+  await waitFor(()=>!query('[role="alert"]'), "Bare wildcard not cleared");
+  button("保存").click();
+  await waitFor(()=>edit("https://*.edge.example.test:*","删除"), "All ports not persisted");
+  origins = Array.from({length:8}, (_,i)=> "https://api"+i+".test.example");
+  renderOrigins("full", true);
+  await waitFor(()=>button("添加地址")?.disabled && edit(origins[7],"删除"), "Limit not enforced");
+  document.documentElement.dataset.theme="dark";
+  await envShot("egress-dark", 390);
+  denied = true;
+  edit(origins[7],"删除").click();
+  await waitFor(()=>button("确认删除"), "Removal unavailable");
+  button("确认删除").click();
+  await waitFor(()=>query('[role="alert"]') && !query("code") && !button("添加地址"), "Revoked access retained data");
+  if (document.body.innerHTML.includes(secret)) throw new Error("Reflected write error");
+  await network("/receipt", { method: "POST", body: JSON.stringify({ cancelled: true, saved: true, cleared: true, readOnly: true, changes, writes }) });
 } catch (error) {
   await network("/receipt", { method: "POST", body: JSON.stringify({ error: String(error) }) });
 }
@@ -327,7 +445,7 @@ it.skipIf(!chrome)("edits project instructions and profile limits without droppi
     expect(await Promise.race([
       receipt, closed.then(([code]) => { throw new Error(`Chromium exited before project Prompt receipt (${code})`); }),
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("No project Prompt browser receipt")), 50_000); }),
-    ])).toEqual({ cancelled: true, saved: true, cleared: true, readOnly: true, writes: 2 });
+    ])).toEqual({ cancelled: true, saved: true, cleared: true, readOnly: true, changes: 7, writes: 2 });
   } finally {
     clearTimeout(timer);
     child.kill();

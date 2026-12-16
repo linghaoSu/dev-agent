@@ -434,8 +434,14 @@ try {
     environment = { revision, values: response.values };
     return environment;
   }
-  let result;
+  let result, testApis;
   try {
+    const marker = process.argv[2] === "manager" ? 3 : 2;
+    if (process.argv[marker] === "--review-test-apis") {
+      const { startTestApis } = await import("./manager-test-api.mjs");
+      testApis = await startTestApis(JSON.parse(process.argv[marker + 1]), runPath, input, key, execution);
+      input.prompt += testApis.prompt;
+    }
     if (rebase) {
       const { buildCleanRebaseCandidate } = await import("./trusted-rebase.mjs");
       result = { status: "git-candidate", ...await buildCleanRebaseCandidate(input, keyDirectory, signal, async prompt => {
@@ -492,6 +498,7 @@ try {
         ...(rebase && [70, 71, 72].includes(error?.refusal) ? { exitCode: error.refusal } : {}) };
     }
   } finally {
+    testApis?.close();
     activityReader?.stop();
     const previewDone = stopPreview?.().catch(() => undefined);
     await seal?.close();

@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; media-src data:; base-uri 'none'; form-action 'none'">
+<title>Dev Agent · 测试环境出口白名单</title>
+<style>
+/* Same tokens as apps/web/src/styles.css, Phase 4 desktop. */
+:root{color-scheme:light;--bg:#eeece8;--raise:#f5f3ef;--panel:#faf8f4;--hover:#efede8;--line:#dedcd9;--hard:#c8c4c0;--ink:#292630;--sub:#50505a;--muted:#646371;--ac:#5146a1;--link:#514193;--tint:#eeebfb;--ok:#2a765d;--warn:#885114;--bad:#a83850;--focus:#5c4bae;--mono:ui-monospace,SFMono-Regular,Consolas,monospace;--label:clamp(172px,14vw,202px)}
+:root[data-theme=dark]{color-scheme:dark;--bg:#141318;--raise:#1a191f;--panel:#211f26;--hover:#29272f;--line:#37343d;--hard:#47434f;--ink:#f1eef4;--sub:#bdbcc6;--muted:#a19faa;--ac:#5753ab;--link:#c1bbff;--tint:#302b45;--ok:#78cfaa;--warn:#dfb672;--bad:#f0949f;--focus:#aaa1ff}
+*{box-sizing:border-box;min-width:0}
+body,button,input,select,textarea{font:14px/1.5 system-ui,"PingFang SC","Microsoft YaHei",sans-serif;color:var(--ink);margin:0}
+body{background:var(--bg);font-variant-numeric:tabular-nums} h1,h2,h3,p,ul{margin:0}h1{font-size:22px;letter-spacing:-.4px}h2{font-size:16px}h3{font-size:14px}b,strong,h1,h2,h3{font-weight:620}
+small,.muted{color:var(--muted);font-size:12px} .sub{color:var(--sub);font-size:13px} .good{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}
+code,.mono{font:12px/1.55 var(--mono)}code{color:var(--sub)}.truncate{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+button,a,summary,select{cursor:pointer}button,a{color:inherit;text-decoration:none}button{background:none;border:0;padding:0}svg{display:inline-block;flex:0 0 auto;vertical-align:middle}
+button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.57;cursor:not-allowed}
+:focus-visible{outline:2px solid var(--focus);outline-offset:2px;border-radius:5px}
+.btn,.icon,.tag,.tab,.side,.jump,.crumb,.chip,.slot{display:inline-flex;align-items:center;justify-content:center;gap:6px;border-radius:6px}
+.btn,.icon,.chip{flex:0 0 auto;align-self:center;white-space:nowrap;padding:5px 12px;min-height:32px;border:1px solid var(--hard);font-size:13px;line-height:20px;font-weight:530;background:var(--panel)}
+.btn:not(:disabled):hover,.icon:hover,.side:hover,.jump:hover,.slot:hover,.crumb:hover,.chip:hover,summary:hover{background:var(--hover)}
+.btn.primary{background:var(--ac);border-color:var(--ac);color:white}.btn.primary:not(:disabled):hover,.btn.danger:not(:disabled):hover{filter:brightness(1.12)}
+header,nav,.row,footer{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+header{padding:12px 28px;border-bottom:1px solid var(--line);background:var(--raise)}
+main{width:min(1250px,95%);margin:30px auto}
+nav{margin:22px 0;border-bottom:1px solid var(--line)}
+nav span{padding:11px 14px}
+.on{color:var(--link);border-bottom:2px solid}
+article{display:grid;grid-template-columns:150px 1fr;gap:26px}
+aside div{padding:9px 12px;font-size:13px;color:var(--sub)}
+aside .active,button[aria-pressed=true]{color:var(--link);background:var(--tint);border-radius:6px}
+section{border:1px solid var(--line);border-radius:9px;margin:10px 0 24px;background:var(--panel)}
+.row{padding:14px 16px;border-bottom:1px solid var(--line);font-size:13px}
+.row:last-child{border:0}
+.row span:first-child{width:205px;color:var(--sub)}
+.row small,header .btn{margin-left:auto}
+
+@media(max-width:720px){aside{display:none}article{display:block}nav span{padding:8px 4px}main{margin:16px auto}header{padding:12px}}
+h2,.sub{margin-bottom:8px}h2{font-size:15px}
+.row{gap:10px;min-height:48px}.row button:last-child{margin-left:auto}
+.actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:8px}
+.actions h2{margin:0 auto 0 0}
+code{overflow-wrap:anywhere;flex:1}
+form{background:var(--raise);padding:16px;border-radius:8px}
+input{width:100%;font:13px/1.6 var(--mono);color:var(--ink);background:var(--panel);border:1px solid var(--hard);border-radius:6px;padding:7px 10px;margin:6px 0}
+.proto{display:grid;grid-template-columns:104px minmax(0,1fr);align-items:center;gap:10px}.all input,.proto input[type=checkbox]{width:16px;height:16px;vertical-align:middle;accent-color:var(--ac)}.proto input:disabled{opacity:.45}form .actions{margin:10px 0 0}
+.btn.remove{color:var(--bad)}
+footer{margin-top:40px;border-top:1px dashed var(--hard);padding-top:14px}
+[hidden]{display:none}
+</style>
+<header><b>CI Agent</b>　项目 <button class="btn" onclick="document.documentElement.dataset.theme=document.documentElement.dataset.theme==='light'?'dark':'light'">切换主题</button></header>
+<main>
+<p class="sub">项目　›　sample　›　web　›　<strong>storefront</strong></p>
+<nav><span>概览</span><span>项目约定</span><span class="on">设置</span><span>用量</span><span>接入</span></nav>
+
+<article><aside><div>运行偏好</div><div>凭证</div><div>评审设置</div><div class="active">全局 Prompt</div><div>忽略规则</div></aside>
+<div>
+<h2>项目环境变量</h2><section><div class="row"><code>TEST_API_URL</code><small>已保存 · 不回显</small></div></section>
+<div class="actions"><h2>测试环境出口白名单</h2><small id="count"></small><button class="btn" id="add">＋ 添加地址</button></div>
+<p class="sub">仅对本项目后续命中浏览器视觉验证的原生 Codex MR 评审生效。任务内共享网络，项目代码及预览代理均能访问放行地址。</p>
+<p class="sub">浏览器仅允许本地 <code>127.0.0.1:4173</code> 预览页通过 fetch 或 XHR 请求这些地址，不开放外部导航和 WebSocket。TLS 证书校验和跨域限制仍生效。</p>
+<p class="sub">精确匹配协议和端口。HTTP 默认 80，HTTPS 默认 443。通配符仅匹配一层子域，根域需单独添加。仅同时拥有系统管理员和项目 Maintainer 权限的用户可修改。</p>
+<p class="warn" id="readonly" hidden>当前为只读。</p>
+<p class="sub">HTTP 为明文传输。请使用独占、可信的测试地址。</p>
+<section><form id="editor" hidden>
+<div id="entry">
+<label>域名或 IP<input id="origin" type="text" autocomplete="off" spellcheck="false" placeholder="*.example.test 或粘贴完整地址"></label>
+<p class="sub">粘贴完整地址自动拆分协议、主机和端口。通配符只匹配一层子域，不能单独填写 *。</p>
+<div class="proto"><label><input type="checkbox" id="https" checked> HTTPS</label><input aria-label="HTTPS 端口" id="httpsPorts" placeholder="默认 443"></div>
+<div class="proto"><label><input type="checkbox" id="http"> HTTP</label><input aria-label="HTTP 端口" id="httpPorts" placeholder="默认 80" disabled></div>
+<label class="all"><input id="all" type="checkbox"> 该域名的全部端口</label><p class="sub">仅可选择一种协议，不能与已有覆盖范围重叠。默认关闭。</p>
+<p class="sub">多个端口用逗号分隔，如 443, 8443。每个协议和端口组合占用一个名额。</p>
+<p id="preview" class="mono"></p>
+</div>
+<p id="hint" class="sub"></p><p id="problem" role="alert" class="bad"></p>
+<div class="actions"><button class="btn primary" id="commit"></button><button class="btn" type="button" id="cancel">取消</button></div>
+</form><div id="list"></div></section><p role="status" class="good" id="saved"></p>
+</div></article>
+<footer><small>合成演示 · 仅本页暂存</small><button class="btn" id="empty">默认空列表</button><button class="btn" id="demo">已配置</button><button class="btn" id="access">切换为只读</button><button class="btn" id="full">达到上限</button></footer>
+</main>
+<script>
+const $=id=>document.getElementById(id)
+let origins=[],remove='',readonly=false
+function render(){
+ $('editor').hidden=true;$('add').hidden=readonly;$('readonly').hidden=!readonly;$('saved').textContent='';$('add').disabled=origins.length>=8
+ $('count').textContent=origins.length+' / 8'
+ $('list').replaceChildren()
+ if(!origins.length)$('list').innerHTML='<div class="row muted">暂未放行任何测试环境地址。</div>'
+ for(const item of origins){
+ const row=document.createElement('div'),code=document.createElement('code'),btn=document.createElement('button')
+ row.className='row';code.textContent=item;btn.className='btn remove';btn.textContent='删除';btn.setAttribute('aria-label','删除 '+item)
+ btn.onclick=()=>edit(item);row.append(code);if(!readonly)row.append(btn);$('list').append(row)}
+}
+function edit(item){
+ remove=item;$('editor').hidden=false;$('entry').hidden=!!item;$('origin').value='';$('problem').textContent=$('saved').textContent=''
+ $('hint').textContent=item?'删除 '+item+'？已启动的任务仍可能使用原配置。':'例如 http://192.0.2.18:8080 或 https://*.example.test:8443。'
+ $('commit').textContent=item?'确认删除':'保存';$('commit').className='btn '+(item?'danger':'primary')
+ $('all').checked=false;$('http').checked=false;$('https').checked=true;$('httpPorts').value=$('httpsPorts').value='';preview();$(item?'cancel':'origin').focus()
+}
+
+function compile(){
+ const host=$('origin').value.trim().toLowerCase()
+ if(!/^(?:\*\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(host))throw Error('请填写有效域名或 IP。')
+ if($('all').checked){
+  if($('https').checked===$('http').checked)throw Error('全部端口仅可选择一种协议。')
+  if(/^[0-9.]+$/.test(host))throw Error('全部端口仅适用于域名。')
+  if(origins.some(o=>new URL(o.replace(/:\*$/,'')).hostname===host))throw Error('与已有地址重叠。')
+  return [($('https').checked?'https':'http')+'://'+host+':*']
+ }
+ const entries=new Set(),seen=new Set()
+ for(const scheme of ['https','http']){
+   if(!$(scheme).checked)continue
+   const ports=$(scheme+'Ports').value.trim()||(scheme==='https'?'443':'80')
+   for(const port of new Set(ports.split(/[,，]/).map(x=>x.trim()))){
+    if(!/^[1-9][0-9]{0,4}$/.test(port)||Number(port)>65535)throw Error('端口须为 1–65535 的整数。')
+    if(seen.has(port))throw Error('同一主机的 HTTP 和 HTTPS 端口不能相同。')
+    seen.add(port);entries.add(new URL(scheme+'://'+host+':'+port).origin)
+   }
+ }
+ if(!entries.size)throw Error('请至少选择一种协议。')
+ if(origins.some(o=>o.endsWith('://'+host+':*')))throw Error('与已有地址重叠。')
+ if([...entries].some(x=>origins.includes(x)))throw Error('该地址已放行。')
+ if(entries.size+origins.length>8)throw Error('最多可放行 8 个地址。')
+ return [...entries]
+}
+function preview(){
+ for(const scheme of ['https','http'])$(scheme+'Ports').disabled=$('all').checked||!$(scheme).checked
+ $('problem').textContent=''
+ try{$('preview').textContent=compile().join(' · ')}catch{$('preview').textContent=''}
+}
+$('entry').oninput=preview
+$('origin').oninput=()=>{
+ const m=/^(https?):\/\/([^\s\/?#:]+)(?::([0-9]+))?\/?$/i.exec($('origin').value.trim())
+ if(!m)return
+ $('all').checked=false;$('origin').value=m[2]
+ for(const scheme of ['https','http']){
+  $(scheme).checked=scheme===m[1].toLowerCase()
+  $(scheme+'Ports').value=$(scheme).checked?m[3]||'':''
+ }
+ preview()
+}
+$('editor').onsubmit=e=>{
+ e.preventDefault()
+ if(remove)origins=origins.filter(x=>x!==remove)
+ else{
+ try{origins.push(...compile())}catch(error){$('problem').textContent=error.message;return}
+ }
+ render();$('saved').textContent=remove?'已删除地址。':'已添加地址。'
+}
+$('add').onclick=()=>edit('');$('cancel').onclick=()=>{render();$('add').focus()}
+$('editor').onkeydown=e=>{if(e.key==='Escape')$('cancel').click()}
+$('access').onclick=()=>{readonly=!readonly;$('access').textContent=readonly?'切换为可编辑':'切换为只读';render()}
+$('empty').onclick=()=>{origins=[];render()}
+$('demo').onclick=()=>{origins=['https://*.example.test:8443','http://192.0.2.18:8080'];render()}
+$('full').onclick=()=>{origins=Array.from({length:8},(_,i)=>'https://api'+i+'.test.example');render()}
+render()
+</script>

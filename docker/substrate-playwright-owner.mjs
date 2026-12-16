@@ -6,6 +6,8 @@ import { promisify } from "node:util";
 import { startPlaywrightTaskSupervisor } from "./playwright-task-supervisor.mjs";
 import { protectedPreviewRequest, publishProtectedPlaywrightPreview } from "./substrate-playwright-preview.mjs";
 
+import { reviewBrowserPolicy } from "./substrate-playwright-api.mjs";
+
 const transportRoot = "/run/ci-agent-browser-command";
 const artifactRoot = "/run/ci-agent-browser-artifacts";
 const finalizeRoot = "/run/ci-agent-browser-finalize";
@@ -55,7 +57,7 @@ async function markRecordingStarted() {
   }
 }
 
-let browser, ownsReady = false, finalizationRequested;
+let browser, policy, ownsReady = false, finalizationRequested;
 const previewController = new AbortController();
 let preview;
 try {
@@ -63,6 +65,7 @@ try {
   const origin = new URL(process.env.CI_AGENT_PLAYWRIGHT_PREVIEW_ORIGIN);
   if ((origin.protocol !== "https:" && (origin.protocol !== "http:" || origin.hostname !== "127.0.0.1")) ||
     origin.href !== origin.origin + "/") throw new Error("Invalid Playwright preview origin");
+  policy = await reviewBrowserPolicy(origin.origin, process.argv.slice(2));
   for (const directory of [transportRoot, artifactRoot]) {
     const info = await lstat(directory);
     if (!info.isDirectory() || info.uid !== process.getuid()) throw new Error("Invalid browser volume");
@@ -78,6 +81,7 @@ try {
     artifactRoot,
     transportRoot,
     permittedOrigins: [origin.origin],
+    proxy: policy.proxy,
     chromiumSandbox: true,
     recordVideo: finalize ? "on-demand" : false,
     ...(finalize && { onRecordingStarted: markRecordingStarted }),
@@ -86,9 +90,7 @@ try {
     signal: controller.signal,
     ownArtifact: async destination => chmod(destination, (await lstat(destination)).isDirectory() ? 0o750 : 0o640),
     configureContext: async context => {
-      await context.route("**/*", route => new URL(route.request().url()).origin === origin.origin
-        ? route.continue()
-        : route.abort("blockedbyclient"));
+      await context.route("**/*", policy.handler);
       await context.routeWebSocket("**/*", socket => socket.close({ code: 1008, reason: "Task browser policy" }));
     },
   });
@@ -122,6 +124,7 @@ try {
     process.exitCode = 1;
   }
 } finally {
+  policy?.close?.();
   try {
     previewController.abort();
     await preview;
