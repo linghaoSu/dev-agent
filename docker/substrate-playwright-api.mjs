@@ -1,5 +1,6 @@
 import { once } from "node:events";
-import { createServer, isIP } from "node:net";
+import { isIP } from "node:net";
+import { createServer, request as forward } from "node:http";
 
 // Arguments come from the immutable Actor template, never the repository.
 function destination(value) {
@@ -74,10 +75,32 @@ export async function reviewBrowserPolicy(preview, args) {
   // Chromium does not route subsequent redirect hops through Playwright.
   // Deny all direct network paths except the preview, including redirects
   // from the local app, popups, scripts and iframe navigations.
-  const deny = createServer(socket => socket.destroy());
+  // Playwright can force even loopback through the Chromium proxy. Forward
+  // that one origin to a fixed socket without relying on bypass rule order.
+  const deny = createServer((req, res) => {
+    if (!req.url.startsWith(preview + "/") || req.headers.host !== "127.0.0.1:4173") {
+      res.destroy();
+      return;
+    }
+    const headers = { ...req.headers };
+    delete headers["proxy-connection"];
+    delete headers["proxy-authorization"];
+    const upstream = forward({
+      hostname: "127.0.0.1", port: 4173, path: req.url.slice(preview.length), method: req.method,
+      headers, agent: false,
+    }, response => {
+      response.on("error", () => res.destroy());
+      res.writeHead(response.statusCode, response.headers);
+      response.pipe(res);
+    });
+    upstream.on("error", () => res.destroy());
+    res.once("close", () => upstream.destroy());
+    req.pipe(upstream);
+  });
+  for (const event of ["connect", "upgrade"]) deny.on(event, (_req, socket) => socket.destroy());
   await once(deny.listen(0, "127.0.0.1"), "listening");
   return {
-    proxy: { server: "http://127.0.0.1:" + deny.address().port, bypass: "127.0.0.1:4173" },
+    proxy: { server: "http://127.0.0.1:" + deny.address().port, bypass: "<-loopback>" },
     close: () => deny.close(),
     async handler(route) {
       if (local(route)) return route.continue();
