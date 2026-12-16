@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import { z } from "zod";
 import type { SubstrateEgressRule } from "@ci-agent/runner/src/substrate/control.ts";
+import { validTestCidr } from "../../project-test-ip.ts";
 import { parseSubstrateCleanupConfig } from "./actor-reaper.ts";
 import { REVIEW_EPOCH_PREFIX, SUBSTRATE_REVIEW_AUDIENCE } from "./review-intake.ts";
 import { playwrightPreviewOrigin } from "./review-template.ts";
@@ -20,6 +21,7 @@ const approvedImplementationOptions = z.object({
 }).strict();
 
 const reviewOptions = z.object({
+  testEgressCidrs: z.array(z.string().max(18).refine(validTestCidr)).max(32).optional(),
   project: z.object({
     id: z.number().int().positive(),
     pathWithNamespace: z.string().regex(/^[\w.-]+(?:\/[\w.-]+)+$/),
