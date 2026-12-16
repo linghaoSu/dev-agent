@@ -367,6 +367,11 @@ try {
   const previousReads = reads;
   renderOrigins("reload-ip", true);
   await waitFor(()=>ips.every(target=>edit(target,"删除")) && reads > previousReads, "Saved IPv4 list missing");
+  const scope = query(".project-egress").textContent;
+  if (!scope.includes("本项目明确放行的内网 IPv4（RFC 1918）HTTPS 地址跳过服务端证书校验") ||
+      !scope.includes("公网 IPv4 和域名仍校验证书") || !scope.includes("跨域限制仍生效")) {
+    throw new Error("Missing private HTTPS certificate scope");
+  }
   await envShot("egress-ip", 1440);
   for (const target of ips) {
     edit(target,"删除").click();

@@ -171,7 +171,7 @@ function Origins({ projectId }: { projectId: string }) {
       <button type="button" className="btn" onClick={() => { setError(""); setAttempt(attempt + 1); }}>重新读取</button>
     </p> : <p role="status">正在读取白名单…</p> : <>
       <p className="env-context">仅对本项目后续命中浏览器视觉验证的原生 Codex MR 评审生效。任务内共享网络，项目代码及预览代理均能访问放行地址。</p>
-      <p className="env-context">浏览器仅允许本地 127.0.0.1:4173 预览页通过 fetch 或 XHR 请求这些地址，不开放外部导航和 WebSocket。TLS 证书校验和跨域限制仍生效。</p>
+      <p className="env-context">浏览器仅允许本地 127.0.0.1:4173 预览页通过 fetch 或 XHR 请求这些地址，不开放外部导航和 WebSocket。跨域限制仍生效。仅对本项目明确放行的内网 IPv4（RFC 1918）HTTPS 地址跳过服务端证书校验。公网 IPv4 和域名仍校验证书。</p>
       <p className="env-context">精确匹配协议和端口。HTTP 默认 80，HTTPS 默认 443。通配符仅匹配一层子域，根域需单独添加。HTTP 为明文传输，请使用独占、可信的测试地址。</p>
       {!list.canWrite && <p className="env-context">当前为只读。修改须同时具备系统管理员和项目 Maintainer 权限及 GitLab 写授权。</p>}
       <div className="group-setting-list">
