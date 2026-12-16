@@ -23,20 +23,25 @@ const { once } = require("node:events");
 const { setTimeout: delay } = require("node:timers/promises");
 async function review() {
   assert.equal(process.getuid(), 1000);
-  assert(readFileSync(0, "utf8").includes("Review"));
+  const prompt = readFileSync(0, "utf8");
+  assert(prompt.includes("Review"));
+  const testApi = existsSync("/tmp/test-api.mjs");
   assert(!existsSync("/tmp/forbidden-hook"));
   const real = existsSync("/tmp/rsbuild.mjs");
   assert(!existsSync("/workspace/forbidden-hook"));
   const text = real ? "offline-installed" : require("/workspace/node_modules/fixture-preview");
   assert.equal(text, "offline-installed");
-  const server = real ? await (await import("/tmp/rsbuild.mjs")).serve() : require("node:http").createServer((req, res) =>
+  const server = testApi ? (await import("/tmp/test-api.mjs")).preview(prompt) : real ? await (await import("/tmp/rsbuild.mjs")).serve() : require("node:http").createServer((req, res) =>
     res.writeHead(200, { "content-type": "text/html" }).end("<h1>" + text + "</h1>"));
   if (!real) await once(server.listen(4173, "127.0.0.1"), "listening");
   // Async client calls leave the event loop free to serve Chromium.
   const cli = require("node:util").promisify(require("node:child_process").execFile);
   const call = (...args) => cli("ci-agent-playwright", args, { timeout: 12000, encoding: "utf8" });
   await call("open", "http://127.0.0.1:4173");
-  assert.equal((await call("text", "h1")).stdout.trim(), text);
+  if (testApi) {
+    const loaded = AbortSignal.timeout(12000);
+    while ((await call("text", "h1")).stdout.trim() !== text) await delay(80, null, { signal: loaded });
+  } else assert.equal((await call("text", "h1")).stdout.trim(), text);
   await call("shot", "--selector", "h1");
   writeFileSync("/tmp/mr-rendered", "");
   const signal = AbortSignal.timeout(22000);
