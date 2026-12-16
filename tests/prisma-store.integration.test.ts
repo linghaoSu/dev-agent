@@ -2005,7 +2005,8 @@ describePrisma("Substrate signed MR preview", () => {
 
   it("consumes an approved signed IP request once and denies stale, cross-project and revoked access", async () => {
     const { registerTestIpIntake } = await import("../apps/server/src/runtime/substrate/test-ip-intake.ts");
-    const { db, task, actor, receipts } = await setup();
+    const { db: client, task, actor, receipts } = await setup();
+    const db = client as unknown as Parameters<typeof registerTestIpIntake>[1];
     const manager = generateKeyPairSync("ed25519");
     const key = manager.publicKey.export({ format: "jwk" }).x!;
     expect(await receipts.bindManagerKey(task.id, actor, key)).toBe("accepted");
@@ -2051,6 +2052,11 @@ describePrisma("Substrate signed MR preview", () => {
     await db.projectTestEgress.create({ data: { projectId: projectId + 1, origins } });
     expect((await send()).statusCode).toBe(403);
     await db.projectTestEgress.create({ data: { projectId, origins } });
+    await db.task.update({ where: { id: task.id }, data: { sourceProjectId: projectId + 1 } });
+    expect((await send()).statusCode).toBe(403);
+    await db.task.update({ where: { id: task.id }, data: { sourceProjectId: projectId, sourceProjectPath: "another/project" } });
+    expect((await send()).statusCode).toBe(403);
+    await db.task.update({ where: { id: task.id }, data: { sourceProjectPath: task.project.pathWithNamespace } });
     expect((await send(input, "activity")).statusCode).toBe(403);
     expect((await send({ ...input, policyDigest: "0".repeat(64) })).statusCode).toBe(403);
     expect((await send({ ...input, headers: { authorization: "Bearer control-secret" } })).statusCode).toBe(403);
