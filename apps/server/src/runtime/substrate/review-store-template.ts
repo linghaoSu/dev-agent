@@ -49,7 +49,7 @@ export function buildReviewStoreTemplate(input: ReviewActorTemplateInput,
       { name: "store-identity", mountPath: "/run/ci-agent-store-identity" });
     const directory = role === "preparer" ? "vue-hover" : "review";
     container.command = ["node", `/opt/${directory}/review-cache-gate.mjs`];
-    container.args = [role];
+    container.args = [role, ...(role === "manager" ? container.args ?? [] : [])];
   }
   if (browser) {
     // A missing entrypoint on an older browser image must fail closed rather

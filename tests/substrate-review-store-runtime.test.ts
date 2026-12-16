@@ -207,6 +207,29 @@ it("isolates explicit preview egress from producer, adjacent reviews and stale c
     { http: { hostnames: ["api.team.test"], ports: { numbers: [8080] } } },
     { tlsPassthrough: { hostnames: ["*.test.team.test"], ports: { all: {} } } },
   ]);
+  const ip = "https://192.168.223.44:8443";
+  const dns = "http://*.team.test:*";
+  read.mockResolvedValue([ip, dns]);
+  expect(await pick(task, options)).toEqual([]);
+  const cidr = { ...options, testEgressCidrs: ["192.168.223.44/32"] };
+  const ipRuntime = reviewActorPlan(control, "ci-agent", cidr, git, undefined, undefined, { ...fixture(), recipe }, pick);
+  const slots = [dns, ip];
+  for (const activeClaim of [claim, undefined]) {
+    control.createActorTemplate.mockClear();
+    const selected = await ipRuntime.plan(task, undefined, signal, activeClaim);
+    expect(selected.rules).toEqual([...ordinary.rules, { http: { hostnames: ["*.team.test"], ports: { all: {} } } }]);
+    const containers = control.createActorTemplate.mock.calls.at(-1)![0].containers;
+    expect(containers.find(c => c.name === "management")!.args).toEqual([
+      ...(activeClaim ? ["manager"] : []), "--review-test-apis", JSON.stringify(slots),
+    ]);
+    expect(containers.find(c => c.name === "playwright")!.args).toEqual([...(activeClaim ? ["review-store"] : []), ...slots]);
+    expect(recipe(task, slots).prewarmRules).toEqual(build(task)!.prewarmRules);
+    read.mockResolvedValue([dns, ip]);
+    await selected.assertTestEgress!();
+    read.mockResolvedValue([dns]);
+    await expect(selected.assertTestEgress!()).rejects.toThrow("destinations changed");
+    read.mockResolvedValue([ip, dns]);
+  }
   read.mockResolvedValue([git]);
   expect((await runtime.plan(task, undefined, signal)).rules).toEqual(ordinary.rules);
 });

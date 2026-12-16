@@ -428,6 +428,7 @@ const app = await createServerApp({
   projectEnvironment,
   projectTestEgressDb: prisma,
   testEgressReservedHosts: substrateRuntime?.testEgressReservedHosts,
+  testEgressCidrs: substrateRuntime?.testEgressCidrs,
   actorTokenFeed,
   store,
   queue,

@@ -1,3 +1,4 @@
+import { isIPv4 } from "node:net";
 import { createHash } from "node:crypto";
 import { SubstrateControlError, type SubstrateActorTemplateSpec, type SubstrateControlClient } from "@ci-agent/runner/src/substrate/control.ts";
 
@@ -64,6 +65,7 @@ export function buildReviewActorTemplate(input: ReviewActorTemplateInput): {
   const projectReference = { name: "project-reference", mountPath: "/run/ci-agent-project-reference" };
   const projectInput = { name: "project-input", mountPath: "/run/ci-agent-project-input" };
   const { codex, checkout, manager } = images;
+  const relay = input.testOrigins?.some(origin => !origin.endsWith(":*") && isIPv4(new URL(origin).hostname));
   const codingImage = input.modelGateway?.claudeImage ?? codex;
   const references = [codingImage, checkout, manager, ...(input.playwright ? [input.playwright.image] : [])];
   if (references.some(ref => !imagePattern.test(ref)) || new Set(references.map(ref => ref.split("@")[1])).size !== references.length) {
@@ -125,6 +127,7 @@ export function buildReviewActorTemplate(input: ReviewActorTemplateInput): {
       },
       {
         name: "management", image: manager, env: intakeEnv,
+        ...(relay ? { command: ["node", "/opt/review/manager.mjs"], args: ["--review-test-apis", JSON.stringify(input.testOrigins)] } : {}),
         volumeMounts: [mounts.checkout, mounts.control, mounts.output, mounts.trust, mounts.manager, ...(referenceOrigin ? [projectInput] : []),
           ...(preview ? [mounts.browserArtifacts, mounts.browserFinalize] : [])],
         securityContext: capabilities(),

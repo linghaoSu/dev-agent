@@ -205,7 +205,7 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
         ? await readTestOrigins(task, review) : [];
       const selectedRules = browserForTask === browser ? browserRules ?? rules : rules;
       const policy = testOrigins.length ? {
-        rules: [...selectedRules, ...testOrigins.map(testEgressRule)],
+        rules: [...selectedRules, ...testOrigins.flatMap(testEgressRule)],
         // ActorService invokes this guard before reservation, policy creation and resume,
         // including after a slow prewarm or a wait for Worker capacity.
         assertTestEgress: async () => {
@@ -340,7 +340,7 @@ export async function loadSubstrateRuntime(input: {
       ? new SubstrateViewPrewarmReceipts(input.db, new URL(input.gitlabBaseUrl).origin) : undefined;
     const reviewIndexReceipts = [review, ...additionalReviews].some(row => row?.allowUpdatedReview && row.indexImage)
       ? new SubstrateReviewIndexReceipts(input.db, new URL(input.gitlabBaseUrl).origin) : undefined;
-    const testEgressReservedHosts = [input.gitlabBaseUrl, input.issuer, review?.reviewOrigin, session?.routerOrigin,
+    const testEgressReservedHosts = [`https://${connection.address}`, input.gitlabBaseUrl, input.issuer, review?.reviewOrigin, session?.routerOrigin,
       viewHover?.viewHoverOrigin, viewHover?.vueRegistry, viewHover?.mixed?.vueRegistry, viewDiff?.viewDiffOrigin,
       dependencyScan?.scanOrigin, input.goHoverNetwork?.goProxy, input.goHoverNetwork?.goSumDb]
       .flatMap(value => value && URL.parse(value)?.hostname ? [new URL(value).hostname] : []);
@@ -464,7 +464,9 @@ export async function loadSubstrateRuntime(input: {
     // A previous process can have reserved a recording before Playwright was disabled.
     reaper.watchSeals();
     return {
-      dispatcher, testEgressReservedHosts,
+      dispatcher, testEgressReservedHosts, testEgressCidrs: review?.testEgressCidrs,
+      testEgressProject: review?.model.provider === "codex-native-oauth" && review.playwright?.previewOrigin === "http://127.0.0.1:4173"
+        ? review.project : undefined,
       checkoutProjects: additionalReviews.flatMap(row => packCheckoutProject(atespace, row) ?? []),
       previewReviews: [review, ...additionalReviews].flatMap(row =>
         row?.model.provider === "codex-native-oauth" && row.playwright &&
