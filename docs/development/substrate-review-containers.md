@@ -19,6 +19,15 @@ The manager compares the Runner's HTTP and on-disk terminal receipts with the ex
 
 After the optional `review-store` marker, the Playwright entrypoint accepts up to eight canonical HTTP or HTTPS origins (including one-label host wildcards and explicit all-port grants) from the trusted template. Only a page at `http://127.0.0.1:4173` can use them for fetch or XHR. Direct API redirects are blocked. A deny-only Chromium proxy keeps local redirects from opening external pages. The owner verifies CORS and forwards only the allowed API requests with an 8 MiB response limit and 20-second timeout. Navigation, screenshot origin, WebSockets and CLI entry origins stay restricted. The browser still requires a trusted TLS certificate and a compatible CORS response. No arguments grant no additional access. The Actor network policy must independently allow each exact hostname and port.
 
+For an authorized exact IPv4 API origin, the Playwright owner keeps the original
+URL in Chromium and sends only the path and query to the Manager on loopback
+port 18440 plus the zero-based position in the entire immutable origin list.
+The control plane owns target selection and verifies upstream TLS. A hostname
+wildcard never admits an IP. Only preview-origin fetch/XHR may use this path.
+The owner enforces CORS including preflight, denies cookies, filters response
+headers, and rejects redirects, requests above 512 KiB and responses above
+2 MiB. The application never receives a Manager credential.
+
 ### Playwright review recordings
 
 On the first dispatch, a Codex assigned, manual or updated review using the Playwright template receives `browserArtifactsVersion: 1`. Recovery uses that saved input. Other templates and reviews staged before support was enabled omit the field.
@@ -77,12 +86,3 @@ deployment admission. No repository URL or credential is passed in this GET.
 For an authorized browser MR only, a trusted Manager command may pass `--review-test-apis` and the sorted JSON array of canonical project destinations. Each IPv4 entry at zero-based position `i` listens on `127.0.0.1:18440+i` for this run. The dev server may point its local proxy there; the Manager adds that mapping to the Runner prompt. The port selects a fixed policy slot. These are ordinary HTTP API endpoints and cannot proxy arbitrary URLs, WebSockets or CONNECT tunnels.
 
 The Manager signs a single POST per request with the `test-request` proof domain, complete policy digest, slot, new nonce and bounded request data. The receiving service must revalidate the live task, current policy and permitted IP and port. It alone contacts the approved origin. No Actor may receive wildcard network access as a substitute for an IP rule. Closing the Manager or cancelling its run drops the listeners and in-flight requests.
-
-For an authorized exact IPv4 API origin, the Playwright owner keeps the original
-URL in Chromium and sends only the path and query to the Manager on loopback
-port 18440 plus the zero-based position in the entire immutable origin list.
-The control plane owns target selection and verifies upstream TLS. A hostname
-wildcard never admits an IP. Only preview-origin fetch/XHR may use this path.
-The owner enforces CORS including preflight, denies cookies, filters response
-headers, and rejects redirects, requests above 512 KiB and responses above
-2 MiB. The application never receives a Manager credential.
