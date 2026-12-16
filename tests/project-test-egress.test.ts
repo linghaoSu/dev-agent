@@ -11,8 +11,17 @@ describe("project HTTPS test origins", () => {
     expect(parseTestEgressOrigins([test], ["api.172.16.176.14.sslip.io"])).toBeUndefined();
     expect(parseTestEgressOrigins(Array(9).fill(test))).toBeUndefined();
   });
+  it("uses one complete leftmost label and rejects overlapping destinations", () => {
+    expect(parseTestEgressOrigins(["*.Example.test:443", "HTTP://*.example.test:80/", "http://qa.example.test:8443"]))
+      .toEqual(["https://*.example.test", "http://*.example.test", "http://qa.example.test:8443"]);
+    expect(parseTestEgressOrigins(["*.example.test"], ["gitlab.example.test"])).toBeUndefined();
+    expect(parseTestEgressOrigins(["http://*.example.test:443", "https://qa.example.test"])).toBeUndefined();
+    expect(parseTestEgressOrigins(["https://qa.example.test", "http://qa.example.test:443"])).toBeUndefined();
+    expect(parseTestEgressOrigins(["*.example.test", "https://example.test", "https://a.b.example.test"])).toHaveLength(3);
+  });
   it.each([
-    "http://app.example", "https://*.example.org", "https://alice:p@example.org", "https://qa.example:65536",
+    "ftp://app.example", "https://*.*.example.org", "*.example", "http://*.nip.io", "https://*.sslip.io",
+    "https://*.10.0.0.1.nip.io", "*.openai.com", "https://*foo.example.org", "http://127.0.0.1", "https://alice:p@example.org", "https://qa.example:65536",
     "https://qa.example:0", "https://qa.example/a/..", "https://qa.example?", "https://qa.example#",
     "https://qa.example%2eorg", "https://qa.example.", "https://qa.example\n", "https://localhost",
     "https://kubernetes.default.svc", "https://metadata.google.internal", "https://169.254.169.254",
