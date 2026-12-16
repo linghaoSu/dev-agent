@@ -123,7 +123,7 @@ function Origins({ projectId }: { projectId: string }) {
         close(); setList(undefined);
       }
       setError(cause instanceof ApiError && cause.status === 400 && /^[\d.]+$/.test(draft.host.trim())
-        ? "该 IPv4 地址或端口未获准。请核对运维批准的测试网段及受保护地址。" : problem(cause));
+        ? "无法保存该 IPv4 地址。请检查是否为受保护地址、受部署策略限制或与已有规则冲突。" : problem(cause));
     } finally { setBusy(false); }
   }
 
@@ -140,9 +140,6 @@ function Origins({ projectId }: { projectId: string }) {
           if (text.includes(":") && !error) change(hostChange(draft, text));
         }} /></label>
       <p className="env-context">粘贴完整地址自动拆分协议、主机和端口。通配符只匹配一层子域，不能单独填写 *。</p>
-      {/^\d+(?:\.\d+){3}$/.test(draft.host.trim()) && <p className="env-warning">
-        IPv4 仅支持运维已批准的测试网段及指定端口。未启用时无法保存。
-      </p>}
       {schemes.map(scheme => <div className="egress-protocol" key={scheme}>
         <label><input type="checkbox" checked={draft[scheme]} disabled={busy}
           onChange={event => change({ [scheme]: event.currentTarget.checked })} /> {scheme.toUpperCase()}</label>
