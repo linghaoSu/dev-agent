@@ -1,4 +1,5 @@
 import { isIP } from "node:net";
+import { permittedTestIp } from "./project-test-ip.ts";
 import type { PrismaClient } from "@prisma/client";
 
 export type ProjectTestEgressDb = Pick<PrismaClient, "projectTestEgress" | "$transaction">;
@@ -26,7 +27,8 @@ function port(url: URL): string {
   return url.port || (url.protocol === "https:" ? "443" : "80");
 }
 
-export function parseTestEgressOrigins(input: unknown, reservedHosts: readonly string[] = []): string[] | undefined {
+export function parseTestEgressOrigins(input: unknown, reservedHosts: readonly string[] = [],
+  cidrs: readonly string[] = []): string[] | undefined {
   if (!Array.isArray(input) || input.length > 8) return undefined;
   const result = new Map<string, { hostname: string; port: string }>();
   const blocked = [...reserved, ...reservedHosts.map((host) => host.toLowerCase().replace(/\.$/, ""))];
@@ -38,13 +40,14 @@ export function parseTestEgressOrigins(input: unknown, reservedHosts: readonly s
     const host = match[2].toLowerCase();
     const pattern = (match[1] ?? "") + host;
     const labels = host.split(".");
-    if (pattern.length > 253 || labels.length < 2 || isIP(host) ||
+    if (isIP(host) && (match[1] || match[3] === "*" || !permittedTestIp(host, cidrs, blocked))) return undefined;
+    if (pattern.length > 253 || labels.length < 2 ||
         labels.some((label) => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label) ||
           ["metadata", "kubernetes", "localhost"].includes(label))) return undefined;
     const address = embeddedAddress(host);
     if (address === "" || (match[1] && address) ||
         blocked.some((name) => covers(pattern, name) || covers(name, host) || host.endsWith("." + name) ||
-          (address && (address === name || address === embeddedAddress(name))))) return undefined;
+          (host === embeddedAddress(name)) || (address && (address === name || address === embeddedAddress(name))))) return undefined;
     const all = match[3] === "*";
     const url = URL.parse(all ? raw.replace(/:\*\/?$/, "") : raw);
     if (!url || url.hostname !== pattern) return undefined;
