@@ -198,6 +198,15 @@ it("isolates explicit preview egress from producer, adjacent reviews and stale c
   read.mockResolvedValue([]);
   await expect(cached.assertTestEgress!()).rejects.toThrow("destinations changed");
   expect((await runtime.plan(task, undefined, signal, claim)).actorTemplate).toEqual(build(task)!.template.metadata);
+  read.mockResolvedValue(["http://*.example.test:*"]);
+  expect((await runtime.plan(task, undefined, signal)).rules).toEqual(ordinary.rules);
+  read.mockResolvedValue(["http://api.team.test:8080", "http://api.team.test", "https://*.test.team.test:*"]);
+  const many = await runtime.plan(task, undefined, signal);
+  expect(many.rules.slice(2)).toEqual([
+    { http: { hostnames: ["api.team.test"], ports: { numbers: [80] } } },
+    { http: { hostnames: ["api.team.test"], ports: { numbers: [8080] } } },
+    { tlsPassthrough: { hostnames: ["*.test.team.test"], ports: { all: {} } } },
+  ]);
   read.mockResolvedValue([git]);
   expect((await runtime.plan(task, undefined, signal)).rules).toEqual(ordinary.rules);
 });
