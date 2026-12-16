@@ -49,14 +49,14 @@ export function buildReviewStoreTemplate(input: ReviewActorTemplateInput,
       { name: "store-identity", mountPath: "/run/ci-agent-store-identity" });
     const directory = role === "preparer" ? "vue-hover" : "review";
     container.command = ["node", `/opt/${directory}/review-cache-gate.mjs`];
-    container.args = [role];
+    container.args = [role, ...(role === "manager" ? container.args ?? [] : [])];
   }
   if (browser) {
     // A missing entrypoint on an older browser image must fail closed rather
     // than creating a live ready.json or browser profile on the producer.
     const owner = template.containers.find(entry => entry.name === "playwright")!;
     owner.command = ["/bin/bash", "/opt/ci-agent/substrate-playwright-start.sh"];
-    owner.args = ["review-store"];
+    owner.args = ["review-store", ...(input.testOrigins ?? [])];
     owner.volumeMounts!.push({ name: "store-owner", mountPath: "/run/ci-agent-store-owner" },
       { name: "store-identity", mountPath: "/run/ci-agent-store-identity" });
   }

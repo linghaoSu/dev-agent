@@ -10,7 +10,7 @@ import { buildReviewStoreTemplate } from "./review-store-template.ts";
 import { playwrightPreviewOrigin } from "./review-template.ts";
 
 export function reviewStoreFor(task: Task, review: SubstrateReviewOptions, hover: SubstrateViewHoverOptions,
-  atespace: string, gitlabBaseUrl: string) {
+  atespace: string, gitlabBaseUrl: string, testOrigins?: string[]) {
   const browser = review.playwright;
   const vue = hover.mixed ?? hover;
   const model = providerResolvedFromTask(task);
@@ -25,7 +25,7 @@ export function reviewStoreFor(task: Task, review: SubstrateReviewOptions, hover
   const built = buildReviewStoreTemplate({
     atespace, workerSelector: review.workerSelector, resources: review.resources, reviewOrigin: review.reviewOrigin,
     images: { ...review.images, checkout: review.skillCheckoutImage ?? review.images.checkout, codex: browser.codexImage },
-    playwright: browser, skillStore: Boolean(review.skillCheckoutImage),
+    playwright: browser, testOrigins, skillStore: Boolean(review.skillCheckoutImage),
     modelGateway: { model: model.model, effort: model.modelEffort },
   }, review, hover, new URL(gitlabBaseUrl).origin);
   // A hover-only Tag for identical refs must never contend for this review template's cache key.
@@ -41,7 +41,7 @@ type Prepare = NonNullable<NativeViewHoverPort["runPrewarm"]>;
 // Review hooks enqueue hover before the execution worker pins the model and visual decision.
 // The original hover lanes run independently. Never let a queued parent block this worker.
 export function withReviewStore(hover: NativeViewHoverPort, store: Pick<TaskStore, "getTask">,
-  getRecipe: (parent: Task) => ReviewStoreRecipe | undefined, prepare: (recipe: ReviewStoreRecipe) => Prepare): NativeViewHoverPort {
+  getRecipe: (parent: Task) => ReviewStoreRecipe | undefined | Promise<ReviewStoreRecipe | undefined>, prepare: (recipe: ReviewStoreRecipe) => Prepare): NativeViewHoverPort {
   const extra: Prepare = async (ctx, input) => {
     const task = ctx.task;
     const id = (task.payload as { reviewViewHover?: { reviewTaskId?: string } } | undefined)?.reviewViewHover?.reviewTaskId;
@@ -58,7 +58,7 @@ export function withReviewStore(hover: NativeViewHoverPort, store: Pick<TaskStor
       const budgetMs = Math.floor(deadline - performance.now());
       if (budgetMs < 1000) return skipped;
       if ((parent.payload as Record<string, unknown>).substrateVisualVerification) {
-        const recipe = getRecipe(parent);
+        const recipe = await getRecipe(parent);
         return recipe ? prepare(recipe)(ctx, { ...input, budgetMs }) : skipped;
       }
       await delay(1000, undefined, { signal: ctx.signal });

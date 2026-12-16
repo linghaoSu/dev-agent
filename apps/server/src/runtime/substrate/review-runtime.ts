@@ -1,3 +1,5 @@
+import { readProjectTestEgress } from "../../project-test-egress.ts";
+import { reviewTestEgress, testEgressRule, type ReviewTestEgress } from "./review-test-egress.ts";
 import { waitForReviewStore, type ReviewStoreClaim, type ReviewStoreConsumer } from "./review-store-consumer.ts";
 import { createHash } from "node:crypto";
 import { runnerContextReuseFromPayload } from "../../context-reuse.ts";
@@ -112,7 +114,8 @@ export function packCheckoutProject(atespace: string, review: SubstrateReviewOpt
 
 export function reviewActorPlan(control: Control, atespace: string, review: SubstrateReviewOptions,
   gitlabBaseUrl: string, park?: (scope: string, head: string, signal: AbortSignal) => Promise<void>,
-  readContinuation?: () => Promise<InFlightCodexApproval | undefined>, consumer?: ReviewStoreConsumer) {
+  readContinuation?: () => Promise<InFlightCodexApproval | undefined>, consumer?: ReviewStoreConsumer,
+  readTestOrigins?: ReviewTestEgress) {
   const { images, playwright } = review;
   const plain = { ...review, playwright: undefined };
   const { gitlabOrigin, reviewOrigin, rules } = reviewEgressSettings(plain, gitlabBaseUrl);
@@ -198,7 +201,20 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
       }
       const projectNotice = (task?.trigger === "PROFILE_CHANGE_NOTICE" || task?.trigger === "PROFILE_HARVEST") ? review.changeNotice : undefined;
       const browserForTask = browserFor(task);
-      const templateInput = browserForTask ?? plainTemplate;
+      const testOrigins = task && browser && browserForTask === browser && readTestOrigins
+        ? await readTestOrigins(task, review) : [];
+      const selectedRules = browserForTask === browser ? browserRules ?? rules : rules;
+      const policy = testOrigins.length ? {
+        rules: [...selectedRules, ...testOrigins.flatMap(testEgressRule)],
+        // ActorService invokes this guard before reservation, policy creation and resume,
+        // including after a slow prewarm or a wait for Worker capacity.
+        assertTestEgress: async () => {
+          if (JSON.stringify(await readTestOrigins!(task!, review)) !== JSON.stringify(testOrigins)) {
+            throw new Error("Project test destinations changed before review startup");
+          }
+        },
+      } : { rules: selectedRules };
+      const templateInput = { ...(browserForTask ?? plainTemplate), testOrigins };
       const skillCheckout = !projectNotice && review.skillCheckoutImage;
       const imagesForTask = browserForTask?.images ?? approvedImplementation?.images ?? templateInput.images;
       const templateFor = (selectedImages: ReviewActorTemplateInput["images"]) => gateway && saved?.model
@@ -215,7 +231,7 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
       let refreshAfterStore = false;
       if (consumer && task && claim && browser && browserForTask === browser && (!prior || prior.sourceCache)) {
         try {
-          const recipe = consumer.recipe(task);
+          const recipe = consumer.recipe(task, testOrigins);
           if (recipe) {
             refreshAfterStore = true;
             const { template, templateVersion } = recipe;
@@ -224,7 +240,7 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
             signal.throwIfAborted();
             if (sourceCache && (!prior || (prior.templateVersion === templateVersion && prior.taskId === task.id &&
               prior.targetSha === task.headSha && prior.actorTemplate.name === template.metadata.name))) {
-              return { atespace, actorTemplate: template.metadata, templateVersion, sourceCache, rules: browserRules ?? rules };
+              return { atespace, actorTemplate: template.metadata, templateVersion, sourceCache, ...policy };
             }
           }
         } catch (error) {
@@ -275,7 +291,7 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
         return { atespace, actorTemplate: template.metadata, templateVersion, reviewScope,
           rules: reviewEgressSettings(plain, gitlabBaseUrl, task.id).rules, ...(continuation && { continuation }) };
       }
-      return { atespace, actorTemplate: template.metadata, templateVersion, ...(refreshAfterStore && { refreshAfterStore }), rules: browserForTask === browser ? browserRules ?? rules : rules };
+      return { atespace, actorTemplate: template.metadata, templateVersion, ...(refreshAfterStore && { refreshAfterStore }), ...policy };
     },
   };
 }
@@ -324,6 +340,11 @@ export async function loadSubstrateRuntime(input: {
       ? new SubstrateViewPrewarmReceipts(input.db, new URL(input.gitlabBaseUrl).origin) : undefined;
     const reviewIndexReceipts = [review, ...additionalReviews].some(row => row?.allowUpdatedReview && row.indexImage)
       ? new SubstrateReviewIndexReceipts(input.db, new URL(input.gitlabBaseUrl).origin) : undefined;
+    const testEgressReservedHosts = [`https://${connection.address}`, input.gitlabBaseUrl, input.issuer, review?.reviewOrigin, session?.routerOrigin,
+      viewHover?.viewHoverOrigin, viewHover?.vueRegistry, viewHover?.mixed?.vueRegistry, viewDiff?.viewDiffOrigin,
+      dependencyScan?.scanOrigin, input.goHoverNetwork?.goProxy, input.goHoverNetwork?.goSumDb]
+      .flatMap(value => value && URL.parse(value)?.hostname ? [new URL(value).hostname] : []);
+    const readTestOrigins = reviewTestEgress(id => readProjectTestEgress(input.db, id), testEgressReservedHosts);
     const primary = review;
     const makeDispatcher = (review: SubstrateReviewOptions, additional: SubstrateReviewDispatcher[] = []) => {
       const index = review?.allowUpdatedReview && review.gitlabCredentialUri && review.indexImage ? buildReadOnlyActorTemplate({
@@ -358,7 +379,8 @@ export async function loadSubstrateRuntime(input: {
           review === primary ? async () => (await readSubstrateDeploymentConfig(input.configFile)).review?.inFlightCodex : undefined,
           review === primary && review.playwright?.preparedVueStore && viewHover && viewPrewarmReceipts && input.hoverProtocol && input.store
             ? { receipts: viewPrewarmReceipts, cache: cacheStore, retry: input.retryReviewStore,
-              recipe: task => reviewStoreFor(task, review, viewHover, atespace, input.gitlabBaseUrl) } : undefined),
+              recipe: (task, origins) => reviewStoreFor(task, review, viewHover, atespace, input.gitlabBaseUrl, origins) } : undefined,
+          readTestOrigins),
       }, additional);
     };
     const dispatcher = review && makeDispatcher(review, additionalReviews.map(row => makeDispatcher(row)));
@@ -419,7 +441,7 @@ export async function loadSubstrateRuntime(input: {
       }) : dispatch(viewHover);
       if (review?.playwright?.preparedVueStore && viewPrewarmReceipts && input.store) {
         nativeViewHover = withReviewStore(nativeViewHover, input.store,
-          task => reviewStoreFor(task, review, viewHover, atespace, input.gitlabBaseUrl),
+          async task => reviewStoreFor(task, review, viewHover, atespace, input.gitlabBaseUrl, await readTestOrigins(task, review)),
           ({ template, templateVersion, prewarmRules, imageDigest, preparerDigest, networkDigest }) => {
             const producer = new SubstrateViewHoverDispatcher({
               project: viewHover.project, language: "vue", reviewStoreOnly: true, gitlab: input.gitlab,
@@ -442,7 +464,9 @@ export async function loadSubstrateRuntime(input: {
     // A previous process can have reserved a recording before Playwright was disabled.
     reaper.watchSeals();
     return {
-      dispatcher,
+      dispatcher, testEgressReservedHosts, testEgressCidrs: review?.testEgressCidrs,
+      testEgressProject: review?.model.provider === "codex-native-oauth" && review.playwright?.previewOrigin === "http://127.0.0.1:4173"
+        ? review.project : undefined,
       checkoutProjects: additionalReviews.flatMap(row => packCheckoutProject(atespace, row) ?? []),
       previewReviews: [review, ...additionalReviews].flatMap(row =>
         row?.model.provider === "codex-native-oauth" && row.playwright &&

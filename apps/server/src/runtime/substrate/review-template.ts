@@ -1,3 +1,4 @@
+import { isIPv4 } from "node:net";
 import { createHash } from "node:crypto";
 import { SubstrateControlError, type SubstrateActorTemplateSpec, type SubstrateControlClient } from "@ci-agent/runner/src/substrate/control.ts";
 
@@ -9,6 +10,7 @@ export interface ReviewActorTemplateInput {
   images: { codex: string; checkout: string; manager: string };
   playwright?: { image: string; previewOrigin: string };
   modelGateway?: { model: string; effort?: string; claudeImage?: string };
+  testOrigins?: string[];
   projectReferenceOrigin?: string;
   skillStore?: boolean;
   checkoutSource?: "review-pack-v1";
@@ -63,6 +65,7 @@ export function buildReviewActorTemplate(input: ReviewActorTemplateInput): {
   const projectReference = { name: "project-reference", mountPath: "/run/ci-agent-project-reference" };
   const projectInput = { name: "project-input", mountPath: "/run/ci-agent-project-input" };
   const { codex, checkout, manager } = images;
+  const relay = input.testOrigins?.some(origin => !origin.endsWith(":*") && isIPv4(new URL(origin).hostname));
   const codingImage = input.modelGateway?.claudeImage ?? codex;
   const references = [codingImage, checkout, manager, ...(input.playwright ? [input.playwright.image] : [])];
   if (references.some(ref => !imagePattern.test(ref)) || new Set(references.map(ref => ref.split("@")[1])).size !== references.length) {
@@ -124,12 +127,14 @@ export function buildReviewActorTemplate(input: ReviewActorTemplateInput): {
       },
       {
         name: "management", image: manager, env: intakeEnv,
+        ...(relay ? { command: ["node", "/opt/review/manager.mjs"], args: ["--review-test-apis", JSON.stringify(input.testOrigins)] } : {}),
         volumeMounts: [mounts.checkout, mounts.control, mounts.output, mounts.trust, mounts.manager, ...(referenceOrigin ? [projectInput] : []),
           ...(preview ? [mounts.browserArtifacts, mounts.browserFinalize] : [])],
         securityContext: capabilities(),
       },
       ...(input.playwright && preview ? [{
         name: "playwright", image: input.playwright.image,
+        ...(input.testOrigins?.length ? { command: ["/bin/bash", "/opt/ci-agent/substrate-playwright-start.sh"], args: input.testOrigins } : {}),
         env: [{ name: "CI_AGENT_PLAYWRIGHT_PREVIEW_ORIGIN", value: preview.origin }],
         volumeMounts: [mounts.browserCommands, mounts.browserArtifacts, mounts.browserFinalize],
         securityContext: capabilities("CHOWN", "SETGID", "SETUID"),
