@@ -13,7 +13,7 @@ export function isManagerPublicKey(value: string): boolean {
 export interface ManagerProof { rawBody: Buffer; signature: string; }
 
 export function verifyManagerProof(publicKey: string, runId: string, actorUid: string, proof: ManagerProof,
-  kind: "result" | "git-candidate" | "browser-artifacts" | "browser-recording" | "browser-preview" | "browser-seal" | "task-env" | "activity" = "result"): boolean {
+  kind: "result" | "git-candidate" | "browser-artifacts" | "browser-recording" | "browser-preview" | "browser-seal" | "task-env" | "activity" | "test-request" = "result"): boolean {
   return verifyActorProof(publicKey, runId, actorUid, proof, "review." + kind);
 }
 
