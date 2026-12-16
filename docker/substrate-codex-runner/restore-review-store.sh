@@ -2,6 +2,9 @@
 # Called only for an already checked-out browser MR with the dedicated Tag.
 # The caller has dropped to uid 1000. Keep stdin and stdout for Codex alone.
 restore() {
+  local store=/run/ci-agent-vue-cache/store
+  [[ -d "$store" && ! -L "$store" && -r "$store" && -x "$store" ]] || return 1
+  outcome=skipped
   [[ -f package.json && ! -L package.json && -f pnpm-lock.yaml && ! -L pnpm-lock.yaml ]] || return 1
   [[ ! -e node_modules && ! -L node_modules ]] || return 1
   outcome=scratch
@@ -14,14 +17,14 @@ restore() {
     --offline --frozen-lockfile --ignore-scripts --ignore-pnpmfile \
     --config.manage-package-manager-versions=false --config.package-manager-strict=false \
     --config.package-manager-strict-version=false --config.engine-strict=false \
-    --package-import-method=copy --store-dir /run/ci-agent-vue-cache/store || result=$?
+    --package-import-method=copy --store-dir "$store" || result=$?
   /usr/bin/rm -rf -- "$scratch"
   outcome="exit:$result"
   return "$result"
 }
 # Keep the status descriptor away from pnpm, project hooks and Codex.
 report_restore() {
-  local outcome=skipped
+  local outcome=unavailable
   if restore </dev/null >/dev/null 2>&1 3>&-; then
     echo "Review package store: offline install completed" >&2
   else

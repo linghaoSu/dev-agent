@@ -153,7 +153,7 @@ jobs:
               -v "$PWD/tests/substrate-playwright-runner-start.mjs:/tmp/start.mjs:ro" \
               dev-agent-codex:browser-contract /tmp/start.mjs "$mode"
           done
-          for store in restored failed skipped unavailable; do
+          for store in restored failed skipped unavailable symlink inaccessible; do
             docker run --rm --network none --pull never --entrypoint node \
               -v "$RUNNER_TEMP/manager-start:/tmp/manager-start:ro" \
               -v "$PWD/tests/substrate-playwright-runner-start.mjs:/tmp/start.mjs:ro" \

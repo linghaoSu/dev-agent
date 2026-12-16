@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes, createHash } from "node:crypto";
 import { once } from "node:events";
-import { chmodSync, chownSync, mkdirSync, readFileSync, existsSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, mkdirSync, readFileSync, existsSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -15,7 +15,9 @@ if (restored) await (await import("./substrate-playwright-offline.mjs")).prepare
 const mode = process.argv[3];
 if (mode && !restored) {
   mkdirSync("/run/ci-agent-vue-cache", { recursive: true });
-  if (mode !== "unavailable") mkdirSync("/run/ci-agent-vue-cache/store");
+  if (mode === "symlink") symlinkSync("/tmp", "/run/ci-agent-vue-cache/store");
+  else if (mode !== "unavailable") mkdirSync("/run/ci-agent-vue-cache/store");
+  if (mode === "inaccessible") chmodSync("/run/ci-agent-vue-cache/store", 0o700);
   writeFileSync("/workspace/package.json", '{"name":"fixture","dependencies":{"missing":"1.0.0"}}');
   writeFileSync("/workspace/pnpm-lock.yaml", 'lockfileVersion: "9.0"\n');
   if (mode === "skipped") mkdirSync("/workspace/node_modules");
@@ -43,7 +45,17 @@ const dir = "/run/ci-agent-browser-command/ci-playwright-fixture";
 const socket = dir + "/browser.sock";
 const capability = "/run/ci-agent-browser-command/ready.json";
 const taskId = "start-contract";
-const runner = spawn("/usr/local/bin/ci-agent-runner", [], {
+// Match the native coding-agent capabilities after the synthetic setup.
+const drop = ["--bounding-set=-all,+chown,+fsetid,+kill,+setgid,+setuid"];
+if (restored) {
+  execFileSync("setpriv", [...drop, "node", "-e", String.raw`
+    const fs = require("node:fs"), assert = require("node:assert/strict");
+    assert.equal(process.getuid(), 0);
+    assert.equal(parseInt(fs.readFileSync("/proc/self/status", "utf8").match(/CapEff:\s*([a-f0-9]+)/i)[1], 16), 0xf1);
+    assert.throws(() => fs.lstatSync("/run/ci-agent-vue-cache/store"), { code: "EACCES" });
+  `]);
+}
+const runner = spawn("setpriv", [...drop, "/usr/local/bin/ci-agent-runner"], {
   env: { ...process.env, RESERVEDDYNAMIC: "platform", CI_AGENT_PLAYWRIGHT_CAPABILITY_FILE: capability },
   stdio: ["ignore", "ignore", "inherit"],
 });
@@ -126,6 +138,7 @@ try {
   else {
     const status = readFileSync(statusFile, "utf8");
     if (mode === "failed") assert.match(status, /^exit:[1-9][0-9]{0,2}\n$/);
+    else if (mode === "symlink" || mode === "inaccessible") assert.equal(status, "unavailable\n");
     else assert.equal(status, (restored ? "exit:0" : mode ?? "unmounted") + "\n");
     console.log("Bounded system preparation", status.trim());
   }

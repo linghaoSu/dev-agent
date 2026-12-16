@@ -227,14 +227,16 @@ func (r *Runner) start(id string, input StartRequest) StartStatus {
 		if err == nil {
 			defer status.Close()
 		}
-		if info, err := os.Lstat(volume + "/store"); err == nil && info.IsDir() {
+		// The preparer owns this volume as uid 1000 with mode 0700.
+		// The supervisor lacks DAC_OVERRIDE. Only the child can inspect its contents.
+		if info, err := os.Lstat(volume); err == nil && info.IsDir() {
 			if status != nil {
 				cmd.ExtraFiles = []*os.File{status}
 			}
 			cmd.Path = "/opt/ci-agent/restore-review-store.sh"
 			cmd.Args = append([]string{cmd.Path}, cmd.Args...)
 		} else if status != nil {
-			if _, err := os.Lstat(volume); os.IsNotExist(err) {
+			if os.IsNotExist(err) {
 				status.WriteString("unmounted\n")
 			} else {
 				status.WriteString("unavailable\n")

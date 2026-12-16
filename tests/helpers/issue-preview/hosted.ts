@@ -44,7 +44,8 @@ export async function offlineMrRunner() {
   // Reuse only the package store and checkout. No registry, HOME or
   // node_modules survive the disposable seed container.
   await docker("run", "--rm", ...isolated, ...mounts, "--entrypoint", "node", runnerImage, "/tmp/mr-runner.mjs", "seed");
-  await docker("run", "--name", name, "-d", ...isolated, ...mounts, "-v", command + ":ro", "-v", control + ":ro", "-v", output,
+  const caps = ["CHOWN", "FSETID", "KILL", "SETGID", "SETUID"].flatMap(cap => ["--cap-add", cap]);
+  await docker("run", "--name", name, "-d", ...isolated, "--cap-drop", "ALL", ...caps, ...mounts, "-v", command + ":ro", "-v", control + ":ro", "-v", output,
     "-e", "CI_AGENT_PLAYWRIGHT_CAPABILITY_FILE=/run/ci-agent-browser-command/ready.json",
     "--entrypoint", "bash", runnerImage, "-ec", "node /tmp/mr-runner.mjs && exec /usr/local/bin/ci-agent-runner");
   const head = await docker("exec", name, "bash", "-ec", "until test -s /tmp/mr-head; do sleep .1; done; cat /tmp/mr-head");
