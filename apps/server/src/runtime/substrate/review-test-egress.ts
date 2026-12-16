@@ -22,8 +22,9 @@ export function reviewTestEgress(read: (id: number) => Promise<string[]>, reserv
 }
 
 export function testEgressRule(origin: string): SubstrateEgressRule {
-  const url = new URL(origin);
+  const all = origin.endsWith(":*");
+  const url = new URL(all ? origin.slice(0, -2) : origin);
   const port = Number(url.port || (url.protocol === "https:" ? "443" : "80"));
-  const hosts = { hostnames: [url.hostname], ports: { numbers: [port] } };
+  const hosts = { hostnames: [url.hostname], ports: all ? { all: {} } : { numbers: [port] } };
   return url.protocol === "https:" ? { tlsPassthrough: hosts } : { http: hosts };
 }
