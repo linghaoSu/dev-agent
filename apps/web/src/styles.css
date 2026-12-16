@@ -5417,6 +5417,9 @@ a.actor-badge:hover .actor-name {
   display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(124px, .9fr) minmax(175px, 1fr);
   align-items: center; gap: 14px; padding: 9px 16px; min-height: 51px; color: var(--text-muted); font-size: 13px;
 }
+.project-egress .env-line { grid-template-columns: minmax(0, 1fr) auto; }
+.project-egress .egress-protocol { display: grid; grid-template-columns: 104px minmax(0, 1fr); align-items: center; gap: 10px; }
+.project-egress .agent-auth-input { display: block; width: 100%; margin: 6px 0; }
 .project-env .env-head { background: var(--surface-2); font-size: 12px; min-height: 33px; border-radius: 8px 8px 0 0; }
 .project-env .env-head span:last-child { text-align: right; }
 .project-env .group-setting-list > * + * { border-top: 1px solid var(--border); }

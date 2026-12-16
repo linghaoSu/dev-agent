@@ -2826,6 +2826,21 @@ export async function saveReviewViewSettings<Scope extends ReviewViewSettingsSco
   return response.json() as Promise<ReviewViewSettingsOf<Scope>>;
 }
 
+export type ProjectTestEgress = { origins: string[]; canWrite: boolean };
+
+export async function projectTestEgress(projectId: string, update?: { origins: string[]; expectedOrigins: string[] }): Promise<ProjectTestEgress> {
+  const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}/test-egress-origins`, {
+    credentials: "same-origin", redirect: "error", cache: "no-store",
+    ...(update && { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(update) }),
+  });
+  if (!response.ok) throw new ApiError(response.status, "无法确认测试环境出口白名单");
+  const { origins, canWrite } = await response.json() as ProjectTestEgress;
+  if (!Array.isArray(origins) || !origins.every(value => typeof value === "string") || typeof canWrite !== "boolean") {
+    throw new ApiError(502, "白名单不可用");
+  }
+  return { origins, canWrite };
+}
+
 function projectEnvironmentPath(projectId: string) {
   return `/api/projects/${encodeURIComponent(projectId)}/environment-variables`;
 }
