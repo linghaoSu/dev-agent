@@ -25,3 +25,11 @@ The system authentication overview reports the effective system binding. A crede
 In **Runner credential routing**, confirm the selected credential and its owner at the intended scope. Run an ordinary task there and confirm the runner, credential label and source layer in the task details.
 
 Once all affected scopes have been verified, remove the obsolete secret from the legacy directory. For a Claude Code API key, remove the old `env.ANTHROPIC_API_KEY` or `apiKeyHelper` entry from `settings.json` and keep the file's remaining settings.
+
+## Project test egress
+
+The list defaults to empty with no inheritance. Use only dedicated HTTPS test services under platform-controlled DNS. A network rule matching TLS SNI and destination port cannot pin the resolved address or inspect an encrypted HTTP Host header. Never trust tenant-controlled DNS, shared gateways, proxies, or redirects to infrastructure. Address validation alone cannot prevent DNS rebinding. Retain infrastructure protections at the network boundary.
+
+Project Maintainers can read GET /api/projects/:projectId/test-egress-origins. Changes also require the existing system administrator list and an OAuth session with API and repository write scopes. Send PUT with expectedOrigins copied from the preceding response's origins and a replacement origins array. Reload and review on 409. Submit an empty replacement to clear. The transaction audits the operator, project and action without storing addresses in audit details.
+
+Provide up to eight HTTPS origins with DNS names and optional explicit ports. Omitted ports mean 443. No paths, credentials, wildcards, queries or fragments. For nip.io and sslip.io use only dotted private IPv4 suffixes. A saved entry grants no credentials. Saving the list alone does not change network access on runners that lack integration.

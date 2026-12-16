@@ -1,0 +1,49 @@
+import { isIP } from "node:net";
+import type { PrismaClient } from "@prisma/client";
+
+export type ProjectTestEgressDb = Pick<PrismaClient, "projectTestEgress" | "$transaction">;
+
+const reserved = [
+  "localhost", "local", "internal", "svc", "home.arpa", "metadata.google", "metadata.azure",
+  "localtest.me", "lvh.me", "api.openai.com", "chatgpt.com", "registry.npmjs.org",
+];
+
+// Only the unambiguous dotted RFC1918 form of these wildcard DNS services.
+// DNS ownership and resolution still require the platform administrator's trust.
+function embeddedAddress(host: string): string | undefined {
+  if (!/(^|\.)(nip|sslip)\.io$/.test(host)) return undefined;
+  const match = /^(?:[a-z][a-z-]*\.)*(\d+\.\d+\.\d+\.\d+)\.(?:nip|sslip)\.io$/.exec(host);
+  if (!match || isIP(match[1]) !== 4 || !/^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)/.test(match[1])) return "";
+  return match[1];
+}
+
+export function parseTestEgressOrigins(input: unknown, reservedHosts: readonly string[] = []): string[] | undefined {
+  if (!Array.isArray(input) || input.length > 8) return undefined;
+  const result = new Set<string>();
+  const blocked = [...reserved, ...reservedHosts.map((host) => host.toLowerCase().replace(/\.$/, ""))];
+  for (const value of input) {
+    if (typeof value !== "string" || value.length > 268 || value.trim() !== value) return undefined;
+    const match = /^https:\/\/([a-z0-9.-]+)(?::[1-9][0-9]{0,4})?\/?$/i.exec(value);
+    if (!match) return undefined;
+    const host = match[1].toLowerCase();
+    const labels = host.split(".");
+    if (host.length > 253 || labels.length < 2 || isIP(host) ||
+        labels.some((label) => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label) ||
+          ["metadata", "kubernetes", "localhost"].includes(label))) return undefined;
+    const address = embeddedAddress(host);
+    if (address === "" || blocked.some((name) => host === name || host.endsWith("." + name) ||
+        (address && (address === name || address === embeddedAddress(name))))) return undefined;
+    const url = URL.parse(value);
+    if (!url || url.hostname !== host) return undefined;
+    result.add(url.origin);
+  }
+  return [...result];
+}
+
+export async function readProjectTestEgress(
+  db: Pick<PrismaClient, "projectTestEgress">,
+  projectId: number,
+): Promise<string[]> {
+  const row = await db.projectTestEgress.findUnique({ where: { projectId }, select: { origins: true } });
+  return row?.origins ?? [];
+}

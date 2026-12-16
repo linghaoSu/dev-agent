@@ -1770,3 +1770,10 @@ model SubstrateViewDiffReceipt {
   @@index([taskId])
   @@index([viewId])
 }
+
+/// Kept out of the ordinary project settings projection.
+model ProjectTestEgress {
+  projectId Int      @id
+  origins   String[]
+  updatedAt DateTime @updatedAt
+}
