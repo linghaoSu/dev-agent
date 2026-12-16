@@ -390,7 +390,10 @@ export async function createServerApp({
   registerRequestGuards(fastify, { userAuth, config, cliControl, isReaderPost: readerPostClassifier(moduleRequestHooks(Boolean(privateReviewQuestions)), fastify.log) });
 
   registerHealthRoute(fastify);
-  registerProjectTestEgressRoutes(fastify, { db: projectTestEgressDb, userAuth, config, isSystemManager, reservedHosts: testEgressReservedHosts, cidrs: testEgressCidrs, ipProjectId: testEgressProjectId });
+  registerProjectTestEgressRoutes(fastify, {
+    db: projectTestEgressDb, userAuth, config, isSystemManager, reservedHosts: testEgressReservedHosts,
+    cidrs: testEgressCidrs, ipProjectId: testEgressProjectId,
+  });
   registerProjectEnvironmentRoutes(fastify, { environment: projectEnvironment, userAuth, store, gitlabUrl: config.gitlabUrl });
   if (userAuth.enabled) {
     registerGitCredentialRoute(fastify, {
