@@ -17,7 +17,7 @@ The manager compares the Runner's HTTP and on-disk terminal receipts with the ex
 
 ### Browser test APIs
 
-After the optional `review-store` marker, the Playwright entrypoint accepts up to eight canonical HTTPS origins from the trusted template. Only a page at `http://127.0.0.1:4173` can use them for fetch or XHR. Direct API redirects are blocked. Navigation, screenshot origin, WebSockets and CLI entry origins stay restricted. The browser still requires a trusted TLS certificate and a compatible CORS response. No arguments grant no additional access. The Actor network policy must independently allow each exact hostname and port.
+After the optional `review-store` marker, the Playwright entrypoint accepts up to eight canonical HTTP or HTTPS origins (including one-label host wildcards and explicit all-port grants) from the trusted template. Only a page at `http://127.0.0.1:4173` can use them for fetch or XHR. Direct API redirects are blocked. A deny-only Chromium proxy keeps local redirects from opening external pages. The owner verifies CORS and forwards only the allowed API requests with an 8 MiB response limit and 20-second timeout. Navigation, screenshot origin, WebSockets and CLI entry origins stay restricted. The browser still requires a trusted TLS certificate and a compatible CORS response. No arguments grant no additional access. The Actor network policy must independently allow each exact hostname and port.
 
 ### Playwright review recordings
 

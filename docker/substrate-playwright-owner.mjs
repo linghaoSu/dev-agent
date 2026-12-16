@@ -6,37 +6,7 @@ import { promisify } from "node:util";
 import { startPlaywrightTaskSupervisor } from "./playwright-task-supervisor.mjs";
 import { protectedPreviewRequest, publishProtectedPlaywrightPreview } from "./substrate-playwright-preview.mjs";
 
-// Arguments come from the immutable Actor template, never the reviewed app.
-function testOrigins(preview, args) {
-  if (args.length && (preview !== "http://127.0.0.1:4173" || args.length > 8)) throw new Error("Unexpected test API access");
-  return new Set(args.map(value => {
-    const url = new URL(value);
-    if (url.protocol !== "https:" || url.origin !== value) throw new Error("Invalid test API origin");
-    return url.origin;
-  }));
-}
-
-async function routeReviewRequest(route, preview, allowed) {
-  const request = route.request();
-  const target = new URL(request.url());
-  if (target.origin === preview) return route.continue();
-  if (!allowed.has(target.origin) || target.username || target.password || request.isNavigationRequest() ||
-      !["fetch", "xhr"].includes(request.resourceType())) return route.abort("blockedbyclient");
-  let response;
-  try {
-    if (new URL(request.frame().url()).origin !== preview) return route.abort("blockedbyclient");
-    // Playwright only routes the initial request of a redirect chain.
-    response = await route.fetch({ maxRedirects: 0, timeout: 20_000 });
-    if (response.status() >= 300 && response.status() < 400 && response.headers().location) {
-      return await route.abort("blockedbyclient");
-    }
-    await route.fulfill({ response });
-  } catch {
-    await route.abort("failed").catch(() => {});
-  } finally {
-    await response?.dispose().catch(() => {});
-  }
-}
+import { reviewBrowserPolicy } from "./substrate-playwright-api.mjs";
 
 const transportRoot = "/run/ci-agent-browser-command";
 const artifactRoot = "/run/ci-agent-browser-artifacts";
@@ -87,7 +57,7 @@ async function markRecordingStarted() {
   }
 }
 
-let browser, ownsReady = false, finalizationRequested;
+let browser, policy, ownsReady = false, finalizationRequested;
 const previewController = new AbortController();
 let preview;
 try {
@@ -95,7 +65,7 @@ try {
   const origin = new URL(process.env.CI_AGENT_PLAYWRIGHT_PREVIEW_ORIGIN);
   if ((origin.protocol !== "https:" && (origin.protocol !== "http:" || origin.hostname !== "127.0.0.1")) ||
     origin.href !== origin.origin + "/") throw new Error("Invalid Playwright preview origin");
-  const allowed = testOrigins(origin.origin, process.argv.slice(2));
+  policy = await reviewBrowserPolicy(origin.origin, process.argv.slice(2));
   for (const directory of [transportRoot, artifactRoot]) {
     const info = await lstat(directory);
     if (!info.isDirectory() || info.uid !== process.getuid()) throw new Error("Invalid browser volume");
@@ -111,6 +81,7 @@ try {
     artifactRoot,
     transportRoot,
     permittedOrigins: [origin.origin],
+    proxy: policy.proxy,
     chromiumSandbox: true,
     recordVideo: finalize ? "on-demand" : false,
     ...(finalize && { onRecordingStarted: markRecordingStarted }),
@@ -119,7 +90,7 @@ try {
     signal: controller.signal,
     ownArtifact: async destination => chmod(destination, (await lstat(destination)).isDirectory() ? 0o750 : 0o640),
     configureContext: async context => {
-      await context.route("**/*", route => routeReviewRequest(route, origin.origin, allowed));
+      await context.route("**/*", policy.handler);
       await context.routeWebSocket("**/*", socket => socket.close({ code: 1008, reason: "Task browser policy" }));
     },
   });
@@ -153,6 +124,7 @@ try {
     process.exitCode = 1;
   }
 } finally {
+  policy?.close?.();
   try {
     previewController.abort();
     await preview;

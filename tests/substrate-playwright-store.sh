@@ -29,26 +29,51 @@ chromium.launch = options => {
   assert.equal(options.chromiumSandbox, true);
   return launch({ ...options, chromiumSandbox: false });
 };
-for (const port of [8443, 8444]) {
-  const api = createHttpsServer({ key: readFileSync("/tmp/key.pem"), cert: readFileSync("/tmp/cert.pem") }, (req, res) => {
-    appendFileSync("/tmp/api-log", req.headers.host + req.url + "\n");
-    res.setHeader("access-control-allow-origin", "http://127.0.0.1:4173");
-    if (req.url === "/redirect") return res.writeHead(302, { location: "https://other.example.test:8443/leak" }).end();
-    res.end("verified");
-  });
-  await once(api.listen(port, "127.0.0.1"), "listening");
+function api(req, res) {
+  appendFileSync("/tmp/api-log", req.method + " " + req.headers.host + req.url + "\n");
+  if (req.url !== "/no-cors") res.setHeader("access-control-allow-origin", "http://127.0.0.1:4173");
+  if (req.url === "/redirect") return res.writeHead(302, { location: "https://api.example.test:8443/leak" }).end();
+  if (req.method === "OPTIONS") {
+    if (req.url === "/forbidden" || req.headers.authorization) return res.writeHead(403).end();
+    return res.writeHead(204, { "access-control-allow-headers": "authorization", "access-control-allow-methods": "GET" }).end();
+  }
+  res.end("verified");
 }
-const server = createServer((req, res) => res.writeHead(200, { "content-type": "text/html" }).end(`<h1>Loopback fixture</h1>
+for (const port of [8443, 8444, 8080]) {
+  const endpoint = port === 8080 ? createServer(api)
+    : createHttpsServer({ key: readFileSync("/tmp/key.pem"), cert: readFileSync("/tmp/cert.pem") }, api);
+  await once(endpoint.listen(port, "127.0.0.1"), "listening");
+}
+const server = createServer((req, res) => {
+  if (req.url === "/bounce") return res.writeHead(302, { location: "http://www.team.test:8080/leak" }).end();
+  res.writeHead(200, { "content-type": "text/html" }).end(`<h1>Loopback fixture</h1>
 <script>
 (async () => {
   const calls = [];
-  for (const path of ["api.example.test:8443/apis", "api.example.test:8443/redirect",
-      "api.example.test:8444/docs", "other.example.test:8443/docs"]) {
-    calls.push(await fetch("https://" + path).then(r => r.text()).catch(() => "blocked"));
+  const api = "https://api.example.test:8443";
+  const auth = { headers: { authorization: "fixture" } };
+  const probe = (url, options) => fetch(url, options).then(r => r.text()).catch(() => "blocked");
+  for (const path of ["/apis", "/redirect", "/no-cors", "/forbidden", "/auth"]) {
+    calls.push(await probe(api + path, path === "/auth" || path === "/forbidden" ? auth : undefined));
+  }
+  for (const url of ["https://api.example.test:8444/docs", "https://other.example.test:8443/docs",
+      "http://www.team.test:8080/docs", "http://deep.www.team.test:8080/docs", "http://team.test:8080/docs"]) {
+    calls.push(await probe(url));
+  }
+  if (calls.includes("verified")) {
+    for (const tag of ["img", "iframe"]) {
+      await new Promise(resolve => {
+        const node = document.createElement(tag);
+        node.onload = node.onerror = resolve;
+        node.src = "/bounce";
+        document.body.appendChild(node);
+      });
+    }
   }
   document.querySelector("h1").textContent = calls.join(",");
 })();
-</script>`));
+</script>`);
+});
 await once(server.listen(4173, "127.0.0.1"), "listening");
 await import("./real-owner.mjs");
 server.close();
@@ -57,9 +82,10 @@ previous=
 for actor in aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb cccccccc-cccc-cccc-cccc-cccccccccccc; do
   echo "$actor" > "$root/actor-uid"
   origins=()
-  if [[ "$actor" != c* ]]; then origins=(https://api.example.test:8443); fi
+  if [[ "$actor" != c* ]]; then origins=(https://api.example.test:8443 "http://*.team.test:*"); fi
   id=$(docker run --network none --pull never -d \
     --add-host api.example.test:127.0.0.1 --add-host other.example.test:127.0.0.1 \
+    --add-host www.team.test:127.0.0.1 --add-host deep.www.team.test:127.0.0.1 --add-host team.test:127.0.0.1 \
     -v "$root/key.pem:/tmp/key.pem:ro" -v "$root/cert.pem:/tmp/cert.pem:ro" -e NODE_EXTRA_CA_CERTS=/tmp/cert.pem \
     -v "$root/actor-uid:/run/ci-agent-store-identity/actor-uid:ro" \
     -v "$root/owner:/run/ci-agent-store-owner:ro" \
@@ -86,8 +112,8 @@ for actor in aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa bbbbbbbb-bbbb-bbbb-bbbb-bbbbbb
     previous=$fingerprint
     docker exec --user 1000:1000 -e CI_AGENT_PLAYWRIGHT_CAPABILITY_FILE="$ready" "$id" \
       ci-agent-playwright open http://127.0.0.1:4173 >/dev/null
-    expected=blocked,blocked,blocked,blocked
-    if [[ "$actor" == b* ]]; then expected=verified,blocked,blocked,blocked; fi
+    expected=blocked,blocked,blocked,blocked,blocked,blocked,blocked,blocked,blocked,blocked
+    if [[ "$actor" == b* ]]; then expected=verified,blocked,blocked,blocked,verified,blocked,blocked,verified,blocked,blocked; fi
     for i in {1..30}; do
       result=$(docker exec --user 1000:1000 -e CI_AGENT_PLAYWRIGHT_CAPABILITY_FILE="$ready" "$id" ci-agent-playwright text h1)
       if [[ "$result" == "$expected" ]]; then break; fi
@@ -95,7 +121,13 @@ for actor in aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa bbbbbbbb-bbbb-bbbb-bbbb-bbbbbb
       sleep .2
     done
     if [[ "$actor" == b* ]]; then
-      test "$(docker exec "$id" cat /tmp/api-log)" = $'api.example.test:8443/apis\napi.example.test:8443/redirect'
+      test "$(docker exec "$id" cat /tmp/api-log)" = 'GET api.example.test:8443/apis
+GET api.example.test:8443/redirect
+GET api.example.test:8443/no-cors
+OPTIONS api.example.test:8443/forbidden
+OPTIONS api.example.test:8443/auth
+GET api.example.test:8443/auth
+GET www.team.test:8080/docs'
     else
       docker exec "$id" test ! -e /tmp/api-log
     fi
