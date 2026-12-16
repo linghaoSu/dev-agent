@@ -2013,7 +2013,8 @@ describePrisma("Substrate signed MR preview", () => {
     const { verify, headers } = await signedReviewActor(actor);
     const app = Fastify();
     onTestFinished(() => app.close());
-    const config = { project: task.project, cidrs: ["192.168.247.23/32"], reserved: ["127.0.0.1"] };
+    const reserved = ["127.0.0.1"];
+    const config = { project: task.project, reserved };
     registerTestIpIntake(app, db, verify, config, ["control-secret"]);
     const { default: http } = await import("node:http");
     const dial = http.request.bind(http);
@@ -2060,6 +2061,12 @@ describePrisma("Substrate signed MR preview", () => {
     expect((await send(input, "activity")).statusCode).toBe(403);
     expect((await send({ ...input, policyDigest: "0".repeat(64) })).statusCode).toBe(403);
     expect((await send({ ...input, headers: { authorization: "Bearer control-secret" } })).statusCode).toBe(403);
+    reserved.push("unavailable-platform.invalid");
+    expect((await send()).statusCode).toBe(503);
+    reserved.pop();
+    reserved.push("192.168.247.23");
+    expect((await send()).statusCode).toBe(403);
+    reserved.pop();
     const results = await Promise.all([send(), send()]);
     expect(results.map(row => row.statusCode).sort()).toEqual([200, 409]);
     expect(results.find(row => row.statusCode === 200)!.json()).toEqual({

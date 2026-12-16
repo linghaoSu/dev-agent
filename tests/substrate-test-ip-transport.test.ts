@@ -23,10 +23,25 @@ it("intersects canonical private ranges with exact origins and infrastructure ex
   const check = (origin: string) => parseTestEgressOrigins([origin], policy.reserved, policy.cidrs);
   expect(check(address)).toEqual([address]);
   expect(check("http://" + host)).toEqual(["http://" + host]);
-  expect(parseTestEgressOrigins([address])).toBeUndefined();
+  expect(parseTestEgressOrigins([address])).toEqual([address]);
+  expect(parseTestEgressOrigins([address], [], [])).toBeUndefined();
   for (const target of ["192.168.247.0", "192.168.247.255", "192.168.247.1", "192.168.246.23",
     "169.254.169.254", "0xc0a8f717", host + ":*", "*." + host]) expect(check("https://" + target)).toBeUndefined();
   expect(parseTestEgressOrigins([address], [host + ".nip.io"], policy.cidrs)).toBeUndefined();
+});
+
+it("admits exact private and public origins without a deployment list, never a wildcard or a protected target", () => {
+  for (const origin of ["https://172.16.176.14:31212", "http://93.184.216.34:8080", "https://10.42.2.25"]) {
+    const origins = [origin];
+    const request = { ...input, index: 0, policyDigest: createHash("sha256").update(JSON.stringify(origins)).digest("hex") };
+    expect(resolveTestIpRequest(request, { origins, reserved: [] })?.url.origin).toBe(origin);
+    expect(resolveTestIpRequest(request, { ...policy, origins })).toBeUndefined();
+    expect(parseTestEgressOrigins(origins, [new URL(origin).hostname])).toBeUndefined();
+  }
+  for (const target of ["0.0.0.0", "127.1.2.3", "100.100.100.200", "169.254.169.254", "168.63.129.16",
+    "192.0.2.15", "224.0.0.1", "255.255.255.255", "192.168.247.24:*", "*.192.168.247.24"]) {
+    expect(parseTestEgressOrigins(["http://" + target])).toBeUndefined();
+  }
 });
 
 it("only accepts the digest and fixed index of an approved IP request", () => {

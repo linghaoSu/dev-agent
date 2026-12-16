@@ -23,7 +23,7 @@ const testRequest = z.object({
 export type TestIpPolicy = {
   origins: readonly string[];
   reserved: readonly string[];
-  cidrs: readonly string[];
+  cidrs?: readonly string[];
 };
 
 // Caller supplies the current database policy, never one from the request or the repository.

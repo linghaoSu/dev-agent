@@ -28,7 +28,7 @@ function port(url: URL): string {
 }
 
 export function parseTestEgressOrigins(input: unknown, reservedHosts: readonly string[] = [],
-  cidrs: readonly string[] = []): string[] | undefined {
+  cidrs?: readonly string[]): string[] | undefined {
   if (!Array.isArray(input) || input.length > 8) return undefined;
   const result = new Map<string, { hostname: string; port: string }>();
   const blocked = [...reserved, ...reservedHosts.map((host) => host.toLowerCase().replace(/\.$/, ""))];

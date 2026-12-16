@@ -210,7 +210,9 @@ it("isolates explicit preview egress from producer, adjacent reviews and stale c
   const ip = "https://192.168.223.44:8443";
   const dns = "http://*.team.test:*";
   read.mockResolvedValue([ip, dns]);
-  expect(await pick(task, options)).toEqual([]);
+  expect(await pick(task, options)).toEqual([dns, ip]);
+  expect(await pick(task, { ...options, testEgressCidrs: [] })).toEqual([]);
+  expect(await pick(task, { ...options, testEgressCidrs: ["10.0.0.0/8"] })).toEqual([]);
   const cidr = { ...options, testEgressCidrs: ["192.168.223.44/32"] };
   const ipRuntime = reviewActorPlan(control, "ci-agent", cidr, git, undefined, undefined, { ...fixture(), recipe }, pick);
   const slots = [dns, ip];
