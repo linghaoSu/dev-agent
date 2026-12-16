@@ -281,7 +281,7 @@ try {
     if (options.method === "PUT") {
       const body = JSON.parse(options.body);
       changes++;
-      if (body.origins.includes("http://192.0.2.18:8080")) return Response.json({}, { status: 400 });
+      if (body.origins.includes("http://127.0.0.1:8080")) return Response.json({}, { status: 400 });
       if (stale) return Response.json({}, { status: 409 });
       if (denied) return Response.json({ error: secret }, { status: 403 });
       if (!canWrite || JSON.stringify(body.expectedOrigins) !== JSON.stringify(origins)) throw new Error("Wrong base");
@@ -347,10 +347,35 @@ try {
   await waitFor(()=>originField(), "Missing origin editor");
   const httpsPorts = () => query('[aria-label="HTTPS 端口"]');
   const httpPorts = () => query('[aria-label="HTTP 端口"]');
-  setValue(originField(), "http://192.0.2.18:8080");
-  await waitFor(()=>originField().value==="192.0.2.18" && httpPorts().value==="8080" && httpsPorts().disabled, "URL not split");
+  setValue(originField(), "http://127.0.0.1:8080");
+  await waitFor(()=>originField().value==="127.0.0.1" && httpPorts().value==="8080" && httpsPorts().disabled, "URL not split");
   button("保存").click();
-  await waitFor(()=>query('[role="alert"]')?.textContent.includes("IPv4") && originField().value==="192.0.2.18", "Rejected IPv4 lost draft");
+  await waitFor(()=>query('[role="alert"]')?.textContent.includes("IPv4") && originField().value==="127.0.0.1", "Rejected IPv4 lost draft");
+  const ips = ["https://172.16.246.71:31212", "http://93.184.216.34:8080"];
+  for (const target of ips) {
+    setValue(originField(), target);
+    await waitFor(()=>!query('[role="alert"]') && query(".project-egress code")?.textContent===target, "IPv4 not parsed");
+    if (query(".project-egress").textContent.includes("运维已批准")) throw new Error("Obsolete IPv4 restriction");
+    button("保存").click();
+    await waitFor(()=>edit(target,"删除") && !originField(), "IPv4 not saved");
+    if (target === ips[0]) {
+      button("添加地址").click();
+      await waitFor(()=>originField(), "Cannot add second IPv4");
+    }
+  }
+  if (JSON.stringify(origins) !== JSON.stringify(ips)) throw new Error("Wrong IPv4 ports");
+  const previousReads = reads;
+  renderOrigins("reload-ip", true);
+  await waitFor(()=>ips.every(target=>edit(target,"删除")) && reads > previousReads, "Saved IPv4 list missing");
+  await envShot("egress-ip", 1440);
+  for (const target of ips) {
+    edit(target,"删除").click();
+    await waitFor(()=>button("确认删除"), "IPv4 delete missing");
+    button("确认删除").click();
+    await waitFor(()=>!edit(target,"删除") && !button("确认删除"), "IPv4 delete failed");
+  }
+  button("添加地址").click();
+  await waitFor(()=>originField(), "Cannot add hostname");
   setValue(originField(), "https://api.example.test");
   await waitFor(()=>!httpsPorts().disabled && httpPorts().disabled, "Protocol reset failed");
   const protocols = () => document.querySelectorAll(".egress-protocol input[type=checkbox]");
