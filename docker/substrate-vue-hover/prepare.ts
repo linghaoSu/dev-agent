@@ -2,7 +2,8 @@ import { installReviewStore } from "./review-install.ts";
 import type { SubstrateViewPrewarmResult, VueWarmReason } from "../../apps/server/src/ports/review-view-hover.ts";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstat, mkdir, readFile, realpath, rm } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { hasPnpmConfigDependencies } from "../../packages/shared/src/pnpm-workspace.ts";
@@ -112,25 +113,33 @@ export async function prepareVueWorkspace(options: Options, run: Install = insta
     options.cacheMode === "offline" ? "--offline" : "--prefer-offline",
     "--config.manage-package-manager-versions=false", "--config.package-manager-strict=false",
     "--config.package-manager-strict-version=false", "--config.engine-strict=false", "--config.confirmModulesPurge=false",
-    "--store-dir", join(options.cache, "store"), "--registry", registry.href];
-  const env = {
-    PATH: "/usr/local/bin:/usr/bin:/bin", HOME: options.scratchRoot ?? options.cache, CI: "1",
-    NPM_CONFIG_USERCONFIG: "/dev/null", NPM_CONFIG_GLOBALCONFIG: "/dev/null",
-    ...(options.caFile ? { NODE_EXTRA_CA_CERTS: options.caFile } : {}),
-  };
-  for (const directory of roots) {
-    options.stage?.("timeout");
-    const remaining = Math.floor(options.deadline - performance.now());
-    if (remaining < 1000 || remaining > 10 * 60_000) throw new Error("Native Vue preparation exceeded its time budget");
-    try { await run(directory, args, env, remaining); }
-    catch (error) {
-      options.stage?.(installFailure(error));
-      // A normal pnpm install failure is distinct from timeout, cancellation or process launch failure.
-      if (error instanceof Error && "code" in error && error.code === 1) {
-        throw new MissingVueDependencies("Native Vue dependency preparation failed");
+    "--store-dir", join(options.cache, "store")];
+  const configDir = await mkdtemp(join(tmpdir(), "native-vue-npmrc-"));
+  try {
+    // Let pnpm resolve project and scoped registries using its normal precedence.
+    const globalConfig = join(configDir, "npmrc");
+    await writeFile(globalConfig, `registry=${registry.href}\n`);
+    const env = {
+      PATH: "/usr/local/bin:/usr/bin:/bin", HOME: options.scratchRoot ?? options.cache, CI: "1",
+      NPM_CONFIG_USERCONFIG: "/dev/null", NPM_CONFIG_GLOBALCONFIG: globalConfig,
+      ...(options.caFile ? { NODE_EXTRA_CA_CERTS: options.caFile } : {}),
+    };
+    for (const directory of roots) {
+      options.stage?.("timeout");
+      const remaining = Math.floor(options.deadline - performance.now());
+      if (remaining < 1000 || remaining > 10 * 60_000) throw new Error("Native Vue preparation exceeded its time budget");
+      try { await run(directory, args, env, remaining); }
+      catch (error) {
+        options.stage?.(installFailure(error));
+        // A normal pnpm install failure is distinct from timeout, cancellation or process launch failure.
+        if (error instanceof Error && "code" in error && error.code === 1) {
+          throw new MissingVueDependencies("Native Vue dependency preparation failed");
+        }
+        throw new Error("Native Vue dependency preparation failed");
       }
-      throw new Error("Native Vue dependency preparation failed");
     }
+  } finally {
+    await rm(configDir, { recursive: true, force: true });
   }
   if (key) options.warmedStores?.add(key);
   return { roots, ...(dependencyDigest && { dependencyDigest }) };
