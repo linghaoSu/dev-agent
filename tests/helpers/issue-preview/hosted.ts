@@ -26,7 +26,7 @@ type Uplink = { id: number; method: "GET" | "PUT" | "POST"; path: string; body?:
 
 // Renderer, Runner and Manager share loopback only. Keep Runner control
 // and result volumes off the Chromium sidecar.
-export async function offlineMrRunner() {
+export async function offlineMrRunner(rsbuild = false) {
   const name = "offline-mr-" + randomUUID();
   const command = name + "-command:/run/ci-agent-browser-command";
   const control = name + "-control:/run/ci-agent-control";
@@ -34,7 +34,7 @@ export async function offlineMrRunner() {
   const cache = name + "-store:/run/ci-agent-vue-cache", workspace = name + "-checkout:/workspace";
   const volumes = [command, control, output, cache, workspace].map(v => v.split(":")[0]!);
   onTestFinished(async () => {
-    await docker("rm", "-f", name).catch(() => {});
+    await docker("rm", "-f", name, name + "-seed").catch(() => {});
     await docker("volume", "rm", ...volumes);
   });
   const mounts = ["-v", cache, "-v", workspace,
@@ -43,7 +43,11 @@ export async function offlineMrRunner() {
   const runnerImage = "dev-agent-codex:browser-contract";
   // Reuse only the package store and checkout. No registry, HOME or
   // node_modules survive the disposable seed container.
-  await docker("run", "--rm", ...isolated, ...mounts, "--entrypoint", "node", runnerImage, "/tmp/mr-runner.mjs", "seed");
+  if (rsbuild) {
+    mounts.push("-v", process.cwd() + "/tests/helpers/issue-preview/rsbuild.mjs:/tmp/rsbuild.mjs:ro");
+    await promisify(execFile)("docker", ["run", "--name", name + "-seed", "--rm", "--pull", "never",
+      ...mounts, "--entrypoint", "node", runnerImage, "/tmp/rsbuild.mjs", "seed"], { timeout: 90_000 });
+  } else await docker("run", "--rm", ...isolated, ...mounts, "--entrypoint", "node", runnerImage, "/tmp/mr-runner.mjs", "seed");
   const caps = ["CHOWN", "FSETID", "KILL", "SETGID", "SETUID"].flatMap(cap => ["--cap-add", cap]);
   await docker("run", "--name", name, "-d", ...isolated, "--cap-drop", "ALL", ...caps, ...mounts, "-v", command + ":ro", "-v", control + ":ro", "-v", output,
     "-e", "CI_AGENT_PLAYWRIGHT_CAPABILITY_FILE=/run/ci-agent-browser-command/ready.json",
@@ -51,7 +55,7 @@ export async function offlineMrRunner() {
   const head = await docker("exec", name, "bash", "-ec", "until test -s /tmp/mr-head; do sleep .1; done; cat /tmp/mr-head");
   expect(head.stdout).toMatch(/^[a-f0-9]{40}$/);
   const network = ["--network", "container:" + name, "--pull", "never"];
-  return { name, head: head.stdout, command, managerArgs: [...network, "-v", control, "-v", output + ":ro"], network };
+  return { name, rsbuild, head: head.stdout, command, managerArgs: [...network, "-v", control, "-v", output + ":ro"], network };
 }
 
 export async function exerciseIssuePreview(store: PrismaTaskStore, taskId: string, receiver: FastifyInstance,
@@ -87,7 +91,7 @@ export async function exerciseIssuePreview(store: PrismaTaskStore, taskId: strin
     { stdio: ["pipe", "pipe", "inherit"] });
     processManager.stdin.on("error", () => {});
     let prepared = false, armed = false, viewed = false, cancelled = false, sealed = false, received = false;
-    const watchdog = setTimeout(() => processManager.kill(), 49_000);
+    const watchdog = setTimeout(() => processManager.kill(), mr?.rsbuild ? 75_000 : 49_000);
     try {
       for await (const line of createInterface({ input: processManager.stdout })) {
         const message: Uplink = JSON.parse(line);
@@ -133,7 +137,7 @@ export async function exerciseIssuePreview(store: PrismaTaskStore, taskId: strin
           expect((await docker("wait", owner)).stdout.trim()).toBe("0");
           await store.updateTask(taskId, { status: "COMPLETED" });
           expect((await get(image)).statusCode).toBe(404);
-          await verifyArchive(app, detail, mount, enabled => access.mockResolvedValue(enabled), "COMPLETED");
+          await verifyArchive(app, detail, mount, enabled => access.mockResolvedValue(enabled), "COMPLETED", mr.rsbuild);
           console.log("Verified live MR Chromium JPEG and access revocation with offline Runner and WebM playback");
           return;
         }
@@ -158,7 +162,8 @@ export async function exerciseIssuePreview(store: PrismaTaskStore, taskId: strin
           expect((await get(image)).statusCode).toBe(404);
           access.mockResolvedValue(true);
           if (mr) {
-            await docker("exec", mr.name, "bash", "-ec", "until test -f /tmp/mr-rendered; do sleep .1; done; touch /tmp/mr-viewed");
+            await promisify(execFile)("docker", ["exec", mr.name, "bash", "-ec",
+              "until test -f /tmp/mr-rendered; do sleep .1; done; touch /tmp/mr-viewed"], { timeout: mr.rsbuild ? 45_000 : 15_000 });
           }
           viewed = true;
         }
@@ -186,7 +191,7 @@ export async function exerciseIssuePreview(store: PrismaTaskStore, taskId: strin
 }
 
 async function verifyArchive(app: FastifyInstance, detail: string, mount: (path: string) => string,
-  setAccess: (enabled: boolean) => void, status = "CANCELLED") {
+  setAccess: (enabled: boolean) => void, status = "CANCELLED", rsbuild = false) {
   const get = (url: string, range?: string) => app.inject({ url, headers: { cookie, origin, ...(range && { range }) } });
   const state = (await get(detail)).json();
   expect(state.task.status).toBe(status);
@@ -194,7 +199,7 @@ async function verifyArchive(app: FastifyInstance, detail: string, mount: (path:
   expect(state.browserPreviewUrl).toBeUndefined();
   const ops: Array<{ videoUrl?: string; screenshotUrl?: string }> = state.browserArtifacts.operations;
   const video = ops.find(op => op.videoUrl)?.videoUrl;
-  const png = ops.find(op => op.screenshotUrl)?.screenshotUrl;
+  const png = (rsbuild ? ops.slice().reverse() : ops).find(op => op.screenshotUrl)?.screenshotUrl;
   if (!video || !png) throw new Error("Missing task-bound video or screenshot");
   for (const url of [video, png]) {
     expect(url.startsWith(detail + "/browser-artifacts/file?")).toBe(true);
@@ -214,6 +219,7 @@ async function verifyArchive(app: FastifyInstance, detail: string, mount: (path:
   player.stdin.on("error", () => {});
   const done = once(player, "close");
   player.stdin.end(JSON.stringify({ video: Buffer.concat([first.rawPayload, rest.rawPayload]).toString("base64"),
-    png: poster.rawPayload.toString("base64") }));
+    rsbuild, png: poster.rawPayload.toString("base64") }));
   expect((await done)[0]).toBe(0);
+  if (rsbuild) console.log("Verified offline Rsbuild and Vitest with rendered PNG and WebM");
 }

@@ -2025,10 +2025,10 @@ describePrisma("Substrate signed MR preview", () => {
     }
   });
 
-  it.runIf(process.env.GITHUB_ACTIONS && process.env.ISSUE_PLAN_PLAYBACK_IMAGE)(
-    "streams a real loopback Chromium frame on a matched MR", async () => {
+  for (const rsbuild of [false, true]) it.runIf(process.env.GITHUB_ACTIONS && process.env.ISSUE_PLAN_PLAYBACK_IMAGE)(
+    "streams a real loopback Chromium frame on a matched MR" + (rsbuild ? " with offline Rsbuild and Vitest" : ""), async () => {
     const { exerciseIssuePreview, offlineMrRunner } = await import("./helpers/issue-preview/hosted.ts");
-    const runner = await offlineMrRunner();
+    const runner = await offlineMrRunner(rsbuild);
     const { tasks, task, actor, receipts, root } = await setup(runner.head);
     const { headers, verify } = await signedReviewActor(actor);
     const preview = createNativePlaywrightPreview((id, identity) => receipts.browserPreviewBinding(id, identity, [task.project]));
@@ -2036,7 +2036,7 @@ describePrisma("Substrate signed MR preview", () => {
     registerSubstrateReviewIntake(receiver, receipts, verify, preview);
     onTestFinished(() => receiver.close());
     await exerciseIssuePreview(tasks, task.id, receiver, headers.authorization, preview, root, runner);
-  }, 85_000);
+  }, rsbuild ? 180_000 : 85_000);
 });
 
 describePrisma("Substrate signed Issue preview", () => {
