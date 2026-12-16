@@ -130,4 +130,69 @@ integration("Encrypted project environment", () => {
       expect(JSON.stringify(audit)).not.toContain(secret);
     } finally { await app.close(); }
   });
+
+  it("restricts project test egress and atomically audits only successful replacements", async () => {
+    const store = new InMemoryStore();
+    const config = loadConfig({
+      AGENT_AUTH_MANAGER_USERS: "maintainer", PUBLIC_BASE_URL: origin, GITLAB_URL: "https://gitlab.example.invalid", GITLAB_FE_PR_TOKEN: "synthetic-bot",
+      GITLAB_OAUTH_CLIENT_ID: "synthetic-client", GITLAB_OAUTH_CLIENT_SECRET: "synthetic-oauth-secret",
+      GITLAB_USER_TOKEN_ENCRYPTION_KEY: key.toString("base64"),
+    });
+    const userAuth = new GitLabUserAuth(config, store);
+    const owner: AuthenticatedGitLabUser = { id: 7, username: "maintainer", accessToken: "synthetic-oauth-token",
+      scopes: ["api", "write_repository"], accessTokenExpiresAt: new Date(Date.now() + 60_000).toISOString() };
+    let user: AuthenticatedGitLabUser | undefined = owner;
+    let accessLevel = 40;
+    vi.spyOn(userAuth, "authenticate").mockImplementation(async () => user);
+    vi.spyOn(userAuth, "projectAccessLevel")
+      .mockImplementation(async (_user, id) => id === 42 ? accessLevel : 30);
+    const app = await createEnforceServerApp({
+      config, store, userAuth, projectTestEgressDb: db, testEgressReservedHosts: ["review.example.invalid"],
+      runner: {} as DockerAgentRunner,
+      queue: { enqueue: async () => {}, enqueueReportRetry: async () => {}, start() {}, close: async () => {} },
+    });
+    const root = "/api/projects/42/test-egress-origins";
+    const other = root.replace("/42/", "/43/");
+    const first = ["https://qa.example.invalid:31212"];
+    const next = ["https://preview.example.invalid"];
+    const put = (origins: string[], expectedOrigins: string[] = [], url = root) =>
+      app.inject({ method: "PUT", url, headers: { origin }, payload: { origins, expectedOrigins } });
+    try {
+      user = undefined;
+      expect((await app.inject(root)).statusCode).toBe(401);
+      user = { ...owner, username: "member" };
+      expect((await app.inject(root)).json()).toEqual({ origins: [], canWrite: false });
+      expect((await put(first)).statusCode).toBe(403);
+      user = { ...owner, scopes: ["read_api"] };
+      expect((await put(first)).statusCode).toBe(403);
+      user = owner;
+      accessLevel = 30;
+      expect((await put(first)).statusCode).toBe(403);
+      accessLevel = 40;
+      expect((await put(first, [], other)).statusCode).toBe(403);
+      expect((await app.inject({ method: "PUT", url: root, headers: { origin: "https://foreign.example.invalid" },
+        payload: { origins: first, expectedOrigins: [] } })).statusCode).toBe(403);
+      for (const blocked of [origin, config.gitlabUrl, "https://review.example.invalid:8443"]) {
+        const invalid = await put([blocked]);
+        expect(invalid.statusCode).toBe(400);
+        expect(invalid.body).not.toContain(blocked);
+      }
+      const adds = await Promise.all([put(first), put(first)]);
+      expect(adds.map((r) => r.statusCode).sort()).toEqual([200, 409]);
+      expect((await app.inject(root)).json()).toEqual({ origins: first, canWrite: true });
+      expect(await db.projectTestEgress.findUnique({ where: { projectId: 43 } })).toBeNull();
+      expect((await put(next, first)).json()).toEqual({ origins: next, canWrite: true });
+      expect((await put([], first)).statusCode).toBe(409);
+      expect((await put([], next)).statusCode).toBe(200);
+      expect((await put(first, next)).statusCode).toBe(409);
+      expect((await app.inject(root)).json()).toEqual({ origins: [], canWrite: true });
+      const events = await db.auditEvent.findMany({ where: { projectId: 42 } });
+      expect(events).toHaveLength(3);
+      expect(events).toContainEqual(expect.objectContaining({
+        detail: "project_test_egress_clear", actorJson: expect.objectContaining({ gitlabUserId: 7 }),
+      }));
+      expect(JSON.stringify(events)).not.toContain(first[0]);
+      expect(JSON.stringify(events)).not.toContain(owner.accessToken);
+    } finally { await app.close(); }
+  });
 });
