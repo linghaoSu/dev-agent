@@ -160,3 +160,53 @@ it("rechecks a skipped ordinary producer once and shares the original wait deadl
     clock.mockRestore();
   }
 });
+
+it("isolates explicit preview egress from producer, adjacent reviews and stale cache grants", async () => {
+  const { reviewTestEgress } = await import("../apps/server/src/runtime/substrate/review-test-egress.ts");
+  const git = "https://git.example.test";
+  const origin = "https://api.example.test:8443";
+  const read = vi.fn(async (_id: number) => [origin]);
+  const pick = reviewTestEgress(read, [new URL(git).hostname, new URL(review.reviewOrigin).hostname]);
+  const options = { ...review, playwright: { ...browser, preparedVueStore: true } };
+  const plain = { ...task, payload: { ...(task.payload as object), substrateVisualVerification: "off", testEgressOrigins: [origin] } };
+  for (const other of [plain, { ...task, project: { ...project, id: 88 } }, { ...task, project: { ...project, pathWithNamespace: "elsewhere/renamed" } },
+    { ...task, mergeRequest: { ...task.mergeRequest, sourceProject: { id: 88 } } }, { ...task, privateReviewQuestion: true },
+    ...["ISSUE_PLANNED_IMPLEMENTATION", "ISSUE_PLAN_APPROVED_IMPLEMENTATION", "SLASH_FIX", "MR_REVIEW_VIEW_HOVER"].map(trigger => ({ ...task, trigger }))]) {
+    expect(await pick(other as Task, options)).toEqual([]);
+  }
+  expect(await pick(task, { ...options, checkoutSource: "review-pack-v1" })).toEqual([]);
+  expect(read).not.toHaveBeenCalled();
+  const recipe = (parent: Task, origins?: string[]) => reviewStoreFor(parent, options, hover, "ci-agent", git, origins)!;
+  const withApi = recipe(task, [origin]);
+  expect(withApi.networkDigest).not.toBe(build(task)!.networkDigest);
+  expect(withApi.prewarmRules).toEqual(build(task)!.prewarmRules);
+  expect(withApi.template.containers.find(c => c.name === "playwright")!.args).toEqual(["review-store", origin]);
+  expect(JSON.stringify(withApi.template.containers.filter(c => c.name !== "playwright"))).not.toContain(origin);
+  const control = { getActorTemplate: vi.fn(async () => undefined), createActorTemplate: vi.fn(async (template: SubstrateActorTemplateSpec) =>
+    ({ ...template, metadata: { ...template.metadata, uid, version: "1" } })) };
+  const runtime = reviewActorPlan(control, "ci-agent", options, git, undefined, undefined, { ...fixture(), recipe }, pick);
+  const [cached, uncached, ordinary] = await Promise.all([
+    runtime.plan(task, undefined, signal, claim), runtime.plan(task, undefined, signal), runtime.plan(plain, undefined, signal),
+  ]);
+  expect(read).toHaveBeenCalledWith(project.id);
+  expect(cached.actorTemplate).toEqual(withApi.template.metadata);
+  expect(uncached.actorTemplate).not.toEqual(cached.actorTemplate);
+  expect(ordinary.rules).toHaveLength(2);
+  expect(cached.rules).toEqual([...ordinary.rules, { tlsPassthrough: { hostnames: ["api.example.test"], ports: { numbers: [8443] } } }]);
+  expect(uncached.rules).toEqual(cached.rules);
+  await cached.assertTestEgress!();
+  read.mockResolvedValue([]);
+  await expect(cached.assertTestEgress!()).rejects.toThrow("destinations changed");
+  expect((await runtime.plan(task, undefined, signal, claim)).actorTemplate).toEqual(build(task)!.template.metadata);
+  read.mockResolvedValue(["http://*.example.test:*"]);
+  expect((await runtime.plan(task, undefined, signal)).rules).toEqual(ordinary.rules);
+  read.mockResolvedValue(["http://api.team.test:8080", "http://api.team.test", "https://*.test.team.test:*"]);
+  const many = await runtime.plan(task, undefined, signal);
+  expect(many.rules.slice(2)).toEqual([
+    { http: { hostnames: ["api.team.test"], ports: { numbers: [80] } } },
+    { http: { hostnames: ["api.team.test"], ports: { numbers: [8080] } } },
+    { tlsPassthrough: { hostnames: ["*.test.team.test"], ports: { all: {} } } },
+  ]);
+  read.mockResolvedValue([git]);
+  expect((await runtime.plan(task, undefined, signal)).rules).toEqual(ordinary.rules);
+});
