@@ -68,6 +68,8 @@ import { registerTaskActionRoutes } from "./http/task-actions.ts";
 import { registerTaskSessionRoutes } from "./http/task-session.ts";
 import { registerCliRoutes } from "./http/cli-routes.ts";
 import { registerProjectEnvironmentRoutes } from "./http/project-environment.ts";
+import type { ProjectTestEgressDb } from "./project-test-egress.ts";
+import { registerProjectTestEgressRoutes } from "./http/project-test-egress.ts";
 import type { ProjectEnvironment } from "./project-environment.ts";
 import { registerGitLabLoginRoutes } from "./http/gitlab-login.ts";
 import { registerApprovalRoutes, registerPlanArchiveRoutes } from "./http/plan-archive-routes.ts";
@@ -161,6 +163,8 @@ export interface ServerAppDependencies {
   autoFixDecider?: MergeRequestAutoFixDecider;
   userAuth?: GitLabUserAuth;
   projectEnvironment?: ProjectEnvironment;
+  projectTestEgressDb?: ProjectTestEgressDb;
+  testEgressReservedHosts?: readonly string[];
   /** Builds a GitLab client acting as the signed-in operator; overridable for tests. */
   gitlabUserClientFactory?: (accessToken: string) => ProjectConnectGitLab & Pick<CredentialTargetsGitLab, "listMemberGroups" | "getGroupMemberAll"> & Partial<Pick<GitLabClient, "getMergeRequest">>;
   /** Live default-agent selection; when absent the runner overview is read-only. */
@@ -264,7 +268,7 @@ export async function createServerApp({
   planActors,
   autoFixDecider = permissiveMergeRequestAutoFixDecider,
   userAuth = new GitLabUserAuth(config, store),
-  projectEnvironment,
+  projectEnvironment, projectTestEgressDb, testEgressReservedHosts,
   gitlabUserClientFactory = (accessToken) => new GitLabClient({ baseUrl: config.gitlabUrl, token: accessToken, authType: "bearer" }),
   defaultAgentSelection,
   launchGate,
@@ -384,6 +388,7 @@ export async function createServerApp({
   registerRequestGuards(fastify, { userAuth, config, cliControl, isReaderPost: readerPostClassifier(moduleRequestHooks(Boolean(privateReviewQuestions)), fastify.log) });
 
   registerHealthRoute(fastify);
+  registerProjectTestEgressRoutes(fastify, { db: projectTestEgressDb, userAuth, config, isSystemManager, reservedHosts: testEgressReservedHosts });
   registerProjectEnvironmentRoutes(fastify, { environment: projectEnvironment, userAuth, store, gitlabUrl: config.gitlabUrl });
   if (userAuth.enabled) {
     registerGitCredentialRoute(fastify, {

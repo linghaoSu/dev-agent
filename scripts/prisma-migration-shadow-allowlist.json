@@ -133,6 +133,13 @@
     },
     {
       "kind": "check",
+      "table": "ProjectTestEgress",
+      "name": "ProjectTestEgress_origins_check",
+      "definition": "CHECK (((cardinality(origins) >= 1) AND (cardinality(origins) <= 8)))",
+      "migration": "20261216113000_project_test_egress"
+    },
+    {
+      "kind": "check",
       "table": "ReviewViewQuestion",
       "name": "ReviewViewQuestion_status_check",
       "definition": "CHECK ((((status = 'PENDING'::text) AND (answer IS NULL) AND (\"runOwner\" IS NULL) AND (\"claimUntil\" IS NULL)) OR ((status = 'RUNNING'::text) AND (answer IS NULL) AND (\"runOwner\" IS NOT NULL) AND (\"claimUntil\" IS NOT NULL)) OR ((status = 'COMPLETED'::text) AND (answer IS NOT NULL) AND (\"runOwner\" IS NULL) AND (\"claimUntil\" IS NULL)) OR ((status = ANY (ARRAY['CANCELLED'::text, 'FAILED'::text])) AND (answer IS NULL) AND (\"runOwner\" IS NULL) AND (\"claimUntil\" IS NULL))))",

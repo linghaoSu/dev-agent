@@ -426,6 +426,7 @@ const app = await createServerApp({
   config,
   codexGatewayHistory,
   projectEnvironment,
+  projectTestEgressDb: prisma,
   actorTokenFeed,
   store,
   queue,
