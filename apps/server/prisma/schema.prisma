@@ -886,6 +886,7 @@ model SubstrateSessionModel {
 }
 
 model SubstrateReviewReceipt {
+  testRequestNonces String[] @default([]) @db.Uuid
   runId     String @id
   taskId    String
   targetSha String

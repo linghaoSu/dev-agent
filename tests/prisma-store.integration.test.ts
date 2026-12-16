@@ -2003,6 +2003,78 @@ describePrisma("Substrate signed MR preview", () => {
     return { db, tasks, task, receipts, actor, root, payload };
   }
 
+  it("consumes an approved signed IP request once and denies stale, cross-project and revoked access", async () => {
+    const { registerTestIpIntake } = await import("../apps/server/src/runtime/substrate/test-ip-intake.ts");
+    const { db: client, task, actor, receipts } = await setup();
+    const db = client as unknown as Parameters<typeof registerTestIpIntake>[1];
+    const manager = generateKeyPairSync("ed25519");
+    const key = manager.publicKey.export({ format: "jwk" }).x!;
+    expect(await receipts.bindManagerKey(task.id, actor, key)).toBe("accepted");
+    const { verify, headers } = await signedReviewActor(actor);
+    const app = Fastify();
+    onTestFinished(() => app.close());
+    const config = { project: task.project, cidrs: ["192.168.247.23/32"], reserved: ["127.0.0.1"] };
+    registerTestIpIntake(app, db, verify, config, ["control-secret"]);
+    const { default: http } = await import("node:http");
+    const dial = http.request.bind(http);
+    let delivered = 0;
+    const upstream = http.createServer(async (req, res) => {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      if (req.method !== "POST" || req.url !== "/check?q=x" || req.headers.authorization !== "Bearer business" ||
+          Buffer.concat(chunks).toString() !== '{"demo":true}') return res.writeHead(400).end();
+      delivered++;
+      res.writeHead(201, { "set-cookie": "secret", "content-type": "text/plain" }).end("accepted");
+    });
+    await new Promise<void>(resolve => upstream.listen(0, "127.0.0.1", resolve));
+    onTestFinished(() => { upstream.close(); });
+    const address = upstream.address();
+    if (!address || typeof address === "string") throw new Error("Missing fixture port");
+    // Keep production URL checks intact. Only redirect the final socket to a local fixture.
+    const mock = vi.spyOn(http, "request").mockImplementation(((opts: import("node:http").RequestOptions,
+      receive: (res: import("node:http").IncomingMessage) => void) => {
+      if (opts.hostname !== "192.168.247.23" || opts.port !== 8181) throw new Error("Unexpected upstream");
+      return dial({ ...opts, hostname: "127.0.0.1", port: address.port }, receive);
+    }) as typeof http.request);
+    onTestFinished(() => mock.mockRestore());
+    const projectId = task.project.id;
+    const origins = ["http://192.168.247.23:8181"];
+    const policyDigest = createHash("sha256").update(JSON.stringify(origins)).digest("hex");
+    const input = { nonce: randomUUID(), index: 0, policyDigest, method: "POST", path: "/check?q=x",
+      body: Buffer.from('{"demo":true}').toString("base64"), headers: { authorization: "Bearer business" } };
+    const send = (data = input, kind = "test-request") => {
+      const payload = Buffer.from(JSON.stringify(data));
+      const prefix = Buffer.from("ci-agent.substrate.review." + kind + ".v1\n" + task.id + "\n" + actor.uid + "\n");
+      const signature = sign(null, Buffer.concat([prefix, createHash("sha256").update(payload).digest()]), manager.privateKey);
+      return app.inject({ method: "POST", url: "/internal/substrate/runs/" + task.id + "/test-request", payload,
+        headers: { ...headers, "x-dev-agent-manager-signature": signature.toString("base64url") } });
+    };
+    await db.projectTestEgress.create({ data: { projectId: projectId + 1, origins } });
+    expect((await send()).statusCode).toBe(403);
+    await db.projectTestEgress.create({ data: { projectId, origins } });
+    await db.task.update({ where: { id: task.id }, data: { sourceProjectId: projectId + 1 } });
+    expect((await send()).statusCode).toBe(403);
+    await db.task.update({ where: { id: task.id }, data: { sourceProjectId: projectId, sourceProjectPath: "another/project" } });
+    expect((await send()).statusCode).toBe(403);
+    await db.task.update({ where: { id: task.id }, data: { sourceProjectPath: task.project.pathWithNamespace } });
+    expect((await send(input, "activity")).statusCode).toBe(403);
+    expect((await send({ ...input, policyDigest: "0".repeat(64) })).statusCode).toBe(403);
+    expect((await send({ ...input, headers: { authorization: "Bearer control-secret" } })).statusCode).toBe(403);
+    const results = await Promise.all([send(), send()]);
+    expect(results.map(row => row.statusCode).sort()).toEqual([200, 409]);
+    expect(results.find(row => row.statusCode === 200)!.json()).toEqual({
+      status: 201, headers: { "content-type": "text/plain" }, body: Buffer.from("accepted").toString("base64"),
+    });
+    expect((await send()).statusCode).toBe(409);
+    await db.projectTestEgress.delete({ where: { projectId } });
+    expect((await send({ ...input, nonce: randomUUID() })).statusCode).toBe(403);
+    await db.projectTestEgress.create({ data: { projectId, origins } });
+    await db.task.update({ where: { id: task.id }, data: { runClaimUntil: new Date(0) } });
+    expect((await send({ ...input, nonce: randomUUID() })).statusCode).toBe(403);
+    expect(delivered).toBe(1);
+    expect((await db.substrateReviewReceipt.findUniqueOrThrow({ where: { runId: task.id } })).testRequestNonces).toEqual([input.nonce]);
+  });
+
   it("requires a matched live OAuth review and the exact Actor", async () => {
     const { db, task, receipts, actor, payload } = await setup();
     const key = generateKeyPairSync("ed25519").publicKey.export({ format: "jwk" }).x!;

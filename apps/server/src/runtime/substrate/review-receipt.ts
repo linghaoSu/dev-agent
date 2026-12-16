@@ -734,13 +734,17 @@ export class SubstrateReviewReceipts {
   }
 
   async browserPreviewBinding(runId: string, actor: SubstrateActorIdentity,
-    previewReviews: readonly AdditionalReviewProject[] = []): Promise<NativePreviewBinding | undefined> {
+    previewReviews: readonly AdditionalReviewProject[] = [], testIp = false): Promise<NativePreviewBinding | undefined> {
     const scope = previewReviews.length ? Prisma.sql`(${Prisma.join(previewReviews.map(row => Prisma.sql`
       (task."projectId" = ${row.id} AND task."projectPath" = ${row.pathWithNamespace})`), " OR ")})` : Prisma.sql`FALSE`;
     const [binding] = await this.db.$queryRaw<NativePreviewBinding[]>(Prisma.sql`
       SELECT task.id AS "taskId", COALESCE(task.generation, 1) AS generation, task."runOwner",
         receipt."targetSha", receipt."managerKey", run.state = 'running' AS running
       ${matchingReceipt(actor, runId)}
+        ${testIp ? Prisma.sql`AND task.id = receipt."runId" AND run.state = 'running'
+          AND task."mergeRequestIid" IS NOT NULL AND ${activityScope}
+          AND (task."sourceProjectId" IS NULL OR task."sourceProjectId" = task."projectId")
+          AND (task."sourceProjectPath" IS NULL OR task."sourceProjectPath" = task."projectPath")` : Prisma.empty}
         AND NOT task."privateReviewQuestion" AND task.agent = 'codex'
         AND (task.trigger = 'ISSUE_PLAN_APPROVED_IMPLEMENTATION' OR (
           ${scope} AND ${activityScope} AND task."mergeRequestIid" IS NOT NULL AND task."issueIid" IS NULL
