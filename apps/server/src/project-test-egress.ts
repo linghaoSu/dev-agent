@@ -28,12 +28,12 @@ function port(url: URL): string {
 
 export function parseTestEgressOrigins(input: unknown, reservedHosts: readonly string[] = []): string[] | undefined {
   if (!Array.isArray(input) || input.length > 8) return undefined;
-  const result = new Map<string, URL>();
+  const result = new Map<string, { hostname: string; port: string }>();
   const blocked = [...reserved, ...reservedHosts.map((host) => host.toLowerCase().replace(/\.$/, ""))];
   for (const value of input) {
     if (typeof value !== "string" || value.length > 268 || value.trim() !== value) return undefined;
     const raw = value.startsWith("*.") ? "https://" + value : value;
-    const match = /^https?:\/\/(\*\.)?([a-z0-9.-]+)(?::[1-9][0-9]{0,4})?\/?$/i.exec(raw);
+    const match = /^https?:\/\/(\*\.)?([a-z0-9.-]+)(?::(\*|[1-9][0-9]{0,4}))?\/?$/i.exec(raw);
     if (!match) return undefined;
     const host = match[2].toLowerCase();
     const pattern = (match[1] ?? "") + host;
@@ -45,14 +45,18 @@ export function parseTestEgressOrigins(input: unknown, reservedHosts: readonly s
     if (address === "" || (match[1] && address) ||
         blocked.some((name) => covers(pattern, name) || covers(name, host) || host.endsWith("." + name) ||
           (address && (address === name || address === embeddedAddress(name))))) return undefined;
-    const url = URL.parse(raw);
+    const all = match[3] === "*";
+    const url = URL.parse(all ? raw.replace(/:\*\/?$/, "") : raw);
     if (!url || url.hostname !== pattern) return undefined;
-    if (result.has(url.origin)) continue;
+    const origin = all ? url.origin + ":*" : url.origin;
+    const destinationPort = all ? "*" : port(url);
+    if (result.has(origin)) continue;
     // An ambiguous transport at one destination port cannot be installed.
     for (const other of result.values()) {
-      if (port(other) === port(url) && (covers(pattern, other.hostname) || covers(other.hostname, pattern))) return undefined;
+      if (!covers(pattern, other.hostname) && !covers(other.hostname, pattern)) continue;
+      if (all || other.port === "*" || destinationPort === other.port) return undefined;
     }
-    result.set(url.origin, url);
+    result.set(origin, { hostname: pattern, port: destinationPort });
   }
   return [...result.keys()];
 }

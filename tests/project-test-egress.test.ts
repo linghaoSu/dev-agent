@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { parseTestEgressOrigins } from "../apps/server/src/project-test-egress.ts";
 
-describe("project HTTPS test origins", () => {
+describe("project HTTP and HTTPS test origins", () => {
   const test = "https://console.qa.172.16.176.14.nip.io:31212";
   it("normalizes DNS and the default port but preserves the target port", () => {
     expect(parseTestEgressOrigins([])).toEqual([]);
@@ -18,6 +18,15 @@ describe("project HTTPS test origins", () => {
     expect(parseTestEgressOrigins(["http://*.example.test:443", "https://qa.example.test"])).toBeUndefined();
     expect(parseTestEgressOrigins(["https://qa.example.test", "http://qa.example.test:443"])).toBeUndefined();
     expect(parseTestEgressOrigins(["*.example.test", "https://example.test", "https://a.b.example.test"])).toHaveLength(3);
+  });
+  it("keeps all ports opt-in for a single protocol without conflicting rules", () => {
+    expect(parseTestEgressOrigins(["HTTPS://qa.example.test:*/", "http://*.stage.example.test:*"]))
+      .toEqual(["https://qa.example.test:*", "http://*.stage.example.test:*"]);
+    expect(parseTestEgressOrigins(["http://qa.example.test:*", "https://qa.example.test"])).toBeUndefined();
+    expect(parseTestEgressOrigins(["https://qa.example.test", "https://*.example.test:*"])).toBeUndefined();
+    expect(parseTestEgressOrigins(["http://*.example.test:*", "https://*.example.test:*"])).toBeUndefined();
+    expect(parseTestEgressOrigins(["https://*.example.test:*"], ["gitlab.example.test"])).toBeUndefined();
+    expect(parseTestEgressOrigins(["https://qa.example.test:80:*"])).toBeUndefined();
   });
   it.each([
     "ftp://app.example", "https://*.*.example.org", "*.example", "http://*.nip.io", "https://*.sslip.io",
