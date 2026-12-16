@@ -56,7 +56,7 @@ export function buildReviewStoreTemplate(input: ReviewActorTemplateInput,
     // than creating a live ready.json or browser profile on the producer.
     const owner = template.containers.find(entry => entry.name === "playwright")!;
     owner.command = ["/bin/bash", "/opt/ci-agent/substrate-playwright-start.sh"];
-    owner.args = ["review-store"];
+    owner.args = ["review-store", ...(input.testOrigins ?? [])];
     owner.volumeMounts!.push({ name: "store-owner", mountPath: "/run/ci-agent-store-owner" },
       { name: "store-identity", mountPath: "/run/ci-agent-store-identity" });
   }
