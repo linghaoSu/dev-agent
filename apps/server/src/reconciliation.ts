@@ -1,5 +1,5 @@
 import { lstat } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type { PrismaClient } from "@prisma/client";
 
 import { CODEX_GATEWAY_HISTORY_LABEL } from "./runtime/docker/codex-history-dir.ts";
@@ -120,7 +120,28 @@ export async function reconcileOpenMergeRequestLifecycles({
   containersPendingRecovery,
   logger,
 }: ReconcileOpenMergeRequestLifecyclesInput): Promise<void> {
+  const started = performance.now();
   const lifecycles = await store.listOpenMergeRequestLifecycles();
+  const totals = { scan: performance.now() - started, labels: 0, identity: 0, container: 0 };
+  async function timed<T>(stage: keyof typeof totals, operation: () => Promise<T>): Promise<T> {
+    const start = performance.now();
+    try {
+      return await operation();
+    } finally {
+      totals[stage] += performance.now() - start;
+    }
+  }
+
+  // Keep first-pass inspections ordered for the Docker outage threshold. Only
+  // restore disjoint checkouts and containers in parallel, before HTTP listen.
+  const batch: { container: string; workspace: string; run: () => Promise<void> }[] = [];
+  const batchLimit = 3;
+  async function flush() {
+    const results = await Promise.allSettled(batch.splice(0).map(entry => entry.run()));
+    // Wait for all siblings before propagating the first fatal error in list order.
+    for (const result of results) if (result.status === "rejected") throw result.reason;
+  }
+
   // docker socket 常比 server 就绪得晚，读标签失败往往是批量的。逐条 fail-closed
   // 会让整轮所有 retained 容器都不被重建（attach 静默回落临时容器直到下次任务），
   // 所以连续 N 次抛错就判定为「docker 层不可用」，本轮其余容器不再读标签，按
@@ -137,10 +158,10 @@ export async function reconcileOpenMergeRequestLifecycles({
     // A receipt still needs Docker to verify the original Exec and container.
     // Reclaim owns decisions about this container until the task settles.
     if (containersPendingRecovery?.has(lifecycle.containerId)) continue;
-    const workspaceMissing = () => lstat(join(lifecycle.workspacePath, ".git")).then(
-      entry => !entry.isDirectory(),
+    const checkout = () => lstat(join(lifecycle.workspacePath, ".git")).then(
+      entry => entry.isDirectory() ? `${entry.dev}:${entry.ino}` : undefined,
       (error: NodeJS.ErrnoException) => {
-        if (error.code === "ENOENT" || error.code === "ENOTDIR") return true;
+        if (error.code === "ENOENT" || error.code === "ENOTDIR") return undefined;
         throw error;
       },
     );
@@ -148,13 +169,18 @@ export async function reconcileOpenMergeRequestLifecycles({
       { projectId: lifecycle.projectId, mergeRequestIid: lifecycle.mergeRequestIid },
       "Skipping retained container startup because its saved checkout is absent",
     );
-    if (workspaceProvider && await workspaceMissing()) {
+    // The same Git directory may be reachable through different symlinks.
+    const workspace = workspaceProvider ? await checkout() : resolve(lifecycle.workspacePath);
+    if (!workspace) {
       warnMissingWorkspace();
       continue;
     }
+    if (batch.some(entry => entry.container === lifecycle.containerId || entry.workspace === workspace)) {
+      await flush();
+    }
     const labels = degradedLabelRead
       ? { readable: true as const, credentialId: undefined, codexGateway: undefined }
-      : await readCredentialLabel(runner, lifecycle.containerId, logger);
+      : await timed("labels", () => readCredentialLabel(runner, lifecycle.containerId, logger));
     if (!labels.readable && labels.threw) {
       unreadableStreak += 1;
       if (unreadableStreak >= UNREADABLE_STREAK_LIMIT) {
@@ -177,6 +203,35 @@ export async function reconcileOpenMergeRequestLifecycles({
       );
       continue;
     }
+    batch.push({
+      container: lifecycle.containerId,
+      workspace,
+      run: () => restore(lifecycle, labels, checkout, warnMissingWorkspace),
+    });
+    if (batch.length === batchLimit) await flush();
+  }
+  await flush();
+  logger?.info(`retained startup rows=${lifecycles.length} elapsedMs=${Math.round(performance.now() - started)} `
+    + `scanMs=${Math.round(totals.scan)} labelsMs=${Math.round(totals.labels)} `
+    + `identityMs=${Math.round(totals.identity)} containerMs=${Math.round(totals.container)}`);
+  logger?.info(
+    staleImageDeferred.length > 0
+      ? `启动期跳过 ${staleImageDeferred.length} 个镜像过期的 retained 容器（保持原状），将在各自 MR 的下一个任务前重建: ${staleImageDeferred.join(", ")}`
+      : "启动期跳过 0 个镜像过期的 retained 容器",
+  );
+  if (skipped > 0) {
+    logger?.warn(
+      { skipped },
+      `本次启动期共跳过 ${skipped} 个 retained 容器（标签不可读），这些 MR 的 attach 将回落临时容器`,
+    );
+  }
+
+  async function restore(
+    lifecycle: (typeof lifecycles)[number],
+    labels: Awaited<ReturnType<typeof readCredentialLabel>>,
+    checkout: () => Promise<string | undefined>,
+    warnMissingWorkspace: () => void,
+  ) {
     let credentialId: string | undefined;
     let retainedCredential: Awaited<ReturnType<TaskStore["getCredential"]>>;
     if (labels.credentialId) {
@@ -185,7 +240,7 @@ export async function reconcileOpenMergeRequestLifecycles({
         credential = await store.getCredential(labels.credentialId);
       } catch (error) {
         logger?.warn({ err: error, containerId: lifecycle.containerId }, "凭证查询失败，启动期跳过该容器的重建");
-        continue;
+        return;
       }
       if (!credential || credential.disabledReason) {
         // 只是启动期不拉起：容器仍以 stopped 状态留在宿主、标签原样保留。凭证解禁
@@ -194,7 +249,7 @@ export async function reconcileOpenMergeRequestLifecycles({
           { containerId: lifecycle.containerId, credentialId: labels.credentialId },
           "retained 容器绑定的凭证已停用或不存在，启动期不拉起该容器",
         );
-        continue;
+        return;
       }
       // 标签必须原样写回：persistentContainerMismatchReason 逐键比对标签，少写一
       // 个键会把每个带凭证标签的容器判为 mismatch，每次重启全量重建。
@@ -202,12 +257,12 @@ export async function reconcileOpenMergeRequestLifecycles({
       retainedCredential = credential;
     }
     try {
-      await workspaceProvider?.configureLocalGitIdentity(lifecycle.workspacePath);
+      if (workspaceProvider) await timed("identity", () => workspaceProvider.configureLocalGitIdentity(lifecycle.workspacePath));
     } catch (error) {
       // A checkout can disappear between the marker check and spawning Git.
-      if (!(await workspaceMissing())) throw error;
+      if (await checkout()) throw error;
       warnMissingWorkspace();
-      continue;
+      return;
     }
     const runnerImage = runnerImageForAgent(config, config.defaultAgent);
     const containerName = lifecycle.containerId;
@@ -218,7 +273,7 @@ export async function reconcileOpenMergeRequestLifecycles({
       workspacePath: lifecycle.workspacePath,
       runnerImage,
     });
-    await runner.ensurePersistentContainer({
+    await timed("container", () => runner.ensurePersistentContainer({
       containerName,
       agent: config.defaultAgent,
       runnerImage,
@@ -235,7 +290,7 @@ export async function reconcileOpenMergeRequestLifecycles({
       env: runnerEnvForMergeRequest(config),
       // 镜像 tag 是提交 SHA，每次部署都会让全部 retained 容器「镜像过期」。启动期
       // 若逐个 rm+create，慢盘上单个 docker rm 就要几十秒到数分钟，而这里在 listen
-      // 之前串行执行——部署期间 HTTP 长时间不可用。所以过期容器原样保留（不 start、
+      // 之前等待执行完成——部署期间 HTTP 长时间不可用。所以过期容器原样保留（不 start、
       // 不删），由该 MR 的下一个任务按默认 recreate 口径重建（workspace 是宿主 bind
       // mount，重建不丢工作区）。其间 /session 会识别出过期镜像并回落临时容器。
       // 镜像一致但其他轴不一致（挂载、env、标签）仍照旧在启动期重建。
@@ -262,10 +317,10 @@ export async function reconcileOpenMergeRequestLifecycles({
         ...credentialAxisDestinations(config),
         ...(labels.codexGateway ? [`${credentialContainerDir("codex", config)}/sessions`] : []),
       ],
-    });
+    }));
     if (credentialId && retainedCredential) {
-      const actual = await readCredentialLabel(runner, containerName, logger);
-      if (!actual.running || actual.credentialId !== credentialId) continue;
+      const actual = await timed("labels", () => readCredentialLabel(runner, containerName, logger));
+      if (!actual.running || actual.credentialId !== credentialId) return;
       await store.createAuditEvent({
         action: "credential_used",
         source: "system",
@@ -282,17 +337,6 @@ export async function reconcileOpenMergeRequestLifecycles({
         logger?.warn({ err: error, containerId: lifecycle.containerId }, "写入 credential_used 审计失败");
       });
     }
-  }
-  logger?.info(
-    staleImageDeferred.length > 0
-      ? `启动期跳过 ${staleImageDeferred.length} 个镜像过期的 retained 容器（保持原状），将在各自 MR 的下一个任务前重建: ${staleImageDeferred.join(", ")}`
-      : "启动期跳过 0 个镜像过期的 retained 容器",
-  );
-  if (skipped > 0) {
-    logger?.warn(
-      { skipped },
-      `本次启动期共跳过 ${skipped} 个 retained 容器（标签不可读），这些 MR 的 attach 将回落临时容器`,
-    );
   }
 }
 
