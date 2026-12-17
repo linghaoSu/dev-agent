@@ -5010,6 +5010,34 @@ describePrisma("Substrate review-view generation rounds", () => {
 });
 
 describePrisma("Substrate early view dependency prewarm", () => {
+  it("builds a browser-only store once without an earlier hover task or enabled review view", async () => {
+    const db = await freshPrismaClient();
+    const tasks = new PrismaTaskStore(db);
+    const receipts = new SubstrateViewPrewarmReceipts(db, "https://git.example.test");
+    const project = { id: 113, pathWithNamespace: "sample/visual" };
+    const mergeRequest = { iid: 3, sourceBranch: "topic", targetBranch: "main" };
+    const headSha = "a".repeat(40), baseSha = "b".repeat(40), startSha = "c".repeat(40);
+    const review = await tasks.createTask({ project, mergeRequest, generation: 1, agent: "codex", headSha,
+      trigger: "MR_ASSIGNED_REVIEW", payload: { runnerSubstrateReview: true, substrateVisualVerification: "enabled" } });
+    await tasks.updateProjectSettings(project.id, { reviewViewMode: "off" }, 31);
+    await tasks.upsertMergeRequestLifecycle({ projectId: project.id, mergeRequestIid: mergeRequest.iid, generation: 1,
+      status: "OPEN", headSha, containerId: "", workspacePath: "" });
+    await tasks.updateTask(review.id, { status: "RUNNING", runOwner: "worker", runClaimUntil: "2100-01-01T00:00:00Z" });
+    const claim = { taskId: review.id, runOwner: "worker" };
+    await expect(receipts.reviewStoreRetryAfter({ ...claim, runOwner: "lost" }, review)).resolves.toBeUndefined();
+    const key = await receipts.reviewStoreRetryAfter(claim, review);
+    expect(key).toBe("initial");
+    const config = loadConfig({ RUNNER_IMAGE: "runner:latest", REVIEW_VIEW_HOVER_ENABLED: "true" });
+    const enqueue = vi.fn(async (_id: string) => {});
+    const port = taskEnqueuePort({ store: tasks, enqueue });
+    const build = () => moduleRetryReviewStore({ store: tasks, config }, port, review, { baseSha, startSha }, key!, new AbortController().signal);
+    await Promise.all([build(), build()]);
+    expect(enqueue).toHaveBeenCalledOnce();
+    expect(await tasks.getTask(enqueue.mock.calls[0]![0])).toMatchObject({ payload: { reviewViewHover: {
+      reviewTaskId: review.id, prewarm: { baseSha, startSha, reviewStoreOnly: true } } } });
+    await expect(receipts.reviewStoreRetryAfter(claim, review)).resolves.toBeUndefined();
+  });
+
   it("binds the pre-view receipt to the source review and exact live pin across claims", async () => {
     const db = await freshPrismaClient();
     const tasks = new PrismaTaskStore(db);

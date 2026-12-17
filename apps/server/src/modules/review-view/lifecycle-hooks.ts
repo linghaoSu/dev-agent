@@ -49,8 +49,9 @@ export interface ReviewViewLifecycleDeps {
 
 export async function retryReviewStore(deps: Pick<ReviewViewLifecycleDeps, "store" | "config">, tasks: ModulePorts["tasks"],
   review: import("@ci-agent/shared").Task, refs: { baseSha: string; startSha: string }, retryStoreAfter: string, signal: AbortSignal) {
-  if (!reviewViewHoverConfig(deps.config) || !(await reviewViewGate(deps, review.project)).enabled
-    || await reviewViewRunnerRefusal(tasks, review) !== undefined) return;
+  // The package-only lane serves the visual review even without a review view.
+  // The runtime has already checked the project's preparedVueStore policy.
+  if (!reviewViewHoverConfig(deps.config)) return;
   signal.throwIfAborted();
   const task = await createReviewViewHoverPrewarmTask({ tasks, review, baseSha: refs.baseSha, startSha: refs.startSha, retryStoreAfter });
   if (task) await tasks.enqueue(task.id);
