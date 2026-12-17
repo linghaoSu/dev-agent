@@ -50,7 +50,7 @@ describe("opt-in native Substrate review dispatcher", () => {
   it("identifies the stage when the dispatch deadline interrupts result polling", async () => {
     const { dispatcher, receipts, start, prompt, plan } = fixture();
     plan.mockResolvedValue({ atespace: "ci", actorTemplate: { atespace: "ci", name: "ordinary" },
-      templateVersion: "v1", refreshAfterStore: true });
+      templateVersion: "v1", rules: [], refreshAfterStore: true });
     receipts.result.mockResolvedValue(undefined);
     start.mockResolvedValue({ progress: { state: "running" } });
     const deadline = new AbortController();
