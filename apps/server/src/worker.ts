@@ -1319,7 +1319,8 @@ export class Worker {
       if (!skillPackages.length) return undefined;
       const { readReviewSkillPackages } = await import("./runtime/substrate/review-skills.ts");
       return readReviewSkillPackages(skillPackages);
-    }, identity && { name: identity.name, email: identity.email }, prepared.viewExplanation, onWorkerWait);
+    }, identity && { name: identity.name, email: identity.email }, prepared.viewExplanation, onWorkerWait,
+    async (message) => { await this.store.addLog(task.id, "system", message); });
     if (result.status === "failed" && rebase) {
       switch (result.exitCode) {
         case 70: throw new Error("无法安全 rebase: 源分支包含合并提交，请先整理为线性历史。");

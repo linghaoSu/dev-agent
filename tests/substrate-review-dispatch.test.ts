@@ -47,6 +47,28 @@ function fixture(options: { projectEnvironmentRevision?: (id: number) => Promise
 }
 
 describe("opt-in native Substrate review dispatcher", () => {
+  it("identifies the stage when the dispatch deadline interrupts result polling", async () => {
+    const { dispatcher, receipts, start, prompt, plan } = fixture();
+    plan.mockResolvedValue({ atespace: "ci", actorTemplate: { atespace: "ci", name: "ordinary" },
+      templateVersion: "v1", rules: [], refreshAfterStore: true });
+    receipts.result.mockResolvedValue(undefined);
+    start.mockResolvedValue({ progress: { state: "running" } });
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
+    const messages: string[] = [];
+    try {
+      await expect(dispatcher.dispatch(task, "owner", prompt, async () => undefined, new AbortController().signal,
+        undefined, undefined, undefined, undefined, undefined, async message => {
+          messages.push(message);
+          if (message.includes("等待沙箱返回结果")) deadline.abort(new DOMException("timeout", "TimeoutError"));
+        })).rejects.toThrow(/超过 30 分钟总时限.*等待沙箱返回结果.*本阶段.*累计/);
+      expect(timeout).toHaveBeenCalledWith(30 * 60_000);
+      expect(messages.map(message => message.split("（")[0])).toEqual([
+        "Substrate 准备任务输入", "Substrate 准备沙箱", "Substrate 未取得依赖缓存，准备启动普通沙箱", "Substrate 等待沙箱返回结果",
+      ]);
+    } finally { timeout.mockRestore(); }
+  });
+
   it("does not start a fallback review after a long wait on a now closed MR", async () => {
     const { plan, receipts, gitlab, review, start } = fixture();
     receipts.result.mockResolvedValue(undefined);
@@ -77,8 +99,14 @@ describe("opt-in native Substrate review dispatcher", () => {
       .mockResolvedValueOnce({ progress: { state: "running" } });
     const change = vi.fn(async (_waiting: boolean) => undefined);
     const signal = new AbortController().signal;
+    const logs: string[] = [];
     await expect(dispatcher.dispatch(task, "owner", prompt, async () => undefined, signal,
-      undefined, undefined, undefined, undefined, change)).resolves.toEqual(approval);
+      undefined, undefined, undefined, undefined, change, async message => {
+        logs.push(message);
+        throw new Error("log unavailable");
+      })).resolves.toEqual(approval);
+    expect(logs.filter(message => message.startsWith("Substrate 等待 Worker 容量"))).toHaveLength(1);
+    expect(logs.at(-1)).toContain("校验返回结果");
     expect(change.mock.calls).toEqual([[true], [true], [false], [false]]);
     expect(start.mock.calls.map(([plan]) => plan.runId)).toEqual([task.id, task.id, task.id]);
   }, 8_000);

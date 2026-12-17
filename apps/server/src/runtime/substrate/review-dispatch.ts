@@ -46,7 +46,8 @@ interface ReviewDispatchDependencies {
   actors: Pick<SubstrateActorService, "start"> & Partial<Pick<SubstrateActorService, "cleanup" | "resumeExistingReview">>;
   runs: Pick<ActorRunStore, "get">;
   receipts: Pick<SubstrateReviewReceipts, "stageInput" | "stagedInput" | "result"> & Partial<Pick<SubstrateReviewReceipts, "gitCandidate">>;
-  plan(task: Task, prior: ActorRun | undefined, signal: AbortSignal, claim?: ReviewStoreClaim): Promise<ReviewLaunchPlan>;
+  plan(task: Task, prior: ActorRun | undefined, signal: AbortSignal, claim?: ReviewStoreClaim,
+      progress?: (phase: string) => Promise<void>): Promise<ReviewLaunchPlan>;
 }
 
 type ViewRoundReceipt = Extract<SubstrateReviewResult, { status: "view-round-completed" | "failed" }>;
@@ -318,10 +319,49 @@ export class SubstrateReviewDispatcher {
     readSkills?: () => Promise<SubstrateReviewInput["skillPackages"]>,
     gitIdentity?: SubstrateReviewInput["gitIdentity"],
     viewExplanation?: SubstrateReviewInput["viewExplanation"],
+    onWorkerWait?: (waiting: boolean) => Promise<void>,
+    onProgress?: (message: string) => Promise<void>): Promise<SubstrateReviewResult
+      | { status: "git-candidate"; targetSha: string; candidate: SubstrateGitCandidate }> {
+    if (!this.supports(task)) throw new Error("Task is outside the Substrate review trial");
+    const started = Date.now();
+    const deadline = AbortSignal.timeout(30 * 60_000);
+    const signal = AbortSignal.any([cancellation, deadline]);
+    let phase = "";
+    let since = started;
+    let lastLog = started;
+    const timing = (now: number) =>
+      `${phase}（本阶段 ${Math.floor((now - since) / 1000)} 秒，累计 ${Math.floor((now - started) / 1000)} 秒）`;
+    const progress = async (next: string) => {
+      const now = Date.now();
+      const previous = phase && next !== phase ? `，上一阶段「${phase}」耗时 ${Math.floor((now - since) / 1000)} 秒` : "";
+      if (next !== phase) {
+        phase = next;
+        since = now;
+      } else if (now - lastLog < 5 * 60_000) return;
+      lastLog = now;
+      await onProgress?.(`Substrate ${timing(now)}${previous}`).catch(() => undefined);
+    };
+    try {
+      await progress("准备任务输入");
+      return await this.dispatchRun(task, runOwner, prompt, assertClaim, signal, progress,
+        projectInput, readSkills, gitIdentity, viewExplanation, onWorkerWait);
+    } catch (error) {
+      if (deadline.aborted && signal.reason === deadline.reason && !cancellation.aborted) {
+        throw new Error(`Substrate 任务超过 30 分钟总时限，最后阶段为${timing(Date.now())}`, { cause: error });
+      }
+      throw error;
+    }
+  }
+
+  private async dispatchRun(task: Task, runOwner: string, prompt: () => Promise<string>, assertClaim: () => Promise<unknown>,
+    signal: AbortSignal, progress: (phase: string) => Promise<void>,
+    projectInput?: ProjectReferenceInput,
+    readSkills?: () => Promise<SubstrateReviewInput["skillPackages"]>,
+    gitIdentity?: SubstrateReviewInput["gitIdentity"],
+    viewExplanation?: SubstrateReviewInput["viewExplanation"],
     onWorkerWait?: (waiting: boolean) => Promise<void>): Promise<SubstrateReviewResult
       | { status: "git-candidate"; targetSha: string; candidate: SubstrateGitCandidate }> {
-    if (!this.supports(task) || !task.headSha) throw new Error("Task is outside the Substrate review trial");
-    const signal = AbortSignal.any([cancellation, AbortSignal.timeout(30 * 60_000)]);
+    if (!task.headSha) throw new Error("Substrate task has no head SHA");
     const { receipts, runs, actors } = this.deps;
     const runId = task.id;
     const approvedMr = this.requiresApprovedMrImplementation(task);
@@ -405,6 +445,7 @@ export class SubstrateReviewDispatcher {
       }
       const result = await receipts.result(task.id, runId);
       if (result) {
+        await progress("校验返回结果");
         if (result.targetSha !== staged.targetSha) throw new Error("Substrate review result targets a different GitLab commit");
         if (result.status !== "failed" && (writesCandidate || (result.status === "planned") !== (outputKind === "mr-fix-plan" || outputKind === "issue-plan")
           || (result.status === "explained") !== explanation
@@ -425,7 +466,10 @@ export class SubstrateReviewDispatcher {
       if (prior?.progress.state === "cleanup" || prior?.progress.state === "released") throw new Error("Substrate review Actor was released without a result");
       if (prior?.progress.state !== "running") {
         if (!plan) {
-          const { refreshAfterStore, ...selected } = await this.deps.plan(task, prior, signal, storeClaim);
+          await progress("准备沙箱");
+          const { refreshAfterStore, ...selected } = await this.deps.plan(task, prior, signal, storeClaim, progress);
+          if (refreshAfterStore) await progress(selected.sourceCache
+            ? "依赖缓存命中，准备启动沙箱" : "未取得依赖缓存，准备启动普通沙箱");
           if ((selected.sourceCache || refreshAfterStore) && (await this.verifyMergeRequest(task, signal, staged)).startSha !== storeClaim?.startSha) {
             throw new Error("Prepared Substrate review diff changed before launch");
           }
@@ -444,19 +488,26 @@ export class SubstrateReviewDispatcher {
             if (!actors.resumeExistingReview) throw new Error("Original Substrate review reservation is unavailable");
             run = await actors.resumeExistingReview(runPlan, continuation.original, signal, checkOwner);
           } else run = await actors.start(runPlan, signal, checkOwner);
+          await progress(run?.capacityWait ? "等待 Worker 容量" :
+            run?.progress.state === "running" ? "等待沙箱返回结果" : "启动沙箱");
           if (run?.capacityWait) await onWorkerWait?.(true);
           else if (run?.progress.state === "running") await onWorkerWait?.(false);
         } catch (error) {
           if (error instanceof ActorCacheUnavailable && plan.sourceCache && !prior && !await runs.get(runId)) {
             // The Tag expired before reservation. Never change an existing run
             // or retry a cache failure after any Actor side effect.
+            await progress("依赖缓存已失效，准备启动普通沙箱");
             plan = { ...await this.deps.plan(task, undefined, signal), taskId: task.id, runId, targetSha: staged.targetSha };
             await this.verifyMergeRequest(task, signal, staged);
             continue;
           }
           if (!(error instanceof SubstrateControlError) || !RETRYABLE_CONTROL_ERRORS.has(error.code)) throw error;
+          await progress("重试启动沙箱");
         }
-      } else await onWorkerWait?.(false);
+      } else {
+        await progress("等待沙箱返回结果");
+        await onWorkerWait?.(false);
+      }
       await delay(1000, undefined, { signal });
     }
   }

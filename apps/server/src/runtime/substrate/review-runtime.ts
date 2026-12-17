@@ -167,7 +167,8 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
       const origin = browserFor(task)?.playwright?.previewOrigin;
       return origin && new URL(origin).origin;
     },
-    plan: async (task: Task | undefined, prior: ActorRun | undefined, signal: AbortSignal, claim?: ReviewStoreClaim): Promise<ReviewLaunchPlan> => {
+    plan: async (task: Task | undefined, prior: ActorRun | undefined, signal: AbortSignal, claim?: ReviewStoreClaim,
+      progress?: (phase: string) => Promise<void>): Promise<ReviewLaunchPlan> => {
       const gateway = task?.agent === "claude"
         ? review.claude && "claude-apikey"
         : review.model.provider === "codex-native-oauth" ? "codex-native-oauth" : undefined;
@@ -236,6 +237,7 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
             refreshAfterStore = true;
             const { template, templateVersion } = recipe;
             const uid = (await ensureActorTemplate(control, template, signal)).metadata.uid;
+            if (!prior?.sourceCache) await progress?.("等待浏览器评审依赖缓存");
             const sourceCache = prior?.sourceCache ?? await waitForReviewStore(consumer, recipe, task, claim, uid, signal);
             signal.throwIfAborted();
             if (sourceCache && (!prior || (prior.templateVersion === templateVersion && prior.taskId === task.id &&
