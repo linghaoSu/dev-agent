@@ -43,6 +43,15 @@ describe("Review Vue package store", () => {
     ]);
   });
 
+  it("allows the npm mirror and its tarball CDN on the preparer policy", () => {
+    const { prewarmRules } = buildReviewStoreTemplate(input, review,
+      { ...hover, vueRegistry: "https://registry.npmjs.org/" }, repository);
+    expect(prewarmRules.at(-1)).toEqual({ https: {
+      hostnames: ["registry.npmjs.org", "registry.npmmirror.com", "cdn.npmmirror.com"],
+      ports: { numbers: [443] },
+    } });
+  });
+
   it("shares the exact template only between the loopback preparer and its own consumers", () => {
     const playwright = { image: pinned("playwright", "f"), previewOrigin: "http://127.0.0.1:4173" };
     const request = { ...input, playwright };

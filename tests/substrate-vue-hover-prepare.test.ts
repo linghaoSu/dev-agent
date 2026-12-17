@@ -1,6 +1,8 @@
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import { describe, expect, it, vi } from "vitest";
 import { omitUnavailableVueBase, vueHoverSnapshots } from "../docker/substrate-vue-hover/snapshots.ts";
 import { MissingVueDependencies, prepareVueWorkspace, prewarmReviewRoot, prewarmVueSnapshots, vuePrewarmScope } from "../docker/substrate-vue-hover/prepare.ts";
@@ -18,9 +20,10 @@ describe("native Vue workspace preparation", () => {
         expect(cwd).toBe(root);
         expect(args).toEqual(expect.arrayContaining([
           "--frozen-lockfile", "--ignore-scripts", "--ignore-pnpmfile", "--config.manage-package-manager-versions=false",
-          "--registry", "https://packages.example.test/npm/",
         ]));
-        expect(env).toMatchObject({ CI: "1", NODE_EXTRA_CA_CERTS: "/run/ci-agent-trust/roots.pem" });
+        expect(args).not.toContain("--registry");
+        expect(env).toMatchObject({ CI: "1", NPM_CONFIG_USERCONFIG: "/dev/null", NODE_EXTRA_CA_CERTS: "/run/ci-agent-trust/roots.pem" });
+        expect(await readFile(env.NPM_CONFIG_GLOBALCONFIG!, "utf8")).toBe("registry=https://packages.example.test/npm/\n");
         expect(budget).toBeGreaterThan(1000);
       });
       const options = { root, registry: "https://packages.example.test/npm/", cache: join(root, "cache"),
@@ -35,6 +38,31 @@ describe("native Vue workspace preparation", () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 });
+
+it("uses the project's default and scoped registries in the real pnpm config", async () => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(), "review-vue-registry-")));
+  try {
+    const head = join(workspace, "head");
+    await mkdir(head);
+    await writeFile(join(head, "package.json"), '{"name":"fixture"}');
+    await writeFile(join(head, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+    const registry = "https://packages.example.test/";
+    const options = { cache: join(workspace, "cache"), registry, deadline: performance.now() + 30_000 };
+    const seen: string[] = [];
+    const run = async (cwd: string, args: string[], env: NodeJS.ProcessEnv) => {
+      expect(args.some(arg => arg === "--registry" || arg.startsWith("--registry="))).toBe(false);
+      const config = { cwd, env: { ...env, PATH: process.env.PATH } };
+      for (const key of ["registry", "@example:registry"]) {
+        const result = await promisify(execFile)("pnpm", ["config", "get", key, "--location=project"], config);
+        seen.push(result.stdout.trim());
+      }
+    };
+    await expect(prewarmReviewRoot(workspace, options, run)).resolves.toMatchObject({ status: "prewarmed" });
+    await writeFile(join(head, ".npmrc"), "registry=https://registry.example.test/\n@example:registry=https://scope.example.test/\n");
+    await expect(prewarmReviewRoot(workspace, options, run)).resolves.toMatchObject({ status: "prewarmed" });
+    expect(seen).toEqual([registry, "undefined", "https://registry.example.test/", "https://scope.example.test/"]);
+  } finally { await rm(workspace, { recursive: true, force: true }); }
+}, 15_000);
 
 it("validates the pinned Vue dependency descriptors before any offline install", async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "native-vue-cache-")));

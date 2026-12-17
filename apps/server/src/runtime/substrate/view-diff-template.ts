@@ -52,11 +52,15 @@ export function buildViewHoverActorTemplate(options: Omit<ViewDiffTemplateOption
 }) {
   if (options.vueRegistry !== undefined) {
     const registry = URL.parse(options.vueRegistry);
+    const serviceHosts = [origin(options.viewHoverOrigin).hostname, origin(options.repositoryOrigin).hostname];
     if (!registry || registry.protocol !== "https:" || !/^[a-z0-9.-]+$/.test(registry.hostname)
       || registry.username || registry.password || registry.search || registry.hash
-      || [origin(options.viewHoverOrigin).hostname, origin(options.repositoryOrigin).hostname].includes(registry.hostname)) {
+        || serviceHosts.includes(registry.hostname)) {
       throw new Error("Native Vue dependencies require a separate HTTPS package registry");
     }
+    const packageHosts = [registry.hostname];
+    if (!registry.port && registry.hostname === "registry.npmjs.org") packageHosts.push("registry.npmmirror.com");
+    if (!registry.port && packageHosts.includes("registry.npmmirror.com")) packageHosts.push("cdn.npmmirror.com");
     return buildViewToolTemplate({ ...options, viewDiffOrigin: options.viewHoverOrigin }, {
       name: "view-vue-hover", env: "CI_AGENT_VIEW_HOVER", audience: VIEW_HOVER_AUDIENCE,
       ...(options.durableVueCache && {
@@ -65,7 +69,8 @@ export function buildViewHoverActorTemplate(options: Omit<ViewDiffTemplateOption
       }),
       extraEnv: [{ name: "CI_AGENT_VUE_REGISTRY", value: registry.href }, { ...snapshotTrust },
         ...(options.durableVueCache ? [{ name: "CI_AGENT_VUE_CACHE", value: "/run/ci-agent-vue-cache" }] : [])],
-      networkRules: [{ https: { hostnames: [registry.hostname], ports: { numbers: [Number(registry.port || 443)] } } }],
+      networkRules: [{ https: { hostnames: packageHosts.filter(host => !serviceHosts.includes(host)),
+        ports: { numbers: [Number(registry.port || 443)] } } }],
     });
   }
   const go = options.goNetwork;
