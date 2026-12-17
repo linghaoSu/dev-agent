@@ -48,7 +48,9 @@ function fixture(options: { projectEnvironmentRevision?: (id: number) => Promise
 
 describe("opt-in native Substrate review dispatcher", () => {
   it("identifies the stage when the dispatch deadline interrupts result polling", async () => {
-    const { dispatcher, receipts, start, prompt } = fixture();
+    const { dispatcher, receipts, start, prompt, plan } = fixture();
+    plan.mockResolvedValue({ atespace: "ci", actorTemplate: { atespace: "ci", name: "ordinary" },
+      templateVersion: "v1", refreshAfterStore: true });
     receipts.result.mockResolvedValue(undefined);
     start.mockResolvedValue({ progress: { state: "running" } });
     const deadline = new AbortController();
@@ -62,7 +64,7 @@ describe("opt-in native Substrate review dispatcher", () => {
         })).rejects.toThrow(/超过 30 分钟总时限.*等待沙箱返回结果.*本阶段.*累计/);
       expect(timeout).toHaveBeenCalledWith(30 * 60_000);
       expect(messages.map(message => message.split("（")[0])).toEqual([
-        "Substrate 准备任务输入", "Substrate 准备沙箱", "Substrate 等待沙箱返回结果",
+        "Substrate 准备任务输入", "Substrate 准备沙箱", "Substrate 未取得依赖缓存，准备启动普通沙箱", "Substrate 等待沙箱返回结果",
       ]);
     } finally { timeout.mockRestore(); }
   });
@@ -103,7 +105,7 @@ describe("opt-in native Substrate review dispatcher", () => {
         logs.push(message);
         throw new Error("log unavailable");
       })).resolves.toEqual(approval);
-    expect(logs.filter(message => message.includes("等待 Worker 容量"))).toHaveLength(1);
+    expect(logs.filter(message => message.startsWith("Substrate 等待 Worker 容量"))).toHaveLength(1);
     expect(logs.at(-1)).toContain("校验返回结果");
     expect(change.mock.calls).toEqual([[true], [true], [false], [false]]);
     expect(start.mock.calls.map(([plan]) => plan.runId)).toEqual([task.id, task.id, task.id]);

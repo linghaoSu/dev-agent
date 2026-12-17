@@ -46,7 +46,8 @@ interface ReviewDispatchDependencies {
   actors: Pick<SubstrateActorService, "start"> & Partial<Pick<SubstrateActorService, "cleanup" | "resumeExistingReview">>;
   runs: Pick<ActorRunStore, "get">;
   receipts: Pick<SubstrateReviewReceipts, "stageInput" | "stagedInput" | "result"> & Partial<Pick<SubstrateReviewReceipts, "gitCandidate">>;
-  plan(task: Task, prior: ActorRun | undefined, signal: AbortSignal, claim?: ReviewStoreClaim): Promise<ReviewLaunchPlan>;
+  plan(task: Task, prior: ActorRun | undefined, signal: AbortSignal, claim?: ReviewStoreClaim,
+      progress?: (phase: string) => Promise<void>): Promise<ReviewLaunchPlan>;
 }
 
 type ViewRoundReceipt = Extract<SubstrateReviewResult, { status: "view-round-completed" | "failed" }>;
@@ -332,12 +333,13 @@ export class SubstrateReviewDispatcher {
       `${phase}（本阶段 ${Math.floor((now - since) / 1000)} 秒，累计 ${Math.floor((now - started) / 1000)} 秒）`;
     const progress = async (next: string) => {
       const now = Date.now();
+      const previous = phase && next !== phase ? `，上一阶段「${phase}」耗时 ${Math.floor((now - since) / 1000)} 秒` : "";
       if (next !== phase) {
         phase = next;
         since = now;
       } else if (now - lastLog < 5 * 60_000) return;
       lastLog = now;
-      await onProgress?.(`Substrate ${timing(now)}`).catch(() => undefined);
+      await onProgress?.(`Substrate ${timing(now)}${previous}`).catch(() => undefined);
     };
     try {
       await progress("准备任务输入");
@@ -465,7 +467,9 @@ export class SubstrateReviewDispatcher {
       if (prior?.progress.state !== "running") {
         if (!plan) {
           await progress("准备沙箱");
-          const { refreshAfterStore, ...selected } = await this.deps.plan(task, prior, signal, storeClaim);
+          const { refreshAfterStore, ...selected } = await this.deps.plan(task, prior, signal, storeClaim, progress);
+          if (refreshAfterStore) await progress(selected.sourceCache
+            ? "依赖缓存命中，准备启动沙箱" : "未取得依赖缓存，准备启动普通沙箱");
           if ((selected.sourceCache || refreshAfterStore) && (await this.verifyMergeRequest(task, signal, staged)).startSha !== storeClaim?.startSha) {
             throw new Error("Prepared Substrate review diff changed before launch");
           }
@@ -492,6 +496,7 @@ export class SubstrateReviewDispatcher {
           if (error instanceof ActorCacheUnavailable && plan.sourceCache && !prior && !await runs.get(runId)) {
             // The Tag expired before reservation. Never change an existing run
             // or retry a cache failure after any Actor side effect.
+            await progress("依赖缓存已失效，准备启动普通沙箱");
             plan = { ...await this.deps.plan(task, undefined, signal), taskId: task.id, runId, targetSha: staged.targetSha };
             await this.verifyMergeRequest(task, signal, staged);
             continue;
