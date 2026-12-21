@@ -110,6 +110,57 @@ describe("credential binding API", () => {
     expect(invalid.json().code).toBe("invalid_request");
   });
 
+  it("hides displaced credentials and never revives them on unbind until the owner reselects", async () => {
+    const store = new InMemoryStore();
+    const alice = await seedCredential(store);
+    const bob = await seedCredential(store, { ownerGitlabUserId: 99, ownerUsername: "bob", label: "Bob" });
+    const gate = createTaskLaunchGate({
+      config: {}, store, cache: createCredentialResolverCache(), memoTtlMs: 0,
+      gitlab: {
+        getUser: async (id) => ({ id, username: id === 99 ? "bob" : "alice", state: "active" }),
+        getProjectMemberAll: async () => ({ access_level: 40 }),
+        getGroupMemberAll: async () => ({ access_level: 40 }),
+      },
+    });
+    const app = Fastify();
+    let viewer = alice;
+    app.addHook("preHandler", async (request) => {
+      (request as { gitlabUser?: unknown }).gitlabUser = {
+        id: viewer.ownerGitlabUserId, username: viewer.ownerUsername, scopes: ["api", "write_repository"],
+        accessToken: "token", accessTokenExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+      };
+    });
+    registerCredentialBindingRoutes(app, {
+      store, config: { gitlabUrl: "https://gitlab.example", agentAuthManagerUsers: [] },
+      userAuth: { enabled: true, projectAccessLevel: async () => 40, groupAccessLevel: async () => 40 },
+      gitlabUserClientFactory: () => ({ getProject: async () => ({ id: 7, path_with_namespace: "fe/x" }) }),
+      resolveTargetCredential: gate.resolveTargetCredential,
+    });
+    const url = "/api/projects/7/credential-bindings";
+    const list = async () => (await app.inject({ method: "GET", url })).json().bindings;
+    const bind = async () => (await app.inject({ method: "POST", url, payload: { credentialId: viewer.id } })).json().id;
+    try {
+      const first = await bind();
+      viewer = bob;
+      expect(await list()).toMatchObject([{ id: first, effective: true }]);
+      const second = await bind();
+      expect(await list()).toMatchObject([{ id: second, effective: true }]);
+      for (const [method, suffix] of [["PUT", "priority"], ["PUT", "model-mapping"], ["GET", "models"]] as const) {
+        expect((await app.inject({ method, url: `${url}/${first}/${suffix}` })).statusCode).toBe(403);
+      }
+      expect((await app.inject({ method: "DELETE", url: `${url}/${first}` })).statusCode).toBe(404);
+      expect((await app.inject({ method: "DELETE", url: `${url}/${second}` })).statusCode).toBe(204);
+      expect(await list()).toEqual([]);
+      viewer = alice;
+      expect(await list()).toMatchObject([{ id: first, effective: false }]);
+      expect((await app.inject({ method: "PUT", url: `${url}/${first}/priority` })).statusCode).toBe(200);
+      viewer = bob;
+      expect(await list()).toMatchObject([{ id: first, effective: true }]);
+    } finally {
+      await app.close();
+    }
+  });
+
   it("marks the eligible fallback effective and rejects prioritizing an owner who lost project access", async () => {
     const store = new InMemoryStore();
     const validCredential = await seedCredential(store);
@@ -166,14 +217,14 @@ describe("credential binding API", () => {
     const listed = await app.inject({ method: "GET", url: "/api/projects/7/credential-bindings" });
     expect(listed.statusCode).toBe(200);
     expect(listed.json().bindings.find((binding: { id: string }) => binding.id === fallback.id)?.effective).toBe(true);
-    expect(listed.json().bindings.find((binding: { id: string }) => binding.id === invalid.id)?.effective).toBe(false);
+    expect(listed.json().bindings).toHaveLength(1);
 
     const selected = await app.inject({
       method: "PUT",
       url: `/api/projects/7/credential-bindings/${invalid.id}/priority`,
     });
-    expect(selected.statusCode).toBe(409);
-    expect(selected.json().code).toBe("credential_ineligible");
+    expect(selected.statusCode).toBe(403);
+    expect(selected.json().code).toBe("not_credential_owner");
   });
 
   it("reports which runner a legacy Copilot wildcard wins when an exact binding wins the other", async () => {
@@ -285,7 +336,7 @@ describe("credential binding API", () => {
       cache.invalidateOwner(ownerId);
       const denied = await app.inject({ method: "GET", url });
       expect(denied.statusCode).toBe(200);
-      expect(denied.json().bindings).toMatchObject([{ id: binding.id, effective: false }]);
+      expect(denied.json().bindings).toEqual([]);
     } finally {
       await app.close();
     }
@@ -623,6 +674,8 @@ describe("credential binding API", () => {
     const othersBinding = await store.createCredentialBinding({
       credentialId: theirs.id,
       targetKind: "system",
+      runnerAgent: "codex",
+      suspendedFor: ["codex"],
       boundByUserId: 99,
     });
     const removed = await app.inject({
@@ -630,7 +683,8 @@ describe("credential binding API", () => {
       url: `/api/system/credential-bindings/${othersBinding.id}`,
       headers,
     });
-    expect(removed.statusCode).toBe(204);
+    expect(removed.statusCode).toBe(404);
+    expect(await store.getCredentialBinding(othersBinding.id)).toBeDefined();
   });
 
   it("validates credential ownership and state before binding", async () => {

@@ -1606,7 +1606,7 @@ describe("provider HTTP routes and proxy", () => {
  * 删除（不再有 410 分支），路由切换只经 PUT /api/auth-sources/:agent。
  */
 describe("enforce 下的 provider 路由端点", () => {
-  it("PUT /api/auth-sources/:agent 在原生与 Copilot 的 system 绑定间直接切换", async () => {
+  it("未登录时无法通过认证来源切换他人的系统凭证", async () => {
     const harness = await createHarness();
     try {
       await connectCopilot(dirs().providerAuthDir);
@@ -1643,17 +1643,14 @@ describe("enforce 下的 provider 路由端点", () => {
         url: "/api/auth-sources/codex",
         payload: { source: "default" },
       });
-      expect(toNative.statusCode).toBe(200);
-      expect(toNative.json().agents.find((entry: { agent: string }) => entry.agent === "codex").source).toBe("apiKey");
-      expect((await harness.store.listCredentialBindingsByTarget("system"))[0]?.credentialId).toBe(native.id);
-
+      expect(toNative.statusCode).toBe(403);
       const toCopilot = await harness.app.inject({
         method: "PUT",
         url: "/api/auth-sources/codex",
         payload: { source: "copilot" },
       });
-      expect(toCopilot.statusCode).toBe(200);
-      expect(toCopilot.json().agents.find((entry: { agent: string }) => entry.agent === "codex").source).toBe("copilot");
+      expect(toCopilot.statusCode).toBe(403);
+      expect(toCopilot.json().error).toContain("只能切换到自己的凭证");
       expect((await harness.store.listCredentialBindingsByTarget("system"))[0]?.credentialId).toBe(copilot.id);
       // enforce 仍不写 providers.json：实际切换只调整绑定优先级。
       await expect(getProviderSelection(configInput())).resolves.toEqual({ codex: "default", claude: "default" });
@@ -1663,7 +1660,7 @@ describe("enforce 下的 provider 路由端点", () => {
     }
   });
 
-  it("system 设置跳过不再是管理员的最新凭证并回退到旧的有效绑定", async () => {
+  it("system 设置按资格展示凭证，未登录不能调整优先级", async () => {
     const harness = await createHarness({
       agentAuthManagerUsers: ["alice"],
     });
@@ -1712,8 +1709,8 @@ describe("enforce 下的 provider 路由端点", () => {
         url: "/api/auth-sources/codex",
         payload: { source: "default" },
       });
-      expect(select.statusCode).toBe(200);
-      expect((await harness.store.listCredentialBindingsByTarget("system"))[0]?.credentialId).toBe(eligible.id);
+      expect(select.statusCode).toBe(403);
+      expect((await harness.store.listCredentialBindingsByTarget("system"))[0]?.credentialId).toBe(ineligible.id);
     } finally {
       await harness.close();
     }

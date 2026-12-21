@@ -428,7 +428,7 @@ export async function resolveCredential(input: ResolveCredentialInput | LiveCred
       ];
 
   const bindings = await input.store.listCredentialBindingsForTargets(targets);
-  const candidates = credentialCandidatesForAgent(bindings, input.agent)
+  const candidates = credentialCandidatesForAgent(bindings, input.agent, input.onlyBindingId)
     .filter((binding) => input.onlyBindingId === undefined || binding.id === input.onlyBindingId);
 
   const explicitId = actorless ? undefined : input.explicitCredentialId;

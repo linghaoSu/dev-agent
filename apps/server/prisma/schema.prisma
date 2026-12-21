@@ -633,6 +633,7 @@ model AgentCredential {
 }
 
 model CredentialBinding {
+  suspendedFor  String[]        @default([])
   id            String          @id @default(cuid())
   credentialId  String
   credential    AgentCredential @relation(fields: [credentialId], references: [id], onDelete: Cascade)

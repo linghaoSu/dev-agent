@@ -142,6 +142,7 @@ export function registerAuthSourceRoutes(fastify: FastifyInstance, {
   const selectSystemAuthSource = async (
     agent: "codex" | "claude",
     source: "default" | "copilot",
+    userId: number | undefined,
   ): Promise<void> => {
     const resolved = await resolveSystemCredentialRoute(
       agent,
@@ -156,11 +157,17 @@ export function registerAuthSourceRoutes(fastify: FastifyInstance, {
           : `请先在「Runner 凭证路由」绑定 ${label} 原生凭证`,
       );
     }
-    const latestBinding = (await store.listCredentialBindingsByTarget("system"))[0];
+    const bindings = await store.listCredentialBindingsByTarget("system");
+    const selected = bindings.find((binding) => binding.id === resolved.bindingId);
+    if (!selected || selected.credential.ownerGitlabUserId !== userId) {
+      throw new ProviderAuthError(403, "只能切换到自己的凭证");
+    }
+    const latestBinding = bindings[0];
     const latest = latestBinding ? Date.parse(latestBinding.boundAt) : Date.now();
     const prioritized = await store.prioritizeCredentialBinding(
       resolved.bindingId,
       new Date(Math.max(Date.now(), latest + 1)).toISOString(),
+      agent,
     );
     if (!prioritized) throw new ProviderAuthError(409, "凭证绑定已变更，请刷新后重试");
   };
@@ -205,7 +212,7 @@ export function registerAuthSourceRoutes(fastify: FastifyInstance, {
       return reply.code(400).send({ error: `${agent} cannot be routed through a provider; it always uses its own credentials` });
     }
     try {
-      await selectSystemAuthSource(agent, source);
+      await selectSystemAuthSource(agent, source, oauthUserFromRequest(request)?.id);
       // The stored verdict predates the effective route change.
       await writeVerification(config.providerAuthDir, agent, undefined);
       await providerAudit(request, `provider:${agent}:${source}`);

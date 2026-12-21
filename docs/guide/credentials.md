@@ -84,8 +84,8 @@ After entering, the credential is still not used by any task. Go to **Project se
 
 To remove a deployment fallback, expand the Runner under **System → Deployment routing** and select **不设置**. Check the runner, count and names before confirming. This unbinds all its deployment credentials, including inactive and backup entries. Credentials and other runner, group and project bindings stay intact. Unbinding stops retained containers and cancels running tasks using those credentials, even in other scopes. If interrupted, check the refreshed list of remaining bindings. Manage legacy Copilot bindings shared by Codex and Claude Code individually in their rows.
 
-- Each selector contains credentials already bound to the scope plus your own credentials that can be added. Selecting one makes it first priority for that runner at this layer.
-- You need **Developer or higher** access on the target project or group. You can add only your own credentials and, by default, unbind only bindings you created. A project or group **Maintainer / Owner** can also unbind someone else's binding.
+- Only the owner can select a credential or edit its model mapping. Other members see it in the selector only while it is active for that runner and scope.
+- You need **Developer or higher** access on the target project or group. You can add only your own credentials and, by default, unbind only bindings you created. A project or group **Maintainer / Owner** can also remove someone else's active binding.
 - A **group** binding applies to the group and all descendant projects, provided **the bot account itself is a member of that group** — otherwise the binding saves fine but never takes effect.
 - **System-level** bindings (deployment fallback) live under "System" and additionally require you to be listed in `AGENT_AUTH_MANAGER_USERS`.
 - The same Copilot credential can be selected independently for Codex and Claude Code. Each runner row shows only the final effective mapping; click "Model mapping" to edit it in a separate dialog.
@@ -107,7 +107,7 @@ explicit > project binding > group bindings (nearest first) > system level > fai
 A few points that are not obvious:
 
 - **Bindings only, never who triggered.** If you have a credential but did not bind it to this project, the task will not use it.
-- With several candidates for one runner at the same level, the credential selected in its row wins; switching raises that binding's priority.
+- Switching credentials suspends the previous binding for that runner and scope. Even if the replacement fails or is removed, only the owner can reactivate the previous credential by selecting it again. Independent bindings on other runners or at parent scopes are unchanged.
 - During upgrades that retain legacy wildcard bindings, each runner displays its own effective binding. A runner-specific binding takes precedence over a wildcard; a legacy Copilot binding active for Claude is not necessarily active for Codex.
 - If the chosen credential is unusable there is no fallback to the next level; the task fails with `BLOCKED_CREDENTIAL_SCOPE` and the reason code is shown in the task detail in the console.
 - Unbinding, disabling or deleting a credential **immediately stops** retained containers started with it; in-flight tasks are cancelled.

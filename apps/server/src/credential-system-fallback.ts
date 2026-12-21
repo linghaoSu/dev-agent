@@ -18,6 +18,7 @@ import type { CredentialMethod } from "./store.ts";
 /** A binding row as far as the eligibility rule is concerned. */
 export interface SystemFallbackCandidate {
   id?: string;
+  suspendedFor?: string[];
   credentialId: string;
   runnerAgent?: AgentName;
   modelMapping?: Record<string, string>;
@@ -38,9 +39,11 @@ export interface SystemFallbackCandidate {
 export function credentialCandidatesForAgent<T extends SystemFallbackCandidate>(
   bindings: readonly T[],
   agent: AgentName,
+  reselectId?: string,
 ): T[] {
   return bindings
     .filter((binding) =>
+      (!binding.suspendedFor?.includes(agent) || (reselectId !== undefined && binding.id === reselectId)) &&
       binding.credential.disabledReason === undefined &&
       credentialBindingMatchesAgent(binding, agent) &&
       (!isCustomProviderMethod(binding.credential.method) || Boolean(binding.modelMapping?.model))
@@ -77,9 +80,9 @@ export function credentialBindingMatchesAgent(
 export function systemFallbackCredentialIds(bindings: readonly SystemFallbackCandidate[]): Set<string> {
   const seen = new Set<string>();
   const ids = new Set<string>();
-  for (const { credentialId, credential, runnerAgent } of bindings) {
+  for (const { credentialId, credential, runnerAgent, suspendedFor } of bindings) {
     const agent = runnerAgent ?? credential.agent;
-    if (!agent || (credential.method !== "apikey" && credential.method !== "oauth") || credential.disabledReason !== undefined) continue;
+    if (!agent || suspendedFor?.includes(agent) || (credential.method !== "apikey" && credential.method !== "oauth") || credential.disabledReason !== undefined) continue;
     if (seen.has(agent)) continue;
     seen.add(agent);
     ids.add(credentialId);
@@ -99,7 +102,9 @@ export function systemFallbackCredentialIds(bindings: readonly SystemFallbackCan
  */
 export function systemFallbackCandidateIds(bindings: readonly SystemFallbackCandidate[]): Set<string> {
   const ids = new Set<string>();
-  for (const { credentialId, credential, runnerAgent, modelMapping } of bindings) {
+  for (const { credentialId, credential, runnerAgent, modelMapping, suspendedFor } of bindings) {
+    const runner = runnerAgent ?? credential.agent;
+    if (runner ? suspendedFor?.includes(runner) : ["codex", "claude"].every((a) => suspendedFor?.includes(a))) continue;
     if (credential.disabledReason !== undefined) continue;
     if (!runnerAgent && credential.method !== "copilot" && !credential.agent) continue;
     if (isCustomProviderMethod(credential.method) && !modelMapping?.model) continue;
