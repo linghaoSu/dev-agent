@@ -74,6 +74,23 @@ describePrisma("credential scope schema on Postgres", () => {
     expect((await store.getCredentialBinding(replaced.id))?.suspendedFor).toBeUndefined();
   });
 
+  it("preserves fallback order across a primary promotion and rejects a stale write", async () => {
+    const store = new PrismaTaskStore(prisma as unknown as PrismaTaskStoreClient);
+    const bind = async (label: string) => {
+      const credential = await prisma.agentCredential.create({ data: {
+        agent: "codex", method: "apikey", label, ownerGitlabUserId: 7, ownerUsername: "alice",
+      } });
+      return store.createCredentialBinding({ credentialId: credential.id, targetKind: "group", targetRef: "demo",
+        runnerAgent: "codex", boundByUserId: 7 }, true);
+    };
+    const a = await bind("A"), b = await bind("B"), c = await bind("C");
+    expect(c.fallbackIds).toEqual([b.id, a.id]);
+    expect(await store.updateCredentialFallbacks(c, [a.id, b.id])).toBe(true);
+    expect(await store.updateCredentialFallbacks(c, [])).toBe(false);
+    const next = await store.prioritizeCredentialBinding(b.id, new Date().toISOString(), "codex");
+    expect(next?.fallbackIds).toEqual([c.id, a.id]);
+  });
+
   it("cascades binding rows when the credential is deleted", async () => {
     const credential = await prisma.agentCredential.create({
       data: { method: "apikey", label: "cascade", ownerGitlabUserId: 1, ownerUsername: "alice" },

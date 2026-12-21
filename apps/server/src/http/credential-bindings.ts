@@ -54,6 +54,7 @@ export interface CredentialBindingRoutesDeps {
     | "createCredentialBinding"
     | "getCredentialBinding"
     | "prioritizeCredentialBinding"
+    | "updateCredentialFallbacks"
     | "updateCredentialBindingModelMapping"
     | "deleteCredentialBinding"
     | "listCredentialBindingsByCredential"
@@ -80,13 +81,15 @@ export interface CredentialBindingRoutesDeps {
 
 function bindingRevision(binding: CredentialBindingRecord): string {
   return createHash("sha256").update(JSON.stringify([
-    binding.id, binding.credentialId, binding.runnerAgent, binding.boundAt, binding.suspendedFor,
+    binding.id, binding.credentialId, binding.runnerAgent, binding.boundAt, binding.suspendedFor, binding.fallbackIds,
     Object.entries(binding.modelMapping ?? {}).sort(),
   ])).digest("hex");
 }
 
 export interface CredentialBindingView {
   revision?: string;
+  fallbackIds?: string[];
+  primary?: boolean;
   id: string;
   credentialId: string;
   label: string;
@@ -215,8 +218,14 @@ export function registerCredentialBindingRoutes(
     }
     return {
       bindings: bindings
-        .filter((binding) => binding.credential.ownerGitlabUserId === userId || effectiveAgents.has(binding.id))
-        .map((binding) => toBindingView(binding, effectiveAgents.get(binding.id) ?? [])),
+        .filter(b => b.credential.ownerGitlabUserId === userId ||
+          effectiveAgents.get(b.id)?.some(agent => !b.suspendedFor?.includes(agent)))
+        .map(b => {
+          const view = toBindingView(b, effectiveAgents.get(b.id) ?? []);
+          if (!b.runnerAgent || b.credential.ownerGitlabUserId !== userId) return view;
+          return { ...view, primary: !b.suspendedFor?.includes(b.runnerAgent), revision: bindingRevision(b),
+            fallbackIds: b.fallbackIds?.filter(id => bindings.some(row => row.id === id && row.credential.ownerGitlabUserId === userId)) ?? [] };
+        }),
       canUnbindOthers,
     };
   };
@@ -249,7 +258,7 @@ export function registerCredentialBindingRoutes(
     const targetLabel = target.targetKind === "project"
       ? await projectLabel(deps, user, target.targetRef!)
       : target.targetLabel;
-    const pending = isCustomProviderMethod(credential.method) && !savedMapping?.model;
+    const pending = body.asFallback === true || (isCustomProviderMethod(credential.method) && !savedMapping?.model);
     const binding = await store.createCredentialBinding({
       ...(pending ? { suspendedFor: [runnerAgent] } : {}),
       credentialId,
@@ -303,6 +312,37 @@ export function registerCredentialBindingRoutes(
     if (!updated) throw new BindingRouteError(404, "绑定不存在", "binding_not_found");
     await audit(deps, request, user, "credential_select", target, updated);
     return reply.send(toBindingView({ ...updated, credential: selected.credential }));
+  };
+
+  const orderFallbacks = async (request: FastifyRequest, user: AuthenticatedGitLabUser, target: BindingTarget) => {
+    const { bindingId } = request.params as { bindingId: string };
+    const { ids, revision } = (request.body ?? {}) as Record<string, unknown>;
+    if (!Array.isArray(ids) || !ids.every(id => typeof id === "string") || new Set(ids).size !== ids.length) {
+      throw new BindingRouteError(400, "兜底顺序无效", "invalid_request");
+    }
+    const rows = await store.listCredentialBindingsByTarget(target.targetKind, target.targetRef);
+    const primary = rows.find(row => row.id === bindingId);
+    if (!primary || primary.credential.ownerGitlabUserId !== user.id) {
+      throw new BindingRouteError(403, "只能管理自己的兜底凭证", "not_credential_owner");
+    }
+    const { credential: _credential, ...expected } = primary;
+    const runner = primary.runnerAgent;
+    if (!runner || primary.suspendedFor?.includes(runner) || bindingRevision(primary) !== revision) {
+      throw new BindingRouteError(409, "主凭证或顺序已变化，请刷新后重试", "binding_changed");
+    }
+    for (const id of ids) {
+      const row = rows.find(item => item.id === id);
+      if (!row || row.credential.ownerGitlabUserId !== user.id || row.runnerAgent !== runner ||
+          !row.suspendedFor?.includes(runner) || row.credentialId === primary.credentialId ||
+          (!primary.fallbackIds?.includes(id) && !credentialCandidatesForAgent([row], runner, id).length)) {
+        throw new BindingRouteError(400, "只能添加本人在当前范围和 Runner 下的可用凭证", "invalid_request");
+      }
+    }
+    if (!await store.updateCredentialFallbacks(expected, ids)) {
+      throw new BindingRouteError(409, "凭证已变化，请刷新后重试", "binding_changed");
+    }
+    await audit(deps, request, user, "credential_update", target, primary);
+    return { ids };
   };
 
   const deleteBinding = async (
@@ -420,6 +460,11 @@ export function registerCredentialBindingRoutes(
       guard(reply, async () => {
         const { user, target } = await resolveTarget(request, scope);
         return createBinding(request, reply, user, target);
+      }));
+    fastify.put(`${prefix}/credential-bindings/:bindingId/fallbacks`, async (request, reply) =>
+      guard(reply, async () => {
+        const { user, target } = await resolveTarget(request, scope);
+        return orderFallbacks(request, user, target);
       }));
     fastify.put(`${prefix}/credential-bindings/:bindingId/priority`, async (request, reply) =>
       guard(reply, async () => {

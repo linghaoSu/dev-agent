@@ -107,7 +107,8 @@ explicit > project binding > group bindings (nearest first) > system level > fai
 A few points that are not obvious:
 
 - **Bindings only, never who triggered.** If you have a credential but did not bind it to this project, the task will not use it.
-- Switching credentials suspends the previous binding for that runner and scope. Even if the replacement fails or is removed, only the owner can reactivate the previous credential by selecting it again. Independent bindings on other runners or at parent scopes are unchanged.
+- Each runner has one primary per scope. The owner can add multiple fallback credentials and move them up or down in the same list. New tasks try the primary first, then the numbered entries in order. Removing an entry stops automatic use without deleting the personal credential. A running task keeps its credential.
+- Selecting **设为主要** moves that credential to the top and puts the old primary at position 1. All other entries keep their relative order. Switching owners pauses the previous owner’s list. No historical binding is automatically imported. Removing the primary leaves the scope without an active list.
 - During upgrades that retain legacy wildcard bindings, each runner displays its own effective binding. A runner-specific binding takes precedence over a wildcard; a legacy Copilot binding active for Claude is not necessarily active for Codex.
 - If the chosen credential is unusable there is no fallback to the next level; the task fails with `BLOCKED_CREDENTIAL_SCOPE` and the reason code is shown in the task detail in the console.
 - Unbinding, disabling or deleting a credential **immediately stops** retained containers started with it; in-flight tasks are cancelled.

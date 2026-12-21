@@ -2542,7 +2542,23 @@ export class PrismaTaskStore implements TaskStore {
     return this.prisma.$transaction(async (tx) => {
       const key = JSON.stringify([target.targetKind, target.targetRef ?? null]);
       await tx.$queryRaw(Prisma.sql`SELECT 1 FROM pg_advisory_xact_lock(hashtextextended(${key}, 0))`);
-      const selected = await write(tx.credentialBinding!);
+      const delegate = tx.credentialBinding!;
+      const [previous] = await tx.$queryRaw<Array<{ id: string; owner: number; fallbackIds: string[] }>>(Prisma.sql`
+        SELECT b.id, c."ownerGitlabUserId" AS owner, b."fallbackIds"
+        FROM "CredentialBinding" b JOIN "AgentCredential" c ON c.id = b."credentialId"
+        WHERE b."targetKind" = ${target.targetKind} AND b."targetRef" IS NOT DISTINCT FROM ${target.targetRef ?? null}::text
+          AND b."runnerAgent" = ${runner} AND NOT (${runner} = ANY(b."suspendedFor"))
+        ORDER BY b."boundAt" DESC, b.id DESC LIMIT 1 FOR UPDATE OF b`);
+      let selected = await write(delegate);
+      if (previous && previous.id !== selected.id && selected.runnerAgent === runner) {
+        const [owner] = await tx.$queryRaw<Array<{ id: number }>>(Prisma.sql`
+          SELECT "ownerGitlabUserId" AS id FROM "AgentCredential" WHERE id = ${selected.credentialId}`);
+        if (owner?.id === previous.owner) {
+          const fallbackIds = [previous.id, ...previous.fallbackIds.filter(id => id !== selected.id)];
+          selected = await delegate.update({ where: { id: selected.id }, data: { fallbackIds } });
+          await delegate.update({ where: { id: previous.id }, data: { fallbackIds: [] } });
+        }
+      }
       await tx.$queryRaw(Prisma.sql`
         UPDATE "CredentialBinding" SET "suspendedFor" = array_append("suspendedFor", ${runner}::text)
         WHERE "targetKind" = ${target.targetKind} AND "targetRef" IS NOT DISTINCT FROM ${target.targetRef ?? null}::text
@@ -2623,6 +2639,20 @@ export class PrismaTaskStore implements TaskStore {
     }
   }
 
+  async updateCredentialFallbacks(expected: CredentialBindingRecord, ids: string[]): Promise<boolean> {
+    try {
+      await this.prisma.credentialBinding.update({
+        where: { id: expected.id, boundAt: new Date(expected.boundAt),
+          suspendedFor: { equals: expected.suspendedFor ?? [] }, fallbackIds: { equals: expected.fallbackIds ?? [] } },
+        data: { fallbackIds: ids },
+      });
+      return true;
+    } catch (error) {
+      if (isRecordNotFound(error)) return false;
+      throw error;
+    }
+  }
+
   async updateCredentialBindingModelMapping(
     id: string,
     modelMapping: Record<string, string>,
@@ -2652,6 +2682,7 @@ export class PrismaTaskStore implements TaskStore {
         ...(expected ? {
           targetKind: expected.targetKind, targetRef: expected.targetRef ?? null,
           credentialId: expected.credentialId, runnerAgent: expected.runnerAgent ?? null,
+          fallbackIds: { equals: expected.fallbackIds ?? [] },
           boundAt: new Date(expected.boundAt), suspendedFor: { equals: expected.suspendedFor ?? [] },
           ...(expected.modelMapping ? { modelMapping: { equals: toJson(expected.modelMapping) } }
             : { OR: [{ modelMapping: { equals: Prisma.AnyNull } }, { modelMapping: { equals: {} } }] }),
@@ -7476,6 +7507,7 @@ function credentialBindingFromRow(row: PrismaCredentialBindingRow): CredentialBi
   return {
     id: row.id,
     credentialId: row.credentialId,
+    ...(row.fallbackIds?.length ? { fallbackIds: row.fallbackIds } : {}),
     ...(row.suspendedFor?.length ? { suspendedFor: row.suspendedFor } : {}),
     ...(isAgentName(row.runnerAgent) ? { runnerAgent: row.runnerAgent } : {}),
     ...(modelMapping ? { modelMapping } : {}),

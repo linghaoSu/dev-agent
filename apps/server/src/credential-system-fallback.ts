@@ -19,11 +19,15 @@ import type { CredentialMethod } from "./store.ts";
 export interface SystemFallbackCandidate {
   id?: string;
   suspendedFor?: string[];
+  targetKind?: string;
+  targetRef?: string;
+  fallbackIds?: string[];
   credentialId: string;
   runnerAgent?: AgentName;
   modelMapping?: Record<string, string>;
   boundAt?: string;
   credential: {
+    ownerGitlabUserId?: number;
     agent?: AgentName;
     method: CredentialMethod;
     disabledReason?: string;
@@ -41,12 +45,10 @@ export function credentialCandidatesForAgent<T extends SystemFallbackCandidate>(
   agent: AgentName,
   reselectId?: string,
 ): T[] {
-  return bindings
+  const primaries = bindings
     .filter((binding) =>
       (!binding.suspendedFor?.includes(agent) || (reselectId !== undefined && binding.id === reselectId)) &&
-      binding.credential.disabledReason === undefined &&
-      credentialBindingMatchesAgent(binding, agent) &&
-      (!isCustomProviderMethod(binding.credential.method) || Boolean(binding.modelMapping?.model))
+      credentialBindingMatchesAgent(binding, agent)
     )
     .sort((a, b) => {
       if ((a.runnerAgent === undefined) !== (b.runnerAgent === undefined)) {
@@ -55,6 +57,18 @@ export function credentialCandidatesForAgent<T extends SystemFallbackCandidate>(
       const byTime = (b.boundAt ?? "").localeCompare(a.boundAt ?? "");
       return byTime || (b.id ?? "").localeCompare(a.id ?? "");
     });
+  const byId = new Map(bindings.map(row => [row.id, row]));
+  return primaries.flatMap(primary => {
+    const order = [primary];
+    for (const id of primary.fallbackIds ?? []) {
+      const row = byId.get(id);
+      if (row && row.runnerAgent === agent && row.targetKind === primary.targetKind && row.targetRef === primary.targetRef &&
+          row.credential.ownerGitlabUserId === primary.credential.ownerGitlabUserId && row.suspendedFor?.includes(agent)) order.push(row);
+    }
+    return order;
+  }).filter(row => row.credential.disabledReason === undefined &&
+    (!isCustomProviderMethod(row.credential.method) || Boolean(row.modelMapping?.model)));
+
 }
 
 /** New rows name their runner; legacy Copilot rows remain wildcard-compatible. */

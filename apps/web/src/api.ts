@@ -1937,6 +1937,8 @@ export interface CredentialTargetItem {
 
 /** Outbound projection of a binding; carries no secret material by construction. */
 export interface CredentialBinding {
+  primary?: boolean;
+  fallbackIds?: string[];
   revision?: string;
   id: string;
   credentialId: string;
@@ -2013,16 +2015,25 @@ export async function fetchCredentialBindings(
   return response.json() as Promise<{ bindings: CredentialBinding[]; canUnbindOthers: boolean }>;
 }
 
+export async function orderCredentialFallbacks(target: BindingTarget, primary: CredentialBinding, ids: string[]) {
+  const response = await fetch(`${bindingBasePath(target)}/${encodeURIComponent(primary.id)}/fallbacks`, {
+    method: "PUT", credentials: "same-origin", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ ids, revision: primary.revision }),
+  });
+  if (!response.ok) throw await codedError(response, "保存兜底顺序失败");
+}
+
 export async function createCredentialBinding(
   target: BindingTarget,
   credentialId: string,
   runnerAgent?: AgentName,
+  asFallback = false,
 ): Promise<CredentialBinding> {
   const response = await fetch(bindingBasePath(target), {
     method: "POST",
     credentials: "same-origin",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ credentialId, ...(runnerAgent ? { runnerAgent } : {}) }),
+    body: JSON.stringify({ credentialId, ...(asFallback ? { asFallback } : {}), ...(runnerAgent ? { runnerAgent } : {}) }),
   });
   if (!response.ok) throw await codedError(response, "绑定失败");
   return response.json() as Promise<CredentialBinding>;

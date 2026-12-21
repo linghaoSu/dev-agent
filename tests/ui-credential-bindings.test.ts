@@ -497,6 +497,22 @@ describe("credential bindings section", () => {
     expect(html).not.toContain("Dead");
   });
 
+  it("renders one unnumbered primary and ordered promotion controls", () => {
+    const html = renderToStaticMarkup(createElement(CredentialBindingsSection, {
+      target: { kind: "group", ref: "example" }, targetLabel: "example", heading: "凭证", currentUserId: 42,
+      initialBindings: [
+        binding({ id: "a", label: "Primary", runnerAgent: "codex", primary: true, fallbackIds: ["c", "b"] }),
+        binding({ id: "b", label: "Second", runnerAgent: "codex", primary: false }),
+        binding({ id: "c", label: "First", runnerAgent: "codex", primary: false }),
+      ], initialCredentials: [],
+    }));
+    expect(html).toContain('class="credential-main">主凭证');
+    expect(html.indexOf("First")).toBeLessThan(html.indexOf("Second"));
+    expect(html.match(/设为主要<\/button>/g)).toHaveLength(2);
+    expect(html).toContain("上移");
+    expect(html).toContain("下移");
+  });
+
   it("keeps a lone disabled binding removable", () => {
     const html = renderToStaticMarkup(createElement(CredentialBindingsSection, {
       target: { kind: "project", ref: "7" },
