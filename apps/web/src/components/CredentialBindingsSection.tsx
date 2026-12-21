@@ -1,3 +1,4 @@
+import { CredentialQuotaInfo } from "./credentials/CredentialQuotaInfo.tsx";
 import { useCallback, useEffect, useRef, useState, type ComponentProps, type SyntheticEvent } from "react";
 
 import { Link, useInRouterContext, useLocation } from "react-router-dom";
@@ -454,6 +455,7 @@ export function CredentialBindingsSection({
                   {binding.modelSlots.map(slot => slot.label + " " + ((slot.model ?? slot.defaultModel) || "未配置")).join(" · ")}
                 </div>}
               </div>
+              {mine ? <CredentialQuotaInfo quota={credentials.find(row => row.id === binding.credentialId)?.quota} /> : <span />}
               <div className="credential-actions">
                 {index >= 0 && <>
                   <button type="button" disabled={busy || !!binding.disabledReason} value={`binding:${binding.id}`}

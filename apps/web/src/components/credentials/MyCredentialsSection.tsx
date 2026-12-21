@@ -1,3 +1,4 @@
+import { CredentialQuotaInfo } from "./CredentialQuotaInfo.tsx";
 import { KeyRound, MoreHorizontal, Plus } from "lucide-react";
 import { reportIssueUrl } from "../../task-diagnostics.ts";
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction, type SyntheticEvent } from "react";
@@ -993,6 +994,7 @@ export function CredentialRow({
         <span aria-hidden="true" className="credential-type-icon"><KeyRound size={14} /></span>
         <span className="credential-name-block">
           <strong className="cred-name">{credential.label}</strong>
+          <CredentialQuotaInfo quota={credential.quota} />
           <span className="cred-sub">
             {credential.agent ? `${AGENT_LABEL[credential.agent]} · ` : ""}{METHOD_LABEL[credential.method]}
           </span>

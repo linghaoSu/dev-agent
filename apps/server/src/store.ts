@@ -1,3 +1,4 @@
+import { exhausted } from "./credential-quota.ts";
 import type { VisualRules } from "./review-visual-verification.ts";
 import { CATALOG_INTERNAL_TRIGGERS, CONNECTED_RECEIPT_PATTERN, DISCONNECTED_RECEIPT_PATTERN, connectedProject } from "./project-catalog.ts";
 import { randomUUID } from "node:crypto";
@@ -824,6 +825,7 @@ export type CredentialMethod =
 export type CredentialTargetKind = "project" | "group" | "system";
 
 export interface AgentCredentialRecord {
+  quota?: import("@ci-agent/shared").CredentialQuota;
   id: string;
   /** Present only for runner-native (`apikey` / `oauth`) credentials. */
   agent?: AgentName;
@@ -874,6 +876,7 @@ export interface CredentialBindingRecord {
 
 /** Joined shape so the API layer never has to fan out per binding. */
 export interface CredentialBindingWithCredential extends CredentialBindingRecord {
+  exhausted?: boolean;
   credential: CredentialSummary;
 }
 
@@ -886,6 +889,7 @@ export type CreateCredentialInput =
  * `owner_blocked` credential and re-running verification depend on.
  */
 export type UpdateCredentialPatch = {
+  quota?: import("@ci-agent/shared").CredentialQuota | null;
   label?: string;
   /**
    * Owner is the one pair of columns with no `null` form: both are NOT NULL and
@@ -4123,6 +4127,8 @@ export class InMemoryStore implements TaskStore {
             ? normalizeCredentialTimestamp(value as string, "verifiedAt")
             : value;
     }
+    if (patch.quota === undefined && (patch.encryptedMaterial !== undefined || next.ownerGitlabUserId !== current.ownerGitlabUserId ||
+        next.fingerprint !== current.fingerprint)) delete next.quota;
     this.agentCredentials.set(id, next);
     return cloneCredential(next);
   }
@@ -4272,7 +4278,7 @@ export class InMemoryStore implements TaskStore {
       .sort(compareCredentialBindings)
       .flatMap((binding) => {
         const credential = this.agentCredentials.get(binding.credentialId);
-        return credential ? [{ ...cloneCredentialBinding(binding), credential: toCredentialSummary(credential) }] : [];
+        return credential ? [{ ...cloneCredentialBinding(binding), ...(exhausted(credential.quota) ? { exhausted: true } : {}), credential: toCredentialSummary(credential) }] : [];
       });
   }
 

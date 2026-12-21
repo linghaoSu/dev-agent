@@ -325,7 +325,7 @@ export function registerCredentialBindingRoutes(
     if (!primary || primary.credential.ownerGitlabUserId !== user.id) {
       throw new BindingRouteError(403, "只能管理自己的兜底凭证", "not_credential_owner");
     }
-    const { credential: _credential, ...expected } = primary;
+    const { credential: _credential, exhausted: _exhausted, ...expected } = primary;
     const runner = primary.runnerAgent;
     if (!runner || primary.suspendedFor?.includes(runner) || bindingRevision(primary) !== revision) {
       throw new BindingRouteError(409, "主凭证或顺序已变化，请刷新后重试", "binding_changed");

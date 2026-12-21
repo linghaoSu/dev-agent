@@ -1,3 +1,4 @@
+import { exhausted } from "./credential-quota.ts";
 import { visualRules } from "./review-visual-verification.ts";
 import { cancelledUpload, reserveBrowserSeal } from "./runtime/substrate/browser-seal.ts";
 import { CATALOG_INTERNAL_TRIGGERS, CONNECTED_RECEIPT_PATTERN, DISCONNECTED_RECEIPT_PATTERN, connectedProject } from "./project-catalog.ts";
@@ -2492,6 +2493,9 @@ export class PrismaTaskStore implements TaskStore {
 
   async updateCredential(id: string, patch: UpdateCredentialPatch, expected?: CredentialUpdateGuard): Promise<AgentCredentialRecord | undefined> {
     const data: Prisma.AgentCredentialUncheckedUpdateInput = {};
+    if (patch.quota !== undefined) data.quota = patch.quota ? toJson(patch.quota) : Prisma.DbNull;
+    else if (patch.encryptedMaterial !== undefined || patch.ownerGitlabUserId !== undefined ||
+      (patch.fingerprint !== undefined && patch.fingerprint !== expected?.fingerprint)) data.quota = Prisma.DbNull;
     // Prisma already distinguishes "absent key = leave alone" from
     // "null = clear", so only explicit `undefined` values need filtering.
     if (patch.label !== undefined) data.label = patch.label;
@@ -2728,6 +2732,7 @@ export class PrismaTaskStore implements TaskStore {
     });
     return (rows as (PrismaCredentialBindingRow & { credential: PrismaAgentCredentialRow })[]).map((row) => ({
       ...credentialBindingFromRow(row),
+      ...(exhausted(credentialFromRow(row.credential).quota) ? { exhausted: true } : {}),
       credential: toCredentialSummary(credentialFromRow(row.credential)),
     }));
   }
@@ -7408,6 +7413,7 @@ const CREDENTIAL_BINDING_ORDER_BY: Prisma.CredentialBindingOrderByWithRelationIn
 
 function credentialFromRow(row: PrismaAgentCredentialRow): AgentCredentialRecord {
   return {
+    ...(row.quota ? { quota: row.quota as unknown as NonNullable<AgentCredentialRecord["quota"]> } : {}),
     id: row.id,
     ...(row.agent !== null ? { agent: row.agent as AgentName } : {}),
     method: row.method as CredentialMethod,

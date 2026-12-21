@@ -45,6 +45,8 @@ process.stdin.on("data", (chunk) => {
     } else if (message.method === "account/rateLimits/read") {
       if (mode === "unauthorized") reply(message.id, { error: { code: -32603, message: "failed to fetch codex rate limits: GET https://chatgpt.com/backend-api/wham/usage failed: 401 Unauthorized; content-type=text/plain; body={\\n  \\"error\\": {\\n    \\"code\\": \\"unauthorized_unknown\\"\\n  }\\n}" } });
       else if (mode === "outage") reply(message.id, { error: { code: -32603, message: "failed to fetch codex rate limits: GET https://chatgpt.com/backend-api/wham/usage failed: 503 Service Unavailable" } });
+      else if (mode === "quota") reply(message.id, { result: { rateLimits: { primary: {
+        usedPercent: 35, windowDurationMins: 300, resetsAt: 1999999999, sensitive: "do-not-print" } } } });
       else reply(message.id, { result: { rateLimits: {} } });
     }
   }
@@ -83,6 +85,13 @@ const fingerprintOf = async (content?: string): Promise<string> => {
 };
 
 describe("Codex live auth check", () => {
+  it("emits only numeric usage windows from the existing live probe", () => {
+    const result = run("quota", { auth: "{}" });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("CODEX_QUOTA [[35,300,1999999999]]");
+    expect(result.stdout).not.toContain("do-not-print");
+  });
+
   it("is only offered for codex, and keeps the executable as the script's argument", () => {
     expect(buildLiveAuthCheckCommand("claude")).toBeUndefined();
     expect(buildLiveAuthCheckCommand("opencode", "/opt/bin/opencode")).toBeUndefined();

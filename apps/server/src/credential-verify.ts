@@ -1,3 +1,4 @@
+import { probeQuota } from "./credential-quota.ts";
 import { CODEX_LIVE_AUTH_REFRESHED_MARKER, CODEX_LIVE_AUTH_REJECTED_EXIT } from "@ci-agent/runner";
 import { AUTH_VERIFICATION_CODE_TEXT, type AuthVerificationCode, type ProbeResult } from "./auth-sources.ts";
 import type { AuthConfigurableAgent } from "./credential-storage.ts";
@@ -86,7 +87,8 @@ export function liveAuthProbeResult(exitCode: number, stdout: string): ProbeResu
   const marker = [...stdout.matchAll(CODEX_LIVE_AUTH_REFRESHED_LINE)].at(-1);
   const code: AuthVerificationCode = exitCode === 0 ? "ok"
     : exitCode === CODEX_LIVE_AUTH_REJECTED_EXIT ? "exit_nonzero" : "upstream_unconfirmed";
-  return { ok: exitCode === 0, code, ...(marker ? { refreshed: { from: marker[1]!, to: marker[2]! } } : {}) };
+  const quota = exitCode === 0 ? probeQuota(stdout) : undefined;
+  return { ok: exitCode === 0, code, ...(quota ? { quota } : {}), ...(marker ? { refreshed: { from: marker[1]!, to: marker[2]! } } : {}) };
 }
 
 /**
@@ -234,6 +236,7 @@ export async function runCredentialAuthProbe(
     verifiedAt: at,
     verificationCode: result.code,
     fingerprint: after,
+    ...(result.quota ? { quota: result.quota } : {}),
     ...(result.ok && credential.disabledReason === AX_BACKEND_STOPPED_WITHOUT_AUTH_SYNC ? { disabledReason: null } : {}),
   }, expected);
   return updated ? outcomeFrom(result, at, true, detail) : changedOutcome(at, detail);

@@ -1,3 +1,4 @@
+import { quotaObserver } from "../credential-quota.ts";
 /**
  * 上游提供方装配（consolidation-plan-2026-11「阶段一零散退出项」S3）：代理令牌、操作员日志脱敏器、凭证加密密钥、
  * Copilot 认证管理器，以及提供方代理与网关代理的路由注册。原在 app.ts 的 createServerApp 里，逐字搬来；
@@ -71,7 +72,9 @@ export async function createProviderAssembly({ fastify, config, store, userAuth,
     ...(credentialEncryptionKey ? { encryptionKey: credentialEncryptionKey } : {}),
     ...(modelUpstream ? { fetcher: modelUpstream.fetch } : {}),
   });
+  const observeQuota = quotaObserver(store);
   await registerProviderProxy(fastify, {
+    observeQuota,
     copilot: copilotAuth,
     // 2.8 N1: Copilot inference goes out through the model-upstream fetch (the global fetch when no proxy is configured).
     ...(modelUpstream ? { fetcher: modelUpstream.fetch } : {}),
@@ -87,6 +90,7 @@ export async function createProviderAssembly({ fastify, config, store, userAuth,
     },
   });
   await registerGatewayProxy(fastify, {
+    observeQuota,
     store,
     encryptionKey: credentialEncryptionKey,
     // 自定义网关与 Copilot 共用令牌解析器，网关另校验令牌绑定的凭证。
@@ -123,6 +127,7 @@ export async function createProviderAssembly({ fastify, config, store, userAuth,
     });
   }
   await registerCodexApiKeyGateway(fastify, {
+    observeQuota,
     store,
     config,
     taskTokens: credentialDelivery,

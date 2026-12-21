@@ -67,6 +67,7 @@ export async function registerProviderProxy(
      * existing test, need no wiring).
      */
     recordCredentialDenied?: (input: { taskId: string; credentialId: string; message: string }) => Promise<void>;
+    observeQuota?: import("../credential-quota.ts").QuotaObserver;
     fetcher?: typeof fetch;
   },
 ): Promise<void> {
@@ -237,6 +238,7 @@ export async function registerProviderProxy(
       // Headers arrived: stop the deadline so long streams are never cut; the
       // client-disconnect listener stays armed for the body.
       clearTimeout(headersTimer);
+      if (authorization.kind === "task") input.observeQuota?.(authorization.credentialId, upstream.headers, "copilot");
       if (upstream.status >= 500) {
         request.log.warn({ taskId, transport, upstreamStatus: upstream.status, elapsedMs: Math.round(performance.now() - headersStartedAt) },
           "Copilot upstream returned a server error");

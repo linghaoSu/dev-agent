@@ -299,6 +299,15 @@ describe("POST /api/credentials/:id/verify", () => {
       expect(checkAuth.mock.calls[0]?.[0].live === true).toBe(live);
     });
 
+    it("persists the Codex quota without including protocol markers in the detail", async () => {
+      const { response, row } = await verify(async (_options, events) => {
+        events.onStdout("CODEX_QUOTA [[25,300,1999999999]]\ncodex: OK\n");
+        return 0;
+      });
+      expect(response.json().detail).toBe("codex: OK");
+      expect(row?.quota?.windows).toEqual([{ unit: "percent", remaining: 75, minutes: 300, resetsAt: 1999999999000 }]);
+    });
+
     it("records a provider refusal as 凭证被上游拒绝 and shows the provider's answer to the owner", async () => {
       const { response, row } = await verify(async (_options, events) => {
         events.onStdout("codex: 上游拒绝了该登录（account/rateLimits/read）：... 401 Unauthorized\n");
