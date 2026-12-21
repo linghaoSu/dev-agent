@@ -387,7 +387,7 @@ describe("project connect source contract", () => {
   it("treats only an explicit oauth_required as OAuth-off; other 503s stay retryable", () => {
     expect(sectionSource).toContain("failure.status === 503 && failure.code === \"oauth_required\"");
     expect(sectionSource).toContain("connectConfig?.oauthEnabled === false || isOauthRequired(configError) || isOauthRequired(error)");
-    expect(sectionSource).toContain("GitLab 暂时不可用，请稍后重新匹配：");
+    expect(sectionSource).toContain('otherError.code === "gitlab_unavailable"');
   });
 
   it("bases the result tone and retry count on all retained results, not only the last batch", () => {

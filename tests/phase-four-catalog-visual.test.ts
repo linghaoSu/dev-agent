@@ -478,10 +478,12 @@ async function waitFor(check, description) {
     }
     if (scenario.startsWith("connect-") && !scenario.includes("default")) {
       const input = find("#repo-pattern");
-      const style = getComputedStyle(input);
-      const ring = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
-      if (input.getBoundingClientRect().top - ring < find(".repo-picker-body").getBoundingClientRect().top) {
-        throw new Error("Project search focus outline is clipped by the scroll container");
+      if (scenario.endsWith("-desktop")) {
+        const style = getComputedStyle(input);
+        const ring = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+        if (ring <= 0 || input.getBoundingClientRect().top - ring < find(".repo-picker-body").getBoundingClientRect().top) {
+          throw new Error("Project search focus outline is missing or clipped by the scroll container");
+        }
       }
       const value = scenario.includes("empty") ? "empty" : scenario.includes("forbidden") ? "private" : scenario.includes("limit") ? "rate"
         : scenario.includes("loading") ? "loading" : scenario.includes("retry") ? "retry" : "fe";

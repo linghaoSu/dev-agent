@@ -13,6 +13,10 @@ Verify the affected behavior before submitting a change. Run the smallest releva
 
 Vitest files live under `tests/`. Use a synthetic project, task, and agent response for reproducible checks. Schema changes should cover a clean database and a database with earlier migrations applied. For runtime recovery, observe the resulting task and remote identity, including the failure path. See [End-to-end verification](./e2e-testing) for fixture rules.
 
+## Console viewport scope
+
+Use desktop browsers for console design, implementation and visual acceptance. A 1440 × 900 viewport matches the desktop fixtures. For the project picker, check the entire focus outline, error message spacing and retry button alignment. Narrow-screen and mobile layouts require no separate adaptation or screenshots. Existing narrow fixtures and historical designs do not define new acceptance criteria.
+
 The GitHub validate job uploads synthetic Chromium screenshots under `console-visual-artifacts`. Fixtures using `tests/helpers/console-visual-capture.ts` can capture after a visible ready signal. Use a feature subdirectory and include the viewport and state in the PNG filename. The helper skips capture when CI has not set `CONSOLE_VISUAL_ARTIFACTS`.
 
 ## Runtime checks in GitHub Actions

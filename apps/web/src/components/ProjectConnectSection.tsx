@@ -1026,8 +1026,8 @@ export function ProjectConnectSection({
             <span>
               {otherError instanceof ProjectConnectApiError && otherError.status === 401
                 ? "GitLab 登录已失效，请重新登录后再试："
-                : otherError instanceof ProjectConnectApiError && otherError.status === 503
-                  ? "GitLab 暂时不可用，请稍后重新匹配："
+                : otherError instanceof ProjectConnectApiError && otherError.code === "gitlab_unavailable"
+                  ? ""
                   : "获取项目失败："}
               {otherError.message}
             </span>
