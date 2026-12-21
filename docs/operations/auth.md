@@ -12,6 +12,10 @@ Follow [Get started](../guide/getting-started) for OAuth scopes and callback set
 
 For support, capture the authentication stage, provider, task state and a redacted message. Keep tokens, cookies, OAuth authorization codes, and internal URLs in your deployment's restricted records.
 
+## Codex OAuth refresh
+
+For a task using the native Codex Responses gateway, look up the task ID in server logs under `Native Codex OAuth authorization failed`. A 503 with `oauth_writer_busy` means a credential writer still holds the reservation. Check for an active login or verification before retrying. A 503 with `oauth_refresh_timeout` means the exchange exceeded its deadline or both connection attempts timed out. Check egress to the OAuth issuer. A 401 with `oauth_refresh_rejected` means the issuer rejected renewal. Ask the credential owner to verify their login.
+
 ## Move a legacy native credential to a binding
 
 If a runner still has a deployment-wide login file or API key, have the credential owner add it in **Personal settings → My credentials**. For OAuth, use a fresh login where the runner supports it. This avoids running two copies of a rotating login session. See [Credentials](../guide/credentials) for the available methods.
