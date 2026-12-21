@@ -127,7 +127,7 @@ export async function createProviderAssembly({ fastify, config, store, userAuth,
     config,
     taskTokens: credentialDelivery,
     modelUpstream: modelUpstream ?? { fetch },
-    async getNativeCodexOAuth(credential, scope) {
+    async getNativeCodexOAuth(credential, scope, denied) {
       if (scope.sessionId) {
         const session = await store.getSession(scope.taskId);
         if (session?.id !== scope.sessionId || session.gitlabUserId === undefined ||
@@ -138,7 +138,7 @@ export async function createProviderAssembly({ fastify, config, store, userAuth,
         const provider = task && providerResolvedFromTask(task);
         if (provider?.gateway !== "codex-native-oauth" || provider.credentialId !== credential.id) return;
       }
-      return nativeCodexAuthorization(credential);
+      return nativeCodexAuthorization.withDiagnostics(credential, denied);
     },
   });
 

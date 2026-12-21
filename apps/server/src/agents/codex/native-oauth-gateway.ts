@@ -15,6 +15,8 @@ const TOKEN_URL = "https://auth.openai.com/oauth/token";
 // Public OAuth client ID of the pinned stock Codex CLI; older auth files omit provenance.
 const CODEX_CLIENT = "app_EMoamEEZ73f0CkXaXp7hrann";
 const MINUTE = 60_000;
+// Allow one fresh connection after a connect timeout, plus time for the response.
+const EXCHANGE_MS = 25_000;
 
 type NativeAuth = Record<string, unknown> & {
   tokens: Record<string, unknown> & { access_token: string; refresh_token: string; account_id?: string };
@@ -23,7 +25,7 @@ type NativeAuth = Record<string, unknown> & {
 // Only fixed categories cross into gateway diagnostics. Never retain refresh bodies or exceptions.
 export type OAuthDenial = "oauth_material_unavailable" | "oauth_refresh_unavailable" | "oauth_credential_changed"
   | "oauth_issuer_mismatch" | "oauth_refresh_rejected" | "oauth_refresh_http_error" | "oauth_refresh_invalid"
-  | "oauth_refresh_failed" | "oauth_writer_busy" | "oauth_no_valid_bearer";
+  | "oauth_refresh_timeout" | "oauth_refresh_failed" | "oauth_writer_busy" | "oauth_no_valid_bearer";
 type RefreshOutcome = NativeAuth | OAuthDenial | undefined;
 
 export interface NativeCodexModelAuthorization {
@@ -64,6 +66,10 @@ function authorization(auth: NativeAuth | undefined): NativeCodexModelAuthorizat
   return { bearer: auth.tokens.access_token, ...(headerToken(accountId) ? { accountId } : {}) };
 }
 
+function connectTimeout(error: unknown): boolean {
+  return (error as { cause?: { code?: unknown } } | null)?.cause?.code === "UND_ERR_CONNECT_TIMEOUT";
+}
+
 function refreshBusy() {
   return Object.assign(new Error("Native Codex OAuth refresh is already in progress"), { code: "credential_in_use" });
 }
@@ -78,7 +84,7 @@ async function withNativeRefresh<T>(db: PrismaClient, key: string, exchange: () 
       const result = await exchange();
       await tx.axCredentialReservation.delete({ where: { key } });
       return result;
-    }, { timeout: 15_000 });
+    }, { timeout: EXCHANGE_MS + 5_000 });
   } catch (error) {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") throw refreshBusy();
     throw error;
@@ -105,11 +111,24 @@ export function createNativeCodexModelAuthorization(deps: {
       const provenance = auth.tokens.oauth_provenance as { issuer?: string; client_id?: string } | undefined;
       if (provenance?.issuer && provenance.issuer.replace(/\/$/, "") !== "https://auth.openai.com") return "oauth_issuer_mismatch";
       const clientId = headerToken(provenance?.client_id) ? provenance.client_id : CODEX_CLIENT;
-      const response = await deps.fetcher(TOKEN_URL, { method: "POST", redirect: "error",
-        headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(10_000),
+      const signal = AbortSignal.timeout(EXCHANGE_MS);
+      const send = () => deps.fetcher(TOKEN_URL, { method: "POST", redirect: "error",
+        headers: { "content-type": "application/json" }, signal,
         body: JSON.stringify({ grant_type: "refresh_token", client_id: clientId, refresh_token: auth.tokens.refresh_token }) });
-      if (!response.ok) return [400, 401, 403].includes(response.status) ? "oauth_refresh_rejected" : "oauth_refresh_http_error";
-      const next = await response.json() as { access_token?: unknown; refresh_token?: unknown; id_token?: unknown };
+      let next: { access_token?: unknown; refresh_token?: unknown; id_token?: unknown };
+      try {
+        const response = await send().catch((error: unknown) => {
+          // Only retry before a connection was established. A lost response
+          // may mean the issuer has already rotated this refresh token.
+          if (signal.aborted || !connectTimeout(error)) throw error;
+          return send();
+        });
+        if (!response.ok) return [400, 401, 403].includes(response.status) ? "oauth_refresh_rejected" : "oauth_refresh_http_error";
+        next = await response.json();
+      } catch (error) {
+        if (signal.aborted || connectTimeout(error)) return "oauth_refresh_timeout";
+        throw error;
+      }
       if (!headerToken(next.access_token)) return "oauth_refresh_invalid";
       const refreshed: NativeAuth = { ...auth, last_refresh: new Date().toISOString(), tokens: {
         ...auth.tokens, access_token: next.access_token,
@@ -132,16 +151,21 @@ export function createNativeCodexModelAuthorization(deps: {
     if (expiresAt(auth) > Date.now() + MINUTE) return authorization(auth);
     let exchange = pending.get(credential.id);
     if (!exchange) {
-      exchange = renew(credential, dir, auth).catch(async (error: unknown): Promise<RefreshOutcome> => {
-        if ((error as { code?: string } | undefined)?.code !== "credential_in_use") return "oauth_refresh_failed";
-        // A different replica or a draining native writer may publish the replacement.
-        for (let attempt = 0; attempt < 40; attempt++) {
-          await sleep(250);
-          const latest = await readAuth(dir);
-          if (latest?.tokens.access_token !== auth.tokens.access_token && authorization(latest)) return latest;
+      exchange = (async (): Promise<RefreshOutcome> => {
+        for (let attempt = 0; ; attempt++) {
+          try {
+            // A native writer can release its reservation without rotating.
+            // Reacquire and recheck the stored generation before exchanging.
+            return await renew(credential, dir, auth);
+          } catch (error) {
+            if ((error as { code?: string } | null)?.code !== "credential_in_use") return "oauth_refresh_failed";
+            if (attempt >= 40) return "oauth_writer_busy";
+            await sleep(250);
+            const latest = await readAuth(dir);
+            if (latest?.tokens.access_token !== auth.tokens.access_token && authorization(latest)) return latest;
+          }
         }
-        return "oauth_writer_busy";
-      }).finally(() => pending.delete(credential.id));
+      })().finally(() => pending.delete(credential.id));
       pending.set(credential.id, exchange);
     }
     const active = authorization(auth);

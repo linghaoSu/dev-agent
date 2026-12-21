@@ -20,7 +20,7 @@ import type { CredentialDelivery } from "../credential-delivery.ts";
 import { credentialServerDir } from "../credential-dirs.ts";
 import { readNativeClaudeApiKey, readNativeCodexApiKey } from "../credential-storage.ts";
 import type { ReviewModelDenial } from "../runtime/substrate/review-model-binding.ts";
-import type { NativeCodexModelAuthorization } from "../agents/codex/native-oauth-gateway.ts";
+import type { NativeCodexModelAuthorization, OAuthDenial } from "../agents/codex/native-oauth-gateway.ts";
 import type { AppConfig } from "../config.ts";
 import type { ModelUpstream } from "../outbound-http.ts";
 import { observeReviewModelUsage, type ReviewModelUsage, type ReviewUsageMiss } from "../runtime/substrate/review-usage.ts";
@@ -436,7 +436,8 @@ async function registerOpenAIPassthrough(fastify: FastifyInstance, deps: Gateway
 export async function registerCodexApiKeyGateway(fastify: FastifyInstance, deps: {
   store: Pick<AgentCredentialStore, "getCredential">;
   config: Pick<AppConfig, "credentialsRoot">;
-  getNativeCodexOAuth?: (credential: AgentCredentialRecord, scope: { taskId: string; sessionId?: string }) =>
+  getNativeCodexOAuth?: (credential: AgentCredentialRecord, scope: { taskId: string; sessionId?: string },
+    denied: (reason: OAuthDenial) => void) =>
     Promise<NativeCodexModelAuthorization | undefined>;
   taskTokens: Pick<CredentialDelivery, "resolve">;
   modelUpstream: Pick<ModelUpstream, "fetch">;
@@ -467,7 +468,14 @@ export async function registerCodexApiKeyGateway(fastify: FastifyInstance, deps:
             if (row.method === "apikey") {
               bearer = await readNativeCodexApiKey(credentialServerDir(deps.config, row.storageDir ?? row.id));
             } else if (row.method === "oauth") {
-              nativeOAuth = await deps.getNativeCodexOAuth?.(row, bound);
+              let refusal: OAuthDenial | undefined;
+              nativeOAuth = await deps.getNativeCodexOAuth?.(row, bound, reason => { refusal = reason; });
+              if (!nativeOAuth && refusal) {
+                request.log.warn({ reason: refusal, taskId: bound.taskId }, "Native Codex OAuth authorization failed");
+                if (refusal === "oauth_writer_busy" || refusal === "oauth_refresh_timeout") {
+                  return reply.code(503).send({ error: "Gateway temporarily unavailable" });
+                }
+              }
               bearer = nativeOAuth?.bearer;
             }
           }

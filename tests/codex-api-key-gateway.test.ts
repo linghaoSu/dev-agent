@@ -80,6 +80,28 @@ describe("native Codex API-key gateway draft (N9a)", () => {
     expect((await post(bearer)).statusCode).toBe(401);
   });
 
+  it.each([
+    ["oauth_writer_busy", 503], ["oauth_refresh_timeout", 503], ["oauth_refresh_rejected", 401],
+  ] as const)("keeps %s private and returns %i for a bound request", async (reason, status) => {
+    const store = new InMemoryStore();
+    const credential = await store.createCredential({ method: "oauth", agent: "codex", label: "fixture",
+      ownerGitlabUserId: 1, ownerUsername: "alice" });
+    const tokens = createProxyTaskTokenService(store);
+    const { token } = await tokens.issue({ taskId: "fixture-task", credentialId: credential.id });
+    const app = Fastify();
+    close = () => app.close();
+    const upstream = vi.fn<typeof fetch>();
+    await registerCodexApiKeyGateway(app, { store, config: { credentialsRoot: "/unused" }, taskTokens: tokens,
+      modelUpstream: { fetch: upstream }, async getNativeCodexOAuth(_row, _scope, denied) { denied(reason); return undefined; } });
+    const post = (value: string) => app.inject({ method: "POST", url: `/proxy/openai/${credential.id}/v1/responses`,
+      headers: { authorization: `Bearer ${value}` }, payload: {} });
+    expect((await post("invalid")).statusCode).toBe(401);
+    const result = await post(token);
+    expect(result.statusCode).toBe(status);
+    expect(result.payload).not.toContain(reason);
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
   it("uses the fixed OpenAI Responses destination and server-side key behind a matching task token", async () => {
     const { post, token, fetcher, payload, delivery } = await fixture();
     const response = await post(token);

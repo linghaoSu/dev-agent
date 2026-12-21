@@ -129,6 +129,56 @@ integration("Native credential ownership in PostgreSQL", () => {
     await nextWorker!();
   });
 
+  it("refreshes after a probe releases unchanged material and retries only a pre-connection timeout", async () => {
+    const store = new PrismaTaskStore(first);
+    const credential = await store.createCredential({
+      agent: "codex", method: "oauth", label: "fixture", ownerGitlabUserId: 7, ownerUsername: "alice",
+    });
+    await writeCredentialMaterial(path.join(root, credential.id), "codex", "json", JSON.stringify({
+      auth_mode: "chatgpt", tokens: { access_token: "expired", refresh_token: "fixture-refresh" },
+    }));
+    const owner = await createDockerCredentialProbeOwner(second)({
+      credentialId: credential.id, taskId: "probe", attemptId: "first", engineId: "fixture-engine",
+    }, 60_000);
+    const timeout = new TypeError("fetch failed", { cause: { code: "UND_ERR_CONNECT_TIMEOUT" } });
+    const fetcher = vi.fn<typeof fetch>().mockRejectedValueOnce(timeout)
+      .mockResolvedValueOnce(Response.json({ access_token: "replacement", refresh_token: "rotated" }));
+    // Observe the actual rejection without replacing methods on Prisma's client proxy.
+    const transaction = vi.fn(first.$transaction.bind(first));
+    const db = new Proxy(first, {
+      get(target, key) { return key === "$transaction" ? transaction : Reflect.get(target, key); },
+    });
+    const authorize = createNativeCodexModelAuthorization({ config: { credentialsRoot: root }, store, db, fetcher });
+    const pending = authorize(credential);
+    try {
+      await vi.waitFor(() => expect(transaction).toHaveBeenCalled());
+      await expect(transaction.mock.results[0]!.value).rejects.toMatchObject({ code: "credential_in_use" });
+      expect(fetcher).not.toHaveBeenCalled();
+    } finally {
+      await owner.releaseUnbound();
+    }
+    await expect(pending).resolves.toEqual({ bearer: "replacement" });
+    await expect(authorize(credential)).resolves.toEqual({ bearer: "replacement" });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(await first.axCredentialReservation.count()).toBe(0);
+  });
+
+  it("does not replay an exchange when the response may have been lost", async () => {
+    const store = new PrismaTaskStore(first);
+    const credential = await store.createCredential({
+      agent: "codex", method: "oauth", label: "fixture", ownerGitlabUserId: 7, ownerUsername: "alice",
+    });
+    await writeCredentialMaterial(path.join(root, credential.id), "codex", "json", JSON.stringify({
+      auth_mode: "chatgpt", tokens: { access_token: "expired", refresh_token: "fixture-refresh" },
+    }));
+    const fetcher = vi.fn<typeof fetch>().mockRejectedValue(new TypeError("lost", { cause: { code: "UND_ERR_SOCKET" } }));
+    const authorize = createNativeCodexModelAuthorization({ config: { credentialsRoot: root }, store, db: first, fetcher });
+    const denied = vi.fn();
+    expect(await authorize.withDiagnostics(credential, denied)).toBeUndefined();
+    expect(denied.mock.calls).toEqual([["oauth_refresh_failed"]]);
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
+
   it("diagnoses a rejected renewal without exposing its response or changing Docker authorization", async () => {
     const store = new PrismaTaskStore(first);
     const credential = await store.createCredential({
