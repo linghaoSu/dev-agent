@@ -447,11 +447,11 @@ async function registerOpenAIPassthrough(fastify: FastifyInstance, deps: Gateway
 export async function registerCodexApiKeyGateway(fastify: FastifyInstance, deps: {
   store: Pick<AgentCredentialStore, "getCredential">;
   config: Pick<AppConfig, "credentialsRoot">;
-  observeQuota?: QuotaObserver;
   getNativeCodexOAuth?: (credential: AgentCredentialRecord, scope: { taskId: string; sessionId?: string }) =>
     Promise<NativeCodexModelAuthorization | undefined>;
   taskTokens: Pick<CredentialDelivery, "resolve">;
   modelUpstream: Pick<ModelUpstream, "fetch">;
+  observeQuota?: QuotaObserver;
 }): Promise<void> {
   const authenticated = new WeakMap<FastifyRequest, CodexResponsesAuthorization>();
   const fetcher: GatewayFetcher = (url, init) => deps.modelUpstream.fetch(url, { ...init, redirect: "error" });

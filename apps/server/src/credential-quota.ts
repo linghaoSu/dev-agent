@@ -73,13 +73,15 @@ export function exhausted(quota?: CredentialQuota, now = Date.now()): boolean {
 
 export type QuotaObserver = (id: string, headers: Headers, source: "codex" | "copilot" | "api") => void;
 export function quotaObserver(store: Pick<AgentCredentialStore, "getCredential" | "updateCredential">): QuotaObserver {
-  const recorded = new Map<string, number>();
+  const recorded = new Map<string, { at: number; depleted: boolean }>();
   return (id, headers, source) => {
     const quota = headerQuota(headers, source);
     if (!quota) return;
-    if (!exhausted(quota) && Date.now() - (recorded.get(id) ?? 0) < 30000) return;
+    const previous = recorded.get(id);
+    const depleted = exhausted(quota);
+    if (previous?.depleted === depleted && quota.observedAt - previous.at < 30000) return;
     if (recorded.size > 4096) recorded.clear();
-    recorded.set(id, Date.now());
+    recorded.set(id, { at: quota.observedAt, depleted });
     void store.getCredential(id).then(row => {
       if (row && (row.quota?.observedAt ?? 0) < quota.observedAt) return store.updateCredential(id, { quota }, row);
     }).catch(() => recorded.delete(id));
