@@ -8284,7 +8284,7 @@ a.actor-badge:hover .actor-name {
 }
 
 .credential-order { list-style:none; margin:0; padding:0; }
-.credential-order li { display:grid; grid-template-columns:64px minmax(130px,1fr) auto; gap:12px;
+.credential-order li { display:grid; grid-template-columns:64px minmax(120px,1fr) minmax(152px,1fr) auto; gap:12px;
   align-items:center; border-bottom:1px solid var(--border); padding:12px 0; color:var(--text-muted); font-size:12px; overflow-wrap:anywhere; }
 .credential-order strong { color:var(--text); font-size:14px; }
 .credential-order li > span { text-align:center; }
@@ -8292,7 +8292,11 @@ a.actor-badge:hover .actor-name {
 .credential-actions { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
 .credential-actions button { color:var(--accent); border:0; background:none; padding:4px 0; font:inherit; cursor:pointer; }
 .credential-actions button:disabled { opacity:.45; cursor:default; }
-@media(max-width:1040px) {
+.credential-quota { display:grid; gap:3px; color:var(--text-muted); font-size:12px; line-height:1.45; }
+.credential-quota meter { display:block; width:min(100%,150px); height:8px; accent-color:var(--ok-fg); }
+.credential-quota .empty { color:var(--danger-fg); }
+@media(max-width:1160px) {
+  .credential-order .credential-quota { grid-column:2; }
   .credential-order li { grid-template-columns:60px minmax(0,1fr); }
   .credential-actions { grid-column:1/-1; justify-content:flex-end; }
 }

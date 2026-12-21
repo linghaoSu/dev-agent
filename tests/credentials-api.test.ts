@@ -109,6 +109,18 @@ describe("GET /api/credentials", () => {
     expect([...rows].sort((a, b) => a.createdAt.localeCompare(b.createdAt))).toEqual(rows);
   });
 
+  it("shows quota snapshots only on the owner's personal list", async () => {
+    harness = await credentialsApp();
+    const row = await seed(harness.store);
+    const quota = { source: "codex" as const, observedAt: Date.now(), windows: [{ unit: "percent" as const, remaining: 57 }] };
+    await harness.store.updateCredential(row.id, { quota });
+    const response = await harness.app.inject({ method: "GET", url: "/api/credentials", headers: harness.headers });
+    expect(response.json().credentials).toContainEqual(expect.objectContaining({ id: row.id, quota }));
+    expect((await harness.store.listAllCredentialSummaries()).find(item => item.id === row.id)).not.toHaveProperty("quota");
+    await harness.store.updateCredential(row.id, { ownerGitlabUserId: 99, ownerUsername: "bob" });
+    expect((await harness.store.getCredential(row.id))?.quota).toBeUndefined();
+  });
+
   it("ignores stray query parameters such as the withdrawn ?all=1", async () => {
     harness = await credentialsApp();
     await seed(harness.store);

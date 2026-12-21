@@ -237,7 +237,7 @@ export function registerCredentialRoutes(fastify: FastifyInstance, deps: Credent
       const user = requireUser(request);
       const rows = await store.listCredentialsByOwner(user.id);
       const credentials = await Promise.all(rows.map(async (row) =>
-        toCredentialView(row, (await store.listCredentialBindingsByCredential(row.id)).length)));
+        ({ ...toCredentialView(row, (await store.listCredentialBindingsByCredential(row.id)).length), quota: row.quota })));
       return { credentials };
     }));
 

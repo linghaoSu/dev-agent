@@ -454,6 +454,7 @@ async function copilotWithCatalog(
 
 /** What a probe reports back: a verdict code plus an operator-only detail. */
 export interface ProbeResult {
+  quota?: import("@ci-agent/shared").CredentialQuota;
   ok: boolean;
   code: AuthVerificationCode;
   /**

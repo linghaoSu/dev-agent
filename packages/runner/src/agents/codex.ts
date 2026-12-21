@@ -160,6 +160,10 @@ const request = (method, params) => new Promise((resolve) => {
   if (type !== "chatgpt") return finish(0, "codex: 非 ChatGPT 登录（" + type + "），未做上游校验");
   const usage = await request("account/rateLimits/read");
   if (usage.error) return failed(usage.error, "account/rateLimits/read");
+  const limits = usage.result?.rateLimits;
+  const windows = [limits?.primary, limits?.secondary].filter(w => Number.isFinite(w?.usedPercent) && Number.isFinite(w?.windowDurationMins))
+    .map(w => [w.usedPercent, w.windowDurationMins, Number.isFinite(w.resetsAt) ? w.resetsAt : null]);
+  if (windows.length) process.stdout.write("CODEX_QUOTA " + JSON.stringify(windows) + "\\n");
   finish(0, "codex: ChatGPT 登录已被上游接受");
 })().catch((error) => finish(UNCONFIRMED, "codex: 探针异常：" + describe(error)));
 `;

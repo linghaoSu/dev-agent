@@ -22,6 +22,7 @@ export interface SystemFallbackCandidate {
   targetKind?: string;
   targetRef?: string;
   fallbackIds?: string[];
+  exhausted?: boolean;
   credentialId: string;
   runnerAgent?: AgentName;
   modelMapping?: Record<string, string>;
@@ -66,7 +67,7 @@ export function credentialCandidatesForAgent<T extends SystemFallbackCandidate>(
           row.credential.ownerGitlabUserId === primary.credential.ownerGitlabUserId && row.suspendedFor?.includes(agent)) order.push(row);
     }
     return order;
-  }).filter(row => row.credential.disabledReason === undefined &&
+  }).filter(row => (!row.exhausted || row.id === reselectId) && row.credential.disabledReason === undefined &&
     (!isCustomProviderMethod(row.credential.method) || Boolean(row.modelMapping?.model)));
 
 }

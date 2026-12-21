@@ -747,6 +747,7 @@ function adminCredentialError(status: number, fallback: string): string {
  * verificationCode or any key material.
  */
 export interface CredentialView {
+  quota?: import("@ci-agent/shared").CredentialQuota;
   id: string;
   agent?: AgentName;
   /** Copilot rows are created through the GitHub device flow. */

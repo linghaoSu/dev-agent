@@ -1,3 +1,4 @@
+import { CODEX_QUOTA_LINE } from "../credential-quota.ts";
 // Per-credential verification and interactive login (#82): the native / Copilot /
 // custom-provider probes, the verification body shared by the verify route and
 // the end of an interactive login, and the interactive login manager.
@@ -269,7 +270,7 @@ export function createCredentialVerification({
     // head is banner noise. Bounded, and returned to the manager ONLY — this
     // string is never persisted, because a deployment can point the runner at
     // an arbitrary executable whose output could echo the credential.
-    const detailTail = () => output.slice(-4).join(" ").replace(CODEX_LIVE_AUTH_REFRESHED_LINE, "")
+    const detailTail = () => output.slice(-4).join(" ").replace(CODEX_LIVE_AUTH_REFRESHED_LINE, "").replace(CODEX_QUOTA_LINE, "")
       .trim().slice(0, 400) || undefined;
     /**
      * On timeout the container is killed asynchronously by the runner's abort

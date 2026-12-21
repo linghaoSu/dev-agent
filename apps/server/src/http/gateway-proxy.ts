@@ -1,3 +1,4 @@
+import type { QuotaObserver } from "../credential-quota.ts";
 import type { FastifyBaseLogger, FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { ServerResponse } from "node:http";
 import dns from "node:dns";
@@ -111,7 +112,16 @@ type GatewayProvider = Awaited<ReturnType<typeof loadCustomProvider>> & { fetche
 type GatewayFetcher = (url: string, init: RequestInit) => Promise<Response>;
 type NativeClaudeGateway = { config: Pick<AppConfig, "credentialsRoot">; modelUpstream: Pick<ModelUpstream, "fetch"> };
 
+function observeHeaders(fetcher: GatewayFetcher, request: FastifyRequest, observe?: QuotaObserver, source: "codex" | "api" = "api"): GatewayFetcher {
+  return async (url, init) => {
+    const response = await fetcher(url, init);
+    observe?.((request.params as { credentialId: string }).credentialId, response.headers, source);
+    return response;
+  };
+}
+
 interface GatewayAuthDeps {
+  observeQuota?: QuotaObserver;
   store: Pick<AgentCredentialStore, "getCredential">;
   encryptionKey: Buffer | undefined;
   taskTokens?: Pick<CredentialDelivery, "resolve">;
@@ -176,6 +186,7 @@ export async function registerGatewayProxy(
     /** Without a resolver, gateway requests fail closed. */
     taskTokens?: Pick<CredentialDelivery, "resolve">;
     nativeClaude?: NativeClaudeGateway;
+    observeQuota?: QuotaObserver;
   },
 ): Promise<void> {
   const fetcher: GatewayFetcher = input.fetcher ?? safeFetch;
@@ -233,7 +244,7 @@ export async function registerGatewayProxy(
           ? `${claudeAnthropicBaseUrl(provider.secret.baseUrl)}/v1`
           : provider.secret.baseUrl;
         const path = countTokens ? "/messages/count_tokens" : "/messages";
-        return forwardPassthrough(reply, provider.fetcher ?? fetcher, `${baseUrl}${path}${query}`, headers, new Uint8Array(bytes),
+        return forwardPassthrough(reply, observeHeaders(provider.fetcher ?? fetcher, request, input.observeQuota), `${baseUrl}${path}${query}`, headers, new Uint8Array(bytes),
           upstreamErrorRedactor(provider.secret.apiKey, headerValue(request.headers["x-api-key"])), "anthropic");
       }
       if (provider.method !== "openai_chat_as_anthropic") {
@@ -262,7 +273,7 @@ export async function registerGatewayProxy(
 
       let upstream: Response;
       try {
-        upstream = await fetcher(`${provider.secret.baseUrl}/chat/completions`, {
+        upstream = await observeHeaders(fetcher, request, input.observeQuota)(`${provider.secret.baseUrl}/chat/completions`, {
           method: "POST",
           headers: {
             authorization: `Bearer ${provider.secret.apiKey}`,
@@ -425,7 +436,7 @@ async function registerOpenAIPassthrough(fastify: FastifyInstance, deps: Gateway
           const value = headerValue(request.headers[name]);
           if (value) headers[name] = value;
         }
-        return forwardPassthrough(reply, fetcher, `${provider.secret.baseUrl}${endpoint.upstreamPath}`, headers,
+        return forwardPassthrough(reply, observeHeaders(fetcher, request, deps.observeQuota), `${provider.secret.baseUrl}${endpoint.upstreamPath}`, headers,
           new Uint8Array((request.body as Buffer | undefined) ?? Buffer.alloc(0)), upstreamErrorRedactor(provider.secret.apiKey, entry.presented), "openai");
       });
     }
@@ -436,6 +447,7 @@ async function registerOpenAIPassthrough(fastify: FastifyInstance, deps: Gateway
 export async function registerCodexApiKeyGateway(fastify: FastifyInstance, deps: {
   store: Pick<AgentCredentialStore, "getCredential">;
   config: Pick<AppConfig, "credentialsRoot">;
+  observeQuota?: QuotaObserver;
   getNativeCodexOAuth?: (credential: AgentCredentialRecord, scope: { taskId: string; sessionId?: string }) =>
     Promise<NativeCodexModelAuthorization | undefined>;
   taskTokens: Pick<CredentialDelivery, "resolve">;
@@ -480,7 +492,8 @@ export async function registerCodexApiKeyGateway(fastify: FastifyInstance, deps:
     }, async (request, reply) => {
       const entry = authenticated.get(request);
       if (!entry) return reply.code(401).send({ error: "Invalid gateway credential" });
-      return forwardCodexResponses(request, reply, fetcher, entry, new Uint8Array((request.body as Buffer | undefined) ?? Buffer.alloc(0)));
+      return forwardCodexResponses(request, reply,
+        observeHeaders(fetcher, request, deps.observeQuota, entry.nativeOAuth ? "codex" : "api"), entry, new Uint8Array((request.body as Buffer | undefined) ?? Buffer.alloc(0)));
     });
   });
 }

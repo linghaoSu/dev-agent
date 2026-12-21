@@ -19,3 +19,16 @@ export * from "./project-profile.ts";
 export * from "./project-dependency.ts";
 export * from "./dependency-go-refs.ts";
 export * from "./substrate-review-index.ts";
+
+
+export interface CredentialQuota {
+  source: "codex" | "copilot" | "api";
+  observedAt: number;
+  windows: Array<{
+    unit: "percent" | "requests" | "tokens";
+    remaining: number;
+    limit?: number;
+    minutes?: number;
+    resetsAt?: number;
+  }>;
+}
