@@ -143,15 +143,18 @@ integration("Native credential ownership in PostgreSQL", () => {
     const timeout = new TypeError("fetch failed", { cause: { code: "UND_ERR_CONNECT_TIMEOUT" } });
     const fetcher = vi.fn<typeof fetch>().mockRejectedValueOnce(timeout)
       .mockResolvedValueOnce(Response.json({ access_token: "replacement", refresh_token: "rotated" }));
-    const authorize = createNativeCodexModelAuthorization({ config: { credentialsRoot: root }, store, db: first, fetcher });
-    const transaction = vi.spyOn(first, "$transaction");
+    // Observe the actual rejection without replacing methods on Prisma's client proxy.
+    const transaction = vi.fn(first.$transaction.bind(first));
+    const db = new Proxy(first, {
+      get(target, key) { return key === "$transaction" ? transaction : Reflect.get(target, key); },
+    });
+    const authorize = createNativeCodexModelAuthorization({ config: { credentialsRoot: root }, store, db, fetcher });
     const pending = authorize(credential);
     try {
       await vi.waitFor(() => expect(transaction).toHaveBeenCalled());
       await expect(transaction.mock.results[0]!.value).rejects.toMatchObject({ code: "credential_in_use" });
       expect(fetcher).not.toHaveBeenCalled();
     } finally {
-      transaction.mockRestore();
       await owner.releaseUnbound();
     }
     await expect(pending).resolves.toEqual({ bearer: "replacement" });
