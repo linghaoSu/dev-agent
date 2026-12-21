@@ -856,6 +856,7 @@ export interface CredentialSummary {
 }
 
 export interface CredentialBindingRecord {
+  fallbackIds?: string[];
   suspendedFor?: string[];
   id: string;
   credentialId: string;
@@ -1011,6 +1012,7 @@ function cloneCredential(credential: AgentCredentialRecord): AgentCredentialReco
 function cloneCredentialBinding(binding: CredentialBindingRecord): CredentialBindingRecord {
   return {
     ...binding,
+    ...(binding.fallbackIds ? { fallbackIds: [...binding.fallbackIds] } : {}),
     ...(binding.suspendedFor ? { suspendedFor: [...binding.suspendedFor] } : {}),
     ...(binding.modelMapping ? { modelMapping: { ...binding.modelMapping } } : {}),
   };
@@ -2415,6 +2417,7 @@ export interface AgentCredentialStore {
     boundAt: string,
     runner?: AgentName,
   ): Promise<CredentialBindingRecord | undefined>;
+  updateCredentialFallbacks(expected: CredentialBindingRecord, ids: string[]): Promise<boolean>;
   updateCredentialBindingModelMapping(
     id: string,
     modelMapping: Record<string, string>,
@@ -4174,6 +4177,15 @@ export class InMemoryStore implements TaskStore {
   }
 
   private suspendOtherBindings(selected: CredentialBindingRecord, runner: AgentName): void {
+    const previous = [...this.credentialBindings.values()]
+      .filter(b => b.targetKind === selected.targetKind && b.targetRef === selected.targetRef &&
+        b.runnerAgent === runner && !b.suspendedFor?.includes(runner))
+      .sort(compareCredentialBindings)[0];
+    if (previous && previous.id !== selected.id && selected.runnerAgent === runner &&
+        this.agentCredentials.get(previous.credentialId)?.ownerGitlabUserId === this.agentCredentials.get(selected.credentialId)?.ownerGitlabUserId) {
+      selected.fallbackIds = [previous.id, ...(previous.fallbackIds ?? []).filter(id => id !== selected.id)];
+      delete previous.fallbackIds;
+    }
     for (const binding of this.credentialBindings.values()) {
       if (binding.id === selected.id || binding.targetKind !== selected.targetKind ||
           binding.targetRef !== selected.targetRef || (binding.runnerAgent && binding.runnerAgent !== runner)) continue;
@@ -4200,6 +4212,13 @@ export class InMemoryStore implements TaskStore {
     }
     this.credentialBindings.set(id, next);
     return cloneCredentialBinding(next);
+  }
+
+  async updateCredentialFallbacks(expected: CredentialBindingRecord, ids: string[]): Promise<boolean> {
+    const row = this.credentialBindings.get(expected.id);
+    if (!row || !isDeepStrictEqual(row, expected)) return false;
+    row.fallbackIds = [...ids];
+    return true;
   }
 
   async updateCredentialBindingModelMapping(

@@ -633,6 +633,7 @@ model AgentCredential {
 }
 
 model CredentialBinding {
+  fallbackIds   String[]        @default([])
   suspendedFor  String[]        @default([])
   id            String          @id @default(cuid())
   credentialId  String

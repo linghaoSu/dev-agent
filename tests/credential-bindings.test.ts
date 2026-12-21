@@ -110,6 +110,39 @@ describe("credential binding API", () => {
     expect(invalid.json().code).toBe("invalid_request");
   });
 
+  it("rotates a private ordered chain and rejects a stale or foreign fallback", async () => {
+    const { app, store, headers } = await bindingApp({ projectAccess: () => 40 });
+    const url = "/api/projects/7/credential-bindings";
+    const bind = async (label: string, asFallback = false) => {
+      const credential = await seedCredential(store, { label });
+      const response = await app.inject({ method: "POST", url, headers, payload: { credentialId: credential.id, asFallback } });
+      expect(response.statusCode).toBe(201);
+      return response.json().id as string;
+    };
+    const a = await bind("A"), b = await bind("B", true), c = await bind("C", true);
+    const primary = async () => (await app.inject({ method: "GET", url, headers })).json().bindings
+      .find((row: { primary?: boolean }) => row.primary);
+    const put = async (revision: string, ids: string[]) => (await app.inject({
+      method: "PUT", headers, url: url + "/" + a + "/fallbacks", payload: { revision, ids },
+    })).statusCode;
+    const { revision } = await primary();
+    expect(await put(revision, [a])).toBe(400);
+    expect(await put(revision, [b, b])).toBe(400);
+    const other = await seedCredential(store, { ownerGitlabUserId: 99, ownerUsername: "bob", label: "D" });
+    const foreign = await store.createCredentialBinding({ credentialId: other.id, targetKind: "project", targetRef: "7",
+      boundByUserId: 99, runnerAgent: "codex", suspendedFor: ["codex"] });
+    expect(await put(revision, [foreign.id])).toBe(400);
+    expect(await put(revision, [b, c])).toBe(200);
+    expect(await put(revision, [c])).toBe(409);
+    expect(await put((await primary()).revision, [c, b])).toBe(200);
+    expect((await app.inject({ method: "PUT", headers, url: url + "/" + b + "/priority" })).statusCode).toBe(200);
+    expect(await primary()).toMatchObject({ id: b, fallbackIds: [a, c] });
+    const current = await store.getCredentialBinding(b);
+    await store.updateCredential(current!.credentialId, { disabledReason: "manual" });
+    const list = await app.inject({ method: "GET", url, headers });
+    expect(list.json().bindings.find((row: { effective: boolean }) => row.effective)?.id).toBe(a);
+  });
+
   it("hides displaced credentials and never revives them on unbind until the owner reselects", async () => {
     const store = new InMemoryStore();
     const alice = await seedCredential(store);

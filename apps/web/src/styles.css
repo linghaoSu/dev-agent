@@ -8291,6 +8291,19 @@ a.actor-badge:hover .actor-name {
   outline-offset: 1px;
 }
 
+.credential-order { list-style:none; margin:0; padding:0; }
+.credential-order li { display:grid; grid-template-columns:64px minmax(130px,1fr) auto; gap:12px;
+  align-items:center; border-bottom:1px solid var(--border); padding:12px 0; color:var(--text-muted); font-size:12px; overflow-wrap:anywhere; }
+.credential-order strong { color:var(--text); font-size:14px; }
+.credential-order li > span { text-align:center; }
+.credential-main { background:var(--accent-soft); color:var(--accent); border-radius:5px; padding:3px; }
+.credential-actions { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+.credential-actions button { color:var(--accent); border:0; background:none; padding:4px 0; font:inherit; cursor:pointer; }
+.credential-actions button:disabled { opacity:.45; cursor:default; }
+@media(max-width:1040px) {
+  .credential-order li { grid-template-columns:60px minmax(0,1fr); }
+  .credential-actions { grid-column:1/-1; justify-content:flex-end; }
+}
 .runner-route-meta, .runner-route-pool > div > span {
   display: flex; gap: 8px; align-items: center; flex-wrap: wrap; color: var(--text-muted); font-size: 12px;
 }
