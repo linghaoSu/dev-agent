@@ -347,6 +347,7 @@ describe("credential bindings section", () => {
       currentUserId: 42,
       initialBindings: [
         binding({ runnerAgent: "codex" }),
+        binding({ id: "hidden", label: "Bob private", ownerGitlabUserId: 7, runnerAgent: "codex" }),
         binding({ id: "b2", credentialId: "c2", label: "Bob claude", ownerUsername: "bob", ownerGitlabUserId: 7, agent: "claude", runnerAgent: "claude", boundByUserId: 7, verifiedOk: false }),
       ],
       initialCredentials: [credential()],
@@ -354,6 +355,8 @@ describe("credential bindings section", () => {
 
     expect(html).toContain("Alice codex");
     expect(html).toContain("Bob claude");
+    expect(html).not.toContain("Bob private");
+    expect(html).toMatch(/<option[^>]*disabled[^>]*value="binding:b2"/);
     expect(html).toContain('data-testid="runner-route-codex"');
     expect(html).toContain('data-testid="runner-route-claude"');
     expect(html).toContain('data-testid="runner-route-opencode"');

@@ -80,8 +80,14 @@ function sharedRoute(row: CredentialBinding) {
   return !row.runnerAgent && row.method === "copilot";
 }
 
-function deploymentRows(rows: CredentialBinding[], runner: RunnerAgent) {
-  return rows.filter(row => row.targetKind === "system" && row.targetRef === undefined && bindingMatchesRunner(row, runner));
+function visibleRows(rows: CredentialBinding[], runner: RunnerAgent, userId?: number) {
+  const current = selectedRunnerBinding(rows, runner);
+  return rows.filter(row => bindingMatchesRunner(row, runner) &&
+    (row.ownerGitlabUserId === userId || row.id === current?.id));
+}
+
+function deploymentRows(rows: CredentialBinding[], runner: RunnerAgent, userId?: number) {
+  return visibleRows(rows, runner, userId).filter(row => row.targetKind === "system" && row.targetRef === undefined);
 }
 
 /** Fixed runner routes shared by project, group and system scopes. */
@@ -211,7 +217,7 @@ export function CredentialBindingsSection({
     let failure = "";
     try {
       const fresh = await fetchCredentialBindings(target);
-      const latest = deploymentRows(fresh.bindings, runner);
+      const latest = deploymentRows(fresh.bindings, runner, currentUserId);
       if (!fresh.canUnbindOthers || latest.length !== rows.length || rows.some(row =>
         !row.revision || sharedRoute(row) || !latest.some(item => item.id === row.id && item.revision === row.revision &&
           item.label === row.label && item.ownerGitlabUserId === row.ownerGitlabUserId && !sharedRoute(item)))) {
@@ -233,7 +239,7 @@ export function CredentialBindingsSection({
       setBindings(fresh.bindings);
       setCanUnbindOthers(fresh.canUnbindOthers);
       setBindingsError(null);
-      const remaining = deploymentRows(fresh.bindings, runner);
+      const remaining = deploymentRows(fresh.bindings, runner, currentUserId);
       if (failure || remaining.length) {
         setClearError([failure || "绑定已变化", `已确认解绑 ${removed}/${rows.length} 份`,
           remaining.length ? "当前仍绑定：" + remaining.map(item => item.label).join("、") : "当前已无绑定"].join("。"));
@@ -257,7 +263,7 @@ export function CredentialBindingsSection({
     setClearError(null);
     if (!value) {
       if (target.kind !== "system" || !canUnbindOthers || busy || bindingsLoading || bindingsError) return;
-      const rows = deploymentRows(bindings, runner);
+      const rows = deploymentRows(bindings, runner, currentUserId);
       if (!rows.length) return;
       setSuccess(null);
       setError(null);
@@ -277,11 +283,12 @@ export function CredentialBindingsSection({
       if (value.startsWith("binding:")) {
         const binding = bindings.find((item) => item.id === value.slice("binding:".length));
         if (!binding) throw new Error("绑定已变化，请刷新后重试");
+        if (binding.ownerGitlabUserId !== currentUserId) throw new Error("只能切换到自己的凭证");
         if (bindingNeedsModelMapping(binding)) {
           setMapping({ binding, prioritizeAfterSave: true });
           return;
         }
-        await prioritizeCredentialBinding(target, binding.id);
+        await prioritizeCredentialBinding(target, binding.id, runner);
         setSuccess(`${labelForAgent(runner)} 已切换为「${binding.label}」`);
         onChanged?.();
       } else {
@@ -289,7 +296,7 @@ export function CredentialBindingsSection({
         if (!credential) throw new Error("凭证已变化，请刷新后重试");
         const created = await createCredentialBinding(target, credential.id, runner);
         if (bindingNeedsModelMapping(created)) {
-          setMapping({ binding: created, prioritizeAfterSave: false });
+          setMapping({ binding: created, prioritizeAfterSave: true });
           setSuccess(`请先为 ${labelForAgent(runner)} 完成模型映射`);
         } else {
           setSuccess(`${labelForAgent(runner)} 已使用「${credential.label}」`);
@@ -341,8 +348,8 @@ export function CredentialBindingsSection({
   const project = target.kind === "project";
   const scope = project ? "本项目" : system ? "部署级" : "本群组";
   const route = (runner: RunnerAgent) => {
-    const runnerBindings = bindings.filter(binding => bindingMatchesRunner(binding, runner));
     const current = selectedRunnerBinding(bindings, runner);
+    const runnerBindings = visibleRows(bindings, runner, currentUserId);
     const inactive = runnerBindings.length > 0 && !current;
     const boundIds = new Set(runnerBindings.map(binding => binding.credentialId));
     const candidates = credentials.filter(credential => credential.disabledReason === undefined &&
@@ -372,7 +379,7 @@ export function CredentialBindingsSection({
               <option value="" disabled={!system || !canUnbindOthers}>{system ? "不设置" : "未选择凭证"}</option>
               {runnerBindings.map((binding) => (
                 <option
-                  disabled={binding.disabledReason !== undefined}
+                  disabled={binding.ownerGitlabUserId !== currentUserId || binding.disabledReason !== undefined}
                   key={binding.id}
                   value={`binding:${binding.id}`}
                 >
@@ -411,7 +418,7 @@ export function CredentialBindingsSection({
         ) : (
           <div className="runner-route-meta"><span className="route-status off">{runnerBindings.length ? "暂无可用凭证" : "未配置"}</span></div>
         )}
-        {current?.modelSlots ? (
+        {current?.modelSlots && current.ownerGitlabUserId === currentUserId ? (
           <div className="runner-route-mapping">
             <span className="runner-route-mapping-label">模型映射</span>
             <span className="runner-route-mapping-value mono">
@@ -438,7 +445,7 @@ export function CredentialBindingsSection({
                 <span key={binding.id}>
                   <span>{optionText(binding, currentUserId)}{binding.disabledReason ? " · 已失效" :
                     bindingNeedsModelMapping(binding) ? " · 需模型映射" : ""}</span>
-                  {binding.modelSlots ? (
+                  {binding.modelSlots && binding.ownerGitlabUserId === currentUserId ? (
                     <button
                       className="runner-route-map-edit"
                       disabled={busy}
@@ -540,6 +547,7 @@ export function CredentialBindingsSection({
   );
   return <div ref={section} className="runner-routes" data-testid="credential-bindings" role="group"
     aria-label={heading + " · " + targetLabel}>
+    <p className="binding-hint">只能选择自己的凭证。换下的凭证仅本人可见，需本人重新选择才会启用。</p>
     {hint && <p className="binding-hint">{hint}</p>}
     {project && !defaultAgent && <p className="binding-hint">默认 Agent 未确认</p>}
     {bindingsError ? (
@@ -567,7 +575,7 @@ export function ProjectCredentialRows({ projectId, ...props }: {
   return <section className="group-settings" aria-label="项目凭证">
     <section>
       <h3>凭证</h3>
-      <p>项目 #{projectId} · 选择凭证后立即保存。默认只能解绑自己的绑定，Maintainer 及以上也能解绑其他人的绑定。</p>
+      <p>项目 #{projectId} · 选择凭证后立即保存。默认只能解绑自己的绑定，Maintainer 及以上也能解绑他人当前生效的凭证。</p>
       <CredentialBindingsSection target={{ kind: "project", ref: projectId }} targetLabel={"#" + projectId}
         heading="凭证" {...props} />
     </section>
@@ -757,7 +765,7 @@ function UnbindConfirmDialog({
             <p>后续任务不再使用该 Runner 的部署级兜底。不会删除凭证，也不更改其他 Runner、项目或群组的绑定。解绑会停止使用这些凭证的保留容器并取消相关运行中任务，包括其他范围共用这些凭证的任务。</p>
           </> : <>
             {binding && sharedRoute(binding) && <p>这是 Codex 和 Claude Code 共用的绑定，解绑会同时影响两个 Runner。</p>}
-            <p>会立即停止使用该凭证的保留容器并取消相关运行中任务；后续新任务改用下一份可用凭证。</p>
+            <p>会立即停止使用该凭证的保留容器并取消相关运行中任务；换下的凭证不会自动恢复。</p>
           </>}
         </div>
         <footer className="skill-dialog-foot auth-confirm-foot">

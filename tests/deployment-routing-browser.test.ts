@@ -60,7 +60,7 @@ async function open(runner="opencode") {
 }
 async function mount() {
   const previous = summary();
-  root.render(<CredentialBindingsSection key={++revision} target={{kind:"system"}} heading="部署级路由" targetLabel="system" />);
+  root.render(<CredentialBindingsSection currentUserId={1} key={++revision} target={{kind:"system"}} heading="部署级路由" targetLabel="system" />);
   await wait(() => summary() && summary() !== previous, "load");
   check(summary().closest('.runner-routes[role="group"][aria-label="部署级路由 · system"]'), "deployment route scope");
   check(!select() && summary("codex") && summary("claude"), "not three independent rows");

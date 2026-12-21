@@ -142,6 +142,7 @@ export function registerAuthSourceRoutes(fastify: FastifyInstance, {
   const selectSystemAuthSource = async (
     agent: "codex" | "claude",
     source: "default" | "copilot",
+    userId: number | undefined,
   ): Promise<void> => {
     const resolved = await resolveSystemCredentialRoute(
       agent,
@@ -156,11 +157,17 @@ export function registerAuthSourceRoutes(fastify: FastifyInstance, {
           : `请先在「Runner 凭证路由」绑定 ${label} 原生凭证`,
       );
     }
-    const latestBinding = (await store.listCredentialBindingsByTarget("system"))[0];
+    const bindings = await store.listCredentialBindingsByTarget("system");
+    const selected = bindings.find((binding) => binding.id === resolved.bindingId);
+    if (!selected || selected.credential.ownerGitlabUserId !== userId) {
+      throw new ProviderAuthError(403, "只能切换到自己的凭证");
+    }
+    const latestBinding = bindings[0];
     const latest = latestBinding ? Date.parse(latestBinding.boundAt) : Date.now();
     const prioritized = await store.prioritizeCredentialBinding(
       resolved.bindingId,
       new Date(Math.max(Date.now(), latest + 1)).toISOString(),
+      agent,
     );
     if (!prioritized) throw new ProviderAuthError(409, "凭证绑定已变更，请刷新后重试");
   };
@@ -205,7 +212,7 @@ export function registerAuthSourceRoutes(fastify: FastifyInstance, {
       return reply.code(400).send({ error: `${agent} cannot be routed through a provider; it always uses its own credentials` });
     }
     try {
-      await selectSystemAuthSource(agent, source);
+      await selectSystemAuthSource(agent, source, oauthUserFromRequest(request)?.id);
       // The stored verdict predates the effective route change.
       await writeVerification(config.providerAuthDir, agent, undefined);
       await providerAudit(request, `provider:${agent}:${source}`);
@@ -234,6 +241,10 @@ export function registerAuthSourceRoutes(fastify: FastifyInstance, {
       const binding = route && await store.getCredentialBinding(route.bindingId);
       if (route?.method !== "copilot" || !binding || binding.runnerAgent !== agent) {
         throw new ProviderAuthError(409, "请先在「Runner 凭证路由」为此 Runner 绑定 GitHub Copilot 凭证");
+      }
+      const credential = await store.getCredential(binding.credentialId);
+      if (!credential || credential.ownerGitlabUserId !== oauthUserFromRequest(request)?.id) {
+        throw new ProviderAuthError(403, "只能管理自己的凭证模型");
       }
       const stored = applyCopilotModelPatch(agent, binding.modelMapping ?? {}, models as Record<string, unknown> | null);
       const updated = await store.updateCredentialBindingModelMapping(binding.id, stored, { modelMapping: binding.modelMapping });

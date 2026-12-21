@@ -501,14 +501,20 @@ describe("auth source HTTP routes", () => {
   });
 
   it("configures the copilot model mapping, and reports the effective list", async () => {
-    vi.stubGlobal("fetch", githubFetcher());
+    let actor = 7;
+    vi.stubGlobal("fetch", githubFetcher({
+      "/oauth/token": () => Response.json({ access_token: "at", refresh_token: "rt", expires_in: 7200, scope: "api write_repository" }),
+      "/api/v4/user": () => Response.json({ id: actor, username: actor === 7 ? "alice" : "bob", name: "Manager" }),
+    }));
     const scopedCatalog = vi.spyOn(CopilotAuthManager.prototype, "listModelsForCredential").mockResolvedValue({
       models: [{ id: "gpt-5.1", name: "GPT-5.1", vendor: "OpenAI" }], fetchedAt: "2026-12-06T00:00:00Z",
     });
     const legacyCatalog = vi.spyOn(CopilotAuthManager.prototype, "listModels");
-    const harness = await createHarness();
+    const harness = await createHarness(undefined, { oauth: true, managers: ["alice", "bob"] });
     try {
+      const cookie = await signIn(harness.app);
       await harness.app.inject({
+        headers: { cookie, origin: "http://localhost:8787" },
         method: "POST",
         url: "/api/providers/copilot/device-flow/poll",
         payload: { deviceCode: "dev-1" },
@@ -519,7 +525,7 @@ describe("auth source HTTP routes", () => {
       const set = await harness.app.inject({
         method: "PUT",
         url: "/api/auth-sources/codex/copilot-models",
-        headers: { origin: "http://localhost:8787" },
+        headers: { cookie, origin: "http://localhost:8787" },
         payload: { models: { model: "gpt-5.1" } },
       });
       expect(set.statusCode).toBe(200);
@@ -546,19 +552,19 @@ describe("auth source HTTP routes", () => {
       expect((await harness.app.inject({
         method: "PUT",
         url: "/api/auth-sources/codex/copilot-models",
-        headers: { origin: "http://localhost:8787" },
+        headers: { cookie, origin: "http://localhost:8787" },
         payload: { models: { ANTHROPIC_MODEL: "claude-sonnet-4.5" } },
       })).statusCode).toBe(400);
       expect((await harness.app.inject({
         method: "PUT",
         url: "/api/auth-sources/opencode/copilot-models",
-        headers: { origin: "http://localhost:8787" },
+        headers: { cookie, origin: "http://localhost:8787" },
         payload: { models: null },
       })).statusCode).toBe(404);
       expect((await harness.app.inject({
         method: "PUT",
         url: "/api/auth-sources/codex/copilot-models",
-        headers: { origin: "http://localhost:8787" },
+        headers: { cookie, origin: "http://localhost:8787" },
         payload: { models: "gpt-5.1" },
       })).statusCode).toBe(400);
 
@@ -566,11 +572,20 @@ describe("auth source HTTP routes", () => {
       const reset = await harness.app.inject({
         method: "PUT",
         url: "/api/auth-sources/codex/copilot-models",
-        headers: { origin: "http://localhost:8787" },
+        headers: { cookie, origin: "http://localhost:8787" },
         payload: { models: null },
       });
       expect(reset.json<{ agents: Array<{ agent: string; models?: string[] }> }>().agents
         .find((entry) => entry.agent === "codex")?.models).toEqual(["gpt-5"]);
+      actor = 8;
+      const other = await signIn(harness.app);
+      const denied = await harness.app.inject({
+        method: "PUT", url: "/api/auth-sources/codex/copilot-models",
+        headers: { cookie: other, origin: "http://localhost:8787" },
+        payload: { models: { model: "gpt-5.1" } },
+      });
+      expect(denied.statusCode).toBe(403);
+      expect(denied.json().error).toContain("只能管理自己的凭证模型");
     } finally {
       await harness.close();
     }

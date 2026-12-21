@@ -799,6 +799,7 @@ interface PrismaFindingOutcomeDelegate {
 }
 
 export interface PrismaTaskStoreTransactionClient {
+  credentialBinding?: PrismaCredentialBindingDelegate;
   auditEvent: Pick<PrismaAuditEventDelegate, "create">;
   $queryRaw: PrismaTaskStoreClient["$queryRaw"];
   agentSession: Pick<PrismaAgentSessionDelegate, "upsert" | "findUnique" | "updateMany" | "deleteMany">;
@@ -2531,14 +2532,36 @@ export class PrismaTaskStore implements TaskStore {
     }
   }
 
-  async createCredentialBinding(input: CreateCredentialBindingInput): Promise<CredentialBindingRecord> {
+  // Serialize selections even for an empty scope. The old and new selections
+  // change together, so deleting the winner never revives a displaced binding.
+  private async selectBinding(
+    target: CredentialBindingTarget,
+    runner: AgentName,
+    write: (delegate: PrismaCredentialBindingDelegate) => Promise<PrismaCredentialBindingRow>,
+  ): Promise<PrismaCredentialBindingRow> {
+    return this.prisma.$transaction(async (tx) => {
+      const key = JSON.stringify([target.targetKind, target.targetRef ?? null]);
+      await tx.$queryRaw(Prisma.sql`SELECT 1 FROM pg_advisory_xact_lock(hashtextextended(${key}, 0))`);
+      const selected = await write(tx.credentialBinding!);
+      await tx.$queryRaw(Prisma.sql`
+        UPDATE "CredentialBinding" SET "suspendedFor" = array_append("suspendedFor", ${runner}::text)
+        WHERE "targetKind" = ${target.targetKind} AND "targetRef" IS NOT DISTINCT FROM ${target.targetRef ?? null}::text
+          AND ("runnerAgent" = ${runner} OR "runnerAgent" IS NULL)
+          AND id <> ${selected.id} AND NOT (${runner} = ANY("suspendedFor"))
+        RETURNING id`);
+      return selected;
+    });
+  }
+
+  async createCredentialBinding(input: CreateCredentialBindingInput, select?: boolean): Promise<CredentialBindingRecord> {
     const targetRef = normalizeCredentialTargetRef(input.targetKind, input.targetRef);
     try {
-      const row = await this.prisma.credentialBinding.create({
+      const create = (delegate: PrismaCredentialBindingDelegate) => delegate.create({
         data: {
           ...(input.id !== undefined ? { id: input.id } : {}),
           credentialId: input.credentialId,
           runnerAgent: input.runnerAgent ?? null,
+          suspendedFor: input.suspendedFor ?? [],
           modelMapping: input.modelMapping ? toJson(input.modelMapping) : Prisma.DbNull,
           targetKind: input.targetKind,
           targetRef: targetRef ?? null,
@@ -2549,6 +2572,9 @@ export class PrismaTaskStore implements TaskStore {
             : {}),
         },
       });
+      const row = select && input.runnerAgent
+        ? await this.selectBinding({ targetKind: input.targetKind, targetRef }, input.runnerAgent, create)
+        : await create(this.prisma.credentialBinding);
       return credentialBindingFromRow(row);
     } catch (error) {
       if (isUniqueConstraintViolation(error)) {
@@ -2569,14 +2595,27 @@ export class PrismaTaskStore implements TaskStore {
   async prioritizeCredentialBinding(
     id: string,
     boundAt: string,
+    runner?: AgentName,
   ): Promise<CredentialBindingRecord | undefined> {
+    const current = await this.getCredentialBinding(id);
+    if (!current) return undefined;
     try {
-      const row = await this.prisma.credentialBinding.update({
+      const update = (delegate: PrismaCredentialBindingDelegate) => delegate.update({
         where: { id },
         data: {
           boundAt: new Date(normalizeCredentialTimestamp(boundAt, "boundAt")),
         },
       });
+      const row = runner
+        ? await this.selectBinding(current, runner, async (delegate) => {
+          const binding = await delegate.findUnique({ where: { id } });
+          if (!binding) return update(delegate);
+          return delegate.update({ where: { id }, data: {
+            boundAt: new Date(normalizeCredentialTimestamp(boundAt, "boundAt")),
+            suspendedFor: binding.suspendedFor.filter((agent) => agent !== runner),
+          } });
+        })
+        : await update(this.prisma.credentialBinding);
       return credentialBindingFromRow(row);
     } catch (error) {
       if (isRecordNotFound(error)) return undefined;
@@ -2613,7 +2652,7 @@ export class PrismaTaskStore implements TaskStore {
         ...(expected ? {
           targetKind: expected.targetKind, targetRef: expected.targetRef ?? null,
           credentialId: expected.credentialId, runnerAgent: expected.runnerAgent ?? null,
-          boundAt: new Date(expected.boundAt),
+          boundAt: new Date(expected.boundAt), suspendedFor: { equals: expected.suspendedFor ?? [] },
           ...(expected.modelMapping ? { modelMapping: { equals: toJson(expected.modelMapping) } }
             : { OR: [{ modelMapping: { equals: Prisma.AnyNull } }, { modelMapping: { equals: {} } }] }),
         } : {}),
@@ -7437,6 +7476,7 @@ function credentialBindingFromRow(row: PrismaCredentialBindingRow): CredentialBi
   return {
     id: row.id,
     credentialId: row.credentialId,
+    ...(row.suspendedFor?.length ? { suspendedFor: row.suspendedFor } : {}),
     ...(isAgentName(row.runnerAgent) ? { runnerAgent: row.runnerAgent } : {}),
     ...(modelMapping ? { modelMapping } : {}),
     targetKind: row.targetKind as CredentialTargetKind,

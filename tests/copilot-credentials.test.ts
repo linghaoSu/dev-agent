@@ -378,7 +378,7 @@ describe("CopilotAuthManager — no-argument getBearer fallback order", () => {
     expect(exchangeCalls(fetcher)).toEqual([]);
   });
 
-  it("remembers the chosen row for a short while and re-queries after forgetCredential", async () => {
+  it("rechecks the system binding on each fallback so a replaced credential cannot be reused", async () => {
     const store = new InMemoryStore();
     const row = await bindSystemCopilot(store, { encryptedMaterial: Buffer.from(encrypt("gh-new", KEY), "utf8") });
     const listed = vi.spyOn(store, "listCredentialBindingsByTarget");
@@ -386,11 +386,11 @@ describe("CopilotAuthManager — no-argument getBearer fallback order", () => {
 
     await auth.getBearer();
     await auth.getBearer({ forceRefresh: true });
-    expect(listed).toHaveBeenCalledTimes(1);
+    expect(listed).toHaveBeenCalledTimes(2);
 
     auth.forgetCredential(row.id);
     await auth.getBearer();
-    expect(listed).toHaveBeenCalledTimes(2);
+    expect(listed).toHaveBeenCalledTimes(3);
   });
 });
 

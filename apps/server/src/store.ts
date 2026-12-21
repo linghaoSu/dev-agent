@@ -856,6 +856,7 @@ export interface CredentialSummary {
 }
 
 export interface CredentialBindingRecord {
+  suspendedFor?: string[];
   id: string;
   credentialId: string;
   /** Runner slot selected by this binding. Absent only on pre-migration rows. */
@@ -1010,6 +1011,7 @@ function cloneCredential(credential: AgentCredentialRecord): AgentCredentialReco
 function cloneCredentialBinding(binding: CredentialBindingRecord): CredentialBindingRecord {
   return {
     ...binding,
+    ...(binding.suspendedFor ? { suspendedFor: [...binding.suspendedFor] } : {}),
     ...(binding.modelMapping ? { modelMapping: { ...binding.modelMapping } } : {}),
   };
 }
@@ -2406,11 +2408,12 @@ export interface AgentCredentialStore {
   updateCredential(id: string, patch: UpdateCredentialPatch, expected?: CredentialUpdateGuard): Promise<AgentCredentialRecord | undefined>;
   deleteCredential(id: string): Promise<boolean>;
 
-  createCredentialBinding(input: CreateCredentialBindingInput): Promise<CredentialBindingRecord>;
+  createCredentialBinding(input: CreateCredentialBindingInput, select?: boolean): Promise<CredentialBindingRecord>;
   getCredentialBinding(id: string): Promise<CredentialBindingRecord | undefined>;
   prioritizeCredentialBinding(
     id: string,
     boundAt: string,
+    runner?: AgentName,
   ): Promise<CredentialBindingRecord | undefined>;
   updateCredentialBindingModelMapping(
     id: string,
@@ -4131,7 +4134,7 @@ export class InMemoryStore implements TaskStore {
     return true;
   }
 
-  async createCredentialBinding(input: CreateCredentialBindingInput): Promise<CredentialBindingRecord> {
+  async createCredentialBinding(input: CreateCredentialBindingInput, select?: boolean): Promise<CredentialBindingRecord> {
     const targetRef = normalizeCredentialTargetRef(input.targetKind, input.targetRef);
     if (!this.agentCredentials.has(input.credentialId)) {
       throw new CredentialInputError(`credential ${input.credentialId} does not exist`);
@@ -4159,6 +4162,8 @@ export class InMemoryStore implements TaskStore {
         ? normalizeCredentialTimestamp(input.boundAt, "boundAt")
         : new Date().toISOString(),
     };
+    if (input.suspendedFor) record.suspendedFor = [...input.suspendedFor];
+    if (select && record.runnerAgent) this.suspendOtherBindings(record, record.runnerAgent);
     this.credentialBindings.set(record.id, record);
     return cloneCredentialBinding(record);
   }
@@ -4168,9 +4173,20 @@ export class InMemoryStore implements TaskStore {
     return record ? cloneCredentialBinding(record) : undefined;
   }
 
+  private suspendOtherBindings(selected: CredentialBindingRecord, runner: AgentName): void {
+    for (const binding of this.credentialBindings.values()) {
+      if (binding.id === selected.id || binding.targetKind !== selected.targetKind ||
+          binding.targetRef !== selected.targetRef || (binding.runnerAgent && binding.runnerAgent !== runner)) continue;
+      if (!binding.suspendedFor?.includes(runner)) {
+        binding.suspendedFor = [...(binding.suspendedFor ?? []), runner];
+      }
+    }
+  }
+
   async prioritizeCredentialBinding(
     id: string,
     boundAt: string,
+    runner?: AgentName,
   ): Promise<CredentialBindingRecord | undefined> {
     const current = this.credentialBindings.get(id);
     if (!current) return undefined;
@@ -4178,6 +4194,10 @@ export class InMemoryStore implements TaskStore {
       ...current,
       boundAt: normalizeCredentialTimestamp(boundAt, "boundAt"),
     };
+    if (runner) {
+      this.suspendOtherBindings(next, runner);
+      next.suspendedFor = (current.suspendedFor ?? []).filter((agent) => agent !== runner);
+    }
     this.credentialBindings.set(id, next);
     return cloneCredentialBinding(next);
   }

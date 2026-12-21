@@ -1,3 +1,4 @@
+import { PrismaTaskStore, type PrismaTaskStoreClient } from "../apps/server/src/prisma-store.ts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
@@ -52,6 +53,25 @@ describePrisma("credential scope schema on Postgres", () => {
 
   afterAll(async () => {
     await prisma?.$disconnect();
+  });
+
+  it("keeps exactly one concurrent selection and never falls back after its deletion", async () => {
+    const store = new PrismaTaskStore(prisma as unknown as PrismaTaskStoreClient);
+    const credentials = await Promise.all(["alice", "bob"].map((ownerUsername, index) =>
+      prisma.agentCredential.create({ data: {
+        agent: "codex", method: "apikey", label: ownerUsername, ownerGitlabUserId: index + 1, ownerUsername,
+      } })));
+    await Promise.all(credentials.map(({ id }, index) => store.createCredentialBinding({
+      credentialId: id, targetKind: "system", runnerAgent: "codex", boundByUserId: index + 1,
+    }, true)));
+    const bindings = await store.listCredentialBindingsByTarget("system");
+    const active = bindings.filter((binding) => !binding.suspendedFor?.includes("codex"));
+    expect(active).toHaveLength(1);
+    const replaced = bindings.find((binding) => binding.id !== active[0]!.id)!;
+    await store.deleteCredentialBinding(active[0]!.id);
+    expect((await store.getCredentialBinding(replaced.id))?.suspendedFor).toEqual(["codex"]);
+    await store.prioritizeCredentialBinding(replaced.id, new Date().toISOString(), "codex");
+    expect((await store.getCredentialBinding(replaced.id))?.suspendedFor).toBeUndefined();
   });
 
   it("cascades binding rows when the credential is deleted", async () => {

@@ -160,9 +160,6 @@ export interface CopilotAuthManagerOptions {
   encryptionKey?: Buffer;
 }
 
-/** How long a `getBearer()` fallback remembers which system-bound row it picked. */
-const SYSTEM_PICK_TTL_MS = 30_000;
-
 /** A pending device-flow row (no ciphertext yet) is never usable; same text everywhere. */
 const CREDENTIAL_PENDING_MESSAGE = "该凭证尚未完成 GitHub 授权";
 const ENCRYPTION_KEY_MISSING_MESSAGE = "本部署未配置凭证加密密钥，无法使用该凭证";
@@ -224,14 +221,6 @@ export class CopilotAuthManager {
   private readonly credentialBearers = new Map<string, { token: string; expiresAtMs: number; obtainedAt: string }>();
   /** Per-credential counterpart of `disconnectEpoch`; bumped by `forgetCredential`. */
   private readonly credentialEpochs = new Map<string, number>();
-  /**
-   * Memo for the enforce-only fallback below. `/proxy/copilot` calls getBearer()
-   * once per upstream request, and without this each one would add a binding
-   * query. Also gives "one task does not swap credentials mid-run" a weak
-   * guarantee. Dies with the fallback itself in P3-2.
-   */
-  private systemCopilotPick?: { credentialId: string; expiresAtMs: number };
-
   constructor(options: CopilotAuthManagerOptions) {
     this.dir = options.dir;
     this.fetcher = options.fetcher ?? fetch;
@@ -472,21 +461,17 @@ export class CopilotAuthManager {
     options: { forceRefresh?: boolean; untracked?: boolean },
   ): Promise<string | undefined> {
     if (!this.store) return undefined;
-    const remembered = this.systemCopilotPick;
-    if (remembered && remembered.expiresAtMs > Date.now()) {
-      return this.getBearerForCredential(remembered.credentialId, options);
-    }
     // Store order is boundAt-descending, so the first match is the newest bind.
     const bindings = await this.store.listCredentialBindingsByTarget("system");
     for (const binding of bindings) {
       if (binding.credential.method !== "copilot") continue;
+      if (binding.runnerAgent ? binding.suspendedFor?.includes(binding.runnerAgent) : binding.suspendedFor?.length) continue;
       if (binding.credential.disabledReason !== undefined) continue;
       // A row with no ciphertext is a pending device flow. It must never fall
       // through to the deployment-level token: that would silently serve
       // somebody else's Copilot seat under this person's credential id.
       const row = await this.store.getCredential(binding.credentialId);
       if (!row?.encryptedMaterial) continue;
-      this.systemCopilotPick = { credentialId: binding.credentialId, expiresAtMs: Date.now() + SYSTEM_PICK_TTL_MS };
       return this.getBearerForCredential(binding.credentialId, options);
     }
     return undefined;
@@ -624,8 +609,6 @@ export class CopilotAuthManager {
     if (!updated) {
       throw new ProviderAuthError(409, "连接已被删除操作取消，请重新发起连接");
     }
-    // The pick memo may be holding a stale "no usable row" decision.
-    this.systemCopilotPick = undefined;
     this.credentialBearers.delete(credentialId);
     this.credentialCatalogs.delete(credentialId);
     this.credentialCatalogRefreshes.delete(credentialId);
@@ -643,9 +626,6 @@ export class CopilotAuthManager {
     this.credentialBearers.delete(credentialId);
     this.credentialCatalogs.delete(credentialId);
     this.credentialCatalogRefreshes.delete(credentialId);
-    if (this.systemCopilotPick?.credentialId === credentialId) {
-      this.systemCopilotPick = undefined;
-    }
   }
 
   /**

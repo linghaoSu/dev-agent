@@ -2042,8 +2042,10 @@ export async function createCredentialBinding(
 export async function prioritizeCredentialBinding(
   target: BindingTarget,
   bindingId: string,
+  runnerAgent?: AgentName,
 ): Promise<CredentialBinding> {
   const response = await fetch(`${bindingBasePath(target)}/${encodeURIComponent(bindingId)}/priority`, {
+    ...(runnerAgent ? { headers: { "content-type": "application/json" }, body: JSON.stringify({ runnerAgent }) } : {}),
     method: "PUT",
     credentials: "same-origin",
   });

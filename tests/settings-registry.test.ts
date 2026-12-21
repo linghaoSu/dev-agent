@@ -185,7 +185,8 @@ describe("the registered settings", () => {
       SkillBinding: ["id", "scopeKind", "scopeRef", ...AUDIT],
       ProfileSetting: ["id", "scopeKind", "scopeRef", ...AUDIT],
       // Which credential, for which agent, at which layer: the binding's identity.
-      CredentialBinding: ["id", "credential", "runnerAgent", "targetKind", "targetRef", "targetLabel", "boundByUserId", "boundAt"],
+      // suspendedFor records which runners replaced this binding during selection.
+      CredentialBinding: ["suspendedFor", "id", "credential", "runnerAgent", "targetKind", "targetRef", "targetLabel", "boundByUserId", "boundAt"],
       // Harvest cursor, schedule, monthly usage and failure state.
       ProfileHarvestState: [
         "projectId", "cursorAt", "cursorIid", "lastTaskId", "lastRunAt", "nextRunAt", "lastManualAt", "monthTokens",
