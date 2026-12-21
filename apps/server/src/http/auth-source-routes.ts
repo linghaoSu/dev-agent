@@ -242,6 +242,10 @@ export function registerAuthSourceRoutes(fastify: FastifyInstance, {
       if (route?.method !== "copilot" || !binding || binding.runnerAgent !== agent) {
         throw new ProviderAuthError(409, "请先在「Runner 凭证路由」为此 Runner 绑定 GitHub Copilot 凭证");
       }
+      const credential = await store.getCredential(binding.credentialId);
+      if (!credential || credential.ownerGitlabUserId !== oauthUserFromRequest(request)?.id) {
+        throw new ProviderAuthError(403, "只能管理自己的凭证模型");
+      }
       const stored = applyCopilotModelPatch(agent, binding.modelMapping ?? {}, models as Record<string, unknown> | null);
       const updated = await store.updateCredentialBindingModelMapping(binding.id, stored, { modelMapping: binding.modelMapping });
       if (!updated) throw new ProviderAuthError(409, "模型映射已变更，请刷新后重试");

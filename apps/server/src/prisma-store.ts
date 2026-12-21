@@ -2652,7 +2652,7 @@ export class PrismaTaskStore implements TaskStore {
         ...(expected ? {
           targetKind: expected.targetKind, targetRef: expected.targetRef ?? null,
           credentialId: expected.credentialId, runnerAgent: expected.runnerAgent ?? null,
-          boundAt: new Date(expected.boundAt),
+          boundAt: new Date(expected.boundAt), suspendedFor: { equals: expected.suspendedFor ?? [] },
           ...(expected.modelMapping ? { modelMapping: { equals: toJson(expected.modelMapping) } }
             : { OR: [{ modelMapping: { equals: Prisma.AnyNull } }, { modelMapping: { equals: {} } }] }),
         } : {}),

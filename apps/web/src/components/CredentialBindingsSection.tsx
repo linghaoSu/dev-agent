@@ -80,8 +80,14 @@ function sharedRoute(row: CredentialBinding) {
   return !row.runnerAgent && row.method === "copilot";
 }
 
-function deploymentRows(rows: CredentialBinding[], runner: RunnerAgent) {
-  return rows.filter(row => row.targetKind === "system" && row.targetRef === undefined && bindingMatchesRunner(row, runner));
+function visibleRows(rows: CredentialBinding[], runner: RunnerAgent, userId?: number) {
+  const current = selectedRunnerBinding(rows, runner);
+  return rows.filter(row => bindingMatchesRunner(row, runner) &&
+    (row.ownerGitlabUserId === userId || row.id === current?.id));
+}
+
+function deploymentRows(rows: CredentialBinding[], runner: RunnerAgent, userId?: number) {
+  return visibleRows(rows, runner, userId).filter(row => row.targetKind === "system" && row.targetRef === undefined);
 }
 
 /** Fixed runner routes shared by project, group and system scopes. */
@@ -211,7 +217,7 @@ export function CredentialBindingsSection({
     let failure = "";
     try {
       const fresh = await fetchCredentialBindings(target);
-      const latest = deploymentRows(fresh.bindings, runner);
+      const latest = deploymentRows(fresh.bindings, runner, currentUserId);
       if (!fresh.canUnbindOthers || latest.length !== rows.length || rows.some(row =>
         !row.revision || sharedRoute(row) || !latest.some(item => item.id === row.id && item.revision === row.revision &&
           item.label === row.label && item.ownerGitlabUserId === row.ownerGitlabUserId && !sharedRoute(item)))) {
@@ -233,7 +239,7 @@ export function CredentialBindingsSection({
       setBindings(fresh.bindings);
       setCanUnbindOthers(fresh.canUnbindOthers);
       setBindingsError(null);
-      const remaining = deploymentRows(fresh.bindings, runner);
+      const remaining = deploymentRows(fresh.bindings, runner, currentUserId);
       if (failure || remaining.length) {
         setClearError([failure || "绑定已变化", `已确认解绑 ${removed}/${rows.length} 份`,
           remaining.length ? "当前仍绑定：" + remaining.map(item => item.label).join("、") : "当前已无绑定"].join("。"));
@@ -257,7 +263,7 @@ export function CredentialBindingsSection({
     setClearError(null);
     if (!value) {
       if (target.kind !== "system" || !canUnbindOthers || busy || bindingsLoading || bindingsError) return;
-      const rows = deploymentRows(bindings, runner);
+      const rows = deploymentRows(bindings, runner, currentUserId);
       if (!rows.length) return;
       setSuccess(null);
       setError(null);
@@ -343,8 +349,7 @@ export function CredentialBindingsSection({
   const scope = project ? "本项目" : system ? "部署级" : "本群组";
   const route = (runner: RunnerAgent) => {
     const current = selectedRunnerBinding(bindings, runner);
-    const runnerBindings = bindings.filter(binding => bindingMatchesRunner(binding, runner) &&
-      (binding.ownerGitlabUserId === currentUserId || binding.id === current?.id));
+    const runnerBindings = visibleRows(bindings, runner, currentUserId);
     const inactive = runnerBindings.length > 0 && !current;
     const boundIds = new Set(runnerBindings.map(binding => binding.credentialId));
     const candidates = credentials.filter(credential => credential.disabledReason === undefined &&

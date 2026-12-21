@@ -11,7 +11,7 @@ import type { Task } from "@ci-agent/shared";
 import { groupPathsOf } from "./credential-resolver.ts";
 import { embedTexts, listEmbeddingModels, type EmbeddingCallDeps } from "./model-embeddings.ts";
 import type { ModelCredentialPort, ResolvedModelCredential } from "./ports/gitlab-access.ts";
-import type { AgentCredentialRecord, CredentialBindingTarget, TaskQueueStore, TaskStore } from "./store.ts";
+import type { AgentCredentialRecord, CredentialBindingWithCredential, CredentialBindingTarget, TaskQueueStore, TaskStore } from "./store.ts";
 import { REVIEW_TRIGGERS } from "./trigger-traits.ts";
 
 /** Review tasks looked at to find the credential this project's reviews use. */
@@ -100,6 +100,13 @@ export async function projectBindingTargets(
   ];
 }
 
+/** A legacy Copilot binding can still be active for the other runner. */
+export function suspendedForEmbedding(binding: CredentialBindingWithCredential): boolean {
+  const runner = binding.runnerAgent ?? binding.credential.agent;
+  return runner ? Boolean(binding.suspendedFor?.includes(runner))
+    : ["codex", "claude"].every(agent => binding.suspendedFor?.includes(agent));
+}
+
 /**
  * The embedding credential of a project: the setting's (`preferredId`), else
  * the one its reviews ran with, else the first usable one bound to the
@@ -118,15 +125,17 @@ export async function selectEmbeddingCredential(
     return credentialOf(row);
   }
   const review = await reviewCredentialOf(store, projectId);
-  if (review?.credentialId) {
+  const order = await projectBindingTargets(store, projectId);
+  const bindings = await store.listCredentialBindingsForTargets(order);
+  if (review?.credentialId && !bindings.some(binding =>
+    binding.credentialId === review.credentialId && binding.suspendedFor?.length)) {
     const row = await store.getCredential(review.credentialId);
     if (row && !embeddingDisabledReason(row)) return credentialOf(row);
   }
   // A review on the deployment-level Copilot link no longer selects it (1.5 R2): the bindings below decide.
-  const order = await projectBindingTargets(store, projectId);
-  const bindings = await store.listCredentialBindingsForTargets(order);
   for (const target of order) {
     for (const binding of bindings.filter((item) => item.targetKind === target.targetKind && item.targetRef === target.targetRef)) {
+      if (suspendedForEmbedding(binding)) continue;
       if (!EMBEDDING_METHODS.has(binding.credential.method) || binding.credential.disabledReason !== undefined) continue;
       const row = await store.getCredential(binding.credentialId);
       if (row && !embeddingDisabledReason(row)) return credentialOf(row);

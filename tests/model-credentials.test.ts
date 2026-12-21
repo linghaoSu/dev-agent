@@ -66,6 +66,17 @@ const select = (store: InMemoryStore, preferredId?: string) =>
   selectEmbeddingCredential({ store }, PROJECT, preferredId);
 
 describe("selectEmbeddingCredential: the order of the three sources", () => {
+  it("does not reuse a replaced binding through the latest review or automatic selection", async () => {
+    const store = new InMemoryStore();
+    await copilot(store, "old");
+    await review(store, { actual: "copilot", credentialId: "old" });
+    await store.createCredentialBinding({
+      credentialId: "old", targetKind: "project", targetRef: String(PROJECT),
+      boundByUserId: 42, runnerAgent: "codex", suspendedFor: ["codex"],
+    });
+    expect((await select(store)).credential).toBeUndefined();
+  });
+
   it("takes the setting's credential first, over the latest review's and the bindings", async () => {
     const store = new InMemoryStore();
     await gateway(store, "cred-setting");

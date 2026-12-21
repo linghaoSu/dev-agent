@@ -333,7 +333,7 @@ export function registerCredentialBindingRoutes(
       if (match !== `"${bindingRevision(binding)}"` || !await store.deleteCredentialBinding(bindingId, binding)) {
         throw new BindingRouteError(412, "绑定已变化，请核对后重试", "binding_changed");
       }
-    } else if (!await store.deleteCredentialBinding(bindingId)) {
+    } else if (!await store.deleteCredentialBinding(bindingId, binding.boundByUserId !== user.id ? binding : undefined)) {
       throw new BindingRouteError(404, "绑定不存在", "binding_not_found");
     }
     await audit(deps, request, user, "credential_unbind", target, binding);

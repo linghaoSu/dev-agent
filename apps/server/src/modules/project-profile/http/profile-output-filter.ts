@@ -29,7 +29,7 @@ import {
   resolveEmbeddingCredential,
   type EmbeddingCredential,
 } from "../embedding-client.ts";
-import { embeddingDisabledReason, projectBindingTargets, reviewCredentialOf } from "../../../model-credentials.ts";
+import { embeddingDisabledReason, projectBindingTargets, reviewCredentialOf, suspendedForEmbedding } from "../../../model-credentials.ts";
 import { modelCredentialsOf } from "../../../module-port-access.ts";
 import {
   outputFilterResultOf,
@@ -139,7 +139,7 @@ export async function embeddingCredentialOptions(
     }
   }
   for (const binding of await store.listCredentialBindingsForTargets(await projectBindingTargets(store, projectId))) {
-    if (sources.has(binding.credentialId)) continue;
+    if (sources.has(binding.credentialId) || suspendedForEmbedding(binding)) continue;
     const row = await store.getCredential(binding.credentialId);
     if (!row) continue;
     rows.set(row.id, row);
