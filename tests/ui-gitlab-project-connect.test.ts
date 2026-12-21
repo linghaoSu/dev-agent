@@ -77,6 +77,25 @@ describe("project connect API client", () => {
     );
   });
 
+  it("retries a transport failure once with the same project name and page", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch")
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockResolvedValueOnce(Response.json(candidates));
+    await expect(fetchProjectConnectCandidates("sample-ui", 1)).resolves.toEqual(candidates);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/gitlab/projects/connect-candidates?pattern=sample-ui&page=1");
+    expect(fetchMock.mock.calls[1]).toEqual(fetchMock.mock.calls[0]);
+  });
+
+  it("stops after one retry and leaves HTTP rate limits alone", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("Failed to fetch"));
+    await expect(fetchProjectConnectCandidates("sample-ui", 2)).rejects.toThrow("无法连接到服务");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    fetchMock.mockResolvedValueOnce(Response.json({}, { status: 429 }));
+    await expect(fetchProjectConnectCandidates("sample-ui", 2)).rejects.toMatchObject({ status: 429 });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
   it("probes a page of ids over connect-status", async () => {
     const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ projects: statusItems }));
     await expect(fetchProjectConnectStatus([1, 2, 3])).resolves.toEqual({ projects: statusItems });

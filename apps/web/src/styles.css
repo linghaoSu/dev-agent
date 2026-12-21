@@ -6277,10 +6277,11 @@ a.actor-badge:hover .actor-name {
 .repo-picker {
   --repo-inset: 18px;
 }
-.repo-picker > .skill-dialog-head { padding: 12px var(--repo-inset) 8px; border: 0; }
+.repo-picker > .skill-dialog-head { padding: 12px var(--repo-inset) 4px; border: 0; }
 .repo-picker > .skill-dialog-head h2 { margin: 0; font-size: 18px; }
 .repo-picker .skill-dialog-close:not(:hover) { border-color: transparent; }
-.repo-picker-body { max-height: calc(100dvh - 128px); overflow-y: auto; }
+/* Keep the 2px focus outline and its 1px offset inside the scrollport. */
+.repo-picker-body { max-height: calc(100dvh - 128px); overflow-y: auto; padding-top: 4px; scroll-padding-top: 4px; }
 .repo-picker .repo-card { padding: 0; border: 0; background: transparent; box-shadow: none; }
 .repo-picker .repo-bar { position: relative; display: block; }
 .repo-picker :is(.repo-bar, .repo-summary, .repo-hint, .repo-err, .repo-notice, .repo-picker-more, .repo-results, .repo-other-results) {
@@ -6338,6 +6339,13 @@ a.actor-badge:hover .actor-name {
   color: var(--text-muted);
 }
 .repo-clear-selection:hover { background: var(--surface-3); color: var(--text); }
+.repo-picker .repo-search-error {
+  align-items: center;
+  margin-bottom: 16px;
+  padding: 10px 12px;
+}
+.repo-picker .repo-search-error > svg { margin-top: 0; }
+.repo-picker .repo-search-error > .btn { margin-inline-start: auto; min-height: 28px; padding: 4px 8px; }
 .repo-picker .repo-notice > .btn { flex: none; white-space: nowrap; }
 .repo-picker .repo-notice > span { min-width: 0; overflow-wrap: anywhere; }
 .repo-other-results { margin: 8px 0; padding-inline-start: 20px; color: var(--text-muted); font-size: 12px; }
