@@ -10,6 +10,10 @@ in isolated remote CI.
 
 ## Product design
 
+Design and review the console for desktop browsers only. Narrow-screen and
+mobile layouts are outside the acceptance criteria. See
+[console viewport scope](docs/development/testing.md#console-viewport-scope).
+
 Use Open Design for Dev Agent's new interfaces, redesigns, and prototypes.
 Reuse the Dev Agent design project and the console's existing components and
 styles. Export the prototype or key screens for review under `docs/design/`

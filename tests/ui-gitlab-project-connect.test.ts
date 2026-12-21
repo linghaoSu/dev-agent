@@ -77,6 +77,25 @@ describe("project connect API client", () => {
     );
   });
 
+  it("retries a transport failure once with the same project name and page", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch")
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockResolvedValueOnce(Response.json(candidates));
+    await expect(fetchProjectConnectCandidates("sample-ui", 1)).resolves.toEqual(candidates);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/gitlab/projects/connect-candidates?pattern=sample-ui&page=1");
+    expect(fetchMock.mock.calls[1]).toEqual(fetchMock.mock.calls[0]);
+  });
+
+  it("stops after one retry and leaves HTTP rate limits alone", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("Failed to fetch"));
+    await expect(fetchProjectConnectCandidates("sample-ui", 2)).rejects.toThrow("无法连接到服务");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    fetchMock.mockResolvedValueOnce(Response.json({}, { status: 429 }));
+    await expect(fetchProjectConnectCandidates("sample-ui", 2)).rejects.toMatchObject({ status: 429 });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
   it("probes a page of ids over connect-status", async () => {
     const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ projects: statusItems }));
     await expect(fetchProjectConnectStatus([1, 2, 3])).resolves.toEqual({ projects: statusItems });
@@ -368,7 +387,7 @@ describe("project connect source contract", () => {
   it("treats only an explicit oauth_required as OAuth-off; other 503s stay retryable", () => {
     expect(sectionSource).toContain("failure.status === 503 && failure.code === \"oauth_required\"");
     expect(sectionSource).toContain("connectConfig?.oauthEnabled === false || isOauthRequired(configError) || isOauthRequired(error)");
-    expect(sectionSource).toContain("GitLab 暂时不可用，请稍后重新匹配：");
+    expect(sectionSource).toContain('otherError.code === "gitlab_unavailable"');
   });
 
   it("bases the result tone and retry count on all retained results, not only the last batch", () => {

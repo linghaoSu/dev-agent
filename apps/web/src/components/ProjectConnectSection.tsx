@@ -1021,13 +1021,13 @@ export function ProjectConnectSection({
         ) : null}
 
         {otherError ? (
-          <div className="notice error repo-notice" role="alert">
+          <div className="notice error repo-notice repo-search-error" role="alert">
             <svg aria-hidden="true" fill="none" height="14" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" viewBox="0 0 24 24" width="14"><circle cx="12" cy="12" r="10" /><path d="m15 9-6 6M9 9l6 6" /></svg>
             <span>
               {otherError instanceof ProjectConnectApiError && otherError.status === 401
                 ? "GitLab 登录已失效，请重新登录后再试："
-                : otherError instanceof ProjectConnectApiError && otherError.status === 503
-                  ? "GitLab 暂时不可用，请稍后重新匹配："
+                : otherError instanceof ProjectConnectApiError && otherError.code === "gitlab_unavailable"
+                  ? ""
                   : "获取项目失败："}
               {otherError.message}
             </span>

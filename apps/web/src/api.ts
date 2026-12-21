@@ -1182,7 +1182,18 @@ async function projectConnectError(response: Response, fallback: string): Promis
 /** Read-only match step: `GET /api/gitlab/projects/connect-candidates`. No per-project probing, never writes. */
 export async function fetchProjectConnectCandidates(pattern: string, page?: number): Promise<ProjectConnectCandidates> {
   const query = `pattern=${encodeURIComponent(pattern)}${page === undefined ? "" : `&page=${encodeURIComponent(page)}`}`;
-  const response = await fetch(`/api/gitlab/projects/connect-candidates?${query}`, { credentials: "same-origin" });
+  const read = () => fetch(`/api/gitlab/projects/connect-candidates?${query}`, { credentials: "same-origin" });
+  // Retry only the paginated search GET. HTTP errors (including 429) keep their own handling.
+  const response = await read().catch(async (error: unknown) => {
+    if (page === undefined || !(error instanceof TypeError)) throw error;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    try {
+      return await read();
+    } catch (retryError) {
+      if (!(retryError instanceof TypeError)) throw retryError;
+      throw new Error("无法连接到服务，请检查网络后重试。", { cause: retryError });
+    }
+  });
   if (!response.ok) throw await projectConnectError(response, "仓库匹配失败");
   return response.json() as Promise<ProjectConnectCandidates>;
 }

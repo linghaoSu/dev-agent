@@ -10,7 +10,7 @@ For the bot to receive a project's events, two things must hold: the bot is a **
 ## One-click onboarding in the console
 
 1. Open the console, sign in with GitLab, then open **Projects → Connect project**. For bulk operations, open **Projects → Manage projects and groups → Repository connections**.
-2. Type a project name, namespace or partial keyword. The console searches GitLab as you type. Use **Load more** in the dialog or **Next page** under **Repository connections**. Other supported queries include
+2. Type a project name, namespace or partial keyword. The console searches GitLab as you type. If the connection fails, the console retries the search once. If it still fails, check your connection and select **重试搜索** to repeat the same query. Use **Load more** in the dialog or **Next page** under **Repository connections**. Other supported queries include
    - full path `group/project`
    - project URL `https://gitlab.example.com/group/project` (current instance only)
    - numeric project ID `1234`
