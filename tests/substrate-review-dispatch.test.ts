@@ -437,9 +437,10 @@ describe("native rebase dispatch", () => {
     const reuse = { inheritContext: true, target: "mr_fix_plan", previous: {
       source: "task", taskId: "previous", taskTrigger: "CI_REBASE", taskStatus: "FAILED", headSha: "f".repeat(40),
     } };
-    const retry = { ...pinned, payload: { ...pinned.payload, runnerContextReuse: reuse } } as Task;
+    const payload = { ciRebase: { targetProjectId: project.id, targetHeadSha: base }, runnerContextReuse: reuse };
+    const retry = { ...pinned, payload } as Task;
     expect(dispatcher.supports(retry)).toBe(true);
-    expect(dispatcher.supports({ ...retry, payload: { ...retry.payload, runnerContextReuse: {
+    expect(dispatcher.supports({ ...retry, payload: { ...payload, runnerContextReuse: {
       ...reuse, previous: { ...reuse.previous, sessionId: "old-session" },
     } } })).toBe(false);
     gitlab.getBranchHeadSha.mockResolvedValue(base);
