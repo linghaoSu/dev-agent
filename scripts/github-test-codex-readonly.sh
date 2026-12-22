@@ -29,3 +29,4 @@ mkdir "$fixture/command"
 (cd "$repo/docker/substrate-codex-runner" && go test -c -o "$fixture/command/policy" ./supervisor)
 cd "$fixture/command"
 node "$repo/tests/substrate-project-environment.mjs" shell "$codex"
+node "$repo/tests/substrate-rebase-sandbox.mjs" "$codex"
