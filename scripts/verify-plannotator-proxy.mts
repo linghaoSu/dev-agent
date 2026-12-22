@@ -138,7 +138,7 @@ try {
   await page.route("**/*", route => {
     const url = new URL(route.request().url());
     if (url.origin !== origin || url.pathname.startsWith("/api/")) {
-      escaped.add(url.origin === origin ? "unprefixed" : "external");
+      escaped.add(url.origin + url.pathname);
       return route.abort();
     }
     return route.continue();
@@ -242,7 +242,7 @@ try {
   await page.getByRole("heading", { name: "CI Agent Plan Archive" }).waitFor();
   assert.equal(enqueued.length, 1);
   if (!local) assert.equal(externalAnnotationRequests, 0);
-  assert.equal(escaped.size, 0);
+  assert.equal(escaped.size, 0, JSON.stringify([...escaped]));
   console.log("Real editor", local ? "local CLI" : "mTLS Actor", "pending archive, rejection, two annotations, revision and expiry passed", bytes);
 } catch (error) {
   for (const context of browser.contexts()) for (const page of context.pages()) {
