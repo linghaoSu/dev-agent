@@ -105,6 +105,7 @@ COPY --from=plannotator-builder /usr/local/bin/plannotator /usr/local/bin/planno
 COPY --from=plannotator-builder /opt/plannotator /opt/plannotator
 COPY docker/third-party/plannotator.LICENSE /usr/share/licenses/dev-agent/plannotator.LICENSE
 COPY docker/substrate-plannotator.mjs /opt/ci-agent/plannotator.mjs
+RUN /usr/local/bin/plannotator --help | grep -F "plannotator annotate "
 ENTRYPOINT ["node", "/opt/ci-agent/plannotator.mjs"]
 
 FROM ${SERVER_BASE_IMAGE}
