@@ -218,7 +218,7 @@ try {
   if (!local) assert.equal(await page.evaluate(async () => (await fetch("/api/external-annotations")).status), 404);
   level = 30;
   const [accepted] = await Promise.all([api("feedback"), send.click({ noWaitAfter: true })]);
-  assert.equal(accepted.status(), 200);
+  assert.equal(accepted.status(), 200, accepted.status() === 200 ? undefined : await accepted.text());
   mark("feedback delivered");
   assert.deepEqual(feedbackReceipt, { ok: true });
   await page.getByText("Feedback Sent", { exact: true }).first().waitFor();

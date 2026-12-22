@@ -243,6 +243,10 @@ describe("local Plannotator proxy", () => {
     let forwardedBody = "";
     localServer = createServer((request, response) => {
       if (request.url === endpoint && request.method === "POST") {
+        if (request.headers.origin !== `http://${request.headers.host}`) {
+          response.writeHead(403).end();
+          return;
+        }
         request.on("data", (chunk) => {
           forwardedBody += String(chunk);
         });
@@ -309,6 +313,7 @@ describe("local Plannotator proxy", () => {
       const response = await app.inject({
         method: "POST",
         url: `/web/plannotator/${artifactId}${endpoint}`,
+        headers: { origin: "https://ci-agent.example" },
         payload,
       });
 
@@ -562,6 +567,10 @@ describe("local Plannotator proxy", () => {
   it("syncs native Plannotator approvals back to the issue plan flow", async () => {
     localServer = createServer((request, response) => {
       if (request.url === "/api/approve" && request.method === "POST") {
+        if (request.headers.origin !== `http://${request.headers.host}`) {
+          response.writeHead(403).end();
+          return;
+        }
         response.writeHead(200, { "content-type": "application/json" });
         response.end(JSON.stringify({ ok: true }));
         return;
@@ -623,6 +632,7 @@ describe("local Plannotator proxy", () => {
       const response = await app.inject({
         method: "POST",
         url: `/web/plannotator/${artifactId}/api/approve`,
+        headers: { origin: "https://ci-agent.example" },
       });
 
       expect(response.statusCode).toBe(200);
@@ -702,13 +712,14 @@ describe("local Plannotator proxy", () => {
       const api = await app.inject({
         method: "GET",
         url: `/web/plannotator/${artifactId}/api/plan`,
-        headers: { cookie: "ci_agent_session=secret", authorization: "Bearer secret" },
+        headers: { cookie: "ci_agent_session=secret", authorization: "Bearer secret", origin: "https://ci-agent.example" },
       });
       expect(api.statusCode).toBe(200);
       expect(api.headers["set-cookie"]).toBeUndefined();
       const proxied = localRequests.find((entry) => entry.url === "/api/plan");
       expect(proxied?.headers.cookie).toBeUndefined();
       expect(proxied?.headers.authorization).toBeUndefined();
+      expect(proxied?.headers.origin).toBe("https://ci-agent.example");
     } finally {
       await app.close();
       await new Promise<void>((resolve) => decoy.close(() => resolve()));
