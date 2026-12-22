@@ -6,6 +6,8 @@ The main navigation opens Tasks, Projects, Usage and Skill packages. Open **更�
 
 Open your avatar menu to jump directly to **偏好** or **凭证**. Use the arrow keys to move between these links and Esc to close the menu. You can switch between personal settings in the sidebar. Its back link returns to the page and filters you were viewing, or to Tasks if you opened Settings directly. On **我的凭证**, **新建凭证** starts registration. The credential state determines the action on its row. Open the row's more actions for additional operations. Removing a credential requires confirmation. Viewing your own credential list works with read-only authorization. Choose **提升授权** before making changes.
 
+If Codex workspace routing times out during verification, the check retries once. A repeated timeout leaves verification unconfirmed. Retry later or ask the operator to check outbound connectivity. The native Codex gateway also retries once when the connection times out before the request is sent. It does not replay a request after a response starts.
+
 The “文档” (Docs) button in the top action bar includes an external-link icon and opens the documentation site in a new tab. Administrators configure its destination with the server-side `DOCS_URL` variable.
 
 For task failures, open the task’s run history and choose **Export redacted logs**. The download contains task status, recognized diagnostic events and relative timing. Repository names, URLs, credentials, prompts and raw output are omitted. Use **File a GitHub issue** to open the issue form, then attach the download yourself.

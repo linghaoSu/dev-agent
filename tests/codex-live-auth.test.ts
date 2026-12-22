@@ -25,6 +25,7 @@ const mode = process.env.FAKE_MODE;
 process.stderr.write("codex log: refresh_token=rt-must-not-leak\\n");
 if (process.argv[2] !== "app-server" || process.argv[3] !== "--stdio") process.exit(9);
 if (mode === "crash") process.exit(1);
+let accountReads = 0;
 const reply = (id, body) => process.stdout.write(JSON.stringify({ id, ...body }) + "\\n");
 let buffer = "";
 process.stdin.setEncoding("utf8");
@@ -37,7 +38,10 @@ process.stdin.on("data", (chunk) => {
       reply(message.id, { result: { userAgent: "fake" } });
     } else if (message.method === "account/read") {
       if (mode === "refresh") fs.writeFileSync(process.env.CODEX_HOME + "/auth.json", '{"tokens":{"refresh_token":"rt-rotated"}}');
-      if (mode === "refresh-refused") reply(message.id, { error: { code: -32603, message: "Your access token could not be refreshed. Please log out and sign in again." } });
+      accountReads++;
+      if (mode === "routing-timeout" || (mode === "routing-recovers" && accountReads === 1))
+        reply(message.id, { error: { code: -32603, message: "workspace routing discovery timed out" } });
+      else if (mode === "refresh-refused") reply(message.id, { error: { code: -32603, message: "Your access token could not be refreshed. Please log out and sign in again." } });
       else if (mode === "offline") reply(message.id, { error: { code: -32603, message: "workspace routing discovery failed" } });
       else if (mode === "logged-out") reply(message.id, { result: { account: null, requiresOpenaiAuth: true } });
       else if (mode === "apikey") reply(message.id, { result: { account: { type: "apiKey" }, requiresOpenaiAuth: true } });
@@ -119,6 +123,13 @@ describe("Codex live auth check", () => {
     const result = run(mode, { auth: '{"tokens":{}}' });
     expect(result.status).toBe(CODEX_LIVE_AUTH_UNCONFIRMED_EXIT);
     expect(result.stdout).toMatch(/^codex: (未能确认|app-server 意外退出)/);
+  });
+
+  it("retries transient account routing timeouts without treating an outage as a refusal", () => {
+    expect(run("routing-recovers").status).toBe(0);
+    const failure = run("routing-timeout");
+    expect(failure.status).toBe(CODEX_LIVE_AUTH_UNCONFIRMED_EXIT);
+    expect(failure.stdout).toContain("工作区路由查询超时");
   });
 
   it("reports a missing executable as unconfirmed", () => {

@@ -102,6 +102,28 @@ describe("native Codex API-key gateway draft (N9a)", () => {
     expect(upstream).not.toHaveBeenCalled();
   });
 
+  it("retries one connection timeout with the same request and deadline", async () => {
+    const { post, token, fetcher } = await fixture();
+    const cause = Object.assign(new Error("private address"), { code: "UND_ERR_CONNECT_TIMEOUT" });
+    fetcher.mockRejectedValueOnce(new TypeError("fetch failed", { cause }));
+    expect((await post(token)).statusCode).toBe(200);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(fetcher.mock.calls[1]?.[1]?.signal).toBe(fetcher.mock.calls[0]?.[1]?.signal);
+    expect(fetcher.mock.calls[1]?.[1]?.body).toBe(fetcher.mock.calls[0]?.[1]?.body);
+  });
+
+  it.each([["UND_ERR_CONNECT_TIMEOUT", 2], ["UND_ERR_SOCKET", 1], ["UND_ERR_HEADERS_TIMEOUT", 1]] as const)(
+    "bounds retries for %s without exposing transport details", async (code, attempts) => {
+      const { post, token, fetcher } = await fixture();
+      const cause = Object.assign(new Error("private address"), { code });
+      fetcher.mockRejectedValue(new TypeError("fetch failed", { cause }));
+      const response = await post(token);
+      expect(response.statusCode).toBe(502);
+      expect(fetcher).toHaveBeenCalledTimes(attempts);
+      expect(response.payload).not.toContain("private address");
+      if (attempts === 2) expect(response.payload).toContain("连接超时");
+    });
+
   it("uses the fixed OpenAI Responses destination and server-side key behind a matching task token", async () => {
     const { post, token, fetcher, payload, delivery } = await fixture();
     const response = await post(token);
