@@ -960,7 +960,6 @@ describe("local Plannotator proxy", () => {
       const asset = await app.inject({ method: "GET", url: root + "/assets/index-Ab.js" });
       expect(asset.statusCode).toBe(200);
       expect(asset.body).toBe(`import("${root}/assets/chunk-Cd.js")`);
-      expect((await app.inject({ method: "POST", url: root + "/assets/index-Ab.js" })).statusCode).toBe(404);
       expect((await post("approve", reportHandle.actorUid)).statusCode).toBe(404);
 
       viewer = developer;
@@ -968,6 +967,8 @@ describe("local Plannotator proxy", () => {
       expect((await post("approve", reportHandle.actorUid)).statusCode).toBe(409);
       expect((await open()).statusCode).toBe(200);
       const ownHandle = openings.get(developer.id)!;
+      expect((await app.inject({ method: "POST", url: root + "/assets/index-Ab.js",
+        headers: { origin: "https://ci-agent.example" } })).statusCode).toBe(404);
       expect((await post("approve", reportHandle.actorUid)).statusCode).toBe(409);
       expect((await post("feedback", ownHandle.actorUid, {})).statusCode).toBe(400);
       expect(ownHandle.stop).not.toHaveBeenCalled();
