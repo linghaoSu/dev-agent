@@ -97,6 +97,26 @@ describe("credential binding API", () => {
     expect(await store.getCredentialBinding(main.id)).toEqual(main);
   });
 
+  it("lets only the owner rejoin a paused exact binding without replacing the current primary", async () => {
+    const { app, store, headers } = await bindingApp({ projectAccess: () => 30 });
+    const url = "/api/projects/7/credential-bindings";
+    const other = await seedCredential(store, { ownerGitlabUserId: 99, ownerUsername: "bob" });
+    const mine = await seedCredential(store);
+    const scope = { targetKind: "project", targetRef: "7", runnerAgent: "codex" } as const;
+    const primary = await store.createCredentialBinding({ ...scope, credentialId: other.id, boundByUserId: 99 });
+    const paused = await store.createCredentialBinding({ ...scope, credentialId: mine.id, boundByUserId: SIGNED_IN_USER_ID,
+      suspendedFor: ["codex"], modelMapping: { model: "example" } });
+    const post = (credentialId: string, resumeId: string) => app.inject({ method: "POST", headers, url,
+      payload: { credentialId, resumeId, runnerAgent: "codex" } });
+    expect((await post(other.id, primary.id)).statusCode).toBe(403);
+    expect((await post(mine.id, primary.id)).statusCode).toBe(409);
+    const result = await post(mine.id, paused.id);
+    expect(result.statusCode).toBe(201);
+    expect(await store.getCredentialBinding(paused.id)).toMatchObject({ projectFallback: true, modelMapping: { model: "example" } });
+    expect((await post(mine.id, paused.id)).statusCode).toBe(409);
+    expect(await store.getCredentialBinding(primary.id)).toEqual(primary);
+  });
+
   it("binds one Copilot credential independently to Codex and Claude, then switches priority", async () => {
     const { app, store, headers } = await bindingApp({ projectAccess: () => 40 });
     const credential = await seedCredential(store, { agent: undefined, method: "copilot", storageDir: undefined });

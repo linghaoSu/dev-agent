@@ -912,7 +912,7 @@ export type CredentialUpdateGuard = Pick<AgentCredentialRecord,
   "ownerGitlabUserId" | "ownerUsername" | "agent" | "method" | "storageDir" | "fingerprint" | "disabledReason">;
 
 export type CreateCredentialBindingInput =
-  Omit<CredentialBindingRecord, "id" | "boundAt"> & { id?: string; boundAt?: string };
+  Omit<CredentialBindingRecord, "id" | "boundAt"> & { id?: string; boundAt?: string; resumeId?: string };
 
 export interface CredentialBindingTarget {
   targetKind: CredentialTargetKind;
@@ -4149,14 +4149,17 @@ export class InMemoryStore implements TaskStore {
     if (!this.agentCredentials.has(input.credentialId)) {
       throw new CredentialInputError(`credential ${input.credentialId} does not exist`);
     }
-    const duplicate = Array.from(this.credentialBindings.values()).some(
+    const duplicate = Array.from(this.credentialBindings.values()).find(
       (binding) =>
         binding.credentialId === input.credentialId &&
         binding.runnerAgent === input.runnerAgent &&
         binding.targetKind === input.targetKind &&
         binding.targetRef === targetRef,
     );
-    if (duplicate) {
+    const resume = input.resumeId !== undefined && select === "append" && input.targetKind === "project" &&
+      input.runnerAgent && duplicate?.id === input.resumeId && !duplicate.projectFallback &&
+      duplicate.suspendedFor?.includes(input.runnerAgent);
+    if ((duplicate || input.resumeId !== undefined) && !resume) {
       throw new CredentialBindingConflictError(input.credentialId, { targetKind: input.targetKind, targetRef });
     }
     const record: CredentialBindingRecord = {
@@ -4172,6 +4175,12 @@ export class InMemoryStore implements TaskStore {
         ? normalizeCredentialTimestamp(input.boundAt, "boundAt")
         : new Date().toISOString(),
     };
+    if (resume && duplicate) {
+      record.id = duplicate.id;
+      if (duplicate.modelMapping) record.modelMapping = { ...duplicate.modelMapping };
+      else delete record.modelMapping;
+      if (duplicate.fallbackIds) record.fallbackIds = [...duplicate.fallbackIds];
+    }
     if (input.projectFallback) record.projectFallback = true;
     if (input.suspendedFor) record.suspendedFor = [...input.suspendedFor];
     if (select === "append" && record.runnerAgent) {

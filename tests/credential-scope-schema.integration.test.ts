@@ -74,6 +74,21 @@ describePrisma("credential scope schema on Postgres", () => {
     expect((await store.getCredentialBinding(next.id))?.projectFallback).toBeUndefined();
   });
 
+  it("allows only one rejoin and preserves the paused row's mapping", async () => {
+    const store = new PrismaTaskStore(prisma as unknown as PrismaTaskStoreClient);
+    const credential = await prisma.agentCredential.create({ data: {
+      agent: "codex", method: "apikey", label: "paused", ownerGitlabUserId: 33, ownerUsername: "dev33",
+    } });
+    const scope = { credentialId: credential.id, targetKind: "project", targetRef: "88", runnerAgent: "codex", boundByUserId: 33 } as const;
+    const paused = await store.createCredentialBinding({ ...scope, suspendedFor: ["codex"], modelMapping: { model: "example" } });
+    const resume = () => store.createCredentialBinding({ ...scope, resumeId: paused.id }, "append");
+    const results = await Promise.allSettled([resume(), resume()]);
+    expect(results.filter(result => result.status === "fulfilled")).toHaveLength(1);
+    const row = await store.getCredentialBinding(paused.id);
+    expect(row?.suspendedFor).toBeUndefined();
+    expect(row?.modelMapping).toEqual({ model: "example" });
+  });
+
   it("keeps exactly one concurrent selection and never falls back after its deletion", async () => {
     const store = new PrismaTaskStore(prisma as unknown as PrismaTaskStoreClient);
     const credentials = await Promise.all(["alice", "bob"].map((ownerUsername, index) =>

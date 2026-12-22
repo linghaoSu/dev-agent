@@ -497,6 +497,16 @@ describe("credential bindings section", () => {
     expect(html.includes("设为主凭证</button>")).toBe(canPromote);
   });
 
+  it("enables rejoining a paused binding owned by the current Developer", () => {
+    const html = renderToStaticMarkup(createElement(CredentialBindingsSection, {
+      target: { kind: "project", ref: "7" }, targetLabel: "example", heading: "凭证", currentUserId: 42,
+      initialBindings: [binding({ runnerAgent: "codex", primary: false, effective: false })],
+      initialCredentials: [credential()],
+    }));
+    expect(html).toContain('<option value="resume:b1">重新加入');
+    expect(html).not.toContain("设为主凭证</button>");
+  });
+
   it("offers a project contribution without switching another owner's primary", () => {
     const html = renderToStaticMarkup(createElement(CredentialBindingsSection, {
       target: { kind: "project", ref: "7" }, targetLabel: "example", heading: "凭证", currentUserId: 42,

@@ -279,8 +279,13 @@ export function registerCredentialBindingRoutes(
     if (body.projectFallback === true && target.targetKind !== "project") {
       throw new BindingRouteError(400, "成员兜底仅适用于项目", "invalid_request");
     }
+    const resumeId = body.resumeId;
+    if (resumeId !== undefined && (!append || typeof resumeId !== "string" || !resumeId.trim())) {
+      throw new BindingRouteError(400, "只能重新加入本项目的暂停凭证", "invalid_request");
+    }
     const pending = !append && (body.asFallback === true || (isCustomProviderMethod(credential.method) && !savedMapping?.model));
     const binding = await store.createCredentialBinding({
+      ...(typeof resumeId === "string" ? { resumeId } : {}),
       ...(pending ? { suspendedFor: [runnerAgent] } : {}),
       credentialId,
       runnerAgent,

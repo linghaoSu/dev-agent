@@ -2606,12 +2606,27 @@ export class PrismaTaskStore implements TaskStore {
             : {}),
         },
       });
+      if (input.resumeId !== undefined) {
+        const runner = input.runnerAgent;
+        if (select !== "append" || !runner || input.targetKind !== "project" || !targetRef) {
+          throw new CredentialInputError("Invalid project binding");
+        }
+        const id = input.resumeId;
+        const row = await this.selectBinding({ targetKind: "project", targetRef }, runner, (delegate, fallback) =>
+          delegate.update({
+            where: { id, targetKind: "project", targetRef, runnerAgent: runner, credentialId: input.credentialId,
+              projectFallback: false, suspendedFor: { has: runner } },
+            data: { boundAt: new Date(), boundByUserId: input.boundByUserId, projectFallback: !!fallback,
+              suspendedFor: fallback ? [runner] : [] },
+          }), true);
+        return credentialBindingFromRow(row);
+      }
       const row = select && input.runnerAgent
         ? await this.selectBinding({ targetKind: input.targetKind, targetRef }, input.runnerAgent, create, select === "append")
         : await create(this.prisma.credentialBinding);
       return credentialBindingFromRow(row);
     } catch (error) {
-      if (isUniqueConstraintViolation(error)) {
+      if (isUniqueConstraintViolation(error) || (input.resumeId !== undefined && isRecordNotFound(error))) {
         throw new CredentialBindingConflictError(input.credentialId, { targetKind: input.targetKind, targetRef });
       }
       if (isForeignKeyViolation(error)) {
