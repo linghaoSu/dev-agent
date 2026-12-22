@@ -1,4 +1,4 @@
-// Hosted-only integration. Real Fastify, annotation Actor and browser.
+// Hosted-only integration. Real Fastify, native Actor or local CLI, and browser.
 // Only the private router, GitLab membership, queue and plan store are local fixtures.
 import assert from "node:assert/strict";
 import { once } from "node:events";
@@ -10,6 +10,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { chromium } from "../docker/playwright-runtime/node_modules/playwright-core/index.mjs";
 import { createEnforceServerApp } from "../tests/helpers/enforce-app.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
+import { LocalPlannotatorProxy } from "../apps/server/src/local-plannotator.ts";
 import { plannotatorChannel } from "../apps/server/src/runtime/substrate/plannotator-channel.ts";
 
 let phase = "setup";
@@ -19,7 +20,8 @@ setTimeout(() => {
   process.exit(1);
 }, 100_000).unref();
 
-const [, , dir, ip, executablePath] = process.argv;
+const [, , dir, ip, executablePath, transport] = process.argv;
+const local = transport === "local";
 assert.ok(dir && ip && isIPv4(ip) && executablePath);
 const key = await readFile(dir + "/key");
 const cert = await readFile(dir + "/cert");
@@ -43,7 +45,8 @@ const router = createServer({ key, cert, ca: cert, requestCert: true, rejectUnau
 await once(router.listen(0, "127.0.0.1"), "listening");
 const address = router.address();
 assert.ok(address && typeof address !== "string");
-const origin = "http://127.0.0.1:30742";
+// An ordinary HTTP hostname also covers browsers that omit Fetch Metadata outside secure contexts.
+const origin = "http://ci-agent.test:30742";
 const project = { id: 123, pathWithNamespace: "fixture/desk" };
 const artifactId = randomUUID();
 const prefix = "/web/plannotator/" + artifactId;
@@ -74,16 +77,26 @@ const enqueued: string[] = [];
 const handle = { actorUid, request: channel.request, async stop() { active = false; await channel.stop(); } };
 const matches = scope => scope.gitlabUserId === owner.id && scope.artifactId === artifactId &&
   scope.projectId === project.id && scope.planHash === planHash;
+const localProxy = new class extends LocalPlannotatorProxy {
+  override async startAnnotation(input) {
+    if (!online) throw new Error("Local editor unavailable");
+    const annotation = await super.startAnnotation(input);
+    active = true;
+    return annotation;
+  }
+  override stop(id: string) { active = false; super.stop(id); }
+}();
 const app = await createEnforceServerApp({
   config: { port: 30742, publicBaseUrl: origin, gitlabUrl: "https://gitlab.invalid", gitlabToken: "synthetic",
     botUsername: "operator-bot", agentGitUserName: "bot", agentGitUserEmail: "bot@example.invalid", ignoredUsers: [],
-    mrAutoFixEnabled: true, defaultAgent: "codex", workspaceRoot: dir, runnerImage: "unused", defaultBranch: "main" },
+    plannotatorExecutable: dir + "/local-cli", mrAutoFixEnabled: true, defaultAgent: "codex", workspaceRoot: dir, runnerImage: "unused", defaultBranch: "main" },
   store, queue: { async enqueue(id) { enqueued.push(id); }, async enqueueReportRetry() {}, start() {}, async close() {} },
   userAuth: { enabled: true, async authenticate() { return owner; }, async authenticateUserId() { return owner; },
     async hasProjectAccess(user, id, required) { return user.id === owner.id && id === project.id && required <= level; } },
   runner: {}, gitlabClient: { async createIssueNote() { return { id: 7 }; } },
   statusReporter: { async reportQueued() { return "synthetic"; } },
-  planActors: {
+  plannotatorProxy: local ? localProxy : undefined,
+  planActors: local ? undefined : {
     project,
     async ensure(scope) {
       if (!online || !matches(scope) || scope.markdown !== markdown) throw new Error("Actor unavailable");
@@ -111,7 +124,7 @@ app.addHook("onSend", async (request, reply, payload) => {
 });
 
 mark("browser");
-const browser = await chromium.launch({ executablePath, args: ["--disable-background-networking"] });
+const browser = await chromium.launch({ executablePath, args: ["--disable-background-networking", "--no-proxy-server", "--host-resolver-rules=MAP ci-agent.test 127.0.0.1"] });
 try {
   await app.listen({ host: "127.0.0.1", port: 30742 });
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, serviceWorkers: "block" });
@@ -149,9 +162,9 @@ try {
   assert.equal(bytes, Number(html.headers()["content-length"]));
   assert.ok(bytes > 0 && bytes < 32 * 1024 * 1024);
   assert.equal(read.status(), 200);
-  assert.equal(read.request().headers()["x-ci-agent-plan-actor"], actorUid);
+  if (!local) assert.equal(read.request().headers()["x-ci-agent-plan-actor"], actorUid);
   assert.equal((await read.json()).plan.trim(), markdown.trim());
-  assert.equal(await page.evaluate(async () => (await fetch("/api/file")).status), 404);
+  if (!local) assert.equal(await page.evaluate(async () => (await fetch("/api/file")).status), 404);
 
   // Reporter can see and annotate. The pinned editor otherwise treats HTTP
   // denial as approval. Wait for the button to become interactive again.
@@ -160,15 +173,17 @@ try {
   mark("appearance choice");
   await page.getByRole("dialog").getByRole("button", { name: "Continue", exact: true }).click();
   await page.locator("[data-terminal-tools-announcement-dialog]").getByRole("button", { name: "Got it", exact: true }).click();
-  mark("deny approval");
-  await approve.click({ trial: true });
-  const [rejected] = await Promise.all([api("approve"), approve.click()]);
-  assert.equal(rejected.status(), 404);
-  await approve.click({ trial: true });
-  assert.equal(await page.getByText("Approved", { exact: true }).count(), 0);
-  console.log("Reporter denied, approval remains available");
-  assert.equal(enqueued.length, 0);
-  assert.equal((await store.getIssuePlanArtifact(artifactId))?.approvalStatus, "PENDING");
+  if (!local) {
+    mark("deny approval");
+    await approve.click({ trial: true });
+    const [rejected] = await Promise.all([api("approve"), approve.click()]);
+    assert.equal(rejected.status(), 404);
+    await approve.click({ trial: true });
+    assert.equal(await page.getByText("Approved", { exact: true }).count(), 0);
+    console.log("Reporter denied, approval remains available");
+    assert.equal(enqueued.length, 0);
+    assert.equal((await store.getIssuePlanArtifact(artifactId))?.approvalStatus, "PENDING");
+  }
 
   for (const [index, text] of selections.entries()) {
     mark("comment " + index);
@@ -202,7 +217,7 @@ try {
   mark("accept feedback");
   // The editor loops on this unsupported feature. Keep its settled 404
   // contract, including an explicit browser probe even if polling has paused.
-  assert.equal(await page.evaluate(async () => (await fetch("/api/external-annotations")).status), 404);
+  if (!local) assert.equal(await page.evaluate(async () => (await fetch("/api/external-annotations")).status), 404);
   level = 30;
   const [accepted] = await Promise.all([api("feedback"), send.click({ noWaitAfter: true })]);
   assert.equal(accepted.status(), 200);
@@ -221,18 +236,19 @@ try {
     assert.ok(action.feedback.includes(comment));
   }
   assert.equal(active, false);
-  assert.ok(requests.has("/ci-agent/plannotator/stop"));
+  if (!local) assert.ok(requests.has("/ci-agent/plannotator/stop"));
   mark("supersede");
   await store.supersedeIssuePlanArtifact(artifactId);
   assert.equal(await page.evaluate(async () => (await fetch("/api/approve", { method: "POST" }).catch(() => null))?.ok ?? false), false);
   await page.goto(root);
   await page.getByRole("heading", { name: "CI Agent Plan Archive" }).waitFor();
   assert.equal(enqueued.length, 1);
-  assert.equal(externalAnnotationRequests, 0);
+  if (!local) assert.equal(externalAnnotationRequests, 0);
   assert.equal(escaped.size, 0);
-  console.log("Real editor through mTLS, pending archive, rejection, two annotations, revision and expiry passed", bytes);
+  console.log("Real editor", local ? "local CLI" : "mTLS Actor", "pending archive, rejection, two annotations, revision and expiry passed", bytes);
 } finally {
   mark("router cleanup");
+  localProxy.close();
   channel.close();
   const closing = once(router, "close");
   router.close();
