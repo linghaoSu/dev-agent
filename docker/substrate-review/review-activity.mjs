@@ -51,7 +51,8 @@ function totals(usage) {
 // Only the command event's own fields can enter this projection. Strip known
 // values before bounding the output so a cut cannot expose a secret prefix.
 export function activityText(secrets) {
-  const values = [...new Set(secrets.filter(s => typeof s === "string" && s))].sort((a, b) => b.length - a.length);
+  // Match the shared redactor: short environment values such as "/" are ordinary command text.
+  const values = [...new Set(secrets.filter(s => typeof s === "string" && s.length >= 12))].sort((a, b) => b.length - a.length);
   return text => {
     let result = text
       .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/giu, "[REDACTED]")
