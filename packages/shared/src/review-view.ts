@@ -123,6 +123,54 @@ export interface ReviewViewCommit {
 export type ReviewViewDiffLineEntry = { hunkId: string; index: number } | null | "undone";
 export type ReviewViewDiffLineMap = Record<string, ReviewViewDiffLineEntry[]>;
 
+/** Resolve before either snapshot drops lines for lazy loading. Never bridge a gap in either diff. */
+export function comparisonCommentRuns(full: DiffSnapshot, comparison: DiffSnapshot, map: ReviewViewDiffLineMap) {
+  type Point = { id: string; row: number; line: number };
+  const changes = new Map<string, Point[]>();
+  const byPath = new Map<string, Map<number, Point>>();
+  const sameHead = new Set(comparison.files.flatMap((file) =>
+    file.newPath && (file.newSameAsHead || comparison.headSha === full.headSha) ? [file.newPath] : [],
+  ));
+  for (const file of full.files) {
+    const head = new Map<number, Point>();
+    if (file.newPath && sameHead.has(file.newPath)) byPath.set(file.newPath, head);
+    for (const hunk of file.hunks) {
+      const changed: Point[] = [];
+      changes.set(hunk.hunkId, changed);
+      for (const [row, line] of (hunk.lines ?? []).entries()) {
+        const point = { id: hunk.hunkId, row, line: line.newLine ?? -(line.oldLine ?? 0) };
+        if (line.kind !== "context") changed.push(point);
+        if (file.newPath && sameHead.has(file.newPath) && line.newLine !== undefined) head.set(line.newLine, point);
+      }
+    }
+  }
+  type Run = [string, number[], number[]];
+  const result: Record<string, Run[]> = {};
+  for (const file of comparison.files) {
+    const head = byPath.get(file.newPath ?? "");
+    for (const hunk of file.hunks) {
+      const runs: Run[] = [];
+      let previous: Point | undefined;
+      let index = 0;
+      for (const line of hunk.lines ?? []) {
+        const number = line.newLine ?? -(line.oldLine ?? 0);
+        const entry = line.kind === "context" ? undefined : map[hunk.hunkId]?.[index++];
+        const point = line.kind === "context" ? head?.get(number)
+          : entry && entry !== "undone" ? changes.get(entry.hunkId)?.[entry.index] : undefined;
+        if (point) {
+          if (previous?.id !== point.id || previous.row + 1 !== point.row) runs.push([point.id, [], []]);
+          const run = runs[runs.length - 1]!;
+          run[1].push(number);
+          run[2].push(point.line);
+        }
+        previous = point;
+      }
+      result[hunk.hunkId] = runs;
+    }
+  }
+  return result;
+}
+
 /** §19.3.3 `GET /api/review-views/:id/diffs?from=&to=`. */
 export type ReviewViewDiffResponse =
   | { status: "PENDING" }
@@ -133,6 +181,8 @@ export type ReviewViewDiffResponse =
     toSha: string;
     diff: DiffSnapshot;
     map: ReviewViewDiffLineMap;
+    /** Contiguous rows per comparison hunk. Negative numbers denote old-side deletions. */
+    commentRuns?: Record<string, [fullHunkId: string, comparisonLines: number[], fullLines: number[]][]>;
     /** The changed-line count of every full-diff hunk `map` points into (the full diff may come without lines). */
     changedLines: Record<string, number>;
     diffLinesOmitted?: boolean;

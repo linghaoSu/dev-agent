@@ -15,6 +15,7 @@ import type {
   DiffLine,
   ReviewViewCommentAnchor,
   ReviewViewDiscussion,
+  ReviewViewDiffResponse,
   ReviewViewDraft,
   ReviewViewOriginalPosition,
   ReviewViewResponse,
@@ -461,3 +462,48 @@ export function rewriteGitLabUrl(raw: string, kind: "href" | "src", ctx: GitLabU
   return url.toString();
 }
 
+
+/** Both ends must belong to one run, so a range cannot include unrelated intervening changes. */
+export function comparisonAnchors(runs: Extract<ReviewViewDiffResponse, { status: "READY" }>["commentRuns"]) {
+  type Run = [hunk: string, source: number[], target: number[]];
+  const forward = new Map<string, Run[]>();
+  const reverse = new Map<string, Run[]>();
+  for (const [id, groups] of Object.entries(runs ?? {})) {
+    forward.set(id, groups);
+    for (const [fullId, source, target] of groups) {
+      const back = reverse.get(fullId) ?? [];
+      back.push([id, target, source]);
+      reverse.set(fullId, back);
+    }
+  }
+  function translate(index: Map<string, Run[]>, anchor: ReviewViewCommentAnchor): ReviewViewCommentAnchor | null {
+    const start = anchor.side === "old" ? -anchor.line : anchor.line;
+    const end = (anchor.endSide ?? anchor.side) === "old" ? -(anchor.endLine ?? anchor.line) : anchor.endLine ?? anchor.line;
+    for (const [hunkId, source, target] of index.get(anchor.hunkId) ?? []) {
+      const first = source.indexOf(start);
+      if (first < 0) continue;
+      const last = source.indexOf(end, first);
+      if (last < 0) continue;
+      const from = target[first]!;
+      const to = target[last]!;
+      const result: ReviewViewCommentAnchor = { hunkId, side: from < 0 ? "old" : "new", line: Math.abs(from) };
+      if (last > first) {
+        result.endLine = Math.abs(to);
+        if ((to < 0) !== (from < 0)) result.endSide = to < 0 ? "old" : "new";
+      }
+      return result;
+    }
+    return null;
+  }
+  return {
+    toFull: (anchor: ReviewViewCommentAnchor) => translate(forward, anchor),
+    visible<T extends ReviewViewDraft | ReviewViewDiscussion>(items: T[]): T[] {
+      return items.flatMap((item): T[] => {
+        if (item.outdated) return [];
+        if (!item.anchor) return "draftId" in item && item.discussionId ? [item] : [];
+        const anchor = translate(reverse, item.anchor);
+        return anchor ? [{ ...item, anchor }] : [];
+      });
+    },
+  };
+}

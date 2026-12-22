@@ -72,7 +72,7 @@ export type DiffMode = "stacked" | "split";
 export interface ComposerState {
   selection: LineSelection;
   fileId: string;
-  text: string;
+  textRef: { current: string };
   commentOpen: boolean;
 }
 
@@ -112,7 +112,7 @@ export interface DiffEnv {
   /** §19.3.4 full-diff hunks seen in part (from a comparison):「已看 3/7 行」. */
   partlySeen?: ReadonlyMap<string, { seen: number; total: number }>;
   viewedEditable: boolean;
-  /** Signed in with GitLab, for reads that need the reader's token when comments are off (§19.3.5 a comparison). */
+  /** Signed in with GitLab, for reads that need the reader's token when comments are off. */
   signedIn?: boolean;
   /** `fileIds`: a file's own box was (un)ticked, which (un)folds the file with its hunks (§15.1.7). */
   toggleViewed: (hunkIds: string[], seen: boolean, fileIds?: string[]) => void;
@@ -594,7 +594,7 @@ function RowExtras({
             onTextChange={env.setComposerText}
             suggestion={env.suggestion}
             target={commentTarget}
-            text={env.composer!.text}
+            text={env.composer!.textRef.current}
           />
         ) : null}
         {comments && rowThreads.map((discussion) => (

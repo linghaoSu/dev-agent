@@ -294,6 +294,7 @@ export function MarkdownField({
 // ---------------------------------------------------------------------------
 
 export interface ComposerTarget {
+  publishAnchor?: ReviewViewCommentAnchor | null;
   anchor: ReviewViewCommentAnchor;
   fileId: string;
   /** "src/a.ts:21–23". */
@@ -304,7 +305,7 @@ export interface ComposerTarget {
 export function Composer({
   env,
   target,
-  text,
+  text: initialText,
   onTextChange,
   onCancel,
   onDone,
@@ -319,17 +320,19 @@ export function Composer({
   /** The suggestion block for the selection, fetching the file's lines first when needed; null when not applicable. */
   suggestion: () => Promise<string | null>;
 }) {
+  const [text, setText] = useState(initialText);
   const { controls, reviewing } = env.state;
+  const anchor = target.publishAnchor === undefined ? target.anchor : target.publishAnchor;
   const [busy, setBusy] = useState<"draft" | "now" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const empty = text.trim() === "";
   const submit = async (draft: boolean) => {
-    if (!controls.comment.enabled || empty || uploading) return;
+    if (!anchor || !controls.comment.enabled || empty || uploading) return;
     setBusy(draft ? "draft" : "now");
     setError(null);
     try {
-      await env.actions.comment(target.anchor, text, draft);
+      await env.actions.comment(anchor, text, draft);
       env.toast(draft ? "已添加到评审（GitLab 草稿）" : "评论已发布到 GitLab");
       onDone();
     } catch (failure) {
@@ -375,11 +378,12 @@ export function Composer({
         )}
         label="评论正文"
         minRows={6}
-        onChange={onTextChange}
+        onChange={(value) => { setText(value); onTextChange(value); }}
         onUploadingChange={setUploading}
         placeholder="写下评论；支持 Markdown、建议修改与附件"
         value={text}
       />
+      {!anchor ? <p className="rv-composer-error" role="alert">所选行无法连续对应到 MR 全部改动，请缩小选区或返回全部改动。</p> : null}
       {error ? (
         <p className="rv-composer-error" role="alert">
           {error}
@@ -389,7 +393,7 @@ export function Composer({
         <div className="rv-composer-buttons">
           <button
             className="rv-btn rv-primary"
-            disabled={!controls.comment.enabled || empty || uploading || busy !== null}
+            disabled={!anchor || !controls.comment.enabled || empty || uploading || busy !== null}
             onClick={() => void submit(true)}
             title={disabledTitle(controls.comment)}
             type="button"
@@ -398,7 +402,7 @@ export function Composer({
           </button>
           <button
             className="rv-btn"
-            disabled={!controls.comment.enabled || empty || uploading || busy !== null}
+            disabled={!anchor || !controls.comment.enabled || empty || uploading || busy !== null}
             onClick={() => void submit(false)}
             title={disabledTitle(controls.comment)}
             type="button"

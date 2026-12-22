@@ -7,6 +7,7 @@
  * next READY, so the page's「正在计算」state shows too.
  */
 
+import { comparisonCommentRuns } from "@ci-agent/shared";
 import type { DiffFile, DiffSnapshot, ReviewViewCommit, ReviewViewDiffLineMap, ReviewViewDiffResponse, ReviewViewFileResponse } from "@ci-agent/shared";
 
 const TITLES = [
@@ -93,7 +94,7 @@ export function devComparison(full: DiffSnapshot, fromSha: string, toSha: string
     void position;
   });
   const diff: DiffSnapshot = { baseSha: fromSha, startSha: fromSha, headSha: toSha, truncated: false, files };
-  return { status: "READY", fromSha, toSha, diff, map, changedLines };
+  return { status: "READY", fromSha, toSha, diff, map, changedLines, commentRuns: comparisonCommentRuns(full, diff, map) };
 }
 
 export function devComparisonFile(comparison: ReviewViewDiffResponse, fileId: string): ReviewViewFileResponse | undefined {

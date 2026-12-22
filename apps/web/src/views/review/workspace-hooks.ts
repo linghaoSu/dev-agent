@@ -22,12 +22,13 @@ export function useLineComposer(index: ReviewIndex, omitted: boolean, lazy: Lazy
   const [composer, setComposer] = useState<ComposerState | null>(null);
   const [dragging, setDragging] = useState<LineSelection | null>(null);
 
+  const textRef = useRef("");
   const openComposer = useCallback(
     (selection: LineSelection) =>
       setComposer((previous) => ({
         selection: orderedSelection(selection),
         fileId: index.hunkById.get(selection.hunkId)?.file.fileId ?? "",
-        text: previous?.text ?? "",
+        textRef,
         commentOpen: previous?.commentOpen || canComment,
       })),
     [canComment, index],
@@ -109,8 +110,8 @@ export function useLineComposer(index: ReviewIndex, omitted: boolean, lazy: Lazy
     selectEnter,
     suggestion,
     linedHunk,
-    setComposerText: useCallback((text: string) => setComposer((current) => (current ? { ...current, text } : current)), []),
-    closeComposer: useCallback(() => setComposer(null), []),
+    setComposerText: useCallback((text: string) => { textRef.current = text; }, []),
+    closeComposer: useCallback(() => { textRef.current = ""; setComposer(null); }, []),
   };
 }
 
