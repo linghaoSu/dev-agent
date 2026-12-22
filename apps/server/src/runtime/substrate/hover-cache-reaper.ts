@@ -2,7 +2,7 @@ import { SubstrateControlError, type SubstrateControlClient } from "@ci-agent/ru
 import type { SubstrateHoverPreparedCache } from "./hover-prepared-cache.ts";
 
 const BATCH = 10;
-type Cache = Pick<SubstrateHoverPreparedCache, "expired" | "beginRetirement" | "confirmRetirement">;
+type Cache = Pick<SubstrateHoverPreparedCache, "expired" | "beginRetirement" | "confirmRetirement" | "unpublished" | "retireUnpublished">;
 type Control = Pick<SubstrateControlClient, "getTag" | "deleteTag">;
 
 export function createSubstrateHoverCacheSweep(cache: Cache, control: Control, atespace: string,
@@ -16,6 +16,13 @@ export function createSubstrateHoverCacheSweep(cache: Cache, control: Control, a
       if (signal.aborted) return;
       after = key;
       try {
+        const unpublished = await cache.unpublished(key, now);
+        if (unpublished) {
+          if (!await control.getTag(unpublished, signal)) {
+            await cache.retireUnpublished(key, unpublished.sourceRunId, now);
+          }
+          continue;
+        }
         // This transition and new borrower reservations take the same row lock.
         const saved = await cache.beginRetirement(key, now);
         if (!saved || signal.aborted) continue;

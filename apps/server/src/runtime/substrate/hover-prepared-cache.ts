@@ -132,11 +132,34 @@ export class SubstrateHoverPreparedCache {
 
   async expired(atespace: string, now: Date, after: string, limit: number): Promise<string[]> {
     const rows = await this.db.substrateHoverCache.findMany({
-      where: { atespace, key: { gt: after }, expiresAt: { lte: now }, state: { in: ["ready", "retiring"] },
+      where: { atespace, key: { gt: after }, expiresAt: { lte: now }, state: { in: ["preparing", "ready", "retiring"] },
         borrowers: { none: { state: { not: "released" } } } },
       orderBy: { key: "asc" }, take: limit, select: { key: true },
     });
     return rows.map(row => row.key);
+  }
+
+  async unpublished(key: string, now: Date) {
+    const rows = await this.db.$transaction(tx => tx.$queryRaw<Array<{ atespace: string; name: string; sourceRunId: string }>>(Prisma.sql`
+      SELECT cache.atespace, cache."tagName" AS name, cache."sourceRunId"
+      FROM "SubstrateHoverCache" AS cache
+      JOIN "SubstrateActorRun" AS producer ON producer."runId" = cache."sourceRunId"
+        AND producer."actorUid" = cache."sourceActorUid" AND producer.state = 'released'
+      WHERE cache.key = ${key} AND cache.state = 'preparing' AND cache."tagUid" IS NULL
+        AND cache."expiresAt" <= ${now}
+    `));
+    return rows[0];
+  }
+
+  async retireUnpublished(key: string, sourceRunId: string, now: Date): Promise<void> {
+    await this.db.$transaction(tx => tx.$executeRaw(Prisma.sql`
+      UPDATE "SubstrateHoverCache" AS cache SET state = 'retired'
+      WHERE cache.key = ${key} AND cache."sourceRunId" = ${sourceRunId}
+        AND cache.state = 'preparing' AND cache."tagUid" IS NULL AND cache."expiresAt" <= ${now}
+        AND EXISTS (SELECT 1 FROM "SubstrateActorRun" AS producer
+          WHERE producer."runId" = cache."sourceRunId" AND producer."actorUid" = cache."sourceActorUid"
+            AND producer.state = 'released')
+    `));
   }
 
   async beginRetirement(key: string, now: Date): Promise<SubstrateMetadata | undefined> {

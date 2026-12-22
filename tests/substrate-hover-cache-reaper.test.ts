@@ -7,6 +7,7 @@ const tag = { metadata, scope: 1, sourceActor: { atespace: "ci", name: "prewarm"
 
 function fixture() {
   const cache = { expired: vi.fn().mockResolvedValue(["cache-key"]),
+    unpublished: vi.fn().mockResolvedValue(undefined), retireUnpublished: vi.fn(),
     beginRetirement: vi.fn().mockResolvedValue(metadata), confirmRetirement: vi.fn().mockResolvedValue(true) };
   const control = { getTag: vi.fn().mockResolvedValueOnce(tag).mockResolvedValue(undefined), deleteTag: vi.fn().mockResolvedValue(tag) };
   const onError = vi.fn();
@@ -15,6 +16,16 @@ function fixture() {
 }
 
 describe("native dependency cache retention", () => {
+  it("retires an abandoned publication only after confirming its Tag is absent", async () => {
+    const { cache, control, reap } = fixture();
+    cache.unpublished.mockResolvedValue({ atespace: "ci", name: metadata.name, sourceRunId: "producer" });
+    await reap();
+    expect(cache.retireUnpublished).not.toHaveBeenCalled();
+    expect(control.deleteTag).not.toHaveBeenCalled();
+    await reap();
+    expect(cache.retireUnpublished).toHaveBeenCalledWith("cache-key", "producer", expect.any(Date));
+    expect(cache.beginRetirement).not.toHaveBeenCalled();
+  });
   it("keeps looking up a Tag only after the shared borrower fence admits retirement", async () => {
     const { cache, control, reap } = fixture();
     cache.beginRetirement.mockResolvedValue(undefined);

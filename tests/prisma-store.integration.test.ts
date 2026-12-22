@@ -5214,6 +5214,33 @@ describePrisma("Substrate early view dependency prewarm", () => {
 });
 
 describePrisma("native dependency cache borrowers", () => {
+  it("releases an expired unpublished cache key only after its producer has been released", async () => {
+    const db = await freshPrismaClient();
+    const cache = new SubstrateHoverPreparedCache(db), runs = new PrismaActorRunStore(db);
+    const sourceActorUid = randomUUID(), key = "9".repeat(64), now = new Date();
+    const source = { key, atespace: "ci", sourceRunId: "abandoned", sourceActorUid,
+      sourceActorName: "abandoned", templateUid: randomUUID(), expiresAt: new Date("2000-01-01T00:00:00Z") };
+    const saved = (await cache.reserve(source))!;
+    await runs.reserve({ runId: source.sourceRunId, taskId: "prewarm", actor: { atespace: "ci", name: source.sourceActorName },
+      targetSha: "a".repeat(40), actorTemplate: { atespace: "ci", name: "template" }, planHash: "fixture", templateVersion: "v1" });
+    await runs.compareAndSet(source.sourceRunId, 0, { state: "running", actorUid: sourceActorUid });
+    expect(await cache.expired("ci", now, "", 10)).toContain(key);
+    await expect(cache.unpublished(key, now)).resolves.toBeUndefined();
+    await cache.retireUnpublished(key, source.sourceRunId, now);
+    expect((await db.substrateHoverCache.findUnique({ where: { key } }))?.state).toBe("preparing");
+    await runs.compareAndSet(source.sourceRunId, 1, { state: "released" });
+    await expect(cache.unpublished(key, new Date("1999-01-01T00:00:00Z"))).resolves.toBeUndefined();
+    await expect(cache.unpublished(key, now)).resolves.toEqual({ atespace: "ci", name: saved.tagName, sourceRunId: source.sourceRunId });
+    await cache.retireUnpublished(key, "replacement", now);
+    expect((await db.substrateHoverCache.findUnique({ where: { key } }))?.state).toBe("preparing");
+    await cache.retireUnpublished(key, source.sourceRunId, now);
+    await expect(cache.reserve({ ...source, sourceRunId: "replacement", sourceActorUid: randomUUID(),
+      sourceActorName: "replacement", expiresAt: new Date("2100-01-01T00:00:00Z") }))
+      .resolves.toMatchObject({ state: "preparing", sourceRunId: "replacement", tagUid: null });
+    await cache.retireUnpublished(key, source.sourceRunId, now);
+    expect((await db.substrateHoverCache.findUnique({ where: { key } }))?.sourceRunId).toBe("replacement");
+  });
+
   it("holds private cache retirement while a fenced Actor reservation can still borrow it", async () => {
     const db = await freshPrismaClient();
     const cache = new SubstrateHoverPreparedCache(db);
