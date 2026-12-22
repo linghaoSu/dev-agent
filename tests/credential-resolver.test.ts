@@ -256,6 +256,20 @@ describe("resolveCredential static filtering", () => {
     expect(app.getProjectMemberAll).not.toHaveBeenCalled();
   });
 
+  it("tries multiple project contributors in signup order after personal fallbacks and before inherited routes", async () => {
+    const project = { targetKind: "project", targetRef: "9", runnerAgent: "claude" } as const;
+    const main = { ...binding({ ...project, id: "main" }), exhausted: true, fallbackIds: ["own"] };
+    const own = { ...binding({ ...project, id: "own" }), suspendedFor: ["claude"] };
+    const first = { ...binding({ ...project, id: "z", owner: 8 }), suspendedFor: ["claude"], projectFallback: true };
+    const second = { ...binding({ ...project, id: "a", owner: 9, boundAt: "2026-02-01T00:00:00.000Z" }),
+      suspendedFor: ["claude"], projectFallback: true };
+    const bindings = [second, first, main, binding({ targetKind: "group", targetRef: "a", id: "group" })];
+    expect(expectOk(await harness({ bindings: [...bindings, own] }).resolve()).bindingId).toBe("own");
+    expect(expectOk(await harness({ bindings }).resolve()).bindingId).toBe("z");
+    expect(expectOk(await harness({ bindings, members: { "9:8": { access_level: 20 } } }).resolve()).bindingId).toBe("a");
+    expect(expectOk(await harness({ bindings, users: { 8: undefined, 9: undefined } }).resolve()).bindingId).toBe("group");
+  });
+
   it("reports no_binding when nothing is bound", async () => {
     expect(await harness().resolve()).toMatchObject({ ok: false, reason: "no_binding", retryable: false, exclusions: [] });
   });

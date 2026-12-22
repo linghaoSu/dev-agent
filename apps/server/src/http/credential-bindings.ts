@@ -201,6 +201,7 @@ export function registerCredentialBindingRoutes(
     const bindings = await store.listCredentialBindingsByTarget(target.targetKind, target.targetRef);
     const resolveTargetCredential = deps.resolveTargetCredential;
     const exhaustedAgents: AgentName[] = [];
+    const projectFallbackAgents: AgentName[] = [];
     const effectiveAgents = new Map<string, AgentName[]>();
     for (const agent of AGENT_NAMES) {
       if (!resolveTargetCredential) {
@@ -219,7 +220,11 @@ export function registerCredentialBindingRoutes(
         effectiveAgents.set(resolved.bindingId, agents);
       }
     }
+    for (const binding of bindings) {
+      if (binding.projectFallback) projectFallbackAgents.push(...(effectiveAgents.get(binding.id) ?? []));
+    }
     return {
+      ...(projectFallbackAgents.length ? { projectFallbackAgents } : {}),
       ...(exhaustedAgents.length ? { exhaustedAgents } : {}),
       bindings: bindings
         .filter(b => b.credential.ownerGitlabUserId === userId ||
@@ -227,7 +232,7 @@ export function registerCredentialBindingRoutes(
         .map(b => {
           const view = toBindingView(b, effectiveAgents.get(b.id) ?? []);
           if (!b.runnerAgent || b.credential.ownerGitlabUserId !== userId) return view;
-          return { ...view, primary: !b.suspendedFor?.includes(b.runnerAgent), revision: bindingRevision(b),
+          return { ...view, ...(b.projectFallback ? { projectFallback: true } : {}), primary: !b.suspendedFor?.includes(b.runnerAgent), revision: bindingRevision(b),
             fallbackIds: b.fallbackIds?.filter(id => bindings.some(row => row.id === id && row.credential.ownerGitlabUserId === userId)) ?? [] };
         }),
       canUnbindOthers,
@@ -262,8 +267,13 @@ export function registerCredentialBindingRoutes(
     const targetLabel = target.targetKind === "project"
       ? await projectLabel(deps, user, target.targetRef!)
       : target.targetLabel;
-    const pending = body.asFallback === true || (isCustomProviderMethod(credential.method) && !savedMapping?.model);
+    const projectFallback = body.projectFallback === true;
+    if (projectFallback && target.targetKind !== "project") {
+      throw new BindingRouteError(400, "成员兜底仅适用于项目", "invalid_request");
+    }
+    const pending = projectFallback || body.asFallback === true || (isCustomProviderMethod(credential.method) && !savedMapping?.model);
     const binding = await store.createCredentialBinding({
+      ...(projectFallback ? { projectFallback: true } : {}),
       ...(pending ? { suspendedFor: [runnerAgent] } : {}),
       credentialId,
       runnerAgent,
@@ -336,7 +346,7 @@ export function registerCredentialBindingRoutes(
     }
     for (const id of ids) {
       const row = rows.find(item => item.id === id);
-      if (!row || row.credential.ownerGitlabUserId !== user.id || row.runnerAgent !== runner ||
+      if (!row || row.projectFallback || row.credential.ownerGitlabUserId !== user.id || row.runnerAgent !== runner ||
           !row.suspendedFor?.includes(runner) || row.credentialId === primary.credentialId ||
           (!primary.fallbackIds?.includes(id) && !credentialCandidatesForAgent([row], runner, id).length)) {
         throw new BindingRouteError(400, "只能添加本人在当前范围和 Runner 下的可用凭证", "invalid_request");

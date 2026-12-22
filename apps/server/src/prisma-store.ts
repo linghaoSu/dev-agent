@@ -2581,6 +2581,7 @@ export class PrismaTaskStore implements TaskStore {
           ...(input.id !== undefined ? { id: input.id } : {}),
           credentialId: input.credentialId,
           runnerAgent: input.runnerAgent ?? null,
+          ...(input.projectFallback ? { projectFallback: true } : {}),
           suspendedFor: input.suspendedFor ?? [],
           modelMapping: input.modelMapping ? toJson(input.modelMapping) : Prisma.DbNull,
           targetKind: input.targetKind,
@@ -2632,6 +2633,7 @@ export class PrismaTaskStore implements TaskStore {
           if (!binding) return update(delegate);
           return delegate.update({ where: { id }, data: {
             boundAt: new Date(normalizeCredentialTimestamp(boundAt, "boundAt")),
+            projectFallback: false,
             suspendedFor: binding.suspendedFor.filter((agent) => agent !== runner),
           } });
         })
@@ -7513,6 +7515,7 @@ function credentialBindingFromRow(row: PrismaCredentialBindingRow): CredentialBi
   return {
     id: row.id,
     credentialId: row.credentialId,
+    ...(row.projectFallback ? { projectFallback: true } : {}),
     ...(row.fallbackIds?.length ? { fallbackIds: row.fallbackIds } : {}),
     ...(row.suspendedFor?.length ? { suspendedFor: row.suspendedFor } : {}),
     ...(isAgentName(row.runnerAgent) ? { runnerAgent: row.runnerAgent } : {}),

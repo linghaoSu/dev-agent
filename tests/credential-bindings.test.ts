@@ -71,6 +71,31 @@ describe("credential binding API", () => {
     expect(listed.json().bindings[0]).not.toHaveProperty("storageDir");
   });
 
+  it("lets Developers contribute independently without replacing another member's primary", async () => {
+    const { app, store, headers } = await bindingApp({ projectAccess: () => 30 });
+    const url = "/api/projects/7/credential-bindings";
+    const other = await seedCredential(store, { ownerGitlabUserId: 99, ownerUsername: "bob" });
+    const main = await store.createCredentialBinding({ credentialId: other.id, runnerAgent: "codex",
+      targetKind: "project", targetRef: "7", boundByUserId: 99 });
+    const add = (credentialId: string) => app.inject({ method: "POST", url, headers,
+      payload: { credentialId, runnerAgent: "codex", projectFallback: true, asFallback: true } });
+    expect((await add(other.id)).statusCode).toBe(403);
+    const mine = await seedCredential(store);
+    const response = await add(mine.id);
+    expect(response.statusCode).toBe(201);
+    const id = response.json().id;
+    expect(await store.getCredentialBinding(main.id)).toEqual(main);
+    const list = async () => (await app.inject({ method: "GET", headers, url })).json();
+    expect((await list()).bindings).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: main.id, effective: true }),
+      expect.objectContaining({ id, effective: false, projectFallback: true }),
+    ]));
+    await store.updateCredential(other.id, { disabledReason: "manual" });
+    expect(await list()).toMatchObject({ projectFallbackAgents: ["codex"], bindings: [{ id, effective: true }] });
+    expect((await app.inject({ method: "DELETE", headers, url: url + "/" + id })).statusCode).toBe(204);
+    expect(await store.getCredentialBinding(main.id)).toEqual(main);
+  });
+
   it("binds one Copilot credential independently to Codex and Claude, then switches priority", async () => {
     const { app, store, headers } = await bindingApp({ projectAccess: () => 40 });
     const credential = await seedCredential(store, { agent: undefined, method: "copilot", storageDir: undefined });

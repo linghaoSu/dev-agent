@@ -19,3 +19,5 @@
 - The approved Substrate migration permits explicit additional native Codex MR review projects in the private deployment file. Module `kernel.runner`, future registry keys `runner.substrate.additionalReviews` and `runner.substrate.additionalReviews.checkoutSource` for the optional intake-only checkout. No new environment variable or console setting.
 - The approved Substrate migration restores the existing read-only task preview for matched Codex MR reviews in `console.tasks`. It uses the existing `review.visualVerification` setting and the fixed localhost Playwright capability. No additional settings or navigation items are introduced.
 - On 2026-12-21 the maintainer approved ordered personal fallback credentials and read-only provider quota snapshots in `kernel.credential`. The existing `credential.binding` setting records the order. No new environment variable or navigation item is required.
+
+- Project Developers may contribute their own credentials as project fallbacks under the existing `kernel.credential` setting `credential.binding`. This approved extension keeps personal ordering private and adds no environment variable.

@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; media-src data:; base-uri 'none'; form-action 'none'">
+<title>Dev Agent · 项目成员兜底 · 本地设计稿</title>
+<style>
+/* Same tokens as apps/web/src/styles.css, Phase 4 desktop. */
+:root{color-scheme:light;--bg:#eeece8;--raise:#f5f3ef;--panel:#faf8f4;--hover:#efede8;--line:#dedcd9;--hard:#c8c4c0;--ink:#292630;--sub:#50505a;--muted:#646371;--ac:#5146a1;--link:#514193;--tint:#eeebfb;--ok:#2a765d;--warn:#885114;--bad:#a83850;--focus:#5c4bae;--mono:ui-monospace,SFMono-Regular,Consolas,monospace;--label:clamp(172px,14vw,202px)}
+:root[data-theme=dark]{color-scheme:dark;--bg:#141318;--raise:#1a191f;--panel:#211f26;--hover:#29272f;--line:#37343d;--hard:#47434f;--ink:#f1eef4;--sub:#bdbcc6;--muted:#a19faa;--ac:#5753ab;--link:#c1bbff;--tint:#302b45;--ok:#78cfaa;--warn:#dfb672;--bad:#f0949f;--focus:#aaa1ff}
+*{box-sizing:border-box;min-width:0}
+body,button,input,select,textarea{font:14px/1.5 system-ui,"PingFang SC","Microsoft YaHei",sans-serif;color:var(--ink);margin:0}
+body{background:var(--bg);font-variant-numeric:tabular-nums} h1,h2,h3,p,ul{margin:0}h1{font-size:22px;letter-spacing:-.4px}h2{font-size:16px}h3{font-size:14px}b,strong,h1,h2,h3{font-weight:620}
+small,.muted{color:var(--muted);font-size:12px} .sub{color:var(--sub);font-size:13px} .good{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}
+code,.mono{font:12px/1.55 var(--mono)}code{color:var(--sub)}.truncate{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+button,a,summary,select{cursor:pointer}button,a{color:inherit;text-decoration:none}button{background:none;border:0;padding:0}svg{display:inline-block;flex:0 0 auto;vertical-align:middle}
+button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.57;cursor:not-allowed}
+:focus-visible{outline:2px solid var(--focus);outline-offset:2px;border-radius:5px}
+.btn,.icon,.tag,.tab,.side,.jump,.crumb,.chip,.slot{display:inline-flex;align-items:center;justify-content:center;gap:6px;border-radius:6px}
+.btn,.icon,.chip{flex:0 0 auto;align-self:center;white-space:nowrap;padding:5px 12px;min-height:32px;border:1px solid var(--hard);font-size:13px;line-height:20px;font-weight:530;background:var(--panel)}
+.btn:not(:disabled):hover,.icon:hover,.side:hover,.jump:hover,.slot:hover,.crumb:hover,.chip:hover,summary:hover{background:var(--hover)}
+.btn.primary{background:var(--ac);border-color:var(--ac);color:white}.btn.primary:not(:disabled):hover,.btn.danger:not(:disabled):hover{filter:brightness(1.12)}
+body{background:var(--panel)}header,.line,.tools,.sim{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{padding:10px 24px;background:var(--raise);border-bottom:1px solid var(--line)}
+main{display:grid;grid-template-columns:148px 1fr;gap:32px;max-width:1190px;margin:34px auto;padding:0 20px 120px}
+aside{padding-top:16px}aside div{padding:10px 12px;border-radius:6px;font-size:13px;color:var(--sub)}.on{background:var(--tint);color:var(--link);font-weight:600}
+.box{border:1px solid var(--line);border-radius:9px;overflow:hidden;margin:12px 0 24px}
+.line{padding:14px 16px;background:var(--raise)}.line+.line,.part{border-top:1px solid var(--line)}.line.on{background:var(--tint)}.label{width:21%;font-weight:400}.grow{flex:1}.part{padding:18px 20px}.tools{gap:8px}h2{margin-bottom:8px}p.sub{margin:5px 0 12px}.link{color:var(--link)}.remove{color:var(--bad)}select{background:var(--panel);border:1px solid var(--hard);border-radius:6px;padding:7px 10px;max-width:100%}
+.entry{display:grid;grid-template-columns:26px minmax(150px,1fr) minmax(165px,1fr) auto;align-items:center;gap:10px;padding:12px 0;border-bottom:1px solid var(--line)}.entry:last-child{border-bottom:none}.quota{font-size:13px}.bar{height:4px;max-width:154px;background:var(--line);border-radius:4px;margin:5px 0;overflow:hidden}.bar i{display:block;height:100%;background:var(--ok)}
+.sim{position:fixed;bottom:0;left:0;right:0;background:var(--raise);border-top:1px solid var(--line);padding:12px 22px;font-size:13px}.pill{border-radius:5px;padding:3px 7px;background:var(--tint);font-size:12px;color:var(--link)}.status{padding:12px 0 0;font-size:13px;color:var(--ok)}.identity{font-size:12px;color:var(--muted)}.identity b{color:var(--ink)}
+@media(max-width:800px){aside{display:none}main{display:block;margin-top:18px;padding:0 12px 160px}.entry{grid-template-columns:22px 1fr auto}.entry .quota{grid-column:2/4;grid-row:2}.part{padding:14px}.sim{gap:6px;padding:8px}.label{width:auto}.line{gap:8px}header{padding:10px}.tools{flex-wrap:wrap}}
+.entry{grid-template-columns:76px minmax(135px,1fr) minmax(168px,1fr) 244px;min-height:82px;gap:14px}
+.entry .tools{justify-content:flex-end;gap:16px}.entry .tools button{font-size:13px;padding:6px 0}
+.order{text-align:center;font-variant-numeric:tabular-nums;color:var(--sub)}.order .pill{font-weight:600}
+.routes{margin:0;padding:0;list-style:none}.foot{padding-top:16px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;border-top:1px solid var(--line)}.foot .status{padding:0}
+dialog{width:min(560px,92%);background:var(--panel);color:var(--ink);border:1px solid var(--hard);border-radius:12px;padding:20px}dialog::backdrop{background:#120f2440}
+@media(max-width:1060px){.entry{grid-template-columns:68px 1fr 1fr;gap:6px 12px}.entry .tools{grid-column:2/4;justify-content:flex-start}.entry .quota{grid-column:3;grid-row:1}}
+@media(max-width:570px){.entry{grid-template-columns:62px 1fr}.entry .quota{grid-column:2;grid-row:2}.entry .tools{grid-column:1/3;justify-content:flex-end;gap:14px}.part{padding:12px}.order .pill{padding:3px 5px}}
+</style>
+<header><span class="sub">项目　›　示例空间　›</span><strong>studio · 项目设置</strong><span class="grow"></span><button class="link" onclick="theme()">切换主题</button><span id="viewer"></span></header>
+<main><aside><div>默认行为</div><div class="on">凭证</div><div>评审设置</div><div>忽略规则</div><div>槽位技能</div></aside><section id="panel"></section></main>
+
+<div class="sim"><strong>项目兜底演示</strong><small>合成数据</small>
+<label>Developer <select id="who" onchange="render()"><option>Bob</option><option>Chen</option></select></label>
+<label>主凭证 <select id="condition" onchange="render()"><option>可用</option><option>额度耗尽</option></select></label>
+<span class="grow"></span><button class="btn" onclick="location.reload()">重置演示</button></div>
+<script>
+const el=id=>document.getElementById(id);
+const pool=[];
+function theme(){const d=document.documentElement;d.dataset.theme=d.dataset.theme==='light'?'dark':'light'}
+function contribute(value){if(value){pool.push(value);render()}}
+function withdraw(id){pool.splice(id,1);render()}
+function render(){
+ const user=el('who').value.toLowerCase(),expired=el('condition').selectedIndex===1;
+ const mine=id=>id.startsWith(user+'-');
+ const choices=['work','spare'].map(name=>user+'-'+name).filter(name=>!pool.includes(name));
+ const winner=expired?pool[0]:null;
+ el('viewer').textContent='@'+user;
+ const state=!expired?'alice-codex':winner?'项目兜底生效中':'已绑定，额度耗尽';
+ const rows=pool.map((id,i)=>mine(id)?`<li class="entry">
+   <span class="pill">项目兜底</span><div><b>${id}</b><br><small>登录产物 · 我</small></div>
+   <span class="good">${winner===id?'当前生效':'等待使用'}</span>
+   <div class="tools"><button class="remove" onclick="withdraw(${i})">移除</button></div></li>`:'').join('');
+ el('panel').innerHTML=`<h2>凭证</h2><p class="sub">每个 Runner 单独设置。选择后立即保存。个人兜底列表和额度仅本人可见。</p>
+ <div class="box"><div class="line on"><span class="label">Codex 凭证</span><b class="grow">${state}</b>
+ <span class="sub">${!expired?'登录产物 · @alice':winner?'已使用成员提供的兜底凭证':'等待额度恢复或配置其他可用凭证'}</span></div>
+ <div class="part"><p class="sub">下方可切换主凭证，也可单独添加自己的兜底凭证。</p>
+ <ul class="routes">${expired?'':'<li class="entry"><span class="pill">主凭证</span><b>alice-codex</b><span>登录产物 · @alice</span><div class="tools">当前生效</div></li>'}${rows}</ul>
+ <div class="foot"><select disabled><option>切换主凭证</option></select></div>
+ <div class="foot"><select aria-label="添加我的兜底凭证" onchange="contribute(this.value)" ${choices.length?'':'disabled'}>
+ <option value="">＋ 添加我的兜底凭证</option>${choices.map(id=>'<option value="'+id+'">'+id+' · 登录产物</option>').join('')}</select>
+ <small>${choices.length?'不切换主凭证。主凭证和个人兜底不可用时，按添加顺序使用成员凭证，消耗提供者的额度。':'没有可添加的凭证。'}</small></div></div></div>`;
+}
+render();
+</script>
