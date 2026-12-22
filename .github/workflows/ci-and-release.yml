@@ -396,14 +396,30 @@ jobs:
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
           docker buildx imagetools inspect "$repo@$digest"
           jq -n --arg key "$COMPONENT" --arg image "$repo@$digest" '{($key): $image}' > image.json
-      - name: Verify the optional server with Plannotator
+      - name: Verify and publish the optional server with Plannotator
         if: github.event_name == 'push' && matrix.component == 'server'
         run: |
-          base="ghcr.io/${GITHUB_REPOSITORY,,}-server:$GITHUB_SHA-r$RELEASE_ID"
-          derived="dev-agent-server-with-plannotator:$GITHUB_SHA"
+          set -euo pipefail
+          base=$(jq -er .server image.json)
+          repo="ghcr.io/${GITHUB_REPOSITORY,,}-server"
+          derived="$repo:$GITHUB_SHA-r$RELEASE_ID-plannotator-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           docker build --platform linux/amd64 --build-arg "SERVER_BASE_IMAGE=$base" \
             -f docker/server-with-plannotator.Dockerfile -t "$derived" .
           bash scripts/verify-server-with-plannotator.sh "$derived"
+          push_output=$(mktemp)
+          docker push "$derived" | tee "$push_output"
+          digest=$(sed -nE 's/.*digest: (sha256:[a-f0-9]{64}) size: [0-9]+$/\1/p' "$push_output")
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          docker buildx imagetools inspect "$repo@$digest"
+          jq -n --arg commit "$GITHUB_SHA" --arg base "$base" --arg image "$repo@$digest" \
+            '{commit: $commit, base: $base, serverWithPlannotator: $image}' > server-with-plannotator.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push' && matrix.component == 'server'
+        with:
+          name: server-with-plannotator
+          overwrite: true
+          path: server-with-plannotator.json
+          if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: image-${{ matrix.component }}
