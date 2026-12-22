@@ -81,8 +81,7 @@ RUN set -eux; \
     "$PLANNOTATOR_HOME/apps/vscode-extension" \
     "$PLANNOTATOR_HOME/apps/waitlist-service" \
     "$PLANNOTATOR_HOME/packages/editor" \
-    "$PLANNOTATOR_HOME/packages/review-editor" \
-    "$PLANNOTATOR_HOME/packages/ui"; \
+    "$PLANNOTATOR_HOME/packages/review-editor"; \
   find "$PLANNOTATOR_HOME" -type d \( -name .git -o -name .github -o -name tests -o -name __tests__ \) -prune -exec rm -rf {} \;; \
   find "$PLANNOTATOR_HOME" -type f \( -name "*.test.ts" -o -name "*.test.tsx" -o -name "*.spec.ts" -o -name "*.spec.tsx" -o -name "*.map" \) -delete; \
   printf '%s\n' \
