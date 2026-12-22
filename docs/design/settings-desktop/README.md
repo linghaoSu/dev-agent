@@ -41,3 +41,7 @@ Open Design 的 Dev Agent 项目源文件为 `Project-Environment-Variables.html
 ### 测试环境出口白名单
 
 Open Design 的 Dev Agent 项目源文件为 `Project-Test-Egress.html`。交互原型 `project-test-egress.html` 默认空列表，可切换只读、已配置、达到上限和深浅主题。增删仅影响页面合成数据，不发起网络请求。
+
+### 项目成员兜底
+
+[交互稿](./project-contributions.html) 从 Open Design 的 Dev Agent 项目 `Project-Contributions-Desktop.html` 导出。先以 Bob 的身份添加凭证，再切换到 Chen 添加另一份。将主凭证设为额度耗尽，切回 Bob 移除生效的凭证，Chen 的凭证会接替。示例中主凭证所有者未配置个人兜底。各成员仅看到自己的兜底列表。切换主凭证控件仅用于展示位置。
