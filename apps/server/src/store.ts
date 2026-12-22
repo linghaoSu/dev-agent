@@ -2415,7 +2415,7 @@ export interface AgentCredentialStore {
   updateCredential(id: string, patch: UpdateCredentialPatch, expected?: CredentialUpdateGuard): Promise<AgentCredentialRecord | undefined>;
   deleteCredential(id: string): Promise<boolean>;
 
-  createCredentialBinding(input: CreateCredentialBindingInput, select?: boolean): Promise<CredentialBindingRecord>;
+  createCredentialBinding(input: CreateCredentialBindingInput, select?: boolean | "append"): Promise<CredentialBindingRecord>;
   getCredentialBinding(id: string): Promise<CredentialBindingRecord | undefined>;
   prioritizeCredentialBinding(
     id: string,
@@ -4144,7 +4144,7 @@ export class InMemoryStore implements TaskStore {
     return true;
   }
 
-  async createCredentialBinding(input: CreateCredentialBindingInput, select?: boolean): Promise<CredentialBindingRecord> {
+  async createCredentialBinding(input: CreateCredentialBindingInput, select?: boolean | "append"): Promise<CredentialBindingRecord> {
     const targetRef = normalizeCredentialTargetRef(input.targetKind, input.targetRef);
     if (!this.agentCredentials.has(input.credentialId)) {
       throw new CredentialInputError(`credential ${input.credentialId} does not exist`);
@@ -4174,7 +4174,20 @@ export class InMemoryStore implements TaskStore {
     };
     if (input.projectFallback) record.projectFallback = true;
     if (input.suspendedFor) record.suspendedFor = [...input.suspendedFor];
-    if (select && record.runnerAgent) this.suspendOtherBindings(record, record.runnerAgent);
+    if (select === "append" && record.runnerAgent) {
+      const runner = record.runnerAgent;
+      const occupied = [...this.credentialBindings.values()].some(b => {
+        if (b.targetKind !== "project" || b.targetRef !== record.targetRef) return false;
+        const credential = this.agentCredentials.get(b.credentialId);
+        const matches = b.runnerAgent ? b.runnerAgent === runner :
+          credential?.method === "copilot" ? runner !== "opencode" : credential?.agent === runner;
+        return matches && (b.projectFallback || !b.suspendedFor?.includes(runner));
+      });
+      if (occupied) {
+        record.projectFallback = true;
+        record.suspendedFor = [runner];
+      }
+    } else if (select && record.runnerAgent) this.suspendOtherBindings(record, record.runnerAgent);
     this.credentialBindings.set(record.id, record);
     return cloneCredentialBinding(record);
   }
@@ -4189,7 +4202,9 @@ export class InMemoryStore implements TaskStore {
       .filter(b => b.targetKind === selected.targetKind && b.targetRef === selected.targetRef &&
         b.runnerAgent === runner && !b.suspendedFor?.includes(runner))
       .sort(compareCredentialBindings)[0];
-    if (previous && previous.id !== selected.id && selected.runnerAgent === runner &&
+    if (previous && previous.id !== selected.id && selected.targetKind === "project" && selected.projectFallback) {
+      previous.projectFallback = true;
+    } else if (previous && previous.id !== selected.id && selected.runnerAgent === runner &&
         this.agentCredentials.get(previous.credentialId)?.ownerGitlabUserId === this.agentCredentials.get(selected.credentialId)?.ownerGitlabUserId) {
       selected.fallbackIds = [previous.id, ...(previous.fallbackIds ?? []).filter(id => id !== selected.id)];
       delete previous.fallbackIds;
@@ -4215,8 +4230,8 @@ export class InMemoryStore implements TaskStore {
       boundAt: normalizeCredentialTimestamp(boundAt, "boundAt"),
     };
     if (runner) {
-      delete next.projectFallback;
       this.suspendOtherBindings(next, runner);
+      delete next.projectFallback;
       next.suspendedFor = (current.suspendedFor ?? []).filter((agent) => agent !== runner);
     }
     this.credentialBindings.set(id, next);

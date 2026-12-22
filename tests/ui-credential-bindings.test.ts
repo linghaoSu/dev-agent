@@ -335,15 +335,14 @@ describe("credential bindings section", () => {
     }));
     expect(html.match(/未配置/g)).toHaveLength(3);
     expect(html).toContain("还没有可选凭证，请先在「我的凭证」中新建凭证。");
-    expect(html.match(/<select/g)).toHaveLength(6);
+    expect(html.match(/<select/g)).toHaveLength(3);
     for (const runner of ["codex", "claude", "opencode"]) {
       expect(html).toContain(`data-testid="runner-credential-${runner}"`);
-      expect(html).toContain(`data-testid="project-fallback-${runner}"`);
     }
     expect(html).not.toContain("无法确认凭证路由");
   });
 
-  it("renders separate primary and project fallback selectors for each runner and never any secret material", () => {
+  it("renders one add selector for each runner and never any secret material", () => {
     const html = renderToStaticMarkup(createElement(CredentialBindingsSection, {
       target: { kind: "project", ref: "7" },
       targetLabel: "fe/alpha",
@@ -365,10 +364,9 @@ describe("credential bindings section", () => {
     expect(html).toContain('data-testid="runner-route-claude"');
     expect(html).toContain('data-testid="runner-route-opencode"');
     expect(html).not.toContain('data-testid="runner-route-cursor"');
-    expect(html.match(/<select/g)).toHaveLength(6);
+    expect(html.match(/<select/g)).toHaveLength(3);
     for (const runner of ["codex", "claude", "opencode"]) {
       expect(html).toContain(`data-testid="runner-credential-${runner}"`);
-      expect(html).toContain(`data-testid="project-fallback-${runner}"`);
     }
     expect(html).toContain("Claude Code");
     expect(html).toContain('class="runner-route-unbind"');
@@ -487,14 +485,26 @@ describe("credential bindings section", () => {
     expect(selectedRunnerBinding([{ ...wildcard, effectiveForAgents: [] }], "claude")).toBeUndefined();
   });
 
+  it.each([true, false])("shows other members' project fallbacks with promotion limited by project role (%s)", canPromote => {
+    const html = renderToStaticMarkup(createElement(CredentialBindingsSection, {
+      target: { kind: "project", ref: "7" }, targetLabel: "example", heading: "凭证", currentUserId: 42,
+      initialCanPrioritize: canPromote,
+      initialBindings: [binding({ runnerAgent: "codex", effective: true }),
+        binding({ id: "other", ownerGitlabUserId: 99, label: "Bob shared", projectFallback: true, runnerAgent: "codex", effective: false })],
+      initialCredentials: [],
+    }));
+    expect(html).toContain("Bob shared");
+    expect(html.includes("设为主凭证</button>")).toBe(canPromote);
+  });
+
   it("offers a project contribution without switching another owner's primary", () => {
     const html = renderToStaticMarkup(createElement(CredentialBindingsSection, {
       target: { kind: "project", ref: "7" }, targetLabel: "example", heading: "凭证", currentUserId: 42,
       initialBindings: [binding({ runnerAgent: "codex", effective: true, ownerGitlabUserId: 99 })],
       initialCredentials: [credential({ id: "new", label: "My Codex", agent: "codex" })],
     }));
-    expect(html).toContain("Codex 添加我的兜底凭证");
-    expect(html).toContain("My Codex · API Key");
+    expect(html).toContain("Codex 添加凭证");
+    expect(html).toContain("My Codex · 我的未绑定凭证 · API Key");
   });
 
   it("shows existing bindings and compatible unbound credentials in the runner selector", () => {

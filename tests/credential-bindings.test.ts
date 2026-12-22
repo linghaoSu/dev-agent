@@ -84,6 +84,7 @@ describe("credential binding API", () => {
     const response = await add(mine.id);
     expect(response.statusCode).toBe(201);
     const id = response.json().id;
+    expect((await app.inject({ method: "PUT", url: url + "/" + id + "/priority", headers })).statusCode).toBe(403);
     expect(await store.getCredentialBinding(main.id)).toEqual(main);
     const list = async () => (await app.inject({ method: "GET", headers, url })).json();
     expect((await list()).bindings).toEqual(expect.arrayContaining([
@@ -168,7 +169,7 @@ describe("credential binding API", () => {
     expect(list.json().bindings.find((row: { effective: boolean }) => row.effective)?.id).toBe(a);
   });
 
-  it("hides displaced credentials and never revives them on unbind until the owner reselects", async () => {
+  it("lets a project Maintainer promote another member’s fallback and keeps the old primary usable", async () => {
     const store = new InMemoryStore();
     const alice = await seedCredential(store);
     const bob = await seedCredential(store, { ownerGitlabUserId: 99, ownerUsername: "bob", label: "Bob" });
@@ -202,17 +203,23 @@ describe("credential binding API", () => {
       viewer = bob;
       expect(await list()).toMatchObject([{ id: first, effective: true }]);
       const second = await bind();
-      expect(await list()).toMatchObject([{ id: second, effective: true }]);
-      for (const [method, suffix] of [["PUT", "priority"], ["PUT", "model-mapping"], ["GET", "models"]] as const) {
-        expect((await app.inject({ method, url: `${url}/${first}/${suffix}` })).statusCode).toBe(403);
-      }
-      expect((await app.inject({ method: "DELETE", url: `${url}/${first}` })).statusCode).toBe(404);
-      expect((await app.inject({ method: "DELETE", url: `${url}/${second}` })).statusCode).toBe(204);
-      expect(await list()).toEqual([]);
+      expect(await list()).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: second, projectFallback: true, effective: false }),
+        expect.objectContaining({ id: first, effective: true }),
+      ]));
       viewer = alice;
-      expect(await list()).toMatchObject([{ id: first, effective: false }]);
-      expect((await app.inject({ method: "PUT", url: `${url}/${first}/priority` })).statusCode).toBe(200);
-      viewer = bob;
+      const shared = (await list()).find((row: {id: string}) => row.id === second);
+      expect(shared).toMatchObject({ ownerUsername: "bob", projectFallback: true });
+      expect(shared).not.toHaveProperty("revision");
+      for (const [method, suffix] of [["PUT", "model-mapping"], ["GET", "models"]] as const) {
+        expect((await app.inject({ method, url: `${url}/${second}/${suffix}` })).statusCode).toBe(403);
+      }
+      expect((await app.inject({ method: "PUT", url: `${url}/${second}/priority` })).statusCode).toBe(200);
+      expect(await list()).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: second, effective: true }),
+        expect.objectContaining({ id: first, projectFallback: true, effective: false }),
+      ]));
+      expect((await app.inject({ method: "DELETE", url: `${url}/${second}` })).statusCode).toBe(204);
       expect(await list()).toMatchObject([{ id: first, effective: true }]);
     } finally {
       await app.close();
@@ -393,7 +400,7 @@ describe("credential binding API", () => {
       await store.updateCredential(credential.id, { quota: { source: "codex", observedAt: Date.now(),
         windows: [{ unit: "percent", remaining: 0, minutes: 300, resetsAt: Date.now() + 60000 }] } });
       const depleted = await app.inject({ method: "GET", url });
-      expect(depleted.json()).toEqual({ bindings: [], exhaustedAgents: ["codex"], canUnbindOthers: true });
+      expect(depleted.json()).toEqual({ bindings: [], exhaustedAgents: ["codex"], canUnbindOthers: true, ...(targetKind === "project" ? { canPrioritize: true } : {}) });
 
       accessLevel = 0;
       cache.invalidateOwner(ownerId);
@@ -564,7 +571,7 @@ describe("credential binding API", () => {
       method: "PUT",
       url: `/api/projects/7/credential-bindings/${foreign.id}/priority`,
       headers,
-    })).statusCode).toBe(200);
+    })).statusCode).toBe(403);
     expect((await store.getCredentialBinding(foreign.id))?.boundByUserId).toBe(99);
     const removed = await app.inject({
       method: "DELETE",

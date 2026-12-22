@@ -2022,10 +2022,10 @@ export async function fetchBoundCredentialTargets(): Promise<{
 
 export async function fetchCredentialBindings(
   target: BindingTarget,
-): Promise<{ bindings: CredentialBinding[]; canUnbindOthers: boolean; exhaustedAgents?: AgentName[]; projectFallbackAgents?: AgentName[] }> {
+): Promise<{ bindings: CredentialBinding[]; canUnbindOthers: boolean; canPrioritize?: boolean; exhaustedAgents?: AgentName[]; projectFallbackAgents?: AgentName[] }> {
   const response = await fetch(bindingBasePath(target), { credentials: "same-origin" });
   if (!response.ok) throw await codedError(response, "无法读取凭证绑定");
-  return response.json() as Promise<{ bindings: CredentialBinding[]; canUnbindOthers: boolean; exhaustedAgents?: AgentName[]; projectFallbackAgents?: AgentName[] }>;
+  return response.json() as Promise<{ bindings: CredentialBinding[]; canUnbindOthers: boolean; canPrioritize?: boolean; exhaustedAgents?: AgentName[]; projectFallbackAgents?: AgentName[] }>;
 }
 
 export async function orderCredentialFallbacks(target: BindingTarget, primary: CredentialBinding, ids: string[]) {
@@ -2040,13 +2040,13 @@ export async function createCredentialBinding(
   target: BindingTarget,
   credentialId: string,
   runnerAgent?: AgentName,
-  asFallback: boolean | "project" = false,
+  asFallback = false,
 ): Promise<CredentialBinding> {
   const response = await fetch(bindingBasePath(target), {
     method: "POST",
     credentials: "same-origin",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ credentialId, ...(asFallback === "project" ? { projectFallback: true, asFallback: true } : asFallback ? { asFallback } : {}), ...(runnerAgent ? { runnerAgent } : {}) }),
+    body: JSON.stringify({ credentialId, ...(asFallback ? { asFallback } : {}), ...(runnerAgent ? { runnerAgent } : {}) }),
   });
   if (!response.ok) throw await codedError(response, "绑定失败");
   return response.json() as Promise<CredentialBinding>;

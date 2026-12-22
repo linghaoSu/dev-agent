@@ -2541,12 +2541,23 @@ export class PrismaTaskStore implements TaskStore {
   private async selectBinding(
     target: CredentialBindingTarget,
     runner: AgentName,
-    write: (delegate: PrismaCredentialBindingDelegate) => Promise<PrismaCredentialBindingRow>,
+    write: (delegate: PrismaCredentialBindingDelegate, fallback?: boolean) => Promise<PrismaCredentialBindingRow>,
+    append = false,
   ): Promise<PrismaCredentialBindingRow> {
     return this.prisma.$transaction(async (tx) => {
       const key = JSON.stringify([target.targetKind, target.targetRef ?? null]);
       await tx.$queryRaw(Prisma.sql`SELECT 1 FROM pg_advisory_xact_lock(hashtextextended(${key}, 0))`);
       const delegate = tx.credentialBinding!;
+      if (append) {
+        const existing = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+          SELECT b.id FROM "CredentialBinding" b JOIN "AgentCredential" c ON c.id = b."credentialId"
+          WHERE b."targetKind" = 'project' AND b."targetRef" = ${target.targetRef}
+            AND (b."runnerAgent" = ${runner} OR (b."runnerAgent" IS NULL AND
+              (c.agent = ${runner} OR (c.method = 'copilot' AND ${runner}::text <> 'opencode'))))
+            AND (b."projectFallback" OR NOT (${runner} = ANY(b."suspendedFor")))
+          LIMIT 1 FOR UPDATE OF b`);
+        return write(delegate, existing.length > 0);
+      }
       const [previous] = await tx.$queryRaw<Array<{ id: string; owner: number; fallbackIds: string[] }>>(Prisma.sql`
         SELECT b.id, c."ownerGitlabUserId" AS owner, b."fallbackIds"
         FROM "CredentialBinding" b JOIN "AgentCredential" c ON c.id = b."credentialId"
@@ -2557,7 +2568,9 @@ export class PrismaTaskStore implements TaskStore {
       if (previous && previous.id !== selected.id && selected.runnerAgent === runner) {
         const [owner] = await tx.$queryRaw<Array<{ id: number }>>(Prisma.sql`
           SELECT "ownerGitlabUserId" AS id FROM "AgentCredential" WHERE id = ${selected.credentialId}`);
-        if (owner?.id === previous.owner) {
+        if (target.targetKind === "project" && "projectFallback" in target && target.projectFallback) {
+          await delegate.update({ where: { id: previous.id }, data: { projectFallback: true } });
+        } else if (owner?.id === previous.owner) {
           const fallbackIds = [previous.id, ...previous.fallbackIds.filter(id => id !== selected.id)];
           selected = await delegate.update({ where: { id: selected.id }, data: { fallbackIds } });
           await delegate.update({ where: { id: previous.id }, data: { fallbackIds: [] } });
@@ -2573,16 +2586,16 @@ export class PrismaTaskStore implements TaskStore {
     });
   }
 
-  async createCredentialBinding(input: CreateCredentialBindingInput, select?: boolean): Promise<CredentialBindingRecord> {
+  async createCredentialBinding(input: CreateCredentialBindingInput, select?: boolean | "append"): Promise<CredentialBindingRecord> {
     const targetRef = normalizeCredentialTargetRef(input.targetKind, input.targetRef);
     try {
-      const create = (delegate: PrismaCredentialBindingDelegate) => delegate.create({
+      const create = (delegate: PrismaCredentialBindingDelegate, fallback = false) => delegate.create({
         data: {
           ...(input.id !== undefined ? { id: input.id } : {}),
           credentialId: input.credentialId,
           runnerAgent: input.runnerAgent ?? null,
-          ...(input.projectFallback ? { projectFallback: true } : {}),
-          suspendedFor: input.suspendedFor ?? [],
+          ...(fallback || input.projectFallback ? { projectFallback: true } : {}),
+          suspendedFor: fallback && input.runnerAgent ? [input.runnerAgent] : input.suspendedFor ?? [],
           modelMapping: input.modelMapping ? toJson(input.modelMapping) : Prisma.DbNull,
           targetKind: input.targetKind,
           targetRef: targetRef ?? null,
@@ -2594,7 +2607,7 @@ export class PrismaTaskStore implements TaskStore {
         },
       });
       const row = select && input.runnerAgent
-        ? await this.selectBinding({ targetKind: input.targetKind, targetRef }, input.runnerAgent, create)
+        ? await this.selectBinding({ targetKind: input.targetKind, targetRef }, input.runnerAgent, create, select === "append")
         : await create(this.prisma.credentialBinding);
       return credentialBindingFromRow(row);
     } catch (error) {

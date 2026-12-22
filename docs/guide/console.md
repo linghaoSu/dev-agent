@@ -212,7 +212,7 @@ When the parent group is known, select any group in the project header to open i
 
 The header shows the last connection check from **接入** (Connection) while you stay in the project. Select **查看清单** (View checklist) to see the first-review checks on Overview. Only confirmed items count. Opening Usage or the checklist does not start a new GitLab connection check.
 
-Project Developers and above can expand a runner under **凭证** and choose **添加我的兜底凭证**. Select one of your own compatible, unbound credentials. This saves immediately and lets project tasks use your quota. The primary and its owner's ordered fallbacks keep priority. Project contributions follow in the order added, before group and system routes. They stay available when the primary changes. Remove your contribution with **移除**. Choosing a credential in the main selector instead switches the primary.
+Project Developers and above can choose **添加凭证** to add their own credentials to the shared list for each runner. The first becomes primary. Further additions are fallbacks and can consume their owners' quota in order of addition. Project Maintainers and above can choose **设为主凭证** on another member's fallback or their own. The previous primary stays in the list as a fallback. Contributors can remove their own entries. Quota details and model editing remain private to each owner.
 
 **已绑定，额度耗尽** means the binding still exists but its quota is exhausted. Other usable routes can still run tasks. If a task was blocked, trigger it again after quota recovers or configure another credential. Other members cannot see the owner's quota windows or reset times.
 
