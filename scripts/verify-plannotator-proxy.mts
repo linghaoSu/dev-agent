@@ -148,7 +148,7 @@ try {
   mark("pending archive");
   const root = origin + prefix + "/";
   const archive = await page.goto(root);
-  assert.equal(archive.status(), 503);
+  assert.equal(archive.status(), local ? 200 : 503);
   await page.getByRole("heading", { name: "CI Agent Plan Archive" }).waitFor();
   assert.equal(await page.locator('a[href="' + root + '"]').count(), 0);
   assert.equal(requests.size, 0);
