@@ -310,6 +310,25 @@ describe("native approved Issue dispatch", () => {
 describe("native initial MR repair plan", () => {
   const initial = { ...task, trigger: "MR_FIX_PLAN" } as const;
 
+  it.each([false, true])("dispatches a slash fix plan with explicit agent %s", async explicit => {
+    const { dispatcher, receipts, prompt } = fixture({ allowMrFixPlan: true, modelProvider: "codex-native-oauth" });
+    const payload = { ...(explicit ? { providerRequest: { agent: "codex" } } : {}),
+      runnerContextReuse: { inheritContext: true, target: "mr_fix_plan" } };
+    const plan = { ...initial, command: { kind: "fix", ...(explicit ? { agent: "codex" } : {}), instruction: "Repair total" },
+      payload } as Task;
+    const result = { targetSha: head, status: "planned" as const, markdown: "# Repair total" };
+    receipts.result.mockResolvedValue(result);
+    expect(() => dispatcher.assertPlanPrerequisites(plan, false)).not.toThrow();
+    await expect(dispatcher.dispatch(plan, "owner", prompt, async () => undefined, new AbortController().signal))
+      .resolves.toEqual(result);
+    expect(receipts.stageInput).toHaveBeenCalledWith(plan.id, "owner", plan.id,
+      expect.objectContaining({ outputKind: "mr-fix-plan", targetSha: head }));
+    for (const providerRequest of [{ agent: "claude" }, { agent: "codex", model: "custom" }, { provider: "custom" }]) {
+      const override = { ...plan, payload: { ...payload, providerRequest } };
+      expect(() => dispatcher.assertPlanPrerequisites(override, false)).toThrow(/selected Codex OAuth provider/);
+    }
+  });
+
   it("requires explicit project and OAuth mode and keeps revisions and implementation separate", () => {
     expect(fixture().dispatcher.supports(initial)).toBe(false);
     expect(fixture({ allowMrFixPlan: true, modelProvider: "openai-api-key-fixture" }).dispatcher.supports(initial)).toBe(false);
@@ -408,7 +427,7 @@ describe("native direct implementation", () => {
         payload: { substrateIssueBranch: "main", issueAutomation: { labels: ["copilot/planned"], intent: "implementation" } } }
         : { mergeRequest: { ...task.mergeRequest!, sourceBranch: "topic" }, approvalActor: actor,
           command: { kind: trigger === "SLASH_FIX" ? "fix" : "batch", noPlan: true },
-          payload: { noPlan: { headSha: head, generation: 1, noteId: "42" } } }),
+          payload: { providerRequest: { agent: "codex" }, noPlan: { headSha: head, generation: 1, noteId: "42" } } }),
     } as Task;
     const live = { ...liveMr, source_branch: "topic", target_project_id: project.id };
     gitlab.getMergeRequest.mockResolvedValue(live);
@@ -427,7 +446,7 @@ describe("native direct implementation", () => {
 
 describe("native rebase dispatch", () => {
   const pinned = { ...task, trigger: "CI_REBASE", mergeRequest: { iid: 7, sourceBranch: "topic", targetBranch: "main" },
-    payload: { ciRebase: { targetProjectId: project.id, targetHeadSha: base } } } as Task;
+    payload: { providerRequest: { agent: "codex" }, ciRebase: { targetProjectId: project.id, targetHeadSha: base } } } as Task;
   const gitIdentity = { name: "Fixture", email: "fixture@example.test" };
   const candidate = { targetSha: head, baseSha: base, candidateSha: "c".repeat(40),
     candidateTree: "d".repeat(40), bundleSha256: "e".repeat(64), bytes: new Uint8Array([1, 2]) };
