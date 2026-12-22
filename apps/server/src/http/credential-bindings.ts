@@ -200,6 +200,7 @@ export function registerCredentialBindingRoutes(
   const listBindings = async (target: BindingTarget, canUnbindOthers: boolean, userId: number) => {
     const bindings = await store.listCredentialBindingsByTarget(target.targetKind, target.targetRef);
     const resolveTargetCredential = deps.resolveTargetCredential;
+    const exhaustedAgents: AgentName[] = [];
     const effectiveAgents = new Map<string, AgentName[]>();
     for (const agent of AGENT_NAMES) {
       if (!resolveTargetCredential) {
@@ -211,6 +212,7 @@ export function registerCredentialBindingRoutes(
       if (!resolved.ok && resolved.reason === "access_check_unavailable") {
         throw new BindingRouteError(503, "暂时无法确认凭证所有者权限，请稍后重试", "access_check_unavailable");
       }
+      if (!resolved.ok && resolved.reason === "quota_exhausted") exhaustedAgents.push(agent);
       if (resolved.ok) {
         const agents = effectiveAgents.get(resolved.bindingId) ?? [];
         agents.push(agent);
@@ -218,6 +220,7 @@ export function registerCredentialBindingRoutes(
       }
     }
     return {
+      ...(exhaustedAgents.length ? { exhaustedAgents } : {}),
       bindings: bindings
         .filter(b => b.credential.ownerGitlabUserId === userId ||
           effectiveAgents.get(b.id)?.some(agent => !b.suspendedFor?.includes(agent)))

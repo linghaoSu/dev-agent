@@ -34,6 +34,7 @@ export type CredentialDeniedReason =
   | "owner_lost_access"
   /** system layer only: the owner is absent from agentAuthManagerUsers (a deployment config cause, not a GitLab one). */
   | "owner_not_manager"
+  | "quota_exhausted"
   | "no_binding";
 
 /** A skipped candidate, for P2-3 logs and audit detail; never for GitLab notes. */
@@ -388,6 +389,7 @@ const DENIED_PRIORITY: readonly CredentialDeniedReason[] = [
   "owner_not_manager",
   "owner_inactive",
   "owner_lost_access",
+  "quota_exhausted",
   "no_binding",
 ];
 
@@ -428,7 +430,8 @@ export async function resolveCredential(input: ResolveCredentialInput | LiveCred
       ];
 
   const bindings = await input.store.listCredentialBindingsForTargets(targets);
-  const candidates = credentialCandidatesForAgent(bindings, input.agent, input.onlyBindingId)
+  const depleted: CredentialBindingWithCredential[] = [];
+  const candidates = credentialCandidatesForAgent(bindings, input.agent, input.onlyBindingId, depleted)
     .filter((binding) => input.onlyBindingId === undefined || binding.id === input.onlyBindingId);
 
   const explicitId = actorless ? undefined : input.explicitCredentialId;
@@ -492,6 +495,16 @@ export async function resolveCredential(input: ResolveCredentialInput | LiveCred
     }
   }
 
+  // Diagnose only after all usable routes fail. A depleted owner must never
+  // delay a healthy fallback or disclose quota status after losing access.
+  if (depleted.length && input.onlyBindingId === undefined && aggregateDenied(context.exclusions).reason === "no_binding") {
+    for (const binding of depleted) {
+      if (await evaluateCandidate(context, binding) === "ok") {
+        context.exclusions.push(exclusionOf(binding, "quota_exhausted"));
+        return { ok: false, reason: "quota_exhausted", retryable: false, exclusions: context.exclusions };
+      }
+    }
+  }
   return aggregateDenied(context.exclusions);
 }
 

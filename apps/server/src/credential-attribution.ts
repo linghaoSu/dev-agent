@@ -108,22 +108,10 @@ export function credentialAttributionNoteLine(attribution: CredentialAttribution
   return `- 凭证：${label}，来自 ${sourceLabelOrRaw(source)}`;
 }
 
-/**
- * Note body for a denied credential resolution — the ONLY denied wording that
- * may leave the server.
- *
- * The reason code is deliberately a constant: the resolver's six
- * `CredentialDeniedReason` values distinguish "this owner lost access" from
- * "no binding exists", and both of those are facts about other people's
- * permissions that every merge request participant would be able to read.
- * `ownerUsername` and `credentialId` are never rendered for the same reason
- * `credentialAttributionNoteLine` omits them — the `label` names the
- * credential without @-mentioning anyone.
- *
- * Returns a whole sentence rather than a `- ` list item: this text is rendered
- * in `formatGitLabTaskNote`'s `lines` slot, the same place
- * `terminalStatusDefaultLine` puts prose.
- */
+export const quotaExhaustedMessage = "已绑定凭证，但额度已耗尽。请在额度恢复后重新触发，或配置其他可用凭证。";
+
+/** Keep permission failures generic. Only the aggregate quota notice above
+ * may distinguish exhaustion, without naming a credential or its owner. */
 export function credentialDeniedNoteText(display?: CredentialAttributionDisplay): string {
   const base = "未找到可用凭证（no_credential_bound）。请联系管理员为该项目绑定凭证后重试。";
   const label = display?.label;

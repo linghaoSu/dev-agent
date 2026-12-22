@@ -130,6 +130,7 @@ export function CredentialBindingsSection({
   onChanged?: () => void;
 }) {
   const [bindings, setBindings] = useState<CredentialBinding[]>(initialBindings ?? []);
+  const [exhaustedAgents, setExhaustedAgents] = useState<RunnerAgent[]>([]);
   const [bindingsError, setBindingsError] = useState<string | null>(initialBindingsError ?? null);
   const [bindingsLoading, setBindingsLoading] = useState(initialBindings === undefined && !initialBindingsError);
   const [credentials, setCredentials] = useState<CredentialView[]>(initialCredentials ?? []);
@@ -164,6 +165,7 @@ export function CredentialBindingsSection({
       setBindingsLoading(false);
       if (list.status === "fulfilled") {
         setBindings(list.value.bindings);
+        setExhaustedAgents(list.value.exhaustedAgents ?? []);
         setBindingsError(null);
         setCanUnbindOthers(list.value.canUnbindOthers);
         setOauthMissing(false);
@@ -240,6 +242,7 @@ export function CredentialBindingsSection({
     try {
       const fresh = await fetchCredentialBindings(target);
       setBindings(fresh.bindings);
+      setExhaustedAgents(fresh.exhaustedAgents ?? []);
       setCanUnbindOthers(fresh.canUnbindOthers);
       setBindingsError(null);
       const remaining = deploymentRows(fresh.bindings, runner, currentUserId);
@@ -407,14 +410,15 @@ export function CredentialBindingsSection({
       if (delta) next.splice(index + delta, 0, id!);
       if (primary) void reorder(primary, next);
     };
-    const inactive = runnerBindings.length > 0 && !current;
+    const depleted = exhaustedAgents.includes(runner);
+    const inactive = (depleted || runnerBindings.length > 0) && !current;
     const boundIds = new Set(runnerBindings.map(binding => binding.credentialId));
     const candidates = credentials.filter(credential => credential.disabledReason === undefined &&
       credentialMatchesRunner(credential, runner) && !boundIds.has(credential.id));
     const row = {
       label: labelForAgent(runner) + (system ? "" : " 凭证") + (runner === defaultAgent ? "（默认 Agent）" : ""),
-      value: current?.label ?? (inactive ? "暂无可用凭证" : system ? "未设置" : scope + "未绑定"),
-      source: current ? methodText(current.method) + " · @" + current.ownerUsername
+      value: depleted ? "已绑定，额度耗尽" : current?.label ?? (inactive ? "暂无可用凭证" : system ? "未设置" : scope + "未绑定"),
+      source: depleted ? "等待额度恢复或配置其他可用凭证" : current ? methodText(current.method) + " · @" + current.ownerUsername
         : inactive ? "请检查绑定状态或模型映射" : system ? "无部署级路由" : project ? "未查询上层凭证" : "按上级群组和系统路由查找",
     };
     return <GroupEditor key={runner} field={"credential." + runner} busy={busy} rows={[row]} onSelect={() => {
@@ -518,7 +522,7 @@ export function CredentialBindingsSection({
   const feedback = <>
       {!bindingsLoading && !bindingsError && (credentialsError ? (
         <InlineNotice title="无法读取你的凭证" tone="error">{credentialsError}</InlineNotice>
-      ) : credentials.length === 0 && bindings.length === 0 ? (
+      ) : credentials.length === 0 && bindings.length === 0 && !exhaustedAgents.length ? (
         <InlineNotice tone="info">
           还没有可选凭证，请先在「{inRouter ? <PersonalCredentialsLink /> : "我的凭证"}」中新建凭证。
         </InlineNotice>

@@ -365,11 +365,17 @@ describe("credential binding API", () => {
       expect(recovered.statusCode).toBe(200);
       expect(recovered.json().bindings).toMatchObject([{ id: binding.id, effective: true }]);
 
+      await store.updateCredential(credential.id, { quota: { source: "codex", observedAt: Date.now(),
+        windows: [{ unit: "percent", remaining: 0, minutes: 300, resetsAt: Date.now() + 60000 }] } });
+      const depleted = await app.inject({ method: "GET", url });
+      expect(depleted.json()).toEqual({ bindings: [], exhaustedAgents: ["codex"], canUnbindOthers: true });
+
       accessLevel = 0;
       cache.invalidateOwner(ownerId);
       const denied = await app.inject({ method: "GET", url });
       expect(denied.statusCode).toBe(200);
       expect(denied.json().bindings).toEqual([]);
+      expect(denied.json()).not.toHaveProperty("exhaustedAgents");
     } finally {
       await app.close();
     }
