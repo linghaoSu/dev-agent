@@ -11,7 +11,7 @@ ARG CODEX_CLI_VERSION=0.174.0
 # Codex may only forward allowlisted shell variables. Pin CLI selection at the
 # executable boundary so repositories cannot trigger a second pnpm download.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends bash ca-certificates git ripgrep \
+    && apt-get install -y --no-install-recommends bash ca-certificates git python3 ripgrep \
     && rm -rf /var/lib/apt/lists/* \
     && npm install --global --ignore-scripts --no-audit --no-fund \
         --registry "${NPM_REGISTRY}" "@openai/codex@${CODEX_CLI_VERSION}" pnpm@10.33.4 \
@@ -20,6 +20,7 @@ RUN apt-get update \
     && chmod 0755 /usr/local/bin/pnpm \
     && test "$(pnpm --version)" = 10.33.4 \
     && codex --version \
+    && python3 -c 'import pathlib, subprocess' \
     && install -d -o node -g node /workspace
 LABEL io.dev-agent.codex-cli.version="${CODEX_CLI_VERSION}"
 COPY --from=supervisor /out/ci-agent-runner /usr/local/bin/ci-agent-runner
