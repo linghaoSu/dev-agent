@@ -157,6 +157,8 @@ try {
   // denial as approval. Wait for the button to become interactive again.
   await page.getByText(selections[0], { exact: true }).first().waitFor();
   const approve = page.getByRole("button", { name: "Approve", exact: true }).first();
+  mark("appearance choice");
+  await page.getByRole("dialog").getByRole("button", { name: "Continue", exact: true }).click();
   mark("deny approval");
   await approve.click({ trial: true });
   const [rejected] = await Promise.all([api("approve"), approve.click()]);
