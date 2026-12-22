@@ -82,3 +82,13 @@ it("does not attach orphaned output to a missing or blank command", () => {
     expect(result.activity.steps).toEqual([{ tool: "shell", exitCode: 0, status: "completed", durationMs: 16 }]);
   }
 });
+
+it("preserves ordinary paths and short environment values while hiding credential values", () => {
+  const text = "/bin/bash -lc 'test -x node_modules/.bin/rsbuild; echo true 4173'";
+  const raw = JSON.parse(command("one", text));
+  raw.item.aggregated_output = "preview http://127.0.0.1:4173/ ready true credential=private-test-token";
+  const result = reviewActivityResult(completed, JSON.stringify(raw), undefined,
+    ["/", "true", "4173", "private-test-token"]);
+  expect(result.activity.steps[0]).toMatchObject({ command: text,
+    output: "preview http://127.0.0.1:4173/ ready true credential=[REDACTED]" });
+});
