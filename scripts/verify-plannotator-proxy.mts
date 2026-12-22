@@ -104,7 +104,7 @@ app.addHook("onRequest", async request => {
   if (request.method === "GET" && request.url === prefix + "/api/external-annotations") externalAnnotationRequests++;
 });
 app.addHook("onSend", async (request, reply, payload) => {
-  if (request.method === "POST" && request.url === prefix + "/api/feedback" && reply.statusCode === 200) {
+  if (request.method === "POST" && new URL(request.url, origin).pathname === prefix + "/api/feedback" && reply.statusCode === 200) {
     feedbackReceipt = JSON.parse(String(payload));
   }
   return payload;
