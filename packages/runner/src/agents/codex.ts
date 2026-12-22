@@ -152,7 +152,16 @@ const request = (method, params) => new Promise((resolve) => {
   const initialized = await request("initialize", { clientInfo: { name: "ci_agent_auth_probe", version: "1" } });
   if (initialized.error) return finish(UNCONFIRMED, "codex: app-server 初始化失败：" + describe(initialized.error));
   child.stdin.write('{"method":"initialized","params":{}}\\n');
-  const read = await request("account/read", { refreshToken: false });
+  const readAccount = () => request("account/read", { refreshToken: false });
+  let read = await readAccount();
+  if (read.error && describe(read.error) === "workspace routing discovery timed out") {
+    await new Promise(resolve => setTimeout(resolve, 500));
+    if (done) return;
+    read = await readAccount();
+    if (read.error && describe(read.error) === "workspace routing discovery timed out") {
+      return finish(UNCONFIRMED, "codex: 工作区路由查询超时，已重试一次。请稍后重试或检查出站网络。");
+    }
+  }
   if (read.error) return failed(read.error, "account/read");
   const type = read.result && read.result.account ? read.result.account.type : undefined;
   // Also what Codex answers after the provider refused its refresh: it drops the login.

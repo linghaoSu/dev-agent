@@ -529,7 +529,21 @@ function forwardCodexResponses(request: FastifyRequest, reply: FastifyReply, fet
     }
   }
   const endpoint = entry.nativeOAuth ? nativeCodexResponses : "https://api.openai.com/v1/responses";
-  return forwardPassthrough(reply, fetcher, endpoint, headers, body, upstreamErrorRedactor(entry.bearer, entry.presented), "openai", lease);
+  // A Responses POST may already have run after any other transport error.
+  // Only retry an undici connection timeout, under the original deadline.
+  const connect: GatewayFetcher = async (url, init) => {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await fetcher(url, init);
+      } catch (error) {
+        const cause = error instanceof TypeError ? error.cause : undefined;
+        if (init.signal?.aborted || !(cause instanceof Error) ||
+            !("code" in cause) || cause.code !== "UND_ERR_CONNECT_TIMEOUT") throw error;
+        if (attempt > 0) throw new Error("模型上游连接超时，已重试一次");
+      }
+    }
+  };
+  return forwardPassthrough(reply, connect, endpoint, headers, body, upstreamErrorRedactor(entry.bearer, entry.presented), "openai", lease);
 }
 
 interface SubstrateCodexLease {
