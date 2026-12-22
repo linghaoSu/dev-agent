@@ -250,7 +250,7 @@ describe("authenticated first native MR plan", () => {
         runnerContextReuse: { ...context.runnerContextReuse, previous: {
           source: "task", taskId: "previous-task", projectId: project.id, mergeRequestIid: 45, headSha, generation: 1,
         } },
-      } })).toBe(false);
+      } })).toBe(true);
       expect(dispatcher.supports({ ...task!, payload: {
         ...context, runnerContextReuse: { ...context.runnerContextReuse, nativeResume: { attempted: true } },
       } })).toBe(false);

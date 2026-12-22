@@ -70,8 +70,7 @@ function hasSelectedSlashAgent(task: SubstrateReviewScope): boolean {
 function supportsTaskContext(task: SubstrateReviewScope, reuse: ReturnType<typeof runnerContextReuseFromPayload>): boolean {
   const issue = task.trigger === "ISSUE_PLAN_REVISED";
   if (task.trigger !== "MR_FIX_PLAN_REVISED" && !issue) {
-    // The first /fix sets inheritance by default without a previous context.
-    return !reuse?.inheritContext || (task.trigger === "MR_FIX_PLAN" && reuse.target === "mr_fix_plan" && !reuse.previous);
+    return !reuse?.inheritContext || (task.trigger === "MR_FIX_PLAN" && reuse.target === "mr_fix_plan" && !reuse.previous?.sessionId);
   }
   if (task.command?.kind !== "plan" || task.command.action !== "revise"
     || reuse?.target !== (issue ? "issue_plan" : "mr_fix_plan")) return false;
