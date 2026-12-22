@@ -6,7 +6,7 @@ This page covers: entering a credential, the ways to do so (including logging in
 
 ## Credential usage and reset times
 
-Your personal credentials page and runner list show the most recent provider observation. No extra inference requests are made. Use **验证** on a Codex ChatGPT login to update its subscription windows. Subsequent gateway calls can also update them. Copilot shows the remaining percentage when its response includes a quota snapshot. OpenAI and Anthropic-compatible gateways can report request or token rate limits, which do not indicate a billing balance. Providers without a supported signal show **额度未知**.
+Your personal credentials page and runner list show the most recent provider observation. No extra inference requests are made. Use **验证并刷新用量** in the binding list or **验证** on a Codex ChatGPT login to update its subscription windows. Subsequent gateway calls can also update them. Copilot shows the remaining percentage when its response includes a quota snapshot. OpenAI and Anthropic-compatible gateways can report request or token rate limits, which do not indicate a billing balance. Providers without a supported signal show **额度未知**.
 
 A new task skips an exhausted Codex subscription window only when its reset time is still in the future and the observation is less than 15 minutes old. Unknown, stale or reset windows do not disqualify a credential. A short-term API rate limit or a Copilot percentage alone does not cause a switch. Running tasks are never automatically replayed.
 
@@ -91,7 +91,7 @@ After entering, the credential is still not used by any task. Go to **Project se
 To remove a deployment fallback, expand the Runner under **System → Deployment routing** and select **不设置**. Check the runner, count and names before confirming. This unbinds all its deployment credentials, including inactive and backup entries. Credentials and other runner, group and project bindings stay intact. Unbinding stops retained containers and cancels running tasks using those credentials, even in other scopes. If interrupted, check the refreshed list of remaining bindings. Manage legacy Copilot bindings shared by Codex and Claude Code individually in their rows.
 
 - Only the owner can select a credential or edit its model mapping. Other members see it in the selector only while it is active for that runner and scope.
-- You need **Developer or higher** access on the target project or group. You can add only your own credentials and, by default, unbind only bindings you created. A project or group **Maintainer / Owner** can also remove someone else's active binding.
+- You need **Developer or higher** access on the target project or group. You can add only your own credentials and, by default, unbind only bindings you created. A project or group **Maintainer / Owner** or a system administrator with write scope can also remove someone else's active binding.
 - A **group** binding applies to the group and all descendant projects, provided **the bot account itself is a member of that group** — otherwise the binding saves fine but never takes effect.
 - **System-level** bindings (deployment fallback) live under "System" and additionally require you to be listed in `AGENT_AUTH_MANAGER_USERS`.
 - The same Copilot credential can be selected independently for Codex and Claude Code. Each runner row shows only the final effective mapping; click "Model mapping" to edit it in a separate dialog.

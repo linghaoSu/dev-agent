@@ -10,6 +10,7 @@ import {
   fetchCredentialBindingModels,
   fetchCredentialBindings,
   fetchMyCredentials,
+  verifyCredential,
   orderCredentialFallbacks,
   prioritizeCredentialBinding,
   saveBindingModelMapping,
@@ -358,6 +359,22 @@ export function CredentialBindingsSection({
     }
   };
 
+  const refreshUsage = async (id: string) => {
+    setBusy(true);
+    setError(null);
+    setSuccess(null);
+    try {
+      const { verified } = await verifyCredential(id);
+      load();
+      if (!verified.ok) setError(verified.message);
+      else setSuccess("验证完成。用量以供应商返回的数据为准。");
+    } catch (caught) {
+      setError(bindingErrorMessage(caught));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const canUnbind = (binding: CredentialBinding) =>
     target.kind === "system" ||
     canUnbindOthers ||
@@ -407,6 +424,58 @@ export function CredentialBindingsSection({
     }}>
       <div className="runner-route" data-runner={runner} data-testid={`runner-route-${runner}`}>
         <div className="runner-route-controls">
+          <small>{primary ? "主凭证不可用时，按编号依次尝试。切换主要凭证后，原主凭证排到第 1 位。" :
+            current ? "只能切换到自己的凭证。切换后原所有者的列表暂停使用。" : "选择自己的主凭证，选择后立即保存。"}</small>
+          {inRouter && <PersonalCredentialsLink />}
+        </div>
+        {pending.length > 0 && <small>已绑定 {runnerBindings.length} 份凭证</small>}
+        {!current && <small>未配置</small>}
+        <ul className="credential-order" aria-label={labelForAgent(runner) + " 凭证列表"}>
+          {[...listed, ...pending].map(binding => {
+            const index = ids.indexOf(binding.id);
+            const mine = binding.ownerGitlabUserId === currentUserId;
+            const personal = mine ? credentials.find(row => row.id === binding.credentialId) : undefined;
+            const first = binding.id === current?.id;
+            return <li key={binding.id}>
+              <span className={first ? "credential-main" : undefined}>{first ? "主凭证" : index >= 0 ? index + 1 : "未启用"}</span>
+              <div><strong>{binding.label}</strong>
+                <div>{methodText(binding.method)} · {mine ? "我" : "@" + binding.ownerUsername}</div>
+                {binding.disabledReason ? "已失效" : bindingNeedsModelMapping(binding) ? "需模型映射" :
+                  binding.id === effective?.id ? "当前生效" : null}
+                {first && <small> · 切换于 {formatTimestamp(binding.boundAt)}</small>}
+                {mine && binding.modelSlots && <div className="runner-route-mapping-value">
+                  {binding.modelSlots.map(slot => slot.label + " " + ((slot.model ?? slot.defaultModel) || "未配置")).join(" · ")}
+                </div>}
+              </div>
+              {mine ? <div className="credential-usage">
+                <CredentialQuotaInfo quota={personal?.quota} />
+                {personal?.agent === "codex" && personal.method === "oauth" && !personal.disabledReason && !personal.readOnlyMigrated &&
+                  <button type="button" disabled={busy} onClick={() => void refreshUsage(personal.id)}>验证并刷新用量</button>}
+              </div> : <span />}
+              <div className="credential-actions">
+                {index >= 0 && <>
+                  <button type="button" disabled={busy || !!binding.disabledReason} value={`binding:${binding.id}`}
+                    onClick={event => void selectCredential(runner, event.currentTarget)}>设为主要</button>
+                  <button type="button" disabled={busy || index === 0} onClick={() => move(index, -1)}>上移</button>
+                  <button type="button" disabled={busy || index === ids.length - 1} onClick={() => move(index, 1)}>下移</button>
+                </>}
+                {mine && binding.modelSlots && <button className="runner-route-map-edit" type="button" disabled={busy}
+                  onClick={event => {
+                    mappingTrigger.current = event.currentTarget;
+                    setMapping({ binding, prioritizeAfterSave: false });
+                  }}>模型映射</button>}
+                {index >= 0 ? <button className="runner-route-unbind" type="button" disabled={busy}
+                  onClick={() => move(index, 0)}>移除</button> : canUnbind(binding) &&
+                  <button className="runner-route-unbind" data-testid={`unbind-${binding.id}`} type="button"
+                    aria-label={`解绑「${binding.label}」`} disabled={busy}
+                    onClick={event => { unbindTrigger.current = event.currentTarget; setConfirming(binding); }}>
+                    {first && mine ? "解绑" : "移除"}
+                  </button>}
+              </div>
+            </li>;
+          })}
+        </ul>
+        <div className="runner-route-controls">
           <span className="runner-route-select">
             <select
               aria-label={`${labelForAgent(runner)} ${primary ? "添加兜底凭证" : "使用的凭证"}`}
@@ -434,52 +503,11 @@ export function CredentialBindingsSection({
               ))}
             </select>
           </span>
-          <small>{busy ? "正在保存…" : "选择即保存"}</small>
-          {inRouter && <PersonalCredentialsLink />}
+          {busy ? <small>正在保存…</small> : primary && <span className="credential-next" aria-live="polite">
+            下个任务预计使用　{effective ? (!ids.includes(effective.id) ? effective.label :
+              "兜底 " + (ids.indexOf(effective.id) + 1) + " · " + effective.label) : "本层无可用凭证"}
+          </span>}
         </div>
-        {pending.length > 0 && <small>已绑定 {runnerBindings.length} 份凭证</small>}
-        {!current && <small>未配置</small>}
-        <ul className="credential-order" aria-label={labelForAgent(runner) + " 凭证列表"}>
-          {[...listed, ...pending].map(binding => {
-            const index = ids.indexOf(binding.id);
-            const mine = binding.ownerGitlabUserId === currentUserId;
-            const first = binding.id === current?.id;
-            return <li key={binding.id}>
-              <span className={first ? "credential-main" : undefined}>{first ? "主凭证" : index >= 0 ? index + 1 : "未启用"}</span>
-              <div><strong>{binding.label}</strong>
-                <div>{methodText(binding.method)} · {mine ? "我" : "@" + binding.ownerUsername}</div>
-                {binding.disabledReason ? "已失效" : bindingNeedsModelMapping(binding) ? "需模型映射" :
-                  binding.id === effective?.id ? "当前生效" : null}
-                {first && <small> · 切换于 {formatTimestamp(binding.boundAt)}</small>}
-                {mine && binding.modelSlots && <div className="runner-route-mapping-value">
-                  {binding.modelSlots.map(slot => slot.label + " " + ((slot.model ?? slot.defaultModel) || "未配置")).join(" · ")}
-                </div>}
-              </div>
-              {mine ? <CredentialQuotaInfo quota={credentials.find(row => row.id === binding.credentialId)?.quota} /> : <span />}
-              <div className="credential-actions">
-                {index >= 0 && <>
-                  <button type="button" disabled={busy || !!binding.disabledReason} value={`binding:${binding.id}`}
-                    onClick={event => void selectCredential(runner, event.currentTarget)}>设为主要</button>
-                  <button type="button" disabled={busy || index === 0} onClick={() => move(index, -1)}>上移</button>
-                  <button type="button" disabled={busy || index === ids.length - 1} onClick={() => move(index, 1)}>下移</button>
-                </>}
-                {mine && binding.modelSlots && <button className="runner-route-map-edit" type="button" disabled={busy}
-                  onClick={event => {
-                    mappingTrigger.current = event.currentTarget;
-                    setMapping({ binding, prioritizeAfterSave: false });
-                  }}>模型映射</button>}
-                {index >= 0 ? <button className="runner-route-unbind" type="button" disabled={busy}
-                  onClick={() => move(index, 0)}>移除</button> : canUnbind(binding) &&
-                  <button className="runner-route-unbind" data-testid={`unbind-${binding.id}`} type="button"
-                    aria-label={`解绑「${binding.label}」`} disabled={busy}
-                    onClick={event => { unbindTrigger.current = event.currentTarget; setConfirming(binding); }}>
-                    {first ? "解绑" : "移除"}
-                  </button>}
-              </div>
-            </li>;
-          })}
-        </ul>
-        {primary && <small>主凭证不可用时按编号尝试。设为主要后，原主凭证排到第 1 位。</small>}
         {system && <small className="mono">ci/{runner === "claude" ? "claude-runner" : `${runner}-runner`}</small>}
       </div>
     </GroupEditor>;
@@ -557,7 +585,7 @@ export function CredentialBindingsSection({
   );
   return <div ref={section} className="runner-routes" data-testid="credential-bindings" role="group"
     aria-label={heading + " · " + targetLabel}>
-    <p className="binding-hint">只能选择自己的凭证。兜底列表仅本人可见，切换到其他成员的主凭证后原列表暂停使用。</p>
+    <p className="binding-hint">每个 Runner 单独设置。只能选择自己的凭证，兜底列表和用量仅本人可见。</p>
     {hint && <p className="binding-hint">{hint}</p>}
     {project && !defaultAgent && <p className="binding-hint">默认 Agent 未确认</p>}
     {bindingsError ? (
@@ -585,7 +613,7 @@ export function ProjectCredentialRows({ projectId, ...props }: {
   return <section className="group-settings" aria-label="项目凭证">
     <section>
       <h3>凭证</h3>
-      <p>项目 #{projectId} · 选择凭证后立即保存。默认只能解绑自己的绑定，Maintainer 及以上也能解绑他人当前生效的凭证。</p>
+      <p>项目 #{projectId} · 选择凭证后立即保存。默认只能解绑自己的绑定，项目 Maintainer 及以上或系统管理员也能移除他人当前生效的绑定。</p>
       <CredentialBindingsSection target={{ kind: "project", ref: projectId }} targetLabel={"#" + projectId}
         heading="凭证" {...props} />
     </section>

@@ -8291,7 +8291,11 @@ a.actor-badge:hover .actor-name {
   outline-offset: 1px;
 }
 
-.credential-order { list-style:none; margin:0; padding:0; }
+.credential-order { list-style:none; margin:0; padding:0; border-top:1px solid var(--border); }
+.credential-next { margin-left:auto; color:var(--ok-fg); font-size:12px; }
+.credential-usage button { font-size:12px; min-height:24px; padding:0; }
+.credential-order li > span:first-child:not(.credential-main) { font-variant-numeric:tabular-nums; font-weight:600; }
+.credential-actions .runner-route-unbind { border:0; padding:4px 0; }
 .credential-order li { display:grid; grid-template-columns:64px minmax(120px,1fr) minmax(152px,1fr) auto; gap:12px;
   align-items:center; border-bottom:1px solid var(--border); padding:12px 0; color:var(--text-muted); font-size:12px; overflow-wrap:anywhere; }
 .credential-order strong { color:var(--text); font-size:14px; }
@@ -8304,7 +8308,7 @@ a.actor-badge:hover .actor-name {
 .credential-quota meter { display:block; width:min(100%,150px); height:8px; accent-color:var(--ok-fg); }
 .credential-quota .empty { color:var(--danger-fg); }
 @media(max-width:1160px) {
-  .credential-order .credential-quota { grid-column:2; }
+  .credential-order .credential-usage { grid-column:2; }
   .credential-order li { grid-template-columns:60px minmax(0,1fr); }
   .credential-actions { grid-column:1/-1; justify-content:flex-end; }
 }

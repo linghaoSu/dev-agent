@@ -111,7 +111,7 @@ export function GroupSettingsPage({ path }: { path: string }) {
         </section>
         <section id="credentials">
           <h3>凭证</h3>
-          <p>解绑他人当前生效的凭证需要本群组的 Maintainer 或 Owner 权限。</p>
+          <p>本群组的 Maintainer、Owner 或系统管理员可移除他人当前生效的绑定。</p>
           <CredentialBindingsSection target={scope} targetLabel={path} heading="本群组" refreshToken={runnersRefreshToken}
             onChanged={() => setRevision(value => value + 1)}
             {...(gitlabUserId !== undefined ? { currentUserId: gitlabUserId } : {})} />

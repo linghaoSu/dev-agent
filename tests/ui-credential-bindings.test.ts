@@ -504,8 +504,14 @@ describe("credential bindings section", () => {
         binding({ id: "a", label: "Primary", runnerAgent: "codex", primary: true, fallbackIds: ["c", "b"] }),
         binding({ id: "b", label: "Second", runnerAgent: "codex", primary: false }),
         binding({ id: "c", label: "First", runnerAgent: "codex", primary: false }),
-      ], initialCredentials: [],
+      ], initialCredentials: [credential({ method: "oauth", quota: {
+        source: "codex", observedAt: Date.now(), windows: [{ unit: "percent", minutes: 300, remaining: 63 }],
+      } })],
     }));
+    expect(html).toContain("5 小时已用 37% · 剩余 63%");
+    expect(html).toContain("验证并刷新用量");
+    expect(html).toContain("下个任务预计使用");
+    expect(html.indexOf("＋ 添加兜底凭证")).toBeGreaterThan(html.indexOf("Second"));
     expect(html).toContain('class="credential-main">主凭证');
     expect(html.indexOf("First")).toBeLessThan(html.indexOf("Second"));
     expect(html.match(/设为主要<\/button>/g)).toHaveLength(2);
