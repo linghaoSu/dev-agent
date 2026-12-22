@@ -29,8 +29,7 @@ if (process.argv[2] === "child") {
     assert.equal(git(path, "ls-files", "-u").split("\n").length, 3);
     writeFileSync(join(path, "sample.txt"), "Base sample: 4\nSource sample: 5\nCombined total: 9\n");
     git(path, "add", "sample.txt");
-    execFileSync("git", ["-c", "core.hooksPath=/dev/null", "rebase", "--continue"],
-      { cwd: path, env: { ...process.env, GIT_EDITOR: "true" }, stdio: "pipe" });
+    git(path, "-c", "core.editor=true", "rebase", "--continue");
     assert.equal(git(path, "rev-parse", "HEAD^"), baseSha);
     assert.equal(readFileSync(join(path, "sample.txt"), "utf8"), "Base sample: 4\nSource sample: 5\nCombined total: 9\n");
     assert.equal(git(root, "rev-parse", "HEAD"), targetSha);
