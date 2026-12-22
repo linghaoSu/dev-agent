@@ -163,8 +163,9 @@ export function registerCredentialBindingRoutes(
     scope: CredentialTargetKind,
   ): Promise<{ user: AuthenticatedGitLabUser; target: BindingTarget; canUnbindOthers: boolean }> => {
     const user = requireUser(request);
+    const admin = hasWriteScope(user) && isUsernameInList(user.username, config.agentAuthManagerUsers);
     if (scope === "system") {
-      if (!hasWriteScope(user) || !isUsernameInList(user.username, config.agentAuthManagerUsers)) {
+      if (!admin) {
         throw new BindingRouteError(403, "需要凭证管理员权限", "forbidden");
       }
       return {
@@ -175,15 +176,15 @@ export function registerCredentialBindingRoutes(
     }
     if (scope === "project") {
       const projectId = parseProjectId((request.params as { projectId?: string }).projectId);
-      const level = requireLevel(await userAuth.projectAccessLevel(user, projectId));
+      const level = admin && request.method === "DELETE" ? undefined : requireLevel(await userAuth.projectAccessLevel(user, projectId));
       return {
         user,
         target: { targetKind: "project", targetRef: projectId, auditProjectId: Number(projectId) },
-        canUnbindOthers: level >= MAINTAINER_ACCESS,
+        canUnbindOthers: admin || (level !== undefined && level >= MAINTAINER_ACCESS),
       };
     }
     const groupPath = parseGroupPath((request.params as { groupPath?: string }).groupPath);
-    const level = requireLevel(await userAuth.groupAccessLevel(user, groupPath));
+    const level = admin && request.method === "DELETE" ? undefined : requireLevel(await userAuth.groupAccessLevel(user, groupPath));
     return {
       user,
       target: {
@@ -192,7 +193,7 @@ export function registerCredentialBindingRoutes(
         targetLabel: groupPath,
         auditProjectId: GLOBAL_BINDING_AUDIT_PROJECT_ID,
       },
-      canUnbindOthers: level >= MAINTAINER_ACCESS,
+      canUnbindOthers: admin || (level !== undefined && level >= MAINTAINER_ACCESS),
     };
   };
 

@@ -497,6 +497,27 @@ describe("credential binding API", () => {
     expect(projectAccessLevel).toHaveBeenCalled();
   });
 
+  it.each(["project", "group"] as const)("allows an administrator to remove only an active %s binding", async targetKind => {
+    const { app, store, headers } = await bindingApp({
+      overrides: MANAGER_CONFIG, projectAccess: () => 30, groupAccess: () => 30,
+    });
+    const targetRef = targetKind === "project" ? "7" : "fe/alpha";
+    const url = "/api/" + targetKind + "s/" + encodeURIComponent(targetRef) + "/credential-bindings";
+    const add = async (label: string, suspendedFor: "codex"[]) => {
+      const row = await seedCredential(store, { label, ownerGitlabUserId: 99, ownerUsername: "bob" });
+      return store.createCredentialBinding({ targetKind, targetRef, credentialId: row.id,
+        boundByUserId: 99, runnerAgent: "codex", suspendedFor });
+    };
+    const current = await add("active", []);
+    const hidden = await add("inactive", ["codex"]);
+    const list = (await app.inject({ method: "GET", url, headers })).json();
+    expect(list.canUnbindOthers).toBe(true);
+    expect(list.bindings.map((row: { id: string }) => row.id)).toEqual([current.id]);
+    expect((await app.inject({ method: "DELETE", url: url + "/" + hidden.id, headers })).statusCode).toBe(404);
+    expect((await app.inject({ method: "DELETE", url: url + "/" + current.id, headers })).statusCode).toBe(204);
+    expect(await store.getCredentialBinding(hidden.id)).toBeDefined();
+  });
+
   it.each([30, 39])("refuses unbinding someone else's project row below Maintainer (level %i)", async (level) => {
     const { app, store, headers, projectAccessLevel } = await bindingApp({ projectAccess: () => level });
     const credential = await seedCredential(store);
