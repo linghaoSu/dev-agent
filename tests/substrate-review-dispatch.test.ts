@@ -432,6 +432,26 @@ describe("native rebase dispatch", () => {
   const candidate = { targetSha: head, baseSha: base, candidateSha: "c".repeat(40),
     candidateTree: "d".repeat(40), bundleSha256: "e".repeat(64), bytes: new Uint8Array([1, 2]) };
 
+  it("admits a retry's historical text context while keeping native sessions excluded", async () => {
+    const { dispatcher, receipts, gitlab, prompt } = fixture({ allowRebase: true, modelProvider: "codex-native-oauth" });
+    const reuse = { inheritContext: true, target: "mr_fix_plan", previous: {
+      source: "task", taskId: "previous", taskTrigger: "CI_REBASE", taskStatus: "FAILED", headSha: "f".repeat(40),
+    } };
+    const payload = { ciRebase: { targetProjectId: project.id, targetHeadSha: base }, runnerContextReuse: reuse };
+    const retry = { ...pinned, payload } as Task;
+    expect(dispatcher.supports(retry)).toBe(true);
+    expect(dispatcher.supports({ ...retry, payload: { ...payload, runnerContextReuse: {
+      ...reuse, previous: { ...reuse.previous, sessionId: "old-session" },
+    } } })).toBe(false);
+    gitlab.getBranchHeadSha.mockResolvedValue(base);
+    receipts.gitCandidate.mockResolvedValueOnce(undefined).mockResolvedValue(candidate);
+    await expect(dispatcher.dispatch(retry, "owner", prompt, async () => undefined,
+      new AbortController().signal, undefined, undefined, gitIdentity))
+      .resolves.toMatchObject({ status: "git-candidate", targetSha: head });
+    expect(receipts.stageInput).toHaveBeenCalledWith(retry.id, "owner", retry.id,
+      expect.objectContaining({ outputKind: "rebase", targetSha: head, baseSha: base }));
+  });
+
   it("holds both frozen heads and delivers the signed candidate, including after the source has moved to it", async () => {
     const { dispatcher, receipts, gitlab, prompt, start } =
       fixture({ allowRebase: true, modelProvider: "codex-native-oauth" });
