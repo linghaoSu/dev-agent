@@ -577,7 +577,7 @@ describePrisma("Substrate Actor run reservations", () => {
       target_branch: "main", state: "opened", diff_refs: { head_sha: targetSha, base_sha: baseSha } };
     let allowed = true, revoke = false;
     const workspace = { prepareVerifiedViewEvidence: vi.fn(async () => {
-      const workspacePath = path.join(root, "copy.git");
+      const workspacePath = path.join(root, `copy-${randomUUID()}.git`);
       await git("clone", "--bare", "--no-local", root, workspacePath);
       if (revoke) allowed = false;
       return { workspacePath, release: () => rm(workspacePath, { recursive: true, force: true }) };
