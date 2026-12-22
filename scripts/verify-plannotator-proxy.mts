@@ -115,7 +115,7 @@ app.addHook("onRequest", async request => {
   if (request.method === "GET" && request.url === prefix + "/api/external-annotations") externalAnnotationRequests++;
 });
 app.addHook("onSend", async (request, reply, payload) => {
-  if (request.method === "POST" && new URL(request.url, origin).pathname === prefix + "/api/feedback" && reply.statusCode === 200) {
+  if (!local && request.method === "POST" && new URL(request.url, origin).pathname === prefix + "/api/feedback" && reply.statusCode === 200) {
     feedbackReceipt = JSON.parse(String(payload));
   }
   return payload;
@@ -220,7 +220,7 @@ try {
   const [accepted] = await Promise.all([api("feedback"), send.click({ noWaitAfter: true })]);
   assert.equal(accepted.status(), 200, accepted.status() === 200 ? undefined : await accepted.text());
   mark("feedback delivered");
-  assert.deepEqual(feedbackReceipt, { ok: true });
+  assert.deepEqual(local ? await accepted.json() : feedbackReceipt, { ok: true });
   await page.getByText("Feedback Sent", { exact: true }).first().waitFor();
   mark("verify persisted feedback");
   assert.equal(enqueued.length, 1);
