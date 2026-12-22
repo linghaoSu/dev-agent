@@ -26,6 +26,7 @@ RUN sed -i "s|dl-cdn.alpinelinux.org|${ALPINE_REPOSITORY_HOST}|g" /etc/apk/repos
 # runtime host. The glibc build is no option here: gcompat's loader rejects it
 # as "Not a valid dynamic program". Plannotator itself always runs from its
 # source commit pinned below.
+# The final install reuses built assets without rerunning development-only hooks.
 RUN set -eux; \
   case "${TARGETARCH:-$(uname -m)}" in \
     amd64|x86_64) bun_asset="bun-linux-x64-musl-baseline"; bun_sha="a68553da0160d45be95d8eca6d4a34320877edf6e5b81286d69080cd956bfa74" ;; \
@@ -58,10 +59,10 @@ RUN set -eux; \
   /usr/local/bin/bun run build:review; \
   /usr/local/bin/bun run build:hook; \
   rm -rf "$PLANNOTATOR_HOME/node_modules"; \
-  /usr/local/bin/bun install --frozen-lockfile --production --omit=peer --network-concurrency=8 --registry="$plannotator_npm_registry" || { \
+  /usr/local/bin/bun install --frozen-lockfile --production --ignore-scripts --omit=peer --network-concurrency=8 --registry="$plannotator_npm_registry" || { \
     rm -rf "$PLANNOTATOR_HOME/node_modules"; \
     /usr/local/bin/bun pm cache rm; \
-    /usr/local/bin/bun install --frozen-lockfile --production --omit=peer --network-concurrency=8 --registry="$plannotator_npm_registry"; \
+    /usr/local/bin/bun install --frozen-lockfile --production --ignore-scripts --omit=peer --network-concurrency=8 --registry="$plannotator_npm_registry"; \
   }; \
   rm -rf \
     "$PLANNOTATOR_HOME/apps/amp-plugin" \
