@@ -157,10 +157,6 @@ try {
   // denial as approval. Wait for the button to become interactive again.
   await page.getByText(selections[0], { exact: true }).first().waitFor();
   const approve = page.locator('button[title="Approve — no changes requested"]:visible').first();
-  // A fresh Chromium profile opens the pinned editor's look-and-feel tour.
-  // Dismiss its actual first page without following the workspace teaser.
-  mark("tour");
-  await page.getByRole("button", { name: "Got it", exact: true }).click();
   mark("deny approval");
   await approve.click({ trial: true });
   const [rejected] = await Promise.all([api("approve"), approve.click()]);
