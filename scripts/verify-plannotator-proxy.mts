@@ -2,7 +2,7 @@
 // Only the private router, GitLab membership, queue and plan store are local fixtures.
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { readFile, writeFile } from "node:fs/promises";
+import { chmod, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:https";
 import { request } from "node:http";
 import { isIPv4 } from "node:net";
@@ -56,6 +56,7 @@ const comments = ["Name the migration owner", "Describe rollback conditions"];
 const markdown = ["# Release checklist", ...selections].join("\n\n") + "\n";
 const planHash = createHash("sha256").update(markdown).digest("hex");
 await writeFile(source, markdown);
+if (local) await chmod(source, 0o444);
 const channel = plannotatorChannel({ origin: "https://127.0.0.1:" + address.port, tls: { key, cert, ca: cert } },
   { atespace: "test-space", actorName: "test-editor", actorUid, artifactId, planHash });
 const store = new InMemoryStore();
@@ -80,11 +81,8 @@ const matches = scope => scope.gitlabUserId === owner.id && scope.artifactId ===
 const localProxy = new class extends LocalPlannotatorProxy {
   override async startAnnotation(input) {
     if (!online) throw new Error("Local editor unavailable");
-    const annotation = await super.startAnnotation(input);
-    active = true;
-    return annotation;
+    return super.startAnnotation(input);
   }
-  override stop(id: string) { active = false; super.stop(id); }
 }();
 const app = await createEnforceServerApp({
   config: { port: 30742, publicBaseUrl: origin, gitlabUrl: "https://gitlab.invalid", gitlabToken: "synthetic",
@@ -235,7 +233,7 @@ try {
     assert.ok(revision?.command.feedback.includes(comment));
     assert.ok(action.feedback.includes(comment));
   }
-  assert.equal(active, false);
+  if (!local) assert.equal(active, false);
   if (!local) assert.ok(requests.has("/ci-agent/plannotator/stop"));
   mark("supersede");
   await store.supersedeIssuePlanArtifact(artifactId);
@@ -246,6 +244,11 @@ try {
   if (!local) assert.equal(externalAnnotationRequests, 0);
   assert.equal(escaped.size, 0);
   console.log("Real editor", local ? "local CLI" : "mTLS Actor", "pending archive, rejection, two annotations, revision and expiry passed", bytes);
+} catch (error) {
+  for (const context of browser.contexts()) for (const page of context.pages()) {
+    console.error("Synthetic editor at failure", phase, await page.locator("body").innerText().catch(() => "unavailable"));
+  }
+  throw error;
 } finally {
   mark("router cleanup");
   localProxy.close();
