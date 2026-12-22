@@ -159,6 +159,7 @@ try {
   const approve = page.getByRole("button", { name: "Approve", exact: true }).first();
   mark("appearance choice");
   await page.getByRole("dialog").getByRole("button", { name: "Continue", exact: true }).click();
+  await page.locator("[data-terminal-tools-announcement-dialog]").getByRole("button", { name: "Got it", exact: true }).click();
   mark("deny approval");
   await approve.click({ trial: true });
   const [rejected] = await Promise.all([api("approve"), approve.click()]);
