@@ -1,3 +1,4 @@
+import { isPlannotatorAssetPath, rewritePlannotatorAssets } from "../apps/server/src/plannotator-assets.ts";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
@@ -924,8 +925,10 @@ describe("local Plannotator proxy", () => {
       const actorUid = randomUUID();
       const handle: NativePlanHandle = { actorUid,
         request: vi.fn<NativePlanHandle["request"]>(async ({ path }) => path === "/"
-          ? { statusCode: 200, contentType: "text/html", body: Buffer.from("<html><head><script>void 0</script></head><body></body></html>") }
-          : { statusCode: 200, contentType: "application/json", body: Buffer.from(JSON.stringify({ plan: markdown })) }),
+          ? { statusCode: 200, contentType: "text/html", body: Buffer.from('<html><head><script src="/assets/index-Ab.js"></script></head><body></body></html>') }
+          : path.startsWith("/assets/")
+            ? { statusCode: 200, contentType: "text/javascript", body: Buffer.from('import("/assets/chunk-Cd.js")') }
+            : { statusCode: 200, contentType: "application/json", body: Buffer.from(JSON.stringify({ plan: markdown })) }),
         stop: vi.fn(async () => { openings.delete(scope.gitlabUserId); }),
       };
       openings.set(scope.gitlabUserId, handle);
@@ -953,9 +956,15 @@ describe("local Plannotator proxy", () => {
       expect(page.body).toContain("Approval was not accepted");
       expect(page.body).toContain(reportHandle.actorUid);
       expect(page.body).not.toContain("private-test-token");
+      expect(page.body).toContain(root + "/assets/index-Ab.js");
+      const asset = await app.inject({ method: "GET", url: root + "/assets/index-Ab.js" });
+      expect(asset.statusCode).toBe(200);
+      expect(asset.body).toBe(`import("${root}/assets/chunk-Cd.js")`);
+      expect((await app.inject({ method: "POST", url: root + "/assets/index-Ab.js" })).statusCode).toBe(404);
       expect((await post("approve", reportHandle.actorUid)).statusCode).toBe(404);
 
       viewer = developer;
+      expect((await app.inject({ method: "GET", url: root + "/assets/index-Ab.js" })).statusCode).toBe(409);
       expect((await post("approve", reportHandle.actorUid)).statusCode).toBe(409);
       expect((await open()).statusCode).toBe(200);
       const ownHandle = openings.get(developer.id)!;
@@ -1245,3 +1254,13 @@ function createConfig(): AppConfig {
     defaultBranch: "main",
   };
 }
+
+it("keeps packed page, module and stylesheet assets inside the artifact proxy", () => {
+  const prefix = "/web/plannotator/example/assets/";
+  expect(rewritePlannotatorAssets('<script src="/assets/index-Ab.js"></script> import("/assets/chunk-Cd.js");url(/assets/font-Ef.woff2)', "example"))
+    .toBe(`<script src="${prefix}index-Ab.js"></script> import("${prefix}chunk-Cd.js");url(${prefix}font-Ef.woff2)`);
+  expect(isPlannotatorAssetPath("/assets/index-Ab.js")).toBe(true);
+  for (const path of ["/assets/../source.md", "/assets/nested/file.js", "/assets/file.js?file=x", "/assets/file.html"]) {
+    expect(isPlannotatorAssetPath(path)).toBe(false);
+  }
+});

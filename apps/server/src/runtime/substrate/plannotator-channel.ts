@@ -1,3 +1,4 @@
+import { isPlannotatorAssetPath } from "../../plannotator-assets.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { Agent, request } from "node:https";
 import { setTimeout as delay } from "node:timers/promises";
@@ -108,12 +109,12 @@ export function plannotatorChannel(endpoint: SessionActorEndpoint, binding: Bind
     async request({ path, method, body, signal }: PlanActorRequest) {
       if (method === "POST"
         ? !["/api/approve", "/api/feedback"].includes(path) || typeof body !== "string" || Buffer.byteLength(body) > MiB
-        : !["GET", "HEAD"].includes(method) || !["/", "/api/plan"].includes(path) || body !== undefined) {
+        : !["GET", "HEAD"].includes(method) || (!["/", "/api/plan"].includes(path) && !isPlannotatorAssetPath(path)) || body !== undefined) {
         throw new Error("Invalid Plannotator operation");
       }
       const timeout = AbortSignal.timeout(15_000);
-      // The pinned CLI embeds its assets into the entry HTML (over 20 MiB).
-      const limit = method === "HEAD" ? 0 : method === "GET" && path === "/" ? 32 * MiB : 7 * MiB;
+      // Bound both legacy embedded pages and newer packed asset responses.
+      const limit = method === "HEAD" ? 0 : method === "GET" && (path === "/" || isPlannotatorAssetPath(path)) ? 32 * MiB : 7 * MiB;
       return call("request", { method, path, body }, signal ? AbortSignal.any([signal, timeout]) : timeout, limit);
     },
     async stop() { await call("stop", {}, AbortSignal.timeout(2500)); },
