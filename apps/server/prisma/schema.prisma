@@ -634,6 +634,7 @@ model AgentCredential {
 }
 
 model CredentialBinding {
+  projectFallback Boolean       @default(false)
   fallbackIds   String[]        @default([])
   suspendedFor  String[]        @default([])
   id            String          @id @default(cuid())

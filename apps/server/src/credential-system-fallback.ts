@@ -21,6 +21,7 @@ export interface SystemFallbackCandidate {
   suspendedFor?: string[];
   targetKind?: string;
   targetRef?: string;
+  projectFallback?: boolean;
   fallbackIds?: string[];
   exhausted?: boolean;
   credentialId: string;
@@ -60,15 +61,22 @@ export function credentialCandidatesForAgent<T extends SystemFallbackCandidate>(
       return byTime || (b.id ?? "").localeCompare(a.id ?? "");
     });
   const byId = new Map(bindings.map(row => [row.id, row]));
-  return primaries.flatMap(primary => {
+  const ordered = primaries.flatMap(primary => {
     const order = [primary];
     for (const id of primary.fallbackIds ?? []) {
       const row = byId.get(id);
-      if (row && row.runnerAgent === agent && row.targetKind === primary.targetKind && row.targetRef === primary.targetRef &&
+      if (row && !row.projectFallback && row.runnerAgent === agent && row.targetKind === primary.targetKind && row.targetRef === primary.targetRef &&
           row.credential.ownerGitlabUserId === primary.credential.ownerGitlabUserId && row.suspendedFor?.includes(agent)) order.push(row);
     }
     return order;
-  }).filter(row => {
+  });
+  // The project queue is opt-in. Ordinary suspended rows remain inactive.
+  // Resolution still visits each target separately before widening scope.
+  const contributed = bindings.filter(row =>
+    row.projectFallback && row.targetKind === "project" && row.runnerAgent === agent &&
+    row.suspendedFor?.includes(agent) && row.id !== reselectId && credentialBindingMatchesAgent(row, agent)
+  ).sort((a, b) => (a.boundAt ?? "").localeCompare(b.boundAt ?? "") || (a.id ?? "").localeCompare(b.id ?? ""));
+  return [...ordered, ...contributed].filter(row => {
     if (row.credential.disabledReason !== undefined ||
         (isCustomProviderMethod(row.credential.method) && !row.modelMapping?.model)) return false;
     if (!row.exhausted || (reselectId !== undefined && row.id === reselectId)) return true;

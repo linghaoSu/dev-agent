@@ -479,6 +479,16 @@ describe("credential bindings section", () => {
     expect(selectedRunnerBinding([{ ...wildcard, effectiveForAgents: [] }], "claude")).toBeUndefined();
   });
 
+  it("offers a project contribution without switching another owner's primary", () => {
+    const html = renderToStaticMarkup(createElement(CredentialBindingsSection, {
+      target: { kind: "project", ref: "7" }, targetLabel: "example", heading: "凭证", currentUserId: 42,
+      initialBindings: [binding({ runnerAgent: "codex", effective: true, ownerGitlabUserId: 99 })],
+      initialCredentials: [credential({ id: "new", label: "My Codex", agent: "codex" })],
+    }));
+    expect(html).toContain("Codex 添加我的兜底凭证");
+    expect(html).toContain("My Codex · API Key");
+  });
+
   it("shows existing bindings and compatible unbound credentials in the runner selector", () => {
     const html = renderToStaticMarkup(createElement(CredentialBindingsSection, {
       target: { kind: "project", ref: "7" },

@@ -858,6 +858,7 @@ export interface CredentialSummary {
 }
 
 export interface CredentialBindingRecord {
+  projectFallback?: boolean;
   fallbackIds?: string[];
   suspendedFor?: string[];
   id: string;
@@ -4171,6 +4172,7 @@ export class InMemoryStore implements TaskStore {
         ? normalizeCredentialTimestamp(input.boundAt, "boundAt")
         : new Date().toISOString(),
     };
+    if (input.projectFallback) record.projectFallback = true;
     if (input.suspendedFor) record.suspendedFor = [...input.suspendedFor];
     if (select && record.runnerAgent) this.suspendOtherBindings(record, record.runnerAgent);
     this.credentialBindings.set(record.id, record);
@@ -4213,6 +4215,7 @@ export class InMemoryStore implements TaskStore {
       boundAt: normalizeCredentialTimestamp(boundAt, "boundAt"),
     };
     if (runner) {
+      delete next.projectFallback;
       this.suspendOtherBindings(next, runner);
       next.suspendedFor = (current.suspendedFor ?? []).filter((agent) => agent !== runner);
     }
