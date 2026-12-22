@@ -134,9 +134,16 @@ try {
       console.log(response.request().method(), url.pathname.slice(prefix.length), response.status());
     }
   });
+  const announcementMedia = new Set([
+    "https://plannotator.ai/assets/tui-herdr-full-poster.jpg",
+    "https://plannotator.ai/assets/tui-herdr-full-demo.mp4",
+    "https://plannotator.ai/assets/tui-herdr-full-demo.webm",
+  ]);
   const escaped = new Set<string>();
   await page.route("**/*", route => {
     const url = new URL(route.request().url());
+    // Promotional media is outside the plan transport; keep this scenario offline.
+    if (route.request().method() === "GET" && announcementMedia.has(url.href)) return route.abort();
     if (url.origin !== origin || url.pathname.startsWith("/api/")) {
       escaped.add(url.origin + url.pathname);
       return route.abort();
