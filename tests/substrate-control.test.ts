@@ -32,6 +32,8 @@ const policy = { metadata: { ...policyRef, uid: "c7a7d2ad-1a54-4316-915e-0fac4d0
 describe("Substrate v1.0.1 Control API over gRPC", () => {
   let server: grpc.Server;
   let client: SubstrateControlClient;
+  let address: string;
+  let suspendBudgetMs: number;
   let currentActor: (typeof actor & { status?: SubstrateActor["status"] }) | undefined;
   let currentPolicy: typeof policy | undefined;
   let currentTag: SubstrateTag | undefined;
@@ -104,6 +106,7 @@ describe("Substrate v1.0.1 Control API over gRPC", () => {
         done(null, { actor: currentActor });
       },
       SuspendActor: (call: grpc.ServerUnaryCall<unknown, unknown>, done: grpc.sendUnaryData<unknown>) => {
+        suspendBudgetMs = Number(call.getDeadline()) - Date.now();
         calls("suspend", call.request);
         currentActor = { ...actor, status: { state: 4, assignedNode: "", lastAssignedGeneration: 3, snapshots: [
           { uuid: "durable", generation: 3, owner: 1, fidelity: 1, durableSnapshot: { state: 2 } },
@@ -146,7 +149,8 @@ describe("Substrate v1.0.1 Control API over gRPC", () => {
         else resolve(port);
       });
     });
-    client = new SubstrateControlClient({ address: `127.0.0.1:${port}`, insecure: true, rpcTimeoutMs: 1_000 });
+    address = `127.0.0.1:${port}`;
+    client = new SubstrateControlClient({ address, insecure: true, rpcTimeoutMs: 1_000 });
   });
 
   afterEach(() => {
@@ -274,6 +278,21 @@ describe("Substrate v1.0.1 Control API over gRPC", () => {
     await expect(client.checkpointActor({ ...metadata, uid: "fa6ed313-f5df-443e-9ce1-31b20d408bb3" }))
       .rejects.toThrow("identity changed before suspend");
     expect(calls.mock.calls.filter(([operation]) => operation === "suspend")).toHaveLength(1);
+  });
+
+  it("allows durable snapshot uploads five minutes by default and respects explicit RPC limits", async () => {
+    client.close();
+    client = new SubstrateControlClient({ address, insecure: true });
+    currentActor = { ...actor, status: { state: 2, assignedNode: "worker" } };
+    await client.checkpointActor(metadata);
+    expect(suspendBudgetMs).toBeGreaterThan(240_000);
+    expect(suspendBudgetMs).toBeLessThanOrEqual(300_000);
+    client.close();
+    client = new SubstrateControlClient({ address, insecure: true, rpcTimeoutMs: 1_000 });
+    currentActor = { ...actor, status: { state: 2, assignedNode: "worker" } };
+    await client.checkpointActor(metadata);
+    expect(suspendBudgetMs).toBeGreaterThan(0);
+    expect(suspendBudgetMs).toBeLessThanOrEqual(1_000);
   });
 
   it("creates an atespace-only Tag from the original committed volume checkpoint and deletes it by UID/version", async () => {

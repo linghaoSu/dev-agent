@@ -258,7 +258,8 @@ export class SubstrateControlClient {
     if (current.status?.state === actorRunning) {
       ({ actor: saved } = await this.call<{ actor: SubstrateActor }>("SuspendActor", {
         actor: objectRef(identity), options: { mode: durableSynchronously },
-      }, signal));
+      // Uploading the durable volume snapshot can outlive the ordinary 30s RPC budget.
+      }, signal, this.options.rpcTimeoutMs ?? 300_000));
     }
     // A successful RPC also returns an already suspended Actor whose upload may still be pending.
     const checkpoint = saved?.status?.snapshots?.find(snapshot => snapshot.generation === saved.status.lastAssignedGeneration);
