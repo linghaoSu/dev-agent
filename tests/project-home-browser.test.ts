@@ -756,8 +756,10 @@ try {
     if (!fromBookmark) await goToSection("credentials");
     codex.click();
     await waitFor(() => route("codex") && !editor("default-agent"), "Credential editor did not replace preference editor");
-    if (document.activeElement !== route("codex") || credentials().querySelectorAll("select").length !== 1)
-      throw new Error("Expected focus on a single credential control");
+    const contribution = credentials().querySelector('select[data-testid="project-fallback-codex"]');
+    if (document.activeElement !== route("codex") || credentials().querySelectorAll("select").length !== 2 ||
+        !contribution || contribution.value !== "" || !contribution.getAttribute("aria-label")?.includes("添加我的兜底凭证"))
+      throw new Error("Expected focus on the primary control and an independent empty project fallback selector");
     await captureThemes("credential");
     const unbind = credentials().querySelector('[data-testid="unbind-codex"]');
     if (!unbind) throw new Error("Current user's binding should be removable");

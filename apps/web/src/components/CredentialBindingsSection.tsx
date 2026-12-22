@@ -520,7 +520,7 @@ export function CredentialBindingsSection({
         </div>
         {project && <div className="runner-route-controls">
           <span className="runner-route-select">
-            <select aria-label={labelForAgent(runner) + " 添加我的兜底凭证"} value=""
+            <select data-testid={`project-fallback-${runner}`} aria-label={labelForAgent(runner) + " 添加我的兜底凭证"} value=""
               disabled={busy || !candidates.length}
               onChange={event => void selectCredential(runner, event.currentTarget, undefined, true)}>
               <option value="" disabled>＋ 添加我的兜底凭证</option>
