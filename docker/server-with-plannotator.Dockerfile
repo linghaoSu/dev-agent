@@ -50,18 +50,18 @@ RUN set -eux; \
   tar -xzf "$plannotator_source_tmp/source.tar.gz" --strip-components=1 -C "$PLANNOTATOR_HOME"; \
   cd "$PLANNOTATOR_HOME"; \
   plannotator_npm_registry="${NPM_REGISTRY}"; \
-  /usr/local/bin/bun install --frozen-lockfile --linker=hoisted --omit=peer --network-concurrency=8 --registry="$plannotator_npm_registry" || { \
+  /usr/local/bin/bun install --frozen-lockfile --omit=peer --network-concurrency=8 --registry="$plannotator_npm_registry" || { \
     rm -rf "$PLANNOTATOR_HOME/node_modules"; \
     /usr/local/bin/bun pm cache rm; \
-    /usr/local/bin/bun install --frozen-lockfile --linker=hoisted --omit=peer --network-concurrency=8 --registry="$plannotator_npm_registry"; \
+    /usr/local/bin/bun install --frozen-lockfile --omit=peer --network-concurrency=8 --registry="$plannotator_npm_registry"; \
   }; \
   /usr/local/bin/bun run build:review; \
   /usr/local/bin/bun run build:hook; \
   rm -rf "$PLANNOTATOR_HOME/node_modules"; \
-  /usr/local/bin/bun install --frozen-lockfile --linker=hoisted --production --omit=peer --network-concurrency=8 --registry="$plannotator_npm_registry" || { \
+  /usr/local/bin/bun install --frozen-lockfile --production --omit=peer --network-concurrency=8 --registry="$plannotator_npm_registry" || { \
     rm -rf "$PLANNOTATOR_HOME/node_modules"; \
     /usr/local/bin/bun pm cache rm; \
-    /usr/local/bin/bun install --frozen-lockfile --linker=hoisted --production --omit=peer --network-concurrency=8 --registry="$plannotator_npm_registry"; \
+    /usr/local/bin/bun install --frozen-lockfile --production --omit=peer --network-concurrency=8 --registry="$plannotator_npm_registry"; \
   }; \
   rm -rf \
     "$PLANNOTATOR_HOME/apps/amp-plugin" \
