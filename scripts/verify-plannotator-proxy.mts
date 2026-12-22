@@ -156,7 +156,7 @@ try {
   // Reporter can see and annotate. The pinned editor otherwise treats HTTP
   // denial as approval. Wait for the button to become interactive again.
   await page.getByText(selections[0], { exact: true }).first().waitFor();
-  const approve = page.locator('button[title="Approve — no changes requested"]:visible').first();
+  const approve = page.getByRole("button", { name: "Approve", exact: true }).first();
   mark("deny approval");
   await approve.click({ trial: true });
   const [rejected] = await Promise.all([api("approve"), approve.click()]);
@@ -188,7 +188,7 @@ try {
     await editor.waitFor({ state: "hidden" });
   }
   mark("deny feedback");
-  const send = page.locator('button[title="Send Feedback"]:visible').first();
+  const send = page.getByRole("button", { name: "Send Feedback", exact: true }).first();
   await send.click({ trial: true });
   const [failure] = await Promise.all([api("feedback"), send.click()]);
   assert.equal(failure.status(), 404);
