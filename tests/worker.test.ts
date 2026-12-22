@@ -2844,6 +2844,8 @@ describe("Worker", () => {
         { reportSuccess, reportFailure: vi.fn() } as unknown as GitLabReporter, {
           enqueueTask,
           substrateReview,
+          gitlabClient: { getMergeRequest: async () => ({ ...await getMergeRequest(), sha: base,
+            diff_refs: { head_sha: base, base_sha: base, start_sha: base } }) } as unknown as GitLabClient,
           workspaceProvider: { prepareMergeRequest, prepareIssue: vi.fn(), isWorkspaceDirty: vi.fn(), discardIssueWorkspace: vi.fn(),
             prepareVerifiedImplementationReference: async cwd => { await git(cwd, "fetch", "--no-tags", "--", tempDir, "main"); },
             createVerifiedImplementationCommit: createCommit, publishVerifiedImplementationCommit: push },
@@ -2874,6 +2876,7 @@ describe("Worker", () => {
         return;
       }
       expect(saved, saved?.errorMessage).toMatchObject({ status: "COMPLETED", reportableHeadSha: candidateSha, reportableGeneration: 1 });
+      expect(await store.getMergeRequestLifecycle(project.id, mergeRequest.iid)).toMatchObject({ headSha: candidateSha });
       expect(stageInput).toHaveBeenCalledOnce();
       expect(staged).toMatchObject({ targetSha: base, baseSha: base, sourceBranch: "topic",
         outputKind: "approved-mr-implementation", approvedPlan: { artifactId: plan.id, planHash: plan.planHash,
