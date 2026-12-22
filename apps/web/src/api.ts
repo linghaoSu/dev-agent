@@ -2041,12 +2041,13 @@ export async function createCredentialBinding(
   credentialId: string,
   runnerAgent?: AgentName,
   asFallback = false,
+  resumeId?: string,
 ): Promise<CredentialBinding> {
   const response = await fetch(bindingBasePath(target), {
     method: "POST",
     credentials: "same-origin",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ credentialId, ...(asFallback ? { asFallback } : {}), ...(runnerAgent ? { runnerAgent } : {}) }),
+    body: JSON.stringify({ credentialId, ...(resumeId ? { resumeId } : {}), ...(asFallback ? { asFallback } : {}), ...(runnerAgent ? { runnerAgent } : {}) }),
   });
   if (!response.ok) throw await codedError(response, "绑定失败");
   return response.json() as Promise<CredentialBinding>;

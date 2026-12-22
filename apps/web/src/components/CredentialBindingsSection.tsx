@@ -331,16 +331,17 @@ export function CredentialBindingsSection({
         setSuccess(`${labelForAgent(runner)} 已切换为「${binding.label}」`);
         onChanged?.();
       } else {
-        const credential = credentials.find((item) => item.id === value.slice("credential:".length));
+        const resume = bindings.find(item => value === "resume:" + item.id);
+        const credential = credentials.find((item) => item.id === (resume?.credentialId ?? value.slice("credential:".length)));
         if (!credential) throw new Error("凭证已变化，请刷新后重试");
-        const created = await createCredentialBinding(target, credential.id, runner);
+        const created = await createCredentialBinding(target, credential.id, runner, false, resume?.id);
         if (bindingNeedsModelMapping(created)) {
           setMapping({ binding: created, prioritizeAfterSave: target.kind !== "project" });
           setSuccess(`请先为 ${labelForAgent(runner)} 完成模型映射`);
         } else {
           setSuccess(target.kind === "project" ? `已添加「${credential.label}」` : `${labelForAgent(runner)} 已使用「${credential.label}」`);
         }
-        onBindingsChanged?.(target, 1);
+        if (!resume) onBindingsChanged?.(target, 1);
         onChanged?.();
       }
       load();
@@ -423,6 +424,9 @@ export function CredentialBindingsSection({
     const usingContribution = projectFallbackAgents.includes(runner) || effective?.projectFallback;
     const depleted = exhaustedAgents.includes(runner);
     const inactive = (depleted || runnerBindings.length > 0) && !current;
+    const resumable = (b: CredentialBinding) => project && b.runnerAgent === runner && b.primary === false &&
+      !b.projectFallback && !b.disabledReason && b.ownerGitlabUserId === currentUserId &&
+      !runnerBindings.some(row => row.fallbackIds?.includes(b.id)) && credentials.some(c => c.id === b.credentialId);
     const boundIds = new Set(runnerBindings.map(binding => binding.credentialId));
     const candidates = credentials.filter(credential => credential.disabledReason === undefined &&
       credentialMatchesRunner(credential, runner) && !boundIds.has(credential.id));
@@ -510,11 +514,11 @@ export function CredentialBindingsSection({
               {!project && primary && <option disabled value={`binding:${primary.id}`}>＋ 添加兜底凭证</option>}
               {runnerBindings.filter(b => !primary || (!b.projectFallback && !listed.includes(b) && b.runnerAgent === runner)).map((binding) => (
                 <option
-                  disabled={project || binding.ownerGitlabUserId !== currentUserId || binding.disabledReason !== undefined}
+                  disabled={(project && !resumable(binding)) || binding.ownerGitlabUserId !== currentUserId || binding.disabledReason !== undefined}
                   key={binding.id}
-                  value={`binding:${binding.id}`}
+                  value={resumable(binding) ? `resume:${binding.id}` : `binding:${binding.id}`}
                 >
-                  {optionText(binding, currentUserId)}{system && sharedRoute(binding) ? " · Codex、Claude Code 共用" : ""}{binding.disabledReason ? " · 已失效" : ""}
+                  {resumable(binding) && "重新加入 · "}{optionText(binding, currentUserId)}{system && sharedRoute(binding) ? " · Codex、Claude Code 共用" : ""}{binding.disabledReason ? " · 已失效" : ""}
                 </option>
               ))}
               {candidates.map((credential) => (
@@ -524,7 +528,7 @@ export function CredentialBindingsSection({
               ))}
             </select>
           </span>
-          {busy ? <small>正在保存…</small> : project ? <small>{candidates.length ? "项目任务会使用这份凭证的额度。" : "暂无匹配的未绑定凭证，请在「我的凭证」中添加。"}</small> : primary && <span className="credential-next" aria-live="polite">
+          {busy ? <small>正在保存…</small> : project ? <small>{candidates.length || runnerBindings.some(resumable) ? "项目任务会使用这份凭证的额度。" : "暂无匹配的未绑定凭证，请在「我的凭证」中添加。"}</small> : primary && <span className="credential-next" aria-live="polite">
             下个任务预计使用　{usingContribution ? "项目兜底" : effective ? (!ids.includes(effective.id) ? effective.label :
               "兜底 " + (ids.indexOf(effective.id) + 1) + " · " + effective.label) : "本层无可用凭证"}
           </span>}
