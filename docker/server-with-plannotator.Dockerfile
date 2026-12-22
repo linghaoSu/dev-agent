@@ -4,10 +4,9 @@ FROM ${DOCKERHUB_MIRROR}library/node:26-alpine AS plannotator-builder
 
 ARG ALPINE_REPOSITORY_HOST=dl-cdn.alpinelinux.org
 ARG NPM_REGISTRY=https://registry.npmjs.org
-ARG PLANNOTATOR_VERSION=0.21.1
-# The Bun runtime Plannotator's own release binary is compiled with. Bump it
-# together with PLANNOTATOR_VERSION.
-ARG BUN_VERSION=1.3.11
+ARG PLANNOTATOR_VERSION=0.29.51
+# Pin the musl source-build runtime together with PLANNOTATOR_VERSION.
+ARG BUN_VERSION=1.5.0
 ARG TARGETARCH
 
 ENV COREPACK_NPM_REGISTRY=${NPM_REGISTRY}
@@ -29,8 +28,8 @@ RUN sed -i "s|dl-cdn.alpinelinux.org|${ALPINE_REPOSITORY_HOST}|g" /etc/apk/repos
 # source commit pinned below.
 RUN set -eux; \
   case "${TARGETARCH:-$(uname -m)}" in \
-    amd64|x86_64) bun_asset="bun-linux-x64-musl-baseline"; bun_sha="2fa2b697f14ada86a28df771d3876ca7606d7453b2339454893b1937aa9c0c7e" ;; \
-    arm64|aarch64) bun_asset="bun-linux-aarch64-musl"; bun_sha="0f5bf5dc3f276053196274bb84f90a44e2fa40c9432bd6757e3247a8d9476a3d" ;; \
+    amd64|x86_64) bun_asset="bun-linux-x64-musl-baseline"; bun_sha="a68553da0160d45be95d8eca6d4a34320877edf6e5b81286d69080cd956bfa74" ;; \
+    arm64|aarch64) bun_asset="bun-linux-aarch64-musl"; bun_sha="b5f0ded586b0df8b01e6ed6747c7e34fe3deed2f3e2a5600c5c43172b2af2d43" ;; \
     *) echo "Unsupported architecture for Plannotator: ${TARGETARCH:-$(uname -m)}" >&2; exit 1 ;; \
   esac; \
   bun_tmp="$(mktemp -d)"; \
@@ -45,8 +44,8 @@ RUN set -eux; \
   plannotator_source_tmp="$(mktemp -d)"; \
   curl --fail --show-error --silent --location --http1.1 \
     --retry 5 --retry-all-errors --retry-max-time 900 --connect-timeout 15 --max-time 600 \
-    --output "$plannotator_source_tmp/source.tar.gz" "https://codeload.github.com/backnotprop/plannotator/tar.gz/caf8bb54bf9c6b26f25e29141a67ef6ff6716f77"; \
-  printf '%s  %s\n' bcd7f084a6db9c31bd85f95c67fe8c7ffb4dff3efbc1c48becf96ac97f56b8ca "$plannotator_source_tmp/source.tar.gz" | sha256sum -c -; \
+    --output "$plannotator_source_tmp/source.tar.gz" "https://codeload.github.com/backnotprop/plannotator/tar.gz/148120819c641cff3468b248cc57d082e78d33e4"; \
+  printf '%s  %s\n' eddff67bf4be371c86ecedc4b1cc707fbc53a44500321b7ce2b779d2291fb3e7 "$plannotator_source_tmp/source.tar.gz" | sha256sum -c -; \
   mkdir -p "$PLANNOTATOR_HOME"; \
   tar -xzf "$plannotator_source_tmp/source.tar.gz" --strip-components=1 -C "$PLANNOTATOR_HOME"; \
   cd "$PLANNOTATOR_HOME"; \
@@ -109,7 +108,7 @@ ENTRYPOINT ["node", "/opt/ci-agent/plannotator.mjs"]
 
 FROM ${SERVER_BASE_IMAGE}
 
-ARG PLANNOTATOR_VERSION=0.21.1
+ARG PLANNOTATOR_VERSION=0.29.51
 ENV PLANNOTATOR_HOME=/opt/plannotator
 
 COPY --from=plannotator-builder /usr/local/bin/bun /usr/local/bin/bun
