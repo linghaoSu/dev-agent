@@ -61,6 +61,12 @@ export function substratePlanKind(task: Pick<Task, "trigger">): SubstrateReviewI
   if (task.trigger === "MR_FIX_PLAN" || task.trigger === "MR_FIX_PLAN_REVISED") return "mr-fix-plan";
 }
 
+function hasSelectedSlashAgent(task: SubstrateReviewScope): boolean {
+  const request = (task.payload as Record<string, unknown> | undefined)?.providerRequest as Record<string, unknown> | undefined;
+  return ["SLASH_REVIEW", "MR_FIX_PLAN", "SLASH_FIX", "SLASH_BATCH", "CI_REBASE"].includes(task.trigger)
+    && request?.agent === task.agent && Object.keys(request).length === 1;
+}
+
 function supportsTaskContext(task: SubstrateReviewScope, reuse: ReturnType<typeof runnerContextReuseFromPayload>): boolean {
   const issue = task.trigger === "ISSUE_PLAN_REVISED";
   if (task.trigger !== "MR_FIX_PLAN_REVISED" && !issue) {
@@ -175,7 +181,7 @@ export class SubstrateReviewDispatcher {
 
   assertPlanPrerequisites(task: Task, hasIntegrationEnvironment: boolean): void {
     if (!this.requiresPlan(task)) return;
-    if ((task.payload as Record<string, unknown> | undefined)?.providerRequest) {
+    if ((task.payload as Record<string, unknown> | undefined)?.providerRequest && !hasSelectedSlashAgent(task)) {
       throw new SubstratePlanPrerequisiteError("provider");
     }
     if (!this.supports(task)) throw new SubstratePlanPrerequisiteError("context");
@@ -201,9 +207,6 @@ export class SubstrateReviewDispatcher {
         && task.mergeRequest.sourceProject.pathWithNamespace === task.project.pathWithNamespace));
     const pin = publicMrQuestionFromTask(task);
     const request = payload?.providerRequest as Record<string, unknown> | undefined;
-    // A slash command records --agent even when it matches the selected CLI.
-    const explicitReviewAgent = task.trigger === "SLASH_REVIEW" && request?.agent === task.agent
-      && Object.keys(request).length === 1;
     const harvestModel = task.trigger === "PROFILE_HARVEST" && typeof request?.model === "string"
       && request.model.trim().length > 0 && request.model.length <= 128 && Object.keys(request).length === 1;
     const question = Boolean(pin && !pin.liveSelection && isPinnedSubstrateReview(task) && !reuse
@@ -222,7 +225,7 @@ export class SubstrateReviewDispatcher {
         && (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW");
     return task.project.id === this.deps.project.id && task.project.pathWithNamespace === this.deps.project.pathWithNamespace
       && supportedAgentTask
-      && !task.containerId && !task.runnerExecution && (!request || explicitReviewAgent || question || harvestModel) && !reuse?.nativeResume
+      && !task.containerId && !task.runnerExecution && (!request || hasSelectedSlashAgent(task) || question || harvestModel) && !reuse?.nativeResume
       && ((approvedMr || approvedIssue || rebase) ? !reuse?.previous?.sessionId : supportsTaskContext(task, reuse));
   }
 
