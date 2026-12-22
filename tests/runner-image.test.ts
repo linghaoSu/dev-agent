@@ -17,7 +17,7 @@ const runnerEntrypointPath = path.join(rootDir, "docker/runner-entrypoint.sh");
 const serverDockerfilePath = path.join(rootDir, "docker/server.Dockerfile");
 const webDockerfilePath = path.join(rootDir, "docker/web.Dockerfile");
 const pnpmVersion = "10.33.4";
-const plannotatorVersion = "0.21.1";
+const plannotatorVersion = "0.29.51";
 const codexCliVersion = "0.174.0";
 const opencodeCliVersion = "latest";
 const codegraphVersion = "1.6.1";
@@ -417,7 +417,7 @@ describe("runner image release gate", () => {
     expect(dockerfile.match(/sha256sum -c -/g)).toHaveLength(2);
     expect(dockerfile).toContain("--retry-max-time 900");
     expect(dockerfile).toContain("--max-time 600");
-    expect(dockerfile).toContain('/usr/local/bin/bun install --frozen-lockfile --linker=hoisted --omit=peer --network-concurrency=8 --registry="$plannotator_npm_registry"');
+    expect(dockerfile).toContain('/usr/local/bin/bun install --frozen-lockfile --omit=peer --network-concurrency=8 --registry="$plannotator_npm_registry"');
     expect(dockerfile.match(/--omit=peer/g) ?? []).toHaveLength(4);
     expect(dockerfile.match(/--network-concurrency=8/g) ?? []).toHaveLength(4);
     expect(dockerfile).toContain("ARG NPM_REGISTRY=https://registry.npmjs.org");
@@ -425,9 +425,8 @@ describe("runner image release gate", () => {
     expect(dockerfile.match(/\/usr\/local\/bin\/bun pm cache rm/g) ?? []).toHaveLength(2);
     expect(dockerfile).toContain("/usr/local/bin/bun run build:review");
     expect(dockerfile).toContain("/usr/local/bin/bun run build:hook");
-    expect(dockerfile).toContain('/usr/local/bin/bun install --frozen-lockfile --linker=hoisted --production --omit=peer --network-concurrency=8 --registry="$plannotator_npm_registry"');
+    expect(dockerfile).toContain('/usr/local/bin/bun install --frozen-lockfile --production --ignore-scripts --omit=peer --network-concurrency=8 --registry="$plannotator_npm_registry"');
     expect(dockerfile).toContain('"$PLANNOTATOR_HOME/apps/portal"');
-    expect(dockerfile).toContain('"$PLANNOTATOR_HOME/packages/ui"');
     expect(dockerfile).toContain('exec /usr/local/bin/bun "$PLANNOTATOR_HOME/apps/hook/server/index.ts" "$@"');
     expect(dockerfile).toContain('rm -rf "$plannotator_source_tmp"');
     expect(dockerfile).toContain("COPY --from=plannotator-builder /usr/local/bin/bun /usr/local/bin/bun");

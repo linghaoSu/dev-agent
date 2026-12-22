@@ -5,6 +5,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { setTimeout as wait } from "node:timers/promises";
 
+const isAsset = path => typeof path === "string" && /^\/assets\/[A-Za-z0-9_-]+\.(?:js|css|woff2?|ttf|png|webm)$/.test(path);
 const MiB = 1024 * 1024;
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const uid = (await readFile("/run/ci-agent-trust/actor-uid", "utf8")).trim();
@@ -115,7 +116,7 @@ async function handle(req, res) {
         typeof body !== "string" || Buffer.byteLength(body) > MiB) return end(400);
     const action = JSON.parse(body);
     if (!action || typeof action !== "object" || Array.isArray(action)) return end(400);
-  } else if (!["GET", "HEAD"].includes(method) || !["/", "/api/plan"].includes(path) || body !== undefined) {
+  } else if (!["GET", "HEAD"].includes(method) || (!["/", "/api/plan"].includes(path) && !isAsset(path)) || body !== undefined) {
     return end(400);
   }
   await startup;
@@ -130,8 +131,8 @@ async function handle(req, res) {
   if (!upstream.ok) return end(upstream.status);
   const type = upstream.headers.get("content-type");
   if (method === "HEAD") return reply(upstream.status, undefined, type);
-  const raw = await bytes(upstream.body, (path === "/" ? 32 : 7) * MiB);
-  if (path === "/") return reply(upstream.status, raw, type);
+  const raw = await bytes(upstream.body, (path === "/" || isAsset(path) ? 32 : 7) * MiB);
+  if (path === "/" || isAsset(path)) return reply(upstream.status, raw, type);
   const data = JSON.parse(raw.toString("utf8"));
   if (write) {
     if (data.ok !== true) return end(502);

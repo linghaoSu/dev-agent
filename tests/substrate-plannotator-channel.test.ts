@@ -82,7 +82,7 @@ it("blocks path confusion, changed plans and oversized content without replaying
   const { channel } = fixture([503, 200], undefined, 7 * 1024 * 1024 + 1);
   await expect(channel.open(markdown + "!", AbortSignal.timeout(5000))).rejects.toThrow();
   await expect(channel.open("a".repeat(1048577), AbortSignal.timeout(5000))).rejects.toThrow();
-  for (const path of ["/api/approve", "/api/plan?file=x", "//outside", "/api/file"]) {
+  for (const path of ["/api/approve", "/api/plan?file=x", "//outside", "/api/file", "/assets/../file.js", "/assets/file.js?file=x"]) {
     await expect(channel.request({ method: "GET", path })).rejects.toThrow();
   }
   await expect(channel.request({ method: "POST", path: "/api/deny", body: "{}" })).rejects.toThrow();
@@ -103,4 +103,12 @@ it("accepts the embedded CLI page only on root GET and limits it to 32 MiB", asy
   const huge = fixture([200], undefined, 32 * 1024 * 1024 + 1);
   await expect(huge.channel.request({ method: "GET", path: "/" })).rejects.toThrow();
   huge.channel.close();
+});
+
+it("serves only packed static asset basenames through the bound actor channel", async () => {
+  const { channel, packets } = fixture([200]);
+  await channel.request({ method: "GET", path: "/assets/index-Ab12.js" });
+  expect(packets).toEqual([expect.objectContaining({ method: "GET", path: "/assets/index-Ab12.js" })]);
+  await expect(channel.request({ method: "POST", path: "/assets/index-Ab12.js", body: "{}" })).rejects.toThrow();
+  channel.close();
 });

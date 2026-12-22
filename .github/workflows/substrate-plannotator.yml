@@ -12,6 +12,7 @@ on:
       - 'scripts/verify-substrate-addon-image.sh'
       - 'scripts/verify-plannotator-proxy.*'
       - 'apps/server/src/http/*plannotator*.ts'
+      - 'apps/server/src/plannotator-assets.ts'
       - 'apps/server/src/http/plan-archive*.ts'
       - 'apps/server/src/runtime/substrate/plannotator-*.ts'
       - '.dockerignore'

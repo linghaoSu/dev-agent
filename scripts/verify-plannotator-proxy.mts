@@ -104,7 +104,7 @@ app.addHook("onRequest", async request => {
   if (request.method === "GET" && request.url === prefix + "/api/external-annotations") externalAnnotationRequests++;
 });
 app.addHook("onSend", async (request, reply, payload) => {
-  if (request.method === "POST" && request.url === prefix + "/api/feedback" && reply.statusCode === 200) {
+  if (request.method === "POST" && new URL(request.url, origin).pathname === prefix + "/api/feedback" && reply.statusCode === 200) {
     feedbackReceipt = JSON.parse(String(payload));
   }
   return payload;
@@ -144,11 +144,10 @@ try {
   const api = path => page.waitForResponse(r => new URL(r.url()).pathname === prefix + "/api/" + path);
   const [read, html] = await Promise.all([api("plan"), page.goto(root)]);
   assert.equal(html.status(), 200);
-  // Chromium evicts the 20 MiB embedded editor from the inspector's body cache.
-  // Navigation timing counts the decoded response bytes actually received.
+  // Navigation timing counts the decoded page bytes for both embedded and packed builds.
   const bytes = await page.evaluate(() => performance.getEntriesByType("navigation")[0].decodedBodySize);
   assert.equal(bytes, Number(html.headers()["content-length"]));
-  assert.ok(bytes > 16 * 1024 * 1024 && bytes < 32 * 1024 * 1024);
+  assert.ok(bytes > 0 && bytes < 32 * 1024 * 1024);
   assert.equal(read.status(), 200);
   assert.equal(read.request().headers()["x-ci-agent-plan-actor"], actorUid);
   assert.equal((await read.json()).plan.trim(), markdown.trim());
@@ -157,11 +156,10 @@ try {
   // Reporter can see and annotate. The pinned editor otherwise treats HTTP
   // denial as approval. Wait for the button to become interactive again.
   await page.getByText(selections[0], { exact: true }).first().waitFor();
-  const approve = page.locator('button[title="Approve — no changes requested"]:visible').first();
-  // A fresh Chromium profile opens the pinned editor's look-and-feel tour.
-  // Dismiss its actual first page without following the workspace teaser.
-  mark("tour");
-  await page.getByRole("button", { name: "Got it", exact: true }).click();
+  const approve = page.getByRole("button", { name: "Approve", exact: true }).first();
+  mark("appearance choice");
+  await page.getByRole("dialog").getByRole("button", { name: "Continue", exact: true }).click();
+  await page.locator("[data-terminal-tools-announcement-dialog]").getByRole("button", { name: "Got it", exact: true }).click();
   mark("deny approval");
   await approve.click({ trial: true });
   const [rejected] = await Promise.all([api("approve"), approve.click()]);
@@ -193,7 +191,7 @@ try {
     await editor.waitFor({ state: "hidden" });
   }
   mark("deny feedback");
-  const send = page.locator('button[title="Send Feedback"]:visible').first();
+  const send = page.getByRole("button", { name: "Send Feedback", exact: true }).first();
   await send.click({ trial: true });
   const [failure] = await Promise.all([api("feedback"), send.click()]);
   assert.equal(failure.status(), 404);

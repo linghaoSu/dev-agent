@@ -1,3 +1,4 @@
+import { isPlannotatorAssetPath, rewritePlannotatorAssets } from "../plannotator-assets.ts";
 import { randomBytes } from "node:crypto";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { AppConfig } from "../config.ts";
@@ -53,7 +54,7 @@ export async function proxyNativePlannotator(request: FastifyRequest, reply: Fas
       const nonce = randomBytes(16).toString("base64");
       const trustedHtml = response.body.toString("utf8").replace(/<script\b([^>]*>[^]*?<\/script\s*>)/gi, `<script nonce="${nonce}"$1`);
       return reply.type("text/html; charset=utf-8").header("content-security-policy", [
-        "default-src 'none'", `script-src 'nonce-${nonce}'`, "style-src 'unsafe-inline' 'self'",
+        "default-src 'none'", `script-src 'nonce-${nonce}' 'strict-dynamic'`, "style-src 'unsafe-inline' 'self'",
         "img-src 'self' data: blob:", "font-src 'self' data:", "connect-src 'self'",
         "worker-src blob:", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'",
       ].join("; ")).send(injectPlannotatorProxyScript(trustedHtml, artifact.id, { nonce, actorUid }));
@@ -64,13 +65,22 @@ export async function proxyNativePlannotator(request: FastifyRequest, reply: Fas
     }
   }
 
+  const asset = isPlannotatorAssetPath(path) && ["GET", "HEAD"].includes(request.method);
   const read = path === "/api/plan" && (request.method === "GET" || request.method === "HEAD");
   const write = request.method === "POST" && ["/api/approve", "/api/feedback", "/api/exit"].includes(path);
-  if (!read && !write) return reply.code(404).send();
+  if (!read && !write && !asset) return reply.code(404).send();
   if (!current) return reply.code(409).send();
   try {
     const editor = await actors.get(sessionScope);
-    if (!editor || request.headers[NATIVE_PLAN_ACTOR_HEADER] !== editor.actorUid) return reply.code(409).send();
+    if (!editor || (!asset && request.headers[NATIVE_PLAN_ACTOR_HEADER] !== editor.actorUid)) return reply.code(409).send();
+    if (asset) {
+      const method = request.method === "HEAD" ? "HEAD" : "GET";
+      const response = await editor.request({ method, path });
+      if (response.statusCode !== 200 || response.body.length > MAX_HTML_BYTES) return reply.code(502).send();
+      const body = /\.(?:js|css)$/.test(path)
+        ? rewritePlannotatorAssets(response.body.toString("utf8"), artifact.id) : response.body;
+      return reply.type(response.contentType).send(method === "HEAD" ? undefined : body);
+    }
     if (read) {
       const method = request.method === "HEAD" ? "HEAD" : "GET";
       const response = await editor.request({ method, path: "/api/plan" });

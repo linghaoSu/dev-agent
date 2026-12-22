@@ -1,3 +1,4 @@
+import { isPlannotatorAssetPath, rewritePlannotatorAssets } from "../plannotator-assets.ts";
 import { IssuePlanActionResult, PlanArchiveActionBody, PlanArtifact, isMergeRequestPlanArtifact, parsePlannotatorNativeAction, renderPlanArchiveReply } from "./plan-archive.ts";
 import { messageFromError } from "./task-enqueue.ts";
 import { Readable } from "node:stream";
@@ -56,6 +57,10 @@ export async function proxyLocalPlannotator(
       .code(response.status)
       .type(contentType)
       .send(html);
+  }
+
+  if (isPlannotatorAssetPath(targetUrl.pathname) && /\.(?:js|css)$/.test(targetUrl.pathname)) {
+    return reply.code(response.status).type(contentType).send(rewritePlannotatorAssets(await response.text(), artifactId));
   }
 
   for (const [key, value] of response.headers) {
@@ -349,7 +354,7 @@ export function injectPlannotatorProxyScript(html: string, artifactId: string,
     "})();",
     "</script>",
   ].join("");
-  return html.replace(/<head([^>]*)>/i, `<head$1>${script}`);
+  return rewritePlannotatorAssets(html, artifactId).replace(/<head([^>]*)>/i, `<head$1>${script}`);
 }
 
 export function escapeScriptString(value: string): string {
