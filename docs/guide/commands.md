@@ -157,6 +157,8 @@ An incremental re-review falls back to full review when a changed JSON file is o
 
 Rebases the source branch onto the target branch, resolves conflicts, and pushes. No plan approval needed. Only `--no-inherit-context` and `--agent` are accepted; any other content is an error. The author of existing commits is preserved, while commits newly created or rewritten in this run use the current task identity.
 
+Native Substrate retries accept the previous task's text context and verify the source and target commits pinned by the new request. They do not resume a previous native session.
+
 On deployments using the native Substrate rebase manager, use a same-project MR with a linear source history. A dedicated Git process rebases against the pinned target. The server uses your GitLab authorization to update the source only if both branches still match. If Git encounters conflicts, Codex reproduces the rebase in a separate checkout and proposes replacements for the conflicting text. The Git process checks each original commit, file, blob and conflict before accepting replacements. A merge commit in the source-only history, an unresolved or ambiguous conflict, or a moved branch stops publication. Resolve remaining conflicts on your branch before retrying.
 
 ### `/plan`

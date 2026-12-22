@@ -208,7 +208,7 @@ export class SubstrateReviewDispatcher {
       && request.model.trim().length > 0 && request.model.length <= 128 && Object.keys(request).length === 1;
     const question = Boolean(pin && !pin.liveSelection && isPinnedSubstrateReview(task) && !reuse
       && this.modelProvider === "codex-native-oauth" && request?.credentialId === pin.credentialId && Object.keys(request).length === 1);
-    const rebase = this.requiresRebase(task) && this.directRebase(task) && !reuse?.previous
+    const rebase = this.requiresRebase(task) && this.directRebase(task)
       && this.deps.gitlab.getBranchHeadSha && this.deps.receipts.gitCandidate;
     const mergeRequest = Boolean(task.mergeRequest)
       && (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW" || this.requiresUpdatedReview(task) || directApprovedMr || rebase || question
