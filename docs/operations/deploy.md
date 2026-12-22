@@ -71,7 +71,14 @@ environment's normal approval.
 ## Add interactive annotations with Plannotator
 
 The standard server supports built-in approval. For interactive annotations,
-build a derived server from its verified release digest. Check out the commit
+use the `server-with-plannotator` artifact from the main commit's successful
+**CI and release images** run. Its JSON records the source commit, verified
+server base digest and derived `serverWithPlannotator` digest. Confirm the
+commit and base match your deployment manifest, then set `SERVER_IMAGE` to the
+derived digest. The workflow checks the actual annotation process before publishing.
+
+To publish the derived server to your own registry instead, build it from the
+verified release digest. Check out the commit
 named by the manifest in your build job:
 
 ```bash
