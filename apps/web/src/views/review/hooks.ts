@@ -65,6 +65,8 @@ export function useComments(response: ReviewViewResponse, backend: ReviewViewBac
   const [started, setStarted] = useState(false);
   const [revision, setRevision] = useState(0);
   const [reloadToken, setReloadToken] = useState(0);
+  // Keep pending refreshes across overlapping writes until the latest read succeeds.
+  const dirty = useRef({ discussions: true, drafts: true });
   const markdownCache = useRef(new Map<string, Promise<string>>());
   // Polling (GENERATING, §17.1) hands in a new response object every few seconds; only a
   // different signed-in user should reload the discussions, not every refresh.
@@ -75,22 +77,30 @@ export function useComments(response: ReviewViewResponse, backend: ReviewViewBac
   }, [response.currentUser]);
 
   useEffect(() => {
+    dirty.current = { discussions: true, drafts: true };
+  }, [backend, enabled, userKey]);
+
+  useEffect(() => {
     if (!enabled) {
       setStatus("off");
       return;
     }
     let cancelled = false;
-    Promise.all([backend.discussions(), backend.drafts()])
+    const requested = dirty.current;
+    Promise.all([dirty.current.discussions ? backend.discussions() : null, dirty.current.drafts ? backend.drafts() : null])
       .then(([loaded, pending]) => {
-        if (cancelled) return;
-        setCurrentUser(loaded.currentUser ?? fallbackUser.current);
-        setDiscussions(loaded.discussions);
-        setDrafts(pending);
+        if (cancelled || requested !== dirty.current) return;
+        if (loaded) {
+          setCurrentUser(loaded.currentUser ?? fallbackUser.current);
+          setDiscussions(loaded.discussions);
+        }
+        if (pending) setDrafts(pending);
+        dirty.current = { discussions: false, drafts: false };
         setError(null);
         setStatus("ready");
       })
       .catch((failure: unknown) => {
-        if (cancelled) return;
+        if (cancelled || requested !== dirty.current) return;
         setError(messageOf(failure));
         setStatus((previous) => (previous === "ready" ? "ready" : "error"));
       });
@@ -99,30 +109,36 @@ export function useComments(response: ReviewViewResponse, backend: ReviewViewBac
     };
   }, [backend, enabled, reloadToken, userKey]);
 
-  const reload = useCallback(() => setReloadToken((token) => token + 1), []);
-  const afterWrite = useCallback(() => {
-    setRevision((value) => value + 1);
+  const reload = useCallback((draft?: boolean) => {
+    dirty.current = {
+      discussions: dirty.current.discussions || draft !== true,
+      drafts: dirty.current.drafts || draft !== false,
+    };
     setReloadToken((token) => token + 1);
   }, []);
+  const afterWrite = useCallback((draft?: boolean) => {
+    setRevision((value) => value + 1);
+    reload(draft);
+  }, [reload]);
 
   const actions = useMemo<CommentActions>(() => {
-    const write = async (operation: () => Promise<unknown>) => {
+    const write = async (operation: () => Promise<unknown>, draft?: boolean) => {
       try {
         await operation();
       } finally {
-        afterWrite();
+        afterWrite(draft);
       }
     };
     return {
-      reload,
+      reload: () => reload(),
       startReview: () => setStarted(true),
       comment: async (anchor, body, draft) => {
         if (!response.diff) return;
-        await write(() => backend.comment({ headSha: response.view.headSha, anchor, body, draft }));
+        await write(() => backend.comment({ headSha: response.view.headSha, anchor, body, draft }), draft);
         if (draft) setStarted(true);
       },
       reply: async (discussionId, body, draft) => {
-        await write(() => backend.reply(discussionId, body, draft));
+        await write(() => backend.reply(discussionId, body, draft), draft);
         if (draft) setStarted(true);
       },
       resolve: (discussionId, resolved) => write(() => backend.resolve(discussionId, resolved)),

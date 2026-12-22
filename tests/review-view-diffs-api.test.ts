@@ -114,7 +114,7 @@ describe("§19.3.3 GET /api/review-views/:id/diffs", () => {
     await store.saveReviewViewDiff({ viewId: view.id, key: reviewViewDiffKey(C1, HEAD), fromSha: C1, toSha: HEAD, status: "READY", diff, map: { "f1.h1": [{ hunkId: "f1.h1", index: 0 }] } });
     const response = await get(`/diffs?from=${C1}&to=${HEAD}`);
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toEqual({ status: "READY", fromSha: C1, toSha: HEAD, diff, map: { "f1.h1": [{ hunkId: "f1.h1", index: 0 }] }, changedLines: { "f1.h1": 1 } });
+    expect(response.json()).toEqual({ status: "READY", fromSha: C1, toSha: HEAD, diff, commentRuns: { "f1.h1": [["f1.h1", [1, 2], [1, 2]]] }, map: { "f1.h1": [{ hunkId: "f1.h1", index: 0 }] }, changedLines: { "f1.h1": 1 } });
   });
 
   it("reports a FAILED comparison and starts it over on retry", async () => {

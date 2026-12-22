@@ -20,7 +20,7 @@ import { AdoptPanel } from "./AdoptPanel.tsx";
 import { ComparePage, PreviousSuggestions, VersionPicker, ViewTokens, useVersions } from "./CompareViews.tsx";
 import { comparisonEndsQuery, httpBackend, type ReviewViewBackend } from "./backend.ts";
 import { OutdatedSection, PublishDialog, type CommentEnv } from "./Comments.tsx";
-import { gitlabOriginOf, outdatedPlacement } from "./comments.ts";
+import { comparisonAnchors, gitlabOriginOf, outdatedPlacement } from "./comments.ts";
 import { FindingTrackFileList, indexFindingTrack, trackItemsOutsideDiff } from "./FindingTrackViews.tsx";
 import { CarryNotice, ComparisonBar, ComparisonFailed, ComparisonIntro, ComparisonPending, VersionSwitch } from "./ComparisonViews.tsx";
 import { ConflictDialog, EvidenceDialog } from "./Dialogs.tsx";
@@ -863,7 +863,7 @@ function ReviewWorkspace({
 
   const questionVersion = useMemo(() => comparison ? null : questionRevision(data), [comparison, data]);
   const questionFiles = useMemo(() => new Map(fullDiff.files.map(file => [file.fileId, file])), [fullDiff.files]);
-  const lines = useLineComposer(index, omitted, lazy, !comparison && comments.controls.comment.enabled);
+  const lines = useLineComposer(index, omitted, lazy, comments.controls.comment.enabled);
   const { composer, composerTarget, dragging } = lines;
   const questionScope = JSON.stringify([data.currentUser?.username, view.id, view.headSha, view.viewTaskId, fullDiff.baseSha, fullDiff.startSha]);
   const [questionDialog, setQuestionDialog] = useState<{ scope: string; open: boolean; items: QuestionSelection[] } | null>(null);
@@ -881,9 +881,13 @@ function ReviewWorkspace({
 
   // ---- comment environment --------------------------------------------------------
   const fullCommentEnv = useCommentEnv(comments, commentActions, backend, view.id, data.mergeRequest.webUrl, view.agent, setToast);
-  // §19.3.5: no comments in a comparison — GitLab anchors them on the MR's own diff.
-  const commentEnv = comparison ? null : fullCommentEnv;
-  const outdated = useMemo(() => outdatedPlacement(comments.discussions), [comments.discussions]);
+  const anchors = useMemo(() => compared ? comparisonAnchors(compared.commentRuns) : null, [compared]);
+  const commentEnv = anchors && fullCommentEnv ? {
+    ...fullCommentEnv,
+    state: { ...comments, discussions: anchors.visible(comments.discussions), drafts: anchors.visible(comments.drafts) },
+  } : fullCommentEnv;
+  const publishIndex = useMemo(() => compared ? indexReview(fullDiff, emptyContent) : index, [compared, fullDiff, index]);
+  const outdated = useMemo(() => outdatedPlacement(compared ? [] : comments.discussions), [compared, comments.discussions]);
   const richText = (parts: Parameters<typeof RichText>[0]["parts"]) => (
     <RichText evidenceById={index.evidenceById} onOpenEvidence={openEvidence} parts={parts} />
   );
@@ -1007,14 +1011,14 @@ function ReviewWorkspace({
     lazy,
     scrollRoot: mainRef,
     comments: commentEnv,
-    controls: comparison ? COMPARISON_CONTROLS : comments.controls,
+    controls: comments.controls,
     outdated,
     selection: dragging ?? composer?.selection ?? null,
     selectStart: lines.selectStart,
     selectLine: lines.selectLine,
     selectEnter: lines.selectEnter,
     composer,
-    composerTarget,
+    composerTarget: anchors && composerTarget ? { ...composerTarget, publishAnchor: anchors.toFull(composerTarget.anchor) } : composerTarget,
     ...(questionVersion ? { askQuestion: {
       target: lines.questionTarget,
       open: ({ fileId, anchor }) => {
@@ -1042,7 +1046,6 @@ function ReviewWorkspace({
         addQuestions(items);
       },
     } } : {}),
-    setComposerText: lines.setComposerText,
     closeComposer: lines.closeComposer,
     suggestion: lines.suggestion,
     onOpenEvidence: openEvidence,
@@ -1592,7 +1595,7 @@ function ReviewWorkspace({
           summary={summary}
         />
       ) : null}
-      {commentEnv ? <PublishDialog env={commentEnv} index={index} mergeRequestIid={view.mergeRequestIid} onClose={closePublish} open={publishOpen} /> : null}
+      {fullCommentEnv ? <PublishDialog env={fullCommentEnv} index={publishIndex} mergeRequestIid={view.mergeRequestIid} onClose={closePublish} open={publishOpen} /> : null}
     </>
   );
 }
@@ -1874,14 +1877,6 @@ function useViewerState(viewId: string, seed: ReviewViewViewerState | undefined,
 }
 
 const EMPTY_FOLD: ReviewViewFoldOverrides = {};
-
-/** §19.3.5: a comparison takes no new comments; existing threads are read on the full diff. */
-const COMPARISON_CONTROLS = {
-  comment: { enabled: false, reason: "比较提交时不能新建评论；请回到全部改动" },
-  reply: { enabled: false },
-  startReview: { enabled: false, reason: "比较提交时不能新建评论；请回到全部改动" },
-  publish: { enabled: false },
-};
 
 /** The changed lines (add / del) of a full-diff hunk; 0 while its lines are not loaded (no「已看 n/m 行」then). */
 function changedLineCountOf(diff: DiffSnapshot, hunkId: string): number {

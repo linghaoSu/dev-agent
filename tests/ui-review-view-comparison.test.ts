@@ -136,6 +136,7 @@ describe("§19.3 dev samples", () => {
     if (first.status !== "READY") return;
     // The first file's first hunk was rewritten by the last commit.
     expect(unmappedHunks(first.map, false).rewritten.has("f1.h1")).toBe(true);
+    expect(first.commentRuns?.["f1.h1"]).toEqual([]);
     const whole = devComparison(view.diff!, commits[0]!.sha, view.diff!.headSha);
     expect(whole.status === "READY" && unmappedHunks(whole.map, true).rewritten.size).toBe(0);
   });

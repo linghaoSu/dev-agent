@@ -29,6 +29,8 @@ import {
   resolvedSummary,
   rewriteGitLabUrl,
   rowKey,
+  createCommentBuffer,
+  comparisonAnchors,
   selectionAnchor,
   selectionOfAnchor,
   suggestionBlock,
@@ -817,4 +819,41 @@ describe("GitLab file order (§13.4.1)", () => {
     const leaves = (nodes: FileTreeNode[]): string[] => nodes.flatMap((node) => (node.kind === "file" ? [node.entry.file.fileId] : leaves(node.children)));
     expect(leaves(tree)).toEqual(gitLabFileOrder(snapshot.files).map((entry) => entry.fileId));
   });
+});
+
+describe("comparison comment positions", () => {
+  const mapping = comparisonAnchors({ "f1.h1": [
+    ["f8.h2", [-10, 10, 11], [-19, 21, 22]],
+    ["f8.h2", [13], [24]],
+  ] });
+  it("round trips replacement ranges through full MR coordinates", () => {
+    const range = { hunkId: "f1.h1", side: "old", line: 10, endSide: "new", endLine: 11 } as const;
+    const anchor = mapping.toFull(range)!;
+    expect(anchor).toEqual({ ...range, hunkId: "f8.h2", line: 19, endLine: 22 });
+    const draft = { anchor, draftId: "1", body: "a", outdated: false, resolveDiscussion: false };
+    expect(mapping.visible([draft, { ...draft, outdated: true }])).toEqual([{ ...draft, anchor: range }]);
+  });
+  it("blocks missing lines and ranges spanning disconnected runs", () => {
+    expect(mapping.toFull({ hunkId: "f1.h1", side: "new", line: 12 })).toBeNull();
+    expect(mapping.toFull({ hunkId: "f1.h1", side: "new", line: 11, endLine: 13 })).toBeNull();
+    expect(mapping.toFull({ hunkId: "f1.h1", side: "new", line: 10 })).toEqual({ hunkId: "f8.h2", side: "new", line: 21 });
+  });
+});
+
+it("keeps uploads and text through a selection change without notifying the old editor", () => {
+  const buffer = createCommentBuffer();
+  buffer.uploading(true);
+  const unsubscribe = buffer.subscribe(() => { throw new Error("unmounted"); });
+  unsubscribe();
+  const updates: string[] = [];
+  buffer.subscribe(() => updates.push(buffer.snapshot().text));
+  buffer.setText("new selection");
+  const { text, uploads } = buffer.snapshot();
+  expect(uploads).toBe(1);
+  buffer.setText(insertBlock(text, "[file](url)", text.length, text.length).text);
+  buffer.uploading(false);
+  expect(updates.at(-1)).toContain("new selection");
+  expect(updates.at(-1)).toContain("[file](url)");
+  expect(buffer.snapshot().uploads).toBe(0);
+  expect(createCommentBuffer().snapshot().text).toBe("");
 });

@@ -12,6 +12,7 @@ import {
   rowKey,
   rowsInSelection,
   threadsByRow,
+  type CommentBuffer,
   type CommentControls,
   type LineSelection,
   type OutdatedPlacement,
@@ -72,7 +73,7 @@ export type DiffMode = "stacked" | "split";
 export interface ComposerState {
   selection: LineSelection;
   fileId: string;
-  text: string;
+  buffer: CommentBuffer;
   commentOpen: boolean;
 }
 
@@ -112,7 +113,7 @@ export interface DiffEnv {
   /** §19.3.4 full-diff hunks seen in part (from a comparison):「已看 3/7 行」. */
   partlySeen?: ReadonlyMap<string, { seen: number; total: number }>;
   viewedEditable: boolean;
-  /** Signed in with GitLab, for reads that need the reader's token when comments are off (§19.3.5 a comparison). */
+  /** Signed in with GitLab, for reads that need the reader's token when comments are off. */
   signedIn?: boolean;
   /** `fileIds`: a file's own box was (un)ticked, which (un)folds the file with its hunks (§15.1.7). */
   toggleViewed: (hunkIds: string[], seen: boolean, fileIds?: string[]) => void;
@@ -143,7 +144,6 @@ export interface DiffEnv {
   composer: ComposerState | null;
   composerTarget: ComposerTarget | null;
   askQuestion?: { target: ComposerTarget | null; open: (target: ComposerTarget) => void };
-  setComposerText: (text: string) => void;
   closeComposer: () => void;
   suggestion: () => Promise<string | null>;
   onOpenEvidence: (id: string) => void;
@@ -591,10 +591,9 @@ function RowExtras({
             key={`${file.fileId}-${commentTarget.label}`}
             onCancel={env.closeComposer}
             onDone={env.closeComposer}
-            onTextChange={env.setComposerText}
             suggestion={env.suggestion}
             target={commentTarget}
-            text={env.composer!.text}
+            buffer={env.composer!.buffer}
           />
         ) : null}
         {comments && rowThreads.map((discussion) => (

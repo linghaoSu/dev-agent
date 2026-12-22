@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { GitLabMergeRequestDetails } from "@ci-agent/gitlab";
 import {
+  comparisonCommentRuns,
   reviewViewCapabilities,
   summarizeDiffTrivia,
   type MergeRequestReviewViewRef,
@@ -430,6 +431,7 @@ export function registerReviewViewRoutes(fastify: FastifyInstance, deps: ReviewV
         toSha: stored.toSha,
         diff: response.diff,
         map: stored.map,
+        commentRuns: comparisonCommentRuns(found.diff, stored.diff, stored.map),
         changedLines: mappedChangedLines(found.diff, stored.map),
         ...(response.linesOmitted ? { diffLinesOmitted: true } : {}),
       };
