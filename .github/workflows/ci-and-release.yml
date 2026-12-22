@@ -390,7 +390,7 @@ jobs:
             fi
             bash scripts/github-build-image.sh "$COMPONENT" "$tagged"
             push_output=$(mktemp)
-            docker push "$tagged" | tee "$push_output"
+            bash scripts/github-push-image.sh "$tagged" | tee "$push_output"
             digest=$(sed -nE 's/.*digest: (sha256:[a-f0-9]{64}) size: [0-9]+$/\1/p' "$push_output")
           fi
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
@@ -407,7 +407,7 @@ jobs:
             -f docker/server-with-plannotator.Dockerfile -t "$derived" .
           bash scripts/verify-server-with-plannotator.sh "$derived"
           push_output=$(mktemp)
-          docker push "$derived" | tee "$push_output"
+          bash scripts/github-push-image.sh "$derived" | tee "$push_output"
           digest=$(sed -nE 's/.*digest: (sha256:[a-f0-9]{64}) size: [0-9]+$/\1/p' "$push_output")
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
           docker buildx imagetools inspect "$repo@$digest"
