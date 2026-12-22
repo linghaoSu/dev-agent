@@ -12,6 +12,32 @@ const yaml = require("js-yaml") as { load: (source: string) => any };
 const release = yaml.load(read(".github/workflows/ci-and-release.yml"));
 
 describe("public release workflow", () => {
+  it.each([1, 3, 4])("bounds image upload retries when success requires attempt %s", succeedsOn => {
+    const dir = mkdtempSync(join(tmpdir(), "release-image-upload-"));
+    const attempts = join(dir, "attempts");
+    const image = "registry.example.test/server:fixed";
+    try {
+      writeFileSync(join(dir, "docker"), `#!/usr/bin/env bash
+set -eu
+test "$*" = "push ${image}"
+count=$(cat "$PUSH_ATTEMPTS_FILE" 2>/dev/null || echo 0)
+count=$((count + 1))
+echo "$count" > "$PUSH_ATTEMPTS_FILE"
+if (( count < PUSH_SUCCEEDS_ON )); then echo 'unknown blob'; exit 1; fi
+echo 'uploaded: digest: sha256:${"a".repeat(64)} size: 123'
+`, { mode: 0o755 });
+      writeFileSync(join(dir, "sleep"), "#!/usr/bin/env bash\nexit 0\n", { mode: 0o755 });
+      const result = spawnSync("bash", ["scripts/github-push-image.sh", image], { encoding: "utf8",
+        env: { ...process.env, PATH: [dir, process.env.PATH].join(":"), PUSH_ATTEMPTS_FILE: attempts, PUSH_SUCCEEDS_ON: String(succeedsOn) } });
+      expect(result.status, result.stderr).toBe(succeedsOn > 3 ? 1 : 0);
+      expect(Number(readFileSync(attempts, "utf8"))).toBe(Math.min(succeedsOn, 3));
+      expect(result.stdout).not.toContain("unknown blob");
+      expect(result.stdout.includes("digest:")).toBe(succeedsOn <= 3);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("keeps unprivileged checks separate from release image writes", () => {
     expect(release.permissions).toEqual({ contents: "read" });
     for (const name of ["validate", "cli", "postgres"]) {
