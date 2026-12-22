@@ -12,6 +12,7 @@ import {
   rowKey,
   rowsInSelection,
   threadsByRow,
+  type CommentBuffer,
   type CommentControls,
   type LineSelection,
   type OutdatedPlacement,
@@ -72,7 +73,7 @@ export type DiffMode = "stacked" | "split";
 export interface ComposerState {
   selection: LineSelection;
   fileId: string;
-  textRef: { current: string };
+  buffer: CommentBuffer;
   commentOpen: boolean;
 }
 
@@ -143,7 +144,6 @@ export interface DiffEnv {
   composer: ComposerState | null;
   composerTarget: ComposerTarget | null;
   askQuestion?: { target: ComposerTarget | null; open: (target: ComposerTarget) => void };
-  setComposerText: (text: string) => void;
   closeComposer: () => void;
   suggestion: () => Promise<string | null>;
   onOpenEvidence: (id: string) => void;
@@ -591,10 +591,9 @@ function RowExtras({
             key={`${file.fileId}-${commentTarget.label}`}
             onCancel={env.closeComposer}
             onDone={env.closeComposer}
-            onTextChange={env.setComposerText}
             suggestion={env.suggestion}
             target={commentTarget}
-            text={env.composer!.textRef.current}
+            buffer={env.composer!.buffer}
           />
         ) : null}
         {comments && rowThreads.map((discussion) => (

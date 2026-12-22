@@ -1,8 +1,9 @@
-import { useEffect, useId, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode } from "react";
+import { useSyncExternalStore, useEffect, useId, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode } from "react";
 import type { ReviewViewCommentAnchor, ReviewViewDiscussion, ReviewViewDraft, ReviewViewNote } from "@ci-agent/shared";
 
 import type { ReviewViewBackend } from "./backend.ts";
 import {
+  type CommentBuffer,
   draftSummary,
   insertBlock,
   originalPositionText,
@@ -78,6 +79,7 @@ interface UploadItem {
 export function MarkdownField({
   env,
   value,
+  buffer,
   onChange,
   label,
   placeholder,
@@ -89,6 +91,7 @@ export function MarkdownField({
 }: {
   env: CommentEnv;
   value: string;
+  buffer?: CommentBuffer;
   onChange: (value: string) => void;
   label: string;
   placeholder?: string;
@@ -140,9 +143,10 @@ export function MarkdownField({
 
   const apply = (edit: (text: string, start: number, end: number) => TextEdit | null) => {
     const textarea = textareaRef.current;
-    const start = textarea?.selectionStart ?? valueRef.current.length;
+    const latest = buffer?.snapshot().text ?? valueRef.current;
+    const start = textarea?.selectionStart ?? latest.length;
     const end = textarea?.selectionEnd ?? start;
-    const result = edit(valueRef.current, start, end);
+    const result = edit(latest, start, end);
     if (!result) return;
     onChange(result.text);
     setTab("edit");
@@ -305,27 +309,25 @@ export interface ComposerTarget {
 export function Composer({
   env,
   target,
-  text: initialText,
-  onTextChange,
+  buffer,
   onCancel,
   onDone,
   suggestion,
 }: {
   env: CommentEnv;
   target: ComposerTarget;
-  text: string;
-  onTextChange: (text: string) => void;
+  buffer: CommentBuffer;
   onCancel: () => void;
   onDone: () => void;
   /** The suggestion block for the selection, fetching the file's lines first when needed; null when not applicable. */
   suggestion: () => Promise<string | null>;
 }) {
-  const [text, setText] = useState(initialText);
+  const { text, uploads } = useSyncExternalStore(buffer.subscribe, buffer.snapshot, buffer.snapshot);
   const { controls, reviewing } = env.state;
   const anchor = target.publishAnchor === undefined ? target.anchor : target.publishAnchor;
   const [busy, setBusy] = useState<"draft" | "now" | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [uploading, setUploading] = useState(false);
+  const uploading = uploads > 0;
   const empty = text.trim() === "";
   const submit = async (draft: boolean) => {
     if (!anchor || !controls.comment.enabled || empty || uploading) return;
@@ -378,8 +380,9 @@ export function Composer({
         )}
         label="评论正文"
         minRows={6}
-        onChange={(value) => { setText(value); onTextChange(value); }}
-        onUploadingChange={setUploading}
+        buffer={buffer}
+        onChange={buffer.setText}
+        onUploadingChange={buffer.uploading}
         placeholder="写下评论；支持 Markdown、建议修改与附件"
         value={text}
       />

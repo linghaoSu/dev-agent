@@ -29,6 +29,7 @@ import {
   resolvedSummary,
   rewriteGitLabUrl,
   rowKey,
+  createCommentBuffer,
   comparisonAnchors,
   selectionAnchor,
   selectionOfAnchor,
@@ -837,4 +838,22 @@ describe("comparison comment positions", () => {
     expect(mapping.toFull({ hunkId: "f1.h1", side: "new", line: 11, endLine: 13 })).toBeNull();
     expect(mapping.toFull({ hunkId: "f1.h1", side: "new", line: 10 })).toEqual({ hunkId: "f8.h2", side: "new", line: 21 });
   });
+});
+
+it("keeps uploads and text through a selection change without notifying the old editor", () => {
+  const buffer = createCommentBuffer();
+  buffer.uploading(true);
+  const unsubscribe = buffer.subscribe(() => { throw new Error("unmounted"); });
+  unsubscribe();
+  const updates: string[] = [];
+  buffer.subscribe(() => updates.push(buffer.snapshot().text));
+  buffer.setText("new selection");
+  const { text, uploads } = buffer.snapshot();
+  expect(uploads).toBe(1);
+  buffer.setText(insertBlock(text, "[file](url)", text.length, text.length).text);
+  buffer.uploading(false);
+  expect(updates.at(-1)).toContain("new selection");
+  expect(updates.at(-1)).toContain("[file](url)");
+  expect(buffer.snapshot().uploads).toBe(0);
+  expect(createCommentBuffer().snapshot().text).toBe("");
 });

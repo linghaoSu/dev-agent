@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } fro
 import { hunkLines, type DiffHunk } from "@ci-agent/shared";
 
 import type { ComposerTarget } from "./Comments.tsx";
-import { anchorLabel, anchorLineCount, dragTo, extendLineSelection, orderedSelection, rowDomId, selectionAnchor, suggestionBlock, type LineSelection } from "./comments.ts";
+import { createCommentBuffer, anchorLabel, anchorLineCount, dragTo, extendLineSelection, orderedSelection, rowDomId, selectionAnchor, suggestionBlock, type LineSelection } from "./comments.ts";
 import type { ComposerState } from "./DiffSection.tsx";
 import type { LazyLines } from "./hooks.ts";
 import { flashRow } from "./keylines.ts";
@@ -22,13 +22,12 @@ export function useLineComposer(index: ReviewIndex, omitted: boolean, lazy: Lazy
   const [composer, setComposer] = useState<ComposerState | null>(null);
   const [dragging, setDragging] = useState<LineSelection | null>(null);
 
-  const textRef = useRef("");
   const openComposer = useCallback(
     (selection: LineSelection) =>
       setComposer((previous) => ({
         selection: orderedSelection(selection),
         fileId: index.hunkById.get(selection.hunkId)?.file.fileId ?? "",
-        textRef,
+        buffer: previous?.buffer ?? createCommentBuffer(),
         commentOpen: previous?.commentOpen || canComment,
       })),
     [canComment, index],
@@ -110,8 +109,7 @@ export function useLineComposer(index: ReviewIndex, omitted: boolean, lazy: Lazy
     selectEnter,
     suggestion,
     linedHunk,
-    setComposerText: useCallback((text: string) => { textRef.current = text; }, []),
-    closeComposer: useCallback(() => { textRef.current = ""; setComposer(null); }, []),
+    closeComposer: useCallback(() => setComposer(null), []),
   };
 }
 

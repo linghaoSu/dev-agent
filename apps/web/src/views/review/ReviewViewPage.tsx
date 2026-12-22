@@ -1046,7 +1046,6 @@ function ReviewWorkspace({
         addQuestions(items);
       },
     } } : {}),
-    setComposerText: lines.setComposerText,
     closeComposer: lines.closeComposer,
     suggestion: lines.suggestion,
     onOpenEvidence: openEvidence,

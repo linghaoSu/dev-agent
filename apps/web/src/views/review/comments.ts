@@ -507,3 +507,24 @@ export function comparisonAnchors(runs: Extract<ReviewViewDiffResponse, { status
     },
   };
 }
+
+/** A selection change remounts the field. Keep the buffer alive only for this comment. */
+export function createCommentBuffer() {
+  let state = { text: "", uploads: 0 };
+  const listeners = new Set<() => void>();
+  const update = (next: typeof state) => {
+    state = next;
+    for (const notify of listeners) notify();
+  };
+  return {
+    snapshot: () => state,
+    subscribe(notify: () => void) {
+      listeners.add(notify);
+      return () => { listeners.delete(notify); };
+    },
+    setText: (text: string) => update({ ...state, text }),
+    uploading: (active: boolean) => update({ ...state, uploads: state.uploads + (active ? 1 : -1) }),
+  };
+}
+
+export type CommentBuffer = ReturnType<typeof createCommentBuffer>;
