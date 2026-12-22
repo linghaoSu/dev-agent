@@ -3053,11 +3053,15 @@ export class Worker {
    */
   private async advanceLifecycleHeadAfterPush(task: Task): Promise<void> {
     if (!task.mergeRequest || !triggerTraits(task.trigger).pushesFromContainer) return;
+    const publishedHead = isPinnedSubstrateReview(task)
+      ? readPublishedSubstrateApprovedMr(task)?.headSha ?? readPublishedSubstrateRebase(task)?.candidateSha : undefined;
     const getMergeRequest = this.preparation.gitlabClient?.getMergeRequest;
-    if (!getMergeRequest) return;
+    if (!publishedHead && !getMergeRequest) return;
     try {
-      const details = await getMergeRequest.call(this.preparation.gitlabClient, task.project.id, task.mergeRequest.iid);
-      const pushedHead = details.diff_refs?.head_sha ?? details.sha;
+      // Native publication already verified the branch; MR diff metadata can lag behind the push.
+      const details = publishedHead ? undefined
+        : await getMergeRequest!.call(this.preparation.gitlabClient, task.project.id, task.mergeRequest.iid);
+      const pushedHead = publishedHead ?? details?.diff_refs?.head_sha ?? details?.sha;
       const lifecycle = await this.store.getMergeRequestLifecycle(task.project.id, task.mergeRequest.iid);
       if (
         !pushedHead ||
@@ -3066,6 +3070,7 @@ export class Worker {
       ) {
         return;
       }
+      if (publishedHead && lifecycle.headSha && lifecycle.headSha !== task.headSha && lifecycle.headSha !== publishedHead) return;
       // Head change (head-change.ts): an automatic review still bound to the
       // pre-push head gives its slot to a review of the pushed head.
       await this.replaceAutomaticReviewAfterPush(task, lifecycle, pushedHead);
