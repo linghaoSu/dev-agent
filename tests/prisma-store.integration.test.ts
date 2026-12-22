@@ -1135,7 +1135,7 @@ describePrisma("Substrate review intake receipts", () => {
       getMergeRequest: vi.fn(async () => mr) };
     let revoke = false;
     const workspace = { prepareVerifiedViewEvidence: vi.fn(async () => {
-      const workspacePath = path.join(root, "copy.git");
+      const workspacePath = path.join(root, `copy-${randomUUID()}.git`);
       await git("clone", "--bare", "--no-local", root, workspacePath);
       if (revoke) await tasks.updateTask(runId, { runClaimUntil: "2000-01-01T00:00:00.000Z" });
       return { workspacePath, release: () => rm(workspacePath, { recursive: true, force: true }) };
