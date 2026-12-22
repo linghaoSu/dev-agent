@@ -270,6 +270,17 @@ describe("resolveCredential static filtering", () => {
     expect(expectOk(await harness({ bindings, users: { 8: undefined, 9: undefined } }).resolve()).bindingId).toBe("group");
   });
 
+  it("keeps personal fallbacks behind a demoted project primary", async () => {
+    const project = { targetKind: "project", targetRef: "9", runnerAgent: "claude" } as const;
+    const main = { ...binding({ ...project, id: "new", owner: 8 }), exhausted: true };
+    const old = { ...binding({ ...project, id: "old", owner: 7 }), projectFallback: true,
+      suspendedFor: ["claude"], exhausted: true, fallbackIds: ["private"] };
+    const personal = { ...binding({ ...project, id: "private", owner: 7 }), suspendedFor: ["claude"] };
+    const inherited = binding({ targetKind: "group", targetRef: "a", id: "group" });
+    expect(expectOk(await harness({ bindings: [inherited, main, old, personal] }).resolve()).bindingId).toBe("private");
+    expect(expectOk(await harness({ bindings: [inherited, main, personal] }).resolve()).bindingId).toBe("group");
+  });
+
   it("reports no_binding when nothing is bound", async () => {
     expect(await harness().resolve()).toMatchObject({ ok: false, reason: "no_binding", retryable: false, exclusions: [] });
   });

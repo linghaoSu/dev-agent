@@ -119,6 +119,7 @@ interface BindingTarget {
   targetRef?: string;
   targetLabel?: string;
   auditProjectId: number;
+  canPrioritize?: boolean;
 }
 
 class BindingRouteError extends Error {
@@ -179,7 +180,8 @@ export function registerCredentialBindingRoutes(
       const level = admin && request.method === "DELETE" ? undefined : requireLevel(await userAuth.projectAccessLevel(user, projectId));
       return {
         user,
-        target: { targetKind: "project", targetRef: projectId, auditProjectId: Number(projectId) },
+        target: { targetKind: "project", targetRef: projectId, auditProjectId: Number(projectId),
+          canPrioritize: level !== undefined && level >= MAINTAINER_ACCESS },
         canUnbindOthers: admin || (level !== undefined && level >= MAINTAINER_ACCESS),
       };
     }
@@ -224,14 +226,20 @@ export function registerCredentialBindingRoutes(
       if (binding.projectFallback) projectFallbackAgents.push(...(effectiveAgents.get(binding.id) ?? []));
     }
     return {
+      ...(target.canPrioritize ? { canPrioritize: true } : {}),
       ...(projectFallbackAgents.length ? { projectFallbackAgents } : {}),
       ...(exhaustedAgents.length ? { exhaustedAgents } : {}),
       bindings: bindings
-        .filter(b => b.credential.ownerGitlabUserId === userId ||
+        .filter(b => b.projectFallback || b.credential.ownerGitlabUserId === userId ||
           effectiveAgents.get(b.id)?.some(agent => !b.suspendedFor?.includes(agent)))
         .map(b => {
           const view = toBindingView(b, effectiveAgents.get(b.id) ?? []);
-          if (!b.runnerAgent || b.credential.ownerGitlabUserId !== userId) return view;
+          if (!b.runnerAgent) return view;
+          if (b.credential.ownerGitlabUserId !== userId) {
+            if (!b.projectFallback) return view;
+            const { modelMapping: _mapping, modelSlots: _slots, ...publicRow } = view;
+            return { ...publicRow, projectFallback: true, primary: false };
+          }
           return { ...view, ...(b.projectFallback ? { projectFallback: true } : {}), primary: !b.suspendedFor?.includes(b.runnerAgent), revision: bindingRevision(b),
             fallbackIds: b.fallbackIds?.filter(id => bindings.some(row => row.id === id && row.credential.ownerGitlabUserId === userId)) ?? [] };
         }),
@@ -267,13 +275,12 @@ export function registerCredentialBindingRoutes(
     const targetLabel = target.targetKind === "project"
       ? await projectLabel(deps, user, target.targetRef!)
       : target.targetLabel;
-    const projectFallback = body.projectFallback === true;
-    if (projectFallback && target.targetKind !== "project") {
+    const append = target.targetKind === "project" && (body.asFallback !== true || body.projectFallback === true);
+    if (body.projectFallback === true && target.targetKind !== "project") {
       throw new BindingRouteError(400, "成员兜底仅适用于项目", "invalid_request");
     }
-    const pending = projectFallback || body.asFallback === true || (isCustomProviderMethod(credential.method) && !savedMapping?.model);
+    const pending = !append && (body.asFallback === true || (isCustomProviderMethod(credential.method) && !savedMapping?.model));
     const binding = await store.createCredentialBinding({
-      ...(projectFallback ? { projectFallback: true } : {}),
       ...(pending ? { suspendedFor: [runnerAgent] } : {}),
       credentialId,
       runnerAgent,
@@ -282,7 +289,7 @@ export function registerCredentialBindingRoutes(
       ...(target.targetRef !== undefined ? { targetRef: target.targetRef } : {}),
       ...(targetLabel !== undefined ? { targetLabel } : {}),
       boundByUserId: user.id,
-    }, !pending);
+    }, append ? "append" : !pending);
     await audit(deps, request, user, "credential_bind", target, binding);
     return reply.code(201).send(toBindingView({ ...binding, credential: toCredentialSummary(credential) }));
   };
@@ -297,7 +304,11 @@ export function registerCredentialBindingRoutes(
     const bindings = await store.listCredentialBindingsByTarget(target.targetKind, target.targetRef);
     const selected = bindings.find((binding) => binding.id === bindingId);
     if (!selected) throw new BindingRouteError(404, "绑定不存在", "binding_not_found");
-    if (selected.credential.ownerGitlabUserId !== user.id) {
+    if (target.targetKind === "project" && !target.canPrioritize) {
+      throw new BindingRouteError(403, "需要项目 Maintainer 及以上权限才能设置主凭证", "forbidden");
+    }
+    if (selected.credential.ownerGitlabUserId !== user.id &&
+        !(target.targetKind === "project" && selected.projectFallback)) {
       throw new BindingRouteError(403, "只能切换到自己的凭证", "not_credential_owner");
     }
     if (selected.credential.disabledReason !== undefined) {
@@ -325,6 +336,7 @@ export function registerCredentialBindingRoutes(
     );
     if (!updated) throw new BindingRouteError(404, "绑定不存在", "binding_not_found");
     await audit(deps, request, user, "credential_select", target, updated);
+    if (selected.credential.ownerGitlabUserId !== user.id) return reply.send({ id: updated.id });
     return reply.send(toBindingView({ ...updated, credential: selected.credential }));
   };
 

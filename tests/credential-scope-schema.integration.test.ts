@@ -55,6 +55,25 @@ describePrisma("credential scope schema on Postgres", () => {
     await prisma?.$disconnect();
   });
 
+  it("serializes additions to an empty project and swaps owners without losing a fallback", async () => {
+    const store = new PrismaTaskStore(prisma as unknown as PrismaTaskStoreClient);
+    const add = async (owner: number) => {
+      const credential = await prisma.agentCredential.create({ data: {
+        agent: "codex", method: "apikey", label: "shared-" + owner, ownerGitlabUserId: owner, ownerUsername: "dev" + owner,
+      } });
+      return store.createCredentialBinding({ credentialId: credential.id, targetKind: "project", targetRef: "99",
+        runnerAgent: "codex", boundByUserId: owner }, "append");
+    };
+    const rows = await Promise.all([add(41), add(42), add(43)]);
+    expect(rows.filter(row => row.projectFallback)).toHaveLength(2);
+    const main = rows.find(row => !row.projectFallback)!;
+    const next = rows.find(row => row.projectFallback)!;
+    await store.prioritizeCredentialBinding(next.id, new Date().toISOString(), "codex");
+    expect(await store.getCredentialBinding(main.id)).toMatchObject({ projectFallback: true, suspendedFor: ["codex"] });
+    expect((await store.getCredentialBinding(next.id))?.suspendedFor).toBeUndefined();
+    expect((await store.getCredentialBinding(next.id))?.projectFallback).toBeUndefined();
+  });
+
   it("keeps exactly one concurrent selection and never falls back after its deletion", async () => {
     const store = new PrismaTaskStore(prisma as unknown as PrismaTaskStoreClient);
     const credentials = await Promise.all(["alice", "bob"].map((ownerUsername, index) =>

@@ -39,36 +39,37 @@ dialog{width:min(560px,92%);background:var(--panel);color:var(--ink);border:1px 
 <header><span class="sub">项目　›　示例空间　›</span><strong>studio · 项目设置</strong><span class="grow"></span><button class="link" onclick="theme()">切换主题</button><span id="viewer"></span></header>
 <main><aside><div>默认行为</div><div class="on">凭证</div><div>评审设置</div><div>忽略规则</div><div>槽位技能</div></aside><section id="panel"></section></main>
 
-<div class="sim"><strong>项目兜底演示</strong><small>合成数据</small>
-<label>Developer <select id="who" onchange="render()"><option>Bob</option><option>Chen</option></select></label>
+
+<div class="sim"><strong>项目凭证演示</strong><small>合成数据</small>
+<label>当前成员 <select id="who" onchange="render()"><option>Bob · Developer</option><option>Chen · Developer</option><option selected>Alice · Maintainer</option></select></label>
 <label>主凭证 <select id="condition" onchange="render()"><option>可用</option><option>额度耗尽</option></select></label>
-<span class="grow"></span><button class="btn" onclick="location.reload()">重置演示</button></div>
+<button class="btn" onclick="pool=[];render()">模拟空项目</button>
+<button class="btn" onclick="location.reload()">重置演示</button></div>
 <script>
 const el=id=>document.getElementById(id);
-const pool=[];
+let pool=['alice-work','bob-work','chen-work'];
 function theme(){const d=document.documentElement;d.dataset.theme=d.dataset.theme==='light'?'dark':'light'}
-function contribute(value){if(value){pool.push(value);render()}}
-function withdraw(id){pool.splice(id,1);render()}
+function add(id){if(id){pool.push(id);render()}}
+function withdraw(index){pool.splice(index,1);render()}
+function promote(index){pool.unshift(...pool.splice(index,1));el('condition').selectedIndex=0;render()}
 function render(){
- const user=el('who').value.toLowerCase(),expired=el('condition').selectedIndex===1;
- const mine=id=>id.startsWith(user+'-');
+ const user=el('who').value.split(' ')[0].toLowerCase(),maintainer=user==='alice';
  const choices=['work','spare'].map(name=>user+'-'+name).filter(name=>!pool.includes(name));
- const winner=expired?pool[0]:null;
+ const active=el('condition').selectedIndex;
  el('viewer').textContent='@'+user;
- const state=!expired?'alice-codex':winner?'项目兜底生效中':'已绑定，额度耗尽';
- const rows=pool.map((id,i)=>mine(id)?`<li class="entry">
-   <span class="pill">项目兜底</span><div><b>${id}</b><br><small>登录产物 · 我</small></div>
-   <span class="good">${winner===id?'当前生效':'等待使用'}</span>
-   <div class="tools"><button class="remove" onclick="withdraw(${i})">移除</button></div></li>`:'').join('');
- el('panel').innerHTML=`<h2>凭证</h2><p class="sub">每个 Runner 单独设置。选择后立即保存。个人兜底列表和额度仅本人可见。</p>
- <div class="box"><div class="line on"><span class="label">Codex 凭证</span><b class="grow">${state}</b>
- <span class="sub">${!expired?'登录产物 · @alice':winner?'已使用成员提供的兜底凭证':'等待额度恢复或配置其他可用凭证'}</span></div>
- <div class="part"><p class="sub">下方可切换主凭证，也可单独添加自己的兜底凭证。</p>
- <ul class="routes">${expired?'':'<li class="entry"><span class="pill">主凭证</span><b>alice-codex</b><span>登录产物 · @alice</span><div class="tools">当前生效</div></li>'}${rows}</ul>
- <div class="foot"><select disabled><option>切换主凭证</option></select></div>
- <div class="foot"><select aria-label="添加我的兜底凭证" onchange="contribute(this.value)" ${choices.length?'':'disabled'}>
- <option value="">＋ 添加我的兜底凭证</option>${choices.map(id=>'<option value="'+id+'">'+id+' · 登录产物</option>').join('')}</select>
- <small>${choices.length?'不切换主凭证。主凭证和个人兜底不可用时，按添加顺序使用成员凭证，消耗提供者的额度。':'没有可添加的凭证。'}</small></div></div></div>`;
+ const rows=pool.map((id,i)=>`<li class="entry">
+   <span class="pill">${i?'兜底 '+i:'主凭证'}</span><div><b>${id}</b><br><small>登录产物 · @${id.split('-')[0]}</small></div>
+   <span class="${active===i?'good':'muted'}">${active===i?'当前生效':i?'等待使用':'额度耗尽'}</span>
+   <div class="tools">${i&&maintainer?'<button class="link" onclick="promote('+i+')">设为主凭证</button>':''}
+    ${maintainer||id.startsWith(user+'-')?'<button class="remove" onclick="withdraw('+i+')">移除</button>':''}</div></li>`).join('');
+ el('panel').innerHTML=`<h2>凭证</h2><p class="sub">每个 Runner 单独设置。选择后立即保存，个人用量仅本人可见。</p>
+ <div class="box"><div class="line on"><span class="label">Codex 凭证</span><b class="grow">${pool[0]||'未绑定'}</b>
+ <span class="sub">${pool[active]?'当前生效 · '+pool[active]:pool.length?'额度耗尽':'暂无凭证'}</span></div>
+ <div class="part"><p class="sub">第一份凭证自动成为主凭证，后续添加的凭证依次兜底。项目 Maintainer 及以上可将任一兜底设为主凭证。</p>
+ <ul class="routes">${rows}</ul>
+ <div class="foot"><select aria-label="添加凭证" onchange="add(this.value)" ${choices.length?'':'disabled'}>
+ <option value="">＋ 添加凭证</option>${choices.map(id=>'<option value="'+id+'">'+id+' · 登录产物</option>').join('')}</select>
+ <small>${choices.length?'项目任务会使用这份凭证的额度。':'没有可添加的凭证。'}</small></div></div></div>`;
 }
 render();
 </script>
