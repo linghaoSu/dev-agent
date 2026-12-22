@@ -1,7 +1,7 @@
 import type { AgentName, Task } from "@ci-agent/shared";
 
 import type { CredentialAttribution, CredentialAttributionResolver } from "./credential-attribution.ts";
-import { credentialDeniedNote } from "./credential-attribution.ts";
+import { credentialDeniedNote, quotaExhaustedMessage } from "./credential-attribution.ts";
 import {
   credentialAttributionOf,
   resolveCredential,
@@ -473,8 +473,9 @@ export async function runCredentialScopeGate(
     reason: resolution.reason,
     audit,
     logLine: rawLogLine,
-    errorMessage: deniedErrorMessage(task.agent),
-    comment: credentialDeniedNote({ agent: task.agent, consoleUrl: consoleUrlOf(publicBaseUrl) }),
+    errorMessage: resolution.reason === "quota_exhausted" ? quotaExhaustedMessage : deniedErrorMessage(task.agent),
+    comment: resolution.reason === "quota_exhausted" ? quotaExhaustedMessage
+      : credentialDeniedNote({ agent: task.agent, consoleUrl: consoleUrlOf(publicBaseUrl) }),
   };
 }
 

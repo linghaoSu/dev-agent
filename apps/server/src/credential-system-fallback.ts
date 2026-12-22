@@ -45,6 +45,7 @@ export function credentialCandidatesForAgent<T extends SystemFallbackCandidate>(
   bindings: readonly T[],
   agent: AgentName,
   reselectId?: string,
+  skippedForQuota?: T[],
 ): T[] {
   const primaries = bindings
     .filter((binding) =>
@@ -67,8 +68,13 @@ export function credentialCandidatesForAgent<T extends SystemFallbackCandidate>(
           row.credential.ownerGitlabUserId === primary.credential.ownerGitlabUserId && row.suspendedFor?.includes(agent)) order.push(row);
     }
     return order;
-  }).filter(row => (!row.exhausted || (reselectId !== undefined && row.id === reselectId)) && row.credential.disabledReason === undefined &&
-    (!isCustomProviderMethod(row.credential.method) || Boolean(row.modelMapping?.model)));
+  }).filter(row => {
+    if (row.credential.disabledReason !== undefined ||
+        (isCustomProviderMethod(row.credential.method) && !row.modelMapping?.model)) return false;
+    if (!row.exhausted || (reselectId !== undefined && row.id === reselectId)) return true;
+    skippedForQuota?.push(row);
+    return false;
+  });
 
 }
 

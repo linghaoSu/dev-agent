@@ -248,6 +248,14 @@ describe("resolveCredential explicit selection", () => {
 });
 
 describe("resolveCredential static filtering", () => {
+  it("checks quota only for otherwise eligible routes and still prefers a usable fallback", async () => {
+    const row = { ...binding({ id: "p", targetKind: "project", targetRef: "9" }), exhausted: true };
+    expect(await harness({ bindings: [row] }).resolve()).toMatchObject({ ok: false, reason: "quota_exhausted" });
+    const app = harness({ bindings: [row, binding({ id: "s", targetKind: "system" })] });
+    expect(expectOk(await app.resolve()).bindingId).toBe("s");
+    expect(app.getProjectMemberAll).not.toHaveBeenCalled();
+  });
+
   it("reports no_binding when nothing is bound", async () => {
     expect(await harness().resolve()).toMatchObject({ ok: false, reason: "no_binding", retryable: false, exclusions: [] });
   });

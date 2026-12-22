@@ -20,7 +20,7 @@
 import type { AgentName, ActorIdentity, IssueRef, MergeRequestRef, ProjectRef, Task, TriggerType } from "@ci-agent/shared";
 
 import type { AppConfig } from "./config.ts";
-import { credentialDeniedNoteText } from "./credential-attribution.ts";
+import { credentialDeniedNoteText, quotaExhaustedMessage } from "./credential-attribution.ts";
 import { credentialCandidatesForAgent } from "./credential-system-fallback.ts";
 import {
   resolveCredential,
@@ -683,7 +683,7 @@ export function createTaskLaunchGate(deps: TaskLaunchGateDeps): TaskLaunchGate {
     // them on `intent.agent` would let two different preferred agents on the
     // same merge request collide on one record, one note and one window.
     const agent = denied.preResolved.agent;
-    const noteText = credentialDeniedNoteText();
+    const noteText = denied.reason === "quota_exhausted" ? quotaExhaustedMessage : credentialDeniedNoteText();
     const throttleKey = throttleKeyOf(intent, agent);
     const lastAt = throttle.get(throttleKey);
     if (lastAt !== undefined && now() - lastAt < DENIED_RECORD_THROTTLE_MS) {
@@ -823,7 +823,7 @@ export function createTaskLaunchGate(deps: TaskLaunchGateDeps): TaskLaunchGate {
       return {
         admit: false,
         ...(blockedTaskId !== undefined ? { blockedTaskId } : {}),
-        noteText: credentialDeniedNoteText(),
+        noteText: denied.reason === "quota_exhausted" ? quotaExhaustedMessage : credentialDeniedNoteText(),
       };
     },
 

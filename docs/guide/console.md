@@ -212,6 +212,8 @@ When the parent group is known, select any group in the project header to open i
 
 The header shows the last connection check from **接入** (Connection) while you stay in the project. Select **查看清单** (View checklist) to see the first-review checks on Overview. Only confirmed items count. Opening Usage or the checklist does not start a new GitLab connection check.
 
+**已绑定，额度耗尽** means the binding still exists but its quota is exhausted. Other usable routes can still run tasks. If a task was blocked, trigger it again after quota recovers or configure another credential. Other members cannot see the owner's quota windows or reset times.
+
 Open **检查项目凭证** (Check project credentials) from the Overview checklist to go straight to the project’s credentials. **返回** (Return) in the header restores the checklist. You can also open Settings from a task’s **查看项目设置** and return to that task.
 
 Use **概览** (Overview), **项目约定** (Conventions), **设置** (Settings), **用量** (Usage), and **接入** (Connection) within the project. Usage is calculated for the selected project. On Connection, users with the required GitLab access can recheck bot and webhook status.

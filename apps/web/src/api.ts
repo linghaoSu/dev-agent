@@ -2021,10 +2021,10 @@ export async function fetchBoundCredentialTargets(): Promise<{
 
 export async function fetchCredentialBindings(
   target: BindingTarget,
-): Promise<{ bindings: CredentialBinding[]; canUnbindOthers: boolean }> {
+): Promise<{ bindings: CredentialBinding[]; canUnbindOthers: boolean; exhaustedAgents?: AgentName[] }> {
   const response = await fetch(bindingBasePath(target), { credentials: "same-origin" });
   if (!response.ok) throw await codedError(response, "无法读取凭证绑定");
-  return response.json() as Promise<{ bindings: CredentialBinding[]; canUnbindOthers: boolean }>;
+  return response.json() as Promise<{ bindings: CredentialBinding[]; canUnbindOthers: boolean; exhaustedAgents?: AgentName[] }>;
 }
 
 export async function orderCredentialFallbacks(target: BindingTarget, primary: CredentialBinding, ids: string[]) {

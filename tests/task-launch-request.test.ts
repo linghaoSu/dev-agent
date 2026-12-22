@@ -36,6 +36,13 @@ interface DeniedCase {
 
 const DENIED_CASES = {
   no_binding: { setup: () => {} },
+  quota_exhausted: {
+    setup: async (h) => {
+      const id = await h.bindCredential({ targetKind: "project", targetRef: "9" });
+      await h.store.updateCredential(id, { quota: { source: "codex", observedAt: Date.now(),
+        windows: [{ unit: "percent", remaining: 0, minutes: 300, resetsAt: Date.now() + 60000 }] } });
+    },
+  },
   explicit_not_allowed: {
     setup: async (h) => {
       await h.bindCredential({ targetKind: "project", targetRef: "9" });
@@ -330,7 +337,9 @@ describe("enforce mode rejection bookkeeping", () => {
     const task = await h.store.getTask(result.blockedTaskId!);
     expect(task?.status).toBe("BLOCKED_CREDENTIAL_SCOPE");
 
-    const noteText = credentialDeniedNoteText();
+    const noteText = reason === "quota_exhausted"
+      ? "已绑定凭证，但额度已耗尽。请在额度恢复后重新触发，或配置其他可用凭证。"
+      : credentialDeniedNoteText();
     expect(result.noteText).toBe(noteText);
     expect(h.notes).toEqual([{ taskId: result.blockedTaskId, body: noteText }]);
     expect(task?.errorMessage).toBe(noteText);
