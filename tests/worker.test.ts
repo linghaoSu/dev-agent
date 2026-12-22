@@ -9,6 +9,7 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import { planHash } from "../apps/server/src/plan-artifacts.ts";
+import { buildMergeRequestRunnerContextReuse } from "../apps/server/src/http/task-rerun.ts";
 import { formatGitLabTaskNote } from "../apps/server/src/reporter.ts";
 import type { GitLabReporter, ReviewReportOutcome } from "../apps/server/src/reporter.ts";
 import { reconcileProcessTasks } from "../apps/server/src/reconciliation.ts";
@@ -2402,8 +2403,8 @@ describe("Worker", () => {
     expect(JSON.stringify(await store.getLogs(task.id))).not.toContain("private evidence");
   });
 
-  it.each(["initial", "revised", "changed archive", "failed receipt", "shutdown during admission"] as const)("routes the native %s MR fix plan through OAuth before any approval", async scenario => {
-    const mode = scenario === "failed receipt" || scenario === "shutdown during admission" ? "initial" : scenario;
+  it.each(["initial", "retry", "new request", "revised", "changed archive", "failed receipt", "shutdown during admission"] as const)("routes the native %s MR fix plan through OAuth before any approval", async scenario => {
+    const mode = scenario === "retry" || scenario === "failed receipt" || scenario === "shutdown during admission" ? "initial" : scenario;
     const tempDir = await mkdtemp(path.join(tmpdir(), "ci-agent-substrate-plan-"));
     const store = new InMemoryStore();
     const headSha = "a".repeat(40);
@@ -2425,13 +2426,22 @@ describe("Worker", () => {
       previousPlan = { source: "plan_artifact", taskId: previous.id, artifactId: artifact.id, planHash: artifact.planHash,
         projectId: request.project.id, mergeRequestIid: mergeRequest.iid, headSha, generation: 1 };
     }
+    let retryContext;
+    if (scenario === "retry") {
+      const previous = await store.createTask({ ...request, mergeRequest, headSha, generation: 1, trigger: "MR_FIX_PLAN" });
+      await store.updateTask(previous.id, { status: "FAILED", errorMessage: "Previous plan failed before starting" });
+      await store.addLog(previous.id, "system", "Synthetic previous plan diagnostic");
+      retryContext = await buildMergeRequestRunnerContextReuse({ store, command: { kind: "fix", instruction: "Handle an empty task list" },
+        projectId: request.project.id, mergeRequestIid: mergeRequest.iid, headSha, generation: 1 });
+      expect(retryContext.previous?.taskId).toBe(previous.id);
+    }
     const task = await store.createTask({
       ...request, mergeRequest, headSha, generation: 1,
-      trigger: previousPlan ? "MR_FIX_PLAN_REVISED" : "MR_FIX_PLAN",
-      command: previousPlan ? { kind: "plan", action: "revise", feedback: "Keep empty groups visible" }
+      trigger: previousPlan && scenario !== "new request" ? "MR_FIX_PLAN_REVISED" : "MR_FIX_PLAN",
+      command: previousPlan && scenario !== "new request" ? { kind: "plan", action: "revise", feedback: "Keep empty groups visible" }
         : { kind: "fix", instruction: "Handle an empty task list" },
       payload: { providerResolved: { actual: "custom", gateway: "codex-native-oauth", credentialId: "fixture-credential", model: "fixture-model" },
-        runnerContextReuse: { inheritContext: true, target: "mr_fix_plan", ...(previousPlan ? { previous: previousPlan } : {}) } },
+        runnerContextReuse: retryContext ?? { inheritContext: true, target: "mr_fix_plan", ...(previousPlan ? { previous: previousPlan } : {}) } },
     });
     if (mode !== "initial") await store.upsertMergeRequestLifecycle({ projectId: task.project.id, mergeRequestIid: 29,
       generation: 1, headSha, status: "OPEN", containerId: "", workspacePath: "" });
@@ -2508,8 +2518,9 @@ describe("Worker", () => {
       }
       if (previousPlan) {
         expect(staged?.prompt).toContain(previousMarkdown);
-        expect(staged?.prompt).toContain("Keep empty groups visible");
+        if (scenario !== "new request") expect(staged?.prompt).toContain("Keep empty groups visible");
       } else expect(staged?.prompt).toContain("write a repair plan");
+      if (scenario === "retry") expect(staged?.prompt).toContain("Synthetic previous plan diagnostic");
       if (mode === "changed archive") {
         expect(stored).toMatchObject({ status: "FAILED", errorMessage: "Substrate previous MR plan source hash does not match its pinned reference" });
         expect(await store.getMergeRequestPlanArtifactForTask(task.id)).toBeUndefined();

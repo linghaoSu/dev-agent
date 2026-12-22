@@ -465,11 +465,6 @@ export function createWorkerForQueue({
   return new Worker(store, config, receipts?.runner ?? runner, reporter, preparation);
 }
 
-function isNativeTextTaskContext(task: Pick<Task, "trigger" | "mergeRequest">, reuse: RunnerContextReuse): boolean {
-  return Boolean(task.mergeRequest) && task.trigger !== "MR_FIX_PLAN_REVISED" && reuse.target === "mr_fix_plan" &&
-    (reuse.previous?.source === "task" || reuse.previous?.source === "plan_artifact");
-}
-
 function isNativeIssuePlanText(task: Pick<Task, "trigger" | "issue" | "mergeRequest">, reuse: RunnerContextReuse): boolean {
   return (task.trigger === "ISSUE_PLAN_REVISED" || task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION") &&
     Boolean(task.issue) && !task.mergeRequest && reuse.target === "issue_plan";
@@ -1230,8 +1225,8 @@ export class Worker {
         prepared.executionTask = task = pinned;
       }
     }
-    const isRevision = task.trigger === "MR_FIX_PLAN_REVISED" || task.trigger === "ISSUE_PLAN_REVISED";
-    const reuse = isRevision ? runnerContextReuseFromPayload(task.payload) : undefined;
+    const hasPlanContext = isMergeRequestPlanTask(task) || task.trigger === "ISSUE_PLAN_REVISED";
+    const reuse = hasPlanContext ? runnerContextReuseFromPayload(task.payload) : undefined;
     let skillPackages: ResolvedTaskSkills["packages"] = [];
     let waitingForWorker = isWaitingForSubstrateWorker(task);
     const onWorkerWait = async (waiting: boolean) => {
@@ -1343,7 +1338,7 @@ export class Worker {
       if (!isDeepStrictEqual(providerResolvedFromTask(task), providerResolvedFromTask(current))) {
         throw new Error("Native Substrate plan model binding changed before completion");
       }
-      if (isRevision && !isDeepStrictEqual(reuse, runnerContextReuseFromPayload(current.payload))) {
+      if (hasPlanContext && !isDeepStrictEqual(reuse, runnerContextReuseFromPayload(current.payload))) {
         throw new Error("Native Substrate plan revision source changed before completion");
       }
       if (reuse?.inheritContext) await this.resolvePlanRevisionContext(reuse, current, true);
@@ -3354,14 +3349,16 @@ export class Worker {
     }
     if (substrateTextOnly) {
       if (!reuse.inheritContext) return undefined;
+      if (task.trigger === "MR_FIX_PLAN" && reuse.target === "mr_fix_plan" && previous.source === "task" && !reuse.nativeResume) {
+        return this.resolveNativeTaskContext(previous, task);
+      }
       if (substrateTextOnly && (previous.source !== "plan_artifact" || previous.sessionId || previous.staleLifecycleReference)) {
         throw new Error("Substrate plan revision requires its pinned persisted source");
       }
       if (!reuse.nativeResume && isNativeIssuePlanText(task, reuse)) {
         return resolveAxIssuePlanText(this.store, task, previous, this.persistRedactorFor([]));
       }
-      if (!reuse.nativeResume && isNativeTextTaskContext(task, reuse)) return this.resolveNativeTaskContext(previous, task);
-      if (task.trigger !== "MR_FIX_PLAN_REVISED" || reuse.target !== "mr_fix_plan" || previous.source !== "plan_artifact" || reuse.nativeResume) {
+      if (!isMergeRequestPlanTask(task) || reuse.target !== "mr_fix_plan" || previous.source !== "plan_artifact" || reuse.nativeResume) {
         throw new Error("Substrate plan revision requires a pinned MR plan artifact without native resume");
       }
       const backend = "Substrate";
