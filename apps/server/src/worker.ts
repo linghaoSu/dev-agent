@@ -1184,9 +1184,11 @@ export class Worker {
       || !substrateReview.supports(task) || hasIntegrationEnvironment)) {
       throw new Error("Native Substrate Issue implementation requires matching approval and supported execution context");
     }
-    const rebase = task.trigger === "CI_REBASE";
+    const rebase = task.trigger === "CI_REBASE" || task.trigger === "CI_COMMITS";
     if (rebase && (!substrateReview?.requiresRebase?.(task) || !substrateReview.supports(task))) {
-      throw new Error("Native rebase requires a pinned same-project target");
+      throw new Error(task.trigger === "CI_COMMITS"
+        ? "Native commits reorganization requires a pinned same-project target"
+        : "Native rebase requires a pinned same-project target");
     }
     const identity = rebase ? resolveTaskGitIdentity(task, {
       name: this.config.agentGitUserName, email: this.config.agentGitUserEmail,
@@ -1317,6 +1319,9 @@ export class Worker {
     }, identity && { name: identity.name, email: identity.email }, prepared.viewExplanation, onWorkerWait,
     async (message) => { await this.store.addLog(task.id, "system", message); });
     if (result.status === "failed" && rebase) {
+      if (task.trigger === "CI_COMMITS") {
+        throw new Error("无法安全整理提交: 整理后的代码树与原分支不一致或提交方案无效，已停止发布。");
+      }
       switch (result.exitCode) {
         case 70: throw new Error("无法安全 rebase: 源分支包含合并提交，请先整理为线性历史。");
         case 71: throw new Error("无法安全 rebase: 无法确认冲突解决方案，请在源分支手动处理后重试。");
@@ -5511,7 +5516,7 @@ export class Worker {
       reportableHeadSha: task.headSha,
       reportDecisionAt: input.completedAt,
     };
-    if (task.trigger === "CI_REBASE" && input.status === "COMPLETED" && (isPinnedSubstrateReview(task))) {
+    if ((task.trigger === "CI_REBASE" || task.trigger === "CI_COMMITS") && input.status === "COMPLETED" && (isPinnedSubstrateReview(task))) {
       const latest = await this.store.getTask(task.id);
       const publication = latest && isPinnedSubstrateReview(latest) ? readPublishedSubstrateRebase(latest) : undefined;
       if (!publication?.published) throw new Error("Rebase cannot complete before GitLab confirms its candidate");
@@ -6818,7 +6823,7 @@ export class Worker {
       return undefined;
     }
     const lifecycle = await this.store.getMergeRequestLifecycle(task.project.id, task.mergeRequest.iid);
-    if (task.status === "COMPLETED" && task.trigger === "CI_REBASE" && (isPinnedSubstrateReview(task))) {
+    if (task.status === "COMPLETED" && (task.trigger === "CI_REBASE" || task.trigger === "CI_COMMITS") && (isPinnedSubstrateReview(task))) {
       const publication = readPublishedSubstrateRebase(task);
       if (!publication?.published || task.reportableHeadSha !== publication.candidateSha ||
           task.reportableGeneration !== publication.generation || lifecycle?.status !== "OPEN" ||

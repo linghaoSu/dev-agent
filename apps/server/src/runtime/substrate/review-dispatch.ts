@@ -63,7 +63,7 @@ export function substratePlanKind(task: Pick<Task, "trigger">): SubstrateReviewI
 
 function hasSelectedSlashAgent(task: SubstrateReviewScope): boolean {
   const request = (task.payload as Record<string, unknown> | undefined)?.providerRequest as Record<string, unknown> | undefined;
-  return ["SLASH_REVIEW", "MR_FIX_PLAN", "SLASH_FIX", "SLASH_BATCH", "CI_REBASE"].includes(task.trigger)
+  return ["SLASH_REVIEW", "MR_FIX_PLAN", "SLASH_FIX", "SLASH_BATCH", "CI_REBASE", "CI_COMMITS"].includes(task.trigger)
     && request?.agent === task.agent && Object.keys(request).length === 1;
 }
 
@@ -142,7 +142,7 @@ export class SubstrateReviewDispatcher {
 
   requiresRebase(task: SubstrateReviewScope): boolean {
     return this.deps.allowRebase === true && this.modelProvider === "codex-native-oauth"
-      && task.trigger === "CI_REBASE" && task.agent === "codex"
+      && (task.trigger === "CI_REBASE" || task.trigger === "CI_COMMITS") && task.agent === "codex"
       && task.project.id === this.deps.project.id && task.project.pathWithNamespace === this.deps.project.pathWithNamespace;
   }
 
@@ -373,7 +373,7 @@ export class SubstrateReviewDispatcher {
     const explanation = task.trigger === "MR_REVIEW_VIEW_COMPARE";
     if (explanation && !viewExplanation) throw new Error("Native comparison input is missing");
     const direct = isNativeDirectMr(task) || task.trigger === "ISSUE_PLANNED_IMPLEMENTATION";
-    const outputKind = explanation ? "view-explanation" : task.trigger === "SESSION_ASK" ? "public-answer" : rebase ? "rebase" : direct ? (approvedMr ? "direct-mr-implementation" : "direct-issue-implementation")
+    const outputKind = explanation ? "view-explanation" : task.trigger === "SESSION_ASK" ? "public-answer" : rebase ? (task.trigger === "CI_COMMITS" ? "commits" : "rebase") : direct ? (approvedMr ? "direct-mr-implementation" : "direct-issue-implementation")
       : approvedMr ? "approved-mr-implementation" : approvedIssue ? "approved-issue-implementation" : substratePlanKind(task);
     const issuePlan = outputKind === "issue-plan" || approvedIssue;
     const harvest = task.trigger === "PROFILE_HARVEST";
