@@ -109,6 +109,8 @@ export class SubstratePlanPrerequisiteError extends Error {
 }
 
 /** Native trial dispatcher. The Worker still owns task claims and publication. */
+const MANAGER_READY_TIMEOUT_MS = 120_000;
+
 export class SubstrateReviewDispatcher {
   constructor(private readonly deps: ReviewDispatchDependencies,
     private readonly additional: readonly SubstrateReviewDispatcher[] = []) {}
@@ -441,6 +443,7 @@ export class SubstrateReviewDispatcher {
       storeClaim = { runOwner, baseSha, startSha };
     } else await (explanation ? this.verifyProject(task, signal) : issuePlan ? this.verifyIssueTarget(task, signal, staged) : rebase ? this.verifyRebase(task, signal, staged) : this.verifyMergeRequest(task, signal, staged));
     let plan: (ActorRunPlan & Pick<ReviewLaunchPlan, "continuation" | "assertTestEgress">) | undefined;
+    let managerWaitSince: number | undefined;
     for (;;) {
       signal.throwIfAborted();
       await assertClaim();
@@ -515,6 +518,15 @@ export class SubstrateReviewDispatcher {
         }
       } else {
         const diag = await receipts.waitDiagnostics?.(task.id, runId).catch(() => undefined);
+        if (diag?.managerReady === false) {
+          managerWaitSince ??= Date.now();
+          const waitedSec = Math.floor((Date.now() - managerWaitSince) / 1000);
+          if (Date.now() - managerWaitSince >= MANAGER_READY_TIMEOUT_MS) {
+            throw new Error(`Substrate 沙箱 Manager 启动超时（已运行 ${waitedSec} 秒仍未注册 managerKey，可能镜像版本不匹配、启动校验失败或容器已退出）`);
+          }
+        } else if (diag?.managerReady === true) {
+          managerWaitSince = undefined;
+        }
         const detail = diag === undefined ? ""
           : diag.managerReady ? "Manager 已就绪（运行中，等待沙箱提交结果）"
           : "Manager 尚未就绪（未注册 managerKey，可能仍在拉取镜像、启动容器或启动校验失败退出）";
