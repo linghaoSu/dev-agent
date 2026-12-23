@@ -29,8 +29,13 @@ case "$component" in
            --build-arg REQUIRE_CLI=1 --build-arg "BUILD_SHA=${GITHUB_SHA:?}")
     ;;
   runner)
-    args+=(--build-arg NPM_REGISTRY=https://registry.npmjs.org
-           --build-arg OPENCODE_CLI_VERSION=1.19.6)
+    npm_registry="${NPM_REGISTRY:-https://registry.npmjs.org}"
+    codex_version="${CODEX_CLI_VERSION:-$(bash scripts/resolve-latest-npm-version.sh @openai/codex "$npm_registry")}"
+    opencode_version="${OPENCODE_CLI_VERSION:-$(bash scripts/resolve-latest-npm-version.sh opencode-ai "$npm_registry")}"
+    printf 'Resolved runner CLI versions: codex=%s opencode=%s\n' "$codex_version" "$opencode_version"
+    args+=(--build-arg "NPM_REGISTRY=$npm_registry"
+           --build-arg "CODEX_CLI_VERSION=$codex_version"
+           --build-arg "OPENCODE_CLI_VERSION=$opencode_version")
     if [[ -n "${RUNNER_RELEASE_CACHE_DAY:-}" ]]; then
       args+=(--build-arg "RUNNER_RELEASE_CACHE_DAY=$RUNNER_RELEASE_CACHE_DAY")
     fi
@@ -54,6 +59,8 @@ case "$component" in
     docker run --rm --add-host server:127.0.0.1 "$image" nginx -t
     ;;
   runner)
+    [[ "$(docker image inspect --format '{{ index .Config.Labels "io.dev-agent.codex-cli.version" }}' "$image")" == "$codex_version" ]]
+    [[ "$(docker image inspect --format '{{ index .Config.Labels "io.dev-agent.opencode-cli.version" }}' "$image")" == "$opencode_version" ]]
     docker run --rm -e CI_AGENT_RUNNER_AGENT=codex "$image" sh -ec 'command -v script; rtk --version; codex --version; opencode --version; if command -v claude; then exit 1; fi; codegraph version; git --version; glab --version; python3 --version; ci-agent-goindex version; /usr/local/go/bin/go version'
     ;;
 esac
