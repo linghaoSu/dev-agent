@@ -13,7 +13,17 @@ for attempt in 1 2 3; do
   fi
   cat "$output" >&2
   if [[ "$attempt" == 3 ]]; then
-    exit 1
+    break
   fi
   sleep "$((attempt * 10))"
 done
+
+# Re-upload missing blobs through an independent client, without rebuilding the image.
+if grep -Fq 'unknown blob' "$output"; then
+  skopeo copy --digestfile "$output" "docker-daemon:$image" "docker://$image" >&2
+  digest=$(cat "$output")
+  size=$(skopeo inspect --raw "docker://$image" | wc -c)
+  printf '%s: digest: %s size: %s\n' "$image" "$digest" "$size"
+  exit 0
+fi
+exit 1
