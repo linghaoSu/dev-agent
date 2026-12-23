@@ -157,8 +157,8 @@ integration("Native credential ownership in PostgreSQL", () => {
     } finally {
       await owner.releaseUnbound();
     }
-    await expect(pending).resolves.toEqual({ bearer: "replacement" });
-    await expect(authorize(credential)).resolves.toEqual({ bearer: "replacement" });
+    await expect(pending).resolves.toMatchObject({ bearer: "replacement", refreshAfterUnauthorized: expect.any(Function) });
+    await expect(authorize(credential)).resolves.toMatchObject({ bearer: "replacement", refreshAfterUnauthorized: expect.any(Function) });
     expect(fetcher).toHaveBeenCalledTimes(2);
     expect(await first.axCredentialReservation.count()).toBe(0);
   });
@@ -235,7 +235,7 @@ integration("Native credential ownership in PostgreSQL", () => {
         expect(row?.waiting).toBe(true);
       }, { timeout: 4_000 });
       allowRefresh();
-      const refreshed = { bearer: replacement, accountId: "fixture-workspace" };
+      const refreshed = { bearer: replacement, accountId: "fixture-workspace", refreshAfterUnauthorized: expect.any(Function) };
       await expect(Promise.all([original, concurrent])).resolves.toEqual([refreshed, refreshed]);
       expect(fetcher).toHaveBeenCalledTimes(1);
       const [, init] = fetcher.mock.calls[0]!;

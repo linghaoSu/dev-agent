@@ -551,12 +551,15 @@ function forwardCodexResponses(request: FastifyRequest, reply: FastifyReply, fet
     }
     let refusal: OAuthDenial | undefined;
     const refreshed = await entry.nativeOAuth.refreshAfterUnauthorized(reason => { refusal = reason; });
+    if (init.signal?.aborted) {
+      await response.body?.cancel().catch(() => undefined);
+      throw init.signal.reason ?? new Error("Aborted");
+    }
     if (!refreshed || refreshed.bearer === entry.bearer) {
       request.log.warn({ reason: refusal ?? "oauth_no_valid_bearer" }, "Native Codex OAuth refresh after upstream 401 failed");
       return response;
     }
     await response.body?.cancel().catch(() => undefined);
-    if (init.signal?.aborted) return response;
     redactor = composeRedactors(redactor, upstreamErrorRedactor(refreshed.bearer, entry.presented));
     const retryHeaders: Record<string, string> = {
       ...(init.headers as Record<string, string>),
