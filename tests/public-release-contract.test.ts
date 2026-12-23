@@ -214,6 +214,15 @@ esac
     expect(read("docker/web.Dockerfile")).toContain("ARG REQUIRE_CLI=0");
   });
 
+  it("resolves latest exact Codex and OpenCode CLI versions during runner image builds", () => {
+    const build = read("scripts/github-build-image.sh");
+    expect(build).toContain("resolve-latest-npm-version.sh @openai/codex");
+    expect(build).toContain("resolve-latest-npm-version.sh opencode-ai");
+    expect(build).toContain('--build-arg "CODEX_CLI_VERSION=$codex_version"');
+    expect(build).toContain('--build-arg "OPENCODE_CLI_VERSION=$opencode_version"');
+    expect(build).not.toContain("OPENCODE_CLI_VERSION=1.19.6");
+  });
+
   it("verifies original digest references before retrying a published release", () => {
     const plan = release.jobs["release-state"].steps.map((step: { run?: string }) => step.run ?? "").join("\n");
     expect(plan).toContain("scripts/github-release-manifest.sh deployment-manifest.json --published");

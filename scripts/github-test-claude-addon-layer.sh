@@ -30,7 +30,7 @@ verify() {
   builder="claude-layer-$sample-$suffix"
   docker buildx create --name "$builder" --driver docker-container \
     --driver-opt network=host --buildkitd-config "$work/buildkit.toml" >/dev/null
-  BUILDX_BUILDER="$builder" bash scripts/build-nightly-claude-addon.sh "$tag" docker "$address/$repository" "$work/$sample.json"
+  CLAUDE_CLI_VERSION=2.1.336 BUILDX_BUILDER="$builder" bash scripts/build-nightly-claude-addon.sh "$tag" docker "$address/$repository" "$work/$sample.json"
   base="$(jq -er .base "$work/$sample.json")"
   image="$(jq -er .image "$work/$sample.json")"
   index="$(docker image inspect --format '{{len .RootFS.Layers}}' "$base")"

@@ -32,6 +32,7 @@ cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 recipe="$(git rev-parse HEAD)"
 recipe_files=(
   scripts/build-nightly-claude-addon.sh scripts/read-nightly-addon-provenance.sh scripts/nightly-addon-image-checks.sh
+  scripts/resolve-latest-npm-version.sh
   docker/runner-agent-addons.Dockerfile docker/agent-addons/package.json docker/agent-addons/package-lock.json
 )
 if ! git diff --quiet HEAD -- "${recipe_files[@]}"; then
@@ -69,8 +70,12 @@ verify_cli_version() {
   [[ "$reported" == "$version" || "$reported" == "$version "* ]]
 }
 
+claude_version="${CLAUDE_CLI_VERSION:-$(bash scripts/resolve-latest-npm-version.sh @anthropic-ai/claude-code)}"
+printf 'Resolved Claude Code CLI version: %s\n' "$claude_version"
+
 build_args=(--platform linux/amd64 --target claude
   --build-arg "PUBLIC_RUNNER_IMAGE=$base"
+  --build-arg "CLAUDE_CLI_VERSION=$claude_version"
   --label "io.dev-agent.claude-addon.recipe-revision=$recipe"
   --label "org.opencontainers.image.base.name=${base%@*}"
   --label "org.opencontainers.image.base.digest=${base#*@}"
