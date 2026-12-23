@@ -6095,7 +6095,10 @@ describe("Worker", () => {
 
   it("names the failing gate in the note failure log", async () => {
     const store = new InMemoryStore();
-    const task = await store.createTask(createStatusInput());
+    const task = await store.createTask({
+      ...createStatusInput(),
+      issue: { iid: 3, title: "Issue", webUrl: "https://gitlab.example/issues/3" },
+    });
     const runner = { executePrompt: vi.fn(async () => 0) } as unknown as DockerAgentRunner;
     const worker = await createEnforceWorker(store, createConfig(), runner, undefined, {
       credentialScopeGate: async ({ task: current }) => blockedGateOutcome(current.id),
