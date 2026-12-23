@@ -45,7 +45,8 @@ interface ReviewDispatchDependencies {
   gitlab: Pick<GitLabClient, "getMergeRequest" | "getProject"> & Partial<Pick<GitLabClient, "getIssue" | "getBranchHeadSha">>;
   actors: Pick<SubstrateActorService, "start"> & Partial<Pick<SubstrateActorService, "cleanup" | "resumeExistingReview">>;
   runs: Pick<ActorRunStore, "get">;
-  receipts: Pick<SubstrateReviewReceipts, "stageInput" | "stagedInput" | "result"> & Partial<Pick<SubstrateReviewReceipts, "gitCandidate">>;
+  receipts: Pick<SubstrateReviewReceipts, "stageInput" | "stagedInput" | "result">
+    & Partial<Pick<SubstrateReviewReceipts, "gitCandidate" | "waitDiagnostics">>;
   plan(task: Task, prior: ActorRun | undefined, signal: AbortSignal, claim?: ReviewStoreClaim,
       progress?: (phase: string) => Promise<void>): Promise<ReviewLaunchPlan>;
 }
@@ -108,6 +109,8 @@ export class SubstratePlanPrerequisiteError extends Error {
 }
 
 /** Native trial dispatcher. The Worker still owns task claims and publication. */
+const MANAGER_READY_TIMEOUT_MS = 120_000;
+
 export class SubstrateReviewDispatcher {
   constructor(private readonly deps: ReviewDispatchDependencies,
     private readonly additional: readonly SubstrateReviewDispatcher[] = []) {}
@@ -329,19 +332,25 @@ export class SubstrateReviewDispatcher {
     const deadline = AbortSignal.timeout(30 * 60_000);
     const signal = AbortSignal.any([cancellation, deadline]);
     let phase = "";
+    let detail = "";
     let since = started;
     let lastLog = started;
     const timing = (now: number) =>
       `${phase}（本阶段 ${Math.floor((now - since) / 1000)} 秒，累计 ${Math.floor((now - started) / 1000)} 秒）`;
-    const progress = async (next: string) => {
+    const progress = async (next: string, nextDetail = "") => {
       const now = Date.now();
       const previous = phase && next !== phase ? `，上一阶段「${phase}」耗时 ${Math.floor((now - since) / 1000)} 秒` : "";
+      const detailChanged = next === phase && nextDetail !== detail;
       if (next !== phase) {
         phase = next;
+        detail = nextDetail;
         since = now;
-      } else if (now - lastLog < 5 * 60_000) return;
+      } else if (detailChanged) {
+        detail = nextDetail;
+      } else if (now - lastLog < 60_000) return;
       lastLog = now;
-      await onProgress?.(`Substrate ${timing(now)}${previous}`).catch(() => undefined);
+      const suffix = detail ? ` — ${detail}` : "";
+      await onProgress?.(`Substrate ${timing(now)}${previous}${suffix}`).catch(() => undefined);
     };
     try {
       await progress("准备任务输入");
@@ -356,7 +365,7 @@ export class SubstrateReviewDispatcher {
   }
 
   private async dispatchRun(task: Task, runOwner: string, prompt: () => Promise<string>, assertClaim: () => Promise<unknown>,
-    signal: AbortSignal, progress: (phase: string) => Promise<void>,
+    signal: AbortSignal, progress: (phase: string, detail?: string) => Promise<void>,
     projectInput?: ProjectReferenceInput,
     readSkills?: () => Promise<SubstrateReviewInput["skillPackages"]>,
     gitIdentity?: SubstrateReviewInput["gitIdentity"],
@@ -434,6 +443,7 @@ export class SubstrateReviewDispatcher {
       storeClaim = { runOwner, baseSha, startSha };
     } else await (explanation ? this.verifyProject(task, signal) : issuePlan ? this.verifyIssueTarget(task, signal, staged) : rebase ? this.verifyRebase(task, signal, staged) : this.verifyMergeRequest(task, signal, staged));
     let plan: (ActorRunPlan & Pick<ReviewLaunchPlan, "continuation" | "assertTestEgress">) | undefined;
+    let managerWaitSince: number | undefined;
     for (;;) {
       signal.throwIfAborted();
       await assertClaim();
@@ -507,7 +517,20 @@ export class SubstrateReviewDispatcher {
           await progress("重试启动沙箱");
         }
       } else {
-        await progress("等待沙箱返回结果");
+        const diag = await receipts.waitDiagnostics?.(task.id, runId).catch(() => undefined);
+        if (diag?.managerReady === false) {
+          managerWaitSince ??= Date.now();
+          const waitedSec = Math.floor((Date.now() - managerWaitSince) / 1000);
+          if (Date.now() - managerWaitSince >= MANAGER_READY_TIMEOUT_MS) {
+            throw new Error(`Substrate 沙箱 Manager 启动超时（已运行 ${waitedSec} 秒仍未注册 managerKey，可能镜像版本不匹配、启动校验失败或容器已退出）`);
+          }
+        } else if (diag?.managerReady === true) {
+          managerWaitSince = undefined;
+        }
+        const detail = diag === undefined ? ""
+          : diag.managerReady ? "Manager 已就绪（运行中，等待沙箱提交结果）"
+          : "Manager 尚未就绪（未注册 managerKey，可能仍在拉取镜像、启动容器或启动校验失败退出）";
+        await progress("等待沙箱返回结果", detail);
         await onWorkerWait?.(false);
       }
       await delay(1000, undefined, { signal });

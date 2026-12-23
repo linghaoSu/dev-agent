@@ -69,6 +69,55 @@ describe("opt-in native Substrate review dispatcher", () => {
     } finally { timeout.mockRestore(); }
   });
 
+  it("reports manager readiness transitions while waiting for sandbox results", async () => {
+    const { dispatcher, receipts, start, prompt, plan } = fixture();
+    const runs = { get: vi.fn().mockResolvedValue({ progress: { state: "running" } }) };
+    const waitDiagnostics = vi.fn()
+      .mockResolvedValueOnce({ managerReady: false })
+      .mockResolvedValueOnce({ managerReady: true });
+    const enhanced = new SubstrateReviewDispatcher({
+      ...(dispatcher as unknown as { deps: ConstructorParameters<typeof SubstrateReviewDispatcher>[0] }).deps,
+      runs,
+      receipts: { ...receipts, waitDiagnostics },
+    });
+    receipts.result
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce({ targetSha: task.headSha!, status: "completed", review: { comments: [] } });
+    const messages: string[] = [];
+    const result = await enhanced.dispatch(task, "owner", prompt, async () => undefined, new AbortController().signal,
+      undefined, undefined, undefined, undefined, undefined, async message => { messages.push(message); });
+    expect(result.status).toBe("completed");
+    expect(start).not.toHaveBeenCalled();
+    expect(plan).not.toHaveBeenCalled();
+    expect(messages.some(m => m.includes("等待沙箱返回结果") && m.includes("Manager 尚未就绪"))).toBe(true);
+    expect(messages.some(m => m.includes("等待沙箱返回结果") && m.includes("Manager 已就绪"))).toBe(true);
+  });
+
+  it("fails fast when the sandbox Manager never registers managerKey within the startup window", async () => {
+    const { dispatcher, receipts, prompt } = fixture();
+    const runs = { get: vi.fn().mockResolvedValue({ progress: { state: "running" } }) };
+    const waitDiagnostics = vi.fn().mockResolvedValue({ managerReady: false });
+    const enhanced = new SubstrateReviewDispatcher({
+      ...(dispatcher as unknown as { deps: ConstructorParameters<typeof SubstrateReviewDispatcher>[0] }).deps,
+      runs,
+      receipts: { ...receipts, waitDiagnostics },
+    });
+    receipts.result.mockResolvedValue(undefined);
+    let now = 1_000_000;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => {
+      const current = now;
+      now += 65_000;
+      return current;
+    });
+    try {
+      await expect(enhanced.dispatch(task, "owner", prompt, async () => undefined, new AbortController().signal))
+        .rejects.toThrow(/Substrate 沙箱 Manager 启动超时.*未注册 managerKey/);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
   it("does not start a fallback review after a long wait on a now closed MR", async () => {
     const { plan, receipts, gitlab, review, start } = fixture();
     receipts.result.mockResolvedValue(undefined);

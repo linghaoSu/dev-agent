@@ -178,7 +178,7 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
         throw new Error(gateway === "claude-apikey" ? "Substrate review requires a saved Claude API key model binding"
           : "Substrate review requires a saved Codex OAuth model binding");
       }
-      if (task?.trigger === "CI_REBASE") {
+      if (task?.trigger === "CI_REBASE" || task?.trigger === "CI_COMMITS") {
         if (!review.rebaseManagerImage || !review.skillCheckoutImage || gateway !== "codex-native-oauth" || !saved?.model) {
           throw new Error("Native rebase requires a configured resolver");
         }
