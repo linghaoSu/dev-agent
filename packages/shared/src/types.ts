@@ -690,6 +690,7 @@ export type SlashCommand =
   | {
       kind: "ci-commits";
       instruction?: string;
+      rebase?: true;
       inheritContext?: boolean;
       agent?: AgentName;
     }

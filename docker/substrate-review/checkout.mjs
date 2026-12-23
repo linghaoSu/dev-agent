@@ -35,6 +35,7 @@ async function checkout(input) {
     const targetRef = `refs/remotes/origin/${targetBranch}`;
     await git(["check-ref-format", targetRef]);
     await git(["init", "--quiet"]);
+    const trustedGitRewrite = input.outputKind === "rebase" || input.outputKind === "commits";
     if (bounded) {
       await (await import("./checkout-pack.mjs")).importReviewPack(input, workspace, signal);
       await git(["fsck", "--connectivity-only", "--no-dangling", targetSha]);
@@ -42,9 +43,9 @@ async function checkout(input) {
       await git(["remote", "add", "origin", repositoryUrl]);
       await git(["-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "http.followRedirects=false",
         "-c", "credential.helper=", "-c", "http.extraHeader=Authorization: Bearer substrate-egress-placeholder",
-        "fetch", "--no-tags", "--", repositoryUrl, targetSha, ...(input.outputKind === "rebase" ? [baseSha] : [])]);
+        "fetch", "--no-tags", "--", repositoryUrl, targetSha, ...(trustedGitRewrite ? [baseSha] : [])]);
     }
-    if (input.outputKind === "rebase") await git(["merge-base", baseSha, targetSha]);
+    if (trustedGitRewrite) await git(["merge-base", baseSha, targetSha]);
     else await git(["merge-base", "--is-ancestor", baseSha, targetSha]);
     await git(["checkout", "--quiet", "--detach", targetSha]);
     await git(["update-ref", targetRef, baseSha]);

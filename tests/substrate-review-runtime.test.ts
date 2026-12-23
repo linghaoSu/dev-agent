@@ -307,9 +307,12 @@ describe("Substrate review runtime composition", () => {
   it("builds only the three exact TLS rules and uses secret references", () => {
     const gitlab = "https://gitlab.example.invalid";
     const { rules } = reviewEgressSettings(review, gitlab);
-    expect(rules.map(rule => [rule.https?.hostnames, rule.https?.ports?.numbers])).toEqual([
+    expect(rules.filter(rule => rule.https).map(rule => [rule.https?.hostnames, rule.https?.ports?.numbers])).toEqual([
       [["review.example.invalid"], [8443]], [["gitlab.example.invalid"], [443]], [["api.openai.com"], [443]],
     ]);
+    expect(rules.filter(rule => rule.tlsPassthrough)).toEqual([{
+      tlsPassthrough: { hostnames: ["registry.npmjs.org", "registry.npmmirror.com", "cdn.npmmirror.com"], ports: { numbers: [443] } },
+    }]);
     expect(rules[0]?.https?.effects?.replaceHeaders).toEqual([{
       header: "Authorization", prefix: "Bearer ", actorJwt: { audiences: ["dev-agent-substrate-run-v1"], expirationSeconds: "300" },
     }]);
@@ -554,7 +557,7 @@ describe("Substrate review runtime composition", () => {
     const task = { payload: { providerResolved: { actual: "custom", gateway: "codex-native-oauth",
       credentialId: "synthetic-server-credential-id", model: "fixture-model", modelEffort: "medium" } } } as Task;
     const plan = await runtime.plan(task, undefined, signal);
-    expect(plan.rules.map(rule => rule.https?.hostnames)).toEqual([["review.example.invalid"], ["gitlab.example.invalid"]]);
+    expect(plan.rules.filter(rule => rule.https).map(rule => rule.https?.hostnames)).toEqual([["review.example.invalid"], ["gitlab.example.invalid"]]);
     const [template] = createActorTemplate.mock.calls[0]!;
     expect(template.containers.find(container => container.name === "coding-agent")?.env).toEqual(expect.arrayContaining([
       { name: "CODEX_CA_CERTIFICATE", value: "/run/ci-agent-trust/roots.pem" },

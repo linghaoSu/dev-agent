@@ -864,6 +864,7 @@ export async function queueCiCommitsFromSlashCommand(input: TaskCreationDeps & {
         targetBranch: mergeRequest.targetBranch,
         targetRemoteRef: `refs/remotes/origin/${mergeRequest.targetBranch}`,
         ...commitsTarget,
+        ...(input.command.rebase ? { rebase: true } : {}),
         ...(input.command.instruction ? { instruction: input.command.instruction } : {}),
         actorUsername: input.payload.user?.username,
         noteId,

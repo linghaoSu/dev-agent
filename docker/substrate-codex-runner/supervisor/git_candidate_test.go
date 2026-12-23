@@ -117,3 +117,133 @@ func TestImplementationExportIsUnavailableInProfileAndClaude(t *testing.T) {
 		}
 	}
 }
+
+func TestCommitsCandidateValidatesLinearTreeAndRebase(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("the Runner must launch Git with its configured unprivileged UID")
+	}
+	root, err := os.MkdirTemp("", "substrate-commits-candidate-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(root)
+	if err := os.Chmod(root, 0755); err != nil {
+		t.Fatal(err)
+	}
+	workdir, output := filepath.Join(root, "workspace"), filepath.Join(root, "output")
+	for _, dir := range []string{workdir, output} {
+		if err := os.Mkdir(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chown(workdir, agentID, agentID); err != nil {
+		t.Fatal(err)
+	}
+	runner := New(workdir, output, "")
+	if err := runner.Prepare(); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := runner.candidateGit(ctx, args...)
+		value, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, value)
+		}
+		return strings.TrimSpace(string(value))
+	}
+	git("init", "--initial-branch=main", "--template=", "--object-format=sha1")
+	git("config", "user.email", "fixture@example.test")
+	git("config", "user.name", "Fixture")
+	if err := os.WriteFile(filepath.Join(workdir, "base.txt"), []byte("base\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "base.txt")
+	git("commit", "-m", "chore: initial")
+	mergeBase := git("rev-parse", "HEAD")
+
+	// Diverge main ahead of mergeBase.
+	if err := os.WriteFile(filepath.Join(workdir, "upstream.txt"), []byte("upstream\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "upstream.txt")
+	git("commit", "-m", "feat: upstream change")
+	base := git("rev-parse", "HEAD")
+
+	// Create noisy MR commits on top of mergeBase (behind main).
+	git("checkout", "-b", "feature", mergeBase)
+	if err := os.WriteFile(filepath.Join(workdir, "a.txt"), []byte("a\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "a.txt")
+	git("commit", "-m", "wip 1")
+	if err := os.WriteFile(filepath.Join(workdir, "b.txt"), []byte("b\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "b.txt")
+	git("commit", "-m", "wip 2")
+	target := git("rev-parse", "HEAD")
+
+	// Dirty worktree should return a recoverable diagnostic.
+	if err := os.WriteFile(filepath.Join(workdir, "dirty.txt"), []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, diag, err := runner.exportCommitsCandidate(target, base, false); err == nil || !strings.Contains(diag, "Working tree is not clean") {
+		t.Fatalf("expected dirty worktree diagnostic, got err=%v diag=%q", err, diag)
+	}
+	_ = os.Remove(filepath.Join(workdir, "dirty.txt"))
+
+	// Reorganize into 1 clean commit on top of mergeBase with identical tree.
+	git("reset", "--soft", mergeBase)
+	git("commit", "-m", "feat: add a and b")
+	reorganized := git("rev-parse", "HEAD")
+
+	candidate, diag, err := runner.exportCommitsCandidate(target, base, false)
+	if err != nil || diag != "" {
+		t.Fatalf("expected valid commits candidate, got err=%v diag=%q", err, diag)
+	}
+	if candidate.SHA != reorganized {
+		t.Fatalf("expected candidate SHA %s, got %s", reorganized, candidate.SHA)
+	}
+
+	// Rebase mode should reject non-rebased HEAD with diagnostic, then accept after rebase onto base.
+	if _, diag, err := runner.exportCommitsCandidate(target, base, true); err == nil || !strings.Contains(diag, "not rebased") {
+		t.Fatalf("expected not-rebased diagnostic, got err=%v diag=%q", err, diag)
+	}
+	git("rebase", base)
+	rebased := git("rev-parse", "HEAD")
+	rebasedCandidate, diag, err := runner.exportCommitsCandidate(target, base, true)
+	if err != nil || diag != "" || rebasedCandidate.SHA != rebased {
+		t.Fatalf("expected valid rebased commits candidate, got candidate=%+v err=%v diag=%q", rebasedCandidate, err, diag)
+	}
+}
+
+func TestRunnerRequestCommitsValidationAndReplay(t *testing.T) {
+	shaA := strings.Repeat("a", 40)
+	shaB := strings.Repeat("b", 40)
+	input := StartRequest{
+		TargetSHA:     shaA,
+		BaseSHA:       shaB,
+		Prompt:        "reorganize commits",
+		Commits:       true,
+		CommitsRebase: true,
+		GitIdentity:   &GitIdentity{Name: "Dev", Email: "dev@example.test"},
+	}
+	runner := New("", "", "")
+	runner.current = &Receipt{
+		RunID:         "run",
+		TargetSHA:     shaA,
+		BaseSHA:       shaB,
+		PromptDigest:  fmt.Sprintf("%x", sha256.Sum256([]byte(input.Prompt))),
+		Commits:       true,
+		CommitsRebase: true,
+	}
+	if runner.start("run", input) != AlreadyStarted {
+		t.Fatal("replaying the same commits request should be accepted")
+	}
+	input.CommitsRebase = false
+	if runner.start("run", input) != Conflict {
+		t.Fatal("replaying with changed commitsRebase must conflict")
+	}
+}

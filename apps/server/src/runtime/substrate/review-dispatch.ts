@@ -415,10 +415,16 @@ export class SubstrateReviewDispatcher {
         ? await this.deps.projectEnvironmentRevision?.(task.project.id) : undefined;
       const promptText = await prompt();
       const skillPackages = await readSkills?.();
+      const ciCommitsPayload = task.trigger === "CI_COMMITS" && task.payload && typeof task.payload === "object"
+        ? (task.payload as Record<string, unknown>)["ciCommits"] : undefined;
+      const commitsRebase = task.trigger === "CI_COMMITS"
+        && ((ciCommitsPayload && typeof ciCommitsPayload === "object" && (ciCommitsPayload as Record<string, unknown>)["rebase"] === true)
+          || (task.command?.kind === "ci-commits" && task.command.rebase === true));
       staged = { baseSha: approvedMr ? task.headSha : gitlabBase, targetBranch, targetSha: task.headSha, repositoryUrl, prompt: promptText,
         ...(projectEnvironmentRevision && { projectEnvironmentRevision }),
         ...(skillPackages ? { skillPackages } : {}),
         ...(rebaseTarget ? { sourceBranch: rebaseTarget.sourceBranch, gitIdentity } : {}),
+        ...(commitsRebase ? { commitsRebase: true as const } : {}),
         ...(direct ? directWriteBinding(task) : approvedMr || approvedIssue ? { approvedPlan: nativeApprovalBinding(task) } : {}),
         ...(approvedMr ? { sourceBranch: task.mergeRequest!.sourceBranch } : {}),
         ...(viewExplanation ? { viewExplanation } : {}),

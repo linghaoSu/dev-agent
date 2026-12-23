@@ -35,6 +35,10 @@ type StartRequest struct {
 	Prompt          string           `json:"prompt"`
 	TargetSHA       string           `json:"targetSha"`
 	Implementation  bool             `json:"implementation,omitempty"`
+	Commits         bool             `json:"commits,omitempty"`
+	BaseSHA         string           `json:"baseSha,omitempty"`
+	CommitsRebase   bool             `json:"commitsRebase,omitempty"`
+	GitIdentity     *GitIdentity     `json:"gitIdentity,omitempty"`
 }
 
 type Receipt struct {
@@ -47,6 +51,9 @@ type Receipt struct {
 	Signal                     string        `json:"signal,omitempty"`
 	Error                      string        `json:"error,omitempty"`
 	Implementation             bool          `json:"implementation,omitempty"`
+	Commits                    bool          `json:"commits,omitempty"`
+	BaseSHA                    string        `json:"baseSha,omitempty"`
+	CommitsRebase              bool          `json:"commitsRebase,omitempty"`
 	Candidate                  *GitCandidate `json:"candidate,omitempty"`
 }
 
@@ -180,22 +187,39 @@ func (r *Runner) agentCommand() *exec.Cmd {
 func (r *Runner) start(id string, input StartRequest) StartStatus {
 	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(input.Prompt)))
 	if r.current != nil {
-		if r.current.ProjectEnvironmentRevision == input.TaskEnvironment.revision() && r.current.RunID == id && r.current.TargetSHA == input.TargetSHA && r.current.PromptDigest == hash && r.current.Implementation == input.Implementation {
+		if r.current.ProjectEnvironmentRevision == input.TaskEnvironment.revision() && r.current.RunID == id && r.current.TargetSHA == input.TargetSHA && r.current.PromptDigest == hash && r.current.Implementation == input.Implementation && r.current.Commits == input.Commits && r.current.BaseSHA == input.BaseSHA && r.current.CommitsRebase == input.CommitsRebase {
 			return AlreadyStarted
 		}
 		return Conflict
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	if input.Implementation && input.Commits {
+		return InvalidHead
+	}
 	if input.Implementation && (r.reference != "" || r.claude != nil || !gitCandidateSHA.MatchString(input.TargetSHA)) {
+		return InvalidHead
+	}
+	if input.Commits && (r.reference != "" || r.claude != nil || !gitCandidateSHA.MatchString(input.TargetSHA) || !gitCandidateSHA.MatchString(input.BaseSHA) || !validGitIdentity(input.GitIdentity)) {
+		return InvalidHead
+	}
+	if !input.Commits && (input.BaseSHA != "" || input.CommitsRebase || input.GitIdentity != nil) {
 		return InvalidHead
 	}
 	if !r.verifyHead(ctx, input.TargetSHA) {
 		return InvalidHead
 	}
 	cmd := r.agentCommand()
+	if input.Commits && input.GitIdentity != nil {
+		cmd.Env = append(cmd.Env,
+			"GIT_AUTHOR_NAME="+input.GitIdentity.Name,
+			"GIT_AUTHOR_EMAIL="+input.GitIdentity.Email,
+			"GIT_COMMITTER_NAME="+input.GitIdentity.Name,
+			"GIT_COMMITTER_EMAIL="+input.GitIdentity.Email,
+		)
+	}
 	if env := input.TaskEnvironment; env != nil {
-		if input.Implementation || r.reference != "" || r.claude != nil || !env.apply(cmd) {
+		if input.Implementation || input.Commits || r.reference != "" || r.claude != nil || !env.apply(cmd) {
 			return Conflict
 		}
 	}
@@ -211,7 +235,7 @@ func (r *Runner) start(id string, input StartRequest) StartStatus {
 		stdout.Close()
 		return StartFailed
 	}
-	r.current = &Receipt{ProjectEnvironmentRevision: input.TaskEnvironment.revision(), RunID: id, TargetSHA: input.TargetSHA, PromptDigest: hash, State: "running", Implementation: input.Implementation}
+	r.current = &Receipt{ProjectEnvironmentRevision: input.TaskEnvironment.revision(), RunID: id, TargetSHA: input.TargetSHA, PromptDigest: hash, State: "running", Implementation: input.Implementation, Commits: input.Commits, BaseSHA: input.BaseSHA, CommitsRebase: input.CommitsRebase}
 	if err := r.persist(); err != nil {
 		stdout.Close()
 		stderr.Close()
@@ -220,7 +244,7 @@ func (r *Runner) start(id string, input StartRequest) StartStatus {
 	}
 	// Only the restored browser review mounts this package volume. The wrapper
 	// stays in the supervised process group and execs the original Codex argv.
-	if r.browserEnabled && !input.Implementation && r.claude == nil && r.reference == "" {
+	if r.browserEnabled && !input.Implementation && !input.Commits && r.claude == nil && r.reference == "" {
 		// The root-owned output directory is read-only to the agent. Only the
 		// trusted wrapper inherits this optional status descriptor.
 		const volume = "/run/ci-agent-vue-cache"
@@ -256,53 +280,157 @@ func (r *Runner) start(id string, input StartRequest) StartStatus {
 		return StartFailed
 	}
 	r.process, r.done = cmd.Process, make(chan struct{})
-	go r.wait(cmd, stdout, stderr)
+	go r.wait(cmd, stdout, stderr, input.GitIdentity)
 	return Started
 }
 
-func (r *Runner) wait(cmd *exec.Cmd, stdout, stderr *os.File) {
-	waitErr := cmd.Wait()
-	r.mu.Lock()
-	defer r.mu.Unlock()
+func (r *Runner) commitsExplicitlyDeclined() bool {
+	data, err := os.ReadFile(filepath.Join(r.output, "answer", "final.txt"))
+	if err != nil {
+		return false
+	}
+	trimmed := strings.TrimSpace(string(data))
+	return strings.HasPrefix(trimmed, "无法安全整理提交:") || strings.HasPrefix(trimmed, "无法安全整理提交：")
+}
+
+func (r *Runner) wait(cmd *exec.Cmd, stdout, stderr *os.File, gitIdentity *GitIdentity) {
+	const maxCommitsCorrections = 2
 	defer close(r.done)
-	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-	r.process = nil
-	if cmd.ProcessState != nil {
-		if status, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); ok {
-			switch {
-			case status.Signaled():
-				r.current.Signal = status.Signal().String()
-			case status.Exited():
-				code := status.ExitStatus()
-				r.current.ExitCode = &code
+
+	for attempt := 0; ; attempt++ {
+		waitErr := cmd.Wait()
+		r.mu.Lock()
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		r.process = nil
+		r.current.Signal = ""
+		r.current.ExitCode = nil
+		if cmd.ProcessState != nil {
+			if status, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); ok {
+				switch {
+				case status.Signaled():
+					r.current.Signal = status.Signal().String()
+				case status.Exited():
+					code := status.ExitStatus()
+					r.current.ExitCode = &code
+				}
 			}
 		}
-	}
-	r.current.State = "exited"
-	var exitError *exec.ExitError
-	if waitErr != nil && !errors.As(waitErr, &exitError) {
-		r.current.State, r.current.Error = "failed", "agent_wait_failed"
-	}
-	if r.stopping {
-		r.current.State = "cancelled"
-	}
-	if err := errors.Join(stdout.Sync(), stdout.Close(), stderr.Sync(), stderr.Close()); err != nil {
-		r.current.State, r.current.Error = "failed", "output_unavailable"
-	}
-	if r.current.Implementation && r.current.State == "exited" && r.current.ExitCode != nil && *r.current.ExitCode == 0 {
-		candidate, err := r.exportImplementationCandidate(r.current.TargetSHA)
-		if err != nil {
-			r.current.State, r.current.Error = "failed", "candidate_unavailable"
-		} else {
-			r.current.Candidate = candidate
+		r.current.State = "exited"
+		var exitError *exec.ExitError
+		if waitErr != nil && !errors.As(waitErr, &exitError) {
+			r.current.State, r.current.Error = "failed", "agent_wait_failed"
 		}
+		if r.stopping {
+			r.current.State = "cancelled"
+		}
+
+		isCommitsSuccess := r.current.Commits && r.current.State == "exited" && r.current.ExitCode != nil && *r.current.ExitCode == 0
+		targetSHA, baseSHA, commitsRebase := r.current.TargetSHA, r.current.BaseSHA, r.current.CommitsRebase
+		if !isCommitsSuccess {
+			if err := errors.Join(stdout.Sync(), stdout.Close(), stderr.Sync(), stderr.Close()); err != nil {
+				r.current.State, r.current.Error = "failed", "output_unavailable"
+			}
+			if r.current.Implementation && r.current.State == "exited" && r.current.ExitCode != nil && *r.current.ExitCode == 0 {
+				candidate, err := r.exportImplementationCandidate(r.current.TargetSHA)
+				if err != nil {
+					r.current.State, r.current.Error = "failed", "candidate_unavailable"
+				} else {
+					r.current.Candidate = candidate
+				}
+			}
+			if err := r.persist(); err != nil {
+				r.current.State, r.current.Error = "failed", "result_unavailable"
+				log.Print("could not persist agent exit result")
+			}
+			r.mu.Unlock()
+			go reapOrphans()
+			return
+		}
+		r.mu.Unlock()
+
+		if r.commitsExplicitlyDeclined() {
+			r.mu.Lock()
+			if err := errors.Join(stdout.Sync(), stdout.Close(), stderr.Sync(), stderr.Close()); err != nil {
+				r.current.State, r.current.Error = "failed", "output_unavailable"
+			}
+			if err := r.persist(); err != nil {
+				r.current.State, r.current.Error = "failed", "result_unavailable"
+				log.Print("could not persist agent exit result")
+			}
+			r.mu.Unlock()
+			go reapOrphans()
+			return
+		}
+
+		candidate, diagnostic, exportErr := r.exportCommitsCandidate(targetSHA, baseSHA, commitsRebase)
+		if exportErr == nil {
+			r.mu.Lock()
+			r.current.Candidate = candidate
+			if err := errors.Join(stdout.Sync(), stdout.Close(), stderr.Sync(), stderr.Close()); err != nil {
+				r.current.State, r.current.Error = "failed", "output_unavailable"
+			}
+			if err := r.persist(); err != nil {
+				r.current.State, r.current.Error = "failed", "result_unavailable"
+				log.Print("could not persist agent exit result")
+			}
+			r.mu.Unlock()
+			go reapOrphans()
+			return
+		}
+
+		if diagnostic == "" || attempt >= maxCommitsCorrections {
+			r.mu.Lock()
+			r.current.State, r.current.Error = "failed", "candidate_unavailable"
+			if err := errors.Join(stdout.Sync(), stdout.Close(), stderr.Sync(), stderr.Close()); err != nil {
+				r.current.State, r.current.Error = "failed", "output_unavailable"
+			}
+			if err := r.persist(); err != nil {
+				r.current.State, r.current.Error = "failed", "result_unavailable"
+				log.Print("could not persist agent exit result")
+			}
+			r.mu.Unlock()
+			go reapOrphans()
+			return
+		}
+
+		correctionPrompt := fmt.Sprintf(
+			"Post-run git verification failed (attempt %d/%d):\n%s\n\nFix this issue directly in /workspace using git, verify your worktree is clean and history is linear, ensure commit messages pass project commit rules (you may use `git commit --no-verify` once commit messages are valid), and do NOT run git push.",
+			attempt+1, maxCommitsCorrections, diagnostic,
+		)
+		nextCmd := r.agentCommand()
+		if gitIdentity != nil {
+			nextCmd.Env = append(nextCmd.Env,
+				"GIT_AUTHOR_NAME="+gitIdentity.Name,
+				"GIT_AUTHOR_EMAIL="+gitIdentity.Email,
+				"GIT_COMMITTER_NAME="+gitIdentity.Name,
+				"GIT_COMMITTER_EMAIL="+gitIdentity.Email,
+			)
+		}
+		nextCmd.Dir, nextCmd.SysProcAttr = r.workdir, childAttributes()
+		nextCmd.Stdin, nextCmd.Stdout, nextCmd.Stderr = strings.NewReader(correctionPrompt), stdout, stderr
+
+		r.mu.Lock()
+		if r.stopping {
+			r.current.State = "cancelled"
+			_ = errors.Join(stdout.Sync(), stdout.Close(), stderr.Sync(), stderr.Close())
+			_ = r.persist()
+			r.mu.Unlock()
+			go reapOrphans()
+			return
+		}
+		if err := nextCmd.Start(); err != nil {
+			r.current.State, r.current.Error = "failed", "agent_start_failed"
+			_ = errors.Join(stdout.Sync(), stdout.Close(), stderr.Sync(), stderr.Close())
+			_ = r.persist()
+			r.mu.Unlock()
+			go reapOrphans()
+			return
+		}
+		r.current.State = "running"
+		r.process = nextCmd.Process
+		cmd = nextCmd
+		r.mu.Unlock()
 	}
-	if err := r.persist(); err != nil {
-		r.current.State, r.current.Error = "failed", "result_unavailable"
-		log.Print("could not persist agent exit result")
-	}
-	// Wait never races the direct child: it was reaped by exec.Cmd above.
-	go reapOrphans()
 }
 
 func reapOrphans() {
