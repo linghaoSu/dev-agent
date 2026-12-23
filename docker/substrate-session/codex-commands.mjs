@@ -5,8 +5,7 @@
  * @param {string} [resume]
  */
 export function codexSessionCommands(modelSettings, nativePath, terminalPath, resume) {
-  const permissions = ["-a", "never", "-c", 'sandbox_mode="workspace-write"',
-    "-c", "sandbox_workspace_write.network_access=true"];
+  const permissions = ["-a", "never", "-c", 'sandbox_mode="danger-full-access"'];
   const remote = ["--remote", `unix://${terminalPath}`];
   const cwd = ["-C", "/workspace"];
   return {

@@ -116,7 +116,7 @@ export function buildReviewActorTemplate(input: ReviewActorTemplateInput): {
           ...(referenceOrigin ? [{ name: "CI_AGENT_CODEX_PROJECT_REFERENCE", value: "1" }] : []), ...(preview ? [{ name: "CI_AGENT_PLAYWRIGHT_CAPABILITY_FILE", value: `${mounts.browserCommands.mountPath}/ready.json` }] : [])],
         volumeMounts: [mounts.workspace, mounts.control, mounts.output, mounts.trust, ...skillMounts,
           ...(referenceOrigin ? [projectReference, projectInput] : []), ...(preview ? [mounts.browserCommands] : [])],
-        securityContext: capabilities("CHOWN", "FSETID", "KILL", "SETGID", "SETUID"),
+        securityContext: capabilities("CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL", "SETGID", "SETUID"),
       },
       {
         name: "gitlab-checkout", image: checkout,

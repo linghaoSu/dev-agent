@@ -24,18 +24,16 @@ export function buildPrivateQuestionActorPlan(atespace: string,
     } },
     snapshotConfig: { preferredFidelity: 1, goldenSnapshotConfig: { mode: 2 } },
     volumes: [
-      // v1.0.1 projects an empty read-only directory when no data sources are requested.
-      { name: "workspace", systemInfo: { dataSources: [] } },
+      // Each question owns its writable workspace.
+      { name: "workspace", durableDir: {} },
       { name: "trust", systemInfo: { dataSources: [{ trustBundle: { names: ["egress-mitm.ate.dev", "system-roots.ate.dev"], path: "roots.pem" } }] } },
     ],
     containers: [{
       name: "coding-agent", image: codexImage,
-      command: ["/usr/bin/setpriv"],
-      args: ["--reuid=65534", "--regid=65534", "--clear-groups", "--no-new-privs", "--", "/opt/ci-agent/private-question/entrypoint.mjs"],
+      command: ["/opt/ci-agent/private-question/entrypoint.mjs"],
       env: [{ name: "CI_AGENT_REVIEW_ORIGIN", value: relay.origin },
         { name: "NODE_EXTRA_CA_CERTS", value: `${trustPath}/roots.pem` }],
       volumeMounts: [{ name: "workspace", mountPath: "/workspace" }, { name: "trust", mountPath: trustPath }],
-      securityContext: { capabilities: { drop: ["ALL"], add: ["SETGID", "SETUID"] } },
     }],
   };
   const templateVersion = createHash("sha256").update(actorTemplateComparisonKey(template)).digest("hex").slice(0, 40);

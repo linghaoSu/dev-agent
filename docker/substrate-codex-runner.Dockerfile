@@ -24,6 +24,7 @@ RUN apt-get update \
     && install -d -o node -g node /workspace
 LABEL io.dev-agent.codex-cli.version="${CODEX_CLI_VERSION}"
 COPY --from=supervisor /out/ci-agent-runner /usr/local/bin/ci-agent-runner
+RUN git config --system --add safe.directory /workspace
 WORKDIR /workspace
 ENTRYPOINT ["/usr/local/bin/ci-agent-runner"]
 

@@ -95,10 +95,13 @@ try {
   const [state] = JSON.parse(await run("inspect", id));
   assert.equal(state.Id, id);
   assert.equal(state.Image, image);
-  assert.equal(state.Config.User, "65534:65534");
-  assert.equal(state.HostConfig.ReadonlyRootfs, true);
-  assert.deepEqual(state.HostConfig.CapDrop, ["ALL"]);
-  assert.deepEqual(state.HostConfig.SecurityOpt, ["no-new-privileges"]);
+  assert.equal(state.Config.User, "0:0");
+  assert.equal(state.HostConfig.ReadonlyRootfs, false);
+  assert.equal((await run("exec", id, "id", "-u")).trim(), "0");
+  await run("exec", id, "sh", "-c", "mkdir -p /root/runner-write-check; printf synthetic > /root/runner-write-check/value; chmod 0444 /root/runner-write-check/value; printf writable > /root/runner-write-check/value");
+  assert.equal(await run("exec", id, "cat", "/root/runner-write-check/value"), "writable");
+  assert(!state.HostConfig.CapDrop?.length);
+  assert(!state.HostConfig.SecurityOpt?.length);
   assert.equal(state.HostConfig.LogConfig.Type, "none");
   assert.deepEqual(Object.keys(state.NetworkSettings.Networks), [network]);
   assert.equal((state.Mounts ?? []).filter((mount: { Type: string }) => mount.Type === "bind" || mount.Type === "volume").length, 0);

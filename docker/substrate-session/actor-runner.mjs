@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { once } from "node:events";
 import { constants } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { chmod, chown, lstat, open, rename, rm } from "node:fs/promises";
+import { lstat, open, rename, rm } from "node:fs/promises";
 import { createSessionServer, turnSelectionEnabled } from "./session-ingress.mjs";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
@@ -112,18 +112,11 @@ async function run() {
   startupPhase = "home";
   const homeInfo = await lstat(home);
   if (!homeInfo.isDirectory()) throw new Error("Session home volume is unavailable");
-  if (homeInfo.uid === 0) {
-    // The Runner drops CAP_FOWNER. Set the mode before handing off the volume.
-    await chmod(home, 0o700);
-    await chown(home, 1000, 1000);
-  } else if (homeInfo.uid !== 1000 || homeInfo.gid !== 1000 || (homeInfo.mode & 0o777) !== 0o700) {
-    throw new Error("Invalid owned Session home volume");
-  }
   startupPhase = "workspace";
   const { actorUid, sessionId, generation, headSha, capability, origin, model, effort, resume, inputRevision } = fixed;
   if (bootstrapOrigin) await waitForCheckout(sessionId, headSha);
-  const { stdout } = await promisify(execFile)("/usr/bin/git", ["rev-parse", "--verify", "HEAD"], {
-    cwd: "/workspace", uid: 1000, gid: 1000, timeout: 5000, env: { PATH: "/usr/bin:/bin", HOME: home },
+  const { stdout } = await promisify(execFile)("/usr/bin/git", ["-c", "safe.directory=/workspace", "rev-parse", "--verify", "HEAD"], {
+    cwd: "/workspace", uid: 0, gid: 0, timeout: 5000, env: { PATH: "/usr/bin:/bin", HOME: home },
   });
   if (stdout.trim() !== headSha) throw new Error("Wrong Session workspace revision");
   let ownedRoot = await loadOwnedRoot(actorUid, sessionId, headSha);

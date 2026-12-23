@@ -48,14 +48,12 @@ describe("native private question Actor", () => {
       preferredFidelity: 1, goldenSnapshotConfig: { mode: 2 },
     } });
     expect(f.template.containers).toEqual([{
-      name: "coding-agent", image, command: ["/usr/bin/setpriv"],
-      args: ["--reuid=65534", "--regid=65534", "--clear-groups", "--no-new-privs", "--", "/opt/ci-agent/private-question/entrypoint.mjs"],
+      name: "coding-agent", image, command: ["/opt/ci-agent/private-question/entrypoint.mjs"],
       env: [{ name: "CI_AGENT_REVIEW_ORIGIN", value: review.reviewOrigin },
         { name: "NODE_EXTRA_CA_CERTS", value: "/run/ci-agent-trust/roots.pem" }],
-      securityContext: { capabilities: { drop: ["ALL"], add: ["SETGID", "SETUID"] } },
       volumeMounts: [{ name: "workspace", mountPath: "/workspace" }, { name: "trust", mountPath: "/run/ci-agent-trust" }],
     }]);
-    expect(f.template.volumes?.map(volume => [volume.name, volume.systemInfo?.dataSources.length])).toEqual([["workspace", 0], ["trust", 1]]);
+    expect(f.template.volumes?.map(volume => [volume.name, volume.systemInfo?.dataSources.length])).toEqual([["workspace", undefined], ["trust", 1]]);
     expect(f.rules).toEqual([{ https: { hostnames: ["callback.example.test"], ports: { numbers: [8443] }, effects: {
       replaceHeaders: [{ header: "Authorization", prefix: "Bearer ", actorJwt: {
         audiences: ["dev-agent-substrate-private-question-v1"], expirationSeconds: "300",
@@ -63,10 +61,10 @@ describe("native private question Actor", () => {
     } } }]);
   });
 
-  it("does not start on a replaced workspace even if its empty volume list would hash identically", async () => {
+  it("does not start on a replaced workspace", async () => {
     const f = fixture();
     f.actual.volumes = [{ name: "workspace" }, f.template.volumes![1]!];
-    await expect(f.execute!(f.execution)).rejects.toThrow("requires read-only volumes");
+    await expect(f.execute!(f.execution)).rejects.toThrow("Substrate Actor template does not match its pinned configuration");
     expect(f.actors.start).not.toHaveBeenCalled();
     expect(f.actors.cleanup).not.toHaveBeenCalled();
   });

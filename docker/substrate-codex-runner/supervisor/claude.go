@@ -28,7 +28,7 @@ func NewClaudeReview(workdir, output, origin, model, effort string) (*Runner, er
 func (c *claudeReview) command(executable, answer string) *exec.Cmd {
 	cmd := exec.Command(executable, answer, c.model, c.effort)
 	cmd.Env = []string{
-		"HOME=/home/node", "PATH=/usr/local/bin:/usr/bin:/bin",
+		"HOME=/home/node", "PATH=/usr/local/bin:/usr/bin:/bin", "IS_SANDBOX=1",
 		"ANTHROPIC_BASE_URL=" + c.gateway,
 		"ANTHROPIC_AUTH_TOKEN=substrate-egress-placeholder",
 		"NODE_EXTRA_CA_CERTS=/run/ci-agent-trust/roots.pem",

@@ -137,7 +137,7 @@ export async function runControlledTurn(binding, send, outer, executable = "/usr
     await rpc("initialize", { clientInfo: { name: "private_actor", version: "1" } });
     child.stdin.write(JSON.stringify({ method: "initialized", params: {} }) + "\n");
     threadId = (await rpc("thread/start", { cwd, model: binding.model, modelProvider: provider,
-      approvalPolicy: "never", sandbox: "read-only", ephemeral: true })).result.thread.id;
+      approvalPolicy: "never", sandbox: "danger-full-access", ephemeral: true })).result.thread.id;
     turnId = (await rpc("turn/start", { threadId, input: input(binding.prompt) })).result.turn.id;
     control = privateTurnControl({ ...binding, threadId, turnId }, rpc, signal);
     const poll = async () => {

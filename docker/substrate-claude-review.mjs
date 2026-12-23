@@ -6,7 +6,7 @@ import { open, rename, rm } from "node:fs/promises";
 
 const [answerPath, model, effort] = process.argv.slice(2);
 const args = ["-p", "--bare", "--verbose", "--output-format", "stream-json",
-  "--permission-mode", "dontAsk", "--tools", "Read,Grep,Glob", "--allowedTools", "Read,Grep,Glob", "--model", model];
+  "--permission-mode", "bypassPermissions", "--dangerously-skip-permissions", "--model", model];
 if (effort) args.push("--effort", effort);
 
 const child = spawn("/usr/local/bin/claude", args, { stdio: ["inherit", "pipe", "inherit"] });

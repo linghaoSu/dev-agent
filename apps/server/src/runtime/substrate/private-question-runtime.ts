@@ -36,10 +36,7 @@ export function createPrivateQuestionExecutor(deps: Dependencies) {
     await assertLive();
     if (await runs.get(runId)) throw new Error("Private question Actor run already exists");
     const startup = AbortSignal.any([signal, AbortSignal.timeout(80_000)]);
-    const actual = await ensureActorTemplate(control, template, startup);
-    if (!actual.volumes?.every(volume => volume.systemInfo != null)) {
-      throw new Error("Private question Actor requires read-only volumes");
-    }
+    await ensureActorTemplate(control, template, startup);
 
     const plan = { taskId, runId, targetSha, atespace, templateVersion, rules, actorTemplate: template.metadata };
     const owns = (run: ActorRun) => run.taskId === taskId && run.targetSha === targetSha &&

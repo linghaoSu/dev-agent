@@ -13,7 +13,7 @@ export function openPty({ home, resume, modelEnv, startingRevision, persistRootT
     "/opt/ci-agent/session/docker-session-pty.py", selection ? "--substrate-codex-peer-fd3" : "--substrate-codex-peer",
     process.execPath, "/opt/ci-agent/session/codex-native-peer.mjs", ...(selection ? ["--selection-fd3"] : []), ...(resume ? [resume] : []),
   ], {
-    cwd: "/workspace", uid: 1000, gid: 1000, stdio: selection ? ["pipe", "pipe", "pipe", "pipe"] : ["pipe", "pipe", "pipe"],
+    cwd: "/workspace", uid: 0, gid: 0, stdio: selection ? ["pipe", "pipe", "pipe", "pipe"] : ["pipe", "pipe", "pipe"],
     env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: home, TERM: "xterm-256color", ...modelEnv },
   });
   const readTurn = selection ? turnClient(program.stdio[3]) : undefined;

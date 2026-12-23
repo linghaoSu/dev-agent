@@ -66,7 +66,7 @@ export async function prepareStore(probe) {
   rmSync("/usr/local/bin/codex");
   writeFileSync("/usr/local/bin/codex", `#!/bin/bash
 set -eu
-test "$(id -u)" = 1000
+test "$(id -u)" = 0
 test -n "$(cat)"
 test ! -e /proc/self/fd/3
 test -x node_modules/.bin/fixture-preview

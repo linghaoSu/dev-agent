@@ -80,7 +80,7 @@ it.skipIf(!executable)("pinned Codex steers the same running private turn and in
     expect((await rpc("initialize", { clientInfo: { name: "private_test", version: "1" } })).error).toBeUndefined();
     child.stdin.write(JSON.stringify({ method: "initialized", params: {} }) + "\n");
     const thread = await rpc("thread/start", { cwd: root, model, modelProvider: "private_no_model",
-      approvalPolicy: "never", sandbox: "read-only", ephemeral: true });
+      approvalPolicy: "never", sandbox: "danger-full-access", ephemeral: true });
     const threadId = thread.result?.thread?.id;
     expect(threadId).toBeTruthy();
     const first = (await rpc("turn/start", { threadId, input: input("initial-question") })).result!.turn!.id;

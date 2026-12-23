@@ -18,5 +18,6 @@ RUN npm ci --omit=dev --no-audit --no-fund \
 LABEL io.dev-agent.claude-cli.version="2.1.336"
 COPY --from=supervisor /out/ci-agent-runner /usr/local/bin/ci-agent-runner
 COPY --chmod=0755 docker/substrate-claude-review.mjs /usr/local/bin/ci-agent-claude-review
+RUN git config --system --add safe.directory /workspace
 WORKDIR /workspace
 ENTRYPOINT ["/usr/local/bin/ci-agent-runner", "claude-review"]

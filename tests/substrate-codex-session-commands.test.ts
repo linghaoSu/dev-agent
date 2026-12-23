@@ -5,8 +5,7 @@ const model = ["-c", 'model_provider="ci_agent_session"'];
 const native = "/tmp/session/native.sock";
 const terminal = "/tmp/session/terminal.sock";
 const ownedThread = "01912345-6789-7000-8080-000000000001";
-const permissions = ["-a", "never", "-c", 'sandbox_mode="workspace-write"',
-  "-c", "sandbox_workspace_write.network_access=true"];
+const permissions = ["-a", "never", "-c", 'sandbox_mode="danger-full-access"'];
 
 describe("the pinned Codex Session launch arguments", () => {
   it("preserves the private server and cold terminal permissions", () => {

@@ -50,7 +50,7 @@ export async function offlineMrRunner(rsbuild = false, ip = false) {
     await promisify(execFile)("docker", ["run", "--name", name + "-seed", "--rm", "--pull", "never",
       ...mounts, "--entrypoint", "node", runnerImage, "/tmp/rsbuild.mjs", "seed"], { timeout: 90_000 });
   } else await docker("run", "--rm", ...isolated, ...mounts, "--entrypoint", "node", runnerImage, "/tmp/mr-runner.mjs", "seed");
-  const caps = ["CHOWN", "FSETID", "KILL", "SETGID", "SETUID"].flatMap(cap => ["--cap-add", cap]);
+  const caps = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL", "SETGID", "SETUID"].flatMap(cap => ["--cap-add", cap]);
   await docker("run", "--name", name, "-d", ...isolated, "--cap-drop", "ALL", ...caps, ...mounts, "-v", command + ":ro", "-v", control + ":ro", "-v", output,
     "-e", "CI_AGENT_PLAYWRIGHT_CAPABILITY_FILE=/run/ci-agent-browser-command/ready.json",
     "--entrypoint", "bash", runnerImage, "-ec", "node /tmp/mr-runner.mjs && exec /usr/local/bin/ci-agent-runner");
