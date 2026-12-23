@@ -50,7 +50,8 @@ describe("native private question Actor", () => {
     expect(f.template.containers).toEqual([{
       name: "coding-agent", image, command: ["/opt/ci-agent/private-question/entrypoint.mjs"],
       env: [{ name: "CI_AGENT_REVIEW_ORIGIN", value: review.reviewOrigin },
-        { name: "NODE_EXTRA_CA_CERTS", value: "/run/ci-agent-trust/roots.pem" }],
+        { name: "NODE_EXTRA_CA_CERTS", value: "/run/ci-agent-trust/roots.pem" },
+        { name: "SSL_CERT_FILE", value: "/run/ci-agent-trust/roots.pem" }],
       volumeMounts: [{ name: "workspace", mountPath: "/workspace" }, { name: "trust", mountPath: "/run/ci-agent-trust" }],
     }]);
     expect(f.template.volumes?.map(volume => [volume.name, volume.systemInfo?.dataSources.length])).toEqual([["workspace", undefined], ["trust", 1]]);
