@@ -890,7 +890,7 @@ function buildPromptInternal(
       statement(
         "Task: Implement the issue based on the plan and requirements in the issue context.",
         "This task was confirmed by assigning the bot and applying a planned-implementation label such as `copilot/planned`.",
-        "Extract the concrete implementation plan from the issue description and notes. If the context is not specific enough to implement safely, stop and explain what is missing.",
+        "Extract the concrete implementation plan from the issue description and notes. Apply the changes in the working tree and note any unrun checks or open caveats in the summary; only stop if there is no actionable requirement to implement.",
       ),
       ...routedSkillBlock(),
       ...slotMethodology("fix-methodology", fixMethodology()),

@@ -92,3 +92,48 @@ it("preserves ordinary paths and short environment values while hiding credentia
   expect(result.activity.steps[0]).toMatchObject({ command: text,
     output: "preview http://127.0.0.1:4173/ ready true credential=[REDACTED]" });
 });
+
+it("captures Codex agent messages and Claude stream-json tool calls in clean live mode", () => {
+  const codexMsg = JSON.stringify({
+    type: "item.completed",
+    item: { id: "msg-1", type: "agent_message", text: "已定位问题，token=private-secret-value" },
+  });
+  const codexResult = reviewActivityResult(completed, [codexMsg, turn].join("\n"), undefined, ["private-secret-value"]);
+  expect(codexResult.activity.steps).toEqual([
+    { tool: "agent", status: "completed", command: "已定位问题，token=[REDACTED]" },
+  ]);
+
+  const claudeLines = [
+    JSON.stringify({
+      type: "assistant",
+      message: {
+        id: "m1",
+        content: [
+          { type: "text", text: "开始排查问题" },
+          { type: "tool_use", id: "tu-1", name: "Bash", input: { command: "pnpm test" } },
+          { type: "tool_use", id: "tu-2", name: "Read", input: { file_path: "src/app.ts" } },
+        ],
+      },
+    }),
+    JSON.stringify({
+      type: "user",
+      message: {
+        content: [
+          { type: "tool_result", tool_use_id: "tu-1", content: "ok", is_error: false },
+          { type: "tool_result", tool_use_id: "tu-2", content: "file content", is_error: false },
+        ],
+      },
+    }),
+    JSON.stringify({
+      type: "result",
+      usage: { input_tokens: 10, cache_read_input_tokens: 200, cache_creation_input_tokens: 50, output_tokens: 30 },
+    }),
+  ].join("\n");
+  const claudeResult = reviewActivityResult(completed, claudeLines, undefined, []);
+  expect(claudeResult.activity.steps).toEqual([
+    { tool: "agent", status: "completed", command: "开始排查问题" },
+    { tool: "pnpm", status: "completed", command: "pnpm test", output: "ok" },
+    { tool: "read", status: "completed", command: "Read src/app.ts", output: "file content" },
+  ]);
+  expect(claudeResult.activity.usage).toEqual({ input_tokens: 260, cached_input_tokens: 200, output_tokens: 30 });
+});

@@ -187,41 +187,41 @@ const STRUCTURED_RESULT_SUFFIX =
   " After that text, also emit a single fenced ```json block containing exactly {\"result\":\"fixed\"} or {\"result\":\"refused\"} so the CI Agent can classify the outcome without parsing prose.";
 
 export const REVIEW_FOLLOWUP_RESULT_CONTRACT =
-  "Final response result contract: start with `已修复:` when you handled, committed, and pushed the suggestion; start with `拒绝修复:` or `无法安全修复:` when the suggestion cannot be handled safely, and explain the reason in Chinese without inventing changes."
+  "Final response result contract: start with `已修复:` when you handled, committed, and pushed the suggestion (note any unrun or failed checks in the summary rather than refusing); start with `拒绝修复:` or `无法安全修复:` only when no valid change could be made, and explain the reason in Chinese."
   + STRUCTURED_RESULT_SUFFIX;
 
 export const AUTO_FIX_RESULT_CONTRACT =
-  "Final response result contract: start with `已修复:` when you handled, committed, and pushed the fix; start with `拒绝修复:` or `无法安全修复:` when a requested change cannot be handled safely, and explain the reason in Chinese without inventing changes."
+  "Final response result contract: start with `已修复:` when you handled, committed, and pushed the fix (note any unrun or failed checks in the summary rather than refusing); start with `拒绝修复:` or `无法安全修复:` only when no valid change could be made, and explain the reason in Chinese."
   + STRUCTURED_RESULT_SUFFIX;
 
 export const NATIVE_IMPLEMENTATION_RESULT_CONTRACT = [
   "Begin your final answer with exactly one plain-text line below, including the ASCII colon. No heading, backticks, bullet or other Markdown.",
-  "Only when the requested changes are complete in the working tree and required verification succeeded, use this first line:",
+  "When you have applied the requested changes in the working tree (even if some verification checks could not run or failed in the sandbox), use this first line:",
   "实施候选已准备:",
-  "If the work is incomplete or unsafe, or required verification failed or could not run, use this first line:",
+  "Only when no valid working-tree change could be produced at all, use this first line:",
   "无法安全修复:",
-  "On subsequent lines, summarize the actual changes, checks and any limitations or blockers. The server handles publication. Do not commit or push.",
+  "On subsequent lines, summarize the actual changes, any checks run or skipped, and any caveats or blockers. The server handles publication. Do not commit or push.",
 ].join("\n");
 
 export const NATIVE_APPROVED_IMPLEMENTATION_RESULT_CONTRACT = [
   NATIVE_IMPLEMENTATION_RESULT_CONTRACT,
   "After the refusal line only, you may put one plain-text reason on the second line using exactly `实施诊断: CODE`. Use one of these codes without any explanation on that line:",
-  "- implementation-incomplete — the requested changes are incomplete.",
+  "- implementation-incomplete — the requested changes could not be produced.",
   "- verification-failed — a required check ran and failed.",
   "- verification-unavailable — a required check could not run.",
-  "- unsafe-or-unclear — the requested change is unsafe or lacks enough information.",
+  "- unsafe-or-unclear — the requested change lacks enough information to make edits.",
   "Omit the reason line if none applies or you are unsure. Never add it after the success line. Begin any summary on the next line.",
 ].join("\n");
 
 export const APPROVED_PLAN_RESULT_CONTRACT =
-  "Final response result contract: start with `已修复:` when you handled, committed, and pushed the approved plan; start with `拒绝修复:` or `无法安全修复:` when the approved plan cannot be handled safely, and explain the reason in Chinese without inventing changes."
+  "Final response result contract: start with `已修复:` when you handled, committed, and pushed the approved plan (note any unrun or failed checks in the summary rather than refusing); start with `拒绝修复:` or `无法安全修复:` only when no valid change could be made, and explain the reason in Chinese."
   + STRUCTURED_RESULT_SUFFIX;
 
 export const CI_REBASE_RESULT_CONTRACT =
-  "Final response result contract: start with `已完成 rebase:` when you rebased and pushed; start with `无法安全 rebase:` when it cannot be handled safely, and explain the reason in Chinese without inventing changes.";
+  "Final response result contract: start with `已完成 rebase:` when you rebased and pushed; start with `无法安全 rebase:` only when the rebase could not be completed, and explain the reason in Chinese.";
 
 export const CI_COMMITS_RESULT_CONTRACT =
-  "Final response result contract: start with `已整理提交:` when you reorganized the commits, verified the final tree matches the original HEAD tree, and pushed; start with `无法安全整理提交:` when it cannot be handled safely, and explain the reason in Chinese without inventing changes.";
+  "Final response result contract: start with `已整理提交:` when you reorganized the commits, verified the final tree matches the original HEAD tree, and pushed; start with `无法安全整理提交:` only when the commits could not be reorganized, and explain the reason in Chinese.";
 
 export function finalOutputInstructions(): string {
   return [

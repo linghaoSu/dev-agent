@@ -143,17 +143,18 @@ export const substrateReviewResult = z.discriminatedUnion("status", [
     }).strict()).max(200),
   }).strict() }).strict(),
   z.object({
-    targetSha: sha, status: z.literal("explained"), explanation: z.string().trim().min(1).max(256 * 1024),
+    targetSha: sha, status: z.literal("explained"), activity: reviewActivity.optional(),
+    explanation: z.string().trim().min(1).max(256 * 1024),
     usage: nativeUsage,
   }).strict(),
   z.object({
-    targetSha: sha, status: z.literal("view-round-completed"),
+    targetSha: sha, status: z.literal("view-round-completed"), activity: reviewActivity.optional(),
     answer: z.string().min(1).max(256 * 1024), usage: nativeUsage,
   }).strict(),
-  z.object({ targetSha: sha, status: z.literal("answered"), markdown: z.string().trim().min(1).max(256 * 1024) }).strict(),
-  z.object({ targetSha: sha, status: z.literal("planned"), markdown: z.string().trim().min(1).max(256 * 1024) }).strict(),
-  z.object({ targetSha: sha, status: z.literal("profile-harvest"), draft: z.string().trim().min(1).max(512 * 1024), usage: nativeUsage }).strict(),
-  z.object({ targetSha: sha, status: z.literal("profile-draft"), draft: z.string().trim().min(1).max(512 * 1024) }).strict(),
+  z.object({ targetSha: sha, status: z.literal("answered"), activity: reviewActivity.optional(), markdown: z.string().trim().min(1).max(256 * 1024) }).strict(),
+  z.object({ targetSha: sha, status: z.literal("planned"), activity: reviewActivity.optional(), markdown: z.string().trim().min(1).max(256 * 1024) }).strict(),
+  z.object({ targetSha: sha, status: z.literal("profile-harvest"), activity: reviewActivity.optional(), draft: z.string().trim().min(1).max(512 * 1024), usage: nativeUsage }).strict(),
+  z.object({ targetSha: sha, status: z.literal("profile-draft"), activity: reviewActivity.optional(), draft: z.string().trim().min(1).max(512 * 1024) }).strict(),
   z.object({ targetSha: sha, status: z.literal("failed"), activity: reviewActivity.optional(), exitCode: z.number().int().min(1).max(255).optional(),
     stage: z.enum(["checkout", "runner-start", "runner-receipt", "process", "model", "final-answer", "review-json", "review-schema", "candidate", "browser-start", "browser-artifacts"]).optional(),
     finalAnswerFailure: finalAnswerFailure.optional(), declineReason: implementationDeclineReason.optional() }).strict(),
@@ -300,11 +301,14 @@ const savedViewRoundScope = viewRoundScope(Prisma.sql`task`, Prisma.sql`receipt.
 const receiptRunScope = Prisma.sql`(CASE WHEN receipt.input->>'outputKind' = 'view-round'
   THEN ${savedViewRoundScope} ELSE task."substrateReviewRunId" = receipt."runId" END)`;
 
-const activityScope = Prisma.sql`(task.agent = 'codex'
+const reviewOnlyScope = Prisma.sql`(task.agent = 'codex'
   AND task."payloadJson"->'runnerSubstrateReview' = 'true'::jsonb
   AND task.trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW', 'MR_UPDATED_REVIEW')
   AND receipt.input->>'outputKind' IS NULL AND receipt.input->>'workspaceKind' IS NULL
   AND task."runOwner" IS NOT NULL AND task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC'))`;
+
+const activityScope = Prisma.sql`(task."runOwner" IS NOT NULL
+  AND task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC'))`;
 
 function matchingReceipt(actor: SubstrateActorIdentity, runId?: string, media = false) {
   return Prisma.sql`FROM "SubstrateReviewReceipt" AS receipt
@@ -660,7 +664,7 @@ export class SubstrateReviewReceipts {
         storedResult = failure;
       }
       const activity = "activity" in result ? result.activity : undefined;
-      if (activity && (storedResult.status === "completed" || storedResult.status === "failed")) {
+      if (activity) {
         storedResult = { ...storedResult, activity: summary(activity) };
       }
       const [row] = await tx.$queryRaw<{ taskId: string; result: Prisma.JsonValue | null; managerKey: string | null; outputKind: string | null; trigger: string; gitCandidate: Prisma.JsonValue | null }[]>(Prisma.sql`
@@ -676,7 +680,7 @@ export class SubstrateReviewReceipts {
       const implementation = isImplementationOutputKind(row.outputKind);
       if (row.gitCandidate || (result.status !== "failed" && (row.outputKind === "rebase" || row.outputKind === "commits" || implementation))) return "conflict";
       if (result.status === "failed" && result.finalAnswerFailure && !implementation) return "conflict";
-      if (declineReason && !isApprovedImplementationOutputKind(row.outputKind)) return "conflict";
+      if (declineReason && !implementation) return "conflict";
       if (result.status !== "failed" && (row.trigger === "PROFILE_HARVEST") !== (result.status === "profile-harvest")) return "conflict";
       if (result.status !== "failed" && (row.trigger === "PROFILE_CHANGE_NOTICE") !== (result.status === "profile-draft")) return "conflict";
       if (result.status !== "failed" && (result.status === "view-round-completed") !== (row.outputKind === "view-round")) return "conflict";
@@ -731,7 +735,7 @@ export class SubstrateReviewReceipts {
         task."payloadJson"#>>'{providerResolved,credentialId}' AS "credentialId", receipt."managerKey",
         receipt.input->>'repositoryUrl' AS "repositoryUrl"
       ${matchingReceipt(actor, runId)}
-        AND ${activityScope} AND task.id = receipt."runId" AND NOT task."privateReviewQuestion"
+        AND ${reviewOnlyScope} AND task.id = receipt."runId" AND NOT task."privateReviewQuestion"
         AND task."mergeRequestIid" IS NOT NULL AND task."issueIid" IS NULL
         AND (task."sourceProjectId" IS NULL OR task."sourceProjectId" = task."projectId")
         AND (task."sourceProjectPath" IS NULL OR task."sourceProjectPath" = task."projectPath")
@@ -757,12 +761,12 @@ export class SubstrateReviewReceipts {
         receipt."targetSha", receipt."managerKey", run.state = 'running' AS running
       ${matchingReceipt(actor, runId)}
         ${testIp ? Prisma.sql`AND task.id = receipt."runId" AND run.state = 'running'
-          AND task."mergeRequestIid" IS NOT NULL AND ${activityScope}
+          AND task."mergeRequestIid" IS NOT NULL AND ${reviewOnlyScope}
           AND (task."sourceProjectId" IS NULL OR task."sourceProjectId" = task."projectId")
           AND (task."sourceProjectPath" IS NULL OR task."sourceProjectPath" = task."projectPath")` : Prisma.empty}
         AND NOT task."privateReviewQuestion" AND task.agent = 'codex'
         AND (task.trigger = 'ISSUE_PLAN_APPROVED_IMPLEMENTATION' OR (
-          ${scope} AND ${activityScope} AND task."mergeRequestIid" IS NOT NULL AND task."issueIid" IS NULL
+          ${scope} AND ${reviewOnlyScope} AND task."mergeRequestIid" IS NOT NULL AND task."issueIid" IS NULL
           AND task."payloadJson"->>'substrateVisualVerification' = 'enabled'
           AND task."payloadJson"->>'substrateVisualVerificationTrigger' IN ('all', 'promptKeywords', 'mrKeywords', 'mrLabels', 'issueLabels')
           AND task."payloadJson"#>>'{providerResolved,actual}' = 'custom'
@@ -948,7 +952,7 @@ export function substrateFailureMessage(result: Extract<SubstrateReviewResult, {
   const finalAnswerFailures = {
     missing: "未提供最终答复",
     unreadable: "无法读取最终答复",
-    declined: "Agent 报告未能安全完成实施",
+    declined: "Agent 未产出可提交的修改",
     "unexpected-format": "最终答复缺少约定的完成标记",
   };
   const stage = result.stage ? stages[result.stage] : undefined;

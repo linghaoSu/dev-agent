@@ -36,7 +36,7 @@ describe("buildPrompt", () => {
     expect(prompt).toContain("Skip skill steps that fetch, commit, push, or write to GitLab");
     expect(prompt).toContain("Do not create or reuse a git worktree");
     expect(prompt).toContain("never widen write scope beyond what this header grants");
-    expect(prompt).toContain("required verification failed or could not run");
+    expect(prompt).toContain("Only when no valid working-tree change could be produced at all");
     expect(prompt).toContain("The server handles publication. Do not commit or push.");
     expect(prompt).not.toContain("`实施候选已准备:");
     if (approved) {
@@ -175,7 +175,7 @@ describe("buildPrompt", () => {
     expect(prompt).toContain("a missing path or `screenshotError` does not prove capture");
     expect(prompt).toContain("A returned `videoPath` identifies a finalized recording");
     expect(prompt).toContain("Capture receipts cannot satisfy a required visual check");
-    expect(prompt).toContain("required verification failed or could not run");
+    expect(prompt).toContain("Only when no valid working-tree change could be produced at all");
     expect(prompt).toContain("无法安全修复:");
     expect(prompt).not.toContain("BROWSER_TASK_ARTIFACT_DIR");
   });
@@ -808,7 +808,7 @@ describe("buildPrompt", () => {
     expect(prompt).toContain("assigning the bot and applying a planned-implementation label");
     expect(prompt).toContain("copilot/planned");
     expect(prompt).toContain("Extract the concrete implementation plan from the issue description and notes");
-    expect(prompt).toContain("If the context is not specific enough to implement safely, stop");
+    expect(prompt).toContain("Apply the changes in the working tree and note any unrun checks or open caveats");
     expect(prompt).toContain("Do not commit or push");
     expect(prompt).toContain("Issue labels: copilot/planned");
   });
