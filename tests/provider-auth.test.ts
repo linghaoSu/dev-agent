@@ -455,7 +455,7 @@ describe("provider selection and per-launch injection", () => {
     const claude = await providerInjectionForAgent(input, "claude");
     expect(claude).toEqual({ env: {}, codexConfigOverrides: [], extraArgs: ["--model", "claude-sonnet-4-5"] });
     expect(buildRunnerCommand({ agent: "claude", mode: "nonInteractive", workspace: "/w", extraArgs: claude.extraArgs }))
-      .toEqual(["claude", "--permission-mode", "bypassPermissions", "--dangerously-skip-permissions", "--model", "claude-sonnet-4-5", "-p", "--verbose", "--output-format", "stream-json"]);
+      .toEqual(["claude", "--permission-mode", "bypassPermissions", "--dangerously-skip-permissions", "--settings", '{"skipDangerousModePermissionPrompt":true,"sandbox":{"enabled":false}}', "--model", "claude-sonnet-4-5", "-p", "--verbose", "--output-format", "stream-json"]);
     const codex = await providerInjectionForAgent(input, "codex");
     expect(codex).toEqual({ env: {}, codexConfigOverrides: ["model=gpt-5.1-codex"], extraArgs: [] });
     expect(buildRunnerCommand({ agent: "codex", mode: "nonInteractive", workspace: "/w", codexConfigOverrides: codex.codexConfigOverrides }).slice(0, 4))

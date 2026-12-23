@@ -27,7 +27,7 @@ type GitCandidate struct {
 
 func (r *Runner) candidateGit(ctx context.Context, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, "git", append([]string{
-		"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+		"-c", "safe.directory=" + r.workdir, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
 		"-c", "protocol.allow=never", "-c", "credential.helper=",
 	}, args...)...)
 	cmd.Dir, cmd.SysProcAttr = r.workdir, childAttributes()

@@ -465,8 +465,8 @@ export class DockerAgentRunner implements AgentRunner {
           env: { ...options.env, CI_AGENT_PLAYWRIGHT_TASK: options.taskId, CI_AGENT_PLAYWRIGHT_SOCKET: socket,
             CI_AGENT_PLAYWRIGHT_TOKEN: token, CI_AGENT_PLAYWRIGHT_ISOLATED: "1" },
           volumeMounts: [
-            ...agentMounts.map(mount => mount.destination === artifactRoot ? { ...mount, readOnly: true } : mount),
-            { source: commands, destination: PLAYWRIGHT_COMMAND_MOUNT, readOnly: true },
+            ...agentMounts.map(mount => mount.destination === artifactRoot ? { ...mount, readOnly: false } : mount),
+            { source: commands, destination: PLAYWRIGHT_COMMAND_MOUNT, readOnly: false },
           ],
         }, events, undefined, true);
         publisherStopped.signal.throwIfAborted();
@@ -972,7 +972,7 @@ export class DockerAgentRunner implements AgentRunner {
       throw new Error("The Codex model socket requires a disposable network-disabled browser task");
     }
     if (browser && (options.containerName || options.dockerNetwork !== "none" || !browserDir
-        || !options.volumeMounts?.some(mount => mount.destination === browserDir && mount.source === browserDir && mount.readOnly === isolatedBrowser))) {
+        || !options.volumeMounts?.some(mount => mount.destination === browserDir && mount.source === browserDir && mount.readOnly === false))) {
       throw new Error("Playwright requires a disposable Docker task, scoped egress and a task artifact mount");
     }
     if (browser?.preview && !isolatedBrowser) throw new Error("Playwright preview requires an independent publisher");

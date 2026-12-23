@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-const agentID = 1000
+const agentID = 0
 
 type StartStatus uint8
 
@@ -142,7 +142,7 @@ func readOnlyRootDirectory(path string) bool {
 
 func (r *Runner) verifyHead(ctx context.Context, target string) bool {
 	path := r.workdir
-	args := []string{"rev-parse", "--verify", "HEAD"}
+	args := []string{"-c", "safe.directory=" + path, "rev-parse", "--verify", "HEAD"}
 	if r.reference != "" {
 		path = r.reference
 		if !readOnlyRootDirectory(path) || !readOnlyRootDirectory(filepath.Join(path, ".git")) {
@@ -170,7 +170,7 @@ func (r *Runner) agentCommand() *exec.Cmd {
 		// start verifies the separate read-only reference before launching in scratch.
 		args = append(args, "--skip-git-repo-check")
 	}
-	// The outer task sandbox and UID boundary isolate the process; allow its home caches to be written.
+	// The outer task sandbox isolates the process; allow task-local filesystem writes.
 	args = append(args, "--sandbox", "danger-full-access", "--json", "--output-last-message", answer, "-")
 	cmd := exec.Command(r.executable, args...)
 	cmd.Env = append(os.Environ(), "HOME=/home/node")

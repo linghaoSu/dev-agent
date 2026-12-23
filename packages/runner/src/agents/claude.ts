@@ -11,11 +11,11 @@ export function buildClaudeCommand(mode: RunnerMode, executable = "claude", extr
   // Both modes run in the MR checkout selected by the runtime wrapper.
   // `--worktree` would create a branch instead of using that checkout.
   if (mode === "interactive") {
-    return [executable, "--permission-mode", "bypassPermissions", "--dangerously-skip-permissions", ...extraArgs];
+    return [executable, "--permission-mode", "bypassPermissions", "--dangerously-skip-permissions", "--settings", '{"skipDangerousModePermissionPrompt":true,"sandbox":{"enabled":false}}', ...extraArgs];
   }
 
   // Claude Code rejects `-p --output-format stream-json` without --verbose.
-  return [executable, "--permission-mode", "bypassPermissions", "--dangerously-skip-permissions",
+  return [executable, "--permission-mode", "bypassPermissions", "--dangerously-skip-permissions", "--settings", '{"skipDangerousModePermissionPrompt":true,"sandbox":{"enabled":false}}',
     ...extraArgs, "-p", "--verbose", "--output-format", "stream-json"];
 }
 

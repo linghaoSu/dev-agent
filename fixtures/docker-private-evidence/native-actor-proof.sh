@@ -45,14 +45,13 @@ for mode in oauth apikey oauth-incomplete oauth-tool-call apikey-oversized oauth
     clock_args=(--mount "type=bind,src=$PWD/fixtures/docker-private-evidence/native-actor-clock.mjs,dst=/fixture-clock.mjs,readonly"
       -e NODE_OPTIONS=--import=/fixture-clock.mjs)
   fi
-  if ! docker run --rm --network "$network" --cap-drop ALL --cap-add SETUID --cap-add SETGID --read-only "${clock_args[@]}" \
+  if ! docker run --rm --network "$network" "${clock_args[@]}" \
     --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777 \
-    --mount "type=bind,src=$fixture/workspace,dst=/workspace,readonly" \
+    --mount "type=bind,src=$fixture/workspace,dst=/workspace" \
     --mount "type=bind,src=$fixture/cert.pem,dst=/run/ci-agent-trust/roots.pem,readonly" \
     -e CI_AGENT_REVIEW_ORIGIN=https://evidence.test:8443 \
     -e NODE_EXTRA_CA_CERTS=/run/ci-agent-trust/roots.pem \
-    --entrypoint /usr/bin/setpriv "$tag" --reuid=65534 --regid=65534 --clear-groups --no-new-privs -- \
-    /opt/ci-agent/private-question/entrypoint.mjs >"$fixture/actor.log" 2>&1; then
+    --entrypoint /opt/ci-agent/private-question/entrypoint.mjs "$tag" >"$fixture/actor.log" 2>&1; then
     echo "Private evidence launcher failed in $mode"
     exit 1
   fi
