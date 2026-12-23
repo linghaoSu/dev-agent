@@ -476,6 +476,7 @@ const app = await createServerApp({
   queue,
   runner,
   nativeWorkers: substrateRuntime?.workers,
+  nativeCapacity: substrateRuntime?.capacity,
   planActors: substrateRuntime?.planActors,
   ...(config.runnerBackend === "docker" ? { dockerCredentialProbeOwner: createDockerCredentialProbeOwner(prisma) } : {}),
   ...(skillRegistry ? { skillRegistry } : {}),

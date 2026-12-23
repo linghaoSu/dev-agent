@@ -1,12 +1,26 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { ApiError, fetchWorkerPool, stopWorkerAssignment, type WorkerAssignment, type WorkerPool } from "../api.ts";
+import {
+  ApiError,
+  fetchSubstrateCapacity,
+  fetchWorkerPool,
+  saveSubstrateCapacity,
+  stopWorkerAssignment,
+  type SubstrateCapacity,
+  type WorkerAssignment,
+  type WorkerPool,
+} from "../api.ts";
 import { formatTimestamp } from "./shared.ts";
 import { InlineNotice } from "./ui/inline-notice.tsx";
 
+const GIB = 1024 ** 3;
+
 function resources(request: WorkerAssignment["request"]) {
-  return request ? `${request.cpuMillicores}m CPU · ${Math.floor(request.memoryBytes / 2 ** 20)} MiB` : "待确认";
+  if (!request) return "待确认";
+  const cpu = request.cpuMillicores === null ? "不限 CPU" : `${request.cpuMillicores}m CPU`;
+  const mem = request.memoryBytes === null ? "不限内存" : `${Math.floor(request.memoryBytes / 2 ** 20)} MiB`;
+  return `${cpu} · ${mem}`;
 }
 
 function Capacity({ used, total }: { used: number; total: number }) {
@@ -77,6 +91,141 @@ export function WorkerDetails({ snapshot, busy, onStop }: {
   </>;
 }
 
+function SubstrateCapacityEditor({ onUpdated }: { onUpdated: () => void }) {
+  const [state, setState] = useState<SubstrateCapacity | null | undefined>(undefined);
+  const [cpuUnlimited, setCpuUnlimited] = useState(false);
+  const [cpuCores, setCpuCores] = useState("4");
+  const [memUnlimited, setMemUnlimited] = useState(false);
+  const [memGib, setMemGib] = useState("8");
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState("");
+
+  const syncForm = (data: SubstrateCapacity) => {
+    setState(data);
+    setCpuUnlimited(data.effective.cpuMillicores === null);
+    setCpuCores(data.effective.cpuMillicores === null ? "4" : String(Number((data.effective.cpuMillicores / 1000).toFixed(2))));
+    setMemUnlimited(data.effective.memoryBytes === null);
+    setMemGib(data.effective.memoryBytes === null ? "8" : String(Number((data.effective.memoryBytes / GIB).toFixed(2))));
+  };
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetchSubstrateCapacity(controller.signal)
+      .then(data => {
+        if (controller.signal.aborted) return;
+        if (!data) setState(null);
+        else syncForm(data);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setState(null);
+      });
+    return () => controller.abort();
+  }, []);
+
+  if (!state) return null;
+
+  async function handleSave() {
+    const parsedCpu = cpuUnlimited ? null : Math.round(Number(cpuCores) * 1000);
+    const parsedMem = memUnlimited ? null : Math.round(Number(memGib) * GIB);
+    if (parsedCpu !== null && (!Number.isSafeInteger(parsedCpu) || parsedCpu <= 0)) {
+      setMessage("CPU 核数必须为正数。");
+      return;
+    }
+    if (parsedMem !== null && (!Number.isSafeInteger(parsedMem) || parsedMem < 256 * 1024 * 1024)) {
+      setMessage("内存配额不能小于 0.25 GiB。");
+      return;
+    }
+    setSaving(true);
+    setMessage("");
+    try {
+      const updated = await saveSubstrateCapacity({ cpuMillicores: parsedCpu, memoryBytes: parsedMem });
+      syncForm(updated);
+      setMessage("已保存，新启动的 Substrate 任务立即生效。");
+      onUpdated();
+    } catch (error) {
+      setMessage(error instanceof ApiError ? error.message : "保存单 Actor 配额失败。");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleReset() {
+    setSaving(true);
+    setMessage("");
+    try {
+      const updated = await saveSubstrateCapacity({ reset: true });
+      syncForm(updated);
+      setMessage("已恢复部署默认配额。");
+      onUpdated();
+    } catch (error) {
+      setMessage(error instanceof ApiError ? error.message : "恢复默认配额失败。");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return <div className="runtime-surface" data-testid="substrate-capacity-editor" style={{ marginTop: 12 }}>
+    <div className="runtime-line">
+      <strong>单 Actor 资源配额</strong>
+      <span>当前生效：{resources(state.effective)}（默认：{resources(state.defaults)}）</span>
+    </div>
+    <div className="runtime-line" style={{ gap: 16, flexWrap: "wrap", marginTop: 8 }}>
+      <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+        <input
+          type="checkbox"
+          checked={cpuUnlimited}
+          disabled={saving}
+          onChange={event => setCpuUnlimited(event.target.checked)}
+        />
+        <span>CPU 不限制</span>
+      </label>
+      {!cpuUnlimited && <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+        <span>CPU (核)</span>
+        <input
+          type="number"
+          min="0.5"
+          max="64"
+          step="0.5"
+          value={cpuCores}
+          disabled={saving}
+          onChange={event => setCpuCores(event.target.value)}
+          style={{ width: 80 }}
+        />
+      </label>}
+      <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+        <input
+          type="checkbox"
+          checked={memUnlimited}
+          disabled={saving}
+          onChange={event => setMemUnlimited(event.target.checked)}
+        />
+        <span>内存不限制</span>
+      </label>
+      {!memUnlimited && <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+        <span>内存 (GiB)</span>
+        <input
+          type="number"
+          min="0.5"
+          max="256"
+          step="1"
+          value={memGib}
+          disabled={saving}
+          onChange={event => setMemGib(event.target.value)}
+          style={{ width: 80 }}
+        />
+      </label>}
+      <div style={{ display: "inline-flex", gap: 8 }}>
+        <button className="btn btn-primary" type="button" disabled={saving} onClick={handleSave}>保存配额</button>
+        {state.override && <button className="btn" type="button" disabled={saving} onClick={handleReset}>恢复默认</button>}
+      </div>
+    </div>
+    <div className="runtime-note" style={{ marginTop: 6 }}>
+      保存后对新启动的 Substrate 任务立即生效，不影响正在运行的任务。
+    </div>
+    {message && <div className="runtime-note" role="status" style={{ marginTop: 4 }}>{message}</div>}
+  </div>;
+}
+
 export function WorkerAssignments() {
   const [snapshot, setSnapshot] = useState<WorkerPool | null>();
   const [failure, setFailure] = useState("");
@@ -138,5 +287,6 @@ export function WorkerAssignments() {
       {notice && <p className="runtime-note" role="status">{notice}</p>}
       {snapshot && <WorkerDetails snapshot={snapshot} busy={busy} onStop={stop} />}
     </div>
+    <SubstrateCapacityEditor onUpdated={reload} />
   </section>;
 }

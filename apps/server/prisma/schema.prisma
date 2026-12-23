@@ -1349,6 +1349,8 @@ model SystemSetting {
   reviewVisualVerification Boolean @default(false)
   /// docs/design/review-view-design.md §20.2: immediate | on_open.
   reviewViewTiming      String   @default("on_open")
+  /// Online Substrate single-actor resource override ({ cpuMillicores?: number | null, memoryBytes?: number | null }).
+  substrateActorResources Json?
   updatedByUserId       Int?
   createdAt             DateTime @default(now())
   updatedAt             DateTime @updatedAt

@@ -104,6 +104,7 @@ export interface ServerAppDependencies {
   queue: TaskQueueAdapter;
   runner: AgentRunner;
   nativeWorkers?: import("./runtime/substrate/worker-pool.ts").NativeWorkers;
+  nativeCapacity?: import("./http/substrate-workers.ts").SubstrateCapacityControl;
   /** Trusted read-only publisher port. Omit until the backend supplies task-bound frames. */
   playwrightPreviewFrames?: PlaywrightPreviewFrameSource;
   nativePreviewFrames?(task: Task): PlaywrightPreviewFrameSource | undefined;
@@ -260,6 +261,7 @@ export async function createServerApp({
   runner,
   dockerCredentialProbeOwner,
   nativeWorkers,
+  nativeCapacity,
   playwrightPreviewFrames: suppliedPlaywrightPreviewFrames,
   nativePreviewFrames,
   hoverDiffPostgres,
@@ -480,6 +482,7 @@ export async function createServerApp({
     store, gitlabUrl: config.gitlabUrl,
     cancel: (id, owner) => cancelTaskIfActive(id, store, "Stopped by Substrate administrator",
       queue, statusReporter, undefined, config, REVOKE_PROXY_TASK_TOKENS, owner),
+    ...(nativeCapacity ? { capacity: nativeCapacity } : {}),
   });
 
   const { interactiveLogin, verifyCredentialById, runNativeProbe } = createCredentialVerification({

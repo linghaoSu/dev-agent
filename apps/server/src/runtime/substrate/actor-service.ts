@@ -31,6 +31,16 @@ const RUNNING = 2;
 const SUSPENDING = 3;
 const SUSPENDED = 4;
 
+function actorStateLabel(state: number): string {
+  switch (state) {
+    case RESUMING: return "RESUMING";
+    case RUNNING: return "RUNNING";
+    case SUSPENDING: return "SUSPENDING";
+    case SUSPENDED: return "SUSPENDED";
+    default: return `STATE_${state}`;
+  }
+}
+
 type ActorStartResult = ActorRun & { capacityWait?: true };
 
 function sameRef(left: SubstrateRef, right: SubstrateRef): boolean {
@@ -357,5 +367,26 @@ export class SubstrateActorService {
     const current = await this.store.get(runId);
     if (!current) throw new Error("Substrate Actor run disappeared while reconciling");
     return current;
+  }
+
+  /**
+   * Probes the Substrate control plane to verify that an Actor recorded as
+   * running is still alive. Returns `{ alive: false, reason }` if the Actor was
+   * deleted, evicted, OOM-killed, or transitioned out of RUNNING/RESUMING.
+   */
+  async checkRunning(
+    run: ActorRun,
+    signal?: AbortSignal,
+  ): Promise<{ alive: true } | { alive: false; reason: string }> {
+    const actor = await this.control.getActor(run.actor, signal);
+    if (!actor) return { alive: false, reason: "Actor 已不存在或被回收" };
+    if (actor.metadata.deleteTime) return { alive: false, reason: "Actor 已被删除" };
+    if (run.progress.actorUid && actor.metadata.uid !== run.progress.actorUid) {
+      return { alive: false, reason: "Actor UID 已变化" };
+    }
+    if (actor.status.state !== RUNNING && actor.status.state !== RESUMING) {
+      return { alive: false, reason: `Actor 状态变为 ${actorStateLabel(actor.status.state)}` };
+    }
+    return { alive: true };
   }
 }

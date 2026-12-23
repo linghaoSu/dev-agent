@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
 import { SubstrateControlError, type SubstrateControlClient, type SubstrateActorTemplateSpec } from "@ci-agent/runner/src/substrate/control.ts";
-import { actorTemplateComparisonKey } from "./review-template.ts";
+import { actorTemplateComparisonKey, buildActorResourceRequirements, type SubstrateActorResources } from "./review-template.ts";
 
 interface SessionTemplateInput {
   atespace: string;
   workerSelector: Record<string, string>;
-  resources: { cpuMillicores: number; memoryBytes: number };
+  resources: SubstrateActorResources;
   sessionOrigin: string;
   images: { session: string; checkout: string };
 }
@@ -25,13 +25,13 @@ export function sessionActorTemplate(input: SessionTemplateInput): { template: S
   const origin = URL.parse(sessionOrigin);
   if (!origin || origin.protocol !== "https:" || origin.origin !== sessionOrigin ||
     !pinned.test(images.session) || !pinned.test(images.checkout) ||
-    images.session.split("@")[1] === images.checkout.split("@")[1] || Object.keys(workerSelector).length === 0 ||
-    [resources.cpuMillicores, resources.memoryBytes].some(value => !Number.isSafeInteger(value) || value <= 0)) {
+    images.session.split("@")[1] === images.checkout.split("@")[1] || Object.keys(workerSelector).length === 0) {
     throw new Error("Invalid Substrate Session template configuration");
   }
+  const resourceRequirements = buildActorResourceRequirements(resources);
   const template: SubstrateActorTemplateSpec = {
     metadata: { atespace, name: "" }, workerSelector: { matchLabels: Object.fromEntries(Object.entries(workerSelector).sort()) },
-    resources: { limits: { cpuMillicores: String(resources.cpuMillicores), memoryBytes: String(resources.memoryBytes) } },
+    ...(resourceRequirements ? { resources: resourceRequirements } : {}),
     snapshotConfig: { preferredFidelity: 1, goldenSnapshotConfig: { mode: 2 } },
     volumes: [
       ...["workspace", "checkout", "home", "control"].map(name => ({ name, durableDir: {} })),

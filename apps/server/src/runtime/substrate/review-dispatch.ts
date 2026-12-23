@@ -43,7 +43,7 @@ interface ReviewDispatchDependencies {
   allowProjectChangeNotice?: boolean;
   gitlabOrigin: string;
   gitlab: Pick<GitLabClient, "getMergeRequest" | "getProject"> & Partial<Pick<GitLabClient, "getIssue" | "getBranchHeadSha">>;
-  actors: Pick<SubstrateActorService, "start"> & Partial<Pick<SubstrateActorService, "cleanup" | "resumeExistingReview">>;
+  actors: Pick<SubstrateActorService, "start"> & Partial<Pick<SubstrateActorService, "cleanup" | "resumeExistingReview" | "checkRunning">>;
   runs: Pick<ActorRunStore, "get">;
   receipts: Pick<SubstrateReviewReceipts, "stageInput" | "stagedInput" | "result">
     & Partial<Pick<SubstrateReviewReceipts, "gitCandidate" | "waitDiagnostics">>;
@@ -450,6 +450,8 @@ export class SubstrateReviewDispatcher {
     } else await (explanation ? this.verifyProject(task, signal) : issuePlan ? this.verifyIssueTarget(task, signal, staged) : rebase ? this.verifyRebase(task, signal, staged) : this.verifyMergeRequest(task, signal, staged));
     let plan: (ActorRunPlan & Pick<ReviewLaunchPlan, "continuation" | "assertTestEgress">) | undefined;
     let managerWaitSince: number | undefined;
+    let lastLivenessCheckAt = 0;
+    const ACTOR_LIVENESS_CHECK_INTERVAL_MS = 15_000;
     for (;;) {
       signal.throwIfAborted();
       await assertClaim();
@@ -523,6 +525,25 @@ export class SubstrateReviewDispatcher {
           await progress("重试启动沙箱");
         }
       } else {
+        if (actors.checkRunning && Date.now() - lastLivenessCheckAt >= ACTOR_LIVENESS_CHECK_INTERVAL_MS) {
+          lastLivenessCheckAt = Date.now();
+          const liveness = await actors.checkRunning(prior, signal).catch(() => undefined);
+          if (liveness && !liveness.alive) {
+            if (writesCandidate) {
+              const saved = await receipts.gitCandidate!(task.id, runOwner, runId);
+              if (saved) {
+                await onWorkerWait?.(false);
+                return { status: "git-candidate", targetSha: saved.targetSha, candidate: saved };
+              }
+            }
+            const lateResult = await receipts.result(task.id, runId);
+            if (lateResult) {
+              await onWorkerWait?.(false);
+              return lateResult;
+            }
+            throw new Error(`Substrate 沙箱 Actor 已异常退出或被回收（${liveness.reason}，可能触发 OOM 或节点驱逐），未收到任务结果`);
+          }
+        }
         const diag = await receipts.waitDiagnostics?.(task.id, runId).catch(() => undefined);
         if (diag?.managerReady === false) {
           managerWaitSince ??= Date.now();
