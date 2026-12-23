@@ -4,7 +4,7 @@ FROM ${DOCKERHUB_MIRROR}library/node:26-alpine AS plannotator-builder
 
 ARG ALPINE_REPOSITORY_HOST=dl-cdn.alpinelinux.org
 ARG NPM_REGISTRY=https://registry.npmjs.org
-ARG PLANNOTATOR_VERSION=0.29.51
+ARG PLANNOTATOR_VERSION=0.29.52
 # Pin the musl source-build runtime together with PLANNOTATOR_VERSION.
 ARG BUN_VERSION=1.5.0
 ARG TARGETARCH
@@ -45,8 +45,8 @@ RUN set -eux; \
   plannotator_source_tmp="$(mktemp -d)"; \
   curl --fail --show-error --silent --location --http1.1 \
     --retry 5 --retry-all-errors --retry-max-time 900 --connect-timeout 15 --max-time 600 \
-    --output "$plannotator_source_tmp/source.tar.gz" "https://codeload.github.com/backnotprop/plannotator/tar.gz/148120819c641cff3468b248cc57d082e78d33e4"; \
-  printf '%s  %s\n' eddff67bf4be371c86ecedc4b1cc707fbc53a44500321b7ce2b779d2291fb3e7 "$plannotator_source_tmp/source.tar.gz" | sha256sum -c -; \
+    --output "$plannotator_source_tmp/source.tar.gz" "https://codeload.github.com/backnotprop/plannotator/tar.gz/869433cf17de57d738f75e5a30b4427f5616bbf8"; \
+  printf '%s  %s\n' 8be03f9a46b21c95f18999d4b7635955fe11de264801efdef7b6bc9a599015c0 "$plannotator_source_tmp/source.tar.gz" | sha256sum -c -; \
   mkdir -p "$PLANNOTATOR_HOME"; \
   tar -xzf "$plannotator_source_tmp/source.tar.gz" --strip-components=1 -C "$PLANNOTATOR_HOME"; \
   cd "$PLANNOTATOR_HOME"; \
@@ -109,7 +109,7 @@ ENTRYPOINT ["node", "/opt/ci-agent/plannotator.mjs"]
 
 FROM ${SERVER_BASE_IMAGE}
 
-ARG PLANNOTATOR_VERSION=0.29.51
+ARG PLANNOTATOR_VERSION=0.29.52
 ENV PLANNOTATOR_HOME=/opt/plannotator
 
 COPY --from=plannotator-builder /usr/local/bin/bun /usr/local/bin/bun
