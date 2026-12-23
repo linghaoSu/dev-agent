@@ -115,10 +115,10 @@ export function packCheckoutProject(atespace: string, review: SubstrateReviewOpt
 export function reviewActorPlan(control: Control, atespace: string, review: SubstrateReviewOptions,
   gitlabBaseUrl: string, park?: (scope: string, head: string, signal: AbortSignal) => Promise<void>,
   readContinuation?: () => Promise<InFlightCodexApproval | undefined>, consumer?: ReviewStoreConsumer,
-  readTestOrigins?: ReviewTestEgress) {
+  readTestOrigins?: ReviewTestEgress, globalEgressAllowedHosts?: readonly string[]) {
   const { images, playwright } = review;
   const plain = { ...review, playwright: undefined };
-  const { gitlabOrigin, reviewOrigin, rules } = reviewEgressSettings(plain, gitlabBaseUrl);
+  const { gitlabOrigin, reviewOrigin, rules } = reviewEgressSettings(plain, gitlabBaseUrl, undefined, globalEgressAllowedHosts);
   const plainTemplate = { atespace, ...plain, reviewOrigin };
   const baseTemplate = buildReviewActorTemplate(plainTemplate);
   if (review.rebaseManagerImage && (!review.skillCheckoutImage || review.model.provider !== "codex-native-oauth")) {
@@ -128,7 +128,7 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
     throw new Error("Substrate Playwright requires a separately pinned Codex image with the browser client");
   }
   const browser = playwright && { atespace, ...review, reviewOrigin, images: { ...images, codex: playwright.codexImage } };
-  const browserRules = browser && reviewEgressSettings(review, gitlabBaseUrl).rules;
+  const browserRules = browser && reviewEgressSettings(review, gitlabBaseUrl, undefined, globalEgressAllowedHosts).rules;
   if (browser) buildReviewActorTemplate(browser);
   const approvedIssue = review.approvedIssueImplementation;
   const issueBrowser = approvedIssue?.playwright && {
@@ -291,7 +291,7 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
         const reviewScope = createHash("sha256").update(JSON.stringify([...scope, templateVersion, rules])).digest("hex");
         if (!prior && task.headSha) await park?.(reviewScope, task.headSha, signal);
         return { atespace, actorTemplate: template.metadata, templateVersion, reviewScope,
-          rules: reviewEgressSettings(plain, gitlabBaseUrl, task.id).rules, ...(continuation && { continuation }) };
+          rules: reviewEgressSettings(plain, gitlabBaseUrl, task.id, globalEgressAllowedHosts).rules, ...(continuation && { continuation }) };
       }
       return { atespace, actorTemplate: template.metadata, templateVersion, ...(refreshAfterStore && { refreshAfterStore }), ...policy };
     },
@@ -311,6 +311,7 @@ export async function loadSubstrateRuntime(input: {
   store?: TaskStore;
   gitlab: Pick<GitLabClient, "getProject" | "getMergeRequest" | "getBranchHeadSha"> & Partial<Pick<GitLabClient, "getIssue">>;
   glabProxyKey?: Buffer;
+  globalEgressAllowedHosts?: readonly string[];
   onCleanupError(runId: string): void;
 }) {
   const { cleanup: { atespace, ...connection }, review, additionalReviews = [], session, dependencyScan, viewDiff, viewHover } = await readSubstrateDeploymentConfig(input.configFile);
@@ -383,7 +384,7 @@ export async function loadSubstrateRuntime(input: {
           review === primary && review.playwright?.preparedVueStore && viewHover && viewPrewarmReceipts && input.hoverProtocol && input.store
             ? { receipts: viewPrewarmReceipts, cache: cacheStore, retry: input.retryReviewStore,
               recipe: (task, origins) => reviewStoreFor(task, review, viewHover, atespace, input.gitlabBaseUrl, origins) } : undefined,
-          readTestOrigins),
+          readTestOrigins, input.globalEgressAllowedHosts),
       }, additional);
     };
     const dispatcher = review && makeDispatcher(review, additionalReviews.map(row => makeDispatcher(row)));
@@ -406,12 +407,15 @@ export async function loadSubstrateRuntime(input: {
     });
     const privateExecute = review?.privateQuestion
       ? (await import("./private-question-runtime.ts")).createPrivateQuestionExecutor({
-        atespace, review, control, runs, actors, onCleanupError: input.onCleanupError,
+        atespace, review, control, runs, actors,
+        ...(input.globalEgressAllowedHosts?.length ? { globalEgressAllowedHosts: input.globalEgressAllowedHosts } : {}),
+        onCleanupError: input.onCleanupError,
       }) : undefined;
     const interactive = session && review && input.issuer && input.store ? await createNativeSessionComposition({
       db: input.db, store: input.store, issuer: input.issuer, gitlabOrigin: input.gitlabBaseUrl, atespace,
       review, settings: session, control, runs, actors,
       ...(input.glabProxyKey ? { glabProxyKey: input.glabProxyKey } : {}),
+      ...(input.globalEgressAllowedHosts?.length ? { globalEgressAllowedHosts: input.globalEgressAllowedHosts } : {}),
     }) : undefined;
     const planActors = interactive && review?.plannotator
       ? (await import("./plannotator-runtime.ts")).createPlanActors({

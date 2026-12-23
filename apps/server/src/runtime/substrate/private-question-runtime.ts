@@ -3,7 +3,7 @@ import type { SubstrateControlClient } from "@ci-agent/runner/src/substrate/cont
 import type { ActorRun, ActorRunStore } from "./actor-run-store.ts";
 import type { SubstrateActorService } from "./actor-service.ts";
 import { buildPrivateQuestionActorPlan } from "./private-question-template.ts";
-import type { SubstrateReviewOptions } from "./review-config.ts";
+import { parseGlobalEgressAllowedRules, type SubstrateReviewOptions } from "./review-config.ts";
 import { ensureActorTemplate, type ActorTemplateControl } from "./review-template.ts";
 
 interface Dependencies {
@@ -12,6 +12,7 @@ interface Dependencies {
   control: ActorTemplateControl & Pick<SubstrateControlClient, "getActor">;
   runs: Pick<ActorRunStore, "get">;
   actors: Pick<SubstrateActorService, "start" | "cleanup">;
+  globalEgressAllowedHosts?: readonly string[];
   onCleanupError(runId: string): void;
 }
 
@@ -30,7 +31,8 @@ const RUNNING = 2;
 export function createPrivateQuestionExecutor(deps: Dependencies) {
   const { review, atespace, control, runs, actors } = deps;
   if (!review.privateQuestion) return;
-  const { template, templateVersion, rules } = buildPrivateQuestionActorPlan(atespace, review, review.privateQuestion.codexImage);
+  const { template, templateVersion, rules: baseRules } = buildPrivateQuestionActorPlan(atespace, review, review.privateQuestion.codexImage);
+  const rules = [...baseRules, ...parseGlobalEgressAllowedRules(deps.globalEgressAllowedHosts, baseRules)];
   return async ({ taskId, runId, targetSha, signal, assertLive, settle }: Execution): Promise<void> => {
     signal.throwIfAborted();
     await assertLive();

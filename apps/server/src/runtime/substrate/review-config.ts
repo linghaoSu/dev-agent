@@ -242,7 +242,71 @@ export const defaultNpmRegistryEgressRule: SubstrateEgressRule = {
   },
 };
 
-export function reviewEgressSettings(settings: SubstrateReviewOptions, gitlabBaseUrl: string, epoch?: string) {
+const EGRESS_HOST_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
+
+function existingEgressTargets(rules: readonly SubstrateEgressRule[]): Set<string> {
+  const covered = new Set<string>();
+  for (const rule of rules) {
+    const hosts = rule.https ?? rule.http ?? rule.tlsPassthrough;
+    if (!hosts) continue;
+    const ports = hosts.ports.numbers;
+    for (const host of hosts.hostnames) {
+      const normalizedHost = host.toLowerCase();
+      if (hosts.ports.all) {
+        covered.add(`${normalizedHost}:*`);
+      } else {
+        for (const port of ports) covered.add(`${normalizedHost}:${port}`);
+      }
+    }
+  }
+  return covered;
+}
+
+/**
+ * Parses deployment-level global egress allowlist entries (configured via
+ * `SUBSTRATE_EGRESS_ALLOWED_HOSTS`) into Substrate egress rules. Entries that
+ * are already covered by an existing rule (e.g. authenticated intake or GitLab
+ * credential rules) are skipped so they never conflict with specialized rules.
+ */
+export function parseGlobalEgressAllowedRules(
+  entries: readonly string[] | undefined,
+  existingRules: readonly SubstrateEgressRule[] = [],
+): SubstrateEgressRule[] {
+  if (!entries?.length) return [];
+  const covered = existingEgressTargets(existingRules);
+  const rules: SubstrateEgressRule[] = [];
+  for (const raw of entries) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const candidate = /^[a-z]+:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    const parsed = URL.parse(candidate);
+    if (!parsed || (parsed.protocol !== "https:" && parsed.protocol !== "http:") ||
+      parsed.username || parsed.password || parsed.pathname !== "/" || parsed.search || parsed.hash) {
+      throw new Error(`Invalid global Substrate egress host: ${trimmed}`);
+    }
+    const hostname = parsed.hostname.toLowerCase();
+    if (!EGRESS_HOST_PATTERN.test(hostname)) {
+      throw new Error(`Invalid global Substrate egress host: ${trimmed}`);
+    }
+    const port = Number(parsed.port || (parsed.protocol === "http:" ? "80" : "443"));
+    if (!Number.isSafeInteger(port) || port < 1 || port > 65535) {
+      throw new Error(`Invalid global Substrate egress port: ${trimmed}`);
+    }
+    const key = `${hostname}:${port}`;
+    if (covered.has(key) || covered.has(`${hostname}:*`)) continue;
+    covered.add(key);
+    const hosts = { hostnames: [hostname], ports: { numbers: [port] } };
+    rules.push(parsed.protocol === "http:" ? { http: hosts } : { tlsPassthrough: hosts });
+  }
+  return rules;
+}
+
+export function reviewEgressSettings(
+  settings: SubstrateReviewOptions,
+  gitlabBaseUrl: string,
+  epoch?: string,
+  globalEgressAllowedHosts?: readonly string[],
+) {
   const intake = httpsOrigin(settings.reviewOrigin);
   const gitlab = httpsOrigin(gitlabBaseUrl);
   const model = settings.model.provider === "openai-api-key-fixture" ? httpsOrigin("https://api.openai.com") : undefined;
@@ -267,6 +331,7 @@ export function reviewEgressSettings(settings: SubstrateReviewOptions, gitlabBas
       (settings.playwright && settings.playwright.previewOrigin !== "http://127.0.0.1:4173")) {
       throw new Error("Pack checkout only permits review intake egress");
     }
+    rules.push(...parseGlobalEgressAllowedRules(globalEgressAllowedHosts, rules));
     return { reviewOrigin: intake.origin, gitlabOrigin: gitlab.origin, rules };
   }
   rules.push(authorizationRule(gitlab, credential(settings.gitlabCredentialUri ?? ""), "Basic "));
@@ -282,5 +347,6 @@ export function reviewEgressSettings(settings: SubstrateReviewOptions, gitlabBas
       rules.push({ tlsPassthrough: { hostnames: [url.hostname], ports: { numbers: [Number(url.port || "443")] } } });
     }
   }
+  rules.push(...parseGlobalEgressAllowedRules(globalEgressAllowedHosts, rules));
   return { reviewOrigin: intake.origin, gitlabOrigin: gitlab.origin, rules };
 }

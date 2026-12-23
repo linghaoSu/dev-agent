@@ -5,7 +5,7 @@ import type { TaskStore } from "../../store.ts";
 import { glabClientConfigForOrigin, issueGlabProxyGrant } from "../../glab-proxy-grant.ts";
 import type { ActorRunStore } from "./actor-run-store.ts";
 import type { SubstrateActorService } from "./actor-service.ts";
-import { readSubstrateSessionRouter, reviewEgressSettings, type SubstrateReviewOptions, type SubstrateSessionOptions } from "./review-config.ts";
+import { parseGlobalEgressAllowedRules, readSubstrateSessionRouter, reviewEgressSettings, type SubstrateReviewOptions, type SubstrateSessionOptions } from "./review-config.ts";
 import { registerSubstrateSessionBoot, SUBSTRATE_SESSION_AUDIENCE } from "./session-boot-intake.ts";
 import { SubstrateSessionBootStore } from "./session-boot-store.ts";
 import { registerSubstrateSessionCheckout, SubstrateSessionCheckoutStore } from "./session-checkout.ts";
@@ -27,6 +27,7 @@ interface CompositionInput {
   runs: ActorRunStore;
   actors: SubstrateActorService;
   glabProxyKey?: Buffer;
+  globalEgressAllowedHosts?: readonly string[];
 }
 
 export async function createNativeSessionComposition(config: CompositionInput) {
@@ -44,6 +45,7 @@ export async function createNativeSessionComposition(config: CompositionInput) {
     }] } } }];
   });
   if (rules.length !== 2) throw new Error("Invalid native Session Actor egress configuration");
+  rules.push(...parseGlobalEgressAllowedRules(config.globalEgressAllowedHosts, rules));
   const router = await readSubstrateSessionRouter(settings);
   const boot = new SubstrateSessionBootStore(db);
   const idle = new SubstrateSessionIdleStore(db);

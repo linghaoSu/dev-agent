@@ -178,6 +178,7 @@ const substrateRuntime = substrateActorCleanupConfigFile
     configFile: substrateActorCleanupConfigFile, db: prisma, store, gitlab: gitlabClient, gitlabBaseUrl: config.gitlabUrl,
     issuer: config.substrateActorJwtIssuer,
     glabProxyKey,
+    ...(config.substrateEgressAllowedHosts?.length ? { globalEgressAllowedHosts: config.substrateEgressAllowedHosts } : {}),
     projectEnvironmentRevision: projectEnvironment.revision,
     hoverProtocol: moduleNativeHoverProtocol,
     retryReviewStore: (task, refs, predecessor, signal): Promise<void> =>

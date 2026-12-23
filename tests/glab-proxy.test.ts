@@ -21,6 +21,7 @@ import {
   isReadOnlyGraphQLBody,
   registerGlabProxyRoutes,
 } from "../apps/server/src/http/glab-proxy.ts";
+import { parseGlobalEgressAllowedRules } from "../apps/server/src/runtime/substrate/review-config.ts";
 import { buildGitLabAuthPreflightRunnerCommand } from "../packages/runner/src/launch-command.ts";
 
 const key = randomBytes(32);
@@ -231,5 +232,26 @@ describe("launch-command glab preflight", () => {
     expect(script).toContain("CI_AGENT_GLAB_TOKEN");
     expect(script).toContain("CI_AGENT_GLAB_PROXY=1");
     expect(script).toContain("unset CI_AGENT_GLAB_TOKEN");
+  });
+});
+
+describe("global Substrate egress allowlist", () => {
+  it("parses host, host:port, and origin entries while skipping already-covered targets", () => {
+    const existing = [
+      { https: { hostnames: ["gitlab.example.com"], ports: { numbers: [443] } } },
+    ];
+    const rules = parseGlobalEgressAllowedRules([
+      "gitlab.example.com",
+      "https://extra.example.com",
+      "internal.example.com:8443",
+      "http://plain.example.com:8080",
+    ], existing);
+    expect(rules).toEqual([
+      { tlsPassthrough: { hostnames: ["extra.example.com"], ports: { numbers: [443] } } },
+      { tlsPassthrough: { hostnames: ["internal.example.com"], ports: { numbers: [8443] } } },
+      { http: { hostnames: ["plain.example.com"], ports: { numbers: [8080] } } },
+    ]);
+    expect(() => parseGlobalEgressAllowedRules(["https://bad.example.com/path"])).toThrow();
+    expect(() => parseGlobalEgressAllowedRules(["not a host"])).toThrow();
   });
 });

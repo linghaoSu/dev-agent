@@ -42,6 +42,8 @@ export const kernelRuntimeSettings: SettingDefinition[] = [
     effect: "启用直连 Substrate 的终态 Actor 回收。文件包含作用域和 TLS 连接配置。", k8s: "podSpec" }),
   d({ key: "runner.substrate.actorJwtIssuer", owner: "kernel.runner", env: "SUBSTRATE_ACTOR_JWT_ISSUER", default: UNSET,
     effect: "启用 Substrate 评审输入和结果入口，验证已配置 HTTPS 签发方的 Actor JWT。" }),
+  d({ key: "runner.substrate.egressAllowedHosts", owner: "kernel.runner", env: "SUBSTRATE_EGRESS_ALLOWED_HOSTS", default: value([]),
+    effect: "所有 Substrate 容器额外允许出站访问的主机白名单（JSON 数组或逗号分隔，支持 host、host:port、https://host[:port] 或 http://host[:port]）；已由专用规则覆盖的主机不重复添加。" }),
 
   // Task, workspace and git
   d({ key: "storage.taskStore", owner: "kernel.storage", env: "TASK_STORE", default: UNSET, effect: "已废弃：服务总是用数据库。只接受未设置或 prisma，其他值（如 memory）拒绝启动。", cleanup: "delete" }),
