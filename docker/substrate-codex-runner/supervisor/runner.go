@@ -32,6 +32,7 @@ const (
 
 type StartRequest struct {
 	TaskEnvironment *TaskEnvironment `json:"taskEnvironment,omitempty"`
+	Glab            *GlabConfig      `json:"glab,omitempty"`
 	Prompt          string           `json:"prompt"`
 	TargetSHA       string           `json:"targetSha"`
 	Implementation  bool             `json:"implementation,omitempty"`
@@ -210,6 +211,22 @@ func (r *Runner) start(id string, input StartRequest) StartStatus {
 		return InvalidHead
 	}
 	cmd := r.agentCommand()
+	if input.Glab != nil {
+		if !validGlabConfig(input.Glab) {
+			return Conflict
+		}
+		glabDir, err := writeGlabConfig("/home/node", input.Glab)
+		if err != nil {
+			return StartFailed
+		}
+		cmd.Env = append(cmd.Env,
+			"GLAB_CONFIG_DIR="+glabDir,
+			"CI_AGENT_GLAB_PROXY=1",
+			"GLAB_NO_PROMPT=true",
+			"GITLAB_HOST="+input.Glab.Host,
+			"GL_HOST="+input.Glab.Host,
+		)
+	}
 	if input.Commits && input.GitIdentity != nil {
 		cmd.Env = append(cmd.Env,
 			"GIT_AUTHOR_NAME="+input.GitIdentity.Name,

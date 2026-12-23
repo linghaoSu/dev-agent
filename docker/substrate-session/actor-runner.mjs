@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { once } from "node:events";
 import { constants } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { lstat, open, rename, rm } from "node:fs/promises";
+import { lstat, mkdir, open, rename, rm, writeFile } from "node:fs/promises";
 import { createSessionServer, turnSelectionEnabled } from "./session-ingress.mjs";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
@@ -15,6 +15,8 @@ const rootPath = "/run/ci-agent-session-control/owned-root.json";
 const fingerprint = /^[a-f0-9]{40}$/;
 const modelPattern = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const effortPattern = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$/;
+const glabHostPattern = /^[a-zA-Z0-9][a-zA-Z0-9.:-]{0,254}$/;
+const glabTokenPattern = /^[A-Za-z0-9_.:-]{16,4096}$/;
 const capabilityPattern = /^[a-zA-Z0-9_-]{43}$/;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const counter = value => Number.isSafeInteger(value) && value >= 0;
@@ -102,6 +104,39 @@ async function waitForCheckout(sessionId, targetSha) {
   }
 }
 
+async function provisionGlabConfig(rawGlab) {
+  if (!rawGlab || typeof rawGlab !== "object") return {};
+  const { host, apiHost, apiProtocol, token } = rawGlab;
+  if (typeof host !== "string" || !glabHostPattern.test(host) ||
+    typeof apiHost !== "string" || !glabHostPattern.test(apiHost) ||
+    (apiProtocol !== "http" && apiProtocol !== "https") ||
+    typeof token !== "string" || !glabTokenPattern.test(token)) {
+    throw new Error("Invalid Session glab configuration");
+  }
+  const configDir = `${home}/.config/glab-cli`;
+  await mkdir(configDir, { recursive: true, mode: 0o700 });
+  const content = [
+    "git_protocol: https",
+    "check_update: false",
+    "display_hyperlinks: false",
+    "hosts:",
+    `  ${host}:`,
+    `    token: ${token}`,
+    `    api_host: ${apiHost}`,
+    `    api_protocol: ${apiProtocol}`,
+    "    git_protocol: https",
+    "",
+  ].join("\n");
+  await writeFile(`${configDir}/config.yml`, content, { mode: 0o600 });
+  return {
+    GLAB_CONFIG_DIR: configDir,
+    CI_AGENT_GLAB_PROXY: "1",
+    GLAB_NO_PROMPT: "true",
+    GITLAB_HOST: host,
+    GL_HOST: host,
+  };
+}
+
 let startupPhase = "binding";
 
 async function run() {
@@ -121,6 +156,7 @@ async function run() {
   if (stdout.trim() !== headSha) throw new Error("Wrong Session workspace revision");
   let ownedRoot = await loadOwnedRoot(actorUid, sessionId, headSha);
   if (resume !== undefined && resume !== ownedRoot) throw new Error("Session thread was not observed in this Actor");
+  const glabEnv = await provisionGlabConfig(raw.glab);
   startupPhase = "terminal";
   const pty = openPty({ home, selection, resume: ownedRoot, startingRevision: inputRevision,
     async persistRootThread(rootThreadId) {
@@ -130,6 +166,8 @@ async function run() {
     }, modelEnv: {
     CI_AGENT_SUBSTRATE_MODEL_ORIGIN: origin, CI_AGENT_SUBSTRATE_MODEL: model, CI_AGENT_SUBSTRATE_MODEL_EFFORT: effort ?? "",
     CODEX_CA_CERTIFICATE: "/run/ci-agent-trust/roots.pem", CODEX_API_KEY: "substrate-egress-placeholder",
+    SSL_CERT_FILE: "/run/ci-agent-trust/roots.pem",
+    ...glabEnv,
   } });
   const server = createSessionServer({ actorUid, sessionId, generation, capability, pty, selection, currentRoot: () => ownedRoot });
   startupPhase = "listener";

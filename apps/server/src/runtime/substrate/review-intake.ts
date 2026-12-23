@@ -3,13 +3,14 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { PrismaClient } from "@prisma/client";
 import { createRemoteJWKSet, errors, jwtVerify, type JWTVerifyGetKey } from "jose";
 import { createTaskRedactor } from "@ci-agent/shared";
+import type { GlabClientConfig } from "../../glab-proxy-grant.ts";
 import { browserBundleBodyLimit, browserRecordingLimit } from "./browser-artifacts.ts";
 import { nativePreviewNonceHeader, registerNativePlaywrightPreviewIntake } from "./browser-preview-intake.ts";
 import { createNativePlaywrightPreview, type NativePlaywrightPreview } from "./browser-preview.ts";
 import { registerTestIpIntake, type TestIpConfig } from "./test-ip-intake.ts";
 import { isManagerPublicKey } from "./review-manager-proof.ts";
 import {
-  activityRequest, isApprovedImplementationOutputKind, isImplementationOutputKind, substrateGitCandidateBodyLimit, substrateGitCandidateReceipt, substrateReviewResult, substrateRunId, type SubstrateActorIdentity, SubstrateReviewReceipts,
+  activityRequest, isImplementationOutputKind, substrateGitCandidateBodyLimit, substrateGitCandidateReceipt, substrateReviewResult, substrateRunId, type SubstrateActorIdentity, SubstrateReviewReceipts,
   type SubstrateReviewResult, type ReadReviewEnvironment, type AdditionalReviewProject,
 } from "./review-receipt.ts";
 
@@ -97,7 +98,8 @@ function sanitizeResult(result: SubstrateReviewResult, token: string): Substrate
 export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pick<SubstrateReviewReceipts, "input" | "bindManagerKey" | "recordResult">
   & Partial<Pick<SubstrateReviewReceipts, "recordGitCandidate" | "recordBrowserArtifacts" | "authorizeBrowserRecording" | "browserSeal" | "taskEnvironment" | "recordActivity">>,
   verify: ReturnType<typeof substrateActorVerifier>, browserPreview?: NativePlaywrightPreview,
-  readEnvironment?: ReadReviewEnvironment, secrets: (string | undefined)[] = []): void {
+  readEnvironment?: ReadReviewEnvironment, secrets: (string | undefined)[] = [],
+  glabConfigForRun?: (runId: string, actor: SubstrateActorIdentity) => Promise<GlabClientConfig | undefined>): void {
   function cleanCommands(message: { activity?: { steps: { command?: string; output?: string }[] } }, token: string) {
     const redactor = createTaskRedactor({ secrets: [token, ...secrets] });
     for (const step of message.activity?.steps ?? []) {
@@ -127,11 +129,11 @@ export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pi
       if (!runId.success) return reply.code(404).send();
       const input = await receipts.input(identity.actor, runId.data);
       if (!input) return reply.code(404).send();
-      return reply.header("cache-control", "no-store").send({ ...input, supportsFailureStage: true,
-        ...(isImplementationOutputKind(input.outputKind) && { supportsFinalAnswerFailure: true }),
-        ...(isApprovedImplementationOutputKind(input.outputKind) && { finalAnswerDeclineReasonVersion: 1 }),
+      const glab = glabConfigForRun ? await glabConfigForRun(input.runId, identity.actor).catch(() => undefined) : undefined;
+      return reply.header("cache-control", "no-store").send({ ...input, ...(glab ? { glab } : {}), supportsFailureStage: true,
+        ...(isImplementationOutputKind(input.outputKind) && { supportsFinalAnswerFailure: true, finalAnswerDeclineReasonVersion: 1 }),
         ...(authorizeRecording && input.browserArtifactsVersion === 1 && {
-          ...(receipts.recordActivity && input.supportsLiveReviewActivity && { supportsReviewPreparation: true }),
+          ...(receipts.recordActivity && input.supportsLiveReviewActivity && input.outputKind === undefined && input.workspaceKind === undefined && { supportsReviewPreparation: true }),
           ...(receipts.browserSeal && input.outputKind === "approved-issue-implementation" && { supportsBrowserSeal: true }),
           supportsBrowserRecording: true, supportsBrowserOperationScreenshots: true, supportsBrowserTestResources: true,
         }) });
@@ -289,7 +291,8 @@ function jsonBody(body: unknown): unknown {
 /** The signed PUT and both authenticated GETs must see the same in-memory frames. */
 export function createConfiguredSubstrateReviewIntake(db: PrismaClient, issuer: string,
   browserArtifactRoot: string | undefined, enablePreview: boolean, readEnvironment?: ReadReviewEnvironment, secrets: (string | undefined)[] = [],
-  previewReviews: readonly AdditionalReviewProject[] = [], testIp?: TestIpConfig) {
+  previewReviews: readonly AdditionalReviewProject[] = [], testIp?: TestIpConfig,
+  glabConfigForRun?: (runId: string, actor: SubstrateActorIdentity) => Promise<GlabClientConfig | undefined>) {
   const receipts = new SubstrateReviewReceipts(db, browserArtifactRoot);
   const verify = substrateActorVerifier(issuer);
   const preview = enablePreview ? createNativePlaywrightPreview((runId, actor) =>
@@ -297,7 +300,7 @@ export function createConfiguredSubstrateReviewIntake(db: PrismaClient, issuer: 
   return {
     frames: preview?.source,
     register(app: FastifyInstance) {
-      registerSubstrateReviewIntake(app, receipts, verify, preview, readEnvironment, secrets);
+      registerSubstrateReviewIntake(app, receipts, verify, preview, readEnvironment, secrets, glabConfigForRun);
       if (testIp && enablePreview) registerTestIpIntake(app, db, verify, testIp, secrets);
     },
   };

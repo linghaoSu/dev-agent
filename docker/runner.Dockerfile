@@ -160,9 +160,11 @@ RUN --mount=type=secret,id=download_proxy \
     exit 1; \
   fi; \
   tar -xzf "$glab_tmp/$glab_asset" -C "$glab_tmp" bin/glab; \
-  install -m 0755 "$glab_tmp/bin/glab" /usr/local/bin/glab; \
-  rm -rf "$glab_tmp"; \
-  glab --version
+  install -d /usr/local/lib/ci-agent; \
+  install -m 0755 "$glab_tmp/bin/glab" /usr/local/lib/ci-agent/glab; \
+  rm -rf "$glab_tmp"
+COPY --chmod=0755 docker/glab-wrapper.sh /usr/local/bin/glab
+RUN glab --version
 
 ARG RTK_VERSION=v0.42.4
 ARG GITHUB_RELEASE_PROXY_URL=

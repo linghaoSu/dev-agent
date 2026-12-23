@@ -38,6 +38,8 @@ import { providerConfigInput, providerResolvedFromTask } from "./provider-config
 import { createCodexTaskSubagentReader } from "./agents/codex/subagent-history.ts";
 import { systemRowPreferred } from "./run-preference.ts";
 import { registerGitCredentialRoute } from "./http/git-credential.ts";
+import { registerGlabProxyRoutes } from "./http/glab-proxy.ts";
+import { deriveGlabProxyKey } from "./glab-proxy-grant.ts";
 import type { ActorTokenFeed } from "./git-credential-grant.ts";
 import { createProviderAssembly, type ProviderAssemblyDeps } from "./http/provider-assembly.ts";
 import type { ModelUpstream } from "./outbound-http.ts";
@@ -405,6 +407,17 @@ export async function createServerApp({
       ...(actorTokenFeed ? { onTokenServed: (gitlabUserId: number, token: string) => actorTokenFeed.publish(gitlabUserId, token) } : {}),
     });
   }
+  registerGlabProxyRoutes(fastify, {
+    gitlabUrl: config.gitlabUrl,
+    gitlabToken: config.gitlabToken,
+    key: deriveGlabProxyKey(config, credentialEncryptionKey),
+    getTask: (id) => store.getTask(id),
+    ...(userAuth.enabled ? { authenticateUserId: (gitlabUserId: number) => userAuth.authenticateUserId(gitlabUserId) } : {}),
+    isSessionLive: async (taskId, sessionId) => {
+      const current = await store.getSession(taskId);
+      return current?.id === sessionId && current.status === "OPEN";
+    },
+  });
 
   registerGitLabLoginRoutes(fastify, { config, userAuth, sessions, skillRegistry });
 

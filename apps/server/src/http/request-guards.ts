@@ -77,6 +77,8 @@ function isGitLabUserProtectedRoute(request: FastifyRequest): boolean {
   const path = request.url.split("?")[0] ?? "";
   if (path === "/healthz" || path === "/gitlab/webhook") return false;
   if (path === "/api/auth/gitlab/start" || path === "/api/auth/gitlab/callback" || path === "/api/auth/gitlab/logout") return false;
+  // Container glab proxy routes authenticate with server-issued ci-agent-glab- grants.
+  if (path === "/api/v4" || path.startsWith("/api/v4/") || path === "/api/graphql") return false;
   // The CLI has no identity before pairing: only creation and poll-secret polling are anonymous.
   if (request.method === "POST" && (/^\/api\/cli\/(?:control-)?pairings$/.test(path) || /^\/api\/cli\/(?:control-)?pairings\/[^/]+\/poll$/.test(path))) return false;
   if (path.startsWith("/api/assets/")) return false;

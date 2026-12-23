@@ -310,6 +310,7 @@ export async function loadSubstrateRuntime(input: {
   db: PrismaClient;
   store?: TaskStore;
   gitlab: Pick<GitLabClient, "getProject" | "getMergeRequest" | "getBranchHeadSha"> & Partial<Pick<GitLabClient, "getIssue">>;
+  glabProxyKey?: Buffer;
   onCleanupError(runId: string): void;
 }) {
   const { cleanup: { atespace, ...connection }, review, additionalReviews = [], session, dependencyScan, viewDiff, viewHover } = await readSubstrateDeploymentConfig(input.configFile);
@@ -410,6 +411,7 @@ export async function loadSubstrateRuntime(input: {
     const interactive = session && review && input.issuer && input.store ? await createNativeSessionComposition({
       db: input.db, store: input.store, issuer: input.issuer, gitlabOrigin: input.gitlabBaseUrl, atespace,
       review, settings: session, control, runs, actors,
+      ...(input.glabProxyKey ? { glabProxyKey: input.glabProxyKey } : {}),
     }) : undefined;
     const planActors = interactive && review?.plannotator
       ? (await import("./plannotator-runtime.ts")).createPlanActors({
@@ -503,6 +505,8 @@ export async function loadSubstrateRuntime(input: {
       claudeGatewayProject: review?.claude ? review.project : undefined,
       additionalGatewayProjects: additionalReviews.map(({ project, allowUpdatedReview }) => ({ ...project, allowUpdatedReview })),
       modelGatewayProject: review?.model.provider === "codex-native-oauth" ? review.project : undefined,
+      reviewOriginForProject: (projectId: number): string | undefined =>
+        [review, ...additionalReviews].find(row => row?.project.id === projectId)?.reviewOrigin,
       reap: async () => {
         await Promise.all([reaper.reap(), interactive?.sessions.reconcileSuspensions(atespace)]);
       },

@@ -50,6 +50,7 @@ import { actorIdentityFromOAuth, resolveTaskGitIdentity, type GitIdentity } from
 import { SessionActionError, isSubstrateSessionSource, sameSessionOpening, type SessionOpening, type ExpiredSession, type ExpiringSessionTarget, type TaskStore } from "./store.ts";
 import { CustomProviderError, loadCustomProvider } from "./custom-provider.ts";
 import { parseEncryptionKey } from "./token-cipher.ts";
+import { deriveGlabProxyKey, GLAB_TOKEN_ENV, sessionGlabProxyEnv } from "./glab-proxy-grant.ts";
 import { workspaceContainerPathForTask } from "./workspace-container-path.ts";
 import { tryAcquireMergeRequestLease, tryAcquireWorkspaceLease, type MergeRequestLeaseRelease } from "./workspace-lease.ts";
 import { isPinnedSubstrateReview } from "./runner-route.ts";
@@ -1901,6 +1902,9 @@ export class SessionManager {
       signal.throwIfAborted();
       const sessionEnv = runnerEnvForSession(this.config, user, credential.injection);
       const { GITLAB_TOKEN, ...env } = sessionEnv;
+      const glabProxyKey = deriveGlabProxyKey(this.config, parseEncryptionKey(this.config.gitlabUserTokenEncryptionKey));
+      const sessionGlabEnv = sessionGlabProxyEnv(this.config, glabProxyKey, task, session.id, user.id);
+      const { [GLAB_TOKEN_ENV]: glabToken, ...publicGlabEnv } = sessionGlabEnv;
       // The full launch rather than the providerInjectionForAgent thin wrapper:
       // enforce's second line of defence needs the route actually resolved for
       // this launch, not just the injection.
@@ -1927,6 +1931,7 @@ export class SessionManager {
       } : prepareWorkspace;
       const launchEnv: Record<string, string> = {
         ...env,
+        ...publicGlabEnv,
         ...providerInjection.env,
         ...gatewayHistory?.env,
       };
@@ -1941,7 +1946,7 @@ export class SessionManager {
         workspaceHostPath: task.workspacePath,
         workspaceContainerPath: workspaceContainerPathForTask(task),
         env: launchEnv,
-        secretEnv: { GITLAB_TOKEN },
+        secretEnv: { GITLAB_TOKEN, ...(glabToken ? { [GLAB_TOKEN_ENV]: glabToken } : {}) },
         abortSignal: signal,
         ...this.dockerSessionCredential(task.id, session, credential.injection, user.id, fenceDockerWorkspace),
         ...(fenceDockerWorkspace ? { fenceDockerWorkspace: true as const } : {}),

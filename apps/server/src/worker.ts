@@ -98,6 +98,7 @@ import {
 import { providerPreResolvedFromTask } from "./task-launch-request.ts";
 import { deliveredMethodOf, type CredentialDelivery, type CredentialDeliveryRegistry } from "./credential-delivery.ts";
 import { GIT_CREDENTIAL_GRANT_ENV } from "./git-credential-grant.ts";
+import { deriveGlabProxyKey, GLAB_TOKEN_ENV, taskGlabProxyEnv } from "./glab-proxy-grant.ts";
 import {
   PROXY_TOKEN_ENV_NAME_ENV,
   PROXY_TOKEN_FILE_ENV,
@@ -1646,9 +1647,22 @@ export class Worker {
               runOwner,
             }, executionTask)
           : undefined;
-        state.actorTokensForRedaction = containerActorAuth.ok
-          ? [containerActorAuth.token, actorGitCredentialEnv?.[GIT_CREDENTIAL_GRANT_ENV]].filter((value): value is string => Boolean(value))
-          : [];
+        const glabProxyKey = deriveGlabProxyKey(this.config, parseEncryptionKey(this.config.gitlabUserTokenEncryptionKey));
+        const glabEnv = executionTask.trigger === "PROFILE_CHANGE_NOTICE"
+          ? {}
+          : taskGlabProxyEnv(this.config, glabProxyKey)(executionTask, {
+              allowCurrentProjectWrite: taskWritesToRepo(executionTask),
+              ...(containerActorAuth.ok && containerActorAuth.actor.gitlabUserId !== undefined
+                ? { gitlabUserId: containerActorAuth.actor.gitlabUserId }
+                : {}),
+              ...(runOwner ? { runOwner } : {}),
+            });
+        state.actorTokensForRedaction = [
+          ...(containerActorAuth.ok
+            ? [containerActorAuth.token, actorGitCredentialEnv?.[GIT_CREDENTIAL_GRANT_ENV]]
+            : []),
+          glabEnv[GLAB_TOKEN_ENV],
+        ].filter((value): value is string => Boolean(value));
         rebuildPersistRedactor();
         if (containerActorAuth.ok && actorGitCredentialEnv) {
           state.stopActorTokenWatch?.();
@@ -1658,16 +1672,19 @@ export class Worker {
             rebuildPersistRedactor();
           });
         }
-        const actorEnvOverride: Record<string, string> = containerActorAuth.ok
-          ? {
-              GITLAB_TOKEN: containerActorAuth.token,
-              GIT_AUTHOR_NAME: containerActorAuth.name,
-              GIT_AUTHOR_EMAIL: containerActorAuth.email,
-              GIT_COMMITTER_NAME: containerActorAuth.name,
-              GIT_COMMITTER_EMAIL: containerActorAuth.email,
-              ...actorGitCredentialEnv,
-            }
-          : {};
+        const actorEnvOverride: Record<string, string> = {
+          ...glabEnv,
+          ...(containerActorAuth.ok
+            ? {
+                GITLAB_TOKEN: containerActorAuth.token,
+                GIT_AUTHOR_NAME: containerActorAuth.name,
+                GIT_AUTHOR_EMAIL: containerActorAuth.email,
+                GIT_COMMITTER_NAME: containerActorAuth.name,
+                GIT_COMMITTER_EMAIL: containerActorAuth.email,
+                ...actorGitCredentialEnv,
+              }
+            : {}),
+        };
         let lastPromptComposition: ReturnType<typeof buildPromptWithComposition>["composition"] | undefined;
         let lastPromptBlockTexts: PromptBlockText[] | undefined;
         // The effective provider is resolved
@@ -6204,6 +6221,9 @@ export class Worker {
   }
 
   private async postTaskGateComment(task: Task, body: string, purpose: string): Promise<boolean> {
+    if (!task.mergeRequest && !task.issue) {
+      return false;
+    }
     const client = this.preparation.gitlabClient;
     try {
       if (task.mergeRequest && client?.createMergeRequestNote) {
