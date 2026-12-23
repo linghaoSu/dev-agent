@@ -44,6 +44,17 @@ export const kernelRuntimeSettings: SettingDefinition[] = [
     effect: "启用 Substrate 评审输入和结果入口，验证已配置 HTTPS 签发方的 Actor JWT。" }),
   d({ key: "runner.substrate.egressAllowedHosts", owner: "kernel.runner", env: "SUBSTRATE_EGRESS_ALLOWED_HOSTS", default: value([]),
     effect: "所有 Substrate 容器额外允许出站访问的主机白名单（JSON 数组或逗号分隔，支持 host、host:port、https://host[:port] 或 http://host[:port]）；已由专用规则覆盖的主机不重复添加。" }),
+  {
+    key: "runner.substrate.actorResources",
+    owner: "kernel.runner",
+    layer: "scoped",
+    scopes: ["system"],
+    default: { value: null },
+    visibility: "advanced",
+    effect: "在线覆盖 Substrate 单 Actor 的 CPU / 内存资源配额（可设为不限制或按需调整；未设置时沿用部署默认 4 核 8 GiB）。保存后对新启动的任务立即生效。",
+    merge: "replace",
+    storage: [{ model: "SystemSetting", field: "substrateActorResources" }],
+  },
 
   // Task, workspace and git
   d({ key: "storage.taskStore", owner: "kernel.storage", env: "TASK_STORE", default: UNSET, effect: "已废弃：服务总是用数据库。只接受未设置或 prisma，其他值（如 memory）拒绝启动。", cleanup: "delete" }),
