@@ -493,9 +493,12 @@ jobs:
 
   substrate-addons:
     if: >-
-      ${{ !cancelled() && github.repository == 'linghaoSu/dev-agent' &&
-          (needs.publish-prerelease.result == 'success' || needs.deployment-manifest.result == 'success') }}
-    needs: [prerelease-state, publish-prerelease, deployment-manifest]
+      ${{ always() && !cancelled() && github.repository == 'linghaoSu/dev-agent' &&
+          github.ref == 'refs/heads/main' && needs.prerelease-state.result == 'success' &&
+          (needs.publish-prerelease.result == 'success' ||
+            (needs.prerelease-state.outputs.published == 'true' && needs.validate.result == 'success' &&
+             needs.cli.result == 'success' && needs.postgres.result == 'success')) }}
+    needs: [validate, cli, postgres, prerelease-state, publish-prerelease]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -509,7 +512,11 @@ jobs:
         component: [manager, rebase-manager, checkout, profile-checkout]
     env:
       COMPONENT: ${{ matrix.component }}
-      RELEASE_TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || needs.prerelease-state.outputs.tag }}
+      RELEASE_TAG: ${{ needs.prerelease-state.outputs.tag }}
+      CODEX_VERSION: ""
+      CODEX_BASE: ""
+      CODEX_BASE_RECIPE_COMMIT: ""
+      SUBSTRATE_ADDON_SIGNER_WORKFLOW: .github/workflows/ci-and-release.yml
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
