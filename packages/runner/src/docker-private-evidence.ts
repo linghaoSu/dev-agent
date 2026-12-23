@@ -236,7 +236,7 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
     const id = await runDocker([
       "create", "--name", name, "--interactive", "--pull", "never", ...transportArgs,
       ...((runtime.nativeOAuth || runtime.stateless) && runtime.dockerHost ? ["--label", `${privateAttemptLabel}=${input.attemptId}`] : []),
-      "--user", "65534:65534", "--read-only", "--cap-drop", "ALL",
+      "--user", "65534:65534", "--cap-drop", "ALL",
       "--security-opt", "no-new-privileges", "--log-driver", "none",
       "--pids-limit", "128", "--memory", "768m", "--cpus", "1",
       "--tmpfs", "/tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777",

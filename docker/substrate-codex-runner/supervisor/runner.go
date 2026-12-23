@@ -170,7 +170,8 @@ func (r *Runner) agentCommand() *exec.Cmd {
 		// start verifies the separate read-only reference before launching in scratch.
 		args = append(args, "--skip-git-repo-check")
 	}
-	args = append(args, "--sandbox", "workspace-write", "--json", "--output-last-message", answer, "-")
+	// The outer task sandbox and UID boundary isolate the process; allow its home caches to be written.
+	args = append(args, "--sandbox", "danger-full-access", "--json", "--output-last-message", answer, "-")
 	cmd := exec.Command(r.executable, args...)
 	cmd.Env = append(os.Environ(), "HOME=/home/node")
 	return cmd

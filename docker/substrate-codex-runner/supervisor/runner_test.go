@@ -50,7 +50,7 @@ func TestOnlyProjectReferenceUsesScratchRepoCheckOverride(t *testing.T) {
 	}
 	r.UseProjectReference()
 	args := r.agentCommand().Args
-	if !slices.Contains(args, flag) || !slices.Contains(args, "workspace-write") || r.workdir != "/synthetic/scratch" {
+	if !slices.Contains(args, flag) || !slices.Contains(args, "danger-full-access") || r.workdir != "/synthetic/scratch" {
 		t.Fatalf("unexpected fixed project reference command: %v", args)
 	}
 }
