@@ -11,7 +11,7 @@ import { cancelActiveMergeRequestTasks, enqueueWithQueuedStatusNote, failTaskSet
 import { handleIssuePlanCommand, postIssueAssignmentHandoff, queueIssueAutomationFromLabel } from "./issue-plan.ts";
 import { headShaFromMergeRequestDetails, interruptWorkOnMergeRequestPush, liveBotReviewAssignment, queueAssignedMergeRequestReview, closeTimeForConfirmedRemoval, queueMergeRequestReviewFollowup, resolveAssignedReviewTask, resolveAutoAssignedBotReviewerTask } from "./merge-request-review.ts";
 import { handleMergeRequestPlanCommand, isMergeRequestPlanCommandPayload, queueMergeRequestPlanFromSlashCommand } from "./merge-request-plan.ts";
-import { queueCiRebaseFromSlashCommand, queueMergeRequestAutoFixFromComment, queueMergeRequestPipelineAutoFix } from "./merge-request-auto-fix.ts";
+import { queueCiCommitsFromSlashCommand, queueCiRebaseFromSlashCommand, queueMergeRequestAutoFixFromComment, queueMergeRequestPipelineAutoFix } from "./merge-request-auto-fix.ts";
 import { DOCKER_LIVE_QUESTION_EXECUTION_KEY, DOCKER_LIVE_QUESTION_KEY, DOCKER_LIVE_TURN_APPROVAL_KEY, DOCKER_SESSION_OPEN_HEAD_KEY,
   isRemovedTerminalTurnCommand, isRetiredTerminalTurnQuestion } from "../review-question/public-task.ts";
 import { agentFromCommand, formatNoResumableSessionOpenNote, resolveAskAgent, formatSessionUrlNote, handleClearContextCommand, handleExistingSessionOpenCommand, handleHelpCommand, helpMergeRequestFromPayload, handleSessionCloseCommand, handleSessionUrlCommand, sessionOpenContextFromLifecycle, triggerFromCommand } from "./slash-commands.ts";
@@ -123,6 +123,7 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
     const requiresDeveloper = command.kind === "fix" ||
       command.kind === "batch" ||
       command.kind === "ci-rebase" ||
+      command.kind === "ci-commits" ||
       (command.kind === "plan" && command.action === "approve");
     if (!requiresDeveloper) return true;
     const userId = payload.user?.id;
@@ -558,6 +559,21 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
             launchGate,
           })
           : { status: "ignored", reason: "ci_rebase_requires_merge_request" });
+      }
+
+      if (command.kind === "ci-commits") {
+        return commandReply.send(isMergeRequestPlanCommandPayload(payload)
+          ? await queueCiCommitsFromSlashCommand({
+            command,
+            payload,
+            config,
+            store,
+            queue,
+            gitlabClient,
+            statusReporter,
+            launchGate,
+          })
+          : { status: "ignored", reason: "ci_commits_requires_merge_request" });
       }
 
       if (command.kind === "session" && (command.action === "open" || command.action === "url")) {

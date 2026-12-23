@@ -17,6 +17,8 @@ import {
   NATIVE_IMPLEMENTATION_RESULT_CONTRACT,
   CONTRACT_PRECEDENCE,
   AUTO_FIX_RESULT_CONTRACT,
+  CI_COMMITS_PUSH_PERMISSION,
+  CI_COMMITS_RESULT_CONTRACT,
   CI_REBASE_PUSH_PERMISSION,
   CI_REBASE_RESULT_CONTRACT,
   FIX_WRITING_PUSH_PERMISSION,
@@ -31,6 +33,7 @@ import {
   renderApprovedPlan,
   renderAutoFixTriggerContext,
   renderBrowserEnvironment,
+  renderCiCommitsTriggerContext,
   renderCiRebaseTriggerContext,
   renderIssueAutomation,
   renderIssueContext,
@@ -530,6 +533,10 @@ function buildPromptInternal(
       ? options.axRebaseCandidate
         ? "Prepare the rebase locally. The Worker publishes the verified source branch. Do not push or make GitLab API requests."
         : CI_REBASE_PUSH_PERMISSION
+      : task.trigger === "CI_COMMITS"
+        ? options.axRebaseCandidate
+          ? "Propose the commit reorganization plan only. The Worker constructs and publishes the verified source branch. Do not push or make GitLab API requests."
+          : CI_COMMITS_PUSH_PERMISSION
       : options.nativeDirectWrite
         ? "Modify files and run focused verification. Leave changes in the working tree. Do not commit, push, or use GitLab write APIs."
       : options.nativeApprovedPlanMarkdown
@@ -757,6 +764,33 @@ function buildPromptInternal(
       resultContract(options.nativeApprovedPlanMarkdown
         ? NATIVE_APPROVED_IMPLEMENTATION_RESULT_CONTRACT
         : APPROVED_PLAN_RESULT_CONTRACT),
+      contractPrecedence,
+    ].join("\n\n"));
+  }
+
+  if (task.trigger === "CI_COMMITS") {
+    return result([
+      header,
+      skillBlock,
+      languageBlock,
+      runnerContextBlock,
+      statement(
+        options.axRebaseCandidate
+          ? "Task: Inspect all commits between the merge-base with the frozen target commit and the current MR HEAD, group or split the changes into a clean, logical sequence of atomic commits with clear commitlint-compatible Conventional Commit messages, and keep the final tree byte-identical to the original MR HEAD."
+          : "Task: Reorganize the commits on the current MR source branch (between the merge-base with the target remote ref and HEAD) into a clean, logical sequence of atomic commits with clear commitlint-compatible Conventional Commit messages, verify the final tree is byte-identical to the original HEAD, and force-push with `--force-with-lease`.",
+        "Scope limit: only reorganize commit boundaries and rewrite commit messages. Do NOT change, add, delete, or reformat any file content. The final tree (`git rev-parse HEAD^{tree}`) MUST exactly equal the original MR HEAD tree (`git diff <old-head> HEAD` must be empty).",
+        "Keep history strictly linear on top of the original merge-base (no merge commits, do not rebase onto a newer target commit unless explicitly unchanged). Use a reasonable number of commits: merge noisy fixup/WIP commits together, and split unrelated logical changes (e.g. feature, refactor, tests, docs) only when it improves clarity.",
+        "Use the existing MR source branch checkout; do not create a new branch or open a new MR.",
+        options.axRebaseCandidate
+          ? "Report refusal when the branch cannot be reorganized safely without altering file content."
+          : "Refusal contract: report `无法安全整理提交:` if the branch contains merge commits you cannot flatten cleanly, if the final tree check fails, or if `--force-with-lease` is rejected. Do not report `已整理提交:` unless you verified the tree and pushed.",
+      ),
+      track("ci-commits-trigger-context", renderCiCommitsTriggerContext(task)),
+      mergeRequestContext(),
+      commitRules(),
+      resultContract(options.axRebaseCandidate
+        ? "Start the final response with `提交整理候选已准备:` when the commit plan succeeded, or `无法安全整理提交:` when it did not. Describe the result in Chinese."
+        : CI_COMMITS_RESULT_CONTRACT),
       contractPrecedence,
     ].join("\n\n"));
   }

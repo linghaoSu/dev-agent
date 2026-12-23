@@ -95,6 +95,7 @@ export const TRIGGER_TRAITS = {
   ISSUE_PLANNED_IMPLEMENTATION: { writesToRepo: true, pushesFromContainer: false, noPlanCapable: false, mrContext: null },
 
   CI_REBASE: { writesToRepo: true, pushesFromContainer: true, noPlanCapable: false, mrContext: "rebase" },
+  CI_COMMITS: { writesToRepo: true, pushesFromContainer: true, noPlanCapable: false, mrContext: "rebase" },
 
   SLASH_FIX: { writesToRepo: true, pushesFromContainer: true, noPlanCapable: true, mrContext: "fix" },
   SLASH_BATCH: { writesToRepo: true, pushesFromContainer: true, noPlanCapable: true, mrContext: null },

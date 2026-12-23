@@ -6922,6 +6922,7 @@ function isMergeRequestContextReuseTask(task: Pick<Task, "trigger">): boolean {
     task.trigger === "MR_AUTO_FIX" ||
     task.trigger === "MR_REVIEW_FOLLOWUP" ||
     task.trigger === "CI_REBASE" ||
+    task.trigger === "CI_COMMITS" ||
     task.trigger === "SLASH_FIX" ||
     task.trigger === "SLASH_BATCH";
 }

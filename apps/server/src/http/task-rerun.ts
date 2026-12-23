@@ -259,7 +259,7 @@ function nativePlanOrWrite(task: Task): boolean {
     task.trigger === "MR_FIX_PLAN" || task.trigger === "MR_FIX_PLAN_REVISED" ||
     task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" || task.trigger === "ISSUE_ASSIGNED_PLAN" ||
     task.trigger === "ISSUE_PLAN_REVISED" || task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION" ||
-    task.trigger === "ISSUE_PLANNED_IMPLEMENTATION" || isNoPlanTask(task) || task.trigger === "CI_REBASE"
+    task.trigger === "ISSUE_PLANNED_IMPLEMENTATION" || isNoPlanTask(task) || task.trigger === "CI_REBASE" || task.trigger === "CI_COMMITS"
   );
 }
 
@@ -679,6 +679,7 @@ export function isFixOnlyMergeRequestTask(task: Pick<Task, "trigger" | "command"
     task.trigger === "MR_FIX_PLAN_REVISED" ||
     task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" ||
     task.trigger === "CI_REBASE" ||
+    task.trigger === "CI_COMMITS" ||
     task.trigger === "SLASH_BATCH" ||
     (task.trigger === "SLASH_FIX" && task.command?.kind === "fix");
 }
@@ -690,6 +691,7 @@ export function isHeadBoundMergeRequestFixTask(task: Pick<Task, "trigger" | "com
     task.trigger === "MR_FIX_PLAN_REVISED" ||
     task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" ||
     task.trigger === "CI_REBASE" ||
+    task.trigger === "CI_COMMITS" ||
     ((task.trigger === "SLASH_FIX" || task.trigger === "SLASH_BATCH") &&
       (task.command?.kind === "fix" || task.command?.kind === "batch") &&
       task.command.noPlan === true);

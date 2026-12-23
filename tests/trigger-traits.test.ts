@@ -35,6 +35,7 @@ const EXPECTED: Record<TriggerType, TriggerTraits> = {
   ISSUE_PLAN_APPROVED_IMPLEMENTATION: { writesToRepo: true, pushesFromContainer: false, noPlanCapable: false, mrContext: null },
   ISSUE_PLANNED_IMPLEMENTATION: { writesToRepo: true, pushesFromContainer: false, noPlanCapable: false, mrContext: null },
   CI_REBASE: { writesToRepo: true, pushesFromContainer: true, noPlanCapable: false, mrContext: "rebase" },
+  CI_COMMITS: { writesToRepo: true, pushesFromContainer: true, noPlanCapable: false, mrContext: "rebase" },
   SLASH_FIX: { writesToRepo: true, pushesFromContainer: true, noPlanCapable: true, mrContext: "fix" },
   SLASH_BATCH: { writesToRepo: true, pushesFromContainer: true, noPlanCapable: true, mrContext: null },
   SESSION_OPEN: { writesToRepo: false, pushesFromContainer: false, noPlanCapable: false, mrContext: null },

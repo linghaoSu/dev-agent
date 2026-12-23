@@ -30,6 +30,7 @@ describe("headChangeCategory", () => {
       MR_REVIEW_VIEW_HOVER: "view",
       // Not interrupted by a head change.
       CI_REBASE: undefined,
+      CI_COMMITS: undefined,
       ISSUE_ASSIGNED_PLAN: undefined,
       ISSUE_PLAN_REVISED: undefined,
       ISSUE_PLAN_APPROVED_IMPLEMENTATION: undefined,

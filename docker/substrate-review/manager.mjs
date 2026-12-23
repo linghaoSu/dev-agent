@@ -313,7 +313,7 @@ async function runReview(input, token, browserHandoff, execution = signal, resol
   }
 
   const answer = (await readSmall(`${output}/answer/final.txt`, 512 * 1024)).trim();
-  if (input.outputKind === "rebase") return { status: "resolved", proposal: JSON.parse(answer) };
+  if (input.outputKind === "rebase" || input.outputKind === "commits") return { status: "resolved", proposal: JSON.parse(answer) };
   if (input.outputKind === "view-round") {
     const usage = await reviewExplanationUsage();
     const result = { targetSha, status: "view-round-completed", answer, ...(usage ? { usage } : {}) };
@@ -383,11 +383,13 @@ try {
   const rebaseRole = process.env.CI_AGENT_TRUSTED_REBASE_ROLE === "1";
   const input = await discoverReview(origin, signal);
   const rebase = input.outputKind === "rebase";
+  const commits = input.outputKind === "commits";
+  const trustedGitRewrite = rebase || commits;
   const implementation = implementationInput(input);
   const issue = input.outputKind === "direct-issue-implementation" || input.outputKind === "issue-plan" || input.outputKind === "approved-issue-implementation";
-  if (rebaseRole !== rebase || (rebase && (input.workspaceKind !== undefined || input.approvedPlan !== undefined))
+  if (rebaseRole !== trustedGitRewrite || (trustedGitRewrite && (input.workspaceKind !== undefined || input.approvedPlan !== undefined))
     || (input.reviewMode !== undefined && input.reviewMode !== "updated")
-    || (input.outputKind !== undefined && input.outputKind !== "public-answer" && input.outputKind !== "mr-fix-plan" && !issue && !implementation && !rebase
+    || (input.outputKind !== undefined && input.outputKind !== "public-answer" && input.outputKind !== "mr-fix-plan" && !issue && !implementation && !trustedGitRewrite
       && input.outputKind !== "view-explanation" && input.outputKind !== "view-round")
     || ((input.outputKind === "view-explanation" || input.outputKind === "view-round") && input.workspaceKind !== undefined)
     || (input.outputKind === "view-explanation"
@@ -405,7 +407,7 @@ try {
       || !input.approvedPlan.artifactId || input.approvedPlan.artifactId.length > 128
       || !/^[a-f0-9]{64}$/.test(input.approvedPlan?.planHash ?? ""))
       || (issue ? input.sourceBranch !== undefined : typeof input.sourceBranch !== "string" || !input.sourceBranch)))
-    || (!implementation && !rebase && (input.approvedPlan !== undefined || input.sourceBranch !== undefined))) throw new Error("Invalid manager input");
+    || (!implementation && !trustedGitRewrite && (input.approvedPlan !== undefined || input.sourceBranch !== undefined))) throw new Error("Invalid manager input");
   // No control credential belongs on an idle Actor that has never received a review.
   const token = await provisionToken();
   const key = await managerPrivateKey();
@@ -447,6 +449,13 @@ try {
       result = { status: "git-candidate", ...await buildCleanRebaseCandidate(input, keyDirectory, signal, async prompt => {
         const answer = await runReview({ ...input, prompt }, token);
         if (answer.status !== "resolved") throw new Error("No verified conflict proposal");
+        return answer.proposal;
+      }) };
+    } else if (commits) {
+      const { buildCleanCommitsCandidate } = await import("./trusted-commits.mjs");
+      result = { status: "git-candidate", ...await buildCleanCommitsCandidate(input, keyDirectory, signal, async prompt => {
+        const answer = await runReview({ ...input, prompt }, token);
+        if (answer.status !== "resolved") throw new Error("No verified commits reorganization proposal");
         return answer.proposal;
       }) };
     } else {
@@ -495,7 +504,7 @@ try {
         .catch(() => undefined);
       if (controller.signal.aborted) throw new Error("Review manager cancelled");
       result = { targetSha: input.targetSha, status: "failed",
-        ...(rebase && [70, 71, 72].includes(error?.refusal) ? { exitCode: error.refusal } : {}) };
+        ...(trustedGitRewrite && [70, 71, 72, 73].includes(error?.refusal) ? { exitCode: error.refusal } : {}) };
     }
   } finally {
     testApis?.close();
@@ -506,7 +515,7 @@ try {
     await previewDone;
   }
   if (!seal?.requested.aborted) {
-    await publishResult(runPath, key, input, result, controller.signal, rebase, rebaseRole, environment);
+    await publishResult(runPath, key, input, result, controller.signal, trustedGitRewrite, rebaseRole, environment);
   }
 } catch { console.error("Review manager failed"); process.exitCode = 1; }
 

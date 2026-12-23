@@ -98,6 +98,14 @@ describe("parseSlashCommand", () => {
       agent: "claude",
     });
     expect(parseSlashCommand("/ci-rebase --agent codex")).toEqual({ kind: "ci-rebase", agent: "codex" });
+    expect(parseSlashCommand("/ci-commits")).toEqual({ kind: "ci-commits" });
+    expect(parseSlashCommand("/ci-commits --agent claude --no-inherit-context 按组件和单测拆成两个提交")).toEqual({
+      kind: "ci-commits",
+      agent: "claude",
+      inheritContext: false,
+      instruction: "按组件和单测拆成两个提交",
+    });
+    expect(parseSlashCommand("/ci-commits --help")).toEqual({ kind: "help", topic: { command: "ci-commits" } });
     expect(parseSlashCommand("/ask --agent claude 这个函数干嘛的")).toEqual({
       kind: "ask",
       message: "这个函数干嘛的",

@@ -68,6 +68,7 @@ describe("taskWritesToRepo", () => {
       ISSUE_PLAN_APPROVED_IMPLEMENTATION: true,
       ISSUE_PLANNED_IMPLEMENTATION: true,
       CI_REBASE: true,
+      CI_COMMITS: true,
       SLASH_REVIEW: false,
       SLASH_FIX: true,
       SLASH_BATCH: true,

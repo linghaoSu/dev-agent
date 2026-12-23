@@ -25,7 +25,7 @@ const reviewInput = z.object({
   targetSha: sha, baseSha: sha, targetBranch: z.string().min(1).max(255),
   skillPackages: reviewSkillPackages.optional(),
   prompt: z.string().min(1).max(runnerRequestBytes),
-  outputKind: z.enum(["view-round", "view-explanation", "public-answer", "mr-fix-plan", "issue-plan", "rebase", "approved-mr-implementation", "approved-issue-implementation",
+  outputKind: z.enum(["view-round", "view-explanation", "public-answer", "mr-fix-plan", "issue-plan", "rebase", "commits", "approved-mr-implementation", "approved-issue-implementation",
     "direct-mr-implementation", "direct-issue-implementation"]).optional(),
   directActorId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
   directNoteId: z.string().min(1).max(128).optional(),
@@ -84,7 +84,7 @@ const reviewInput = z.object({
         && targetSha.length === 40 && baseSha === targetSha;
     }
     if (directActorId || directNoteId) return false;
-    if (outputKind === "rebase") return !!sourceBranch && !!gitIdentity && !approvedPlan && targetSha.length === 40 && baseSha.length === 40;
+    if (outputKind === "rebase" || outputKind === "commits") return !!sourceBranch && !!gitIdentity && !approvedPlan && targetSha.length === 40 && baseSha.length === 40;
     if (outputKind === "approved-mr-implementation") return !!sourceBranch && !!approvedPlan && !gitIdentity && targetSha.length === 40 && baseSha === targetSha;
     if (outputKind === "approved-issue-implementation") return !!approvedPlan && !sourceBranch && !gitIdentity && targetSha.length === 40 && baseSha === targetSha;
     return !sourceBranch && !gitIdentity && !approvedPlan;
@@ -232,6 +232,11 @@ const rebaseReceipt = Prisma.sql`task.trigger = 'CI_REBASE' AND receipt.input->>
   AND task."payloadJson"#>>'{ciRebase,targetProjectId}' = task."projectId"::text
   AND task."sourceBranch" = receipt.input->>'sourceBranch'
   AND task."targetBranch" = receipt.input->>'targetBranch'`;
+const commitsReceipt = Prisma.sql`task.trigger = 'CI_COMMITS' AND receipt.input->>'outputKind' = 'commits'
+  AND task."payloadJson"#>>'{ciCommits,targetHeadSha}' = receipt.input->>'baseSha'
+  AND task."payloadJson"#>>'{ciCommits,targetProjectId}' = task."projectId"::text
+  AND task."sourceBranch" = receipt.input->>'sourceBranch'
+  AND task."targetBranch" = receipt.input->>'targetBranch'`;
 
 function explanationScope(task: Prisma.Sql, from: Prisma.Sql, to: Prisma.Sql) {
   return Prisma.sql`${task}.trigger = 'MR_REVIEW_VIEW_COMPARE'
@@ -274,7 +279,7 @@ const approvedReceiptMatches = Prisma.sql`
   AND (task.trigger <> 'MR_FIX_PLAN_APPROVED_IMPLEMENTATION' OR (${approvedMrReceipt}))
   AND (task.trigger = 'ISSUE_PLAN_APPROVED_IMPLEMENTATION') = COALESCE(receipt.input->>'outputKind' = 'approved-issue-implementation', FALSE)
   AND (task.trigger <> 'ISSUE_PLAN_APPROVED_IMPLEMENTATION' OR (${approvedIssueReceipt}))`;
-const candidateReceiptMatches = Prisma.sql`((${rebaseReceipt}) OR (${approvedMrReceipt}) OR (${approvedIssueReceipt}) OR (${directReceipt}))`;
+const candidateReceiptMatches = Prisma.sql`((${rebaseReceipt}) OR (${commitsReceipt}) OR (${approvedMrReceipt}) OR (${approvedIssueReceipt}) OR (${directReceipt}))`;
 
 function viewRoundScope(task: Prisma.Sql, viewId: Prisma.Sql, baseSha: Prisma.Sql) {
   return Prisma.sql`${task}.trigger = 'MR_REVIEW_VIEW'
@@ -313,6 +318,8 @@ function matchingReceipt(actor: SubstrateActorIdentity, runId?: string, media = 
       AND (task.trigger IN ('MR_FIX_PLAN', 'MR_FIX_PLAN_REVISED')) = COALESCE(receipt.input->>'outputKind' = 'mr-fix-plan', FALSE)
       AND (task.trigger = 'CI_REBASE') = COALESCE(receipt.input->>'outputKind' = 'rebase', FALSE)
       AND (task.trigger <> 'CI_REBASE' OR (${rebaseReceipt}))
+      AND (task.trigger = 'CI_COMMITS') = COALESCE(receipt.input->>'outputKind' = 'commits', FALSE)
+      AND (task.trigger <> 'CI_COMMITS' OR (${commitsReceipt}))
       ${approvedReceiptMatches}
       AND (task.trigger IN ('PROFILE_CHANGE_NOTICE', 'PROFILE_HARVEST')) = COALESCE(receipt.input->>'workspaceKind' = 'project-reference', FALSE)
       AND CASE WHEN task.trigger = 'PROFILE_HARVEST' THEN task."projectDefaultBranch" = receipt.input->>'targetBranch'
@@ -496,7 +503,11 @@ export class SubstrateReviewReceipts {
           ? Prisma.sql`trigger = 'CI_REBASE' AND "sourceBranch" = ${input.sourceBranch!}
             AND "payloadJson"#>>'{ciRebase,targetHeadSha}' = ${input.baseSha}
             AND "payloadJson"#>>'{ciRebase,targetProjectId}' = "projectId"::text`
-          : input.outputKind === "approved-mr-implementation"
+          : input.outputKind === "commits"
+            ? Prisma.sql`trigger = 'CI_COMMITS' AND "sourceBranch" = ${input.sourceBranch!}
+              AND "payloadJson"#>>'{ciCommits,targetHeadSha}' = ${input.baseSha}
+              AND "payloadJson"#>>'{ciCommits,targetProjectId}' = "projectId"::text`
+            : input.outputKind === "approved-mr-implementation"
             ? Prisma.sql`trigger = 'MR_FIX_PLAN_APPROVED_IMPLEMENTATION' AND "sourceBranch" = ${input.sourceBranch!}
               AND "payloadJson"#>>'{approvedPlan,artifactId}' = ${input.approvedPlan!.artifactId}
               AND "payloadJson"#>>'{approvedPlan,planHash}' = ${input.approvedPlan!.planHash}
@@ -590,6 +601,8 @@ export class SubstrateReviewReceipts {
         AND task.status = 'RUNNING' AND task."headSha" = receipt."targetSha"
         AND (task.trigger = 'CI_REBASE') = COALESCE(receipt.input->>'outputKind' = 'rebase', FALSE)
         AND (task.trigger <> 'CI_REBASE' OR (${rebaseReceipt}))
+        AND (task.trigger = 'CI_COMMITS') = COALESCE(receipt.input->>'outputKind' = 'commits', FALSE)
+        AND (task.trigger <> 'CI_COMMITS' OR (${commitsReceipt}))
         ${approvedReceiptMatches}
         AND task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC')
     `);
@@ -652,14 +665,14 @@ export class SubstrateReviewReceipts {
         SELECT receipt."taskId", receipt.result, receipt."managerKey", receipt."gitCandidate", receipt.input->>'outputKind' AS "outputKind", task.trigger
         ${matchingReceipt(actor, runId)} AND receipt."targetSha" = ${result.targetSha}
         ${activity ? Prisma.sql`AND ${activityScope}` : Prisma.empty}
-        AND (task.trigger NOT IN ('MR_REVIEW_VIEW', 'MR_REVIEW_VIEW_COMPARE', 'SLASH_FIX', 'SLASH_BATCH', 'ISSUE_PLANNED_IMPLEMENTATION', 'MR_UPDATED_REVIEW', 'ISSUE_ASSIGNED_PLAN', 'ISSUE_PLAN_REVISED', 'MR_FIX_PLAN_REVISED', 'PROFILE_CHANGE_NOTICE', 'PROFILE_HARVEST', 'CI_REBASE', 'MR_FIX_PLAN_APPROVED_IMPLEMENTATION', 'ISSUE_PLAN_APPROVED_IMPLEMENTATION')
+        AND (task.trigger NOT IN ('MR_REVIEW_VIEW', 'MR_REVIEW_VIEW_COMPARE', 'SLASH_FIX', 'SLASH_BATCH', 'ISSUE_PLANNED_IMPLEMENTATION', 'MR_UPDATED_REVIEW', 'ISSUE_ASSIGNED_PLAN', 'ISSUE_PLAN_REVISED', 'MR_FIX_PLAN_REVISED', 'PROFILE_CHANGE_NOTICE', 'PROFILE_HARVEST', 'CI_REBASE', 'CI_COMMITS', 'MR_FIX_PLAN_APPROVED_IMPLEMENTATION', 'ISSUE_PLAN_APPROVED_IMPLEMENTATION')
           OR task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC'))
         FOR UPDATE OF task, run, receipt
       `);
       if (!row) return "missing";
       if (!row.managerKey || !verifyManagerProof(row.managerKey, runId, actor.uid, proof)) return "unverified";
       const implementation = isImplementationOutputKind(row.outputKind);
-      if (row.gitCandidate || (result.status !== "failed" && (row.outputKind === "rebase" || implementation))) return "conflict";
+      if (row.gitCandidate || (result.status !== "failed" && (row.outputKind === "rebase" || row.outputKind === "commits" || implementation))) return "conflict";
       if (result.status === "failed" && result.finalAnswerFailure && !implementation) return "conflict";
       if (declineReason && !isApprovedImplementationOutputKind(row.outputKind)) return "conflict";
       if (result.status !== "failed" && (row.trigger === "PROFILE_HARVEST") !== (result.status === "profile-harvest")) return "conflict";
@@ -696,7 +709,7 @@ export class SubstrateReviewReceipts {
       if (row.result !== null) return "conflict";
       const { bundle, ...candidate } = input;
       const bytes = Buffer.from(bundle, "base64url");
-      if ((!bytes.length && (row.kind !== "rebase" || (candidate.candidateSha !== candidate.targetSha && candidate.candidateSha !== candidate.baseSha)))
+      if ((!bytes.length && ((row.kind !== "rebase" && row.kind !== "commits") || (candidate.candidateSha !== candidate.targetSha && candidate.candidateSha !== candidate.baseSha)))
         || bytes.length > bundleLimit || bytes.toString("base64url") !== bundle ||
         createHash("sha256").update(bytes).digest("hex") !== candidate.bundleSha256) return "invalid";
       if (row.gitCandidate !== null) return isDeepStrictEqual(row.gitCandidate, candidate) ? "accepted" : "conflict";

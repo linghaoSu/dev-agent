@@ -287,9 +287,10 @@ export class GitLabReporter {
       return undefined;
     }
     const taskUrl = this.taskUrl(task.id);
-    const rebaseHead = task.trigger === "CI_REBASE" && savedRunnerRoute(task) === "ax" ? task.reportableHeadSha : undefined;
+    const rebaseHead = (task.trigger === "CI_REBASE" || task.trigger === "CI_COMMITS") && savedRunnerRoute(task) === "ax"
+      ? task.reportableHeadSha : undefined;
     const footerLines = rebaseHead
-      ? [...(options.footerLines ?? []), `已发布变基提交 \`${rebaseHead}\`。`]
+      ? [...(options.footerLines ?? []), task.trigger === "CI_COMMITS" ? `已发布整理后的提交 \`${rebaseHead}\`。` : `已发布变基提交 \`${rebaseHead}\`。`]
       : options.footerLines;
 
     if (await this.writeAutoFixDiscussionReply(task, logs, taskUrl, "success")) {

@@ -252,6 +252,7 @@ export function isStandaloneMergeRequestFixTask(task: Pick<Task, "trigger" | "co
     task.trigger === "MR_FIX_PLAN_REVISED" ||
     task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" ||
     task.trigger === "CI_REBASE" ||
+    task.trigger === "CI_COMMITS" ||
     isSlashFixTask(task) ||
     isSlashBatchTask(task);
 }
