@@ -1,4 +1,5 @@
 import type { FastifyInstance } from "fastify";
+import type { GlabClientConfig } from "../../glab-proxy-grant.ts";
 import { substrateActorVerifier } from "./review-intake.ts";
 import { deriveSessionIngressCapability, sealSessionIngressCapability, sessionBootRequest } from "./session-boot-proof.ts";
 import type { BoundSessionBoot, SubstrateSessionBootStore } from "./session-boot-store.ts";
@@ -17,6 +18,7 @@ interface BootDependencies {
     resume?: string;
     inputRevision: number;
     turnSelectionVersion?: 1;
+    glab?: GlabClientConfig;
   } | undefined>;
 }
 

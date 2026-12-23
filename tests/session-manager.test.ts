@@ -221,7 +221,7 @@ describe("SessionManager runtime ownership", () => {
     expect(options).toEqual(expect.objectContaining({
       workspaceHostPath: "/tmp/ci-agent/group/project/mr-45",
       env: expect.not.objectContaining({ GITLAB_TOKEN: expect.anything(), GITLAB_FE_PR_TOKEN: expect.anything() }),
-      secretEnv: { GITLAB_TOKEN: "alice-token" },
+      secretEnv: { GITLAB_TOKEN: "alice-token", CI_AGENT_GLAB_TOKEN: expect.stringMatching(/^ci-agent-glab-/) },
     }));
     expect(options).not.toHaveProperty("containerName");
     await expect(store.getSession(task.id)).resolves.toMatchObject({ gitlabUserId: 1, gitlabUsername: "alice" });

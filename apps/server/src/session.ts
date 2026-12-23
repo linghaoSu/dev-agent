@@ -50,6 +50,7 @@ import { actorIdentityFromOAuth, resolveTaskGitIdentity, type GitIdentity } from
 import { SessionActionError, isSubstrateSessionSource, sameSessionOpening, type SessionOpening, type ExpiredSession, type ExpiringSessionTarget, type TaskStore } from "./store.ts";
 import { CustomProviderError, loadCustomProvider } from "./custom-provider.ts";
 import { parseEncryptionKey } from "./token-cipher.ts";
+import { deriveGlabProxyKey, GLAB_TOKEN_ENV, sessionGlabProxyEnv } from "./glab-proxy-grant.ts";
 import { workspaceContainerPathForTask } from "./workspace-container-path.ts";
 import { tryAcquireMergeRequestLease, tryAcquireWorkspaceLease, type MergeRequestLeaseRelease } from "./workspace-lease.ts";
 import { isPinnedSubstrateReview } from "./runner-route.ts";
@@ -1077,8 +1078,12 @@ export class SessionManager {
       if (credential.injection) {
         await this.assertInjectionBeforeLaunch(task, credential.injection, providerLaunch.resolved.provider);
       }
+      const glabProxyKey = deriveGlabProxyKey(this.config, parseEncryptionKey(this.config.gitlabUserTokenEncryptionKey));
+      const sessionGlabEnv = sessionGlabProxyEnv(this.config, glabProxyKey, task, openedSession.id);
+      const { [GLAB_TOKEN_ENV]: glabToken, ...publicGlabEnv } = sessionGlabEnv;
       const launchEnv: Record<string, string> = {
         ...runnerEnvForMergeRequest(this.config, credential.injection),
+        ...publicGlabEnv,
         ...providerInjection.env,
         ...gatewayHistory?.env,
       };
@@ -1099,6 +1104,7 @@ export class SessionManager {
           workspaceHostPath: task.workspacePath,
           workspaceContainerPath: workspaceContainerPathForTask(task),
           env: launchEnv,
+          ...(glabToken ? { secretEnv: { [GLAB_TOKEN_ENV]: glabToken } } : {}),
           executables: runnerExecutables(this.config),
           // Retained containers ignore new mounts (docker exec); ephemeral
           // sessions still need the task capabilities parent when a pin exists.
@@ -1125,7 +1131,13 @@ export class SessionManager {
       if (releaseMergeRequest) this.mergeRequestLeaseReleases.set(task.id, releaseMergeRequest);
       if (releaseWorkspace) this.workspaceReleases.set(task.id, releaseWorkspace);
       if (gatewayHistory) process.once("close", () => void gatewayHistory.release().catch(() => undefined));
-      this.registerProcess(task.id, process, this.sessionRedactor(proxyToken, providerLaunch.redactSecrets), false, openedSession);
+      this.registerProcess(
+        task.id,
+        process,
+        this.sessionRedactor(proxyToken, [...(providerLaunch.redactSecrets ?? []), ...(glabToken ? [glabToken] : [])]),
+        false,
+        openedSession,
+      );
       // The process close handler now owns the leases, even if its executable is missing.
       releaseMergeRequest = undefined;
       releaseWorkspace = undefined;
@@ -1901,6 +1913,9 @@ export class SessionManager {
       signal.throwIfAborted();
       const sessionEnv = runnerEnvForSession(this.config, user, credential.injection);
       const { GITLAB_TOKEN, ...env } = sessionEnv;
+      const glabProxyKey = deriveGlabProxyKey(this.config, parseEncryptionKey(this.config.gitlabUserTokenEncryptionKey));
+      const sessionGlabEnv = sessionGlabProxyEnv(this.config, glabProxyKey, task, session.id, user.id);
+      const { [GLAB_TOKEN_ENV]: glabToken, ...publicGlabEnv } = sessionGlabEnv;
       // The full launch rather than the providerInjectionForAgent thin wrapper:
       // enforce's second line of defence needs the route actually resolved for
       // this launch, not just the injection.
@@ -1927,6 +1942,7 @@ export class SessionManager {
       } : prepareWorkspace;
       const launchEnv: Record<string, string> = {
         ...env,
+        ...publicGlabEnv,
         ...providerInjection.env,
         ...gatewayHistory?.env,
       };
@@ -1941,7 +1957,7 @@ export class SessionManager {
         workspaceHostPath: task.workspacePath,
         workspaceContainerPath: workspaceContainerPathForTask(task),
         env: launchEnv,
-        secretEnv: { GITLAB_TOKEN },
+        secretEnv: { GITLAB_TOKEN, ...(glabToken ? { [GLAB_TOKEN_ENV]: glabToken } : {}) },
         abortSignal: signal,
         ...this.dockerSessionCredential(task.id, session, credential.injection, user.id, fenceDockerWorkspace),
         ...(fenceDockerWorkspace ? { fenceDockerWorkspace: true as const } : {}),
@@ -1965,7 +1981,13 @@ export class SessionManager {
       if (fenceDockerWorkspace && proxyToken.token) {
         this.dockerQuestionGateway.set(process, { token: proxyToken.token, model: providerLaunch.model });
       }
-      this.registerProcess(task.id, process, this.sessionRedactor(proxyToken, providerLaunch.redactSecrets), false, session);
+      this.registerProcess(
+        task.id,
+        process,
+        this.sessionRedactor(proxyToken, [...(providerLaunch.redactSecrets ?? []), ...(glabToken ? [glabToken] : [])]),
+        false,
+        session,
+      );
       await this.confirmDockerExecutable(task.id, session, process, signal);
       const details = this.attachDetails.get(task.id);
       if (details?.waitingForAttach && this.processes.get(task.id) === process) delete details.waitingForAttach;

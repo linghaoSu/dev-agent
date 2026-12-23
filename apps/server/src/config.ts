@@ -156,6 +156,7 @@ export interface AppConfig {
   serverEgressProxy?: { url: string; authFile?: string };
   substrateActorCleanupConfigFile?: string;
   substrateActorJwtIssuer?: string;
+  substrateEgressAllowedHosts?: string[];
   browserRecordingEnabled?: boolean;
   /**
    * Env key prefixes that mark integration parameters in runner env and in
@@ -974,6 +975,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     ...serverEgressProxyFromEnv(env),
     ...(substrateActorCleanupConfigFile ? { substrateActorCleanupConfigFile } : {}),
     ...(substrateActorJwtIssuer ? { substrateActorJwtIssuer } : {}),
+    substrateEgressAllowedHosts: parseList(env.SUBSTRATE_EGRESS_ALLOWED_HOSTS).map((host) => host.trim()).filter(Boolean),
     browserRecordingEnabled: parseBooleanWithDefault(env.BROWSER_RECORDING_ENABLED, true),
     ...parseIntegrationParamConfig(env.INTEGRATION_PARAM_PREFIXES, env.INTEGRATION_PARAMS),
     codegraphInstallEnabled: parseBooleanWithDefault(env.CODEGRAPH_INSTALL_ENABLED, true),

@@ -32,6 +32,7 @@ func (c *claudeReview) command(executable, answer string) *exec.Cmd {
 		"ANTHROPIC_BASE_URL=" + c.gateway,
 		"ANTHROPIC_AUTH_TOKEN=substrate-egress-placeholder",
 		"NODE_EXTRA_CA_CERTS=/run/ci-agent-trust/roots.pem",
+		"SSL_CERT_FILE=/run/ci-agent-trust/roots.pem",
 		"DISABLE_AUTOUPDATER=1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
 	}
 	return cmd

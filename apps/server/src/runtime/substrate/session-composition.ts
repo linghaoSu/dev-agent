@@ -2,9 +2,10 @@ import type { FastifyInstance } from "fastify";
 import type { PrismaClient } from "@prisma/client";
 import type { SubstrateControlClient, SubstrateEgressRule } from "@ci-agent/runner/src/substrate/control.ts";
 import type { TaskStore } from "../../store.ts";
+import { glabClientConfigForOrigin, issueGlabProxyGrant } from "../../glab-proxy-grant.ts";
 import type { ActorRunStore } from "./actor-run-store.ts";
 import type { SubstrateActorService } from "./actor-service.ts";
-import { readSubstrateSessionRouter, reviewEgressSettings, type SubstrateReviewOptions, type SubstrateSessionOptions } from "./review-config.ts";
+import { parseGlobalEgressAllowedRules, readSubstrateSessionRouter, reviewEgressSettings, type SubstrateReviewOptions, type SubstrateSessionOptions } from "./review-config.ts";
 import { registerSubstrateSessionBoot, SUBSTRATE_SESSION_AUDIENCE } from "./session-boot-intake.ts";
 import { SubstrateSessionBootStore } from "./session-boot-store.ts";
 import { registerSubstrateSessionCheckout, SubstrateSessionCheckoutStore } from "./session-checkout.ts";
@@ -25,6 +26,8 @@ interface CompositionInput {
   control: SubstrateControlClient;
   runs: ActorRunStore;
   actors: SubstrateActorService;
+  glabProxyKey?: Buffer;
+  globalEgressAllowedHosts?: readonly string[];
 }
 
 export async function createNativeSessionComposition(config: CompositionInput) {
@@ -42,6 +45,7 @@ export async function createNativeSessionComposition(config: CompositionInput) {
     }] } } }];
   });
   if (rules.length !== 2) throw new Error("Invalid native Session Actor egress configuration");
+  rules.push(...parseGlobalEgressAllowedRules(config.globalEgressAllowedHosts, rules));
   const router = await readSubstrateSessionRouter(settings);
   const boot = new SubstrateSessionBootStore(db);
   const idle = new SubstrateSessionIdleStore(db);
@@ -68,12 +72,33 @@ export async function createNativeSessionComposition(config: CompositionInput) {
       async launch(binding) {
         const [run, opening] = await Promise.all([runs.get(binding.sessionId), store.getSession(binding.taskId)]);
         if (!run || opening?.id !== binding.sessionId || run.progress.actorUid !== binding.actorUid) return;
-        const [selected, inputRevision] = await Promise.all([
+        const [selected, inputRevision, task] = await Promise.all([
           model.active({ ...run.actor, uid: binding.actorUid }),
           idle.inputRevision({ taskId: opening.taskId, sessionId: opening.id, openedAt: opening.createdAt, gitlabUserId: binding.gitlabUserId }),
+          config.glabProxyKey ? store.getTask(opening.taskId) : Promise.resolve(undefined),
         ]);
         if (selected?.bootId !== binding.bootId || inputRevision === undefined) return;
-        return { origin: reviewOrigin, model: selected.model, ...(selected.effort ? { effort: selected.effort } : {}), inputRevision };
+        const glab = config.glabProxyKey && task
+          ? glabClientConfigForOrigin(
+              config.gitlabOrigin,
+              reviewOrigin,
+              issueGlabProxyGrant({
+                kind: "session",
+                taskId: task.id,
+                projectId: task.project.id,
+                projectPath: task.project.pathWithNamespace,
+                ...(task.mergeRequest?.sourceProject ? {
+                  sourceProjectId: task.mergeRequest.sourceProject.id,
+                  sourceProjectPath: task.mergeRequest.sourceProject.pathWithNamespace,
+                } : {}),
+                allowCurrentProjectWrite: true,
+                gitlabUserId: binding.gitlabUserId,
+                sessionId: binding.sessionId,
+                actorUid: binding.actorUid,
+              }, config.glabProxyKey),
+            )
+          : undefined;
+        return { origin: reviewOrigin, model: selected.model, ...(selected.effort ? { effort: selected.effort } : {}), inputRevision, ...(glab ? { glab } : {}) };
       },
     });
   }

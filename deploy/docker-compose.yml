@@ -112,6 +112,7 @@ services:
       SKILL_REGISTRY_ENABLED: ${SKILL_REGISTRY_ENABLED:-1}
       SKILL_STORE_ROOT: ${SKILL_STORE_ROOT:-/opt/fe-agent/skill-store}
       SKILL_SOURCE_ALLOWED_HOSTS: ${SKILL_SOURCE_ALLOWED_HOSTS:-}
+      SUBSTRATE_EGRESS_ALLOWED_HOSTS: ${SUBSTRATE_EGRESS_ALLOWED_HOSTS:-}
       SKILL_DIR_SOURCES_ENABLED: ${SKILL_DIR_SOURCES_ENABLED:-0}
       # Registry npm skill packages are fetched from; same mirror the images use.
       SKILL_NPM_REGISTRY: ${SKILL_NPM_REGISTRY:-https://registry.npmjs.org}

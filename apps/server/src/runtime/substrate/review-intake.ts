@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { PrismaClient } from "@prisma/client";
 import { createRemoteJWKSet, errors, jwtVerify, type JWTVerifyGetKey } from "jose";
 import { createTaskRedactor } from "@ci-agent/shared";
+import type { GlabClientConfig } from "../../glab-proxy-grant.ts";
 import { browserBundleBodyLimit, browserRecordingLimit } from "./browser-artifacts.ts";
 import { nativePreviewNonceHeader, registerNativePlaywrightPreviewIntake } from "./browser-preview-intake.ts";
 import { createNativePlaywrightPreview, type NativePlaywrightPreview } from "./browser-preview.ts";
@@ -72,24 +73,31 @@ export function substrateActorVerifier(issuer: string, key?: JWTVerifyGetKey, au
   };
 }
 
+const GLAB_GRANT_PATTERN = /ci-agent-glab-[A-Za-z0-9._-]+/g;
+
+function scrubGlabGrant(value: string): string {
+  return value.replace(GLAB_GRANT_PATTERN, "[REDACTED]");
+}
+
 function sanitizeResult(result: SubstrateReviewResult, token: string): SubstrateReviewResult {
   if (result.status === "failed") return result;
   const redactor = createTaskRedactor({ secrets: [token] });
-  if (result.status === "planned" || result.status === "answered") return { ...result, markdown: redactor.redact(result.markdown) };
-  if (result.status === "view-round-completed") return { ...result, answer: redactor.redact(result.answer) };
-  if (result.status === "explained") return { ...result, explanation: redactor.redact(result.explanation) };
-  if (result.status === "profile-draft" || result.status === "profile-harvest") return { ...result, draft: redactor.redact(result.draft) };
-  const redact = (value: string | undefined) => value === undefined ? undefined : redactor.redact(value);
+  const scrub = (value: string) => scrubGlabGrant(redactor.redact(value));
+  if (result.status === "planned" || result.status === "answered") return { ...result, markdown: scrub(result.markdown) };
+  if (result.status === "view-round-completed") return { ...result, answer: scrub(result.answer) };
+  if (result.status === "explained") return { ...result, explanation: scrub(result.explanation) };
+  if (result.status === "profile-draft" || result.status === "profile-harvest") return { ...result, draft: scrub(result.draft) };
+  const redact = (value: string | undefined) => value === undefined ? undefined : scrub(value);
   const { changeSummary, comments, resolvedDiscussions } = result.review;
   return { ...result, review: {
     ...(changeSummary === undefined ? {} : { changeSummary: redact(changeSummary) }),
     ...(resolvedDiscussions === undefined ? {} : {
       resolvedDiscussions: resolvedDiscussions.flatMap(({ discussionId, evidence }) =>
-        redactor.redact(discussionId) === discussionId ? [{ discussionId, evidence: redactor.redact(evidence) }] : []),
+        scrub(discussionId) === discussionId ? [{ discussionId, evidence: scrub(evidence) }] : []),
     }),
     comments: comments.map(({ line, ...text }) => ({
       ...Object.fromEntries(Object.entries(text).map(([key, value]) => [key, redact(value)])),
-      body: redactor.redact(text.body), ...(line === undefined ? {} : { line }),
+      body: scrub(text.body), ...(line === undefined ? {} : { line }),
     })),
   } };
 }
@@ -97,12 +105,13 @@ function sanitizeResult(result: SubstrateReviewResult, token: string): Substrate
 export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pick<SubstrateReviewReceipts, "input" | "bindManagerKey" | "recordResult">
   & Partial<Pick<SubstrateReviewReceipts, "recordGitCandidate" | "recordBrowserArtifacts" | "authorizeBrowserRecording" | "browserSeal" | "taskEnvironment" | "recordActivity">>,
   verify: ReturnType<typeof substrateActorVerifier>, browserPreview?: NativePlaywrightPreview,
-  readEnvironment?: ReadReviewEnvironment, secrets: (string | undefined)[] = []): void {
+  readEnvironment?: ReadReviewEnvironment, secrets: (string | undefined)[] = [],
+  glabConfigForRun?: (runId: string, actor: SubstrateActorIdentity) => Promise<GlabClientConfig | undefined>): void {
   function cleanCommands(message: { activity?: { steps: { command?: string; output?: string }[] } }, token: string) {
     const redactor = createTaskRedactor({ secrets: [token, ...secrets] });
     for (const step of message.activity?.steps ?? []) {
-      if (step.command) step.command = redactor.redact(step.command);
-      if (step.output) step.output = redactor.redact(step.output);
+      if (step.command) step.command = scrubGlabGrant(redactor.redact(step.command));
+      if (step.output) step.output = scrubGlabGrant(redactor.redact(step.output));
     }
   }
   if (browserPreview) registerNativePlaywrightPreviewIntake(app, browserPreview, verify);
@@ -127,7 +136,8 @@ export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pi
       if (!runId.success) return reply.code(404).send();
       const input = await receipts.input(identity.actor, runId.data);
       if (!input) return reply.code(404).send();
-      return reply.header("cache-control", "no-store").send({ ...input, supportsFailureStage: true,
+      const glab = glabConfigForRun ? await glabConfigForRun(input.runId, identity.actor).catch(() => undefined) : undefined;
+      return reply.header("cache-control", "no-store").send({ ...input, ...(glab ? { glab } : {}), supportsFailureStage: true,
         ...(isImplementationOutputKind(input.outputKind) && { supportsFinalAnswerFailure: true, finalAnswerDeclineReasonVersion: 1 }),
         ...(authorizeRecording && input.browserArtifactsVersion === 1 && {
           ...(receipts.recordActivity && input.supportsLiveReviewActivity && input.outputKind === undefined && input.workspaceKind === undefined && { supportsReviewPreparation: true }),
@@ -288,7 +298,8 @@ function jsonBody(body: unknown): unknown {
 /** The signed PUT and both authenticated GETs must see the same in-memory frames. */
 export function createConfiguredSubstrateReviewIntake(db: PrismaClient, issuer: string,
   browserArtifactRoot: string | undefined, enablePreview: boolean, readEnvironment?: ReadReviewEnvironment, secrets: (string | undefined)[] = [],
-  previewReviews: readonly AdditionalReviewProject[] = [], testIp?: TestIpConfig) {
+  previewReviews: readonly AdditionalReviewProject[] = [], testIp?: TestIpConfig,
+  glabConfigForRun?: (runId: string, actor: SubstrateActorIdentity) => Promise<GlabClientConfig | undefined>) {
   const receipts = new SubstrateReviewReceipts(db, browserArtifactRoot);
   const verify = substrateActorVerifier(issuer);
   const preview = enablePreview ? createNativePlaywrightPreview((runId, actor) =>
@@ -296,7 +307,7 @@ export function createConfiguredSubstrateReviewIntake(db: PrismaClient, issuer: 
   return {
     frames: preview?.source,
     register(app: FastifyInstance) {
-      registerSubstrateReviewIntake(app, receipts, verify, preview, readEnvironment, secrets);
+      registerSubstrateReviewIntake(app, receipts, verify, preview, readEnvironment, secrets, glabConfigForRun);
       if (testIp && enablePreview) registerTestIpIntake(app, db, verify, testIp, secrets);
     },
   };

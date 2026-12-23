@@ -34,6 +34,8 @@ import { createTaskHandlerRegistry } from "./task-handlers.ts";
 import { sweepProxyTokenDirs } from "./proxy-token-file.ts";
 import { parseEncryptionKey } from "./token-cipher.ts";
 import { createActorTokenFeed, taskGitCredentialEnv } from "./git-credential-grant.ts";
+import { deriveGlabProxyKey, glabClientConfigForOrigin, issueGlabProxyGrant } from "./glab-proxy-grant.ts";
+import { triggerTraits } from "./trigger-traits.ts";
 import { SessionManager } from "./session.ts";
 import { createTaskPersistence } from "./store-factory.ts";
 import { createModelUpstream } from "./outbound-http.ts";
@@ -148,6 +150,7 @@ const skillRegistry = skillStore
     })
   : undefined;
 const gitCredentialGrantKey = parseEncryptionKey(config.gitlabUserTokenEncryptionKey);
+const glabProxyKey = deriveGlabProxyKey(config, gitCredentialGrantKey);
 const actorTokenFeed = createActorTokenFeed();
 const workerUserAuth = userAuth.enabled
   ? {
@@ -174,6 +177,8 @@ const substrateRuntime = substrateActorCleanupConfigFile
   ? await import("./runtime/substrate/review-runtime.ts").then(({ loadSubstrateRuntime }) => loadSubstrateRuntime({
     configFile: substrateActorCleanupConfigFile, db: prisma, store, gitlab: gitlabClient, gitlabBaseUrl: config.gitlabUrl,
     issuer: config.substrateActorJwtIssuer,
+    glabProxyKey,
+    ...(config.substrateEgressAllowedHosts?.length ? { globalEgressAllowedHosts: config.substrateEgressAllowedHosts } : {}),
     projectEnvironmentRevision: projectEnvironment.revision,
     hoverProtocol: moduleNativeHoverProtocol,
     retryReviewStore: (task, refs, predecessor, signal): Promise<void> =>
@@ -416,7 +421,31 @@ const reviewIntake = config.substrateActorJwtIssuer
       project: substrateRuntime.testEgressProject, cidrs: substrateRuntime.testEgressCidrs,
       reserved: [...substrateRuntime.testEgressReservedHosts, new URL(config.publicBaseUrl).hostname,
         ...[config.databaseUrl, config.redisUrl].flatMap(url => url && URL.parse(url)?.hostname ? [new URL(url).hostname] : [])],
-    } : undefined)
+    } : undefined,
+    async (runId, actor) => {
+      const actorRun = await prisma.substrateActorRun.findUnique({ where: { runId } });
+      if (!actorRun?.taskId) return undefined;
+      const task = await store.getTask(actorRun.taskId);
+      if (!task || task.trigger === "PROFILE_CHANGE_NOTICE") return undefined;
+      const origin = substrateRuntime?.reviewOriginForProject(task.project.id);
+      if (!origin) return undefined;
+      const actorUserId = (task.approvalActor ?? task.triggerActor)?.gitlabUserId;
+      const token = issueGlabProxyGrant({
+        kind: "task",
+        taskId: task.id,
+        projectId: task.project.id,
+        projectPath: task.project.pathWithNamespace,
+        ...(task.mergeRequest?.sourceProject ? {
+          sourceProjectId: task.mergeRequest.sourceProject.id,
+          sourceProjectPath: task.mergeRequest.sourceProject.pathWithNamespace,
+        } : {}),
+        allowCurrentProjectWrite: triggerTraits(task.trigger).writesToRepo,
+        ...(actorUserId !== undefined ? { gitlabUserId: actorUserId } : {}),
+        ...(task.runOwner ? { runOwner: task.runOwner } : {}),
+        actorUid: actor.uid,
+      }, glabProxyKey);
+      return glabClientConfigForOrigin(config.gitlabUrl, origin, token);
+    })
   : undefined;
 const app = await createServerApp({
   ...(reviewIntake?.frames && { nativePreviewFrames: (task: Task) =>
@@ -432,6 +461,13 @@ const app = await createServerApp({
   codexGatewayHistory,
   projectEnvironment,
   projectTestEgressDb: prisma,
+  isGlabActorLive: async (taskId: string, actorUid: string) => {
+    const active = await prisma.substrateActorRun.findFirst({
+      where: { taskId, actorUid, state: { in: ["starting", "running"] } },
+      select: { runId: true },
+    });
+    return Boolean(active);
+  },
   testEgressReservedHosts: substrateRuntime?.testEgressReservedHosts,
   testEgressCidrs: substrateRuntime?.testEgressCidrs,
   testEgressProjectId: reviewIntake?.frames ? substrateRuntime?.testEgressProject?.id : undefined,

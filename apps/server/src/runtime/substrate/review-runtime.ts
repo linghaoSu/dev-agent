@@ -15,7 +15,7 @@ import { hasSubstrateWorkerWaitMarker } from "../../runner-route.ts";
 import { createSubstrateActorReaper } from "./actor-reaper.ts";
 import { PrismaActorRunStore, type ActorRun } from "./actor-run-store.ts";
 import { SubstrateActorService } from "./actor-service.ts";
-import { readSubstrateDeploymentConfig, reviewEgressSettings, type InFlightCodexApproval, type SubstrateDependencyScanOptions, type SubstrateReviewOptions, type SubstrateViewHoverOptions, type SubstrateViewDiffOptions } from "./review-config.ts";
+import { parseGlobalEgressAllowedRules, readSubstrateDeploymentConfig, reviewEgressSettings, type InFlightCodexApproval, type SubstrateDependencyScanOptions, type SubstrateReviewOptions, type SubstrateViewHoverOptions, type SubstrateViewDiffOptions } from "./review-config.ts";
 import { SubstrateDependencyScanDispatcher } from "./dependency-scan-dispatch.ts";
 import { SubstrateDependencyScanReceipts } from "./dependency-scan-receipt.ts";
 import { buildDependencyScanActorTemplate, buildReadOnlyActorTemplate } from "./dependency-scan-template.ts";
@@ -39,14 +39,15 @@ import { SubstrateViewHoverDispatcher } from "./view-hover-dispatch.ts";
 import { buildViewDiffActorTemplate, buildViewHoverActorTemplate, goHoverServices, type GoHoverNetwork } from "./view-diff-template.ts";
 
 export function dependencyScanActorPlan(control: Control, atespace: string, scan: SubstrateDependencyScanOptions,
-  gitlabBaseUrl: string, analysis?: IndexScanAnalysis) {
+  gitlabBaseUrl: string, analysis?: IndexScanAnalysis, globalEgressAllowedHosts?: readonly string[]) {
   const gitlab = new URL(gitlabBaseUrl);
   if (gitlab.username || gitlab.password || gitlab.search || gitlab.hash) throw new Error("Invalid GitLab origin for dependency scan");
   const runtime = analysis ? scan.index : scan;
   if (!runtime) throw new Error("Substrate index scan requires a separately pinned image and resources");
-  const { template, templateVersion, rules } = buildDependencyScanActorTemplate({
+  const { template, templateVersion, rules: baseRules } = buildDependencyScanActorTemplate({
     atespace, ...scan, ...runtime, repositoryOrigin: gitlab.origin, ...(analysis ? { analysis } : {}),
   });
+  const rules = [...baseRules, ...parseGlobalEgressAllowedRules(globalEgressAllowedHosts, baseRules)];
   return {
     repositoryOrigin: gitlab.origin,
     plan: async (prior: { templateVersion: string } | undefined, signal: AbortSignal) => {
@@ -59,10 +60,12 @@ export function dependencyScanActorPlan(control: Control, atespace: string, scan
   };
 }
 
-export function viewDiffActorPlan(control: Control, atespace: string, options: SubstrateViewDiffOptions, gitlabBaseUrl: string) {
+export function viewDiffActorPlan(control: Control, atespace: string, options: SubstrateViewDiffOptions, gitlabBaseUrl: string,
+  globalEgressAllowedHosts?: readonly string[]) {
   const gitlab = new URL(gitlabBaseUrl);
   if (gitlab.username || gitlab.password || gitlab.search || gitlab.hash) throw new Error("Invalid GitLab origin for view diff");
-  const { template, templateVersion, rules } = buildViewDiffActorTemplate({ atespace, ...options, repositoryOrigin: gitlab.origin });
+  const { template, templateVersion, rules: baseRules } = buildViewDiffActorTemplate({ atespace, ...options, repositoryOrigin: gitlab.origin });
+  const rules = [...baseRules, ...parseGlobalEgressAllowedRules(globalEgressAllowedHosts, baseRules)];
   return {
     repositoryOrigin: gitlab.origin,
     plan: async (prior: { templateVersion: string } | undefined, signal: AbortSignal) => {
@@ -74,18 +77,19 @@ export function viewDiffActorPlan(control: Control, atespace: string, options: S
 }
 
 function viewHoverActorPlan(control: Control, atespace: string, options: SubstrateViewHoverOptions, gitlabBaseUrl: string,
-  goNetwork?: GoHoverNetwork) {
+  goNetwork?: GoHoverNetwork, globalEgressAllowedHosts?: readonly string[]) {
   const gitlab = new URL(gitlabBaseUrl);
   if (gitlab.username || gitlab.password || gitlab.search || gitlab.hash) throw new Error("Invalid GitLab origin for view hover");
   if (options.language === "go" && !goNetwork) throw new Error("Native Go hover requires active Go hover settings");
   if (options.language === "vue" && !options.vueRegistry) throw new Error("Native Vue hover requires an explicit package registry");
-  const { template, templateVersion, rules } = buildViewHoverActorTemplate({
+  const { template, templateVersion, rules: baseRules } = buildViewHoverActorTemplate({
     atespace, ...options, repositoryOrigin: gitlab.origin,
     goNetwork: options.language === "go" ? goNetwork : undefined,
     durableGoCache: Boolean(options.durableGoCache),
     vueRegistry: options.language === "vue" ? options.vueRegistry : undefined,
     durableVueCache: Boolean(options.durableVueCache),
   });
+  const rules = [...baseRules, ...parseGlobalEgressAllowedRules(globalEgressAllowedHosts, baseRules)];
   return {
     repositoryOrigin: gitlab.origin,
     identity: async (signal: AbortSignal) => (await ensureActorTemplate(control, template, signal)).metadata.uid,
@@ -115,10 +119,10 @@ export function packCheckoutProject(atespace: string, review: SubstrateReviewOpt
 export function reviewActorPlan(control: Control, atespace: string, review: SubstrateReviewOptions,
   gitlabBaseUrl: string, park?: (scope: string, head: string, signal: AbortSignal) => Promise<void>,
   readContinuation?: () => Promise<InFlightCodexApproval | undefined>, consumer?: ReviewStoreConsumer,
-  readTestOrigins?: ReviewTestEgress) {
+  readTestOrigins?: ReviewTestEgress, globalEgressAllowedHosts?: readonly string[]) {
   const { images, playwright } = review;
   const plain = { ...review, playwright: undefined };
-  const { gitlabOrigin, reviewOrigin, rules } = reviewEgressSettings(plain, gitlabBaseUrl);
+  const { gitlabOrigin, reviewOrigin, rules } = reviewEgressSettings(plain, gitlabBaseUrl, undefined, globalEgressAllowedHosts);
   const plainTemplate = { atespace, ...plain, reviewOrigin };
   const baseTemplate = buildReviewActorTemplate(plainTemplate);
   if (review.rebaseManagerImage && (!review.skillCheckoutImage || review.model.provider !== "codex-native-oauth")) {
@@ -128,7 +132,7 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
     throw new Error("Substrate Playwright requires a separately pinned Codex image with the browser client");
   }
   const browser = playwright && { atespace, ...review, reviewOrigin, images: { ...images, codex: playwright.codexImage } };
-  const browserRules = browser && reviewEgressSettings(review, gitlabBaseUrl).rules;
+  const browserRules = browser && reviewEgressSettings(review, gitlabBaseUrl, undefined, globalEgressAllowedHosts).rules;
   if (browser) buildReviewActorTemplate(browser);
   const approvedIssue = review.approvedIssueImplementation;
   const issueBrowser = approvedIssue?.playwright && {
@@ -291,7 +295,7 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
         const reviewScope = createHash("sha256").update(JSON.stringify([...scope, templateVersion, rules])).digest("hex");
         if (!prior && task.headSha) await park?.(reviewScope, task.headSha, signal);
         return { atespace, actorTemplate: template.metadata, templateVersion, reviewScope,
-          rules: reviewEgressSettings(plain, gitlabBaseUrl, task.id).rules, ...(continuation && { continuation }) };
+          rules: reviewEgressSettings(plain, gitlabBaseUrl, task.id, globalEgressAllowedHosts).rules, ...(continuation && { continuation }) };
       }
       return { atespace, actorTemplate: template.metadata, templateVersion, ...(refreshAfterStore && { refreshAfterStore }), ...policy };
     },
@@ -310,6 +314,8 @@ export async function loadSubstrateRuntime(input: {
   db: PrismaClient;
   store?: TaskStore;
   gitlab: Pick<GitLabClient, "getProject" | "getMergeRequest" | "getBranchHeadSha"> & Partial<Pick<GitLabClient, "getIssue">>;
+  glabProxyKey?: Buffer;
+  globalEgressAllowedHosts?: readonly string[];
   onCleanupError(runId: string): void;
 }) {
   const { cleanup: { atespace, ...connection }, review, additionalReviews = [], session, dependencyScan, viewDiff, viewHover } = await readSubstrateDeploymentConfig(input.configFile);
@@ -382,22 +388,22 @@ export async function loadSubstrateRuntime(input: {
           review === primary && review.playwright?.preparedVueStore && viewHover && viewPrewarmReceipts && input.hoverProtocol && input.store
             ? { receipts: viewPrewarmReceipts, cache: cacheStore, retry: input.retryReviewStore,
               recipe: (task, origins) => reviewStoreFor(task, review, viewHover, atespace, input.gitlabBaseUrl, origins) } : undefined,
-          readTestOrigins),
+          readTestOrigins, input.globalEgressAllowedHosts),
       }, additional);
     };
     const dispatcher = review && makeDispatcher(review, additionalReviews.map(row => makeDispatcher(row)));
-    const scanPlan = dependencyScan && dependencyScanActorPlan(control, atespace, dependencyScan, input.gitlabBaseUrl);
+    const scanPlan = dependencyScan && dependencyScanActorPlan(control, atespace, dependencyScan, input.gitlabBaseUrl, undefined, input.globalEgressAllowedHosts);
     const scanReceipts = scanPlan && new SubstrateDependencyScanReceipts(input.db, scanPlan.repositoryOrigin);
     const indexPlans = dependencyScan?.index && {
-      typescript: dependencyScanActorPlan(control, atespace, dependencyScan, input.gitlabBaseUrl, "typescript"),
-      mixed: dependencyScanActorPlan(control, atespace, dependencyScan, input.gitlabBaseUrl, "mixed"),
+      typescript: dependencyScanActorPlan(control, atespace, dependencyScan, input.gitlabBaseUrl, "typescript", input.globalEgressAllowedHosts),
+      mixed: dependencyScanActorPlan(control, atespace, dependencyScan, input.gitlabBaseUrl, "mixed", input.globalEgressAllowedHosts),
     };
     const dependencyGoScan = dependencyScan && scanPlan && scanReceipts && new SubstrateDependencyScanDispatcher({
       project: dependencyScan.project, gitlabBaseUrl: input.gitlabBaseUrl, gitlab: input.gitlab, runs, actors,
       receipts: scanReceipts, plan: scanPlan.plan,
       ...(indexPlans ? { indexPlan: (analysis, prior, signal) => indexPlans[analysis].plan(prior, signal) } : {}),
     });
-    const viewPlan = viewDiff && viewDiffActorPlan(control, atespace, viewDiff, input.gitlabBaseUrl);
+    const viewPlan = viewDiff && viewDiffActorPlan(control, atespace, viewDiff, input.gitlabBaseUrl, input.globalEgressAllowedHosts);
     const viewDiffReceipts = viewPlan && new SubstrateViewDiffReceipts(input.db, viewPlan.repositoryOrigin);
     const nativeViewDiff = viewDiff && viewPlan && viewDiffReceipts && new SubstrateViewDiffDispatcher({
       project: viewDiff.project, gitlab: input.gitlab, gitlabBaseUrl: input.gitlabBaseUrl,
@@ -405,11 +411,15 @@ export async function loadSubstrateRuntime(input: {
     });
     const privateExecute = review?.privateQuestion
       ? (await import("./private-question-runtime.ts")).createPrivateQuestionExecutor({
-        atespace, review, control, runs, actors, onCleanupError: input.onCleanupError,
+        atespace, review, control, runs, actors,
+        ...(input.globalEgressAllowedHosts?.length ? { globalEgressAllowedHosts: input.globalEgressAllowedHosts } : {}),
+        onCleanupError: input.onCleanupError,
       }) : undefined;
     const interactive = session && review && input.issuer && input.store ? await createNativeSessionComposition({
       db: input.db, store: input.store, issuer: input.issuer, gitlabOrigin: input.gitlabBaseUrl, atespace,
       review, settings: session, control, runs, actors,
+      ...(input.glabProxyKey ? { glabProxyKey: input.glabProxyKey } : {}),
+      ...(input.globalEgressAllowedHosts?.length ? { globalEgressAllowedHosts: input.globalEgressAllowedHosts } : {}),
     }) : undefined;
     const planActors = interactive && review?.plannotator
       ? (await import("./plannotator-runtime.ts")).createPlanActors({
@@ -419,7 +429,7 @@ export async function loadSubstrateRuntime(input: {
     let nativeViewHover: NativeViewHoverPort | undefined;
     if (viewHover && viewHoverReceipts && input.hoverProtocol) {
       const dispatch = (options: SubstrateViewHoverOptions, partition?: HoverReceiptPartition) => {
-        const { plan, identity } = viewHoverActorPlan(control, atespace, options, input.gitlabBaseUrl, input.goHoverNetwork);
+        const { plan, identity } = viewHoverActorPlan(control, atespace, options, input.gitlabBaseUrl, input.goHoverNetwork, input.globalEgressAllowedHosts);
         const cacheOptions = options.durableGoCache ?? options.durableVueCache;
         const go = input.goHoverNetwork;
         const registry = options.durableVueCache ? URL.parse(options.vueRegistry ?? "")?.href : undefined;
@@ -503,6 +513,8 @@ export async function loadSubstrateRuntime(input: {
       claudeGatewayProject: review?.claude ? review.project : undefined,
       additionalGatewayProjects: additionalReviews.map(({ project, allowUpdatedReview }) => ({ ...project, allowUpdatedReview })),
       modelGatewayProject: review?.model.provider === "codex-native-oauth" ? review.project : undefined,
+      reviewOriginForProject: (projectId: number): string | undefined =>
+        [review, ...additionalReviews].find(row => row?.project.id === projectId)?.reviewOrigin,
       reap: async () => {
         await Promise.all([reaper.reap(), interactive?.sessions.reconcileSuspensions(atespace)]);
       },

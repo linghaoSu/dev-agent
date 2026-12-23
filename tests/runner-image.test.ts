@@ -130,7 +130,8 @@ describe("runner image release gate", () => {
     expect(dockerfile).toContain("https://gitlab.com/gitlab-org/cli/-/releases/v${GLAB_VERSION}/downloads/${glab_asset}");
     expect(dockerfile).toContain("https://gitlab.com/gitlab-org/cli/-/releases/v${GLAB_VERSION}/downloads/checksums.txt");
     expect(dockerfile).toContain("glab archive contains unsafe paths");
-    expect(dockerfile).toContain('install -m 0755 "$glab_tmp/bin/glab" /usr/local/bin/glab');
+    expect(dockerfile).toContain('install -m 0755 "$glab_tmp/bin/glab" /usr/local/lib/ci-agent/glab');
+    expect(dockerfile).toContain("COPY --chmod=0755 docker/glab-wrapper.sh /usr/local/bin/glab");
     expect(dockerfile).toContain("glab --version");
     expect(dockerfile).toContain("https://github.com/rtk-ai/rtk/releases/download/${RTK_VERSION}/${rtk_asset}");
     expect(dockerfile).toContain("https://github.com/rtk-ai/rtk/releases/download/${RTK_VERSION}/checksums.txt");

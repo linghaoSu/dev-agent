@@ -43,7 +43,8 @@ export function sessionActorTemplate(input: SessionTemplateInput): { template: S
     containers: [
       {
         name: "coding-agent", image: images.session,
-        env: [{ name: "CI_AGENT_SESSION_ORIGIN", value: sessionOrigin }, { name: "NODE_EXTRA_CA_CERTS", value: caFile }],
+        env: [{ name: "CI_AGENT_SESSION_ORIGIN", value: sessionOrigin }, { name: "NODE_EXTRA_CA_CERTS", value: caFile },
+          { name: "SSL_CERT_FILE", value: caFile }],
         volumeMounts: [mount("workspace"), mount("checkout"), mount("home"), mount("control"), mount("trust")],
         securityContext: capabilities("CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID", "NET_BIND_SERVICE", "KILL"),
       },
