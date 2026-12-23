@@ -115,7 +115,7 @@ export function defineTaskStoreContract({
     it("finds the MR's most recently started review, fix or plan task for /session open (phase 2 2.10-4)", async () => {
       // Pins the derived set to today's review triggers plus the MR context-reuse triggers (isMergeRequestContextReuseTask).
       expect([...MERGE_REQUEST_SESSION_SOURCE_TRIGGERS].sort()).toEqual([
-        "CI_REBASE", "MR_ASSIGNED_REVIEW", "MR_AUTO_FIX", "MR_FIX_PLAN", "MR_FIX_PLAN_APPROVED_IMPLEMENTATION", "MR_FIX_PLAN_REVISED",
+        "CI_COMMITS", "CI_REBASE", "MR_ASSIGNED_REVIEW", "MR_AUTO_FIX", "MR_FIX_PLAN", "MR_FIX_PLAN_APPROVED_IMPLEMENTATION", "MR_FIX_PLAN_REVISED",
         "MR_REVIEW_FOLLOWUP", "MR_UPDATED_REVIEW", "SLASH_BATCH", "SLASH_FIX", "SLASH_REVIEW",
       ]);
       await withStore(createStore, async (store) => {
