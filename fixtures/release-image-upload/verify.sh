@@ -4,22 +4,25 @@ umask 077
 
 dir=$(mktemp -d "${RUNNER_TEMP:?}/image-upload.XXXXXXXX")
 name="image-upload-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}"
-repository=127.0.0.1:18474/probe
+registry_host="$name.test"
+repository="$registry_host:18474/probe"
 image="$repository:fixture"
 trust="/usr/local/share/ca-certificates/$name.crt"
-docker_certs=/etc/docker/certs.d/127.0.0.1:18474
+docker_certs="/etc/docker/certs.d/$registry_host:18474"
 cleanup() {
   docker rm -f "$name" >/dev/null 2>&1 || true
   sudo rm -f "$trust" "$docker_certs/ca.crt"
   sudo rmdir "$docker_certs" 2>/dev/null || true
+  sudo sed -i "/^127[.]0[.]0[.]1 $name[.]test\$/d" /etc/hosts
   sudo update-ca-certificates >/dev/null
   rm -rf "$dir"
 }
 trap cleanup EXIT
 
 skopeo --version
+printf '127.0.0.1 %s\n' "$registry_host" | sudo tee -a /etc/hosts >/dev/null
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=127.0.0.1 \
-  -addext subjectAltName=IP:127.0.0.1 -keyout "$dir/key" -out "$dir/cert" 2>/dev/null
+  -addext "subjectAltName=DNS:$registry_host,IP:127.0.0.1" -keyout "$dir/key" -out "$dir/cert" 2>/dev/null
 chmod 0444 "$dir/key" "$dir/cert"
 sudo install -m 0644 "$dir/cert" "$trust"
 sudo mkdir -p "$docker_certs"
