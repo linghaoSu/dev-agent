@@ -1079,7 +1079,7 @@ export class SessionManager {
         await this.assertInjectionBeforeLaunch(task, credential.injection, providerLaunch.resolved.provider);
       }
       const glabProxyKey = deriveGlabProxyKey(this.config, parseEncryptionKey(this.config.gitlabUserTokenEncryptionKey));
-      const sessionGlabEnv = sessionGlabProxyEnv(this.config, glabProxyKey, task, openedSession.id, user?.id);
+      const sessionGlabEnv = sessionGlabProxyEnv(this.config, glabProxyKey, task, openedSession.id);
       const { [GLAB_TOKEN_ENV]: glabToken, ...publicGlabEnv } = sessionGlabEnv;
       const launchEnv: Record<string, string> = {
         ...runnerEnvForMergeRequest(this.config, credential.injection),
@@ -1134,7 +1134,7 @@ export class SessionManager {
       this.registerProcess(
         task.id,
         process,
-        this.sessionRedactor(proxyToken, [...providerLaunch.redactSecrets, ...(glabToken ? [glabToken] : [])]),
+        this.sessionRedactor(proxyToken, [...(providerLaunch.redactSecrets ?? []), ...(glabToken ? [glabToken] : [])]),
         false,
         openedSession,
       );
@@ -1984,7 +1984,7 @@ export class SessionManager {
       this.registerProcess(
         task.id,
         process,
-        this.sessionRedactor(proxyToken, [...providerLaunch.redactSecrets, ...(glabToken ? [glabToken] : [])]),
+        this.sessionRedactor(proxyToken, [...(providerLaunch.redactSecrets ?? []), ...(glabToken ? [glabToken] : [])]),
         false,
         session,
       );
