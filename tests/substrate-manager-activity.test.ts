@@ -126,7 +126,7 @@ it("captures Codex agent messages and Claude stream-json tool calls in clean liv
     }),
     JSON.stringify({
       type: "result",
-      usage: { input_tokens: 100, cache_read_input_tokens: 20, output_tokens: 30 },
+      usage: { input_tokens: 10, cache_read_input_tokens: 200, cache_creation_input_tokens: 50, output_tokens: 30 },
     }),
   ].join("\n");
   const claudeResult = reviewActivityResult(completed, claudeLines, undefined, []);
@@ -135,5 +135,5 @@ it("captures Codex agent messages and Claude stream-json tool calls in clean liv
     { tool: "pnpm", status: "completed", command: "pnpm test", output: "ok" },
     { tool: "read", status: "completed", command: "Read src/app.ts", output: "file content" },
   ]);
-  expect(claudeResult.activity.usage).toEqual({ input_tokens: 100, cached_input_tokens: 20, output_tokens: 30 });
+  expect(claudeResult.activity.usage).toEqual({ input_tokens: 260, cached_input_tokens: 200, output_tokens: 30 });
 });

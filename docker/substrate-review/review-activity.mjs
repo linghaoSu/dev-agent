@@ -139,9 +139,15 @@ function collect(state, lines) {
       continue;
     }
     if (event?.type === "result" && event.usage) {
+      const rawInput = event.usage.input_tokens;
+      const cacheRead = event.usage.cache_read_input_tokens ?? event.usage.cached_input_tokens ?? 0;
+      const cacheCreate = event.usage.cache_creation_input_tokens ?? 0;
+      const claudeSplit = event.usage.cache_read_input_tokens !== undefined || event.usage.cache_creation_input_tokens !== undefined;
+      const totalInput = claudeSplit && Number.isSafeInteger(rawInput) && Number.isSafeInteger(cacheRead) && Number.isSafeInteger(cacheCreate)
+        ? rawInput + cacheRead + cacheCreate : rawInput;
       const usage = totals({
-        input_tokens: event.usage.input_tokens,
-        cached_input_tokens: event.usage.cache_read_input_tokens ?? event.usage.cached_input_tokens ?? 0,
+        input_tokens: totalInput,
+        cached_input_tokens: cacheRead,
         output_tokens: event.usage.output_tokens,
       });
       if (usage) state.usage = usage;
