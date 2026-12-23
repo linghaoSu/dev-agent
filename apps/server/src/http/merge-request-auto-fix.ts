@@ -802,3 +802,95 @@ export async function queueCiRebaseFromSlashCommand(input: TaskCreationDeps & {
   await enqueueWithQueuedStatusNote(reservation.task.id, input.queue, input.store, input.statusReporter);
   return { status: "queued", taskId: reservation.task.id, deduped: false };
 }
+
+export async function queueCiCommitsFromSlashCommand(input: TaskCreationDeps & {
+  command: Extract<SlashCommand, { kind: "ci-commits" }>;
+  payload: GitLabWebhookPayload;
+  gitlabClient: ServerAppDependencies["gitlabClient"];
+}): Promise<Record<string, unknown>> {
+  const target = await resolveMergeRequestPlanTarget(input.payload, input.store, input.gitlabClient);
+  if (!target.ok) {
+    return { status: "ignored", reason: target.reason };
+  }
+  const { project, mergeRequest, headSha, generation, lifecycle } = target;
+  const noteId = noteIdFromPayload(input.payload);
+  const contextReuse = commandInheritsContext(input.command)
+    ? await buildMergeRequestRunnerContextReuse({
+      store: input.store,
+      command: input.command,
+      projectId: project.id,
+      mergeRequestIid: mergeRequest.iid,
+      headSha,
+      generation,
+    })
+    : runnerContextReuseDisabled("mr_fix_plan");
+  const commitsAgent = agentFromCommand(input.command) ?? input.config.defaultAgent;
+  const commitsExplicit = explicitFromCommand(input.command);
+  const commitsActor = await resolveGitLabActor(input.payload.user, input.config.gitlabUrl, input.gitlabClient);
+  const targetProjectId = project.id;
+  const targetHead = await input.gitlabClient?.getBranchHeadSha?.(targetProjectId, mergeRequest.targetBranch).catch(() => undefined);
+  const targetHeadSha = targetHead && /^[a-f0-9]{40}$/.test(targetHead) ? targetHead : undefined;
+  const commitsTarget = targetHeadSha ? { targetProjectId, targetHeadSha } : undefined;
+  const preflight = await preflightLaunch(input.launchGate, {
+    project,
+    mergeRequest,
+    agent: commitsAgent,
+    trigger: "CI_COMMITS",
+    explicit: commitsExplicit,
+    ...(commitsActor ? { triggerActor: commitsActor } : {}),
+    headSha,
+    payload: { ciCommits: commitsTarget, runnerContextReuse: contextReuse },
+  });
+  if (!preflight.admit) {
+    await writeMergeRequestPlanCommandNote(
+      input.gitlabClient,
+      project.id,
+      mergeRequest.iid,
+      deniedCommandNote(preflight),
+    );
+    return deniedLaunchBody(preflight);
+  }
+  const launchAgent = preflight.payload.providerPreResolved?.agent ?? commitsAgent;
+  const reservation = await input.store.tryCreateTask({
+    trigger: "CI_COMMITS",
+    project,
+    mergeRequest,
+    agent: launchAgent,
+    command: input.command,
+    payload: {
+      webhook: input.payload,
+      ciCommits: {
+        sourceBranch: mergeRequest.sourceBranch,
+        targetBranch: mergeRequest.targetBranch,
+        targetRemoteRef: `refs/remotes/origin/${mergeRequest.targetBranch}`,
+        ...commitsTarget,
+        ...(input.command.instruction ? { instruction: input.command.instruction } : {}),
+        actorUsername: input.payload.user?.username,
+        noteId,
+        previousTaskId: contextReuse.previous?.taskId,
+        previousContextSource: contextReuse.previous?.source,
+        inheritContext: contextReuse.inheritContext,
+      },
+      runnerContextReuse: contextReuse,
+      ...buildProviderRequest(commitsExplicit),
+      ...preflight.payload,
+    },
+    headSha,
+    generation,
+    containerId: lifecycle?.status === "OPEN" ? lifecycle.containerId : undefined,
+    workspacePath: lifecycle?.status === "OPEN" ? lifecycle.workspacePath : undefined,
+    dedupeSuffix: `ci-commits:${noteId}`,
+    ...(commitsActor ? { triggerActor: commitsActor } : {}),
+    rerunReason: "ci_commits",
+  });
+  if (!reservation.created) {
+    return {
+      status: reservation.task.status === "RUNNING" ? "running" : "queued",
+      taskId: reservation.task.id,
+      deduped: true,
+    };
+  }
+  await input.store.addLog(reservation.task.id, "system", "Queued CI commits cleanup for /ci-commits");
+  await enqueueWithQueuedStatusNote(reservation.task.id, input.queue, input.store, input.statusReporter);
+  return { status: "queued", taskId: reservation.task.id, deduped: false };
+}

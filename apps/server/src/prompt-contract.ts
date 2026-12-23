@@ -33,6 +33,13 @@ export const CI_REBASE_PUSH_PERMISSION = [
   "Read the fetched source tip from `refs/remotes/$push_remote/<the merge request source branch shown below>`, then push exactly one ref with `git push --force-with-lease=refs/heads/<source branch>:<fetched source SHA> \"$push_remote\" HEAD:refs/heads/<source branch>`; never use an argument-less push, never use bare `--force`, and never push any other branch.",
 ].join(" ");
 
+export const CI_COMMITS_PUSH_PERMISSION = [
+  "This commit-reorganization task is explicitly allowed to rewrite the current MR source branch's commits (without changing the final tree) and push it with `--force-with-lease`.",
+  "Read the destination with `push_remote=\"$(git config --local --get ci-agent.pushRemote)\"`; if it is empty, stop instead of guessing a remote.",
+  "Before pushing, verify `test \"$(git rev-parse HEAD^{tree})\" = \"$(git rev-parse refs/remotes/$push_remote/<the merge request source branch shown below>^{tree})\"` so no file content changed.",
+  "Then push exactly one ref with `git push --force-with-lease=refs/heads/<source branch>:<fetched source SHA> \"$push_remote\" HEAD:refs/heads/<source branch>`; never use an argument-less push, never use bare `--force`, and never push any other branch.",
+].join(" ");
+
 // #60 (T3.0, conflict item #17): the old one-liner granted "commit and push"
 // without bounding the ref or the push mode, so a skill was free to read it as
 // permission to force push, to push a different branch, or to quietly skip the
@@ -212,6 +219,9 @@ export const APPROVED_PLAN_RESULT_CONTRACT =
 
 export const CI_REBASE_RESULT_CONTRACT =
   "Final response result contract: start with `已完成 rebase:` when you rebased and pushed; start with `无法安全 rebase:` when it cannot be handled safely, and explain the reason in Chinese without inventing changes.";
+
+export const CI_COMMITS_RESULT_CONTRACT =
+  "Final response result contract: start with `已整理提交:` when you reorganized the commits, verified the final tree matches the original HEAD tree, and pushed; start with `无法安全整理提交:` when it cannot be handled safely, and explain the reason in Chinese without inventing changes.";
 
 export function finalOutputInstructions(): string {
   return [
@@ -528,6 +538,24 @@ export function renderCiRebaseTriggerContext(task: Task): string {
       ? `- Frozen target commit: ${targetHeadSha}. Use this exact commit as the rebase upstream.` : undefined,
     stringValue(rebase?.["actorUsername"]) ? `- Actor: @${stringValue(rebase?.["actorUsername"])}` : undefined,
     stringValue(rebase?.["noteId"]) ? `- Note: ${stringValue(rebase?.["noteId"])}` : undefined,
+  ].filter(Boolean).join("\n");
+}
+
+export function renderCiCommitsTriggerContext(task: Task): string {
+  const payload = task.payload;
+  const commits = isRecord(payload) && isRecord(payload["ciCommits"]) ? payload["ciCommits"] : undefined;
+  const targetHeadSha = stringValue(commits?.["targetHeadSha"]);
+  const instruction = stringValue(commits?.["instruction"]) ?? (task.command?.kind === "ci-commits" ? task.command.instruction : undefined);
+  return [
+    "CI commits reorganization trigger:",
+    `- Source branch: ${stringValue(commits?.["sourceBranch"]) ?? task.mergeRequest?.sourceBranch ?? "unknown"}`,
+    `- Target branch: ${stringValue(commits?.["targetBranch"]) ?? task.mergeRequest?.targetBranch ?? "unknown"}`,
+    `- Target remote ref: ${stringValue(commits?.["targetRemoteRef"]) ?? (task.mergeRequest ? `refs/remotes/origin/${task.mergeRequest.targetBranch}` : "unknown")}`,
+    targetHeadSha && /^[a-f0-9]{40}$/.test(targetHeadSha)
+      ? `- Frozen target commit: ${targetHeadSha}. Use \`git merge-base ${targetHeadSha} HEAD\` as the rewrite base.` : undefined,
+    instruction ? `- User instruction: ${instruction}` : undefined,
+    stringValue(commits?.["actorUsername"]) ? `- Actor: @${stringValue(commits?.["actorUsername"])}` : undefined,
+    stringValue(commits?.["noteId"]) ? `- Note: ${stringValue(commits?.["noteId"])}` : undefined,
   ].filter(Boolean).join("\n");
 }
 

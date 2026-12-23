@@ -12,7 +12,7 @@ Conventions:
 In these cases the bot **does not reply** and does nothing:
 
 - The command is malformed, for example `/review --integration --no-integration`, `/batch` without a list, `/ask` without a question, `/clear-context fix all`, or `--agent` on a command that does not accept it (such as `/plan`).
-- An MR-only command (`/review`, `/fix`, `/batch`, `/ci-rebase`, `/session`, `/ask`, `/cancel`) is used on an Issue.
+- An MR-only command (`/review`, `/fix`, `/batch`, `/ci-rebase`, `/ci-commits`, `/session`, `/ask`, `/cancel`) is used on an Issue.
 - The command is unknown, including the removed `/status` and `/skill`.
 
 Check usage and where a command applies with `/help <command>` first. Missing permission is different: you get a "write command rejected" reply.
@@ -33,6 +33,7 @@ For native Substrate tasks, the console and GitLab status note show the failed s
 | `/fix [options] <request>` | MR | Developer+ | Yes `MR_FIX_PLAN` (`SLASH_FIX` with `--no-plan`) | Generate a fix plan, or fix directly |
 | `/batch [options]` + list | MR | Developer+ | Yes `MR_FIX_PLAN` (`SLASH_BATCH` with `--no-plan`) | Multiple fix items |
 | `/ci-rebase [options]` | MR | Developer+ | Yes `CI_REBASE` | Rebase the source branch onto the target branch and resolve conflicts; no approval needed |
+| `/ci-commits [options] [instruction]` | MR | Developer+ | Yes `CI_COMMITS` | Reorganize MR commits into clean atomic commits with clear messages, preserving the final tree, and force-push |
 | `/plan status` | Issue / MR | Member | No | Replies with the current plan status and links |
 | `/plan revise <feedback>` | Issue / MR | Member | Yes `ISSUE_PLAN_REVISED` / `MR_FIX_PLAN_REVISED` | Generate or revise a plan |
 | `/plan approve` | Issue / MR | Developer+ | Yes `ISSUE_PLAN_APPROVED_IMPLEMENTATION` / `MR_FIX_PLAN_APPROVED_IMPLEMENTATION` | Approve the latest plan and implement it |
@@ -59,7 +60,7 @@ Bare `/help` returns the complete command index for the current Issue or MR and 
 
 ### `--agent codex|claude|opencode`
 
-Selects which agent to use for this task. Available on `/review`, `/fix`, `/batch`, `/ci-rebase`, `/ask`, and `/session open`.
+Selects which agent to use for this task. Available on `/review`, `/fix`, `/batch`, `/ci-rebase`, `/ci-commits`, `/ask`, and `/session open`.
 
 - Must be written in the **options area**: after the command name and before the body, in any order relative to other `--` options; `/session` allows the action word (`open`) to come first.
 - An `--agent` appearing in the body is not recognized — for example `/fix fix the --agent claude example in the docs` treats the whole sentence as the request.
@@ -70,7 +71,7 @@ Selects which agent to use for this task. Available on `/review`, `/fix`, `/batc
 
 ### `--no-inherit-context`
 
-Use with `/fix`, `/batch`, `/ci-rebase`, or `/plan revise`. It also works with `/plan approve` when retrying a failed Issue or MR implementation. The first approval needs no option. By default a subsequent task inherits the agent context of the previous task on the same MR / Issue (Codex can resume sessions natively); this option makes the task start from scratch.
+Use with `/fix`, `/batch`, `/ci-rebase`, `/ci-commits`, or `/plan revise`. It also works with `/plan approve` when retrying a failed Issue or MR implementation. The first approval needs no option. By default a subsequent task inherits the agent context of the previous task on the same MR / Issue (Codex can resume sessions natively); this option makes the task start from scratch.
 
 To clear it once and stop inheriting from then on: `/clear-context` (everything) or `/clear-context fix` (only the plan / fix context, leaving reviews alone).
 

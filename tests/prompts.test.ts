@@ -541,6 +541,16 @@ describe("buildPrompt", () => {
     expect(prompt).toContain("start with `已完成 rebase:`");
   });
 
+  it("authorizes a scoped force-with-lease push and tree invariance for ci-commits", () => {
+    const prompt = buildPrompt(createCiCommitsTask(), [], createMergeRequestSnapshot());
+
+    expect(prompt).toContain("--force-with-lease=refs/heads/<source branch>:<fetched source SHA>");
+    expect(prompt).toContain("HEAD^{tree}");
+    expect(prompt).toContain("start with `已整理提交:`");
+    expect(prompt).toContain("无法安全整理提交:");
+    expect(prompt).toContain("按组件和单测拆分");
+  });
+
   it("authorizes a scoped force-with-lease push for ci-rebase in the header", () => {
     const prompt = buildPrompt(createCiRebaseTask(), [], createMergeRequestSnapshot());
 
@@ -969,6 +979,7 @@ const TRIGGER_TASK_FACTORIES: Record<TriggerType, () => Task> = {
   ISSUE_PLAN_APPROVED_IMPLEMENTATION: () => createApprovedImplementationTask(),
   ISSUE_PLANNED_IMPLEMENTATION: () => createPlannedImplementationTask(),
   CI_REBASE: () => createCiRebaseTask(),
+  CI_COMMITS: () => createCiCommitsTask(),
   SLASH_FIX: () => createFixTask(),
   SLASH_BATCH: () => createBatchTask(),
   SESSION_OPEN: () => createReviewTask("SESSION_OPEN"),
@@ -993,7 +1004,7 @@ const SKILL_BLOCK_MARKER = "ZZ-SKILL-BLOCK-ORDER-MARKER-9f3a";
 
 describe("skill authority override (#60 T3.0)", () => {
   it("covers every declared trigger", () => {
-    expect(ALL_TRIGGERS).toHaveLength(25);
+    expect(ALL_TRIGGERS).toHaveLength(26);
   });
 
   it.each(ALL_TRIGGERS)("states the shell override in the %s header", (trigger) => {
@@ -1253,6 +1264,23 @@ function createCiRebaseTask(): Task {
         targetRemoteRef: "refs/remotes/origin/main",
         actorUsername: "alice",
         noteId: "456",
+      },
+    },
+  };
+}
+
+function createCiCommitsTask(): Task {
+  return {
+    ...createReviewTask("CI_COMMITS"),
+    command: { kind: "ci-commits", instruction: "按组件和单测拆分" },
+    payload: {
+      ciCommits: {
+        sourceBranch: "feature",
+        targetBranch: "main",
+        targetRemoteRef: "refs/remotes/origin/main",
+        instruction: "按组件和单测拆分",
+        actorUsername: "alice",
+        noteId: "457",
       },
     },
   };

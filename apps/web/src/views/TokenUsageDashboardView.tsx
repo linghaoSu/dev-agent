@@ -129,6 +129,7 @@ const triggerLabels: Record<string, string> = {
   ISSUE_PLAN_APPROVED_IMPLEMENTATION: "Issue 规划实施",
   ISSUE_PLANNED_IMPLEMENTATION: "Issue 实施",
   CI_REBASE: "CI Rebase",
+  CI_COMMITS: "CI Commits",
   SLASH_REVIEW: "/review",
   SLASH_FIX: "/fix",
   SLASH_BATCH: "/batch",

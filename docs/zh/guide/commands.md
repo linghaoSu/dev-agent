@@ -12,7 +12,7 @@
 以下情况机器人**不会回复**，也不会执行：
 
 - 命令格式错误，例如 `/review --integration --no-integration`、不带清单的 `/batch`、不带问题的 `/ask`、`/clear-context fix all`、给不接受 `--agent` 的命令（如 `/plan`）加了 `--agent`。
-- 在 Issue 上使用仅限 MR 的命令（`/review`、`/fix`、`/batch`、`/ci-rebase`、`/session`、`/ask`、`/cancel`）。
+- 在 Issue 上使用仅限 MR 的命令（`/review`、`/fix`、`/batch`、`/ci-rebase`、`/ci-commits`、`/session`、`/ask`、`/cancel`）。
 - 未知命令，包括已删除的 `/status`、`/skill`。
 
 先用 `/help <命令>` 核对用法和适用对象。权限不足则不同：会收到「写命令被拒绝」。
@@ -29,6 +29,7 @@
 | `/fix [选项] <要求>` | MR | Developer+ | 是 `MR_FIX_PLAN`（`--no-plan` 时 `SLASH_FIX`） | 生成修复计划，或直接修 |
 | `/batch [选项]` + 清单 | MR | Developer+ | 是 `MR_FIX_PLAN`（`--no-plan` 时 `SLASH_BATCH`） | 多条修复项 |
 | `/ci-rebase [选项]` | MR | Developer+ | 是 `CI_REBASE` | 把源分支 rebase 到目标分支并解冲突，不需审批 |
+| `/ci-commits [选项] [说明]` | MR | Developer+ | 是 `CI_COMMITS` | 合理合并/拆分 MR 提交并整理 commit message，保持代码树不变后 force push |
 | `/plan status` | Issue / MR | 成员 | 否 | 回当前计划状态与链接 |
 | `/plan revise <反馈>` | Issue / MR | 成员 | 是 `ISSUE_PLAN_REVISED` / `MR_FIX_PLAN_REVISED` | 生成或修订计划 |
 | `/plan approve` | Issue / MR | Developer+ | 是 `ISSUE_PLAN_APPROVED_IMPLEMENTATION` / `MR_FIX_PLAN_APPROVED_IMPLEMENTATION` | 批准最新计划并实现 |
@@ -55,7 +56,7 @@
 
 ### `--agent codex|claude|opencode`
 
-指定本次任务用哪个 agent。可用于 `/review`、`/fix`、`/batch`、`/ci-rebase`、`/ask`、`/session open`。
+指定本次任务用哪个 agent。可用于 `/review`、`/fix`、`/batch`、`/ci-rebase`、`/ci-commits`、`/ask`、`/session open`。
 
 - 必须写在**选项区**：命令名之后、正文之前，可以和其他 `--` 选项任意顺序；`/session` 允许动作词（`open`）在前。
 - 正文里出现的 `--agent` 不会被识别，例如 `/fix 修正文档里的 --agent claude 示例` 是把整句当要求。
@@ -66,7 +67,7 @@
 
 ### `--no-inherit-context`
 
-用于 `/fix`、`/batch`、`/ci-rebase`、`/plan revise`，也可在 Issue 或 MR 实施失败后随 `/plan approve` 重试。首次批准无需该选项。默认后续任务会继承同一 MR / Issue 上一次任务的 agent 上下文（Codex 可原生恢复会话）；加这个选项让本次任务从零开始。
+用于 `/fix`、`/batch`、`/ci-rebase`、`/ci-commits`、`/plan revise`，也可在 Issue 或 MR 实施失败后随 `/plan approve` 重试。首次批准无需该选项。默认后续任务会继承同一 MR / Issue 上一次任务的 agent 上下文（Codex 可原生恢复会话）；加这个选项让本次任务从零开始。
 
 想一次性清掉、之后都不继承：`/clear-context`（全部）或 `/clear-context fix`（只清计划 / 修复上下文，不清评审）。
 

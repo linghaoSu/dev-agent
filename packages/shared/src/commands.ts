@@ -79,6 +79,18 @@ export function parseSlashCommand(input: string): SlashCommand | null {
     };
   }
 
+  if (command === "ci-commits") {
+    const [options, afterTerminator] = splitAtTerminator(rest);
+    const parsed = stripNoInheritContextFlag(options);
+    const instruction = [parsed.rest, afterTerminator].filter(Boolean).join(" ").trim();
+    return {
+      kind: "ci-commits",
+      ...(instruction ? { instruction } : {}),
+      ...inheritContextField(parsed.inheritContext),
+      ...agentField,
+    };
+  }
+
   if (command === "session") {
     const action = (withoutTerminator(rest).split(/\s+/)[0] || "url").toLowerCase();
     if (action !== "open" && action !== "close" && action !== "url") {
@@ -122,6 +134,7 @@ const SIMPLE_HELP_COMMANDS: ReadonlySet<string> = new Set([
   "fix",
   "batch",
   "ci-rebase",
+  "ci-commits",
   "ask",
   "clear-context",
   "cancel",

@@ -29,6 +29,9 @@ export function triggerFromCommand(command: SlashCommand): TriggerType {
   if (command.kind === "ci-rebase") {
     return "CI_REBASE";
   }
+  if (command.kind === "ci-commits") {
+    return "CI_COMMITS";
+  }
   if (command.kind === "session") {
     return command.action === "open" ? "SESSION_OPEN" : "SESSION_CLOSE";
   }
@@ -498,6 +501,10 @@ const HELP_ENTRIES: Record<string, HelpEntry> = {
     summary: "将 MR source branch rebase 到 target branch。", context: "Merge Request", permission: "Developer 及以上", task: "是",
     usage: ["/ci-rebase [--agent <agent>] [--no-inherit-context]"], examples: ["/ci-rebase --no-inherit-context"], effects: "创建 rebase 任务，成功后推送 MR source branch。",
   },
+  "ci-commits": {
+    summary: "按逻辑合理合并或拆分 MR 提交并整理 commit message，保持最终代码内容不变后 force push。", context: "Merge Request", permission: "Developer 及以上", task: "是",
+    usage: ["/ci-commits [--agent <agent>] [--no-inherit-context] [整理要求]"], examples: ["/ci-commits", "/ci-commits 按组件实现和单元测试拆分为两个提交"], effects: "创建提交整理任务，校验最终代码树与原 HEAD 一致后使用 `--force-with-lease` 推送 MR source branch。",
+  },
   plan: {
     summary: "管理 Issue 或 MR 的计划。", context: "Issue 或 Merge Request", permission: "因动作而异", task: "因动作而异",
     usage: ["/plan status", "/plan revise [--no-inherit-context] <反馈>", "/plan approve"], examples: ["/plan status", "/help plan approve"], effects: "查询、修订或批准当前目标的计划。",
@@ -539,7 +546,7 @@ const HELP_ENTRIES: Record<string, HelpEntry> = {
 };
 
 const ISSUE_HELP_INDEX = ["plan", "clear-context", "help"];
-const MR_HELP_INDEX = ["review", "fix", "batch", "ci-rebase", "plan", "session", "ask", "clear-context", "cancel", "help"];
+const MR_HELP_INDEX = ["review", "fix", "batch", "ci-rebase", "ci-commits", "plan", "session", "ask", "clear-context", "cancel", "help"];
 const HELP_INDEX_USAGE: Partial<Record<string, string>> = {
   plan: "/plan status`, `/plan revise`, `/plan approve",
   session: "/session open`, `/session url`, `/session close",

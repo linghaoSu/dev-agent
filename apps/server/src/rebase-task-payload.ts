@@ -3,7 +3,8 @@ import type { ProjectRef, Task } from "@ci-agent/shared";
 const sha = /^[a-f0-9]{40}$/;
 
 export function frozenRebaseTarget(payload: unknown): { targetProjectId: number; targetHeadSha: string } | undefined {
-  const rebase = record(record(payload)?.ciRebase);
+  const root = record(payload);
+  const rebase = record(root?.ciRebase) ?? record(root?.ciCommits);
   const targetProjectId = rebase?.targetProjectId;
   const targetHeadSha = rebase?.targetHeadSha;
   if (typeof targetProjectId !== "number" || typeof targetHeadSha !== "string" || !sha.test(targetHeadSha)) return undefined;
@@ -20,7 +21,7 @@ export interface FrozenRebaseRefs {
 }
 
 export function frozenRebaseRefs(task: Pick<Task, "trigger" | "mergeRequest" | "project" | "headSha" | "payload">): FrozenRebaseRefs | undefined {
-  if (task.trigger !== "CI_REBASE" || !task.mergeRequest || !task.headSha || !sha.test(task.headSha)) return undefined;
+  if ((task.trigger !== "CI_REBASE" && task.trigger !== "CI_COMMITS") || !task.mergeRequest || !task.headSha || !sha.test(task.headSha)) return undefined;
   const target = frozenRebaseTarget(task.payload);
   if (!target || target.targetProjectId !== task.project.id) return undefined;
   const { sourceBranch, targetBranch, sourceProject = task.project, targetProject = task.project } = task.mergeRequest;

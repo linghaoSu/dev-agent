@@ -28,6 +28,7 @@ export type TriggerType =
   | "ISSUE_PLAN_APPROVED_IMPLEMENTATION"
   | "ISSUE_PLANNED_IMPLEMENTATION"
   | "CI_REBASE"
+  | "CI_COMMITS"
   | "SLASH_REVIEW"
   | "SLASH_FIX"
   | "SLASH_BATCH"
@@ -652,7 +653,7 @@ export interface MergeRequestContextSnapshot extends GitLabContextSnapshotBase {
 export type GitLabContextSnapshot = IssueContextSnapshot | MergeRequestContextSnapshot;
 
 export type SlashHelpTopic =
-  | { command: "review" | "fix" | "batch" | "ci-rebase" | "ask" | "clear-context" | "cancel" | "help" }
+  | { command: "review" | "fix" | "batch" | "ci-rebase" | "ci-commits" | "ask" | "clear-context" | "cancel" | "help" }
   | { command: "plan"; action?: "status" | "revise" | "approve" }
   | { command: "session"; action?: "open" | "url" | "close" }
   | { command: "unknown"; query: string };
@@ -683,6 +684,12 @@ export type SlashCommand =
     }
   | {
       kind: "ci-rebase";
+      inheritContext?: boolean;
+      agent?: AgentName;
+    }
+  | {
+      kind: "ci-commits";
+      instruction?: string;
       inheritContext?: boolean;
       agent?: AgentName;
     }

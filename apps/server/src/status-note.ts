@@ -750,6 +750,7 @@ function shouldCreateQueuedStatusNote(task: Task): boolean {
     task.trigger === "MR_FIX_PLAN_REVISED" ||
     task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" ||
     task.trigger === "CI_REBASE" ||
+    task.trigger === "CI_COMMITS" ||
     task.trigger === "ISSUE_ASSIGNED_PLAN" ||
     task.trigger === "ISSUE_PLAN_REVISED" ||
     task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION" ||
