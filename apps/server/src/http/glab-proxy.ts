@@ -31,7 +31,7 @@ const BLOCKED_READ_PATTERNS = [
   /^\/api\/v4\/users\/[^/]+\/(?:impersonation_tokens|personal_access_tokens)(?:\/|$)/i,
   /^\/api\/v4\/admin(?:\/|$)/i,
   /^\/api\/v4\/application(?:\/|$)/i,
-  /^\/api\/v4\/projects\/[^/]+\/(?:access_tokens|variables|deploy_tokens)(?:\/|$)/i,
+  /^\/api\/v4\/projects\/[^/]+\/(?:access_tokens|variables|deploy_tokens|triggers)(?:\/|$)/i,
   /^\/api\/v4\/groups\/[^/]+\/(?:access_tokens|variables|deploy_tokens)(?:\/|$)/i,
 ];
 
@@ -45,6 +45,7 @@ const BLOCKED_PROJECT_WRITE_SUBPATHS = new Set([
   "hooks",
   "deploy_keys",
   "deploy_tokens",
+  "triggers",
   "members",
   "transfer",
   "housekeeping",
@@ -55,7 +56,6 @@ const BLOCKED_PROJECT_WRITE_SUBPATHS = new Set([
 
 const RESPONSE_HEADERS_ALLOWLIST = new Set([
   "content-type",
-  "content-length",
   "etag",
   "last-modified",
   "link",
@@ -131,8 +131,12 @@ function matchesAllowedProject(rawProjectRef: string, grant: GlabProxyGrant): bo
 }
 
 /**
- * Strips GraphQL comments and string literals, then verifies the document
- * contains no `mutation` or `subscription` operation.
+ * Single-pass GraphQL lexical scanner that checks top-level operation types.
+ * Handles comments (`# ...`), block strings (`"""..."""`), and quoted strings
+ * (`"..."`) in one left-to-right pass so comment/string delimiters cannot mask
+ * each other (e.g. `# """`). Only `query` (or shorthand `{ ... }`) operations
+ * and `fragment` definitions are permitted; any `mutation`, `subscription`, or
+ * malformed/unterminated literal is rejected.
  */
 export function isReadOnlyGraphQLBody(rawBody: Buffer): boolean {
   let parsed: unknown;
@@ -145,16 +149,94 @@ export function isReadOnlyGraphQLBody(rawBody: Buffer): boolean {
   const query = (parsed as { query?: unknown }).query;
   if (typeof query !== "string" || !query.trim()) return false;
 
-  // Strip block strings ("""..."""), single-line strings ("..."), and # comments.
-  const stripped = query
-    .replace(/"""[\s\S]*?"""/g, " ")
-    .replace(/"(?:\\.|[^"\\\r\n])*"/g, " ")
-    .replace(/#[^\r\n]*/g, " ");
+  const length = query.length;
+  let i = 0;
+  let braceDepth = 0;
+  let sawOperation = false;
 
-  if (/\b(?:mutation|subscription)\b/i.test(stripped)) {
-    return false;
+  while (i < length) {
+    const ch = query[i]!;
+    // Whitespace and insignificant commas (GraphQL Ignored tokens)
+    if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n" || ch === "," || ch === "\ufeff") {
+      i++;
+      continue;
+    }
+    // Line comment
+    if (ch === "#") {
+      while (i < length && query[i] !== "\n" && query[i] !== "\r") i++;
+      continue;
+    }
+    // Block string """..."""
+    if (ch === '"' && query[i + 1] === '"' && query[i + 2] === '"') {
+      i += 3;
+      let closed = false;
+      while (i < length) {
+        if (query[i] === "\\" && query[i + 1] === '"' && query[i + 2] === '"' && query[i + 3] === '"') {
+          i += 4;
+          continue;
+        }
+        if (query[i] === '"' && query[i + 1] === '"' && query[i + 2] === '"') {
+          i += 3;
+          closed = true;
+          break;
+        }
+        i++;
+      }
+      if (!closed) return false;
+      continue;
+    }
+    // Single-line string "..."
+    if (ch === '"') {
+      i++;
+      let closed = false;
+      while (i < length) {
+        if (query[i] === "\n" || query[i] === "\r") return false;
+        if (query[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (query[i] === '"') {
+          i++;
+          closed = true;
+          break;
+        }
+        i++;
+      }
+      if (!closed) return false;
+      continue;
+    }
+    if (ch === "{") {
+      if (braceDepth === 0) sawOperation = true;
+      braceDepth++;
+      i++;
+      continue;
+    }
+    if (ch === "}") {
+      braceDepth--;
+      if (braceDepth < 0) return false;
+      i++;
+      continue;
+    }
+    // Identifier / keyword
+    if (/[A-Za-z_]/.test(ch)) {
+      const start = i;
+      i++;
+      while (i < length && /[A-Za-z0-9_]/.test(query[i]!)) i++;
+      const word = query.slice(start, i);
+      if (braceDepth === 0) {
+        if (word === "mutation" || word === "subscription") {
+          return false;
+        }
+        if (word === "query") {
+          sawOperation = true;
+        }
+      }
+      continue;
+    }
+    i++;
   }
-  return true;
+
+  return braceDepth === 0 && sawOperation;
 }
 
 export function evaluateGlabProxyPolicy(

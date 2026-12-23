@@ -98,6 +98,7 @@ describe("glab proxy policy", () => {
 
     expect(evaluateGlabProxyPolicy("GET", "/api/v4/personal_access_tokens", writableGrant).allowed).toBe(false);
     expect(evaluateGlabProxyPolicy("GET", "/api/v4/projects/42/variables", writableGrant).allowed).toBe(false);
+    expect(evaluateGlabProxyPolicy("GET", "/api/v4/projects/999/triggers", readOnlyGrant).allowed).toBe(false);
     expect(evaluateGlabProxyPolicy("GET", "/api/v4/admin/users", writableGrant).allowed).toBe(false);
   });
 
@@ -109,6 +110,7 @@ describe("glab proxy policy", () => {
     expect(evaluateGlabProxyPolicy("POST", "/api/v4/projects/org%2Fother-repo/merge_requests", writableGrant).allowed).toBe(false);
     expect(evaluateGlabProxyPolicy("DELETE", "/api/v4/projects/42", writableGrant).allowed).toBe(false);
     expect(evaluateGlabProxyPolicy("POST", "/api/v4/projects/42/access_tokens", writableGrant).allowed).toBe(false);
+    expect(evaluateGlabProxyPolicy("POST", "/api/v4/projects/42/triggers", writableGrant).allowed).toBe(false);
     expect(evaluateGlabProxyPolicy("POST", "/api/v4/projects/42/merge_requests/1/notes", readOnlyGrant).allowed).toBe(false);
   });
 
@@ -117,12 +119,18 @@ describe("glab proxy policy", () => {
     expect(evaluateGlabProxyPolicy("POST", "/api/v4/projects/42/%2e%2e/999/issues", writableGrant)).toMatchObject({ allowed: false, status: 400 });
   });
 
-  it("allows read-only GraphQL queries and blocks mutations", () => {
+  it("allows read-only GraphQL queries and blocks mutations including comment-masked attempts", () => {
     expect(isReadOnlyGraphQLBody(Buffer.from(JSON.stringify({
       query: "# mutation comment\nquery { project(fullPath: \"other/mutation\") { name } }",
     })))).toBe(true);
     expect(isReadOnlyGraphQLBody(Buffer.from(JSON.stringify({
+      query: "{ currentUser { username } }",
+    })))).toBe(true);
+    expect(isReadOnlyGraphQLBody(Buffer.from(JSON.stringify({
       query: "mutation { createNote(input: { body: \"hi\" }) { errors } }",
+    })))).toBe(false);
+    expect(isReadOnlyGraphQLBody(Buffer.from(JSON.stringify({
+      query: "# \"\"\"\nmutation { createNote(input: { body: \"bypass\" }) { errors } }\n# \"\"\"",
     })))).toBe(false);
   });
 });
@@ -154,7 +162,7 @@ describe("glab proxy HTTP route", () => {
         });
         return new Response(JSON.stringify({ ok: true }), {
           status: 200,
-          headers: { "content-type": "application/json" },
+          headers: { "content-type": "application/json", "content-length": "999999" },
         });
       }) as typeof fetch,
       now: () => now,
@@ -180,6 +188,7 @@ describe("glab proxy HTTP route", () => {
       headers: { "private-token": token },
     });
     expect(readOther.statusCode).toBe(200);
+    expect(readOther.headers["content-length"]).not.toBe("999999");
     expect(forwarded[0]?.url).toBe("https://gitlab.example.com/api/v4/projects/other%2Fkpanda-ui/merge_requests?state=opened");
     expect(forwarded[0]?.headers.get("authorization")).toBe("Bearer actor-oauth-token");
     expect(forwarded[0]?.headers.get("private-token")).toBeNull();
