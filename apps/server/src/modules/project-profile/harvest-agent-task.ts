@@ -82,11 +82,13 @@ export function profileHarvestTaskHandler(deps: ProfileHarvestTaskDeps): AgentTa
     const gitlab = deps.gitlab();
     const tasks = deps.tasks?.();
     if (!gitlab || !tasks) return;
+    const actor = profileHarvestTaskPayload(task.payload)?.backfill ? task.triggerActor : undefined;
     try {
       const outcome = await continueProfileBackfill(
         { store, gitlab, tasks, config },
         task.project.id,
         new Date(),
+        actor ? { actor } : undefined,
       );
       if (outcome === "waiting") {
         const backfill = await store.getProfileBackfill(task.project.id);
@@ -99,6 +101,7 @@ export function profileHarvestTaskHandler(deps: ProfileHarvestTaskDeps): AgentTa
               { store, gitlab, tasks, config },
               task.project.id,
               new Date(),
+              actor ? { actor } : undefined,
             ).catch(() => undefined);
           }, delayMs + 1000).unref?.();
         }

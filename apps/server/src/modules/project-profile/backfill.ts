@@ -27,6 +27,7 @@ import {
   type Task,
 } from "@ci-agent/shared";
 
+import { actorIdentityFromGitLabUser } from "../../actor-identity.ts";
 import type { AppConfig } from "../../config.ts";
 import { profileBackfillLimits } from "../../config.ts";
 import { compareEnded, type BackfillListItem, type ProfileHarvestGitLab } from "./harvest-collect.ts";
@@ -296,7 +297,25 @@ export function backfillBatchList(backfill: Pick<ProfileBackfillRecord, "mergeRe
 
 export interface ProfileBackfillQueueDeps extends EnqueueProfileHarvestDeps {
   store: EnqueueProfileHarvestDeps["store"] & Pick<TaskQueueStore, "getTask" | "updateTask"> & Pick<ProjectProfileStore, "getProfileBackfill" | "updateProfileBackfill" | "getProfileHarvestState">;
+  config: EnqueueProfileHarvestDeps["config"] & Partial<Pick<AppConfig, "gitlabUrl">>;
   log?: (message: string) => void;
+}
+
+function backfillActorOf(
+  backfill: Pick<ProfileBackfillRecord, "startedByUserId" | "startedByUsername">,
+  gitlabUrl?: string,
+): Task["triggerActor"] {
+  if (!backfill.startedByUsername) return undefined;
+  if (gitlabUrl) {
+    return actorIdentityFromGitLabUser(
+      { id: backfill.startedByUserId, username: backfill.startedByUsername },
+      gitlabUrl,
+    );
+  }
+  return {
+    ...(typeof backfill.startedByUserId === "number" ? { gitlabUserId: backfill.startedByUserId } : {}),
+    username: backfill.startedByUsername,
+  };
 }
 
 export type ContinueProfileBackfillOutcome = "enqueued" | "waiting" | "busy" | "completed" | "budget" | "inactive";
@@ -321,9 +340,16 @@ export async function settleLostProfileBackfillBatch(
   if (!backfill || backfill.status !== "running" || !backfill.currentTaskId) return backfill;
   const current = await store.getTask(backfill.currentTaskId);
   if (current && (current.status === "PENDING" || current.status === "RUNNING")) return backfill;
-  const hookOwned = current && current.status !== "CANCELLED" && current.status !== "SUPERSEDED" && current.status !== "IGNORED";
+  const hookOwned = current
+    && current.status !== "CANCELLED"
+    && current.status !== "SUPERSEDED"
+    && current.status !== "IGNORED"
+    && current.status !== "BLOCKED_CREDENTIAL_SCOPE";
   const endedAt = current?.completedAt ? new Date(current.completedAt).getTime() : undefined;
   if (hookOwned && (endedAt === undefined || now.getTime() - endedAt < HOOK_GRACE_MS)) return backfill;
+  const lastError = current?.status === "BLOCKED_CREDENTIAL_SCOPE" && current.errorMessage
+    ? current.errorMessage.slice(0, ERROR_CHARS)
+    : `批次任务 ${backfill.currentTaskId} 未正常结束（${current?.status ?? "已不存在"}）`;
   const updated = await store.updateProfileBackfill(
     projectId,
     {
@@ -332,7 +358,7 @@ export async function settleLostProfileBackfillBatch(
       pausedAt: now.toISOString(),
       currentTaskId: null,
       nextBatchAt: null,
-      lastError: `批次任务 ${backfill.currentTaskId} 未正常结束（${current?.status ?? "已不存在"}）`,
+      lastError,
     },
     { statuses: ["running"], currentTaskId: backfill.currentTaskId },
   );
@@ -350,6 +376,7 @@ export async function continueProfileBackfill(
   deps: ProfileBackfillQueueDeps,
   projectId: number,
   now: Date,
+  options?: { actor?: Task["triggerActor"] },
 ): Promise<ContinueProfileBackfillOutcome> {
   const backfill = await settleLostProfileBackfillBatch(deps.store, projectId, now);
   if (!backfill || backfill.status !== "running") return "inactive";
@@ -371,13 +398,14 @@ export async function continueProfileBackfill(
   if (await activeProfileHarvestTask(deps.store, projectId)) return "busy";
   const state = await deps.store.getProfileHarvestState(projectId);
   const batch = backfill.batches + 1;
+  const actor = options?.actor ?? backfillActorOf(backfill, deps.config.gitlabUrl);
   // Record the batch on the backfill before publishing it: a worker that picks it up at once must find it expected.
   let createdTask: Exclude<Awaited<ReturnType<typeof enqueueProfileHarvest>>, { refused: string }>;
   try {
     const result = await enqueueProfileHarvest(
       // Create only: the batch is queued below once it is recorded on the backfill.
       { ...deps, tasks: { create: (request) => deps.tasks.create(request), enqueue: async () => undefined } },
-      { state, now, backfill: { batch, attempt: backfill.consecutiveFailures } },
+      { state, now, backfill: { batch, attempt: backfill.consecutiveFailures, ...(actor ? { actor } : {}) } },
     );
     // Phase 2 2.0 E2b-2: not supported where it would run — the same stop as a batch that could not be created, with the reason.
     if ("refused" in result) throw new Error(result.refused);

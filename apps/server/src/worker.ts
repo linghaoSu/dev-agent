@@ -6226,6 +6226,9 @@ export class Worker {
   }
 
   private async postTaskGateComment(task: Task, body: string, purpose: string): Promise<boolean> {
+    if (!task.mergeRequest && !task.issue) {
+      return false;
+    }
     const client = this.preparation.gitlabClient;
     try {
       if (task.mergeRequest && client?.createMergeRequestNote) {

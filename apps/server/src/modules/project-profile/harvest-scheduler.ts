@@ -97,7 +97,7 @@ export async function enqueueProfileHarvest(
     now: Date;
     manual?: { actor?: Task["triggerActor"]; overCap?: boolean };
     /** §2.2.12: a backfill batch; `attempt` = failures so far, so a retry is a new task. */
-    backfill?: { batch: number; attempt: number };
+    backfill?: { batch: number; attempt: number; actor?: Task["triggerActor"] };
   },
 ): Promise<{ task: Task; created: boolean } | { refused: string }> {
   const { state, now, manual, backfill } = input;
@@ -117,6 +117,7 @@ export async function enqueueProfileHarvest(
       .find((task) => task.dedupeKey === dedupeKey);
     if (existing) return { task: existing, created: false };
   }
+  const actor = manual?.actor ?? backfill?.actor;
   const result = await deps.tasks.create({
     trigger: "PROFILE_HARVEST",
     project: {
@@ -134,7 +135,7 @@ export async function enqueueProfileHarvest(
       },
       ...(override?.model ? { providerRequest: { model: override.model } } : {}),
     },
-    ...(manual?.actor ? { triggerActor: manual.actor } : {}),
+    ...(actor ? { triggerActor: actor } : {}),
     dedupeKey: backfill
       ? `backfill:${backfill.batch}:${backfill.attempt}`
       : manual ? `${date}:manual:${now.toISOString().slice(0, 13)}` : date,

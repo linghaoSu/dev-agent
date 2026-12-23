@@ -5,9 +5,10 @@
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
-import type { ProfileBackfillRecord, ProfileBackfillSummary, ProfileBackfillView, ProfileRole } from "@ci-agent/shared";
+import type { ProfileBackfillRecord, ProfileBackfillSummary, ProfileBackfillView, ProfileRole, Task } from "@ci-agent/shared";
 import { PROFILE_BACKFILL_MIN_BUDGET } from "@ci-agent/shared";
 
+import { actorIdentityFromOAuth } from "../../../actor-identity.ts";
 import type { AppConfig } from "../../../config.ts";
 import { profileBackfillLimits } from "../../../config.ts";
 import type { AuthenticatedGitLabUser } from "../../../http/gitlab-user-auth.ts";
@@ -48,7 +49,7 @@ type Caller = { user?: AuthenticatedGitLabUser; role: ProfileRole; asSystemManag
 
 export interface BackfillRouteContext {
   store: BackfillRouteStore;
-  config: Pick<AppConfig, "defaultAgent" | "profileHarvest">;
+  config: Pick<AppConfig, "defaultAgent" | "profileHarvest"> & Partial<Pick<AppConfig, "gitlabUrl">>;
   gitlab?: Partial<Pick<ProfileHarvestGitLab, "listEndedMergeRequests" | "getProject">>;
   /** The module task port; absent: no task queue in this process (consolidation-plan-2026-11 phase 2 2.0 E2b-1). */
   tasks?: Pick<TaskEnqueuePort, "create" | "enqueue">;
@@ -117,13 +118,23 @@ export function registerProfileBackfillRoutes(fastify: FastifyInstance, context:
     return { store, gitlab: { getProject: gitlab.getProject.bind(gitlab) }, tasks: context.tasks, config };
   };
 
+  const actorOfCaller = (caller: Caller): Task["triggerActor"] => {
+    if (!caller.user) return undefined;
+    if (config.gitlabUrl) return actorIdentityFromOAuth(caller.user, config.gitlabUrl);
+    return {
+      gitlabUserId: caller.user.id,
+      username: caller.user.username,
+      ...(caller.user.name ? { name: caller.user.name } : {}),
+    };
+  };
+
   /**
    * Queue the next batch of a running backfill if it is due now. A failure to create or publish
    * it leaves the backfill 「已中断」 with the reason (continueProfileBackfill); nothing to rethrow.
    */
-  const kick = async (projectId: number) => {
+  const kick = async (projectId: number, actor?: Task["triggerActor"]) => {
     if (!context.tasks || !context.gitlab?.getProject) return;
-    await continueProfileBackfill(queueDeps(), projectId, now()).catch(() => undefined);
+    await continueProfileBackfill(queueDeps(), projectId, now(), actor ? { actor } : undefined).catch(() => undefined);
   };
 
   fastify.get("/api/projects/:projectId/profile/backfill", async (request, reply) =>
@@ -183,7 +194,7 @@ export function registerProfileBackfillRoutes(fastify: FastifyInstance, context:
         "backfill_start",
         `回填 ${snapshot.rangeFrom.slice(0, 10)} ~ ${snapshot.rangeTo.slice(0, 10)}：${snapshot.mergeRequests.length} 个 MR，预算 ${tokenBudget} token`,
       );
-      await kick(numericId);
+      await kick(numericId, actorOfCaller(caller));
       return reply.code(201).send(await view(numericId, caller));
     }));
 
@@ -203,7 +214,7 @@ export function registerProfileBackfillRoutes(fastify: FastifyInstance, context:
       const before = await store.getProfileBackfill(Number(projectId));
       await resumeProfileBackfill(store, Number(projectId), now());
       await audit(caller, "profile_setting_update", Number(projectId), "backfill_resume", before?.pausedReason ? `原暂停原因 ${before.pausedReason}` : undefined);
-      await kick(Number(projectId));
+      await kick(Number(projectId), actorOfCaller(caller));
       return view(Number(projectId), caller);
     }));
 
@@ -214,7 +225,7 @@ export function registerProfileBackfillRoutes(fastify: FastifyInstance, context:
       const add = positiveInteger(request.body ?? {}, "add", true)!;
       const after = await addProfileBackfillBudget(store, Number(projectId), add, limits().maxBudget, now());
       await audit(caller, "profile_setting_update", Number(projectId), "backfill_budget", `追加 ${add} token，预算 ${after.tokenBudget}`);
-      await kick(Number(projectId));
+      await kick(Number(projectId), actorOfCaller(caller));
       return view(Number(projectId), caller);
     }));
 
@@ -225,7 +236,7 @@ export function registerProfileBackfillRoutes(fastify: FastifyInstance, context:
       const iid = positiveInteger(request.body ?? {}, "iid", true)!;
       await skipProfileBackfillMergeRequest(store, Number(projectId), iid, now());
       await audit(caller, "profile_setting_update", Number(projectId), "backfill_skip", `跳过 !${iid}`);
-      await kick(Number(projectId));
+      await kick(Number(projectId), actorOfCaller(caller));
       return view(Number(projectId), caller);
     }));
 }
