@@ -204,7 +204,7 @@ it("isolates explicit preview egress from producer, adjacent reviews and stale c
   expect((await runtime.plan(task, undefined, signal)).rules).toEqual(ordinary.rules);
   read.mockResolvedValue(["http://api.team.test:8080", "http://api.team.test", "https://*.test.team.test:*"]);
   const many = await runtime.plan(task, undefined, signal);
-  expect(many.rules.slice(2)).toEqual([
+  expect(many.rules.slice(ordinary.rules.length)).toEqual([
     { http: { hostnames: ["api.team.test"], ports: { numbers: [80] } } },
     { http: { hostnames: ["api.team.test"], ports: { numbers: [8080] } } },
     { tlsPassthrough: { hostnames: ["*.test.team.test"], ports: { all: {} } } },
