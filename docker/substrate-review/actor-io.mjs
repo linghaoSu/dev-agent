@@ -58,6 +58,23 @@ export async function poll(check, signal) {
   }
 }
 
+// Older Runner images decode StartRequest with DisallowUnknownFields() and
+// reject the optional `glab` field with HTTP 400. Retry once without `glab`
+// so newer Manager images stay compatible during rolling or pinned deployments.
+export async function startRunnerRun(runUrl, { body, token, signal, browserPending, requester = request }) {
+  let start = { method: "PUT", body, token, codeOnly: true };
+  try {
+    const status = await poll(() => requester(runUrl, { ...start, signal, allowedStatus: browserPending }), signal);
+    return { status, start };
+  } catch (error) {
+    if (!body?.glab || error?.message !== "Request failed with HTTP 400") throw error;
+    const { glab: _omitted, ...fallbackBody } = body;
+    start = { method: "PUT", body: fallbackBody, token, codeOnly: true };
+    const status = await poll(() => requester(runUrl, { ...start, signal, allowedStatus: browserPending }), signal);
+    return { status, start };
+  }
+}
+
 export async function discoverReview(origin, signal) {
   const input = await poll(() => request(`${origin}/internal/substrate/run/input`, { signal, pending: [404] }), signal);
   const repo = typeof input?.repositoryUrl === "string" ? URL.parse(input.repositoryUrl) : null;

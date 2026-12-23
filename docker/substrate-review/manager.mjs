@@ -5,7 +5,7 @@ import { dirname } from "node:path";
 import { finalReviewJson, parseReviewPayload } from "./review-payload.ts";
 import { deliverBrowserArtifacts, deliverManagerResult, signManagerBody } from "./manager-result.mjs";
 import { prepareProjectNotice } from "./profile-input.mjs";
-import { actorOrigin, checkoutReceipt, runnerFailureStage, validViewRound, discoverReview, poll, readSmall, request } from "./actor-io.mjs";
+import { actorOrigin, checkoutReceipt, runnerFailureStage, validViewRound, discoverReview, poll, readSmall, request, startRunnerRun } from "./actor-io.mjs";
 
 let runnerVerified = false;
 let activityReader;
@@ -294,8 +294,7 @@ async function runReview(input, token, browserHandoff, execution = signal, resol
     } : {}),
   };
   if (Buffer.byteLength(JSON.stringify(body)) > 1024 * 1024) throw new Error("Review input exceeds Runner request limit");
-  const start = { method: "PUT", body, token, codeOnly: true };
-  const status = await poll(() => request(runUrl, { ...start, signal: execution, allowedStatus: browserPending }), execution);
+  const { status, start } = await startRunnerRun(runUrl, { body, token, signal: execution, browserPending });
   if (status === browserPending) {
     if (browserHandoff) stage = "browser-start";
     const deadline = AbortSignal.timeout(browserStartupMs);
