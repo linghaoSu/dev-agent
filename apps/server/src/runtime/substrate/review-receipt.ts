@@ -934,10 +934,16 @@ export class SubstrateReviewReceipts {
     return value.success ? value.data : undefined;
   }
 
-  async waitDiagnostics(taskId: string, runId: string): Promise<{ managerReady: boolean } | undefined> {
-    const row = await this.db.substrateReviewReceipt.findUnique({ where: { runId }, select: { taskId: true, managerKey: true } });
-    if (row?.taskId !== taskId) return undefined;
-    return { managerReady: row.managerKey !== null };
+  async waitDiagnostics(taskId: string, runId: string): Promise<{ managerReady: boolean; lastActivityAt?: Date } | undefined> {
+    const [row] = await this.db.$queryRaw<{ managerReady: boolean; lastActivityAt: Date | null }[]>(Prisma.sql`
+      SELECT receipt."managerKey" IS NOT NULL AS "managerReady",
+        (SELECT MAX(log."timestamp") FROM "AgentLog" AS log
+          WHERE log."taskId" = ${taskId} AND log.id LIKE ${"review:" + runId + ":%"}) AS "lastActivityAt"
+      FROM "SubstrateReviewReceipt" AS receipt
+      WHERE receipt."runId" = ${runId} AND receipt."taskId" = ${taskId}
+    `);
+    if (!row) return undefined;
+    return { managerReady: row.managerReady, ...(row.lastActivityAt ? { lastActivityAt: row.lastActivityAt } : {}) };
   }
 }
 

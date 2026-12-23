@@ -94,6 +94,40 @@ describe("opt-in native Substrate review dispatcher", () => {
     expect(messages.some(m => m.includes("等待沙箱返回结果") && m.includes("Manager 已就绪"))).toBe(true);
   });
 
+  it("suppresses repeated Manager-ready heartbeats while live sandbox activity is arriving", async () => {
+    const { dispatcher, receipts, prompt } = fixture();
+    const runs = { get: vi.fn().mockResolvedValue({ progress: { state: "running" } }) };
+    let now = 1_000_000;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => {
+      const current = now;
+      now += 65_000;
+      return current;
+    });
+    const waitDiagnostics = vi.fn().mockImplementation(async () => ({
+      managerReady: true,
+      lastActivityAt: new Date(now - 5_000),
+    }));
+    const enhanced = new SubstrateReviewDispatcher({
+      ...(dispatcher as unknown as { deps: ConstructorParameters<typeof SubstrateReviewDispatcher>[0] }).deps,
+      runs,
+      receipts: { ...receipts, waitDiagnostics },
+    });
+    receipts.result
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce({ targetSha: task.headSha!, status: "completed", review: { comments: [] } });
+    const messages: string[] = [];
+    try {
+      const result = await enhanced.dispatch(task, "owner", prompt, async () => undefined, new AbortController().signal,
+        undefined, undefined, undefined, undefined, undefined, async message => { messages.push(message); });
+      expect(result.status).toBe("completed");
+      expect(messages.filter(m => m.includes("Manager 已就绪"))).toHaveLength(1);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
   it("fails fast when the sandbox Manager never registers managerKey within the startup window", async () => {
     const { dispatcher, receipts, prompt } = fixture();
     const runs = { get: vi.fn().mockResolvedValue({ progress: { state: "running" } }) };
