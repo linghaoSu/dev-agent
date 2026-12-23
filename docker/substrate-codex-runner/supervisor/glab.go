@@ -16,7 +16,7 @@ type GlabConfig struct {
 
 var (
 	glabHostPattern  = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9.:-]{0,254}$`)
-	glabTokenPattern = regexp.MustCompile(`^[A-Za-z0-9_.:-]{16,4096}$`)
+	glabTokenPattern = regexp.MustCompile(`^[A-Za-z0-9_.:-]+$`)
 )
 
 func validGlabConfig(cfg *GlabConfig) bool {
@@ -29,7 +29,7 @@ func validGlabConfig(cfg *GlabConfig) bool {
 	if cfg.APIProtocol != "http" && cfg.APIProtocol != "https" {
 		return false
 	}
-	return glabTokenPattern.MatchString(cfg.Token)
+	return len(cfg.Token) >= 16 && len(cfg.Token) <= 4096 && glabTokenPattern.MatchString(cfg.Token)
 }
 
 func writeGlabConfig(homeDir string, cfg *GlabConfig) (string, error) {
