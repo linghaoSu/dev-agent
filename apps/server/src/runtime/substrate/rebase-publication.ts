@@ -94,7 +94,10 @@ export async function publishSubstrateRebaseCandidate(
       await requireTask();
       await save(false);
       signal.throwIfAborted();
-      const result = await deps.workspace.publishVerifiedRebase({ ...refs, ...verified, auth });
+      const result = await deps.workspace.publishVerifiedRebase({
+        ...refs, ...verified, auth,
+        ...(candidateScope.kind === "commits" ? { requireTargetAncestor: false } : {}),
+      });
       if (result.headSha !== candidateSha || await deps.readCurrentSource(current, auth, signal) !== candidateSha) {
         throw new Error("Native rebase publication did not confirm its verified candidate");
       }

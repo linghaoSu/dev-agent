@@ -82,6 +82,7 @@ export interface PublishVerifiedRebaseInput {
   targetSha: string;
   candidateSha: string;
   candidateTree: string;
+  requireTargetAncestor?: boolean;
   auth: { token: string; username: string };
 }
 
@@ -548,7 +549,15 @@ export class WorkspaceProvider {
     if ((await runGit(["rev-parse", "--verify", `${candidateSha}^{tree}`], workspacePath, auth)).trim() !== candidateTree) {
       throw new Error("AX rebase candidate tree differs from its recorded proof");
     }
-    await runGit(["merge-base", "--is-ancestor", targetSha, candidateSha], workspacePath, auth);
+    if (input.requireTargetAncestor !== false) {
+      await runGit(["merge-base", "--is-ancestor", targetSha, candidateSha], workspacePath, auth);
+    } else {
+      const mergeBase = (await runGit(["merge-base", targetSha, sourceSha], workspacePath, auth)).trim();
+      await runGit(["merge-base", "--is-ancestor", mergeBase, candidateSha], workspacePath, auth);
+      if ((await runGit(["rev-parse", "--verify", `${sourceSha}^{tree}`], workspacePath, auth)).trim() !== candidateTree) {
+        throw new Error("AX commits candidate tree differs from original source tree");
+      }
+    }
     const currentSource = await readHead(pushRemote, sourceRef);
     if (currentSource === candidateSha) return { headSha: candidateSha, alreadyPublished: true };
     if (currentSource !== sourceSha || await readHead("origin", targetRef) !== targetSha) {
