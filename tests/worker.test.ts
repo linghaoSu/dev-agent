@@ -6108,6 +6108,26 @@ describe("Worker", () => {
     expect(logs.some((message) => message.includes("actor OAuth"))).toBe(false);
   });
 
+  it("does not log a note client failure for credential-blocked tasks without MR or issue", async () => {
+    const store = new InMemoryStore();
+    const task = await store.createTask({
+      trigger: "PROFILE_HARVEST",
+      project: { id: 1, pathWithNamespace: "group/project" },
+      agent: "codex",
+      payload: {},
+    });
+    const runner = { executePrompt: vi.fn(async () => 0) } as unknown as DockerAgentRunner;
+    const worker = await createEnforceWorker(store, createConfig(), runner, undefined, {
+      credentialScopeGate: async ({ task: current }) => blockedGateOutcome(current.id),
+    });
+
+    await worker.processTask(task.id);
+
+    expect((await store.getTask(task.id))?.status).toBe("BLOCKED_CREDENTIAL_SCOPE");
+    const logs = (await store.getLogs(task.id)).map((log) => log.message);
+    expect(logs.some((message) => message.startsWith("Failed to post credential scope comment:"))).toBe(false);
+  });
+
   it("records credential_used once, at the stamp, matching the stamped credential", async () => {
     const store = new InMemoryStore();
     const task = await store.createTask(createStatusInput());

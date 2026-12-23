@@ -264,6 +264,42 @@ describe("batches", () => {
       .toMatchObject({ status: "paused", pausedReason: "interrupted" });
   });
 
+  it("settles a BLOCKED_CREDENTIAL_SCOPE batch immediately with its error message", async () => {
+    const store = new InMemoryStore();
+    await backfill(store, [mr(1, "2026-07-01T00:00:00.000Z")]);
+    await continueProfileBackfill(queueDeps(store), PROJECT, NOW);
+    const taskId = (await store.getProfileBackfill(PROJECT))!.currentTaskId!;
+    const errorMessage = "未找到可用凭证：请项目 Maintainer 绑定 codex 凭证后重新触发";
+    await store.updateTask(taskId, { status: "BLOCKED_CREDENTIAL_SCOPE", completedAt: NOW.toISOString(), errorMessage });
+    const settled = await settleLostProfileBackfillBatch(store, PROJECT, new Date(NOW.getTime() + 1_000));
+    expect(settled).toMatchObject({ status: "paused", pausedReason: "interrupted", lastError: errorMessage });
+    expect(settled?.currentTaskId).toBeUndefined();
+  });
+
+  it("persists triggerActor from startedByUserId/startedByUsername or explicit actor so credential resolution is not actorless", async () => {
+    const store = new InMemoryStore();
+    await store.createProfileBackfill({
+      projectId: PROJECT,
+      rangeFrom: "2026-06-30T00:00:00.000Z",
+      rangeTo: "2026-10-18T00:00:00.000Z",
+      mergeRequests: [mr(1, "2026-07-01T00:00:00.000Z")],
+      tokenBudget: 500_000,
+      startedByUserId: 42,
+      startedByUsername: "alice",
+    });
+    const deps = { ...queueDeps(store), config: { defaultAgent: "codex" as const, gitlabUrl: "https://gitlab.example" } };
+    expect(await continueProfileBackfill(deps, PROJECT, NOW)).toBe("enqueued");
+    const firstTaskId = (await store.getProfileBackfill(PROJECT))!.currentTaskId!;
+    expect((await store.getTask(firstTaskId))?.triggerActor).toMatchObject({ gitlabUserId: 42, username: "alice" });
+
+    await store.updateTask(firstTaskId, { status: "CANCELLED" });
+    expect(await continueProfileBackfill(deps, PROJECT, NOW)).toBe("inactive");
+    await resumeProfileBackfill(store, PROJECT, NOW);
+    expect(await continueProfileBackfill(deps, PROJECT, NOW, { actor: { gitlabUserId: 99, username: "bob" } })).toBe("enqueued");
+    const secondTaskId = (await store.getProfileBackfill(PROJECT))!.currentTaskId!;
+    expect((await store.getTask(secondTaskId))?.triggerActor).toEqual({ gitlabUserId: 99, username: "bob" });
+  });
+
   it("marks running backfills interrupted at server start and cancels their pending batch", async () => {
     const store = new InMemoryStore();
     await backfill(store, [mr(1, "2026-07-01T00:00:00.000Z")]);
@@ -704,6 +740,8 @@ describe("backfill API", () => {
     expect(started.json()).toMatchObject({ role: "maintainer", backfill: { status: "running", total: 2, tokenBudget: 300_000, startedByUsername: "alice" } });
     expect(started.json().backfill.mergeRequests).toBeUndefined();
     expect(enqueueTask).toHaveBeenCalledTimes(1);
+    const batchTaskId = (await store.getProfileBackfill(PROJECT))!.currentTaskId!;
+    expect((await store.getTask(batchTaskId))?.triggerActor).toMatchObject({ gitlabUserId: 42, username: "alice" });
     const again = await fastify.inject({ method: "POST", url: `/api/projects/${PROJECT}/profile/backfill`, payload: { tokenBudget: 300_000 } });
     expect(again.statusCode).toBe(409);
     expect(again.json()).toMatchObject({ code: "backfill_exists" });
@@ -723,7 +761,9 @@ describe("backfill API", () => {
     expect(read.json()).toMatchObject({ backfill: { status: "paused", pausedReason: "interrupted" } });
     const resumed = await fastify.inject({ method: "POST", url: `/api/projects/${PROJECT}/profile/backfill/resume`, payload: {} });
     expect(resumed.json()).toMatchObject({ backfill: { status: "running" } });
-    expect((await store.getProfileBackfill(PROJECT))!.currentTaskId).not.toBe(taskId);
+    const resumedTaskId = (await store.getProfileBackfill(PROJECT))!.currentTaskId!;
+    expect(resumedTaskId).not.toBe(taskId);
+    expect((await store.getTask(resumedTaskId))?.triggerActor).toMatchObject({ gitlabUserId: 42, username: "alice" });
   });
 
   it("queues the due batch of a running backfill that was left waiting on a harvest that got cancelled", async () => {
