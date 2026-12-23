@@ -33,4 +33,17 @@ describe("ordinary review activity", () => {
     expect(reviewActivity.safeParse({ steps: Array(81).fill(step) }).success).toBe(false);
     expect(reviewActivity.safeParse({ steps: [] }).success).toBe(false);
   });
+
+  it("allows activity on non-review results and renders agent messages safely", () => {
+    const activity = reviewActivity.parse({
+      steps: [{ tool: "agent", status: "completed", command: "已完成修改" }],
+      usage,
+    });
+    expect(substrateReviewResult.safeParse({ targetSha: "a".repeat(40), status: "planned", markdown: "Plan", activity }).success).toBe(true);
+    expect(substrateReviewResult.safeParse({ targetSha: "a".repeat(40), status: "answered", markdown: "Answer", activity }).success).toBe(true);
+    const logs = activityLogs("t", activity);
+    const agentRow = logs.find(row => row.stream === "stdout" && row.message.includes("agent_message"));
+    expect(agentRow?.message).not.toContain("已完成修改");
+    expect(agentRow?.operatorMessage).toContain("已完成修改");
+  });
 });

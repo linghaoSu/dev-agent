@@ -34,11 +34,14 @@ writeFileSync(agent, `#!/usr/local/bin/node
 const fs = require("node:fs");
 const index = process.argv.indexOf("--output-last-message");
 if (index < 0) process.exit(1);
-fs.writeFileSync("candidate.txt", "Synthetic change");
-const answer = JSON.parse(fs.readFileSync("/tmp/final-answer-fixture.json", "utf8"));
-if (answer !== null) fs.writeFileSync(process.argv[index + 1], answer);
+const cfg = JSON.parse(fs.readFileSync("/tmp/final-answer-fixture.json", "utf8"));
+if (cfg.writeCandidate) fs.writeFileSync("candidate.txt", "Synthetic change");
+if (cfg.answer !== null) fs.writeFileSync(process.argv[index + 1], cfg.answer);
 `, { mode: 0o755, flag: "wx" });
-writeFileSync("/tmp/final-answer-fixture.json", JSON.stringify(fixture.answer ?? null), { mode: 0o644 });
+writeFileSync("/tmp/final-answer-fixture.json", JSON.stringify({
+  answer: fixture.answer ?? null,
+  writeCandidate: mode === "accepted",
+}), { mode: 0o644 });
 const git = (...args) => execFileSync("git", args, { cwd: "/workspace", uid: 1000, gid: 1000, encoding: "utf8" }).trim();
 git("init", "-q");
 git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "--allow-empty", "-qm", "base");
@@ -100,8 +103,8 @@ try {
   const runnerResult = JSON.parse(readFileSync("/run/ci-agent-output/result.json", "utf8"));
   assert.equal(runnerResult.state, "exited");
   assert.equal(runnerResult.exitCode, 0);
-  assert(runnerResult.candidate?.candidateSha);
   if (mode === "accepted") {
+    assert(runnerResult.candidate?.candidateSha);
     assert.equal(callback.kind, "git-candidate");
     assert.equal(callback.body.candidateSha, runnerResult.candidate.candidateSha);
     assert.equal(callback.body.candidateTree, runnerResult.candidate.candidateTree);
