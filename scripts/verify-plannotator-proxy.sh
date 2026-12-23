@@ -4,7 +4,7 @@ umask 077
 dir=$(mktemp -d "${RUNNER_TEMP:?}/plan-proxy.XXXXXXXX")
 net="plan-proxy-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 cleanup() {
-  docker rm -f "$net" >/dev/null 2>&1 || true
+  docker rm -f "$net" "$net-local" >/dev/null 2>&1 || true
   docker network rm "$net" >/dev/null 2>&1 || true
   rm -rf "$dir"
 }
@@ -33,3 +33,19 @@ if ! pnpm exec tsx scripts/verify-plannotator-proxy.mts "$dir" "$actor_ip" "$chr
   assert_running
   exit 1
 fi
+
+# Exercise the Docker/local entry point separately from the native Actor API.
+export PLAN_PROXY_FIXTURE_DIR="$dir"
+export PLAN_PROXY_LOCAL_CONTAINER="$net-local"
+cat > "$dir/local-cli" <<'LOCAL_CLI'
+#!/usr/bin/env bash
+set -euo pipefail
+exec docker run --rm --name "$PLAN_PROXY_LOCAL_CONTAINER" --network host \
+  --cap-drop ALL --security-opt no-new-privileges --memory 512m --cpus .5 \
+  --mount "type=bind,src=$PLAN_PROXY_FIXTURE_DIR/source.md,dst=$PLAN_PROXY_FIXTURE_DIR/source.md,readonly" \
+  --env PLANNOTATOR_HOME=/opt/plannotator --env PLANNOTATOR_REMOTE --env PLANNOTATOR_SHARE \
+  --env PLANNOTATOR_BROWSER --env PLANNOTATOR_PORT \
+  --entrypoint /usr/local/bin/plannotator ci-agent-plannotator:check "$@"
+LOCAL_CLI
+chmod 0700 "$dir/local-cli"
+pnpm exec tsx scripts/verify-plannotator-proxy.mts "$dir" "$actor_ip" "$chrome" local

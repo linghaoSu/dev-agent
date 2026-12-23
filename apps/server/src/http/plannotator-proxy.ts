@@ -38,12 +38,15 @@ export async function proxyLocalPlannotator(
   if (!targetUrl) {
     return reply.code(404).send({ error: "Local Plannotator session not found" });
   }
+  const nativeAction = parsePlannotatorNativeAction(request.method, targetUrl.pathname, request.body);
+  const headers = proxyRequestHeaders(request.headers);
+  // The public route checks permissions and CSRF; the CLI receives a loopback request.
+  if (nativeAction) headers.set("origin", targetUrl.origin);
   const response = await fetch(targetUrl, {
     method: request.method,
-    headers: proxyRequestHeaders(request.headers),
+    headers,
     body: proxyRequestBody(request),
   });
-  const nativeAction = parsePlannotatorNativeAction(request.method, targetUrl.pathname, request.body);
   if (response.ok && nativeAction && submitPlanAction) {
     const actionResult = await submitPlanAction(artifactId, nativeAction);
     if (!actionResult.ok) {

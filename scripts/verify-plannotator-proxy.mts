@@ -1,8 +1,8 @@
-// Hosted-only integration. Real Fastify, annotation Actor and browser.
+// Hosted-only integration. Real Fastify, native Actor or local CLI, and browser.
 // Only the private router, GitLab membership, queue and plan store are local fixtures.
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { readFile, writeFile } from "node:fs/promises";
+import { chmod, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:https";
 import { request } from "node:http";
 import { isIPv4 } from "node:net";
@@ -10,6 +10,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { chromium } from "../docker/playwright-runtime/node_modules/playwright-core/index.mjs";
 import { createEnforceServerApp } from "../tests/helpers/enforce-app.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
+import { LocalPlannotatorProxy } from "../apps/server/src/local-plannotator.ts";
 import { plannotatorChannel } from "../apps/server/src/runtime/substrate/plannotator-channel.ts";
 
 let phase = "setup";
@@ -19,7 +20,8 @@ setTimeout(() => {
   process.exit(1);
 }, 100_000).unref();
 
-const [, , dir, ip, executablePath] = process.argv;
+const [, , dir, ip, executablePath, transport] = process.argv;
+const local = transport === "local";
 assert.ok(dir && ip && isIPv4(ip) && executablePath);
 const key = await readFile(dir + "/key");
 const cert = await readFile(dir + "/cert");
@@ -43,7 +45,8 @@ const router = createServer({ key, cert, ca: cert, requestCert: true, rejectUnau
 await once(router.listen(0, "127.0.0.1"), "listening");
 const address = router.address();
 assert.ok(address && typeof address !== "string");
-const origin = "http://127.0.0.1:30742";
+// An ordinary HTTP hostname also covers browsers that omit Fetch Metadata outside secure contexts.
+const origin = "http://ci-agent.test:30742";
 const project = { id: 123, pathWithNamespace: "fixture/desk" };
 const artifactId = randomUUID();
 const prefix = "/web/plannotator/" + artifactId;
@@ -53,6 +56,7 @@ const comments = ["Name the migration owner", "Describe rollback conditions"];
 const markdown = ["# Release checklist", ...selections].join("\n\n") + "\n";
 const planHash = createHash("sha256").update(markdown).digest("hex");
 await writeFile(source, markdown);
+if (local) await chmod(source, 0o444);
 const channel = plannotatorChannel({ origin: "https://127.0.0.1:" + address.port, tls: { key, cert, ca: cert } },
   { atespace: "test-space", actorName: "test-editor", actorUid, artifactId, planHash });
 const store = new InMemoryStore();
@@ -74,16 +78,23 @@ const enqueued: string[] = [];
 const handle = { actorUid, request: channel.request, async stop() { active = false; await channel.stop(); } };
 const matches = scope => scope.gitlabUserId === owner.id && scope.artifactId === artifactId &&
   scope.projectId === project.id && scope.planHash === planHash;
+const localProxy = new class extends LocalPlannotatorProxy {
+  override async startAnnotation(input) {
+    if (!online) throw new Error("Local editor unavailable");
+    return super.startAnnotation(input);
+  }
+}();
 const app = await createEnforceServerApp({
   config: { port: 30742, publicBaseUrl: origin, gitlabUrl: "https://gitlab.invalid", gitlabToken: "synthetic",
     botUsername: "operator-bot", agentGitUserName: "bot", agentGitUserEmail: "bot@example.invalid", ignoredUsers: [],
-    mrAutoFixEnabled: true, defaultAgent: "codex", workspaceRoot: dir, runnerImage: "unused", defaultBranch: "main" },
+    plannotatorExecutable: dir + "/local-cli", mrAutoFixEnabled: true, defaultAgent: "codex", workspaceRoot: dir, runnerImage: "unused", defaultBranch: "main" },
   store, queue: { async enqueue(id) { enqueued.push(id); }, async enqueueReportRetry() {}, start() {}, async close() {} },
   userAuth: { enabled: true, async authenticate() { return owner; }, async authenticateUserId() { return owner; },
     async hasProjectAccess(user, id, required) { return user.id === owner.id && id === project.id && required <= level; } },
   runner: {}, gitlabClient: { async createIssueNote() { return { id: 7 }; } },
   statusReporter: { async reportQueued() { return "synthetic"; } },
-  planActors: {
+  plannotatorProxy: local ? localProxy : undefined,
+  planActors: local ? undefined : {
     project,
     async ensure(scope) {
       if (!online || !matches(scope) || scope.markdown !== markdown) throw new Error("Actor unavailable");
@@ -104,14 +115,14 @@ app.addHook("onRequest", async request => {
   if (request.method === "GET" && request.url === prefix + "/api/external-annotations") externalAnnotationRequests++;
 });
 app.addHook("onSend", async (request, reply, payload) => {
-  if (request.method === "POST" && new URL(request.url, origin).pathname === prefix + "/api/feedback" && reply.statusCode === 200) {
+  if (!local && request.method === "POST" && new URL(request.url, origin).pathname === prefix + "/api/feedback" && reply.statusCode === 200) {
     feedbackReceipt = JSON.parse(String(payload));
   }
   return payload;
 });
 
 mark("browser");
-const browser = await chromium.launch({ executablePath, args: ["--disable-background-networking"] });
+const browser = await chromium.launch({ executablePath, args: ["--disable-background-networking", "--no-proxy-server", "--host-resolver-rules=MAP ci-agent.test 127.0.0.1"] });
 try {
   await app.listen({ host: "127.0.0.1", port: 30742 });
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, serviceWorkers: "block" });
@@ -123,11 +134,18 @@ try {
       console.log(response.request().method(), url.pathname.slice(prefix.length), response.status());
     }
   });
+  const announcementMedia = new Set([
+    "https://plannotator.ai/assets/tui-herdr-full-poster.jpg",
+    "https://plannotator.ai/assets/tui-herdr-full-demo.mp4",
+    "https://plannotator.ai/assets/tui-herdr-full-demo.webm",
+  ]);
   const escaped = new Set<string>();
   await page.route("**/*", route => {
     const url = new URL(route.request().url());
+    // Promotional media is outside the plan transport; keep this scenario offline.
+    if (route.request().method() === "GET" && announcementMedia.has(url.href)) return route.abort();
     if (url.origin !== origin || url.pathname.startsWith("/api/")) {
-      escaped.add(url.origin === origin ? "unprefixed" : "external");
+      escaped.add(url.origin + url.pathname);
       return route.abort();
     }
     return route.continue();
@@ -135,7 +153,7 @@ try {
   mark("pending archive");
   const root = origin + prefix + "/";
   const archive = await page.goto(root);
-  assert.equal(archive.status(), 503);
+  assert.equal(archive.status(), local ? 200 : 503);
   await page.getByRole("heading", { name: "CI Agent Plan Archive" }).waitFor();
   assert.equal(await page.locator('a[href="' + root + '"]').count(), 0);
   assert.equal(requests.size, 0);
@@ -149,9 +167,9 @@ try {
   assert.equal(bytes, Number(html.headers()["content-length"]));
   assert.ok(bytes > 0 && bytes < 32 * 1024 * 1024);
   assert.equal(read.status(), 200);
-  assert.equal(read.request().headers()["x-ci-agent-plan-actor"], actorUid);
+  if (!local) assert.equal(read.request().headers()["x-ci-agent-plan-actor"], actorUid);
   assert.equal((await read.json()).plan.trim(), markdown.trim());
-  assert.equal(await page.evaluate(async () => (await fetch("/api/file")).status), 404);
+  if (!local) assert.equal(await page.evaluate(async () => (await fetch("/api/file")).status), 404);
 
   // Reporter can see and annotate. The pinned editor otherwise treats HTTP
   // denial as approval. Wait for the button to become interactive again.
@@ -160,15 +178,17 @@ try {
   mark("appearance choice");
   await page.getByRole("dialog").getByRole("button", { name: "Continue", exact: true }).click();
   await page.locator("[data-terminal-tools-announcement-dialog]").getByRole("button", { name: "Got it", exact: true }).click();
-  mark("deny approval");
-  await approve.click({ trial: true });
-  const [rejected] = await Promise.all([api("approve"), approve.click()]);
-  assert.equal(rejected.status(), 404);
-  await approve.click({ trial: true });
-  assert.equal(await page.getByText("Approved", { exact: true }).count(), 0);
-  console.log("Reporter denied, approval remains available");
-  assert.equal(enqueued.length, 0);
-  assert.equal((await store.getIssuePlanArtifact(artifactId))?.approvalStatus, "PENDING");
+  if (!local) {
+    mark("deny approval");
+    await approve.click({ trial: true });
+    const [rejected] = await Promise.all([api("approve"), approve.click()]);
+    assert.equal(rejected.status(), 404);
+    await approve.click({ trial: true });
+    assert.equal(await page.getByText("Approved", { exact: true }).count(), 0);
+    console.log("Reporter denied, approval remains available");
+    assert.equal(enqueued.length, 0);
+    assert.equal((await store.getIssuePlanArtifact(artifactId))?.approvalStatus, "PENDING");
+  }
 
   for (const [index, text] of selections.entries()) {
     mark("comment " + index);
@@ -202,12 +222,12 @@ try {
   mark("accept feedback");
   // The editor loops on this unsupported feature. Keep its settled 404
   // contract, including an explicit browser probe even if polling has paused.
-  assert.equal(await page.evaluate(async () => (await fetch("/api/external-annotations")).status), 404);
+  if (!local) assert.equal(await page.evaluate(async () => (await fetch("/api/external-annotations")).status), 404);
   level = 30;
   const [accepted] = await Promise.all([api("feedback"), send.click({ noWaitAfter: true })]);
-  assert.equal(accepted.status(), 200);
+  assert.equal(accepted.status(), 200, accepted.status() === 200 ? undefined : await accepted.text());
   mark("feedback delivered");
-  assert.deepEqual(feedbackReceipt, { ok: true });
+  assert.deepEqual(local ? await accepted.json() : feedbackReceipt, { ok: true });
   await page.getByText("Feedback Sent", { exact: true }).first().waitFor();
   mark("verify persisted feedback");
   assert.equal(enqueued.length, 1);
@@ -220,19 +240,25 @@ try {
     assert.ok(revision?.command.feedback.includes(comment));
     assert.ok(action.feedback.includes(comment));
   }
-  assert.equal(active, false);
-  assert.ok(requests.has("/ci-agent/plannotator/stop"));
+  if (!local) assert.equal(active, false);
+  if (!local) assert.ok(requests.has("/ci-agent/plannotator/stop"));
   mark("supersede");
   await store.supersedeIssuePlanArtifact(artifactId);
   assert.equal(await page.evaluate(async () => (await fetch("/api/approve", { method: "POST" }).catch(() => null))?.ok ?? false), false);
   await page.goto(root);
   await page.getByRole("heading", { name: "CI Agent Plan Archive" }).waitFor();
   assert.equal(enqueued.length, 1);
-  assert.equal(externalAnnotationRequests, 0);
-  assert.equal(escaped.size, 0);
-  console.log("Real editor through mTLS, pending archive, rejection, two annotations, revision and expiry passed", bytes);
+  if (!local) assert.equal(externalAnnotationRequests, 0);
+  assert.equal(escaped.size, 0, JSON.stringify([...escaped]));
+  console.log("Real editor", local ? "local CLI" : "mTLS Actor", "pending archive, rejection, two annotations, revision and expiry passed", bytes);
+} catch (error) {
+  for (const context of browser.contexts()) for (const page of context.pages()) {
+    console.error("Synthetic editor at failure", phase, await page.locator("body").innerText().catch(() => "unavailable"));
+  }
+  throw error;
 } finally {
   mark("router cleanup");
+  localProxy.close();
   channel.close();
   const closing = once(router, "close");
   router.close();
