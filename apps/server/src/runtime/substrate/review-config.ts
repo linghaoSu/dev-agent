@@ -249,10 +249,10 @@ function existingEgressTargets(rules: readonly SubstrateEgressRule[]): Set<strin
   for (const rule of rules) {
     const hosts = rule.https ?? rule.http ?? rule.tlsPassthrough;
     if (!hosts) continue;
-    const ports = hosts.ports.numbers;
+    const ports = hosts.ports?.numbers ?? [];
     for (const host of hosts.hostnames) {
       const normalizedHost = host.toLowerCase();
-      if (hosts.ports.all) {
+      if (hosts.ports?.all || !hosts.ports) {
         covered.add(`${normalizedHost}:*`);
       } else {
         for (const port of ports) covered.add(`${normalizedHost}:${port}`);
