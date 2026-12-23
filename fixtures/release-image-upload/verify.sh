@@ -48,10 +48,16 @@ docker build --network none --platform linux/amd64 -t "$image" "$dir/context"
 config=$(docker image inspect --format '{{.Id}}' "$image")
 export IMAGE_UPLOAD_REAL_DOCKER
 IMAGE_UPLOAD_REAL_DOCKER=$(command -v docker)
+export IMAGE_UPLOAD_READBACK_MARKER="$dir/readback"
 cat > "$dir/bin/docker" <<'DOCKER'
 #!/usr/bin/env bash
 if [[ "${1:-}" == push ]]; then
   echo 'unknown blob' >&2
+  exit 1
+fi
+if [[ "${1:-} ${2:-} ${3:-}" == 'buildx imagetools inspect' && ! -e "$IMAGE_UPLOAD_READBACK_MARKER" ]]; then
+  touch "$IMAGE_UPLOAD_READBACK_MARKER"
+  echo 'ERROR: manifest not found' >&2
   exit 1
 fi
 exec "$IMAGE_UPLOAD_REAL_DOCKER" "$@"
@@ -61,6 +67,8 @@ chmod 0700 "$dir/bin/docker" "$dir/bin/sleep"
 PATH="$dir/bin:$PATH" bash scripts/github-push-image.sh "$image" | tee "$dir/receipt"
 digest=$(sed -nE 's/.*digest: (sha256:[a-f0-9]{64}) size: [0-9]+$/\1/p' "$dir/receipt")
 [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+PATH="$dir/bin:$PATH" bash scripts/github-inspect-image.sh "$repository@$digest"
+test -e "$IMAGE_UPLOAD_READBACK_MARKER"
 docker pull "$repository@$digest"
 test "$(docker image inspect --format '{{.Id}}' "$repository@$digest")" = "$config"
 printf 'Upload recovery round trip verified at %s\n' "$digest"
