@@ -536,7 +536,7 @@ try {
             };
             const reader = liveReviewActivity(output, (activity, stopped) =>
               !echoesEnvironment(activity, environment) && post({ activity }, stopped),
-            [token, ...Object.values(environment?.values ?? {})]);
+            [token, ...(input.glab?.token ? [input.glab.token] : []), ...Object.values(environment?.values ?? {})]);
             if (browser && input.supportsReviewPreparation === true) {
               let attempts = 0;
               reader.prepare = async () => {

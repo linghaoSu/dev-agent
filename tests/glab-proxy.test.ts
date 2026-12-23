@@ -98,7 +98,9 @@ describe("glab proxy policy", () => {
 
     expect(evaluateGlabProxyPolicy("GET", "/api/v4/personal_access_tokens", writableGrant).allowed).toBe(false);
     expect(evaluateGlabProxyPolicy("GET", "/api/v4/projects/42/variables", writableGrant).allowed).toBe(false);
+    expect(evaluateGlabProxyPolicy("GET", "/api/v4/projects/999/variables.json", readOnlyGrant).allowed).toBe(false);
     expect(evaluateGlabProxyPolicy("GET", "/api/v4/projects/999/triggers", readOnlyGrant).allowed).toBe(false);
+    expect(evaluateGlabProxyPolicy("GET", "/api/v4/projects/999/triggers.json", readOnlyGrant).allowed).toBe(false);
     expect(evaluateGlabProxyPolicy("GET", "/api/v4/admin/users", writableGrant).allowed).toBe(false);
   });
 
@@ -111,6 +113,10 @@ describe("glab proxy policy", () => {
     expect(evaluateGlabProxyPolicy("DELETE", "/api/v4/projects/42", writableGrant).allowed).toBe(false);
     expect(evaluateGlabProxyPolicy("POST", "/api/v4/projects/42/access_tokens", writableGrant).allowed).toBe(false);
     expect(evaluateGlabProxyPolicy("POST", "/api/v4/projects/42/triggers", writableGrant).allowed).toBe(false);
+    expect(evaluateGlabProxyPolicy("POST", "/api/v4/projects/42/variables.json", writableGrant).allowed).toBe(false);
+    expect(evaluateGlabProxyPolicy("POST", "/api/v4/projects/42/issues/1/clone", writableGrant).allowed).toBe(false);
+    expect(evaluateGlabProxyPolicy("POST", "/api/v4/projects/42/issues/1/move", writableGrant).allowed).toBe(false);
+    expect(evaluateGlabProxyPolicy("POST", "/api/v4/projects/42/fork", writableGrant).allowed).toBe(false);
     expect(evaluateGlabProxyPolicy("POST", "/api/v4/projects/42/merge_requests/1/notes", readOnlyGrant).allowed).toBe(false);
   });
 
@@ -131,6 +137,9 @@ describe("glab proxy policy", () => {
     })))).toBe(false);
     expect(isReadOnlyGraphQLBody(Buffer.from(JSON.stringify({
       query: "# \"\"\"\nmutation { createNote(input: { body: \"bypass\" }) { errors } }\n# \"\"\"",
+    })))).toBe(false);
+    expect(isReadOnlyGraphQLBody(Buffer.from(JSON.stringify({
+      query: "{ project(fullPath: \"other/repo\") { ciVariables { nodes { key value } } } }",
     })))).toBe(false);
   });
 });

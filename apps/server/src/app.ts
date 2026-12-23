@@ -417,6 +417,15 @@ export async function createServerApp({
       const current = await store.getSession(taskId);
       return current?.id === sessionId && current.status === "OPEN";
     },
+    ...(projectTestEgressDb ? {
+      isActorLive: async (taskId: string, actorUid: string) => {
+        const active = await projectTestEgressDb.substrateActorRun.findFirst({
+          where: { taskId, actorUid, state: { in: ["starting", "running"] } },
+          select: { runId: true },
+        });
+        return Boolean(active);
+      },
+    } : {}),
   });
 
   registerGitLabLoginRoutes(fastify, { config, userAuth, sessions, skillRegistry });

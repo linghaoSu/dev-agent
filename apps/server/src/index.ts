@@ -440,6 +440,7 @@ const reviewIntake = config.substrateActorJwtIssuer
         } : {}),
         allowCurrentProjectWrite: triggerTraits(task.trigger).writesToRepo,
         ...(actorUserId !== undefined ? { gitlabUserId: actorUserId } : {}),
+        ...(task.runOwner ? { runOwner: task.runOwner } : {}),
         actorUid: actor.uid,
       }, glabProxyKey);
       return glabClientConfigForOrigin(config.gitlabUrl, origin, token);

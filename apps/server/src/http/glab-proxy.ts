@@ -14,6 +14,7 @@ export interface GlabProxyRouteInput {
   getTask(id: string): Promise<Task | undefined>;
   authenticateUserId?(gitlabUserId: number): Promise<ActorWriteAuthUser | undefined>;
   isSessionLive?(taskId: string, sessionId: string): Promise<boolean>;
+  isActorLive?(taskId: string, actorUid: string): Promise<boolean>;
   fetcher?: typeof fetch;
   now?: () => Date;
 }
@@ -52,6 +53,38 @@ const BLOCKED_PROJECT_WRITE_SUBPATHS = new Set([
   "protected_branches",
   "protected_tags",
   "push_rule",
+  "fork",
+  "share",
+  "mirror",
+  "export",
+  "import",
+]);
+
+/**
+ * Project-scoped write sub-path actions that can mutate another project
+ * (e.g. `POST /projects/:id/issues/:iid/clone?to_project_id=999` or `move`).
+ */
+const BLOCKED_CROSS_PROJECT_WRITE_ACTION = /(?:^|\/)(?:clone|move|fork|share|transfer|promote)(?:\/|$)/i;
+
+/**
+ * Sensitive GraphQL fields that could expose credentials or CI secrets even
+ * through a read-only `query`.
+ */
+const BLOCKED_GRAPHQL_FIELDS = new Set([
+  "civariables",
+  "groupcivariables",
+  "personalaccesstokens",
+  "projectaccesstokens",
+  "groupaccesstokens",
+  "accesstokens",
+  "deploytokens",
+  "pipelinetriggers",
+  "triggers",
+  "impersonationtokens",
+  "gpgkeys",
+  "sshkeys",
+  "runners",
+  "runner",
 ]);
 
 const RESPONSE_HEADERS_ALLOWLIST = new Set([
@@ -223,6 +256,9 @@ export function isReadOnlyGraphQLBody(rawBody: Buffer): boolean {
       i++;
       while (i < length && /[A-Za-z0-9_]/.test(query[i]!)) i++;
       const word = query.slice(start, i);
+      if (BLOCKED_GRAPHQL_FIELDS.has(word.toLowerCase())) {
+        return false;
+      }
       if (braceDepth === 0) {
         if (word === "mutation" || word === "subscription") {
           return false;
@@ -268,8 +304,11 @@ export function evaluateGlabProxyPolicy(
     return { allowed: false, status: 404, message: "Unsupported GitLab API path" };
   }
 
+  // GitLab accepts optional format suffixes like `.json` on REST routes;
+  // normalize trailing format extensions before checking denylists.
+  const normalizedPath = rawPath.replace(/\.(?:json|xml|yaml|yml|atom|txt)$/i, "");
   for (const pattern of BLOCKED_READ_PATTERNS) {
-    if (pattern.test(rawPath)) {
+    if (pattern.test(normalizedPath)) {
       return { allowed: false, status: 403, message: "glab proxy: access to sensitive GitLab endpoint is not permitted" };
     }
   }
@@ -290,7 +329,7 @@ export function evaluateGlabProxyPolicy(
     };
   }
 
-  const projectMatch = /^\/api\/v4\/projects\/([^/]+)\/(.+)$/.exec(rawPath);
+  const projectMatch = /^\/api\/v4\/projects\/([^/]+)\/(.+)$/.exec(normalizedPath);
   if (!projectMatch) {
     return {
       allowed: false,
@@ -308,12 +347,12 @@ export function evaluateGlabProxyPolicy(
     };
   }
 
-  const firstSubSegment = subPath.split("/")[0]?.toLowerCase() ?? "";
-  if (BLOCKED_PROJECT_WRITE_SUBPATHS.has(firstSubSegment)) {
+  const firstSubSegment = (subPath.split("/")[0] ?? "").replace(/\.[a-z0-9]+$/i, "").toLowerCase();
+  if (BLOCKED_PROJECT_WRITE_SUBPATHS.has(firstSubSegment) || BLOCKED_CROSS_PROJECT_WRITE_ACTION.test(subPath)) {
     return {
       allowed: false,
       status: 403,
-      message: "glab proxy: modifying sensitive project settings is not permitted",
+      message: "glab proxy: modifying sensitive or cross-project endpoints is not permitted",
     };
   }
 
@@ -339,7 +378,9 @@ export function registerGlabProxyRoutes(fastify: FastifyInstance, input: GlabPro
       return true;
     }
     if (task.status !== "RUNNING") return false;
+    if (task.runClaimUntil && new Date(task.runClaimUntil).getTime() <= now().getTime()) return false;
     if (grant.runOwner && task.runOwner && task.runOwner !== grant.runOwner) return false;
+    if (grant.actorUid && input.isActorLive && !(await input.isActorLive(grant.taskId, grant.actorUid))) return false;
     return true;
   }
 

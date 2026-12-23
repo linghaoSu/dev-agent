@@ -73,24 +73,31 @@ export function substrateActorVerifier(issuer: string, key?: JWTVerifyGetKey, au
   };
 }
 
+const GLAB_GRANT_PATTERN = /ci-agent-glab-[A-Za-z0-9._-]+/g;
+
+function scrubGlabGrant(value: string): string {
+  return value.replace(GLAB_GRANT_PATTERN, "[REDACTED]");
+}
+
 function sanitizeResult(result: SubstrateReviewResult, token: string): SubstrateReviewResult {
   if (result.status === "failed") return result;
   const redactor = createTaskRedactor({ secrets: [token] });
-  if (result.status === "planned" || result.status === "answered") return { ...result, markdown: redactor.redact(result.markdown) };
-  if (result.status === "view-round-completed") return { ...result, answer: redactor.redact(result.answer) };
-  if (result.status === "explained") return { ...result, explanation: redactor.redact(result.explanation) };
-  if (result.status === "profile-draft" || result.status === "profile-harvest") return { ...result, draft: redactor.redact(result.draft) };
-  const redact = (value: string | undefined) => value === undefined ? undefined : redactor.redact(value);
+  const scrub = (value: string) => scrubGlabGrant(redactor.redact(value));
+  if (result.status === "planned" || result.status === "answered") return { ...result, markdown: scrub(result.markdown) };
+  if (result.status === "view-round-completed") return { ...result, answer: scrub(result.answer) };
+  if (result.status === "explained") return { ...result, explanation: scrub(result.explanation) };
+  if (result.status === "profile-draft" || result.status === "profile-harvest") return { ...result, draft: scrub(result.draft) };
+  const redact = (value: string | undefined) => value === undefined ? undefined : scrub(value);
   const { changeSummary, comments, resolvedDiscussions } = result.review;
   return { ...result, review: {
     ...(changeSummary === undefined ? {} : { changeSummary: redact(changeSummary) }),
     ...(resolvedDiscussions === undefined ? {} : {
       resolvedDiscussions: resolvedDiscussions.flatMap(({ discussionId, evidence }) =>
-        redactor.redact(discussionId) === discussionId ? [{ discussionId, evidence: redactor.redact(evidence) }] : []),
+        scrub(discussionId) === discussionId ? [{ discussionId, evidence: scrub(evidence) }] : []),
     }),
     comments: comments.map(({ line, ...text }) => ({
       ...Object.fromEntries(Object.entries(text).map(([key, value]) => [key, redact(value)])),
-      body: redactor.redact(text.body), ...(line === undefined ? {} : { line }),
+      body: scrub(text.body), ...(line === undefined ? {} : { line }),
     })),
   } };
 }
@@ -103,8 +110,8 @@ export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pi
   function cleanCommands(message: { activity?: { steps: { command?: string; output?: string }[] } }, token: string) {
     const redactor = createTaskRedactor({ secrets: [token, ...secrets] });
     for (const step of message.activity?.steps ?? []) {
-      if (step.command) step.command = redactor.redact(step.command);
-      if (step.output) step.output = redactor.redact(step.output);
+      if (step.command) step.command = scrubGlabGrant(redactor.redact(step.command));
+      if (step.output) step.output = scrubGlabGrant(redactor.redact(step.output));
     }
   }
   if (browserPreview) registerNativePlaywrightPreviewIntake(app, browserPreview, verify);
