@@ -769,6 +769,10 @@ function buildPromptInternal(
   }
 
   if (task.trigger === "CI_COMMITS") {
+    const payload = task.payload as Record<string, unknown> | undefined;
+    const ciCommits = payload && typeof payload["ciCommits"] === "object" && payload["ciCommits"] !== null
+      ? payload["ciCommits"] as Record<string, unknown> : undefined;
+    const withRebase = ciCommits?.["rebase"] === true || (task.command?.kind === "ci-commits" && task.command.rebase === true);
     return result([
       header,
       skillBlock,
@@ -776,20 +780,32 @@ function buildPromptInternal(
       runnerContextBlock,
       statement(
         options.axRebaseCandidate
-          ? "Task: Inspect all commits between the merge-base with the frozen target commit and the current MR HEAD, group or split the changes into a clean, logical sequence of atomic commits with clear commitlint-compatible Conventional Commit messages, and keep the final tree byte-identical to the original MR HEAD."
-          : "Task: Reorganize the commits on the current MR source branch (between the merge-base with the target remote ref and HEAD) into a clean, logical sequence of atomic commits with clear commitlint-compatible Conventional Commit messages, verify the final tree is byte-identical to the original HEAD, and force-push with `--force-with-lease`.",
-        "Scope limit: only reorganize commit boundaries and rewrite commit messages. Do NOT change, add, delete, or reformat any file content. The final tree (`git rev-parse HEAD^{tree}`) MUST exactly equal the original MR HEAD tree (`git diff <old-head> HEAD` must be empty).",
-        "Keep history strictly linear on top of the original merge-base (no merge commits, do not rebase onto a newer target commit unless explicitly unchanged). Use a reasonable number of commits: merge noisy fixup/WIP commits together, and split unrelated logical changes (e.g. feature, refactor, tests, docs) only when it improves clarity.",
-        "Use the existing MR source branch checkout; do not create a new branch or open a new MR.",
+          ? withRebase
+            ? "Task: Use git directly in this workspace to reorganize the MR commits (between the merge-base with the frozen target commit and HEAD) into a clean, logical sequence of atomic commits with clear commitlint-compatible Conventional Commit messages, then rebase the reorganized commits onto the frozen target commit (resolving conflicts if any), and leave a clean working tree checked out at the new HEAD for publication. Do NOT run git push."
+            : "Task: Use git directly in this workspace to reorganize the MR commits (between the merge-base with the frozen target commit and HEAD) into a clean, logical sequence of atomic commits with clear commitlint-compatible Conventional Commit messages, verify the final tree is byte-identical to the original MR HEAD, and leave a clean working tree checked out at the new HEAD for publication. Do NOT run git push."
+          : withRebase
+            ? "Task: Reorganize the commits on the current MR source branch (between the merge-base with the target remote ref and HEAD) into a clean, logical sequence of atomic commits with clear commitlint-compatible Conventional Commit messages, rebase them onto the target remote ref (resolving conflicts if any), and force-push with `--force-with-lease`."
+            : "Task: Reorganize the commits on the current MR source branch (between the merge-base with the target remote ref and HEAD) into a clean, logical sequence of atomic commits with clear commitlint-compatible Conventional Commit messages, verify the final tree is byte-identical to the original HEAD, and force-push with `--force-with-lease`.",
+        withRebase
+          ? "Scope limit: reorganize commit boundaries, rewrite commit messages, and resolve any rebase conflicts required to rebase onto the target commit. Do NOT make unrelated feature, refactor, or formatting changes."
+          : "Scope limit: only reorganize commit boundaries and rewrite commit messages. Do NOT change, add, delete, or reformat any file content. The final tree (`git rev-parse HEAD^{tree}`) MUST exactly equal the original MR HEAD tree (`git diff <old-head> HEAD` must be empty).",
+        withRebase
+          ? "Keep history strictly linear on top of the frozen target commit (no merge commits). Use a reasonable number of commits: merge noisy fixup/WIP commits together, and split unrelated logical changes (e.g. feature, refactor, tests, docs) only when it improves clarity."
+          : "Keep history strictly linear on top of the original merge-base (no merge commits, do not rebase onto a newer target commit). Use a reasonable number of commits: merge noisy fixup/WIP commits together, and split unrelated logical changes (e.g. feature, refactor, tests, docs) only when it improves clarity.",
+        "Use the existing MR workspace checkout; do not create a new branch or open a new MR. Ensure `git status --porcelain` is empty before finishing.",
+        "Commit message validation & hooks: if the repository configures commitlint or `.husky/commit-msg`, install dependencies if needed (e.g. `pnpm install` / `npm ci`) and validate every commit message against the project's commitlint/commit-msg rules. If a commit message fails validation, do NOT exit — fix the commit message and retry until it passes. Once each commit message satisfies the project's commit rules, you may commit with `git commit --no-verify` so pre-commit formatters/linters do not modify file content.",
+        withRebase
+          ? "Before finishing, self-verify: `git status --porcelain` is empty, `git merge-base --is-ancestor <target> HEAD` succeeds, and `git rev-list --merges <target>..HEAD` is empty."
+          : "Before finishing, self-verify: `git status --porcelain` is empty, `git diff <original-head> HEAD` is empty (`HEAD^{tree}` equals original HEAD tree), and `git rev-list --merges <merge-base>..HEAD` is empty.",
         options.axRebaseCandidate
-          ? "Report refusal when the branch cannot be reorganized safely without altering file content."
-          : "Refusal contract: report `无法安全整理提交:` if the branch contains merge commits you cannot flatten cleanly, if the final tree check fails, or if `--force-with-lease` is rejected. Do not report `已整理提交:` unless you verified the tree and pushed.",
+          ? "Report refusal when the branch cannot be reorganized safely."
+          : "Refusal contract: report `无法安全整理提交:` if the branch cannot be reorganized safely, if the verification check fails, or if `--force-with-lease` is rejected. Do not report `已整理提交:` unless you verified and pushed.",
       ),
       track("ci-commits-trigger-context", renderCiCommitsTriggerContext(task)),
       mergeRequestContext(),
       commitRules(),
       resultContract(options.axRebaseCandidate
-        ? "Start the final response with `提交整理候选已准备:` when the commit plan succeeded, or `无法安全整理提交:` when it did not. Describe the result in Chinese."
+        ? "Start the final response with `提交整理候选已准备:` when the commits are reorganized in git and ready for publication, or `无法安全整理提交:` when it cannot be done safely. Describe the result in Chinese."
         : CI_COMMITS_RESULT_CONTRACT),
       contractPrecedence,
     ].join("\n\n"));

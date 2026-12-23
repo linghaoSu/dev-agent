@@ -307,9 +307,12 @@ describe("Substrate review runtime composition", () => {
   it("builds only the three exact TLS rules and uses secret references", () => {
     const gitlab = "https://gitlab.example.invalid";
     const { rules } = reviewEgressSettings(review, gitlab);
-    expect(rules.map(rule => [rule.https?.hostnames, rule.https?.ports?.numbers])).toEqual([
+    expect(rules.filter(rule => rule.https).map(rule => [rule.https?.hostnames, rule.https?.ports?.numbers])).toEqual([
       [["review.example.invalid"], [8443]], [["gitlab.example.invalid"], [443]], [["api.openai.com"], [443]],
     ]);
+    expect(rules.filter(rule => rule.tlsPassthrough)).toEqual([{
+      tlsPassthrough: { hostnames: ["registry.npmjs.org", "registry.npmmirror.com", "cdn.npmmirror.com"], ports: { numbers: [443] } },
+    }]);
     expect(rules[0]?.https?.effects?.replaceHeaders).toEqual([{
       header: "Authorization", prefix: "Bearer ", actorJwt: { audiences: ["dev-agent-substrate-run-v1"], expirationSeconds: "300" },
     }]);

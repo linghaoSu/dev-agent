@@ -82,10 +82,12 @@ export function parseSlashCommand(input: string): SlashCommand | null {
   if (command === "ci-commits") {
     const [options, afterTerminator] = splitAtTerminator(rest);
     const parsed = stripNoInheritContextFlag(options);
-    const instruction = [parsed.rest, afterTerminator].filter(Boolean).join(" ").trim();
+    const rebaseParsed = stripFlag(parsed.rest, "--rebase");
+    const instruction = [rebaseParsed.rest, afterTerminator].filter(Boolean).join(" ").trim();
     return {
       kind: "ci-commits",
       ...(instruction ? { instruction } : {}),
+      ...(rebaseParsed.present ? { rebase: true as const } : {}),
       ...inheritContextField(parsed.inheritContext),
       ...agentField,
     };
@@ -493,28 +495,29 @@ function parseFixFlags(rest: string): { rest: string; noPlan: boolean; inheritCo
   return { rest: trailing.rest, noPlan, inheritContext: !noInherit && trailing.inheritContext };
 }
 
-function stripNoInheritContextFlag(rest: string): { rest: string; inheritContext: boolean } {
+function stripFlag(rest: string, flagName: string): { rest: string; present: boolean } {
+  const escaped = flagName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const lines = rest.split(/\r?\n/);
-  // A line holding only `--` ends option parsing for the rest of the body: the
-  // flag is honoured (and removed) before it, and left as literal text after.
-  // The terminator line itself is dropped.
   const terminatorAt = lines.findIndex((line) => line.trim() === "--");
   const optionLines = terminatorAt < 0 ? lines : lines.slice(0, terminatorAt);
   const bodyLines = terminatorAt < 0 ? [] : lines.slice(terminatorAt + 1);
-  const flag = /(^|[ \t])--no-inherit-context(?=$|[ \t])/;
+  const flag = new RegExp(`(^|[ \\t])${escaped}(?=$|[ \\t])`);
   const hasFlag = optionLines.some((line) => flag.test(line));
   if (!hasFlag && terminatorAt < 0) {
-    return { rest, inheritContext: true };
+    return { rest, present: false };
   }
-  // Remove the flag and the single whitespace run that separated it from its
-  // neighbour; everything else keeps its exact spacing and blank lines.
+  const replaceFlag = new RegExp(`(^|[ \\t])${escaped}(?=$|[ \\t])[ \\t]*`, "g");
   const cleanedOptionLines = optionLines.flatMap((line) => {
     if (!flag.test(line)) return [line];
-    const stripped = line.replace(/(^|[ \t])--no-inherit-context(?=$|[ \t])[ \t]*/g, "$1").replace(/[ \t]+$/, "");
-    // A line that held only the flag disappears; pre-existing blank lines stay.
+    const stripped = line.replace(replaceFlag, "$1").replace(/[ \t]+$/, "");
     return stripped.trim() ? [stripped] : [];
   });
-  return { rest: [...cleanedOptionLines, ...bodyLines].join("\n").trim(), inheritContext: !hasFlag };
+  return { rest: [...cleanedOptionLines, ...bodyLines].join("\n").trim(), present: hasFlag };
+}
+
+function stripNoInheritContextFlag(rest: string): { rest: string; inheritContext: boolean } {
+  const result = stripFlag(rest, "--no-inherit-context");
+  return { rest: result.rest, inheritContext: !result.present };
 }
 
 function inheritContextField(inheritContext: boolean): { inheritContext?: false } {

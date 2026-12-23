@@ -502,8 +502,8 @@ const HELP_ENTRIES: Record<string, HelpEntry> = {
     usage: ["/ci-rebase [--agent <agent>] [--no-inherit-context]"], examples: ["/ci-rebase --no-inherit-context"], effects: "创建 rebase 任务，成功后推送 MR source branch。",
   },
   "ci-commits": {
-    summary: "按逻辑合理合并或拆分 MR 提交并整理 commit message，保持最终代码内容不变后 force push。", context: "Merge Request", permission: "Developer 及以上", task: "是",
-    usage: ["/ci-commits [--agent <agent>] [--no-inherit-context] [整理要求]"], examples: ["/ci-commits", "/ci-commits 按组件实现和单元测试拆分为两个提交"], effects: "创建提交整理任务，校验最终代码树与原 HEAD 一致后使用 `--force-with-lease` 推送 MR source branch。",
+    summary: "按逻辑合理合并或拆分 MR 提交并整理 commit message，保持最终代码内容不变后 force push（可选 `--rebase` 顺带变基到目标分支）。", context: "Merge Request", permission: "Developer 及以上", task: "是",
+    usage: ["/ci-commits [--rebase] [--agent <agent>] [--no-inherit-context] [整理要求]"], examples: ["/ci-commits", "/ci-commits --rebase", "/ci-commits 按组件实现和单元测试拆分为两个提交"], effects: "创建提交整理任务，由 coding agent 使用 git 整理提交历史（默认保留原 merge-base 并校验最终代码树与原 HEAD 一致；指定 `--rebase` 时顺带变基到目标分支最新提交），完成后使用 `--force-with-lease` 推送 MR source branch。",
   },
   plan: {
     summary: "管理 Issue 或 MR 的计划。", context: "Issue 或 Merge Request", permission: "因动作而异", task: "因动作而异",

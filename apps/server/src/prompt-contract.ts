@@ -545,6 +545,7 @@ export function renderCiCommitsTriggerContext(task: Task): string {
   const payload = task.payload;
   const commits = isRecord(payload) && isRecord(payload["ciCommits"]) ? payload["ciCommits"] : undefined;
   const targetHeadSha = stringValue(commits?.["targetHeadSha"]);
+  const rebase = commits?.["rebase"] === true || (task.command?.kind === "ci-commits" && task.command.rebase === true);
   const instruction = stringValue(commits?.["instruction"]) ?? (task.command?.kind === "ci-commits" ? task.command.instruction : undefined);
   return [
     "CI commits reorganization trigger:",
@@ -552,7 +553,11 @@ export function renderCiCommitsTriggerContext(task: Task): string {
     `- Target branch: ${stringValue(commits?.["targetBranch"]) ?? task.mergeRequest?.targetBranch ?? "unknown"}`,
     `- Target remote ref: ${stringValue(commits?.["targetRemoteRef"]) ?? (task.mergeRequest ? `refs/remotes/origin/${task.mergeRequest.targetBranch}` : "unknown")}`,
     targetHeadSha && /^[a-f0-9]{40}$/.test(targetHeadSha)
-      ? `- Frozen target commit: ${targetHeadSha}. Use \`git merge-base ${targetHeadSha} HEAD\` as the rewrite base.` : undefined,
+      ? rebase
+        ? `- Frozen target commit: ${targetHeadSha}. Reorganize the MR commits and rebase them onto \`${targetHeadSha}\`.`
+        : `- Frozen target commit: ${targetHeadSha}. Use \`git merge-base ${targetHeadSha} HEAD\` as the rewrite base (do NOT rebase onto \`${targetHeadSha}\`).`
+      : undefined,
+    `- Rebase onto target branch: ${rebase ? "yes (--rebase requested)" : "no (keep original merge-base)"}`,
     instruction ? `- User instruction: ${instruction}` : undefined,
     stringValue(commits?.["actorUsername"]) ? `- Actor: @${stringValue(commits?.["actorUsername"])}` : undefined,
     stringValue(commits?.["noteId"]) ? `- Note: ${stringValue(commits?.["noteId"])}` : undefined,

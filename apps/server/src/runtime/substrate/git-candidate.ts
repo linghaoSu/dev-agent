@@ -22,7 +22,8 @@ export interface SubstrateGitCandidate {
 
 export type SubstrateCandidateScope =
   | { kind: "implementation"; baseSha: string }
-  | { kind: "rebase"; sourceSha: string; targetSha: string };
+  | { kind: "rebase"; sourceSha: string; targetSha: string }
+  | { kind: "commits"; sourceSha: string; targetSha: string };
 
 export interface VerifiedGitCandidate {
   workspacePath: string;
@@ -45,8 +46,9 @@ export async function withVerifiedSubstrateGitCandidate<T>(
 ): Promise<T> {
   const required = scope.kind === "implementation" ? [scope.baseSha] : [scope.sourceSha, scope.targetSha];
   const { candidateSha, candidateTree, bundleSha256 } = input;
-  const verifiedExistingCommit = scope.kind === "rebase"
-    && (candidateSha === scope.sourceSha || candidateSha === scope.targetSha);
+  const verifiedExistingCommit = (scope.kind === "rebase"
+    && (candidateSha === scope.sourceSha || candidateSha === scope.targetSha))
+    || (scope.kind === "commits" && candidateSha === scope.sourceSha);
   if (![candidateSha, candidateTree, ...required].every(value => sha.test(value))
     || !digest.test(bundleSha256) || (!input.bytes.byteLength && !verifiedExistingCommit) || input.bytes.byteLength > maxBundleBytes) {
     throw new Error("Native Git candidate has invalid objects or bundle digest");
@@ -124,7 +126,19 @@ export async function withVerifiedSubstrateGitCandidate<T>(
       || await git(["rev-parse", "--verify", `${candidateRef}^{tree}`]) !== candidateTree) {
       throw new Error("Native Git candidate does not match its signed commit and tree");
     }
-    await git(["merge-base", "--is-ancestor", scope.kind === "implementation" ? scope.baseSha : scope.targetSha, candidateSha]);
+    if (scope.kind === "commits") {
+      const mergeBase = await git(["merge-base", scope.targetSha, scope.sourceSha]);
+      await git(["merge-base", "--is-ancestor", mergeBase, candidateSha]);
+      const sourceTree = await git(["rev-parse", "--verify", `${scope.sourceSha}^{tree}`]);
+      if (candidateTree !== sourceTree) {
+        throw new Error("Native commits candidate tree differs from original source tree");
+      }
+      if (await git(["rev-list", "--merges", `${mergeBase}..${candidateSha}`])) {
+        throw new Error("Native commits candidate history must be linear");
+      }
+    } else {
+      await git(["merge-base", "--is-ancestor", scope.kind === "implementation" ? scope.baseSha : scope.targetSha, candidateSha]);
+    }
     signal.throwIfAborted();
     return await consume({ workspacePath, candidateSha, candidateTree });
   } finally {

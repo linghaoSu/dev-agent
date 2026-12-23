@@ -235,6 +235,13 @@ function credentialUri(uri: string): string {
   return uri;
 }
 
+export const defaultNpmRegistryEgressRule: SubstrateEgressRule = {
+  tlsPassthrough: {
+    hostnames: ["registry.npmjs.org", "registry.npmmirror.com", "cdn.npmmirror.com"],
+    ports: { numbers: [443] },
+  },
+};
+
 export function reviewEgressSettings(settings: SubstrateReviewOptions, gitlabBaseUrl: string, epoch?: string) {
   const intake = httpsOrigin(settings.reviewOrigin);
   const gitlab = httpsOrigin(gitlabBaseUrl);
@@ -264,6 +271,7 @@ export function reviewEgressSettings(settings: SubstrateReviewOptions, gitlabBas
   }
   rules.push(authorizationRule(gitlab, credential(settings.gitlabCredentialUri ?? ""), "Basic "));
   if (model && settings.model.provider === "openai-api-key-fixture") rules.push(authorizationRule(model, credential(settings.model.credentialUri)));
+  rules.push(defaultNpmRegistryEgressRule);
   if (settings.playwright) {
     const preview = playwrightPreviewOrigin(settings.playwright.previewOrigin);
     if (preview.protocol === "https:") {

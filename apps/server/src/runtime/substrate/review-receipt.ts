@@ -45,6 +45,7 @@ const reviewInput = z.object({
   browserArtifactsVersion: z.literal(1).optional(),
   projectEnvironmentRevision: z.string().uuid().optional(),
   reviewMode: z.literal("updated").optional(),
+  commitsRebase: z.literal(true).optional(),
   sourceBranch: z.string().min(1).max(255).optional(),
   approvedPlan: z.object({ artifactId: z.string().min(1).max(128), planHash: z.string().regex(/^[a-f0-9]{64}$/),
     approvalNoteId: z.string().min(1).max(128), approverUserId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
@@ -73,6 +74,7 @@ const reviewInput = z.object({
   .refine(({ outputKind, viewRound }) => (outputKind === "view-round") === (viewRound !== undefined),
     "View generation input must identify a round")
   .refine(({ reviewMode, outputKind }) => !reviewMode || !outputKind, "Plans cannot use updated review mode")
+  .refine(({ commitsRebase, outputKind }) => !commitsRebase || outputKind === "commits", "Commits rebase option requires commits outputKind")
   .refine(({ outputKind, issueIid, baseSha, targetSha }) =>
   outputKind === "issue-plan" || outputKind === "approved-issue-implementation" || outputKind === "direct-issue-implementation"
     ? issueIid !== undefined && baseSha === targetSha : issueIid === undefined,

@@ -93,11 +93,48 @@ function implementationInput(input) {
   return directImplementation(input) || input.outputKind === "approved-mr-implementation" || input.outputKind === "approved-issue-implementation";
 }
 
+function commitsInput(input) {
+  return input.outputKind === "commits";
+}
+
 function validateReceipt(receipt, input, digest) {
+  const isCommits = commitsInput(input);
   if (receipt.runId !== input.runId || receipt.targetSha !== input.targetSha || receipt.promptDigest !== digest
     || receipt.projectEnvironmentRevision !== input.projectEnvironmentRevision
-    || (receipt.implementation === true) !== implementationInput(input)) {
+    || (receipt.implementation === true) !== implementationInput(input)
+    || (receipt.commits === true) !== isCommits
+    || (receipt.commitsRebase === true) !== (isCommits && input.commitsRebase === true)
+    || (isCommits && receipt.baseSha !== input.baseSha)) {
     throw new Error("Runner receipt does not match review input");
+  }
+}
+
+async function commitsCandidate(input, saved, terminal) {
+  const candidate = saved.candidate;
+  if (!candidate || !/^[a-f0-9]{40}$/.test(candidate.candidateSha) || !/^[a-f0-9]{40}$/.test(candidate.candidateTree)
+    || !/^[a-f0-9]{64}$/.test(candidate.bundleSha256)
+    || candidate.candidateSha !== terminal.candidate?.candidateSha || candidate.candidateTree !== terminal.candidate?.candidateTree
+    || candidate.bundleSha256 !== terminal.candidate?.bundleSha256) throw new Error("Invalid commits candidate receipt");
+  const allowsEmpty = candidate.candidateSha === input.targetSha
+    || (input.commitsRebase === true && candidate.candidateSha === input.baseSha);
+  const bundle = await open(`${output}/git-candidate.bundle`, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const info = await bundle.stat();
+    if (!info.isFile() || info.uid !== 0 || (info.mode & 0o777) !== 0o640
+      || (!info.size && !allowsEmpty) || info.size > 8 * 1024 * 1024) {
+      throw new Error("Invalid commits candidate file");
+    }
+    const bytes = info.size ? Buffer.alloc(info.size + 1) : Buffer.alloc(0);
+    const { bytesRead } = info.size ? await bundle.read(bytes) : { bytesRead: 0 };
+    const content = bytes.subarray(0, bytesRead);
+    if (bytesRead !== info.size || createHash("sha256").update(content).digest("hex") !== candidate.bundleSha256) {
+      throw new Error("Invalid commits candidate digest");
+    }
+    return { status: "git-candidate", targetSha: input.targetSha, baseSha: input.baseSha,
+      candidateSha: candidate.candidateSha, candidateTree: candidate.candidateTree,
+      bundleSha256: candidate.bundleSha256, bundle: content.toString("base64url") };
+  } finally {
+    await bundle.close();
   }
 }
 
@@ -244,7 +281,17 @@ async function runReview(input, token, browserHandoff, execution = signal, resol
     if (input.workspaceKind || input.outputKind || !resolveEnvironment) throw new Error("Unsupported task environment");
     taskEnvironment = await resolveEnvironment();
   }
-  const body = { targetSha, prompt, ...(taskEnvironment && { taskEnvironment }), ...(implementationInput(input) ? { implementation: true } : {}) };
+  const body = {
+    targetSha, prompt,
+    ...(taskEnvironment && { taskEnvironment }),
+    ...(implementationInput(input) ? { implementation: true } : {}),
+    ...(commitsInput(input) ? {
+      commits: true,
+      baseSha: input.baseSha,
+      ...(input.commitsRebase ? { commitsRebase: true } : {}),
+      gitIdentity: input.gitIdentity,
+    } : {}),
+  };
   if (Buffer.byteLength(JSON.stringify(body)) > 1024 * 1024) throw new Error("Review input exceeds Runner request limit");
   const start = { method: "PUT", body, token, codeOnly: true };
   const status = await poll(() => request(runUrl, { ...start, signal: execution, allowedStatus: browserPending }), execution);
@@ -312,8 +359,18 @@ async function runReview(input, token, browserHandoff, execution = signal, resol
     return implementationCandidate(input, saved, terminal);
   }
 
+  if (commitsInput(input)) {
+    const answer = await readSmall(`${output}/answer/final.txt`, 128 * 1024).catch(() => "");
+    if (/^无法安全整理提交[:：]/.test(answer.trim())) {
+      finalAnswerFailure = "declined";
+      return { targetSha, status: "failed" };
+    }
+    stage = "candidate";
+    return commitsCandidate(input, saved, terminal);
+  }
+
   const answer = (await readSmall(`${output}/answer/final.txt`, 512 * 1024)).trim();
-  if (input.outputKind === "rebase" || input.outputKind === "commits") return { status: "resolved", proposal: JSON.parse(answer) };
+  if (input.outputKind === "rebase") return { status: "resolved", proposal: JSON.parse(answer) };
   if (input.outputKind === "view-round") {
     const usage = await reviewExplanationUsage();
     const result = { targetSha, status: "view-round-completed", answer, ...(usage ? { usage } : {}) };
@@ -388,6 +445,7 @@ try {
   const implementation = implementationInput(input);
   const issue = input.outputKind === "direct-issue-implementation" || input.outputKind === "issue-plan" || input.outputKind === "approved-issue-implementation";
   if (rebaseRole !== trustedGitRewrite || (trustedGitRewrite && (input.workspaceKind !== undefined || input.approvedPlan !== undefined))
+    || (input.commitsRebase !== undefined && (!commits || input.commitsRebase !== true))
     || (input.reviewMode !== undefined && input.reviewMode !== "updated")
     || (input.outputKind !== undefined && input.outputKind !== "public-answer" && input.outputKind !== "mr-fix-plan" && !issue && !implementation && !trustedGitRewrite
       && input.outputKind !== "view-explanation" && input.outputKind !== "view-round")
@@ -452,12 +510,7 @@ try {
         return answer.proposal;
       }) };
     } else if (commits) {
-      const { buildCleanCommitsCandidate } = await import("./trusted-commits.mjs");
-      result = { status: "git-candidate", ...await buildCleanCommitsCandidate(input, keyDirectory, signal, async prompt => {
-        const answer = await runReview({ ...input, prompt }, token);
-        if (answer.status !== "resolved") throw new Error("No verified commits reorganization proposal");
-        return answer.proposal;
-      }) };
+      result = await runReview(input, token, undefined, execution);
     } else {
       const browser = input.browserArtifactsVersion === 1 && input.workspaceKind === undefined
         && (input.outputKind === undefined || issueRecording);
