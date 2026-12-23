@@ -68,54 +68,126 @@ export function activityText(secrets) {
 // Reserve completion metadata for each still-running command.
 function size(step) { return Buffer.byteLength(JSON.stringify(step)) + (step.status === "running" ? 128 : 1); }
 
-function collect(state, lines) {
+function describeClaudeTool(name, input) {
+  if (name === "Bash") return describe(input?.command);
+  if (name === "Read") return { tool: "read" };
+  if (name === "Edit" || name === "MultiEdit") return { tool: "edit" };
+  if (name === "Write") return { tool: "write" };
+  if (name === "Grep") return { tool: "rg" };
+  if (name === "Glob") return { tool: "glob" };
+  return { tool: "shell" };
+}
+
+function claudeToolCommand(name, input) {
+  if (name === "Bash" && typeof input?.command === "string") return input.command;
+  const target = input?.file_path ?? input?.path ?? input?.pattern ?? input?.url;
+  return typeof target === "string" && target.trim() ? `${name} ${target}` : String(name || "tool");
+}
+
+function claudeToolOutput(content) {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content.map(part => (typeof part === "string" ? part : typeof part?.text === "string" ? part.text : "")).filter(Boolean).join("\n");
+  }
+  return "";
+}
+
+function appendStep(state, id, step, rawCommand, rawOutput, started) {
   const { steps, seen } = state;
+  if (typeof id !== "string" || !id || id.length > 256 || seen.has(id)) return;
+  const index = state.pending?.get(id);
+  if (started && index !== undefined) return;
+  if (index === undefined && (state.full || steps.length >= 80)) { state.truncated = true; return; }
+  if (state.clean) {
+    if (index !== undefined) {
+      const previous = steps[index];
+      state.remaining += size(previous);
+      Object.assign(step, previous, { status: step.status });
+    }
+    for (const [key, raw, limit] of [
+      ["command", index === undefined && rawCommand, 4096], ["output", !started && rawOutput, 8192],
+    ]) {
+      if (typeof raw !== "string" || (key === "output" && !step.command)) continue;
+      const text = state.clean(raw);
+      const value = text.slice(0, limit).toWellFormed();
+      if (key === "command" && !value.trim()) continue;
+      step[key] = value;
+      if (text.length > limit) step.truncated = true;
+    }
+    if (size(step) > state.remaining) {
+      state.truncated = state.full = true;
+      if (index === undefined) return;
+      delete step.output;
+      step.truncated = true;
+    }
+    state.remaining -= size(step);
+    state.version++;
+    if (started) state.pending.set(id, steps.length);
+    else state.pending.delete(id);
+  }
+  if (!started) seen.add(id);
+  steps[index ?? steps.length] = step;
+}
+
+function collect(state, lines) {
   for (const line of lines) {
-    if (!line.includes('"item.completed"') && !line.includes('"turn.completed"') && !line.includes('"item.started"')) continue;
+    if (!line.trim()) continue;
     let event;
     try { event = JSON.parse(line); } catch { continue; }
     if (event?.type === "turn.completed") {
       state.usage = totals(event.usage);
       continue;
     }
+    if (event?.type === "result" && event.usage) {
+      const rawInput = event.usage.input_tokens;
+      const cacheRead = event.usage.cache_read_input_tokens ?? event.usage.cached_input_tokens ?? 0;
+      const cacheCreate = event.usage.cache_creation_input_tokens ?? 0;
+      const claudeSplit = event.usage.cache_read_input_tokens !== undefined || event.usage.cache_creation_input_tokens !== undefined;
+      const totalInput = claudeSplit && Number.isSafeInteger(rawInput) && Number.isSafeInteger(cacheRead) && Number.isSafeInteger(cacheCreate)
+        ? rawInput + cacheRead + cacheCreate : rawInput;
+      const usage = totals({
+        input_tokens: totalInput,
+        cached_input_tokens: cacheRead,
+        output_tokens: event.usage.output_tokens,
+      });
+      if (usage) state.usage = usage;
+      continue;
+    }
+    // Claude stream-json assistant tool calls and text updates.
+    if (event?.type === "assistant" && Array.isArray(event.message?.content)) {
+      const messageId = typeof event.message.id === "string" ? event.message.id : String(state.steps.length);
+      for (const [blockIndex, block] of event.message.content.entries()) {
+        if (block?.type === "tool_use" && typeof block.id === "string") {
+          const step = { ...describeClaudeTool(block.name, block.input), status: state.clean ? "running" : "completed" };
+          appendStep(state, block.id, step, claudeToolCommand(block.name, block.input), undefined, Boolean(state.clean));
+        } else if (state.clean && block?.type === "text" && typeof block.text === "string" && block.text.trim()) {
+          appendStep(state, `claude-msg:${messageId}:${blockIndex}`, { tool: "agent", status: "completed" }, block.text.trim(), undefined, false);
+        }
+      }
+      continue;
+    }
+    // Claude stream-json tool results completing earlier tool_use blocks.
+    if (event?.type === "user" && Array.isArray(event.message?.content)) {
+      for (const block of event.message.content) {
+        if (block?.type !== "tool_result" || typeof block.tool_use_id !== "string") continue;
+        const status = block.is_error ? "failed" : "completed";
+        const output = claudeToolOutput(block.content);
+        appendStep(state, block.tool_use_id, { tool: "shell", status }, undefined, output, false);
+      }
+      continue;
+    }
     const item = event?.item;
+    if (state.clean && event?.type === "item.completed" && item?.type === "agent_message" &&
+        typeof item.text === "string" && item.text.trim()) {
+      const id = typeof item.id === "string" && item.id ? item.id : `agent-msg:${state.steps.length}`;
+      appendStep(state, id, { tool: "agent", status: "completed" }, item.text.trim(), undefined, false);
+      continue;
+    }
     const started = !!state.clean && event?.type === "item.started";
     if ((!started && event?.type !== "item.completed") || item?.type !== "command_execution") continue;
-    if (typeof item.id !== "string" || !item.id || item.id.length > 256 || seen.has(item.id)) continue;
-    const index = state.pending?.get(item.id);
-    if (started && index !== undefined) continue;
-    if (index === undefined && (state.full || steps.length >= 80)) { state.truncated = true; continue; }
     const step = started ? { ...describe(item.command), status: "running" } : completedCommand(item);
     if (!step) continue;
-    if (state.clean) {
-      if (index !== undefined) {
-        const previous = steps[index];
-        state.remaining += size(previous);
-        Object.assign(step, previous, { status: step.status });
-      }
-      for (const [key, raw, limit] of [
-        ["command", index === undefined && item.command, 4096], ["output", !started && item.aggregated_output, 8192],
-      ]) {
-        if (typeof raw !== "string" || (key === "output" && !step.command)) continue;
-        const text = state.clean(raw);
-        const value = text.slice(0, limit).toWellFormed();
-        if (key === "command" && !value.trim()) continue;
-        step[key] = value;
-        if (text.length > limit) step.truncated = true;
-      }
-      if (size(step) > state.remaining) {
-        state.truncated = state.full = true;
-        if (index === undefined) continue;
-        delete step.output;
-        step.truncated = true;
-      }
-      state.remaining -= size(step);
-      state.version++;
-      if (started) state.pending.set(item.id, steps.length);
-      else state.pending.delete(item.id);
-    }
-    if (!started) seen.add(item.id);
-    steps[index ?? steps.length] = step;
+    appendStep(state, item.id, step, item.command, item.aggregated_output, started);
   }
 }
 
@@ -215,6 +287,26 @@ export function liveReviewActivity(output, post, secrets) {
       }).catch(() => undefined).finally(() => { reading = undefined; });
     },
     stop() { end.abort(); },
+    async flush() {
+      end.abort();
+      await reading;
+      await sending;
+      await read(true).catch(() => undefined);
+      for (const index of state.pending.values()) {
+        state.steps[index] = { ...state.steps[index], status: "failed", truncated: true };
+      }
+      if (!state.steps.length && !state.usage && !state.truncated) return;
+      const payload = {
+        steps: state.steps.slice(),
+        ...(state.usage && { usage: state.usage }),
+        ...(state.truncated && { truncated: true }),
+      };
+      if (Buffer.byteLength(JSON.stringify(payload)) > 190 * 1024) {
+        payload.steps = payload.steps.map(({ command: _command, output: _output, ...rest }) => rest);
+        payload.truncated = true;
+      }
+      await post(payload, AbortSignal.timeout(3000)).catch(() => undefined);
+    },
     async finish(result) {
       end.abort();
       await reading;

@@ -319,31 +319,34 @@ func (r *Runner) wait(cmd *exec.Cmd, stdout, stderr *os.File, gitIdentity *GitId
 		r.mu.Lock()
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		r.process = nil
-		r.current.Signal = ""
-		r.current.ExitCode = nil
+		var sig string
+		var exitCode *int
 		if cmd.ProcessState != nil {
 			if status, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); ok {
 				switch {
 				case status.Signaled():
-					r.current.Signal = status.Signal().String()
+					sig = status.Signal().String()
 				case status.Exited():
 					code := status.ExitStatus()
-					r.current.ExitCode = &code
+					exitCode = &code
 				}
 			}
 		}
-		r.current.State = "exited"
+		nextState := "exited"
+		nextErr := ""
 		var exitError *exec.ExitError
 		if waitErr != nil && !errors.As(waitErr, &exitError) {
-			r.current.State, r.current.Error = "failed", "agent_wait_failed"
+			nextState, nextErr = "failed", "agent_wait_failed"
 		}
 		if r.stopping {
-			r.current.State = "cancelled"
+			nextState = "cancelled"
 		}
 
-		isCommitsSuccess := r.current.Commits && r.current.State == "exited" && r.current.ExitCode != nil && *r.current.ExitCode == 0
+		isCommitsSuccess := r.current.Commits && nextState == "exited" && exitCode != nil && *exitCode == 0
 		targetSHA, baseSHA, commitsRebase := r.current.TargetSHA, r.current.BaseSHA, r.current.CommitsRebase
 		if !isCommitsSuccess {
+			r.current.Signal, r.current.ExitCode = sig, exitCode
+			r.current.State, r.current.Error = nextState, nextErr
 			if err := errors.Join(stdout.Sync(), stdout.Close(), stderr.Sync(), stderr.Close()); err != nil {
 				r.current.State, r.current.Error = "failed", "output_unavailable"
 			}
@@ -363,10 +366,15 @@ func (r *Runner) wait(cmd *exec.Cmd, stdout, stderr *os.File, gitIdentity *GitId
 			go reapOrphans()
 			return
 		}
+		// Keep r.current.State == "running" while verifying/correcting commits
+		// so the Manager never observes a premature "exited" state before result.json
+		// and git-candidate.bundle are durably written.
 		r.mu.Unlock()
 
 		if r.commitsExplicitlyDeclined() {
 			r.mu.Lock()
+			r.current.Signal, r.current.ExitCode = sig, exitCode
+			r.current.State = "exited"
 			if err := errors.Join(stdout.Sync(), stdout.Close(), stderr.Sync(), stderr.Close()); err != nil {
 				r.current.State, r.current.Error = "failed", "output_unavailable"
 			}
@@ -382,6 +390,8 @@ func (r *Runner) wait(cmd *exec.Cmd, stdout, stderr *os.File, gitIdentity *GitId
 		candidate, diagnostic, exportErr := r.exportCommitsCandidate(targetSHA, baseSHA, commitsRebase)
 		if exportErr == nil {
 			r.mu.Lock()
+			r.current.Signal, r.current.ExitCode = sig, exitCode
+			r.current.State = "exited"
 			r.current.Candidate = candidate
 			if err := errors.Join(stdout.Sync(), stdout.Close(), stderr.Sync(), stderr.Close()); err != nil {
 				r.current.State, r.current.Error = "failed", "output_unavailable"
@@ -395,8 +405,10 @@ func (r *Runner) wait(cmd *exec.Cmd, stdout, stderr *os.File, gitIdentity *GitId
 			return
 		}
 
+		log.Printf("commits verification attempt %d failed: %v", attempt+1, exportErr)
 		if diagnostic == "" || attempt >= maxCommitsCorrections {
 			r.mu.Lock()
+			r.current.Signal, r.current.ExitCode = sig, exitCode
 			r.current.State, r.current.Error = "failed", "candidate_unavailable"
 			if err := errors.Join(stdout.Sync(), stdout.Close(), stderr.Sync(), stderr.Close()); err != nil {
 				r.current.State, r.current.Error = "failed", "output_unavailable"

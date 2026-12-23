@@ -215,8 +215,9 @@ if (shell) {
     assert.equal(calls, live ? 2 : 1);
     if (live) {
       assert(attempts >= 2);
-      assert.equal(callback.activity.steps.length, 1);
-      assert(callback.activity.steps[0].command.includes("git status --short"));
+      const commandSteps = callback.activity.steps.filter(s => s.tool !== "agent");
+      assert.equal(commandSteps.length, 1);
+      assert(commandSteps[0].command.includes("git status --short"));
     }
     if (profile) {
       assert.equal(callback.targetSha, targetSha);

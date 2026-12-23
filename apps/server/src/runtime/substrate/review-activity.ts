@@ -5,7 +5,8 @@ import { z } from "zod";
 const step = z.object({
   tool: z.enum(["git status", "git diff", "git diff --stat", "git show", "git log", "git rev-parse",
     "git ls-files", "git grep", "git", "cat", "sed", "rg", "ls", "find", "head", "tail", "pwd",
-    "node", "python", "python3", "pnpm", "npm", "yarn", "go", "cargo", "curl", "browser", "shell"]),
+    "node", "python", "python3", "pnpm", "npm", "yarn", "go", "cargo", "curl", "browser", "shell",
+    "read", "edit", "write", "glob", "agent"]),
   file: z.enum(["package.json", "pnpm-lock.yaml", "README.md", "AGENTS.md", "index.html",
     "preview/index.html", "go.mod", "tsconfig.json", "Cargo.toml"]).optional(),
   command: z.string().min(1).max(4096).optional(),
@@ -26,7 +27,7 @@ export const reviewActivity = z.object({
 }).strict().refine(a => a.steps.length > 0 || a.usage !== undefined || a.truncated);
 
 type Activity = z.infer<typeof reviewActivity>;
-export const liveActivity = z.object({ steps: z.array(step).min(1).max(80) }).strict();
+export const liveActivity = reviewActivity;
 
 export function summary(activity: Activity): Activity {
   return { ...activity, steps: activity.steps.map(({ command: _command, output: _output, ...rest }) => rest) };
@@ -35,9 +36,17 @@ export function summary(activity: Activity): Activity {
 export function activityLogs(taskId: string, activity: z.infer<typeof reviewActivity>) {
   const logs: { taskId: string; stream: string; message: string; operatorMessage?: string; id?: string }[] = [];
   if (activity.steps.length || activity.truncated) {
-    logs.push({ taskId, stream: "system", message: "Codex 命令按执行顺序展示，时间为服务端接收时间。" });
+    logs.push({ taskId, stream: "system", message: "沙箱执行过程按顺序展示，时间为服务端接收时间。" });
   }
   for (const [index, command] of activity.steps.entries()) {
+    if (command.tool === "agent") {
+      const id = "review-command-" + index;
+      const item = { type: "agent_message", id, text: "Agent 输出（详情见认证视图）" };
+      logs.push({ taskId, stream: "stdout", message: JSON.stringify({ type: "item.completed", item }),
+        ...(command.command && { operatorMessage: JSON.stringify({ type: "item.completed",
+          item: { ...item, text: command.command + (command.truncated ? "\n[内容已截断]" : "") } }) }) });
+      continue;
+    }
     const tool = command.tool === "shell" ? "执行命令" : command.tool === "browser" ? "浏览器工具" : command.tool;
     const type = command.status === "running" ? "item.started" : "item.completed";
     const item = { type: "command_execution", id: "review-command-" + index,

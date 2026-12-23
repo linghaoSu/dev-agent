@@ -10,7 +10,7 @@ import { createNativePlaywrightPreview, type NativePlaywrightPreview } from "./b
 import { registerTestIpIntake, type TestIpConfig } from "./test-ip-intake.ts";
 import { isManagerPublicKey } from "./review-manager-proof.ts";
 import {
-  activityRequest, isApprovedImplementationOutputKind, isImplementationOutputKind, substrateGitCandidateBodyLimit, substrateGitCandidateReceipt, substrateReviewResult, substrateRunId, type SubstrateActorIdentity, SubstrateReviewReceipts,
+  activityRequest, isImplementationOutputKind, substrateGitCandidateBodyLimit, substrateGitCandidateReceipt, substrateReviewResult, substrateRunId, type SubstrateActorIdentity, SubstrateReviewReceipts,
   type SubstrateReviewResult, type ReadReviewEnvironment, type AdditionalReviewProject,
 } from "./review-receipt.ts";
 
@@ -138,10 +138,9 @@ export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pi
       if (!input) return reply.code(404).send();
       const glab = glabConfigForRun ? await glabConfigForRun(input.runId, identity.actor).catch(() => undefined) : undefined;
       return reply.header("cache-control", "no-store").send({ ...input, ...(glab ? { glab } : {}), supportsFailureStage: true,
-        ...(isImplementationOutputKind(input.outputKind) && { supportsFinalAnswerFailure: true }),
-        ...(isApprovedImplementationOutputKind(input.outputKind) && { finalAnswerDeclineReasonVersion: 1 }),
+        ...(isImplementationOutputKind(input.outputKind) && { supportsFinalAnswerFailure: true, finalAnswerDeclineReasonVersion: 1 }),
         ...(authorizeRecording && input.browserArtifactsVersion === 1 && {
-          ...(receipts.recordActivity && input.supportsLiveReviewActivity && { supportsReviewPreparation: true }),
+          ...(receipts.recordActivity && input.supportsLiveReviewActivity && input.outputKind === undefined && input.workspaceKind === undefined && { supportsReviewPreparation: true }),
           ...(receipts.browserSeal && input.outputKind === "approved-issue-implementation" && { supportsBrowserSeal: true }),
           supportsBrowserRecording: true, supportsBrowserOperationScreenshots: true, supportsBrowserTestResources: true,
         }) });

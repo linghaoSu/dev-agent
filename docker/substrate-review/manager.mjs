@@ -327,7 +327,9 @@ async function runReview(input, token, browserHandoff, execution = signal, resol
     stage = "browser-artifacts";
     await browserHandoff();
   }
-  if (saved.state !== "exited" || saved.exitCode !== 0) {
+  const noCandidateAfterExit = implementationInput(input) && saved.state === "failed"
+    && saved.error === "candidate_unavailable" && saved.exitCode === 0;
+  if (!noCandidateAfterExit && (saved.state !== "exited" || saved.exitCode !== 0)) {
     stage = runnerFailureStage(saved, terminal);
     return { targetSha, status: "failed",
       ...(Number.isInteger(saved.exitCode) && saved.exitCode > 0 && saved.exitCode <= 255 ? { exitCode: saved.exitCode } : {}) };
@@ -335,18 +337,26 @@ async function runReview(input, token, browserHandoff, execution = signal, resol
 
   stage = "final-answer";
   if (implementationInput(input)) {
-    let answer;
+    let answer = "";
+    let answerError;
     try {
       answer = await readSmall(`${output}/answer/final.txt`, 128 * 1024);
     } catch (error) {
-      finalAnswerFailure = error.code === "ENOENT" ? "missing" : "unreadable";
-      throw error;
+      answerError = error;
+    }
+    const hasCandidate = Boolean(saved.candidate?.candidateSha && saved.candidate.candidateSha !== input.targetSha);
+    if (hasCandidate) {
+      stage = "candidate";
+      return implementationCandidate(input, saved, terminal);
+    }
+    if (answerError) {
+      finalAnswerFailure = answerError.code === "ENOENT" ? "missing" : "unreadable";
+      throw answerError;
     }
     const text = answer.trim();
     if (!text.startsWith("实施候选已准备:")) {
       finalAnswerFailure = !text ? "missing" : /^无法安全修复[:：]/.test(text) ? "declined" : "unexpected-format";
-      if (finalAnswerFailure === "declined" && input.finalAnswerDeclineReasonVersion === 1 &&
-        (input.outputKind === "approved-issue-implementation" || input.outputKind === "approved-mr-implementation")) {
+      if (finalAnswerFailure === "declined" && input.finalAnswerDeclineReasonVersion === 1) {
         const [first, second] = answer.split(/\r?\n/, 2);
         const prefix = "实施诊断: ";
         if (first === "无法安全修复:" && second?.startsWith(prefix)) {
@@ -361,10 +371,13 @@ async function runReview(input, token, browserHandoff, execution = signal, resol
   }
 
   if (commitsInput(input)) {
-    const answer = await readSmall(`${output}/answer/final.txt`, 128 * 1024).catch(() => "");
-    if (/^无法安全整理提交[:：]/.test(answer.trim())) {
-      finalAnswerFailure = "declined";
-      return { targetSha, status: "failed" };
+    const hasCandidate = Boolean(saved.candidate?.candidateSha);
+    if (!hasCandidate) {
+      const answer = await readSmall(`${output}/answer/final.txt`, 128 * 1024).catch(() => "");
+      if (/^无法安全整理提交[:：]/.test(answer.trim())) {
+        finalAnswerFailure = "declined";
+        return { targetSha, status: "failed" };
+      }
     }
     stage = "candidate";
     return commitsCandidate(input, saved, terminal);
@@ -523,8 +536,7 @@ try {
             console.error("Issue browser artifacts could not be saved");
           }
         } : undefined, execution, resolveEnvironment,
-        input.supportsLiveReviewActivity === true && input.supportsReviewActivity === true &&
-          !rebaseRole && input.outputKind === undefined && input.workspaceKind === undefined
+        input.supportsLiveReviewActivity === true && input.supportsReviewActivity === true
           ? async environment => {
             const { liveReviewActivity, readReviewStore } = await import("./review-activity.mjs");
             const post = async (data, stopped) => {
@@ -586,11 +598,14 @@ async function publishResult(runPath, key, input, result, cancellation, rebase, 
       }
     }
   }
-  if (runnerVerified && input.supportsReviewActivity === true && !rebaseRole &&
-      input.outputKind === undefined && input.workspaceKind === undefined) {
+  if (runnerVerified && input.supportsReviewActivity === true) {
     try {
-      const { withReviewActivity } = await import("./review-activity.mjs");
-      result = activityReader ? await activityReader.finish(result) : await withReviewActivity(result, output);
+      if (result.status === "git-candidate") {
+        await activityReader?.flush?.();
+      } else {
+        const { withReviewActivity } = await import("./review-activity.mjs");
+        result = activityReader ? await activityReader.finish(result) : await withReviewActivity(result, output);
+      }
     } catch { console.error("Optional review activity unavailable"); }
   }
   if (echoesEnvironment(result.review, environment) || echoesEnvironment(result.activity, environment)) {
