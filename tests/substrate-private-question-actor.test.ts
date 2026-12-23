@@ -61,10 +61,10 @@ describe("native private question Actor", () => {
     } } }]);
   });
 
-  it("does not start on a replaced workspace even if its empty volume list would hash identically", async () => {
+  it("does not start on a replaced workspace", async () => {
     const f = fixture();
     f.actual.volumes = [{ name: "workspace" }, f.template.volumes![1]!];
-    await expect(f.execute!(f.execution)).rejects.toThrow("requires a task-owned writable workspace");
+    await expect(f.execute!(f.execution)).rejects.toThrow("Substrate Actor template does not match its pinned configuration");
     expect(f.actors.start).not.toHaveBeenCalled();
     expect(f.actors.cleanup).not.toHaveBeenCalled();
   });

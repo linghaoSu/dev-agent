@@ -4,14 +4,16 @@ import { lstat, open } from "node:fs/promises";
 import { createConnection } from "node:net";
 import path from "node:path";
 
+const ACTOR_CAPABILITY_OWNER_UID = 1000;
+
 async function browserCapability() {
   const { CI_AGENT_PLAYWRIGHT_CAPABILITY_FILE: capability } = process.env;
-  if (capability === undefined) return process.env;
+  if (capability === undefined) return { env: process.env, ownerUid: process.getuid() };
   if (capability !== "/run/ci-agent-browser-command/ready.json") throw new Error("Invalid Actor browser capability path");
   const file = await open(capability, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const info = await file.stat();
-    if (!info.isFile() || info.uid !== process.getuid() || (info.mode & 0o777) !== 0o600 || info.size > 4096) {
+    if (!info.isFile() || info.uid !== ACTOR_CAPABILITY_OWNER_UID || (info.mode & 0o777) !== 0o600 || info.size > 4096) {
       throw new Error("Invalid Actor browser capability");
     }
     const value = JSON.parse(await file.readFile("utf8"));
@@ -19,21 +21,20 @@ async function browserCapability() {
       !/^\/run\/ci-agent-browser-command\/ci-playwright-[A-Za-z0-9]+\/browser\.sock$/.test(value.CI_AGENT_PLAYWRIGHT_SOCKET)) {
       throw new Error("Invalid Actor browser socket");
     }
-    return value;
+    return { env: value, ownerUid: ACTOR_CAPABILITY_OWNER_UID };
   } finally { await file.close(); }
 }
 
 async function main() {
-  const { CI_AGENT_PLAYWRIGHT_TASK: taskId, CI_AGENT_PLAYWRIGHT_SOCKET: socketPath,
-    CI_AGENT_PLAYWRIGHT_TOKEN: token } = await browserCapability();
+  const { env: { CI_AGENT_PLAYWRIGHT_TASK: taskId, CI_AGENT_PLAYWRIGHT_SOCKET: socketPath,
+    CI_AGENT_PLAYWRIGHT_TOKEN: token }, ownerUid } = await browserCapability();
   if (!taskId || !socketPath || !path.isAbsolute(socketPath) || !/^[a-f0-9]{64}$/.test(token ?? "")) {
     throw new Error("No Playwright supervisor is bound to this task");
   }
   const parent = await lstat(path.dirname(socketPath));
   const endpoint = await lstat(socketPath);
-  const uid = process.getuid();
-  if (!parent.isDirectory() || parent.uid !== uid || (parent.mode & 0o777) !== 0o700
-      || !endpoint.isSocket() || endpoint.uid !== uid || (endpoint.mode & 0o777) !== 0o600) {
+  if (!parent.isDirectory() || parent.uid !== ownerUid || (parent.mode & 0o777) !== 0o700
+      || !endpoint.isSocket() || endpoint.uid !== ownerUid || (endpoint.mode & 0o777) !== 0o600) {
     throw new Error("Invalid task browser socket");
   }
 
