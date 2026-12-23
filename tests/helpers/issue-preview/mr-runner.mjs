@@ -22,7 +22,7 @@ const { readFileSync, existsSync, writeFileSync } = require("node:fs");
 const { once } = require("node:events");
 const { setTimeout: delay } = require("node:timers/promises");
 async function review() {
-  assert.equal(process.getuid(), 1000);
+  assert.equal(process.getuid(), 0);
   const prompt = readFileSync(0, "utf8");
   assert(prompt.includes("Review"));
   const testApi = existsSync("/tmp/test-api.mjs");
