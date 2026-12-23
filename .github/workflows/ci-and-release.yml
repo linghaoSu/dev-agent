@@ -500,7 +500,7 @@ jobs:
              needs.cli.result == 'success' && needs.postgres.result == 'success')) }}
     needs: [validate, cli, postgres, prerelease-state, publish-prerelease]
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 35
     permissions:
       contents: write
       packages: write
@@ -509,11 +509,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        component: [manager, rebase-manager, checkout, profile-checkout]
+        component: [manager, rebase-manager, checkout, profile-checkout, codex, codex-playwright, claude-review]
     env:
       COMPONENT: ${{ matrix.component }}
       RELEASE_TAG: ${{ needs.prerelease-state.outputs.tag }}
-      CODEX_VERSION: ""
       CODEX_BASE: ""
       CODEX_BASE_RECIPE_COMMIT: ""
       SUBSTRATE_ADDON_SIGNER_WORKFLOW: .github/workflows/ci-and-release.yml
@@ -522,8 +521,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Resolve Codex CLI version for runner add-ons
+        id: version
+        run: |
+          set -euo pipefail
+          if [[ "$COMPONENT" == codex || "$COMPONENT" == codex-playwright ]]; then
+            codex_version="$(sed -n 's/^ARG CODEX_CLI_VERSION=//p' docker/substrate-codex-runner.Dockerfile | head -n 1)"
+            [[ "$codex_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            printf 'codex=%s\n' "$codex_version" >> "$GITHUB_OUTPUT"
+          else
+            printf 'codex=\n' >> "$GITHUB_OUTPUT"
+          fi
       - name: Build add-on and stage its immutable receipt
         id: prepare
+        env:
+          CODEX_VERSION: ${{ steps.version.outputs.codex }}
         run: bash scripts/publish-substrate-addon-image.sh
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         if: steps.prepare.outputs.built == 'true'
@@ -541,6 +553,71 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/verify-substrate-addon-image.sh "$RECEIPT" "$COMPONENT" "$RELEASE_TAG" "$RELEASE_COMMIT" "$GITHUB_SHA" "$IMAGE_VERSION" "$IMAGE"
+          if [[ "$BUILT" == true ]]; then
+            gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" "$RECEIPT"
+          fi
+
+  substrate-codex-session:
+    if: >-
+      ${{ !cancelled() && github.repository == 'linghaoSu/dev-agent' &&
+          github.ref == 'refs/heads/main' && needs.prerelease-state.result == 'success' &&
+          needs.substrate-addons.result == 'success' }}
+    needs: [prerelease-state, substrate-addons]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: write
+      packages: write
+      attestations: write
+      id-token: write
+    env:
+      COMPONENT: codex-session
+      RELEASE_TAG: ${{ needs.prerelease-state.outputs.tag }}
+      SUBSTRATE_ADDON_SIGNER_WORKFLOW: .github/workflows/ci-and-release.yml
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Resolve published Codex base receipt
+        id: base
+        run: |
+          set -euo pipefail
+          codex_version="$(sed -n 's/^ARG CODEX_CLI_VERSION=//p' docker/substrate-codex-runner.Dockerfile | head -n 1)"
+          [[ "$codex_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          asset="substrate-codex-${codex_version}-${GITHUB_SHA}.json"
+          work="$(mktemp -d "$RUNNER_TEMP/codex-base.XXXXXXXX")"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$asset" --dir "$work"
+          codex_base="$(jq -er .image "$work/$asset")"
+          {
+            printf 'codex-version=%s\n' "$codex_version"
+            printf 'codex-base=%s\n' "$codex_base"
+          } >> "$GITHUB_OUTPUT"
+      - name: Build codex-session add-on and stage its immutable receipt
+        id: prepare
+        env:
+          CODEX_VERSION: ${{ steps.base.outputs.codex-version }}
+          CODEX_BASE: ${{ steps.base.outputs.codex-base }}
+          CODEX_BASE_RECIPE_COMMIT: ${{ github.sha }}
+        run: bash scripts/publish-substrate-addon-image.sh
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        if: steps.prepare.outputs.built == 'true'
+        with:
+          subject-name: ${{ steps.prepare.outputs.repository }}
+          subject-digest: ${{ steps.prepare.outputs.digest }}
+          push-to-registry: true
+      - name: Verify signed provenance and attach the release receipt
+        env:
+          RECEIPT: ${{ steps.prepare.outputs.receipt }}
+          RELEASE_COMMIT: ${{ steps.prepare.outputs.release-commit }}
+          IMAGE_VERSION: ${{ steps.prepare.outputs.image-version }}
+          IMAGE: ${{ steps.prepare.outputs.image }}
+          BUILT: ${{ steps.prepare.outputs.built }}
+          CODEX_BASE: ${{ steps.base.outputs.codex-base }}
+          CODEX_BASE_RECIPE_COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          bash scripts/verify-substrate-addon-image.sh "$RECEIPT" "$COMPONENT" "$RELEASE_TAG" "$RELEASE_COMMIT" "$GITHUB_SHA" "$IMAGE_VERSION" "$IMAGE" "$CODEX_BASE" "$CODEX_BASE_RECIPE_COMMIT"
           if [[ "$BUILT" == true ]]; then
             gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" "$RECEIPT"
           fi

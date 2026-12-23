@@ -144,6 +144,24 @@ esac
     expect(smoke.permissions).toEqual({ contents: "read" });
   });
 
+  it("publishes paired Substrate manager, checkout, and runner add-ons together on release", () => {
+    const addons = release.jobs["substrate-addons"];
+    expect(addons.strategy.matrix.component).toEqual(
+      expect.arrayContaining([
+        "manager",
+        "rebase-manager",
+        "checkout",
+        "profile-checkout",
+        "codex",
+        "codex-playwright",
+        "claude-review",
+      ]),
+    );
+    const session = release.jobs["substrate-codex-session"];
+    expect(session.needs).toEqual(["prerelease-state", "substrate-addons"]);
+    expect(session.env.COMPONENT).toBe("codex-session");
+  });
+
   it.each([
     { component: "review-index", recipe: "docker/substrate-review-index.Dockerfile", cliVersion: undefined },
     { component: "rebase-manager", recipe: "docker/substrate-rebase-manager.Dockerfile", cliVersion: undefined },
