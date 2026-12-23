@@ -754,7 +754,7 @@ describePrisma("Substrate review intake receipts", () => {
       actorTemplate: { atespace: "ci", name: "project-reference-template" } });
     await runs.compareAndSet(task.id, 0, { state: "starting", actorUid: actor.uid });
     expect(await receipts.input({ ...actor, uid: randomUUID() })).toBeUndefined();
-    expect(await receipts.input(actor)).toEqual({ ...input, actorUid: actor.uid, runId: task.id });
+    expect(await receipts.input(actor)).toEqual({ ...input, actorUid: actor.uid, runId: task.id, supportsReviewActivity: true, supportsLiveReviewActivity: true });
     const owner = generateKeyPairSync("ed25519");
     expect(await receipts.bindManagerKey(task.id, actor, owner.publicKey.export({ format: "jwk" }).x!)).toBe("accepted");
     const transport = (result: unknown) => {
@@ -799,7 +799,7 @@ describePrisma("Substrate review intake receipts", () => {
       actorTemplate: { atespace: "ci", name: "project-reference-template" } });
     await runs.compareAndSet(task.id, 0, { state: "starting", actorUid: actor.uid });
     expect(await receipts.input({ ...actor, uid: randomUUID() })).toBeUndefined();
-    expect(await receipts.input(actor)).toEqual({ ...input, actorUid: actor.uid, runId: task.id });
+    expect(await receipts.input(actor)).toEqual({ ...input, actorUid: actor.uid, runId: task.id, supportsReviewActivity: true, supportsLiveReviewActivity: true });
     const owner = generateKeyPairSync("ed25519");
     expect(await receipts.bindManagerKey(task.id, actor, owner.publicKey.export({ format: "jwk" }).x!)).toBe("accepted");
     const transport = (result: unknown) => {
@@ -930,7 +930,7 @@ describePrisma("Substrate review intake receipts", () => {
     expect(await receipts.input({ ...actor, atespace: "other" })).toBeUndefined();
     expect(await receipts.input({ ...actor, name: "other" })).toBeUndefined();
     expect(await receipts.input(actor, "other-run")).toBeUndefined();
-    expect(await receipts.input(actor)).toEqual({ ...input, runId, actorUid: actor.uid });
+    expect(await receipts.input(actor)).toEqual({ ...input, runId, actorUid: actor.uid, supportsReviewActivity: true, supportsLiveReviewActivity: true });
 
     const result = { targetSha: sha, status: "completed" as const, review: { comments: [] } };
     const verdict = { ...result, review: { comments: [], resolvedDiscussions: [{ discussionId: "review-thread", evidence: "The new head fixes it" }] } };
@@ -4982,7 +4982,7 @@ describePrisma("Substrate review-view generation rounds", () => {
     await runs.reserve({ actor, runId: planId, taskId: task.id, targetSha: headSha, planHash: "test", templateVersion: "test",
       actorTemplate: { atespace: "ci", name: "review-template" } });
     await runs.compareAndSet(planId, 0, { state: "starting", actorUid: actor.uid });
-    await expect(receipts.input(actor)).resolves.toEqual({ ...input, runId: planId, actorUid: actor.uid });
+    await expect(receipts.input(actor)).resolves.toEqual({ ...input, runId: planId, actorUid: actor.uid, supportsReviewActivity: true, supportsLiveReviewActivity: true });
     await expect(receipts.input(actor, groupId)).resolves.toBeUndefined();
     const manager = generateKeyPairSync("ed25519");
     const key = manager.publicKey.export({ format: "jwk" }).x!;
