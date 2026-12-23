@@ -1371,7 +1371,12 @@ export class Worker {
         },
         readCurrentSource: (current, auth, proofSignal) => this.readRebaseSource(current, refs, auth.token, proofSignal),
       }, signal);
-      message = substrateAssistantLog(`已完成 rebase: 已发布并确认提交 ${result.candidate.candidateSha}`, task.id);
+      message = substrateAssistantLog(
+        task.trigger === "CI_COMMITS"
+          ? `已整理提交: 已发布并确认提交 ${result.candidate.candidateSha}`
+          : `已完成 rebase: 已发布并确认提交 ${result.candidate.candidateSha}`,
+        task.id,
+      );
     } else if (result.status === "git-candidate") {
       if ((!approvedMr && !approvedIssue) || result.targetSha !== task.headSha) {
         throw new Error("Native implementation candidate targets another task");
