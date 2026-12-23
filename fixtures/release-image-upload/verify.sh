@@ -4,22 +4,25 @@ umask 077
 
 dir=$(mktemp -d "${RUNNER_TEMP:?}/image-upload.XXXXXXXX")
 name="image-upload-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}"
-repository=127.0.0.1:18474/probe
+registry_host="$name.test"
+repository="$registry_host:18474/probe"
 image="$repository:fixture"
 trust="/usr/local/share/ca-certificates/$name.crt"
-docker_certs=/etc/docker/certs.d/127.0.0.1:18474
+docker_certs="/etc/docker/certs.d/$registry_host:18474"
 cleanup() {
   docker rm -f "$name" >/dev/null 2>&1 || true
   sudo rm -f "$trust" "$docker_certs/ca.crt"
   sudo rmdir "$docker_certs" 2>/dev/null || true
+  sudo sed -i "/^127[.]0[.]0[.]1 $name[.]test\$/d" /etc/hosts
   sudo update-ca-certificates >/dev/null
   rm -rf "$dir"
 }
 trap cleanup EXIT
 
 skopeo --version
+printf '127.0.0.1 %s\n' "$registry_host" | sudo tee -a /etc/hosts >/dev/null
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=127.0.0.1 \
-  -addext subjectAltName=IP:127.0.0.1 -keyout "$dir/key" -out "$dir/cert" 2>/dev/null
+  -addext "subjectAltName=DNS:$registry_host,IP:127.0.0.1" -keyout "$dir/key" -out "$dir/cert" 2>/dev/null
 chmod 0444 "$dir/key" "$dir/cert"
 sudo install -m 0644 "$dir/cert" "$trust"
 sudo mkdir -p "$docker_certs"
@@ -48,10 +51,16 @@ docker build --network none --platform linux/amd64 -t "$image" "$dir/context"
 config=$(docker image inspect --format '{{.Id}}' "$image")
 export IMAGE_UPLOAD_REAL_DOCKER
 IMAGE_UPLOAD_REAL_DOCKER=$(command -v docker)
+export IMAGE_UPLOAD_READBACK_MARKER="$dir/readback"
 cat > "$dir/bin/docker" <<'DOCKER'
 #!/usr/bin/env bash
 if [[ "${1:-}" == push ]]; then
   echo 'unknown blob' >&2
+  exit 1
+fi
+if [[ "${1:-} ${2:-} ${3:-}" == 'buildx imagetools inspect' && ! -e "$IMAGE_UPLOAD_READBACK_MARKER" ]]; then
+  touch "$IMAGE_UPLOAD_READBACK_MARKER"
+  echo 'ERROR: manifest not found' >&2
   exit 1
 fi
 exec "$IMAGE_UPLOAD_REAL_DOCKER" "$@"
@@ -61,6 +70,8 @@ chmod 0700 "$dir/bin/docker" "$dir/bin/sleep"
 PATH="$dir/bin:$PATH" bash scripts/github-push-image.sh "$image" | tee "$dir/receipt"
 digest=$(sed -nE 's/.*digest: (sha256:[a-f0-9]{64}) size: [0-9]+$/\1/p' "$dir/receipt")
 [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+PATH="$dir/bin:$PATH" bash scripts/github-inspect-image.sh "$repository@$digest"
+test -e "$IMAGE_UPLOAD_READBACK_MARKER"
 docker pull "$repository@$digest"
 test "$(docker image inspect --format '{{.Id}}' "$repository@$digest")" = "$config"
 printf 'Upload recovery round trip verified at %s\n' "$digest"

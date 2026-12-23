@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'scripts/github-push-image.sh'
+      - 'scripts/github-inspect-image.sh'
       - 'fixtures/release-image-upload/**'
       - '.github/workflows/image-upload.yml'
 

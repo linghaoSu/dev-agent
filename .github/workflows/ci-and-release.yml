@@ -394,7 +394,7 @@ jobs:
             digest=$(sed -nE 's/.*digest: (sha256:[a-f0-9]{64}) size: [0-9]+$/\1/p' "$push_output")
           fi
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
-          docker buildx imagetools inspect "$repo@$digest"
+          bash scripts/github-inspect-image.sh "$repo@$digest"
           jq -n --arg key "$COMPONENT" --arg image "$repo@$digest" '{($key): $image}' > image.json
       - name: Verify and publish the optional server with Plannotator
         if: github.event_name == 'push' && matrix.component == 'server'
@@ -410,7 +410,7 @@ jobs:
           bash scripts/github-push-image.sh "$derived" | tee "$push_output"
           digest=$(sed -nE 's/.*digest: (sha256:[a-f0-9]{64}) size: [0-9]+$/\1/p' "$push_output")
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
-          docker buildx imagetools inspect "$repo@$digest"
+          bash scripts/github-inspect-image.sh "$repo@$digest"
           jq -n --arg commit "$GITHUB_SHA" --arg base "$base" --arg image "$repo@$digest" \
             '{commit: $commit, base: $base, serverWithPlannotator: $image}' > server-with-plannotator.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
