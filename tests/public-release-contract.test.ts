@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,9 +12,16 @@ const yaml = require("js-yaml") as { load: (source: string) => any };
 const release = yaml.load(read(".github/workflows/ci-and-release.yml"));
 
 describe("public release workflow", () => {
-  it.each([1, 3, 4])("bounds image upload retries when success requires attempt %s", succeedsOn => {
+  it.each([
+    { succeedsOn: 1, error: "unknown blob", copyFails: false, status: 0, copies: 0 },
+    { succeedsOn: 3, error: "unknown blob", copyFails: false, status: 0, copies: 0 },
+    { succeedsOn: 4, error: "unknown blob", copyFails: false, status: 0, copies: 1 },
+    { succeedsOn: 4, error: "unknown blob", copyFails: true, status: 29, copies: 1 },
+    { succeedsOn: 4, error: "unauthorized", copyFails: false, status: 1, copies: 0 },
+  ])("bounds upload retries and recovery ($succeedsOn, $error, copyFails=$copyFails)", ({ succeedsOn, error, copyFails, status, copies }) => {
     const dir = mkdtempSync(join(tmpdir(), "release-image-upload-"));
     const attempts = join(dir, "attempts");
+    const copyCalls = join(dir, "copies");
     const image = "registry.example.test/server:fixed";
     try {
       writeFileSync(join(dir, "docker"), `#!/usr/bin/env bash
@@ -23,16 +30,36 @@ test "$*" = "push ${image}"
 count=$(cat "$PUSH_ATTEMPTS_FILE" 2>/dev/null || echo 0)
 count=$((count + 1))
 echo "$count" > "$PUSH_ATTEMPTS_FILE"
-if (( count < PUSH_SUCCEEDS_ON )); then echo 'unknown blob'; exit 1; fi
+if (( count < PUSH_SUCCEEDS_ON )); then echo "$PUSH_ERROR"; exit 1; fi
 echo 'uploaded: digest: sha256:${"a".repeat(64)} size: 123'
+`, { mode: 0o755 });
+      writeFileSync(join(dir, "skopeo"), `#!/usr/bin/env bash
+set -eu
+case "$1" in
+  copy)
+    test "$2" = --digestfile
+    test "$4" = "docker-daemon:${image}"
+    test "$5" = "docker://${image}"
+    echo copy >> "$COPY_CALLS_FILE"
+    if [[ "$COPY_FAILS" = 1 ]]; then exit 29; fi
+    echo 'sha256:${"a".repeat(64)}' > "$3"
+    ;;
+  inspect)
+    test "$*" = "inspect --raw docker://${image}"
+    printf '{"schemaVersion":2}'
+    ;;
+  *) exit 28 ;;
+esac
 `, { mode: 0o755 });
       writeFileSync(join(dir, "sleep"), "#!/usr/bin/env bash\nexit 0\n", { mode: 0o755 });
       const result = spawnSync("bash", ["scripts/github-push-image.sh", image], { encoding: "utf8",
-        env: { ...process.env, PATH: [dir, process.env.PATH].join(":"), PUSH_ATTEMPTS_FILE: attempts, PUSH_SUCCEEDS_ON: String(succeedsOn) } });
-      expect(result.status, result.stderr).toBe(succeedsOn > 3 ? 1 : 0);
+        env: { ...process.env, PATH: [dir, process.env.PATH].join(":"), PUSH_ATTEMPTS_FILE: attempts, PUSH_SUCCEEDS_ON: String(succeedsOn),
+          PUSH_ERROR: error, COPY_CALLS_FILE: copyCalls, COPY_FAILS: copyFails ? "1" : "0" } });
+      expect(result.status, result.stderr).toBe(status);
       expect(Number(readFileSync(attempts, "utf8"))).toBe(Math.min(succeedsOn, 3));
+      expect(existsSync(copyCalls) ? readFileSync(copyCalls, "utf8").trim().split("\n").length : 0).toBe(copies);
       expect(result.stdout).not.toContain("unknown blob");
-      expect(result.stdout.includes("digest:")).toBe(succeedsOn <= 3);
+      expect(result.stdout.includes("digest:")).toBe(status === 0);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

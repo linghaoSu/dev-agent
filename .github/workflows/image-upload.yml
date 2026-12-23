@@ -1,0 +1,23 @@
+name: Release image upload
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scripts/github-push-image.sh'
+      - 'fixtures/release-image-upload/**'
+      - '.github/workflows/image-upload.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  image-upload:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify upload recovery with a real TLS registry
+        run: bash fixtures/release-image-upload/verify.sh
