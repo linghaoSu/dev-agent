@@ -69,6 +69,31 @@ describe("opt-in native Substrate review dispatcher", () => {
     } finally { timeout.mockRestore(); }
   });
 
+  it("reports manager readiness transitions while waiting for sandbox results", async () => {
+    const { dispatcher, receipts, start, prompt, plan } = fixture();
+    const runs = { get: vi.fn().mockResolvedValue({ progress: { state: "running" } }) };
+    const waitDiagnostics = vi.fn()
+      .mockResolvedValueOnce({ managerReady: false })
+      .mockResolvedValueOnce({ managerReady: true });
+    const enhanced = new SubstrateReviewDispatcher({
+      ...(dispatcher as unknown as { deps: ConstructorParameters<typeof SubstrateReviewDispatcher>[0] }).deps,
+      runs,
+      receipts: { ...receipts, waitDiagnostics },
+    });
+    receipts.result
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce({ targetSha: task.headSha!, status: "completed", review: { comments: [] } });
+    const messages: string[] = [];
+    const result = await enhanced.dispatch(task, "owner", prompt, async () => undefined, new AbortController().signal,
+      undefined, undefined, undefined, undefined, undefined, async message => { messages.push(message); });
+    expect(result.status).toBe("completed");
+    expect(start).not.toHaveBeenCalled();
+    expect(plan).not.toHaveBeenCalled();
+    expect(messages.some(m => m.includes("等待沙箱返回结果") && m.includes("Manager 尚未就绪"))).toBe(true);
+    expect(messages.some(m => m.includes("等待沙箱返回结果") && m.includes("Manager 已就绪"))).toBe(true);
+  });
+
   it("does not start a fallback review after a long wait on a now closed MR", async () => {
     const { plan, receipts, gitlab, review, start } = fixture();
     receipts.result.mockResolvedValue(undefined);

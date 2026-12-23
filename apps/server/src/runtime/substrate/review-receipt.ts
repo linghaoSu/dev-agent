@@ -927,6 +927,12 @@ export class SubstrateReviewReceipts {
     const value = substrateReviewResult.safeParse(row.result);
     return value.success ? value.data : undefined;
   }
+
+  async waitDiagnostics(taskId: string, runId: string): Promise<{ managerReady: boolean } | undefined> {
+    const row = await this.db.substrateReviewReceipt.findUnique({ where: { runId }, select: { taskId: true, managerKey: true } });
+    if (row?.taskId !== taskId) return undefined;
+    return { managerReady: row.managerKey !== null };
+  }
 }
 
 // The public status and GitLab note must never include Manager exceptions, stderr or model output.
