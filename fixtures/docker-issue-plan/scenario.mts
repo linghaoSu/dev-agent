@@ -441,7 +441,7 @@ async function command(note: string, id: number, status: TaskStatus) {
         assert(publisher.Mounts.some(mount => mount.Destination === "/run/ci-agent-playwright-preview" && mount.RW));
         assert(!agent.Mounts.some(mount => mount.Destination === "/run/ci-agent-playwright-preview" ||
           mount.Destination === "/run/ci-agent-playwright-egress.sock"));
-        assert(agent.Mounts.some(mount => mount.Destination === "/run/ci-agent-playwright-command" && !mount.RW));
+        assert(agent.Mounts.some(mount => mount.Destination === "/run/ci-agent-playwright-command" && mount.RW));
         if (oauthWire) {
           assert(agent.Mounts.some(mount => mount.Destination === "/run/ci-agent-codex-oauth.sock" && !mount.RW));
           assert(agent.Mounts.some(mount => mount.Destination === dockerApprovedIssuePlanPath && !mount.RW));
