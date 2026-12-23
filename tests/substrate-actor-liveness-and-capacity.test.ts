@@ -5,6 +5,7 @@ import {
   buildActorResourceRequirements,
   buildReviewActorTemplate,
   DEFAULT_SUBSTRATE_ACTOR_RESOURCES,
+  matchesReviewActorTemplate,
 } from "../apps/server/src/runtime/substrate/review-template.ts";
 import {
   parseSubstrateActorCapacityOverride,
@@ -99,6 +100,18 @@ describe("Substrate actor resource limits and online capacity overrides", () => 
     });
     expect(unlimited.template.resources).toBeUndefined();
     expect(noCpu.templateVersion).not.toBe(unlimited.templateVersion);
+
+    // Protobuf decodes omitted int64 fields with defaults:true, longs:String as "0".
+    const decodedFromWire = {
+      ...noCpu.template,
+      resources: { limits: { cpuMillicores: "0", memoryBytes: String(8 * 1024 ** 3) } },
+    };
+    expect(matchesReviewActorTemplate(decodedFromWire, noCpu.template)).toBe(true);
+    const decodedUnlimited = {
+      ...unlimited.template,
+      resources: { limits: { cpuMillicores: "0", memoryBytes: "0" } },
+    };
+    expect(matchesReviewActorTemplate(decodedUnlimited, unlimited.template)).toBe(true);
   });
 
   it("resolves defaults to 4 cores / 8 GiB and applies online overrides cleanly", () => {

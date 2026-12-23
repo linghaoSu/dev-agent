@@ -529,17 +529,10 @@ export class SubstrateReviewDispatcher {
           lastLivenessCheckAt = Date.now();
           const liveness = await actors.checkRunning(prior, signal).catch(() => undefined);
           if (liveness && !liveness.alive) {
-            if (writesCandidate) {
-              const saved = await receipts.gitCandidate!(task.id, runOwner, runId);
-              if (saved) {
-                await onWorkerWait?.(false);
-                return { status: "git-candidate", targetSha: saved.targetSha, candidate: saved };
-              }
-            }
-            const lateResult = await receipts.result(task.id, runId);
-            if (lateResult) {
-              await onWorkerWait?.(false);
-              return lateResult;
+            // Re-check via the normal completion validation path if Manager posted right before exiting.
+            if ((writesCandidate && await receipts.gitCandidate!(task.id, runOwner, runId))
+              || await receipts.result(task.id, runId)) {
+              continue;
             }
             throw new Error(`Substrate 沙箱 Actor 已异常退出或被回收（${liveness.reason}，可能触发 OOM 或节点驱逐），未收到任务结果`);
           }

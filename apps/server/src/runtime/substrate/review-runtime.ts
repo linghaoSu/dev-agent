@@ -128,7 +128,8 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
   readTestOrigins?: ReviewTestEgress, globalEgressAllowedHosts?: readonly string[],
   readCapacity?: () => Promise<SubstrateActorCapacityOverride | undefined>) {
   const { images, playwright } = review;
-  const plain = { ...review, playwright: undefined };
+  const resolvedDefaultResources = resolveSubstrateActorResources(review.resources);
+  const plain = { ...review, resources: resolvedDefaultResources, playwright: undefined };
   const { gitlabOrigin, reviewOrigin, rules } = reviewEgressSettings(plain, gitlabBaseUrl, undefined, globalEgressAllowedHosts);
   const plainTemplate = { atespace, ...plain, reviewOrigin };
   const baseTemplate = buildReviewActorTemplate(plainTemplate);
@@ -190,9 +191,7 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
           : "Substrate review requires a saved Codex OAuth model binding");
       }
       const capacityOverride = await readCapacity?.().catch(() => undefined);
-      const effectiveResources = capacityOverride
-        ? resolveSubstrateActorResources(review.resources, capacityOverride)
-        : review.resources;
+      const effectiveResources = resolveSubstrateActorResources(review.resources, capacityOverride);
       if (task?.trigger === "CI_REBASE" || task?.trigger === "CI_COMMITS") {
         if (!review.rebaseManagerImage || !review.skillCheckoutImage || gateway !== "codex-native-oauth" || !saved?.model) {
           throw new Error("Native rebase requires a configured resolver");
@@ -249,7 +248,7 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
       let refreshAfterStore = false;
       if (consumer && task && claim && browser && browserForTask === browser && (!prior || prior.sourceCache)) {
         try {
-          const recipe = consumer.recipe(task, testOrigins);
+          const recipe = consumer.recipe(task, testOrigins, effectiveResources);
           if (recipe) {
             refreshAfterStore = true;
             const { template, templateVersion } = recipe;
@@ -400,7 +399,7 @@ export async function loadSubstrateRuntime(input: {
           review === primary ? async () => (await readSubstrateDeploymentConfig(input.configFile)).review?.inFlightCodex : undefined,
           review === primary && review.playwright?.preparedVueStore && viewHover && viewPrewarmReceipts && input.hoverProtocol && input.store
             ? { receipts: viewPrewarmReceipts, cache: cacheStore, retry: input.retryReviewStore,
-              recipe: (task, origins) => reviewStoreFor(task, review, viewHover, atespace, input.gitlabBaseUrl, origins) } : undefined,
+              recipe: (task, origins, resources) => reviewStoreFor(task, review, viewHover, atespace, input.gitlabBaseUrl, origins, resources) } : undefined,
           readTestOrigins, input.globalEgressAllowedHosts, () => readSystemSubstrateCapacity(input.db)),
       }, additional);
     };
@@ -466,7 +465,11 @@ export async function loadSubstrateRuntime(input: {
       }) : dispatch(viewHover);
       if (review?.playwright?.preparedVueStore && viewPrewarmReceipts && input.store) {
         nativeViewHover = withReviewStore(nativeViewHover, input.store,
-          async task => reviewStoreFor(task, review, viewHover, atespace, input.gitlabBaseUrl, await readTestOrigins(task, review)),
+          async task => {
+            const override = await readSystemSubstrateCapacity(input.db).catch(() => undefined);
+            const effectiveResources = resolveSubstrateActorResources(review.resources, override);
+            return reviewStoreFor(task, review, viewHover, atespace, input.gitlabBaseUrl, await readTestOrigins(task, review), effectiveResources);
+          },
           ({ template, templateVersion, prewarmRules, imageDigest, preparerDigest, networkDigest }) => {
             const producer = new SubstrateViewHoverDispatcher({
               project: viewHover.project, language: "vue", reviewStoreOnly: true, gitlab: input.gitlab,

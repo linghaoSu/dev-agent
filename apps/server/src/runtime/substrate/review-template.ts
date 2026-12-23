@@ -220,10 +220,13 @@ export function actorTemplateComparisonKey(spec: SubstrateActorTemplateSpec): st
       : source.actorMetadata?.items.map(item => [item.field, item.path]) ?? null) ?? [],
   ]) ?? [];
   const resources = spec.resources?.limits;
+  // Protobuf decodes omitted int64 fields with defaults:true, longs:String as "0".
+  const normalizeLimit = (value: string | undefined) => (value && value !== "0" ? value : null);
   const snapshot = spec.snapshotConfig;
   return JSON.stringify([
     spec.metadata.atespace, Object.entries(spec.workerSelector?.matchLabels ?? {}).sort(),
-    resources?.cpuMillicores, resources?.memoryBytes, snapshot?.preferredFidelity, snapshot?.goldenSnapshotConfig?.mode,
+    normalizeLimit(resources?.cpuMillicores), normalizeLimit(resources?.memoryBytes),
+    snapshot?.preferredFidelity, snapshot?.goldenSnapshotConfig?.mode,
     volumes, containers,
   ]);
 }

@@ -180,8 +180,8 @@ export async function workerPoolView(source: Inputs, canRead: (projectId: number
     return { stopKey, workerUid: worker.uid, actorUid: actor.metadata.uid, runId: run.runId, revision: run.revision,
       generation: actor.status.lastAssignedGeneration, state: actor.status.state, sessionId: run.sessionId,
       request: limits ? {
-        cpuMillicores: limits.cpuMillicores !== undefined ? count.parse(Number(limits.cpuMillicores)) : null,
-        memoryBytes: limits.memoryBytes !== undefined ? count.parse(Number(limits.memoryBytes)) : null,
+        cpuMillicores: limits.cpuMillicores && limits.cpuMillicores !== "0" ? count.parse(Number(limits.cpuMillicores)) : null,
+        memoryBytes: limits.memoryBytes && limits.memoryBytes !== "0" ? count.parse(Number(limits.memoryBytes)) : null,
       } : null,
       createdAt: run.createdAt.toISOString(), task: { id: task.id, trigger: task.trigger, status: task.status,
         projectId: task.project.id, projectPath: task.project.pathWithNamespace, mergeRequestIid: task.mergeRequest?.iid,

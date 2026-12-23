@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Dev Agent · Worker 占用与单 Actor 资源配额原型</title>
+  <style>
+    :root { --bg:#f8f9fb; --surface:#fff; --border:#e5e7eb; --text:#111827; --muted:#6b7280; --accent:#2563eb; --ok:#16a34a; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); padding: 32px; }
+    .panel { max-width: 960px; margin: 0 auto; }
+    .heading { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+    .heading h1 { margin: 0; font-size: 16px; font-weight: 600; }
+    .surface { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 16px 20px; margin-bottom: 12px; }
+    .line { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; }
+    .muted { color: var(--muted); font-size: 12px; }
+    .active { color: var(--ok); font-weight: 600; }
+    table { width: 100%; border-collapse: collapse; margin-top: 12px; }
+    th, td { text-align: left; padding: 10px 8px; border-top: 1px solid var(--border); font-size: 13px; }
+    th { color: var(--muted); font-weight: 500; border-top: 0; }
+    .controls { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin-top: 10px; }
+    label { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
+    input[type="number"] { width: 80px; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; }
+    .btn { padding: 6px 12px; border-radius: 6px; border: 1px solid var(--border); background: #fff; cursor: pointer; font-size: 13px; }
+    .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  </style>
+</head>
+<body>
+  <main class="panel">
+    <div class="heading">
+      <h1>Worker 占用</h1>
+      <button class="btn" type="button">刷新占用</button>
+    </div>
+    <section class="surface">
+      <div class="line">
+        <span class="active">2 / 2 就绪</span>
+        <span class="muted">synthetic-worker-pool · 2026/12/23 23:30:00 采集</span>
+      </div>
+      <table aria-label="Worker 占用">
+        <thead>
+          <tr><th>工作节点</th><th>状态</th><th>Actor</th><th>CPU · 已分配 / 总量 (m)</th><th>内存 · 已分配 / 总量 (MiB)</th><th>占用</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>synthetic-worker-01</td><td class="active">ACTIVE</td><td>1 个 Actor</td><td>0 / 8,000</td><td>8,192 / 16,384</td><td><button class="btn" type="button">查看</button></td></tr>
+          <tr><td>synthetic-worker-02</td><td class="active">ACTIVE</td><td>0 个 Actor</td><td>0 / 8,000</td><td>0 / 16,384</td><td><button class="btn" type="button">查看</button></td></tr>
+        </tbody>
+      </table>
+    </section>
+    <section class="surface" aria-label="单 Actor 资源配额">
+      <div class="line">
+        <strong>单 Actor 资源配额</strong>
+        <span class="muted">当前生效：不限 CPU · 8192 MiB（默认：4000m CPU · 8192 MiB）</span>
+      </div>
+      <div class="controls">
+        <label><input type="checkbox" checked /><span>CPU 不限制</span></label>
+        <label><input type="checkbox" /><span>内存不限制</span></label>
+        <label><span>内存 (GiB)</span><input type="number" value="8" /></label>
+        <button class="btn btn-primary" type="button">保存配额</button>
+        <button class="btn" type="button">恢复默认</button>
+      </div>
+      <div class="muted" style="margin-top: 8px;">保存后对新启动的 Substrate 任务立即生效，不影响正在运行的任务。</div>
+    </section>
+  </main>
+</body>
+</html>
