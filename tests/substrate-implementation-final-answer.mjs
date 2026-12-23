@@ -101,9 +101,9 @@ try {
   await import("/opt/review/manager.mjs");
   assert.equal(process.exitCode ?? 0, 0);
   const runnerResult = JSON.parse(readFileSync("/run/ci-agent-output/result.json", "utf8"));
-  assert.equal(runnerResult.state, "exited");
   assert.equal(runnerResult.exitCode, 0);
   if (mode === "accepted") {
+    assert.equal(runnerResult.state, "exited");
     assert(runnerResult.candidate?.candidateSha);
     assert.equal(callback.kind, "git-candidate");
     assert.equal(callback.body.candidateSha, runnerResult.candidate.candidateSha);

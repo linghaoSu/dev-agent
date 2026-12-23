@@ -326,7 +326,9 @@ async function runReview(input, token, browserHandoff, execution = signal, resol
     stage = "browser-artifacts";
     await browserHandoff();
   }
-  if (saved.state !== "exited" || saved.exitCode !== 0) {
+  const noCandidateAfterExit = implementationInput(input) && saved.state === "failed"
+    && saved.error === "candidate_unavailable" && saved.exitCode === 0;
+  if (!noCandidateAfterExit && (saved.state !== "exited" || saved.exitCode !== 0)) {
     stage = runnerFailureStage(saved, terminal);
     return { targetSha, status: "failed",
       ...(Number.isInteger(saved.exitCode) && saved.exitCode > 0 && saved.exitCode <= 255 ? { exitCode: saved.exitCode } : {}) };
