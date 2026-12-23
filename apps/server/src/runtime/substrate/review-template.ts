@@ -2,10 +2,33 @@ import { isIPv4 } from "node:net";
 import { createHash } from "node:crypto";
 import { SubstrateControlError, type SubstrateActorTemplateSpec, type SubstrateControlClient } from "@ci-agent/runner/src/substrate/control.ts";
 
+export interface SubstrateActorResources {
+  cpuMillicores?: number | null;
+  memoryBytes?: number | null;
+}
+
+export const DEFAULT_SUBSTRATE_ACTOR_RESOURCES = {
+  cpuMillicores: 4000,
+  memoryBytes: 8 * 1024 * 1024 * 1024,
+} as const;
+
+export function buildActorResourceRequirements(
+  resources: SubstrateActorResources | undefined,
+): { limits: { cpuMillicores?: string; memoryBytes?: string } } | undefined {
+  const limits: { cpuMillicores?: string; memoryBytes?: string } = {};
+  if (resources?.cpuMillicores !== undefined && resources.cpuMillicores !== null) {
+    limits.cpuMillicores = limit(resources.cpuMillicores);
+  }
+  if (resources?.memoryBytes !== undefined && resources.memoryBytes !== null) {
+    limits.memoryBytes = limit(resources.memoryBytes);
+  }
+  return Object.keys(limits).length > 0 ? { limits } : undefined;
+}
+
 export interface ReviewActorTemplateInput {
   atespace: string;
   workerSelector: Record<string, string>;
-  resources: { cpuMillicores: number; memoryBytes: number };
+  resources: SubstrateActorResources;
   reviewOrigin: string;
   images: { codex: string; checkout: string; manager: string };
   playwright?: { image: string; previewOrigin: string };
@@ -99,7 +122,7 @@ export function buildReviewActorTemplate(input: ReviewActorTemplateInput): {
   const template: SubstrateActorTemplateSpec = {
     metadata: { atespace, name: "" },
     workerSelector: { matchLabels: workerSelector },
-    resources: { limits: { cpuMillicores: limit(resources.cpuMillicores), memoryBytes: limit(resources.memoryBytes) } },
+    ...(buildActorResourceRequirements(resources) ? { resources: buildActorResourceRequirements(resources) } : {}),
     // Volumes-only snapshots, automatic golden snapshots disabled.
     snapshotConfig: { preferredFidelity: 1, goldenSnapshotConfig: { mode: 2 } },
     volumes: [
@@ -197,10 +220,13 @@ export function actorTemplateComparisonKey(spec: SubstrateActorTemplateSpec): st
       : source.actorMetadata?.items.map(item => [item.field, item.path]) ?? null) ?? [],
   ]) ?? [];
   const resources = spec.resources?.limits;
+  // Protobuf decodes omitted int64 fields with defaults:true, longs:String as "0".
+  const normalizeLimit = (value: string | undefined) => (value && value !== "0" ? value : null);
   const snapshot = spec.snapshotConfig;
   return JSON.stringify([
     spec.metadata.atespace, Object.entries(spec.workerSelector?.matchLabels ?? {}).sort(),
-    resources?.cpuMillicores, resources?.memoryBytes, snapshot?.preferredFidelity, snapshot?.goldenSnapshotConfig?.mode,
+    normalizeLimit(resources?.cpuMillicores), normalizeLimit(resources?.memoryBytes),
+    snapshot?.preferredFidelity, snapshot?.goldenSnapshotConfig?.mode,
     volumes, containers,
   ]);
 }

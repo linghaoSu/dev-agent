@@ -29,8 +29,8 @@ const reviewOptions = z.object({
   reviewOrigin: z.string(),
   workerSelector: z.record(z.string(), z.string()),
   resources: z.object({
-    cpuMillicores: z.number().int().positive().max(999999),
-    memoryBytes: z.number().int().positive(),
+    cpuMillicores: z.number().int().positive().max(999999).nullable().optional(),
+    memoryBytes: z.number().int().positive().nullable().optional(),
   }).strict(),
   images: z.object({ codex: z.string(), checkout: z.string(), manager: z.string() }).strict(),
   inFlightCodex: inFlightCodexApproval.optional(),

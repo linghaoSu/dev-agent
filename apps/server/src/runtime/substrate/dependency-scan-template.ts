@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
 import type { SubstrateActorTemplateSpec, SubstrateEgressRule } from "@ci-agent/runner/src/substrate/control.ts";
 import { DEPENDENCY_SCAN_AUDIENCE, type IndexScanAnalysis } from "@ci-agent/shared";
+import { buildActorResourceRequirements, type SubstrateActorResources } from "./review-template.ts";
 
 export interface DependencyScanActorTemplateInput {
   atespace: string;
   workerSelector: Record<string, string>;
-  resources: { cpuMillicores: number; memoryBytes: number };
+  resources: SubstrateActorResources;
   image: string;
   analysis?: IndexScanAnalysis;
   scanOrigin: string;
@@ -45,20 +46,20 @@ export function buildDependencyScanActorTemplate(input: DependencyScanActorTempl
 export function buildReadOnlyActorTemplate(input: DependencyScanActorTemplateInput, workload: SingleReadOnlyWorkload): {
   template: SubstrateActorTemplateSpec; rules: SubstrateEgressRule[]; templateVersion: string;
 } {
-  const { atespace, workerSelector, resources: { cpuMillicores, memoryBytes }, image, gitlabReadCredentialUri } = input;
+  const { atespace, workerSelector, resources, image, gitlabReadCredentialUri } = input;
   const scan = httpsOrigin(input.scanOrigin);
   const repository = httpsOrigin(input.repositoryOrigin);
   if (scan.hostname === repository.hostname || !gitlabReadCredentialUri.startsWith("ate-secret://")) {
     throw new Error("Dependency scan requires distinct service hosts and a read-only repository credential");
   }
-  if (!/^[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}$/.test(image) || Object.keys(workerSelector).length === 0
-    || [cpuMillicores, memoryBytes].some(value => !Number.isSafeInteger(value) || value <= 0)) {
+  if (!/^[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}$/.test(image) || Object.keys(workerSelector).length === 0) {
     throw new Error("Dependency scan requires a pinned image, worker selector and positive resource limits");
   }
+  const resourceRequirements = buildActorResourceRequirements(resources);
   const template: SubstrateActorTemplateSpec = {
     metadata: { atespace, name: "" },
     workerSelector: { matchLabels: Object.fromEntries(Object.entries(workerSelector).sort()) },
-    resources: { limits: { cpuMillicores: String(cpuMillicores), memoryBytes: String(memoryBytes) } },
+    ...(resourceRequirements ? { resources: resourceRequirements } : {}),
     snapshotConfig: { preferredFidelity: 1, goldenSnapshotConfig: { mode: 2 } },
     volumes: [{ name: "trust", systemInfo: { dataSources: [{
       trustBundle: { names: ["egress-mitm.ate.dev", "system-roots.ate.dev"], path: "roots.pem" },

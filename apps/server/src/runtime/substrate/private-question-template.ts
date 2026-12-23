@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { SubstrateActorTemplateSpec, SubstrateEgressRule } from "@ci-agent/runner/src/substrate/control.ts";
-import { actorTemplateComparisonKey } from "./review-template.ts";
+import { actorTemplateComparisonKey, buildActorResourceRequirements } from "./review-template.ts";
 import type { SubstrateReviewOptions } from "./review-config.ts";
 
 export const PRIVATE_QUESTION_AUDIENCE = "dev-agent-substrate-private-question-v1";
@@ -16,12 +16,11 @@ export function buildPrivateQuestionActorPlan(atespace: string,
   if (!/^[a-z0-9][a-z0-9./:_-]*@sha256:[0-9a-f]{64}$/.test(codexImage) || !Object.keys(review.workerSelector).length) {
     throw new Error("Private questions require a pinned Codex image and worker pool");
   }
+  const resourceRequirements = buildActorResourceRequirements(review.resources);
   const template: SubstrateActorTemplateSpec = {
     metadata: { atespace, name: "" },
     workerSelector: { matchLabels: review.workerSelector },
-    resources: { limits: {
-      cpuMillicores: String(review.resources.cpuMillicores), memoryBytes: String(review.resources.memoryBytes),
-    } },
+    ...(resourceRequirements ? { resources: resourceRequirements } : {}),
     snapshotConfig: { preferredFidelity: 1, goldenSnapshotConfig: { mode: 2 } },
     volumes: [
       // Each question owns its writable workspace.

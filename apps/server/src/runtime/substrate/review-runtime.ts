@@ -8,6 +8,12 @@ import type { PrismaClient } from "@prisma/client";
 import { REVIEW_INDEX_AUDIENCE, type IndexScanAnalysis, type Task } from "@ci-agent/shared";
 import { SubstrateControlClient } from "@ci-agent/runner/src/substrate/control.ts";
 import type { TaskStore } from "../../store.ts";
+import {
+  readSystemSubstrateCapacity,
+  resolveSubstrateActorResources,
+  writeSystemSubstrateCapacity,
+  type SubstrateActorCapacityOverride,
+} from "./actor-capacity.ts";
 import { workerPoolReader, workerPoolSource } from "./worker-pool.ts";
 import { createNativeSessionComposition } from "./session-composition.ts";
 import { providerResolvedFromTask } from "../../provider-config.ts";
@@ -119,9 +125,11 @@ export function packCheckoutProject(atespace: string, review: SubstrateReviewOpt
 export function reviewActorPlan(control: Control, atespace: string, review: SubstrateReviewOptions,
   gitlabBaseUrl: string, park?: (scope: string, head: string, signal: AbortSignal) => Promise<void>,
   readContinuation?: () => Promise<InFlightCodexApproval | undefined>, consumer?: ReviewStoreConsumer,
-  readTestOrigins?: ReviewTestEgress, globalEgressAllowedHosts?: readonly string[]) {
+  readTestOrigins?: ReviewTestEgress, globalEgressAllowedHosts?: readonly string[],
+  readCapacity?: () => Promise<SubstrateActorCapacityOverride | undefined>) {
   const { images, playwright } = review;
-  const plain = { ...review, playwright: undefined };
+  const resolvedDefaultResources = resolveSubstrateActorResources(review.resources);
+  const plain = { ...review, resources: resolvedDefaultResources, playwright: undefined };
   const { gitlabOrigin, reviewOrigin, rules } = reviewEgressSettings(plain, gitlabBaseUrl, undefined, globalEgressAllowedHosts);
   const plainTemplate = { atespace, ...plain, reviewOrigin };
   const baseTemplate = buildReviewActorTemplate(plainTemplate);
@@ -182,11 +190,13 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
         throw new Error(gateway === "claude-apikey" ? "Substrate review requires a saved Claude API key model binding"
           : "Substrate review requires a saved Codex OAuth model binding");
       }
+      const capacityOverride = await readCapacity?.().catch(() => undefined);
+      const effectiveResources = resolveSubstrateActorResources(review.resources, capacityOverride);
       if (task?.trigger === "CI_REBASE" || task?.trigger === "CI_COMMITS") {
         if (!review.rebaseManagerImage || !review.skillCheckoutImage || gateway !== "codex-native-oauth" || !saved?.model) {
           throw new Error("Native rebase requires a configured resolver");
         }
-        const rebase = buildRebaseActorTemplate({ ...plainTemplate, skillStore: true,
+        const rebase = buildRebaseActorTemplate({ ...plainTemplate, resources: effectiveResources, skillStore: true,
           images: { ...images, checkout: review.skillCheckoutImage },
           modelGateway: { model: saved.model, effort: saved.modelEffort },
         }, review.rebaseManagerImage);
@@ -219,7 +229,7 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
           }
         },
       } : { rules: selectedRules };
-      const templateInput = { ...(browserForTask ?? plainTemplate), testOrigins };
+      const templateInput = { ...(browserForTask ?? plainTemplate), resources: effectiveResources, testOrigins };
       const skillCheckout = !projectNotice && review.skillCheckoutImage;
       const imagesForTask = browserForTask?.images ?? approvedImplementation?.images ?? templateInput.images;
       const templateFor = (selectedImages: ReviewActorTemplateInput["images"]) => gateway && saved?.model
@@ -232,11 +242,13 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
           ...(projectNotice ? { projectReferenceOrigin: gitlabOrigin,
             images: { codex: review.images.codex, checkout: projectNotice.checkoutImage, manager: projectNotice.managerImage } } : {}),
         })
-        : browserForTask ? buildReviewActorTemplate(browserForTask) : baseTemplate;
+        : browserForTask
+          ? buildReviewActorTemplate({ ...browserForTask, resources: effectiveResources })
+          : capacityOverride ? buildReviewActorTemplate({ ...plainTemplate, resources: effectiveResources }) : baseTemplate;
       let refreshAfterStore = false;
       if (consumer && task && claim && browser && browserForTask === browser && (!prior || prior.sourceCache)) {
         try {
-          const recipe = consumer.recipe(task, testOrigins);
+          const recipe = consumer.recipe(task, testOrigins, effectiveResources);
           if (recipe) {
             refreshAfterStore = true;
             const { template, templateVersion } = recipe;
@@ -387,8 +399,8 @@ export async function loadSubstrateRuntime(input: {
           review === primary ? async () => (await readSubstrateDeploymentConfig(input.configFile)).review?.inFlightCodex : undefined,
           review === primary && review.playwright?.preparedVueStore && viewHover && viewPrewarmReceipts && input.hoverProtocol && input.store
             ? { receipts: viewPrewarmReceipts, cache: cacheStore, retry: input.retryReviewStore,
-              recipe: (task, origins) => reviewStoreFor(task, review, viewHover, atespace, input.gitlabBaseUrl, origins) } : undefined,
-          readTestOrigins, input.globalEgressAllowedHosts),
+              recipe: (task, origins, resources) => reviewStoreFor(task, review, viewHover, atespace, input.gitlabBaseUrl, origins, resources) } : undefined,
+          readTestOrigins, input.globalEgressAllowedHosts, () => readSystemSubstrateCapacity(input.db)),
       }, additional);
     };
     const dispatcher = review && makeDispatcher(review, additionalReviews.map(row => makeDispatcher(row)));
@@ -453,7 +465,11 @@ export async function loadSubstrateRuntime(input: {
       }) : dispatch(viewHover);
       if (review?.playwright?.preparedVueStore && viewPrewarmReceipts && input.store) {
         nativeViewHover = withReviewStore(nativeViewHover, input.store,
-          async task => reviewStoreFor(task, review, viewHover, atespace, input.gitlabBaseUrl, await readTestOrigins(task, review)),
+          async task => {
+            const override = await readSystemSubstrateCapacity(input.db).catch(() => undefined);
+            const effectiveResources = resolveSubstrateActorResources(review.resources, override);
+            return reviewStoreFor(task, review, viewHover, atespace, input.gitlabBaseUrl, await readTestOrigins(task, review), effectiveResources);
+          },
           ({ template, templateVersion, prewarmRules, imageDigest, preparerDigest, networkDigest }) => {
             const producer = new SubstrateViewHoverDispatcher({
               project: viewHover.project, language: "vue", reviewStoreOnly: true, gitlab: input.gitlab,
@@ -486,6 +502,24 @@ export async function loadSubstrateRuntime(input: {
           ? [row.project] : []),
       privateQuestion: review && privateExecute && input.issuer
         ? { project: review.project, issuer: input.issuer, execute: privateExecute } : undefined,
+      capacity: review ? {
+        read: async () => {
+          const override = await readSystemSubstrateCapacity(input.db);
+          return {
+            defaults: resolveSubstrateActorResources(review.resources),
+            override: override ?? null,
+            effective: resolveSubstrateActorResources(review.resources, override),
+          };
+        },
+        write: async (override: SubstrateActorCapacityOverride | null, updatedByUserId?: number) => {
+          const saved = await writeSystemSubstrateCapacity(input.db, override, updatedByUserId);
+          return {
+            defaults: resolveSubstrateActorResources(review.resources),
+            override: saved ?? null,
+            effective: resolveSubstrateActorResources(review.resources, saved),
+          };
+        },
+      } : undefined,
       workers: readPool && input.store
         ? workerPoolSource(atespace, readPool, input.db, control, input.store, {
           review, session: interactive && review, reviewIndex: review?.allowUpdatedReview && review.indexImage ? review : undefined,

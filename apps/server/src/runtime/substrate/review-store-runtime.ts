@@ -7,10 +7,10 @@ import type { TaskStore } from "../../store.ts";
 import type { NativeViewHoverPort } from "../../ports/review-view-hover.ts";
 import type { SubstrateReviewOptions, SubstrateViewHoverOptions } from "./review-config.ts";
 import { buildReviewStoreTemplate } from "./review-store-template.ts";
-import { playwrightPreviewOrigin } from "./review-template.ts";
+import { playwrightPreviewOrigin, type SubstrateActorResources } from "./review-template.ts";
 
 export function reviewStoreFor(task: Task, review: SubstrateReviewOptions, hover: SubstrateViewHoverOptions,
-  atespace: string, gitlabBaseUrl: string, testOrigins?: string[]) {
+  atespace: string, gitlabBaseUrl: string, testOrigins?: string[], resourcesOverride?: SubstrateActorResources) {
   const browser = review.playwright;
   const vue = hover.mixed ?? hover;
   const model = providerResolvedFromTask(task);
@@ -23,7 +23,7 @@ export function reviewStoreFor(task: Task, review: SubstrateReviewOptions, hover
     || (task.payload as Record<string, unknown>).substrateVisualVerification !== "enabled"
     || model?.gateway !== "codex-native-oauth" || !model.model || !model.credentialId) return;
   const built = buildReviewStoreTemplate({
-    atespace, workerSelector: review.workerSelector, resources: review.resources, reviewOrigin: review.reviewOrigin,
+    atespace, workerSelector: review.workerSelector, resources: resourcesOverride ?? review.resources, reviewOrigin: review.reviewOrigin,
     images: { ...review.images, checkout: review.skillCheckoutImage ?? review.images.checkout, codex: browser.codexImage },
     playwright: browser, testOrigins, skillStore: Boolean(review.skillCheckoutImage),
     modelGateway: { model: model.model, effort: model.modelEffort },

@@ -3364,11 +3364,12 @@ export const fetchProfileDownstream = (projectId: string | number, consumerId: n
   profileJson<ProfileDownstreamDetail>(`${profileBase(projectId)}/dependencies/downstream/${consumerId}`, "无法读取引用明细");
 
 type WorkerResources = { cpuMillicores: number; memoryBytes: number };
+export type WorkerResourceRequest = { cpuMillicores: number | null; memoryBytes: number | null };
 export interface WorkerAssignment {
   actorUid: string;
   runId: string;
   createdAt: string;
-  request: WorkerResources | null;
+  request: WorkerResourceRequest | null;
   task: { id: string; trigger: string; status: string; projectPath: string; mergeRequestIid?: number; owner?: string };
   stopKey?: string;
   sessionId?: string | null;
@@ -3384,17 +3385,45 @@ export interface WorkerPool {
     allocated: WorkerResources & { actors: number };
     available: WorkerResources | null;
     assignments: WorkerAssignment[];
-    templates: Array<{ name: string; request: WorkerResources; slots: number | null }>;
+    templates: Array<{ name: string; request: WorkerResourceRequest; slots: number | null }>;
   }>;
 }
 
+export interface SubstrateCapacity {
+  defaults: WorkerResourceRequest;
+  override: Partial<WorkerResourceRequest> | null;
+  effective: WorkerResourceRequest;
+}
+
 const poolUrl = "/api/system/substrate/worker-pool";
+const capacityUrl = "/api/system/substrate/capacity";
 
 export async function fetchWorkerPool(signal: AbortSignal): Promise<WorkerPool | null> {
   const response = await fetch(poolUrl, { credentials: "same-origin", signal });
   if (!response.ok) throw new ApiError(response.status, "无法读取 Worker 快照");
   const result = await response.json() as WorkerPool | { configured: false };
   return "configured" in result ? null : result;
+}
+
+export async function fetchSubstrateCapacity(signal?: AbortSignal): Promise<SubstrateCapacity | null> {
+  const response = await fetch(capacityUrl, { credentials: "same-origin", signal });
+  if (!response.ok) throw new ApiError(response.status, "无法读取单 Actor 资源配额");
+  const result = await response.json() as ({ configured: true } & SubstrateCapacity) | { configured: false };
+  return result.configured ? { defaults: result.defaults, override: result.override, effective: result.effective } : null;
+}
+
+export async function saveSubstrateCapacity(
+  payload: { reset: true } | Partial<WorkerResourceRequest>,
+): Promise<SubstrateCapacity> {
+  const response = await fetch(capacityUrl, {
+    method: "PUT",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) throw new ApiError(response.status, "保存单 Actor 资源配额失败");
+  const result = await response.json() as { configured: true } & SubstrateCapacity;
+  return { defaults: result.defaults, override: result.override, effective: result.effective };
 }
 
 export async function stopWorkerAssignment(stopKey: string): Promise<void> {

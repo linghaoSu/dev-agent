@@ -3,6 +3,7 @@ import type { Task } from "@ci-agent/shared";
 import { hoverPreparedCacheKey, type SubstrateHoverPreparedCache } from "./hover-prepared-cache.ts";
 import { reviewStoreWaitMs } from "./review-store-budget.ts";
 import type { ReviewStoreRecipe } from "./review-store-runtime.ts";
+import type { SubstrateActorResources } from "./review-template.ts";
 import type { SubstrateViewPrewarmReceipts } from "./view-prewarm-receipt.ts";
 
 export interface ReviewStoreClaim {
@@ -18,7 +19,7 @@ export interface ReviewStoreConsumer {
   receipts: Pick<SubstrateViewPrewarmReceipts, "reviewStoreDigest" | "reviewStorePending">
     & Partial<Pick<SubstrateViewPrewarmReceipts, "reviewStoreRetryAfter">>;
   cache: Pick<SubstrateHoverPreparedCache, "get">;
-  recipe(task: Task, testOrigins?: string[]): ReviewStoreRecipe | undefined;
+  recipe(task: Task, testOrigins?: string[], resources?: SubstrateActorResources): ReviewStoreRecipe | undefined;
 }
 
 export async function waitForReviewStore({ receipts, cache, retry }: ReviewStoreConsumer, recipe: ReviewStoreRecipe,

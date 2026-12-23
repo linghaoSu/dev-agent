@@ -1,12 +1,13 @@
 import { createHash } from "node:crypto";
 import type { SubstrateActorTemplateSpec, SubstrateEgressRule } from "@ci-agent/runner/src/substrate/control.ts";
 import { VIEW_HOVER_AUDIENCE } from "../../ports/review-view-hover.ts";
+import { buildActorResourceRequirements, type SubstrateActorResources } from "./review-template.ts";
 import { VIEW_DIFF_AUDIENCE } from "./view-diff-contract.ts";
 
 export interface ViewDiffTemplateOptions {
   atespace: string;
   workerSelector: Record<string, string>;
-  resources: { cpuMillicores: number; memoryBytes: number };
+  resources: SubstrateActorResources;
   image: string;
   viewDiffOrigin: string;
   repositoryOrigin: string;
@@ -110,18 +111,18 @@ function buildViewToolTemplate(options: ViewDiffTemplateOptions, tool: {
   capabilities?: string[];
   cacheMount?: { name: string; mountPath: string };
 }) {
-  const { atespace, workerSelector, resources: { cpuMillicores, memoryBytes }, image, gitlabReadCredentialUri } = options;
+  const { atespace, workerSelector, resources, image, gitlabReadCredentialUri } = options;
   const viewDiff = origin(options.viewDiffOrigin);
   const repository = origin(options.repositoryOrigin);
   if (viewDiff.hostname === repository.hostname || !/^ate-secret:\/\/[a-z0-9.-]+(?:\/[A-Za-z0-9_.-]+){2,}$/.test(gitlabReadCredentialUri)
-    || !/^[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}$/.test(image) || Object.keys(workerSelector).length === 0
-    || [cpuMillicores, memoryBytes].some(value => !Number.isSafeInteger(value) || value <= 0)) {
+    || !/^[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}$/.test(image) || Object.keys(workerSelector).length === 0) {
     throw new Error("View diff requires a pinned image, worker bounds and distinct HTTPS credentials");
   }
+  const resourceRequirements = buildActorResourceRequirements(resources);
   const template: SubstrateActorTemplateSpec = {
     metadata: { atespace, name: "" },
     workerSelector: { matchLabels: Object.fromEntries(Object.entries(workerSelector).sort()) },
-    resources: { limits: { cpuMillicores: String(cpuMillicores), memoryBytes: String(memoryBytes) } },
+    ...(resourceRequirements ? { resources: resourceRequirements } : {}),
     snapshotConfig: { preferredFidelity: 1, goldenSnapshotConfig: { mode: 2 } },
     volumes: [{ name: "trust", systemInfo: { dataSources: [{
       trustBundle: { names: ["egress-mitm.ate.dev", "system-roots.ate.dev"], path: "roots.pem" },

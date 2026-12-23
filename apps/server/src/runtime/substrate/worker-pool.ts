@@ -51,7 +51,7 @@ type Run = { state: string; runId: string; actorName: string; actorUid: string |
   templateName: string; templateSpace: string; revision: number; createdAt: Date };
 
 interface TemplateRequest {
-  resources: { cpuMillicores: number; memoryBytes: number };
+  resources: { cpuMillicores?: number | null; memoryBytes?: number | null };
   workerSelector: Record<string, string>;
 }
 type Templates = Record<string, TemplateRequest | undefined>;
@@ -60,10 +60,13 @@ function templateEstimates(templates: Templates, labels: Record<string, string> 
   available: z.infer<typeof resources> | null) {
   return Object.entries(templates).flatMap(([name, template]) => {
     if (!template) return [];
-    const { cpuMillicores, memoryBytes } = template.resources;
+    const cpuMillicores = template.resources.cpuMillicores ?? null;
+    const memoryBytes = template.resources.memoryBytes ?? null;
     const matches = labels && Object.entries(template.workerSelector).every(([key, value]) => labels[key] === value);
+    const cpuSlots = cpuMillicores && cpuMillicores > 0 && available ? Math.floor(available.cpuMillicores / cpuMillicores) : Infinity;
+    const memSlots = memoryBytes && memoryBytes > 0 && available ? Math.floor(available.memoryBytes / memoryBytes) : Infinity;
     const slots = !available || matches === undefined ? null : !matches ? 0 :
-      Math.min(available.actors, Math.floor(available.cpuMillicores / cpuMillicores), Math.floor(available.memoryBytes / memoryBytes));
+      Math.min(available.actors, cpuSlots, memSlots);
     return [{ name, request: { cpuMillicores, memoryBytes }, slots }];
   });
 }
@@ -176,7 +179,10 @@ export async function workerPoolView(source: Inputs, canRead: (projectId: number
     if (stopKey) observe?.(stopKey, action);
     return { stopKey, workerUid: worker.uid, actorUid: actor.metadata.uid, runId: run.runId, revision: run.revision,
       generation: actor.status.lastAssignedGeneration, state: actor.status.state, sessionId: run.sessionId,
-      request: limits ? { cpuMillicores: count.parse(Number(limits.cpuMillicores)), memoryBytes: count.parse(Number(limits.memoryBytes)) } : null,
+      request: limits ? {
+        cpuMillicores: limits.cpuMillicores && limits.cpuMillicores !== "0" ? count.parse(Number(limits.cpuMillicores)) : null,
+        memoryBytes: limits.memoryBytes && limits.memoryBytes !== "0" ? count.parse(Number(limits.memoryBytes)) : null,
+      } : null,
       createdAt: run.createdAt.toISOString(), task: { id: task.id, trigger: task.trigger, status: task.status,
         projectId: task.project.id, projectPath: task.project.pathWithNamespace, mergeRequestIid: task.mergeRequest?.iid,
         owner: session ? session.gitlabUsername : task.triggerActor?.username } };
