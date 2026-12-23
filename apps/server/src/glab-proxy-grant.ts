@@ -256,7 +256,7 @@ export function sessionGlabProxyEnv(
   key: Buffer,
   task: Pick<Task, "id" | "project" | "mergeRequest">,
   sessionId: string,
-  gitlabUserId: number,
+  gitlabUserId?: number,
   proxyOrigin?: string,
 ): Record<string, string> {
   const sourceProject = task.mergeRequest?.sourceProject;
@@ -267,7 +267,7 @@ export function sessionGlabProxyEnv(
     projectPath: task.project.pathWithNamespace,
     ...(sourceProject ? { sourceProjectId: sourceProject.id, sourceProjectPath: sourceProject.pathWithNamespace } : {}),
     allowCurrentProjectWrite: true,
-    gitlabUserId,
+    ...(gitlabUserId !== undefined ? { gitlabUserId } : {}),
     sessionId,
   }, key);
   const client = glabClientConfigForOrigin(

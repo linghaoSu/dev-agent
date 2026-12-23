@@ -460,6 +460,13 @@ const app = await createServerApp({
   codexGatewayHistory,
   projectEnvironment,
   projectTestEgressDb: prisma,
+  isGlabActorLive: async (taskId: string, actorUid: string) => {
+    const active = await prisma.substrateActorRun.findFirst({
+      where: { taskId, actorUid, state: { in: ["starting", "running"] } },
+      select: { runId: true },
+    });
+    return Boolean(active);
+  },
   testEgressReservedHosts: substrateRuntime?.testEgressReservedHosts,
   testEgressCidrs: substrateRuntime?.testEgressCidrs,
   testEgressProjectId: reviewIntake?.frames ? substrateRuntime?.testEgressProject?.id : undefined,

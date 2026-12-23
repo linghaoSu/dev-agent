@@ -216,6 +216,7 @@ export interface ServerAppDependencies {
   substrateCodexModel?: ProviderAssemblyDeps["substrateCodexModel"];
   nativeSymbolProjects?: ReadonlySet<number> | undefined;
   nativeReviewScope?(task: SubstrateReviewScope): boolean;
+  isGlabActorLive?(taskId: string, actorUid: string): Promise<boolean>;
   substrateSessionIssuer?: string;
   /** Explicit controlled-runtime assembly. Omitted by ordinary Compose and
    * legacy executions (the control routes are then not registered); watching
@@ -286,6 +287,7 @@ export async function createServerApp({
   substrateCodexModel,
   nativeSymbolProjects,
   nativeReviewScope,
+  isGlabActorLive,
   substrateSessionIssuer,
   actorTokenFeed,
   cliControl,
@@ -417,15 +419,7 @@ export async function createServerApp({
       const current = await store.getSession(taskId);
       return current?.id === sessionId && current.status === "OPEN";
     },
-    ...(projectTestEgressDb ? {
-      isActorLive: async (taskId: string, actorUid: string) => {
-        const active = await projectTestEgressDb.substrateActorRun.findFirst({
-          where: { taskId, actorUid, state: { in: ["starting", "running"] } },
-          select: { runId: true },
-        });
-        return Boolean(active);
-      },
-    } : {}),
+    ...(isGlabActorLive ? { isActorLive: isGlabActorLive } : {}),
   });
 
   registerGitLabLoginRoutes(fastify, { config, userAuth, sessions, skillRegistry });

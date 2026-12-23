@@ -1078,8 +1078,12 @@ export class SessionManager {
       if (credential.injection) {
         await this.assertInjectionBeforeLaunch(task, credential.injection, providerLaunch.resolved.provider);
       }
+      const glabProxyKey = deriveGlabProxyKey(this.config, parseEncryptionKey(this.config.gitlabUserTokenEncryptionKey));
+      const sessionGlabEnv = sessionGlabProxyEnv(this.config, glabProxyKey, task, openedSession.id, user?.id);
+      const { [GLAB_TOKEN_ENV]: glabToken, ...publicGlabEnv } = sessionGlabEnv;
       const launchEnv: Record<string, string> = {
         ...runnerEnvForMergeRequest(this.config, credential.injection),
+        ...publicGlabEnv,
         ...providerInjection.env,
         ...gatewayHistory?.env,
       };
@@ -1100,6 +1104,7 @@ export class SessionManager {
           workspaceHostPath: task.workspacePath,
           workspaceContainerPath: workspaceContainerPathForTask(task),
           env: launchEnv,
+          ...(glabToken ? { secretEnv: { [GLAB_TOKEN_ENV]: glabToken } } : {}),
           executables: runnerExecutables(this.config),
           // Retained containers ignore new mounts (docker exec); ephemeral
           // sessions still need the task capabilities parent when a pin exists.
@@ -1126,7 +1131,13 @@ export class SessionManager {
       if (releaseMergeRequest) this.mergeRequestLeaseReleases.set(task.id, releaseMergeRequest);
       if (releaseWorkspace) this.workspaceReleases.set(task.id, releaseWorkspace);
       if (gatewayHistory) process.once("close", () => void gatewayHistory.release().catch(() => undefined));
-      this.registerProcess(task.id, process, this.sessionRedactor(proxyToken, providerLaunch.redactSecrets), false, openedSession);
+      this.registerProcess(
+        task.id,
+        process,
+        this.sessionRedactor(proxyToken, [...providerLaunch.redactSecrets, ...(glabToken ? [glabToken] : [])]),
+        false,
+        openedSession,
+      );
       // The process close handler now owns the leases, even if its executable is missing.
       releaseMergeRequest = undefined;
       releaseWorkspace = undefined;
@@ -1970,7 +1981,13 @@ export class SessionManager {
       if (fenceDockerWorkspace && proxyToken.token) {
         this.dockerQuestionGateway.set(process, { token: proxyToken.token, model: providerLaunch.model });
       }
-      this.registerProcess(task.id, process, this.sessionRedactor(proxyToken, providerLaunch.redactSecrets), false, session);
+      this.registerProcess(
+        task.id,
+        process,
+        this.sessionRedactor(proxyToken, [...providerLaunch.redactSecrets, ...(glabToken ? [glabToken] : [])]),
+        false,
+        session,
+      );
       await this.confirmDockerExecutable(task.id, session, process, signal);
       const details = this.attachDetails.get(task.id);
       if (details?.waitingForAttach && this.processes.get(task.id) === process) delete details.waitingForAttach;
