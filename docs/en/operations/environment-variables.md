@@ -179,6 +179,7 @@ Docker is the default backend. Configure the project scope, images and authentic
 | `STORE_RETENTION_WORKSPACE_DELETE_PAUSE_MS` | kernel.workspace |
 | `SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE` | kernel.runner |
 | `SUBSTRATE_ACTOR_JWT_ISSUER` | kernel.runner |
+| `SUBSTRATE_EGRESS_ALLOWED_HOSTS` | kernel.runner |
 | `TASK_QUEUE_CONCURRENCY` | kernel.task |
 | `TASK_STORE` | kernel.storage |
 | `WEBHOOK_INBOX_MAX_ATTEMPTS` | kernel.gitlab |
