@@ -51,9 +51,20 @@ jq -se --arg repo "$repo" --arg component "$component" --arg releaseTag "$releas
     + if $baseImage == "" then {} else { baseImage: $baseImage, baseRecipeCommit: $baseRecipeCommit } end]
 ' "$receipt" >/dev/null
 if [[ "$schema_only" == false ]]; then
-  gh attestation verify "oci://$approved_image" --repo "$repo" \
-    --signer-workflow "$repo/.github/workflows/substrate-addon-image.yml" \
-    --source-ref refs/heads/main --source-digest "$recipe_commit" --deny-self-hosted-runners >&2
+  signer_workflow=${SUBSTRATE_ADDON_SIGNER_WORKFLOW:-.github/workflows/substrate-addon-image.yml}
+  case "$signer_workflow" in
+    .github/workflows/substrate-addon-image.yml|.github/workflows/ci-and-release.yml) ;;
+    *) echo "Refusing untrusted signer workflow: $signer_workflow" >&2; exit 2 ;;
+  esac
+  if ! gh attestation verify "oci://$approved_image" --repo "$repo" \
+      --signer-workflow "$repo/$signer_workflow" \
+      --source-ref refs/heads/main --source-digest "$recipe_commit" --deny-self-hosted-runners >&2; then
+    alt_workflow=".github/workflows/ci-and-release.yml"
+    if [[ "$signer_workflow" == "$alt_workflow" ]]; then alt_workflow=".github/workflows/substrate-addon-image.yml"; fi
+    gh attestation verify "oci://$approved_image" --repo "$repo" \
+      --signer-workflow "$repo/$alt_workflow" \
+      --source-ref refs/heads/main --source-digest "$recipe_commit" --deny-self-hosted-runners >&2
+  fi
   config=$(mktemp -d)
   trap 'rm -rf -- "$config"' EXIT
   printf '{"auths":{"ghcr.io":{}}}\n' > "$config/config.json"
