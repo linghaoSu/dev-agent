@@ -31,6 +31,7 @@ type RefreshOutcome = NativeAuth | OAuthDenial | undefined;
 export interface NativeCodexModelAuthorization {
   bearer: string;
   accountId?: string;
+  refreshAfterUnauthorized?: (denied?: (reason: OAuthDenial) => void) => Promise<NativeCodexModelAuthorization | undefined>;
 }
 
 function headerToken(value: unknown): value is string {
@@ -97,16 +98,19 @@ export function createNativeCodexModelAuthorization(deps: {
   db?: PrismaClient;
   fetcher: typeof fetch;
 }) {
-  const pending = new Map<string, Promise<RefreshOutcome>>();
+  const pending = new Map<string, { promise: Promise<RefreshOutcome>; rejectedBearer?: string }>();
 
-  async function renew(credential: AgentCredentialRecord, dir: string, original: NativeAuth): Promise<RefreshOutcome> {
+  async function renew(credential: AgentCredentialRecord, dir: string, original: NativeAuth, rejectedBearer?: string): Promise<RefreshOutcome> {
     if (!deps.db) return "oauth_refresh_unavailable";
     return withNativeRefresh<RefreshOutcome>(deps.db, nativeCredentialKey("codex", credential.id), async () => {
       const current = await deps.store.getCredential(credential.id);
       if (!current || current.disabledReason !== undefined || current.agent !== "codex" || current.method !== "oauth" ||
           current.storageDir !== credential.storageDir) return "oauth_credential_changed";
       const auth = await readAuth(dir);
-      if (!auth || auth.tokens.refresh_token !== original.tokens.refresh_token || expiresAt(auth) > Date.now() + MINUTE) return auth;
+      if (!auth || auth.tokens.refresh_token !== original.tokens.refresh_token) return auth;
+      if (rejectedBearer
+        ? (auth.tokens.access_token !== rejectedBearer && expiresAt(auth) > Date.now() + MINUTE)
+        : expiresAt(auth) > Date.now() + MINUTE) return auth;
 
       const provenance = auth.tokens.oauth_provenance as { issuer?: string; client_id?: string } | undefined;
       if (provenance?.issuer && provenance.issuer.replace(/\/$/, "") !== "https://auth.openai.com") return "oauth_issuer_mismatch";
@@ -141,6 +145,73 @@ export function createNativeCodexModelAuthorization(deps: {
     });
   }
 
+  async function runRefresh(credential: AgentCredentialRecord, dir: string, auth: NativeAuth, rejectedBearer?: string): Promise<RefreshOutcome> {
+    let entry = pending.get(credential.id);
+    if (entry && rejectedBearer && entry.rejectedBearer !== rejectedBearer) {
+      await entry.promise.catch(() => undefined);
+      const latest = await readAuth(dir);
+      if (latest && latest.tokens.access_token !== rejectedBearer && authorization(latest)) return latest;
+      entry = pending.get(credential.id);
+    }
+    if (!entry) {
+      const promise = (async (): Promise<RefreshOutcome> => {
+        for (let attempt = 0; ; attempt++) {
+          try {
+            // A native writer can release its reservation without rotating.
+            // Reacquire and recheck the stored generation before exchanging.
+            return await renew(credential, dir, auth, rejectedBearer);
+          } catch (error) {
+            if ((error as { code?: string } | null)?.code !== "credential_in_use") return "oauth_refresh_failed";
+            if (attempt >= 40) return "oauth_writer_busy";
+            await sleep(250);
+            const latest = await readAuth(dir);
+            if (latest?.tokens.access_token !== (rejectedBearer ?? auth.tokens.access_token) && authorization(latest)) return latest;
+          }
+        }
+      })().finally(() => {
+        if (pending.get(credential.id)?.promise === promise) pending.delete(credential.id);
+      });
+      entry = { promise, rejectedBearer };
+      pending.set(credential.id, entry);
+    }
+    return entry.promise;
+  }
+
+  const withUnauthorizedRefresh = (
+    credential: AgentCredentialRecord,
+    dir: string,
+    auth: NativeAuth | undefined,
+  ): NativeCodexModelAuthorization | undefined => {
+    const active = authorization(auth);
+    if (!active) return;
+    const rejectedBearer = active.bearer;
+    return {
+      ...active,
+      async refreshAfterUnauthorized(denied?: (reason: OAuthDenial) => void): Promise<NativeCodexModelAuthorization | undefined> {
+        const current = await readAuth(dir);
+        if (!current) {
+          denied?.("oauth_material_unavailable");
+          return;
+        }
+        if (current.tokens.access_token !== rejectedBearer) {
+          const rotated = authorization(current);
+          if (rotated) return rotated;
+        }
+        const result = await runRefresh(credential, dir, current, rejectedBearer);
+        if (typeof result === "string") {
+          denied?.(result);
+          return;
+        }
+        const refreshed = authorization(result);
+        if (!refreshed || refreshed.bearer === rejectedBearer) {
+          denied?.(result ? "oauth_no_valid_bearer" : "oauth_material_unavailable");
+          return;
+        }
+        return refreshed;
+      },
+    };
+  };
+
   const authorize = async (credential: AgentCredentialRecord, denied?: (reason: OAuthDenial) => void): Promise<NativeCodexModelAuthorization | undefined> => {
     const dir = credentialServerDir(deps.config, credential.storageDir ?? credential.id);
     const auth = await readAuth(dir);
@@ -148,27 +219,9 @@ export function createNativeCodexModelAuthorization(deps: {
       denied?.("oauth_material_unavailable");
       return;
     }
-    if (expiresAt(auth) > Date.now() + MINUTE) return authorization(auth);
-    let exchange = pending.get(credential.id);
-    if (!exchange) {
-      exchange = (async (): Promise<RefreshOutcome> => {
-        for (let attempt = 0; ; attempt++) {
-          try {
-            // A native writer can release its reservation without rotating.
-            // Reacquire and recheck the stored generation before exchanging.
-            return await renew(credential, dir, auth);
-          } catch (error) {
-            if ((error as { code?: string } | null)?.code !== "credential_in_use") return "oauth_refresh_failed";
-            if (attempt >= 40) return "oauth_writer_busy";
-            await sleep(250);
-            const latest = await readAuth(dir);
-            if (latest?.tokens.access_token !== auth.tokens.access_token && authorization(latest)) return latest;
-          }
-        }
-      })().finally(() => pending.delete(credential.id));
-      pending.set(credential.id, exchange);
-    }
-    const active = authorization(auth);
+    if (expiresAt(auth) > Date.now() + MINUTE) return withUnauthorizedRefresh(credential, dir, auth);
+    const exchange = runRefresh(credential, dir, auth);
+    const active = withUnauthorizedRefresh(credential, dir, auth);
     if (active) {
       // The HTTP request can use a still-valid bearer while renewal settles.
       void exchange.catch(() => undefined);
@@ -179,7 +232,7 @@ export function createNativeCodexModelAuthorization(deps: {
       denied?.(result);
       return;
     }
-    const refreshed = authorization(result);
+    const refreshed = withUnauthorizedRefresh(credential, dir, result);
     if (!refreshed) denied?.(result ? "oauth_no_valid_bearer" : "oauth_material_unavailable");
     return refreshed;
   };

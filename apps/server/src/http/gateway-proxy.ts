@@ -292,8 +292,8 @@ export async function registerGatewayProxy(
           return reply; // client is gone
         }
         // The error can quote a header value this route set (the real key, e.g. one stored with an inner newline).
-        const detail = upstreamErrorRedactor(provider.secret.apiKey, headerValue(request.headers["x-api-key"]))
-          .redact(error instanceof Error ? error.message : String(error));
+        const { detail, code } = describeUpstreamFetchError(error, upstreamErrorRedactor(provider.secret.apiKey, headerValue(request.headers["x-api-key"])));
+        request.log.warn({ ...(code ? { code } : {}) }, "Gateway upstream fetch failed");
         return reply.code(502).send({ error: `无法连接网关：${detail}` });
       }
       // Headers arrived: stop the deadline so a long stream is never cut off;
@@ -529,6 +529,7 @@ function forwardCodexResponses(request: FastifyRequest, reply: FastifyReply, fet
     }
   }
   const endpoint = entry.nativeOAuth ? nativeCodexResponses : "https://api.openai.com/v1/responses";
+  let redactor = upstreamErrorRedactor(entry.bearer, entry.presented);
   // A Responses POST may already have run after any other transport error.
   // Only retry an undici connection timeout, under the original deadline.
   const connect: GatewayFetcher = async (url, init) => {
@@ -543,7 +544,37 @@ function forwardCodexResponses(request: FastifyRequest, reply: FastifyReply, fet
       }
     }
   };
-  return forwardPassthrough(reply, connect, endpoint, headers, body, upstreamErrorRedactor(entry.bearer, entry.presented), "openai", lease);
+  const send: GatewayFetcher = async (url, init) => {
+    const response = await connect(url, init);
+    if (response.status !== 401 || init.signal?.aborted || !entry.nativeOAuth?.refreshAfterUnauthorized) {
+      return response;
+    }
+    let refusal: OAuthDenial | undefined;
+    const refreshed = await entry.nativeOAuth.refreshAfterUnauthorized(reason => { refusal = reason; });
+    if (init.signal?.aborted) {
+      await response.body?.cancel().catch(() => undefined);
+      throw init.signal.reason ?? new Error("Aborted");
+    }
+    if (!refreshed || refreshed.bearer === entry.bearer) {
+      request.log.warn({ reason: refusal ?? "oauth_no_valid_bearer" }, "Native Codex OAuth refresh after upstream 401 failed");
+      return response;
+    }
+    await response.body?.cancel().catch(() => undefined);
+    redactor = composeRedactors(redactor, upstreamErrorRedactor(refreshed.bearer, entry.presented));
+    const retryHeaders: Record<string, string> = {
+      ...(init.headers as Record<string, string>),
+      authorization: `Bearer ${refreshed.bearer}`,
+    };
+    if (refreshed.accountId) retryHeaders["chatgpt-account-id"] = refreshed.accountId;
+    return connect(url, { ...init, headers: retryHeaders });
+  };
+  const dynamicRedactor: SecretRedactor = {
+    get active() { return redactor.active; },
+    get rewrites() { return redactor.rewrites; },
+    redact: (text) => redactor.redact(text),
+    redactUnknown: (value) => redactor.redactUnknown(value),
+  };
+  return forwardPassthrough(reply, send, endpoint, headers, body, dynamicRedactor, "openai", lease);
 }
 
 interface SubstrateCodexLease {
@@ -738,7 +769,9 @@ async function forwardPassthrough(reply: FastifyReply, fetcher: GatewayFetcher, 
       return reply; // client is gone
     }
     if (lease?.aborted) return reply.code(403).send({ error: "Review model lease ended" });
-    return reply.code(502).send({ error: `无法连接网关：${redactor.redact(error instanceof Error ? error.message : String(error))}` });
+    const { detail, code } = describeUpstreamFetchError(error, redactor);
+    reply.request.log.warn({ ...(code ? { code } : {}) }, "Gateway upstream fetch failed");
+    return reply.code(502).send({ error: `无法连接网关：${detail}` });
   }
   clearTimeout(headersTimer);
   if (!upstream.ok) {
@@ -754,6 +787,55 @@ async function forwardPassthrough(reply: FastifyReply, fetcher: GatewayFetcher, 
     if (value) reply.header(name, value);
   }
   return reply.send(upstream.body ? Readable.fromWeb(upstream.body as unknown as NodeReadableStream, lease ? { signal } : undefined) : undefined);
+}
+
+const SAFE_ERROR_CODE = /^[A-Z][A-Z0-9_]{1,63}$/;
+
+function extractSafeErrorCode(error: unknown): string | undefined {
+  let current: unknown = error;
+  for (let depth = 0; depth < 3 && current && typeof current === "object"; depth++) {
+    const code = (current as { code?: unknown }).code;
+    if (typeof code === "string" && SAFE_ERROR_CODE.test(code)) return code;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return undefined;
+}
+
+/**
+ * Classifies an upstream fetch transport failure by its safe error code only.
+ * Never relays `error.cause.message`, which can expose private proxy addresses or ports.
+ */
+function describeUpstreamFetchError(error: unknown, redactor: SecretRedactor): { detail: string; code?: string } {
+  const code = extractSafeErrorCode(error);
+  const rawMessage = error instanceof Error ? error.message : String(error);
+  if (rawMessage !== "fetch failed") {
+    return { detail: redactor.redact(rawMessage), ...(code ? { code } : {}) };
+  }
+  if (!code) return { detail: "模型上游或出口代理连接失败 (fetch failed)" };
+  if (code === "UND_ERR_CONNECT_TIMEOUT" || code === "ETIMEDOUT") {
+    return { detail: `模型上游或出口代理连接超时 (${code})`, code };
+  }
+  if (code === "UND_ERR_HEADERS_TIMEOUT") {
+    return { detail: `模型上游响应头超时 (${code})`, code };
+  }
+  if (code === "UND_ERR_SOCKET" || code === "ECONNRESET" || code === "EPIPE") {
+    return { detail: `模型上游或出口代理连接中断 (${code})`, code };
+  }
+  if (code === "ECONNREFUSED") {
+    return { detail: `模型上游或出口代理拒绝连接 (${code})`, code };
+  }
+  if (code === "ENOTFOUND" || code === "EAI_AGAIN") {
+    return { detail: `模型上游或出口代理域名解析失败 (${code})`, code };
+  }
+  if (code === "EHOSTUNREACH" || code === "ENETUNREACH") {
+    return { detail: `模型上游或出口代理网络不可达 (${code})`, code };
+  }
+  if (code.startsWith("CERT_") || code.startsWith("ERR_TLS_") ||
+      code === "DEPTH_ZERO_SELF_SIGNED_CERT" || code === "UNABLE_TO_VERIFY_LEAF_SIGNATURE" ||
+      code === "SELF_SIGNED_CERT_IN_CHAIN") {
+    return { detail: `模型上游 TLS 握手失败 (${code})`, code };
+  }
+  return { detail: `模型上游或出口代理传输失败 (${code})`, code };
 }
 
 /** Which wire format's error envelope a pass-through endpoint answers with. */

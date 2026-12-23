@@ -112,8 +112,13 @@ describe("native Codex API-key gateway draft (N9a)", () => {
     expect(fetcher.mock.calls[1]?.[1]?.body).toBe(fetcher.mock.calls[0]?.[1]?.body);
   });
 
-  it.each([["UND_ERR_CONNECT_TIMEOUT", 2], ["UND_ERR_SOCKET", 1], ["UND_ERR_HEADERS_TIMEOUT", 1]] as const)(
-    "bounds retries for %s without exposing transport details", async (code, attempts) => {
+  it.each([
+    ["UND_ERR_CONNECT_TIMEOUT", 2, "连接超时"],
+    ["UND_ERR_SOCKET", 1, "UND_ERR_SOCKET"],
+    ["UND_ERR_HEADERS_TIMEOUT", 1, "UND_ERR_HEADERS_TIMEOUT"],
+    ["ECONNREFUSED", 1, "ECONNREFUSED"],
+  ] as const)(
+    "bounds retries for %s without exposing transport details", async (code, attempts, expectedDetail) => {
       const { post, token, fetcher } = await fixture();
       const cause = Object.assign(new Error("private address"), { code });
       fetcher.mockRejectedValue(new TypeError("fetch failed", { cause }));
@@ -121,8 +126,106 @@ describe("native Codex API-key gateway draft (N9a)", () => {
       expect(response.statusCode).toBe(502);
       expect(fetcher).toHaveBeenCalledTimes(attempts);
       expect(response.payload).not.toContain("private address");
-      if (attempts === 2) expect(response.payload).toContain("连接超时");
+      expect(response.payload).toContain(expectedDetail);
     });
+
+  it("forces one OAuth token refresh and retries when upstream returns 401 before local JWT expiry", async () => {
+    root = await mkdtemp(path.join(tmpdir(), "native-codex-oauth-401-refresh-"));
+    const config = { credentialsRoot: root };
+    const store = new InMemoryStore();
+    const credential = await store.createCredential({ method: "oauth", agent: "codex", label: "refresh fixture",
+      ownerGitlabUserId: 1, ownerUsername: "alice" });
+    const tokens = createProxyTaskTokenService(store);
+    const { token } = await tokens.issue({ taskId: "synthetic-401-task", credentialId: credential.id });
+    const futureExp = Math.floor(Date.now() / 1000) + 3600;
+    const staleBearer = `stale.${Buffer.from(JSON.stringify({ exp: futureExp })).toString("base64url")}.sig`;
+    const freshBearer = `fresh.${Buffer.from(JSON.stringify({ exp: futureExp + 3600 })).toString("base64url")}.sig`;
+    await writeCredentialMaterial(path.join(root, credential.id), "codex", "json", JSON.stringify({ auth_mode: "chatgpt",
+      tokens: { access_token: staleBearer, refresh_token: "synthetic-refresh-1", account_id: "fixture-workspace" } }));
+
+    const reservations = new Set<string>();
+    const fakeDb = {
+      $transaction: async <T>(fn: (tx: { axCredentialReservation: {
+        findUnique(args: { where: { key: string } }): Promise<{ key: string } | null>;
+        create(args: { data: { key: string } }): Promise<void>;
+        delete(args: { where: { key: string } }): Promise<void>;
+      } }) => Promise<T>) => fn({
+        axCredentialReservation: {
+          findUnique: async ({ where }) => reservations.has(where.key) ? { key: where.key } : null,
+          create: async ({ data }) => { reservations.add(data.key); },
+          delete: async ({ where }) => { reservations.delete(where.key); },
+        },
+      }),
+    };
+
+    const fetcher = vi.fn<typeof fetch>(async (url, init) => {
+      if (url === "https://auth.openai.com/oauth/token") {
+        return Response.json({ access_token: freshBearer, refresh_token: "synthetic-refresh-2" });
+      }
+      const authHeader = new Headers(init?.headers).get("authorization");
+      if (authHeader === `Bearer ${staleBearer}`) {
+        return Response.json({ error: { message: "Your authentication token has expired. Please try refreshing it." } }, { status: 401 });
+      }
+      expect(authHeader).toBe(`Bearer ${freshBearer}`);
+      return new Response("data: refreshed-ok\n\n", { headers: { "content-type": "text/event-stream" } });
+    });
+
+    const app = Fastify();
+    close = () => app.close();
+    await registerCodexApiKeyGateway(app, {
+      store, config, taskTokens: tokens, modelUpstream: { fetch: fetcher },
+      getNativeCodexOAuth: createNativeCodexModelAuthorization({
+        store, config, db: fakeDb as unknown as Parameters<typeof createNativeCodexModelAuthorization>[0]["db"], fetcher,
+      }),
+    });
+
+    const response = await app.inject({
+      method: "POST", url: `/proxy/openai/${credential.id}/v1/responses`,
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      payload: { model: "fixture-model", stream: true, input: [] },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.payload).toBe("data: refreshed-ok\n\n");
+    expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
+      "https://chatgpt.com/backend-api/codex/responses",
+      "https://auth.openai.com/oauth/token",
+      "https://chatgpt.com/backend-api/codex/responses",
+    ]);
+  });
+
+  it("relays the original upstream 401 when forced OAuth refresh is rejected", async () => {
+    const store = new InMemoryStore();
+    const credential = await store.createCredential({ method: "oauth", agent: "codex", label: "rejected refresh",
+      ownerGitlabUserId: 1, ownerUsername: "alice" });
+    const tokens = createProxyTaskTokenService(store);
+    const { token } = await tokens.issue({ taskId: "synthetic-401-reject", credentialId: credential.id });
+    const refreshAfterUnauthorized = vi.fn(async (denied?: (reason: "oauth_refresh_rejected") => void) => {
+      denied?.("oauth_refresh_rejected");
+      return undefined;
+    });
+    const upstream = vi.fn<typeof fetch>(async () => Response.json(
+      { error: { message: "Your authentication token has expired. Please try refreshing it." } },
+      { status: 401 },
+    ));
+    const app = Fastify();
+    close = () => app.close();
+    await registerCodexApiKeyGateway(app, {
+      store, config: { credentialsRoot: "/unused" }, taskTokens: tokens, modelUpstream: { fetch: upstream },
+      getNativeCodexOAuth: async () => ({ bearer: "stale-token", refreshAfterUnauthorized }),
+    });
+
+    const response = await app.inject({
+      method: "POST", url: `/proxy/openai/${credential.id}/v1/responses`,
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      payload: { model: "fixture-model", input: [] },
+    });
+
+    expect(response.statusCode).toBe(401);
+    expect(response.json().error.message).toContain("Your authentication token has expired");
+    expect(refreshAfterUnauthorized).toHaveBeenCalledTimes(1);
+    expect(upstream).toHaveBeenCalledTimes(1);
+  });
 
   it("uses the fixed OpenAI Responses destination and server-side key behind a matching task token", async () => {
     const { post, token, fetcher, payload, delivery } = await fixture();
