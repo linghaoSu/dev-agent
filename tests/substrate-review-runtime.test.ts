@@ -557,7 +557,7 @@ describe("Substrate review runtime composition", () => {
     const task = { payload: { providerResolved: { actual: "custom", gateway: "codex-native-oauth",
       credentialId: "synthetic-server-credential-id", model: "fixture-model", modelEffort: "medium" } } } as Task;
     const plan = await runtime.plan(task, undefined, signal);
-    expect(plan.rules.map(rule => rule.https?.hostnames)).toEqual([["review.example.invalid"], ["gitlab.example.invalid"]]);
+    expect(plan.rules.filter(rule => rule.https).map(rule => rule.https?.hostnames)).toEqual([["review.example.invalid"], ["gitlab.example.invalid"]]);
     const [template] = createActorTemplate.mock.calls[0]!;
     expect(template.containers.find(container => container.name === "coding-agent")?.env).toEqual(expect.arrayContaining([
       { name: "CODEX_CA_CERTIFICATE", value: "/run/ci-agent-trust/roots.pem" },

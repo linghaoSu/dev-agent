@@ -95,7 +95,7 @@ it("launches the restored template with only the ordinary loopback review policy
   const result = await runtime.plan(task, undefined, signal, claim);
   expect(result.sourceCache).toEqual(source);
   expect(result.actorTemplate).toEqual(build(task)!.template.metadata);
-  expect(result.rules.map(rule => rule.https?.hostnames)).toEqual([["reviews.example.invalid"], ["git.example.test"]]);
+  expect(result.rules.filter(rule => rule.https).map(rule => rule.https?.hostnames)).toEqual([["reviews.example.invalid"], ["git.example.test"]]);
   expect(consumer.cache.get).toHaveBeenCalledWith(expect.stringMatching(/^[0-9a-f]{64}$/), uid);
   expect(consumer.receipts.reviewStoreDigest).toHaveBeenCalledWith({ taskId: task.id, runOwner: claim.runOwner },
     { headSha: task.headSha, baseSha: claim.baseSha, startSha: claim.startSha }, uid);
@@ -193,7 +193,7 @@ it("isolates explicit preview egress from producer, adjacent reviews and stale c
   expect(read).toHaveBeenCalledWith(project.id);
   expect(cached.actorTemplate).toEqual(withApi.template.metadata);
   expect(uncached.actorTemplate).not.toEqual(cached.actorTemplate);
-  expect(ordinary.rules).toHaveLength(2);
+  expect(ordinary.rules).toHaveLength(3);
   expect(cached.rules).toEqual([...ordinary.rules, { tlsPassthrough: { hostnames: ["api.example.test"], ports: { numbers: [8443] } } }]);
   expect(uncached.rules).toEqual(cached.rules);
   await cached.assertTestEgress!();
