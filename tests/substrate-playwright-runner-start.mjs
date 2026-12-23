@@ -46,13 +46,13 @@ const socket = dir + "/browser.sock";
 const capability = "/run/ci-agent-browser-command/ready.json";
 const taskId = "start-contract";
 // Match the native coding-agent capabilities after the synthetic setup.
-const drop = ["--bounding-set=-all,+chown,+fsetid,+kill,+setgid,+setuid"];
+const drop = ["--bounding-set=-all,+chown,+dac_override,+fowner,+fsetid,+kill,+setgid,+setuid"];
 if (restored) {
   execFileSync("setpriv", [...drop, "node", "-e", String.raw`
     const fs = require("node:fs"), assert = require("node:assert/strict");
     assert.equal(process.getuid(), 0);
-    assert.equal(parseInt(fs.readFileSync("/proc/self/status", "utf8").match(/CapEff:\s*([a-f0-9]+)/i)[1], 16), 0xf1);
-    assert.throws(() => fs.lstatSync("/run/ci-agent-vue-cache/store"), { code: "EACCES" });
+    assert.equal(parseInt(fs.readFileSync("/proc/self/status", "utf8").match(/CapEff:\s*([a-f0-9]+)/i)[1], 16), 0xfb);
+    assert.ok(fs.lstatSync("/run/ci-agent-vue-cache/store").isDirectory());
   `]);
 }
 const runner = spawn("setpriv", [...drop, "/usr/local/bin/ci-agent-runner"], {
@@ -137,8 +137,8 @@ try {
   if (issue) assert(!existsSync(statusFile));
   else {
     const status = readFileSync(statusFile, "utf8");
-    if (mode === "failed") assert.match(status, /^exit:[1-9][0-9]{0,2}\n$/);
-    else if (mode === "symlink" || mode === "inaccessible") assert.equal(status, "unavailable\n");
+    if (mode === "failed" || mode === "inaccessible") assert.match(status, /^exit:[1-9][0-9]{0,2}\n$/);
+    else if (mode === "symlink") assert.equal(status, "unavailable\n");
     else assert.equal(status, (restored ? "exit:0" : mode ?? "unmounted") + "\n");
     console.log("Bounded system preparation", status.trim());
   }
