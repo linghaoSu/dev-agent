@@ -120,7 +120,7 @@ describe("runner commands", () => {
     it("keeps model and effort flags in both Claude launch modes", () => {
       const options = { agent: "claude" as const, workspace: "/work", extraArgs: ["--model", "X", "--effort", "Y"] };
       expect(buildRunnerCommand({ ...options, mode: "interactive" })).toEqual([
-        "claude", "--permission-mode", "default", "--model", "X", "--effort", "Y",
+        "claude", "--permission-mode", "bypassPermissions", "--dangerously-skip-permissions", "--model", "X", "--effort", "Y",
       ]);
       expect(buildRunnerCommand({ ...options, mode: "nonInteractive" })).toEqual([
         "claude", "--permission-mode", "bypassPermissions", "--dangerously-skip-permissions",
@@ -347,7 +347,7 @@ describe("runner commands", () => {
     const interactive = buildRunnerCommand({
       agent: "claude", mode: "interactive", workspace: "/work-123-mr-45", extraArgs: ["--model", "mai-code-2"],
     });
-    expect(interactive).toEqual(["claude", "--permission-mode", "default", "--model", "mai-code-2"]);
+    expect(interactive).toEqual(["claude", "--permission-mode", "bypassPermissions", "--dangerously-skip-permissions", "--model", "mai-code-2"]);
     expect(interactive).not.toContain("--worktree");
     expect(buildRunnerCommand({ agent: "claude", mode: "nonInteractive", workspace: "/work-123-mr-45" })).not.toContain("--worktree");
   });
