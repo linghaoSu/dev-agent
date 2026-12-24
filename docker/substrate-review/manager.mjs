@@ -307,7 +307,12 @@ async function runReview(input, token, browserHandoff, execution = signal, resol
     }
   }
   stage = "runner-receipt";
-  if (startActivity) activityReader = await startActivity(taskEnvironment).catch(() => undefined);
+  if (startActivity) {
+    activityReader = await startActivity(taskEnvironment).catch(() => {
+      console.error("Optional live review activity failed to start");
+      return undefined;
+    });
+  }
   const terminal = await poll(async () => {
     const status = await request(runUrl, { signal: execution, token });
     if (!status) return undefined;
@@ -515,15 +520,41 @@ try {
       testApis = await startTestApis(JSON.parse(process.argv[marker + 1]), runPath, input, key, execution);
       input.prompt += testApis.prompt;
     }
+    const createActivityStarter = (browser) =>
+      input.supportsLiveReviewActivity === true && input.supportsReviewActivity === true
+        ? async environment => {
+          const { liveReviewActivity, readReviewStore } = await import("./review-activity.mjs");
+          const post = async (data, stopped) => {
+            const body = JSON.stringify({ targetSha: input.targetSha, ...data });
+            return await request(runPath + "/activity", {
+              method: "POST", body, signature: signManagerBody(key, input, "activity", body),
+              signal: AbortSignal.any([execution, stopped]), codeOnly: true, timeoutMs: 1500,
+            }) === 204;
+          };
+          const reader = liveReviewActivity(output, (activity, stopped) =>
+            !echoesEnvironment(activity, environment) && post({ activity }, stopped),
+          [token, ...(input.glab?.token ? [input.glab.token] : []), ...Object.values(environment?.values ?? {})]);
+          if (browser && input.supportsReviewPreparation === true) {
+            let attempts = 0;
+            reader.prepare = async () => {
+              if (attempts >= 2) return;
+              const reviewStore = await readReviewStore(output);
+              if (!reviewStore) return;
+              attempts++;
+              if (await post({ reviewStore }, execution)) attempts = 2;
+            };
+          }
+          return reader;
+        } : undefined;
     if (rebase) {
       const { buildCleanRebaseCandidate } = await import("./trusted-rebase.mjs");
       result = { status: "git-candidate", ...await buildCleanRebaseCandidate(input, keyDirectory, signal, async prompt => {
-        const answer = await runReview({ ...input, prompt }, token);
+        const answer = await runReview({ ...input, prompt }, token, undefined, execution, undefined, createActivityStarter(false));
         if (answer.status !== "resolved") throw new Error("No verified conflict proposal");
         return answer.proposal;
       }) };
     } else if (commits) {
-      result = await runReview(input, token, undefined, execution);
+      result = await runReview(input, token, undefined, execution, undefined, createActivityStarter(false));
     } else {
       const browser = input.browserArtifactsVersion === 1 && input.workspaceKind === undefined
         && (input.outputKind === undefined || issueRecording);
@@ -534,32 +565,7 @@ try {
             if (!issueRecording || execution.aborted) throw error;
             console.error("Issue browser artifacts could not be saved");
           }
-        } : undefined, execution, resolveEnvironment,
-        input.supportsLiveReviewActivity === true && input.supportsReviewActivity === true
-          ? async environment => {
-            const { liveReviewActivity, readReviewStore } = await import("./review-activity.mjs");
-            const post = async (data, stopped) => {
-              const body = JSON.stringify({ targetSha: input.targetSha, ...data });
-              return await request(runPath + "/activity", {
-                method: "POST", body, signature: signManagerBody(key, input, "activity", body),
-                signal: AbortSignal.any([execution, stopped]), codeOnly: true, timeoutMs: 1500,
-              }) === 204;
-            };
-            const reader = liveReviewActivity(output, (activity, stopped) =>
-              !echoesEnvironment(activity, environment) && post({ activity }, stopped),
-            [token, ...(input.glab?.token ? [input.glab.token] : []), ...Object.values(environment?.values ?? {})]);
-            if (browser && input.supportsReviewPreparation === true) {
-              let attempts = 0;
-              reader.prepare = async () => {
-                if (attempts >= 2) return;
-                const reviewStore = await readReviewStore(output);
-                if (!reviewStore) return;
-                attempts++;
-                if (await post({ reviewStore }, execution)) attempts = 2;
-              };
-            }
-            return reader;
-          } : undefined);
+        } : undefined, execution, resolveEnvironment, createActivityStarter(browser));
     }
   }
   catch (error) {
