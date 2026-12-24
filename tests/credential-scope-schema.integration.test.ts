@@ -55,13 +55,14 @@ describePrisma("credential scope schema on Postgres", () => {
     await prisma?.$disconnect();
   });
 
-  it("serializes additions to an empty project and swaps owners without losing a fallback", async () => {
+  it.each(["project", "group"] as const)("serializes additions to an empty %s and swaps owners without losing a fallback", async (targetKind) => {
     const store = new PrismaTaskStore(prisma as unknown as PrismaTaskStoreClient);
+    const targetRef = targetKind === "project" ? "99" : "fe/shared";
     const add = async (owner: number) => {
       const credential = await prisma.agentCredential.create({ data: {
-        agent: "codex", method: "apikey", label: "shared-" + owner, ownerGitlabUserId: owner, ownerUsername: "dev" + owner,
+        agent: "codex", method: "apikey", label: `${targetKind}-shared-${owner}`, ownerGitlabUserId: owner, ownerUsername: "dev" + owner,
       } });
-      return store.createCredentialBinding({ credentialId: credential.id, targetKind: "project", targetRef: "99",
+      return store.createCredentialBinding({ credentialId: credential.id, targetKind, targetRef,
         runnerAgent: "codex", boundByUserId: owner }, "append");
     };
     const rows = await Promise.all([add(41), add(42), add(43)]);

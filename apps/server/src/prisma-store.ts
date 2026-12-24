@@ -1,4 +1,5 @@
 import { exhausted } from "./credential-quota.ts";
+import { isSharedFallbackTarget } from "./credential-system-fallback.ts";
 import { visualRules } from "./review-visual-verification.ts";
 import { cancelledUpload, reserveBrowserSeal } from "./runtime/substrate/browser-seal.ts";
 import { CATALOG_INTERNAL_TRIGGERS, CONNECTED_RECEIPT_PATTERN, DISCONNECTED_RECEIPT_PATTERN, connectedProject } from "./project-catalog.ts";
@@ -2553,7 +2554,7 @@ export class PrismaTaskStore implements TaskStore {
       if (append) {
         const existing = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
           SELECT b.id FROM "CredentialBinding" b JOIN "AgentCredential" c ON c.id = b."credentialId"
-          WHERE b."targetKind" = 'project' AND b."targetRef" = ${target.targetRef}
+          WHERE b."targetKind" = ${target.targetKind} AND b."targetRef" IS NOT DISTINCT FROM ${target.targetRef ?? null}::text
             AND (b."runnerAgent" = ${runner} OR (b."runnerAgent" IS NULL AND
               (c.agent = ${runner} OR (c.method = 'copilot' AND ${runner}::text <> 'opencode'))))
             AND (b."projectFallback" OR NOT (${runner} = ANY(b."suspendedFor")))
@@ -2570,7 +2571,7 @@ export class PrismaTaskStore implements TaskStore {
       if (previous && previous.id !== selected.id && selected.runnerAgent === runner) {
         const [owner] = await tx.$queryRaw<Array<{ id: number }>>(Prisma.sql`
           SELECT "ownerGitlabUserId" AS id FROM "AgentCredential" WHERE id = ${selected.credentialId}`);
-        if (target.targetKind === "project" && "projectFallback" in target && target.projectFallback) {
+        if (isSharedFallbackTarget(target.targetKind) && "projectFallback" in target && target.projectFallback) {
           await delegate.update({ where: { id: previous.id }, data: { projectFallback: true } });
         } else if (owner?.id === previous.owner) {
           const fallbackIds = [previous.id, ...previous.fallbackIds.filter(id => id !== selected.id)];
@@ -2610,13 +2611,13 @@ export class PrismaTaskStore implements TaskStore {
       });
       if (input.resumeId !== undefined) {
         const runner = input.runnerAgent;
-        if (select !== "append" || !runner || input.targetKind !== "project" || !targetRef) {
-          throw new CredentialInputError("Invalid project binding");
+        if (select !== "append" || !runner || !isSharedFallbackTarget(input.targetKind) || !targetRef) {
+          throw new CredentialInputError("Invalid shared scope binding");
         }
         const id = input.resumeId;
-        const row = await this.selectBinding({ targetKind: "project", targetRef }, runner, (delegate, fallback) =>
+        const row = await this.selectBinding({ targetKind: input.targetKind, targetRef }, runner, (delegate, fallback) =>
           delegate.update({
-            where: { id, targetKind: "project", targetRef, runnerAgent: runner, credentialId: input.credentialId,
+            where: { id, targetKind: input.targetKind, targetRef, runnerAgent: runner, credentialId: input.credentialId,
               projectFallback: false, suspendedFor: { has: runner } },
             data: { boundAt: new Date(), boundByUserId: input.boundByUserId, projectFallback: !!fallback,
               suspendedFor: fallback ? [runner] : [] },
@@ -2762,11 +2763,15 @@ export class PrismaTaskStore implements TaskStore {
       orderBy: CREDENTIAL_BINDING_ORDER_BY,
       include: { credential: true },
     });
-    return (rows as (PrismaCredentialBindingRow & { credential: PrismaAgentCredentialRow })[]).map((row) => ({
-      ...credentialBindingFromRow(row),
-      ...(exhausted(credentialFromRow(row.credential).quota) ? { exhausted: true } : {}),
-      credential: toCredentialSummary(credentialFromRow(row.credential)),
-    }));
+    return (rows as (PrismaCredentialBindingRow & { credential: PrismaAgentCredentialRow })[]).map((row) => {
+      const credential = credentialFromRow(row.credential);
+      return {
+        ...credentialBindingFromRow(row),
+        ...(exhausted(credential.quota) ? { exhausted: true } : {}),
+        ...(credential.quota ? { quota: credential.quota } : {}),
+        credential: toCredentialSummary(credential),
+      };
+    });
   }
 
   async countCredentialBindingsByTargetKind(

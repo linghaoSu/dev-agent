@@ -1,4 +1,4 @@
-import { quotaObserver } from "../credential-quota.ts";
+import { quotaObserver, type QuotaTracker } from "../credential-quota.ts";
 /**
  * 上游提供方装配（consolidation-plan-2026-11「阶段一零散退出项」S3）：代理令牌、操作员日志脱敏器、凭证加密密钥、
  * Copilot 认证管理器，以及提供方代理与网关代理的路由注册。原在 app.ts 的 createServerApp 里，逐字搬来；
@@ -36,9 +36,10 @@ export interface ProviderAssemblyDeps {
   substrateCodexModel?: { issuer: string; project: { id: number; pathWithNamespace: string };
     additional?: readonly import("../runtime/substrate/review-receipt.ts").AdditionalReviewProject[] };
   substrateSessionIssuer?: string;
+  observeQuota?: QuotaTracker;
 }
 
-export async function createProviderAssembly({ fastify, config, store, userAuth, credentialDelivery, injectedCopilotAuth, modelUpstream, nativeCodexRefreshDb, substrateCodexModel, substrateSessionIssuer }: ProviderAssemblyDeps) {
+export async function createProviderAssembly({ fastify, config, store, userAuth, credentialDelivery, injectedCopilotAuth, modelUpstream, nativeCodexRefreshDb, substrateCodexModel, substrateSessionIssuer, observeQuota: injectedObserveQuota }: ProviderAssemblyDeps) {
   // The legacy proxy token is persisted next to the provider credentials only
   // when the deployment still accepts it.
   if (config.providerProxyLegacyToken !== false) {
@@ -72,7 +73,7 @@ export async function createProviderAssembly({ fastify, config, store, userAuth,
     ...(credentialEncryptionKey ? { encryptionKey: credentialEncryptionKey } : {}),
     ...(modelUpstream ? { fetcher: modelUpstream.fetch } : {}),
   });
-  const observeQuota = quotaObserver(store);
+  const observeQuota = injectedObserveQuota ?? quotaObserver(store);
   await registerProviderProxy(fastify, {
     observeQuota,
     copilot: copilotAuth,
@@ -107,6 +108,7 @@ export async function createProviderAssembly({ fastify, config, store, userAuth,
     const { authorizeSubstrateCodexModel } = await import("../runtime/substrate/review-model-binding.ts");
     const { writeReviewModelUsage } = await import("../runtime/substrate/review-usage.ts");
     await registerSubstrateCodexGateway(fastify, {
+      observeQuota,
       modelUpstream: modelUpstream ?? { fetch },
       authorize: authorizeSubstrateCodexModel({
         project: substrateCodexModel.project, additional: substrateCodexModel.additional, store, receipts: new SubstrateReviewReceipts(nativeCodexRefreshDb),
@@ -121,6 +123,7 @@ export async function createProviderAssembly({ fastify, config, store, userAuth,
     const { SubstrateSessionModelStore } = await import("../runtime/substrate/session-model-store.ts");
     const { registerSubstrateSessionModelGateway } = await import("../runtime/substrate/session-model-gateway.ts");
     await registerSubstrateSessionModelGateway(fastify, { issuer: substrateSessionIssuer,
+      observeQuota,
       sessions: new SubstrateSessionModelStore(nativeCodexRefreshDb), credentials: store,
       getAuthorization: nativeCodexAuthorization, modelUpstream: modelUpstream ?? { fetch },
       authorizeOwner: authorizeChatGptSessionModel(store, userAuth, "substrate"),

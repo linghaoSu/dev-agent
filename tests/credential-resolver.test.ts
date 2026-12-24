@@ -270,6 +270,19 @@ describe("resolveCredential static filtering", () => {
     expect(expectOk(await harness({ bindings, users: { 8: undefined, 9: undefined } }).resolve()).bindingId).toBe("group");
   });
 
+  it("tries multiple group contributors in signup order before parent group and system fallbacks", async () => {
+    const group = { targetKind: "group", targetRef: "a/b", runnerAgent: "claude" } as const;
+    const main = { ...binding({ ...group, id: "main" }), exhausted: true };
+    const first = { ...binding({ ...group, id: "z", owner: 8 }), suspendedFor: ["claude"], projectFallback: true };
+    const second = { ...binding({ ...group, id: "a", owner: 9, boundAt: "2026-02-01T00:00:00.000Z" }),
+      suspendedFor: ["claude"], projectFallback: true };
+    const parent = binding({ targetKind: "group", targetRef: "a", id: "parent" });
+    const bindings = [second, first, main, parent];
+    expect(expectOk(await harness({ bindings }).resolve()).bindingId).toBe("z");
+    expect(expectOk(await harness({ bindings, members: { "a/b:8": { access_level: 20 } } }).resolve()).bindingId).toBe("a");
+    expect(expectOk(await harness({ bindings, users: { 8: undefined, 9: undefined } }).resolve()).bindingId).toBe("parent");
+  });
+
   it("keeps personal fallbacks behind a demoted project primary", async () => {
     const project = { targetKind: "project", targetRef: "9", runnerAgent: "claude" } as const;
     const main = { ...binding({ ...project, id: "new", owner: 8 }), exhausted: true };

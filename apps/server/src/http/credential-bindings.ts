@@ -2,11 +2,11 @@ import { createHash } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
 import type { GitLabProject } from "@ci-agent/gitlab";
-import type { AgentName } from "@ci-agent/shared";
+import type { AgentName, CredentialQuota } from "@ci-agent/shared";
 import { actorIdentityFromOAuth } from "../actor-identity.ts";
 import type { AppConfig } from "../config.ts";
 import type { CredentialResolution } from "../credential-resolver.ts";
-import { credentialCandidatesForAgent } from "../credential-system-fallback.ts";
+import { credentialCandidatesForAgent, isSharedFallbackTarget } from "../credential-system-fallback.ts";
 import { credentialSupportsRunner, isCustomProviderMethod, type ProviderCatalog } from "../custom-provider.ts";
 import { AGENT_NAMES } from "../default-agent.ts";
 import { copilotModelSlotsForAgent } from "../provider-config.ts";
@@ -102,6 +102,7 @@ export interface CredentialBindingView {
   modelSlots?: Array<{ key: string; label: string; defaultModel: string; model?: string; required?: boolean }>;
   verifiedOk?: boolean;
   disabledReason?: string;
+  quota?: CredentialQuota;
   /** Present when the server resolved this exact scope through the task eligibility rules. */
   effective?: boolean;
   /** Exact runner winners; a legacy wildcard can win for one runner but lose for another. */
@@ -194,6 +195,7 @@ export function registerCredentialBindingRoutes(
         targetRef: groupPath,
         targetLabel: groupPath,
         auditProjectId: GLOBAL_BINDING_AUDIT_PROJECT_ID,
+        canPrioritize: level !== undefined && level >= MAINTAINER_ACCESS,
       },
       canUnbindOthers: admin || (level !== undefined && level >= MAINTAINER_ACCESS),
     };
@@ -275,13 +277,14 @@ export function registerCredentialBindingRoutes(
     const targetLabel = target.targetKind === "project"
       ? await projectLabel(deps, user, target.targetRef!)
       : target.targetLabel;
-    const append = target.targetKind === "project" && (body.asFallback !== true || body.projectFallback === true);
-    if (body.projectFallback === true && target.targetKind !== "project") {
-      throw new BindingRouteError(400, "成员兜底仅适用于项目", "invalid_request");
+    const shared = isSharedFallbackTarget(target.targetKind);
+    const append = shared && (body.asFallback !== true || body.projectFallback === true);
+    if (body.projectFallback === true && !shared) {
+      throw new BindingRouteError(400, "成员兜底仅适用于项目和群组", "invalid_request");
     }
     const resumeId = body.resumeId;
     if (resumeId !== undefined && (!append || typeof resumeId !== "string" || !resumeId.trim())) {
-      throw new BindingRouteError(400, "只能重新加入本项目的暂停凭证", "invalid_request");
+      throw new BindingRouteError(400, "只能重新加入当前范围的暂停凭证", "invalid_request");
     }
     const pending = !append && (body.asFallback === true || (isCustomProviderMethod(credential.method) && !savedMapping?.model));
     const binding = await store.createCredentialBinding({
@@ -309,11 +312,12 @@ export function registerCredentialBindingRoutes(
     const bindings = await store.listCredentialBindingsByTarget(target.targetKind, target.targetRef);
     const selected = bindings.find((binding) => binding.id === bindingId);
     if (!selected) throw new BindingRouteError(404, "绑定不存在", "binding_not_found");
-    if (target.targetKind === "project" && !target.canPrioritize) {
-      throw new BindingRouteError(403, "需要项目 Maintainer 及以上权限才能设置主凭证", "forbidden");
+    const shared = isSharedFallbackTarget(target.targetKind);
+    if (shared && !target.canPrioritize) {
+      throw new BindingRouteError(403, `需要${target.targetKind === "project" ? "项目" : "群组"} Maintainer 及以上权限才能设置主凭证`, "forbidden");
     }
     if (selected.credential.ownerGitlabUserId !== user.id &&
-        !(target.targetKind === "project" && selected.projectFallback)) {
+        !(shared && selected.projectFallback)) {
       throw new BindingRouteError(403, "只能切换到自己的凭证", "not_credential_owner");
     }
     if (selected.credential.disabledReason !== undefined) {
@@ -356,7 +360,7 @@ export function registerCredentialBindingRoutes(
     if (!primary || primary.credential.ownerGitlabUserId !== user.id) {
       throw new BindingRouteError(403, "只能管理自己的兜底凭证", "not_credential_owner");
     }
-    const { credential: _credential, exhausted: _exhausted, ...expected } = primary;
+    const { credential: _credential, exhausted: _exhausted, quota: _quota, ...expected } = primary;
     const runner = primary.runnerAgent;
     if (!runner || primary.suspendedFor?.includes(runner) || bindingRevision(primary) !== revision) {
       throw new BindingRouteError(409, "主凭证或顺序已变化，请刷新后重试", "binding_changed");
@@ -644,6 +648,7 @@ function toBindingView(binding: CredentialBindingWithCredential, effectiveForAge
     ...(modelSlots ? { modelSlots } : {}),
     ...(credential.verifiedOk !== undefined ? { verifiedOk: credential.verifiedOk } : {}),
     ...(credential.disabledReason !== undefined ? { disabledReason: credential.disabledReason } : {}),
+    ...(binding.quota ? { quota: binding.quota } : {}),
     ...(effectiveForAgents === undefined ? {} : { effective: effectiveForAgents.length > 0, effectiveForAgents }),
     targetKind: binding.targetKind,
     ...(binding.targetRef !== undefined ? { targetRef: binding.targetRef } : {}),

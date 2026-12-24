@@ -1,4 +1,5 @@
 import { exhausted } from "./credential-quota.ts";
+import { isSharedFallbackTarget } from "./credential-system-fallback.ts";
 import type { VisualRules } from "./review-visual-verification.ts";
 import { CATALOG_INTERNAL_TRIGGERS, CONNECTED_RECEIPT_PATTERN, DISCONNECTED_RECEIPT_PATTERN, connectedProject } from "./project-catalog.ts";
 import { randomUUID } from "node:crypto";
@@ -878,6 +879,7 @@ export interface CredentialBindingRecord {
 /** Joined shape so the API layer never has to fan out per binding. */
 export interface CredentialBindingWithCredential extends CredentialBindingRecord {
   exhausted?: boolean;
+  quota?: import("@ci-agent/shared").CredentialQuota;
   credential: CredentialSummary;
 }
 
@@ -4156,7 +4158,7 @@ export class InMemoryStore implements TaskStore {
         binding.targetKind === input.targetKind &&
         binding.targetRef === targetRef,
     );
-    const resume = input.resumeId !== undefined && select === "append" && input.targetKind === "project" &&
+    const resume = input.resumeId !== undefined && select === "append" && isSharedFallbackTarget(input.targetKind) &&
       input.runnerAgent && duplicate?.id === input.resumeId && !duplicate.projectFallback &&
       duplicate.suspendedFor?.includes(input.runnerAgent);
     if ((duplicate || input.resumeId !== undefined) && !resume) {
@@ -4186,7 +4188,7 @@ export class InMemoryStore implements TaskStore {
     if (select === "append" && record.runnerAgent) {
       const runner = record.runnerAgent;
       const occupied = [...this.credentialBindings.values()].some(b => {
-        if (b.targetKind !== "project" || b.targetRef !== record.targetRef) return false;
+        if (b.targetKind !== record.targetKind || b.targetRef !== record.targetRef) return false;
         const credential = this.agentCredentials.get(b.credentialId);
         const matches = b.runnerAgent ? b.runnerAgent === runner :
           credential?.method === "copilot" ? runner !== "opencode" : credential?.agent === runner;
@@ -4211,7 +4213,7 @@ export class InMemoryStore implements TaskStore {
       .filter(b => b.targetKind === selected.targetKind && b.targetRef === selected.targetRef &&
         b.runnerAgent === runner && !b.suspendedFor?.includes(runner))
       .sort(compareCredentialBindings)[0];
-    if (previous && previous.id !== selected.id && selected.targetKind === "project" && selected.projectFallback) {
+    if (previous && previous.id !== selected.id && isSharedFallbackTarget(selected.targetKind) && selected.projectFallback) {
       previous.projectFallback = true;
     } else if (previous && previous.id !== selected.id && selected.runnerAgent === runner &&
         this.agentCredentials.get(previous.credentialId)?.ownerGitlabUserId === this.agentCredentials.get(selected.credentialId)?.ownerGitlabUserId) {
@@ -4305,7 +4307,12 @@ export class InMemoryStore implements TaskStore {
       .sort(compareCredentialBindings)
       .flatMap((binding) => {
         const credential = this.agentCredentials.get(binding.credentialId);
-        return credential ? [{ ...cloneCredentialBinding(binding), ...(exhausted(credential.quota) ? { exhausted: true } : {}), credential: toCredentialSummary(credential) }] : [];
+        return credential ? [{
+          ...cloneCredentialBinding(binding),
+          ...(exhausted(credential.quota) ? { exhausted: true } : {}),
+          ...(credential.quota ? { quota: credential.quota } : {}),
+          credential: toCredentialSummary(credential),
+        }] : [];
       });
   }
 

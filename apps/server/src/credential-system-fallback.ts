@@ -15,6 +15,11 @@ import type { AgentName } from "@ci-agent/shared";
 import { credentialSupportsRunner, isCustomProviderMethod } from "./custom-provider.ts";
 import type { CredentialMethod } from "./store.ts";
 
+/** Both project and group scopes share a multi-member fallback pool; only system remains admin-managed. */
+export function isSharedFallbackTarget(targetKind?: string): targetKind is "project" | "group" {
+  return targetKind === "project" || targetKind === "group";
+}
+
 /** A binding row as far as the eligibility rule is concerned. */
 export interface SystemFallbackCandidate {
   id?: string;
@@ -70,10 +75,10 @@ export function credentialCandidatesForAgent<T extends SystemFallbackCandidate>(
     }
     return order;
   };
-  // The project queue is opt-in. Ordinary suspended rows remain inactive.
+  // The shared scope queue is opt-in. Ordinary suspended rows remain inactive.
   // Resolution still visits each target separately before widening scope.
   const contributed = bindings.filter(row =>
-    row.projectFallback && row.targetKind === "project" && row.runnerAgent === agent &&
+    row.projectFallback && isSharedFallbackTarget(row.targetKind) && row.runnerAgent === agent &&
     row.suspendedFor?.includes(agent) && row.id !== reselectId && credentialBindingMatchesAgent(row, agent)
   ).sort((a, b) => (a.boundAt ?? "").localeCompare(b.boundAt ?? "") || (a.id ?? "").localeCompare(b.id ?? ""));
   return [...primaries, ...contributed].flatMap(withPersonalFallbacks).filter(row => {
