@@ -179,15 +179,17 @@ export function registerCredentialBindingRoutes(
     if (scope === "project") {
       const projectId = parseProjectId((request.params as { projectId?: string }).projectId);
       const level = admin && request.method === "DELETE" ? undefined : requireLevel(await userAuth.projectAccessLevel(user, projectId));
+      const canManageOthers = admin || (level !== undefined && level >= MAINTAINER_ACCESS);
       return {
         user,
         target: { targetKind: "project", targetRef: projectId, auditProjectId: Number(projectId),
-          canPrioritize: level !== undefined && level >= MAINTAINER_ACCESS },
-        canUnbindOthers: admin || (level !== undefined && level >= MAINTAINER_ACCESS),
+          canPrioritize: canManageOthers },
+        canUnbindOthers: canManageOthers,
       };
     }
     const groupPath = parseGroupPath((request.params as { groupPath?: string }).groupPath);
     const level = admin && request.method === "DELETE" ? undefined : requireLevel(await userAuth.groupAccessLevel(user, groupPath));
+    const canManageOthers = admin || (level !== undefined && level >= MAINTAINER_ACCESS);
     return {
       user,
       target: {
@@ -195,9 +197,9 @@ export function registerCredentialBindingRoutes(
         targetRef: groupPath,
         targetLabel: groupPath,
         auditProjectId: GLOBAL_BINDING_AUDIT_PROJECT_ID,
-        canPrioritize: level !== undefined && level >= MAINTAINER_ACCESS,
+        canPrioritize: canManageOthers,
       },
-      canUnbindOthers: admin || (level !== undefined && level >= MAINTAINER_ACCESS),
+      canUnbindOthers: canManageOthers,
     };
   };
 
@@ -313,12 +315,13 @@ export function registerCredentialBindingRoutes(
     const selected = bindings.find((binding) => binding.id === bindingId);
     if (!selected) throw new BindingRouteError(404, "绑定不存在", "binding_not_found");
     const shared = isSharedFallbackTarget(target.targetKind);
-    if (shared && !target.canPrioritize) {
-      throw new BindingRouteError(403, `需要${target.targetKind === "project" ? "项目" : "群组"} Maintainer 及以上权限才能设置主凭证`, "forbidden");
-    }
-    if (selected.credential.ownerGitlabUserId !== user.id &&
-        !(shared && selected.projectFallback)) {
-      throw new BindingRouteError(403, "只能切换到自己的凭证", "not_credential_owner");
+    if (selected.credential.ownerGitlabUserId !== user.id) {
+      if (shared && !target.canPrioritize) {
+        throw new BindingRouteError(403, `需要${target.targetKind === "project" ? "项目" : "群组"} Maintainer 及以上权限或系统管理员才能将他人凭证设为主凭证`, "forbidden");
+      }
+      if (!(shared && selected.projectFallback)) {
+        throw new BindingRouteError(403, "只能切换到自己的凭证", "not_credential_owner");
+      }
     }
     if (selected.credential.disabledReason !== undefined) {
       throw new BindingRouteError(409, "该凭证已被禁用，无法选择", "credential_disabled");

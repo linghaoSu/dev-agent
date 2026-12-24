@@ -67,7 +67,7 @@ export function headerQuota(headers: Headers, source: "codex" | "copilot" | "api
 // API rate limits can be model-specific. Only a fresh, explicitly exhausted
 // subscription window with a known reset may change the order of new tasks.
 export function exhausted(quota?: CredentialQuota, now = Date.now()): boolean {
-  return !!quota && quota.source === "codex" && now - quota.observedAt < 900_000 &&
+  return !!quota && quota.source === "codex" &&
     quota.windows.some(w => w.remaining === 0 && w.resetsAt !== undefined && w.resetsAt > now);
 }
 

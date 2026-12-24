@@ -322,7 +322,9 @@ export function CredentialBindingsSection({
         const shared = target.kind !== "system";
         const binding = bindings.find((item) => item.id === value.slice("binding:".length));
         if (!binding) throw new Error("绑定已变化，请刷新后重试");
-        if (shared && !canPrioritize) throw new Error(`需要${target.kind === "project" ? "项目" : "群组"} Maintainer 及以上权限`);
+        if (shared && binding.ownerGitlabUserId !== currentUserId && !canPrioritize) {
+          throw new Error(`需要${target.kind === "project" ? "项目" : "群组"} Maintainer 及以上权限或系统管理员`);
+        }
         if (!shared && binding.ownerGitlabUserId !== currentUserId) throw new Error("只能切换到自己的凭证");
         if (bindingNeedsModelMapping(binding)) {
           setMapping({ binding, prioritizeAfterSave: true });
@@ -447,7 +449,7 @@ export function CredentialBindingsSection({
     }}>
       <div className="runner-route" data-runner={runner} data-testid={`runner-route-${runner}`}>
         <div className="runner-route-controls">
-          <small>{shared ? `第一份凭证自动成为主凭证，后续添加的凭证依次兜底。${scopeName} Maintainer 及以上可将任一兜底设为主凭证。` :
+          <small>{shared ? `第一份凭证自动成为主凭证，后续添加的凭证依次兜底。Developer 及以上可将自己的兜底设为主凭证，${scopeName} Maintainer 及以上或系统管理员可将任一兜底设为主凭证。` :
             primary ? "主凭证不可用时，按编号依次尝试。切换主要凭证后，原主凭证排到第 1 位。" :
             current ? "只能切换到自己的凭证。切换后原所有者的列表暂停使用。" : "选择自己的主凭证，选择后立即保存。"}</small>
           {inRouter && <PersonalCredentialsLink />}
@@ -477,7 +479,7 @@ export function CredentialBindingsSection({
                   <button type="button" disabled={busy} onClick={() => void refreshUsage(personal.id)}>验证并刷新用量</button>}
               </div>
               <div className="credential-actions">
-                {shared && canPrioritize && !first && (binding.projectFallback || index >= 0) &&
+                {shared && (canPrioritize || mine) && !first && (binding.projectFallback || index >= 0) &&
                   <button type="button" disabled={busy || !!binding.disabledReason || bindingNeedsModelMapping(binding)}
                     value={`binding:${binding.id}`} onClick={event => void selectCredential(runner, event.currentTarget)}>
                     设为主凭证

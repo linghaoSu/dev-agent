@@ -507,6 +507,19 @@ describe("credential bindings section", () => {
     expect(html).toContain("5 小时已用 45% · 剩余 55%");
     expect(html).not.toContain("验证并刷新用量");
     expect(html.includes("设为主凭证</button>")).toBe(canPromote);
+
+    const ownFallbackHtml = renderToStaticMarkup(createElement(CredentialBindingsSection, {
+      target: kind === "project" ? { kind: "project", ref: "7" } : { kind: "group", ref: "example" },
+      targetLabel: "example", heading: "凭证", currentUserId: 42,
+      initialCanPrioritize: false,
+      initialBindings: [
+        binding({ id: "primary", ownerGitlabUserId: 99, label: "Bob main", runnerAgent: "codex", effective: true }),
+        binding({ id: "mine", ownerGitlabUserId: 42, label: "My fallback", projectFallback: true, runnerAgent: "codex", effective: false }),
+      ],
+      initialCredentials: [],
+    }));
+    expect(ownFallbackHtml).toContain("My fallback");
+    expect(ownFallbackHtml).toContain("设为主凭证</button>");
   });
 
   it("enables rejoining a paused binding owned by the current Developer", () => {
