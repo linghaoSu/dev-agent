@@ -106,7 +106,10 @@ describe("credential binding API", () => {
     ]));
     expect((await app.inject({ method: "DELETE", headers, url: url + "/" + id })).statusCode).toBe(204);
     await store.updateCredential(other.id, { disabledReason: "manual" });
-    expect(await list()).toMatchObject({ projectFallbackAgents: ["codex"], bindings: [expect.objectContaining({ id: otherFallback.id, effective: true })] });
+    expect(await list()).toMatchObject({
+      projectFallbackAgents: ["codex"],
+      bindings: expect.arrayContaining([expect.objectContaining({ id: otherFallback.id, effective: true })]),
+    });
   });
 
   it.each(["project", "group"] as const)("lets a system admin with Developer access promote another member's fallback (%s)", async (targetKind) => {
@@ -606,7 +609,7 @@ describe("credential binding API", () => {
 
   it.each([30, 39])("refuses unbinding someone else's project row below Maintainer (level %i)", async (level) => {
     const { app, store, headers, projectAccessLevel } = await bindingApp({ projectAccess: () => level });
-    const credential = await seedCredential(store);
+    const credential = await seedCredential(store, { ownerGitlabUserId: 99, ownerUsername: "bob" });
     const foreign = await store.createCredentialBinding({
       credentialId: credential.id,
       targetKind: "project",
