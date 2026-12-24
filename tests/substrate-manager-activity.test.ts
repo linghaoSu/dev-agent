@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 // @ts-expect-error The Manager image runs plain ESM.
 import { reviewActivityResult } from "../docker/substrate-review/review-activity.mjs";
@@ -136,4 +137,22 @@ it("captures Codex agent messages and Claude stream-json tool calls in clean liv
     { tool: "read", status: "completed", command: "Read src/app.ts", output: "file content" },
   ]);
   expect(claudeResult.activity.usage).toEqual({ input_tokens: 260, cached_input_tokens: 200, output_tokens: 30 });
+});
+
+describe("Manager live activity packaging and wiring contract", () => {
+  it("bundles review-activity.mjs in both review-manager and rebase-manager images", () => {
+    const reviewDockerfile = readFileSync("docker/substrate-review-manager.Dockerfile", "utf8");
+    const rebaseDockerfile = readFileSync("docker/substrate-rebase-manager.Dockerfile", "utf8");
+    expect(reviewDockerfile).toContain("docker/substrate-review/review-activity.mjs");
+    expect(rebaseDockerfile).toContain("docker/substrate-review/review-activity.mjs");
+  });
+
+  it("wires live activity reporting into every runReview call site in manager.mjs", () => {
+    const source = readFileSync("docker/substrate-review/manager.mjs", "utf8");
+    const callSites = [...source.matchAll(/await runReview\(([\s\S]*?)\);/g)];
+    expect(callSites.length).toBeGreaterThanOrEqual(3);
+    for (const match of callSites) {
+      expect(match[1]).toContain("createActivityStarter(");
+    }
+  });
 });
