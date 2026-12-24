@@ -578,6 +578,7 @@ function forwardCodexResponses(request: FastifyRequest, reply: FastifyReply, fet
 }
 
 interface SubstrateCodexLease {
+  credentialId?: string;
   model: string;
   authorization: NativeCodexModelAuthorization;
   isActive(): Promise<boolean>;
@@ -592,6 +593,7 @@ export async function registerSubstrateCodexGateway(fastify: FastifyInstance, de
   authorize(token: string, cancellation?: AbortSignal,
     denied?: (reason: ReviewModelDenial, taskId?: string) => void): Promise<SubstrateCodexLease | undefined>;
   modelUpstream: Pick<ModelUpstream, "fetch">;
+  observeQuota?: QuotaObserver;
 }): Promise<void> {
   const authenticated = new WeakMap<FastifyRequest, { presented: string; lease: SubstrateCodexLease }>();
   const fetcher: GatewayFetcher = (url, init) => deps.modelUpstream.fetch(url, { ...init, redirect: "error" });
@@ -636,6 +638,7 @@ export async function registerSubstrateCodexGateway(fastify: FastifyInstance, de
       const { authorization, recordUsage } = entry.lease;
       const observeUpstream: GatewayFetcher = async (url, init) => {
         const response = await fetcher(url, init);
+        if (entry.lease.credentialId) deps.observeQuota?.(entry.lease.credentialId, response.headers, "codex");
         if (!response.ok) return response;
         const media = response.headers.get("content-type")?.split(";", 1)[0]?.trim();
         const review = !deps.lane && url === nativeCodexResponses;
@@ -673,6 +676,7 @@ export async function registerSubstrateCodexGateway(fastify: FastifyInstance, de
 }
 
 interface SubstrateClaudeLease {
+  credentialId?: string;
   model: string;
   apiKey: string;
   isActive(): Promise<boolean>;
@@ -683,6 +687,7 @@ export const SUBSTRATE_CLAUDE_GATEWAY_BASE_PATH = "/internal/substrate/claude/v1
 export async function registerSubstrateClaudeGateway(fastify: FastifyInstance, deps: {
   authorize(token: string): Promise<SubstrateClaudeLease | undefined>;
   modelUpstream: Pick<ModelUpstream, "fetch">;
+  observeQuota?: QuotaObserver;
 }): Promise<void> {
   const authenticated = new WeakMap<FastifyRequest, { presented: string; lease: SubstrateClaudeLease }>();
   const fetcher: GatewayFetcher = (url, init) => deps.modelUpstream.fetch(url, { ...init, redirect: "error" });
@@ -720,7 +725,12 @@ export async function registerSubstrateClaudeGateway(fastify: FastifyInstance, d
         }
         const beta = (request.query as Record<string, unknown> | undefined)?.beta;
         const suffix = beta === "true" ? "?beta=true" : "";
-        return forwardPassthrough(reply, fetcher, "https://api.anthropic.com/v1" + path + suffix, headers,
+        const observedFetcher: GatewayFetcher = async (url, init) => {
+          const response = await fetcher(url, init);
+          if (entry.lease.credentialId) deps.observeQuota?.(entry.lease.credentialId, response.headers, "api");
+          return response;
+        };
+        return forwardPassthrough(reply, observedFetcher, "https://api.anthropic.com/v1" + path + suffix, headers,
           new Uint8Array(Buffer.from(JSON.stringify(body))), upstreamErrorRedactor(apiKey, entry.presented), "anthropic",
           reviewLeaseSignal(reply, entry.lease));
       });

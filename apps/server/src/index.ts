@@ -5,6 +5,8 @@ import { GitLabClient } from "@ci-agent/gitlab";
 import { registerStatusNoteDrain } from "./status-note.ts";
 import { createServerApp } from "./app.ts";
 import { createCredentialResolverCache, resolveCredential } from "./credential-resolver.ts";
+import { createTaskCredentialQuotaRefresher, quotaObserver } from "./credential-quota.ts";
+import { createCredentialVerification } from "./http/credential-verification.ts";
 import { createTaskLaunchGate } from "./task-launch-request.ts";
 import { createRunnerMergeRequestAutoFixDecider } from "./auto-fix-decider.ts";
 import { DEFAULT_RETENTION_CONFIG, deprecatedReviewViewEnv, effectiveReviewViewTtlDays, loadConfig, reviewViewHoverConfig } from "./config.ts";
@@ -368,6 +370,21 @@ if (substrateRuntime?.interactive) {
   if (!userAuth.enabled) throw new Error("Substrate Session requires GitLab OAuth");
   sessions.installSubstrateSessions(substrateRuntime.interactive.sessions);
 }
+const observeQuota = quotaObserver(store);
+const dockerCredentialProbeOwner = config.runnerBackend === "docker" ? createDockerCredentialProbeOwner(prisma) : undefined;
+const credentialVerification = createCredentialVerification({
+  config,
+  store,
+  runner,
+  copilotAuth,
+  credentialEncryptionKey: parseEncryptionKey(config.gitlabUserTokenEncryptionKey),
+  dockerCredentialProbeOwner,
+});
+const refreshCredentialQuota = createTaskCredentialQuotaRefresher({
+  store,
+  observeQuota,
+  verifyCredential: (credential) => credentialVerification.verifyCredentialById(credential, undefined),
+});
 const worker = createWorkerForQueue({
   substrateReview: substrateRuntime?.dispatcher,
   ownDockerMrWorkspace: createDockerMrWorkspaceFence(prisma),
@@ -396,6 +413,7 @@ const worker = createWorkerForQueue({
   // Only the review view hears of a moved head; the profile's merge hook is the webhook's (it needs config and the queue all the same).
   moduleLifecycleHooks: moduleLifecycleHooks({ store, config, tasks: () => modulePorts.tasks }),
   taskHandlers: { registry: taskHandlerRegistry, ports: modulePorts },
+  refreshCredentialQuota,
 });
 if (userAuth.enabled) {
   // When a user completes OAuth, re-enqueue any write tasks suspended waiting on
@@ -478,7 +496,9 @@ const app = await createServerApp({
   nativeWorkers: substrateRuntime?.workers,
   nativeCapacity: substrateRuntime?.capacity,
   planActors: substrateRuntime?.planActors,
-  ...(config.runnerBackend === "docker" ? { dockerCredentialProbeOwner: createDockerCredentialProbeOwner(prisma) } : {}),
+  ...(dockerCredentialProbeOwner ? { dockerCredentialProbeOwner } : {}),
+  observeQuota,
+  credentialVerification,
   ...(skillRegistry ? { skillRegistry } : {}),
   ...(skillStore ? { skillStore } : {}),
   ...(skillResolver ? { skillResolver } : {}),
@@ -538,6 +558,7 @@ if (config.substrateActorJwtIssuer && reviewIntake) {
     const { SubstrateReviewReceipts } = await import("./runtime/substrate/review-receipt.ts");
     const { authorizeSubstrateClaudeReview } = await import("./runtime/substrate/review-claude-binding.ts");
     await registerSubstrateClaudeGateway(app, {
+      observeQuota,
       modelUpstream,
       authorize: authorizeSubstrateClaudeReview({ config, store, project: substrateRuntime.claudeGatewayProject,
         receipts: new SubstrateReviewReceipts(prisma), verify: substrateActorVerifier(config.substrateActorJwtIssuer) }),

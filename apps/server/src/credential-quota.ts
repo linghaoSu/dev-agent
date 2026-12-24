@@ -1,5 +1,5 @@
 import type { CredentialQuota } from "@ci-agent/shared";
-import type { AgentCredentialStore } from "./store.ts";
+import type { AgentCredentialRecord, AgentCredentialStore } from "./store.ts";
 
 type Window = CredentialQuota["windows"][number];
 const numeric = (value: unknown): number | undefined => {
@@ -72,18 +72,68 @@ export function exhausted(quota?: CredentialQuota, now = Date.now()): boolean {
 }
 
 export type QuotaObserver = (id: string, headers: Headers, source: "codex" | "copilot" | "api") => void;
-export function quotaObserver(store: Pick<AgentCredentialStore, "getCredential" | "updateCredential">): QuotaObserver {
+export interface QuotaTracker extends QuotaObserver {
+  flush(id: string): Promise<void>;
+}
+
+export function quotaObserver(store: Pick<AgentCredentialStore, "getCredential" | "updateCredential">): QuotaTracker {
   const recorded = new Map<string, { at: number; depleted: boolean }>();
-  return (id, headers, source) => {
+  const pending = new Map<string, CredentialQuota>();
+  const persist = (id: string, quota: CredentialQuota): Promise<void> => {
+    const depleted = exhausted(quota);
+    if (recorded.size > 4096) recorded.clear();
+    recorded.set(id, { at: quota.observedAt, depleted });
+    if (pending.get(id) === quota) pending.delete(id);
+    return store.getCredential(id).then(async row => {
+      if (row && (row.quota?.observedAt ?? 0) <= quota.observedAt) await store.updateCredential(id, { quota }, row);
+    }).catch(() => {
+      if (recorded.get(id)?.at === quota.observedAt) recorded.delete(id);
+    });
+  };
+  return Object.assign((id: string, headers: Headers, source: "codex" | "copilot" | "api") => {
     const quota = headerQuota(headers, source);
     if (!quota) return;
     const previous = recorded.get(id);
     const depleted = exhausted(quota);
-    if (previous?.depleted === depleted && quota.observedAt - previous.at < 30000) return;
-    if (recorded.size > 4096) recorded.clear();
-    recorded.set(id, { at: quota.observedAt, depleted });
-    void store.getCredential(id).then(row => {
-      if (row && (row.quota?.observedAt ?? 0) < quota.observedAt) return store.updateCredential(id, { quota }, row);
-    }).catch(() => recorded.delete(id));
+    if (previous?.depleted === depleted && quota.observedAt - previous.at < 30000) {
+      if (pending.size > 4096) pending.clear();
+      pending.set(id, quota);
+      return;
+    }
+    void persist(id, quota);
+  }, {
+    flush: async (id: string) => {
+      const quota = pending.get(id);
+      if (!quota) return;
+      await persist(id, quota);
+    },
+  });
+}
+
+export function createTaskCredentialQuotaRefresher(deps: {
+  store: Pick<AgentCredentialStore, "getCredential">;
+  observeQuota: Pick<QuotaTracker, "flush">;
+  verifyCredential?: (credential: AgentCredentialRecord) => Promise<unknown>;
+  freshWindowMs?: number;
+}): (credentialId: string, runStartedAt?: number) => Promise<void> {
+  const inflight = new Map<string, Promise<void>>();
+  const freshWindowMs = deps.freshWindowMs ?? 60_000;
+  return (credentialId, runStartedAt) => {
+    const existing = inflight.get(credentialId);
+    if (existing) return existing;
+    const run = (async () => {
+      await deps.observeQuota.flush(credentialId);
+      if (!deps.verifyCredential) return;
+      const credential = await deps.store.getCredential(credentialId);
+      if (!credential || credential.agent !== "codex" || credential.method !== "oauth" || credential.disabledReason !== undefined) return;
+      const observedAt = credential.quota?.observedAt ?? 0;
+      const cutoff = runStartedAt ?? (Date.now() - freshWindowMs);
+      if (observedAt >= cutoff) return;
+      await deps.verifyCredential(credential);
+    })().finally(() => {
+      if (inflight.get(credentialId) === run) inflight.delete(credentialId);
+    });
+    inflight.set(credentialId, run);
+    return run;
   };
 }

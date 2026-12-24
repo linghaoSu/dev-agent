@@ -75,7 +75,7 @@ export function authorizeSubstrateCodexModel(input: {
     if (binding.detached && !await validActor()) return deny("actor_invalid", binding.taskId);
     if (!await isActive() || cancellation?.aborted) return deny("lease_changed", binding.taskId);
     const { recordUsage } = input;
-    return { authorization, model: binding.model, isActive,
+    return { authorization, credentialId: binding.credentialId, model: binding.model, isActive,
       ...(recordUsage ? { recordUsage: (usage: ReviewModelUsage) => recordUsage({
         taskId: binding.taskId, model: binding.model, ...(binding.project && { project: binding.project }),
       }, usage) } : {}),

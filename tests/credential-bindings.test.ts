@@ -71,12 +71,14 @@ describe("credential binding API", () => {
     expect(listed.json().bindings[0]).not.toHaveProperty("storageDir");
   });
 
-  it("lets Developers contribute independently without replacing another member's primary", async () => {
-    const { app, store, headers } = await bindingApp({ projectAccess: () => 30 });
-    const url = "/api/projects/7/credential-bindings";
-    const other = await seedCredential(store, { ownerGitlabUserId: 99, ownerUsername: "bob" });
+  it.each(["project", "group"] as const)("lets Developers contribute independently without replacing another member's primary (%s)", async (targetKind) => {
+    const { app, store, headers } = await bindingApp({ projectAccess: () => 30, groupAccess: () => 30 });
+    const targetRef = targetKind === "project" ? "7" : "fe/alpha";
+    const url = targetKind === "project" ? "/api/projects/7/credential-bindings" : "/api/groups/fe%2Falpha/credential-bindings";
+    const otherQuota = { source: "codex" as const, observedAt: Date.now(), windows: [{ unit: "percent" as const, minutes: 300, remaining: 58 }] };
+    const other = await seedCredential(store, { ownerGitlabUserId: 99, ownerUsername: "bob", quota: otherQuota });
     const main = await store.createCredentialBinding({ credentialId: other.id, runnerAgent: "codex",
-      targetKind: "project", targetRef: "7", boundByUserId: 99 });
+      targetKind, targetRef, boundByUserId: 99 });
     const add = (credentialId: string) => app.inject({ method: "POST", url, headers,
       payload: { credentialId, runnerAgent: "codex", projectFallback: true, asFallback: true } });
     expect((await add(other.id)).statusCode).toBe(403);
@@ -88,7 +90,7 @@ describe("credential binding API", () => {
     expect(await store.getCredentialBinding(main.id)).toEqual(main);
     const list = async () => (await app.inject({ method: "GET", headers, url })).json();
     expect((await list()).bindings).toEqual(expect.arrayContaining([
-      expect.objectContaining({ id: main.id, effective: true }),
+      expect.objectContaining({ id: main.id, effective: true, quota: otherQuota }),
       expect.objectContaining({ id, effective: false, projectFallback: true }),
     ]));
     await store.updateCredential(other.id, { disabledReason: "manual" });
@@ -97,12 +99,13 @@ describe("credential binding API", () => {
     expect(await store.getCredentialBinding(main.id)).toEqual(main);
   });
 
-  it("lets only the owner rejoin a paused exact binding without replacing the current primary", async () => {
-    const { app, store, headers } = await bindingApp({ projectAccess: () => 30 });
-    const url = "/api/projects/7/credential-bindings";
+  it.each(["project", "group"] as const)("lets only the owner rejoin a paused exact binding without replacing the current primary (%s)", async (targetKind) => {
+    const { app, store, headers } = await bindingApp({ projectAccess: () => 30, groupAccess: () => 30 });
+    const targetRef = targetKind === "project" ? "7" : "fe/alpha";
+    const url = targetKind === "project" ? "/api/projects/7/credential-bindings" : "/api/groups/fe%2Falpha/credential-bindings";
     const other = await seedCredential(store, { ownerGitlabUserId: 99, ownerUsername: "bob" });
     const mine = await seedCredential(store);
-    const scope = { targetKind: "project", targetRef: "7", runnerAgent: "codex" } as const;
+    const scope = { targetKind, targetRef, runnerAgent: "codex" } as const;
     const primary = await store.createCredentialBinding({ ...scope, credentialId: other.id, boundByUserId: 99 });
     const paused = await store.createCredentialBinding({ ...scope, credentialId: mine.id, boundByUserId: SIGNED_IN_USER_ID,
       suspendedFor: ["codex"], modelMapping: { model: "example" } });
@@ -189,10 +192,11 @@ describe("credential binding API", () => {
     expect(list.json().bindings.find((row: { effective: boolean }) => row.effective)?.id).toBe(a);
   });
 
-  it("lets a project Maintainer promote another member’s fallback and keeps the old primary usable", async () => {
+  it.each(["project", "group"] as const)("lets a Maintainer promote another member’s fallback and keeps the old primary usable (%s)", async (targetKind) => {
     const store = new InMemoryStore();
     const alice = await seedCredential(store);
-    const bob = await seedCredential(store, { ownerGitlabUserId: 99, ownerUsername: "bob", label: "Bob" });
+    const bobQuota = { source: "codex" as const, observedAt: Date.now(), windows: [{ unit: "percent" as const, minutes: 300, remaining: 42 }] };
+    const bob = await seedCredential(store, { ownerGitlabUserId: 99, ownerUsername: "bob", label: "Bob", quota: bobQuota });
     const gate = createTaskLaunchGate({
       config: {}, store, cache: createCredentialResolverCache(), memoTtlMs: 0,
       gitlab: {
@@ -215,7 +219,7 @@ describe("credential binding API", () => {
       gitlabUserClientFactory: () => ({ getProject: async () => ({ id: 7, path_with_namespace: "fe/x" }) }),
       resolveTargetCredential: gate.resolveTargetCredential,
     });
-    const url = "/api/projects/7/credential-bindings";
+    const url = targetKind === "project" ? "/api/projects/7/credential-bindings" : "/api/groups/fe%2Falpha/credential-bindings";
     const list = async () => (await app.inject({ method: "GET", url })).json().bindings;
     const bind = async () => (await app.inject({ method: "POST", url, payload: { credentialId: viewer.id } })).json().id;
     try {
@@ -229,7 +233,7 @@ describe("credential binding API", () => {
       ]));
       viewer = alice;
       const shared = (await list()).find((row: {id: string}) => row.id === second);
-      expect(shared).toMatchObject({ ownerUsername: "bob", projectFallback: true });
+      expect(shared).toMatchObject({ ownerUsername: "bob", projectFallback: true, quota: bobQuota });
       expect(shared).not.toHaveProperty("revision");
       for (const [method, suffix] of [["PUT", "model-mapping"], ["GET", "models"]] as const) {
         expect((await app.inject({ method, url: `${url}/${second}/${suffix}` })).statusCode).toBe(403);
@@ -420,7 +424,7 @@ describe("credential binding API", () => {
       await store.updateCredential(credential.id, { quota: { source: "codex", observedAt: Date.now(),
         windows: [{ unit: "percent", remaining: 0, minutes: 300, resetsAt: Date.now() + 60000 }] } });
       const depleted = await app.inject({ method: "GET", url });
-      expect(depleted.json()).toEqual({ bindings: [], exhaustedAgents: ["codex"], canUnbindOthers: true, ...(targetKind === "project" ? { canPrioritize: true } : {}) });
+      expect(depleted.json()).toEqual({ bindings: [], exhaustedAgents: ["codex"], canUnbindOthers: true, canPrioritize: true });
 
       accessLevel = 0;
       cache.invalidateOwner(ownerId);

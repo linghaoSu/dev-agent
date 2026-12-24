@@ -357,7 +357,7 @@ async function waitFor(check, description) {
           const codex = await open("Codex 凭证", '[data-testid="runner-credential-codex"]');
           if (codex.value || find('[data-testid="unbind-b1"]')) throw new Error("Leaked another Runner's binding");
           const claude = await open("Claude Code 凭证", '[data-testid="runner-credential-claude"]');
-          if (claude.value !== "binding:b1" || document.querySelectorAll(".runner-route").length !== 1
+          if (claude.value || document.querySelectorAll(".runner-route").length !== 1
               || !find('[data-testid="unbind-b1"]')?.checkVisibility() || find(".runner-routes .binding-head")) {
             throw new Error("Incorrect active credential route or unbind permission");
           }

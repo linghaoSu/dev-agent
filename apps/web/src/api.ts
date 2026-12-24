@@ -1966,6 +1966,7 @@ export interface CredentialBinding {
   modelSlots?: Array<{ key: string; label: string; defaultModel: string; model?: string; required?: boolean }>;
   verifiedOk?: boolean;
   disabledReason?: string;
+  quota?: import("@ci-agent/shared").CredentialQuota;
   /** Exact-scope winner after server-side owner and membership checks. */
   effective?: boolean;
   /** Runners that selected this binding; unlike effective, preserves legacy wildcard eligibility per runner. */

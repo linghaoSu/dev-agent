@@ -27,6 +27,6 @@ export function authorizeSubstrateClaudeReview(input: {
       return current?.runId === binding.runId && current?.credentialId === binding.credentialId && current?.model === binding.model;
     };
     if (!await isActive()) return;
-    return { apiKey, model: binding.model, isActive };
+    return { apiKey, credentialId: binding.credentialId, model: binding.model, isActive };
   };
 }

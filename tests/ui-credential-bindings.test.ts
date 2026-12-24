@@ -485,15 +485,27 @@ describe("credential bindings section", () => {
     expect(selectedRunnerBinding([{ ...wildcard, effectiveForAgents: [] }], "claude")).toBeUndefined();
   });
 
-  it.each([true, false])("shows other members' project fallbacks with promotion limited by project role (%s)", canPromote => {
+  it.each([
+    ["project", true],
+    ["project", false],
+    ["group", true],
+    ["group", false],
+  ] as const)("shows other members' shared fallbacks and quota with promotion limited by role (%s, %s)", (kind, canPromote) => {
     const html = renderToStaticMarkup(createElement(CredentialBindingsSection, {
-      target: { kind: "project", ref: "7" }, targetLabel: "example", heading: "凭证", currentUserId: 42,
+      target: kind === "project" ? { kind: "project", ref: "7" } : { kind: "group", ref: "example" },
+      targetLabel: "example", heading: "凭证", currentUserId: 42,
       initialCanPrioritize: canPromote,
       initialBindings: [binding({ runnerAgent: "codex", effective: true }),
-        binding({ id: "other", ownerGitlabUserId: 99, label: "Bob shared", projectFallback: true, runnerAgent: "codex", effective: false })],
+        binding({
+          id: "other", ownerGitlabUserId: 99, label: "Bob shared", projectFallback: true, runnerAgent: "codex",
+          effective: false, method: "oauth",
+          quota: { source: "codex", observedAt: Date.now(), windows: [{ unit: "percent", minutes: 300, remaining: 55 }] },
+        })],
       initialCredentials: [],
     }));
     expect(html).toContain("Bob shared");
+    expect(html).toContain("5 小时已用 45% · 剩余 55%");
+    expect(html).not.toContain("验证并刷新用量");
     expect(html.includes("设为主凭证</button>")).toBe(canPromote);
   });
 
@@ -535,13 +547,14 @@ describe("credential bindings section", () => {
     expect(html).not.toContain("Dead");
   });
 
-  it("renders one unnumbered primary and ordered promotion controls", () => {
+  it("renders one unnumbered primary and ordered promotion controls on system scope", () => {
     const html = renderToStaticMarkup(createElement(CredentialBindingsSection, {
-      target: { kind: "group", ref: "example" }, targetLabel: "example", heading: "凭证", currentUserId: 42,
+      target: { kind: "system" }, targetLabel: "system", heading: "凭证", currentUserId: 42,
+      routeRequest: { agent: "codex" },
       initialBindings: [
-        binding({ id: "a", label: "Primary", runnerAgent: "codex", primary: true, fallbackIds: ["c", "b"] }),
-        binding({ id: "b", label: "Second", runnerAgent: "codex", primary: false }),
-        binding({ id: "c", label: "First", runnerAgent: "codex", primary: false }),
+        binding({ id: "a", label: "Primary", runnerAgent: "codex", primary: true, fallbackIds: ["c", "b"], targetKind: "system", targetRef: undefined }),
+        binding({ id: "b", label: "Second", runnerAgent: "codex", primary: false, targetKind: "system", targetRef: undefined }),
+        binding({ id: "c", label: "First", runnerAgent: "codex", primary: false, targetKind: "system", targetRef: undefined }),
       ], initialCredentials: [credential({ method: "oauth", quota: {
         source: "codex", observedAt: Date.now(), windows: [{ unit: "percent", minutes: 300, remaining: 63 }],
       } })],

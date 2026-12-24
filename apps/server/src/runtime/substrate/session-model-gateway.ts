@@ -13,13 +13,14 @@ interface SessionModelGatewayOptions {
   authorizeOwner(scope: { taskId: string; sessionId: string; gitlabUserId: number }): Promise<boolean>;
   getAuthorization(credential: AgentCredentialRecord): Promise<NativeCodexModelAuthorization | undefined>;
   modelUpstream: Parameters<typeof registerSubstrateCodexGateway>[1]["modelUpstream"];
+  observeQuota?: Parameters<typeof registerSubstrateCodexGateway>[1]["observeQuota"];
 }
 
 export async function registerSubstrateSessionModelGateway(app: FastifyInstance, options: SessionModelGatewayOptions) {
-  const { issuer, credentials, sessions, getAuthorization, modelUpstream, authorizeOwner } = options;
+  const { issuer, credentials, sessions, getAuthorization, modelUpstream, authorizeOwner, observeQuota } = options;
   const verify = substrateActorVerifier(issuer, undefined, SUBSTRATE_SESSION_AUDIENCE);
   await registerSubstrateCodexGateway(app, {
-    lane: "session", modelUpstream,
+    lane: "session", modelUpstream, ...(observeQuota ? { observeQuota } : {}),
     async authorize(token) {
       const actor = await verify(token);
       const binding = actor && await sessions.active(actor);
@@ -33,7 +34,7 @@ export async function registerSubstrateSessionModelGateway(app: FastifyInstance,
         return current?.sessionId === binding.sessionId && current?.bootId === binding.bootId &&
           current.credentialId === binding.credentialId && current.model === binding.model && await authorizeOwner(binding);
       };
-      if (await isActive()) return { authorization, model: binding.model, isActive };
+      if (await isActive()) return { authorization, credentialId: binding.credentialId, model: binding.model, isActive };
     },
   });
 }

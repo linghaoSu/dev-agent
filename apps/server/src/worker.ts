@@ -322,6 +322,7 @@ export interface WorkerPreparationDependencies {
    * 模块注册了车道处理器的触发类型由 lane-task-runner.ts 跑；absent（用例）= 全部走现有路径。
    */
   taskHandlers?: { registry: TaskHandlerRegistry; ports: ModulePorts };
+  refreshCredentialQuota?: (credentialId: string, runStartedAt?: number) => Promise<void>;
 }
 
 export interface CreateWorkerForQueueInput {
@@ -351,6 +352,7 @@ export interface CreateWorkerForQueueInput {
   reviewLifecycle?: WorkerPreparationDependencies["reviewLifecycle"];
   moduleLifecycleHooks?: WorkerPreparationDependencies["moduleLifecycleHooks"];
   taskHandlers?: WorkerPreparationDependencies["taskHandlers"];
+  refreshCredentialQuota?: WorkerPreparationDependencies["refreshCredentialQuota"];
 }
 
 export function createWorkerPreparationDependencies({
@@ -371,6 +373,7 @@ export function createWorkerPreparationDependencies({
   reviewLifecycle,
   moduleLifecycleHooks,
   taskHandlers,
+  refreshCredentialQuota,
 }: {
   privateQuestions?: PrivateQuestionRuntime;
   workspaceProvider?: WorkerWorkspaceProvider;
@@ -389,6 +392,7 @@ export function createWorkerPreparationDependencies({
   reviewLifecycle?: WorkerPreparationDependencies["reviewLifecycle"];
   moduleLifecycleHooks?: WorkerPreparationDependencies["moduleLifecycleHooks"];
   taskHandlers?: WorkerPreparationDependencies["taskHandlers"];
+  refreshCredentialQuota?: WorkerPreparationDependencies["refreshCredentialQuota"];
 }): WorkerPreparationDependencies {
   return {
     workspaceProvider,
@@ -409,6 +413,7 @@ export function createWorkerPreparationDependencies({
     ...(reviewLifecycle ? { reviewLifecycle } : {}),
     ...(moduleLifecycleHooks ? { moduleLifecycleHooks } : {}),
     ...(taskHandlers ? { taskHandlers } : {}),
+    ...(refreshCredentialQuota ? { refreshCredentialQuota } : {}),
   };
 }
 
@@ -438,6 +443,7 @@ export function createWorkerForQueue({
   reviewLifecycle,
   moduleLifecycleHooks,
   taskHandlers,
+  refreshCredentialQuota,
 }: CreateWorkerForQueueInput): Worker {
   const receipts = config.runnerBackend === "docker" && reporter ? retainedDockerReceipts : undefined;
   const preparation = createWorkerPreparationDependencies({
@@ -458,6 +464,7 @@ export function createWorkerForQueue({
     reviewLifecycle,
     moduleLifecycleHooks,
     taskHandlers,
+    refreshCredentialQuota,
   });
   if (substrateReview) preparation.substrateReview = substrateReview;
   preparation.ownDockerMrWorkspace = ownDockerMrWorkspace;
@@ -2861,7 +2868,14 @@ export class Worker {
    * 原来 finally 里有一处 `return`（Substrate 恢复时发现任务已不归本次运行）：finally 里的 return 会吞掉 try / catch 正在抛出的异常。
    * 搬进方法后这处 return 只能结束本方法，所以改为返回 true，由 processTaskOwned 的 finally 照旧 `return`，吞异常的效果不变；走完全程返回 false。
    */
-  private async finalizeRun(state: TaskRunState, admitted: AdmittedTask, taskId: string, stopClaimHeartbeat: () => Promise<void>): Promise<boolean> {
+  private async finalizeRun(
+    state: TaskRunState,
+    admitted: AdmittedTask,
+    taskId: string,
+    stopClaimHeartbeat: () => Promise<void>,
+    finishedTask: Task,
+    runStartedAt: number,
+  ): Promise<boolean> {
     const { task, runOwner } = admitted;
     const { sweepAfterRun } = state;
     state.stopActorTokenWatch?.();
@@ -2906,6 +2920,12 @@ export class Worker {
         processAfter: state.substrateRecovery.shutdown ? undefined : new Date(Date.now() + retryDelayMs).toISOString(),
       });
       if (retained && !this.shuttingDown) await this.preparation.enqueueTask?.(task.id, { delayMs: retryDelayMs });
+    } else if (this.preparation.refreshCredentialQuota) {
+      const credentialId = retainedCredentialIdForTask(finishedTask);
+      if (credentialId) {
+        void this.preparation.refreshCredentialQuota(credentialId, runStartedAt).catch((error: unknown) =>
+          this.preparation.taskHandlers?.ports.log(`Task ${task.id}: credential quota refresh failed: ${messageFromError(error)}`));
+      }
     }
     return false;
   }
@@ -2914,6 +2934,7 @@ export class Worker {
     const admitted = await this.admitTask(taskId, runnerAbortController);
     if (!admitted) return;
     const { task, runningTask, runOwner } = admitted;
+    const runStartedAt = Date.now();
     const state = createTaskRunState({
       persistRedactorFor: (extraSecrets) => this.persistRedactorFor(extraSecrets),
       addLog: (id, stream, message) => this.store.addLog(id, stream, message),
@@ -2922,9 +2943,11 @@ export class Worker {
     const stopClaimHeartbeat = this.startProcessClaimHeartbeat(runningTask.id, runOwner);
     let workspaceExecutionStarted = false;
     let workspaceExecutionUnconfirmed = false;
+    let activeRun: PreparedRun | undefined;
     try {
       const run = await this.prepareRun(state, admitted, runnerAbortController);
       if (!run) return;
+      activeRun = run;
       workspaceExecutionStarted = Boolean(state.releaseDockerMrWorkspace);
       const exitCode = await this.executeRun(state, admitted, run, runnerAbortController);
       await this.closeRetainedCredential(state);
@@ -2946,7 +2969,8 @@ export class Worker {
       }
       // finalizeRun returns true where the original finally body returned early; returning here keeps that early
       // return discarding an exception still pending from the try or the catch, as it did inside the finally.
-      if (await this.finalizeRun(state, admitted, taskId, stopClaimHeartbeat)) return;
+      const finishedTask = activeRun?.executionTask ?? activeRun?.runnableTask ?? task;
+      if (await this.finalizeRun(state, admitted, taskId, stopClaimHeartbeat, finishedTask, runStartedAt)) return;
     }
   }
 
