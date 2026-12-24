@@ -789,3 +789,96 @@ describe("the copilot migration row stays out of resolution until P3-4 cuts over
     expect(result.method).toBe("copilot");
   });
 });
+
+describe("resolveCredential load distribution, reserve floor, and parent-group fallback", () => {
+  it("distributes within a project by plan-weighted remaining quota and falls back to parent group when project hits reserve floor", async () => {
+    const now = Date.parse("2026-12-24T10:00:00.000Z");
+    const futureReset = now + 3600_000;
+    const projectPlus: CredentialBindingWithCredential = {
+      id: "proj-plus",
+      credentialId: "cred-plus",
+      runnerAgent: "codex",
+      targetKind: "project",
+      targetRef: "42",
+      boundByUserId: 101,
+      boundAt: "2026-12-24T01:00:00.000Z",
+      quota: { source: "codex", planType: "plus", observedAt: now, windows: [{ unit: "percent", remaining: 80, minutes: 300, resetsAt: futureReset }] },
+      credential: { id: "cred-plus", agent: "codex", method: "oauth", label: "Plus", ownerGitlabUserId: 101, ownerUsername: "alice" },
+    };
+    const projectPro: CredentialBindingWithCredential = {
+      id: "proj-pro",
+      credentialId: "cred-pro",
+      runnerAgent: "codex",
+      targetKind: "project",
+      targetRef: "42",
+      projectFallback: true,
+      suspendedFor: ["codex"],
+      boundByUserId: 102,
+      boundAt: "2026-12-24T02:00:00.000Z",
+      quota: { source: "codex", planType: "pro", observedAt: now, windows: [{ unit: "percent", remaining: 60, minutes: 300, resetsAt: futureReset }] },
+      credential: { id: "cred-pro", agent: "codex", method: "oauth", label: "Pro", ownerGitlabUserId: 102, ownerUsername: "bob" },
+    };
+    const parentGroup: CredentialBindingWithCredential = {
+      id: "group-fallback",
+      credentialId: "cred-group",
+      runnerAgent: "codex",
+      targetKind: "group",
+      targetRef: "fe/team",
+      boundByUserId: 103,
+      boundAt: "2026-12-24T00:00:00.000Z",
+      quota: { source: "codex", planType: "plus", observedAt: now, windows: [{ unit: "percent", remaining: 90, minutes: 300, resetsAt: futureReset }] },
+      credential: { id: "cred-group", agent: "codex", method: "oauth", label: "Group", ownerGitlabUserId: 103, ownerUsername: "carol" },
+    };
+
+    const gitlab = {
+      getUser: async (id: number) => ({ id, state: "active" }),
+      getProjectMemberAll: async () => ({ access_level: 30 }),
+      getGroupMemberAll: async () => ({ access_level: 30 }),
+    };
+
+    const storeHighest = {
+      listCredentialBindingsForTargets: async () => [projectPlus, projectPro, parentGroup],
+      getProjectSettings: async () => ({ credentialDistribution: { codex: "highest_quota" as const } }),
+      listGroupSettings: async () => [],
+    };
+    const highest = expectOk(await resolveCredential({
+      agent: "codex",
+      projectId: 42,
+      projectPath: "fe/team/web",
+      store: storeHighest,
+      gitlab,
+      cache: createCredentialResolverCache(),
+      now: () => now,
+    }));
+    // Pro (20x * 60% = 1200) beats Plus (1x * 80% = 80)
+    expect(highest.credentialId).toBe("cred-pro");
+    expect(highest.source).toBe("project");
+
+    // When both project credentials reach their personal reserve floors, parent group acts as fallback
+    const reservedPlus: CredentialBindingWithCredential = {
+      ...projectPlus,
+      credential: { ...projectPlus.credential, reserveQuotaPercent: 80 },
+    };
+    const reservedPro: CredentialBindingWithCredential = {
+      ...projectPro,
+      credential: { ...projectPro.credential, reserveQuotaPercent: 60 },
+    };
+    const fallbackResult = expectOk(await resolveCredential({
+      agent: "codex",
+      projectId: 42,
+      projectPath: "fe/team/web",
+      store: {
+        listCredentialBindingsForTargets: async () => [reservedPlus, reservedPro, parentGroup],
+        getProjectSettings: async () => ({ credentialDistribution: { codex: "weighted_quota" as const } }),
+        listGroupSettings: async () => [],
+      },
+      gitlab,
+      cache: createCredentialResolverCache(),
+      now: () => now,
+      random: () => 0.5,
+    }));
+    expect(fallbackResult.credentialId).toBe("cred-group");
+    expect(fallbackResult.source).toBe("group");
+    expect(fallbackResult.layerRef).toBe("fe/team");
+  });
+});

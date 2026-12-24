@@ -15,6 +15,7 @@ import {
   readInteractiveLogin,
   startInteractiveLogin,
   startMyCopilotDeviceFlow,
+  updateCredential,
   verifyCredential,
   type CopilotCredentialDeviceFlow,
   type CredentialView,
@@ -509,6 +510,7 @@ export function MyCredentialsSection({
   const [dialog, setDialog] = useState<CredentialDialogState>(credentialDialogInitialState);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<CredentialView | null>(null);
+  const [reserveEditing, setReserveEditing] = useState<CredentialView | null>(null);
   const [auditRow, setAuditRow] = useState<CredentialView | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [verifying, setVerifying] = useState<ReadonlySet<string>>(new Set());
@@ -843,6 +845,7 @@ export function MyCredentialsSection({
             onAudit={() => setAuditRow(row)}
             onDelete={() => setPendingDelete(row)}
             onDismissDetail={() => setProbeDetail((map) => withoutProbeDetail(map, row.id))}
+            onEditReserve={() => setReserveEditing(row)}
             loggingIn={loginStarting.has(row.id)}
             onInteractiveLogin={() => void runInteractiveLogin(row)}
             onVerify={() => void runVerify(row)}
@@ -893,6 +896,26 @@ export function MyCredentialsSection({
           onConfirm={() => void confirmDelete(pendingDelete)}
         />
       ) : null}
+      {reserveEditing ? (
+        <ReserveQuotaDialog
+          credential={reserveEditing}
+          onCancel={() => setReserveEditing(null)}
+          onSaved={(updated) => {
+            setCredentials((rows) => rows.map((row) => (row.id === updated.id ? { ...row, ...updated } : row)));
+            setRowNotice((map) => ({
+              ...map,
+              [updated.id]: {
+                tone: "ok",
+                text: updated.reserveQuotaPercent
+                  ? `已设置保底额度为 ${updated.reserveQuotaPercent}%`
+                  : "已取消保底额度",
+              },
+            }));
+            setReserveEditing(null);
+          }}
+          onUnauthorized={reportUnauthorized}
+        />
+      ) : null}
     </section>
   );
 }
@@ -912,6 +935,7 @@ export function CredentialRow({
   onAudit,
   onDelete,
   onDismissDetail,
+  onEditReserve,
   onInteractiveLogin,
   onVerify,
 }: {
@@ -924,12 +948,15 @@ export function CredentialRow({
   onAudit?: () => void;
   onDelete: () => void;
   onDismissDetail: () => void;
+  onEditReserve?: () => void;
   onInteractiveLogin?: () => void;
   onVerify: () => void;
 }) {
   const status = credentialStatus(credential);
   const blockReason = verifyBlockReason(credential);
   const loginBlockReason = interactiveLoginBlockReason(credential);
+  const supportsReserve = ((credential.agent === "codex" && credential.method === "oauth") || credential.method === "copilot")
+    && !credential.disabledReason && !credential.copilotPending && !credential.readOnlyMigrated;
   let primaryAction: "verify" | "login" | "delete" | "audit" = "verify";
   if (!canWrite || blockReason) primaryAction = "audit";
   if (canWrite && credential.copilotPendingExpired) primaryAction = "delete";
@@ -971,6 +998,17 @@ export function CredentialRow({
         使用历史
       </button>
     ),
+    reserve: (
+      <button key="reserve"
+        className="btn"
+        data-testid={`cred-reserve-${credential.id}`}
+        disabled={verifying}
+        onClick={onEditReserve}
+        type="button"
+      >
+        {credential.reserveQuotaPercent ? `保底额度（${credential.reserveQuotaPercent}%）` : "保底额度"}
+      </button>
+    ),
     delete: (
       <button key="delete"
         className="btn btn-danger"
@@ -994,7 +1032,7 @@ export function CredentialRow({
         <span aria-hidden="true" className="credential-type-icon"><KeyRound size={14} /></span>
         <span className="credential-name-block">
           <strong className="cred-name">{credential.label}</strong>
-          <CredentialQuotaInfo quota={credential.quota} />
+          <CredentialQuotaInfo quota={credential.quota} reserveQuotaPercent={credential.reserveQuotaPercent} />
           <span className="cred-sub">
             {credential.agent ? `${AGENT_LABEL[credential.agent]} · ` : ""}{METHOD_LABEL[credential.method]}
           </span>
@@ -1062,7 +1100,8 @@ export function CredentialRow({
           <div className="credential-row-menu-panel">
             {Object.entries(actions).filter(([name]) =>
               name !== primaryAction && !(name === "audit" && primaryAction === "verify") &&
-              !(name === "login" && loginBlockReason) && !(name === "verify" && blockReason),
+              !(name === "login" && loginBlockReason) && !(name === "verify" && blockReason) &&
+              !(name === "reserve" && (!supportsReserve || !onEditReserve)),
             ).map(([, action]) => action)}
           </div>
         </details> : null}
@@ -1590,6 +1629,127 @@ function DeleteCredentialDialog({
         <button className="btn btn-danger" data-testid="cred-delete-confirm" disabled={deleting} onClick={onConfirm} type="button">
           {deleting ? "删除中…" : "删除"}
         </button>
+      </div>
+    </dialog>
+  );
+}
+
+const RESERVE_PRESETS = [0, 10, 20, 30] as const;
+
+function ReserveQuotaDialog({
+  credential,
+  onCancel,
+  onSaved,
+  onUnauthorized,
+}: {
+  credential: CredentialView;
+  onCancel: () => void;
+  onSaved: (updated: CredentialView) => void;
+  onUnauthorized?: (error: unknown) => void;
+}) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const [raw, setRaw] = useState(credential.reserveQuotaPercent ? String(credential.reserveQuotaPercent) : "0");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog || dialog.open) return;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+
+  const parsed = raw.trim() === "" ? 0 : Number(raw.trim());
+  const invalid = !Number.isInteger(parsed) || parsed < 0 || parsed > 99;
+
+  const save = async () => {
+    if (invalid || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const updated = await updateCredential(credential.id, {
+        reserveQuotaPercent: parsed === 0 ? null : parsed,
+      });
+      onSaved(updated);
+    } catch (caught) {
+      if (isSessionExpired(caught)) onUnauthorized?.(caught);
+      setError(createErrorMessage(caught));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <dialog
+      aria-label={`设置「${credential.label}」保底额度`}
+      className="skill-dialog credential-reserve-dialog"
+      onCancel={(event) => {
+        if (busy) event.preventDefault();
+        else onCancel();
+      }}
+      ref={dialogRef}
+    >
+      <div className="skill-dialog-inner">
+        <header className="skill-dialog-head">
+          <span className="skill-dialog-title">
+            <strong>保底额度</strong>
+            <span>凭证「{credential.label}」</span>
+          </span>
+        </header>
+        <div className="skill-dialog-body">
+          <div className="cred-sub">
+            当任意活跃配额窗口的剩余百分比低于或等于保底值时，系统将暂停向此凭证分配 CI 任务，自动切换至同层其他可用凭证或上级群组兜底，直到窗口重置恢复。
+          </div>
+          <div className="credential-reserve-presets">
+            {RESERVE_PRESETS.map((preset) => (
+              <button
+                key={preset}
+                className={parsed === preset ? "btn btn-primary" : "btn"}
+                disabled={busy}
+                onClick={() => {
+                  setRaw(String(preset));
+                  setError(null);
+                }}
+                type="button"
+              >
+                {preset === 0 ? "不设保底" : `${preset}%`}
+              </button>
+            ))}
+          </div>
+          <label className="credential-reserve-input-row">
+            <span>保留比例（0–99）</span>
+            <input
+              aria-label="保底额度百分比"
+              className="agent-auth-input mono"
+              disabled={busy}
+              inputMode="numeric"
+              max={99}
+              min={0}
+              onChange={(event) => {
+                setRaw(event.currentTarget.value);
+                setError(null);
+              }}
+              step={1}
+              type="number"
+              value={raw}
+            />
+            <span>%</span>
+          </label>
+          {invalid && <InlineNotice tone="error">请输入 0 到 99 之间的整数百分比</InlineNotice>}
+          {error && <InlineNotice title="保存失败" tone="error">{error}</InlineNotice>}
+        </div>
+        <footer className="skill-dialog-foot auth-confirm-foot">
+          <button className="btn" disabled={busy} onClick={onCancel} type="button">取消</button>
+          <button
+            className="btn btn-primary"
+            data-testid="cred-reserve-save"
+            disabled={busy || invalid}
+            onClick={() => void save()}
+            type="button"
+          >
+            {busy ? "保存中…" : "保存"}
+          </button>
+        </footer>
       </div>
     </dialog>
   );

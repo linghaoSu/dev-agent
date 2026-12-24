@@ -1,5 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
-import { createTaskCredentialQuotaRefresher, exhausted, headerQuota, probeQuota, quotaObserver } from "../apps/server/src/credential-quota.ts";
+import {
+  createTaskCredentialQuotaRefresher,
+  exhausted,
+  headerQuota,
+  orderCandidatesByDistribution,
+  probeQuota,
+  quotaObserver,
+  quotaPlanMultiplier,
+  quotaUnavailableReason,
+  usableRemainingCapacity,
+} from "../apps/server/src/credential-quota.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import { credentialCandidatesForAgent } from "../apps/server/src/credential-system-fallback.ts";
 
@@ -67,5 +77,75 @@ describe("per-credential quota", () => {
     const futureStart = Date.now() + 10_000;
     await Promise.all([refresh(codex.id, futureStart), refresh(codex.id, futureStart)]);
     expect(verifyCredential).toHaveBeenCalledTimes(1);
+  });
+
+  it("parses Codex planType and Copilot entitlement, preserves planType across header refreshes, and weights capacity", async () => {
+    const resetsAt = Math.ceil(Date.now() / 1000) + 3600;
+    const probed = probeQuota(`CODEX_QUOTA {"windows":[[40,300,${resetsAt}]],"planType":"pro"}\n`);
+    expect(probed?.planType).toBe("pro");
+    expect(probed?.windows[0]?.remaining).toBe(60);
+    expect(quotaPlanMultiplier(probed)).toBe(20);
+
+    const copilotProPlus = headerQuota(
+      new Headers({ "x-quota-snapshot-premium_interactions": "rem=50&ent=1500&rst=2030-01-01T00:00:00Z" }),
+      "copilot",
+    );
+    expect(copilotProPlus?.entitlement).toBe(1500);
+    expect(quotaPlanMultiplier(copilotProPlus)).toBe(5);
+
+    const store = new InMemoryStore();
+    const codex = await store.createCredential({ agent: "codex", method: "oauth", label: "Pro", ownerGitlabUserId: 7, ownerUsername: "alice" });
+    await store.updateCredential(codex.id, { quota: probed! });
+    const observer = quotaObserver(store);
+    observer(codex.id, new Headers({
+      "x-codex-primary-used-percent": "45",
+      "x-codex-primary-window-minutes": "300",
+      "x-codex-primary-reset-at": String(resetsAt),
+    }), "codex");
+    await expect.poll(async () => (await store.getCredential(codex.id))?.quota?.windows[0]?.remaining).toBe(55);
+    expect((await store.getCredential(codex.id))?.quota?.planType).toBe("pro");
+
+    // Pro (20x) at 60% remaining = 1200 capacity > Plus (1x) at 80% remaining = 80 capacity
+    const now = Date.now();
+    const plusQuota = { source: "codex" as const, planType: "plus", observedAt: now, windows: [{ unit: "percent" as const, remaining: 80, minutes: 300, resetsAt: now + 60_000 }] };
+    const proQuota = { source: "codex" as const, planType: "pro", observedAt: now, windows: [{ unit: "percent" as const, remaining: 60, minutes: 300, resetsAt: now + 60_000 }] };
+    expect(usableRemainingCapacity(proQuota, 0, now)).toBe(1200);
+    expect(usableRemainingCapacity(plusQuota, 0, now)).toBe(80);
+    const items = [
+      { id: "plus", quota: plusQuota },
+      { id: "pro", quota: proQuota },
+    ];
+    expect(orderCandidatesByDistribution(items, "priority", now).map((i) => i.id)).toEqual(["plus", "pro"]);
+    expect(orderCandidatesByDistribution(items, "highest_quota", now).map((i) => i.id)).toEqual(["pro", "plus"]);
+    // With random=0.5, cumulative weight for plus is 80/1280 (~6.25%), so 0.5 lands on pro first
+    expect(orderCandidatesByDistribution(items, "weighted_quota", now, () => 0.5).map((i) => i.id)).toEqual(["pro", "plus"]);
+    expect(orderCandidatesByDistribution(items, "weighted_quota", now, () => 0.01).map((i) => i.id)).toEqual(["plus", "pro"]);
+  });
+
+  it("enforces personal reserveQuotaPercent and Copilot exhaustion until reset", () => {
+    const now = Date.now();
+    const codexQuota = {
+      source: "codex" as const,
+      observedAt: now,
+      windows: [
+        { unit: "percent" as const, remaining: 70, minutes: 300, resetsAt: now + 3600_000 },
+        { unit: "percent" as const, remaining: 20, minutes: 10080, resetsAt: now + 86400_000 },
+      ],
+    };
+    expect(quotaUnavailableReason(codexQuota, undefined, now)).toBeUndefined();
+    expect(quotaUnavailableReason(codexQuota, 15, now)).toBeUndefined();
+    expect(quotaUnavailableReason(codexQuota, 20, now)).toBe("reserved");
+    expect(exhausted(codexQuota, now, 20)).toBe(true);
+    // Once both windows reset, it becomes available again
+    expect(quotaUnavailableReason(codexQuota, 20, now + 86400_001)).toBeUndefined();
+
+    const copilotEmpty = {
+      source: "copilot" as const,
+      observedAt: now,
+      windows: [{ unit: "percent" as const, remaining: 0, resetsAt: now + 3600_000 }],
+    };
+    expect(quotaUnavailableReason(copilotEmpty, undefined, now)).toBe("exhausted");
+    expect(exhausted(copilotEmpty, now)).toBe(true);
+    expect(quotaUnavailableReason(undefined, 20, now)).toBeUndefined();
   });
 });

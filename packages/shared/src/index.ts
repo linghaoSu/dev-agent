@@ -21,9 +21,18 @@ export * from "./dependency-go-refs.ts";
 export * from "./substrate-review-index.ts";
 
 
+import type { AgentName } from "./types.ts";
+
+export type CredentialDistributionMode = "priority" | "weighted_quota" | "highest_quota";
+export type CredentialDistributionMap = Partial<Record<AgentName, CredentialDistributionMode>>;
+
 export interface CredentialQuota {
   source: "codex" | "copilot" | "api";
   observedAt: number;
+  /** Codex account plan type (e.g. "plus", "prolite", "pro", "promax", "team", "enterprise"). */
+  planType?: string;
+  /** Copilot monthly premium interaction entitlement (e.g. 50, 300, 1000, 1500). */
+  entitlement?: number;
   windows: Array<{
     unit: "percent" | "requests" | "tokens";
     remaining: number;

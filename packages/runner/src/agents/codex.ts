@@ -170,9 +170,17 @@ const request = (method, params) => new Promise((resolve) => {
   const usage = await request("account/rateLimits/read");
   if (usage.error) return failed(usage.error, "account/rateLimits/read");
   const limits = usage.result?.rateLimits;
+  const planType = typeof limits?.planType === "string" && limits.planType.trim()
+    ? limits.planType.trim()
+    : typeof read.result?.account?.planType === "string" && read.result.account.planType.trim()
+      ? read.result.account.planType.trim()
+      : undefined;
   const windows = [limits?.primary, limits?.secondary].filter(w => Number.isFinite(w?.usedPercent) && Number.isFinite(w?.windowDurationMins))
     .map(w => [w.usedPercent, w.windowDurationMins, Number.isFinite(w.resetsAt) ? w.resetsAt : null]);
-  if (windows.length) process.stdout.write("CODEX_QUOTA " + JSON.stringify(windows) + "\\n");
+  if (windows.length) {
+    const payload = planType ? { windows, planType } : windows;
+    process.stdout.write("CODEX_QUOTA " + JSON.stringify(payload) + "\\n");
+  }
   finish(0, "codex: ChatGPT 登录已被上游接受");
 })().catch((error) => finish(UNCONFIRMED, "codex: 探针异常：" + describe(error)));
 `;

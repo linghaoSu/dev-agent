@@ -207,7 +207,7 @@ interface Logger {
 async function projectResolvers(deps: SettingsEffectiveRoutesDeps, projectId: number, projectPath: string | null, log?: Logger): Promise<Map<string, Resolver>> {
   const { store, config } = deps;
   const project = { id: projectId, pathWithNamespace: projectPath ?? "" };
-  const [moduleResults, visual, autoResolve, preference, profile, harvest, skillRows] = await Promise.all([
+  const [moduleResults, visual, autoResolve, preference, profile, harvest, skillRows, projectSettings] = await Promise.all([
     Promise.all((deps.moduleSettings ?? []).map((resolve) => resolve(project))),
     decideReviewVisualVerification(store, project),
     decideReviewAutoResolve(store, project),
@@ -219,6 +219,7 @@ async function projectResolvers(deps: SettingsEffectiveRoutesDeps, projectId: nu
     store.getProfileSettings({ scopeKind: "project", scopeRef: String(projectId) }),
     store.getProfileHarvestState(projectId),
     store.listSkillBindings(skillBindingChain(projectId, projectPath ?? undefined)),
+    store.getProjectSettings(projectId),
   ]);
   const resolvers = new Map<string, Resolver>([
     ["review.visualVerification", () => ({ value: visual.enabled, source: fromReviewView(visual.source) })],
@@ -231,6 +232,12 @@ async function projectResolvers(deps: SettingsEffectiveRoutesDeps, projectId: nu
         ...(preference.effort ? { effort: { value: preference.effort, source: fromPreference(preference.effortSource) } } : {}),
       };
       return { value: fields, source: nearest(Object.values(fields).map((field) => field.source)) };
+    }],
+    ["credential.distribution", () => {
+      const configured = projectSettings.credentialDistribution;
+      return configured && Object.keys(configured).length > 0
+        ? { value: configured, source: { layer: "project" } }
+        : { value: {}, source: { layer: "default" } };
     }],
     ...await skillResolvers(store, projectId, projectPath, skillRows),
   ]);

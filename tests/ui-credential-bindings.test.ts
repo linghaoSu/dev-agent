@@ -596,6 +596,63 @@ describe("credential bindings section", () => {
     expect(html).toContain("移除");
   });
 
+  it("renders load distribution selector, plan-weighted shares, reserve badge, and inherited parent-group fallbacks", () => {
+    const now = Date.now();
+    const html = renderToStaticMarkup(createElement(CredentialBindingsSection, {
+      target: { kind: "project", ref: "7" },
+      targetLabel: "fe/alpha/web",
+      heading: "凭证",
+      currentUserId: 42,
+      initialCanPrioritize: true,
+      initialDistributionModes: { codex: "weighted_quota" },
+      initialBindings: [
+        binding({
+          id: "b-plus",
+          label: "Plus",
+          runnerAgent: "codex",
+          method: "oauth",
+          primary: true,
+          effective: true,
+          reserveQuotaPercent: 20,
+          quotaState: "ok",
+          quota: { source: "codex", planType: "plus", observedAt: now, windows: [{ unit: "percent", minutes: 300, remaining: 80, resetsAt: now + 3600_000 }] },
+        }),
+        binding({
+          id: "b-pro",
+          label: "Pro",
+          ownerGitlabUserId: 99,
+          ownerUsername: "bob",
+          runnerAgent: "codex",
+          method: "oauth",
+          projectFallback: true,
+          effective: false,
+          quotaState: "ok",
+          quota: { source: "codex", planType: "pro", observedAt: now, windows: [{ unit: "percent", minutes: 300, remaining: 60, resetsAt: now + 3600_000 }] },
+        }),
+      ],
+      initialInheritedFallbacks: {
+        codex: [{
+          source: "group",
+          layerRef: "fe/alpha",
+          activeFallback: false,
+          availableCount: 1,
+          totalCount: 1,
+          items: [{ id: "g1", label: "GroupPool", ownerUsername: "carol", method: "oauth", quotaState: "ok" }],
+        }],
+      },
+      initialCredentials: [],
+    }));
+    expect(html).toContain('data-testid="runner-distribution-codex"');
+    expect(html).toContain("按剩余额度加权");
+    expect(html).toContain("Pro (20x)");
+    expect(html).toContain("保底 20%");
+    expect(html).toContain("预计占比 95%");
+    expect(html).toContain("预计占比 5%");
+    expect(html).toContain("上级兜底");
+    expect(html).toContain("群组 fe/alpha");
+    expect(html).toContain("GroupPool");
+  });
+
   it("declares every hook before the oauthMissing early return", () => {
     // oauth_required flips `oauthMissing` on the SECOND render; a hook declared
     // after that early return changes the hook count and React throws

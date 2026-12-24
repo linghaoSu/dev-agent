@@ -748,6 +748,7 @@ function adminCredentialError(status: number, fallback: string): string {
  */
 export interface CredentialView {
   quota?: import("@ci-agent/shared").CredentialQuota;
+  reserveQuotaPercent?: number;
   id: string;
   agent?: AgentName;
   /** Copilot rows are created through the GitHub device flow. */
@@ -936,6 +937,20 @@ export async function deleteCredential(id: string): Promise<void> {
   const response = await fetch(`/api/credentials/${id}`, { method: "DELETE", credentials: "same-origin" });
   // 204 carries no body; parsing one would throw on the success path.
   if (!response.ok) throw await codedError(response, "删除凭证失败");
+}
+
+export async function updateCredential(
+  id: string,
+  patch: { label?: string; reserveQuotaPercent?: number | null },
+): Promise<CredentialView> {
+  const response = await fetch(`/api/credentials/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    credentials: "same-origin",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+  if (!response.ok) throw await codedError(response, "更新凭证失败");
+  return response.json() as Promise<CredentialView>;
 }
 
 /* ---- 凭证交互登录 (#82 P2-9) --------------------------------------------- */
@@ -1967,6 +1982,8 @@ export interface CredentialBinding {
   verifiedOk?: boolean;
   disabledReason?: string;
   quota?: import("@ci-agent/shared").CredentialQuota;
+  reserveQuotaPercent?: number;
+  quotaState?: "ok" | "exhausted" | "reserved";
   /** Exact-scope winner after server-side owner and membership checks. */
   effective?: boolean;
   /** Runners that selected this binding; unlike effective, preserves legacy wildcard eligibility per runner. */
@@ -2021,12 +2038,63 @@ export async function fetchBoundCredentialTargets(): Promise<{
   return response.json() as Promise<{ targets: CredentialTargetItem[]; degraded: boolean }>;
 }
 
+export type CredentialDistributionMode = import("@ci-agent/shared").CredentialDistributionMode;
+export type CredentialDistributionMap = import("@ci-agent/shared").CredentialDistributionMap;
+
+export interface InheritedFallbackItem {
+  id: string;
+  label: string;
+  ownerUsername?: string;
+  method: CredentialMethod;
+  quota?: import("@ci-agent/shared").CredentialQuota;
+  reserveQuotaPercent?: number;
+  quotaState: "ok" | "exhausted" | "reserved";
+}
+
+export interface InheritedFallbackLayer {
+  source: "group" | "system";
+  layerRef?: string;
+  distributionMode?: CredentialDistributionMode;
+  activeFallback: boolean;
+  availableCount: number;
+  totalCount: number;
+  items: InheritedFallbackItem[];
+}
+
+export interface CredentialBindingsResponse {
+  bindings: CredentialBinding[];
+  canUnbindOthers: boolean;
+  canPrioritize?: boolean;
+  exhaustedAgents?: AgentName[];
+  projectFallbackAgents?: AgentName[];
+  distributionModes?: CredentialDistributionMap;
+  inheritedFallbacks?: Partial<Record<AgentName, InheritedFallbackLayer[]>>;
+}
+
 export async function fetchCredentialBindings(
   target: BindingTarget,
-): Promise<{ bindings: CredentialBinding[]; canUnbindOthers: boolean; canPrioritize?: boolean; exhaustedAgents?: AgentName[]; projectFallbackAgents?: AgentName[] }> {
+): Promise<CredentialBindingsResponse> {
   const response = await fetch(bindingBasePath(target), { credentials: "same-origin" });
   if (!response.ok) throw await codedError(response, "无法读取凭证绑定");
-  return response.json() as Promise<{ bindings: CredentialBinding[]; canUnbindOthers: boolean; canPrioritize?: boolean; exhaustedAgents?: AgentName[]; projectFallbackAgents?: AgentName[] }>;
+  return response.json() as Promise<CredentialBindingsResponse>;
+}
+
+export async function updateCredentialDistribution(
+  target: Exclude<BindingTarget, { kind: "system" }>,
+  runnerAgent: AgentName,
+  mode: CredentialDistributionMode,
+): Promise<{ distributionModes: CredentialDistributionMap }> {
+  const path = target.kind === "project"
+    ? `/api/projects/${encodeURIComponent(target.ref)}/credential-distribution`
+    : `/api/groups/${encodeURIComponent(target.ref)}/credential-distribution`;
+  const response = await fetch(path, {
+    method: "PUT",
+    credentials: "same-origin",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ runnerAgent, mode }),
+  });
+  if (!response.ok) throw await codedError(response, "保存负载分布策略失败");
+  return response.json() as Promise<{ distributionModes: CredentialDistributionMap }>;
 }
 
 export async function orderCredentialFallbacks(target: BindingTarget, primary: CredentialBinding, ids: string[]) {

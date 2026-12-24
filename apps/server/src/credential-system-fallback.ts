@@ -10,8 +10,9 @@
  * the fallback must use the latter, or they silently skip rows tasks do use.
  */
 
-import type { AgentName } from "@ci-agent/shared";
+import type { AgentName, CredentialQuota } from "@ci-agent/shared";
 
+import { quotaUnavailableReason } from "./credential-quota.ts";
 import { credentialSupportsRunner, isCustomProviderMethod } from "./custom-provider.ts";
 import type { CredentialMethod } from "./store.ts";
 
@@ -29,6 +30,7 @@ export interface SystemFallbackCandidate {
   projectFallback?: boolean;
   fallbackIds?: string[];
   exhausted?: boolean;
+  quota?: CredentialQuota;
   credentialId: string;
   runnerAgent?: AgentName;
   modelMapping?: Record<string, string>;
@@ -38,6 +40,7 @@ export interface SystemFallbackCandidate {
     agent?: AgentName;
     method: CredentialMethod;
     disabledReason?: string;
+    reserveQuotaPercent?: number;
   };
 }
 
@@ -52,6 +55,7 @@ export function credentialCandidatesForAgent<T extends SystemFallbackCandidate>(
   agent: AgentName,
   reselectId?: string,
   skippedForQuota?: T[],
+  now = Date.now(),
 ): T[] {
   const primaries = bindings
     .filter((binding) =>
@@ -84,7 +88,10 @@ export function credentialCandidatesForAgent<T extends SystemFallbackCandidate>(
   return [...primaries, ...contributed].flatMap(withPersonalFallbacks).filter(row => {
     if (row.credential.disabledReason !== undefined ||
         (isCustomProviderMethod(row.credential.method) && !row.modelMapping?.model)) return false;
-    if (!row.exhausted || (reselectId !== undefined && row.id === reselectId)) return true;
+    const quotaBlocked = row.quota !== undefined
+      ? quotaUnavailableReason(row.quota, row.credential.reserveQuotaPercent, now) !== undefined
+      : row.exhausted === true;
+    if (!quotaBlocked || (reselectId !== undefined && row.id === reselectId)) return true;
     skippedForQuota?.push(row);
     return false;
   });

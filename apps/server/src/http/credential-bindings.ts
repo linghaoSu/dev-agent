@@ -2,10 +2,11 @@ import { createHash } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
 import type { GitLabProject } from "@ci-agent/gitlab";
-import type { AgentName, CredentialQuota } from "@ci-agent/shared";
+import type { AgentName, CredentialDistributionMap, CredentialDistributionMode, CredentialQuota } from "@ci-agent/shared";
 import { actorIdentityFromOAuth } from "../actor-identity.ts";
 import type { AppConfig } from "../config.ts";
-import type { CredentialResolution } from "../credential-resolver.ts";
+import { quotaUnavailableReason } from "../credential-quota.ts";
+import { groupPathsOf, type CredentialResolution } from "../credential-resolver.ts";
 import { credentialCandidatesForAgent, isSharedFallbackTarget } from "../credential-system-fallback.ts";
 import { credentialSupportsRunner, isCustomProviderMethod, type ProviderCatalog } from "../custom-provider.ts";
 import { AGENT_NAMES } from "../default-agent.ts";
@@ -60,9 +61,17 @@ export interface CredentialBindingRoutesDeps {
     | "listCredentialBindingsByCredential"
     | "listCredentialBindingsByTarget"
     | "createAuditEvent"
-  >;
+  > & Partial<Pick<
+    TaskStore,
+    | "listCredentialBindingsForTargets"
+    | "getProjectSettings"
+    | "updateProjectSettings"
+    | "listGroupSettings"
+    | "updateGroupSettings"
+  >>;
   config: Pick<AppConfig, "gitlabUrl" | "agentAuthManagerUsers">;
-  userAuth: Pick<GitLabUserAuth, "enabled" | "projectAccessLevel" | "groupAccessLevel">;
+  userAuth: Pick<GitLabUserAuth, "enabled" | "projectAccessLevel" | "groupAccessLevel"> &
+    Partial<Pick<GitLabUserAuth, "projectAccessWithPath">>;
   /** Caller-scoped client, used only for the project display snapshot. */
   gitlabUserClientFactory: (accessToken: string) => CredentialBindingGitLab;
   copilotCatalog?: (
@@ -103,6 +112,8 @@ export interface CredentialBindingView {
   verifiedOk?: boolean;
   disabledReason?: string;
   quota?: CredentialQuota;
+  reserveQuotaPercent?: number;
+  quotaState?: "ok" | "exhausted" | "reserved";
   /** Present when the server resolved this exact scope through the task eligibility rules. */
   effective?: boolean;
   /** Exact runner winners; a legacy wildcard can win for one runner but lose for another. */
@@ -114,11 +125,32 @@ export interface CredentialBindingView {
   boundAt: string;
 }
 
+export interface InheritedFallbackItem {
+  id: string;
+  label: string;
+  ownerUsername?: string;
+  method: CredentialSummary["method"];
+  quota?: CredentialQuota;
+  reserveQuotaPercent?: number;
+  quotaState: "ok" | "exhausted" | "reserved";
+}
+
+export interface InheritedFallbackLayer {
+  source: "group" | "system";
+  layerRef?: string;
+  distributionMode?: CredentialDistributionMode;
+  activeFallback: boolean;
+  availableCount: number;
+  totalCount: number;
+  items: InheritedFallbackItem[];
+}
+
 /** A resolved route target plus the audit metadata that scope implies. */
 interface BindingTarget {
   targetKind: CredentialTargetKind;
   targetRef?: string;
   targetLabel?: string;
+  projectPath?: string;
   auditProjectId: number;
   canPrioritize?: boolean;
 }
@@ -178,11 +210,22 @@ export function registerCredentialBindingRoutes(
     }
     if (scope === "project") {
       const projectId = parseProjectId((request.params as { projectId?: string }).projectId);
-      const level = admin && request.method === "DELETE" ? undefined : requireLevel(await userAuth.projectAccessLevel(user, projectId));
+      let level: number | undefined;
+      let projectPath: string | undefined;
+      if (admin && request.method === "DELETE") {
+        level = undefined;
+      } else if (userAuth.projectAccessWithPath) {
+        const access = await userAuth.projectAccessWithPath(user, projectId);
+        level = requireLevel(access.level);
+        projectPath = access.path;
+      } else {
+        level = requireLevel(await userAuth.projectAccessLevel(user, projectId));
+      }
       const canManageOthers = admin || (level !== undefined && level >= MAINTAINER_ACCESS);
       return {
         user,
         target: { targetKind: "project", targetRef: projectId, auditProjectId: Number(projectId),
+          ...(projectPath ? { projectPath } : {}),
           canPrioritize: canManageOthers },
         canUnbindOthers: canManageOthers,
       };
@@ -209,10 +252,14 @@ export function registerCredentialBindingRoutes(
     const exhaustedAgents: AgentName[] = [];
     const projectFallbackAgents: AgentName[] = [];
     const effectiveAgents = new Map<string, AgentName[]>();
+    const hasLocalEffective = new Set<AgentName>();
     for (const agent of AGENT_NAMES) {
       if (!resolveTargetCredential) {
         const first = credentialCandidatesForAgent(bindings, agent)[0];
-        if (first) effectiveAgents.set(first.id, [...(effectiveAgents.get(first.id) ?? []), agent]);
+        if (first) {
+          effectiveAgents.set(first.id, [...(effectiveAgents.get(first.id) ?? []), agent]);
+          hasLocalEffective.add(agent);
+        }
         continue;
       }
       const resolved = await resolveTargetCredential(agent, target);
@@ -224,15 +271,92 @@ export function registerCredentialBindingRoutes(
         const agents = effectiveAgents.get(resolved.bindingId) ?? [];
         agents.push(agent);
         effectiveAgents.set(resolved.bindingId, agents);
+        hasLocalEffective.add(agent);
       }
     }
     for (const binding of bindings) {
       if (binding.projectFallback) projectFallbackAgents.push(...(effectiveAgents.get(binding.id) ?? []));
     }
+
+    let distributionModes: CredentialDistributionMap | undefined;
+    if (target.targetKind === "project" && store.getProjectSettings && target.targetRef && /^\d+$/.test(target.targetRef)) {
+      const settings = await store.getProjectSettings(Number(target.targetRef));
+      if (settings.credentialDistribution && Object.keys(settings.credentialDistribution).length > 0) {
+        distributionModes = settings.credentialDistribution;
+      }
+    } else if (target.targetKind === "group" && store.listGroupSettings && target.targetRef) {
+      const settings = (await store.listGroupSettings([target.targetRef]))[0];
+      if (settings?.credentialDistribution && Object.keys(settings.credentialDistribution).length > 0) {
+        distributionModes = settings.credentialDistribution;
+      }
+    }
+
+    const inheritedFallbacks: Partial<Record<AgentName, InheritedFallbackLayer[]>> = {};
+    if (isSharedFallbackTarget(target.targetKind) && store.listCredentialBindingsForTargets) {
+      const ancestorGroupPaths = target.targetKind === "project"
+        ? (target.projectPath ? groupPathsOf(target.projectPath) : [])
+        : (target.targetRef ? groupPathsOf(target.targetRef) : []);
+      const ancestorTargets: Array<{ targetKind: "group" | "system"; targetRef?: string }> = [
+        ...ancestorGroupPaths.map((path) => ({ targetKind: "group" as const, targetRef: path })),
+        { targetKind: "system" as const },
+      ];
+      const [ancestorBindings, ancestorGroupSettings] = await Promise.all([
+        store.listCredentialBindingsForTargets(ancestorTargets),
+        ancestorGroupPaths.length > 0 && store.listGroupSettings
+          ? store.listGroupSettings(ancestorGroupPaths)
+          : Promise.resolve([]),
+      ]);
+      const groupDistByPath = new Map(ancestorGroupSettings.map((row) => [row.groupPath, row.credentialDistribution]));
+      const now = Date.now();
+      for (const agent of AGENT_NAMES) {
+        const layers: InheritedFallbackLayer[] = [];
+        let activated = hasLocalEffective.has(agent);
+        for (const ancestor of ancestorTargets) {
+          const scoped = ancestorBindings.filter(
+            (row) => row.targetKind === ancestor.targetKind && row.targetRef === ancestor.targetRef,
+          );
+          const skipped: CredentialBindingWithCredential[] = [];
+          const available = credentialCandidatesForAgent(scoped, agent, undefined, skipped, now);
+          const all = [...available, ...skipped];
+          if (all.length === 0) continue;
+          const activeFallback = !activated && available.length > 0;
+          if (activeFallback) activated = true;
+          const mode = ancestor.targetKind === "group" && ancestor.targetRef
+            ? groupDistByPath.get(ancestor.targetRef)?.[agent]
+            : undefined;
+          layers.push({
+            source: ancestor.targetKind,
+            ...(ancestor.targetRef ? { layerRef: ancestor.targetRef } : {}),
+            ...(mode && mode !== "priority" ? { distributionMode: mode } : {}),
+            activeFallback,
+            availableCount: available.length,
+            totalCount: all.length,
+            items: all.map((row) => {
+              const reason = quotaUnavailableReason(row.quota, row.credential.reserveQuotaPercent, now);
+              return {
+                id: row.id,
+                label: row.credential.label,
+                ...(ancestor.targetKind === "group" ? { ownerUsername: row.credential.ownerUsername } : {}),
+                method: row.credential.method,
+                ...(row.quota ? { quota: row.quota } : {}),
+                ...(row.credential.reserveQuotaPercent !== undefined
+                  ? { reserveQuotaPercent: row.credential.reserveQuotaPercent }
+                  : {}),
+                quotaState: reason ?? (row.exhausted ? "exhausted" : "ok"),
+              };
+            }),
+          });
+        }
+        if (layers.length > 0) inheritedFallbacks[agent] = layers;
+      }
+    }
+
     return {
       ...(target.canPrioritize ? { canPrioritize: true } : {}),
       ...(projectFallbackAgents.length ? { projectFallbackAgents } : {}),
       ...(exhaustedAgents.length ? { exhaustedAgents } : {}),
+      ...(distributionModes ? { distributionModes } : {}),
+      ...(Object.keys(inheritedFallbacks).length > 0 ? { inheritedFallbacks } : {}),
       bindings: bindings
         .filter(b => b.projectFallback || b.credential.ownerGitlabUserId === userId ||
           effectiveAgents.get(b.id)?.some(agent => !b.suspendedFor?.includes(agent)))
@@ -249,6 +373,69 @@ export function registerCredentialBindingRoutes(
         }),
       canUnbindOthers,
     };
+  };
+
+  const updateDistribution = async (
+    request: FastifyRequest,
+    user: AuthenticatedGitLabUser,
+    target: BindingTarget,
+  ) => {
+    if (!isSharedFallbackTarget(target.targetKind)) {
+      throw new BindingRouteError(400, "负载分布仅适用于项目和群组", "invalid_request");
+    }
+    if (!target.canPrioritize) {
+      throw new BindingRouteError(
+        403,
+        `需要${target.targetKind === "project" ? "项目" : "群组"} Maintainer 及以上权限或系统管理员才能修改负载分布`,
+        "forbidden",
+      );
+    }
+    const body = (request.body ?? {}) as Record<string, unknown>;
+    const runnerAgent = parseRunnerAgent(body);
+    if (!runnerAgent) {
+      throw new BindingRouteError(400, "runnerAgent 不能为空", "invalid_request");
+    }
+    const mode = body.mode;
+    if (mode !== "priority" && mode !== "weighted_quota" && mode !== "highest_quota") {
+      throw new BindingRouteError(400, "负载分布模式无效", "invalid_request");
+    }
+    let nextMap: CredentialDistributionMap;
+    if (target.targetKind === "project") {
+      if (!store.getProjectSettings || !store.updateProjectSettings) {
+        throw new BindingRouteError(503, "当前存储不支持负载分布设置", "unsupported");
+      }
+      const current = (await store.getProjectSettings(Number(target.targetRef!))).credentialDistribution ?? {};
+      nextMap = { ...current };
+      if (mode === "priority") delete nextMap[runnerAgent];
+      else nextMap[runnerAgent] = mode;
+      await store.updateProjectSettings(
+        Number(target.targetRef!),
+        { credentialDistribution: Object.keys(nextMap).length > 0 ? nextMap : null },
+        user.id,
+      );
+    } else {
+      if (!store.listGroupSettings || !store.updateGroupSettings) {
+        throw new BindingRouteError(503, "当前存储不支持负载分布设置", "unsupported");
+      }
+      const current = (await store.listGroupSettings([target.targetRef!]))[0]?.credentialDistribution ?? {};
+      nextMap = { ...current };
+      if (mode === "priority") delete nextMap[runnerAgent];
+      else nextMap[runnerAgent] = mode;
+      await store.updateGroupSettings(
+        target.targetRef!,
+        { credentialDistribution: Object.keys(nextMap).length > 0 ? nextMap : null },
+        user.id,
+      );
+    }
+    const scope = `${target.targetKind}:${target.targetRef}`;
+    await deps.store.createAuditEvent({
+      actor: actorIdentityFromOAuth(user, deps.config.gitlabUrl),
+      action: "credential_update",
+      source: "console",
+      result: `${scope}:distribution:${runnerAgent}=${mode}`,
+      projectId: target.auditProjectId,
+    }).catch(() => undefined);
+    return { distributionModes: nextMap };
   };
 
   const createBinding = async (
@@ -524,6 +711,13 @@ export function registerCredentialBindingRoutes(
         const { user, target, canUnbindOthers } = await resolveTarget(request, scope);
         return deleteBinding(request, reply, user, target, canUnbindOthers);
       }));
+    if (isSharedFallbackTarget(scope)) {
+      fastify.put(`${prefix}/credential-distribution`, async (request, reply) =>
+        guard(reply, async () => {
+          const { user, target } = await resolveTarget(request, scope);
+          return updateDistribution(request, user, target);
+        }));
+    }
   }
 }
 
@@ -652,6 +846,8 @@ function toBindingView(binding: CredentialBindingWithCredential, effectiveForAge
     ...(credential.verifiedOk !== undefined ? { verifiedOk: credential.verifiedOk } : {}),
     ...(credential.disabledReason !== undefined ? { disabledReason: credential.disabledReason } : {}),
     ...(binding.quota ? { quota: binding.quota } : {}),
+    ...(credential.reserveQuotaPercent !== undefined ? { reserveQuotaPercent: credential.reserveQuotaPercent } : {}),
+    quotaState: quotaUnavailableReason(binding.quota, credential.reserveQuotaPercent) ?? (binding.exhausted ? "exhausted" : "ok"),
     ...(effectiveForAgents === undefined ? {} : { effective: effectiveForAgents.length > 0, effectiveForAgents }),
     targetKind: binding.targetKind,
     ...(binding.targetRef !== undefined ? { targetRef: binding.targetRef } : {}),

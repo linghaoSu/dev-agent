@@ -8307,6 +8307,56 @@ a.actor-badge:hover .actor-name {
 .credential-quota { display:grid; gap:3px; color:var(--text-muted); font-size:12px; line-height:1.45; }
 .credential-quota meter { display:block; width:min(100%,150px); height:8px; accent-color:var(--ok-fg); }
 .credential-quota .empty { color:var(--danger-fg); }
+.credential-quota .reserved { color:var(--warn-fg, #b45309); }
+.credential-quota-meta { display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:2px; }
+.credential-quota-tag {
+  display:inline-flex; align-items:center; padding:1px 6px; border-radius:4px;
+  background:var(--surface-3); color:var(--text); font-size:11px; line-height:1.5;
+}
+.credential-distribution-bar {
+  display:flex; align-items:center; flex-wrap:wrap; gap:8px 12px;
+  padding:8px 12px; border:1px solid var(--border); border-radius:6px;
+  background:var(--bg); font-size:12px; color:var(--text-muted);
+}
+.credential-distribution-bar > label {
+  display:inline-flex; align-items:center; gap:8px; color:var(--text); font-weight:500;
+}
+.credential-distribution-select { flex:0 1 200px; max-width:220px; }
+.credential-pool-badge {
+  background:var(--surface-3); color:var(--text); border-radius:5px; padding:3px; font-weight:600;
+}
+.credential-weight-hint { color:var(--accent-strong); font-variant-numeric:tabular-nums; }
+.credential-inherited {
+  display:grid; gap:8px; padding-top:10px; border-top:1px dashed var(--border);
+}
+.credential-inherited-head {
+  display:flex; align-items:center; justify-content:space-between; gap:8px;
+  font-size:12px; color:var(--text-muted);
+}
+.credential-inherited-head strong { color:var(--text); font-size:12.5px; }
+.credential-inherited-active { color:var(--ok-fg); font-weight:500; }
+.credential-inherited-layer {
+  display:grid; gap:6px; padding:10px 12px; border:1px solid var(--border);
+  border-radius:6px; background:var(--bg); font-size:12px; color:var(--text-muted);
+}
+.credential-inherited-layer.active {
+  border-color:color-mix(in srgb, var(--ok-fg) 40%, var(--border));
+}
+.credential-inherited-layer-head {
+  display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px;
+}
+.credential-inherited-layer-head strong { color:var(--text); font-size:12.5px; }
+.credential-inherited-items {
+  list-style:none; margin:0; padding:0; display:grid; gap:6px;
+}
+.credential-inherited-items li {
+  display:grid; grid-template-columns:minmax(120px, 1fr) minmax(152px, 1fr); gap:12px;
+  align-items:center; padding-top:6px; border-top:1px solid var(--border);
+}
+.credential-reserve-dialog { width:min(460px, 94vw); }
+.credential-reserve-presets { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; }
+.credential-reserve-input-row { display:flex; align-items:center; gap:8px; margin-top:8px; }
+.credential-reserve-input-row input { width:100px; }
 @media(max-width:1160px) {
   .credential-order .credential-usage { grid-column:2; }
   .credential-order li { grid-template-columns:60px minmax(0,1fr); }
