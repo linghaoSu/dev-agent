@@ -550,6 +550,7 @@ describe("credential bindings section", () => {
   it("renders one unnumbered primary and ordered promotion controls on system scope", () => {
     const html = renderToStaticMarkup(createElement(CredentialBindingsSection, {
       target: { kind: "system" }, targetLabel: "system", heading: "凭证", currentUserId: 42,
+      routeRequest: { agent: "codex" },
       initialBindings: [
         binding({ id: "a", label: "Primary", runnerAgent: "codex", primary: true, fallbackIds: ["c", "b"], targetKind: "system", targetRef: undefined }),
         binding({ id: "b", label: "Second", runnerAgent: "codex", primary: false, targetKind: "system", targetRef: undefined }),

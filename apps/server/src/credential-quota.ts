@@ -85,7 +85,7 @@ export function quotaObserver(store: Pick<AgentCredentialStore, "getCredential" 
     recorded.set(id, { at: quota.observedAt, depleted });
     if (pending.get(id) === quota) pending.delete(id);
     return store.getCredential(id).then(async row => {
-      if (row && (row.quota?.observedAt ?? 0) < quota.observedAt) await store.updateCredential(id, { quota }, row);
+      if (row && (row.quota?.observedAt ?? 0) <= quota.observedAt) await store.updateCredential(id, { quota }, row);
     }).catch(() => {
       if (recorded.get(id)?.at === quota.observedAt) recorded.delete(id);
     });

@@ -154,7 +154,7 @@ export function CredentialBindingsSection({
   const [canUnbindOthers, setCanUnbindOthers] = useState(initialCanUnbindOthers);
   const requestSeq = useRef(0);
   const active = useActiveField();
-  const systemField = useGroupField();
+  const systemField = useGroupField(routeRequest ? "credential." + routeRequest.agent : "");
   const inRouter = useInRouterContext();
   const opened = useRef<string>();
   const targetKey = target.kind === "system" ? "system" : `${target.kind}:${target.ref}`;

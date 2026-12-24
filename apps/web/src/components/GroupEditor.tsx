@@ -3,8 +3,8 @@ import { createContext, useContext, useLayoutEffect, useRef, useState, type Reac
 
 export type GroupRow = { label: string; value: string; source?: string };
 
-export function useGroupField() {
-  const [key, setKey] = useState("");
+export function useGroupField(initial = "") {
+  const [key, setKey] = useState(initial);
   const current = useRef({ busy: false, dirty: false });
   const select = (next: string, onSelect?: () => boolean | void, discard = false) => {
     if (current.current.busy) return false;
