@@ -64,14 +64,14 @@ export interface CredentialBindingRoutesDeps {
   > & Partial<Pick<
     TaskStore,
     | "listCredentialBindingsForTargets"
+    | "getKnownProjectPath"
     | "getProjectSettings"
     | "updateProjectSettings"
     | "listGroupSettings"
     | "updateGroupSettings"
   >>;
   config: Pick<AppConfig, "gitlabUrl" | "agentAuthManagerUsers">;
-  userAuth: Pick<GitLabUserAuth, "enabled" | "projectAccessLevel" | "groupAccessLevel"> &
-    Partial<Pick<GitLabUserAuth, "projectAccessWithPath">>;
+  userAuth: Pick<GitLabUserAuth, "enabled" | "projectAccessLevel" | "groupAccessLevel">;
   /** Caller-scoped client, used only for the project display snapshot. */
   gitlabUserClientFactory: (accessToken: string) => CredentialBindingGitLab;
   copilotCatalog?: (
@@ -210,22 +210,11 @@ export function registerCredentialBindingRoutes(
     }
     if (scope === "project") {
       const projectId = parseProjectId((request.params as { projectId?: string }).projectId);
-      let level: number | undefined;
-      let projectPath: string | undefined;
-      if (admin && request.method === "DELETE") {
-        level = undefined;
-      } else if (userAuth.projectAccessWithPath) {
-        const access = await userAuth.projectAccessWithPath(user, projectId);
-        level = requireLevel(access.level);
-        projectPath = access.path;
-      } else {
-        level = requireLevel(await userAuth.projectAccessLevel(user, projectId));
-      }
+      const level = admin && request.method === "DELETE" ? undefined : requireLevel(await userAuth.projectAccessLevel(user, projectId));
       const canManageOthers = admin || (level !== undefined && level >= MAINTAINER_ACCESS);
       return {
         user,
         target: { targetKind: "project", targetRef: projectId, auditProjectId: Number(projectId),
-          ...(projectPath ? { projectPath } : {}),
           canPrioritize: canManageOthers },
         canUnbindOthers: canManageOthers,
       };
@@ -246,7 +235,8 @@ export function registerCredentialBindingRoutes(
     };
   };
 
-  const listBindings = async (target: BindingTarget, canUnbindOthers: boolean, userId: number) => {
+  const listBindings = async (target: BindingTarget, canUnbindOthers: boolean, user: AuthenticatedGitLabUser) => {
+    const userId = user.id;
     const bindings = await store.listCredentialBindingsByTarget(target.targetKind, target.targetRef);
     const resolveTargetCredential = deps.resolveTargetCredential;
     const exhaustedAgents: AgentName[] = [];
@@ -293,8 +283,14 @@ export function registerCredentialBindingRoutes(
 
     const inheritedFallbacks: Partial<Record<AgentName, InheritedFallbackLayer[]>> = {};
     if (isSharedFallbackTarget(target.targetKind) && store.listCredentialBindingsForTargets) {
+      let resolvedProjectPath = target.projectPath;
+      if (target.targetKind === "project" && !resolvedProjectPath && target.targetRef) {
+        resolvedProjectPath = (store.getKnownProjectPath && /^\d+$/.test(target.targetRef)
+          ? await store.getKnownProjectPath(Number(target.targetRef)).catch(() => undefined)
+          : undefined) ?? await projectLabel(deps, user, target.targetRef);
+      }
       const ancestorGroupPaths = target.targetKind === "project"
-        ? (target.projectPath ? groupPathsOf(target.projectPath) : [])
+        ? (resolvedProjectPath ? groupPathsOf(resolvedProjectPath) : [])
         : (target.targetRef ? groupPathsOf(target.targetRef) : []);
       const ancestorTargets: Array<{ targetKind: "group" | "system"; targetRef?: string }> = [
         ...ancestorGroupPaths.map((path) => ({ targetKind: "group" as const, targetRef: path })),
@@ -588,7 +584,7 @@ export function registerCredentialBindingRoutes(
       throw new BindingRouteError(403, "只能解绑自己的绑定", "not_binding_owner");
     }
     if (binding.boundByUserId !== user.id) {
-      const visible = await listBindings(target, canUnbindOthers, user.id);
+      const visible = await listBindings(target, canUnbindOthers, user);
       if (!visible.bindings.some((item) => item.id === bindingId)) {
         throw new BindingRouteError(404, "绑定不存在", "binding_not_found");
       }
@@ -679,7 +675,7 @@ export function registerCredentialBindingRoutes(
     fastify.get(`${prefix}/credential-bindings`, async (request, reply) =>
       guard(reply, async () => {
         const { user, target, canUnbindOthers } = await resolveTarget(request, scope);
-        return listBindings(target, canUnbindOthers, user.id);
+        return listBindings(target, canUnbindOthers, user);
       }));
     fastify.post(`${prefix}/credential-bindings`, async (request, reply) =>
       guard(reply, async () => {

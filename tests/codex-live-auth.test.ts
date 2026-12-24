@@ -92,7 +92,7 @@ describe("Codex live auth check", () => {
   it("emits only numeric usage windows from the existing live probe", () => {
     const result = run("quota", { auth: "{}" });
     expect(result.status).toBe(0);
-    expect(result.stdout).toContain("CODEX_QUOTA [[35,300,1999999999]]");
+    expect(result.stdout).toContain('CODEX_QUOTA {"windows":[[35,300,1999999999]],"planType":"plus"}');
     expect(result.stdout).not.toContain("do-not-print");
   });
 

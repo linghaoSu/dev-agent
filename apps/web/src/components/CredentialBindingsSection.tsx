@@ -558,7 +558,7 @@ export function CredentialBindingsSection({
             current ? "只能切换到自己的凭证。切换后原所有者的列表暂停使用。" : "选择自己的主凭证，选择后立即保存。"}</small>
           {inRouter && <PersonalCredentialsLink />}
         </div>
-        {shared && (
+        {shared && (runnerBindings.length >= 2 || distributionMode !== "priority") && (
           <div className="credential-distribution-bar" data-testid={`runner-distribution-bar-${runner}`}>
             <label htmlFor={`dist-${targetKey}-${runner}`}>负载分布</label>
             <span className="runner-route-select credential-distribution-select">
