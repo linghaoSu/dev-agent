@@ -149,10 +149,24 @@ describe("Manager live activity packaging and wiring contract", () => {
 
   it("wires live activity reporting into every runReview call site in manager.mjs", () => {
     const source = readFileSync("docker/substrate-review/manager.mjs", "utf8");
-    const callSites = [...source.matchAll(/await runReview\(([\s\S]*?)\);/g)];
-    expect(callSites.length).toBeGreaterThanOrEqual(3);
-    for (const match of callSites) {
-      expect(match[1]).toContain("createActivityStarter(");
+    const marker = "await runReview(";
+    const calls: string[] = [];
+    let pos = 0;
+    while ((pos = source.indexOf(marker, pos)) !== -1) {
+      let depth = 1;
+      let i = pos + marker.length;
+      while (i < source.length && depth > 0) {
+        if (source[i] === "(") depth++;
+        else if (source[i] === ")") depth--;
+        i++;
+      }
+      expect(depth).toBe(0);
+      calls.push(source.slice(pos + marker.length, i - 1));
+      pos = i;
+    }
+    expect(calls.length).toBeGreaterThanOrEqual(3);
+    for (const args of calls) {
+      expect(args).toContain("createActivityStarter(");
     }
   });
 });
