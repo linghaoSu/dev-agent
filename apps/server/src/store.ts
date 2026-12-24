@@ -827,6 +827,7 @@ export type CredentialTargetKind = "project" | "group" | "system";
 
 export interface AgentCredentialRecord {
   quota?: import("@ci-agent/shared").CredentialQuota;
+  reserveQuotaPercent?: number;
   id: string;
   /** Present only for runner-native (`apikey` / `oauth`) credentials. */
   agent?: AgentName;
@@ -856,6 +857,7 @@ export interface CredentialSummary {
   ownerUsername: string;
   verifiedOk?: boolean;
   disabledReason?: string;
+  reserveQuotaPercent?: number;
 }
 
 export interface CredentialBindingRecord {
@@ -893,6 +895,7 @@ export type CreateCredentialInput =
  */
 export type UpdateCredentialPatch = {
   quota?: import("@ci-agent/shared").CredentialQuota | null;
+  reserveQuotaPercent?: number | null;
   label?: string;
   /**
    * Owner is the one pair of columns with no `null` form: both are NOT NULL and
@@ -1002,6 +1005,7 @@ export function toCredentialSummary(credential: AgentCredentialRecord): Credenti
     ownerUsername: credential.ownerUsername,
     ...(credential.verifiedOk !== undefined ? { verifiedOk: credential.verifiedOk } : {}),
     ...(credential.disabledReason !== undefined ? { disabledReason: credential.disabledReason } : {}),
+    ...(credential.reserveQuotaPercent !== undefined ? { reserveQuotaPercent: credential.reserveQuotaPercent } : {}),
   };
 }
 
@@ -1051,6 +1055,7 @@ export interface ProjectSettingsRecord {
   reviewVisualRules?: VisualRules | null;
   /** §20.2: when this project's views are generated. */
   reviewViewTiming: ReviewViewTimingScopeMode;
+  credentialDistribution?: import("@ci-agent/shared").CredentialDistributionMap;
   updatedByUserId?: number;
   /** Absent for a project that never saved a setting. */
   updatedAt?: string;
@@ -1065,6 +1070,7 @@ export interface ProjectSettingsPatch {
   reviewVisualVerification?: boolean | null;
   reviewVisualRules?: VisualRules | null;
   reviewViewTiming?: ReviewViewTimingScopeMode;
+  credentialDistribution?: import("@ci-agent/shared").CredentialDistributionMap | null;
 }
 
 export function defaultProjectSettings(projectId: number): ProjectSettingsRecord {
@@ -1081,6 +1087,7 @@ export interface GroupSettingsRecord {
   reviewVisualVerification: boolean | null;
   reviewVisualRules?: VisualRules | null;
   reviewViewTiming: ReviewViewTimingScopeMode;
+  credentialDistribution?: import("@ci-agent/shared").CredentialDistributionMap;
   updatedByUserId?: number;
   updatedAt?: string;
 }
@@ -1092,6 +1099,7 @@ export interface GroupSettingsPatch {
   reviewVisualVerification?: boolean | null;
   reviewVisualRules?: VisualRules | null;
   reviewViewTiming?: ReviewViewTimingScopeMode;
+  credentialDistribution?: import("@ci-agent/shared").CredentialDistributionMap | null;
 }
 
 export function defaultGroupSettings(groupPath: string): GroupSettingsRecord {
@@ -4309,7 +4317,7 @@ export class InMemoryStore implements TaskStore {
         const credential = this.agentCredentials.get(binding.credentialId);
         return credential ? [{
           ...cloneCredentialBinding(binding),
-          ...(exhausted(credential.quota) ? { exhausted: true } : {}),
+          ...(exhausted(credential.quota, Date.now(), credential.reserveQuotaPercent) ? { exhausted: true } : {}),
           ...(credential.quota ? { quota: credential.quota } : {}),
           credential: toCredentialSummary(credential),
         }] : [];
@@ -4403,11 +4411,17 @@ export class InMemoryStore implements TaskStore {
       ...(patch.reviewVisualVerification !== undefined ? { reviewVisualVerification: patch.reviewVisualVerification } : {}),
       ...(patch.reviewVisualRules !== undefined ? { reviewVisualRules: patch.reviewVisualRules } : {}),
       ...(patch.reviewViewTiming !== undefined ? { reviewViewTiming: patch.reviewViewTiming } : {}),
+      ...(patch.credentialDistribution && Object.keys(patch.credentialDistribution).length > 0
+        ? { credentialDistribution: { ...patch.credentialDistribution } }
+        : {}),
       ...(typeof patch.projectPrompt === "string" ? { projectPrompt: patch.projectPrompt } : {}),
       ...(updatedByUserId !== undefined ? { updatedByUserId } : {}),
       updatedAt: new Date().toISOString(),
     };
     if (patch.projectPrompt === null) delete next.projectPrompt;
+    if (patch.credentialDistribution === null || (patch.credentialDistribution && Object.keys(patch.credentialDistribution).length === 0)) {
+      delete next.credentialDistribution;
+    }
     this.projectSettings.set(projectId, next);
     return { ...next };
   }
@@ -4433,9 +4447,15 @@ export class InMemoryStore implements TaskStore {
       ...(patch.reviewVisualVerification !== undefined ? { reviewVisualVerification: patch.reviewVisualVerification } : {}),
       ...(patch.reviewVisualRules !== undefined ? { reviewVisualRules: patch.reviewVisualRules } : {}),
       ...(patch.reviewViewTiming !== undefined ? { reviewViewTiming: patch.reviewViewTiming } : {}),
+      ...(patch.credentialDistribution && Object.keys(patch.credentialDistribution).length > 0
+        ? { credentialDistribution: { ...patch.credentialDistribution } }
+        : {}),
       ...(updatedByUserId !== undefined ? { updatedByUserId } : {}),
       updatedAt: new Date().toISOString(),
     };
+    if (patch.credentialDistribution === null || (patch.credentialDistribution && Object.keys(patch.credentialDistribution).length === 0)) {
+      delete next.credentialDistribution;
+    }
     this.groupSettings.set(groupPath, next);
     return { ...next };
   }

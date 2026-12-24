@@ -13,15 +13,18 @@
  * answers 404 for everyone and every binding under that group reads as invalid.
  */
 
-import type { AgentName, TaskAuthCredentialSource } from "@ci-agent/shared";
+import type { AgentName, CredentialDistributionMode, TaskAuthCredentialSource } from "@ci-agent/shared";
 
 import type { CredentialAttribution } from "./credential-attribution.ts";
+import { orderCandidatesByDistribution } from "./credential-quota.ts";
 import { credentialCandidatesForAgent } from "./credential-system-fallback.ts";
 import type {
   CredentialBindingTarget,
   CredentialBindingWithCredential,
   CredentialMethod,
   CredentialTargetKind,
+  GroupSettingsRecord,
+  ProjectSettingsRecord,
 } from "./store.ts";
 
 /** Hit layer. Same set as P1-8's attribution source, reused rather than re-spelled. */
@@ -73,11 +76,13 @@ export interface CredentialResolutionDenied {
 
 export type CredentialResolution = CredentialResolutionOk | CredentialResolutionDenied;
 
-/** Only the one store method the resolver needs, so tests need not build a TaskStore. */
+/** Only the store methods the resolver needs, so tests need not build a TaskStore. */
 export interface CredentialResolverStore {
   listCredentialBindingsForTargets(
     targets: readonly CredentialBindingTarget[],
   ): Promise<CredentialBindingWithCredential[]>;
+  getProjectSettings?(projectId: number): Promise<Pick<ProjectSettingsRecord, "credentialDistribution">>;
+  listGroupSettings?(groupPaths: readonly string[]): Promise<Array<Pick<GroupSettingsRecord, "groupPath" | "credentialDistribution">>>;
 }
 
 /** Bot client seam; both group/user methods are structural so no concrete client is imported. */
@@ -226,6 +231,8 @@ export interface ResolveCredentialInput {
   cache: CredentialResolverCache;
   /** Single clock for this resolution; shared with the cache. */
   now?: () => number;
+  /** Optional RNG for weighted_quota distribution; defaults to Math.random. */
+  random?: () => number;
   logger?: { warn(obj: unknown, msg: string): void };
 }
 
@@ -430,8 +437,9 @@ export async function resolveCredential(input: ResolveCredentialInput | LiveCred
       ];
 
   const bindings = await input.store.listCredentialBindingsForTargets(targets);
+  const currentNow = now();
   const depleted: CredentialBindingWithCredential[] = [];
-  const candidates = credentialCandidatesForAgent(bindings, input.agent, input.onlyBindingId, depleted)
+  const candidates = credentialCandidatesForAgent(bindings, input.agent, input.onlyBindingId, depleted, currentNow)
     .filter((binding) => input.onlyBindingId === undefined || binding.id === input.onlyBindingId);
 
   const explicitId = actorless ? undefined : input.explicitCredentialId;
@@ -473,15 +481,51 @@ export async function resolveCredential(input: ResolveCredentialInput | LiveCred
     return { ok: false, reason: "explicit_not_allowed", retryable: false, exclusions: context.exclusions };
   }
 
+  const projectTarget = targets.find((target) => target.targetKind === "project" && target.targetRef !== undefined);
+  const groupTargetRefs = targets
+    .filter((target): target is { targetKind: "group"; targetRef: string } => target.targetKind === "group" && typeof target.targetRef === "string")
+    .map((target) => target.targetRef);
+  const projectNumericId = projectTarget?.targetRef !== undefined && /^\d+$/.test(projectTarget.targetRef)
+    ? Number(projectTarget.targetRef)
+    : undefined;
+  const [projectSettings, groupSettingsRows] = await Promise.all([
+    projectNumericId !== undefined && input.store.getProjectSettings
+      ? input.store.getProjectSettings(projectNumericId)
+      : Promise.resolve(undefined),
+    groupTargetRefs.length > 0 && input.store.listGroupSettings
+      ? input.store.listGroupSettings(groupTargetRefs)
+      : Promise.resolve([]),
+  ]);
+  const groupDistributionByPath = new Map(
+    groupSettingsRows.map((row) => [row.groupPath, row.credentialDistribution]),
+  );
+
+  const distributionModeFor = (target: CredentialBindingTarget): CredentialDistributionMode => {
+    if (target.targetKind === "project") {
+      return projectSettings?.credentialDistribution?.[input.agent] ?? "priority";
+    }
+    if (target.targetKind === "group" && target.targetRef) {
+      return groupDistributionByPath.get(target.targetRef)?.[input.agent] ?? "priority";
+    }
+    return "priority";
+  };
+
   const layers = targets.map((target) => ({
     source: target.targetKind,
+    mode: distributionModeFor(target),
     matches: (binding: CredentialBindingWithCredential) => binding.targetKind === target.targetKind &&
       binding.targetRef === target.targetRef,
   }));
 
   for (const layer of layers) {
     let sawUnavailable = false;
-    for (const binding of candidates.filter(layer.matches)) {
+    const layerCandidates = orderCandidatesByDistribution(
+      candidates.filter(layer.matches),
+      layer.mode,
+      currentNow,
+      input.random,
+    );
+    for (const binding of layerCandidates) {
       const verdict = await evaluateCandidate(context, binding);
       if (verdict === "ok") return okOf(binding, layer.source, context.exclusions);
       // An unavailable check does not abort the layer: one owner's 502 must not

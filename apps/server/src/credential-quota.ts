@@ -1,4 +1,4 @@
-import type { CredentialQuota } from "@ci-agent/shared";
+import type { CredentialDistributionMode, CredentialQuota } from "@ci-agent/shared";
 import type { AgentCredentialRecord, AgentCredentialStore } from "./store.ts";
 
 type Window = CredentialQuota["windows"][number];
@@ -7,6 +7,13 @@ const numeric = (value: unknown): number | undefined => {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= Number.MAX_SAFE_INTEGER ? value : undefined;
 };
 
+const PLAN_TYPE_PATTERN = /^[a-z0-9_-]{1,64}$/;
+function normalizePlanType(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const normalized = value.trim().toLowerCase();
+  return PLAN_TYPE_PATTERN.test(normalized) ? normalized : undefined;
+}
+
 function windowOf(used: unknown, minutes: unknown, reset: unknown): Window | undefined {
   const percent = numeric(used), duration = numeric(minutes), seconds = numeric(reset);
   if (percent === undefined || percent > 100 || !duration || duration > 525600) return undefined;
@@ -14,37 +21,60 @@ function windowOf(used: unknown, minutes: unknown, reset: unknown): Window | und
     ...(seconds && seconds < 4102444800 ? { resetsAt: seconds * 1000 } : {}) };
 }
 
-function snapshot(source: CredentialQuota["source"], values: (Window | undefined)[]): CredentialQuota | undefined {
+function snapshot(
+  source: CredentialQuota["source"],
+  values: (Window | undefined)[],
+  meta?: { planType?: string; entitlement?: number },
+): CredentialQuota | undefined {
   const windows = values.filter((value): value is Window => !!value);
-  return windows.length ? { source, windows, observedAt: Date.now() } : undefined;
+  return windows.length
+    ? {
+      source,
+      windows,
+      observedAt: Date.now(),
+      ...(meta?.planType ? { planType: meta.planType } : {}),
+      ...(meta?.entitlement && meta.entitlement > 0 ? { entitlement: meta.entitlement } : {}),
+    }
+    : undefined;
 }
 
-export const CODEX_QUOTA_LINE = /^CODEX_QUOTA (\[.{1,256}\])\s*$/gm;
+export const CODEX_QUOTA_LINE = /^CODEX_QUOTA ([\[{].{1,384}[\]}])\s*$/gm;
 export function probeQuota(stdout: string): CredentialQuota | undefined {
   const line = [...stdout.matchAll(CODEX_QUOTA_LINE)].at(-1);
   if (!line) return;
   try {
     const data: unknown = JSON.parse(line[1]!);
-    if (Array.isArray(data)) return snapshot("codex", data.slice(0, 2).map(row =>
-      Array.isArray(row) ? windowOf(row[0], row[1], row[2]) : undefined));
+    if (Array.isArray(data)) {
+      return snapshot("codex", data.slice(0, 2).map(row =>
+        Array.isArray(row) ? windowOf(row[0], row[1], row[2]) : undefined));
+    }
+    if (data && typeof data === "object" && !Array.isArray(data)) {
+      const record = data as { windows?: unknown; planType?: unknown };
+      if (!Array.isArray(record.windows)) return;
+      const planType = normalizePlanType(record.planType);
+      return snapshot("codex", record.windows.slice(0, 2).map(row =>
+        Array.isArray(row) ? windowOf(row[0], row[1], row[2]) : undefined), planType ? { planType } : undefined);
+    }
   } catch { /* Invalid telemetry never changes the login verdict. */ }
 }
 
 export function headerQuota(headers: Headers, source: "codex" | "copilot" | "api"): CredentialQuota | undefined {
   if (source === "codex") {
+    const planType = normalizePlanType(headers.get("x-codex-plan-type"));
     return snapshot(source, ["primary", "secondary"].map(key => {
       const prefix = "x-codex-" + key;
       return windowOf(headers.get(prefix + "-used-percent"), headers.get(prefix + "-window-minutes"), headers.get(prefix + "-reset-at"));
-    }));
+    }), planType ? { planType } : undefined);
   }
   if (source === "copilot") {
     const raw = headers.get("x-quota-snapshot-premium_interactions");
     if (raw && raw.length <= 2048) {
       const params = new URLSearchParams(raw);
       const remaining = numeric(params.get("rem")), resetsAt = Date.parse(params.get("rst") ?? "");
+      const entitlement = numeric(params.get("ent"));
       if (remaining !== undefined && remaining <= 100) return snapshot(source, [
         { unit: "percent", remaining, ...(Number.isFinite(resetsAt) ? { resetsAt } : {}) },
-      ]);
+      ], entitlement && entitlement > 0 ? { entitlement } : undefined);
     }
   }
   const windows: Window[] = [];
@@ -64,11 +94,146 @@ export function headerQuota(headers: Headers, source: "codex" | "copilot" | "api
   return snapshot("api", windows);
 }
 
+const CODEX_PLAN_MULTIPLIERS: Record<string, number> = {
+  free: 0.25,
+  go: 0.25,
+  plus: 1,
+  team: 1,
+  business: 1,
+  edu: 1,
+  edu_plus: 1,
+  enterprise: 2,
+  ent26: 2,
+  enterprise_cbp_automation: 2,
+  enterprise_cbp_usage_based: 2,
+  prolite: 5,
+  self_serve_business_prolite: 5,
+  pro: 20,
+  edu_pro: 20,
+  promax: 40,
+};
+
+const COPILOT_BASELINE_ENTITLEMENT = 300;
+
+/**
+ * Relative capacity multiplier for subscription tiers so load distribution
+ * accounts for plan size (e.g., Codex Pro 20x at 60% > Plus 1x at 80%;
+ * Copilot Pro+ 1500 > Pro 300). Falls back to 1 when plan is unknown.
+ */
+export function quotaPlanMultiplier(quota?: CredentialQuota): number {
+  if (!quota) return 1;
+  if (quota.source === "codex" && quota.planType) {
+    return CODEX_PLAN_MULTIPLIERS[quota.planType.toLowerCase()] ?? 1;
+  }
+  if (quota.source === "copilot" && quota.entitlement && quota.entitlement > 0) {
+    return Math.max(0.1, quota.entitlement / COPILOT_BASELINE_ENTITLEMENT);
+  }
+  return 1;
+}
+
+/**
+ * Lowest active remaining percentage across subscription windows (Codex / Copilot).
+ * API rate limits are short-lived and model-specific, so they are excluded here.
+ */
+export function effectiveRemainingPercent(quota?: CredentialQuota, now = Date.now()): number | undefined {
+  if (!quota || (quota.source !== "codex" && quota.source !== "copilot")) return undefined;
+  const active = quota.windows.filter((w) =>
+    w.unit === "percent" &&
+    (quota.source === "codex"
+      ? w.resetsAt !== undefined && w.resetsAt > now
+      : w.resetsAt === undefined || w.resetsAt > now),
+  );
+  if (active.length === 0) return undefined;
+  return Math.max(0, Math.min(100, Math.min(...active.map((w) => w.remaining))));
+}
+
+/**
+ * Whether a subscription credential should be skipped because its active quota
+ * is exhausted (0%) or has reached the owner's personal reserve floor.
+ */
+export function quotaUnavailableReason(
+  quota?: CredentialQuota,
+  reserveQuotaPercent?: number,
+  now = Date.now(),
+): "exhausted" | "reserved" | undefined {
+  const remaining = effectiveRemainingPercent(quota, now);
+  if (remaining === undefined) return undefined;
+  if (remaining <= 0) return "exhausted";
+  if (reserveQuotaPercent !== undefined && reserveQuotaPercent > 0 && remaining <= reserveQuotaPercent) {
+    return "reserved";
+  }
+  return undefined;
+}
+
 // API rate limits can be model-specific. Only a fresh, explicitly exhausted
-// subscription window with a known reset may change the order of new tasks.
-export function exhausted(quota?: CredentialQuota, now = Date.now()): boolean {
-  return !!quota && quota.source === "codex" &&
-    quota.windows.some(w => w.remaining === 0 && w.resetsAt !== undefined && w.resetsAt > now);
+// or reserve-capped subscription window may change the order of new tasks.
+export function exhausted(quota?: CredentialQuota, now = Date.now(), reserveQuotaPercent?: number): boolean {
+  return quotaUnavailableReason(quota, reserveQuotaPercent, now) !== undefined;
+}
+
+/**
+ * Effective remaining capacity above the owner's reserve floor, weighted by plan tier.
+ * Unknown-quota credentials receive `(100 - reserve) * planMultiplier` so newly added
+ * bindings still receive traffic and observe real usage.
+ */
+export function usableRemainingCapacity(
+  quota?: CredentialQuota,
+  reserveQuotaPercent = 0,
+  now = Date.now(),
+): number {
+  const reserve = Math.max(0, Math.min(99, reserveQuotaPercent));
+  const remaining = effectiveRemainingPercent(quota, now);
+  const headroom = remaining !== undefined ? Math.max(0, remaining - reserve) : Math.max(1, 100 - reserve);
+  return headroom * quotaPlanMultiplier(quota);
+}
+
+export interface DistributableCandidate {
+  quota?: CredentialQuota;
+  credential?: { reserveQuotaPercent?: number };
+  reserveQuotaPercent?: number;
+}
+
+/**
+ * Orders same-layer eligible candidates according to the scope's load distribution mode.
+ * - `priority`: preserves original priority/fallback order.
+ * - `highest_quota`: sorts descending by `usableRemainingCapacity` (ties keep original order).
+ * - `weighted_quota`: weighted permutation without replacement proportional to `max(1, usableRemainingCapacity)`.
+ */
+export function orderCandidatesByDistribution<T extends DistributableCandidate>(
+  candidates: readonly T[],
+  mode: CredentialDistributionMode = "priority",
+  now = Date.now(),
+  random: () => number = Math.random,
+): T[] {
+  if (mode === "priority" || candidates.length <= 1) return [...candidates];
+  const scored = candidates.map((item, index) => ({
+    item,
+    index,
+    capacity: usableRemainingCapacity(item.quota, item.reserveQuotaPercent ?? item.credential?.reserveQuotaPercent ?? 0, now),
+  }));
+  if (mode === "highest_quota") {
+    return scored
+      .sort((a, b) => (b.capacity - a.capacity) || (a.index - b.index))
+      .map((entry) => entry.item);
+  }
+  const pool = [...scored];
+  const ordered: T[] = [];
+  while (pool.length > 0) {
+    const weights = pool.map((entry) => Math.max(1, entry.capacity));
+    const total = weights.reduce((sum, weight) => sum + weight, 0);
+    const r = Math.min(0.999999999999, Math.max(0, random())) * total;
+    let acc = 0;
+    let pick = pool.length - 1;
+    for (let i = 0; i < pool.length; i += 1) {
+      acc += weights[i]!;
+      if (r < acc) {
+        pick = i;
+        break;
+      }
+    }
+    ordered.push(pool.splice(pick, 1)[0]!.item);
+  }
+  return ordered;
 }
 
 export type QuotaObserver = (id: string, headers: Headers, source: "codex" | "copilot" | "api") => void;
@@ -85,7 +250,18 @@ export function quotaObserver(store: Pick<AgentCredentialStore, "getCredential" 
     recorded.set(id, { at: quota.observedAt, depleted });
     if (pending.get(id) === quota) pending.delete(id);
     return store.getCredential(id).then(async row => {
-      if (row && (row.quota?.observedAt ?? 0) <= quota.observedAt) await store.updateCredential(id, { quota }, row);
+      if (row && (row.quota?.observedAt ?? 0) <= quota.observedAt) {
+        const merged: CredentialQuota = {
+          ...quota,
+          ...(quota.planType === undefined && row.quota?.source === quota.source && row.quota.planType
+            ? { planType: row.quota.planType }
+            : {}),
+          ...(quota.entitlement === undefined && row.quota?.source === quota.source && row.quota.entitlement
+            ? { entitlement: row.quota.entitlement }
+            : {}),
+        };
+        await store.updateCredential(id, { quota: merged }, row);
+      }
     }).catch(() => {
       if (recorded.get(id)?.at === quota.observedAt) recorded.delete(id);
     });

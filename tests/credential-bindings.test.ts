@@ -1117,4 +1117,47 @@ describe("credential binding API", () => {
     });
     expect(casedBinding.json().targetRef).toBe("fe/Alpha");
   });
+
+  it("manages per-runner load distribution (Maintainer+ only) and surfaces inherited parent-group fallbacks", async () => {
+    const dev = await bindingApp({ projectAccess: () => 30 });
+    expect((await dev.app.inject({
+      method: "PUT",
+      url: "/api/projects/7/credential-distribution",
+      headers: dev.headers,
+      payload: { runnerAgent: "codex", mode: "weighted_quota" },
+    })).statusCode).toBe(403);
+
+    const maint = await bindingApp({ projectAccess: () => 40, groupAccess: () => 40 });
+    const put = await maint.app.inject({
+      method: "PUT",
+      url: "/api/projects/7/credential-distribution",
+      headers: maint.headers,
+      payload: { runnerAgent: "codex", mode: "weighted_quota" },
+    });
+    expect(put.statusCode).toBe(200);
+    expect(put.json().distributionModes).toEqual({ codex: "weighted_quota" });
+
+    const groupCred = await seedCredential(maint.store, { agent: "codex", method: "oauth", label: "GroupCodex" });
+    await maint.store.createCredentialBinding({
+      credentialId: groupCred.id,
+      runnerAgent: "codex",
+      targetKind: "group",
+      targetRef: "fe",
+      boundByUserId: SIGNED_IN_USER_ID,
+    }, true);
+
+    const listedGroup = await maint.app.inject({
+      method: "GET",
+      url: "/api/groups/fe%2Falpha/credential-bindings",
+      headers: maint.headers,
+    });
+    expect(listedGroup.statusCode).toBe(200);
+    expect(listedGroup.json().inheritedFallbacks?.codex?.[0]).toMatchObject({
+      source: "group",
+      layerRef: "fe",
+      activeFallback: true,
+      availableCount: 1,
+      totalCount: 1,
+    });
+  });
 });

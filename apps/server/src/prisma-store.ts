@@ -2457,6 +2457,7 @@ export class PrismaTaskStore implements TaskStore {
           verifiedAt: verifiedAt !== undefined ? new Date(verifiedAt) : null,
           verificationCode: input.verificationCode ?? null,
           disabledReason: input.disabledReason ?? null,
+          ...(input.reserveQuotaPercent !== undefined ? { reserveQuotaPercent: input.reserveQuotaPercent } : {}),
         },
       });
       return credentialFromRow(row);
@@ -2502,6 +2503,7 @@ export class PrismaTaskStore implements TaskStore {
     // Prisma already distinguishes "absent key = leave alone" from
     // "null = clear", so only explicit `undefined` values need filtering.
     if (patch.label !== undefined) data.label = patch.label;
+    if (patch.reserveQuotaPercent !== undefined) data.reserveQuotaPercent = patch.reserveQuotaPercent;
     if (patch.ownerGitlabUserId !== undefined) data.ownerGitlabUserId = patch.ownerGitlabUserId;
     if (patch.ownerUsername !== undefined) data.ownerUsername = patch.ownerUsername;
     if (patch.storageDir !== undefined) data.storageDir = patch.storageDir;
@@ -2767,7 +2769,7 @@ export class PrismaTaskStore implements TaskStore {
       const credential = credentialFromRow(row.credential);
       return {
         ...credentialBindingFromRow(row),
-        ...(exhausted(credential.quota) ? { exhausted: true } : {}),
+        ...(exhausted(credential.quota, Date.now(), credential.reserveQuotaPercent) ? { exhausted: true } : {}),
         ...(credential.quota ? { quota: credential.quota } : {}),
         credential: toCredentialSummary(credential),
       };
@@ -2876,6 +2878,13 @@ export class PrismaTaskStore implements TaskStore {
       ...(patch.reviewVisualVerification !== undefined ? { reviewVisualVerification: patch.reviewVisualVerification } : {}),
       ...(patch.reviewVisualRules !== undefined && { reviewVisualRules: patch.reviewVisualRules ?? Prisma.DbNull }),
       ...(patch.reviewViewTiming !== undefined ? { reviewViewTiming: patch.reviewViewTiming } : {}),
+      ...(patch.credentialDistribution !== undefined
+        ? {
+          credentialDistribution: patch.credentialDistribution && Object.keys(patch.credentialDistribution).length > 0
+            ? toJson(patch.credentialDistribution)
+            : Prisma.DbNull,
+        }
+        : {}),
       ...(updatedByUserId !== undefined ? { updatedByUserId } : {}),
     };
     const row = await this.prisma.projectSetting.upsert({
@@ -2906,6 +2915,13 @@ export class PrismaTaskStore implements TaskStore {
       ...(patch.reviewVisualVerification !== undefined ? { reviewVisualVerification: patch.reviewVisualVerification } : {}),
       ...(patch.reviewVisualRules !== undefined && { reviewVisualRules: patch.reviewVisualRules ?? Prisma.DbNull }),
       ...(patch.reviewViewTiming !== undefined ? { reviewViewTiming: patch.reviewViewTiming } : {}),
+      ...(patch.credentialDistribution !== undefined
+        ? {
+          credentialDistribution: patch.credentialDistribution && Object.keys(patch.credentialDistribution).length > 0
+            ? toJson(patch.credentialDistribution)
+            : Prisma.DbNull,
+        }
+        : {}),
       ...(updatedByUserId !== undefined ? { updatedByUserId } : {}),
     };
     const row = await this.prisma.groupSetting.upsert({
@@ -7453,6 +7469,7 @@ const CREDENTIAL_BINDING_ORDER_BY: Prisma.CredentialBindingOrderByWithRelationIn
 function credentialFromRow(row: PrismaAgentCredentialRow): AgentCredentialRecord {
   return {
     ...(row.quota ? { quota: row.quota as unknown as NonNullable<AgentCredentialRecord["quota"]> } : {}),
+    ...(row.reserveQuotaPercent !== null && row.reserveQuotaPercent !== undefined ? { reserveQuotaPercent: row.reserveQuotaPercent } : {}),
     id: row.id,
     ...(row.agent !== null ? { agent: row.agent as AgentName } : {}),
     method: row.method as CredentialMethod,
@@ -7501,6 +7518,9 @@ function projectSettingsFromRow(row: PrismaProjectSettingRow): ProjectSettingsRe
     reviewVisualVerification: row.reviewVisualVerification,
     ...(row.reviewVisualRules !== null && { reviewVisualRules: visualRules.parse(row.reviewVisualRules) }),
     reviewViewTiming: parseReviewViewTimingScopeMode(row.reviewViewTiming),
+    ...(parseCredentialDistribution(row.credentialDistribution)
+      ? { credentialDistribution: parseCredentialDistribution(row.credentialDistribution) }
+      : {}),
     ...(row.updatedByUserId !== null ? { updatedByUserId: row.updatedByUserId } : {}),
     updatedAt: toIso(row.updatedAt),
   };
@@ -7515,9 +7535,26 @@ function groupSettingsFromRow(row: PrismaGroupSettingRow): GroupSettingsRecord {
     reviewVisualVerification: row.reviewVisualVerification,
     ...(row.reviewVisualRules !== null && { reviewVisualRules: visualRules.parse(row.reviewVisualRules) }),
     reviewViewTiming: parseReviewViewTimingScopeMode(row.reviewViewTiming),
+    ...(parseCredentialDistribution(row.credentialDistribution)
+      ? { credentialDistribution: parseCredentialDistribution(row.credentialDistribution) }
+      : {}),
     ...(row.updatedByUserId !== null ? { updatedByUserId: row.updatedByUserId } : {}),
     updatedAt: toIso(row.updatedAt),
   };
+}
+
+function parseCredentialDistribution(
+  value: unknown,
+): import("@ci-agent/shared").CredentialDistributionMap | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const result: import("@ci-agent/shared").CredentialDistributionMap = {};
+  for (const agent of ["codex", "claude", "opencode"] as const) {
+    const mode = (value as Record<string, unknown>)[agent];
+    if (mode === "priority" || mode === "weighted_quota" || mode === "highest_quota") {
+      result[agent] = mode;
+    }
+  }
+  return Object.keys(result).length > 0 ? result : undefined;
 }
 
 function systemSettingsFromRow(row: PrismaSystemSettingRow): SystemSettingsRecord {

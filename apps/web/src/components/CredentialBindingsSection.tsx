@@ -14,11 +14,15 @@ import {
   orderCredentialFallbacks,
   prioritizeCredentialBinding,
   saveBindingModelMapping,
+  updateCredentialDistribution,
   CodedApiError,
   type BindingTarget,
   type CopilotCatalogModel,
   type CredentialBinding,
+  type CredentialDistributionMap,
+  type CredentialDistributionMode,
   type CredentialView,
+  type InheritedFallbackLayer,
 } from "../api.ts";
 import { formatTimestamp, labelForAgent } from "./shared.ts";
 import { GroupEditor, GroupRows, useActiveField, useGroupField } from "./GroupEditor.tsx";
@@ -72,6 +76,47 @@ function methodText(method: CredentialBinding["method"]): string {
   return method === "apikey" ? "API Key" : "登录产物";
 }
 
+const DISTRIBUTION_LABELS: Record<CredentialDistributionMode, string> = {
+  priority: "主备顺序（默认）",
+  weighted_quota: "按剩余额度加权",
+  highest_quota: "最高剩余额度优先",
+};
+
+const DISTRIBUTION_HINTS: Record<CredentialDistributionMode, string> = {
+  priority: "主凭证优先，耗尽或达保底时按顺序回退。",
+  weighted_quota: "按套餐容量与高于保底额度的剩余量加权随机分配。",
+  highest_quota: "优先分配给当前有效剩余额度最高的凭证。",
+};
+
+const PLAN_MULTIPLIERS: Record<string, number> = {
+  free: 0.25, go: 0.25, plus: 1, team: 1, business: 1, edu: 1, edu_plus: 1,
+  enterprise: 2, ent26: 2, enterprise_cbp_automation: 2, enterprise_cbp_usage_based: 2,
+  prolite: 5, self_serve_business_prolite: 5, pro: 20, edu_pro: 20, promax: 40,
+};
+
+function estimatedCapacity(binding: CredentialBinding, now: number): number {
+  const reserve = Math.max(0, Math.min(99, binding.reserveQuotaPercent ?? 0));
+  const quota = binding.quota;
+  let multiplier = 1;
+  let remaining: number | undefined;
+  if (quota && (quota.source === "codex" || quota.source === "copilot")) {
+    if (quota.source === "codex" && quota.planType) {
+      multiplier = PLAN_MULTIPLIERS[quota.planType.toLowerCase()] ?? 1;
+    } else if (quota.source === "copilot" && quota.entitlement && quota.entitlement > 0) {
+      multiplier = Math.max(0.1, quota.entitlement / 300);
+    }
+    const active = quota.windows.filter((w) =>
+      w.unit === "percent" &&
+      (quota.source === "codex"
+        ? w.resetsAt !== undefined && w.resetsAt > now
+        : w.resetsAt === undefined || w.resetsAt > now),
+    );
+    if (active.length > 0) remaining = Math.max(0, Math.min(100, Math.min(...active.map((w) => w.remaining))));
+  }
+  const headroom = remaining !== undefined ? Math.max(0, remaining - reserve) : Math.max(1, 100 - reserve);
+  return Math.max(1, headroom * multiplier);
+}
+
 function optionText(binding: CredentialBinding, currentUserId?: number): string {
   const mine = binding.ownerGitlabUserId === currentUserId ? "我" : `@${binding.ownerUsername}`;
   return `${binding.label} · ${mine} · ${methodText(binding.method)}`;
@@ -109,6 +154,8 @@ export function CredentialBindingsSection({
   initialBindings,
   initialBindingsError,
   initialCredentials,
+  initialDistributionModes,
+  initialInheritedFallbacks,
   onBindingsChanged,
   onChanged,
 }: {
@@ -128,12 +175,18 @@ export function CredentialBindingsSection({
   /** Failed-snapshot companion for static rendering; a successful read clears it. */
   initialBindingsError?: string;
   initialCredentials?: CredentialView[];
+  initialDistributionModes?: CredentialDistributionMap;
+  initialInheritedFallbacks?: Partial<Record<RunnerAgent, InheritedFallbackLayer[]>>;
   onBindingsChanged?: (target: BindingTarget, delta: 1 | -1) => void;
   onChanged?: () => void;
 }) {
   const [bindings, setBindings] = useState<CredentialBinding[]>(initialBindings ?? []);
   const [projectFallbackAgents, setProjectFallbackAgents] = useState<RunnerAgent[]>([]);
   const [exhaustedAgents, setExhaustedAgents] = useState<RunnerAgent[]>([]);
+  const [distributionModes, setDistributionModes] = useState<CredentialDistributionMap>(initialDistributionModes ?? {});
+  const [inheritedFallbacks, setInheritedFallbacks] = useState<Partial<Record<RunnerAgent, InheritedFallbackLayer[]>>>(
+    initialInheritedFallbacks ?? {},
+  );
   const [bindingsError, setBindingsError] = useState<string | null>(initialBindingsError ?? null);
   const [bindingsLoading, setBindingsLoading] = useState(initialBindings === undefined && !initialBindingsError);
   const [credentials, setCredentials] = useState<CredentialView[]>(initialCredentials ?? []);
@@ -171,6 +224,8 @@ export function CredentialBindingsSection({
         setBindings(list.value.bindings);
         setProjectFallbackAgents(list.value.projectFallbackAgents ?? []);
         setExhaustedAgents(list.value.exhaustedAgents ?? []);
+        setDistributionModes(list.value.distributionModes ?? {});
+        setInheritedFallbacks(list.value.inheritedFallbacks ?? {});
         setBindingsError(null);
         setCanPrioritize(list.value.canPrioritize === true);
         setCanUnbindOthers(list.value.canUnbindOthers);
@@ -250,6 +305,8 @@ export function CredentialBindingsSection({
       setBindings(fresh.bindings);
       setProjectFallbackAgents(fresh.projectFallbackAgents ?? []);
       setExhaustedAgents(fresh.exhaustedAgents ?? []);
+      setDistributionModes(fresh.distributionModes ?? {});
+      setInheritedFallbacks(fresh.inheritedFallbacks ?? {});
       setCanUnbindOthers(fresh.canUnbindOthers);
       setBindingsError(null);
       const remaining = deploymentRows(fresh.bindings, runner, currentUserId);
@@ -391,6 +448,24 @@ export function CredentialBindingsSection({
     }
   };
 
+  const changeDistribution = async (runner: RunnerAgent, mode: CredentialDistributionMode) => {
+    if (target.kind === "system" || !canPrioritize || busy) return;
+    setBusy(true);
+    setError(null);
+    setSuccess(null);
+    try {
+      const result = await updateCredentialDistribution(target, runner, mode);
+      setDistributionModes(result.distributionModes);
+      setSuccess(`${labelForAgent(runner)} 负载分布已设为「${DISTRIBUTION_LABELS[mode]}」`);
+      onChanged?.();
+      load();
+    } catch (caught) {
+      setError(bindingErrorMessage(caught));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const canUnbind = (binding: CredentialBinding) =>
     target.kind === "system" ||
     canUnbindOthers ||
@@ -429,6 +504,20 @@ export function CredentialBindingsSection({
     };
     const usingContribution = projectFallbackAgents.includes(runner) || effective?.projectFallback;
     const depleted = exhaustedAgents.includes(runner);
+    const inheritedLayers = shared ? (inheritedFallbacks[runner] ?? []) : [];
+    const activeInherited = inheritedLayers.find((layer) => layer.activeFallback);
+    const distributionMode: CredentialDistributionMode = shared ? (distributionModes[runner] ?? "priority") : "priority";
+    const poolBindings = shared
+      ? [...listed, ...contributions].filter(
+        (b) => !b.disabledReason && !bindingNeedsModelMapping(b) && b.quotaState !== "exhausted" && b.quotaState !== "reserved",
+      )
+      : [];
+    const now = Date.now();
+    const poolCapacities = new Map(poolBindings.map((b) => [b.id, estimatedCapacity(b, now)]));
+    const totalCapacity = [...poolCapacities.values()].reduce((sum, value) => sum + value, 0);
+    const highestPoolId = distributionMode === "highest_quota" && poolBindings.length > 0
+      ? [...poolBindings].sort((a, b) => (poolCapacities.get(b.id) ?? 0) - (poolCapacities.get(a.id) ?? 0))[0]?.id
+      : undefined;
     const inactive = (depleted || runnerBindings.length > 0) && !current;
     const resumable = (b: CredentialBinding) => shared && b.runnerAgent === runner && b.primary === false &&
       !b.projectFallback && !b.disabledReason && b.ownerGitlabUserId === currentUserId &&
@@ -436,11 +525,26 @@ export function CredentialBindingsSection({
     const boundIds = new Set(runnerBindings.map(binding => binding.credentialId));
     const candidates = credentials.filter(credential => credential.disabledReason === undefined &&
       credentialMatchesRunner(credential, runner) && !boundIds.has(credential.id));
+    const activeInheritedLabel = activeInherited
+      ? activeInherited.source === "group" ? `群组 ${activeInherited.layerRef}` : "系统部署级"
+      : undefined;
     const row = {
       label: labelForAgent(runner) + (system ? "" : " 凭证") + (runner === defaultAgent ? "（默认 Agent）" : ""),
-      value: depleted ? "已绑定，额度耗尽" : current?.label ?? (usingContribution ? `${scopeName}兜底生效中` : inactive ? "暂无可用凭证" : system ? "未设置" : scope + "未绑定"),
-      source: depleted ? "等待额度恢复或配置其他可用凭证" : usingContribution ? "已使用成员提供的兜底凭证" : current ? methodText(current.method) + " · @" + current.ownerUsername
-        : inactive ? "请检查绑定状态或模型映射" : system ? "无部署级路由" : project ? "未查询上层凭证" : "按上级群组和系统路由查找",
+      value: depleted
+        ? (activeInheritedLabel ? "本层达限 · 上级兜底生效中" : "已绑定，额度耗尽")
+        : distributionMode !== "priority" && poolBindings.length > 1
+          ? `${DISTRIBUTION_LABELS[distributionMode]}（${poolBindings.length} 份可用）`
+          : current?.label ?? (usingContribution ? `${scopeName}兜底生效中`
+            : activeInheritedLabel ? `继承${activeInheritedLabel}兜底`
+              : inactive ? "暂无可用凭证" : system ? "未设置" : scope + "未绑定"),
+      source: depleted
+        ? (activeInheritedLabel ? `已自动回退至${activeInheritedLabel}兜底` : "等待额度恢复或配置其他可用凭证")
+        : distributionMode !== "priority" && poolBindings.length > 1
+          ? DISTRIBUTION_HINTS[distributionMode]
+          : usingContribution ? "已使用成员提供的兜底凭证"
+            : current ? methodText(current.method) + " · @" + current.ownerUsername
+              : activeInheritedLabel ? `本层未绑定，任务使用${activeInheritedLabel}兜底`
+                : inactive ? "请检查绑定状态或模型映射" : system ? "无部署级路由" : project ? "未查询上层凭证" : "按上级群组和系统路由查找",
     };
     return <GroupEditor key={runner} field={"credential." + runner} busy={busy} rows={[row]} onSelect={() => {
       if (busy || confirming || mapping || clearing) return false;
@@ -449,32 +553,66 @@ export function CredentialBindingsSection({
     }}>
       <div className="runner-route" data-runner={runner} data-testid={`runner-route-${runner}`}>
         <div className="runner-route-controls">
-          <small>{shared ? `第一份凭证自动成为主凭证，后续添加的凭证依次兜底。Developer 及以上可将自己的兜底设为主凭证，${scopeName} Maintainer 及以上或系统管理员可将任一兜底设为主凭证。` :
+          <small>{shared ? `第一份凭证自动成为主凭证，后续添加的凭证依次兜底。Developer 及以上可将自己的兜底设为主凭证，${scopeName} Maintainer 及以上或系统管理员可将任一兜底设为主凭证或调整负载分布。` :
             primary ? "主凭证不可用时，按编号依次尝试。切换主要凭证后，原主凭证排到第 1 位。" :
             current ? "只能切换到自己的凭证。切换后原所有者的列表暂停使用。" : "选择自己的主凭证，选择后立即保存。"}</small>
           {inRouter && <PersonalCredentialsLink />}
         </div>
+        {shared && (runnerBindings.length >= 2 || distributionMode !== "priority") && (
+          <div className="credential-distribution-bar" data-testid={`runner-distribution-bar-${runner}`}>
+            <label htmlFor={`dist-${targetKey}-${runner}`}>负载分布</label>
+            <span className="runner-route-select credential-distribution-select">
+              <select
+                aria-label={`${labelForAgent(runner)} 负载分布模式`}
+                data-testid={`runner-distribution-${runner}`}
+                disabled={busy || !canPrioritize}
+                id={`dist-${targetKey}-${runner}`}
+                onChange={(event) => void changeDistribution(runner, event.currentTarget.value as CredentialDistributionMode)}
+                value={distributionMode}
+              >
+                <option value="priority">{DISTRIBUTION_LABELS.priority}</option>
+                <option value="weighted_quota">{DISTRIBUTION_LABELS.weighted_quota}</option>
+                <option value="highest_quota">{DISTRIBUTION_LABELS.highest_quota}</option>
+              </select>
+            </span>
+            <span>{DISTRIBUTION_HINTS[distributionMode]}{!canPrioritize ? `（仅${scopeName} Maintainer 及以上或管理员可修改）` : ""}</span>
+          </div>
+        )}
         {pending.length > 0 && <small>已绑定 {runnerBindings.length} 份凭证</small>}
-        {!current && !effective && !usingContribution && !depleted && !contributions.length && <small>未配置</small>}
+        {!current && !effective && !usingContribution && !depleted && !contributions.length && !activeInherited && <small>未配置</small>}
         <ul className="credential-order" aria-label={labelForAgent(runner) + " 凭证列表"}>
           {[...listed, ...contributions, ...pending].map(binding => {
             const index = ids.indexOf(binding.id);
             const mine = binding.ownerGitlabUserId === currentUserId;
             const personal = mine ? credentials.find(row => row.id === binding.credentialId) : undefined;
             const first = binding.id === current?.id;
+            const inPool = distributionMode !== "priority" && poolCapacities.has(binding.id);
+            const sharePercent = distributionMode === "weighted_quota" && inPool && totalCapacity > 0
+              ? Math.round(((poolCapacities.get(binding.id) ?? 0) / totalCapacity) * 100)
+              : undefined;
+            const isHighest = distributionMode === "highest_quota" && binding.id === highestPoolId;
             return <li key={binding.id}>
-              <span className={first ? "credential-main" : undefined}>{binding.projectFallback ? `${scopeName}兜底` : first ? "主凭证" : index >= 0 ? index + 1 : "未启用"}</span>
+              <span className={first && distributionMode === "priority" ? "credential-main" : inPool ? "credential-pool-badge" : undefined}>
+                {inPool ? "负载池" : binding.projectFallback ? `${scopeName}兜底` : first ? "主凭证" : index >= 0 ? index + 1 : "未启用"}
+              </span>
               <div><strong>{binding.label}</strong>
                 <div>{methodText(binding.method)} · {mine ? "我" : "@" + binding.ownerUsername}</div>
                 {binding.disabledReason ? "已失效" : bindingNeedsModelMapping(binding) ? "需模型映射" :
-                  binding.id === effective?.id ? "当前生效" : null}
-                {first && <small> · 切换于 {formatTimestamp(binding.boundAt)}</small>}
+                  binding.quotaState === "reserved" ? "已达保底，暂停分配" :
+                    binding.quotaState === "exhausted" ? "额度已耗尽" :
+                      sharePercent !== undefined ? <span className="credential-weight-hint">预计占比 {sharePercent}%</span> :
+                        isHighest ? <span className="credential-weight-hint">当前最高余量</span> :
+                          binding.id === effective?.id ? "当前生效" : null}
+                {first && distributionMode === "priority" && <small> · 切换于 {formatTimestamp(binding.boundAt)}</small>}
                 {mine && binding.modelSlots && <div className="runner-route-mapping-value">
                   {binding.modelSlots.map(slot => slot.label + " " + ((slot.model ?? slot.defaultModel) || "未配置")).join(" · ")}
                 </div>}
               </div>
               <div className="credential-usage">
-                <CredentialQuotaInfo quota={binding.quota ?? personal?.quota} />
+                <CredentialQuotaInfo
+                  quota={binding.quota ?? personal?.quota}
+                  reserveQuotaPercent={binding.reserveQuotaPercent ?? personal?.reserveQuotaPercent}
+                />
                 {mine && personal?.agent === "codex" && personal.method === "oauth" && !personal.disabledReason && !personal.readOnlyMigrated &&
                   <button type="button" disabled={busy} onClick={() => void refreshUsage(personal.id)}>验证并刷新用量</button>}
               </div>
@@ -539,6 +677,46 @@ export function CredentialBindingsSection({
               "兜底 " + (ids.indexOf(effective.id) + 1) + " · " + effective.label) : "本层无可用凭证"}
           </span>}
         </div>
+        {shared && inheritedLayers.length > 0 && (
+          <div className="credential-inherited" data-testid={`runner-inherited-${runner}`}>
+            <div className="credential-inherited-head">
+              <strong>上级兜底</strong>
+              <span>{activeInherited ? "本层暂无可用凭证，已自动回退至上级兜底" : "当本层凭证全部耗尽、达保底或不可用时自动按层级回退"}</span>
+            </div>
+            {inheritedLayers.map((layer) => (
+              <div
+                key={`${layer.source}:${layer.layerRef ?? ""}`}
+                className={`credential-inherited-layer${layer.activeFallback ? " active" : ""}`}
+              >
+                <div className="credential-inherited-layer-head">
+                  <strong>{layer.source === "group" ? `群组 ${layer.layerRef}` : "系统部署级"}</strong>
+                  <span>
+                    可用 {layer.availableCount} / {layer.totalCount}
+                    {layer.distributionMode && layer.distributionMode !== "priority"
+                      ? ` · ${DISTRIBUTION_LABELS[layer.distributionMode]}`
+                      : ""}
+                    {layer.activeFallback && <span className="credential-inherited-active"> · 当前回退生效中</span>}
+                  </span>
+                </div>
+                <ul className="credential-inherited-items">
+                  {layer.items.map((item) => (
+                    <li key={item.id}>
+                      <div>
+                        <strong>{item.label}</strong>
+                        <div>
+                          {methodText(item.method)}
+                          {item.ownerUsername ? ` · @${item.ownerUsername}` : ""}
+                          {item.quotaState === "reserved" ? " · 已达保底" : item.quotaState === "exhausted" ? " · 已耗尽" : ""}
+                        </div>
+                      </div>
+                      <CredentialQuotaInfo quota={item.quota} reserveQuotaPercent={item.reserveQuotaPercent} />
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </div>
+        )}
         {system && <small className="mono">ci/{runner === "claude" ? "claude-runner" : `${runner}-runner`}</small>}
       </div>
     </GroupEditor>;

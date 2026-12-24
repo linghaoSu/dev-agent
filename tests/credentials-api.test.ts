@@ -1394,3 +1394,49 @@ describe("PATCH /api/admin/credentials/:id — re-enable", () => {
     expect(credentialCache.invalidateOwner).not.toHaveBeenCalled();
   });
 });
+
+describe("PATCH /api/credentials/:id reserveQuotaPercent", () => {
+  it("sets and clears reserveQuotaPercent for Codex OAuth and rejects unsupported or out-of-range values", async () => {
+    harness = await credentialsApp();
+    const oauth = await seed(harness.store, { agent: "codex", method: "oauth", label: "my-oauth" });
+    const apiKey = await seed(harness.store, { agent: "codex", method: "apikey", label: "my-key" });
+
+    const setRes = await harness.app.inject({
+      method: "PATCH",
+      url: `/api/credentials/${oauth.id}`,
+      headers: harness.headers,
+      payload: { reserveQuotaPercent: 25 },
+    });
+    expect(setRes.statusCode).toBe(200);
+    expect(setRes.json().reserveQuotaPercent).toBe(25);
+    expect((await harness.store.getCredential(oauth.id))?.reserveQuotaPercent).toBe(25);
+
+    const clearRes = await harness.app.inject({
+      method: "PATCH",
+      url: `/api/credentials/${oauth.id}`,
+      headers: harness.headers,
+      payload: { reserveQuotaPercent: null },
+    });
+    expect(clearRes.statusCode).toBe(200);
+    expect(clearRes.json().reserveQuotaPercent).toBeUndefined();
+    expect((await harness.store.getCredential(oauth.id))?.reserveQuotaPercent).toBeUndefined();
+
+    const outOfRange = await harness.app.inject({
+      method: "PATCH",
+      url: `/api/credentials/${oauth.id}`,
+      headers: harness.headers,
+      payload: { reserveQuotaPercent: 100 },
+    });
+    expect(outOfRange.statusCode).toBe(400);
+    expect(outOfRange.json().code).toBe("invalid_reserve_quota");
+
+    const unsupported = await harness.app.inject({
+      method: "PATCH",
+      url: `/api/credentials/${apiKey.id}`,
+      headers: harness.headers,
+      payload: { reserveQuotaPercent: 20 },
+    });
+    expect(unsupported.statusCode).toBe(400);
+    expect(unsupported.json().code).toBe("invalid_reserve_quota");
+  });
+});

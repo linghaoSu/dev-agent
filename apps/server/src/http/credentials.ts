@@ -137,6 +137,8 @@ export interface CredentialView {
   copilotPending?: boolean;
   /** Pending for over 15 minutes. Rendered only — nothing is written to the row. */
   copilotPendingExpired?: boolean;
+  /** Owner-configured reserve floor percentage (1..99); omitted when unset/0. */
+  reserveQuotaPercent?: number;
   createdAt: string;
   updatedAt: string;
   bindingCount?: number;
@@ -408,26 +410,56 @@ export function registerCredentialRoutes(fastify: FastifyInstance, deps: Credent
       if (!gate) return reply;
       const { credential, user } = gate;
       const raw = (request.body ?? {}) as Record<string, unknown>;
-      const label = typeof raw.label === "string" ? raw.label.trim() : "";
-      if (!LABEL_PATTERN.test(label)) {
-        throw new CredentialRouteError(400, "名称只能是 1-32 位字母、数字、下划线或短横线", "invalid_label");
+      const hasLabel = raw.label !== undefined;
+      const hasReserve = raw.reserveQuotaPercent !== undefined;
+      if (!hasLabel && !hasReserve) {
+        throw new CredentialRouteError(400, "请提供要修改的字段", "invalid_request");
       }
-      // Renaming is the other half of the reserved-label gate: without it a
-      // user could rename a personal row to a reserved label and have it read
-      // as a deployment-level credential.
-      if (isReservedMigrationLabel(label)) {
-        throw new CredentialRouteError(400, "该名称为系统迁移保留，请换一个", "invalid_label");
+      const patch: { label?: string; reserveQuotaPercent?: number | null } = {};
+      const auditParts: string[] = [];
+      if (hasLabel) {
+        const label = typeof raw.label === "string" ? raw.label.trim() : "";
+        if (!LABEL_PATTERN.test(label)) {
+          throw new CredentialRouteError(400, "名称只能是 1-32 位字母、数字、下划线或短横线", "invalid_label");
+        }
+        // Renaming is the other half of the reserved-label gate: without it a
+        // user could rename a personal row to a reserved label and have it read
+        // as a deployment-level credential.
+        if (isReservedMigrationLabel(label)) {
+          throw new CredentialRouteError(400, "该名称为系统迁移保留，请换一个", "invalid_label");
+        }
+        const others = await store.listCredentialsByOwner(user.id);
+        if (others.some((row) => row.id !== credential.id && row.label === label)) {
+          throw new CredentialRouteError(400, "该名称已被你的其他凭证占用", "invalid_label");
+        }
+        patch.label = label;
+        auditParts.push("label");
       }
-      const others = await store.listCredentialsByOwner(user.id);
-      if (others.some((row) => row.id !== credential.id && row.label === label)) {
-        throw new CredentialRouteError(400, "该名称已被你的其他凭证占用", "invalid_label");
+      if (hasReserve) {
+        const supportsReserve = (credential.agent === "codex" && credential.method === "oauth") || credential.method === "copilot";
+        const value = raw.reserveQuotaPercent;
+        if (value === null || value === 0) {
+          patch.reserveQuotaPercent = null;
+        } else {
+          if (!supportsReserve) {
+            throw new CredentialRouteError(400, "仅 Codex OAuth 和 GitHub Copilot 凭证支持设置保底额度", "invalid_reserve_quota");
+          }
+          if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 99) {
+            throw new CredentialRouteError(400, "保底额度必须是 0 到 99 之间的整数百分比", "invalid_reserve_quota");
+          }
+          patch.reserveQuotaPercent = value;
+        }
+        auditParts.push("reserve_quota");
       }
-      // Only the label: replacing key material is delete + recreate, so the
+      // Only metadata: replacing key material is delete + recreate, so the
       // verification columns describe material that has not changed.
-      const updated = await store.updateCredential(credential.id, { label });
+      const updated = await store.updateCredential(credential.id, patch);
       if (!updated) throw new CredentialRouteError(404, "凭证不存在", "not_found");
-      await audit(deps, user, "credential_update", credential.id, "label");
-      return toCredentialView(updated);
+      await audit(deps, user, "credential_update", credential.id, auditParts.join(","));
+      return {
+        ...toCredentialView(updated, (await store.listCredentialBindingsByCredential(updated.id)).length),
+        ...(updated.quota ? { quota: updated.quota } : {}),
+      };
     }));
 
   fastify.delete("/api/credentials/:id", async (request, reply) =>
@@ -819,6 +851,7 @@ export function toCredentialView(credential: AgentCredentialRecord, bindingCount
     ...(credential.disabledReason !== undefined
       ? { disabledReason: credential.disabledReason, disabledReasonText: disabledReasonTextFor(credential.disabledReason) }
       : {}),
+    ...(credential.reserveQuotaPercent !== undefined ? { reserveQuotaPercent: credential.reserveQuotaPercent } : {}),
     ...(readOnlyMigrated ? { readOnlyMigrated: true } : {}),
     ...(copilotPending
       ? {
