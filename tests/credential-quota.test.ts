@@ -34,8 +34,8 @@ describe("per-credential quota", () => {
     await expect.poll(async () => (await store.getCredential(main.credentialId))?.quota?.source).toBe("codex");
     const current = quota ?? (await store.getCredential(main.credentialId))!.quota!;
     expect(exhausted(current)).toBe(true);
-    expect(exhausted(current, current.observedAt + 900000)).toBe(false);
-    expect(exhausted({ ...current, observedAt: resetsAt * 1000 }, resetsAt * 1000)).toBe(false);
+    expect(exhausted(current, current.observedAt + 900000)).toBe(true);
+    expect(exhausted(current, resetsAt * 1000)).toBe(false);
     const rows = await store.listCredentialBindingsByTarget("system");
     expect(credentialCandidatesForAgent(rows, "codex").map(row => row.id)).toEqual([fallback.id]);
   });

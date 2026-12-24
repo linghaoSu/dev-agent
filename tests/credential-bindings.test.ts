@@ -79,6 +79,9 @@ describe("credential binding API", () => {
     const other = await seedCredential(store, { ownerGitlabUserId: 99, ownerUsername: "bob", quota: otherQuota });
     const main = await store.createCredentialBinding({ credentialId: other.id, runnerAgent: "codex",
       targetKind, targetRef, boundByUserId: 99 });
+    const otherFallbackCred = await seedCredential(store, { ownerGitlabUserId: 100, ownerUsername: "carol", label: "Carol" });
+    const otherFallback = await store.createCredentialBinding({ credentialId: otherFallbackCred.id, runnerAgent: "codex",
+      targetKind, targetRef, boundByUserId: 100, projectFallback: true, suspendedFor: ["codex"] });
     const add = (credentialId: string) => app.inject({ method: "POST", url, headers,
       payload: { credentialId, runnerAgent: "codex", projectFallback: true, asFallback: true } });
     expect((await add(other.id)).statusCode).toBe(403);
@@ -86,17 +89,41 @@ describe("credential binding API", () => {
     const response = await add(mine.id);
     expect(response.statusCode).toBe(201);
     const id = response.json().id;
-    expect((await app.inject({ method: "PUT", url: url + "/" + id + "/priority", headers })).statusCode).toBe(403);
+    // Developer cannot promote another member's fallback
+    expect((await app.inject({ method: "PUT", url: url + "/" + otherFallback.id + "/priority", headers })).statusCode).toBe(403);
     expect(await store.getCredentialBinding(main.id)).toEqual(main);
     const list = async () => (await app.inject({ method: "GET", headers, url })).json();
     expect((await list()).bindings).toEqual(expect.arrayContaining([
       expect.objectContaining({ id: main.id, effective: true, quota: otherQuota }),
       expect.objectContaining({ id, effective: false, projectFallback: true }),
     ]));
-    await store.updateCredential(other.id, { disabledReason: "manual" });
-    expect(await list()).toMatchObject({ projectFallbackAgents: ["codex"], bindings: [{ id, effective: true }] });
+    // Developer CAN promote their own fallback, moving the previous primary into the shared fallback queue
+    expect((await app.inject({ method: "PUT", url: url + "/" + id + "/priority", headers })).statusCode).toBe(200);
+    expect(await store.getCredentialBinding(main.id)).toMatchObject({ projectFallback: true, suspendedFor: ["codex"] });
+    expect((await list()).bindings).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id, effective: true }),
+      expect.objectContaining({ id: main.id, effective: false, projectFallback: true }),
+    ]));
     expect((await app.inject({ method: "DELETE", headers, url: url + "/" + id })).statusCode).toBe(204);
-    expect(await store.getCredentialBinding(main.id)).toEqual(main);
+    await store.updateCredential(other.id, { disabledReason: "manual" });
+    expect(await list()).toMatchObject({
+      projectFallbackAgents: ["codex"],
+      bindings: expect.arrayContaining([expect.objectContaining({ id: otherFallback.id, effective: true })]),
+    });
+  });
+
+  it.each(["project", "group"] as const)("lets a system admin with Developer access promote another member's fallback (%s)", async (targetKind) => {
+    const { app, store, headers } = await bindingApp({ overrides: MANAGER_CONFIG, projectAccess: () => 30, groupAccess: () => 30 });
+    const targetRef = targetKind === "project" ? "7" : "fe/alpha";
+    const url = targetKind === "project" ? "/api/projects/7/credential-bindings" : "/api/groups/fe%2Falpha/credential-bindings";
+    const bob = await seedCredential(store, { ownerGitlabUserId: 99, ownerUsername: "bob", label: "Bob" });
+    const carol = await seedCredential(store, { ownerGitlabUserId: 100, ownerUsername: "carol", label: "Carol" });
+    const main = await store.createCredentialBinding({ credentialId: bob.id, runnerAgent: "codex", targetKind, targetRef, boundByUserId: 99 });
+    const fallback = await store.createCredentialBinding({ credentialId: carol.id, runnerAgent: "codex", targetKind, targetRef, boundByUserId: 100, projectFallback: true, suspendedFor: ["codex"] });
+    const listed = await app.inject({ method: "GET", headers, url });
+    expect(listed.json()).toMatchObject({ canPrioritize: true, canUnbindOthers: true });
+    expect((await app.inject({ method: "PUT", headers, url: `${url}/${fallback.id}/priority` })).statusCode).toBe(200);
+    expect(await store.getCredentialBinding(main.id)).toMatchObject({ projectFallback: true, suspendedFor: ["codex"] });
   });
 
   it.each(["project", "group"] as const)("lets only the owner rejoin a paused exact binding without replacing the current primary (%s)", async (targetKind) => {
@@ -582,7 +609,7 @@ describe("credential binding API", () => {
 
   it.each([30, 39])("refuses unbinding someone else's project row below Maintainer (level %i)", async (level) => {
     const { app, store, headers, projectAccessLevel } = await bindingApp({ projectAccess: () => level });
-    const credential = await seedCredential(store);
+    const credential = await seedCredential(store, { ownerGitlabUserId: 99, ownerUsername: "bob" });
     const foreign = await store.createCredentialBinding({
       credentialId: credential.id,
       targetKind: "project",
