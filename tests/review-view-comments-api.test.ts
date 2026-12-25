@@ -418,6 +418,101 @@ describe("GET /api/review-views/:id/drafts", () => {
       },
     ]);
   });
+
+  it("carries drafts written on an earlier view onto the updated view when their lines remain", async () => {
+    const { store, gitlab } = await setup();
+    const OLD_HEAD = "a".repeat(40);
+    const NEW_HEAD = "e".repeat(40);
+    const oldDiff: DiffSnapshot = {
+      baseSha: BASE, startSha: START, headSha: OLD_HEAD, truncated: false,
+      files: [{
+        fileId: "f1", oldPath: "src/a.ts", newPath: "src/a.ts", change: "modified", binary: false, generated: false,
+        additions: 2, deletions: 1, truncated: false, oldLineCount: 30, newLineCount: 31,
+        hunks: [{
+          hunkId: "f1.h1", oldStart: 10, oldLines: 3, newStart: 10, newLines: 4, header: "",
+          lines: [
+            { kind: "context", oldLine: 10, newLine: 10, text: "a" },
+            { kind: "del", oldLine: 11, text: "b" },
+            { kind: "add", newLine: 11, text: "B" },
+            { kind: "add", newLine: 12, text: "C" },
+            { kind: "context", oldLine: 12, newLine: 13, text: "d" },
+          ],
+        }],
+      }],
+    };
+    const { view: oldView } = await store.createReviewView({
+      projectId: 7, mergeRequestIid: 3, generation: 1, headSha: OLD_HEAD, baseSha: BASE, startSha: START, reviewTaskId: "review-old", status: "GENERATING",
+    });
+    await store.updateReviewView(oldView.id, { status: "SUPERSEDED", diff: oldDiff });
+
+    const newDiff: DiffSnapshot = {
+      baseSha: BASE, startSha: START, headSha: NEW_HEAD, truncated: false,
+      lineage: { fromViewId: oldView.id, fromHeadSha: OLD_HEAD, same: {}, changedFrom: { "f1.h1": ["f1.h1"] }, heads: [OLD_HEAD] },
+      files: [{
+        fileId: "f1", oldPath: "src/a.ts", newPath: "src/a.ts", change: "modified", binary: false, generated: false,
+        additions: 2, deletions: 1, truncated: false, oldLineCount: 30, newLineCount: 34,
+        hunks: [{
+          hunkId: "f1.h1", oldStart: 10, oldLines: 3, newStart: 13, newLines: 4, header: "",
+          lines: [
+            { kind: "context", oldLine: 10, newLine: 13, text: "a" },
+            { kind: "del", oldLine: 11, text: "b" },
+            { kind: "add", newLine: 14, text: "B" },
+            { kind: "add", newLine: 15, text: "C_UPDATED" },
+            { kind: "context", oldLine: 12, newLine: 16, text: "d" },
+          ],
+        }],
+      }],
+    };
+    const { view: newView } = await store.createReviewView({
+      projectId: 7, mergeRequestIid: 3, generation: 1, headSha: NEW_HEAD, baseSha: BASE, startSha: START, reviewTaskId: "review-new", status: "GENERATING",
+    });
+    await store.updateReviewView(newView.id, { status: "READY", diff: newDiff });
+
+    gitlab.drafts = [
+      {
+        id: 10, note: "未改动的行应保留",
+        position: { base_sha: BASE, start_sha: START, head_sha: OLD_HEAD, old_path: "src/a.ts", new_path: "src/a.ts", new_line: 11 },
+      },
+      {
+        id: 11, note: "已改写的行应过期",
+        position: { base_sha: BASE, start_sha: START, head_sha: OLD_HEAD, old_path: "src/a.ts", new_path: "src/a.ts", new_line: 12 },
+      },
+    ];
+    const response = await inject("GET", `/api/review-views/${newView.id}/drafts`, undefined, READER);
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual([
+      {
+        draftId: "10", body: "未改动的行应保留", anchor: { hunkId: "f1.h1", side: "new", line: 14 }, file: { fileId: "f1" },
+        path: { oldPath: "src/a.ts", newPath: "src/a.ts" }, outdated: false, resolveDiscussion: false,
+      },
+      {
+        draftId: "11", body: "已改写的行应过期", file: { fileId: "f1" },
+        path: { oldPath: "src/a.ts", newPath: "src/a.ts" }, outdated: true,
+        originalPosition: { oldPath: "src/a.ts", newPath: "src/a.ts", newLine: 12, headSha: OLD_HEAD }, resolveDiscussion: false,
+      },
+    ]);
+
+    gitlab.discussions = [
+      {
+        id: "d-carried",
+        notes: [{
+          id: 91, body: "发布后也应保留", resolvable: true, resolved: false,
+          author: { id: ME, username: "dev", name: "Dev" },
+          position: { base_sha: BASE, start_sha: START, head_sha: OLD_HEAD, old_path: "src/a.ts", new_path: "src/a.ts", new_line: 11 },
+        }],
+      },
+    ];
+    const discussionsRes = await inject("GET", `/api/review-views/${newView.id}/discussions`, undefined, READER);
+    expect(discussionsRes.statusCode).toBe(200);
+    expect(discussionsRes.json().discussions).toEqual([
+      expect.objectContaining({
+        discussionId: "d-carried",
+        outdated: false,
+        anchor: { hunkId: "f1.h1", side: "new", line: 14 },
+        file: { fileId: "f1" },
+      }),
+    ]);
+  });
 });
 
 describe("POST /api/review-views/:id/comments", () => {

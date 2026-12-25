@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import type { GitLabDiscussionNotePosition, GitLabDiscussionPosition } from "../packages/gitlab/src/index.ts";
 import type { DiffSnapshot, ReviewViewCommentAnchor } from "../packages/shared/src/index.ts";
-import { anchorToPosition, gitlabLineCode, positionToAnchor } from "../apps/server/src/modules/review-view/anchor.ts";
+import { anchorToPosition, carryPositionToAnchor, gitlabLineCode, positionToAnchor } from "../apps/server/src/modules/review-view/anchor.ts";
 
 /** review-view-design §13.5: anchors ⇄ GitLab diff positions. */
 
@@ -216,5 +216,154 @@ describe("positionToAnchor", () => {
     { hunkId: "f3.h1", side: "old", line: 1, endLine: 2 },
   ])("round-trips %o", (anchor) => {
     expect(positionToAnchor(diff, asNotePosition(position(anchor))).anchor).toEqual(anchor);
+  });
+});
+
+describe("carryPositionToAnchor", () => {
+  const NEXT_HEAD = "n".repeat(40);
+  const NEXT_BASE = "m".repeat(40);
+
+  const shiftedDiff: DiffSnapshot = {
+    baseSha: BASE,
+    startSha: START,
+    headSha: NEXT_HEAD,
+    truncated: false,
+    files: [
+      {
+        fileId: "f1", oldPath: "src/a.ts", newPath: "src/a.ts", change: "modified", binary: false, generated: false,
+        additions: 3, deletions: 2, truncated: false, oldLineCount: 60, newLineCount: 65,
+        hunks: [
+          {
+            // Same change as diff's f1.h1, shifted down by 5 lines on the new side.
+            hunkId: "f1.h1", oldStart: 10, oldLines: 4, newStart: 15, newLines: 3, header: "function a()",
+            lines: [
+              { kind: "context", oldLine: 10, newLine: 15, text: "a" },
+              { kind: "del", oldLine: 11, text: "b" },
+              { kind: "del", oldLine: 12, text: "c" },
+              { kind: "add", newLine: 16, text: "B" },
+              { kind: "context", oldLine: 13, newLine: 17, text: "d" },
+            ],
+          },
+          {
+            // Modified hunk (not in sameHunkIds): added line y stayed, extra line w inserted after it.
+            hunkId: "f1.h2", oldStart: 40, oldLines: 2, newStart: 44, newLines: 4, header: "",
+            lines: [
+              { kind: "context", oldLine: 40, newLine: 44, text: "x" },
+              { kind: "add", newLine: 45, text: "y" },
+              { kind: "add", newLine: 46, text: "w" },
+              { kind: "context", oldLine: 41, newLine: 47, text: "z" },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+
+  const atOld = (fields: GitLabDiscussionNotePosition): GitLabDiscussionNotePosition => ({
+    base_sha: BASE, start_sha: START, head_sha: HEAD, old_path: "src/a.ts", new_path: "src/a.ts", ...fields,
+  });
+
+  it("carries single-line and multi-line positions through sameHunkIds across line shifts", () => {
+    const source = { diff, sameHunkIds: new Map([["f1.h1", "f1.h1"]]) };
+    expect(carryPositionToAnchor(shiftedDiff, atOld({ new_line: 11 }), source)).toEqual({
+      outdated: false, anchor: { hunkId: "f1.h1", side: "new", line: 16 }, file: { fileId: "f1" },
+    });
+    expect(carryPositionToAnchor(shiftedDiff, atOld({ old_line: 13, new_line: 12 }), source)).toEqual({
+      outdated: false, anchor: { hunkId: "f1.h1", side: "new", line: 17 }, file: { fileId: "f1" },
+    });
+    expect(carryPositionToAnchor(shiftedDiff, atOld({
+      new_line: 11,
+      line_range: { start: { type: "old", old_line: 11 }, end: { type: "new", new_line: 11 } },
+    }), source)).toEqual({
+      outdated: false, anchor: { hunkId: "f1.h1", side: "old", line: 11, endLine: 16, endSide: "new" }, file: { fileId: "f1" },
+    });
+  });
+
+  it("carries an unchanged line inside a modified hunk using text and context", () => {
+    expect(carryPositionToAnchor(shiftedDiff, atOld({ new_line: 40 }), { diff })).toEqual({
+      outdated: false, anchor: { hunkId: "f1.h2", side: "new", line: 45 }, file: { fileId: "f1" },
+    });
+  });
+
+  it("marks a position outdated when the commented line was rewritten", () => {
+    const rewritten: DiffSnapshot = {
+      ...shiftedDiff,
+      files: [{
+        ...shiftedDiff.files[0]!,
+        hunks: [{
+          hunkId: "f1.h1", oldStart: 10, oldLines: 4, newStart: 10, newLines: 3, header: "",
+          lines: [
+            { kind: "context", oldLine: 10, newLine: 10, text: "a" },
+            { kind: "del", oldLine: 11, text: "b" },
+            { kind: "del", oldLine: 12, text: "c" },
+            { kind: "add", newLine: 11, text: "B_REWRITTEN" },
+            { kind: "context", oldLine: 13, newLine: 12, text: "d" },
+          ],
+        }],
+      }],
+    };
+    expect(carryPositionToAnchor(rewritten, atOld({ new_line: 11 }), { diff })).toEqual({
+      outdated: true, file: { fileId: "f1" },
+    });
+  });
+
+  it("does not guess when duplicate lines lack distinguishing context", () => {
+    const repeatedSource: DiffSnapshot = {
+      ...diff,
+      files: [{
+        fileId: "f1", oldPath: "src/dup.ts", newPath: "src/dup.ts", change: "modified", binary: false, generated: false,
+        additions: 1, deletions: 0, truncated: false, oldLineCount: 20, newLineCount: 21,
+        hunks: [{
+          hunkId: "f1.h1", oldStart: 5, oldLines: 2, newStart: 5, newLines: 3, header: "",
+          lines: [
+            { kind: "context", oldLine: 5, newLine: 5, text: "before" },
+            { kind: "add", newLine: 6, text: "}" },
+            { kind: "context", oldLine: 6, newLine: 7, text: "after" },
+          ],
+        }],
+      }],
+    };
+    const repeatedTarget: DiffSnapshot = {
+      ...repeatedSource,
+      headSha: NEXT_HEAD,
+      files: [{
+        ...repeatedSource.files[0]!,
+        hunks: [
+          {
+            hunkId: "f1.h1", oldStart: 1, oldLines: 2, newStart: 1, newLines: 3, header: "",
+            lines: [
+              { kind: "context", oldLine: 1, newLine: 1, text: "other1" },
+              { kind: "add", newLine: 2, text: "}" },
+              { kind: "context", oldLine: 2, newLine: 3, text: "other2" },
+            ],
+          },
+          {
+            hunkId: "f1.h2", oldStart: 10, oldLines: 2, newStart: 10, newLines: 3, header: "",
+            lines: [
+              { kind: "context", oldLine: 10, newLine: 10, text: "other3" },
+              { kind: "add", newLine: 11, text: "}" },
+              { kind: "context", oldLine: 11, newLine: 12, text: "other4" },
+            ],
+          },
+        ],
+      }],
+    };
+    expect(carryPositionToAnchor(
+      repeatedTarget,
+      { base_sha: BASE, start_sha: START, head_sha: HEAD, old_path: "src/dup.ts", new_path: "src/dup.ts", new_line: 6 },
+      { diff: repeatedSource },
+    )).toEqual({ outdated: true, file: { fileId: "f1" } });
+  });
+
+  it("without a source view, preserves new-side lines on same head_sha and deleted lines on same base_sha", () => {
+    expect(carryPositionToAnchor(diff, atOld({ base_sha: NEXT_BASE, new_line: 11 }))).toEqual({
+      outdated: false, anchor: { hunkId: "f1.h1", side: "new", line: 11 }, file: { fileId: "f1" },
+    });
+    expect(carryPositionToAnchor(diff, atOld({ head_sha: NEXT_HEAD, old_line: 12 }))).toEqual({
+      outdated: false, anchor: { hunkId: "f1.h1", side: "old", line: 12 }, file: { fileId: "f1" },
+    });
+    expect(carryPositionToAnchor(diff, atOld({ head_sha: NEXT_HEAD, new_line: 11 }))).toEqual({
+      outdated: true, file: { fileId: "f1" },
+    });
   });
 });
