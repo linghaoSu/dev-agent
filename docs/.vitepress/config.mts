@@ -104,14 +104,71 @@ export default defineConfig({
     search: {
       provider: 'local',
       options: {
+        detailedView: true,
+        miniSearch: {
+          options: {
+            tokenize(text) {
+              const base = text.split(/[\s\p{P}]+/u).filter(Boolean)
+              if (typeof Intl === 'undefined' || typeof Intl.Segmenter !== 'function') {
+                return base
+              }
+              const segmenter = new Intl.Segmenter('zh', { granularity: 'word' })
+              const tokens = [...base]
+              for (const chunk of base) {
+                if (!/[\u4e00-\u9fff]/.test(chunk)) continue
+                const words: string[] = []
+                for (const { segment, isWordLike } of segmenter.segment(chunk)) {
+                  if (isWordLike) words.push(segment)
+                }
+                for (let i = 0; i < words.length; i += 1) {
+                  tokens.push(words[i]!)
+                  if (i + 1 < words.length) {
+                    tokens.push(words[i]! + words[i + 1]!)
+                  }
+                }
+              }
+              return tokens
+            },
+          },
+        },
         locales: {
+          root: {
+            translations: {
+              button: { buttonText: 'Quick access', buttonAriaLabel: 'Search docs' },
+              modal: {
+                displayDetails: 'Display detailed list',
+                resetButtonTitle: 'Reset search',
+                backButtonTitle: 'Close search',
+                noResultsText: 'No results for',
+                footer: {
+                  selectText: 'to select',
+                  selectKeyAriaLabel: 'enter',
+                  navigateText: 'to navigate',
+                  navigateUpKeyAriaLabel: 'up arrow',
+                  navigateDownKeyAriaLabel: 'down arrow',
+                  closeText: 'to close',
+                  closeKeyAriaLabel: 'escape',
+                },
+              },
+            },
+          },
           zh: {
             translations: {
-              button: { buttonText: '搜索文档', buttonAriaLabel: '搜索文档' },
+              button: { buttonText: '快速访问', buttonAriaLabel: '搜索文档' },
               modal: {
+                displayDetails: '显示详情列表',
+                resetButtonTitle: '清除查询',
+                backButtonTitle: '关闭搜索',
                 noResultsText: '没有找到相关内容',
-                resetButtonTitle: '清除',
-                footer: { selectText: '打开', navigateText: '切换', closeText: '关闭' },
+                footer: {
+                  selectText: '打开',
+                  selectKeyAriaLabel: '回车',
+                  navigateText: '切换',
+                  navigateUpKeyAriaLabel: '向上箭头',
+                  navigateDownKeyAriaLabel: '向下箭头',
+                  closeText: '关闭',
+                  closeKeyAriaLabel: '退出键',
+                },
               },
             },
           },
