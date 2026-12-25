@@ -356,6 +356,36 @@ export async function readNativeCodexApiKey(dir: string): Promise<string | undef
   return typeof record?.OPENAI_API_KEY === "string" ? assertBareSecret(record.OPENAI_API_KEY) : undefined;
 }
 
+const CODEX_PLAN_TYPE_PATTERN = /^[a-z0-9_-]{1,64}$/;
+
+function planTypeFromJwt(token: unknown): string | undefined {
+  if (typeof token !== "string") return undefined;
+  const payload = token.split(".")[1];
+  if (!payload) return undefined;
+  try {
+    const claims = asRecord(JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as unknown);
+    const authClaim = asRecord(claims?.["https://api.openai.com/auth"]);
+    const raw = authClaim?.chatgpt_plan_type ?? claims?.chatgpt_plan_type;
+    if (typeof raw !== "string") return undefined;
+    const normalized = raw.trim().toLowerCase();
+    return CODEX_PLAN_TYPE_PATTERN.test(normalized) ? normalized : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Failure-free read of the ChatGPT subscription plan type (`plus`, `pro`,
+ * `prolite`, `team`, etc.) from Codex's local `auth.json` JWT claims.
+ * Never returns or logs any secret token or account identifier.
+ */
+export async function readCodexPlanType(dir: string): Promise<string | undefined> {
+  const record = await readJsonRecord(path.join(dir, "auth.json"));
+  const tokens = asRecord(record?.tokens);
+  if (!tokens) return undefined;
+  return planTypeFromJwt(tokens.id_token) ?? planTypeFromJwt(tokens.access_token);
+}
+
 /** The native Claude API-key form stores only a key for Anthropic's own API. */
 export async function readNativeClaudeApiKey(dir: string): Promise<string | undefined> {
   const content = await readPrivateSourceFile(dir, "settings.json");

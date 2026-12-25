@@ -5,7 +5,7 @@ import type { GitLabProject } from "@ci-agent/gitlab";
 import type { AgentName, CredentialDistributionMap, CredentialDistributionMode, CredentialQuota } from "@ci-agent/shared";
 import { actorIdentityFromOAuth } from "../actor-identity.ts";
 import type { AppConfig } from "../config.ts";
-import { quotaUnavailableReason } from "../credential-quota.ts";
+import { enrichCodexQuotaPlanType, quotaUnavailableReason } from "../credential-quota.ts";
 import { groupPathsOf, type CredentialResolution } from "../credential-resolver.ts";
 import { credentialCandidatesForAgent, isSharedFallbackTarget } from "../credential-system-fallback.ts";
 import { credentialSupportsRunner, isCustomProviderMethod, type ProviderCatalog } from "../custom-provider.ts";
@@ -63,6 +63,7 @@ export interface CredentialBindingRoutesDeps {
     | "createAuditEvent"
   > & Partial<Pick<
     TaskStore,
+    | "updateCredential"
     | "listCredentialBindingsForTargets"
     | "getKnownProjectPath"
     | "getProjectSettings"
@@ -70,7 +71,7 @@ export interface CredentialBindingRoutesDeps {
     | "listGroupSettings"
     | "updateGroupSettings"
   >>;
-  config: Pick<AppConfig, "gitlabUrl" | "agentAuthManagerUsers">;
+  config: Pick<AppConfig, "gitlabUrl" | "agentAuthManagerUsers"> & Partial<Pick<AppConfig, "credentialsRoot">>;
   userAuth: Pick<GitLabUserAuth, "enabled" | "projectAccessLevel" | "groupAccessLevel">;
   /** Caller-scoped client, used only for the project display snapshot. */
   gitlabUserClientFactory: (accessToken: string) => CredentialBindingGitLab;
@@ -235,9 +236,31 @@ export function registerCredentialBindingRoutes(
     };
   };
 
+  const enrichBindingQuotas = async (rows: CredentialBindingWithCredential[]): Promise<void> => {
+    if (!config.credentialsRoot) return;
+    const missing = [...new Set(
+      rows
+        .filter((row) => row.credential.agent === "codex" && row.credential.method === "oauth" && !row.quota?.planType)
+        .map((row) => row.credentialId),
+    )];
+    if (missing.length === 0) return;
+    const enrichedById = new Map<string, CredentialQuota>();
+    await Promise.all(missing.map(async (credentialId) => {
+      const full = await store.getCredential(credentialId).catch(() => undefined);
+      if (!full) return;
+      const quota = await enrichCodexQuotaPlanType(full, config, store.updateCredential ? { updateCredential: store.updateCredential.bind(store) } : undefined);
+      if (quota) enrichedById.set(credentialId, quota);
+    }));
+    for (const row of rows) {
+      const enriched = enrichedById.get(row.credentialId);
+      if (enriched) row.quota = enriched;
+    }
+  };
+
   const listBindings = async (target: BindingTarget, canUnbindOthers: boolean, user: AuthenticatedGitLabUser) => {
     const userId = user.id;
     const bindings = await store.listCredentialBindingsByTarget(target.targetKind, target.targetRef);
+    await enrichBindingQuotas(bindings);
     const resolveTargetCredential = deps.resolveTargetCredential;
     const exhaustedAgents: AgentName[] = [];
     const projectFallbackAgents: AgentName[] = [];
@@ -302,6 +325,7 @@ export function registerCredentialBindingRoutes(
           ? store.listGroupSettings(ancestorGroupPaths)
           : Promise.resolve([]),
       ]);
+      await enrichBindingQuotas(ancestorBindings);
       const groupDistByPath = new Map(ancestorGroupSettings.map((row) => [row.groupPath, row.credentialDistribution]));
       const now = Date.now();
       for (const agent of AGENT_NAMES) {

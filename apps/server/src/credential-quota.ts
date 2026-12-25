@@ -1,4 +1,6 @@
 import type { CredentialDistributionMode, CredentialQuota } from "@ci-agent/shared";
+import { credentialServerDir } from "./credential-dirs.ts";
+import { readCodexPlanType } from "./credential-storage.ts";
 import type { AgentCredentialRecord, AgentCredentialStore } from "./store.ts";
 
 type Window = CredentialQuota["windows"][number];
@@ -241,7 +243,41 @@ export interface QuotaTracker extends QuotaObserver {
   flush(id: string): Promise<void>;
 }
 
-export function quotaObserver(store: Pick<AgentCredentialStore, "getCredential" | "updateCredential">): QuotaTracker {
+/**
+ * Backfills `planType` on a Codex OAuth credential from its local `auth.json`
+ * JWT claims when the stored quota snapshot predates plan detection or when
+ * upstream headers did not include `x-codex-plan-type`.
+ */
+export async function enrichCodexQuotaPlanType(
+  credential: AgentCredentialRecord,
+  config: { credentialsRoot?: string } | undefined,
+  store?: Pick<AgentCredentialStore, "updateCredential">,
+): Promise<CredentialQuota | undefined> {
+  if (credential.quota?.planType) return credential.quota;
+  if (credential.agent !== "codex" || credential.method !== "oauth" || !config?.credentialsRoot) {
+    return credential.quota;
+  }
+  let dir: string;
+  try {
+    dir = credentialServerDir({ credentialsRoot: config.credentialsRoot }, credential.storageDir ?? credential.id);
+  } catch {
+    return credential.quota;
+  }
+  const planType = await readCodexPlanType(dir);
+  if (!planType) return credential.quota;
+  const enriched: CredentialQuota = credential.quota
+    ? { ...credential.quota, planType }
+    : { source: "codex", observedAt: 0, planType, windows: [] };
+  if (store) {
+    void store.updateCredential(credential.id, { quota: enriched }, credential).catch(() => undefined);
+  }
+  return enriched;
+}
+
+export function quotaObserver(
+  store: Pick<AgentCredentialStore, "getCredential" | "updateCredential">,
+  config?: { credentialsRoot?: string },
+): QuotaTracker {
   const recorded = new Map<string, { at: number; depleted: boolean }>();
   const pending = new Map<string, CredentialQuota>();
   const persist = (id: string, quota: CredentialQuota): Promise<void> => {
@@ -251,11 +287,15 @@ export function quotaObserver(store: Pick<AgentCredentialStore, "getCredential" 
     if (pending.get(id) === quota) pending.delete(id);
     return store.getCredential(id).then(async row => {
       if (row && (row.quota?.observedAt ?? 0) <= quota.observedAt) {
+        let planType = quota.planType ?? (row.quota?.source === quota.source ? row.quota.planType : undefined);
+        if (!planType && quota.source === "codex" && row.agent === "codex" && row.method === "oauth" && config?.credentialsRoot) {
+          try {
+            planType = await readCodexPlanType(credentialServerDir({ credentialsRoot: config.credentialsRoot }, row.storageDir ?? row.id));
+          } catch { /* ignore */ }
+        }
         const merged: CredentialQuota = {
           ...quota,
-          ...(quota.planType === undefined && row.quota?.source === quota.source && row.quota.planType
-            ? { planType: row.quota.planType }
-            : {}),
+          ...(planType ? { planType } : {}),
           ...(quota.entitlement === undefined && row.quota?.source === quota.source && row.quota.entitlement
             ? { entitlement: row.quota.entitlement }
             : {}),

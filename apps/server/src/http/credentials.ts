@@ -11,6 +11,7 @@ import {
   type CustomProviderMethod,
 } from "../custom-provider.ts";
 import { customProviderConnection } from "../gateway-registry.ts";
+import { enrichCodexQuotaPlanType } from "../credential-quota.ts";
 import { credentialServerDir } from "../credential-dirs.ts";
 import type { OwnerCacheInvalidator } from "../credential-owner-sweep.ts";
 import { isReservedMigrationLabel, MIGRATED_COPILOT_LABEL } from "../credential-migration.ts";
@@ -238,8 +239,13 @@ export function registerCredentialRoutes(fastify: FastifyInstance, deps: Credent
       // rows must not look like a failure.
       const user = requireUser(request);
       const rows = await store.listCredentialsByOwner(user.id);
-      const credentials = await Promise.all(rows.map(async (row) =>
-        ({ ...toCredentialView(row, (await store.listCredentialBindingsByCredential(row.id)).length), quota: row.quota })));
+      const credentials = await Promise.all(rows.map(async (row) => {
+        const [bindingCount, quota] = await Promise.all([
+          store.listCredentialBindingsByCredential(row.id).then((items) => items.length),
+          enrichCodexQuotaPlanType(row, config, store),
+        ]);
+        return { ...toCredentialView(row, bindingCount), ...(quota ? { quota } : {}) };
+      }));
       return { credentials };
     }));
 

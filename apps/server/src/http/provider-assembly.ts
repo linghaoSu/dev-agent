@@ -73,7 +73,7 @@ export async function createProviderAssembly({ fastify, config, store, userAuth,
     ...(credentialEncryptionKey ? { encryptionKey: credentialEncryptionKey } : {}),
     ...(modelUpstream ? { fetcher: modelUpstream.fetch } : {}),
   });
-  const observeQuota = injectedObserveQuota ?? quotaObserver(store);
+  const observeQuota = injectedObserveQuota ?? quotaObserver(store, config);
   await registerProviderProxy(fastify, {
     observeQuota,
     copilot: copilotAuth,
