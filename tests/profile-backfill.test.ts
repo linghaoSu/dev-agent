@@ -862,7 +862,7 @@ describe("backfill API", () => {
       payload: { extend: true, rangeFrom: "2026-01-01T00:00:00.000Z" },
     });
     expect(est.statusCode).toBe(200);
-    expect(est.json()).toMatchObject({ mode: "extend", total: 1, rangeTo: "2026-08-01T00:00:00.000Z" });
+    expect(est.json()).toMatchObject({ mode: "extend", total: 2, rangeTo: "2026-08-01T00:00:00.000Z" });
 
     const ext = await fastify.inject({
       method: "POST",
@@ -873,7 +873,7 @@ describe("backfill API", () => {
     expect(ext.json()).toMatchObject({
       backfill: {
         status: "running",
-        total: 2,
+        total: 3,
         cursorIndex: 1,
         tokenBudget: 400_000,
         rangeFrom: "2026-01-01T00:00:00.000Z",
