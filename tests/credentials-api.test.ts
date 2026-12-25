@@ -1405,21 +1405,25 @@ describe("PATCH /api/credentials/:id reserveQuotaPercent", () => {
       method: "PATCH",
       url: `/api/credentials/${oauth.id}`,
       headers: harness.headers,
-      payload: { reserveQuotaPercent: 25 },
+      payload: { reserveQuotaPercent: 25, reserveQuotaWeeklyPercent: 15 },
     });
     expect(setRes.statusCode).toBe(200);
     expect(setRes.json().reserveQuotaPercent).toBe(25);
+    expect(setRes.json().reserveQuotaWeeklyPercent).toBe(15);
     expect((await harness.store.getCredential(oauth.id))?.reserveQuotaPercent).toBe(25);
+    expect((await harness.store.getCredential(oauth.id))?.reserveQuotaWeeklyPercent).toBe(15);
 
     const clearRes = await harness.app.inject({
       method: "PATCH",
       url: `/api/credentials/${oauth.id}`,
       headers: harness.headers,
-      payload: { reserveQuotaPercent: null },
+      payload: { reserveQuotaPercent: null, reserveQuotaWeeklyPercent: null },
     });
     expect(clearRes.statusCode).toBe(200);
     expect(clearRes.json().reserveQuotaPercent).toBeUndefined();
+    expect(clearRes.json().reserveQuotaWeeklyPercent).toBeUndefined();
     expect((await harness.store.getCredential(oauth.id))?.reserveQuotaPercent).toBeUndefined();
+    expect((await harness.store.getCredential(oauth.id))?.reserveQuotaWeeklyPercent).toBeUndefined();
 
     const outOfRange = await harness.app.inject({
       method: "PATCH",

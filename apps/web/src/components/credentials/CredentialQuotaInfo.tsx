@@ -35,18 +35,25 @@ export function planLabelForQuota(quota?: CredentialQuota): string | undefined {
 export function CredentialQuotaInfo({
   quota,
   reserveQuotaPercent,
+  reserveQuotaWeeklyPercent,
 }: {
   quota?: CredentialQuota;
   reserveQuotaPercent?: number;
+  reserveQuotaWeeklyPercent?: number;
 }) {
   const now = Date.now();
   const rows = quota?.windows.filter((w) => !w.resetsAt || w.resetsAt > now);
   const planLabel = planLabelForQuota(quota);
-  const reserve = reserveQuotaPercent && reserveQuotaPercent > 0 ? reserveQuotaPercent : undefined;
-  const meta = (planLabel || reserve !== undefined) ? (
+  const shortReserve = reserveQuotaPercent && reserveQuotaPercent > 0 ? reserveQuotaPercent : undefined;
+  const weeklyReserve = reserveQuotaWeeklyPercent && reserveQuotaWeeklyPercent > 0 ? reserveQuotaWeeklyPercent : undefined;
+  const isCodex = quota?.source === "codex" || weeklyReserve !== undefined;
+  const meta = (planLabel || shortReserve !== undefined || weeklyReserve !== undefined) ? (
     <span className="credential-quota-meta">
       {planLabel && <span className="credential-quota-tag">{planLabel}</span>}
-      {reserve !== undefined && <span className="credential-quota-tag">保底 {reserve}%</span>}
+      {shortReserve !== undefined && (
+        <span className="credential-quota-tag">{isCodex ? `5h 保底 ${shortReserve}%` : `保底 ${shortReserve}%`}</span>
+      )}
+      {weeklyReserve !== undefined && <span className="credential-quota-tag">周保底 {weeklyReserve}%</span>}
     </span>
   ) : null;
   if (!quota || !rows?.length) {
@@ -61,11 +68,13 @@ export function CredentialQuotaInfo({
     <span className="credential-quota">
       {meta}
       {rows.map(({ unit, remaining, limit, minutes, resetsAt }, i) => {
+        const isWeekly = minutes !== undefined && minutes > 1440;
         const window = !minutes ? "配额" : minutes === 10080 ? "每周" :
           minutes % 60 === 0 ? minutes / 60 + " 小时" : minutes + " 分钟";
         const label = unit === "percent" ? window : unit === "requests" ? "请求速率" : "Token 速率";
         const isEmpty = remaining === 0;
-        const isReserved = !isEmpty && unit === "percent" && reserve !== undefined && remaining <= reserve;
+        const windowReserve = isWeekly ? weeklyReserve : shortReserve;
+        const isReserved = !isEmpty && unit === "percent" && windowReserve !== undefined && remaining <= windowReserve;
         return (
           <span key={i} className={isEmpty ? "empty" : isReserved ? "reserved" : undefined}>
             {label}已用 {unit === "percent" ? Number((100 - remaining).toFixed(2)) + "%" : (limit ?? remaining) - remaining}

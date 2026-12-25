@@ -1,4 +1,6 @@
 import type { CredentialDistributionMode, CredentialQuota } from "@ci-agent/shared";
+import { credentialServerDir } from "./credential-dirs.ts";
+import { readCodexPlanType } from "./credential-storage.ts";
 import type { AgentCredentialRecord, AgentCredentialStore } from "./store.ts";
 
 type Window = CredentialQuota["windows"][number];
@@ -131,35 +133,60 @@ export function quotaPlanMultiplier(quota?: CredentialQuota): number {
   return 1;
 }
 
-/**
- * Lowest active remaining percentage across subscription windows (Codex / Copilot).
- * API rate limits are short-lived and model-specific, so they are excluded here.
- */
-export function effectiveRemainingPercent(quota?: CredentialQuota, now = Date.now()): number | undefined {
-  if (!quota || (quota.source !== "codex" && quota.source !== "copilot")) return undefined;
-  const active = quota.windows.filter((w) =>
+export interface QuotaReserveConfig {
+  shortPercent?: number;
+  weeklyPercent?: number;
+}
+
+export type QuotaReserveInput = number | QuotaReserveConfig | undefined;
+
+export function isWeeklyQuotaWindow(window: Pick<Window, "minutes">): boolean {
+  return window.minutes !== undefined && window.minutes > 1440;
+}
+
+function reserveForWindow(window: Pick<Window, "minutes">, reserve: QuotaReserveInput): number {
+  if (typeof reserve === "number") return Math.max(0, Math.min(99, reserve));
+  if (!reserve) return 0;
+  const value = isWeeklyQuotaWindow(window) ? reserve.weeklyPercent : reserve.shortPercent;
+  return value !== undefined ? Math.max(0, Math.min(99, value)) : 0;
+}
+
+function activeSubscriptionWindows(quota?: CredentialQuota, now = Date.now()): Window[] {
+  if (!quota || (quota.source !== "codex" && quota.source !== "copilot")) return [];
+  return quota.windows.filter((w) =>
     w.unit === "percent" &&
     (quota.source === "codex"
       ? w.resetsAt !== undefined && w.resetsAt > now
       : w.resetsAt === undefined || w.resetsAt > now),
   );
+}
+
+/**
+ * Lowest active remaining percentage across subscription windows (Codex / Copilot).
+ * API rate limits are short-lived and model-specific, so they are excluded here.
+ */
+export function effectiveRemainingPercent(quota?: CredentialQuota, now = Date.now()): number | undefined {
+  const active = activeSubscriptionWindows(quota, now);
   if (active.length === 0) return undefined;
   return Math.max(0, Math.min(100, Math.min(...active.map((w) => w.remaining))));
 }
 
 /**
- * Whether a subscription credential should be skipped because its active quota
- * is exhausted (0%) or has reached the owner's personal reserve floor.
+ * Whether a subscription credential should be skipped because any active window
+ * is exhausted (0%) or has reached the owner's personal reserve floor for that window.
  */
 export function quotaUnavailableReason(
   quota?: CredentialQuota,
-  reserveQuotaPercent?: number,
+  reserve?: QuotaReserveInput,
   now = Date.now(),
 ): "exhausted" | "reserved" | undefined {
-  const remaining = effectiveRemainingPercent(quota, now);
-  if (remaining === undefined) return undefined;
-  if (remaining <= 0) return "exhausted";
-  if (reserveQuotaPercent !== undefined && reserveQuotaPercent > 0 && remaining <= reserveQuotaPercent) {
+  const active = activeSubscriptionWindows(quota, now);
+  if (active.length === 0) return undefined;
+  if (active.some((w) => w.remaining <= 0)) return "exhausted";
+  if (active.some((w) => {
+    const floor = reserveForWindow(w, reserve);
+    return floor > 0 && w.remaining <= floor;
+  })) {
     return "reserved";
   }
   return undefined;
@@ -167,30 +194,38 @@ export function quotaUnavailableReason(
 
 // API rate limits can be model-specific. Only a fresh, explicitly exhausted
 // or reserve-capped subscription window may change the order of new tasks.
-export function exhausted(quota?: CredentialQuota, now = Date.now(), reserveQuotaPercent?: number): boolean {
-  return quotaUnavailableReason(quota, reserveQuotaPercent, now) !== undefined;
+export function exhausted(quota?: CredentialQuota, now = Date.now(), reserve?: QuotaReserveInput): boolean {
+  return quotaUnavailableReason(quota, reserve, now) !== undefined;
 }
 
 /**
  * Effective remaining capacity above the owner's reserve floor, weighted by plan tier.
- * Unknown-quota credentials receive `(100 - reserve) * planMultiplier` so newly added
+ * Unknown-quota credentials receive `(100 - maxReserve) * planMultiplier` so newly added
  * bindings still receive traffic and observe real usage.
  */
 export function usableRemainingCapacity(
   quota?: CredentialQuota,
-  reserveQuotaPercent = 0,
+  reserve: QuotaReserveInput = 0,
   now = Date.now(),
 ): number {
-  const reserve = Math.max(0, Math.min(99, reserveQuotaPercent));
-  const remaining = effectiveRemainingPercent(quota, now);
-  const headroom = remaining !== undefined ? Math.max(0, remaining - reserve) : Math.max(1, 100 - reserve);
+  const active = activeSubscriptionWindows(quota, now);
+  let headroom: number;
+  if (active.length > 0) {
+    headroom = Math.min(...active.map((w) => Math.max(0, w.remaining - reserveForWindow(w, reserve))));
+  } else {
+    const maxReserve = typeof reserve === "number"
+      ? Math.max(0, Math.min(99, reserve))
+      : Math.max(0, Math.min(99, Math.max(reserve?.shortPercent ?? 0, reserve?.weeklyPercent ?? 0)));
+    headroom = Math.max(1, 100 - maxReserve);
+  }
   return headroom * quotaPlanMultiplier(quota);
 }
 
 export interface DistributableCandidate {
   quota?: CredentialQuota;
-  credential?: { reserveQuotaPercent?: number };
+  credential?: { reserveQuotaPercent?: number; reserveQuotaWeeklyPercent?: number };
   reserveQuotaPercent?: number;
+  reserveQuotaWeeklyPercent?: number;
 }
 
 /**
@@ -209,7 +244,10 @@ export function orderCandidatesByDistribution<T extends DistributableCandidate>(
   const scored = candidates.map((item, index) => ({
     item,
     index,
-    capacity: usableRemainingCapacity(item.quota, item.reserveQuotaPercent ?? item.credential?.reserveQuotaPercent ?? 0, now),
+    capacity: usableRemainingCapacity(item.quota, {
+      shortPercent: item.reserveQuotaPercent ?? item.credential?.reserveQuotaPercent,
+      weeklyPercent: item.reserveQuotaWeeklyPercent ?? item.credential?.reserveQuotaWeeklyPercent,
+    }, now),
   }));
   if (mode === "highest_quota") {
     return scored
@@ -241,7 +279,41 @@ export interface QuotaTracker extends QuotaObserver {
   flush(id: string): Promise<void>;
 }
 
-export function quotaObserver(store: Pick<AgentCredentialStore, "getCredential" | "updateCredential">): QuotaTracker {
+/**
+ * Backfills `planType` on a Codex OAuth credential from its local `auth.json`
+ * JWT claims when the stored quota snapshot predates plan detection or when
+ * upstream headers did not include `x-codex-plan-type`.
+ */
+export async function enrichCodexQuotaPlanType(
+  credential: AgentCredentialRecord,
+  config: { credentialsRoot?: string } | undefined,
+  store?: Pick<AgentCredentialStore, "updateCredential">,
+): Promise<CredentialQuota | undefined> {
+  if (credential.quota?.planType) return credential.quota;
+  if (credential.agent !== "codex" || credential.method !== "oauth" || !config?.credentialsRoot) {
+    return credential.quota;
+  }
+  let dir: string;
+  try {
+    dir = credentialServerDir({ credentialsRoot: config.credentialsRoot }, credential.storageDir ?? credential.id);
+  } catch {
+    return credential.quota;
+  }
+  const planType = await readCodexPlanType(dir);
+  if (!planType) return credential.quota;
+  const enriched: CredentialQuota = credential.quota
+    ? { ...credential.quota, planType }
+    : { source: "codex", observedAt: 0, planType, windows: [] };
+  if (store) {
+    void store.updateCredential(credential.id, { quota: enriched }, credential).catch(() => undefined);
+  }
+  return enriched;
+}
+
+export function quotaObserver(
+  store: Pick<AgentCredentialStore, "getCredential" | "updateCredential">,
+  config?: { credentialsRoot?: string },
+): QuotaTracker {
   const recorded = new Map<string, { at: number; depleted: boolean }>();
   const pending = new Map<string, CredentialQuota>();
   const persist = (id: string, quota: CredentialQuota): Promise<void> => {
@@ -251,11 +323,15 @@ export function quotaObserver(store: Pick<AgentCredentialStore, "getCredential" 
     if (pending.get(id) === quota) pending.delete(id);
     return store.getCredential(id).then(async row => {
       if (row && (row.quota?.observedAt ?? 0) <= quota.observedAt) {
+        let planType = quota.planType ?? (row.quota?.source === quota.source ? row.quota.planType : undefined);
+        if (!planType && quota.source === "codex" && row.agent === "codex" && row.method === "oauth" && config?.credentialsRoot) {
+          try {
+            planType = await readCodexPlanType(credentialServerDir({ credentialsRoot: config.credentialsRoot }, row.storageDir ?? row.id));
+          } catch { /* ignore */ }
+        }
         const merged: CredentialQuota = {
           ...quota,
-          ...(quota.planType === undefined && row.quota?.source === quota.source && row.quota.planType
-            ? { planType: row.quota.planType }
-            : {}),
+          ...(planType ? { planType } : {}),
           ...(quota.entitlement === undefined && row.quota?.source === quota.source && row.quota.entitlement
             ? { entitlement: row.quota.entitlement }
             : {}),

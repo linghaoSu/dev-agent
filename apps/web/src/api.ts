@@ -749,6 +749,7 @@ function adminCredentialError(status: number, fallback: string): string {
 export interface CredentialView {
   quota?: import("@ci-agent/shared").CredentialQuota;
   reserveQuotaPercent?: number;
+  reserveQuotaWeeklyPercent?: number;
   id: string;
   agent?: AgentName;
   /** Copilot rows are created through the GitHub device flow. */
@@ -941,7 +942,7 @@ export async function deleteCredential(id: string): Promise<void> {
 
 export async function updateCredential(
   id: string,
-  patch: { label?: string; reserveQuotaPercent?: number | null },
+  patch: { label?: string; reserveQuotaPercent?: number | null; reserveQuotaWeeklyPercent?: number | null },
 ): Promise<CredentialView> {
   const response = await fetch(`/api/credentials/${encodeURIComponent(id)}`, {
     method: "PATCH",
@@ -1983,6 +1984,7 @@ export interface CredentialBinding {
   disabledReason?: string;
   quota?: import("@ci-agent/shared").CredentialQuota;
   reserveQuotaPercent?: number;
+  reserveQuotaWeeklyPercent?: number;
   quotaState?: "ok" | "exhausted" | "reserved";
   /** Exact-scope winner after server-side owner and membership checks. */
   effective?: boolean;
@@ -2048,6 +2050,7 @@ export interface InheritedFallbackItem {
   method: CredentialMethod;
   quota?: import("@ci-agent/shared").CredentialQuota;
   reserveQuotaPercent?: number;
+  reserveQuotaWeeklyPercent?: number;
   quotaState: "ok" | "exhausted" | "reserved";
 }
 

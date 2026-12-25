@@ -370,7 +370,7 @@ if (substrateRuntime?.interactive) {
   if (!userAuth.enabled) throw new Error("Substrate Session requires GitLab OAuth");
   sessions.installSubstrateSessions(substrateRuntime.interactive.sessions);
 }
-const observeQuota = quotaObserver(store);
+const observeQuota = quotaObserver(store, config);
 const dockerCredentialProbeOwner = config.runnerBackend === "docker" ? createDockerCredentialProbeOwner(prisma) : undefined;
 const credentialVerification = createCredentialVerification({
   config,

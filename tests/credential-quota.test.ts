@@ -1,6 +1,10 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
   createTaskCredentialQuotaRefresher,
+  enrichCodexQuotaPlanType,
   exhausted,
   headerQuota,
   orderCandidatesByDistribution,
@@ -10,6 +14,7 @@ import {
   quotaUnavailableReason,
   usableRemainingCapacity,
 } from "../apps/server/src/credential-quota.ts";
+import { readCodexPlanType } from "../apps/server/src/credential-storage.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import { credentialCandidatesForAgent } from "../apps/server/src/credential-system-fallback.ts";
 
@@ -136,6 +141,10 @@ describe("per-credential quota", () => {
     expect(quotaUnavailableReason(codexQuota, 15, now)).toBeUndefined();
     expect(quotaUnavailableReason(codexQuota, 20, now)).toBe("reserved");
     expect(exhausted(codexQuota, now, 20)).toBe(true);
+    // Independent 5h vs weekly reserves: short=30% doesn't trigger (5h=70%), weekly=20% triggers (weekly=20%)
+    expect(quotaUnavailableReason(codexQuota, { shortPercent: 30 }, now)).toBeUndefined();
+    expect(quotaUnavailableReason(codexQuota, { shortPercent: 30, weeklyPercent: 20 }, now)).toBe("reserved");
+    expect(quotaUnavailableReason(codexQuota, { shortPercent: 70, weeklyPercent: 10 }, now)).toBe("reserved");
     // Once both windows reset, it becomes available again
     expect(quotaUnavailableReason(codexQuota, 20, now + 86400_001)).toBeUndefined();
 
@@ -147,5 +156,46 @@ describe("per-credential quota", () => {
     expect(quotaUnavailableReason(copilotEmpty, undefined, now)).toBe("exhausted");
     expect(exhausted(copilotEmpty, now)).toBe(true);
     expect(quotaUnavailableReason(undefined, 20, now)).toBeUndefined();
+  });
+
+  it("reads chatgpt_plan_type from Codex auth.json JWT and backfills existing quota snapshots", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "codex-plan-jwt-"));
+    try {
+      const store = new InMemoryStore();
+      const cred = await store.createCredential({
+        agent: "codex",
+        method: "oauth",
+        label: "ProExisting",
+        ownerGitlabUserId: 7,
+        ownerUsername: "alice",
+        storageDir: "cred-pro-dir",
+      });
+      const dir = path.join(root, "cred-pro-dir");
+      const { mkdirSync } = await import("node:fs");
+      mkdirSync(dir, { recursive: true });
+      const payload = Buffer.from(JSON.stringify({
+        "https://api.openai.com/auth": { chatgpt_plan_type: "pro" },
+        email: "secret@example.invalid",
+      })).toString("base64url");
+      writeFileSync(path.join(dir, "auth.json"), JSON.stringify({
+        tokens: { id_token: `hdr.${payload}.sig`, access_token: "opaque", refresh_token: "rt" },
+      }));
+
+      expect(await readCodexPlanType(dir)).toBe("pro");
+
+      const now = Date.now();
+      const existingQuota = {
+        source: "codex" as const,
+        observedAt: now,
+        windows: [{ unit: "percent" as const, remaining: 60, minutes: 10080, resetsAt: now + 3600_000 }],
+      };
+      const seeded = (await store.updateCredential(cred.id, { quota: existingQuota }))!;
+      const enriched = await enrichCodexQuotaPlanType(seeded, { credentialsRoot: root }, store);
+      expect(enriched?.planType).toBe("pro");
+      expect(enriched?.windows[0]?.remaining).toBe(60);
+      await expect.poll(async () => (await store.getCredential(cred.id))?.quota?.planType).toBe("pro");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

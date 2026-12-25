@@ -95,10 +95,11 @@ const PLAN_MULTIPLIERS: Record<string, number> = {
 };
 
 function estimatedCapacity(binding: CredentialBinding, now: number): number {
-  const reserve = Math.max(0, Math.min(99, binding.reserveQuotaPercent ?? 0));
+  const shortReserve = Math.max(0, Math.min(99, binding.reserveQuotaPercent ?? 0));
+  const weeklyReserve = Math.max(0, Math.min(99, binding.reserveQuotaWeeklyPercent ?? 0));
   const quota = binding.quota;
   let multiplier = 1;
-  let remaining: number | undefined;
+  let headroom: number | undefined;
   if (quota && (quota.source === "codex" || quota.source === "copilot")) {
     if (quota.source === "codex" && quota.planType) {
       multiplier = PLAN_MULTIPLIERS[quota.planType.toLowerCase()] ?? 1;
@@ -111,10 +112,15 @@ function estimatedCapacity(binding: CredentialBinding, now: number): number {
         ? w.resetsAt !== undefined && w.resetsAt > now
         : w.resetsAt === undefined || w.resetsAt > now),
     );
-    if (active.length > 0) remaining = Math.max(0, Math.min(100, Math.min(...active.map((w) => w.remaining))));
+    if (active.length > 0) {
+      headroom = Math.min(...active.map((w) => {
+        const floor = w.minutes !== undefined && w.minutes > 1440 ? weeklyReserve : shortReserve;
+        return Math.max(0, w.remaining - floor);
+      }));
+    }
   }
-  const headroom = remaining !== undefined ? Math.max(0, remaining - reserve) : Math.max(1, 100 - reserve);
-  return Math.max(1, headroom * multiplier);
+  const effectiveHeadroom = headroom !== undefined ? headroom : Math.max(1, 100 - Math.max(shortReserve, weeklyReserve));
+  return Math.max(1, effectiveHeadroom * multiplier);
 }
 
 function optionText(binding: CredentialBinding, currentUserId?: number): string {
@@ -591,10 +597,20 @@ export function CredentialBindingsSection({
               ? Math.round(((poolCapacities.get(binding.id) ?? 0) / totalCapacity) * 100)
               : undefined;
             const isHighest = distributionMode === "highest_quota" && binding.id === highestPoolId;
+            const roleBadge = distributionMode !== "priority"
+              ? inPool
+                ? { className: "credential-pool-badge", text: "负载池" }
+                : binding.quotaState === "exhausted"
+                  ? { className: "credential-paused-badge empty", text: "已耗尽" }
+                  : binding.quotaState === "reserved"
+                    ? { className: "credential-paused-badge reserved", text: "达保底" }
+                    : { className: undefined, text: "未启用" }
+              : {
+                className: first ? "credential-main" : undefined,
+                text: binding.projectFallback ? `${scopeName}兜底` : first ? "主凭证" : index >= 0 ? String(index + 1) : "未启用",
+              };
             return <li key={binding.id}>
-              <span className={first && distributionMode === "priority" ? "credential-main" : inPool ? "credential-pool-badge" : undefined}>
-                {inPool ? "负载池" : binding.projectFallback ? `${scopeName}兜底` : first ? "主凭证" : index >= 0 ? index + 1 : "未启用"}
-              </span>
+              <span className={roleBadge.className}>{roleBadge.text}</span>
               <div><strong>{binding.label}</strong>
                 <div>{methodText(binding.method)} · {mine ? "我" : "@" + binding.ownerUsername}</div>
                 {binding.disabledReason ? "已失效" : bindingNeedsModelMapping(binding) ? "需模型映射" :
@@ -612,12 +628,13 @@ export function CredentialBindingsSection({
                 <CredentialQuotaInfo
                   quota={binding.quota ?? personal?.quota}
                   reserveQuotaPercent={binding.reserveQuotaPercent ?? personal?.reserveQuotaPercent}
+                  reserveQuotaWeeklyPercent={binding.reserveQuotaWeeklyPercent ?? personal?.reserveQuotaWeeklyPercent}
                 />
                 {mine && personal?.agent === "codex" && personal.method === "oauth" && !personal.disabledReason && !personal.readOnlyMigrated &&
                   <button type="button" disabled={busy} onClick={() => void refreshUsage(personal.id)}>验证并刷新用量</button>}
               </div>
               <div className="credential-actions">
-                {shared && (canPrioritize || mine) && !first && (binding.projectFallback || index >= 0) &&
+                {shared && distributionMode === "priority" && (canPrioritize || mine) && !first && (binding.projectFallback || index >= 0) &&
                   <button type="button" disabled={busy || !!binding.disabledReason || bindingNeedsModelMapping(binding)}
                     value={`binding:${binding.id}`} onClick={event => void selectCredential(runner, event.currentTarget)}>
                     设为主凭证
@@ -709,7 +726,11 @@ export function CredentialBindingsSection({
                           {item.quotaState === "reserved" ? " · 已达保底" : item.quotaState === "exhausted" ? " · 已耗尽" : ""}
                         </div>
                       </div>
-                      <CredentialQuotaInfo quota={item.quota} reserveQuotaPercent={item.reserveQuotaPercent} />
+                      <CredentialQuotaInfo
+                        quota={item.quota}
+                        reserveQuotaPercent={item.reserveQuotaPercent}
+                        reserveQuotaWeeklyPercent={item.reserveQuotaWeeklyPercent}
+                      />
                     </li>
                   ))}
                 </ul>

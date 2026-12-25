@@ -828,6 +828,7 @@ export type CredentialTargetKind = "project" | "group" | "system";
 export interface AgentCredentialRecord {
   quota?: import("@ci-agent/shared").CredentialQuota;
   reserveQuotaPercent?: number;
+  reserveQuotaWeeklyPercent?: number;
   id: string;
   /** Present only for runner-native (`apikey` / `oauth`) credentials. */
   agent?: AgentName;
@@ -858,6 +859,7 @@ export interface CredentialSummary {
   verifiedOk?: boolean;
   disabledReason?: string;
   reserveQuotaPercent?: number;
+  reserveQuotaWeeklyPercent?: number;
 }
 
 export interface CredentialBindingRecord {
@@ -896,6 +898,7 @@ export type CreateCredentialInput =
 export type UpdateCredentialPatch = {
   quota?: import("@ci-agent/shared").CredentialQuota | null;
   reserveQuotaPercent?: number | null;
+  reserveQuotaWeeklyPercent?: number | null;
   label?: string;
   /**
    * Owner is the one pair of columns with no `null` form: both are NOT NULL and
@@ -1006,6 +1009,7 @@ export function toCredentialSummary(credential: AgentCredentialRecord): Credenti
     ...(credential.verifiedOk !== undefined ? { verifiedOk: credential.verifiedOk } : {}),
     ...(credential.disabledReason !== undefined ? { disabledReason: credential.disabledReason } : {}),
     ...(credential.reserveQuotaPercent !== undefined ? { reserveQuotaPercent: credential.reserveQuotaPercent } : {}),
+    ...(credential.reserveQuotaWeeklyPercent !== undefined ? { reserveQuotaWeeklyPercent: credential.reserveQuotaWeeklyPercent } : {}),
   };
 }
 
@@ -4317,7 +4321,10 @@ export class InMemoryStore implements TaskStore {
         const credential = this.agentCredentials.get(binding.credentialId);
         return credential ? [{
           ...cloneCredentialBinding(binding),
-          ...(exhausted(credential.quota, Date.now(), credential.reserveQuotaPercent) ? { exhausted: true } : {}),
+          ...(exhausted(credential.quota, Date.now(), {
+            shortPercent: credential.reserveQuotaPercent,
+            weeklyPercent: credential.reserveQuotaWeeklyPercent,
+          }) ? { exhausted: true } : {}),
           ...(credential.quota ? { quota: credential.quota } : {}),
           credential: toCredentialSummary(credential),
         }] : [];

@@ -902,13 +902,15 @@ export function MyCredentialsSection({
           onCancel={() => setReserveEditing(null)}
           onSaved={(updated) => {
             setCredentials((rows) => rows.map((row) => (row.id === updated.id ? { ...row, ...updated } : row)));
+            const parts = [
+              updated.reserveQuotaPercent ? (updated.agent === "codex" ? `5h 保底 ${updated.reserveQuotaPercent}%` : `保底 ${updated.reserveQuotaPercent}%`) : undefined,
+              updated.reserveQuotaWeeklyPercent ? `周保底 ${updated.reserveQuotaWeeklyPercent}%` : undefined,
+            ].filter(Boolean);
             setRowNotice((map) => ({
               ...map,
               [updated.id]: {
                 tone: "ok",
-                text: updated.reserveQuotaPercent
-                  ? `已设置保底额度为 ${updated.reserveQuotaPercent}%`
-                  : "已取消保底额度",
+                text: parts.length > 0 ? `已设置${parts.join(" · ")}` : "已取消保底额度",
               },
             }));
             setReserveEditing(null);
@@ -1006,7 +1008,12 @@ export function CredentialRow({
         onClick={onEditReserve}
         type="button"
       >
-        {credential.reserveQuotaPercent ? `保底额度（${credential.reserveQuotaPercent}%）` : "保底额度"}
+        {credential.reserveQuotaPercent || credential.reserveQuotaWeeklyPercent
+          ? `保底额度（${[
+            credential.reserveQuotaPercent ? (credential.agent === "codex" ? `5h ${credential.reserveQuotaPercent}%` : `${credential.reserveQuotaPercent}%`) : undefined,
+            credential.reserveQuotaWeeklyPercent ? `周 ${credential.reserveQuotaWeeklyPercent}%` : undefined,
+          ].filter(Boolean).join(" / ")}）`
+          : "保底额度"}
       </button>
     ),
     delete: (
@@ -1032,7 +1039,11 @@ export function CredentialRow({
         <span aria-hidden="true" className="credential-type-icon"><KeyRound size={14} /></span>
         <span className="credential-name-block">
           <strong className="cred-name">{credential.label}</strong>
-          <CredentialQuotaInfo quota={credential.quota} reserveQuotaPercent={credential.reserveQuotaPercent} />
+          <CredentialQuotaInfo
+            quota={credential.quota}
+            reserveQuotaPercent={credential.reserveQuotaPercent}
+            reserveQuotaWeeklyPercent={credential.reserveQuotaWeeklyPercent}
+          />
           <span className="cred-sub">
             {credential.agent ? `${AGENT_LABEL[credential.agent]} · ` : ""}{METHOD_LABEL[credential.method]}
           </span>
@@ -1648,7 +1659,15 @@ function ReserveQuotaDialog({
   onUnauthorized?: (error: unknown) => void;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
-  const [raw, setRaw] = useState(credential.reserveQuotaPercent ? String(credential.reserveQuotaPercent) : "0");
+  const isCodex = credential.agent === "codex" && credential.method === "oauth";
+  const percentWindows = credential.quota?.windows.filter((w) => w.unit === "percent") ?? [];
+  const hasShortWindow = percentWindows.some((w) => w.minutes !== undefined && w.minutes <= 1440);
+  const hasWeeklyWindow = percentWindows.some((w) => w.minutes !== undefined && w.minutes > 1440);
+  const showShort = !isCodex || hasShortWindow || !hasWeeklyWindow || Boolean(credential.reserveQuotaPercent);
+  const showWeekly = isCodex && (hasWeeklyWindow || !hasShortWindow || Boolean(credential.reserveQuotaWeeklyPercent));
+
+  const [shortRaw, setShortRaw] = useState(credential.reserveQuotaPercent ? String(credential.reserveQuotaPercent) : "0");
+  const [weeklyRaw, setWeeklyRaw] = useState(credential.reserveQuotaWeeklyPercent ? String(credential.reserveQuotaWeeklyPercent) : "0");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -1659,17 +1678,22 @@ function ReserveQuotaDialog({
     return () => dialog.close();
   }, []);
 
-  const parsed = raw.trim() === "" ? 0 : Number(raw.trim());
-  const invalid = !Number.isInteger(parsed) || parsed < 0 || parsed > 99;
+  const parseField = (value: string) => (value.trim() === "" ? 0 : Number(value.trim()));
+  const shortParsed = parseField(shortRaw);
+  const weeklyParsed = parseField(weeklyRaw);
+  const shortInvalid = showShort && (!Number.isInteger(shortParsed) || shortParsed < 0 || shortParsed > 99);
+  const weeklyInvalid = showWeekly && (!Number.isInteger(weeklyParsed) || weeklyParsed < 0 || weeklyParsed > 99);
+  const invalid = shortInvalid || weeklyInvalid;
 
   const save = async () => {
     if (invalid || busy) return;
     setBusy(true);
     setError(null);
     try {
-      const updated = await updateCredential(credential.id, {
-        reserveQuotaPercent: parsed === 0 ? null : parsed,
-      });
+      const patch: { reserveQuotaPercent?: number | null; reserveQuotaWeeklyPercent?: number | null } = {};
+      if (showShort) patch.reserveQuotaPercent = shortParsed === 0 ? null : shortParsed;
+      if (showWeekly) patch.reserveQuotaWeeklyPercent = weeklyParsed === 0 ? null : weeklyParsed;
+      const updated = await updateCredential(credential.id, patch);
       onSaved(updated);
     } catch (caught) {
       if (isSessionExpired(caught)) onUnauthorized?.(caught);
@@ -1698,43 +1722,88 @@ function ReserveQuotaDialog({
         </header>
         <div className="skill-dialog-body">
           <div className="cred-sub">
-            当任意活跃配额窗口的剩余百分比低于或等于保底值时，系统将暂停向此凭证分配 CI 任务，自动切换至同层其他可用凭证或上级群组兜底，直到窗口重置恢复。
+            当对应配额窗口的剩余百分比低于或等于保底值时，系统将暂停向此凭证分配 CI 任务，自动切换至同层其他可用凭证或上级群组兜底，直到该窗口重置恢复。
           </div>
-          <div className="credential-reserve-presets">
-            {RESERVE_PRESETS.map((preset) => (
-              <button
-                key={preset}
-                className={parsed === preset ? "btn btn-primary" : "btn"}
-                disabled={busy}
-                onClick={() => {
-                  setRaw(String(preset));
-                  setError(null);
-                }}
-                type="button"
-              >
-                {preset === 0 ? "不设保底" : `${preset}%`}
-              </button>
-            ))}
-          </div>
-          <label className="credential-reserve-input-row">
-            <span>保留比例（0–99）</span>
-            <input
-              aria-label="保底额度百分比"
-              className="agent-auth-input mono"
-              disabled={busy}
-              inputMode="numeric"
-              max={99}
-              min={0}
-              onChange={(event) => {
-                setRaw(event.currentTarget.value);
-                setError(null);
-              }}
-              step={1}
-              type="number"
-              value={raw}
-            />
-            <span>%</span>
-          </label>
+          {showShort && (
+            <div className="credential-reserve-group">
+              <strong>{isCodex ? "5 小时窗口保底" : "配额保底"}</strong>
+              <div className="credential-reserve-presets">
+                {RESERVE_PRESETS.map((preset) => (
+                  <button
+                    key={preset}
+                    className={shortParsed === preset ? "btn btn-primary" : "btn"}
+                    disabled={busy}
+                    onClick={() => {
+                      setShortRaw(String(preset));
+                      setError(null);
+                    }}
+                    type="button"
+                  >
+                    {preset === 0 ? "不设保底" : `${preset}%`}
+                  </button>
+                ))}
+              </div>
+              <label className="credential-reserve-input-row">
+                <span>保留比例（0–99）</span>
+                <input
+                  aria-label={isCodex ? "5 小时窗口保底百分比" : "保底额度百分比"}
+                  className="agent-auth-input mono"
+                  disabled={busy}
+                  inputMode="numeric"
+                  max={99}
+                  min={0}
+                  onChange={(event) => {
+                    setShortRaw(event.currentTarget.value);
+                    setError(null);
+                  }}
+                  step={1}
+                  type="number"
+                  value={shortRaw}
+                />
+                <span>%</span>
+              </label>
+            </div>
+          )}
+          {showWeekly && (
+            <div className="credential-reserve-group">
+              <strong>每周窗口保底</strong>
+              <div className="credential-reserve-presets">
+                {RESERVE_PRESETS.map((preset) => (
+                  <button
+                    key={preset}
+                    className={weeklyParsed === preset ? "btn btn-primary" : "btn"}
+                    disabled={busy}
+                    onClick={() => {
+                      setWeeklyRaw(String(preset));
+                      setError(null);
+                    }}
+                    type="button"
+                  >
+                    {preset === 0 ? "不设保底" : `${preset}%`}
+                  </button>
+                ))}
+              </div>
+              <label className="credential-reserve-input-row">
+                <span>保留比例（0–99）</span>
+                <input
+                  aria-label="每周窗口保底百分比"
+                  className="agent-auth-input mono"
+                  disabled={busy}
+                  inputMode="numeric"
+                  max={99}
+                  min={0}
+                  onChange={(event) => {
+                    setWeeklyRaw(event.currentTarget.value);
+                    setError(null);
+                  }}
+                  step={1}
+                  type="number"
+                  value={weeklyRaw}
+                />
+                <span>%</span>
+              </label>
+            </div>
+          )}
           {invalid && <InlineNotice tone="error">请输入 0 到 99 之间的整数百分比</InlineNotice>}
           {error && <InlineNotice title="保存失败" tone="error">{error}</InlineNotice>}
         </div>
