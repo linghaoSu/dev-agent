@@ -35,7 +35,7 @@ import {
 
 import type { AppConfig } from "../../config.ts";
 import { judgeFindingOutcome, replyDisagrees } from "./outcome.ts";
-import { addedLines, anchorChanged } from "./harvest-diff.ts";
+import { addedLines, anchorChanged, extractResolutionDiff } from "./harvest-diff.ts";
 import { citedSeqs, taskProfilePayload } from "./inject.ts";
 import type { FindingOutcomeInput } from "../../project-profile.ts";
 import { extractReviewCommentsWithDiagnostics, type ReviewComment } from "../../reporter.ts";
@@ -57,6 +57,9 @@ const LIST_FOLLOW_ROUNDS = 10;
 const MAX_MERGE_REQUESTS_PER_RUN = 100;
 /** Files read for ±10-line snippets in one run. */
 const MAX_SNIPPET_FILES = 80;
+/** Unique ref compares made for comment resolution diffs in one run. */
+const MAX_COMMENT_COMPARES = 30;
+const RESOLUTION_DIFF_MAX_CHARS = 1200;
 const SNIPPET_RADIUS = 10;
 const MAX_REWRITES_PER_MERGE_REQUEST = 20;
 const MAX_REWRITE_LINES = 30;
@@ -69,7 +72,7 @@ const BOT_MARKER = "ci-agent:comment-kind";
 export interface ProfileHarvestGitLab {
   listEndedMergeRequests(
     projectId: number | string,
-    options: { state: "merged" | "closed"; updatedAfter?: string; maxPages?: number; page?: number },
+    options: { state: "merged" | "closed"; updatedAfter?: string; sort?: "asc" | "desc"; maxPages?: number; page?: number },
   ): Promise<{ items: GitLabMergeRequestDetails[]; truncated: boolean }>;
   listAllMergeRequestDiscussions(projectId: number | string, mergeRequestIid: number): Promise<GitLabMergeRequestDiscussion[]>;
   listMergeRequestCommits(projectId: number | string, mergeRequestIid: number, options?: { maxPages?: number }): Promise<GitLabCommit[]>;
@@ -206,6 +209,8 @@ export interface HarvestComment {
   body: string;
   /** The anchored code, ±10 lines, `<line>: <text>` per line. */
   snippet?: string;
+  /** Unified diff around the anchored line between the comment's commit and the merged head. */
+  resolutionDiff?: string;
 }
 
 export interface HarvestRejectedFinding {
@@ -701,6 +706,7 @@ async function collectComments(
 ): Promise<void> {
   const { deps } = context;
   for (const discussion of discussions) {
+    let attachedResolution = false;
     for (const note of discussion.notes ?? []) {
       if (!isHumanNote(note, deps.config)) continue;
       const body = noteBody(note).trim();
@@ -713,6 +719,19 @@ async function collectComments(
       const line = note.position?.new_line ?? note.position?.old_line ?? undefined;
       const ref = note.position?.head_sha ?? mergeRequest.headSha;
       const snippet = path && typeof line === "number" && ref ? await readSnippet(context, path, ref, line) : undefined;
+      let resolutionDiff: string | undefined;
+      if (
+        !attachedResolution
+        && mergeRequest.state === "merged"
+        && path
+        && typeof line === "number"
+        && note.position?.head_sha
+        && mergeRequest.headSha
+        && note.position.head_sha !== mergeRequest.headSha
+      ) {
+        resolutionDiff = await readCommentResolutionDiff(context, note.position.head_sha, mergeRequest.headSha, path, line);
+        if (resolutionDiff) attachedResolution = true;
+      }
       part.comments.push({
         key,
         mergeRequestIid: mergeRequest.iid,
@@ -721,6 +740,7 @@ async function collectComments(
         ...(typeof line === "number" ? { line } : {}),
         body: clip(body, PROFILE_HARVEST_NOTE_MAX_CHARS),
         ...(snippet ? { snippet } : {}),
+        ...(resolutionDiff ? { resolutionDiff } : {}),
       });
       part.evidence[key] = {
         kind: "mr_note",
@@ -733,6 +753,26 @@ async function collectComments(
       };
     }
   }
+}
+
+async function readCommentResolutionDiff(
+  context: CollectContext,
+  commentHead: string,
+  finalHead: string,
+  path: string,
+  line: number,
+): Promise<string | undefined> {
+  const key = `${commentHead}..${finalHead}`;
+  if (!context.compares.has(key)) {
+    if (context.compares.size >= MAX_COMMENT_COMPARES) return undefined;
+    const diffs = await context.deps.gitlab.compareRefs(context.projectId, commentHead, finalHead)
+      .then((result) => result.diffs, () => null);
+    context.compares.set(key, diffs);
+  }
+  const diffs = context.compares.get(key);
+  if (!diffs) return undefined;
+  const diff = extractResolutionDiff(diffs, path, line);
+  return diff ? clip(diff, RESOLUTION_DIFF_MAX_CHARS) : undefined;
 }
 
 async function readSnippet(context: CollectContext, path: string, ref: string, line: number): Promise<string | undefined> {

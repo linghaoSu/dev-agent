@@ -16,7 +16,7 @@ import {
   listEndedMergeRequestsAfter,
   type ProfileHarvestGitLab,
 } from "../apps/server/src/modules/project-profile/harvest-collect.ts";
-import { addedLines, anchorChanged, parseUnifiedDiff } from "../apps/server/src/modules/project-profile/harvest-diff.ts";
+import { addedLines, anchorChanged, extractResolutionDiff, parseUnifiedDiff } from "../apps/server/src/modules/project-profile/harvest-diff.ts";
 
 /** docs/design/project-profile-design.md §2.2.1, §2.2.3, §2.2.4, §2.2.9 (phase 1). */
 
@@ -139,6 +139,50 @@ describe("source A: human review comments", () => {
     expect(result.input.rules).toEqual([{ seq: 1, title: "t", category: "style", strength: "should", status: "active", globs: [] }]);
     expect(result.cursor).toEqual({ at: "2026-11-16T08:00:00.000Z", iid: 12 });
     expect(harvestNeedsAgent(result.input)).toBe(true);
+  });
+
+  it("attaches resolutionDiff once per discussion when a merged MR edited code after an inline comment", async () => {
+    const gitlab = fakeGitLab({
+      merged: [mergeRequest(15, "2026-11-16T08:00:00.000Z", { sha: "final15" })],
+      discussions: {
+        15: [{
+          id: "d1",
+          notes: [
+            human(101, "接口层的金额字段一律用 string 传输，不要用 number，避免精度丢失", { position: { new_path: "src/api/order.ts", new_line: 12, head_sha: "comment15" } }),
+            human(102, "已按要求改成 string 类型，并且补了对应的单测覆盖", { position: { new_path: "src/api/order.ts", new_line: 12, head_sha: "comment15" } }),
+          ],
+        }],
+      },
+      compare: [{
+        old_path: "src/api/order.ts",
+        new_path: "src/api/order.ts",
+        diff: "@@ -10,5 +10,5 @@\n const id = 1;\n-const amount: number = 100;\n+const amount: string = \"100\";\n return { id, amount };\n@@ -80,3 +80,3 @@\n-const far = 1;\n+const far = 2;\n",
+      }],
+      files: { "src/api/order.ts": Array.from({ length: 20 }, (_, index) => `line ${index + 1}`).join("\n") },
+    });
+    const result = await collect(gitlab);
+    expect(gitlab.compareRefs).toHaveBeenCalledWith(PROJECT.id, "comment15", "final15");
+    expect(result.input.comments).toHaveLength(2);
+    expect(result.input.comments[0]!.resolutionDiff).toContain("-const amount: number = 100;");
+    expect(result.input.comments[0]!.resolutionDiff).toContain("+const amount: string = \"100\";");
+    expect(result.input.comments[0]!.resolutionDiff).not.toContain("const far");
+    // Only the first anchored comment in the discussion carries resolutionDiff.
+    expect(result.input.comments[1]!.resolutionDiff).toBeUndefined();
+  });
+
+  it("extractResolutionDiff ignores distant hunks and truncates oversized diffs", () => {
+    const diff = [
+      "@@ -10,4 +10,4 @@",
+      ...Array.from({ length: 12 }, (_, index) => `+added ${index}`),
+      "@@ -90,3 +90,3 @@",
+      "-farOld",
+      "+farNew",
+    ].join("\n");
+    const extracted = extractResolutionDiff([{ old_path: "a.ts", new_path: "a.ts", diff }], "a.ts", 11, { maxLines: 5 });
+    expect(extracted).toContain("@@ -10,4 +10,4 @@");
+    expect(extracted).toContain("…（已截断）");
+    expect(extracted).not.toContain("farOld");
+    expect(extractResolutionDiff([{ old_path: "a.ts", new_path: "a.ts", diff }], "a.ts", 50)).toBeUndefined();
   });
 
   it("clips a long comment to 1500 characters", async () => {

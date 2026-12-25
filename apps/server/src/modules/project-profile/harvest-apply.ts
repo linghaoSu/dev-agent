@@ -11,6 +11,7 @@
 import {
   matchesPathGlob,
   PROFILE_HARVEST_RESULT_KEY,
+  PROFILE_RULE_LIMITS,
   profileAutoPromotedNote,
   profileRulesLookSimilar,
   type FindingOutcomeRecord,
@@ -140,6 +141,20 @@ export function parseProfileHarvestOutput(
   return { candidates: kept, replies, dropped };
 }
 
+function sanitizeHarvestExamples(raw: unknown): { bad?: string; good?: string } | undefined {
+  if (!isRecord(raw)) return undefined;
+  const clipExample = (value: unknown): string | undefined => {
+    if (typeof value !== "string") return undefined;
+    const trimmed = value.trim();
+    if (!trimmed) return undefined;
+    const chars = [...trimmed];
+    return chars.length <= PROFILE_RULE_LIMITS.example ? trimmed : chars.slice(0, PROFILE_RULE_LIMITS.example).join("");
+  };
+  const bad = clipExample(raw.bad);
+  const good = clipExample(raw.good);
+  return bad || good ? { ...(bad ? { bad } : {}), ...(good ? { good } : {}) } : undefined;
+}
+
 function harvestCandidate(
   raw: unknown,
   context: { evidenceKeys: ReadonlySet<string>; rules: readonly { seq: number; status: string }[] },
@@ -158,6 +173,7 @@ function harvestCandidate(
     return { action: "support", seq, evidence, confidence };
   }
   if (raw.action !== "new") return undefined;
+  const examples = sanitizeHarvestExamples(raw.examples);
   try {
     const content = parseProfileRuleContent({
       title: raw.title,
@@ -168,6 +184,7 @@ function harvestCandidate(
       pathGlobs: raw.globs ?? [],
       languages: raw.languages ?? [],
       ...(raw.triggers !== undefined ? { triggers: raw.triggers } : {}),
+      ...(examples ? { examples } : {}),
     });
     return { action: "new", content, evidence, confidence };
   } catch (error) {

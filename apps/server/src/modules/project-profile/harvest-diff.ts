@@ -63,3 +63,32 @@ export function anchorChanged(diffs: readonly GitLabFileDiff[], path: string, li
   }
   return oldLineChanged(parseUnifiedDiff(file.diff), line);
 }
+
+/**
+ * Extracts compact unified diff hunks near `line` (on the old side) when a
+ * human review comment was followed by code edits before merge.
+ */
+export function extractResolutionDiff(
+  diffs: readonly GitLabFileDiff[],
+  path: string,
+  line: number,
+  options: { proximity?: number; maxLines?: number } = {},
+): string | undefined {
+  const file = diffs.find((entry) => entry.old_path === path) ?? diffs.find((entry) => entry.new_path === path);
+  if (!file?.diff) return undefined;
+  const proximity = options.proximity ?? 5;
+  const maxLines = options.maxLines ?? 30;
+  const minLine = line - proximity;
+  const maxLine = line + proximity;
+  const formatted: string[] = [];
+  for (const hunk of parseUnifiedDiff(file.diff)) {
+    const oldEnd = hunk.oldStart + Math.max(1, hunk.oldLines) - 1;
+    if (oldEnd < minLine || hunk.oldStart > maxLine) continue;
+    if (!hunk.lines.some((entry) => entry.kind === "+" || entry.kind === "-")) continue;
+    formatted.push(`@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@`);
+    for (const entry of hunk.lines) formatted.push(`${entry.kind}${entry.text}`);
+  }
+  if (formatted.length === 0) return undefined;
+  if (formatted.length <= maxLines) return formatted.join("\n");
+  return [...formatted.slice(0, maxLines), "…（已截断）"].join("\n");
+}

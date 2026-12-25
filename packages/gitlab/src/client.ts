@@ -967,12 +967,12 @@ export class GitLabClient {
    */
   async listEndedMergeRequests(
     projectId: number | string,
-    options: { state: "merged" | "closed"; updatedAfter?: string; maxPages?: number; page?: number },
+    options: { state: "merged" | "closed"; updatedAfter?: string; sort?: "asc" | "desc"; maxPages?: number; page?: number },
   ): Promise<{ items: GitLabMergeRequestDetails[]; truncated: boolean }> {
     const query = [
       `state=${options.state}`,
       "order_by=updated_at",
-      "sort=asc",
+      `sort=${options.sort ?? "asc"}`,
       "per_page=100",
       // Where a caller that read `maxPages` pages and was cut off goes on from.
       ...(options.page && options.page > 1 ? [`page=${options.page}`] : []),

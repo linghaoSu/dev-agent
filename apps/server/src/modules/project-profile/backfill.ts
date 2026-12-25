@@ -108,41 +108,49 @@ export function profileHarvestFloor(
 // ---------------------------------------------------------------------------
 
 export interface ProfileBackfillSnapshot {
+  requestedRangeFrom?: string;
   rangeFrom: string;
   rangeTo: string;
   mergeRequests: ProfileBackfillMergeRequest[];
   /** More ended MRs than the cap: the kept ones start here. */
   cappedFrom?: string;
+  /** Descending listing hit LIST_MAX_PAGES per state before reaching `requestedRangeFrom`. */
+  listingTruncated?: boolean;
 }
 
-/** Ended MRs with `rangeFrom < endedAt <= rangeTo`, oldest first, the most recent 5 000 (B3). */
+/**
+ * Ended MRs with `rangeFrom < endedAt <= rangeTo` (or all history up to `rangeTo`
+ * when `rangeFrom` is omitted), oldest first, keeping at most the most recent
+ * `PROFILE_BACKFILL_MAX_MERGE_REQUESTS` (5 000, B3). Listed newest-updated first
+ * (`sort: "desc"`) so large repositories degrade gracefully to the recent cap
+ * instead of failing on pagination limits.
+ */
 export async function snapshotBackfillMergeRequests(
   gitlab: Pick<ProfileHarvestGitLab, "listEndedMergeRequests">,
   projectId: number,
-  range: { rangeFrom: string; rangeTo: string },
+  range: { rangeFrom?: string; rangeTo: string },
   reviewedIids: ReadonlySet<number>,
+  options: { excludeIids?: ReadonlySet<number> } = {},
 ): Promise<ProfileBackfillSnapshot> {
-  const from = new Date(range.rangeFrom).getTime();
+  const from = range.rangeFrom ? new Date(range.rangeFrom).getTime() : undefined;
   const to = new Date(range.rangeTo).getTime();
   // An MR's updated_at is at or after the time it ended: listing from rangeFrom misses none.
   const lists = await Promise.all((["merged", "closed"] as const).map((state) =>
-    gitlab.listEndedMergeRequests(projectId, { state, updatedAfter: range.rangeFrom, maxPages: LIST_MAX_PAGES })
-      .then((result) => ({ state, ...result }))));
-  if (lists.some((list) => list.truncated)) {
-    // GitLab returns the least recently updated first: a cut list misses the newest MRs, the ones B3 keeps.
-    throw new ProfileBackfillError(
-      409,
-      "backfill_too_many",
-      `这个项目范围内的 MR 超过可列出的上限（每种状态 ${LIST_MAX_PAGES * 100} 个），无法确定最近的 ${PROFILE_BACKFILL_MAX_MERGE_REQUESTS} 个，暂不支持回填`,
-    );
-  }
+    gitlab.listEndedMergeRequests(projectId, {
+      state,
+      ...(range.rangeFrom ? { updatedAfter: range.rangeFrom } : {}),
+      sort: "desc",
+      maxPages: LIST_MAX_PAGES,
+    }).then((result) => ({ state, ...result }))));
+  const listingTruncated = lists.some((list) => list.truncated);
   const byIid = new Map<number, ProfileBackfillMergeRequest>();
   for (const list of lists) {
     for (const raw of list.items) {
       const ended = list.state === "merged" ? raw.merged_at : raw.closed_at;
-      if (typeof raw.iid !== "number" || !ended || byIid.has(raw.iid)) continue;
+      if (typeof raw.iid !== "number" || !ended || byIid.has(raw.iid) || options.excludeIids?.has(raw.iid)) continue;
       const endedAt = new Date(ended);
-      if (Number.isNaN(endedAt.getTime()) || endedAt.getTime() <= from || endedAt.getTime() > to) continue;
+      if (Number.isNaN(endedAt.getTime()) || endedAt.getTime() > to) continue;
+      if (from !== undefined && endedAt.getTime() <= from) continue;
       byIid.set(raw.iid, {
         iid: raw.iid,
         state: list.state,
@@ -157,11 +165,18 @@ export async function snapshotBackfillMergeRequests(
   }
   const sorted = [...byIid.values()].sort(compareEnded);
   const kept = sorted.length > PROFILE_BACKFILL_MAX_MERGE_REQUESTS ? sorted.slice(-PROFILE_BACKFILL_MAX_MERGE_REQUESTS) : sorted;
+  const cappedFrom = kept.length < sorted.length ? kept[0]!.endedAt : undefined;
+  const effectiveRangeFrom = cappedFrom
+    ?? (listingTruncated && kept.length > 0 ? kept[0]!.endedAt : undefined)
+    ?? range.rangeFrom
+    ?? (kept.length > 0 ? kept[0]!.endedAt : range.rangeTo);
   return {
-    rangeFrom: range.rangeFrom,
+    ...(range.rangeFrom ? { requestedRangeFrom: range.rangeFrom } : {}),
+    rangeFrom: effectiveRangeFrom,
     rangeTo: range.rangeTo,
     mergeRequests: kept,
-    ...(kept.length < sorted.length ? { cappedFrom: kept[0]!.endedAt } : {}),
+    ...(cappedFrom ? { cappedFrom } : {}),
+    ...(listingTruncated ? { listingTruncated: true } : {}),
   };
 }
 
@@ -192,6 +207,11 @@ export function buildBackfillEstimate(
   snapshot: ProfileBackfillSnapshot,
   perMergeRequest: { tokens: number; source: "history" | "default" },
   maxBudget: number,
+  extra: {
+    mode?: "initial" | "extend";
+    existingTokensUsed?: number;
+    existingTokenBudget?: number;
+  } = {},
 ): ProfileBackfillEstimate {
   const reviewed = snapshot.mergeRequests.filter((item) => item.reviewed).length;
   const withNotes = snapshot.mergeRequests.filter((item) => !item.reviewed && item.notes > 0).length;
@@ -200,6 +220,8 @@ export function buildBackfillEstimate(
   const high = Math.round(withContent * perMergeRequest.tokens * 1.5);
   const suggested = Math.min(maxBudget, Math.max(PROFILE_BACKFILL_MIN_BUDGET, Math.ceil(high / 100_000) * 100_000));
   return {
+    ...(extra.mode ? { mode: extra.mode } : {}),
+    ...(snapshot.requestedRangeFrom ? { requestedRangeFrom: snapshot.requestedRangeFrom } : {}),
     rangeFrom: snapshot.rangeFrom,
     rangeTo: snapshot.rangeTo,
     total: snapshot.mergeRequests.length,
@@ -207,64 +229,111 @@ export function buildBackfillEstimate(
     withNotes,
     empty: snapshot.mergeRequests.length - withContent,
     ...(snapshot.cappedFrom ? { cappedFrom: snapshot.cappedFrom } : {}),
+    ...(snapshot.listingTruncated ? { listingTruncated: true } : {}),
     perMergeRequestTokens: perMergeRequest.tokens,
     perMergeRequestSource: perMergeRequest.source,
     estimatedTokens: { low, high },
     estimatedBatches: withContent === 0 ? 0 : Math.ceil(withContent / ESTIMATE_MRS_PER_BATCH),
     suggestedBudget: suggested,
+    ...(extra.existingTokensUsed !== undefined ? { existingTokensUsed: extra.existingTokensUsed } : {}),
+    ...(extra.existingTokenBudget !== undefined ? { existingTokenBudget: extra.existingTokenBudget } : {}),
     maxBudget,
   };
 }
 
 export interface ProfileBackfillPlanDeps {
-  store: Pick<TaskQueueStore, "getProjectTaskSummary" | "listProjectTasksByTrigger"> & Pick<ProjectProfileStore, "getProfileHarvestState">;
+  store: Pick<TaskQueueStore, "getProjectTaskSummary" | "listProjectTasksByTrigger">
+    & Pick<ProjectProfileStore, "getProfileHarvestState" | "getProfileBackfill">;
   gitlab: Pick<ProfileHarvestGitLab, "listEndedMergeRequests">;
   config: Pick<AppConfig, "profileHarvest">;
 }
 
-const snapshotCache = new Map<number, { at: number; snapshot: ProfileBackfillSnapshot }>();
+const snapshotCache = new Map<string, { at: number; snapshot: ProfileBackfillSnapshot }>();
 
 /** For tests: forget cached listings. */
 export function clearProfileBackfillSnapshotCache(): void {
   snapshotCache.clear();
 }
 
+function normalizeOptionalRangeFrom(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined;
+  const parsed = new Date(raw);
+  if (Number.isNaN(parsed.getTime())) {
+    throw new ProfileBackfillError(400, "invalid_range", "起始时间格式无效");
+  }
+  return parsed.toISOString();
+}
+
 /**
- * The snapshot a backfill of this project would walk, listed from GitLab or
- * reused from an estimate made in the last 10 minutes.
+ * The snapshot a backfill (or an earlier extension of a completed one) would
+ * walk, listed from GitLab or reused from an estimate made in the last 10 minutes.
  */
 export async function planProfileBackfill(
   deps: ProfileBackfillPlanDeps,
   projectId: number,
   now: Date,
-  options: { fresh?: boolean } = {},
+  options: { fresh?: boolean; rangeFrom?: string; extend?: boolean } = {},
 ): Promise<{ snapshot: ProfileBackfillSnapshot; estimate: ProfileBackfillEstimate }> {
   const summary = await deps.store.getProjectTaskSummary(projectId);
-  if (!summary.firstTaskAt) throw new ProfileBackfillError(409, "no_tasks", "这个项目还没有任何任务，没有可回填的历史");
-  const cached = snapshotCache.get(projectId);
+  const requestedRangeFrom = normalizeOptionalRangeFrom(options.rangeFrom);
+  let currentRangeTo: string;
+  let edgeUnset = false;
+  let existing: ProfileBackfillRecord | undefined;
+  let excludeIids: ReadonlySet<number> | undefined;
+
+  if (options.extend) {
+    existing = await deps.store.getProfileBackfill(projectId);
+    if (!existing) throw new ProfileBackfillError(404, "backfill_missing", "这个项目还没有开始回填");
+    if (existing.status !== "completed") throw new ProfileBackfillError(409, "backfill_not_completed", "请先完成当前回填，再扩展更早历史");
+    currentRangeTo = existing.rangeFrom;
+    excludeIids = new Set(existing.mergeRequests.map((item) => item.iid));
+    if (requestedRangeFrom && new Date(requestedRangeFrom).getTime() >= new Date(currentRangeTo).getTime()) {
+      throw new ProfileBackfillError(400, "invalid_range", "起始时间必须早于已回填的最早时间");
+    }
+  } else {
+    // The upper edge is re-read every time: a first daily harvest since the estimate moves it,
+    // and a cached listing up to the old edge would walk MRs the daily harvest already took.
+    currentRangeTo = await profileBackfillRangeTo(deps.store, projectId, now);
+    // Never harvested: the edge is "now" and moves with every call; the estimate's own edge stays valid
+    // until the daily harvest records one.
+    const harvest = await deps.store.getProfileHarvestState(projectId);
+    edgeUnset = !harvest.coveredFromAt && !harvest.cursorAt;
+    if (requestedRangeFrom && new Date(requestedRangeFrom).getTime() >= new Date(currentRangeTo).getTime()) {
+      throw new ProfileBackfillError(400, "invalid_range", "起始时间必须早于回填截止时间");
+    }
+  }
+
+  const cacheKey = `${projectId}:${options.extend ? "extend" : "initial"}:${requestedRangeFrom ?? "all"}`;
+  const cached = snapshotCache.get(cacheKey);
   let snapshot: ProfileBackfillSnapshot;
-  // The upper edge is re-read every time: a first daily harvest since the estimate moves it,
-  // and a cached listing up to the old edge would walk MRs the daily harvest already took.
-  const currentRangeTo = await profileBackfillRangeTo(deps.store, projectId, now);
-  // Never harvested: the edge is "now" and moves with every call; the estimate's own edge stays valid
-  // until the daily harvest records one.
-  const harvest = await deps.store.getProfileHarvestState(projectId);
-  const edgeUnset = !harvest.coveredFromAt && !harvest.cursorAt;
   if (
     !options.fresh && cached && now.getTime() - cached.at < ESTIMATE_CACHE_MS
     && (cached.snapshot.rangeTo === currentRangeTo || edgeUnset)
-    && cached.snapshot.rangeFrom === summary.firstTaskAt
   ) {
     snapshot = cached.snapshot;
   } else {
     const rangeTo = currentRangeTo;
-    snapshot = new Date(rangeTo).getTime() <= new Date(summary.firstTaskAt).getTime()
-      ? { rangeFrom: summary.firstTaskAt, rangeTo, mergeRequests: [] }
-      : await snapshotBackfillMergeRequests(deps.gitlab, projectId, { rangeFrom: summary.firstTaskAt, rangeTo }, new Set(summary.reviewedMergeRequestIids));
-    snapshotCache.set(projectId, { at: now.getTime(), snapshot });
+    snapshot = requestedRangeFrom && new Date(rangeTo).getTime() <= new Date(requestedRangeFrom).getTime()
+      ? { requestedRangeFrom, rangeFrom: requestedRangeFrom, rangeTo, mergeRequests: [] }
+      : await snapshotBackfillMergeRequests(
+        deps.gitlab,
+        projectId,
+        { ...(requestedRangeFrom ? { rangeFrom: requestedRangeFrom } : {}), rangeTo },
+        new Set(summary.reviewedMergeRequestIids),
+        ...(excludeIids ? [{ excludeIids }] : []),
+      );
+    snapshotCache.set(cacheKey, { at: now.getTime(), snapshot });
   }
   const runs = await deps.store.listProjectTasksByTrigger(projectId, "PROFILE_HARVEST", 30);
-  const estimate = buildBackfillEstimate(snapshot, tokensPerMergeRequest(runs), profileBackfillLimits(deps.config).maxBudget);
+  const estimate = buildBackfillEstimate(
+    snapshot,
+    tokensPerMergeRequest(runs),
+    profileBackfillLimits(deps.config).maxBudget,
+    {
+      mode: options.extend ? "extend" : "initial",
+      ...(existing ? { existingTokensUsed: existing.tokensUsed, existingTokenBudget: existing.tokenBudget } : {}),
+    },
+  );
   const firstEnded = snapshot.mergeRequests[0]?.endedAt;
   const retained = summary.reviewTasksRetainedFrom;
   return {
@@ -272,7 +341,7 @@ export async function planProfileBackfill(
     estimate: {
       ...estimate,
       // Review tasks of MRs that ended before the earliest one on record were purged.
-      ...(firstEnded && (!retained || retained > firstEnded) ? { reviewTasksRetainedFrom: retained ?? snapshot.rangeTo } : {}),
+      ...(firstEnded && summary.firstTaskAt && (!retained || retained > firstEnded) ? { reviewTasksRetainedFrom: retained ?? snapshot.rangeTo } : {}),
     },
   };
 }
@@ -672,6 +741,54 @@ export async function skipProfileBackfillMergeRequest(store: ActionStore, projec
       nextBatchAt: now.toISOString(),
     },
     { statuses: ["paused"], currentTaskId: null },
+  );
+  if (!updated) throw new ProfileBackfillError(409, "backfill_changed", "回填状态刚刚变化，请刷新后重试");
+  return updated;
+}
+
+/** Extend a completed backfill earlier: append the new MRs, move rangeFrom earlier, keep rangeTo untouched. */
+export async function extendProfileBackfill(
+  store: ActionStore,
+  input: {
+    projectId: number;
+    snapshot: ProfileBackfillSnapshot;
+    tokenBudget: number;
+    maxBudget: number;
+    now: Date;
+  },
+): Promise<ProfileBackfillRecord> {
+  const existing = requireBackfill(await store.getProfileBackfill(input.projectId));
+  if (existing.status !== "completed") {
+    throw new ProfileBackfillError(409, "backfill_not_completed", "请先完成当前回填，再扩展更早历史");
+  }
+  const seen = new Set(existing.mergeRequests.map((item) => item.iid));
+  const appended = input.snapshot.mergeRequests.filter((item) => !seen.has(item.iid));
+  if (appended.length === 0) {
+    throw new ProfileBackfillError(409, "backfill_empty", "所选更早范围内没有新的已结束 MR");
+  }
+  const minBudget = Math.max(PROFILE_BACKFILL_MIN_BUDGET, existing.tokenBudget, existing.tokensUsed + 1);
+  if (!Number.isInteger(input.tokenBudget) || input.tokenBudget < minBudget || input.tokenBudget > input.maxBudget) {
+    throw new ProfileBackfillError(400, "invalid_budget", `扩展后的累计回填预算需在 ${minBudget} 到 ${input.maxBudget} token 之间`);
+  }
+  const mergeRequests = [...existing.mergeRequests, ...appended];
+  const updated = await store.updateProfileBackfill(
+    input.projectId,
+    {
+      rangeFrom: input.snapshot.rangeFrom,
+      mergeRequests,
+      total: mergeRequests.length,
+      tokenBudget: input.tokenBudget,
+      status: "running",
+      pausedReason: null,
+      pausedAt: null,
+      pausedByUsername: null,
+      completedAt: null,
+      consecutiveFailures: 0,
+      lastError: null,
+      stuckIid: null,
+      nextBatchAt: input.now.toISOString(),
+    },
+    { statuses: ["completed"], tokenBudget: existing.tokenBudget },
   );
   if (!updated) throw new ProfileBackfillError(409, "backfill_changed", "回填状态刚刚变化，请刷新后重试");
   return updated;
