@@ -1,8 +1,10 @@
-import { Activity, Bell, ChevronLeft, ChevronRight, Ellipsis, ExternalLink, FolderGit2, FolderOpen, KeyRound, ListChecks, Moon, Package, RefreshCw, Server, Settings, Sun } from "lucide-react";
+import { Activity, Bell, ChevronLeft, ChevronRight, Ellipsis, ExternalLink, FolderGit2, FolderOpen, KeyRound, ListChecks, Moon, Package, RefreshCw, Search, Server, Settings, Sun } from "lucide-react";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, NavLink, Navigate, Route, Routes, matchPath, useLocation, useSearchParams } from "react-router-dom";
 import { ApiError, archiveApproval, cancelTask, fetchApprovals, fetchAuthSession, fetchTaskDetail, fetchTokenUsageDashboard, logout, rerunTask, type ApprovalItem, type AuthSession, type Task, type TaskDetail, type TokenUsageDashboard } from "./api.ts";
 import { isTaskDetailStable } from "./components/shared.ts";
+import { QuickAccessPalette, isMacPlatform } from "./components/QuickAccessPalette.tsx";
+import { getQuickAccessMessages } from "./components/quick-access-i18n.ts";
 import { ProjectStarsContext, useProjectStars } from "./use-project-stars.ts";
 import { useTheme, usePolling } from "./hooks.ts";
 import { taskGroupKey } from "@ci-agent/shared";
@@ -159,6 +161,8 @@ export function App() {
   const [tokenUsageDashboard, setTokenUsageDashboard] = useState<TokenUsageDashboard | null>(null);
   const [dashboardError, setDashboardError] = useState<string | null>(null);
   const [runnersRefreshToken, setRunnersRefreshToken] = useState(0);
+  const [quickAccessOpen, setQuickAccessOpen] = useState(false);
+  const [quickAccessRefreshRevision, setQuickAccessRefreshRevision] = useState(0);
   const knownApprovalIds = useRef<Set<string> | null>(null);
 
   const requestedView = viewFromPath(location.pathname);
@@ -522,6 +526,7 @@ export function App() {
     if (activeView === "settings" || projectSettings) {
       setRunnersRefreshToken((value) => value + 1);
     }
+    setQuickAccessRefreshRevision((value) => value + 1);
   }, [activeView, projectSettings, refreshApprovals, refreshDashboard, refreshDetail, refreshTasks]);
 
   useEffect(() => {
@@ -610,6 +615,8 @@ export function App() {
 
   const inPreferences = location.pathname === "/settings/personal";
   const personalSettings = inPreferences || location.pathname === "/settings/credentials";
+  const quickAccessMessages = getQuickAccessMessages();
+  const quickAccessShortcutHint = isMacPlatform() ? "⌘K" : "Ctrl K";
   const returnTitle = viewCopy[viewFromPath(settingsReturn.pathname ?? "/tasks")].title;
   const visibleNav = navItems.filter((item) =>
     (item.to !== "/skills" || auth.skillRegistryEnabled));
@@ -728,6 +735,17 @@ export function App() {
                 : null}
           </div>
           <div className="topbar-actions">
+            <button
+              aria-keyshortcuts="Meta+K Control+K"
+              aria-label={quickAccessMessages.triggerLabel}
+              className="text-button topbar-quick-access"
+              onClick={() => setQuickAccessOpen(true)}
+              type="button"
+            >
+              <Search aria-hidden="true" size={13} />
+              <span>{quickAccessMessages.triggerLabel}</span>
+              <kbd className="topbar-kbd">{quickAccessShortcutHint}</kbd>
+            </button>
             <a
               aria-label="文档（在新标签页打开）"
               className="text-button topbar-docs"
@@ -943,6 +961,21 @@ export function App() {
           </Routes>
         </div>
       </section>
+      <QuickAccessPalette
+        approvals={approvals}
+        auth={auth}
+        onOpenChange={setQuickAccessOpen}
+        onRefreshAll={refreshAll}
+        onToggleTheme={toggleTheme}
+        onUnauthorized={handleUnauthorized}
+        open={quickAccessOpen}
+        recentProjects={recentProjects}
+        refreshRevision={quickAccessRefreshRevision}
+        settingsReturn={settingsReturn}
+        starredIds={projectStars.ids}
+        tasks={tasksRef.current}
+        theme={theme}
+      />
     </div>
   );
   return <ProjectStarsContext.Provider value={projectStars}>{shell}</ProjectStarsContext.Provider>;

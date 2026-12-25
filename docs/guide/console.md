@@ -10,6 +10,8 @@ If Codex workspace routing times out during verification, the check retries once
 
 The “文档” (Docs) button in the top action bar includes an external-link icon and opens the documentation site in a new tab. Administrators configure its destination with the server-side `DOCS_URL` variable.
 
+Press `Cmd+K` (macOS) or `Ctrl+K` (Windows/Linux) anywhere in the console—or click the quick access trigger in the top action bar—to open the command palette. By default it shows your recent/starred projects, core pages, pending approvals, and quick actions (theme toggle and refresh); typing filters across all connected projects, groups, loaded tasks, approvals, and pages. Inside an active web terminal, `Ctrl+K` stays with the terminal while `Cmd+K` still opens quick access.
+
 For task failures, open the task’s run history and choose **Export redacted logs**. The download contains task status, recognized diagnostic events and relative timing. Repository names, URLs, credentials, prompts and raw output are omitted. Use **File a GitHub issue** to open the issue form, then attach the download yourself.
 
 ## Browser visual verification
