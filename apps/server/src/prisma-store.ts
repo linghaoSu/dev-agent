@@ -8114,7 +8114,7 @@ function profileHarvestStateData(patch: ProfileHarvestStatePatch) {
   return data as Omit<Prisma.ProfileHarvestStateUncheckedCreateInput, "projectId">;
 }
 
-const PROFILE_BACKFILL_DATE_KEYS = ["nextBatchAt", "pausedAt", "completedAt"] as const;
+const PROFILE_BACKFILL_DATE_KEYS = ["rangeFrom", "nextBatchAt", "pausedAt", "completedAt"] as const;
 
 function profileBackfillCreateData(record: ProfileBackfillRecord): Prisma.ProfileBackfillCreateManyInput {
   return {
@@ -8141,6 +8141,7 @@ function profileBackfillUpdateData(patch: ProfileBackfillPatch): Prisma.ProfileB
     if (value === undefined) continue;
     if ((PROFILE_BACKFILL_DATE_KEYS as readonly string[]).includes(key)) data[key] = value === null ? null : new Date(value as string);
     else if (key === "skippedIids") data[key] = value === null ? Prisma.DbNull : toJson(value);
+    else if (key === "mergeRequests") data[key] = toJson(value);
     else data[key] = value;
   }
   for (const [key, value] of Object.entries(add ?? {})) {

@@ -84,7 +84,7 @@ export type ProfileBackfillCreateInput = Pick<
   "projectId" | "rangeFrom" | "rangeTo" | "mergeRequests" | "tokenBudget" | "startedByUserId" | "startedByUsername" | "currentTaskId" | "nextBatchAt"
 >;
 
-type ProfileBackfillPatchable = Omit<ProfileBackfillRecord, "projectId" | "rangeFrom" | "rangeTo" | "mergeRequests" | "total" | "startedAt" | "updatedAt">;
+type ProfileBackfillPatchable = Omit<ProfileBackfillRecord, "projectId" | "rangeTo" | "startedAt" | "updatedAt">;
 
 /** A missing key leaves the field alone, `null` clears an optional one; `add` increments counters atomically. */
 export type ProfileBackfillPatch = {

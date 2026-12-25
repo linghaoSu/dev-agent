@@ -136,6 +136,26 @@ describe("parseProfileHarvestOutput (§2.2.9 输出契约)", () => {
     expect([...parsed.replies]).toEqual([["note:12:2", "disagree"]]);
   });
 
+  it("parses bad/good examples and tolerates malformed examples fields", () => {
+    const parsed = parseProfileHarvestOutput(fenced({
+      candidates: [
+        { ...entry, examples: { bad: "const amount: number = 100;", good: "const amount: string = '100';" } },
+        { ...entry, title: "异常示例字段降级", examples: "not-an-object" },
+      ],
+    }), context);
+    expect(parsed.dropped).toBe(0);
+    expect(parsed.candidates).toEqual([
+      expect.objectContaining({
+        action: "new",
+        content: expect.objectContaining({ examples: { bad: "const amount: number = 100;", good: "const amount: string = '100';" } }),
+      }),
+      expect.objectContaining({
+        action: "new",
+        content: expect.objectContaining({ title: "异常示例字段降级", examples: {} }),
+      }),
+    ]);
+  });
+
   it("keeps at most 15, by confidence, in the agent's order", () => {
     const many = Array.from({ length: 18 }, (_, index) => ({ ...entry, title: `规则 ${index}`, confidence: index / 20 }));
     const parsed = parseProfileHarvestOutput(JSON.stringify({ candidates: many }), context);
