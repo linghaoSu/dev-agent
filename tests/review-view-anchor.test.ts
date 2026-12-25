@@ -145,12 +145,33 @@ describe("anchorToPosition", () => {
     });
   });
 
+  it("maps unchanged lines outside hunks using the file's old offset", () => {
+    // After f1.h1 (old 10..13, new 10..12), oldOffset is +1: new line 25 is old line 26.
+    expect(position({ fileId: "f1", side: "new", line: 25 })).toEqual({
+      ...refs, oldPath: "src/a.ts", newPath: "src/a.ts", oldLine: 26, newLine: 25,
+    });
+    expect(position({ fileId: "f1", side: "new", line: 25, endLine: 27 })).toEqual({
+      ...refs,
+      oldPath: "src/a.ts",
+      newPath: "src/a.ts",
+      oldLine: 28,
+      newLine: 27,
+      lineRange: {
+        start: { lineCode: `${sha1("src/a.ts")}_26_25`, type: "old", oldLine: 26, newLine: 25 },
+        end: { lineCode: `${sha1("src/a.ts")}_28_27`, type: "old", oldLine: 28, newLine: 27 },
+      },
+    });
+  });
+
   it.each<[string, ReviewViewCommentAnchor, string]>([
     ["an unknown hunk", { hunkId: "f9.h1", side: "new", line: 1 }, "hunk_not_found"],
+    ["an unknown file", { fileId: "f9", side: "new", line: 1 }, "file_not_found"],
     ["a line that is not in the hunk", { hunkId: "f1.h1", side: "new", line: 30 }, "line_not_found"],
     ["a deleted line named from the new side", { hunkId: "f3.h1", side: "new", line: 1 }, "line_not_found"],
     ["a range that ends in another hunk", { hunkId: "f1.h1", side: "new", line: 10, endLine: 40 }, "range_crosses_hunk"],
+    ["an unchanged range that crosses a hunk", { fileId: "f1", side: "new", line: 5, endLine: 25 }, "range_crosses_hunk"],
     ["a range that runs backwards", { hunkId: "f1.h1", side: "new", line: 12, endLine: 10 }, "range_reversed"],
+    ["an unchanged range that runs backwards", { fileId: "f1", side: "new", line: 27, endLine: 25 }, "range_reversed"],
   ])("rejects %s", (_name, anchor, error) => {
     expect(anchorToPosition(diff, anchor)).toMatchObject({ ok: false, error });
   });
@@ -198,7 +219,14 @@ describe("positionToAnchor", () => {
     expect(positionToAnchor(diff, at({ base_sha: "c".repeat(40), new_line: 11 }))).toEqual({ outdated: true, file: { fileId: "f1" } });
   });
 
-  it("is outdated on a line outside every hunk (an expanded unchanged line)", () => {
+  it("maps an unchanged line outside every hunk to a file-level anchor", () => {
+    // After f1.h1, oldOffset is +1, so new_line 25 pairs with old_line 26.
+    expect(positionToAnchor(diff, at({ old_line: 26, new_line: 25 }))).toEqual({
+      outdated: false,
+      anchor: { fileId: "f1", side: "new", line: 25 },
+      file: { fileId: "f1" },
+    });
+    // Mismatched old_line for that offset is still outdated.
     expect(positionToAnchor(diff, at({ old_line: 25, new_line: 25 }))).toEqual({ outdated: true, file: { fileId: "f1" } });
   });
 
@@ -212,6 +240,8 @@ describe("positionToAnchor", () => {
     { hunkId: "f1.h1", side: "old", line: 11 },
     { hunkId: "f1.h1", side: "new", line: 10, endLine: 12 },
     { hunkId: "f1.h1", side: "old", line: 11, endLine: 11, endSide: "new" },
+    { fileId: "f1", side: "new", line: 25 },
+    { fileId: "f1", side: "new", line: 25, endLine: 27 },
     { hunkId: "f2.h1", side: "new", line: 1, endLine: 3 },
     { hunkId: "f3.h1", side: "old", line: 1, endLine: 2 },
   ])("round-trips %o", (anchor) => {

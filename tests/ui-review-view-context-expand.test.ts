@@ -4,6 +4,7 @@ import type { DiffFile, DiffHunk } from "../packages/shared/src/index.ts";
 
 import {
   applyRead,
+  collapseGap,
   expandRange,
   gapActions,
   gapSpec,
@@ -11,6 +12,7 @@ import {
   oldOffsetAt,
   remainingCount,
   unavailableOf,
+  visibleGapLines,
   type ContextGapSpec,
   type GapState,
 } from "../apps/web/src/views/review/context-expand.ts";
@@ -165,5 +167,64 @@ describe("icon buttons", () => {
     expect([actionLabel("up", 84), actionLabel("down", 84), actionLabel("all", 44), actionLabel("down", null)]).toEqual([
       "向上展开 20 行", "向下展开 20 行", "展开全部 44 行", "向下展开",
     ]);
+  });
+});
+
+describe("bidirectional collapse and hunk-coupled folding", () => {
+  it("collapses top, bottom, or all expanded unchanged lines independently", () => {
+    const spec = gapsOf(sanitize)[1]!;
+    let state = initialGapState(spec);
+    state = applyRead(spec, state, "down", read(11, 30, 117));
+    state = applyRead(spec, state, "up", read(75, 94, 117));
+    expect(state.top).toHaveLength(20);
+    expect(state.bottom).toHaveLength(20);
+
+    const collapsedTop = collapseGap(state, "top");
+    expect(collapsedTop.top).toHaveLength(0);
+    expect(collapsedTop.bottom).toHaveLength(20);
+    expect(remainingCount(spec, collapsedTop)).toBe(64);
+
+    const collapsedBottom = collapseGap(state, "bottom");
+    expect(collapsedBottom.top).toHaveLength(20);
+    expect(collapsedBottom.bottom).toHaveLength(0);
+
+    const collapsedAll = collapseGap(state, "all");
+    expect(collapsedAll.top).toHaveLength(0);
+    expect(collapsedAll.bottom).toHaveLength(0);
+    expect(remainingCount(spec, collapsedAll)).toBe(84);
+  });
+
+  it("hides expanded lines in the direction of a folded adjacent hunk", () => {
+    const [startGap, betweenGap, endGap] = gapsOf(sanitize);
+    const betweenState = applyRead(
+      betweenGap!,
+      applyRead(betweenGap!, initialGapState(betweenGap!), "down", read(11, 30, 117)),
+      "up",
+      read(75, 94, 117),
+    );
+    expect(visibleGapLines(betweenGap!, betweenState, { aboveClosed: true, belowClosed: false })).toMatchObject({
+      top: [],
+      hiddenTop: 20,
+      hiddenBottom: 0,
+    });
+    expect(visibleGapLines(betweenGap!, betweenState, { aboveClosed: false, belowClosed: true })).toMatchObject({
+      bottom: [],
+      hiddenTop: 0,
+      hiddenBottom: 20,
+    });
+
+    const startState = applyRead(startGap!, initialGapState(startGap!), "all", read(1, 3, 117));
+    expect(visibleGapLines(startGap!, startState, { aboveClosed: false, belowClosed: true })).toMatchObject({
+      top: [],
+      bottom: [],
+      hiddenTop: 3,
+    });
+
+    const endState = applyRead(endGap!, initialGapState(endGap!), "all", read(110, 117, 117));
+    expect(visibleGapLines(endGap!, endState, { aboveClosed: true, belowClosed: false })).toMatchObject({
+      top: [],
+      bottom: [],
+      hiddenTop: 8,
+    });
   });
 });

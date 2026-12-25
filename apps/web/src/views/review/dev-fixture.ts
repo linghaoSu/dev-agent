@@ -1120,8 +1120,10 @@ export function devBackend(id: string): ReviewViewBackend {
     drafts: async () => structuredClone(state.drafts),
     comment: async ({ anchor, body, draft }): Promise<ReviewViewCommentResult> => {
       await delay(200);
-      const hunk = fullDiff.files.flatMap((file) => file.hunks.map((candidate) => ({ file, hunk: candidate }))).find((entry) => entry.hunk.hunkId === anchor.hunkId);
-      const file = hunk?.file;
+      const hunk = anchor.hunkId
+        ? fullDiff.files.flatMap((file) => file.hunks.map((candidate) => ({ file, hunk: candidate }))).find((entry) => entry.hunk.hunkId === anchor.hunkId)
+        : undefined;
+      const file = hunk?.file ?? (anchor.fileId ? fullDiff.files.find((candidate) => candidate.fileId === anchor.fileId) : undefined);
       const location = { file: { fileId: file?.fileId ?? "" }, path: { oldPath: file?.oldPath ?? null, newPath: file?.newPath ?? null } };
       if (draft) {
         const draftId = fresh();

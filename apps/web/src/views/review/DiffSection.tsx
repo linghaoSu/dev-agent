@@ -14,9 +14,25 @@ import {
   threadsByRow,
   type CommentBuffer,
   type CommentControls,
+  type GapLineSelection,
   type LineSelection,
   type OutdatedPlacement,
 } from "./comments.ts";
+import {
+  computeCodeFoldRanges,
+  resolveFoldVisibility,
+  type CodeFoldRange,
+  type CodeFoldRow,
+  type CodeFoldVisibility,
+} from "./code-fold.ts";
+import {
+  gapSpec,
+  initialGapState,
+  remainingRange,
+  visibleGapLines,
+  type ExpandedLine,
+  type GapState,
+} from "./context-expand.ts";
 import type { HoverFiles, LazyLines } from "./hooks.ts";
 import { HighlightedLine } from "./HighlightedLine.tsx";
 import { changedRanges, diagnosticsByLine, lineRuns, probeAddress, probeRanges, probeSides, tokensByLine, type HoverToolbarState, type IndexedToken, type Run } from "./hover.ts";
@@ -77,6 +93,13 @@ export interface ComposerState {
   commentOpen: boolean;
 }
 
+export interface GapComposerState {
+  selection: GapLineSelection;
+  fileId: string;
+  buffer: CommentBuffer;
+  commentOpen: boolean;
+}
+
 /** Everything the diff needs, from the workspace; shared by the unit page and the file view. */
 export interface DiffEnv {
   /** `guide`: the diff-first page (§15.1.5), files in reading order with unit labels and side notes. */
@@ -132,6 +155,8 @@ export interface DiffEnv {
   outdated: OutdatedPlacement;
   /** The rows being dragged over, or the open composer's. */
   selection: LineSelection | null;
+  /** Expanded unchanged lines being dragged over, or the open gap composer's. */
+  gapSelection?: GapLineSelection | null;
   /**
    * Pointer down on a line number or「＋」: starts a drag (Shift extends the open composer's selection).
    * `side` is the split-view column the drag starts in; the stacked view leaves it out.
@@ -141,7 +166,12 @@ export interface DiffEnv {
   selectLine: (hunkId: string, row: number, extend: boolean, side?: "old" | "new", questionSide?: "old" | "new") => void;
   /** The pointer entered a row (stacked) or one column of a row (split, `side`) during a drag. */
   selectEnter: (hunkId: string, row: number, side?: "old" | "new") => void;
+  selectGapStart?: (fileId: string, gapKey: string, side: "old" | "new", line: number, extend: boolean) => void;
+  selectGapLine?: (fileId: string, gapKey: string, side: "old" | "new", line: number, extend: boolean) => void;
+  selectGapEnter?: (fileId: string, gapKey: string, side: "old" | "new", line: number) => void;
+  registerGapLines?: (gapKey: string, lines: readonly ExpandedLine[]) => void;
   composer: ComposerState | null;
+  gapComposer?: GapComposerState | null;
   composerTarget: ComposerTarget | null;
   askQuestion?: { target: ComposerTarget | null; open: (target: ComposerTarget) => void };
   closeComposer: () => void;
@@ -229,6 +259,73 @@ const NO_PROBE = { new: false, old: false, gap: false };
 const NO_LAYERS: FileLayers = { fileId: "", syntax: null, tokens: new Map(), oldTokens: new Map(), diagnostics: new Map(), probe: NO_PROBE };
 /** Exported for the render tests only. */
 export const FileLayersContext = createContext<FileLayers>(NO_LAYERS);
+
+export interface FileCodeFoldState {
+  visibility: CodeFoldVisibility;
+  foldedBlocks: ReadonlySet<string>;
+  toggleCodeFold: (startKey: string) => void;
+  hiddenDiscussions: (range: CodeFoldRange) => number;
+}
+
+const NO_CODE_FOLD: FileCodeFoldState = {
+  visibility: { startByKey: new Map(), hiddenKeys: new Set(), enclosingFolds: () => [] },
+  foldedBlocks: new Set(),
+  toggleCodeFold: () => {},
+  hiddenDiscussions: () => 0,
+};
+
+export const FileCodeFoldContext = createContext<FileCodeFoldState>(NO_CODE_FOLD);
+
+export function hunkFoldRowKey(hunkId: string, row: number): string {
+  return `hunk:${hunkId}:${row}`;
+}
+
+export function gapFoldRowKey(gapKey: string, side: "old" | "new", line: number): string {
+  return `gap:${gapKey}:${side}:${line}`;
+}
+
+export function CodeFoldButton({ foldKey, folded, hiddenCount }: { foldKey: string; folded: boolean; hiddenCount: number }) {
+  const codeFold = useContext(FileCodeFoldContext);
+  const label = folded ? `展开已折叠的 ${hiddenCount} 行代码` : `折叠 ${hiddenCount} 行代码`;
+  return (
+    <button
+      aria-expanded={!folded}
+      aria-label={label}
+      className={folded ? "rv-code-fold-btn rv-is-folded" : "rv-code-fold-btn"}
+      onClick={(event) => {
+        event.stopPropagation();
+        codeFold.toggleCodeFold(foldKey);
+      }}
+      title={label}
+      type="button"
+    >
+      <Icon name={folded ? "chevron" : "down"} />
+    </button>
+  );
+}
+
+export function CodeFoldPill({ range }: { range: CodeFoldRange }) {
+  const codeFold = useContext(FileCodeFoldContext);
+  const discussions = codeFold.hiddenDiscussions(range);
+  const label = discussions > 0
+    ? `展开已折叠的 ${range.hiddenCount} 行（含 ${discussions} 条讨论）`
+    : `展开已折叠的 ${range.hiddenCount} 行`;
+  return (
+    <button
+      aria-label={label}
+      className="rv-code-fold-pill"
+      onClick={(event) => {
+        event.stopPropagation();
+        codeFold.toggleCodeFold(range.startKey);
+      }}
+      title={label}
+      type="button"
+    >
+      <span>⋯ {range.hiddenCount} 行</span>
+      {discussions > 0 ? <span className="rv-code-fold-pill-badge">{discussions} 条讨论</span> : null}
+    </button>
+  );
+}
 
 /** Colours of a loaded file, computed off the render path and memoized per view and file. */
 function useFileSyntax(file: DiffFile): FileSyntax | null {
@@ -648,7 +745,8 @@ function DiffTable({ file, hunk, variant, raw: forcedRaw }: { file: DiffFile; hu
   const threads = threadsByRow(hunk, discussions);
   const drafts = draftsByRow(hunk, env.comments?.state.drafts ?? []);
   const split = env.mode === "split" && variant !== "format";
-  const colSpan = split ? 8 : 6;
+  const colSpan = split ? 9 : 7;
+  const codeFold = useContext(FileCodeFoldContext);
   const marks = inlineHighlights(hunk, raw);
   const layers = useContext(FileLayersContext);
   /**
@@ -746,6 +844,7 @@ function DiffTable({ file, hunk, variant, raw: forcedRaw }: { file: DiffFile; hu
               <col style={{ width: 18 }} />
               <col />
               <col style={{ width: 40 }} />
+              <col className="rv-col-fold" style={{ width: 16 }} />
               <col style={{ width: 18 }} />
               <col />
             </>
@@ -753,6 +852,7 @@ function DiffTable({ file, hunk, variant, raw: forcedRaw }: { file: DiffFile; hu
             <>
               <col style={{ width: 40 }} />
               <col style={{ width: 40 }} />
+              <col className="rv-col-fold" style={{ width: 16 }} />
               <col style={{ width: 18 }} />
               <col />
             </>
@@ -765,13 +865,19 @@ function DiffTable({ file, hunk, variant, raw: forcedRaw }: { file: DiffFile; hu
                 const commentRow = right ?? left!;
                 const commentLine = commentRow.line;
                 const row = rowOf.get(commentLine)!;
+                const foldKey = hunkFoldRowKey(hunk.hunkId, row);
+                if (codeFold.visibility.hiddenKeys.has(foldKey)) return null;
+                const foldRange = codeFold.visibility.startByKey.get(foldKey);
+                const isCodeFolded = foldRange !== undefined && codeFold.foldedBlocks.has(foldKey);
                 const keys = keysOf([left, right]);
                 const merged = commentRow.kind === "reindent";
                 const marks = keyMarks(right);
+                const baseClass = rowClass([left, right], marks.length > 0);
+                const trClass = isCodeFolded ? (baseClass ? `${baseClass} rv-code-folded-start` : "rv-code-folded-start") : baseClass;
                 return (
                   <Fragment key={keys.join("|")}>
                     <tr
-                      className={rowClass([left, right], marks.length > 0)}
+                      className={trClass}
                       data-keylines={marks.length ? marks.map((mark) => mark.number).join(" ") : undefined}
                       // A paired row is named by its new side; its old line answers to `data-old-row`, so `side=old&line=` jumps land on it.
                       data-old-row={left && left.line !== commentLine ? rowDomId(hunk.hunkId, left.line) : undefined}
@@ -791,6 +897,7 @@ function DiffTable({ file, hunk, variant, raw: forcedRaw }: { file: DiffFile; hu
                           </td>
                           <td className={`rv-code-cell ${tone(left)}`} onPointerEnter={enterSide(left, "old")}>
                             {code(left, "old")}
+                            {!right && isCodeFolded && foldRange ? <CodeFoldPill range={foldRange} /> : null}
                           </td>
                         </>
                       ) : (
@@ -806,6 +913,9 @@ function DiffTable({ file, hunk, variant, raw: forcedRaw }: { file: DiffFile; hu
                             <CommentGutter beside hunk={hunk} merged={merged} number={right.newLine ?? right.oldLine ?? 0} row={row} side="new" />
                             <LineNumber hunk={hunk} number={right.newLine} path={path} row={rowOf.get(right.line)!} side="new" />
                           </td>
+                          <td className={`rv-fold-gutter ${tone(right)}`}>
+                            {foldRange ? <CodeFoldButton foldKey={foldKey} folded={isCodeFolded} hiddenCount={foldRange.hiddenCount} /> : null}
+                          </td>
                           <td className={`rv-sign ${tone(right)}`} onPointerEnter={enterSide(right, "new")}>
                             {right.kind === "add" ? SIGNS.add : ""}
                           </td>
@@ -816,11 +926,15 @@ function DiffTable({ file, hunk, variant, raw: forcedRaw }: { file: DiffFile; hu
                             onPointerEnter={enterSide(right, "new")}
                           >
                             {code(right, "new")}
+                            {isCodeFolded && foldRange ? <CodeFoldPill range={foldRange} /> : null}
                           </td>
                         </>
                       ) : (
                         <>
                           <td className="rv-number" />
+                          <td className="rv-fold-gutter">
+                            {foldRange ? <CodeFoldButton foldKey={foldKey} folded={isCodeFolded} hiddenCount={foldRange.hiddenCount} /> : null}
+                          </td>
                           <td className="rv-sign" />
                           <td className="rv-code-cell rv-split-border" />
                         </>
@@ -842,13 +956,19 @@ function DiffTable({ file, hunk, variant, raw: forcedRaw }: { file: DiffFile; hu
               })
             : rows.map((item) => {
                 const row = rowOf.get(item.line)!;
+                const foldKey = hunkFoldRowKey(hunk.hunkId, row);
+                if (codeFold.visibility.hiddenKeys.has(foldKey)) return null;
+                const foldRange = codeFold.visibility.startByKey.get(foldKey);
+                const isCodeFolded = foldRange !== undefined && codeFold.foldedBlocks.has(foldKey);
                 const keys = keysOf([item]);
                 const merged = item.kind === "reindent";
                 const marks = keyMarks(item);
+                const baseClass = rowClass([item], marks.length > 0);
+                const trClass = isCodeFolded ? (baseClass ? `${baseClass} rv-code-folded-start` : "rv-code-folded-start") : baseClass;
                 return (
                   <Fragment key={rowKey(item.line) + item.line.kind}>
                     <tr
-                      className={rowClass([item], marks.length > 0)}
+                      className={trClass}
                       data-keylines={marks.length ? marks.map((mark) => mark.number).join(" ") : undefined}
                       id={rowDomId(hunk.hunkId, item.line)}
                       onPointerEnter={enter(row)}
@@ -862,9 +982,13 @@ function DiffTable({ file, hunk, variant, raw: forcedRaw }: { file: DiffFile; hu
                       <td className={`rv-number ${tone(item)}`}>
                         <LineNumber hunk={hunk} number={item.newLine} path={path} row={row} side="new" />
                       </td>
+                      <td className={`rv-fold-gutter ${tone(item)}`}>
+                        {foldRange ? <CodeFoldButton foldKey={foldKey} folded={isCodeFolded} hiddenCount={foldRange.hiddenCount} /> : null}
+                      </td>
                       <td className={`rv-sign ${tone(item)}`}>{isChange(item) ? SIGNS[item.line.kind] : ""}</td>
                       <td className={codeClass(item)} data-line={item.newLine ?? ""} data-path={path}>
                         {code(item, "new")}
+                        {isCodeFolded && foldRange ? <CodeFoldPill range={foldRange} /> : null}
                       </td>
                       <td className={`rv-annotation-cell${merged ? " rv-reindent" : ""}`}>
                         <KeyLinePills marks={marks} />
@@ -1126,26 +1250,191 @@ function HunkBlock({ file, hunk }: { file: DiffFile; hunk: DiffHunk }) {
 
 function FileBody({ file, shownHunkIds }: { file: DiffFile; shownHunkIds: ReadonlySet<string> | "all" }) {
   const env = useDiffEnv();
+  const [gapStates, setGapStates] = useState<Record<string, GapState>>({});
+  const [foldedBlocks, setFoldedBlocks] = useState<ReadonlySet<string>>(() => new Set());
+
+  const segments = useMemo(() => {
+    if (file.binary || file.hunks.length === 0) return [];
+    const shown = shownHunkIds === "all" ? new Set(file.hunks.map((hunk) => hunk.hunkId)) : shownHunkIds;
+    return fileSegments(file, shown);
+  }, [file, shownHunkIds]);
+
+  const path = filePath(file);
+  const discussions = env.comments?.state.discussions ?? [];
+  const drafts = env.comments?.state.drafts ?? [];
+
+  const codeFoldValue = useMemo<FileCodeFoldState>(() => {
+    if (segments.length === 0) return NO_CODE_FOLD;
+    const foldRows: CodeFoldRow[] = [];
+    const discussionCountsByRowKey = new Map<string, number>();
+    const addDisc = (key: string, count: number) => {
+      if (count > 0) discussionCountsByRowKey.set(key, (discussionCountsByRowKey.get(key) ?? 0) + count);
+    };
+    const gapDiscByLine = new Map<number, number>();
+    const gapSide = file.change === "deleted" ? "old" : "new";
+    for (const d of discussions) {
+      if (d.outdated || !d.anchor || d.anchor.hunkId || d.anchor.fileId !== file.fileId) continue;
+      if ((d.anchor.endSide ?? d.anchor.side) !== gapSide) continue;
+      const line = d.anchor.endLine ?? d.anchor.line;
+      gapDiscByLine.set(line, (gapDiscByLine.get(line) ?? 0) + 1);
+    }
+    for (const dr of drafts) {
+      if (dr.discussionId || dr.outdated || !dr.anchor || dr.anchor.hunkId || dr.anchor.fileId !== file.fileId) continue;
+      if ((dr.anchor.endSide ?? dr.anchor.side) !== gapSide) continue;
+      const line = dr.anchor.endLine ?? dr.anchor.line;
+      gapDiscByLine.set(line, (gapDiscByLine.get(line) ?? 0) + 1);
+    }
+
+    let nextBreak = false;
+    for (let i = 0; i < segments.length; i += 1) {
+      const segment = segments[i]!;
+      if (segment.kind === "other-unit") {
+        nextBreak = true;
+        continue;
+      }
+      if (segment.kind === "unchanged") {
+        const localGapKey = `gap-${segment.start}-${segment.end ?? ""}`;
+        const fullGapKey = `${file.fileId}:${localGapKey}`;
+        const spec = gapSpec(file, segment.start, segment.end);
+        const state = gapStates[localGapKey] ?? initialGapState(spec);
+        const prevSeg = segments[i - 1];
+        const nextSeg = segments[i + 1];
+        const aboveClosed = !file.generated && prevSeg?.kind === "hunk" && isHunkClosed(prevSeg.hunk.hunkId, env.fold);
+        const belowClosed = !file.generated && nextSeg?.kind === "hunk" && isHunkClosed(nextSeg.hunk.hunkId, env.fold);
+        const visible = visibleGapLines(spec, state, { aboveClosed, belowClosed });
+        const pushGapLines = (lines: readonly ExpandedLine[]) => {
+          for (const line of lines) {
+            const lineNum = spec.side === "old" ? line.oldLine : line.newLine;
+            if (lineNum === undefined) continue;
+            const key = gapFoldRowKey(fullGapKey, spec.side, lineNum);
+            foldRows.push({
+              key,
+              text: line.text,
+              lineNumber: lineNum,
+              kind: "expanded",
+              ...(nextBreak ? { breakBefore: true } : {}),
+            });
+            nextBreak = false;
+            addDisc(key, gapDiscByLine.get(lineNum) ?? 0);
+          }
+        };
+        pushGapLines(visible.top);
+        if (remainingRange(spec, state) !== null || visible.hiddenTop > 0 || visible.hiddenBottom > 0) {
+          nextBreak = true;
+        }
+        pushGapLines(visible.bottom);
+        continue;
+      }
+      const { hunk } = segment;
+      const closed = !file.generated && isHunkClosed(hunk.hunkId, env.fold);
+      const triviaFolded = isFolded(hunk, env.expandedTrivia);
+      if (closed || triviaFolded) {
+        nextBreak = true;
+        continue;
+      }
+      const lines = hunkLines(hunk);
+      const rowOf = new Map(lines.map((line, idx) => [line, idx]));
+      const hThreads = threadsByRow(hunk, discussions);
+      const hDrafts = draftsByRow(hunk, drafts);
+      const isFormatSmart = hunk.trivia === "format" && !env.rawDiff;
+      const split = env.mode === "split" && !isFormatSmart;
+      if (split) {
+        for (const [left, right] of splitRows(lines, env.rawDiff)) {
+          const primary = right ?? left!;
+          const rowIdx = rowOf.get(primary.line)!;
+          const key = hunkFoldRowKey(hunk.hunkId, rowIdx);
+          const lineNumber = primary.newLine ?? primary.oldLine;
+          foldRows.push({
+            key,
+            text: primary.line.text,
+            ...(lineNumber !== undefined ? { lineNumber } : {}),
+            kind: primary.kind === "del" ? "del" : primary.kind === "add" ? "add" : "context",
+            ...(nextBreak ? { breakBefore: true } : {}),
+          });
+          nextBreak = false;
+          const rk = rowKey(primary.line);
+          addDisc(key, (hThreads.get(rk)?.length ?? 0) + (hDrafts.get(rk)?.length ?? 0));
+        }
+      } else {
+        const rows = isFormatSmart ? formatRows(lines) : stackedRows(lines, env.rawDiff);
+        for (const item of rows) {
+          const rowIdx = rowOf.get(item.line)!;
+          const key = hunkFoldRowKey(hunk.hunkId, rowIdx);
+          const lineNumber = item.newLine ?? item.oldLine;
+          foldRows.push({
+            key,
+            text: item.line.text,
+            ...(lineNumber !== undefined ? { lineNumber } : {}),
+            kind: item.kind === "del" ? "del" : item.kind === "add" ? "add" : "context",
+            ...(nextBreak ? { breakBefore: true } : {}),
+          });
+          nextBreak = false;
+          const rk = rowKey(item.line);
+          addDisc(key, (hThreads.get(rk)?.length ?? 0) + (hDrafts.get(rk)?.length ?? 0));
+        }
+      }
+    }
+
+    const ranges = computeCodeFoldRanges(foldRows, path);
+    const visibility = resolveFoldVisibility(foldRows, ranges, foldedBlocks);
+    return {
+      visibility,
+      foldedBlocks,
+      toggleCodeFold: (startKey: string) =>
+        setFoldedBlocks((current) => {
+          const next = new Set(current);
+          if (next.has(startKey)) next.delete(startKey);
+          else next.add(startKey);
+          return next;
+        }),
+      hiddenDiscussions: (range: CodeFoldRange) => {
+        let count = 0;
+        for (let idx = range.startIdx + 1; idx <= range.endIdx; idx += 1) {
+          count += discussionCountsByRowKey.get(foldRows[idx]!.key) ?? 0;
+        }
+        return count;
+      },
+    };
+  }, [discussions, drafts, env.expandedTrivia, env.fold, env.mode, env.rawDiff, file, foldedBlocks, gapStates, path, segments]);
+
   if (file.binary) {
     return isPreviewableImage(file) ? (
       <BinaryPreview file={file} imageUrl={(side) => env.imageUrl(file.fileId, side)} mergeRequestWebUrl={env.mergeRequestWebUrl} />
     ) : (
-      <p className="rv-annotation-info">二进制文件，不显示差异。</p>
+      <div className="rv-annotation-info">二进制文件，不显示差异。</div>
     );
   }
   if (file.hunks.length === 0) {
-    return <p className="rv-annotation-info">{file.change === "renamed" ? `从 ${file.oldPath} 重命名，内容无变化。` : "没有可显示的差异内容。"}</p>;
+    return <div className="rv-annotation-info">{file.change === "renamed" ? `从 ${file.oldPath} 重命名，内容无变化。` : "没有可显示的差异内容。"}</div>;
   }
-  const shown = shownHunkIds === "all" ? new Set(file.hunks.map((hunk) => hunk.hunkId)) : shownHunkIds;
+
+  const updateGapState = (gapKey: string, spec: ReturnType<typeof gapSpec>, updater: (current: GapState) => GapState) => {
+    setGapStates((prev) => ({
+      ...prev,
+      [gapKey]: updater(prev[gapKey] ?? initialGapState(spec)),
+    }));
+  };
+
   return (
-    <>
-      {fileSegments(file, shown).map((segment) => {
+    <FileCodeFoldContext.Provider value={codeFoldValue}>
+      {segments.map((segment, index) => {
         if (segment.kind === "unchanged") {
+          const gapKey = `gap-${segment.start}-${segment.end ?? ""}`;
+          const spec = gapSpec(file, segment.start, segment.end);
+          const prevSeg = segments[index - 1];
+          const nextSeg = segments[index + 1];
+          const aboveClosed = !file.generated && prevSeg?.kind === "hunk" && isHunkClosed(prevSeg.hunk.hunkId, env.fold);
+          const belowClosed = !file.generated && nextSeg?.kind === "hunk" && isHunkClosed(nextSeg.hunk.hunkId, env.fold);
           return (
             <ContextGap
+              aboveClosed={aboveClosed}
+              belowClosed={belowClosed}
               end={segment.end}
               file={file}
-              key={`gap-${segment.start}-${segment.end ?? ""}`}
+              gapKey={`${file.fileId}:${gapKey}`}
+              gapState={gapStates[gapKey]}
+              key={gapKey}
+              onGapStateChange={(updater) => updateGapState(gapKey, spec, updater)}
               start={segment.start}
             />
           );
@@ -1161,7 +1450,7 @@ function FileBody({ file, shownHunkIds }: { file: DiffFile; shownHunkIds: Readon
         return <HunkBlock file={file} hunk={segment.hunk} key={segment.hunk.hunkId} />;
       })}
       {file.truncated ? <TruncatedNote file={file} /> : null}
-    </>
+    </FileCodeFoldContext.Provider>
   );
 }
 
@@ -1244,9 +1533,9 @@ function LazyBody({ file }: { file: DiffFile }) {
  * that opens the item and scrolls to the first of them; resolved ones as a
  * grey count; nothing without discussions.
  */
-function DiscussionTag({ fileId, hunkIds }: { fileId: string; hunkIds: string[] }) {
+function DiscussionTag({ fileId, hunkIds, includeFileGap = false }: { fileId: string; hunkIds: string[]; includeFileGap?: boolean }) {
   const env = useDiffEnv();
-  const counts = discussionCounts(hunkIds, env.comments?.state.discussions ?? []);
+  const counts = discussionCounts(hunkIds, env.comments?.state.discussions ?? [], includeFileGap ? fileId : undefined);
   if (counts.unresolved > 0) {
     return (
       <button
@@ -1340,7 +1629,7 @@ function FileDiff({ file, unitHunks }: { file: DiffFile; unitHunks: DiffHunk[] |
             无类型信息
           </span>
         ) : null}
-        {closed ? <DiscussionTag fileId={file.fileId} hunkIds={shownIds} /> : null}
+        {closed ? <DiscussionTag fileId={file.fileId} hunkIds={shownIds} includeFileGap /> : null}
         <ChangedSinceCount hunkIds={shownIds} />
         {env.asideStrip ? <div className="rv-aside-strip-slot">{env.asideStrip}</div> : null}
         <ViewedBox

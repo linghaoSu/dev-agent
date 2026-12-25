@@ -2,8 +2,25 @@ import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } fro
 import { hunkLines, type DiffHunk } from "@ci-agent/shared";
 
 import type { ComposerTarget } from "./Comments.tsx";
-import { createCommentBuffer, anchorLabel, anchorLineCount, dragTo, extendLineSelection, orderedSelection, rowDomId, selectionAnchor, suggestionBlock, type LineSelection } from "./comments.ts";
-import type { ComposerState } from "./DiffSection.tsx";
+import {
+  createCommentBuffer,
+  anchorLabel,
+  anchorLineCount,
+  dragTo,
+  extendGapSelection,
+  extendLineSelection,
+  gapSelectionAnchor,
+  gapSuggestionBlock,
+  orderedGapSelection,
+  orderedSelection,
+  rowDomId,
+  selectionAnchor,
+  suggestionBlock,
+  type GapLineSelection,
+  type LineSelection,
+} from "./comments.ts";
+import type { ExpandedLine } from "./context-expand.ts";
+import type { ComposerState, GapComposerState } from "./DiffSection.tsx";
 import type { LazyLines } from "./hooks.ts";
 import { flashRow } from "./keylines.ts";
 import { jumpOffset } from "./layout.ts";
@@ -14,23 +31,45 @@ import { isFolded, refRowIndex } from "./trivia.ts";
 
 /**
  * Line selection and the new-comment composer (§13.5, §13.8): pointer-down
- * on a line number or「＋」starts a drag inside one hunk, pointer-up opens the
- * composer right under the selection; Shift extends the open selection.
- * The composer keeps its text when the selection moves.
+ * on a line number or「＋」starts a drag inside one hunk (or expanded context
+ * gap), pointer-up opens the composer right under the selection; Shift extends
+ * the open selection. The composer keeps its text when the selection moves.
  */
 export function useLineComposer(index: ReviewIndex, omitted: boolean, lazy: LazyLines, canComment: boolean) {
   const [composer, setComposer] = useState<ComposerState | null>(null);
   const [dragging, setDragging] = useState<LineSelection | null>(null);
+  const [gapComposer, setGapComposer] = useState<GapComposerState | null>(null);
+  const [gapDragging, setGapDragging] = useState<GapLineSelection | null>(null);
+  const gapLinesRef = useRef<Map<string, readonly ExpandedLine[]>>(new Map());
+
+  const registerGapLines = useCallback((gapKey: string, lines: readonly ExpandedLine[]) => {
+    if (lines.length === 0) gapLinesRef.current.delete(gapKey);
+    else gapLinesRef.current.set(gapKey, lines);
+  }, []);
 
   const openComposer = useCallback(
-    (selection: LineSelection) =>
+    (selection: LineSelection) => {
+      setGapComposer(null);
       setComposer((previous) => ({
         selection: orderedSelection(selection),
         fileId: index.hunkById.get(selection.hunkId)?.file.fileId ?? "",
         buffer: previous?.buffer ?? createCommentBuffer(),
         commentOpen: previous?.commentOpen || canComment,
-      })),
+      }));
+    },
     [canComment, index],
+  );
+  const openGapComposer = useCallback(
+    (selection: GapLineSelection) => {
+      setComposer(null);
+      setGapComposer((previous) => ({
+        selection: orderedGapSelection(selection),
+        fileId: selection.fileId,
+        buffer: previous?.buffer ?? createCommentBuffer(),
+        commentOpen: previous?.commentOpen || canComment,
+      }));
+    },
+    [canComment],
   );
   const extended = useCallback(
     (hunkId: string, row: number, extend: boolean, side?: "old" | "new", questionSide?: "old" | "new") =>
@@ -46,6 +85,31 @@ export function useLineComposer(index: ReviewIndex, omitted: boolean, lazy: Lazy
   );
   const selectLine = useCallback((hunkId: string, row: number, extend: boolean, side?: "old" | "new", questionSide?: "old" | "new") =>
     openComposer(extended(hunkId, row, extend, side, questionSide)), [extended, openComposer]);
+
+  const selectGapStart = useCallback(
+    (fileId: string, gapKey: string, side: "old" | "new", line: number, extend: boolean) => {
+      if (extend && gapComposer?.selection.fileId === fileId && gapComposer.selection.gapKey === gapKey && gapComposer.selection.side === side) {
+        openGapComposer(extendGapSelection(gapComposer.selection, fileId, gapKey, side, line, true));
+      } else {
+        setGapDragging(extendGapSelection(undefined, fileId, gapKey, side, line, false));
+      }
+    },
+    [gapComposer, openGapComposer],
+  );
+  const selectGapLine = useCallback(
+    (fileId: string, gapKey: string, side: "old" | "new", line: number, extend: boolean) =>
+      openGapComposer(extendGapSelection(gapComposer?.selection, fileId, gapKey, side, line, extend)),
+    [gapComposer, openGapComposer],
+  );
+  const selectGapEnter = useCallback(
+    (fileId: string, gapKey: string, side: "old" | "new", line: number) =>
+      setGapDragging((current) => {
+        if (!current || current.fileId !== fileId || current.gapKey !== gapKey || current.side !== side || current.end === line) return current;
+        return { ...current, end: line };
+      }),
+    [],
+  );
+
   useEffect(() => {
     if (!dragging) return;
     const finish = () => {
@@ -59,6 +123,20 @@ export function useLineComposer(index: ReviewIndex, omitted: boolean, lazy: Lazy
       window.removeEventListener("pointercancel", finish);
     };
   }, [dragging, openComposer]);
+
+  useEffect(() => {
+    if (!gapDragging) return;
+    const finish = () => {
+      openGapComposer(gapDragging);
+      setGapDragging(null);
+    };
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", finish);
+    return () => {
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", finish);
+    };
+  }, [gapDragging, openGapComposer]);
 
   /** A hunk with its lines (the fetched ones in lazy mode); undefined while they are missing. */
   const linedHunk = useCallback(
@@ -79,6 +157,25 @@ export function useLineComposer(index: ReviewIndex, omitted: boolean, lazy: Lazy
     [linedHunk],
   );
   const { composerTarget, questionTarget } = useMemo(() => {
+    if (gapComposer) {
+      let file: ReviewIndex["hunkById"] extends Map<string, { file: infer F }> ? F | undefined : never;
+      for (const ref of index.hunkById.values()) {
+        if (ref.file.fileId === gapComposer.fileId) {
+          file = ref.file;
+          break;
+        }
+      }
+      if (!file) return { composerTarget: null, questionTarget: null };
+      const anchor = gapSelectionAnchor(gapComposer.selection);
+      const { start, end } = orderedGapSelection(gapComposer.selection);
+      const target: ComposerTarget = {
+        anchor,
+        fileId: file.fileId,
+        label: anchorLabel(filePath(file), anchor),
+        lineCount: end - start + 1,
+      };
+      return { composerTarget: target, questionTarget: null };
+    }
     const hunk = composer ? linedHunk(composer.selection.hunkId) : undefined;
     const located = composer ? index.hunkById.get(composer.selection.hunkId) : undefined;
     if (!composer || !hunk || !located) return { composerTarget: null, questionTarget: null };
@@ -89,27 +186,40 @@ export function useLineComposer(index: ReviewIndex, omitted: boolean, lazy: Lazy
       return { anchor, fileId: located.file.fileId, label: anchorLabel(name, anchor), lineCount: anchorLineCount(hunk, anchor) };
     };
     return { composerTarget: target(false), questionTarget: target(true) };
-  }, [composer, index, linedHunk]);
+  }, [composer, gapComposer, index, linedHunk]);
   /** §13.8-7:「插入建议」fetches the file's lines first when they are not here yet. */
   const suggestion = useCallback(async () => {
     if (!composerTarget) return null;
     const { anchor, fileId } = composerTarget;
+    if (!anchor.hunkId) {
+      const gapLines = gapComposer ? gapLinesRef.current.get(gapComposer.selection.gapKey) : undefined;
+      return gapLines ? gapSuggestionBlock(gapLines, anchor) : null;
+    }
     const present = linedHunk(anchor.hunkId);
     const hunk = present && hunkLines(present).length > 0 ? present : (await lazy.ensure(fileId)).find((candidate) => candidate.hunkId === anchor.hunkId);
     return hunk ? suggestionBlock(hunk, anchor) : null;
-  }, [composerTarget, lazy, linedHunk]);
+  }, [composerTarget, gapComposer, lazy, linedHunk]);
 
   return {
     composer,
+    gapComposer,
     composerTarget,
     questionTarget,
     dragging,
+    gapDragging,
     selectStart,
     selectLine,
     selectEnter,
+    selectGapStart,
+    selectGapLine,
+    selectGapEnter,
+    registerGapLines,
     suggestion,
     linedHunk,
-    closeComposer: useCallback(() => setComposer(null), []),
+    closeComposer: useCallback(() => {
+      setComposer(null);
+      setGapComposer(null);
+    }, []),
   };
 }
 

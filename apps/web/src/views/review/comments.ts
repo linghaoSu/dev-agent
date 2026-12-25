@@ -233,6 +233,136 @@ export function draftRepliesByDiscussion(drafts: readonly ReviewViewDraft[]): Ma
   return replies;
 }
 
+/** A drag (or click) over expanded unchanged lines inside one `ContextGap`, by 1-based line number on `side`. */
+export interface GapLineSelection {
+  fileId: string;
+  gapKey: string;
+  side: "old" | "new";
+  start: number;
+  end: number;
+}
+
+export function extendGapSelection(
+  previous: GapLineSelection | undefined,
+  fileId: string,
+  gapKey: string,
+  side: "old" | "new",
+  line: number,
+  extend: boolean,
+): GapLineSelection {
+  if (extend && previous?.fileId === fileId && previous.gapKey === gapKey && previous.side === side) {
+    return { ...previous, end: line };
+  }
+  return { fileId, gapKey, side, start: line, end: line };
+}
+
+export function orderedGapSelection(selection: GapLineSelection): GapLineSelection {
+  return selection.start <= selection.end ? selection : { ...selection, start: selection.end, end: selection.start };
+}
+
+export function gapSelectionAnchor(selection: GapLineSelection): ReviewViewCommentAnchor {
+  const { fileId, side, start, end } = orderedGapSelection(selection);
+  return {
+    fileId,
+    side,
+    line: start,
+    ...(end > start ? { endLine: end } : {}),
+  };
+}
+
+export function gapLinesInSelection(selection: GapLineSelection | null, fileId: string, gapKey: string): Set<number> {
+  if (!selection || selection.fileId !== fileId || selection.gapKey !== gapKey) return new Set();
+  const { start, end } = orderedGapSelection(selection);
+  return new Set(Array.from({ length: end - start + 1 }, (_, offset) => start + offset));
+}
+
+export function gapSuggestionBlock(
+  lines: ReadonlyArray<{ newLine?: number; text: string }>,
+  anchor: ReviewViewCommentAnchor,
+): string | null {
+  if (anchor.side !== "new") return null;
+  const start = anchor.line;
+  const end = anchor.endLine ?? anchor.line;
+  const matched = lines.filter((line) => line.newLine !== undefined && line.newLine >= start && line.newLine <= end);
+  if (matched.length === 0) return null;
+  return `\`\`\`suggestion:-${matched.length - 1}+0\n${matched.map((line) => line.text).join("\n")}\n\`\`\``;
+}
+
+/** Unchanged-line discussions on `fileId`, keyed by the anchor's last line number on `side`. */
+export function gapThreadsByLine(
+  fileId: string,
+  side: "old" | "new",
+  discussions: readonly ReviewViewDiscussion[],
+): Map<number, ReviewViewDiscussion[]> {
+  const byLine = new Map<number, ReviewViewDiscussion[]>();
+  for (const discussion of discussions) {
+    if (discussion.outdated || !discussion.anchor || discussion.anchor.hunkId || discussion.anchor.fileId !== fileId) continue;
+    if ((discussion.anchor.endSide ?? discussion.anchor.side) !== side) continue;
+    const line = discussion.anchor.endLine ?? discussion.anchor.line;
+    byLine.set(line, [...(byLine.get(line) ?? []), discussion]);
+  }
+  return byLine;
+}
+
+/** Unchanged-line draft new comments on `fileId`, keyed by the anchor's last line number on `side`. */
+export function gapDraftsByLine(
+  fileId: string,
+  side: "old" | "new",
+  drafts: readonly ReviewViewDraft[],
+): Map<number, ReviewViewDraft[]> {
+  const byLine = new Map<number, ReviewViewDraft[]>();
+  for (const draft of drafts) {
+    if (draft.discussionId || draft.outdated || !draft.anchor || draft.anchor.hunkId || draft.anchor.fileId !== fileId) continue;
+    if ((draft.anchor.endSide ?? draft.anchor.side) !== side) continue;
+    const line = draft.anchor.endLine ?? draft.anchor.line;
+    byLine.set(line, [...(byLine.get(line) ?? []), draft]);
+  }
+  return byLine;
+}
+
+export interface GapHiddenDiscussionSummary {
+  unresolved: number;
+  resolved: number;
+  drafts: number;
+  /** Earliest target line in the unexpanded range to reveal on click. */
+  firstLine: number | null;
+}
+
+/** Discussions and drafts anchored on unchanged lines that are still folded inside `[first, last]`. */
+export function gapHiddenDiscussions(
+  fileId: string,
+  side: "old" | "new",
+  first: number,
+  last: number | null,
+  discussions: readonly ReviewViewDiscussion[],
+  drafts: readonly ReviewViewDraft[],
+): GapHiddenDiscussionSummary {
+  let unresolved = 0;
+  let resolved = 0;
+  let draftCount = 0;
+  let firstLine: number | null = null;
+  const inRange = (line: number) => line >= first && (last === null || line <= last);
+
+  for (const discussion of discussions) {
+    if (discussion.outdated || !discussion.anchor || discussion.anchor.hunkId || discussion.anchor.fileId !== fileId) continue;
+    if ((discussion.anchor.endSide ?? discussion.anchor.side) !== side) continue;
+    const line = discussion.anchor.endLine ?? discussion.anchor.line;
+    if (!inRange(line)) continue;
+    if (discussion.resolvable && !discussion.resolved) unresolved += 1;
+    else resolved += 1;
+    if (firstLine === null || line < firstLine) firstLine = line;
+  }
+  for (const draft of drafts) {
+    if (draft.discussionId || draft.outdated || !draft.anchor || draft.anchor.hunkId || draft.anchor.fileId !== fileId) continue;
+    if ((draft.anchor.endSide ?? draft.anchor.side) !== side) continue;
+    const line = draft.anchor.endLine ?? draft.anchor.line;
+    if (!inRange(line)) continue;
+    draftCount += 1;
+    if (firstLine === null || line < firstLine) firstLine = line;
+  }
+  return { unresolved, resolved, drafts: draftCount, firstLine };
+}
+
 /** Rows a selection or an existing thread highlights, as a set of row indexes. */
 export function rowsInSelection(selection: LineSelection | null, hunkId: string): Set<number> {
   if (!selection || selection.hunkId !== hunkId) return new Set();
@@ -332,8 +462,15 @@ export function draftSummary(
       const author = discussions.find((discussion) => discussion.discussionId === draft.discussionId)?.notes[0]?.author.username;
       location = author ? `回复 @${author}` : "回复讨论";
     } else if (draft.anchor && !draft.outdated) {
-      const located = hunkById.get(draft.anchor.hunkId);
-      location = located ? anchorLabel(filePath(located.file), draft.anchor) : draft.anchor.hunkId;
+      const located = draft.anchor.hunkId ? hunkById.get(draft.anchor.hunkId) : undefined;
+      if (located) {
+        location = anchorLabel(filePath(located.file), draft.anchor);
+      } else if (draft.anchor.fileId) {
+        const name = draft.path?.newPath ?? draft.path?.oldPath ?? draft.anchor.fileId;
+        location = anchorLabel(name, draft.anchor);
+      } else {
+        location = draft.anchor.hunkId ?? "文件";
+      }
     } else if (draft.path) {
       location = `${draft.path.newPath ?? draft.path.oldPath ?? "文件"} · 已过期`;
     }
@@ -464,10 +601,17 @@ export function rewriteGitLabUrl(raw: string, kind: "href" | "src", ctx: GitLabU
 
 
 /** Both ends must belong to one run, so a range cannot include unrelated intervening changes. */
-export function comparisonAnchors(runs: Extract<ReviewViewDiffResponse, { status: "READY" }>["commentRuns"]) {
+export function comparisonAnchors(
+  runs: Extract<ReviewViewDiffResponse, { status: "READY" }>["commentRuns"],
+  sameHeadFiles?: ReadonlyMap<string, string>,
+) {
   type Run = [hunk: string, source: number[], target: number[]];
   const forward = new Map<string, Run[]>();
   const reverse = new Map<string, Run[]>();
+  const reverseFiles = new Map<string, string>();
+  if (sameHeadFiles) {
+    for (const [compFileId, fullFileId] of sameHeadFiles) reverseFiles.set(fullFileId, compFileId);
+  }
   for (const [id, groups] of Object.entries(runs ?? {})) {
     forward.set(id, groups);
     for (const [fullId, source, target] of groups) {
@@ -476,7 +620,17 @@ export function comparisonAnchors(runs: Extract<ReviewViewDiffResponse, { status
       reverse.set(fullId, back);
     }
   }
-  function translate(index: Map<string, Run[]>, anchor: ReviewViewCommentAnchor): ReviewViewCommentAnchor | null {
+  function translate(
+    index: Map<string, Run[]>,
+    fileMap: ReadonlyMap<string, string> | undefined,
+    anchor: ReviewViewCommentAnchor,
+  ): ReviewViewCommentAnchor | null {
+    if (!anchor.hunkId) {
+      if (!anchor.fileId || !fileMap || anchor.side !== "new") return null;
+      const targetFileId = fileMap.get(anchor.fileId);
+      if (!targetFileId) return null;
+      return { ...anchor, fileId: targetFileId };
+    }
     const start = anchor.side === "old" ? -anchor.line : anchor.line;
     const end = (anchor.endSide ?? anchor.side) === "old" ? -(anchor.endLine ?? anchor.line) : anchor.endLine ?? anchor.line;
     for (const [hunkId, source, target] of index.get(anchor.hunkId) ?? []) {
@@ -496,12 +650,12 @@ export function comparisonAnchors(runs: Extract<ReviewViewDiffResponse, { status
     return null;
   }
   return {
-    toFull: (anchor: ReviewViewCommentAnchor) => translate(forward, anchor),
+    toFull: (anchor: ReviewViewCommentAnchor) => translate(forward, sameHeadFiles, anchor),
     visible<T extends ReviewViewDraft | ReviewViewDiscussion>(items: T[]): T[] {
       return items.flatMap((item): T[] => {
         if (item.outdated) return [];
         if (!item.anchor) return "draftId" in item && item.discussionId ? [item] : [];
-        const anchor = translate(reverse, item.anchor);
+        const anchor = translate(reverse, reverseFiles, item.anchor);
         return anchor ? [{ ...item, anchor }] : [];
       });
     },

@@ -2,11 +2,20 @@ import { Fragment, useContext, useEffect, useRef, useState, useSyncExternalStore
 import type { DiffFile } from "@ci-agent/shared";
 
 import { ApiError } from "../../api.ts";
+import { Composer, DraftNote, Thread } from "./Comments.tsx";
+import {
+  gapDraftsByLine,
+  gapHiddenDiscussions,
+  gapLinesInSelection,
+  gapThreadsByLine,
+  orderedGapSelection,
+} from "./comments.ts";
 import {
   EXPAND_STEP,
   MAX_REVEAL_LINES,
   UNAVAILABLE_TEXT,
   applyRead,
+  collapseGap,
   expandRange,
   gapActions,
   gapSpec,
@@ -16,11 +25,21 @@ import {
   revealChunks,
   revealRead,
   unavailableOf,
+  visibleGapLines,
+  type CollapseTarget,
   type ExpandDirection,
   type ExpandedLine,
   type GapState,
 } from "./context-expand.ts";
-import { ExpandedLineCode, FileLayersContext, useDiffEnv } from "./DiffSection.tsx";
+import {
+  CodeFoldButton,
+  CodeFoldPill,
+  ExpandedLineCode,
+  FileCodeFoldContext,
+  FileLayersContext,
+  gapFoldRowKey,
+  useDiffEnv,
+} from "./DiffSection.tsx";
 import { PeekSlotRow } from "./HoverViews.tsx";
 import { HighlightedLine } from "./HighlightedLine.tsx";
 import { Icon } from "./icons.tsx";
@@ -32,8 +51,9 @@ import { highlightSnippet, plainSyntax, syntaxLanguage, type SyntaxSpan } from "
 /**
  * §18.9: one "N 行未改动" bar of `FileBody`, and the unchanged lines expanded
  * from it: those read downward sit above the bar (after the hunk above), those
- * read upward below it (before the hunk below). State lives here only, so it is
- * gone on another unit or a reload (§18.9.2).
+ * read upward below it (before the hunk below). Supports bidirectional collapse,
+ * following adjacent hunk folds, code-block folding, and commenting on expanded
+ * unchanged lines.
  */
 // ---------------------------------------------------------------------------
 // §18.8.14「展开到此处」: a page-wide request the gap holding the line takes
@@ -81,10 +101,35 @@ function rowShowing(path: string, line: number): HTMLElement | null {
   return cell?.closest("tr") ?? null;
 }
 
-export function ContextGap({ file, start, end }: { file: DiffFile; start: number; end: number | null }) {
+export function ContextGap({
+  file,
+  start,
+  end,
+  gapKey: providedGapKey,
+  gapState: controlledState,
+  onGapStateChange,
+  aboveClosed = false,
+  belowClosed = false,
+}: {
+  file: DiffFile;
+  start: number;
+  end: number | null;
+  gapKey?: string;
+  gapState?: GapState;
+  onGapStateChange?: (updater: (current: GapState) => GapState) => void;
+  aboveClosed?: boolean;
+  belowClosed?: boolean;
+}) {
   const env = useDiffEnv();
   const spec = gapSpec(file, start, end);
-  const [state, setState] = useState<GapState>(() => initialGapState(spec));
+  const gapKey = providedGapKey ?? `${file.fileId}:gap-${start}-${end ?? ""}`;
+  const [uncontrolledState, setUncontrolledState] = useState<GapState>(() => initialGapState(spec));
+  const state = controlledState ?? uncontrolledState;
+  const setState = (updater: (current: GapState) => GapState) => {
+    if (onGapStateChange) onGapStateChange(updater);
+    else setUncontrolledState(updater);
+  };
+
   const reveal = useSyncExternalStore(subscribeReveal, currentReveal);
   const revealed = useRef<{ line: number; nonce: number } | null>(null);
   const barRef = useRef<HTMLTableRowElement>(null);
@@ -96,8 +141,17 @@ export function ContextGap({ file, start, end }: { file: DiffFile; start: number
   const range = remainingRange(spec, state);
   const count = remainingCount(spec, state);
   const layers = useContext(FileLayersContext);
-  const topSpans = useBlockSyntax(path, state.top);
-  const bottomSpans = useBlockSyntax(path, state.bottom);
+  const codeFold = useContext(FileCodeFoldContext);
+  const visible = visibleGapLines(spec, state, { aboveClosed, belowClosed });
+  const topSpans = useBlockSyntax(path, visible.top);
+  const bottomSpans = useBlockSyntax(path, visible.bottom);
+
+  const registerGapLines = env.registerGapLines;
+  useEffect(() => {
+    if (!registerGapLines) return;
+    registerGapLines(gapKey, [...visible.top, ...visible.bottom]);
+    return () => registerGapLines(gapKey, []);
+  }, [gapKey, registerGapLines, visible.top, visible.bottom]);
 
   const expand = async (direction: ExpandDirection) => {
     const read = expandRange(spec, state, direction);
@@ -109,6 +163,13 @@ export function ContextGap({ file, start, end }: { file: DiffFile; start: number
     } catch (error) {
       setState((current) => ({ ...current, loading: null, unavailable: unavailableOf(error instanceof ApiError ? error.status : 0) }));
     }
+  };
+
+  const collapse = (target: CollapseTarget) => {
+    if (env.gapComposer?.selection.gapKey === gapKey) {
+      env.closeComposer();
+    }
+    setState((current) => collapseGap(current, target));
   };
 
   // §18.8.14: a reveal for a line of this gap expands to it (in reads of 200 lines), then (once the rows are drawn) scrolls there.
@@ -153,8 +214,66 @@ export function ContextGap({ file, start, end }: { file: DiffFile; start: number
     return () => window.cancelAnimationFrame(frame);
   }, [state, file]);
 
+  const discussions = env.comments?.state.discussions ?? [];
+  const drafts = env.comments?.state.drafts ?? [];
+  const threadsByLine = gapThreadsByLine(file.fileId, spec.side, discussions);
+  const draftsByLine = gapDraftsByLine(file.fileId, spec.side, drafts);
+  const selectedLines = gapLinesInSelection(env.gapSelection ?? null, file.fileId, gapKey);
+  const commentEnabled = env.controls.comment.enabled;
+  const colSpan = split ? 9 : 7;
+
+  const renderCommentBtn = (lineNum: number, beside = false) => (
+    <button
+      aria-label={`在第 ${lineNum} 行添加评论`}
+      className={beside ? "rv-line-add rv-line-add-beside" : "rv-line-add"}
+      disabled={!commentEnabled}
+      onClick={(event) => {
+        if (event.detail === 0) env.selectGapLine?.(file.fileId, gapKey, spec.side, lineNum, false);
+      }}
+      onPointerDown={(event) => {
+        if (event.button !== 0 || !commentEnabled) return;
+        event.preventDefault();
+        env.selectGapStart?.(file.fileId, gapKey, spec.side, lineNum, false);
+      }}
+      title={commentEnabled ? "添加行评论（可拖选多行）" : env.controls.comment.reason}
+      type="button"
+    >
+      +
+    </button>
+  );
+
+  const renderLineNumber = (displayNum: number | undefined, anchorLine: number | undefined, sideLabel: "old" | "new") => {
+    if (displayNum === undefined) return null;
+    if (anchorLine === undefined || !commentEnabled || !env.selectGapStart) {
+      return <span className="rv-line-number">{displayNum}</span>;
+    }
+    return (
+      <button
+        aria-label={`选择${sideLabel === "old" ? "旧" : "新"}代码第 ${displayNum} 行；拖动或按住 Shift 点击可选多行`}
+        className="rv-line-select"
+        onClick={(event) => {
+          if (event.detail === 0) env.selectGapLine?.(file.fileId, gapKey, spec.side, anchorLine, event.shiftKey);
+        }}
+        onPointerDown={(event) => {
+          if (event.button !== 0) return;
+          event.preventDefault();
+          env.selectGapStart?.(file.fileId, gapKey, spec.side, anchorLine, event.shiftKey);
+        }}
+        type="button"
+      >
+        {displayNum}
+      </button>
+    );
+  };
+
   const rows = (lines: ExpandedLine[], spans: ReadonlyArray<SyntaxSpan[]> | null) =>
     lines.map((line, index) => {
+      const anchorLine = spec.side === "old" ? line.oldLine : line.newLine;
+      const foldKey = anchorLine !== undefined ? gapFoldRowKey(gapKey, spec.side, anchorLine) : undefined;
+      if (foldKey && codeFold.visibility.hiddenKeys.has(foldKey)) return null;
+      const foldRange = foldKey ? codeFold.visibility.startByKey.get(foldKey) : undefined;
+      const isCodeFolded = foldRange !== undefined && foldKey !== undefined && codeFold.foldedBlocks.has(foldKey);
+
       const lineSpans = spans?.[index] ?? plainSyntax(line.text);
       // §18.8.17 a new-side line hovers like a context line; a deleted file's (old side) has colours only.
       const code = (
@@ -172,41 +291,115 @@ export function ContextGap({ file, start, end }: { file: DiffFile; start: number
       const target = spec.side === "new" && line.newLine !== undefined ? { "data-path": filePath(file), "data-line": line.newLine } : {};
       // §18.8.17 the definition peek opens under a row with an id, like a hunk row's.
       const rowId = spec.side === "new" && line.newLine !== undefined ? gapRowDomId(file.fileId, line.newLine) : undefined;
+
+      const isSelected = anchorLine !== undefined && selectedLines.has(anchorLine);
+      const trClasses = ["rv-expanded-row"];
+      if (isSelected) trClasses.push("rv-selected-code");
+      if (isCodeFolded) trClasses.push("rv-code-folded-start");
+
+      const rowThreads = anchorLine !== undefined ? (threadsByLine.get(anchorLine) ?? []) : [];
+      const rowDrafts = anchorLine !== undefined ? (draftsByLine.get(anchorLine) ?? []) : [];
+      const composerHere =
+        anchorLine !== undefined &&
+        env.gapComposer !== null &&
+        env.gapComposer !== undefined &&
+        env.gapComposer.selection.fileId === file.fileId &&
+        env.gapComposer.selection.gapKey === gapKey &&
+        orderedGapSelection(env.gapComposer.selection).end === anchorLine;
+      const commentTarget = composerHere && env.gapComposer?.commentOpen ? env.composerTarget : null;
+      const hasExtras = Boolean(env.comments && (commentTarget || rowThreads.length > 0 || rowDrafts.length > 0));
+      const onEnter = anchorLine !== undefined ? () => env.selectGapEnter?.(file.fileId, gapKey, spec.side, anchorLine) : undefined;
+
       return (
-      <Fragment key={`${line.oldLine ?? ""}:${line.newLine ?? ""}`}>
-      <tr className="rv-expanded-row" id={rowId}>
-        <td className="rv-comment-gutter" />
-        {split ? (
-          <>
-            <td className="rv-number">{line.oldLine}</td>
-            <td className="rv-sign" />
-            <td className="rv-code-cell">{line.newLine === undefined ? code : plainCode}</td>
-            <td className="rv-number">{line.newLine}</td>
-            <td className="rv-sign" />
-            <td className="rv-code-cell rv-split-border" {...target}>{line.newLine === undefined ? null : code}</td>
-          </>
-        ) : (
-          <>
-            <td className="rv-number">{line.oldLine}</td>
-            <td className="rv-number">{line.newLine}</td>
-            <td className="rv-sign" />
-            <td className="rv-code-cell" {...target}>{code}</td>
-          </>
-        )}
-        <td className="rv-annotation-cell" />
-      </tr>
-      {rowId && env.hover.peekRowId === rowId ? <PeekSlotRow colSpan={split ? 8 : 6} rowId={rowId} /> : null}
-      </Fragment>
+        <Fragment key={`${line.oldLine ?? ""}:${line.newLine ?? ""}`}>
+          <tr className={trClasses.join(" ")} id={rowId} onPointerEnter={onEnter}>
+            <td className="rv-comment-gutter">
+              {!split && anchorLine !== undefined ? renderCommentBtn(anchorLine) : null}
+              {split && line.newLine === undefined && anchorLine !== undefined ? renderCommentBtn(anchorLine) : null}
+            </td>
+            {split ? (
+              <>
+                <td className="rv-number">
+                  {renderLineNumber(line.oldLine, line.newLine === undefined ? anchorLine : undefined, "old")}
+                </td>
+                <td className="rv-sign" />
+                <td className="rv-code-cell">
+                  {line.newLine === undefined ? code : plainCode}
+                  {line.newLine === undefined && isCodeFolded && foldRange ? <CodeFoldPill range={foldRange} /> : null}
+                </td>
+                <td className={line.newLine !== undefined ? "rv-number rv-number-commentable" : "rv-number"}>
+                  {line.newLine !== undefined && anchorLine !== undefined ? renderCommentBtn(anchorLine, true) : null}
+                  {renderLineNumber(line.newLine, anchorLine, "new")}
+                </td>
+                <td className="rv-fold-gutter">
+                  {foldRange && foldKey ? <CodeFoldButton foldKey={foldKey} folded={isCodeFolded} hiddenCount={foldRange.hiddenCount} /> : null}
+                </td>
+                <td className="rv-sign" />
+                <td className="rv-code-cell rv-split-border" {...target}>
+                  {line.newLine === undefined ? null : code}
+                  {line.newLine !== undefined && isCodeFolded && foldRange ? <CodeFoldPill range={foldRange} /> : null}
+                </td>
+              </>
+            ) : (
+              <>
+                <td className="rv-number">{renderLineNumber(line.oldLine, anchorLine, "old")}</td>
+                <td className="rv-number">{renderLineNumber(line.newLine, anchorLine, "new")}</td>
+                <td className="rv-fold-gutter">
+                  {foldRange && foldKey ? <CodeFoldButton foldKey={foldKey} folded={isCodeFolded} hiddenCount={foldRange.hiddenCount} /> : null}
+                </td>
+                <td className="rv-sign" />
+                <td className="rv-code-cell" {...target}>
+                  {code}
+                  {isCodeFolded && foldRange ? <CodeFoldPill range={foldRange} /> : null}
+                </td>
+              </>
+            )}
+            <td className="rv-annotation-cell" />
+          </tr>
+          {rowId && env.hover.peekRowId === rowId ? <PeekSlotRow colSpan={colSpan} rowId={rowId} /> : null}
+          {hasExtras && env.comments ? (
+            <tr className="rv-thread-row">
+              <td className="rv-thread-cell" colSpan={colSpan}>
+                {commentTarget && env.gapComposer ? (
+                  <Composer
+                    buffer={env.gapComposer.buffer}
+                    env={env.comments}
+                    key={`${file.fileId}-${commentTarget.label}`}
+                    onCancel={env.closeComposer}
+                    onDone={env.closeComposer}
+                    suggestion={env.suggestion}
+                    target={commentTarget}
+                  />
+                ) : null}
+                {rowThreads.map((discussion) => (
+                  <Thread discussion={discussion} env={env.comments!} key={discussion.discussionId} />
+                ))}
+                {rowDrafts.map((draft) => (
+                  <section className="rv-discussion rv-draft-discussion" key={draft.draftId}>
+                    <DraftNote draft={draft} env={env.comments!} />
+                  </section>
+                ))}
+              </td>
+            </tr>
+          ) : null}
+        </Fragment>
       );
     });
   // §18.8.17 the type card's delegation, as on a hunk; keyboard stepping once an expanded line has a token.
-  const hasTokens = spec.side === "new" && [...state.top, ...state.bottom].some((line) => line.newLine !== undefined && layers.tokens.has(line.newLine));
+  const hasTokens = spec.side === "new" && [...visible.top, ...visible.bottom].some((line) => line.newLine !== undefined && layers.tokens.has(line.newLine));
 
   const actions = gapActions(spec, state);
   const sha = spec.side === "old" ? env.baseSha : env.headSha;
   const busy = unavailable !== null || state.loading !== null;
-  // The bar's text spans every column after the old line number (split: the whole row but that column).
-  const textSpan = split ? 6 : 4;
+  // The bar's text spans every column after the old line number (split: the whole row but comment + old-num).
+  const textSpan = split ? 7 : 5;
+  const hiddenDisc = range ? gapHiddenDiscussions(file.fileId, spec.side, range.first, range.last, discussions, drafts) : null;
+  const totalVisibleExpanded = visible.top.length + visible.bottom.length;
+
+  const revealHiddenLine = (line: number) => {
+    requestReveal({ fileId: file.fileId, first: Math.max(spec.start, line - 3), last: line + 3, line });
+  };
+
   const bar = range ? (
     <tr className="rv-context-gap" data-gap={`${file.fileId}:${spec.start}`} data-gap-end={range.last ?? ""} ref={barRef}>
       <td className="rv-comment-gutter" />
@@ -241,6 +434,42 @@ export function ContextGap({ file, start, end }: { file: DiffFile; start: number
             </>
           )}
         </span>
+        {visible.top.length > 0 ? (
+          <button
+            className="rv-context-gap-collapse"
+            onClick={() => collapse("top")}
+            type="button"
+            {...tip(`向上收起已展开的 ${visible.top.length} 行未改动代码`)}
+          >
+            <Icon name="expand-up" />
+            收起上方 {visible.top.length} 行
+          </button>
+        ) : null}
+        {visible.bottom.length > 0 ? (
+          <button
+            className="rv-context-gap-collapse"
+            onClick={() => collapse("bottom")}
+            type="button"
+            {...tip(`向下收起已展开的 ${visible.bottom.length} 行未改动代码`)}
+          >
+            <Icon name="expand-down" />
+            收起下方 {visible.bottom.length} 行
+          </button>
+        ) : null}
+        {hiddenDisc && hiddenDisc.firstLine !== null ? (
+          <button
+            className="rv-context-gap-discussion"
+            onClick={() => revealHiddenLine(hiddenDisc.firstLine!)}
+            type="button"
+          >
+            <Icon name="finding" />
+            {hiddenDisc.unresolved > 0
+              ? `${hiddenDisc.unresolved} 条未解决讨论`
+              : hiddenDisc.drafts > 0
+                ? `${hiddenDisc.drafts} 条草稿`
+                : `${hiddenDisc.resolved} 条讨论`}
+          </button>
+        ) : null}
         {state.loading ? <span className="rv-sr-only" role="status">正在读取未改动的行</span> : null}
         {unavailable ? <span className="rv-context-gap-reason">{UNAVAILABLE_TEXT[unavailable]}</span> : null}
         {farLine !== null && !unavailable ? (
@@ -263,6 +492,30 @@ export function ContextGap({ file, start, end }: { file: DiffFile; start: number
         ) : null}
       </td>
     </tr>
+  ) : totalVisibleExpanded > 0 ? (
+    <tr className="rv-context-gap rv-context-gap-expanded" data-gap={`${file.fileId}:${spec.start}`} ref={barRef}>
+      <td className="rv-comment-gutter" />
+      <td className="rv-context-gap-buttons">
+        <button
+          aria-label={`收起已展开的 ${totalVisibleExpanded} 行未改动代码`}
+          className="rv-context-gap-button"
+          onClick={() => collapse("all")}
+          {...tip(`收起已展开的 ${totalVisibleExpanded} 行未改动代码`)}
+          type="button"
+        >
+          <Icon name={spec.position === "start" ? "expand-down" : "expand-up"} />
+        </button>
+      </td>
+      <td className="rv-context-gap-text" colSpan={textSpan}>
+        <button
+          className="rv-context-gap-collapse"
+          onClick={() => collapse("all")}
+          type="button"
+        >
+          收起已展开的 {totalVisibleExpanded} 行未改动代码
+        </button>
+      </td>
+    </tr>
   ) : null;
 
   return (
@@ -280,6 +533,7 @@ export function ContextGap({ file, start, end }: { file: DiffFile; start: number
               <col style={{ width: 18 }} />
               <col />
               <col style={{ width: 40 }} />
+              <col className="rv-col-fold" style={{ width: 16 }} />
               <col style={{ width: 18 }} />
               <col />
             </>
@@ -287,6 +541,7 @@ export function ContextGap({ file, start, end }: { file: DiffFile; start: number
             <>
               <col style={{ width: 40 }} />
               <col style={{ width: 40 }} />
+              <col className="rv-col-fold" style={{ width: 16 }} />
               <col style={{ width: 18 }} />
               <col />
             </>
@@ -294,9 +549,9 @@ export function ContextGap({ file, start, end }: { file: DiffFile; start: number
           <col className="rv-col-annotation" style={{ width: 168 }} />
         </colgroup>
         <tbody>
-          {rows(state.top, topSpans)}
+          {rows(visible.top, topSpans)}
           {bar}
-          {rows(state.bottom, bottomSpans)}
+          {rows(visible.bottom, bottomSpans)}
         </tbody>
       </table>
     </div>
@@ -316,7 +571,7 @@ export function actionLabel(direction: ExpandDirection, count: number | null): s
 }
 
 /**
- * §18.9.5: expanded lines take the diff's Shiki colours (§18.8), never hover.
+ * §18.9.5: expanded lines take the diff's Shiki colours (§18.8).
  * Each run (above or below the bar) is one contiguous text, highlighted whole;
  * plain colours until it is ready, or when the language has no grammar.
  */
