@@ -491,6 +491,7 @@ export function OverviewPage({
   newDiagnostics,
   groupLevel,
   routes,
+  i18n,
   ...evidence
 }: {
   content: NormalizedReviewView;
@@ -513,6 +514,8 @@ export function OverviewPage({
   groupLevel?: ReactNode;
   /** §18.5 ④: the「路由与权限」section, after the group / unit maps and before the uncovered changes. */
   routes?: ReactNode;
+  /** Static i18n check section, after routes and before uncovered changes. */
+  i18n?: ReactNode;
 } & EvidenceProps) {
   const stats = overviewStats(content.units);
   const ordered = orderedUnits(content);
@@ -597,6 +600,7 @@ export function OverviewPage({
         </>
       )}
       {routes}
+      {i18n}
       <section className="rv-overview-section">
         <div className="rv-section-heading">
           <h2>未纳入单元的修改</h2>

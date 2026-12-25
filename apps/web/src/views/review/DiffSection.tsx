@@ -1,6 +1,6 @@
 import { Fragment, createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from "react";
 import { Link } from "react-router-dom";
-import { generatedReasonText, hunkLines, isTestPath, type DiffFile, type DiffHunk, type DiffLine, type IntentConflict, type NormalizedReviewView, type NormalizedUnit, type ProfileFilteredFinding } from "@ci-agent/shared";
+import { generatedReasonText, hunkLines, isTestPath, type DiffFile, type DiffHunk, type DiffLine, type IntentConflict, type NormalizedReviewView, type NormalizedUnit, type ProfileFilteredFinding, type ReviewViewI18nOccurrence, type ReviewViewI18nSnapshot } from "@ci-agent/shared";
 
 import type { ReviewViewBackend } from "./backend.ts";
 import { ContextGap } from "./ContextGap.tsx";
@@ -37,6 +37,8 @@ import type { HoverFiles, LazyLines } from "./hooks.ts";
 import { HighlightedLine } from "./HighlightedLine.tsx";
 import { changedRanges, diagnosticsByLine, lineRuns, probeAddress, probeRanges, probeSides, tokensByLine, type HoverToolbarState, type IndexedToken, type Run } from "./hover.ts";
 import { DiagnosticRow, HoverToolbarStatus, PeekSlotRow, tokenAddress, type PaneProps } from "./HoverViews.tsx";
+import { occurrencesByLine } from "./i18n.ts";
+import { I18nInlineBadge, I18nToolbarControls, type I18nCardController } from "./I18nViews.tsx";
 import { fileLineCount, highlightFile, peekFileSyntax, rowSyntax, type FileSyntax, type SyntaxSpan } from "./syntax.ts";
 import { CopyPathButton } from "./CopyButton.tsx";
 import { Icon } from "./icons.tsx";
@@ -190,6 +192,8 @@ export interface DiffEnv {
   renderSideNote?: (unitId: string) => ReactNode;
   /** §18.8 hover types and new diagnostics. */
   hover: HoverEnv;
+  /** Static i18n preview state; absent when this MR has no i18n snapshot. */
+  i18n?: I18nEnv;
   /** §18.11: the shown unit's key lines, marked in the diff (unit page only). */
   keyLines?: KeyLineMarks;
   /**
@@ -217,6 +221,15 @@ export interface HoverEnv {
   paneProps: PaneProps;
   /** §18.8.14 `rowDomId` of the row the definition peek is open under; the row gets a slot after it. */
   peekRowId?: string | null;
+}
+
+export interface I18nEnv {
+  snapshot: ReviewViewI18nSnapshot;
+  enabled: boolean;
+  locale: string;
+  onToggle: (next: boolean) => void;
+  onLocaleChange: (locale: string) => void;
+  card: I18nCardController;
 }
 
 const DiffContext = createContext<DiffEnv | null>(null);
@@ -253,10 +266,13 @@ export interface FileLayers {
    * §18.8.17 `gap`: the expanded unchanged lines, which may still be coming after the diff lines are final.
    */
   probe: { new: boolean; old: boolean; gap: boolean };
+  /** Static i18n occurrences indexed by 1-based line number. */
+  i18nNew: ReadonlyMap<number, ReviewViewI18nOccurrence[]>;
+  i18nOld: ReadonlyMap<number, ReviewViewI18nOccurrence[]>;
 }
 
 const NO_PROBE = { new: false, old: false, gap: false };
-const NO_LAYERS: FileLayers = { fileId: "", syntax: null, tokens: new Map(), oldTokens: new Map(), diagnostics: new Map(), probe: NO_PROBE };
+const NO_LAYERS: FileLayers = { fileId: "", syntax: null, tokens: new Map(), oldTokens: new Map(), diagnostics: new Map(), probe: NO_PROBE, i18nNew: new Map(), i18nOld: new Map() };
 /** Exported for the render tests only. */
 export const FileLayersContext = createContext<FileLayers>(NO_LAYERS);
 
@@ -374,7 +390,10 @@ function useFileLayers(file: DiffFile): FileLayers {
     () => (probeNew || probeOld || probeGap ? { new: probeNew, old: probeOld, gap: probeGap } : NO_PROBE),
     [probeNew, probeOld, probeGap],
   );
-  return useMemo(() => ({ fileId: file.fileId, syntax, tokens, oldTokens, diagnostics, probe }), [diagnostics, file.fileId, oldTokens, probe, syntax, tokens]);
+  const i18nSnapshot = env.i18n?.snapshot;
+  const i18nNew = useMemo(() => occurrencesByLine(i18nSnapshot, file.fileId, "new"), [i18nSnapshot, file.fileId]);
+  const i18nOld = useMemo(() => occurrencesByLine(i18nSnapshot, file.fileId, "old"), [i18nSnapshot, file.fileId]);
+  return useMemo(() => ({ fileId: file.fileId, syntax, tokens, oldTokens, diagnostics, probe, i18nNew, i18nOld }), [diagnostics, file.fileId, i18nNew, i18nOld, oldTokens, probe, syntax, tokens]);
 }
 
 /** Provides a loaded file's layers to its hunks' tables (and §13.11 the move card's code). */
@@ -396,6 +415,7 @@ function LayeredLine({
   side = "new",
   line,
   gap = false,
+  i18nOccurrences,
 }: {
   text: string;
   spans: readonly SyntaxSpan[];
@@ -405,40 +425,122 @@ function LayeredLine({
   line?: number | undefined;
   /** §18.8.17 an expanded unchanged line: its loading words say so (`data-probe` `…#g…`). */
   gap?: boolean;
+  i18nOccurrences?: readonly ReviewViewI18nOccurrence[];
 }) {
-  return (
-    <>
-      {runs.map((run, position) => {
-        const pieces = run.pieces.map((piece) => {
-          let node: ReactNode = <HighlightedLine end={piece.end} spans={spans} start={piece.start} text={text} />;
+  const env = useOptionalDiffEnv();
+  const i18n = env?.i18n;
+  const activeBadges = i18n?.enabled && i18nOccurrences && i18nOccurrences.length > 0 ? i18nOccurrences : undefined;
+  const badgesByOffset = useMemo(() => {
+    if (!activeBadges) return null;
+    const map = new Map<number, ReviewViewI18nOccurrence[]>();
+    for (const occ of activeBadges) {
+      const offset = Math.max(0, Math.min(text.length, occ.endCol - 1));
+      const list = map.get(offset) ?? [];
+      list.push(occ);
+      map.set(offset, list);
+    }
+    return map;
+  }, [activeBadges, text.length]);
+
+  const emittedOffsets = new Set<number>();
+  const renderBadgesAt = (offset: number): ReactNode => {
+    if (!badgesByOffset || !i18n) return null;
+    const list = badgesByOffset.get(offset);
+    if (!list || emittedOffsets.has(offset)) return null;
+    emittedOffsets.add(offset);
+    return list.map((occ, idx) => (
+      <I18nInlineBadge
+        entry={i18n.snapshot.keys[occ.key]}
+        key={`i18n-${offset}-${idx}`}
+        locale={i18n.locale}
+        occurrence={occ}
+        onHover={i18n.card.openHover}
+        onLeave={i18n.card.scheduleClose}
+        onPin={i18n.card.togglePin}
+      />
+    ));
+  };
+
+  const splitPoints = badgesByOffset ? [...badgesByOffset.keys()].sort((a, b) => a - b) : [];
+
+  const renderPiece = (piece: Run["pieces"][number]) => {
+    if (splitPoints.length === 0) {
+      let node: ReactNode = <HighlightedLine end={piece.end} spans={spans} start={piece.start} text={text} />;
+      if (piece.diagnostic) node = <span className={`rv-diag-range rv-${piece.diagnostic}`}>{node}</span>;
+      if (piece.changed) node = <mark className="rv-inline-change">{node}</mark>;
+      return <Fragment key={piece.start}>{node}</Fragment>;
+    }
+    const cuts = splitPoints.filter((pt) => pt > piece.start && pt < piece.end);
+    const bounds = [piece.start, ...cuts, piece.end];
+    return (
+      <Fragment key={piece.start}>
+        {bounds.slice(0, -1).map((segStart, idx) => {
+          const segEnd = bounds[idx + 1]!;
+          let node: ReactNode = <HighlightedLine end={segEnd} spans={spans} start={segStart} text={text} />;
           if (piece.diagnostic) node = <span className={`rv-diag-range rv-${piece.diagnostic}`}>{node}</span>;
           if (piece.changed) node = <mark className="rv-inline-change">{node}</mark>;
-          return <Fragment key={piece.start}>{node}</Fragment>;
-        });
-        // §18.8.4 a word whose types are still loading: no underline, no Tab stop; hovering opens the loading card.
-        if (run.probe && line !== undefined) {
           return (
-            <span className="rv-ptok" data-probe={probeAddress(fileId, side, line, run.probe.start + 1, gap)} key={position}>
-              {pieces}
-            </span>
+            <Fragment key={segStart}>
+              {node}
+              {renderBadgesAt(segEnd)}
+            </Fragment>
           );
-        }
-        if (run.token === undefined) return <Fragment key={position}>{pieces}</Fragment>;
-        const name = run.pieces.map((piece) => piece.text).join("");
-        return (
-          <span
-            aria-haspopup="dialog"
-            aria-label={`查看 ${name} 的类型`}
-            className={run.diagnostic ? `rv-tok rv-diag-range rv-${run.diagnostic}` : "rv-tok"}
-            data-tok={tokenAddress(fileId, run.token, side)}
-            key={position}
-            role="button"
-            tabIndex={-1}
-          >
-            {pieces}
-          </span>
-        );
-      })}
+        })}
+      </Fragment>
+    );
+  };
+
+  const content = runs.map((run, position) => {
+    const pieces = run.pieces.map(renderPiece);
+    // §18.8.4 a word whose types are still loading: no underline, no Tab stop; hovering opens the loading card.
+    if (run.probe && line !== undefined) {
+      return (
+        <span className="rv-ptok" data-probe={probeAddress(fileId, side, line, run.probe.start + 1, gap)} key={position}>
+          {pieces}
+        </span>
+      );
+    }
+    if (run.token === undefined) return <Fragment key={position}>{pieces}</Fragment>;
+    const name = run.pieces.map((piece) => piece.text).join("");
+    return (
+      <span
+        aria-haspopup="dialog"
+        aria-label={`查看 ${name} 的类型`}
+        className={run.diagnostic ? `rv-tok rv-diag-range rv-${run.diagnostic}` : "rv-tok"}
+        data-tok={tokenAddress(fileId, run.token, side)}
+        key={position}
+        role="button"
+        tabIndex={-1}
+      >
+        {pieces}
+      </span>
+    );
+  });
+
+  // Any remaining badges (e.g. offset at 0 or beyond last run end) render at line end.
+  const trailing =
+    badgesByOffset && i18n
+      ? splitPoints
+          .filter((pt) => !emittedOffsets.has(pt))
+          .flatMap((pt) =>
+            (badgesByOffset.get(pt) ?? []).map((occ, idx) => (
+              <I18nInlineBadge
+                entry={i18n.snapshot.keys[occ.key]}
+                key={`i18n-trail-${pt}-${idx}`}
+                locale={i18n.locale}
+                occurrence={occ}
+                onHover={i18n.card.openHover}
+                onLeave={i18n.card.scheduleClose}
+                onPin={i18n.card.togglePin}
+              />
+            )),
+          )
+      : null;
+
+  return (
+    <>
+      {content}
+      {trailing}
     </>
   );
 }
@@ -773,9 +875,15 @@ function DiffTable({ file, hunk, variant, raw: forcedRaw }: { file: DiffFile; hu
       },
       from,
     );
+    const i18nOccurrences = newSide
+      ? layers.i18nNew.get(line.newLine!)
+      : deleted
+        ? layers.i18nOld.get(line.oldLine!)
+        : undefined;
     return (
       <LayeredLine
         fileId={layers.fileId}
+        i18nOccurrences={i18nOccurrences}
         line={deleted ? line.oldLine : newSide ? line.newLine : undefined}
         runs={runs}
         side={deleted ? "old" : "new"}
@@ -1780,6 +1888,15 @@ export function DiffToolbar({
         {progressLabel ? `${progressLabel} ${progress.seen}/${progress.total}` : `${progress.seen}/${progress.total} 已看`}{truncated}
       </span>
       <HoverToolbarStatus onRefresh={env.hover.onRefresh} state={env.hover.toolbar} />
+      {env.i18n ? (
+        <I18nToolbarControls
+          enabled={env.i18n.enabled}
+          locale={env.i18n.locale}
+          onLocaleChange={env.i18n.onLocaleChange}
+          onToggle={env.i18n.onToggle}
+          snapshot={env.i18n.snapshot}
+        />
+      ) : null}
       <div aria-label="折叠" className="rv-fold-actions" role="group">
         <button onClick={onExpandAll} {...tip("展开本页全部文件和 hunk")} type="button">
           <Icon name="down" />

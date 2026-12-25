@@ -23,6 +23,10 @@ export interface ReviewPrefs {
   unitAside: "open" | "collapsed" | "closed";
   /** The pinned / floating sidebar's width in px, dragged by its right edge; null: the layout's default. */
   sidebarWidth: number | null;
+  /** Whether inline i18n translation pills are shown in diff code lines. */
+  i18nInline: boolean;
+  /** Preferred i18n preview locale; null follows the snapshot's defaultLocale. */
+  i18nLocale: string | null;
 }
 
 /** How far the sidebar's width can be dragged. */
@@ -38,6 +42,8 @@ export const REVIEW_PREF_DEFAULTS: Readonly<ReviewPrefs> = Object.freeze({
   peekHeight: null,
   unitAside: "open",
   sidebarWidth: null,
+  i18nInline: true,
+  i18nLocale: null,
 });
 
 const VALID: { [K in ReviewPrefKey]: (value: unknown) => value is ReviewPrefs[K] } = {
@@ -49,6 +55,8 @@ const VALID: { [K in ReviewPrefKey]: (value: unknown) => value is ReviewPrefs[K]
   unitAside: (value): value is ReviewPrefs["unitAside"] => value === "open" || value === "collapsed" || value === "closed",
   sidebarWidth: (value): value is number | null =>
     value === null || (typeof value === "number" && Number.isFinite(value) && value >= SIDEBAR_WIDTH_RANGE.min && value <= SIDEBAR_WIDTH_RANGE.max),
+  i18nInline: (value): value is boolean => typeof value === "boolean",
+  i18nLocale: (value): value is string | null => value === null || (typeof value === "string" && value.length > 0),
 };
 
 /** Keys used before the versioned entry; read only when the entry lacks the field. */

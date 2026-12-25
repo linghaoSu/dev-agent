@@ -45,6 +45,8 @@ export interface DiffSnapshot {
   lineage?: ReviewViewLineage;
   /** §19.6.1: the previous review's findings, judged against this head; absent without a previous view. */
   findingTrack?: ReviewViewFindingTrack;
+  /** Static i18n analysis for Vue / TSX / TS files in the diff; absent when no i18n files or usages exist. */
+  i18n?: ReviewViewI18nSnapshot;
 }
 
 /** §19.6.1 how a finding of the previous review fares on this head. */
@@ -2837,4 +2839,107 @@ export interface ReviewViewRouteTable {
   vue: ReviewViewVueRoute[];
   permissionKeys: ReviewViewPermissionKey[];
   http: ReviewViewHttpRoute[];
+}
+
+// ---------------------------------------------------------------------------
+// Static i18n snapshot (DiffSnapshot.i18n)
+// ---------------------------------------------------------------------------
+
+export type ReviewViewI18nFramework =
+  | "vue-i18n"
+  | "i18next"
+  | "react-intl"
+  | "next-intl"
+  | "umi"
+  | "generic";
+
+export type ReviewViewI18nKeyStatus = "complete" | "partial" | "missing" | "dynamic";
+
+export type ReviewViewI18nLocaleFormat = "json" | "yaml" | "ts" | "js" | "vue-block";
+
+export interface ReviewViewI18nLocaleFile {
+  locale: string;
+  path: string;
+  /** Namespace when locales are split into per-namespace files (e.g. `common`, `auth`). */
+  namespace?: string;
+  format: ReviewViewI18nLocaleFormat;
+  /** True when this locale file itself is touched by the MR diff. */
+  changedInDiff?: boolean;
+}
+
+export interface ReviewViewI18nTranslation {
+  /** Translation text (truncated to cap); omitted when missing or empty. */
+  value?: string;
+  /** File path where this key is defined, for linking to GitLab blob. */
+  path?: string;
+  /** 1-based line number in `path`, when known. */
+  line?: number;
+  /** Change to this key in the current MR's locale file, when applicable. */
+  change?: "added" | "modified" | "deleted";
+}
+
+export interface ReviewViewI18nKeyEntry {
+  key: string;
+  namespace?: string;
+  status: ReviewViewI18nKeyStatus;
+  /** Per-locale translation details for every discovered locale; null means missing/empty. */
+  translations: Record<string, ReviewViewI18nTranslation | null>;
+  /** Locales where this key is missing or empty. */
+  missingLocales: string[];
+  /** True when at least one occurrence appears on an added diff line (`kind === "add"`). */
+  inAddedLine: boolean;
+}
+
+export interface ReviewViewI18nOccurrence {
+  fileId: string;
+  /** 1-based line number (`newLine` on new side, `oldLine` on old side). */
+  line: number;
+  side: "new" | "old";
+  /** 1-based UTF-16 column range `[col, endCol)`, matching `ReviewViewHoverToken`. */
+  col: number;
+  endCol: number;
+  /** Key in `ReviewViewI18nSnapshot.keys` (or raw expression when `dynamic` is true). */
+  key: string;
+  /** Original call / component syntax, e.g. `$t`, `t`, `FormattedMessage`, `<i18n-t>`. */
+  callee: string;
+  /** True when this occurrence sits on an added diff line. */
+  added: boolean;
+  /** Dynamic key expression (cannot be statically verified as missing). */
+  dynamic?: boolean;
+}
+
+/** A key added in some locale files in this MR that is missing in sibling locales. */
+export interface ReviewViewI18nLocaleParityGap {
+  key: string;
+  addedInLocales: string[];
+  missingInLocales: string[];
+  sourcePath: string;
+  sourceLine?: number;
+}
+
+export interface ReviewViewI18nStats {
+  totalKeys: number;
+  completeKeys: number;
+  partialKeys: number;
+  missingKeys: number;
+  dynamicKeys: number;
+  /** Keys with status `missing` or `partial` that appear on at least one added diff line. */
+  addedMissingKeys: number;
+}
+
+export interface ReviewViewI18nSnapshot {
+  frameworks: ReviewViewI18nFramework[];
+  configSource: "i18n-ally" | "auto";
+  /** Discovered locale codes, primary/default locale first. */
+  locales: string[];
+  defaultLocale: string;
+  localeFiles: ReviewViewI18nLocaleFile[];
+  /** Only keys actually referenced in the diff (bounded). */
+  keys: Record<string, ReviewViewI18nKeyEntry>;
+  /** Occurrences grouped by `DiffFile.fileId`. */
+  occurrencesByFile: Record<string, ReviewViewI18nOccurrence[]>;
+  /** Cross-locale parity gaps introduced by locale-file edits in this MR. */
+  localeParityGaps: ReviewViewI18nLocaleParityGap[];
+  stats: ReviewViewI18nStats;
+  truncated?: boolean;
 }
