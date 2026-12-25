@@ -906,6 +906,7 @@ export function createTaskLaunchGate(deps: TaskLaunchGateDeps): TaskLaunchGate {
         projectId: target.targetRef ?? "system",
         projectPath: "",
         onlyTarget: target,
+        ignoreDistribution: true,
         ...(bindingId === undefined ? {} : { onlyBindingId: bindingId }),
         ...(deps.config.agentAuthManagerUsers !== undefined
           ? { agentAuthManagerUsers: deps.config.agentAuthManagerUsers }
