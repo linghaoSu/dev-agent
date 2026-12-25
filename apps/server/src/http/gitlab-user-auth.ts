@@ -59,6 +59,7 @@ class IdentityChangedError extends Error {}
 export class GitLabUserAuth {
   private readonly key: Buffer | undefined;
   private readonly refreshes = new Map<string, Promise<GitLabUserCredential>>();
+  private readonly verifications = new Map<string, Promise<GitLabUserDetails>>();
   private readonly previewIdentities = new Map<string, {
     encryptedAccessToken: string; gitlabUserId: number; username: string; expiresAt: number;
   }>();
@@ -409,8 +410,28 @@ export class GitLabUserAuth {
     }
   }
 
-  private verify(accessToken: string): Promise<GitLabUserDetails> {
-    return new GitLabClient({ baseUrl: this.config.gitlabUrl, token: accessToken, authType: "bearer" }).getCurrentUser();
+  private async verify(accessToken: string): Promise<GitLabUserDetails> {
+    const key = hash(accessToken);
+    const existing = this.verifications.get(key);
+    if (existing) return existing;
+    const run = (async () => {
+      const client = new GitLabClient({ baseUrl: this.config.gitlabUrl, token: accessToken, authType: "bearer" });
+      try {
+        return await client.getCurrentUser();
+      } catch (error) {
+        if (error instanceof GitLabRequestError && error.statusCode !== 429 && error.statusCode < 500) {
+          throw error;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        return client.getCurrentUser();
+      }
+    })();
+    this.verifications.set(key, run);
+    try {
+      return await run;
+    } finally {
+      if (this.verifications.get(key) === run) this.verifications.delete(key);
+    }
   }
 
   private credential(user: GitLabUserDetails & { id: number; username: string }, token: OAuthTokenResponse, selector: string): GitLabUserCredential {

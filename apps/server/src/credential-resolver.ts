@@ -225,6 +225,8 @@ export interface ResolveCredentialInput {
   groupScope?: string;
   /** Settings-only validation of one binding before it is prioritized. */
   onlyBindingId?: string;
+  /** Settings-only deterministic lookup: ignore weighted/quota shuffling during preview. */
+  ignoreDistribution?: boolean;
   agentAuthManagerUsers?: readonly string[];
   store: CredentialResolverStore;
   gitlab: CredentialResolverGitLab;
@@ -501,6 +503,7 @@ export async function resolveCredential(input: ResolveCredentialInput | LiveCred
   );
 
   const distributionModeFor = (target: CredentialBindingTarget): CredentialDistributionMode => {
+    if (input.ignoreDistribution) return "priority";
     if (target.targetKind === "project") {
       return projectSettings?.credentialDistribution?.[input.agent] ?? "priority";
     }

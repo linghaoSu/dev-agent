@@ -1159,5 +1159,37 @@ describe("credential binding API", () => {
       availableCount: 1,
       totalCount: 1,
     });
+
+    // Under weighted_quota, another member's active primary binding (projectFallback=false)
+    // must remain visible even when a shared fallback wins resolution.
+    const otherPrimaryCred = await seedCredential(maint.store, {
+      agent: "codex", method: "oauth", label: "HenryPrimary", ownerGitlabUserId: 99, ownerUsername: "henry",
+    });
+    const otherPrimary = await maint.store.createCredentialBinding({
+      credentialId: otherPrimaryCred.id,
+      runnerAgent: "codex",
+      targetKind: "project",
+      targetRef: "7",
+      boundByUserId: 99,
+    }, true);
+    const sharedFallbackCred = await seedCredential(maint.store, {
+      agent: "codex", method: "oauth", label: "RubyFallback", ownerGitlabUserId: 88, ownerUsername: "ruby",
+    });
+    const sharedFallback = await maint.store.createCredentialBinding({
+      credentialId: sharedFallbackCred.id,
+      runnerAgent: "codex",
+      targetKind: "project",
+      targetRef: "7",
+      boundByUserId: 88,
+    }, "append");
+    const listedProject = await maint.app.inject({
+      method: "GET",
+      url: "/api/projects/7/credential-bindings",
+      headers: maint.headers,
+    });
+    expect(listedProject.statusCode).toBe(200);
+    expect(listedProject.json().bindings.map((row: { id: string }) => row.id)).toEqual(
+      expect.arrayContaining([otherPrimary.id, sharedFallback.id]),
+    );
   });
 });
