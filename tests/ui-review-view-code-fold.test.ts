@@ -72,7 +72,7 @@ describe("computeCodeFoldRanges", () => {
     const ranges = computeCodeFoldRanges(rows, "src/App.vue");
     expect(ranges).toEqual([
       { startKey: "r1", endKey: "r12", startIdx: 0, endIdx: 11, hiddenCount: 11 },
-      { startKey: "r2", endKey: "r11", startIdx: 1, endIdx: 10, hiddenCount: 10 },
+      { startKey: "r2", endKey: "r11", startIdx: 1, endIdx: 10, hiddenCount: 9 },
       { startKey: "r6", endKey: "r7", startIdx: 5, endIdx: 6, hiddenCount: 1 },
       { startKey: "r9", endKey: "r10", startIdx: 8, endIdx: 9, hiddenCount: 1 },
       { startKey: "r14", endKey: "r18", startIdx: 13, endIdx: 17, hiddenCount: 4 },
