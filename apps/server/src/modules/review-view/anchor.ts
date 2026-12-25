@@ -150,11 +150,15 @@ export interface ReverseAnchor {
   file?: { fileId: string };
 }
 
+export interface PositionCarrySource {
+  diff: DiffSnapshot;
+  /** `sourceHunkId -> currentHunkId` along the view's `lineage.same` chain. */
+  sameHunkIds?: ReadonlyMap<string, string>;
+}
+
 export function positionToAnchor(diff: DiffSnapshot | undefined, position: GitLabDiscussionNotePosition): ReverseAnchor {
   if (!diff) return { outdated: true };
-  const file = diff.files.find((candidate) =>
-    (position.new_path != null && candidate.newPath === position.new_path) ||
-    (position.old_path != null && candidate.oldPath === position.old_path));
+  const file = findDiffFile(diff, position);
   if (!file) return { outdated: true };
   const fileRef = { fileId: file.fileId };
   if (position.head_sha !== diff.headSha || position.base_sha !== diff.baseSha) {
@@ -164,16 +168,7 @@ export function positionToAnchor(diff: DiffSnapshot | undefined, position: GitLa
   if (end) {
     const startPoint = position.line_range?.start;
     const start = startPoint ? locate(file, startPoint.old_line, startPoint.new_line) : undefined;
-    const anchor: ReviewViewCommentAnchor = { hunkId: end.hunk.hunkId, ...sideAndLine(end) };
-    if (start && start.hunk === end.hunk && start.index < end.index) {
-      const first = sideAndLine(start);
-      anchor.side = first.side;
-      anchor.line = first.line;
-      const last = sideAndLine(end);
-      anchor.endLine = last.line;
-      if (last.side !== first.side) anchor.endSide = last.side;
-    }
-    return { outdated: false, anchor, file: fileRef };
+    return { outdated: false, anchor: buildAnchor(end, start), file: fileRef };
   }
   const unchangedEnd = locateUnchangedPosition(file, position.old_line, position.new_line);
   if (!unchangedEnd) return { outdated: true, file: fileRef };
@@ -189,6 +184,37 @@ export function positionToAnchor(diff: DiffSnapshot | undefined, position: GitLa
     anchor.endLine = unchangedEnd.line;
   }
   return { outdated: false, anchor, file: fileRef };
+}
+
+/**
+ * Maps a GitLab diff position onto `diff`, preserving positions written on an
+ * earlier commit whenever the commented line(s) can still be located safely in
+ * `diff` (through the earlier view's `lineage.same` chain, line/context match,
+ * or a matching unchanged side).
+ */
+export function carryPositionToAnchor(
+  diff: DiffSnapshot | undefined,
+  position: GitLabDiscussionNotePosition,
+  source?: PositionCarrySource,
+): ReverseAnchor {
+  if (!diff) return { outdated: true };
+  if (position.head_sha === diff.headSha && position.base_sha === diff.baseSha) {
+    return positionToAnchor(diff, position);
+  }
+  const sourceFile = source ? findDiffFile(source.diff, position) : undefined;
+  const targetFile = findDiffFile(diff, position) ?? (sourceFile ? findDiffFileByPaths(diff, sourceFile.oldPath, sourceFile.newPath) : undefined);
+  if (!targetFile) return { outdated: true };
+  const fileRef = { fileId: targetFile.fileId };
+
+  if (source && sourceFile) {
+    const carried = carryFromSourceFile(sourceFile, targetFile, position, source.sameHunkIds);
+    if (carried) return { outdated: false, anchor: carried, file: fileRef };
+    return { outdated: true, file: fileRef };
+  }
+
+  const fallback = carryWithoutSource(diff, targetFile, position);
+  if (fallback) return { outdated: false, anchor: fallback, file: fileRef };
+  return { outdated: true, file: fileRef };
 }
 
 /** GitLab's `line_code`: `sha1(path)_<old position>_<new position>`. */
@@ -335,4 +361,244 @@ function unchangedRangePoint(path: string, point: UnchangedPoint): GitLabDiscuss
     ...(point.oldLine !== undefined ? { oldLine: point.oldLine } : {}),
     ...(point.newLine !== undefined ? { newLine: point.newLine } : {}),
   };
+}
+
+function findDiffFile(diff: DiffSnapshot, position: GitLabDiscussionNotePosition): DiffFile | undefined {
+  return findDiffFileByPaths(diff, position.old_path, position.new_path);
+}
+
+function findDiffFileByPaths(
+  diff: DiffSnapshot,
+  oldPath: string | null | undefined,
+  newPath: string | null | undefined,
+): DiffFile | undefined {
+  return diff.files.find((candidate) =>
+    (newPath != null && candidate.newPath === newPath) ||
+    (oldPath != null && candidate.oldPath === oldPath));
+}
+
+function buildAnchor(end: LocatedLine, start?: LocatedLine): ReviewViewCommentAnchor {
+  const anchor: ReviewViewCommentAnchor = { hunkId: end.hunk.hunkId, ...sideAndLine(end) };
+  if (start && start.hunk === end.hunk && start.index < end.index) {
+    const first = sideAndLine(start);
+    anchor.side = first.side;
+    anchor.line = first.line;
+    const last = sideAndLine(end);
+    anchor.endLine = last.line;
+    if (last.side !== first.side) anchor.endSide = last.side;
+  }
+  return anchor;
+}
+
+function normalizedText(text: string): string {
+  return text.replace(/\s+$/u, "");
+}
+
+function carryFromSourceFile(
+  sourceFile: DiffFile,
+  targetFile: DiffFile,
+  position: GitLabDiscussionNotePosition,
+  sameHunkIds?: ReadonlyMap<string, string>,
+): ReviewViewCommentAnchor | undefined {
+  const sourceEnd = locate(sourceFile, position.old_line, position.new_line);
+  if (!sourceEnd) return undefined;
+  const startPoint = position.line_range?.start;
+  const rawStart = startPoint ? locate(sourceFile, startPoint.old_line, startPoint.new_line) : undefined;
+  const sourceStart = rawStart && rawStart.hunk === sourceEnd.hunk && rawStart.index < sourceEnd.index ? rawStart : undefined;
+  const sourceRows = walk(sourceFile, sourceEnd.hunk);
+
+  const mappedHunkId = sameHunkIds?.get(sourceEnd.hunk.hunkId);
+  const sameHunk = mappedHunkId ? targetFile.hunks.find((candidate) => candidate.hunkId === mappedHunkId) : undefined;
+  if (sameHunk) {
+    const targetRows = walk(targetFile, sameHunk);
+    const targetEnd = mapLineInSameHunk(sourceRows, targetRows, sourceEnd);
+    const targetStart = sourceStart ? mapLineInSameHunk(sourceRows, targetRows, sourceStart) : undefined;
+    if (targetEnd && (!sourceStart || (targetStart && targetStart.index < targetEnd.index))) {
+      return buildAnchor(targetEnd, targetStart);
+    }
+  }
+
+  const targetHunksRows = targetFile.hunks.map((hunk) => walk(targetFile, hunk));
+  const targetEnd = findMatchingLineInFile(sourceRows, sourceEnd, targetHunksRows);
+  if (!targetEnd) return undefined;
+  if (!sourceStart) return buildAnchor(targetEnd);
+  const targetStart = findMatchingLineInFile(sourceRows, sourceStart, targetHunksRows);
+  if (!targetStart || targetStart.hunk !== targetEnd.hunk || targetStart.index >= targetEnd.index) return undefined;
+  return buildAnchor(targetEnd, targetStart);
+}
+
+function mapLineInSameHunk(
+  sourceRows: readonly LocatedLine[],
+  targetRows: readonly LocatedLine[],
+  sourceLine: LocatedLine,
+): LocatedLine | undefined {
+  const text = normalizedText(sourceLine.line.text);
+  if (sourceLine.line.kind !== "context") {
+    let ordinal = 0;
+    for (let index = 0; index < sourceLine.index; index += 1) {
+      if (sourceRows[index]!.line.kind !== "context") ordinal += 1;
+    }
+    const targetNonContext = targetRows.filter((row) => row.line.kind !== "context");
+    const candidate = targetNonContext[ordinal];
+    if (candidate && candidate.line.kind === sourceLine.line.kind && normalizedText(candidate.line.text) === text) {
+      return candidate;
+    }
+    return undefined;
+  }
+
+  let nearestIdx: number | undefined;
+  let nearestOrdinal = -1;
+  let ordinal = 0;
+  for (let index = 0; index < sourceRows.length; index += 1) {
+    if (sourceRows[index]!.line.kind === "context") continue;
+    if (nearestIdx === undefined || Math.abs(index - sourceLine.index) < Math.abs(nearestIdx - sourceLine.index)) {
+      nearestIdx = index;
+      nearestOrdinal = ordinal;
+    }
+    ordinal += 1;
+  }
+  if (nearestIdx !== undefined) {
+    const targetNonContext = targetRows.filter((row) => row.line.kind !== "context");
+    const targetAnchor = targetNonContext[nearestOrdinal];
+    if (targetAnchor) {
+      const expectedIdx = targetAnchor.index + (sourceLine.index - nearestIdx);
+      const direct = targetRows[expectedIdx];
+      if (direct && direct.line.kind === "context" && normalizedText(direct.line.text) === text) {
+        return direct;
+      }
+      const candidates = targetRows.filter((row) => row.line.kind === "context" && normalizedText(row.line.text) === text);
+      if (candidates.length === 1) return candidates[0];
+      if (candidates.length > 1) {
+        let best: LocatedLine | undefined;
+        let bestDist = Number.POSITIVE_INFINITY;
+        let tied = false;
+        for (const candidate of candidates) {
+          const dist = Math.abs(candidate.index - expectedIdx);
+          if (dist < bestDist) {
+            best = candidate;
+            bestDist = dist;
+            tied = false;
+          } else if (dist === bestDist) {
+            tied = true;
+          }
+        }
+        return tied ? undefined : best;
+      }
+    }
+  }
+  return undefined;
+}
+
+interface LineCandidate {
+  row: LocatedLine;
+  prev1Match: boolean;
+  next1Match: boolean;
+  outerMatches: number;
+  distance: number;
+}
+
+function lineDistance(source: DiffLine, target: DiffLine): number {
+  if (source.newLine !== undefined && target.newLine !== undefined) return Math.abs(target.newLine - source.newLine);
+  if (source.oldLine !== undefined && target.oldLine !== undefined) return Math.abs(target.oldLine - source.oldLine);
+  return Number.MAX_SAFE_INTEGER;
+}
+
+function pickUniqueBest(candidates: readonly LineCandidate[]): LocatedLine | undefined {
+  if (candidates.length === 0) return undefined;
+  if (candidates.length === 1) return candidates[0]!.row;
+  const maxOuter = Math.max(...candidates.map((candidate) => candidate.outerMatches));
+  const bestOuter = candidates.filter((candidate) => candidate.outerMatches === maxOuter);
+  if (bestOuter.length === 1) return bestOuter[0]!.row;
+  const minDistance = Math.min(...bestOuter.map((candidate) => candidate.distance));
+  const closest = bestOuter.filter((candidate) => candidate.distance === minDistance);
+  return closest.length === 1 ? closest[0]!.row : undefined;
+}
+
+function findMatchingLineInFile(
+  sourceRows: readonly LocatedLine[],
+  sourceLine: LocatedLine,
+  targetHunksRows: readonly (readonly LocatedLine[])[],
+): LocatedLine | undefined {
+  const text = normalizedText(sourceLine.line.text);
+  const prev1 = sourceRows[sourceLine.index - 1];
+  const next1 = sourceRows[sourceLine.index + 1];
+  const prev2 = sourceRows[sourceLine.index - 2];
+  const next2 = sourceRows[sourceLine.index + 2];
+  const prev1Text = prev1 ? normalizedText(prev1.line.text) : undefined;
+  const next1Text = next1 ? normalizedText(next1.line.text) : undefined;
+  const prev2Text = prev2 ? normalizedText(prev2.line.text) : undefined;
+  const next2Text = next2 ? normalizedText(next2.line.text) : undefined;
+
+  const candidates: LineCandidate[] = [];
+  for (const targetRows of targetHunksRows) {
+    for (let index = 0; index < targetRows.length; index += 1) {
+      const row = targetRows[index]!;
+      if (row.line.kind !== sourceLine.line.kind || normalizedText(row.line.text) !== text) continue;
+      const tPrev1 = targetRows[index - 1];
+      const tNext1 = targetRows[index + 1];
+      const tPrev2 = targetRows[index - 2];
+      const tNext2 = targetRows[index + 2];
+      const prev1Match = prev1Text !== undefined && tPrev1 !== undefined && normalizedText(tPrev1.line.text) === prev1Text;
+      const next1Match = next1Text !== undefined && tNext1 !== undefined && normalizedText(tNext1.line.text) === next1Text;
+      const prev2Match = prev1Match && prev2Text !== undefined && tPrev2 !== undefined && normalizedText(tPrev2.line.text) === prev2Text;
+      const next2Match = next1Match && next2Text !== undefined && tNext2 !== undefined && normalizedText(tNext2.line.text) === next2Text;
+      candidates.push({
+        row,
+        prev1Match,
+        next1Match,
+        outerMatches: (prev2Match ? 1 : 0) + (next2Match ? 1 : 0),
+        distance: lineDistance(sourceLine.line, row.line),
+      });
+    }
+  }
+  if (candidates.length === 0) return undefined;
+
+  if (prev1 && next1) {
+    const both = candidates.filter((candidate) => candidate.prev1Match && candidate.next1Match);
+    if (both.length > 0) return pickUniqueBest(both);
+    const either = candidates.filter((candidate) => candidate.prev1Match || candidate.next1Match);
+    if (either.length === 1) return either[0]!.row;
+    const eitherExact = either.filter((candidate) => candidate.distance === 0);
+    if (eitherExact.length === 1) return eitherExact[0]!.row;
+    if (candidates.length === 1 && candidates[0]!.distance === 0) return candidates[0]!.row;
+    return undefined;
+  }
+
+  if (prev1 || next1) {
+    const sideMatched = candidates.filter((candidate) => (prev1 ? candidate.prev1Match : candidate.next1Match));
+    if (sideMatched.length > 0) return pickUniqueBest(sideMatched);
+    if (candidates.length === 1 && candidates[0]!.distance === 0) return candidates[0]!.row;
+    return undefined;
+  }
+
+  if (candidates.length === 1) return candidates[0]!.row;
+  const exact = candidates.filter((candidate) => candidate.distance === 0);
+  return exact.length === 1 ? exact[0]!.row : undefined;
+}
+
+function carryWithoutSource(
+  diff: DiffSnapshot,
+  targetFile: DiffFile,
+  position: GitLabDiscussionNotePosition,
+): ReviewViewCommentAnchor | undefined {
+  const startPoint = position.line_range?.start;
+  if (position.head_sha === diff.headSha && position.new_line != null) {
+    const end = locate(targetFile, undefined, position.new_line);
+    if (!end) return undefined;
+    if (!startPoint) return buildAnchor(end);
+    if (startPoint.new_line == null) return undefined;
+    const start = locate(targetFile, undefined, startPoint.new_line);
+    if (!start || start.hunk !== end.hunk || start.index >= end.index) return undefined;
+    return buildAnchor(end, start);
+  }
+  if (position.base_sha === diff.baseSha && position.old_line != null && position.new_line == null) {
+    const end = locate(targetFile, position.old_line, undefined);
+    if (!end || end.line.kind !== "del") return undefined;
+    if (!startPoint) return buildAnchor(end);
+    if (startPoint.old_line == null || startPoint.new_line != null) return undefined;
+    const start = locate(targetFile, startPoint.old_line, undefined);
+    if (!start || start.line.kind !== "del" || start.hunk !== end.hunk || start.index >= end.index) return undefined;
+    return buildAnchor(end, start);
+  }
+  return undefined;
 }

@@ -15,6 +15,7 @@ import type { AuthenticatedGitLabUser } from "../../../http/gitlab-user-auth.ts"
 import {
   addProfileBackfillBudget,
   continueProfileBackfill,
+  extendProfileBackfill,
   pauseProfileBackfill,
   planProfileBackfill,
   ProfileBackfillError,
@@ -65,14 +66,41 @@ export function backfillSummary(backfill: ProfileBackfillRecord): ProfileBackfil
   return summary;
 }
 
-function positiveInteger(body: unknown, key: string, required: boolean): number | undefined {
-  if (body !== undefined && (typeof body !== "object" || body === null || Array.isArray(body))) {
+function bodyObject(body: unknown): Record<string, unknown> {
+  if (body === undefined || body === null) return {};
+  if (typeof body !== "object" || Array.isArray(body)) {
     throw new ProfileBackfillError(400, "invalid_request", "请求体必须是对象");
   }
-  const value = (body as Record<string, unknown> | undefined)?.[key];
+  return body as Record<string, unknown>;
+}
+
+function positiveInteger(body: unknown, key: string, required: boolean): number | undefined {
+  const value = bodyObject(body)[key];
   if (value === undefined && !required) return undefined;
   if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
     throw new ProfileBackfillError(400, "invalid_request", `${key} 必须是正整数`);
+  }
+  return value;
+}
+
+function optionalIsoString(body: unknown, key: string): string | undefined {
+  const value = bodyObject(body)[key];
+  if (value === undefined || value === null || value === "") return undefined;
+  if (typeof value !== "string") {
+    throw new ProfileBackfillError(400, "invalid_request", `${key} 必须是时间字符串`);
+  }
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) {
+    throw new ProfileBackfillError(400, "invalid_range", `${key} 时间格式无效`);
+  }
+  return parsed.toISOString();
+}
+
+function optionalBoolean(body: unknown, key: string): boolean {
+  const value = bodyObject(body)[key];
+  if (value === undefined) return false;
+  if (typeof value !== "boolean") {
+    throw new ProfileBackfillError(400, "invalid_request", `${key} 必须是布尔值`);
   }
   return value;
 }
@@ -154,8 +182,18 @@ export function registerProfileBackfillRoutes(fastify: FastifyInstance, context:
     run(reply, async () => {
       const projectId = id(request);
       await authorize(request, projectId, "maintainer");
-      if (await store.getProfileBackfill(Number(projectId))) throw new ProfileBackfillError(409, "backfill_exists", "这个项目已经回填过（每个项目只能回填一次）");
-      const { estimate } = await planProfileBackfill(planDeps(), Number(projectId), now(), { fresh: true }).catch((error: unknown) => {
+      const numericId = Number(projectId);
+      const extend = optionalBoolean(request.body, "extend");
+      const rangeFrom = optionalIsoString(request.body, "rangeFrom");
+      if (!extend && await store.getProfileBackfill(numericId)) {
+        throw new ProfileBackfillError(409, "backfill_exists", "这个项目已经回填过，完成后可在回填卡片上扩展更早历史");
+      }
+      const { estimate } = await planProfileBackfill(
+        planDeps(),
+        numericId,
+        now(),
+        { fresh: true, ...(rangeFrom ? { rangeFrom } : {}), ...(extend ? { extend: true } : {}) },
+      ).catch((error: unknown) => {
         if (error instanceof ProfileBackfillError) throw error;
         throw new ScopeGateError(502, `暂时无法从 GitLab 列出 MR：${error instanceof Error ? error.message : String(error)}`, "gitlab_unavailable");
       });
@@ -169,12 +207,20 @@ export function registerProfileBackfillRoutes(fastify: FastifyInstance, context:
       const numericId = Number(projectId);
       const { defaultBudget, maxBudget } = limits();
       const tokenBudget = positiveInteger(request.body ?? {}, "tokenBudget", false) ?? defaultBudget;
+      const rangeFrom = optionalIsoString(request.body, "rangeFrom");
       if (tokenBudget < PROFILE_BACKFILL_MIN_BUDGET || tokenBudget > maxBudget) {
         throw new ProfileBackfillError(400, "invalid_budget", `回填预算需在 ${PROFILE_BACKFILL_MIN_BUDGET} 到 ${maxBudget} token 之间`);
       }
-      if (await store.getProfileBackfill(numericId)) throw new ProfileBackfillError(409, "backfill_exists", "这个项目已经回填过（每个项目只能回填一次）");
+      if (await store.getProfileBackfill(numericId)) {
+        throw new ProfileBackfillError(409, "backfill_exists", "这个项目已经回填过，完成后可在回填卡片上扩展更早历史");
+      }
       const at = now();
-      const { snapshot } = await planProfileBackfill(planDeps(), numericId, at).catch((error: unknown) => {
+      const { snapshot } = await planProfileBackfill(
+        planDeps(),
+        numericId,
+        at,
+        ...(rangeFrom ? [{ rangeFrom }] : []),
+      ).catch((error: unknown) => {
         if (error instanceof ProfileBackfillError) throw error;
         throw new ScopeGateError(502, `暂时无法从 GitLab 列出 MR：${error instanceof Error ? error.message : String(error)}`, "gitlab_unavailable");
       });
@@ -186,7 +232,7 @@ export function registerProfileBackfillRoutes(fastify: FastifyInstance, context:
         tokenBudget,
         ...(caller.user ? { startedByUserId: caller.user.id, startedByUsername: caller.user.username } : {}),
       });
-      if (!created) throw new ProfileBackfillError(409, "backfill_exists", "这个项目已经回填过（每个项目只能回填一次）");
+      if (!created) throw new ProfileBackfillError(409, "backfill_exists", "这个项目已经回填过，完成后可在回填卡片上扩展更早历史");
       await audit(
         caller,
         "profile_setting_update",
@@ -196,6 +242,46 @@ export function registerProfileBackfillRoutes(fastify: FastifyInstance, context:
       );
       await kick(numericId, actorOfCaller(caller));
       return reply.code(201).send(await view(numericId, caller));
+    }));
+
+  fastify.post("/api/projects/:projectId/profile/backfill/extend", async (request, reply) =>
+    run(reply, async () => {
+      const projectId = id(request);
+      const caller = await authorize(request, projectId, "maintainer");
+      const numericId = Number(projectId);
+      const { maxBudget } = limits();
+      const rangeFrom = optionalIsoString(request.body, "rangeFrom");
+      const existing = await store.getProfileBackfill(numericId);
+      if (!existing) throw new ProfileBackfillError(404, "backfill_missing", "这个项目还没有开始回填");
+      if (existing.status !== "completed") throw new ProfileBackfillError(409, "backfill_not_completed", "请先完成当前回填，再扩展更早历史");
+      const at = now();
+      const { snapshot, estimate } = await planProfileBackfill(
+        planDeps(),
+        numericId,
+        at,
+        { extend: true, ...(rangeFrom ? { rangeFrom } : {}) },
+      ).catch((error: unknown) => {
+        if (error instanceof ProfileBackfillError) throw error;
+        throw new ScopeGateError(502, `暂时无法从 GitLab 列出 MR：${error instanceof Error ? error.message : String(error)}`, "gitlab_unavailable");
+      });
+      const defaultTotal = Math.min(maxBudget, Math.max(existing.tokenBudget, existing.tokensUsed + estimate.suggestedBudget));
+      const tokenBudget = positiveInteger(request.body ?? {}, "tokenBudget", false) ?? defaultTotal;
+      const updated = await extendProfileBackfill(store, {
+        projectId: numericId,
+        snapshot,
+        tokenBudget,
+        maxBudget,
+        now: at,
+      });
+      await audit(
+        caller,
+        "profile_setting_update",
+        numericId,
+        "backfill_extend",
+        `扩展回填 ${snapshot.rangeFrom.slice(0, 10)} ~ ${snapshot.rangeTo.slice(0, 10)}：新增 ${snapshot.mergeRequests.length} 个 MR，累计预算 ${updated.tokenBudget} token`,
+      );
+      await kick(numericId, actorOfCaller(caller));
+      return view(numericId, caller);
     }));
 
   fastify.post("/api/projects/:projectId/profile/backfill/pause", async (request, reply) =>

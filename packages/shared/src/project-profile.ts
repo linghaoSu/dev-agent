@@ -966,6 +966,10 @@ export interface ProfileBackfillView {
 
 /** `POST /api/projects/:id/profile/backfill/estimate`. */
 export interface ProfileBackfillEstimate {
+  /** `extend` when estimating an earlier window for an already-completed backfill. */
+  mode?: "initial" | "extend";
+  /** The caller's requested lower bound; absent when estimating all history. */
+  requestedRangeFrom?: string;
   rangeFrom: string;
   rangeTo: string;
   total: number;
@@ -977,6 +981,8 @@ export interface ProfileBackfillEstimate {
   empty: number;
   /** More ended MRs than the cap: only the most recent `PROFILE_BACKFILL_MAX_MERGE_REQUESTS` are kept, starting here. */
   cappedFrom?: string;
+  /** True when GitLab's descending listing hit the per-state page ceiling before reaching `requestedRangeFrom`. */
+  listingTruncated?: boolean;
   /**
    * The earliest review task still on record. Older ones were purged by the
    * task retention (`terminalTaskTtlDays`): MRs reviewed before this yield
@@ -989,5 +995,8 @@ export interface ProfileBackfillEstimate {
   estimatedTokens: { low: number; high: number };
   estimatedBatches: number;
   suggestedBudget: number;
+  /** Present in `extend` mode so the console can compute the cumulative total budget. */
+  existingTokensUsed?: number;
+  existingTokenBudget?: number;
   maxBudget: number;
 }

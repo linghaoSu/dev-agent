@@ -7,6 +7,7 @@ import {
   addProfileBackfillBudget,
   ApiError,
   estimateProfileBackfill,
+  extendProfileBackfill,
   fetchProfileBackfill,
   pauseProfileBackfill,
   resumeProfileBackfill,
@@ -43,6 +44,9 @@ export function BackfillSection({ context }: { context: ProfileContext }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<Message | null>(null);
   const [estimate, setEstimate] = useState<ProfileBackfillEstimate | null>(null);
+  const [estimateMode, setEstimateMode] = useState<"initial" | "extend">("initial");
+  const [estimateBusy, setEstimateBusy] = useState(false);
+  const [estimateError, setEstimateError] = useState<string | null>(null);
   const [add, setAdd] = useState(300_000);
 
   const load = useCallback(async () => {
@@ -79,15 +83,35 @@ export function BackfillSection({ context }: { context: ProfileContext }) {
     }
   };
 
-  const openEstimate = async () => {
+  const openEstimate = async (mode: "initial" | "extend", rangeFrom?: string) => {
     setBusy(true);
     setMessage(null);
+    setEstimateError(null);
     try {
-      setEstimate(await estimateProfileBackfill(projectId));
+      setEstimateMode(mode);
+      setEstimate(await estimateProfileBackfill(projectId, {
+        ...(rangeFrom ? { rangeFrom } : {}),
+        ...(mode === "extend" ? { extend: true } : {}),
+      }));
     } catch (caught) {
       setMessage({ tone: "error", text: caught instanceof ApiError ? caught.message : "无法预估回填范围" });
     } finally {
       setBusy(false);
+    }
+  };
+
+  const refreshEstimate = async (rangeFrom?: string) => {
+    setEstimateBusy(true);
+    setEstimateError(null);
+    try {
+      setEstimate(await estimateProfileBackfill(projectId, {
+        ...(rangeFrom ? { rangeFrom } : {}),
+        ...(estimateMode === "extend" ? { extend: true } : {}),
+      }));
+    } catch (caught) {
+      setEstimateError(caught instanceof ApiError ? caught.message : "无法预估回填范围");
+    } finally {
+      setEstimateBusy(false);
     }
   };
 
@@ -97,7 +121,7 @@ export function BackfillSection({ context }: { context: ProfileContext }) {
         <BackfillHead />
         {loadError ? (
           <InlineNotice tone="error" action={<button className="text-button" onClick={() => void load()} type="button">重试</button>}>{loadError}</InlineNotice>
-        ) : <p>加载中…</p>}
+        ) : <div className="pp-faint">加载中…</div>}
       </div>
     );
   }
@@ -109,16 +133,14 @@ export function BackfillSection({ context }: { context: ProfileContext }) {
       {!backfill ? (
         <>
           <BackfillHead />
-          {view.firstTaskAt ? (
-            <p>
-              日常收集只回看最近 30 天。回填会处理从本项目第一个任务（{day(view.firstTaskAt)}）起、到日常收集开始处为止所有已结束的 MR：写入 bot
-              历史意见的认可 / 否决 / 忽略结局，并从人工评审评论里提炼候选规则进入审批队列。用独立的一次性预算，不占月度额度；每个项目只能回填一次。
-            </p>
-          ) : <p>这个项目还没有任何任务，没有可回填的历史。</p>}
+          <div className="pp-faint">
+            日常收集只回看最近 30 天。回填可处理仓库全部历史或自定义起始日期起、到日常收集开始处为止已结束的 MR：写入 bot
+            历史意见的认可 / 否决 / 忽略结局，并从人工评审评论及评论后的修复对比里提炼候选规则进入审批队列。用独立预算，不占月度额度；完成后还可继续往前扩展更早历史。
+          </div>
           {message ? <InlineNotice tone={message.tone}>{message.text}</InlineNotice> : null}
           <div className="pp-backfill-actions">
             {maintainer ? (
-              <button className="text-button primary-button" disabled={busy || !view.firstTaskAt} onClick={() => void openEstimate()} type="button">
+              <button className="text-button primary-button" disabled={busy} onClick={() => void openEstimate("initial")} type="button">
                 {busy ? "正在统计范围内的 MR…" : "回填全部历史评审"}
               </button>
             ) : <span className="pp-faint">只有 Maintainer 能发起回填</span>}
@@ -134,6 +156,7 @@ export function BackfillSection({ context }: { context: ProfileContext }) {
           message={message}
           onAdd={() => void act(() => addProfileBackfillBudget(projectId, add), `已追加 ${compactTokens(add)} token`)}
           onAddChange={setAdd}
+          onExtend={() => void openEstimate("extend")}
           onPause={() => void act(() => pauseProfileBackfill(projectId), "已暂停：当前批次跑完后不再开始下一批")}
           onResume={() => void act(() => resumeProfileBackfill(projectId), "已继续，下一批已排队")}
           onSkip={(iid) => void act(() => skipProfileBackfillMergeRequest(projectId, iid), `已跳过 !${iid}，继续回填`)}
@@ -145,10 +168,22 @@ export function BackfillSection({ context }: { context: ProfileContext }) {
         <BackfillConfirmDialog
           busy={busy}
           estimate={estimate}
-          onCancel={() => setEstimate(null)}
-          onConfirm={(budget) => {
-            void act(() => startProfileBackfill(projectId, budget), "已开始回填，第 1 批已排队").then(() => setEstimate(null));
+          estimateBusy={estimateBusy}
+          estimateError={estimateError}
+          firstTaskAt={view.firstTaskAt}
+          mode={estimateMode}
+          onCancel={() => {
+            setEstimate(null);
+            setEstimateError(null);
           }}
+          onConfirm={(budget, rangeFrom) => {
+            const work = estimateMode === "extend"
+              ? () => extendProfileBackfill(projectId, { tokenBudget: budget, ...(rangeFrom ? { rangeFrom } : {}) })
+              : () => startProfileBackfill(projectId, { tokenBudget: budget, ...(rangeFrom ? { rangeFrom } : {}) });
+            const okText = estimateMode === "extend" ? "已开始扩展回填，下一批已排队" : "已开始回填，第 1 批已排队";
+            void act(work, okText).then(() => setEstimate(null));
+          }}
+          onReestimate={(rangeFrom) => void refreshEstimate(rangeFrom)}
         />
       ) : null}
     </div>
@@ -164,7 +199,7 @@ function BackfillHead({ state, tone, range }: { state?: string; tone?: string; r
   );
 }
 
-function BackfillProgress({ backfill, maintainer, busy, message, add, maxBudget, projectId, onPause, onResume, onAdd, onAddChange, onSkip, onOpenQueue }: {
+function BackfillProgress({ backfill, maintainer, busy, message, add, maxBudget, projectId, onExtend, onPause, onResume, onAdd, onAddChange, onSkip, onOpenQueue }: {
   backfill: ProfileBackfillSummary;
   maintainer: boolean;
   busy: boolean;
@@ -172,6 +207,7 @@ function BackfillProgress({ backfill, maintainer, busy, message, add, maxBudget,
   add: number;
   maxBudget: number;
   projectId: string;
+  onExtend: () => void;
   onPause: () => void;
   onResume: () => void;
   onAdd: () => void;
@@ -294,21 +330,54 @@ function BackfillProgress({ backfill, maintainer, busy, message, add, maxBudget,
         <div className="pp-backfill-actions">
           {/* The page's rule list predates the candidates this backfill wrote: read it again on the way. */}
           <Link className="text-button" onClick={onOpenQueue} to={`/profile/${projectId}/queue?source=backfill`}>审批队列 · 来自历史回填</Link>
+          {maintainer && backfill.status === "completed" ? (
+            <button className="text-button" disabled={busy} onClick={onExtend} type="button">
+              {busy ? "正在统计更早的 MR…" : "扩展更早历史"}
+            </button>
+          ) : null}
         </div>
       ) : null}
     </>
   );
 }
 
-function BackfillConfirmDialog({ estimate, busy, onCancel, onConfirm }: {
+type RangePreset = "all" | "1y" | "first_task" | "custom";
+
+function subtractOneYear(iso: string): string {
+  const base = new Date(iso);
+  if (Number.isNaN(base.getTime())) return new Date(Date.now() - 365 * 24 * 60 * 60 * 1000).toISOString();
+  return new Date(base.getTime() - 365 * 24 * 60 * 60 * 1000).toISOString();
+}
+
+function defaultBudgetForEstimate(estimate: ProfileBackfillEstimate, mode: "initial" | "extend"): number {
+  if (mode === "extend") {
+    const min = Math.max(PROFILE_BACKFILL_MIN_BUDGET, estimate.existingTokenBudget ?? 0, (estimate.existingTokensUsed ?? 0) + 1);
+    return Math.min(estimate.maxBudget, Math.max(min, (estimate.existingTokensUsed ?? 0) + estimate.suggestedBudget));
+  }
+  return estimate.suggestedBudget;
+}
+
+function BackfillConfirmDialog({ estimate, mode, firstTaskAt, busy, estimateBusy, estimateError, onCancel, onConfirm, onReestimate }: {
   estimate: ProfileBackfillEstimate;
+  mode: "initial" | "extend";
+  firstTaskAt?: string;
   busy: boolean;
+  estimateBusy: boolean;
+  estimateError: string | null;
   onCancel: () => void;
-  onConfirm: (budget: number) => void;
+  onConfirm: (budget: number, rangeFrom?: string) => void;
+  onReestimate: (rangeFrom?: string) => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
-  const [budget, setBudget] = useState(estimate.suggestedBudget);
+  const [preset, setPreset] = useState<RangePreset>("all");
+  const [customDate, setCustomDate] = useState(() => subtractOneYear(estimate.rangeTo).slice(0, 10));
+  const [budget, setBudget] = useState(() => defaultBudgetForEstimate(estimate, mode));
+
+  useEffect(() => {
+    setBudget(defaultBudgetForEstimate(estimate, mode));
+  }, [estimate, mode]);
+
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog || dialog.open) return undefined;
@@ -316,22 +385,76 @@ function BackfillConfirmDialog({ estimate, busy, onCancel, onConfirm }: {
     cancelRef.current?.focus();
     return () => dialog.close();
   }, []);
+
+  const rangeFromForPreset = (nextPreset: RangePreset, dateValue: string): string | undefined => {
+    if (nextPreset === "all") return undefined;
+    if (nextPreset === "1y") return subtractOneYear(estimate.rangeTo);
+    if (nextPreset === "first_task") return firstTaskAt;
+    return dateValue ? `${dateValue}T00:00:00.000Z` : undefined;
+  };
+
+  const selectPreset = (nextPreset: RangePreset) => {
+    setPreset(nextPreset);
+    onReestimate(rangeFromForPreset(nextPreset, customDate));
+  };
+
+  const activeRangeFrom = rangeFromForPreset(preset, customDate);
+  const minBudget = mode === "extend"
+    ? Math.max(PROFILE_BACKFILL_MIN_BUDGET, estimate.existingTokenBudget ?? 0, (estimate.existingTokensUsed ?? 0) + 1)
+    : PROFILE_BACKFILL_MIN_BUDGET;
   const share = (count: number) => `${estimate.total > 0 ? (count / estimate.total) * 100 : 0}%`;
-  const valid = Number.isInteger(budget) && budget >= PROFILE_BACKFILL_MIN_BUDGET && budget <= estimate.maxBudget;
+  const valid = Number.isInteger(budget) && budget >= minBudget && budget <= estimate.maxBudget;
   return (
     <dialog aria-labelledby="pp-backfill-title" className="pp-dialog pp-dialog-wide" onCancel={(event) => { event.preventDefault(); onCancel(); }} ref={ref}>
-      <h2 id="pp-backfill-title">回填全部历史评审</h2>
+      <h2 id="pp-backfill-title">{mode === "extend" ? "扩展更早历史评审" : "回填全部历史评审"}</h2>
       <dl className="pp-est">
-        <dt>范围</dt>
+        <dt>起始范围</dt>
         <dd>
-          {day(estimate.rangeFrom)}（本项目第一个任务）~ {day(estimate.rangeTo)}（日常收集开始处）<br />
-          <span className="pp-faint">之后结束的 MR 由日常收集处理，两边不重叠</span>
-          {estimate.cappedFrom ? <><br /><span className="pp-tone-danger">超过 5 000 个 MR，只回填 {day(estimate.cappedFrom)} 之后结束的最近 5 000 个</span></> : null}
-          {estimate.reviewTasksRetainedFrom ? (
-            <><br /><span className="pp-tone-danger">
-              {day(estimate.reviewTasksRetainedFrom)} 之前的 bot 评审任务记录已按任务保留策略清理：这部分 MR 只能从人工评论提炼候选，无法判定 bot 意见的采纳结局
-            </span></>
+          <div className="pp-chips" role="group" aria-label="回填起始时间">
+            <button className={preset === "all" ? "on" : ""} disabled={estimateBusy} onClick={() => selectPreset("all")} type="button">全部历史</button>
+            <button className={preset === "1y" ? "on" : ""} disabled={estimateBusy} onClick={() => selectPreset("1y")} type="button">{mode === "extend" ? "再往前 1 年" : "最近 1 年"}</button>
+            {mode === "initial" && firstTaskAt ? (
+              <button className={preset === "first_task" ? "on" : ""} disabled={estimateBusy} onClick={() => selectPreset("first_task")} type="button">自接入以来</button>
+            ) : null}
+            <button className={preset === "custom" ? "on" : ""} disabled={estimateBusy} onClick={() => selectPreset("custom")} type="button">自定义日期</button>
+          </div>
+          {preset === "custom" ? (
+            <div className="pp-backfill-actions" style={{ marginTop: 6 }}>
+              <input
+                aria-label="自定义起始日期"
+                max={day(estimate.rangeTo)}
+                onChange={(event) => {
+                  const next = event.target.value;
+                  setCustomDate(next);
+                  if (next) onReestimate(`${next}T00:00:00.000Z`);
+                }}
+                type="date"
+                value={customDate}
+              />
+              <span className="pp-faint">早于 {day(estimate.rangeTo)}</span>
+            </div>
           ) : null}
+          {estimateError ? <div style={{ marginTop: 6 }}><InlineNotice tone="error">{estimateError}</InlineNotice></div> : null}
+        </dd>
+        <dt>覆盖区间</dt>
+        <dd>
+          {estimateBusy ? (
+            <span className="pp-faint">正在重新统计范围内的 MR…</span>
+          ) : (
+            <>
+              {day(estimate.rangeFrom)} ~ {day(estimate.rangeTo)}（{mode === "extend" ? "已有回填起点" : "日常收集开始处"}）<br />
+              <span className="pp-faint">
+                {mode === "extend" ? "仅统计早于已有回填且未处理过的 MR，与已有回填不重叠" : "之后结束的 MR 由日常收集处理，两边不重叠"}
+              </span>
+              {estimate.cappedFrom ? <><br /><span className="pp-tone-danger">超过 5 000 个 MR，本次回填 {day(estimate.cappedFrom)} 之后结束的最近 5 000 个（完成后可继续往前扩展）</span></> : null}
+              {estimate.listingTruncated ? <><br /><span className="pp-tone-danger">仓库历史 MR 非常多，已按最近更新倒序扫描上限范围内的 MR</span></> : null}
+              {estimate.reviewTasksRetainedFrom ? (
+                <><br /><span className="pp-tone-danger">
+                  {day(estimate.reviewTasksRetainedFrom)} 之前的 bot 评审任务记录已按任务保留策略清理：这部分 MR 只能从人工评论与修复对比提炼候选，无法判定 bot 意见的采纳结局
+                </span></>
+              ) : null}
+            </>
+          )}
         </dd>
         <dt>已结束的 MR</dt>
         <dd>
@@ -354,28 +477,34 @@ function BackfillConfirmDialog({ estimate, busy, onCancel, onConfirm }: {
             {estimate.perMergeRequestSource === "history" ? "按本项目近期收集的均值" : "本项目收集记录不足，按默认值"}（每个有内容的 MR ≈ {compactTokens(estimate.perMergeRequestTokens)}）估算
           </span>
         </dd>
-        <dt>回填预算</dt>
+        <dt>{mode === "extend" ? "累计回填预算" : "回填预算"}</dt>
         <dd>
           <input
             aria-label="回填预算（token）"
             max={estimate.maxBudget}
-            min={PROFILE_BACKFILL_MIN_BUDGET}
+            min={minBudget}
             onChange={(event) => setBudget(Math.round(Number(event.target.value) || 0))}
             step={100_000}
             type="number"
             value={budget}
           /> token<br />
-          <span className="pp-faint">独立于月度额度；{compactTokens(PROFILE_BACKFILL_MIN_BUDGET)} – {compactTokens(estimate.maxBudget)}</span>
+          <span className="pp-faint">
+            {mode === "extend"
+              ? `已用 ${compactTokens(estimate.existingTokensUsed ?? 0)} / 当前预算 ${compactTokens(estimate.existingTokenBudget ?? 0)}；可设范围 ${compactTokens(minBudget)} – ${compactTokens(estimate.maxBudget)}`
+              : `独立于月度额度；${compactTokens(PROFILE_BACKFILL_MIN_BUDGET)} – ${compactTokens(estimate.maxBudget)}`}
+          </span>
         </dd>
       </dl>
       <ul className="pp-est-notes">
         <li>bot 历史意见的认可 / 否决 / 忽略结局直接写入，不花 token；只有 90 天内结束的 MR 会影响误报率。</li>
-        <li>人工评审评论提炼出的候选进入审批队列，<b>不会自动通过</b>，需要 Maintainer 确认。</li>
-        <li>分批执行，可随时暂停和继续；预算只在批次之间检查，最多超出一批。每个项目只能回填一次。</li>
+        <li>人工评审评论及评论后的修复对比会提炼为候选规则进入审批队列，<b>不会自动通过</b>，需要 Maintainer 确认。</li>
+        <li>分批执行，可随时暂停和继续；预算只在批次之间检查，最多超出一批；完成后还可继续往前扩展更早历史。</li>
       </ul>
       <div className="pp-dialog-actions">
         <button className="text-button" onClick={onCancel} ref={cancelRef} type="button">取消</button>
-        <button className="text-button primary-button" disabled={busy || !valid || estimate.total === 0} onClick={() => onConfirm(budget)} type="button">开始回填</button>
+        <button className="text-button primary-button" disabled={busy || estimateBusy || !valid || estimate.total === 0} onClick={() => onConfirm(budget, activeRangeFrom)} type="button">
+          {mode === "extend" ? "开始扩展回填" : "开始回填"}
+        </button>
       </div>
     </dialog>
   );

@@ -3310,11 +3310,20 @@ import type { ProfileBackfillEstimate, ProfileBackfillView } from "@ci-agent/sha
 export const fetchProfileBackfill = (projectId: string | number) =>
   profileJson<ProfileBackfillView>(`${profileBase(projectId)}/backfill`, "无法读取回填状态");
 
-export const estimateProfileBackfill = (projectId: string | number) =>
-  profileJson<ProfileBackfillEstimate>(`${profileBase(projectId)}/backfill/estimate`, "无法预估回填范围", { method: "POST", body: {} });
+export const estimateProfileBackfill = (projectId: string | number, options: { rangeFrom?: string; extend?: boolean } = {}) =>
+  profileJson<ProfileBackfillEstimate>(`${profileBase(projectId)}/backfill/estimate`, "无法预估回填范围", { method: "POST", body: options });
 
-export const startProfileBackfill = (projectId: string | number, tokenBudget: number) =>
-  profileJson<ProfileBackfillView>(`${profileBase(projectId)}/backfill`, "开始回填失败", { method: "POST", body: { tokenBudget } });
+export const startProfileBackfill = (projectId: string | number, input: number | { tokenBudget: number; rangeFrom?: string }) =>
+  profileJson<ProfileBackfillView>(`${profileBase(projectId)}/backfill`, "开始回填失败", {
+    method: "POST",
+    body: typeof input === "number" ? { tokenBudget: input } : input,
+  });
+
+export const extendProfileBackfill = (projectId: string | number, input: { tokenBudget: number; rangeFrom?: string }) =>
+  profileJson<ProfileBackfillView>(`${profileBase(projectId)}/backfill/extend`, "扩展回填失败", {
+    method: "POST",
+    body: input,
+  });
 
 export const pauseProfileBackfill = (projectId: string | number) =>
   profileJson<ProfileBackfillView>(`${profileBase(projectId)}/backfill/pause`, "暂停回填失败", { method: "POST", body: {} });

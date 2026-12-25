@@ -37,7 +37,8 @@ import type {
   DiffFile,
 } from "@ci-agent/shared";
 
-import { anchorToPosition, positionToAnchor } from "../anchor.ts";
+import { anchorToPosition, carryPositionToAnchor, type PositionCarrySource } from "../anchor.ts";
+import { REVIEW_VIEW_LINEAGE_MAX_HOPS } from "../lineage.ts";
 import { isSha, reviewViewDiffKey } from "../commits.ts";
 import { dependencySourceWindow, readDependencySource } from "../dependency-source.ts";
 import type { CodeIndexStore } from "../../../services/code-index/code-index.ts";
@@ -280,7 +281,7 @@ function registerRoutes(fastify: FastifyInstance, deps: ReviewViewCommentRoutesD
     const ctx = await contextFor(request, reply, "read");
     if (!ctx) return reply;
     try {
-      const body: ReviewViewDiscussionsResponse = { currentUser: reviewViewUserOf(ctx.user), discussions: await loadDiscussions(ctx) };
+      const body: ReviewViewDiscussionsResponse = { currentUser: reviewViewUserOf(ctx.user), discussions: await loadDiscussions(store, ctx) };
       return reply.send(body);
     } catch (error) {
       return gitlabFailure(reply, request.log, error);
@@ -292,7 +293,8 @@ function registerRoutes(fastify: FastifyInstance, deps: ReviewViewCommentRoutesD
     if (!ctx) return reply;
     try {
       const drafts = await ctx.gitlab.listMergeRequestDraftNotes(ctx.view.projectId, ctx.view.mergeRequestIid);
-      return reply.send(drafts.map((draft) => draftOf(ctx.view, draft)));
+      const sources = await loadPositionSources(store, ctx.view, drafts.map((draft) => draft.position));
+      return reply.send(drafts.map((draft) => draftOf(ctx.view, draft, sources)));
     } catch (error) {
       return gitlabFailure(reply, request.log, error);
     }
@@ -1341,17 +1343,93 @@ function isUser(user: AuthenticatedGitLabUser, other: { id?: number; username?: 
   return typeof other.id === "number" ? other.id === user.id : other.username === user.username;
 }
 
-async function loadDiscussions(ctx: Context): Promise<ReviewViewDiscussion[]> {
+async function loadDiscussions(store: CommentRoutesStore, ctx: Context): Promise<ReviewViewDiscussion[]> {
   const { view, gitlab } = ctx;
   const discussions = (await gitlab.listAllMergeRequestDiscussions(view.projectId, view.mergeRequestIid))
     .filter((discussion) => discussion.notes?.[0]?.position);
   if (discussions.length === 0) return [];
-  const project = await gitlab.getProject(view.projectId);
+  const [project, sources] = await Promise.all([
+    gitlab.getProject(view.projectId),
+    loadPositionSources(store, view, discussions.map((discussion) => discussion.notes?.[0]?.position)),
+  ]);
   const renderings = new Map<string, GitLabNoteRendering>();
   for (const rendering of await gitlab.listMergeRequestNoteRenderings(project.path_with_namespace, view.mergeRequestIid)) {
     renderings.set(rendering.noteId, rendering);
   }
-  return discussions.map((discussion) => discussionOf(ctx, discussion, renderings));
+  return discussions.map((discussion) => discussionOf(ctx, discussion, renderings, sources));
+}
+
+function positionSourceKey(headSha: string, baseSha?: string): string {
+  return `${headSha}:${baseSha ?? ""}`;
+}
+
+function sourceForPosition(
+  sources: ReadonlyMap<string, PositionCarrySource>,
+  position: GitLabDiscussionNotePosition,
+): PositionCarrySource | undefined {
+  if (!position.head_sha) return undefined;
+  return sources.get(positionSourceKey(position.head_sha, position.base_sha))
+    ?? sources.get(positionSourceKey(position.head_sha));
+}
+
+async function loadPositionSources(
+  store: CommentRoutesStore,
+  view: ReviewViewRecord,
+  positions: readonly (GitLabDiscussionNotePosition | null | undefined)[],
+): Promise<Map<string, PositionCarrySource>> {
+  const sources = new Map<string, PositionCarrySource>();
+  if (!view.diff) return sources;
+  const needed = new Set<string>();
+  for (const position of positions) {
+    if (!position || (!position.new_path && !position.old_path) || !position.head_sha) continue;
+    if (position.head_sha === view.diff.headSha && position.base_sha === view.diff.baseSha) continue;
+    needed.add(positionSourceKey(position.head_sha, position.base_sha));
+  }
+  if (needed.size === 0) return sources;
+
+  const record = (candidate: ReviewViewRecord, sameHunkIds?: ReadonlyMap<string, string>) => {
+    if (!candidate.diff) return;
+    const entry: PositionCarrySource = sameHunkIds ? { diff: candidate.diff, sameHunkIds } : { diff: candidate.diff };
+    const exact = positionSourceKey(candidate.diff.headSha, candidate.diff.baseSha);
+    const byHead = positionSourceKey(candidate.diff.headSha);
+    if (!sources.has(exact)) sources.set(exact, entry);
+    if (!sources.has(byHead)) sources.set(byHead, entry);
+    needed.delete(exact);
+  };
+
+  let cursor: ReviewViewRecord = view;
+  let sameToCurrent: Map<string, string> | undefined;
+  const visited = new Set<string>([view.id]);
+  for (let hop = 0; hop < REVIEW_VIEW_LINEAGE_MAX_HOPS && needed.size > 0; hop += 1) {
+    const lineage = cursor.diff?.lineage;
+    if (!lineage || visited.has(lineage.fromViewId)) break;
+    visited.add(lineage.fromViewId);
+    const previous = await store.getReviewView(lineage.fromViewId);
+    if (!previous?.diff) break;
+    const nextSame = new Map<string, string>();
+    for (const [currentHunkId, previousHunkId] of Object.entries(lineage.same)) {
+      const targetHunkId = sameToCurrent ? sameToCurrent.get(currentHunkId) : currentHunkId;
+      if (targetHunkId) nextSame.set(previousHunkId, targetHunkId);
+    }
+    sameToCurrent = nextSame;
+    record(previous, sameToCurrent);
+    cursor = previous;
+  }
+
+  if (needed.size > 0) {
+    const views = await store.listReviewViews({
+      projectId: view.projectId,
+      mergeRequestIid: view.mergeRequestIid,
+      generation: "all",
+    });
+    for (const candidate of views) {
+      if (candidate.id === view.id || !candidate.diff) continue;
+      record(candidate);
+      if (needed.size === 0) break;
+    }
+  }
+
+  return sources;
 }
 
 function reviewViewUserOf(user: AuthenticatedGitLabUser): ReviewViewUser {
@@ -1373,11 +1451,12 @@ function discussionOf(
   { view, user, botUsername }: Context,
   discussion: GitLabMergeRequestDiscussion,
   renderings: Map<string, GitLabNoteRendering>,
+  sources: ReadonlyMap<string, PositionCarrySource>,
 ): ReviewViewDiscussion {
   const notes = (discussion.notes ?? []).filter((note) => !note.system);
   const position = discussion.notes?.[0]?.position ?? {};
   const resolvableNotes = notes.filter((note) => note.resolvable);
-  const mapped = positionToAnchor(view.diff, position);
+  const mapped = carryPositionToAnchor(view.diff, position, sourceForPosition(sources, position));
   return {
     discussionId: String(discussion.id),
     resolvable: resolvableNotes.length > 0,
@@ -1425,9 +1504,13 @@ function noteOf(
   };
 }
 
-function draftOf(view: ReviewViewRecord, draft: GitLabDraftNote): ReviewViewDraft {
+function draftOf(
+  view: ReviewViewRecord,
+  draft: GitLabDraftNote,
+  sources: ReadonlyMap<string, PositionCarrySource>,
+): ReviewViewDraft {
   const position = draft.position && (draft.position.new_path || draft.position.old_path) ? draft.position : undefined;
-  const mapped = position ? positionToAnchor(view.diff, position) : { outdated: false };
+  const mapped = position ? carryPositionToAnchor(view.diff, position, sourceForPosition(sources, position)) : { outdated: false };
   return {
     draftId: String(draft.id),
     body: draft.note ?? "",

@@ -17,6 +17,7 @@ import {
   buildBackfillEstimate,
   clearProfileBackfillSnapshotCache,
   continueProfileBackfill,
+  extendProfileBackfill,
   failProfileBackfillBatch,
   finishProfileBackfillBatch,
   gitLabRetryDelay,
@@ -128,12 +129,66 @@ describe("snapshot and estimate", () => {
     expect(snapshot.cappedFrom).toBe(snapshot.mergeRequests[0]!.endedAt);
   });
 
-  it("refuses a range GitLab could not list in full: the newest MRs would be the missing ones", async () => {
+  it("degrades gracefully with sort=desc when GitLab listing hits the page ceiling", async () => {
     const gitlab = {
-      listEndedMergeRequests: vi.fn(async () => ({ items: [{ iid: 1, merged_at: "2026-07-01T00:00:00.000Z" }], truncated: true })),
+      listEndedMergeRequests: vi.fn(async (_project: number | string, options: { state: "merged" | "closed"; sort?: "asc" | "desc" }) => ({
+        items: options.state === "merged" ? [{ iid: 1, merged_at: "2026-07-01T00:00:00.000Z", user_notes_count: 2 }] : [],
+        truncated: options.state === "merged",
+      })),
     };
-    await expect(snapshotBackfillMergeRequests(gitlab, PROJECT, { rangeFrom: "2026-06-30T00:00:00.000Z", rangeTo: "2026-10-18T00:00:00.000Z" }, new Set()))
-      .rejects.toMatchObject({ code: "backfill_too_many" });
+    const snapshot = await snapshotBackfillMergeRequests(gitlab, PROJECT, { rangeTo: "2026-10-18T00:00:00.000Z" }, new Set());
+    expect(gitlab.listEndedMergeRequests).toHaveBeenCalledWith(PROJECT, expect.objectContaining({ sort: "desc" }));
+    expect(snapshot.listingTruncated).toBe(true);
+    expect(snapshot.mergeRequests.map((item) => item.iid)).toEqual([1]);
+    expect(snapshot.rangeFrom).toBe("2026-07-01T00:00:00.000Z");
+  });
+
+  it("plans all-history backfill even when the project has no CI Agent tasks yet", async () => {
+    const store = new InMemoryStore();
+    const gitlab = listGitLab([
+      { iid: 1, title: "历史 MR", merged_at: "2024-03-10T00:00:00.000Z", user_notes_count: 3 },
+      { iid: 2, title: "较新 MR", merged_at: "2026-08-01T00:00:00.000Z", user_notes_count: 1 },
+    ]);
+    const { snapshot, estimate } = await planProfileBackfill({ store, gitlab, config: {} }, PROJECT, NOW, { fresh: true });
+    expect(snapshot.mergeRequests.map((item) => item.iid)).toEqual([1, 2]);
+    expect(snapshot.rangeFrom).toBe("2024-03-10T00:00:00.000Z");
+    expect(estimate).toMatchObject({ mode: "initial", total: 2, withNotes: 2, reviewed: 0 });
+    expect(estimate.reviewTasksRetainedFrom).toBeUndefined();
+  });
+
+  it("extends a completed backfill earlier without duplicating MRs or moving rangeTo", async () => {
+    const store = new InMemoryStore();
+    await store.createProfileBackfill({
+      projectId: PROJECT,
+      rangeFrom: "2026-07-29T00:00:00.000Z",
+      rangeTo: "2026-10-18T00:00:00.000Z",
+      mergeRequests: [mr(10, "2026-08-01T00:00:00.000Z")],
+      tokenBudget: 500_000,
+    });
+    await store.updateProfileBackfill(PROJECT, { status: "completed", cursorIndex: 1, tokensUsed: 120_000, completedAt: NOW.toISOString() });
+    const gitlab = listGitLab([
+      { iid: 5, title: "更早 MR", merged_at: "2025-05-01T00:00:00.000Z", user_notes_count: 4 },
+      { iid: 9, title: "边界 MR", merged_at: "2026-07-29T00:00:00.000Z", user_notes_count: 2 },
+      { iid: 10, title: "已回填 MR", merged_at: "2026-08-01T00:00:00.000Z", user_notes_count: 2 },
+    ]);
+    const { snapshot, estimate } = await planProfileBackfill({ store, gitlab, config: {} }, PROJECT, NOW, { extend: true, fresh: true });
+    expect(estimate).toMatchObject({ mode: "extend", total: 2, rangeTo: "2026-07-29T00:00:00.000Z", existingTokensUsed: 120_000, existingTokenBudget: 500_000 });
+    expect(snapshot.mergeRequests.map((item) => item.iid)).toEqual([5, 9]);
+
+    const extended = await extendProfileBackfill(store, {
+      projectId: PROJECT,
+      snapshot,
+      tokenBudget: 600_000,
+      maxBudget: 20_000_000,
+      now: NOW,
+    });
+    expect(extended.status).toBe("running");
+    expect(extended.rangeFrom).toBe("2025-05-01T00:00:00.000Z");
+    expect(extended.rangeTo).toBe("2026-10-18T00:00:00.000Z");
+    expect(extended.cursorIndex).toBe(1);
+    expect(extended.total).toBe(3);
+    expect(extended.mergeRequests.map((item) => item.iid)).toEqual([10, 5, 9]);
+    expect(profileHarvestFloor({}, extended, NOW)).toBe("2026-10-18T00:00:00.000Z");
   });
 
   it("lists again when the daily harvest's first run moved the upper edge since the estimate", async () => {
@@ -788,5 +843,44 @@ describe("backfill API", () => {
     expect(read.statusCode).toBe(200);
     expect(read.json()).toMatchObject({ role: "reporter", defaultBudget: 2_000_000, maxBudget: 20_000_000 });
     expect(read.json().firstTaskAt).toBeTruthy();
+  });
+
+  it("estimates and extends a completed backfill earlier via HTTP and audits the extension", async () => {
+    const { fastify, store, enqueueTask } = await api();
+    await store.createProfileBackfill({
+      projectId: PROJECT,
+      rangeFrom: "2026-08-01T00:00:00.000Z",
+      rangeTo: NOW.toISOString(),
+      mergeRequests: [mr(9, "2026-08-05T00:00:00.000Z")],
+      tokenBudget: 300_000,
+    });
+    await store.updateProfileBackfill(PROJECT, { status: "completed", cursorIndex: 1, tokensUsed: 50_000, completedAt: NOW.toISOString() });
+
+    const est = await fastify.inject({
+      method: "POST",
+      url: `/api/projects/${PROJECT}/profile/backfill/estimate`,
+      payload: { extend: true, rangeFrom: "2026-01-01T00:00:00.000Z" },
+    });
+    expect(est.statusCode).toBe(200);
+    expect(est.json()).toMatchObject({ mode: "extend", total: 2, rangeTo: "2026-08-01T00:00:00.000Z" });
+
+    const ext = await fastify.inject({
+      method: "POST",
+      url: `/api/projects/${PROJECT}/profile/backfill/extend`,
+      payload: { rangeFrom: "2026-01-01T00:00:00.000Z", tokenBudget: 400_000 },
+    });
+    expect(ext.statusCode).toBe(200);
+    expect(ext.json()).toMatchObject({
+      backfill: {
+        status: "running",
+        total: 3,
+        cursorIndex: 1,
+        tokenBudget: 400_000,
+        rangeFrom: "2026-01-01T00:00:00.000Z",
+      },
+    });
+    expect(enqueueTask).toHaveBeenCalledTimes(1);
+    const audits = await store.listAuditEvents({ projectId: PROJECT });
+    expect(audits.map((event) => event.result)).toContain("backfill_extend");
   });
 });
