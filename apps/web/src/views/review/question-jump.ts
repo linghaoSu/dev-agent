@@ -15,6 +15,7 @@ function boundary(code: Element, offset: number): [Node, number] | null {
 
 export function findChatCode(main: Element, target: ChatTarget) {
   const { fileId, anchor } = target;
+  if (!anchor.hunkId) return [];
   const scope = '[data-hunk="' + CSS.escape(anchor.hunkId) + '"] code[data-question-file="' + CSS.escape(fileId) + '"]';
   const codes = [...main.querySelectorAll<HTMLElement>(scope + '[data-side="' + anchor.side + '"]')];
   return codes.filter(code => {

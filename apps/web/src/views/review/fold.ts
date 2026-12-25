@@ -161,14 +161,21 @@ export interface DiscussionCounts {
   firstUnresolvedNoteId: string | null;
 }
 
-/** Discussions anchored in these hunks (outdated ones sit elsewhere and do not count). */
-export function discussionCounts(hunkIds: readonly string[], discussions: readonly ReviewViewDiscussion[]): DiscussionCounts {
+/** Discussions anchored in these hunks (or on unchanged lines of `fileId` when provided). */
+export function discussionCounts(
+  hunkIds: readonly string[],
+  discussions: readonly ReviewViewDiscussion[],
+  fileId?: string,
+): DiscussionCounts {
   const ids = new Set(hunkIds);
   let unresolved = 0;
   let resolved = 0;
   let firstUnresolvedNoteId: string | null = null;
   for (const discussion of discussions) {
-    if (discussion.outdated || !discussion.anchor || !ids.has(discussion.anchor.hunkId)) continue;
+    if (discussion.outdated || !discussion.anchor) continue;
+    const inHunk = discussion.anchor.hunkId !== undefined && ids.has(discussion.anchor.hunkId);
+    const inFileGap = fileId !== undefined && !discussion.anchor.hunkId && discussion.anchor.fileId === fileId;
+    if (!inHunk && !inFileGap) continue;
     if (discussion.resolvable && !discussion.resolved) {
       unresolved += 1;
       firstUnresolvedNoteId ??= discussion.notes[0]?.noteId ?? null;

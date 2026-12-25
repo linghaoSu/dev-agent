@@ -12160,6 +12160,26 @@ button.slot-summary:focus-visible { outline-offset: -3px; }
 @media (prefers-reduced-motion:reduce){.review-view .rv-context-gap-spinner{animation:none}}
 .review-view .rv-context-gap-gitlab{display:inline-flex;align-items:center;gap:4px;margin-left:12px;color:var(--text);text-decoration:underline;text-underline-offset:2px}
 .review-view .rv-context-gap-gitlab svg{width:12px;height:12px}
+.review-view .rv-context-gap-collapse{display:inline-flex;align-items:center;gap:4px;margin-left:10px;padding:1px 7px;min-height:0;height:20px;border-radius:4px;font-size:11px;color:var(--text-muted);background:transparent;border:1px solid transparent;cursor:pointer}
+.review-view .rv-context-gap-collapse:hover{color:var(--text);background:var(--surface-3);border-color:var(--border)}
+.review-view .rv-context-gap-collapse svg{width:12px;height:12px}
+.review-view .rv-context-gap-discussion{display:inline-flex;align-items:center;gap:4px;margin-left:10px;padding:1px 7px;min-height:0;height:20px;border-radius:4px;font-size:11px;color:var(--warn-fg);background:var(--warn-bg);border:1px solid transparent;cursor:pointer}
+.review-view .rv-context-gap-discussion:hover{filter:brightness(.96)}
+.review-view .rv-context-gap-discussion svg{width:12px;height:12px}
+.review-view .rv-diff-table .rv-context-gap-expanded td{background:var(--surface-2);opacity:.9}
+.review-view .rv-diff-table .rv-context-gap-expanded .rv-context-gap-collapse{margin-left:0}
+
+/* Editor-style code block folding */
+.review-view .rv-diff-table .rv-fold-gutter{width:16px;min-width:16px;padding:0;text-align:center;vertical-align:top;user-select:none}
+.review-view .rv-code-fold-btn{display:inline-grid;place-items:center;width:16px;height:24px;min-height:0;padding:0;border:0;border-radius:3px;background:transparent;color:var(--text-faint);opacity:0;cursor:pointer;transition:opacity .12s ease,color .12s ease,background .12s ease}
+.review-view .rv-diff-table:hover .rv-code-fold-btn,.review-view .rv-code-fold-btn:focus-visible,.review-view .rv-code-fold-btn.rv-is-folded{opacity:1}
+.review-view .rv-code-fold-btn:hover{color:var(--text);background:var(--surface-3)}
+.review-view .rv-code-fold-btn.rv-is-folded{color:var(--accent)}
+.review-view .rv-code-fold-btn svg{width:11px;height:11px}
+.review-view .rv-code-fold-pill{display:inline-flex;align-items:center;gap:6px;margin-left:8px;padding:0 7px;height:18px;min-height:0;vertical-align:middle;border-radius:4px;border:1px solid var(--border);background:var(--surface-2);color:var(--text-muted);font:10px/16px var(--font-body);cursor:pointer;user-select:none}
+.review-view .rv-code-fold-pill:hover{color:var(--text);background:var(--surface-3);border-color:var(--text-faint)}
+.review-view .rv-code-fold-pill-badge{color:var(--warn-fg);font-weight:500}
+.review-view .rv-diff-table tr.rv-code-folded-start>td:not(.rv-annotation-cell){box-shadow:inset 0 -1px var(--border)}
 
 /* §18.10 reading layout: floating sidebar, full-screen diff, sticky file headers. */
 /* Defaults; useStickyHeaders writes the measured values on .rv-main. */

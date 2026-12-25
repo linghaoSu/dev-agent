@@ -12,7 +12,9 @@
  * Expansion lives in page memory only (§18.9.2).
  */
 
-import type { DiffFile, DiffHunk, ReviewViewFileLines } from "@ci-agent/shared";
+import { oldOffsetAt, type DiffFile, type DiffHunk, type ReviewViewFileLines } from "@ci-agent/shared";
+
+export { oldOffsetAt };
 
 /** One click reads this many lines. */
 export const EXPAND_STEP = 20;
@@ -74,16 +76,6 @@ export function initialGapState(spec: ContextGapSpec): GapState {
 /** The hunk's last line on the new side, or on the old side for a deleted file. */
 function hunkEnd(hunk: DiffHunk, side: "old" | "new"): number {
   return side === "old" ? hunk.oldStart + hunk.oldLines - 1 : hunk.newStart + hunk.newLines - 1;
-}
-
-/** §18.9.4: the old-minus-new offset in force from line `newLine` on (new side). */
-export function oldOffsetAt(file: DiffFile, newLine: number): number {
-  let offset = 0;
-  for (const hunk of file.hunks) {
-    if (hunk.newStart + hunk.newLines > newLine) break;
-    offset = hunk.oldStart + hunk.oldLines - (hunk.newStart + hunk.newLines);
-  }
-  return offset;
 }
 
 /**
@@ -221,6 +213,49 @@ export function applyRead(spec: ContextGapSpec, state: GapState, direction: Expa
   return direction === "up" && to === last
     ? { ...next, bottom: [...lines, ...state.bottom] }
     : { ...next, top: [...state.top, ...lines] };
+}
+
+export type CollapseTarget = "top" | "bottom" | "all";
+
+/**
+ * Collapses previously expanded unchanged lines back into the gap in the
+ * chosen direction (`top` folds downward-expanded lines back up, `bottom`
+ * folds upward-expanded lines back down, `all` collapses both).
+ */
+export function collapseGap(state: GapState, target: CollapseTarget): GapState {
+  if (target === "top") return state.top.length === 0 ? state : { ...state, top: [] };
+  if (target === "bottom") return state.bottom.length === 0 ? state : { ...state, bottom: [] };
+  return state.top.length === 0 && state.bottom.length === 0 ? state : { ...state, top: [], bottom: [] };
+}
+
+export interface VisibleGapLines {
+  top: ExpandedLine[];
+  bottom: ExpandedLine[];
+  hiddenTop: number;
+  hiddenBottom: number;
+}
+
+/**
+ * Determines which expanded unchanged lines are visible when adjacent hunks
+ * may be folded:
+ * - `start` gap: expanded lines belong to the hunk below (`belowClosed`).
+ * - `end` gap: expanded lines belong to the hunk above (`aboveClosed`).
+ * - `between` gap: `top` lines (expanded downward) follow `aboveClosed`,
+ *   `bottom` lines (expanded upward) follow `belowClosed`.
+ */
+export function visibleGapLines(
+  spec: Pick<ContextGapSpec, "position">,
+  state: Pick<GapState, "top" | "bottom">,
+  adjacent: { aboveClosed: boolean; belowClosed: boolean },
+): VisibleGapLines {
+  const hideTop = spec.position === "start" ? adjacent.belowClosed : adjacent.aboveClosed;
+  const hideBottom = spec.position === "end" ? adjacent.aboveClosed : adjacent.belowClosed;
+  return {
+    top: hideTop ? [] : state.top,
+    bottom: hideBottom ? [] : state.bottom,
+    hiddenTop: hideTop ? state.top.length : 0,
+    hiddenBottom: hideBottom ? state.bottom.length : 0,
+  };
 }
 
 /** §18.9.2 unavailable states, from the lines route's answer. */

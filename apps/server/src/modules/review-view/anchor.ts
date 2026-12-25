@@ -6,7 +6,7 @@ import type {
   GitLabDiscussionPosition,
 } from "@ci-agent/gitlab";
 import type { DiffFile, DiffHunk, DiffLine, DiffSnapshot, ReviewViewCommentAnchor } from "@ci-agent/shared";
-import { hunkLines } from "@ci-agent/shared";
+import { hunkLines, oldOffsetAt } from "@ci-agent/shared";
 
 /**
  * §13.5 anchor mapping between a review view's DiffSnapshot and GitLab diff
@@ -38,6 +38,7 @@ interface LocatedLine {
 
 export type AnchorError =
   | "hunk_not_found"
+  | "file_not_found"
   | "line_not_found"
   | "range_reversed"
   | "range_crosses_hunk";
@@ -47,6 +48,9 @@ export type PositionResult =
   | { ok: false; error: AnchorError; message: string };
 
 export function anchorToPosition(diff: DiffSnapshot, anchor: ReviewViewCommentAnchor): PositionResult {
+  if (!anchor.hunkId) {
+    return fileAnchorToPosition(diff, anchor);
+  }
   const found = findHunk(diff, anchor.hunkId);
   if (!found) return { ok: false, error: "hunk_not_found", message: `本视图没有 hunk ${anchor.hunkId}` };
   const { file, hunk } = found;
@@ -85,6 +89,61 @@ export function anchorToPosition(diff: DiffSnapshot, anchor: ReviewViewCommentAn
   return { ok: true, position };
 }
 
+interface UnchangedPoint {
+  oldLine?: number;
+  newLine?: number;
+  oldPos: number;
+  newPos: number;
+  order: number;
+}
+
+function fileAnchorToPosition(diff: DiffSnapshot, anchor: ReviewViewCommentAnchor): PositionResult {
+  if (!anchor.fileId) {
+    return { ok: false, error: "file_not_found", message: "anchor 缺少 hunkId 或 fileId" };
+  }
+  const file = diff.files.find((candidate) => candidate.fileId === anchor.fileId);
+  if (!file) return { ok: false, error: "file_not_found", message: `本视图没有文件 ${anchor.fileId}` };
+  if (file.binary || file.change === "added") {
+    return { ok: false, error: "line_not_found", message: `文件 ${anchor.fileId} 不支持在未改动行添加评论` };
+  }
+  const start = locateUnchangedSide(file, anchor.side, anchor.line);
+  if (!start) {
+    return { ok: false, error: "line_not_found", message: `${anchor.fileId} 中没有可评论的未改动 ${anchor.side} 侧第 ${anchor.line} 行` };
+  }
+  let end = start;
+  if (anchor.endLine !== undefined) {
+    const endSide = anchor.endSide ?? anchor.side;
+    const located = locateUnchangedSide(file, endSide, anchor.endLine);
+    if (!located) {
+      return { ok: false, error: "line_not_found", message: `${anchor.fileId} 中没有可评论的未改动 ${endSide} 侧第 ${anchor.endLine} 行` };
+    }
+    if (located.order < start.order) {
+      return { ok: false, error: "range_reversed", message: "多行评论的结束行在起始行之前" };
+    }
+    if (hunkBetween(file, start.order, located.order)) {
+      return { ok: false, error: "range_crosses_hunk", message: "多行评论的范围不能跨 hunk" };
+    }
+    end = located;
+  }
+  const path = file.newPath ?? file.oldPath ?? "";
+  const position: GitLabDiscussionPosition = {
+    baseSha: diff.baseSha,
+    startSha: diff.startSha,
+    headSha: diff.headSha,
+    oldPath: file.oldPath ?? file.newPath ?? "",
+    newPath: file.newPath ?? file.oldPath ?? "",
+    ...(end.oldLine !== undefined ? { oldLine: end.oldLine } : {}),
+    ...(end.newLine !== undefined ? { newLine: end.newLine } : {}),
+  };
+  if (end !== start) {
+    position.lineRange = {
+      start: unchangedRangePoint(path, start),
+      end: unchangedRangePoint(path, end),
+    };
+  }
+  return { ok: true, position };
+}
+
 export interface ReverseAnchor {
   outdated: boolean;
   anchor?: ReviewViewCommentAnchor;
@@ -102,17 +161,32 @@ export function positionToAnchor(diff: DiffSnapshot | undefined, position: GitLa
     return { outdated: true, file: fileRef };
   }
   const end = locate(file, position.old_line, position.new_line);
-  if (!end) return { outdated: true, file: fileRef };
+  if (end) {
+    const startPoint = position.line_range?.start;
+    const start = startPoint ? locate(file, startPoint.old_line, startPoint.new_line) : undefined;
+    const anchor: ReviewViewCommentAnchor = { hunkId: end.hunk.hunkId, ...sideAndLine(end) };
+    if (start && start.hunk === end.hunk && start.index < end.index) {
+      const first = sideAndLine(start);
+      anchor.side = first.side;
+      anchor.line = first.line;
+      const last = sideAndLine(end);
+      anchor.endLine = last.line;
+      if (last.side !== first.side) anchor.endSide = last.side;
+    }
+    return { outdated: false, anchor, file: fileRef };
+  }
+  const unchangedEnd = locateUnchangedPosition(file, position.old_line, position.new_line);
+  if (!unchangedEnd) return { outdated: true, file: fileRef };
   const startPoint = position.line_range?.start;
-  const start = startPoint ? locate(file, startPoint.old_line, startPoint.new_line) : undefined;
-  const anchor: ReviewViewCommentAnchor = { hunkId: end.hunk.hunkId, ...sideAndLine(end) };
-  if (start && start.hunk === end.hunk && start.index < end.index) {
-    const first = sideAndLine(start);
-    anchor.side = first.side;
-    anchor.line = first.line;
-    const last = sideAndLine(end);
-    anchor.endLine = last.line;
-    if (last.side !== first.side) anchor.endSide = last.side;
+  const unchangedStart = startPoint ? locateUnchangedPosition(file, startPoint.old_line, startPoint.new_line) : undefined;
+  const anchor: ReviewViewCommentAnchor = {
+    fileId: file.fileId,
+    side: unchangedEnd.side,
+    line: unchangedEnd.line,
+  };
+  if (unchangedStart && unchangedStart.side === unchangedEnd.side && unchangedStart.line < unchangedEnd.line && !hunkBetween(file, unchangedStart.line, unchangedEnd.line)) {
+    anchor.line = unchangedStart.line;
+    anchor.endLine = unchangedEnd.line;
   }
   return { outdated: false, anchor, file: fileRef };
 }
@@ -189,5 +263,76 @@ function rangePoint(located: LocatedLine): GitLabDiscussionLineRangePoint {
     lineCode: gitlabLineCode(path, located.oldPos, located.newPos),
     type: located.line.kind === "add" ? "new" : "old",
     ...positionLines(located.line),
+  };
+}
+
+function insideHunk(file: DiffFile, side: "old" | "new", line: number): boolean {
+  return file.hunks.some((hunk) => {
+    const start = side === "old" ? hunk.oldStart : hunk.newStart;
+    const count = side === "old" ? hunk.oldLines : hunk.newLines;
+    return count > 0 && line >= start && line < start + count;
+  });
+}
+
+function oldLineToNewLine(file: DiffFile, oldLine: number): number {
+  let offset = 0;
+  for (const hunk of file.hunks) {
+    if (hunk.oldStart + hunk.oldLines > oldLine) break;
+    offset = hunk.oldStart + hunk.oldLines - (hunk.newStart + hunk.newLines);
+  }
+  return oldLine - offset;
+}
+
+function locateUnchangedSide(file: DiffFile, side: "old" | "new", line: number): UnchangedPoint | undefined {
+  if (!Number.isSafeInteger(line) || line < 1) return undefined;
+  if (file.change === "deleted") {
+    if (side !== "old") return undefined;
+    if (file.oldLineCount != null && line > file.oldLineCount) return undefined;
+    if (insideHunk(file, "old", line)) return undefined;
+    return { oldLine: line, oldPos: line, newPos: 0, order: line };
+  }
+  const newLine = side === "new" ? line : oldLineToNewLine(file, line);
+  if (newLine < 1 || (file.newLineCount != null && newLine > file.newLineCount)) return undefined;
+  if (insideHunk(file, "new", newLine)) return undefined;
+  const oldLine = newLine + oldOffsetAt(file, newLine);
+  if (oldLine < 1 || (file.oldLineCount != null && oldLine > file.oldLineCount)) return undefined;
+  if (insideHunk(file, "old", oldLine)) return undefined;
+  if (side === "old" && oldLine !== line) return undefined;
+  return { oldLine, newLine, oldPos: oldLine, newPos: newLine, order: newLine };
+}
+
+function locateUnchangedPosition(
+  file: DiffFile,
+  oldLine: number | null | undefined,
+  newLine: number | null | undefined,
+): { side: "old" | "new"; line: number } | undefined {
+  if (file.binary || file.change === "added") return undefined;
+  if (file.change === "deleted") {
+    if (oldLine == null || newLine != null) return undefined;
+    const found = locateUnchangedSide(file, "old", oldLine);
+    return found ? { side: "old", line: oldLine } : undefined;
+  }
+  if (newLine == null) return undefined;
+  const found = locateUnchangedSide(file, "new", newLine);
+  if (!found) return undefined;
+  if (oldLine != null && found.oldLine !== oldLine) return undefined;
+  return { side: "new", line: newLine };
+}
+
+function hunkBetween(file: DiffFile, startOrder: number, endOrder: number): boolean {
+  const deleted = file.change === "deleted";
+  return file.hunks.some((hunk) => {
+    const start = deleted ? hunk.oldStart : hunk.newStart;
+    const count = deleted ? hunk.oldLines : hunk.newLines;
+    return count > 0 && start > startOrder && start < endOrder;
+  });
+}
+
+function unchangedRangePoint(path: string, point: UnchangedPoint): GitLabDiscussionLineRangePoint {
+  return {
+    lineCode: gitlabLineCode(path, point.oldPos, point.newPos),
+    type: "old",
+    ...(point.oldLine !== undefined ? { oldLine: point.oldLine } : {}),
+    ...(point.newLine !== undefined ? { newLine: point.newLine } : {}),
   };
 }

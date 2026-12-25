@@ -1876,14 +1876,28 @@ export type ReviewViewAction =
  * A line (or range) of this view's diff. `side` / `line` name the first line
  * by its number on that side; a context line can be named from either side.
  * `endLine` (on `endSide`, default `side`) closes a multi-line range inside the
- * same hunk.
+ * same hunk or contiguous unchanged gap.
+ *
+ * Hunk comments set `hunkId`; unchanged-line comments outside diff hunks set
+ * `fileId` (and omit `hunkId`).
  */
 export interface ReviewViewCommentAnchor {
-  hunkId: string;
+  hunkId?: string;
+  fileId?: string;
   side: "old" | "new";
   line: number;
   endLine?: number;
   endSide?: "old" | "new";
+}
+
+/** §18.9.4: the old-minus-new line offset in force from `newLine` onward (new side). */
+export function oldOffsetAt(file: Pick<DiffFile, "hunks">, newLine: number): number {
+  let offset = 0;
+  for (const hunk of file.hunks) {
+    if (hunk.newStart + hunk.newLines > newLine) break;
+    offset = hunk.oldStart + hunk.oldLines - (hunk.newStart + hunk.newLines);
+  }
+  return offset;
 }
 
 export interface ReviewViewNoteAuthor {

@@ -305,7 +305,7 @@ function registerRoutes(fastify: FastifyInstance, deps: ReviewViewCommentRoutesD
     const body = bodyOf(input?.body);
     if (!body.ok) return reply.code(400).send(body.error);
     const anchor = anchorOf(input?.anchor);
-    if (!anchor) return reply.code(400).send({ error: "invalid_anchor", message: "anchor 需要 hunkId、side、line" });
+    if (!anchor) return reply.code(400).send({ error: "invalid_anchor", message: "anchor 需要 hunkId 或 fileId、side、line" });
     if (typeof input?.headSha !== "string" || typeof input.draft !== "boolean") {
       return reply.code(400).send({ error: "invalid_request", message: "需要 headSha 与 draft" });
     }
@@ -1458,15 +1458,18 @@ function bodyOf(value: unknown): { ok: true; value: string } | { ok: false; erro
 function anchorOf(value: unknown): ReviewViewCommentAnchor | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   const raw = value as Record<string, unknown>;
+  const hunkId = typeof raw["hunkId"] === "string" && raw["hunkId"] !== "" ? raw["hunkId"] : undefined;
+  const fileId = typeof raw["fileId"] === "string" && raw["fileId"] !== "" ? raw["fileId"] : undefined;
   const side = raw["side"];
   const endSide = raw["endSide"];
   const line = raw["line"];
   const endLine = raw["endLine"];
-  if (typeof raw["hunkId"] !== "string" || (side !== "old" && side !== "new") || !positiveInteger(line)) return undefined;
+  if ((!hunkId && !fileId) || (side !== "old" && side !== "new") || !positiveInteger(line)) return undefined;
   if (endLine !== undefined && !positiveInteger(endLine)) return undefined;
   if (endSide !== undefined && endSide !== "old" && endSide !== "new") return undefined;
   return {
-    hunkId: raw["hunkId"],
+    ...(hunkId ? { hunkId } : {}),
+    ...(fileId ? { fileId } : {}),
     side,
     line,
     ...(endLine !== undefined ? { endLine } : {}),

@@ -23,7 +23,7 @@ export function reviewViewAskSelection(view: ReviewViewRecord, input: SelectionR
     return { ok: false, error: "review_view_stale" } as const;
   }
   const file = diff.files.find(candidate => candidate.fileId === input.fileId);
-  if (!file || !file.hunks.some(hunk => hunk.hunkId === input.anchor.hunkId)) {
+  if (!file || !input.anchor.hunkId || !file.hunks.some(hunk => hunk.hunkId === input.anchor.hunkId)) {
     return { ok: false, error: "review_view_file_selection_not_found" } as const;
   }
   const { hunkId, side, line, endLine, endSide } = input.anchor;

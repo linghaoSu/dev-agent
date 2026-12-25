@@ -864,7 +864,7 @@ function ReviewWorkspace({
   const questionVersion = useMemo(() => comparison ? null : questionRevision(data), [comparison, data]);
   const questionFiles = useMemo(() => new Map(fullDiff.files.map(file => [file.fileId, file])), [fullDiff.files]);
   const lines = useLineComposer(index, omitted, lazy, comments.controls.comment.enabled);
-  const { composer, composerTarget, dragging } = lines;
+  const { composer, gapComposer, composerTarget, dragging, gapDragging } = lines;
   const questionScope = JSON.stringify([data.currentUser?.username, view.id, view.headSha, view.viewTaskId, fullDiff.baseSha, fullDiff.startSha]);
   const [questionDialog, setQuestionDialog] = useState<{ scope: string; open: boolean; items: QuestionSelection[] } | null>(null);
   const privateDialog = questionDialog?.scope === questionScope ? questionDialog : null;
@@ -881,7 +881,18 @@ function ReviewWorkspace({
 
   // ---- comment environment --------------------------------------------------------
   const fullCommentEnv = useCommentEnv(comments, commentActions, backend, view.id, data.mergeRequest.webUrl, view.agent, setToast);
-  const anchors = useMemo(() => compared ? comparisonAnchors(compared.commentRuns) : null, [compared]);
+  const anchors = useMemo(() => {
+    if (!compared) return null;
+    const fullByPath = new Map(fullDiff.files.flatMap((file) => (file.newPath ? [[file.newPath, file.fileId] as const] : [])));
+    const sameHeadFiles = new Map<string, string>();
+    for (const file of compared.diff.files) {
+      if (!file.newPath) continue;
+      if (!file.newSameAsHead && compared.toSha !== fullDiff.headSha) continue;
+      const fullFileId = fullByPath.get(file.newPath);
+      if (fullFileId) sameHeadFiles.set(file.fileId, fullFileId);
+    }
+    return comparisonAnchors(compared.commentRuns, sameHeadFiles);
+  }, [compared, fullDiff]);
   const commentEnv = anchors && fullCommentEnv ? {
     ...fullCommentEnv,
     state: { ...comments, discussions: anchors.visible(comments.discussions), drafts: anchors.visible(comments.drafts) },
@@ -935,7 +946,7 @@ function ReviewWorkspace({
   const [reference, setReference] = useState<ChatTarget | null>(null);
   const revealReference = (target: ChatTarget) => {
     const { hunkId, line, side } = target.anchor;
-    if (!mainRef.current || !index.hunkById.has(hunkId)) return setToast("当前视图无法定位这段代码。");
+    if (!mainRef.current || !hunkId || !index.hunkById.has(hunkId)) return setToast("当前视图无法定位这段代码。");
     setReference({ ...target });
     if (findChatCode(mainRef.current, target).length) return;
     openAndScroll([hunkId, fileFoldKey(target.fileId)], null);
@@ -1014,14 +1025,21 @@ function ReviewWorkspace({
     controls: comments.controls,
     outdated,
     selection: dragging ?? composer?.selection ?? null,
+    gapSelection: gapDragging ?? gapComposer?.selection ?? null,
     selectStart: lines.selectStart,
     selectLine: lines.selectLine,
     selectEnter: lines.selectEnter,
+    selectGapStart: lines.selectGapStart,
+    selectGapLine: lines.selectGapLine,
+    selectGapEnter: lines.selectGapEnter,
+    registerGapLines: lines.registerGapLines,
     composer,
+    gapComposer,
     composerTarget: anchors && composerTarget ? { ...composerTarget, publishAnchor: anchors.toFull(composerTarget.anchor) } : composerTarget,
     ...(questionVersion ? { askQuestion: {
       target: lines.questionTarget,
       open: ({ fileId, anchor }) => {
+        if (!anchor.hunkId) return;
         const hunk = lines.linedHunk(anchor.hunkId);
         const bounds = hunk && anchorRows(hunk, anchor);
         if (!bounds || !hunk) return;
