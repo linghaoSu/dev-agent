@@ -246,6 +246,29 @@ describe("GitLab OAuth user boundary", () => {
     expect(fetcher).toHaveBeenCalledTimes(3);
   });
 
+  it("deduplicates concurrent user verifications and retries once on a transient upstream 503", async () => {
+    const store = new InMemoryStore();
+    await store.upsertGitLabUserCredential(credentialFixture());
+    let calls = 0;
+    const fetcher = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) return new Response("service unavailable", { status: 503 });
+      return Response.json({ id: 42, username: "alice" });
+    });
+    vi.stubGlobal("fetch", fetcher);
+    const auth = new GitLabUserAuth(config(), store);
+    const request = { headers: { cookie: "ci_agent_gitlab_session=session-selector" } } as Parameters<GitLabUserAuth["authenticate"]>[0];
+
+    const results = await Promise.all([
+      auth.authenticate(request),
+      auth.authenticate(request),
+      auth.authenticate(request),
+    ]);
+    expect(results.map((item) => item?.id)).toEqual([42, 42, 42]);
+    // All 3 concurrent requests share one in-flight verification: 1 failed (503) + 1 retry (200) = 2 total fetches
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
   it("fails closed instead of deleting credentials when the encryption key is missing", async () => {
     const store = new InMemoryStore();
     await store.upsertGitLabUserCredential(credentialFixture());
