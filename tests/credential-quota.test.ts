@@ -141,6 +141,10 @@ describe("per-credential quota", () => {
     expect(quotaUnavailableReason(codexQuota, 15, now)).toBeUndefined();
     expect(quotaUnavailableReason(codexQuota, 20, now)).toBe("reserved");
     expect(exhausted(codexQuota, now, 20)).toBe(true);
+    // Independent 5h vs weekly reserves: short=30% doesn't trigger (5h=70%), weekly=20% triggers (weekly=20%)
+    expect(quotaUnavailableReason(codexQuota, { shortPercent: 30 }, now)).toBeUndefined();
+    expect(quotaUnavailableReason(codexQuota, { shortPercent: 30, weeklyPercent: 20 }, now)).toBe("reserved");
+    expect(quotaUnavailableReason(codexQuota, { shortPercent: 70, weeklyPercent: 10 }, now)).toBe("reserved");
     // Once both windows reset, it becomes available again
     expect(quotaUnavailableReason(codexQuota, 20, now + 86400_001)).toBeUndefined();
 

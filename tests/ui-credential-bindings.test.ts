@@ -645,7 +645,7 @@ describe("credential bindings section", () => {
     expect(html).toContain('data-testid="runner-distribution-codex"');
     expect(html).toContain("按剩余额度加权");
     expect(html).toContain("Pro (20x)");
-    expect(html).toContain("保底 20%");
+    expect(html).toContain("5h 保底 20%");
     expect(html).toContain("预计占比 95%");
     expect(html).toContain("预计占比 5%");
     expect(html).toContain("上级兜底");

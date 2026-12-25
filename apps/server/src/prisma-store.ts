@@ -2458,6 +2458,7 @@ export class PrismaTaskStore implements TaskStore {
           verificationCode: input.verificationCode ?? null,
           disabledReason: input.disabledReason ?? null,
           ...(input.reserveQuotaPercent !== undefined ? { reserveQuotaPercent: input.reserveQuotaPercent } : {}),
+          ...(input.reserveQuotaWeeklyPercent !== undefined ? { reserveQuotaWeeklyPercent: input.reserveQuotaWeeklyPercent } : {}),
         },
       });
       return credentialFromRow(row);
@@ -2504,6 +2505,7 @@ export class PrismaTaskStore implements TaskStore {
     // "null = clear", so only explicit `undefined` values need filtering.
     if (patch.label !== undefined) data.label = patch.label;
     if (patch.reserveQuotaPercent !== undefined) data.reserveQuotaPercent = patch.reserveQuotaPercent;
+    if (patch.reserveQuotaWeeklyPercent !== undefined) data.reserveQuotaWeeklyPercent = patch.reserveQuotaWeeklyPercent;
     if (patch.ownerGitlabUserId !== undefined) data.ownerGitlabUserId = patch.ownerGitlabUserId;
     if (patch.ownerUsername !== undefined) data.ownerUsername = patch.ownerUsername;
     if (patch.storageDir !== undefined) data.storageDir = patch.storageDir;
@@ -2769,7 +2771,10 @@ export class PrismaTaskStore implements TaskStore {
       const credential = credentialFromRow(row.credential);
       return {
         ...credentialBindingFromRow(row),
-        ...(exhausted(credential.quota, Date.now(), credential.reserveQuotaPercent) ? { exhausted: true } : {}),
+        ...(exhausted(credential.quota, Date.now(), {
+          shortPercent: credential.reserveQuotaPercent,
+          weeklyPercent: credential.reserveQuotaWeeklyPercent,
+        }) ? { exhausted: true } : {}),
         ...(credential.quota ? { quota: credential.quota } : {}),
         credential: toCredentialSummary(credential),
       };
@@ -7470,6 +7475,9 @@ function credentialFromRow(row: PrismaAgentCredentialRow): AgentCredentialRecord
   return {
     ...(row.quota ? { quota: row.quota as unknown as NonNullable<AgentCredentialRecord["quota"]> } : {}),
     ...(row.reserveQuotaPercent !== null && row.reserveQuotaPercent !== undefined ? { reserveQuotaPercent: row.reserveQuotaPercent } : {}),
+    ...(row.reserveQuotaWeeklyPercent !== null && row.reserveQuotaWeeklyPercent !== undefined
+      ? { reserveQuotaWeeklyPercent: row.reserveQuotaWeeklyPercent }
+      : {}),
     id: row.id,
     ...(row.agent !== null ? { agent: row.agent as AgentName } : {}),
     method: row.method as CredentialMethod,

@@ -138,8 +138,10 @@ export interface CredentialView {
   copilotPending?: boolean;
   /** Pending for over 15 minutes. Rendered only — nothing is written to the row. */
   copilotPendingExpired?: boolean;
-  /** Owner-configured reserve floor percentage (1..99); omitted when unset/0. */
+  /** Owner-configured reserve floor percentage for short (5h) or Copilot window (1..99). */
   reserveQuotaPercent?: number;
+  /** Owner-configured reserve floor percentage for weekly window (Codex OAuth, 1..99). */
+  reserveQuotaWeeklyPercent?: number;
   createdAt: string;
   updatedAt: string;
   bindingCount?: number;
@@ -418,10 +420,11 @@ export function registerCredentialRoutes(fastify: FastifyInstance, deps: Credent
       const raw = (request.body ?? {}) as Record<string, unknown>;
       const hasLabel = raw.label !== undefined;
       const hasReserve = raw.reserveQuotaPercent !== undefined;
-      if (!hasLabel && !hasReserve) {
+      const hasWeeklyReserve = raw.reserveQuotaWeeklyPercent !== undefined;
+      if (!hasLabel && !hasReserve && !hasWeeklyReserve) {
         throw new CredentialRouteError(400, "请提供要修改的字段", "invalid_request");
       }
-      const patch: { label?: string; reserveQuotaPercent?: number | null } = {};
+      const patch: { label?: string; reserveQuotaPercent?: number | null; reserveQuotaWeeklyPercent?: number | null } = {};
       const auditParts: string[] = [];
       if (hasLabel) {
         const label = typeof raw.label === "string" ? raw.label.trim() : "";
@@ -441,21 +444,31 @@ export function registerCredentialRoutes(fastify: FastifyInstance, deps: Credent
         patch.label = label;
         auditParts.push("label");
       }
+      const parseReserve = (value: unknown, supported: boolean, unsupportedMessage: string): number | null => {
+        if (value === null || value === 0) return null;
+        if (!supported) throw new CredentialRouteError(400, unsupportedMessage, "invalid_reserve_quota");
+        if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 99) {
+          throw new CredentialRouteError(400, "保底额度必须是 0 到 99 之间的整数百分比", "invalid_reserve_quota");
+        }
+        return value;
+      };
       if (hasReserve) {
         const supportsReserve = (credential.agent === "codex" && credential.method === "oauth") || credential.method === "copilot";
-        const value = raw.reserveQuotaPercent;
-        if (value === null || value === 0) {
-          patch.reserveQuotaPercent = null;
-        } else {
-          if (!supportsReserve) {
-            throw new CredentialRouteError(400, "仅 Codex OAuth 和 GitHub Copilot 凭证支持设置保底额度", "invalid_reserve_quota");
-          }
-          if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 99) {
-            throw new CredentialRouteError(400, "保底额度必须是 0 到 99 之间的整数百分比", "invalid_reserve_quota");
-          }
-          patch.reserveQuotaPercent = value;
-        }
+        patch.reserveQuotaPercent = parseReserve(
+          raw.reserveQuotaPercent,
+          supportsReserve,
+          "仅 Codex OAuth 和 GitHub Copilot 凭证支持设置保底额度",
+        );
         auditParts.push("reserve_quota");
+      }
+      if (hasWeeklyReserve) {
+        const supportsWeekly = credential.agent === "codex" && credential.method === "oauth";
+        patch.reserveQuotaWeeklyPercent = parseReserve(
+          raw.reserveQuotaWeeklyPercent,
+          supportsWeekly,
+          "仅 Codex OAuth 凭证支持设置周保底额度",
+        );
+        auditParts.push("reserve_quota_weekly");
       }
       // Only metadata: replacing key material is delete + recreate, so the
       // verification columns describe material that has not changed.
@@ -858,6 +871,9 @@ export function toCredentialView(credential: AgentCredentialRecord, bindingCount
       ? { disabledReason: credential.disabledReason, disabledReasonText: disabledReasonTextFor(credential.disabledReason) }
       : {}),
     ...(credential.reserveQuotaPercent !== undefined ? { reserveQuotaPercent: credential.reserveQuotaPercent } : {}),
+    ...(credential.reserveQuotaWeeklyPercent !== undefined
+      ? { reserveQuotaWeeklyPercent: credential.reserveQuotaWeeklyPercent }
+      : {}),
     ...(readOnlyMigrated ? { readOnlyMigrated: true } : {}),
     ...(copilotPending
       ? {

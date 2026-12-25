@@ -41,6 +41,7 @@ export interface SystemFallbackCandidate {
     method: CredentialMethod;
     disabledReason?: string;
     reserveQuotaPercent?: number;
+    reserveQuotaWeeklyPercent?: number;
   };
 }
 
@@ -89,7 +90,10 @@ export function credentialCandidatesForAgent<T extends SystemFallbackCandidate>(
     if (row.credential.disabledReason !== undefined ||
         (isCustomProviderMethod(row.credential.method) && !row.modelMapping?.model)) return false;
     const quotaBlocked = row.quota !== undefined
-      ? quotaUnavailableReason(row.quota, row.credential.reserveQuotaPercent, now) !== undefined
+      ? quotaUnavailableReason(row.quota, {
+        shortPercent: row.credential.reserveQuotaPercent,
+        weeklyPercent: row.credential.reserveQuotaWeeklyPercent,
+      }, now) !== undefined
       : row.exhausted === true;
     if (!quotaBlocked || (reselectId !== undefined && row.id === reselectId)) return true;
     skippedForQuota?.push(row);

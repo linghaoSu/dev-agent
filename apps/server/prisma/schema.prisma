@@ -606,6 +606,7 @@ model CodexGatewayHistoryPin {
 model AgentCredential {
   quota Json?
   reserveQuotaPercent Int?
+  reserveQuotaWeeklyPercent Int?
   id                String   @id @default(cuid())
   /// codex | claude | opencode; must be null when method = copilot, because one
   /// Copilot credential serves both claude and codex. The schema cannot express

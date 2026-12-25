@@ -95,10 +95,11 @@ const PLAN_MULTIPLIERS: Record<string, number> = {
 };
 
 function estimatedCapacity(binding: CredentialBinding, now: number): number {
-  const reserve = Math.max(0, Math.min(99, binding.reserveQuotaPercent ?? 0));
+  const shortReserve = Math.max(0, Math.min(99, binding.reserveQuotaPercent ?? 0));
+  const weeklyReserve = Math.max(0, Math.min(99, binding.reserveQuotaWeeklyPercent ?? 0));
   const quota = binding.quota;
   let multiplier = 1;
-  let remaining: number | undefined;
+  let headroom: number | undefined;
   if (quota && (quota.source === "codex" || quota.source === "copilot")) {
     if (quota.source === "codex" && quota.planType) {
       multiplier = PLAN_MULTIPLIERS[quota.planType.toLowerCase()] ?? 1;
@@ -111,10 +112,15 @@ function estimatedCapacity(binding: CredentialBinding, now: number): number {
         ? w.resetsAt !== undefined && w.resetsAt > now
         : w.resetsAt === undefined || w.resetsAt > now),
     );
-    if (active.length > 0) remaining = Math.max(0, Math.min(100, Math.min(...active.map((w) => w.remaining))));
+    if (active.length > 0) {
+      headroom = Math.min(...active.map((w) => {
+        const floor = w.minutes !== undefined && w.minutes > 1440 ? weeklyReserve : shortReserve;
+        return Math.max(0, w.remaining - floor);
+      }));
+    }
   }
-  const headroom = remaining !== undefined ? Math.max(0, remaining - reserve) : Math.max(1, 100 - reserve);
-  return Math.max(1, headroom * multiplier);
+  const effectiveHeadroom = headroom !== undefined ? headroom : Math.max(1, 100 - Math.max(shortReserve, weeklyReserve));
+  return Math.max(1, effectiveHeadroom * multiplier);
 }
 
 function optionText(binding: CredentialBinding, currentUserId?: number): string {
@@ -622,6 +628,7 @@ export function CredentialBindingsSection({
                 <CredentialQuotaInfo
                   quota={binding.quota ?? personal?.quota}
                   reserveQuotaPercent={binding.reserveQuotaPercent ?? personal?.reserveQuotaPercent}
+                  reserveQuotaWeeklyPercent={binding.reserveQuotaWeeklyPercent ?? personal?.reserveQuotaWeeklyPercent}
                 />
                 {mine && personal?.agent === "codex" && personal.method === "oauth" && !personal.disabledReason && !personal.readOnlyMigrated &&
                   <button type="button" disabled={busy} onClick={() => void refreshUsage(personal.id)}>验证并刷新用量</button>}
@@ -719,7 +726,11 @@ export function CredentialBindingsSection({
                           {item.quotaState === "reserved" ? " · 已达保底" : item.quotaState === "exhausted" ? " · 已耗尽" : ""}
                         </div>
                       </div>
-                      <CredentialQuotaInfo quota={item.quota} reserveQuotaPercent={item.reserveQuotaPercent} />
+                      <CredentialQuotaInfo
+                        quota={item.quota}
+                        reserveQuotaPercent={item.reserveQuotaPercent}
+                        reserveQuotaWeeklyPercent={item.reserveQuotaWeeklyPercent}
+                      />
                     </li>
                   ))}
                 </ul>

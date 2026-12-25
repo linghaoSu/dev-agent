@@ -8360,8 +8360,11 @@ a.actor-badge:hover .actor-name {
   align-items:center; padding-top:6px; border-top:1px solid var(--border);
 }
 .credential-reserve-dialog { width:min(460px, 94vw); }
-.credential-reserve-presets { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; }
-.credential-reserve-input-row { display:flex; align-items:center; gap:8px; margin-top:8px; }
+.credential-reserve-group { display:grid; gap:6px; padding-top:10px; border-top:1px solid var(--border); }
+.credential-reserve-group:first-of-type { margin-top:4px; }
+.credential-reserve-group > strong { font-size:13px; color:var(--text); }
+.credential-reserve-presets { display:flex; flex-wrap:wrap; gap:8px; }
+.credential-reserve-input-row { display:flex; align-items:center; gap:8px; }
 .credential-reserve-input-row input { width:100px; }
 @media(max-width:1160px) {
   .credential-order .credential-usage { grid-column:2; }

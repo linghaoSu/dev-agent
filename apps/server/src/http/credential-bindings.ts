@@ -114,6 +114,7 @@ export interface CredentialBindingView {
   disabledReason?: string;
   quota?: CredentialQuota;
   reserveQuotaPercent?: number;
+  reserveQuotaWeeklyPercent?: number;
   quotaState?: "ok" | "exhausted" | "reserved";
   /** Present when the server resolved this exact scope through the task eligibility rules. */
   effective?: boolean;
@@ -133,6 +134,7 @@ export interface InheritedFallbackItem {
   method: CredentialSummary["method"];
   quota?: CredentialQuota;
   reserveQuotaPercent?: number;
+  reserveQuotaWeeklyPercent?: number;
   quotaState: "ok" | "exhausted" | "reserved";
 }
 
@@ -352,7 +354,10 @@ export function registerCredentialBindingRoutes(
             availableCount: available.length,
             totalCount: all.length,
             items: all.map((row) => {
-              const reason = quotaUnavailableReason(row.quota, row.credential.reserveQuotaPercent, now);
+              const reason = quotaUnavailableReason(row.quota, {
+                shortPercent: row.credential.reserveQuotaPercent,
+                weeklyPercent: row.credential.reserveQuotaWeeklyPercent,
+              }, now);
               return {
                 id: row.id,
                 label: row.credential.label,
@@ -361,6 +366,9 @@ export function registerCredentialBindingRoutes(
                 ...(row.quota ? { quota: row.quota } : {}),
                 ...(row.credential.reserveQuotaPercent !== undefined
                   ? { reserveQuotaPercent: row.credential.reserveQuotaPercent }
+                  : {}),
+                ...(row.credential.reserveQuotaWeeklyPercent !== undefined
+                  ? { reserveQuotaWeeklyPercent: row.credential.reserveQuotaWeeklyPercent }
                   : {}),
                 quotaState: reason ?? (row.exhausted ? "exhausted" : "ok"),
               };
@@ -867,7 +875,13 @@ function toBindingView(binding: CredentialBindingWithCredential, effectiveForAge
     ...(credential.disabledReason !== undefined ? { disabledReason: credential.disabledReason } : {}),
     ...(binding.quota ? { quota: binding.quota } : {}),
     ...(credential.reserveQuotaPercent !== undefined ? { reserveQuotaPercent: credential.reserveQuotaPercent } : {}),
-    quotaState: quotaUnavailableReason(binding.quota, credential.reserveQuotaPercent) ?? (binding.exhausted ? "exhausted" : "ok"),
+    ...(credential.reserveQuotaWeeklyPercent !== undefined
+      ? { reserveQuotaWeeklyPercent: credential.reserveQuotaWeeklyPercent }
+      : {}),
+    quotaState: quotaUnavailableReason(binding.quota, {
+      shortPercent: credential.reserveQuotaPercent,
+      weeklyPercent: credential.reserveQuotaWeeklyPercent,
+    }) ?? (binding.exhausted ? "exhausted" : "ok"),
     ...(effectiveForAgents === undefined ? {} : { effective: effectiveForAgents.length > 0, effectiveForAgents }),
     targetKind: binding.targetKind,
     ...(binding.targetRef !== undefined ? { targetRef: binding.targetRef } : {}),
