@@ -387,8 +387,6 @@ export function registerCredentialBindingRoutes(
       ...(Object.keys(inheritedFallbacks).length > 0 ? { inheritedFallbacks } : {}),
       bindings: bindings
         .filter(b => b.projectFallback || b.credential.ownerGitlabUserId === userId ||
-          (isSharedFallbackTarget(target.targetKind) &&
-            (b.runnerAgent ? !b.suspendedFor?.includes(b.runnerAgent) : !b.suspendedFor?.length)) ||
           effectiveAgents.get(b.id)?.some(agent => !b.suspendedFor?.includes(agent)))
         .map(b => {
           const view = toBindingView(b, effectiveAgents.get(b.id) ?? []);
