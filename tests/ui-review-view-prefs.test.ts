@@ -53,7 +53,7 @@ afterEach(() => {
 
 describe("§18.10.9 review view display preferences", () => {
   it("reads the defaults from empty storage", () => {
-    expect(readReviewPrefs(memoryStorage())).toEqual({ diffMode: "stacked", wrap: true, rawDiff: false, sidebar: "pinned", peekHeight: null, unitAside: "open", sidebarWidth: null });
+    expect(readReviewPrefs(memoryStorage())).toEqual({ diffMode: "stacked", wrap: true, rawDiff: false, sidebar: "pinned", peekHeight: null, unitAside: "open", sidebarWidth: null, i18nInline: true, i18nLocale: null });
     expect(readReviewPrefs(undefined)).toEqual(REVIEW_PREF_DEFAULTS);
     expect(hookValue(memoryStorage(), "diffMode")).toBe('"stacked"');
     expect(hookValue(memoryStorage(), "wrap")).toBe("true");

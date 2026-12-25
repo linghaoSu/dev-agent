@@ -37,6 +37,8 @@ import { fileFetcher, useComments, useHoverFiles, useLazyLines, type CommentActi
 import { fileWithLines } from "./lazy.ts";
 import { currentHover, hoverToolbarState, hoverTurnedFinal, isHistoricalView, probeApplies, probePollDelay, reconcileHover, showsHistoricalHoverLine } from "./hover.ts";
 import { HistoricalHoverLine, HoverCardLayer, HoverNoticeLine, NewDiagnosticsSection, useHoverCard } from "./HoverViews.tsx";
+import { activeI18nLocale } from "./i18n.ts";
+import { I18nHoverCardLayer, I18nOverviewSection, useI18nCard } from "./I18nViews.tsx";
 import { Icon } from "./icons.tsx";
 import { returnOf } from "./jump-back.ts";
 import { JumpReturnBar, useJumpRestore } from "./MovePreview.tsx";
@@ -810,6 +812,11 @@ function ReviewWorkspace({
   const [mode, setMode] = useReviewPref("diffMode", diffModeParam(searchParams));
   const [wrap, setWrap] = useReviewPref("wrap", wrapParam(searchParams));
   const [rawDiff, changeRawDiff] = useReviewPref("rawDiff");
+  const [i18nInline, setI18nInline] = useReviewPref("i18nInline");
+  const [i18nLocalePref, setI18nLocalePref] = useReviewPref("i18nLocale");
+  const i18nCard = useI18nCard();
+  const i18nSnapshot = diff.i18n;
+  const i18nLocale = activeI18nLocale(i18nSnapshot, i18nLocalePref);
   const { expandedTrivia, toggleTrivia, expandTrivia } = useTriviaFolds();
   const [evidenceId, setEvidenceId] = useState<string | null>(null);
   // §18.14.9 the evidence ← / → steps through: the source evidence of the group the dialog was opened from.
@@ -1082,6 +1089,18 @@ function ReviewWorkspace({
       paneProps: hoverCard.paneProps,
       peekRowId: hoverCard.peek?.rowId ?? null,
     },
+    ...(i18nSnapshot
+      ? {
+          i18n: {
+            snapshot: i18nSnapshot,
+            enabled: i18nInline,
+            locale: i18nLocale,
+            onToggle: setI18nInline,
+            onLocaleChange: setI18nLocalePref,
+            card: i18nCard,
+          },
+        }
+      : {}),
     ...(keyLines ? { keyLines, keyLinePills: asideMode !== "open", currentKeyLine: reading.current } : {}),
     ...(asideMode === "collapsed" && asideUnit
       ? { asideStrip: <UnitAsideStrip current={reading.current} evidenceById={index.evidenceById} onExpand={() => setAsideState("open")} unit={asideUnit} /> }
@@ -1414,6 +1433,18 @@ function ReviewWorkspace({
               ) : home ? (
                 <OverviewPage
                   routes={hasRoutes(routeTable) ? <RoutesOverviewSection env={routeEnv} table={routeTable} /> : undefined}
+                  i18n={
+                    i18nSnapshot ? (
+                      <I18nOverviewSection
+                        depth={depth}
+                        files={diff.files}
+                        headSha={view.headSha}
+                        index={index}
+                        projectUrl={projectUrl}
+                        snapshot={i18nSnapshot}
+                      />
+                    ) : undefined
+                  }
                   content={readable}
                   depth={depth}
                   diff={diff}
@@ -1541,6 +1572,12 @@ function ReviewWorkspace({
           controller={hoverCard}
           hover={hoverFiles}
           scrollRoot={mainRef}
+        />
+        <I18nHoverCardLayer
+          controller={i18nCard}
+          headSha={compared ? compared.toSha : view.headSha}
+          projectUrl={projectUrl}
+          snapshot={i18nSnapshot}
         />
       </div>
 

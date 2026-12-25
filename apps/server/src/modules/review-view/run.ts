@@ -49,6 +49,7 @@ import {
   type CompareExplanationInput,
 } from "./compare-round.ts";
 import { computeDiffSnapshot, diffManifestOf } from "./diff.ts";
+import { computeReviewViewI18n } from "./i18n.ts";
 import { listReviewViewCommits, type ComparisonDiffOptions } from "./commits.ts";
 import {
   gitLineMapper,
@@ -377,6 +378,18 @@ export async function prepareReviewViewRun(input: PrepareReviewViewRunInput): Pr
     if (listed.truncated) diff.commitsTruncated = true;
   } catch (error) {
     await input.log?.(`Review view: listing the MR's commits failed, the file view has no version switch: ${messageOf(error)}`);
+  }
+  // Static i18n analysis for Vue / TSX / TS files in the diff. Never fails the view.
+  try {
+    const i18n = await computeReviewViewI18n({
+      cwd: workspacePath,
+      baseSha: view.baseSha,
+      headSha: view.headSha,
+      diff,
+    });
+    if (i18n) diff.i18n = i18n;
+  } catch (error) {
+    await input.log?.(`Review view: static i18n analysis failed: ${messageOf(error)}`);
   }
   const review = reviewResultOfLogs(input.reviewLogs);
   const { ticket, issues, mergeRequest } = await collectTicketContext(task, input.client, input.log);
