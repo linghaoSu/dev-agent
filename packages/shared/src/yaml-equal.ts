@@ -5,7 +5,16 @@
  * the browser bundle.
  */
 
-import { loadAll } from "js-yaml";
+import { load, loadAll } from "js-yaml";
+
+/** Safely parses a single YAML document; returns undefined on syntax error. */
+export function parseYamlDocument(text: string): unknown {
+  try {
+    return load(text);
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * Both texts load (all documents, aliases resolved) to deeply equal values;

@@ -267,8 +267,8 @@ export interface FileLayers {
    */
   probe: { new: boolean; old: boolean; gap: boolean };
   /** Static i18n occurrences indexed by 1-based line number. */
-  i18nNew: ReadonlyMap<number, ReviewViewI18nOccurrence[]>;
-  i18nOld: ReadonlyMap<number, ReviewViewI18nOccurrence[]>;
+  i18nNew?: ReadonlyMap<number, ReviewViewI18nOccurrence[]>;
+  i18nOld?: ReadonlyMap<number, ReviewViewI18nOccurrence[]>;
 }
 
 const NO_PROBE = { new: false, old: false, gap: false };
@@ -876,9 +876,9 @@ function DiffTable({ file, hunk, variant, raw: forcedRaw }: { file: DiffFile; hu
       from,
     );
     const i18nOccurrences = newSide
-      ? layers.i18nNew.get(line.newLine!)
+      ? layers.i18nNew?.get(line.newLine!)
       : deleted
-        ? layers.i18nOld.get(line.oldLine!)
+        ? layers.i18nOld?.get(line.oldLine!)
         : undefined;
     return (
       <LayeredLine

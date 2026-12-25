@@ -114,6 +114,8 @@ export function readReviewPrefs(storage: Readable): ReviewPrefs {
     peekHeight: readReviewPref(storage, "peekHeight"),
     unitAside: readReviewPref(storage, "unitAside"),
     sidebarWidth: readReviewPref(storage, "sidebarWidth"),
+    i18nInline: readReviewPref(storage, "i18nInline"),
+    i18nLocale: readReviewPref(storage, "i18nLocale"),
   };
 }
 

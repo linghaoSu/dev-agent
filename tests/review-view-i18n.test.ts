@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { DiffSnapshot } from "@ci-agent/shared";
+import type { DiffSnapshot } from "../packages/shared/src/index.ts";
 
 import {
   detectI18nFrameworks,

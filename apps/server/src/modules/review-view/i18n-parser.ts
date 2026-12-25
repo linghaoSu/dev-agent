@@ -1,6 +1,4 @@
-import yaml from "js-yaml";
-
-import type { ReviewViewI18nLocaleFormat } from "@ci-agent/shared";
+import { parseYamlDocument, type ReviewViewI18nLocaleFormat } from "@ci-agent/shared";
 
 import { stripJsonComments } from "./i18n-config.ts";
 
@@ -113,12 +111,7 @@ export function parseJsonLocale(content: string, options: ParseLocaleOptions = {
 }
 
 export function parseYamlLocale(content: string, options: ParseLocaleOptions = {}): Map<string, ParsedLocaleEntry> {
-  let parsed: unknown;
-  try {
-    parsed = yaml.load(content);
-  } catch {
-    return new Map();
-  }
+  const parsed = parseYamlDocument(content);
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return new Map();
   const flat: Array<{ key: string; leafKey: string; value: string }> = [];
   flattenObject(parsed as Record<string, unknown>, "", flat);
@@ -566,7 +559,7 @@ export function parseVueI18nBlocks(
 
     let parsed: unknown;
     try {
-      parsed = isYaml ? yaml.load(body) : JSON.parse(stripJsonComments(body));
+      parsed = isYaml ? parseYamlDocument(body) : JSON.parse(stripJsonComments(body));
     } catch {
       continue;
     }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { DiffFile, NormalizedUnit, ReviewViewI18nSnapshot } from "@ci-agent/shared";
+import type { DiffFile, NormalizedUnit, ReviewViewI18nSnapshot } from "../packages/shared/src/index.ts";
 
 import {
   activeI18nLocale,
