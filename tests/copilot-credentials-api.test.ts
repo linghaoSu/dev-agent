@@ -9,7 +9,7 @@ import { createCredentialResolverCache } from "../apps/server/src/credential-res
 import { payloadWithRunnerRoute, payloadWithSubstrateReview } from "../apps/server/src/runner-route.ts";
 import { registerCopilotCredentialRoutes } from "../apps/server/src/http/copilot-credentials.ts";
 import { decrypt } from "../apps/server/src/token-cipher.ts";
-import { InMemoryStore } from "../apps/server/src/store.ts";
+import { InMemoryStore, type CredentialUpdateGuard } from "../apps/server/src/store.ts";
 import { credentialsApp, expectNoSecrets } from "./helpers/credentials-api.ts";
 import { enforceGitLabStub } from "./helpers/enforce-fixture.ts";
 
@@ -131,13 +131,14 @@ describe("POST /api/credentials/copilot/device-flow", () => {
 
   it("does not re-enable a credential revoked while GitHub was answering", async () => {
     const github = githubHandler();
-    harness = await credentialsApp({ fetchHandler: github.handler });
-    const { app, headers, store } = harness;
+    const store = new InMemoryStore();
+    harness = await credentialsApp({ store, fetchHandler: github.handler });
+    const { app, headers } = harness;
     const { credentialId, deviceCode } = (await app.inject({ method: "POST", url: START_URL, headers, payload: {} })).json();
     const update = store.updateCredential.bind(store);
-    vi.spyOn(store, "updateCredential").mockImplementationOnce(async (...args: Parameters<typeof update>) => {
-      await update(args[0], { disabledReason: "manual" });
-      return update(...args);
+    vi.spyOn(store, "updateCredential").mockImplementationOnce(async (id, patch, expected?: CredentialUpdateGuard) => {
+      await update(id, { disabledReason: "manual" });
+      return update(id, patch, expected);
     });
     const late = await app.inject({
       method: "POST", url: `/api/credentials/${credentialId}/copilot/device-flow/poll`, headers, payload: { deviceCode },
