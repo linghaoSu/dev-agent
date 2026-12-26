@@ -90,6 +90,20 @@ CODING_AGENT_ADDONS='[{"id":"addon-agy","displayName":"Google Antigravity CLI","
 
 Docker uses the selected credential for batch tasks and interactive terminals. Batch tasks use `accept-edits`. Operations requiring further approvals may be unavailable. Native Substrate supports assigned reviews and `/review` with the native model gateway enabled. The Actor receives a placeholder. The server checks the project, Actor, task, model and lease before forwarding to Google. Allow HTTPS egress to `generativelanguage.googleapis.com:443` from Docker and the native gateway. The Actor does not need direct Google access.
 
+### Compare two login methods before onboarding another agent
+
+Use the [isolated addon workflow](https://github.com/linghaoSu/dev-agent/blob/main/.github/workflows/docker-coding-agent-addon.yml) to rehearse the integration without an account. Run it from a reviewed revision in GitHub Actions. The two jobs create separate copies of the same broken `sum.js`. Within each job, check that Docker and the native Substrate supervisor review the **same commit** and report the subtraction on line 1.
+
+| Step | Interactive login · Ink | API key · Google Antigravity CLI |
+| --- | --- | --- |
+| Declare the method | Use `login: ["interactive"]` for this exercise. The [Ink adapter](https://github.com/linghaoSu/dev-agent/tree/main/fixtures/docker-coding-agent-addon) is a test double. | Use `login: ["apikey"]` for `addon-agy`. The job uses the packaged CLI with a local HTTPS test server. |
+| Verify the Docker account | Start the selected credential's login session. The adapter writes its account file and verification runs automatically. | The fixture writes a synthetic key and runs `auth check`. In the console, enter the key and choose **Verify**. |
+| Check the native review | Use `substrateAnthropicImage`. The adapter must produce an `apiKey` for that gateway. | Use `substrateGeminiImage`. The fixture checks the selected Gemini model and gateway request. |
+
+The [Ink job](https://github.com/linghaoSu/dev-agent/actions/runs/51967314197/job/160673940997) took about 73 seconds from synthetic workspace setup to the second review result. The [AGY job](https://github.com/linghaoSu/dev-agent/actions/runs/51967314197/job/160673941293) took about 57 seconds over the same interval. These single-run timings include different image builds. Both jobs use a placeholder in the native runner. They exercise local containers without a live cluster, external sign-in or human interaction.
+
+For a real onboarding, record hands-on minutes separately for reviewing the two image pins and configuration, verifying and binding the account, and checking the first review on each backend. Record build, queue and device approval wait times separately. Keep only elapsed times, task references and any missing adapter operations. Never save keys, device codes or login links in the record.
+
 ## Build with authorization
 
 Use isolated remote CI. Confirm that your authorization covers installing and
