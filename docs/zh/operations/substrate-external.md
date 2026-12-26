@@ -63,6 +63,8 @@ dev_agent_substrate config --quiet &&
 
 看到 `Substrate Control GetActor completed.` 表示随机名称的查询完成，包括正常的查无此 Actor 响应。预检不会创建或回收资源。失败时依次检查挂载文件、TLS 名称、CA、HTTP/2 转发和 GetActor 权限。还需单独验证写权限与回调链路。
 
+遇到 `PERMISSION_DENIED` 时核对 Atespace 和该范围内的授权。遇到 `UNAUTHENTICATED` 时核对挂载的身份凭据和有效期。遇到 `UNIMPLEMENTED` 时检查 gRPC 路由和 v1.1.0 协议兼容性。集群实际版本需另行核实。
+
 ## 启用评审和回退
 
 1. 将 `SUBSTRATE_ACTOR_JWT_ISSUER` 设为 HTTPS 签发方源地址。Server 需能访问并信任签发方的 `/openid/v1/jwks`，它与 Control 的 `caFile` 独立。Actor 通过出口网关携带对应的 JWT 访问 `review.reviewOrigin`。按[网关与出口说明](./substrate-egress)列出需放行的目标并检查签发方。不要把 Control 地址加入 Actor 出口白名单。

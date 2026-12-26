@@ -34,12 +34,13 @@ describe("Substrate Actor cleanup opt-in", () => {
     const { cleanup } = await readSubstrateDeploymentConfig("deploy/examples/substrate-external.json");
     const { file, close } = createAxMtlsFixture(cleanup.authority);
     const seen: unknown[] = [];
+    let getStatus = grpc.status.NOT_FOUND;
     const server = new grpc.Server();
     try {
       server.addService(loadSubstrateControlServiceDefinition(), {
         GetActor(call: grpc.ServerUnaryCall<{ actor: { atespace: string } }, unknown>, done: grpc.sendUnaryData<unknown>) {
           seen.push([call.getHost(), call.request.actor.atespace]);
-          done({ code: grpc.status.NOT_FOUND });
+          done({ code: getStatus, details: "private gateway detail" });
         },
       });
       const tls = grpc.ServerCredentials.createSsl(readFileSync(file("ca.crt")), [{
@@ -63,7 +64,12 @@ describe("Substrate Actor cleanup opt-in", () => {
         workerSelector: { pool: "demo" }, resources: {}, model: { provider: "codex-native-oauth" },
         gitlabCredentialUri: "ate-secret://k8s.io/demo/gitlab/read", images: { codex: "a", manager: "b", checkout: "c" },
       })).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("SUBSTRATE_ACTOR_JWT_ISSUER") });
-      expect(seen).toEqual([[cleanup.authority, cleanup.atespace], [cleanup.authority, cleanup.atespace]]);
+      getStatus = grpc.status.PERMISSION_DENIED;
+      await expect(probe(cleanup.authority)).rejects.toMatchObject({
+        code: 1,
+        stderr: "Substrate GetActor failed (PERMISSION_DENIED). Check the selected Atespace and grant scoped GetActor permission to this identity.\n",
+      });
+      expect(seen).toEqual(Array(3).fill([cleanup.authority, cleanup.atespace]));
     } finally {
       server.forceShutdown();
       close();
