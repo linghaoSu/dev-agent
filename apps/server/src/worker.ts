@@ -5112,7 +5112,8 @@ export class Worker {
       throw new Error(reason);
     }
     const headSha = task.headSha ?? preparedWorkspace.headSha;
-    const containerName = task.containerId ?? mergeRequestContainerName(task);
+    // A native MR can open the lifecycle with an empty Docker container ID.
+    const containerName = task.containerId || mergeRequestContainerName(task);
     await this.ensureMergeRequestTaskRunnable(
       task,
       headSha,
