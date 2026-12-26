@@ -172,8 +172,12 @@ async function run() {
     ...glabEnv,
   } });
   const server = createSessionServer({ actorUid, sessionId, generation, capability, pty, selection, currentRoot: () => ownedRoot });
-  startupPhase = "listener";
-  try { await once(server.listen(80, "0.0.0.0"), "listening"); }
+  try {
+    // A successful output probe publishes this Actor for live terminal input.
+    await pty.ready;
+    startupPhase = "listener";
+    await once(server.listen(80, "0.0.0.0"), "listening");
+  }
   catch (error) { await pty.stop().catch(() => {}); throw error; }
   for (const name of ["SIGTERM", "SIGINT"]) process.once(name, () => {
     server.close();

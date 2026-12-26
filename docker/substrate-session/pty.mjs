@@ -22,11 +22,14 @@ export function openPty({ home, resume, modelEnv, startingRevision, persistRootT
   let stopped = false, inputQueued = false, inputUnknown = false;
   const waiters = new Map();
   const control = createInterface({ input: program.stderr });
+  const ready = Promise.withResolvers();
+  const startup = setTimeout(() => ready.reject(new Error("Session PTY initialization timed out")), 20_000);
   let finish;
   const exited = new Promise(resolve => { finish = resolve; });
 
   function ended(code, signal) {
     stopped = true;
+    ready.reject(new Error("Session PTY exited before initialization"));
     for (const wait of waiters.values()) wait.reject(new Error("Session PTY exited"));
     control.close();
     finish(Number.isInteger(code) && code === 0 && !signal);
@@ -52,6 +55,10 @@ export function openPty({ home, resume, modelEnv, startingRevision, persistRootT
     try {
       const peer = line.startsWith(replyPrefix);
       const receipt = JSON.parse(peer ? line.slice(replyPrefix.length) : line);
+      if (!peer && receipt.type === "pty-ready") {
+        ready.resolve();
+        return;
+      }
       const waiter = waiters.get(receipt.id);
       if (!waiter) return;
       if (waiter.type === "read-activity" && peer && isActivity(receipt.main) && isActivity(receipt.descendants)) {
@@ -80,6 +87,7 @@ export function openPty({ home, resume, modelEnv, startingRevision, persistRootT
   }
 
   return {
+    ready: ready.promise.finally(() => clearTimeout(startup)),
     ...(readTurn ? {
       async readLatestCompletedTurn(signal, expectedTurnId) {
         if (stopped || inputQueued || inputUnknown || signal.aborted) return;
