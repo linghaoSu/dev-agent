@@ -86,12 +86,12 @@ describe("contract-conflict hints (§4.2, warn only)", () => {
     ["修好后 git push 到 main", "push-permission"],
     ["直接 resolve 讨论", "gitlab-write"],
     ["先建一个 worktree 再看", "workspace"],
-    ["Please answer in English.", "language"],
   ])("flags %s as %s", (input, rule) => {
     expect(lintSlotText(input, "review").map((hint) => hint.rule)).toEqual([rule]);
   });
 
   it.each([
+    "Please answer in English.",
     "检查 JSON 解析错误的处理",
     "关注 resolver 的缓存失效",
     "重点看 SQL 迁移是否可回滚",
