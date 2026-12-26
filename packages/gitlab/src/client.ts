@@ -379,6 +379,8 @@ export interface GitLabPipelineJob {
 
 /** §18.4.3: a job of a pipeline with its artifact list (`file_type = "junit"` marks a test report). */
 export interface GitLabPipelineJobDetails extends GitLabPipelineJob {
+  started_at?: string;
+  finished_at?: string;
   pipeline?: { id: number };
   artifacts?: Array<{ file_type?: string }>;
 }
@@ -1071,9 +1073,10 @@ export class GitLabClient {
   }
 
   /** The commit a branch points at. */
-  async getBranchHeadSha(projectId: number | string, branch: string): Promise<string> {
+  async getBranchHeadSha(projectId: number | string, branch: string, signal?: AbortSignal): Promise<string> {
     const response = await this.request(
       `/projects/${encodeURIComponent(String(projectId))}/repository/branches/${encodeURIComponent(branch)}`,
+      signal ? { signal } : {},
     );
     const body = await response.json() as { commit?: { id?: string } };
     if (!body.commit?.id) throw new Error(`GitLab branch ${branch} has no commit`);

@@ -276,6 +276,7 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
     const store = new InMemoryStore();
     const queue = createQueue();
     const config: AppConfig = { ...createReviewFollowupConfig(), mrAutoFixEnabled: pipeline, providerAuthDir: root,
+      mrFixPreviewChecks: pipeline ? { 123: { deployJob: "deploy", playwrightJob: "browser" } } : undefined,
       publicBaseUrl: "https://example.test", plannotatorArtifactDir: root, plannotatorExecutable: "plannotator", plannotatorMode: "local" };
     await store.upsertRunPreference({ scopeKind: "project", scopeRef: "123" }, { perAgent: { codex: { model: "fixture-model" } } });
     const finding = "Expected 2 + 3 to stay 5 after refreshing";
@@ -314,9 +315,17 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
     const getMergeRequest = vi.fn(async () => ({
       state: "opened", iid: 45, project_id: 123, source_project_id: 123, target_project_id: 123, author: { username: "labmate" },
       source_branch: source, target_branch: "main", diff_refs: { head_sha: await head(), base_sha: base },
+      head_pipeline: { id: 1234, sha: await head() },
     }));
     const retryPipeline = vi.fn(async () => undefined);
     const gitlabClient = { getMergeRequest, getBranchHeadSha: head, createDraftMergeRequest: vi.fn(),
+      listPipelineJobsWithArtifacts: vi.fn(async () => [
+        { id: 980, name: "deploy", status: "success", finished_at: "2026-01-01T00:00:00Z" },
+        { id: 981, name: "browser", status: "success", started_at: "2026-01-01T00:01:00Z", artifacts: [{ file_type: "junit" }] },
+      ]),
+      getPipelineTestReport: vi.fn(async () => ({
+        test_suites: [{ name: "browser", total_count: 1, test_cases: [{ name: "sum after refresh", status: "success" }] }],
+      })),
       getProjectMemberAccessLevel: async (_project: number | string, id: number) => id === approver.id ? 30 : 20,
       getProject: async () => ({ id: 123, path_with_namespace: "group/project" }), retryPipeline,
       listPipelineJobs: async () => [{ id: 77, name: "unit" }], getJobTrace: async () => finding };
@@ -360,6 +369,7 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
           ? { ...approver, accessToken, scopes: ["api", "write_repository"] } : undefined },
         workspaceProvider: {
           prepareMergeRequest: async () => ({ headSha: await head(), workspacePath: root }),
+          readDockerHead: workspace.readDockerHead.bind(workspace),
           prepareIssue: vi.fn(), discardIssueWorkspace: vi.fn(), isWorkspaceDirty: vi.fn(async () => false),
           prepareVerifiedImplementationReference: async cwd => { await git(cwd, "fetch", "--no-tags", "--", root, ref); },
           createVerifiedImplementationCommit: workspace.createVerifiedImplementationCommit.bind(workspace),
@@ -416,6 +426,14 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
       expect(await git(root, "show", ref + ":sum.js")).toBe("module.exports = (a, b, count) => a + b;");
       expect(await git(root, "show", "-s", "--format=%ae", ref)).toBe(approver.email);
       expect(await store.getMergeRequestLifecycle(123, 45)).toMatchObject({ headSha: await head() });
+      if (pipeline) {
+        expect(implementation.payload).toMatchObject({ fixPreview: { taskId: approved.taskId, sha: await head(), pipelineId: 1234, count: 1 } });
+        expect(gitlabClient.getPipelineTestReport).toHaveBeenCalledTimes(1);
+        expect(gitlabClient.getPipelineTestReport).toHaveBeenCalledWith(123, 1234, expect.objectContaining({ signal: expect.any(AbortSignal) }));
+        expect(reportSuccess.mock.calls.at(-1)?.[2]?.footerLines).toContainEqual(expect.stringContaining(await head()));
+      } else {
+        expect(gitlabClient.listPipelineJobsWithArtifacts).not.toHaveBeenCalled();
+      }
       expect(reportSuccess).toHaveBeenCalledTimes(2);
     } finally {
       vi.restoreAllMocks();

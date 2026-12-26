@@ -35,6 +35,20 @@ Use an approved disposable Issue implementation and a test page on an origin all
 3. Have the agent run `ci-agent-playwright end` and let the task finish. In task details, confirm that the screenshot and operation timeline match the run and that the recording plays. Recording access follows task-detail permissions.
 4. Repeat with a separate task and cancel it after the live frame appears. Confirm that the browser is reclaimed and live frames stop. Any finalized recording should remain playable by a viewer who has task-detail access.
 
+## Verify a preview after an approved MR fix
+
+For projects with separate deployment and Playwright jobs, configure the server with the numeric GitLab project ID and two distinct job names from the same MR pipeline.
+
+```dotenv
+MR_FIX_PREVIEW_CHECKS='{"123":{"deployJob":"deploy_to_test","playwrightJob":"preview-e2e"}}'
+```
+
+After implementing an approved plan, both Docker and native Substrate wait up to ten minutes. The new commit must match the remote source branch, the current MR and its head pipeline. The browser job must start after successful deployment and publish a nonempty JUnit suite named after the job. All cases must pass. The server checks the branch and pipeline again before reporting the commit, pipeline ID and test count. Missing jobs, skipped tests or timeouts fail verification. Check the remote branch before retrying because the push may have succeeded.
+
+Use a trusted pipeline definition to fix the deployment target and checks. Have the test confirm which revision is actually served, then compare the rendered page against the live same-origin API. Keep disposable login credentials in a trusted test environment. Never supply them to untrusted MR code. The server reads GitLab job metadata and test reports. The tests themselves are responsible for verifying the page and the API.
+
+Use same-project MRs, individually named unsharded jobs and pipelines on the source SHA. Leave the setting unset for merged-results pipelines or projects without those jobs. Direct `--no-plan` runs are unaffected.
+
 ## Selenium Grid
 
 Deploy an optional Selenium Grid when agents need to reproduce browser behavior. Use `SELENIUM_REMOTE_URL` for the WebDriver endpoint reachable from the runner. Use `SELENIUM_PREVIEW_URL` for the preview endpoint when you provide a live preview service. The runner and the viewer may be on different networks.

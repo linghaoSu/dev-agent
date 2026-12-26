@@ -334,6 +334,10 @@ export class WorkspaceProvider {
     throw lastError ?? new Error("no repository to fetch from");
   }
 
+  async readDockerHead(workspacePath: string): Promise<string> {
+    return revParseHead(workspacePath, { ...this.preparationGitAuth(), isolateConfig: true });
+  }
+
   async verifyDockerCommitsHead(workspacePath: string, original: string, published: string, rebase: boolean): Promise<void> {
     if (![original, published].every(value => /^[a-f0-9]{40}$/.test(value))) throw new Error("无法核实整理结果的提交 ID。");
     const auth = { ...this.preparationGitAuth(), isolateConfig: true };

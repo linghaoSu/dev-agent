@@ -1,4 +1,5 @@
 import { parseCodingAgentAddons, type CodingAgentAddon } from "./coding-agent-addons.ts";
+import { parseFixPreviewChecks } from "./worker-support/fix-preview.ts";
 import path from "node:path";
 import { COMPONENT_DOCS_DEFAULTS, DEFAULT_LOOKUP_CONFIG, parseComponentDocsSources, type ComponentDocsOptions, type LookupConfig } from "./review-view-config.ts";
 import { isCodingAgentAddon, DEFAULT_TRIVIA_EXTENSIONS, DEFAULT_TRIVIA_MAX_CHANGED_LINES, DEFAULT_TRIVIA_MAX_FILE_BYTES, type AgentName } from "@ci-agent/shared";
@@ -35,6 +36,7 @@ export interface AppConfig {
   autoAssignBotReviewer?: boolean;
   autoAssignBotReviewerProjects?: string[];
   mrAutoFixEnabled: boolean;
+  mrFixPreviewChecks?: ReturnType<typeof parseFixPreviewChecks>;
   /**
    * `ISSUE_IMPLEMENTATION_BOT_REVIEWER_ENABLED`: an Issue implementation's Draft
    * MR is opened with the bot as reviewer, so the ordinary "bot assigned as
@@ -828,6 +830,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     autoAssignBotReviewer: parseBoolean(env.AUTO_ASSIGN_BOT_REVIEWER),
     autoAssignBotReviewerProjects: parseList(env.AUTO_ASSIGN_BOT_REVIEWER_PROJECTS),
     mrAutoFixEnabled: parseBooleanWithDefault(env.MR_AUTO_FIX_ENABLED, false),
+    mrFixPreviewChecks: parseFixPreviewChecks(env.MR_FIX_PREVIEW_CHECKS),
     issueImplementationBotReviewerEnabled: parseBooleanWithDefault(env.ISSUE_IMPLEMENTATION_BOT_REVIEWER_ENABLED, false),
     autoFixDecisionAgent: parseOptionalAgent(env.MR_AUTO_FIX_DECISION_AGENT),
     mrAutoFixDebounceMs: parseNonNegativeInteger(env.MR_AUTO_FIX_DEBOUNCE_MS, 10_000),
