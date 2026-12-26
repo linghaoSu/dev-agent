@@ -34,8 +34,9 @@ import { startFixtureCodexOAuthWire } from "../docker-issue-plan/codex-oauth-wir
 const { Terminal } = createRequire(import.meta.url)("@xterm/headless") as typeof import("@xterm/headless");
 
 assert.equal(process.env.GITHUB_ACTIONS, "true");
-const runnerImage = process.env.INTEGRATED_RUNNER_IMAGE;
-assert(runnerImage && /^sha256:[a-f0-9]{64}$/.test(runnerImage));
+const agy = process.argv[2] === "--agy";
+const runnerImage = agy ? process.env.AGY_DOCKER_CANDIDATE : process.env.INTEGRATED_RUNNER_IMAGE;
+assert(runnerImage && (agy || /^sha256:[a-f0-9]{64}$/.test(runnerImage)));
 
 const ownerReplicaRoot = process.argv[2] === "--docker-lease-owner" ? process.argv[3] : undefined;
 const root = ownerReplicaRoot ?? await mkdtemp(join(tmpdir(), "docker-webtty-oauth-"));
@@ -102,6 +103,9 @@ const config = loadConfig({
   RUNNER_BACKEND: "docker",
   RUNNER_DOCKER_NETWORK: "none",
   RUNNER_IMAGE: runnerImage,
+  ...(agy && { CODING_AGENT_ADDONS: JSON.stringify([{
+    id: "addon-agy", displayName: "AGY", image: runnerImage, login: ["apikey"], serviceId: "gemini",
+  }]) }),
   CLAUDE_EXECUTABLE: "/fixture-native",
   CODEGRAPH_INSTALL_ENABLED: "0",
   CODEGRAPH_INIT_ENABLED: "0",
@@ -435,13 +439,61 @@ async function verifyDockerOwnerRestartIsolation(): Promise<void> {
   }
 }
 
-if (ownerReplicaRoot) await verifyDurableOwnerRestart();
+async function verifyAgySession(address: string, owner: string, other: string) {
+  const agent = "addon-agy";
+  const credentialId = "fixture-agy";
+  const credentials = join(root, "credentials", credentialId);
+  await mkdir(credentials, { mode: 0o700 });
+  await writeFile(join(credentials, "auth.json"), JSON.stringify({ apiKey: "synthetic-agy" }), { mode: 0o600 });
+  await store.createCredential({ id: credentialId, agent, addonServiceId: "gemini", method: "apikey",
+    label: "Synthetic AGY", storageDir: credentialId, ownerGitlabUserId: 1, ownerUsername: "owner" });
+  await store.createCredentialBinding({ credentialId, runnerAgent: agent, targetKind: "project", targetRef: "123", boundByUserId: 1 });
+  const task = await store.createTask({ trigger: "SESSION_OPEN", agent, payload: {}, triggerActor: { gitlabUserId: 1, username: "owner" },
+    project: { id: 123, pathWithNamespace: "synthetic/project" }, workspacePath: join(process.env.RUNNER_TEMP!, "agy-workspace") });
+  tasks.push(task.id);
+  await sessions.open(task);
+  const first = attach(address, task.id, owner);
+  assert.equal((await until("AGY terminal readiness", () => first.control("ready"))).resize, true);
+  await until("AGY terminal output", () => first.text(/\x1b\[/));
+  const container = containerId(task.id);
+  const details = JSON.parse(execFileSync("docker", ["inspect", "--format",
+    '{"network":{{json .HostConfig.NetworkMode}},"mounts":{{json .Mounts}}}', container], { encoding: "utf8" }));
+  assert.equal(details.network, "none");
+  // Closing this disposable container must remove the CLI home with its writable layer.
+  assert(!details.mounts.some(({ Destination }: { Destination: string }) => Destination === "/tmp" || Destination.startsWith("/tmp/")));
+  const identity = () => execFileSync("docker", ["exec", container, "sh", "-ec", String.raw`
+    for proc in /proc/[0-9]*; do
+      [ "$(readlink "$proc/exe")" = /usr/local/bin/agy ] || continue
+      # AGY also starts a helper with the same executable and home.
+      parent=$(awk '{print $4}' "$proc/stat")
+      grep -zFxq /usr/local/bin/dev-agent-addon "/proc/$parent/cmdline" || continue
+      home=$(tr '\0' '\n' < "$proc/environ" | sed -n 's/^HOME=//p')
+      test -d "$home"
+      awk '{printf "%s %s ", $1, $22}' "$proc/stat"
+      echo "$home"
+    done
+  `], { encoding: "utf8", timeout: 5000 }).trim();
+  const original = identity();
+  assert.match(original, /^\d+ \d+ \/tmp\/dev-agent-agy-[A-Za-z0-9]+$/);
+  first.ws.close(1000);
+  await first.closed;
+  assert.equal((await attach(address, task.id, other).closed)[0], 4403);
+  const again = attach(address, task.id, owner);
+  await until("AGY reconnect", () => again.control("ready"));
+  again.ws.send(JSON.stringify({ type: "resize", sequence: 1, cols: 98, rows: 31 }));
+  assert.deepEqual(await until("AGY PTY resize", () => again.control("resized")),
+    { type: "resized", sequence: 1, cols: 98, rows: 31 });
+  assert.equal(containerId(task.id), container);
+  assert.equal(identity(), original);
+  assert.equal((await store.getSession(task.id))?.gitlabUserId, 1);
+  await sessions.close(task.id);
+  assert.equal((await again.closed)[0], 4403);
+  assert.equal((await store.getSession(task.id))?.status, "CLOSED");
+  assert.equal(hasContainer(container), false);
+  console.log("AGY WebTTY rejected another user, preserved the CLI PID and start time on reconnect, and removed its container and temporary HOME");
+}
 
-try {
-  const address = (await app.listen({ host: "127.0.0.1", port: 0 })).replace("http:", "ws:");
-  const owner = await login("owner");
-  const other = await login("other");
-
+async function verifyNativeSessions(address: string, owner: string, other: string) {
   for (const expires of [false, true]) {
     const workspacePath = await mkdtemp(join(root, "workspace-"));
     const task = await store.createTask({
@@ -645,6 +697,16 @@ try {
     await producerWire.close();
     execFileSync("sudo", ["chown", "--no-dereference", "-R", String(process.getuid!()), codexHome], { stdio: "ignore", timeout: 5_000 });
   }
+}
+
+if (ownerReplicaRoot) await verifyDurableOwnerRestart();
+
+try {
+  const address = (await app.listen({ host: "127.0.0.1", port: 0 })).replace("http:", "ws:");
+  const owner = await login("owner");
+  const other = await login("other");
+  if (agy) await verifyAgySession(address, owner, other);
+  else await verifyNativeSessions(address, owner, other);
 } catch (error) {
   console.error("Docker WebTTY fixture failed", error);
   throw error;
