@@ -715,13 +715,16 @@ async function collectComments(
       // §2.2.4: a note an existing rule already cites is not news.
       if (url && context.knownEvidenceUrls.has(url)) continue;
       const key = `note:${mergeRequest.iid}:${note.id}`;
-      const path = note.position?.new_path ?? note.position?.old_path ?? undefined;
-      const line = note.position?.new_line ?? note.position?.old_line ?? undefined;
-      const ref = note.position?.head_sha ?? mergeRequest.headSha;
+      const position = note.position;
+      const deleted = position?.new_line == null && position?.old_line != null;
+      const path = deleted ? position.old_path : position?.new_path ?? position?.old_path;
+      const line = position?.new_line ?? position?.old_line ?? undefined;
+      const ref = deleted ? position.base_sha : position?.head_sha ?? mergeRequest.headSha;
       const snippet = path && typeof line === "number" && ref ? await readSnippet(context, path, ref, line) : undefined;
       let resolutionDiff: string | undefined;
       if (
         !attachedResolution
+        && !deleted
         && mergeRequest.state === "merged"
         && path
         && typeof line === "number"

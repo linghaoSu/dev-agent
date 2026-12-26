@@ -3589,6 +3589,7 @@ export class PrismaTaskStore implements TaskStore {
         ...(guard.statuses ? { status: { in: [...guard.statuses] } } : {}),
         ...(guard.currentTaskId !== undefined ? { currentTaskId: guard.currentTaskId } : {}),
         ...(guard.tokenBudget !== undefined ? { tokenBudget: guard.tokenBudget } : {}),
+        ...(guard.total !== undefined ? { total: guard.total } : {}),
       },
       data: profileBackfillUpdateData(patch),
     });
