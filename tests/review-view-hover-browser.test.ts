@@ -265,11 +265,12 @@ if (location.pathname === "/reviews/signed-out") {
   suggestion.click();
   await wait(() => nativeInput().value === "概括这次修改和影响范围" && document.activeElement === nativeInput(),
     "a suggestion must prefill the focused composer without sending");
-  const transfer = new DataTransfer();
   const canvas = document.createElement("canvas");
   canvas.height = canvas.width = 1;
   const image = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
-  transfer.items.add(new File([image], "draft.png", { type: "image/png" }));
+  const file = new File([image], "draft.png", { type: "image/png" });
+  const transfer = new DataTransfer();
+  transfer.items.add(file);
   const picker = nativeInput().form.querySelector('input[type="file"]');
   let openedPicker = false;
   picker.addEventListener("click", event => { event.preventDefault(); openedPicker = true; });
@@ -280,7 +281,10 @@ if (location.pathname === "/reviews/signed-out") {
   await wait(() => document.querySelector('[data-slot="attachment-media"] img')?.naturalWidth === 1, "picked image missing");
   document.querySelector('[aria-label="移除图片 1"]').click();
   await wait(() => !document.querySelector(".rv-private-images") && !picker.value, "image not removed");
-  nativeInput().dispatchEvent(new ClipboardEvent("paste", { bubbles: true, clipboardData: transfer }));
+  // Resetting the picker also clears its assigned FileList in Chromium.
+  const clipboardData = new DataTransfer();
+  clipboardData.items.add(file);
+  nativeInput().dispatchEvent(new ClipboardEvent("paste", { bubbles: true, clipboardData }));
   await wait(() => document.querySelector(".rv-private-images img")?.naturalWidth === 1, "image preview missing");
   document.querySelector('[aria-label="预览图片 1"]').click();
   await wait(() => document.querySelector(".rv-chat-preview img")?.naturalWidth === 1, "no full preview");
