@@ -45,8 +45,6 @@ export function BackfillSection({ context }: { context: ProfileContext }) {
   const [message, setMessage] = useState<Message | null>(null);
   const [estimate, setEstimate] = useState<ProfileBackfillEstimate | null>(null);
   const [estimateMode, setEstimateMode] = useState<"initial" | "extend">("initial");
-  const [estimateBusy, setEstimateBusy] = useState(false);
-  const [estimateError, setEstimateError] = useState<string | null>(null);
   const [add, setAdd] = useState(300_000);
 
   const load = useCallback(async () => {
@@ -83,35 +81,16 @@ export function BackfillSection({ context }: { context: ProfileContext }) {
     }
   };
 
-  const openEstimate = async (mode: "initial" | "extend", rangeFrom?: string) => {
+  const openEstimate = async (mode: "initial" | "extend") => {
     setBusy(true);
     setMessage(null);
-    setEstimateError(null);
     try {
       setEstimateMode(mode);
-      setEstimate(await estimateProfileBackfill(projectId, {
-        ...(rangeFrom ? { rangeFrom } : {}),
-        ...(mode === "extend" ? { extend: true } : {}),
-      }));
+      setEstimate(await estimateProfileBackfill(projectId, mode === "extend" ? { extend: true } : {}));
     } catch (caught) {
       setMessage({ tone: "error", text: caught instanceof ApiError ? caught.message : "无法预估回填范围" });
     } finally {
       setBusy(false);
-    }
-  };
-
-  const refreshEstimate = async (rangeFrom?: string) => {
-    setEstimateBusy(true);
-    setEstimateError(null);
-    try {
-      setEstimate(await estimateProfileBackfill(projectId, {
-        ...(rangeFrom ? { rangeFrom } : {}),
-        ...(estimateMode === "extend" ? { extend: true } : {}),
-      }));
-    } catch (caught) {
-      setEstimateError(caught instanceof ApiError ? caught.message : "无法预估回填范围");
-    } finally {
-      setEstimateBusy(false);
     }
   };
 
@@ -167,15 +146,11 @@ export function BackfillSection({ context }: { context: ProfileContext }) {
       {estimate ? (
         <BackfillConfirmDialog
           busy={busy}
-          estimate={estimate}
-          estimateBusy={estimateBusy}
-          estimateError={estimateError}
+          initialEstimate={estimate}
+          projectId={projectId}
           firstTaskAt={view.firstTaskAt}
           mode={estimateMode}
-          onCancel={() => {
-            setEstimate(null);
-            setEstimateError(null);
-          }}
+          onCancel={() => setEstimate(null)}
           onConfirm={(budget, rangeFrom) => {
             const work = estimateMode === "extend"
               ? () => extendProfileBackfill(projectId, { tokenBudget: budget, ...(rangeFrom ? { rangeFrom } : {}) })
@@ -183,7 +158,6 @@ export function BackfillSection({ context }: { context: ProfileContext }) {
             const okText = estimateMode === "extend" ? "已开始扩展回填，下一批已排队" : "已开始回填，第 1 批已排队";
             void act(work, okText).then(() => setEstimate(null));
           }}
-          onReestimate={(rangeFrom) => void refreshEstimate(rangeFrom)}
         />
       ) : null}
     </div>
@@ -357,26 +331,26 @@ function defaultBudgetForEstimate(estimate: ProfileBackfillEstimate, mode: "init
   return estimate.suggestedBudget;
 }
 
-function BackfillConfirmDialog({ estimate, mode, firstTaskAt, busy, estimateBusy, estimateError, onCancel, onConfirm, onReestimate }: {
-  estimate: ProfileBackfillEstimate;
+function BackfillConfirmDialog({ initialEstimate, projectId, mode, firstTaskAt, busy, onCancel, onConfirm }: {
+  initialEstimate: ProfileBackfillEstimate;
+  projectId: string;
   mode: "initial" | "extend";
   firstTaskAt?: string;
   busy: boolean;
-  estimateBusy: boolean;
-  estimateError: string | null;
   onCancel: () => void;
   onConfirm: (budget: number, rangeFrom?: string) => void;
-  onReestimate: (rangeFrom?: string) => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
+  const estimateRequest = useRef(0);
+  const [estimate, setEstimate] = useState(initialEstimate);
+  const [estimateBusy, setEstimateBusy] = useState(false);
+  const [estimateError, setEstimateError] = useState<string | null>(null);
   const [preset, setPreset] = useState<RangePreset>("all");
-  const [customDate, setCustomDate] = useState(() => subtractOneYear(estimate.rangeTo).slice(0, 10));
+  // Before the first daily harvest, the server's upper bound moves with every estimate.
+  const yearFrom = subtractOneYear(initialEstimate.rangeTo);
+  const [customDate, setCustomDate] = useState(() => yearFrom.slice(0, 10));
   const [budget, setBudget] = useState(() => defaultBudgetForEstimate(estimate, mode));
-
-  useEffect(() => {
-    setBudget(defaultBudgetForEstimate(estimate, mode));
-  }, [estimate, mode]);
 
   useEffect(() => {
     const dialog = ref.current;
@@ -388,17 +362,36 @@ function BackfillConfirmDialog({ estimate, mode, firstTaskAt, busy, estimateBusy
 
   const rangeFromForPreset = (nextPreset: RangePreset, dateValue: string): string | undefined => {
     if (nextPreset === "all") return undefined;
-    if (nextPreset === "1y") return subtractOneYear(estimate.rangeTo);
+    if (nextPreset === "1y") return yearFrom;
     if (nextPreset === "first_task") return firstTaskAt;
     return dateValue ? `${dateValue}T00:00:00.000Z` : undefined;
   };
 
-  const selectPreset = (nextPreset: RangePreset) => {
+  const selectPreset = async (nextPreset: RangePreset, date = customDate) => {
+    const request = ++estimateRequest.current;
     setPreset(nextPreset);
-    onReestimate(rangeFromForPreset(nextPreset, customDate));
+    setCustomDate(date);
+    const rangeFrom = rangeFromForPreset(nextPreset, date);
+    if (nextPreset !== "all" && !rangeFrom) {
+      setEstimateError("请选择起始日期");
+      setEstimateBusy(false);
+      return;
+    }
+    setEstimateError(null);
+    setEstimateBusy(true);
+    try {
+      const next = await estimateProfileBackfill(projectId, { rangeFrom, ...(mode === "extend" ? { extend: true } : {}) });
+      if (request !== estimateRequest.current) return;
+      setEstimate(next);
+      setBudget(defaultBudgetForEstimate(next, mode));
+    } catch (caught) {
+      if (request === estimateRequest.current) setEstimateError(caught instanceof ApiError ? caught.message : "无法预估回填范围");
+    } finally {
+      if (request === estimateRequest.current) setEstimateBusy(false);
+    }
   };
 
-  const activeRangeFrom = rangeFromForPreset(preset, customDate);
+  const matchesEstimate = rangeFromForPreset(preset, customDate) === estimate.requestedRangeFrom;
   const minBudget = mode === "extend"
     ? Math.max(PROFILE_BACKFILL_MIN_BUDGET, estimate.existingTokenBudget ?? 0, (estimate.existingTokensUsed ?? 0) + 1)
     : PROFILE_BACKFILL_MIN_BUDGET;
@@ -423,11 +416,7 @@ function BackfillConfirmDialog({ estimate, mode, firstTaskAt, busy, estimateBusy
               <input
                 aria-label="自定义起始日期"
                 max={day(estimate.rangeTo)}
-                onChange={(event) => {
-                  const next = event.target.value;
-                  setCustomDate(next);
-                  if (next) onReestimate(`${next}T00:00:00.000Z`);
-                }}
+                onChange={(event) => void selectPreset("custom", event.target.value)}
                 type="date"
                 value={customDate}
               />
@@ -502,7 +491,12 @@ function BackfillConfirmDialog({ estimate, mode, firstTaskAt, busy, estimateBusy
       </ul>
       <div className="pp-dialog-actions">
         <button className="text-button" onClick={onCancel} ref={cancelRef} type="button">取消</button>
-        <button className="text-button primary-button" disabled={busy || estimateBusy || !valid || estimate.total === 0} onClick={() => onConfirm(budget, activeRangeFrom)} type="button">
+        <button
+          className="text-button primary-button"
+          disabled={busy || estimateBusy || estimateError !== null || !matchesEstimate || !valid || estimate.total === 0}
+          onClick={() => onConfirm(budget, estimate.requestedRangeFrom)}
+          type="button"
+        >
           {mode === "extend" ? "开始扩展回填" : "开始回填"}
         </button>
       </div>
