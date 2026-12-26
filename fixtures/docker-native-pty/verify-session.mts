@@ -464,6 +464,9 @@ async function verifyAgySession(address: string, owner: string, other: string) {
   const identity = () => execFileSync("docker", ["exec", container, "sh", "-ec", String.raw`
     for proc in /proc/[0-9]*; do
       [ "$(readlink "$proc/exe")" = /usr/local/bin/agy ] || continue
+      # AGY also starts a helper with the same executable and home.
+      parent=$(awk '{print $4}' "$proc/stat")
+      grep -zFxq /usr/local/bin/dev-agent-addon "/proc/$parent/cmdline" || continue
       home=$(tr '\0' '\n' < "$proc/environ" | sed -n 's/^HOME=//p')
       test -d "$home"
       awk '{printf "%s %s ", $1, $22}' "$proc/stat"
