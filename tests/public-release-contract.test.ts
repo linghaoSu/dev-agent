@@ -235,13 +235,53 @@ esac
     expect(read("docker/web.Dockerfile")).toContain("ARG REQUIRE_CLI=0");
   });
 
-  it("resolves latest exact Codex and OpenCode CLI versions during runner image builds", () => {
-    const build = read("scripts/github-build-image.sh");
-    expect(build).toContain("resolve-latest-npm-version.sh @openai/codex");
-    expect(build).toContain("resolve-latest-npm-version.sh opencode-ai");
-    expect(build).toContain('--build-arg "CODEX_CLI_VERSION=$codex_version"');
-    expect(build).toContain('--build-arg "OPENCODE_CLI_VERSION=$opencode_version"');
-    expect(build).not.toContain("OPENCODE_CLI_VERSION=1.19.6");
+  it("ships the Codex protocol tested on both backends and still resolves OpenCode dynamically", () => {
+    const runner = read("docker/runner.Dockerfile");
+    const substrate = read("docker/substrate-codex-runner.Dockerfile");
+    const version = /^ARG CODEX_CLI_VERSION=(\d+\.\d+\.\d+)$/m.exec(runner)?.[1];
+    expect(version).toBe("0.174.0");
+    expect(substrate).toContain(`ARG CODEX_CLI_VERSION=${version}\n`);
+    for (const recipe of [runner, substrate]) expect(recipe).toContain('io.dev-agent.codex-cli.version="${CODEX_CLI_VERSION}"');
+    expect(runner).toContain('io.dev-agent.private-question.responses="1"');
+    expect(runner).toContain('io.dev-agent.native-codex-peer="2"');
+    expect(substrate).toContain('io.dev-agent.substrate.private-question="v1"');
+    const dir = mkdtempSync(join(tmpdir(), "runner-build-"));
+    try {
+      writeFileSync(join(dir, "curl"), `#!/bin/bash
+[[ "$*" == *"https://registry.example.test/opencode-ai/latest" ]] || exit 1
+echo '{"version":"9.8.7"}'
+`, { mode: 0o755 });
+      writeFileSync(join(dir, "docker"), `#!/bin/bash
+set -eu
+case "$*" in
+  "build "*) printf '%s\\n' "$@" > "$ARGS" ;;
+  *private-question.responses*native-codex-peer*codex-cli.version*) echo "$LABELS" ;;
+  *opencode-cli.version*) echo 9.8.7 ;;
+  *--entrypoint*/usr/local/bin/codex*--version) echo "codex-cli $BINARY" ;;
+  "run "*) exit 0 ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o755 });
+      const args = join(dir, "args");
+      const build = (overrides: Record<string, string> = {}) => spawnSync("bash", [
+        "scripts/github-build-image.sh", "runner", "fixture:test",
+      ], { encoding: "utf8", env: {
+        PATH: `${dir}:${process.env.PATH}`, ARGS: args, GITHUB_SHA: "a".repeat(40), GITHUB_REPOSITORY: "sample/runner",
+        NPM_REGISTRY: "https://registry.example.test", LABELS: `1 2 ${version}`, BINARY: version, ...overrides,
+      } });
+      expect(build({ CODEX_CLI_VERSION: "0.180.0" }).status).toBe(2);
+      expect(existsSync(args)).toBe(false);
+      const result = build();
+      expect(result.status, result.stderr).toBe(0);
+      const passed = readFileSync(args, "utf8").split("\n");
+      expect(passed).toContain(`CODEX_CLI_VERSION=${version}`);
+      expect(passed).toContain("OPENCODE_CLI_VERSION=9.8.7");
+      expect(build({ LABELS: `1 1 ${version}` }).status).not.toBe(0);
+      expect(build({ LABELS: "1 2 0.180.0" }).status).not.toBe(0);
+      expect(build({ BINARY: "0.180.0" }).status).not.toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("verifies original digest references before retrying a published release", () => {
