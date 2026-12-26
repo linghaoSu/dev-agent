@@ -231,7 +231,7 @@ describe("POST /api/skills/v1/bindings/{scope}/preview", () => {
     const index = preview.segments.find((segment) => segment.blockId === "skill-prompt")!;
     expect(index.layer).toBe("skill-index");
     expect(index.text).toContain("- `/bob-tools:go-review` — Review Go services (read `/run/ci-agent/skill-store/bob-tools/");
-    expect(preview.segments.some((segment) => segment.blockId === "browser-tool-contract")).toBe(true);
+    expect(preview.segments.some((segment) => segment.blockId === "browser-tool-contract")).toBe(false);
     expect(preview.segments.find((segment) => segment.blockId === "slot-text")!.text).toBe("Mind the cache.");
   });
 
