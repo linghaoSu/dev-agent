@@ -209,11 +209,13 @@ export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
         selection.iid === view.mergeRequestIid && selection.position.headSha === view.headSha &&
         selection.position.baseSha === view.baseSha && selection.position.startSha === view.startSha);
       const canAskReview = await deps.canAskReview?.(view);
-      return { ok: true, ...(canAskReview && { canAskReview }), questions: rows.map(({ id, question, answer, selection, status, createdAt, canFollowUp, canSteer, admissionFailed }) => ({
+      return { ok: true, ...(canAskReview && { canAskReview }), questions: rows.map(({ id, question, answer, selection, status, createdAt, canFollowUp, canSteer, admissionFailed, failureReason }) => ({
         id, question, answer, status, createdAt,
         ...(status === "FAILED" && admissionFailed && { admissionFailed: true }),
+        ...(status === "FAILED" && failureReason && { failureReason }),
         ...(canSteer && canAskReview && deps.direct ? { canSteer: true } : {}),
-        ...(canFollowUp && deps.cancel ? { canFollowUp: true, replyToQuestionId: selection.replyToQuestionId } : {}),
+        ...(canFollowUp && deps.cancel && { canFollowUp: true }),
+        ...(selection.replyToQuestionId && { replyToQuestionId: selection.replyToQuestionId }),
         ...(selection.imageHashes && { attachmentCount: selection.imageHashes.length }),
         ...(selection.scope === "review" && { scope: selection.scope }),
         fileId: selection.fileId, anchor: selection.anchor, position: selection.position,

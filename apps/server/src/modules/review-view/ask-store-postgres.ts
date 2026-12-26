@@ -57,6 +57,8 @@ export function postgresReviewViewQuestions(db: AskDb): ReviewViewQuestionStore 
       return db.$queryRaw<VisibleQuestion[]>(Prisma.sql`
         SELECT q.id, q.question, q.answer, q.selection,
           COALESCE(t.status = 'FAILED' AND t."startedAt" IS NULL, false) AS "admissionFailed",
+          CASE t."errorMessage" WHEN 'private_question_timeout' THEN 'timeout'
+            WHEN 'private_question_model_http' THEN 'model_http' END AS "failureReason",
           (t."payloadJson"->'runnerSubstratePrivateQuestion' = 'true'::jsonb
             OR t."payloadJson"->>'runnerRoute' = 'docker') AS "canFollowUp",
           COALESCE(q.status = 'PENDING' AND t.status = 'RUNNING' AND t."runClaimUntil" > ${now}

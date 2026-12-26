@@ -125,6 +125,7 @@ export function createDockerQuestionResponsesRelay(options: {
   let active = false;
   let forwarding: Promise<void> | undefined;
   let revokeResult: Promise<void> | undefined;
+  let modelHttpError = false;
 
   async function handle(request: IncomingMessage, response: ServerResponse) {
     if (request.url !== "/v1/responses") return reject(response, 404);
@@ -168,6 +169,7 @@ export function createDockerQuestionResponsesRelay(options: {
         ? upstreamAuthorization : await upstreamAuthorization(signal);
       if (!authorization || !validAuthorization(authorization) || signal.aborted) return reject(response, 401);
       forwarding = new Promise<void>(resolve => { finishForwarding = resolve; });
+      modelHttpError = false;
       const upstream = await fetchUpstream(upstreamUrl, {
         method: "POST", redirect: "error", signal, body,
         headers: {
@@ -179,6 +181,7 @@ export function createDockerQuestionResponsesRelay(options: {
       const contentType = upstream.headers.get("content-type")?.split(";", 1)[0];
       const acceptedTypes = statelessModel === undefined ? ["text/event-stream", "application/json"] : ["application/json"];
       if (!upstream.ok || !upstream.body || !acceptedTypes.includes(contentType ?? "")) {
+        modelHttpError = upstream.status >= 400 && !signal.aborted;
         await upstream.body?.cancel();
         return reject(response, 502);
       }
@@ -197,6 +200,7 @@ export function createDockerQuestionResponsesRelay(options: {
 
   return {
     handle,
+    get modelHttpError() { return modelHttpError; },
     async authorizeResponses(claim: Readonly<DockerPrivateEvidenceIdentity>, signal: AbortSignal) {
       const grant = await options.grants.authorize(options.scope, claim, AbortSignal.any([signal, closing.signal]));
       if (!grant) return null;
