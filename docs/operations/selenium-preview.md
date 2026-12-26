@@ -8,6 +8,8 @@ Set `PLAYWRIGHT_BROWSER_POLICY` to choose Playwright for MR reviews and approved
 PLAYWRIGHT_BROWSER_POLICY='{"proxyUrl":"http://browser-proxy.example:3128","projectOrigins":{"123":["https://preview.example"]}}'
 ```
 
+In a browser-enabled task, run `ci-agent-playwright status` first. Match the scheme, host and port of the MR preview URL against `allowedOrigins`, then use `ci-agent-playwright open <url>` to visit the page. A local HTTP 200 from the workspace only confirms that the server is up. The browser needs a permitted entry point.
+
 ### MR reviews
 
 The deployment policy limits the projects and network destinations available to Playwright. In **Review settings → Browser visual verification**, enable a matching [review rule](../guide/console#browser-visual-verification) for Docker or Substrate. Verification defaults to off. A project can inherit rules from a group or the system. To test the full path on a temporary project, select **All MRs**. An empty rule set, a disabled scope or `/review --no-integration` leaves the browser off. `--integration` does not override these settings.

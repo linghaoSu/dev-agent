@@ -146,12 +146,12 @@ try {
   const cli = (args, overrides = {}) => promisify(execFile)("/usr/local/bin/ci-agent-playwright", args, {
     env: { ...process.env, ...supervisor.env, ...overrides }, timeout: 30_000,
   });
-  assert.deepEqual(JSON.parse((await cli(["status"])).stdout), { active: false });
+  assert.deepEqual(JSON.parse((await cli(["status"])).stdout), { active: false, allowedOrigins: [origin] });
   await assert.rejects(cli(["open", origin], { CI_AGENT_PLAYWRIGHT_TASK: "other-task" }), /outside this task/);
   await assert.rejects(cli(["open", origin], { CI_AGENT_PLAYWRIGHT_TOKEN: "0".repeat(64) }), /outside this task/);
   await assert.rejects(cli(["eval", "document.title"]), /Unsupported browser command/);
   await assert.rejects(cli(["open", "https://outside.invalid"]), /outside this task/);
-  assert.deepEqual(JSON.parse((await cli(["status"])).stdout), { active: false });
+  assert.deepEqual(JSON.parse((await cli(["status"])).stdout), { active: false, allowedOrigins: [origin] });
   const sessionsDir = path.join(artifactRoot, "sessions");
   const registeredDirs = await readdir(sessionsDir);
   await writeFile(manifestPath, JSON.stringify({ sessions: Array.from({ length: 20 }, (_, index) => "legacy-" + index) }));
@@ -166,6 +166,7 @@ try {
   assert.equal((await readFile(path.join(artifactRoot, filled.screenshotPath))).subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
   const status = JSON.parse((await cli(["status"])).stdout);
   const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+  assert.deepEqual(status.allowedOrigins, [origin]);
   assert.equal(manifest.fixture, "preserved");
   assert.equal(manifest.sessions[0].sessionId, status.sessionId);
   assert.equal(manifest.sessions[1], "legacy");
@@ -222,12 +223,12 @@ try {
   // Occupy the final video path so this task exercises a failed close.
   await mkdir(path.join(sessionsDir, status.sessionId, "videos", "session.webm"));
   await assert.rejects(cli(["end"]), /Browser command failed/);
-  assert.deepEqual(JSON.parse((await cli(["status"])).stdout), { active: false });
+  assert.deepEqual(JSON.parse((await cli(["status"])).stdout), { active: false, allowedOrigins: [origin] });
   await cli(["open", fixtureUrl]);
   const reopened = JSON.parse((await cli(["status"])).stdout);
   assert(reopened.active && reopened.sessionId !== status.sessionId);
   await launchedBrowser.close();
-  assert.deepEqual(JSON.parse((await cli(["status"])).stdout), { active: false });
+  assert.deepEqual(JSON.parse((await cli(["status"])).stdout), { active: false, allowedOrigins: [origin] });
   await cli(["open", fixtureUrl]);
   const replacement = JSON.parse((await cli(["status"])).stdout);
   assert(replacement.active && replacement.sessionId !== reopened.sessionId);

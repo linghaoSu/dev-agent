@@ -173,7 +173,7 @@ export async function startPlaywrightTaskSupervisor(chromium, {
     const { name, first, second, shot } = command;
     if (name === "status") {
       const browser = session?.isActive() ? { active: true, sessionId: session.sessionId } : { active: false };
-      return { ...browser, ...(testResources && { testResources: true }) };
+      return { ...browser, allowedOrigins: [...allowed], ...(testResources && { testResources: true }) };
     }
     if (name === "resource") {
       if (!testResources) throw new Error("Test resource reporting is unavailable");

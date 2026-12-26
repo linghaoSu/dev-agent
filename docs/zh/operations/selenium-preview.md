@@ -8,6 +8,8 @@
 PLAYWRIGHT_BROWSER_POLICY='{"proxyUrl":"http://browser-proxy.example:3128","projectOrigins":{"123":["https://preview.example"]}}'
 ```
 
+在已启用浏览器的任务内，先执行 `ci-agent-playwright status`。返回的 `allowedOrigins` 列出当前任务允许访问的来源。核对 MR 预览链接的协议、主机和端口，再用 `ci-agent-playwright open <url>` 打开具体页面。工作区内的本机服务返回 200 只能说明服务已启动。浏览器需要单独获准访问该入口。
+
 ### MR 评审
 
 部署策略限制 Playwright 可用的项目和网络目标。Docker 和 Substrate 的 MR 评审都需要在「评审设置 → 浏览器视觉验证」开启[触发规则](../guide/console#浏览器视觉验证)，默认关闭，可继承群组或系统设置。临时验收项目可选择「所有 MR」。关闭、未命中规则或使用 `/review --no-integration` 时不分配浏览器。`--integration` 仍需遵循视觉验证设置。

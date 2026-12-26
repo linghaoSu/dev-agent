@@ -139,7 +139,7 @@ async function verifyPlayback(bytes, screenshot) {
 try {
   if (issueApp) await once(issueApp.listen(4173, "127.0.0.1"), "listening");
   if (recordingMode || resourceOnly) {
-    assert.deepEqual(JSON.parse(await cli("status")), { active: false, testResources: true });
+    assert.deepEqual(JSON.parse(await cli("status")), { active: false, allowedOrigins: [origin], testResources: true });
     await assert.rejects(cli("resource", "cleanup", "Not registered"), /Browser command failed/);
     await assert.rejects(cli("resource", "create", "../private-data"), /Unsupported browser command/);
     await cli("resource", "create", "Temporary item");
