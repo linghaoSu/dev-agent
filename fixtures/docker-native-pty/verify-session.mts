@@ -448,7 +448,7 @@ async function verifyAgySession(address: string, owner: string, other: string) {
   await store.createCredential({ id: credentialId, agent, addonServiceId: "gemini", method: "apikey",
     label: "Synthetic AGY", storageDir: credentialId, ownerGitlabUserId: 1, ownerUsername: "owner" });
   await store.createCredentialBinding({ credentialId, runnerAgent: agent, targetKind: "project", targetRef: "123", boundByUserId: 1 });
-  const task = await store.createTask({ trigger: "SESSION_OPEN", agent, payload: {},
+  const task = await store.createTask({ trigger: "SESSION_OPEN", agent, payload: {}, triggerActor: { gitlabUserId: 1, username: "owner" },
     project: { id: 123, pathWithNamespace: "synthetic/project" }, workspacePath: join(process.env.RUNNER_TEMP!, "agy-workspace") });
   tasks.push(task.id);
   await sessions.open(task);
