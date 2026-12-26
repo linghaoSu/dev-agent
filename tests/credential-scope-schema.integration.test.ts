@@ -55,6 +55,21 @@ describePrisma("credential scope schema on Postgres", () => {
     await prisma?.$disconnect();
   });
 
+  it("retains addon authorization scope on direct and joined credential reads, leaving legacy scope absent", async () => {
+    const store = new PrismaTaskStore(prisma as unknown as PrismaTaskStoreClient);
+    for (const addonServiceId of ["ink-public", undefined]) {
+      const agent = "addon-ink";
+      const credential = await store.createCredential({ agent, addonServiceId, method: "apikey", label: addonServiceId ?? "legacy",
+        ownerGitlabUserId: 7, ownerUsername: "alice" });
+      const targetRef = addonServiceId ? "211" : "212";
+      await store.createCredentialBinding({ credentialId: credential.id, targetKind: "project", targetRef,
+        runnerAgent: agent, boundByUserId: 7 });
+      const [binding] = await store.listCredentialBindingsByTarget("project", targetRef);
+      expect(binding!.credential.addonServiceId).toBe(addonServiceId);
+      expect((await store.getCredential(credential.id))!.addonServiceId).toBe(addonServiceId);
+    }
+  });
+
   it.each(["project", "group"] as const)("serializes additions to an empty %s and swaps owners without losing a fallback", async (targetKind) => {
     const store = new PrismaTaskStore(prisma as unknown as PrismaTaskStoreClient);
     const targetRef = targetKind === "project" ? "99" : "fe/shared";

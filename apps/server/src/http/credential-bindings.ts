@@ -9,7 +9,7 @@ import { enrichCodexQuotaPlanType, quotaUnavailableReason } from "../credential-
 import { groupPathsOf, type CredentialResolution } from "../credential-resolver.ts";
 import { credentialCandidatesForAgent, isSharedFallbackTarget } from "../credential-system-fallback.ts";
 import { credentialSupportsRunner, isCustomProviderMethod, type ProviderCatalog } from "../custom-provider.ts";
-import { configuredAgents } from "../coding-agent-addons.ts";
+import { addonCredentialIssue, addonCredentialMessages, configuredAgents } from "../coding-agent-addons.ts";
 import { copilotModelSlotsForAgent } from "../provider-config.ts";
 import { isProviderConfigurableAgent, type CopilotModelCatalog } from "../provider-auth.ts";
 import {
@@ -482,6 +482,8 @@ export function registerCredentialBindingRoutes(
     if (credential.disabledReason !== undefined) {
       throw new BindingRouteError(409, "该凭证已被禁用，无法绑定", "credential_disabled");
     }
+    const issue = addonCredentialIssue(config, credential);
+    if (issue) throw new BindingRouteError(409, addonCredentialMessages[issue], issue);
     const runnerAgent = parseRunnerAgent(config, body) ?? credential.agent;
     if (!runnerAgent || !configuredAgents(config).includes(runnerAgent)) {
       throw new BindingRouteError(400, "Provider 凭证必须指定 Runner", "invalid_request");
@@ -541,6 +543,8 @@ export function registerCredentialBindingRoutes(
     if (selected.credential.disabledReason !== undefined) {
       throw new BindingRouteError(409, "该凭证已被禁用，无法选择", "credential_disabled");
     }
+    const issue = addonCredentialIssue(config, selected.credential);
+    if (issue) throw new BindingRouteError(409, addonCredentialMessages[issue], issue);
     const agent = selected.runnerAgent ?? selected.credential.agent ??
       parseRunnerAgent(config, (request.body ?? {}) as Record<string, unknown>) ?? "codex";
     if (!credentialSupportsRunner(selected.credential, agent)) {

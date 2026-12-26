@@ -357,7 +357,7 @@ export function registerCredentialRoutes(fastify: FastifyInstance, deps: Credent
       // directory of plaintext secrets behind when the insert fails — an
       // orphan row is far cheaper than an orphan secret.
       const created = await store.createCredential({
-        ...(body.kind === "native" ? { agent: body.agent } : {}),
+        ...(body.kind === "native" ? { agent: body.agent, addonServiceId: codingAgentAddon(config, body.agent)?.serviceId } : {}),
         method: body.method,
         label: body.label,
         ownerGitlabUserId: user.id,

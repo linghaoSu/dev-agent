@@ -1,4 +1,4 @@
-import { configuredAgents } from "../coding-agent-addons.ts";
+import { addonCredentialMessages, configuredAgents } from "../coding-agent-addons.ts";
 /**
  * Auth sources (`/api/auth-sources/*`) and the deployment-level GitHub Copilot
  * device flow (`/api/providers/copilot/*`), moved verbatim out of app.ts
@@ -281,6 +281,9 @@ export function registerAuthSourceRoutes(fastify: FastifyInstance, {
             if (!credential) throw new ProviderAuthError(409, "当前凭证绑定已变更，请刷新后重试");
             const run = await verifyCredentialById(credential, oauthUserFromRequest(request));
             if ("refusal" in run) {
+              if (run.refusal === "addon_service_changed" || run.refusal === "addon_unavailable") {
+                throw new ProviderAuthError(run.refusal === "addon_unavailable" ? 503 : 409, addonCredentialMessages[run.refusal]);
+              }
               if (run.refusal === "runner_unavailable") {
                 throw new ProviderAuthError(503, verificationTextFor("runner_unavailable"));
               }

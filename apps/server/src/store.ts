@@ -844,6 +844,7 @@ export interface AgentCredentialRecord {
   id: string;
   /** Present only for runner-native (`apikey` / `oauth`) credentials. */
   agent?: AgentName;
+  addonServiceId?: string;
   method: CredentialMethod;
   label: string;
   ownerGitlabUserId: number;
@@ -896,7 +897,7 @@ export interface CredentialBindingRecord {
 export interface CredentialBindingWithCredential extends CredentialBindingRecord {
   exhausted?: boolean;
   quota?: import("@ci-agent/shared").CredentialQuota;
-  credential: CredentialSummary;
+  credential: CredentialSummary & Pick<AgentCredentialRecord, "addonServiceId">;
 }
 
 export type CreateCredentialInput =
@@ -4353,7 +4354,7 @@ export class InMemoryStore implements TaskStore {
             weeklyPercent: credential.reserveQuotaWeeklyPercent,
           }) ? { exhausted: true } : {}),
           ...(credential.quota ? { quota: credential.quota } : {}),
-          credential: toCredentialSummary(credential),
+          credential: { ...toCredentialSummary(credential), addonServiceId: credential.addonServiceId },
         }] : [];
       });
   }

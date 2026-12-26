@@ -116,28 +116,25 @@ export async function seedSystemCredentials(
 /** The dependencies every enforce gate factory takes, over `store`. */
 export function enforceGateDeps(
   store: TaskStore,
-  config: Pick<AppConfig, "publicBaseUrl" | "agentAuthManagerUsers">,
+  config: CredentialGateDependencies["config"],
   gitlab: CredentialResolverGitLab = enforceGitLabStub(),
 ): CredentialGateDependencies {
   return {
     store,
     gitlab,
     cache: createCredentialResolverCache(),
-    config: {
-      publicBaseUrl: config.publicBaseUrl,
-      ...(config.agentAuthManagerUsers ? { agentAuthManagerUsers: config.agentAuthManagerUsers } : {}),
-    },
+    config,
   };
 }
 
 /** The real enforce launch gate for `createServerApp({ launchGate })`, with the preflight memo off. */
 export function enforceLaunchGate(
   store: TaskStore,
-  config: Pick<AppConfig, "agentAuthManagerUsers"> = {},
+  config: Pick<AppConfig, "agentAuthManagerUsers" | "codingAgentAddons"> = {},
   gitlab: CredentialResolverGitLab = enforceGitLabStub(),
 ): TaskLaunchGate {
   return createTaskLaunchGate({
-    config: { ...(config.agentAuthManagerUsers ? { agentAuthManagerUsers: config.agentAuthManagerUsers } : {}) },
+    config,
     store,
     gitlab,
     cache: createCredentialResolverCache(),
@@ -160,7 +157,7 @@ export function admitAllLaunchGate(): TaskLaunchGate {
 /** The worker's enforce dependencies, to spread into `WorkerPreparationDependencies`. */
 export function enforceWorkerDeps(
   store: TaskStore,
-  config: Pick<AppConfig, "publicBaseUrl" | "agentAuthManagerUsers">,
+  config: CredentialGateDependencies["config"],
   gitlab?: CredentialResolverGitLab,
 ) {
   const deps = enforceGateDeps(store, config, gitlab);
@@ -173,7 +170,7 @@ export function enforceWorkerDeps(
 /** `SessionManager`'s 5th and 6th constructor arguments (attribution resolver, scope gate) under enforce. */
 export function enforceSessionGate(
   store: TaskStore,
-  config: Pick<AppConfig, "publicBaseUrl" | "agentAuthManagerUsers">,
+  config: CredentialGateDependencies["config"],
   gitlab?: CredentialResolverGitLab,
 ) {
   return enforceWorkerDeps(store, config, gitlab);

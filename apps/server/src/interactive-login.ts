@@ -1,5 +1,5 @@
 import { isCodingAgentAddon } from "@ci-agent/shared";
-import { codingAgentAddon } from "./coding-agent-addons.ts";
+import { addonCredentialIssue, addonCredentialMessages, codingAgentAddon } from "./coding-agent-addons.ts";
 import { readAddonSecrets } from "./credential-storage.ts";
 import { readFile, readdir, stat } from "node:fs/promises";
 import path from "node:path";
@@ -229,6 +229,8 @@ export class InteractiveLoginManager {
     user: AuthenticatedGitLabUser,
   ): Promise<InteractiveLoginView> {
     const agent = requireLoginableAgent(credential);
+    const issue = addonCredentialIssue(this.deps.config, credential);
+    if (issue) throw new InteractiveLoginError(409, addonCredentialMessages[issue], issue);
     if (isCodingAgentAddon(agent) && !codingAgentAddon(this.deps.config, agent)?.login.includes("interactive")) {
       throw new InteractiveLoginError(400, "该 Agent 不支持交互登录", "method_not_supported");
     }

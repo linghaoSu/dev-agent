@@ -14,6 +14,7 @@
  */
 
 import type { AgentName, CredentialDistributionMode, TaskAuthCredentialSource } from "@ci-agent/shared";
+import { addonCredentialIssue, type CodingAgentAddon } from "./coding-agent-addons.ts";
 
 import type { CredentialAttribution } from "./credential-attribution.ts";
 import { orderCandidatesByDistribution } from "./credential-quota.ts";
@@ -228,6 +229,7 @@ export interface ResolveCredentialInput {
   /** Settings-only deterministic lookup: ignore weighted/quota shuffling during preview. */
   ignoreDistribution?: boolean;
   agentAuthManagerUsers?: readonly string[];
+  codingAgentAddons?: CodingAgentAddon[];
   store: CredentialResolverStore;
   gitlab: CredentialResolverGitLab;
   cache: CredentialResolverCache;
@@ -438,7 +440,8 @@ export async function resolveCredential(input: ResolveCredentialInput | LiveCred
         { targetKind: "system" },
       ];
 
-  const bindings = await input.store.listCredentialBindingsForTargets(targets);
+  const bindings = (await input.store.listCredentialBindingsForTargets(targets))
+    .filter(binding => !addonCredentialIssue(input, binding.credential));
   const currentNow = now();
   const depleted: CredentialBindingWithCredential[] = [];
   const candidates = credentialCandidatesForAgent(bindings, input.agent, input.onlyBindingId, depleted, currentNow)

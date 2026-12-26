@@ -517,6 +517,7 @@ export interface CredentialGateDependencies {
   config: {
     publicBaseUrl: string;
     agentAuthManagerUsers?: readonly string[];
+    codingAgentAddons?: ResolveCredentialInput["codingAgentAddons"];
   };
   /** 无 OAuth 部署时恒 true：只解析 system 层。 */
   actorless?: (task: Task) => boolean;
@@ -535,6 +536,7 @@ function resolverFor(deps: CredentialGateDependencies) {
   ) =>
     resolveCredential({
       ...input,
+      codingAgentAddons: deps.config.codingAgentAddons,
       ...(deps.config.agentAuthManagerUsers ? { agentAuthManagerUsers: deps.config.agentAuthManagerUsers } : {}),
       store: deps.store,
       gitlab: deps.gitlab,

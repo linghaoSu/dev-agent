@@ -802,11 +802,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   assertNoRetiredEnvNames(env);
   assertDatabaseTaskStore(env.TASK_STORE);
   const runnerBackend = parseRunnerBackend(env.RUNNER_BACKEND);
-  const codingAgentAddons = parseCodingAgentAddons(env.CODING_AGENT_ADDONS);
   const defaultAgent = parseAgent(env.DEFAULT_AGENT?.trim());
-  if (isCodingAgentAddon(defaultAgent) && !codingAgentAddons.some(entry => entry.id === defaultAgent)) {
-    throw new Error("DEFAULT_AGENT must name an installed coding agent addon");
-  }
+  const codingAgentAddons = parseCodingAgentAddons(env.CODING_AGENT_ADDONS, defaultAgent);
   const playwrightBrowser = parsePlaywrightBrowserPolicy(env.PLAYWRIGHT_BROWSER_POLICY);
   const substrateActorCleanupConfigFile = env.SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE?.trim();
   const substrateActorJwtIssuer = env.SUBSTRATE_ACTOR_JWT_ISSUER?.trim();
