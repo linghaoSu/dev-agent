@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { once } from "node:events";
 
-const model = "gemini-3.5-flash";
+const model = "gemini-3.8-flash";
 const prompt = "Review sum.js";
 const answer = JSON.stringify({ comments: [{ path: "sum.js", line: 1, title: "Sum subtracts" }] });
 let requested = false;
@@ -29,7 +29,7 @@ const server = createServer(async (req, res) => {
 server.listen(9463, "127.0.0.1");
 await once(server, "listening");
 try {
-  const cli = spawn("agy", ["--no-server", "--model", model, "--settings", '{"modelProvider":"gemini"}',
+  const cli = spawn("agy", ["--no-server", "--model", model, "--effort", "high", "--settings", '{"modelProvider":"gemini"}',
     "--disable-slash-commands", "--input-format", "stream-json", "--output-format", "stream-json"], {
     env: { HOME: "/tmp", PATH: process.env.PATH, GEMINI_API_KEY: "synthetic", GOOGLE_GEMINI_BASE_URL: "http://127.0.0.1:9463/internal/substrate/claude" },
     stdio: ["pipe", "pipe", "inherit"], timeout: 45000,

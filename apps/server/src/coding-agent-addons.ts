@@ -10,8 +10,11 @@ const addon = z.object({
   displayName: z.string().trim().min(1).max(64),
   image: pinnedImage,
   substrateAnthropicImage: pinnedImage.optional(),
+  substrateGeminiImage: pinnedImage.optional(),
   login: z.array(z.enum(["apikey", "json", "interactive"])).min(1).max(3),
-}).strict();
+}).strict().refine(entry => entry.id === "addon-agy"
+  ? !entry.substrateAnthropicImage && entry.login.length === 1 && entry.login[0] === "apikey"
+  : !entry.substrateGeminiImage);
 
 export type CodingAgentAddon = z.infer<typeof addon>;
 
@@ -39,4 +42,9 @@ export function configuredAgents(config: Pick<AppConfig, "codingAgentAddons">): 
 
 export function codingAgentAddon(config: Pick<AppConfig, "codingAgentAddons">, id: AgentName) {
   return config.codingAgentAddons?.find(entry => entry.id === id);
+}
+
+export function substrateAddonGateway(entry: CodingAgentAddon | undefined) {
+  if (entry?.substrateGeminiImage) return { gateway: "gemini-apikey" as const, image: entry.substrateGeminiImage };
+  if (entry?.substrateAnthropicImage) return { gateway: "claude-apikey" as const, image: entry.substrateAnthropicImage };
 }

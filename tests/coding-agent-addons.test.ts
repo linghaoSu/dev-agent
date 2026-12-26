@@ -15,6 +15,17 @@ const addon = { id: agent, image, displayName: "Ink", login: ["interactive", "js
 const config = loadConfig({ CODING_AGENT_ADDONS: JSON.stringify([addon]), DEFAULT_AGENT: agent });
 
 describe("coding agent addons", () => {
+  it("keeps Antigravity's Gemini key and review image separate from Anthropic addons", () => {
+    const agy = { id: "addon-agy", displayName: "Antigravity", image, login: ["apikey"], substrateGeminiImage: image };
+    const read = (entry: unknown) => loadConfig({ CODING_AGENT_ADDONS: JSON.stringify([entry]) });
+    expect(read(agy).codingAgentAddons).toEqual([agy]);
+    expect(parseSlashCommand("/review --agent addon-agy")).toMatchObject({ agent: agy.id });
+    for (const invalid of [{ ...agy, id: agent }, { ...agy, login: ["interactive"] },
+      { ...agy, substrateAnthropicImage: image }, { ...agy, substrateGeminiImage: "agy:latest" }]) {
+      expect(() => read(invalid)).toThrow(/CODING_AGENT_ADDONS/);
+    }
+  });
+
   it("uses one identity for selection, isolated login, verification and execution", () => {
     const catalog = getRunnerStatuses(config);
     expect(catalog.defaultAgent).toBe(agent);
