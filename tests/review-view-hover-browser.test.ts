@@ -151,15 +151,22 @@ if (location.pathname === "/reviews/signed-out") {
   const dialog = document.querySelector(questionDialog);
   const editor = dialog.querySelector('textarea[aria-label="问题"]');
   const submit = dialog.querySelector('button[type="submit"]');
-  if (dialog.querySelectorAll(".rv-chat-ref details").length !== 2 ||
+  if (!editor.closest('[data-slot="input-group"]') ||
+      dialog.querySelectorAll('[data-slot="attachment-group"] [data-slot="attachment"] details').length !== 2 ||
       !dialog.querySelector(".rv-chat-ref:last-of-type pre")?.textContent.includes("ew line")) throw new Error("lost excerpt or added duplicate");
-  const oldPathVisible = dialog.querySelector(".rv-composer-anchor").textContent.includes("src/review-before.ts");
+  const references = dialog.querySelector(".rv-composer-anchor");
+  if (getComputedStyle(references).userSelect !== "text") throw new Error("Private references cannot be selected for copying");
+  const oldPathVisible = references.textContent.includes("src/review-before.ts");
   const draft = text => {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(editor, text);
     editor.dispatchEvent(new Event("input", { bubbles: true }));
   };
   draft("Why did these two lines change?");
   await wait(() => !submit.disabled, "private question composer did not enable");
+  for (const modifier of [{ isComposing: true }, { shiftKey: true }]) {
+    const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...modifier });
+    if (!editor.dispatchEvent(enter) || editor.readOnly) throw new Error("Composer intercepted IME confirmation or newline");
+  }
   const sendFetch = window.fetch;
   let release;
   const held = new Promise(resolve => { release = resolve; });
@@ -258,12 +265,26 @@ if (location.pathname === "/reviews/signed-out") {
   suggestion.click();
   await wait(() => nativeInput().value === "概括这次修改和影响范围" && document.activeElement === nativeInput(),
     "a suggestion must prefill the focused composer without sending");
-  const transfer = new DataTransfer();
   const canvas = document.createElement("canvas");
   canvas.height = canvas.width = 1;
   const image = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
-  transfer.items.add(new File([image], "draft.png", { type: "image/png" }));
-  nativeInput().dispatchEvent(new ClipboardEvent("paste", { bubbles: true, clipboardData: transfer }));
+  const file = new File([image], "draft.png", { type: "image/png" });
+  const transfer = new DataTransfer();
+  transfer.items.add(file);
+  const picker = nativeInput().form.querySelector('input[type="file"]');
+  let openedPicker = false;
+  picker.addEventListener("click", event => { event.preventDefault(); openedPicker = true; });
+  nativeInput().form.querySelector('[aria-label="添加图片"]').click();
+  if (!openedPicker) throw new Error("Image picker did not open");
+  picker.files = transfer.files;
+  picker.dispatchEvent(new Event("change", { bubbles: true }));
+  await wait(() => document.querySelector('[data-slot="attachment-media"] img')?.naturalWidth === 1, "picked image missing");
+  document.querySelector('[aria-label="移除图片 1"]').click();
+  await wait(() => !document.querySelector(".rv-private-images") && !picker.value, "image not removed");
+  // Resetting the picker also clears its assigned FileList in Chromium.
+  const clipboardData = new DataTransfer();
+  clipboardData.items.add(file);
+  nativeInput().dispatchEvent(new ClipboardEvent("paste", { bubbles: true, clipboardData }));
   await wait(() => document.querySelector(".rv-private-images img")?.naturalWidth === 1, "image preview missing");
   document.querySelector('[aria-label="预览图片 1"]').click();
   await wait(() => document.querySelector(".rv-chat-preview img")?.naturalWidth === 1, "no full preview");

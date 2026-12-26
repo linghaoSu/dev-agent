@@ -200,7 +200,7 @@ dialog{position:fixed;padding:12px;color:var(--t1);max-width:85vw;max-height:85v
 <section id="composer">
 <div id="attachments"></div><div id="preview" hidden></div>
 <textarea id="draft" aria-label="私聊输入" placeholder="追问或粘贴图片…"></textarea>
-<div class="bar"><button id="at" aria-label="添加提交、文件或行段">＋ 上下文</button><small id="counter"></small><small id="hint">↵ 发送</small><span class="space"></span><button id="stop" aria-label="打断回答" class="solid" hidden>■ 停止</button><button id="send" class="primary icon" aria-label="发送" data-icon="send"></button></div>
+<div class="bar"><button id="at" aria-label="添加提交、文件或行段">＋ 上下文</button><button id="photo" aria-label="添加图片" title="添加合成示例图">图片</button><small id="counter"></small><small id="hint">↵ 发送</small><span class="space"></span><button id="stop" aria-label="打断回答" class="solid" hidden>■ 停止</button><button id="send" class="primary icon" aria-label="发送" data-icon="send"></button></div>
 </section>
 <footer><span data-icon="lock"></span>仅你可见 · 不发布到 GitLab</footer>
 </section>
@@ -346,6 +346,7 @@ function toast(note){clearTimeout(toastTimer);$('restore').textContent=note;$('r
 function add(...list){if(locked())return;const old=spans.length;for(const a of list)if(!spans.some(x=>x[0]===a[0]&&x[1]===a[1]))spans.push(a);refs();
  if(!document.body.classList.contains('open'))toast(old===spans.length?'已在私聊中':'已固定到私聊 · 共 '+spans.length+' 项')}
 $('commit').onclick=()=>add(commit);
+$('photo').onclick=()=>{add(synthetic());$('draft').focus()};
 $('at').onclick=()=>display([button('提交 c84e9d1',()=>add(commit)),...files.map(f=>button(f[0],()=>add(f))),button('刷选代码',()=>{fold();$('source0').focus()}),button('粘贴图片',()=>{$('draft').focus();toast('在输入框粘贴剪贴板中的图片')})]);
 let imageCount=0;const pasted=new Set();
 $('draft').onpaste=e=>{

@@ -1,7 +1,9 @@
 import { useLayoutEffect, useEffect, useRef, useState } from "react";
 import type { DiffFile } from "@ci-agent/shared";
 import { StickToBottom as Conversation, type StickToBottomContext } from "use-stick-to-bottom";
-import { MessagesSquare, PanelLeft, PanelRight, Sparkles } from "lucide-react";
+import { MessagesSquare, PanelLeft, PanelRight, Paperclip, Sparkles, X } from "lucide-react";
+import { Attachment, AttachmentAction, AttachmentGroup, AttachmentMedia, AttachmentTitle } from "../../components/ui/attachment.tsx";
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "../../components/ui/input-group.tsx";
 import { Markdown } from "../../components/ai-elements/markdown.tsx";
 import { CopyPathButton } from "./CopyButton.tsx";
 import { ApiError } from "../../api.ts";
@@ -30,6 +32,7 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, open, items, 
   const [left, setLeft] = useState(false);
   const launcher = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDialogElement>(null);
+  const imagePicker = useRef<HTMLInputElement>(null);
   const opened = useRef(false);
   const conversation = useRef<StickToBottomContext>(null);
   const [preview, setPreview] = useState<PrivateImage | null>(null);
@@ -143,7 +146,7 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, open, items, 
   const unavailable = selection !== null &&
     (!sameQuestionRevision(selection, revision) || sameQuestionRevision(selection, staleRevision));
   const waiting = Boolean(awaitingControl || (replyId && !reply)) || (images.length > 0 && !canAskReview);
-  const paste = async (files: File[]) => {
+  const addImages = async (files: File[]) => {
     if (busy || !canAskReview) return;
     setReading(true);
     setError("");
@@ -336,43 +339,54 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, open, items, 
           </>}
         </Conversation>
           {verified && selection && <form className="rv-composer" onSubmit={event => { event.preventDefault(); void send(); }}>
-            <div className="rv-composer-anchor">
-              {replyId && <div className="rv-chat-ref">
-                <span>{reply ? (active ? "引导 · " : "追问 · ") + reply.question.slice(0, 70) : questions.some(row => row.id === replyId) ? "本轮不可追问，请取消关联。" : "正在确认本轮状态…"}</span>
-                <button type="button" className="rv-icon-btn" disabled={busy} onClick={() => setReplyId(null)} aria-label="取消追问">×</button>
-              </div>}
-              {items.map((item, i) => <div className="rv-chat-ref" key={JSON.stringify(item)}>
-                <details><summary>{item.label} · {item.anchor.side === "old" ? "旧" : "新"}</summary>
-                  <pre>{references[i]}</pre>
-                  <button className="rv-btn" type="button" onClick={() => onJump(item)}>定位代码 ↗</button></details>
-                <button type="button" className="rv-icon-btn" disabled={busy} onClick={() => onRemove(i)}
-                  aria-label={"移除 " + item.label}>×</button>
-              </div>)}
-              {!items.length && !replyId && <span>本次审查</span>}
-              {images.length > 0 && <div className="rv-private-images">{images.map((image, index) =>
-                <span key={index}>
-                  <button type="button" className="rv-btn" aria-label={"预览图片 " + (index + 1)}
-                    onClick={() => setPreview(preview === image ? null : image)}>
-                    <img alt="" width={50} height={36} src={"data:" + image.mimeType + ";base64," + image.data} />
-                  </button>
-                  <button type="button" disabled={busy} className="rv-icon-btn" aria-label={"移除图片 " + (index + 1)}
-                    onClick={() => {
-                      if (preview === image) setPreview(null);
-                      setImages(images.filter((_, i) => i !== index));
-                    }}>×</button>
-                </span>)}</div>}
-              {preview && <button type="button" className="rv-chat-preview" onClick={() => setPreview(null)} aria-label="收起图片预览">
-                <img alt="所选配图" src={"data:" + preview.mimeType + ";base64," + preview.data} />
-              </button>}
-              <code className="rv-question-sha" title={selection.headSha}>HEAD {selection.headSha.slice(0, 8)}<span className="rv-sr-only">{selection.headSha.slice(8)}</span></code>
-            </div>
-            {unavailable && <p role="status">此审查版本已不可提问。草稿保留在这里。</p>}
-            <div className="rv-composer-editor">
-              <textarea aria-label="问题" maxLength={4000} onPaste={event => {
+            {canAskReview && <input hidden ref={imagePicker} type="file" accept="image/png,image/jpeg,image/webp" multiple
+              aria-label="选择图片" disabled={busy || unavailable} onChange={event => {
+                const files = Array.from(event.currentTarget.files ?? []);
+                event.currentTarget.value = "";
+                if (files.length) void addImages(files);
+              }} />}
+            <InputGroup aria-label="问题与引用" className="rv-chat-input">
+              <InputGroupAddon align="block-start" className="rv-composer-anchor">
+                {(replyId || items.length > 0) && <AttachmentGroup aria-label="对话引用" className="rv-chat-context">
+                  {replyId && <Attachment size="xs" className="rv-chat-ref">
+                    <AttachmentTitle>{reply ? (active ? "引导 · " : "追问 · ") + reply.question.slice(0, 70) : questions.some(row => row.id === replyId) ? "本轮不可追问，请取消关联。" : "正在确认本轮状态…"}</AttachmentTitle>
+                    <AttachmentAction type="button" className="rv-icon-btn" disabled={busy} onClick={() => setReplyId(null)} aria-label="取消追问"><X size={14} /></AttachmentAction>
+                  </Attachment>}
+                  {items.map((item, i) => <Attachment size="xs" className="rv-chat-ref" key={JSON.stringify(item)}>
+                    <details><summary><AttachmentTitle>{item.label} · {item.anchor.side === "old" ? "旧" : "新"}
+                      {item.start ? " · 列 " + item.start + "–" + item.end : ""}</AttachmentTitle></summary>
+                      <pre>{references[i]}</pre>
+                      <button className="rv-btn" type="button" onClick={() => onJump(item)}>定位代码 ↗</button></details>
+                    <AttachmentAction type="button" className="rv-icon-btn" disabled={busy} onClick={() => onRemove(i)}
+                      aria-label={"移除 " + item.label}><X size={14} /></AttachmentAction>
+                  </Attachment>)}
+                </AttachmentGroup>}
+                {!items.length && !replyId && <span>本次审查</span>}
+                {images.length > 0 && <AttachmentGroup className="rv-private-images">{images.map((image, index) =>
+                  <Attachment size="xs" key={index} className="rv-chat-ref">
+                    <AttachmentMedia variant="image">
+                      <button type="button" aria-label={"预览图片 " + (index + 1)}
+                        onClick={() => setPreview(preview === image ? null : image)}>
+                        <img alt="" width={36} height={36} src={"data:" + image.mimeType + ";base64," + image.data} />
+                      </button>
+                    </AttachmentMedia>
+                    <AttachmentAction type="button" disabled={busy} className="rv-icon-btn" aria-label={"移除图片 " + (index + 1)}
+                      onClick={() => {
+                        if (preview === image) setPreview(null);
+                        setImages(images.filter((_, i) => i !== index));
+                      }}><X size={14} /></AttachmentAction>
+                  </Attachment>)}</AttachmentGroup>}
+                {preview && <button type="button" className="rv-chat-preview" onClick={() => setPreview(null)} aria-label="收起图片预览">
+                  <img alt="所选配图" src={"data:" + preview.mimeType + ";base64," + preview.data} />
+                </button>}
+                <code className="rv-question-sha" title={selection.headSha}>HEAD {selection.headSha.slice(0, 8)}<span className="rv-sr-only">{selection.headSha.slice(8)}</span></code>
+              </InputGroupAddon>
+              {unavailable && <p role="status">此审查版本已不可提问。草稿保留在这里。</p>}
+              <InputGroupTextarea aria-label="问题" maxLength={4000} onPaste={event => {
                 const files = Array.from(event.clipboardData.files);
                 if (!files.length || !canAskReview) return;
                 event.preventDefault();
-                void paste(files);
+                void addImages(files);
               }} onKeyDown={event => {
                 if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                   event.preventDefault();
@@ -382,18 +396,19 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, open, items, 
                 attempt.current = null;
                 setText(event.target.value);
               }} placeholder={steer || awaitingControl ? "补充当前回答的方向…" : active ? "补充方向，停止当前回答后继续…" : reply ? "继续追问…" : canAskReview ? "提问或粘贴图片…" : "针对所选代码行提问…"} readOnly={busy} rows={2} value={text} />
-            </div>
-            {tooLong && <p role="status">最多引用 8 段代码，共 100 行、16 KiB。请移除部分引用。</p>}
-            {error && <p className="rv-composer-error" role="alert">{error}</p>}
-            <div className="rv-composer-footer">
-              <div className="rv-composer-buttons">
+              {tooLong && <p role="status">最多引用 8 段代码，共 100 行、16 KiB。请移除部分引用。</p>}
+              {error && <p className="rv-composer-error" role="alert">{error}</p>}
+              <InputGroupAddon align="block-end" className="rv-composer-footer rv-composer-buttons">
+                {canAskReview && <InputGroupButton className="rv-icon-btn" size="icon-sm" aria-label="添加图片"
+                  title="选择图片，也可直接粘贴" disabled={busy || unavailable || images.length >= 4}
+                  onClick={() => imagePicker.current?.click()}><Paperclip size={16} /></InputGroupButton>}
                 <span role="status">{awaitingControl ? "暂不能继续引导，可等待或手动停止" :
                   steer ? (queuedFor === reply?.id && !question ? "引导已排队" : "引导当前回答，不中断") :
                   active ? "引导会先停止当前回答" : reply ? "继续对话" : "Enter 发送 · Shift + Enter 换行"}</span>
-                {active && <button className="rv-btn" type="button" disabled={busy} onClick={() => void stop()}>停止</button>}
-                <button className="rv-btn rv-primary" aria-label={active ? "引导" : "发送"} title={steer ? "引导当前回答" : active ? "停止并发送引导" : "发送"} disabled={unavailable || waiting || busy || tooLong || !question} type="submit"><Icon name="arrow" /></button>
-              </div>
-            </div>
+                {active && <InputGroupButton className="rv-btn" disabled={busy} onClick={() => void stop()}>停止</InputGroupButton>}
+                <InputGroupButton className="rv-btn rv-primary" size="icon-sm" aria-label={active ? "引导" : "发送"} title={steer ? "引导当前回答" : active ? "停止并发送引导" : "发送"} disabled={unavailable || waiting || busy || tooLong || !question} type="submit"><Icon name="arrow" /></InputGroupButton>
+              </InputGroupAddon>
+            </InputGroup>
           </form>}
         <footer className="rv-chat-privacy"><Icon name="lock" />仅你可见 · 不发布到 GitLab</footer>
     </dialog>
