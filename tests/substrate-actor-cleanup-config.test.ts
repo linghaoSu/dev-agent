@@ -48,17 +48,22 @@ describe("Substrate Actor cleanup opt-in", () => {
       const port = await new Promise<number>((resolve, reject) => {
         server.bindAsync("127.0.0.1:0", tls, (error, port) => error ? reject(error) : resolve(port));
       });
-      const probe = (authority: string | undefined) => {
-        writeFileSync(file("config.json"), JSON.stringify({ ...cleanup, address: "127.0.0.1:" + port, authority,
+      const probe = (authority: string | undefined, review?: object) => {
+        writeFileSync(file("config.json"), JSON.stringify({ ...cleanup, address: "127.0.0.1:" + port, authority, review,
           caFile: file("ca.crt"), certFile: file("client.crt"), keyFile: file("client.key") }));
-        return promisify(execFile)(process.execPath, ["--import", "tsx", "src/runtime/substrate/check-control.ts"], {
+        return promisify(execFile)(process.execPath, ["--import", "tsx", "src/runtime/substrate/check-control.ts", "--with-egress"], {
           cwd: "apps/server", env: { PATH: process.env.PATH, SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE: file("config.json") },
           timeout: 15_000,
         });
       };
       await expect(probe(cleanup.authority)).resolves.toMatchObject({ stdout: "Substrate Control GetActor completed.\n" });
       await expect(probe("other.example.invalid")).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("GetActor failed") });
-      expect(seen).toEqual([[cleanup.authority, cleanup.atespace]]);
+      await expect(probe(cleanup.authority, {
+        project: { id: 1, pathWithNamespace: "group/demo" }, reviewOrigin: "https://callback.example.test",
+        workerSelector: { pool: "demo" }, resources: {}, model: { provider: "codex-native-oauth" },
+        gitlabCredentialUri: "ate-secret://k8s.io/demo/gitlab/read", images: { codex: "a", manager: "b", checkout: "c" },
+      })).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("SUBSTRATE_ACTOR_JWT_ISSUER") });
+      expect(seen).toEqual([[cleanup.authority, cleanup.atespace], [cleanup.authority, cleanup.atespace]]);
     } finally {
       server.forceShutdown();
       close();

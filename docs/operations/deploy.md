@@ -14,13 +14,30 @@ git clone --depth 1 --branch "${tag:?Set tag to a release tag}" https://github.c
 
 Initialization checks the repository, release tag, checkout commit and four image digests, then generates a database password, webhook secret and token encryption key. It creates `deploy/.env` with mode 0600 and refuses to replace an existing file. Edit the file to set `PUBLIC_BASE_URL`, `GITLAB_URL`, the bot token and username, and the OAuth client ID and secret. The startup command uses the file’s core image, database, GitLab, site URL and port values even if the shell exports the same variables. Back up the keys privately.
 
-For [external Substrate](./substrate-external), prepare the private directory and enable `COMPOSE_FILE` and `SUBSTRATE_CONFIG_DIR` in the same file. Check the issuer and [gateway egress](./substrate-egress) separately before enabling reviews.
+For [external Substrate](./substrate-external), run `connect` once after filling in the GitLab fields. Skip this step for Docker alone.
 
 ```bash
-bash deploy/release.sh up
+bash deploy/release.sh up "$tag"
 ```
 
-Startup pulls images including the Runner, runs a read-only check for an external control plane when configured, starts PostgreSQL and Redis, migrates the database, starts all services and checks the Server and Web endpoints. Correct any error before retrying `up`. Database migrations are not automatically reversed. [Connect a project and check a review](../guide/getting-started.md#connect-project). For existing deployments follow the upgrade guidance below and retain the original keys and mounts.
+With a tag, `up` checks the effective Compose images against the published manifest before pulling images or migrating. This includes the Runner and the Server image used by `docker-capture`. Run `bash deploy/release.sh check "$tag"` for the same configuration and read-only connectivity checks without a rollout. Both commands check external Control when configured and review egress and issuer keys when review routes exist. The probe may pull the Server image.
+
+Startup pulls images including the Runner, starts PostgreSQL and Redis, migrates the database, starts all services and checks the Server and Web endpoints. Correct any error before retrying `up`. Database migrations are not automatically reversed. [Connect a project and check a review](../guide/getting-started.md#connect-project).
+
+## Upgrade an official installation
+
+Use the same host and Compose project `dev-agent`. Set `tag` to the new release. In the parent of the current checkout, prepare a **new** checkout beside it. Leave the running installation intact.
+
+```bash
+previous="$PWD/dev-agent/deploy/.env"
+git clone --depth 1 --branch "${tag:?Set tag to the new release}" https://github.com/linghaoSu/dev-agent.git dev-agent-next &&
+  cd dev-agent-next &&
+  bash deploy/release.sh upgrade "$tag" "$previous"
+```
+
+`upgrade` copies the previous settings, replaces the four official image pins written by `init`, and performs the tagged preflight before creating a new mode-0600 `deploy/.env`. It preserves keys, absolute mounts and external routes. It refuses to overwrite an existing file. For custom images, relative mounts or private Compose files, use the manual steps below. Untagged `check` and `up` honor custom images and skip the release comparison.
+
+Confirm the database and mount paths. Back up PostgreSQL, credentials and persistent directories, pause new work and drain tasks and sessions. From the new checkout run `bash deploy/release.sh up "$tag"`. Keep the previous checkout for rollback. Verify schema compatibility or restore the database backup before returning to the previous release. Manage external Substrate upgrades [separately](./substrate-external).
 
 ## Operator handbook
 

@@ -4,6 +4,8 @@
 
 ## 网关应放行哪些地址
 
+使用[官方发布版](./deploy)且本机已有 Server 镜像时，执行 `bash deploy/release.sh targets` 离线列出目标。再运行 `bash deploy/release.sh check "$tag"` 核对实际镜像和 Control 连接。配置评审后还会检查代理设置与签发方密钥。两条命令都不会修改网关或防火墙。
+
 以部署机上**当前生效的 Compose 文件和环境**运行下方命令。示例使用外部集群覆盖文件。已有专用覆盖文件时，保留原有组合、项目名、挂载和镜像版本。先使用包含预检命令的 Server 镜像。
 
 ```bash

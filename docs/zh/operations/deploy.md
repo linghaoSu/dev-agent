@@ -14,13 +14,30 @@ git clone --depth 1 --branch "${tag:?Set tag to a release tag}" https://github.c
 
 初始化会核对发布仓库、标签、当前提交和四个镜像摘要，生成数据库口令、Webhook 密钥和令牌加密密钥。文件 `deploy/.env` 权限为 0600，重复执行会保留原文件并退出。编辑该文件，填写 `PUBLIC_BASE_URL`、`GITLAB_URL`、机器人令牌和用户名、OAuth 客户端 ID 和密钥。启动脚本以文件里的核心镜像、数据库、GitLab、站点地址和端口配置为准，避免当前终端的同名变量改变迁移目标或登录凭据。妥善备份密钥，不要上传配置文件。
 
-使用现有 Substrate 时，按[外部接入](./substrate-external)准备私有目录，在同一文件中启用 `COMPOSE_FILE` 与 `SUBSTRATE_CONFIG_DIR`。启用评审前另行检查签发方与[网关出口](./substrate-egress)。
+使用[现有 Substrate](./substrate-external)时，填完 GitLab 配置后运行一次 `connect`。只用 Docker 时跳过这一步。
 
 ```bash
-bash deploy/release.sh up
+bash deploy/release.sh up "$tag"
 ```
 
-启动命令会拉取镜像（含 Runner），在配置外部控制面时先执行只读查询，再启动 PostgreSQL 和 Redis、执行数据库迁移、启动完整服务栈并检查 Server 和 Web。失败时排查后重新执行 `up`。迁移不会自动撤销。首次安装后请[接入项目并验证审查](../guide/getting-started.md#connect-project)。已有实例请按下方升级步骤保留原数据、密钥和挂载。
+带标签运行 `up` 时，脚本在拉取镜像和数据库迁移前，将 Compose 实际生效的镜像与发布清单逐一核对，包括 Runner 和 `docker-capture` 复用的 Server 镜像。只做配置和连接预检可运行 `bash deploy/release.sh check "$tag"`。两条命令都会对已接入的外部控制面执行只读查询，配置评审路由后还会检查出口规则和签发方密钥。预检可能拉取 Server 镜像。
+
+启动命令会拉取镜像（含 Runner）、启动 PostgreSQL 和 Redis、执行数据库迁移、启动完整服务栈并检查 Server 和 Web。失败时排查后重新执行 `up`。迁移不会自动撤销。首次安装后请[接入项目并验证审查](../guide/getting-started.md#connect-project)。
+
+## 升级官方发布版
+
+沿用同一主机和 Compose 项目名 `dev-agent`。将 `tag` 设为目标发布标签。从旧目录的上一级执行以下命令，在旁边**新建目录**，保留运行中的安装。
+
+```bash
+previous="$PWD/dev-agent/deploy/.env"
+git clone --depth 1 --branch "${tag:?Set tag to the new release}" https://github.com/linghaoSu/dev-agent.git dev-agent-next &&
+  cd dev-agent-next &&
+  bash deploy/release.sh upgrade "$tag" "$previous"
+```
+
+`upgrade` 复制原配置，只替换 `init` 写入的四个官方镜像摘要。发布清单与连接预检通过后才创建权限为 0600 的 `deploy/.env`，保留密钥、绝对路径挂载和外部路由，拒绝覆盖已有文件。使用自定义镜像、相对路径挂载或私有 Compose 文件时，按下方手工步骤升级。省略标签的 `check` 和 `up` 会保留自定义镜像并跳过发布清单比对。
+
+核对数据库和挂载路径。备份 PostgreSQL、凭据和持久化目录，暂停接单，等任务与会话结束后在新目录执行 `bash deploy/release.sh up "$tag"`。保留旧目录供回退。切回旧版前确认数据库结构兼容，必要时恢复备份。外部 Substrate 由集群管理员[单独升级](./substrate-external)。
 
 ## 运维手册
 
