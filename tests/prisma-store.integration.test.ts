@@ -1417,12 +1417,12 @@ describePrisma("Substrate review intake receipts", () => {
     const route = `/internal/substrate/runs/${runId}`;
     const app = Fastify();
     const config = loadConfig({ RUNNER_IMAGE: "runner:latest", BROWSER_ARTIFACT_ROOT: root });
-    const { taskForUser } = createRouteAccess({ config, store, userAuth: { enabled: true,
+    const { taskForUser, hasProjectAccess } = createRouteAccess({ config, store, userAuth: { enabled: true,
       hasProjectAccess: async (user, project, minimum) => user.id === 7 && project === 1 && minimum === 20 } });
     app.addHook("onRequest", async request => {
-      if (request.headers["x-reader"]) setOauthUser(request, { id: Number(request.headers["x-reader"]) } as AuthenticatedGitLabUser);
+      if (request.headers["x-reader"]) setOauthUser(request, { id: Number(request.headers["x-reader"]), scopes: ["read_api"] } as AuthenticatedGitLabUser);
     });
-    registerTaskDetailRoutes(app, { config, store, taskForUser, sessions: {}, taskApiOptions: () => ({}),
+    registerTaskDetailRoutes(app, { config, store, taskForUser, hasProjectAccess, sessions: {}, taskApiOptions: () => ({}),
       taskProfileFiltered: async () => ({}), readSubagentThreads: async () => [], operatorLogRedactor: createTaskRedactor({ secrets: [] }) });
     registerSubstrateReviewIntake(app, receipts, verify);
     const operation = { action: "open", status: "ok", timestamp: "2026-01-01T00:00:00.000Z" };

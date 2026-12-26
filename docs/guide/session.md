@@ -1,6 +1,6 @@
 # Interactive Sessions (Users)
 
-Commenting `/session open` on an MR gets you a terminal connected to the agent container. This page explains how to connect, who can connect, and what you can change inside a session. For command options see [Command reference](commands.md#session).
+Open the **Terminal** tab on a completed MR task or comment `/session open` on the MR to connect to an agent. This page explains how to connect, who can connect, and what you can change inside a session. For command options see [Command reference](commands.md#session).
 
 Claude Code interactive sessions use the normal permission prompts. The selected model is available after the workspace setup.
 
@@ -8,10 +8,16 @@ Claude Code interactive sessions use the normal permission prompts. The selected
 
 Comment `/session open` on a Merge Request. With GitLab OAuth enabled, the bot creates a protected WebTTY link. It does not start the process immediately or publish a shareable CLI token in the comment. An open-mode Docker deployment without OAuth starts the process during `/session open` and posts token-bearing WebTTY and CLI details. Anyone with the token can attach until the session expires or closes, so keep those details private.
 
-In the task detail terminal, your current GitLab login connects sessions. For a
-project with Substrate sessions enabled, opening Terminal from a completed
-review and commenting `/session open` on that MR open the same session. Both
-actions require GitLab Developer access, and only the session owner may attach.
+With GitLab OAuth, select **Terminal → Open session** on a completed MR task.
+You need write authorization and at least Developer access. Docker requires the
+same open MR, commit and retained workspace. Substrate requires a completed
+review with sessions enabled. If the MR has changed, run a new review first.
+
+The session belongs to the account that opened it. Choose **Reconnect** to
+resume the same process, or **Close session** to end it. Reopening creates a
+new session. Terminal output stays out of the shared task log. A signed
+`/session open` or `/session url` from the owner can retrieve the existing
+link, and a signed `/session close` can end the session.
 
 A project enabled only for additional native MR reviews has no interactive access to those review tasks. Its Terminal tab shows that access is unavailable. A separate Runner session opened from an MR cannot attach to that review.
 
@@ -42,7 +48,7 @@ attachment takes over terminal geometry from the first.
 
 Docker checks the selected executable inside the actual container. If it is missing, configure the corresponding [agent add-on](../operations/agent-addons.md) or an executable available in that image, then open a new session. When OAuth delays startup until first connection, the GitLab comment supplies a link to start the session and WebTTY reports the missing executable.
 
-For Docker sessions with OAuth, visitors first log in through the GitLab OAuth "Session / write operations" tier. The first user to attach is atomically bound as the session's actual user; the same user can reconnect, and other users are rejected. A session does not require the actual user to be the comment author, but every operation can be attributed to the actually logged-in user.
+For a separate Docker session created by an MR comment, visitors first log in through the GitLab OAuth "Session / write operations" tier. The first user to attach is atomically bound as the session's actual user; the same user can reconnect, and other users are rejected. A session does not require the actual user to be the comment author, but every operation can be attributed to the actually logged-in user.
 
 When a connection drops, the Terminal tab refreshes the session status. Reconnect manually if the session is still open. An expired session shows as closed.
 
@@ -87,7 +93,7 @@ CI_AGENT_SESSION_TOKEN='<one-time-token>' pnpm attach <task-id> --url wss://robo
 
 The CLI sends the token in the WebSocket handshake's `Authorization: Bearer` header, never in the URL; a self-managed reverse proxy must forward that header. The older `--token <one-time-token>` form still works (it wins when both are given), so previously copied commands keep connecting. The whole command line still goes into shell history; to keep the token out of it, paste it with `read -rs CI_AGENT_SESSION_TOKEN && export CI_AGENT_SESSION_TOKEN` first and then run the command without it.
 
-`/session url` re-publishes the current OAuth WebTTY link. `/session close` terminates the process and closes a Docker session.
+`/session url` re-publishes the current OAuth WebTTY link. `/session close` terminates the process and closes a Docker session. A Docker session opened from task details requires the owner’s signed command.
 
 For a Substrate session, only the GitLab account that opened it can see its status, open its WebTTY link or close it. The owner can use `/session url` and `/session close` on deployments with signed GitLab webhooks, with GitLab write authorization and at least Developer project access. Turning off the Substrate rollout prevents new openings. Existing owners can still retrieve their link and close their session.
 

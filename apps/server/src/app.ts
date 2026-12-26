@@ -504,7 +504,7 @@ export async function createServerApp({
 
   registerTaskDetailRoutes(fastify, {
     config, store, sessions,
-    playwrightPreviewEnabled: Boolean(dockerPlaywrightFrames), nativeFrames, taskForUser, taskApiOptions, operatorLogRedactor, taskProfileFiltered,
+    playwrightPreviewEnabled: Boolean(dockerPlaywrightFrames), nativeFrames, taskForUser, hasProjectAccess, taskApiOptions, operatorLogRedactor, taskProfileFiltered,
     readSubagentThreads: createCodexTaskSubagentReader(async task => {
       const route = providerResolvedFromTask(task);
       return route?.gateway && route.credentialId

@@ -4,10 +4,10 @@ import type { ServerAppDependencies } from "../app.ts";
 import { isPinnedSubstrateReview } from "../runner-route.ts";
 import { SessionActionError } from "../store.ts";
 import { hasWriteScope, type GitLabUserAuth } from "./gitlab-user-auth.ts";
-import { openSubstrateTaskSession, readSessionMergeRequest } from "./substrate-session-open.ts";
+import { openOwnedTaskSession, readSessionMergeRequest } from "./task-session-open.ts";
 import { DEVELOPER_ACCESS } from "./route-access.ts";
 
-type SubstrateMrSessionInput = Parameters<typeof openSubstrateTaskSession>[0] & {
+type SubstrateMrSessionInput = Parameters<typeof openOwnedTaskSession>[0] & {
   payload: GitLabWebhookPayload;
   action: "open" | "url";
   publicBaseUrl: string;
@@ -171,7 +171,7 @@ export async function handleSubstrateMrSessionCommand({
       const rejection = await consumeOnce();
       if (rejection) throw new SessionActionError(rejection, 409, "Post a new command to request a session");
     });
-    ({ webUrl } = await openSubstrateTaskSession({ store, sessions, gitlabUserClientFactory }, task, user, "gitlab", consumeNote));
+    ({ webUrl } = await openOwnedTaskSession({ store, sessions, gitlabUserClientFactory }, task, user, "gitlab", consumeNote));
   } catch (error) {
     if (!(error instanceof SessionActionError)) throw error;
     if (receipt && ["session_note_already_consumed", "session_note_stale", "session_note_head_unverified", "gitlab_unavailable"].includes(error.reason)) {

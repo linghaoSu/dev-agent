@@ -27,15 +27,15 @@ function render(selectedTask: Task, value: TaskDetail, currentUsername = "owner"
 
 const session = { id: "current-session", status: "OPEN" as const, expiresAt: "2030-01-01T00:00:00Z", gitlabUsername: "owner" };
 
-function nativeDetail(value: Task, session?: TaskDetail["session"]): TaskDetail {
+function terminalDetail(value: Task, session?: TaskDetail["session"]): TaskDetail {
   return { ...detail(value, session), sessionTerminalOpen: true };
 }
 
 describe("console task sessions", () => {
-  it("shows native controls only with server confirmation for the selected task", () => {
-    expect(render(task({ status: "RUNNING" }), nativeDetail(task()))).toContain(">开启会话<");
+  it("shows session controls only with server confirmation for the selected task", () => {
+    expect(render(task({ status: "RUNNING" }), terminalDetail(task()))).toContain(">开启会话<");
     expect(render(task(), detail(task()))).not.toContain(">开启会话<");
-    expect(render(task(), nativeDetail(task({ id: "another" })))).not.toContain(">开启会话<");
+    expect(render(task(), terminalDetail(task({ id: "another" })))).not.toContain(">开启会话<");
   });
 
   it("does not suggest attaching another Runner to an unavailable native review", () => {
@@ -47,7 +47,7 @@ describe("console task sessions", () => {
     expect(render(task(), detail(task({ id: "previous" })))).not.toContain("/session open");
   });
 
-  it("keeps Docker opening and reopening on the existing slash-command flow", () => {
+  it("keeps the existing slash-command flow without task terminal support", () => {
     const docker = task({ runnerExecution: undefined });
     const runningDocker = task({ status: "RUNNING", runnerExecution: undefined });
     expect(render(runningDocker, detail(runningDocker))).toContain("/session open");
@@ -59,17 +59,17 @@ describe("console task sessions", () => {
   });
 
   it("offers close for the current open session and reopen after closing", () => {
-    const open = render(task(), nativeDetail(task(), session));
+    const open = render(task(), terminalDetail(task(), session));
     expect(open).toContain("关闭会话");
     expect(open).toContain(`会话最晚于 ${formatTimestamp(session.expiresAt)} 到期。GitLab 登录凭证可能更早到期。`);
-    const closed = render(task(), nativeDetail(task(), { ...session, status: "CLOSED" }));
+    const closed = render(task(), terminalDetail(task(), { ...session, status: "CLOSED" }));
     expect(closed).toContain("重新开启会话");
     expect(closed).not.toContain(formatTimestamp(session.expiresAt));
     expect(closed).not.toContain("过期");
   });
 
   it("asks for refresh when a still-open session passes its upper bound", () => {
-    const html = render(task(), nativeDetail(task(), { ...session, expiresAt: "2000-01-01T00:00:00Z" }));
+    const html = render(task(), terminalDetail(task(), { ...session, expiresAt: "2000-01-01T00:00:00Z" }));
     expect(html).toContain("会话时限已到，请刷新确认状态。");
     expect(html).not.toContain("会话已关闭");
   });
@@ -81,14 +81,14 @@ describe("console task sessions", () => {
   });
 
   it("does not expose an old task's session while the next task detail is loading", () => {
-    const html = render(task({ id: "next-task" }), nativeDetail(task(), session));
+    const html = render(task({ id: "next-task" }), terminalDetail(task(), session));
     expect(html).not.toContain("关闭会话");
     expect(html).not.toContain("@owner");
     expect(html).not.toContain("生成 CLI / iTerm 令牌");
   });
 
   it("disables close when the observed session belongs to another logged-in user", () => {
-    const html = render(task(), nativeDetail(task(), session), "other-user");
+    const html = render(task(), terminalDetail(task(), session), "other-user");
     expect(html).toMatch(/<button[^>]+disabled=""[^>]+title="只能关闭当前登录用户的会话"[^>]*>关闭会话<\/button>/);
   });
 });

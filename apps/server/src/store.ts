@@ -789,6 +789,8 @@ export interface CreateSessionContext {
   owner?: { gitlabUserId: number; gitlabUsername: string };
   /** Native review source, rechecked under the task lock when opening. */
   substrateSource?: { headSha: string; generation: number };
+  /** The retained Docker workspace and revision must still belong to the selected task. */
+  dockerSource?: { headSha: string; generation: number; containerId: string };
   /** An idempotent open must not silently turn a concurrent close into a reopen. */
   expectedOpenSessionId?: string;
 }
@@ -3916,14 +3918,23 @@ export class InMemoryStore implements TaskStore {
     expiresAt: string,
     context: CreateSessionContext = {},
   ): Promise<AgentSession> {
-    assertTaskSessionCreationAllowed(this.tasks.get(taskId), context);
+    const task = this.tasks.get(taskId);
+    assertTaskSessionCreationAllowed(task, context);
+    if (context.workspacePath && (context.dockerSource || task?.trigger === "SESSION_OPEN")) {
+      for (const session of this.sessions.values()) {
+        if (session.taskId !== taskId && session.workspacePath === context.workspacePath && session.status === "OPEN" &&
+            Date.parse(session.expiresAt) > Date.now() && (context.dockerSource || this.tasks.get(session.taskId)?.trigger !== "SESSION_OPEN")) {
+          throw new SessionActionError("session_busy", 409, "Another session owns this workspace");
+        }
+      }
+    }
     const existing = this.sessions.get(taskId);
     assertExpectedOpenSession(existing, context);
     if (context.owner && existing?.status === "OPEN") return existingOwnedSession(existing, context.owner.gitlabUserId);
     const createdAtMs = Math.max(Date.now(), this.lastSessionCreatedAtMs + 1);
     this.lastSessionCreatedAtMs = createdAtMs;
     const session: AgentSession = {
-      id: !context.substrateSource && existing ? existing.id : randomUUID(),
+      id: !context.owner && existing ? existing.id : randomUUID(),
       taskId,
       agent,
       status: "OPEN",
@@ -3931,7 +3942,7 @@ export class InMemoryStore implements TaskStore {
       workspacePath: context.workspacePath,
       attachTokenHash,
       expiresAt,
-      createdAt: !context.substrateSource && existing?.status === "OPEN" ? existing.createdAt : new Date(createdAtMs).toISOString(),
+      createdAt: !context.owner && existing?.status === "OPEN" ? existing.createdAt : new Date(createdAtMs).toISOString(),
       ...(context.owner ?? {}),
     };
     this.sessions.set(taskId, session);
@@ -6995,14 +7006,30 @@ export const MERGE_REQUEST_SESSION_SOURCE_TRIGGERS: readonly TriggerType[] = (Ob
 /** An expired retirement lease may still have an unconfirmed remote delete. */
 export function assertTaskSessionCreationAllowed(task: Task | undefined, context: CreateSessionContext = {}): void {
   if (task?.runOwner?.startsWith("ax-retirement-")) throw new SessionActionError("task_retiring", 409, "AX 沙箱正在回收，不能创建或重新打开会话");
-  if (context.substrateSource && !context.owner) throw new SessionActionError("session_owner_required", 403, "An authenticated session owner is required");
+  const source = context.substrateSource ?? context.dockerSource;
+  if (source && !context.owner) throw new SessionActionError("session_owner_required", 403, "An authenticated session owner is required");
   if (!context.owner) return;
-  const source = context.substrateSource;
-  if (!source || !isSubstrateSessionSource(task) || task.headSha !== source.headSha || (task.generation ?? 1) !== source.generation ||
-      context.containerId || context.workspacePath || !Number.isSafeInteger(context.owner.gitlabUserId) ||
+  const matches = context.dockerSource
+    ? !context.substrateSource && isDockerSessionSource(task) && task.containerId === context.dockerSource.containerId &&
+      task.workspacePath === context.workspacePath
+    : isSubstrateSessionSource(task) && !context.workspacePath;
+  if (!matches || !source || !task || task.headSha !== source.headSha || (task.generation ?? 1) !== source.generation ||
+      context.containerId || !Number.isSafeInteger(context.owner.gitlabUserId) ||
       context.owner.gitlabUserId <= 0 || !context.owner.gitlabUsername.trim()) {
-    throw new SessionActionError("task_changed", 409, "Substrate review source changed; refresh the task");
+    throw new SessionActionError("task_changed", 409, "Session source changed; refresh the task");
   }
+}
+
+export function isDockerSessionSource(task: Task | undefined): task is Task & Required<Pick<Task, "mergeRequest" | "headSha" | "workspacePath" | "containerId">> {
+  return Boolean(task && task.status === "COMPLETED" && task.startedAt && task.mergeRequest && !task.privateReviewQuestion &&
+    MERGE_REQUEST_SESSION_SOURCE_TRIGGERS.includes(task.trigger) && !isPinnedSubstrateReview(task) && savedRunnerRoute(task) !== "ax" &&
+    task.workspacePath?.trim() && task.containerId?.trim() && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(task.headSha ?? "") &&
+    (!task.runOwner || Date.parse(task.runClaimUntil ?? "") <= Date.now()));
+}
+
+export function matchesDockerSessionWorkspace(task: Task, lifecycle: MergeRequestLifecycle | undefined): boolean {
+  return lifecycle?.status === "OPEN" && lifecycle.generation === (task.generation ?? 1) &&
+    lifecycle.headSha === task.headSha && lifecycle.workspacePath === task.workspacePath && lifecycle.containerId === task.containerId;
 }
 
 export function isSubstrateSessionSource(task: Task | undefined): task is Task {
