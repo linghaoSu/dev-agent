@@ -7,6 +7,7 @@ on:
       - '.github/workflows/docker-coding-agent-addon.yml'
       - 'fixtures/docker-coding-agent-addon/**'
       - 'fixtures/agy-addon/**'
+      - 'fixtures/docker-native-pty/verify-session.mts'
       - 'docker/agy-addon.*'
       - 'docker/substrate-claude-review.mjs'
       - 'docker/substrate-coding-agent-addon.Dockerfile'
@@ -18,6 +19,7 @@ on:
       - 'apps/server/src/http/credential*.ts'
       - 'apps/server/src/interactive-login*.ts'
       - 'apps/server/src/runner-options.ts'
+      - 'apps/server/src/session.ts'
       - 'packages/runner/src/**'
       - 'packages/shared/src/types.ts'
   workflow_dispatch:
@@ -99,6 +101,7 @@ jobs:
             done
           done
           AGY_REVISION=$(git -C "$fixture" rev-parse HEAD) pnpm exec vitest run tests/agy-addon-upgrade.integration.test.ts --reporter=verbose
+          pnpm exec tsx fixtures/docker-native-pty/verify-session.mts --agy
   docker-coding-agent-addon:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
