@@ -7,12 +7,12 @@ When the selected executable is missing, Docker tasks record the cause in the ta
 
 ## Register your own coding agent
 
-A deployment administrator installs a trusted adapter. Each user signs into their own account in **My credentials**. Keep the same ID when upgrading that adapter. Reusing an ID for a different service would give it access to existing bindings and credentials.
+A deployment administrator installs a trusted adapter. Each user signs into their own account in **My credentials**. Keep the same ID when upgrading that adapter. Give each service its own ID and declare its authorization scope with `serviceId`.
 
 Set `CODING_AGENT_ADDONS` in the deployment environment to a single-line JSON array. This synthetic example shows the shape. Replace both image references with your own reviewed digests. Omit `substrateAnthropicImage` on Docker-only deployments.
 
 ```dotenv
-CODING_AGENT_ADDONS='[{"id":"addon-ink","displayName":"Ink","image":"registry.example.org/ink@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","login":["interactive","apikey","json"],"substrateAnthropicImage":"registry.example.org/ink-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]'
+CODING_AGENT_ADDONS='[{"id":"addon-ink","serviceId":"ink-public","displayName":"Ink","image":"registry.example.org/ink@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","login":["interactive","apikey","json"],"substrateAnthropicImage":"registry.example.org/ink-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]'
 ```
 
 Run the normal release migration and restart the server and workers with the same configuration. The additive migration stores the full addon ID for tasks and sessions. The ID starts with `addon-` and a lowercase letter, followed by up to 30 lowercase letters, digits or hyphens. Use a separate ID for each agent. Keep credentials and shell commands out of the registry.
@@ -20,6 +20,23 @@ Run the normal release migration and restart the server and workers with the sam
 1. Open **My credentials**, choose **New credential**, and select **Ink · addon-ink**. The first method in `login` is selected initially. Only the listed methods are enabled.
 2. Complete the device flow or paste the key or JSON. Run **Verify** for pasted values. Successful CLI login starts verification automatically.
 3. Bind the verified account to this agent in project, group or system settings. Select the agent and model in run preferences or use `/review --agent addon-ink`. A matching binding is required. Before removing an addon, switch defaults and drain active tasks.
+
+### Preflight and roll back an adapter
+
+Load the reviewed Server image in advance. Export `SERVER_IMAGE`, the proposed `CODING_AGENT_ADDONS` and, if used, `DEFAULT_AGENT`. Run the preflight with networking disabled and no credential mounts.
+
+```bash
+docker run --rm --pull never --network none -e CODING_AGENT_ADDONS -e DEFAULT_AGENT \
+  -w /app/apps/server "$SERVER_IMAGE" node --import tsx src/check-coding-agent-addons.ts
+```
+
+The check uses the startup parser. It reports entries by zero-based position, Docker and optional Substrate review support, and whether each authorization scope is explicit. A missing image pin, duplicate ID or unsupported login method returns exit code 1. It never starts an adapter, signs in or reads or writes credentials. Verify publisher, image availability and the executable in isolated CI separately.
+
+The optional `serviceId` names an authorization domain, such as a specific tenant or issuer. Use a lowercase letter followed by up to 62 lowercase letters, digits, periods or hyphens. Only the administrator can declare it. Existing credentials without this field still match deployments that omit it. A digest cannot identify a change of service within an image. Update the ID or scope whenever the service changes.
+
+1. For a compatible upgrade, save both reviewed pins, drain tasks and login sessions, and keep `addon-ink` and `ink-public` unchanged. Change only the image pins. Run the preflight and restart all replicas together. Check the same owner's binding and permissions on a synthetic Docker and Substrate review.
+2. To roll back the adapter, drain again, restore the saved pins and repeat the same checks. Leave the nullable credential column in place. Older Server binaries ignore the scope, so drain and disable affected addons before reverting to such a Server.
+3. For a new service, prefer a fresh addon ID. Changing `ink-public` to `ink-private`, adding the scope to a legacy ID or removing it blocks credentials from the previous scope. In **My credentials**, create a new entry, authorize it, verify it and bind it to the intended projects or groups. Confirm the old entry is unused before revoking it.
 
 ### Adapter contract
 

@@ -615,6 +615,8 @@ model AgentCredential {
   /// Copilot credential serves both claude and codex. The schema cannot express
   /// that conditional constraint, so the store layer enforces it.
   agent             String?
+  /// Immutable optional authorization scope of a coding agent addon. Null retains the legacy ID-only scope.
+  addonServiceId    String?
   method            String
   /// Alphanumeric/dash/underscore, <= 32 chars; never written into GitLab notes.
   label             String

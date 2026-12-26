@@ -306,6 +306,7 @@ const autoFixDecider = createRunnerMergeRequestAutoFixDecider({
   // 无触发者：actorless 由这里固定，调用点无从关闭，system 层之外一律不可见。
   resolveCredential: ({ agent, projectId, projectPath }) => resolveCredential({
     agent,
+    codingAgentAddons: config.codingAgentAddons,
     projectId,
     projectPath,
     actorless: true,

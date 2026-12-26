@@ -2458,6 +2458,7 @@ export class PrismaTaskStore implements TaskStore {
         data: {
           ...(input.id !== undefined ? { id: input.id } : {}),
           agent: input.agent ?? null,
+          addonServiceId: input.addonServiceId ?? null,
           method: input.method,
           label: input.label,
           ownerGitlabUserId: input.ownerGitlabUserId,
@@ -2788,7 +2789,7 @@ export class PrismaTaskStore implements TaskStore {
           weeklyPercent: credential.reserveQuotaWeeklyPercent,
         }) ? { exhausted: true } : {}),
         ...(credential.quota ? { quota: credential.quota } : {}),
-        credential: toCredentialSummary(credential),
+        credential: { ...toCredentialSummary(credential), addonServiceId: credential.addonServiceId },
       };
     });
   }
@@ -7529,6 +7530,7 @@ function credentialFromRow(row: PrismaAgentCredentialRow): AgentCredentialRecord
       : {}),
     id: row.id,
     ...(row.agent !== null ? { agent: row.agent as AgentName } : {}),
+    ...(row.addonServiceId !== null ? { addonServiceId: row.addonServiceId } : {}),
     method: row.method as CredentialMethod,
     label: row.label,
     ownerGitlabUserId: row.ownerGitlabUserId,

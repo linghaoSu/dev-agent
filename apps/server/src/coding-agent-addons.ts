@@ -7,33 +7,55 @@ import { AGENT_NAMES } from "./default-agent.ts";
 const pinnedImage = z.string().regex(/^[a-z0-9][a-z0-9._:/-]*@sha256:[a-f0-9]{64}$/);
 const addon = z.object({
   id: z.custom<CodingAgentAddonId>(isCodingAgentAddon),
+  serviceId: z.string().regex(/^[a-z][a-z0-9.-]{0,62}$/).optional(),
   displayName: z.string().trim().min(1).max(64),
   image: pinnedImage,
   substrateAnthropicImage: pinnedImage.optional(),
   substrateGeminiImage: pinnedImage.optional(),
-  login: z.array(z.enum(["apikey", "json", "interactive"])).min(1).max(3),
-}).strict().refine(entry => entry.id === "addon-agy"
-  ? !entry.substrateAnthropicImage && entry.login.length === 1 && entry.login[0] === "apikey"
-  : !entry.substrateGeminiImage);
+  login: z.array(z.enum(["apikey", "json", "interactive"])).min(1).max(3).refine(values => new Set(values).size === values.length),
+}).strict()
+  .refine(entry => entry.id !== "addon-agy" || (entry.login.length === 1 && entry.login[0] === "apikey"), { path: ["login"] })
+  .refine(entry => entry.id === "addon-agy" ? !entry.substrateAnthropicImage : !entry.substrateGeminiImage,
+    { path: ["substrate"] });
 
 export type CodingAgentAddon = z.infer<typeof addon>;
 
-export function parseCodingAgentAddons(raw: string | undefined): CodingAgentAddon[] {
-  if (!raw?.trim()) return [];
+export class AddonConfigError extends Error {}
+
+export function parseCodingAgentAddons(raw: string | undefined, defaultAgent?: string): CodingAgentAddon[] {
   let input: unknown;
   try {
-    input = JSON.parse(raw);
+    input = raw?.trim() ? JSON.parse(raw) : [];
   } catch {
-    throw new Error("CODING_AGENT_ADDONS must be a JSON array");
+    throw new AddonConfigError("CODING_AGENT_ADDONS must be a JSON array");
   }
-  const parsed = z.array(addon).safeParse(input);
-  if (!parsed.success) {
-    throw new Error("Invalid CODING_AGENT_ADDONS field at " + parsed.error.issues[0]?.path.join("."));
+  if (!Array.isArray(input)) throw new AddonConfigError("CODING_AGENT_ADDONS must be a JSON array");
+  const entries: CodingAgentAddon[] = [];
+  const errors = new Set<string>();
+  const ids = new Set<string>();
+  for (const [index, entry] of input.entries()) {
+    const at = "CODING_AGENT_ADDONS[" + index + "]";
+    // Diagnose duplicates even when one of the entries also has a bad image or login.
+    if (isCodingAgentAddon(entry?.id)) {
+      if (ids.has(entry.id)) errors.add(at + ".id: duplicate ID");
+      ids.add(entry.id);
+    }
+    const parsed = addon.safeParse(entry);
+    if (parsed.success) entries.push(parsed.data);
+    else for (const { path: [field] } of parsed.error.issues) {
+      // Raw values and Zod messages can contain credentials or private registry names.
+      if (field === "login") errors.add(at + ".login: missing, duplicate or unsupported login method");
+      else if (field === "image" || field === "substrateAnthropicImage" || field === "substrateGeminiImage") {
+        errors.add(at + "." + field + ": missing image or invalid SHA-256 pin");
+      } else if (field === "substrate") errors.add(at + ": incompatible Substrate image type");
+      else errors.add(at + (field ? "." + field : "") + ": invalid or unknown field");
+    }
   }
-  if (new Set(parsed.data.map(entry => entry.id)).size !== parsed.data.length) {
-    throw new Error("Duplicate CODING_AGENT_ADDONS id");
+  if (isCodingAgentAddon(defaultAgent) && !ids.has(defaultAgent)) {
+    errors.add("DEFAULT_AGENT must name an installed coding agent addon");
   }
-  return parsed.data;
+  if (errors.size) throw new AddonConfigError([...errors].join("\n"));
+  return entries;
 }
 
 export function configuredAgents(config: Pick<AppConfig, "codingAgentAddons">): AgentName[] {
@@ -42,6 +64,19 @@ export function configuredAgents(config: Pick<AppConfig, "codingAgentAddons">): 
 
 export function codingAgentAddon(config: Pick<AppConfig, "codingAgentAddons">, id: AgentName) {
   return config.codingAgentAddons?.find(entry => entry.id === id);
+}
+
+export const addonCredentialMessages = {
+  addon_unavailable: "扩展不可用，请管理员检查 CODING_AGENT_ADDONS、Runner 配置和镜像中的 /usr/local/bin/dev-agent-addon",
+  addon_service_changed: "扩展的授权服务已变更，请新建凭证，重新授权并绑定",
+};
+
+export function addonCredentialIssue(config: Pick<AppConfig, "codingAgentAddons">,
+  credential: { agent?: AgentName; addonServiceId?: string }): keyof typeof addonCredentialMessages | undefined {
+  if (!isCodingAgentAddon(credential.agent)) return;
+  const installed = codingAgentAddon(config, credential.agent);
+  if (!installed) return "addon_unavailable";
+  if (installed.serviceId !== credential.addonServiceId) return "addon_service_changed";
 }
 
 export function substrateAddonGateway(entry: CodingAgentAddon | undefined) {

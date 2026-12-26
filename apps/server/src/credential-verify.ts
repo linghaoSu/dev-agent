@@ -1,4 +1,5 @@
 import { probeQuota } from "./credential-quota.ts";
+import type { addonCredentialMessages } from "./coding-agent-addons.ts";
 import { CODEX_LIVE_AUTH_REFRESHED_MARKER, CODEX_LIVE_AUTH_REJECTED_EXIT } from "@ci-agent/runner";
 import { AUTH_VERIFICATION_CODE_TEXT, type AuthVerificationCode, type ProbeResult } from "./auth-sources.ts";
 import type { AuthConfigurableAgent } from "./credential-storage.ts";
@@ -21,6 +22,7 @@ import type { AgentCredentialRecord, AgentCredentialStore } from "./store.ts";
  * caller. Distinct from a `ProbeResult` failure: nothing was tried.
  */
 export type CredentialProbeRefusal =
+  | keyof typeof addonCredentialMessages
   /** Nothing to probe: a non-copilot row without a directory, or a copilot row with no material of its own. */
   | "not_verifiable"
   /** The owner (or an operator) took this credential out of service. */

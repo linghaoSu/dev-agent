@@ -6,12 +6,12 @@
 
 ## 接入自己的 Coding Agent
 
-部署管理员负责安装受信任的适配器。每位用户在「我的凭证」登录自己的账号。同一个适配器升级时保留 ID。不同服务请使用不同 ID，复用旧 ID 会让新服务获得已有绑定和凭证。
+部署管理员负责安装受信任的适配器。每位用户在「我的凭证」登录自己的账号。同一个适配器升级时保留 ID。不同服务请使用不同 ID，并用 `serviceId` 标明授权范围。
 
 在部署环境中将 `CODING_AGENT_ADDONS` 设为单行 JSON 数组。下例使用合成数据，两个镜像地址和摘要都需要替换成已审核的实际值。只使用 Docker 时可省略 `substrateAnthropicImage`。
 
 ```dotenv
-CODING_AGENT_ADDONS='[{"id":"addon-ink","displayName":"Ink","image":"registry.example.org/ink@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","login":["interactive","apikey","json"],"substrateAnthropicImage":"registry.example.org/ink-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]'
+CODING_AGENT_ADDONS='[{"id":"addon-ink","serviceId":"ink-public","displayName":"Ink","image":"registry.example.org/ink@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","login":["interactive","apikey","json"],"substrateAnthropicImage":"registry.example.org/ink-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]'
 ```
 
 按正常发布流程执行数据库迁移。服务端和 Worker 使用相同配置重启。新增的数据库字段保存任务和会话使用的完整 addon ID。ID 以 `addon-` 和一个小写字母开头，后面可接最多 30 个小写字母、数字或连字符。登记信息中不存放凭证或命令。
@@ -19,6 +19,23 @@ CODING_AGENT_ADDONS='[{"id":"addon-ink","displayName":"Ink","image":"registry.ex
 1. 打开「我的凭证」并点击「新建凭证」，选择「Ink · addon-ink」。只有 `login` 列出的方式可用，默认选中第一项。
 2. 按终端提示完成设备授权，或粘贴密钥、JSON。粘贴后点击「验证」。交互登录结束后平台会自动验证。
 3. 在项目、群组或系统设置里给对应的 Agent 绑定凭证。可在运行偏好中选定 Agent 和模型，也可以使用 `/review --agent addon-ink`。移除 addon 前先切换默认 Agent，等待执行中的任务结束。
+
+### 预检、升级与回退
+
+提前准备好已审核的服务端镜像，导出环境变量 `SERVER_IMAGE`、候选 `CODING_AGENT_ADDONS` 和可选的 `DEFAULT_AGENT`。关闭容器网络，在不挂载凭证目录的情况下运行预检。
+
+```bash
+docker run --rm --pull never --network none -e CODING_AGENT_ADDONS -e DEFAULT_AGENT \
+  -w /app/apps/server "$SERVER_IMAGE" node --import tsx src/check-coding-agent-addons.ts
+```
+
+预检复用启动时的解析规则，按从 0 开始的数组下标报告 Docker 和可选的 Substrate 评审配置，并提示是否已声明授权范围。镜像缺失或摘要无效、ID 重复、登录方式不支持等问题会一起列出，退出码为 1。预检不会运行适配器、发起登录或读写凭证。请在隔离的 CI 中另行核实镜像发布者、镜像可用性和适配器可执行文件。
+
+管理员可用 `serviceId` 标记授权域，例如某个租户或签发方。它以小写字母开头，后面可接最多 62 个小写字母、数字、点或短横线。旧配置未声明时，已有凭证仍按扩展 ID 匹配。镜像摘要无法判断服务身份是否改变，切换服务时务必更新扩展 ID 或授权域。
+
+1. 兼容升级前保存两端已审核的镜像摘要，等待任务和登录会话结束。保留 `addon-ink` 和 `ink-public`，仅换镜像摘要。预检后同步重启各副本，用同一份合成评审在 Docker 和 Substrate 上核对原凭证所有者、绑定和权限。
+2. 回退适配器时再次排空任务和会话，恢复原摘要并重复核对。保留可空的凭证字段。旧版服务端无法识别授权域，若要回退到该版本，先排空并停用受影响的扩展。
+3. 切换服务时优先分配全新的扩展 ID。若将 `ink-public` 改为 `ink-private`，或在旧 ID 上新增、移除授权域，原授权域的凭证将无法使用。在「我的凭证」中新建凭证，重新授权并验证，再绑定到需要的项目或群组。确认旧凭证已停用后撤销旧授权。
 
 ### 适配器约定
 

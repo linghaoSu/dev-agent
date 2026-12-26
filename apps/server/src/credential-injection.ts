@@ -1,4 +1,5 @@
 import { isCodingAgentAddon, type AgentName } from "@ci-agent/shared";
+import { addonCredentialIssue } from "./coding-agent-addons.ts";
 
 import type { AppConfig } from "./config.ts";
 import { credentialHostDir, credentialServerDir } from "./credential-dirs.ts";
@@ -118,7 +119,8 @@ export interface ResolveCredentialInjectionInput {
   codexApiKeyGateway?: boolean;
   codexNativeOAuthGateway?: boolean;
   claudeApiKeyGateway?: boolean;
-  getCredential: (id: string) => Promise<{ agent?: AgentName; method: CredentialMethod; storageDir?: string; id?: string } | undefined>;
+  getCredential: (id: string) => Promise<{ agent?: AgentName; method: CredentialMethod; storageDir?: string; id?: string;
+    addonServiceId?: string; disabledReason?: string } | undefined>;
 }
 
 /**
@@ -134,7 +136,8 @@ export async function resolveCredentialInjection(
     return undefined;
   }
   const credential = await getCredential(credentialId);
-  if (!credential || ((isCodingAgentAddon(agent) || isCodingAgentAddon(credential.agent)) && agent !== credential.agent)) {
+  if (!credential || ((isCodingAgentAddon(agent) || isCodingAgentAddon(credential.agent)) &&
+      (agent !== credential.agent || credential.disabledReason !== undefined || addonCredentialIssue(config, credential)))) {
     return undefined;
   }
   // storageDir 按 schema 约定等于 id，旧行可能未回填。

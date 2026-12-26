@@ -1,4 +1,6 @@
 import { authorizeSubstrateClaudeReview } from "../apps/server/src/runtime/substrate/review-claude-binding.ts";
+import { resolveCredentialInjection } from "../apps/server/src/credential-injection.ts";
+import { enforceLaunchGate } from "./helpers/enforce-fixture.ts";
 import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -407,6 +409,81 @@ describe("POST /api/credentials", () => {
     expect(created.body).not.toContain("synthetic-opaque");
     const file = path.join(config.credentialsRoot!, created.json().id, "auth.json");
     expect(JSON.parse(await readFile(file, "utf8"))).toEqual({ ticket: "synthetic-opaque" });
+  });
+
+  it("preserves the owner's binding across image upgrade and rollback, but requires reauthorization for a new service", async () => {
+    const checkAuth = vi.fn(async () => 0);
+    harness = await credentialsApp({ managers: [ALICE.username], runner: { checkAuth } });
+    const { app, headers, config, store } = harness;
+    const agent = "addon-ink";
+    const install = (version: string, serviceId?: string) => {
+      config.codingAgentAddons = [{ id: agent, displayName: "Ink", serviceId, login: ["json", "interactive"],
+        image: "example.org/ink@sha256:" + version.repeat(64), substrateAnthropicImage: "example.org/review@sha256:" + version.repeat(64) }];
+    };
+    install("a", "ink-public");
+    const create = (label: string) => app.inject({ method: "POST", url: "/api/credentials", headers,
+      payload: { agent, method: "oauth", label, value: '{"apiKey":"synthetic-ink-key"}', serviceId: "client-supplied" } });
+    const created = await create("ink-one");
+    expect(created.statusCode).toBe(201);
+    const credentialId = created.json().id;
+    const bind = (id: string) => app.inject({ method: "POST", url: "/api/system/credential-bindings", headers,
+      payload: { runnerAgent: agent, credentialId: id } });
+    const bound = await bind(credentialId);
+    expect(bound.statusCode, bound.body).toBe(201);
+    expect(created.body + bound.body).not.toMatch(/ink-public|synthetic-ink-key/);
+    for (const url of ["/api/credentials", "/api/admin/credentials", "/api/system/credential-bindings"]) {
+      const response = await app.inject({ method: "GET", url, headers });
+      expect(response.statusCode).toBe(200);
+      expect(response.body).toContain(credentialId);
+      expect(response.body).not.toMatch(/addonServiceId|ink-public|synthetic-ink-key/);
+    }
+    const gate = enforceLaunchGate(store, config);
+    const docker = () => resolveCredentialInjection({ config, agent, credentialId, getCredential: id => store.getCredential(id) });
+    const authorize = authorizeSubstrateClaudeReview({
+      config, store, project: { id: 17, pathWithNamespace: "sample/project" },
+      verify: async () => ({ atespace: "ci", name: "actor", uid: "fixture" }),
+      receipts: { modelBinding: async () => ({ taskId: "task", runId: "run", agentAddon: agent, credentialId, model: "ink" }) },
+    });
+    for (const version of ["a", "b", "a"]) {
+      install(version, "ink-public");
+      expect(await gate.resolveSystemCredential!(agent)).toMatchObject({ ok: true, credentialId, bindingId: bound.json().id,
+        ownerGitlabUserId: ALICE.id, source: "system" });
+      expect((await docker())?.hostDir).toBe("/host/credentials/" + credentialId);
+      expect((await authorize("synthetic-actor"))?.apiKey).toBe("synthetic-ink-key");
+    }
+    config.agentAuthManagerUsers = ["other-manager"];
+    expect(await gate.resolveSystemCredential!(agent)).toMatchObject({ ok: false, reason: "owner_not_manager" });
+    config.agentAuthManagerUsers = [ALICE.username];
+    for (const serviceId of [undefined, "ink-private"]) {
+      install("b", serviceId);
+      expect(await gate.resolveSystemCredential!(agent)).toMatchObject({ ok: false });
+      expect(await docker()).toBeUndefined();
+      expect(await authorize("synthetic-actor")).toBeUndefined();
+    }
+    for (const action of ["verify", "interactive-login"]) {
+      const denied = await app.inject({ method: "POST", url: "/api/credentials/" + credentialId + "/" + action, headers });
+      expect(denied.json()).toMatchObject({ code: "addon_service_changed" });
+    }
+    expect(checkAuth).not.toHaveBeenCalled();
+    expect((await bind(credentialId)).json().code).toBe("addon_service_changed");
+    const replacement = (await create("ink-two")).json().id;
+    expect((await bind(replacement)).statusCode).toBe(201);
+    expect(await gate.resolveSystemCredential!(agent)).toMatchObject({ ok: true, credentialId: replacement });
+  });
+
+  it("identifies an absent addon executable without overwriting the previous verification verdict", async () => {
+    harness = await credentialsApp({ runner: { checkAuth: vi.fn(async () => 127) } });
+    const { app, headers, config, store } = harness;
+    const agent = "addon-ink";
+    config.codingAgentAddons = [{ id: agent, displayName: "Ink", login: ["apikey"], image: "example.org/ink@sha256:" + "a".repeat(64) }];
+    const created = await app.inject({ method: "POST", url: "/api/credentials", headers,
+      payload: { agent, method: "apikey", label: "Ink", value: "synthetic-api-key" } });
+    const credentialId = created.json().id;
+    await store.updateCredential(credentialId, { verifiedOk: true });
+    const response = await app.inject({ method: "POST", url: "/api/credentials/" + credentialId + "/verify", headers });
+    expect(response.statusCode).toBe(503);
+    expect(response.json().error).toContain("/usr/local/bin/dev-agent-addon");
+    expect((await store.getCredential(credentialId))?.verifiedOk).toBe(true);
   });
 
   it("uses only the registered addon key for the matching Substrate actor lease", async () => {

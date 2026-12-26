@@ -117,7 +117,7 @@ export type PreflightResult =
   };
 
 export interface TaskLaunchGateDeps {
-  config: Pick<AppConfig, "agentAuthManagerUsers">;
+  config: Pick<AppConfig, "agentAuthManagerUsers" | "codingAgentAddons">;
   store: TaskStore;
   gitlab: CredentialResolverGitLab;
   /** Must come from `createCredentialResolverCache()`; the brand makes fakes a compile error. */
@@ -460,6 +460,7 @@ export function createTaskLaunchGate(deps: TaskLaunchGateDeps): TaskLaunchGate {
     // recovered DB drains slowly).
     const raced = await withTimeout(resolveCredential({
       agent: effective,
+      codingAgentAddons: deps.config.codingAgentAddons,
       projectId: intent.project.id,
       projectPath: intent.project.pathWithNamespace,
       ...(intent.explicit.credentialId !== undefined ? { explicitCredentialId: intent.explicit.credentialId } : {}),
@@ -550,6 +551,7 @@ export function createTaskLaunchGate(deps: TaskLaunchGateDeps): TaskLaunchGate {
 
     const credentialPromise = resolveCredential({
       agent: intent.agent,
+      codingAgentAddons: deps.config.codingAgentAddons,
       projectId: intent.project.id,
       projectPath: intent.project.pathWithNamespace,
       ...(intent.explicit.credentialId !== undefined ? { explicitCredentialId: intent.explicit.credentialId } : {}),
@@ -853,6 +855,7 @@ export function createTaskLaunchGate(deps: TaskLaunchGateDeps): TaskLaunchGate {
       const allowed = methods === undefined ? undefined : new Set(methods);
       return resolveCredential({
         agent,
+        codingAgentAddons: deps.config.codingAgentAddons,
         projectId: "system",
         projectPath: "",
         actorless: true,
@@ -882,6 +885,7 @@ export function createTaskLaunchGate(deps: TaskLaunchGateDeps): TaskLaunchGate {
     async resolveScopeCredential(agent, target, projectPath = ""): Promise<CredentialResolution> {
       return resolveCredential({
         agent,
+        codingAgentAddons: deps.config.codingAgentAddons,
         projectId: target.targetRef ?? "system",
         projectPath,
         ...(target.targetKind === "group" ? { groupScope: target.targetRef! } : {}),
@@ -904,6 +908,7 @@ export function createTaskLaunchGate(deps: TaskLaunchGateDeps): TaskLaunchGate {
     ): Promise<CredentialResolution> {
       return resolveCredential({
         agent,
+        codingAgentAddons: deps.config.codingAgentAddons,
         projectId: target.targetRef ?? "system",
         projectPath: "",
         onlyTarget: target,

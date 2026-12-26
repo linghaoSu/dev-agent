@@ -1,4 +1,5 @@
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../apps/server/src/prisma-store.ts";
+import { readFile } from "node:fs/promises";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
@@ -12,6 +13,10 @@ const describePrisma = testDatabaseUrl ? describe : describe.skip;
 const prismaClientModule = "../apps/server/node_modules/@prisma/client/index.js";
 
 interface CredentialScopeClient {
+  $transaction<T>(work: (tx: {
+    $executeRaw(query: TemplateStringsArray, ...values: unknown[]): Promise<number>;
+    $executeRawUnsafe(query: string): Promise<number>;
+  }) => Promise<T>): Promise<T>;
   agentCredential: {
     create(args: { data: Record<string, unknown> }): Promise<{ id: string }>;
     delete(args: { where: { id: string } }): Promise<unknown>;
@@ -53,6 +58,33 @@ describePrisma("credential scope schema on Postgres", () => {
 
   afterAll(async () => {
     await prisma?.$disconnect();
+  });
+
+  it("preserves addon credentials written before migration and by clients that omit the new field", async () => {
+    const migration = await readFile(new URL(
+      "../apps/server/prisma/migrations/20261226220000_addon_service_identity/migration.sql", import.meta.url,
+    ), "utf8");
+    await prisma.$transaction(async tx => {
+      const legacy = (id: string) => tx.$executeRaw`INSERT INTO "AgentCredential"
+        (id, agent, method, label, "ownerGitlabUserId", "ownerUsername", "updatedAt")
+        VALUES (${id}, 'addon-ink', 'oauth', ${id}, 7, 'alice', CURRENT_TIMESTAMP)`;
+      await tx.$executeRaw`ALTER TABLE "AgentCredential" DROP COLUMN "addonServiceId"`;
+      await legacy("before-migration");
+      await tx.$executeRawUnsafe(migration);
+      await legacy("old-client");
+    });
+    const store = new PrismaTaskStore(prisma as unknown as PrismaTaskStoreClient);
+    const scoped = await store.createCredential({ agent: "addon-ink", addonServiceId: "ink-public", method: "apikey",
+      label: "current", ownerGitlabUserId: 7, ownerUsername: "alice" });
+    for (const [index, credentialId] of ["before-migration", "old-client", scoped.id].entries()) {
+      const addonServiceId = credentialId === scoped.id ? "ink-public" : undefined;
+      const targetRef = String(211 + index);
+      await store.createCredentialBinding({ credentialId, targetKind: "project", targetRef,
+        runnerAgent: "addon-ink", boundByUserId: 7 });
+      const [binding] = await store.listCredentialBindingsByTarget("project", targetRef);
+      expect(binding!.credential.addonServiceId).toBe(addonServiceId);
+      expect((await store.getCredential(credentialId))!.addonServiceId).toBe(addonServiceId);
+    }
   });
 
   it.each(["project", "group"] as const)("serializes additions to an empty %s and swaps owners without losing a fallback", async (targetKind) => {

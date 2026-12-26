@@ -1,5 +1,5 @@
 import { isCodingAgentAddon } from "@ci-agent/shared";
-import { codingAgentAddon, substrateAddonGateway } from "../../coding-agent-addons.ts";
+import { addonCredentialIssue, codingAgentAddon, substrateAddonGateway } from "../../coding-agent-addons.ts";
 import type { AppConfig } from "../../config.ts";
 import { credentialServerDir } from "../../credential-dirs.ts";
 import { readAddonApiKey, readNativeClaudeApiKey } from "../../credential-storage.ts";
@@ -29,7 +29,8 @@ export function authorizeSubstrateClaudeReview(input: {
     let apiKey: string | undefined;
     if (isCodingAgentAddon(binding.agentAddon)) {
       const addon = codingAgentAddon(input.config, binding.agentAddon);
-      if (credential.agent !== binding.agentAddon || substrateAddonGateway(addon)?.gateway !== gateway ||
+      if (credential.agent !== binding.agentAddon || addonCredentialIssue(input.config, credential) ||
+          substrateAddonGateway(addon)?.gateway !== gateway ||
           (credential.method !== "apikey" && !(gateway === "claude-apikey" && credential.method === "oauth"))) return;
       apiKey = await readAddonApiKey(dir);
     } else if (gateway === "claude-apikey" && credential.agent === "claude" && credential.method === "apikey" && !binding.agentAddon) {

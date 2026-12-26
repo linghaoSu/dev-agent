@@ -1,6 +1,6 @@
 import { credentialServerDir } from "./credential-dirs.ts";
 import { isCodingAgentAddon } from "@ci-agent/shared";
-import { codingAgentAddon, substrateAddonGateway } from "./coding-agent-addons.ts";
+import { addonCredentialIssue, codingAgentAddon, substrateAddonGateway } from "./coding-agent-addons.ts";
 import { readAddonApiKey } from "./credential-storage.ts";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -1637,7 +1637,7 @@ export class Worker {
     await this.assertCredentialResolutionStillUsable(task, selected);
     if (addon) {
       const credential = await this.store.getCredential(selected.credentialId);
-      if (!credential || credential.agent !== agent || credential.method !== method ||
+      if (!credential || credential.agent !== agent || credential.method !== method || addonCredentialIssue(this.config, credential) ||
           !await readAddonApiKey(credentialServerDir(this.config, credential.storageDir ?? credential.id))) {
         throw new Error("Substrate addon review requires an API key in auth.json");
       }

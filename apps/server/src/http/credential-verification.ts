@@ -1,5 +1,6 @@
 import { isCodingAgentAddon } from "@ci-agent/shared";
-import { codingAgentAddon } from "../coding-agent-addons.ts";
+import { addonCredentialIssue, addonCredentialMessages } from "../coding-agent-addons.ts";
+import { isRunnerInfrastructureExitCode } from "../worker-support/misc.ts";
 import { CODEX_QUOTA_LINE } from "../credential-quota.ts";
 // Per-credential verification and interactive login (#82): the native / Copilot /
 // custom-provider probes, the verification body shared by the verify route and
@@ -81,9 +82,8 @@ export function createCredentialVerification({
     storageDir: string,
   ): Promise<ProbeResult> => {
     const agent = credential.agent as AuthConfigurableAgent;
-    if (isCodingAgentAddon(agent)) {
-      if (!codingAgentAddon(config, agent)) return { ok: false, code: "runner_unavailable" };
-      if (!(await readAddonSecrets(credentialServerDir(config, storageDir))).length) return { ok: false, code: "exit_nonzero" };
+    if (isCodingAgentAddon(agent) && !(await readAddonSecrets(credentialServerDir(config, storageDir))).length) {
+      return { ok: false, code: "exit_nonzero" };
     }
     const hostDir = credentialHostDir(config, storageDir);
     if (!hostDir) {
@@ -127,6 +127,8 @@ export function createCredentialVerification({
       credentialId: credential.id,
     }).catch(() => undefined);
     try {
+      const issue = addonCredentialIssue(config, credential);
+      if (issue) throw new CredentialProbeRefusedError(issue, addonCredentialMessages[issue]);
       const outcome = await runCredentialAuthProbe(credential, {
         store,
         probeNative: runCredentialNativeProbe,
@@ -186,8 +188,10 @@ export function createCredentialVerification({
       if (error instanceof CredentialProbeRefusedError) {
         // Refusals are audited too: "who tried to probe this credential" must
         // not be missing precisely for the attempts that were turned away.
-        await audit(error.refusal);
-        return { refusal: error.refusal };
+        const refusal = error.refusal === "runner_unavailable" && isCodingAgentAddon(credential.agent)
+          ? "addon_unavailable" : error.refusal;
+        await audit(refusal);
+        return { refusal };
       }
       throw error;
     }
@@ -307,6 +311,9 @@ export function createCredentialVerification({
       if (controller.signal.aborted) {
         return timeoutResult();
       }
+      if (isCodingAgentAddon(agent) && isRunnerInfrastructureExitCode(exitCode)) {
+        return { ok: false, code: "runner_unavailable" };
+      }
       return {
         ok: false,
         code: "exit_nonzero",
@@ -367,6 +374,10 @@ export function registerCredentialVerifyRoutes(fastify: FastifyInstance, {
     const { credential, user } = gate;
     const run = await verifyCredentialById(credential, user);
     if ("refusal" in run) {
+      if (run.refusal === "addon_unavailable" || run.refusal === "addon_service_changed") {
+        return reply.code(run.refusal === "addon_unavailable" ? 503 : 409)
+          .send({ error: addonCredentialMessages[run.refusal], code: run.refusal });
+      }
       if (run.refusal === "runner_unavailable") {
         // 503, matching the model-catalog route: the deployment, not the
         // credential, is what is unavailable — and the row keeps whatever

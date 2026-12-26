@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { credentialsApp } from "./helpers/credentials-api.ts";
 import { describe, expect, it, vi } from "vitest";
 import { parseSlashCommand } from "../packages/shared/src/commands.ts";
@@ -15,6 +15,24 @@ const addon = { id: agent, image, displayName: "Ink", login: ["interactive", "js
 const config = loadConfig({ CODING_AGENT_ADDONS: JSON.stringify([addon]), DEFAULT_AGENT: agent });
 
 describe("coding agent addons", () => {
+  it("preflights the registry without other deployment settings and reports all errors without input values", () => {
+    const check = (entries: unknown[]) => spawnSync(process.execPath, ["--import", "tsx", "apps/server/src/check-coding-agent-addons.ts"], {
+      encoding: "utf8", env: { CODING_AGENT_ADDONS: JSON.stringify(entries), DEFAULT_AGENT: agent },
+    });
+    const agy = { id: "addon-agy", displayName: "Antigravity", serviceId: "gemini", image, login: ["apikey"], substrateGeminiImage: image };
+    const valid = check([addon, agy]);
+    expect(valid.status, valid.stderr).toBe(0);
+    expect(valid.stdout).toContain("[0] Docker only, legacy ID only");
+    expect(valid.stdout).toContain("[1] Docker and Substrate review, explicit service ID");
+    const invalid = check([{ ...addon, image: undefined, login: ["sensitive-login"] },
+      { ...addon, "sensitive-extra": "value" }, { ...agy, login: ["json"], substrateGeminiImage: "sensitive-image" }]);
+    expect(invalid.status).toBe(1);
+    for (const error of ["[0].image: missing image", "[0].login:", "[1].id: duplicate ID", "[2].login:", "[2].substrateGeminiImage:"]) {
+      expect(invalid.stderr).toContain(error);
+    }
+    expect(invalid.stdout + invalid.stderr + valid.stdout).not.toMatch(/sensitive|example\.org|sha256|addon-ink|\bgemini\b/i);
+  });
+
   it("keeps Antigravity's Gemini key and review image separate from Anthropic addons", () => {
     const agy = { id: "addon-agy", displayName: "Antigravity", image, login: ["apikey"], substrateGeminiImage: image };
     const read = (entry: unknown) => loadConfig({ CODING_AGENT_ADDONS: JSON.stringify([entry]) });
@@ -66,7 +84,8 @@ describe("coding agent addons", () => {
       CODING_AGENT_ADDONS: JSON.stringify([{ ...addon, login: ["apikey"] }]),
     }))).toThrow(/unavailable/);
     for (const entries of [[addon, addon], [{ ...addon, id: "codex" }], [{ ...addon, image: "ink:latest" }],
-      [{ ...addon, login: [] }], [{ ...addon, login: ["shell"] }], [{ ...addon, command: "unsolicited" }]]) {
+      [{ ...addon, login: [] }], [{ ...addon, login: ["shell"] }], [{ ...addon, command: "unsolicited" }],
+      [{ ...addon, login: ["json", "json"] }], [{ ...addon, serviceId: "https://invalid.example" }]]) {
       expect(() => loadConfig({ CODING_AGENT_ADDONS: JSON.stringify(entries) })).toThrow(/CODING_AGENT_ADDONS/);
     }
   });
