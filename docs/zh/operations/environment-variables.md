@@ -190,4 +190,4 @@
 
 ## 配置
 
-请参阅[使用 Compose 部署](deploy.md)和示例 `deploy/.env.example`。
+请参阅[使用 Compose 部署](deploy.md)和示例 `deploy/.env.example`。跨集群运行请参阅[接入外部 Substrate 控制面](./substrate-external)。

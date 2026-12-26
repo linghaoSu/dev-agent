@@ -1,0 +1,12 @@
+services:
+  server:
+    environment:
+      SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE: /run/secrets/substrate/config.json
+      SUBSTRATE_ACTOR_JWT_ISSUER: ${SUBSTRATE_ACTOR_JWT_ISSUER:-}
+    volumes:
+      - type: bind
+        source: ${SUBSTRATE_CONFIG_DIR:?Set SUBSTRATE_CONFIG_DIR to the private Substrate directory}
+        target: /run/secrets/substrate
+        read_only: true
+        bind:
+          create_host_path: false

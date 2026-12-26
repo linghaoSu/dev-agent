@@ -9,6 +9,7 @@
 - [任务与会话](./task-control)
 - [Webhook 投递](./webhook-inbox)
 - [浏览器预览](./selenium-preview)
+- [接入外部 Substrate 控制面](./substrate-external)
 
 ## 从发布安装镜像
 

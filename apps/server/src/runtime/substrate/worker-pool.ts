@@ -83,7 +83,7 @@ interface Inputs {
 /** Only the validated Control host:port can publish this read-only snapshot.
  * Token deployments keep their local file and never forward the token. */
 export function workerPoolReader(connection: Omit<ReturnType<typeof parseSubstrateCleanupConfig>, "atespace">): Inputs["read"] | undefined {
-  const { address, tokenFile, caFile, certFile, keyFile } = connection;
+  const { address, authority, tokenFile, caFile, certFile, keyFile } = connection;
   if (tokenFile) return async () => JSON.parse(await readFile(join(dirname(tokenFile), "worker-pool.json"), "utf8")) as unknown;
   if (!caFile || !certFile || !keyFile) return;
   const separator = address.lastIndexOf(":");
@@ -94,7 +94,9 @@ export function workerPoolReader(connection: Omit<ReturnType<typeof parseSubstra
     const [ca, cert, key] = await Promise.all([readFile(caFile, { signal }), readFile(certFile, { signal }), readFile(keyFile, { signal })]);
     const tls = { ca, cert, key, rejectUnauthorized: true, ALPNProtocols: ["http/1.1"] } satisfies ConnectionOptions;
     const response = await new Promise<IncomingMessage>((resolve, reject) => {
-      get({ hostname, port, path: "/internal/worker-pool", agent: false, signal, ...tls }, resolve).on("error", reject);
+      get({ hostname, port, path: "/internal/worker-pool", agent: false, signal, ...tls,
+        ...(authority && { servername: authority, headers: { host: authority } }),
+      }, resolve).on("error", reject);
     });
     if (response.statusCode !== 200) {
       response.destroy();

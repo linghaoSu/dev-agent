@@ -12,6 +12,7 @@ additional settings.
 - [Tasks and sessions](./task-control)
 - [Webhook deliveries](./webhook-inbox)
 - [Browser preview](./selenium-preview)
+- [Connect an external Substrate control plane](./substrate-external)
 
 ## Deploy images from a release
 
