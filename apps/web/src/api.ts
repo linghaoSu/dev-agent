@@ -1,5 +1,7 @@
 import type {
   ActorIdentity as SharedActorIdentity,
+  AddonLoginMethod,
+  CodingAgentAddonId,
   AgentLog,
   AgentName,
   AgentTokenUsageBaseline,
@@ -108,6 +110,7 @@ export type Task = Omit<SharedTask, "triggerActor" | "approvalActor"> & {
 };
 
 export interface AuthSession {
+  codingAgentAddons?: Array<{ id: CodingAgentAddonId; displayName: string; login: AddonLoginMethod[] }>;
   user: {
     id: number;
     username: string;
@@ -425,6 +428,7 @@ export interface TokenUsageRange {
 export type RunnerState = "active" | "idle";
 
 export interface RunnerStatus {
+  login?: AddonLoginMethod[];
   id: Task["agent"];
   displayName: string;
   state: RunnerState;
@@ -2370,7 +2374,7 @@ export function emptyPreferenceDraft(): PreferenceDraft {
 export function preferenceDraftFromView(view: PreferenceView): PreferenceDraft {
   const draft = emptyPreferenceDraft();
   draft.defaultAgent = view.defaultAgent ?? "";
-  for (const agent of PREFERENCE_AGENTS) {
+  for (const agent of Object.keys(view.perAgent ?? {}) as AgentName[]) {
     const choice = view.perAgent?.[agent];
     draft.perAgent[agent] = { model: choice?.model ?? "", effort: choice?.effort ?? "" };
   }
@@ -2387,7 +2391,7 @@ export function preferenceBodyFromDraft(
   _scopeKind: PreferenceScope["kind"],
 ): PreferenceBody {
   const perAgent: PreferenceBody["perAgent"] = {};
-  for (const agent of PREFERENCE_AGENTS) {
+  for (const agent of Object.keys(draft.perAgent) as AgentName[]) {
     const model = draft.perAgent[agent]?.model.trim() ?? "";
     const effort = draft.perAgent[agent]?.effort.trim() ?? "";
     perAgent[agent] = model || effort ? { model: model || null, effort: effort || null } : null;

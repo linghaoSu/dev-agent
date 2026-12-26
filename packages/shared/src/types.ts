@@ -1,7 +1,14 @@
 import type { ProfileInjectionRecord } from "./project-profile.ts";
 import type { ReviewViewFindingDiscussion } from "./review-view.ts";
 
-export type AgentName = "codex" | "claude" | "opencode";
+export type BuiltinAgentName = "codex" | "claude" | "opencode";
+export type CodingAgentAddonId = `addon-${string}`;
+export type AgentName = BuiltinAgentName | CodingAgentAddonId;
+export type AddonLoginMethod = "apikey" | "json" | "interactive";
+
+export function isCodingAgentAddon(value: unknown): value is CodingAgentAddonId {
+  return typeof value === "string" && /^addon-[a-z][a-z0-9-]{0,30}$/.test(value);
+}
 
 export type ReviewScope = "diff" | "full";
 

@@ -1,3 +1,4 @@
+import { CodingAgentAddons } from "./coding-agent-addons.ts";
 import { Activity, Bell, ChevronLeft, ChevronRight, Ellipsis, ExternalLink, FolderGit2, FolderOpen, KeyRound, ListChecks, Moon, Package, RefreshCw, Search, Server, Settings, Sun } from "lucide-react";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, NavLink, Navigate, Route, Routes, matchPath, useLocation, useSearchParams } from "react-router-dom";
@@ -978,5 +979,7 @@ export function App() {
       />
     </div>
   );
-  return <ProjectStarsContext.Provider value={projectStars}>{shell}</ProjectStarsContext.Provider>;
+  return <CodingAgentAddons.Provider value={auth?.codingAgentAddons ?? []}>
+    <ProjectStarsContext.Provider value={projectStars}>{shell}</ProjectStarsContext.Provider>
+  </CodingAgentAddons.Provider>;
 }

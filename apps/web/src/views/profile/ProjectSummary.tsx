@@ -80,7 +80,7 @@ export function ProjectSummary({ profile, preferenceRevision, connection, checkl
         </dl>
         {canReadPreferences ? (
           <details key={projectId}>
-            <summary>默认 Agent · {agent?.value ? AGENT_LABEL[agent.value] : groupUnknown ? "来源待确认" : preferences ? "未配置" : unavailable}</summary>
+            <summary>默认 Agent · {agent?.value ? AGENT_LABEL[agent.value] ?? agent.value : groupUnknown ? "来源待确认" : preferences ? "未配置" : unavailable}</summary>
             {agent?.value ? <div className="pp-note">Agent 来源 · {sourceLabel(agent.source)}</div> : null}
             {model?.value ? (
               <div>模型 · {model.value} <span className="pp-note">（{sourceLabel(model.source)}）</span></div>

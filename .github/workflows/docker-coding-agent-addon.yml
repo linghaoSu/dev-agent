@@ -1,0 +1,71 @@
+name: Verify coding agent addon on Docker and Substrate
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/docker-coding-agent-addon.yml'
+      - 'fixtures/docker-coding-agent-addon/**'
+      - 'docker/substrate-claude-review.mjs'
+      - 'docker/substrate-coding-agent-addon.Dockerfile'
+      - 'docker/substrate-codex-runner/**'
+      - 'tests/coding-agent-addons.test.ts'
+      - 'apps/server/src/coding-agent-addons.ts'
+      - 'apps/server/src/credential-*.ts'
+      - 'apps/server/src/http/credential*.ts'
+      - 'apps/server/src/interactive-login*.ts'
+      - 'apps/server/src/runner-options.ts'
+      - 'packages/runner/src/**'
+      - 'packages/shared/src/types.ts'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-coding-agent-addon-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  docker-coding-agent-addon:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '26'
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @ci-agent/server prisma:generate
+      - name: Log in, verify and review a synthetic change with Docker
+        run: |
+          export ADDON_FIXTURE_WORKSPACE="$RUNNER_TEMP/ink-workspace"
+          git init -q "$ADDON_FIXTURE_WORKSPACE"
+          echo 'export const sum = (a, b) => a - b;' > "$ADDON_FIXTURE_WORKSPACE/sum.js"
+          git -C "$ADDON_FIXTURE_WORKSPACE" add sum.js
+          git -C "$ADDON_FIXTURE_WORKSPACE" -c user.name=Fixture -c user.email=fixture@example.test commit -qm fixture
+          docker build --network none -t ink:fixture --iidfile "$RUNNER_TEMP/ink.id" -f - fixtures/docker-coding-agent-addon <<'DOCKERFILE'
+          FROM node:26-bookworm-slim
+          COPY --chmod=0755 dev-agent-addon /usr/local/bin/dev-agent-addon
+          DOCKERFILE
+          ADDON_FIXTURE_IMAGE="$(cat "$RUNNER_TEMP/ink.id")" pnpm exec vitest run tests/coding-agent-addons.test.ts --reporter=verbose
+      - name: Review the same commit through the native Substrate supervisor
+        run: |
+          docker build --network none --target supervisor -t ink:supervisor -f docker/substrate-codex-runner.Dockerfile .
+          docker build --network none -t ink:base -f - fixtures/docker-coding-agent-addon <<'DOCKERFILE'
+          FROM node:26-bookworm
+          COPY --from=ink:supervisor /out/ci-agent-runner /usr/local/bin/ci-agent-runner
+          COPY verify-substrate.mjs /verify.mjs
+          WORKDIR /workspace
+          DOCKERFILE
+          docker build --network none -t ink:review -f docker/substrate-coding-agent-addon.Dockerfile \
+            --build-arg ADDON_IMAGE=ink:fixture --build-arg SUBSTRATE_RUNNER_IMAGE=ink:base .
+          fixture="$RUNNER_TEMP/ink-workspace"
+          docker run --rm --network none --entrypoint sh -v "$fixture:/fixture:ro" ink:review -ec '
+            cp -a /fixture/. /workspace
+            chown -R node:node /workspace
+            exec node /verify.mjs "$1"
+          ' sh "$(git -C "$fixture" rev-parse HEAD)"

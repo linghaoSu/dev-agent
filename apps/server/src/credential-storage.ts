@@ -1,3 +1,4 @@
+import { isCodingAgentAddon, type AgentName } from "@ci-agent/shared";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rm, stat } from "node:fs/promises";
 import path from "node:path";
@@ -19,7 +20,7 @@ import type { AppConfig } from "./config.ts";
  * (see below).
  */
 
-export type AuthConfigurableAgent = "codex" | "claude" | "opencode";
+export type AuthConfigurableAgent = AgentName;
 
 export const AUTH_CONFIGURABLE_AGENTS: readonly AuthConfigurableAgent[] = ["codex", "claude", "opencode"];
 
@@ -46,7 +47,7 @@ export type CredentialStorageMethod = "apiKey" | "json";
  * hash comparable across the migration's source and target directories.
  */
 export function credentialFilesFor(agent: AuthConfigurableAgent): readonly string[] {
-  if (agent === "codex") return ["auth.json"];
+  if (agent === "codex" || isCodingAgentAddon(agent)) return ["auth.json"];
   if (agent === "claude") return [".credentials.json", "settings.json"];
   return [OPENCODE_AUTH_FILE];
 }
@@ -79,11 +80,38 @@ export async function writeCredentialMaterial(
   await mkdir(dir, { recursive: true, mode: 0o700 });
   if (agent === "codex") {
     await writeCodexAuth(dir, method, value);
+  } else if (isCodingAgentAddon(agent)) {
+    const content = method === "apiKey" ? { apiKey: assertBareSecret(value) } : addonSecrets(value);
+    await writeSecretFile(path.join(dir, "auth.json"), JSON.stringify(content) + "\n");
   } else if (agent === "claude") {
     await writeClaudeAuth(dir, method, value);
   } else {
     await writeOpencodeAuth(dir, method, value);
   }
+}
+
+// Adapter-owned key names. Every value is secret and must enter literal redaction.
+function addonSecrets(value: string): Record<string, string> {
+  const data = assertJsonObject(value);
+  const values = Object.values(data);
+  if (!values.length || !values.every(item => typeof item === "string" && item.trim())) {
+    throw new AgentAuthError(400, "Addon auth.json must contain non-empty string values");
+  }
+  return data as Record<string, string>;
+}
+
+async function readAddonAuth(dir: string) {
+  const data = await readPrivateSourceFile(dir, "auth.json");
+  return data ? addonSecrets(data.toString("utf8")) : undefined;
+}
+
+export async function readAddonSecrets(dir: string): Promise<string[]> {
+  return Object.values(await readAddonAuth(dir) ?? {});
+}
+
+export async function readAddonApiKey(dir: string): Promise<string | undefined> {
+  const key = (await readAddonAuth(dir))?.apiKey;
+  return key ? assertBareSecret(key) : undefined;
 }
 
 async function writeCodexAuth(dir: string, method: CredentialStorageMethod, value: string): Promise<void> {
@@ -189,7 +217,8 @@ export async function credentialFingerprintForDir(dir: string, agent: AuthConfig
   const files = new Map<string, Buffer>();
   for (const name of credentialFilesFor(agent)) {
     try {
-      files.set(name, await readFile(path.join(dir, name)));
+      const content = isCodingAgentAddon(agent) ? await readPrivateSourceFile(dir, name) : await readFile(path.join(dir, name));
+      if (content) files.set(name, content);
     } catch { /* Existing fingerprint contract treats unreadable files as absent. */ }
   }
   return credentialFingerprintForFiles(agent, files);
@@ -221,6 +250,7 @@ export function credentialFingerprintForFiles(agent: AuthConfigurableAgent, file
  * complete set of secrets.
  */
 export async function readCredentialTokenFields(dir: string, agent: AuthConfigurableAgent): Promise<string[]> {
+  if (isCodingAgentAddon(agent)) return readAddonSecrets(dir);
   const found: string[] = [];
   if (agent === "codex") {
     const record = await readJsonRecord(path.join(dir, "auth.json"));

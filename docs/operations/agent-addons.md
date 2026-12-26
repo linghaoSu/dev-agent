@@ -5,6 +5,51 @@ compatible operator-managed image before switching their runner configuration.
 
 When the selected executable is missing, Docker tasks record the cause in the task's run log. Use a Runner image containing the selected CLI before retrying.
 
+## Register your own coding agent
+
+A deployment administrator installs a trusted adapter. Each user signs into their own account in **My credentials**. Keep the same ID when upgrading that adapter. Reusing an ID for a different service would give it access to existing bindings and credentials.
+
+Set `CODING_AGENT_ADDONS` in the deployment environment to a single-line JSON array. This synthetic example shows the shape. Replace both image references with your own reviewed digests. Omit `substrateAnthropicImage` on Docker-only deployments.
+
+```dotenv
+CODING_AGENT_ADDONS='[{"id":"addon-ink","displayName":"Ink","image":"registry.example.org/ink@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","login":["interactive","apikey","json"],"substrateAnthropicImage":"registry.example.org/ink-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]'
+```
+
+Run the normal release migration and restart the server and workers with the same configuration. The additive migration stores the full addon ID for tasks and sessions. The ID starts with `addon-` and a lowercase letter, followed by up to 30 lowercase letters, digits or hyphens. Use a separate ID for each agent. Keep credentials and shell commands out of the registry.
+
+1. Open **My credentials**, choose **New credential**, and select **Ink · addon-ink**. The first method in `login` is selected initially. Only the listed methods are enabled.
+2. Complete the device flow or paste the key or JSON. Run **Verify** for pasted values. Successful CLI login starts verification automatically.
+3. Bind the verified account to this agent in project, group or system settings. Select the agent and model in run preferences or use `/review --agent addon-ink`. A matching binding is required. Before removing an addon, switch defaults and drain active tasks.
+
+### Adapter contract
+
+Use a compatible runner image with `sh`, `script`, and an executable at `/usr/local/bin/dev-agent-addon`. The platform passes arguments directly. A small adapter in the image translates these calls into the vendor CLI. In Docker, `DEV_AGENT_AUTH_DIR` points at one user's mounted credential directory for this agent.
+
+| Operation | Required behavior |
+| --- | --- |
+| `apikey` | Read `{"apiKey":"…"}` from `auth.json`. |
+| `json` | Accept a pasted `auth.json` object whose values are nonempty secret strings. Serialize vendor-specific nested data inside the adapter. Every value is used for log redaction. |
+| `auth login` | For `interactive`, display the vendor's device code or authorization link in the terminal. Poll inside the container and atomically replace `auth.json` with server-readable owner-only permissions. Never print tokens. |
+| `auth check` | Validate the mounted credentials with the provider. Return zero only for an authenticated account. Keep the file unchanged during verification. |
+| `run` | Read the prompt from stdin in the project directory. Handle optional `--model` and `--effort`. Emit newline-delimited JSON, ending with exactly one `{"type":"result","subtype":"success","is_error":false,"result":"…"}` frame. Use a nonzero exit code for failure. |
+| `session` | Start the interactive CLI in the project directory. |
+
+The login and verification containers receive no repository workspace, GitLab token or other account mounts. The adapter owns provider authorization. There is no shared provider callback endpoint. A CLI working only with a localhost browser callback needs a device flow or a credential import path.
+
+### Substrate review
+
+For assigned and slash MR reviews, an addon can opt into the **Anthropic Messages** gateway. The deployment needs native model routing, an explicit model, and an `apiKey` field in the account's `auth.json`. Only use this option for keys intended for the configured Anthropic upstream. The gateway checks the actor, task, project, live lease and matching credential. The actor receives a scoped endpoint and placeholder token, without the account file. The adapter must honor `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN` and the injected CA.
+
+In isolated CI, build the review image from the release's Substrate Codex runner and the addon image. The recipe copies one self-contained executable. If it needs additional libraries, include them in a compatible derived image.
+
+```bash
+docker buildx build -f docker/substrate-coding-agent-addon.Dockerfile \
+  --build-arg SUBSTRATE_RUNNER_IMAGE="$SUBSTRATE_RUNNER_DIGEST" \
+  --build-arg ADDON_IMAGE="$ADDON_DIGEST" --tag "$REVIEW_IMAGE" --push .
+```
+
+Set `substrateAnthropicImage` to the resulting digest. Missing support blocks the configured native MR review. Other provider protocols, arbitrary credential forwarding, native addon sessions, browser tasks and write operations are outside this Substrate adapter. The [synthetic adapter](https://github.com/linghaoSu/dev-agent/tree/main/fixtures/docker-coding-agent-addon) exercises both runner contracts in CI without a live upstream or cluster.
+
 ## Build with authorization
 
 Use isolated remote CI. Confirm that your authorization covers installing and

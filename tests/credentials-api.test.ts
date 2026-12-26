@@ -1,3 +1,4 @@
+import { authorizeSubstrateClaudeReview } from "../apps/server/src/runtime/substrate/review-claude-binding.ts";
 import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -383,6 +384,56 @@ describe("POST /api/credentials", () => {
       payload: { agent: "codex", method: "apikey", label: "ok", value: "   " },
     });
     expect(badValue.json().code).toBe("invalid_value");
+  });
+
+  it("accepts only the login capabilities of installed addons and keeps their secrets off the wire", async () => {
+    harness = await credentialsApp();
+    const { app, headers, config } = harness;
+    const agent = "addon-ink";
+    config.codingAgentAddons = [{ id: agent, displayName: "Ink", image: "example.org/ink@sha256:" + "a".repeat(64), login: ["json"] }];
+    const create = (body: Record<string, string>) => app.inject({
+      method: "POST", url: "/api/credentials", headers,
+      payload: { agent, method: "oauth", label: "Ink", value: '{"ticket":"synthetic-opaque"}', ...body },
+    });
+    const me = await app.inject({ url: "/api/auth/gitlab/me", headers });
+    expect(me.json().codingAgentAddons).toEqual([{ id: agent, displayName: "Ink", login: ["json"] }]);
+    expect((await create({ agent: "addon-unknown" })).json().code).toBe("invalid_agent");
+    expect((await create({ value: '{"ticket":{}}' })).json().code).toBe("invalid_value");
+    expect((await create({ method: "apikey" })).json().code).toBe("unsupported_method");
+    expect((await create({ source: "interactive" })).json().code).toBe("unsupported_method");
+    const created = await create({});
+    expect(created.statusCode).toBe(201);
+    expect(created.json().agent).toBe(agent);
+    expect(created.body).not.toContain("synthetic-opaque");
+    const file = path.join(config.credentialsRoot!, created.json().id, "auth.json");
+    expect(JSON.parse(await readFile(file, "utf8"))).toEqual({ ticket: "synthetic-opaque" });
+  });
+
+  it("uses only the registered addon key for the matching Substrate actor lease", async () => {
+    harness = await credentialsApp();
+    const { app, headers, config, store } = harness;
+    const agent = "addon-ink";
+    config.codingAgentAddons = [{ id: agent, displayName: "Ink", login: ["apikey"],
+      image: "example.org/ink@sha256:" + "a".repeat(64), substrateAnthropicImage: "example.org/review@sha256:" + "b".repeat(64) }];
+    const created = await app.inject({
+      method: "POST", url: "/api/credentials", headers,
+      payload: { agent, method: "apikey", label: "Ink", value: "synthetic-api-key" },
+    });
+    expect(created.statusCode).toBe(201);
+    const binding = { taskId: "task", runId: "run", agentAddon: agent, credentialId: created.json().id, model: "ink" };
+    const authorize = authorizeSubstrateClaudeReview({
+      config, store, project: { id: 17, pathWithNamespace: "sample/project" },
+      verify: async () => ({ atespace: "ci", name: "actor", uid: "fixture" }),
+      receipts: { modelBinding: async () => ({ ...binding }) },
+    });
+    const lease = await authorize("synthetic-actor");
+    expect(lease?.apiKey).toBe("synthetic-api-key");
+    binding.agentAddon = "addon-pen";
+    expect(await lease?.isActive()).toBe(false);
+    expect(await authorize("synthetic-actor")).toBeUndefined();
+    binding.agentAddon = agent;
+    config.codingAgentAddons = [];
+    expect(await authorize("synthetic-actor")).toBeUndefined();
   });
 
   it("creates an empty oauth row for interactive login, and refuses that for apikey", async () => {

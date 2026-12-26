@@ -1,6 +1,7 @@
+import { parseCodingAgentAddons, type CodingAgentAddon } from "./coding-agent-addons.ts";
 import path from "node:path";
 import { COMPONENT_DOCS_DEFAULTS, DEFAULT_LOOKUP_CONFIG, parseComponentDocsSources, type ComponentDocsOptions, type LookupConfig } from "./review-view-config.ts";
-import { DEFAULT_TRIVIA_EXTENSIONS, DEFAULT_TRIVIA_MAX_CHANGED_LINES, DEFAULT_TRIVIA_MAX_FILE_BYTES, type AgentName } from "@ci-agent/shared";
+import { isCodingAgentAddon, DEFAULT_TRIVIA_EXTENSIONS, DEFAULT_TRIVIA_MAX_CHANGED_LINES, DEFAULT_TRIVIA_MAX_FILE_BYTES, type AgentName } from "@ci-agent/shared";
 import type { MergeRequestReviewTriggerField } from "@ci-agent/gitlab";
 import type { RunnerBackend } from "@ci-agent/runner";
 
@@ -47,6 +48,7 @@ export interface AppConfig {
   autoFixDecisionAgent?: AgentName;
   mrAutoFixDebounceMs?: number;
   defaultAgent: AgentName;
+  codingAgentAddons?: CodingAgentAddon[];
   /**
    * Pattern-based secret fallback on stored task text. Absent = ON.
    *
@@ -798,6 +800,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   assertNoRetiredEnvNames(env);
   assertDatabaseTaskStore(env.TASK_STORE);
   const runnerBackend = parseRunnerBackend(env.RUNNER_BACKEND);
+  const codingAgentAddons = parseCodingAgentAddons(env.CODING_AGENT_ADDONS);
+  const defaultAgent = parseAgent(env.DEFAULT_AGENT?.trim());
+  if (isCodingAgentAddon(defaultAgent) && !codingAgentAddons.some(entry => entry.id === defaultAgent)) {
+    throw new Error("DEFAULT_AGENT must name an installed coding agent addon");
+  }
   const playwrightBrowser = parsePlaywrightBrowserPolicy(env.PLAYWRIGHT_BROWSER_POLICY);
   const substrateActorCleanupConfigFile = env.SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE?.trim();
   const substrateActorJwtIssuer = env.SUBSTRATE_ACTOR_JWT_ISSUER?.trim();
@@ -824,7 +831,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     issueImplementationBotReviewerEnabled: parseBooleanWithDefault(env.ISSUE_IMPLEMENTATION_BOT_REVIEWER_ENABLED, false),
     autoFixDecisionAgent: parseOptionalAgent(env.MR_AUTO_FIX_DECISION_AGENT),
     mrAutoFixDebounceMs: parseNonNegativeInteger(env.MR_AUTO_FIX_DEBOUNCE_MS, 10_000),
-    defaultAgent: parseAgent(env.DEFAULT_AGENT),
+    defaultAgent,
+    codingAgentAddons,
     secretPatternRedactionEnabled: parseBooleanWithDefault(env.SECRET_PATTERN_REDACTION_ENABLED, true),
     runnerImage: env.RUNNER_IMAGE ?? "ci-agent-runner:latest",
     runnerImages: parseAgentMap({
@@ -1181,7 +1189,7 @@ function parseIntegrationParamConfig(
 }
 
 function parseAgent(value: string | undefined): AgentName {
-  if (value === "claude" || value === "opencode") {
+  if (value === "claude" || value === "opencode" || isCodingAgentAddon(value)) {
     return value;
   }
   return "codex";

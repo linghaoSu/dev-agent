@@ -1,9 +1,10 @@
+import { configuredAgents, codingAgentAddon } from "./coding-agent-addons.ts";
+import { runnerImageForAgent } from "./runner-options.ts";
+import type { AddonLoginMethod } from "@ci-agent/shared";
 import type { AgentName, Task } from "@ci-agent/shared";
 
 import type { AppConfig } from "./config.ts";
 import type { DefaultAgentState } from "./default-agent.ts";
-
-export const RUNNER_AGENTS: readonly AgentName[] = ["codex", "claude", "opencode"];
 
 const DISPLAY_NAMES: Record<AgentName, string> = {
   codex: "Codex",
@@ -15,17 +16,14 @@ const DISPLAY_NAMES: Record<AgentName, string> = {
  * `active` — this runner is the default agent or currently has in-flight work.
  * `idle`   — schedulable, but nothing is using it right now.
  *
- * The design's "运行中 / 待启用" maps onto these two. There is no third
- * "not installed" state: the runner image (docker/runner.Dockerfile) installs
- * the codex, claude and opencode CLIs together, so every agent listed here is
- * schedulable on the default image. An operator who swaps in a custom
- * `RUNNER_IMAGE` owns keeping all four present.
+ * Deployment-managed addons use the same status as built-in agents.
  */
 export type RunnerState = "active" | "idle";
 
 export interface RunnerStatus {
   id: AgentName;
   displayName: string;
+  login?: AddonLoginMethod[];
   state: RunnerState;
   isDefault: boolean;
   /** In-flight (PENDING or RUNNING) tasks currently assigned to this runner. */
@@ -81,17 +79,19 @@ export function getRunnerStatuses(
     defaultAgent: config.defaultAgent,
     ...(options.defaultAgentSelection ? { defaultAgentSelection: options.defaultAgentSelection } : {}),
     readOnly: options.readOnly ?? true,
-    runners: RUNNER_AGENTS.map((id) => {
+    runners: configuredAgents(config).map((id) => {
+      const addon = codingAgentAddon(config, id);
       const activeTaskCount = activeCounts.get(id) ?? 0;
       const isDefault = config.defaultAgent === id;
       return {
         id,
-        displayName: DISPLAY_NAMES[id],
+        displayName: addon?.displayName ?? DISPLAY_NAMES[id],
+        ...(addon ? { login: addon.login } : {}),
         state: isDefault || activeTaskCount > 0 ? "active" : "idle",
         isDefault,
         activeTaskCount,
         version: config.runnerVersions?.[id] ?? null,
-        image: config.runnerImages?.[id] ?? config.runnerImage,
+        image: runnerImageForAgent(config, id),
       };
     }),
   };

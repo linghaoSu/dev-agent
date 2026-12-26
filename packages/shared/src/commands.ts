@@ -1,3 +1,4 @@
+import { isCodingAgentAddon } from "./types.ts";
 import type { AgentName, ReviewScope, SlashCommand, SlashHelpTopic } from "./types.ts";
 
 const AGENTS = new Set<AgentName>(["codex", "claude", "opencode"]);
@@ -271,8 +272,8 @@ function parsePlan(parts: string[], rest: string): SlashCommand {
 }
 
 function parseAgentValue(value: string | undefined): AgentName {
-  if (!value || !AGENTS.has(value as AgentName)) {
-    throw new Error("--agent must be codex, claude, or opencode");
+  if (!value || (!AGENTS.has(value as AgentName) && !isCodingAgentAddon(value))) {
+    throw new Error("--agent must be codex, claude, opencode, or an installed addon ID");
   }
   return value as AgentName;
 }

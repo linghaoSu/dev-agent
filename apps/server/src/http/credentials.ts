@@ -1,3 +1,5 @@
+import { isCodingAgentAddon } from "@ci-agent/shared";
+import { codingAgentAddon, configuredAgents } from "../coding-agent-addons.ts";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
 import { actorIdentityFromOAuth } from "../actor-identity.ts";
@@ -17,7 +19,7 @@ import type { OwnerCacheInvalidator } from "../credential-owner-sweep.ts";
 import { isReservedMigrationLabel, MIGRATED_COPILOT_LABEL } from "../credential-migration.ts";
 import { AX_BACKEND_STOPPED_WITHOUT_AUTH_SYNC, disabledReasonTextFor, systemFallbackCandidateIds } from "../credential-system-fallback.ts";
 import {
-  AUTH_CONFIGURABLE_AGENTS,
+  AgentAuthError,
   credentialFingerprintForDir,
   prepareCredentialDir,
   removeCredentialDir,
@@ -73,7 +75,7 @@ export interface CredentialRoutesDeps {
     | "createAuditEvent"
     | "listAuditEvents"
   >;
-  config: Pick<AppConfig, "gitlabUrl" | "agentAuthManagerUsers" | "gitlabUserTokenEncryptionKey"> & RemoveCredentialDirConfig;
+  config: Pick<AppConfig, "codingAgentAddons" | "gitlabUrl" | "agentAuthManagerUsers" | "gitlabUserTokenEncryptionKey"> & RemoveCredentialDirConfig;
   userAuth: Pick<GitLabUserAuth, "enabled">;
   /**
    * Owner-scoped resolver cache. Re-enabling a credential must drop the owner's
@@ -341,7 +343,7 @@ export function registerCredentialRoutes(fastify: FastifyInstance, deps: Credent
   fastify.post("/api/credentials", async (request, reply) =>
     guard(reply, async () => {
       const user = requireUser(request);
-      const body = parseCreateBody((request.body ?? {}) as Record<string, unknown>);
+      const body = parseCreateBody((request.body ?? {}) as Record<string, unknown>, config);
       const existing = await store.listCredentialsByOwner(user.id);
       if (existing.some((row) => row.label === body.label)) {
         throw new CredentialRouteError(400, "该名称已被你的其他凭证占用", "invalid_label");
@@ -390,6 +392,9 @@ export function registerCredentialRoutes(fastify: FastifyInstance, deps: Credent
         await store.deleteCredential(created.id).catch(() => undefined);
         await removeCredentialDir(config, created.id).catch(() => undefined);
         await audit(deps, user, "credential_delete", created.id, "rollback");
+        if (isCodingAgentAddon(body.agent) && error instanceof AgentAuthError && error.statusCode === 400) {
+          throw new CredentialRouteError(400, error.message, "invalid_value");
+        }
         request.log.error({ error, credentialId: created.id }, "Credential material write failed");
         throw new CredentialRouteError(500, "凭证写入失败，请稍后重试", "storage_write_failed");
       }
@@ -765,7 +770,7 @@ type CreateCredentialBody = CreateNativeCredentialBody | CreateCustomProviderBod
  * ahead of everything else so a Copilot attempt never reaches the agent or
  * label rules that do not apply to it.
  */
-function parseCreateBody(body: Record<string, unknown>): CreateCredentialBody {
+function parseCreateBody(body: Record<string, unknown>, config: CredentialRoutesDeps["config"]): CreateCredentialBody {
   const method = body.method;
   if (method === "copilot") {
     // Second line of defence behind P1-7: copilot rows exist only as migration
@@ -798,8 +803,8 @@ function parseCreateBody(body: Record<string, unknown>): CreateCredentialBody {
     throw new CredentialRouteError(400, "凭证方式不受支持", "unsupported_method");
   }
   const agent = body.agent;
-  if (typeof agent !== "string" || !AUTH_CONFIGURABLE_AGENTS.includes(agent as AuthConfigurableAgent)) {
-    throw new CredentialRouteError(400, "agent 必须是 codex、claude 或 opencode", "invalid_agent");
+  if (typeof agent !== "string" || !configuredAgents(config).includes(agent as AuthConfigurableAgent)) {
+    throw new CredentialRouteError(400, "请选择已安装的 Agent", "invalid_agent");
   }
   const source = body.source === "interactive" ? "interactive" : "pasted";
   if (source === "interactive" && method !== "oauth") {
@@ -809,6 +814,10 @@ function parseCreateBody(body: Record<string, unknown>): CreateCredentialBody {
   // an empty row for it would never be filled. Same rule as the console.
   if (source === "interactive" && agent === "claude") {
     throw new CredentialRouteError(400, "Claude Code 的登录命令不写入凭证文件，请粘贴 .credentials.json 创建", "unsupported_method");
+  }
+  const login = source === "interactive" ? source : method === "apikey" ? method : "json";
+  if (isCodingAgentAddon(agent) && !codingAgentAddon(config, agent)?.login.includes(login)) {
+    throw new CredentialRouteError(400, "该 Agent 不支持此登录方式", "unsupported_method");
   }
   const value = typeof body.value === "string" ? body.value : "";
   if (source === "pasted" && !value.trim()) {

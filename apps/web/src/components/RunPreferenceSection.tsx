@@ -1,3 +1,4 @@
+import { useAgentNames } from "../coding-agent-addons.ts";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { AGENT_EFFORT_LABEL, WEB_AGENT_EFFORT_OPTIONS } from "../agent-effort.ts";
@@ -5,7 +6,6 @@ import { labelForAgent } from "./shared.ts";
 import { PromptLanguageRow } from "./PromptLanguageRow.tsx";
 import { GroupEditor, GroupRows, useActiveField, useGroupField, type GroupRow } from "./GroupEditor.tsx";
 import {
-  PREFERENCE_AGENTS,
   emptyPreferenceDraft,
   fetchEffectivePreference,
   fetchPreference,
@@ -283,6 +283,7 @@ export function RunPreferenceSection({
   onSaved?: () => void;
   onUnauthorized?: (error: unknown) => void;
 }) {
+  const agents = useAgentNames();
   const [view, setView] = useState<PreferenceView | null>(null);
   const [draft, setDraft] = useState<PreferenceDraft>(emptyPreferenceDraft);
   const [effective, setEffective] = useState<EffectivePreferenceView | null>(null);
@@ -415,7 +416,7 @@ export function RunPreferenceSection({
       const update = (value: string) => {
         if (patch.field === "defaultAgent") setDraft({ ...draft, defaultAgent: value as AgentName | "" });
         else setDraft({ ...draft, perAgent: { ...draft.perAgent,
-          [patch.agent]: { ...draft.perAgent[patch.agent], [patch.field]: value } } });
+          [patch.agent]: { ...(draft.perAgent[patch.agent] ?? { model: "", effort: "" }), [patch.field]: value } } });
         setFeedback(null);
       };
       return <GroupEditor key={key} field={key} busy={saving} dirty={!fixed && (saved ?? null) !== patch.value}
@@ -425,11 +426,11 @@ export function RunPreferenceSection({
             <select aria-label="默认 Agent" className="agent-select" data-testid="run-preference-default-agent"
               disabled={disabled} value={draft.defaultAgent} onChange={event => update(event.currentTarget.value)}>
               <option value="">沿用上层</option>
-              {PREFERENCE_AGENTS.map(name => <option key={name} value={name}>{labelForAgent(name)}</option>)}
+              {agents.map(name => <option key={name} value={name}>{labelForAgent(name)}</option>)}
             </select>
           ) : (
             <AgentPreferenceRow agent={patch.agent} inlineField={patch.field} providerRouted={routed}
-              disabled={disabled} draft={draft.perAgent[patch.agent]} effortOptions={effortOptionsFor(patch.agent, effortCatalog)}
+              disabled={disabled} draft={draft.perAgent[patch.agent] ?? { model: "", effort: "" }} effortOptions={effortOptionsFor(patch.agent, effortCatalog)}
               layeredOff={!view.layeredPreferenceEffective} modelRequired={false} onChange={next => update(next[patch.field])}
               saved={{ model: view.perAgent?.[patch.agent]?.model ?? "", effort: view.perAgent?.[patch.agent]?.effort ?? "" }}
               scopeKind={scope.kind} scopeRef={scope.ref}
@@ -457,12 +458,12 @@ export function RunPreferenceSection({
     const agentRow = (agent: AgentName, field: "model" | "effort") => {
       const resolved = current?.perAgent[agent]?.[field];
       const mapped = field === "model" && view.providerRoutedAgents?.includes(agent);
-      const label = field === "model" ? "模型" : AGENT_EFFORT_LABEL[agent];
+      const label = field === "model" ? "模型" : AGENT_EFFORT_LABEL[agent] ?? "推理强度";
       return row({ label: labelForAgent(agent) + " " + (field === "model" ? "默认模型" : label),
         value: mapped ? "由凭证路由指定" : !current ? "生效值未确认" : resolved?.value ?? "使用默认" + label,
         source: mapped ? "来源为凭证绑定的模型映射" : resolved?.value ? source(resolved.source)
           : !current ? "展开查看已保存的设置" : "未指定" + label,
-      }, { agent, field, value: draft.perAgent[agent][field].trim() || null });
+      }, { agent, field, value: draft.perAgent[agent]?.[field].trim() || null });
     };
     const rows = <div className="group-setting-list" data-testid="run-preference">
       {row({ label: "默认 Agent", value: active ? labelForAgent(active) : "无法确认生效偏好",
@@ -471,7 +472,7 @@ export function RunPreferenceSection({
       }, { field: "defaultAgent", value: draft.defaultAgent || null })}
       {language}
       {active && agentRow(active, "model")}
-      {(project ? moreProjectRows : showMoreAgents) && PREFERENCE_AGENTS.map(agent => <div key={agent}>
+      {(project ? moreProjectRows : showMoreAgents) && agents.map(agent => <div key={agent}>
         {active !== agent && agentRow(agent, "model")}
         {agentRow(agent, "effort")}
       </div>)}
@@ -579,6 +580,7 @@ export function RunPreferenceForm({
   scopeLabel: string;
   view: PreferenceView | null;
 }) {
+  const agents = useAgentNames();
   const loading = loadState === "loading";
   const failed = loadState === "error";
   // Not merely "busy": before the first successful read the draft is empty
@@ -586,7 +588,7 @@ export function RunPreferenceForm({
   const disabled = locked || busy || loading || failed;
   const routedAgents = view?.providerRoutedAgents ?? providerRoutedAgents;
   const untouched = draft.defaultAgent === ""
-    && PREFERENCE_AGENTS.every((agent) => !draft.perAgent[agent]?.model && !draft.perAgent[agent]?.effort);
+    && agents.every((agent) => !draft.perAgent[agent]?.model && !draft.perAgent[agent]?.effort);
   const opencodeModelRequired = scopeKind === "system"
     && loadState === "ready"
     && !routedAgents?.includes("opencode");
@@ -648,7 +650,7 @@ export function RunPreferenceForm({
                 value={draft.defaultAgent}
               >
                 <option value="">{inheritOptionLabel(defaultAgentSource, scopeKind)}</option>
-                {PREFERENCE_AGENTS.map((agent) => (
+                {agents.map((agent) => (
                   <option key={agent} value={agent}>{labelForAgent(agent)}</option>
                 ))}
               </select>
@@ -657,7 +659,7 @@ export function RunPreferenceForm({
           </div>
         </label>
 
-        {PREFERENCE_AGENTS.map((agent) => (
+        {agents.map((agent) => (
           <AgentPreferenceRow
             agent={agent}
             providerRouted={Boolean(routedAgents?.includes(agent))}
@@ -737,7 +739,7 @@ function effortOptionsFor(
   // codex / claude publish a fixed enum the server validates against, so a free
   // text field there would only invite a 400.
   const fixed = WEB_AGENT_EFFORT_OPTIONS[agent];
-  return fixed.length > 0 ? fixed : undefined;
+  return fixed?.length ? fixed : undefined;
 }
 
 function AgentPreferenceRow({
@@ -776,7 +778,7 @@ function AgentPreferenceRow({
   scopeRef?: string | null;
   valueSource?: "row" | "legacyFile" | "unset";
 }) {
-  const effortLabel = AGENT_EFFORT_LABEL[agent];
+  const effortLabel = AGENT_EFFORT_LABEL[agent] ?? "推理强度";
   const listId = modelSuggestions && modelSuggestions.length > 0 ? `run-pref-models-${agent}` : undefined;
   const modelSource = fieldSource({
     draftValue: draft.model,

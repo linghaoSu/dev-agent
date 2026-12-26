@@ -4,7 +4,8 @@ import type { RunnerBackend } from "@ci-agent/runner";
 import type { AgentName } from "@ci-agent/shared";
 
 import type { AppConfig } from "./config.ts";
-import { RUNNER_AGENTS } from "./runner-status.ts";
+import { configuredAgents } from "./coding-agent-addons.ts";
+import { runnerImageForAgent } from "./runner-options.ts";
 
 /**
  * 系统设置 · 版本信息 (consolidation-plan-2026-11 exception, 内核 · 设置): what this deployment
@@ -46,7 +47,7 @@ export interface AppliedMigrations {
 }
 
 export interface SystemVersionDeps {
-  config: Pick<AppConfig, "runnerBackend" | "runnerImage" | "runnerImages">;
+  config: Pick<AppConfig, "runnerBackend" | "runnerImage" | "runnerImages" | "codingAgentAddons">;
   store: { appliedMigrations?(): Promise<AppliedMigrations | undefined> };
   runner: {
     imageId?(reference: string): Promise<string | undefined>;
@@ -113,7 +114,6 @@ export function createSystemVersionReader(deps: SystemVersionDeps): () => Promis
 
   return async () => {
     const backend = deps.config.runnerBackend ?? "docker";
-    const imageOf = (agent: AgentName) => deps.config.runnerImages?.[agent] ?? deps.config.runnerImage;
     // Other backends run their sandboxes elsewhere: a local inspect would describe some other image, or none.
     const inspect = backend === "docker";
     const [info, latestBundled, applied, gitlabInfo, runners, defaultImage] = await Promise.all([
@@ -124,10 +124,10 @@ export function createSystemVersionReader(deps: SystemVersionDeps): () => Promis
         return undefined;
       }),
       gitlabVersion(),
-      Promise.all(RUNNER_AGENTS.map(async (agent) => {
-        const reference = imageOf(agent);
+      Promise.all(configuredAgents(deps.config).map(async (agent) => {
+        const reference = runnerImageForAgent(deps.config, agent);
         const seen = inspect ? await image(reference) : {};
-        const cliVersion = seen.labels?.[CLI_LABEL[agent]];
+        const cliVersion = seen.labels?.[CLI_LABEL[agent] ?? "io.dev-agent.addon-cli.version"];
         return { agent, image: reference, ...(seen.id ? { imageId: seen.id } : {}), ...(cliVersion ? { cliVersion } : {}) };
       })),
       inspect ? image(deps.config.runnerImage) : Promise.resolve<{ labels?: Record<string, string> }>({}),

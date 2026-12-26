@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; media-src data:; base-uri 'none'; form-action 'none'">
+<title>Dev Agent · Coding Agent 登录</title>
+<style>
+/* Same tokens as apps/web/src/styles.css, Phase 4 desktop. */
+:root{color-scheme:light;--bg:#eeece8;--raise:#f5f3ef;--panel:#faf8f4;--hover:#efede8;--line:#dedcd9;--hard:#c8c4c0;--ink:#292630;--sub:#50505a;--muted:#646371;--ac:#5146a1;--link:#514193;--tint:#eeebfb;--ok:#2a765d;--warn:#885114;--bad:#a83850;--focus:#5c4bae;--mono:ui-monospace,SFMono-Regular,Consolas,monospace;--label:clamp(172px,14vw,202px)}
+:root[data-theme=dark]{color-scheme:dark;--bg:#141318;--raise:#1a191f;--panel:#211f26;--hover:#29272f;--line:#37343d;--hard:#47434f;--ink:#f1eef4;--sub:#bdbcc6;--muted:#a19faa;--ac:#5753ab;--link:#c1bbff;--tint:#302b45;--ok:#78cfaa;--warn:#dfb672;--bad:#f0949f;--focus:#aaa1ff}
+*{box-sizing:border-box;min-width:0}
+body,button,input,select,textarea{font:14px/1.5 system-ui,"PingFang SC","Microsoft YaHei",sans-serif;color:var(--ink);margin:0}
+body{background:var(--bg);font-variant-numeric:tabular-nums} h1,h2,h3,p,ul{margin:0}h1{font-size:22px;letter-spacing:-.4px}h2{font-size:16px}h3{font-size:14px}b,strong,h1,h2,h3{font-weight:620}
+small,.muted{color:var(--muted);font-size:12px} .sub{color:var(--sub);font-size:13px} .good{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}
+code,.mono{font:12px/1.55 var(--mono)}code{color:var(--sub)}.truncate{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+button,a,summary,select{cursor:pointer}button,a{color:inherit;text-decoration:none}button{background:none;border:0;padding:0}svg{display:inline-block;flex:0 0 auto;vertical-align:middle}
+button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.57;cursor:not-allowed}
+:focus-visible{outline:2px solid var(--focus);outline-offset:2px;border-radius:5px}
+.btn,.icon,.tag,.tab,.side,.jump,.crumb,.chip,.slot{display:inline-flex;align-items:center;justify-content:center;gap:6px;border-radius:6px}
+.btn,.icon,.chip{flex:0 0 auto;align-self:center;white-space:nowrap;padding:5px 12px;min-height:32px;border:1px solid var(--hard);font-size:13px;line-height:20px;font-weight:530;background:var(--panel)}
+.btn:not(:disabled):hover,.icon:hover,.side:hover,.jump:hover,.slot:hover,.crumb:hover,.chip:hover,summary:hover{background:var(--hover)}
+.btn.primary{background:var(--ac);border-color:var(--ac);color:white}.btn.primary:not(:disabled):hover,.btn.danger:not(:disabled):hover{filter:brightness(1.12)}
+header,nav,.row,footer{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+header{padding:12px 28px;border-bottom:1px solid var(--line);background:var(--raise)}
+main{width:min(1250px,95%);margin:30px auto}
+nav{margin:22px 0;border-bottom:1px solid var(--line)}
+nav span{padding:11px 14px}
+.on{color:var(--link);border-bottom:2px solid}
+article{display:grid;grid-template-columns:150px 1fr;gap:26px}
+aside div{padding:9px 12px;font-size:13px;color:var(--sub)}
+aside .active,button[aria-pressed=true]{color:var(--link);background:var(--tint);border-radius:6px}
+section{border:1px solid var(--line);border-radius:9px;margin:10px 0 24px;background:var(--panel)}
+.row{padding:14px 16px;border-bottom:1px solid var(--line);font-size:13px}
+.row:last-child{border:0}
+.row span:first-child{width:205px;color:var(--sub)}
+.row small,header .btn{margin-left:auto}
+fieldset{margin:0;padding:0;border:1px solid var(--line);border-radius:7px;background:var(--bg)}
+fieldset button{padding:6px 15px;font-size:13px}
+fieldset button:hover{background:var(--hover)}
+h2+p{margin-top:6px}
+footer{border-top:1px dashed var(--hard);padding-top:16px}
+select{padding:7px 12px;background:var(--bg);border:1px solid var(--hard);border-radius:6px;min-width:158px}
+.edit{display:flex;align-items:center;gap:12px;background:var(--raise)}
+.edit button:last-child{background:var(--ac);color:white}
+</style>
+<header><b>Dev Agent</b>　设置 <button class="btn" onclick="document.documentElement.dataset.theme=document.documentElement.dataset.theme==='light'?'dark':'light'">切换主题</button></header>
+<main>
+<p class="sub">设置　›　个人　›　<strong>我的凭证</strong></p>
+<nav><span class="on">我的凭证</span><span>运行偏好</span><span>项目凭证</span></nav>
+<article><aside><div class="active">我的凭证</div><div>凭证用量</div><div>登录记录</div></aside>
+<div>
+<h2>新增凭证</h2>
+<p class="sub">选择已安装的 Coding Agent 和登录方式。</p>
+<section>
+<div class="row edit"><label for="agent">Agent</label><select id="agent"><option>Codex</option><option>Claude Code</option><option>opencode</option><option selected>Ink · addon-ink</option></select></div>
+<div class="row edit"><span>登录方式</span><fieldset><button disabled>API Key</button><button>登录产物 JSON</button><button>交互登录</button></fieldset></div>
+<div class="row"><span>名称</span><b>Ink · 个人</b></div>
+<div class="row"><span>登录命令</span><code>dev-agent-addon auth login</code></div>
+<div class="row edit">请按终端指引授权。登录结束后，平台会检查这份凭证。<button class="btn">创建并登录</button></div>
+</section>
+<h2>项目设置</h2>
+<section>
+<div class="row"><span>默认 Agent</span><b>Ink · addon-ink</b><small>当前项目</small></div>
+<div class="row"><span>Ink · addon-ink</span><b>Ink · 个人</b><small>已验证</small></div>
+</section>
+<footer class="muted">桌面端 · 合成数据 · Ink 仅支持 JSON 和交互登录</footer>
+</div></article>
+</main>

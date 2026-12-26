@@ -67,6 +67,8 @@ export const kernelDeploymentSettings: SettingDefinition[] = [
   d({ key: "workspace.gitUserEmail", owner: "kernel.workspace", env: "CI_AGENT_GIT_USER_EMAIL", default: value(DEFAULT_AGENT_GIT_USER_EMAIL), effect: "agent 在工作区提交时用的 Git 邮箱。" }),
 
   // Runner, browser and integrations
+  d({ key: "runner.codingAgentAddons", owner: "kernel.runner", env: "CODING_AGENT_ADDONS", default: UNSET,
+    effect: "以 JSON 数组登记独立的 Coding Agent、镜像摘要和登录方式。凭证由用户在「我的凭证」单独录入。" }),
   d({ key: "runner.image", owner: "kernel.runner", env: "RUNNER_IMAGE", default: value("ci-agent-runner:latest"), effect: "Docker 后端的 runner 容器镜像；AX 后端用 AX 的镜像设置。" }),
   d({ key: "runner.dockerNetwork", owner: "kernel.runner", env: "RUNNER_DOCKER_NETWORK", default: UNSET, effect: "runner 容器加入的 Docker 网络（用于访问 Selenium）。", k8s: "podSpec" }),
   d({ key: "runner.playwrightBrowserPolicy", owner: "kernel.runner", env: "PLAYWRIGHT_BROWSER_POLICY", default: UNSET, effect: "内置 Playwright 的部署代理与项目允许访问的 HTTP 来源（JSON）。" }),
