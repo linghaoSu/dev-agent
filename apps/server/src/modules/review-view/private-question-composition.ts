@@ -22,7 +22,7 @@ import { createDockerPrivateQuestionExecution } from "./docker-question-executio
 import { createDockerPrivateQuestionOAuth } from "./docker-question-oauth.ts";
 import { createDockerPrivateQuestionProvider } from "./docker-question-provider.ts";
 import { createDockerQuestionResponsesGrants } from "./docker-question-responses.ts";
-import { nativeQuestionCancellation, postgresDockerPrivateQuestionGrants, postgresDockerPrivateQuestionReceipts, postgresPrivateQuestionTasks } from "./question-task-postgres.ts";
+import { privateQuestionCancellation, postgresDockerPrivateQuestionGrants, postgresDockerPrivateQuestionReceipts, postgresPrivateQuestionTasks } from "./question-task-postgres.ts";
 
 export async function composePrivateReviewQuestions(input: {
   db: PrismaClient;
@@ -38,7 +38,9 @@ export async function composePrivateReviewQuestions(input: {
 }) {
   const questions = postgresReviewViewQuestions(input.db);
   if (!input.userAuth.enabled) return { questions };
-  const privateTasks = postgresPrivateQuestionTasks(input.db);
+  const imageKey = parseEncryptionKey(input.docker?.config.gitlabUserTokenEncryptionKey);
+  const privateTasks = postgresPrivateQuestionTasks(input.db, imageKey);
+  const cancel = privateQuestionCancellation(input.db);
   const access = { userAuth: input.userAuth, gitlabForUser: input.gitlab.asUser, projectAccess: input.gitlab.projectAccess };
   const docker = input.docker;
   let dispatchDocker: ReturnType<typeof createDockerPrivateQuestionExecution> | undefined;
@@ -63,7 +65,7 @@ export async function composePrivateReviewQuestions(input: {
           !docker.config.codexExecutableHost &&
           await inspectPrivateDockerQuestionImage(imageId, true) === imageId;
         const grants = createDockerQuestionResponsesGrants({ ...access, getTask: id => docker.store.getTask(id),
-          grants: postgresDockerPrivateQuestionGrants(input.db) });
+          grants: postgresDockerPrivateQuestionGrants(input.db, imageKey) });
         dispatchDocker = createDockerPrivateQuestionExecution({ ...access, ...docker, questions: privateTasks, grants, imageId, socketRoot,
           authorize: createDockerPrivateQuestionProvider({ ...access, ...docker, admissions: privateTasks }),
           ...(allowNativeOAuth ? { nativeOAuth: createDockerPrivateQuestionOAuth({
@@ -71,7 +73,7 @@ export async function composePrivateReviewQuestions(input: {
           }) } : {}),
           receipts: postgresDockerPrivateQuestionReceipts(input.db) });
         dockerAdmission = {
-          ...apiKey, allowNativeOAuth, create: privateTasks.createDocker,
+          ...apiKey, allowNativeOAuth, create: privateTasks.createDocker, cancel,
           available: async () => await inspectPrivateDockerQuestionImage(imageId) === imageId,
         };
       }
@@ -84,7 +86,7 @@ export async function composePrivateReviewQuestions(input: {
     if (!dispatchDocker || !dockerAdmission) return { questions };
     return { questions, worker: { dispatchDocker }, docker: dockerAdmission, native: { readProducer } };
   }
-  const store = postgresSubstrateQuestions(input.db, native.project, parseEncryptionKey(docker.config.gitlabUserTokenEncryptionKey));
+  const store = postgresSubstrateQuestions(input.db, native.project, imageKey);
   const getAuthorization = createNativeCodexModelAuthorization({
     config: docker.config, db: input.db, store: docker.store, fetcher: docker.modelUpstream.fetch,
   });
@@ -97,7 +99,7 @@ export async function composePrivateReviewQuestions(input: {
   return {
     questions, docker: dockerAdmission,
     native: { readProducer, deployment: {
-      project: native.project, direct: store.direct, cancel: nativeQuestionCancellation(input.db), admission: { ...apiKey, allowNativeOAuth: true, create: store.create },
+      project: native.project, direct: store.direct, cancel, admission: { ...apiKey, allowNativeOAuth: true, create: store.create },
     } },
     worker: { dispatchDocker, dispatchSubstrate: createSubstrateQuestionDispatch(store, native.execute) },
     register: (app: Parameters<typeof registerPrivateQuestionIntake>[0], key?: Parameters<typeof registerPrivateQuestionIntake>[2]) =>

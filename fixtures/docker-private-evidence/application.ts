@@ -167,6 +167,9 @@ async function checkUnixEngineIdentity(): Promise<{ status: "valid"; id: string 
   }
 }
 
+export const reviewImage = { mimeType: "image/png",
+  data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" };
+
 type ApplicationInput = {
   database: Awaited<ReturnType<typeof prepareDockerPrivateQuestions>>;
   imageId: string;
@@ -314,10 +317,10 @@ async function verifyPrivateQuestionOnImage(input: ApplicationInput, native: {
     assert.equal((await view.json()).capabilities.privateQuestions, true);
     const requestId = randomUUID();
     const { headSha, baseSha, startSha } = selection.position;
-    const submit = (who: number, requestId: string) => fetch(questionsUrl, { method: "POST",
+    const submit = (who: number, requestId: string, withImage = false) => fetch(questionsUrl, { method: "POST",
       headers: { ...headers(who), "content-type": "application/json", origin: address },
       body: JSON.stringify({ requestId, question, fileId: selection.fileId, headSha, baseSha, startSha,
-        viewTaskId: selection.viewTaskId, anchor: selection.anchor }),
+        viewTaskId: selection.viewTaskId, anchor: selection.anchor, ...(withImage && { images: [reviewImage] }) }),
     });
     assert.equal((await submit(owner + 2, randomUUID())).status, 401);
 
@@ -364,6 +367,29 @@ async function verifyPrivateQuestionOnImage(input: ApplicationInput, native: {
     engineProbe.restore();
     engineProbe = undefined;
     console.log("docker-private-engine-identity first_probe=failed real_retry=verified container_start=once upstream=once");
+
+    assert.equal((await read(owner)).canAskReview, true);
+    queued = Promise.withResolvers<string>();
+    processed = Promise.withResolvers<string>();
+    const follow = (who: number) => fetch(questionsUrl, { method: "POST",
+      headers: { ...headers(who), "content-type": "application/json", origin: address },
+      body: JSON.stringify({ requestId: randomUUID(), question, scope: "review", headSha, baseSha, startSha,
+        viewTaskId: selection.viewTaskId, replyToQuestionId: id, images: [reviewImage] }),
+    });
+    assert.equal((await follow(owner + 1)).status, 422);
+    const response2 = await follow(owner);
+    assert.equal(response2.status, 202);
+    const secondId = (await response2.json()).id;
+    const secondTask = await queued.promise;
+    assert.equal(await processed.promise, secondTask);
+    const second = (await read(owner)).questions.find((item: { id: string }) => item.id === secondId);
+    assert.equal(second.status, "COMPLETED");
+    assert.equal(second.scope, "review");
+    assert.equal(second.replyToQuestionId, id);
+    assert.equal(second.attachmentCount, 1);
+    assert.equal((await read(owner + 1)).questions.some((item: { id: string }) => item.id === secondId), false);
+    await database.assertNoTaskContext(secondTask, question);
+    console.log("Docker private overview, explicit history, encrypted image and owner isolation verified");
 
     for (const state of ["temporarily_unavailable", "revoked"] as const) {
       queued = Promise.withResolvers<string>();
@@ -591,7 +617,7 @@ async function verifyPrivateQuestionOnImage(input: ApplicationInput, native: {
       let nativeTaskId: string;
       let privateAnswerId: string;
       try {
-        const response = await submit(owner, randomUUID());
+        const response = await submit(owner, randomUUID(), true);
         assert.equal(response.status, 202);
         privateAnswerId = (await response.json()).id;
         nativeTaskId = await queued.promise;
@@ -609,7 +635,9 @@ async function verifyPrivateQuestionOnImage(input: ApplicationInput, native: {
       queue.start(handleDelivery);
       await recover(nativeTaskId);
       assert.equal(await processed.promise, nativeTaskId);
-      assert.equal((await tasks.getTask(nativeTaskId))?.status, "COMPLETED");
+      assert.equal((await tasks.getTask(nativeTaskId))?.status, "COMPLETED", JSON.stringify({
+        counts: wire.counts, scope: wire.borrowedScopeRefusal(),
+      }));
       assert.match(native.expected.prompt ?? "", /privateOld/);
       assert.match(native.expected.prompt ?? "", /"side":"old","line":12/);
       assert((native.expected.prompt ?? "").includes(selection.position.headSha), "The model evidence must use the pinned review head");

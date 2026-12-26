@@ -1,3 +1,4 @@
+import type { ReviewQuestionImage } from "../review-question-images.ts";
 import type { GitLabDiscussionPosition } from "@ci-agent/gitlab";
 import type { MergeRequestRef, ProjectRef, PromptLanguage, ReviewViewCommentAnchor } from "@ci-agent/shared";
 
@@ -83,6 +84,8 @@ export type PrivateQuestionExecution = {
 };
 
 export interface PrivateReviewQuestionPromptInput {
+  history?: string;
+  images?: ReviewQuestionImage[];
   question: string;
   projectPromptSnapshot?: string | null;
   promptLanguageSnapshot?: PromptLanguage | null;

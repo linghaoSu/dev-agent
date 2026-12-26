@@ -56,7 +56,8 @@ export function postgresReviewViewQuestions(db: AskDb): ReviewViewQuestionStore 
     async listForOwner(scope: AskScope) {
       return db.$queryRaw<VisibleQuestion[]>(Prisma.sql`
         SELECT q.id, q.question, q.answer, q.selection,
-          (t."payloadJson"->'runnerSubstratePrivateQuestion' = 'true'::jsonb) AS "canFollowUp",
+          (t."payloadJson"->'runnerSubstratePrivateQuestion' = 'true'::jsonb
+            OR t."payloadJson"->>'runnerRoute' = 'docker') AS "canFollowUp",
           COALESCE(q.status = 'PENDING' AND t.status = 'RUNNING' AND t."runClaimUntil" > ${now}
             AND t."payloadJson"->'runnerSubstratePrivateQuestion' = 'true'::jsonb
             AND q."stagedExecution"->>'runId' = t."substrateReviewRunId"

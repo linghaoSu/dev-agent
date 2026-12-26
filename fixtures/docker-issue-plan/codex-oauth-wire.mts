@@ -84,11 +84,21 @@ export async function startFixtureCodexOAuthWire(root: string, codexHome: string
       if (turns) {
         const userInput = Array.isArray(body.input) ? body.input.findLast(item => item?.role === "user") : undefined;
         assert(Array.isArray(userInput?.content));
-        const input = userInput.content.filter((part: { type: string }) => part?.type === "input_text")
-          .map((part: { text: string }) => part.text).join("\n");
         const format = body.text?.format;
         const expected = borrowedReply && (typeof borrowedReply.prompt === "function" ? borrowedReply.prompt() : borrowedReply.prompt);
+        const texts: string[] = userInput.content.filter((part: { type: string }) => part?.type === "input_text")
+          .map((part: { text: string }) => part.text);
+        // Stock Codex sends local image markers and attachment metadata before the separate stdin prompt.
+        const attachment = expected?.includes("Attached review images:");
+        const input = attachment ? texts.at(-1) ?? "" : texts.join("\n");
         if (borrowedReply && input === expected) {
+          if (attachment) {
+            assert.equal(texts[0], '<image name=[Image #1] path="/tmp/evidence/image-0.png">');
+            assert.equal(texts[1], "</image>");
+            const images = userInput.content.filter((part: { type: string }) => part.type === "input_image");
+            assert.equal(images.length, 1);
+            assert.match(images[0].image_url, /^data:image\/(?:png|jpeg|webp);base64,/);
+          }
           const userItems = body.input.filter((item: { role?: string }) => item?.role === "user");
           const continuation = body.previous_response_id != null || body.conversation != null;
           if (format !== undefined || userItems.length !== 1 || continuation || !isDeepStrictEqual(body.tools ?? [], [])) {

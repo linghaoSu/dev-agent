@@ -31,7 +31,7 @@ import { attachReservedPlanStatusNote } from "../apps/server/src/http/plan-chain
 import { composePrivateReviewQuestions } from "../apps/server/src/modules/review-view/private-question-composition.ts";
 import { parseReviewQuestionImages, readReviewQuestionImages, sealReviewQuestionImages } from "../apps/server/src/review-question-images.ts";
 import { postgresSubstrateQuestions } from "../apps/server/src/modules/review-view/substrate-question-postgres.ts";
-import { nativeQuestionCancellation, postgresDockerPrivateQuestionGrants, postgresDockerPrivateQuestionReceipts, postgresPrivateQuestionTasks } from "../apps/server/src/modules/review-view/question-task-postgres.ts";
+import { privateQuestionCancellation, postgresDockerPrivateQuestionGrants, postgresDockerPrivateQuestionReceipts, postgresPrivateQuestionTasks } from "../apps/server/src/modules/review-view/question-task-postgres.ts";
 import { buildPrivateReviewQuestionPrompt, buildReviewQuestionPrompt } from "../apps/server/src/review-question-prompt.ts";
 import { postgresReviewViewQuestions } from "../apps/server/src/modules/review-view/ask-store-postgres.ts";
 import { purgeHistoricalReviewViewHovers } from "../apps/server/src/modules/review-view/hover.ts";
@@ -2891,7 +2891,7 @@ describePrisma("private review view questions", () => {
       expect(await native.takeDirection({ ...used, actor: { ...actor, uid: randomUUID() } }, 1, ticket)).toBeUndefined();
       expect(await native.takeDirection({ ...used, runId: randomUUID() }, 1, ticket)).toBeUndefined();
       if (mode === "cancel-steer") {
-        const stop = nativeQuestionCancellation(db as Parameters<typeof nativeQuestionCancellation>[0]);
+        const stop = privateQuestionCancellation(db as Parameters<typeof privateQuestionCancellation>[0]);
         expect(await stop(viewer, first.questionId)).toBe(true);
         expect(await native.takeDirection(used, 1, ticket)).toBeUndefined();
         expect(await send()).toBe(false);
@@ -2956,7 +2956,7 @@ describePrisma("private review view questions", () => {
     expect(await questions.listForOwner(peer)).toEqual([]);
     expect(await questions.listForOwner(viewer)).toMatchObject([{ status: "COMPLETED", answer: result.answer }]);
     expect(JSON.stringify(await store.getTask(taskId))).not.toContain(result.answer);
-    const cancel = nativeQuestionCancellation(db as Parameters<typeof nativeQuestionCancellation>[0]);
+    const cancel = privateQuestionCancellation(db as Parameters<typeof privateQuestionCancellation>[0]);
     expect(await cancel(viewer, first.questionId)).toBe(false);
     const submitFollowUp = (replyToQuestionId: string, model = launch.model) => native.create(viewer, randomUUID(),
       { ...selection, replyToQuestionId }, "Explain that part", expiresAt, route, { ...launch, model });
@@ -3022,7 +3022,7 @@ describePrisma("private review view questions", () => {
     const followInput = (await native.read(followActor))!;
     expect(followInput.images).toEqual(images);
     expect(followInput.history).toBe(JSON.stringify([{ question, answer: result.answer }]));
-    expect(buildPrivateReviewQuestionPrompt(followInput, "{}", followInput.history)).toContain(result.answer);
+    expect(buildPrivateReviewQuestionPrompt(followInput, "{}")).toContain(result.answer);
     expect(JSON.stringify(await store.getTask(follow.taskId))).not.toContain(result.answer);
     await db.$executeRawUnsafe('UPDATE "ReviewViewQuestion" SET "gitlabUserId" = $1 WHERE id = $2', peer.gitlabUserId, first.questionId);
     expect(await native.read(followActor)).toBeUndefined();
@@ -3152,6 +3152,24 @@ describePrisma("private review view questions", () => {
     const createDocker = (text: string) => privateTasks.createDocker(viewer, randomUUID(), selection, text, expiresAt, {
       project, mergeRequest,
     }, { credentialId: "fixture", model: "synthetic-model" });
+    const stopped = (await createDocker("Stop this turn"))!;
+    const stopScope = { ...scope, ...stopped };
+    await db.$executeRawUnsafe(`UPDATE "Task" SET status = 'RUNNING', "runOwner" = $2, "runClaimUntil" = $3,
+      "payloadJson" = "payloadJson" || '{"privateDockerRuntimeId":"engine"}'::jsonb WHERE id = $1`,
+      stopped.taskId, runOwner, expiresAt);
+    const active = { ...execution, taskId: stopped.taskId };
+    expect(await firstReplica.claim(stopScope, active)).toBe(true);
+    const cancel = privateQuestionCancellation(db as Parameters<typeof privateQuestionCancellation>[0]);
+    expect(await cancel({ ...viewer, gitlabUserId: 32 }, stopped.questionId)).toBe(false);
+    expect(await cancel(viewer, stopped.questionId)).toBe(true);
+    expect(await firstReplica.stage(stopScope, { ...active, exitCode: 0, removed: true }, "Late")).toBe(false);
+    const retained = await secondReplica.readExpired(stopped.taskId, runOwner, "engine");
+    expect(retained?.execution?.containerId).toBe(active.containerId);
+    const follow = await privateTasks.createDocker(viewer, randomUUID(), { ...selection, replyToQuestionId: stopped.questionId },
+      "Continue", expiresAt, { project, mergeRequest }, { credentialId: "fixture", model: "synthetic-model" });
+    expect(follow).toBeDefined();
+    expect(await secondReplica.finishExpired(stopped.taskId, runOwner, "engine", retained!.execution)).toBe("CANCELLED");
+    expect(await store.getTask(stopped.taskId)).toMatchObject({ status: "CANCELLED" });
     const fresh = (await createDocker("Fresh synthetic question"))!;
     await store.updateProjectSettings(project.id, { projectPrompt: null }, 31);
     const cleared = (await createDocker("Another fresh synthetic question"))!;

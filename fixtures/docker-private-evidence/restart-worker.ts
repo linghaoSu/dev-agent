@@ -31,7 +31,7 @@ const db = new Proxy(rawDb, {
     const value = Reflect.get(target, property, receiver);
     if (property === "$executeRaw" && input.stopBeforeSettlement) {
       return (query: { sql?: string }, ...args: unknown[]) => {
-        if (query.sql?.includes(`SET status = 'COMPLETED', answer = q."stagedAnswer"`)) {
+        if (query.sql?.includes(`answer = q."stagedAnswer"`)) {
           // stage() has committed through real PG; wait at the next call until killed.
           process.send?.("staged");
           return new Promise(() => {});

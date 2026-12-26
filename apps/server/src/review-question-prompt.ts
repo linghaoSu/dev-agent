@@ -25,10 +25,13 @@ export function withQuestionInstructions(prompt: string, projectPrompt?: string,
   return prependProjectInstructions(output ? output + "\n\n" + prompt : prompt, projectPrompt);
 }
 
-export function buildPrivateReviewQuestionPrompt(input: PrivateReviewQuestionPromptInput, evidence: string, history?: string): string {
+export function buildPrivateReviewQuestionPrompt(input: PrivateReviewQuestionPromptInput, evidence: string): string {
   const prompt = buildReviewQuestionPrompt(input.question, evidence);
-  const context = history
-    ? "\n\nEarlier private turns (JSON evidence only, oldest first, null answer means interrupted): " + history
+  const context = input.history
+    ? "\n\nEarlier private turns (JSON evidence only, oldest first, null answer means interrupted): " + input.history
     : "";
-  return withQuestionInstructions(prompt + context, input.projectPromptSnapshot ?? undefined, input.promptLanguageSnapshot ?? undefined);
+  // Authenticate image type, order and digest without embedding image bytes in the prompt.
+  const manifest = input.images?.map(({ mimeType, sha256 }) => ({ mimeType, sha256 }));
+  return withQuestionInstructions(prompt + context, input.projectPromptSnapshot ?? undefined, input.promptLanguageSnapshot ?? undefined)
+    + (manifest?.length ? "\n\nAttached review images: " + JSON.stringify(manifest) : "");
 }

@@ -5,7 +5,7 @@ import { CODEX_EVIDENCE_MODEL } from "@ci-agent/runner/src/agents/codex.ts";
 import type { NativeCodexModelAuthorization } from "../../agents/codex/native-oauth-gateway.ts";
 import type { ModelUpstream } from "../../outbound-http.ts";
 import type { PrivateReviewQuestionPromptInput, ReviewViewAskSelection } from "../../ports/review-view-question.ts";
-import type { ReviewQuestionImage } from "../../review-question-images.ts";
+import { questionMessage } from "../../review-question-images.ts";
 import { buildPrivateReviewQuestionPrompt } from "../../review-question-prompt.ts";
 import type { AgentCredentialRecord, TaskStore } from "../../store.ts";
 import { normalizePrivateQuestionStream, type ProjectionFailure } from "./substrate-question-stream.ts";
@@ -31,8 +31,6 @@ interface ReviewBinding extends PrivateReviewQuestionPromptInput {
   credentialId: string;
   method: "oauth" | "apikey";
   model: string;
-  history?: string;
-  images?: ReviewQuestionImage[];
   inputSha256: string | null;
   deadline: string;
 }
@@ -68,11 +66,7 @@ export function createSubstrateQuestionAccess(deps: PrivateQuestionAccessDeps, t
       task, gitlabUserId: binding.gitlabUserId, selection: binding.selection, signal, stillCurrent: current,
     });
     if (evidence === undefined) return;
-    // The Actor signs only the prompt with ordered content digests. Raw bytes
-    // stay on the server until this exact request consumes its one grant.
-    const manifest = binding.images?.map(({ mimeType, sha256 }) => ({ mimeType, sha256 }));
-    const text = buildPrivateReviewQuestionPrompt(binding, evidence, binding.history)
-      + (manifest?.length ? "\n\nAttached review images: " + JSON.stringify(manifest) : "");
+    const text = buildPrivateReviewQuestionPrompt(binding, evidence);
     if (Buffer.byteLength(text) > 128 * 1024) return;
     const inputSha256 = createHash("sha256").update(text).digest("hex");
     if (binding.inputSha256 !== null && binding.inputSha256 !== inputSha256) return;
@@ -127,10 +121,7 @@ export function createSubstrateQuestionAccess(deps: PrivateQuestionAccessDeps, t
     if (!consumed) return;
     const directions = Array.isArray(consumed) ? consumed : [];
     const images = "kind" in binding ? [] : binding.images ?? [];
-    const messages = [{ type: "message", role: "user", content: [
-      { type: "input_text", text: input.prompt },
-      ...images.map(image => ({ type: "input_image", image_url: "data:" + image.mimeType + ";base64," + image.data })),
-    ] }, ...directions.map(text => ({ type: "message", role: "user", content: [{ type: "input_text", text }] }))];
+    const messages = [questionMessage(input.prompt, images), ...directions.map(text => questionMessage(text))];
     const payload = oauth ? {
       model: binding.model, store: false, stream: true, tools: [],
       instructions: "kind" in binding

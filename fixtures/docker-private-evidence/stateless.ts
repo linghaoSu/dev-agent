@@ -15,7 +15,7 @@ import type { DockerQuestionScope } from "../../apps/server/src/modules/review-v
 import { startCodexResponsesRelay } from "../../apps/server/src/runtime/docker/codex-responses-relay.ts";
 import { DockerPrivateEvidenceFailedError, runDockerPrivateEvidence } from "../../packages/runner/src/docker-private-evidence.ts";
 import type { ReviewViewAskSelection } from "../../apps/server/src/ports/review-view-question.ts";
-import { verifyPrivateQuestionApplication } from "./application.ts";
+import { reviewImage, verifyPrivateQuestionApplication } from "./application.ts";
 import { verifyDockerQuestionAdmission } from "./admission.ts";
 import type { prepareDockerPrivateQuestions } from "./questions.ts";
 
@@ -87,9 +87,14 @@ export async function verifyStatelessQuestions(input: {
     assert.equal(request.headers.authorization, `Bearer ${expectedKey}`);
     const body: Buffer[] = [];
     for await (const chunk of request) body.push(chunk);
-    assert.deepEqual(JSON.parse(Buffer.concat(body).toString()), { model, input: expectedPrompt, store: false });
+    const attached = expectedPrompt.includes("Attached review images:");
+    const expectedInput = attached ? [{ type: "message", role: "user", content: [
+      { type: "input_text", text: expectedPrompt }, { type: "input_image", image_url: "data:image/png;base64," + reviewImage.data },
+    ] }] : expectedPrompt;
+    assert.deepEqual(JSON.parse(Buffer.concat(body).toString()), { model, input: expectedInput, store: false });
     assert.match(expectedPrompt, /privateOld/);
-    assert.doesNotMatch(expectedPrompt, /privateNew|synthetic-stateless-upstream|synthetic-read-api/);
+    assert.doesNotMatch(expectedPrompt, /synthetic-stateless-upstream|synthetic-read-api/);
+    if (!attached) assert.doesNotMatch(expectedPrompt, /privateNew/);
     posts++;
     const output = returnTool
       ? [{ type: "function_call", name: "unexpected_tool", arguments: "{}" }]
@@ -275,12 +280,20 @@ export async function verifyStatelessQuestions(input: {
           const pin = await database.privateTasks.readPendingDockerAdmission(taskId);
           assert(pin);
           expectedPrompt = await input.promptFor(taskId, text, pin.selection);
+          if (pin.selection.replyToQuestionId) {
+            expectedPrompt += "\n\nEarlier private turns (JSON evidence only, oldest first, null answer means interrupted): " +
+              JSON.stringify([{ question: text, answer }]);
+          }
+          if (pin.selection.imageHashes) {
+            expectedPrompt += "\n\nAttached review images: " +
+              JSON.stringify([{ mimeType: reviewImage.mimeType, sha256: pin.selection.imageHashes[0] }]);
+          }
           return expectedPrompt;
         },
       });
     });
-    assert.equal(posts, 9);
-    assert.equal(proxyPosts, 7);
+    assert.equal(posts, 10);
+    assert.equal(proxyPosts, 8);
     console.log("docker-private-execution completed=verified failure=exact_removed no_second_dispatch=verified socket_cleanup=verified owner_only=verified");
     console.log("docker-private-stateless network=none mount=one_readonly_socket exact_input=verified fixed_model=verified duplicate_grant=denied grant=revoked owner_only=verified tool_output=refused host_credential=verified model_upstream=verified");
   } finally {

@@ -76,12 +76,13 @@ export function createDockerPrivateQuestionExecution(deps: PrivateQuestionEviden
             stillCurrent: async () => isDeepStrictEqual(await deps.questions.readClaimedDockerQuestion(scope), question),
           });
           if (evidence === undefined) return "retained" as const;
-          const relay = await createRelay?.(scope, deps.grants, signal);
+          const relay = await createRelay?.(scope, deps.grants, signal, question.images);
           if (!native && !relay) return "retained" as const;
           const socketPath = path.join(directory, "s");
           if (Buffer.byteLength(socketPath) > 107) return "retained" as const;
           const input: Parameters<typeof runDockerPrivateEvidence>[1] = {
             taskId: scope.taskId, attemptId, prompt: buildPrivateReviewQuestionPrompt(question, evidence),
+            ...(native && question.images && { images: question.images }),
             timeoutMs: 45_000, signal, claimContainer: identity => deps.receipts.claim(scope, identity),
           };
           await mkdir(directory, { mode: 0o700 });

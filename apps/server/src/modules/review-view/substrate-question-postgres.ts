@@ -4,8 +4,7 @@ import { Prisma, type PrismaClient } from "@prisma/client";
 
 import type { PrivateReviewQuestionPromptInput, ReviewViewAskSelection } from "../../ports/review-view-question.ts";
 import { isManagerPublicKey } from "../../runtime/substrate/review-manager-proof.ts";
-import { readReviewQuestionImages, type ReviewQuestionImage } from "../../review-question-images.ts";
-import { privateHistory } from "./substrate-question-history.ts";
+import { privateQuestionContext } from "./question-history.ts";
 import { privateQuestionProducer, questionSql } from "./question-task-postgres.ts";
 
 type Actor = { atespace: string; name: string; uid: string };
@@ -22,8 +21,6 @@ export interface SubstrateQuestionBinding extends PrivateReviewQuestionPromptInp
   method: "oauth" | "apikey";
   model: string;
   deadline: string;
-  history?: string;
-  images?: ReviewQuestionImage[];
   publicKey: string | null;
   inputSha256: string | null;
   consumed: boolean;
@@ -83,18 +80,8 @@ export function postgresSubstrateQuestions(db: Db, project: { id: number; pathWi
         ${lock ? Prisma.sql`FOR UPDATE OF t,q FOR SHARE OF r,v,c,l` : Prisma.empty}`);
     if (rows.length !== 1) return;
     const { encrypted, ...row } = rows[0]!;
-    const images = readReviewQuestionImages(encrypted, imageKey, {
-      questionId: row.questionId, viewId: row.selection.viewId, gitlabUserId: row.gitlabUserId,
-    });
-    const hashes = "imageHashes" in row.selection ? row.selection.imageHashes : [];
-    if (!images || !isDeepStrictEqual(hashes, images.map(image => image.sha256))) return;
-    const binding = { ...row, actor, deadline: row.deadline.toISOString(), ...(images.length ? { images } : {}) };
-    if (!("replyToQuestionId" in row.selection)) return binding;
-    const parent = row.selection.replyToQuestionId;
-    if (typeof parent !== "string" || !parent) return;
-    const history = await privateHistory(client, row.questionId, parent);
-    if (!history) return;
-    return { ...binding, history };
+    const context = await privateQuestionContext(client, row, encrypted, imageKey);
+    if (context) return { ...row, ...context, actor, deadline: row.deadline.toISOString() };
   }
 
   // The caller checked the Actor JWT, current GitLab access and the signed body

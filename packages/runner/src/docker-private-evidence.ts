@@ -162,6 +162,7 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
   taskId: string;
   attemptId: string;
   prompt: string;
+  images?: readonly { mimeType: "image/png" | "image/jpeg" | "image/webp"; data: string }[];
   timeoutMs: number;
   signal?: AbortSignal;
   // The caller must atomically bind this inert container to the running Task.
@@ -181,6 +182,8 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
   signal?.throwIfAborted();
   let transportArgs: string[];
   let executionArgs: string[];
+  const images = input.images ?? [];
+  if (images.length && !runtime.nativeOAuth) throw new Error("Only native OAuth accepts local image files");
   if (runtime.nativeOAuth) {
     const { socketPath } = runtime.nativeOAuth;
     if (!runtime.dockerHost || !/^\/[A-Za-z0-9_./-]+$/.test(socketPath) || !await lstat(socketPath).then(info => info.isSocket(), () => false)) {
@@ -188,8 +191,14 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
     }
     transportArgs = ["--network", "none", "--mount", `type=bind,source=${socketPath},target=/run/ci-agent-codex-oauth.sock,readonly`];
     const [cli, ...args] = buildCodexEvidenceCommand({ executable: "/usr/local/bin/codex", workspace });
+    // The host has checked the image hashes. Only fixed paths reach argv, with bytes on stdin into tmpfs.
+    const paths = images.map((image, index) => "/tmp/evidence/image-" + index +
+      (image.mimeType === "image/png" ? ".png" : image.mimeType === "image/jpeg" ? ".jpg" : ".webp"));
+    if (paths.length) args.splice(-1, 0, ...paths.flatMap(file => ["--image", file]));
     executionArgs = ["/bin/sh", "-c", ["set -eu", 'umask 077; mkdir -p "$CODEX_HOME" /tmp/evidence',
-      'IFS= read -r auth', 'printf "%s\\n" "$auth" > "$CODEX_HOME/auth.json"', "unset auth", 'exec "$@"'].join("\n"),
+      'IFS= read -r auth', 'printf "%s\\n" "$auth" > "$CODEX_HOME/auth.json"', "unset auth",
+      ...paths.map(file => `IFS= read -r image; printf '%s' "$image" | base64 -d > "${file}"; unset image`),
+      'exec "$@"'].join("\n"),
       "native-evidence", "/usr/local/bin/node", "/opt/ci-agent/codex-responses-loopback.mjs", "--oauth-connect", cli!,
       "-c", "cli_auth_credentials_store=file", "-c", "tools.update_plan.enabled=false", "-c", "features.code_mode=false",
       "-c", "include_environment_context=false", ...args];
@@ -289,7 +298,7 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
       throw new Error("Private Docker evidence authorization was refused");
     }
     const stdout = await runDocker(["start", "--attach", "--interactive", id], {
-      stage: "evidence execution", signal, timeout: input.timeoutMs, stdin: `${grant.prefix}\n${input.prompt}`,
+      stage: "evidence execution", signal, timeout: input.timeoutMs, stdin: [grant.prefix, ...images.map(image => image.data), input.prompt].join("\n"),
     });
     const status = await runDocker(["container", "inspect", "--format", "{{.Id}} {{.State.Status}} {{.State.ExitCode}}", id],
       { stage: "exit inspection", signal });
