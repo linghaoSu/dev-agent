@@ -961,8 +961,12 @@ describe("plan source route", () => {
         projectId: 456, mergeRequestIid: 9, generation: 1, headSha: "new-head",
         status: "OPEN", containerId: "", workspacePath: "",
       });
+      const revisedTask = await store.createTask({
+        trigger: "MR_FIX_PLAN", project: mrTask.project, mergeRequest: mrTask.mergeRequest,
+        agent: mrTask.agent, payload: mrTask.payload, headSha: "new-head", generation: 1,
+      });
       const revised = await store.createMergeRequestPlanArtifact({
-        ...mrArtifact, id: "new-plan", headSha: "new-head", sourceTokenHash: hashArtifactAccessToken("new-token"),
+        ...mrArtifact, id: "new-plan", taskId: revisedTask.id, headSha: "new-head", sourceTokenHash: hashArtifactAccessToken("new-token"),
       });
       const pendingIds = async () => (await app.inject({ method: "GET", url: "/api/approvals" }))
         .json<{ approvals: { id: string }[] }>().approvals.map(entry => entry.id).sort();
