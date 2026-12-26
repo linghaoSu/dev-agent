@@ -1,0 +1,55 @@
+name: Compose release rollback
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/compose-rollback.yml
+      - deploy/release.sh
+      - deploy/docker-compose.yml
+      - deploy/.env.example
+      - scripts/github-release-manifest.sh
+      - fixtures/compose-rollback/**
+      - fixtures/docker-coding-agent-addon/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  attestations: read
+
+jobs:
+  rollback:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: linghaoSu/dev-agent
+          ref: d38503e24a7d7e9dada7c2be68f750be6f3268c2
+          path: baseline
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: linghaoSu/dev-agent
+          ref: 13792151f8a97fd27aa6aaa11285da7ffe819af3
+          path: candidate
+          persist-credentials: false
+      - name: Verify the signed Substrate supervisor images for both releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          verify() {
+            local sha tag asset image
+            sha=$(git -C "$1" rev-parse HEAD)
+            tag=v0.0.0-dev.$sha
+            asset=substrate-codex-0.174.0-$sha.json
+            image=ghcr.io/linghaosu/dev-agent-substrate-codex@sha256:$2
+            gh release download "$tag" --repo linghaoSu/dev-agent --pattern "$asset" --dir "$RUNNER_TEMP"
+            bash scripts/verify-substrate-addon-image.sh "$RUNNER_TEMP/$asset" codex "$tag" "$sha" "$sha" 0.174.0 "$image" > "$RUNNER_TEMP/$1.image"
+          }
+          verify baseline f5fa0e880ef5c4e4f8237b50cf6e5251b8b96bbb0f1128e15ea8cd5ce532a77c
+          verify candidate c94d45661599a235ef61878bc29148e1ccbf016dc272286aa974a19cf0656042
+      - name: Install, migrate forward and restore the previous stack into fresh volumes
+        run: bash fixtures/compose-rollback/verify.sh
