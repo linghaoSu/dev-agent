@@ -6,8 +6,6 @@ import type { AgentName, Task } from "@ci-agent/shared";
 import type { AppConfig } from "./config.ts";
 import type { DefaultAgentState } from "./default-agent.ts";
 
-export const RUNNER_AGENTS: readonly AgentName[] = ["codex", "claude", "opencode"];
-
 const DISPLAY_NAMES: Record<AgentName, string> = {
   codex: "Codex",
   claude: "Claude Code",
@@ -18,11 +16,7 @@ const DISPLAY_NAMES: Record<AgentName, string> = {
  * `active` — this runner is the default agent or currently has in-flight work.
  * `idle`   — schedulable, but nothing is using it right now.
  *
- * The design's "运行中 / 待启用" maps onto these two. There is no third
- * "not installed" state: the runner image (docker/runner.Dockerfile) installs
- * the codex, claude and opencode CLIs together, so every agent listed here is
- * schedulable on the default image. An operator who swaps in a custom
- * `RUNNER_IMAGE` owns keeping all four present.
+ * Deployment-managed addons use the same status as built-in agents.
  */
 export type RunnerState = "active" | "idle";
 

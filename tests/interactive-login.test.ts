@@ -224,14 +224,14 @@ const USER: AuthenticatedGitLabUser = {
 } as unknown as AuthenticatedGitLabUser;
 
 async function harness(
-  options: { config?: Partial<AppConfig>; snapshots?: string[]; snapshotFiles?: () => Promise<string>;
+  options: { config?: Partial<AppConfig>; agent?: AgentCredentialRecord["agent"]; snapshots?: string[]; snapshotFiles?: () => Promise<string>;
   } = {},
 ) {
   const config = baseConfig(options.config ?? {});
   const snapshots = options.snapshots ? [...options.snapshots] : undefined;
   const store = new InMemoryStore();
   const credential = await store.createCredential({
-    agent: "codex",
+    agent: options.agent ?? "codex",
     method: "oauth",
     label: "alice-codex",
     ownerGitlabUserId: 7,
@@ -283,6 +283,18 @@ async function harness(
 }
 
 describe("InteractiveLoginManager", () => {
+  it("does not mistake an old credential for a fresh addon login or allow disabled re-login", async () => {
+    const agent = "addon-ink";
+    const h = await harness({ agent, snapshots: ["old", "old"] });
+    await expect(h.manager.start(h.credential, USER)).rejects.toMatchObject({ code: "method_not_supported" });
+    expect(h.startInteractiveLogin).not.toHaveBeenCalled();
+    h.config.codingAgentAddons = [{ id: agent, displayName: "Ink", login: ["interactive"], image: "ink:fixture" }];
+    await h.manager.start(h.credential, USER);
+    await h.manager.stop(h.credential.id, USER);
+    expect(h.manager.get(h.credential.id, USER.id)?.verified?.code).toBe("login_unchanged");
+    expect(h.verify).not.toHaveBeenCalled();
+  });
+
   it("allows the owner to log in and verify after confirmed backend stop without auth sync", async () => {
     const h = await harness();
     const credential = (await h.store.updateCredential(h.credential.id, { disabledReason: AX_BACKEND_STOPPED_WITHOUT_AUTH_SYNC }))!;

@@ -14,7 +14,7 @@ import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
 
 import { createSecretRedactor, inertSecretRedactor, type SecretRedactor } from "@ci-agent/shared";
-import type { AgentName } from "@ci-agent/shared";
+import { isCodingAgentAddon, type AgentName } from "@ci-agent/shared";
 import { agentProbeCommand } from "./auth.ts";
 import { buildRunnerCommand } from "./commands.ts";
 import {
@@ -1210,7 +1210,8 @@ export function buildInteractiveLoginArgs(options: InteractiveLoginOptions, crea
   args.push(...flags);
   // No workspace: the wrapper must not `cd` into the image's empty /work, or
   // the CLI would treat it as the project root.
-  args.push(options.runnerImage, ...buildInteractiveRunnerCommand(options.command));
+  args.push(options.runnerImage, ...buildInteractiveRunnerCommand(options.command, undefined, undefined,
+    isCodingAgentAddon(options.agent) ? { reportChildExit: true, codegraph: false } : undefined));
   return { args, ...environment };
 }
 

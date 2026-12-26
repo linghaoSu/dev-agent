@@ -135,7 +135,10 @@ export function runnerExecutables(config: AppConfig): Partial<Record<AgentName, 
  * `RUNNER_IMAGE`. A retained MR container is keyed on its image, so switching
  * an MR to an agent with a different image recreates the container.
  */
-export function runnerImageForAgent(config: AppConfig, agent: AgentName): string {
+export function runnerImageForAgent(
+  config: Pick<AppConfig, "runnerImage" | "runnerImages" | "codingAgentAddons">,
+  agent: AgentName,
+): string {
   if (isCodingAgentAddon(agent)) {
     const addon = codingAgentAddon(config, agent);
     if (!addon) throw new Error("Coding agent addon is not installed: " + agent);
@@ -232,7 +235,7 @@ export function credentialAxisDestinations(config: AppConfig): string[] {
     codexHome(config),
     claudeConfigDir(config),
     opencodeConfigDir(config),
-    ...(config.codingAgentAddons?.length ? [ADDON_AUTH_DIR] : []),
+    ADDON_AUTH_DIR,
     ...(config.codexHomeHost ? [config.codexHomeHost] : []),
   ])];
 }

@@ -800,6 +800,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   assertNoRetiredEnvNames(env);
   assertDatabaseTaskStore(env.TASK_STORE);
   const runnerBackend = parseRunnerBackend(env.RUNNER_BACKEND);
+  const codingAgentAddons = parseCodingAgentAddons(env.CODING_AGENT_ADDONS);
+  const defaultAgent = parseAgent(env.DEFAULT_AGENT?.trim());
+  if (isCodingAgentAddon(defaultAgent) && !codingAgentAddons.some(entry => entry.id === defaultAgent)) {
+    throw new Error("DEFAULT_AGENT must name an installed coding agent addon");
+  }
   const playwrightBrowser = parsePlaywrightBrowserPolicy(env.PLAYWRIGHT_BROWSER_POLICY);
   const substrateActorCleanupConfigFile = env.SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE?.trim();
   const substrateActorJwtIssuer = env.SUBSTRATE_ACTOR_JWT_ISSUER?.trim();
@@ -826,8 +831,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     issueImplementationBotReviewerEnabled: parseBooleanWithDefault(env.ISSUE_IMPLEMENTATION_BOT_REVIEWER_ENABLED, false),
     autoFixDecisionAgent: parseOptionalAgent(env.MR_AUTO_FIX_DECISION_AGENT),
     mrAutoFixDebounceMs: parseNonNegativeInteger(env.MR_AUTO_FIX_DEBOUNCE_MS, 10_000),
-    defaultAgent: parseAgent(env.DEFAULT_AGENT),
-    codingAgentAddons: parseCodingAgentAddons(env.CODING_AGENT_ADDONS),
+    defaultAgent,
+    codingAgentAddons,
     secretPatternRedactionEnabled: parseBooleanWithDefault(env.SECRET_PATTERN_REDACTION_ENABLED, true),
     runnerImage: env.RUNNER_IMAGE ?? "ci-agent-runner:latest",
     runnerImages: parseAgentMap({

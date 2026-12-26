@@ -19,6 +19,7 @@ import type { OwnerCacheInvalidator } from "../credential-owner-sweep.ts";
 import { isReservedMigrationLabel, MIGRATED_COPILOT_LABEL } from "../credential-migration.ts";
 import { AX_BACKEND_STOPPED_WITHOUT_AUTH_SYNC, disabledReasonTextFor, systemFallbackCandidateIds } from "../credential-system-fallback.ts";
 import {
+  AgentAuthError,
   credentialFingerprintForDir,
   prepareCredentialDir,
   removeCredentialDir,
@@ -391,6 +392,9 @@ export function registerCredentialRoutes(fastify: FastifyInstance, deps: Credent
         await store.deleteCredential(created.id).catch(() => undefined);
         await removeCredentialDir(config, created.id).catch(() => undefined);
         await audit(deps, user, "credential_delete", created.id, "rollback");
+        if (isCodingAgentAddon(body.agent) && error instanceof AgentAuthError && error.statusCode === 400) {
+          throw new CredentialRouteError(400, error.message, "invalid_value");
+        }
         request.log.error({ error, credentialId: created.id }, "Credential material write failed");
         throw new CredentialRouteError(500, "凭证写入失败，请稍后重试", "storage_write_failed");
       }

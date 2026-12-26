@@ -219,7 +219,11 @@ describe("special flows as 新建凭证 kinds", () => {
     expect(interactiveCreateBlockReason("codex")).toBeUndefined();
     expect(interactiveCreateBlockReason("opencode")).toBeUndefined();
     const source = readFileSync(new URL("../apps/web/src/components/credentials/MyCredentialsSection.tsx", import.meta.url), "utf8");
-    expect(source).toContain('disabled={locked || interactiveCreateBlockReason(state.agent) !== undefined}');
+    const html = renderToStaticMarkup(createElement(CredentialDialog, {
+      existingLabels: [], state: { ...credentialDialogInitialState(), agent: "claude" },
+      onChange() {}, onClose() {}, onSubmit() {},
+    }));
+    expect(html).toMatch(/<button[^>]+data-testid="cred-kind-interactive"[^>]+disabled/);
     expect(source).not.toContain('source: interactiveCreateBlockReason(source) ? "pasted" : state.source');
   });
 

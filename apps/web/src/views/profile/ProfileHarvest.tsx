@@ -1,3 +1,4 @@
+import { useAgentNames } from "../../coding-agent-addons.ts";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 
@@ -5,7 +6,6 @@ import type { ProfileHarvestEffectiveAgent, ProfileHarvestSettingsPatch, Profile
 import { PROFILE_HARVEST_LIMITS, PROFILE_SETTINGS_LIMITS, preferenceSourceLabel } from "@ci-agent/shared";
 import {
   ApiError,
-  PREFERENCE_AGENTS,
   resumeProfileHarvest,
   runProfileHarvest,
   saveProfileHarvestSettings,
@@ -328,6 +328,7 @@ export function harvestAgentText(effective: ProfileHarvestEffectiveAgent): strin
 }
 
 export function HarvestSettingsPage({ context }: { context: ProfileContext }) {
+  const agents = useAgentNames();
   const { harvest, harvestError, profile, projectId, putHarvest, putSettings, reloadHarvest } = context;
   const editable = profile.role === "maintainer";
   const initial = (): HarvestDraft | null => harvest && {
@@ -449,7 +450,7 @@ export function HarvestSettingsPage({ context }: { context: ProfileContext }) {
             <div className="pp-inline">
               <select aria-label="收集用的 agent" disabled={!editable} onChange={(event) => set({ agent: event.currentTarget.value as AgentName | "" })} value={draft.agent}>
                 <option value="">沿用运行偏好</option>
-                {PREFERENCE_AGENTS.map((agent) => <option key={agent} value={agent}>{agent}</option>)}
+                {agents.map((agent) => <option key={agent} value={agent}>{agent}</option>)}
               </select>
               {draft.agent || draft.model ? (
                 <input

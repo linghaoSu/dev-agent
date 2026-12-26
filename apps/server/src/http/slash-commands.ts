@@ -68,8 +68,6 @@ export function sessionOpenContextFromLifecycle(lifecycle: MergeRequestLifecycle
   };
 }
 
-export const agentNames = new Set<AgentName>(["codex", "claude", "opencode"]);
-
 export const reviewScopes = new Set<ReviewScope>(["diff", "full"]);
 
 export async function handleHelpCommand(input: {
@@ -529,7 +527,7 @@ const HELP_ENTRIES: Record<string, HelpEntry> = {
   },
   "session open": {
     summary: "打开或恢复交互式 Agent 会话。", context: "Merge Request", permission: "Substrate 需本人 GitLab 登录、写入授权及 Developer 或更高权限", task: "仅 Docker",
-    usage: ["/session open [--agent codex|claude|opencode]"], examples: ["/session open --agent codex"],
+    usage: ["/session open [--agent codex|claude|opencode|addon-ID]"], examples: ["/session open --agent codex"],
     effects: "Substrate 使用当前提交的评审任务，在 MR 评论中发布不带 token 的 WebTTY 链接。终端连接会校验本人登录与会话归属。", limitation: "需部署启用 WebTTY 会话能力。",
   },
   "session url": {

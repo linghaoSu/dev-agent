@@ -43,6 +43,7 @@ describe("coding agent addons", () => {
   });
 
   it("never falls back to a built-in image or a login method that was not declared", () => {
+    expect(() => loadConfig({ DEFAULT_AGENT: "addon-removed" })).toThrow(/installed/);
     expect(() => runnerImageForAgent(config, "addon-removed")).toThrow(/not installed/);
     expect(() => loginCommandFor(agent, loadConfig({
       CODING_AGENT_ADDONS: JSON.stringify([{ ...addon, login: ["apikey"] }]),

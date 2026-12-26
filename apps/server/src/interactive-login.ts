@@ -498,7 +498,8 @@ export class InteractiveLoginManager {
     };
     session.onData = onData;
     process.on("data", onData);
-    process.on("close", () => {
+    process.on("close", (code) => {
+      if (!session.finished && isCodingAgentAddon(session.agent) && code !== 0) session.abandoned = true;
       void sampling.then(() => {
         const trailing = redactor.flush();
         if (trailing) this.emit(session, trailing);
@@ -658,6 +659,14 @@ export class InteractiveLoginManager {
         code: "credential_unavailable",
         message: "登录已中止：该凭证已被删除或停用",
       };
+    }
+    if (isCodingAgentAddon(session.agent)) {
+      const after = await (this.deps.snapshotFiles ?? snapshotCredentialFiles)(
+        credentialServerDir(config, session.storageDir), session.agent,
+      );
+      if (after === session.filesBefore) {
+        return { ok: false, at, code: "login_unchanged", message: "登录未写入新的 auth.json，请重试。原凭证未更改。" };
+      }
     }
     const readDirectory = this.deps.readDirectory ?? assertCredentialDirReadable;
     try {

@@ -273,7 +273,7 @@ function parsePlan(parts: string[], rest: string): SlashCommand {
 
 function parseAgentValue(value: string | undefined): AgentName {
   if (!value || (!AGENTS.has(value as AgentName) && !isCodingAgentAddon(value))) {
-    throw new Error("--agent must be codex, claude, or opencode");
+    throw new Error("--agent must be codex, claude, opencode, or an installed addon ID");
   }
   return value as AgentName;
 }

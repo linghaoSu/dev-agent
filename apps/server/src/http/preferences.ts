@@ -354,7 +354,7 @@ export function registerPreferenceRoutes(fastify: FastifyInstance, deps: Prefere
     if (partial && !hasWriteScope(user)) {
       throw new PreferenceRouteError(403, "需要 GitLab 写权限才能修改运行偏好", "write_scope_required");
     }
-    const update = partial ? parseScopedField(agents, request.body) : toPatch(parseBody(agents, request.body));
+    const update = partial ? parseScopedField(agents, request.body) : parseBody(agents, request.body);
     const routes = await scopedProviderRoutes(target);
     if (partial && routes.providerRoutedAgents?.some(agent => update.perAgent?.[agent]?.model !== undefined)) {
       throw new PreferenceRouteError(400, "此模型由凭证路由指定，请在凭证绑定中修改", "invalid_request");
@@ -427,7 +427,7 @@ export function registerPreferenceRoutes(fastify: FastifyInstance, deps: Prefere
     }
     const mirrored = await mirrorSystemPreference(
       { ...systemSource(), logger: request.log },
-      toPatch(replacement),
+      replacement,
       user?.id,
     );
     await audit(deps, request, user, systemTarget, replacement);
@@ -675,10 +675,6 @@ function assertReplacement(replacement: ReplacementPatch, requireOpencodeModel: 
       );
     }
   }
-}
-
-function toPatch(replacement: ReplacementPatch): RunPreferencePatch {
-  return replacement;
 }
 
 // Validate as for PUT, then project just the requested leaf. In the store an

@@ -1,3 +1,4 @@
+import { configuredAgents } from "../coding-agent-addons.ts";
 /**
  * Auth sources (`/api/auth-sources/*`) and the deployment-level GitHub Copilot
  * device flow (`/api/providers/copilot/*`), moved verbatim out of app.ts
@@ -172,6 +173,7 @@ export function registerAuthSourceRoutes(fastify: FastifyInstance, {
     if (!prioritized) throw new ProviderAuthError(409, "凭证绑定已变更，请刷新后重试");
   };
   const authSourcesOverview = async (readOnly: boolean, operatorDetail = true) => getAuthSourcesOverview({
+    agents: configuredAgents(config),
     providerInput: providerConfigInput(config),
     systemPreference,
     copilotStatus: await copilotAuth.status(),
@@ -194,7 +196,7 @@ export function registerAuthSourceRoutes(fastify: FastifyInstance, {
   fastify.put("/api/auth-sources/:agent", async (request, reply) => {
     if (!requireAgentAuthManager(request, reply)) return reply;
     const agent = (request.params as { agent: string }).agent as AuthConfigurableAgent;
-    if (!AUTH_CONFIGURABLE_AGENTS.includes(agent)) {
+    if (!configuredAgents(config).includes(agent)) {
       return reply.code(404).send({ error: "Unknown agent" });
     }
     const body = (request.body ?? {}) as Record<string, unknown>;
@@ -266,7 +268,7 @@ export function registerAuthSourceRoutes(fastify: FastifyInstance, {
   fastify.post("/api/auth-sources/:agent/verify", async (request, reply) => {
     if (!requireAgentAuthManager(request, reply)) return reply;
     const agent = (request.params as { agent: string }).agent as AuthConfigurableAgent;
-    if (!AUTH_CONFIGURABLE_AGENTS.includes(agent)) {
+    if (!configuredAgents(config).includes(agent)) {
       return reply.code(404).send({ error: "Unknown agent" });
     }
     try {

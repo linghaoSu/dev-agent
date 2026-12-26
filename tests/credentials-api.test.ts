@@ -394,7 +394,10 @@ describe("POST /api/credentials", () => {
       method: "POST", url: "/api/credentials", headers,
       payload: { agent, method: "oauth", label: "Ink", value: '{"ticket":"synthetic-opaque"}', ...body },
     });
+    const me = await app.inject({ url: "/api/auth/gitlab/me", headers });
+    expect(me.json().codingAgentAddons).toEqual([{ id: agent, displayName: "Ink", login: ["json"] }]);
     expect((await create({ agent: "addon-unknown" })).json().code).toBe("invalid_agent");
+    expect((await create({ value: '{"ticket":{}}' })).json().code).toBe("invalid_value");
     expect((await create({ method: "apikey" })).json().code).toBe("unsupported_method");
     expect((await create({ source: "interactive" })).json().code).toBe("unsupported_method");
     const created = await create({});

@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -14,8 +14,9 @@ import {
 } from "../apps/server/src/credential-redaction.ts";
 
 describe("credentialTokenSourceDirs", () => {
-  it("feeds opaque addon values into the task log redactor", async () => {
+  it("feeds opaque addon values into the task log redactor", async ({ onTestFinished }) => {
     const dir = await mkdtemp(path.join(tmpdir(), "ink-"));
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
     await writeFile(path.join(dir, "auth.json"), '{"ticket":"synthetic-vendor-value"}');
     const sources = credentialTokenSourceDirs("addon-ink", { serverDir: dir });
     expect(await readCredentialSecrets(sources, vi.fn())).toEqual(["synthetic-vendor-value"]);

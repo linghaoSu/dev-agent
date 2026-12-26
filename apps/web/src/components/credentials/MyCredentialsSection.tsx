@@ -227,7 +227,7 @@ export function credentialLabelError(label: string, existing: readonly string[])
   return null;
 }
 
-export function credentialValueError(method: CreateMethod, value: string, source: CredentialSource = "pasted"): string | null {
+export function credentialValueError(method: CreateMethod, value: string, source: CredentialSource = "pasted", agent?: AgentName): string | null {
   if (source === "interactive" || source === "copilot") return null;
   if (!value.trim()) return "凭证内容不能为空";
   if (method === "apikey") {
@@ -249,6 +249,10 @@ export function credentialValueError(method: CreateMethod, value: string, source
     return "内容不是合法 JSON";
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return "内容必须是 JSON 对象";
+  if (isCodingAgentAddon(agent) && (!Object.keys(parsed).length ||
+      Object.values(parsed).some(item => typeof item !== "string" || !item.trim()))) {
+    return "addon 凭证至少需要一个字段，每个值都必须是非空字符串";
+  }
   return null;
 }
 
@@ -717,7 +721,7 @@ export function MyCredentialsSection({
     const labelError = credentialLabelError(state.label, existingLabels);
     const valueError = state.source === "custom"
       ? !(state.baseUrl ?? "").trim() ? "请输入 Provider 端点" : !state.value.trim() ? "请输入 API Key" : null
-      : credentialValueError(state.method, state.value, state.source);
+      : credentialValueError(state.method, state.value, state.source, state.agent);
     if (labelError || valueError) {
       setDialog({ ...state, error: labelError ?? valueError });
       return;
@@ -1157,7 +1161,7 @@ export function CredentialDialog({
   const labelError = credentialLabelError(state.label, existingLabels);
   const valueError = kind === "custom"
     ? !(state.baseUrl ?? "").trim() ? "请输入 Provider 端点" : !state.value.trim() ? "请输入 API Key" : null
-    : credentialValueError(state.method, state.value, state.source);
+    : credentialValueError(state.method, state.value, state.source, state.agent);
   const canSubmit = !labelError && !valueError && !state.submitting;
   const locked = !credentialDialogCanClose(state);
   const selectedSource = kind === "copilot" || kind === "custom" ? kind : state.agent;

@@ -30,6 +30,7 @@ Docker is the default backend. Configure the project scope, images and authentic
 | `CODEX_HOME` | kernel.credential |
 | `CODEX_HOME_HOST` | kernel.credential |
 | `CODEX_RUNNER_IMAGE` | kernel.runner |
+| `CODING_AGENT_ADDONS` | kernel.runner |
 | `CREDENTIALS_ROOT` | kernel.credential |
 | `CREDENTIALS_ROOT_HOST` | kernel.credential |
 | `CREDENTIAL_OWNER_SWEEP_ENABLED` | kernel.credential |
