@@ -154,6 +154,7 @@ esac
         "profile-checkout",
         "codex",
         "codex-playwright",
+        "playwright",
         "claude-review",
       ]),
     );
@@ -173,6 +174,7 @@ esac
     { component: "vue-hover", recipe: "docker/substrate-vue-hover.Dockerfile", cliVersion: undefined },
     { component: "vue-hover-durable", recipe: "docker/substrate-vue-hover.Dockerfile", cliVersion: undefined },
     { component: "profile-checkout", recipe: "docker/substrate-project-reference.Dockerfile", cliVersion: undefined },
+    { component: "playwright", recipe: "docker/runner.Dockerfile", cliVersion: undefined },
     { component: "codex-playwright", recipe: "docker/substrate-codex-runner.Dockerfile", cliVersion: "0.174.0" },
     { component: "claude-review", recipe: "docker/substrate-claude-runner.Dockerfile", cliVersion: "2.1.336" },
     { component: "codex-session", recipe: "docker/substrate-codex-session.Dockerfile", cliVersion: "0.174.0" },
@@ -188,6 +190,7 @@ esac
       expect(read(recipe)).toContain("AS durable");
     }
     if (component === "plannotator") expect(roleSource).toContain("--target substrate-plannotator --build-arg SERVER_BASE_IMAGE=scratch");
+    if (component === "playwright") expect(roleSource).toContain("--target substrate-playwright");
     if (component === "codex-playwright") expect(roleSource).toContain("--target substrate-codex-playwright-client");
 
     const directory = mkdtempSync(join(tmpdir(), "substrate-addon-receipt-"));
