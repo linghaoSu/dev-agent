@@ -6,6 +6,8 @@ on:
     paths:
       - '.github/workflows/docker-coding-agent-addon.yml'
       - 'fixtures/docker-coding-agent-addon/**'
+      - 'fixtures/agy-addon/**'
+      - 'docker/agy-addon.*'
       - 'docker/substrate-claude-review.mjs'
       - 'docker/substrate-coding-agent-addon.Dockerfile'
       - 'docker/substrate-codex-runner/**'
@@ -27,6 +29,43 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  agy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Run Google Antigravity CLI on the same commit through Docker and the native supervisor
+        run: |
+          fixture="$RUNNER_TEMP/agy-workspace"
+          git init -q "$fixture"
+          echo 'export const sum = (a, b) => a - b;' > "$fixture/sum.js"
+          git -C "$fixture" add sum.js
+          git -C "$fixture" -c user.name=Fixture -c user.email=fixture@example.test commit -qm fixture
+          tls="$RUNNER_TEMP/agy-tls"
+          mkdir -p "$tls"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=fixture' \
+            -addext 'subjectAltName=DNS:gateway.example.test,DNS:generativelanguage.googleapis.com' \
+            -keyout "$tls/key.pem" -out "$tls/roots.pem"
+          for target in docker substrate; do
+            if [ "$target" = docker ]; then
+              base=ghcr.io/linghaosu/dev-agent-runner@sha256:27efd85719e24f369c8aed6c76503163f385537caba552f746b98e229c028ba1
+            else
+              base=ghcr.io/linghaosu/dev-agent-substrate-codex@sha256:c94d45661599a235ef61878bc29148e1ccbf016dc272286aa974a19cf0656042
+            fi
+            docker build --target "$target" -t "agy:$target" -f docker/agy-addon.Dockerfile --build-arg RUNNER_IMAGE="$base" .
+            docker run --rm --network none --entrypoint sh --workdir /workspace \
+              --add-host gateway.example.test:127.0.0.1 --add-host generativelanguage.googleapis.com:127.0.0.1 \
+              -v "$PWD/fixtures:/fixtures:ro" -v "$fixture:/fixture:ro" -v "$tls:/fixture-tls:ro" \
+              -v "$tls/roots.pem:/run/ci-agent-trust/roots.pem:ro" -v "$tls/roots.pem:/etc/ssl/certs/ca-certificates.crt:ro" \
+              -e NODE_EXTRA_CA_CERTS=/run/ci-agent-trust/roots.pem "agy:$target" -ec '
+              mkdir -p /run/credentials
+              cp -a /fixture/. /workspace
+              chown -R node:node /workspace
+              exec node /fixtures/agy-addon/verify.mjs "$1" "$2"
+            ' sh "$(git -C "$fixture" rev-parse HEAD)" "$target"
+          done
   docker-coding-agent-addon:
     runs-on: ubuntu-24.04
     timeout-minutes: 10

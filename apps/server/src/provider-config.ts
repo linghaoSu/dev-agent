@@ -20,7 +20,7 @@ import {
   type PreferenceScope,
   type ResolvedRunPreference,
 } from "./preference-resolver.ts";
-import type { AgentName, ProviderDegradedReason, TaskAuthCredentialSource, TaskPreferenceField, TaskPreferenceSource, TaskRunPreference } from "@ci-agent/shared";
+import type { AgentName, ProviderDegradedReason, TaskAuthCredentialSource, TaskAuthSource, TaskPreferenceField, TaskPreferenceSource, TaskRunPreference } from "@ci-agent/shared";
 import type { CredentialAttribution } from "./credential-attribution.ts";
 import { CREDENTIAL_SCOPE_RETRY_COUNT_KEY } from "./credential-scope.ts";
 import type { CredentialMethod } from "./store.ts";
@@ -423,7 +423,7 @@ export type { ProviderDegradedReason };
  */
 export interface ResolvedLaunchProvider {
   provider: ProviderName;
-  gateway?: "codex-apikey" | "codex-native-oauth" | "claude-apikey";
+  gateway?: TaskAuthSource["gateway"];
   requested?: Exclude<ProviderName, "custom">;
   degradedReason?: ProviderDegradedReason;
 }
@@ -1444,7 +1444,7 @@ export function providerResolvedFromTask(task: { payload: unknown }): ProviderRe
   const preferenceRecord = preferenceFromRaw(preference);
   return {
     actual,
-    ...(gateway === "codex-apikey" || gateway === "codex-native-oauth" || gateway === "claude-apikey" ? { gateway } : {}),
+    ...(gateway === "codex-apikey" || gateway === "codex-native-oauth" || gateway === "claude-apikey" || gateway === "gemini-apikey" ? { gateway } : {}),
     ...(requested === "copilot" || requested === "default" ? { requested } : {}),
     ...(degradedReason === "copilot_not_connected" || degradedReason === "proxy_token_unavailable"
       || degradedReason === "copilot_token_invalid" || degradedReason === "copilot_unreachable"

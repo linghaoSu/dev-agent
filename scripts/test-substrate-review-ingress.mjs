@@ -18,6 +18,8 @@ const recordingLimit = 8 * 1024 * 1024;
 const browserArtifactBodyLimit = 1536 * 1024;
 const model = "/internal/substrate/model/v1/responses";
 const claude = "/internal/substrate/claude/v1/messages";
+const gemini = "/internal/substrate/claude/v1beta/models/gemini-fixture";
+const geminiStream = gemini + ":streamGenerateContent?alt=sse";
 const sessionBoot = "/internal/substrate/session/bootstrap";
 const sessionCheckout = "/internal/substrate/session/checkout";
 const sessionModel = "/internal/substrate/session/model/v1/responses";
@@ -43,7 +45,7 @@ const upstream = createServer((request, response) => {
     if (url === testRequest || url === gitCandidate || url === browserArtifacts || url === recording) {
       return response.writeHead(headers["x-dev-agent-manager-signature"] === "synthetic-signature" ? 204 : 403).end();
     }
-    if (url === model || url === sessionModel || url === claude) {
+    if (url === model || url === sessionModel || url === claude || url === geminiStream) {
       response.writeHead(200, { "content-type": "text/event-stream" });
       response.write("data: first\n\n");
       finishModel = () => response.end("data: final\n\n");
@@ -95,7 +97,8 @@ http {
     assert.equal((await call(path, { method: "HEAD", headers })).status, 404);
   }
   for (const [url, method] of [[checkout, "GET"], [discovery, "GET"], [run + "/input", "GET"], [run + "/manager-key", "PUT"], [run + "/result", "PUT"],
-    [sessionBoot, "POST"], [sessionCheckout, "GET"], [sessionPack, "GET"], [indexInput, "GET"], [indexResult, "PUT"], [claude + "/count_tokens", "POST"]]) {
+    [sessionBoot, "POST"], [sessionCheckout, "GET"], [sessionPack, "GET"], [indexInput, "GET"], [indexResult, "PUT"],
+    [claude + "/count_tokens", "POST"], [gemini + ":generateContent", "POST"]]) {
     assert.equal((await call(url, { method, headers })).status, 204);
     assert.deepEqual(received.at(-1), { url, method, authorization, bodyBytes: 0 });
   }
@@ -152,6 +155,10 @@ http {
   assert.equal((await call(recording, { method: "PUT", headers })).status, 403);
   assert.equal((await call(recording, { method: "PUT" })).status, 401);
   const calls = received.length;
+  assert.equal((await call(geminiStream, { headers })).status, 404);
+  for (const url of [gemini + ":embedContent", gemini + "/other:generateContent", gemini + ":generateContent/other"]) {
+    assert.equal((await call(url, { method: "POST", headers })).status, 404);
+  }
   assert.equal((await call(recording, { method: "PUT", headers: media, body: Buffer.alloc(recordingLimit + 1) })).status, 413);
   for (const url of [recording + "/other", recording.replace("receipt-fixture", "r".repeat(129))]) {
     assert.equal((await call(url, { method: "PUT", headers: media })).status, 404);
@@ -191,7 +198,7 @@ http {
   assert.equal((await call(viewDiffResult.replace("a".repeat(40), "g".repeat(40)), { method: "PUT", headers })).status, 404);
   assert.equal((await call(viewDiffResult, { method: "PUT", headers, body: "a".repeat(viewDiffBodyLimit + 1) })).status, 413);
   assert.equal(received.length, calls);
-  for (const url of [model, sessionModel, claude]) {
+  for (const url of [model, sessionModel, claude, geminiStream]) {
     const stream = await call(url, { method: "POST", headers });
     assert.equal(stream.status, 200);
     const reader = stream.body.getReader();

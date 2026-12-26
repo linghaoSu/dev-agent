@@ -47,7 +47,30 @@ docker buildx build -f docker/substrate-coding-agent-addon.Dockerfile \
   --build-arg ADDON_IMAGE="$ADDON_DIGEST" --tag "$REVIEW_IMAGE" --push .
 ```
 
-将产物摘要填入 `substrateAnthropicImage`。已指定原生评审的项目缺少兼容配置时会阻止这次 MR 评审。当前 Substrate 适配器不支持其他厂商协议、任意凭证透传、原生 addon 终端、浏览器任务和写入操作。[合成适配器](https://github.com/linghaoSu/dev-agent/tree/main/fixtures/docker-coding-agent-addon) 在 CI 中验证两种 Runner 的接口，无需真实上游或集群。
+将产物摘要填入 `substrateAnthropicImage`。已指定原生评审的项目缺少兼容配置时会阻止这次 MR 评审。Gemini 请使用下文的 Antigravity 适配器。Substrate 扩展不支持任意凭证透传、原生 addon 终端、浏览器任务和写入操作。[合成适配器](https://github.com/linghaoSu/dev-agent/tree/main/fixtures/docker-coding-agent-addon) 在 CI 中验证两种 Runner 的接口，无需真实上游或集群。
+
+### Google Antigravity CLI (agy)
+
+在经授权的隔离 CI 中用同一版本的公共 Runner 和 Substrate Codex Runner 作为基础镜像。两个 `*_DIGEST` 变量都使用完整的镜像名和 SHA-256 摘要。两个 `*_TAG` 指定自己的镜像仓库和标签。配方会验证 Google 发布的 Linux amd64 CLI 1.6.4 的 SHA-512 和版本。
+
+```bash
+docker buildx build --platform linux/amd64 -f docker/agy-addon.Dockerfile --target docker \
+  --build-arg RUNNER_IMAGE="$PUBLIC_RUNNER_DIGEST" --tag "$AGY_DOCKER_TAG" --push .
+docker buildx build --platform linux/amd64 -f docker/agy-addon.Dockerfile --target substrate \
+  --build-arg RUNNER_IMAGE="$SUBSTRATE_CODEX_RUNNER_DIGEST" --tag "$AGY_REVIEW_TAG" --push .
+```
+
+将以下示例里的两个地址换成刚推送的镜像摘要，再把这一项追加到现有数组。仅部署 Docker 时省略 `substrateGeminiImage`。保留已有的其他扩展配置，重启服务端和 Worker。
+
+```dotenv
+CODING_AGENT_ADDONS='[{"id":"addon-agy","displayName":"Google Antigravity CLI","image":"registry.example.org/agy@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","login":["apikey"],"substrateGeminiImage":"registry.example.org/agy-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]'
+```
+
+1. 在「我的凭证」中选择「新建凭证 → Google Antigravity CLI · addon-agy」，使用 [Gemini API Key](https://antigravity.google/docs/install/?tab=cli) 并点击「验证」。验证会向 Google 请求一条可用模型记录。不要上传个人 Google 登录缓存。
+2. 在项目或群组中为 `addon-agy` 绑定该凭证，在运行偏好中指定 Gemini API 模型 ID，例如 `gemini-3.8-flash`。推理强度单独填写，例如 `high`。模型还需对该密钥开放。
+3. 在测试 MR 上评论 `/review --agent addon-agy`。检查任务详情的执行后端、模型和实际评审结果。
+
+Docker 通过当前凭证调用 Gemini API，支持批量任务和交互终端。批量任务使用 `accept-edits`，需要额外批准的操作可能无法执行。原生 Substrate 仅支持指派评审与 `/review`，需启用原生模型网关。Actor 只拿到占位值，服务端核对项目、Actor、任务、模型和租约后向 Google 发送请求。Docker 运行环境和原生网关需要允许到 `generativelanguage.googleapis.com:443` 的 HTTPS 出站连接。无需为 Actor 放开 Google 直连。
 
 ## 经授权构建
 

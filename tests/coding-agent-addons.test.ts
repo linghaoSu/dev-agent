@@ -6,7 +6,7 @@ import { ADDON_EXECUTABLE, DockerAgentRunner, agentProbeCommand, buildRunnerComm
 import { resolveCredentialInjection } from "../apps/server/src/credential-injection.ts";
 import { loadConfig } from "../apps/server/src/config.ts";
 import { loginCommandFor } from "../apps/server/src/interactive-login-command.ts";
-import { interactiveLoginEnv, interactiveLoginMounts, runnerEnvForIssue, runnerImageForAgent, runnerVolumeMounts } from "../apps/server/src/runner-options.ts";
+import { interactiveLoginEnv, interactiveLoginMounts, runnerEnvForIssue, runnerEnvForMergeRequest, runnerImageForAgent, runnerVolumeMounts } from "../apps/server/src/runner-options.ts";
 import { getRunnerStatuses } from "../apps/server/src/runner-status.ts";
 
 const agent = "addon-ink";
@@ -15,6 +15,23 @@ const addon = { id: agent, image, displayName: "Ink", login: ["interactive", "js
 const config = loadConfig({ CODING_AGENT_ADDONS: JSON.stringify([addon]), DEFAULT_AGENT: agent });
 
 describe("coding agent addons", () => {
+  it("keeps Antigravity's Gemini key and review image separate from Anthropic addons", () => {
+    const agy = { id: "addon-agy", displayName: "Antigravity", image, login: ["apikey"], substrateGeminiImage: image };
+    const read = (entry: unknown) => loadConfig({ CODING_AGENT_ADDONS: JSON.stringify([entry]) });
+    expect(read(agy).codingAgentAddons).toEqual([agy]);
+    expect(parseSlashCommand("/review --agent addon-agy")).toMatchObject({ agent: agy.id });
+    const deployment = { ...read(agy), integrationParams: { API_TEST_BASE_URL: "https://preview.example.test" } };
+    for (const runnerEnv of [runnerEnvForIssue, runnerEnvForMergeRequest]) {
+      const env = runnerEnv(deployment, { agent: "addon-agy", method: "apikey", credentialId: "test" });
+      expect(env.CI_AGENT_INTEGRATION_KEYS).toBe('["API_TEST_BASE_URL"]');
+      expect(env.API_TEST_BASE_URL).toBe(deployment.integrationParams.API_TEST_BASE_URL);
+    }
+    for (const invalid of [{ ...agy, id: agent }, { ...agy, login: ["interactive"] },
+      { ...agy, substrateAnthropicImage: image }, { ...agy, substrateGeminiImage: "agy:latest" }]) {
+      expect(() => read(invalid)).toThrow(/CODING_AGENT_ADDONS/);
+    }
+  });
+
   it("uses one identity for selection, isolated login, verification and execution", () => {
     const catalog = getRunnerStatuses(config);
     expect(catalog.defaultAgent).toBe(agent);

@@ -29,6 +29,7 @@ import {
 } from "../apps/server/src/credential-gate.ts";
 import { InMemoryStore, type CreateTaskInput, type RunPreferenceScope } from "../apps/server/src/store.ts";
 import { createCopilotCredentialDelivery, createCredentialDeliveryRegistry, createCustomCredentialDelivery } from "../apps/server/src/credential-delivery.ts";
+import { writeCredentialMaterial } from "../apps/server/src/credential-storage.ts";
 import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
 import { encryptCustomProviderSecret } from "../apps/server/src/custom-provider.ts";
 import { resetMirrorDegradedForTests } from "../apps/server/src/run-preference.ts";
@@ -150,6 +151,46 @@ async function checkPlanInboxAfterPush(store: InMemoryStore, task: Task, backend
 }
 
 describe("Worker", () => {
+  it.each(["apikey", "oauth"] as const)("pins the agy review model only for its scoped API key (%s)", async method => {
+    const credentialsRoot = await mkdtemp(path.join(tmpdir(), "agy-review-"));
+    try {
+      const agent = "addon-agy";
+      const model = "gemini-3.8-flash";
+      const headSha = "a".repeat(40);
+      const store = new InMemoryStore();
+      const credentialId = await seedEnforceCredential(store, { agent, method });
+      await store.createCredentialBinding({ credentialId, runnerAgent: agent, targetKind: "system", boundByUserId: 1 });
+      await writeCredentialMaterial(path.join(credentialsRoot, credentialId), agent, "apiKey", "synthetic-agy-secret");
+      await store.upsertRunPreference({ scopeKind: "system" }, { perAgent: { [agent]: { model } } });
+      const { task } = await store.reserveMergeRequestReviewTask({ ...createStatusInput(), agent, trigger: "SLASH_REVIEW",
+        command: { kind: "review", scope: "diff" }, headSha, payload: { providerRequest: { agent } },
+        mergeRequest: { iid: 1, sourceBranch: "feature", targetBranch: "main" } });
+      if (!task) throw new Error("Expected a reserved review task");
+      const dispatch = vi.fn<SubstrateReviewDispatcher["dispatch"]>(async () => ({
+        status: "completed", targetSha: headSha, review: { changeSummary: "Reviewed sum.js", comments: [] },
+      }));
+      const executePrompt = vi.fn();
+      const worker = await createEnforceWorker(store, { ...createConfig(), credentialsRoot, codingAgentAddons: [
+        { id: agent, displayName: "Agy", login: ["apikey"], image: "example.org/agy@sha256:" + "a".repeat(64),
+          substrateGeminiImage: "example.org/agy-review@sha256:" + "b".repeat(64) },
+      ] }, { executePrompt } as unknown as DockerAgentRunner, undefined, {
+        substrateReview: { supports: () => true, requiresInitialReview: () => true, modelProviderFor: () => "gemini-apikey", dispatch },
+      });
+      await worker.processTask(task.id);
+      const saved = (await store.getTask(task.id))!;
+      expect(executePrompt).not.toHaveBeenCalled();
+      expect(isPinnedSubstrateReview(saved)).toBe(true);
+      if (method === "oauth") {
+        expect(dispatch).not.toHaveBeenCalled();
+        expect(saved).toMatchObject({ status: "FAILED", errorMessage: "Substrate review requires a scoped model credential" });
+      } else {
+        expect(saved.status, saved.errorMessage).toBe("COMPLETED");
+        expect(providerResolvedFromTask(dispatch.mock.calls[0]![0])).toMatchObject({ actual: "custom", gateway: "gemini-apikey", model, credentialId });
+        expect(JSON.stringify([saved.payload, await store.getLogs(task.id)])).not.toContain("synthetic-agy-secret");
+      }
+    } finally { await rm(credentialsRoot, { recursive: true, force: true }); }
+  });
+
   it("pins Substrate before an interrupted claim returns and refuses Docker recovery without its dispatcher", async () => {
     const store = new InMemoryStore();
     const { task } = await store.reserveMergeRequestReviewTask({ ...createStatusInput(), trigger: "SLASH_REVIEW",

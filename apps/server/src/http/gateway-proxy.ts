@@ -20,6 +20,7 @@ import { claudeAnthropicBaseUrl, CustomProviderError, isBlockedAddress, loadCust
 import type { CredentialDelivery } from "../credential-delivery.ts";
 import { credentialServerDir } from "../credential-dirs.ts";
 import { readNativeClaudeApiKey, readNativeCodexApiKey } from "../credential-storage.ts";
+import type { ReviewApiKeyGateway } from "../runtime/substrate/review-claude-binding.ts";
 import type { ReviewModelDenial } from "../runtime/substrate/review-model-binding.ts";
 import type { NativeCodexModelAuthorization, OAuthDenial } from "../agents/codex/native-oauth-gateway.ts";
 import type { AppConfig } from "../config.ts";
@@ -682,21 +683,23 @@ export async function registerSubstrateCodexGateway(fastify: FastifyInstance, de
   });
 }
 
-interface SubstrateClaudeLease {
+interface SubstrateApiKeyLease {
   credentialId?: string;
   model: string;
   apiKey: string;
   isActive(): Promise<boolean>;
 }
 
-export const SUBSTRATE_CLAUDE_GATEWAY_BASE_PATH = "/internal/substrate/claude/v1";
+// Both review protocols use the supervisor's existing actor-authenticated ingress.
+const reviewGatewayBase = "/internal/substrate/claude";
+export const SUBSTRATE_CLAUDE_GATEWAY_BASE_PATH = reviewGatewayBase + "/v1";
 
 export async function registerSubstrateClaudeGateway(fastify: FastifyInstance, deps: {
-  authorize(token: string): Promise<SubstrateClaudeLease | undefined>;
+  authorize(token: string, gateway: ReviewApiKeyGateway): Promise<SubstrateApiKeyLease | undefined>;
   modelUpstream: Pick<ModelUpstream, "fetch">;
   observeQuota?: QuotaObserver;
 }): Promise<void> {
-  const authenticated = new WeakMap<FastifyRequest, { presented: string; lease: SubstrateClaudeLease }>();
+  const authenticated = new WeakMap<FastifyRequest, { presented: string; lease: SubstrateApiKeyLease }>();
   const fetcher: GatewayFetcher = (url, init) => deps.modelUpstream.fetch(url, { ...init, redirect: "error" });
   await fastify.register(async scope => {
     registerRawBodyParser(scope);
@@ -704,11 +707,15 @@ export async function registerSubstrateClaudeGateway(fastify: FastifyInstance, d
       const status = error.statusCode && error.statusCode < 500 ? error.statusCode : 503;
       return reply.code(status).send({ error: "Substrate model request failed" });
     });
-    for (const path of ["/messages", "/messages/count_tokens"]) {
-      scope.post(SUBSTRATE_CLAUDE_GATEWAY_BASE_PATH + path, {
+    for (const [path, gateway] of [
+      ["/v1/messages", "claude-apikey"],
+      ["/v1/messages/count_tokens", "claude-apikey"],
+      ["/v1beta/models/*", "gemini-apikey"],
+    ] as const) {
+      scope.post(reviewGatewayBase + path, {
         onRequest: async (request, reply) => {
           const token = /^Bearer ([A-Za-z0-9_.-]{1,8192})$/.exec(headerValue(request.headers.authorization) ?? "")?.[1];
-          const lease = token && await deps.authorize(token);
+          const lease = token && await deps.authorize(token, gateway);
           if (!token || !lease) return reply.code(401).send({ error: "Invalid gateway credential" });
           authenticated.set(request, { presented: token, lease });
         },
@@ -718,27 +725,41 @@ export async function registerSubstrateClaudeGateway(fastify: FastifyInstance, d
         const bytes = (request.body as Buffer | undefined) ?? Buffer.alloc(0);
         let body: unknown;
         try { body = JSON.parse(bytes.toString("utf8")); }
-        catch { return reply.code(400).send({ error: "Invalid Anthropic request" }); }
-        if (!body || typeof body !== "object" || Array.isArray(body) || (body as { model?: unknown }).model !== entry.lease.model) {
-          return reply.code(403).send({ error: "Model is outside the review binding" });
+        catch { return reply.code(400).send({ error: "Invalid model request" }); }
+        const { apiKey, model } = entry.lease;
+        const denied = () => reply.code(403).send({ error: "Model is outside the review binding" });
+        if (!body || typeof body !== "object" || Array.isArray(body)) return denied();
+        const requestedModel = "model" in body ? body.model : undefined;
+        const headers: Record<string, string> = { "content-type": "application/json" };
+        let endpoint: string;
+        if (gateway === "gemini-apikey") {
+          const resource = `/v1beta/models/${model}`;
+          const operation = [":generateContent", ":streamGenerateContent?alt=sse"]
+            .find(suffix => request.url === reviewGatewayBase + resource + suffix);
+          if (!operation || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(model) ||
+              (requestedModel !== undefined && requestedModel !== model && requestedModel !== `models/${model}`)) return denied();
+          endpoint = "https://generativelanguage.googleapis.com" + resource + operation;
+          headers["x-goog-api-key"] = apiKey;
+        } else {
+          if (requestedModel !== model) return denied();
+          const beta = (request.query as Record<string, unknown> | undefined)?.beta;
+          endpoint = "https://api.anthropic.com" + path + (beta === "true" ? "?beta=true" : "");
+          headers["x-api-key"] = apiKey;
+          headers["anthropic-version"] = "2023-06-01";
+          for (const name of ANTHROPIC_PASSTHROUGH_REQUEST_HEADERS) {
+            const value = headerValue(request.headers[name]);
+            if (value) headers[name] = value;
+          }
         }
         if (!await entry.lease.isActive()) return reply.code(403).send({ error: "Review model lease ended" });
-        const { apiKey } = entry.lease;
-        const headers: Record<string, string> = { "x-api-key": apiKey, "content-type": "application/json",
-          "anthropic-version": "2023-06-01" };
-        for (const name of ANTHROPIC_PASSTHROUGH_REQUEST_HEADERS) {
-          const value = headerValue(request.headers[name]);
-          if (value) headers[name] = value;
-        }
-        const beta = (request.query as Record<string, unknown> | undefined)?.beta;
-        const suffix = beta === "true" ? "?beta=true" : "";
         const observedFetcher: GatewayFetcher = async (url, init) => {
           const response = await fetcher(url, init);
           if (entry.lease.credentialId) deps.observeQuota?.(entry.lease.credentialId, response.headers, "api");
           return response;
         };
-        return forwardPassthrough(reply, observedFetcher, "https://api.anthropic.com/v1" + path + suffix, headers,
-          new Uint8Array(Buffer.from(JSON.stringify(body))), upstreamErrorRedactor(apiKey, entry.presented), "anthropic",
+        return forwardPassthrough(reply, observedFetcher, endpoint, headers,
+          new Uint8Array(Buffer.from(JSON.stringify(body))), upstreamErrorRedactor(apiKey, entry.presented),
+          gateway === "gemini-apikey" ? "gemini" : "anthropic",
           reviewLeaseSignal(reply, entry.lease));
       });
     }
@@ -859,7 +880,7 @@ function describeUpstreamFetchError(error: unknown, redactor: SecretRedactor): {
 }
 
 /** Which wire format's error envelope a pass-through endpoint answers with. */
-type UpstreamErrorShape = "openai" | "anthropic";
+type UpstreamErrorShape = "openai" | "anthropic" | "gemini";
 
 /** How much of an upstream error body is read (the rest is cancelled, not drained), and how long each relayed field is. */
 const UPSTREAM_ERROR_BODY_LIMIT_BYTES = 64 * 1024;
@@ -908,6 +929,9 @@ async function relayUpstreamError(reply: FastifyReply, upstream: Response, signa
   if (signal.aborted) return reply; // client is gone
   const bounded = (value: string | undefined, limit: number) => value === undefined ? undefined : redactor.redact(value).slice(0, limit);
   const message = bounded(fields?.message, UPSTREAM_ERROR_MESSAGE_CHARS) || `网关返回 HTTP ${upstream.status}`;
+  if (shape === "gemini") return reply.code(upstream.status).send({
+    error: { code: upstream.status, message, status: bounded(fields?.status, UPSTREAM_ERROR_FIELD_CHARS) },
+  });
   const type = bounded(fields?.type, UPSTREAM_ERROR_FIELD_CHARS);
   // A numeric code is relayed only when its text holds nothing redaction would change (a gateway key may be all digits).
   const code = typeof fields?.code === "number"
@@ -925,7 +949,7 @@ async function relayUpstreamError(reply: FastifyReply, upstream: Response, signa
  * UPSTREAM_ERROR_BODY_LIMIT_BYTES are read; a larger or non-JSON body yields nothing, and the rest is cancelled.
  */
 async function readUpstreamErrorFields(body: ReadableStream<Uint8Array> | null, signal: AbortSignal):
-  Promise<{ message?: string; type?: string; code?: string | number } | undefined> {
+  Promise<{ message?: string; type?: string; code?: string | number; status?: string } | undefined> {
   if (!body) return undefined;
   const reader = body.getReader();
   const onAbort = () => void reader.cancel().catch(() => undefined);
@@ -955,7 +979,7 @@ async function readUpstreamErrorFields(body: ReadableStream<Uint8Array> | null, 
   if (record.error && typeof record.error === "object") {
     const error = record.error as Record<string, unknown>;
     const code = typeof error.code === "number" && Number.isFinite(error.code) ? error.code : text(error.code);
-    return { message: text(error.message), type: text(error.type), code };
+    return { message: text(error.message), type: text(error.type), code, status: text(error.status) };
   }
   const message = text(record.error) ?? text(record.message);
   return message === undefined ? undefined : { message };

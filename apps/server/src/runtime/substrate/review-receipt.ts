@@ -183,6 +183,7 @@ export type SubstrateReviewDiscovery = Omit<SubstrateReviewInput, "approvedPlan"
 };
 export type SubstrateReviewResult = z.infer<typeof substrateReviewResult>;
 export interface SubstrateActorIdentity { atespace: string; name: string; uid: string; epoch?: string; }
+export type SubstrateReviewGateway = "codex-native-oauth" | "claude-apikey" | "gemini-apikey";
 export interface SubstrateReviewModelBinding { agentAddon?: string; runId: string; taskId: string; model: string; credentialId: string; }
 export interface AdditionalReviewProject { id: number; pathWithNamespace: string; allowUpdatedReview?: boolean; }
 export interface CodexModelState extends SubstrateReviewModelBinding {
@@ -309,6 +310,13 @@ const ordinaryReviewScope = Prisma.sql`(task."payloadJson"->'runnerSubstrateRevi
   AND task."runOwner" IS NOT NULL AND task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC'))`;
 
 const reviewOnlyScope = Prisma.sql`(task.agent = 'codex' AND ${ordinaryReviewScope})`;
+// Model requests and pack checkout must agree on the addon's protocol and credential.
+const addonCredentialScope = Prisma.sql`(task.agent = 'addon' AND credential.agent = task."agentAddon"
+  AND task.trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW')
+  AND ((task."agentAddon" = 'addon-agy' AND credential.method = 'apikey'
+      AND task."payloadJson"#>>'{providerResolved,gateway}' = 'gemini-apikey')
+    OR (task."agentAddon" <> 'addon-agy' AND credential.method IN ('apikey', 'oauth')
+      AND task."payloadJson"#>>'{providerResolved,gateway}' = 'claude-apikey')))`;
 const activityScope = Prisma.sql`(task."runOwner" IS NOT NULL
   AND task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC'))`;
 
@@ -397,7 +405,7 @@ export class SubstrateReviewReceipts {
   constructor(private readonly db: ReceiptDb, private readonly browserArtifactRoot?: string) {}
 
   async modelBinding(actor: SubstrateActorIdentity, project: { id: number; pathWithNamespace: string },
-    gateway: "codex-native-oauth" | "claude-apikey" = "codex-native-oauth",
+    gateway: SubstrateReviewGateway = "codex-native-oauth",
     additional?: readonly AdditionalReviewProject[]): Promise<SubstrateReviewModelBinding | undefined> {
     const state = await this.readModelState(actor, project, gateway, false, additional);
     if (!state || state.detached) return;
@@ -412,11 +420,14 @@ export class SubstrateReviewReceipts {
   }
 
   private async readModelState(actor: SubstrateActorIdentity, project: { id: number; pathWithNamespace: string },
-    gateway: "codex-native-oauth" | "claude-apikey", allowHandoff: boolean, additional: readonly AdditionalReviewProject[] = []): Promise<CodexModelState | undefined> {
-    const claude = gateway === "claude-apikey";
-    const agent = claude ? "claude" : "codex";
-    const method = claude ? "apikey" : "oauth";
-    const triggerScope = claude
+    gateway: SubstrateReviewGateway, allowHandoff: boolean, additional: readonly AdditionalReviewProject[] = []): Promise<CodexModelState | undefined> {
+    const codex = gateway === "codex-native-oauth";
+    const builtinCredential = codex
+      ? Prisma.sql`task.agent = 'codex' AND credential.agent = 'codex' AND credential.method = 'oauth'`
+      : gateway === "claude-apikey"
+        ? Prisma.sql`task.agent = 'claude' AND credential.agent = 'claude' AND credential.method = 'apikey'`
+        : Prisma.sql`FALSE`;
+    const triggerScope = !codex
       ? Prisma.sql`task.trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW')`
       : Prisma.sql`(
         task.trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW', 'MR_UPDATED_REVIEW', 'PROFILE_CHANGE_NOTICE', 'PROFILE_HARVEST')
@@ -436,7 +447,7 @@ export class SubstrateReviewReceipts {
     )` : live;
     // Only a pinned ordinary MR review can use a secondary deployment binding.
     const additionalScope = additional.length ? Prisma.sql`OR (
-      (${!claude} OR task.agent = 'addon') AND
+      (${codex} OR task.agent = 'addon') AND
       ${native} AND receipt.input->>'outputKind' IS NULL AND (${Prisma.join(additional.map(row => Prisma.sql`
         (task."projectId" = ${row.id} AND task."projectPath" = ${row.pathWithNamespace}
           AND (task.trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW')
@@ -450,8 +461,6 @@ export class SubstrateReviewReceipts {
       ${matchingReceipt(actor)} AND receipt.result IS NULL AND receipt."gitCandidate" IS NULL AND receipt."managerKey" IS NOT NULL
         AND ${lease}
         AND ((task."projectId" = ${project.id} AND task."projectPath" = ${project.pathWithNamespace}) ${additionalScope})
-        AND ((task.agent::text = ${agent} AND task."agentAddon" IS NULL)
-          OR (${claude} AND task.agent = 'addon' AND task."agentAddon" IS NOT NULL AND ${native}))
         AND ${triggerScope}
         AND task."payloadJson"#>>'{providerResolved,actual}' = 'custom'
         AND task."payloadJson"#>>'{providerResolved,gateway}' = ${gateway}
@@ -460,8 +469,8 @@ export class SubstrateReviewReceipts {
           SELECT 1 FROM "AgentCredential" AS credential
           WHERE credential.id = task."payloadJson"#>>'{providerResolved,credentialId}'
             AND credential."disabledReason" IS NULL
-            AND ((task.agent <> 'addon' AND credential.agent = ${agent} AND credential.method = ${method})
-              OR (task.agent = 'addon' AND credential.agent = task."agentAddon" AND credential.method IN ('apikey', 'oauth')))
+            AND ((task."agentAddon" IS NULL AND ${builtinCredential})
+              OR (${native} AND ${addonCredentialScope}))
         )
     `);
     return rows.length === 1 ? rows[0] : undefined;
@@ -754,14 +763,12 @@ export class SubstrateReviewReceipts {
         AND receipt.input->>'targetSha' = task."headSha"
         AND task."payloadJson"#>>'{providerResolved,actual}' = 'custom'
         AND task."payloadJson"#>>'{providerResolved,model}' <> ''
-        AND EXISTS (SELECT 1 FROM "AgentCredential" AS c
-          WHERE c.id = task."payloadJson"#>>'{providerResolved,credentialId}'
-            AND c."disabledReason" IS NULL AND (
-              (task.agent = 'codex' AND c.agent = 'codex' AND c.method = 'oauth'
+        AND EXISTS (SELECT 1 FROM "AgentCredential" AS credential
+          WHERE credential.id = task."payloadJson"#>>'{providerResolved,credentialId}'
+            AND credential."disabledReason" IS NULL AND (
+              (task.agent = 'codex' AND credential.agent = 'codex' AND credential.method = 'oauth'
                 AND task."payloadJson"#>>'{providerResolved,gateway}' = 'codex-native-oauth')
-              OR (task.agent = 'addon' AND task.trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW')
-                AND c.agent = task."agentAddon" AND c.method IN ('apikey', 'oauth')
-                AND task."payloadJson"#>>'{providerResolved,gateway}' = 'claude-apikey')))
+              OR ${addonCredentialScope}))
     `);
     return lease;
   }
