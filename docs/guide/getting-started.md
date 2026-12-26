@@ -1,5 +1,7 @@
 # Get started with Docker Compose
 
+For official images use the [release quickstart](../operations/deploy#release-setup). It skips the source build and requires no build runner. The instructions below cover source builds.
+
 Use a dedicated Linux amd64 Docker host and a disposable GitLab project for the
 first review. You need Docker Engine with Compose v2, Bash, Git, curl, OpenSSL,
 and a separate GitHub Actions runner with Go **1.25.0** for the image build.
@@ -133,7 +135,7 @@ compose() { docker compose --project-name dev-agent --env-file deploy/.env -f de
 compose config --quiet
 compose up -d --wait postgres redis
 compose run --rm server pnpm --filter @ci-agent/server exec prisma migrate deploy
-compose up -d --wait server web
+compose up -d --wait docker-capture server web
 compose ps
 compose exec -T server curl -fsS http://127.0.0.1:8787/healthz
 web_status="$(curl -fsS -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/)"

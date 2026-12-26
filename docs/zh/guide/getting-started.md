@@ -1,5 +1,7 @@
 # 使用 Docker Compose 开始部署
 
+使用官方镜像时，可直接按[发布版快速安装](../operations/deploy#release-setup)完成初始化与启动，无需搭建构建流水线。下文适合从源码构建。
+
 首次部署使用独立 Linux amd64 Docker 主机和一次性 GitLab 项目。部署主机需要 Docker Engine、Compose v2、Bash、Git、curl 和 OpenSSL。镜像在独立的 GitHub Actions Linux amd64 Runner 上构建，构建需要 Go **1.25.0**，并会下载公开依赖。浏览器和 GitLab 都需要能访问部署地址。使用反向代理提供 TLS，转发 WebSocket Upgrade，并限制只有代理能访问 Web 端口。Compose 服务端通过宿主 Docker socket 启动任务容器，请与无关工作负载隔离。
 
 ## 从源码构建镜像
@@ -105,7 +107,7 @@ compose() { docker compose --project-name dev-agent --env-file deploy/.env -f de
 compose config --quiet
 compose up -d --wait postgres redis
 compose run --rm server pnpm --filter @ci-agent/server exec prisma migrate deploy
-compose up -d --wait server web
+compose up -d --wait docker-capture server web
 compose ps
 compose exec -T server curl -fsS http://127.0.0.1:8787/healthz
 web_status="$(curl -fsS -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/)"

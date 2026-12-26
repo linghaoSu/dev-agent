@@ -1,9 +1,26 @@
 # Deploy Dev Agent with Compose
 
-Follow [the source-build guide](../guide/getting-started.md) for a first
-deployment. This page covers releases and optional components.
-See the [environment variable reference](environment-variables.md) for
-additional settings.
+## Release quickstart {#release-setup}
+
+Use a dedicated Linux amd64 host with Docker Engine, Compose v2, Buildx, Git, Bash, curl, jq and OpenSSL. The server has access to the host Docker socket. Terminate TLS and forward WebSockets at a reverse proxy. The Web port defaults to host loopback. Prepare the [GitLab OAuth app and bot](../guide/getting-started.md#prepare-gitlab-access-and-deployment-settings) before starting.
+
+Set `tag` to an [official release](https://github.com/linghaoSu/dev-agent/releases) that includes `deploy/release.sh` and a `deployment-manifest.json` asset. Run these commands in a fresh directory.
+
+```bash
+git clone --depth 1 --branch "${tag:?Set tag to a release tag}" https://github.com/linghaoSu/dev-agent.git dev-agent &&
+  cd dev-agent &&
+  bash deploy/release.sh init "$tag"
+```
+
+Initialization checks the repository, release tag, checkout commit and four image digests, then generates a database password, webhook secret and token encryption key. It creates `deploy/.env` with mode 0600 and refuses to replace an existing file. Edit the file to set `PUBLIC_BASE_URL`, `GITLAB_URL`, the bot token and username, and the OAuth client ID and secret. The startup command uses the file’s core image, database, GitLab, site URL and port values even if the shell exports the same variables. Back up the keys privately.
+
+For [external Substrate](./substrate-external), prepare the private directory and enable `COMPOSE_FILE` and `SUBSTRATE_CONFIG_DIR` in the same file. Check the issuer and [gateway egress](./substrate-egress) separately before enabling reviews.
+
+```bash
+bash deploy/release.sh up
+```
+
+Startup pulls images including the Runner, runs a read-only check for an external control plane when configured, starts PostgreSQL and Redis, migrates the database, starts all services and checks the Server and Web endpoints. Correct any error before retrying `up`. Database migrations are not automatically reversed. [Connect a project and check a review](../guide/getting-started.md#connect-project). For existing deployments follow the upgrade guidance below and retain the original keys and mounts.
 
 ## Operator handbook
 
