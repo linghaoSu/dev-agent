@@ -299,6 +299,18 @@ export function processClaimRoute(input: ClaimProcessTaskInput, status: string, 
   return { payload: nativePayload };
 }
 
+// MR plans and write commands copy Docker's retained location before the
+// Worker picks a route. Detach only that exact copy on the first native claim.
+// Leave the lifecycle intact for Docker reconnection and eventual cleanup.
+export function nativeMrClaimWorkspace(task: Task, lifecycle: MergeRequestLifecycle) {
+  if (task.status !== "PENDING" || task.startedAt || task.runnerExecution || isPinnedSubstrateReview(task)
+    || !isMergeRequestPlanOrWritingTask(task)
+    || lifecycle.status !== "OPEN" || lifecycle.generation !== task.generation
+    || !task.containerId || task.containerId !== lifecycle.containerId
+    || !task.workspacePath || task.workspacePath !== lifecycle.workspacePath) return {};
+  return { containerId: "", workspacePath: "" };
+}
+
 export interface ApplyRetentionInput {
   terminalTaskCompletedBefore: string;
   closedLifecycleClosedBefore: string;
@@ -3616,9 +3628,13 @@ export class InMemoryStore implements TaskStore {
     }
     const route = processClaimRoute(input, task.status, task.payload);
     if (!route) return undefined;
+    const lifecycle = input.substrateReview && task.mergeRequest && !this.dockerRetainedExecutions.has(task.id)
+      ? this.mergeRequestLifecycles.get(makeMergeRequestLifecycleKey(task.project.id, task.mergeRequest.iid))
+      : undefined;
     const next: Task = {
       ...task,
       ...route,
+      ...(lifecycle && nativeMrClaimWorkspace(task, lifecycle)),
       status: "RUNNING",
       startedAt: task.startedAt ?? input.now,
       runOwner: input.runOwner,

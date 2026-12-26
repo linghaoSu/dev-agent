@@ -2050,6 +2050,31 @@ export function defineTaskStoreContract({
       });
     });
 
+    it.each(["inherited", "different workspace", "already pinned", "saved Docker route"])(
+      "isolates only an inherited Docker location on the first native MR claim (%s)", async scenario => {
+        await withStore(createStore, async store => {
+          const input = createReviewInput({ trigger: "MR_FIX_PLAN", generation: 2,
+            payload: scenario === "already pinned" ? { runnerSubstrateReview: true }
+              : scenario === "saved Docker route" ? { runnerRoute: "docker" } : {} });
+          const docker = { containerId: input.containerId!, workspacePath: input.workspacePath! };
+          await store.upsertMergeRequestLifecycle({
+            projectId: 123, mergeRequestIid: 45, generation: 2, status: "OPEN", headSha: input.headSha, ...docker,
+          });
+          const task = await store.createTask({ ...input,
+            workspacePath: scenario === "different workspace" ? "/tmp/other" : docker.workspacePath });
+          const claim = await store.claimProcessTask({
+            taskId: task.id, runOwner: "native", workerPhase: "PREPARING", substrateReview: true,
+            now: processClaimAt, claimUntil: processClaimUntil,
+          });
+          if (scenario === "saved Docker route") expect(claim).toBeUndefined();
+          else expect(claim?.payload).toMatchObject({ runnerSubstrateReview: true });
+          expect(await store.getTask(task.id)).toMatchObject(scenario === "inherited"
+            ? { containerId: "", workspacePath: "" } : { containerId: task.containerId, workspacePath: task.workspacePath });
+          expect(await store.getMergeRequestLifecycle(123, 45)).toMatchObject(docker);
+        });
+      },
+    );
+
     it("does not claim pending process tasks before processAfter", async () => {
       await withStore(createStore, async (store) => {
         const task = await store.createTask(createReviewInput({
