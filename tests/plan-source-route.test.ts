@@ -955,6 +955,27 @@ describe("plan source route", () => {
           targetBranch: "main",
         },
       });
+
+      // Publishing a second head does not overwrite the first head's archive.
+      await store.upsertMergeRequestLifecycle({
+        projectId: 456, mergeRequestIid: 9, generation: 1, headSha: "new-head",
+        status: "OPEN", containerId: "", workspacePath: "",
+      });
+      const revisedTask = await store.createTask({
+        trigger: "MR_FIX_PLAN", project: mrTask.project, mergeRequest: mrTask.mergeRequest,
+        agent: mrTask.agent, payload: mrTask.payload, headSha: "new-head", generation: 1,
+      });
+      const revised = await store.createMergeRequestPlanArtifact({
+        ...mrArtifact, id: "new-plan", taskId: revisedTask.id, headSha: "new-head", sourceTokenHash: hashArtifactAccessToken("new-token"),
+      });
+      const pendingIds = async () => (await app.inject({ method: "GET", url: "/api/approvals" }))
+        .json<{ approvals: { id: string }[] }>().approvals.map(entry => entry.id).sort();
+      expect(await pendingIds()).toEqual([issueArtifact.id, revised.id].sort());
+      await store.approveMergeRequestPlanArtifact({
+        artifactId: revised.id, approvalNoteId: "new-approval", implementationTaskId: "new-implementation",
+      });
+      expect(await pendingIds()).toEqual([issueArtifact.id]);
+      expect(await store.getMergeRequestPlanArtifact(mrArtifact.id)).toBeDefined();
     } finally {
       await app.close();
       await rm(tempDir, { recursive: true, force: true });

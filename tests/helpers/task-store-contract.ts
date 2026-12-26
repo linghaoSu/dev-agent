@@ -1758,6 +1758,27 @@ export function defineTaskStoreContract({
           type: "merge_request",
           task: { id: mrTask.id },
         });
+
+        const { projectId, mergeRequestIid, headSha, generation } = pendingMr;
+        const lifecycle = { projectId, mergeRequestIid, headSha, generation, status: "OPEN" as const,
+          containerId: "", workspacePath: "" };
+        const listed = async () => (await store.listPendingPlanArtifacts()).some(item => item.artifact.id === pendingMr.id);
+        await store.upsertMergeRequestLifecycle({ ...lifecycle, headSha: "other-head" });
+        expect(await listed()).toBe(false);
+        await store.upsertMergeRequestLifecycle(lifecycle);
+        expect(await listed()).toBe(true);
+        await store.updateTask(mrTask.id, { status: "COMPLETED" });
+        // Direct implementation must be strictly newer, even with millisecond timestamps.
+        await new Promise(resolve => setTimeout(resolve, 5));
+        const direct = await store.createTask(createReviewInput({
+          trigger: "SLASH_FIX", headSha, generation, command: { kind: "fix", instruction: "apply", noPlan: true },
+        }));
+        await store.updateTask(direct.id, { status: "COMPLETED" });
+        expect(await listed()).toBe(false);
+        await store.updateTask(direct.id, { status: "FAILED" });
+        expect(await listed()).toBe(true);
+        await store.upsertMergeRequestLifecycle({ ...lifecycle, generation: generation + 1 });
+        expect(await listed()).toBe(false);
       });
     });
 

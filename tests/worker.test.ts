@@ -136,6 +136,19 @@ function assertReportFields(task: Task): void {
   void task.lastReportError;
 }
 
+async function checkPlanInboxAfterPush(store: InMemoryStore, task: Task, backend: "docker" | "substrate") {
+  const [pending] = await store.listPendingPlanArtifacts();
+  expect(pending).toMatchObject({
+    artifact: { headSha: task.headSha, taskId: task.id },
+    task: { id: task.id, headSha: task.headSha, status: "COMPLETED" },
+  });
+  expect(isPinnedSubstrateReview(pending!.task)).toBe(backend === "substrate");
+  const lifecycle = await store.getMergeRequestLifecycle(task.project.id, task.mergeRequest!.iid);
+  expect(lifecycle?.headSha).toBe(task.headSha);
+  await store.upsertMergeRequestLifecycle({ ...lifecycle!, headSha: "d".repeat(40) });
+  expect(await store.listPendingPlanArtifacts()).toEqual([]);
+}
+
 describe("Worker", () => {
   it("pins Substrate before an interrupted claim returns and refuses Docker recovery without its dispatcher", async () => {
     const store = new InMemoryStore();
@@ -2545,6 +2558,7 @@ describe("Worker", () => {
       expect(planHash(archivedMarkdown)).toBe(artifact!.planHash);
       expect(reportSuccess).toHaveBeenCalledTimes(1);
       expect(await store.listProjectTasksByTrigger(task.project.id, "MR_FIX_PLAN_APPROVED_IMPLEMENTATION", 10)).toEqual([]);
+      if (scenario === "initial") await checkPlanInboxAfterPush(store, task, "substrate");
       expect(prepareMergeRequest).not.toHaveBeenCalled();
       expect(executePrompt).not.toHaveBeenCalled();
     } finally {
@@ -3199,6 +3213,7 @@ describe("Worker", () => {
       const markdown = await readFile(artifact?.sourcePath ?? "", "utf8");
       expect(markdown).toContain("修复计划如下");
       expect(markdown).not.toContain("我误用 `pnpm test");
+      await checkPlanInboxAfterPush(store, task, "docker");
     } finally {
       await rm(tempDir, { recursive: true, force: true });
     }

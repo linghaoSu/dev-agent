@@ -370,15 +370,13 @@ export function App() {
     [handleUnauthorized],
   );
 
-  const loadApprovals = useCallback(() => fetchApprovals(), []);
-
-  const refreshApprovals = useCallback(async () => {
-    try {
-      applyApprovals(await loadApprovals());
-    } catch (loadError) {
-      handleApprovalsError(loadError);
-    }
-  }, [applyApprovals, handleApprovalsError, loadApprovals]);
+  const refreshApprovals = usePolling({
+    enabled: Boolean(auth),
+    intervalMs: activeView === "approvals" ? 10_000 : 60_000,
+    load: fetchApprovals,
+    onData: applyApprovals,
+    onError: handleApprovalsError,
+  });
 
   const archivePendingApproval = useCallback(async (approval: ApprovalItem) => {
     try {
@@ -412,7 +410,6 @@ export function App() {
     }
   }, [applyTokenUsageDashboard, handleDashboardError, loadTokenUsageDashboard]);
 
-  usePolling({ enabled: Boolean(auth), intervalMs: 60_000, load: loadApprovals, onData: applyApprovals, onError: handleApprovalsError });
   usePolling({
     enabled: Boolean(auth) && activeView === "dashboard",
     intervalMs: 60_000,
@@ -854,6 +851,7 @@ export function App() {
               path="/tasks"
               element={
                 <TasksView
+                  onOpenAttention={refreshApprovals}
                   attention={approvals.filter((item) => item.needsYourReview && (projectId === undefined || item.project.id === projectId))}
                   detail={visibleDetail}
                   filter={filter}

@@ -10,6 +10,7 @@ import type { TaskGroupQueue } from "../use-task-groups.ts";
 export interface TasksViewProps {
   detail: TaskDetailData | null;
   attention: ApprovalItem[];
+  onOpenAttention: () => void;
   filter: Filter;
   logs: AgentLog[];
   projectId?: number;
@@ -30,6 +31,7 @@ export interface TasksViewProps {
 export function TasksView({
   detail,
   attention,
+  onOpenAttention,
   filter,
   logs,
   projectId,
@@ -60,6 +62,7 @@ export function TasksView({
       <div className={`tasks-body${mobileDetail ? " mobile-detail-open" : ""}`}>
         <TaskQueuePanel
           attention={attention}
+          onOpenAttention={onOpenAttention}
           expanded={queue.expanded}
           projectId={projectId}
           projectScope={projectScope}
