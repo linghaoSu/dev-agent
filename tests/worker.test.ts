@@ -3022,10 +3022,11 @@ describe("Worker", () => {
 
   it.each([
     { supported: true, refused: false, commits: true, outcome: "publishes reorganized commits on the original base" },
+    { supported: true, refused: false, commits: true, unchanged: true, outcome: "rejects the original commit as a completed reorganization" },
     { supported: true, refused: false, outcome: "reports the authorized publication" },
     { supported: true, refused: true, outcome: "stops an ambiguous resolution before publication" },
     { supported: false, refused: false, outcome: "fails before launching another runtime" },
-  ])("native rebase $outcome", async ({ supported, refused, commits }) => {
+  ])("native rebase $outcome", async ({ supported, refused, commits, unchanged }) => {
     const tempDir = await mkdtemp(path.join(tmpdir(), "ci-agent-native-rebase-"));
     const git = async (cwd: string, ...args: string[]) => (await promisify(execFile)("git", [
       "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "-c", "core.hooksPath=/dev/null", ...args,
@@ -3049,8 +3050,10 @@ describe("Worker", () => {
       const target = await git(tempDir, "rev-parse", "HEAD");
       if (commits) {
         await git(tempDir, "switch", "--detach", source);
-        await git(tempDir, "reset", "--soft", base);
-        await git(tempDir, "commit", "-m", "feat: combine work");
+        if (!unchanged) {
+          await git(tempDir, "reset", "--soft", base);
+          await git(tempDir, "commit", "-m", "feat: combine work");
+        }
         await git(tempDir, "update-ref", "refs/ci-agent/candidate", "HEAD");
         await git(tempDir, "bundle", "create", "result.bundle", "refs/ci-agent/candidate", "^" + base);
       }
@@ -3114,12 +3117,14 @@ describe("Worker", () => {
       await worker.processTask(task.id);
       expect(executePrompt).not.toHaveBeenCalled();
       expect(prepareMergeRequest).not.toHaveBeenCalled();
-      expect(publishVerifiedRebase).toHaveBeenCalledTimes(supported && !refused ? 1 : 0);
-      expect(await store.getTask(task.id)).toMatchObject(refused
+      const published = supported && !refused && !unchanged;
+      expect(publishVerifiedRebase).toHaveBeenCalledTimes(published ? 1 : 0);
+      expect(await store.getTask(task.id)).toMatchObject(unchanged
+        ? { status: "FAILED", errorMessage: expect.stringContaining("候选提交与原始提交相同") } : refused
         ? { status: "FAILED", errorMessage: expect.stringContaining("无法确认冲突解决方案") } : supported
         ? { status: "COMPLETED", reportableHeadSha: candidateSha }
         : { status: "FAILED", errorMessage: "Native rebase requires a pinned same-project target" });
-      expect(reportSuccess).toHaveBeenCalledTimes(supported && !refused ? 1 : 0);
+      expect(reportSuccess).toHaveBeenCalledTimes(published ? 1 : 0);
     } finally {
       vi.restoreAllMocks();
       await rm(tempDir, { recursive: true, force: true });

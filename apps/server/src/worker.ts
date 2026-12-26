@@ -180,7 +180,7 @@ type DraftMergeRequestClient = {
   getCurrentUser?(signal?: AbortSignal): Promise<{ id?: number; username?: string }>;
   // 1.2 M8d-4: only the reads the worker itself makes (the lifecycle head after a push, the incremental re-review's base,
   // the profile's diffs); the review view's other reads go through its handler's deps since M8d-3.
-} & Partial<Pick<GitLabClient, "getMergeRequest" | "getIssue" | "listMergeRequestClosesIssuesPage" | "getMergeRequestDiscussion" | "getMergeRequestNote" | "listMergeRequestDiffs" | "listMergeRequestDiffVersions" | "getMergeRequestDiffVersion">>;
+} & Partial<Pick<GitLabClient, "getBranchHeadSha" | "getMergeRequest" | "getIssue" | "listMergeRequestClosesIssuesPage" | "getMergeRequestDiscussion" | "getMergeRequestNote" | "listMergeRequestDiffs" | "listMergeRequestDiffVersions" | "getMergeRequestDiffVersion">>;
 
 
 /** A custom gateway task's per-task token could not be issued (phase2 2.8 N7b); the cause is in the task log. */
@@ -1386,6 +1386,9 @@ export class Worker {
       }
       const refs = frozenRebaseRefs(task);
       if (!refs || result.targetSha !== refs.sourceSha) throw new Error("Native rebase candidate targets another task");
+      if (task.trigger === "CI_COMMITS" && result.candidate.candidateSha === refs.sourceSha) {
+        throw new Error("无法安全整理提交: 候选提交与原始提交相同，未发布新提交。");
+      }
       await publishSubstrateRebaseCandidate(task, runOwner, result.candidate, {
         store: this.store,
         workspace: { prepareVerifiedRebaseReferences: workspace.prepareVerifiedRebaseReferences.bind(workspace),
@@ -2613,6 +2616,17 @@ export class Worker {
       const finalMessage = finalAssistantMessage(parseAgentTranscript(await this.store.getLogs(task.id)));
       await this.completeAgentTask(admitted.agentHandler, this.agentTaskContext(runnableTask, runOwner, runnerAbortController.signal), run.moduleState, finalMessage);
       return;
+    }
+    if (task.trigger === "CI_COMMITS" && !admitted.substrateReview && task.mergeRequest) {
+      // GitLab's MR diff can lag behind a push. Read the actual source branch, including forks.
+      const { sourceProject = task.project, sourceBranch } = task.mergeRequest;
+      const auth = await this.resolveActorWriteAuthForTask(task);
+      const gitlab = auth.ok
+        ? new GitLabClient({ baseUrl: this.config.gitlabUrl, token: auth.token, authType: "bearer" })
+        : this.preparation.gitlabClient;
+      const head = await gitlab?.getBranchHeadSha?.(sourceProject.id, sourceBranch).catch(() => undefined);
+      if (!head || !task.headSha) throw new Error("无法核实整理结果，请在重试前检查 MR 源分支是否已有新提交。");
+      if (head === task.headSha) throw new Error("无法安全整理提交: 源分支提交未变化，未发布新提交。");
     }
     const completionStatus = "COMPLETED";
     if (runnableTask.mergeRequest && isMergeRequestPlanTask(runnableTask) && this.config.plannotatorExecutable) {
