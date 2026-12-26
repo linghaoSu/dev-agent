@@ -8,6 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { openPty } from "./pty.mjs";
 import { requestSessionBinding } from "./bootstrap.mjs";
+import { installSessionInstructions } from "./codex-commands.mjs";
 
 const path = "/run/ci-agent-session-control/binding.json";
 const home = "/run/ci-agent-session-home";
@@ -156,6 +157,7 @@ async function run() {
   if (stdout.trim() !== headSha) throw new Error("Wrong Session workspace revision");
   let ownedRoot = await loadOwnedRoot(actorUid, sessionId, headSha);
   if (resume !== undefined && resume !== ownedRoot) throw new Error("Session thread was not observed in this Actor");
+  if (bootstrapOrigin && !ownedRoot) await installSessionInstructions(home, raw.instructions);
   const glabEnv = await provisionGlabConfig(raw.glab);
   startupPhase = "terminal";
   const pty = openPty({ home, selection, resume: ownedRoot, startingRevision: inputRevision,

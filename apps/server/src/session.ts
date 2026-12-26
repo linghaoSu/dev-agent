@@ -55,6 +55,7 @@ import { workspaceContainerPathForTask } from "./workspace-container-path.ts";
 import { tryAcquireMergeRequestLease, tryAcquireWorkspaceLease, type MergeRequestLeaseRelease } from "./workspace-lease.ts";
 import { isPinnedSubstrateReview } from "./runner-route.ts";
 import { SessionTerminalReplay } from "./session-terminal-replay.ts";
+import { sessionInstructions } from "./project-instructions.ts";
 
 export type InteractiveSessionRunner = Pick<AgentRunner, "startInteractive"> &
   Partial<Pick<AgentRunner, "containerLaunch" | "imageId" | "imageLabels">>;
@@ -1093,7 +1094,7 @@ export class SessionManager {
       Object.assign(launchEnv, proxyTokenDelivery.env);
       let process: InteractiveProcessHandle;
       try {
-        process = await this.startDockerInteractive({
+        process = await this.startDockerInteractive(task, {
           taskId: task.id,
           agent: task.agent,
           projectPath: task.project.pathWithNamespace,
@@ -1950,7 +1951,7 @@ export class SessionManager {
       };
       for (const key of proxyTokenDelivery.dropEnvKeys) delete launchEnv[key];
       Object.assign(launchEnv, proxyTokenDelivery.env);
-      const process = await this.startDockerInteractive({
+      const process = await this.startDockerInteractive(task, {
         taskId: task.id,
         agent: task.agent,
         projectPath: task.project.pathWithNamespace,
@@ -2036,6 +2037,7 @@ export class SessionManager {
   }
 
   private async startDockerInteractive(
+    task: Task,
     options: InteractiveSessionOptions & { workspaceContainerPath: string },
     injection: Pick<ProviderInjection, "codexConfigOverrides" | "extraArgs">,
     peerOwner?: { credentialId: string; gitlabUserId: number; serverDir?: string },
@@ -2047,6 +2049,17 @@ export class SessionManager {
       commandConfig: providerCommandConfig(injection), extraArgs: injection.extraArgs,
     });
     const launch = { ...options, command };
+    const instructions = task.agent === "codex" || task.agent === "claude" || task.agent === "opencode"
+      ? await sessionInstructions(this.store, task) : "";
+    if (instructions) {
+      launch.env = { ...options.env, CI_AGENT_SESSION_INSTRUCTIONS: task.agent === "codex"
+        ? `developer_instructions=${JSON.stringify(instructions)}` : instructions };
+      if (task.agent === "opencode") {
+        const config = JSON.parse(launch.env.OPENCODE_CONFIG_CONTENT ?? "{}");
+        config.instructions = [...(config.instructions ?? []), "{env:CI_AGENT_SESSION_INSTRUCTIONS_FILE}"];
+        launch.env.OPENCODE_CONFIG_CONTENT = JSON.stringify(config);
+      }
+    }
     const image = launch.containerName ? undefined : await this.inspectRunnerImage(launch.runnerImage);
     if (image?.labels[DOCKER_NATIVE_TERMINAL_IMAGE_LABEL] !== "1") {
       if (launch.fenceDockerWorkspace) return this.runner.startInteractive({ ...launch, prepareOwnedDockerWorkspace: prepareWorkspace });

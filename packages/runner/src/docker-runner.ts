@@ -658,6 +658,7 @@ export class DockerAgentRunner implements AgentRunner {
     const command = terminalCommand(
       resolveInteractiveAgentCommand(options, workspace),
       workspace, startupMarker,
+      { instructionsFor: options.env?.CI_AGENT_SESSION_INSTRUCTIONS ? options.agent : undefined },
     );
     // `secretEnv` reaches only new containers: the exec form
     // runs inside a container whose environment was fixed at creation.
@@ -1019,9 +1020,9 @@ export class DockerAgentRunner implements AgentRunner {
       ? buildDockerInteractiveRunnerCommand : buildInteractiveRunnerCommand;
     const ownedPeer = mode === "interactive" && "ownedNativeCodexPeer" in options && options.ownedNativeCodexPeer;
     const wrappedCommand = mode === "interactive"
-      ? ownedPeer
-        ? buildDockerInteractiveRunnerCommand(command, workspace, startupMarker, true)
-        : terminalCommand(command, workspace, startupMarker)
+      ? terminalCommand(command, workspace, startupMarker, {
+          ownedPeer, instructionsFor: options.env?.CI_AGENT_SESSION_INSTRUCTIONS ? options.agent : undefined,
+        })
       : buildGitLabAuthPreflightRunnerCommand(command, {
         consumePromptStdin: true,
         checkAgentExecutable: true,
@@ -1488,11 +1489,12 @@ function removeInteractiveContainerOnce(taskId: string): Promise<void> {
   });
 }
 
-function buildDockerInteractiveRunnerCommand(command: string[], workspace?: string, marker?: string, ownedPeer = false): string[] {
+function buildDockerInteractiveRunnerCommand(command: string[], workspace?: string, marker?: string,
+  { ownedPeer, instructionsFor }: { ownedPeer?: boolean; instructionsFor?: AgentName } = {}): string[] {
   if (!marker) throw new Error("Docker terminal startup marker is required");
   const launch = ownedPeer ? ["/usr/local/bin/node", "/opt/ci-agent/docker-native-codex-supervisor.mjs",
     "/usr/local/bin/codex", ...command.slice(1)] : command;
-  const script = buildInteractiveTerminalScript(launch, workspace, marker);
+  const script = buildInteractiveTerminalScript(launch, workspace, marker, true, instructionsFor);
   const pty = ["/usr/bin/python3", "/opt/ci-agent/docker-session-pty.py",
     ...(ownedPeer ? ["--owned-codex-peer"] : []), "sh", "-lc", script];
   return ["sh", "-lc", [

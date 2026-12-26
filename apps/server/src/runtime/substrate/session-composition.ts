@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import type { PrismaClient } from "@prisma/client";
 import type { SubstrateControlClient, SubstrateEgressRule } from "@ci-agent/runner/src/substrate/control.ts";
 import type { TaskStore } from "../../store.ts";
+import { sessionInstructions } from "../../project-instructions.ts";
 import { glabClientConfigForOrigin, issueGlabProxyGrant } from "../../glab-proxy-grant.ts";
 import type { ActorRunStore } from "./actor-run-store.ts";
 import type { SubstrateActorService } from "./actor-service.ts";
@@ -91,10 +92,11 @@ export async function createNativeSessionComposition(config: CompositionInput) {
         const [selected, inputRevision, task] = await Promise.all([
           model.active({ ...run.actor, uid: binding.actorUid }),
           idle.inputRevision({ taskId: opening.taskId, sessionId: opening.id, openedAt: opening.createdAt, gitlabUserId: binding.gitlabUserId }),
-          config.glabProxyKey ? store.getTask(opening.taskId) : Promise.resolve(undefined),
+          store.getTask(opening.taskId),
         ]);
-        if (selected?.bootId !== binding.bootId || inputRevision === undefined) return;
-        const glab = config.glabProxyKey && task?.project.id === review.project.id
+        if (selected?.bootId !== binding.bootId || inputRevision === undefined || !task) return;
+        const instructions = await sessionInstructions(store, task);
+        const glab = config.glabProxyKey && task.project.id === review.project.id
           ? glabClientConfigForOrigin(
               config.gitlabOrigin,
               reviewOrigin,
@@ -114,7 +116,10 @@ export async function createNativeSessionComposition(config: CompositionInput) {
               }, config.glabProxyKey),
             )
           : undefined;
-        return { origin: reviewOrigin, model: selected.model, ...(selected.effort ? { effort: selected.effort } : {}), inputRevision, ...(glab ? { glab } : {}) };
+        return {
+          origin: reviewOrigin, model: selected.model, ...(selected.effort ? { effort: selected.effort } : {}),
+          inputRevision, ...(instructions ? { instructions } : {}), ...(glab ? { glab } : {}),
+        };
       },
     });
   }
