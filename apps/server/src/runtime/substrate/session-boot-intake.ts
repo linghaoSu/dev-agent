@@ -15,6 +15,7 @@ interface BootDependencies {
     origin: string;
     model: string;
     effort?: string;
+    instructions?: string;
     resume?: string;
     inputRevision: number;
     turnSelectionVersion?: 1;

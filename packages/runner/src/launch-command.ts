@@ -1,4 +1,23 @@
+import type { AgentName } from "@ci-agent/shared";
 import type { RunnerPlaywrightPolicy } from "./agent-runner.ts";
+
+// Read the text in the container. It must not appear in Docker arguments or be parsed as shell syntax.
+function sessionLaunch(command: string[], agent: AgentName): string[] {
+  if (agent === "codex") {
+    // The owned peer and direct CLI both accept root overrides immediately after --yolo.
+    const at = command.indexOf("--yolo") + 1;
+    return [`exec ${shellQuoteArgs(command.slice(0, at))} -c "$instructions" ${shellQuoteArgs(command.slice(at))}`];
+  }
+  if (agent === "claude") return [`exec ${shellQuoteArgs(command)} --append-system-prompt "$instructions"`];
+  if (agent === "opencode") return [
+    'CI_AGENT_SESSION_INSTRUCTIONS_FILE="$(mktemp /tmp/ci-agent-instructions.XXXXXXXXXX)"',
+    'trap \'rm -f "$CI_AGENT_SESSION_INSTRUCTIONS_FILE"\' EXIT',
+    'printf "%s" "$instructions" > "$CI_AGENT_SESSION_INSTRUCTIONS_FILE"',
+    'export CI_AGENT_SESSION_INSTRUCTIONS_FILE',
+    shellQuoteArgs(command),
+  ];
+  return [`exec ${shellQuoteArgs(command)}`];
+}
 
 export function buildGitLabAuthPreflightRunnerCommand(
   command: string[],
@@ -16,6 +35,7 @@ export function buildGitLabAuthPreflightRunnerCommand(
     foregroundOwner?: readonly string[];
     commandPrefix?: readonly string[];
     startupMarker?: string;
+    instructionsFor?: AgentName;
     checkAgentExecutable?: boolean;
   },
 ): string[] {
@@ -33,7 +53,7 @@ export function buildGitLabAuthPreflightRunnerCommand(
     ...ownerArgs, command[0]!, "-c", "mcp_optional_startup_grace_ms=0", "-c", "mcp_servers.codegraph.startup_timeout_sec=5",
     ...command.slice(1),
   ]) + promptRedirect : undefined;
-  const launchCommand = [
+  const launchCommand = options.instructionsFor ? sessionLaunch(command, options.instructionsFor) : [
     ...(codegraphInvocation ? [
       "if [ -r /opt/ci-agent/ax-native-codegraph-config.mjs ] &&",
       `  [ "$(timeout -k 1 5 node /opt/ci-agent/ax-native-codegraph-config.mjs ${shellQuote(command[0]!)})" = codegraph-only ]; then`,
@@ -48,6 +68,7 @@ export function buildGitLabAuthPreflightRunnerCommand(
   ];
   const script = [
     "set -e",
+    ...(options.instructionsFor ? ['instructions="$CI_AGENT_SESSION_INSTRUCTIONS"', "unset CI_AGENT_SESSION_INSTRUCTIONS"] : []),
     // The image WORKDIR is an empty /work. Codex (-C) and opencode (--dir) take
     // the workspace as a flag, Claude Code does not — it works in cwd — so the
     // wrapper enters the workspace for every agent rather than trusting each
@@ -132,16 +153,16 @@ export function buildInteractiveRunnerCommand(
   command: string[],
   workspace?: string,
   startupMarker?: string,
-  options?: { reportChildExit: boolean; codegraph?: boolean },
+  options?: { reportChildExit?: boolean; codegraph?: boolean; instructionsFor?: AgentName },
 ): string[] {
-  const script = buildInteractiveTerminalScript(command, workspace, startupMarker, options?.codegraph);
+  const script = buildInteractiveTerminalScript(command, workspace, startupMarker, options?.codegraph, options?.instructionsFor);
   const flags = options?.reportChildExit ? "-qe" : "-q";
   return ["sh", "-lc", `script ${flags} /dev/null -c ${shellQuoteArgs([script])}`];
 }
 
-export function buildInteractiveTerminalScript(command: string[], workspace?: string, startupMarker?: string, codegraph = true): string {
+export function buildInteractiveTerminalScript(command: string[], workspace?: string, startupMarker?: string, codegraph = true, instructionsFor?: AgentName): string {
   const [, , preflightScript] = buildGitLabAuthPreflightRunnerCommand(command, {
-    consumePromptStdin: false, codegraph,
+    consumePromptStdin: false, codegraph, instructionsFor,
     ...(workspace ? { workspace } : {}),
     ...(startupMarker ? { startupMarker } : {}),
   });

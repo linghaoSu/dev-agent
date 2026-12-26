@@ -1,6 +1,6 @@
 import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
 import { EventEmitter } from "node:events";
-import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { execFileSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -24,7 +24,8 @@ import { InMemoryStore, type RunPreferenceScope } from "../apps/server/src/store
 import { resetMirrorDegradedForTests } from "../apps/server/src/run-preference.ts";
 import { CopilotAuthManager } from "../apps/server/src/provider-auth.ts";
 import { resetWorkspaceLeasesForTests, tryAcquireMergeRequestLease, tryAcquireWorkspaceLease } from "../apps/server/src/workspace-lease.ts";
-import { InteractiveExecutableUnavailableError, InteractiveProcess, type DockerAgentRunner } from "../packages/runner/src/index.ts";
+import { InteractiveExecutableUnavailableError, InteractiveProcess, type DockerAgentRunner, type InteractiveSessionOptions } from "../packages/runner/src/index.ts";
+import { buildInteractiveTerminalScript } from "../packages/runner/src/launch-command.ts";
 
 interface SessionRuntime {
   getAttachDetails(taskId: string): { webUrl: string; cliCommand: string; expiresAt: string } | undefined;
@@ -1572,6 +1573,62 @@ describe("SessionManager layered run preference wiring", () => {
     return { store, chains };
   }
 
+  it.each([
+    { agent: "codex", oauth: true }, { agent: "codex", oauth: false },
+    { agent: "claude", oauth: true }, { agent: "opencode", oauth: true },
+  ] as const)("passes instructions once to $agent, OAuth $oauth, without typing in the terminal", async ({ agent, oauth }) => {
+    const store = new InMemoryStore();
+    const task = await store.createTask({ ...createReviewInput(), agent });
+    const projectPrompt = "Synthetic '$NAME' with \"quotes\"\n$(echo unsafe) `echo unsafe`";
+    await store.updateGroupSettings("group", { promptLanguage: "en" });
+    if (agent === "opencode") {
+      await store.upsertRunPreference({ scopeKind: "group", scopeRef: "group" }, {
+        perAgent: { opencode: { model: "synthetic/model" } },
+      });
+    }
+    await store.updateProjectSettings(123, { projectPrompt });
+    const child = new FakeInteractiveProcess();
+    const startInteractive = vi.fn((_launch: InteractiveSessionOptions) => child);
+    const sessions = createEnforceSessionManager(store, ownCredentialSetup(oauth ? createOAuthConfig() : createConfig()),
+      { startInteractive } as unknown as DockerAgentRunner);
+    const opened = await sessions.open(task);
+    try {
+      const identity = oauth ? oauthUser(1, "alice") : opened.token;
+      await sessions.attach(task.id, identity, new FakeSocket());
+      await store.updateProjectSettings(123, { projectPrompt: "replacement", promptLanguage: "zh-CN" });
+      await sessions.attach(task.id, identity, new FakeSocket());
+      expect(startInteractive).toHaveBeenCalledOnce();
+      expect(child.write).not.toHaveBeenCalled();
+      const { command, env } = startInteractive.mock.calls[0]![0];
+      const probe = [
+        "const file = process.env.CI_AGENT_SESSION_INSTRUCTIONS_FILE",
+        "console.log(JSON.stringify({ args: process.argv.slice(1), file, text: file && require('fs').readFileSync(file,'utf8'), raw: process.env.CI_AGENT_SESSION_INSTRUCTIONS }))",
+      ].join("\n");
+      const script = buildInteractiveTerminalScript([process.execPath, "-e", probe, "--", ...command!.slice(1)],
+        undefined, undefined, false, agent);
+      expect(script).not.toContain("Synthetic");
+      const { args, text, file, raw } = JSON.parse(execFileSync("sh", ["-c", script], {
+        encoding: "utf8", env: { PATH: process.env.PATH, CI_AGENT_SESSION_INSTRUCTIONS: env!.CI_AGENT_SESSION_INSTRUCTIONS },
+      }));
+      expect(raw).toBeUndefined();
+      if (agent === "codex") expect(args.slice(0, 4)).toEqual(["--yolo", "-c", expect.stringMatching(/^developer_instructions=/), "resume"]);
+      if (agent === "claude") expect(args.at(-2)).toBe("--append-system-prompt");
+      if (agent === "opencode") {
+        expect(args).toContain("synthetic/model");
+        expect(JSON.parse(env!.OPENCODE_CONFIG_CONTENT!).instructions).toContain("{env:CI_AGENT_SESSION_INSTRUCTIONS_FILE}");
+        await expect(readFile(file)).rejects.toMatchObject({ code: "ENOENT" });
+      }
+      const instructions = agent === "codex" ? JSON.parse(args[2].slice("developer_instructions=".length))
+        : agent === "claude" ? args.at(-1) : text;
+      expect(instructions).toContain(projectPrompt);
+      expect(instructions.match(/## Project instructions/g)).toHaveLength(1);
+      expect(instructions.match(/in English/g)).toHaveLength(1);
+      expect(instructions).not.toMatch(/replacement|Playwright/);
+    } finally {
+      await sessions.close(task.id);
+    }
+  });
+
   function expectProjectAndGroup(chains: RunPreferenceScope[][]): void {
     expect(chains).toHaveLength(1);
     expect(chains[0]).toEqual(expect.arrayContaining([
@@ -1589,6 +1646,7 @@ describe("SessionManager layered run preference wiring", () => {
     await sessions.open(task);
 
     expectProjectAndGroup(chains);
+    expect(vi.mocked(runner.startInteractive).mock.calls[0]![0].env).not.toHaveProperty("CI_AGENT_SESSION_INSTRUCTIONS");
     await sessions.close(task.id);
   });
 
