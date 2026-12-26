@@ -1,3 +1,4 @@
+import { useAgentNames } from "../coding-agent-addons.ts";
 import { CredentialQuotaInfo } from "./credentials/CredentialQuotaInfo.tsx";
 import { useCallback, useEffect, useRef, useState, type ComponentProps, type SyntheticEvent } from "react";
 
@@ -186,6 +187,7 @@ export function CredentialBindingsSection({
   onBindingsChanged?: (target: BindingTarget, delta: 1 | -1) => void;
   onChanged?: () => void;
 }) {
+  const agents = useAgentNames();
   const [bindings, setBindings] = useState<CredentialBinding[]>(initialBindings ?? []);
   const [projectFallbackAgents, setProjectFallbackAgents] = useState<RunnerAgent[]>([]);
   const [exhaustedAgents, setExhaustedAgents] = useState<RunnerAgent[]>([]);
@@ -811,7 +813,7 @@ export function CredentialBindingsSection({
       ) : null}
   </>;
   const rows = !bindingsLoading && !bindingsError && (
-    <div className="group-setting-list credential-route-list">{RUNNER_AGENTS.map(route)}</div>
+    <div className="group-setting-list credential-route-list">{agents.map(route)}</div>
   );
   return <div ref={section} className="runner-routes" data-testid="credential-bindings" role="group"
     aria-label={heading + " · " + targetLabel}>

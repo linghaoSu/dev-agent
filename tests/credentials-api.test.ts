@@ -385,6 +385,26 @@ describe("POST /api/credentials", () => {
     expect(badValue.json().code).toBe("invalid_value");
   });
 
+  it("accepts only the login capabilities of installed addons and keeps their secrets off the wire", async () => {
+    harness = await credentialsApp();
+    const { app, headers, config } = harness;
+    const agent = "addon-ink";
+    config.codingAgentAddons = [{ id: agent, displayName: "Ink", image: "example.org/ink@sha256:" + "a".repeat(64), login: ["json"] }];
+    const create = (body: Record<string, string>) => app.inject({
+      method: "POST", url: "/api/credentials", headers,
+      payload: { agent, method: "oauth", label: "Ink", value: '{"ticket":"synthetic-opaque"}', ...body },
+    });
+    expect((await create({ agent: "addon-unknown" })).json().code).toBe("invalid_agent");
+    expect((await create({ method: "apikey" })).json().code).toBe("unsupported_method");
+    expect((await create({ source: "interactive" })).json().code).toBe("unsupported_method");
+    const created = await create({});
+    expect(created.statusCode).toBe(201);
+    expect(created.json().agent).toBe(agent);
+    expect(created.body).not.toContain("synthetic-opaque");
+    const file = path.join(config.credentialsRoot!, created.json().id, "auth.json");
+    expect(JSON.parse(await readFile(file, "utf8"))).toEqual({ ticket: "synthetic-opaque" });
+  });
+
   it("creates an empty oauth row for interactive login, and refuses that for apikey", async () => {
     harness = await credentialsApp();
     const created = await harness.app.inject({

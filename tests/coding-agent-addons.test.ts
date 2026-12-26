@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { parseSlashCommand } from "@ci-agent/shared";
-import { ADDON_EXECUTABLE, agentProbeCommand, buildRunnerCommand } from "@ci-agent/runner";
+import { parseSlashCommand } from "../packages/shared/src/commands.ts";
+import { ADDON_EXECUTABLE, agentProbeCommand, buildRunnerCommand } from "../packages/runner/src/index.ts";
+import { resolveCredentialInjection } from "../apps/server/src/credential-injection.ts";
 import { loadConfig } from "../apps/server/src/config.ts";
 import { loginCommandFor } from "../apps/server/src/interactive-login-command.ts";
 import { interactiveLoginEnv, interactiveLoginMounts, runnerImageForAgent } from "../apps/server/src/runner-options.ts";
@@ -29,6 +30,14 @@ describe("coding agent addons", () => {
     expect(interactiveLoginMounts(agent, "/synthetic/owner", {
       ...config, codexExecutableHost: "/host/bin", codexExecutable: "/bin/codex",
     })).toHaveLength(1);
+  });
+
+  it("does not mount another agent's credential on a restored launch", async () => {
+    for (const [requested, saved] of [["addon-ink", "codex"], ["codex", "addon-ink"], ["addon-ink", "addon-pen"]] as const) {
+      expect(await resolveCredentialInjection({
+        config, agent: requested, credentialId: "cred", getCredential: async () => ({ agent: saved, method: "oauth" }),
+      })).toBeUndefined();
+    }
   });
 
   it("never falls back to a built-in image or a login method that was not declared", () => {
