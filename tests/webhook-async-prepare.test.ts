@@ -280,6 +280,7 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
     await store.upsertRunPreference({ scopeKind: "project", scopeRef: "123" }, { perAgent: { codex: { model: "fixture-model" } } });
     const finding = "Expected 2 + 3 to stay 5 after refreshing";
     const delivery = pipeline ? failedPipelinePayload() : reviewSuggestionPayload({ note: finding });
+    delivery.user = { id: 7, username: "alice" };
     const source = delivery.merge_request!.source_branch;
     const ref = "refs/heads/" + source;
     const file = join(root, "sum.js");
@@ -390,6 +391,7 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
       const plan = await run(queued.taskId);
       expect(plan).toMatchObject({ trigger: "MR_FIX_PLAN", generation: 1, headSha: base, payload: { mrFixPlan: { source: { kind } } } });
       expect(plan.triggerActor?.username).toBe(pipeline ? undefined : "alice");
+      expect(plan.triggerActor?.gitlabUserId).toBe(pipeline ? undefined : 7);
       expect(inputs.get(plan.id)?.prompt ?? executePromptInContainer.mock.calls[0]?.[0].prompt).toContain(finding);
       const artifact = (await store.getMergeRequestPlanArtifactForTask(plan.id))!;
       expect(artifact).toMatchObject({ approvalStatus: "PENDING", headSha: base, generation: 1 });
