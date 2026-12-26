@@ -224,6 +224,20 @@ describe("opt-in native Substrate review dispatcher", () => {
     expect(start).not.toHaveBeenCalled();
   });
 
+  it("waits for a delayed SLASH_REVIEW result and reclaims it without a second start", async () => {
+    const { dispatcher, receipts, prompt, start } = fixture();
+    const review: Task = { ...task, trigger: "SLASH_REVIEW" };
+    receipts.result.mockResolvedValueOnce(undefined);
+    start.mockResolvedValue({ progress: { state: "running" } });
+    for (const owner of ["first", "replacement"]) {
+      await expect(dispatcher.dispatch(review, owner, prompt, async () => undefined, new AbortController().signal))
+        .resolves.toEqual(approval);
+    }
+    expect(receipts.stageInput).toHaveBeenCalledOnce();
+    expect(start).toHaveBeenCalledOnce();
+    expect(start.mock.calls[0][0]).toMatchObject({ taskId: task.id, runId: task.id, targetSha: head });
+  });
+
   it("pins browser delivery on the original Playwright input only", async () => {
     for (const enabled of [false, true]) {
       const usesPlaywright = vi.fn(() => enabled);
@@ -512,7 +526,7 @@ it("freezes the selected native skill trees with the prompt and reuses them on r
 
 describe("native direct implementation", () => {
   it.each(["SLASH_FIX", "SLASH_BATCH", "ISSUE_PLANNED_IMPLEMENTATION"] as const)("pins %s to the driver without a plan approval", async trigger => {
-    const { dispatcher, receipts, gitlab, prompt } = fixture({ allowApprovedMrImplementation: true,
+    const { dispatcher, receipts, gitlab, prompt, start } = fixture({ allowApprovedMrImplementation: true,
       allowApprovedIssueImplementation: true, modelProvider: "codex-native-oauth" });
     const issue = trigger === "ISSUE_PLANNED_IMPLEMENTATION";
     const actor = { gitlabUserId: 77, username: "driver" };
@@ -527,9 +541,19 @@ describe("native direct implementation", () => {
     gitlab.getMergeRequest.mockResolvedValue(live);
     const candidate = { targetSha: head, baseSha: head, candidateSha: "c".repeat(40), candidateTree: "d".repeat(40),
       bundleSha256: "e".repeat(64), bytes: Uint8Array.from([1, 2]) };
+    if (trigger === "SLASH_FIX") {
+      receipts.gitCandidate.mockResolvedValueOnce(undefined);
+      receipts.result.mockResolvedValue(undefined);
+      start.mockResolvedValue({ progress: { state: "running" } });
+    }
     receipts.gitCandidate.mockResolvedValueOnce(undefined).mockResolvedValue(candidate);
     const dispatch = () => dispatcher.dispatch(direct, "owner", prompt, async () => undefined, new AbortController().signal);
     await expect(dispatch()).resolves.toEqual({ status: "git-candidate", targetSha: head, candidate });
+    if (trigger === "SLASH_FIX") {
+      await expect(dispatch()).resolves.toEqual({ status: "git-candidate", targetSha: head, candidate });
+      expect(start).toHaveBeenCalledOnce();
+      expect(receipts.stageInput).toHaveBeenCalledOnce();
+    }
     const staged = receipts.stageInput.mock.calls[0][3];
     expect(staged).toMatchObject({ directActorId: 77, baseSha: head, targetSha: head,
       ...(issue ? { outputKind: "direct-issue-implementation", issueIid: 9 }

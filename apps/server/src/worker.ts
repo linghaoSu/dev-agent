@@ -2333,7 +2333,7 @@ export class Worker {
 
         /**
          * One agent run with the current `runnerOptions`, resuming
-         * `resumeSessionId` when given. A resume that throws or exits non-zero
+         * `resumeSessionId` when given. A failed resume with no outstanding execution
          * falls back to a cold start of the same prompt (`taskForRun()` is
          * re-read after the fallback is recorded on the task).
          */
@@ -2350,6 +2350,7 @@ export class Worker {
           try {
             resumeExitCode = await runAgent();
           } catch (error) {
+            if (error instanceof TaskExecutionUnconfirmedError) throw error;
             resumeExitCode = -1;
             const failedReason = `codex exec resume ${resumeSessionId} failed: ${messageFromError(error)}`;
             const recorded = await this.recordNativeResumeStatus(
@@ -2807,7 +2808,9 @@ export class Worker {
       return;
     }
     if (!admitted.substrateReview && (await this.dockerTaskRuntime.observeExecutionFailure({ task: currentTask, error })).status === "unconfirmed") {
-      await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, { errorMessage: message });
+      if (await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, { errorMessage: message })) {
+        await this.store.addLog(task.id, "system", message);
+      }
       return;
     }
     if (admitted.substrateReview && this.shuttingDown && runnerAbortController.signal.aborted) {
