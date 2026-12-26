@@ -569,6 +569,15 @@ describe("buildPrompt", () => {
     expect(prompt).toContain("按组件和单测拆分");
   });
 
+  it("does not require an identical source tree after an explicit rebase onto newer changes", () => {
+    const task = { ...createCiCommitsTask(), command: { kind: "ci-commits", rebase: true } as const };
+    const prompt = buildPrompt(task, [], createMergeRequestSnapshot());
+    expect(prompt).toContain("--force-with-lease=refs/heads/<source branch>:<fetched source SHA>");
+    expect(prompt).toContain("--rebase requested");
+    expect(prompt).not.toContain("HEAD^{tree}");
+    expect(prompt).not.toContain("matches the original HEAD tree");
+  });
+
   it("authorizes a scoped force-with-lease push for ci-rebase in the header", () => {
     const prompt = buildPrompt(createCiRebaseTask(), [], createMergeRequestSnapshot());
 

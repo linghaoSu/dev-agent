@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import type { Task } from "@ci-agent/shared";
-import { frozenRebaseRefs } from "../../rebase-task-payload.ts";
+import { commitsWithRebase, frozenRebaseRefs } from "../../rebase-task-payload.ts";
 import { isPinnedSubstrateReview } from "../../runner-route.ts";
 import type { TaskStore } from "../../store.ts";
 import type { PublishVerifiedRebaseInput, WorkspaceProvider } from "../../workspace.ts";
@@ -81,11 +81,7 @@ export async function publishSubstrateRebaseCandidate(
   }
   if (isPublished || source !== refs.sourceSha) throw new Error("Native rebase source changed before publication");
 
-  const ciCommitsPayload = task.trigger === "CI_COMMITS" && current.payload && typeof current.payload === "object"
-    ? (current.payload as Record<string, unknown>)["ciCommits"] : undefined;
-  const commitsRebase = (ciCommitsPayload && typeof ciCommitsPayload === "object" && (ciCommitsPayload as Record<string, unknown>)["rebase"] === true)
-    || (current.command?.kind === "ci-commits" && current.command.rebase === true);
-  const candidateScope = task.trigger === "CI_COMMITS" && !commitsRebase
+  const candidateScope = task.trigger === "CI_COMMITS" && !commitsWithRebase(current)
     ? { kind: "commits" as const, sourceSha: refs.sourceSha, targetSha: refs.targetSha }
     : { kind: "rebase" as const, sourceSha: refs.sourceSha, targetSha: refs.targetSha };
 
