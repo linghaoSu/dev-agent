@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { generatedReasonText, hunkLines, isTestPath, type DiffFile, type DiffHunk, type DiffLine, type IntentConflict, type NormalizedReviewView, type NormalizedUnit, type ProfileFilteredFinding, type ReviewViewI18nOccurrence, type ReviewViewI18nSnapshot } from "@ci-agent/shared";
 
 import type { ReviewViewBackend } from "./backend.ts";
-import { ContextGap } from "./ContextGap.tsx";
+import { ContextGap, requestReveal } from "./ContextGap.tsx";
 import { Composer, DraftNote, OutdatedSection, Thread, type CommentEnv, type ComposerTarget } from "./Comments.tsx";
 import {
   draftsByRow,
@@ -747,6 +747,10 @@ function KeyLinePills({ marks }: { marks: readonly KeyLineMark[] }) {
   );
 }
 
+function keysOf(rows: Array<DiffRow | undefined>): string[] {
+  return [...new Set(rows.flatMap((row) => (row ? [row.line, ...(row.partner ? [row.partner] : [])] : [])).map(rowKey))];
+}
+
 /** Threads, drafts and the open composer that follow one row. */
 function RowExtras({
   hunk,
@@ -909,9 +913,6 @@ function DiffTable({ file, hunk, variant, raw: forcedRaw }: { file: DiffFile; hu
     if (rows.some((row) => row && selected.has(rowOf.get(row.line)!))) classes.push("rv-selected-code");
     return classes.join(" ") || undefined;
   };
-  const keysOf = (rows: Array<DiffRow | undefined>) => [
-    ...new Set(rows.flatMap((row) => (row ? [row.line, ...(row.partner ? [row.partner] : [])] : [])).map(rowKey)),
-  ];
   const code = (row: DiffRow, side: "old" | "new") => {
     return (
       <>
@@ -1460,8 +1461,7 @@ function FileBody({ file, shownHunkIds }: { file: DiffFile; shownHunkIds: Readon
             ...(nextBreak ? { breakBefore: true } : {}),
           });
           nextBreak = false;
-          const rk = rowKey(primary.line);
-          addDisc(key, (hThreads.get(rk)?.length ?? 0) + (hDrafts.get(rk)?.length ?? 0));
+          for (const rk of keysOf([left, right])) addDisc(key, (hThreads.get(rk)?.length ?? 0) + (hDrafts.get(rk)?.length ?? 0));
         }
       } else {
         const rows = isFormatSmart ? formatRows(lines) : stackedRows(lines, env.rawDiff);
@@ -1477,8 +1477,7 @@ function FileBody({ file, shownHunkIds }: { file: DiffFile; shownHunkIds: Readon
             ...(nextBreak ? { breakBefore: true } : {}),
           });
           nextBreak = false;
-          const rk = rowKey(item.line);
-          addDisc(key, (hThreads.get(rk)?.length ?? 0) + (hDrafts.get(rk)?.length ?? 0));
+          for (const rk of keysOf([item])) addDisc(key, (hThreads.get(rk)?.length ?? 0) + (hDrafts.get(rk)?.length ?? 0));
         }
       }
     }
@@ -1535,8 +1534,8 @@ function FileBody({ file, shownHunkIds }: { file: DiffFile; shownHunkIds: Readon
           const belowClosed = !file.generated && nextSeg?.kind === "hunk" && isHunkClosed(nextSeg.hunk.hunkId, env.fold);
           return (
             <ContextGap
-              aboveClosed={aboveClosed}
-              belowClosed={belowClosed}
+              closedAbove={aboveClosed ? prevSeg.hunk.hunkId : undefined}
+              closedBelow={belowClosed ? nextSeg.hunk.hunkId : undefined}
               end={segment.end}
               file={file}
               gapKey={`${file.fileId}:${gapKey}`}
@@ -1648,7 +1647,11 @@ function DiscussionTag({ fileId, hunkIds, includeFileGap = false }: { fileId: st
     return (
       <button
         className="rv-discussion-tag"
-        onClick={() => env.openAndScroll([fileFoldKey(fileId), ...hunkIds], counts.firstUnresolvedNoteId ? `rv-note-${counts.firstUnresolvedNoteId}` : null)}
+        onClick={() => {
+          const line = counts.firstUnresolvedGapLine;
+          env.openAndScroll([fileFoldKey(fileId), ...hunkIds], !line && counts.firstUnresolvedNoteId ? `rv-note-${counts.firstUnresolvedNoteId}` : null);
+          if (line) requestReveal({ fileId, line, first: line, last: line });
+        }}
         type="button"
       >
         <Icon name="warning" />

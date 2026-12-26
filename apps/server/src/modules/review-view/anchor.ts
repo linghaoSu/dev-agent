@@ -20,10 +20,9 @@ import { hunkLines, oldOffsetAt } from "@ci-agent/shared";
  * the position's own line is the range's last line, as GitLab's own UI sends
  * it.
  *
- * Reverse (reading discussions): a position anchors on this view only when its
- * `base_sha` and `head_sha` are the snapshot's and its lines are lines of a
- * hunk of the same file. Anything else is `outdated`, still pointing at the
- * file when the path is in the view.
+ * Reverse (reading discussions): a position names a hunk or an unchanged
+ * gap. Gaps have no stored text, so carrying one across revisions requires
+ * a shared file revision. An outdated position still names its file if known.
  */
 
 interface LocatedLine {
@@ -206,15 +205,11 @@ export function carryPositionToAnchor(
   if (!targetFile) return { outdated: true };
   const fileRef = { fileId: targetFile.fileId };
 
-  if (source && sourceFile) {
-    const carried = carryFromSourceFile(sourceFile, targetFile, position, source.sameHunkIds);
-    if (carried) return { outdated: false, anchor: carried, file: fileRef };
-    return { outdated: true, file: fileRef };
-  }
-
-  const fallback = carryWithoutSource(diff, targetFile, position);
-  if (fallback) return { outdated: false, anchor: fallback, file: fileRef };
-  return { outdated: true, file: fileRef };
+  const carried = source && sourceFile
+    ? carryFromSourceFile(sourceFile, targetFile, position, source.sameHunkIds)
+    : carryWithoutSource(diff, targetFile, position);
+  const anchor = carried ?? carryGap(diff, targetFile, position, source, sourceFile);
+  return anchor ? { outdated: false, anchor, file: fileRef } : { outdated: true, file: fileRef };
 }
 
 /** GitLab's `line_code`: `sha1(path)_<old position>_<new position>`. */
@@ -311,6 +306,10 @@ function oldLineToNewLine(file: DiffFile, oldLine: number): number {
 
 function locateUnchangedSide(file: DiffFile, side: "old" | "new", line: number): UnchangedPoint | undefined {
   if (!Number.isSafeInteger(line) || line < 1) return undefined;
+  // The omitted tail can contain further changes, so its line offset is unknown.
+  const last = file.hunks.at(-1);
+  if (!last || file.binary || file.change === "added") return undefined;
+  if (file.truncated && line >= (side === "old" ? last.oldStart + last.oldLines : last.newStart + last.newLines)) return undefined;
   if (file.change === "deleted") {
     if (side !== "old") return undefined;
     if (file.oldLineCount != null && line > file.oldLineCount) return undefined;
@@ -332,7 +331,6 @@ function locateUnchangedPosition(
   oldLine: number | null | undefined,
   newLine: number | null | undefined,
 ): { side: "old" | "new"; line: number } | undefined {
-  if (file.binary || file.change === "added") return undefined;
   if (file.change === "deleted") {
     if (oldLine == null || newLine != null) return undefined;
     const found = locateUnchangedSide(file, "old", oldLine);
@@ -392,6 +390,49 @@ function buildAnchor(end: LocatedLine, start?: LocatedLine): ReviewViewCommentAn
 
 function normalizedText(text: string): string {
   return text.replace(/\s+$/u, "");
+}
+
+function carryGap(
+  diff: DiffSnapshot,
+  file: DiffFile,
+  position: GitLabDiscussionNotePosition,
+  source?: PositionCarrySource,
+  sourceFile?: DiffFile,
+): ReviewViewCommentAnchor | undefined {
+  const sameBase = position.base_sha === diff.baseSha && position.old_path === file.oldPath;
+  const sameHead = position.head_sha === diff.headSha && position.new_path === file.newPath;
+  if (!sameBase && !sameHead) return undefined;
+  const start = position.line_range?.start;
+  if (source && sourceFile) {
+    // A view found by head alone may describe a different base and offset.
+    if (source.diff.baseSha !== position.base_sha || source.diff.headSha !== position.head_sha) return undefined;
+    if (sameBase ? sourceFile.oldPath !== file.oldPath : sourceFile.newPath !== file.newPath) return undefined;
+    const end = locateUnchangedPosition(sourceFile, position.old_line, position.new_line);
+    if (!end) return undefined;
+    if (start) {
+      const first = locateUnchangedPosition(sourceFile, start.old_line, start.new_line);
+      if (!first || first.line >= end.line || hunkBetween(sourceFile, first.line, end.line)) return undefined;
+    }
+  }
+  // With only a shared base, an old-only position names a deletion, not a gap.
+  if (position.new_line == null || (start && start.new_line == null)) return undefined;
+  const side = sameBase ? "old" : "new";
+  const endLine = sameBase ? position.old_line : position.new_line;
+  const firstLine = start ? (sameBase ? start.old_line : start.new_line) : endLine;
+  if (firstLine == null || endLine == null || (start && firstLine >= endLine)) return undefined;
+  const end = locateUnchangedSide(file, side, endLine);
+  if (end && file.change !== "deleted") {
+    const first = start ? locateUnchangedSide(file, side, firstLine) : end;
+    if (!first || hunkBetween(file, first.order, end.order)) return undefined;
+    return { fileId: file.fileId, side: "new", line: first.order, ...(start ? { endLine: end.order } : {}) };
+  }
+  // A nearby edit may have brought the entire gap selection into hunk context.
+  const last = locate(file, sameBase ? endLine : undefined, sameHead ? endLine : undefined);
+  if (last?.line.kind !== "context") return undefined;
+  if (!start) return buildAnchor(last);
+  const first = lineInHunk(file, last.hunk, side, firstLine);
+  if (!first || !hunkLines(last.hunk).slice(first.index, last.index + 1).every((line) => line.kind === "context")) return undefined;
+  return buildAnchor(last, first);
 }
 
 function carryFromSourceFile(

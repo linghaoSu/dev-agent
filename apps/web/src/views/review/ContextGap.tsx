@@ -108,8 +108,8 @@ export function ContextGap({
   gapKey: providedGapKey,
   gapState: controlledState,
   onGapStateChange,
-  aboveClosed = false,
-  belowClosed = false,
+  closedAbove,
+  closedBelow,
 }: {
   file: DiffFile;
   start: number;
@@ -117,8 +117,8 @@ export function ContextGap({
   gapKey?: string;
   gapState?: GapState;
   onGapStateChange?: (updater: (current: GapState) => GapState) => void;
-  aboveClosed?: boolean;
-  belowClosed?: boolean;
+  closedAbove?: string;
+  closedBelow?: string;
 }) {
   const env = useDiffEnv();
   const spec = gapSpec(file, start, end);
@@ -131,18 +131,20 @@ export function ContextGap({
   };
 
   const reveal = useSyncExternalStore(subscribeReveal, currentReveal);
-  const revealed = useRef<{ line: number; nonce: number } | null>(null);
+  const [revealed, setRevealed] = useState<RevealRequest | null>(null);
   const barRef = useRef<HTMLTableRowElement>(null);
   // No GitLab login (or no OAuth on this deployment): the lines route would answer 401.
   // A truncated file's tail is not offered at all (no buttons, so no reason either).
   const unavailable = spec.expandable ? (state.unavailable ?? (env.comments || env.signedIn ? null : "login")) : null;
   const split = env.mode === "split";
   const path = file.newPath ?? file.oldPath ?? "";
-  const range = remainingRange(spec, state);
-  const count = remainingCount(spec, state);
   const layers = useContext(FileLayersContext);
   const codeFold = useContext(FileCodeFoldContext);
-  const visible = visibleGapLines(spec, state, { aboveClosed, belowClosed });
+  const visible = visibleGapLines(spec, state, { aboveClosed: !!closedAbove, belowClosed: !!closedBelow });
+  // A folded neighbour hides already loaded rows. Count their comments but don't read them again.
+  const displayed = { ...state, ...visible };
+  const range = remainingRange(spec, displayed);
+  const count = remainingCount(spec, displayed);
   const topSpans = useBlockSyntax(path, visible.top);
   const bottomSpans = useBlockSyntax(path, visible.bottom);
 
@@ -153,7 +155,14 @@ export function ContextGap({
     return () => registerGapLines(gapKey, []);
   }, [gapKey, registerGapLines, visible.top, visible.bottom]);
 
+  const openAdjacent = (direction: ExpandDirection) => {
+    if (closedAbove && (direction !== "up" || spec.position === "end")) env.toggleFold(closedAbove, true);
+    if (closedBelow && (direction !== "down" || spec.position === "start")) env.toggleFold(closedBelow, true);
+  };
+
   const expand = async (direction: ExpandDirection) => {
+    openAdjacent(direction);
+    if ((direction === "down" && visible.hiddenTop) || (direction === "up" && visible.hiddenBottom)) return;
     const read = expandRange(spec, state, direction);
     if (!read || state.loading) return;
     setState((current) => ({ ...current, loading: direction }));
@@ -179,14 +188,13 @@ export function ContextGap({
     const last = state.end ?? spec.end;
     if (reveal.line < spec.start || (last !== null && reveal.line > last)) return;
     takeReveal(reveal.nonce);
-    revealed.current = { line: reveal.line, nonce: reveal.nonce };
+    setRevealed(reveal);
     const read = revealRead(spec, state, reveal.first, reveal.last);
+    if (reveal.line < spec.start + state.top.length) openAdjacent("down");
+    else if (state.end !== null && reveal.line > state.end - state.bottom.length) openAdjacent("up");
+    else if (read && read !== "far") openAdjacent(read.direction);
     setFarLine(read === "far" ? reveal.line : null);
-    if (!read || read === "far" || state.loading || unavailable) {
-      // Already shown, too far to read, or not readable: scroll to what is there (the bar says why).
-      setState((current) => ({ ...current }));
-      return;
-    }
+    if (!read || read === "far" || state.loading || unavailable) return;
     setState((current) => ({ ...current, loading: read.direction }));
     void (async () => {
       try {
@@ -203,16 +211,15 @@ export function ContextGap({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reveal?.nonce]);
   useEffect(() => {
-    const target = revealed.current;
-    if (!target || state.loading) return;
-    revealed.current = null;
+    if (!revealed || state.loading) return;
     const frame = window.requestAnimationFrame(() => {
-      const row = rowShowing(filePath(file), target.line) ?? barRef.current;
+      const row = rowShowing(filePath(file), revealed.line) ?? barRef.current;
       row?.scrollIntoView({ block: "center" });
       flashRow(row);
+      setRevealed(null);
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [state, file]);
+  }, [revealed, state.loading, file]);
 
   const discussions = env.comments?.state.discussions ?? [];
   const drafts = env.comments?.state.drafts ?? [];
@@ -388,7 +395,7 @@ export function ContextGap({
   // §18.8.17 the type card's delegation, as on a hunk; keyboard stepping once an expanded line has a token.
   const hasTokens = spec.side === "new" && [...visible.top, ...visible.bottom].some((line) => line.newLine !== undefined && layers.tokens.has(line.newLine));
 
-  const actions = gapActions(spec, state);
+  const actions = gapActions(spec, displayed);
   const sha = spec.side === "old" ? env.baseSha : env.headSha;
   const busy = unavailable !== null || state.loading !== null;
   // The bar's text spans every column after the old line number (split: the whole row but comment + old-num).
@@ -463,11 +470,11 @@ export function ContextGap({
             type="button"
           >
             <Icon name="finding" />
-            {hiddenDisc.unresolved > 0
-              ? `${hiddenDisc.unresolved} 条未解决讨论`
-              : hiddenDisc.drafts > 0
-                ? `${hiddenDisc.drafts} 条草稿`
-                : `${hiddenDisc.resolved} 条讨论`}
+            {[
+              hiddenDisc.unresolved > 0 && `${hiddenDisc.unresolved} 条未解决讨论`,
+              hiddenDisc.drafts > 0 && `${hiddenDisc.drafts} 条草稿`,
+              hiddenDisc.resolved > 0 && `${hiddenDisc.resolved} 条讨论`,
+            ].filter(Boolean).join(" · ")}
           </button>
         ) : null}
         {state.loading ? <span className="rv-sr-only" role="status">正在读取未改动的行</span> : null}

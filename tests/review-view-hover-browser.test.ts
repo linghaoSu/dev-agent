@@ -81,6 +81,31 @@ if (location.pathname === "/reviews/signed-out") {
   refresh.click();
   await wait(() => notice()?.textContent.includes("依赖安装失败"), "failure details did not appear");
   const noFalseToast = !document.body.textContent.includes("类型信息已加载");
+  await render("fold-comments", 16);
+  const gapTag = () => document.querySelector(".rv-context-gap-discussion");
+  const gapNotes = () => document.querySelector("#rv-note-gap") && document.querySelector('[data-draft="gap"]');
+  await wait(() => gapTag()?.textContent.includes("1 条未解决讨论") && gapTag().textContent.includes("1 条草稿"), "missing gap counts");
+  gapTag().click();
+  await wait(gapNotes, "gap discussion and draft were not revealed");
+  document.querySelector('[aria-label="折叠此 hunk"]').click();
+  await wait(() => !gapNotes() && gapTag()?.textContent.includes("1 条草稿"), "hunk fold lost loaded gap comments");
+  gapTag().click();
+  await wait(gapNotes, "loaded comments stayed behind the hunk fold");
+  document.querySelector('[aria-label="折叠此文件"]').click();
+  await wait(() => document.querySelector(".rv-file-header .rv-discussion-tag"), "missing folded file discussion");
+  document.querySelector(".rv-file-header .rv-discussion-tag").click();
+  await wait(gapNotes, "file tag did not reveal the first gap note");
+  const mode = name => [...document.querySelectorAll(".rv-diff-toolbar button")].find(button => button.textContent.trim() === name);
+  mode("并排").click();
+  await wait(() => document.querySelector(".rv-split-table .rv-i18n-pill")?.textContent === "保存", "missing inline translation");
+  document.querySelector(".rv-i18n-pill").click();
+  await wait(() => document.querySelector(".rv-i18n-card-pinned"), "translation was not pinned");
+  document.querySelector(".rv-code-fold-btn").click();
+  await wait(() => !document.querySelector(".rv-i18n-card, .rv-i18n-pill, [data-draft=old]") &&
+    document.querySelector(".rv-code-fold-pill")?.title.includes("含 1 条讨论"), "code fold lost the old-side draft count or left a stale translation");
+  document.querySelector(".rv-code-fold-pill").click();
+  await wait(() => document.querySelector("[data-draft=old]") && document.querySelector(".rv-i18n-pill"), "missing draft or translation after unfolding");
+  mode("堆叠").click();
   await render("private-selection", 14);
   const questionDialog = 'dialog[aria-label="私有提问"][open]';
   const openQuestions = () => [...document.querySelectorAll(".rv-main-inner .rv-chat-launcher")]
@@ -327,7 +352,7 @@ if (location.pathname === "/reviews/signed-out") {
 }
 `;
 
-it.skipIf(!chrome)("renders hover, private questions, regeneration and fixed-version comparison", async () => {
+it.skipIf(!chrome)("renders hover, folded comments and translations, private questions, regeneration and fixed-version comparison", async () => {
   const base = devReviewView("sample-hover-unavailable");
   const files = base.diff!.files.filter(file => file.newPath && hoverLanguage(file.newPath)).slice(0, 3);
   const initial = { ...base, diff: { ...base.diff!, files } };
@@ -357,6 +382,24 @@ it.skipIf(!chrome)("renders hover, private questions, regeneration and fixed-ver
     capabilities: { ...base.capabilities, comment: false, privateQuestions: true },
     diff: { ...withoutIndex.diff!, headSha: base.view.headSha, files: [renamed] },
   };
+  const fileId = "fold-file";
+  const gap = { fileId, side: "new", line: 2, endLine: 3 };
+  const foldView = { ...withoutIndex, view: { ...base.view, id: "fold-comments", mergeRequestIid: 16, status: "READY" },
+    diff: { ...withoutIndex.diff!, files: [{
+      ...renamed, fileId, change: "modified", oldPath: "src/label.ts", newPath: "src/label.ts", deletions: 1, oldLineCount: 6, newLineCount: 6,
+      hunks: [{ hunkId: "fold-hunk", header: "", oldStart: 4, oldLines: 3, newStart: 4, newLines: 3, lines: [
+        { kind: "context", oldLine: 4, newLine: 4, text: "function label() {" },
+        { kind: "del", oldLine: 5, text: "  return old;" },
+        { kind: "add", newLine: 5, text: "  return t('save');" },
+        { kind: "context", oldLine: 6, newLine: 6, text: "}" },
+      ] }],
+    }], i18n: {
+      frameworks: ["vue-i18n"], configSource: "auto", locales: ["zh"], defaultLocale: "zh", localeFiles: [], localeParityGaps: [],
+      keys: { save: { key: "save", status: "complete", translations: { zh: { value: "保存" } }, missingLocales: [], inAddedLine: true } },
+      occurrencesByFile: { [fileId]: [{ fileId, side: "new", line: 5, col: 10, endCol: 19, key: "save", callee: "t", added: true }] },
+      stats: { totalKeys: 1, completeKeys: 1, partialKeys: 0, missingKeys: 0, dynamicKeys: 0, addedMissingKeys: 0 },
+    } },
+  };
   const current: ReviewViewVersion = {
     id: "regenerate-source", version: 2, generation: 1, headSha: selectionView.view.headSha,
     status: "READY", createdAt: selectionView.view.createdAt, readyAt: selectionView.view.readyAt,
@@ -380,6 +423,25 @@ it.skipIf(!chrome)("renders hover, private questions, regeneration and fixed-ver
   let retried: unknown;
   let regenerations = 0;
   const server = createServer((req, res) => {
+    if (req.url?.startsWith("/api/review-views/fold-comments")) {
+      const url = new URL(req.url, "http://localhost");
+      const send = (data: unknown) => res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(data));
+      if (url.pathname.endsWith("/fold-comments")) return send(foldView);
+      if (url.pathname.endsWith("/discussions")) return send({ currentUser: base.currentUser, discussions: [
+        { discussionId: "gap", anchor: gap, resolvable: true, resolved: false, outdated: false, notes: [
+          { noteId: "gap", author: base.currentUser, body: "Comment", bodyHtml: "<p>Comment</p>", createdAt: base.view.createdAt, awards: [] },
+        ] },
+      ] });
+      if (url.pathname.endsWith("/drafts")) return send([
+        { draftId: "gap", anchor: gap, body: "Gap draft", outdated: false },
+        { draftId: "old", anchor: { hunkId: "fold-hunk", side: "old", line: 5 }, body: "Old draft", outdated: false },
+      ]);
+      if (url.pathname.endsWith("/lines")) {
+        const start = Number(url.searchParams.get("start"));
+        const end = Number(url.searchParams.get("end"));
+        return send({ start, end, totalLines: 6, lines: ["const a = 1;", "const b = 2;", ""].slice(start - 1, end) });
+      }
+    }
     const theme = /^\/private-dialog-(light|dark)$/.exec(req.url ?? "")?.[1];
     if (theme && process.env.CONSOLE_VISUAL_ARTIFACTS) {
       const origin = "http://127.0.0.1:" + req.socket.localPort;

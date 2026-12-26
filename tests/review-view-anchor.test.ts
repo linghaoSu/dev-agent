@@ -315,6 +315,42 @@ describe("carryPositionToAnchor", () => {
     });
   });
 
+  it("carries a gap by its shared revision, including when the earlier view is unavailable", () => {
+    const note = asNotePosition(position({ fileId: "f1", side: "new", line: 25, endLine: 27 }));
+    for (const source of [{ diff }, undefined]) {
+      expect(carryPositionToAnchor(shiftedDiff, note, source)).toEqual({
+        outdated: false, anchor: { fileId: "f1", side: "new", line: 30, endLine: 32 }, file: { fileId: "f1" },
+      });
+      expect(carryPositionToAnchor({ ...diff, baseSha: NEXT_BASE }, note, source).anchor)
+        .toEqual({ fileId: "f1", side: "new", line: 25, endLine: 27 });
+    }
+  });
+
+  it("keeps a gap line newly visible as hunk context, but rejects edits inside the range", () => {
+    const before = { ...diff, files: [{ ...diff.files[0]!, hunks: diff.files[0]!.hunks.slice(0, 1) }] };
+    const note = atOld({ old_line: 40, new_line: 39 });
+    expect(carryPositionToAnchor(shiftedDiff, note, { diff: before }).anchor)
+      .toEqual({ hunkId: "f1.h2", side: "new", line: 44 });
+    expect(carryPositionToAnchor(shiftedDiff, atOld({
+      old_line: 43, new_line: 42,
+      line_range: { start: { old_line: 38, new_line: 37 }, end: { old_line: 43, new_line: 42 } },
+    }), { diff: before })).toEqual({ outdated: true, file: { fileId: "f1" } });
+  });
+
+  it("does not guess at a gap across mismatched paths, offsets, revisions or omitted hunks", () => {
+    const note = atOld({ old_line: 26, new_line: 25 });
+    const target = shiftedDiff.files[0]!;
+    const outdated = { outdated: true, file: { fileId: "f1" } };
+    expect(carryPositionToAnchor(shiftedDiff, { ...note, old_line: 25 }, { diff })).toEqual(outdated);
+    expect(carryPositionToAnchor({ ...shiftedDiff, baseSha: NEXT_BASE }, note, { diff })).toEqual(outdated);
+    expect(carryPositionToAnchor({ ...shiftedDiff, files: [{ ...target, oldPath: "src/other.ts" }] }, note, { diff })).toEqual(outdated);
+    const cut = { ...target, truncated: true, hunks: target.hunks.slice(0, 1) };
+    expect(carryPositionToAnchor({ ...shiftedDiff, files: [cut] }, note, { diff })).toEqual(outdated);
+    expect(carryPositionToAnchor(shiftedDiff, atOld({ old_line: 11, new_line: 11 }), {
+      diff: { ...diff, files: [{ ...diff.files[0]!, hunks: diff.files[0]!.hunks.slice(1) }] },
+    })).toEqual(outdated);
+  });
+
   it("marks a position outdated when the commented line was rewritten", () => {
     const rewritten: DiffSnapshot = {
       ...shiftedDiff,
