@@ -2278,7 +2278,16 @@ export class PrismaTaskStore implements TaskStore {
           throw new SessionActionError("task_not_resumable", 409, "A confirmed Substrate review result is required");
         }
       }
-      const freshIdentity = Boolean(context.substrateSource);
+      if (context.workspacePath && (context.dockerSource || task?.trigger === "SESSION_OPEN")) {
+        // The MR command and the task terminal may race on different task rows before either attaches.
+        await tx.$queryRaw(Prisma.sql`SELECT 1::int FROM pg_advisory_xact_lock(hashtext(${"session-open:" + context.workspacePath}))`);
+        const other = await tx.task.findFirst({ where: {
+          id: { not: taskId }, ...(!context.dockerSource && { trigger: { not: "SESSION_OPEN" } }),
+          session: { is: { workspacePath: context.workspacePath, status: "OPEN", expiresAt: { gt: new Date() } } },
+        }, select: { id: true } });
+        if (other) throw new SessionActionError("session_busy", 409, "Another session owns this workspace");
+      }
+      const freshIdentity = Boolean(context.owner);
       // Close/expiry writers also lock the Session row. Read OPEN/CLOSED
       // after that lock so a concurrent close cannot turn a reuse into an
       // unversioned reopen.
@@ -2301,8 +2310,8 @@ export class PrismaTaskStore implements TaskStore {
         },
         update: {
           ...(freshIdentity ? { id: randomUUID() } : {}),
-          // The Task lock serializes all openings. Keep Docker's row UUID and
-          // advance its opening even for two writes in the same millisecond.
+          // Owned task terminals get a fresh close target. Legacy Runner
+          // openings keep their row UUID and advance the timestamp.
           ...(existing?.status === "CLOSED" || freshIdentity ? {
             createdAt: new Date(Math.max(Date.now(), (existing?.createdAt.getTime() ?? 0) + 1)),
           } : {}),

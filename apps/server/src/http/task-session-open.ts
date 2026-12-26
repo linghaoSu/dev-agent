@@ -1,6 +1,6 @@
 import type { Task } from "@ci-agent/shared";
 import type { ServerAppDependencies } from "../app.ts";
-import { SessionActionError } from "../store.ts";
+import { isDockerSessionSource, matchesDockerSessionWorkspace, SessionActionError } from "../store.ts";
 import type { AuthenticatedGitLabUser } from "./gitlab-user-auth.ts";
 
 interface SessionOpenDeps {
@@ -25,14 +25,17 @@ export async function readSessionMergeRequest(
 }
 
 /** The caller authenticates the GitLab user and verifies Developer access to the task's project. */
-export async function openSubstrateTaskSession(
+export async function openOwnedTaskSession(
   { store, sessions, gitlabUserClientFactory }: SessionOpenDeps,
   task: Task,
   user: AuthenticatedGitLabUser,
   source?: "gitlab",
   beforeOpen?: () => Promise<void>,
 ) {
-  if (!sessions.acceptsSubstrateSession?.(task)) throw new SessionActionError("session_unavailable", 503, "Substrate Session runtime is unavailable");
+  const docker = !source && isDockerSessionSource(task);
+  if (!docker && !sessions.acceptsSubstrateSession?.(task)) {
+    throw new SessionActionError("session_unavailable", 503, "OAuth Sessions are unavailable for this task");
+  }
   if (task.mergeRequest) {
     const mergeRequest = await readSessionMergeRequest(gitlabUserClientFactory, user, task.project.id, task.mergeRequest.iid);
     if (mergeRequest.state !== "opened" || mergeRequest.iid !== task.mergeRequest.iid || String(mergeRequest.project_id) !== String(task.project.id) ||
@@ -42,7 +45,7 @@ export async function openSubstrateTaskSession(
       throw new SessionActionError("merge_request_changed", 409, "Merge request closed or head changed; refresh the task");
     }
     const lifecycle = await store.getMergeRequestLifecycle(task.project.id, task.mergeRequest.iid);
-    if (lifecycle && (lifecycle.status !== "OPEN" || lifecycle.generation !== (task.generation ?? 1) ||
+    if (docker ? !matchesDockerSessionWorkspace(task, lifecycle) : lifecycle && (lifecycle.status !== "OPEN" || lifecycle.generation !== (task.generation ?? 1) ||
         (lifecycle.headSha !== undefined && lifecycle.headSha !== task.headSha))) {
       throw new SessionActionError("merge_request_changed", 409, "Merge request lifecycle changed; refresh the task");
     }

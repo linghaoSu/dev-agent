@@ -351,7 +351,7 @@ it. A successful request starts cleanup, so refresh to confirm that the Actor re
 
 ## Interactive sessions (WebTTY)
 
-On a Substrate deployment with GitLab OAuth, open a resumable task and use its **Terminal** tab to start or reconnect to your session. You can also post `/session open` on a merge request to open a Substrate session. On Docker, availability depends on the deployment's session settings. See [Interactive sessions](session.md) for permissions, fixed-size terminals, CLI, and iTerm.
+With GitLab OAuth, use the **Terminal** tab to open, reconnect to or close your own session. Docker supports completed MR tasks with the current retained workspace. Substrate supports completed reviews in projects with sessions enabled. See [Interactive sessions](session.md) for permissions, fixed-size terminals, CLI, and iTerm.
 
 ## Project summary
 

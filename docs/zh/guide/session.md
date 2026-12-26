@@ -1,6 +1,6 @@
 # 交互会话（使用者）
 
-在 MR 评论 `/session open` 可以拿到一个连到 agent 容器的终端。这一页说明怎么连、谁能连、以及在会话里能改什么。命令选项见 [命令参考](commands.md#session)。
+可以在已完成的 MR 任务里打开「终端」，也可以在 MR 评论 `/session open`。这一页说明怎么连、谁能连、以及在会话里能改什么。命令选项见 [命令参考](commands.md#session)。
 
 Claude Code 交互会话使用默认工具权限，工具需要授权时会在终端中提示。工作区设置完成后即可使用已选模型。
 
@@ -8,7 +8,9 @@ Claude Code 交互会话使用默认工具权限，工具需要授权时会在�
 
 在 Merge Request 评论 `/session open`。启用 GitLab OAuth 时，机器人创建受保护的 WebTTY 链接，不立即启动进程，也不在评论发布可共享的 CLI 令牌。未启用 OAuth 的开放模式 Docker 部署会在 `/session open` 时启动进程，并发布含令牌的 WebTTY 和 CLI 接入信息。会话到期或关闭前，持有令牌的人可以连接，请妥善保管。
 
-开启 Substrate 会话的项目中，从已完成评审任务的「终端」页打开会话，与评论 `/session open` 打开的是同一会话。请用本人 GitLab 账号登录，并确认拥有项目 Developer 或更高权限。只有开启会话的账号可以连接。
+启用 GitLab OAuth 后，进入已完成的 MR 任务，选择「终端」→「开启会话」。需要 GitLab 写入授权和项目 Developer 或更高权限。Docker 要求 MR 仍开启，提交、工作目录和保留容器仍与任务一致。Substrate 要求评审已完成且项目已启用会话。提交已更新时，请先重新评审。
+
+任务终端在开启时绑定当前账号。断开后点「重新连接」可继续原会话，点「关闭会话」可结束进程。「重新开启会话」会创建新会话。终端输出不会写入共享任务日志。部署启用签名 Webhook 后，所有者也可以用 `/session open` 或 `/session url` 取回链接，用 `/session close` 关闭会话。
 
 仅启用额外项目原生 MR 评审时，该次评审没有交互终端。「终端」页会提示当前无法开启会话。在 MR 另开的 Runner 会话无法接入这次评审。
 
@@ -18,7 +20,7 @@ Claude Code 交互会话使用默认工具权限，工具需要授权时会在�
 
 Docker 在实际容器内检查所选 Agent 的可执行文件。缺失时请管理员安装对应的 [Agent 附加组件](../operations/agent-addons.md)或设置镜像中可用的可执行文件。
 
-启用 OAuth 的 Docker 会话中，访问者先用 GitLab OAuth 的“Session / 写操作”档登录。首位 attach 的用户会原子绑定为该 Session 的实际用户；同一用户可重连，其他用户会被拒绝。Session 不要求实际用户等于评论发起者，但所有操作都可归属到实际登录用户。
+通过 MR 评论单独创建的 Docker 会话启用 OAuth 后，访问者先用 GitLab OAuth 的“Session / 写操作”档登录。首位 attach 的用户会原子绑定为该 Session 的实际用户；同一用户可重连，其他用户会被拒绝。Session 不要求实际用户等于评论发起者，但所有操作都可归属到实际登录用户。
 
 连接断开时，「终端」会刷新服务端会话状态。仍开启的会话可以手动重连，已到期的会话显示为已关闭。
 

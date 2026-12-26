@@ -113,6 +113,34 @@ export function defineTaskStoreContract({
       });
     });
 
+    it("serializes a Docker task terminal against a slash opening on the same workspace", async () => {
+      await withStore(createStore, async store => {
+        const headSha = "a".repeat(40);
+        const review = await store.createTask(createReviewInput({ headSha }));
+        await store.updateTask(review.id, { status: "COMPLETED", startedAt: new Date().toISOString() });
+        const command = await store.createTask(createReviewInput({ headSha, trigger: "SESSION_OPEN" }));
+        const expiry = new Date(Date.now() + 60_000).toISOString();
+        const owner = { gitlabUserId: 7, gitlabUsername: "fixture" };
+        const workspacePath = review.workspacePath;
+        const dockerSource = { headSha, generation: 1, containerId: review.containerId! };
+        const open = () => store.createSession(review.id, "codex", undefined, expiry, { owner, workspacePath, dockerSource });
+        const attempts = await Promise.allSettled([open(), store.createSession(command.id, "codex", undefined, expiry, { workspacePath })]);
+        expect(attempts.filter(result => result.status === "fulfilled")).toHaveLength(1);
+        expect(attempts.find(result => result.status === "rejected")).toMatchObject({ reason: { reason: "session_busy" } });
+        await store.closeSession(command.id);
+        const first = await open();
+        expect((await open()).id).toBe(first.id);
+        await store.closeSession(review.id, first.id, owner.gitlabUserId);
+        const reopened = await open();
+        expect(reopened.id).not.toBe(first.id);
+        expect(await store.closeSession(review.id, first.id, owner.gitlabUserId)).toBeUndefined();
+        await expect(store.createSession(review.id, "codex", undefined, expiry, {
+          owner, workspacePath: "/tmp/synthetic/another", dockerSource,
+        })).rejects.toMatchObject({ reason: "task_changed" });
+        expect(await store.getSession(review.id)).toMatchObject({ id: reopened.id, status: "OPEN" });
+      });
+    });
+
     it("finds the MR's most recently started review, fix or plan task for /session open (phase 2 2.10-4)", async () => {
       // Pins the derived set to today's review triggers plus the MR context-reuse triggers (isMergeRequestContextReuseTask).
       expect([...MERGE_REQUEST_SESSION_SOURCE_TRIGGERS].sort()).toEqual([

@@ -47,7 +47,7 @@ import {
 } from "./runner-options.ts";
 import type { AuthenticatedGitLabUser } from "./http/gitlab-user-auth.ts";
 import { actorIdentityFromOAuth, resolveTaskGitIdentity, type GitIdentity } from "./actor-identity.ts";
-import { SessionActionError, isSubstrateSessionSource, sameSessionOpening, type SessionOpening, type ExpiredSession, type ExpiringSessionTarget, type TaskStore } from "./store.ts";
+import { SessionActionError, isDockerSessionSource, isSubstrateSessionSource, matchesDockerSessionWorkspace, sameSessionOpening, type SessionOpening, type ExpiredSession, type ExpiringSessionTarget, type TaskStore } from "./store.ts";
 import { CustomProviderError, loadCustomProvider } from "./custom-provider.ts";
 import { parseEncryptionKey } from "./token-cipher.ts";
 import { deriveGlabProxyKey, GLAB_TOKEN_ENV, sessionGlabProxyEnv } from "./glab-proxy-grant.ts";
@@ -765,7 +765,7 @@ export class SessionManager {
     if (!proxyToken.issued || !delivery) return { env: {}, dropEnvKeys: [], volumeMounts: [] };
     if (!routedThroughProxy(launch.provider)) {
       // 预检把路由降级成 native：令牌永远不会被用到，留着只会延长有效窗口。
-      await delivery.revoke({ taskId: task.id }).catch(() => undefined);
+      await delivery.revoke({ tokenHash: proxyToken.issued.tokenHash }).catch(() => undefined);
       return { env: {}, dropEnvKeys: [], volumeMounts: [] };
     }
     if (proxyToken.delivery !== "file") return { env: {}, dropEnvKeys: [], volumeMounts: [] };
@@ -806,13 +806,13 @@ export class SessionManager {
    * 作废本会话的每任务令牌并删掉宿主机令牌文件。幂等（`revoke` 是按 taskId 的
    * UPDATE，重复调用只是匹配零行）。
    */
-  private async releaseSessionProxyToken(taskId: string, expectedSessionId?: string): Promise<void> {
+  private async releaseSessionProxyToken(taskId: string, sessionId?: string, ownedTaskTerminal = false): Promise<void> {
     const cleanup = this.proxyTokenCleanups.get(taskId);
     this.proxyTokenCleanups.delete(taskId);
     await cleanup?.().catch(() => undefined);
-    const sessionId = expectedSessionId;
     if (sessionId) await this.credentialDelivery?.revoke({ taskId, sessionId }).catch(() => undefined);
-    await this.credentialDelivery?.revoke({ taskId }).catch(() => undefined);
+    // A task terminal shares the review ID, never its worker's credential grant.
+    if (!ownedTaskTerminal) await this.credentialDelivery?.revoke({ taskId }).catch(() => undefined);
   }
 
   /**
@@ -973,18 +973,14 @@ export class SessionManager {
   }
 
   private async performOpen(task: Task, user?: AuthenticatedGitLabUser, source?: "gitlab"): Promise<SessionOpenResult> {
-    if (isPinnedSubstrateReview(task)) {
-      if (!user || !this.oauthEnabled() || !this.acceptsSubstrateSession(task)) {
-        throw new SessionActionError("session_unavailable", 503, "Substrate Session runtime is unavailable");
+    if (user || isPinnedSubstrateReview(task)) {
+      if (!user || !this.oauthEnabled() || !(this.acceptsSubstrateSession(task) || isDockerSessionSource(task))) {
+        throw new SessionActionError("session_unavailable", 503, "OAuth Sessions are unavailable for this task");
       }
       if (this.closings.has(task.id) || this.provisionalOpens.has(task.id)) {
         throw new SessionActionError("session_busy", 409, "Session startup or cleanup is in progress");
       }
-      this.provisionalOpens.add(task.id);
-      try { return await this.performOpenForOAuth(task, new Date(Date.now() + 2 * 60 * 60_000).toISOString(), user, source); }
-      finally { this.provisionalOpens.delete(task.id); }
     }
-    if (user) throw new SessionActionError("session_unavailable", 503, "Substrate Session runtime is required");
     if (this.oauthEnabled()) return this.openForOAuth(task, user, source);
     const token = randomBytes(24).toString("base64url");
     const expiresAt = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
@@ -1223,12 +1219,18 @@ export class SessionManager {
   }
 
   private async performOpenForOAuth(task: Task, expiresAt: string, user?: AuthenticatedGitLabUser, source?: "gitlab"): Promise<SessionOpenResult> {
+    const docker = user && isDockerSessionSource(task);
+    const previous = user && await this.store.getSession(task.id);
+    const sourceRevision = { headSha: task.headSha!, generation: task.generation ?? 1 };
     const openedSession = await this.store.createSession(task.id, task.agent, undefined, expiresAt, {
       workspacePath: task.workspacePath,
       ...(user ? { owner: { gitlabUserId: user.id, gitlabUsername: user.username },
-        substrateSource: { headSha: task.headSha!, generation: task.generation ?? 1 },
+        ...(previous?.status === "OPEN" && { expectedOpenSessionId: previous.id }),
+        ...(docker ? { dockerSource: { ...sourceRevision, containerId: task.containerId! } } : { substrateSource: sourceRevision }),
       } : {}),
     });
+    const webUrl = `${this.config.publicBaseUrl}/web/tasks/${task.id}/terminal`;
+    if (previous?.status === "OPEN") return { token: "", webUrl, cliCommand: "", itermUrl: "" };
     this.localSessionOpenings.set(task.id, openedSession);
     await this.audit(task, "session_open", user ? actorIdentityFromOAuth(user, this.config.gitlabUrl) : task.triggerActor, user ? source ?? "console" : "gitlab", "opened");
     this.pendingTasks.set(task.id, task);
@@ -1263,7 +1265,7 @@ export class SessionManager {
         throw new Error(`Could not verify merge request lifecycle: ${error instanceof Error ? error.message : String(error)}`);
       }
       if (
-        lifecycle &&
+        docker ? !matchesDockerSessionWorkspace(task, lifecycle) : lifecycle &&
         (lifecycle.status !== "OPEN" ||
           (user ? lifecycle.generation !== (task.generation ?? 1) : task.generation !== undefined && lifecycle.generation !== task.generation))
       ) {
@@ -1273,8 +1275,7 @@ export class SessionManager {
         throw new Error("Merge request lifecycle closed before the session could start");
       }
     }
-    const webUrl = `${this.config.publicBaseUrl}/web/tasks/${task.id}/terminal`;
-    const details: SessionAttachDetails = { webUrl, cliCommand: "", expiresAt,
+    const details: SessionAttachDetails = { webUrl, cliCommand: "", expiresAt: openedSession.expiresAt,
       waitingForAttach: true };
     this.attachDetails.set(task.id, details);
     // Final gate (a previous review review): the lifecycle query above can return
@@ -1358,8 +1359,8 @@ export class SessionManager {
     await closing;
     // 在 closeProcess 之后：close handler 也会调，两次都幂等。进程从未起来的会话
     // （启动中被关、pending）没有 close handler 可依赖，只有这里能兜住。
-    await this.releaseSessionProxyToken(taskId, closedSession?.id);
     const task = await taskRead;
+    await this.releaseSessionProxyToken(taskId, closedSession?.id, task && (isPinnedSubstrateReview(task) || isDockerSessionSource(task)));
     if (task) await this.audit(task, "session_close", undefined, "system", "closed");
   }
 
@@ -1379,13 +1380,10 @@ export class SessionManager {
     try {
       const sourceTask = await this.store.getTask(taskId);
       const native = sourceTask && isPinnedSubstrateReview(sourceTask);
-      if (!native) throw new SessionActionError("session_unavailable", 503, "Substrate Session runtime is required");
+      if (!native && !isDockerSessionSource(sourceTask)) throw new SessionActionError("session_unavailable", 503, "OAuth Sessions are unavailable for this task");
       const current = await this.store.getSession(taskId);
-      if (native && current?.gitlabUserId !== user.id) {
-        throw new SessionActionError("session_owned_by_other_user", 403, "Session belongs to another GitLab user");
-      }
-      if (!current || current.id !== expectedSessionId) throw new SessionActionError("session_changed", 409, "Session changed; refresh the task");
-      if (current.gitlabUserId !== user.id) throw new SessionActionError("session_owned_by_other_user", 403, "Session belongs to another GitLab user");
+      if (current?.gitlabUserId !== user.id) throw new SessionActionError("session_owned_by_other_user", 403, "Session belongs to another GitLab user");
+      if (current.id !== expectedSessionId || current.status !== "OPEN") throw new SessionActionError("session_changed", 409, "Session changed; refresh the task");
       if (native) await this.substrateSessions?.prepareClose?.(taskId, current);
       const closed = await this.store.closeSession(taskId, expectedSessionId, user.id);
       if (!closed) throw new SessionActionError("session_changed", 409, "Session changed; refresh the task");
@@ -1396,7 +1394,7 @@ export class SessionManager {
         }
         await this.performCloseProcess(taskId, closed);
       }
-      finally { await this.releaseSessionProxyToken(taskId, closed.id); }
+      finally { await this.releaseSessionProxyToken(taskId, closed.id, true); }
       if (sourceTask && source === "console") {
         await this.audit(sourceTask, "session_close", actorIdentityFromOAuth(user, this.config.gitlabUrl), source, "closed");
       }
@@ -1842,7 +1840,7 @@ export class SessionManager {
       }
       this.ownedSessionOAuthExpiries.set(started.process, oauthExpiry);
       this.substrateHandles.add(started.process);
-      this.registerProcess(taskId, started.process, started.redactor, false, session);
+      this.registerProcess(taskId, started.process, started.redactor, true, session);
       this.scheduleProcessExpiry(session, started.process, user.accessTokenExpiresAt);
       return started.process;
     }
@@ -1850,6 +1848,7 @@ export class SessionManager {
       throw new SessionActionError("session_unavailable", 503, "Substrate Session runtime is unavailable");
     }
     if (!task?.workspacePath) throw new Error("Session workspace is unavailable");
+    const taskTerminal = isDockerSessionSource(task);
     // Same acquisition order as Worker.processTask: MR-identity lease first,
     // then the workspace lease. Without the MR lease an OAuth session held
     // only the workspace lease, which the worker checks AFTER its Git
@@ -1900,7 +1899,7 @@ export class SessionManager {
       if (task.mergeRequest) {
         const lifecycle = await this.store.getMergeRequestLifecycle(task.project.id, task.mergeRequest.iid);
         if (
-          lifecycle &&
+          taskTerminal ? !matchesDockerSessionWorkspace(task, lifecycle) : lifecycle &&
           (lifecycle.status !== "OPEN" ||
             (task.generation !== undefined && lifecycle.generation !== task.generation))
         ) {
@@ -1909,7 +1908,9 @@ export class SessionManager {
       }
       // Gate runs before anything is started: a denied session must not reach
       // startInteractive at all.
-      const credential = await this.resolveSessionCredential(task, true);
+      const launchTask = taskTerminal
+        ? { ...task, approvalActor: undefined, triggerActor: actorIdentityFromOAuth(user, this.config.gitlabUrl) } : task;
+      const credential = await this.resolveSessionCredential(launchTask, true);
       fenceDockerWorkspace = credential.oauthGateway === "codex-native-oauth";
       await this.promoteDockerNativeHistory(task, credential.injection);
       signal.throwIfAborted();
@@ -1923,12 +1924,12 @@ export class SessionManager {
       // this launch, not just the injection.
       // OAuth 路径永远起临时容器（不传 containerName），故 retained 恒 false。
       const proxyToken = await this.issueSessionProxyToken(task, credential, { retained: false,
-        ...(credential.oauthGateway || credential.claudeApiKeyGateway ? { session: {
+        ...(taskTerminal || credential.oauthGateway || credential.claudeApiKeyGateway ? { session: {
           id: session.id, gitlabUserId: user.id, accessTokenExpiresAt: user.accessTokenExpiresAt,
         } } : {}),
       });
-      if (fenceDockerWorkspace || credential.claudeApiKeyGateway) issuedGatewayTokenHash = proxyToken.issued?.tokenHash;
-      const providerLaunch = await this.providerLaunchFor(task, credential, proxyToken);
+      if (taskTerminal || fenceDockerWorkspace || credential.claudeApiKeyGateway) issuedGatewayTokenHash = proxyToken.issued?.tokenHash;
+      const providerLaunch = await this.providerLaunchFor(launchTask, credential, proxyToken);
       const providerInjection = providerLaunch.injection;
       const proxyTokenDelivery = await this.deliverSessionProxyToken(task, proxyToken, {
         provider: providerLaunch.resolved.provider,
@@ -1987,25 +1988,25 @@ export class SessionManager {
         task.id,
         process,
         this.sessionRedactor(proxyToken, [...(providerLaunch.redactSecrets ?? []), ...(glabToken ? [glabToken] : [])]),
-        false,
+        taskTerminal,
         session,
       );
       await this.confirmDockerExecutable(task.id, session, process, signal);
       const details = this.attachDetails.get(task.id);
       if (details?.waitingForAttach && this.processes.get(task.id) === process) delete details.waitingForAttach;
       if (credential.attribution) {
-        await this.recordCredentialUsed(task, credential.attribution);
+        await this.recordCredentialUsed(launchTask, credential.attribution);
       }
       this.scheduleProcessExpiry(session, process, user.accessTokenExpiresAt);
       return process;
     } catch (error) {
       // 启动失败的会话不会有 close 走到撤销点：就地作废，否则令牌要一直挂到 24h TTL。
-      if (fenceDockerWorkspace || issuedGatewayTokenHash) {
+      if (taskTerminal || fenceDockerWorkspace || issuedGatewayTokenHash) {
         // A competing Docker owner may have won the workspace bind. Revoke only this attempt.
         if (issuedGatewayTokenHash) await this.credentialDelivery?.revoke({ tokenHash: issuedGatewayTokenHash }).catch(() => undefined);
       } else await this.releaseSessionProxyToken(taskId);
       if (error instanceof SessionCredentialDeniedError && !fenceDockerWorkspace) {
-        await this.store.closeSession(taskId).catch(() => undefined);
+        await this.store.closeSession(taskId, opening.id, undefined, opening.createdAt).catch(() => undefined);
         // No process was created. Clear the pending link and authorization
         // registrations directly: closeProcess would await this same start.
         this.cleanupRuntime(taskId);
@@ -2127,7 +2128,7 @@ export class SessionManager {
     this.expiryTimers.set(taskId, timer);
   }
 
-  private registerProcess(taskId: string, process: InteractiveProcessHandle, redactor?: SecretRedactor, persistedOutput = false, opening?: SessionOpening): void {
+  private registerProcess(taskId: string, process: InteractiveProcessHandle, redactor?: SecretRedactor, ownedTaskTerminal = false, opening?: SessionOpening): void {
     if (opening) {
       this.localSessionOpenings.set(taskId, opening);
       this.processSessionOpenings.set(process, opening);
@@ -2141,13 +2142,13 @@ export class SessionManager {
       if (opening && (this.processes.get(taskId) !== process || this.unconfirmedProcesses.has(process))) return;
       const text = redactor ? redactor.redact(chunk) : chunk;
       this.appendScrollback(taskId, text);
-      if (!persistedOutput) this.recordLog(taskId, "stdout", text);
+      if (!ownedTaskTerminal) this.recordLog(taskId, "stdout", text);
     });
     process.on("close", () => {
       if (this.processes.get(taskId) !== process || (opening && !sameSessionOpening(this.localSessionOpenings.get(taskId), opening))) return;
       if (this.substrateHandles.has(process)) this.closeTrackedSockets(taskId, 1000, "Session closed");
       this.cleanupRuntime(taskId);
-      void this.releaseSessionProxyToken(taskId, opening?.id);
+      void this.releaseSessionProxyToken(taskId, opening?.id, ownedTaskTerminal);
       if (!this.expiringDockerProcesses.has(process)) {
         void this.store.closeSession(taskId, opening?.id, undefined, opening?.createdAt).catch(() => undefined);
       }

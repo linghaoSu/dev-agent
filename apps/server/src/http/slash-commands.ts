@@ -4,7 +4,7 @@ import { noteIdFromPayload } from "./task-enqueue.ts";
 import { issueFromPayload, mergeRequestFromPayload, projectFromPayload } from "@ci-agent/gitlab";
 import type { ServerAppDependencies } from "../app.ts";
 import type { SessionAttachDetails } from "../session.ts";
-import { SessionActionError } from "../store.ts";
+import { isDockerSessionSource, SessionActionError } from "../store.ts";
 import { hasWriteScope, type GitLabUserAuth } from "./gitlab-user-auth.ts";
 import { DEVELOPER_ACCESS } from "./route-access.ts";
 import type { ContextClearScope, MergeRequestLifecycle, TaskStore } from "../store.ts";
@@ -346,6 +346,15 @@ export async function handleExistingSessionOpenCommand(input: {
   };
 }
 
+export async function sessionCommandOwner(
+  userAuth: Pick<GitLabUserAuth, "enabled" | "authenticateUserId" | "hasProjectAccess">,
+  webhookAuthenticated: boolean, commenterId: number | undefined, ownerId: number | undefined, projectId: number,
+) {
+  if (!webhookAuthenticated || !userAuth.enabled || ownerId === undefined || ownerId !== commenterId) return;
+  const user = await userAuth.authenticateUserId(ownerId);
+  if (user?.id === ownerId && hasWriteScope(user) && await userAuth.hasProjectAccess(user, projectId, DEVELOPER_ACCESS)) return user;
+}
+
 export async function handleSessionCloseCommand(input: {
   payload: GitLabWebhookPayload;
   store: TaskStore;
@@ -373,13 +382,9 @@ export async function handleSessionCloseCommand(input: {
     });
     return { status: "session_close_skipped", reason: "no_active_session" };
   }
-  const native = isPinnedSubstrateReview(openSession.task);
-  if (native) {
-    const ownerId = openSession.session.gitlabUserId;
-    const user = input.webhookAuthenticated && input.userAuth.enabled && ownerId !== undefined && ownerId === input.payload.user?.id
-      ? await input.userAuth.authenticateUserId(ownerId) : undefined;
-    if (!user || user.id !== ownerId || !hasWriteScope(user) ||
-        !(await input.userAuth.hasProjectAccess(user, project.id, DEVELOPER_ACCESS))) {
+  if (isPinnedSubstrateReview(openSession.task) || isDockerSessionSource(openSession.task)) {
+    const user = await sessionCommandOwner(input.userAuth, input.webhookAuthenticated, input.payload.user?.id, openSession.session.gitlabUserId, project.id);
+    if (!user) {
       return { status: "session_close_skipped", reason: "oauth_session_owner_required" };
     }
     try {
@@ -395,8 +400,7 @@ export async function handleSessionCloseCommand(input: {
       body: "请使用会话所属的 GitLab 账号在 CI Agent 控制台关闭 AX 会话。",
     });
     return { status: "session_close_skipped", reason: "oauth_session_owner_required" };
-  }
-  if (!native) await input.sessions.close(openSession.task.id);
+  } else await input.sessions.close(openSession.task.id);
   await input.gitlabClient?.createMergeRequestNote?.({
     projectId: project.id,
     mergeRequestIid: mergeRequest.iid,
@@ -417,7 +421,7 @@ export async function resolveLiveMergeRequestSession(input: {
     input.mergeRequestIid,
     now.toISOString(),
   );
-  if (!openSession || isPinnedSubstrateReview(openSession.task) ||
+  if (!openSession || isPinnedSubstrateReview(openSession.task) || isDockerSessionSource(openSession.task) ||
       (savedRunnerRoute(openSession.task) === "ax" && openSession.session.gitlabUserId !== undefined)) {
     return undefined;
   }
@@ -521,22 +525,22 @@ const HELP_ENTRIES: Record<string, HelpEntry> = {
     usage: ["/plan approve [--no-inherit-context]"], examples: ["/plan approve"], effects: "批准最新可审批计划并创建实施任务；Issue 实施完成后会创建 Draft MR。",
   },
   session: {
-    summary: "管理 MR 的交互式 Agent 会话。", context: "Merge Request", permission: "Substrate 需本人 GitLab 登录、写入授权及 Developer 或更高权限", task: "仅 Docker open",
+    summary: "管理 MR 的交互式 Agent 会话。", context: "Merge Request", permission: "Docker 任务终端和 Substrate 需本人 GitLab 登录、写入授权及 Developer 或更高权限", task: "仅 Docker open",
     usage: ["/session open [--agent <agent>]", "/session url", "/session close"], examples: ["/help session open"],
-    effects: "打开、查询或关闭 MR 会话。Substrate 会话由所有者操作，查询链接和关闭命令要求启用签名 Webhook。", limitation: "需部署启用 WebTTY 会话能力。",
+    effects: "打开、查询或关闭 MR 会话。任务终端由所有者操作，查询链接和关闭命令要求启用签名 Webhook。", limitation: "需部署启用 WebTTY 会话能力。",
   },
   "session open": {
-    summary: "打开或恢复交互式 Agent 会话。", context: "Merge Request", permission: "Substrate 需本人 GitLab 登录、写入授权及 Developer 或更高权限", task: "仅 Docker",
+    summary: "打开或恢复交互式 Agent 会话。", context: "Merge Request", permission: "Docker 任务终端和 Substrate 需本人 GitLab 登录、写入授权及 Developer 或更高权限", task: "仅 Docker",
     usage: ["/session open [--agent codex|claude|opencode|addon-ID]"], examples: ["/session open --agent codex"],
-    effects: "Substrate 使用当前提交的评审任务，在 MR 评论中发布不带 token 的 WebTTY 链接。终端连接会校验本人登录与会话归属。", limitation: "需部署启用 WebTTY 会话能力。",
+    effects: "启用签名 Webhook 后，所有者可以恢复已开启的 Docker 任务终端。Substrate 使用当前提交的评审任务。任务终端链接不带 token，连接时校验本人登录与会话归属。", limitation: "需部署启用 WebTTY 会话能力。",
   },
   "session url": {
-    summary: "重新获取当前会话入口。", context: "Merge Request", permission: "Substrate 需会话所有者登录、写入授权及 Developer 或更高权限", task: "否",
-    usage: ["/session url"], examples: ["/session url"], effects: "Substrate 在 MR 评论中重发不带 token 的 WebTTY 链接。", limitation: "Substrate 需启用签名 Webhook。没有活动会话时只返回提示。",
+    summary: "重新获取当前会话入口。", context: "Merge Request", permission: "Docker 任务终端和 Substrate 需会话所有者登录、写入授权及 Developer 或更高权限", task: "否",
+    usage: ["/session url"], examples: ["/session url"], effects: "任务终端在 MR 评论中重发不带 token 的 WebTTY 链接。", limitation: "任务终端需启用签名 Webhook。没有活动会话时只返回提示。",
   },
   "session close": {
-    summary: "关闭当前交互式会话。", context: "Merge Request", permission: "Docker 需可发表评论。Substrate 需会话所有者登录、写入授权及 Developer 或更高权限", task: "否",
-    usage: ["/session close"], examples: ["/session close"], effects: "停止当前会话。Substrate 需启用签名 Webhook，所有者也可在任务终端页关闭会话。",
+    summary: "关闭当前交互式会话。", context: "Merge Request", permission: "评论创建的 Docker 会话需可发表评论。Docker 任务终端和 Substrate 需会话所有者登录、写入授权及 Developer 或更高权限", task: "否",
+    usage: ["/session close"], examples: ["/session close"], effects: "停止当前会话。任务终端需启用签名 Webhook，所有者也可在任务终端页关闭会话。",
   },
   ask: { summary: "向 MR 的 Agent 提问。", context: "Merge Request", permission: "可发表评论", task: "是", usage: ["/ask [--agent <agent>] <问题>"], options: ["正文开始后出现的 `--help` 按普通文字处理。", "`--` 后的内容一律作为问题正文。"], examples: ["/ask 为什么这个测试失败？"], effects: "在活动会话或新任务中请求回答。" },
   "clear-context": { summary: "清理后续任务的上下文继承。", context: "Issue 或 Merge Request", permission: "可发表评论", task: "否", usage: ["/clear-context [fix|all]"], options: ["默认 `all`；`fix` 仅清理修复/计划上下文。"], examples: ["/clear-context fix"], effects: "写入清理标记，不启动 Runner。" },

@@ -14,13 +14,13 @@ import { handleMergeRequestPlanCommand, isMergeRequestPlanCommandPayload, queueM
 import { queueCiCommitsFromSlashCommand, queueCiRebaseFromSlashCommand, queueMergeRequestAutoFixFromComment, queueMergeRequestPipelineAutoFix } from "./merge-request-auto-fix.ts";
 import { DOCKER_LIVE_QUESTION_EXECUTION_KEY, DOCKER_LIVE_QUESTION_KEY, DOCKER_LIVE_TURN_APPROVAL_KEY, DOCKER_SESSION_OPEN_HEAD_KEY,
   isRemovedTerminalTurnCommand, isRetiredTerminalTurnQuestion } from "../review-question/public-task.ts";
-import { agentFromCommand, formatNoResumableSessionOpenNote, resolveAskAgent, formatSessionUrlNote, handleClearContextCommand, handleExistingSessionOpenCommand, handleHelpCommand, helpMergeRequestFromPayload, handleSessionCloseCommand, handleSessionUrlCommand, sessionOpenContextFromLifecycle, triggerFromCommand } from "./slash-commands.ts";
+import { agentFromCommand, formatSessionAgentMismatchNote, sessionCommandOwner, formatNoResumableSessionOpenNote, resolveAskAgent, formatSessionUrlNote, handleClearContextCommand, handleExistingSessionOpenCommand, handleHelpCommand, helpMergeRequestFromPayload, handleSessionCloseCommand, handleSessionUrlCommand, sessionOpenContextFromLifecycle, triggerFromCommand } from "./slash-commands.ts";
 import { buildProviderRequest, deniedCommandNote, deniedLaunchBody, preflightLaunch } from "../task-launch-request.ts";
 import { resolveGitLabActor } from "../actor-identity.ts";
 import { tryAcquireWorkspaceLease } from "../workspace-lease.ts";
 import { isTransactionConflictError } from "../transaction-retry.ts";
 import { DEFAULT_WEBHOOK_INBOX_CONFIG, parkWebhook, staleMergeRequestHead, WebhookInboxReplayer } from "../webhook-inbox.ts";
-import { dockerAskNoteDedupeKey, type CreateTaskInput, type MergeRequestLifecycle } from "../store.ts";
+import { dockerAskNoteDedupeKey, isDockerSessionSource, type CreateTaskInput, type MergeRequestLifecycle } from "../store.ts";
 import { REQUEST_PATH_STATUS_NOTE_WRITEBACK_TIMEOUT_MS } from "../status-note.ts";
 import type { FastifyInstance } from "fastify";
 import type { ServerAppDependencies } from "../app.ts";
@@ -581,11 +581,22 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
         if (!mergeRequest) return commandReply.send({ status: "ignored", reason: "unsupported_session_target" });
         const project = projectFromPayload(payload);
         const now = new Date().toISOString();
-        const openSession = command.action === "url"
-          ? await store.resolveLatestOpenMergeRequestSession(project.id, mergeRequest.iid, now)
-          : undefined;
-        const nativeEnabled = sessions.substrateSessionsAvailable(project.id);
-        const nativeSessionRequested = command.action === "open" ? nativeEnabled :
+        const openSession = await store.resolveLatestOpenMergeRequestSession(project.id, mergeRequest.iid, now);
+        if (openSession && isDockerSessionSource(openSession.task)) {
+          const { task, session } = openSession;
+          const owner = await sessionCommandOwner(userAuth, webhookAuthenticated, payload.user?.id, session.gitlabUserId, project.id);
+          if (!owner) return commandReply.send(command.action === "url" ? { status: "session_url_posted", active: false }
+            : { status: "session_open_failed", reason: "session_owned_by_other_user" });
+          const post = (body: string) => gitlabClient?.createMergeRequestNote?.({ projectId: project.id, mergeRequestIid: mergeRequest.iid, body });
+          if (command.action === "open" && command.agent && task.agent !== command.agent) {
+            await post(formatSessionAgentMismatchNote(task.agent, command.agent));
+            return commandReply.send({ status: "session_open_skipped", reason: "active_session_agent_mismatch" });
+          }
+          const webUrl = `${config.publicBaseUrl}/web/tasks/${task.id}/terminal`;
+          await post(formatSessionUrlNote({ webUrl, cliCommand: "" }));
+          return commandReply.send({ status: command.action === "open" ? "session_opened" : "session_url_posted", taskId: task.id, webUrl });
+        }
+        const nativeSessionRequested = command.action === "open" ? sessions.substrateSessionsAvailable(project.id) :
           Boolean(openSession && isPinnedSubstrateReview(openSession.task));
         const ownerWithProtectedSession = command.action === "url" && webhookAuthenticated &&
           (await store.listOpenMergeRequestSessions(project.id, mergeRequest.iid)).some(({ session, task }) =>

@@ -665,4 +665,4 @@ HTTP 和 HTTPS 可同时选择，各自的端口留空使用默认值，多个�
 
 ## 交互会话（WebTTY）
 
-Substrate 部署启用 GitLab OAuth 时，可在可恢复任务的 **终端** 页签开启或重连自己的会话。也可在合并请求发表评论 `/session open` 开启 Substrate 会话。Docker 的会话可用性取决于部署设置。权限、固定尺寸终端、CLI 与 iTerm 的行为见[交互会话](session.md)。
+启用 GitLab OAuth 后，可在任务详情的 **终端** 页签开启、重连和关闭自己的会话。Docker 支持仍与当前工作区一致的已完成 MR 任务。Substrate 支持已启用会话的项目中的已完成评审。权限、固定尺寸终端、CLI 与 iTerm 的行为见[交互会话](session.md)。

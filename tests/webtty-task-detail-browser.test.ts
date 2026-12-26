@@ -34,7 +34,11 @@ const checkLayout = String.raw`
     const detail = { task, sessionTerminalOpen: true, auditEvents: [], logs: [], skills: [],
       ...(sessionId ? { session: { id: sessionId, status: serverClosed ? "CLOSED" : "OPEN", expiresAt: "2030-01-01T00:00:00Z", gitlabUsername: "fixture" } } : {}) };
     root.render(<TaskDetail detail={detail} logs={[]} selectedTask={task} loading={false} rerunInProgress={false}
-      onCancelTask={() => {}} onRerunTask={() => {}} onSessionChange={async () => { detailRefreshes++; if (serverClosed) renderTask(id, fixed, sessionId); }} currentUsername="fixture" />);
+      onCancelTask={() => {}} onRerunTask={() => {}} onSessionChange={async () => {
+        detailRefreshes++;
+        if (sessionId === null) renderTask(id, fixed, fixed ? "active-fixture" : "docker-fixture");
+        else if (serverClosed) renderTask(id, fixed, sessionId);
+      }} currentUsername="fixture" />);
   }
   const paint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   async function waitFor(check, description = "render the prompt") {
@@ -173,15 +177,23 @@ const checkLayout = String.raw`
     await showTab("overview");
     return result;
   }
+  async function openTerminal(fixed) {
+    renderTask("fixture", fixed, null);
+    await paint();
+    await showTab("terminal");
+    const open = [...fixture.querySelectorAll(".terminal-session-actions button")].find(button => button.textContent === "开启会话");
+    if (!open || !hit(open)) throw Error("Missing direct task terminal action");
+    open.click();
+    open.click();
+    await waitFor(() => mount()?.querySelector(".xterm-screen"), "mount the opened terminal");
+  }
   async function run() {
     fixture.style.height = "844px";
     renderTask("fixture");
     await waitFor(() => panel()?.id === "task-detail-panel-overview");
     const taskDetails = await exerciseTaskDetails();
     fixture.style.height = "720px";
-    renderTask("fixture");
-    await paint();
-    await showTab("terminal");
+    await openTerminal(true);
     await terminalReady();
     const fixedOnOpen = mount().querySelector('[role="status"]').textContent.includes("固定尺寸终端已连接");
     const observed = [measure()];
@@ -494,9 +506,7 @@ const checkLayout = String.raw`
       }
     };
     const writableFrames = [];
-    renderTask("fixture", false, "docker-fixture");
-    await paint();
-    await showTab("terminal");
+    await openTerminal(false);
     const dockerResizeConfirmed = () => Boolean(fixture.querySelector(".terminal-frame-resizable")) &&
       fixture.querySelector(".terminal-toolbar [role=status]")?.textContent.includes("终端已连接");
     async function dockerReady(generation) {
@@ -597,11 +607,19 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
     let idleFrames: string[] | undefined;
     let replaySocket: { send(data: string): void } | undefined;
     let finalSocket: { close(code: number, reason: string): void } | undefined;
+    let openRequests = 0;
     let lastRoute = "starting Chromium";
     const pendingAcks = new Map<number, () => void>();
     const server = createServer((req, res) => {
       lastRoute = req.url?.split("?")[0] ?? "unknown";
       switch (req.url) {
+        case "/api/tasks/fixture/session/open":
+          if (req.method !== "POST") { res.writeHead(405).end(); break; }
+          openRequests++;
+          res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
+            session: { id: openRequests === 1 ? "active-fixture" : "docker-fixture", status: "OPEN" },
+          }));
+          break;
         case "/docker-ack/8":
         case "/docker-ack/9":
         case "/docker-ack/10": {
@@ -786,12 +804,13 @@ describe.skipIf(!browser)("task detail WebTTY in Chromium", () => {
         actionLayout: [{ width: 840, wrapped: false }, { width: 320, wrapped: true }],
         taskDetails: [{ width: 440, spacing: 10 }, { width: 320, spacing: 10 }],
         observed: [720, 600].map(height => ({ height, overflow: "auto", promptReachable: true, focused: true })),
-        axDetailRefreshes: 2, dockerDetailRefreshes: 2, fixedOnOpen: true, canConnect: true, canClose: true, historyPreserved: true, resumedAfterInput: true,
+        axDetailRefreshes: 3, dockerDetailRefreshes: 3, fixedOnOpen: true, canConnect: true, canClose: true, historyPreserved: true, resumedAfterInput: true,
         overviewStartsAtTop: true, terminalVisibleAgain: true, overviewRestoresScroll: true,
         anotherTaskStartsAtTop: true, transcriptStartsAtTop: true, ordinaryTabRestoresScroll: true, dockerResizeConfirmed: true, dockerUsedGitLabLogin: true,
         reconnectToolbarVisible: true, fixedToolbarVisible: true, readyBeforeReplay: true,
         replayedCursorVisibleWithoutInput: true, answerAndCaretVisible: true, manualPositionPreserved: true, returnedToLiveFollow: true, preservesLaterInput: true, completionPreservesDraft: true, pastePreservesMovedDraft: true, prioritizesOffscreenCaret: true, followsAfterSubmission: true, replayHistoryPreserved: true,
       });
+      expect(openRequests).toBe(2);
       expect(resizeRequests).toEqual([false, true, false, true, true, true, false, true, true, true]);
       expect(echoedConnections).toEqual([8, 9, 10]);
       expect([...acknowledgedConnections]).toEqual([4, 5, 8, 9, 10]);

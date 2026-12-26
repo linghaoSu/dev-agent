@@ -3683,7 +3683,7 @@ describe("webhook async preparation", () => {
       }));
       if (note.startsWith("/session ")) {
         expect(createMergeRequestNote).toHaveBeenCalledWith(expect.objectContaining({
-          body: expect.stringContaining("Substrate 需"),
+          body: expect.stringContaining("Docker 任务终端和 Substrate 需"),
         }));
         if (note !== "/session open --help") {
           expect(createMergeRequestNote).toHaveBeenCalledWith(expect.objectContaining({

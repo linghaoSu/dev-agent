@@ -218,7 +218,7 @@ For an approved MR plan on Substrate, CI Agent checks the live source branch aga
 /session close
 ```
 
-See [Interactive sessions](session.md) for details. Key points: when OAuth is enabled, `open` posts a link and the process starts on first connect. In open-mode Docker without OAuth, `open` starts the process and publishes attach details containing the session token. In either case, the MR must have completed at least one task, otherwise you get "no recoverable context"; `url` (the default action) merely re-posts the link; `close` ends a Docker session and deletes its container. Substrate owners can close the session from the Terminal tab or with a signed webhook command. With a session already open, `open` reuses it, and an `--agent` that differs from the session is rejected.
+See [Interactive sessions](session.md) for details. Key points: when OAuth is enabled, `open` posts a link and the process starts on first connect. In open-mode Docker without OAuth, `open` starts the process and publishes attach details containing the session token. In either case, the MR must have completed at least one task, otherwise you get "no recoverable context"; `url` (the default action) merely re-posts the link; `close` ends a Docker session and deletes its container. On Docker and Substrate, only the task terminal owner can close it from the Terminal tab or with a signed webhook command. With a session already open, `open` reuses it, and an `--agent` that differs from the session is rejected.
 
 ### `/ask`
 

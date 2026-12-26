@@ -5,12 +5,13 @@ import { readFile } from "node:fs/promises";
 import type { FastifyInstance, FastifyReply } from "fastify";
 // The `{ websocket: true }` route option and its socket handler come from this plugin's type augmentation.
 import type {} from "@fastify/websocket";
-import { openSubstrateTaskSession } from "./substrate-session-open.ts";
+import { openOwnedTaskSession } from "./task-session-open.ts";
 import type { ServerAppDependencies } from "../app.ts";
 import { isPinnedSubstrateReview } from "../runner-route.ts";
-import { type TaskStore, SessionActionError } from "../store.ts";
+import type { AgentSession } from "@ci-agent/shared";
+import { isDockerSessionSource, SessionActionError } from "../store.ts";
 import { XTERM_CSS_PATH, XTERM_JS_PATH, renderTerminalLinkErrorPage, renderTerminalPage, validateTerminalSessionLink } from "./operator-auth.ts";
-import { oauthUserFromRequest, type GitLabUserAuth } from "./gitlab-user-auth.ts";
+import { hasWriteScope, oauthUserFromRequest, type GitLabUserAuth } from "./gitlab-user-auth.ts";
 import { DEVELOPER_ACCESS, type RouteAccess } from "./route-access.ts";
 import { sessionAttachToken } from "./request-guards.ts";
 
@@ -22,12 +23,13 @@ export interface TaskSessionRouteDeps {
   taskForUser: RouteAccess["taskForUser"];
 }
 
+export function sessionSummary(session: AgentSession) {
+  return { id: session.id, status: session.status, expiresAt: session.expiresAt, gitlabUsername: session.gitlabUsername };
+}
+
 export function registerTaskSessionRoutes(fastify: FastifyInstance, {
   store, userAuth, sessions, gitlabUserClientFactory, taskForUser,
 }: TaskSessionRouteDeps): void {
-  const sessionSummary = (session: NonNullable<Awaited<ReturnType<TaskStore["getSession"]>>>) => ({
-    id: session.id, status: session.status, expiresAt: session.expiresAt, gitlabUsername: session.gitlabUsername,
-  });
   const sessionActionFailure = (reply: FastifyReply, error: unknown) => error instanceof SessionActionError
     ? reply.code(error.statusCode).send({ error: error.message, reason: error.reason })
     : reply.code(503).send({ error: "Session operation is unavailable", reason: "session_unavailable" });
@@ -42,11 +44,8 @@ export function registerTaskSessionRoutes(fastify: FastifyInstance, {
     const taskId = (request.params as { taskId: string }).taskId;
     const task = await taskForUser(request, reply, taskId, DEVELOPER_ACCESS);
     if (!task) return reply;
-    if (!sessions.acceptsSubstrateSession(task)) {
-      return reply.code(503).send({ error: "OAuth Sessions are unavailable for this task", reason: "session_unavailable" });
-    }
     try {
-      const { current } = await openSubstrateTaskSession({ store, sessions, gitlabUserClientFactory }, task, user);
+      const { current } = await openOwnedTaskSession({ store, sessions, gitlabUserClientFactory }, task, user);
       return { session: sessionSummary(current) };
     } catch (error) {
       return sessionActionFailure(reply, error);
@@ -65,9 +64,6 @@ export function registerTaskSessionRoutes(fastify: FastifyInstance, {
     const taskId = (request.params as { taskId: string }).taskId;
     const task = await taskForUser(request, reply, taskId, DEVELOPER_ACCESS);
     if (!task) return reply;
-    if (!isPinnedSubstrateReview(task)) {
-      return reply.code(503).send({ error: "OAuth Sessions are unavailable for this task", reason: "session_unavailable" });
-    }
     try {
       await sessions.closeForUser(taskId, body.sessionId, user);
       const current = await store.getSession(taskId);
@@ -113,6 +109,8 @@ export function registerTaskSessionRoutes(fastify: FastifyInstance, {
       if (!user && query.token) {
         const userId = await sessions.consumeCliToken(taskId, query.token);
         if (userId) user = await userAuth.authenticateUserId(userId);
+        // CLI attach bypasses cookie preValidation. The grant may have changed since token issue.
+        if (user && !hasWriteScope(user)) return socket.close(4403, "GitLab write authorization required");
       }
       if (!user) return socket.close(4401, "GitLab authentication required");
       if (!task || !(await userAuth.hasProjectAccess(user, task.project.id, DEVELOPER_ACCESS))) {
@@ -140,7 +138,7 @@ export function registerTaskSessionRoutes(fastify: FastifyInstance, {
     const task = userAuth.enabled ? await taskForUser(request, reply, taskId, DEVELOPER_ACCESS) : await store.getTask(taskId);
     if (userAuth.enabled && !task) return reply;
     const userId = oauthUserFromRequest(request)?.id;
-    if (task && isPinnedSubstrateReview(task) &&
+    if (task && (isPinnedSubstrateReview(task) || isDockerSessionSource(task)) &&
         (userId === undefined || (await store.getSession(taskId))?.gitlabUserId !== userId)) {
       return reply.code(404).type("text/html").send(renderTerminalLinkErrorPage("Session unavailable", "No terminal session is available."));
     }

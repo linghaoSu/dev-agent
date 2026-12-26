@@ -6,7 +6,7 @@ import { createServerApp } from "../apps/server/src/app.ts";
 import type { AppConfig } from "../apps/server/src/config.ts";
 import { GitLabUserAuth, type AuthenticatedGitLabUser } from "../apps/server/src/http/gitlab-user-auth.ts";
 import { createEnforceServerApp } from "./helpers/enforce-app.ts";
-import { SessionManager } from "../apps/server/src/session.ts";
+import { createEnforceSessionManager } from "./helpers/enforce-session.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
 import { createSecretRedactor } from "../packages/shared/src/index.ts";
@@ -41,7 +41,7 @@ function deferred<T>() {
   const promise = new Promise<T>(done => { resolve = done; });
   return { promise, resolve };
 }
-async function fixture(overrides: Partial<AppConfig> = {}) {
+async function fixture(overrides: Partial<AppConfig> = {}, backend: "docker" | "substrate" = "substrate") {
   const receipts = new Set<string>();
   const consumeAxMrSessionNote = vi.fn(async (projectId: number, iid: number, noteId: number) => {
     const key = JSON.stringify([projectId, iid, noteId]);
@@ -51,18 +51,23 @@ async function fixture(overrides: Partial<AppConfig> = {}) {
   });
   const cfg = config(overrides);
   const store = Object.assign(new InMemoryStore(), { consumeAxMrSessionNote });
+  const docker = backend === "docker";
+  const workspace = { containerId: "fixture-mr-45", workspacePath: "/tmp/synthetic/test/mr-45" };
   const source = await store.createTask({
     trigger: "SLASH_REVIEW", agent: "codex", project: { id: 123, pathWithNamespace: "test/substrate" },
     mergeRequest: { iid: 45, title: "Synthetic business task", sourceBranch: "feature", targetBranch: "main" },
-    headSha: "a".repeat(40), payload: { runnerSubstrateReview: true },
+    headSha: "a".repeat(40), payload: docker ? { runnerRoute: "docker" } : { runnerSubstrateReview: true },
+    ...(docker && workspace),
   });
   const task = await store.updateTask(source.id, { status: "COMPLETED", startedAt: new Date().toISOString() });
-  const process = new Process(), runner = { startInteractive: vi.fn() } as unknown as AgentRunner;
+  if (docker) await store.upsertMergeRequestLifecycle({ projectId: 123, mergeRequestIid: 45, status: "OPEN", generation: 1,
+    headSha: task.headSha, ...workspace });
+  const process = new Process(), runner = { startInteractive: vi.fn(() => process) } as unknown as AgentRunner;
   const proxy = createProxyTaskTokenService(store);
   const start = vi.fn(async () => ({ process, redactor: createSecretRedactor([]) }));
-  const sessions = new SessionManager(store, cfg, runner);
+  const sessions = createEnforceSessionManager(store, cfg, runner, undefined, undefined, undefined, proxy);
   sessions.installSubstrateSessions({
-    acceptsProject: id => id === 123, acceptsTask: task => task.project.pathWithNamespace === "test/substrate", start, close: vi.fn(async () => {}),
+    acceptsProject: id => !docker && id === 123, acceptsTask: task => task.project.pathWithNamespace === "test/substrate", start, close: vi.fn(async () => {}),
   });
   const userAuth = new GitLabUserAuth(cfg, store);
   let signedIn: AuthenticatedGitLabUser | undefined = user();
@@ -83,7 +88,7 @@ async function fixture(overrides: Partial<AppConfig> = {}) {
   const app = await createEnforceServerApp({ config: cfg, store, queue, runner, sessions, userAuth,
     gitlabClient: { createMergeRequestNote, getMergeRequestNote, listMergeRequestDiffVersions, getMergeRequest: async () => ({ ...mr }) },
     gitlabUserClientFactory: factory as unknown as NonNullable<Parameters<typeof createServerApp>[0]["gitlabUserClientFactory"]> });
-  const post = (action: "open" | "close", payload: Record<string, unknown> = {}, origin = cfg.publicBaseUrl) => app.inject({
+  const post = (action: "open" | "close" | "token", payload: Record<string, unknown> = {}, origin = cfg.publicBaseUrl) => app.inject({
     method: "POST", url: `/api/tasks/${task.id}/session/${action}`, payload, headers: { origin, cookie: "synthetic-test-cookie" },
   });
   const commandPayload = (note: string, id = 1) => ({
@@ -100,6 +105,109 @@ async function fixture(overrides: Partial<AppConfig> = {}) {
     command, commandPayload, authenticateUserId, createMergeRequestNote, getMergeRequestNote, listMergeRequestDiffVersions, diffVersion,
     setUser: (next: AuthenticatedGitLabUser | undefined) => { signedIn = next; } };
 }
+
+describe.each(["docker", "substrate"] as const)("%s task terminal", backend => {
+  it("opens once, replays only to its owner and closes only the observed session", async () => {
+    const f = await fixture({ webhookSecret: "synthetic-webhook" }, backend);
+    const detail = () => f.app.inject({ url: `/api/tasks/${f.task.id}`, headers: { cookie: "synthetic-test-cookie" } });
+    const start = backend === "docker" ? f.runner.startInteractive : f.start;
+    try {
+      expect((await detail()).json().sessionTerminalOpen).toBe(true);
+      const opening = (await f.post("open")).json().session;
+      expect(opening).toMatchObject({ gitlabUsername: "alice", status: "OPEN" });
+      expect((await f.post("open")).json().session).toEqual(opening);
+      // A project can move to native sessions while its Docker terminal is still open.
+      if (backend === "docker") vi.spyOn(f.sessions, "substrateSessionsAvailable").mockReturnValue(true);
+      expect((await f.command("/session open")).json()).toMatchObject({ status: "session_opened", taskId: f.task.id });
+      expect((await f.command("/session url")).json()).toMatchObject({ status: "session_url_posted", taskId: f.task.id });
+      expect((await f.store.listTasks())).toHaveLength(1);
+      expect(start).not.toHaveBeenCalled();
+      const first = new Socket();
+      await f.sessions.attach(f.task.id, user(), first);
+      f.process.emit("data", "private synthetic output");
+      expect(first.send).toHaveBeenCalledWith("private synthetic output");
+      first.emit("close");
+      expect((await f.post("token")).statusCode).toBe(200);
+      const owner = await detail();
+      expect(owner.json().session).toEqual(opening);
+      expect(owner.body).not.toMatch(/private synthetic output|attachTokenHash|synthetic-alice-token/);
+
+      const other = user(2, "bob");
+      f.setUser(other);
+      const foreign = await detail();
+      expect(foreign.json()).not.toHaveProperty("session");
+      expect(foreign.json().sessionTerminalOpen).toBe(false);
+      expect(foreign.body).not.toContain(opening.id);
+      expect(foreign.body).not.toContain("private synthetic output");
+      expect((await f.post("open")).statusCode).toBe(403);
+      expect((await f.post("token")).statusCode).toBe(403);
+      expect((await f.post("close", { sessionId: opening.id })).statusCode).toBe(403);
+      expect((await f.command("/session url", 2)).json()).toEqual({ status: "session_url_posted", active: false });
+      expect((await f.command("/session close", 2)).json()).toMatchObject({ reason: "oauth_session_owner_required" });
+      const denied = new Socket();
+      await f.sessions.attach(f.task.id, other, denied);
+      expect(denied.close).toHaveBeenCalledWith(4403, "Session belongs to another GitLab user");
+      expect(denied.send).not.toHaveBeenCalled();
+
+      f.setUser(user());
+      const resumed = new Socket();
+      await f.sessions.attach(f.task.id, user(), resumed);
+      expect(resumed.send).toHaveBeenCalledWith(expect.stringContaining("private synthetic output"));
+      expect(start).toHaveBeenCalledTimes(1);
+      if (backend === "docker") {
+        expect(f.start).not.toHaveBeenCalled();
+        expect(start).toHaveBeenCalledWith(expect.objectContaining({ taskId: f.task.id,
+          workspaceHostPath: f.task.workspacePath, secretEnv: expect.objectContaining({ GITLAB_TOKEN: user().accessToken }) }));
+        expect(vi.mocked(f.runner.startInteractive).mock.calls[0]![0].containerName).toBeUndefined();
+      } else {
+        expect(f.runner.startInteractive).not.toHaveBeenCalled();
+        expect(f.start.mock.calls[0]).toEqual(expect.arrayContaining([expect.objectContaining({ id: f.task.id, headSha: f.task.headSha })]));
+      }
+      expect((await f.post("close", { sessionId: opening.id })).json().session.status).toBe("CLOSED");
+      expect(f.process.terminate).toHaveBeenCalledTimes(1);
+      const reopened = (await f.post("open")).json().session;
+      expect(reopened.id).not.toBe(opening.id);
+      expect((await f.post("close", { sessionId: opening.id })).statusCode).toBe(409);
+      expect((await detail()).json().session).toEqual(reopened);
+      expect((await f.command("/session close")).json().status).toBe("session_closed");
+      expect((await f.store.getSession(f.task.id))?.status).toBe("CLOSED");
+    } finally { await f.sessions.close(f.task.id); await f.app.close(); }
+  });
+
+  it("closes the terminal after a write grant is downgraded", async () => {
+    const f = await fixture({}, backend);
+    try {
+      expect((await f.post("open")).statusCode).toBe(200);
+      await f.sessions.attach(f.task.id, user(), new Socket());
+      f.setUser({ ...user(), scopes: ["read_api"] });
+      await f.sessions.revalidateAuthorizations();
+      expect(f.process.terminate).toHaveBeenCalledTimes(1);
+      expect((await f.store.getSession(f.task.id))?.status).toBe("CLOSED");
+    } finally { await f.sessions.close(f.task.id); await f.app.close(); }
+  });
+
+  it("refuses a changed MR before opening a terminal", async () => {
+    const f = await fixture({}, backend);
+    try {
+      f.mr.sha = "b".repeat(40);
+      expect((await f.post("open")).json()).toMatchObject({ reason: "merge_request_changed" });
+      expect(await f.store.getSession(f.task.id)).toBeUndefined();
+    } finally { await f.app.close(); }
+  });
+});
+
+it("does not attach a Docker terminal after the retained workspace changed", async () => {
+  const f = await fixture({}, "docker");
+  try {
+    const session = (await f.post("open")).json().session;
+    await f.store.upsertMergeRequestLifecycle({ projectId: 123, mergeRequestIid: 45, generation: 1, headSha: f.task.headSha,
+      status: "OPEN", containerId: f.task.containerId!, workspacePath: "/tmp/synthetic/replacement" });
+    await expect(f.sessions.attach(f.task.id, user(), new Socket())).rejects.toThrow(/lifecycle/);
+    expect(f.runner.startInteractive).not.toHaveBeenCalled();
+    expect((await f.post("close", { sessionId: session.id })).statusCode).toBe(200);
+    expect((await f.post("open")).json()).toMatchObject({ reason: "merge_request_changed" });
+  } finally { await f.sessions.close(f.task.id); await f.app.close(); }
+});
 
 describe("Substrate task console and GitLab Session alias", () => {
   it("distinguishes a secondary native review from the legacy Runner session flow", async () => {
@@ -495,8 +603,8 @@ describe("MR Substrate /session open", () => {
       expect(await f.store.getSession(f.task.id)).toBeUndefined();
     } finally { await f.app.close(); }
   });
-  it("requires OAuth, write scope, same origin and Developer access before starting", async () => {
-    const f = await fixture();
+  it.each(["docker", "substrate"] as const)("requires OAuth, write scope, same origin and Developer access on %s", async backend => {
+    const f = await fixture({}, backend);
     try {
       f.setUser(undefined); expect((await f.post("open")).statusCode).toBe(401);
       f.setUser({ ...user(), scopes: ["read_api"] }); expect((await f.post("open")).statusCode).toBe(403);
@@ -506,8 +614,8 @@ describe("MR Substrate /session open", () => {
     } finally { await f.app.close(); }
   });
 
-  it("rejects caller-supplied owner, agent and credential fields", async () => {
-    const f = await fixture();
+  it.each(["docker", "substrate"] as const)("rejects caller-supplied owner, agent and credential fields on %s", async backend => {
+    const f = await fixture({}, backend);
     try { expect((await f.post("open", { gitlabUserId: 2, agent: "codex", credentialId: "other" })).statusCode).toBe(400); expect(await f.store.getSession(f.task.id)).toBeUndefined(); }
     finally { await f.app.close(); }
   });

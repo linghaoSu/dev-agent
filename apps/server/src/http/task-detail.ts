@@ -13,11 +13,12 @@ import { dockerPlaywrightPreviewUrl, isDockerPreviewTask, isDockerReview, skipDo
 import { hasBrowserVideo, browserArtifactsWithUrls, browserPreviewUrlForTask, openBrowserArtifactFile, readBrowserArtifacts, resolveBrowserTaskArtifactDir } from "../browser-artifacts.ts";
 import { browserTaskArtifactDirCandidates } from "../runner-options.ts";
 import { runnerContextReuseFromPayload } from "../context-reuse.ts";
-import { type TaskSnapshotStore } from "../store.ts";
+import { isDockerSessionSource, matchesDockerSessionWorkspace, type TaskSnapshotStore } from "../store.ts";
 import { rebuildPromptFromBlocks } from "../prompt-preview.ts";
 import { auditForOperatorApi, browserArtifactContentType, browserArtifactUrl, logsForOperatorApi, parseByteRange, taskForOperatorApi, type TaskApiOptions } from "./operator-api.ts";
-import { oauthUserFromRequest } from "./gitlab-user-auth.ts";
-import { REPORTER_ACCESS, type RouteAccess } from "./route-access.ts";
+import { hasWriteScope, oauthUserFromRequest } from "./gitlab-user-auth.ts";
+import { sessionSummary } from "./task-session.ts";
+import { DEVELOPER_ACCESS, REPORTER_ACCESS, type RouteAccess } from "./route-access.ts";
 
 export interface TaskDetailRouteDeps {
   readSubagentThreads(task: Task, logs: AgentLog[], debug: (fields: Record<string, unknown>, message: string) => void): Promise<AgentSubagentThread[]>;
@@ -25,6 +26,7 @@ export interface TaskDetailRouteDeps {
   store: ServerAppDependencies["store"];
   sessions: Partial<Pick<NonNullable<ServerAppDependencies["sessions"]>, "acceptsSubstrateSession">>;
   taskForUser: RouteAccess["taskForUser"];
+  hasProjectAccess: RouteAccess["hasProjectAccess"];
   taskApiOptions: () => TaskApiOptions;
   operatorLogRedactor: SecretRedactor;
   playwrightPreviewEnabled?: boolean;
@@ -37,7 +39,7 @@ export interface TaskDetailRouteDeps {
 }
 
 export function registerTaskDetailRoutes(fastify: FastifyInstance, {
-  config, store, sessions, playwrightPreviewEnabled, nativeFrames, readSubagentThreads, taskForUser, taskApiOptions, operatorLogRedactor, taskProfileFiltered,
+  config, store, sessions, playwrightPreviewEnabled, nativeFrames, readSubagentThreads, taskForUser, hasProjectAccess, taskApiOptions, operatorLogRedactor, taskProfileFiltered,
 }: TaskDetailRouteDeps): void {
   fastify.get("/api/tasks/:taskId", async (request, reply) => {
     const taskId = (request.params as { taskId: string }).taskId;
@@ -60,10 +62,15 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
       ? browserPreviewUrlForTask(config, task.id) : undefined);
     const subagentThreads = await readSubagentThreads(task, logs, (fields, message) => request.log.debug(fields, message));
     const storedSession = await store.getSession(taskId);
-    const gitlabUserId = oauthUserFromRequest(request)?.id;
+    const user = oauthUserFromRequest(request);
     const native = isPinnedSubstrateReview(task);
-    const session = !native || (gitlabUserId !== undefined && storedSession?.gitlabUserId === gitlabUserId)
-      ? storedSession : undefined;
+    const docker = isDockerSessionSource(task);
+    const ownedTerminal = native || docker && (user !== undefined || storedSession?.gitlabUserId !== undefined);
+    const authorized = ownedTerminal && user && hasWriteScope(user) && await hasProjectAccess(request, task.project.id, DEVELOPER_ACCESS);
+    const session = !ownedTerminal || (authorized && storedSession?.gitlabUserId === user?.id) ? storedSession : undefined;
+    const controls = authorized && (storedSession?.status === "OPEN" ? Boolean(session)
+      : docker ? matchesDockerSessionWorkspace(task, await store.getMergeRequestLifecycle(task.project.id, task.mergeRequest.iid))
+      : sessions.acceptsSubstrateSession?.(task));
     return {
       task: {
         ...taskForOperatorApi(task, taskApiOptions()),
@@ -88,13 +95,12 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
       browserPreviewUrl: preview,
       ...(playwrightPreview ? { browserPreviewStatus: "ready" } : {}),
       auditEvents: (await store.listAuditEvents({ taskId }))
-        .filter(event => !native || !event.action.startsWith("session_") || session !== undefined)
-        .map(event => auditForOperatorApi(native && event.action === "session_close" && event.result === "expired"
+        .filter(event => !ownedTerminal || !event.action.startsWith("session_") ||
+          session && (!event.actor || event.actor.gitlabUserId === session.gitlabUserId))
+        .map(event => auditForOperatorApi(ownedTerminal && event.action === "session_close" && event.result === "expired"
           ? { ...event, detail: undefined } : event)),
-      session,
-      ...(gitlabUserId !== undefined && (!storedSession || session || storedSession.status === "CLOSED") &&
-        sessions.acceptsSubstrateSession?.(task) ? { sessionTerminalOpen: true }
-        : native ? { sessionTerminalOpen: false } : {}),
+      session: session && sessionSummary(session),
+      ...(ownedTerminal && { sessionTerminalOpen: Boolean(controls) }),
       // Frontmatter is parsed from the FULL content, not the preview: the
       // 240-character cut usually lands inside the block, before its closing
       // `---`, so parsing browser-side would fail on most skills. The body
