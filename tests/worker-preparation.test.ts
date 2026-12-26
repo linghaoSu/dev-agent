@@ -108,6 +108,7 @@ describe("worker-owned task preparation", () => {
   it.each([
     ["MR_ASSIGNED_REVIEW", "enabled"], ["SLASH_REVIEW", "enabled"], ["MR_UPDATED_REVIEW", "enabled"],
     ["SLASH_REVIEW", "disabled"], ["SLASH_REVIEW", "fork"], ["SLASH_REVIEW", "changed-head"],
+    ["SLASH_REVIEW", "off"], ["SLASH_REVIEW", "unmatched"],
   ] as const)("isolates Docker Playwright without replacing the retained %s workspace (%s)", async (trigger, policy) => {
     const root = await mkdtemp(path.join(os.tmpdir(), "mr-pw-"));
     try {
@@ -127,6 +128,10 @@ describe("worker-owned task preparation", () => {
       const headSha = git("rev-parse", "HEAD");
       git("branch", "main", headSha); // A local branch need not match the freshly fetched target.
       const store = new InMemoryStore();
+      await store.updateSystemSettings({ promptLanguage: "en", reviewVisualVerification: true, reviewVisualRules: {
+        all: policy !== "unmatched", mrLabels: [], issueLabels: [], mrKeywords: [], promptKeywords: ["test UI"],
+      } });
+      if (policy === "off") await store.updateProjectSettings(123, { promptLanguage: "none", reviewVisualVerification: false });
       const task = await store.createTask(createReviewInput({ trigger, headSha,
         ...(policy === "disabled" ? { command: { kind: "review", scope: "diff", integration: false } as const } : {}) }));
       const config: AppConfig = {
@@ -167,15 +172,24 @@ describe("worker-owned task preparation", () => {
       expect(await store.getMergeRequestLifecycle(123, 45)).toMatchObject({ workspacePath, containerId: task.containerId, headSha });
       expect(await readFile(path.join(workspacePath, "index.html"), "utf8")).toBe("reviewed");
       if (policy !== "enabled") {
+        const status = policy === "unmatched" ? "unmatched" : policy === "off" || policy === "disabled" ? "off" : "settings-error";
+        expect(saved.payload).toMatchObject({ dockerVisualReview: { status } });
+        expect(saved.payload).not.toHaveProperty("dockerPlaywrightReview");
         expect(runner.executePrompt).not.toHaveBeenCalled();
         const retained = runner.executePromptInContainer.mock.calls[0]![0];
         expect(retained.playwrightBrowser).toBeUndefined();
+        expect(retained.prompt).not.toMatch(/ci-agent-playwright|ci-agent-selenium|matched a visual verification rule/);
+        if (policy === "off") expect(retained.prompt).not.toMatch(/Final output language contract:|browser|visualVerification/i);
+        if (policy === "unmatched") expect(retained.prompt).toContain("human-facing JSON text in English");
         expect(retained.env?.SELENIUM_REMOTE_URL).toBe("");
         expect(retained.env?.SELENIUM_PREVIEW_URL).toBe("");
         return;
       }
       expect(runner.executePromptInContainer).not.toHaveBeenCalled();
       const run = runner.executePrompt.mock.calls[0]![0];
+      expect(saved.payload).toMatchObject({ dockerVisualReview: { status: "enabled", trigger: "all" } });
+      expect(run.prompt).toContain("matched a visual verification rule");
+      expect(run.prompt).toContain("human-facing JSON text in English");
       const artifacts = path.join(config.browserArtifactRoot!, task.id);
       expect(browserTaskArtifactDirCandidates(saved, config)).toEqual([artifacts]);
       expect(run).toMatchObject({

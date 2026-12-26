@@ -9,7 +9,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import { agentTokenUsageBaseline, parseAgentTokenUsage, parseSkillContent, type AgentLog, type AgentSubagentThread,
   type ReviewViewProfileFiltered, type SecretRedactor, type Task } from "@ci-agent/shared";
 import type { ServerAppDependencies } from "../app.ts";
-import { dockerPlaywrightPreviewUrl, isDockerPreviewTask, skipDockerSelenium, usesDockerPlaywright } from "../docker-playwright-preview.ts";
+import { dockerPlaywrightPreviewUrl, isDockerPreviewTask, isDockerReview, skipDockerSelenium, usesDockerPlaywright } from "../docker-playwright-preview.ts";
 import { hasBrowserVideo, browserArtifactsWithUrls, browserPreviewUrlForTask, openBrowserArtifactFile, readBrowserArtifacts, resolveBrowserTaskArtifactDir } from "../browser-artifacts.ts";
 import { browserTaskArtifactDirCandidates } from "../runner-options.ts";
 import { runnerContextReuseFromPayload } from "../context-reuse.ts";
@@ -70,7 +70,7 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
         ...(browserTaskDir && task.status !== "RUNNING" && task.status !== "PENDING" &&
           await hasBrowserVideo(browserTaskDir, browserArtifacts).catch(() => false) && { hasPlayableRecording: true }),
       },
-      ...(native && task.status !== "PENDING" && visualReviewSnapshot(task)),
+      ...((native || isDockerReview(task)) && task.status !== "PENDING" && visualReviewSnapshot(task, native)),
       logs: logsForOperatorApi(logs, operatorLogRedactor),
       tokenUsage: parseAgentTokenUsage(logs, { baselineLogs }),
       // Codex reports usage as a running SESSION total, so a resumed task must
@@ -300,12 +300,14 @@ async function currentPromptBlockOrdinals(
 
 // Expose only the frozen decision and category. The triggering text and rules
 // stay out of this projection, even if a task includes extra payload fields.
-export function visualReviewSnapshot(task: Pick<Task, "trigger" | "payload">) {
+export function visualReviewSnapshot(task: Pick<Task, "trigger" | "payload">, native = true) {
   const directIssue = task.trigger === "ISSUE_PLANNED_IMPLEMENTATION";
   if (!directIssue && !["SLASH_REVIEW", "MR_ASSIGNED_REVIEW", "MR_UPDATED_REVIEW"].includes(task.trigger)) return {};
   const payload = task.payload as Record<string, unknown> | undefined;
-  const status = payload?.substrateVisualVerification;
-  const trigger = payload?.substrateVisualVerificationTrigger;
+  // Keep the existing console API while storing each backend's decision independently.
+  const docker = payload?.dockerVisualReview as { status?: unknown; trigger?: unknown } | undefined;
+  const status = native ? payload?.substrateVisualVerification : docker?.status;
+  const trigger = native ? payload?.substrateVisualVerificationTrigger : docker?.trigger;
   if (status !== "off" && status !== "settings-error" && status !== "unmatched" &&
     status !== "enabled" && status !== "unavailable") return {};
   const known = directIssue ? trigger === "issueLabels" : trigger === "promptKeywords" || trigger === "mrKeywords" || trigger === "mrLabels" ||

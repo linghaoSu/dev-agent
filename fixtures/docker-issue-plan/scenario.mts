@@ -863,6 +863,9 @@ async function verifyIssuePlan() {
 }
 
 async function verifyDockerReview() {
+  await store.updateProjectSettings(1, { reviewVisualVerification: true, reviewVisualRules: {
+    all: true, promptKeywords: [], mrKeywords: [], mrLabels: [], issueLabels: [],
+  } });
   const note = "/review --integration";
   const taskId = await queueMergeRequestNote(note);
   step = "docker-review-browser";
@@ -881,6 +884,8 @@ async function verifyDockerReview() {
   const headers = { cookie: ownerCookie };
   const detail = await app.inject({ url: `/api/tasks/${taskId}`, headers });
   assert.equal(detail.statusCode, 200);
+  assert.equal(detail.json().substrateVisualVerification, "enabled");
+  assert.equal(detail.json().substrateVisualVerificationTrigger, "all");
   const { operations } = detail.json<{ browserArtifacts: BrowserArtifactsPreview }>().browserArtifacts;
   const opened = operations.find(operation => operation.action === "open");
   assert(opened?.screenshotUrl && opened.videoUrl);

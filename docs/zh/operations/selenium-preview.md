@@ -10,6 +10,8 @@ PLAYWRIGHT_BROWSER_POLICY='{"proxyUrl":"http://browser-proxy.example:3128","proj
 
 ### MR 评审
 
+部署策略限制 Playwright 可用的项目和网络目标。Docker 和 Substrate 的 MR 评审都需要在「评审设置 → 浏览器视觉验证」开启[触发规则](../guide/console#浏览器视觉验证)，默认关闭，可继承群组或系统设置。临时验收项目可选择「所有 MR」。关闭、未命中规则或使用 `/review --no-integration` 时不分配浏览器。`--integration` 仍需遵循视觉验证设置。
+
 指派评审、更新复审和 `/review` 需要安装支持 Playwright 与任务级 Codex Responses 通道的 Runner。设置 `BROWSER_ARTIFACT_ROOT`，通过服务端网关使用已绑定的 Codex API Key、ChatGPT OAuth 凭据，或使用支持 Responses 的已绑定 Copilot 模型。服务端向 GitLab 核对 MR 仍处于打开状态、源和目标均为当前项目、提交与待评审版本一致。来自其他项目的 MR、无法核实的提交、不支持的凭据和 `/review --no-integration` 都以无浏览器模式继续评审。名单内的评审不会回退到 Selenium。
 
 评审 Agent 在独立的提交快照和网络模式为 `none` 的一次性容器中运行。原工作区和保留容器可供后续 MR 会话使用。服务端需能访问正向代理，浏览器只允许访问项目授权的来源。MR 只读预览要求启用 GitLab OAuth，每次访问均核对项目 Reporter 权限。

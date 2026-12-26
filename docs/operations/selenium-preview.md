@@ -10,6 +10,8 @@ PLAYWRIGHT_BROWSER_POLICY='{"proxyUrl":"http://browser-proxy.example:3128","proj
 
 ### MR reviews
 
+The deployment policy limits the projects and network destinations available to Playwright. In **Review settings → Browser visual verification**, enable a matching [review rule](../guide/console#browser-visual-verification) for Docker or Substrate. Verification defaults to off. A project can inherit rules from a group or the system. To test the full path on a temporary project, select **All MRs**. An empty rule set, a disabled scope or `/review --no-integration` leaves the browser off. `--integration` does not override these settings.
+
 For assignment, update and `/review` tasks, install a Runner with Playwright and the task-private Codex Responses transport. Set `BROWSER_ARTIFACT_ROOT` and bind a Codex API key or ChatGPT OAuth credential through the server gateway, or a scoped Copilot model supporting Responses. The server checks the open MR, source and target project IDs and exact head against GitLab. Forks, unverified heads, unsupported credentials and `/review --no-integration` run without a browser. Reviews in the policy never fall back to Selenium.
 
 The agent uses a separate checkout and a disposable container with network mode `none`. The retained checkout and container remain available for subsequent MR sessions. Allow the server to reach the forward proxy. Browser traffic is limited to the project's approved origins. The read-only MR preview requires GitLab OAuth and project Reporter access on each request.
