@@ -81,6 +81,12 @@ it("validates the pinned Vue dependency descriptors before any offline install",
     await expect(prepareVueWorkspace({ ...options, cacheMode: "offline", verifyDigest }, install)).resolves.toEqual(prepared);
     expect(install).toHaveBeenLastCalledWith(root, expect.arrayContaining(["--offline", "--frozen-lockfile", "--ignore-scripts",
       "--store-dir", join(options.cache, "store")]), expect.objectContaining({ HOME: options.scratchRoot }), expect.any(Number));
+    const stage = vi.fn();
+    for (const [code, reason] of [["ERR_PNPM_NO_OFFLINE_TARBALL", "offline-miss"], ["ERR_PNPM_NO_OFFLINE_META", "offline-miss"], ["ENOSPC", "space"]]) {
+      const fail = async () => { throw Object.assign(new Error("private path"), { code: 1, stdout: code + " private package" }); };
+      await expect(prepareVueWorkspace({ ...options, cacheMode: "offline", verifyDigest, stage }, fail)).rejects.toThrow(MissingVueDependencies);
+      expect(stage).toHaveBeenLastCalledWith(reason);
+    }
     await writeFile(join(root, "package.json"), '{"name":"another-pinned-workspace"}');
     await expect(prepareVueWorkspace({ ...options, cacheMode: "offline", verifyDigest }, install)).rejects.toThrow("digest changed");
     expect(install).toHaveBeenCalledTimes(2);

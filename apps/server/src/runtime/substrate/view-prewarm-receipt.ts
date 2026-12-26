@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { REVIEW_TRIGGERS } from "../../trigger-traits.ts";
-import { parseSubstrateViewPrewarmInput, vueWarmReasons, type SubstrateViewPrewarmInput, type SubstrateViewPrewarmResult } from "../../ports/review-view-hover.ts";
+import { isVueDependencyFailure, parseSubstrateViewPrewarmInput, type SubstrateViewPrewarmInput, type SubstrateViewPrewarmResult } from "../../ports/review-view-hover.ts";
 import type { SubstrateActorIdentity } from "./review-receipt.ts";
 
 const taskKey = "substrateViewPrewarm";
@@ -185,7 +185,7 @@ export class SubstrateViewPrewarmReceipts {
       const { headSha, baseSha, startSha } = row.ledger.input;
       if (headSha !== received.headSha || baseSha !== received.baseSha || startSha !== received.startSha) return "invalid";
       if (vueFailure !== undefined && (status === "prewarmed" || row.ledger.input.language !== "vue"
-        || !vueWarmReasons.some(reason => vueFailure === "head-" + reason || vueFailure === "base-" + reason))) return "invalid";
+        || !isVueDependencyFailure(vueFailure, "prewarm"))) return "invalid";
       const result = { status, preparedRoots, ...(vueFailure && { vueFailure }), ...(dependencyDigest && { dependencyDigest }) };
       if (row.ledger.result) return isDeepStrictEqual(row.ledger.result, result) ? "accepted" : "conflict";
       await tx.$executeRaw(Prisma.sql`UPDATE "Task"

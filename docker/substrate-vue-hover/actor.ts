@@ -9,7 +9,7 @@ import { runHoverPrewarm } from "../substrate-review/hover-prewarm.ts";
 import { materializeHoverSnapshots } from "../substrate-review/hover-snapshots.ts";
 import { omitUnavailableVueBase, vueHoverSnapshots } from "./snapshots.ts";
 import { parseSubstrateViewHoverInput, supportsNativeVueWorkspace } from "../../apps/server/src/modules/review-view/hover-workload-contract.ts";
-import { parseSubstrateViewPrewarmInput, VIEW_HOVER_INPUT_MAX_BYTES, VIEW_HOVER_RESULT_MAX_BYTES } from "../../apps/server/src/ports/review-view-hover.ts";
+import { parseSubstrateViewPrewarmInput, VIEW_HOVER_INPUT_MAX_BYTES, VIEW_HOVER_RESULT_MAX_BYTES, type VueWarmReason } from "../../apps/server/src/ports/review-view-hover.ts";
 import { combinedDigest, inspectVueWorkspace, prepareVueWorkspace, prewarmReviewRoot, prewarmVueSnapshots, vuePrewarmScope } from "./prepare.ts";
 
 const signal = AbortSignal.timeout(10 * 60_000);
@@ -80,13 +80,16 @@ try {
           throw new Error("Restored Vue dependency digest differs from the pinned snapshot");
         }
         for (const [index, options] of dependencies.entries()) {
+          let reason: VueWarmReason = "inspect";
           try {
-            await prepareVueWorkspace({ ...options, ...(expected && { verifyDigest: digest => {
+            await prepareVueWorkspace({ ...options, stage: value => { reason = value; }, ...(expected && { verifyDigest: digest => {
               if (digest !== expected[index]?.dependencyDigest) throw new Error("Restored Vue workspace descriptors changed");
             } }) });
           } catch (error) {
             signal.throwIfAborted();
-            if (!omitUnavailableVueBase(snapshots, options.root, error)) return { status: "workspace-dependencies-required" };
+            if (omitUnavailableVueBase(snapshots, options.root, error)) continue;
+            const side = options.root === head.dir ? "head" : "base";
+            return { status: "workspace-dependencies-required", vueFailure: `${side}-${reason}` };
           }
         }
         const budget = Math.floor(deadline - performance.now());

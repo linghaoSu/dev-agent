@@ -33,7 +33,8 @@ export interface SubstrateViewHoverInput {
 }
 
 export type NativeHoverOutcome = { status: "ready"; result: unknown }
-  | { status: "failed" | "workspace-dependencies-required" };
+  | { status: "failed" }
+  | { status: "workspace-dependencies-required"; vueFailure?: VueDependencyFailure };
 
 export interface NativeHoverProtocol {
   composeMixed(lanes: Readonly<Record<"go" | "vue" | "ts", NativeViewHoverPort>>): NativeViewHoverPort;
@@ -52,12 +53,19 @@ export interface SubstrateViewPrewarmInput {
   budgetMs: number;
 }
 export const vueWarmReasons = ["inspect", "cache", "timeout", "space", "lockfile", "registry", "install", "process", "cleanup"] as const;
-export type VueWarmReason = typeof vueWarmReasons[number];
+const vueHoverReasons = [...vueWarmReasons, "offline-miss"] as const;
+export type VueWarmReason = typeof vueHoverReasons[number];
+type VueDependencyFailure = `${"head" | "base"}-${VueWarmReason}`;
+
+export function isVueDependencyFailure(value: unknown, phase: "prewarm" | "hover"): value is VueDependencyFailure {
+  const reasons = phase === "prewarm" ? vueWarmReasons : vueHoverReasons;
+  return reasons.some(reason => value === "head-" + reason || value === "base-" + reason);
+}
 
 export interface SubstrateViewPrewarmResult {
   /** Local aggregation only. A review store is independent of the hover cache. */
-  reviewStoreFailure?: "unconfirmed" | "failed" | `${"head" | "base"}-${VueWarmReason}`;
-  vueFailure?: `${"head" | "base"}-${VueWarmReason}`;
+  reviewStoreFailure?: "unconfirmed" | "failed" | VueDependencyFailure;
+  vueFailure?: VueDependencyFailure;
   status: "prewarmed" | "partial" | "failed";
   preparedRoots: number;
   dependencyDigest?: string;
