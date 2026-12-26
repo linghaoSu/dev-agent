@@ -61,7 +61,7 @@ export async function verifyFixPreview(client: FixPreviewClient, input: {
     for (;;) {
       const pipelineId = await readPipeline();
       if (pipelineId && Number.isSafeInteger(pipelineId) && pipelineId > 0) {
-        const jobs = await client.listPipelineJobsWithArtifacts(projectId, pipelineId, signal);
+        const jobs = await client.listPipelineJobsWithArtifacts(projectId, pipelineId, signal, "all");
         const deploy = jobs.find(job => job.name === check.deployJob);
         const browser = jobs.find(job => job.name === check.playwrightJob);
         const rejected = (status?: string) => ["failed", "canceled", "skipped", "manual"].includes(status ?? "");

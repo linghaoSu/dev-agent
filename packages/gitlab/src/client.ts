@@ -1180,17 +1180,17 @@ export class GitLabClient {
     return response.json() as Promise<GitLabPipelineSummary>;
   }
 
-  /** Every job of a pipeline (first 100, latest attempt of each), with its artifact list. */
+  /** Review evidence samples one page. A named verification job can be on any page. */
   async listPipelineJobsWithArtifacts(
     projectId: number | string,
     pipelineId: number | string,
     signal?: AbortSignal,
+    pages: "first" | "all" = "first",
   ): Promise<GitLabPipelineJobDetails[]> {
-    const response = await this.request(
-      `/projects/${encodeURIComponent(String(projectId))}/pipelines/${encodeURIComponent(String(pipelineId))}/jobs?per_page=100`,
-      signal ? { signal } : {},
-    );
-    return response.json() as Promise<GitLabPipelineJobDetails[]>;
+    const path = `/projects/${encodeURIComponent(String(projectId))}/pipelines/${encodeURIComponent(String(pipelineId))}/jobs?per_page=100`;
+    const result = await this.requestPagesUpTo<GitLabPipelineJobDetails>(path, pages === "all" ? 100 : 1, "truncate", true, signal);
+    if (pages === "all" && result.truncated) throw new Error("Cannot verify a partial GitLab pipeline job list");
+    return result.items;
   }
 
   async getCommit(projectId: number | string, sha: string, signal?: AbortSignal): Promise<GitLabCommitDetails> {
@@ -1666,6 +1666,7 @@ export class GitLabClient {
     maxPages: number,
     onLimit: "throw" | "truncate",
     fixedResource = false,
+    signal?: AbortSignal,
   ): Promise<{ items: T[]; truncated: boolean }> {
     const items: T[] = [];
     let next: string | undefined = `${this.apiBase}${path}`;
@@ -1676,7 +1677,7 @@ export class GitLabClient {
         throw new Error(`GitLab pagination exceeded ${maxPages} pages`);
       }
       pages += 1;
-      const response = await this.request(next, {}, { absolute: true });
+      const response = await this.request(next, { signal }, { absolute: true });
       const page = await response.json() as T[];
       if (!Array.isArray(page)) {
         throw new Error("GitLab paginated response was not an array");

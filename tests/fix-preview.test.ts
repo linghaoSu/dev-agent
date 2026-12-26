@@ -41,7 +41,7 @@ it("waits through stale MR metadata and running jobs, then ties the result to th
   const proof = verifyFixPreview(client, input, client.controller.signal);
   await vi.advanceTimersByTimeAsync(20_000);
   const fixPreview = await proof;
-  expect(client.listPipelineJobsWithArtifacts.mock.calls).toEqual(Array(2).fill([17, 42, expect.any(AbortSignal)]));
+  expect(client.listPipelineJobsWithArtifacts.mock.calls).toEqual(Array(2).fill([17, 42, expect.any(AbortSignal), "all"]));
   expect(fixPreview).toEqual({ taskId: "one", sha, pipelineId: 42, count: 1 });
   expect(previewSummary("two", { fixPreview })).toBeUndefined();
   expect(previewSummary("one", { fixPreview })).toContain(sha);

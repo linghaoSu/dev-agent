@@ -2695,14 +2695,20 @@ export class Worker {
         throw new Error("无法核对修复提交或读取预览流水线。");
       }
       await this.store.addLog(task.id, "system", "正在核对修复提交、预览部署和 Playwright 测试报告。");
+      // Docker stopped watching the runner on exit. A later cancellation should
+      // interrupt the GitLab wait without invalidating the completed Docker exec.
+      const wait = new AbortController();
+      const stop = admitted.substrateReview ? undefined
+        : this.startRunnerCancellationWatcher(task.id, runOwner, wait, () => undefined);
+      const signal = AbortSignal.any([runnerAbortController.signal, wait.signal]);
       const proof = await verifyFixPreview(gitlab as FixPreviewClient, {
         projectId: runnableTask.project.id, iid: mr.iid, sourceBranch: mr.sourceBranch, targetBranch: mr.targetBranch,
         taskId: task.id, before: runnableTask.headSha, sha, check,
-      }, runnerAbortController.signal).catch(async error => {
+      }, signal).catch(async error => {
         // The branch may already have advanced even though preview tests failed.
-        await this.advanceLifecycleHeadAfterPush(latest ?? runnableTask);
+        if (!signal.aborted) await this.advanceLifecycleHeadAfterPush(latest ?? runnableTask);
         throw error;
-      });
+      }).finally(stop);
       if (!await this.store.setTaskPayloadKeyIfStatus({ id: task.id, status: "RUNNING", liveRunOwner: runOwner,
         key: "fixPreview", value: proof })) throw new Error("修复任务已结束，未记录预览结果。");
       await this.store.addLog(task.id, "system", previewSummary(task.id, { fixPreview: proof })!);
@@ -4233,8 +4239,6 @@ export class Worker {
       }
     };
     const check = () => {
-      void cancelIfTaskStopped();
-      return;
       // One check at a time, so stop() can wait for the last one.
       if (!pending) pending = cancelIfTaskStopped().finally(() => { pending = undefined; });
     };

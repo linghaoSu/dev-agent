@@ -21,6 +21,7 @@ import type { AppConfig } from "../apps/server/src/config.ts";
 import type { SessionManager } from "../apps/server/src/session.ts";
 import type { LaunchIntent, PreflightResult, TaskLaunchGate } from "../apps/server/src/task-launch-request.ts";
 import { InMemoryStore, type CreateTaskInput } from "../apps/server/src/store.ts";
+import { cancelTaskIfActive } from "../apps/server/src/http/task-enqueue.ts";
 import { formatNoResumableSessionOpenNote } from "../apps/server/src/http/slash-commands.ts";
 import { DOCKER_LIVE_TURN_APPROVAL_KEY, DOCKER_SESSION_OPEN_HEAD_KEY } from "../apps/server/src/review-question/public-task.ts";
 import type { TaskQueueAdapter } from "../apps/server/src/task-queue.ts";
@@ -266,7 +267,8 @@ describe("authenticated first native MR plan", () => {
 });
 
 describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
-  it.each(["review_followup", "pipeline_auto_fix"])("binds the first %s to a plan, then publishes only after approval", async kind => {
+  it.each(["review_followup", "pipeline_auto_fix", "cancel_preview"])("binds the first %s to a plan, then publishes only after approval", async scenario => {
+    const kind = scenario === "cancel_preview" ? "pipeline_auto_fix" : scenario;
     const native = backend === "substrate";
     const pipeline = kind === "pipeline_auto_fix";
     const root = await mkdtemp(join(tmpdir(), "automatic-mr-"));
@@ -412,6 +414,19 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
       expect(await head()).toBe(base);
       const approved = await post(approval);
       expect(approved.status).toBe("queued");
+      if (scenario === "cancel_preview") {
+        gitlabClient.listPipelineJobsWithArtifacts.mockImplementationOnce(async () => {
+          await cancelTaskIfActive(approved.taskId, store, "cancel while waiting for deployment");
+          return [{ id: 980, name: "deploy", status: "running", finished_at: "" },
+            { id: 981, name: "browser", status: "pending", started_at: "", artifacts: [] }];
+        });
+        await worker.processTask(approved.taskId);
+        expect((await store.getTask(approved.taskId))?.status).toBe("CANCELLED");
+        expect(gitlabClient.getPipelineTestReport).not.toHaveBeenCalled();
+        expect(gitlabClient.listPipelineJobsWithArtifacts).toHaveBeenCalledTimes(1);
+        expect(reportSuccess).toHaveBeenCalledTimes(1);
+        return;
+      }
       const implementation = await run(approved.taskId);
       expect(implementation).toMatchObject({ trigger: "MR_FIX_PLAN_APPROVED_IMPLEMENTATION", approvalActor: { gitlabUserId: 79 },
         payload: { approvedPlan: { artifactId: artifact.id, planHash: artifact.planHash, approvalNoteId: "42" } } });
