@@ -34,6 +34,8 @@ const operatorPages = [
   { link: '/operations/disk-and-images', en: 'Disk, images, and rollback', zh: '磁盘、镜像和回滚' },
   { link: '/operations/task-control', en: 'Tasks and sessions', zh: '任务与会话' },
   { link: '/operations/webhook-inbox', en: 'Webhook deliveries', zh: 'Webhook 投递' },
+  { link: '/operations/substrate-external', en: 'External Substrate', zh: '接入外部 Substrate' },
+  { link: '/operations/substrate-egress', en: 'Substrate network paths', zh: 'Substrate 网关与出口' },
   { link: '/operations/selenium-preview', en: 'Browser preview', zh: '浏览器预览' },
 ]
 

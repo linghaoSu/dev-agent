@@ -289,15 +289,15 @@ export function parseGlobalEgressAllowedRules(
     const parsed = URL.parse(candidate);
     if (!parsed || (parsed.protocol !== "https:" && parsed.protocol !== "http:") ||
       parsed.username || parsed.password || parsed.pathname !== "/" || parsed.search || parsed.hash) {
-      throw new Error(`Invalid global Substrate egress host: ${trimmed}`);
+      throw new Error("Invalid global Substrate egress host");
     }
     const hostname = parsed.hostname.toLowerCase();
     if (!EGRESS_HOST_PATTERN.test(hostname)) {
-      throw new Error(`Invalid global Substrate egress host: ${trimmed}`);
+      throw new Error("Invalid global Substrate egress host");
     }
     const port = Number(parsed.port || (parsed.protocol === "http:" ? "80" : "443"));
     if (!Number.isSafeInteger(port) || port < 1 || port > 65535) {
-      throw new Error(`Invalid global Substrate egress port: ${trimmed}`);
+      throw new Error("Invalid global Substrate egress port");
     }
     const key = `${hostname}:${port}`;
     if (covered.has(key) || covered.has(`${hostname}:*`)) continue;

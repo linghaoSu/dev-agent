@@ -1,0 +1,43 @@
+# Gateway and egress for external Substrate
+
+Use this guide with an existing Substrate installation on Kubernetes. Follow the [external cluster setup guide](./substrate-external) to configure the Control address, Atespace and read-only credential mount. Run the Control preflight first. For MR reviews, configure the [project, images and callback origin](./environment-variables#substrate-review-trial) in the private file and set `SUBSTRATE_ACTOR_JWT_ISSUER`.
+
+## Identify the firewall destinations
+
+Use the effective Compose files and environment on the deployment host. The example uses the external cluster override. For a deployment with a private override, retain its file order, project name, mounts and pinned images. Use a Server image containing the preflight.
+
+```bash
+check_review_network() {
+  docker compose --project-name dev-agent --env-file deploy/.env \
+    -f deploy/docker-compose.yml -f deploy/examples/substrate-external.compose.yml \
+    run --rm --no-deps -w /app/apps/server server \
+    node --import tsx src/runtime/substrate/check-egress.ts "$@"
+}
+check_review_network --targets
+```
+
+`--targets` reads local settings offline. It lists Control, issuer, model proxy and the union of configured baseline review destinations including optional previews. Keep this inventory private. Use it to size gateway firewall rules. Each Actor still receives its own policy. Sessions, project test destinations and per-task rules have separate scopes.
+
+| Connection | Destination and authorization | Where to verify the source IP |
+| --- | --- | --- |
+| Server → Control | TLS gRPC over HTTP/2 to the configured `address` with optional `authority`. Remote WorkerPool observation also needs HTTP/1.1 with mutual TLS on the same port. | At Control, check the direct or translated Server address. |
+| Server → issuer | HTTPS GET to `/openid/v1/jwks`. Node must trust the issuer certificate chain independently of the Control `caFile`. | Check the Server egress at the issuer. |
+| Actor → cluster egress gateway → Dev Agent Web | Exact HTTPS host and port in `review.reviewOrigin`. The gateway injects a short-lived Actor JWT. | Check the gateway egress or SNAT address at Web ingress. |
+| Actor → cluster egress gateway → GitLab and registries | Direct checkout uses a dedicated project read credential. Pack checkout obtains source from the callback origin. Package access follows the template rules. | Check the cluster egress at each destination. |
+| Server → model upstream | Direct by default. For supported providers, configure `SERVER_EGRESS_PROXY=socks5://relay.example.invalid:1080` if required. | At the upstream, check the proxy egress when enabled or the Server egress otherwise. |
+
+For proxy authentication store a single `username:password` line in a dedicated private file and point `SERVER_EGRESS_PROXY_AUTH_FILE` at its read-only container path. Control, JWKS and Actor callbacks use separate routes. Configure static source NAT in the cluster network. Confirm observed addresses at the gateway or destination. `PUBLIC_BASE_URL` cannot tell you the source IP.
+
+## Route and verify callbacks
+
+1. Resolve the callback hostname from the cluster gateway and trust its HTTPS certificate there. Use a dedicated `reviewOrigin` such as `https://review.example.invalid`, separate from GitLab. Forward `/internal/substrate/` to Dev Agent Web with the original method, path, Authorization and signature headers. Preserve streaming, route-specific size limits and timeouts. Avoid interactive login redirects.
+2. Keep the generated authentication policies. The base review JWT audience is `dev-agent-substrate-run-v1` with a 300-second lifetime. TLS passthrough alone cannot inject it. Leave `SUBSTRATE_EGRESS_ALLOWED_HOSTS` empty unless an additional destination is necessary. Use exact targets such as `packages.example.invalid:443`. This appends destinations for participating templates. It does not set a source IP. Keep Control, issuer and proxy endpoints out of this list.
+3. Run `check_review_network` on the deployment host. It parses review rules, proxy settings and any proxy authentication file, then uses the Server key loader to retrieve a non-empty JWKS. It creates no Actors and contacts no model or project repository. Proxy reachability, real token verification and callbacks still need a live check.
+4. From a diagnostic environment with the same DNS and network path as the cluster gateway, send an anonymous request to the enabled review ingress. Substitute the actual callback host.
+
+```bash
+curl --max-time 10 --silent --show-error --output /dev/null --write-out '%{http_code}\\n' \
+  https://review.example.invalid/internal/substrate/run/input
+```
+
+Expect 401. A redirect or HTML suggests the frontend intercepted the route. For 404 check the path and review configuration. A 401 only demonstrates rejection of an anonymous request. Finish with `/review --agent codex` on a synthetic Draft MR and verify the backend, revision, result receipt and cleanup. Repeat the same case on Docker and record browser results separately from static checks.

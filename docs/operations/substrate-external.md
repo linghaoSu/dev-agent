@@ -46,6 +46,6 @@ For a Kubernetes-hosted server, mount the same directory read-only from your sec
 
 ## Enable reviews and roll back
 
-1. Set `SUBSTRATE_ACTOR_JWT_ISSUER` to the HTTPS issuer origin. The server must reach and trust its `/openid/v1/jwks` endpoint independently of `caFile`. Actors must reach `review.reviewOrigin` through the Substrate egress gateway with the expected Actor JWT. Follow the gateway checklist in `docs/operations/substrate-egress.md`. Keep the Control endpoint out of the Actor allowlist.
+1. Set `SUBSTRATE_ACTOR_JWT_ISSUER` to the HTTPS issuer origin. The server must reach and trust its `/openid/v1/jwks` endpoint independently of `caFile`. Actors must reach `review.reviewOrigin` through the Substrate egress gateway with the expected Actor JWT. Follow the [gateway checklist](./substrate-egress) to list destinations and check the issuer. Keep the Control endpoint out of the Actor allowlist.
 2. Add the [review configuration](./environment-variables#substrate-review-trial) for one disposable project, including verified image digests, the Worker selector and project read secret. Grant only the listed scoped permissions. After the usual database migration and drain, use `dev_agent_substrate up -d --wait --no-deps server` on the running stack.
 3. Submit a small MR review. Confirm the selected project and reviewed commit, result delivery and Actor retirement. To stop new admissions, remove the project routes and restart the server with Control access intact. Wait for leases and cleanup to finish before removing the overlay or switching clusters.

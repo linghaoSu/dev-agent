@@ -1,0 +1,43 @@
+# 外部 Substrate 的网关与出口
+
+本页适用于已经运行 Substrate 的 Kubernetes 集群。先按[外部集群接入说明](./substrate-external)配好 Control 地址、Atespace 和只读凭据挂载，通过 Control 预检。要开通 MR 审查，还需在私有配置中填写[项目、镜像和回调源](../../operations/environment-variables#substrate-review-trial)，并配置 `SUBSTRATE_ACTOR_JWT_ISSUER`。
+
+## 网关应放行哪些地址
+
+以部署机上**当前生效的 Compose 文件和环境**运行下方命令。示例使用外部集群覆盖文件。已有专用覆盖文件时，保留原有组合、项目名、挂载和镜像版本。先使用包含预检命令的 Server 镜像。
+
+```bash
+check_review_network() {
+  docker compose --project-name dev-agent --env-file deploy/.env \
+    -f deploy/docker-compose.yml -f deploy/examples/substrate-external.compose.yml \
+    run --rm --no-deps -w /app/apps/server server \
+    node --import tsx src/runtime/substrate/check-egress.ts "$@"
+}
+check_review_network --targets
+```
+
+`--targets` 离线读取配置，输出控制面、签发方、模型代理和各项目基础审查规则的目标并集，包括可选预览。输出含部署地址，仅供管理员核对防火墙。不要将并集直接授予每个 Actor。会话、项目测试地址和按任务生成的策略另行授权。
+
+| 连接方向 | 目的地及认证 | 来源 IP 应在哪里核对 |
+| --- | --- | --- |
+| Dev Agent Server → Substrate Control | `address` 的端口，TLS 上的 HTTP/2 gRPC。按需设置 `authority`。读取远程 WorkerPool 还要允许同端口 HTTP/1.1 与双向 TLS。 | 在 Control 入口核对 Server 直连或 NAT 后的地址。 |
+| Server → 身份签发方 | HTTPS 读取 `/openid/v1/jwks`。Server 的 Node 信任链须包含签发方的根证书，Control 的 `caFile` 仅供 Control 使用。 | 在签发方核对 Server 出口。 |
+| Actor → 集群出口网关 → Dev Agent Web | `review.reviewOrigin` 的精确 HTTPS 主机和端口。网关向该目标注入短期 Actor JWT。 | 在 Web 入口核对集群网关的出口或 SNAT 地址。 |
+| Actor → 集群出口网关 → GitLab、依赖源 | 直接检出使用单独的项目只读凭据规则。包检出通过回调源获取代码。依赖源遵循对应模板的规则。 | 在各目标核对集群出口。 |
+| Server → 模型服务 | 默认直连。对支持代理的模型上游，按现有网络要求指定 `SERVER_EGRESS_PROXY=socks5://relay.example.invalid:1080`。 | 使用代理时在模型服务核对代理出口，否则核对 Server 出口。 |
+
+需要代理认证时把单行 `username:password` 放在专用私有文件，将 `SERVER_EGRESS_PROXY_AUTH_FILE` 指向容器内的只读文件。此代理不转发 Control、JWKS 或 Actor 回调。为集群设置固定出口时，在集群网络层设置 NAT，使用网关或目的端记录的实际源地址。不能从 `PUBLIC_BASE_URL` 推导。
+
+## 配置回调与验证
+
+1. 在集群出口网络解析回调域名，例如 `review.example.invalid`，并让网关信任该站点的 TLS 证书。配置 `reviewOrigin` 为 `https://review.example.invalid`，和 GitLab 分开。通过现有 Web 入口保留 `/internal/substrate/` 的完整路径和方法、Authorization、签名头和流式响应，沿用 Web 中按路径的大小与超时限制。禁止将这组请求重定向到交互登录页。
+2. 保留 Dev Agent 生成的认证策略。基础审查 JWT 的受众为 `dev-agent-substrate-run-v1`，有效期 300 秒。单纯的 TLS 透传无法注入认证头。`SUBSTRATE_EGRESS_ALLOWED_HOSTS` 可留空。确需额外访问时仅填写明确的主机与端口，如 `packages.example.invalid:443`。该项给使用它的模板追加出站规则，不能用来指定出口 IP。不要在其中添加 Control、签发方或代理地址。
+3. 在部署机运行 `check_review_network`。它检查审查规则、代理配置和认证文件，并使用服务端同一读钥逻辑获取非空 JWKS。此步骤不会创建 Actor、请求模型或访问项目仓库。它无法确认代理连通性、密钥能否验证真实令牌或集群回连是否成功。
+4. 从与出口网关使用相同 DNS 和网络的诊断环境，直接向已启用审查的 Web 入口发送无凭据请求。将示例域名替换为回调域名。
+
+```bash
+curl --max-time 10 --silent --show-error --output /dev/null --write-out '%{http_code}\\n' \
+  https://review.example.invalid/internal/substrate/run/input
+```
+
+该请求预期返回 401。重定向或 HTML 提示入口路由可能有误，404 时核对路径和服务端审查配置。401 只证明某一层拒绝了匿名请求。最终用一个合成 Draft MR 执行 `/review --agent codex`，核对实际后端、提交、回传结果和回收记录。用相同样例在 Docker 侧复核。浏览器回放和静态检查分别记录。
