@@ -197,7 +197,8 @@ export function interactiveCreateBlockReason(agent: CredentialAgent): string | u
   return undefined;
 }
 
-const VALUE_PLACEHOLDER: Record<CredentialAgent, Record<CreateMethod, string>> = {
+const VALUE_PLACEHOLDER: Record<CredentialAgent, Partial<Record<CreateMethod, string>>> = {
+  "addon-agy": { apikey: "粘贴 Google AI Studio 的 Gemini API Key" },
   codex: {
     apikey: "sk-••••••••••••••••",
     oauth: '粘贴 ~/.codex/auth.json 内容，如 {"tokens":{"access_token":"…"}}',

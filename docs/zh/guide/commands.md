@@ -272,7 +272,7 @@ MR 评审会分别读取最多十页评论和十页讨论，在上下文预算�
 
 | 工作 | Docker | 原生 Substrate | 核验要点 |
 | --- | --- | --- | --- |
-| 指派评审、`/review` | 内置 Agent 和已注册的 addon | Codex、已配置的 Claude 或兼容 Anthropic Messages 的 addon | 用同一提交检查相同文件、行号和问题。额外项目单独配置 |
+| 指派评审、`/review` | 内置 Agent 和已注册的 addon | Codex、已配置的 Claude、Anthropic Messages 扩展或 [Antigravity CLI](../operations/agent-addons.md#google-antigravity-cli-agy) | 用同一提交检查相同文件、行号和问题。额外项目单独配置 |
 | 提交更新复审 | 按项目触发 | Codex，需要开启更新复审 | 检查任务是否指向新 HEAD，已解决问题不重复报告 |
 | 生成审查视图和版本说明 | 可用 | Codex，生成和比较分别启用 | 旧版本不作为新问题的依据 |
 | 私有智能问答 | 整单、跨文件引用、图片、追问、停止 | 同样支持，需同一项目的私有问答执行器 | 两端均使用提问者的 Codex 凭证。换账号、版本、凭证或执行端不能继承他人或旧会话内容 |

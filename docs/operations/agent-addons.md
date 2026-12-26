@@ -48,7 +48,30 @@ docker buildx build -f docker/substrate-coding-agent-addon.Dockerfile \
   --build-arg ADDON_IMAGE="$ADDON_DIGEST" --tag "$REVIEW_IMAGE" --push .
 ```
 
-Set `substrateAnthropicImage` to the resulting digest. Missing support blocks the configured native MR review. Other provider protocols, arbitrary credential forwarding, native addon sessions, browser tasks and write operations are outside this Substrate adapter. The [synthetic adapter](https://github.com/linghaoSu/dev-agent/tree/main/fixtures/docker-coding-agent-addon) exercises both runner contracts in CI without a live upstream or cluster.
+Set `substrateAnthropicImage` to the resulting digest. Missing support blocks the configured native MR review. For Gemini, use the Antigravity adapter below. Substrate addons do not support arbitrary credential forwarding, native addon sessions, browser tasks or write operations. The [synthetic adapter](https://github.com/linghaoSu/dev-agent/tree/main/fixtures/docker-coding-agent-addon) exercises both runner contracts in CI without a live upstream or cluster.
+
+### Google Antigravity CLI (agy)
+
+In authorized, isolated CI, use the public Runner and Substrate Codex Runner from the same release. Set each `*_DIGEST` to a full image reference pinned by SHA-256. The two `*_TAG` values are destinations in your own registry. The recipe checks the SHA-512 digest and version of Google's Linux amd64 CLI 1.6.4.
+
+```bash
+docker buildx build --platform linux/amd64 -f docker/agy-addon.Dockerfile --target docker \
+  --build-arg RUNNER_IMAGE="$PUBLIC_RUNNER_DIGEST" --tag "$AGY_DOCKER_TAG" --push .
+docker buildx build --platform linux/amd64 -f docker/agy-addon.Dockerfile --target substrate \
+  --build-arg RUNNER_IMAGE="$SUBSTRATE_CODEX_RUNNER_DIGEST" --tag "$AGY_REVIEW_TAG" --push .
+```
+
+Replace both example references with the resulting image digests. Append the entry to your existing array and restart the server and workers. Omit `substrateGeminiImage` for Docker-only deployments.
+
+```dotenv
+CODING_AGENT_ADDONS='[{"id":"addon-agy","displayName":"Google Antigravity CLI","image":"registry.example.org/agy@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","login":["apikey"],"substrateGeminiImage":"registry.example.org/agy-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]'
+```
+
+1. Open **My credentials → New credential → Google Antigravity CLI · addon-agy**. Enter a [Gemini API key](https://antigravity.google/docs/install/?tab=cli) and choose **Verify**. The check requests one model from Google. Keep personal Google login caches off the server.
+2. Bind the credential to `addon-agy` in the project or group. In run preferences, set a Gemini API model ID such as `gemini-3.8-flash` and enter effort separately, for example `high`. The key must have access to the model.
+3. Comment `/review --agent addon-agy` on a test MR. Check the backend, model and actual review result in task details.
+
+Docker uses the selected credential for batch tasks and interactive terminals. Batch tasks use `accept-edits`. Operations requiring further approvals may be unavailable. Native Substrate supports assigned reviews and `/review` with the native model gateway enabled. The Actor receives a placeholder. The server checks the project, Actor, task, model and lease before forwarding to Google. Allow HTTPS egress to `generativelanguage.googleapis.com:443` from Docker and the native gateway. The Actor does not need direct Google access.
 
 ## Build with authorization
 

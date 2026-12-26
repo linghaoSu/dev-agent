@@ -461,6 +461,22 @@ describe("section rendering", () => {
     expect(componentSource).toContain("spellCheck={false}");
   });
 
+  it("asks for a Gemini key on the registered Antigravity credential form", () => {
+    const agent = "addon-agy";
+    const html = renderToStaticMarkup(createElement(CodingAgentAddons.Provider, {
+      value: [{ id: agent, displayName: "Google Antigravity CLI", login: ["apikey"] }],
+      children: createElement(CredentialDialog, {
+        existingLabels: [],
+        state: { ...credentialDialogInitialState(), agent, method: "apikey", source: "pasted" },
+        onChange() {}, onClose() {}, onSubmit() {},
+      }),
+    }));
+    expect(html).toContain("Google Antigravity CLI · addon-agy");
+    expect(html).toContain("Google AI Studio 的 Gemini API Key");
+    expect(html).toContain('type="password"');
+    expect(html).not.toContain("dev-agent-addon auth login");
+  });
+
   it("lists addon credentials after uninstall and offers only installed login methods", () => {
     const agent = "addon-ink";
     expect(groupCredentials([row({ agent })])[0]?.agent).toBe(agent);
