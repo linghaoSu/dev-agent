@@ -429,6 +429,7 @@ describe("task detail provenance tab alert accessibility", () => {
     expect(tabAccessibleName("溯源")).toBe("溯源");
     expect(tabAccessibleName("溯源", false)).toBe("溯源");
     expect(tabAccessibleName("溯源", true)).toBe("溯源（存在未解析候选块）");
+    expect(tabAccessibleName("Provenance", true, 2, "en")).toBe("Provenance 2 (Unparsed candidate blocks)");
   });
 
   it("includes the visible count badge in the tab's accessible name", () => {

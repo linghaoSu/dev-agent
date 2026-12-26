@@ -3,6 +3,7 @@ import { useId, useLayoutEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 
 import type { ApprovalItem } from "../api.ts";
+import { useTaskMessages } from "./task-i18n.ts";
 import { TaskTable, type TaskTableState } from "./TaskTable.tsx";
 import { taskGroupTargetLabel, type TaskGroup, type TaskGroupChildRow } from "../task-groups.ts";
 import { approvalPlanTypeLabel, approvalTargetLabel, type Filter } from "../task-status.ts";
@@ -72,6 +73,7 @@ export function TaskQueuePanel({
   onRetry: () => void;
   onSelectTask: (taskId: string, recording?: boolean) => void;
 }) {
+  const { locale, text } = useTaskMessages();
   const [attentionOpen, setAttentionOpen] = useState(false);
   const attentionId = useId();
   const known = state === "ready" || groups.length > 0;
@@ -99,11 +101,11 @@ export function TaskQueuePanel({
           <span className="cnt" title="已加载对象数与当前筛选的运行总数">
             {known ? groups.length : "—"} 个对象 · {totalCount ?? "—"} 次运行
           </span>
-          <button aria-controls={attentionId} aria-expanded={attentionOpen} className="text-button queue-attention-toggle"
+          <button lang={locale} aria-controls={attentionId} aria-expanded={attentionOpen} className="text-button queue-attention-toggle"
             onClick={() => {
               if (!attentionOpen) onOpenAttention();
               setAttentionOpen(!attentionOpen);
-            }} type="button">待我处理 <strong>{attention.length}</strong></button>
+            }} type="button">{text.attention} <strong>{attention.length}</strong></button>
         </div>
         {projectPath ? <div className="queue-project" role="group" aria-label="任务项目范围">
           <span title={projectPath}>{projectPath.split("/").at(-1)}</span>
@@ -126,18 +128,18 @@ export function TaskQueuePanel({
         </div>
       </div>
 
-      <section aria-label="待我处理" className="queue-attention" hidden={!attentionOpen} id={attentionId}>
+      <section lang={locale} aria-label={text.attention} className="queue-attention" hidden={!attentionOpen} id={attentionId}>
         {attention.length ? <>
-          <h3>计划审批</h3>
+          <h3>{text.plans}</h3>
           <ul>{attention.map((item) => (
             <li key={item.id}>
               <a href={item.links.plannotatorUrl ?? item.links.planArchiveUrl}>
-                <strong>{approvalPlanTypeLabel(item.type)} {approvalTargetLabel(item)}{item.target.title ? ` · ${item.target.title}` : ""}</strong>
+                <strong>{approvalPlanTypeLabel(item.type, locale)} {approvalTargetLabel(item)}{item.target.title ? ` · ${item.target.title}` : ""}</strong>
                 <span>{item.project.pathWithNamespace}</span>
               </a>
             </li>
           ))}</ul>
-        </> : <p>没有需要你处理的计划审批。</p>}
+        </> : <p>{text.noPlans}</p>}
       </section>
 
       {locatedNotice ? (

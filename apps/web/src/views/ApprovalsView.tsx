@@ -1,3 +1,4 @@
+import { useTaskMessages } from "../components/task-i18n.ts";
 import { EmptyPanel } from "../components/EmptyPanel.tsx";
 import { approvalActor, approvalPlanTypeLabel, approvalTargetLabel } from "../task-status.ts";
 import { getActorDisplayName, relativeTime } from "../components/shared.ts";
@@ -5,22 +6,6 @@ import { Search } from "lucide-react";
 import { useState } from "react";
 import type { ApprovalItem } from "../api.ts";
 import type { ApprovalActorFilter, ApprovalGroupBy, ApprovalTypeFilter } from "../task-status.ts";
-
-const actorFilters: Array<{ value: ApprovalActorFilter; label: string }> = [
-  { value: "mine", label: "我触发的" },
-  { value: "all", label: "全部人" },
-];
-
-const typeFilters: Array<{ value: ApprovalTypeFilter; label: string }> = [
-  { value: "all", label: "全部" },
-  { value: "issue", label: "Issue 计划" },
-  { value: "merge_request", label: "MR 修复计划" },
-];
-
-const groupOptions: Array<{ value: ApprovalGroupBy; label: string }> = [
-  { value: "project", label: "按项目" },
-  { value: "type", label: "按类型" },
-];
 
 /** The design shows the project's last path segment in the filter pills. */
 function projectPillLabel(path: string): string {
@@ -54,9 +39,23 @@ export function ApprovalsView({
   onProjectFilterChange: (project: string) => void;
   onTypeFilterChange: (type: ApprovalTypeFilter) => void;
 }) {
+  const { locale, text } = useTaskMessages();
+  const actorFilters = [
+    { value: "mine", label: text.mine },
+    { value: "all", label: text.everyone },
+  ] as const;
+  const typeFilters = [
+    { value: "all", label: text.all },
+    { value: "issue", label: approvalPlanTypeLabel("issue", locale) },
+    { value: "merge_request", label: approvalPlanTypeLabel("merge_request", locale) },
+  ] as const;
+  const groupOptions = [
+    { value: "project", label: text.byProject },
+    { value: "type", label: text.byType },
+  ] as const;
   const [archivingId, setArchivingId] = useState<string | null>(null);
   const archive = async (approval: ApprovalItem) => {
-    if (!window.confirm("归档不会审批或发送反馈，Plannotator 将不再恢复；以后仍可重新生成计划。确认归档？")) {
+    if (!window.confirm(text.confirmArchive)) {
       return;
     }
     setArchivingId(approval.id);
@@ -68,9 +67,9 @@ export function ApprovalsView({
   };
 
   return (
-    <div className="approvals-view">
+    <div className="approvals-view" lang={locale}>
       <div className="approvals-toolbar">
-        <div className="segmented" role="group" aria-label="触发人筛选">
+        <div className="segmented" role="group" aria-label={text.actorFilter}>
           {actorFilters.map((option) => (
             <button
               aria-pressed={actorFilter === option.value}
@@ -84,7 +83,7 @@ export function ApprovalsView({
             </button>
           ))}
         </div>
-        <div className="segmented" role="group" aria-label="类型筛选">
+        <div className="segmented" role="group" aria-label={text.typeFilter}>
           {typeFilters.map((option) => (
             <button
               aria-pressed={typeFilter === option.value}
@@ -97,14 +96,14 @@ export function ApprovalsView({
             </button>
           ))}
         </div>
-        <div className="segmented segmented-wrap" role="group" aria-label="项目筛选">
+        <div className="segmented segmented-wrap" role="group" aria-label={text.projectFilter}>
           <button
             aria-pressed={projectFilter === "all"}
             className={projectFilter === "all" ? "selected" : undefined}
             onClick={() => onProjectFilterChange("all")}
             type="button"
           >
-            全部项目
+            {text.allProjects}
           </button>
           {projects.map((project) => (
             <button
@@ -123,7 +122,7 @@ export function ApprovalsView({
             </button>
           ))}
         </div>
-        <div className="segmented approvals-group-toggle" role="group" aria-label="分组方式">
+        <div className="segmented approvals-group-toggle" role="group" aria-label={text.groupBy}>
           {groupOptions.map((option) => (
             <button
               aria-pressed={groupBy === option.value}
@@ -160,9 +159,9 @@ export function ApprovalsView({
         ))}
         {groups.length === 0 ? (
           <EmptyPanel
-            hint={actorFilter === "mine" && actorCounts.all > 0 ? "切换到「全部人」查看其他人触发的待审批" : "调整类型或项目筛选"}
+            hint={actorFilter === "mine" && actorCounts.all > 0 ? text.showOthers : text.adjustFilters}
             icon={<Search size={24} />}
-            label={actorFilter === "mine" && actorCounts.all > 0 ? "没有你触发的待审批" : "当前筛选无匹配审批"}
+            label={actorFilter === "mine" && actorCounts.all > 0 ? text.noOwn : text.noMatches}
           />
         ) : null}
       </div>
@@ -181,6 +180,7 @@ function ApprovalCard({
   archiveDisabled: boolean;
   onArchive: () => void;
 }) {
+  const { locale, text } = useTaskMessages();
   const actor = approvalActor(approval);
   return (
     <article className="approval-card">
@@ -191,8 +191,8 @@ function ApprovalCard({
             {approval.target.title ?? approval.planHash.slice(0, 12)}
           </strong>
         </div>
-        <span className="approval-type">{approvalPlanTypeLabel(approval.type)}</span>
-        <span className="status-chip pending">待审批</span>
+        <span className="approval-type">{approvalPlanTypeLabel(approval.type, locale)}</span>
+        <span className="status-chip pending">{text.pending}</span>
       </div>
       <div className="approval-meta">
         <span>{approval.project.pathWithNamespace}</span>
@@ -208,23 +208,23 @@ function ApprovalCard({
         ) : null}
         <span className="sep">·</span>
         <span>
-          {actor ? getActorDisplayName(actor) : "自动触发"} · {relativeTime(approval.createdAt)}提交
+          {actor ? getActorDisplayName(actor) : text.automatic} · {text.submitted(relativeTime(approval.createdAt, Date.now(), locale))}
         </span>
       </div>
       <div className="approval-actions">
         {approval.links.plannotatorUrl ? (
           <a className="text-button" href={approval.links.plannotatorUrl} target="_blank" rel="noreferrer">
-            Plannotator 审阅
+            {text.reviewPlan}
           </a>
         ) : (
-          <span className="status-badge">Plannotator 生成中</span>
+          <span className="status-badge">{text.generating}</span>
         )}
         <a className="text-button" href={approval.links.planArchiveUrl} target="_blank" rel="noreferrer">
-          计划归档
+          {text.planArchive}
         </a>
         {approval.links.gitlabTargetUrl ? (
           <a className="text-button" href={approval.links.gitlabTargetUrl} target="_blank" rel="noreferrer">
-            GitLab 目标
+            {text.target}
           </a>
         ) : null}
         <span className="approval-actions-spacer" />
@@ -234,7 +234,7 @@ function ApprovalCard({
           onClick={onArchive}
           type="button"
         >
-          {archiving ? "归档中" : "归档并关闭"}
+          {archiving ? text.archiving : text.archive}
         </button>
       </div>
     </article>

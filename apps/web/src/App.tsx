@@ -5,6 +5,7 @@ import { Link, NavLink, Navigate, Route, Routes, matchPath, useLocation, useSear
 import { ApiError, archiveApproval, cancelTask, fetchApprovals, fetchAuthSession, fetchTaskDetail, fetchTokenUsageDashboard, logout, rerunTask, type ApprovalItem, type AuthSession, type Task, type TaskDetail, type TokenUsageDashboard } from "./api.ts";
 import { isTaskDetailStable } from "./components/shared.ts";
 import { QuickAccessPalette, isMacPlatform } from "./components/QuickAccessPalette.tsx";
+import { TaskLocaleContext, useBrowserTaskLocale } from "./components/task-i18n.ts";
 import { getQuickAccessMessages } from "./components/quick-access-i18n.ts";
 import { ProjectStarsContext, useProjectStars } from "./use-project-stars.ts";
 import { useTheme, usePolling } from "./hooks.ts";
@@ -140,6 +141,8 @@ export function App() {
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
   const [theme, toggleTheme] = useTheme();
+  const taskLocale = useBrowserTaskLocale();
+  const taskPages = getQuickAccessMessages(taskLocale).pages;
 
   /** For the 404 fallback, which runs from a poll callback that must not depend on the queue. */
   const tasksRef = useRef<Task[]>([]);
@@ -582,7 +585,7 @@ export function App() {
   }, [filter, preferGroup, selectedId, selectedTask, setDefaultedParam, updateParams]);
   const activeCopy = activeView === "settings"
     ? { title: groupPath ? `${groupPath.split("/").at(-1)} · 群组设置` : settingsTitle(location.pathname, Boolean(auth?.canManageAgentAuth)) }
-    : viewCopy[activeView];
+    : activeView === "tasks" || activeView === "approvals" ? { title: taskPages[activeView] } : viewCopy[activeView];
   const visibleError = activeView === "approvals"
     ? approvalsError
     : activeView === "dashboard"
@@ -634,7 +637,7 @@ export function App() {
       to={{ pathname: item.to, search: location.search }}
     >
       <item.icon aria-hidden="true" size={15} />
-      <span>{item.label}</span>
+      <span>{item.to === "/tasks" ? taskPages.tasks : item.to === "/approvals" ? taskPages.approvals : item.label}</span>
       {item.to === "/approvals" && approvalCount > 0 ? <em className="nav-badge">{approvalCount}</em> : null}
     </NavLink>
   );
@@ -978,6 +981,8 @@ export function App() {
     </div>
   );
   return <CodingAgentAddons.Provider value={auth?.codingAgentAddons ?? []}>
-    <ProjectStarsContext.Provider value={projectStars}>{shell}</ProjectStarsContext.Provider>
+    <TaskLocaleContext.Provider value={taskLocale}>
+      <ProjectStarsContext.Provider value={projectStars}>{shell}</ProjectStarsContext.Provider>
+    </TaskLocaleContext.Provider>
   </CodingAgentAddons.Provider>;
 }

@@ -1,4 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { taskMessages, useTaskMessages, type TaskLocale } from "./task-i18n.ts";
 import { TaskProfileFiltered } from "./ProfileFilteredList.tsx";
 import { filteredFindingBlobUrl } from "./profile-filtered-shared.ts";
 import {
@@ -37,14 +38,15 @@ const panelDomId = (tab: DetailTab) => `task-detail-panel-${tab}`;
  * sighted users and a spoken suffix for assistive technology. The normal state
  * stays free of any alert wording so the name does not cry wolf.
  */
-export const ALERT_TAB_SUFFIX = "存在未解析候选块";
+export const ALERT_TAB_SUFFIX = taskMessages["zh-CN"].parseAlert;
 
-export function tabAccessibleName(label: string, alert?: boolean, count?: number): string {
+export function tabAccessibleName(label: string, alert?: boolean, count?: number, locale: TaskLocale = "zh-CN"): string {
   // The explicit aria-label overrides the button's subtree, so everything a
   // sighted user can see on the tab — the visible count badge included — must
   // be repeated here or assistive technology loses it.
   const base = typeof count === "number" && count > 0 ? `${label} ${count}` : label;
-  return alert ? `${base}（${ALERT_TAB_SUFFIX}）` : base;
+  if (!alert) return base;
+  return locale === "en" ? `${base} (${taskMessages.en.parseAlert})` : `${base}（${ALERT_TAB_SUFFIX}）`;
 }
 
 export function TaskDetail({
@@ -77,6 +79,7 @@ export function TaskDetail({
   onSelectTask?: (taskId: string) => void;
   onReturnToQueue?: () => void;
 }) {
+  const { locale, text } = useTaskMessages();
   const [activeTab, setActiveTab] = useState<DetailTab>("overview");
   // The terminal unmounts on tab navigation; keep the last live confirmation
   // here so an idle detail poll does not discard the current Session's hint.
@@ -140,12 +143,12 @@ export function TaskDetail({
   );
 
   const tabs = [
-    { id: "overview", label: "概览" },
-    { id: "transcript", label: "运行过程" },
-    { id: "terminal", label: "终端" },
-    { id: "skills", label: "技能", count: skills.length },
-    { id: "provenance", label: "溯源", dot: hasProvenance, alert: hasFunnelParseLoss },
-    { id: "recording", label: "录制", dot: hasRecording },
+    { id: "overview", label: text.tabs.overview },
+    { id: "transcript", label: text.tabs.transcript },
+    { id: "terminal", label: text.tabs.terminal },
+    { id: "skills", label: text.tabs.skills, count: skills.length },
+    { id: "provenance", label: text.tabs.provenance, dot: hasProvenance, alert: hasFunnelParseLoss },
+    { id: "recording", label: text.tabs.recording, dot: hasRecording },
   ] satisfies Array<{ id: DetailTab; label: string; count?: number; dot?: boolean; alert?: boolean }>;
 
   const consumedRecording = useRef<typeof recordingRequest>(undefined);
@@ -159,22 +162,22 @@ export function TaskDetail({
   }, [recordingRequest, taskId, recordingIndex]);
 
   const backToQueue = onReturnToQueue && (
-    <button aria-label="返回任务队列" className="task-mobile-return" type="button" onClick={onReturnToQueue}>
-      <ChevronLeft aria-hidden="true" size={14} />任务队列
+    <button aria-label={text.back} className="task-mobile-return" type="button" onClick={onReturnToQueue}>
+      <ChevronLeft aria-hidden="true" size={14} />{text.queue}
     </button>
   );
 
   if (!selectedTask) {
     return (
-      <aside className="detail-panel">
+      <aside className="detail-panel" lang={locale}>
         <div className="panel-head compact">
           {backToQueue}
           <div>
-            <h2>任务详情</h2>
-            <p>未选择任务</p>
+            <h2>{text.details}</h2>
+            <p>{text.noSelection}</p>
           </div>
         </div>
-        <EmptyPanel label="从左侧列表选择一个任务查看详情。" />
+        <EmptyPanel label={text.selectTask} />
       </aside>
     );
   }
@@ -200,8 +203,8 @@ export function TaskDetail({
   );
   const targetType = selectedTask.mergeRequest ? "MR" : selectedTask.issue ? "Issue" : undefined;
   const agent = run.agent === "codex" ? "Codex" : run.agent === "claude" ? "Claude Code" : run.agent;
-  const model = modelFactFor(run, observedModels)?.value ?? "未记录";
-  const credential = credentialAttributionFact(run.authSource)?.value ?? "未记录";
+  const model = modelFactFor(run, observedModels, locale)?.value ?? text.missing;
+  const credential = credentialAttributionFact(run.authSource, locale)?.value ?? text.missing;
 
   const focusTab = (index: number) => {
     const target = tabs[(index + tabs.length) % tabs.length];
@@ -235,7 +238,7 @@ export function TaskDetail({
   };
 
   return (
-    <aside className="detail-panel">
+    <aside className="detail-panel" lang={locale}>
       <div className="panel-head compact detail-head">
         <div className="detail-toolbar">
           {backToQueue}
@@ -251,10 +254,10 @@ export function TaskDetail({
             {canRerunTask(selectedTask) ? (
               <>
                 <select
-                  aria-label="重跑使用的 Runner"
+                  aria-label={text.runner}
                   className="agent-select rerun-agent-select"
                   disabled={rerunInProgress}
-                  title="重跑时使用的 Runner；默认沿用原任务"
+                  title={text.runnerHint}
                   value={rerunAgent ?? selectedTask.agent}
                   onChange={(event) => setRerunChoice({ taskId: selectedTask.id, agent: event.currentTarget.value as Task["agent"] })}
                 >
@@ -263,25 +266,25 @@ export function TaskDetail({
                   <option value="opencode">opencode</option>
                 </select>
                 <button
-                  aria-label={rerunInProgress ? "触发中" : "重跑"}
+                  aria-label={rerunInProgress ? text.starting : text.rerun}
                   className="text-button"
                   disabled={rerunInProgress}
                   onClick={() => onRerunTask(selectedTask, rerunAgent !== selectedTask.agent ? rerunAgent : undefined)}
                   type="button"
                 >
                   <RotateCw size={15} />
-                  <span>{rerunInProgress ? "触发中" : "重跑"}</span>
+                  <span>{rerunInProgress ? text.starting : text.rerun}</span>
                 </button>
               </>
             ) : !isTerminalStatus(selectedTask.status) ? (
               <button
-                aria-label="取消"
+                aria-label={text.cancel}
                 className="danger-button"
                 onClick={() => onCancelTask(selectedTask)}
                 type="button"
               >
                 <CircleStop size={15} />
-                <span>取消</span>
+                <span>{text.cancel}</span>
               </button>
             ) : null}
           </div>
@@ -305,24 +308,24 @@ export function TaskDetail({
               </Tooltip.Portal>
             </Tooltip.Root>
           </Tooltip.Provider>
-          <StatusChip task={selectedTask} />
+          <StatusChip task={selectedTask} locale={locale} />
         </div>
-        <dl aria-label="运行摘要" className="detail-run-facts">
+        <dl aria-label={text.summary} className="detail-run-facts">
           <div><dt>Agent</dt><dd>{agent}{run.runnerExecution?.backend && ` · ${run.runnerExecution.backend.toUpperCase()}`}</dd></div>
-          <div><dt>模型</dt><dd title={model}>{model}</dd></div>
-          <div><dt>凭证</dt><dd title={credential}>{credential}</dd></div>
-          {run.triggerActor && <div className="detail-actor"><dt>触发者</dt><dd title={run.triggerActor.username}>{run.triggerActor.username}</dd></div>}
+          <div><dt>{text.model}</dt><dd title={model}>{model}</dd></div>
+          <div><dt>{text.credential}</dt><dd title={credential}>{credential}</dd></div>
+          {run.triggerActor && <div className="detail-actor"><dt>{text.actor}</dt><dd title={run.triggerActor.username}>{run.triggerActor.username}</dd></div>}
         </dl>
         <div className="detail-compact-project">{projectLink}</div>
       </div>
 
-      <div className="detail-tabs" role="tablist" aria-label="任务详情视图">
+      <div className="detail-tabs" role="tablist" aria-label={text.tabList}>
         {tabs.map((tab, index) => {
           const selected = activeTab === tab.id;
           return (
             <button
               aria-controls={panelDomId(tab.id)}
-              aria-label={tabAccessibleName(tab.label, tab.alert, tab.count)}
+              aria-label={tabAccessibleName(tab.label, tab.alert, tab.count, locale)}
               aria-selected={selected}
               className={selected ? "detail-tab active" : "detail-tab"}
               id={tabDomId(tab.id)}
@@ -359,7 +362,7 @@ export function TaskDetail({
         tabIndex={0}
       >
         {loading ? (
-          <LoadingPanel label="正在加载任务详情…" />
+          <LoadingPanel label={text.loading} />
         ) : (
           <RecordingContext.Provider value={{
             taskId: run.id,
@@ -373,7 +376,7 @@ export function TaskDetail({
             {activeTab === "overview" ? (
               <>
                 {selectedDetail?.substrateVisualVerification && <div className="pref-row" data-testid="visual-result">
-                  <strong>浏览器视觉验证</strong><span>{visualReviewStatus(selectedDetail)}</span>
+                  <strong>{text.visual}</strong><span>{visualReviewStatus(selectedDetail, locale)}</span>
                 </div>}
                 <TaskSummary
                   auditEvents={selectedDetail?.auditEvents}
@@ -398,7 +401,7 @@ export function TaskDetail({
                   filtered={detail?.task.id === selectedTask.id ? detail.profileFiltered : undefined}
                   key={selectedTask.id}
                 />
-                {!reviewOverview ? <AuditTimeline events={selectedDetail?.auditEvents ?? []} /> : null}
+                {!reviewOverview ? <AuditTimeline locale={locale} events={selectedDetail?.auditEvents ?? []} /> : null}
               </>
             ) : null}
 
@@ -443,7 +446,7 @@ export function TaskDetail({
                   />
                 </div>
               ) : (
-                <EmptyPanel label="暂无浏览器录制。" hint={selectedDetail ? "本次录制不可用或已过期。" : undefined} />
+                <EmptyPanel label={text.noRecording} hint={selectedDetail ? text.expired : undefined} />
               )
             ) : null}
           </RecordingContext.Provider>
@@ -453,26 +456,24 @@ export function TaskDetail({
   );
 }
 
-const triggerLabels = { all: "所有 MR", promptKeywords: "Prompt 关键词", mrKeywords: "MR 标题或描述关键词",
-  mrLabels: "MR 标签", issueLabels: "Issue 标签" };
-
-export function visualReviewStatus(detail: TaskDetailData): string {
+export function visualReviewStatus(detail: TaskDetailData, locale: TaskLocale = "zh-CN"): string {
+  const text = taskMessages[locale];
   const mode = detail.substrateVisualVerification;
-  if (mode === "off") return "未开启";
-  if (mode === "unmatched") return "未命中触发规则";
-  if (mode === "settings-error") return "不可用 · 无法读取设置或关联信息";
+  if (mode === "off") return text.off;
+  if (mode === "unmatched") return text.unmatched;
+  if (mode === "settings-error") return text.settingsError;
   if (!mode) return "";
   const trigger = detail.substrateVisualVerificationTrigger;
-  const reason = trigger ? "命中" + triggerLabels[trigger] + " · " : "";
-  if (mode === "unavailable") return reason + "运行器缺失";
+  const reason = trigger ? text.matched + text.triggers[trigger] + " · " : "";
+  if (mode === "unavailable") return reason + text.unavailable;
   const operations = detail.browserArtifacts?.operations ?? [];
   if (operations.length) {
     const failed = operations.filter(op => op.status === "failed").length;
     const ok = operations.filter(op => op.status === "ok").length;
     const unknown = operations.length - failed - ok;
-    const counts = [failed && `失败 ${failed} 次`, ok && `成功 ${ok} 次`, unknown && `结果未知 ${unknown} 次`];
-    const recording = detail.browserArtifacts?.available ? "，详见录制" : "";
-    return reason + "浏览器操作 · " + counts.filter(Boolean).join("、") + recording;
+    const counts = [failed && text.failed(failed), ok && text.passed(ok), unknown && text.unknown(unknown)];
+    const recording = detail.browserArtifacts?.available ? text.seeRecording : "";
+    return reason + text.operations + " · " + counts.filter(Boolean).join(text.separator) + recording;
   }
-  return reason + (isTerminalStatus(detail.task.status) ? "未执行 · 无浏览器操作记录" : "等待浏览器操作");
+  return reason + (isTerminalStatus(detail.task.status) ? text.noOperations : text.waiting);
 }

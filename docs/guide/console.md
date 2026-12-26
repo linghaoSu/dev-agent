@@ -1,5 +1,9 @@
 # Web Console (Users)
 
+The task detail header, tabs, overview, **Needs review** list and **Approvals** page follow your browser’s primary language. English variants use English. Other languages use Simplified Chinese. Switch the browser language and reload if your browser does not notify open tabs. This setting is independent of the agent’s output language. Task titles, plans, logs and server messages keep their original text.
+
+The rest of the queue, individual tab tools, project pages, settings, usage and skill management are outside this language pilot.
+
 The console address is provided by your administrator (in the form `https://<host>/`). Log in with your GitLab account; what you see depends on your permissions in the corresponding GitLab project: **Reporter and above can view, Developer and above can operate**.
 
 The main navigation opens Tasks, Projects, Usage and Skill packages. Open **更多** to see Approvals, your GitLab profile, and **系统管理** or the read-only **部署状态**, according to your role. Skill packages appear when the deployment enables the registry. On desktop, **最近项目** opens up to three projects from your current queue, in order of recent activity. To manage settings and connections across projects and groups, open **项目** and choose **管理项目与群组**.
