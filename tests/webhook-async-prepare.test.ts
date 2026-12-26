@@ -1486,6 +1486,29 @@ describe("webhook async preparation", () => {
     },
   );
 
+  it("explains a missing source head on the MR instead of silently ignoring /ci-commits", async () => {
+    const store = new InMemoryStore();
+    const queue = createQueue();
+    const gitlabClient = {
+      getMergeRequest: vi.fn(async () => ({ state: "opened" })),
+      getProjectMemberAccessLevel: vi.fn(async () => 30),
+      createMergeRequestNote: vi.fn(async () => ({ id: 999 })),
+    };
+    const app = await createServerApp({
+      config: createConfig(), store, queue, gitlabClient,
+      runner: { ensurePersistentContainer: vi.fn(), stopPersistentContainer: vi.fn() } as unknown as DockerAgentRunner,
+    });
+    const payload = reviewNotePayload("/ci-commits");
+    delete payload.merge_request!.last_commit;
+    const response = await app.inject({ method: "POST", url: "/gitlab/webhook", payload });
+    expect(response.json()).toEqual({ status: "ignored", reason: "missing_head_sha" });
+    expect(gitlabClient.createMergeRequestNote).toHaveBeenCalledWith(expect.objectContaining({
+      projectId: 123, mergeRequestIid: 45, body: expect.stringContaining("/ci-commits"),
+    }));
+    expect(queue.enqueue).not.toHaveBeenCalled();
+    await app.close();
+  });
+
   it("runs /ci-rebase on the agent named by --agent", async () => {
     const store = new InMemoryStore();
     const gitlabClient = {
@@ -1773,6 +1796,7 @@ describe("webhook async preparation", () => {
   it.each([
     ["batch", reviewNotePayload("/batch\n- [ ] implement it")],
     ["ci-rebase", reviewNotePayload("/ci-rebase")],
+    ["ci-commits", reviewNotePayload("/ci-commits")],
     ["MR plan approve", reviewNotePayload("/plan approve")],
     ["issue plan approve", issuePlanNotePayload("/plan approve")],
   ])("rejects Reporter access for %s", async (_label, payload) => {
@@ -1804,6 +1828,7 @@ describe("webhook async preparation", () => {
   it.each([
     ["fix", "/fix implement it"],
     ["ci-rebase", "/ci-rebase"],
+    ["ci-commits", "/ci-commits"],
   ])("fails closed for %s without an actor id", async (_label, command) => {
     const store = new InMemoryStore();
     const queue = createQueue();
@@ -4754,6 +4779,7 @@ describe("webhook async preparation", () => {
     ["slash fix", () => reviewNotePayload("/fix implement the requested change"), "MR_FIX_PLAN"],
     ["slash batch", () => reviewNotePayload("/batch\n- fix the first issue"), "MR_FIX_PLAN"],
     ["ci rebase", () => reviewNotePayload("/ci-rebase"), "CI_REBASE"],
+    ["ci commits", () => reviewNotePayload("/ci-commits"), "CI_COMMITS"],
   ] satisfies Array<[string, () => GitLabWebhookPayload, TriggerType]>)(
     "creates an initial status note for queued %s tasks",
     async (_label, payloadFactory, trigger) => {
@@ -4802,6 +4828,7 @@ describe("webhook async preparation", () => {
     ["slash fix", () => reviewNotePayload("/fix implement the requested change"), "MR_FIX_PLAN"],
     ["slash batch", () => reviewNotePayload("/batch\n- fix the first issue"), "MR_FIX_PLAN"],
     ["ci rebase", () => reviewNotePayload("/ci-rebase"), "CI_REBASE"],
+    ["ci commits", () => reviewNotePayload("/ci-commits"), "CI_COMMITS"],
   ] satisfies Array<[string, () => GitLabWebhookPayload, TriggerType]>)(
     "still queues %s when MR auto-fix is disabled",
     async (_label, payloadFactory, trigger) => {

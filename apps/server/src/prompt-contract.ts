@@ -1,3 +1,4 @@
+import { commitsWithRebase } from "./rebase-task-payload.ts";
 import type {
   GitLabContextSnapshot,
   IssueContextSnapshot,
@@ -221,7 +222,7 @@ export const CI_REBASE_RESULT_CONTRACT =
   "Final response result contract: start with `已完成 rebase:` when you rebased and pushed; start with `无法安全 rebase:` only when the rebase could not be completed, and explain the reason.";
 
 export const CI_COMMITS_RESULT_CONTRACT =
-  "Final response result contract: start with `已整理提交:` when you reorganized the commits, verified the final tree matches the original HEAD tree, and pushed; start with `无法安全整理提交:` only when the commits could not be reorganized, and explain the reason.";
+  "Final response result contract: start with `已整理提交:` when you reorganized the commits, verified the applicable tree and history checks above, and pushed; start with `无法安全整理提交:` only when the commits could not be reorganized, and explain the reason.";
 
 export function finalOutputInstructions(language?: PromptLanguage): string | undefined {
   if (!language || language === "none") return undefined;
@@ -547,7 +548,7 @@ export function renderCiCommitsTriggerContext(task: Task): string {
   const payload = task.payload;
   const commits = isRecord(payload) && isRecord(payload["ciCommits"]) ? payload["ciCommits"] : undefined;
   const targetHeadSha = stringValue(commits?.["targetHeadSha"]);
-  const rebase = commits?.["rebase"] === true || (task.command?.kind === "ci-commits" && task.command.rebase === true);
+  const rebase = commitsWithRebase(task);
   const instruction = stringValue(commits?.["instruction"]) ?? (task.command?.kind === "ci-commits" ? task.command.instruction : undefined);
   return [
     "CI commits reorganization trigger:",

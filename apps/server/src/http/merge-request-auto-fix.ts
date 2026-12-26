@@ -810,6 +810,12 @@ export async function queueCiCommitsFromSlashCommand(input: TaskCreationDeps & {
 }): Promise<Record<string, unknown>> {
   const target = await resolveMergeRequestPlanTarget(input.payload, input.store, input.gitlabClient);
   if (!target.ok) {
+    if (target.reason === "missing_head_sha") {
+      await writeMergeRequestPlanCommandNote(
+        input.gitlabClient, projectFromPayload(input.payload).id, mergeRequestFromPayload(input.payload).iid,
+        "`/ci-commits` 未创建任务。无法读取 MR 源分支的最新提交，请确认源分支存在且可访问后重试。",
+      );
+    }
     return { status: "ignored", reason: target.reason };
   }
   const { project, mergeRequest, headSha, generation, lifecycle } = target;

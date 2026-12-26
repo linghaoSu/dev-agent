@@ -1282,7 +1282,15 @@ export class Worker {
           containerId: "", workspacePath: "", onlyIfMissing: true,
         });
       }
-      if (rebase) return "Rebase the frozen source onto the frozen target using Git.";
+      if (task.trigger === "CI_REBASE") return "Rebase the frozen source onto the frozen target using Git.";
+      if (task.trigger === "CI_COMMITS") {
+        const { promptLanguage } = await this.promptPreferences(task);
+        const { prompt, composition, blockTexts } = buildPromptWithComposition(task, [], undefined, undefined, undefined, [], {
+          axRebaseCandidate: true, playwrightBrowser: false, promptLanguage,
+        });
+        await this.persistPromptComposition(task.id, composition, blockTexts, state.persistRedactor);
+        return prompt;
+      }
       // Change notices use the signed project input only, as in the ordinary workspace path.
       const notice = task.trigger === "PROFILE_CHANGE_NOTICE" || task.trigger === "PROFILE_HARVEST";
       if (notice) await this.store.setSkills(task.id, []);

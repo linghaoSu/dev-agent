@@ -11,6 +11,11 @@ export function frozenRebaseTarget(payload: unknown): { targetProjectId: number;
   return { targetProjectId, targetHeadSha };
 }
 
+export function commitsWithRebase(task: Pick<Task, "trigger" | "command" | "payload">): boolean {
+  return task.trigger === "CI_COMMITS" && (record(record(task.payload)?.ciCommits)?.rebase === true
+    || (task.command?.kind === "ci-commits" && task.command.rebase === true));
+}
+
 export interface FrozenRebaseRefs {
   sourceProject: ProjectRef;
   targetProject: ProjectRef;

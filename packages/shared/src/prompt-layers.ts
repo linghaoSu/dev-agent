@@ -252,6 +252,11 @@ export const PROMPT_BLOCKS: Readonly<Record<string, PromptBlockMeta>> = {
     label: "自动修复触发上下文",
     summary: "触发自动修复的评论与流水线失败摘要",
   },
+  "ci-commits-trigger-context": {
+    layer: "context",
+    label: "提交整理触发上下文",
+    summary: "源分支、目标提交、变基选项与整理要求",
+  },
   "ci-rebase-trigger-context": {
     layer: "context",
     label: "CI Rebase 触发上下文",

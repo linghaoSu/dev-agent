@@ -1,3 +1,4 @@
+import { commitsWithRebase } from "./rebase-task-payload.ts";
 import { createHash } from "node:crypto";
 import type {
   GitLabContextSnapshot,
@@ -535,8 +536,8 @@ function buildPromptInternal(
         : CI_REBASE_PUSH_PERMISSION
       : task.trigger === "CI_COMMITS"
         ? options.axRebaseCandidate
-          ? "Propose the commit reorganization plan only. The Worker constructs and publishes the verified source branch. Do not push or make GitLab API requests."
-          : CI_COMMITS_PUSH_PERMISSION
+          ? "Rewrite the commits locally with git. The Worker verifies and publishes the resulting HEAD. Do not push or make GitLab API requests."
+          : commitsWithRebase(task) ? CI_REBASE_PUSH_PERMISSION : CI_COMMITS_PUSH_PERMISSION
       : options.nativeDirectWrite
         ? "Modify files and run focused verification. Leave changes in the working tree. Do not commit, push, or use GitLab write APIs."
       : options.nativeApprovedPlanMarkdown
@@ -755,10 +756,7 @@ function buildPromptInternal(
   }
 
   if (task.trigger === "CI_COMMITS") {
-    const payload = task.payload as Record<string, unknown> | undefined;
-    const ciCommits = payload && typeof payload["ciCommits"] === "object" && payload["ciCommits"] !== null
-      ? payload["ciCommits"] as Record<string, unknown> : undefined;
-    const withRebase = ciCommits?.["rebase"] === true || (task.command?.kind === "ci-commits" && task.command.rebase === true);
+    const withRebase = commitsWithRebase(task);
     return result([
       ...preamble,
       statement(
@@ -775,6 +773,7 @@ function buildPromptInternal(
         withRebase
           ? "Keep history strictly linear on top of the frozen target commit (no merge commits). Primary goal: REDUCE unnecessary commits and reorganize the net diff into minimal, cohesive logical commits (typically 1–3 commits for a normal feature MR) — do NOT merely rewrite existing commit messages or preserve iterative history."
           : "Keep history strictly linear on top of the original merge-base (no merge commits, do not rebase onto a newer target commit). Primary goal: REDUCE unnecessary commits and reorganize the net diff into minimal, cohesive logical commits (typically 1–3 commits for a normal feature MR) — do NOT merely rewrite existing commit messages or preserve iterative history.",
+        "Follow the user's explicit commit count and grouping when supplied and safe. The default count and grouping are guidance only.",
         "Consolidation rule: fold ALL iterative follow-up commits on the same feature (review feedback fixes, wording/style tweaks, refactors, reverts/removals of earlier MR changes, WIP/fixups) into the logical commits they belong to, EVEN IF those commits already have valid Conventional Commit prefixes (`fix:`, `style:`, `refactor:`, etc.). Recommended workflow: run `git reset --soft <merge-base>` to inspect the net diff as a whole, then stage and commit by clean logical boundary (e.g. shared component/API, main feature, tests/docs — or a single commit if all changes serve one cohesive feature).",
         "Use the existing MR workspace checkout; do not create a new branch or open a new MR. Ensure `git status --porcelain` is empty before finishing.",
         "Commit message validation & hooks: if the repository configures commitlint or `.husky/commit-msg`, install dependencies if needed (e.g. `pnpm install` / `npm ci`) and validate every commit message against the project's commitlint/commit-msg rules. If a commit message fails validation, do NOT exit — fix the commit message and retry until it passes. Once each commit message satisfies the project's commit rules, you may commit with `git commit --no-verify` so pre-commit formatters/linters do not modify file content.",
