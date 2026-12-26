@@ -13,6 +13,20 @@ Verify the affected behavior before submitting a change. Run the smallest releva
 
 Vitest files live under `tests/`. Use a synthetic project, task, and agent response for reproducible checks. Schema changes should cover a clean database and a database with earlier migrations applied. For runtime recovery, observe the resulting task and remote identity, including the failure path. See [End-to-end verification](./e2e-testing) for fixture rules.
 
+## Docker and Substrate parity
+
+Use the same inputs and expected outcomes on both backends when changing a task feature. Check the actual runner and commit in the task record. A successful pipeline alone does not prove that a particular backend ran. Keep each backend's credential, network and workspace isolation intact.
+
+| Step | Evidence to compare |
+| --- | --- |
+| Plan | The same synthetic Issue produces a plan without changing the repository. |
+| Review | Two Draft MRs with identical fixture bytes produce the same actionable finding on the same changed line. |
+| Repair | The task writes only the requested change to its own source branch. Check the new commit and job result. |
+| Repeat | Re-run the review on the new commit. Confirm the original finding is gone and the affected behavior works. |
+| Browser | Record the browser, entry point, observed values and artifacts. Distinguish a served app from an isolated file replay. A script-only check leaves browser verification open. |
+
+For example, render the sum of 2 and 3 next to a refresh counter. Seed the sum with the counter to reproduce a defect. After changing the seed to zero, the sum must remain 5 while the counter advances from 0 to 3. Keep the fixture and both target branches isolated from releases. For an authorized live rehearsal, leave the MRs in Draft and retain private evidence with their tasks. Report any unsupported step, unexpected fallback or missing evidence separately.
+
 ## Console viewport scope
 
 Use desktop browsers for console design, implementation and visual acceptance. A 1440 × 900 viewport matches the desktop fixtures. For the project picker, check the entire focus outline, error message spacing and retry button alignment. Narrow-screen and mobile layouts require no separate adaptation or screenshots. Existing narrow fixtures and historical designs do not define new acceptance criteria.

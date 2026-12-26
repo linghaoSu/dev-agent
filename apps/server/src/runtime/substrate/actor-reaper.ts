@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import { isAbsolute } from "node:path";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { TERMINAL_TASK_STATUSES } from "../../prisma-store.ts";
@@ -6,6 +7,7 @@ import type { SubstrateActorService } from "./actor-service.ts";
 
 interface CleanupConfig {
   address: string;
+  authority?: string;
   atespace: string;
   caFile?: string;
   tokenFile?: string;
@@ -21,17 +23,19 @@ const FILE_FIELDS = ["caFile", "tokenFile", "certFile", "keyFile"] as const;
 export function parseSubstrateCleanupConfig(input: unknown): CleanupConfig {
   const error = () => new Error("Invalid Substrate Actor cleanup configuration");
   if (typeof input !== "object" || input === null || Array.isArray(input)) throw error();
-  const { address, atespace, ...files } = input as Record<string, unknown>;
+  const { address, authority, atespace, ...files } = input as Record<string, unknown>;
   if (typeof address !== "string" || !/^(?:[a-z0-9.-]+|\[[0-9a-f:]+\]):\d{1,5}$/i.test(address)
     || Number(address.slice(address.lastIndexOf(":") + 1)) <= 0
     || Number(address.slice(address.lastIndexOf(":") + 1)) > 65535
     || typeof atespace !== "string" || !NAMES.test(atespace)) throw error();
+  if (authority !== undefined && (typeof authority !== "string" || authority.length > 253 || isIP(authority)
+    || !authority.split(".").every(label => NAMES.test(label)))) throw error();
   if (Object.keys(files).some(key => !(FILE_FIELDS as readonly string[]).includes(key))) throw error();
   for (const file of Object.values(files)) {
     if (typeof file !== "string" || !isAbsolute(file) || /[\0\r\n]/.test(file)) throw error();
   }
   if (Boolean(files.certFile) !== Boolean(files.keyFile) || (!files.tokenFile && !files.certFile)) throw error();
-  return { address, atespace, ...files } as CleanupConfig;
+  return { address, atespace, ...(authority && { authority }), ...files } as CleanupConfig;
 }
 
 type ReaperDb = Pick<PrismaClient, "$queryRaw" | "$transaction">;

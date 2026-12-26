@@ -8,6 +8,10 @@ Use the repository's GitHub Actions workflows to run tests. Do not run tests or
 Docker builds on the workstation. Keep database integration and image builds
 in isolated remote CI.
 
+Keep user-facing task features in sync across Docker and Substrate. Exercise
+the same synthetic scenario on both backends and report any differences in
+behavior or evidence. See [backend parity](docs/development/testing.md#docker-and-substrate-parity).
+
 ## Product design
 
 Design and review the console for desktop browsers only. Narrow-screen and

@@ -368,7 +368,8 @@ export async function loadSubstrateRuntime(input: {
       ? new SubstrateViewPrewarmReceipts(input.db, new URL(input.gitlabBaseUrl).origin) : undefined;
     const reviewIndexReceipts = [review, ...additionalReviews].some(row => row?.allowUpdatedReview && row.indexImage)
       ? new SubstrateReviewIndexReceipts(input.db, new URL(input.gitlabBaseUrl).origin) : undefined;
-    const testEgressReservedHosts = [`https://${connection.address}`, input.gitlabBaseUrl, input.issuer, review?.reviewOrigin, session?.routerOrigin,
+    const testEgressReservedHosts = [`https://${connection.address}`, connection.authority && `https://${connection.authority}`,
+      input.gitlabBaseUrl, input.issuer, review?.reviewOrigin, session?.routerOrigin,
       viewHover?.viewHoverOrigin, viewHover?.vueRegistry, viewHover?.mixed?.vueRegistry, viewDiff?.viewDiffOrigin,
       dependencyScan?.scanOrigin, ...(input.goHoverNetwork ? goHoverServices(input.goHoverNetwork).services : [])]
       .flatMap(value => value && URL.parse(value)?.hostname ? [new URL(value).hostname] : []);

@@ -195,7 +195,7 @@ Docker is the default backend. Configure the project scope, images and authentic
 
 ### Substrate Actor cleanup
 
-`SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE` optionally points to a private JSON file for recovery of Actor runs already persisted by this server. The file contains `address` (`host:port`), `atespace`, and absolute paths to a bearer `tokenFile` or a matching `certFile` and `keyFile`. Set `caFile` to use a private root CA. The Control API connection uses TLS. Use the same control plane and atespace that created the recorded runs. The identity needs permission to get and delete Actors in that atespace.
+`SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE` optionally points to a private JSON file for recovery of Actor runs already persisted by this server. The file contains `address` (`host:port`), `atespace`, and absolute paths to a bearer `tokenFile` or a matching `certFile` and `keyFile`. Set `caFile` to use a private root CA. The Control API connection uses TLS. If a gateway address differs from the certificate name, set the optional `authority` to the exact DNS name. See [external Substrate setup and read-only check](./substrate-external). Use the same control plane and atespace that created the recorded runs. The identity needs permission to get and delete Actors in that atespace.
 
 When omitted, the server leaves the Substrate recovery client closed. This option enables startup and periodic recovery of terminal or orphaned Actors.
 
@@ -315,7 +315,7 @@ With a private `caFile`, client `certFile` and `keyFile` and no `tokenFile`,
 the application reads the same snapshot over mutual TLS from the configured
 Control host and port. Serve `GET /internal/worker-pool` there over HTTP/1.1
 alongside gRPC over HTTP/2. Require the scoped client certificate. The server
-certificate must cover the configured hostname. Return HTTP 200 with at most
+certificate must cover `authority` when set, otherwise the configured hostname. Return HTTP 200 with at most
 1 MiB of JSON within three seconds. Redirects and other unsuccessful responses
 leave the observation unavailable. No bearer token is sent.
 

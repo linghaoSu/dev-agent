@@ -221,8 +221,9 @@ describe("Substrate review runtime composition", () => {
       return loadSubstrateRuntime(input);
     };
     try {
-      const disabled = await load({ ...cleanup, review: oauth });
+      const disabled = await load({ ...cleanup, authority: "control.remote.invalid", review: oauth });
       try {
+        expect(disabled.testEgressReservedHosts).toEqual(expect.arrayContaining(["control.example.invalid", "control.remote.invalid"]));
         expect(disabled.interactive).toBeUndefined();
         expect(disabled.planActors).toBeUndefined();
         expect(disabled.reviewIndexReceipts).toBeDefined();

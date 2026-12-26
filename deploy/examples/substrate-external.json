@@ -1,0 +1,8 @@
+{
+  "address": "gateway.example.invalid:443",
+  "authority": "control.example.invalid",
+  "atespace": "dev-agent",
+  "caFile": "/run/secrets/substrate/ca.crt",
+  "certFile": "/run/secrets/substrate/client.crt",
+  "keyFile": "/run/secrets/substrate/client.key"
+}
