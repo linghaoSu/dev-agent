@@ -24,6 +24,15 @@ export async function readSessionMergeRequest(
   }
 }
 
+/** Task detail and open share the local check. Only open reads the live MR from GitLab. */
+export async function matchesTaskSessionLifecycle(store: SessionOpenDeps["store"], task: Task, docker: boolean) {
+  if (!task.mergeRequest) return true;
+  const lifecycle = await store.getMergeRequestLifecycle(task.project.id, task.mergeRequest.iid);
+  if (docker) return matchesDockerSessionWorkspace(task, lifecycle);
+  return !lifecycle || (lifecycle.status === "OPEN" && lifecycle.generation === (task.generation ?? 1) &&
+    (lifecycle.headSha === undefined || lifecycle.headSha === task.headSha));
+}
+
 /** The caller authenticates the GitLab user and verifies Developer access to the task's project. */
 export async function openOwnedTaskSession(
   { store, sessions, gitlabUserClientFactory }: SessionOpenDeps,
@@ -44,9 +53,7 @@ export async function openOwnedTaskSession(
         (mergeRequest.diff_refs?.head_sha !== undefined && mergeRequest.diff_refs.head_sha !== task.headSha)) {
       throw new SessionActionError("merge_request_changed", 409, "Merge request closed or head changed; refresh the task");
     }
-    const lifecycle = await store.getMergeRequestLifecycle(task.project.id, task.mergeRequest.iid);
-    if (docker ? !matchesDockerSessionWorkspace(task, lifecycle) : lifecycle && (lifecycle.status !== "OPEN" || lifecycle.generation !== (task.generation ?? 1) ||
-        (lifecycle.headSha !== undefined && lifecycle.headSha !== task.headSha))) {
+    if (!await matchesTaskSessionLifecycle(store, task, docker)) {
       throw new SessionActionError("merge_request_changed", 409, "Merge request lifecycle changed; refresh the task");
     }
   }

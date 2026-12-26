@@ -186,6 +186,27 @@ describe.each(["docker", "substrate"] as const)("%s task terminal", backend => {
     } finally { await f.sessions.close(f.task.id); await f.app.close(); }
   });
 
+  it.each(["closed", "new generation", "new head"])("keeps close available but blocks reopen for a %s lifecycle", async change => {
+    const f = await fixture({}, backend);
+    const detail = async () => (await f.app.inject({ url: `/api/tasks/${f.task.id}`,
+      headers: { cookie: "synthetic-test-cookie" } })).json();
+    try {
+      const opening = (await f.post("open")).json().session;
+      await f.store.upsertMergeRequestLifecycle({
+        projectId: 123, mergeRequestIid: 45, generation: change === "new generation" ? 2 : 1,
+        status: change === "closed" ? "CLOSED" : "OPEN", headSha: change === "new head" ? "b".repeat(40) : f.task.headSha,
+        containerId: f.task.containerId ?? "", workspacePath: f.task.workspacePath ?? "",
+      });
+      expect(await detail()).toMatchObject({ sessionTerminalOpen: true, session: opening });
+      expect((await f.post("close", { sessionId: opening.id })).statusCode).toBe(200);
+      expect((await detail()).sessionTerminalOpen).toBe(false);
+      expect(f.getMergeRequest).toHaveBeenCalledTimes(1); // Only the first open contacted GitLab.
+      const blocked = await f.post("open");
+      expect(blocked.statusCode).toBe(409);
+      expect(blocked.json()).toMatchObject({ reason: "merge_request_changed" });
+    } finally { await f.sessions.close(f.task.id); await f.app.close(); }
+  });
+
   it("refuses a changed MR before opening a terminal", async () => {
     const f = await fixture({}, backend);
     try {

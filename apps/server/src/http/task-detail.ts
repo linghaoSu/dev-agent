@@ -13,11 +13,12 @@ import { dockerPlaywrightPreviewUrl, isDockerPreviewTask, isDockerReview, skipDo
 import { hasBrowserVideo, browserArtifactsWithUrls, browserPreviewUrlForTask, openBrowserArtifactFile, readBrowserArtifacts, resolveBrowserTaskArtifactDir } from "../browser-artifacts.ts";
 import { browserTaskArtifactDirCandidates } from "../runner-options.ts";
 import { runnerContextReuseFromPayload } from "../context-reuse.ts";
-import { isDockerSessionSource, matchesDockerSessionWorkspace, type TaskSnapshotStore } from "../store.ts";
+import { isDockerSessionSource, type TaskSnapshotStore } from "../store.ts";
 import { rebuildPromptFromBlocks } from "../prompt-preview.ts";
 import { auditForOperatorApi, browserArtifactContentType, browserArtifactUrl, logsForOperatorApi, parseByteRange, taskForOperatorApi, type TaskApiOptions } from "./operator-api.ts";
 import { hasWriteScope, oauthUserFromRequest } from "./gitlab-user-auth.ts";
 import { sessionSummary } from "./task-session.ts";
+import { matchesTaskSessionLifecycle } from "./task-session-open.ts";
 import { DEVELOPER_ACCESS, REPORTER_ACCESS, type RouteAccess } from "./route-access.ts";
 
 export interface TaskDetailRouteDeps {
@@ -69,8 +70,7 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
     const authorized = ownedTerminal && user && hasWriteScope(user) && await hasProjectAccess(request, task.project.id, DEVELOPER_ACCESS);
     const session = !ownedTerminal || (authorized && storedSession?.gitlabUserId === user?.id) ? storedSession : undefined;
     const controls = authorized && (storedSession?.status === "OPEN" ? Boolean(session)
-      : docker ? matchesDockerSessionWorkspace(task, await store.getMergeRequestLifecycle(task.project.id, task.mergeRequest.iid))
-      : sessions.acceptsSubstrateSession?.(task));
+      : (docker || sessions.acceptsSubstrateSession?.(task)) && await matchesTaskSessionLifecycle(store, task, docker));
     return {
       task: {
         ...taskForOperatorApi(task, taskApiOptions()),
