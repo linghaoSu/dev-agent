@@ -226,6 +226,11 @@ try {
       }
       const { prompt, implementation } = JSON.parse(init.body);
       assert.equal(implementation, issueImplementation ? true : undefined);
+      if (!issueImplementation) {
+        assert.ok(prompt.startsWith(input.prompt));
+        assert.match(prompt, /including changeSummary and comments/);
+        assert.doesNotMatch(prompt, /Chinese|中文/);
+      }
       receipt = { runId, targetSha, state: cancelled ? "running" : "exited", exitCode: 0, promptDigest: createHash("sha256").update(prompt).digest("hex") };
       if (cancelled) { receipt.implementation = true; return ok(); }
       if (issueImplementation) {
