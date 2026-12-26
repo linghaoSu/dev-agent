@@ -2,6 +2,7 @@ import type {
   GitLabContextSnapshot,
   IssueContextSnapshot,
   MergeRequestContextSnapshot,
+  PromptLanguage,
   Task,
 } from "@ci-agent/shared";
 import { autoFixFromTaskPayload, type AutoFixSourceSummary } from "./auto-fix-payload.ts";
@@ -11,8 +12,7 @@ import { inspectIntegrationDescription } from "./gitlab-context.ts";
  * Prompt text that permanently belongs to the shell (ci-agent), never to
  * legacy-skill-pack:
  *
- *  - wire format the reporter parses back (#47 C1/C2): the Chinese final
- *    output contract and the `已修复:` / `拒绝修复:` / `无法安全修复:` /
+ *  - wire format the reporter parses back (#47 C1/C2): the `已修复:` / `拒绝修复:` / `无法安全修复:` /
  *    `已完成 rebase:` / `无法安全 rebase:` result prefixes;
  *  - the push permission boundary, because the shell — not a skill — is the
  *    authority on protected branches and force pushes;
@@ -187,11 +187,11 @@ const STRUCTURED_RESULT_SUFFIX =
   " After that text, also emit a single fenced ```json block containing exactly {\"result\":\"fixed\"} or {\"result\":\"refused\"} so the CI Agent can classify the outcome without parsing prose.";
 
 export const REVIEW_FOLLOWUP_RESULT_CONTRACT =
-  "Final response result contract: start with `已修复:` when you handled, committed, and pushed the suggestion (note any unrun or failed checks in the summary rather than refusing); start with `拒绝修复:` or `无法安全修复:` only when no valid change could be made, and explain the reason in Chinese."
+  "Final response result contract: start with `已修复:` when you handled, committed, and pushed the suggestion (note any unrun or failed checks in the summary rather than refusing); start with `拒绝修复:` or `无法安全修复:` only when no valid change could be made, and explain the reason."
   + STRUCTURED_RESULT_SUFFIX;
 
 export const AUTO_FIX_RESULT_CONTRACT =
-  "Final response result contract: start with `已修复:` when you handled, committed, and pushed the fix (note any unrun or failed checks in the summary rather than refusing); start with `拒绝修复:` or `无法安全修复:` only when no valid change could be made, and explain the reason in Chinese."
+  "Final response result contract: start with `已修复:` when you handled, committed, and pushed the fix (note any unrun or failed checks in the summary rather than refusing); start with `拒绝修复:` or `无法安全修复:` only when no valid change could be made, and explain the reason."
   + STRUCTURED_RESULT_SUFFIX;
 
 export const NATIVE_IMPLEMENTATION_RESULT_CONTRACT = [
@@ -214,21 +214,23 @@ export const NATIVE_APPROVED_IMPLEMENTATION_RESULT_CONTRACT = [
 ].join("\n");
 
 export const APPROVED_PLAN_RESULT_CONTRACT =
-  "Final response result contract: start with `已修复:` when you handled, committed, and pushed the approved plan (note any unrun or failed checks in the summary rather than refusing); start with `拒绝修复:` or `无法安全修复:` only when no valid change could be made, and explain the reason in Chinese."
+  "Final response result contract: start with `已修复:` when you handled, committed, and pushed the approved plan (note any unrun or failed checks in the summary rather than refusing); start with `拒绝修复:` or `无法安全修复:` only when no valid change could be made, and explain the reason."
   + STRUCTURED_RESULT_SUFFIX;
 
 export const CI_REBASE_RESULT_CONTRACT =
-  "Final response result contract: start with `已完成 rebase:` when you rebased and pushed; start with `无法安全 rebase:` only when the rebase could not be completed, and explain the reason in Chinese.";
+  "Final response result contract: start with `已完成 rebase:` when you rebased and pushed; start with `无法安全 rebase:` only when the rebase could not be completed, and explain the reason.";
 
 export const CI_COMMITS_RESULT_CONTRACT =
-  "Final response result contract: start with `已整理提交:` when you reorganized the commits, verified the final tree matches the original HEAD tree, and pushed; start with `无法安全整理提交:` only when the commits could not be reorganized, and explain the reason in Chinese.";
+  "Final response result contract: start with `已整理提交:` when you reorganized the commits, verified the final tree matches the original HEAD tree, and pushed; start with `无法安全整理提交:` only when the commits could not be reorganized, and explain the reason.";
 
-export function finalOutputInstructions(): string {
+export function finalOutputInstructions(language?: PromptLanguage): string | undefined {
+  if (!language || language === "none") return undefined;
   return [
     "Final output language contract:",
-    "最终回答必须使用中文。",
-    "中间推理过程不需要输出；不要在最终回答中展示推理链。",
-    "如果返回会由 CI Agent 发布到 GitLab 的 JSON，所有面向人的 title/body/comment/message/description 字段都必须使用中文。",
+    language === "zh-CN"
+      ? "使用简体中文撰写最终回答和所有面向人的 JSON 文本，包括 GitLab 评论、评审摘要和视图。"
+      : "Write the final answer and all human-facing JSON text in English, including GitLab comments, review summaries and views.",
+    "Keep required result prefixes, JSON keys, enum values, identifiers, paths and quoted source text unchanged.",
   ].join("\n");
 }
 
@@ -250,13 +252,12 @@ export function finalOutputInstructions(): string {
 
 /** Ordered wire-format lines spliced into `reviewCommentInstructions()`. */
 export const REVIEW_JSON_WIRE_FORMAT_LINES = [
-  "2. Return explicit JSON for CI Agent to post as MR discussions. Use this shape: {\"changeSummary\":\"MR 变更涉及范围摘要，不是文件列表\",\"comments\":[{\"category\":\"issue\",\"severity\":\"high\",\"title\":\"short title\",\"body\":\"comment text\",\"path\":\"relative/file.ts\",\"line\":123}]}. Use comments without path/line for global MR threads.",
+  "2. Return explicit JSON for CI Agent to post as MR discussions. Use this shape: {\"changeSummary\":\"summary of the behavior change\",\"comments\":[{\"category\":\"issue\",\"severity\":\"high\",\"title\":\"short title\",\"body\":\"comment text\",\"path\":\"relative/file.ts\",\"line\":123}]}. Use comments without path/line for global MR threads.",
   "The optional top-level changeSummary summarizes the scope of MR behavior or feature changes; do not use it as a raw changed-file list.",
   "Each comment category classifies the problem type and must be one of: issue, suggestion, question, nitpick. Severity remains a separate impact dimension such as high, medium, or low.",
   "Assign category while judging each finding, not by mapping from severity afterwards: `issue` is a real defect (bug, regression, security or data problem, broken behavior, or something that must change before merge); `suggestion` means the code works but a concretely better approach exists (design, performance, maintainability, tests); `question` means correctness cannot be judged without an answer from the author; `nitpick` is trivial polish (naming, typos, formatting, comment wording).",
   "Each title is a one-sentence conclusion stated as the consequence a user or maintainer would observe, not a description of the code.",
   "When you use this JSON mode, end your final message with the JSON object itself: code identifiers, paths, and code blocks inside string values stay verbatim, and nothing follows the object.",
-  "结构化 review JSON 的 changeSummary 以及每条 comment 的 title/body 文本必须使用中文。",
 ];
 
 // ---------------------------------------------------------------------------
@@ -311,7 +312,7 @@ export const REVIEW_VIEW_RESULT_CONTRACT = [
   "- Final answer: only one JSON object, no other text, matching this shape (limits in characters / entries):",
   "{\"schemaVersion\":1,\"batch\":{\"title\":\"≤60\",\"summary\":\"≤400\"},\"intent\":\"≤120\",\"splitRationale\":\"≤300\",\"readingOrder\":[\"u1\"],\"units\":[{\"unitId\":\"u1\",\"title\":\"≤40, a conclusion\",\"selfAssessment\":{\"level\":\"clean|concern|defect\",\"reason\":\"≤120\",\"evidenceIds\":[\"e1\"]},\"role\":\"core|wiring|mechanical\",\"dependsOn\":[],\"hunkIds\":[\"f1.h1\"],\"fileIds\":[],\"narrative\":{\"facts\":[{\"text\":\"≤150 in total\",\"evidenceId\":\"e1\"}],\"briefed\":[{\"text\":\"≤250\"}],\"explained\":[{\"text\":\"≤500\"}],\"guided\":[{\"text\":\"≤500\"}]},\"flow\":{\"subject\":\"Commit\",\"anchor\":{\"path\":\"a.go\",\"startLine\":10,\"endLine\":20},\"before\":[{\"label\":\"≤24\",\"tone\":\"normal|error|result\",\"edge\":\"busy\",\"repeat\":3}],\"after\":[]},\"keyLines\":[{\"path\":\"a.go\",\"line\":12,\"code\":\"\",\"note\":\"≤120\"}],\"criteria\":{\"source\":{\"kind\":\"issue\",\"iid\":12,\"title\":\"...\"},\"items\":[{\"text\":\"≤80\",\"status\":\"done|not_done|no_evidence\",\"detail\":\"≤300\",\"evidenceIds\":[\"e2\"]}]},\"blastRadius\":[{\"title\":\"≤40\",\"detail\":\"≤300\",\"level\":\"info|warn|risk\",\"evidenceIds\":[]}],\"conflicts\":[{\"conflictId\":\"c1\",\"title\":\"意图冲突\",\"anchor\":{\"path\":\"a.go\",\"line\":15},\"sides\":[{\"label\":\"#12 · 工单\",\"statement\":\"≤120\",\"evidenceId\":\"e3\"},{\"label\":\"7d1e0b4\",\"statement\":\"≤120\",\"evidenceId\":\"e4\"}],\"current\":0,\"note\":\"≤200\"}],\"suggestion\":{\"verdict\":\"approve|request_changes|needs_decision\",\"items\":[{\"text\":\"≤200\",\"evidenceIds\":[],\"findingIndexes\":[0]}]},\"risks\":[{\"kind\":\"subtle|breaking|race|perf\",\"note\":\"≤80\",\"evidenceIds\":[\"e1\"]}],\"trace\":{\"input\":\"≤80\",\"steps\":[{\"before\":\"≤60\",\"after\":\"≤60\",\"diverges\":true}],\"evidenceId\":\"e1\"},\"pseudocode\":\"≤15 lines\"}],\"evidence\":[{\"id\":\"e1\",\"kind\":\"source\",\"label\":\"Source lines 10-20\",\"path\":\"a.go\",\"startLine\":10,\"endLine\":20}]}",
   "- Optional fields (`flow`, `criteria`, `dependsOn`, `fileIds`, `risks`, `trace`, `pseudocode`) may be omitted; list fields may be empty. `verdict = approve` means no items; `request_changes` needs at least one item; Limits: ≤ 8 keyLines, ≤ 10 criteria items, ≤ 6 blastRadius, ≤ 3 conflicts, ≤ 5 suggestion items per unit, ≤ 300 evidence entries.",
-  "- 所有面向人的文本（title、summary、intent、splitRationale、narrative、selfAssessment.reason、note、detail、statement、text、label、description、trace、pseudocode）必须使用中文；代码标识符、路径与引用原文保持原样。",
+  "- Preserve identifiers, paths and quoted text verbatim.",
 ].join("\n");
 
 /**
@@ -346,7 +347,7 @@ export const REVIEW_VIEW_PLAN_CONTRACT = [
   "- Final answer: only one JSON object, no other text, matching this shape (limits in characters):",
   "{\"batch\":{\"title\":\"≤60, the whole merge request\",\"summary\":\"≤400\"},\"intent\":\"≤120, the behaviour the whole merge request alters\",\"splitRationale\":\"≤300, why the groups are cut this way\",\"groups\":[{\"groupId\":\"g1\",\"title\":\"≤40\",\"summary\":\"≤200\",\"fileIds\":[\"f1\"],\"hunkIds\":[\"f3.h2\"],\"dependsOn\":[]}]}",
   "- `batch.title`, `batch.summary` and `intent` describe the change itself, never how this view is produced. Each later round also returns a `readingOrder` for its own units, so order groups outside in: the group a reader enters by first, then the groups it leads into.",
-  "- 所有面向人的文本（title、summary、intent、splitRationale）必须使用中文；代码标识符与路径保持原样。",
+  "- Preserve identifiers, paths and quoted text verbatim.",
 ].join("\n");
 
 /**
@@ -398,7 +399,7 @@ export const REVIEW_VIEW_COMPARE_ROUND_CONTRACT = [
   "- `addressed` and `open` need evidence: cite the evidence ids of the review view you just answered, or give new evidence in `evidence` with the same kinds and fields as the view (`source` {path, startLine, endLine?}, `doc`, `history`, `ticket`, `graph`, `finding`, `gap`). Paths and lines refer to this checkout's head. The CI Agent verifies every new evidence entry; an item whose evidence does not verify is shown as `unknown`.",
   "- Final answer: only one JSON object, no other text, matching this shape (limits in characters):",
   "{\"previousItems\":[{\"itemId\":\"g2.u3.s1\",\"status\":\"addressed|open|unknown\",\"note\":\"≤120\",\"evidenceIds\":[\"e4\"]}],\"evidence\":[{\"id\":\"n1\",\"kind\":\"source\",\"label\":\"≤40\",\"path\":\"a.go\",\"startLine\":10,\"endLine\":12}]}",
-  "- `note` 与 evidence 的 `label` 必须使用中文；代码标识符与路径保持原样。",
+  "- Preserve identifiers, paths and quoted text verbatim.",
 ].join("\n");
 
 /**
@@ -413,7 +414,7 @@ export const REVIEW_VIEW_COMPARE_EXPLAIN_CONTRACT = [
   "- Final answer: only one JSON object, no other text, matching this shape (limits in characters / entries):",
   "{\"explanation\":{\"summary\":\"≤400\",\"items\":[{\"title\":\"≤40\",\"detail\":\"≤300\",\"unitIds\":[\"g1.u2\"],\"evidenceIds\":[\"e1\"]}]},\"evidence\":[{\"id\":\"e1\",\"kind\":\"source\",\"label\":\"≤40\",\"path\":\"a.go\",\"startLine\":10}]}",
   "- At most 8 items. `unitIds` name units of either version from the input.",
-  "- summary、title、detail 与 evidence 的 label 必须使用中文；代码标识符与路径保持原样。",
+  "- Preserve identifiers, paths and quoted text verbatim.",
 ].join("\n");
 
 // ---------------------------------------------------------------------------
@@ -454,8 +455,9 @@ export const BROWSER_STACK_ENV_KEYS: readonly string[] = [
   "BROWSER_RECORDING_ENABLED",
 ];
 
-export function renderBrowserEnvironment(env: Record<string, string> | undefined): string | undefined {
+export function renderBrowserEnvironment(env: Record<string, string> | undefined, playwright = false): string | undefined {
   const lines = BROWSER_STACK_ENV_KEYS
+    .filter((key) => !playwright || !key.startsWith("SELENIUM_"))
     .map((key) => env?.[key] ? `${key}=${env[key]}` : undefined)
     .filter((line): line is string => Boolean(line));
 

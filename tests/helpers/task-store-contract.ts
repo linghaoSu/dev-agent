@@ -13,6 +13,7 @@ import {
   type TaskStore,
 } from "../../apps/server/src/store.ts";
 import { publicMrQuestionDedupeSuffix } from "../../apps/server/src/review-question/public-task.ts";
+import { resolvePromptLanguage } from "../../apps/server/src/prompt-language.ts";
 import { mergeProviderResolvedPayload, providerResolvedFromTask } from "../../apps/server/src/provider-config.ts";
 import { REDACT_STORED_TEXT_LOG_PAGE } from "../../apps/server/src/prisma-store.ts";
 import {
@@ -5046,6 +5047,28 @@ export function defineTaskStoreContract({
     });
 
     describe("scope settings", () => {
+      it("resolves prompt language through nested groups and clears a choice without touching the project prompt", async () => {
+        await withStore(createStore, async (store) => {
+          const project = { id: 42, pathWithNamespace: "org/sub/team/app" };
+          const effective = () => resolvePromptLanguage(store, project);
+          await store.updateSystemSettings({ promptLanguage: "zh-CN" });
+          await store.updateGroupSettings("org", { promptLanguage: "en" });
+          await store.updateGroupSettings("org/sub", { promptLanguage: "none" });
+          await store.updateProjectSettings(42, { promptLanguage: "zh-CN" });
+          await store.updateProjectSettings(42, { projectPrompt: "Check changes" });
+          expect(await effective()).toEqual({ value: "zh-CN", source: { layer: "project" } });
+          await store.updateProjectSettings(42, { promptLanguage: null });
+          expect((await store.getProjectSettings(42)).projectPrompt).toBe("Check changes");
+          expect(await effective()).toEqual({ value: "none", source: { layer: "group", groupPath: "org/sub" } });
+          await store.updateGroupSettings("org/sub", { promptLanguage: null });
+          expect(await effective()).toEqual({ value: "en", source: { layer: "group", groupPath: "org" } });
+          await store.updateGroupSettings("org", { promptLanguage: null });
+          expect(await effective()).toEqual({ value: "zh-CN", source: { layer: "system" } });
+          await store.updateSystemSettings({ promptLanguage: null });
+          expect(await effective()).toEqual({ value: "none", source: { layer: "default" } });
+        });
+      });
+
       it("defaults the project's review view to inherit and keeps one row per project", async () => {
         await withStore(createStore, async (store) => {
           expect(await store.getProjectSettings(42)).toEqual({ projectId: 42, reviewViewMode: "inherit", reviewViewIgnoreRules: [], reviewAutoResolveMode: "inherit", reviewVisualVerification: null, reviewViewTiming: "inherit" });

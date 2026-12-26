@@ -109,7 +109,7 @@ function requiredReviewBrowserCheck(origin: string): string[] {
       "Use only the configured preview at " + origin + ". Do not start a server or substitute a mock page or another origin.",
     ]),
     "Once ready, run `ci-agent-playwright open <url>` on the permitted origin. Exercise the affected UI with a safe, non-destructive interaction, check the expected text or state and capture a screenshot with `shot` or `--shot`. Use `ci-agent-playwright end` to finalize the session even after a failed interaction. Stop any local preview you started only after the check.",
-    "If blocked, continue the code review. In the Chinese changeSummary state what actually ran, the precise blocker and what remains unverified, including any missing capture or recording receipt. Never disclose credentials or raw logs. Do not turn an environment problem into a code finding or claim visual verification from status, tests or file paths.",
+    "If blocked, continue the code review. In changeSummary state what actually ran, the precise blocker and what remains unverified, including any missing capture or recording receipt. Never disclose credentials or raw logs. Do not turn an environment problem into a code finding or claim visual verification from status, tests or file paths.",
   ];
 }
 
@@ -120,29 +120,23 @@ function requiredReviewBrowserCheck(origin: string): string[] {
  * hitting an integration environment, or driving a browser are all "runtime
  * validation"; which of them applies is the job of an installed skill.
  */
-export function runtimeValidationContract(requiredReviewOrigin?: string): string {
+export function runtimeValidationContract(browserEnabled: boolean, requiredReviewOrigin?: string): string {
   return [
     "Runtime validation contract:",
     ...(requiredReviewOrigin ? requiredReviewBrowserCheck(requiredReviewOrigin) : [
-      "Runtime validation (running the project, hitting an integration environment, driving a browser) is optional unless task-specific instructions below require it; static review and the project's own test suite are the default evidence.",
+      "Runtime validation (running the project or hitting an integration environment) is optional unless task-specific instructions below require it; static review and the project's own test suite are the default evidence.",
     ]),
     "Never invent validation results. If a required environment, entry point, or dependency is unavailable, report the exact reason and the affected confidence or plan risk.",
     "Validation is verification only: if it finds no problem, do not create a commit for validation itself, and never commit validation artifacts such as screenshots, videos, logs, or timeline files.",
     "Secrets found in env or in the issue/MR description are inputs only: use them for the requested validation target and never print their values.",
-    "When a visual or browser check was expected but the browser environment is missing, the final report MUST state `visualVerification: not_run` together with the exact names of the missing environment variables.",
+    ...(browserEnabled ? ["When a visual or browser check was expected but the browser environment is missing, the final report MUST state `visualVerification: not_run` together with the exact names of the missing environment variables."] : []),
     "Installed skills may extend this contract with stack-specific validation steps; follow them when present, and fall back to static review plus tests when none apply.",
   ].join("\n");
 }
 
 /**
- * Browser tool contract: shell-owned facts about `ci-agent-selenium`, the
- * browser session lifecycle, and the artifact wire format
- * `browser-artifacts.ts` reads back.
- *
- * Injected only when a skill that owns browser methodology is in play (Q2):
- * the runner env cannot gate it, because `BROWSER_TASK_ARTIFACT_DIR` is set
- * for every task once a deployment enables the browser stack. Testing policy
- * (what to assert, which states to drive) is not here — that is the skill's.
+ * Describe only the browser available to this task. Legacy Grid tasks still
+ * need the artifact format that the server reads from their shared volume.
  */
 export function browserToolContract(playwright = false, previewOrigin?: string): string {
   if (playwright) return [

@@ -123,6 +123,7 @@ export const SCENARIO_RE = /^tests\/e2e\/[^/]+\.e2e\.ts$/;
 export const PROMPT_SOURCES = [
   "apps/server/src/prompts.ts",
   "apps/server/src/prompt-contract.ts",
+  "apps/server/src/prompt-language.ts",
   "apps/server/src/prompt-methodology.ts",
   // Segments prompts and builds the binding preview; it assembles no task
   // prompt itself, but it shares the block table every prompt is cut by, so

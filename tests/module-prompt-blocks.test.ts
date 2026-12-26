@@ -13,7 +13,6 @@ import { PROFILE_HARVEST_STATEMENT, profileHarvestInstructions } from "../apps/s
 
 const PRE_BRANCH = [
   "skill-prompt",
-  "final-output-instructions",
   "runtime-validation-contract",
   "evidence-budget",
   "task-metadata",

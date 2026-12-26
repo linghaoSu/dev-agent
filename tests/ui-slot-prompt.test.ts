@@ -50,7 +50,7 @@ describe("slot injection rules (slot-prompt-preview-plan stage B)", () => {
     expect(html).toContain("替换通用方法 review-methodology");
     // Conditional blocks say when they appear.
     expect(html).toContain("浏览器工具契约");
-    expect(html).toContain("（加载了任一技能包时）");
+    expect(html).toContain("（任务启用了浏览器时）");
     // The slot sits after the workspace note and before the integration rules, as in the prompt.
     expect(html.indexOf("工作区就绪说明")).toBeLessThan(html.indexOf("✎ 槽位方法"));
     expect(html.indexOf("✎ 槽位方法")).toBeLessThan(html.indexOf("联调验证说明"));

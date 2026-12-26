@@ -81,10 +81,10 @@ describe("buildPrompt", () => {
     expect(prompt).toContain("Return explicit JSON for CI Agent to post as MR discussions");
     expect(prompt).toContain("\"changeSummary\"");
     expect(prompt).toContain("\"category\":\"issue\"");
-    expect(prompt).toContain("MR 变更涉及范围摘要");
+    expect(prompt).toContain("summary of the behavior change");
     expect(prompt).toContain("category classifies the problem type");
     expect(prompt).toContain("Severity remains a separate impact dimension");
-    expect(prompt).toContain("changeSummary 以及每条 comment 的 title/body 文本必须使用中文");
+    expect(prompt).not.toContain("必须使用中文");
     expect(prompt).toContain("Natural-language findings are for humans only and will not be parsed");
     expect(prompt).not.toContain("GITLAB_TOKEN");
     expect(prompt).not.toContain("PRIVATE-TOKEN");
@@ -104,18 +104,21 @@ describe("buildPrompt", () => {
     createBatchTask(),
     createAskTask(),
     createFallbackTask(),
-  ])("requires Chinese final output for $trigger", (task) => {
-    const prompt = buildPrompt(task, []);
-
-    expect(prompt).toContain("最终回答必须使用中文");
-    expect(prompt).toContain("中间推理过程不需要输出");
+  ])("only injects the selected output language for $trigger", (task) => {
+    const render = (promptLanguage?: "zh-CN" | "en" | "none") =>
+      buildPromptWithComposition(task, [], undefined, undefined, undefined, [], { promptLanguage });
+    const implicit = render();
+    expect(implicit.prompt).toBe(render("none").prompt);
+    expect(implicit.prompt).not.toMatch(/Final output language contract|必须使用中文|in Chinese/);
+    expect(implicit.prompt).toContain("Do not include private reasoning");
+    expect(implicit.blockTexts.some(block => block.blockId === "final-output-instructions")).toBe(false);
+    const english = render("en");
+    expect(english.prompt).toContain("human-facing JSON text in English");
+    expect(english.prompt).not.toMatch(/必须使用中文|in Chinese/);
+    expect(english.blockTexts.filter(block => block.blockId === "final-output-instructions")).toHaveLength(1);
+    expect(render("zh-CN").prompt).toContain("使用简体中文");
   });
 
-  /**
-   * The browser tool contract is injected only when a skill that owns the
-   * task's role slot is in play (prompt-skill-separation-plan Q2). This
-   * snapshot is a capable skill bound to the fix slot.
-   */
   const capableFixSkill: SkillSnapshot = {
     id: "skill-fix",
     taskId: "task",
@@ -127,8 +130,8 @@ describe("buildPrompt", () => {
     createdAt: "2026-01-01T00:00:00.000Z",
   };
 
-  it("includes the browser tool contract and artifact wire format when a skill owns the slot", () => {
-    const prompt = buildPrompt(createReviewTask("MR_FIX_PLAN_APPROVED_IMPLEMENTATION"), [capableFixSkill]);
+  it("preserves the artifact wire format for a legacy Grid with a package skill", () => {
+    const prompt = buildPrompt(createReviewTask("MR_FIX_PLAN_APPROVED_IMPLEMENTATION"), [capableFixSkill], undefined, undefined, { SELENIUM_REMOTE_URL: "http://grid" });
 
     expect(prompt).toContain("Browser tool contract:");
     // #65: the exhaustive command table lives in `ci-agent-selenium --help`.
@@ -154,6 +157,21 @@ describe("buildPrompt", () => {
     expect(prompt).toContain("resource cleanup");
     expect(prompt).toContain("do not create a commit for validation itself");
     expect(prompt).toContain("never commit validation artifacts");
+  });
+
+  it("does not infer a browser from a skill or artifact mount and does not leak Grid details into Playwright", () => {
+    const task = createReviewTask("MR_ASSIGNED_REVIEW");
+    const env = { BROWSER_TASK_ARTIFACT_DIR: "/evidence" };
+    const legacy = { ...env, SELENIUM_REMOTE_URL: "http://grid" };
+    const disabled = buildPromptWithComposition(task, [capableFixSkill], undefined, undefined, env);
+    expect(disabled.prompt).not.toMatch(/browser|visualVerification|BROWSER_|selenium|playwright/i);
+    expect(disabled.blockTexts.some(block => block.blockId.startsWith("browser-"))).toBe(false);
+    const active = buildPrompt(task, [], undefined, undefined, legacy, [], { playwrightBrowser: true });
+    expect(active).toContain("ci-agent-playwright open");
+    expect(active).not.toMatch(/selenium|http:\/\/grid/i);
+    const forbidden = buildPrompt({ ...task, command: { kind: "review", scope: "diff", integration: false } },
+      [capableFixSkill], undefined, undefined, legacy, [], { playwrightBrowser: true });
+    expect(forbidden).not.toMatch(/ci-agent-playwright|ci-agent-selenium|BROWSER_|visualVerification/);
   });
 
   it("describes only the browser actually selected by the template even with package skills", () => {
@@ -241,7 +259,7 @@ describe("buildPrompt", () => {
     expect(prompt).not.toContain("ci-agent-selenium");
     expect(prompt).not.toContain("SELENIUM_REMOTE_URL=");
     expect(prompt).toContain("Runtime validation contract:");
-    expect(prompt).toContain("visualVerification: not_run");
+    expect(prompt).not.toContain("visualVerification: not_run");
   });
 
   it("states the context budget before anything sends the agent to read code", () => {
@@ -263,7 +281,7 @@ describe("buildPrompt", () => {
   it("does not contradict itself about who writes timeline rows", () => {
     // !80: the CLI owns the timeline rows for the commands that self-record;
     // hand-writing is the fallback, written AFTER the action.
-    const prompt = buildPrompt(createReviewTask("MR_FIX_PLAN_APPROVED_IMPLEMENTATION"), [capableFixSkill]);
+    const prompt = buildPrompt(createReviewTask("MR_FIX_PLAN_APPROVED_IMPLEMENTATION"), [capableFixSkill], undefined, undefined, { SELENIUM_REMOTE_URL: "http://grid" });
 
     expect(prompt).toContain("`ci-agent-selenium` owns these artifacts for the operations it performs");
     expect(prompt).toContain("Do not hand-write a manifest or a timeline row for those commands");
@@ -475,7 +493,7 @@ describe("buildPrompt", () => {
     expect(prompt).toContain("Reviewer: alice");
     expect(prompt).toContain("Discussion: discussion-1");
     expect(prompt).toContain("请处理这个边界情况。");
-    expect(prompt).toContain("最终回答必须使用中文");
+    expect(prompt).not.toContain("Final output language contract");
     // No skill bound: the generic fix methodology, and no legacy-skill-pack wording.
     expect(prompt).toContain("Fix methodology:");
     expect(prompt).not.toContain("legacy-skill-pack");

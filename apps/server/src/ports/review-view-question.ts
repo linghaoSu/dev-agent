@@ -1,5 +1,5 @@
 import type { GitLabDiscussionPosition } from "@ci-agent/gitlab";
-import type { MergeRequestRef, ProjectRef, ReviewViewCommentAnchor } from "@ci-agent/shared";
+import type { MergeRequestRef, ProjectRef, PromptLanguage, ReviewViewCommentAnchor } from "@ci-agent/shared";
 
 export interface ReviewViewFragment {
   fileId: string;
@@ -45,6 +45,7 @@ export interface DockerPrivateQuestionLaunch {
   credentialId: string;
   model: string;
   oauth?: true;
+  promptLanguage?: PromptLanguage;
 }
 
 /** A dispatcher reads this before claiming and reauthorizing the owner. */
@@ -84,6 +85,7 @@ export type PrivateQuestionExecution = {
 export interface PrivateReviewQuestionPromptInput {
   question: string;
   projectPromptSnapshot?: string | null;
+  promptLanguageSnapshot?: PromptLanguage | null;
 }
 
 export interface PrivateReviewQuestionTask {

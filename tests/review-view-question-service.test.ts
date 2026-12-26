@@ -162,6 +162,7 @@ it.each(["native", "docker", "unsupported", "moved", "unfinished", "missing", "m
         bindingId: "project", label: "Fixture binding", method: "oauth", source: "project", exclusions: [],
       }),
     };
+    await admission.preferences.updateGroupSettings("sample", { promptLanguage: "en" });
     const readProducer = vi.fn(async (id: string) => mode === "missing" ? undefined : ({
       id, trigger: "MR_REVIEW_VIEW" as const, status: mode === "unfinished" ? "RUNNING" as const : "COMPLETED" as const,
       project, payload: {
@@ -190,6 +191,7 @@ it.each(["native", "docker", "unsupported", "moved", "unfinished", "missing", "m
       expect(enqueue).toHaveBeenCalledTimes(accepted ? 1 : 0);
       if (accepted) expect(enqueue).toHaveBeenCalledWith(mode === "docker" ? "d" : "n");
       if (accepted) {
+        expect((mode === "native" ? native : docker).mock.calls[0]).toContainEqual(expect.objectContaining({ promptLanguage: "en" }));
         const listing = await test.app.inject({ method: "GET", url: url + "/questions",
           headers: { ...headers, "x-review-viewer": "viewer" } });
         expect(listing.statusCode).toBe(200);
@@ -358,6 +360,8 @@ it("requires actual Docker admission before writing or enqueueing a private revi
 
 it("uses the same owner and selection to admit only a ready Docker Responses choice", async () => {
   const preferences = new InMemoryStore();
+  await preferences.updateSystemSettings({ promptLanguage: "en" });
+  await preferences.updateProjectSettings(3, { promptLanguage: "none" });
   const createDocker = vi.fn(async () => ({ questionId: "private-docker", taskId: "hidden-docker" }));
   const enqueue = vi.fn(async () => {});
   let method: "apikey" | "oauth" | "copilot" = "apikey";

@@ -40,7 +40,8 @@ import { buildPublicPlanSourceUrl, generateArtifactAccessToken, getPlanArtifactP
 import { buildPromptWithComposition, promptOptionsFromResolved, type PromptBlockText, type PromptOptions } from "./prompts.ts";
 import { classifyGitLabReportError, nextReportDelayMs, taskConsoleUrl, type GitLabReporter, type ReviewReportOutcome } from "./reporter.ts";
 import { reviewResultOfLogs } from "./review-result.ts";
-import { buildReviewQuestionPrompt } from "./review-question-prompt.ts";
+import { resolvePromptLanguage } from "./prompt-language.ts";
+import { buildReviewQuestionPrompt, withQuestionInstructions } from "./review-question-prompt.ts";
 import { decideIncrementalReview, incrementalReviewStatement, previousCompletedReview, REVIEW_INCREMENTAL_PAYLOAD_KEY } from "./review-incremental.ts";
 import {
   applyReviewAutoResolve,
@@ -1226,7 +1227,11 @@ export class Worker {
       const recorded = publicMrQuestionEvidenceHash(task);
       if (!published || (recorded && recorded !== published.fingerprint)) throw new Error("公开评审或此前答复已变更");
       const context = await this.loadPublicAskContext(task, runOwner, signal);
-      publicAnswerPrompt = buildReviewQuestionPrompt(task.command.message, context, published.text, published.previousAnswer);
+      const { value } = await resolvePromptLanguage(this.store, task.project);
+      publicAnswerPrompt = withQuestionInstructions(
+        buildReviewQuestionPrompt(task.command.message, context, published.text, published.previousAnswer),
+        undefined, value,
+      );
       if (state.persistRedactor.redact(publicAnswerPrompt) !== publicAnswerPrompt) throw new Error("公开问答中包含敏感信息");
       if (!recorded) {
         const pinned = await this.store.setTaskPayloadKeyIfStatus({ id: task.id, status: "RUNNING", runOwner,
@@ -1280,7 +1285,7 @@ export class Worker {
         throw new Error("Substrate review trial cannot supply this task's skill packages or integration environment");
       }
       const approved = !directWrite && (approvedMr || approvedIssue) ? await loadSubstrateApprovedImplementation(this.store, task.id, runOwner) : undefined;
-      const { projectPrompt } = await this.store.getProjectSettings(task.project.id);
+      const { projectPrompt, promptLanguage } = await this.promptPreferences(task);
       const contributions = await this.reviewPromptContext(task);
       const profile = contributions.find(item => item.slot === "conventions");
       const contextReuse = reuse && { ...reuse, previous: await this.resolvePlanRevisionContext(reuse, task, true) };
@@ -1297,7 +1302,7 @@ export class Worker {
         : [];
       if (visual.warning) warnings.push(visual.warning);
       const { prompt, composition, blockTexts } = buildPromptWithComposition(task, resolved?.snapshots ?? [], prepared.gitLabContextSnapshot, contextReuse, undefined, warnings, {
-        incrementalReview, reviewAutoResolve, projectInputPath: prepared.projectInputPath,
+        promptLanguage, incrementalReview, reviewAutoResolve, projectInputPath: prepared.projectInputPath,
         playwrightBrowser: substrateReview?.usesPlaywright?.(task) ?? false,
         playwrightPreviewOrigin: substrateReview?.previewOriginFor?.(task),
         projectPrompt: omitProjectInstructions ? undefined : projectPrompt, modulePrompts: this.modulePrompts(), roleText: this.roleTexts.get(task.id), projectProfile: profile?.text,
@@ -1510,7 +1515,7 @@ export class Worker {
       || Object.keys(this.config.integrationParams ?? {}).length) {
       throw new Error("Substrate view generation cannot supply this task's skills or integration environment");
     }
-    const { projectPrompt } = await this.store.getProjectSettings(task.project.id);
+    const { projectPrompt, promptLanguage } = await this.promptPreferences(task);
     const contributions = await this.reviewPromptContext(task);
     const projectProfile = contributions.find(item => item.slot === "conventions")?.text;
     const assertClaim = async () => {
@@ -1527,7 +1532,7 @@ export class Worker {
         if (state.persistRedactor.redact(serialized) !== serialized) throw new Error("Native view inputs contain credentials");
         return substrateReview.dispatchViewRound!(taskView, runOwner, view.baseSha, { viewId: view.id, attempt, files }, async () => {
           const { prompt, composition, blockTexts } = buildPromptWithComposition(taskView, resolved?.snapshots ?? [], prepared.gitLabContextSnapshot, undefined, undefined, [], {
-            projectPrompt, modulePrompts: this.modulePrompts(), roleText: this.roleTexts.get(task.id), projectProfile,
+            projectPrompt, promptLanguage, modulePrompts: this.modulePrompts(), roleText: this.roleTexts.get(task.id), projectProfile,
             upstreamImpact: contributions.find(item => item.slot === "upstreamImpact")?.text,
             upstreamNotice: contributions.find(item => item.slot === "upstreamNotice")?.text,
             viewGenerationInputPath: nativeViewInputsPath, roleSkillText: this.roleSkillTexts.get(task.id),
@@ -2083,7 +2088,7 @@ export class Worker {
         const upstreamNotice = promptContext.find((contribution) => contribution.slot === "upstreamNotice")?.text;
         const copilotResponses = providerInjection.copilotResponsesPath && state.issuedProxyToken
           ? { path: providerInjection.copilotResponsesPath, token: state.issuedProxyToken.token } : undefined;
-        const { projectPrompt } = await this.store.getProjectSettings(executionTask.project.id);
+        const { projectPrompt, promptLanguage } = await this.promptPreferences(executionTask);
         const buildRunnerOptions = (taskForRun: Task, resumeSessionId?: string): BatchExecutionOptions => {
           const env: Record<string, string> = {
             ...runnerEnvForTask(taskForRun, this.config, injection),
@@ -2118,6 +2123,7 @@ export class Worker {
             env,
             [],
             {
+              promptLanguage,
               ...(projectPrompt ? { projectPrompt } : {}),
               integrationParamPrefixes: this.config.integrationParamPrefixes ?? [],
               ...(playwrightBrowser || skipSelenium ? { playwrightBrowser: Boolean(playwrightBrowser) } : {}),
@@ -5901,6 +5907,12 @@ export class Worker {
     if (!latest || latest.status === "PENDING" || latest.status === "RUNNING") return;
     await Promise.resolve().then(() => handler.onSettled?.(task, latest.status, ports, { settledByThisRun }))
       .catch((error: unknown) => ports.log(`Task ${task.id}: settle cleanup failed: ${messageFromError(error)}`));
+  }
+
+  private async promptPreferences({ project }: Task) {
+    const settings = await this.store.getProjectSettings(project.id);
+    const { value } = await resolvePromptLanguage(this.store, project, settings);
+    return { projectPrompt: settings.projectPrompt, promptLanguage: value };
   }
 
   /** The registered agent task handlers' prompts, for buildPromptWithComposition (1.3 H7a); none without a registry (some tests). */

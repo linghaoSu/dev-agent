@@ -4,6 +4,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
 import { actorIdentityFromOAuth } from "../actor-identity.ts";
 import type { AppConfig } from "../config.ts";
+import { readPromptLanguageSettings } from "../prompt-language.ts";
 import { GENERIC_METHODOLOGY_BLOCKS } from "../prompt-methodology.ts";
 import {
   PREVIEW_PLACEHOLDER,
@@ -44,7 +45,8 @@ const GLOBAL_SKILL_AUDIT_PROJECT_ID = 0;
 
 export interface SkillRoutesDeps {
   registry: SkillRegistry;
-  store: Pick<TaskStore, "createAuditEvent" | "getSkillSource" | "listSkillBindings" | "putSkillBinding">;
+  store: Pick<TaskStore, "createAuditEvent" | "getSkillSource" | "listSkillBindings" | "putSkillBinding"> &
+    Partial<Pick<TaskStore, "getProjectSettings" | "listGroupSettings" | "getSystemSettings">>;
   config: Pick<AppConfig, "gitlabUrl" | "agentAuthManagerUsers"> & Partial<Pick<AppConfig, "integrationParamPrefixes" | "seleniumRemoteUrl">>;
   /**
    * Reads the manifest of a pinned version when locking a binding's
@@ -627,7 +629,11 @@ export function registerSkillRoutes(fastify: FastifyInstance, deps: SkillRoutesD
       const integration = ["default", "mandatory", "disabled"].includes(String(sampleInput.integration))
         ? sampleInput.integration as PreviewIntegration
         : undefined;
+      const language = await readPromptLanguageSettings(deps.store, scope.scopeKind === "project"
+        ? { id: Number(scope.scopeRef), pathWithNamespace: projectPath ?? "" }
+        : scope.scopeKind === "group" ? { groupPath: scope.scopeRef! } : undefined);
       const previews = await previewBindings({
+        promptLanguage: language.effective.value,
         store: deps.store,
         skillStore: {
           versionPath: deps.skillStore?.versionPath?.bind(deps.skillStore) ?? ((name, sha) => `/unavailable/${name}/${sha}`),

@@ -59,15 +59,15 @@ export const PROMPT_BLOCKS: Readonly<Record<string, PromptBlockMeta>> = {
   "browser-tool-contract": {
     layer: "contract",
     label: "浏览器工具契约",
-    summary: "浏览器工具 ci-agent-selenium 的用法与制品格式",
-    condition: "加载了任一技能包时",
+    summary: "任务浏览器的命令与制品格式",
+    condition: "任务启用了浏览器时",
     parent: "header",
   },
   "browser-environment": {
     layer: "context",
     label: "浏览器环境变量",
     summary: "部署提供的浏览器栈地址（不含密钥）",
-    condition: "加载了任一技能包，且部署启用了浏览器栈时",
+    condition: "任务启用了浏览器且有可用环境变量时",
     parent: "header",
   },
   "integration-environment": {
@@ -106,7 +106,8 @@ export const PROMPT_BLOCKS: Readonly<Record<string, PromptBlockMeta>> = {
   "final-output-instructions": {
     layer: "contract",
     label: "输出语言约定",
-    summary: "最终回答使用中文；发布到 GitLab 的 JSON 中面向人的字段也使用中文",
+    summary: "最终回答和面向人的 JSON 文本所用语言",
+    condition: "设置了输出语言偏好时",
   },
   "runner-context-reuse": {
     layer: "context",

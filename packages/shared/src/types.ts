@@ -209,6 +209,18 @@ export type ProviderDegradedReason =
  */
 export type TaskAuthCredentialSource = "explicit" | "project" | "group" | "system";
 
+export const PROMPT_LANGUAGES = ["zh-CN", "en", "none"] as const;
+export type PromptLanguage = typeof PROMPT_LANGUAGES[number];
+
+export interface PromptLanguageSettings {
+  /** Null inherits. An explicit "none" stops the search without adding a language instruction. */
+  promptLanguage: PromptLanguage | null;
+  effective: {
+    value: PromptLanguage;
+    source: { layer: "project" | "system" | "default" } | { layer: "group"; groupPath: string };
+  };
+}
+
 /**
  * Which layer of the run-preference hierarchy one FIELD resolved from.
  *

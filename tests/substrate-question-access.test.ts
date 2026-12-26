@@ -41,7 +41,8 @@ async function fixture(method: "apikey" | "oauth", turns?: ReturnType<typeof cre
   const binding = {
     taskId: task.id, runOwner: "worker", gitlabUserId: user.id, credentialId: credential.id, method,
     model: method === "oauth" ? "gpt-6.2-sol" : "project-model", question: "Why?",
-    projectPromptSnapshot: "Project glossary", deadline: user.accessTokenExpiresAt, inputSha256: null as string | null,
+    projectPromptSnapshot: "Project glossary", promptLanguageSnapshot: "en" as const,
+    deadline: user.accessTokenExpiresAt, inputSha256: null as string | null,
     selection: { projectId: 1001, iid: 46, generation: 8, viewId: "view", viewTaskId: "view-task", fileId: "run",
       anchor: { hunkId: "first", side: "new" as const, line: 1 },
       position: { headSha, baseSha, startSha, oldPath: "src/run.ts", newPath: "src/run.ts", newLine: 1 } },
@@ -83,6 +84,7 @@ describe("private Substrate evidence-only Responses authority", () => {
     const f = await fixture(method);
     const { prompt, inputSha256 } = f.input;
     expect(prompt).toContain("Project glossary");
+    expect(prompt).toContain("in English");
     expect(prompt).toContain("selected-side");
     expect(prompt).not.toMatch(/old-side|other.ts|unrelated|not-sent|synthetic-key/);
     expect(inputSha256).toBe(createHash("sha256").update(prompt).digest("hex"));

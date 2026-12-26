@@ -87,6 +87,9 @@ function fixtureApi(url: URL, body: string, scenario: string): { status?: number
     case "/api/auth-sources": return { value: { agents: [], readOnly: true } };
     case "/api/runners": return { value: { runners: [], defaultAgent: "codex", readOnly: true } };
     case "/api/credentials": return { value: { credentials: [] } };
+    case "/api/preferences/group/" + encoded + "/prompt-language": return { value: {
+      promptLanguage: null, effective: { value: "none", source: { layer: "default" } },
+    } };
     case "/api/preferences/group/" + encoded: return { value: {
       ...own, defaultAgent: savedAgent ? "claude" : null,
       perAgent: modelScenario ? { claude, codex: { model: writes.length ? null : "gpt-5", effort: "high" } } : { claude },

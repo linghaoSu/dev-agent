@@ -122,8 +122,10 @@ export function privateQuestionProducer(db: Pick<PrismaClient, "$transaction">, 
       const ciphertext = images.length ? sealReviewQuestionImages(images, imageKey, {
         viewId: scope.viewId, gitlabUserId: scope.gitlabUserId, questionId: created.id,
       }) : null;
+      // Both backends re-create the signed prompt. A repeated request returns the original task above.
       await tx.$executeRaw(Prisma.sql`
-        UPDATE "ReviewViewQuestion" SET "taskId" = ${taskId}, images = to_jsonb(${ciphertext}::text) WHERE id = ${created.id}`);
+        UPDATE "ReviewViewQuestion" SET "taskId" = ${taskId}, images = to_jsonb(${ciphertext}::text),
+          "promptLanguageSnapshot" = ${launch.promptLanguage ?? null} WHERE id = ${created.id}`);
       return { questionId: created.id, taskId };
     }).catch(error => {
       if (!(error instanceof QuestionProducerUnavailable)) throw error;
@@ -157,7 +159,7 @@ export function postgresPrivateQuestionTasks(db: Pick<PrismaClient, "$transactio
     },
     async readClaimedDockerQuestion(scope) {
       const [row] = await db.$queryRaw<PrivateReviewQuestionPromptInput[]>(Prisma.sql`
-        SELECT q.question, q."projectPromptSnapshot" FROM "ReviewViewQuestion" q, "ReviewView" v, "Task" t
+        SELECT q.question, q."projectPromptSnapshot", q."promptLanguageSnapshot" FROM "ReviewViewQuestion" q, "ReviewView" v, "Task" t
         WHERE ${dockerScope(scope)} AND ${newestReadyView} AND ${dockerTokensReleased}
           AND q."stagedExecution" IS NULL AND q."stagedAnswer" IS NULL`);
       return row;
@@ -266,7 +268,7 @@ export function postgresDockerPrivateQuestionGrants(
         AND q."stagedExecution"#>'{responsesGrant,revoked}' = 'false'::jsonb
         AND (q."stagedExecution"#>>'{responsesGrant,expiresAt}')::bigint > floor(extract(epoch FROM clock_timestamp()))`;
       const [row] = await db.$queryRaw<PrivateReviewQuestionPromptInput[]>(Prisma.sql`
-        SELECT q.question, q."projectPromptSnapshot" FROM "ReviewViewQuestion" q, "ReviewView" v, "Task" t
+        SELECT q.question, q."projectPromptSnapshot", q."promptLanguageSnapshot" FROM "ReviewViewQuestion" q, "ReviewView" v, "Task" t
         WHERE ${dockerScope(scope)} AND ${dockerTokensReleased} AND ${condition} ${grant}`);
       return row;
     },

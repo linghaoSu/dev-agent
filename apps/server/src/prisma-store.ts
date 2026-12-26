@@ -3,7 +3,7 @@ import { isSharedFallbackTarget } from "./credential-system-fallback.ts";
 import { visualRules } from "./review-visual-verification.ts";
 import { cancelledUpload, reserveBrowserSeal } from "./runtime/substrate/browser-seal.ts";
 import { CATALOG_INTERNAL_TRIGGERS, CONNECTED_RECEIPT_PATTERN, DISCONNECTED_RECEIPT_PATTERN, connectedProject } from "./project-catalog.ts";
-import type { ConnectedProject } from "@ci-agent/shared";
+import { PROMPT_LANGUAGES, type ConnectedProject } from "@ci-agent/shared";
 import { randomUUID } from "node:crypto";
 import { readDockerLiveQuestionPin } from "./runtime/docker/live-question-task.ts";
 import { isPinnedSubstrateReview, isPublicMergeRequestAsk } from "./runner-route.ts";
@@ -2876,6 +2876,7 @@ export class PrismaTaskStore implements TaskStore {
     updatedByUserId?: number,
   ): Promise<ProjectSettingsRecord> {
     const data = {
+      ...(patch.promptLanguage !== undefined && { promptLanguage: patch.promptLanguage }),
       ...(patch.projectPrompt !== undefined ? { projectPrompt: patch.projectPrompt } : {}),
       ...(patch.reviewViewMode !== undefined ? { reviewViewMode: patch.reviewViewMode } : {}),
       ...ignoreRulesData(patch.reviewViewIgnoreRules),
@@ -2914,6 +2915,7 @@ export class PrismaTaskStore implements TaskStore {
     updatedByUserId?: number,
   ): Promise<GroupSettingsRecord> {
     const data = {
+      ...(patch.promptLanguage !== undefined && { promptLanguage: patch.promptLanguage }),
       ...(patch.reviewViewMode !== undefined ? { reviewViewMode: patch.reviewViewMode } : {}),
       ...ignoreRulesData(patch.reviewViewIgnoreRules),
       ...(patch.reviewAutoResolveMode !== undefined ? { reviewAutoResolveMode: patch.reviewAutoResolveMode } : {}),
@@ -2944,6 +2946,7 @@ export class PrismaTaskStore implements TaskStore {
 
   async updateSystemSettings(patch: SystemSettingsPatch, updatedByUserId?: number): Promise<SystemSettingsRecord> {
     const data = {
+      ...(patch.promptLanguage !== undefined && { promptLanguage: patch.promptLanguage }),
       ...(patch.reviewViewMode !== undefined ? { reviewViewMode: patch.reviewViewMode } : {}),
       ...ignoreRulesData(patch.reviewViewIgnoreRules),
       ...(patch.reviewAutoResolveMode !== undefined ? { reviewAutoResolveMode: patch.reviewAutoResolveMode } : {}),
@@ -7519,6 +7522,7 @@ function ignoreRulesFromColumn(value: unknown, allowOff: boolean): ReviewViewIgn
 
 function projectSettingsFromRow(row: PrismaProjectSettingRow): ProjectSettingsRecord {
   return {
+    promptLanguage: PROMPT_LANGUAGES.find(value => value === row.promptLanguage),
     projectId: row.projectId,
     ...(row.projectPrompt !== null ? { projectPrompt: row.projectPrompt } : {}),
     reviewViewMode: parseReviewViewScopeMode(row.reviewViewMode),
@@ -7537,6 +7541,7 @@ function projectSettingsFromRow(row: PrismaProjectSettingRow): ProjectSettingsRe
 
 function groupSettingsFromRow(row: PrismaGroupSettingRow): GroupSettingsRecord {
   return {
+    promptLanguage: PROMPT_LANGUAGES.find(value => value === row.promptLanguage),
     groupPath: row.groupPath,
     reviewViewMode: parseReviewViewScopeMode(row.reviewViewMode),
     reviewViewIgnoreRules: ignoreRulesFromColumn(row.reviewViewIgnoreRules, true),
@@ -7568,6 +7573,7 @@ function parseCredentialDistribution(
 
 function systemSettingsFromRow(row: PrismaSystemSettingRow): SystemSettingsRecord {
   return {
+    promptLanguage: PROMPT_LANGUAGES.find(value => value === row.promptLanguage),
     reviewViewMode: parseReviewViewSystemMode(row.reviewViewMode),
     reviewViewIgnoreRules: ignoreRulesFromColumn(row.reviewViewIgnoreRules, false),
     reviewAutoResolveMode: parseReviewViewSystemMode(row.reviewAutoResolveMode, DEFAULT_REVIEW_AUTO_RESOLVE_SYSTEM_MODE),

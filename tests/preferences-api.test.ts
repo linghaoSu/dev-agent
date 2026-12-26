@@ -118,6 +118,52 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe("prompt language preferences", () => {
+  const system = "/api/preferences/system/prompt-language";
+  const group = "/api/preferences/group/fe%2Fteam/prompt-language";
+  const project = "/api/preferences/project/7/prompt-language";
+
+  it("shows the local choice and the inherited language without replacing model settings", async () => {
+    const { app, store } = await preferenceApp({ projectAccess: () => 30, groupAccess: () => 30 });
+    const save = async (url: string, promptLanguage: string | null) => {
+      const response = await app.inject({ method: "PUT", url, payload: { promptLanguage } });
+      expect(response.statusCode).toBe(200);
+      return response.json();
+    };
+    await store.upsertRunPreference({ scopeKind: "project", scopeRef: "7" }, { defaultAgent: "claude" });
+    expect((await app.inject({ method: "GET", url: system })).json()).toEqual({
+      promptLanguage: null, effective: { value: "none", source: { layer: "default" } },
+    });
+    await save(system, "zh-CN");
+    expect((await app.inject({ method: "GET", url: group })).json()).toEqual({
+      promptLanguage: null, effective: { value: "zh-CN", source: { layer: "system" } },
+    });
+    await save(group, "en");
+    expect((await app.inject({ method: "GET", url: project })).json()).toEqual({
+      promptLanguage: null, effective: { value: "en", source: { layer: "group", groupPath: "fe/team" } },
+    });
+    expect(await save(project, "none")).toEqual({
+      promptLanguage: "none", effective: { value: "none", source: { layer: "project" } },
+    });
+    expect((await save(project, null)).effective.value).toBe("en");
+    expect((await store.getRunPreference({ scopeKind: "project", scopeRef: "7" }))?.defaultAgent).toBe("claude");
+    expect(await store.listAuditEvents({})).toContainEqual(expect.objectContaining({
+      action: "preference_update", projectId: 7, result: "project:7:promptLanguage=none",
+    }));
+  });
+
+  it("applies the preference scope gates and rejects unsupported language instructions", async () => {
+    const { app, store } = await preferenceApp({ managers: [], groupAccess: () => 20, projectAccess: () => 30 });
+    for (const url of [system, group]) {
+      expect((await app.inject({ method: "PUT", url, payload: { promptLanguage: "en" } })).statusCode).toBe(403);
+    }
+    for (const payload of [{}, { promptLanguage: "arbitrary text" }, { promptLanguage: "none", defaultAgent: "codex" }]) {
+      expect((await app.inject({ method: "PUT", url: project, payload })).statusCode).toBe(400);
+    }
+    expect(await store.listAuditEvents({})).toEqual([]);
+  });
+});
+
 describe("preference API — scoped round trips", () => {
   it("returns an all-null view when no row exists and round-trips a write", async () => {
     const { app } = await preferenceApp({ projectAccess: () => 40 });

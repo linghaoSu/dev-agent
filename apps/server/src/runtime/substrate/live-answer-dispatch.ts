@@ -14,12 +14,12 @@ import { createNativeLiveAnswerWorker, nativeNoteScope, nativeTurnNoteDigest } f
 import type { NativeTurnPort } from "./session-turn-attachment.ts";
 
 type Worker = Parameters<typeof createNativeLiveAnswerWorker>[0];
-type Dependencies = Pick<Worker, "execute" | "authorize" | "projectPrompt" | "redact" | "register"> & {
+type Dependencies = Pick<Worker, "execute" | "authorize" | "redact" | "register"> & {
   attempts: ReturnType<typeof postgresLiveAnswerAttempts>;
   turns: Pick<NativeTurnPort, "verify" | "read" | "finish">;
   gitlab: Pick<GitLabClient, "createMergeRequestNote">;
   gate: CredentialScopeGateRunner;
-  store: Pick<TaskStore, "claimProcessTask" | "updateTaskIfStatusAndRunOwner" | "createAuditEvent">;
+  store: Worker["store"] & Pick<TaskStore, "claimProcessTask" | "updateTaskIfStatusAndRunOwner" | "createAuditEvent">;
 };
 
 export function isNativeTurnTask(task: Task) {

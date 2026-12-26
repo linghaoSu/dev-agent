@@ -22,7 +22,6 @@ export function liveAnswerPorts(answers: ReturnType<typeof composeNativeTurnAnsw
       authorize: createLiveAnswerAccess(deps),
       turns: answers.attachments, execute: answers.execute,
       register: answers.bridge.register, attempts: answers.attempts,
-      projectPrompt: async id => (await deps.store.getProjectSettings(id)).projectPrompt,
       redact: value => redactor.redact(value),
     }),
   };

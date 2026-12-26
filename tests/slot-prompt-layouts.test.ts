@@ -75,6 +75,6 @@ describe("slot block lists", () => {
     expect(result).not.toContain("/fix --no-plan");
     expect(fix.at(-1)).toBe(PROMPT_BLOCKS["contract-precedence"]!.summary);
     expect(slotContractSummary(layouts.get("review")!).join("\n")).toContain("评审 JSON");
-    expect(slotContractSummary(layouts.get("review")!).join("\n")).toContain("浏览器工具 ci-agent-selenium 的用法与制品格式（加载了任一技能包时）");
+    expect(slotContractSummary(layouts.get("review")!).join("\n")).toContain("任务浏览器的命令与制品格式（任务启用了浏览器时）");
   });
 });
