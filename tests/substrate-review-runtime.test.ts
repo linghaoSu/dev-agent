@@ -371,7 +371,7 @@ describe("Substrate review runtime composition", () => {
       { checkoutSource: undefined, gitlabCredentialUri: primary.gitlabCredentialUri, largeReviewScratch: "/private/ci-agent-review-packs" }]) {
       expect(() => parse(bad)).toThrow();
     }
-    const row = parse({});
+    const row = parse({ resources: {} });
     const large = parse({ largeReviewScratch: "/private/ci-agent-review-packs" });
     const control = { getActorTemplate: vi.fn(async () => undefined),
       createActorTemplate: vi.fn(async (template: SubstrateActorTemplateSpec) => ({
@@ -383,8 +383,9 @@ describe("Substrate review runtime composition", () => {
         payload: { substrateVisualVerification, providerResolved: {
           actual: "custom", gateway: "codex-native-oauth", credentialId: "synthetic", model: "fixture",
         } } } as Task;
-      const plan = await runtime.plan(task, undefined, new AbortController().signal);
-      expect(plan.templateVersion).toBe(packCheckoutProject(cleanup.atespace, row)?.templateVersion(task));
+      const signal = new AbortController().signal;
+      const plan = await runtime.plan(task, undefined, signal);
+      expect(await packCheckoutProject(cleanup.atespace, row, control)?.matchesTemplate(task, plan.templateVersion, signal)).toBe(true);
       const created = control.createActorTemplate.mock.calls.at(-1)![0];
       expect(created.containers.find(c => c.name === "gitlab-checkout")).toMatchObject({
         image: row.skillCheckoutImage, command: ["node", "/opt/review/checkout.mjs"], args: ["--checkout-pack-v1"],
@@ -392,10 +393,21 @@ describe("Substrate review runtime composition", () => {
       expect(plan.rules).toHaveLength(1);
       expect(plan.rules[0]).toMatchObject({ https: { hostnames: ["review.example.invalid"] } });
       expect(JSON.stringify(plan.rules)).not.toContain("credentialUri");
-      const largePlan = await reviewActorPlan(control, cleanup.atespace, large, "https://gitlab.example.invalid")
+      let capacity = { cpuMillicores: null as number | null, memoryBytes: 2 * 1024 ** 3 };
+      const readCapacity = vi.fn(async () => capacity);
+      const largePlan = await reviewActorPlan(control, cleanup.atespace, large, "https://gitlab.example.invalid",
+        undefined, undefined, undefined, undefined, undefined, readCapacity)
         .plan(task, undefined, new AbortController().signal);
       expect(largePlan.templateVersion).not.toBe(plan.templateVersion);
-      expect(largePlan.templateVersion).toBe(packCheckoutProject(cleanup.atespace, large)?.templateVersion(task));
+      capacity = { cpuMillicores: 900, memoryBytes: 1024 ** 3 };
+      const pinned = await control.createActorTemplate.mock.results.at(-1)!.value;
+      const getActorTemplate = vi.fn(async () => pinned);
+      const checkout = packCheckoutProject(cleanup.atespace, large, { getActorTemplate })!;
+      expect(await checkout.matchesTemplate(task, largePlan.templateVersion, signal)).toBe(true);
+      expect(getActorTemplate).toHaveBeenCalledWith(largePlan.actorTemplate, signal);
+      expect(readCapacity).toHaveBeenCalledTimes(1);
+      expect(await packCheckoutProject(cleanup.atespace, large, control)?.matchesTemplate(task, largePlan.templateVersion, signal)).toBe(false);
+      expect(await packCheckoutProject(cleanup.atespace, row, { getActorTemplate })?.matchesTemplate(task, largePlan.templateVersion, signal)).toBe(false);
       const configured = control.createActorTemplate.mock.calls.at(-1)![0];
       expect(configured.containers.find(c => c.name === "gitlab-checkout")?.args)
         .toEqual(["--checkout-pack-v1", "--large-review"]);

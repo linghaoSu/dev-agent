@@ -1205,8 +1205,9 @@ describePrisma("Substrate review intake receipts", () => {
         gitlabCredentialUri: "ate-secret://k8s.io/fixture/primary/read" },
       additionalReviews: [{ ...route, checkoutSource: "review-pack-v1", allowUpdatedReview: updated, ...(large && { largeReviewScratch: scratch }) }] });
     const secondary = deployment.additionalReviews![0]!;
-    expect(packCheckoutProject("ci", deployment.review!)).toBeUndefined();
-    const runtime = reviewActorPlan({ getActorTemplate: async () => undefined,
+    const control = { getActorTemplate: async () => undefined };
+    expect(packCheckoutProject("ci", deployment.review!, control)).toBeUndefined();
+    const runtime = reviewActorPlan({ ...control,
       createActorTemplate: async template => ({ ...template, metadata: { ...template.metadata, uid: randomUUID(), version: "1" } }),
     }, "ci", secondary, "https://git.example.test");
     const plan = await runtime.plan(await tasks.getTask(runId), undefined, new AbortController().signal);
@@ -1215,7 +1216,7 @@ describePrisma("Substrate review intake receipts", () => {
     function intake(allowUpdatedReview = updated) {
       const app = Fastify();
       registerReviewCheckoutIntake(app, { gitlabOrigin: "https://git.example.test", projects: [
-        packCheckoutProject("ci", { ...secondary, allowUpdatedReview })!,
+        packCheckoutProject("ci", { ...secondary, allowUpdatedReview }, control)!,
       ], receipts, tasks, workspace, gitlab, verify });
       onTestFinished(() => app.close());
       return app;
