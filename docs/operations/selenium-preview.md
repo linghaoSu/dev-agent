@@ -32,4 +32,6 @@ Deploy an optional Selenium Grid when agents need to reproduce browser behavior.
 3. Confirm the test task can navigate and that the intended viewer can open any configured preview. Check connectivity and authorization separately.
 4. Close the browser session after the test. Keep screenshots and recordings in the intended artifact scope.
 
+With scoped Docker mounts, `ci-agent-selenium end` closes the Grid session and leaves the session marker for Server cleanup when the shared recorder directory is unavailable. Check playback in task details after cleanup. Keep the shared video directory outside task containers.
+
 Reuse your deployment's access controls for preview and recordings. See [Environment variables](./environment-variables) for the runner settings.

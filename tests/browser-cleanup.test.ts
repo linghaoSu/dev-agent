@@ -1,4 +1,7 @@
+import { execFile } from "node:child_process";
 import { access, mkdir, readFile, rename, symlink, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { promisify } from "node:util";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -42,7 +45,7 @@ describe("terminal browser resource cleanup", () => {
     await expect(waitForStableVideo(videoDir, "selenium-1", 2500)).resolves.toBe(source);
   }, 8000);
 
-  it("deletes the Grid session, moves stable video, and retires session.json", async () => {
+  it("ends an isolated runner session and leaves its video for the server to collect", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "ci-agent-browser-cleanup-"));
     const videoDir = path.join(root, ".videos");
     const sessionDir = path.join(root, "task-1", "sessions", "session-1");
@@ -51,21 +54,32 @@ describe("terminal browser resource cleanup", () => {
     await writeFile(path.join(sessionDir, "session.json"), JSON.stringify({
       sessionName: "session-1",
       seleniumSessionId: "selenium-1",
+      startedAt: Date.now(),
+      recording: true,
     }));
-    await writeFile(path.join(videoDir, "selenium-1.mp4"), finalizedMp4);
-    const fetch = vi.fn(async () => new Response("{}", { status: 404 }));
-    vi.stubGlobal("fetch", fetch);
-
-    const cleanup = cleanupTerminalBrowserResources({ id: "task-1" }, {
-      browserArtifactRoot: root,
-      seleniumRemoteUrl: "http://selenium:4444/wd/hub",
-      seleniumVideoDir: videoDir,
+    const requests: string[] = [];
+    const grid = createServer((req, res) => {
+      requests.push(`${req.method} ${req.url}`);
+      res.writeHead(requests.length === 1 ? 200 : 404).end("{}");
     });
-    await cleanup;
-
-    expect(fetch).toHaveBeenCalledWith("http://selenium:4444/wd/hub/session/selenium-1", expect.objectContaining({
-      method: "DELETE",
-    }));
+    await new Promise<void>(resolve => grid.listen(0, "127.0.0.1", resolve));
+    const seleniumRemoteUrl = `http://127.0.0.1:${(grid.address() as { port: number }).port}/wd/hub`;
+    await writeFile(path.join(videoDir, "selenium-1.mp4"), finalizedMp4);
+    try {
+      const { stderr } = await promisify(execFile)(process.execPath, ["docker/ci-agent-selenium.mjs", "end"], {
+        env: { PATH: process.env.PATH, SELENIUM_REMOTE_URL: seleniumRemoteUrl,
+          BROWSER_TASK_ARTIFACT_DIR: path.join(root, "task-1"), SELENIUM_VIDEO_DIR: path.join(root, "not-mounted") },
+        timeout: 10_000,
+      });
+      expect(stderr).toContain("deferred to server cleanup");
+      expect(requests).toEqual(["DELETE /wd/hub/session/selenium-1"]);
+      await cleanupTerminalBrowserResources({ id: "task-1" }, {
+        browserArtifactRoot: root, seleniumRemoteUrl, seleniumVideoDir: videoDir,
+      });
+      expect(requests).toEqual(["DELETE /wd/hub/session/selenium-1", "DELETE /wd/hub/session/selenium-1"]);
+    } finally {
+      grid.close();
+    }
     await expect(access(path.join(videoDir, "selenium-1.mp4"))).rejects.toThrow();
     await expect(readFile(path.join(sessionDir, "videos", "session.mp4"))).resolves.toEqual(finalizedMp4);
     await expect(readFile(path.join(sessionDir, "session.json"), "utf8")).resolves.toBe("");
