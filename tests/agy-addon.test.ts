@@ -10,6 +10,7 @@ const gateway = "https://gateway.example.test/internal/substrate/claude";
 const placeholder = "substrate-egress-placeholder";
 const prompt = "/review sum.js\nCheck addition.";
 const selection = ["--model", "gemini-test", "--effort", "high"];
+const flags = ["--no-server", "--log-file", "/dev/null", "--settings", '{"modelProvider":"gemini"}', ...selection];
 const supervisor = {
   DEV_AGENT_AUTH_DIR: undefined, ANTHROPIC_BASE_URL: gateway, ANTHROPIC_AUTH_TOKEN: placeholder,
   SSL_CERT_FILE: "/run/ci-agent-trust/roots.pem", NODE_EXTRA_CA_CERTS: "/run/ci-agent-trust/roots.pem",
@@ -62,11 +63,10 @@ it.each(["Docker", "Substrate"])("reviews the same file on %s with isolated sett
     type: "result", subtype: "success", is_error: false,
     result: JSON.stringify({ comments: [{ path: "sum.js", line: 1, title: "Sum subtracts" }] }),
   });
-  const { args, input, settings, env } = JSON.parse(readFileSync(join(workspace, "invocation.json"), "utf8"));
-  expect(args).toEqual(["--no-server", "--log-file", "/dev/null", ...selection,
+  const { args, input, env } = JSON.parse(readFileSync(join(workspace, "invocation.json"), "utf8"));
+  expect(args).toEqual([...flags, ...(native ? [] : ["--mode", "accept-edits"]),
     "--disable-slash-commands", "--input-format", "stream-json", "--output-format", "stream-json"]);
   expect(JSON.parse(input)).toEqual({ event: "user", message: { content: prompt } });
-  expect(settings).toEqual({ modelProvider: "gemini" });
   expect(env.GEMINI_API_KEY).toBe(native ? placeholder : apiKey);
   expect(env.GOOGLE_GEMINI_BASE_URL).toBe(native ? gateway : google);
   expect(env.SSL_CERT_FILE).toBe(native ? supervisor.SSL_CERT_FILE : undefined);
@@ -82,7 +82,7 @@ it("starts the Docker terminal without print flags", () => {
   expect(child.status, child.stderr).toBe(0);
   expect(child.stdout).toBe("Interactive session\n");
   expect(JSON.parse(readFileSync(join(workspace, "invocation.json"), "utf8"))).toMatchObject({
-    args: ["--no-server", "--log-file", "/dev/null", ...selection], input: "input",
+    args: flags, input: "input",
   });
 });
 

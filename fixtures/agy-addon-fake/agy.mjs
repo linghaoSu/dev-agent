@@ -2,9 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 
 const args = process.argv.slice(2);
-const settings = JSON.parse(readFileSync(process.env.HOME + "/.gemini/antigravity-cli/settings.json", "utf8"));
 const input = readFileSync(0, "utf8");
-writeFileSync("invocation.json", JSON.stringify({ args, settings, input, env: process.env }));
+writeFileSync("invocation.json", JSON.stringify({ args, input, env: process.env }));
 if (!args.includes("--input-format")) {
   console.log("Interactive session");
 } else {

@@ -29,6 +29,8 @@ const server = createServer({
   for await (const part of req) body += part;
   assert.ok(body.includes("Review sum.js"));
   assert.ok(!body.includes(key));
+  const requestedModel = JSON.parse(body).model;
+  assert.ok(requestedModel === undefined || requestedModel === model || requestedModel === "models/" + model);
   const result = {
     candidates: [{ content: { parts: [{ text: answer }], role: "model" }, finishReason: "STOP", index: 0 }],
     usageMetadata: { promptTokenCount: 64, candidatesTokenCount: 14, totalTokenCount: 78 },
@@ -60,8 +62,9 @@ try {
   } else {
     writeFileSync("/run/credentials/auth.json", JSON.stringify({ apiKey: key }), { mode: 0o600 });
     assert.equal(await addon(["auth", "check"]), "");
-    const output = await addon(["run", "--model", model, "--effort", "high"]);
-    assert.deepEqual(JSON.parse(output), { type: "result", subtype: "success", is_error: false, result: answer });
+    const { result, ...frame } = JSON.parse(await addon(["run", "--model", model, "--effort", "high"]));
+    assert.deepEqual(frame, { type: "result", subtype: "success", is_error: false });
+    assert.deepEqual(JSON.parse(result), JSON.parse(answer));
   }
   assert.deepEqual(calls, native ? ["POST"] : ["GET", "POST"]);
   console.log("AGY", process.argv[3], process.argv[2], model, "verified");
