@@ -10,6 +10,7 @@ import { gitLabWebhookNoteId } from "@ci-agent/gitlab";
 import { publicMrQuestionDedupeSuffix, publicMrQuestionFromTask } from "./review-question/public-task.ts";
 import { isPublicMergeRequestAsk, isPinnedSubstrateReview, payloadWithSubstrateReview, savedRunnerRoute, SUBSTRATE_WORKER_WAIT_KEY } from "./runner-route.ts";
 import { isReportFailureStatus } from "./worker-support/report-status.ts";
+import { taskPromptLanguage } from "./prompt-language.ts";
 
 import type {
   AgentLog,
@@ -273,6 +274,7 @@ export interface ClaimProcessTaskInput {
   preserveDockerRetainedPhase?: boolean;
   /** Agent dispatch only. Lanes have no runner selection. */
   substrateReview?: boolean;
+  promptLanguage?: PromptLanguage;
   now: string;
 }
 
@@ -282,7 +284,14 @@ export function processClaimRoute(input: ClaimProcessTaskInput, status: string, 
   if (input.substrateReview === undefined) return {};
   const pinned = isPinnedSubstrateReview({ payload });
   if (pinned !== input.substrateReview && (pinned || status !== "PENDING" || savedRunnerRoute({ payload }))) return undefined;
-  if (!input.substrateReview || status !== "PENDING") return {};
+  const newRoute = input.substrateReview && status === "PENDING";
+  const newLanguage = input.promptLanguage && !taskPromptLanguage({ id: input.taskId, payload });
+  if (!newRoute && !newLanguage) return {};
+  if (newLanguage) {
+    const record = payload && typeof payload === "object" && !Array.isArray(payload) ? payload : { webhook: payload };
+    payload = { ...record, taskPromptLanguage: { taskId: input.taskId, value: input.promptLanguage } };
+  }
+  if (!newRoute) return { payload };
   const nativePayload = payloadWithSubstrateReview(payload);
   delete nativePayload[SUBSTRATE_WORKER_WAIT_KEY];
   delete nativePayload.substrateVisualVerification;

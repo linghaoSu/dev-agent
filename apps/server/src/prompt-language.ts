@@ -1,10 +1,16 @@
-import type { PromptLanguageSettings } from "@ci-agent/shared";
+import { PROMPT_LANGUAGES, type PromptLanguageSettings, type Task } from "@ci-agent/shared";
 import { groupChain, projectGroupChain } from "./scope-resolution.ts";
 import type { PreferenceSettingsStore, ProjectSettingsRecord } from "./store.ts";
 
 export type PromptLanguageStore = Partial<Pick<PreferenceSettingsStore, "getProjectSettings" | "listGroupSettings" | "getSystemSettings">>;
 type Project = { id: number; pathWithNamespace: string };
 export type PromptLanguageScope = Project | { groupPath: string };
+
+// A new review can copy a previous task's payload. Only the original task owns its choice.
+export function taskPromptLanguage({ id, payload }: Pick<Task, "id" | "payload">) {
+  const pin = (payload as { taskPromptLanguage?: { taskId: string; value: unknown } } | undefined)?.taskPromptLanguage;
+  return pin?.taskId === id ? PROMPT_LANGUAGES.find(value => value === pin.value) : undefined;
+}
 
 export async function readPromptLanguageSettings(
   store: PromptLanguageStore,

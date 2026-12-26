@@ -45,7 +45,7 @@ import { buildPublicPlanSourceUrl, generateArtifactAccessToken, getPlanArtifactP
 import { buildPromptWithComposition, promptOptionsFromResolved, type PromptBlockText, type PromptOptions } from "./prompts.ts";
 import { classifyGitLabReportError, nextReportDelayMs, taskConsoleUrl, type GitLabReporter, type ReviewReportOutcome } from "./reporter.ts";
 import { reviewResultOfLogs } from "./review-result.ts";
-import { resolvePromptLanguage } from "./prompt-language.ts";
+import { resolvePromptLanguage, taskPromptLanguage } from "./prompt-language.ts";
 import { buildReviewQuestionPrompt, withQuestionInstructions } from "./review-question-prompt.ts";
 import { decideIncrementalReview, incrementalReviewStatement, previousCompletedReview, REVIEW_INCREMENTAL_PAYLOAD_KEY } from "./review-incremental.ts";
 import {
@@ -872,6 +872,7 @@ export class Worker {
       }
     }
 
+    const promptLanguage = taskPromptLanguage(task) ?? (await resolvePromptLanguage(this.store, task.project)).value;
     if (runnerAbortController.signal.aborted) return undefined;
     // PostgreSQL preserves the original retained Docker phase inside the claim
     // transaction. A stale pre-claim read must not permit checkout or redispatch.
@@ -884,6 +885,7 @@ export class Worker {
       workerPhase: "PREPARING",
       preserveDockerRetainedPhase: retainedDocker,
       substrateReview: Boolean(substrateReview),
+      promptLanguage,
       now: now.toISOString(),
     });
     if (!runningTask) {
@@ -1236,10 +1238,9 @@ export class Worker {
       const recorded = publicMrQuestionEvidenceHash(task);
       if (!published || (recorded && recorded !== published.fingerprint)) throw new Error("公开评审或此前答复已变更");
       const context = await this.loadPublicAskContext(task, runOwner, signal);
-      const { value } = await resolvePromptLanguage(this.store, task.project);
       publicAnswerPrompt = withQuestionInstructions(
         buildReviewQuestionPrompt(task.command.message, context, published.text, published.previousAnswer),
-        undefined, value,
+        undefined, taskPromptLanguage(task),
       );
       if (state.persistRedactor.redact(publicAnswerPrompt) !== publicAnswerPrompt) throw new Error("公开问答中包含敏感信息");
       if (!recorded) {
@@ -1285,9 +1286,8 @@ export class Worker {
       }
       if (task.trigger === "CI_REBASE") return "Rebase the frozen source onto the frozen target using Git.";
       if (task.trigger === "CI_COMMITS") {
-        const { promptLanguage } = await this.promptPreferences(task);
         const { prompt, composition, blockTexts } = buildPromptWithComposition(task, [], undefined, undefined, undefined, [], {
-          axRebaseCandidate: true, playwrightBrowser: false, promptLanguage,
+          axRebaseCandidate: true, playwrightBrowser: false, promptLanguage: taskPromptLanguage(task),
         });
         await this.persistPromptComposition(task.id, composition, blockTexts, state.persistRedactor);
         return prompt;
@@ -5990,10 +5990,9 @@ export class Worker {
       .catch((error: unknown) => ports.log(`Task ${task.id}: settle cleanup failed: ${messageFromError(error)}`));
   }
 
-  private async promptPreferences({ project }: Task) {
-    const settings = await this.store.getProjectSettings(project.id);
-    const { value } = await resolvePromptLanguage(this.store, project, settings);
-    return { projectPrompt: settings.projectPrompt, promptLanguage: value };
+  private async promptPreferences(task: Task) {
+    const { projectPrompt } = await this.store.getProjectSettings(task.project.id);
+    return { projectPrompt, promptLanguage: taskPromptLanguage(task) };
   }
 
   /** The registered agent task handlers' prompts, for buildPromptWithComposition (1.3 H7a); none without a registry (some tests). */

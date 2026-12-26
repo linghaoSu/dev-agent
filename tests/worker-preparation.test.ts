@@ -19,6 +19,8 @@ import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token
 import { browserTaskArtifactDirCandidates } from "../apps/server/src/runner-options.ts";
 import { enforceCredentialId, ownCredentialSetup } from "./helpers/enforce-fixture.ts";
 import { WorkspaceProvider } from "../apps/server/src/workspace.ts";
+import { tryAcquireMergeRequestLease } from "../apps/server/src/workspace-lease.ts";
+import { isPinnedSubstrateReview } from "../apps/server/src/runner-route.ts";
 import type { WorkspaceChangeSummary } from "../apps/server/src/workspace-changes.ts";
 import { DockerAgentRunner, type ExecutePromptOptions, type RunnerEvents } from "../packages/runner/src/index.ts";
 import {
@@ -106,6 +108,50 @@ assertIssuePolicyWorkspaceProvider(new WorkspaceProvider({
 }));
 
 describe("worker-owned task preparation", () => {
+  it.each([
+    ["docker", "en"], ["substrate", "en"], ["docker", "none"], ["substrate", "none"],
+  ] as const)("keeps the first %s review language (%s) while the MR workspace is busy", async (backend, language) => {
+    const store = new InMemoryStore();
+    await store.updateSystemSettings({ promptLanguage: "zh-CN" });
+    await store.updateGroupSettings("group", { promptLanguage: language });
+    const headSha = "a".repeat(40);
+    const task = await store.createTask(createReviewInput({ trigger: "SLASH_REVIEW", headSha, generation: 1,
+      command: { kind: "review", scope: "diff", integration: false } }));
+    const prompts: string[] = [];
+    const runner = {
+      ensurePersistentContainer: async () => task.containerId,
+      executePromptInContainer: async (options: ExecutePromptOptions) => { prompts.push(options.prompt); return 0; },
+    } as unknown as DockerAgentRunner;
+    const native = backend === "substrate";
+    const worker = await createEnforceWorker(store, native ? ownCredentialSetup(createConfig()) : createConfig(), runner, undefined, {
+      workspaceProvider: { prepareMergeRequest: async () => ({ workspacePath: "/tmp/ci-agent/123-mr-45", headSha }),
+        prepareIssue: vi.fn(), ...createNoopIssuePolicyHooks() },
+      substrateReview: native ? {
+        supports: () => true,
+        dispatch: async (_task, _owner, build) => {
+          prompts.push(await build());
+          return { status: "completed", targetSha: headSha, review: { changeSummary: "Synthetic review", comments: [] } };
+        },
+      } : undefined,
+    });
+    const release = tryAcquireMergeRequestLease(task.project.id, task.mergeRequest!.iid)!;
+    try {
+      await worker.processTask(task.id);
+      expect((await store.getTask(task.id))?.status).toBe("PENDING");
+      expect(prompts).toHaveLength(0);
+      await store.updateProjectSettings(task.project.id, { promptLanguage: "zh-CN" });
+    } finally { release(); }
+    await worker.processTask(task.id);
+    const saved = (await store.getTask(task.id))!;
+    expect(saved.status, saved.errorMessage).toBe("COMPLETED");
+    expect(saved.headSha).toBe(headSha);
+    expect(isPinnedSubstrateReview(saved)).toBe(native);
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).not.toMatch(/使用简体中文|browser|visualVerification/i);
+    expect(prompts[0]!.match(/Final output language contract:/g) ?? []).toHaveLength(language === "en" ? 1 : 0);
+    if (language === "en") expect(prompts[0]).toContain("human-facing JSON text in English");
+  });
+
   it.each([
     ["MR_ASSIGNED_REVIEW", "enabled"], ["SLASH_REVIEW", "enabled"], ["MR_UPDATED_REVIEW", "enabled"],
     ["SLASH_REVIEW", "disabled"], ["SLASH_REVIEW", "fork"], ["SLASH_REVIEW", "changed-head"],
