@@ -113,6 +113,7 @@ describe("task detail auth source line (D4)", () => {
     expect(authSourceLabel({ actual: "custom", model: "reasoning-model" }))
       .toBe("自定义 Provider（reasoning-model）");
     expect(authSourceLabel({ actual: "custom", gateway: "codex-apikey" })).toBe("Codex API Key（OpenAI 网关）");
+    expect(authSourceLabel({ actual: "custom", gateway: "gemini-apikey" })).toBe("Gemini API Key（Google 网关）");
     expect(authSourceLabel({ actual: "default", nativeMethod: "apiKey" })).toBe("原生凭证（API Key）");
     expect(authSourceLabel({ actual: "default" })).toBe("原生凭证");
   });

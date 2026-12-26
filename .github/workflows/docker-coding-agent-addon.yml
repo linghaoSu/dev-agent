@@ -6,6 +6,8 @@ on:
     paths:
       - '.github/workflows/docker-coding-agent-addon.yml'
       - 'fixtures/docker-coding-agent-addon/**'
+      - 'fixtures/agy-addon/**'
+      - 'docker/agy-addon.*'
       - 'docker/substrate-claude-review.mjs'
       - 'docker/substrate-coding-agent-addon.Dockerfile'
       - 'docker/substrate-codex-runner/**'
@@ -27,6 +29,17 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  agy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify the pinned Google Antigravity CLI with isolated Gemini responses
+        run: |
+          docker build -t agy:cli -f docker/agy-addon.Dockerfile --target cli --build-arg RUNNER_IMAGE=node:26-bookworm-slim .
+          docker run --rm --network none -v "$PWD/fixtures/agy-addon:/fixture:ro" agy:cli node /fixture/verify.mjs
   docker-coding-agent-addon:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
