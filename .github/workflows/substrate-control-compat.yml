@@ -34,10 +34,15 @@ jobs:
           tar -xzf "$RUNNER_TEMP/substrate.tar.gz" --strip-components=1 -C substrate
       - name: Compare the runner's RPCs and fields with the release
         run: |
+          # The release uses debug_redact, which Ubuntu 24.04’s protoc cannot parse.
+          curl -fsSL --retry 3 --max-time 120 \
+            https://github.com/protocolbuffers/protobuf/releases/download/v33.5/protoc-33.5-linux-x86_64.zip -o protoc.zip
+          echo "24e58fb231d50306ee28491f33a170301e99540f7e29ca461e0e80fd1239f8d1  protoc.zip" | sha256sum -c -
+          unzip -q protoc.zip -d protoc
           sudo apt-get update
-          sudo apt-get install -y protobuf-compiler libprotobuf-dev python3-protobuf
-          /usr/bin/protoc --include_imports --descriptor_set_out=runner.pb packages/runner/src/substrate/control.proto
-          /usr/bin/protoc -I . -I /usr/include --include_imports --descriptor_set_out=upstream.pb substrate/api/ateapi/v1/ateapi.proto
+          sudo apt-get install -y python3-protobuf
+          protoc/bin/protoc -I . -I protoc/include --include_imports --descriptor_set_out=runner.pb packages/runner/src/substrate/control.proto
+          protoc/bin/protoc -I . -I protoc/include --include_imports --descriptor_set_out=upstream.pb substrate/api/ateapi/v1/ateapi.proto
           /usr/bin/python3 -I scripts/verify-substrate-control.py runner.pb upstream.pb
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
