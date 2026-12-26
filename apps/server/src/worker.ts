@@ -132,7 +132,7 @@ import { publishSubstrateRebaseCandidate, readPublishedSubstrateRebase } from ".
 import { commitsWithRebase, frozenRebaseRefs, type FrozenRebaseRefs } from "./rebase-task-payload.ts";
 import { actorIdentityFromTaskPayload, resolveActorWriteAuth, resolveTaskGitIdentity, type ActorWriteAuth, type ActorWriteAuthResolver, type ActorWriteAuthUser } from "./actor-identity.ts";
 import { autoFixFromTaskPayload } from "./auto-fix-payload.ts";
-import { previewSummary, verifyFixPreview, type FixPreviewClient } from "./worker-support/fix-preview.ts";
+import { previewSummary, readFixPreviewMr, verifyFixPreview, type FixPreviewClient } from "./worker-support/fix-preview.ts";
 import { workspaceAcquiredLog, WorkspaceWaits, type WorkspaceWaitStage } from "./workspace-busy.ts";
 import { leaseHolder, mergeRequestLeaseKey, tryAcquireMergeRequestLease, tryAcquireWorkspaceLease, type LeaseHolder } from "./workspace-lease.ts";
 import { loadSubstrateApprovedImplementation, readApprovedSubstrateIssueTarget } from "./runtime/substrate/approved-implementation.ts";
@@ -1137,8 +1137,15 @@ export class Worker {
     // §18.8.5 pre-warm: the hover types' dependencies install beside the review, not after it. After
     // prepare: a /review is queued without a head and only gets one when its workspace is checked out.
     if (claimCategory === "automaticReview" || claimCategory === "review") this.reviewHooksStarted(runnableTask);
-    if (isApprovedMergeRequestPlanImplementationTask(runnableTask) && !admitted.substrateReview) {
-      await this.ensureApprovedMergeRequestPlanFresh(runnableTask, runOwner);
+    if (isApprovedMergeRequestPlanImplementationTask(runnableTask)) {
+      const check = this.config.mrFixPreviewChecks?.[runnableTask.project.id];
+      if (check && "playwrightSocket" in check) {
+        const gitlab = this.preparation.gitlabClient;
+        if (!gitlab?.getMergeRequest || !runnableTask.mergeRequest) throw new Error("无法核对修复预览的 MR。");
+        await readFixPreviewMr(gitlab as FixPreviewClient, { ...runnableTask.mergeRequest, projectId: runnableTask.project.id, check },
+          runnerAbortController.signal);
+      }
+      if (!admitted.substrateReview) await this.ensureApprovedMergeRequestPlanFresh(runnableTask, runOwner);
     }
     const substrateIssueContext = admitted.substrateReview &&
       (isIssuePlanTask(runnableTask) || isIssueImplementationTask(runnableTask));
@@ -2704,10 +2711,10 @@ export class Worker {
       const sha = latest && isPinnedSubstrateReview(latest) ? readPublishedSubstrateApprovedMr(latest)?.headSha
         : runnableTask.workspacePath && await this.preparation.workspaceProvider?.readDockerHead?.(runnableTask.workspacePath);
       if (!mr || !sha || !runnableTask.headSha || !gitlab?.getMergeRequest || !gitlab.getBranchHeadSha ||
-          !gitlab.getPipelineTestReport || !gitlab.listPipelineJobsWithArtifacts) {
-        throw new Error("无法核对修复提交或读取预览流水线。");
+          !gitlab.compareRefs || ("deployJob" in check && (!gitlab.getPipelineTestReport || !gitlab.listPipelineJobsWithArtifacts))) {
+        throw new Error("无法核对修复提交或读取预览证据。");
       }
-      await this.store.addLog(task.id, "system", "正在核对修复提交、预览部署和 Playwright 测试报告。");
+      await this.store.addLog(task.id, "system", "正在核对修复提交、预览部署和 Playwright 复验结果。");
       // Docker stopped watching the runner on exit. A later cancellation should
       // interrupt the GitLab wait without invalidating the completed Docker exec.
       const wait = new AbortController();

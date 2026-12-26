@@ -1,7 +1,8 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -267,24 +268,27 @@ describe("authenticated first native MR plan", () => {
 });
 
 describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
-  it.each(["review_followup", "pipeline_auto_fix", "cancel_preview"])("binds the first %s to a plan, then publishes only after approval", async scenario => {
+  it.each(["review_followup", "pipeline_auto_fix", "cancel_preview", "slash_fix"])("binds the first %s to a plan, then publishes only after approval", async scenario => {
     const kind = scenario === "cancel_preview" ? "pipeline_auto_fix" : scenario;
     const native = backend === "substrate";
     const pipeline = kind === "pipeline_auto_fix";
+    const browser = kind === "slash_fix";
     const root = await mkdtemp(join(tmpdir(), "automatic-mr-"));
     const git = async (cwd: string, ...args: string[]) => (await promisify(execFile)("git", [
       "-c", "user.name=Approver", "-c", "user.email=approver@example.test", "-c", "core.hooksPath=/dev/null", ...args,
     ], { cwd })).stdout.trim();
     const store = new InMemoryStore();
     const queue = createQueue();
-    const config: AppConfig = { ...createReviewFollowupConfig(), mrAutoFixEnabled: pipeline, providerAuthDir: root,
-      mrFixPreviewChecks: pipeline ? { 123: { deployJob: "deploy", playwrightJob: "browser" } } : undefined,
-      publicBaseUrl: "https://example.test", plannotatorArtifactDir: root, plannotatorExecutable: "plannotator", plannotatorMode: "local" };
-    await store.upsertRunPreference({ scopeKind: "project", scopeRef: "123" }, { perAgent: { codex: { model: "fixture-model" } } });
     const finding = "Expected 2 + 3 to stay 5 after refreshing";
-    const delivery = pipeline ? failedPipelinePayload() : reviewSuggestionPayload({ note: finding });
+    const delivery = pipeline ? failedPipelinePayload() : reviewSuggestionPayload({ note: browser ? "/fix " + finding : finding });
     delivery.user = { id: 7, username: "alice" };
     const source = delivery.merge_request!.source_branch;
+    const playwrightSocket = join(root, "preview.sock");
+    const config: AppConfig = { ...createReviewFollowupConfig(), mrAutoFixEnabled: pipeline, providerAuthDir: root,
+      mrFixPreviewChecks: browser ? { 123: { sourceBranches: [source], previewUrl: "https://preview.example/project-{iid}/", playwrightSocket } }
+        : pipeline ? { 123: { deployJob: "deploy", playwrightJob: "browser" } } : undefined,
+      publicBaseUrl: "https://example.test", plannotatorArtifactDir: root, plannotatorExecutable: "plannotator", plannotatorMode: "local" };
+    await store.upsertRunPreference({ scopeKind: "project", scopeRef: "123" }, { perAgent: { codex: { model: "fixture-model" } } });
     const ref = "refs/heads/" + source;
     const file = join(root, "sum.js");
     const markdown = "# MR repair plan\n\nRemove the refresh counter from the sum. Test 2 + 3.";
@@ -312,6 +316,7 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
     await git(root, "add", "sum.js");
     await git(root, "commit", "-m", "Fixture");
     const base = await git(root, "rev-parse", "HEAD");
+    if (browser) delivery.merge_request!.last_commit = { id: base };
     await git(root, "branch", source);
     await git(root, "switch", "-c", "work");
     const getMergeRequest = vi.fn(async () => ({
@@ -321,6 +326,10 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
     }));
     const retryPipeline = vi.fn(async () => undefined);
     const gitlabClient = { getMergeRequest, getBranchHeadSha: head, createDraftMergeRequest: vi.fn(),
+      compareRefs: async (_project: number | string, from: string, to: string) => ({
+        diffs: (await git(root, "diff", "--name-only", from, to)).split("\n").filter(Boolean)
+          .map(path => ({ old_path: path, new_path: path })),
+      }),
       listPipelineJobsWithArtifacts: vi.fn(async () => [
         { id: 980, name: "deploy", status: "success", finished_at: "2026-01-01T00:00:00Z" },
         { id: 981, name: "browser", status: "success", started_at: "2026-01-01T00:01:00Z", artifacts: [{ file_type: "junit" }] },
@@ -328,7 +337,7 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
       getPipelineTestReport: vi.fn(async () => ({
         test_suites: [{ name: "browser", total_count: 1, test_cases: [{ name: "sum after refresh", status: "success" }] }],
       })),
-      getProjectMemberAccessLevel: async (_project: number | string, id: number) => id === approver.id ? 30 : 20,
+      getProjectMemberAccessLevel: async (_project: number | string, id: number) => id === approver.id || (browser && id === 7) ? 30 : 20,
       getProject: async () => ({ id: 123, path_with_namespace: "group/project" }), retryPipeline,
       listPipelineJobs: async () => [{ id: 77, name: "unit" }], getJobTrace: async () => finding };
     const inputs = new Map<string, SubstrateReviewInput>();
@@ -358,7 +367,15 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
     });
     const app = await createServerApp({ config, store, queue, runner, gitlabClient,
       nativeReviewScope: native ? dispatcher.supportsScope.bind(dispatcher) : undefined });
+    const requests: unknown[] = [];
+    const verifier = createServer(async (request, response) => {
+      let body = "";
+      for await (const chunk of request) body += chunk;
+      requests.push({ method: request.method, path: request.url, body: JSON.parse(body) });
+      response.end(JSON.stringify({ sha: await head(), count: 2 }));
+    });
     try {
+      if (browser) await once(verifier.listen(playwrightSocket), "listening");
       vi.spyOn(GitLabClient.prototype, "getMergeRequest").mockImplementation(getMergeRequest);
       vi.spyOn(GitLabClient.prototype, "getRepositoryBranch").mockImplementation(async () => ({
         name: source, can_push: true, commit: { id: await head() },
@@ -397,7 +414,7 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
         return task;
       };
       const queued = await post(delivery);
-      expect(queued.status).toBe("queued");
+      expect(queued.status, queued.reason).toBe("queued");
       expect(getMergeRequest).toHaveBeenCalledWith(123, 45);
       expect(retryPipeline).toHaveBeenCalledTimes(pipeline ? 1 : 0);
       const plan = await run(queued.taskId);
@@ -409,11 +426,12 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
       expect(artifact).toMatchObject({ approvalStatus: "PENDING", headSha: base, generation: 1 });
       expect(await store.getMergeRequestLifecycle(123, 45)).toMatchObject({ status: "OPEN", generation: 1, headSha: base });
       const approval = { ...reviewSuggestionPayload({ note: "/plan approve", noteId: 42 }), user: approver };
-      expect(await post({ ...approval, user: { id: 7, username: "alice" } })).toMatchObject({ reason: "developer_access_required" });
+      expect(await post({ ...approval, user: { id: 8, username: "observer" } })).toMatchObject({ reason: "developer_access_required" });
       expect(queue.enqueue).toHaveBeenCalledOnce();
       expect(await head()).toBe(base);
       const approved = await post(approval);
       expect(approved.status).toBe("queued");
+      expect(requests).toHaveLength(0);
       if (scenario === "cancel_preview") {
         gitlabClient.listPipelineJobsWithArtifacts.mockImplementationOnce(async () => {
           await cancelTaskIfActive(approved.taskId, store, "cancel while waiting for deployment");
@@ -441,7 +459,13 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
       expect(await git(root, "show", ref + ":sum.js")).toBe("module.exports = (a, b, count) => a + b;");
       expect(await git(root, "show", "-s", "--format=%ae", ref)).toBe(approver.email);
       expect(await store.getMergeRequestLifecycle(123, 45)).toMatchObject({ headSha: await head() });
-      if (pipeline) {
+      if (browser) {
+        expect(requests).toEqual([{ method: "POST", path: "/verify", body: { taskId: approved.taskId, projectId: 123, iid: 45,
+          sourceBranch: source, sha: await head(), previewUrl: "https://preview.example/project-45/" } }]);
+        expect(implementation.payload).toMatchObject({ fixPreview: { taskId: approved.taskId, sha: await head(), source: "playwright", count: 2 } });
+        expect(reportSuccess.mock.calls.at(-1)?.[2]?.footerLines).toContainEqual(expect.stringContaining("复验通过 2 项"));
+        expect(gitlabClient.listPipelineJobsWithArtifacts).not.toHaveBeenCalled();
+      } else if (pipeline) {
         expect(implementation.payload).toMatchObject({ fixPreview: { taskId: approved.taskId, sha: await head(), pipelineId: 1234, count: 1 } });
         expect(gitlabClient.getPipelineTestReport).toHaveBeenCalledTimes(1);
         expect(gitlabClient.getPipelineTestReport).toHaveBeenCalledWith(123, 1234, expect.objectContaining({ signal: expect.any(AbortSignal) }));
@@ -451,6 +475,7 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
       }
       expect(reportSuccess).toHaveBeenCalledTimes(2);
     } finally {
+      verifier.close();
       vi.restoreAllMocks();
       await app.close();
       await rm(root, { recursive: true, force: true });

@@ -47,7 +47,50 @@ After implementing an approved plan, both Docker and native Substrate wait up to
 
 Use a trusted pipeline definition to fix the deployment target and checks. Have the test confirm which revision is actually served, then compare the rendered page against the live same-origin API. Keep disposable login credentials in a trusted test environment. Never supply them to untrusted MR code. The server reads GitLab job metadata and test reports. The tests themselves are responsible for verifying the page and the API.
 
-Use same-project MRs, individually named unsharded jobs and pipelines on the source SHA. Leave the setting unset for merged-results pipelines or projects without those jobs. Direct `--no-plan` runs are unaffected.
+Use same-project MRs, individually named unsharded jobs and pipelines on the source SHA. Both verification modes reject a commit with no file changes against the approved revision. Leaving the setting unset keeps the usual behavior. Direct `--no-plan` runs are unaffected.
+
+### Run Playwright outside the branch pipeline
+
+For an authenticated check, use a dedicated test branch with restricted write access and a verifier on a trusted host. This alternative works without a GitLab browser job. Configure each project for one mode. Only the exact listed source branches may start approved implementations in this mode.
+
+```dotenv
+MR_FIX_PREVIEW_CHECKS='{"123":{"sourceBranches":["fix/preview"],"previewUrl":"https://preview.example/project-{iid}/","playwrightSocket":"/run/ci-agent-fix-preview/check.sock"}}'
+```
+
+Have the trusted build place `<meta name="ci-commit-sha" content="FULL_SHA">` in the HTML head, substituting the 40 lowercase hexadecimal characters of the source commit. Deploy the HTML and its assets together. Keep the build and checks under operator control. A marker supplied by arbitrary branch code cannot establish trust.
+
+Install the pinned browser on the verifier host with Node 26. Run the verifier as an unprivileged user with the Chromium sandbox enabled. Give only the verifier and the server access to the socket directory. In Compose, bind that directory read-only into `server`. Keep the checks file and secrets off the server, task containers and branch pipeline.
+
+```sh
+npm ci --prefix docker/playwright-runtime
+node docker/playwright-runtime/node_modules/playwright-core/cli.js install chromium
+node scripts/fix-preview-playwright.mjs /run/ci-agent-fix-preview/check.sock /private/checks.mjs
+```
+
+Use an operator-owned checks module such as the following synthetic example. Include only the necessary same-origin paths. Add an optional `async login(page)` to establish a short-lived test session after the first version match. Verify the exact login page before entering credentials. Restrict host egress to the trusted origin, and never log session data or enable tracing.
+
+```js
+import assert from "node:assert/strict"
+
+export default {
+  123: {
+    previewUrl: "https://preview.example/project-{iid}/",
+    paths: ["/api/items/"],
+    async check(page) {
+      const response = page.waitForResponse(r => new URL(r.url()).pathname === "/api/items/")
+      await page.getByRole("button", { name: "Filter" }).click()
+      const items = await (await response).json()
+      assert.ok(items.length)
+      assert.deepEqual(await page.getByRole("listitem").allTextContents(), items.map(item => item.name))
+      return 2
+    },
+  },
+}
+```
+
+For a shared application shell, put the marker in the child application's HTML. Add `revisionPath: "/ui/project-{iid}/"` to the project in the checks module. The verifier probes that exact same-origin path anonymously without following redirects. After login it reopens the entry page, which must load matching HTML from that path via fetch or XHR. Keep filtering and API assertions in the check so they run after the reload. The shell alone cannot pass.
+
+The worker reads the pushed branch and MR again before each attempt. A missing or stale marker keeps verification pending for up to ten minutes without calling `login`. The verifier uses a fresh browser context, blocks third-party requests and checks each navigation redirect against the permitted paths. An out-of-scope navigation, changed head or failed check fails the task. Only the matching SHA and positive check count return to the server. A successful check with no explicit return counts as one.
 
 ## Selenium Grid
 

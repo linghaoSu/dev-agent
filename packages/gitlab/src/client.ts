@@ -1006,9 +1006,10 @@ export class GitLabClient {
   }
 
   /** `from` → `to` directly (`straight=true`, not from the merge base), file by file. */
-  async compareRefs(projectId: number | string, from: string, to: string): Promise<{ diffs: GitLabFileDiff[] }> {
+  async compareRefs(projectId: number | string, from: string, to: string, signal?: AbortSignal): Promise<{ diffs: GitLabFileDiff[] }> {
     const response = await this.request(
       `/projects/${encodeURIComponent(String(projectId))}/repository/compare?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&straight=true`,
+      signal ? { signal } : {},
     );
     const body = await response.json() as { diffs?: GitLabFileDiff[] };
     return { diffs: Array.isArray(body.diffs) ? body.diffs : [] };

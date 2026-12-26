@@ -1,9 +1,15 @@
+import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { loadConfig } from "../apps/server/src/config.ts";
 import { previewSummary, verifyFixPreview } from "../apps/server/src/worker-support/fix-preview.ts";
 
 const before = "a".repeat(40), sha = "b".repeat(40);
 const check = { deployJob: "deploy", playwrightJob: "browser" };
+const preview = { sourceBranches: ["patch"], previewUrl: "https://preview.example/project-{iid}/", playwrightSocket: "/run/check.sock" };
 const input = { before, sha, check, projectId: 17, iid: 9, sourceBranch: "patch", targetBranch: "main", taskId: "one" };
 const mr = { iid: 9, state: "opened", source_project_id: 17, target_project_id: 17,
   source_branch: "patch", target_branch: "main", sha, head_pipeline: { id: 42, sha } };
@@ -15,6 +21,7 @@ function fixture() {
     controller,
     getMergeRequest: vi.fn(async () => mr),
     getBranchHeadSha: vi.fn(async () => sha),
+    compareRefs: vi.fn(async () => ({ diffs: [{ old_path: "item.js", new_path: "item.js" }] })),
     listPipelineJobsWithArtifacts: vi.fn(async () => [deploy, browser]),
     getPipelineTestReport: vi.fn(async () => ({ test_suites: [
       { name: "browser", total_count: 1, test_cases: [{ status: "success", system_output: "private" }] },
@@ -28,12 +35,59 @@ vi.mock("node:timers/promises", async importOriginal => ({
   setTimeout: vi.fn(async () => undefined),
 }));
 
-it("accepts only numeric project scopes and two distinct job names", () => {
+it("accepts distinct jobs or a trusted browser on a project and MR specific HTTPS path", () => {
   const load = (data: unknown) => loadConfig({ MR_FIX_PREVIEW_CHECKS: JSON.stringify(data) }).mrFixPreviewChecks;
   expect(load(undefined)).toBeUndefined();
-  expect(load({ 17: check })).toEqual({ 17: check });
+  expect(load({ 17: check, 18: preview })).toEqual({ 17: check, 18: preview });
+  for (const previewUrl of ["http://preview.example/{iid}/", "https://{iid}.example/", "https://preview.example/static/",
+    "https://user:secret@preview.example/{iid}/", "https://preview.example/{iid}/../", "https://preview.example/?key={iid}"]) {
+    expect(() => load({ 17: { ...preview, previewUrl } })).toThrow(/^MR_FIX_PREVIEW_CHECKS requires [^\n]+project ID$/);
+  }
   for (const bad of [{ "17/9": check }, { 17: { ...check, playwrightJob: "deploy" } }, { 17: { ...check, token: "private" } }]) {
     expect(() => load(bad)).toThrow(/^MR_FIX_PREVIEW_CHECKS requires [^\n]+project ID$/);
+  }
+});
+
+it("rejects untrusted branches and empty commits before checking the preview", async () => {
+  const client = fixture(), signal = client.controller.signal;
+  await expect(verifyFixPreview(client, { ...input, check: preview, sourceBranch: "patch-copy" }, signal)).rejects.toThrow("受信任");
+  await expect(verifyFixPreview(client, { ...input, check: preview, targetBranch: "patch" }, signal)).rejects.toThrow("独立");
+  expect(client.getMergeRequest).not.toHaveBeenCalled();
+  client.compareRefs.mockResolvedValue({ diffs: [] });
+  for (const policy of [preview, check]) {
+    await expect(verifyFixPreview(client, { ...input, check: policy }, signal)).rejects.toThrow("没有文件变化");
+  }
+  expect(client.listPipelineJobsWithArtifacts).not.toHaveBeenCalled();
+});
+
+it("waits for the served revision, rejects stale or malformed proof and rechecks the remote branch", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "fix-preview-"));
+  const playwrightSocket = join(directory, "preview.sock");
+  const client = fixture(), signal = client.controller.signal;
+  const run = () => verifyFixPreview(client, { ...input, check: { ...preview, playwrightSocket } }, signal);
+  let calls = 0, response: unknown = { sha, count: 2 };
+  const server = createServer((_request, reply) => {
+    if (!calls++) return reply.writeHead(202).end();
+    reply.end(JSON.stringify(response));
+  });
+  try {
+    await once(server.listen(playwrightSocket), "listening");
+    await expect(run()).resolves.toEqual({ taskId: input.taskId, sha, source: "playwright", count: 2 });
+    expect(client.compareRefs).toHaveBeenCalledTimes(1);
+    expect(client.compareRefs).toHaveBeenCalledWith(17, before, sha, expect.any(AbortSignal));
+    expect(client.listPipelineJobsWithArtifacts).not.toHaveBeenCalled();
+    expect(calls).toBe(2);
+    client.getBranchHeadSha.mockResolvedValueOnce(sha).mockResolvedValueOnce(before);
+    await expect(run()).rejects.toThrow("不一致");
+    response = { sha: before, count: 1 };
+    await expect(run()).rejects.toThrow("复验失败");
+    response = { sha, count: 0 };
+    await expect(run()).rejects.toThrow("复验失败");
+    response = { sha, count: 1, token: "private" };
+    await expect(run()).rejects.toThrow("Playwright 预览复验失败或页面版本与修复提交不一致。");
+  } finally {
+    server.close();
+    await rm(directory, { recursive: true, force: true });
   }
 });
 

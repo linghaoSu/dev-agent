@@ -47,7 +47,50 @@ Docker 和原生 Substrate 在实施已批准的计划后，最多等待 10 分�
 
 请用受信任的流水线配置固定部署目标和用例。让测试先核对预览实际运行的版本，再对比同源真实接口与页面结果。登录使用隔离测试账号，仅在受信任的测试环境内提供。不要向不可信的 MR 代码提供登录凭据。服务端只读取 GitLab 作业和报告，不接收预览密码，也无法代替用例核对业务数据。
 
-当前仅适用于同项目 MR、单独命名的非分片作业，以及源分支提交对应的流水线。使用合并结果流水线或无法提供这些作业时，请保留默认空配置。直接执行的 `--no-plan` 不受影响。
+流水线复验适用于同项目 MR、单独命名的非分片作业，以及源分支提交对应的流水线。两种复验都会拒绝与批准版本相比没有文件变化的提交。保持空配置可沿用原有行为。直接执行的 `--no-plan` 不受影响。
+
+### 在分支流水线之外运行 Playwright
+
+需要登录时，可使用限制写权限的独立测试分支和受信任主机上的复验进程。此模式无需在分支流水线中增加浏览器作业。每个项目选择一种模式。启用独立复验后，只有精确列出的源分支可以启动批准后的实施任务。
+
+```dotenv
+MR_FIX_PREVIEW_CHECKS='{"123":{"sourceBranches":["fix/preview"],"previewUrl":"https://preview.example/project-{iid}/","playwrightSocket":"/run/ci-agent-fix-preview/check.sock"}}'
+```
+
+由受信任的构建步骤在 HTML 的 head 中插入 `<meta name="ci-commit-sha" content="FULL_SHA">`，将 `FULL_SHA` 替换为源提交的 40 位小写十六进制值。页面和静态资源一起发布。构建及检查代码须由运维人员控制，不能把任意分支自行声明的版本当作可信证明。
+
+在复验机使用 Node 26 安装锁定版本的浏览器。用普通账号启动进程并启用 Chromium 沙盒。套接字目录仅允许复验进程和服务端访问。使用 Compose 时，将此目录只读挂载到 `server`。检查脚本和凭据均留在复验机，禁止传入服务端、任务容器和分支流水线。
+
+```sh
+npm ci --prefix docker/playwright-runtime
+node docker/playwright-runtime/node_modules/playwright-core/cli.js install chromium
+node scripts/fix-preview-playwright.mjs /run/ci-agent-fix-preview/check.sock /private/checks.mjs
+```
+
+运维人员可参照以下合成示例编写检查模块。只开放必需的同源路径。可增加 `async login(page)`，在首次版本匹配后建立短期测试会话。输入凭据前核对准确的登录地址。限制复验机只访问受信域，关闭跟踪记录，不打印会话数据。
+
+```js
+import assert from "node:assert/strict"
+
+export default {
+  123: {
+    previewUrl: "https://preview.example/project-{iid}/",
+    paths: ["/api/items/"],
+    async check(page) {
+      const response = page.waitForResponse(r => new URL(r.url()).pathname === "/api/items/")
+      await page.getByRole("button", { name: "Filter" }).click()
+      const items = await (await response).json()
+      assert.ok(items.length)
+      assert.deepEqual(await page.getByRole("listitem").allTextContents(), items.map(item => item.name))
+      return 2
+    },
+  },
+}
+```
+
+共用主应用入口时，把版本标记放在子应用 HTML 中，并在检查模块的项目配置中增加 `revisionPath: "/ui/project-{iid}/"`。复验进程先匿名访问该同源路径，禁止跟随重定向。登录后重新打开入口页面，要求页面通过 fetch 或 XHR 从同一路径加载版本匹配的子应用 HTML。筛选和接口断言放在重新打开页面后执行的检查函数里。只加载了主应用无法通过复验。
+
+每次尝试前，服务端重新读取推送后的源分支和 MR。页面版本缺失或滞后会继续等待，最多十分钟，期间不调用 `login`。复验进程每轮使用独立浏览器上下文，阻止第三方请求，每次导航重定向前核对路径。越界导航、提交变化或断言失败会导致任务失败。复验机只返回匹配的 SHA 和通过的检查数。检查成功且未显式返回数量时计为一项。
 
 ## Selenium Grid
 

@@ -3,7 +3,7 @@ import type { SettingDefinition } from "../types.ts";
 
 /** Fix flow settings (owner: fix). */
 export const fixSettings: SettingDefinition[] = [
-  deploymentSetting({ key: "fix.previewChecks", owner: "fix", env: "MR_FIX_PREVIEW_CHECKS", default: UNSET, effect: "按项目指定批准修复后需核验的部署与 Playwright 作业（JSON）。" }),
+  deploymentSetting({ key: "fix.previewChecks", owner: "fix", env: "MR_FIX_PREVIEW_CHECKS", default: UNSET, effect: "按项目指定批准修复后的部署与 Playwright 作业或独立预览复验进程（JSON）。" }),
   deploymentSetting({
     key: "fix.autoFixEnabled",
     owner: "fix",
