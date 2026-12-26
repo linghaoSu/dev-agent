@@ -4,6 +4,7 @@ import { nativeViewExplanationInputBytes } from "./view-explanation-input.ts";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { Prisma, type PrismaClient } from "@prisma/client";
+import { reviewModelFailureMessages } from "@ci-agent/shared";
 import { z } from "zod";
 import { stageBrowserRecording } from "./browser-recording.ts";
 import { parseBrowserBundle, stageBrowserBundle, type BrowserBundle } from "./browser-artifacts.ts";
@@ -156,7 +157,8 @@ export const substrateReviewResult = z.discriminatedUnion("status", [
   z.object({ targetSha: sha, status: z.literal("profile-harvest"), activity: reviewActivity.optional(), draft: z.string().trim().min(1).max(512 * 1024), usage: nativeUsage }).strict(),
   z.object({ targetSha: sha, status: z.literal("profile-draft"), activity: reviewActivity.optional(), draft: z.string().trim().min(1).max(512 * 1024) }).strict(),
   z.object({ targetSha: sha, status: z.literal("failed"), activity: reviewActivity.optional(), exitCode: z.number().int().min(1).max(255).optional(),
-    stage: z.enum(["checkout", "runner-start", "runner-receipt", "process", "model", "final-answer", "review-json", "review-schema", "candidate", "browser-start", "browser-artifacts"]).optional(),
+    stage: z.enum(["checkout", "runner-start", "runner-receipt", "process", "model", "model-access", "model-unavailable",
+      "final-answer", "review-json", "review-schema", "candidate", "browser-start", "browser-artifacts"]).optional(),
     finalAnswerFailure: finalAnswerFailure.optional(), declineReason: implementationDeclineReason.optional() }).strict(),
 ]).refine(result => result.status !== "failed" || !result.finalAnswerFailure
   || (result.stage === "final-answer" && result.exitCode === undefined),
@@ -686,6 +688,8 @@ export class SubstrateReviewReceipts {
       const implementation = isImplementationOutputKind(row.outputKind);
       if (row.gitCandidate || (result.status !== "failed" && (row.outputKind === "rebase" || row.outputKind === "commits" || implementation))) return "conflict";
       if (result.status === "failed" && result.finalAnswerFailure && !implementation) return "conflict";
+      if (result.status === "failed" && (result.stage === "model-access" || result.stage === "model-unavailable")
+          && row.outputKind !== "view-round" && row.outputKind !== "view-explanation") return "conflict";
       if (declineReason && !implementation) return "conflict";
       if (result.status !== "failed" && (row.trigger === "PROFILE_HARVEST") !== (result.status === "profile-harvest")) return "conflict";
       if (result.status !== "failed" && (row.trigger === "PROFILE_CHANGE_NOTICE") !== (result.status === "profile-draft")) return "conflict";
@@ -959,6 +963,7 @@ export class SubstrateReviewReceipts {
 
 // The public status and GitLab note must never include Manager exceptions, stderr or model output.
 export function substrateFailureMessage(result: Extract<SubstrateReviewResult, { status: "failed" }>): string {
+  if (result.stage === "model-access" || result.stage === "model-unavailable") return reviewModelFailureMessages[result.stage];
   const stages = {
     checkout: "准备工作区", "runner-start": "启动 Runner", "runner-receipt": "核对 Runner 回执",
     "browser-start": "启动浏览器", "browser-artifacts": "保存浏览器操作记录与截图",

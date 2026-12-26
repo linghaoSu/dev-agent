@@ -2433,12 +2433,14 @@ export class Worker {
           exitCode: number,
           logs: Array<Pick<AgentLog, "message" | "stream" | "timestamp">>,
         ): AgentRoundOutcome => {
-          const finalMessage = exitCode === 0 ? finalAssistantMessage(parseAgentTranscript(logs)) : undefined;
-          return exitCode !== 0
-            ? { ok: false, reason: `Runner exited with code ${exitCode}` }
-            : finalMessage
-              ? { ok: true, finalMessage }
-              : { ok: false, reason: "agent 没有给出最终消息" };
+          if (exitCode !== 0) {
+            // Reassemble split frames within this attempt only. Parallel groups share the task's output tail.
+            const streams = ["stdout", "stderr"].map(stream => logs.filter(log => log.stream === stream).map(log => log.message).join(""));
+            const hint = extractRunnerFailureHint(streams, { reviewView: true });
+            return { ok: false, reason: hint ?? `Runner exited with code ${exitCode}` };
+          }
+          const finalMessage = finalAssistantMessage(parseAgentTranscript(logs));
+          return finalMessage ? { ok: true, finalMessage } : { ok: false, reason: "agent 没有给出最终消息" };
         };
         const failedRoundOutcome = (error: unknown): AgentRoundOutcome => ({
           ok: false,
@@ -2648,7 +2650,9 @@ export class Worker {
         runnerPartialLine[stream] = "";
       }
       const redact = (text: string) => this.redactorFor([...state.actorTokensForRedaction, ...state.credentialSecretsForRedaction]).redact(text);
-      let hint = extractRunnerFailureHint(runnerOutputTail, { redact });
+      const hint = extractRunnerFailureHint(runnerOutputTail, {
+        redact, reviewView: task.trigger === "MR_REVIEW_VIEW" || task.trigger === "MR_REVIEW_VIEW_COMPARE",
+      });
       throw new Error(`Runner exited with code ${exitCode}${hint ? `: ${hint}` : ""}`);
     }
     if (admitted.agentHandler) {

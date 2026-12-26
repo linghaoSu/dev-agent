@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_REVIEW_VIEW_CONFIG, type AppConfig, type ReviewViewConfig } from "../apps/server/src/config.ts";
 import { GitLabReporter } from "../apps/server/src/reporter.ts";
 import { requestCompareExplanation } from "../apps/server/src/modules/review-view/compare-task.ts";
-import { createReviewViewTask, supersedeQueuedReviewViews } from "../apps/server/src/modules/review-view/task.ts";
+import { createReviewViewTask, startDeferredReviewView, supersedeQueuedReviewViews } from "../apps/server/src/modules/review-view/task.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import type { WorkerPreparationDependencies } from "../apps/server/src/worker.ts";
 import { createEnforceWorker } from "./helpers/enforce-worker.ts";
@@ -213,6 +213,7 @@ async function setup(reviewView: Partial<ReviewViewConfig> = {}, nativeCompariso
   const prompts: string[] = [];
   const resumes: Array<string | undefined> = [];
   const nativeAttempts: string[] = [];
+  const model = { denied: false };
   /** 1.2 M8c-2: run inside the 「生成说明」 agent, before it answers (a test throws or cancels the task here). */
   const explainHooks: { before?: () => Promise<void> } = {};
   const runner = {
@@ -221,6 +222,14 @@ async function setup(reviewView: Partial<ReviewViewConfig> = {}, nativeCompariso
     executePromptInContainer: vi.fn(async (options: { prompt: string; continuation?: { kind: "resume" | "fork"; id: string }; workspaceHostPath?: string }, events: RunnerEvents) => {
       prompts.push(options.prompt);
       resumes.push(options.continuation?.kind === "resume" ? options.continuation.id : undefined);
+      if (model.denied) {
+        const frame = JSON.stringify({ type: "turn.failed", error: {
+          message: "You do not have access to the model [private-model]. Account private-reader@example.test, token=private-token",
+        } });
+        events.onStdout?.(frame.slice(0, 58));
+        events.onStdout?.(frame.slice(58) + "\n");
+        return 1;
+      }
       const compare = options.prompt.includes("Review view comparison round contract");
       const explain = options.prompt.includes("Review view comparison explanation contract");
       if (explain) await explainHooks.before?.();
@@ -266,6 +275,7 @@ async function setup(reviewView: Partial<ReviewViewConfig> = {}, nativeCompariso
         expect(base).toBe(repo.base);
         expect(contract).toContain("/run/ci-agent-output/view/");
         expect(contract).not.toContain(".ci-agent/review-view/");
+        if (model.denied) return { status: "failed" as const, targetSha: task.headSha!, exitCode: 1, stage: "model-access" as const };
         let answer = firstViewAnswer;
         if (round.attempt === "compare") answer = compareAnswerFromPrevious(round.files["previous.json"]!);
         else if (round.attempt.startsWith("group-")) answer = roundAnswerFromManifest(round.files["diff-manifest.json"]!);
@@ -300,8 +310,60 @@ async function setup(reviewView: Partial<ReviewViewConfig> = {}, nativeCompariso
     expect((await store.getTask(taskId))?.status).toBe("COMPLETED");
     return (await store.getLatestReviewView(PROJECT.id, MERGE_REQUEST.iid))!;
   };
-  return { explainHooks, store, worker, prompts, resumes, enqueued, review, repo, current, gitlab, runner, nativeAttempts };
+  const pin = async (id: string) => {
+    if (!nativeViewGeneration) return;
+    const task = (await store.getTask(id))!;
+    await store.updateTask(id, { payload: { ...(task.payload as Record<string, unknown>),
+      providerResolved: { actual: "custom", gateway: "codex-native-oauth", credentialId: "fixture-credential", model: "fixture-model" },
+    } });
+  };
+  return { explainHooks, store, worker, prompts, resumes, enqueued, review, repo, current, gitlab, runner, nativeAttempts, model, pin };
 }
+
+describe.each(["Docker", "Substrate"])("%s review view model access", backend => {
+  const native = backend === "Substrate";
+  const hint = "当前凭证无权使用项目配置的模型。请在项目设置中选择有权使用的模型，再重新生成审查视图。";
+  it("fails the first open at the reviewed head with only the safe recovery advice", async () => {
+    const { store, worker, review, repo, model, pin, gitlab, nativeAttempts } = await setup({}, false, native);
+    await store.updateProjectSettings(PROJECT.id, { reviewViewTiming: "on_open" });
+    const view = await review(repo.head1, "MR_ASSIGNED_REVIEW");
+    expect(view.status).toBe("DEFERRED");
+    const notes = gitlab.createMergeRequestNote.mock.calls.length;
+    model.denied = true;
+    const start = await startDeferredReviewView({ store, config: config(), tasks: taskEnqueuePort({ store }) }, view.id, { userId: 5 });
+    if (start.kind !== "started") throw new Error("Deferred view did not start");
+    await pin(start.task.id);
+    await worker.processTask(start.task.id);
+
+    expect(nativeAttempts).toEqual(native ? ["initial"] : []);
+    const failed = await store.getReviewView(view.id);
+    expect(failed).toMatchObject({ status: "FAILED", headSha: repo.head1, generationTrigger: "open", statusReason: expect.stringContaining(hint) });
+    const task = await store.getTask(start.task.id);
+    expect(task).toMatchObject({ status: "FAILED", headSha: repo.head1, errorMessage: expect.stringContaining(hint) });
+    expect([failed?.statusReason, task?.errorMessage].join(" ")).not.toMatch(/private-|turn.failed/);
+    expect((await store.getTask(view.reviewTaskId))?.status).toBe("COMPLETED");
+    expect(gitlab.createMergeRequestNote.mock.calls.length).toBe(notes);
+  });
+
+  it("keeps carried content and diagnoses the failed incremental group and comparison independently", async () => {
+    const { store, worker, review, repo, model, pin, nativeAttempts } = await setup({}, false, native);
+    const first = await review(repo.head1, "MR_ASSIGNED_REVIEW");
+    await pin(first.viewTaskId!);
+    await worker.processTask(first.viewTaskId!);
+    const second = await review(repo.head2, "MR_UPDATED_REVIEW");
+    await pin(second.viewTaskId!);
+    model.denied = true;
+    await worker.processTask(second.viewTaskId!);
+
+    expect(nativeAttempts).toEqual(native ? ["initial", "group-1-of-1-cold", "compare"] : []);
+    const row = await store.getReviewView(second.id);
+    expect(row).toMatchObject({ status: "READY", headSha: repo.head2, view: { incremental: { carriedUnits: 1 } } });
+    const failure = row?.validation?.repairs.find(issue => issue.rule === "V11.group_failed");
+    expect(failure?.message).toContain(hint);
+    expect(failure?.message).not.toContain("private-");
+    expect(await store.findReviewViewComparison(first.id, second.id, "auto")).toMatchObject({ status: "FAILED", statusReason: hint });
+  });
+});
 
 describe("review view start and staleness through the worker (§16.2)", () => {
   it("enqueues the view task as soon as the review is written back, with no debounce", async () => {
@@ -408,13 +470,7 @@ describe("incremental review view through the worker (§16.3)", () => {
   });
 
   it("runs the pinned view and its incremental plus comparison rounds natively through the Worker", async () => {
-    const { store, worker, review, repo, gitlab, runner, nativeAttempts } = await setup({}, false, true);
-    const pin = async (id: string) => {
-      const task = (await store.getTask(id))!;
-      await store.updateTask(id, { payload: { ...(task.payload as Record<string, unknown>),
-        providerResolved: { actual: "custom", gateway: "codex-native-oauth", credentialId: "fixture-credential", model: "fixture-model" },
-      } });
-    };
+    const { store, worker, review, repo, gitlab, runner, nativeAttempts, pin } = await setup({}, false, true);
     const first = await review(repo.head1, "MR_ASSIGNED_REVIEW");
     await pin(first.viewTaskId!);
     const beforeFirst = vi.mocked(runner.executePromptInContainer).mock.calls.length;

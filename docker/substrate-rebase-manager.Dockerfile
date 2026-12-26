@@ -7,7 +7,7 @@ RUN sed -i "s|dl-cdn.alpinelinux.org|${ALPINE_REPOSITORY_HOST}|g" /etc/apk/repos
 
 WORKDIR /opt/review
 COPY docker/substrate-review/actor-io.mjs docker/substrate-review/manager.mjs docker/substrate-review/manager-result.mjs docker/substrate-review/profile-input.mjs docker/substrate-review/review-activity.mjs docker/substrate-review/trusted-rebase.mjs docker/substrate-review/trusted-commits.mjs docker/substrate-review/rebase-resolution.mjs ./
-COPY packages/shared/src/review-payload.ts ./review-payload.ts
+COPY packages/shared/src/review-payload.ts packages/shared/src/review-model-failure.ts ./
 ENV CI_AGENT_TRUSTED_REBASE_ROLE=1
 USER 0:1000
 ENTRYPOINT ["node", "/opt/review/manager.mjs"]

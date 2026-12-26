@@ -9,7 +9,7 @@ import type {
   ValidationReport,
   VerifiedEvidence,
 } from "@ci-agent/shared";
-import { hunkLines } from "@ci-agent/shared";
+import { hunkLines, reviewModelFailureMessages } from "@ci-agent/shared";
 
 import {
   fitChars,
@@ -588,10 +588,11 @@ export function mergeReviewViewGroups(input: {
 
   // A pending group is not a failure: partial content is never FAILED.
   if (outcomes.length > 0 && groups.every((group) => group.status === "failed")) {
+    const hint = Object.values(reviewModelFailureMessages).find(message => outcomes.some(outcome => outcome.failure === message));
     validation.fatal.push({
       rule: "V11.all_groups_failed",
       path: "groups",
-      message: `全部 ${outcomes.length} 组都整理失败，视图失败。`,
+      message: `全部 ${outcomes.length} 组都整理失败，视图失败。${hint ?? ""}`,
     });
     return { status: "FAILED", validation };
   }

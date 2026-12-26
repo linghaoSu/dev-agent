@@ -9,6 +9,8 @@ import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 
 const mode = process.argv[2];
 const variants = {
+  "view-denied": { stage: "model-access" },
+  "view-denied-old-server": { stage: "model" },
   missing: { reason: "missing" },
   empty: { answer: " \n", reason: "missing" },
   unreadable: { answer: "a".repeat(128 * 1024 + 1), reason: "unreadable" },
@@ -35,11 +37,16 @@ const fs = require("node:fs");
 const index = process.argv.indexOf("--output-last-message");
 if (index < 0) process.exit(1);
 const cfg = JSON.parse(fs.readFileSync("/tmp/final-answer-fixture.json", "utf8"));
+if (cfg.denied) {
+  console.log(JSON.stringify({ type: "turn.failed", error: { message: "You do not have access to the model [SYNTHETIC_DETAILS]." } }));
+  process.exitCode = 1;
+}
 if (cfg.writeCandidate) fs.writeFileSync("candidate.txt", "Synthetic change");
 if (cfg.answer !== null) fs.writeFileSync(process.argv[index + 1], cfg.answer);
 `, { mode: 0o755, flag: "wx" });
 writeFileSync("/tmp/final-answer-fixture.json", JSON.stringify({
   answer: fixture.answer ?? null,
+  denied: !!fixture.stage,
   writeCandidate: mode === "accepted",
 }), { mode: 0o644 });
 const git = (...args) => execFileSync("git", args, { cwd: "/workspace", uid: 1000, gid: 1000, encoding: "utf8" }).trim();
@@ -59,6 +66,15 @@ const input = {
   ...(!["legacy", "declined-old-server"].includes(mode) && { finalAnswerDeclineReasonVersion: 1 }),
 };
 const route = process.argv[3];
+if (fixture.stage) {
+  delete input.issueIid;
+  delete input.approvedPlan;
+  delete input.supportsFinalAnswerFailure;
+  delete input.finalAnswerDeclineReasonVersion;
+  input.outputKind = "view-round";
+  input.viewRound = { viewId: randomUUID(), attempt: "initial", files: {} };
+  if (mode === "view-denied") input.supportsReviewModelFailure = true;
+}
 if (route) {
   assert(["approved-mr", "direct-mr"].includes(route));
   delete input.issueIid;
@@ -101,8 +117,10 @@ try {
   await import("/opt/review/manager.mjs");
   assert.equal(process.exitCode ?? 0, 0);
   const runnerResult = JSON.parse(readFileSync("/run/ci-agent-output/result.json", "utf8"));
-  assert.equal(runnerResult.exitCode, 0);
-  if (mode === "accepted") {
+  assert.equal(runnerResult.exitCode, fixture.stage ? 1 : 0);
+  if (fixture.stage) {
+    assert.deepEqual(callback, { kind: "result", body: { targetSha, status: "failed", stage: fixture.stage, exitCode: 1 } });
+  } else if (mode === "accepted") {
     assert.equal(runnerResult.state, "exited");
     assert(runnerResult.candidate?.candidateSha);
     assert.equal(callback.kind, "git-candidate");

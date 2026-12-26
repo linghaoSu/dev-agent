@@ -433,4 +433,13 @@ describe("mergeReviewViewGroups (§13.2 merge)", () => {
     expect(result.content).toBeUndefined();
     expect(result.validation.fatal).toEqual([{ rule: "V11.all_groups_failed", path: "groups", message: "全部 3 组都整理失败，视图失败。" }]);
   });
+
+  it("keeps actionable model advice in a failed view without copying other group messages", () => {
+    const hint = "项目配置的模型不可用。请在项目设置中选择可用的模型，再重新生成审查视图。";
+    const result = mergeReviewViewGroups({
+      diff, plan, batch: { title: "整体", summary: "s" },
+      outcomes: plan.groups.map((group, index) => ({ group, failure: index ? hint : "private-diagnostic" })),
+    });
+    expect(result.validation.fatal[0]?.message).toBe(`全部 3 组都整理失败，视图失败。${hint}`);
+  });
 });

@@ -143,6 +143,7 @@ export function registerSubstrateReviewIntake(app: FastifyInstance, receipts: Pi
       if (!input) return reply.code(404).send();
       const glab = glabConfigForRun ? await glabConfigForRun(input.runId, identity.actor).catch(() => undefined) : undefined;
       return reply.header("cache-control", "no-store").send({ ...input, ...(glab ? { glab } : {}), supportsFailureStage: true,
+        ...((input.outputKind === "view-round" || input.outputKind === "view-explanation") && { supportsReviewModelFailure: true }),
         ...(isImplementationOutputKind(input.outputKind) && { supportsFinalAnswerFailure: true, finalAnswerDeclineReasonVersion: 1 }),
         ...(authorizeRecording && input.browserArtifactsVersion === 1 && {
           ...(receipts.recordActivity && input.supportsLiveReviewActivity && input.outputKind === undefined && input.workspaceKind === undefined && { supportsReviewPreparation: true }),
