@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 
 const run = promisify(execFile);
 const marker = process.env.FIXTURE_MARKER;
-if (!/^substrate-selenium-[0-9]+-[0-9]+$/.test(marker)) throw new Error("Expected the hosted fixture marker");
+if (!/^docker-selenium-[0-9]+-[0-9]+$/.test(marker)) throw new Error("Expected the hosted fixture marker");
 
 if (process.env.FIXTURE_MODE === "page") {
   createServer((_request, response) => {
@@ -69,7 +69,7 @@ if (process.env.FIXTURE_MODE === "page") {
         .then(() => true, () => false);
       if (direct) throw new Error("Guest could reach Grid directly");
       stage = "start";
-      const session = JSON.parse(await invoke(dir, "start", "http://substrate-selenium-page/")).seleniumSessionId;
+      const session = JSON.parse(await invoke(dir, "start", "http://docker-selenium-page/")).seleniumSessionId;
       if (!/^[a-f0-9]{32}$/.test(session)) throw new Error("Selenium returned no session");
       active = { dir, session };
       stage = "cross-task";

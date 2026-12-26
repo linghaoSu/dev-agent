@@ -1,0 +1,88 @@
+import assert from "node:assert/strict";
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
+import { access, mkdir, readFile, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { promisify } from "node:util";
+import { poll } from "./actor-io.mjs";
+import { browserRecordingBundle, browserRecordingStarted, finalizeBrowserRecording } from "./browser-artifacts.mjs";
+import { protectedPreviewRequest, protectedPreviewName } from "/opt/ci-agent/substrate-playwright-preview.mjs";
+
+const marker = process.env.FIXTURE_MARKER;
+assert.match(marker, /^substrate-playwright-[0-9]+-[0-9]+$/);
+const origin = "http://127.0.0.1:4173";
+const commands = "/run/ci-agent-browser-command";
+const artifacts = "/run/ci-agent-browser-artifacts";
+const finalize = "/run/ci-agent-browser-finalize";
+const ready = commands + "/ready.json";
+const preview = artifacts + "/" + protectedPreviewName;
+const optionalJson = file => readFile(file, "utf8").then(JSON.parse, error => {
+  if (error.code !== "ENOENT") throw error;
+});
+const cli = (env, ...args) => promisify(execFile)("/usr/local/bin/ci-agent-playwright", args,
+  { env: { PATH: process.env.PATH, ...env }, uid: 1000, gid: 1000, timeout: 30_000 });
+
+let stage = "prepare", result;
+async function verify() {
+  const site = createServer((_req, res) => res.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html>
+    <style>body{margin:0} #proof{width:96px;height:64px;background:#1257b0}
+    input{position:absolute;left:120px;top:20px;width:100px;height:40px;background:red}</style>
+    <div id="proof"></div><p id="marker">${marker}</p><input type="password" value="synthetic">`));
+  await once(site.listen(4173, "127.0.0.1"), "listening");
+  for (const root of [commands, artifacts, finalize]) await mkdir(root);
+  // Only this synthetic harness orchestrates both sides of the on-disk protocol.
+  // The owner keeps its production UID, Chromium sandbox and localhost policy.
+  const owner = spawn("/bin/bash", ["/opt/ci-agent/substrate-playwright-start.sh"], {
+    env: { ...process.env, CI_AGENT_PLAYWRIGHT_PREVIEW_ORIGIN: origin }, stdio: "inherit",
+  });
+  const exited = once(owner, "exit");
+  const signal = AbortSignal.timeout(120_000);
+  try {
+    stage = "owner startup";
+    const capability = await poll(() => {
+      assert.equal(owner.exitCode, null);
+      return optionalJson(ready);
+    }, signal);
+    const env = { CI_AGENT_PLAYWRIGHT_CAPABILITY_FILE: ready };
+    stage = "task isolation";
+    await cli(env, "open", origin);
+    await assert.rejects(cli({ ...capability, CI_AGENT_PLAYWRIGHT_TASK: "foreign" }, "end"),
+      { code: 1, stderr: /outside this task/ });
+    await assert.rejects(cli(env, "open", "http://127.0.0.1:4174"), { code: 1, stderr: /outside this task/ });
+    stage = "capture";
+    assert.equal((await cli(env, "text", "#marker")).stdout.trim(), marker);
+    await cli(env, "shot", "--selector", "#proof");
+    assert(await browserRecordingStarted());
+    stage = "masked preview";
+    await writeFile(finalize + "/" + protectedPreviewRequest, "", { flag: "wx", mode: 0o640 });
+    const frame = await poll(async () => {
+      const current = await optionalJson(preview);
+      if (current?.kind === "frame") return current;
+    }, signal);
+    assert.equal(frame.policy, "preview-masked-v1");
+    stage = "finalization";
+    assert(await finalizeBrowserRecording(signal, false));
+    assert.deepEqual(await exited, [0, null]);
+    for (const file of [ready, capability.CI_AGENT_PLAYWRIGHT_SOCKET, preview]) {
+      await assert.rejects(access(file), { code: "ENOENT" });
+    }
+    const { payload, video } = await browserRecordingBundle("a".repeat(40), true);
+    const shot = payload.operations.find(entry => entry.action === "screenshot" && entry.status === "ok");
+    assert(shot?.pngBase64 && Number.isFinite(shot.videoTimeMs));
+    assert.equal(video.length, payload.recording.bytes);
+    return { marker, png: shot.pngBase64, preview: frame.jpegBase64, video: video.toString("base64") };
+  } finally {
+    if (owner.exitCode === null) owner.kill();
+    site.close();
+  }
+}
+
+createServer((req, res) => {
+  if (req.method === "GET" && req.url === "/readyz") return res.writeHead(200).end();
+  if (req.method !== "POST" || req.url !== "/result") return res.writeHead(404).end();
+  if (!result) return res.writeHead(202).end();
+  if (result.failed) return res.writeHead(502).end(stage);
+  res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(result));
+}).listen(80, "0.0.0.0");
+// Never print the socket capability or a child command's environment.
+verify().then(proof => { result = proof; }, () => { result = { failed: true }; });
