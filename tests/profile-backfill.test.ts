@@ -99,6 +99,18 @@ describe("backfill range (§2.2.12 与日常收集的分界)", () => {
 });
 
 describe("snapshot and estimate", () => {
+  it("harvests a later edit at the backfill boundary only once", async () => {
+    const edge = "2026-10-18T00:00:00.000Z";
+    const gitlab = listGitLab([
+      { iid: 1, merged_at: edge, updated_at: "2026-10-20T00:00:00.000Z" },
+      { iid: 2, merged_at: "2026-10-18T00:00:00.001Z" },
+    ]);
+    const history = await snapshotBackfillMergeRequests(gitlab, PROJECT, { rangeTo: edge }, new Set());
+    const daily = await listEndedMergeRequestsAfter(gitlab, PROJECT, {}, NOW, { floor: profileHarvestFloor({}, history, NOW) });
+    expect(history.mergeRequests.map(item => item.iid)).toEqual([1]);
+    expect(daily.items.map(item => item.iid)).toEqual([2]);
+  });
+
   it("keeps MRs that ended inside the range, oldest first, and marks the reviewed ones", async () => {
     const gitlab = listGitLab(
       [
@@ -189,6 +201,24 @@ describe("snapshot and estimate", () => {
     expect(extended.total).toBe(3);
     expect(extended.mergeRequests.map((item) => item.iid)).toEqual([10, 5, 9]);
     expect(profileHarvestFloor({}, extended, NOW)).toBe("2026-10-18T00:00:00.000Z");
+  });
+
+  it("continues past a tied 5,000-MR cutoff even within the estimate cache lifetime", async () => {
+    const store = new InMemoryStore();
+    const edge = "2026-06-30T00:00:00.000Z";
+    await backfill(store, [mr(6000, "2026-08-01T00:00:00.000Z")]);
+    await store.updateProfileBackfill(PROJECT, { status: "completed", cursorIndex: 1 });
+    const gitlab = listGitLab(Array.from({ length: 5001 }, (_, i) => ({ iid: i + 1, merged_at: edge })));
+    const deps = { store, gitlab, config: {} };
+    const { snapshot } = await planProfileBackfill(deps, PROJECT, NOW, { extend: true, fresh: true });
+    expect(snapshot.mergeRequests).toHaveLength(5000);
+    const extended = await extendProfileBackfill(store, {
+      projectId: PROJECT, snapshot, tokenBudget: 500_000, maxBudget: 20_000_000, now: NOW,
+    });
+    await store.updateProfileBackfill(PROJECT, { status: "completed", cursorIndex: extended.total });
+    const next = await planProfileBackfill(deps, PROJECT, NOW, { extend: true });
+    expect(next.snapshot.mergeRequests.map(item => item.iid)).toEqual([1]);
+    expect(await store.updateProfileBackfill(PROJECT, { total: 2 }, { statuses: ["completed"], total: 1 })).toBeUndefined();
   });
 
   it("lists again when the daily harvest's first run moved the upper edge since the estimate", async () => {
@@ -843,6 +873,27 @@ describe("backfill API", () => {
     expect(read.statusCode).toBe(200);
     expect(read.json()).toMatchObject({ role: "reporter", defaultBudget: 2_000_000, maxBudget: 20_000_000 });
     expect(read.json().firstTaskAt).toBeTruthy();
+  });
+
+  it("keeps the extending maintainer when an active daily harvest defers the first batch", async () => {
+    const { fastify, store, enqueueTask } = await api();
+    await store.createProfileBackfill({
+      projectId: PROJECT, rangeFrom: "2026-08-01T00:00:00.000Z", rangeTo: NOW.toISOString(),
+      mergeRequests: [mr(9, "2026-08-05T00:00:00.000Z")], tokenBudget: 300_000,
+      startedByUserId: 99, startedByUsername: "bob",
+    });
+    await store.updateProfileBackfill(PROJECT, { status: "completed", cursorIndex: 1, completedAt: NOW.toISOString() });
+    const { task: daily } = await store.tryCreateTask({
+      trigger: "PROFILE_HARVEST", project: { id: PROJECT, pathWithNamespace: "fe/app" }, agent: "codex", payload: {},
+    });
+    const url = `/api/projects/${PROJECT}/profile/backfill`;
+    const response = await fastify.inject({ method: "POST", url: url + "/extend", payload: {} });
+    expect(response.statusCode).toBe(200);
+    expect(enqueueTask).not.toHaveBeenCalled();
+    await store.updateTask(daily.id, { status: "COMPLETED" });
+    await fastify.inject({ method: "GET", url });
+    const taskId = (await store.getProfileBackfill(PROJECT))!.currentTaskId!;
+    expect((await store.getTask(taskId))?.triggerActor).toMatchObject({ gitlabUserId: 42, username: "alice" });
   });
 
   it("estimates and extends a completed backfill earlier via HTTP and audits the extension", async () => {

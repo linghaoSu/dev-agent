@@ -170,6 +170,23 @@ describe("source A: human review comments", () => {
     expect(result.input.comments[1]!.resolutionDiff).toBeUndefined();
   });
 
+  it("reads a deleted line at the base and never learns a fix from the same number on the head", async () => {
+    const gitlab = fakeGitLab({
+      merged: [mergeRequest(15, "2026-11-16T08:00:00.000Z", { sha: "final15" })],
+      discussions: { 15: [{ id: "old", notes: [
+        human(111, "重命名时请保留这个字段，仍有调用方读取它。", {
+          position: { old_path: "old.ts", new_path: "new.ts", old_line: 1, base_sha: "base15", head_sha: "comment15" },
+        }),
+      ] }] },
+      files: { "old.ts": "const original = 1;", "new.ts": "const unrelated = 2;" },
+      compare: [{ old_path: "new.ts", new_path: "new.ts", diff: "@@ -1 +1 @@\n-unrelated\n+other" }],
+    });
+    const result = await collect(gitlab);
+    expect(gitlab.getProjectFileRaw).toHaveBeenCalledWith(PROJECT.id, "old.ts", "base15");
+    expect(result.input.comments[0]).toMatchObject({ path: "old.ts", line: 1, snippet: "1: const original = 1;" });
+    expect(result.input.comments[0]!.resolutionDiff).toBeUndefined();
+  });
+
   it("extractResolutionDiff ignores distant hunks and truncates oversized diffs", () => {
     const diff = [
       "@@ -10,4 +10,4 @@",

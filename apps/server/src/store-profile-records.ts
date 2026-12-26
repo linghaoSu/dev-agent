@@ -97,6 +97,8 @@ export type ProfileBackfillPatch = {
 export interface ProfileBackfillGuard {
   statuses?: readonly ProfileBackfillStatus[];
   currentTaskId?: string | null;
+  /** Another extension may already have finished with the same budget and boundary. */
+  total?: number;
   /** Compare-and-set on the budget, so two top-ups cannot both pass the cap check. */
   tokenBudget?: number;
 }

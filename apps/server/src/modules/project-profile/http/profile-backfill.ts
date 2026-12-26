@@ -266,8 +266,10 @@ export function registerProfileBackfillRoutes(fastify: FastifyInstance, context:
       });
       const defaultTotal = Math.min(maxBudget, Math.max(existing.tokenBudget, existing.tokensUsed + estimate.suggestedBudget));
       const tokenBudget = positiveInteger(request.body ?? {}, "tokenBudget", false) ?? defaultTotal;
+      const actor = actorOfCaller(caller);
       const updated = await extendProfileBackfill(store, {
         projectId: numericId,
+        actor,
         snapshot,
         tokenBudget,
         maxBudget,
@@ -280,7 +282,7 @@ export function registerProfileBackfillRoutes(fastify: FastifyInstance, context:
         "backfill_extend",
         `扩展回填 ${snapshot.rangeFrom.slice(0, 10)} ~ ${snapshot.rangeTo.slice(0, 10)}：新增 ${snapshot.mergeRequests.length} 个 MR，累计预算 ${updated.tokenBudget} token`,
       );
-      await kick(numericId, actorOfCaller(caller));
+      await kick(numericId, actor);
       return view(numericId, caller);
     }));
 

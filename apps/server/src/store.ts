@@ -7291,7 +7291,8 @@ export function newProfileBackfill(input: ProfileBackfillCreateInput, now: strin
   };
 }
 
-export function profileBackfillGuardHolds(backfill: Pick<ProfileBackfillRecord, "status" | "currentTaskId" | "tokenBudget">, guard: ProfileBackfillGuard): boolean {
+export function profileBackfillGuardHolds(backfill: Pick<ProfileBackfillRecord, "status" | "currentTaskId" | "tokenBudget" | "total">, guard: ProfileBackfillGuard): boolean {
+  if (guard.total !== undefined && backfill.total !== guard.total) return false;
   if (guard.statuses && !guard.statuses.includes(backfill.status)) return false;
   if (guard.tokenBudget !== undefined && backfill.tokenBudget !== guard.tokenBudget) return false;
   if (guard.currentTaskId !== undefined && (backfill.currentTaskId ?? null) !== guard.currentTaskId) return false;

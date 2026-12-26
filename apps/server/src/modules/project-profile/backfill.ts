@@ -248,7 +248,7 @@ export interface ProfileBackfillPlanDeps {
   config: Pick<AppConfig, "profileHarvest">;
 }
 
-const snapshotCache = new Map<string, { at: number; snapshot: ProfileBackfillSnapshot }>();
+const snapshotCache = new Map<number, { at: number; previousTotal?: number; snapshot: ProfileBackfillSnapshot }>();
 
 /** For tests: forget cached listings. */
 export function clearProfileBackfillSnapshotCache(): void {
@@ -303,11 +303,12 @@ export async function planProfileBackfill(
     }
   }
 
-  const cacheKey = `${projectId}:${options.extend ? "extend" : "initial"}:${requestedRangeFrom ?? "all"}`;
-  const cached = snapshotCache.get(cacheKey);
+  const cached = snapshotCache.get(projectId);
   let snapshot: ProfileBackfillSnapshot;
   if (
     !options.fresh && cached && now.getTime() - cached.at < ESTIMATE_CACHE_MS
+    && cached.snapshot.requestedRangeFrom === requestedRangeFrom
+    && cached.previousTotal === existing?.total
     && (cached.snapshot.rangeTo === currentRangeTo || edgeUnset)
   ) {
     snapshot = cached.snapshot;
@@ -322,7 +323,7 @@ export async function planProfileBackfill(
         new Set(summary.reviewedMergeRequestIids),
         ...(excludeIids ? [{ excludeIids }] : []),
       );
-    snapshotCache.set(cacheKey, { at: now.getTime(), snapshot });
+    snapshotCache.set(projectId, { at: now.getTime(), previousTotal: existing?.total, snapshot });
   }
   const runs = await deps.store.listProjectTasksByTrigger(projectId, "PROFILE_HARVEST", 30);
   const estimate = buildBackfillEstimate(
@@ -752,6 +753,7 @@ export async function extendProfileBackfill(
   input: {
     projectId: number;
     snapshot: ProfileBackfillSnapshot;
+    actor?: Task["triggerActor"];
     tokenBudget: number;
     maxBudget: number;
     now: Date;
@@ -760,6 +762,9 @@ export async function extendProfileBackfill(
   const existing = requireBackfill(await store.getProfileBackfill(input.projectId));
   if (existing.status !== "completed") {
     throw new ProfileBackfillError(409, "backfill_not_completed", "请先完成当前回填，再扩展更早历史");
+  }
+  if (input.snapshot.rangeTo !== existing.rangeFrom) {
+    throw new ProfileBackfillError(409, "backfill_changed", "回填范围已变化，请重新估算");
   }
   const seen = new Set(existing.mergeRequests.map((item) => item.iid));
   const appended = input.snapshot.mergeRequests.filter((item) => !seen.has(item.iid));
@@ -775,6 +780,9 @@ export async function extendProfileBackfill(
     input.projectId,
     {
       rangeFrom: input.snapshot.rangeFrom,
+      // A daily harvest can defer the first batch beyond the initiating HTTP request.
+      startedByUserId: input.actor?.gitlabUserId ?? null,
+      startedByUsername: input.actor?.username ?? null,
       mergeRequests,
       total: mergeRequests.length,
       tokenBudget: input.tokenBudget,
@@ -788,7 +796,7 @@ export async function extendProfileBackfill(
       stuckIid: null,
       nextBatchAt: input.now.toISOString(),
     },
-    { statuses: ["completed"], tokenBudget: existing.tokenBudget },
+    { statuses: ["completed"], tokenBudget: existing.tokenBudget, total: existing.total },
   );
   if (!updated) throw new ProfileBackfillError(409, "backfill_changed", "回填状态刚刚变化，请刷新后重试");
   return updated;

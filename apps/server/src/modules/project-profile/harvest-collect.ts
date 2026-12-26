@@ -133,7 +133,6 @@ export async function listEndedMergeRequestsAfter(
   const floor = cursor.at
     ? new Date(new Date(cursor.at).getTime() - DAY_MS)
     : options.floor ? new Date(options.floor) : new Date(now.getTime() - PROFILE_HARVEST_INITIAL_WINDOW_DAYS * DAY_MS);
-  const effective: HarvestCursor = cursor.at ? cursor : { at: new Date(floor.getTime() - 1).toISOString(), iid: 0 };
 
   // A caller that caps the pages (the scheduler's one-page probe) gets what that cap reads.
   const followCuts = options.maxPages === undefined;
@@ -178,8 +177,10 @@ export async function listEndedMergeRequestsAfter(
         ...(raw.sha ? { headSha: raw.sha } : {}),
         ...(typeof raw.user_notes_count === "number" ? { notes: raw.user_notes_count } : {}),
       };
-      if (new Date(item.endedAt).getTime() > now.getTime()) continue;
-      if (!isAfterCursor(item, effective)) continue;
+      const ended = new Date(item.endedAt).getTime();
+      if (ended > now.getTime()) continue;
+      // The backfill includes its upper edge. Only a real cursor splits same-time MRs by IID.
+      if (cursor.at ? !isAfterCursor(item, cursor) : ended <= floor.getTime()) continue;
       seen.add(raw.iid);
       items.push(item);
     }
@@ -715,13 +716,16 @@ async function collectComments(
       // §2.2.4: a note an existing rule already cites is not news.
       if (url && context.knownEvidenceUrls.has(url)) continue;
       const key = `note:${mergeRequest.iid}:${note.id}`;
-      const path = note.position?.new_path ?? note.position?.old_path ?? undefined;
-      const line = note.position?.new_line ?? note.position?.old_line ?? undefined;
-      const ref = note.position?.head_sha ?? mergeRequest.headSha;
+      const position = note.position;
+      const deleted = position?.new_line == null && position?.old_line != null;
+      const path = deleted ? position.old_path : position?.new_path ?? position?.old_path;
+      const line = position?.new_line ?? position?.old_line ?? undefined;
+      const ref = deleted ? position.base_sha : position?.head_sha ?? mergeRequest.headSha;
       const snippet = path && typeof line === "number" && ref ? await readSnippet(context, path, ref, line) : undefined;
       let resolutionDiff: string | undefined;
       if (
         !attachedResolution
+        && !deleted
         && mergeRequest.state === "merged"
         && path
         && typeof line === "number"
