@@ -139,6 +139,7 @@ import {
   newProfileBackfill,
   PROFILE_REVIEW_TRIGGERS,
   processClaimRoute,
+  nativeMrClaimWorkspace,
   type ClaimProcessTaskInput,
   type ProjectTaskSummary,
   type CancelMergeRequestReviewTaskInput,
@@ -1770,10 +1771,16 @@ export class PrismaTaskStore implements TaskStore {
         }
         const route = processClaimRoute(input, row.status, row.payloadJson);
         if (!route) return undefined;
+        const lifecycle = input.substrateReview && row.containerId && row.mergeRequestIid !== null && row.dockerRetainedExecutionJson === null
+          ? await tx.mergeRequestLifecycle.findUnique({ where: { projectId_mergeRequestIid: {
+            projectId: row.projectId, mergeRequestIid: row.mergeRequestIid,
+          } } })
+          : undefined;
         const claimed = await tx.task.update({
           where: { id: input.taskId },
           data: taskPatchData({
             ...route,
+            ...(lifecycle && nativeMrClaimWorkspace(taskFromRow(row), lifecycleFromRow(lifecycle))),
             status: "RUNNING",
             startedAt: optionalIso(row.startedAt) ?? input.now,
             runOwner: input.runOwner,

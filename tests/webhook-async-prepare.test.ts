@@ -268,8 +268,9 @@ describe("authenticated first native MR plan", () => {
 });
 
 describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
-  it.each(["review_followup", "pipeline_auto_fix", "cancel_preview", "slash_fix"])("binds the first %s to a plan, then publishes only after approval", async scenario => {
-    const kind = scenario === "cancel_preview" ? "pipeline_auto_fix" : scenario;
+  it.each(["review_followup", "pipeline_auto_fix", "cancel_preview", "slash_fix", "slash_fix_after_docker"])("binds the first %s to a plan, then publishes only after approval", async scenario => {
+    const retained = scenario === "slash_fix_after_docker";
+    const kind = retained ? "slash_fix" : scenario === "cancel_preview" ? "pipeline_auto_fix" : scenario;
     const native = backend === "substrate";
     const pipeline = kind === "pipeline_auto_fix";
     const browser = kind === "slash_fix";
@@ -316,6 +317,10 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
     await git(root, "add", "sum.js");
     await git(root, "commit", "-m", "Fixture");
     const base = await git(root, "rev-parse", "HEAD");
+    const docker = { containerId: "retained-mr-45", workspacePath: native ? join(root, "retained-checkout") : root };
+    if (retained) await store.upsertMergeRequestLifecycle({
+      projectId: 123, mergeRequestIid: 45, generation: 1, status: "OPEN", headSha: base, ...docker,
+    });
     if (browser) delivery.merge_request!.last_commit = { id: base };
     await git(root, "branch", source);
     await git(root, "switch", "-c", "work");
@@ -382,12 +387,13 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
       }));
       const reportSuccess = vi.fn();
       const workspace = new WorkspaceProvider(config);
+      const prepareMergeRequest = vi.fn(async () => ({ headSha: await head(), workspacePath: root }));
       const worker = await createEnforceWorker(store, config, runner, { reportSuccess, reportFailure: vi.fn() } as unknown as GitLabReporter, {
         substrateReview: native ? dispatcher : undefined, gitlabClient,
         userAuth: { hasWriteScope: () => true, authenticateUserId: async id => id === approver.id
           ? { ...approver, accessToken, scopes: ["api", "write_repository"] } : undefined },
         workspaceProvider: {
-          prepareMergeRequest: async () => ({ headSha: await head(), workspacePath: root }),
+          prepareMergeRequest,
           readDockerHead: workspace.readDockerHead.bind(workspace),
           prepareIssue: vi.fn(), discardIssueWorkspace: vi.fn(), isWorkspaceDirty: vi.fn(async () => false),
           prepareVerifiedImplementationReference: async cwd => { await git(cwd, "fetch", "--no-tags", "--", root, ref); },
@@ -406,11 +412,22 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
         return response.json<{ status: string; taskId: string; reason?: string }>();
       };
       const run = async (id: string) => {
+        if (retained) expect(await store.getTask(id)).toMatchObject(docker);
         await worker.processTask(id);
         const task = (await store.getTask(id))!;
         expect(task.status, task.errorMessage).toBe("COMPLETED");
         expect(isPinnedSubstrateReview(task)).toBe(native);
         expect(Boolean(task.containerId)).toBe(!native);
+        if (retained) {
+          expect(task).toMatchObject(native ? { containerId: "", workspacePath: "" } : docker);
+          expect(await store.getMergeRequestLifecycle(123, 45)).toMatchObject(docker);
+          if (native) {
+            expect(prepareMergeRequest).not.toHaveBeenCalled();
+            expect(runner.ensurePersistentContainer).not.toHaveBeenCalled();
+            expect(runner.stopPersistentContainer).not.toHaveBeenCalled();
+            expect(JSON.stringify(inputs.get(id))).not.toContain(docker.workspacePath);
+          }
+        }
         return task;
       };
       const queued = await post(delivery);
