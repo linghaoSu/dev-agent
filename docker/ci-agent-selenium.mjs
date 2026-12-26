@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync } from "node:fs";
-import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { appendFileSync, constants } from "node:fs";
+import { access, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { waitForStableVideo } from "./selenium-mp4.mjs";
@@ -493,6 +493,13 @@ export async function moveVideo(session, root = artifactRoot(), recording = sess
   const videoDir = process.env.SELENIUM_VIDEO_DIR;
   if (!videoDir) {
     console.warn("SELENIUM_VIDEO_DIR is not set; skipping video move");
+    return undefined;
+  }
+  // Scoped Docker mounts leave the shared recorder directory to the server.
+  try {
+    await access(videoDir, constants.R_OK | constants.X_OK);
+  } catch {
+    console.warn("Recorder directory unavailable in runner. Video collection deferred to server cleanup.");
     return undefined;
   }
   const source = await waitForStableVideo(videoDir, session.seleniumSessionId, 60_000);
