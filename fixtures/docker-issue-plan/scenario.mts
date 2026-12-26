@@ -9,8 +9,9 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { readBrowserArtifacts } from "../../apps/server/src/browser-artifacts.ts";
+import { readBrowserArtifacts, type BrowserArtifactsPreview } from "../../apps/server/src/browser-artifacts.ts";
 import { loadConfig } from "../../apps/server/src/config.ts";
+import { hasIsolatedReviewArtifacts } from "../../apps/server/src/docker-playwright-preview.ts";
 import { savedRunnerRoute } from "../../apps/server/src/runner-route.ts";
 import { GitLabUserAuth } from "../../apps/server/src/http/gitlab-user-auth.ts";
 import { competingProbe } from "./competing-probe.mts";
@@ -36,6 +37,7 @@ import { createTaskLaunchGate } from "../../apps/server/src/task-launch-request.
 import { encrypt } from "../../apps/server/src/token-cipher.ts";
 import { createWorkerPreparationDependencies } from "../../apps/server/src/worker.ts";
 import { WorkspaceProvider } from "../../apps/server/src/workspace.ts";
+import { reviewViewSnapshotPath } from "../../apps/server/src/workspace-snapshot.ts";
 import { extractLatestIssuePlanWorkspaceChanges } from "../../apps/server/src/workspace-changes.ts";
 import { GitLabClient } from "../../packages/gitlab/src/client.ts";
 import { DockerAgentRunner } from "../../packages/runner/src/docker-runner.ts";
@@ -61,6 +63,8 @@ const cancelPlaywright = process.argv.includes("--cancel-playwright");
 if (cancelPlaywright) assert(playwright, "Cancellation requires Playwright");
 const dockerPreview = playwright;
 const codexRelay = process.argv.includes("--codex-relay");
+const dockerReview = process.argv.includes("--mr-review");
+assert(!dockerReview || (codexRelay && !cancelPlaywright));
 const copilotRelay = process.argv.includes("--copilot-relay");
 const nativeOAuth = process.argv.includes("--native-oauth-connect");
 const modelRelay = codexRelay || copilotRelay;
@@ -93,7 +97,8 @@ await mkdir(codexAuth, { recursive: true, mode: 0o700 });
 const oauthWire = nativeOAuth ? await startFixtureCodexOAuthWire(root, codexAuth) : undefined;
 if (codexRelay) await writeCredentialMaterial(codexAuth, "codex", "apiKey", fixtureApiKey);
 const rebaseMode = staleDockerRebase ? "stale-fork" : rebase ? "fork" : rebase;
-const git = await startIssueGitLab(repoRoot, rebase, 1, undefined, rebaseMode);
+const git = await startIssueGitLab(repoRoot, rebase || dockerReview, 1, undefined, rebaseMode);
+const reviewPage = dockerReview ? `<p id="head">${git.head}</p><p id="base">${git.targetHead}</p><p id="seed">${git.show("feature", "seed.txt")}</p>` : "";
 const fixtureBrowserOrigin = "http://issue-browser.invalid";
 const fixtureBrowserHost = new URL(fixtureBrowserOrigin).host;
 let browserRequests = 0;
@@ -116,7 +121,7 @@ const browserProxy = dockerPreview ? createServer((request, response) => {
   }
   browserRequests++;
   response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(
-    '<input id="field" oninput="document.querySelector(&quot;#value&quot;).textContent=this.value"><output id="value"></output>',
+    reviewPage + '<input id="field" oninput="document.querySelector(&quot;#value&quot;).textContent=this.value"><output id="value"></output>',
   );
 }) : undefined;
 let browserProxyUrl: string | undefined;
@@ -347,17 +352,22 @@ async function command(note: string, id: number, status: TaskStatus) {
   const { status: outcome, taskId } = result.json<{ status: string; taskId: string }>();
   const queued = outcome === "queued" && typeof taskId === "string" && taskId.length > 0;
   assert(queued);
+  return waitForTask(taskId, note, status);
+}
+
+async function waitForTask(taskId: string, note: string, status: TaskStatus) {
   let previewSeen = false;
   let lastFrameStatus: number | undefined;
   let recordedCopilotContainer = false;
-  const issueImplementation = note === "/plan approve";
+  const browserTask = note === "/plan approve" || dockerReview;
   const expectsBoundProvider = modelRelay || nativeOAuth;
-  const expectOrdinaryIssueReport = (observeIssuePlanWorkspace && issueImplementation) ||
+  const expectOrdinaryIssueReport = (observeIssuePlanWorkspace && note === "/plan approve") ||
     note.includes(ISSUE_PLAN_WORKSPACE_OBSERVATION.promptMarker);
-  const waitForDelivery = status === "CANCELLED" || (expectsBoundProvider && issueImplementation) || expectOrdinaryIssueReport;
-  const expectPreview = dockerPreview && issueImplementation;
+  const waitForDelivery = status === "CANCELLED" || (expectsBoundProvider && browserTask) || expectOrdinaryIssueReport;
+  const expectPreview = dockerPreview && browserTask;
   const frameUrl = `/api/tasks/${taskId}/playwright-preview.jpg`;
   const viewerHeaders = { cookie: viewerCookie, origin: config.publicBaseUrl, "sec-fetch-site": "same-origin" };
+  const frameHeaders = dockerReview ? { ...viewerHeaders, cookie: ownerCookie } : viewerHeaders;
   async function cancelAsOwner() {
     const url = `/api/tasks/${taskId}/cancel`;
     assert.equal((await app.inject({ method: "POST", url, headers: viewerHeaders })).statusCode, 403);
@@ -388,7 +398,8 @@ async function command(note: string, id: number, status: TaskStatus) {
     const task = await store.getTask(taskId);
     assert(task);
     const previewProvider = expectsBoundProvider ? providerResolvedFromTask(task) : undefined;
-    if (expectPreview && !previewSeen && activePlaywrightPreviewLease(task) && (!expectsBoundProvider || previewProvider)) {
+    if (expectPreview && !previewSeen && activePlaywrightPreviewLease(task) && (!expectsBoundProvider || previewProvider) &&
+        (!dockerReview || hasIsolatedReviewArtifacts(task))) {
       if (codexRelay) {
         assert.equal(previewProvider?.gateway, "codex-apikey");
         assert.equal(previewProvider?.credentialId, enforceCredentialId("codex"));
@@ -407,7 +418,7 @@ async function command(note: string, id: number, status: TaskStatus) {
           }
         }
       }
-      const response = await app.inject({ url: frameUrl, headers: viewerHeaders });
+      const response = await app.inject({ url: frameUrl, headers: frameHeaders });
       if (response.statusCode !== lastFrameStatus) {
         lastFrameStatus = response.statusCode;
         console.log(`docker-preview stage=${step} frame_status=${lastFrameStatus}`);
@@ -427,11 +438,11 @@ async function command(note: string, id: number, status: TaskStatus) {
         assert.equal(detail, 404);
         previewSeen = true;
         const activeContainers = containers().split(/\s+/);
-        assert.equal(activeContainers.length, 2);
+        assert.equal(activeContainers.length, dockerReview ? 3 : 2);
         const inspected = JSON.parse(execFileSync("docker", ["inspect", ...activeContainers], { encoding: "utf8" })) as Array<{
-          Config: { Labels: Record<string, string> };
+          Config: { Labels: Record<string, string>; Env: string[] };
           HostConfig: { NetworkMode: string };
-          Mounts: Array<{ Destination: string; RW: boolean }>;
+          Mounts: Array<{ Source: string; Destination: string; RW: boolean }>;
         }>;
         const publisher = inspected.find(container => container.Config.Labels["io.dev-agent.playwright.publisher"] === taskId);
         const agent = inspected.find(container => container.Config.Labels["io.dev-agent.playwright.task"] === taskId);
@@ -456,7 +467,17 @@ async function command(note: string, id: number, status: TaskStatus) {
         if (modelRelay) {
           assert(acceptedModelRequests > 0);
           assert(agent.Mounts.some(mount => mount.Destination === "/run/ci-agent-codex-responses.sock" && !mount.RW));
-          assert(agent.Mounts.some(mount => mount.Destination === "/run/ci-agent-approved-issue-plan.md" && !mount.RW));
+          if (dockerReview) {
+            assert.equal((await app.inject({ url: frameUrl, headers: viewerHeaders })).statusCode, 404);
+            for (const container of [agent, publisher]) {
+              assert(!container.Config.Env.some(entry => [fixtureApiKey, user.accessToken, config.gitlabToken].some(secret => entry.includes(secret))));
+            }
+            assert(agent.Mounts.some(mount => mount.Source === reviewViewSnapshotPath(config.workspaceRoot, task)));
+            assert(!agent.Mounts.some(mount => mount.Source === task.workspacePath || mount.Destination === dockerApprovedIssuePlanPath));
+            assert(publisher.Mounts.some(mount => mount.Source === join(browserRoot, task.id) && mount.RW));
+          } else {
+            assert(agent.Mounts.some(mount => mount.Destination === dockerApprovedIssuePlanPath && !mount.RW));
+          }
           assert(!publisher.Mounts.some(mount => mount.Destination === "/run/ci-agent-codex-responses.sock" ||
             mount.Destination === "/run/ci-agent-approved-issue-plan.md"));
         }
@@ -473,7 +494,8 @@ async function command(note: string, id: number, status: TaskStatus) {
           assert.equal(cancelled.json().cancelled, true);
         } else {
           assert(task.workspacePath);
-          await writeFile(join(task.workspacePath, ".fixture-preview-observed"), "observed");
+          const checkout = dockerReview ? reviewViewSnapshotPath(config.workspaceRoot, task) : task.workspacePath;
+          await writeFile(join(checkout, ".fixture-preview-observed"), "observed");
         }
       } else {
         assert.equal(response.statusCode, 204);
@@ -489,7 +511,7 @@ async function command(note: string, id: number, status: TaskStatus) {
       }
       assert.equal(task.headSha, git.head);
       assert(task.workspacePath);
-      if (modelRelay && issueImplementation) {
+      if (modelRelay && browserTask) {
         assert(!(await readdir(config.workspaceRoot)).some(name => name.startsWith(".responses-")));
         if (copilotRelay) {
           const scopedToken = issuedCopilotTokens.get(taskId);
@@ -523,7 +545,7 @@ async function command(note: string, id: number, status: TaskStatus) {
         assert.deepEqual(await readdir(join(browserRoot, ".playwright-egress")), [],
           "Task cleanup must remove the egress socket and its directory");
         if (status === "CANCELLED") await assertCancelledBrowserOutcome(task);
-        else assert.equal((await app.inject({ url: frameUrl, headers: viewerHeaders })).statusCode, 404);
+        else assert.equal((await app.inject({ url: frameUrl, headers: frameHeaders })).statusCode, 404);
         if (oauthWire) {
           step = "verify-native-oauth-staging-retirement";
           const staging = oauthStaging.get(taskId);
@@ -535,6 +557,7 @@ async function command(note: string, id: number, status: TaskStatus) {
           console.log(`Ordinary isolated Docker Issue retired its stock native OAuth tunnel after ${status}`);
         }
       }
+      if (dockerReview) return task;
       await assert.rejects(access(task.workspacePath), { code: "ENOENT" });
       assert.equal(containers(), "");
       console.log(`Docker Issue fixture: ${task.trigger} ${status}, workspace and container removed`);
@@ -563,7 +586,7 @@ async function logBrowserOutcome(task: Task, previewSeen: boolean): Promise<void
     reason.includes("approved plan artifact") ? "approval" :
     reason.includes("GitLab API") ? "gitlab" : "unclassified";
   const browserFailure = logs.map(log =>
-    /Task browser fixture failed step=(proxy|open|fill|read|preview|native-oauth)\b(?: network=(ERR_[A-Z_]+))?(?: status=(\d{3}))?/.exec(log.message)).find(Boolean);
+    /Task browser fixture failed step=(proxy|open|fill|read|preview|native-oauth|review-isolation|review-commit|stock-codex|codex-gateway)\b(?: network=(ERR_[A-Z_]+))?(?: status=(\d{3}))?/.exec(log.message)).find(Boolean);
   const [, browserStep, browserNetworkError, browserHttpStatus] = browserFailure ?? [];
   console.error("playwright-preview outcome " + JSON.stringify({
     backend: "docker",
@@ -645,7 +668,7 @@ async function verifyConsoleProbe(db: NonNullable<typeof dockerDatabase>) {
   }
 }
 
-function rebaseMergeRequest(head: string) {
+function fixtureMergeRequest(head: string) {
   const project = { id: 1, path_with_namespace: "synthetic/project", default_branch: "main" };
   const mergeRequest = {
     id: 1, iid: 1, project_id: 1,
@@ -656,23 +679,19 @@ function rebaseMergeRequest(head: string) {
   return { project, mergeRequest };
 }
 
-async function queueRebase() {
-  step = "rebase-webhook";
-  const { project, mergeRequest } = rebaseMergeRequest(git.head);
+async function queueMergeRequestNote(note: string) {
+  step = "mr-webhook";
+  const { project, mergeRequest } = fixtureMergeRequest(git.head);
   const response = await app.inject({ method: "POST", url: "/gitlab/webhook",
     headers: { "x-gitlab-token": "synthetic-issue-webhook" }, payload: {
       object_kind: "note", event_type: "note", user: { id: user.id, username: user.username },
       project, merge_request: { ...mergeRequest, state: "opened" },
-      object_attributes: { id: 101, note: "/ci-rebase --no-inherit-context", action: "create", noteable_type: "MergeRequest" },
+      object_attributes: { id: 101, note, action: "create", noteable_type: "MergeRequest" },
     } });
   assert.equal(response.statusCode, 200);
   const queued = response.json<{ status: string; taskId?: string }>();
   assert.equal(queued.status, "queued", response.body);
   assert(queued.taskId);
-  step = "rebase-source-project";
-  const queuedTask = await store.getTask(queued.taskId);
-  assert.equal(queuedTask?.mergeRequest?.sourceProject?.id, git.sourceProjectId);
-  assert.equal(queuedTask?.mergeRequest?.sourceProject?.pathWithNamespace, git.sourceProjectPath);
   return queued.taskId;
 }
 
@@ -843,9 +862,44 @@ async function verifyIssuePlan() {
   }
 }
 
+async function verifyDockerReview() {
+  const note = "/review --integration";
+  const taskId = await queueMergeRequestNote(note);
+  step = "docker-review-browser";
+  const task = await waitForTask(taskId, note, "COMPLETED");
+  assert.equal(task.trigger, "SLASH_REVIEW");
+  assert(task.workspacePath && task.containerId);
+  await assert.rejects(access(reviewViewSnapshotPath(config.workspaceRoot, task)), { code: "ENOENT" });
+  assert.equal((await readFile(join(task.workspacePath, "seed.txt"), "utf8")).trim(), git.show("feature", "seed.txt"));
+  const retained = await store.getMergeRequestLifecycle(1, 1);
+  assert.equal(retained?.containerId, task.containerId);
+  assert.equal(retained?.workspacePath, task.workspacePath);
+  const remaining = execFileSync("docker", ["ps", "-a", "--filter", `ancestor=${image}`, "--format", "{{.Names}}"], { encoding: "utf8" });
+  assert.equal(remaining.trim(), task.containerId);
+
+  step = "docker-review-screenshot";
+  const headers = { cookie: ownerCookie };
+  const detail = await app.inject({ url: `/api/tasks/${taskId}`, headers });
+  assert.equal(detail.statusCode, 200);
+  const { operations } = detail.json<{ browserArtifacts: BrowserArtifactsPreview }>().browserArtifacts;
+  const opened = operations.find(operation => operation.action === "open");
+  assert(opened?.screenshotUrl && opened.videoUrl);
+  assert(operations.some(op => op.sessionId === opened.sessionId && op.action === "end" && op.status === "ok"));
+  assert.equal((await app.inject({ url: opened.screenshotUrl, headers: { cookie: viewerCookie } })).statusCode, 404);
+  const png = await app.inject({ url: opened.screenshotUrl, headers });
+  assert.equal(png.statusCode, 200);
+  assert.equal(png.rawPayload.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+  await closeMergeRequest(git.head);
+  console.log("Docker MR review verified the pinned checkout, private preview, task PNG and browser shutdown");
+}
+
 async function verifyDockerRebase() {
   assert(dockerDatabase);
-  const taskId = await queueRebase();
+  const taskId = await queueMergeRequestNote("/ci-rebase --no-inherit-context");
+  step = "rebase-source-project";
+  const queuedTask = await store.getTask(taskId);
+  assert.equal(queuedTask?.mergeRequest?.sourceProject?.id, git.sourceProjectId);
+  assert.equal(queuedTask?.mergeRequest?.sourceProject?.pathWithNamespace, git.sourceProjectPath);
   const deadline = AbortSignal.timeout(120_000);
   step = "docker-rebase-execution";
   while (!finishedTasks.has(taskId)) await sleep(250, undefined, { signal: deadline });
@@ -887,8 +941,14 @@ async function verifyDockerRebase() {
   assert.equal(task.reportStatus, "REPORTED");
   assert(git.notes.some(note => note.body.includes(staleDockerRebase ? "无法安全 rebase:" : `已完成 rebase: ${pushed}`)));
   assert.equal(await dockerDatabase.axCredentialReservation.count({ where: { taskId } }), 0);
-  step = "docker-rebase-close-webhook";
-  const { project, mergeRequest } = rebaseMergeRequest(pushed);
+  await closeMergeRequest(pushed);
+  console.log(staleDockerRebase ? "Docker rebase reported a stale lease without pushing and retired the workspace"
+    : "Docker rebase verified the ordinary comment, one authorized fork push, report, and cleanup");
+}
+
+async function closeMergeRequest(head: string) {
+  step = "docker-mr-close-webhook";
+  const { project, mergeRequest } = fixtureMergeRequest(head);
   const close = await app.inject({
     method: "POST", url: "/gitlab/webhook",
     headers: { "x-gitlab-token": "synthetic-issue-webhook" },
@@ -897,17 +957,16 @@ async function verifyDockerRebase() {
       project, object_attributes: { ...mergeRequest, state: "closed", action: "close" },
     },
   });
-  if (close.statusCode !== 200) console.log(`Docker rebase close webhook HTTP ${close.statusCode}`);
+  if (close.statusCode !== 200) console.log(`Docker MR close webhook HTTP ${close.statusCode}`);
   assert.equal(close.statusCode, 200);
   assert.equal(close.json().status, "lifecycle_closed");
-  step = "docker-rebase-cleanup";
+  step = "docker-mr-cleanup";
   assert.equal(containers(), "");
-  console.log(staleDockerRebase ? "Docker rebase reported a stale lease without pushing and retired the workspace"
-    : "Docker rebase verified the ordinary comment, one authorized fork push, report, and cleanup");
 }
 
 try {
   if (dockerRebase) await verifyDockerRebase();
+  else if (dockerReview) await verifyDockerReview();
   else await verifyIssuePlan();
 } catch (error) {
   failedScenario = true;
@@ -929,7 +988,7 @@ try {
         return new Promise<void>(resolve => browserProxy.close(() => resolve()));
       }, async () => {
         if (playwright) execFileSync("sudo", ["chown", "-R", fixtureUid, browserRoot]);
-        if (dockerRebase && existsSync(config.workspaceRoot)) {
+        if ((dockerRebase || dockerReview) && existsSync(config.workspaceRoot)) {
           // Git can create .git directories as root inside the bind mount.
           execFileSync("sudo", ["chown", "--no-dereference", "-R", fixtureUid, config.workspaceRoot]);
         }

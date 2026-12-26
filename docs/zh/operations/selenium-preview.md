@@ -1,12 +1,22 @@
 # 浏览器验证与实时预览
 
-## Docker Issue 任务使用内置 Playwright
+## Docker 评审与 Issue 任务使用内置 Playwright
 
-设置 `PLAYWRIGHT_BROWSER_POLICY` 后，名单内项目的 Issue 实施任务使用内置 Playwright。用 GitLab 数字项目 ID 指定允许访问的 HTTP 或 HTTPS 来源，并填写浏览器发布端可访问的正向代理。
+设置 `PLAYWRIGHT_BROWSER_POLICY` 后，名单内项目的 MR 评审与已批准的 Issue 实施任务可使用内置 Playwright。用 GitLab 数字项目 ID 指定允许访问的 HTTP 或 HTTPS 来源，并填写浏览器发布端可访问的正向代理。
 
 ```dotenv
 PLAYWRIGHT_BROWSER_POLICY='{"proxyUrl":"http://browser-proxy.example:3128","projectOrigins":{"123":["https://preview.example"]}}'
 ```
+
+### MR 评审
+
+指派评审、更新复审和 `/review` 需要安装支持 Playwright 与任务级 Codex Responses 通道的 Runner。设置 `BROWSER_ARTIFACT_ROOT`，通过服务端网关使用已绑定的 Codex API Key、ChatGPT OAuth 凭据，或使用支持 Responses 的已绑定 Copilot 模型。服务端向 GitLab 核对 MR 仍处于打开状态、源和目标均为当前项目、提交与待评审版本一致。来自其他项目的 MR、无法核实的提交、不支持的凭据和 `/review --no-integration` 都以无浏览器模式继续评审。名单内的评审不会回退到 Selenium。
+
+评审 Agent 在独立的提交快照和网络模式为 `none` 的一次性容器中运行。原工作区和保留容器可供后续 MR 会话使用。服务端需能访问正向代理，浏览器只允许访问项目授权的来源。MR 只读预览要求启用 GitLab OAuth，每次访问均核对项目 Reporter 权限。
+
+在同项目 MR 上执行 `/review --integration`，指定获准的测试页面。核对浏览器操作记录、项目 Reporter 能否打开预览，以及无权访问项目的已登录用户是否被拒绝。再用 `--no-integration` 复查，确认没有浏览器入口。最后打开 MR 会话，确认原工作区仍可使用。
+
+### 已批准的 Issue 实施
 
 策略名单内的 Docker Issue 实施任务在 Codex 使用已绑定的 API Key、支持 Responses 的作用域内 Copilot 模型，或使用已绑定的原生 ChatGPT OAuth 凭据且服务器可直连模型时，以 `none` 网络模式启动。请安装支持任务私有模型传输的 Runner 镜像。原生 OAuth 要求未设置 `SERVER_EGRESS_PROXY`，并且服务器可通过 TLS 直连 `chatgpt.com:443` 和 `auth.openai.com:443`。隧道校验 TLS 主机名，保留 Codex 与上游之间的 TLS 会话。Docker 上的其他浏览器配置仍需设置 `RUNNER_DOCKER_NETWORK=none`，并确认 Agent 在该模式下可以访问模型服务。
 

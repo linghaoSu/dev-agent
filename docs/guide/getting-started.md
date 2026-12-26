@@ -146,9 +146,9 @@ the real HTTPS origin as well. The server health endpoint is internal to the
 server container. For startup failures, inspect `compose logs --tail=100 server
 postgres web` on the host and keep the logs private.
 
-This starts the services needed for GitLab review. The Compose file also
-defines optional Selenium services for browser tools. Start those separately
-only if needed, with their published ports restricted to trusted clients.
+This starts the services needed for GitLab review. For browser verification,
+configure [Playwright or the legacy Grid override](../operations/deploy#task-browser).
+The default stack starts no shared browser or recorder.
 
 A [clean-host rehearsal on GitHub Actions](https://github.com/linghaoSu/dev-agent/actions/runs/47285625485/job/144881514236) built all four images from source, applied 91 migrations to an empty database, verified server health, and received HTTP 200 from the web console. The rehearsal built and started the images on the same isolated runner, so it did not exercise registry handoff. GitLab sign-in and the first review below require your own accounts.
 

@@ -6,6 +6,7 @@ import type { Task } from "@ci-agent/shared";
 import { waitForStableVideo } from "../../../docker/selenium-mp4.mjs";
 import type { AppConfig } from "./config.ts";
 import { resolveBrowserTaskArtifactDir } from "./browser-artifacts.ts";
+import { hasIsolatedReviewArtifacts } from "./docker-playwright-preview.ts";
 import { browserTaskArtifactDirCandidates } from "./runner-options.ts";
 
 const REQUEST_TIMEOUT_MS = 10_000;
@@ -64,10 +65,12 @@ function canReleaseSessions(
 }
 
 export async function cleanupTerminalBrowserResources(
-  task: Pick<Task, "id"> & Partial<Pick<Task, "project" | "mergeRequest">>,
+  task: Pick<Task, "id"> & Partial<Pick<Task, "project" | "mergeRequest" | "payload">>,
   config: BrowserCleanupConfig,
 ): Promise<void> {
-  if (!canReleaseSessions(config)) {
+  // A disposable Playwright checkout never owns a Grid session. Its writable
+  // artifacts cannot authorize a DELETE against the legacy Grid.
+  if (hasIsolatedReviewArtifacts(task) || !canReleaseSessions(config)) {
     return;
   }
   const existing = cleanupInFlight.get(task.id);

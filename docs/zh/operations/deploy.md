@@ -11,6 +11,19 @@
 - [浏览器预览](./selenium-preview)
 - [接入外部 Substrate 控制面](./substrate-external)
 
+## 任务浏览器 {#task-browser}
+
+默认 Compose 不启动 Selenium Hub、Chrome 节点和录像服务。没有浏览器策略的项目仍可执行静态审查。需要页面验证时，按[浏览器说明](./selenium-preview)配置 Docker 的 `PLAYWRIGHT_BROWSER_POLICY` 或 Substrate 的 Playwright 模板。Docker 浏览器的 HTTP 正向代理与模型出口代理、集群出口网关各自配置。
+
+**从内置 Grid 升级**时，在停用前先排空使用旧浏览器的任务并确认录像已归档。如果还要使用 Grid，首次升级前就在原有 Compose 参数中保留同一项目名，追加下方的兼容文件。随后对拉取、启动和回滚使用同一组文件。默认仅将旧 Grid 和 noVNC 端口绑定到宿主机回环地址。使用外部 Grid 的部署可继续显式配置 `SELENIUM_REMOTE_URL` 和已有预览、录像路径，无需启用本地服务。
+
+```bash
+docker compose --project-name dev-agent --env-file deploy/.env \
+  -f deploy/docker-compose.yml -f deploy/examples/selenium-legacy.compose.yml config --services
+```
+
+此命令仅列出服务。切换到 Playwright 后，分别验证真实页面交互、预览、录像和取消回收。核对旧容器已停止后再移除兼容文件和旧地址。历史制品继续受原权限和保留期约束。
+
 ## 从发布安装镜像
 
 发布作业会先匿名读取每个镜像摘要对应的 OCI 清单，再上传部署清单。首次发布 GHCR 包时，请在核对镜像内容后，从 Package settings 设为公开，再重跑失败的发布作业。[GitHub 镜像包可见性说明](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility#configuring-visibility-of-packages-for-your-personal-account)

@@ -513,7 +513,7 @@ export async function createServerApp({
     }),
   });
   if (hasPlaywrightPreview) {
-    registerPlaywrightPreviewRoutes(fastify, { config, store, framesForTask,
+    registerPlaywrightPreviewRoutes(fastify, { config, store, framesForTask, reviewTaskForUser: taskForUser,
       ...(nativeFrames && { native: { framesForTask: nativeFrames, taskForUser } }) });
   }
 
