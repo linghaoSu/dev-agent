@@ -2,8 +2,9 @@
 set -euo pipefail
 
 manifest=${1:?Specify the deployment manifest}
-jq -e --arg mode "${2:-}" --arg repository "${GITHUB_REPOSITORY:?}" --arg tag "${RELEASE_TAG:?}" \
+jq -se --arg mode "${2:-}" --arg repository "${GITHUB_REPOSITORY:?}" --arg tag "${RELEASE_TAG:?}" \
   --arg commit "${GITHUB_SHA:?}" --arg repo "ghcr.io/${GITHUB_REPOSITORY,,}" '
+  length == 1 and (.[0] |
   .version == 1 and .repository == $repository and .tag == $tag and
   (.commit == $commit and (.commit | test("^[0-9a-f]{40}$"))) and
   (if ($tag | startswith("v0.0.0-dev.")) then $tag == ("v0.0.0-dev." + $commit) else true end) and
@@ -15,7 +16,7 @@ jq -e --arg mode "${2:-}" --arg repository "${GITHUB_REPOSITORY:?}" --arg tag "$
       ($mode == "--published" and ($images | keys) == (["ci-tools"] + $core))) and
     all($images | to_entries[]; . as $image |
       ($repo + "-" + $image.key + "@sha256:") as $prefix |
-      ($image.value | startswith($prefix) and (ltrimstr($prefix) | test("^[a-f0-9]{64}$")))))
+      ($image.value | startswith($prefix) and (ltrimstr($prefix) | test("^[a-f0-9]{64}\\z"))))))
 ' "$manifest" >/dev/null
 
 docker_config=$(mktemp -d)

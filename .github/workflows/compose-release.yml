@@ -5,6 +5,8 @@ on:
     paths:
       - .github/workflows/compose-release.yml
       - deploy/release.sh
+      - deploy/nightly-release.sh
+      - deploy/pull-release.sh
       - deploy/.env.example
       - deploy/docker-compose.yml
       - deploy/examples/substrate-external.compose.yml
@@ -17,6 +19,26 @@ permissions:
   contents: read
 
 jobs:
+  pull-comparison:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [serial, parallel]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash fixtures/compose-release/compare-pulls.sh ${{ matrix.mode }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: release-pulls-${{ matrix.mode }}
+          path: ${{ runner.temp }}/pulls.jsonl
+          retention-days: 14
+          if-no-files-found: ignore
+
   install:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -24,6 +46,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Exercise isolated nightly selection, failed pulls and once-per-day activation
+        run: bash fixtures/compose-release/nightly.sh
       # Apply the candidate installer to a published four-image release.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -57,7 +81,7 @@ jobs:
           sed 's|^SERVER_IMAGE=.*|SERVER_IMAGE=fixture:custom|' "$RUNNER_TEMP/previous" > "$RUNNER_TEMP/custom"
           if bash deploy/release.sh upgrade "$tag" "$RUNNER_TEMP/custom"; then exit 1; fi
           test ! -e deploy/.env
-          bash deploy/release.sh upgrade "$tag" "$RUNNER_TEMP/previous"
+          bash deploy/release.sh upgrade "$tag" "$RUNNER_TEMP/previous" --prepull
           test "$(sha256sum "$RUNNER_TEMP/previous")" = "$original"
           test "$(stat -c %a deploy/.env)" = 600
           cmp "$RUNNER_TEMP/expected" deploy/.env
@@ -127,8 +151,24 @@ jobs:
         working-directory: baseline
         shell: bash
         run: |
-          DATABASE_URL=postgresql://ignored.invalid/db RUNNER_IMAGE=ignored:latest bash deploy/release.sh up "v0.0.0-dev.$(git rev-parse HEAD)"
+          DATABASE_URL=postgresql://ignored.invalid/db RUNNER_IMAGE=ignored:latest bash deploy/release.sh up "v0.0.0-dev.$(git rev-parse HEAD)" --prepull
           docker image inspect "$(sed -n 's/^RUNNER_IMAGE=//p' deploy/.env)" >/dev/null
           cd deploy
           services=$(docker compose --project-name dev-agent --env-file .env ps --status running --services | sort)
           test "$services" = "$(printf '%s\n' docker-capture postgres redis server web)"
+      - name: Keep every running container when one required add-on digest is missing
+        working-directory: baseline
+        shell: bash
+        run: |
+          before=$(docker compose --project-name dev-agent --env-file deploy/.env -f deploy/docker-compose.yml ps -q | sort)
+          tag=v0.0.0-dev.$(git rev-parse HEAD)
+          git worktree add --detach "$RUNNER_TEMP/next" HEAD
+          cp -R ../deploy/. "$RUNNER_TEMP/next/deploy/"
+          cp scripts/github-release-manifest.sh "$RUNNER_TEMP/next/scripts/"
+          cp deploy/.env "$RUNNER_TEMP/missing"
+          printf '\nCLAUDE_RUNNER_IMAGE=ghcr.io/linghaosu/dev-agent-runner@sha256:%064d\n' 0 >> "$RUNNER_TEMP/missing"
+          if bash "$RUNNER_TEMP/next/deploy/release.sh" upgrade "$tag" "$RUNNER_TEMP/missing" --prepull > "$RUNNER_TEMP/log" 2>&1; then exit 1; fi
+          grep -F 'No rollout or migration' "$RUNNER_TEMP/log"
+          test ! -e "$RUNNER_TEMP/next/deploy/.env"
+          test "$before" = "$(docker compose --project-name dev-agent --env-file deploy/.env -f deploy/docker-compose.yml ps -q | sort)"
+          docker compose --project-name dev-agent --env-file deploy/.env -f deploy/docker-compose.yml exec -T server curl -fsS -o /dev/null http://127.0.0.1:8787/healthz

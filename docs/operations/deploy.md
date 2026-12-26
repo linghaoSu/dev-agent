@@ -39,6 +39,28 @@ git clone --depth 1 --branch "${tag:?Set tag to the new release}" https://github
 
 Confirm the database and mount paths. Back up PostgreSQL, credentials and persistent directories, pause new work and drain tasks and sessions. From the new checkout run `bash deploy/release.sh up "$tag"`. Keep the previous checkout for rollback. Verify schema compatibility or restore the database backup before returning to the previous release. Manage external Substrate upgrades [separately](./substrate-external).
 
+### Prepare core and add-on images together
+
+Append `--prepull` to both tagged commands to pull up to four images concurrently.
+
+```bash
+bash deploy/release.sh upgrade "$tag" "$previous" --prepull
+# Review the prepared settings, back up and drain the old stack first.
+bash deploy/release.sh up "$tag" --prepull
+```
+
+The pull plan combines the four verified release digests with the approved agent overrides and Docker and Substrate images in `CODING_AGENT_ADDONS`. Put these settings in the environment file. This mode ignores shell overrides for these images. Verify [add-on receipts](./agent-addons) separately before updating their pins. A missing digest, mutable reference or failed pull stops before the new settings are installed or services change. Omit the flag to use the original pull sequence.
+
+The Compose host pulls Docker images and reports the digest and elapsed milliseconds for each one. Redis is a separate Compose dependency. A Substrate add-on can use a cluster-only registry. Before running either command, the cluster operator must [prewarm every target worker](../development/ax-runtime#routing-and-sessions) and supply a private `deploy/.substrate-prewarm.json` in the new checkout. For example, after verifying success for the release request and the exact digest on each worker, the operator can export the following record.
+
+```json
+{"tag":"v0.0.0-nightly.20270101","commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","workers":{"worker-a":["registry.example.invalid/ink-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]}}
+```
+
+The receiver checks the release tag, commit and full set of Substrate add-on references for each listed worker. It stops on missing or mismatched evidence. The cluster operator owns the worker inventory and receipt integrity. The Compose host never pulls those cluster references. External Substrate role upgrades and routing remain separate.
+
+**Compose release installation** publishes five cold runs each in `release-pulls-serial` and `release-pulls-parallel`. Compare matching shared digests, elapsed milliseconds, registry response bytes and the duration of every shared-layer GET. These measurements use a synthetic loopback registry. Keep the existing strategy unless the target network also shows a speedup without extra failures.
+
 ## Operator handbook
 
 - [Authentication and credentials](./auth)
@@ -143,6 +165,14 @@ also list `ci-tools`. You can omit that image when deploying or rolling back.
 Nightlies are intended for test deployments and never become the latest stable
 release. Selecting and deploying a build still requires the deployment
 environment's normal approval.
+
+#### Isolated nightly receiver
+
+On an approved, idle **test host only**, initialize the installation as above. Keep the trusted Compose files and one persistent checkout. Schedule `bash deploy/release.sh nightly` from that checkout, for example at 05:00 and 07:00 Asia/Shanghai. This command updates image pins only. When a new release requires different Compose settings, upgrade the installation manually.
+
+The command selects today's published prerelease from GitHub, verifies the tag commit, manifest SHA-256 and image pins, and uses the parallel pull gate. An empty public list or a complete list without the tag leaves the installation untouched. Access denial, an invalid response or an unexplained HTTP 404 fails the run. Check API visibility and connectivity before retrying.
+
+The receiver uses Linux `flock` and records the tag, commit and manifest digest in `deploy/.nightly/pending` before startup. After both health checks pass it replaces `deploy/.env` and moves the record to `current`. A repeat that day skips the deployment. A pending record blocks further rollouts. Inspect the actual containers and database migration state, reconcile the configuration and archive the record manually before resuming. Keep receipts and first-task results for three real dates. CI simulates three dates and cannot establish unattended operation over three days.
 
 ## Add interactive annotations with Plannotator
 
