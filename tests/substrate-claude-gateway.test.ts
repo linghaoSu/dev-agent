@@ -1,6 +1,65 @@
 import Fastify from "fastify";
 import { describe, expect, it, vi } from "vitest";
 import { registerSubstrateClaudeGateway } from "../apps/server/src/http/gateway-proxy.ts";
+import { registerProviderProxy } from "../apps/server/src/http/provider-proxy.ts";
+import type { CopilotAuthManager } from "../apps/server/src/provider-auth.ts";
+
+describe.each([
+  ["Docker Copilot", "/proxy/copilot/v1/messages"],
+  ["Substrate Claude", "/internal/substrate/claude/v1/messages"],
+])("%s Messages header deadline", (_backend, url) => {
+  const model = "fixture-claude";
+  const headers = { authorization: "Bearer synthetic-token", "content-type": "application/json" };
+  const payload = { model, messages: [{ role: "user", content: "synthetic prompt" }], stream: true };
+  async function stalledProxy() {
+    const app = Fastify();
+    let resolveStarted!: (signal: AbortSignal) => void;
+    const started = new Promise<AbortSignal>(resolve => { resolveStarted = resolve; });
+    const upstream: typeof fetch = async (_url, init) => new Promise<Response>((_resolve, reject) => {
+      const signal = init!.signal!;
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      resolveStarted(signal);
+    });
+    await registerProviderProxy(app, {
+      copilot: { getBearerForCredential: async () => "synthetic-bearer", modelsForInference: async () => undefined } as unknown as CopilotAuthManager,
+      taskTokens: { resolve: async () => ({ taskId: "task", credentialId: "credential" }) }, fetcher: upstream,
+    });
+    await registerSubstrateClaudeGateway(app, {
+      modelUpstream: { fetch: upstream },
+      authorize: async () => ({ apiKey: "synthetic-key", model, isActive: async () => true }),
+    });
+    return { app, started };
+  }
+
+  it("ends an unanswered Messages request after one header window", async () => {
+    const { app, started } = await stalledProxy();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      const pending = app.inject({ method: "POST", url: url + "?beta=true", headers, payload }).then(result => result);
+      const signal = await started;
+      await vi.advanceTimersByTimeAsync(119_999);
+      expect(signal.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      const response = await pending;
+      expect(response.statusCode).toBe(504);
+      expect(response.headers["x-should-retry"]).toBe("false");
+      expect(response.json()).toEqual({ type: "error", error: { type: "api_error", message: "模型服务在 120 秒内未返回响应头，请稍后重试。" } });
+    } finally { vi.useRealTimers(); await app.close(); }
+  });
+
+  it("cancels the upstream immediately when the client disconnects before headers", async () => {
+    const { app, started } = await stalledProxy();
+    const controller = new AbortController();
+    try {
+      const origin = await app.listen({ host: "127.0.0.1", port: 0 });
+      const pending = fetch(origin + url, { method: "POST", headers, body: JSON.stringify(payload), signal: controller.signal });
+      const upstream = await started;
+      controller.abort();
+      await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+      await vi.waitFor(() => expect(upstream.aborted).toBe(true));
+    } finally { await app.close(); }
+  });
+});
 
 describe("the dedicated Substrate Claude model routes", () => {
   it("uses the Actor lease, frozen model, and fixed Anthropic paths", async () => {

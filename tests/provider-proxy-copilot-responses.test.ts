@@ -226,6 +226,7 @@ describe("Copilot mai-code-2 Responses bridge", () => {
       const streamed = await healthy;
 
       expect(timedOut.statusCode).toBe(504);
+      expect(timedOut.headers["x-should-retry"]).toBe("false");
       expect(streamed.statusCode).toBe(200);
       expect(streamed.headers["content-type"]).toContain("text/event-stream");
       const events = downstreamEvents(streamed.body);

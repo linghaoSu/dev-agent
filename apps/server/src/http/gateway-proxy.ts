@@ -83,7 +83,14 @@ export async function safeFetch(url: string, init: RequestInit): Promise<Respons
 }
 
 /** Upper bound on time-to-response-HEADERS from the upstream; streaming is unbounded. */
-const UPSTREAM_HEADERS_TIMEOUT_MS = 120_000;
+export const UPSTREAM_HEADERS_TIMEOUT_MS = 120_000;
+
+// Claude Code would otherwise repeat the entire header wait on every automatic retry.
+export function messagesHeadersTimeout(reply: FastifyReply) {
+  return reply.code(504).header("x-should-retry", "false").send({
+    type: "error", error: { type: "api_error", message: `模型服务在 ${UPSTREAM_HEADERS_TIMEOUT_MS / 1000} 秒内未返回响应头，请稍后重试。` },
+  });
+}
 
 /** Distinguishes our own headers deadline from a client disconnect in abort.reason. */
 const HEADERS_TIMEOUT_SENTINEL = Symbol("gateway-headers-timeout");
@@ -287,7 +294,7 @@ export async function registerGatewayProxy(
         reply.raw.off("close", onClose);
         if (abort.signal.aborted) {
           if (abort.signal.reason === HEADERS_TIMEOUT_SENTINEL) {
-            return reply.code(504).send({ error: "网关未在规定时间内响应" });
+            return messagesHeadersTimeout(reply);
           }
           return reply; // client is gone
         }
@@ -775,7 +782,10 @@ async function forwardPassthrough(reply: FastifyReply, fetcher: GatewayFetcher, 
     clearTimeout(headersTimer);
     reply.raw.off("close", onClose);
     if (abort.signal.aborted) {
-      if (abort.signal.reason === HEADERS_TIMEOUT_SENTINEL) return reply.code(504).send({ error: "网关未在规定时间内响应" });
+      if (abort.signal.reason === HEADERS_TIMEOUT_SENTINEL) {
+        if (shape === "anthropic" && reply.request.routeOptions.url?.endsWith("/messages")) return messagesHeadersTimeout(reply);
+        return reply.code(504).send({ error: "网关未在规定时间内响应" });
+      }
       return reply; // client is gone
     }
     if (lease?.aborted) return reply.code(403).send({ error: "Review model lease ended" });
