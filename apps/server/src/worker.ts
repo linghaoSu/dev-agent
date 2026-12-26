@@ -8,7 +8,7 @@ import type { AgentRunner, BatchExecutionOptions, ExecutePromptOptions } from "@
 import { TaskExecutionUnconfirmedError } from "@ci-agent/runner/src/agent-runner.ts";
 import { codexForkFrameForOutput, composeRedactors, finalAssistantMessage, tokenUsagePhaseLog, createPatternRedactor, createSecretRedactor, createTaskRedactor, GITLAB_REVIEW_NOTE_RERUN_REASON, parseAgentTranscript, preferenceSourceLabel, redactDeep, type AgentLog, type AgentName, type GitLabContextSnapshot, type IssueContextSnapshot, type MergeRequestContextSnapshot, type SecretRedactor, type Task } from "@ci-agent/shared";
 import { cleanupTerminalBrowserResources } from "./browser-cleanup.ts";
-import { isDockerReview, skipDockerSelenium, usesDockerPlaywright, verifyDockerReviewHead } from "./docker-playwright-preview.ts";
+import { canRunDockerPlaywrightReview, skipDockerSelenium, usesDockerPlaywright, verifyDockerReviewHead } from "./docker-playwright-preview.ts";
 import { ISSUE_PLANNED_IMPLEMENTATION_LABELS, gitlabUserAuthConfigured, reviewIncrementalConfig, workspaceBusyConfig, type AppConfig } from "./config.ts";
 import type { PromptContribution, ReviewContextPort } from "./ports/review-context.ts";
 import type { ModulePorts } from "./ports/capability-module.ts";
@@ -1868,8 +1868,8 @@ export class Worker {
         });
         // Never accept a browser grant from a webhook or a previous execution.
         delete launchPayload.dockerPlaywrightReview;
-        const browserReview = isDockerReview(executionTask) && Boolean(this.config.browserArtifactRoot) &&
-          usesDockerPlaywright(this.config, { ...executionTask, payload: launchPayload }) &&
+        const browserReview = Boolean(this.config.browserArtifactRoot) &&
+          canRunDockerPlaywrightReview(this.config, { ...executionTask, payload: launchPayload }) &&
           await verifyDockerReviewHead(executionTask, this.preparation.gitlabClient, runnerAbortController.signal);
         if (browserReview) launchPayload.dockerPlaywrightReview = executionTask.id;
         const stamped = await this.store.updateTaskIfStatusAndRunOwner(executionTask.id, "RUNNING", runOwner, { payload: launchPayload });

@@ -53,18 +53,23 @@ export async function verifyDockerReviewHead(task: Task, gitlab: Partial<Pick<Gi
   }
 }
 
-export function usesDockerPlaywright(config: Pick<AppConfig, "playwrightBrowser" | "runnerDockerNetwork" | "serverEgressProxy">, task: Task): boolean {
-  if (!isDockerPreviewTask(task) || !config.playwrightBrowser?.projectOrigins[String(task.project.id)]) return false;
+export function canRunDockerPlaywrightReview(config: Pick<AppConfig, "playwrightBrowser">, task: Task): boolean {
+  if (!isDockerReview(task) || !config.playwrightBrowser?.projectOrigins[String(task.project.id)]) return false;
+  if (task.command?.kind === "review" && task.command.integration === false) return false;
+  if (task.mergeRequest?.sourceProject && task.mergeRequest.sourceProject.id !== task.project.id) return false;
   const provider = providerResolvedFromTask(task);
-  if (isDockerReview(task)) {
-    if (task.command?.kind === "review" && task.command.integration === false) return false;
-    if (task.mergeRequest?.sourceProject && task.mergeRequest.sourceProject.id !== task.project.id) return false;
-    return task.agent === "codex" && Boolean(provider?.credentialId) && (provider?.actual === "copilot" ||
-      (provider?.actual === "custom" && (provider.gateway === "codex-apikey" || provider.gateway === "codex-native-oauth")));
+  return task.agent === "codex" && Boolean(provider?.credentialId) && (provider?.actual === "copilot" ||
+    (provider?.actual === "custom" && (provider.gateway === "codex-apikey" || provider.gateway === "codex-native-oauth")));
+}
+
+export function usesDockerPlaywright(config: Pick<AppConfig, "playwrightBrowser" | "runnerDockerNetwork" | "serverEgressProxy">, task: Task): boolean {
+  if (task.trigger !== "ISSUE_PLAN_APPROVED_IMPLEMENTATION") {
+    return hasIsolatedReviewArtifacts(task) && canRunDockerPlaywrightReview(config, task);
   }
-  if (task.containerId || task.trigger !== "ISSUE_PLAN_APPROVED_IMPLEMENTATION") return false;
+  if (!isDockerPreviewTask(task) || task.containerId || !config.playwrightBrowser?.projectOrigins[String(task.project.id)]) return false;
   if (config.runnerDockerNetwork === "none") return true;
   // Bound Codex providers with a supported model transport can use a task-private socket.
+  const provider = providerResolvedFromTask(task);
   return task.agent === "codex" && Boolean(provider?.credentialId) &&
     (provider?.actual === "copilot" || (provider?.actual === "custom" && provider.gateway !== undefined) ||
       canTunnelNativeDockerCodexOAuth(config, task));

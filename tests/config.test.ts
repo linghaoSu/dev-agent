@@ -347,6 +347,12 @@ describe("server config", () => {
       }, "docker"),
     };
     expect(usesDockerPlaywright(config, nativeGatewayTask)).toBe(true);
+    const review = { ...nativeGatewayTask, trigger: "SLASH_REVIEW" as const, issue: undefined,
+      mergeRequest: { iid: 1, sourceBranch: "feature", targetBranch: "main" }, containerId: "retained" };
+    expect(usesDockerPlaywright(config, review)).toBe(false);
+    expect(usesDockerPlaywright(config, {
+      ...review, payload: { ...nativeGatewayTask.payload, dockerPlaywrightReview: review.id },
+    })).toBe(true);
     const syntheticBearer = "fixture";
     expect(isolatedCodexResponsesBinding(nativeGatewayTask, { ...networkNoneBrowser, env: { CODEX_API_KEY: syntheticBearer } }))
       .toEqual({ target: { kind: "api-key", credentialId: "fixture" }, token: syntheticBearer });

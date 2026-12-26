@@ -271,6 +271,23 @@ describe("terminal browser resource cleanup", () => {
     await expect(readFile(path.join(sessionDir, "session.json"), "utf8")).resolves.toBe("");
   });
 
+  it("does not release Grid sessions named in Docker Playwright MR artifacts", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "ci-agent-browser-cleanup-"));
+    const dir = path.join(root, "task-1", "sessions", "session-1");
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, "session.json"), JSON.stringify({
+      sessionName: "session-1", seleniumSessionId: "another-session", recording: false,
+    }));
+    const fetch = vi.fn(async () => new Response("{}"));
+    vi.stubGlobal("fetch", fetch);
+    await cleanupTerminalBrowserResources({
+      id: "task-1", payload: { dockerPlaywrightReview: "task-1" },
+      project: { id: 7, pathWithNamespace: "group/project" },
+      mergeRequest: { iid: 11, sourceBranch: "feature", targetBranch: "main" },
+    }, { browserArtifactRoot: root, seleniumRemoteUrl: "http://selenium:4444/wd/hub" });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it("falls back to the legacy root-level directory for an existing MR task", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "ci-agent-browser-cleanup-"));
     const videoDir = path.join(root, ".videos");
