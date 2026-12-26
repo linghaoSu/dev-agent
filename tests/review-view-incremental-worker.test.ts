@@ -227,7 +227,7 @@ async function setup(reviewView: Partial<ReviewViewConfig> = {}, nativeCompariso
           message: "You do not have access to the model [private-model]. Account private-reader@example.test, token=private-token",
         } });
         events.onStdout?.(frame.slice(0, 58));
-        events.onStdout?.(frame.slice(58) + "\n");
+        events.onStdout?.(frame.slice(58));
         return 1;
       }
       const compare = options.prompt.includes("Review view comparison round contract");
@@ -341,6 +341,7 @@ describe.each(["Docker", "Substrate"])("%s review view model access", backend =>
     const task = await store.getTask(start.task.id);
     expect(task).toMatchObject({ status: "FAILED", headSha: repo.head1, errorMessage: expect.stringContaining(hint) });
     expect([failed?.statusReason, task?.errorMessage].join(" ")).not.toMatch(/private-|turn.failed/);
+    expect((await store.getLogs(start.task.id)).map(log => log.message).join("")).not.toMatch(/private-model|private-reader|private-token/);
     expect((await store.getTask(view.reviewTaskId))?.status).toBe("COMPLETED");
     expect(gitlab.createMergeRequestNote.mock.calls.length).toBe(notes);
   });
@@ -361,6 +362,7 @@ describe.each(["Docker", "Substrate"])("%s review view model access", backend =>
     const failure = row?.validation?.repairs.find(issue => issue.rule === "V11.group_failed");
     expect(failure?.message).toContain(hint);
     expect(failure?.message).not.toContain("private-");
+    expect((await store.getLogs(second.viewTaskId!)).map(log => log.message).join("")).not.toMatch(/private-model|private-reader|private-token/);
     expect(await store.findReviewViewComparison(first.id, second.id, "auto")).toMatchObject({ status: "FAILED", statusReason: hint });
   });
 });
