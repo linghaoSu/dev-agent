@@ -211,7 +211,7 @@ export async function replaceAndQueueMergeRequestAutoFix(input: TaskCreationDeps
   const processAfter = autoFixProcessAfter(input.source, input.config);
   const processDelay = processDelayMs(processAfter, new Date());
   const enqueueOptions = processAfter ? { delayMs: processDelay } : undefined;
-  const generation = lifecycle?.status === "OPEN" ? lifecycle.generation : undefined;
+  const generation = lifecycle?.generation ?? 1;
   const contextReuse = await buildMergeRequestRunnerContextReuse({
     store: input.store,
     projectId: input.project.id,

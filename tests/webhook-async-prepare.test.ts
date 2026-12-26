@@ -1,5 +1,10 @@
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
 import { describe, expect, it, vi } from "vitest";
 
 import type { createServerApp as createServerAppBase } from "../apps/server/src/app.ts";
@@ -8,6 +13,7 @@ import { createEnforceWorker } from "./helpers/enforce-worker.ts";
 import { ownCredentialSetup } from "./helpers/enforce-fixture.ts";
 import type { GitLabReporter } from "../apps/server/src/reporter.ts";
 import { isPinnedSubstrateReview } from "../apps/server/src/runner-route.ts";
+import { WorkspaceProvider } from "../apps/server/src/workspace.ts";
 import type { SubstrateReviewInput } from "../apps/server/src/runtime/substrate/review-receipt.ts";
 import { SubstrateReviewDispatcher } from "../apps/server/src/runtime/substrate/review-dispatch.ts";
 import type { MergeRequestAutoFixDecider } from "../apps/server/src/auto-fix-decider.ts";
@@ -19,7 +25,7 @@ import { formatNoResumableSessionOpenNote } from "../apps/server/src/http/slash-
 import { DOCKER_LIVE_TURN_APPROVAL_KEY, DOCKER_SESSION_OPEN_HEAD_KEY } from "../apps/server/src/review-question/public-task.ts";
 import type { TaskQueueAdapter } from "../apps/server/src/task-queue.ts";
 import { InteractiveExecutableUnavailableError, type DockerAgentRunner } from "../packages/runner/src/index.ts";
-import { GitLabRequestError } from "../packages/gitlab/src/index.ts";
+import { GitLabClient, GitLabRequestError } from "../packages/gitlab/src/index.ts";
 import {
   DEFAULT_FIX_INSTRUCTION,
   DEFAULT_PLAN_REVISE_FEEDBACK,
@@ -257,6 +263,166 @@ describe("authenticated first native MR plan", () => {
       } })).toBe(false);
     } finally { await app.close(); }
   });
+});
+
+describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
+  it.each(["review_followup", "pipeline_auto_fix"])("binds the first %s to a plan, then publishes only after approval", async kind => {
+    const native = backend === "substrate";
+    const pipeline = kind === "pipeline_auto_fix";
+    const root = await mkdtemp(join(tmpdir(), "automatic-mr-"));
+    const git = async (cwd: string, ...args: string[]) => (await promisify(execFile)("git", [
+      "-c", "user.name=Approver", "-c", "user.email=approver@example.test", "-c", "core.hooksPath=/dev/null", ...args,
+    ], { cwd })).stdout.trim();
+    const store = new InMemoryStore();
+    const queue = createQueue();
+    const config: AppConfig = { ...createReviewFollowupConfig(), mrAutoFixEnabled: pipeline, providerAuthDir: root,
+      publicBaseUrl: "https://example.test", plannotatorArtifactDir: root, plannotatorExecutable: "plannotator", plannotatorMode: "local" };
+    await store.upsertRunPreference({ scopeKind: "project", scopeRef: "123" }, { perAgent: { codex: { model: "fixture-model" } } });
+    const finding = "Expected 2 + 3 to stay 5 after refreshing";
+    const delivery = pipeline ? failedPipelinePayload() : reviewSuggestionPayload({ note: finding });
+    delivery.user = { id: 7, username: "alice" };
+    const source = delivery.merge_request!.source_branch;
+    const ref = "refs/heads/" + source;
+    const file = join(root, "sum.js");
+    const markdown = "# MR repair plan\n\nRemove the refresh counter from the sum. Test 2 + 3.";
+    const approver = { id: 79, username: "approver", name: "Approver", email: "approver@example.test" };
+    const accessToken = "synthetic-approver-grant";
+    const head = () => git(root, "rev-parse", ref);
+    const repair = async () => {
+      await writeFile(file, "module.exports = (a, b, count) => a + b;\n");
+      await git(root, "commit", "-am", "fix: remove refresh counter from sum");
+      return git(root, "rev-parse", "HEAD");
+    };
+    const executePromptInContainer = vi.fn<DockerAgentRunner["executePromptInContainer"]>(async (options, events) => {
+      const implementing = options.prompt.includes("Implement the latest approved MR fix plan");
+      if (implementing) {
+        expect(options.env?.GITLAB_TOKEN).toBe(accessToken);
+        await git(root, "update-ref", ref, await repair(), base);
+      }
+      events.onStdout(JSON.stringify({ type: "item.completed", item: { type: "agent_message",
+        text: implementing ? "已修复: " + await head() : markdown } }) + "\n");
+      return 0;
+    });
+    const runner = { executePromptInContainer, ensurePersistentContainer: vi.fn(), stopPersistentContainer: vi.fn() } as unknown as DockerAgentRunner;
+    await git(root, "init", "--initial-branch=main", "--template=");
+    await writeFile(file, "module.exports = (a, b, count) => a + b + count;\n");
+    await git(root, "add", "sum.js");
+    await git(root, "commit", "-m", "Fixture");
+    const base = await git(root, "rev-parse", "HEAD");
+    await git(root, "branch", source);
+    await git(root, "switch", "-c", "work");
+    const getMergeRequest = vi.fn(async () => ({
+      state: "opened", iid: 45, project_id: 123, source_project_id: 123, target_project_id: 123, author: { username: "labmate" },
+      source_branch: source, target_branch: "main", diff_refs: { head_sha: await head(), base_sha: base },
+    }));
+    const retryPipeline = vi.fn(async () => undefined);
+    const gitlabClient = { getMergeRequest, getBranchHeadSha: head, createDraftMergeRequest: vi.fn(),
+      getProjectMemberAccessLevel: async (_project: number | string, id: number) => id === approver.id ? 30 : 20,
+      getProject: async () => ({ id: 123, path_with_namespace: "group/project" }), retryPipeline,
+      listPipelineJobs: async () => [{ id: 77, name: "unit" }], getJobTrace: async () => finding };
+    const inputs = new Map<string, SubstrateReviewInput>();
+    const start = vi.fn();
+    let candidate: { baseSha: string; targetSha: string; candidateSha: string; candidateTree: string; bundleSha256: string; bytes: Buffer } | undefined;
+    const dispatcher = new SubstrateReviewDispatcher({
+      project: { id: 123, pathWithNamespace: "group/project" }, gitlab: gitlabClient, gitlabOrigin: config.gitlabUrl,
+      modelProvider: "codex-native-oauth", allowMrFixPlan: true, allowApprovedMrImplementation: true,
+      actors: { start }, runs: { get: async () => undefined },
+      receipts: {
+        stageInput: async (id, _owner, _run, input) => { inputs.set(id, input); return true; },
+        stagedInput: async id => inputs.get(id),
+        result: async id => inputs.get(id)?.outputKind === "mr-fix-plan" && start.mock.calls.length
+          ? { status: "planned", targetSha: base, markdown } : undefined,
+        gitCandidate: async () => candidate,
+      },
+      plan: async () => ({ atespace: "ci", actorTemplate: { atespace: "ci", name: "codex" }, templateVersion: "v1", rules: [] }),
+    });
+    start.mockImplementation(async ({ taskId }) => {
+      if (inputs.get(taskId)?.outputKind !== "approved-mr-implementation") return;
+      const candidateSha = await repair();
+      await git(root, "update-ref", "refs/ci-agent/candidate", candidateSha);
+      await git(root, "bundle", "create", "candidate.bundle", "refs/ci-agent/candidate", "^main");
+      const bytes = await readFile(join(root, "candidate.bundle"));
+      candidate = { candidateSha, candidateTree: await git(root, "rev-parse", "HEAD^{tree}"), baseSha: base, targetSha: base,
+        bytes, bundleSha256: createHash("sha256").update(bytes).digest("hex") };
+    });
+    const app = await createServerApp({ config, store, queue, runner, gitlabClient,
+      nativeReviewScope: native ? dispatcher.supportsScope.bind(dispatcher) : undefined });
+    try {
+      vi.spyOn(GitLabClient.prototype, "getMergeRequest").mockImplementation(getMergeRequest);
+      vi.spyOn(GitLabClient.prototype, "getRepositoryBranch").mockImplementation(async () => ({
+        name: source, can_push: true, commit: { id: await head() },
+      }));
+      const reportSuccess = vi.fn();
+      const workspace = new WorkspaceProvider(config);
+      const worker = await createEnforceWorker(store, config, runner, { reportSuccess, reportFailure: vi.fn() } as unknown as GitLabReporter, {
+        substrateReview: native ? dispatcher : undefined, gitlabClient,
+        userAuth: { hasWriteScope: () => true, authenticateUserId: async id => id === approver.id
+          ? { ...approver, accessToken, scopes: ["api", "write_repository"] } : undefined },
+        workspaceProvider: {
+          prepareMergeRequest: async () => ({ headSha: await head(), workspacePath: root }),
+          prepareIssue: vi.fn(), discardIssueWorkspace: vi.fn(), isWorkspaceDirty: vi.fn(async () => false),
+          prepareVerifiedImplementationReference: async cwd => { await git(cwd, "fetch", "--no-tags", "--", root, ref); },
+          createVerifiedImplementationCommit: workspace.createVerifiedImplementationCommit.bind(workspace),
+          publishVerifiedImplementationCommit: async ({ workspacePath, headSha, sourceBranch, baseSha, auth }) => {
+            expect(auth.token).toBe(accessToken);
+            expect(sourceBranch).toBe(source);
+            await git(workspacePath, "push", "--force-with-lease=" + ref + ":" + baseSha, root, headSha + ":" + ref);
+            return { headSha };
+          },
+        },
+      });
+      const post = async (payload: GitLabWebhookPayload) => {
+        const response = await app.inject({ method: "POST", url: "/gitlab/webhook", headers: reviewFollowupHeaders(), payload });
+        expect(response.statusCode, response.body).toBe(200);
+        return response.json<{ status: string; taskId: string; reason?: string }>();
+      };
+      const run = async (id: string) => {
+        await worker.processTask(id);
+        const task = (await store.getTask(id))!;
+        expect(task.status, task.errorMessage).toBe("COMPLETED");
+        expect(isPinnedSubstrateReview(task)).toBe(native);
+        expect(Boolean(task.containerId)).toBe(!native);
+        return task;
+      };
+      const queued = await post(delivery);
+      expect(queued.status).toBe("queued");
+      expect(getMergeRequest).toHaveBeenCalledWith(123, 45);
+      expect(retryPipeline).toHaveBeenCalledTimes(pipeline ? 1 : 0);
+      const plan = await run(queued.taskId);
+      expect(plan).toMatchObject({ trigger: "MR_FIX_PLAN", generation: 1, headSha: base, payload: { mrFixPlan: { source: { kind } } } });
+      expect(plan.triggerActor?.username).toBe(pipeline ? undefined : "alice");
+      expect(plan.triggerActor?.gitlabUserId).toBe(pipeline ? undefined : 7);
+      expect(inputs.get(plan.id)?.prompt ?? executePromptInContainer.mock.calls[0]?.[0].prompt).toContain(finding);
+      const artifact = (await store.getMergeRequestPlanArtifactForTask(plan.id))!;
+      expect(artifact).toMatchObject({ approvalStatus: "PENDING", headSha: base, generation: 1 });
+      expect(await store.getMergeRequestLifecycle(123, 45)).toMatchObject({ status: "OPEN", generation: 1, headSha: base });
+      const approval = { ...reviewSuggestionPayload({ note: "/plan approve", noteId: 42 }), user: approver };
+      expect(await post({ ...approval, user: { id: 7, username: "alice" } })).toMatchObject({ reason: "developer_access_required" });
+      expect(queue.enqueue).toHaveBeenCalledOnce();
+      expect(await head()).toBe(base);
+      const approved = await post(approval);
+      expect(approved.status).toBe("queued");
+      const implementation = await run(approved.taskId);
+      expect(implementation).toMatchObject({ trigger: "MR_FIX_PLAN_APPROVED_IMPLEMENTATION", approvalActor: { gitlabUserId: 79 },
+        payload: { approvedPlan: { artifactId: artifact.id, planHash: artifact.planHash, approvalNoteId: "42" } } });
+      expect(executePromptInContainer).toHaveBeenCalledTimes(native ? 0 : 2);
+      expect(start).toHaveBeenCalledTimes(native ? 2 : 0);
+      if (native) {
+        expect(inputs.get(implementation.id)?.prompt).toContain(markdown);
+        expect(inputs.get(implementation.id)?.prompt).not.toContain(accessToken);
+        expect(implementation.reportableHeadSha).toBe(await head());
+      }
+      expect(await git(root, "rev-parse", "main", ref + "^")).toBe(base + "\n" + base);
+      expect(await git(root, "show", ref + ":sum.js")).toBe("module.exports = (a, b, count) => a + b;");
+      expect(await git(root, "show", "-s", "--format=%ae", ref)).toBe(approver.email);
+      expect(await store.getMergeRequestLifecycle(123, 45)).toMatchObject({ headSha: await head() });
+      expect(reportSuccess).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.restoreAllMocks();
+      await app.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 20_000);
 });
 
 describe("webhook async preparation", () => {
@@ -7918,6 +8084,7 @@ function failedPipelinePayload(): GitLabWebhookPayload {
     },
     object_attributes: {
       id: 111,
+      iid: 91,
       status: "failed",
       url: "https://gitlab.example/group/project/-/pipelines/111",
     },

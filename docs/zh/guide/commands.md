@@ -116,7 +116,7 @@ MR 评审会分别读取最多十页评论和十页讨论，在上下文预算�
 - 当前 MR 头提交上已有排队 / 运行中的计划任务时，不带 `--no-plan` 的 `/fix` 会延后并回复说明；已有计划或写任务时，`--no-plan` 会被拒绝，等它结束或 `/cancel`。
 - 不写要求时，agent 基于 MR diff、有效评论和失败上下文自己制定修复。
 - 修复会提交并 push 到 MR 源分支，状态评论里给出 commit SHA 和改动摘要。
-- 会写仓库的任务（`/fix`、`/batch`、计划实施、自动修复、`CI_REBASE`、评审讨论跟进）在调用 GitLab API 时沿用任务注入的 `GITLAB_TOKEN`（以 `Authorization: Bearer` 方式），即当前任务的 GitLab 用户授权；账户需具备 MR 源项目的访问与写入权限。
+- Docker 容器在实施已批准计划、直接修复或变基时，使用任务注入的 `GITLAB_TOKEN` 以 `Authorization: Bearer` 方式调用 GitLab API。授权用户需具备 MR 源项目的写入权限。
 
 ### `/batch`
 
@@ -258,6 +258,8 @@ MR 评审会分别读取最多十页评论和十页讨论，在上下文预算�
 | 普通 MR 评论、讨论回复或失败流水线 | 部署开了 `MR_AUTO_FIX_ENABLED`，且 **MR 作者或 assignee 是机器人** | 判断需要修复时生成修复计划（`MR_FIX_PLAN`），需 `/plan approve`；失败流水线先重试，全是基础设施类失败时不生成计划 |
 | Issue 实施开出 Draft MR（`/plan approve` 或 `copilot/planned` 标签） | 部署开了 `ISSUE_IMPLEMENTATION_BOT_REVIEWER_ENABLED`（默认关闭），且 MR 评审触发字段是 reviewer | 机器人在创建时被设为 Draft MR 的 Reviewer，因此**开启后实施 MR 会自动收到机器人评审**（按上面第一行排队 `MR_ASSIGNED_REVIEW`）。取不到机器人账号时照常开 MR、不设 Reviewer，任务记录里留一条说明；触发字段是 assignee 时不设 Reviewer。只评审，不会自动接着修复 |
 
+评审跟进计划记录讨论回复人。失败流水线触发的自动计划使用系统凭证。批准前请核对讨论内容或失败作业，以及 MR 源提交。两个后端的发布方式见[执行端能力对照](#执行端能力对照)。
+
 同一 MR、同一触发类型、同一头提交的重复任务会被去重。
 
 机器人只是 Reviewer 的普通 MR 上，回复讨论和普通评论都**不会**触发任务：要改代码用 `/fix`，要重新评审用 `/review`。
@@ -277,7 +279,7 @@ MR 评审会分别读取最多十页评论和十页讨论，在上下文预算�
 | 回答期间补充方向 | 先停止，再发起追问 | 可用时支持不中断的文字引导，其他情况先停止 | 以输入框下方提示为准，最多保留最近 8 轮、16 KiB 内的完整历史 |
 | `/ci-commits`、`/ci-rebase` | 可向有权限的 fork 源分支推送 | 同项目 Codex，需变基 Manager 镜像。Worker 在沙箱外验证并发布 | 默认整理检查原树和共同祖先。仅显式变基引入目标改动。源分支变化时租约必须拒绝写入 |
 | MR 与 Issue 计划、审批实施 | 依项目和权限配置 | Codex，MR 和 Issue 的计划及写入能力分别配置 | 检查计划 ID、批准人、目标分支与最终提交。原生计划对会话继承和集成变量另有限制 |
-| 评审跟进与流水线自动修复 | 有独立任务类型 | 原生评审分发器未覆盖这两个触发器 | 不要用手动修复成功推断自动修复可用 |
+| 评审跟进与流水线自动修复 | 生成 `MR_FIX_PLAN`，批准后由容器推送 | 主项目启用 `allowMrFixPlan` 后可用 Codex OAuth 生成同一计划。原生实施另需 `approvedMrImplementation` | 核对触发讨论或失败作业、MR 源提交和批准人。原生 Worker 校验候选并以批准人身份发布到同项目源分支 |
 | 交互终端 | 支持配置的 Agent，按会话授权连接 | 需要单独启用。仅开评审的额外项目默认没有终端 | 检查会话所有者、固定版本和工作区范围，详见[交互会话](./session) |
 | 浏览器验收 | MR 评审、已批准的 Issue 实施可用 Playwright，保留旧版 Grid 兼容 | 命中策略的 Codex MR 评审和已配置的 Issue 实施使用 Playwright | 同时检查项目规则、浏览器镜像、允许的来源、截图、视频和清理，详见[浏览器配置](../operations/selenium-preview) |
 | 自定义 Agent 登录 | API key、JSON 或由插件执行交互登录 | 只接入支持的评审协议，不向集群发送真实密钥 | 设备码、凭证导入和模型协议分开验证，详见[接入文档](../operations/agent-addons) |

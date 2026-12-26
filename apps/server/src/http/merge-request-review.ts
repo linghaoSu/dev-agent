@@ -581,8 +581,9 @@ export async function queueMergeRequestReviewFollowup(input: TaskCreationDeps & 
   if (lifecycle?.status === "CLOSED") {
     return { status: "ignored", reason: "merge_request_lifecycle_closed", mergeRequestIid: mergeRequest.iid };
   }
-  const headSha = details.sha ?? details.head_pipeline?.sha;
-  const generation = lifecycle?.status === "OPEN" ? lifecycle.generation : undefined;
+  const headSha = headShaFromMergeRequestDetails(details);
+  if (!headSha) return { status: "ignored", reason: "missing_head_sha" };
+  const generation = lifecycle?.generation ?? 1;
   const contextReuse = await buildMergeRequestRunnerContextReuse({
     store: input.store,
     projectId: project.id,
@@ -601,7 +602,7 @@ export async function queueMergeRequestReviewFollowup(input: TaskCreationDeps & 
     trigger: "MR_FIX_PLAN",
     explicit: {},
     ...(followupActor ? { triggerActor: followupActor } : {}),
-    ...(headSha !== undefined ? { headSha } : {}),
+    headSha,
   });
   if (!followupPreflight.admit) {
     return deniedLaunchBody(followupPreflight);

@@ -133,7 +133,7 @@ An incremental re-review falls back to full review when a changed JSON file is o
 - With no request written, the agent devises the fix itself from the MR diff, the effective comments, and the failure context.
 - Fixes are committed and pushed to the MR source branch, and the status comment gives the commit SHA and a summary of the changes.
 - On native Substrate deployments, the agent prepares file changes without a GitLab write token. The server verifies the candidate and publishes under your GitLab OAuth identity. For `/fix --no-plan` and `/batch --no-plan`, it checks the original command and source commit before pushing to that MR branch. For `copilot/planned`, it checks the Issue and default branch before opening a Draft MR from a dedicated branch. These commits use your identity without a bot co-author.
-- On Docker, repository-writing tasks (`/fix`, `/batch`, plan implementation, auto-fix, `CI_REBASE`, review-discussion follow-ups) call the GitLab API with the task's injected `GITLAB_TOKEN` as `Authorization: Bearer`, i.e. the task's GitLab user authorization; the account needs access to and write permission on the MR source project.
+- On Docker, the container uses the task's `GITLAB_TOKEN` as `Authorization: Bearer` for GitLab API calls during an approved implementation, a direct fix or a rebase. The user needs write access to the MR source project.
 
 ### `/batch`
 
@@ -286,6 +286,10 @@ For projects with native Substrate sessions, use `/ask` on the current MR head a
 | Issue assigned + label `copilot/planned` | Same as above | Queues `ISSUE_PLANNED_IMPLEMENTATION`, implementing directly from the Issue description |
 | Ordinary MR comment, discussion reply or failed pipeline | The deployment has `MR_AUTO_FIX_ENABLED` on, and **the MR author or an assignee is the bot** | When a fix is judged necessary, generates a fix plan (`MR_FIX_PLAN`) that needs `/plan approve`; a failed pipeline is retried first, and no plan is generated when all failures are infrastructure-class |
 | Issue implementation opens a Draft MR (`/plan approve` or the `copilot/planned` label) | The deployment has `ISSUE_IMPLEMENTATION_BOT_REVIEWER_ENABLED` on (off by default) and the MR review trigger field is reviewer | The bot is set as the Draft MR's reviewer when it is created, so **with this on, implementation MRs are reviewed by the bot automatically** (queued as `MR_ASSIGNED_REVIEW`, per the first row above). If the bot's account cannot be resolved the MR is still opened, without a reviewer, and the task log says why; with the assignee trigger field no reviewer is set. It reviews only; it does not go on to fix automatically |
+
+Both backends use `MR_FIX_PLAN` for eligible review follow-ups and pipeline failures. The follow-up records the reply author. Automatic pipeline planning uses system credentials. Check the discussion or failed job and the MR source commit before approval.
+
+On the primary Substrate project, enable `allowMrFixPlan` with Codex OAuth for planning and configure `approvedMrImplementation` separately for implementation. After approval, the Worker checks the candidate and publishes to the same project's source branch using the approver's GitLab authorization. On Docker, the container pushes the approved fix.
 
 Duplicate tasks with the same MR, the same trigger type, and the same head commit are deduplicated.
 

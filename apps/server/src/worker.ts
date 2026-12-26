@@ -130,6 +130,7 @@ import { withWorkspaceGitLog } from "./workspace-git-retry.ts";
 import { publishSubstrateRebaseCandidate, readPublishedSubstrateRebase } from "./runtime/substrate/rebase-publication.ts";
 import { commitsWithRebase, frozenRebaseRefs, type FrozenRebaseRefs } from "./rebase-task-payload.ts";
 import { actorIdentityFromTaskPayload, resolveActorWriteAuth, resolveTaskGitIdentity, type ActorWriteAuth, type ActorWriteAuthResolver, type ActorWriteAuthUser } from "./actor-identity.ts";
+import { autoFixFromTaskPayload } from "./auto-fix-payload.ts";
 import { workspaceAcquiredLog, WorkspaceWaits, type WorkspaceWaitStage } from "./workspace-busy.ts";
 import { leaseHolder, mergeRequestLeaseKey, tryAcquireMergeRequestLease, tryAcquireWorkspaceLease, type LeaseHolder } from "./workspace-lease.ts";
 import { loadSubstrateApprovedImplementation, readApprovedSubstrateIssueTarget } from "./runtime/substrate/approved-implementation.ts";
@@ -5017,7 +5018,9 @@ export class Worker {
     admittedCredential?: AdmittedCredential,
     onRetainedCredential?: (close: () => Promise<void>) => void,
   ): Promise<Task> {
-    if (!task.triggerActor) {
+    // Automatic plans are admitted without an actor. Backfilling the webhook
+    // user here would change whose credentials a retry can resolve.
+    if (!task.triggerActor && !(task.trigger === "MR_FIX_PLAN" && autoFixFromTaskPayload(task.payload))) {
       const triggerActor = actorIdentityFromTaskPayload(task.payload, this.config.gitlabUrl);
       if (triggerActor) task = await this.store.updateTask(task.id, { triggerActor });
     }
