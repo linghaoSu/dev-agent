@@ -70,6 +70,11 @@ exec /usr/bin/git "$@"
         signal = new AbortController().signal) => streamLargeReviewCheckoutPack({ ...task, headSha },
         { ...scope, baseSha, headSha }, workspace, signal, volume, authorized, open);
       const closed = vi.fn();
+      const sentinel = join(volume, "another-task");
+      await writeFile(sentinel, "untouched");
+      await expect(run(current, closed)).rejects.toThrow("dedicated scratch");
+      expect(await readdir(volume)).toEqual(["another-task"]);
+      await rm(sentinel);
       await mkdir(lease);
       await expect(run(current, closed)).rejects.toMatchObject({ code: "EEXIST" });
       await rmdir(lease);
