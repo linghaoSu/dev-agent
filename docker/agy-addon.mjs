@@ -55,7 +55,10 @@ function launch(auth, home) {
   if (model) flags.push("--model", model);
   if (effort) flags.push("--effort", effort);
   const env = { HOME: home, PATH: "/pnpm:/usr/local/bin:/usr/bin:/bin", SHELL: "/bin/bash", LANG: "C.UTF-8", ...auth };
+  const integration = new Set(JSON.parse(process.env.CI_AGENT_INTEGRATION_KEYS ?? "[]"));
   for (const [name, value] of Object.entries(process.env)) {
+    if (integration.has(name) && !Object.hasOwn(env, name) &&
+        !/^(?:AGY_|ANTIGRAVITY_|GOOGLE_|GEMINI_|DEV_AGENT_|SSL_|NODE_|(?:HTTP|HTTPS|ALL|NO)_PROXY$)/i.test(name)) env[name] = value;
     if (/^(TERM$|COLORTERM$|GIT_|GITLAB_|GL_|GLAB_|CI_AGENT_|AGENT_|CODEGRAPH_|PNPM_|NPM_CONFIG_|BROWSER_|SELENIUM_|PLAYWRIGHT_)/.test(name)) env[name] = value;
   }
   let io = { stdio: "inherit" };

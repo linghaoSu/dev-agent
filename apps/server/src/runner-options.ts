@@ -46,7 +46,7 @@ export function runnerEnvForMergeRequest(
   return {
     // First, so every runner-owned key after it wins on a clash. Config
     // parsing already rejects reserved keys; this is defence in depth.
-    ...(config.integrationParams ?? {}),
+    ...integrationEnv(config, injection),
     ...gitlabCliEnv(config),
     ...gitIdentityEnv(config),
     ...protectedGitHooksEnv(),
@@ -57,6 +57,13 @@ export function runnerEnvForMergeRequest(
   };
 }
 
+function integrationEnv(config: AppConfig, injection?: CredentialInjection) {
+  const params = config.integrationParams ?? {};
+  if (injection?.agent !== "addon-agy") return params;
+  // AGY starts with an isolated environment. Identify configured keys without copying their values twice.
+  return { ...params, CI_AGENT_INTEGRATION_KEYS: JSON.stringify(Object.keys(params)) };
+}
+
 export function runnerEnvForIssue(
   config: AppConfig,
   injection?: CredentialInjection,
@@ -64,7 +71,7 @@ export function runnerEnvForIssue(
   return {
     // First, so every runner-owned key after it wins on a clash. Config
     // parsing already rejects reserved keys; this is defence in depth.
-    ...(config.integrationParams ?? {}),
+    ...integrationEnv(config, injection),
     ...gitlabCliEnv(config),
     ...gitIdentityEnv(config),
     ...protectedGitHooksEnv(),

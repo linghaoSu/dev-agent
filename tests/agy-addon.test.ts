@@ -57,7 +57,10 @@ it.each([200, 302, 403])("checks the mounted key with Google without following r
 
 it.each(["Docker", "Substrate"])("reviews the same file on %s with isolated settings and a single stdin turn", backend => {
   const native = backend === "Substrate";
-  const child = invoke(["run", ...selection], native ? supervisor : {});
+  const child = invoke(["run", ...selection], native ? supervisor : {
+    CI_AGENT_INTEGRATION_KEYS: JSON.stringify(["VITE_API_URL", "GOOGLE_GEMINI_BASE_URL", "GEMINI_API_KEY"]),
+    VITE_API_URL: "https://preview.example.test", UNBOUND_TOKEN: "unrelated",
+  });
   expect(child.status, child.stderr).toBe(0);
   expect(JSON.parse(child.stdout)).toEqual({
     type: "result", subtype: "success", is_error: false,
@@ -71,6 +74,8 @@ it.each(["Docker", "Substrate"])("reviews the same file on %s with isolated sett
   expect(env.GOOGLE_GEMINI_BASE_URL).toBe(native ? gateway : google);
   expect(env.SSL_CERT_FILE).toBe(native ? supervisor.SSL_CERT_FILE : undefined);
   expect(env.GIT_CONFIG_COUNT).toBe("1");
+  expect(env.VITE_API_URL).toBe(native ? undefined : "https://preview.example.test");
+  expect(env).not.toHaveProperty("UNBOUND_TOKEN");
   expect(existsSync(env.HOME)).toBe(false);
   for (const key of ["AGY_ADC_AUTH", "GOOGLE_API_KEY", "HTTPS_PROXY", "DEV_AGENT_AUTH_DIR", "ANTHROPIC_AUTH_TOKEN"]) {
     expect(env).not.toHaveProperty(key);
