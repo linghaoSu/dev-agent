@@ -14,12 +14,73 @@ on:
       - fixtures/compose-release/**
       - tests/helpers/ax-mtls-fixture.ts
   workflow_dispatch:
+    inputs:
+      nightly-tag:
+        description: Replay a published v0.0.0-nightly.YYYYMMDD on main, or leave empty for installation tests
+        type: string
+        required: false
+  workflow_call:
+    inputs:
+      nightly-tag:
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 jobs:
+  nightly:
+    if: >-
+      ${{ github.repository == 'linghaoSu/dev-agent' && github.ref == 'refs/heads/main' &&
+          (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && inputs.nightly-tag != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      attestations: read
+    env:
+      NIGHTLY_TAG: ${{ inputs.nightly-tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: linghaoSu/dev-agent
+          ref: d38503e24a7d7e9dada7c2be68f750be6f3268c2
+          path: baseline
+          persist-credentials: false
+      - name: Verify the published nightly and its signed Substrate image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SUBSTRATE_ADDON_SIGNER_WORKFLOW: .github/workflows/ci-and-release.yml
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$NIGHTLY_TAG" =~ ^v0\.0\.0-nightly\.[0-9]{8}$ ]]
+          bash deploy/nightly-release.sh "$NIGHTLY_TAG" > "$RUNNER_TEMP/selection"
+          read -r commit digest < "$RUNNER_TEMP/selection"
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            test "$commit" = "$GITHUB_SHA"
+            test "$NIGHTLY_TAG" = "v0.0.0-nightly.$(TZ=Asia/Shanghai date +%Y%m%d)"
+          fi
+          version=$(sed -n 's/^ARG CODEX_CLI_VERSION=//p' docker/substrate-codex-runner.Dockerfile)
+          asset="substrate-codex-$version-$commit.json"
+          gh release download "$NIGHTLY_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$asset" --dir "$RUNNER_TEMP"
+          image=$(jq -er .image "$RUNNER_TEMP/$asset")
+          bash scripts/verify-substrate-addon-image.sh "$RUNNER_TEMP/$asset" codex "$NIGHTLY_TAG" \
+            "$commit" "$commit" "$version" "$image" > "$RUNNER_TEMP/nightly.image"
+      - name: Update a disposable installation once and run both review probes
+        run: bash fixtures/compose-release/receive-nightly.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-receiver-${{ github.event_name }}-${{ inputs.nightly-tag }}
+          path: ${{ runner.temp }}/nightly-receipt.json
+          retention-days: 30
+          if-no-files-found: error
+
   pull-comparison:
+    if: ${{ !inputs.nightly-tag }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     strategy:
@@ -40,6 +101,7 @@ jobs:
           if-no-files-found: ignore
 
   install:
+    if: ${{ !inputs.nightly-tag }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -47,7 +109,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Exercise isolated nightly selection, failed pulls and once-per-day activation
-        run: bash fixtures/compose-release/nightly.sh
+        run: |
+          bash -n fixtures/compose-release/receive-nightly.sh
+          bash fixtures/compose-release/nightly.sh
       # Apply the candidate installer to a published four-image release.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
