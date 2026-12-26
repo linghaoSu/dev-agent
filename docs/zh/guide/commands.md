@@ -116,7 +116,7 @@ MR 评审会分别读取最多十页评论和十页讨论，在上下文预算�
 - 当前 MR 头提交上已有排队 / 运行中的计划任务时，不带 `--no-plan` 的 `/fix` 会延后并回复说明；已有计划或写任务时，`--no-plan` 会被拒绝，等它结束或 `/cancel`。
 - 不写要求时，agent 基于 MR diff、有效评论和失败上下文自己制定修复。
 - 修复会提交并 push 到 MR 源分支，状态评论里给出 commit SHA 和改动摘要。
-- 会写仓库的任务（`/fix`、`/batch`、计划实施、自动修复、`CI_REBASE`、评审讨论跟进）在调用 GitLab API 时沿用任务注入的 `GITLAB_TOKEN`（以 `Authorization: Bearer` 方式），即当前任务的 GitLab 用户授权；账户需具备 MR 源项目的访问与写入权限。
+- Docker 容器在实施已批准计划、直接修复或变基时，使用任务注入的 `GITLAB_TOKEN` 以 `Authorization: Bearer` 方式调用 GitLab API。授权用户需具备 MR 源项目的写入权限。
 
 ### `/batch`
 
@@ -257,6 +257,8 @@ MR 评审会分别读取最多十页评论和十页讨论，在上下文预算�
 | Issue 指派 + 标签 `copilot/planned` | 同上 | 排队 `ISSUE_PLANNED_IMPLEMENTATION`，按 Issue 描述直接实现 |
 | 普通 MR 评论、讨论回复或失败流水线 | 部署开了 `MR_AUTO_FIX_ENABLED`，且 **MR 作者或 assignee 是机器人** | 判断需要修复时生成修复计划（`MR_FIX_PLAN`），需 `/plan approve`；失败流水线先重试，全是基础设施类失败时不生成计划 |
 | Issue 实施开出 Draft MR（`/plan approve` 或 `copilot/planned` 标签） | 部署开了 `ISSUE_IMPLEMENTATION_BOT_REVIEWER_ENABLED`（默认关闭），且 MR 评审触发字段是 reviewer | 机器人在创建时被设为 Draft MR 的 Reviewer，因此**开启后实施 MR 会自动收到机器人评审**（按上面第一行排队 `MR_ASSIGNED_REVIEW`）。取不到机器人账号时照常开 MR、不设 Reviewer，任务记录里留一条说明；触发字段是 assignee 时不设 Reviewer。只评审，不会自动接着修复 |
+
+评审跟进计划记录讨论回复人。失败流水线触发的自动计划使用系统凭证。批准前请核对讨论内容或失败作业，以及 MR 源提交。两个后端的发布方式见[执行端能力对照](#执行端能力对照)。
 
 同一 MR、同一触发类型、同一头提交的重复任务会被去重。
 
