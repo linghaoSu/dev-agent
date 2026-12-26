@@ -109,7 +109,7 @@ export async function verifyDockerQuestionAdmission(
     } });
     await database.assertNoTaskContext(taskId, question);
 
-    assert.deepEqual(await (await read(1, other)).json(), { ok: true, questions: [] });
+    assert.deepEqual(await (await read(1, other)).json(), { ok: true, canAskReview: true, questions: [] });
     const otherResponse = await submit(1, other, requestId);
     assert.equal(otherResponse.status, 202);
     const otherRecord = await otherResponse.json();
