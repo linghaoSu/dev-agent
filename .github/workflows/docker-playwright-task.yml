@@ -69,9 +69,6 @@ jobs:
   docker-playwright-task:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
-    env:
-      # Same recorder image as the hosted AX Selenium fixture.
-      ISSUE_PLAN_PLAYBACK_IMAGE: docker.io/selenium/video@sha256:76ed348dc12ffc15df0084dc7ed44715a02181be80d238138794bfca417bf6ab
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -81,9 +78,14 @@ jobs:
         with:
           node-version: '26'
       - run: pnpm install --frozen-lockfile
-      - name: Pull the pinned recording playback verifier
+      - name: Build an isolated WebM decoder for the Playwright recordings
         timeout-minutes: 3
-        run: docker pull "$ISSUE_PLAN_PLAYBACK_IMAGE"
+        run: |
+          docker build --iidfile "$RUNNER_TEMP/decoder.id" - <<'DOCKERFILE'
+          FROM node:26-bookworm-slim
+          RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
+          DOCKERFILE
+          echo "ISSUE_PLAN_PLAYBACK_IMAGE=$(cat "$RUNNER_TEMP/decoder.id")" >> "$GITHUB_ENV"
       - name: Build the disposable fixture with the ordinary entrypoint
         shell: bash
         run: |

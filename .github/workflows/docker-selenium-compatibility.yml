@@ -1,0 +1,183 @@
+name: Verify legacy Docker Selenium compatibility
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/docker-selenium-compatibility.yml'
+      - 'fixtures/docker-selenium/*.mjs'
+      - 'docker/ci-agent-selenium.mjs'
+      - 'docker/selenium-mp4.mjs'
+      - 'docker/runner.Dockerfile'
+      - 'docker/server.Dockerfile'
+      - 'docker/ax-browser-screenshot.mjs'
+      - 'deploy/examples/selenium-preview.nginx.conf'
+      - 'scripts/selenium-preview-relay.mjs'
+      - 'scripts/test-selenium-authenticated-preview.sh'
+      - 'tests/selenium-preview-nginx.integration.test.ts'
+      - 'tests/fixtures/selenium-preview-display/assert-readonly-input.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  selenium-screenshot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare the legacy CLI recording check
+        run: |
+          sudo apt-get update && sudo apt-get install -y ffmpeg
+          mkdir -p "$RUNNER_TEMP/selenium-receipt" "$RUNNER_TEMP/selenium-artifacts"
+          {
+            printf 'FIXTURE_MARKER=docker-selenium-%s-%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+            printf 'LEGACY_SELENIUM_VIDEO_DIR=%s/selenium-artifacts/.videos\n' "$RUNNER_TEMP"
+          } >> "$GITHUB_ENV"
+      - name: Start the real Selenium endpoint and synthetic page
+        run: |
+          set -euo pipefail
+          image=docker-selenium:fixture
+          docker build -t "$image" -f - . <<'DOCKERFILE'
+          FROM node:26-bookworm-slim
+          COPY fixtures/docker-selenium/guest.mjs fixtures/docker-selenium/broker.mjs docker/ci-agent-selenium.mjs docker/selenium-mp4.mjs docker/ax-browser-screenshot.mjs /fixture/
+          ENTRYPOINT ["node", "/fixture/guest.mjs"]
+          DOCKERFILE
+          immutable="$(docker image inspect --format '{{.Id}}' "$image")"
+          docker network create --internal legacy-client
+          primary="$(openssl rand -hex 24)"
+          other="$(openssl rand -hex 24)"
+          echo "::add-mask::$primary"
+          echo "::add-mask::$other"
+          docker network create --internal selenium-fixture
+          docker run -d --network selenium-fixture --name docker-selenium-page -e FIXTURE_MODE=page -e FIXTURE_MARKER="$FIXTURE_MARKER" "$image"
+          docker run -d --network selenium-fixture --name docker-selenium-grid --shm-size=2g selenium/standalone-chrome:4.27.0
+          docker create --network selenium-fixture --name docker-selenium-broker \
+            -e PRIMARY_TASK_GRANT="$primary" -e OTHER_TASK_GRANT="$other" \
+            --entrypoint node "$image" /fixture/broker.mjs
+          docker network connect legacy-client docker-selenium-broker
+          docker start docker-selenium-broker
+          broker="$(docker inspect --format '{{(index .NetworkSettings.Networks "legacy-client").IPAddress}}' docker-selenium-broker)"
+          grid="$(docker inspect --format '{{(index .NetworkSettings.Networks "selenium-fixture").IPAddress}}' docker-selenium-grid)"
+          for ((i=0;i<30;i++)); do
+            if curl -fsS --max-time 2 "http://$broker:4444/$primary/wd/hub/status" | jq -e '.value.ready' >/dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS --max-time 2 "http://$broker:4444/$primary/wd/hub/status" | jq -e '.value.ready' >/dev/null
+          mkdir -m 0777 "$LEGACY_SELENIUM_VIDEO_DIR"
+          docker run -d --network selenium-fixture --name docker-selenium-recorder \
+            -e DISPLAY_CONTAINER_NAME=docker-selenium-grid -e SE_NODE_GRID_URL=http://docker-selenium-grid:4444 \
+            -e SE_VIDEO_FILE_NAME=auto -e SE_VIDEO_RECORD_STANDALONE=true \
+            -e SE_HUB_HOST=docker-selenium-grid -e SE_HUB_PORT=4444 \
+            -v "$LEGACY_SELENIUM_VIDEO_DIR:/videos" selenium/video:ffmpeg-7.1-20241225
+          echo "LEGACY_SELENIUM_FIXTURE_IMAGE=$immutable" >> "$GITHUB_ENV"
+          docker run -d --name selenium-client --network legacy-client \
+            -e FIXTURE_MARKER="$FIXTURE_MARKER" -e SELENIUM_REMOTE_URL="http://$broker:4444/$primary/wd/hub" \
+            -e GRID_DIRECT_URL="http://$grid:4444/wd/hub" -e OTHER_TASK_GRANT="$other" "$image"
+      - name: Verify isolated screenshot access and recorded session teardown
+        run: |
+          dir="$RUNNER_TEMP/selenium-receipt"
+          client=$(docker inspect -f '{{(index .NetworkSettings.Networks "legacy-client").IPAddress}}' selenium-client)
+          curl -fsS --retry 10 --retry-connrefused "http://$client/readyz"
+          curl -fsS -X POST -D "$dir/headers" "http://$client/screenshot" -o "$dir/element.png"
+          session=$(awk 'tolower($1) == "x-fixture-session:" {print $2}' "$dir/headers" | tr -d '\r')
+          [[ "$session" =~ ^[a-f0-9]{32}$ ]]
+          ffprobe -v error -show_entries stream=width,height -of csv=p=0 "$dir/element.png" | grep -Fx '96,64'
+          video="$LEGACY_SELENIUM_VIDEO_DIR/$session.mp4"
+          for i in {1..45}; do if [[ -s "$video" ]]; then break; fi; sleep 1; done
+          test -s "$video"
+          curl -fsS -X POST "http://$client/end"
+          for i in {1..40}; do if ffprobe -v quiet "$video"; then break; fi; sleep 1; done
+          ffmpeg -nostdin -v error -xerror -i "$video" -map 0:v:0 -f null -
+          mv "$video" "$dir/session.mp4"
+          docker logs docker-selenium-broker > "$dir/broker.jsonl"
+          jq -se --arg session "$session" '. == [
+            {task:"primary",session:$session,event:"bound"},
+            {task:"primary",session:$session,event:"closed"}
+          ]' "$RUNNER_TEMP/selenium-receipt/broker.jsonl"
+      - name: Verify the Runner CLI finalizes its own recording
+        run: |
+          set -euo pipefail
+          artifact_root="${LEGACY_SELENIUM_VIDEO_DIR%/*}"
+          task_dir="$(mktemp -d "$artifact_root/selenium-cli.XXXXXX")"
+          trap 'rm -rf "$task_dir"' EXIT
+          cli() {
+            local budget=$1 session=$2 recording=$3
+            shift 3
+            timeout "$budget" docker run --rm --network selenium-fixture --entrypoint node --user "$(id -u):$(id -g)" \
+              -e BROWSER_SESSION_ID="$session" -e BROWSER_RECORDING_ENABLED="$recording" \
+              -e BROWSER_TASK_ARTIFACT_DIR="/artifacts/${task_dir##*/}" -e SELENIUM_VIDEO_DIR=/artifacts/.videos \
+              -e SELENIUM_REMOTE_URL=http://docker-selenium-grid:4444/wd/hub \
+              -v "$artifact_root:/artifacts" \
+              "$LEGACY_SELENIUM_FIXTURE_IMAGE" /fixture/ci-agent-selenium.mjs "$@"
+          }
+          cli 25s cli-recorded 1 open http://docker-selenium-page/
+          marker="$task_dir/sessions/cli-recorded/session.json"
+          id="$(jq -er 'select(.recording == true) | .seleniumSessionId' "$marker")"
+          [[ "$id" =~ ^[a-f0-9]{32}$ ]]
+          for ((i=0;i<25;i++)); do
+            if compgen -G "$LEGACY_SELENIUM_VIDEO_DIR/$id*.mp4" >/dev/null; then break; fi
+            sleep 1
+          done
+          compgen -G "$LEGACY_SELENIUM_VIDEO_DIR/$id*.mp4" >/dev/null
+          cli 70s cli-recorded 1 end
+          final="$task_dir/sessions/cli-recorded/videos/session.mp4"
+          [[ -s "$final" && ! -e "$marker" ]]
+          ffprobe -v error -select_streams v:0 -show_entries stream=codec_type -of csv=p=0 "$final" | grep -Fx video
+          ffmpeg -nostdin -v error -xerror -i "$final" -map 0:v:0 -f null -
+          ! compgen -G "$LEGACY_SELENIUM_VIDEO_DIR/$id*.mp4" >/dev/null
+
+          cli 25s cli-recording-off 0 open http://docker-selenium-page/
+          marker="$task_dir/sessions/cli-recording-off/session.json"
+          id="$(jq -er 'select(.recording == false) | .seleniumSessionId' "$marker")"
+          [[ "$id" =~ ^[a-f0-9]{32}$ ]]
+          # Deliberately turn the environment back on. The original session
+          # disabled video, so end must skip its 60-second recording wait.
+          cli 15s cli-recording-off 1 end
+          [[ ! -e "$marker" && ! -e "$task_dir/sessions/cli-recording-off/videos/session.mp4" ]]
+          ! compgen -G "$LEGACY_SELENIUM_VIDEO_DIR/$id*.mp4" >/dev/null
+          echo 'Runner CLI published a decodable recording and skipped waiting when recording was off'
+      - name: Preserve recording diagnostics
+        if: failure()
+        run: docker logs --tail 150 docker-selenium-recorder > "$RUNNER_TEMP/selenium-receipt/recorder.log" 2>&1
+        continue-on-error: true
+      - name: Remove the disposable recorder, browser and page
+        if: always()
+        run: |
+          for container in selenium-client docker-selenium-recorder docker-selenium-broker docker-selenium-grid docker-selenium-page; do
+            if docker inspect "$container" >/dev/null 2>&1; then docker rm -f "$container"; fi
+          done
+          if docker network inspect legacy-client >/dev/null 2>&1; then docker network rm legacy-client; fi
+          if docker network inspect selenium-fixture >/dev/null 2>&1; then docker network rm selenium-fixture; fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: docker-selenium-screenshot
+          path: ${{ runner.temp }}/selenium-receipt/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  authenticated-preview:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '26'
+      - run: sudo apt-get update && sudo apt-get install -y libxtst6 nginx novnc websockify x11-utils x11vnc xvfb
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @ci-agent/server prisma:generate
+      - run: bash scripts/test-selenium-authenticated-preview.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: selenium-authenticated-preview
+          path: ${{ runner.temp }}/selenium-live-preview/
+          if-no-files-found: ignore
+          retention-days: 14

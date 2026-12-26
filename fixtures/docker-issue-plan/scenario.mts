@@ -832,7 +832,7 @@ async function verifyIssuePlan() {
           const decode = (input: string) => ["-nostdin", "-v", "error", "-xerror", "-i", input, "-map", "0:v:0", "-f", "null", "-"];
           const decodeOptions: ExecFileSyncOptions = { timeout: 30_000, stdio: ["ignore", "ignore", "pipe"] };
           if (playbackImage) {
-            assert.match(playbackImage, /^docker\.io\/selenium\/video@sha256:[a-f0-9]{64}$/);
+            assert.match(playbackImage, /^sha256:[a-f0-9]{64}$/);
             execFileSync("docker", ["run", "--rm", "--pull=never", "--network", "none", "--read-only",
               "--cap-drop", "ALL", "--user", fixtureUid, "--mount", `type=bind,source=${recording},target=/recording.webm,readonly`,
               "--entrypoint", "ffmpeg", playbackImage, ...decode("/recording.webm")], decodeOptions);
