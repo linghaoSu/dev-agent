@@ -43,7 +43,7 @@ async function verify(browser, project, { iid, previewUrl, sha }, signal) {
         if (denied || stale || responseErrorReason) {
           await cdp.send("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" });
         } else {
-          await cdp.send("Fetch.continueRequest", { requestId, interceptResponse: document && !responseStatusCode });
+          await cdp.send("Fetch.continueRequest", { requestId, ...(!responseStatusCode && { interceptResponse: document }) });
         }
       } catch {
         denied = true;
@@ -59,7 +59,11 @@ async function verify(browser, project, { iid, previewUrl, sha }, signal) {
       }
       if (request.isNavigationRequest()) {
         // A popup or subframe does not own the page's interception session.
-        if (request.frame() !== page.mainFrame()) return route.abort();
+        try {
+          if (request.frame() !== page.mainFrame()) return route.abort();
+        } catch {
+          return route.abort();
+        }
         return route.continue();
       }
       let response;
@@ -132,6 +136,6 @@ if (import.meta.main) {
   process.umask(0o077);
   const { default: projects } = await import(pathToFileURL(modulePath).href);
   const { chromium } = createRequire(new URL("../docker/playwright-runtime/package.json", import.meta.url))("playwright-core");
-  const browser = await chromium.launch({ chromiumSandbox: true, env: { HOME: process.env.HOME, PATH: process.env.PATH } });
+  const browser = await chromium.launch({ channel: "chromium", chromiumSandbox: true, env: { HOME: process.env.HOME, PATH: process.env.PATH } });
   previewServer(browser, projects).listen(socket);
 }

@@ -131,7 +131,7 @@ import { publishSubstrateRebaseCandidate, readPublishedSubstrateRebase } from ".
 import { commitsWithRebase, frozenRebaseRefs, type FrozenRebaseRefs } from "./rebase-task-payload.ts";
 import { actorIdentityFromTaskPayload, resolveActorWriteAuth, resolveTaskGitIdentity, type ActorWriteAuth, type ActorWriteAuthResolver, type ActorWriteAuthUser } from "./actor-identity.ts";
 import { autoFixFromTaskPayload } from "./auto-fix-payload.ts";
-import { assertFixPreviewBranch, previewSummary, verifyFixPreview, type FixPreviewClient } from "./worker-support/fix-preview.ts";
+import { previewSummary, readFixPreviewMr, verifyFixPreview, type FixPreviewClient } from "./worker-support/fix-preview.ts";
 import { workspaceAcquiredLog, WorkspaceWaits, type WorkspaceWaitStage } from "./workspace-busy.ts";
 import { leaseHolder, mergeRequestLeaseKey, tryAcquireMergeRequestLease, tryAcquireWorkspaceLease, type LeaseHolder } from "./workspace-lease.ts";
 import { loadSubstrateApprovedImplementation, readApprovedSubstrateIssueTarget } from "./runtime/substrate/approved-implementation.ts";
@@ -1138,7 +1138,12 @@ export class Worker {
     if (claimCategory === "automaticReview" || claimCategory === "review") this.reviewHooksStarted(runnableTask);
     if (isApprovedMergeRequestPlanImplementationTask(runnableTask)) {
       const check = this.config.mrFixPreviewChecks?.[runnableTask.project.id];
-      if (check && runnableTask.mergeRequest) assertFixPreviewBranch(check, runnableTask.mergeRequest);
+      if (check && "playwrightSocket" in check) {
+        const gitlab = this.preparation.gitlabClient;
+        if (!gitlab?.getMergeRequest || !runnableTask.mergeRequest) throw new Error("无法核对修复预览的 MR。");
+        await readFixPreviewMr(gitlab as FixPreviewClient, { ...runnableTask.mergeRequest, projectId: runnableTask.project.id, check },
+          runnerAbortController.signal);
+      }
       if (!admitted.substrateReview) await this.ensureApprovedMergeRequestPlanFresh(runnableTask, runOwner);
     }
     const substrateIssueContext = admitted.substrateReview &&

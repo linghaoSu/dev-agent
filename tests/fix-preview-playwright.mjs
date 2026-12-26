@@ -33,7 +33,7 @@ const site = createServer({ key: readFileSync("/tmp/key"), cert: readFileSync("/
 await once(site.listen(0, "127.0.0.1"), "listening");
 const origin = "https://127.0.0.1:" + site.address().port;
 const chromium = await loadPackagedPlaywrightChromium();
-const browser = await chromium.launch();
+const browser = await chromium.launch({ channel: "chromium", chromiumSandbox: false });
 const verifier = previewServer({
   // Only the loopback fixture uses a self-signed certificate.
   newContext: options => browser.newContext({ ...options, ignoreHTTPSErrors: true }),

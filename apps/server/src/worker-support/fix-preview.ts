@@ -51,10 +51,19 @@ type PreviewInput = {
   taskId: string; before: string; sha: string; check: z.infer<typeof projectChecks>;
 };
 
-export function assertFixPreviewBranch(check: PreviewInput["check"], mr: Pick<PreviewInput, "sourceBranch" | "targetBranch">) {
-  if ("sourceBranches" in check && (mr.sourceBranch === mr.targetBranch || !check.sourceBranches.includes(mr.sourceBranch))) {
+export async function readFixPreviewMr(client: Pick<FixPreviewClient, "getMergeRequest">,
+  { projectId, iid, check, sourceBranch, targetBranch }: Pick<PreviewInput, "projectId" | "iid" | "check" | "sourceBranch" | "targetBranch">,
+  signal: AbortSignal) {
+  signal.throwIfAborted();
+  if ("sourceBranches" in check && (sourceBranch === targetBranch || !check.sourceBranches.includes(sourceBranch))) {
     throw new Error("修复预览仅允许受信任的独立源分支。");
   }
+  const mr = await client.getMergeRequest(projectId, iid, signal);
+  if (mr.iid !== iid || mr.state !== "opened" || mr.source_project_id !== projectId ||
+      mr.target_project_id !== projectId || mr.source_branch !== sourceBranch || mr.target_branch !== targetBranch) {
+    throw new Error("MR 或分支已变化，无法确认修复预览。");
+  }
+  return mr;
 }
 
 // No branch-supplied URLs, browser credentials, page content or error details cross the socket.
@@ -81,19 +90,13 @@ async function runBrowser(input: PreviewInput, check: z.infer<typeof browser>, s
 }
 
 export async function verifyFixPreview(client: FixPreviewClient, input: PreviewInput, parent: AbortSignal) {
-  const { projectId, iid, sourceBranch, targetBranch, sha, check } = input;
-  assertFixPreviewBranch(check, input);
+  const { projectId, sourceBranch, sha, check } = input;
   if (!commit.safeParse(sha).success || !commit.safeParse(input.before).success || sha === input.before) {
     throw new Error("无法确认修复产生了新提交，请核对 MR 源分支。");
   }
   const signal = AbortSignal.any([parent, AbortSignal.timeout(600_000)]);
   const readHead = async () => {
-    signal.throwIfAborted();
-    const mr = await client.getMergeRequest(projectId, iid, signal);
-    if (mr.iid !== iid || mr.state !== "opened" || mr.source_project_id !== projectId ||
-        mr.target_project_id !== projectId || mr.source_branch !== sourceBranch || mr.target_branch !== targetBranch) {
-      throw new Error("MR 或分支已变化，无法确认修复预览。");
-    }
+    const mr = await readFixPreviewMr(client, input, signal);
     // MR metadata may lag behind the push. The branch itself must already agree.
     if (await client.getBranchHeadSha(projectId, sourceBranch, signal) !== sha) {
       throw new Error("远端源分支与修复提交不一致，未验证预览。");
