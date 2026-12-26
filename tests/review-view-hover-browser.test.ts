@@ -179,7 +179,7 @@ if (location.pathname === "/reviews/signed-out") {
   window.fetch = sendFetch;
   release();
   await wait(() => dialog.textContent.includes("Synthetic answer for the old lines."), "private answer not displayed");
-  await wait(() => dialog.querySelector(".rv-discussion-body p strong")?.textContent === "Summary", "private markdown did not render");
+  await wait(() => dialog.querySelector('.rv-discussion-body p :is(strong,[data-streamdown="strong"])')?.textContent === "Summary", "private markdown did not render");
   if (dialog.querySelector(".rv-discussion-body :is(img,iframe,a)") || !dialog.querySelector('[aria-label="复制回答"]'))
     throw new Error("private answer exposed active content or lacks a copy button");
   const answerVisible = dialog.open;
