@@ -89,6 +89,20 @@ CODING_AGENT_ADDONS='[{"id":"addon-agy","displayName":"Google Antigravity CLI","
 
 Docker 通过当前凭证调用 Gemini API，支持批量任务和交互终端。批量任务使用 `accept-edits`，需要额外批准的操作可能无法执行。原生 Substrate 仅支持指派评审与 `/review`，需启用原生模型网关。Actor 只拿到占位值，服务端核对项目、Actor、任务、模型和租约后向 Google 发送请求。Docker 运行环境和原生网关需要允许到 `generativelanguage.googleapis.com:443` 的 HTTPS 出站连接。无需为 Actor 放开 Google 直连。
 
+### 对照两种登录方式评估扩展接入成本
+
+无需真实账号即可在 GitHub Actions 选择已审查的版本运行[隔离扩展演练](https://github.com/linghaoSu/dev-agent/blob/main/.github/workflows/docker-coding-agent-addon.yml)。两个作业分别创建含相同错误的 `sum.js`。在每个作业内，核对 Docker 和原生 Substrate 监督器评审的是**同一提交**，且都指出第 1 行把加法写成了减法。
+
+| 步骤 | Ink 交互登录 | Google Antigravity CLI 密钥登录 |
+| --- | --- | --- |
+| 声明登录方式 | 演练使用 `login: ["interactive"]`。[Ink 适配器](https://github.com/linghaoSu/dev-agent/tree/main/fixtures/docker-coding-agent-addon)仅用于合成测试。 | `addon-agy` 使用 `login: ["apikey"]`。作业使用打包的 CLI 和本地 HTTPS 模拟服务。 |
+| 验证 Docker 账号 | 启动指定凭证的登录会话。适配器写入账号文件后自动验证。 | 演练写入合成密钥并执行 `auth check`。实际使用时，在控制台输入密钥并选择「验证」。 |
+| 核对原生评审 | 配置 `substrateAnthropicImage`。适配器须生成可供该网关使用的 `apiKey`。 | 配置 `substrateGeminiImage`。演练会检查所选 Gemini 模型和网关请求。 |
+
+从开始创建合成工作区到第二个后端返回评审结果，[Ink 作业](https://github.com/linghaoSu/dev-agent/actions/runs/51967314197/job/160673940997)约 73 秒，[AGY 作业](https://github.com/linghaoSu/dev-agent/actions/runs/51967314197/job/160673941293)约 57 秒。两次单轮记录包含各自的镜像构建。原生运行器均使用占位令牌。演练在隔离容器中完成，未连接真实集群，未进行外部登录或人工操作。
+
+实际接入时，分别记录核对两端镜像摘要与配置、验证并绑定账号、检查两端首次评审所花的人工分钟数。单独记录构建、排队和设备授权等待时间。记录中仅保留耗时、任务引用与适配器缺少的操作，切勿保存密钥、设备码或登录链接。
+
 ## 经授权构建
 
 使用隔离的远端 CI。确认已有授权覆盖原厂 CLI 的安装、运行，以及向目标使用者分发派生镜像。镜像内不要存用户凭证，用户使用厂商提供的认证方式。构建过程保留原厂二进制。
