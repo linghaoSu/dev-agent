@@ -499,8 +499,9 @@ async function checkTaskLinks({ waitFor, go, scope, scopeButton, parents }) {
   myPlans = Array.from({ length: 8 }, (_, index) => ({ ...plan, id: "approval-" + index }));
   toggleAttention();
   await waitFor(() => !attention.hidden && attention.querySelectorAll("li").length === 8, "Pending plans did not refresh");
-  const firstPlan = attention.querySelector("a").getBoundingClientRect();
-  if (attention.clientHeight > 180 || firstPlan.bottom > attention.getBoundingClientRect().bottom ||
+  const fourthPlan = attention.querySelectorAll("a")[3].getBoundingClientRect();
+  if (attention.clientHeight > Math.ceil(attention.parentElement.clientHeight * 0.35) ||
+      fourthPlan.bottom > attention.getBoundingClientRect().bottom ||
       attention.scrollHeight <= attention.clientHeight || table.scrollHeight <= table.clientHeight || table.clientHeight < 100) {
     throw new Error("The pending plans and task queue need independent scroll areas");
   }
