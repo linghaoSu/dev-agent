@@ -135,9 +135,9 @@ describe("POST /api/credentials/copilot/device-flow", () => {
     const { app, headers, store } = harness;
     const { credentialId, deviceCode } = (await app.inject({ method: "POST", url: START_URL, headers, payload: {} })).json();
     const update = store.updateCredential.bind(store);
-    vi.spyOn(store, "updateCredential").mockImplementationOnce(async (id, patch, expected) => {
-      await update(id, { disabledReason: "manual" });
-      return update(id, patch, expected);
+    vi.spyOn(store, "updateCredential").mockImplementationOnce(async (...args: Parameters<typeof update>) => {
+      await update(args[0], { disabledReason: "manual" });
+      return update(...args);
     });
     const late = await app.inject({
       method: "POST", url: `/api/credentials/${credentialId}/copilot/device-flow/poll`, headers, payload: { deviceCode },
