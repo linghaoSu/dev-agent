@@ -116,7 +116,11 @@ Nightly 用于测试部署，不会成为最新稳定发行版。选择和部署
 
 脚本从 GitHub 选择上海当天已公开的预发布版，核对标签提交、清单 SHA-256 和镜像摘要，再执行整组预拉。公开列表为空或完整列表中没有当天标签时，保留当前安装。无权访问、响应无效或来源不明的 HTTP 404 会让任务失败，请排查 API 可见性和连接。
 
-脚本通过 Linux `flock` 防止并发更新。启动服务前将标签、提交和清单摘要写入 `deploy/.nightly/pending`，Server 和 Web 健康检查均通过后才替换 `deploy/.env`，并将记录移到 `current`。同日重试会跳过已部署的版本。存在 `pending` 时暂停后续更新，先核实实际容器与数据库迁移状态，人工恢复配置并归档该记录后再继续。连续三个自然日分别留存回执和首任务结果。CI 只模拟三个日期，实际无人值守运行需单独验收。
+脚本通过 Linux `flock` 防止并发更新。启动服务前将标签、提交和清单摘要写入 `deploy/.nightly/pending`，Server 和 Web 健康检查均通过后才替换 `deploy/.env`，并将记录移到 `current`。同日重试会跳过已部署的版本。存在 `pending` 时暂停后续更新，先核实实际容器与数据库迁移状态，人工恢复配置并归档该记录后再继续。
+
+定时流水线首次公开当天日版并发布已签名的 Substrate 镜像后，**CI and release images** 会调用 **Compose release installation**。每天在全新的 GitHub 托管运行器上安装同一公开基线，应用一次核验通过的日版，确认同日重试跳过部署，再用同一合成评审检查 Docker 和 Substrate 的首任务。作业只使用临时本地数据库，不连接外部部署机。
+
+验收时按上海日期连续三天各取一份 `nightly-receiver-schedule-*` 产物，核对 `nightly-receipt.json` 中的 `activatedAt` 换算成上海日期后与标签一致，并检查提交、清单摘要、跳过重试及双端首任务结果。产物保留 30 天，缺一天就重新计数。手动演练请在 `main` 运行 **Compose release installation**，填写已公开的 `nightly-tag`。演练按标签日期回放，产物前缀为 `nightly-receiver-workflow_dispatch-*`。手动回放和 PR 模拟日期均不计入连续天数。
 
 ## 用 Plannotator 增加文档批注
 

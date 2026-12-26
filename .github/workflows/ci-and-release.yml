@@ -557,6 +557,21 @@ jobs:
             gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" "$RECEIPT"
           fi
 
+  # Only the run that first published today's nightly can exercise the receiver.
+  nightly-receiver:
+    if: >-
+      ${{ !cancelled() && github.event_name == 'schedule' && github.run_attempt == 1 &&
+          github.repository == 'linghaoSu/dev-agent' && github.ref == 'refs/heads/main' &&
+          needs.prerelease-state.result == 'success' && needs.publish-prerelease.result == 'success' &&
+          needs.substrate-addons.result == 'success' }}
+    needs: [prerelease-state, publish-prerelease, substrate-addons]
+    permissions:
+      contents: read
+      attestations: read
+    uses: ./.github/workflows/compose-release.yml
+    with:
+      nightly-tag: ${{ needs.prerelease-state.outputs.tag }}
+
   substrate-codex-session:
     if: >-
       ${{ !cancelled() && github.repository == 'linghaoSu/dev-agent' &&
