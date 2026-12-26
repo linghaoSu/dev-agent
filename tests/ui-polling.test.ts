@@ -45,11 +45,11 @@ describe("startPoller", () => {
     const onData = vi.fn();
     const lastJson = { current: null as string | null };
 
-    const stopFirst = startPoller({ intervalMs: 60_000, load, onData, lastJson });
+    const { stop: stopFirst } = startPoller({ intervalMs: 60_000, load, onData, lastJson });
     expect(load).toHaveBeenCalledTimes(1);
 
     stopFirst();
-    const stopSecond = startPoller({ intervalMs: 60_000, load, onData, lastJson });
+    const { stop: stopSecond } = startPoller({ intervalMs: 60_000, load, onData, lastJson });
     expect(load).toHaveBeenCalledTimes(2);
 
     await vi.advanceTimersByTimeAsync(0);
@@ -62,13 +62,28 @@ describe("startPoller", () => {
     stopSecond();
   });
 
+  it("does not restore an approved plan when a slow poll finishes after a manual refresh", async () => {
+    let finishPoll!: (value: string[]) => void;
+    const load = vi.fn<() => Promise<string[]>>()
+      .mockImplementationOnce(() => new Promise<string[]>(resolve => { finishPoll = resolve; }))
+      .mockResolvedValue([]);
+    const onData = vi.fn();
+    const { refresh, stop } = startPoller({ intervalMs: 1_000, load, onData, lastJson: { current: null } });
+    await refresh();
+    expect(onData).toHaveBeenCalledWith([]);
+    finishPoll(["old-plan"]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(onData).toHaveBeenCalledTimes(1);
+    stop();
+  });
+
   it("does not overlap requests within one poller and skips ticks while hidden", async () => {
     let resolveLoad!: (value: string) => void;
     const load = vi.fn(() => new Promise<string>((resolve) => {
       resolveLoad = resolve;
     }));
     const onData = vi.fn();
-    const stop = startPoller({ intervalMs: 1_000, load, onData, lastJson: { current: null } });
+    const { stop } = startPoller({ intervalMs: 1_000, load, onData, lastJson: { current: null } });
 
     await vi.advanceTimersByTimeAsync(2_500);
     expect(load).toHaveBeenCalledTimes(1);

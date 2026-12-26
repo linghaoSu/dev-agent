@@ -5133,12 +5133,19 @@ export class InMemoryStore implements TaskStore {
         const task = this.tasks.get(artifact.taskId);
         return task ? [{ type: "issue" as const, artifact, task }] : [];
       });
-    const mergeRequestArtifacts = Array.from(this.mergeRequestPlanArtifacts.values())
-      .filter((artifact) => artifact.approvalStatus === "PENDING")
-      .flatMap((artifact) => {
-        const task = this.tasks.get(artifact.taskId);
-        return task ? [{ type: "merge_request" as const, artifact, task }] : [];
-      });
+    const mergeRequestArtifacts: PendingPlanArtifact[] = [];
+    for (const artifact of this.mergeRequestPlanArtifacts.values()) {
+      if (artifact.approvalStatus !== "PENDING") continue;
+      const { projectId, mergeRequestIid, headSha, generation } = artifact;
+      const current = this.mergeRequestLifecycles.get(makeMergeRequestLifecycleKey(projectId, mergeRequestIid));
+      if (current && (current.status !== "OPEN" || current.generation !== generation)) continue;
+      if (current?.headSha ? current.headSha !== headSha
+        : this.latestMergeRequestPlanArtifact(projectId, mergeRequestIid)?.id !== artifact.id) continue;
+      const direct = await this.getLatestMergeRequestNoPlanTask(projectId, mergeRequestIid, headSha, generation);
+      if (direct && direct.createdAt > artifact.createdAt && isEffectiveNoPlanTask(direct)) continue;
+      const task = this.tasks.get(artifact.taskId);
+      if (task) mergeRequestArtifacts.push({ type: "merge_request", artifact, task });
+    }
     return [...issueArtifacts, ...mergeRequestArtifacts]
       .sort((left, right) => right.artifact.createdAt.localeCompare(left.artifact.createdAt));
   }
@@ -6928,6 +6935,13 @@ export function isNoPlanTask(task: Pick<Task, "trigger" | "command">): boolean {
   return triggerTraits(task.trigger).noPlanCapable &&
     (task.command?.kind === "fix" || task.command?.kind === "batch") &&
     task.command.noPlan === true;
+}
+
+export function isEffectiveNoPlanTask(task: Pick<Task, "status">): boolean {
+  return task.status === "PENDING" ||
+    task.status === "RUNNING" ||
+    task.status === "COMPLETED" ||
+    task.status === "COMPLETED_WITH_POLICY_VIOLATION";
 }
 
 /** A delivery can only reserve its original, public AX question for this pinned note. */

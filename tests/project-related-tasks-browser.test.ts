@@ -258,10 +258,12 @@ const summaries = (filter) => {
 };
 const plan = {
   id: "own-plan", type: "issue", approvalStatus: "PENDING", project: projectData, task: issueRun,
-  target: { kind: "issue", iid: 11, title: "Own plan" }, links: { planArchiveUrl: "/web/plans/own-plan" },
+  planHash: "own-plan-hash", createdAt: issueRun.createdAt, updatedAt: issueRun.updatedAt,
+  target: { kind: "issue", iid: 11, title: "Own plan" }, links: { planArchiveUrl: "/web/plans/own-plan", plannotatorPending: false },
   needsYourReview: true,
 };
 let myPlans = [plan];
+let approvalReads = 0;
 let detailUnavailable = false;
 let queueUnavailable = false;
 let runningDetailReads = 0;
@@ -276,9 +278,12 @@ window.fetch = (input, options) => {
   if (url.pathname === "/api/project-stars") return Promise.resolve(Response.json({
     projectIds: scopeScenario?.stars ?? (visualScenario ? [201, 202, 203] : [123]),
   }));
-  if (url.pathname === "/api/approvals") return Promise.resolve(Response.json({
-    approvals: [...myPlans, { ...plan, id: "other-plan", needsYourReview: false, target: { ...plan.target, title: "Other plan" } }],
-  }));
+  if (url.pathname === "/api/approvals") {
+    approvalReads++;
+    return Promise.resolve(Response.json({
+      approvals: [...myPlans, { ...plan, id: "other-plan", needsYourReview: false, target: { ...plan.target, title: "Other plan" } }],
+    }));
+  }
   if (url.pathname === "/api/task-groups/locate") {
     const groupKey = visualScenario ? "mr:203:205" : "mr:123:10";
     if (scopeScenario) {
@@ -488,6 +493,25 @@ async function checkTaskLinks({ waitFor, go, scope, scopeButton, parents }) {
   releaseMembership();
   await waitFor(atView, "The non-starred nested task was not located and scrolled into view");
   if (lookups.length !== 1 || lookups[0][1] || parents().length !== 51) throw new Error("Wrong scope or repeated page lookup");
+  const toggleAttention = () => document.querySelector(".queue-attention-toggle").click();
+  const attention = document.querySelector(".queue-attention");
+  const table = document.querySelector(".queue-panel .task-table");
+  myPlans = Array.from({ length: 8 }, (_, index) => ({ ...plan, id: "approval-" + index }));
+  toggleAttention();
+  await waitFor(() => !attention.hidden && attention.querySelectorAll("li").length === 8, "Pending plans did not refresh");
+  const firstPlan = attention.querySelector("a").getBoundingClientRect();
+  if (attention.clientHeight > 180 || firstPlan.bottom > attention.getBoundingClientRect().bottom ||
+      attention.scrollHeight <= attention.clientHeight || table.scrollHeight <= table.clientHeight || table.clientHeight < 100) {
+    throw new Error("The pending plans and task queue need independent scroll areas");
+  }
+  toggleAttention();
+  await waitFor(() => attention.hidden, "Pending plans did not close");
+  myPlans = [];
+  toggleAttention();
+  await waitFor(() => !attention.hidden && attention.textContent.includes("没有需要你处理") && !link("Own plan"),
+    "Finished plan remained after reopening the queue");
+  toggleAttention();
+  await waitFor(() => attention.hidden, "Empty pending plans did not close");
   const tab = [...document.querySelectorAll(".detail-tabs button")].find(button => button.textContent === "技能");
   tab.click();
   const retained = () => tab.isConnected && tab.getAttribute("aria-selected") === "true" &&
@@ -568,30 +592,9 @@ try {
   document.querySelector("#task-detail-tab-overview").click();
   document.querySelector('[data-task-id="mr-latest"]').click();
   await waitFor(() => !parents()[0].parentElement.querySelector(".queue-recording"), "Old marker remained");
-  const toggleAttention = () => document.querySelector(".queue-attention-toggle").click();
-  myPlans = Array.from({ length: 8 }, (_, index) => ({ ...plan, id: "approval-" + index }));
-  toggleAttention();
-  await waitFor(() => document.querySelector(".queue-attention:not([hidden])"), "Pending plans did not open");
-  await waitFor(() => document.querySelectorAll(".queue-attention li").length === 8, "Pending plans did not refresh");
-  const attention = document.querySelector(".queue-attention");
-  const table = document.querySelector(".queue-panel .task-table");
-  const extraRows = Array.from({ length: 50 }, () => parents()[0].cloneNode(true));
-  table.append(...extraRows);
-  const firstPlan = attention.querySelector("a").getBoundingClientRect();
-  if (attention.clientHeight > 180 || firstPlan.bottom > attention.getBoundingClientRect().bottom ||
-      attention.scrollHeight <= attention.clientHeight || table.clientHeight < 100) {
-    throw new Error("The pending plans and task queue need independent scroll areas");
-  }
-  extraRows.forEach(row => row.remove());
+  document.querySelector(".queue-attention-toggle").click();
+  await waitFor(() => document.querySelector(".queue-attention:not([hidden]) a") && link("Own plan"), "Personal pending plan did not appear");
   const ownAttention = link("Own plan").getAttribute("href") === "/web/plans/own-plan" && !link("Other plan");
-  toggleAttention();
-  await waitFor(() => attention.hidden, "Pending plans did not close");
-  myPlans = [];
-  toggleAttention();
-  await waitFor(() => !attention.hidden && attention.textContent.includes("没有需要你处理") && !link("Own plan"),
-    "Finished plan remained after reopening the queue");
-  toggleAttention();
-  myPlans = [plan];
   filter("失败").click();
   await waitFor(() => location.search.includes("task=mr-older") && document.querySelector('[data-task-id="mr-older"]')?.getAttribute("aria-current") === "true", "Filter did not choose an older matching run of the same MR");
   const failed = parents().map((row) => [row.querySelector(".queue-object-id").textContent, row.querySelector(".queue-object-count").textContent]);
@@ -796,7 +799,7 @@ try {
   await checkTaskLinks({ waitFor, go, scope, scopeButton, parents });
   await send({ checkedTaskLinks: true, checkedDefaultScope: true, issue: issueLink, mergeRequest, initial, failed, ownAttention, emptyStatus, empty, requests, recoveredDetail, queueErrorPreserved });
 } catch (error) {
-  await send({ error: error.stack ?? String(error) });
+  await send({ error: error.stack ?? String(error), approvalReads, attentionRows: document.querySelectorAll(".queue-attention li").length });
 }
 `;
 

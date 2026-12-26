@@ -11,7 +11,7 @@ import { actorIdentityFromOAuth } from "../actor-identity.ts";
 import { hashArtifactAccessToken } from "../plan-artifacts.ts";
 import { type IssuePlanActionResult, type PlanArchiveActionBody, getPlanArtifactForSourceToken, isMergeRequestPlanArtifact, loadPlanArchiveContext, parsePlanArchiveActionBody, renderPlanArchiveReply, syntheticPlanActionPayload } from "./plan-archive.ts";
 import { handleIssuePlanCommand } from "./issue-plan.ts";
-import { handleMergeRequestPlanCommand, isEffectiveNoPlanTask } from "./merge-request-plan.ts";
+import { handleMergeRequestPlanCommand } from "./merge-request-plan.ts";
 import { approvalForOperatorApi, type TaskApiOptions } from "./operator-api.ts";
 import { hasWriteScope, oauthUserFromRequest, type GitLabUserAuth } from "./gitlab-user-auth.ts";
 import { isCurrentPlanArtifact, proxyLocalPlannotator } from "./plannotator-proxy.ts";
@@ -203,19 +203,6 @@ export function registerApprovalRoutes(fastify: FastifyInstance, {
     );
     const reviewers = new Map<number, Promise<boolean>>();
     const approvals = await Promise.all(visible.map(async (item) => {
-      if (item.type === "merge_request") {
-        const { projectId, mergeRequestIid, headSha, generation, createdAt } = item.artifact;
-        // A new head has its own plan. The old artifact stays available in the archive.
-        const current = await store.getMergeRequestLifecycle(projectId, mergeRequestIid);
-        if (current && (current.status !== "OPEN" || current.generation !== generation ||
-            (current.headSha && current.headSha !== headSha))) return;
-        if (!current?.headSha) {
-          const latest = await store.getLatestMergeRequestPlanArtifact(projectId, mergeRequestIid);
-          if (latest?.id !== item.artifact.id) return;
-        }
-        const direct = await store.getLatestMergeRequestNoPlanTask(projectId, mergeRequestIid, headSha, generation);
-        if (direct && direct.createdAt > createdAt && isEffectiveNoPlanTask(direct)) return;
-      }
       const entry = approvalForOperatorApi(item, config, taskApiOptions());
       const actor = item.task.approvalActor ?? item.task.triggerActor;
       if (!user || !hasWriteScope(user) || !actor) return entry;
@@ -228,7 +215,7 @@ export function registerApprovalRoutes(fastify: FastifyInstance, {
       reviewers.set(projectId, access);
       return await access ? { ...entry, needsYourReview: true } : entry;
     }));
-    return { approvals: approvals.filter(item => item !== undefined) };
+    return { approvals };
   });
 
   fastify.post("/api/approvals/:artifactId/archive", async (request, reply) => {

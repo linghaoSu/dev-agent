@@ -6,7 +6,7 @@ import { type RunnerContextReuse, commandInheritsContext, mergeRunnerContextReus
 import { mergeRequestFromPayload, projectFromPayload } from "@ci-agent/gitlab";
 import type { ServerAppDependencies } from "../app.ts";
 import type { AppConfig } from "../config.ts";
-import { matchesPendingPlanVersion, type CreateTaskInput, type CreateTaskResult, type MergeRequestLifecycle,
+import { isEffectiveNoPlanTask, matchesPendingPlanVersion, type CreateTaskInput, type CreateTaskResult, type MergeRequestLifecycle,
   type MergeRequestPlanArtifact, type TaskStore, type IssuePlanActionSource, type PendingPlanVersion, type PlanRevisionTaskInput } from "../store.ts";
 import type { ActorIdentity, GitLabWebhookPayload, ProjectRef, SlashCommand, Task } from "@ci-agent/shared";
 import { actorIdentityFromGitLabUser, resolveGitLabActor } from "../actor-identity.ts";
@@ -181,13 +181,6 @@ export async function failNoPlanTask(taskId: string, errorMessage: string, store
     errorMessage,
   });
   await store.addLog(taskId, "system", errorMessage).catch(() => undefined);
-}
-
-export function isEffectiveNoPlanTask(task: Task): boolean {
-  return task.status === "PENDING" ||
-    task.status === "RUNNING" ||
-    task.status === "COMPLETED" ||
-    task.status === "COMPLETED_WITH_POLICY_VIOLATION";
 }
 
 export function isRetryableMergeRequestPlanImplementationTask(task: Task | undefined): task is Task {

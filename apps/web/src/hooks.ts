@@ -80,29 +80,31 @@ export interface PollerOptions<T> {
  * would skip its own first tick and the view would sit on its loading state
  * until the next interval — 60s for the task queue.
  */
-export function startPoller<T>({ intervalMs, load, onData, onError, isHidden, lastJson }: PollerOptions<T>): () => void {
-  let cancelled = false;
-  let inFlight = false;
+export function startPoller<T>({ intervalMs, load, onData, onError, isHidden, lastJson }: PollerOptions<T>) {
+  let inFlight: symbol | undefined;
   const hidden = isHidden ?? (() => document.hidden);
 
-  const tick = async () => {
-    if (hidden() || inFlight) {
+  const tick = async (manual = false) => {
+    if (!manual && (hidden() || inFlight)) {
       return;
     }
-    inFlight = true;
+    // A manual refresh supersedes a slower poll, including its error and cache writes.
+    const request = Symbol();
+    inFlight = request;
     try {
       const next = await load();
+      if (inFlight !== request) return;
       const nextJson = JSON.stringify(next);
-      if (!cancelled && nextJson !== lastJson.current) {
+      if (manual || nextJson !== lastJson.current) {
         lastJson.current = nextJson;
         onData(next);
       }
     } catch (error) {
-      if (!cancelled) {
+      if (inFlight === request) {
         onError?.(error);
       }
     } finally {
-      inFlight = false;
+      if (inFlight === request) inFlight = undefined;
     }
   };
 
@@ -115,12 +117,13 @@ export function startPoller<T>({ intervalMs, load, onData, onError, isHidden, la
   void tick();
   const timer = setInterval(() => void tick(), intervalMs);
   document.addEventListener("visibilitychange", onVisibilityChange);
-  return () => {
-    cancelled = true;
+  const stop = () => {
+    inFlight = undefined;
     lastJson.current = null;
     clearInterval(timer);
     document.removeEventListener("visibilitychange", onVisibilityChange);
   };
+  return { stop, refresh: () => tick(true) };
 }
 
 export function usePolling<T>({
@@ -137,11 +140,18 @@ export function usePolling<T>({
   onError?: (error: unknown) => void;
 }) {
   const lastJson = useRef<string | null>(null);
+  const refresh = useRef<(() => Promise<void>) | null>(null);
 
   useEffect(() => {
     if (!enabled) {
       return;
     }
-    return startPoller({ intervalMs, load, onData, onError, lastJson });
+    const poller = startPoller({ intervalMs, load, onData, onError, lastJson });
+    refresh.current = poller.refresh;
+    return () => {
+      refresh.current = null;
+      poller.stop();
+    };
   }, [enabled, intervalMs, load, onData, onError]);
+  return useCallback(() => refresh.current?.(), []);
 }

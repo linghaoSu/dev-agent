@@ -125,6 +125,7 @@ import {
   preemptsAutomaticReviewOnHeadChange,
   isAxPublicMrQuestionNoteInput,
   isExclusiveMergeRequestWriteInput,
+  isEffectiveNoPlanTask,
   isNoPlanTask,
   isNoPlanTaskInput,
   makeMergeRequestLifecycleKey,
@@ -865,6 +866,7 @@ export const REDACT_STORED_TEXT_MAX_LOGS = 50_000;
  */
 export const REDACT_STORED_TEXT_MAX_LOG_WRITES = 5_000;
 const RECOVERABLE_REPORT_STATUSES = ["PENDING", "SENDING", "RETRY_SCHEDULED"] as const satisfies readonly ReportStatus[];
+const NO_PLAN_COMMAND_LIMIT = 20;
 /**
  * The single source of truth for "this task will not change status again" in
  * the server store. Anything needing that judgement should read this list
@@ -2028,7 +2030,7 @@ export class PrismaTaskStore implements TaskStore {
         trigger: { in: ["SLASH_FIX", "SLASH_BATCH"] },
       },
       orderBy: { createdAt: "desc" },
-      take: 20,
+      take: NO_PLAN_COMMAND_LIMIT,
     });
     return rows.map(taskFromRow).find(isNoPlanTask);
   }
@@ -4249,13 +4251,36 @@ export class PrismaTaskStore implements TaskStore {
         where: { approvalStatus: "PENDING" },
         orderBy: { createdAt: "desc" },
       }),
-      this.prisma.mergeRequestPlanArtifact.findMany({
-        where: { approvalStatus: "PENDING" },
-        orderBy: { createdAt: "desc" },
-      }),
+      // A plan on an old head stays in the archive. Match the current head before loading task payloads.
+      this.prisma.$queryRaw<Array<PrismaMergeRequestPlanArtifactRow & {
+        newerCommands: Pick<Task, "trigger" | "command" | "status">[];
+      }>>(Prisma.sql`
+        SELECT p.*, to_jsonb(ARRAY(
+          SELECT jsonb_build_object('trigger', t.trigger, 'command', t."commandJson", 'status', t.status)
+          FROM "Task" t
+          WHERE t."projectId" = p."projectId" AND t."mergeRequestIid" = p."mergeRequestIid"
+            AND t."headSha" = p."headSha" AND COALESCE(t.generation, 1) = p.generation
+            AND t.trigger IN ('SLASH_FIX', 'SLASH_BATCH') AND t."createdAt" > p."createdAt"
+          ORDER BY t."createdAt" DESC LIMIT ${NO_PLAN_COMMAND_LIMIT}
+        )) AS "newerCommands"
+        FROM "MergeRequestPlanArtifact" p
+        LEFT JOIN "MergeRequestLifecycle" l USING ("projectId", "mergeRequestIid")
+        WHERE p."approvalStatus" = 'PENDING'
+          AND (l.key IS NULL OR (l.status = 'OPEN' AND l.generation = p.generation))
+          AND CASE WHEN NULLIF(l."headSha", '') IS NOT NULL THEN l."headSha" = p."headSha"
+            ELSE p.id = (
+              SELECT a.id FROM "MergeRequestPlanArtifact" a
+              WHERE a."projectId" = p."projectId" AND a."mergeRequestIid" = p."mergeRequestIid"
+                AND a."approvalStatus" <> 'SUPERSEDED'
+              ORDER BY a."createdAt" DESC LIMIT 1
+            ) END
+      `),
     ]);
     const issueArtifacts = issueRows.map(issuePlanArtifactFromRow);
-    const mergeRequestArtifacts = mergeRequestRows.map(mergeRequestPlanArtifactFromRow);
+    const mergeRequestArtifacts = mergeRequestRows.filter(({ newerCommands }) => {
+      const direct = newerCommands.find(isNoPlanTask);
+      return !direct || !isEffectiveNoPlanTask(direct);
+    }).map(mergeRequestPlanArtifactFromRow);
     const taskIds = [...new Set([...issueArtifacts, ...mergeRequestArtifacts].map((artifact) => artifact.taskId))];
     const taskRows = taskIds.length > 0
       ? await this.prisma.task.findMany({ where: { id: { in: taskIds } } })
