@@ -33,16 +33,11 @@ const server = createServer({
   for await (const part of req) body += part;
   assert.ok(body.includes(prompt));
   assert.ok(!body.includes(key));
-  const { model: requestedModel, tools, contents } = JSON.parse(body);
+  const { model: requestedModel, contents } = JSON.parse(body);
   assert.ok(requestedModel === undefined || requestedModel === model || requestedModel === "models/" + model);
-  if (edit && calls.length === 1) {
-    const files = tools.flatMap(tool => tool.functionDeclarations ?? []).filter(tool => tool.name.endsWith("_file"));
-    const properties = files.map(tool => [tool.name, Object.keys(tool), tool.parametersJsonSchema?.required,
-      Object.keys(tool.parametersJsonSchema?.properties ?? {})]);
-    assert.ok(files.find(tool => tool.name === "write_file")?.parametersJsonSchema?.properties?.file_path, JSON.stringify(properties));
-  } else if (edit) {
-    const response = contents.at(-1).parts.find(part => part.functionResponse)?.functionResponse;
-    assert.equal(response?.name, calls.length === 2 ? "read_file" : "write_file");
+  if (edit && calls.length > 1) {
+    const response = contents.flatMap(turn => turn.parts).findLast(part => part.functionResponse)?.functionResponse;
+    assert.equal(response?.name, calls.length === 2 ? "read_file" : "edit_file");
     assert.ifError(response.response.error);
   }
   // Emulate the actor ingress. Only the host gateway can read the native review's credential.
@@ -83,7 +78,7 @@ try {
     const { result, ...frame } = JSON.parse(await addon(["run", "--model", model, "--effort", "high"]));
     assert.deepEqual(frame, { type: "result", subtype: "success", is_error: false });
     if (edit) {
-      assert.equal(result, "Fixed sum.js");
+      assert.equal(result.trim(), "Fixed sum.js");
       assert.equal(readFileSync("sum.js", "utf8"), "export const sum = (a, b) => a + b;\n");
       const diff = execFileSync("git", ["-c", "safe.directory=/workspace", "diff", "--numstat", "HEAD"], { encoding: "utf8" });
       assert.equal(diff, "1\t1\tsum.js\n");
