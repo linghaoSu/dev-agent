@@ -23,6 +23,7 @@ import type { WorkspaceChangeSummary } from "../apps/server/src/workspace-change
 import { DockerAgentRunner, type ExecutePromptOptions, type RunnerEvents } from "../packages/runner/src/index.ts";
 import {
   ensurePersistentContainerWithClient,
+  RetainedDockerExecUnconfirmedError,
   type DockerContainerClient,
   type PersistentContainerOptions,
 } from "../packages/runner/src/docker-runner.ts";
@@ -1220,7 +1221,7 @@ describe("worker-owned task preparation", () => {
     }
   });
 
-  it("continues MR native resume across head changes within the same lifecycle generation", async () => {
+  it.each(["completed", "unconfirmed"])("continues MR native resume across head changes without repeating an uncertain run (%s)", async outcome => {
     // Under enforce the session history lives in the resolved credential's directory.
     const credentialsRoot = await mkdtemp(path.join(os.tmpdir(), "ci-agent-codex-mr-native-resume-"));
     const codexHome = path.join(credentialsRoot, enforceCredentialId("codex"));
@@ -1294,12 +1295,21 @@ describe("worker-owned task preparation", () => {
     });
 
     try {
+      if (outcome === "unconfirmed") vi.mocked(runner.executePromptInContainer).mockRejectedValueOnce(new RetainedDockerExecUnconfirmedError());
       await worker.processTask(task.id);
 
       const runOptions = vi.mocked(runner.executePromptInContainer).mock.calls[0]?.[0] as
         | { continuation?: { kind: "resume" | "fork"; id: string }; prompt?: string }
         | undefined;
       expect(runOptions?.continuation).toEqual({ kind: "resume", id: "session-mr" });
+      expect(runner.executePromptInContainer).toHaveBeenCalledOnce();
+      if (outcome === "unconfirmed") {
+        expect(await store.getTask(task.id)).toMatchObject({ status: "RUNNING", workerPhase: "EXECUTING",
+          errorMessage: expect.stringContaining("unconfirmed") });
+        expect(reporter.reportFailure).not.toHaveBeenCalled();
+        expect(reporter.reportSuccess).not.toHaveBeenCalled();
+        return;
+      }
       expect(runOptions?.prompt).toContain("Current HEAD has changed since the previous context");
       expect(runOptions?.prompt).toContain("inspect the updated code in the current HEAD yourself");
       const completed = await store.getTask(task.id);
@@ -4469,21 +4479,36 @@ describe("worker-owned task preparation", () => {
     expect((await store.getTask(task.id))?.status).toBe("CANCELLED");
   });
 
-  it.each(["lost stream", "still running", "confirmed exit"] as const)(
-    "releases an ordinary retained Docker workspace only after exact Engine exit (%s)", async scenario => {
+  it.each([
+    ["SLASH_FIX", "lost stream", "RUNNING"],
+    ["SLASH_REVIEW", "still running", "RUNNING"],
+    ["SLASH_FIX", "lost inspect", "COMPLETED"],
+    ["SLASH_REVIEW", "delayed exit", "COMPLETED"],
+    ["SLASH_FIX", "changed identity", "RUNNING"],
+    ["SLASH_REVIEW", "confirmed failure", "FAILED"],
+  ] as const)(
+    "settles retained Docker %s only after the original Engine exit (%s)", async (trigger, scenario, status) => {
+      const headSha = "a".repeat(40);
       const containerId = "a".repeat(64);
       const imageId = `sha256:${"b".repeat(64)}`;
       const execId = "c".repeat(64);
       let command: readonly string[] = [];
-      let dispatched = false;
+      let inspections = 0;
       const runAttachedOutput = vi.fn(async () => {
-        dispatched = true;
         if (scenario === "lost stream") throw new Error("Fixture Engine output disconnected");
       });
-      const inspectExec = vi.fn(async () => ({ ID: execId, ContainerID: containerId,
-        ProcessConfig: { entrypoint: command[0]!, arguments: command.slice(1) },
-        Running: dispatched && scenario !== "confirmed exit", ExitCode: 23 }));
-      const publishReceipt = vi.fn();
+      const inspectExec = vi.fn(async () => {
+        inspections++;
+        if (inspections === 2 && scenario === "lost inspect") throw new Error("Fixture GET disconnected");
+        return {
+          ID: inspections === 3 && scenario === "changed identity" ? "d".repeat(64) : execId, ContainerID: containerId,
+          ProcessConfig: { entrypoint: command[0]!, arguments: command.slice(1) },
+          Running: inspections > 1 && (scenario === "still running" ||
+            inspections === 2 && (scenario === "delayed exit" || scenario === "changed identity")),
+          ExitCode: scenario === "confirmed failure" ? 23 : 0,
+        };
+      });
+      const publishReceipt = Object.assign(vi.fn(), { requiresOriginalRedactor: true });
       const runner = new DockerAgentRunner(undefined, {
         async inspectContainer() { return { Id: containerId, Image: imageId, State: { Running: true } }; },
         async createAttachedExec(_id, argv) { command = argv; return execId; },
@@ -4494,12 +4519,12 @@ describe("worker-owned task preparation", () => {
       vi.spyOn(runner, "checkAuth").mockResolvedValue(0);
       const store = new InMemoryStore();
       const record = vi.spyOn(store, "recordDockerRetainedExecution");
-      const task = await store.createTask(createReviewInput({ agent: "claude" }));
+      const task = await store.createTask(createReviewInput({ trigger, headSha }));
       const release = vi.fn(async () => undefined);
       const worker = await createEnforceWorker(store, createConfig(), runner, undefined, {
         ownDockerMrWorkspace: async () => release,
         workspaceProvider: {
-          prepareMergeRequest: vi.fn(async () => ({ workspacePath: "/tmp/ci-agent/123-mr-45", headSha: "sha-1" })),
+          prepareMergeRequest: vi.fn(async () => ({ workspacePath: "/tmp/ci-agent/123-mr-45", headSha })),
           prepareIssue: vi.fn(), ...createNoopIssuePolicyHooks(),
         },
       });
@@ -4507,12 +4532,24 @@ describe("worker-owned task preparation", () => {
       await worker.processTask(task.id);
 
       expect(runAttachedOutput).toHaveBeenCalledOnce();
-      expect(inspectExec).toHaveBeenCalledTimes(scenario === "lost stream" ? 1 : 2);
+      for (const call of inspectExec.mock.calls) expect(call).toEqual([execId]);
+      if (scenario === "lost stream") expect(inspectExec).toHaveBeenCalledOnce();
+      if (scenario === "delayed exit" || scenario === "lost inspect") expect(inspectExec).toHaveBeenCalledTimes(3);
       expect(record).toHaveBeenCalledOnce();
       expect(record.mock.calls[0]?.[0]).not.toHaveProperty("execId");
       expect(publishReceipt).not.toHaveBeenCalled();
-      expect((await store.getTask(task.id))?.status).toBe("FAILED");
-      expect(release).toHaveBeenCalledTimes(scenario === "confirmed exit" ? 1 : 0);
+      const current = await store.getTask(task.id);
+      expect(current, current?.errorMessage).toMatchObject({ status, headSha });
+      expect(release).toHaveBeenCalledTimes(status === "RUNNING" ? 0 : 1);
+      if (status === "FAILED") expect(current?.errorMessage).toContain("Runner exited with code 23");
+      if (status === "RUNNING") {
+        expect(current).toMatchObject({ workerPhase: "EXECUTING", errorMessage: expect.stringContaining("unconfirmed") });
+        expect(current?.errorMessage).not.toContain("Fixture");
+        await store.updateTask(task.id, { runClaimUntil: new Date(0).toISOString() });
+        await worker.processTask(task.id);
+        expect(await store.getTask(task.id)).toMatchObject({ status, headSha });
+        expect(runAttachedOutput).toHaveBeenCalledOnce();
+      }
     },
   );
 

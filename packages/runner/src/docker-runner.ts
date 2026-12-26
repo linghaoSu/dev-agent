@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { createSecretRedactor, inertSecretRedactor, type SecretRedactor } from "@ci-agent/shared";
 import { isCodingAgentAddon, type AgentName } from "@ci-agent/shared";
@@ -167,9 +168,47 @@ export type ObserveBoundRetainedExec = ((identity: RetainedExecIdentity, redacto
 } | undefined) & { requiresOriginalRedactor?: boolean };
 
 export class RetainedDockerExecUnconfirmedError extends TaskExecutionUnconfirmedError {
-  constructor() {
-    super("A previous retained Docker execution is unconfirmed. Its workspace was preserved without restarting it.");
+  constructor(detail = "") {
+    super(`A previous retained Docker execution is unconfirmed. ${detail}Its workspace was preserved without restarting it.`);
   }
+}
+
+const commandHash = (argv: string[]) => createHash("sha256").update(JSON.stringify(argv)).digest("hex");
+
+function assertRetainedExecIdentity(actual: Awaited<ReturnType<RetainedDockerEngine["inspectExec"]>>, bound: RetainedExecIdentity) {
+  if (actual.ID !== bound.execId || actual.ContainerID !== bound.containerId ||
+      commandHash([actual.ProcessConfig.entrypoint, ...actual.ProcessConfig.arguments]) !== bound.commandHash) {
+    throw new RetainedDockerExecUnconfirmedError("The Engine execution identity changed. ");
+  }
+}
+
+/** Attached EOF can precede the Engine's exit update. Only repeat Inspect, never Start. */
+export async function waitForRetainedExecExit(
+  engine: Pick<RetainedDockerEngine, "inspectExec">, bound: RetainedExecIdentity, signal: AbortSignal,
+): Promise<number> {
+  const deadline = Date.now() + 2_000;
+  let reason = "";
+  for (const pause of [0, 50, 150, 300, 500, 1_000]) {
+    if (pause && Date.now() >= deadline) break;
+    if (pause) await delay(pause, undefined, { signal });
+    signal.throwIfAborted();
+    const actual = await engine.inspectExec(bound.execId).catch(() => undefined);
+    signal.throwIfAborted();
+    if (!actual) {
+      reason = "The Engine exit could not be read. ";
+      continue;
+    }
+    assertRetainedExecIdentity(actual, bound);
+    if (actual.Running === true) {
+      reason = "The Engine still reported the execution running after output ended. ";
+      continue;
+    }
+    if (actual.Running !== false || !Number.isInteger(actual.ExitCode) || actual.ExitCode < 0 || actual.ExitCode > 255) {
+      throw new RetainedDockerExecUnconfirmedError("The Engine returned an invalid exit status. ");
+    }
+    return actual.ExitCode;
+  }
+  throw new RetainedDockerExecUnconfirmedError(reason);
 }
 
 export class DockerAgentRunner implements AgentRunner {
@@ -1054,17 +1093,11 @@ export class DockerAgentRunner implements AgentRunner {
       // A lost create response does not prove absence. From this point through
       // receipt publication, leave the original retained execution unconfirmed.
       const execId = await engine.createAttachedExec(containerId, command, env);
-      const commandHash = (argv: string[]) => createHash("sha256").update(JSON.stringify(argv)).digest("hex");
       const hash = commandHash(command);
-      const inspect = async () => {
-        const actual = await engine.inspectExec(execId);
-        if (actual.ID !== execId || actual.ContainerID !== containerId ||
-            commandHash([actual.ProcessConfig.entrypoint, ...actual.ProcessConfig.arguments]) !== hash) {
-          throw new RetainedDockerExecUnconfirmedError();
-        }
-        return actual;
-      };
-      if ((await inspect()).Running) throw new RetainedDockerExecUnconfirmedError();
+      const bound = { ...identity, taskId: options.taskId, execId, commandHash: hash };
+      const initial = await engine.inspectExec(execId);
+      assertRetainedExecIdentity(initial, bound);
+      if (initial.Running !== false) throw new RetainedDockerExecUnconfirmedError();
       // An exact non-running Exec has no output to recover before Start.
       uncertainExecution = false;
       if (!await options.beforeRetainedDispatch?.({ ...identity, ...(captureReceipt ? { engine: { execId, commandHash: hash } } : {}) })) {
@@ -1081,12 +1114,10 @@ export class DockerAgentRunner implements AgentRunner {
         }
       } }, options.abortSignal);
       stream.signal.throwIfAborted();
-      const bound = { ...identity, taskId: options.taskId, execId, commandHash: hash };
       if (capture && redaction) {
         uncertainExecution = true;
         const exitCode = await capture.run({ identity: bound, prompt: options.prompt, redaction, signal: stream.signal, events });
-        const result = await inspect();
-        if (result.Running || result.ExitCode !== exitCode) throw new RetainedDockerExecUnconfirmedError();
+        if (await waitForRetainedExecExit(engine, bound, stream.signal) !== exitCode) throw new RetainedDockerExecUnconfirmedError();
         options.onWorkspaceExitProof?.("confirmed");
         return exitCode;
       }
@@ -1096,21 +1127,18 @@ export class DockerAgentRunner implements AgentRunner {
         observer?.observe(source, data);
         if (source === "stdout") events.onStdout(String(data));
         else events.onStderr(String(data));
-      });
-      const result = await inspect();
-      if (result.Running || !Number.isInteger(result.ExitCode) || result.ExitCode < 0 || result.ExitCode > 255) {
-        throw new RetainedDockerExecUnconfirmedError();
-      }
+      }).catch(() => { throw new RetainedDockerExecUnconfirmedError("The attached output was interrupted. "); });
+      const exitCode = await waitForRetainedExecExit(engine, bound, stream.signal);
       if (observer) {
         stream.signal.throwIfAborted();
-        await observer.complete(result.ExitCode);
+        await observer.complete(exitCode);
       }
       options.onWorkspaceExitProof?.("confirmed");
-      return result.ExitCode;
+      return exitCode;
     } catch (error) {
       if (!uncertainExecution) throw error;
       options.onWorkspaceExitProof?.("unconfirmed");
-      throw captureReceipt ? new RetainedDockerExecUnconfirmedError() : new Error("Docker workspace execution exit could not be verified");
+      throw error instanceof RetainedDockerExecUnconfirmedError ? error : new RetainedDockerExecUnconfirmedError();
     } finally { unregister?.(); }
   }
 

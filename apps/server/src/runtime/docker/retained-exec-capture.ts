@@ -1,7 +1,7 @@
 import { once } from "node:events";
 import { request, type IncomingMessage, type ServerResponse } from "node:http";
 import { createInterface } from "node:readline";
-import type { RetainedDockerEngine } from "@ci-agent/runner";
+import { waitForRetainedExecExit, type RetainedDockerEngine } from "@ci-agent/runner";
 import { createTaskRedactor } from "@ci-agent/shared";
 import {
   captureRetainedExecOutput,
@@ -85,14 +85,10 @@ export function retainedExecCaptureHandler(input: {
       if (!client.signal.aborted) response.writeHead(200, { "Content-Type": "application/x-ndjson" }).flushHeaders();
       const capture = captureRetainedExecOutput((stream, data) => send({ stream, bytes: data.toString("base64") }), input.outputLimit);
       await input.engine.runAttachedOutput(binding.execId, { stdin: prompt, signal: input.signal }, capture.observe);
-      const exit = await input.engine.inspectExec(binding.execId);
-      if (exit.ID !== binding.execId || exit.ContainerID !== binding.containerId || exit.Running ||
-          !Number.isInteger(exit.ExitCode) || exit.ExitCode < 0 || exit.ExitCode > 255) {
-        throw new Error("Retained exec exit is unconfirmed");
-      }
+      const exitCode = await waitForRetainedExecExit(input.engine, binding, input.signal);
       const output = capture.result();
-      if (output) await input.receipts.publish(binding, output, exit.ExitCode, createTaskRedactor(redaction));
-      await send({ exitCode: exit.ExitCode });
+      if (output) await input.receipts.publish(binding, output, exitCode, createTaskRedactor(redaction));
+      await send({ exitCode });
       if (!client.signal.aborted) response.end();
     } catch {
       if (client.signal.aborted) return;
