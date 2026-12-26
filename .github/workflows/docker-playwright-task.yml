@@ -10,6 +10,8 @@ on:
       - 'docker/substrate-codex-runner/**'
       - 'tests/substrate-playwright-runner-start.mjs'
       - 'tests/substrate-playwright-offline.mjs'
+      - 'tests/fix-preview-playwright.mjs'
+      - 'scripts/fix-preview-playwright.mjs'
       - 'apps/server/src/review-dependency-probe.ts'
       - 'tests/substrate-implementation-final-answer.mjs'
       - 'tests/substrate-project-environment.mjs'
@@ -110,6 +112,13 @@ jobs:
           COPY --chmod=0755 playwright-agent.mjs /opt/fixture/playwright-agent
           DOCKERFILE
           echo "ISSUE_PLAN_FIXTURE_IMAGE=$(docker image inspect --format '{{.Id}}' docker-playwright-task:fixture)" >> "$GITHUB_ENV"
+      - name: Verify the post-fix preview and SSO boundary with isolated Chromium
+        timeout-minutes: 2
+        run: |
+          docker run --rm --network none --pull never --entrypoint node \
+            -v "$PWD/tests/fix-preview-playwright.mjs:/tmp/tests/fix-preview-playwright.mjs:ro" \
+            -v "$PWD/scripts/fix-preview-playwright.mjs:/tmp/scripts/fix-preview-playwright.mjs:ro" \
+            dev-agent-runner:playwright-fixture /tmp/tests/fix-preview-playwright.mjs
       - name: Check signed Substrate browser evidence with real Chromium
         timeout-minutes: 4
         run: |
