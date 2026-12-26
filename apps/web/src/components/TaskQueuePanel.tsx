@@ -24,6 +24,7 @@ export interface QueueProjectScope {
 
 export function TaskQueuePanel({
   attention,
+  onOpenAttention,
   expanded,
   filter,
   groups,
@@ -47,6 +48,7 @@ export function TaskQueuePanel({
   onSelectTask,
 }: {
   attention: ApprovalItem[];
+  onOpenAttention: () => void;
   expanded: ReadonlySet<string>;
   filter: Filter;
   groups: TaskGroup[];
@@ -98,7 +100,10 @@ export function TaskQueuePanel({
             {known ? groups.length : "—"} 个对象 · {totalCount ?? "—"} 次运行
           </span>
           <button aria-controls={attentionId} aria-expanded={attentionOpen} className="text-button queue-attention-toggle"
-            onClick={() => setAttentionOpen((open) => !open)} type="button">待我处理 <strong>{attention.length}</strong></button>
+            onClick={() => {
+              if (!attentionOpen) onOpenAttention();
+              setAttentionOpen(!attentionOpen);
+            }} type="button">待我处理 <strong>{attention.length}</strong></button>
         </div>
         {projectPath ? <div className="queue-project" role="group" aria-label="任务项目范围">
           <span title={projectPath}>{projectPath.split("/").at(-1)}</span>

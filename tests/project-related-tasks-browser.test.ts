@@ -261,6 +261,7 @@ const plan = {
   target: { kind: "issue", iid: 11, title: "Own plan" }, links: { planArchiveUrl: "/web/plans/own-plan" },
   needsYourReview: true,
 };
+let myPlans = [plan];
 let detailUnavailable = false;
 let queueUnavailable = false;
 let runningDetailReads = 0;
@@ -276,7 +277,7 @@ window.fetch = (input, options) => {
     projectIds: scopeScenario?.stars ?? (visualScenario ? [201, 202, 203] : [123]),
   }));
   if (url.pathname === "/api/approvals") return Promise.resolve(Response.json({
-    approvals: [plan, { ...plan, id: "other-plan", needsYourReview: false, target: { ...plan.target, title: "Other plan" } }],
+    approvals: [...myPlans, { ...plan, id: "other-plan", needsYourReview: false, target: { ...plan.target, title: "Other plan" } }],
   }));
   if (url.pathname === "/api/task-groups/locate") {
     const groupKey = visualScenario ? "mr:203:205" : "mr:123:10";
@@ -567,9 +568,29 @@ try {
   document.querySelector("#task-detail-tab-overview").click();
   document.querySelector('[data-task-id="mr-latest"]').click();
   await waitFor(() => !parents()[0].parentElement.querySelector(".queue-recording"), "Old marker remained");
-  document.querySelector(".queue-attention-toggle").click();
-  await waitFor(() => link("Own plan"), "Personal pending plan did not appear");
+  const toggleAttention = () => document.querySelector(".queue-attention-toggle").click();
+  const table = document.querySelector(".queue-panel .task-table");
+  const extraRows = Array.from({ length: 50 }, () => parents()[0].cloneNode(true));
+  table.append(...extraRows);
+  myPlans = Array.from({ length: 8 }, (_, index) => ({ ...plan, id: "approval-" + index }));
+  toggleAttention();
+  const attention = document.querySelector(".queue-attention");
+  await waitFor(() => !attention.hidden && attention.querySelectorAll("li").length === 8, "Pending plans did not refresh");
+  const firstPlan = attention.querySelector("a").getBoundingClientRect();
+  if (attention.clientHeight > 180 || firstPlan.bottom > attention.getBoundingClientRect().bottom ||
+      attention.scrollHeight <= attention.clientHeight || table.clientHeight < 100) {
+    throw new Error("The pending plans and task queue need independent scroll areas");
+  }
+  extraRows.forEach(row => row.remove());
   const ownAttention = link("Own plan").getAttribute("href") === "/web/plans/own-plan" && !link("Other plan");
+  toggleAttention();
+  await waitFor(() => attention.hidden, "Pending plans did not close");
+  myPlans = [];
+  toggleAttention();
+  await waitFor(() => !attention.hidden && attention.textContent.includes("没有需要你处理") && !link("Own plan"),
+    "Finished plan remained after reopening the queue");
+  toggleAttention();
+  myPlans = [plan];
   filter("失败").click();
   await waitFor(() => location.search.includes("task=mr-older") && document.querySelector('[data-task-id="mr-older"]')?.getAttribute("aria-current") === "true", "Filter did not choose an older matching run of the same MR");
   const failed = parents().map((row) => [row.querySelector(".queue-object-id").textContent, row.querySelector(".queue-object-count").textContent]);

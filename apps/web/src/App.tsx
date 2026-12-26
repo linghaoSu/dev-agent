@@ -370,20 +370,15 @@ export function App() {
     [handleUnauthorized],
   );
 
-  const loadApprovals = useCallback(() => fetchApprovals(), []);
-
-  const refreshApprovals = useCallback(async () => {
-    try {
-      applyApprovals(await loadApprovals());
-    } catch (loadError) {
-      handleApprovalsError(loadError);
-    }
-  }, [applyApprovals, handleApprovalsError, loadApprovals]);
+  // Restart the poller on demand so a late response cannot restore a dismissed approval.
+  const [approvalRevision, setApprovalRevision] = useState(0);
+  const refreshApprovals = useCallback(() => setApprovalRevision(value => value + 1), []);
+  const loadApprovals = useCallback(() => fetchApprovals(), [approvalRevision]);
 
   const archivePendingApproval = useCallback(async (approval: ApprovalItem) => {
     try {
       await archiveApproval(approval.id);
-      await refreshApprovals();
+      refreshApprovals();
     } catch (archiveError) {
       handleApprovalsError(archiveError);
     }
@@ -412,7 +407,7 @@ export function App() {
     }
   }, [applyTokenUsageDashboard, handleDashboardError, loadTokenUsageDashboard]);
 
-  usePolling({ enabled: Boolean(auth), intervalMs: 60_000, load: loadApprovals, onData: applyApprovals, onError: handleApprovalsError });
+  usePolling({ enabled: Boolean(auth), intervalMs: activeView === "approvals" ? 10_000 : 60_000, load: loadApprovals, onData: applyApprovals, onError: handleApprovalsError });
   usePolling({
     enabled: Boolean(auth) && activeView === "dashboard",
     intervalMs: 60_000,
@@ -518,9 +513,9 @@ export function App() {
   }, [handleMissingTask, handleUnauthorized, loadDetail, selectedId]);
 
   const refreshAll = useCallback(async () => {
+    refreshApprovals();
     await Promise.all([
       refreshTasks(),
-      refreshApprovals(),
       refreshDetail(),
       ...(activeView === "dashboard" ? [refreshDashboard()] : []),
     ]);
@@ -854,6 +849,7 @@ export function App() {
               path="/tasks"
               element={
                 <TasksView
+                  onOpenAttention={refreshApprovals}
                   attention={approvals.filter((item) => item.needsYourReview && (projectId === undefined || item.project.id === projectId))}
                   detail={visibleDetail}
                   filter={filter}
