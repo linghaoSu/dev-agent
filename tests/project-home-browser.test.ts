@@ -431,13 +431,19 @@ async function exerciseConventions() {
   if (conventionWrites.length) throw new Error("Reviewing a suggestion triggered a write");
   const second = () => document.querySelector('.pp-qcard[data-seq="8"]');
   const reason = second().querySelector('select[aria-label="驳回原因"]');
-  reason.value = "只适用于那个 MR";
+  reason.value = "其他…";
   reason.dispatchEvent(new Event("change", { bubbles: true }));
-  second().querySelector(".pp-qact .danger-button").click();
+  const explain = () => second().querySelector('input[aria-label="驳回原因说明"]');
+  const reject = second().querySelector(".pp-qact .danger-button");
+  await waitFor(() => explain() && reject.disabled, "Missing reason did not prevent rejection");
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(explain(), "  只适用于测试分支  ");
+  explain().dispatchEvent(new Event("input", { bubbles: true }));
+  await waitFor(() => !reject.disabled, "Supplied reason did not enable rejection");
+  reject.click();
   await waitFor(() => !second() && candidate() && document.body.textContent.includes("P-8 已驳回"), "Rejection affected the wrong rule");
   const queueTab = label => [...document.querySelectorAll(".pp-queue-tabs button")].find(node => node.textContent.includes(label));
   queueTab("已驳回").click();
-  await waitFor(() => second()?.innerText.includes("驳回原因：只适用于那个 MR") &&
+  await waitFor(() => second()?.innerText.includes("驳回原因：只适用于测试分支") &&
     second().querySelector(".pp-ev a")?.href === discussion && !candidate(), "Rejection lost its reason or source");
   queueTab("待确认").click();
   await review();
@@ -1345,7 +1351,7 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
       singleTrend: ["2026-12-15", "24"], longTrend: ["2026-01-01", "2026-12-31", true, 24],
       catalogSharedStar: true, starRemoved: true, source: true, repositoryRequests: ["GET", "GET", "GET"],
       conventionWrites: [
-        ["POST", "/api/projects/789/profile/rules/8/actions", { action: "reject", note: "只适用于那个 MR" }],
+        ["POST", "/api/projects/789/profile/rules/8/actions", { action: "reject", note: "只适用于测试分支" }],
         ["POST", "/api/projects/789/profile/rules/7/actions", { action: "confirm", version: 3 }],
       ],
       reads: [["usage", "123"], ["usage-range", "123", "2026-11-18", "2026-11-21"], ["connection", [123]], ["usage", "123"], ["usage", "456"],
