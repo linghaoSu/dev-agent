@@ -175,7 +175,7 @@ MR 评审会分别读取最多十页评论和十页讨论，在上下文预算�
 ```
 
 在已启用 Playwright 的 Docker 项目中，Issue 实施任务运行时可从任务详情打开浏览器实时预览。预览需要 GitLab 登录，只支持查看。录像按项目原有的任务权限访问。
-部署支持模型直连时，Docker 可使用已绑定的原生 ChatGPT OAuth 凭据。参见[浏览器部署条件](../operations/selenium-preview)。
+部署支持模型直连时，Docker 可使用已绑定的原生 ChatGPT OAuth 凭据。参见[浏览器部署条件](../operations/browser-preview)。
 
 在 **Issue** 上管理 Issue 实现计划，在 **MR** 上管理 `/fix` / `/batch` 生成的修复计划。
 
@@ -281,6 +281,6 @@ MR 评审会分别读取最多十页评论和十页讨论，在上下文预算�
 | MR 与 Issue 计划、审批实施 | 依项目和权限配置 | Codex，MR 和 Issue 的计划及写入能力分别配置 | 检查计划 ID、批准人、目标分支与最终提交。原生计划对会话继承和集成变量另有限制 |
 | 评审跟进与流水线自动修复 | 生成 `MR_FIX_PLAN`，批准后由容器推送 | 主项目启用 `allowMrFixPlan` 后可用 Codex OAuth 生成同一计划。原生实施另需 `approvedMrImplementation` | 核对触发讨论或失败作业、MR 源提交和批准人。原生 Worker 校验候选并以批准人身份发布到同项目源分支 |
 | 交互终端 | 支持配置的 Agent，按会话授权连接 | 需要单独启用。仅开评审的额外项目默认没有终端 | 检查会话所有者、固定版本和工作区范围，详见[交互会话](./session) |
-| 浏览器验收 | MR 评审、已批准的 Issue 实施可用 Playwright，保留旧版 Grid 兼容 | 命中策略的 Codex MR 评审和已配置的 Issue 实施使用 Playwright | 同时检查项目规则、浏览器镜像、允许的来源、截图、视频和清理，详见[浏览器配置](../operations/selenium-preview) |
+| 浏览器验收 | MR 评审、已批准的 Issue 实施可用 Playwright | 命中策略的 Codex MR 评审和已配置的 Issue 实施使用 Playwright | 同时检查项目规则、浏览器镜像、允许的来源、截图、视频和清理，详见[浏览器配置](../operations/browser-preview) |
 | 自定义 Agent 登录 | API key、JSON 或由插件执行交互登录 | 只接入支持的评审协议，不向集群发送真实密钥 | 设备码、凭证导入和模型协议分开验证，详见[接入文档](../operations/agent-addons) |
 | 网络与部署 | 本地引擎、凭证目录和按任务限制的出口 | 通过 TLS 接入已有控制面，模型和 Git 流量按网关策略路由 | [外部接入](../operations/substrate-external)的只读预检不能证明回调、写入和[出口](../operations/substrate-egress)已打通 |

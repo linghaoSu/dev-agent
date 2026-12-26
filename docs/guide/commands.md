@@ -192,7 +192,7 @@ For the first manual plan on a new Issue, use `/plan revise --no-inherit-context
 ```
 
 For approved Docker Issue implementations with Playwright enabled, sign in with GitLab to open the read-only live browser in the task detail. The usual task permissions apply to recordings.
-Docker supports a bound native ChatGPT OAuth credential when the deployment allows direct model access. See [the browser deployment requirements](../operations/selenium-preview).
+Docker supports a bound native ChatGPT OAuth credential when the deployment allows direct model access. See [the browser deployment requirements](../operations/browser-preview).
 
 On an **Issue** it manages the Issue implementation plan; on an **MR** it manages the fix plan produced by `/fix` / `/batch`.
 

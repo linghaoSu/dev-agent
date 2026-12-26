@@ -103,12 +103,6 @@ services:
       OPENCODE_CLI_VERSION: ${OPENCODE_CLI_VERSION:-}
       RUNNER_DOCKER_NETWORK: ${RUNNER_DOCKER_NETWORK:-fe-agent_default}
       PLAYWRIGHT_BROWSER_POLICY: ${PLAYWRIGHT_BROWSER_POLICY:-}
-      # Legacy external Grid only. The optional local Grid supplies its own endpoints.
-      SELENIUM_REMOTE_URL: ${SELENIUM_REMOTE_URL:-}
-      SELENIUM_PREVIEW_URL: ${SELENIUM_PREVIEW_URL:-}
-      # Keep collecting and expiring recordings made before migration.
-      SELENIUM_VIDEO_DIR: ${BROWSER_ARTIFACT_ROOT:-/opt/fe-agent/browser-artifacts}/.videos
-      SELENIUM_OPEN_WAIT_MS: ${SELENIUM_OPEN_WAIT_MS:-500}
       BROWSER_ARTIFACT_ROOT: ${BROWSER_ARTIFACT_ROOT:-/opt/fe-agent/browser-artifacts}
       # Skill package registry is on by default; SKILL_REGISTRY_ENABLED=0 turns
       # it off (an empty SKILL_STORE_ROOT just means the default path). Its

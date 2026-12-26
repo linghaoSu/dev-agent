@@ -117,7 +117,7 @@ test "$web_status" = 200
 
 若修改了 `WEB_PORT`，改查对应端口，并用真实 HTTPS 地址打开控制台确认可达。服务端健康探针位于容器内部。启动失败时，可在宿主机执行 `compose logs --tail=100 server postgres web`，请妥善保管日志。
 
-这些服务足以完成 GitLab 审查。默认部署不会启动共享浏览器或录像服务。如需浏览器验证，请按[部署说明](../operations/deploy#task-browser)配置 Playwright 或启用旧版 Grid 兼容文件。
+这些服务足以完成 GitLab 审查。默认部署不会启动共享浏览器或录像服务。如需浏览器验证，请按[部署说明](../operations/deploy#task-browser)配置 Playwright 。
 
 [GitHub Actions 全新环境演练](https://github.com/linghaoSu/dev-agent/actions/runs/47285625485/job/144881514236)从源码构建了四个镜像，在空数据库上应用了 91 项迁移，服务端健康探针返回成功，Web 控制台返回 HTTP 200。演练使用同一台隔离 Runner 验证构建和启动，未执行镜像仓库交付步骤。下面的 GitLab 登录和首次评审需要使用你自己的账号。
 

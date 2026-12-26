@@ -152,10 +152,6 @@
 | `RUNNER_DOCKER_NETWORK` | kernel.runner |
 | `RUNNER_IMAGE` | kernel.runner |
 | `SECRET_PATTERN_REDACTION_ENABLED` | kernel.task |
-| `SELENIUM_OPEN_WAIT_MS` | kernel.runner |
-| `SELENIUM_PREVIEW_URL` | kernel.runner |
-| `SELENIUM_REMOTE_URL` | kernel.runner |
-| `SELENIUM_VIDEO_DIR` | kernel.runner |
 | `SERIALIZABLE_RETRY_BASE_DELAY_MS` | kernel.storage |
 | `SERIALIZABLE_RETRY_MAX_ATTEMPTS` | kernel.storage |
 | `SERIALIZABLE_RETRY_MAX_DELAY_MS` | kernel.storage |

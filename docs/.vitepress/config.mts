@@ -36,7 +36,7 @@ const operatorPages = [
   { link: '/operations/webhook-inbox', en: 'Webhook deliveries', zh: 'Webhook 投递' },
   { link: '/operations/substrate-external', en: 'External Substrate', zh: '接入外部 Substrate' },
   { link: '/operations/substrate-egress', en: 'Substrate network paths', zh: 'Substrate 网关与出口' },
-  { link: '/operations/selenium-preview', en: 'Browser preview', zh: '浏览器预览' },
+  { link: '/operations/browser-preview', en: 'Browser preview', zh: '浏览器预览' },
 ]
 
 function navigation(locale: 'en' | 'zh') {
