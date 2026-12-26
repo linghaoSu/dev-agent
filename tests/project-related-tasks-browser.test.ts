@@ -569,13 +569,14 @@ try {
   document.querySelector('[data-task-id="mr-latest"]').click();
   await waitFor(() => !parents()[0].parentElement.querySelector(".queue-recording"), "Old marker remained");
   const toggleAttention = () => document.querySelector(".queue-attention-toggle").click();
+  myPlans = Array.from({ length: 8 }, (_, index) => ({ ...plan, id: "approval-" + index }));
+  toggleAttention();
+  await waitFor(() => document.querySelector(".queue-attention:not([hidden])"), "Pending plans did not open");
+  await waitFor(() => document.querySelectorAll(".queue-attention li").length === 8, "Pending plans did not refresh");
+  const attention = document.querySelector(".queue-attention");
   const table = document.querySelector(".queue-panel .task-table");
   const extraRows = Array.from({ length: 50 }, () => parents()[0].cloneNode(true));
   table.append(...extraRows);
-  myPlans = Array.from({ length: 8 }, (_, index) => ({ ...plan, id: "approval-" + index }));
-  toggleAttention();
-  const attention = document.querySelector(".queue-attention");
-  await waitFor(() => !attention.hidden && attention.querySelectorAll("li").length === 8, "Pending plans did not refresh");
   const firstPlan = attention.querySelector("a").getBoundingClientRect();
   if (attention.clientHeight > 180 || firstPlan.bottom > attention.getBoundingClientRect().bottom ||
       attention.scrollHeight <= attention.clientHeight || table.clientHeight < 100) {

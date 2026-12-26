@@ -370,15 +370,20 @@ export function App() {
     [handleUnauthorized],
   );
 
-  // Restart the poller on demand so a late response cannot restore a dismissed approval.
-  const [approvalRevision, setApprovalRevision] = useState(0);
-  const refreshApprovals = useCallback(() => setApprovalRevision(value => value + 1), []);
-  const loadApprovals = useCallback(() => fetchApprovals(), [approvalRevision]);
+  const loadApprovals = useCallback(() => fetchApprovals(), []);
+
+  const refreshApprovals = useCallback(async () => {
+    try {
+      applyApprovals(await loadApprovals());
+    } catch (loadError) {
+      handleApprovalsError(loadError);
+    }
+  }, [applyApprovals, handleApprovalsError, loadApprovals]);
 
   const archivePendingApproval = useCallback(async (approval: ApprovalItem) => {
     try {
       await archiveApproval(approval.id);
-      refreshApprovals();
+      await refreshApprovals();
     } catch (archiveError) {
       handleApprovalsError(archiveError);
     }
@@ -513,9 +518,9 @@ export function App() {
   }, [handleMissingTask, handleUnauthorized, loadDetail, selectedId]);
 
   const refreshAll = useCallback(async () => {
-    refreshApprovals();
     await Promise.all([
       refreshTasks(),
+      refreshApprovals(),
       refreshDetail(),
       ...(activeView === "dashboard" ? [refreshDashboard()] : []),
     ]);
