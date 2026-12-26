@@ -20,6 +20,7 @@ import { MemoryRouter } from "react-router-dom";
 import { DEFAULT_PROFILE_SETTINGS } from "@ci-agent/shared";
 import { ProjectSettingsFields } from "./src/components/GroupEditor.tsx";
 import { SettingsCard } from "./src/views/profile/ProjectProfileView.tsx";
+import { BackfillSection } from "./src/views/profile/ProfileBackfill.tsx";
 import { ProjectTestEgressOrigins } from "./src/components/ProjectTestEgressOrigins.tsx";
 import { ProjectEnvironmentVariables } from "./src/components/ProjectEnvironmentVariables.tsx";
 import { ProjectPromptSettingSection } from "./src/components/ProjectPromptSettingSection.tsx";
@@ -79,6 +80,80 @@ async function waitFor(check, description) {
 function change(value) {
   Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(input(), value);
   input().dispatchEvent(new Event("input", { bubbles: true }));
+}
+async function checkBackfill(setValue) {
+  const path = "/api/projects/7/profile/backfill";
+  const submitted = [];
+  let release, backfill;
+  window.fetch = async (url, options) => {
+    const body = options?.body && JSON.parse(options.body);
+    if (url === path + "/estimate") {
+      if (!!body.extend !== !!backfill) throw new Error("Wrong estimate mode");
+      const from = body.rangeFrom;
+      if (from?.startsWith("2023")) return Response.json({ error: "估算失败" }, { status: 503 });
+      if (from === "2024-01-01T00:00:00.000Z") await new Promise(resolve => { release = resolve; });
+      return Response.json({
+        requestedRangeFrom: from, rangeFrom: from ?? "2020-01-01T00:00:00.000Z",
+        rangeTo: backfill?.rangeFrom ?? (from ? "2026-09-01T00:00:01.000Z" : "2026-09-01T00:00:00.000Z"),
+        total: 2, reviewed: 1, withNotes: 1, empty: 0, estimatedBatches: 1, perMergeRequestTokens: 500,
+        estimatedTokens: { low: 200, high: 700 }, maxBudget: 2000000,
+        existingTokensUsed: backfill?.tokensUsed, existingTokenBudget: backfill?.tokenBudget,
+        suggestedBudget: from?.startsWith("2022") ? 300000 : 200000,
+      });
+    }
+    if (body) {
+      submitted.push({ url, ...body });
+      backfill = { status: "completed", rangeFrom: body.rangeFrom, rangeTo: "2026-09-01T00:00:01.000Z",
+        cursorIndex: 2, total: 2, tokensUsed: 1000, tokenBudget: body.tokenBudget, batches: 1, skippedIids: [] };
+    }
+    return Response.json({ projectId: 7, role: "maintainer", maxBudget: 2000000, backfill });
+  };
+  root.render(<MemoryRouter><BackfillSection context={{ projectId: "7" }} /></MemoryRouter>);
+  await waitFor(() => button("回填全部历史评审"), "Missing backfill action");
+  button("回填全部历史评审").click();
+  await waitFor(() => button("最近 1 年"), "Missing initial estimate");
+  button("最近 1 年").click();
+  await waitFor(() => button("最近 1 年").classList.contains("on") && !button("开始回填").disabled, "Year estimate not ready");
+  button("开始回填").click();
+  await waitFor(() => button("扩展更早历史") && !query("dialog"), "Cannot extend completed backfill");
+  if (submitted[0].url !== path || submitted[0].rangeFrom !== "2025-09-01T00:00:00.000Z")
+    throw new Error("Submitted date drifted with the estimate upper bound");
+
+  const date = () => query("dialog input[type=date]");
+  const start = () => button("开始扩展回填");
+  const finishPending = async () => {
+    release();
+    release = undefined;
+    await new Promise(requestAnimationFrame);
+    await new Promise(requestAnimationFrame);
+  };
+  const openCustom = async () => {
+    button("扩展更早历史").click();
+    await waitFor(() => button("自定义日期"), "Missing extension estimate");
+    button("自定义日期").click();
+    await waitFor(() => date() && !start().disabled, "Custom estimate not ready");
+  };
+  await openCustom();
+  setValue(date(), "");
+  await waitFor(() => start().disabled, "Empty date enabled full history");
+  setValue(date(), "2023-01-01");
+  await waitFor(() => query("dialog").textContent.includes("估算失败") && start().disabled, "Failed estimate enabled extension");
+  setValue(date(), "2024-01-01");
+  await waitFor(() => release && start().disabled, "Pending estimate enabled extension");
+  button("取消").click();
+  await waitFor(() => !query("dialog"), "Cancel did not dismiss estimate");
+  await finishPending();
+  if (query("dialog") || submitted.length !== 1) throw new Error("Cancelled estimate reopened or submitted");
+  await openCustom();
+  setValue(date(), "2024-01-01");
+  await waitFor(() => release && start().disabled, "Missing pending extension estimate");
+  setValue(date(), "2022-01-01");
+  await waitFor(() => !start().disabled && query("dialog input[type=number]").value === "301000", "Newest estimate not used");
+  await finishPending();
+  start().click();
+  await waitFor(() => submitted.length === 2 && !query("dialog"), "Latest successful estimate was lost");
+  if (submitted[1].url !== path + "/extend" || submitted[1].rangeFrom !== "2022-01-01T00:00:00.000Z" || submitted[1].tokenBudget !== 301000)
+    throw new Error("Late estimate replaced the extension range or budget");
 }
 async function capture(name, narrow = false) {
   const response = await network("/capture/" + name + ".png", {
@@ -421,6 +496,7 @@ try {
   button("确认删除").click();
   await waitFor(()=>query('[role="alert"]') && !query("code") && !button("添加地址"), "Revoked access retained data");
   if (document.body.innerHTML.includes(secret)) throw new Error("Reflected write error");
+  await checkBackfill(setValue);
   await network("/receipt", { method: "POST", body: JSON.stringify({ cancelled: true, saved: true, cleared: true, readOnly: true, changes, writes }) });
 } catch (error) {
   await network("/receipt", { method: "POST", body: JSON.stringify({ error: String(error) }) });
