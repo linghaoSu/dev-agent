@@ -2053,6 +2053,22 @@ export function defineTaskStoreContract({
       });
     });
 
+    it("preserves the first language choice under a new lease, even for a stale claimant", async () => {
+      await withStore(createStore, async store => {
+        const task = await store.createTask(createReviewInput({ payload: {
+          object_kind: "merge_request", taskPromptLanguage: { taskId: "another-task", value: "en" },
+        } }));
+        const claim = { taskId: task.id, workerPhase: "PREPARING", substrateReview: true } as const;
+        await store.claimProcessTask({ ...claim, runOwner: "worker-a", promptLanguage: "none",
+          claimUntil: expiredProcessClaimUntil, now: new Date(40_000).toISOString() });
+        const recovered = await store.claimProcessTask({ ...claim, runOwner: "worker-b", promptLanguage: "zh-CN",
+          claimUntil: processClaimUntil, now: processClaimAt });
+        expect(recovered?.payload).toMatchObject({
+          object_kind: "merge_request", runnerSubstrateReview: true, taskPromptLanguage: { taskId: task.id, value: "none" },
+        });
+      });
+    });
+
     it("reclaims expired running process tasks with a fresh owner lease", async () => {
       await withStore(createStore, async (store) => {
         const task = await store.createTask(createReviewInput({ headSha: "reclaim-expired-process" }));
