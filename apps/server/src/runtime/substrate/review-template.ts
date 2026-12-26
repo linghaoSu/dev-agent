@@ -165,8 +165,12 @@ export function buildReviewActorTemplate(input: ReviewActorTemplateInput): {
       }] : []),
     ],
   };
-  const version = createHash("sha256").update(actorTemplateComparisonKey(template)).digest("hex").slice(0, 40);
+  const version = reviewActorTemplateVersion(template);
   return { template: { ...template, metadata: { atespace, name: `ci-review-${version}` } }, templateVersion: version };
+}
+
+export function reviewActorTemplateVersion(template: SubstrateActorTemplateSpec) {
+  return createHash("sha256").update(actorTemplateComparisonKey(template)).digest("hex").slice(0, 40);
 }
 
 /** Only the signed Git producer can see its private worktree and receipt key. */

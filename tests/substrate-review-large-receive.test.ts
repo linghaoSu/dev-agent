@@ -74,7 +74,7 @@ it("accepts a 72 MiB stream only with an explicit large budget and matching dige
     const current = vi.fn(async () => ({ id: project.id, path_with_namespace: project.pathWithNamespace }));
     registerReviewCheckoutIntake(app, {
       gitlabOrigin: "https://git.example.test",
-      projects: [{ ...project, allowUpdatedReview: true, largeReviewScratch: scratch, templateVersion: async () => "large" }],
+      projects: [{ ...project, allowUpdatedReview: true, largeReviewScratch: scratch, matchesTemplate: async (_, version) => version === "large" }],
       tasks: { getTask: async (id) => ({ ...task, id, runOwner: "worker" } as Task) },
       receipts: { checkoutLease: async () => ({
         projectId: project.id, projectPath: project.pathWithNamespace, mergeRequestIid: 9, generation: 1,
