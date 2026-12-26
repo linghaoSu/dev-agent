@@ -33,6 +33,22 @@ For automatic MR repair, `tests/webhook-async-prepare.test.ts` starts without a 
 
 For private review chat, use the same review revision, question, image and explicit parent on both routes. Check that an unrelated viewer cannot read or reuse the answer. Compare completed, stopped and stale states. The [routing matrix](../zh/guide/commands.md#执行端能力对照) lists deployment and interaction differences.
 
+### Credential gateway rehearsal
+
+Use disposable credentials, a synthetic project and a simulated provider in GitHub Actions. Record the resolved provider, gateway, backend and binding ID for each task. Keep all bearer values out of the report. Check which paths the deployment actually enables.
+
+| Credential | Docker | Substrate |
+| --- | --- | --- |
+| Codex OAuth | Ordinary MR review and repair, signed-in MR terminal | Configured native review, approved implementation and separately enabled session routes |
+| Codex API key | Ordinary Worker review and repair through Responses. Check terminal credential delivery separately. | The OpenAI key fixture is for tests only. |
+| Claude API key | Worker review and repair, signed-in terminal through Messages | Configured initial MR review only |
+| Configured custom gateway | Compatible Worker and session requests through the bound OpenAI or Anthropic protocol | No general custom endpoint on the native review route |
+| Extension credentials | Trusted adapter with its own credential directory | Initial MR review via the configured Anthropic adapter or the agy Gemini adapter |
+
+1. In the PostgreSQL job, follow `tests/native-credential-reservation.integration.test.ts`. Start with one expired Codex OAuth row in its legacy directory. Make a Docker gateway request, retire the task grant, then use the Substrate route through a second database client. Force one provider rejection to check that renewal consumes the rotated refresh token. End the Actor lease and return to Docker with a new task grant. Require the same owner, binding and latest authorization throughout. Check the responses and server logs for leaked tokens.
+2. In the validate job, compare `tests/claude-api-key-gateway.test.ts` and `tests/codex-api-key-gateway.test.ts`. Try another owner's credential, exchange task and Actor grants, and retry after revocation. The denied requests must stop before upstream inference. An independent active task must still work.
+3. Check completion, cancelled reviews and repairs, session ownership changes and terminal close in `tests/proxy-task-token*.test.ts` and `tests/session-proxy-task-token.test.ts`. Inspect the runner launch for unexpected secret mounts or long-lived tokens. For a live rehearsal, repeat with the same fixture revision on each enabled backend and note skipped entry points. These HTTP tests simulate the Actor identity and lease.
+
 ## Console viewport scope
 
 Use desktop browsers for console design, implementation and visual acceptance. A 1440 × 900 viewport matches the desktop fixtures. For the project picker, check the entire focus outline, error message spacing and retry button alignment. Narrow-screen and mobile layouts require no separate adaptation or screenshots. Existing narrow fixtures and historical designs do not define new acceptance criteria.

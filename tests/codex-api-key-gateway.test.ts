@@ -249,14 +249,19 @@ describe("native Codex API-key gateway draft (N9a)", () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
-  it("rejects raw keys, cross-credential tokens, OAuth credentials and revoked tokens", async () => {
+  it("rejects raw keys, another owner's task token, OAuth credentials and revoked tokens", async () => {
     const { post, delivery, credential, token, fetcher, store } = await fixture();
     const oauth = await store.createCredential({
       method: "oauth", agent: "codex", label: "unusable here", ownerGitlabUserId: 1, ownerUsername: "alice", storageDir: credential.storageDir,
     });
     const { token: oauthToken } = await delivery.issue({ taskId: "task-2", credentialId: oauth.id });
+    const other = await store.createCredential({
+      method: "apikey", agent: "codex", label: "separate key", ownerGitlabUserId: 2, ownerUsername: "bob",
+    });
+    const foreign = await delivery.issue({ taskId: "task-3", credentialId: other.id });
 
     expect((await post(upstreamKey)).statusCode).toBe(401);
+    expect((await post(foreign.token, credential.id)).statusCode).toBe(401);
     expect((await post(oauthToken, credential.id)).statusCode).toBe(401);
     expect((await post(oauthToken, oauth.id)).statusCode).toBe(401);
     await delivery.revoke({ taskId: "task-1" });
