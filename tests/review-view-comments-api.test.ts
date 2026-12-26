@@ -468,6 +468,7 @@ describe("GET /api/review-views/:id/drafts", () => {
     });
     await store.updateReviewView(newView.id, { status: "READY", diff: newDiff });
 
+    const gap = { base_sha: BASE, start_sha: START, head_sha: OLD_HEAD, old_path: "src/a.ts", new_path: "src/a.ts", old_line: 19, new_line: 20 };
     gitlab.drafts = [
       {
         id: 10, note: "未改动的行应保留",
@@ -477,6 +478,7 @@ describe("GET /api/review-views/:id/drafts", () => {
         id: 11, note: "已改写的行应过期",
         position: { base_sha: BASE, start_sha: START, head_sha: OLD_HEAD, old_path: "src/a.ts", new_path: "src/a.ts", new_line: 12 },
       },
+      { id: 12, note: "展开区的草稿", position: gap },
     ];
     const response = await inject("GET", `/api/review-views/${newView.id}/drafts`, undefined, READER);
     expect(response.statusCode).toBe(200);
@@ -490,6 +492,7 @@ describe("GET /api/review-views/:id/drafts", () => {
         path: { oldPath: "src/a.ts", newPath: "src/a.ts" }, outdated: true,
         originalPosition: { oldPath: "src/a.ts", newPath: "src/a.ts", newLine: 12, headSha: OLD_HEAD }, resolveDiscussion: false,
       },
+      expect.objectContaining({ draftId: "12", outdated: false, anchor: { fileId: "f1", side: "new", line: 23 } }),
     ]);
 
     gitlab.discussions = [
@@ -501,6 +504,13 @@ describe("GET /api/review-views/:id/drafts", () => {
           position: { base_sha: BASE, start_sha: START, head_sha: OLD_HEAD, old_path: "src/a.ts", new_path: "src/a.ts", new_line: 11 },
         }],
       },
+      {
+        id: "d-gap",
+        notes: [{
+          id: 92, body: "展开区的多行讨论",
+          position: { ...gap, line_range: { start: { old_line: 17, new_line: 18 }, end: { old_line: 19, new_line: 20 } } },
+        }],
+      },
     ];
     const discussionsRes = await inject("GET", `/api/review-views/${newView.id}/discussions`, undefined, READER);
     expect(discussionsRes.statusCode).toBe(200);
@@ -510,6 +520,9 @@ describe("GET /api/review-views/:id/drafts", () => {
         outdated: false,
         anchor: { hunkId: "f1.h1", side: "new", line: 14 },
         file: { fileId: "f1" },
+      }),
+      expect.objectContaining({
+        discussionId: "d-gap", outdated: false, anchor: { fileId: "f1", side: "new", line: 21, endLine: 23 },
       }),
     ]);
   });

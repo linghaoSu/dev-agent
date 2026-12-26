@@ -28,6 +28,7 @@ import { tip } from "./Tooltip.tsx";
 export interface ActiveI18nCard {
   occurrence: ReviewViewI18nOccurrence;
   entry: ReviewViewI18nKeyEntry | undefined;
+  anchor: HTMLElement;
   rect: DOMRect;
   pinned: boolean;
 }
@@ -70,7 +71,7 @@ export function useI18nCard(): I18nCardController {
       const rect = anchor.getBoundingClientRect();
       setActive((current) => {
         if (current?.pinned) return current;
-        return { occurrence, entry, rect, pinned: false };
+        return { occurrence, entry, anchor, rect, pinned: false };
       });
     },
     [cancelClose],
@@ -90,7 +91,7 @@ export function useI18nCard(): I18nCardController {
         ) {
           return null;
         }
-        return { occurrence, entry, rect, pinned: true };
+        return { occurrence, entry, anchor, rect, pinned: true };
       });
     },
     [cancelClose],
@@ -102,7 +103,15 @@ export function useI18nCard(): I18nCardController {
       if (event.key === "Escape") close();
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    // Folding a block removes its badge without firing mouseleave, even for pinned cards.
+    const observer = new ResizeObserver(() => {
+      if (!active.anchor.getClientRects().length) close();
+    });
+    observer.observe(active.anchor);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("keydown", onKeyDown);
+    };
   }, [active, close]);
 
   useEffect(() => () => cancelClose(), [cancelClose]);

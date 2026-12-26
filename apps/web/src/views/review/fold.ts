@@ -159,6 +159,8 @@ export interface DiscussionCounts {
   resolved: number;
   /** The first unresolved discussion's first note: where the tag scrolls to. */
   firstUnresolvedNoteId: string | null;
+  /** Reveal the gap before scrolling when the first note has no row yet. */
+  firstUnresolvedGapLine?: number;
 }
 
 /** Discussions anchored in these hunks (or on unchanged lines of `fileId` when provided). */
@@ -171,6 +173,7 @@ export function discussionCounts(
   let unresolved = 0;
   let resolved = 0;
   let firstUnresolvedNoteId: string | null = null;
+  let firstUnresolvedGapLine: number | undefined;
   for (const discussion of discussions) {
     if (discussion.outdated || !discussion.anchor) continue;
     const inHunk = discussion.anchor.hunkId !== undefined && ids.has(discussion.anchor.hunkId);
@@ -178,12 +181,15 @@ export function discussionCounts(
     if (!inHunk && !inFileGap) continue;
     if (discussion.resolvable && !discussion.resolved) {
       unresolved += 1;
-      firstUnresolvedNoteId ??= discussion.notes[0]?.noteId ?? null;
+      if (!firstUnresolvedNoteId && discussion.notes[0]) {
+        firstUnresolvedNoteId = discussion.notes[0].noteId;
+        if (inFileGap) firstUnresolvedGapLine = discussion.anchor.endLine ?? discussion.anchor.line;
+      }
     } else {
       resolved += 1;
     }
   }
-  return { unresolved, resolved, firstUnresolvedNoteId };
+  return { unresolved, resolved, firstUnresolvedNoteId, firstUnresolvedGapLine };
 }
 
 // ---------------------------------------------------------------------------
