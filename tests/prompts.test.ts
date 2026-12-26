@@ -180,6 +180,8 @@ describe("buildPrompt", () => {
       buildPrompt(review, [capableFixSkill], undefined, undefined, undefined, [], { playwrightBrowser });
     expect(prompt(false)).not.toMatch(/ci-agent-(selenium|playwright)/);
     expect(prompt(true)).toContain("ci-agent-playwright status");
+    expect(prompt(true)).toContain("allowedOrigins");
+    expect(prompt(false)).not.toContain("allowedOrigins");
     expect(prompt(true)).not.toContain("ci-agent-selenium");
   });
 

@@ -147,7 +147,8 @@ export function browserToolContract(playwright = false, previewOrigin?: string):
         "For local preview, check whether the app is running there. If needed, serve only the intended public preview files on this loopback address and port before opening the page. Never serve the repository root.",
       ] : []),
     ] : []),
-    "Use `ci-agent-playwright status` for the current session and `ci-agent-playwright open <url>` for an allowed page and screenshot.",
+    "Run `ci-agent-playwright status` before choosing a preview. When present, allowedOrigins lists the permitted schemes, hosts and ports for this task. Use the MR preview URL if it matches. Only use localhost or loopback if explicitly allowed.",
+    "Use `ci-agent-playwright open <url>` for the intended page and screenshot. If the preview URL is missing or outside scope, report the missing prerequisite. Do not try other sites or switch to another browser.",
     "Use `text <selector>`, `click <selector>`, `fill <selector> <value>`, `press <key>`, or `shot [label]` through the same tool. Click and fill accept `--shot`.",
     // Only Substrate supplies an exact preview origin. Its browser volume is
     // private to the browser and Manager, separate from the agent workspace.
