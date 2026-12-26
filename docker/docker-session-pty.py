@@ -114,8 +114,10 @@ def main(command):
         raise ValueError("a terminal command is required")
     control, publisher = os.pipe() if owned_peer else (None, None)
     reader, requests = os.pipe() if owned_peer else (None, None)
+    ready_reader, ready_writer = os.pipe()
     child, master = pty.fork()
     if child == 0:
+        os.close(ready_reader)
         if owned_peer:
             os.close(control)
             os.set_inheritable(publisher, True)
@@ -127,9 +129,13 @@ def main(command):
             os.environ[request_env] = str(reader)
         if selection:
             os.set_inheritable(3, True)
-        set_size(0, 120, 40)
+        if set_size(0, 120, 40) != (120, 40):
+            raise RuntimeError("Session PTY initial size was not confirmed")
+        write_all(ready_writer, b"1")
+        os.close(ready_writer)
         os.execvp(command[0], command)
 
+    os.close(ready_writer)
     if selection:
         os.close(3)
     if owned_peer:
@@ -138,6 +144,13 @@ def main(command):
         os.set_blocking(requests, False)
     disconnected = True
     try:
+        # The child must finish setting its default before we can acknowledge
+        # a browser resize. The first request may already be queued on stdin.
+        with os.fdopen(ready_reader, "rb") as ready:
+            if ready.read(1) != b"1":
+                raise RuntimeError("Session PTY initialization failed")
+        if substrate_peer:
+            write_all(2, b'{"type":"pty-ready"}\n')
         disconnected = relay(master, control, requests, substrate_peer)
     finally:
         os.close(master)
