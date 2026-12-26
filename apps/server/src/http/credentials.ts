@@ -887,7 +887,7 @@ export function toCredentialView(credential: AgentCredentialRecord, bindingCount
     ...(copilotPending
       ? {
         copilotPending: true,
-        ...(Date.now() - Date.parse(credential.createdAt) > COPILOT_PENDING_TIMEOUT_MS
+        ...(Date.now() - Date.parse(credential.fingerprint ? credential.updatedAt : credential.createdAt) > COPILOT_PENDING_TIMEOUT_MS
           ? { copilotPendingExpired: true }
           : {}),
       }

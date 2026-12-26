@@ -4,10 +4,14 @@ import Fastify from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { CopilotAuthManager } from "../apps/server/src/provider-auth.ts";
+import { createCopilotRouteProbe, createCredentialScopeGateRunner } from "../apps/server/src/credential-gate.ts";
+import { createCredentialResolverCache } from "../apps/server/src/credential-resolver.ts";
+import { payloadWithRunnerRoute, payloadWithSubstrateReview } from "../apps/server/src/runner-route.ts";
 import { registerCopilotCredentialRoutes } from "../apps/server/src/http/copilot-credentials.ts";
 import { decrypt } from "../apps/server/src/token-cipher.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import { credentialsApp, expectNoSecrets } from "./helpers/credentials-api.ts";
+import { enforceGitLabStub } from "./helpers/enforce-fixture.ts";
 
 type Harness = Awaited<ReturnType<typeof credentialsApp>>;
 
@@ -65,6 +69,100 @@ async function connect(app: Harness, headers: Record<string, string>) {
 }
 
 describe("POST /api/credentials/copilot/device-flow", () => {
+  it("cancels and retries only the selected row, preserving its identity, history and binding for both task routes", async () => {
+    let attempts = 0;
+    const github = githubHandler({ deviceCode: () => Response.json({
+      device_code: `dev-${++attempts}`, user_code: "ABCD-1234",
+      verification_uri: "https://github.com/login/device", interval: 5, expires_in: 900,
+    }) });
+    harness = await credentialsApp({ fetchHandler: github.handler });
+    const { app, headers, store, config } = harness;
+    const start = (payload: Record<string, string>) => app.inject({ method: "POST", url: START_URL, headers, payload });
+    const step = (id: string, deviceCode: string, action = "poll") => app.inject({
+      method: "POST", url: `/api/credentials/${id}/copilot/device-flow/${action}`, headers, payload: { deviceCode },
+    });
+    const first = (await start({ label: "first" })).json();
+    const second = (await start({ label: "second" })).json();
+    const credentialId: string = second.credentialId;
+    const binding = await store.createCredentialBinding({
+      credentialId, targetKind: "project", targetRef: "123", runnerAgent: "codex", boundByUserId: ALICE.id,
+    });
+    expect((await start({ credentialId, label: "ambiguous" })).statusCode).toBe(400);
+    expect((await step(credentialId, first.deviceCode)).statusCode).toBe(409);
+    expect((await step(credentialId, second.deviceCode, "cancel")).statusCode).toBe(204);
+    expect((await step(credentialId, second.deviceCode)).statusCode).toBe(409);
+    const expired = (await start({ credentialId })).json();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 16 * 60_000);
+    expect((await app.inject({ method: "GET", url: "/api/credentials", headers })).json().credentials)
+      .toContainEqual(expect.objectContaining({ id: credentialId, copilotPendingExpired: true }));
+    clock.mockRestore();
+    const current = (await start({ credentialId })).json();
+    expect(current).toMatchObject({ credentialId, deviceCode: "dev-4" });
+    expect((await step(credentialId, expired.deviceCode)).statusCode).toBe(409);
+    expect((await step(credentialId, expired.deviceCode, "cancel")).statusCode).toBe(409);
+    expect((await step(credentialId, current.deviceCode)).json().credential).toMatchObject({
+      id: credentialId, label: "second", verifiedOk: true,
+    });
+    expect((await start({ credentialId })).statusCode).toBe(409);
+    expect((await step(credentialId, current.deviceCode)).statusCode).toBe(409);
+    expect(attempts).toBe(4);
+    expect((await store.getCredential(first.credentialId))?.encryptedMaterial).toBeUndefined();
+    expect(await store.listCredentialsByOwner(ALICE.id)).toHaveLength(2);
+    expect(await store.listCredentialBindingsByCredential(credentialId)).toContainEqual(binding);
+    expect((await store.listAuditEvents({})).filter(event => event.credentialId === credentialId).map(event => event.action))
+      .toEqual(expect.arrayContaining(["credential_create", "credential_verify"]));
+
+    // Both routes resolve the same binding. Native Substrate still enforces its own gateway type after this gate.
+    const gate = createCredentialScopeGateRunner({
+      store, config, gitlab: enforceGitLabStub(), cache: createCredentialResolverCache(), actorless: () => false,
+      copilotRoute: createCopilotRouteProbe(new CopilotAuthManager({ dir: undefined, store, encryptionKey: Buffer.alloc(32, 7) })),
+    });
+    for (const route of ["docker", "substrate"]) {
+      const task = await store.createTask({
+        trigger: "MR_ASSIGNED_REVIEW", project: { id: 123, pathWithNamespace: "group/project" }, agent: "codex",
+        payload: route === "docker" ? payloadWithRunnerRoute({}, "docker") : payloadWithSubstrateReview({}),
+        headSha: "a".repeat(40), dedupeSuffix: route,
+      });
+      expect(await gate({ task, retryCount: 0 })).toMatchObject({
+        kind: "allowed", resolution: { credentialId, method: "copilot" },
+      });
+    }
+  });
+
+  it("does not re-enable a credential revoked while GitHub was answering", async () => {
+    const github = githubHandler();
+    harness = await credentialsApp({ fetchHandler: github.handler });
+    const { app, headers, store } = harness;
+    const { credentialId, deviceCode } = (await app.inject({ method: "POST", url: START_URL, headers, payload: {} })).json();
+    const update = store.updateCredential.bind(store);
+    vi.spyOn(store, "updateCredential").mockImplementationOnce(async (id, patch, expected) => {
+      await update(id, { disabledReason: "manual" });
+      return update(id, patch, expected);
+    });
+    const late = await app.inject({
+      method: "POST", url: `/api/credentials/${credentialId}/copilot/device-flow/poll`, headers, payload: { deviceCode },
+    });
+    expect(late.statusCode).toBe(409);
+    expect((await app.inject({ method: "POST", url: START_URL, headers, payload: { credentialId } })).statusCode).toBe(409);
+    const saved = await store.getCredential(credentialId);
+    expect(saved?.disabledReason).toBe("manual");
+    expect(saved?.encryptedMaterial).toBeUndefined();
+  });
+
+  it("keeps a read-only user from starting a fresh flow for an existing row", async () => {
+    const github = githubHandler();
+    harness = await credentialsApp({ scope: "read_user read_api", fetchHandler: github.handler });
+    const row = await harness.store.createCredential({
+      method: "copilot", label: "mine", ownerGitlabUserId: ALICE.id, ownerUsername: ALICE.username,
+      disabledReason: "copilot_pending",
+    });
+    const response = await harness.app.inject({
+      method: "POST", url: START_URL, headers: harness.headers, payload: { credentialId: row.id },
+    });
+    expect(response.statusCode).toBe(403);
+    expect(github.calls).toEqual([]);
+  });
+
   it("creates a pending row, then stores the encrypted token on it", async () => {
     const github = githubHandler({ accessToken: "gh-alice" });
     harness = await credentialsApp({ fetchHandler: github.handler });
@@ -248,6 +346,14 @@ describe("copilot device-flow poll — owner gate", () => {
     });
     const started = await harness.app.inject({ method: "POST", url: START_URL, headers: harness.headers, payload: {} });
     const bobCookie = await harness.signInAs(BOB);
+
+    const outsider = { ...harness.headers, cookie: bobCookie };
+    const { credentialId, deviceCode } = started.json();
+    expect((await harness.app.inject({ method: "POST", url: START_URL, headers: outsider, payload: { credentialId } })).statusCode).toBe(404);
+    expect((await harness.app.inject({
+      method: "POST", url: `/api/credentials/${credentialId}/copilot/device-flow/cancel`, headers: outsider, payload: { deviceCode },
+    })).statusCode).toBe(404);
+    expect(github.calls).toHaveLength(1);
 
     const response = await harness.app.inject({
       method: "POST",

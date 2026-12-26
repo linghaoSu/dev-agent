@@ -583,7 +583,7 @@ MR 每次推送新提交都会生成一版新的视图，与 GitLab 的 version 
 
 - **我的凭证**：录入你自己的 agent 凭证——API Key、登录产物 JSON（例如 Codex 的 `auth.json`、Claude 的 `~/.claude/.credentials.json`）、交互式登录，或连接 GitHub Copilot。凭证只属于你，别人看不到密钥内容。
   - Claude 的 `claude setup-token` 只在终端输出令牌、不写文件，所以不能用「交互式登录」，请粘贴登录产物 JSON。
-  - 一条 Copilot 凭证的 agent 字段为空，codex 和 claude 都能用。
+  - 支持 Copilot 代理的 Runner 可将同一条 Copilot 凭证用于 Codex 和 Claude。在要继续连接的[凭证](./credentials.md)所在行选择「完成授权」或「重新授权」，其他待授权凭证的验证码仍然有效。
 - **本地偏好**：主题与通知，只存在浏览器里。
 
 录了凭证不等于任务会用它——必须**绑定**到项目、group 或系统层（见下）。完整流程见 [接入凭证](credentials.md)。

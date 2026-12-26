@@ -534,22 +534,27 @@ describe("连接我的 Copilot", () => {
       agent: undefined,
       copilotPending: true,
       copilotPendingExpired: true,
-    }))).toEqual({ tone: "warn", text: "授权已超时，请删除后重新连接" });
+    }))).toEqual({ tone: "warn", text: "授权已超时，可重新授权" });
     expect(disabledReasonText("copilot_pending")).toBe("待完成 GitHub 授权");
   });
 
-  it("blocks 验证 on a pending row and leaves 删除 available", () => {
+  it("offers completion to the owner with write access and keeps delete in the menu", () => {
     expect(verifyBlockReason(row({ method: "copilot", agent: undefined, copilotPending: true })))
       .toBe("尚未完成 GitHub 授权，无法验证");
-    const html = renderToStaticMarkup(
+    const pendingRow = (canWrite: boolean) => renderToStaticMarkup(
       createElement(CredentialRow, {
         credential: row({ id: "p1", method: "copilot", agent: undefined, copilotPending: true }),
+        canWrite,
+        onCompleteCopilot() {},
         verifying: false,
         onDelete() {},
         onDismissDetail() {},
         onVerify() {},
       }),
     );
+    const html = pendingRow(true);
+    expect(html).toContain('data-testid="cred-complete-p1"');
+    expect(pendingRow(false)).not.toContain('data-testid="cred-complete-p1"');
     expect(html).not.toContain('data-testid="cred-verify-p1"');
     expect(html).toContain('data-testid="cred-delete-p1"');
     expect(html).not.toContain('data-testid="cred-delete-p1" disabled');

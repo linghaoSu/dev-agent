@@ -3,11 +3,11 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { actorIdentityFromOAuth } from "../actor-identity.ts";
 import type { AppConfig } from "../config.ts";
 import { isReservedMigrationLabel } from "../credential-migration.ts";
-import { CopilotAuthManager } from "../provider-auth.ts";
-import type { TaskStore } from "../store.ts";
+import { CopilotAuthManager, copilotTokenFingerprint } from "../provider-auth.ts";
+import type { AgentCredentialRecord, TaskStore } from "../store.ts";
 import { parseEncryptionKey } from "../token-cipher.ts";
 import { createCredentialOwnerGate, toCredentialView, type CredentialView } from "./credentials.ts";
-import { oauthUserFromRequest, type AuthenticatedGitLabUser, type GitLabUserAuth } from "./gitlab-user-auth.ts";
+import { hasWriteScope, oauthUserFromRequest, type AuthenticatedGitLabUser, type GitLabUserAuth } from "./gitlab-user-auth.ts";
 
 /**
  * 「连接我的 Copilot」(#82 P3-1): a personal GitHub device flow whose token is
@@ -48,6 +48,23 @@ class CopilotRouteError extends Error {
   constructor(readonly statusCode: number, message: string, readonly code: string) {
     super(message);
   }
+}
+
+function requireWrite(user: AuthenticatedGitLabUser) {
+  if (!hasWriteScope(user)) throw new CopilotRouteError(403, "需要 GitLab 写权限才能连接 Copilot", "forbidden");
+}
+
+function canContinue(row: AgentCredentialRecord) {
+  return toCredentialView(row).copilotPending && (!row.disabledReason || row.disabledReason === COPILOT_PENDING_REASON);
+}
+
+// The pending fingerprint belongs to one device flow. A successful poll replaces it with the token fingerprint.
+function pendingFingerprint(deviceCode: string) {
+  return `copilot-flow:${copilotTokenFingerprint(deviceCode)}`;
+}
+
+function staleFlow() {
+  return new CopilotRouteError(409, "授权状态已变更，请刷新凭证后重试", "copilot_flow_changed");
 }
 
 /** Default label for a first connection; truncated to the 32-char label limit. */
@@ -112,8 +129,13 @@ export function registerCopilotCredentialRoutes(
   fastify.post("/api/credentials/copilot/device-flow", async (request, reply) =>
     guard(reply, async () => {
       const user = requireUser(request);
+      requireWrite(user);
       requireEncryption();
       const raw = (request.body ?? {}) as Record<string, unknown>;
+      if (raw.credentialId !== undefined && (typeof raw.credentialId !== "string" || !raw.credentialId.trim() || raw.label !== undefined)) {
+        throw new CopilotRouteError(400, "请选择一条待授权的 Copilot 凭证", "invalid_request");
+      }
+      const target = typeof raw.credentialId === "string" ? raw.credentialId.trim() : undefined;
       const requestedLabel = typeof raw.label === "string" && raw.label.trim() ? raw.label.trim() : undefined;
       if (requestedLabel !== undefined && !LABEL_PATTERN.test(requestedLabel)) {
         throw new CopilotRouteError(400, "名称只能是 1-32 位字母、数字、下划线或短横线", "invalid_label");
@@ -130,9 +152,10 @@ export function registerCopilotCredentialRoutes(
       // An abandoned flow (dialog closed before authorizing) leaves a pending
       // row. Reusing it rather than minting another keeps repeated attempts
       // from piling up dead rows the user then has to clean by hand.
-      const reusable = requestedLabel === undefined
-        ? existing.find((row) => row.method === "copilot" && row.encryptedMaterial === undefined)
-        : undefined;
+      const selected = target ? existing.find(row => row.id === target) : undefined;
+      if (target && !selected) return reply.code(404).send({ error: "Credential not found" });
+      if (selected && !canContinue(selected)) throw staleFlow();
+      const reusable = selected ?? (requestedLabel ? undefined : existing.find(canContinue));
       const label = requestedLabel
         ?? reusable?.label
         ?? nextFreeCopilotLabel(user.username, existing.map((row) => row.label));
@@ -140,15 +163,16 @@ export function registerCopilotCredentialRoutes(
       // row behind. The user code and the row id come back together, so there
       // is no window in which the console holds one without the other.
       const flow = await copilot.startDeviceFlow();
+      const fingerprint = pendingFingerprint(flow.deviceCode);
       if (reusable) {
-        // The old device code is dead; the row keeps its identity so bindings
-        // and audit history survive the retry.
+        if (!await store.updateCredential(reusable.id, { fingerprint }, reusable)) throw staleFlow();
         copilot.forgetCredential(reusable.id);
         await audit(deps, user, "credential_create", reusable.id, `copilot:${COPILOT_PENDING_REASON}`);
         return reply.code(201).send({ credentialId: reusable.id, ...flow });
       }
       const created = await store.createCredential({
         method: "copilot",
+        fingerprint,
         label,
         ownerGitlabUserId: user.id,
         ownerUsername: user.username,
@@ -158,21 +182,36 @@ export function registerCopilotCredentialRoutes(
       return reply.code(201).send({ credentialId: created.id, ...flow });
     }));
 
+  async function activeFlow(request: FastifyRequest, reply: FastifyReply) {
+    const gate = await requireOwner(request, reply);
+    if (!gate) return;
+    const { credential, user } = gate;
+    requireWrite(user);
+    if (credential.method !== "copilot") throw new CopilotRouteError(400, "该凭证不是 Copilot 凭证", "not_copilot");
+    const raw = (request.body ?? {}) as Record<string, unknown>;
+    const deviceCode = typeof raw.deviceCode === "string" ? raw.deviceCode.trim() : "";
+    if (!deviceCode) throw new CopilotRouteError(400, "缺少设备码", "invalid_request");
+    if (!canContinue(credential) || credential.fingerprint !== pendingFingerprint(deviceCode)) throw staleFlow();
+    return { credential, user, deviceCode };
+  }
+
+  fastify.post("/api/credentials/:id/copilot/device-flow/cancel", async (request, reply) =>
+    guard(reply, async () => {
+      const flow = await activeFlow(request, reply);
+      if (!flow) return reply;
+      const { credential } = flow;
+      if (!await store.updateCredential(credential.id, { fingerprint: null }, credential)) throw staleFlow();
+      copilot.forgetCredential(credential.id);
+      return reply.code(204).send();
+    }));
+
   fastify.post("/api/credentials/:id/copilot/device-flow/poll", async (request, reply) =>
     guard(reply, async () => {
-      const gate = await requireOwner(request, reply);
-      if (!gate) return reply;
-      const { credential, user } = gate;
+      const flow = await activeFlow(request, reply);
+      if (!flow) return reply;
+      const { credential, user, deviceCode } = flow;
       requireEncryption();
-      if (credential.method !== "copilot") {
-        throw new CopilotRouteError(400, "该凭证不是 Copilot 凭证", "not_copilot");
-      }
-      const raw = (request.body ?? {}) as Record<string, unknown>;
-      const deviceCode = typeof raw.deviceCode === "string" ? raw.deviceCode.trim() : "";
-      if (!deviceCode) {
-        throw new CopilotRouteError(400, "缺少设备码", "invalid_request");
-      }
-      const result = await copilot.pollDeviceFlowForCredential(credential.id, deviceCode);
+      const result = await copilot.pollDeviceFlowForCredential(credential.id, deviceCode, credential);
       if (result.pending) {
         return { pending: true, slowDown: result.slowDown };
       }

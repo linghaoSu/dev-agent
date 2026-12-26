@@ -256,7 +256,7 @@ The overview lists recent issues and merge requests with tasks. Select an issue 
 
 - **My credentials**: enter your own agent credentials — API key, login artifact JSON (for example Codex's `auth.json` or Claude's `~/.claude/.credentials.json`), interactive login, or connecting GitHub Copilot. Credentials belong to you alone, and nobody else can see the secret contents.
   - Claude's `claude setup-token` only prints a token in the terminal and writes no file, so "interactive login" cannot be used — paste the login artifact JSON instead.
-  - A Copilot credential has an empty agent field, so both codex and claude can use it.
+  - Codex and Claude can share a Copilot credential on runners with the Copilot proxy. Choose **完成授权** or **重新授权** on the [credential](./credentials.md) you want to finish connecting. Other pending credentials keep their own codes.
 - **Local preferences**: theme and notifications, stored only in the browser.
 
 Entering a credential does not mean tasks will use it — it must be **bound** to a project, group, or the system layer (see below).

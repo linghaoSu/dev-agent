@@ -52,7 +52,7 @@ New ordinary Claude Code tasks and signed-in terminal sessions bound to a native
 
 ### GitHub Copilot
 
-A Copilot credential belongs to no specific agent and **works for both Codex and Claude**. Connecting is the standard GitHub device-code flow; if it isn't completed before the timeout the row shows "authorisation timed out, delete and reconnect". New Copilot credentials are marked as needing a model mapping; the mapping is configured after binding the credential to a runner.
+A Copilot credential **works for both Codex and Claude** on runners that support the Copilot proxy. To finish GitHub device authorization, choose **完成授权** on the pending credential. If the code has expired, choose **重新授权** on that same row. Cancelling keeps the row and its bindings. A retry issues a fresh code and preserves the credential name and history. Only the owner with GitLab write access can complete authorization. Configure the model mapping after binding the credential to a runner.
 
 A session using a bound Copilot credential starts only after its own proxy token is issued. If issuance fails, open a new session from the task terminal or run `/session open` again on the merge request.
 
