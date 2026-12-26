@@ -37,6 +37,7 @@ export function questionAttempt(previous: QuestionAttempt | null, key: string): 
 
 interface ReviewQuestion {
   id: string;
+  admissionFailed?: boolean;
   question: string;
   replyToQuestionId?: string | null;
   canFollowUp?: boolean;

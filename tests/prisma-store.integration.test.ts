@@ -2770,7 +2770,7 @@ describePrisma("private review view questions", () => {
         new PrismaTaskStore(db), new PrismaActorRunStore(db), "browser");
     }, 50_000);
 
-  it.each(["oauth", "steer", "apikey", "revoked", "disabled"] as const)("runs the assembled private %s question through signed actor callbacks", async mode => {
+  it.each(["oauth", "steer", "apikey", "revoked", "disabled", "docker-apikey", "docker-oauth"] as const)("runs the assembled private %s question through the pinned worker", async mode => {
     const db = await freshPrismaClient();
     const { exercisePrivateQuestion } = await import("./helpers/private-question-assembly.ts");
     await exercisePrivateQuestion(db as unknown as Parameters<typeof composePrivateReviewQuestions>[0]["db"],

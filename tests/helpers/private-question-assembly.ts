@@ -18,15 +18,16 @@ import { createEnforceWorker } from "./enforce-worker.ts";
 type Composition = Parameters<typeof composePrivateReviewQuestions>[0];
 
 export async function exercisePrivateQuestion(db: Composition["db"], store: PrismaTaskStore, runs: PrismaActorRunStore,
-  mode: "oauth" | "steer" | "browser" | "apikey" | "revoked" | "disabled") {
-  const method = mode === "oauth" || mode === "steer" || mode === "browser" ? "oauth" : "apikey";
+  mode: "oauth" | "steer" | "browser" | "apikey" | "revoked" | "disabled" | "docker-apikey" | "docker-oauth") {
+  const docker = mode === "docker-apikey" || mode === "docker-oauth";
+  const method = mode === "oauth" || mode === "steer" || mode === "browser" || mode === "docker-oauth" ? "oauth" : "apikey";
   const project = { id: 7, pathWithNamespace: "sample/review" };
   const mergeRequest = { iid: 3, sourceBranch: "feature", targetBranch: "main" };
   const headSha = "a".repeat(40), baseSha = "b".repeat(40), startSha = "c".repeat(40);
   const mr = { projectId: project.id, mergeRequestIid: mergeRequest.iid, generation: 1, headSha };
   await store.upsertMergeRequestLifecycle({ ...mr, status: "OPEN", containerId: "", workspacePath: "" });
   const producer = await store.createTask({ trigger: "MR_REVIEW_VIEW", agent: "codex", project, mergeRequest,
-    generation: 1, headSha, payload: { runnerSubstrateReview: true } });
+    generation: 1, headSha, payload: docker ? { runnerRoute: "docker" } : { runnerSubstrateReview: true } });
   await store.updateTask(producer.id, { status: "COMPLETED" });
   const { view } = await store.createReviewView({ ...mr, baseSha, startSha, reviewTaskId: producer.id, status: "GENERATING" });
   await store.updateReviewView(view.id, { status: "READY", viewTaskId: producer.id, diff: {
@@ -58,7 +59,7 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
   };
   const credential = await store.createCredential({ agent: "codex", method, label: "owner",
     ownerGitlabUserId: user.id, ownerUsername: user.username });
-  await store.createCredentialBinding({ credentialId: credential.id, runnerAgent: "codex",
+  const binding = await store.createCredentialBinding({ credentialId: credential.id, runnerAgent: "codex",
     targetKind: "project", targetRef: "7", boundByUserId: user.id });
   await store.upsertRunPreference({ scopeKind: "project", scopeRef: "7" }, { perAgent: { codex: { model: "project-model" } } });
   const root = await mkdtemp(path.join(tmpdir(), "ask-private-"));
@@ -197,6 +198,57 @@ export async function exercisePrivateQuestion(db: Composition["db"], store: Pris
     if (!composition.register || !composition.worker?.dispatchSubstrate) throw new Error("Missing private executor");
     const executePrompt = vi.fn();
     const worker = await createEnforceWorker(store, config, { executePrompt } as never, undefined, { privateQuestions: composition.worker });
+    if (docker) {
+      const engine = vi.spyOn(dockerEvidence, "localPrivateDockerEngineId").mockResolvedValue("synthetic-docker-engine");
+      const launch = vi.spyOn(dockerEvidence, "runDockerPrivateEvidence").mockRejectedValue(new Error("Unexpected inference"));
+      try {
+        const headers = { viewer: "31", origin };
+        const ask = async (replyToQuestionId?: string) => {
+          const response = await app.inject({ method: "POST", url, headers,
+            payload: { ...payload, requestId: randomUUID(), replyToQuestionId } });
+          expect(response.statusCode).toBe(202);
+          return { taskId: tasks.at(-1)!, id: response.json().id as string };
+        };
+        const first = await ask();
+        const stop = await ask();
+        expect((await app.inject({ method: "POST", url: url + "/" + stop.id + "/cancel", headers, payload: {} })).statusCode).toBe(200);
+        const follow = await ask(stop.id);
+        const stale = await ask();
+        expect(await store.deleteCredentialBinding(binding.id)).toBe(true);
+        await worker.processTask(stop.taskId);
+        expect((await store.getTask(stop.taskId))?.status).toBe("CANCELLED");
+        for (const { taskId } of [first, follow]) {
+          await worker.processTask(taskId);
+          const pending = await store.getTask(taskId);
+          expect(pending?.status).toBe("PENDING");
+          expect(Date.parse(pending!.processAfter!)).toBeGreaterThan(Date.now());
+          await worker.processTask(taskId);
+          expect((await store.getTask(taskId))?.processAfter).toBe(pending!.processAfter);
+          await db.task.update({ where: { id: taskId }, data: { processAfter: new Date(0) } });
+          await worker.processTask(taskId);
+          expect((await store.getTask(taskId))?.status).toBe("FAILED");
+          expect((await store.listRecoverableProcessTasks(new Date().toISOString())).some(t => t.id === taskId)).toBe(false);
+        }
+        const list = async (viewer: string) => (await app.inject({ method: "GET", url, headers: { viewer } })).json().questions;
+        const rows = await list("31");
+        for (const { id } of [first, follow]) {
+          expect(rows).toContainEqual(expect.objectContaining({ id, status: "FAILED", admissionFailed: true, answer: null }));
+        }
+        expect(JSON.stringify(rows)).not.toContain(credential.id);
+        expect(await list("32")).toEqual([]);
+        await store.upsertMergeRequestLifecycle({ ...mr, headSha: "d".repeat(40), status: "OPEN", containerId: "", workspacePath: "" });
+        await worker.processTask(stale.taskId);
+        expect((await store.getTask(stale.taskId))?.status).toBe("FAILED");
+        expect(launch).not.toHaveBeenCalled();
+        expect(executePrompt).not.toHaveBeenCalled();
+        expect(fetch).not.toHaveBeenCalled();
+        expect(observed).toEqual([]);
+        return;
+      } finally {
+        launch.mockRestore();
+        engine.mockRestore();
+      }
+    }
     if (browser) {
       await browser.run(app, view.id, { headSha, baseSha, startSha, viewTaskId: producer.id }, async () => {
         expect(tasks).toHaveLength(1);

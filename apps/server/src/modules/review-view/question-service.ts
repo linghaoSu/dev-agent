@@ -209,8 +209,9 @@ export function reviewViewQuestionService(deps: ReviewViewQuestionServiceDeps) {
         selection.iid === view.mergeRequestIid && selection.position.headSha === view.headSha &&
         selection.position.baseSha === view.baseSha && selection.position.startSha === view.startSha);
       const canAskReview = await deps.canAskReview?.(view);
-      return { ok: true, ...(canAskReview && { canAskReview }), questions: rows.map(({ id, question, answer, selection, status, createdAt, canFollowUp, canSteer }) => ({
+      return { ok: true, ...(canAskReview && { canAskReview }), questions: rows.map(({ id, question, answer, selection, status, createdAt, canFollowUp, canSteer, admissionFailed }) => ({
         id, question, answer, status, createdAt,
+        ...(status === "FAILED" && admissionFailed && { admissionFailed: true }),
         ...(canSteer && canAskReview && deps.direct ? { canSteer: true } : {}),
         ...(canFollowUp && deps.cancel ? { canFollowUp: true, replyToQuestionId: selection.replyToQuestionId } : {}),
         ...(selection.imageHashes && { attachmentCount: selection.imageHashes.length }),

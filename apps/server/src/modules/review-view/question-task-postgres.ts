@@ -25,8 +25,9 @@ const credentialReleased = Prisma.sql`NOT EXISTS (SELECT 1 FROM "AxCredentialRes
 
 export const questionSql = { binding, currentBinding, newestReadyView };
 
-const pendingDockerBinding = Prisma.sql`${binding} AND ${currentBinding} AND ${newestReadyView}
+const dueDockerTask = Prisma.sql`${binding}
   AND t.status = 'PENDING' AND t."startedAt" IS NULL AND t."runOwner" IS NULL AND t."runClaimUntil" IS NULL
+  AND (t."processAfter" IS NULL OR t."processAfter" <= (clock_timestamp() AT TIME ZONE 'UTC'))
   AND t."runnerExecutionJson" IS NULL AND q.status = 'PENDING' AND q."stagedExecution" IS NULL
   AND q."stagedAnswer" IS NULL AND ${credentialReleased}
   AND t."payloadJson"->>'runnerRoute' = 'docker'
@@ -34,6 +35,16 @@ const pendingDockerBinding = Prisma.sql`${binding} AND ${currentBinding} AND ${n
     OR t."payloadJson" @> '{"providerResolved":{"actual":"native","nativeMethod":"oauth"}}'::jsonb)
   AND jsonb_typeof(t."payloadJson"#>'{providerResolved,credentialId}') = 'string'
   AND jsonb_typeof(t."payloadJson"#>'{providerResolved,model}') = 'string'`;
+const currentDockerView = Prisma.sql`${currentBinding} AND ${newestReadyView}`;
+const pendingDockerBinding = Prisma.sql`${dueDockerTask} AND ${currentDockerView}`;
+
+function dockerAdmissionMatches(admission: DockerPrivateQuestionAdmission) {
+  return Prisma.sql`q.id = ${admission.questionId} AND q."gitlabUserId" = ${admission.gitlabUserId}
+    AND q.selection = ${JSON.stringify(admission.selection)}::jsonb
+    AND t."payloadJson"#>>'{providerResolved,credentialId}' = ${admission.credentialId}
+    AND t."payloadJson"#>>'{providerResolved,model}' = ${admission.model}
+    AND t."payloadJson"#>>'{providerResolved,nativeMethod}' = ${admission.oauth ? "oauth" : "apiKey"}`;
+}
 
 function claimed(taskId: string, runOwner: string) {
   return Prisma.sql`t.id = ${taskId} AND t."runOwner" = ${runOwner} AND t.status = 'RUNNING'
@@ -153,7 +164,7 @@ export function postgresPrivateQuestionTasks(db: Pick<PrismaClient, "$transactio
     route: PrivateQuestionRoute, launch: DockerPrivateQuestionLaunch, images?: ReviewQuestionImage[]): Promise<{ questionId: string; taskId: string } | undefined>;
   readPendingDockerAdmission(taskId: string): Promise<DockerPrivateQuestionAdmission | undefined>;
   readClaimedDockerQuestion(scope: DockerQuestionScope): Promise<PrivateReviewQuestionPromptInput | undefined>;
-  failUnusableDockerAdmission(admission: DockerPrivateQuestionAdmission): Promise<void>;
+  failUnusableDockerAdmission(taskId: string, admission?: DockerPrivateQuestionAdmission): Promise<void>;
   claimPendingDockerAdmission(admission: DockerPrivateQuestionAdmission, runOwner: string, claimUntil: Date, runtimeId?: string): Promise<boolean>;
 } {
   return {
@@ -175,23 +186,29 @@ export function postgresPrivateQuestionTasks(db: Pick<PrismaClient, "$transactio
       return dockerPrompt(db, scope, Prisma.sql`${newestReadyView}
         AND q."stagedExecution" IS NULL AND q."stagedAnswer" IS NULL`, imageKey);
     },
-    async failUnusableDockerAdmission(admission) {
+    async failUnusableDockerAdmission(taskId, admission) {
+      // The producer leaves processAfter unset. Permit one delayed recheck of a
+      // transient refusal, never a replay of a claimed task or a stale view.
+      if (admission && admission.taskId !== taskId) return;
+      const retry = admission ? Prisma.sql`t."processAfter" IS NULL AND ${currentDockerView}
+        AND EXISTS (SELECT 1 FROM "AgentCredential" c WHERE c.id = ${admission.credentialId}
+          AND c."ownerGitlabUserId" = q."gitlabUserId" AND c.agent = 'codex'
+          AND c.method::text = ${admission.oauth ? "oauth" : "apikey"} AND c."disabledReason" IS NULL)` : Prisma.sql`FALSE`;
       await db.$executeRaw(Prisma.sql`
-        WITH stopped AS (
-          UPDATE "Task" t SET status = 'FAILED', "completedAt" = clock_timestamp() AT TIME ZONE 'UTC'
-          FROM "ReviewViewQuestion" q JOIN "ReviewView" v ON v.id = q."viewId"
-          WHERE t.id = ${admission.taskId} AND q.id = ${admission.questionId}
-            AND q."gitlabUserId" = ${admission.gitlabUserId} AND q.selection = ${JSON.stringify(admission.selection)}::jsonb
-            AND t."payloadJson"#>>'{providerResolved,credentialId}' = ${admission.credentialId}
-            AND t."payloadJson"#>>'{providerResolved,model}' = ${admission.model}
-            AND t."payloadJson"#>>'{providerResolved,nativeMethod}' = ${admission.oauth ? "oauth" : "apiKey"}
-            AND ${pendingDockerBinding}
-            AND NOT EXISTS (SELECT 1 FROM "AgentCredential" c WHERE c.id = ${admission.credentialId}
-              AND c."ownerGitlabUserId" = q."gitlabUserId" AND c.agent = 'codex'
-              AND c.method::text = ${admission.oauth ? "oauth" : "apikey"} AND c."disabledReason" IS NULL)
-          RETURNING q.id
+        WITH candidate AS MATERIALIZED (
+          SELECT t.id, q.id AS "questionId", (${retry}) AS retry
+          FROM "Task" t JOIN "ReviewViewQuestion" q ON q."taskId" = t.id JOIN "ReviewView" v ON v.id = q."viewId"
+          WHERE t.id = ${taskId} AND ${dueDockerTask}
+            AND ${admission ? dockerAdmissionMatches(admission) : Prisma.sql`(${currentDockerView}) IS NOT TRUE`}
+          FOR UPDATE OF t, q
+        ), updated AS (
+          UPDATE "Task" t SET status = CASE WHEN c.retry THEN t.status ELSE 'FAILED' END,
+            "processAfter" = CASE WHEN c.retry THEN (clock_timestamp() AT TIME ZONE 'UTC') + INTERVAL '30 seconds' END,
+            "completedAt" = CASE WHEN c.retry IS NOT TRUE THEN clock_timestamp() AT TIME ZONE 'UTC' END
+          FROM candidate c WHERE t.id = c.id RETURNING c."questionId", t.status
         )
-        UPDATE "ReviewViewQuestion" q SET status = 'FAILED', images = NULL FROM stopped WHERE q.id = stopped.id`);
+        UPDATE "ReviewViewQuestion" q SET status = 'FAILED', images = NULL FROM updated
+        WHERE q.id = updated."questionId" AND updated.status = 'FAILED'`);
     },
     async claimPendingDockerAdmission(admission, runOwner, claimUntil, runtimeId) {
       if (!runOwner || !validDockerLaunch(admission) || !Number.isFinite(claimUntil.getTime())) return false;
@@ -202,18 +219,12 @@ export function postgresPrivateQuestionTasks(db: Pick<PrismaClient, "$transactio
             AND method::text = ${admission.oauth ? "oauth" : "apikey"} AND "disabledReason" IS NULL
           FOR SHARE
         )
-        UPDATE "Task" t SET status = 'RUNNING', "runOwner" = ${runOwner},
+        UPDATE "Task" t SET status = 'RUNNING', "runOwner" = ${runOwner}, "processAfter" = NULL,
           "payloadJson" = t."payloadJson" || jsonb_build_object('privateDockerRuntimeId', ${runtimeId ?? null}::text),
           "runClaimUntil" = ${claimUntil}, "startedAt" = clock_timestamp() AT TIME ZONE 'UTC', "workerPhase" = 'PREPARING'
         FROM "ReviewViewQuestion" q JOIN "ReviewView" v ON v.id = q."viewId"
           JOIN credential c ON c."ownerGitlabUserId" = q."gitlabUserId"
-        WHERE t.id = ${admission.taskId} AND q.id = ${admission.questionId}
-          AND q."gitlabUserId" = ${admission.gitlabUserId} AND q.selection = ${JSON.stringify(admission.selection)}::jsonb
-          AND t."payloadJson"#>>'{providerResolved,credentialId}' = c.id
-          AND t."payloadJson"#>>'{providerResolved,model}' = ${admission.model}
-          AND t."payloadJson"#>>'{providerResolved,nativeMethod}' = ${admission.oauth ? "oauth" : "apiKey"}
-          AND ${pendingDockerBinding}
-          AND (t."processAfter" IS NULL OR t."processAfter" <= (clock_timestamp() AT TIME ZONE 'UTC'))
+        WHERE t.id = ${admission.taskId} AND ${dockerAdmissionMatches(admission)} AND ${pendingDockerBinding}
           AND ${claimUntil} > (clock_timestamp() AT TIME ZONE 'UTC')`)) === 1;
     },
   };

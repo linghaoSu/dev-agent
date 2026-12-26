@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import type { DispatchPrivateQuestion, ExecuteSubstratePrivateQuestion } from "../../ports/review-view-question.ts";
+import { privateQuestionDeadline } from "./question-deadline.ts";
 import type { postgresSubstrateQuestions } from "./substrate-question-postgres.ts";
 
 type Claims = Pick<ReturnType<typeof postgresSubstrateQuestions>, "claim" | "live" | "expire" | "settle" | "rejectStale" | "fail">;
@@ -13,15 +14,11 @@ export function createSubstrateQuestionDispatch(store: Claims, execute: ExecuteS
       return status === "COMPLETED" ? "completed" : status === "FAILED" ? "failed" : undefined;
     }
     if (signal?.aborted || !targetSha) return;
-    // A cold pull can take nearly a minute. Reserve 80s for startup,
-    // 120s for the launcher and 20s for cleanup (12s RPC) and settlement.
-    const until = Math.min(Date.now() + 220_000, claimUntil.getTime());
+    const { until, bounded } = privateQuestionDeadline(claimUntil, signal);
     const runId = randomUUID();
-    if (!await store.claim(taskId, runOwner, new Date(until), runId)) {
+    if (!await store.claim(taskId, runOwner, until, runId)) {
       return await store.rejectStale(taskId) ? "failed" : undefined;
     }
-    const timeout = AbortSignal.timeout(Math.max(1, until - Date.now() - 20_000));
-    const bounded = signal ? AbortSignal.any([signal, timeout]) : timeout;
     let stop: ReturnType<NonNullable<typeof watchClaim>> | undefined;
     let status: "COMPLETED" | "FAILED" | undefined;
     const assertLive = async () => {

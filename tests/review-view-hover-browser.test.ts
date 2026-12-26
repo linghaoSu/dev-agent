@@ -194,8 +194,10 @@ if (location.pathname === "/reviews/signed-out") {
       !dialog.querySelector(".rv-chat-ref:last-of-type pre")?.textContent.includes("w line") ||
       dialog.querySelector(".rv-composer-anchor").textContent.includes("src/review-before.ts"))
     throw new Error("submission did not clear only the sent references");
-  if (dialog.querySelector('[data-status="FAILED"]')?.closest(".rv-discussion")?.querySelector(".rv-btn"))
-    throw new Error("failed turn cannot be used as a parent");
+  const failedTurn = dialog.querySelector('[data-status="FAILED"]')?.closest(".rv-discussion");
+  if (!failedTurn?.textContent.includes("请检查权限和版本后重试") ||
+      !failedTurn.querySelector('[aria-label="复制问题"]') || failedTurn.querySelector(".rv-btn"))
+    throw new Error("a failed turn should explain recovery without becoming a parent");
   const fullHead = dialog.querySelector(".rv-question-sha").textContent;
   const body = dialog.querySelector(".rv-dialog-body");
   const head = dialog.querySelector(".rv-dialog-head");
@@ -561,7 +563,7 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
       const first = submitted[0] && { ...submitted[0], ...(submitted[0].selections as Array<Record<string, unknown>>)[0] };
       const questions = first ? [
         { ...first, id: "private-answer", status: "COMPLETED", answer: "**Summary** · Synthetic answer for the old lines. ![remote](https://invalid.example/pixel.png) [external](https://invalid.example)" },
-        { ...first, id: "private-failure", status: "FAILED", canFollowUp: true, question: "旧版本的回退条件是什么？", answer: null },
+        { ...first, id: "private-failure", status: "FAILED", admissionFailed: true, canFollowUp: true, question: "旧版本的回退条件是什么？", answer: null },
         { ...first, id: "long-question", status: "COMPLETED", question: "long-path".repeat(80), answer: "identifier".repeat(400) },
       ] : [];
       res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ questions }));
