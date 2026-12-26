@@ -383,7 +383,7 @@ export function postgresDockerPrivateQuestionReceipts(db: Pick<PrismaClient, "$e
             AND (${releasedResponsesGrant}) AND q."stagedAnswer" IS NULL)
             OR (q."stagedExecution" = ${JSON.stringify(completion)}::jsonb AND q."stagedAnswer" = ${text}))`)) === 1;
     },
-    async fail(scope: DockerQuestionScope, receipt: DockerPrivateEvidenceFailureReceipt): Promise<boolean> {
+    async fail(scope: DockerQuestionScope, receipt: DockerPrivateEvidenceFailureReceipt, reason?: "timeout" | "model_http"): Promise<boolean> {
       const identity = dockerIdentity(receipt, scope);
       if (!identity || receipt.outcome !== "failed" || receipt.removed !== true) return false;
       return (await db.$executeRaw(Prisma.sql`
@@ -394,7 +394,8 @@ export function postgresDockerPrivateQuestionReceipts(db: Pick<PrismaClient, "$e
             AND q."stagedExecution" - 'responsesGrant' = ${claimedDockerExecution(identity)}::jsonb AND (${releasedResponsesGrant})
           RETURNING q."taskId")
         UPDATE "Task" task SET status = 'FAILED', "completedAt" = (clock_timestamp() AT TIME ZONE 'UTC'),
-          "runOwner" = NULL, "runClaimUntil" = NULL
+          "runOwner" = NULL, "runClaimUntil" = NULL,
+          "errorMessage" = ${reason === "timeout" ? "private_question_timeout" : reason === "model_http" ? "private_question_model_http" : null}
         FROM failed WHERE task.id = failed."taskId"`)) === 1;
     },
     async settle(scope: DockerQuestionScope, receipt: DockerQuestionReceipt): Promise<boolean> {

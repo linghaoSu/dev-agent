@@ -9,14 +9,22 @@ import { CopyPathButton } from "./CopyButton.tsx";
 import { ApiError } from "../../api.ts";
 import type { ChatTarget } from "./question-jump.ts";
 import { Icon } from "./icons.tsx";
-import { pastePrivateImages, steerPrivateQuestion, type PrivateImage, cancelPrivateQuestion, questionAnchorLabel, listPrivateQuestions, postPrivateQuestion, questionAttempt, sameQuestionRevision, type QuestionAttempt, type QuestionRevision, type QuestionSelection } from "./private-questions.ts";
+import { pastePrivateImages, steerPrivateQuestion, type PrivateImage, cancelPrivateQuestion, questionAnchorLabel, listPrivateQuestions, postPrivateQuestion, questionAttempt, recoverQuestionSelections, sameQuestionRevision, type QuestionAttempt, type QuestionRevision, type QuestionSelection } from "./private-questions.ts";
 
 type PrivateRow = Awaited<ReturnType<typeof listPrivateQuestions>>["questions"][number] & { hadControl?: boolean };
 
 const suggestions = ["概括这次修改和影响范围", "哪些改动最容易引入回归？", "有哪些值得补充的测试？"];
 const labels = { PENDING: "等待处理", RUNNING: "正在回答", COMPLETED: "已回答", FAILED: "提问失败，请稍后重试", CANCELLED: "已取消" };
 
-export function PrivateReviewQuestions({ viewer, viewId, revision, open, items, onJump, onRemove, onSent, files, onOpen, onClose }: {
+function questionStatus({ status, admissionFailed, failureReason }: PrivateRow) {
+  if (status !== "FAILED") return labels[status];
+  if (admissionFailed) return "未能启动，请检查权限和版本后重试";
+  if (failureReason === "timeout") return "回答超时，请稍后重试";
+  if (failureReason === "model_http") return "模型服务返回错误，请稍后重试";
+  return labels.FAILED;
+}
+
+export function PrivateReviewQuestions({ viewer, viewId, revision, open, items, onJump, onRemove, onRestore, onSent, files, onOpen, onClose }: {
   viewer?: string;
   viewId: string;
   revision: QuestionRevision | null;
@@ -24,6 +32,7 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, open, items, 
   items: QuestionSelection[];
   onJump: (item: ChatTarget) => void;
   onRemove: (index: number) => void;
+  onRestore: (items: QuestionSelection[]) => void;
   onSent: (sent: readonly QuestionSelection[]) => void;
   files: ReadonlyMap<string, DiffFile>;
   onOpen: () => void;
@@ -128,7 +137,7 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, open, items, 
     return () => { controller.abort(); window.clearTimeout(timer); };
   }, [open, viewer, viewId, available, submitted, refresh]);
 
-  const focusReply = (id: string) => {
+  const focusReply = (id: string | null) => {
     setReplyId(id);
     requestAnimationFrame(() => panel.current?.querySelector("textarea")?.focus());
   };
@@ -145,6 +154,32 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, open, items, 
 
   const unavailable = selection !== null &&
     (!sameQuestionRevision(selection, revision) || sameQuestionRevision(selection, staleRevision));
+  const renderRecovery = (row: PrivateRow) => {
+    const parentId = row.replyToQuestionId ?? null;
+    const parent = parentId && questions.find(prior => prior.id === parentId && prior.canFollowUp &&
+      (prior.status === "COMPLETED" || prior.status === "CANCELLED"));
+    const restored = revision && recoverQuestionSelections(row, revision, files);
+    const canRestore = row.scope !== "review" || (parent ? parent.scope === "review" : canAskReview);
+    if (!restored || row.attachmentCount || (parentId && !parent) || !canRestore) {
+      return <div className="rv-discussion-body rv-muted"><small>
+        请复制问题后重试。
+        {parentId && (parent ? "请在原回答下选择「追问」。" : "原回答暂时无法追问。")}
+        {row.scope !== "review" && "请定位代码，重新选择并添加到对话。"}
+        {Boolean(row.attachmentCount) && "原图片未保存，请重新添加。"}
+      </small></div>;
+    }
+    const occupied = Boolean(text || items.length || images.length || (replyId && replyId !== parentId));
+    return <>
+      <button type="button" className="rv-btn" disabled={busy || unavailable || occupied} onClick={() => {
+        attempt.current = null;
+        setError("");
+        if (restored.length) onRestore(restored);
+        setText(row.question);
+        focusReply(parentId);
+      }}>重新编辑</button>
+      {occupied && <small className="rv-muted"> 请先处理当前草稿或引用。</small>}
+    </>;
+  };
   const waiting = Boolean(awaitingControl || (replyId && !reply)) || (images.length > 0 && !canAskReview);
   const addImages = async (files: File[]) => {
     if (busy || !canAskReview) return;
@@ -320,7 +355,7 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, open, items, 
                     <Sparkles size={15} aria-hidden="true" />
                     <strong>Agent 回答</strong>
                     <span className="rv-question-status" data-status={question.status}>
-                      {question.status === "FAILED" && question.admissionFailed ? "未能启动，请检查权限和版本后重试" : labels[question.status]}
+                      {questionStatus(question)}
                     </span>
                     {question.answer && <CopyPathButton text={question.answer} label="复制回答" ariaLabel="复制回答" />}
                     {question.status === "FAILED" && <CopyPathButton text={question.question} label="复制问题" ariaLabel="复制问题" />}
@@ -328,6 +363,7 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, open, items, 
                   {question.answer && <div className="rv-discussion-body">
                     <Markdown privateAnswer>{question.answer}</Markdown>
                   </div>}
+                  {question.status === "FAILED" && renderRecovery(question)}
                   {question.canFollowUp === true && question.status !== "FAILED" && question.id !== replyId && <button type="button" disabled={busy}
                     className="rv-btn" onClick={() => focusReply(question.id)}>
                     {question.status === "PENDING" || question.status === "RUNNING" ? "引导或停止" : "追问"}

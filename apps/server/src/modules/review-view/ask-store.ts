@@ -6,6 +6,7 @@ export type AskStatus = "PENDING" | "RUNNING" | "COMPLETED" | "FAILED" | "CANCEL
 
 export interface VisibleQuestion {
   admissionFailed?: boolean;
+  failureReason?: "timeout" | "model_http" | null;
   canFollowUp?: boolean;
   canSteer?: boolean;
   id: string;

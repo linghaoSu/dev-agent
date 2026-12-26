@@ -80,7 +80,7 @@ export type DockerPrivateEvidenceFailureReceipt =
   DockerPrivateEvidenceIdentity & { outcome: "failed"; removed: true };
 
 export class DockerPrivateEvidenceFailedError extends Error {
-  constructor(readonly receipt: DockerPrivateEvidenceFailureReceipt) {
+  constructor(readonly receipt: DockerPrivateEvidenceFailureReceipt, readonly timedOut = false) {
     super("Private Docker evidence did not complete");
   }
 }
@@ -239,6 +239,8 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
   let containerId: string | undefined;
   let claimedIdentity: DockerPrivateEvidenceIdentity | undefined;
   let answer: string | undefined;
+  let executionTimeout: AbortSignal | undefined;
+  let timedOut = false;
   const authorization: { grant?: ExecutionGrant } = {};
   let grantUnconfirmed = false;
   try {
@@ -297,9 +299,13 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
     if (!grant?.prefix) {
       throw new Error("Private Docker evidence authorization was refused");
     }
+    // A single execution timer distinguishes a timeout from cancellation or an early CLI exit.
+    executionTimeout = AbortSignal.timeout(input.timeoutMs);
     const stdout = await runDocker(["start", "--attach", "--interactive", id], {
-      stage: "evidence execution", signal, timeout: input.timeoutMs, stdin: [grant.prefix, ...images.map(image => image.data), input.prompt].join("\n"),
+      stage: "evidence execution", timeout: 0, signal: signal ? AbortSignal.any([signal, executionTimeout]) : executionTimeout,
+      stdin: [grant.prefix, ...images.map(image => image.data), input.prompt].join("\n"),
     });
+    executionTimeout = undefined;
     const status = await runDocker(["container", "inspect", "--format", "{{.Id}} {{.State.Status}} {{.State.ExitCode}}", id],
       { stage: "exit inspection", signal });
     if (status !== `${id} exited 0`) throw new Error("Private Docker evidence lacks a successful exit");
@@ -309,6 +315,7 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
     answer = safe;
   } catch (error) {
     if (!claimedIdentity) throw error;
+    timedOut = executionTimeout?.aborted === true && !signal?.aborted;
     // An acknowledged claim can become terminal only after its exact container
     // is removed below. Never include native stdout/stderr in the failure.
   } finally {
@@ -334,6 +341,6 @@ export async function runDockerPrivateEvidence(runtime: EvidenceDockerRuntime, i
   }
   if (grantUnconfirmed) throw new Error("Private Docker evidence grant is unconfirmed");
   if (!claimedIdentity) throw new Error("Private Docker evidence claim is unconfirmed");
-  if (!answer || signal?.aborted) throw new DockerPrivateEvidenceFailedError({ ...claimedIdentity, outcome: "failed", removed: true });
+  if (!answer || signal?.aborted) throw new DockerPrivateEvidenceFailedError({ ...claimedIdentity, outcome: "failed", removed: true }, timedOut);
   return { answer, receipt: { ...claimedIdentity, exitCode: 0, removed: true } };
 }

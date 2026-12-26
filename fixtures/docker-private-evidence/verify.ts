@@ -190,6 +190,7 @@ try {
     claimContainer: identity => database.primary.claim(failed, identity),
   }).then(() => undefined, error => error);
   assert(failedRun instanceof DockerPrivateEvidenceFailedError);
+  assert.equal(failedRun.timedOut, false);
   assert.equal(await requestCount(), 2);
   assert.equal(await activeContainers(), "");
   const failure = failedRun.receipt;
@@ -213,6 +214,7 @@ try {
   abort.abort();
   const stoppedRun = await cancelled.then(() => undefined, error => error);
   assert(stoppedRun instanceof DockerPrivateEvidenceFailedError);
+  assert.equal(stoppedRun.timedOut, false);
   assert.equal(stoppedRun.receipt.taskId, stopped.taskId);
   assert.equal(stoppedRun.receipt.attemptId, "cancelled");
   assert.equal(await activeContainers(), "");
@@ -304,6 +306,23 @@ try {
     claimContainer: () => { throw new Error("Cancelled launch reached claim"); },
   }).then(() => undefined, error => error);
   assert.equal(early, beforeClaim.signal.reason);
+
+  // The provider still holds each answer. A new turn has its own deadline and grant.
+  for (const attempt of [1, 2]) {
+    const slow = await database.create();
+    const failure = await runDockerPrivateEvidence(runtime, {
+      ...task, taskId: slow.taskId, attemptId: "timeout-" + attempt, timeoutMs: 6_000,
+      claimContainer: identity => database.primary.claim(slow, identity),
+    }).catch(error => error);
+    assert(failure instanceof DockerPrivateEvidenceFailedError && failure.timedOut);
+    assert.equal(await requestCount(), 3 + attempt);
+    assert.equal(await activeContainers(), "");
+    assert.equal(await grantPresent(), false);
+    assert.equal(await database.secondary.fail(slow, failure.receipt, "timeout"), true);
+    const visible = (await database.questions.listForOwner(database.viewer)).find(row => row.id === slow.questionId);
+    assert.equal(visible?.failureReason, "timeout");
+  }
+  console.log("Docker private execution timeout: two requests, two confirmed removals, no replay");
   await verifyDockerQuestionGrants(database, image);
   console.log(`docker-private-evidence container=${id} image=${image} result=verified two_connections=verified lost_ack=no_start late_ack=no_start failure=removed_and_settled cancellation=removed_and_settled post_claim_grant=verified late_grant=revoked_without_start grant_handoff=revoked_once`);
 } finally {

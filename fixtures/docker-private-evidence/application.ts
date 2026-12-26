@@ -280,8 +280,15 @@ async function verifyPrivateQuestionOnImage(input: ApplicationInput, native: {
       } };
     },
   };
+  let unavailable = false;
+  let refusedCalls = 0;
+  const fetchModel: typeof fetch = async (url, init) => {
+    if (!unavailable) return input.modelUpstream(url, init);
+    refusedCalls++;
+    return Response.json({ error: { code: "model_not_found", message: "synthetic-private-detail" } }, { status: 404 });
+  };
   const composition = await composePrivateReviewQuestions({ db: database.db, userAuth, gitlab: ports.gitlab,
-    docker: { config, store: tasks, modelUpstream: { fetch: input.modelUpstream, redactionSecrets: [] }, connectOAuth: wire.connect,
+    docker: { config, store: tasks, modelUpstream: { fetch: fetchModel, redactionSecrets: [] }, connectOAuth: wire.connect,
       credentialGitLab: {
         getUser: async id => ({ id, state: "active" }), getProjectMemberAll: async () => ({ access_level: 30 }),
         getGroupMemberAll: async () => undefined,
@@ -390,6 +397,29 @@ async function verifyPrivateQuestionOnImage(input: ApplicationInput, native: {
     assert.equal((await read(owner + 1)).questions.some((item: { id: string }) => item.id === secondId), false);
     await database.assertNoTaskContext(secondTask, question);
     console.log("Docker private overview, explicit history, encrypted image and owner isolation verified");
+
+    unavailable = true;
+    for (const isReply of [false, true]) {
+      queued = Promise.withResolvers<string>();
+      processed = Promise.withResolvers<string>();
+      const failed = isReply ? await follow(owner) : await submit(owner, randomUUID());
+      assert.equal(failed.status, 202);
+      const failedId = (await failed.json()).id;
+      const failedTask = await queued.promise;
+      assert.equal(await processed.promise, failedTask);
+      const row = (await read(owner)).questions.find((item: { id: string }) => item.id === failedId);
+      assert.equal(row.status, "FAILED");
+      assert.equal(row.failureReason, "model_http");
+      assert.equal(row.replyToQuestionId, isReply ? id : undefined);
+      assert.equal(row.answer, null);
+      assert(!JSON.stringify(row).includes("synthetic-private-detail"));
+      assert.equal((await read(owner + 1)).questions.some((item: { id: string }) => item.id === failedId), false);
+      await database.assertNoTaskContext(failedTask, "synthetic-private-detail");
+      await worker.processTask(failedTask);
+    }
+    unavailable = false;
+    assert.equal(refusedCalls, 2);
+    console.log("Docker private model 404: initial and follow-up failed once, safe reason only");
 
     for (const state of ["temporarily_unavailable", "revoked"] as const) {
       queued = Promise.withResolvers<string>();

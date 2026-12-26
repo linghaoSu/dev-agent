@@ -21,6 +21,7 @@ export interface PrivateQuestionAccessDeps extends PrivateQuestionApiKeyDeps {
 
 export type PrivateResponseFailure = ProjectionFailure | "cancelled" | "expired" | "redirect" | "body_missing" |
   "upstream_request" | "upstream_auth" | "upstream_limit" | "upstream_server" | "mime";
+type ModelFailure = (reason: "model_http" | "timeout") => Promise<unknown>;
 
 type Binding = ReviewBinding | LiveAnswerBinding;
 interface ReviewBinding extends PrivateReviewQuestionPromptInput {
@@ -81,22 +82,22 @@ export function createSubstrateQuestionAccess(deps: PrivateQuestionAccessDeps, t
   }
 
   async function responses(binding: Binding, body: unknown, current: () => Promise<boolean>,
-    consume: () => Promise<boolean>, signal: AbortSignal, refused?: (reason: PrivateResponseFailure) => void) {
+    consume: () => Promise<boolean>, signal: AbortSignal, refused?: (reason: PrivateResponseFailure) => void, record?: ModelFailure) {
     if (!binding.inputSha256 || !body || typeof body !== "object" || Array.isArray(body) ||
         Object.keys(body).length !== 3 || !("model" in body) || body.model !== binding.model ||
         !("store" in body) || body.store !== false || !("input" in body) || typeof body.input !== "string") return;
-    return relay(binding, current, signal, refused, { input: body.input, consume });
+    return relay(binding, current, signal, refused, { input: body.input, consume }, record);
   }
 
   async function directedResponses(binding: ReviewBinding, current: () => Promise<boolean>,
-    consume: () => Promise<string[] | undefined>, signal: AbortSignal, refused?: (reason: PrivateResponseFailure) => void) {
+    consume: () => Promise<string[] | undefined>, signal: AbortSignal, refused?: (reason: PrivateResponseFailure) => void, record?: ModelFailure) {
     if ("kind" in binding || !binding.inputSha256) return;
-    return relay(binding, current, signal, refused, { consume });
+    return relay(binding, current, signal, refused, { consume }, record);
   }
 
   async function relay(binding: Binding, current: () => Promise<boolean>, signal: AbortSignal,
     refused: ((reason: PrivateResponseFailure) => void) | undefined,
-    grant: { input: string; consume(): Promise<boolean> } | { consume(): Promise<string[] | undefined> }) {
+    grant: { input: string; consume(): Promise<boolean> } | { consume(): Promise<string[] | undefined> }, record?: ModelFailure) {
     const input = await authorize(binding, current, signal);
     if (!input || ("input" in grant && grant.input !== input.prompt)) return;
 
@@ -132,6 +133,7 @@ export function createSubstrateQuestionAccess(deps: PrivateQuestionAccessDeps, t
     // A consumed OAuth grant can be diagnosed at most once. Never log a request,
     // an upstream field, an exception or an identifier, even on parse failure.
     let failure: PrivateResponseFailure | undefined = "transport";
+    let rejected = false;
     try {
       if (!live(binding, signal)) return;
       const response = await deps.modelUpstream.fetch(oauth ? "https://chatgpt.com/backend-api/codex/responses"
@@ -153,6 +155,7 @@ export function createSubstrateQuestionAccess(deps: PrivateQuestionAccessDeps, t
         else if (response.status >= 500) failure = "upstream_server";
         else if (!response.ok) failure = "upstream_request";
         else failure = !response.body ? "body_missing" : "mime";
+        rejected = !response.redirected && response.status >= 400 && response.status < 600;
         await response.body?.cancel().catch(() => undefined);
         return;
       }
@@ -163,6 +166,8 @@ export function createSubstrateQuestionAccess(deps: PrivateQuestionAccessDeps, t
         const reason = signal.aborted ? "cancelled" : !live(binding, signal) ? "expired" : failure;
         try { refused?.(reason); } catch { /* Diagnostics cannot alter the private reply. */ }
       }
+      if (rejected && !signal.aborted) await record?.("model_http");
+      else if (failure && signal.aborted && signal.reason?.name === "TimeoutError") await record?.("timeout");
     }
   }
 

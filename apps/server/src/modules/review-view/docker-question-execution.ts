@@ -108,8 +108,9 @@ export function createDockerPrivateQuestionExecution(deps: PrivateQuestionEviden
                 await deps.receipts.settle(scope, result.receipt)) return "completed" as const;
           } catch (error) {
             // A runner failure is terminal only with its confirmed removal and an exact persisted claim.
-            if (error instanceof DockerPrivateEvidenceFailedError && await deps.receipts.fail(scope, error.receipt)) {
-              return "failed" as const;
+            if (error instanceof DockerPrivateEvidenceFailedError) {
+              const reason = error.timedOut ? "timeout" : relay?.modelHttpError ? "model_http" : undefined;
+              if (await deps.receipts.fail(scope, error.receipt, reason)) return "failed" as const;
             }
           } finally {
             if (server) {
