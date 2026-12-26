@@ -90,7 +90,9 @@ export function privateQuestionProducer(db: Pick<PrismaClient, "$transaction">, 
           JOIN "Task" t ON ${binding}
           WHERE q.id = ${selection.replyToQuestionId} AND q."gitlabUserId" = ${scope.gitlabUserId}
             AND v.id = ${scope.viewId} AND v."projectId" = ${scope.projectId} AND ${currentBinding}
-            AND q.status IN ('COMPLETED', 'CANCELLED') AND q.status = t.status::text
+            AND q.status IN ('COMPLETED', 'CANCELLED') AND (q.status = t.status::text
+              OR (q.status = 'CANCELLED' AND t.status = 'RUNNING' AND t."payloadJson"->>'runnerRoute' = 'docker'
+                AND t."runClaimUntil" <= (clock_timestamp() AT TIME ZONE 'UTC')))
             AND t."payloadJson" @> ${payload}::jsonb FOR SHARE OF q`);
         if (!parent) throw new QuestionProducerUnavailable();
       }
@@ -319,7 +321,7 @@ export function postgresDockerPrivateQuestionReceipts(db: Pick<PrismaClient, "$e
     AND t."runOwner" = ${runOwner} AND t."runClaimUntil" <= (clock_timestamp() AT TIME ZONE 'UTC')
     AND ${binding} AND t."payloadJson"->>'runnerRoute' = 'docker' AND t."runnerExecutionJson" IS NULL
     AND t."payloadJson"->>'privateDockerRuntimeId' = ${runtimeId}
-    AND q.status = 'PENDING' AND ${credentialReleased} AND ${dockerTokensReleased}
+    AND q.status IN ('PENDING', 'CANCELLED') AND ${credentialReleased} AND ${dockerTokensReleased}
     AND (q."stagedExecution" IS NULL OR (${releasedResponsesGrant}))`;
   return {
     async readExpired(taskId: string, runOwner: string, runtimeId: string) {
@@ -330,12 +332,12 @@ export function postgresDockerPrivateQuestionReceipts(db: Pick<PrismaClient, "$e
       return row;
     },
     async finishExpired(taskId: string, runOwner: string, runtimeId: string, execution: unknown) {
-      const publish = Prisma.sql`${currentBinding} AND q."stagedAnswer" IS NOT NULL
+      const publish = Prisma.sql`q.status = 'PENDING' AND ${currentBinding} AND q."stagedAnswer" IS NOT NULL
         AND q."stagedExecution" @> '{"phase":"exited","removed":true,"exitCode":0}'::jsonb`;
       const [row] = await db.$queryRaw<Array<{ status: "COMPLETED" | "FAILED" }>>(Prisma.sql`
         ${lockedTask(taskId)}, finished AS (
           UPDATE "ReviewViewQuestion" q
-          SET status = CASE WHEN ${publish} THEN 'COMPLETED' ELSE 'FAILED' END,
+          SET status = CASE WHEN q.status = 'CANCELLED' THEN 'CANCELLED' WHEN ${publish} THEN 'COMPLETED' ELSE 'FAILED' END,
             images = NULL, answer = CASE WHEN ${publish} THEN q."stagedAnswer" ELSE NULL END,
             "stagedAnswer" = NULL, "stagedExecution" = NULL
           FROM "ReviewView" v, t WHERE ${expired(taskId, runOwner, runtimeId)}
@@ -376,7 +378,7 @@ export function postgresDockerPrivateQuestionReceipts(db: Pick<PrismaClient, "$e
       return (await db.$executeRaw(Prisma.sql`
         ${lockedTask(scope.taskId)}, failed AS (
           UPDATE "ReviewViewQuestion" q
-          SET status = 'FAILED', "stagedAnswer" = NULL, "stagedExecution" = NULL
+          SET status = 'FAILED', images = NULL, "stagedAnswer" = NULL, "stagedExecution" = NULL
           FROM "ReviewView" v, t WHERE ${dockerScope(scope)} AND ${dockerTokensReleased}
             AND q."stagedExecution" - 'responsesGrant' = ${claimedDockerExecution(identity)}::jsonb AND (${releasedResponsesGrant})
           RETURNING q."taskId")
@@ -406,7 +408,9 @@ export function postgresDockerPrivateQuestionReceipts(db: Pick<PrismaClient, "$e
 export function privateQuestionCancellation(db: Pick<PrismaClient, "$executeRaw">) {
   return async (scope: AskScope, id: string) => (await db.$executeRaw(Prisma.sql`
     WITH target AS MATERIALIZED (
-      SELECT t.id, q.id AS "questionId" FROM "Task" t JOIN "ReviewViewQuestion" q ON q."taskId" = t.id
+      SELECT t.id, q.id AS "questionId",
+        t.status = 'RUNNING' AND t."payloadJson"->>'runnerRoute' = 'docker' AS reap
+      FROM "Task" t JOIN "ReviewViewQuestion" q ON q."taskId" = t.id
       JOIN "ReviewView" v ON v.id = q."viewId"
       WHERE q.id = ${id} AND q."gitlabUserId" = ${scope.gitlabUserId}
         AND v.id = ${scope.viewId} AND v."projectId" = ${scope.projectId}
@@ -415,10 +419,14 @@ export function privateQuestionCancellation(db: Pick<PrismaClient, "$executeRaw"
         AND t.status IN ('PENDING', 'RUNNING') AND q.status = 'PENDING'
       FOR UPDATE OF t, q
     ), stopped AS (
-      UPDATE "ReviewViewQuestion" q SET status = 'CANCELLED', images = NULL, "stagedAnswer" = NULL, "stagedExecution" = NULL
-      FROM target WHERE q.id = target."questionId" RETURNING q."taskId"
+      -- Fence the answer immediately. Keep the exact Docker attempt recoverable until its removal is confirmed.
+      UPDATE "ReviewViewQuestion" q SET status = 'CANCELLED', images = NULL, "stagedAnswer" = NULL,
+        "stagedExecution" = CASE WHEN target.reap THEN q."stagedExecution" END
+      FROM target WHERE q.id = target."questionId" RETURNING q."taskId", target.reap
     )
-    UPDATE "Task" t SET status = 'CANCELLED', "completedAt" = (clock_timestamp() AT TIME ZONE 'UTC'),
-      "runOwner" = NULL, "runClaimUntil" = NULL, "workerPhase" = NULL
+    UPDATE "Task" t SET status = CASE WHEN stopped.reap THEN t.status ELSE 'CANCELLED' END,
+      "completedAt" = CASE WHEN NOT COALESCE(stopped.reap, false) THEN clock_timestamp() AT TIME ZONE 'UTC' END,
+      "runOwner" = CASE WHEN stopped.reap THEN t."runOwner" END,
+      "runClaimUntil" = CASE WHEN stopped.reap THEN clock_timestamp() AT TIME ZONE 'UTC' END, "workerPhase" = NULL
     FROM stopped WHERE stopped."taskId" = t.id`)) === 1;
 }

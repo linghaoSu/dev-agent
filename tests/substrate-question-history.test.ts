@@ -8,7 +8,7 @@ it("includes only complete explicit turns in chronological order within the UTF-
   const text = encodeHistory("c", "b", [latest, earlier])!;
   expect(JSON.parse(text)).toEqual([{ question: earlier.question, answer: earlier.answer },
     { question: latest.question, answer: null }]);
-  expect(buildPrivateReviewQuestionPrompt({ question: "继续" }, "{}", text)).toContain(text);
+  expect(buildPrivateReviewQuestionPrompt({ question: "继续", history: text }, "{}")).toContain(text);
   expect(buildPrivateReviewQuestionPrompt({ question: "继续" }, "{}")).not.toContain(earlier.question);
   const huge = { ...earlier, answer: "长".repeat(6000) };
   expect(JSON.parse(encodeHistory("c", "b", [latest, huge])!)).toHaveLength(1);

@@ -43,7 +43,9 @@ async function privateHistory(db: Pick<PrismaClient, "$queryRaw">, questionId: s
       AND p."headSha" = q."headSha" AND p."baseSha" = q."baseSha" AND p."startSha" = q."startSha"
       AND p."expiresAt" > (clock_timestamp() AT TIME ZONE 'UTC')
       AND (p.status = 'CANCELLED' OR (p.status = 'COMPLETED' AND p.answer IS NOT NULL))
-      AND previous.status::text = p.status AND previous."privateReviewQuestion"
+      AND previous."privateReviewQuestion" AND (previous.status::text = p.status
+        OR (p.status = 'CANCELLED' AND previous.status = 'RUNNING' AND previous."payloadJson"->>'runnerRoute' = 'docker'
+          AND previous."runClaimUntil" <= (clock_timestamp() AT TIME ZONE 'UTC')))
       AND previous.trigger = 'SESSION_ASK' AND previous.agent = 'codex'
       AND previous."projectId" = current_task."projectId" AND previous."mergeRequestIid" = current_task."mergeRequestIid"
       AND previous."headSha" = p."headSha" AND previous.generation = p.generation

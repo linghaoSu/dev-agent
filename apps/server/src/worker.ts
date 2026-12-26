@@ -4129,7 +4129,8 @@ export class Worker {
       }
       try {
         const latestTask = await this.store.getTask(taskId);
-        const sameOwner = latestTask?.status === "RUNNING" && latestTask.runOwner === runOwner;
+        const sameOwner = latestTask?.status === "RUNNING" && latestTask.runOwner === runOwner &&
+          !(privateQuestion && latestTask.runClaimUntil && Date.parse(latestTask.runClaimUntil) <= Date.now());
         if (sameOwner) {
           return;
         }

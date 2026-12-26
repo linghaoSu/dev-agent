@@ -3152,6 +3152,24 @@ describePrisma("private review view questions", () => {
     const createDocker = (text: string) => privateTasks.createDocker(viewer, randomUUID(), selection, text, expiresAt, {
       project, mergeRequest,
     }, { credentialId: "fixture", model: "synthetic-model" });
+    const stopped = (await createDocker("Stop this turn"))!;
+    const stopScope = { ...scope, ...stopped };
+    await db.$executeRawUnsafe(`UPDATE "Task" SET status = 'RUNNING', "runOwner" = $2, "runClaimUntil" = $3,
+      "payloadJson" = "payloadJson" || '{"privateDockerRuntimeId":"engine"}'::jsonb WHERE id = $1`,
+      stopped.taskId, runOwner, expiresAt);
+    const active = { ...execution, taskId: stopped.taskId };
+    expect(await firstReplica.claim(stopScope, active)).toBe(true);
+    const cancel = privateQuestionCancellation(db as Parameters<typeof privateQuestionCancellation>[0]);
+    expect(await cancel({ ...viewer, gitlabUserId: 32 }, stopped.questionId)).toBe(false);
+    expect(await cancel(viewer, stopped.questionId)).toBe(true);
+    expect(await firstReplica.stage(stopScope, { ...active, exitCode: 0, removed: true }, "Late")).toBe(false);
+    const retained = await secondReplica.readExpired(stopped.taskId, runOwner, "engine");
+    expect(retained?.execution?.containerId).toBe(active.containerId);
+    const follow = await privateTasks.createDocker(viewer, randomUUID(), { ...selection, replyToQuestionId: stopped.questionId },
+      "Continue", expiresAt, { project, mergeRequest }, { credentialId: "fixture", model: "synthetic-model" });
+    expect(follow).toBeDefined();
+    expect(await secondReplica.finishExpired(stopped.taskId, runOwner, "engine", retained!.execution)).toBe("CANCELLED");
+    expect(await store.getTask(stopped.taskId)).toMatchObject({ status: "CANCELLED" });
     const fresh = (await createDocker("Fresh synthetic question"))!;
     await store.updateProjectSettings(project.id, { projectPrompt: null }, 31);
     const cleared = (await createDocker("Another fresh synthetic question"))!;
