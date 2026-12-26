@@ -361,6 +361,31 @@ printf '%s\\n' "$6" >> "$RECEIPT"
 });
 
 describe("nightly prerelease", () => {
+  it("checks a new scheduled nightly in an isolated read-only Compose job", () => {
+    const caller = release.jobs["nightly-receiver"];
+    const compose = yaml.load(read(".github/workflows/compose-release.yml"));
+    expect(caller.uses).toBe("./.github/workflows/compose-release.yml");
+    expect(caller.if).toContain("github.event_name == 'schedule'");
+    expect(caller.if).toContain("github.run_attempt == 1");
+    expect(caller.if).toContain("needs.publish-prerelease.result == 'success'");
+    expect(caller.if).toContain("needs.substrate-addons.result == 'success'");
+    expect(caller.with["nightly-tag"]).toBe("${{ needs.prerelease-state.outputs.tag }}");
+    const job = compose.jobs.nightly;
+    expect(job["runs-on"]).toBe("ubuntu-24.04");
+    expect(job.if).toContain("github.ref == 'refs/heads/main'");
+    expect(job.if).toContain("github.event_name == 'workflow_dispatch'");
+    expect(job.if).not.toContain("pull_request");
+    expect(job.permissions).toEqual({ contents: "read", attestations: "read" });
+    expect(caller.permissions).toEqual(job.permissions);
+    const verify = job.steps.find((step: { env?: { GH_TOKEN?: string } }) => step.env?.GH_TOKEN).run;
+    expect(verify).toContain("contents/docker/substrate-codex-runner.Dockerfile?ref=$commit");
+    expect(verify).toContain('codex "$NIGHTLY_TAG"');
+    const upload = job.steps.at(-1).with;
+    expect(upload.name).toContain("${{ github.event_name }}");
+    expect(upload.path).toBe("${{ runner.temp }}/nightly-receipt.json");
+    expect(upload["if-no-files-found"]).toBe("error");
+  });
+
   it("requires verification and the four core images before publishing without an AX build", () => {
     expect(release.on.schedule).toEqual([{ cron: "17 18 * * *" }]);
     expect(release.concurrency.group).toContain("&& 'nightly'");
@@ -382,7 +407,7 @@ describe("nightly prerelease", () => {
   });
 
   it("bypasses implicit skipped ancestry without bypassing failures or cancellation", () => {
-    const workflowJobs = ["prerelease-state", "images", "publish-prerelease", "deployment-manifest"];
+    const workflowJobs = ["prerelease-state", "images", "publish-prerelease", "deployment-manifest", "nightly-receiver"];
     for (const name of workflowJobs) {
       const job = release.jobs[name];
       const condition = job.if.replace(/\s+/g, " ");
