@@ -15,6 +15,7 @@ on:
       - 'apps/server/src/http/gitlab-user-auth.ts'
       - 'apps/server/src/http/gitlab-webhook.ts'
       - 'apps/server/src/http/provider-*.ts'
+      - 'apps/server/src/http/gateway-proxy.ts'
       - 'apps/server/src/http/slash-commands.ts'
       - 'apps/server/src/http/task-actions.ts'
       - 'apps/server/src/http/task-rerun.ts'
@@ -75,7 +76,7 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm --filter @ci-agent/server prisma:generate
           pnpm --filter @ci-agent/server exec prisma migrate deploy
-          for db in stock_review stock_terminal stock_codex; do
+          for db in stock_review stock_terminal stock_codex stock_timeout; do
             docker exec "$POSTGRES_CONTAINER" createdb -U postgres -T copilot_fixture "$db"
           done
           docker pull --platform linux/amd64 "$FIXTURE_RUNNER_IMAGE"
@@ -106,6 +107,12 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/stock_review
         run: bash fixtures/docker-scoped-copilot/run-stock.sh stock-review scoped-copilot:stock-review
+      - name: Check that stock Claude stops after one Copilot header timeout
+        if: ${{ !cancelled() && steps.claude.outcome == 'success' }}
+        timeout-minutes: 4
+        env:
+          DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/stock_timeout
+        run: bash fixtures/docker-scoped-copilot/run-stock.sh stock-timeout scoped-copilot:stock-review
       - name: Exercise stock Claude terminal
         if: ${{ !cancelled() && steps.claude.outcome == 'success' }}
         env:

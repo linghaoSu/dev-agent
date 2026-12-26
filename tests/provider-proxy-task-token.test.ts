@@ -117,7 +117,12 @@ describe("Copilot upstream diagnostics", () => {
         await started;
         await vi.advanceTimersByTimeAsync(120_000);
       }
-      expect((await reply).statusCode).toBe(504);
+      const response = await reply;
+      expect(response.statusCode).toBe(504);
+      expect(response.headers["x-should-retry"]).toBe(source === "local deadline" ? "false" : undefined);
+      if (source === "local deadline") expect(response.json()).toMatchObject({
+        type: "error", error: { type: "api_error", message: expect.stringContaining("120 秒内未返回响应头") },
+      });
       const diagnostics = logLines.map(value => JSON.parse(value)).filter(value =>
         value.msg === "Copilot upstream response headers timed out" || value.msg === "Copilot upstream returned a server error");
       expect(diagnostics).toHaveLength(1);

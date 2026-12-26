@@ -21,7 +21,7 @@ import { BridgeUnsupportedError } from "../anthropic-openai-bridge.ts";
 import {
   anthropicRequestToCopilotChat, copilotChatResultToAnthropic, translateCopilotChatStreamToAnthropic,
 } from "../anthropic-copilot-chat-bridge.ts";
-import { readJsonBody } from "./gateway-proxy.ts";
+import { messagesHeadersTimeout, readJsonBody, UPSTREAM_HEADERS_TIMEOUT_MS } from "./gateway-proxy.ts";
 import { tokensEqual } from "./operator-auth.ts";
 
 /**
@@ -47,9 +47,6 @@ type ProxyAuthorization =
  * Native endpoints stay byte-exact. A bound model advertising only OpenAI
  * endpoints uses a protocol bridge, preferring Responses over Chat.
  */
-/** Upper bound on time-to-response-HEADERS from Copilot; streaming is unbounded. */
-const UPSTREAM_HEADERS_TIMEOUT_MS = 120_000;
-
 /** Distinguishes our own headers deadline from a client disconnect in abort.reason. */
 const HEADERS_TIMEOUT_SENTINEL = Symbol("copilot-headers-timeout");
 
@@ -156,7 +153,8 @@ export async function registerProviderProxy(
         format: "responses" | "chat";
         request: ReturnType<typeof anthropicRequestToResponses> | ReturnType<typeof anthropicRequestToCopilotChat>;
       } | undefined;
-      if (authorization.kind === "task" && request.method === "POST" && suffix === "/v1/messages") {
+      const isMessages = request.method === "POST" && suffix === "/v1/messages";
+      if (authorization.kind === "task" && isMessages) {
         const messages = parseMessages(rawBody);
         if (messages) {
           const catalog = await input.copilot.modelsForInference(authorization.credentialId);
@@ -228,6 +226,7 @@ export async function registerProviderProxy(
           if (abort.signal.reason === HEADERS_TIMEOUT_SENTINEL) {
             request.log.warn({ taskId, transport, elapsedMs: Math.round(performance.now() - headersStartedAt),
               timeoutMs: UPSTREAM_HEADERS_TIMEOUT_MS }, "Copilot upstream response headers timed out");
+            if (isMessages) return messagesHeadersTimeout(reply);
             return reply.code(504).send({ error: "Copilot upstream did not respond in time" });
           }
           // Client is gone; nothing to answer.

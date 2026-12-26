@@ -41,7 +41,8 @@ const image = process.env.SCOPED_COPILOT_FIXTURE_IMAGE;
 assert(databaseUrl && new URL(databaseUrl).hostname === "127.0.0.1");
 assert(image && /^sha256:[a-f0-9]{64}$/.test(image));
 const stockCodex = process.argv.includes("--stock-codex");
-const stockReview = stockCodex || process.argv.includes("--stock-review");
+const stockTimeout = process.argv.includes("--stock-timeout");
+const stockReview = stockCodex || stockTimeout || process.argv.includes("--stock-review");
 const stockTerminal = process.argv.includes("--stock-terminal");
 const stockCli = stockReview || stockTerminal;
 const exerciseMergeRequestAsk = !stockCli;
@@ -194,6 +195,7 @@ const config = loadConfig({ PUBLIC_BASE_URL: `http://${appHost}`, GITLAB_URL: `h
 const unsignedConfig = { ...config, webhookSecret: undefined, defaultAgent: "claude" as const };
 
 const modelCalls: string[] = [];
+let stalledCalls = 0;
 let exchanges = 0;
 let legacyExchanges = 0;
 let legacyForwards = 0;
@@ -252,6 +254,12 @@ const modelFetch: typeof fetch = async (input, init) => {
   assert(copilotModelsForAgent("claude").includes(body.model));
   assert(body.messages.length > 0);
   const contains = (marker: string) => body.messages.some(message => JSON.stringify(message.content ?? "").includes(marker));
+  if (stockTimeout && contains(fixtureGit.head)) {
+    if (++stalledCalls > 1) return Response.json({ error: "Unexpected retry" }, { status: 400 });
+    return new Promise<Response>((_resolve, reject) => {
+      init.signal!.addEventListener("abort", () => reject(init.signal!.reason), { once: true });
+    });
+  }
   const interactive = contains("fixture interactive request");
   const ordinaryAsk = contains(askQuestion);
   modelCalls.push(interactive ? "interactive" : ordinaryAsk ? "ask" : "task");
@@ -484,11 +492,22 @@ async function verify() {
   await until("ordinary queue delivery", () => processed.has(taskId) ? true : undefined);
   await Promise.race([
     processed.get(taskId),
-    delay(90_000, undefined, { ref: false }).then(() => { throw new Error("Worker did not settle the bound review"); }),
+    delay(stockTimeout ? 180_000 : 90_000, undefined, { ref: false }).then(() => { throw new Error("Worker did not settle the bound review"); }),
   ]);
   const completed = await store.getTask(taskId);
   assert(completed);
   if (completed.containerId) dockerContainerIds.add(completed.containerId);
+  if (stockTimeout) {
+    assert.equal(stalledCalls, 1, "Claude must not replay a Messages request after the proxy deadline");
+    assert.equal(completed.status, "FAILED");
+    assert.equal(completed.headSha, fixtureGit.head);
+    assert(completed.errorMessage?.includes("120 秒内未返回响应头"), "The task did not retain its safe header timeout diagnosis");
+    assert.equal(completed.reportStatus, "REPORTED");
+    assert.equal(reviewDiscussions.length, 0);
+    assert((await db.proxyTaskToken.findFirst({ where: { taskId, credentialId: scoped.id }, select: { revokedAt: true } }))?.revokedAt);
+    console.log("Stock Claude stopped after one 120s Messages header deadline and revoked its scoped task token.");
+    return;
+  }
   assert.equal(completed.status, "COMPLETED",
     `status=${completed.status} native_auth_probes=${authChecks} batch_starts=${batchStarts} provider_calls=${modelCalls.length}`);
   assert.equal(providerResolvedFromTask(completed)?.credentialId, scoped.id);
