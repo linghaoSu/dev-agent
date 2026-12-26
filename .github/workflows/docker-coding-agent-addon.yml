@@ -1,0 +1,46 @@
+name: Verify Docker coding agent addon
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/docker-coding-agent-addon.yml'
+      - 'fixtures/docker-coding-agent-addon/**'
+      - 'tests/coding-agent-addons.test.ts'
+      - 'apps/server/src/coding-agent-addons.ts'
+      - 'apps/server/src/credential-*.ts'
+      - 'apps/server/src/http/credential*.ts'
+      - 'apps/server/src/interactive-login*.ts'
+      - 'apps/server/src/runner-options.ts'
+      - 'packages/runner/src/**'
+      - 'packages/shared/src/types.ts'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-coding-agent-addon-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  docker-coding-agent-addon:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '26'
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @ci-agent/server prisma:generate
+      - name: Log in, verify and launch in isolated Docker containers
+        run: |
+          docker build --network none --iidfile "$RUNNER_TEMP/ink.id" -f - fixtures/docker-coding-agent-addon <<'DOCKERFILE'
+          FROM node:26-bookworm-slim
+          COPY --chmod=0755 dev-agent-addon /usr/local/bin/dev-agent-addon
+          DOCKERFILE
+          ADDON_FIXTURE_IMAGE="$(cat "$RUNNER_TEMP/ink.id")" pnpm exec vitest run tests/coding-agent-addons.test.ts --reporter=verbose

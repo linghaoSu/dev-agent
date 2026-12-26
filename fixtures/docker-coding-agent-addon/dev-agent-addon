@@ -1,0 +1,26 @@
+#!/bin/sh
+set -eu
+test "$CI_AGENT_RUNNER_AGENT" = addon-ink
+file="$DEV_AGENT_AUTH_DIR/auth.json"
+case "$*" in
+  "auth login")
+    test -t 0
+    test -z "${GITLAB_TOKEN:-}"
+    test ! -e /work/task-marker
+    echo 'Confirm the test device'
+    umask 077
+    printf '%s' '{"ticket":"synthetic-ink"}' > "$file"
+    chown --reference="$DEV_AGENT_AUTH_DIR" "$file"
+    ;;
+  "auth check")
+    test ! -e /work/task-marker
+    grep -q '"ticket":"synthetic-ink"' "$file"
+    ;;
+  run)
+    test -f task-marker
+    test "$(cat)" = "synthetic prompt"
+    grep -q '"ticket":"synthetic-ink"' "$file"
+    echo "ink completed"
+    ;;
+  *) exit 2 ;;
+esac

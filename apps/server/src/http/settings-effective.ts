@@ -239,7 +239,7 @@ async function projectResolvers(deps: SettingsEffectiveRoutesDeps, projectId: nu
     ["credential.distribution", () => {
       const configured = projectSettings.credentialDistribution;
       return configured && Object.keys(configured).length > 0
-        ? { value: Object.fromEntries(Object.entries(configured).filter(([, mode]) => mode !== undefined).map(([id, mode]) => [id, mode!])), source: { layer: "project" } }
+        ? { value: Object.fromEntries(Object.entries(configured).filter((entry): entry is [string, NonNullable<typeof entry[1]>] => entry[1] !== undefined)), source: { layer: "project" } }
         : { value: {}, source: { layer: "default" } };
     }],
     ...await skillResolvers(store, projectId, projectPath, skillRows),

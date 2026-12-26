@@ -14,6 +14,13 @@ import {
 } from "../apps/server/src/credential-redaction.ts";
 
 describe("credentialTokenSourceDirs", () => {
+  it("feeds opaque addon values into the task log redactor", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "ink-"));
+    await writeFile(path.join(dir, "auth.json"), '{"ticket":"synthetic-vendor-value"}');
+    const sources = credentialTokenSourceDirs("addon-ink", { serverDir: dir });
+    expect(await readCredentialSecrets(sources, vi.fn())).toEqual(["synthetic-vendor-value"]);
+  });
+
   it("uses the task's own injected directory under enforce", () => {
     expect(
       credentialTokenSourceDirs("claude", {

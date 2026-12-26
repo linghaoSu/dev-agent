@@ -5,7 +5,8 @@
 import type { FastifyRequest } from "fastify";
 
 import type { ServerAppDependencies } from "../app.ts";
-import { AUTH_CONFIGURABLE_AGENTS, type AuthConfigurableAgent } from "../credential-storage.ts";
+import { configuredAgents } from "../coding-agent-addons.ts";
+import type { AuthConfigurableAgent } from "../credential-storage.ts";
 import { credentialCandidatesForAgent } from "../credential-system-fallback.ts";
 import type { SystemCredentialRoute } from "../auth-sources.ts";
 import { ProviderAuthError } from "../provider-auth.ts";
@@ -77,7 +78,7 @@ export function createSystemCredentialRouting({ config, store, userAuth, launchG
   /** system 层的最终路由，与任务启动共用 owner/manager 资格解析。 */
   const systemCredentialRoutes = async (): Promise<Partial<Record<AuthConfigurableAgent, SystemCredentialRoute>>> => {
     const result: Partial<Record<AuthConfigurableAgent, SystemCredentialRoute>> = {};
-    for (const agent of AUTH_CONFIGURABLE_AGENTS) {
+    for (const agent of configuredAgents(config)) {
       const resolved = await resolveSystemCredentialRoute(agent);
       if (!resolved) continue;
       const row = await store.getCredential(resolved.credentialId);

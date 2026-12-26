@@ -1,10 +1,14 @@
-import { describe, expect, it } from "vitest";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { credentialsApp } from "./helpers/credentials-api.ts";
+import { describe, expect, it, vi } from "vitest";
 import { parseSlashCommand } from "../packages/shared/src/commands.ts";
-import { ADDON_EXECUTABLE, agentProbeCommand, buildRunnerCommand } from "../packages/runner/src/index.ts";
+import { ADDON_EXECUTABLE, DockerAgentRunner, agentProbeCommand, buildRunnerCommand } from "../packages/runner/src/index.ts";
 import { resolveCredentialInjection } from "../apps/server/src/credential-injection.ts";
 import { loadConfig } from "../apps/server/src/config.ts";
 import { loginCommandFor } from "../apps/server/src/interactive-login-command.ts";
-import { interactiveLoginEnv, interactiveLoginMounts, runnerImageForAgent } from "../apps/server/src/runner-options.ts";
+import { interactiveLoginEnv, interactiveLoginMounts, runnerEnvForIssue, runnerImageForAgent, runnerVolumeMounts } from "../apps/server/src/runner-options.ts";
 import { getRunnerStatuses } from "../apps/server/src/runner-status.ts";
 
 const agent = "addon-ink";
@@ -51,3 +55,47 @@ describe("coding agent addons", () => {
     }
   });
 });
+
+it.runIf(process.env.ADDON_FIXTURE_IMAGE)("Docker verifies an interactive login and runs with the same scoped credential", async () => {
+  const runner = new DockerAgentRunner();
+  const harness = await credentialsApp({ runner });
+  const workspace = await mkdtemp(path.join(tmpdir(), "ink-workspace-"));
+  const { app, headers, config, store } = harness;
+  try {
+    config.codingAgentAddons = [{ id: agent, displayName: "Ink", image: process.env.ADDON_FIXTURE_IMAGE!, login: ["interactive"] }];
+    config.credentialsRootHost = config.credentialsRoot;
+    config.runnerDockerNetwork = "none";
+    const created = await app.inject({
+      method: "POST", url: "/api/credentials", headers,
+      payload: { agent, method: "oauth", label: "Ink", source: "interactive" },
+    });
+    expect(created.statusCode).toBe(201);
+    const credentialId = created.json().id;
+    const url = "/api/credentials/" + credentialId + "/interactive-login";
+    const started = await app.inject({ method: "POST", url, headers });
+    expect(started.statusCode).toBe(201);
+    await vi.waitFor(async () => {
+      const read = await app.inject({ url, headers });
+      expect(read.json().session).toMatchObject({ status: "closed", verified: { ok: true } });
+    }, { timeout: 30_000, interval: 250 });
+    expect((await store.getCredential(credentialId))?.verifiedOk).toBe(true);
+    const injection = await resolveCredentialInjection({
+      config, agent, credentialId, getCredential: id => store.getCredential(id),
+    });
+    expect(injection?.hostDir).toBeTruthy();
+    await writeFile(path.join(workspace, "task-marker"), "synthetic");
+    const output: string[] = [];
+    const exit = await runner.executePrompt({
+      agent, taskId: "addon-ink-task", projectPath: "sample/ink", prompt: "synthetic prompt",
+      workspaceHostPath: workspace, dockerNetwork: "none", runnerImage: runnerImageForAgent(config, agent),
+      env: runnerEnvForIssue(config, injection),
+      volumeMounts: runnerVolumeMounts(config, { agent, credentialInjection: injection }),
+    }, { onStdout: chunk => output.push(chunk), onStderr: chunk => output.push(chunk) });
+    expect(exit, output.join("")).toBe(0);
+    expect(output.join("")).toContain("ink completed");
+  } finally {
+    await harness.cleanup();
+    await rm(workspace, { recursive: true, force: true });
+    vi.unstubAllGlobals();
+  }
+}, 60_000);
