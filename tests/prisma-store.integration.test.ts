@@ -524,11 +524,20 @@ describePrisma("Substrate Actor run reservations", () => {
     await git("init", "--template=", "--object-format=sha1");
     await git("commit", "--allow-empty", "-m", "base");
     const baseSha = await git("rev-parse", "HEAD");
-    await git("commit", "--allow-empty", "-m", "head");
+    await writeFile(path.join(root, "reviewed.txt"), "private session fixture");
+    await git("add", "reviewed.txt");
+    await git("commit", "-m", "head");
     const targetSha = await git("rev-parse", "HEAD");
 
     const project = { id: 21, pathWithNamespace: "fixture/secondary" };
-    const route = { project, gitlabOrigin: "https://fixture.example", templateVersion: "c".repeat(40) };
+    const { sessionActorTemplate } = await import("../apps/server/src/runtime/substrate/session-template.ts");
+    const { template, version } = sessionActorTemplate({
+      atespace: intent.actor.atespace, packProject: project, sessionOrigin: "https://sessions.example.invalid",
+      workerSelector: { sandbox: "gvisor" }, resources: { cpuMillicores: 1000, memoryBytes: 1024 ** 3 },
+      images: { session: "ghcr.io/example/session@sha256:" + "a".repeat(64),
+        checkout: "ghcr.io/example/checkout@sha256:" + "b".repeat(64) },
+    });
+    const route = { project, gitlabOrigin: "https://fixture.example", templateVersion: version };
     const source = await tasks.createTask({ agent: "codex", trigger: "SLASH_REVIEW", headSha: targetSha,
       generation: 1, project, mergeRequest: { iid: 17, sourceBranch: "topic", targetBranch: "main" },
       payload: { runnerSubstrateReview: true } });
@@ -536,16 +545,19 @@ describePrisma("Substrate Actor run reservations", () => {
     await db.substrateReviewReceipt.create({ data: { runId: taskId, taskId, targetSha, managerKey: "test-key",
       input: { targetSha, baseSha, targetBranch: "main", repositoryUrl: "https://fixture.example/fixture/secondary.git",
         prompt: "must never be returned" }, result: { status: "completed", targetSha } } });
-    await db.task.update({ where: { id: taskId }, data: { status: "COMPLETED", substrateReviewRunId: taskId } });
+    await db.task.update({ where: { id: taskId }, data: { startedAt: new Date(), status: "COMPLETED", substrateReviewRunId: taskId } });
     const key = "21:17";
     await db.mergeRequestLifecycle.upsert({ where: { key }, update: {}, create: { key, projectId: 21, mergeRequestIid: 17,
       headSha: targetSha, generation: 1, containerId: "", workspacePath: "", status: "OPEN" } });
-    const opening = await tasks.createSession(taskId, "codex", undefined, "2100-01-01T00:00:00.000Z");
+    const open = (gitlabUserId: number) => tasks.createSession(taskId, "codex", undefined, "2100-01-01T00:00:00.000Z", {
+      owner: { gitlabUserId, gitlabUsername: "tester" }, substrateSource: { headSha: targetSha, generation: 1 },
+    });
+    const opening = await open(17);
     const sessionId = opening.id;
-    await db.agentSession.update({ where: { id: sessionId }, data: { gitlabUserId: 17 } });
+    await expect(open(18)).rejects.toMatchObject({ reason: "session_owned_by_other_user" });
     const actor = { ...intent.actor, uid: randomUUID() };
     await runs.reserve({ ...intent, taskId, runId: sessionId, sessionId, targetSha, templateVersion: route.templateVersion,
-      actorTemplate: { atespace: actor.atespace, name: "ci-session-" + route.templateVersion } });
+      actorTemplate: template.metadata });
     await runs.compareAndSet(sessionId, 0, { state: "starting", actorUid: actor.uid });
     const read = () => sessionPackLease(db, actor, route);
     await expect(read()).resolves.toBeUndefined();
@@ -576,7 +588,11 @@ describePrisma("Substrate Actor run reservations", () => {
     const mr = { iid: 17, project_id: 21, target_project_id: 21, source_project_id: 21, source_branch: "topic",
       target_branch: "main", state: "opened", diff_refs: { head_sha: targetSha, base_sha: baseSha } };
     let allowed = true, revoke = false;
+    let onFetch: (() => Promise<void>) | undefined;
     const workspace = { prepareVerifiedViewEvidence: vi.fn(async () => {
+      const callback = onFetch;
+      onFetch = undefined;
+      await callback?.();
       const workspacePath = path.join(root, `copy-${randomUUID()}.git`);
       await git("clone", "--bare", "--no-local", root, workspacePath);
       if (revoke) allowed = false;
@@ -604,7 +620,14 @@ describePrisma("Substrate Actor run reservations", () => {
     expect((await intake().inject({ url, headers })).statusCode).toBe(404);
     expect(workspace.prepareVerifiedViewEvidence).not.toHaveBeenCalled();
     mr.source_project_id = 21;
+    let concurrent: unknown;
+    onFetch = async () => {
+      const busy = await app.inject({ url, headers });
+      concurrent = [busy.statusCode, busy.headers["retry-after"], busy.rawPayload.length];
+    };
     const response = await app.inject({ url, headers });
+    expect(concurrent).toEqual([429, "10", 0]);
+    expect(workspace.prepareVerifiedViewEvidence).toHaveBeenCalledTimes(1);
     expect(response.statusCode).toBe(200);
     expect(response.headers["cache-control"]).toBe("no-store");
     expect(response.rawPayload.subarray(0, 4).toString()).toBe("PACK");
@@ -614,9 +637,35 @@ describePrisma("Substrate Actor run reservations", () => {
     expect(denied.statusCode).toBe(404);
     expect(denied.rawPayload.length).toBe(0);
     expect(workspace.prepareVerifiedViewEvidence).toHaveBeenCalledTimes(2);
+    const discovery = new SubstrateSessionCheckoutStore(db);
+    const input = await discovery.input(actor);
+    expect(input).toEqual({ runId: sessionId, actorUid: actor.uid, targetSha, baseSha, targetBranch: "main",
+      repositoryUrl: "https://fixture.example/fixture/secondary.git" });
+    allowed = true;
     await tasks.closeSession(taskId, sessionId, 17);
     await expect(read()).resolves.toBeUndefined();
-  }, 45_000);
+    await expect(discovery.input(actor)).resolves.toBeUndefined();
+    const closed = await app.inject({ url, headers });
+    expect(closed.statusCode).toBe(404);
+    expect(closed.rawPayload.length).toBe(0);
+    expect(workspace.prepareVerifiedViewEvidence).toHaveBeenCalledTimes(2);
+    if (process.env.GITHUB_ACTIONS === "true") {
+      // Replay only the successful response obtained before revocation. No remote or credentials are mounted.
+      const checkout = template.containers.find(container => container.name === "gitlab-checkout")!;
+      const [entry, ...command] = checkout.command!;
+      const docker = (...args: string[]) => promisify(execFile)("docker", args, { timeout: 120_000 });
+      await writeFile(path.join(root, "fixture.pack"), response.rawPayload);
+      await writeFile(path.join(root, "fixture.json"), JSON.stringify(input));
+      const image = "dev-agent-checkout:session";
+      await docker("build", "-f", "docker/substrate-review-checkout.Dockerfile", "-t", image, ".");
+      const container = await docker("run", "--rm", "--network", "none", "--pull", "never",
+        "-v", path.join(root, "fixture.pack") + ":/fixture.pack:ro", "-v", path.join(root, "fixture.json") + ":/fixture.json:ro",
+        "-v", path.resolve("tests/helpers/checkout-response.mjs") + ":/fixture.mjs:ro",
+        ...checkout.env!.flatMap(item => ["-e", item.name + "=" + item.value]),
+        "-e", "NODE_OPTIONS=--import=/fixture.mjs", "--entrypoint", entry!, image, ...command, ...checkout.args!);
+      expect(container.stdout).toContain("Verified bounded checkout " + targetSha + " (Session)");
+    }
+  }, 180_000);
 
   it("serves only the selected signed review's read-only checkout to the current native Session Actor", async () => {
     const db = await freshPrismaClient();
@@ -1259,16 +1308,6 @@ describePrisma("Substrate review intake receipts", () => {
         ...(large ? ["-e", "EXPECT_LARGE_DIGEST=" + sha256] : []),
         image, "--checkout-pack-v1", ...(large ? ["--large-review"] : []));
       expect(container.stdout).toContain("Verified bounded checkout " + headSha);
-      if (!updated && !large) {
-        await writeFile(path.join(root, "fixture.json"), JSON.stringify({ runId: randomUUID(), actorUid: actor.uid,
-          targetSha: headSha, baseSha, targetBranch: "main", repositoryUrl: "https://git.example.test/sample/project.git" }));
-        const session = await docker("run", "--rm", "--network", "none", "--pull", "never",
-          "-v", path.join(root, "fixture.pack") + ":/fixture.pack:ro", "-v", path.join(root, "fixture.json") + ":/fixture.json:ro",
-          "-v", path.resolve("tests/helpers/checkout-response.mjs") + ":/fixture.mjs:ro",
-          "-e", "NODE_OPTIONS=--import=/fixture.mjs", "-e", "CI_AGENT_SESSION_ORIGIN=" + route.reviewOrigin,
-          image, "--checkout-pack-v1");
-        expect(session.stdout).toContain("Verified bounded checkout " + headSha + " (Session)");
-      }
     }
   }, 180_000);
 

@@ -5,14 +5,15 @@ import type { TaskStore } from "../../store.ts";
 import { glabClientConfigForOrigin, issueGlabProxyGrant } from "../../glab-proxy-grant.ts";
 import type { ActorRunStore } from "./actor-run-store.ts";
 import type { SubstrateActorService } from "./actor-service.ts";
-import { parseGlobalEgressAllowedRules, readSubstrateSessionRouter, reviewEgressSettings, type SubstrateReviewOptions, type SubstrateSessionOptions } from "./review-config.ts";
+import { parseGlobalEgressAllowedRules, readSubstrateSessionRouter, reviewEgressSettings, type SubstrateAdditionalReview, type SubstrateReviewOptions, type SubstrateSessionOptions } from "./review-config.ts";
 import { registerSubstrateSessionBoot, SUBSTRATE_SESSION_AUDIENCE } from "./session-boot-intake.ts";
 import { SubstrateSessionBootStore } from "./session-boot-store.ts";
 import { registerSubstrateSessionCheckout, SubstrateSessionCheckoutStore } from "./session-checkout.ts";
 import { SubstrateSessionIdleStore } from "./session-idle-store.ts";
 import { SubstrateSessionModelStore } from "./session-model-store.ts";
 import { NativeSubstrateSessionRuntime } from "./session-runtime.ts";
-import { ensureSessionActorTemplate } from "./session-template.ts";
+import { sessionPackLease } from "./session-pack-lease.ts";
+import { sessionActorTemplate, ensureSessionActorTemplate } from "./session-template.ts";
 import { holdSubstrateSessionTeardown } from "./session-teardown.ts";
 
 interface CompositionInput {
@@ -23,6 +24,7 @@ interface CompositionInput {
   atespace: string;
   review: SubstrateReviewOptions;
   settings: SubstrateSessionOptions;
+  additionalReviews: readonly SubstrateAdditionalReview[];
   control: SubstrateControlClient;
   runs: ActorRunStore;
   actors: SubstrateActorService;
@@ -45,6 +47,7 @@ export async function createNativeSessionComposition(config: CompositionInput) {
     }] } } }];
   });
   if (rules.length !== 2) throw new Error("Invalid native Session Actor egress configuration");
+  const packRules = rules.filter(rule => rule.https?.hostnames.includes(reviewHost));
   rules.push(...parseGlobalEgressAllowedRules(config.globalEgressAllowedHosts, rules));
   const router = await readSubstrateSessionRouter(settings);
   const boot = new SubstrateSessionBootStore(db);
@@ -53,15 +56,28 @@ export async function createNativeSessionComposition(config: CompositionInput) {
   const templateInput = {
     atespace, workerSelector: review.workerSelector, resources: review.resources, sessionOrigin: reviewOrigin, images: settings.images,
   };
+  const secondary = new Map(config.additionalReviews.flatMap(route => {
+    if (!route.sessionImages) return [];
+    if (packRules.length !== 1) throw new Error("Invalid secondary Session intake");
+    const input = { packProject: route.project, atespace, workerSelector: route.workerSelector, resources: route.resources,
+      sessionOrigin: reviewOrigin, images: route.sessionImages };
+    const templateVersion = sessionActorTemplate(input).version;
+    return [[route.project.id, { project: route.project, templateVersion, gitlabOrigin, input,
+      allowUpdatedReview: route.allowUpdatedReview === true }] as const];
+  }));
   const sessions = new NativeSubstrateSessionRuntime({
+    secondary,
     sessions: store, project: review.project, actors, runs, control, idle, ...router,
     currentBoot: (taskId, sessionId, actorUid) => boot.current(taskId, sessionId, actorUid),
     reserveTeardown: owner => holdSubstrateSessionTeardown(db, owner),
     stageModel: binding => model.stage(binding),
     async plan(task, opening, _user, signal) {
       if (!task.headSha) throw new Error("Substrate Session requires a fixed checkout revision");
-      const template = await ensureSessionActorTemplate(control, templateInput, signal);
-      return { ...template, runId: opening.id, sessionId: opening.id, taskId: task.id, targetSha: task.headSha, atespace, rules };
+      const extra = secondary.get(task.project.id);
+      if (!extra && task.project.id !== review.project.id) throw new Error("Session project changed");
+      const template = await ensureSessionActorTemplate(control, extra?.input ?? templateInput, signal);
+      return { ...template, runId: opening.id, sessionId: opening.id, taskId: task.id, targetSha: task.headSha, atespace,
+        rules: extra ? packRules : rules };
     },
   });
 
@@ -78,7 +94,7 @@ export async function createNativeSessionComposition(config: CompositionInput) {
           config.glabProxyKey ? store.getTask(opening.taskId) : Promise.resolve(undefined),
         ]);
         if (selected?.bootId !== binding.bootId || inputRevision === undefined) return;
-        const glab = config.glabProxyKey && task
+        const glab = config.glabProxyKey && task?.project.id === review.project.id
           ? glabClientConfigForOrigin(
               config.gitlabOrigin,
               reviewOrigin,
@@ -102,5 +118,18 @@ export async function createNativeSessionComposition(config: CompositionInput) {
       },
     });
   }
-  return { sessions, register, issuer, readEndpoint: router.readEndpoint };
+
+  async function packLease(actor: import("./review-receipt.ts").SubstrateActorIdentity) {
+    const run = await db.substrateActorRun.findUnique({
+      where: { actorUid_historyKey: { actorUid: actor.uid, historyKey: "" } },
+      select: { taskId: true, sessionId: true },
+    });
+    if (!run?.sessionId) return;
+    const task = await store.getTask(run.taskId);
+    const route = task && secondary.get(task.project.id);
+    if (!task || !route || !sessions.acceptsTask(task)) return;
+    return sessionPackLease(db, actor, route);
+  }
+  return { sessions, register, issuer, readEndpoint: router.readEndpoint,
+    packLease: secondary.size ? packLease : undefined };
 }

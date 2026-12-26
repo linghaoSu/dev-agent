@@ -430,7 +430,7 @@ export async function loadSubstrateRuntime(input: {
       }) : undefined;
     const interactive = session && review && input.issuer && input.store ? await createNativeSessionComposition({
       db: input.db, store: input.store, issuer: input.issuer, gitlabOrigin: input.gitlabBaseUrl, atespace,
-      review, settings: session, control, runs, actors,
+      review, settings: session, control, runs, actors, additionalReviews,
       ...(input.glabProxyKey ? { glabProxyKey: input.glabProxyKey } : {}),
       ...(input.globalEgressAllowedHosts?.length ? { globalEgressAllowedHosts: input.globalEgressAllowedHosts } : {}),
     }) : undefined;

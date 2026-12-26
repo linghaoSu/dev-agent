@@ -62,7 +62,7 @@ async function fixture(overrides: Partial<AppConfig> = {}) {
   const start = vi.fn(async () => ({ process, redactor: createSecretRedactor([]) }));
   const sessions = new SessionManager(store, cfg, runner);
   sessions.installSubstrateSessions({
-      acceptsProject: id => id === 123, start, close: vi.fn(async () => {}),
+    acceptsProject: id => id === 123, acceptsTask: task => task.project.pathWithNamespace === "test/substrate", start, close: vi.fn(async () => {}),
   });
   const userAuth = new GitLabUserAuth(cfg, store);
   let signedIn: AuthenticatedGitLabUser | undefined = user();

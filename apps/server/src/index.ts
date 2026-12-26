@@ -530,6 +530,13 @@ const app = await createServerApp({
   gitlabBot: gitlabClient,
 });
 substrateRuntime?.interactive?.register(app);
+if (substrateRuntime?.interactive?.packLease) {
+  const { registerSessionPackIntake } = await import("./runtime/substrate/session-pack-intake.ts");
+  const { authorizeChatGptSessionModel } = await import("./http/route-access.ts");
+  registerSessionPackIntake(app, { issuer: substrateRuntime.interactive.issuer, lease: substrateRuntime.interactive.packLease,
+    store, gitlab: gitlabClient, workspace: workspaceProvider,
+    authorizeOwner: authorizeChatGptSessionModel(store, userAuth, "substrate") });
+}
 privateReviewQuestions.register?.(app);
 if (config.substrateActorJwtIssuer && reviewIntake) {
   const { substrateActorVerifier } = await import("./runtime/substrate/review-intake.ts");

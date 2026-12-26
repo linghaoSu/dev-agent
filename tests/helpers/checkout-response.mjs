@@ -31,5 +31,8 @@ process.once("beforeExit", () => {
   assert.equal(git("rev-parse", "HEAD"), input.targetSha);
   assert.equal(git("rev-parse", "refs/remotes/origin/main"), input.baseSha);
   assert.equal(git("remote"), "");
+  if (session) {
+    assert.equal(readFileSync("/workspace/reviewed.txt", "utf8"), "private session fixture");
+  }
   console.log("Verified bounded checkout " + input.targetSha + (session ? " (Session)" : ""));
 });
