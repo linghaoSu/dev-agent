@@ -14,3 +14,4 @@ run tests/substrate-session-idle-store.integration.test.ts
 run tests/substrate-session-turn-grants.integration.test.ts
 run tests/review-view-scope-migration.test.ts
 run tests/task-control.integration.test.ts
+run tests/substrate-route-audit.integration.test.ts

@@ -61,6 +61,34 @@ docker compose --project-name dev-agent --env-file deploy/.env \
 
 This lists services only. Verify page interaction, preview, recording and cancellation on Playwright. Stop the old containers before dropping the override and legacy URLs. Existing artifacts retain their access rules and retention periods.
 
+## Check task routing before expanding Substrate
+
+From the repository root, run the following against the deployment database
+with a read-only account. The report uses the last 48 hours of task creation
+time on the database clock. It emits project IDs, triggers, agents, task
+statuses, evidence categories and counts. It does not print task content.
+
+```sh
+psql -X -v ON_ERROR_STOP=1 -c 'BEGIN READ ONLY' -c "SET LOCAL statement_timeout = '15s'" \
+  -f scripts/substrate-route-audit.sql -c 'COMMIT'
+```
+
+Each task counts once. Interpret the categories before estimating coverage.
+
+- `substrate_actor` joins the task and run IDs to a non-session Actor UID.
+  `substrate_run` has only a review run ID, a receipt or a prewarm ledger.
+  Neither proves a model response. Auxiliary indexing and independent
+  terminal sessions do not determine the parent task's route.
+- `docker_retained` identifies a Docker execution intent bound to this task.
+  `docker_marker` and `substrate_marker` indicate a saved route marker.
+  `legacy_ax` identifies an AX route or execution record. Inconsistent
+  backend signals appear as `mixed`. Review those separately.
+- `container_only` means the task has a container ID without backend proof.
+  Unclaimed tasks without evidence appear as `pending`. Other missing records
+  appear as `no_evidence`, including early failures or tasks needing no runner.
+  Check status before treating an absence as a migration gap. Never count
+  these groups as confirmed Docker execution.
+
 ## Deploy images from a release
 
 The release job reads the OCI manifest for each image digest anonymously before it
