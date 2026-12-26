@@ -1,6 +1,7 @@
+import { parseCodingAgentAddons, type CodingAgentAddon } from "./coding-agent-addons.ts";
 import path from "node:path";
 import { COMPONENT_DOCS_DEFAULTS, DEFAULT_LOOKUP_CONFIG, parseComponentDocsSources, type ComponentDocsOptions, type LookupConfig } from "./review-view-config.ts";
-import { DEFAULT_TRIVIA_EXTENSIONS, DEFAULT_TRIVIA_MAX_CHANGED_LINES, DEFAULT_TRIVIA_MAX_FILE_BYTES, type AgentName } from "@ci-agent/shared";
+import { isCodingAgentAddon, DEFAULT_TRIVIA_EXTENSIONS, DEFAULT_TRIVIA_MAX_CHANGED_LINES, DEFAULT_TRIVIA_MAX_FILE_BYTES, type AgentName } from "@ci-agent/shared";
 import type { MergeRequestReviewTriggerField } from "@ci-agent/gitlab";
 import type { RunnerBackend } from "@ci-agent/runner";
 
@@ -47,6 +48,7 @@ export interface AppConfig {
   autoFixDecisionAgent?: AgentName;
   mrAutoFixDebounceMs?: number;
   defaultAgent: AgentName;
+  codingAgentAddons?: CodingAgentAddon[];
   /**
    * Pattern-based secret fallback on stored task text. Absent = ON.
    *
@@ -825,6 +827,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     autoFixDecisionAgent: parseOptionalAgent(env.MR_AUTO_FIX_DECISION_AGENT),
     mrAutoFixDebounceMs: parseNonNegativeInteger(env.MR_AUTO_FIX_DEBOUNCE_MS, 10_000),
     defaultAgent: parseAgent(env.DEFAULT_AGENT),
+    codingAgentAddons: parseCodingAgentAddons(env.CODING_AGENT_ADDONS),
     secretPatternRedactionEnabled: parseBooleanWithDefault(env.SECRET_PATTERN_REDACTION_ENABLED, true),
     runnerImage: env.RUNNER_IMAGE ?? "ci-agent-runner:latest",
     runnerImages: parseAgentMap({
@@ -1181,7 +1184,7 @@ function parseIntegrationParamConfig(
 }
 
 function parseAgent(value: string | undefined): AgentName {
-  if (value === "claude" || value === "opencode") {
+  if (value === "claude" || value === "opencode" || isCodingAgentAddon(value)) {
     return value;
   }
   return "codex";

@@ -2420,6 +2420,21 @@ describePrisma("connected project directory", () => {
   });
 });
 
+describePrisma("Coding agent addon identity", () => {
+  it("round-trips the exact task and session id and clears it on a built-in reopen", async () => {
+    const store = new PrismaTaskStore(await freshPrismaClient());
+    const task = await store.createTask({
+      trigger: "SLASH_REVIEW", agent: "addon-ink", project: { id: 17, pathWithNamespace: "test/ink" }, payload: {},
+    });
+    expect((await store.getTask(task.id))?.agent).toBe("addon-ink");
+    const expiry = new Date(Date.now() + 60_000).toISOString();
+    await store.createSession(task.id, "addon-pen", undefined, expiry);
+    expect((await store.getSession(task.id))?.agent).toBe("addon-pen");
+    await store.createSession(task.id, "codex", undefined, expiry);
+    expect((await store.getSession(task.id))?.agent).toBe("codex");
+  });
+});
+
 describePrisma("Cursor enum removal migration", () => {
   it("rolls back on a stale preference and preserves existing supported tasks and sessions", async () => {
     const db = await freshPrismaClient();
@@ -2445,7 +2460,7 @@ describePrisma("Cursor enum removal migration", () => {
     await db.$executeRawUnsafe(`INSERT INTO "RunPreference" ("id", "scopeKind", "perAgent", "updatedAt")
       VALUES ('old-preference', 'system', '{"claude":{"model":"supported"},"cursor":{"model":"old"}}', now())`);
     await expect(applyMigration()).rejects.toThrow("Cannot remove Cursor while Cursor");
-    expect(await agents(db)).toEqual(["codex", "claude", "opencode", "cursor"]);
+    expect(await agents(db)).toEqual(["codex", "claude", "opencode", "addon", "cursor"]);
     expect(await db.$queryRawUnsafe(`SELECT "perAgent" FROM "RunPreference" WHERE "id" = 'old-preference'`))
       .toEqual([{ perAgent: { claude: { model: "supported" }, cursor: { model: "old" } } }]);
 
@@ -2456,6 +2471,8 @@ describePrisma("Cursor enum removal migration", () => {
     const migratedDb = await freshPrismaClient({ truncate: false });
     const migratedStore = new PrismaTaskStore(migratedDb);
     expect(await agents(migratedDb)).toEqual(["codex", "claude", "opencode"]);
+    // Restore the later additive enum migration before the next suite.
+    await migratedDb.$executeRawUnsafe(`ALTER TYPE "AgentName" ADD VALUE 'addon'`);
     expect(await migratedStore.getTask(task.id)).toMatchObject({ agent: "claude" });
     expect(await migratedStore.getSession(task.id)).toMatchObject({ id: session.id, agent: "claude" });
     expect(await migratedDb.$queryRawUnsafe(`SELECT "perAgent" FROM "RunPreference" WHERE "id" = 'old-preference'`))

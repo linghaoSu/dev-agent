@@ -342,3 +342,12 @@ describe("removeCredentialDir", () => {
     await expect(stat(target)).rejects.toMatchObject({ code: "ENOENT" });
   });
 });
+
+it("isolates and redacts addon secrets by value, regardless of vendor key names", async () => {
+  const dir = path.join(workDir, "addon");
+  await writeCredentialMaterial(dir, "addon-ink", "apiKey", "synthetic-secret");
+  expect(JSON.parse(await readFile(path.join(dir, "auth.json"), "utf8"))).toEqual({ apiKey: "synthetic-secret" });
+  await writeCredentialMaterial(dir, "addon-ink", "json", '{"ticket":"opaque-one","renew":"opaque-two"}');
+  expect(await readCredentialTokenFields(dir, "addon-ink")).toEqual(["opaque-one", "opaque-two"]);
+  await expect(writeCredentialMaterial(dir, "addon-ink", "json", '{"ticket":{}}')).rejects.toThrow(/non-empty/);
+});

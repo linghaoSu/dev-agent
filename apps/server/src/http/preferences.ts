@@ -4,7 +4,8 @@ import { z } from "zod";
 import { PROMPT_LANGUAGES, type AgentName, type PromptLanguage } from "@ci-agent/shared";
 import { actorIdentityFromOAuth } from "../actor-identity.ts";
 import type { AppConfig } from "../config.ts";
-import { AGENT_NAMES, DefaultAgentSelectionError, isAgentName, type DefaultAgentSelection } from "../default-agent.ts";
+import { configuredAgents } from "../coding-agent-addons.ts";
+import { DefaultAgentSelectionError, isAgentName, type DefaultAgentSelection } from "../default-agent.ts";
 import { isCustomProviderMethod } from "../custom-provider.ts";
 import { assertAgentModelChoice, getModelSelection, replaceModelSelection } from "../model-selection.ts";
 import { groupPathFromProjectPath } from "../preference-resolver.ts";
@@ -126,7 +127,7 @@ export interface PreferenceRoutesDeps {
   store: Pick<TaskStore, "getRunPreference" | "listRunPreferences" | "upsertRunPreference" | "createAuditEvent"
     | "getSystemSettings" | "updateSystemSettings" | "listGroupSettings" | "updateGroupSettings"
     | "getProjectSettings" | "updateProjectSettings">;
-  config: Pick<AppConfig, "gitlabUrl" | "agentAuthManagerUsers" | "defaultAgent">;
+  config: Pick<AppConfig, "codingAgentAddons" | "gitlabUrl" | "agentAuthManagerUsers" | "defaultAgent">;
   userAuth: Pick<GitLabUserAuth, "enabled" | "projectAccessWithPath" | "groupAccessLevel">;
   /** Absent means this deployment cannot persist a default agent; the mirror is skipped, not refused. */
   defaultAgentSelection?: Pick<DefaultAgentSelection, "set" | "reset" | "snapshot">;
@@ -165,6 +166,7 @@ interface ReplacementPatch {
 
 export function registerPreferenceRoutes(fastify: FastifyInstance, deps: PreferenceRoutesDeps): void {
   const { store, config, userAuth } = deps;
+  const agents = configuredAgents(config);
 
   const requireUser = (request: FastifyRequest): AuthenticatedGitLabUser => {
     if (!userAuth.enabled) {
@@ -296,7 +298,7 @@ export function registerPreferenceRoutes(fastify: FastifyInstance, deps: Prefere
     const perAgent: NonNullable<PreferenceView["perAgent"]> = {};
     const perAgentSource: Partial<Record<AgentName, PreferenceValueSource>> = {};
     let rowShadowed = false;
-    for (const agent of AGENT_NAMES) {
+    for (const agent of agents) {
       const rowChoice = row?.perAgent?.[agent];
       const fileChoice = file[agent];
       const effective = resolved[agent];
@@ -329,7 +331,7 @@ export function registerPreferenceRoutes(fastify: FastifyInstance, deps: Prefere
     if (scopeKind !== "project" && scopeKind !== "group") return {};
     if (!deps.resolveScopeCredential) return {};
     const providerRoutedAgents: AgentName[] = [];
-    for (const agent of AGENT_NAMES) {
+    for (const agent of agents) {
       const route = await deps.resolveScopeCredential(agent, {
         targetKind: scopeKind, targetRef: target.scopeRef!,
       }, target.projectPath ?? "");
@@ -352,7 +354,7 @@ export function registerPreferenceRoutes(fastify: FastifyInstance, deps: Prefere
     if (partial && !hasWriteScope(user)) {
       throw new PreferenceRouteError(403, "需要 GitLab 写权限才能修改运行偏好", "write_scope_required");
     }
-    const update = partial ? parseScopedField(request.body) : toPatch(parseBody(request.body));
+    const update = partial ? parseScopedField(agents, request.body) : toPatch(parseBody(agents, request.body));
     const routes = await scopedProviderRoutes(target);
     if (partial && routes.providerRoutedAgents?.some(agent => update.perAgent?.[agent]?.model !== undefined)) {
       throw new PreferenceRouteError(400, "此模型由凭证路由指定，请在凭证绑定中修改", "invalid_request");
@@ -381,7 +383,7 @@ export function registerPreferenceRoutes(fastify: FastifyInstance, deps: Prefere
     const previous = routeSuppliesOpencodeModel
       ? await resolveModelSelection(systemSource(), input)
       : undefined;
-    const replacement = parseBody(request.body, {
+    const replacement = parseBody(agents, request.body, {
       requireDefaultAgent: true,
       requireOpencodeModel: !routeSuppliesOpencodeModel,
     });
@@ -398,7 +400,7 @@ export function registerPreferenceRoutes(fastify: FastifyInstance, deps: Prefere
       // leave `models.json` partly replaced while the row still held the old
       // value. An agent absent from the body is a removal, not "leave alone".
       const next: Record<string, { model?: string; effort?: string }> = {};
-      for (const agent of AGENT_NAMES) {
+      for (const agent of agents) {
         const choice = replacement.perAgent[agent];
         if (!choice) continue;
         next[agent] = {
@@ -576,6 +578,7 @@ function hasChoice(choice: { model?: string; effort?: string } | undefined): boo
  * through would make deleting a choice impossible.
  */
 function parseBody(
+  agents: AgentName[],
   raw: unknown,
   options: { requireDefaultAgent?: boolean; requireOpencodeModel?: boolean } = {},
 ): ReplacementPatch {
@@ -595,8 +598,8 @@ function parseBody(
   if (options.requireDefaultAgent && !("defaultAgent" in body)) {
     throw new PreferenceRouteError(400, "system 作用域必须显式提供 defaultAgent（null 表示恢复部署默认）", "invalid_request");
   }
-  if (rawDefault !== undefined && rawDefault !== null && !isAgentName(rawDefault)) {
-    throw new PreferenceRouteError(400, "defaultAgent 必须是 codex、claude、opencode 或 null", "invalid_request");
+  if (rawDefault !== undefined && rawDefault !== null && !agents.includes(rawDefault as AgentName)) {
+    throw new PreferenceRouteError(400, "defaultAgent 必须是已安装的 Agent 或 null", "invalid_request");
   }
   const rawPerAgent = body.perAgent;
   if (rawPerAgent !== undefined && rawPerAgent !== null
@@ -605,10 +608,10 @@ function parseBody(
   }
   const source = (rawPerAgent ?? {}) as Record<string, unknown>;
   for (const key of Object.keys(source)) {
-    if (!isAgentName(key)) throw new PreferenceRouteError(400, `perAgent.${key} 不是已知 agent`, "invalid_request");
+    if (!agents.includes(key as AgentName)) throw new PreferenceRouteError(400, `perAgent.${key} 不是已知 agent`, "invalid_request");
   }
   const perAgent = {} as ReplacementPatch["perAgent"];
-  for (const agent of AGENT_NAMES) {
+  for (const agent of agents) {
     perAgent[agent] = parseChoice(agent, source[agent]);
   }
   const replacement = { defaultAgent: (rawDefault ?? null) as AgentName | null, perAgent };
@@ -647,7 +650,7 @@ function parseChoice(
  * through would leave `models.json` partly replaced.
  */
 function assertReplacement(replacement: ReplacementPatch, requireOpencodeModel: boolean): void {
-  for (const agent of AGENT_NAMES) {
+  for (const agent of Object.keys(replacement.perAgent).filter(isAgentName)) {
     const choice = replacement.perAgent[agent];
     if (!choice) continue;
     if (requireOpencodeModel && agent === "opencode" && !choice.model) {
@@ -675,14 +678,12 @@ function assertReplacement(replacement: ReplacementPatch, requireOpencodeModel: 
 }
 
 function toPatch(replacement: ReplacementPatch): RunPreferencePatch {
-  const perAgent: NonNullable<RunPreferencePatch["perAgent"]> = {};
-  for (const agent of AGENT_NAMES) perAgent[agent] = replacement.perAgent[agent];
-  return { defaultAgent: replacement.defaultAgent, perAgent };
+  return replacement;
 }
 
 // Validate as for PUT, then project just the requested leaf. In the store an
 // absent field preserves its current value, while null restores inheritance.
-function parseScopedField(raw: unknown): RunPreferencePatch {
+function parseScopedField(agents: AgentName[], raw: unknown): RunPreferencePatch {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new PreferenceRouteError(400, "请求体必须是对象", "invalid_request");
   }
@@ -691,10 +692,10 @@ function parseScopedField(raw: unknown): RunPreferencePatch {
     throw new PreferenceRouteError(400, "一次只能修改一项，null 表示沿用父级", "invalid_request");
   }
   if (field === "defaultAgent" && agent === undefined) {
-    return { defaultAgent: parseBody({ defaultAgent: value }).defaultAgent };
+    return { defaultAgent: parseBody(agents, { defaultAgent: value }).defaultAgent };
   }
   if (isAgentName(agent) && (field === "model" || field === "effort")) {
-    const choice = parseBody({ perAgent: { [agent]: { [field]: value } } }).perAgent[agent];
+    const choice = parseBody(agents, { perAgent: { [agent]: { [field]: value } } }).perAgent[agent];
     return { perAgent: { [agent]: { [field]: choice?.[field] ?? null } } };
   }
   throw new PreferenceRouteError(400, "未知的运行偏好字段", "invalid_request");
@@ -731,7 +732,7 @@ async function audit(
   // AuditEvent has no detail column, so the scope and the new values are packed
   // into `result`, same as the credential binding routes.
   const scope = target.scopeRef === null ? "system" : `${target.scope.scopeKind}:${target.scopeRef}`;
-  const models = AGENT_NAMES
+  const models = configuredAgents(deps.config)
     .map((agent) => {
       const choice = replacement.perAgent?.[agent];
       return choice ? `${agent}=${choice.model ?? "-"}/${choice.effort ?? "-"}` : undefined;
@@ -810,7 +811,7 @@ async function resolveEffectiveLocally(
   const fallback: PreferenceSource = { scopeKind: "default", scopeRef: null };
   const defaultAgentHit = layers.find((layer) => layer.defaultAgent !== null);
   const perAgent: EffectivePreferenceView["perAgent"] = {};
-  for (const agent of AGENT_NAMES) {
+  for (const agent of configuredAgents(deps.config)) {
     const field = (key: "model" | "effort") => {
       const hit = layers.find((layer) => layer.perAgent[agent]?.[key] != null);
       return hit

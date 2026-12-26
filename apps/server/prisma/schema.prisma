@@ -54,6 +54,7 @@ enum AgentName {
   codex
   claude
   opencode
+  addon
 }
 
 model Task {
@@ -80,6 +81,7 @@ model Task {
   issueWebUrl     String?
   sourceBranch    String?
   targetBranch    String?
+  agentAddon      String?
   agent           AgentName   @default(codex)
   headSha         String?
   lastReviewedSha String?
@@ -418,6 +420,7 @@ model TokenUsageEvent {
 model AgentSession {
   id              String   @id @default(uuid())
   taskId          String   @unique
+  agentAddon      String?
   agent           AgentName
   status          String
   containerId     String?

@@ -1,3 +1,6 @@
+import { isCodingAgentAddon } from "@ci-agent/shared";
+import { codingAgentAddon } from "./coding-agent-addons.ts";
+import { readAddonSecrets } from "./credential-storage.ts";
 import { readFile, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 
@@ -226,6 +229,9 @@ export class InteractiveLoginManager {
     user: AuthenticatedGitLabUser,
   ): Promise<InteractiveLoginView> {
     const agent = requireLoginableAgent(credential);
+    if (isCodingAgentAddon(agent) && !codingAgentAddon(this.deps.config, agent)?.login.includes("interactive")) {
+      throw new InteractiveLoginError(400, "该 Agent 不支持交互登录", "method_not_supported");
+    }
     const existing = this.sessions.get(credential.id);
     if (existing) {
       throw new InteractiveLoginError(409, "该凭证已有正在进行的登录会话", "login_in_progress");
@@ -739,6 +745,10 @@ export function requireLoginableAgent(credential: AgentCredentialRecord): AuthCo
  * that is the probe's verdict to give, not a permission error.
  */
 async function assertCredentialDirReadable(dir: string, agent: AuthConfigurableAgent): Promise<void> {
+  if (isCodingAgentAddon(agent)) {
+    if (!(await readAddonSecrets(dir)).length) throw new Error("Addon did not write auth.json");
+    return;
+  }
   await readdir(dir);
   for (const file of credentialFilesFor(agent)) {
     try {

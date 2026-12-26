@@ -1,3 +1,5 @@
+import { isCodingAgentAddon } from "@ci-agent/shared";
+import { codingAgentAddon } from "./coding-agent-addons.ts";
 import { isPinnedSubstrateReview } from "./runner-route.ts";
 import { hasIsolatedReviewArtifacts } from "./docker-playwright-preview.ts";
 import { browserPreviewUrlForTask } from "./browser-artifacts.ts";
@@ -11,6 +13,7 @@ import { protectedGitHooksEnv } from "./workspace.ts";
 
 const DEFAULT_CODEX_HOME = "/run/secrets/codex-home";
 const DEFAULT_CLAUDE_CONFIG_DIR = "/run/secrets/claude";
+const ADDON_AUTH_DIR = "/run/secrets/dev-agent-addon";
 const DEFAULT_OPENCODE_CONFIG_DIR = "/run/secrets/opencode";
 const DEFAULT_PNPM_STORE_DIR = "/pnpm-store";
 
@@ -114,6 +117,7 @@ export function credentialDirEnvKey(agent: AgentName): string {
       return "CLAUDE_CONFIG_DIR";
     case "opencode":
       return "OPENCODE_CONFIG_DIR";
+    default: return "DEV_AGENT_AUTH_DIR";
   }
 }
 
@@ -132,6 +136,11 @@ export function runnerExecutables(config: AppConfig): Partial<Record<AgentName, 
  * an MR to an agent with a different image recreates the container.
  */
 export function runnerImageForAgent(config: AppConfig, agent: AgentName): string {
+  if (isCodingAgentAddon(agent)) {
+    const addon = codingAgentAddon(config, agent);
+    if (!addon) throw new Error("Coding agent addon is not installed: " + agent);
+    return addon.image;
+  }
   return config.runnerImages?.[agent] ?? config.runnerImage;
 }
 
@@ -159,7 +168,7 @@ export function runnerVolumeMounts(
 ): DockerVolumeMount[] {
   return [
     ...credentialMounts(options.agent, options.credentialInjection?.hostDir, config),
-    ...runnerExecutableMounts(config),
+    ...(isCodingAgentAddon(options.agent) ? [] : runnerExecutableMounts(config)),
     optionalMount(config.pnpmStoreHost, pnpmStoreDir(config), false),
     // The whole skill store, read-only and constant (prompt-skill-separation
     // stage 4). Published versions are immutable, so one mount serves every
@@ -223,6 +232,7 @@ export function credentialAxisDestinations(config: AppConfig): string[] {
     codexHome(config),
     claudeConfigDir(config),
     opencodeConfigDir(config),
+    ...(config.codingAgentAddons?.length ? [ADDON_AUTH_DIR] : []),
     ...(config.codexHomeHost ? [config.codexHomeHost] : []),
   ])];
 }
@@ -307,6 +317,7 @@ export function credentialContainerDir(agent: AgentName, config: AppConfig): str
       return config.claudeConfigDir ?? DEFAULT_CLAUDE_CONFIG_DIR;
     case "opencode":
       return config.opencodeConfigDir ?? DEFAULT_OPENCODE_CONFIG_DIR;
+    default: return ADDON_AUTH_DIR;
   }
 }
 
@@ -345,7 +356,7 @@ export function interactiveLoginMounts(
   hostDir: string | undefined,
   config: AppConfig,
 ): DockerVolumeMount[] {
-  return [...credentialMounts(agent, hostDir, config), ...runnerExecutableMounts(config)];
+  return [...credentialMounts(agent, hostDir, config), ...(isCodingAgentAddon(agent) ? [] : runnerExecutableMounts(config))];
 }
 
 /**

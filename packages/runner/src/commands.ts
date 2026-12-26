@@ -1,10 +1,12 @@
-import type { AgentName } from "@ci-agent/shared";
+import { isCodingAgentAddon, type AgentName } from "@ci-agent/shared";
 import type { BatchExecutionContinuation } from "./agent-runner.ts";
 import { buildClaudeCommand, claudeModelArgs } from "./agents/claude.ts";
 import { buildCodexCommand, codexModelOverrides } from "./agents/codex.ts";
 import { buildOpencodeCommand, opencodeModelArgs } from "./agents/opencode.ts";
 
 export { buildCodexEvidenceCommand } from "./agents/codex.ts";
+
+export const ADDON_EXECUTABLE = "/usr/local/bin/dev-agent-addon";
 
 export type RunnerMode = "nonInteractive" | "interactive";
 
@@ -25,6 +27,10 @@ export function modelInjection(agent: AgentName, choice: AgentModelPreference | 
     case "codex": return { args: [], codexConfigOverrides: codexModelOverrides(choice) };
     case "claude": return { args: claudeModelArgs(choice), codexConfigOverrides: [] };
     case "opencode": return { args: opencodeModelArgs(choice), codexConfigOverrides: [] };
+    default: return {
+      args: [...(choice.model ? ["--model", choice.model] : []), ...(choice.effort ? ["--effort", choice.effort] : [])],
+      codexConfigOverrides: [],
+    };
   }
 }
 
@@ -87,6 +93,9 @@ export function buildRunnerCommand(options: RunnerCommandOptions): string[] {
   }
   if (options.agent === "opencode") {
     return buildOpencodeCommand(options.mode, options.workspace, options.executable, options.extraArgs ?? []);
+  }
+  if (isCodingAgentAddon(options.agent)) {
+    return [ADDON_EXECUTABLE, options.mode === "interactive" ? "session" : "run", ...(options.extraArgs ?? [])];
   }
   throw new Error("Unsupported runner agent");
 }
