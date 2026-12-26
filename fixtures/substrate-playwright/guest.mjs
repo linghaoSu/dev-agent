@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { access, mkdir, readFile, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { promisify } from "node:util";
 import { poll } from "./actor-io.mjs";
@@ -22,8 +22,49 @@ const optionalJson = file => readFile(file, "utf8").then(JSON.parse, error => {
 const cli = (env, ...args) => promisify(execFile)("/usr/local/bin/ci-agent-playwright", args,
   { env: { PATH: process.env.PATH, ...env }, uid: 1000, gid: 1000, timeout: 30_000 });
 
-let stage = "prepare", result;
+const actorNode = (...args) => promisify(execFile)("/usr/bin/setpriv",
+  ["--reuid=1000", "--regid=1000", "--clear-groups", process.execPath, ...args], { timeout: 10_000 });
+async function permissions(path) {
+  const { uid, gid, mode } = await stat(path);
+  return [uid, gid, (mode & 0o7777).toString(8)].join(":");
+}
+
+let stage = "prepare", result, layout;
+async function loaderCheck() {
+  const directory = "/usr/lib/x86_64-linux-gnu";
+  const library = await realpath(directory + "/libatomic.so.1");
+  const paths = ["/", "/usr", "/usr/lib", directory, library];
+  const modes = await Promise.all(paths.map(permissions));
+  const mounts = new Set((await Promise.all(paths.map(path => stat(path)))).map(file => file.dev));
+  layout = "root-to-libatomic " + modes.join(",") + " devices=" + mounts.size;
+  if (modes[0] !== "0:0:700") return false;
+  await assert.rejects(actorNode("--version"), error => {
+    if (!error.stderr?.includes("Permission denied")) return false;
+    layout += error.stderr.includes("libatomic.so.1") ? " node=libatomic-denied" : " node=denied";
+    return true;
+  });
+  return true;
+}
+
+async function verifyLauncher(privateRoot) {
+  const root = await permissions("/");
+  layout += " root=" + root;
+  if (!privateRoot) return;
+  assert.equal(root, "0:1000:710");
+  await actorNode("-e", `
+    const assert = require("node:assert/strict");
+    const { constants, accessSync } = require("node:fs");
+    assert.equal(process.getuid(), 1000);
+    accessSync("/", constants.X_OK);
+    for (const mode of [constants.R_OK, constants.W_OK]) {
+      assert.throws(() => accessSync("/", mode), { code: "EACCES" });
+    }
+  `);
+  layout += " node=ok access=x";
+}
+
 async function verify() {
+  const privateRoot = await loaderCheck();
   const site = createServer((_req, res) => res.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html>
     <style>body{margin:0} #proof{width:96px;height:64px;background:#1257b0}
     input{position:absolute;left:120px;top:20px;width:100px;height:40px;background:red}</style>
@@ -53,6 +94,8 @@ async function verify() {
       assert.equal(owner.exitCode, null);
       return optionalJson(ready);
     }, signal);
+    stage = "owner traversal";
+    await verifyLauncher(privateRoot);
     const env = { CI_AGENT_PLAYWRIGHT_CAPABILITY_FILE: ready };
     stage = "task isolation";
     await cli(env, "open", origin);
@@ -80,7 +123,7 @@ async function verify() {
     const shot = payload.operations.find(entry => entry.action === "screenshot" && entry.status === "ok");
     assert(shot?.pngBase64 && Number.isFinite(shot.videoTimeMs));
     assert.equal(video.length, payload.recording.bytes);
-    return { marker, png: shot.pngBase64, preview: frame.jpegBase64, video: video.toString("base64") };
+    return { marker, layout, png: shot.pngBase64, preview: frame.jpegBase64, video: video.toString("base64") };
   } finally {
     if (owner.exitCode === null) owner.kill();
     site.close();
@@ -91,8 +134,11 @@ createServer((req, res) => {
   if (req.method === "GET" && req.url === "/readyz") return res.writeHead(200).end();
   if (req.method !== "POST" || req.url !== "/result") return res.writeHead(404).end();
   if (!result) return res.writeHead(202).end();
-  if (result.failed) return res.writeHead(502).end(stage);
+  if (result.failed) return res.writeHead(502).end(stage + " " + (layout ?? ""));
   res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(result));
 }).listen(80, "0.0.0.0");
 // Never print the socket capability or a child command's environment.
-verify().then(proof => { result = proof; }, () => { result = { failed: true }; });
+verify().then(proof => { result = proof; }, async () => {
+  if (layout && !layout.includes(" root=")) layout += " root=" + await permissions("/");
+  result = { failed: true };
+});

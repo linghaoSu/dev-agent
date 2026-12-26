@@ -93,6 +93,7 @@ func TestSubstratePlaywright(t *testing.T) {
 	defer router.Close()
 	var proof struct {
 		Marker  string
+		Layout  string
 		PNG     []byte
 		Preview []byte
 		Video   []byte
@@ -111,7 +112,7 @@ func TestSubstratePlaywright(t *testing.T) {
 			time.Sleep(time.Second)
 			continue
 		}
-		if response.StatusCode == 502 && len(body) < 128 {
+		if response.StatusCode == 502 && len(body) < 320 {
 			t.Fatalf("Playwright Guest failed at %s", body)
 		}
 		if response.StatusCode != 200 || json.Unmarshal(body, &proof) != nil || proof.Marker != marker {
@@ -119,6 +120,7 @@ func TestSubstratePlaywright(t *testing.T) {
 		}
 		break
 	}
+	t.Logf("launcher %s", proof.Layout)
 	decoded, err := png.Decode(bytes.NewReader(proof.PNG))
 	if err != nil || decoded.Bounds().Dx() != 96 || decoded.Bounds().Dy() != 64 {
 		t.Fatal("missing element screenshot")

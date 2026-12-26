@@ -42,6 +42,8 @@ Changes to Worker routing run the core checks and the affected Docker scenarios.
 
 **Verify Substrate Playwright browser** uses a disposable Kind cluster. One synthetic gVisor Actor serves a loopback page and runs the production Playwright owner, CLI and Manager artifact reader. The check rejects a foreign task and an unapproved origin, checks the element PNG and masked JPEG preview, and waits for browser and Actor cleanup. Open the `substrate-playwright` artifact to inspect the screenshot, preview and decoded WebM recording. The fixture packages the cooperating processes together. It grants no external browser endpoint.
 
+On a private overlay whose root is owned by root:root with mode `0700`, the launcher grants the browser group directory search access. The fixture checks that the original UID 1000 process cannot start, then verifies that it can start and traverse the container root without listing or writing it. Keep the browser unprivileged and its Chromium sandbox enabled.
+
 **Verify the disposable Docker task browser** checks the separate Runner, Manager and Chromium processes, signed previews, access revocation and protected WebM playback. Its decoder runs without network access. **Verify legacy Docker Selenium compatibility** keeps the old MP4 and authenticated read-only preview checks separate. Neither Playwright check requires Selenium Grid or its recorder.
 
 ### Private review chat in the PostgreSQL job
