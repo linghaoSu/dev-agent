@@ -89,6 +89,9 @@ export async function startFixtureCodexOAuthWire(root: string, codexHome: string
         const format = body.text?.format;
         const expected = borrowedReply && (typeof borrowedReply.prompt === "function" ? borrowedReply.prompt() : borrowedReply.prompt);
         if (borrowedReply && input === expected) {
+          if (input.includes("Attached review images:")) {
+            assert(userInput.content.some((part: { type: string }) => part.type === "input_image"));
+          }
           const userItems = body.input.filter((item: { role?: string }) => item?.role === "user");
           const continuation = body.previous_response_id != null || body.conversation != null;
           if (format !== undefined || userItems.length !== 1 || continuation || !isDeepStrictEqual(body.tools ?? [], [])) {

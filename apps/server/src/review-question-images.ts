@@ -38,6 +38,13 @@ export function parseReviewQuestionImages(value: unknown): ReviewQuestionImage[]
   return images;
 }
 
+export function questionMessage(text: string, images: readonly ReviewQuestionImage[] = []) {
+  return { type: "message", role: "user", content: [
+    { type: "input_text", text },
+    ...images.map(image => ({ type: "input_image", image_url: "data:" + image.mimeType + ";base64," + image.data })),
+  ] };
+}
+
 interface ImageScope {
   viewId: string;
   gitlabUserId: number;

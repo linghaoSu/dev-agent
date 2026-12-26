@@ -30,7 +30,7 @@ interface CredentialQuestionAdmission {
 export interface ReviewViewQuestionRoutesDeps {
   views: CurrentViewStore;
   questions: Pick<ReviewViewQuestionStore, "listForOwner">;
-  docker?: CredentialQuestionAdmission;
+  docker?: CredentialQuestionAdmission & { cancel?: ReviewViewQuestionStore["cancel"] };
   native?: {
     readProducer(viewTaskId: string): Promise<Pick<Task, "id" | "trigger" | "status" | "project" | "payload" | "runnerExecution"> | undefined>;
     deployment?: { project: Pick<Task["project"], "id" | "pathWithNamespace">; admission: CredentialQuestionAdmission;
@@ -154,7 +154,7 @@ export function registerReviewViewQuestionRoutes(app: FastifyInstance, deps: Rev
     return planCredential(deps.docker, route, scope);
   }
   const service = reviewViewQuestionService({
-    views: deps.views, questions: deps.questions, cancel: deps.native?.deployment?.cancel,
+    views: deps.views, questions: deps.questions, cancel: deps.docker?.cancel ?? deps.native?.deployment?.cancel,
     async direct(route, scope, viewTaskId, questionId, requestId, text) {
       const deployment = deps.native?.deployment;
       if (!deployment?.direct) return false;
@@ -165,12 +165,15 @@ export function registerReviewViewQuestionRoutes(app: FastifyInstance, deps: Rev
     },
     async canAskReview(view) {
       const native = deps.native;
-      if (!native?.deployment || !view.viewTaskId || view.projectId !== native.deployment.project.id) return false;
+      if (!view.viewTaskId) return false;
+      if (!native) return Boolean(deps.docker);
       const source = await native.readProducer(view.viewTaskId);
-      return Boolean(source && source.id === view.viewTaskId && source.trigger === "MR_REVIEW_VIEW" &&
-        source.status === "COMPLETED" && source.project.id === view.projectId &&
+      if (!source || source.id !== view.viewTaskId || source.project.id !== view.projectId) return false;
+      if (!isPinnedSubstrateReview(source)) return Boolean(deps.docker);
+      return Boolean(native.deployment && view.projectId === native.deployment.project.id && source.trigger === "MR_REVIEW_VIEW" &&
+        source.status === "COMPLETED" &&
         source.project.pathWithNamespace === native.deployment.project.pathWithNamespace &&
-        isPinnedSubstrateReview(source) && savedRunnerRoute(source) === undefined);
+        savedRunnerRoute(source) === undefined);
     },
     gitlabForUser: user => deps.gitlab.asUser(user),
     projectAccess: (user, projectId) => deps.gitlab.projectAccess(user, projectId),
@@ -180,7 +183,6 @@ export function registerReviewViewQuestionRoutes(app: FastifyInstance, deps: Rev
       const route = await readRoute();
       const plan = route && await planRoute(route, scope, selection.viewTaskId);
       if (!route || !plan) return;
-      if ((images?.length || selection.scope === "review") && plan.admission !== deps.native?.deployment?.admission) return;
       const { value: promptLanguage } = await resolvePromptLanguage(plan.admission.preferences, route.project);
       const saved = await plan.admission.create(scope, requestId, selection, question, expiresAt, route, {
         model: plan.model, credentialId: plan.credentialId, ...(plan.oauth ? { oauth: true } : {}),

@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { encodeHistory } from "../apps/server/src/modules/review-view/substrate-question-history.ts";
+import { encodeHistory } from "../apps/server/src/modules/review-view/question-history.ts";
 import { buildPrivateReviewQuestionPrompt } from "../apps/server/src/review-question-prompt.ts";
 
 it("includes only complete explicit turns in chronological order within the UTF-8 budget", () => {

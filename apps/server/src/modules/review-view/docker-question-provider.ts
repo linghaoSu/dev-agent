@@ -1,3 +1,4 @@
+import type { ReviewQuestionImage } from "../../review-question-images.ts";
 import type { ModelUpstream } from "../../outbound-http.ts";
 import type { DockerPrivateQuestionAdmission } from "../../ports/review-view-question.ts";
 import type { TaskStore } from "../../store.ts";
@@ -10,7 +11,7 @@ const openAiResponses = new URL("https://api.openai.com/v1/responses");
 type QuestionGrants = Parameters<typeof createDockerQuestionResponsesRelay>[0]["grants"];
 
 export type DockerQuestionRelayFactory = (
-  scope: DockerQuestionScope, grants: QuestionGrants, signal?: AbortSignal,
+  scope: DockerQuestionScope, grants: QuestionGrants, signal?: AbortSignal, images?: ReviewQuestionImage[],
 ) => Promise<ReturnType<typeof createDockerQuestionResponsesRelay> | undefined>;
 
 /** Authorization for one admitted API-key combination. The key stays in the host relay. */
@@ -42,7 +43,7 @@ export function createDockerPrivateQuestionProvider(deps: PrivateQuestionApiKeyD
     });
     if (evidence === undefined || !await authorization(signal)) return;
 
-    return async (scope, grants, launchSignal) => {
+    return async (scope, grants, launchSignal, images) => {
       if (scope.taskId !== admission.taskId || scope.questionId !== admission.questionId ||
           scope.gitlabUserId !== admission.gitlabUserId || JSON.stringify(scope.selection) !== JSON.stringify(admission.selection)) return;
       const claimIsCurrent = async () => {
@@ -55,7 +56,7 @@ export function createDockerPrivateQuestionProvider(deps: PrivateQuestionApiKeyD
       });
       if (currentEvidence === undefined || !await authorization(launchSignal)) return;
       return createDockerQuestionResponsesRelay({
-        scope, grants, upstream: openAiResponses, stateless: { model: admission.model },
+        scope, grants, upstream: openAiResponses, stateless: { model: admission.model, images },
         upstreamAuthorization: authorization, fetchUpstream: deps.modelUpstream.fetch,
       });
     };

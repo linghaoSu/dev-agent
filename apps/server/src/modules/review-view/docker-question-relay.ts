@@ -1,3 +1,4 @@
+import { questionMessage, type ReviewQuestionImage } from "../../review-question-images.ts";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { addAbortListener } from "node:events";
 import { type IncomingMessage, type ServerResponse } from "node:http";
@@ -60,7 +61,7 @@ function normalizeTextInput(input: unknown) {
   return items;
 }
 
-async function readPayload(request: IncomingMessage, stateless?: { model: string; inputSha256: string }) {
+async function readPayload(request: IncomingMessage, stateless?: { model: string; inputSha256: string; images?: ReviewQuestionImage[] }) {
   if (!/^application\/json(?:;|$)/i.test(request.headers["content-type"] ?? "")) return;
   const chunks: Buffer[] = [];
   let size = 0;
@@ -74,7 +75,9 @@ async function readPayload(request: IncomingMessage, stateless?: { model: string
     if (!record(body) || Object.keys(body).length !== 3 || body.model !== stateless.model ||
         body.store !== false || typeof body.input !== "string" || Buffer.byteLength(body.input) > maxPromptBytes ||
         createHash("sha256").update(body.input).digest("hex") !== stateless.inputSha256) return;
-    return JSON.stringify({ model: stateless.model, input: body.input, store: false });
+    // The container supplies only the authenticated prompt. Attach the pinned private bytes on the host.
+    const input = stateless.images?.length ? [questionMessage(body.input, stateless.images)] : body.input;
+    return JSON.stringify({ model: stateless.model, input, store: false });
   }
   if (!body || typeof body !== "object" || Array.isArray(body) || body.model !== "gpt-6.2-sol" ||
       body.previous_response_id != null || body.conversation != null || body.prompt != null || body.background === true ||
@@ -102,7 +105,7 @@ export function createDockerQuestionResponsesRelay(options: {
   upstream: URL;
   upstreamAuthorization: string | ((signal: AbortSignal) => Promise<string | undefined>);
   fetchUpstream?: typeof fetch;
-  stateless?: { model: string };
+  stateless?: { model: string; images?: ReviewQuestionImage[] };
 }) {
   const upstreamUrl = new URL(options.upstream);
   const upstreamAuthorization = options.upstreamAuthorization;
@@ -154,7 +157,7 @@ export function createDockerQuestionResponsesRelay(options: {
       let body: string | undefined;
       try {
         body = await readPayload(request, statelessModel === undefined ? undefined : {
-          model: statelessModel, inputSha256: owned.identity.inputSha256,
+          model: statelessModel, inputSha256: owned.identity.inputSha256, images: options.stateless?.images,
         });
       } catch {
         return reject(response, 400);

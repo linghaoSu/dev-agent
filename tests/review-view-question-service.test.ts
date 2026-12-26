@@ -201,22 +201,20 @@ it.each(["native", "docker", "unsupported", "moved", "unfinished", "missing", "m
             ...(method === "POST" && { payload: { ...test.input, startSha: test.view.startSha, viewTaskId: "producer" } }) });
           expect(denied.statusCode).toBe(401);
         }
-        expect(listing.json().canAskReview).toBe(mode === "native" ? true : undefined);
+        expect(listing.json().canAskReview).toBe(true);
         const overview = { scope: "review", question: "What changed?", requestId: randomUUID(), viewTaskId: "producer",
           headSha: test.input.headSha, baseSha: test.input.baseSha, startSha: test.view.startSha };
         const send = (payload: object) => test.app.inject({ method: "POST", url: url + "/questions", headers, payload });
         expect((await send({ ...overview, ...test.input })).statusCode).toBe(422);
-        expect((await send(overview)).statusCode).toBe(mode === "native" ? 202 : 422);
+        expect((await send(overview)).statusCode).toBe(202);
         const image = { mimeType: "image/png", data: "iVBORw0KGgo=" };
         expect((await send({ ...overview, images: [{ ...image, mimeType: "image/jpeg" }] })).statusCode).toBe(422);
-        expect((await send({ ...overview, images: [image] })).statusCode).toBe(mode === "native" ? 202 : 422);
-        if (mode === "native") {
-          expect(native.mock.calls.at(-1)).toMatchObject([
-            expect.anything(), overview.requestId, { imageHashes: [expect.stringMatching(/^[a-f0-9]{64}$/)] },
-            overview.question, expect.anything(), expect.anything(), expect.anything(), [image],
-          ]);
-        }
-        expect(docker).toHaveBeenCalledTimes(mode === "docker" ? 1 : 0);
+        expect((await send({ ...overview, images: [image] })).statusCode).toBe(202);
+        expect((mode === "native" ? native : docker).mock.calls.at(-1)).toMatchObject([
+          expect.anything(), overview.requestId, { scope: "review", imageHashes: [expect.stringMatching(/^[a-f0-9]{64}$/)] },
+          overview.question, expect.anything(), expect.anything(), expect.anything(), [image],
+        ]);
+        expect(docker).toHaveBeenCalledTimes(mode === "docker" ? 3 : 0);
       }
       const id = randomUUID();
       const steer = (user = 21, patch = {}, origin = headers.origin) => test.app.inject({
