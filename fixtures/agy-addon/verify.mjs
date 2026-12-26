@@ -1,6 +1,6 @@
 // The container has no external network. Both hostnames resolve to this local TLS server.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { request } from "node:http";
@@ -8,6 +8,8 @@ import { createServer } from "node:https";
 
 const native = process.argv[3] === "substrate";
 const probe = process.argv[3] === "auth";
+const edit = process.argv[3] === "edit";
+const prompt = edit ? "Fix sum.js to add the two arguments." : "Review sum.js";
 const model = "gemini-3.8-flash";
 const answer = JSON.stringify({ comments: [{ path: "sum.js", line: 1, title: "Sum subtracts" }] });
 const key = native ? "substrate-egress-placeholder" : "synthetic-agy";
@@ -29,10 +31,17 @@ const server = createServer({
   assert.equal(req.url, base + "/v1beta/models/" + model + ":streamGenerateContent?alt=sse");
   let body = "";
   for await (const part of req) body += part;
-  assert.ok(body.includes("Review sum.js"));
+  assert.ok(body.includes(prompt));
   assert.ok(!body.includes(key));
-  const requestedModel = JSON.parse(body).model;
+  const { model: requestedModel, tools, contents } = JSON.parse(body);
   assert.ok(requestedModel === undefined || requestedModel === model || requestedModel === "models/" + model);
+  if (edit && calls.length === 1) {
+    const declarations = tools.flatMap(tool => tool.functionDeclarations ?? []);
+    const names = declarations.map(tool => [tool.name, Object.keys(tool.parameters?.properties ?? {})]);
+    assert.ok(declarations.some(tool => tool.name === "write_to_file"), JSON.stringify(names));
+  } else if (edit) {
+    assert.ok(contents.at(-1).parts.some(part => part.functionResponse?.name === "write_to_file"));
+  }
   // Emulate the actor ingress. Only the host gateway can read the native review's credential.
   const upstream = request({
     socketPath: "/run/model.sock", path: req.url, method: req.method,
@@ -53,7 +62,7 @@ async function addon(args) {
   });
   let data = "";
   child.stdout.on("data", chunk => { data += chunk; });
-  child.stdin.end(args[0] === "run" ? "Review sum.js" : "");
+  child.stdin.end(args[0] === "run" ? prompt : "");
   const [exit] = await once(child, "close");
   assert.equal(exit, 0);
   return data;
@@ -70,9 +79,15 @@ try {
   } else {
     const { result, ...frame } = JSON.parse(await addon(["run", "--model", model, "--effort", "high"]));
     assert.deepEqual(frame, { type: "result", subtype: "success", is_error: false });
-    assert.deepEqual(JSON.parse(result), JSON.parse(answer));
+    if (edit) {
+      assert.equal(result, "Fixed sum.js");
+      assert.equal(readFileSync("sum.js", "utf8"), "export const sum = (a, b) => a + b;\n");
+      const diff = execFileSync("git", ["-c", "safe.directory=/workspace", "diff", "--numstat", "HEAD"], { encoding: "utf8" });
+      assert.equal(diff, "1\t1\tsum.js\n");
+      console.log("Docker AGY changed sum.js from subtraction to addition (+1 -1)");
+    } else assert.deepEqual(JSON.parse(result), JSON.parse(answer));
   }
-  assert.deepEqual(calls, [probe ? "GET" : "POST"]);
+  assert.deepEqual(calls, edit ? ["POST", "POST"] : [probe ? "GET" : "POST"]);
   console.log("AGY", process.argv[3], process.argv[2], model, "verified");
 } finally {
   server.close();

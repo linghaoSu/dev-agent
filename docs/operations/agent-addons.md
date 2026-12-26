@@ -40,6 +40,8 @@ The optional `serviceId` names an authorization domain, such as a specific tenan
 
 To rehearse an adapter rollback, run the [addon workflow](https://github.com/linghaoSu/dev-agent/actions/workflows/docker-coding-agent-addon.yml) and open the **agy** job. It builds the adapter from `e657d562` and the selected revision with the same AGY CLI (1.6.4). The adapter files and image digests must differ. Check the baseline, upgrade and rollback logs for the same owner, credential, system binding and review commit. Each phase reconnects to one disposable PostgreSQL database and checks that another manager cannot bind the owner's credential. Changing only `serviceId` must block verification, rebinding, Docker credential injection and Substrate gateway access. The job runs the CLI and native supervisor in isolated containers with synthetic GitLab identities, actor authentication and Gemini responses.
 
+During the upgrade, Docker also runs AGY on a disposable copy of `sum.js`. The job checks the corrected addition and a one-line replacement in the Git diff. After restoring the original `serviceId`, it confirms access on both backends before the owner deletes the test credential. The job checks that the binding and credential directory disappear and both backends refuse reuse. Revoking a key at Google is a separate operation.
+
 ### Adapter contract
 
 Use a compatible runner image with `sh`, `script`, and an executable at `/usr/local/bin/dev-agent-addon`. The platform passes arguments directly. A small adapter in the image translates these calls into the vendor CLI. In Docker, `DEV_AGENT_AUTH_DIR` points at one user's mounted credential directory for this agent.

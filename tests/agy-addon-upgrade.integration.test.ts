@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -23,14 +23,14 @@ const agent = "addon-agy";
 const model = "gemini-3.8-flash";
 const key = "synthetic-agy";
 const resource = "/v1beta/models/" + model + ":streamGenerateContent?alt=sse";
-const event = "data: " + JSON.stringify({
-  candidates: [{ content: { parts: [{ text: JSON.stringify({ comments: [{ path: "sum.js", line: 1, title: "Sum subtracts" }] }) }],
-    role: "model" }, finishReason: "STOP", index: 0 }],
+const event = (part: object) => "data: " + JSON.stringify({
+  candidates: [{ content: { parts: [part], role: "model" }, finishReason: "STOP", index: 0 }],
   usageMetadata: { promptTokenCount: 64, candidatesTokenCount: 14, totalTokenCount: 78 },
   modelVersion: model,
 }) + "\n\n";
+const review = event({ text: JSON.stringify({ comments: [{ path: "sum.js", line: 1, title: "Sum subtracts" }] }) });
 
-async function run(target: "auth" | "docker" | "substrate", image: string, socket?: string, credentials?: string) {
+async function run(target: "auth" | "docker" | "substrate" | "edit", image: string, socket?: string, credentials?: string) {
   const tls = join(process.env.RUNNER_TEMP!, "agy-tls");
   const workspace = join(process.env.RUNNER_TEMP!, "agy-workspace");
   const { stdout } = await promisify(execFile)("docker", [
@@ -53,7 +53,7 @@ async function run(target: "auth" | "docker" | "substrate", image: string, socke
   console.log(stdout.trim(), image);
 }
 
-it.runIf(headSha)("keeps one AGY owner and binding across upgrade and rollback, then refuses the old service", async () => {
+it.runIf(headSha)("edits with AGY and preserves the binding across upgrades until service change or owner deletion", async () => {
   expect(new URL(process.env.DATABASE_URL!).host).toMatch(/^127\.0\.0\.1:\d+$/);
   expect(new URL(process.env.DATABASE_URL!).pathname).toBe("/agy_fixture");
   const prismaModule = "../apps/server/node_modules/@prisma/client/index.js";
@@ -137,35 +137,62 @@ it.runIf(headSha)("keeps one AGY owner and binding across upgrade and rollback, 
       const authorize = authorizeSubstrateClaudeReview({ config, store, project, receipts,
         verify: async token => token === "synthetic-actor" ? actor : undefined });
       const upstream = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) =>
-        new Response(event, { headers: { "content-type": "text/event-stream" } }));
+        new Response(review, { headers: { "content-type": "text/event-stream" } }));
+      const dockerReplies = [review];
       gateway.post("/v1beta/models/*", async (req, reply) => {
         expect(req.url).toBe(resource);
         expect(req.headers["x-goog-api-key"]).toBe(key);
-        return reply.type("text/event-stream").send(event);
+        return reply.type("text/event-stream").send(dockerReplies.shift());
       });
       await registerSubstrateClaudeGateway(gateway, { authorize, modelUpstream: { fetch: upstream } });
       const socket = join(harness.workDir, "gateway.sock");
       await gateway.listen({ path: socket });
-      await run("docker", runnerImageForAgent(config, agent), socket, injection!.hostDir);
+      const docker = runnerImageForAgent(config, agent);
+      await run("docker", docker, socket, injection!.hostDir);
       await run("substrate", substrateAddonGateway(config.codingAgentAddons[0])!.image, socket);
       expect(upstream).toHaveBeenCalledTimes(1);
       expect(upstream.mock.calls[0][0]).toBe("https://generativelanguage.googleapis.com" + resource);
       expect(upstream.mock.calls[0][1]?.headers).toMatchObject({ "x-goog-api-key": key });
       console.log(phase, { owner: owner.id, credentialId, bindingId, taskId: task.id, headSha, otherOwner: 403 });
 
+      if (phase === "upgrade") {
+        dockerReplies.push(event({ functionCall: { name: "write_to_file", args: {
+          TargetFile: "/workspace/sum.js", CodeContent: "export const sum = (a, b) => a + b;\n",
+          Overwrite: true, EmptyFile: false, Description: "Fix addition",
+        } } }), event({ text: "Fixed sum.js" }));
+        await run("edit", docker, socket, injection!.hostDir);
+      }
+
       if (phase === "rollback") {
+        const generate = () => gateway.inject({ method: "POST", url: "/internal/substrate/claude" + resource,
+          headers: { authorization: "Bearer synthetic-actor" }, payload: { model } });
+        const expectDenied = async () => {
+          const calls = upstream.mock.calls.length;
+          expect((await resolve()).ok).toBe(false);
+          expect(await inject()).toBeUndefined();
+          expect((await generate()).statusCode).toBe(401);
+          expect(upstream).toHaveBeenCalledTimes(calls);
+        };
         config.codingAgentAddons = install("other-service");
         for (const response of [await verify(), await bind()]) {
           expect(response.statusCode).toBe(409);
           expect(response.json().code).toBe("addon_service_changed");
         }
-        expect((await resolve()).ok).toBe(false);
-        expect(await inject()).toBeUndefined();
-        const refused = await gateway.inject({ method: "POST", url: "/internal/substrate/claude" + resource,
-          headers: { authorization: "Bearer synthetic-actor" }, payload: { model } });
-        expect(refused.statusCode).toBe(401);
-        expect(upstream).toHaveBeenCalledTimes(1);
+        await expectDenied();
         console.log("Changed service rejected verification, rebinding, Docker injection and native generation");
+
+        config.codingAgentAddons = install("gemini");
+        expect(await resolve()).toMatchObject({ ok: true, credentialId, bindingId });
+        expect(await inject()).toEqual(injection);
+        expect((await generate()).statusCode).toBe(200);
+        expect(upstream).toHaveBeenCalledTimes(2);
+        const deleted = await app.inject({ method: "DELETE", url: "/api/credentials/" + credentialId, headers });
+        expect(deleted.statusCode).toBe(204);
+        expect(await store.getCredential(credentialId)).toBeUndefined();
+        expect(await store.getCredentialBinding(bindingId)).toBeUndefined();
+        await expect(stat(join(root, credentialId))).rejects.toMatchObject({ code: "ENOENT" });
+        await expectDenied();
+        console.log("Owner deletion cleared the credential, binding and files. Docker and Substrate refused reuse.");
       }
       await store.updateTask(task.id, { status: "COMPLETED" });
     } finally {

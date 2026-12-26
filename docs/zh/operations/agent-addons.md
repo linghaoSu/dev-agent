@@ -39,6 +39,8 @@ docker run --rm --pull never --network none -e CODING_AGENT_ADDONS -e DEFAULT_AG
 
 在 GitHub Actions 运行[扩展演练](https://github.com/linghaoSu/dev-agent/actions/workflows/docker-coding-agent-addon.yml)，打开 **agy** 作业。作业用相同的 AGY CLI（1.6.4）分别构建 `e657d562` 和所选版本的适配器，要求适配器文件和镜像摘要都不同。核对基线、升级、回退三轮记录中的所有者、凭证、系统绑定及评审提交是否一致。每轮重新连接同一个临时 PostgreSQL 数据库，并检查另一名管理员无法绑定该凭证。随后仅更换 `serviceId`，验证旧凭证无法通过验证、重新绑定、注入 Docker 或访问 Substrate 网关。演练在隔离容器中运行 CLI 和原生监督器，使用合成 GitLab 身份、模拟 Actor 认证和 Gemini 响应。
 
+升级时，Docker 还会运行 AGY 修改临时副本中的 `sum.js`。作业检查加法结果，并确认 Git 差异中只替换了一行。恢复原 `serviceId` 后，先确认两端都能使用原凭证，再由所有者删除测试凭证。作业检查绑定和凭证目录均已清除，并确认两端都拒绝再次使用该凭证。撤销 Google 侧密钥需要另行操作。
+
 ### 适配器约定
 
 镜像中需提供 `sh`、`script` 和可执行文件 `/usr/local/bin/dev-agent-addon`。平台直接传递参数，由镜像内的适配器调用厂商 CLI。在 Docker 中，`DEV_AGENT_AUTH_DIR` 指向当前 Agent 选中的单份用户凭证目录。
