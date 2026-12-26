@@ -888,7 +888,8 @@ describePrisma("Substrate review intake receipts", () => {
     const addon = agent === "addon-ink" ? { agentAddon: agent } : {};
     const task = await tasks.createTask({ trigger, agent, project, headSha: sha,
       mergeRequest: { iid: 17, sourceBranch: "topic", targetBranch: "main" },
-      payload: { runnerSubstrateReview: true, providerResolved: { actual: "custom", gateway, model, credentialId: credential.id } } });
+      payload: { ...(agent === "addon-ink" ? { runnerSubstrateReview: true } : {}),
+        providerResolved: { actual: "custom", gateway, model, credentialId: credential.id } } });
     await tasks.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00.000Z" });
     const reviewMode = trigger === "MR_UPDATED_REVIEW" ? { reviewMode: "updated" as const } : {};
     expect(await receipts.stageInput(task.id, "owner", task.id, { ...reviewMode, targetSha: sha,

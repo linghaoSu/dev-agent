@@ -1,3 +1,4 @@
+import { authorizeSubstrateClaudeReview } from "../apps/server/src/runtime/substrate/review-claude-binding.ts";
 import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -406,6 +407,33 @@ describe("POST /api/credentials", () => {
     expect(created.body).not.toContain("synthetic-opaque");
     const file = path.join(config.credentialsRoot!, created.json().id, "auth.json");
     expect(JSON.parse(await readFile(file, "utf8"))).toEqual({ ticket: "synthetic-opaque" });
+  });
+
+  it("uses only the registered addon key for the matching Substrate actor lease", async () => {
+    harness = await credentialsApp();
+    const { app, headers, config, store } = harness;
+    const agent = "addon-ink";
+    config.codingAgentAddons = [{ id: agent, displayName: "Ink", login: ["apikey"],
+      image: "example.org/ink@sha256:" + "a".repeat(64), substrateAnthropicImage: "example.org/review@sha256:" + "b".repeat(64) }];
+    const created = await app.inject({
+      method: "POST", url: "/api/credentials", headers,
+      payload: { agent, method: "apikey", label: "Ink", value: "synthetic-api-key" },
+    });
+    expect(created.statusCode).toBe(201);
+    const binding = { taskId: "task", runId: "run", agentAddon: agent, credentialId: created.json().id, model: "ink" };
+    const authorize = authorizeSubstrateClaudeReview({
+      config, store, project: { id: 17, pathWithNamespace: "sample/project" },
+      verify: async () => ({ atespace: "ci", name: "actor", uid: "fixture" }),
+      receipts: { modelBinding: async () => ({ ...binding }) },
+    });
+    const lease = await authorize("synthetic-actor");
+    expect(lease?.apiKey).toBe("synthetic-api-key");
+    binding.agentAddon = "addon-pen";
+    expect(await lease?.isActive()).toBe(false);
+    expect(await authorize("synthetic-actor")).toBeUndefined();
+    binding.agentAddon = agent;
+    config.codingAgentAddons = [];
+    expect(await authorize("synthetic-actor")).toBeUndefined();
   });
 
   it("creates an empty oauth row for interactive login, and refuses that for apikey", async () => {
