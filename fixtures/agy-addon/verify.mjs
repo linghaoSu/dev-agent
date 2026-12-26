@@ -36,11 +36,14 @@ const server = createServer({
   const { model: requestedModel, tools, contents } = JSON.parse(body);
   assert.ok(requestedModel === undefined || requestedModel === model || requestedModel === "models/" + model);
   if (edit && calls.length === 1) {
-    const declarations = tools.flatMap(tool => tool.functionDeclarations ?? []);
-    const names = declarations.map(tool => [tool.name, Object.keys(tool.parameters?.properties ?? {})]);
-    assert.ok(declarations.some(tool => tool.name === "write_to_file"), JSON.stringify(names));
+    const files = tools.flatMap(tool => tool.functionDeclarations ?? []).filter(tool => tool.name.endsWith("_file"));
+    const properties = files.map(tool => [tool.name, Object.keys(tool), tool.parametersJsonSchema?.required,
+      Object.keys(tool.parametersJsonSchema?.properties ?? {})]);
+    assert.ok(files.find(tool => tool.name === "write_file")?.parametersJsonSchema?.properties?.file_path, JSON.stringify(properties));
   } else if (edit) {
-    assert.ok(contents.at(-1).parts.some(part => part.functionResponse?.name === "write_to_file"));
+    const response = contents.at(-1).parts.find(part => part.functionResponse)?.functionResponse;
+    assert.equal(response?.name, calls.length === 2 ? "read_file" : "write_file");
+    assert.ifError(response.response.error);
   }
   // Emulate the actor ingress. Only the host gateway can read the native review's credential.
   const upstream = request({
@@ -87,7 +90,7 @@ try {
       console.log("Docker AGY changed sum.js from subtraction to addition (+1 -1)");
     } else assert.deepEqual(JSON.parse(result), JSON.parse(answer));
   }
-  assert.deepEqual(calls, edit ? ["POST", "POST"] : [probe ? "GET" : "POST"]);
+  assert.deepEqual(calls, edit ? ["POST", "POST", "POST"] : [probe ? "GET" : "POST"]);
   console.log("AGY", process.argv[3], process.argv[2], model, "verified");
 } finally {
   server.close();

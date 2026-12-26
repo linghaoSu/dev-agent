@@ -156,10 +156,12 @@ it.runIf(headSha)("edits with AGY and preserves the binding across upgrades unti
       console.log(phase, { owner: owner.id, credentialId, bindingId, taskId: task.id, headSha, otherOwner: 403 });
 
       if (phase === "upgrade") {
-        dockerReplies.push(event({ functionCall: { name: "write_to_file", args: {
-          TargetFile: "/workspace/sum.js", CodeContent: "export const sum = (a, b) => a + b;\n",
-          Overwrite: true, EmptyFile: false, Description: "Fix addition",
-        } } }), event({ text: "Fixed sum.js" }));
+        const file_path = "/workspace/sum.js";
+        dockerReplies.push(
+          event({ functionCall: { name: "read_file", args: { file_path } } }),
+          event({ functionCall: { name: "write_file", args: { file_path, content: "export const sum = (a, b) => a + b;\n" } } }),
+          event({ text: "Fixed sum.js" }),
+        );
         await run("edit", docker, socket, injection!.hostDir);
       }
 
