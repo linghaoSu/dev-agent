@@ -14,11 +14,12 @@ mkdir "$work/context"
 printf 'FROM scratch\nCOPY base /base\nCOPY role /role\n' > "$work/context/Dockerfile"
 
 for round in {1..5}; do
-  python3 -c 'import random,sys; sys.stdout.buffer.write(random.Random(int(sys.argv[1])).randbytes(8388608))' "$round" > "$work/context/base"
+  # BuildKit uses size and mtime to decide whether it needs to sync a changed file.
+  python3 -c 'import random,sys; n = int(sys.argv[1]); sys.stdout.buffer.write(random.Random(n).randbytes(8388608+n))' "$round" > "$work/context/base"
   : > "$work/images"
   for component in server web runner postgres addon; do
     echo "$component $round" > "$work/context/role"
-    touch -d @1700000000 "$work/context/"*
+    touch -d "@$((1700000000 + round))" "$work/context/"*
     docker buildx build --builder pull-builder --platform linux/amd64 --push --provenance=false --quiet \
       --build-arg SOURCE_DATE_EPOCH=1700000000 --metadata-file "$work/meta" \
       --tag "$address/fixture:$component-$round" "$work/context"
@@ -50,6 +51,7 @@ for round in {1..5}; do
       .["http.response.duration"]] as $durations |
     {mode:$mode,round:$round,elapsedMs:$elapsed,bytes:($gets|map(.["http.response.written"])|add),
      sharedLayer:$layer,sharedGets:$durations} |
-    select(.bytes >= 8388608 and (.sharedGets | length) > 0)
+    if .bytes >= 8388608 and (.sharedGets | length) > 0 then . else error("Cold GET missing: \(.)") end
   ' "$work/requests" | tee -a "$RUNNER_TEMP/pulls.jsonl"
 done
+jq -es 'map(.sharedLayer) | unique | length == 5' "$RUNNER_TEMP/pulls.jsonl" >/dev/null
