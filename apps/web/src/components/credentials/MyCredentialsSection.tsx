@@ -579,14 +579,13 @@ export function MyCredentialsSection({
     setDialogOpen(false);
   }, []);
 
+  // The pending row exists from the first request. Even cancellation needs a list refresh.
   const closeCopilot = useCallback(async () => {
     copilotAttempt.current += 1;
     setCopilot(null);
     if (copilot?.flow && !copilot.done) {
       await cancelMyCopilotDeviceFlow(copilot.flow).catch(reportUnauthorized);
     }
-    // The row exists from the first request onward (pending or connected), so
-    // the list must be refreshed on every close path, cancel included.
     void reload();
   }, [copilot, reload, reportUnauthorized]);
 

@@ -60,8 +60,6 @@ const responses = {
         verifiedOk: true, verifiedAt: "2026-11-20T09:00:00Z" },
     { id: lifecycle ? "expired" : "pending", label: "alice-copilot", method: "copilot",
       createdAt: "2026-11-23T08:00:00Z", copilotPending: true, copilotPendingExpired: lifecycle },
-    ...(lifecycle ? [{ id: "second", label: "alice-second", method: "copilot",
-      createdAt: "2026-11-24T08:00:00Z", copilotPending: true }] : []),
   ].map((row) => ({ ...row, ownerUsername: "alice", ownerGitlabUserId: 42, storageDir: "fixture-material-must-not-render" })) },
   "/api/credentials/healthy/verify": {
     verified: { ok: true, at: verifiedToday.toISOString(), code: "verified", message: "验证通过" },
@@ -318,6 +316,13 @@ try {
       primary("stopped").click();
       await waitFor(() => interactiveStarts === 1 && document.querySelector('[data-testid="cred-row-stopped"] [role="alert"]'),
         "Interactive login did not use the recovering credential");
+      // Add the second pending row on the next list refresh, after the existing verification capture.
+      responses["/api/credentials"].credentials.push({
+        id: "second", label: "alice-second", method: "copilot", ownerUsername: "alice", ownerGitlabUserId: 42,
+        createdAt: "2026-11-24T08:00:00Z", copilotPending: true,
+      });
+      primary("healthy").click();
+      await waitFor(() => primary("second"), "Second pending credential was not loaded");
       const code = () => document.querySelector('[data-testid="cred-copilot-code"]')?.textContent;
       const close = () => document.querySelector('[data-testid="cred-copilot-close"]').click();
       primary("second").click();

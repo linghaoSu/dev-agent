@@ -494,7 +494,7 @@ describe("encryption key gate", () => {
       copilot: new CopilotAuthManager({ dir: undefined, fetcher: fetcher as unknown as typeof fetch, store }),
     });
     app.addHook("preHandler", async (request) => {
-      (request as unknown as { gitlabUser: unknown }).gitlabUser = { ...ALICE, scopes: ["api"] };
+      (request as unknown as { gitlabUser: unknown }).gitlabUser = { ...ALICE, scopes: ["api", "write_repository"] };
     });
 
     const response = await app.inject({ method: "POST", url: START_URL, payload: {} });
