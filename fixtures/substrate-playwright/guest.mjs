@@ -41,7 +41,9 @@ async function verify() {
     const log = chunk.toString();
     if (/^chown:|^setpriv:/m.test(log)) stage = "owner permissions";
     if (/No usable sandbox|Failed to move to new namespace|zygote_host_impl_linux/.test(log)) stage = "Chromium sandbox";
-    if (/error while loading shared libraries/.test(log)) stage = "Chromium dependencies";
+    // Distinguish a missing image library from a loader denied by the sandbox.
+    const loader = /error while loading shared libraries: ([A-Za-z0-9. +_:-]{1,105})/.exec(log);
+    if (loader) stage = "loader " + loader[1].trim();
   });
   const exited = once(owner, "exit");
   const signal = AbortSignal.timeout(120_000);

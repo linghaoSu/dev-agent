@@ -111,7 +111,7 @@ func TestSubstratePlaywright(t *testing.T) {
 			time.Sleep(time.Second)
 			continue
 		}
-		if response.StatusCode == 502 && len(body) < 100 {
+		if response.StatusCode == 502 && len(body) < 128 {
 			t.Fatalf("Playwright Guest failed at %s", body)
 		}
 		if response.StatusCode != 200 || json.Unmarshal(body, &proof) != nil || proof.Marker != marker {

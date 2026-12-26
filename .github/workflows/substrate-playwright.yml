@@ -62,6 +62,10 @@ jobs:
         run: |
           image=localhost:5001/substrate-playwright:fixture
           docker build --target substrate-playwright -f docker/runner.Dockerfile -t native-playwright:owner .
+          docker run --rm --network none --user 1000:1000 --entrypoint node native-playwright:owner --input-type=module -e '
+            import { execFileSync } from "node:child_process";
+            import { loadPackagedPlaywrightChromium } from "/opt/ci-agent/playwright-browser-session.mjs";
+            execFileSync((await loadPackagedPlaywrightChromium()).executablePath(), ["--version"], { stdio: "inherit" });'
           docker build --network none -t "$image" -f - . <<'DOCKERFILE'
           FROM native-playwright:owner
           COPY docker/substrate-review/actor-io.mjs docker/substrate-review/browser-*.mjs fixtures/substrate-playwright/guest.mjs /fixture/
