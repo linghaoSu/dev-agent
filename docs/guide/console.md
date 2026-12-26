@@ -128,7 +128,7 @@ After the bot writes its review back to GitLab it runs one more task, `MR_REVIEW
 
 ### Ask the agent privately
 
-In the current, ready review view, select code and click **添加到对话** (Add to chat) beside the selection or press Alt+Enter. Add excerpts from several files without expanding the chat. The launcher shows the count. Expand an excerpt to check it or click × to remove it. Click **定位代码** or a file name in a sent message to jump back to the code. The panel minimizes if it covers the excerpt. You can attach up to eight excerpts totalling 100 lines and 16 KiB. The server resolves the text against this review version. Questions have a separate 4,000-character limit. You can also select a line or range using the line numbers. Click one line, drag over a range, or hold Shift to extend your selection. With the keyboard, focus a line number and press Enter, or Shift+Enter to extend the selection. Choose **添加到对话** (Add to chat), check the file, line range and full HEAD commit SHA, then enter and submit your question. Open **询问 Agent** (Ask Agent) at the bottom right to read answers. Move the panel to either side or minimize it without losing the current selection’s draft. Enter sends and Shift+Enter adds a line. Independent questions start without prior context. When the panel has no questions, it shows how to start from the diff.
+In the current, ready review view, select code and click **添加到对话** (Add to chat) beside the selection or press Alt+Enter. Add excerpts from several files without expanding the chat. The launcher shows the count. Expand an excerpt to check it or click × to remove it. Click **定位代码** or a file name in a sent message to jump back to the code. The panel minimizes if it covers the excerpt. You can attach up to eight excerpts totalling 100 lines and 16 KiB. The server resolves the text against this review version. Questions have a separate 4,000-character limit. You can also select a line or range using the line numbers. Click one line, drag over a range, or hold Shift to extend your selection. With the keyboard, focus a line number and press Enter, or Shift+Enter to extend the selection. Choose **添加到对话** (Add to chat), check the file, line range and full HEAD commit SHA, then enter and submit your question. Open **智能问答** (Review chat) at the bottom right to read answers. Move the panel to either side or minimize it without losing the current selection’s draft. Enter sends and Shift+Enter adds a line. Independent questions start without prior context. When the panel has no questions, it shows how to start from the diff.
 
 Choose fragments from the same review version. Each fragment belongs to one side of one diff hunk. The server checks the selected text against the pinned GitLab diff before sending it to the agent. If any fragment is unavailable or changed, the whole question stops.
 
@@ -136,7 +136,7 @@ If Substrate generated the review view, private questions require a verified pri
 
 Ask about the review or attach selected excerpts. Without a selection, the agent receives the review title, summary and a sample of the pinned diff. Each file contributes up to its first 4,096 UTF-16 code units, with a 40 KiB total budget for file excerpts. Large diffs may be omitted. Attach specific code if you need it checked.
 
-For a Substrate question, its owner can stop pending or running work and follow up on a completed or stopped question. Without a new selection, the follow-up reuses the previous selection.
+On Docker and Substrate, the owner can stop pending or running work and follow up on a completed or stopped question. Without a new selection, the follow-up reuses the previous selection.
 
 Collapsing the chat keeps your draft. When you reopen it, your draft and messages appear after the account and access checks succeed. Refresh the review view after switching accounts.
 
@@ -144,13 +144,15 @@ Once a question is accepted, its code references stay in the message and leave t
 
 When the composer says **引导当前回答，不中断**, send a text instruction to the running question. The same Actor can accept up to four instructions, one at a time. **引导已排队** confirms receipt only. If the service rejects an instruction or times out, your draft stays in place. Check the answer before retrying. The chat will not resend the instruction or cancel the question automatically.
 
-When the composer says **引导会先停止当前回答**, sending stops the question and starts a follow-up with a new Actor. This applies when live steering is unavailable or you add code or images.
+When the composer says **引导会先停止当前回答**, sending stops the question and starts a new follow-up task. Docker uses this mode. Substrate uses it when live steering is unavailable or you add code or images.
 
 Click **追问** to follow up on a previous answer or × to detach. Click **停止** to interrupt an answer. Type new instructions and click the arrow or press Enter to redirect. If the answer has already finished, check it before retrying.
 
 Where supported, paste PNG, JPEG or WebP images into the composer. Click a thumbnail to preview, press Esc to dismiss the preview or click × to remove it. The launcher count includes images. Include up to four images, each up to 1 MiB and 2 MiB total. History shows the image count only. Paste the images again to include them in a follow-up.
 
-Docker can use a Codex API key you own and have bound to the project, with a configured Codex model.
+Docker can use a Codex API key you own and have bound to the project, with a configured Codex model. Codex OAuth requires a compatible local Runner image and is unavailable with a server egress proxy or a host Codex executable. Keep the deployment’s isolation policy in place.
+
+Choose a starter to fill the draft without sending. You can copy Markdown answers and jump to the latest turn. If the latest ready view cannot accept questions, check your Codex binding in **我的凭证** and ask an administrator to check the corresponding executor and image.
 
 Only the GitLab account that asked the question can read it and its answer in the review view. They are not posted to the merge request. Eligible signed-in viewers, including Reporters, can ask when the project has a supported private-question route. Docker needs a compatible local runner and a Codex credential owned by the viewer and bound to the project. The stock runner supports native Codex OAuth when the credential is available for a read-only snapshot. Docker also supports Codex API keys. The action is separate from the permission to post a GitLab comment.
 

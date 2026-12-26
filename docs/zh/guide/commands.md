@@ -29,7 +29,7 @@
 | `/fix [选项] <要求>` | MR | Developer+ | 是 `MR_FIX_PLAN`（`--no-plan` 时 `SLASH_FIX`） | 生成修复计划，或直接修 |
 | `/batch [选项]` + 清单 | MR | Developer+ | 是 `MR_FIX_PLAN`（`--no-plan` 时 `SLASH_BATCH`） | 多条修复项 |
 | `/ci-rebase [选项]` | MR | Developer+ | 是 `CI_REBASE` | 把源分支 rebase 到目标分支并解冲突，不需审批 |
-| `/ci-commits [选项] [说明]` | MR | Developer+ | 是 `CI_COMMITS` | 合理合并/拆分 MR 提交并整理 commit message，保持代码树不变后 force push |
+| `/ci-commits [选项] [说明]` | MR | Developer+ | 是 `CI_COMMITS` | 合理合并/拆分 MR 提交并整理 commit message，默认保留文件树，使用带租约的强制推送 |
 | `/plan status` | Issue / MR | 成员 | 否 | 回当前计划状态与链接 |
 | `/plan revise <反馈>` | Issue / MR | 成员 | 是 `ISSUE_PLAN_REVISED` / `MR_FIX_PLAN_REVISED` | 生成或修订计划 |
 | `/plan approve` | Issue / MR | Developer+ | 是 `ISSUE_PLAN_APPROVED_IMPLEMENTATION` / `MR_FIX_PLAN_APPROVED_IMPLEMENTATION` | 批准最新计划并实现 |
@@ -143,6 +143,22 @@ MR 评审会分别读取最多十页评论和十页讨论，在上下文预算�
 
 在原生 Substrate 上，请用有源分支推送权限的 GitLab 账号登录。系统只在源分支和目标分支仍指向原提交时发布变基结果。若任一分支有更新，请基于最新分支重新执行命令。
 
+### `/ci-commits`
+
+在打开的 MR 上新建评论，第一行以命令开头。建议先确认源分支允许改写历史。
+
+```text
+/ci-commits
+/ci-commits 把实现和测试拆成两个提交
+/ci-commits --rebase --no-inherit-context
+```
+
+默认保留原共同祖先，只改提交边界和说明，最终文件树必须与原 MR 一致。显式指定 `--rebase` 时才叠加目标分支的改动。Docker 向记录的源分支按租约推送。原生 Substrate 需要已开启变基能力、同项目源分支和 Codex 授权，Agent 留下本地提交，由 Worker 校验候选并发布。
+
+- **没有回执**。先看 GitLab 项目或群组 Webhook 的评论事件是否送达。对照评论 ID、响应状态和任务 ID。没有投递时，检查评论事件订阅和钩子状态。返回 401 时检查 Webhook 密钥。
+- **有投递但没有任务**。用响应中的原因核对是否为 MR 评论、当前成员权限、机器人是否仍在处理这个 MR，以及源分支是否可读。使用 `/ci-commits --help` 可验证命令入口，不会改写分支。
+- **有任务但没有更新**。检查是否被取消、校验失败或源分支在推送前已经更新。先确认远端最新提交，再决定是否重试。不要直接强推。
+
 ### `/plan`
 
 在支持实施诊断的 Substrate 部署中，Agent 拒绝提交已批准的 MR 或 Issue 计划时，任务日志会显示它主动报告的原因类别，例如必要验证未通过或无法运行。没有明确原因时只显示失败阶段。
@@ -245,3 +261,22 @@ MR 评审会分别读取最多十页评论和十页讨论，在上下文预算�
 机器人只是 Reviewer 的普通 MR 上，回复讨论和普通评论都**不会**触发任务：要改代码用 `/fix`，要重新评审用 `/review`。
 
 任务已领取但尚未准备工作区或启动 Agent 时，如果启动日志的数据库写入发生并发冲突，服务会约 1 秒后重试，最多三次；第四次仍冲突则任务按失败处理。取消和其他 Worker 的接管会阻止旧 Worker 重新入队。该重试不会重新执行已经启动的 Agent。
+
+## 执行端能力对照
+
+此表比较已配置的 Docker Runner 与**原生 Substrate** 路由。请核对实际任务的执行端、项目、提交和产物。一个项目能评审，不代表它同时开启了计划、终端或写入。
+
+| 工作 | Docker | 原生 Substrate | 核验要点 |
+| --- | --- | --- | --- |
+| 指派评审、`/review` | 内置 Agent 和已注册的 addon | Codex、已配置的 Claude 或兼容 Anthropic Messages 的 addon | 用同一提交检查相同文件、行号和问题。额外项目单独配置 |
+| 提交更新复审 | 按项目触发 | Codex，需要开启更新复审 | 检查任务是否指向新 HEAD，已解决问题不重复报告 |
+| 生成审查视图和版本说明 | 可用 | Codex，生成和比较分别启用 | 旧版本不作为新问题的依据 |
+| 私有智能问答 | 整单、跨文件引用、图片、追问、停止 | 同样支持，需同一项目的私有问答执行器 | 两端均使用提问者的 Codex 凭证。换账号、版本、凭证或执行端不能继承他人或旧会话内容 |
+| 回答期间补充方向 | 先停止，再发起追问 | 可用时支持不中断的文字引导，其他情况先停止 | 以输入框下方提示为准，最多保留最近 8 轮、16 KiB 内的完整历史 |
+| `/ci-commits`、`/ci-rebase` | 可向有权限的 fork 源分支推送 | 同项目 Codex，需变基 Manager 镜像。Worker 在沙箱外验证并发布 | 默认整理检查原树和共同祖先。仅显式变基引入目标改动。源分支变化时租约必须拒绝写入 |
+| MR 与 Issue 计划、审批实施 | 依项目和权限配置 | Codex，MR 和 Issue 的计划及写入能力分别配置 | 检查计划 ID、批准人、目标分支与最终提交。原生计划对会话继承和集成变量另有限制 |
+| 评审跟进与流水线自动修复 | 有独立任务类型 | 原生评审分发器未覆盖这两个触发器 | 不要用手动修复成功推断自动修复可用 |
+| 交互终端 | 支持配置的 Agent，按会话授权连接 | 需要单独启用。仅开评审的额外项目默认没有终端 | 检查会话所有者、固定版本和工作区范围，详见[交互会话](./session) |
+| 浏览器验收 | MR 评审、已批准的 Issue 实施可用 Playwright，保留旧版 Grid 兼容 | 命中策略的 Codex MR 评审和已配置的 Issue 实施使用 Playwright | 同时检查项目规则、浏览器镜像、允许的来源、截图、视频和清理，详见[浏览器配置](../operations/selenium-preview) |
+| 自定义 Agent 登录 | API key、JSON 或由插件执行交互登录 | 只接入支持的评审协议，不向集群发送真实密钥 | 设备码、凭证导入和模型协议分开验证，详见[接入文档](../operations/agent-addons) |
+| 网络与部署 | 本地引擎、凭证目录和按任务限制的出口 | 通过 TLS 接入已有控制面，模型和 Git 流量按网关策略路由 | [外部接入](../operations/substrate-external)的只读预检不能证明回调、写入和[出口](../operations/substrate-egress)已打通 |

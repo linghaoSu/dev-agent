@@ -10,12 +10,12 @@ export async function startIssueGitLab(
   includeMergeRequest = false,
   mergeRequestIid = 1,
   bindHost = "127.0.0.1",
-  rebaseMode: boolean | "fork" | "stale-fork" = false,
+  rebaseMode: boolean | "fork" | "stale-fork" | "commits" = false,
   issueIid = 7,
 ) {
   const rebase = Boolean(rebaseMode);
   const staleFork = rebaseMode === "stale-fork";
-  const forkRebase = rebaseMode === "fork" || staleFork;
+  const forkRebase = rebaseMode === "fork" || staleFork || rebaseMode === "commits";
   const route = "/synthetic/project.git";
   const sourceRoute = forkRebase ? "/synthetic/fork.git" : route;
   const bare = join(root, route);
@@ -30,6 +30,10 @@ export async function startIssueGitLab(
   const base = git("rev-parse", "HEAD");
   if (includeMergeRequest) {
     git("checkout", "-b", "feature");
+    if (rebaseMode === "commits") {
+      await writeFile(join(root, "seed.txt"), "synthetic first change\n");
+      git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-am", "wip");
+    }
     await writeFile(join(root, "seed.txt"), "synthetic review change\n");
     git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-am", "Change the synthetic repository");
     git("checkout", "main");
@@ -161,7 +165,7 @@ export async function startIssueGitLab(
   const address = server.address();
   assert(address && typeof address === "object");
   origin = `http://${bindHost}:${address.port}`;
-  return { origin, head, targetHead, sourceProjectId, sourceProjectPath, concurrentHead,
+  return { origin, base, head, targetHead, sourceProjectId, sourceProjectPath, concurrentHead,
     get sourceMoved() { return sourceMoved; },
     revision, targetRevision, sourceParent: () => git("--git-dir", sourceBare, "rev-parse", "refs/heads/feature^"),
     get authorizedPushes() { return authorizedPushes; },

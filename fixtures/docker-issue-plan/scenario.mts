@@ -54,6 +54,7 @@ import { startFixtureCodexOAuthWire } from "./codex-oauth-wire.mts";
 assert.equal(process.env.GITHUB_ACTIONS, "true");
 const playwright = process.argv.includes("--playwright");
 const dockerRebase = process.argv.includes("--docker-rebase");
+const dockerCommits = process.argv.includes("--commits");
 const staleDockerRebase = process.argv.includes("--stale-source");
 assert(!staleDockerRebase || dockerRebase);
 const rebase = dockerRebase;
@@ -96,7 +97,7 @@ const codexAuth = join(credentialRoot, enforceCredentialId("codex"));
 await mkdir(codexAuth, { recursive: true, mode: 0o700 });
 const oauthWire = nativeOAuth ? await startFixtureCodexOAuthWire(root, codexAuth) : undefined;
 if (codexRelay) await writeCredentialMaterial(codexAuth, "codex", "apiKey", fixtureApiKey);
-const rebaseMode = staleDockerRebase ? "stale-fork" : rebase ? "fork" : rebase;
+const rebaseMode = dockerCommits ? "commits" : staleDockerRebase ? "stale-fork" : rebase ? "fork" : rebase;
 const git = await startIssueGitLab(repoRoot, rebase || dockerReview, 1, undefined, rebaseMode);
 const reviewPage = dockerReview ? `<p id="head">${git.head}</p><p id="base">${git.targetHead}</p><p id="seed">${git.show("feature", "seed.txt")}</p>` : "";
 const fixtureBrowserOrigin = "http://issue-browser.invalid";
@@ -900,7 +901,7 @@ async function verifyDockerReview() {
 
 async function verifyDockerRebase() {
   assert(dockerDatabase);
-  const taskId = await queueMergeRequestNote("/ci-rebase --no-inherit-context");
+  const taskId = await queueMergeRequestNote(dockerCommits ? "/ci-commits" : "/ci-rebase --no-inherit-context");
   step = "rebase-source-project";
   const queuedTask = await store.getTask(taskId);
   assert.equal(queuedTask?.mergeRequest?.sourceProject?.id, git.sourceProjectId);
@@ -918,7 +919,7 @@ async function verifyDockerRebase() {
       route: savedRunnerRoute(task), status: task.status, reportStatus: task.reportStatus, diagnostics,
     }));
   }
-  assert.equal(task.trigger, "CI_REBASE");
+  assert.equal(task.trigger, dockerCommits ? "CI_COMMITS" : "CI_REBASE");
   assert.equal(task.status, "COMPLETED");
   step = "docker-rebase-placement";
   assert([undefined, "docker"].includes(savedRunnerRoute(task)));
@@ -938,16 +939,18 @@ async function verifyDockerRebase() {
     assert.equal(git.authorizedPushes, 0);
   } else {
     assert.notEqual(pushed, git.head);
-    assert.equal(git.sourceParent(), git.targetHead);
-    assert.equal(git.show("feature", "target-only.txt"), "target-only change");
+    assert.equal(git.sourceParent(), dockerCommits ? git.base : git.targetHead);
+    if (!dockerCommits) assert.equal(git.show("feature", "target-only.txt"), "target-only change");
     assert.equal(git.authorizedPushes, 1);
   }
   step = "docker-rebase-report";
   assert.equal(task.reportStatus, "REPORTED");
-  assert(git.notes.some(note => note.body.includes(staleDockerRebase ? "无法安全 rebase:" : `已完成 rebase: ${pushed}`)));
+  const expectedReport = dockerCommits ? `已整理提交: ${pushed}` : staleDockerRebase ? "无法安全 rebase:" : `已完成 rebase: ${pushed}`;
+  assert(git.notes.some(note => note.body.includes(expectedReport)));
   assert.equal(await dockerDatabase.axCredentialReservation.count({ where: { taskId } }), 0);
   await closeMergeRequest(pushed);
-  console.log(staleDockerRebase ? "Docker rebase reported a stale lease without pushing and retired the workspace"
+  console.log(dockerCommits ? `Docker /ci-commits verified MR webhook, two commits to one, same tree, original base, fork push and report ${pushed}`
+    : staleDockerRebase ? "Docker rebase reported a stale lease without pushing and retired the workspace"
     : "Docker rebase verified the ordinary comment, one authorized fork push, report, and cleanup");
 }
 
