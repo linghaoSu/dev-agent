@@ -86,23 +86,15 @@ export async function startFixtureCodexOAuthWire(root: string, codexHome: string
         assert(Array.isArray(userInput?.content));
         const format = body.text?.format;
         const expected = borrowedReply && (typeof borrowedReply.prompt === "function" ? borrowedReply.prompt() : borrowedReply.prompt);
-        // Codex surrounds an attached local image with two separate text items.
-        const attachment = expected?.includes("Attached review images:");
         const texts: string[] = userInput.content.filter((part: { type: string }) => part?.type === "input_text")
           .map((part: { text: string }) => part.text);
-        const input = attachment
-          ? texts.filter(text => !text.startsWith("<image name=") && text !== "<image>" && text !== "</image>").join("\n")
-          : texts.join("\n");
-        if (attachment && (input !== expected || !userInput.content.some((item: { type: string }) => item.type === "input_image"))) {
-          console.warn("Synthetic Codex attachment mismatch", {
-            exactPrompt: texts.includes(expected ?? ""), textLengths: texts.map(text => text.length),
-            images: userInput.content.filter((item: { type: string }) => item.type === "input_image").length,
-            expectedLength: expected?.length,
-          });
-          return reply.writeHead(422).end();
-        }
+        // Stock Codex sends local image markers and attachment metadata before the separate stdin prompt.
+        const attachment = expected?.includes("Attached review images:");
+        const input = attachment ? texts.at(-1) ?? "" : texts.join("\n");
         if (borrowedReply && input === expected) {
           if (attachment) {
+            assert.equal(texts[0], '<image name=[Image #1] path="/tmp/evidence/image-0.png">');
+            assert.equal(texts[1], "</image>");
             const images = userInput.content.filter((part: { type: string }) => part.type === "input_image");
             assert.equal(images.length, 1);
             assert.match(images[0].image_url, /^data:image\/(?:png|jpeg|webp);base64,/);
