@@ -77,19 +77,27 @@ jobs:
           grep -F 'Check the Substrate configuration and credential files.' "$RUNNER_TEMP/control.log"
           test -z "$(docker ps -aq --filter label=com.docker.compose.service=postgres)"
           mv "$RUNNER_TEMP/.env" deploy/.env
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.0.2
+        with:
+          node-version: '26'
       - name: Connect a synthetic external Control over mTLS and bearer TLS
         working-directory: baseline
         shell: bash
         run: |
           client=$RUNNER_TEMP/substrate
+          certs=$(node --input-type=module -e '
+            import { createAxMtlsFixture } from "../tests/helpers/ax-mtls-fixture.ts";
+            console.log(createAxMtlsFixture("control.example.invalid").file(""));
+          ')
+          cp "$certs"/{ca.crt,client.crt,client.key} "$client/"
           server=$(sed -n 's/^SERVER_IMAGE=//p' deploy/.env)
           docker run -d --name gateway --network dev-agent_default --user "$(id -u):$(id -g)" \
-            -v "$client:/client" -v "$PWD/../tests/helpers/ax-mtls-fixture.ts:/app/packages/runner/mtls.ts:ro" \
+            -v "$certs:/tls:ro" \
             -v "$PWD/../fixtures/compose-release/control.mjs:/app/packages/runner/control.mjs:ro" \
             -w /app/apps/server "$server" node --import tsx /app/packages/runner/control.mjs
-          trap 'docker rm -f gateway' EXIT
-          for attempt in {1..30}; do test ! -s "$client/client.key" || break; sleep 1; done
-          test -s "$client/client.key" || { docker logs gateway; exit 1; }
+          trap 'docker rm -f gateway; rm -rf -- "$certs"' EXIT
+          for attempt in {1..30}; do docker logs gateway | grep -q 'Control ready' && break; sleep 1; done
+          docker logs gateway | grep 'Control ready'
           connect() { bash deploy/release.sh connect "gateway:$1" "$2" "$client" control.example.invalid; }
           if connect 8443 denied; then exit 1; fi
           cmp deploy/.env "$RUNNER_TEMP/expected"
