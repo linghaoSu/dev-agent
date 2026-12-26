@@ -6,6 +6,7 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { expect, it } from "vitest";
+import { visualReviewSnapshot } from "../apps/server/src/http/task-detail.ts";
 
 const require = createRequire(import.meta.url);
 const esbuild = createRequire(require.resolve("../apps/web/node_modules/vite/package.json"))("esbuild") as {
@@ -187,12 +188,27 @@ async function captureQueue(profile: string, root: string, scenario: QueueScenar
   }
 }
 
+const snapshots = {
+  docker: visualReviewSnapshot({ trigger: "ISSUE_PLANNED_IMPLEMENTATION", payload: {
+    dockerVisualReview: { status: "enabled", trigger: "issueLabels" },
+  } }, false),
+  substrate: visualReviewSnapshot({ trigger: "ISSUE_PLANNED_IMPLEMENTATION", payload: {
+    substrateVisualVerification: "enabled", substrateVisualVerificationTrigger: "issueLabels",
+  } }, true),
+};
+
 const fixture = String.raw`
 import { createRoot } from "react-dom/client";
 import { BrowserRouter, Link, Route, Routes, useLocation, useParams } from "react-router-dom";
 import { App } from "./src/App.tsx";
 import { ProjectRelatedTasks } from "./src/views/profile/ProjectRelatedTasks.tsx";
 
+const snapshots = ${JSON.stringify(snapshots)};
+function setLanguage(language) {
+  Object.defineProperty(navigator, "language", { configurable: true, value: language });
+  window.dispatchEvent(new Event("languagechange"));
+}
+setLanguage("zh-CN");
 const requests = [];
 let visualScenario = false;
 const networkFetch = window.fetch.bind(window);
@@ -391,7 +407,7 @@ function Project() {
 }
 function Fixture() {
   const location = useLocation();
-  return location.pathname === "/tasks" || location.pathname === "/" ? <>
+  return ["/tasks", "/", "/approvals"].includes(location.pathname) ? <>
     <Link data-back-to-project style={{ position: "absolute", clipPath: "inset(50%)" }} to="/projects/123">Project fixture</Link>
     <Link data-open-starred hidden to="/tasks?task=issue-starred">Task link</Link>
     <App />
@@ -433,6 +449,10 @@ async function checkTaskLinks({ waitFor, go, scope, scopeButton, parents }) {
     return { ...galleryGroups[0], project, key: "issue:" + project.id + ":" + task.issue.iid,
       iid: task.issue.iid, latestTask: task, title: task.issue.title, lastActivityAt: task.createdAt };
   });
+  const verification = new Map([["head-2", snapshots.docker], ["head-3", snapshots.substrate]]);
+  for (const group of head) {
+    if (verification.has(group.latestTask.id)) group.latestTask.trigger = "ISSUE_PLANNED_IMPLEMENTATION";
+  }
   const original = window.fetch;
   let releaseMembership, releaseReview, releaseHead;
   const membership = new Promise(resolve => { releaseMembership = resolve; });
@@ -467,7 +487,7 @@ async function checkTaskLinks({ waitFor, go, scope, scopeButton, parents }) {
         readingReview = true;
         await detail;
       }
-      if (task) return Response.json({ task, logs: [] });
+      if (task) return Response.json({ task, logs: [], ...verification.get(task.id) });
     }
     return original(input, options);
   };
@@ -566,6 +586,52 @@ async function checkTaskLinks({ waitFor, go, scope, scopeButton, parents }) {
   toggle("星标项目");
   await waitFor(() => pressed("星标项目") && parents().length === 49 && selected() === "head-0",
     "Switching scopes replaced the automatically selected first task");
+
+  myPlans = [{ ...plan, links: { ...plan.links, plannotatorUrl: "/web/review/own-plan" } }];
+  // The preceding navigation checks deliberately leave Skills selected.
+  document.querySelector("#task-detail-tab-overview").click();
+  for (const id of verification.keys()) {
+    go("?scope=all&task=" + id);
+    const status = () => document.querySelector('[data-testid="visual-result"]')?.textContent;
+    const title = head.find(group => group.latestTask.id === id).title;
+    await waitFor(() => selected() === id && document.querySelector(".detail-title h2")?.textContent === title &&
+      status()?.includes("命中Issue 标签"), "Missing visual check for " + id);
+    toggleAttention();
+    await waitFor(() => !attention.hidden && attention.querySelector("a")?.textContent.includes("Issue 计划"), "Missing plan");
+    const planLink = attention.querySelector("a");
+    const detailTab = document.querySelector("#task-detail-tab-recording");
+    setLanguage("en-GB");
+    await waitFor(() => status()?.includes("Matched Issue labels") && status().includes("No browser actions recorded") &&
+      detailTab.getAttribute("aria-label") === "Recordings" && planLink.textContent.includes("Issue plan #11 · Own plan"),
+      "Language change lost task or approval details for " + id);
+    if (planLink.getAttribute("href") !== "/web/review/own-plan" || attention.hidden || !planLink.isConnected) {
+      throw new Error("Language change replaced the selected approval or its target");
+    }
+    detailTab.click();
+    await waitFor(() => document.body.textContent.includes("No browser recording."), "Missing English recording state");
+    setLanguage("fr-FR");
+    await waitFor(() => detailTab.getAttribute("aria-selected") === "true" && detailTab.textContent === "录制" &&
+      selected() === id && document.body.textContent.includes("暂无浏览器录制。") &&
+      attention.getAttribute("aria-label") === "待我处理", "Fallback changed task, tab or pending plans");
+    document.querySelector("#task-detail-tab-overview").click();
+    toggleAttention();
+    await waitFor(() => attention.hidden && status()?.includes("命中Issue 标签"), "Could not return to overview");
+  }
+  setLanguage("en-US");
+  browse("/approvals?aactor=all");
+  const card = () => [...document.querySelectorAll(".approval-card")].find(node => node.textContent.includes("Own plan"));
+  await waitFor(() => document.querySelector('.approvals-view [aria-label="Group by"]') &&
+    document.querySelector('[aria-label="Filter by initiator"] [aria-pressed="true"]')?.textContent.includes("Everyone") &&
+    card()?.textContent.includes("Pending approval") && card().textContent.includes("Submitted") &&
+    card().textContent.includes("Review in Plannotator"), "Missing English approval filters or card");
+  let confirmation;
+  window.confirm = message => { confirmation = message; return false; };
+  const archive = card().querySelector(".danger-button");
+  archive.click();
+  if (!confirmation?.includes("without approving") || archive.disabled) throw new Error("Unsafe approval prompt");
+  setLanguage("zh-CN");
+  await waitFor(() => archive.isConnected && archive.textContent === "归档并关闭" &&
+    card().textContent.includes("Plannotator 审阅") && location.search.includes("aactor=all"), "Approval filter or selection changed");
 }
 
 

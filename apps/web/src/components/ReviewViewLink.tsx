@@ -3,14 +3,18 @@ import { Layers } from "lucide-react";
 import type { MergeRequestReviewViewRef, ReviewViewStatus, TaskGroupRowReviewView } from "@ci-agent/shared";
 
 import { fetchMergeRequestReviewView, type Task } from "../api.ts";
-import type { ReviewViewChildTask } from "../task-groups.ts";
+import { useTaskMessages } from "./task-i18n.ts";
+import { reviewViewChildStatusText, type ReviewViewChildTask } from "../task-groups.ts";
 import { compareHref } from "../views/review/compare.ts";
 import { hasReviewViewEntry, reviewViewStatusLabel } from "../views/review/model.ts";
 
-type ReviewShortcut = { href: string; status?: string; label?: string };
+type ReviewShortcut = { href: string; status?: string; compare?: boolean };
 
-function ReviewViewShortcut({ href, status, label = "审查视图" }: ReviewShortcut) {
-  const statusText = status ? reviewViewStatusLabel(status as ReviewViewStatus) : undefined;
+function ReviewViewShortcut({ href, status, compare }: ReviewShortcut) {
+  const { locale } = useTaskMessages();
+  const label = locale === "en" ? (compare ? "Compare" : "Review view") : (compare ? "版本对比" : "审查视图");
+  const statusText = !status ? undefined : locale === "en"
+    ? reviewViewChildStatusText({ status }, locale) : reviewViewStatusLabel(status as ReviewViewStatus);
   const description = statusText ? `${label} · ${statusText}` : label;
   return (
     <a aria-label={description} className="text-button detail-review-action" href={href}
@@ -28,7 +32,7 @@ function recordedReviewShortcut(task: Task, view?: TaskGroupRowReviewView, child
       reviewViewCompare?: { fromViewId?: unknown; toViewId?: unknown };
     } | undefined)?.reviewViewCompare ?? {};
     if (typeof fromViewId !== "string" || !fromViewId || typeof toViewId !== "string" || !toViewId) return;
-    return { href: compareHref(toViewId, fromViewId), label: "版本对比", status: child?.status };
+    return { href: compareHref(toViewId, fromViewId), compare: true, status: child?.status };
   }
   if (task.trigger === "MR_REVIEW_VIEW") {
     const recordedId = (task.payload as { reviewView?: { viewId?: unknown } } | undefined)?.reviewView?.viewId;

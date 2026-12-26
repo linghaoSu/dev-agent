@@ -1,5 +1,6 @@
 import { ChevronRight } from "lucide-react";
 import type { AuditEvent } from "../api.ts";
+import type { TaskLocale } from "./task-i18n.ts";
 import { formatTime } from "./shared.ts";
 
 const ACTION_LABELS: Record<string, string> = {
@@ -156,7 +157,8 @@ function resultLabel(action: string, result: string): string {
   return RESULT_LABELS[result.toLowerCase()] ?? result;
 }
 
-export function AuditTimeline({ events, onOpenTrace, onSelectTask, recent = false }: {
+export function AuditTimeline({ events, onOpenTrace, onSelectTask, recent = false, locale = "zh-CN" }: {
+  locale?: TaskLocale;
   events: AuditEvent[];
   onOpenTrace?: () => void;
   recent?: boolean;
@@ -166,13 +168,14 @@ export function AuditTimeline({ events, onOpenTrace, onSelectTask, recent = fals
    */
   onSelectTask?: (taskId: string) => void;
 }) {
-  const title = recent ? "最近活动" : "审计时间线";
+  const english = locale === "en";
+  const title = english ? (recent ? "Recent activity" : "Audit timeline") : (recent ? "最近活动" : "审计时间线");
   const visibleEvents = recent ? events.slice(-3).reverse() : events;
   return (
     <section className={recent ? "audit-section review-overview-activity" : "audit-section"} aria-label={title}>
       {recent ? (
         <h3>{title}
-          {onOpenTrace ? <button className="btn btn-link" onClick={onOpenTrace} type="button">查看运行过程 <ChevronRight aria-hidden="true" size={14} /></button> : null}
+          {onOpenTrace ? <button className="btn btn-link" onClick={onOpenTrace} type="button">{english ? "View run trace" : "查看运行过程"} <ChevronRight aria-hidden="true" size={14} /></button> : null}
         </h3>
       ) : <p className="sec-title">{title}</p>}
       {events.length ? (
@@ -180,7 +183,7 @@ export function AuditTimeline({ events, onOpenTrace, onSelectTask, recent = fals
           {visibleEvents.map((event) => (
             <li className={auditTone(event)} key={event.id}>
               <time>{formatTime(event.createdAt)}</time>
-              <span>{eventSentence(event)}</span>
+              <span>{eventSentence(event, english)}</span>
               {onSelectTask && event.taskId ? (
                 <button
                   className="btn btn-link"
@@ -195,7 +198,7 @@ export function AuditTimeline({ events, onOpenTrace, onSelectTask, recent = fals
           ))}
         </ul>
       ) : (
-        <p className="empty-hint">暂无操作记录。</p>
+        <p className="empty-hint">{english ? "No activity yet." : "暂无操作记录。"}</p>
       )}
     </section>
   );
@@ -206,33 +209,35 @@ export function AuditTimeline({ events, onOpenTrace, onSelectTask, recent = fals
  * `actor · action · result` triple because there the WHO is the point. The
  * `detail` is server-written text and rendered as text — never markup.
  */
-function eventSentence(event: AuditEvent) {
+function eventSentence(event: AuditEvent, english: boolean) {
   switch (event.action) {
     case "phase_entered":
       return (
         <>
-          进入 <b>{event.result}</b>{event.detail ? <>：{event.detail}</> : null}
+          {english ? "Entered" : "进入"} <b>{event.result}</b>{event.detail ? <>{english ? " · " : "："}{event.detail}</> : null}
         </>
       );
     case "container_started":
       return (
         <>
-          {event.result === "reused" ? "复用容器" : "拉起容器"} <b>{event.detail ?? ""}</b>
+          {event.result === "reused" ? (english ? "Reused container" : "复用容器") : (english ? "Started container" : "拉起容器")} <b>{event.detail ?? ""}</b>
         </>
       );
     case "task_superseded":
       return (
         <>
-          {event.detail ?? "被更新的 head 抢占"}，任务标记 <b>{event.result}</b>
+          {event.detail ?? (english ? "Superseded by a newer head" : "被更新的 head 抢占")}{english ? " · " : "，任务标记 "}<b>{event.result}</b>
         </>
       );
     case "runner_auth_checked":
-      return event.detail ?? `认证检查 · ${resultLabel(event.action, event.result)}`;
+      return event.detail ?? (english ? `Authentication check · ${event.result}` : `认证检查 · ${resultLabel(event.action, event.result)}`);
     default: {
-      const who = event.actor ? `@${event.actor.username}` : "系统";
+      const who = event.actor ? `@${event.actor.username}` : english ? "System" : "系统";
+      const action = english ? event.action.replaceAll("_", " ") : actionLabel(event.action);
+      const result = english && !event.action.startsWith("credential_") ? event.result : resultLabel(event.action, event.result);
       return (
         <>
-          <b>{who}</b> · {actionLabel(event.action)} · {resultLabel(event.action, event.result)}
+          <b>{who}</b> · {action} · {result}
           {event.detail ? <> · {event.detail}</> : null}
         </>
       );

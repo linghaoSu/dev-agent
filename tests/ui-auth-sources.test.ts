@@ -174,8 +174,17 @@ describe("task detail credential attribution fact (#82)", () => {
 
   it("shows attribution for opencode too, unlike the 认证来源 line", () => {
     // Whose credential ran is meaningful for opencode; "原生凭证" is not.
-    expect(summarySource).toContain("credentialAttributionFact(task.authSource)");
+    expect(summarySource).toContain("credentialAttributionFact(task.authSource, locale)");
     expect(summarySource.match(/task\.agent !== "opencode"/g)).toHaveLength(1);
+  });
+
+  it("translates the source while preserving credential labels and the requested and actual model IDs", () => {
+    const authSource = { actual: "default", label: "团队 Codex", source: "project", model: "requested-v1",
+      preference: { model: { source: "group", ref: "demo/frontend", value: "requested-v1" } } } as const;
+    expect(credentialAttributionFact(authSource, "en")).toEqual({ label: "Credential", value: "团队 Codex (project)" });
+    expect(modelFactFor({ agent: "codex", authSource }, ["actual-v2"], "en")).toEqual({
+      label: "Model", value: "Requested requested-v1 (group demo/frontend) → Actual actual-v2",
+    });
   });
 });
 
@@ -255,7 +264,7 @@ describe("task detail run preference facts (#82 P1b-6)", () => {
   });
 
   it("groups the three run facts together and drops the duplicate branch-strip agent", () => {
-    const order = ["agentFact(task)", "modelFact,", "effortFact(task)"]
+    const order = ["agentFact(task)", "modelFact,", "effortFact(task, locale)"]
       .map((needle) => summarySource.indexOf(needle));
     expect(order.every((index) => index >= 0)).toBe(true);
     expect([...order]).toEqual([...order].sort((a, b) => a - b));

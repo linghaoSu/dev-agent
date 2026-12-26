@@ -1,3 +1,4 @@
+import type { TaskLocale } from "./components/task-i18n.ts";
 import type { ActorIdentity, ApprovalItem, Task, TaskAuthCredentialSource } from "./api.ts";
 
 /**
@@ -67,7 +68,8 @@ export function approvalTypeLabel(type: ApprovalItem["type"]): string {
  * grouping headers keep the plain target names (`approvalTypeLabel`); what is
  * awaiting approval is the PLAN, not the issue or MR itself.
  */
-export function approvalPlanTypeLabel(type: ApprovalItem["type"]): string {
+export function approvalPlanTypeLabel(type: ApprovalItem["type"], locale: TaskLocale = "zh-CN"): string {
+  if (locale === "en") return type === "issue" ? "Issue plan" : "MR fix plan";
   return type === "issue" ? "Issue 计划" : "MR 修复计划";
 }
 
@@ -98,6 +100,13 @@ const TASK_STATUS_LABELS: Record<Task["status"], string> = {
   BLOCKED_CREDENTIAL_SCOPE: "凭证范围阻塞",
 };
 
+const TASK_STATUS_EN: typeof TASK_STATUS_LABELS = {
+  PENDING: "Queued", RUNNING: "Running", COMPLETED: "Completed", FAILED: "Failed", CANCELLED: "Cancelled",
+  BLOCKED_AUTH: "Blocked by authentication", SUPERSEDED: "Superseded", IGNORED: "Ignored",
+  FAILED_POLICY: "Policy check failed", COMPLETED_WITH_POLICY_VIOLATION: "Completed with policy warnings",
+  BLOCKED_CREDENTIAL_SCOPE: "Blocked by credential scope",
+};
+
 const REPORT_STATUS_LABELS: Record<NonNullable<Task["reportStatus"]>, string> = {
   PENDING: "待回报",
   SENDING: "回报中",
@@ -105,6 +114,11 @@ const REPORT_STATUS_LABELS: Record<NonNullable<Task["reportStatus"]>, string> = 
   REPORTED: "已回报",
   FAILED_FINAL: "回报失败",
   SUPPRESSED: "回报已抑制",
+};
+
+const REPORT_STATUS_EN: typeof REPORT_STATUS_LABELS = {
+  PENDING: "Report pending", SENDING: "Reporting", RETRY_SCHEDULED: "Retry scheduled", REPORTED: "Reported",
+  FAILED_FINAL: "Reporting failed", SUPPRESSED: "Report suppressed",
 };
 
 const WORKER_PHASE_LABELS: Record<NonNullable<Task["workerPhase"]>, string> = {
@@ -140,38 +154,36 @@ export function credentialSourceLabel(source: TaskAuthCredentialSource): string 
  */
 export { preferenceSourceLabel } from "@ci-agent/shared";
 
-export function taskStatusLabel(status: Task["status"]): string {
-  return TASK_STATUS_LABELS[status] ?? status.replaceAll("_", " ");
+export function taskStatusLabel(status: Task["status"], locale: TaskLocale = "zh-CN"): string {
+  return (locale === "en" ? TASK_STATUS_EN : TASK_STATUS_LABELS)[status] ?? status.replaceAll("_", " ");
 }
 
-export function reportStatusLabel(status: NonNullable<Task["reportStatus"]>): string {
-  return REPORT_STATUS_LABELS[status] ?? status.replaceAll("_", " ");
+export function reportStatusLabel(status: NonNullable<Task["reportStatus"]>, locale: TaskLocale = "zh-CN"): string {
+  return (locale === "en" ? REPORT_STATUS_EN : REPORT_STATUS_LABELS)[status] ?? status.replaceAll("_", " ");
 }
 
-export function workerPhaseLabel(phase: NonNullable<Task["workerPhase"]>): string {
-  return WORKER_PHASE_LABELS[phase] ?? phase.replaceAll("_", " ");
+const WORKER_PHASE_EN: typeof WORKER_PHASE_LABELS = {
+  PREPARING: "Preparing", EXECUTING: "Executing", REPORTING: "Reporting",
+};
+
+export function workerPhaseLabel(phase: NonNullable<Task["workerPhase"]>, locale: TaskLocale = "zh-CN"): string {
+  return (locale === "en" ? WORKER_PHASE_EN : WORKER_PHASE_LABELS)[phase] ?? phase.replaceAll("_", " ");
 }
 
-export function operationalStatusLabel(task: Task): string {
+export function operationalStatusLabel(task: Task, locale: TaskLocale = "zh-CN"): string {
   if (task.waitingReason === "substrate_worker_ready") {
-    return "等待 Worker 就绪";
+    return locale === "en" ? "Waiting for worker" : "等待 Worker 就绪";
   }
   if (task.status === "IGNORED") {
-    return taskStatusLabel("IGNORED");
-  }
-  if (task.reportStatus === "FAILED_FINAL") {
-    return "回报失败";
-  }
-  if (task.reportStatus === "SUPPRESSED") {
-    return "回报已抑制";
+    return taskStatusLabel("IGNORED", locale);
   }
   if (task.reportStatus === "RETRY_SCHEDULED") {
-    return "回报重试";
+    return locale === "en" ? "Retrying report" : "回报重试";
   }
-  if (task.reportStatus === "SENDING") {
-    return "回报中";
+  if (task.reportStatus === "FAILED_FINAL" || task.reportStatus === "SUPPRESSED" || task.reportStatus === "SENDING") {
+    return reportStatusLabel(task.reportStatus, locale);
   }
-  return taskStatusLabel(task.status);
+  return taskStatusLabel(task.status, locale);
 }
 
 export function operationalStatusClass(task: Task): string {
@@ -193,7 +205,8 @@ export function operationalStatusClass(task: Task): string {
   return task.status.toLowerCase();
 }
 
-export function reportTimeLabel(task: Task): string {
+export function reportTimeLabel(task: Task, locale: TaskLocale = "zh-CN"): string {
+  if (locale === "en") return task.reportStatus === "SENDING" ? "Report watchdog" : "Next report";
   return task.reportStatus === "SENDING" ? "回报看门狗" : "下次回报";
 }
 

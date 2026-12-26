@@ -284,6 +284,12 @@ function orphanViewChild(row: TaskGroupChildRow): ReviewViewChildTask {
   };
 }
 
+const VIEW_STATUS_EN: Record<string, string> = {
+  GENERATING: "Generating", READY: "Ready", FAILED: "Generation failed", SKIPPED: "Skipped", SUPERSEDED: "Superseded",
+  CLOSED: "Read-only", EXPIRED: "Expired", DEFERRED: "Generate on open", PENDING: "Queued", RUNNING: "Running",
+  COMPLETED: "Completed", CANCELLED: "Cancelled", BLOCKED_AUTH: "Blocked by authentication",
+};
+
 const VIEW_STATUS_LABELS: Record<string, string> = {
   GENERATING: "整理中",
   READY: "就绪",
@@ -302,19 +308,23 @@ const VIEW_STATUS_LABELS: Record<string, string> = {
  * One line for a nested view task: 「整理中 · 第 n/N 组」while it organises
  * groups, the row's status otherwise, with the reason when it did not finish.
  */
-export function reviewViewChildStatusText(child: Pick<ReviewViewChildTask, "status" | "statusReason" | "progress">): string {
-  const label = VIEW_STATUS_LABELS[child.status] ?? child.status;
+export function reviewViewChildStatusText(
+  child: Pick<ReviewViewChildTask, "status" | "statusReason" | "progress">,
+  locale: "en" | "zh-CN" = "zh-CN",
+): string {
+  const english = locale === "en";
+  const label = (english ? VIEW_STATUS_EN : VIEW_STATUS_LABELS)[child.status] ?? child.status;
   if (child.status === "GENERATING") {
     const progress = child.progress;
-    if (progress?.phase === "plan") return `${label} · 规划分组`;
+    if (progress?.phase === "plan") return english ? `${label} · Planning groups` : `${label} · 规划分组`;
     if (progress && progress.groupsTotal > 0) {
       const current = Math.min(progress.groupsDone + 1, progress.groupsTotal);
-      return `${label} · 第 ${current}/${progress.groupsTotal} 组`;
+      return english ? `${label} · Group ${current}/${progress.groupsTotal}` : `${label} · 第 ${current}/${progress.groupsTotal} 组`;
     }
     return label;
   }
   return child.statusReason && child.status !== "READY" && child.status !== "COMPLETED"
-    ? `${label}：${child.statusReason}`
+    ? `${label}${english ? " · " : "："}${child.statusReason}`
     : label;
 }
 

@@ -1,4 +1,5 @@
 import type { ActorIdentity, Task } from "../api.ts";
+import type { TaskLocale } from "./task-i18n.ts";
 import { reportStatusLabel } from "../task-status.ts";
 
 export const timeFormatter = new Intl.DateTimeFormat(undefined, {
@@ -95,37 +96,37 @@ export function formatTime(value: string): string {
   return timeFormatter.format(new Date(value));
 }
 
+const relativeTimeEnglish = new Intl.RelativeTimeFormat("en");
+
 /**
  * "26 分钟前" style age used by the approval cards, where the design shows a
  * submission age rather than an absolute timestamp.
  */
-export function relativeTime(value: string, now: number = Date.now()): string {
+export function relativeTime(value: string, now: number = Date.now(), locale: TaskLocale = "zh-CN"): string {
   const then = Date.parse(value);
   if (!Number.isFinite(then)) {
     return "—";
   }
   const seconds = Math.max(0, Math.round((now - then) / 1000));
   if (seconds < 60) {
-    return "刚刚";
+    return locale === "en" ? "just now" : "刚刚";
   }
-  const units: Array<{ limit: number; per: number; suffix: string }> = [
-    { limit: 3600, per: 60, suffix: "分钟前" },
-    { limit: 86_400, per: 3600, suffix: "小时前" },
-    { limit: 30 * 86_400, per: 86_400, suffix: "天前" },
-  ];
-  for (const unit of units) {
-    if (seconds < unit.limit) {
-      return `${Math.floor(seconds / unit.per)} ${unit.suffix}`;
-    }
-  }
-  return `${Math.floor(seconds / (30 * 86_400))} 个月前`;
+  const units = [
+    { limit: 3600, per: 60, name: "minute", suffix: "分钟前" },
+    { limit: 86_400, per: 3600, name: "hour", suffix: "小时前" },
+    { limit: 30 * 86_400, per: 86_400, name: "day", suffix: "天前" },
+    { limit: Infinity, per: 30 * 86_400, name: "month", suffix: "个月前" },
+  ] as const;
+  const unit = units.find(item => seconds < item.limit)!;
+  const count = Math.floor(seconds / unit.per);
+  return locale === "en" ? relativeTimeEnglish.format(-count, unit.name) : `${count} ${unit.suffix}`;
 }
 
-export function formatReportStatus(task: Task): string {
+export function formatReportStatus(task: Task, locale: TaskLocale = "zh-CN"): string {
   if (!task.reportStatus) {
-    return "未知";
+    return locale === "en" ? "Unknown" : "未知";
   }
-  const status = reportStatusLabel(task.reportStatus);
+  const status = reportStatusLabel(task.reportStatus, locale);
   if (task.reportStatus === "RETRY_SCHEDULED" && task.nextReportAt) {
     return `${status} · ${formatTime(task.nextReportAt)}`;
   }
