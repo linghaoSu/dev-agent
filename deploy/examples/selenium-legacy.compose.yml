@@ -1,0 +1,46 @@
+# Compatibility only. Use the task-owned Playwright browser for new deployments.
+services:
+  server:
+    environment:
+      SELENIUM_REMOTE_URL: ${SELENIUM_REMOTE_URL:-http://selenium:4444/wd/hub}
+      SELENIUM_PREVIEW_URL: ${SELENIUM_PREVIEW_URL:-http://127.0.0.1:7900}
+
+  selenium:
+    image: docker.io/selenium/hub:4.27.0
+    restart: unless-stopped
+    ports:
+      - 127.0.0.1:${SELENIUM_PORT:-4444}:4444
+
+  selenium-chrome:
+    image: docker.io/selenium/node-chrome:4.27.0
+    restart: unless-stopped
+    depends_on:
+      - selenium
+    shm_size: 2gb
+    environment:
+      - SE_EVENT_BUS_HOST=selenium
+      - SE_EVENT_BUS_PUBLISH_PORT=4442
+      - SE_EVENT_BUS_SUBSCRIBE_PORT=4443
+      - SE_VNC_NO_PASSWORD=1
+      - SE_NODE_MAX_SESSIONS=${SELENIUM_NODE_MAX_SESSIONS:-1} # Video recording captures one display; concurrent sessions can mix frames.
+      - SE_NODE_OVERRIDE_MAX_SESSIONS=${SELENIUM_NODE_OVERRIDE_MAX_SESSIONS:-false}
+    ports:
+      - 127.0.0.1:${SELENIUM_NOVNC_PORT:-7900}:7900
+
+  selenium-video:
+    image: ${SELENIUM_VIDEO_IMAGE:-docker.io/selenium/video:ffmpeg-7.1-20241225}
+    restart: unless-stopped
+    depends_on:
+      - selenium-chrome
+    environment:
+      - DISPLAY_CONTAINER_NAME=selenium-chrome
+      - SE_NODE_GRID_URL=http://selenium:4444
+      - SE_VIDEO_FILE_NAME=auto
+      # The node-mode session query in video.sh 4.27 never matches the node /status
+      # payload, so recording never starts; standalone mode polls the hub instead.
+      # Requires a single chrome node with SE_NODE_MAX_SESSIONS=1.
+      - SE_VIDEO_RECORD_STANDALONE=true
+      - SE_HUB_HOST=selenium
+      - SE_HUB_PORT=4444
+    volumes:
+      - ${BROWSER_ARTIFACT_ROOT:-/opt/fe-agent/browser-artifacts}/.videos:/videos
