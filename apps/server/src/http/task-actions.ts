@@ -145,12 +145,12 @@ export function registerTaskActionRoutes(fastify: FastifyInstance, {
       cancelled = await moduleCancel;
     } else if (task.mergeRequest) {
       if (isFixOnlyMergeRequestTask(task)) {
-        cancelled = await cancelTaskIfActive(taskId, store, undefined, queue, statusReporter, runner, config, REVOKE_PROXY_TASK_TOKENS);
+        cancelled = await cancelTaskIfActive(taskId, store, undefined, queue, statusReporter, runner, REVOKE_PROXY_TASK_TOKENS);
       } else {
-        cancelled = await cancelMergeRequestReviewTask(task, store, queue, statusReporter, runner, config, REVOKE_PROXY_TASK_TOKENS);
+        cancelled = await cancelMergeRequestReviewTask(task, store, queue, statusReporter, runner, REVOKE_PROXY_TASK_TOKENS);
       }
     } else {
-      cancelled = await cancelTaskIfActive(taskId, store, undefined, queue, statusReporter, runner, config, REVOKE_PROXY_TASK_TOKENS);
+      cancelled = await cancelTaskIfActive(taskId, store, undefined, queue, statusReporter, runner, REVOKE_PROXY_TASK_TOKENS);
     }
     if (!task.mergeRequest && task.containerId && cancelled) {
       await runner.stopPersistentContainer(task.containerId);

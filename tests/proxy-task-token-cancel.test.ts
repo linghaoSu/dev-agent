@@ -173,7 +173,6 @@ describe("cancel helpers revoke on every success branch", () => {
       undefined,
       undefined,
       undefined,
-      undefined,
       { revokeProxyTaskTokens },
     );
 
@@ -202,7 +201,6 @@ describe("cancel helpers revoke on every success branch", () => {
       undefined,
       undefined,
       runner,
-      undefined,
       { revokeProxyTaskTokens },
     );
 
@@ -219,7 +217,6 @@ describe("cancel helpers revoke on every success branch", () => {
     const cancelled = await cancelTaskIfActive(
       task.id,
       store,
-      undefined,
       undefined,
       undefined,
       undefined,
@@ -251,7 +248,6 @@ describe("cancel helpers revoke on every success branch", () => {
       createQueue(),
       undefined,
       runner,
-      createConfig(),
       { revokeProxyTaskTokens },
     );
 

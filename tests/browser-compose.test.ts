@@ -4,7 +4,7 @@ import { expect, it } from "vitest";
 
 import { loadConfig } from "../apps/server/src/config.ts";
 
-it.runIf(process.env.GITHUB_ACTIONS === "true")("keeps Grid opt-in alongside task-owned Playwright and an external control plane", async () => {
+it.runIf(process.env.GITHUB_ACTIONS === "true")("uses task-owned Playwright with and without an external control plane", async () => {
   const policy = { proxyUrl: "http://browser-proxy.example.test:3128", projectOrigins: { 123: ["https://preview.example.test"] } };
   async function compose(...overrides: string[]) {
     const { stdout } = await promisify(execFile)("docker", [
@@ -19,18 +19,12 @@ it.runIf(process.env.GITHUB_ACTIONS === "true")("keeps Grid opt-in alongside tas
     return JSON.parse(stdout).services;
   }
 
-  const normal = await compose();
-  expect(Object.keys(normal).filter(name => name.startsWith("selenium"))).toEqual([]);
-  expect(normal.server.environment.SELENIUM_REMOTE_URL).toBeFalsy();
-  expect(normal.server.environment.SELENIUM_PREVIEW_URL).toBeFalsy();
-  expect(loadConfig({ PLAYWRIGHT_BROWSER_POLICY: normal.server.environment.PLAYWRIGHT_BROWSER_POLICY }).playwrightBrowser).toEqual(policy);
-
-  const legacy = await compose("substrate-external", "selenium-legacy");
-  expect(legacy.server.environment).toMatchObject({
-    SELENIUM_REMOTE_URL: "http://selenium:4444/wd/hub",
-    PLAYWRIGHT_BROWSER_POLICY: JSON.stringify(policy),
-    SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE: "/run/secrets/substrate/config.json",
-  });
-  expect(legacy["selenium-video"].volumes[0].source).toBe(legacy.server.environment.SELENIUM_VIDEO_DIR);
-  for (const name of ["selenium", "selenium-chrome"]) expect(legacy[name].ports[0].host_ip).toBe("127.0.0.1");
+  const external = await compose("substrate-external");
+  expect(external.server.environment.SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE).toBe("/run/secrets/substrate/config.json");
+  for (const services of [await compose(), external]) {
+    expect(Object.keys(services).sort()).toEqual(["docker-capture", "postgres", "redis", "server", "web"]);
+    const environment = services.server.environment;
+    expect(Object.keys(environment).filter(key => key.startsWith("SELENIUM_"))).toEqual([]);
+    expect(loadConfig({ PLAYWRIGHT_BROWSER_POLICY: environment.PLAYWRIGHT_BROWSER_POLICY }).playwrightBrowser).toEqual(policy);
+  }
 });

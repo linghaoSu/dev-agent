@@ -130,40 +130,11 @@ describe("buildPrompt", () => {
     createdAt: "2026-01-01T00:00:00.000Z",
   };
 
-  it("preserves the artifact wire format for a legacy Grid with a package skill", () => {
-    const prompt = buildPrompt(createReviewTask("MR_FIX_PLAN_APPROVED_IMPLEMENTATION"), [capableFixSkill], undefined, undefined, { SELENIUM_REMOTE_URL: "http://grid" });
-
-    expect(prompt).toContain("Browser tool contract:");
-    // #65: the exhaustive command table lives in `ci-agent-selenium --help`.
-    expect(prompt).toContain("Run `ci-agent-selenium --help` for the full command set");
-    expect(prompt).toContain("Do not guess flags");
-    expect(prompt).toContain("ci-agent-selenium status");
-    expect(prompt).toContain("ci-agent-selenium start <url>");
-    expect(prompt).toContain("ci-agent-selenium end");
-    expect(prompt).toContain("Inject auth tokens via the `cookie`/`storage` subcommands");
-    // Testing policy belongs to the skill, not the shell.
-    expect(prompt).not.toContain("Assert on the DOM, not on pixels");
-    expect(prompt).not.toContain("VUE_APP_");
-    // The artifact wire format stays verbatim: browser-artifacts.ts parses it back.
-    expect(prompt).toContain("BROWSER_TASK_ARTIFACT_DIR");
-    expect(prompt).toContain("manifest.json");
-    expect(prompt).toContain("merge sessions instead of overwriting");
-    expect(prompt).toContain("server can discover browser artifacts");
-    expect(prompt).toContain("browserSessionId");
-    expect(prompt).toContain("timeline.jsonl");
-    expect(prompt).toContain("milliseconds since the persistent session started");
-    expect(prompt).toContain("screenshots/<operationId>.png");
-    expect(prompt).toContain("resource create");
-    expect(prompt).toContain("resource cleanup");
-    expect(prompt).toContain("do not create a commit for validation itself");
-    expect(prompt).toContain("never commit validation artifacts");
-  });
-
   it("does not infer a browser from a skill or artifact mount and does not leak Grid details into Playwright", () => {
     const task = createReviewTask("MR_ASSIGNED_REVIEW");
     const env = { BROWSER_TASK_ARTIFACT_DIR: "/evidence" };
     const legacy = { ...env, SELENIUM_REMOTE_URL: "http://grid" };
-    const disabled = buildPromptWithComposition(task, [capableFixSkill], undefined, undefined, env);
+    const disabled = buildPromptWithComposition(task, [capableFixSkill], undefined, undefined, legacy);
     expect(disabled.prompt).not.toMatch(/browser|visualVerification|BROWSER_|selenium|playwright/i);
     expect(disabled.blockTexts.some(block => block.blockId.startsWith("browser-"))).toBe(false);
     const active = buildPrompt(task, [], undefined, undefined, legacy, [], { playwrightBrowser: true });
@@ -252,7 +223,7 @@ describe("buildPrompt", () => {
     expect(prompt(true, "https://preview.example.invalid")).not.toContain("For local preview");
   });
 
-  it("omits browser tool facts when no skill owns the slot", () => {
+  it("omits browser tool facts unless the task received a browser", () => {
     const prompt = buildPrompt(createApprovedImplementationTask(), [], undefined, undefined, {
       SELENIUM_REMOTE_URL: "http://selenium:4444/wd/hub",
       BROWSER_TASK_ARTIFACT_DIR: "/opt/fe-agent/browser-artifacts/task-1",
@@ -278,32 +249,6 @@ describe("buildPrompt", () => {
     expect(prompt).toContain("Do not run `codegraph explore` and `git diff` over the same files in one command");
     expect(prompt).toContain("Never re-read what is already in context");
     expect(prompt.indexOf("Context budget:")).toBeLessThan(prompt.indexOf("Runtime validation contract:"));
-  });
-
-  it("does not contradict itself about who writes timeline rows", () => {
-    // !80: the CLI owns the timeline rows for the commands that self-record;
-    // hand-writing is the fallback, written AFTER the action.
-    const prompt = buildPrompt(createReviewTask("MR_FIX_PLAN_APPROVED_IMPLEMENTATION"), [capableFixSkill], undefined, undefined, { SELENIUM_REMOTE_URL: "http://grid" });
-
-    expect(prompt).toContain("`ci-agent-selenium` owns these artifacts for the operations it performs");
-    expect(prompt).toContain("Do not hand-write a manifest or a timeline row for those commands");
-    expect(prompt).toContain("append their own timeline entry once the interaction has succeeded");
-    expect(prompt).toContain("Only when the helper is unavailable");
-    expect(prompt).toContain("AFTER each key browser action completes append one JSON line");
-    expect(prompt).not.toContain("Before each key browser action, create an `operationId`");
-    for (const command of ["start", "open", "shot", "click", "fill", "end"]) {
-      expect(prompt).toMatch(new RegExp(`\`${command}\`[^\\n]*each append their own timeline entry`));
-    }
-    expect(prompt).toContain("`ci-agent-selenium status`, `text` and `eval` deliberately record nothing");
-    expect(prompt).toContain("会话已结束时不写，属正常情况，不要手写补齐");
-    for (const field of [
-      "operationId", "timestamp", "videoTimeMs", "action", "url", "status",
-      "screenshotPath", "videoPath",
-    ]) {
-      expect(prompt).toContain(`\`${field}\``);
-    }
-    expect(prompt).toContain("op_<timestamp>_<shortRandom>");
-    expect(prompt).toContain("$BROWSER_TASK_ARTIFACT_DIR/sessions/<browserSessionId>/timeline.jsonl");
   });
 
   it("allows review to use integration validation when useful and honors review integration flags", () => {

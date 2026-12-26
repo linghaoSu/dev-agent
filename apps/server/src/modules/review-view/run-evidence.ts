@@ -606,7 +606,7 @@ function messageOf(error: unknown): string {
 }
 
 /**
- * §18.4.5: screenshots from the test environment's existing Selenium chain —
+ * §18.4.5: screenshots from the saved browser artifacts —
  * the same timeline and existence check as the task page's browser panel.
  * Undefined when no browser artifact root is configured.
  */

@@ -155,7 +155,7 @@ describe("worker-owned task preparation", () => {
   it.each([
     ["MR_ASSIGNED_REVIEW", "enabled"], ["SLASH_REVIEW", "enabled"], ["MR_UPDATED_REVIEW", "enabled"],
     ["SLASH_REVIEW", "disabled"], ["SLASH_REVIEW", "fork"], ["SLASH_REVIEW", "changed-head"],
-    ["SLASH_REVIEW", "off"], ["SLASH_REVIEW", "unmatched"],
+    ["SLASH_REVIEW", "off"], ["SLASH_REVIEW", "unmatched"], ["SLASH_REVIEW", "unavailable"],
   ] as const)("isolates Docker Playwright without replacing the retained %s workspace (%s)", async (trigger, policy) => {
     const root = await mkdtemp(path.join(os.tmpdir(), "mr-pw-"));
     try {
@@ -184,8 +184,8 @@ describe("worker-owned task preparation", () => {
       const config: AppConfig = {
         ...createConfig(), workspaceRoot: root, browserArtifactRoot: path.join(root, "browser"),
         gitlabOAuthClientId: "client", gitlabOAuthClientSecret: "fixture", gitlabUserTokenEncryptionKey: Buffer.alloc(32, 1).toString("base64"),
-        runnerDockerNetwork: "bridge", seleniumRemoteUrl: "http://grid.example", seleniumPreviewUrl: "https://grid.example",
-        playwrightBrowser: { projectOrigins: { "123": ["https://preview.example"] }, proxyUrl: "http://proxy.example" },
+        runnerDockerNetwork: "bridge",
+        playwrightBrowser: policy === "unavailable" ? undefined : { projectOrigins: { "123": ["https://preview.example"] }, proxyUrl: "http://proxy.example" },
       };
       const tokens = createProxyTaskTokenService(store);
       const runner = {
@@ -219,7 +219,7 @@ describe("worker-owned task preparation", () => {
       expect(await store.getMergeRequestLifecycle(123, 45)).toMatchObject({ workspacePath, containerId: task.containerId, headSha });
       expect(await readFile(path.join(workspacePath, "index.html"), "utf8")).toBe("reviewed");
       if (policy !== "enabled") {
-        const status = policy === "unmatched" ? "unmatched" : policy === "off" || policy === "disabled" ? "off" : "settings-error";
+        const status = policy === "unmatched" || policy === "unavailable" ? policy : policy === "off" || policy === "disabled" ? "off" : "settings-error";
         expect(saved.payload).toMatchObject({ dockerVisualReview: { status } });
         expect(saved.payload).not.toHaveProperty("dockerPlaywrightReview");
         expect(runner.executePrompt).not.toHaveBeenCalled();
@@ -227,9 +227,13 @@ describe("worker-owned task preparation", () => {
         expect(retained.playwrightBrowser).toBeUndefined();
         expect(retained.prompt).not.toMatch(/ci-agent-playwright|ci-agent-selenium|matched a visual verification rule/);
         if (policy === "off") expect(retained.prompt).not.toMatch(/Final output language contract:|browser|visualVerification/i);
+        if (policy === "unavailable") {
+          expect(await store.getLogs(saved.id)).toContainEqual(
+            expect.objectContaining({ message: expect.stringContaining("当前运行环境不支持浏览器") }),
+          );
+        }
         if (policy === "unmatched") expect(retained.prompt).toContain("human-facing JSON text in English");
-        expect(retained.env?.SELENIUM_REMOTE_URL).toBe("");
-        expect(retained.env?.SELENIUM_PREVIEW_URL).toBe("");
+        expect(Object.keys(retained.env ?? {}).some(key => /^(SELENIUM_|BROWSER_)/.test(key))).toBe(false);
         return;
       }
       expect(runner.executePromptInContainer).not.toHaveBeenCalled();
@@ -4015,44 +4019,19 @@ describe("worker-owned task preparation", () => {
       headSha: "sha-reassign",
       lifecycleEventTime: new Date(50_000).toISOString(),
     }));
-    const browserRoot = await mkdtemp(path.join(os.tmpdir(), "ci-agent-recovered-browser-"));
-    const videoDir = path.join(browserRoot, ".videos");
-    const sessionDir = path.join(browserRoot, first.task?.id ?? "", "sessions", "session-1");
-    await mkdir(path.join(sessionDir, "videos"), { recursive: true });
-    await writeFile(path.join(sessionDir, "session.json"), JSON.stringify({
-      sessionName: "session-1",
-      seleniumSessionId: "selenium-1",
-    }));
-    await writeFile(path.join(sessionDir, "videos", "session.mp4"), "video");
-    const fetch = vi.fn(async () => new Response("{}", { status: 200 }));
-    vi.stubGlobal("fetch", fetch);
-    const { worker, workspaceProvider, runner, reporter } = await createWorkerHarness(store, {
-      config: {
-        browserArtifactRoot: browserRoot,
-        seleniumRemoteUrl: "http://selenium:4444/wd/hub",
-        seleniumVideoDir: videoDir,
-      },
-    });
+    const { worker, workspaceProvider, runner, reporter } = await createWorkerHarness(store);
+    await worker.processTask(first.task?.id ?? "");
 
-    try {
-      await worker.processTask(first.task?.id ?? "");
-
-      expect((await store.getTask(first.task?.id ?? ""))?.status).toBe("SUPERSEDED");
-      expect((await store.getTask(first.task?.id ?? ""))?.errorMessage).toBe(
-        "Superseded by newer merge request lifecycle generation",
-      );
-      expect((await store.getTask(second.task?.id ?? ""))?.status).toBe("PENDING");
-      expect(workspaceProvider.prepareMergeRequest).not.toHaveBeenCalled();
-      expect(runner.ensurePersistentContainer).not.toHaveBeenCalled();
-      expect(runner.executePromptInContainer).not.toHaveBeenCalled();
-      expect(reporter.reportSuccess).not.toHaveBeenCalled();
-      expect(reporter.reportFailure).not.toHaveBeenCalled();
-      expect(fetch).toHaveBeenCalledTimes(1);
-      await expect(readFile(path.join(sessionDir, "session.json"), "utf8")).resolves.toBe("");
-    } finally {
-      vi.unstubAllGlobals();
-      await rm(browserRoot, { recursive: true, force: true });
-    }
+    expect((await store.getTask(first.task?.id ?? ""))?.status).toBe("SUPERSEDED");
+    expect((await store.getTask(first.task?.id ?? ""))?.errorMessage).toBe(
+      "Superseded by newer merge request lifecycle generation",
+    );
+    expect((await store.getTask(second.task?.id ?? ""))?.status).toBe("PENDING");
+    expect(workspaceProvider.prepareMergeRequest).not.toHaveBeenCalled();
+    expect(runner.ensurePersistentContainer).not.toHaveBeenCalled();
+    expect(runner.executePromptInContainer).not.toHaveBeenCalled();
+    expect(reporter.reportSuccess).not.toHaveBeenCalled();
+    expect(reporter.reportFailure).not.toHaveBeenCalled();
   });
 
   it("does not promote a pending head over an unconfirmed retained Docker execution", async () => {

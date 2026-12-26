@@ -69,6 +69,6 @@ case "$component" in
     [[ "$(docker image inspect --format "$codex_labels" "$image")" == "1 2 $codex_version" ]]
     [[ "$(docker run --rm --entrypoint /usr/local/bin/codex "$image" --version)" == "codex-cli $codex_version" ]]
     [[ "$(docker image inspect --format '{{ index .Config.Labels "io.dev-agent.opencode-cli.version" }}' "$image")" == "$opencode_version" ]]
-    docker run --rm -e CI_AGENT_RUNNER_AGENT=codex "$image" sh -ec 'command -v script; rtk --version; codex --version; opencode --version; if command -v claude; then exit 1; fi; codegraph version; git --version; glab --version; python3 --version; ci-agent-goindex version; /usr/local/go/bin/go version'
+    docker run --rm -e CI_AGENT_RUNNER_AGENT=codex "$image" sh -ec 'command -v script; rtk --version; codex --version; opencode --version; command -v ci-agent-playwright; if command -v claude || command -v ci-agent-selenium; then exit 1; fi; codegraph version; git --version; glab --version; python3 --version; ci-agent-goindex version; /usr/local/go/bin/go version'
     ;;
 esac

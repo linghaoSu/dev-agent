@@ -102,7 +102,7 @@ const SNAPSHOTS: Array<GitLabContextSnapshot | undefined> = [undefined, mrSnapsh
 const ENVS: Array<Record<string, string> | undefined> = [
   undefined,
   {},
-  { SELENIUM_REMOTE_URL: "http://s", VUE_APP_API_URL: "http://a", BACKEND_TEST_BASE_URL: "http://b", BROWSER_ARTIFACT_ROOT: "/r" },
+  { VUE_APP_API_URL: "http://a", BACKEND_TEST_BASE_URL: "http://b", BROWSER_TASK_ARTIFACT_DIR: "/r/t" },
   { VUE_APP_X: "   " },
 ];
 

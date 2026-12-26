@@ -67,21 +67,14 @@ The receiver checks the release tag, commit and full set of Substrate add-on ref
 - [Disk, images, and rollback](./disk-and-images)
 - [Tasks and sessions](./task-control)
 - [Webhook deliveries](./webhook-inbox)
-- [Browser preview](./selenium-preview)
+- [Browser preview](./browser-preview)
 - [Connect an external Substrate control plane](./substrate-external)
 
 ## Task browser {#task-browser}
 
-The default Compose stack starts no Selenium hub, Chrome node or shared recorder. Projects without a browser policy can still run static reviews. Configure [Docker Playwright policy or a Substrate Playwright template](./selenium-preview) for browser checks. The Docker browser HTTP proxy, model egress proxy and cluster gateway serve different connections.
+Task browsers use Playwright. For browser checks, [configure the Docker policy](./browser-preview) or a Playwright template on Substrate. Projects without a browser policy can still run static reviews. Configure the Docker browser HTTP proxy separately from model egress and the cluster gateway.
 
-**Upgrading an existing Grid** requires draining its sessions and confirming recording collection before retirement. To keep the local Grid, append the compatibility file below to the existing Compose command before upgrading. Keep the same project name and file set for pulls, startup and rollback. The override publishes Grid and noVNC on host loopback only. External Grid deployments can still specify `SELENIUM_REMOTE_URL`, preview URL and video directory without starting a local Grid.
-
-```bash
-docker compose --project-name dev-agent --env-file deploy/.env \
-  -f deploy/docker-compose.yml -f deploy/examples/selenium-legacy.compose.yml config --services
-```
-
-This lists services only. Verify page interaction, preview, recording and cancellation on Playwright. Stop the old containers before dropping the override and legacy URLs. Existing artifacts retain their access rules and retention periods.
+Before upgrading an existing browser deployment, [migrate the configuration and verify historical recordings](./browser-preview#migration).
 
 ## Check task routing before expanding Substrate
 

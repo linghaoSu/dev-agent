@@ -75,7 +75,8 @@ if (process.env.CI_AGENT_PLAYWRIGHT_TASK) {
     if (review) {
       browserStep = "review-isolation";
       assert(loopback && prompt.includes("ci-agent-playwright"));
-      for (const name of ["GITLAB_FE_PR_TOKEN", "GITLAB_TOKEN", "CI_AGENT_GLAB_TOKEN", "SELENIUM_REMOTE_URL"]) {
+      assert(!prompt.includes("ci-agent-selenium"));
+      for (const name of ["GITLAB_FE_PR_TOKEN", "GITLAB_TOKEN", "CI_AGENT_GLAB_TOKEN"]) {
         assert(!process.env[name], `Unexpected ${name} in the review container`);
       }
     } else if (loopback || oauthConnect) {
@@ -88,6 +89,7 @@ if (process.env.CI_AGENT_PLAYWRIGHT_TASK) {
       assert.equal(createHash("sha256").update(approvedPlan).digest("hex"), expectedHash);
       console.error("Task browser fixture read the exact approved Issue plan");
     }
+    assert(!Object.keys(process.env).some(name => name.startsWith("SELENIUM_") && process.env[name]));
     if (loopback) {
       browserStep = "codex-gateway";
       const denied = await fetch(base + "/responses", { method: "POST", headers: { authorization: "Bearer synthetic-wrong-token" } });

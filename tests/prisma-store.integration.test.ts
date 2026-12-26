@@ -406,7 +406,7 @@ describePrisma("Substrate Actor run reservations", () => {
     }, source, {
       gitlabUrl: "https://git.example.org", store, cancel: async (id, owner) => {
         if (replace) await store.updateTask(id, { runOwner: "replacement" });
-        return cancelTaskIfActive(id, store, "Stopped by administrator", undefined, undefined, undefined, undefined, {}, owner);
+        return cancelTaskIfActive(id, store, "Stopped by administrator", undefined, undefined, undefined, {}, owner);
       },
     });
     const url = "/api/system/substrate/worker-pool";

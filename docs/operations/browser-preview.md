@@ -14,7 +14,7 @@ In a browser-enabled task, run `ci-agent-playwright status` first. Match the sch
 
 The deployment policy limits the projects and network destinations available to Playwright. In **Review settings → Browser visual verification**, enable a matching [review rule](../guide/console#browser-visual-verification) for Docker or Substrate. Verification defaults to off. A project can inherit rules from a group or the system. To test the full path on a temporary project, select **All MRs**. An empty rule set, a disabled scope or `/review --no-integration` leaves the browser off. `--integration` does not override these settings.
 
-For assignment, update and `/review` tasks, install a Runner with Playwright and the task-private Codex Responses transport. Set `BROWSER_ARTIFACT_ROOT` and bind a Codex API key or ChatGPT OAuth credential through the server gateway, or a scoped Copilot model supporting Responses. The server checks the open MR, source and target project IDs and exact head against GitLab. Forks, unverified heads, unsupported credentials and `/review --no-integration` run without a browser. Reviews in the policy never fall back to Selenium.
+For assignment, update and `/review` tasks, install a Runner with Playwright and the task-private Codex Responses transport. Set `BROWSER_ARTIFACT_ROOT` and bind a Codex API key or ChatGPT OAuth credential through the server gateway, or a scoped Copilot model supporting Responses. The server checks the open MR, source and target project IDs and exact head against GitLab. Forks, unverified heads, unsupported credentials and `/review --no-integration` run without a browser.
 
 The agent uses a separate checkout and a disposable container with network mode `none`. The retained checkout and container remain available for subsequent MR sessions. Allow the server to reach the forward proxy. Browser traffic is limited to the project's approved origins. The read-only MR preview requires GitLab OAuth and project Reporter access on each request.
 
@@ -92,17 +92,12 @@ For a shared application shell, put the marker in the child application's HTML. 
 
 The worker reads the pushed branch and MR again before each attempt. A missing or stale marker keeps verification pending for up to ten minutes without calling `login`. The verifier uses a fresh browser context, blocks third-party requests and checks each navigation redirect against the permitted paths. An out-of-scope navigation, changed head or failed check fails the task. Only the matching SHA and positive check count return to the server. A successful check with no explicit return counts as one.
 
-## Selenium Grid
+## Migrate to Playwright and read historical recordings {#migration}
 
-Deploy an optional Selenium Grid when agents need to reproduce browser behavior. Use `SELENIUM_REMOTE_URL` for the WebDriver endpoint reachable from the runner. Use `SELENIUM_PREVIEW_URL` for the preview endpoint when you provide a live preview service. The runner and the viewer may be on different networks.
+Task browsers use Playwright exclusively. Selenium sessions cannot be resumed or re-enabled after upgrading.
 
-### Verify a Selenium Grid deployment
+1. Before upgrading, drain running browser tasks. In **Task details → Recordings**, confirm that completed MP4s play. Back up the task records and `BROWSER_ARTIFACT_ROOT` together. The new server does not import raw files from a shared recorder.
+2. Stop the old browser and recording containers for this deployment. Remove the old Grid override from Compose arguments and `COMPOSE_FILE`, then remove the old endpoint and recorder settings and the live preview proxy route. Keep the task artifact directory mounted at its existing path.
+3. Configure the Docker policy above or the Playwright template on Substrate. Repeat the same test on each enabled backend. Check a page interaction, read-only preview, WebM playback after completion and browser cleanup on cancellation.
 
-1. Confirm Grid readiness from the runner with `ci-agent-selenium status`.
-2. Start an authorized test page with `ci-agent-selenium start https://example.com`.
-3. Confirm the test task can navigate and that the intended viewer can open any configured preview. Check connectivity and authorization separately.
-4. Close the browser session after the test. Keep screenshots and recordings in the intended artifact scope.
-
-With scoped Docker mounts, `ci-agent-selenium end` closes the Grid session and leaves the session marker for Server cleanup when the shared recorder directory is unavailable. Check playback in task details after cleanup. Keep the shared video directory outside task containers.
-
-Reuse your deployment's access controls for preview and recordings. See [Environment variables](./environment-variables) for the runner settings.
+After upgrading, open **Recordings** on the original task to play an archived MP4. Access still depends on task permissions, retention and the file being available. Playback does not require a live browser.

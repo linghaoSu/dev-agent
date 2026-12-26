@@ -35,8 +35,6 @@ else
   export ALLOW_TEST_DATABASE_RESET=1
 fi
 pnpm --filter @ci-agent/server prisma:generate
-nginx -v
-SELENIUM_TEST_NGINX=1 pnpm exec vitest run tests/selenium-preview-nginx.integration.test.ts
 gateway_fixture=$(mktemp -d)
 # The AX runner inherits the CLI installed by the core runner.
 codex_version="$(sed -n 's/^ARG CODEX_CLI_VERSION=//p' docker/runner.Dockerfile)"

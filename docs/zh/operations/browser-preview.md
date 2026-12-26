@@ -14,7 +14,7 @@ PLAYWRIGHT_BROWSER_POLICY='{"proxyUrl":"http://browser-proxy.example:3128","proj
 
 部署策略限制 Playwright 可用的项目和网络目标。Docker 和 Substrate 的 MR 评审都需要在「评审设置 → 浏览器视觉验证」开启[触发规则](../guide/console#浏览器视觉验证)，默认关闭，可继承群组或系统设置。临时验收项目可选择「所有 MR」。关闭、未命中规则或使用 `/review --no-integration` 时不分配浏览器。`--integration` 仍需遵循视觉验证设置。
 
-指派评审、更新复审和 `/review` 需要安装支持 Playwright 与任务级 Codex Responses 通道的 Runner。设置 `BROWSER_ARTIFACT_ROOT`，通过服务端网关使用已绑定的 Codex API Key、ChatGPT OAuth 凭据，或使用支持 Responses 的已绑定 Copilot 模型。服务端向 GitLab 核对 MR 仍处于打开状态、源和目标均为当前项目、提交与待评审版本一致。来自其他项目的 MR、无法核实的提交、不支持的凭据和 `/review --no-integration` 都以无浏览器模式继续评审。名单内的评审不会回退到 Selenium。
+指派评审、更新复审和 `/review` 需要安装支持 Playwright 与任务级 Codex Responses 通道的 Runner。设置 `BROWSER_ARTIFACT_ROOT`，通过服务端网关使用已绑定的 Codex API Key、ChatGPT OAuth 凭据，或使用支持 Responses 的已绑定 Copilot 模型。服务端向 GitLab 核对 MR 仍处于打开状态、源和目标均为当前项目、提交与待评审版本一致。来自其他项目的 MR、无法核实的提交、不支持的凭据和 `/review --no-integration` 都以无浏览器模式继续评审。
 
 评审 Agent 在独立的提交快照和网络模式为 `none` 的一次性容器中运行。原工作区和保留容器可供后续 MR 会话使用。服务端需能访问正向代理，浏览器只允许访问项目授权的来源。MR 只读预览要求启用 GitLab OAuth，每次访问均核对项目 Reporter 权限。
 
@@ -92,17 +92,12 @@ export default {
 
 每次尝试前，服务端重新读取推送后的源分支和 MR。页面版本缺失或滞后会继续等待，最多十分钟，期间不调用 `login`。复验进程每轮使用独立浏览器上下文，阻止第三方请求，每次导航重定向前核对路径。越界导航、提交变化或断言失败会导致任务失败。复验机只返回匹配的 SHA 和通过的检查数。检查成功且未显式返回数量时计为一项。
 
-## Selenium Grid
+## 迁移到 Playwright 并查看历史录像 {#migration}
 
-Agent 需要复现浏览器行为时，可部署 Selenium Grid。`SELENIUM_REMOTE_URL` 指向 Runner 能访问的 WebDriver 地址。接入实时预览服务时，使用 `SELENIUM_PREVIEW_URL` 配置预览地址。Runner 和浏览器查看者可能使用不同网络。
+任务浏览器仅支持 Playwright。升级后无法恢复或重新启用 Selenium 会话。
 
-### 验证 Selenium Grid 部署
+1. 升级前先等待旧浏览器任务结束，在「任务详情 → 录制」确认已归档的 MP4 可以播放。将任务记录和 `BROWSER_ARTIFACT_ROOT` 一并备份。新版服务不会从共享录制目录导入原始文件。
+2. 停止本部署的旧浏览器和录像容器。从 Compose 启动参数和 `COMPOSE_FILE` 中移除旧 Grid 覆盖文件，清理旧浏览器地址、录像配置和实时预览反向代理路由。保留任务制品目录原有的挂载路径。
+3. 按上文配置 Docker 策略，或在 Substrate 配置 Playwright 模板。在每个启用的后端重复同一场景，核对页面交互、只读预览、任务完成后的 WebM 回放和取消时的浏览器回收。
 
-1. 在 Runner 中运行 `ci-agent-selenium status`，确认 Grid 就绪。
-2. 用 `ci-agent-selenium start https://example.com` 打开获准的测试页面。
-3. 核对任务能正常浏览，以及预期的查看者能打开已配置的实时预览。分别核对网络连通和访问权限。
-4. 验证后关闭浏览器会话。截图和录制按部署的制品访问范围保存。
-
-使用独立的 Docker 任务挂载时，如果容器访问不到共享录像目录，`ci-agent-selenium end` 会关闭 Grid 会话，保留会话标记并交由服务端收集录像。清理完成后在任务详情中确认能否播放。不要把共享录像目录挂到任务容器里。
-
-沿用部署的预览和录制访问控制。Runner 设置见[环境变量](./environment-variables)。
+升级后，从原任务的「录制」页签查看已归档的 MP4。回放沿用任务权限和保留期，依赖原有文件仍然可读，无需启动浏览器。

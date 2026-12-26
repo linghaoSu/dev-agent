@@ -11,8 +11,7 @@ import { GitLabClient, GitLabRequestError, type CreateDraftMergeRequestRequest, 
 import type { AgentRunner, BatchExecutionOptions, ExecutePromptOptions } from "@ci-agent/runner";
 import { TaskExecutionUnconfirmedError } from "@ci-agent/runner/src/agent-runner.ts";
 import { codexForkFrameForOutput, composeRedactors, finalAssistantMessage, tokenUsagePhaseLog, createPatternRedactor, createSecretRedactor, createTaskRedactor, GITLAB_REVIEW_NOTE_RERUN_REASON, parseAgentTranscript, preferenceSourceLabel, redactDeep, type AgentLog, type AgentName, type GitLabContextSnapshot, type IssueContextSnapshot, type MergeRequestContextSnapshot, type SecretRedactor, type Task } from "@ci-agent/shared";
-import { cleanupTerminalBrowserResources } from "./browser-cleanup.ts";
-import { canRunDockerPlaywrightReview, isDockerReview, skipDockerSelenium, usesDockerPlaywright } from "./docker-playwright-preview.ts";
+import { canRunDockerPlaywrightReview, isDockerReview, usesDockerPlaywright } from "./docker-playwright-preview.ts";
 import { ISSUE_PLANNED_IMPLEMENTATION_LABELS, gitlabUserAuthConfigured, reviewIncrementalConfig, workspaceBusyConfig, type AppConfig } from "./config.ts";
 import type { PromptContribution, ReviewContextPort } from "./ports/review-context.ts";
 import type { ModulePorts } from "./ports/capability-module.ts";
@@ -64,7 +63,6 @@ import { prepareReviewViewSnapshot, type ReviewViewSnapshot } from "./workspace-
 import { REVIEW_TASK_VIEW_ID_KEY, triggerTraits } from "./trigger-traits.ts";
 import { buildRetainedContainerLabels } from "./retained-container.ts";
 import {
-  browserTaskArtifactDir,
   runnerEnvForMergeRequest,
   managedMountDestinations,
   runnerEnvForTask,
@@ -1913,8 +1911,7 @@ export class Worker {
         // Never accept a browser grant from a webhook or a previous execution.
         delete launchPayload.dockerPlaywrightReview;
         delete launchPayload.dockerVisualReview;
-        const skipSelenium = skipDockerSelenium(this.config, executionTask);
-        const visual = skipSelenium && isDockerReview(executionTask)
+        const visual = isDockerReview(executionTask)
           ? await resolveVisualReview({ ...executionTask, payload: launchPayload }, this.store, this.preparation.gitlabClient,
               probe => Boolean(this.config.browserArtifactRoot) && canRunDockerPlaywrightReview(this.config, probe),
               runnerAbortController.signal, true)
@@ -2108,7 +2105,7 @@ export class Worker {
         if (visual && stamped) {
           const note = visualReviewNote(visual.status);
           if (note) await this.store.addLog(executionTask.id, "system", note);
-        } else if (!visual && skipSelenium && !playwrightBrowser) {
+        } else if (executionTask.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION" && allowedOrigins && !playwrightBrowser) {
           await this.store.addLog(executionTask.id, "system", "当前任务不满足 Playwright 隔离要求，将继续执行，页面未验证。");
         }
         // §19.6.2: an MR_UPDATED_REVIEW may review only what changed since the last completed review.
@@ -2138,19 +2135,12 @@ export class Worker {
         const { projectPrompt, promptLanguage } = await this.promptPreferences(executionTask);
         const buildRunnerOptions = (taskForRun: Task, resumeSessionId?: string): BatchExecutionOptions => {
           const env: Record<string, string> = {
-            ...runnerEnvForTask(taskForRun, this.config, injection),
+            ...runnerEnvForTask(taskForRun, this.config, injection, Boolean(playwrightBrowser)),
             ...(reviewSnapshot ? {} : actorEnvOverride),
             ...providerInjection.env,
             ...(historyMount ? { CODEX_HOME: path.posix.dirname(historyMount.destination) } : {}),
           };
           for (const key of proxyTokenEnvKeysToDrop) delete env[key];
-          if (playwrightBrowser || skipSelenium) {
-            for (const key of ["SELENIUM_REMOTE_URL", "SELENIUM_PREVIEW_URL", "SELENIUM_VIDEO_DIR", "SELENIUM_OPEN_WAIT_MS"]) {
-              // Exec inherits the retained container environment unless explicitly cleared.
-              if (taskForRun.containerId && !reviewSnapshot) env[key] = "";
-              else delete env[key];
-            }
-          }
           if (reviewSnapshot) {
             delete env.GITLAB_FE_PR_TOKEN;
             delete env.GITLAB_TOKEN;
@@ -2175,7 +2165,7 @@ export class Worker {
               promptLanguage,
               ...(projectPrompt ? { projectPrompt } : {}),
               integrationParamPrefixes: this.config.integrationParamPrefixes ?? [],
-              ...(playwrightBrowser || skipSelenium ? { playwrightBrowser: Boolean(playwrightBrowser) } : {}),
+              playwrightBrowser: Boolean(playwrightBrowser),
               ...(isolatedIssue ? { approvedIssuePlanFile: dockerApprovedIssuePlanPath } : {}),
               // Capability modules' prompts (1.3 H7a): the agent task handlers registered for the trigger.
               modulePrompts: this.modulePrompts(),
@@ -2209,6 +2199,7 @@ export class Worker {
                 {
                   agent: taskForRun.agent,
                   credentialInjection,
+                  playwrightBrowser: Boolean(playwrightBrowser),
                   ...(state.proxyTokenFileHost ? { proxyTokenFile: state.proxyTokenFileHost } : {}),
                 },
               );
@@ -2752,7 +2743,6 @@ export class Worker {
     if (!completedTask.task) {
       throw new Error("Task cancelled before completion was recorded");
     }
-    await this.cleanupTerminalBrowserResources(completedTask.task.id);
     if (completedTask.task.status === "SUPERSEDED") {
       await this.store.addLog(task.id, "system", "Task superseded by newer merge request head");
       await this.auditLifecycle(
@@ -2819,7 +2809,6 @@ export class Worker {
       .redact(error instanceof Error ? error.message : String(error));
     const currentTask = await this.store.getTask(task.id);
     if (currentTask?.status === "SUPERSEDED") {
-      await this.cleanupTerminalBrowserResources(currentTask.id);
       await this.store.addLog(task.id, "system", `Task superseded while runner was executing: ${message}`);
       await this.auditLifecycle(currentTask, "task_superseded", "SUPERSEDED", supersededDetail(currentTask));
       if (currentTask.reportStatus !== "SUPPRESSED") {
@@ -2832,7 +2821,6 @@ export class Worker {
       return;
     }
     if (currentTask?.status === "CANCELLED") {
-      await this.cleanupTerminalBrowserResources(currentTask.id);
       if (currentTask.issue && currentTask.workspacePath && state.preserveIssueWorkspaceOnFailure) {
         await this.recordPreservedIssueWorkspace(currentTask);
       } else if (currentTask.issue && currentTask.workspacePath) {
@@ -2914,7 +2902,7 @@ export class Worker {
     }
     if (admitted.agentHandler && !admitted.agentHandler.reportsToGitLab) {
       // H5a: a module task that never reports to GitLab ends at its handler's fail, where its inline branch ended
-      // (no status note, or browser cleanup, as before); the handler reads its own status from the message.
+      // (no status note, as before); the handler reads its own status from the message.
       const failed = await this.finalizeMergeRequestTask(currentTask, {
         status: "FAILED",
         completedAt: new Date().toISOString(),
@@ -2962,9 +2950,6 @@ export class Worker {
     // H5a: recorded here, by the run, and not in finalizeMergeRequestTask, which a recovery also calls outside any run.
     if (admitted.agentHandler && failedResult.task) this.agentSettledRuns.add(agentRunKey(task.id, runOwner));
     let failedTask = failedResult.task ? await this.store.getTask(failedResult.task.id) : undefined;
-    if (failedTask) {
-      await this.cleanupTerminalBrowserResources(failedTask.id);
-    }
     if (!failedTask) {
       if (currentTask?.mergeRequest) {
         const lifecycle = await this.store.getMergeRequestLifecycle(currentTask.project.id, currentTask.mergeRequest.iid);
@@ -5227,11 +5212,6 @@ export class Worker {
         credentialId: createCredentialId,
       });
       if (usesCodexGateway) labels[CODEX_GATEWAY_HISTORY_LABEL] = "true";
-      // Create the per-task browser directory beneath the retained MR mount.
-      const browserDir = browserTaskArtifactDir(task, this.config);
-      if (browserDir) {
-        await mkdir(browserDir, { recursive: true });
-      }
       // The gate ran before workspace preparation. Revalidate its exact
       // binding immediately before Docker can create/start a retained
       // container; an unbind or disable during preparation must fail closed.
@@ -5648,9 +5628,6 @@ export class Worker {
       const finalized = runOwner
         ? await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, input)
         : await this.store.updateTaskIfStatus(task.id, "RUNNING", input);
-      if (finalized) {
-        await this.cleanupTerminalBrowserResources(finalized.id);
-      }
       return { task: finalized, shouldReport: true };
     }
     if (isStandaloneMergeRequestFixTask(task)) {
@@ -5668,7 +5645,6 @@ export class Worker {
       if (terminal && runOwner && task.trigger === "SLASH_REVIEW" && task.agent === "codex") {
         await this.dockerTaskRuntime.releaseTerminalReviewReceipt(finalized.task.id, runOwner).catch(() => undefined);
       }
-      await this.cleanupTerminalBrowserResources(finalized.task.id);
     }
     return finalized;
   }
@@ -5714,9 +5690,6 @@ export class Worker {
       const cancelled = runOwner
         ? await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, patch)
         : await this.store.updateTaskIfStatus(task.id, "RUNNING", patch);
-      if (cancelled) {
-        await this.cleanupTerminalBrowserResources(cancelled.id);
-      }
       return { task: cancelled ? summarizeWorkerTask(cancelled) : undefined, shouldReport: false };
     }
     const patch = {
@@ -5745,9 +5718,6 @@ export class Worker {
     const finalized = runOwner
       ? await this.store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, patch)
       : await this.store.updateTaskIfStatus(task.id, "RUNNING", patch);
-    if (finalized) {
-      await this.cleanupTerminalBrowserResources(finalized.id);
-    }
     return { task: finalized ? summarizeWorkerTask(finalized) : undefined, shouldReport: true };
   }
 
@@ -6689,7 +6659,6 @@ export class Worker {
         await this.store.addLog(task.id, "system", "Retained Docker review report enqueue failed").catch(() => undefined);
       }
     }
-    await this.cleanupTerminalBrowserResources(task.id).catch(() => undefined);
     return "applied";
   }
 
@@ -6728,7 +6697,6 @@ export class Worker {
         "Recovered process claim superseded by newer merge request lifecycle generation",
       );
       if (superseded) {
-        await this.cleanupTerminalBrowserResources(task.id);
         await this.scheduleTerminalStatusNoteUpdate(
           task.id,
           "SUPERSEDED",
@@ -6761,7 +6729,6 @@ export class Worker {
         "Recovered process claim superseded by another active merge request review",
       );
       if (superseded) {
-        await this.cleanupTerminalBrowserResources(task.id);
         await this.scheduleTerminalStatusNoteUpdate(
           task.id,
           "SUPERSEDED",
@@ -6782,7 +6749,6 @@ export class Worker {
         "Recovered process claim superseded by active merge request head",
       );
       if (superseded) {
-        await this.cleanupTerminalBrowserResources(task.id);
         await this.scheduleTerminalStatusNoteUpdate(
           task.id,
           "SUPERSEDED",
@@ -6833,26 +6799,9 @@ export class Worker {
     // `docker exec` keeps its token, and anything it sends during the teardown
     // window would still be forwarded with the cancelled task's credential.
     await this.preparation.credentialDelivery?.revoke({ taskId }).catch(() => undefined);
-    await this.cleanupTerminalBrowserResources(taskId);
     await this.dockerTaskRuntime.cancelLiveTask(taskId, errorMessage);
     await this.scheduleTerminalStatusNoteUpdate(taskId, "CANCELLED", errorMessage);
     return true;
-  }
-
-  private async cleanupTerminalBrowserResources(taskId: string): Promise<void> {
-    try {
-      const task = await this.store.getTask(taskId);
-      if (!task) {
-        return;
-      }
-      await cleanupTerminalBrowserResources(task, this.config);
-    } catch (error) {
-      await this.store.addLog(
-        taskId,
-        "system",
-        `Browser resource cleanup failed: ${messageFromError(error)}`,
-      ).catch(() => undefined);
-    }
   }
 
   /**

@@ -26,7 +26,7 @@ const MANIFEST = {
   warnings: [],
 };
 
-async function previewApp(options: { access?: number; seleniumRemoteUrl?: string } = {}) {
+async function previewApp(options: { access?: number } = {}) {
   const store = new InMemoryStore();
   const registry = new SkillRegistry({
     store,
@@ -56,7 +56,6 @@ async function previewApp(options: { access?: number; seleniumRemoteUrl?: string
       gitlabUrl: "https://gitlab.example",
       agentAuthManagerUsers: ["root"],
       integrationParamPrefixes: ["VUE_APP_"],
-      ...(options.seleniumRemoteUrl ? { seleniumRemoteUrl: options.seleniumRemoteUrl } : {}),
     },
     userAuth: {
       enabled: true,
@@ -293,18 +292,15 @@ describe("POST /api/skills/v1/bindings/{scope}/preview", () => {
     expect((await developer.app.inject({ method: "POST", url: "/api/skills/v1/bindings/system/preview", payload: {} })).statusCode).toBe(200);
   });
 
-  it("never puts deployment values into the sample env", async () => {
-    const { app } = await previewApp({ seleniumRemoteUrl: "http://grid:SENTINEL-TOKEN@selenium" });
+  it("uses placeholders for an explicitly enabled browser sample", async () => {
+    const { app } = await previewApp();
     const body = (await app.inject({
       method: "POST",
       url: `${PROJECT}/preview`,
-      payload: { draft: { roles: { review: "bob-tools:go-review" }, extraSkills: [] }, sample: { integration: "mandatory" } },
+      payload: { draft: { roles: { review: "bob-tools:go-review" }, extraSkills: [] }, sample: { integration: "mandatory", browserEnvironment: true } },
     })).json();
-    for (const preview of body.previews as SlotPreview[]) {
-      expect(text(preview)).not.toContain("SENTINEL-TOKEN");
-    }
     const review = (body.previews as SlotPreview[]).find((preview) => preview.role === "review")!;
-    expect(text(review)).toContain("SELENIUM_REMOTE_URL=<Selenium 地址>");
+    expect(text(review)).toContain("BROWSER_TASK_ARTIFACT_DIR=<浏览器制品目录>");
     expect(text(review)).toContain("VUE_APP_API_URL=<联调地址>");
     expect(text(review)).toContain("integration validation is mandatory");
   });

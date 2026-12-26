@@ -896,6 +896,20 @@ describe("SessionManager runtime ownership", () => {
     ]));
     await staleSessions.closeExpired(new Date(Date.now() + 3 * 60 * 60 * 1000));
 
+    // An otherwise reusable container can still inherit retired browser settings.
+    const legacyTask = await store.createTask({ ...createReviewInput(), agent: "codex" });
+    const legacyRunner = {
+      startInteractive: vi.fn(() => new FakeInteractiveProcess()),
+      containerLaunch: vi.fn(async () => ({
+        image: "runner:latest", agent: "codex", running: true, legacyBrowserEnv: true,
+        labels: { "ci-agent.credential-id": enforceCredentialId("codex") },
+      })),
+    } as unknown as DockerAgentRunner;
+    const legacySessions = createEnforceSessionManager(store, createConfig(), legacyRunner);
+    await legacySessions.open(legacyTask);
+    expect(legacyRunner.startInteractive).toHaveBeenCalledWith(expect.objectContaining({ containerName: undefined }));
+    await legacySessions.closeExpired(new Date(Date.now() + 3 * 60 * 60 * 1000));
+
     // Same image AND same agent → the retained container is the right place to exec into.
     const matching = await store.createTask({ ...createReviewInput(), agent: "codex" });
     const matchingRunner = {

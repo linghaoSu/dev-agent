@@ -328,7 +328,7 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
       if (lifecycle?.status !== "CLOSED") {
         return reply.send({ status: "ignored", reason: "stale_lifecycle_event", mergeRequestIid: mergeRequest.iid });
       }
-      await cancelActiveMergeRequestTasks(project.id, mergeRequest.iid, lifecycle.generation, store, queue, statusReporter, runner, config, { ...REQUEST_PATH_WRITEBACK, ...REVOKE_PROXY_TASK_TOKENS });
+      await cancelActiveMergeRequestTasks(project.id, mergeRequest.iid, lifecycle.generation, store, queue, statusReporter, runner, { ...REQUEST_PATH_WRITEBACK, ...REVOKE_PROXY_TASK_TOKENS });
       // Interactive sessions live outside the persistent MR container and
       // survive task cancellation; left open they keep the generation-less MR
       // lease into a reopened lifecycle (a previous review review).
@@ -531,7 +531,7 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
           }).catch(() => undefined);
           return commandReply.send({ status: "ignored", reason: "stale_lifecycle_event", mergeRequestIid: mergeRequest.iid });
         }
-        await cancelActiveMergeRequestTasks(project.id, mergeRequest.iid, lifecycle.generation, store, queue, statusReporter, runner, config, { ...REQUEST_PATH_WRITEBACK, ...REVOKE_PROXY_TASK_TOKENS });
+        await cancelActiveMergeRequestTasks(project.id, mergeRequest.iid, lifecycle.generation, store, queue, statusReporter, runner, { ...REQUEST_PATH_WRITEBACK, ...REVOKE_PROXY_TASK_TOKENS });
         await sessions.closeMergeRequestSessions?.(project.id, mergeRequest.iid, lifecycle.generation);
         await stopMergeRequestContainer(project.id, mergeRequest.iid, lifecycle.containerId, lifecycle.generation, runner, config.runnerBackend);
         await onLifecycleClosed(lifecycle, fastify.log);

@@ -10,7 +10,6 @@ import type { ServerAppDependencies } from "../app.ts";
 import type { AppConfig } from "../config.ts";
 import type { TaskStore, UpdateTaskPatch } from "../store.ts";
 import type { TaskQueueAdapter } from "../task-queue.ts";
-import { cleanupTerminalBrowserResources } from "../browser-cleanup.ts";
 import type { ExplicitLaunchRequest, TaskLaunchGate } from "../task-launch-request.ts";
 
 /**
@@ -104,7 +103,6 @@ export async function cancelActiveMergeRequestTasks(
   queue: TaskQueueAdapter,
   statusReporter: ServerAppDependencies["statusReporter"],
   runner: Pick<AgentRunner, "cancelTask">,
-  config: AppConfig,
   options: CancelTaskOptions = {},
 ): Promise<void> {
   const tasks = await store.listActiveMergeRequestTasks(projectId, mergeRequestIid, { includePrivate: true });
@@ -118,7 +116,6 @@ export async function cancelActiveMergeRequestTasks(
         queue,
         statusReporter,
         runner,
-        config,
         options,
       );
     }));
@@ -165,11 +162,9 @@ export async function cancelTaskIfActive(
   queue?: TaskQueueAdapter,
   statusReporter?: ServerAppDependencies["statusReporter"],
   runner?: Pick<AgentRunner, "cancelTask">,
-  config?: AppConfig,
   options: CancelTaskOptions = {},
   expectedRunOwner?: string,
 ): Promise<boolean> {
-  const task = config ? await store.getTask(taskId) : undefined;
   const { revokeProxyTaskTokens, ...writebackOptions } = options;
   const patch: UpdateTaskPatch = {
     status: "CANCELLED",
@@ -181,7 +176,6 @@ export async function cancelTaskIfActive(
   const cancelledPending = expectedRunOwner === undefined && await store.updateTaskIfStatus(taskId, "PENDING", patch);
   if (cancelledPending) {
     await revokeProxyTaskTokens?.(taskId).catch(() => undefined);
-    scheduleCancelledTaskBrowserCleanup(task, store, config);
     await scheduleTerminalStatusNoteUpdate(
       taskId,
       "CANCELLED",
@@ -209,7 +203,6 @@ export async function cancelTaskIfActive(
   // holds the token through the teardown window.
   await revokeProxyTaskTokens?.(taskId).catch(() => undefined);
   await runner?.cancelTask?.(taskId, errorMessage ?? "Task cancelled");
-  scheduleCancelledTaskBrowserCleanup(task, store, config);
   await scheduleTerminalStatusNoteUpdate(
     taskId,
     "CANCELLED",
@@ -228,7 +221,6 @@ export async function cancelMergeRequestReviewTask(
   queue: TaskQueueAdapter,
   statusReporter: ServerAppDependencies["statusReporter"],
   runner: Pick<AgentRunner, "cancelTask">,
-  config: AppConfig,
   options: CancelTaskOptions & { errorMessage?: string } = {},
 ): Promise<boolean> {
   const { revokeProxyTaskTokens, errorMessage, ...writebackOptions } = options;
@@ -247,7 +239,6 @@ export async function cancelMergeRequestReviewTask(
   } catch (cause) {
     stopFailure = new Error("Task runner stop is unconfirmed", { cause });
   }
-  if (!stopFailure) scheduleCancelledTaskBrowserCleanup(task, store, config);
   // The terminal note records the committed task cancellation independently of the runner's stop acknowledgement.
   await scheduleTerminalStatusNoteUpdate(
     task.id,
@@ -263,33 +254,6 @@ export async function cancelMergeRequestReviewTask(
     await enqueueWithQueuedStatusNote(result.followUpTaskId, queue, store, statusReporter);
   }
   return true;
-}
-
-function scheduleCancelledTaskBrowserCleanup(
-  task: Task | undefined,
-  store: TaskStore,
-  config: AppConfig | undefined,
-): void {
-  void cleanupCancelledTaskBrowserResources(task, store, config);
-}
-
-async function cleanupCancelledTaskBrowserResources(
-  task: Task | undefined,
-  store: TaskStore,
-  config: AppConfig | undefined,
-): Promise<void> {
-  if (!task || !config) {
-    return;
-  }
-  try {
-    await cleanupTerminalBrowserResources(task, config);
-  } catch (error) {
-    await store.addLog(
-      task.id,
-      "system",
-      `Browser resource cleanup failed: ${messageFromError(error)}`,
-    ).catch(() => undefined);
-  }
 }
 
 export async function stopMergeRequestContainer(

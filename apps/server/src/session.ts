@@ -572,6 +572,7 @@ export class SessionManager {
       return { containerName: task.containerId };
     }
     const actual = await inspect.call(this.runner, task.containerId);
+    if (actual?.legacyBrowserEnv) return {};
     // A mutable tag may have moved since the container was created; compare
     // the immutable IDs when the runner can resolve the tag locally.
     const currentImageId = actual?.imageId && typeof this.runner.imageId === "function"

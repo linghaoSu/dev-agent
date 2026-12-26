@@ -53,7 +53,6 @@ function task(trigger: TriggerType, command?: Task["command"]): Task {
 }
 
 const browserEnv = {
-  SELENIUM_REMOTE_URL: "http://grid",
   BROWSER_TASK_ARTIFACT_DIR: "/artifacts/t",
   VUE_APP_API_URL: "http://api",
 };
@@ -135,7 +134,7 @@ describe("role slot methodology", () => {
 
   it("a bound review skill replaces the review methodology but not the review JSON contract", () => {
     const { prompt, composition } = buildPromptWithComposition(
-      task("MR_ASSIGNED_REVIEW"), [slotSkill("review", "go-skills:go-review")], undefined, undefined, browserEnv,
+      task("MR_ASSIGNED_REVIEW"), [slotSkill("review", "go-skills:go-review")], undefined, undefined, browserEnv, [], { playwrightBrowser: true },
     );
     const ids = composition.blocks.map((block) => block.id);
     expect(ids).not.toContain("review-methodology");
@@ -148,9 +147,9 @@ describe("role slot methodology", () => {
     expect(prompt).toContain("Routed skill: use `/go-review` (`go-skills:go-review` @ aaaaaaaaaaaa)");
     expect(prompt).not.toContain("legacy-skill-pack");
     expect(prompt).not.toContain("Review methodology:");
-    // Browser tool facts come with a skill in play, and stay shell-owned.
-    expect(prompt).toContain("Browser tool contract:");
-    expect(prompt).toContain("SELENIUM_REMOTE_URL=http://grid");
+    // The task browser contract stays shell-owned when a skill is in play.
+    expect(prompt).toContain("Task browser contract:");
+    expect(prompt).toContain("BROWSER_TASK_ARTIFACT_DIR=/artifacts/t");
   });
 
   it("wraps a plain skill with the slot's adaptation before it and the contract after it", () => {
@@ -297,8 +296,8 @@ describe("role slot text methodology (D17)", () => {
     expect(composition.blocks.map((block) => block.id)).toContain("commitlint-commit-instructions");
     expect(prompt).not.toContain("Fix methodology:");
     expect(prompt.indexOf("Final response result contract:")).toBeGreaterThan(prompt.indexOf(methodology));
-    // A text is not a skill: no browser tool facts come with it.
-    expect(prompt).not.toContain("Browser tool contract:");
+    // A role text does not grant a browser.
+    expect(prompt).not.toContain("Task browser contract:");
   });
 
   it("ignores a text set for another slot", () => {

@@ -47,7 +47,7 @@ export interface SkillRoutesDeps {
   registry: SkillRegistry;
   store: Pick<TaskStore, "createAuditEvent" | "getSkillSource" | "listSkillBindings" | "putSkillBinding"> &
     Partial<Pick<TaskStore, "getProjectSettings" | "listGroupSettings" | "getSystemSettings">>;
-  config: Pick<AppConfig, "gitlabUrl" | "agentAuthManagerUsers"> & Partial<Pick<AppConfig, "integrationParamPrefixes" | "seleniumRemoteUrl">>;
+  config: Pick<AppConfig, "gitlabUrl" | "agentAuthManagerUsers"> & Partial<Pick<AppConfig, "integrationParamPrefixes">>;
   /**
    * Reads the manifest of a pinned version when locking a binding's
    * dependencies; the binding preview also checks a version is published.
@@ -641,7 +641,6 @@ export function registerSkillRoutes(fastify: FastifyInstance, deps: SkillRoutesD
           readVersionManifest: deps.skillStore?.readVersionManifest.bind(deps.skillStore) ?? (async () => undefined),
         },
         integrationParamPrefixes: config.integrationParamPrefixes ?? [],
-        browserEnvironment: Boolean(config.seleniumRemoteUrl),
       }, {
         scope,
         chain,

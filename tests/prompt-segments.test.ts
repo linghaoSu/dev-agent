@@ -16,7 +16,7 @@ import { MODULE_PROMPT_OPTIONS } from "./helpers/module-prompts.ts";
  */
 
 const fullEnv = {
-  SELENIUM_REMOTE_URL: "http://s",
+  BROWSER_TASK_ARTIFACT_DIR: "/artifacts/t",
   VUE_APP_API_URL: "http://a",
 };
 const contextReuse = { inheritContext: false, target: { kind: "merge_request", projectId: 7, mergeRequestIid: 12 }, disabledReason: "no_inherit_context_flag" } as unknown as ResolvedRunnerContextReuse;
@@ -41,6 +41,7 @@ function buildsFor(trigger: Parameters<typeof goldenCases>[0]): Build[] {
     skills: [packageSkill("pkg:extra")],
     // The worker hands a profile block only to MR triggers; the builder places it wherever it is given.
     options: {
+      playwrightBrowser: true,
       integrationParamPrefixes: ["VUE_APP_"],
       promptLanguage: "en",
       projectPrompt: "See the project migration guide for changes to APIs.",

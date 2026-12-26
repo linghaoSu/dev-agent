@@ -8,7 +8,8 @@ const scope = { bindingHash: "a".repeat(64), home: "/private/execution/home" };
 describe("controlled task environment", () => {
   it("preserves actor attribution, task proxy and private artifact access", () => {
     const source = { GITLAB_TOKEN: "synthetic-actor", GITLAB_FE_PR_TOKEN: "synthetic-actor", GIT_AUTHOR_NAME: "task actor",
-      HTTPS_PROXY: "http://localhost:3128", AGENT_CAPABILITIES_FILE: "/private/artifacts/agent-capabilities.json" };
+      HTTPS_PROXY: "http://localhost:3128", AGENT_CAPABILITIES_FILE: "/private/artifacts/agent-capabilities.json",
+      BROWSER_TASK_ARTIFACT_DIR: "/private/artifacts/task" };
     const value = createCodexControlledEnvironment(source, scope);
     expect(value.env).toMatchObject(source);
     expect(value.env).toMatchObject({ HOME: scope.home, CODEX_HOME: `${scope.home}/.codex`, CI_AGENT_RUNNER_AGENT: "codex" });
@@ -19,7 +20,8 @@ describe("controlled task environment", () => {
       OPENCODE_CONFIG_DIR: "/shared/opencode" }, scope);
     expect(value.env).toEqual({ HOME: scope.home, CODEX_HOME: `${scope.home}/.codex`, CI_AGENT_RUNNER_AGENT: "codex" });
   });
-  it.each(["PATH", "HOME", "NODE_OPTIONS", "LD_PRELOAD", "SHELL", "TMPDIR"])("rejects %s injection without reflecting the value", key => {
+  it.each(["PATH", "HOME", "NODE_OPTIONS", "LD_PRELOAD", "SHELL", "TMPDIR",
+    "SELENIUM_REMOTE_URL", "SELENIUM_PREVIEW_URL", "BROWSER_ARTIFACT_ROOT", "BROWSER_RECORDING_ENABLED"])("rejects %s injection without reflecting the value", key => {
     expect(() => createCodexControlledEnvironment({ [key]: "synthetic-secret-value" }, scope)).toThrow("invalid_controlled_task_environment");
   });
   it("rejects cross-task, forged credential-home and extra-field capsules", () => {

@@ -67,21 +67,14 @@ Compose 主机只拉取 Docker 镜像，分别记录摘要和耗时（毫秒）�
 - [磁盘、镜像和回滚](./disk-and-images)
 - [任务与会话](./task-control)
 - [Webhook 投递](./webhook-inbox)
-- [浏览器预览](./selenium-preview)
+- [浏览器预览](./browser-preview)
 - [接入外部 Substrate 控制面](./substrate-external)
 
 ## 任务浏览器 {#task-browser}
 
-默认 Compose 不启动 Selenium Hub、Chrome 节点和录像服务。没有浏览器策略的项目仍可执行静态审查。需要页面验证时，按[浏览器说明](./selenium-preview)配置 Docker 的 `PLAYWRIGHT_BROWSER_POLICY` 或 Substrate 的 Playwright 模板。Docker 浏览器的 HTTP 正向代理与模型出口代理、集群出口网关各自配置。
+任务浏览器统一使用 Playwright。需要页面验证时，请[配置 Docker 浏览器策略](./browser-preview)或 Substrate 的 Playwright 模板。没有浏览器策略的项目仍可执行静态审查。Docker 浏览器的 HTTP 正向代理与模型出口代理、集群出口网关各自配置。
 
-**从内置 Grid 升级**时，在停用前先排空使用旧浏览器的任务并确认录像已归档。如果还要使用 Grid，首次升级前就在原有 Compose 参数中保留同一项目名，追加下方的兼容文件。随后对拉取、启动和回滚使用同一组文件。默认仅将旧 Grid 和 noVNC 端口绑定到宿主机回环地址。使用外部 Grid 的部署可继续显式配置 `SELENIUM_REMOTE_URL` 和已有预览、录像路径，无需启用本地服务。
-
-```bash
-docker compose --project-name dev-agent --env-file deploy/.env \
-  -f deploy/docker-compose.yml -f deploy/examples/selenium-legacy.compose.yml config --services
-```
-
-此命令仅列出服务。切换到 Playwright 后，分别验证真实页面交互、预览、录像和取消回收。核对旧容器已停止后再移除兼容文件和旧地址。历史制品继续受原权限和保留期约束。
+已使用浏览器的部署请在升级前[迁移配置并核对历史录像](./browser-preview#migration)。
 
 ## 从发布安装镜像
 

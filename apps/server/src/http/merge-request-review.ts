@@ -470,7 +470,6 @@ export async function queueAssignedMergeRequestReview(input: TaskCreationDeps & 
       input.queue,
       input.statusReporter,
       input.runner,
-      input.config,
       // Also a webhook request path: the assigned-review arm bails out here when
       // the lifecycle closed mid-reservation, under the same ~10s deadline.
       { writebackTimeoutMs: REQUEST_PATH_STATUS_NOTE_WRITEBACK_TIMEOUT_MS },
@@ -520,7 +519,6 @@ export async function queueAssignedMergeRequestReview(input: TaskCreationDeps & 
       input.queue,
       input.statusReporter,
       input.runner,
-      input.config,
       {
         errorMessage: "Credential scope denied before launch",
         writebackTimeoutMs: REQUEST_PATH_STATUS_NOTE_WRITEBACK_TIMEOUT_MS,
