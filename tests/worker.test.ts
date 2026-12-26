@@ -3021,10 +3021,11 @@ describe("Worker", () => {
   });
 
   it.each([
+    { supported: true, refused: false, commits: true, outcome: "publishes reorganized commits on the original base" },
     { supported: true, refused: false, outcome: "reports the authorized publication" },
     { supported: true, refused: true, outcome: "stops an ambiguous resolution before publication" },
     { supported: false, refused: false, outcome: "fails before launching another runtime" },
-  ])("native rebase $outcome", async ({ supported, refused }) => {
+  ])("native rebase $outcome", async ({ supported, refused, commits }) => {
     const tempDir = await mkdtemp(path.join(tmpdir(), "ci-agent-native-rebase-"));
     const git = async (cwd: string, ...args: string[]) => (await promisify(execFile)("git", [
       "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "-c", "core.hooksPath=/dev/null", ...args,
@@ -3032,18 +3033,37 @@ describe("Worker", () => {
     try {
       await git(tempDir, "init", "--initial-branch=main", "--object-format=sha1", "--template=");
       await git(tempDir, "commit", "--allow-empty", "-m", "Source");
+      const base = await git(tempDir, "rev-parse", "HEAD");
+      if (commits) {
+        await git(tempDir, "switch", "--detach");
+        for (const value of ["first", "final"]) {
+          await writeFile(path.join(tempDir, "feature"), value);
+          await git(tempDir, "add", "feature");
+          await git(tempDir, "commit", "-m", "wip " + value);
+        }
+      }
       const source = await git(tempDir, "rev-parse", "HEAD");
       await git(tempDir, "branch", "topic");
+      if (commits) await git(tempDir, "switch", "main");
       await git(tempDir, "commit", "--allow-empty", "-m", "Target");
       const target = await git(tempDir, "rev-parse", "HEAD");
+      if (commits) {
+        await git(tempDir, "switch", "--detach", source);
+        await git(tempDir, "reset", "--soft", base);
+        await git(tempDir, "commit", "-m", "feat: combine work");
+        await git(tempDir, "update-ref", "refs/ci-agent/candidate", "HEAD");
+        await git(tempDir, "bundle", "create", "result.bundle", "refs/ci-agent/candidate", "^" + base);
+      }
+      const candidateSha = await git(tempDir, "rev-parse", "HEAD");
       const tree = await git(tempDir, "rev-parse", "HEAD^{tree}");
-      const bytes = Buffer.alloc(0);
+      const bytes = commits ? await readFile(path.join(tempDir, "result.bundle")) : Buffer.alloc(0);
       const store = new InMemoryStore();
       const triggerActor = { gitlabUserId: 79, username: "actor", name: "Actor", email: "actor@example.test" };
       const task = await store.createTask({
-        ...createStatusInput(), trigger: "CI_REBASE", command: { kind: "ci-rebase" }, triggerActor, headSha: source, generation: 1,
+        ...createStatusInput(), trigger: commits ? "CI_COMMITS" : "CI_REBASE", triggerActor, headSha: source, generation: 1,
+        command: commits ? { kind: "ci-commits", instruction: "合并为一个提交" } : { kind: "ci-rebase" },
         mergeRequest: { iid: 29, sourceBranch: "topic", targetBranch: "main" },
-        payload: { ciRebase: { targetProjectId: 123, targetHeadSha: target },
+        payload: { [commits ? "ciCommits" : "ciRebase"]: { targetProjectId: 123, targetHeadSha: target },
           providerResolved: { actual: "custom", gateway: "codex-native-oauth", credentialId: "fixture-credential", model: "fixture-model" } },
       });
       await store.upsertMergeRequestLifecycle({ projectId: task.project.id, mergeRequestIid: 29,
@@ -3057,8 +3077,8 @@ describe("Worker", () => {
         name: "topic", can_push: true, commit: { id: remoteHead },
       }));
       const publishVerifiedRebase = vi.fn(async () => {
-        remoteHead = target;
-        return { headSha: target, alreadyPublished: false };
+        remoteHead = candidateSha;
+        return { headSha: candidateSha, alreadyPublished: false };
       });
       const reportSuccess = vi.fn<GitLabReporter["reportSuccess"]>(async () => undefined);
       const executePrompt = vi.fn();
@@ -3068,11 +3088,17 @@ describe("Worker", () => {
           substrateReview: { supports: () => supported, requiresRebase: () => true, modelProvider: "codex-native-oauth",
             dispatch: async (_task, _owner, prompt) => {
               const text = await prompt();
-              expect(text).toContain("Rebase the frozen source");
+              if (commits) {
+                expect(text).toContain("合并为一个提交");
+                expect(text).toContain("keep original merge-base");
+                expect(text).toContain(target);
+                expect(text).toContain("Do NOT run git push");
+                expect(text).not.toContain("plan only");
+              } else expect(text).toContain("Rebase the frozen source");
               expect(text).not.toContain("synthetic-actor-token");
               if (refused) return { status: "failed", targetSha: source, exitCode: 71 };
               return { status: "git-candidate", targetSha: source, candidate: {
-                candidateSha: target, candidateTree: tree, bundleSha256: createHash("sha256").update(bytes).digest("hex"), bytes,
+                candidateSha, candidateTree: tree, bundleSha256: createHash("sha256").update(bytes).digest("hex"), bytes,
               } };
             },
           },
@@ -3091,7 +3117,7 @@ describe("Worker", () => {
       expect(publishVerifiedRebase).toHaveBeenCalledTimes(supported && !refused ? 1 : 0);
       expect(await store.getTask(task.id)).toMatchObject(refused
         ? { status: "FAILED", errorMessage: expect.stringContaining("无法确认冲突解决方案") } : supported
-        ? { status: "COMPLETED", reportableHeadSha: target }
+        ? { status: "COMPLETED", reportableHeadSha: candidateSha }
         : { status: "FAILED", errorMessage: "Native rebase requires a pinned same-project target" });
       expect(reportSuccess).toHaveBeenCalledTimes(supported && !refused ? 1 : 0);
     } finally {
