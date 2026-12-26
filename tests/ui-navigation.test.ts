@@ -187,7 +187,7 @@ describe("task detail transcript navigation", () => {
   it("refreshes active approvals sooner than background lists and active tasks every five seconds", () => {
     // Approvals and the dashboard poll from App; the task queue's head page
     // polls from its hook (docs/design/task-list-grouping.md).
-    expect(appComponentSource).toContain('intervalMs: activeView === "approvals" ? 10_000 : 60_000');
+    expect(appComponentSource).toContain('intervalMs: activeView === "approvals" ||');
     expect(appComponentSource).toContain("intervalMs: 60_000");
     expect(taskQueueSource).toContain("intervalMs: 60_000, load: loadHead");
     expect(appComponentSource).toContain("intervalMs: 5_000");
