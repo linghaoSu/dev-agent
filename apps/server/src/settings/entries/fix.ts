@@ -1,8 +1,9 @@
-import { deploymentSetting } from "../deployment.ts";
+import { deploymentSetting, UNSET } from "../deployment.ts";
 import type { SettingDefinition } from "../types.ts";
 
 /** Fix flow settings (owner: fix). */
 export const fixSettings: SettingDefinition[] = [
+  deploymentSetting({ key: "fix.previewChecks", owner: "fix", env: "MR_FIX_PREVIEW_CHECKS", default: UNSET, effect: "按项目指定批准修复后需核验的部署与 Playwright 作业（JSON）。" }),
   deploymentSetting({
     key: "fix.autoFixEnabled",
     owner: "fix",

@@ -58,6 +58,7 @@
 | `MR_AUTO_FIX_DEBOUNCE_MS` | fix |
 | `MR_AUTO_FIX_DECISION_AGENT` | fix |
 | `MR_AUTO_FIX_ENABLED` | fix |
+| `MR_FIX_PREVIEW_CHECKS` | fix |
 | `MR_REVIEW_TRIGGER` | review |
 | `OPENCODE_CLI_VERSION` | kernel.runner |
 | `OPENCODE_CONFIG_DIR` | kernel.credential |

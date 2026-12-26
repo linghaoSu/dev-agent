@@ -131,6 +131,7 @@ import { publishSubstrateRebaseCandidate, readPublishedSubstrateRebase } from ".
 import { commitsWithRebase, frozenRebaseRefs, type FrozenRebaseRefs } from "./rebase-task-payload.ts";
 import { actorIdentityFromTaskPayload, resolveActorWriteAuth, resolveTaskGitIdentity, type ActorWriteAuth, type ActorWriteAuthResolver, type ActorWriteAuthUser } from "./actor-identity.ts";
 import { autoFixFromTaskPayload } from "./auto-fix-payload.ts";
+import { previewSummary, verifyFixPreview, type FixPreviewClient } from "./worker-support/fix-preview.ts";
 import { workspaceAcquiredLog, WorkspaceWaits, type WorkspaceWaitStage } from "./workspace-busy.ts";
 import { leaseHolder, mergeRequestLeaseKey, tryAcquireMergeRequestLease, tryAcquireWorkspaceLease, type LeaseHolder } from "./workspace-lease.ts";
 import { loadSubstrateApprovedImplementation, readApprovedSubstrateIssueTarget } from "./runtime/substrate/approved-implementation.ts";
@@ -158,6 +159,7 @@ type WorkerWorkspaceProvider =
     WorkspaceProvider,
     "commitAndPushIssueBranch" | "configureLocalGitIdentity" | "getWorkspaceChanges" | "fetchMergeRequestCommits"
     | "prepareVerifiedRebaseReferences" | "publishVerifiedRebase" | "verifyDockerCommitsHead"
+    | "readDockerHead"
     | "prepareVerifiedImplementationReference" | "createVerifiedImplementationCommit" | "publishVerifiedImplementationCommit"
     | "publishVerifiedIssueImplementationCommit"
     | "prepareVerifiedViewEvidence"
@@ -181,7 +183,7 @@ type DraftMergeRequestClient = {
   getCurrentUser?(signal?: AbortSignal): Promise<{ id?: number; username?: string }>;
   // 1.2 M8d-4: only the reads the worker itself makes (the lifecycle head after a push, the incremental re-review's base,
   // the profile's diffs); the review view's other reads go through its handler's deps since M8d-3.
-} & Partial<Pick<GitLabClient, "getBranchHeadSha" | "getMergeRequest" | "getIssue" | "listMergeRequestClosesIssuesPage" | "getMergeRequestDiscussion" | "getMergeRequestNote" | "listMergeRequestDiffs" | "listMergeRequestDiffVersions" | "getMergeRequestDiffVersion">>;
+} & Partial<FixPreviewClient & Pick<GitLabClient, "getIssue" | "listMergeRequestClosesIssuesPage" | "getMergeRequestDiscussion" | "getMergeRequestNote" | "listMergeRequestDiffs" | "listMergeRequestDiffVersions" | "getMergeRequestDiffVersion">>;
 
 
 /** A custom gateway task's per-task token could not be issued (phase2 2.8 N7b); the cause is in the task log. */
@@ -2692,6 +2694,37 @@ export class Worker {
     }
 
     await this.ensureTaskRunnableForCompletion(runnableTask, runOwner);
+    const check = this.config.mrFixPreviewChecks?.[runnableTask.project.id];
+    if (check && isApprovedMergeRequestPlanImplementationTask(runnableTask)) {
+      const gitlab = this.preparation.gitlabClient;
+      const mr = runnableTask.mergeRequest;
+      const latest = await this.store.getTask(task.id);
+      const sha = latest && isPinnedSubstrateReview(latest) ? readPublishedSubstrateApprovedMr(latest)?.headSha
+        : runnableTask.workspacePath && await this.preparation.workspaceProvider?.readDockerHead?.(runnableTask.workspacePath);
+      if (!mr || !sha || !runnableTask.headSha || !gitlab?.getMergeRequest || !gitlab.getBranchHeadSha ||
+          !gitlab.getPipelineTestReport || !gitlab.listPipelineJobsWithArtifacts) {
+        throw new Error("无法核对修复提交或读取预览流水线。");
+      }
+      await this.store.addLog(task.id, "system", "正在核对修复提交、预览部署和 Playwright 测试报告。");
+      // Docker stopped watching the runner on exit. A later cancellation should
+      // interrupt the GitLab wait without invalidating the completed Docker exec.
+      const wait = new AbortController();
+      const stop = admitted.substrateReview ? undefined
+        : this.startRunnerCancellationWatcher(task.id, runOwner, wait, () => undefined);
+      const signal = AbortSignal.any([runnerAbortController.signal, wait.signal]);
+      const proof = await verifyFixPreview(gitlab as FixPreviewClient, {
+        projectId: runnableTask.project.id, iid: mr.iid, sourceBranch: mr.sourceBranch, targetBranch: mr.targetBranch,
+        taskId: task.id, before: runnableTask.headSha, sha, check,
+      }, signal).catch(async error => {
+        // The branch may already have advanced even though preview tests failed.
+        if (!signal.aborted) await this.advanceLifecycleHeadAfterPush(latest ?? runnableTask);
+        throw error;
+      }).finally(stop);
+      if (!await this.store.setTaskPayloadKeyIfStatus({ id: task.id, status: "RUNNING", liveRunOwner: runOwner,
+        key: "fixPreview", value: proof })) throw new Error("修复任务已结束，未记录预览结果。");
+      await this.store.addLog(task.id, "system", previewSummary(task.id, { fixPreview: proof })!);
+      await this.ensureTaskRunnableForCompletion(runnableTask, runOwner);
+    }
     const completedTask = runnableTask.mergeRequest
       ? await this.finalizeMergeRequestTask(runnableTask, {
           status: "COMPLETED",
@@ -4217,8 +4250,6 @@ export class Worker {
       }
     };
     const check = () => {
-      void cancelIfTaskStopped();
-      return;
       // One check at a time, so stop() can wait for the last one.
       if (!pending) pending = cancelIfTaskStopped().finally(() => { pending = undefined; });
     };
@@ -4934,6 +4965,8 @@ export class Worker {
     }
     const baselineLogs = await this.tokenUsageBaselineLogs(task);
     const reviewViewUrl = hooks?.entryLink?.url;
+    const preview = isApprovedMergeRequestPlanImplementationTask(task) && previewSummary(task.id, task.payload);
+    const footerLines = preview ? [...(hooks?.summaryLines ?? []), preview] : hooks?.summaryLines;
     // The modules' writeback hooks decided before the window which findings stay off GitLab and which lines end
     // the summary (the project profile's output filter and upstream impact line, 1.2 P3-1).
     const options = {
@@ -4941,7 +4974,7 @@ export class Worker {
       ...(reviewViewUrl ? { reviewViewUrl } : {}),
       ...(reviewViewUrl && hooks?.entryLink?.deferred ? { reviewViewDeferred: true } : {}),
       ...(hooks?.dropCommentIndexes?.length ? { hiddenFindingIndexes: hooks.dropCommentIndexes } : {}),
-      ...(hooks?.summaryLines?.length ? { footerLines: hooks.summaryLines } : {}),
+      ...(footerLines?.length ? { footerLines } : {}),
     };
     let target = task;
     if (publicQuestion && this.reporter) {

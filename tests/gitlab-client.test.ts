@@ -41,6 +41,17 @@ describe("GitLabClient", () => {
     );
   });
 
+  it("keeps the project and pipeline fixed while looking for a second-page Playwright job", async () => {
+    const client = new GitLabClient({ baseUrl: "https://gitlab.example", token: "token" });
+    const first = () => new Response('[{"id":1}]', { headers: { "x-next-page": "2" } });
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(first()).mockResolvedValueOnce(first())
+      .mockResolvedValueOnce(new Response('[{"id":2,"name":"browser"}]'));
+    await expect(client.listPipelineJobsWithArtifacts(123, 456)).resolves.toEqual([{ id: 1 }]);
+    await expect(client.listPipelineJobsWithArtifacts(123, 456, undefined, "all"))
+      .resolves.toEqual([{ id: 1 }, { id: 2, name: "browser" }]);
+    expect(fetchSpy.mock.calls.at(-1)?.[0]).toBe("https://gitlab.example/api/v4/projects/123/pipelines/456/jobs?per_page=100&page=2");
+  });
+
   it("fetches merge request details", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
       new Response(JSON.stringify({ sha: "sha-1" }), { status: 200 }),
