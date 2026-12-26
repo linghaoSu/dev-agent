@@ -23,6 +23,8 @@ import { App } from "./src/App.tsx";
 const reads = [];
 const reviewReads = [];
 const repositoryRequests = [];
+const suggestions = new Map();
+const conventionWrites = [];
 const stars = new Set();
 const networkFetch = window.fetch.bind(window);
 const source = { scopeKind: "group", scopeRef: "sample" };
@@ -62,6 +64,13 @@ const preference = {
 window.fetch = (input, options) => {
   const url = new URL(input, location.origin);
   if (!url.pathname.startsWith("/api/")) return networkFetch(input, options);
+  if (suggestions.size && options?.method && options.method !== "GET") {
+    conventionWrites.push([options.method, url.pathname, options.body ? JSON.parse(options.body) : null]);
+    if (url.pathname === "/api/projects/789/profile/rules/7/actions" && options.method === "POST") {
+      suggestions.set("789", { ...suggestions.get("789"), status: "active", confirmedByUsername: "alice", confirmedAt: since });
+      return Promise.resolve(Response.json(suggestions.get("789")));
+    }
+  }
   if (url.pathname === "/api/auth/gitlab/me") return Promise.resolve(Response.json({
     user: { id: 42, username: "alice" }, canWrite: true, docsUrl: "https://example.com/docs",
   }));
@@ -75,7 +84,8 @@ window.fetch = (input, options) => {
   if (profile) return Promise.resolve(Response.json({
     projectId: Number(profile[1]), projectPath: profile[1] === "789" ? "ndx/frontend-engineering/vue-cli-plugins/fe-agent"
       : "sample/" + (profile[1] === "123" ? "frontend/" : "backend/") + "project-" + profile[1],
-    settings: DEFAULT_PROFILE_SETTINGS, rules: [], role: profile[1] === "789" ? "maintainer" : "developer",
+    settings: DEFAULT_PROFILE_SETTINGS, rules: suggestions.has(profile[1]) ? [suggestions.get(profile[1])] : [],
+    role: profile[1] === "789" ? "maintainer" : "developer",
     actingAsSystemManager: profile[1] === "123",
   }));
   if (url.pathname.endsWith("/repository-conventions")) {
@@ -84,7 +94,7 @@ window.fetch = (input, options) => {
       branch: "main", commit: "a".repeat(40),
       files: [
         { path: "AGENTS.md", state: "available", text: "# 仓库说明\n<script>window.repositoryScriptRan = true</script>" },
-        { path: "CLAUDE.md", state: "missing" },
+        { path: "CLAUDE.md", state: url.pathname.startsWith("/api/projects/789/") ? "invalid" : "missing" },
       ],
     }));
   }
@@ -353,6 +363,8 @@ createRoot(document.getElementById("root")).render(<BrowserRouter>
     state={{ settingsReturn: { pathname: "/dashboard", search: "?from=2026-11-17&to=2026-11-21" } }}>Bookmark</Link>
   <Link hidden id="old-reporter" to="/settings/project?scope=project%3A901#skill-binding">Reporter</Link>
   <Link hidden id="old-denied" to="/settings/project?scope=project%3A902">Denied</Link>
+  <Link hidden id="developer-queue" to="/profile/456/queue">Review suggestions</Link>
+  <Link hidden id="maintainer-rules" to="/profile/789/rules">Manage conventions</Link>
   <Link hidden id="old-connect" to="/settings/project#project-connection">Repositories</Link>
   <App />
 </BrowserRouter>);
@@ -370,6 +382,49 @@ async function waitFor(check, description) {
 async function capture(page) {
   const response = await fetch("/star-visual/" + page);
   if (!response.ok) throw new Error(await response.text());
+}
+
+async function exerciseConventions() {
+  const title = "新增行为需补回归测试";
+  const discussion = "https://example.com/project/-/merge_requests/21#note_4";
+  for (const scopeRef of ["456", "789"]) suggestions.set(scopeRef, {
+    id: "suggestion-" + scopeRef, seq: 7, version: 3, scopeKind: "project", scopeRef,
+    title, body: "覆盖新增分支", strength: "should", category: "test", status: "candidate", origin: "harvest_comment",
+    languages: [], triggers: ["review"], pathGlobs: [], examples: {}, pinned: false,
+    injectCount: 0, citeCount: 0, acceptCount: 0, rejectCount: 0, createdAt: since, updatedAt: since,
+    evidence: [{ id: "note-4", kind: "mr_note", authorUsername: "sam", mergeRequestIid: 21, url: discussion,
+      quote: "请补充边界用例", observedAt: since }],
+  });
+  const candidate = () => document.querySelector('.pp-qcard[data-seq="7"]');
+  const review = async () => {
+    await waitFor(() => candidate()?.textContent.includes(title), "Suggestion did not load");
+    if (!candidate().innerText.includes("来源：人工评论") || !candidate().innerText.includes("MR 评论 · sam")
+      || candidate().querySelector("q")?.innerText !== "请补充边界用例" || candidate().querySelector(".pp-ev a")?.href !== discussion)
+      throw new Error("Suggestion lost its source or discussion before confirmation");
+  };
+  document.querySelector("#developer-queue").click();
+  await review();
+  if (!candidate().innerText.includes("需要 Maintainer 确认") || candidate().querySelector(".pp-qact :is(button, a, select)"))
+    throw new Error("Developer was allowed to approve a suggestion");
+
+  document.querySelector("#maintainer-rules").click();
+  const repository = () => document.querySelector(".profile-repository-conventions");
+  const invalid = () => repository()?.textContent.includes("CLAUDE.md · 文件不是可预览的文本");
+  await waitFor(invalid, "Invalid repository file looked missing");
+  if (document.querySelector(".pp-table .pp-row") || !repository().textContent.includes("默认分支 main · aaaaaaaaaaaa")
+    || repository().querySelector("textarea, input, button, [contenteditable=true]"))
+    throw new Error("Repository source was editable or suggestion was already active");
+  document.querySelector('nav[aria-label="项目约定"] a[href="/profile/789/queue"]').click();
+  await review();
+  if (conventionWrites.length) throw new Error("Reviewing a suggestion triggered a write");
+  const confirm = [...candidate().querySelectorAll(".pp-qact button")].find(button => button.textContent.includes("确认生效"));
+  if (!confirm || confirm.disabled) throw new Error("Maintainer cannot confirm the reviewed suggestion");
+  confirm.click();
+  await waitFor(() => !candidate() && document.body.textContent.includes("已生效"), "Confirmation did not leave the queue");
+  projectTab("项目约定").click();
+  await waitFor(() => invalid() && document.querySelector(".pp-row")?.innerText.includes(title), "Confirmed rule did not become active");
+  if (!document.querySelector(".pp-row").innerText.includes("人工评论") || !repository().querySelector("pre")?.textContent.includes("# 仓库说明"))
+    throw new Error("Confirming the suggestion lost its origin or changed the repository text");
 }
 
 async function exerciseIgnoreRules() {
@@ -949,8 +1004,9 @@ try {
   ]))) throw new Error("Project sent unrelated review settings");
   if (JSON.stringify(fieldWrites) !== JSON.stringify([null, "high"].map(value =>
     ["PATCH", { agent: "codex", field: "effort", value }]))) throw new Error("Project sent an unrelated preference");
+  await exerciseConventions();
   await fetch("/receipt", { method: "POST", body: JSON.stringify({
-    totalsInHeadlines, exactReviewDates, reviewParts, actors, throughput, designReads, reviewReads,
+    conventionWrites, totalsInHeadlines, exactReviewDates, reviewParts, actors, throughput, designReads, reviewReads,
     linkedDates, linkedReads, tabs, scoped, catalog, hasRange, unknownPrice, keepsValidReport, isolatedEmpty, sparseTrend, singleTrend, longTrend,
     catalogSharedStar, starRemoved,
     source: first.textContent.includes("群组 sample"), repositoryRequests, reads: reads.slice(0, entriesBeforeProject),
@@ -1263,7 +1319,8 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
       scoped: true, catalog: true, hasRange: true, unknownPrice: true, keepsValidReport: true, isolatedEmpty: true,
       sparseTrend: [["2026-11-18", "0", "—"], ["2026-11-19", "24", "无法估算"], ["2026-11-20", "0", "—"], ["2026-11-21", "0", "—"]],
       singleTrend: ["2026-12-15", "24"], longTrend: ["2026-01-01", "2026-12-31", true, 24],
-      catalogSharedStar: true, starRemoved: true, source: true, repositoryRequests: ["GET"],
+      catalogSharedStar: true, starRemoved: true, source: true, repositoryRequests: ["GET", "GET", "GET"],
+      conventionWrites: [["POST", "/api/projects/789/profile/rules/7/actions", { action: "confirm", version: 3 }]],
       reads: [["usage", "123"], ["usage-range", "123", "2026-11-18", "2026-11-21"], ["connection", [123]], ["usage", "123"], ["usage", "456"],
         ["usage", null], ["usage-range", null, "2026-11-18", "2026-11-21"], ["usage-range", null, "2026-12-15", "2026-12-15"],
         ["usage-range", null, "2026-01-01", "2026-12-31"], ["usage-range", null, "2026-11-22", "2026-11-23"],
