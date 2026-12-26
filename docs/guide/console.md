@@ -142,6 +142,8 @@ Ask about the review or attach selected excerpts. Without a selection, the agent
 
 On Docker and Substrate, the owner can stop pending or running work and follow up on a completed or stopped question. Without a new selection, the follow-up reuses the previous selection.
 
+When a failure is confirmed, the panel can identify a launch failure, an answer timeout or a model service error. Choose **重新编辑** (Edit again) to restore the question, available code excerpts and original parent in an empty composer. Check the draft before sending. Existing drafts stay intact. Images are available only for the original turn. If the original answer, excerpts or images are unavailable, choose **复制问题** (Copy question) and follow the prompts to select the context again.
+
 Collapsing the chat keeps your draft. When you reopen it, your draft and messages appear after the account and access checks succeed. Refresh the review view after switching accounts.
 
 Once a question is accepted, its code references stay in the message and leave the composer. Selections added while sending stay in your next draft. If submission fails, the draft keeps its references.

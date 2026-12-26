@@ -35,6 +35,10 @@ For private review chat, use the same review revision, question, image and expli
 
 For private question recovery, use a synthetic API key or OAuth credential and revoke its project binding after enqueueing the first question and a follow-up. On Docker, a refusal before the claim can schedule one fresh authorization check after 30 seconds. A duplicate delivery before then must leave the retry intact. On Substrate the signed Actor rechecks access before the model call. Neither backend may launch inference with revoked access or replay a claimed turn. Both private claims are capped at 220 seconds, including 20 seconds for cleanup. The recovery sweep can run later and must confirm Docker removal before settling an uncertain attempt. Check the owner’s failure hint and retry by copying the question, selecting the current context and sending a new turn.
 
+Test a rejected model request on the initial question and a follow-up. Only a fixed failure category may reach the owner. A provider response body, an authorization header or a CLI transcript must never appear. Repeat an execution timeout and check removal and grant revocation separately from user cancellation. For Docker OAuth the host cannot read HTTP inside the TLS tunnel. An Actor disconnect alone also gives no reliable cause. Expect a generic failure in either case unless the server independently observed the deadline.
+
+Use **重新编辑** to restore a failed turn into an empty composer. Compare the parent, both sides of the diff and any column ranges before resending. Verify that a draft blocks replacement, missing context requires manual selection, and an image from a failed turn is never sent again automatically.
+
 ### Credential gateway rehearsal
 
 Use disposable credentials, a synthetic project and a simulated provider in GitHub Actions. Record the resolved provider, gateway, backend and binding ID for each task. Keep all bearer values out of the report. Check which paths the deployment actually enables.
