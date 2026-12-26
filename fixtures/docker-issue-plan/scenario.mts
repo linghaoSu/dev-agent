@@ -901,7 +901,9 @@ async function verifyDockerReview() {
 
 async function verifyDockerRebase() {
   assert(dockerDatabase);
-  const taskId = await queueMergeRequestNote(dockerCommits ? "/ci-commits" : "/ci-rebase --no-inherit-context");
+  const unchanged = dockerCommits && process.argv.includes("--unchanged");
+  const taskId = await queueMergeRequestNote(unchanged ? "/ci-commits fixture-unchanged"
+    : dockerCommits ? "/ci-commits" : "/ci-rebase --no-inherit-context");
   step = "rebase-source-project";
   const queuedTask = await store.getTask(taskId);
   assert.equal(queuedTask?.mergeRequest?.sourceProject?.id, git.sourceProjectId);
@@ -911,6 +913,17 @@ async function verifyDockerRebase() {
   while (!finishedTasks.has(taskId)) await sleep(250, undefined, { signal: deadline });
   const task = await store.getTask(taskId);
   assert(task);
+  if (unchanged) {
+    assert.equal(task.status, "FAILED");
+    assert.equal(task.reportStatus, "REPORTED");
+    assert.equal(git.authorizedPushes, 0);
+    assert.equal(git.revision("feature"), git.head);
+    assert(git.notes.some(note => note.body.includes("源分支提交未变化")));
+    assert(!git.notes.some(note => note.body.includes("已整理提交:")));
+    await closeMergeRequest(git.head);
+    console.log("Docker /ci-commits refused false success and reported the unchanged fork");
+    return;
+  }
   if (task.status !== "COMPLETED" || !task.containerId) {
     const logs = await store.getLogs(taskId);
     const diagnostics = logs.filter(log => log.stream === "system" || log.stream === "stderr").slice(-8).map(log =>

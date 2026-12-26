@@ -34,6 +34,10 @@ if (!prompt.includes("The Worker publishes the verified source branch")) {
     assert(prompt.includes("HEAD^{tree}"));
     const base = git("merge-base", "refs/remotes/origin/main", source);
     assert.equal(git("rev-list", "--count", base + "..HEAD"), "2");
+    if (prompt.includes("User instruction: fixture-unchanged")) {
+      console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "已整理提交: " + source } }));
+      process.exit(0);
+    }
     git("reset", "--soft", base);
     git("commit", "-m", "feat: combine work");
     assert.equal(git("rev-parse", "HEAD^{tree}"), git("rev-parse", source + "^{tree}"));

@@ -97,3 +97,6 @@ jobs:
           docker exec "$POSTGRES_CONTAINER" createdb -U postgres commits_fixture
           export DATABASE_URL="postgresql://postgres:fixture@127.0.0.1:$POSTGRES_PORT/commits_fixture"
           pnpm exec tsx fixtures/docker-issue-plan/verify.mts --docker-rebase --commits
+          docker exec "$POSTGRES_CONTAINER" createdb -U postgres commits_unchanged_fixture
+          export DATABASE_URL="postgresql://postgres:fixture@127.0.0.1:$POSTGRES_PORT/commits_unchanged_fixture"
+          pnpm exec tsx fixtures/docker-issue-plan/verify.mts --docker-rebase --commits --unchanged
