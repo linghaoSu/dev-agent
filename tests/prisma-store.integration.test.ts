@@ -2777,9 +2777,9 @@ describePrisma("private review view questions", () => {
       new PrismaTaskStore(db), new PrismaActorRunStore(db), mode);
   }, 20_000);
 
-  it.each(["oauth", "apikey", "steering", "cancel-steer"] as const)("fences private Substrate %s requests to the viewer, run and one model call", async mode => {
+  it.each(["oauth", "apikey", "steering", "cancel-steer", "model_http", "timeout"] as const)("fences private Substrate %s requests to the viewer, run and one model call", async mode => {
     const controls = mode === "steering" || mode === "cancel-steer";
-    const method = mode === "apikey" ? "apikey" : "oauth";
+    const method = mode === "apikey" || mode === "timeout" ? "apikey" : "oauth";
     const db = await freshPrismaClient();
     const store = new PrismaTaskStore(db);
     const privateTasks = postgresPrivateQuestionTasks(db as unknown as Parameters<typeof postgresPrivateQuestionTasks>[0]);
@@ -2873,6 +2873,17 @@ describePrisma("private review view questions", () => {
     expect((await Promise.all([native.consume(bound), native.consume(bound)])).filter(Boolean)).toHaveLength(1);
     expect(await native.settle(taskId, owner)).toBeUndefined();
     const used = (await native.read(actor, runId))!;
+    if (mode === "model_http" || mode === "timeout") {
+      expect(await native.recordModelFailure({ ...bound, runOwner: "other" }, mode)).toBe(false);
+      expect(await native.recordModelFailure(bound, mode)).toBe(true);
+      expect(await native.settle(taskId, owner)).toBeUndefined();
+      expect(await native.stage(used, { status: "failed" })).toBe(true);
+      expect(await native.recordModelFailure(bound, "timeout")).toBe(false);
+      expect(await native.settle(taskId, owner)).toBe("FAILED");
+      expect((await store.getTask(taskId))?.errorMessage).toBe(`private_question_${mode}`);
+      expect(await questions.listForOwner(peer)).toEqual([]);
+      return;
+    }
     if (controls) {
       for (const wrong of [{ gitlabUserId: peer.gitlabUserId }, { projectId: 90 }, { viewId: randomUUID() },
         { questionId: randomUUID() }, { credentialId: randomUUID() }]) {

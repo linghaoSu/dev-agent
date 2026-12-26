@@ -75,8 +75,9 @@ async function fixture(method: "apikey" | "oauth", turns?: ReturnType<typeof cre
   binding.inputSha256 = input.inputSha256;
   const payload = { model: binding.model, input: input.prompt, store: false };
   const refusal = vi.fn();
-  const send = (body: unknown = payload) => resolver.responses(binding, body, current, consume, controller.signal, refusal);
-  return { resolver, fetch, send, refusal, current, consume, controller, payload, input, user, task, getAuthorization, binding, membership, credential, version };
+  const record = vi.fn(async () => true);
+  const send = (body: unknown = payload) => resolver.responses(binding, body, current, consume, controller.signal, refusal, record);
+  return { resolver, fetch, send, refusal, record, current, consume, controller, payload, input, user, task, getAuthorization, binding, membership, credential, version };
 }
 
 describe("private Substrate evidence-only Responses authority", () => {
@@ -190,13 +191,33 @@ describe("private Substrate evidence-only Responses authority", () => {
       expect(f.fetch).not.toHaveBeenCalled();
       // Only this cancellation happens *after* the atomic grant succeeded.
       expect(f.refusal.mock.calls).toEqual(reason === "cancel" ? [["cancelled"]] : []);
+      expect(f.record).not.toHaveBeenCalled();
     });
+
+  it.each(["oauth", "apikey"] as const)("records only the fixed HTTP category for a rejected %s model request", async method => {
+    const f = await fixture(method);
+    f.fetch.mockResolvedValueOnce(new Response("private model detail", { status: method === "oauth" ? 404 : 503 }));
+    expect(await f.send()).toBeUndefined();
+    expect(f.record.mock.calls).toEqual([["model_http"]]);
+    expect(f.refusal.mock.calls).toEqual(method === "oauth" ? [["upstream_request"]] : []);
+  });
+
+  it.each(["timeout", "cancel"])("distinguishes a model deadline from caller cancellation (%s)", async mode => {
+    const f = await fixture("apikey");
+    f.fetch.mockImplementationOnce(async () => {
+      f.controller.abort(mode === "timeout" ? new DOMException("", "TimeoutError") : undefined);
+      throw f.controller.signal.reason;
+    });
+    await expect(f.send()).rejects.toMatchObject({ name: mode === "timeout" ? "TimeoutError" : "AbortError" });
+    expect(f.record.mock.calls).toEqual(mode === "timeout" ? [["timeout"]] : []);
+  });
 
   it("does not relay upstream failure details or follow redirects", async () => {
     const f = await fixture("apikey");
     f.fetch.mockResolvedValue(new Response("upstream detail", { status: 302, headers: { location: "https://example.invalid" } }));
     expect(await f.send()).toBeUndefined();
     expect(f.fetch).toHaveBeenCalledOnce();
+    expect(f.record).not.toHaveBeenCalled();
   });
 });
 
@@ -300,6 +321,7 @@ describe("generic private OAuth Responses are validated before the CLI sees any 
     f.refusal.mockImplementationOnce(() => { throw new Error("diagnostic failure"); });
     await expect(f.send()).rejects.toThrow("private details");
     expect(f.refusal.mock.calls).toEqual([["transport"]]);
+    expect(f.record).not.toHaveBeenCalled();
   });
 
   it("accepts the v0.174 minimal completed stream and never promotes commentary", async () => {
@@ -414,7 +436,7 @@ it("binds the approved turn to exactly one ephemeral Actor, forwards a fixed OAu
   const authorization = "Bearer " + jwt + "." +
     sign("sha256", Buffer.from(jwt), { key: signing.privateKey, dsaEncoding: "ieee-p1363" }).toString("base64url");
   const app = Fastify();
-  const store = { read: vi.fn(async () => undefined), bind: vi.fn(async () => false),
+  const store = { read: vi.fn(async () => undefined), bind: vi.fn(async () => false), recordModelFailure: vi.fn(async () => false),
     consume: vi.fn(async () => false), stage: vi.fn(async () => false) };
   registerPrivateQuestionIntake(app, { issuer, store, turns, access: f.resolver }, async () => signing.publicKey);
   const route = "/internal/substrate/private-question";

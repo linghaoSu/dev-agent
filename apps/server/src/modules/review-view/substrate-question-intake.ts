@@ -34,7 +34,7 @@ type Dependencies = {
   issuer: string;
   directions?: Pick<ReturnType<typeof postgresSubstrateQuestions>, "directionTicket" | "takeDirection" | "confirmDirection" | "consumeDirection">;
   turns?: ReturnType<typeof createLiveAnswerBridge>;
-  store: Pick<ReturnType<typeof postgresSubstrateQuestions>, "read" | "bind" | "consume" | "stage">;
+  store: Pick<ReturnType<typeof postgresSubstrateQuestions>, "read" | "bind" | "consume" | "stage" | "recordModelFailure">;
   access: Pick<ReturnType<typeof createSubstrateQuestionAccess>, "prompt" | "responses"> &
     Partial<Pick<ReturnType<typeof createSubstrateQuestionAccess>, "directedResponses">>;
 };
@@ -79,7 +79,9 @@ export function registerPrivateQuestionIntake(app: FastifyInstance, { issuer, st
         ...("kind" in binding ? [binding.signal] : [])]);
       const authenticated = async () => !signal.aborted && isDeepStrictEqual(actor, await verify(token, reply.raw));
       const current = async () => await authenticated() && isDeepStrictEqual(binding, await read(binding.runId)) && !signal.aborted;
-      return { token, binding, signal, current, authenticated, body: decode(request.body) };
+      const record = "kind" in binding ? undefined : (reason: "model_http" | "timeout") =>
+        store.recordModelFailure(binding, reason).catch(() => false);
+      return { token, binding, signal, current, authenticated, record, body: decode(request.body) };
     }
 
     route.post(prefix + "/input", { bodyLimit: 1024, logLevel: "silent" }, async (request, reply) => {
@@ -111,11 +113,12 @@ export function registerPrivateQuestionIntake(app: FastifyInstance, { issuer, st
       if (binding.staged || binding.consumed) return reply.code(409).send();
       const response = await access.responses(binding, context.body, current, () => "kind" in binding
         ? turns!.consume(binding) : store.consume(binding), signal,
-        reason => app.log.warn({ reason }, "Private evidence response unavailable"));
-      return forward(reply, response, signal);
+        reason => app.log.warn({ reason }, "Private evidence response unavailable"), context.record);
+      return forward(reply, response, context);
     });
 
-    async function forward(reply: FastifyReply, response: Awaited<ReturnType<typeof access.responses>>, signal: AbortSignal) {
+    async function forward(reply: FastifyReply, response: Awaited<ReturnType<typeof access.responses>>,
+      { signal, record }: NonNullable<Awaited<ReturnType<typeof authorize>>>) {
       if (!response) return reply.code(403).send();
       reply.hijack();
       reply.raw.writeHead(200, { "Content-Type": response.contentType, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
@@ -123,6 +126,7 @@ export function registerPrivateQuestionIntake(app: FastifyInstance, { issuer, st
         await pipeline(Readable.fromWeb(response.stream as NodeReadableStream<Uint8Array>), reply.raw, { signal });
       } catch {
         reply.raw.destroy();
+        if (signal.aborted && signal.reason?.name === "TimeoutError") await record?.("timeout");
       }
     }
 
@@ -146,8 +150,8 @@ export function registerPrivateQuestionIntake(app: FastifyInstance, { issuer, st
       if (action.op === "model") {
         const response = await access.directedResponses?.(binding, current,
           () => directions.consumeDirection(binding, action.sequence, action.ticket), signal,
-          reason => app.log.warn({ reason }, "Private evidence response unavailable"));
-        return forward(reply, response, signal);
+          reason => app.log.warn({ reason }, "Private evidence response unavailable"), context.record);
+        return forward(reply, response, context);
       }
       const input = await access.prompt(binding, current, signal);
       if (!input || input.inputSha256 !== action.inputSha256 || !await current()) return reply.code(403).send();

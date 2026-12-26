@@ -134,16 +134,20 @@ export function postgresSubstrateQuestions(db: Db, project: { id: number; pathWi
         SELECT q.id, CASE WHEN q."stagedExecution"->>'status' = 'completed' AND q."stagedAnswer" IS NOT NULL
           AND q."stagedExecution"->>'runId' = t."substrateReviewRunId" AND q."stagedExecution"->>'runOwner' = t."runOwner"
           AND ${current} AND EXISTS (SELECT 1 FROM "AgentCredential" c WHERE ${credential} FOR SHARE)
-          THEN 'COMPLETED' ELSE 'FAILED' END AS status
+          THEN 'COMPLETED' ELSE 'FAILED' END AS status, q."stagedExecution"->>'modelFailure' AS failure
         FROM t JOIN "ReviewViewQuestion" q ON q."taskId" = t.id JOIN "ReviewView" v ON v.id = q."viewId"
         WHERE q.status = 'PENDING' ${mode === "settle" ? Prisma.sql`AND q."stagedExecution"->>'status' IS NOT NULL` : Prisma.empty}
         FOR UPDATE OF q
       ), done AS (
         UPDATE "ReviewViewQuestion" q SET status = o.status, images = NULL, "stagedExecution" = NULL, "stagedAnswer" = NULL,
           answer = CASE WHEN o.status = 'COMPLETED' THEN q."stagedAnswer" ELSE NULL END
-        FROM outcome o WHERE o.id = q.id RETURNING q."taskId", q.status
+        FROM outcome o WHERE o.id = q.id RETURNING q."taskId", q.status, o.failure
       )
       UPDATE "Task" task SET status = COALESCE(done.status,'FAILED')::"TaskStatus", "completedAt" = ${now},
+        "errorMessage" = CASE
+          WHEN done.status = 'FAILED' AND done.failure = 'model_http' THEN 'private_question_model_http'
+          WHEN done.status = 'FAILED' AND done.failure = 'timeout' THEN 'private_question_timeout'
+          ELSE task."errorMessage" END,
         "runOwner" = NULL, "runClaimUntil" = NULL, "workerPhase" = NULL
       FROM t LEFT JOIN done ON done."taskId" = t.id WHERE task.id = t.id
         ${mode === "settle" ? Prisma.sql`AND done.status IS NOT NULL` : Prisma.empty}
@@ -211,6 +215,15 @@ export function postgresSubstrateQuestions(db: Db, project: { id: number; pathWi
         if (!fresh.publicKey || fresh.consumed || fresh.staged) return false;
         return (await tx.$executeRaw(Prisma.sql`UPDATE "ReviewViewQuestion"
           SET "stagedExecution" = "stagedExecution" || '{"consumed":true}'::jsonb WHERE id = ${fresh.questionId}`)) === 1;
+      });
+    },
+    // Only the relay can record this observation. The signed result still decides the outcome.
+    recordModelFailure(binding: SubstrateQuestionBinding, reason: "model_http" | "timeout") {
+      return change({ ...binding, consumed: true }, async (tx, fresh) => {
+        if (fresh.staged) return false;
+        return (await tx.$executeRaw(Prisma.sql`UPDATE "ReviewViewQuestion"
+          SET "stagedExecution" = "stagedExecution" || jsonb_build_object('modelFailure', ${reason}::text)
+          WHERE id = ${fresh.questionId}`)) === 1;
       });
     },
     enqueueDirection,

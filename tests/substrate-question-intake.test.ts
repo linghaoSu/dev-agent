@@ -60,6 +60,7 @@ function fixture() {
   });
   const read = vi.fn(async (identity: typeof actor, id?: string) =>
     identity.uid === actor.uid && (!id || id === runId) ? structuredClone(binding) : undefined);
+  const recordModelFailure = vi.fn(async () => true);
   const prepare = vi.fn(async () => ({ prompt, inputSha256 }) as {prompt: string; inputSha256: string} | undefined);
   const upstream = vi.fn(async () => new Response("synthetic-wire"));
   const ticket = randomUUID();
@@ -74,7 +75,7 @@ function fixture() {
   registerPrivateQuestionIntake(app, {
     issuer, directions,
     store: {
-      read, consume,
+      read, consume, recordModelFailure,
       async bind(_, key, digest) {
         binding.publicKey = key;
         binding.inputSha256 = digest;
@@ -94,10 +95,10 @@ function fixture() {
         if (!await current() || !await consume()) return;
         return { contentType: "application/json", stream: new Response("guided answer").body! };
       },
-      async responses(_, body, current, once, _signal, refused) {
+      async responses(_, body, current, once, _signal, refused, record) {
         if (JSON.stringify(body) !== JSON.stringify(modelRequest) || !await current() || !await once()) return;
         const remote = await upstream();
-        if (!remote.ok) { refused?.("upstream_auth"); return; }
+        if (!remote.ok) { refused?.("upstream_auth"); await record?.("model_http"); return; }
         return { contentType: binding.method === "oauth" ? "text/event-stream" : "application/json", stream: remote.body! };
       },
     },
@@ -120,7 +121,7 @@ function fixture() {
         "x-ci-agent-signature": sign(null, bytes, keys.privateKey).toString("base64url") },
     });
   };
-  return { ticket, issued, directions, appliedSequences, modelRequest, token, binding, consume, read, upstream, prepare, submit, boot, answer: () => answer, logs: () => logs };
+  return { ticket, issued, directions, appliedSequences, modelRequest, token, binding, consume, recordModelFailure, read, upstream, prepare, submit, boot, answer: () => answer, logs: () => logs };
 }
 
 describe("private question callback", () => {
@@ -253,14 +254,16 @@ describe("private question callback", () => {
     const f = fixture();
     f.binding.method = "oauth";
     f.upstream.mockResolvedValueOnce(new Response("private detail", { status: 403 }));
+    f.recordModelFailure.mockRejectedValueOnce(new Error("private storage detail"));
     await f.boot();
     const result = await f.submit("responses", f.modelRequest);
     expect(result.statusCode).toBe(403);
     expect(result.body).toBe("");
+    expect(f.recordModelFailure).toHaveBeenCalledWith(expect.objectContaining({ runId, taskId: "hidden" }), "model_http");
     expect((await f.submit("responses", f.modelRequest)).statusCode).toBe(409);
     const events = f.logs().trim().split("\n").map(line => JSON.parse(line));
     expect(events).toEqual([expect.objectContaining({ reason: "upstream_auth", msg: "Private evidence response unavailable" })]);
-    expect(f.logs()).not.toMatch(/private detail|synthetic private evidence|private-row|private-owner|private-sample|reqId|url|authorization|signature/i);
+    expect(f.logs()).not.toMatch(/private detail|storage detail|synthetic private evidence|private-row|private-owner|private-sample|reqId|url|authorization|signature/i);
     for (const value of [f.token, runId, actor.uid, inputSha256]) expect(f.logs()).not.toContain(value);
   });
 
@@ -271,6 +274,7 @@ describe("private question callback", () => {
     f.binding.runOwner = "other";
     expect((await f.submit("responses", f.modelRequest)).statusCode).toBe(403);
     expect(f.upstream).not.toHaveBeenCalled();
+    expect(f.recordModelFailure).not.toHaveBeenCalled();
     const result = { status: "failed", inputSha256 };
     f.prepare.mockResolvedValueOnce(undefined);
     expect((await f.submit("result", result)).statusCode).toBe(403);
