@@ -154,7 +154,9 @@ if (location.pathname === "/reviews/signed-out") {
   if (!editor.closest('[data-slot="input-group"]') ||
       dialog.querySelectorAll('[data-slot="attachment-group"] [data-slot="attachment"] details').length !== 2 ||
       !dialog.querySelector(".rv-chat-ref:last-of-type pre")?.textContent.includes("ew line")) throw new Error("lost excerpt or added duplicate");
-  const oldPathVisible = dialog.querySelector(".rv-composer-anchor").textContent.includes("src/review-before.ts");
+  const references = dialog.querySelector(".rv-composer-anchor");
+  if (getComputedStyle(references).userSelect !== "text") throw new Error("Private references cannot be selected for copying");
+  const oldPathVisible = references.textContent.includes("src/review-before.ts");
   const draft = text => {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(editor, text);
     editor.dispatchEvent(new Event("input", { bubbles: true }));

@@ -11304,7 +11304,7 @@ button.slot-summary:focus-visible { outline-offset: -3px; }
 .review-view .rv-question-dialog h2{display:flex;align-items:center;gap:8px}
 .review-view .rv-question-dialog .rv-icon-btn{width:34px;min-height:34px}
 .review-view .rv-question-dialog .rv-dialog-body{padding:0 4px;overflow:auto;overscroll-behavior:contain;min-height:0;overflow-wrap:anywhere}
-.review-view .rv-question-dialog .rv-composer-anchor{display:flex;flex-wrap:wrap;justify-content:flex-start;gap:5px;padding:8px 10px 0;max-height:135px;overflow:auto}
+.review-view .rv-question-dialog .rv-composer-anchor{display:flex;flex-wrap:wrap;justify-content:flex-start;gap:5px;padding:8px 10px 0;max-height:135px;overflow:auto;user-select:text}
 .review-view .rv-question-dialog .rv-question-sha{margin-left:auto;font-size:11px;align-self:center;color:var(--text-muted)}
 .review-view .rv-question-dialog .rv-chat-input{display:block;height:auto;border:0;background:transparent;box-shadow:none;opacity:1}
 .review-view .rv-question-dialog .rv-chat-input textarea{display:block;width:100%;font:14px/1.7 var(--font-body);background:transparent;color:var(--text);padding:9px 12px;min-height:66px;max-height:150px;outline:none;border:none;resize:none}
