@@ -151,7 +151,8 @@ if (location.pathname === "/reviews/signed-out") {
   const dialog = document.querySelector(questionDialog);
   const editor = dialog.querySelector('textarea[aria-label="问题"]');
   const submit = dialog.querySelector('button[type="submit"]');
-  if (dialog.querySelectorAll(".rv-chat-ref details").length !== 2 ||
+  if (!editor.closest('[data-slot="input-group"]') ||
+      dialog.querySelectorAll('[data-slot="attachment-group"] [data-slot="attachment"] details').length !== 2 ||
       !dialog.querySelector(".rv-chat-ref:last-of-type pre")?.textContent.includes("ew line")) throw new Error("lost excerpt or added duplicate");
   const oldPathVisible = dialog.querySelector(".rv-composer-anchor").textContent.includes("src/review-before.ts");
   const draft = text => {
@@ -263,6 +264,16 @@ if (location.pathname === "/reviews/signed-out") {
   canvas.height = canvas.width = 1;
   const image = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
   transfer.items.add(new File([image], "draft.png", { type: "image/png" }));
+  const picker = nativeInput().form.querySelector('input[type="file"]');
+  let openedPicker = false;
+  picker.addEventListener("click", event => { event.preventDefault(); openedPicker = true; });
+  nativeInput().form.querySelector('[aria-label="添加图片"]').click();
+  if (!openedPicker) throw new Error("Image picker did not open");
+  picker.files = transfer.files;
+  picker.dispatchEvent(new Event("change", { bubbles: true }));
+  await wait(() => document.querySelector('[data-slot="attachment-media"] img')?.naturalWidth === 1, "picked image missing");
+  document.querySelector('[aria-label="移除图片 1"]').click();
+  await wait(() => !document.querySelector(".rv-private-images") && !picker.value, "image not removed");
   nativeInput().dispatchEvent(new ClipboardEvent("paste", { bubbles: true, clipboardData: transfer }));
   await wait(() => document.querySelector(".rv-private-images img")?.naturalWidth === 1, "image preview missing");
   document.querySelector('[aria-label="预览图片 1"]').click();
