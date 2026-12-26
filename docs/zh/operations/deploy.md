@@ -12,7 +12,7 @@ git clone --depth 1 --branch "${tag:?Set tag to a release tag}" https://github.c
   bash deploy/release.sh init "$tag"
 ```
 
-初始化会核对发布仓库、标签、当前提交和四个镜像摘要，生成数据库口令、Webhook 密钥和令牌加密密钥。文件 `deploy/.env` 权限为 0600，重复执行会保留原文件并退出。编辑该文件，填写 `PUBLIC_BASE_URL`、`GITLAB_URL`、机器人令牌和用户名、OAuth 客户端 ID 和密钥。妥善备份密钥，不要上传配置文件。
+初始化会核对发布仓库、标签、当前提交和四个镜像摘要，生成数据库口令、Webhook 密钥和令牌加密密钥。文件 `deploy/.env` 权限为 0600，重复执行会保留原文件并退出。编辑该文件，填写 `PUBLIC_BASE_URL`、`GITLAB_URL`、机器人令牌和用户名、OAuth 客户端 ID 和密钥。启动脚本以文件里的核心镜像、数据库、GitLab、站点地址和端口配置为准，避免当前终端的同名变量改变迁移目标或登录凭据。妥善备份密钥，不要上传配置文件。
 
 使用现有 Substrate 时，按[外部接入](./substrate-external)准备私有目录，在同一文件中启用 `COMPOSE_FILE` 与 `SUBSTRATE_CONFIG_DIR`。启用评审前另行检查签发方与[网关出口](./substrate-egress)。
 

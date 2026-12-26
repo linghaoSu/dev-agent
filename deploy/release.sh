@@ -40,8 +40,11 @@ if [[ $# == 2 && $1 == init ]]; then
 fi
 
 [[ $# == 1 && $1 == up ]] || fail "Usage: bash deploy/release.sh init TAG | up"
-# Use the image pins and file set from the installation, even in a CI shell.
+# Compose otherwise prefers exported shell values, including an unrelated DATABASE_URL.
 unset SERVER_IMAGE WEB_IMAGE RUNNER_IMAGE POSTGRES_IMAGE COMPOSE_FILE
+unset POSTGRES_USER POSTGRES_DB POSTGRES_PASSWORD DATABASE_URL PUBLIC_BASE_URL WEB_PORT RUNNER_DOCKER_NETWORK
+unset GITLAB_URL GITLAB_FE_PR_TOKEN GITLAB_FE_PR_TOKEN_NAME GITLAB_OAUTH_CLIENT_ID GITLAB_OAUTH_CLIENT_SECRET
+unset GITLAB_USER_TOKEN_ENCRYPTION_KEY GITLAB_WEBHOOK_SECRET
 compose() { docker compose --project-name dev-agent --env-file .env "$@"; }
 
 # Resolve Compose interpolation once for checks. Never print or source the secrets file.

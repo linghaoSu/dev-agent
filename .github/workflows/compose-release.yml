@@ -59,7 +59,7 @@ jobs:
         working-directory: baseline
         shell: bash
         run: |
-          RUNNER_IMAGE=ignored:latest bash deploy/release.sh up
+          DATABASE_URL=postgresql://ignored.invalid/db RUNNER_IMAGE=ignored:latest bash deploy/release.sh up
           docker image inspect "$(sed -n 's/^RUNNER_IMAGE=//p' deploy/.env)" >/dev/null
           cd deploy
           services=$(docker compose --project-name dev-agent --env-file .env ps --status running --services | sort)

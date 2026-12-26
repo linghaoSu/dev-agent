@@ -12,7 +12,7 @@ git clone --depth 1 --branch "${tag:?Set tag to a release tag}" https://github.c
   bash deploy/release.sh init "$tag"
 ```
 
-Initialization checks the repository, release tag, checkout commit and four image digests, then generates a database password, webhook secret and token encryption key. It creates `deploy/.env` with mode 0600 and refuses to replace an existing file. Edit the file to set `PUBLIC_BASE_URL`, `GITLAB_URL`, the bot token and username, and the OAuth client ID and secret. Back up the keys privately.
+Initialization checks the repository, release tag, checkout commit and four image digests, then generates a database password, webhook secret and token encryption key. It creates `deploy/.env` with mode 0600 and refuses to replace an existing file. Edit the file to set `PUBLIC_BASE_URL`, `GITLAB_URL`, the bot token and username, and the OAuth client ID and secret. The startup command uses the file’s core image, database, GitLab, site URL and port values even if the shell exports the same variables. Back up the keys privately.
 
 For [external Substrate](./substrate-external), prepare the private directory and enable `COMPOSE_FILE` and `SUBSTRATE_CONFIG_DIR` in the same file. Check the issuer and [gateway egress](./substrate-egress) separately before enabling reviews.
 
