@@ -32,14 +32,16 @@ export function copyController(setState: (state: CopyState) => void, write: (tex
   };
 }
 
-export function CopyPathButton({ text, label = "复制路径", className }: { text: string; label?: string; className?: string }) {
+export function CopyPathButton({ text, label = "复制路径", className, ariaLabel }: {
+  text: string; label?: string; className?: string; ariaLabel?: string;
+}) {
   const [state, setState] = useState<CopyState>("idle");
   const controller = useMemo(() => copyController(setState), []);
   useEffect(() => () => controller.dispose(), [controller]);
   return (
     <span className={`rv-copy${state === "idle" ? "" : ` rv-copy-${state}`}${className ? ` ${className}` : ""}`}>
       <button
-        aria-label={`${label}：${text}`}
+        aria-label={ariaLabel ?? `${label}：${text}`}
         className="rv-copy-btn"
         onClick={(event) => {
           // Inside a link or a <summary>: copying must not also open or toggle it.

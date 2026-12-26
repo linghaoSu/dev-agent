@@ -1,13 +1,17 @@
 # 审查视图 · 评审 Agent 私聊
 
-2026-12-15 · 设计待评审 · [桌面交互原型](review-agent-chat.html)
+2026-12-26 · 设计待评审 · [桌面交互原型](review-agent-chat.html)
 
-在桌面浏览器打开下载后的 HTML，右上角切换颜色，左下角切换合成场景。原型来自 Open Design 的 Dev Agent 项目，源文件为 `Review-Agent-Chat-Desktop.html`。没有网络请求、模型连接、真实仓库内容或持久化。发送、回答、停止和重连都是演示，原有评审及评论按钮仅作为位置对照。
+在桌面浏览器打开下载后的 HTML，右上角切换颜色，左下角切换合成场景。原型来自 Open Design 的 Dev Agent 项目，源文件为 `Review-Agent-QA-Desktop.html`。没有网络请求、模型连接、真实仓库内容或持久化。发送、回答、停止和重连都是演示，原有评审及评论按钮仅作为位置对照。
+
+## 桌面问答
+
+对照 [GitHub Copilot 的 PR 问答](https://docs.github.com/en/copilot/tutorials/explore-pull-requests) 和 [GitLab Duo 上下文](https://docs.gitlab.com/user/gitlab_duo/context/)，入口固定在审查视图内，默认范围是本次审查。选行后引用优先。三条建议分别帮助了解范围、定位回归和补充测试。参考 [AI Elements Conversation](https://elements.ai-sdk.dev/components/conversation) 处理长对话滚动与返回最新回答。回答提供复制和追问。原型中连接状态、图片和引导均为合成演示，实际可用功能以服务器返回的能力为准。
 
 ## 评审路径
 
-1. 打开 `#state=folded`，右下角点击「询问 Agent」。收起保留本次草稿和当前回答。评论编辑器、开始评审条与私聊各自独立。收起时直接固定代码，气泡显示累计数量，不弹开。
-2. 打开 `#state=empty&theme=light`。点击问题建议只填入输入区，按 Enter 后再发送。只有评审中这位 coding agent 的确切上下文可接续时，才显示已连接。资料不足时说明原因，不能由一个新会话冒充原 Agent。
+1. 打开 `#state=folded`，右下角点击「智能问答」。收起保留本次草稿和当前回答。评论编辑器、开始评审条与私聊各自独立。收起时直接固定代码，气泡显示累计数量，不弹开。
+2. 打开 `#state=empty&theme=light`。点击问题建议只填入输入区，按 Enter 后再发送。整单问题使用当前版本的差异摘要。独立提问不带此前的对话，追问只附带它所在的对话链。
 3. 打开 `#state=context`。直接拖选代码，松开后点旁边的「添加到对话」。可从末尾反向选择，支持半行、跨行和跨文件分次累加，不额外占一行。可同时添加页眉提交和文件名。点击引用预览完整提交、路径、新旧位置与片段，定位原处，逐项 × 移除。发送后引用保留在该条消息中，不把评论草稿、整份 diff 或私问历史一并发送。
 4. 打开 `#state=chat`，发送新问题。回答期间发送补充要求引导当前轮，或点「停止」后继续。`#state=streaming` 和 `#state=stopped` 可直接查看过程。产品需等待实际取消回执后才显示停止，保留已有内容，停止不公开发言、不取消评审任务。
 5. 对照 `#state=expired`、`#state=stale`、`#state=legacy` 和 `#state=denied`。分别为连接过期、提交变化、旧版记录只读和权限撤销。旧引用不自动迁移，权限失效即隐藏旧内容。历史能否展示仍依赖当前本人权限。

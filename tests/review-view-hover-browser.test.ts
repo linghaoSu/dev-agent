@@ -109,7 +109,7 @@ if (location.pathname === "/reviews/signed-out") {
   await render("private-selection", 14);
   const questionDialog = 'dialog[aria-label="私有提问"][open]';
   const openQuestions = () => [...document.querySelectorAll(".rv-main-inner .rv-chat-launcher")]
-    .find(button => button.textContent.startsWith("询问 Agent"));
+    .find(button => button.textContent.startsWith("智能问答"));
   await wait(openQuestions, "private questions button missing");
   const diffWidth = document.querySelector(".rv-main-inner").clientWidth;
   openQuestions().click();
@@ -179,6 +179,9 @@ if (location.pathname === "/reviews/signed-out") {
   window.fetch = sendFetch;
   release();
   await wait(() => dialog.textContent.includes("Synthetic answer for the old lines."), "private answer not displayed");
+  await wait(() => dialog.querySelector('.rv-discussion-body p :is(strong,[data-streamdown="strong"])')?.textContent === "Summary", "private markdown did not render");
+  if (dialog.querySelector(".rv-discussion-body :is(img,iframe,a)") || !dialog.querySelector('[aria-label="复制回答"]'))
+    throw new Error("private answer exposed active content or lacks a copy button");
   const answerVisible = dialog.open;
   if (editor.value || dialog.querySelectorAll(".rv-chat-ref details").length !== 2 ||
       !dialog.querySelector(".rv-chat-ref:last-of-type pre")?.textContent.includes("w line") ||
@@ -250,6 +253,11 @@ if (location.pathname === "/reviews/signed-out") {
   openQuestions().click();
   const nativeInput = () => document.querySelector(questionDialog + " textarea");
   await wait(nativeInput, "native whole-review composer missing");
+  const suggestion = document.querySelector(questionDialog + " .rv-chat-suggestion");
+  if (!suggestion) throw new Error("missing review starter");
+  suggestion.click();
+  await wait(() => nativeInput().value === "概括这次修改和影响范围" && document.activeElement === nativeInput(),
+    "a suggestion must prefill the focused composer without sending");
   const transfer = new DataTransfer();
   const canvas = document.createElement("canvas");
   canvas.height = canvas.width = 1;
@@ -531,7 +539,7 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
       }
       const first = submitted[0] && { ...submitted[0], ...(submitted[0].selections as Array<Record<string, unknown>>)[0] };
       const questions = first ? [
-        { ...first, id: "private-answer", status: "COMPLETED", answer: "Synthetic answer for the old lines." },
+        { ...first, id: "private-answer", status: "COMPLETED", answer: "**Summary** · Synthetic answer for the old lines. ![remote](https://invalid.example/pixel.png) [external](https://invalid.example)" },
         { ...first, id: "private-failure", status: "FAILED", canFollowUp: true, question: "旧版本的回退条件是什么？", answer: null },
         { ...first, id: "long-question", status: "COMPLETED", question: "long-path".repeat(80), answer: "identifier".repeat(400) },
       ] : [];
