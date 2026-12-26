@@ -89,25 +89,8 @@ describe("server runner options", () => {
     const mountsB = runnerVolumeMountsForMergeRequestLifecycle(taskB as never, config, [], { agent: "codex" });
     // Mount list must not depend on task id (otherwise ensurePersistentContainer recreates).
     expect(mountsA).toEqual(mountsB);
-    expect(mountsA).toEqual(
-      expect.arrayContaining([
-        {
-          source: "/opt/fe-agent/browser-artifacts/mr/42/7",
-          destination: "/opt/fe-agent/browser-artifacts/mr/42/7",
-          readOnly: false,
-        },
-      ]),
-    );
-    // Full browser root still not mounted.
-    expect(mountsA.some((m) => m.source === "/opt/fe-agent/browser-artifacts")).toBe(false);
-    // Per-task browser env still points at a subdir under the MR parent.
-    expect(runnerEnvForTask({
-      id: "task-a",
-      project: { id: 42, pathWithNamespace: "g/p" },
-      mergeRequest: { iid: 7 },
-    } as never, config)).toMatchObject({
-      BROWSER_TASK_ARTIFACT_DIR: "/opt/fe-agent/browser-artifacts/mr/42/7/task-a",
-    });
+    expect(mountsA.some(mount => mount.source.startsWith(config.browserArtifactRoot!))).toBe(false);
+    expect(runnerEnvForTask(taskA as never, config)).not.toHaveProperty("BROWSER_TASK_ARTIFACT_DIR");
   });
 
   it("never mounts retired design sources for new task runners", () => {
@@ -166,7 +149,7 @@ describe("server runner options", () => {
     expect(runnerVolumeMounts(config, { agent: "codex" })).toEqual([]);
   });
 
-  it("adds a per-task browser artifact directory only for task runner env", () => {
+  it("only exposes a browser artifact directory for a Playwright task", () => {
     const config: AppConfig = {
       port: 8787,
       publicBaseUrl: "http://localhost:8787",
@@ -185,11 +168,9 @@ describe("server runner options", () => {
     };
 
     expect(runnerEnvForIssue(config)).not.toHaveProperty("BROWSER_TASK_ARTIFACT_DIR");
-    expect(runnerEnvForTask({
-      id: "task-1",
-      issue: { iid: 33 },
-      project: { id: 1, pathWithNamespace: "group/project" },
-    } as never, config)).toMatchObject({
+    const task = { id: "task-1", issue: { iid: 33 }, project: { id: 1, pathWithNamespace: "group/project" } } as never;
+    expect(runnerEnvForTask(task, config)).not.toHaveProperty("BROWSER_TASK_ARTIFACT_DIR");
+    expect(runnerEnvForTask(task, config, undefined, true)).toMatchObject({
       BROWSER_TASK_ARTIFACT_DIR: "/artifacts/task-1",
     });
   });
@@ -400,6 +381,7 @@ describe("credential scope mounts", () => {
     };
     const task = {
       id: "task-1",
+      payload: { dockerPlaywrightReview: "task-1" },
       project: { id: 42, pathWithNamespace: "g/p" },
       mergeRequest: { iid: 7, sourceBranch: "feat" },
     } as never;
@@ -410,20 +392,13 @@ describe("credential scope mounts", () => {
       { source: "/host/credentials/selected", destination: "/run/secrets/claude", readOnly: false },
       ...sharedMounts,
     ];
-    expect(runnerVolumeMountsForTask(task, config, extra, options)).toEqual([
+    expect(runnerVolumeMountsForTask(task, config, extra, options)).toEqual([...expected, ...extra]);
+    expect(runnerVolumeMountsForMergeRequestLifecycle(task, config, extra, options)).toEqual([...expected, ...extra]);
+    expect(runnerVolumeMountsForTask(task, config, extra, { ...options, playwrightBrowser: true })).toEqual([
       ...expected,
       {
-        source: "/opt/fe-agent/browser-artifacts/mr/42/7/task-1",
-        destination: "/opt/fe-agent/browser-artifacts/mr/42/7/task-1",
-        readOnly: false,
-      },
-      ...extra,
-    ]);
-    expect(runnerVolumeMountsForMergeRequestLifecycle(task, config, extra, options)).toEqual([
-      ...expected,
-      {
-        source: "/opt/fe-agent/browser-artifacts/mr/42/7",
-        destination: "/opt/fe-agent/browser-artifacts/mr/42/7",
+        source: "/opt/fe-agent/browser-artifacts/task-1",
+        destination: "/opt/fe-agent/browser-artifacts/task-1",
         readOnly: false,
       },
       ...extra,

@@ -1211,6 +1211,16 @@ describe("runner commands", () => {
     expect(extractDockerLabelPairs(args)).toContain("ci-agent.managed-mounts=/app/legacy-skill-pack");
   });
 
+  it("recreates a retained container that would inherit a retired browser endpoint", () => {
+    const expected = expectedRetainedContainer();
+    const plan = planPersistentContainerReuse({
+      image: "runner:latest", state: "running", labels: expected.labels,
+      mounts: [{ source: "/tmp/ci-agent/123-mr-45", destination: "/work" }],
+      env: { SELENIUM_REMOTE_URL: "http://retired.invalid" },
+    }, expected, { containerMismatchPolicy: "recreate" });
+    expect(plan).toEqual({ action: "recreate", reason: "retained container has a retired browser environment" });
+  });
+
   it("detects retained container environment mismatches without leaking values", () => {
     const expected = {
       ...expectedRetainedContainer(),

@@ -1,4 +1,3 @@
-import type { AppConfig } from "./config.ts";
 import path from "node:path";
 import { constants, type Stats } from "node:fs";
 import { lstat, open, realpath, stat, type FileHandle } from "node:fs/promises";
@@ -490,27 +489,4 @@ function isMissingOrUnsafeFile(error: unknown): boolean {
   return error instanceof UnsafeBrowserArtifactPathError || (
     isRecord(error) && ["ENOENT", "ENOTDIR", "ELOOP"].includes(String(error.code))
   );
-}
-
-const PREVIEW_PAGE = "/web/browser-preview/vnc.html";
-
-/** Add the task's WebSocket path to the same-origin preview page. */
-export function browserPreviewUrlForTask(config: Pick<AppConfig, "publicBaseUrl" | "seleniumPreviewUrl">, taskId: string, scopedOnly = false): string | undefined {
-  const configured = config.seleniumPreviewUrl;
-  if (!configured) return undefined;
-  let page: URL;
-  let consoleOrigin: string;
-  try {
-    page = new URL(configured);
-    consoleOrigin = new URL(config.publicBaseUrl).origin;
-  } catch {
-    return scopedOnly ? undefined : configured;
-  }
-  if ((page.protocol !== "https:" && page.protocol !== "http:") || page.origin !== consoleOrigin || page.pathname !== PREVIEW_PAGE) return scopedOnly ? undefined : configured;
-  if (!/^[A-Za-z0-9_-]{1,128}$/.test(taskId)) return undefined;
-  page.search = new URLSearchParams({
-    autoconnect: "1", view_only: "1", reconnect: "1", path: `web/browser-preview/${taskId}/websockify`,
-  }).toString();
-  page.hash = "";
-  return page.href;
 }

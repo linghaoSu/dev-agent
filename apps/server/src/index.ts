@@ -734,7 +734,7 @@ const sweepCredentialContainers = createCredentialContainerInvalidator({
   // 巡检是后台路径，沿用默认 writeback 超时；app.ts 侧那份传 REQUEST_PATH_WRITEBACK
   // 是因为它在 HTTP 请求路径上要压缩备注回写耗时。末参的差异是有意的。
   cancelActiveTasks: (projectId, mergeRequestIid, generation) =>
-    cancelActiveMergeRequestTasks(projectId, mergeRequestIid, generation, store, queue, reporter, runner, config),
+    cancelActiveMergeRequestTasks(projectId, mergeRequestIid, generation, store, queue, reporter, runner),
   logger: app.log,
 });
 // 同样在监听拉起之后：巡检要打 GitLab /users/:id，启动期与凭证迁移抢同一批请求。

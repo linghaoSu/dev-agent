@@ -34,6 +34,16 @@ describe("DockerAgentRunner.containerLaunch labels", () => {
     });
   });
 
+  it("flags inherited browser settings without returning their values", async () => {
+    const { runner } = runnerReturning([{
+      Config: { Image: "runner:latest", Env: ["SELENIUM_REMOTE_URL=http://retired.invalid"] },
+      State: { Status: "running" },
+    }]);
+    await expect(runner.containerLaunch("ci-agent-mr-123-45")).resolves.toEqual({
+      image: "runner:latest", running: true, legacyBrowserEnv: true,
+    });
+  });
+
   it("omits the key entirely when docker reports no labels", async () => {
     for (const Labels of [null, undefined]) {
       const { runner } = runnerReturning([{

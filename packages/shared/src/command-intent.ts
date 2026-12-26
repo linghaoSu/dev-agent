@@ -297,7 +297,7 @@ export function describeCommand(command: string): CommandIntent | undefined {
       return { label: "发起请求", detail: url ? truncate(url, 56) : undefined, kind: "network" };
     }
 
-    case "ci-agent-selenium":
+    case "ci-agent-playwright":
       return { label: "浏览器操作", detail: unquote(tokens[1] ?? "") || undefined, kind: "browser" };
 
     case "ps":

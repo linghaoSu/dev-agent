@@ -290,6 +290,7 @@ export interface AgentRunner {
     containerId?: string;
     agent?: string;
     running: boolean;
+    legacyBrowserEnv?: boolean;
     labels?: Record<string, string>;
     mountSources?: string[];
   } | undefined>;

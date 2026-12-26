@@ -203,7 +203,6 @@ export const PREVIEW_PLACEHOLDER = {
   projectId: "<项目 ID>",
   projectPath: "<项目路径>",
   projectInGroup: "<项目>",
-  selenium: "<Selenium 地址>",
   browserDir: "<浏览器制品目录>",
   integrationUrl: "<联调地址>",
   warning: "<运行时警告>",
@@ -333,7 +332,7 @@ export function previewTask(
       discussions: [{ id: P.discussionId, filePath: P.filePath, line: P.line, notes: [{ ...note, body: P.noteBody }] }],
     }) as unknown as GitLabContextSnapshot;
   const runnerEnv: Record<string, string> = {
-    ...(sample.browserEnvironment ? { SELENIUM_REMOTE_URL: P.selenium, BROWSER_TASK_ARTIFACT_DIR: P.browserDir } : {}),
+    ...(sample.browserEnvironment ? { BROWSER_TASK_ARTIFACT_DIR: P.browserDir } : {}),
     ...(detected && sample.integrationPrefix ? { [`${sample.integrationPrefix}API_URL`]: P.integrationUrl } : {}),
   };
   return { task, snapshot, runnerEnv };
@@ -377,7 +376,7 @@ const LAYOUT_PREFIX = "<联调前缀>_";
 
 /**
  * Builds `trigger`'s prompt with every optional block switched on: a loaded
- * package (browser tool contract, skill index), browser and integration env,
+ * package (skill index), Playwright and integration env,
  * design sources, a runtime warning, a context-reuse notice.
  */
 function layoutBuild(trigger: TriggerType, options: PromptOptions) {
@@ -584,8 +583,6 @@ export interface BindingPreviewDeps {
   store: Pick<SkillRegistryStore, "listSkillBindings" | "getSkillSource">;
   skillStore: Pick<SkillStore, "versionPath" | "hasVersion" | "readVersionManifest">;
   integrationParamPrefixes: readonly string[];
-  /** Whether the deployment runs the browser stack: the sample env follows it by default. */
-  browserEnvironment: boolean;
   promptLanguage?: PromptLanguage;
 }
 
@@ -655,7 +652,7 @@ export async function previewBindings(deps: BindingPreviewDeps, request: Binding
   const draftRoles = new Set(Object.keys(request.draft?.roles ?? {}));
   const sample: PreviewSample = {
     integration: request.sample?.integration ?? "default",
-    browserEnvironment: request.sample?.browserEnvironment ?? deps.browserEnvironment,
+    browserEnvironment: request.sample?.browserEnvironment ?? false,
     ...(deps.integrationParamPrefixes[0] ? { integrationPrefix: deps.integrationParamPrefixes[0] } : {}),
   };
   const roles = SKILL_ROLES.filter((role) => !request.roles || request.roles.includes(role.id));
@@ -682,9 +679,7 @@ export async function previewBindings(deps: BindingPreviewDeps, request: Binding
       integrationParamPrefixes: deps.integrationParamPrefixes,
       promptOptions: {
         promptLanguage: deps.promptLanguage,
-        // Explicit samples simulate the task browser. A configured legacy
-        // endpoint is only used when previewing deployment defaults.
-        playwrightBrowser: request.sample?.browserEnvironment,
+        playwrightBrowser: sample.browserEnvironment,
       },
       ...(effectiveFrom ? { effectiveFrom } : {}),
     });

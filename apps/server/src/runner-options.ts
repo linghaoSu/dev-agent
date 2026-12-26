@@ -2,7 +2,6 @@ import { isCodingAgentAddon } from "@ci-agent/shared";
 import { codingAgentAddon } from "./coding-agent-addons.ts";
 import { isPinnedSubstrateReview } from "./runner-route.ts";
 import { hasIsolatedReviewArtifacts } from "./docker-playwright-preview.ts";
-import { browserPreviewUrlForTask } from "./browser-artifacts.ts";
 import type { AgentName, Task } from "@ci-agent/shared";
 import type { DockerVolumeMount } from "@ci-agent/runner";
 import type { AppConfig } from "./config.ts";
@@ -21,16 +20,18 @@ export function runnerEnvForTask(
   task: Task,
   config: AppConfig,
   injection?: CredentialInjection,
+  playwrightBrowser = false,
 ): Record<string, string> {
   // project-profile §2.5.8: the notice draft reads one prepared input file. Its agent gets no GitLab
   // token, git identity or integration params: an MR description it reads cannot steer it into
   // acting as the bot.
   if (task.trigger === "PROFILE_CHANGE_NOTICE") return { ...protectedGitHooksEnv(), ...credentialDirEnv(config, injection) };
+  const dir = playwrightBrowser ? browserTaskArtifactDir(task, config) : undefined;
   return {
     ...(task.issue && !task.mergeRequest
       ? runnerEnvForIssue(config, injection)
       : runnerEnvForMergeRequest(config, injection)),
-    ...browserTaskEnv(task, config),
+    ...(dir ? { BROWSER_TASK_ARTIFACT_DIR: dir } : {}),
   };
 }
 
@@ -53,7 +54,6 @@ export function runnerEnvForMergeRequest(
     ...credentialDirEnv(config, injection),
     ...pnpmStoreEnv(config),
     ...codegraphEnv(config),
-    ...browserEnv(config),
   };
 }
 
@@ -78,7 +78,6 @@ export function runnerEnvForIssue(
     ...credentialDirEnv(config, injection),
     ...pnpmStoreEnv(config),
     ...codegraphEnv(config),
-    ...browserEnv(config),
   };
 }
 
@@ -170,6 +169,8 @@ export interface RunnerVolumeMountOptions {
    * `persistentContainerMismatchReason` 每个任务都判 mismatch → 重建 → 丢会话。
    */
   proxyTokenFile?: string;
+  /** Only an isolated Playwright run receives a writable browser directory. */
+  playwrightBrowser?: boolean;
 }
 
 export function runnerVolumeMounts(
@@ -196,7 +197,7 @@ export function runnerVolumeMountsForTask(
   extra: DockerVolumeMount[] = [],
   options: RunnerVolumeMountOptions,
 ): DockerVolumeMount[] {
-  const taskBrowserDir = browserTaskArtifactDir(task, config);
+  const taskBrowserDir = options.playwrightBrowser ? browserTaskArtifactDir(task, config) : undefined;
   return [
     ...runnerVolumeMounts(config, options),
     optionalMount(taskBrowserDir, taskBrowserDir, false),
@@ -207,25 +208,14 @@ export function runnerVolumeMountsForTask(
   ].filter((mount): mount is DockerVolumeMount => Boolean(mount));
 }
 
-/**
- * Retained MR container mounts — lifecycle-stable across sequential tasks on
- * the same MR. Browser parent is MR-scoped (not the full BROWSER_ARTIFACT_ROOT);
- * per-task paths live inside that mount so the container can be reused.
- */
+/** Retained MR containers have no browser access. Isolated reviews use task mounts. */
 export function runnerVolumeMountsForMergeRequestLifecycle(
-  task: TaskMountScope,
+  _task: TaskMountScope,
   config: AppConfig,
   extra: DockerVolumeMount[] = [],
   options: RunnerVolumeMountOptions,
 ): DockerVolumeMount[] {
-  const mrBrowserRoot = mergeRequestBrowserArtifactRoot(task, config);
-  return [
-    // retained 容器与 reconciliation 两侧的期望集合必须一致，否则会互相把对方
-    // 建的容器判为 mismatch，形成重建抖动。
-    ...runnerVolumeMounts(config, options),
-    optionalMount(mrBrowserRoot, mrBrowserRoot, false),
-    ...extra,
-  ].filter((mount): mount is DockerVolumeMount => Boolean(mount));
+  return [...runnerVolumeMounts(config, options), ...extra];
 }
 
 /**
@@ -267,7 +257,7 @@ export function managedMountDestinations(
   ];
 }
 
-/** MR-scoped browser root (stable for retained container lifecycle). */
+/** Historical recordings can live under the MR-scoped browser root. */
 export function mergeRequestBrowserArtifactRoot(
   task: Partial<Pick<Task, "project" | "mergeRequest">>,
   config: Pick<AppConfig, "browserArtifactRoot">,
@@ -285,7 +275,7 @@ export function browserTaskArtifactDir(
   if (!config.browserArtifactRoot) {
     return undefined;
   }
-  // Isolated artifacts must never resolve through the Docker-writable MR mount.
+  // Isolated artifacts must never resolve through a historical MR mount.
   const mrRoot = isPinnedSubstrateReview({ payload: task.payload }) || hasIsolatedReviewArtifacts(task)
     ? undefined : mergeRequestBrowserArtifactRoot(task, config);
   if (mrRoot) {
@@ -295,7 +285,7 @@ export function browserTaskArtifactDir(
 }
 
 /**
- * Read/cleanup candidates in preference order. MR tasks created before the
+ * Read candidates in preference order. MR tasks created before the
  * lifecycle-scoped mount rollout wrote to the legacy root-level task dir; only
  * fall back to it when the preferred nested directory does not exist.
  */
@@ -435,33 +425,6 @@ function codegraphEnv(config: AppConfig): Record<string, string> {
     CODEGRAPH_TELEMETRY: "0",
     CODEGRAPH_INSTALL_ENABLED: enabledEnvValue(config.codegraphInstallEnabled),
     CODEGRAPH_INIT_ENABLED: enabledEnvValue(config.codegraphInitEnabled),
-  };
-}
-
-function browserEnv(config: AppConfig): Record<string, string> {
-  return {
-    ...(config.seleniumRemoteUrl ? { SELENIUM_REMOTE_URL: config.seleniumRemoteUrl } : {}),
-    ...(config.seleniumPreviewUrl ? { SELENIUM_PREVIEW_URL: config.seleniumPreviewUrl } : {}),
-    ...(config.seleniumVideoDir ? { SELENIUM_VIDEO_DIR: config.seleniumVideoDir } : {}),
-    ...(config.seleniumOpenWaitMs === undefined ? {} : {
-      SELENIUM_OPEN_WAIT_MS: String(config.seleniumOpenWaitMs),
-    }),
-    ...(config.browserArtifactRoot ? { BROWSER_ARTIFACT_ROOT: config.browserArtifactRoot } : {}),
-    ...(config.browserRecordingEnabled === undefined ? {} : {
-      BROWSER_RECORDING_ENABLED: config.browserRecordingEnabled ? "1" : "0",
-    }),
-  };
-}
-
-function browserTaskEnv(
-  task: Pick<Task, "id"> & Partial<Pick<Task, "project" | "mergeRequest">>,
-  config: AppConfig,
-): Record<string, string> {
-  const dir = browserTaskArtifactDir(task, config);
-  const preview = browserPreviewUrlForTask(config, task.id);
-  return {
-    ...(dir ? { BROWSER_TASK_ARTIFACT_DIR: dir } : {}),
-    ...(preview ? { SELENIUM_PREVIEW_URL: preview } : {}),
   };
 }
 

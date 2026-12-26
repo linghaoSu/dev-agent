@@ -25,15 +25,8 @@ export function isDockerReview(task: Task): boolean {
     (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "MR_UPDATED_REVIEW" || task.trigger === "SLASH_REVIEW");
 }
 
-export function skipDockerSelenium(config: Pick<AppConfig, "playwrightBrowser">, task: Task): boolean {
-  const listed = Boolean(config.playwrightBrowser?.projectOrigins[String(task.project.id)]);
-  return isDockerReview(task)
-    ? listed || (task.command?.kind === "review" && task.command.integration === false)
-    : listed && isDockerPreviewTask(task) && task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION" && !task.containerId;
-}
-
-// Only the verified task's own artifact directory is usable. The retained MR
-// container can write anywhere under its browser mount, including sibling tasks.
+// A historical MR mount was writable by sibling tasks. Only use the isolated
+// directory owned by the verified task.
 export function hasIsolatedReviewArtifacts(task: Pick<Task, "id"> & Partial<Pick<Task, "payload">>): boolean {
   return (task.payload as { dockerPlaywrightReview?: unknown } | undefined)?.dockerPlaywrightReview === task.id;
 }

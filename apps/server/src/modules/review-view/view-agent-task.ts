@@ -8,7 +8,6 @@
  */
 import type { AgentLog, Task } from "@ci-agent/shared";
 
-import { cleanupTerminalBrowserResources } from "../../browser-cleanup.ts";
 import type { AppConfig } from "../../config.ts";
 import { runnerContextReuseFromPayload } from "../../context-reuse.ts";
 import type { InterfaceChangeImpactProvider } from "../../ports/review-context.ts";
@@ -71,25 +70,8 @@ export interface ReviewViewTaskDeps {
   interfaceChangeImpact?: () => InterfaceChangeImpactProvider | undefined;
 }
 
-function messageFromError(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 export function reviewViewTaskHandler(deps: ReviewViewTaskDeps): AgentTaskHandler<ReviewViewTaskState> {
   const { store, config } = deps;
-
-  /** Was worker.ts cleanupTerminalBrowserResources (the worker's wrapper): a failure is logged, never thrown. */
-  const cleanupBrowser = async (taskId: string): Promise<void> => {
-    try {
-      const task = await store.getTask(taskId);
-      if (!task) {
-        return;
-      }
-      await cleanupTerminalBrowserResources(task, config);
-    } catch (error) {
-      await store.addLog(taskId, "system", `Browser resource cleanup failed: ${messageFromError(error)}`).catch(() => undefined);
-    }
-  };
 
   /** Was worker.ts tokenUsageBaselineLogs: the logs of the run this one continued, if any. */
   const tokenUsageBaselineLogs = async (task: Task): Promise<AgentLog[]> => {
@@ -274,7 +256,6 @@ export function reviewViewTaskHandler(deps: ReviewViewTaskDeps): AgentTaskHandle
       if (!completed) {
         throw new Error("Task cancelled before completion was recorded");
       }
-      await cleanupBrowser(task.id);
       await store.addLog(task.id, "system", "Task completed");
     },
 
@@ -294,7 +275,6 @@ export function reviewViewTaskHandler(deps: ReviewViewTaskDeps): AgentTaskHandle
         ? await store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, patch)
         : await store.updateTaskIfStatus(task.id, "RUNNING", patch);
       if (finalized) {
-        await cleanupBrowser(finalized.id);
         const viewId = reviewViewTaskPayloadOf(task.payload)?.viewId;
         if (viewId && patch.status !== "CANCELLED") {
           const reason = `审查视图任务失败：${input.errorMessage ?? patch.status}`;

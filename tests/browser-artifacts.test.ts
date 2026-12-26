@@ -196,7 +196,7 @@ describe("browser artifact resources", () => {
   });
 });
 
-// a previous review review round 5 (low): `ci-agent-selenium.mjs` writes `screenshotError`
+// Historical recordings include `screenshotError`
 // when an interaction SUCCEEDED but its `--shot` capture failed. The read model
 // dropped the field, so the row still rendered as `ok` with no screenshot — the
 // exact audit signal !84 added the field for, invisible. `readTimeline`

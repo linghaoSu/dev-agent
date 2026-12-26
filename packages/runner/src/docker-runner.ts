@@ -239,6 +239,7 @@ export class DockerAgentRunner implements AgentRunner {
     containerId?: string;
     agent?: string;
     running: boolean;
+    legacyBrowserEnv?: boolean;
     /** `Config.Labels` as inspected. Optional so existing test doubles and callers need no change. */
     labels?: Record<string, string>;
     mountSources?: string[];
@@ -255,7 +256,8 @@ export class DockerAgentRunner implements AgentRunner {
         } | undefined
         : undefined;
       if (!inspection) return undefined;
-      const agent = envMapFromDockerInspection(inspection.Config?.Env ?? [])[RUNNER_AGENT_ENV];
+      const env = envMapFromDockerInspection(inspection.Config?.Env ?? []);
+      const agent = env[RUNNER_AGENT_ENV];
       const labels = inspection.Config?.Labels;
       return {
         image: inspection.Config?.Image ?? "",
@@ -263,6 +265,7 @@ export class DockerAgentRunner implements AgentRunner {
         ...(inspection.Image ? { imageId: inspection.Image } : {}),
         running: inspection.State?.Status === "running",
         ...(agent ? { agent } : {}),
+        ...(hasLegacyBrowserEnv(env) ? { legacyBrowserEnv: true } : {}),
         // `null` (docker's shape for "no labels") is omitted rather than turned
         // into `{}`: consumers then need one emptiness check, not two.
         ...(labels ? { labels } : {}),
@@ -1664,6 +1667,7 @@ function persistentContainerMismatchReason(
       return `retained container lifecycle label mismatch: ${key}`;
     }
   }
+  if (hasLegacyBrowserEnv(inspected.env)) return "retained container has a retired browser environment";
   for (const [key, value] of dockerEnvEntries(expected.env, expected.agent)) {
     if (inspected.env?.[key] !== value) {
       return `retained container env mismatch: ${key}`;
@@ -1925,6 +1929,11 @@ async function resolveLocalImageId(
     if (/No such image/i.test(error instanceof Error ? error.message : String(error))) return undefined;
     throw error;
   }
+}
+
+// docker exec inherits every launch key, including settings omitted from the new environment.
+function hasLegacyBrowserEnv(env?: Record<string, string>): boolean {
+  return Object.keys(env ?? {}).some(key => key.startsWith("SELENIUM_") || key === "BROWSER_ARTIFACT_ROOT");
 }
 
 function envMapFromDockerInspection(values: string[]): Record<string, string> {

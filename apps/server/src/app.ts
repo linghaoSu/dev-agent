@@ -452,7 +452,7 @@ export async function createServerApp({
   } = createModuleConsole({
     taskConsole: createTaskConsoleRegistry(moduleTaskConsoleHooks({ store, config, hoverDiffPostgres })),
     ports: () => modulePorts,
-    cancelTask: (task, errorMessage) => cancelTaskIfActive(task.id, store, errorMessage, queue, statusReporter, runner, config, REVOKE_PROXY_TASK_TOKENS),
+    cancelTask: (task, errorMessage) => cancelTaskIfActive(task.id, store, errorMessage, queue, statusReporter, runner, REVOKE_PROXY_TASK_TOKENS),
   });
 
   registerTaskListRoutes(fastify, {
@@ -486,7 +486,7 @@ export async function createServerApp({
   registerSubstrateWorkers(fastify, { isSystemManager, hasProjectAccess }, nativeWorkers, {
     store, gitlabUrl: config.gitlabUrl,
     cancel: (id, owner) => cancelTaskIfActive(id, store, "Stopped by Substrate administrator",
-      queue, statusReporter, undefined, config, REVOKE_PROXY_TASK_TOKENS, owner),
+      queue, statusReporter, undefined, REVOKE_PROXY_TASK_TOKENS, owner),
     ...(nativeCapacity ? { capacity: nativeCapacity } : {}),
   });
 
@@ -543,7 +543,7 @@ export async function createServerApp({
     store,
     runner,
     cancelActiveTasks: (projectId, mergeRequestIid, generation) =>
-      cancelActiveMergeRequestTasks(projectId, mergeRequestIid, generation, store, queue, statusReporter, runner, config, REQUEST_PATH_WRITEBACK),
+      cancelActiveMergeRequestTasks(projectId, mergeRequestIid, generation, store, queue, statusReporter, runner, REQUEST_PATH_WRITEBACK),
     logger: fastify.log,
   });
   registerCredentialBindingRoutes(fastify, {

@@ -134,7 +134,7 @@ export interface PromptBlockText {
 export interface PromptOptions {
   projectPrompt?: string;
   promptLanguage?: PromptLanguage;
-  /** Explicit false disables the browser, including any legacy Grid endpoint. */
+  /** Only a task with an explicit Playwright grant receives browser instructions. */
   playwrightBrowser?: boolean;
   playwrightPreviewOrigin?: string;
   approvedIssuePlanFile?: string;
@@ -509,17 +509,17 @@ function buildPromptInternal(
     : trackOptional("runner-context-reuse", renderRunnerContextReuse(runnerContextReuse, task));
   // A mounted skill or artifact directory alone does not provide a browser.
   const browserInPlay = !(task.command?.kind === "review" && task.command.integration === false) &&
-    (options.playwrightBrowser ?? (Boolean(runnerEnv?.SELENIUM_REMOTE_URL) && skills.some(skill => skill.source === "package")));
+    options.playwrightBrowser === true;
   const browserEnvironmentBlock = browserInPlay
-    ? trackOptional("browser-environment", renderBrowserEnvironment(runnerEnv, options.playwrightBrowser))
+    ? trackOptional("browser-environment", renderBrowserEnvironment(runnerEnv))
     : undefined;
-  const browserToolBlock = browserInPlay ? track("browser-tool-contract", browserToolContract(options.playwrightBrowser, options.playwrightPreviewOrigin)) : undefined;
+  const browserToolBlock = browserInPlay ? track("browser-tool-contract", browserToolContract(options.playwrightPreviewOrigin)) : undefined;
   const integrationEnvironmentBlock = trackOptional("integration-environment", renderIntegrationEnvironment(runnerEnv, prefixes));
   const runtimeWarningBlock = runtimeWarnings.length > 0
     ? ["Runtime warnings:", ...runtimeWarnings.map((warning) => `- ${warning}`)].join("\n")
     : undefined;
   const trackedRuntimeWarningBlock = trackOptional("runtime-warnings", runtimeWarningBlock);
-  const requiredReviewOrigin = browserInPlay && options.playwrightBrowser === true &&
+  const requiredReviewOrigin = browserInPlay &&
     (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW" || task.trigger === "MR_UPDATED_REVIEW") &&
     (task.payload as Record<string, unknown> | undefined)?.substrateVisualVerification === "enabled"
     ? options.playwrightPreviewOrigin : undefined;

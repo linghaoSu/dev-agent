@@ -1,8 +1,5 @@
 import type { GitLabContextSnapshot, Task } from "@ci-agent/shared";
-import {
-  BROWSER_ARTIFACT_WIRE_FORMAT_LINES,
-  REVIEW_JSON_WIRE_FORMAT_LINES,
-} from "./prompt-contract.ts";
+import { REVIEW_JSON_WIRE_FORMAT_LINES } from "./prompt-contract.ts";
 import { reviewDependencyProbe } from "./review-dependency-probe.ts";
 import { hasIntegrationParams, renderPrefixList } from "./integration-params.ts";
 
@@ -22,9 +19,8 @@ import { hasIntegrationParams, renderPrefixList } from "./integration-params.ts"
  * Stack-specific validation (browser testing policy, visual regression against
  * design sources) belongs in skills.
  *
- * The wire-format constants spliced in below (review JSON, browser artifact
- * layout) are owned by `prompt-contract.ts` because server code parses them
- * back. They must never be copied into a skill.
+ * The review JSON format belongs in `prompt-contract.ts` because the server
+ * parses it. Keep it out of skills.
  */
 
 export function reviewCommentInstructions(): string {
@@ -134,12 +130,8 @@ export function runtimeValidationContract(browserEnabled: boolean, requiredRevie
   ].join("\n");
 }
 
-/**
- * Describe only the browser available to this task. Legacy Grid tasks still
- * need the artifact format that the server reads from their shared volume.
- */
-export function browserToolContract(playwright = false, previewOrigin?: string): string {
-  if (playwright) return [
+export function browserToolContract(previewOrigin?: string): string {
+  return [
     "Task browser contract:",
     ...(previewOrigin ? [
       "This task browser permits only the preview origin " + previewOrigin + ". Use that exact scheme, host and port.",
@@ -162,15 +154,6 @@ export function browserToolContract(playwright = false, previewOrigin?: string):
       "The tool records browser evidence under BROWSER_TASK_ARTIFACT_DIR. Use `ci-agent-playwright end` to finish the session and save its WebM when recording is enabled.",
     ]),
     "Keep credentials out of browser logs and evidence. Report any part of browser validation you could not perform.",
-  ].join("\n");
-  return [
-    "Browser tool contract:",
-    "Run `ci-agent-selenium --help` for the full command set, flags and exit codes; it is installed in this container and is the authoritative reference. Do not guess flags — read it once when you first need the browser, and not at all when you do not.",
-    "Start with `ci-agent-selenium status` to check Grid readiness and `ci-agent-selenium start <url>` to open a persistent Chrome session; use `SELENIUM_REMOTE_URL` for Chrome/WebDriver and `SELENIUM_PREVIEW_URL` for noVNC/live preview when those env vars are present.",
-    "`ci-agent-selenium click <css>` and `ci-agent-selenium fill <css> <value>` append their own timeline entry once the interaction has succeeded (so do not hand-write a row for it), and both accept `--shot` when that interaction is itself a key moment worth a screenshot.",
-    "Inject auth tokens via the `cookie`/`storage` subcommands, never by echoing tokens into page UI or logs.",
-    "Before finishing browser validation, run `ci-agent-selenium end` to close the session; when session recording is enabled, that is also what writes the session video to artifacts. Do not rely on implicit cleanup.",
-    ...BROWSER_ARTIFACT_WIRE_FORMAT_LINES,
   ].join("\n");
 }
 

@@ -8,8 +8,6 @@
  */
 import type { Task } from "@ci-agent/shared";
 
-import { cleanupTerminalBrowserResources } from "../../browser-cleanup.ts";
-import type { AppConfig } from "../../config.ts";
 import type { ModuleGitLabClient } from "../../ports/gitlab-access.ts";
 import type { AgentTaskHandler } from "../../ports/task-handler.ts";
 import type { ReviewViewRecord, TaskStore } from "../../store.ts";
@@ -25,28 +23,10 @@ import { REVIEW_VIEW_COMPARE_EXPLAIN_CONTRACT, REVIEW_VIEW_COMPARE_INPUT_DIR, RE
 
 export interface ReviewViewCompareTaskDeps {
   store: TaskStore;
-  config: Pick<AppConfig, "browserArtifactRoot" | "seleniumRemoteUrl" | "seleniumVideoDir">;
-}
-
-function messageFromError(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 export function reviewViewCompareTaskHandler(deps: ReviewViewCompareTaskDeps): AgentTaskHandler<PreparedCompareExplanationRun> {
-  const { store, config } = deps;
-
-  /** Was worker.ts cleanupTerminalBrowserResources (the worker's wrapper): a failure is logged, never thrown. */
-  const cleanupBrowser = async (taskId: string): Promise<void> => {
-    try {
-      const task = await store.getTask(taskId);
-      if (!task) {
-        return;
-      }
-      await cleanupTerminalBrowserResources(task, config);
-    } catch (error) {
-      await store.addLog(taskId, "system", `Browser resource cleanup failed: ${messageFromError(error)}`).catch(() => undefined);
-    }
-  };
+  const { store } = deps;
 
   return {
     kind: "agent",
@@ -144,7 +124,6 @@ export function reviewViewCompareTaskHandler(deps: ReviewViewCompareTaskDeps): A
       if (!completed) {
         throw new Error("Task cancelled before completion was recorded");
       }
-      await cleanupBrowser(task.id);
       await store.addLog(task.id, "system", "Task completed");
     },
 
@@ -160,7 +139,6 @@ export function reviewViewCompareTaskHandler(deps: ReviewViewCompareTaskDeps): A
         ? await store.updateTaskIfStatusAndRunOwner(task.id, "RUNNING", runOwner, patch)
         : await store.updateTaskIfStatus(task.id, "RUNNING", patch);
       if (finalized) {
-        await cleanupBrowser(finalized.id);
         if (reviewViewCompareTaskPayloadOf(task.payload)) {
           const reason = `对比任务失败：${input.errorMessage ?? patch.status}`;
           if (await failCompareExplanationRun(store, task, reason)) {

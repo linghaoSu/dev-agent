@@ -364,7 +364,7 @@ async function deleteExpiredBrowserVideos({
         // Ignore one bad task artifact directory so the rest of the sweep can finish.
       }
     }),
-    deleteOrphanTempVideos(config.seleniumVideoDir ?? path.join(root, ".videos"), cutoff),
+    deleteOrphanTempVideos(path.join(root, ".videos"), cutoff),
   ]);
 }
 

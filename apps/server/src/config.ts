@@ -109,12 +109,8 @@ export interface AppConfig {
   /** Per-agent login argv override (`INTERACTIVE_LOGIN_COMMAND_<AGENT>`, space separated). */
   interactiveLoginCommands?: Partial<Record<AuthConfigurableAgent, string[]>>;
   runnerDockerNetwork?: string;
-  /** Deployment-owned origin policy. An unlisted project keeps its existing browser path. */
+  /** Deployment-owned origin policy. Only listed projects may use Docker Playwright. */
   playwrightBrowser?: { proxyUrl: string; projectOrigins: Record<string, string[]> };
-  seleniumRemoteUrl?: string;
-  seleniumPreviewUrl?: string;
-  seleniumVideoDir?: string;
-  seleniumOpenWaitMs?: number;
   browserArtifactRoot?: string;
   /**
    * Skill package registry (prompt-skill-separation stage 3). On by default at
@@ -959,10 +955,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     ...(parseInteractiveLoginCommands(env) ?? {}),
     runnerDockerNetwork: env.RUNNER_DOCKER_NETWORK,
     playwrightBrowser,
-    seleniumRemoteUrl: env.SELENIUM_REMOTE_URL,
-    seleniumPreviewUrl: env.SELENIUM_PREVIEW_URL,
-    seleniumVideoDir: env.SELENIUM_VIDEO_DIR,
-    seleniumOpenWaitMs: parseNonNegativeInteger(env.SELENIUM_OPEN_WAIT_MS, 500),
     browserArtifactRoot: env.BROWSER_ARTIFACT_ROOT ?? `${env.WORKSPACE_ROOT ?? "/tmp/ci-agent-workspaces"}/browser-artifacts`,
     // `SKILL_REGISTRY_ENABLED=0` is the only off switch: compose's
     // `${VAR:-default}` cannot tell an empty SKILL_STORE_ROOT from an unset one.

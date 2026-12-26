@@ -284,7 +284,7 @@ export function moduleTaskHandlers(deps: ModuleTaskHandlerDeps): TaskHandler[] {
       ...(deps.profileOutputFilter ? { outputFilter: deps.profileOutputFilter } : {}),
       tasks: deps.tasks,
     }),
-    reviewViewCompareTaskHandler({ store, config }),
+    reviewViewCompareTaskHandler({ store }),
     reviewViewTaskHandler({
       ...(deps.nativeViewHover ? { nativeViewHover: deps.nativeViewHover } : {}),
       store,

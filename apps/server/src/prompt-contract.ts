@@ -419,50 +419,12 @@ export const REVIEW_VIEW_COMPARE_EXPLAIN_CONTRACT = [
 ].join("\n");
 
 // ---------------------------------------------------------------------------
-// Browser artifact wire format
-//
-// browser-artifacts.ts reads these exact paths and fields back off disk:
-// `manifest.json` and its `sessions` array (browser-artifacts.ts:101 and
-// :164-176 `sessionIds`),
-// `sessions/<id>/timeline.jsonl` with `operationId` / `timestamp` /
-// `videoTimeMs` / `action` / `screenshotPath` / `videoPath` (:184-235
-// `readTimeline`), the
-// default `screenshots/<operationId>.png` and `videos/session.mp4` locations
-// (:218/:223), and the task-level `resources.jsonl` ledger (:254-255
-// `readResources`).
-//
-// Same S3/S4 rule as the review JSON: the shell keeps injecting these.
-// ---------------------------------------------------------------------------
-
-/** Ordered wire-format lines spliced into `browserValidationInstructions()`. */
-export const BROWSER_ARTIFACT_WIRE_FORMAT_LINES = [
-  "`ci-agent-selenium` owns these artifacts for the operations it performs: it writes `$BROWSER_TASK_ARTIFACT_DIR/manifest.json` itself on every session command, and `start`, `open`, `shot`, `click`, `fill` and `end` each append their own timeline entry AFTER the action succeeds. Do not hand-write a manifest or a timeline row for those commands — a second row is duplicate evidence, and a row written before the action claims success for an interaction that may still fail.",
-  "Only when the helper is unavailable, write the same wire format by hand: create or merge-update `$BROWSER_TASK_ARTIFACT_DIR/manifest.json` with a `sessions` array that includes the current `browserSessionId` so the server can discover browser artifacts (merge sessions instead of overwriting the manifest), and AFTER each key browser action completes append one JSON line to `$BROWSER_TASK_ARTIFACT_DIR/sessions/<browserSessionId>/timeline.jsonl` with `operationId` such as `op_<timestamp>_<shortRandom>`, `timestamp`, `videoTimeMs`, `action`, `url`, `status`, and optional `screenshotPath`/`videoPath`.",
-  "`ci-agent-selenium status`, `text` and `eval` deliberately record nothing — they are assertions, not operations, so their absence from the timeline is expected and needs no hand-written row. If an assertion is itself the key evidence, capture it with `shot` or with `click`/`fill --shot` rather than hand-writing a row alongside a helper command.",
-  "Save screenshots as `sessions/<browserSessionId>/screenshots/<operationId>.png`; video is `sessions/<browserSessionId>/videos/session.mp4` and `videoTimeMs` is milliseconds since the persistent session started.",
-  "业务测试数据必须用 `ci-agent-selenium resource create <name>` 登记创建，用 `ci-agent-selenium resource cleanup <name>` 登记清理；这两个子命令自己写 `resources.jsonl`，并在浏览器会话存活时尽力补一条 timeline 行（会话已结束时不写，属正常情况，不要手写补齐）；helper 不可用时直接向 `$BROWSER_TASK_ARTIFACT_DIR/resources.jsonl` 追加同格式 JSON 行；逆序清理；残留数据在最终报告中列出。",
-];
-
-// ---------------------------------------------------------------------------
 // Runner environment exposure (shell-owned: only the shell knows runner env)
 // ---------------------------------------------------------------------------
 
-/** Runner-owned browser stack keys, independent of any project's stack. */
-export const BROWSER_STACK_ENV_KEYS: readonly string[] = [
-  "SELENIUM_REMOTE_URL",
-  "SELENIUM_PREVIEW_URL",
-  "BROWSER_ARTIFACT_ROOT",
-  "BROWSER_TASK_ARTIFACT_DIR",
-  "BROWSER_RECORDING_ENABLED",
-];
-
-export function renderBrowserEnvironment(env: Record<string, string> | undefined, playwright = false): string | undefined {
-  const lines = BROWSER_STACK_ENV_KEYS
-    .filter((key) => !playwright || !key.startsWith("SELENIUM_"))
-    .map((key) => env?.[key] ? `${key}=${env[key]}` : undefined)
-    .filter((line): line is string => Boolean(line));
-
-  return lines.length ? ["Available non-secret browser environment values:", ...lines].join("\n") : undefined;
+export function renderBrowserEnvironment(env: Record<string, string> | undefined): string | undefined {
+  const dir = env?.BROWSER_TASK_ARTIFACT_DIR;
+  return dir ? "Available non-secret browser environment values:\nBROWSER_TASK_ARTIFACT_DIR=" + dir : undefined;
 }
 
 // ---------------------------------------------------------------------------

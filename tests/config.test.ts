@@ -470,10 +470,9 @@ describe("server config", () => {
     expect(loadConfig({ WORKSPACE_ROOT: "/workspaces" })).toMatchObject({
       browserArtifactRoot: "/workspaces/browser-artifacts",
       browserRecordingEnabled: true,
-      seleniumOpenWaitMs: 500,
     });
 
-    expect(loadConfig({
+    const config = loadConfig({
       RUNNER_DOCKER_NETWORK: "fe-agent_default",
       SELENIUM_REMOTE_URL: "http://selenium:4444/wd/hub",
       SELENIUM_PREVIEW_URL: "http://example.test:7900",
@@ -483,19 +482,16 @@ describe("server config", () => {
       BROWSER_RECORDING_ENABLED: "0",
       INTEGRATION_PARAM_PREFIXES: "API_TEST_,VITE_",
       INTEGRATION_PARAMS: JSON.stringify({ API_TEST_BASE_URL: "https://backend.test", VITE_API_URL: "https://vite-api.test" }),
-    })).toMatchObject({
+    });
+    expect(Object.keys(config).some(key => /^selenium/i.test(key))).toBe(false);
+    expect(config).toMatchObject({
       runnerDockerNetwork: "fe-agent_default",
-      seleniumRemoteUrl: "http://selenium:4444/wd/hub",
-      seleniumPreviewUrl: "http://example.test:7900",
-      seleniumVideoDir: "/artifacts/.videos",
-      seleniumOpenWaitMs: 2_000,
       browserArtifactRoot: "/artifacts",
       browserRecordingEnabled: false,
       integrationParamPrefixes: ["API_TEST_", "VITE_"],
       integrationParams: { API_TEST_BASE_URL: "https://backend.test", VITE_API_URL: "https://vite-api.test" },
     });
 
-    expect(loadConfig({ SELENIUM_OPEN_WAIT_MS: "invalid" }).seleniumOpenWaitMs).toBe(500);
     expect(loadConfig({})).toMatchObject({ integrationParamPrefixes: [], integrationParams: {} });
     expect(() => loadConfig({ INTEGRATION_PARAMS: "not json" })).toThrow("INTEGRATION_PARAMS must be a JSON object");
     expect(() => loadConfig({

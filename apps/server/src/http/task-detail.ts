@@ -9,8 +9,8 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import { agentTokenUsageBaseline, parseAgentTokenUsage, parseSkillContent, type AgentLog, type AgentSubagentThread,
   type ReviewViewProfileFiltered, type SecretRedactor, type Task } from "@ci-agent/shared";
 import type { ServerAppDependencies } from "../app.ts";
-import { dockerPlaywrightPreviewUrl, isDockerPreviewTask, isDockerReview, skipDockerSelenium, usesDockerPlaywright } from "../docker-playwright-preview.ts";
-import { hasBrowserVideo, browserArtifactsWithUrls, browserPreviewUrlForTask, openBrowserArtifactFile, readBrowserArtifacts, resolveBrowserTaskArtifactDir } from "../browser-artifacts.ts";
+import { dockerPlaywrightPreviewUrl, isDockerReview, usesDockerPlaywright } from "../docker-playwright-preview.ts";
+import { hasBrowserVideo, browserArtifactsWithUrls, openBrowserArtifactFile, readBrowserArtifacts, resolveBrowserTaskArtifactDir } from "../browser-artifacts.ts";
 import { browserTaskArtifactDirCandidates } from "../runner-options.ts";
 import { runnerContextReuseFromPayload } from "../context-reuse.ts";
 import { isDockerSessionSource, type TaskSnapshotStore } from "../store.ts";
@@ -56,11 +56,9 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
     const browserTaskDir = await resolveBrowserTaskArtifactDir(browserTaskArtifactDirCandidates(task, config));
     const browserArtifacts = await readBrowserArtifacts(browserTaskDir);
     const dockerTask = usesDockerPlaywright(config, task);
-    const playwrightPreview = dockerTask && playwrightPreviewEnabled
+    const preview = dockerTask && playwrightPreviewEnabled
       ? await dockerPlaywrightPreviewUrl(config, task)
       : await nativePlaywrightPreviewUrl(task, nativeFrames?.(task));
-    const preview = playwrightPreview ?? (task.status === "RUNNING" && !dockerTask && isDockerPreviewTask(task) && !skipDockerSelenium(config, task)
-      ? browserPreviewUrlForTask(config, task.id) : undefined);
     const subagentThreads = await readSubagentThreads(task, logs, (fields, message) => request.log.debug(fields, message));
     const storedSession = await store.getSession(taskId);
     const user = oauthUserFromRequest(request);
@@ -93,7 +91,7 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
       ),
       ...(browserRecordingPending && { browserRecordingPending: true }),
       browserPreviewUrl: preview,
-      ...(playwrightPreview ? { browserPreviewStatus: "ready" } : {}),
+      ...(preview ? { browserPreviewStatus: "ready" } : {}),
       auditEvents: (await store.listAuditEvents({ taskId }))
         .filter(event => !ownedTerminal || !event.action.startsWith("session_") ||
           session && (!event.actor || event.actor.gitlabUserId === session.gitlabUserId))
