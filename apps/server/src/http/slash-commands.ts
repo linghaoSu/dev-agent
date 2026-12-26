@@ -344,6 +344,7 @@ export async function handleExistingSessionOpenCommand(input: {
     taskId: activeSession.taskId,
     webUrl: activeSession.details.webUrl,
     cliCommand: activeSession.details.cliCommand,
+    ...(activeSession.details.waitingForAttach ? { waitingForAttach: true } : {}),
   };
 }
 

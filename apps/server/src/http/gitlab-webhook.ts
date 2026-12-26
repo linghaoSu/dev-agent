@@ -7,7 +7,7 @@ import { getNoteBody, gitLabWebhookNoteId, headShaFromMergeRequestPayload, issue
 import { GITLAB_REVIEW_NOTE_RERUN_REASON, parseSlashCommand, type AgentName, type GitLabWebhookPayload, type SlashCommand, type Task } from "@ci-agent/shared";
 import { ISSUE_PLAN_TRIGGER_LABELS, ISSUE_PLANNED_IMPLEMENTATION_LABELS } from "../config.ts";
 import { SessionCredentialDeniedError } from "../session.ts";
-import { cancelActiveMergeRequestTasks, enqueueWithQueuedStatusNote, failTaskSetup, lifecycleEventTimeFromPayload, loadSkillsForTask, messageFromError, stopMergeRequestContainer, type CancelTaskOptions } from "./task-enqueue.ts";
+import { cancelActiveMergeRequestTasks, enqueueWithQueuedStatusNote, failTaskSetup, lifecycleEventTimeFromPayload, loadSkillsForTask, stopMergeRequestContainer, type CancelTaskOptions } from "./task-enqueue.ts";
 import { handleIssuePlanCommand, postIssueAssignmentHandoff, queueIssueAutomationFromLabel } from "./issue-plan.ts";
 import { headShaFromMergeRequestDetails, interruptWorkOnMergeRequestPush, liveBotReviewAssignment, queueAssignedMergeRequestReview, closeTimeForConfirmedRemoval, queueMergeRequestReviewFollowup, resolveAssignedReviewTask, resolveAutoAssignedBotReviewerTask } from "./merge-request-review.ts";
 import { handleMergeRequestPlanCommand, isMergeRequestPlanCommandPayload, queueMergeRequestPlanFromSlashCommand } from "./merge-request-plan.ts";
@@ -882,9 +882,14 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
           // expected, retryable outcome — the SESSION_OPEN task must reach a
           // terminal state with a clear GitLab hint, not linger PENDING
           // behind a 500 (a previous review review).
+          const reason = error instanceof SessionCredentialDeniedError ? error.reason :
+            error instanceof InteractiveExecutableUnavailableError ? "agent_executable_unavailable" : "busy_or_error";
+          const retryCommand = `\`/session open --agent ${task.agent}\``;
           const errorMessage = error instanceof SessionCredentialDeniedError
             ? error.userMessage
-            : messageFromError(error);
+            : reason === "agent_executable_unavailable"
+              ? `Runner 镜像找不到 ${task.agent} 的可执行文件。请联系管理员安装或配置该工具，然后重新执行 ${retryCommand}。`
+              : `CI Agent 暂时无法开启交互会话。请稍后重新执行 ${retryCommand}。`;
           await store.addLog(task.id, "system", `Interactive session open failed: ${errorMessage}`).catch(() => undefined);
           // The FAILED write is the terminal-state guarantee itself: startup
           // recovery excludes session commands, so a swallowed write failure
@@ -904,16 +909,9 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
             // The gate's own note is the only one that says where to bind a
             // credential, so it replaces the generic wording rather than being
             // posted alongside it — this stays the single note on the MR.
-            body: error instanceof SessionCredentialDeniedError
-              ? error.comment
-              : `CI Agent 无法开启交互会话：${errorMessage}。请稍后重新执行 /session open。`,
+            body: error instanceof SessionCredentialDeniedError ? error.comment : errorMessage,
           }).catch(() => undefined);
-          return commandReply.send({
-            status: "session_open_failed",
-            reason: error instanceof SessionCredentialDeniedError ? error.reason :
-              error instanceof InteractiveExecutableUnavailableError ? "agent_executable_unavailable" : "busy_or_error",
-            taskId: task.id,
-          });
+          return commandReply.send({ status: "session_open_failed", reason, taskId: task.id });
         }
         await store.addLog(task.id, "system", "Interactive session opened");
         await store.updateTask(task.id, {
