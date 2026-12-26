@@ -32,6 +32,7 @@ export interface ReviewActorTemplateInput {
   reviewOrigin: string;
   images: { codex: string; checkout: string; manager: string };
   playwright?: { image: string; previewOrigin: string };
+  /** Claude and API-key addons share the supervisor's CI_AGENT_CLAUDE_* transport. */
   modelGateway?: { model: string; effort?: string; claudeImage?: string };
   testOrigins?: string[];
   projectReferenceOrigin?: string;

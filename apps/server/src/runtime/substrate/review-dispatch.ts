@@ -3,6 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { GitLabClient } from "@ci-agent/gitlab";
 import { isCodingAgentAddon, type Task } from "@ci-agent/shared";
 import { SubstrateControlError } from "@ci-agent/runner/src/substrate/control.ts";
+import { codingAgentAddon, substrateAddonGateway, type CodingAgentAddon } from "../../coding-agent-addons.ts";
 import { publicMrQuestionFromTask } from "../../review-question/public-task.ts";
 import { isPinnedSubstrateReview } from "../../runner-route.ts";
 import { commitsWithRebase, frozenRebaseRefs } from "../../rebase-task-payload.ts";
@@ -25,7 +26,7 @@ export type ReviewLaunchPlan = Omit<ActorRunPlan, "taskId" | "runId" | "targetSh
 interface ReviewDispatchDependencies {
   modelProvider?: "openai-api-key-fixture" | "codex-native-oauth";
   claudeEnabled?: boolean;
-  anthropicAddons?: readonly string[];
+  codingAgentAddons?: CodingAgentAddon[];
   project: { id: number; pathWithNamespace: string };
   allowRebase?: boolean;
   allowMrFixPlan?: boolean;
@@ -129,13 +130,13 @@ export class SubstrateReviewDispatcher {
   get fullUpdateOnly() { return this.deps.fullUpdateOnly === true; }
   get buildCodeIndexes() { return this.deps.buildCodeIndexes; }
 
-  private usesAnthropicGateway(agent: Task["agent"]) {
-    return agent === "claude" ? this.deps.claudeEnabled === true
-      : isCodingAgentAddon(agent) && this.deps.anthropicAddons?.includes(agent) === true;
+  private apiKeyGateway(agent: Task["agent"]) {
+    if (agent === "claude" && this.deps.claudeEnabled) return "claude-apikey" as const;
+    return substrateAddonGateway(codingAgentAddon(this.deps, agent))?.gateway;
   }
 
   modelProviderFor(task: Task) {
-    return this.usesAnthropicGateway(task.agent) ? "claude-apikey" : this.modelProvider;
+    return task.agent === "codex" ? this.modelProvider : this.apiKeyGateway(task.agent);
   }
 
   supports(task: Task): boolean {
@@ -146,7 +147,7 @@ export class SubstrateReviewDispatcher {
   requiresInitialReview(task: SubstrateReviewScope): boolean {
     return (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW")
       // A missing addon image must fail admission here, never change the backend.
-      && (task.agent === "codex" || isCodingAgentAddon(task.agent) || this.usesAnthropicGateway(task.agent))
+      && (task.agent === "codex" || isCodingAgentAddon(task.agent) || this.apiKeyGateway(task.agent) !== undefined)
       && task.project.id === this.deps.project.id && task.project.pathWithNamespace === this.deps.project.pathWithNamespace;
   }
 
@@ -230,7 +231,7 @@ export class SubstrateReviewDispatcher {
         || (planKind === "mr-fix-plan" && this.deps.allowMrFixPlan === true && this.modelProvider === "codex-native-oauth"));
     const supportedAgentTask = task.agent === "codex"
       ? issuePlan || directApprovedIssue || mergeRequest || this.requiresProjectChangeNotice(task)
-      : this.usesAnthropicGateway(task.agent) && Boolean(task.mergeRequest)
+      : this.apiKeyGateway(task.agent) !== undefined && Boolean(task.mergeRequest)
         && (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW");
     return task.project.id === this.deps.project.id && task.project.pathWithNamespace === this.deps.project.pathWithNamespace
       && supportedAgentTask

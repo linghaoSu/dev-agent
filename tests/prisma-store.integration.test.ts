@@ -874,8 +874,14 @@ describePrisma("Substrate review intake receipts", () => {
     { agent: "claude", method: "apikey", gateway: "claude-apikey", trigger: "SLASH_REVIEW", allowed: true },
     { agent: "addon-ink", method: "oauth", gateway: "claude-apikey", trigger: "SLASH_REVIEW", allowed: true },
     { agent: "addon-ink", method: "apikey", gateway: "claude-apikey", trigger: "MR_ASSIGNED_REVIEW", allowed: true },
+    { agent: "addon-agy", method: "apikey", gateway: "gemini-apikey", trigger: "SLASH_REVIEW", allowed: true },
+    { agent: "addon-agy", method: "oauth", gateway: "gemini-apikey", trigger: "SLASH_REVIEW", allowed: false },
+    { agent: "addon-agy", method: "apikey", gateway: "claude-apikey", trigger: "SLASH_REVIEW", allowed: false },
+    { agent: "addon-ink", method: "apikey", gateway: "gemini-apikey", trigger: "SLASH_REVIEW", allowed: false },
+    { agent: "claude", method: "apikey", gateway: "gemini-apikey", trigger: "SLASH_REVIEW", allowed: false },
+    { agent: "addon-agy", method: "apikey", gateway: "gemini-apikey", trigger: "MR_UPDATED_REVIEW", allowed: false },
     { agent: "claude", method: "apikey", gateway: "claude-apikey", trigger: "MR_UPDATED_REVIEW", allowed: false },
-  ] as const)("binds the $gateway lease only on admitted $trigger", async ({ agent, method, gateway, trigger, allowed }) => {
+  ] as const)("binds $gateway only to admitted $agent $method on $trigger", async ({ agent, method, gateway, trigger, allowed }) => {
     const db = await freshPrismaClient();
     const tasks = new PrismaTaskStore(db);
     const runs = new PrismaActorRunStore(db);
@@ -884,11 +890,11 @@ describePrisma("Substrate review intake receipts", () => {
     const sha = "f".repeat(40);
     const credential = await tasks.createCredential({ agent, method, label: "native-model-fixture",
       ownerGitlabUserId: 1, ownerUsername: "tester" });
-    const model = gateway === "claude-apikey" ? "claude-sonnet-4-6" : "gpt-5.4";
-    const addon = agent === "addon-ink" ? { agentAddon: agent } : {};
+    const model = gateway === "gemini-apikey" ? "gemini-3.8-flash" : gateway === "claude-apikey" ? "claude-sonnet-4-6" : "gpt-5.4";
+    const addon = agent.startsWith("addon-") ? { agentAddon: agent } : {};
     const task = await tasks.createTask({ trigger, agent, project, headSha: sha,
       mergeRequest: { iid: 17, sourceBranch: "topic", targetBranch: "main" },
-      payload: { ...(agent === "addon-ink" ? { runnerSubstrateReview: true } : {}),
+      payload: { ...(addon.agentAddon ? { runnerSubstrateReview: true } : {}),
         providerResolved: { actual: "custom", gateway, model, credentialId: credential.id } } });
     await tasks.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00.000Z" });
     const reviewMode = trigger === "MR_UPDATED_REVIEW" ? { reviewMode: "updated" as const } : {};
@@ -903,6 +909,11 @@ describePrisma("Substrate review intake receipts", () => {
     expect(await receipts.bindManagerKey(task.id, actor, publicKey.export({ format: "jwk" }).x!)).toBe("accepted");
     expect(await receipts.modelBinding(actor, project, gateway))
       .toEqual(allowed ? { ...addon, runId: task.id, taskId: task.id, model, credentialId: credential.id } : undefined);
+    if (addon.agentAddon) {
+      expect(Boolean(await receipts.checkoutLease(task.id, actor))).toBe(allowed);
+      const other = { id: 2, pathWithNamespace: "another/project" };
+      expect(Boolean(await receipts.modelBinding(actor, other, gateway, [project]))).toBe(allowed);
+    }
     await db.substrateActorRun.update({ where: { runId: task.id }, data: { reviewScope: "stateless" } });
     expect(await receipts.input(actor)).toBeUndefined();
     const stale = { ...actor, epoch: "previous" };
@@ -912,7 +923,7 @@ describePrisma("Substrate review intake receipts", () => {
     expect(await receipts.modelBinding({ ...actor, epoch: task.id }, project, gateway))
       .toEqual(allowed ? { ...addon, runId: task.id, taskId: task.id, model, credentialId: credential.id } : undefined);
     await db.substrateActorRun.update({ where: { runId: task.id }, data: { reviewScope: null } });
-    if (agent === "addon-ink") {
+    if (addon.agentAddon) {
       await db.agentCredential.update({ where: { id: credential.id }, data: { agent: "addon-pen" } });
       expect(await receipts.modelBinding(actor, project, gateway)).toBeUndefined();
       await db.agentCredential.update({ where: { id: credential.id }, data: { agent } });

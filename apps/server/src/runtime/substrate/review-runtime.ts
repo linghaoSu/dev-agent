@@ -1,4 +1,4 @@
-import { codingAgentAddon, type CodingAgentAddon } from "../../coding-agent-addons.ts";
+import { codingAgentAddon, substrateAddonGateway, type CodingAgentAddon } from "../../coding-agent-addons.ts";
 import { readProjectTestEgress } from "../../project-test-egress.ts";
 import { reviewTestEgress, testEgressRule, type ReviewTestEgress } from "./review-test-egress.ts";
 import { waitForReviewStore, type ReviewStoreClaim, type ReviewStoreConsumer } from "./review-store-consumer.ts";
@@ -116,16 +116,16 @@ export function packCheckoutProject(atespace: string, review: ReviewRuntimeOptio
     ...review.project, allowUpdatedReview: review.allowUpdatedReview, largeReviewScratch: review.largeReviewScratch,
     async matchesTemplate(task: Task, version: string, signal: AbortSignal) {
       const saved = providerResolvedFromTask(task);
-      const claudeImage = codingAgentAddon(review, task.agent)?.substrateAnthropicImage;
-      if (task.agent !== "codex" && !claudeImage) return false;
-      if (saved?.gateway !== (claudeImage ? "claude-apikey" : "codex-native-oauth") || !saved.model || !saved.credentialId) return false;
+      const addon = substrateAddonGateway(codingAgentAddon(review, task.agent));
+      if (task.agent !== "codex" && !addon) return false;
+      if (saved?.gateway !== (addon?.gateway ?? "codex-native-oauth") || !saved.model || !saved.credentialId) return false;
       const playwright = (task.payload as Record<string, unknown>).substrateVisualVerification === "enabled"
         ? review.playwright : undefined;
       const resources = resolveSubstrateActorResources(review.resources);
       const expected = buildReviewActorTemplate({ ...review, atespace, resources, playwright, skillStore: Boolean(review.skillCheckoutImage),
         images: { ...review.images, codex: playwright?.codexImage ?? review.images.codex,
           checkout: review.skillCheckoutImage ?? review.images.checkout },
-        modelGateway: { model: saved.model, effort: saved.modelEffort, claudeImage },
+        modelGateway: { model: saved.model, effort: saved.modelEffort, claudeImage: addon?.image },
       });
       if (expected.templateVersion === version) return true;
       // Only resource limits can come from the run's pinned template. Capacity settings may have changed since launch.
@@ -166,15 +166,15 @@ export function reviewActorPlan(control: Control, atespace: string, review: Revi
   const directBrowser = issueBrowser && directManager
     ? { ...issueBrowser, images: { ...issueBrowser.images, manager: directManager } } : undefined;
   if (directBrowser) buildReviewActorTemplate(directBrowser);
-  const anthropicImages = [
+  const apiKeyImages = [
     ...(review.claude ? [review.claude.image] : []),
-    ...(review.codingAgentAddons ?? []).flatMap(addon => addon.substrateAnthropicImage ?? []),
+    ...(review.codingAgentAddons ?? []).flatMap(addon => substrateAddonGateway(addon)?.image ?? []),
   ];
-  for (const image of anthropicImages) {
-    if (review.model.provider !== "codex-native-oauth") throw new Error("Substrate Claude requires a production model gateway configuration");
-    const claudeDigest = image.split("@")[1];
-    if ([images.codex, playwright?.codexImage].some(image => image && image.split("@")[1] === claudeDigest)) {
-      throw new Error("Substrate Claude requires an independent digest-pinned image");
+  for (const image of apiKeyImages) {
+    if (review.model.provider !== "codex-native-oauth") throw new Error("Substrate API key reviews require a production model gateway configuration");
+    const digest = image.split("@")[1];
+    if ([images.codex, playwright?.codexImage].some(image => image && image.split("@")[1] === digest)) {
+      throw new Error("Substrate API key reviews require an independent digest-pinned image");
     }
     buildReviewActorTemplate({ ...plainTemplate,
       modelGateway: { model: "claude", claudeImage: image } });
@@ -198,16 +198,16 @@ export function reviewActorPlan(control: Control, atespace: string, review: Revi
     },
     plan: async (task: Task | undefined, prior: ActorRun | undefined, signal: AbortSignal, claim?: ReviewStoreClaim,
       progress?: (phase: string) => Promise<void>): Promise<ReviewLaunchPlan> => {
-      const addon = task && isCodingAgentAddon(task.agent);
-      const claudeImage = addon ? codingAgentAddon(review, task.agent)?.substrateAnthropicImage : review.claude?.image;
-      if (addon && !claudeImage) throw new Error("Substrate addon review is disabled");
-      const gateway = task?.agent === "claude" || addon
-        ? claudeImage && "claude-apikey"
-        : review.model.provider === "codex-native-oauth" ? "codex-native-oauth" : undefined;
-      if (task?.agent === "claude" && !gateway) throw new Error("Substrate Claude review is disabled");
+      const addon = task && substrateAddonGateway(codingAgentAddon(review, task.agent));
+      if (isCodingAgentAddon(task?.agent) && !addon) throw new Error("Substrate addon review is disabled");
+      const claudeImage = task?.agent === "claude" ? review.claude?.image : addon?.image;
+      if (task?.agent === "claude" && !claudeImage) throw new Error("Substrate Claude review is disabled");
+      const gateway = addon?.gateway ?? (task?.agent === "claude" ? "claude-apikey"
+        : review.model.provider === "codex-native-oauth" ? "codex-native-oauth" : undefined);
       const saved = task && providerResolvedFromTask(task);
       if (gateway && (saved?.gateway !== gateway || !saved.model || !saved.credentialId)) {
-        throw new Error(gateway === "claude-apikey" ? "Substrate review requires a saved Claude API key model binding"
+        throw new Error(gateway === "gemini-apikey" ? "Substrate review requires a saved Gemini API key model binding"
+          : gateway === "claude-apikey" ? "Substrate review requires a saved Claude API key model binding"
           : "Substrate review requires a saved Codex OAuth model binding");
       }
       const capacityOverride = await readCapacity?.().catch(() => undefined);
@@ -254,9 +254,7 @@ export function reviewActorPlan(control: Control, atespace: string, review: Revi
       const imagesForTask = browserForTask?.images ?? approvedImplementation?.images ?? templateInput.images;
       const templateFor = (selectedImages: ReviewActorTemplateInput["images"]) => gateway && saved?.model
         ? buildReviewActorTemplate({ ...templateInput,
-          modelGateway: { model: saved.model, effort: saved.modelEffort,
-            ...(gateway === "claude-apikey" ? { claudeImage } : {}),
-          },
+          modelGateway: { model: saved.model, effort: saved.modelEffort, claudeImage },
           ...(skillCheckout ? { skillStore: true, images: { ...selectedImages, checkout: skillCheckout } }
             : { images: selectedImages }),
           ...(projectNotice ? { projectReferenceOrigin: gitlabOrigin,
@@ -387,7 +385,7 @@ export async function loadSubstrateRuntime(input: {
       dependencyScan?.scanOrigin, ...(input.goHoverNetwork ? goHoverServices(input.goHoverNetwork).services : [])]
       .flatMap(value => value && URL.parse(value)?.hostname ? [new URL(value).hostname] : []);
     const readTestOrigins = reviewTestEgress(id => readProjectTestEgress(input.db, id), testEgressReservedHosts);
-    const codingAgentAddons = input.codingAgentAddons?.filter(addon => addon.substrateAnthropicImage) ?? [];
+    const codingAgentAddons = input.codingAgentAddons?.filter(substrateAddonGateway) ?? [];
     const primary = review;
     const makeDispatcher = (review: SubstrateReviewOptions, additional: SubstrateReviewDispatcher[] = []) => {
       const index = review?.allowUpdatedReview && review.gitlabCredentialUri && review.indexImage ? buildReadOnlyActorTemplate({
@@ -418,7 +416,7 @@ export async function loadSubstrateRuntime(input: {
         buildCodeIndexes: reviewIndexes ? reviewIndexes.build.bind(reviewIndexes) : undefined,
         allowProjectChangeNotice: review.changeNotice !== undefined,
         claudeEnabled: Boolean(review.claude),
-        anthropicAddons: codingAgentAddons.map(addon => addon.id),
+        codingAgentAddons,
         ...reviewActorPlan(control, atespace, { ...review, codingAgentAddons }, input.gitlabBaseUrl, reaper.parkPredecessor,
           review === primary ? async () => (await readSubstrateDeploymentConfig(input.configFile)).review?.inFlightCodex : undefined,
           review === primary && review.playwright?.preparedVueStore && viewHover && viewPrewarmReceipts && input.hoverProtocol && input.store

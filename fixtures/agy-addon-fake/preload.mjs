@@ -1,0 +1,19 @@
+import assert from "node:assert/strict";
+import childProcess from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { fileURLToPath } from "node:url";
+
+// Substitute only the external CLI and network in this test process.
+const { spawnSync } = childProcess;
+childProcess.spawnSync = (file, args, options) => {
+  assert.equal(file, "/usr/local/bin/agy");
+  return spawnSync(process.execPath, [fileURLToPath(new URL("agy.mjs", import.meta.url)), ...args], options);
+};
+syncBuiltinESMExports();
+
+globalThis.fetch = async (url, { headers, redirect }) => {
+  writeFileSync("probe.json", JSON.stringify({ url, headers, redirect }));
+  const status = Number(process.env.FAKE_STATUS ?? 200);
+  return Response.json(status === 200 ? { models: [{ name: "models/gemini-test" }] } : { error: headers["x-goog-api-key"] }, { status });
+};

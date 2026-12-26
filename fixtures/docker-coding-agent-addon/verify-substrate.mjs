@@ -9,7 +9,9 @@ mkdirSync("/run/ci-agent-control", { mode: 0o700 });
 writeFileSync("/run/ci-agent-control/token", token, { mode: 0o400 });
 const runner = spawn("/usr/local/bin/ci-agent-runner", ["claude-review"], {
   stdio: "inherit",
-  env: { PATH: process.env.PATH, CI_AGENT_CLAUDE_GATEWAY_ORIGIN: "https://gateway.example.test", CI_AGENT_CLAUDE_MODEL: "ink-model" },
+  env: { PATH: process.env.PATH, CI_AGENT_CLAUDE_GATEWAY_ORIGIN: "https://gateway.example.test",
+    ...(process.argv[3] === "substrate" ? { CI_AGENT_CLAUDE_MODEL: "gemini-3.8-flash", CI_AGENT_CLAUDE_EFFORT: "high" }
+      : { CI_AGENT_CLAUDE_MODEL: "ink-model" }) },
 });
 const url = "http://127.0.0.1:8091/runs/addon-ink-task";
 const headers = { Authorization: "Bearer " + token };

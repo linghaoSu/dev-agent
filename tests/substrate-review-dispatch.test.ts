@@ -2,6 +2,7 @@ import { ActorCacheUnavailable } from "../apps/server/src/runtime/substrate/acto
 import type { ReviewLaunchPlan } from "../apps/server/src/runtime/substrate/review-dispatch.ts";
 import { parseAgentTranscript, type Task } from "../packages/shared/src/index.ts";
 import { describe, expect, it, vi } from "vitest";
+import type { CodingAgentAddon } from "../apps/server/src/coding-agent-addons.ts";
 
 import { REVIEW_VIEW_COMPARE_INPUT_DIR, REVIEW_VIEW_COMPARE_INPUT_FILE } from "../apps/server/src/prompt-contract.ts";
 import { captureNativeViewExplanation } from "../apps/server/src/runtime/substrate/view-explanation-input.ts";
@@ -21,7 +22,7 @@ const approval = { targetSha: head, status: "completed" as const, review: { chan
 const liveMr = { source_branch: "topic", target_project_id: project.id, state: "opened", iid: 7, project_id: 42, source_project_id: 42, sha: head,
   target_branch: "main", diff_refs: { head_sha: head, base_sha: base } };
 
-function fixture(options: { projectEnvironmentRevision?: (id: number) => Promise<string | undefined>; usesPlaywright?: (task: Task) => boolean; allowViewGeneration?: boolean; allowRebase?: boolean; allowViewExplanation?: boolean; skillStore?: boolean; allowIssuePlan?: boolean; allowMrFixPlan?: boolean; allowApprovedMrImplementation?: boolean; allowApprovedIssueImplementation?: boolean; allowUpdatedReview?: boolean; claudeEnabled?: boolean; anthropicAddons?: string[]; modelProvider?: "codex-native-oauth" | "openai-api-key-fixture" } = {}) {
+function fixture(options: { projectEnvironmentRevision?: (id: number) => Promise<string | undefined>; usesPlaywright?: (task: Task) => boolean; allowViewGeneration?: boolean; allowRebase?: boolean; allowViewExplanation?: boolean; skillStore?: boolean; allowIssuePlan?: boolean; allowMrFixPlan?: boolean; allowApprovedMrImplementation?: boolean; allowApprovedIssueImplementation?: boolean; allowUpdatedReview?: boolean; claudeEnabled?: boolean; codingAgentAddons?: CodingAgentAddon[]; modelProvider?: "codex-native-oauth" | "openai-api-key-fixture" } = {}) {
   let staged: SubstrateReviewInput | undefined;
   const stageInput = vi.fn(async (_taskId: string, _owner: string, _runId: string, input: SubstrateReviewInput) => {
     staged = input;
@@ -281,15 +282,23 @@ describe("opt-in native Substrate review dispatcher", () => {
     expect(start).toHaveBeenCalledTimes(1);
   });
 
-  it("pins addon reviews to the deployed project even when no compatible image is available", () => {
-    const slash: Task = { ...task, agent: "addon-ink", trigger: "SLASH_REVIEW", payload: { providerRequest: { agent: "addon-ink" } } };
-    const { dispatcher } = fixture({ modelProvider: "codex-native-oauth", anthropicAddons: ["addon-ink"] });
+  it.each([
+    ["addon-ink", "substrateAnthropicImage", "claude-apikey"],
+    ["addon-agy", "substrateGeminiImage", "gemini-apikey"],
+  ] as const)("pins %s to the deployed project even when no compatible image is available", (agent, field, gateway) => {
+    const slash: Task = { ...task, agent, trigger: "SLASH_REVIEW", payload: { providerRequest: { agent } } };
+    const { dispatcher } = fixture({ modelProvider: "codex-native-oauth", codingAgentAddons: [
+      { id: agent, displayName: agent, login: ["apikey"], image: "example.org/cli@sha256:" + "a".repeat(64),
+        [field]: "example.org/review@sha256:" + "b".repeat(64) },
+    ] });
     expect(dispatcher.supports(slash)).toBe(true);
-    expect(dispatcher.modelProviderFor(slash)).toBe("claude-apikey");
+    expect(dispatcher.modelProviderFor(slash)).toBe(gateway);
+    expect(dispatcher.supports({ ...task, agent })).toBe(true);
+    expect(dispatcher.supports({ ...task, agent, trigger: "MR_UPDATED_REVIEW" })).toBe(false);
     const disabled = fixture({ modelProvider: "codex-native-oauth" }).dispatcher;
     expect(disabled.requiresInitialReview(slash)).toBe(true);
     expect(disabled.supports(slash)).toBe(false);
-    expect(dispatcher.supports({ ...slash, agent: "addon-pen" })).toBe(false);
+    expect(dispatcher.supports({ ...task, agent: "addon-pen" })).toBe(false);
   });
 
   it("allows only a matching explicit agent on a native slash review", () => {

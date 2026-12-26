@@ -1,11 +1,13 @@
 import { isCodingAgentAddon } from "@ci-agent/shared";
-import { codingAgentAddon } from "../../coding-agent-addons.ts";
+import { codingAgentAddon, substrateAddonGateway } from "../../coding-agent-addons.ts";
 import type { AppConfig } from "../../config.ts";
 import { credentialServerDir } from "../../credential-dirs.ts";
 import { readAddonApiKey, readNativeClaudeApiKey } from "../../credential-storage.ts";
 import type { AgentCredentialStore } from "../../store.ts";
 import type { substrateActorVerifier } from "./review-intake.ts";
 import type { AdditionalReviewProject, SubstrateReviewReceipts } from "./review-receipt.ts";
+
+export type ReviewApiKeyGateway = "claude-apikey" | "gemini-apikey";
 
 export function authorizeSubstrateClaudeReview(input: {
   project: { id: number; pathWithNamespace: string };
@@ -15,10 +17,10 @@ export function authorizeSubstrateClaudeReview(input: {
   config: Pick<AppConfig, "credentialsRoot" | "codingAgentAddons">;
   additional?: readonly AdditionalReviewProject[];
 }) {
-  return async (token: string) => {
+  return async (token: string, gateway: ReviewApiKeyGateway = "claude-apikey") => {
     const actor = await input.verify(token);
     if (!actor) return;
-    const bound = () => input.receipts.modelBinding(actor, input.project, "claude-apikey", input.additional);
+    const bound = () => input.receipts.modelBinding(actor, input.project, gateway, input.additional);
     const binding = await bound();
     if (!binding) return;
     const credential = await input.store.getCredential(binding.credentialId);
@@ -26,10 +28,11 @@ export function authorizeSubstrateClaudeReview(input: {
     const dir = credentialServerDir(input.config, credential.storageDir ?? credential.id);
     let apiKey: string | undefined;
     if (isCodingAgentAddon(binding.agentAddon)) {
-      if (credential.agent !== binding.agentAddon || !codingAgentAddon(input.config, binding.agentAddon)?.substrateAnthropicImage ||
-          (credential.method !== "apikey" && credential.method !== "oauth")) return;
+      const addon = codingAgentAddon(input.config, binding.agentAddon);
+      if (credential.agent !== binding.agentAddon || substrateAddonGateway(addon)?.gateway !== gateway ||
+          (credential.method !== "apikey" && !(gateway === "claude-apikey" && credential.method === "oauth"))) return;
       apiKey = await readAddonApiKey(dir);
-    } else if (credential.agent === "claude" && credential.method === "apikey" && !binding.agentAddon) {
+    } else if (gateway === "claude-apikey" && credential.agent === "claude" && credential.method === "apikey" && !binding.agentAddon) {
       apiKey = await readNativeClaudeApiKey(dir);
     }
     if (!apiKey) return;
