@@ -9,6 +9,7 @@ import { InlineNotice } from "../ui/inline-notice.tsx";
 import {
   ApiError,
   CodedApiError,
+  cancelMyCopilotDeviceFlow,
   createCredential,
   deleteCredential,
   fetchCustomProviderModels,
@@ -256,15 +257,19 @@ export function credentialValueError(method: CreateMethod, value: string, source
   return null;
 }
 
+function canContinueCopilot(credential: CredentialView) {
+  return credential.copilotPending && (!credential.disabledReason || credential.disabledReason === "copilot_pending");
+}
+
 /** Five mutually exclusive states; the order is the semantics. */
 export function credentialStatus(credential: CredentialView): { tone: "off" | "ok" | "warn" | "unset"; text: string } {
   // Ahead of `disabledReason`: a pending row carries `copilot_pending` there,
   // and rendering it as 已失效 would send the user off to delete a flow they
   // can still finish.
-  if (credential.copilotPending) {
+  if (canContinueCopilot(credential)) {
     return {
       tone: "warn",
-      text: credential.copilotPendingExpired ? "授权已超时，请删除后重新连接" : "待完成 GitHub 授权",
+      text: credential.copilotPendingExpired ? "授权已超时，可重新授权" : "待完成 GitHub 授权",
     };
   }
   if (credential.disabledReason) return { tone: "off", text: disabledReasonText(credential.disabledReason) };
@@ -530,10 +535,9 @@ export function MyCredentialsSection({
   const [copilot, setCopilot] = useState<
     { flow?: CopilotCredentialDeviceFlow; error: string | null; done: boolean } | null
   >(null);
-  // Read by the polling loop's own callback so closing the dialog stops it
-  // without waiting for the interval to elapse.
-  const copilotAbort = useRef(false);
-  useEffect(() => () => { copilotAbort.current = true; }, []);
+  // A late poll from a closed dialog must never take over the next one.
+  const copilotAttempt = useRef(0);
+  useEffect(() => () => { copilotAttempt.current += 1; }, []);
 
   const reportUnauthorized = useCallback(
     (error: unknown) => {
@@ -575,43 +579,52 @@ export function MyCredentialsSection({
     setDialogOpen(false);
   }, []);
 
-  const closeCopilot = useCallback(() => {
-    copilotAbort.current = true;
+  // The pending row exists from the first request. Even cancellation needs a list refresh.
+  const closeCopilot = useCallback(async () => {
+    copilotAttempt.current += 1;
     setCopilot(null);
-    // The row exists from the first request onward (pending or connected), so
-    // the list must be refreshed on every close path, cancel included.
+    if (copilot?.flow && !copilot.done) {
+      await cancelMyCopilotDeviceFlow(copilot.flow).catch(reportUnauthorized);
+    }
     void reload();
-  }, [reload]);
+  }, [copilot, reload, reportUnauthorized]);
 
   /**
    * Opens the flow and then polls at GitHub's own interval until the user
    * authorizes, the code expires or the dialog closes. RFC 8628's `slow_down`
    * adds 5 seconds permanently, which the server relays verbatim.
    */
-  const startCopilot = useCallback(async (label?: string) => {
-    copilotAbort.current = false;
+  const startCopilot = useCallback(async (target: Parameters<typeof startMyCopilotDeviceFlow>[0]) => {
+    const attempt = ++copilotAttempt.current;
     setCopilot({ error: null, done: false });
     let flow: CopilotCredentialDeviceFlow;
     try {
-      flow = await startMyCopilotDeviceFlow(label);
+      flow = await startMyCopilotDeviceFlow(target);
     } catch (error) {
+      if (copilotAttempt.current !== attempt) return;
       reportUnauthorized(error);
       setCopilot({ error: copilotFlowErrorMessage(error), done: false });
+      return;
+    }
+    if (copilotAttempt.current !== attempt) {
+      await cancelMyCopilotDeviceFlow(flow).catch(reportUnauthorized);
+      await reload();
       return;
     }
     setCopilot({ flow, error: null, done: false });
     await reload();
     let intervalMs = flow.intervalSeconds * 1000;
     const deadline = Date.now() + flow.expiresInSeconds * 1000;
-    while (!copilotAbort.current) {
+    while (copilotAttempt.current === attempt) {
       await new Promise((resolve) => setTimeout(resolve, intervalMs));
-      if (copilotAbort.current) return;
+      if (copilotAttempt.current !== attempt) return;
       if (Date.now() > deadline) {
         setCopilot({ flow, error: "授权码已过期，请重新发起连接", done: false });
         return;
       }
       try {
         const result = await pollMyCopilotDeviceFlow(flow.credentialId, flow.deviceCode);
+        if (copilotAttempt.current !== attempt) return;
         if (!result.pending) {
           setCopilot({ flow, error: null, done: true });
           await reload();
@@ -619,6 +632,7 @@ export function MyCredentialsSection({
         }
         if (result.slowDown) intervalMs += 5000;
       } catch (error) {
+        if (copilotAttempt.current !== attempt) return;
         reportUnauthorized(error);
         setCopilot({ flow, error: copilotFlowErrorMessage(error), done: false });
         await reload();
@@ -728,7 +742,7 @@ export function MyCredentialsSection({
     }
     if (state.source === "copilot") {
       closeDialog();
-      await startCopilot(state.label.trim());
+      await startCopilot({ label: state.label.trim() });
       return;
     }
     setDialog({ ...state, submitting: true, error: null });
@@ -850,6 +864,7 @@ export function MyCredentialsSection({
             key={row.id}
             notice={rowNotice[row.id]}
             onAudit={() => setAuditRow(row)}
+            onCompleteCopilot={() => void startCopilot({ credentialId: row.id })}
             onDelete={() => setPendingDelete(row)}
             onDismissDetail={() => setProbeDetail((map) => withoutProbeDetail(map, row.id))}
             onEditReserve={() => setReserveEditing(row)}
@@ -942,6 +957,7 @@ export function CredentialRow({
   notice,
   verifying,
   onAudit,
+  onCompleteCopilot,
   onDelete,
   onDismissDetail,
   onEditReserve,
@@ -955,6 +971,7 @@ export function CredentialRow({
   notice?: { tone: "ok" | "warn" | "err"; text: string };
   verifying: boolean;
   onAudit?: () => void;
+  onCompleteCopilot?: () => void;
   onDelete: () => void;
   onDismissDetail: () => void;
   onEditReserve?: () => void;
@@ -968,13 +985,18 @@ export function CredentialRow({
     ? "该 Agent 不支持交互登录" : interactiveLoginBlockReason(credential);
   const supportsReserve = ((credential.agent === "codex" && credential.method === "oauth") || credential.method === "copilot")
     && !credential.disabledReason && !credential.copilotPending && !credential.readOnlyMigrated;
-  let primaryAction: "verify" | "login" | "delete" | "audit" = "verify";
+  let primaryAction: "verify" | "login" | "copilot" | "audit" = "verify";
   if (!canWrite || blockReason) primaryAction = "audit";
-  if (canWrite && credential.copilotPendingExpired) primaryAction = "delete";
+  if (canWrite && onCompleteCopilot && canContinueCopilot(credential)) primaryAction = "copilot";
   if (canWrite && !verifying && !loginBlockReason && (loggingIn || credential.verifiedOk === false || credential.disabledReason)) {
     primaryAction = "login";
   }
   const actions = {
+    copilot: primaryAction === "copilot" ? (
+      <button key="copilot" className="btn" data-testid={`cred-complete-${credential.id}`} onClick={onCompleteCopilot} type="button">
+        {credential.copilotPendingExpired ? "重新授权" : "完成授权"}
+      </button>
+    ) : null,
     verify: (
       <button key="verify"
         className="btn"

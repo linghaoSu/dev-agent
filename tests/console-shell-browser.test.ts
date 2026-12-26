@@ -28,6 +28,8 @@ const lifecycle = new URL(location.href).searchParams.has("credentials-lifecycle
 const verifiedToday = new Date();
 verifiedToday.setHours(9, 12, 0, 0);
 let interactiveStarts = 0;
+const copilotStarts = [], copilotCancels = [];
+let finishOldPoll;
 let releaseStarredQueue;
 const starredQueuePending = new Promise(resolve => { releaseStarredQueue = resolve; });
 const networkFetch = window.fetch.bind(window);
@@ -87,6 +89,26 @@ window.fetch = (input, options) => {
     if (options?.method !== "POST") return Promise.resolve(Response.json({}));
     interactiveStarts += 1;
     return Promise.resolve(Response.json({ error: "测试用 Runner 暂时不可用" }, { status: 503 }));
+  }
+  if (pathname === "/api/credentials/copilot/device-flow") {
+    const { credentialId } = JSON.parse(options.body);
+    copilotStarts.push(credentialId);
+    return Promise.resolve(Response.json({
+      credentialId, deviceCode: "synthetic-" + copilotStarts.length, userCode: "TEST-" + credentialId,
+      verificationUri: "https://example.test/device", intervalSeconds: 0, expiresInSeconds: copilotStarts.length === 2 ? -1 : 900,
+    }));
+  }
+  if (pathname.endsWith("/copilot/device-flow/cancel")) {
+    copilotCancels.push(JSON.parse(options.body).deviceCode);
+    return Promise.resolve(new Response(null, { status: 204 }));
+  }
+  if (pathname === "/api/credentials/second/copilot/device-flow/poll") {
+    return new Promise(resolve => { finishOldPoll = () => resolve(Response.json({ pending: false })); });
+  }
+  if (pathname === "/api/credentials/expired/copilot/device-flow/poll") {
+    const credential = responses["/api/credentials"].credentials.find(row => row.id === "expired");
+    Object.assign(credential, { verifiedOk: true, copilotPending: false, copilotPendingExpired: false });
+    return Promise.resolve(Response.json({ pending: false, credential }));
   }
   if (pathname in responses) return Promise.resolve(Response.json(responses[pathname]));
   return Promise.resolve(Response.json({ error: "Unconfigured fixture endpoint" }, { status: 404 }));
@@ -278,7 +300,7 @@ try {
       "Healthy credential history is missing from the row");
     check(!document.body.textContent.includes("fixture-material-must-not-render"), "Credential material reached the page");
     if (lifecycle) {
-      check(primary("stopped").textContent.trim() === "交互登录" && primary("expired").textContent.trim() === "删除",
+      check(primary("stopped").textContent.trim() === "交互登录" && primary("expired").textContent.trim() === "重新授权",
         "Recovery or expiry actions did not follow their credential state");
       primary("healthy").click();
       const row = document.querySelector('[data-testid="cred-row-healthy"]');
@@ -294,8 +316,37 @@ try {
       primary("stopped").click();
       await waitFor(() => interactiveStarts === 1 && document.querySelector('[data-testid="cred-row-stopped"] [role="alert"]'),
         "Interactive login did not use the recovering credential");
+      // Add the second pending row on the next list refresh, after the existing verification capture.
+      responses["/api/credentials"].credentials.push({
+        id: "second", label: "alice-second", method: "copilot", ownerUsername: "alice", ownerGitlabUserId: 42,
+        createdAt: "2026-11-24T08:00:00Z", copilotPending: true,
+      });
+      primary("healthy").click();
+      await waitFor(() => primary("second"), "Second pending credential was not loaded");
+      const code = () => document.querySelector('[data-testid="cred-copilot-code"]')?.textContent;
+      const close = () => document.querySelector('[data-testid="cred-copilot-close"]').click();
+      primary("second").click();
+      await waitFor(() => code() === "TEST-second" && finishOldPoll, "Second row did not start its own authorization");
+      close();
+      await waitFor(() => !code() && copilotCancels.length === 1, "Cancellation did not target the pending attempt");
       primary("expired").click();
-      await waitFor(() => document.querySelector('[data-testid="cred-delete-dialog"]')?.open, "Expired credential skipped delete confirmation");
+      await waitFor(() => code() === "TEST-expired" && document.querySelector('[data-testid="cred-copilot-dialog"] [role="alert"]'),
+        "The expired attempt did not offer a retry");
+      finishOldPoll();
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      check(code() === "TEST-expired", "A cancelled poll took over a later dialog");
+      close();
+      await waitFor(() => !code() && copilotCancels.length === 2, "The expired attempt did not close");
+      primary("expired").click();
+      await waitFor(() => document.querySelector('[data-testid="cred-copilot-done"]'), "The selected credential did not finish");
+      close();
+      await waitFor(() => primary("expired").textContent.trim() === "验证", "The connected row was not refreshed");
+      check(primary("second").textContent.trim() === "完成授权" && copilotStarts.join() === "second,expired,expired" &&
+        copilotCancels.join() === "synthetic-1,synthetic-2", "The authorization changed another pending row");
+      const menu = document.querySelector('[data-testid="cred-row-second"] .credential-row-menu');
+      menu.querySelector("summary").click();
+      menu.querySelector('[data-testid="cred-delete-second"]').click();
+      await waitFor(() => document.querySelector('[data-testid="cred-delete-dialog"]')?.open, "Pending credential skipped delete confirmation");
     } else {
       check(document.querySelectorAll(".credential-type-icon").length === 3, "Credential type icons are missing");
       check(document.querySelector('[data-testid="cred-row-claude"]').textContent.includes("已验证可用") &&

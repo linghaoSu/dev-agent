@@ -1028,15 +1028,25 @@ export interface CopilotCredentialDeviceFlow {
   expiresInSeconds: number;
 }
 
-export async function startMyCopilotDeviceFlow(label?: string): Promise<CopilotCredentialDeviceFlow> {
+export async function startMyCopilotDeviceFlow(target: { label: string } | { credentialId: string }): Promise<CopilotCredentialDeviceFlow> {
   const response = await fetch("/api/credentials/copilot/device-flow", {
     method: "POST",
     credentials: "same-origin",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify(label ? { label } : {}),
+    body: JSON.stringify(target),
   });
   if (!response.ok) throw await codedError(response, "发起 Copilot 连接失败");
   return response.json() as Promise<CopilotCredentialDeviceFlow>;
+}
+
+export async function cancelMyCopilotDeviceFlow({ credentialId, deviceCode }: CopilotCredentialDeviceFlow): Promise<void> {
+  const response = await fetch(`/api/credentials/${credentialId}/copilot/device-flow/cancel`, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ deviceCode }),
+  });
+  if (!response.ok) throw await codedError(response, "取消 Copilot 授权失败");
 }
 
 export async function pollMyCopilotDeviceFlow(
