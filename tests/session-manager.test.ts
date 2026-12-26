@@ -1581,6 +1581,11 @@ describe("SessionManager layered run preference wiring", () => {
     const task = await store.createTask({ ...createReviewInput(), agent });
     const projectPrompt = "Synthetic '$NAME' with \"quotes\"\n$(echo unsafe) `echo unsafe`";
     await store.updateGroupSettings("group", { promptLanguage: "en" });
+    if (agent === "opencode") {
+      await store.upsertRunPreference({ scopeKind: "group", scopeRef: "group" }, {
+        perAgent: { opencode: { model: "synthetic/model" } },
+      });
+    }
     await store.updateProjectSettings(123, { projectPrompt });
     const child = new FakeInteractiveProcess();
     const startInteractive = vi.fn((_launch: InteractiveSessionOptions) => child);
@@ -1609,6 +1614,7 @@ describe("SessionManager layered run preference wiring", () => {
       if (agent === "codex") expect(args.slice(0, 4)).toEqual(["--yolo", "-c", expect.stringMatching(/^developer_instructions=/), "resume"]);
       if (agent === "claude") expect(args.at(-2)).toBe("--append-system-prompt");
       if (agent === "opencode") {
+        expect(args).toContain("synthetic/model");
         expect(JSON.parse(env!.OPENCODE_CONFIG_CONTENT!).instructions).toContain("{env:CI_AGENT_SESSION_INSTRUCTIONS_FILE}");
         await expect(readFile(file)).rejects.toMatchObject({ code: "ENOENT" });
       }
