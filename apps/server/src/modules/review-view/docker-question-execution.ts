@@ -59,10 +59,10 @@ export function createDockerPrivateQuestionExecution(deps: PrivateQuestionEviden
         readPendingDockerAdmission: deps.questions.readPendingDockerAdmission,
         claimPendingDockerAdmission: (admission, owner, until) => deps.questions.claimPendingDockerAdmission(admission, owner, until, runtimeId),
       },
-      onUnclaimed: admission => deps.questions.failUnusableDockerAdmission(admission),
+      onUnclaimed: admission => deps.questions.failUnusableDockerAdmission(task.taskId, admission),
       async authorize(admission, signal) {
         const native = admission.oauth
-          ? await deps.nativeOAuth?.(admission, engineId, signal ?? AbortSignal.timeout(120_000))
+          ? await deps.nativeOAuth?.(admission, engineId, signal)
           : undefined;
         const createRelay = admission.oauth ? undefined : await deps.authorize(admission, signal);
         if (!native && !createRelay) return;

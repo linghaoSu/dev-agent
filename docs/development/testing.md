@@ -33,6 +33,8 @@ For automatic MR repair, `tests/webhook-async-prepare.test.ts` starts without a 
 
 For private review chat, use the same review revision, question, image and explicit parent on both routes. Check that an unrelated viewer cannot read or reuse the answer. Compare completed, stopped and stale states. The [routing matrix](../zh/guide/commands.md#执行端能力对照) lists deployment and interaction differences.
 
+For private question recovery, use a synthetic API key or OAuth credential and revoke its project binding after enqueueing the first question and a follow-up. On Docker, a refusal before the claim can schedule one fresh authorization check after 30 seconds. A duplicate delivery before then must leave the retry intact. On Substrate the signed Actor rechecks access before the model call. Neither backend may launch inference with revoked access or replay a claimed turn. Both private claims are capped at 220 seconds, including 20 seconds for cleanup. The recovery sweep can run later and must confirm Docker removal before settling an uncertain attempt. Check the owner’s failure hint and retry by copying the question, selecting the current context and sending a new turn.
+
 ### Credential gateway rehearsal
 
 Use disposable credentials, a synthetic project and a simulated provider in GitHub Actions. Record the resolved provider, gateway, backend and binding ID for each task. Keep all bearer values out of the report. Check which paths the deployment actually enables.

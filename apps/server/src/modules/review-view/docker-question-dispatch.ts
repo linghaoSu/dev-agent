@@ -1,4 +1,7 @@
+import { once } from "node:events";
+
 import type { DockerPrivateQuestionAdmission } from "../../ports/review-view-question.ts";
+import { privateQuestionDeadline } from "./question-deadline.ts";
 import type { DockerQuestionScope, postgresPrivateQuestionTasks } from "./question-task-postgres.ts";
 
 type Admissions = Pick<ReturnType<typeof postgresPrivateQuestionTasks>,
@@ -11,21 +14,31 @@ export async function dispatchDockerPrivateQuestion<T>(input: {
   runOwner: string;
   claimUntil: Date;
   signal?: AbortSignal;
-  onUnclaimed?(admission: Readonly<DockerPrivateQuestionAdmission>): Promise<void>;
-  authorize(admission: Readonly<DockerPrivateQuestionAdmission>, signal?: AbortSignal): Promise<
+  onUnclaimed?(admission?: Readonly<DockerPrivateQuestionAdmission>): Promise<void>;
+  authorize(admission: Readonly<DockerPrivateQuestionAdmission>, signal: AbortSignal): Promise<
     ((scope: Readonly<DockerQuestionScope>) => Promise<T>) | undefined>;
 }): Promise<T | undefined> {
   if (input.signal?.aborted) return;
+  const { until, bounded } = privateQuestionDeadline(input.claimUntil, input.signal);
   const admission = await input.admissions.readPendingDockerAdmission(input.taskId);
-  if (!admission || input.signal?.aborted) return;
-  const execute = await input.authorize(admission, input.signal);
   if (input.signal?.aborted) return;
-  if (!execute || !await input.admissions.claimPendingDockerAdmission(admission, input.runOwner, input.claimUntil)) {
+  if (!admission) {
+    await input.onUnclaimed?.();
+    return;
+  }
+  // Some GitLab lookups do not accept a signal. A late authorization can
+  // never acquire the task or launch a runner after the deadline.
+  const execute = bounded.aborted ? undefined : await Promise.race([
+    once(bounded, "abort").then(() => undefined),
+    input.authorize(admission, bounded).catch(() => undefined),
+  ]);
+  if (input.signal?.aborted) return;
+  if (!execute || bounded.aborted || !await input.admissions.claimPendingDockerAdmission(admission, input.runOwner, until)) {
     if (!input.signal?.aborted) await input.onUnclaimed?.(admission);
     return;
   }
   // A cancelled claim remains fenced to this owner for explicit reconciliation.
-  if (input.signal?.aborted) return;
+  if (bounded.aborted) return;
   const { taskId, questionId, gitlabUserId, selection } = admission;
   return execute({ taskId, questionId, gitlabUserId, selection, runOwner: input.runOwner });
 }

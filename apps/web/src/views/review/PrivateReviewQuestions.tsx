@@ -14,7 +14,7 @@ import { pastePrivateImages, steerPrivateQuestion, type PrivateImage, cancelPriv
 type PrivateRow = Awaited<ReturnType<typeof listPrivateQuestions>>["questions"][number] & { hadControl?: boolean };
 
 const suggestions = ["概括这次修改和影响范围", "哪些改动最容易引入回归？", "有哪些值得补充的测试？"];
-const labels = { PENDING: "等待处理", RUNNING: "正在回答", COMPLETED: "已回答", FAILED: "提问失败", CANCELLED: "已取消" };
+const labels = { PENDING: "等待处理", RUNNING: "正在回答", COMPLETED: "已回答", FAILED: "提问失败，请稍后重试", CANCELLED: "已取消" };
 
 export function PrivateReviewQuestions({ viewer, viewId, revision, open, items, onJump, onRemove, onSent, files, onOpen, onClose }: {
   viewer?: string;
@@ -319,8 +319,11 @@ export function PrivateReviewQuestions({ viewer, viewId, revision, open, items, 
                   <div className="rv-chat-turn">
                     <Sparkles size={15} aria-hidden="true" />
                     <strong>Agent 回答</strong>
-                    <span className="rv-question-status" data-status={question.status}>{labels[question.status]}</span>
+                    <span className="rv-question-status" data-status={question.status}>
+                      {question.status === "FAILED" && question.admissionFailed ? "未能启动，请检查权限和版本后重试" : labels[question.status]}
+                    </span>
                     {question.answer && <CopyPathButton text={question.answer} label="复制回答" ariaLabel="复制回答" />}
+                    {question.status === "FAILED" && <CopyPathButton text={question.question} label="复制问题" ariaLabel="复制问题" />}
                   </div>
                   {question.answer && <div className="rv-discussion-body">
                     <Markdown privateAnswer>{question.answer}</Markdown>
