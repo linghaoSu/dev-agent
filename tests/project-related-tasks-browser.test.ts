@@ -620,8 +620,10 @@ async function checkTaskLinks({ waitFor, go, scope, scopeButton, parents }) {
   setLanguage("en-US");
   browse("/approvals?aactor=all");
   const card = () => [...document.querySelectorAll(".approval-card")].find(node => node.textContent.includes("Own plan"));
-  await waitFor(() => card()?.textContent.includes("Pending approval") && card().textContent.includes("Submitted") &&
-    card().textContent.includes("Review in Plannotator"), "Missing English approval card");
+  await waitFor(() => document.querySelector('.approvals-view [aria-label="Group by"]') &&
+    document.querySelector('[aria-label="Filter by initiator"] [aria-pressed="true"]')?.textContent.includes("Everyone") &&
+    card()?.textContent.includes("Pending approval") && card().textContent.includes("Submitted") &&
+    card().textContent.includes("Review in Plannotator"), "Missing English approval filters or card");
   let confirmation;
   window.confirm = message => { confirmation = message; return false; };
   const archive = card().querySelector(".danger-button");
