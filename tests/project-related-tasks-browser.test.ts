@@ -264,6 +264,8 @@ const plan = {
 };
 let myPlans = [plan];
 let approvalReads = 0;
+const realInterval = window.setInterval.bind(window);
+window.setInterval = (callback, delay, ...args) => realInterval(callback, delay === 10_000 ? 200 : delay, ...args);
 let detailUnavailable = false;
 let queueUnavailable = false;
 let runningDetailReads = 0;
@@ -505,6 +507,9 @@ async function checkTaskLinks({ waitFor, go, scope, scopeButton, parents }) {
       attention.scrollHeight <= attention.clientHeight || table.scrollHeight <= table.clientHeight || table.clientHeight < 100) {
     throw new Error("The pending plans and task queue need independent scroll areas");
   }
+  myPlans = [plan];
+  await waitFor(() => attention.querySelectorAll("li").length === 1,
+    "Approved plans remained in the open task queue until the next background refresh");
   toggleAttention();
   await waitFor(() => attention.hidden, "Pending plans did not close");
   myPlans = [];
