@@ -477,11 +477,15 @@ func reapOrphans() {
 // The caller holds mu until cancellation was requested and the process group
 // was captured. The timer checks that the same process is still pending.
 func (r *Runner) stop() {
-	if r.process == nil || r.stopping {
+	if r.stopping {
 		return
 	}
 	r.stopping = true
 	p := r.process
+	if p == nil {
+		// Verification runs between agent processes. Keep cancellation set for the next launch.
+		return
+	}
 	_ = syscall.Kill(-p.Pid, syscall.SIGTERM)
 	time.AfterFunc(5*time.Second, func() {
 		r.mu.Lock()

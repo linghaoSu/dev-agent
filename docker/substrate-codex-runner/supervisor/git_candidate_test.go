@@ -296,6 +296,14 @@ fi`, "exited", 2, 0, true},
 	}
 }
 
+func TestCommitsCancelDuringVerificationStopsCorrection(t *testing.T) {
+	runner := New("", "", "")
+	runner.current = &Receipt{RunID: "run", State: "running", Commits: true}
+	if _, found := runner.Cancel("run"); !found || !runner.stopping {
+		t.Fatal("cancellation between agent processes must prevent the next correction")
+	}
+}
+
 func TestRunnerRequestCommitsValidationAndReplay(t *testing.T) {
 	shaA := strings.Repeat("a", 40)
 	shaB := strings.Repeat("b", 40)
