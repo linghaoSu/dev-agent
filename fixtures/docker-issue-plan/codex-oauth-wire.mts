@@ -84,13 +84,20 @@ export async function startFixtureCodexOAuthWire(root: string, codexHome: string
       if (turns) {
         const userInput = Array.isArray(body.input) ? body.input.findLast(item => item?.role === "user") : undefined;
         assert(Array.isArray(userInput?.content));
-        const input = userInput.content.filter((part: { type: string }) => part?.type === "input_text")
-          .map((part: { text: string }) => part.text).join("\n");
         const format = body.text?.format;
         const expected = borrowedReply && (typeof borrowedReply.prompt === "function" ? borrowedReply.prompt() : borrowedReply.prompt);
+        // Codex surrounds an attached local image with two separate text items.
+        const attachment = expected?.includes("Attached review images:");
+        const texts: string[] = userInput.content.filter((part: { type: string }) => part?.type === "input_text")
+          .map((part: { text: string }) => part.text);
+        const input = attachment
+          ? texts.filter(text => !text.startsWith("<image name=") && text !== "</image>").join("\n")
+          : texts.join("\n");
         if (borrowedReply && input === expected) {
-          if (input.includes("Attached review images:")) {
-            assert(userInput.content.some((part: { type: string }) => part.type === "input_image"));
+          if (attachment) {
+            const images = userInput.content.filter((part: { type: string }) => part.type === "input_image");
+            assert.equal(images.length, 1);
+            assert.match(images[0].image_url, /^data:image\/(?:png|jpeg|webp);base64,/);
           }
           const userItems = body.input.filter((item: { role?: string }) => item?.role === "user");
           const continuation = body.previous_response_id != null || body.conversation != null;
