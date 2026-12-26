@@ -77,6 +77,12 @@ scripts/verify-nightly-claude-addon.sh deployment-manifest.json "$MANIFEST_SHA25
 镜像引用。它要求当前构建脚本写入的配方提交标签，不运行附加镜像。运维审批提供
 制品信任。镜像标签与 BuildKit provenance 提供制品信息，本身不能证明发布者身份。
 
+### 核对 Substrate 的 Playwright 镜像
+
+Dev 和 Nightly 发布核心镜像后，会从同一提交分别构建并验签浏览器容器和 Codex 浏览器客户端。两份回执均可用后，核对相同的 `releaseTag`、`releaseCommit` 和 `recipeCommit`，按[镜像验签说明](../../operations/agent-addons#publish-and-verify-substrate-review-and-session-images)分别核验。将 `playwright` 的摘要引用填入 `review.playwright.image`，将 `codex-playwright` 的摘要引用填入 `review.playwright.codexImage`。前者按发布标签标记版本，后者按 CLI 版本标记。
+
+如果其中一份回执缺失或验签失败，保留现有配置，待同一版本的两份回执均核验通过后再更新。发布镜像不会启用项目的[浏览器视觉验证](../guide/console#浏览器视觉验证)。
+
 ### 审查视图私有提问镜像校验
 
 使用构建了 `/opt/ci-agent/private-question/entrypoint.mjs` 的普通 Codex 组件回执。相同 CLI 版本可能包含不同执行入口。同步镜像前，按审批的构建提交和完整摘要执行校验。

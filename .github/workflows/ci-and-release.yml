@@ -509,7 +509,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        component: [manager, rebase-manager, checkout, profile-checkout, codex, codex-playwright, claude-review]
+        component: [manager, rebase-manager, checkout, profile-checkout, codex, codex-playwright, playwright, claude-review]
     env:
       COMPONENT: ${{ matrix.component }}
       RELEASE_TAG: ${{ needs.prerelease-state.outputs.tag }}

@@ -146,6 +146,13 @@ same-project rebases. Pair this role with a dual-ref `review.skillCheckoutImage`
 repository access. The server verifies the signed candidate and publishes with the original
 user's permissions and a lease on the recorded source commit. Only a conflict invokes Codex in the separate checkout. Unverified resolutions stop publication.
 
+Dev and Nightly builds publish both Playwright images after the core release.
+Verify both receipts below and match their `releaseTag`, `releaseCommit` and `recipeCommit`.
+Set `review.playwright.image` from the verified `playwright` digest and
+`review.playwright.codexImage` from the verified `codex-playwright` digest.
+Keep the existing pair if either receipt is missing or fails verification.
+[Project review rules](../guide/console#browser-visual-verification) still control browser use.
+
 The `playwright` component builds the browser sidecar. The distinct `codex-playwright`
 component includes the Codex CLI and browser client. Supply the exact CLI version
 for `codex`, `codex-playwright`, or `codex-session`.
