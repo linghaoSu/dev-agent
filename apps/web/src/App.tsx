@@ -372,7 +372,8 @@ export function App() {
 
   const refreshApprovals = usePolling({
     enabled: Boolean(auth),
-    intervalMs: activeView === "approvals" ? 10_000 : 60_000,
+    intervalMs: activeView === "approvals" || (activeView === "tasks" && approvals.some(item => item.needsYourReview))
+      ? 10_000 : 60_000,
     load: fetchApprovals,
     onData: applyApprovals,
     onError: handleApprovalsError,
