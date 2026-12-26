@@ -194,10 +194,22 @@ if (location.pathname === "/reviews/signed-out") {
       !dialog.querySelector(".rv-chat-ref:last-of-type pre")?.textContent.includes("w line") ||
       dialog.querySelector(".rv-composer-anchor").textContent.includes("src/review-before.ts"))
     throw new Error("submission did not clear only the sent references");
-  const failedTurn = dialog.querySelector('[data-status="FAILED"]')?.closest(".rv-discussion");
-  if (!failedTurn?.textContent.includes("请检查权限和版本后重试") ||
+  const failedTurns = [...dialog.querySelectorAll('[data-status="FAILED"]')].map(status => status.closest(".rv-discussion"));
+  const failedTurn = failedTurns.find(turn => turn.textContent.includes("请检查权限和版本后重试"));
+  if (!failedTurn?.textContent.includes("重新选择") || !failedTurn.textContent.includes("原图片未保存") ||
       !failedTurn.querySelector('[aria-label="复制问题"]') || failedTurn.querySelector(".rv-btn"))
     throw new Error("a failed turn should explain recovery without becoming a parent");
+  const missingCode = failedTurns.find(turn => turn.textContent.includes("Missing hunk"));
+  if (!missingCode?.textContent.includes("请定位代码") || missingCode.querySelector(".rv-btn"))
+    throw new Error("retry must not omit an unavailable selection");
+  const editFailed = reason => failedTurns.find(turn => turn.textContent.includes(reason))?.querySelector(".rv-btn");
+  const editFirst = editFailed("回答超时");
+  const editFollowUp = editFailed("模型服务返回错误");
+  if (!editFirst?.disabled || !editFollowUp?.disabled || editFirst.textContent !== "重新编辑")
+    throw new Error("retry must preserve unsent code references");
+  const orphan = failedTurns.find(turn => turn.textContent.includes("原回答暂时无法追问"));
+  if (!orphan?.textContent.includes("提问失败，请稍后重试") || orphan.querySelector(".rv-btn"))
+    throw new Error("an unavailable parent must not turn a follow-up into a new question");
   const fullHead = dialog.querySelector(".rv-question-sha").textContent;
   const body = dialog.querySelector(".rv-dialog-body");
   const head = dialog.querySelector(".rv-dialog-head");
@@ -214,7 +226,7 @@ if (location.pathname === "/reviews/signed-out") {
     const mine = card.querySelector(".rv-chat-mine").getBoundingClientRect();
     if (Math.abs(mine.right - record.right) > 1 || mine.width > record.width * .91 || !dialog.querySelector(".rv-chat-privacy"))
       throw new Error("Private chat lost message alignment or visibility notice");
-    const answer = card.querySelector(".rv-discussion-body:last-child p").getBoundingClientRect();
+    const answer = card.querySelector(".rv-discussion-body p").getBoundingClientRect();
     if (form.right - buttonRect.right < 10 || form.bottom - buttonRect.bottom < 8 ||
         answer.left - record.left < 12 || record.bottom - answer.bottom < 10 ||
         !card.textContent.includes("我的问题") || !card.textContent.includes("Agent 回答") ||
@@ -238,8 +250,31 @@ if (location.pathname === "/reviews/signed-out") {
   if (savedTheme === undefined) delete page.dataset.theme;
   else page.dataset.theme = savedTheme;
   const distinctThemes = surfaces.size;
+  const clearReferences = async () => {
+    for (const remaining of [1, 0]) {
+      dialog.querySelector(".rv-chat-ref details + .rv-icon-btn").click();
+      await wait(() => dialog.querySelectorAll(".rv-chat-ref details").length === remaining, "reference not removed");
+    }
+  };
   draft("Keep this draft");
   await wait(() => !submit.disabled, "second private question composer did not enable");
+  await clearReferences();
+  editFirst.click();
+  if (!editFirst.disabled || editor.value !== "Keep this draft") throw new Error("retry replaced a draft");
+  draft("");
+  await wait(() => !editFirst.disabled, "first question retry unavailable");
+  editFirst.click();
+  await wait(() => editor.value === "Explain both sides" && document.activeElement === editor, "retry did not focus the original question");
+  const excerpts = [...references.querySelectorAll("pre")].map(node => node.textContent);
+  if (excerpts.length !== 2 || !excerpts[0].endsWith("old first\nold second") || !excerpts[1].endsWith("ew line") ||
+      references.querySelector('[aria-label="取消追问"]') || editor.readOnly) throw new Error("first retry lost its original context");
+  draft("");
+  await clearReferences();
+  await wait(() => !editFollowUp.disabled, "follow-up retry unavailable");
+  editFollowUp.click();
+  await wait(() => editor.value === "What about the new line?" && references.textContent.includes("追问 · Why did these two lines change?") &&
+    references.querySelectorAll("details").length === 2, "retry did not restore the original parent and code");
+  draft("Keep this draft");
   dialog.querySelector(".rv-chat-ref details + .rv-icon-btn").click();
   await wait(() => dialog.querySelectorAll(".rv-chat-ref details").length === 1 && editor.value === "Keep this draft", "removing a reference lost draft");
   submit.click();
@@ -562,11 +597,15 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
       }
       const first = submitted[0] && { ...submitted[0], ...(submitted[0].selections as Array<Record<string, unknown>>)[0] };
       const questions = first ? [
-        { ...first, id: "private-answer", status: "COMPLETED", answer: "**Summary** · Synthetic answer for the old lines. ![remote](https://invalid.example/pixel.png) [external](https://invalid.example)" },
-        { ...first, id: "private-failure", status: "FAILED", admissionFailed: true, canFollowUp: true, question: "旧版本的回退条件是什么？", answer: null },
+        { ...first, id: "private-answer", status: "COMPLETED", canFollowUp: true, answer: "**Summary** · Synthetic answer for the old lines. ![remote](https://invalid.example/pixel.png) [external](https://invalid.example)" },
+        { ...first, id: "private-failure", status: "FAILED", admissionFailed: true, canFollowUp: true, attachmentCount: 1, question: "旧版本的回退条件是什么？", answer: null },
+        { ...first, id: "timeout", status: "FAILED", failureReason: "timeout", question: "Explain both sides", answer: null },
+        { ...first, id: "model-error", status: "FAILED", failureReason: "model_http", replyToQuestionId: "private-answer", question: "What about the new line?", answer: null },
+        { id: "missing-parent", scope: "review", status: "FAILED", replyToQuestionId: "private-failure", question: "Follow up", answer: null },
+        { id: "missing-code", status: "FAILED", fileId: "question-file", anchor: { hunkId: "missing", side: "new", line: 1 }, question: "Missing hunk", answer: null },
         { ...first, id: "long-question", status: "COMPLETED", question: "long-path".repeat(80), answer: "identifier".repeat(400) },
       ] : [];
-      res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ questions }));
+      res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ questions, canAskReview: Boolean(first) }));
       return;
     }
     const id = /^\/api\/review-views\/([^/?]+)$/.exec(req.url ?? "")?.[1];
@@ -628,6 +667,9 @@ it.skipIf(!chrome)("renders hover, folded comments and translations, private que
     expect(turns[1]).not.toHaveProperty("images");
     expect(turns[1]).not.toHaveProperty("scope");
     expect(submitted).toHaveLength(2);
+    expect(submitted[1]).toMatchObject({ question: "Keep this draft", replyToQuestionId: "private-answer", selections: [
+      { fileId: "question-file", anchor: { hunkId: "question-hunk", side: "new", line: 12 }, startColumn: 2, endColumn: 8 },
+    ] });
     expect(submitted[0]).toEqual({
       selections: [
         {fileId: "question-file", anchor: { hunkId: "question-hunk", side: "old", line: 12, endLine: 13 }},

@@ -869,7 +869,7 @@ function ReviewWorkspace({
     previous ? <PreviousSuggestions compact={compact} comparison={previous} evidenceById={evidenceOf} onOpenEvidence={openEvidence} versions={versions} /> : null;
 
   const questionVersion = useMemo(() => comparison ? null : questionRevision(data), [comparison, data]);
-  const questionFiles = useMemo(() => new Map(fullDiff.files.map(file => [file.fileId, file])), [fullDiff.files]);
+  const questionFiles = useMemo(() => new Map(changeFiles.map(file => [file.fileId, file])), [changeFiles]);
   const lines = useLineComposer(index, omitted, lazy, comments.controls.comment.enabled);
   const { composer, gapComposer, composerTarget, dragging, gapDragging } = lines;
   const questionScope = JSON.stringify([data.currentUser?.username, view.id, view.headSha, view.viewTaskId, fullDiff.baseSha, fullDiff.startSha]);
@@ -1382,7 +1382,7 @@ function ReviewWorkspace({
                 onSent={sent => setQuestionDialog(current => current?.scope === questionScope
                   ? { ...current, items: current.items.filter(item => !sent.includes(item)) }
                   : current)}
-                files={questionFiles}
+                files={questionFiles} onRestore={addQuestions}
                 onOpen={() => setQuestions(privateDialog?.items ?? [], true)} onClose={() => setQuestions(privateDialog?.items ?? [], false)}
               />
             </>}

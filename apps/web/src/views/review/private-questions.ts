@@ -1,6 +1,6 @@
-import type { DiffFile, ReviewViewCommentAnchor, ReviewViewResponse } from "@ci-agent/shared";
+import { hunkLines, type DiffFile, type ReviewViewCommentAnchor, type ReviewViewResponse } from "@ci-agent/shared";
 import { ApiError } from "../../api.ts";
-import { anchorLabel } from "./comments.ts";
+import { anchorLabel, anchorRows } from "./comments.ts";
 
 export interface QuestionRevision {
   headSha: string;
@@ -38,6 +38,7 @@ export function questionAttempt(previous: QuestionAttempt | null, key: string): 
 interface ReviewQuestion {
   id: string;
   admissionFailed?: boolean;
+  failureReason?: "timeout" | "model_http";
   question: string;
   replyToQuestionId?: string | null;
   canFollowUp?: boolean;
@@ -50,6 +51,28 @@ interface ReviewQuestion {
   anchor: ReviewViewCommentAnchor;
   position: Omit<QuestionRevision, "viewTaskId">;
   selections?: Array<{ fileId: string; anchor: ReviewViewCommentAnchor; startColumn?: number; endColumn?: number }>;
+}
+
+// History is scoped to this view revision. Restore every reference or leave the draft untouched.
+export function recoverQuestionSelections(row: ReviewQuestion, revision: QuestionRevision, files: ReadonlyMap<string, DiffFile>) {
+  if (row.scope === "review") return [];
+  const references: NonNullable<ReviewQuestion["selections"]> = row.selections ?? [row];
+  const items: QuestionSelection[] = [];
+  for (const { fileId, anchor, startColumn: start, endColumn: end } of references) {
+    const file = files.get(fileId);
+    const hunk = file?.hunks.find(h => h.hunkId === anchor.hunkId);
+    const bounds = hunk && anchorRows(hunk, anchor);
+    if (!hunk || !bounds || (anchor.endSide && anchor.endSide !== anchor.side)) return;
+    const side = anchor.side === "old" ? "oldLine" : "newLine";
+    const lines = hunkLines(hunk).slice(bounds[0], bounds[1] + 1).filter(line => line[side] !== undefined).map(line => line.text);
+    if (lines.length !== (anchor.endLine ?? anchor.line) - anchor.line + 1) return;
+    if (start !== undefined && end !== undefined) {
+      lines[lines.length - 1] = lines[lines.length - 1]!.slice(0, end);
+      lines[0] = lines[0]!.slice(start - 1);
+    }
+    items.push({ ...revision, fileId, anchor, start, end, excerpt: lines.join("\n"), label: questionAnchorLabel(file, fileId, anchor) });
+  }
+  return items.length ? items : undefined;
 }
 
 interface QuestionAvailability {
