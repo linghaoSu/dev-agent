@@ -451,10 +451,11 @@ function buildPromptInternal(
   options: PromptOptions,
 ): { prompt: string; routedSkill?: RoutedSkillRecord } {
   const track = (id: string, text: string): string => tracker ? tracker.track(id, text) : text;
+  const language = finalOutputInstructions(options.promptLanguage);
   if (task.trigger === "SESSION_ASK" && task.command?.kind === "ask" && options.axAskEvidencePrompt !== undefined) {
     return { prompt: [
       track("header", "Answer a question about the pinned merge request using only the supplied evidence."),
-      track("final-output-instructions", finalOutputInstructions()),
+      ...(language ? [track("final-output-instructions", language)] : []),
       options.axAskEvidencePrompt,
     ].join("\n\n") };
   }
@@ -499,7 +500,7 @@ function buildPromptInternal(
   // Tracked where it is spliced, so a block's ordinal follows its place in the
   // prompt body (orderPromptBlocks in prompt-preview.ts relies on that).
   const routedSkillBlock = (): string[] => routing ? [track("routed-skill", routedSkillStatement(routing, track))] : [];
-  const languageBlock = trackOptional("final-output-instructions", finalOutputInstructions(options.promptLanguage));
+  const languageBlock = trackOptional("final-output-instructions", language);
   // A harvest or a change-notice draft has no previous plan or fix to continue: its prompt carries no reuse
   // block, so none is tracked either (the handler's promptScope "project", 1.3 H7a).
   const runnerContextBlock = modulePrompt?.promptScope === "project"
