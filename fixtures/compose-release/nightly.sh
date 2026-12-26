@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Keep real Compose interpolation and release verification. Replace only the network, clock and deployment host.
 set -euo pipefail
-export work=$(mktemp -d)
-trap 'rm -rf -- "$work"' EXIT
+export NIGHTLY_FIXTURE=$(mktemp -d)
+trap 'rm -rf -- "$NIGHTLY_FIXTURE"' EXIT
 export docker_bin=$(command -v docker)
-mkdir "$work/scripts"
-cp -R deploy "$work/"
-cp scripts/github-release-manifest.sh "$work/scripts/"
-cd "$work"
-export PATH="$work:$PATH"
+mkdir "$NIGHTLY_FIXTURE/scripts"
+cp -R deploy "$NIGHTLY_FIXTURE/"
+cp scripts/github-release-manifest.sh "$NIGHTLY_FIXTURE/scripts/"
+cd "$NIGHTLY_FIXTURE"
+export PATH="$NIGHTLY_FIXTURE:$PATH"
 cat > date <<'EOF'
 #!/usr/bin/env bash
 if [[ $1 == +%Y%m%d ]]; then
@@ -28,13 +28,13 @@ while (( $# )); do
 done
 case "$url" in
   https://api.github.com/repos/linghaoSu/dev-agent/releases\?*)
-    cp "$work/releases" "$output"
+    cp "$NIGHTLY_FIXTURE/releases" "$output"
     echo "${http:-200}" ;;
   https://api.github.com/repos/linghaoSu/dev-agent/commits/v0.0.0-nightly."$day")
-    jq '{sha:.commit}' "$work/manifest" > "$output"
+    jq '{sha:.commit}' "$NIGHTLY_FIXTURE/manifest" > "$output"
     echo 200 ;;
   https://github.com/linghaoSu/dev-agent/releases/download/v0.0.0-nightly."$day"/deployment-manifest.json)
-    cp "$work/manifest" "$output" ;;
+    cp "$NIGHTLY_FIXTURE/manifest" "$output" ;;
   http://127.0.0.1:8080/) echo "${health:-200}" ;;
   *) exit 1 ;;
 esac
@@ -46,12 +46,12 @@ case "$*" in
   --config*"buildx imagetools inspect "*) ;;
   compose*"config --format json") exec "$docker_bin" "$@" ;;
   "pull "*)
-    echo "${!#}" >> "$work/pulled"
+    echo "${!#}" >> "$NIGHTLY_FIXTURE/pulled"
     [[ ${!#} != "${missing:-}" ]] ;;
   "image inspect "*) echo linux/amd64 ;;
   compose*"pull redis") ;;
-  compose*"up "*"--pull never"*) echo up >> "$work/events" ;;
-  compose*"run "*"--pull never"*"prisma migrate deploy") echo migrate >> "$work/events" ;;
+  compose*"up "*"--pull never"*) echo up >> "$NIGHTLY_FIXTURE/events" ;;
+  compose*"run "*"--pull never"*"prisma migrate deploy") echo migrate >> "$NIGHTLY_FIXTURE/events" ;;
   compose*"exec -T server curl "*) ;;
   compose*"port web 80") echo 127.0.0.1:8080 ;;
   *) exit 2 ;;
@@ -81,8 +81,8 @@ publish() {
       assets:[{name:"deployment-manifest.json",state:"uploaded",digest:$digest}]}]
   ' manifest > releases
 }
-run() { bash deploy/release.sh nightly > log 2>&1; }
-reject() { if run; then echo 'Unexpected rollout'; exit 1; fi; grep -F "$1" log; }
+run() { bash deploy/release.sh nightly > log 2>&1 || { cat log >&2; return 1; }; }
+reject() { if run; then echo 'Unexpected rollout'; exit 1; fi; grep -Fq "$1" log; }
 echo '[]' > releases
 run
 grep -F 'No published' log
@@ -103,7 +103,7 @@ done
 for day in 20270101 20270102 20270103; do
   publish
   : > pulled
-  run || { cat log; exit 1; }
+  run
   grep -Fx "v0.0.0-nightly.$day" deploy/.nightly/current
   grep -Fx "RUNNER_IMAGE=$(jq -r .images.runner manifest)" deploy/.env
   run
