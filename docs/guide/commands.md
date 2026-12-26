@@ -174,6 +174,8 @@ Add a new comment to an open MR. Start the first line with the command. Check th
 
 By default, preserve the original merge base and the final file tree. Only `--rebase` brings in upstream changes. Docker uses a leased push to the recorded source. Native Substrate needs rebase support, a same-project source branch and Codex authorization. The agent prepares local commits and the Worker verifies and publishes them.
 
+If the agent exits successfully with the original source commit, the task retries in the same workspace up to twice with the original grouping instructions. Docker compares the remote source branch with the local commit. Substrate verifies the candidate before publication. An explicit refusal, changed source branch or lost authorization stops the rewrite.
+
 If no task appears, check the GitLab comment webhook delivery, response and note ID. Verify membership, bot assignment and source branch access. Use `/ci-commits --help` to check the command path without rewriting history. If the remote branch moved, inspect its current head before retrying.
 
 ### `/plan`

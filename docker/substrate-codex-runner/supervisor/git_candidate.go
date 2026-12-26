@@ -143,6 +143,16 @@ func (r *Runner) exportCommitsCandidate(target, base string, rebase bool) (*GitC
 		bundleBase = mergeBase
 	}
 
+	if head == target {
+		if head == bundleBase {
+			return nil, "", errors.New("no MR commits to reorganize")
+		}
+		return nil, fmt.Sprintf("HEAD is still the frozen MR source %s. Inspect `git log --oneline %s..HEAD` from the merge-base with the frozen target %s. "+
+			"To consolidate, use `git reset --soft %s` and commit the staged net change as one logical commit or restage by group. Follow the user's explicit count and grouping. "+
+			"Verify `git diff --exit-code %s HEAD` before any requested rebase. If the history is already satisfactory and no meaningful rewrite is requested, report `无法安全整理提交:` and explain. Never create empty or timestamp-only commits.",
+			target, bundleBase, base, bundleBase, target), errors.New("commits HEAD is unchanged")
+	}
+
 	merges, err := r.candidateGitRead(ctx, "rev-list", "--merges", bundleBase+".."+head)
 	if err != nil {
 		return nil, "", err
@@ -152,14 +162,14 @@ func (r *Runner) exportCommitsCandidate(target, base string, rebase bool) (*GitC
 			errors.New("commits history contains merge commits")
 	}
 
-	if head != target && (!rebase || head != base) {
-		if hookDiag := r.verifyCommitMsgHook(ctx, bundleBase, head); hookDiag != "" {
-			return nil, hookDiag, errors.New("commit message failed .husky/commit-msg validation")
-		}
-		candidate, err := r.persistCandidate(ctx, head, tree, bundleBase, target)
+	if rebase && head == base {
+		candidate, err := r.persistEmptyCandidate(head, tree)
 		return candidate, "", err
 	}
-	candidate, err := r.persistEmptyCandidate(head, tree)
+	if hookDiag := r.verifyCommitMsgHook(ctx, bundleBase, head); hookDiag != "" {
+		return nil, hookDiag, errors.New("commit message failed .husky/commit-msg validation")
+	}
+	candidate, err := r.persistCandidate(ctx, head, tree, bundleBase, target)
 	return candidate, "", err
 }
 

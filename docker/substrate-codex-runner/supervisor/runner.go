@@ -297,7 +297,7 @@ func (r *Runner) start(id string, input StartRequest) StartStatus {
 		return StartFailed
 	}
 	r.process, r.done = cmd.Process, make(chan struct{})
-	go r.wait(cmd, stdout, stderr, input.GitIdentity)
+	go r.wait(cmd, stdout, stderr, input.GitIdentity, input.Prompt)
 	return Started
 }
 
@@ -310,7 +310,7 @@ func (r *Runner) commitsExplicitlyDeclined() bool {
 	return strings.HasPrefix(trimmed, "无法安全整理提交:") || strings.HasPrefix(trimmed, "无法安全整理提交：")
 }
 
-func (r *Runner) wait(cmd *exec.Cmd, stdout, stderr *os.File, gitIdentity *GitIdentity) {
+func (r *Runner) wait(cmd *exec.Cmd, stdout, stderr *os.File, gitIdentity *GitIdentity, originalPrompt string) {
 	const maxCommitsCorrections = 2
 	defer close(r.done)
 
@@ -423,8 +423,8 @@ func (r *Runner) wait(cmd *exec.Cmd, stdout, stderr *os.File, gitIdentity *GitId
 		}
 
 		correctionPrompt := fmt.Sprintf(
-			"Post-run git verification failed (attempt %d/%d):\n%s\n\nFix this issue directly in /workspace using git, verify your worktree is clean and history is linear, ensure commit messages pass project commit rules (you may use `git commit --no-verify` once commit messages are valid), and do NOT run git push.",
-			attempt+1, maxCommitsCorrections, diagnostic,
+			"%s\n\nPost-run git verification failed (attempt %d/%d):\n%s\n\nFix this issue directly in /workspace using git, verify your worktree is clean and history is linear, ensure commit messages pass project commit rules (you may use `git commit --no-verify` once commit messages are valid), and do NOT run git push.",
+			originalPrompt, attempt+1, maxCommitsCorrections, diagnostic,
 		)
 		nextCmd := r.agentCommand()
 		if gitIdentity != nil {

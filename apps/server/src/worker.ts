@@ -128,7 +128,7 @@ import { workspaceContainerPathForTask } from "./workspace-container-path.ts";
 import type { WorkspaceProvider } from "./workspace.ts";
 import { withWorkspaceGitLog } from "./workspace-git-retry.ts";
 import { publishSubstrateRebaseCandidate, readPublishedSubstrateRebase } from "./runtime/substrate/rebase-publication.ts";
-import { frozenRebaseRefs, type FrozenRebaseRefs } from "./rebase-task-payload.ts";
+import { commitsWithRebase, frozenRebaseRefs, type FrozenRebaseRefs } from "./rebase-task-payload.ts";
 import { actorIdentityFromTaskPayload, resolveActorWriteAuth, resolveTaskGitIdentity, type ActorWriteAuth, type ActorWriteAuthResolver, type ActorWriteAuthUser } from "./actor-identity.ts";
 import { workspaceAcquiredLog, WorkspaceWaits, type WorkspaceWaitStage } from "./workspace-busy.ts";
 import { leaseHolder, mergeRequestLeaseKey, tryAcquireMergeRequestLease, tryAcquireWorkspaceLease, type LeaseHolder } from "./workspace-lease.ts";
@@ -156,7 +156,7 @@ type WorkerWorkspaceProvider =
   Partial<Pick<
     WorkspaceProvider,
     "commitAndPushIssueBranch" | "configureLocalGitIdentity" | "getWorkspaceChanges" | "fetchMergeRequestCommits"
-    | "prepareVerifiedRebaseReferences" | "publishVerifiedRebase"
+    | "prepareVerifiedRebaseReferences" | "publishVerifiedRebase" | "verifyDockerCommitsHead"
     | "prepareVerifiedImplementationReference" | "createVerifiedImplementationCommit" | "publishVerifiedImplementationCommit"
     | "publishVerifiedIssueImplementationCommit"
     | "prepareVerifiedViewEvidence"
@@ -2444,13 +2444,50 @@ export class Worker {
         });
         const runAgentHandler = admitted.agentHandler?.runAgent ? admitted.agentHandler : undefined;
         if (!runAgentHandler) {
-          // Every task whose handler does not drive its own rounds: one run, resuming the task's context session when it has one.
           const run = await runResumable(
             () => executionTask,
             runnerContextPreparation.codexResumeSessionId,
             runnerContextPreparation.codexResumeSessionFilePath,
           );
-          return run.exitCode;
+          if (executionTask.trigger !== "CI_COMMITS" || !executionTask.mergeRequest) return run.exitCode;
+          const { sourceProject = executionTask.project, sourceBranch } = executionTask.mergeRequest;
+          const { headSha, workspacePath } = executionTask;
+          const workspace = this.preparation.workspaceProvider;
+          // The MR diff may lag behind a push. Check the actual source branch, including forks.
+          let code = run.exitCode;
+          for (let attempt = 0; code === 0; attempt++) {
+            await stopIfCancelled();
+            const auth = await this.resolveActorWriteAuthForTask(executionTask);
+            const gitlab = auth.ok
+              ? new GitLabClient({ baseUrl: this.config.gitlabUrl, token: auth.token, authType: "bearer" })
+              : this.preparation.gitlabClient;
+            const head = await gitlab?.getBranchHeadSha?.(sourceProject.id, sourceBranch).catch(() => undefined);
+            if (!head || !headSha || !workspacePath || !workspace?.verifyDockerCommitsHead) {
+              throw new Error("无法核实整理结果，请在重试前检查 MR 源分支是否已有新提交。");
+            }
+            if (head !== headSha) {
+              await workspace.verifyDockerCommitsHead(workspacePath, headSha, head, commitsWithRebase(executionTask));
+              break;
+            }
+            await drainRunnerLogs();
+            const answer = finalAssistantMessage(parseAgentTranscript(await this.store.getLogs(executionTask.id)));
+            if (attempt >= 2 || /^无法安全整理提交[：:]/.test(answer?.trimStart() ?? "")) {
+              throw new Error("无法安全整理提交: 源分支提交未变化，未发布新提交。");
+            }
+            if (containerActorAuth.ok && (!auth.ok || auth.actor.gitlabUserId !== containerActorAuth.actor.gitlabUserId)) {
+              throw new Error("原任务的 GitLab 授权已失效，无法继续整理提交。");
+            }
+            await this.store.addLog(executionTask.id, "system", `源分支仍是原提交，正在自动纠正提交整理结果（${attempt + 1}/2）。`);
+            code = await runAgent({
+              ...runnerOptions, continuation: undefined,
+              prompt: runnerOptions.prompt + `\n\nPublication verification failed: the remote source still points to ${headSha}. `
+                + "Continue the original task in this workspace. If a verified rewrite already exists locally, finish its push. "
+                + "Otherwise inspect the net change from the original merge-base, use git reset --soft on that base and rebuild the requested logical commits. "
+                + "Do not discard unrelated work. Follow the original grouping, rebase, tree and message checks. "
+                + `Push only with the original source lease ${headSha}. If the remote source changed, stop without pushing.`,
+            });
+          }
+          return code;
         }
         /**
          * consolidation-plan-2026-11「1.2 的 MR 拆分」M8d-1: the round primitives a handler's runAgent drives its rounds on
@@ -2616,17 +2653,6 @@ export class Worker {
       const finalMessage = finalAssistantMessage(parseAgentTranscript(await this.store.getLogs(task.id)));
       await this.completeAgentTask(admitted.agentHandler, this.agentTaskContext(runnableTask, runOwner, runnerAbortController.signal), run.moduleState, finalMessage);
       return;
-    }
-    if (task.trigger === "CI_COMMITS" && !admitted.substrateReview && task.mergeRequest) {
-      // GitLab's MR diff can lag behind a push. Read the actual source branch, including forks.
-      const { sourceProject = task.project, sourceBranch } = task.mergeRequest;
-      const auth = await this.resolveActorWriteAuthForTask(task);
-      const gitlab = auth.ok
-        ? new GitLabClient({ baseUrl: this.config.gitlabUrl, token: auth.token, authType: "bearer" })
-        : this.preparation.gitlabClient;
-      const head = await gitlab?.getBranchHeadSha?.(sourceProject.id, sourceBranch).catch(() => undefined);
-      if (!head || !task.headSha) throw new Error("无法核实整理结果，请在重试前检查 MR 源分支是否已有新提交。");
-      if (head === task.headSha) throw new Error("无法安全整理提交: 源分支提交未变化，未发布新提交。");
     }
     const completionStatus = "COMPLETED";
     if (runnableTask.mergeRequest && isMergeRequestPlanTask(runnableTask) && this.config.plannotatorExecutable) {

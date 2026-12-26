@@ -902,8 +902,9 @@ async function verifyDockerReview() {
 async function verifyDockerRebase() {
   assert(dockerDatabase);
   const unchanged = dockerCommits && process.argv.includes("--unchanged");
+  const recover = dockerCommits && process.argv.includes("--recover-commits");
   const taskId = await queueMergeRequestNote(unchanged ? "/ci-commits fixture-unchanged"
-    : dockerCommits ? "/ci-commits" : "/ci-rebase --no-inherit-context");
+    : recover ? "/ci-commits 合并为一笔提交" : dockerCommits ? "/ci-commits" : "/ci-rebase --no-inherit-context");
   step = "rebase-source-project";
   const queuedTask = await store.getTask(taskId);
   assert.equal(queuedTask?.mergeRequest?.sourceProject?.id, git.sourceProjectId);
@@ -913,6 +914,10 @@ async function verifyDockerRebase() {
   while (!finishedTasks.has(taskId)) await sleep(250, undefined, { signal: deadline });
   const task = await store.getTask(taskId);
   assert(task);
+  if (dockerCommits) {
+    const corrections = (await store.getLogs(taskId)).filter(log => log.stream === "system" && log.message.includes("正在自动纠正提交整理结果"));
+    assert.equal(corrections.length, unchanged ? 2 : recover ? 1 : 0);
+  }
   if (unchanged) {
     assert.equal(task.status, "FAILED");
     assert.equal(task.reportStatus, "REPORTED");
@@ -962,6 +967,7 @@ async function verifyDockerRebase() {
   assert(git.notes.some(note => note.body.includes(expectedReport)));
   assert.equal(await dockerDatabase.axCredentialReservation.count({ where: { taskId } }), 0);
   await closeMergeRequest(pushed);
+  if (recover) console.log("Docker /ci-commits corrected the unchanged first attempt in the same task and confirmed one push");
   console.log(dockerCommits ? `Docker /ci-commits verified MR webhook, two commits to one, same tree, original base, fork push and report ${pushed}`
     : staleDockerRebase ? "Docker rebase reported a stale lease without pushing and retired the workspace"
     : "Docker rebase verified the ordinary comment, one authorized fork push, report, and cleanup");
