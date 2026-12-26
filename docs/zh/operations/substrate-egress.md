@@ -35,7 +35,8 @@ check_review_network --targets
 1. 在集群出口网络解析回调域名，例如 `review.example.invalid`，并让网关信任该站点的 TLS 证书。配置 `reviewOrigin` 为 `https://review.example.invalid`，和 GitLab 分开。通过现有 Web 入口保留 `/internal/substrate/` 的完整路径和方法、Authorization、签名头和流式响应，沿用 Web 中按路径的大小与超时限制。禁止将这组请求重定向到交互登录页。
 2. 保留 Dev Agent 生成的认证策略。基础审查 JWT 的受众为 `dev-agent-substrate-run-v1`，有效期 300 秒。单纯的 TLS 透传无法注入认证头。`SUBSTRATE_EGRESS_ALLOWED_HOSTS` 可留空。确需额外访问时仅填写明确的主机与端口，如 `packages.example.invalid:443`。该项给使用它的模板追加出站规则，不能用来指定出口 IP。不要在其中添加 Control、签发方或代理地址。
 3. 在部署机运行 `check_review_network`。它检查审查规则、代理配置和认证文件，并使用服务端同一读钥逻辑获取非空 JWKS。此步骤不会创建 Actor、请求模型或访问项目仓库。它无法确认代理连通性、密钥能否验证真实令牌或集群回连是否成功。
-4. 从与出口网关使用相同 DNS 和网络的诊断环境，直接向已启用审查的 Web 入口发送无凭据请求。将示例域名替换为回调域名。
+4. 启用审查入口后，运行 `check_review_network --callback` 从 Server 网络检查已配置的 HTTPS 回调。它只发一次匿名请求，五秒超时，不跟随重定向。解析失败时核对 DNS，HTTP 404 时核对入口路径和评审配置，HTTP 403 时核对访问权限。预期返回 HTTP 401 且响应不是 HTML。
+5. 网关可能使用不同的 DNS 和网络路径。请从出口网关所在网络再次执行匿名检查，将示例域名替换为回调域名。
 
 ```bash
 curl --max-time 10 --silent --show-error --output /dev/null --write-out '%{http_code}\\n' \

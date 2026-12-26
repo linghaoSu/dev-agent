@@ -33,9 +33,9 @@ async function fixture() {
 
 it("lists Control alone before enabling reviews and keeps the standalone issuer check strict", async () => {
   const env = { SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE: "deploy/examples/substrate-external.json" };
-  await expect(checkReviewEgress(env, true)).resolves.toBe(
+  await expect(checkReviewEgress(env, "targets")).resolves.toBe(
     "Server -> Control  gateway.example.invalid:443 (TLS gRPC, SNI control.example.invalid)\nNo review routes configured.");
-  await expect(checkReviewEgress(env, false)).rejects.toThrow("review configuration");
+  await expect(checkReviewEgress(env, "issuer")).rejects.toThrow("review configuration");
 });
 
 it("prints the effective review destinations offline without exposing credential references", async () => {
@@ -45,7 +45,7 @@ it("prints the effective review destinations offline without exposing credential
   const { stdout: result } = await promisify(execFile)(process.execPath,
     ["--import", "tsx", "src/runtime/substrate/check-egress.ts", "--targets"],
     { cwd: "apps/server", env: { PATH: process.env.PATH, ...env }, timeout: 15000 });
-  expect(result.trim()).toBe(await checkReviewEgress(env, true));
+  expect(result.trim()).toBe(await checkReviewEgress(env, "targets"));
   expect(result).toContain("gateway.example.test:443 (TLS gRPC, SNI control.example.test)");
   expect(result).toContain("socks5://relay.example.test:1080");
   expect(result).toContain("callback.example.test:8443 (HTTPS + Actor JWT)");
@@ -55,7 +55,7 @@ it("prints the effective review destinations offline without exposing credential
   expect(result).not.toMatch(/ate-secret|fixture-token|group\/fixture/);
   const bad = "https://user:secret@git.example.test";
   expect(() => parseGlobalEgressAllowedRules([bad])).toThrow(/^Invalid global Substrate egress host$/);
-  await expect(checkReviewEgress({ ...env, SUBSTRATE_EGRESS_ALLOWED_HOSTS: bad }, true)).rejects.toThrow(/SUBSTRATE_EGRESS_ALLOWED_HOSTS/);
+  await expect(checkReviewEgress({ ...env, SUBSTRATE_EGRESS_ALLOWED_HOSTS: bad }, "targets")).rejects.toThrow(/SUBSTRATE_EGRESS_ALLOWED_HOSTS/);
   expect(request).not.toHaveBeenCalled();
 }, 20000);
 
@@ -65,10 +65,31 @@ it("checks the configured issuer only and reports the failed stage without echoi
   const request = vi.fn().mockResolvedValueOnce(Response.json({ keys: [key] }))
     .mockResolvedValueOnce(Response.json({ keys: [] }));
   vi.stubGlobal("fetch", request);
-  await expect(checkReviewEgress(env, false)).resolves.toContain("Issuer JWKS reachable");
+  await expect(checkReviewEgress(env, "issuer")).resolves.toContain("Issuer JWKS reachable");
   expect(String(request.mock.calls[0][0])).toBe("https://issuer.example.test/openid/v1/jwks");
-  await expect(checkReviewEgress(env, false)).rejects.toThrow(/issuer HTTPS/);
-  await expect(checkReviewEgress({ ...env, SERVER_EGRESS_PROXY_AUTH_FILE: "/missing/secret" }, false))
+  await expect(checkReviewEgress(env, "issuer")).rejects.toThrow(/issuer HTTPS/);
+  await expect(checkReviewEgress({ ...env, SERVER_EGRESS_PROXY_AUTH_FILE: "/missing/secret" }, "issuer"))
     .rejects.toThrow("Substrate egress check failed. Check model proxy configuration and authentication file.");
   expect(request).toHaveBeenCalledTimes(2);
+});
+
+it("probes only the approved callback route anonymously and separates DNS, routing and authorization failures", async () => {
+  const env = await fixture();
+  const request = vi.fn()
+    .mockResolvedValueOnce(new Response(null, { status: 401 }))
+    .mockRejectedValueOnce(new TypeError("private address", { cause: { code: "ENOTFOUND" } }))
+    .mockResolvedValueOnce(new Response("private gateway response", { status: 404 }))
+    .mockResolvedValueOnce(new Response(null, { status: 403 }))
+    .mockResolvedValueOnce(Response.redirect("https://login.example.test/private"))
+    .mockResolvedValueOnce(new Response("login", { status: 401, headers: { "content-type": "text/html" } }));
+  vi.stubGlobal("fetch", request);
+  await expect(checkReviewEgress(env, "callback")).resolves.toContain("Anonymous callback rejected (HTTP 401)");
+  for (const hint of ["DNS resolution", "/internal/substrate/ route", "ingress permissions", "login redirects", "login redirects"]) {
+    await expect(checkReviewEgress(env, "callback")).rejects.toThrow(hint);
+  }
+  expect(request).toHaveBeenCalledTimes(6);
+  for (const [url, options] of request.mock.calls) {
+    expect(String(url)).toBe("https://callback.example.test:8443/internal/substrate/run/input");
+    expect(options).toEqual({ credentials: "omit", redirect: "manual", signal: expect.any(AbortSignal) });
+  }
 });

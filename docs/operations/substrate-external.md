@@ -63,6 +63,8 @@ For a Kubernetes-hosted server, mount the same directory read-only from your sec
 
 `Substrate Control GetActor completed.` means a read for a random Actor name completed, including a normal not-found response. The check does not create or delete resources. On failure, check the mounted files, TLS name, CA, HTTP/2 forwarding and scoped GetActor permission. A successful read alone cannot prove write permissions or the callback path.
 
+For `PERMISSION_DENIED`, check the selected Atespace and the scoped grant. For `UNAUTHENTICATED`, check the mounted identity and its expiry. For `UNIMPLEMENTED`, confirm the gRPC route and API compatibility with v1.1.0. Check the cluster's actual version separately.
+
 ## Enable reviews and roll back
 
 1. Set `SUBSTRATE_ACTOR_JWT_ISSUER` to the HTTPS issuer origin. The server must reach and trust its `/openid/v1/jwks` endpoint independently of `caFile`. Actors must reach `review.reviewOrigin` through the Substrate egress gateway with the expected Actor JWT. Follow the [gateway checklist](./substrate-egress) to list destinations and check the issuer. Keep the Control endpoint out of the Actor allowlist.
