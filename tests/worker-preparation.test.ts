@@ -116,7 +116,7 @@ describe("worker-owned task preparation", () => {
     await store.updateGroupSettings("group", { promptLanguage: language });
     const headSha = "a".repeat(40);
     const task = await store.createTask(createReviewInput({ trigger: "SLASH_REVIEW", headSha, generation: 1,
-      command: { kind: "review", scope: "diff", integration: false } }));
+      command: { kind: "review", scope: "diff" } }));
     const prompts: string[] = [];
     const runner = {
       ensurePersistentContainer: async () => task.containerId,
