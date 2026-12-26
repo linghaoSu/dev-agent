@@ -107,15 +107,17 @@ function viewHoverActorPlan(control: Control, atespace: string, options: Substra
   };
 }
 
-export function packCheckoutProject(atespace: string, review: SubstrateReviewOptions) {
+export function packCheckoutProject(atespace: string, review: SubstrateReviewOptions,
+  readCapacity?: () => Promise<SubstrateActorCapacityOverride | undefined>) {
   if (review.checkoutSource !== "review-pack-v1") return;
   return { ...review.project, allowUpdatedReview: review.allowUpdatedReview,
-    largeReviewScratch: review.largeReviewScratch, templateVersion(task: Task) {
+    largeReviewScratch: review.largeReviewScratch, async templateVersion(task: Task) {
     const saved = providerResolvedFromTask(task);
     if (saved?.gateway !== "codex-native-oauth" || !saved.model || !saved.credentialId) return;
     const playwright = (task.payload as Record<string, unknown>).substrateVisualVerification === "enabled"
       ? review.playwright : undefined;
-    return buildReviewActorTemplate({ ...review, atespace, playwright, skillStore: Boolean(review.skillCheckoutImage),
+    const resources = resolveSubstrateActorResources(review.resources, await readCapacity?.().catch(() => undefined));
+    return buildReviewActorTemplate({ ...review, atespace, resources, playwright, skillStore: Boolean(review.skillCheckoutImage),
       images: { ...review.images, codex: playwright?.codexImage ?? review.images.codex,
         checkout: review.skillCheckoutImage ?? review.images.checkout },
       modelGateway: { model: saved.model, effort: saved.modelEffort },
@@ -367,6 +369,7 @@ export async function loadSubstrateRuntime(input: {
       .flatMap(value => value && URL.parse(value)?.hostname ? [new URL(value).hostname] : []);
     const readTestOrigins = reviewTestEgress(id => readProjectTestEgress(input.db, id), testEgressReservedHosts);
     const primary = review;
+    const readCapacity = () => readSystemSubstrateCapacity(input.db);
     const makeDispatcher = (review: SubstrateReviewOptions, additional: SubstrateReviewDispatcher[] = []) => {
       const index = review?.allowUpdatedReview && review.gitlabCredentialUri && review.indexImage ? buildReadOnlyActorTemplate({
         atespace, image: review.indexImage, workerSelector: review.workerSelector, resources: review.resources,
@@ -401,7 +404,7 @@ export async function loadSubstrateRuntime(input: {
           review === primary && review.playwright?.preparedVueStore && viewHover && viewPrewarmReceipts && input.hoverProtocol && input.store
             ? { receipts: viewPrewarmReceipts, cache: cacheStore, retry: input.retryReviewStore,
               recipe: (task, origins, resources) => reviewStoreFor(task, review, viewHover, atespace, input.gitlabBaseUrl, origins, resources) } : undefined,
-          readTestOrigins, input.globalEgressAllowedHosts, () => readSystemSubstrateCapacity(input.db)),
+          readTestOrigins, input.globalEgressAllowedHosts, readCapacity),
       }, additional);
     };
     const dispatcher = review && makeDispatcher(review, additionalReviews.map(row => makeDispatcher(row)));
@@ -496,7 +499,7 @@ export async function loadSubstrateRuntime(input: {
       dispatcher, testEgressReservedHosts, testEgressCidrs: review?.testEgressCidrs,
       testEgressProject: review?.model.provider === "codex-native-oauth" && review.playwright?.previewOrigin === "http://127.0.0.1:4173"
         ? review.project : undefined,
-      checkoutProjects: additionalReviews.flatMap(row => packCheckoutProject(atespace, row) ?? []),
+      checkoutProjects: additionalReviews.flatMap(row => packCheckoutProject(atespace, row, readCapacity) ?? []),
       previewReviews: [review, ...additionalReviews].flatMap(row =>
         row?.model.provider === "codex-native-oauth" && row.playwright &&
           new URL(row.playwright.previewOrigin).origin === "http://127.0.0.1:4173"

@@ -17,7 +17,7 @@ interface CheckoutDependencies {
   workspace: Pick<WorkspaceProvider, "prepareVerifiedViewEvidence">;
   gitlab: Pick<GitLabClient, "getProject" | "getMergeRequest">;
   gitlabOrigin: string;
-  projects: readonly (AdditionalReviewProject & { largeReviewScratch?: string; templateVersion(task: Task): string | undefined })[];
+  projects: readonly (AdditionalReviewProject & { largeReviewScratch?: string; templateVersion(task: Task): Promise<string | undefined> })[];
 }
 
 // Register only for templates whose checkout uses the intake and has no GitLab egress.
@@ -54,7 +54,7 @@ export function registerReviewCheckoutIntake(app: FastifyInstance, deps: Checkou
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(130_000)]);
       try {
         const task = await deps.tasks.getTask(runId);
-        if (!task || project.templateVersion(task) !== lease.templateVersion || task.runOwner !== lease.runOwner || task.mergeRequest?.targetBranch !== lease.targetBranch
+        if (!task || await project.templateVersion(task) !== lease.templateVersion || task.runOwner !== lease.runOwner || task.mergeRequest?.targetBranch !== lease.targetBranch
           || (task.trigger === "MR_UPDATED_REVIEW" && !project.allowUpdatedReview)) return reply.code(404).send();
         const authorize = async (budget: AbortSignal) => {
           const [identity, mr] = await Promise.all([deps.gitlab.getProject(project.id, budget),
