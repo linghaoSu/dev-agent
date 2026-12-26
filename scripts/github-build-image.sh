@@ -30,7 +30,13 @@ case "$component" in
     ;;
   runner)
     npm_registry="${NPM_REGISTRY:-https://registry.npmjs.org}"
-    codex_version="${CODEX_CLI_VERSION:-$(bash scripts/resolve-latest-npm-version.sh @openai/codex "$npm_registry")}"
+    # Private review questions and native terminal peers require the exact
+    # Codex protocol exercised by the Docker and Substrate fixtures.
+    codex_version="$(sed -n 's/^ARG CODEX_CLI_VERSION=//p' docker/runner.Dockerfile)"
+    if [[ ! "$codex_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || "${CODEX_CLI_VERSION:-$codex_version}" != "$codex_version" ]]; then
+      echo 'Runner requires the tested CODEX_CLI_VERSION from docker/runner.Dockerfile' >&2
+      exit 2
+    fi
     opencode_version="${OPENCODE_CLI_VERSION:-$(bash scripts/resolve-latest-npm-version.sh opencode-ai "$npm_registry")}"
     printf 'Resolved runner CLI versions: codex=%s opencode=%s\n' "$codex_version" "$opencode_version"
     args+=(--build-arg "NPM_REGISTRY=$npm_registry"
@@ -59,7 +65,9 @@ case "$component" in
     docker run --rm --add-host server:127.0.0.1 "$image" nginx -t
     ;;
   runner)
-    [[ "$(docker image inspect --format '{{ index .Config.Labels "io.dev-agent.codex-cli.version" }}' "$image")" == "$codex_version" ]]
+    codex_labels='{{ index .Config.Labels "io.dev-agent.private-question.responses" }} {{ index .Config.Labels "io.dev-agent.native-codex-peer" }} {{ index .Config.Labels "io.dev-agent.codex-cli.version" }}'
+    [[ "$(docker image inspect --format "$codex_labels" "$image")" == "1 2 $codex_version" ]]
+    [[ "$(docker run --rm --entrypoint /usr/local/bin/codex "$image" --version)" == "codex-cli $codex_version" ]]
     [[ "$(docker image inspect --format '{{ index .Config.Labels "io.dev-agent.opencode-cli.version" }}' "$image")" == "$opencode_version" ]]
     docker run --rm -e CI_AGENT_RUNNER_AGENT=codex "$image" sh -ec 'command -v script; rtk --version; codex --version; opencode --version; if command -v claude; then exit 1; fi; codegraph version; git --version; glab --version; python3 --version; ci-agent-goindex version; /usr/local/go/bin/go version'
     ;;

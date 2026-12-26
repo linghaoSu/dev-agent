@@ -13,6 +13,8 @@ launch task containers, so keep this host separate from unrelated workloads.
 
 ## Build the images from source
 
+The Runner build uses the exact Codex CLI version in `docker/runner.Dockerfile`. Leave `CODEX_CLI_VERSION` unset in the build job or match that version. Native OAuth for private questions and terminals depends on this tested protocol. For a mismatched image, rebuild and deploy the matching release digest. Changing a version label alone cannot fix the installed CLI.
+
 In your fork, create a GitHub Actions build job on a hosted `ubuntu-24.04`
 runner. Check out the intended commit, install Go from `cli/go.mod` with
 `actions/setup-go`, and authenticate to your registry with GitHub Actions

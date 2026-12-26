@@ -6,6 +6,8 @@
 
 ## 从源码构建镜像
 
+Runner 构建使用 `docker/runner.Dockerfile` 固定的 Codex CLI 版本。构建任务中的 `CODEX_CLI_VERSION` 可留空或与该版本保持一致。私有问答和终端的原生 OAuth 依赖已验证的协议。若现有镜像版本不匹配，请重新构建并部署同一发布版本的镜像摘要，单独修改标签无法修复已安装的 CLI。
+
 在自己的 fork 中创建构建任务，使用 GitHub 托管的 `ubuntu-24.04` Runner。检出目标提交，用 `actions/setup-go` 按 `cli/go.mod` 安装 Go，再通过 GitHub Actions Secrets 登录自己的镜像仓库。镜像构建和验证均在 CI 内完成，部署主机只拉取镜像。Web 镜像包含同一提交的 CLI。将下方镜像仓库前缀改成你有权推送的地址。
 
 ```bash
