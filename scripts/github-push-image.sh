@@ -7,7 +7,8 @@ trap 'rm -f "$output"' EXIT
 
 # Registry manifest publication can fail after its layers were accepted.
 for attempt in 1 2 3; do
-  if docker push "$image" >"$output" 2>&1; then
+  # Leave time in the 45-minute job to retry even if the registry stops responding.
+  if timeout --verbose --kill-after=15s 8m docker push "$image" >"$output" 2>&1; then
     cat "$output"
     exit 0
   fi

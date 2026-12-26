@@ -52,9 +52,14 @@ config=$(docker image inspect --format '{{.Id}}' "$image")
 export IMAGE_UPLOAD_REAL_DOCKER
 IMAGE_UPLOAD_REAL_DOCKER=$(command -v docker)
 export IMAGE_UPLOAD_READBACK_MARKER="$dir/readback"
+export IMAGE_UPLOAD_STALL_MARKER="$dir/stall"
 cat > "$dir/bin/docker" <<'DOCKER'
 #!/usr/bin/env bash
 if [[ "${1:-}" == push ]]; then
+  if [[ ! -e "$IMAGE_UPLOAD_STALL_MARKER" ]]; then
+    touch "$IMAGE_UPLOAD_STALL_MARKER"
+    exec /bin/sleep 60
+  fi
   echo 'unknown blob' >&2
   exit 1
 fi
@@ -65,9 +70,21 @@ if [[ "${1:-} ${2:-} ${3:-}" == 'buildx imagetools inspect' && ! -e "$IMAGE_UPLO
 fi
 exec "$IMAGE_UPLOAD_REAL_DOCKER" "$@"
 DOCKER
+# Shorten only the first push. Use the real deadline and retry path.
+cat > "$dir/bin/timeout" <<'TIMEOUT'
+#!/usr/bin/env bash
+set -eu
+if [[ ! -e "$IMAGE_UPLOAD_STALL_MARKER" && "$4 $5" == "docker push" ]]; then
+  test "$3" = 8m
+  exec /usr/bin/timeout "$1" "$2" 2s "${@:4}"
+fi
+exec /usr/bin/timeout "$@"
+TIMEOUT
 printf '#!/usr/bin/env bash\nexit 0\n' > "$dir/bin/sleep"
-chmod 0700 "$dir/bin/docker" "$dir/bin/sleep"
-PATH="$dir/bin:$PATH" bash scripts/github-push-image.sh "$image" | tee "$dir/receipt"
+chmod 0700 "$dir/bin/docker" "$dir/bin/sleep" "$dir/bin/timeout"
+LC_ALL=C PATH="$dir/bin:$PATH" bash scripts/github-push-image.sh "$image" 2>"$dir/errors" | tee "$dir/receipt"
+cat "$dir/errors" >&2
+grep -Fq 'sending signal TERM' "$dir/errors"
 digest=$(sed -nE 's/.*digest: (sha256:[a-f0-9]{64}) size: [0-9]+$/\1/p' "$dir/receipt")
 [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
 PATH="$dir/bin:$PATH" bash scripts/github-inspect-image.sh "$repository@$digest"
