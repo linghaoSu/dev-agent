@@ -6,7 +6,7 @@ import { createAgentRunner } from "../apps/server/src/runner-backend.ts";
 import { DEFAULT_CREDENTIALS_ROOT } from "../apps/server/src/credential-dirs.ts";
 import { patternRedactionEnabled } from "../apps/server/src/credential-redaction.ts";
 import { usesDockerPlaywright } from "../apps/server/src/docker-playwright-preview.ts";
-import { isolatedCodexIssueBinding, isolatedCodexOAuthIssue } from "../apps/server/src/runtime/docker/task-runtime.ts";
+import { isolatedCodexResponsesBinding, isolatedCodexOAuthIssue } from "../apps/server/src/runtime/docker/task-runtime.ts";
 import { payloadWithRunnerRoute, payloadWithSubstrateReview } from "../apps/server/src/runner-route.ts";
 import { makeWebTask } from "./helpers/web-task.ts";
 
@@ -347,8 +347,14 @@ describe("server config", () => {
       }, "docker"),
     };
     expect(usesDockerPlaywright(config, nativeGatewayTask)).toBe(true);
+    const review = { ...nativeGatewayTask, trigger: "SLASH_REVIEW" as const, issue: undefined,
+      mergeRequest: { iid: 1, sourceBranch: "feature", targetBranch: "main" }, containerId: "retained" };
+    expect(usesDockerPlaywright(config, review)).toBe(false);
+    expect(usesDockerPlaywright(config, {
+      ...review, payload: { ...nativeGatewayTask.payload, dockerPlaywrightReview: review.id },
+    })).toBe(true);
     const syntheticBearer = "fixture";
-    expect(isolatedCodexIssueBinding(nativeGatewayTask, { ...networkNoneBrowser, env: { CODEX_API_KEY: syntheticBearer } }))
+    expect(isolatedCodexResponsesBinding(nativeGatewayTask, { ...networkNoneBrowser, env: { CODEX_API_KEY: syntheticBearer } }))
       .toEqual({ target: { kind: "api-key", credentialId: "fixture" }, token: syntheticBearer });
   });
 

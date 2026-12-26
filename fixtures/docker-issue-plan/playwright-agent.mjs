@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { access, lstat, readFile, rm } from "node:fs/promises";
+import { access, lstat, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { createServer, request } from "node:http";
@@ -64,12 +64,21 @@ if (process.env.CI_AGENT_PLAYWRIGHT_TASK) {
     const base = gateway?.slice("openai_base_url=".length) ?? copilotSetting?.slice(copilotKey.length);
     const loopback = base && /^http:\/\/127\.0\.0\.1:\d+\/v1$/.test(base);
     const oauthConnect = process.env.CODEX_CA_CERTIFICATE === "/run/ci-agent-codex-fixture-ca.pem";
+    const review = process.env.GITLAB_PROJECT_BRANCH === "feature";
     if (oauthConnect) assert((await lstat("/run/ci-agent-codex-oauth.sock")).isSocket());
     if (loopback || oauthConnect) {
       browserStep = "approved-plan";
       const chunks = [];
       for await (const chunk of process.stdin) chunks.push(chunk);
       prompt = Buffer.concat(chunks).toString("utf8");
+    }
+    if (review) {
+      browserStep = "review-isolation";
+      assert(loopback && prompt.includes("ci-agent-playwright"));
+      for (const name of ["GITLAB_FE_PR_TOKEN", "GITLAB_TOKEN", "CI_AGENT_GLAB_TOKEN", "SELENIUM_REMOTE_URL"]) {
+        assert(!process.env[name], `Unexpected ${name} in the review container`);
+      }
+    } else if (loopback || oauthConnect) {
       const approvedPlanPath = "/run/ci-agent-approved-issue-plan.md";
       assert(prompt.includes(`Source: ${approvedPlanPath}`));
       const expectedHash = /^- Plan hash: ([a-f0-9]{64})$/m.exec(prompt)?.[1];
@@ -134,6 +143,15 @@ if (process.env.CI_AGENT_PLAYWRIGHT_TASK) {
     const opened = JSON.parse((await cli(["open", fixtureUrl])).stdout);
     assert.equal(opened.status, 200);
     assert(opened.screenshotPath);
+    if (review) {
+      browserStep = "review-commit";
+      const git = ref => execFileSync("git", ["-c", `safe.directory=${process.cwd()}`, "rev-parse", ref], { encoding: "utf8" }).trim();
+      assert.equal((await cli(["text", "#head"])).stdout.trim(), git("HEAD"));
+      assert.equal((await cli(["text", "#base"])).stdout.trim(), git("refs/remotes/origin/main"));
+      assert.equal((await cli(["text", "#seed"])).stdout.trim(), (await readFile("seed.txt", "utf8")).trim());
+      // The retained MR must still contain the original contents when the browser exits.
+      await writeFile("seed.txt", "only in the disposable review checkout\n");
+    }
     browserStep = "fill";
     await cli(["fill", "#field", "from the same task"]);
     browserStep = "read";

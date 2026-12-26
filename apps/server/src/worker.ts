@@ -8,11 +8,11 @@ import type { AgentRunner, BatchExecutionOptions, ExecutePromptOptions } from "@
 import { TaskExecutionUnconfirmedError } from "@ci-agent/runner/src/agent-runner.ts";
 import { codexForkFrameForOutput, composeRedactors, finalAssistantMessage, tokenUsagePhaseLog, createPatternRedactor, createSecretRedactor, createTaskRedactor, GITLAB_REVIEW_NOTE_RERUN_REASON, parseAgentTranscript, preferenceSourceLabel, redactDeep, type AgentLog, type AgentName, type GitLabContextSnapshot, type IssueContextSnapshot, type MergeRequestContextSnapshot, type SecretRedactor, type Task } from "@ci-agent/shared";
 import { cleanupTerminalBrowserResources } from "./browser-cleanup.ts";
-import { usesDockerPlaywright } from "./docker-playwright-preview.ts";
+import { canRunDockerPlaywrightReview, skipDockerSelenium, usesDockerPlaywright, verifyDockerReviewHead } from "./docker-playwright-preview.ts";
 import { ISSUE_PLANNED_IMPLEMENTATION_LABELS, gitlabUserAuthConfigured, reviewIncrementalConfig, workspaceBusyConfig, type AppConfig } from "./config.ts";
 import type { PromptContribution, ReviewContextPort } from "./ports/review-context.ts";
 import type { ModulePorts } from "./ports/capability-module.ts";
-import { createDockerTaskRuntime, dockerApprovedIssuePlanPath, isolatedCodexIssueBinding, isolatedCodexOAuthIssue } from "./runtime/docker/task-runtime.ts";
+import { createDockerTaskRuntime, dockerApprovedIssuePlanPath, isolatedCodexResponsesBinding, isolatedCodexOAuthIssue } from "./runtime/docker/task-runtime.ts";
 import type { RetainedReviewExecutionRecovery } from "./ports/task-execution-recovery.ts";
 import type { DispatchPrivateQuestion } from "./ports/review-view-question.ts";
 import type { ReviewLifecycleHooks } from "./ports/review-lifecycle.ts";
@@ -1860,14 +1860,19 @@ export class Worker {
         const nativeMethod = providerLaunch.resolved.provider === "default" && routableCredential
           ? nativeMethodOf(routableCredential.method)
           : undefined;
-        const stamped = await this.store.updateTaskIfStatusAndRunOwner(executionTask.id, "RUNNING", runOwner, {
-          payload: mergeProviderResolvedPayload(executionTask.payload, providerLaunch.resolved, {
-            nativeMethod,
-            model: providerLaunch.model,
-            credential,
-            preference: preferenceRecordFromLaunch(providerLaunch),
-          }),
+        const launchPayload = mergeProviderResolvedPayload(executionTask.payload, providerLaunch.resolved, {
+          nativeMethod,
+          model: providerLaunch.model,
+          credential,
+          preference: preferenceRecordFromLaunch(providerLaunch),
         });
+        // Never accept a browser grant from a webhook or a previous execution.
+        delete launchPayload.dockerPlaywrightReview;
+        const browserReview = Boolean(this.config.browserArtifactRoot) &&
+          canRunDockerPlaywrightReview(this.config, { ...executionTask, payload: launchPayload }) &&
+          await verifyDockerReviewHead(executionTask, this.preparation.gitlabClient, runnerAbortController.signal);
+        if (browserReview) launchPayload.dockerPlaywrightReview = executionTask.id;
+        const stamped = await this.store.updateTaskIfStatusAndRunOwner(executionTask.id, "RUNNING", runOwner, { payload: launchPayload });
         if (stamped) {
           executionTask = { ...executionTask, payload: stamped.payload };
           // Only after the CAS: a lost race means the task was cancelled or
@@ -1945,7 +1950,7 @@ export class Worker {
             state.issuedProxyToken = await issuingDelivery.issue({
               taskId: executionTask.id,
               credentialId: proxyCredentialId,
-              ...(executionTask.containerId ? { containerId: executionTask.containerId } : {}),
+              ...(executionTask.containerId && !browserReview ? { containerId: executionTask.containerId } : {}),
             });
             // 明文进本轮 secret 集合，persistRedactor 与后置 sweep 两条路径同时覆盖它。
             state.credentialSecretsForRedaction = [...state.credentialSecretsForRedaction, state.issuedProxyToken.token];
@@ -2038,14 +2043,21 @@ export class Worker {
         }
         const browserPolicy = this.config.playwrightBrowser;
         const allowedOrigins = browserPolicy?.projectOrigins[String(executionTask.project.id)];
+        const skipSelenium = skipDockerSelenium(this.config, executionTask);
         let playwrightBrowser: BatchExecutionOptions["playwrightBrowser"];
-        if (!executionTask.containerId && executionTask.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION") {
-          playwrightBrowser = this.preparation.dockerPlaywrightBrowser?.(executionTask) ??
+        if (browserReview || (!executionTask.containerId && executionTask.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION")) {
+          playwrightBrowser = (browserReview ? undefined : this.preparation.dockerPlaywrightBrowser?.(executionTask)) ??
             (browserPolicy && allowedOrigins && this.config.browserArtifactRoot && usesDockerPlaywright(this.config, executionTask) ? {
               origins: allowedOrigins, proxyUrl: browserPolicy.proxyUrl, dockerRelay: true as const,
               chromiumSandbox: false,
               ...(gitlabUserAuthConfigured(this.config) ? { preview: true as const } : {}),
             } : undefined);
+        }
+        if (browserReview && (!stamped || !playwrightBrowser || !state.issuedProxyToken || injection.hostDir)) {
+          throw new Error("Docker Playwright review requires a task-bound model gateway");
+        }
+        if (skipSelenium && !playwrightBrowser && !(executionTask.command?.kind === "review" && executionTask.command.integration === false)) {
+          await this.store.addLog(executionTask.id, "system", "当前任务不满足 Playwright 隔离要求，将继续执行，页面未验证。");
         }
         // §19.6.2: an MR_UPDATED_REVIEW may review only what changed since the last completed review.
         const incrementalReview = executionTask.trigger === "MR_UPDATED_REVIEW"
@@ -2053,6 +2065,13 @@ export class Worker {
           : undefined;
         // Auto-resolve: the bot's open review threads, for the re-review to verify on this head.
         const reviewAutoResolve = executionTask.trigger === "MR_UPDATED_REVIEW" ? await this.reviewAutoResolveFor(executionTask, runOwner) : undefined;
+        // Keep the MR container and workspace available for subsequent sessions.
+        // The browser agent writes only a disposable checkout of the verified head.
+        const reviewSnapshot = browserReview ? await prepareReviewViewSnapshot({
+          workspaceRoot: this.config.workspaceRoot, task: executionTask, headSha: executionTask.headSha!,
+          sourceWorkspace: executionTask.workspacePath, isolatedReview: true,
+        }) : undefined;
+        if (reviewSnapshot) state.reviewViewSnapshot = reviewSnapshot;
         // project-profile-design §4: decided once per run, so a retried attempt carries the same rules. The modules'
         // prompt context (the profile's rules, upstream impact block and upstream notices) through the review context
         // port since 1.2 P3-3, placed by slot.
@@ -2068,22 +2087,29 @@ export class Worker {
         const buildRunnerOptions = (taskForRun: Task, resumeSessionId?: string): BatchExecutionOptions => {
           const env: Record<string, string> = {
             ...runnerEnvForTask(taskForRun, this.config, injection),
-            ...actorEnvOverride,
+            ...(reviewSnapshot ? {} : actorEnvOverride),
             ...providerInjection.env,
             ...(historyMount ? { CODEX_HOME: path.posix.dirname(historyMount.destination) } : {}),
           };
           for (const key of proxyTokenEnvKeysToDrop) delete env[key];
-          if (playwrightBrowser) {
-            delete env.SELENIUM_REMOTE_URL;
-            delete env.SELENIUM_PREVIEW_URL;
-            delete env.SELENIUM_VIDEO_DIR;
-            delete env.SELENIUM_OPEN_WAIT_MS;
+          if (playwrightBrowser || skipSelenium) {
+            for (const key of ["SELENIUM_REMOTE_URL", "SELENIUM_PREVIEW_URL", "SELENIUM_VIDEO_DIR", "SELENIUM_OPEN_WAIT_MS"]) {
+              // Exec inherits the retained container environment unless explicitly cleared.
+              if (taskForRun.containerId && !reviewSnapshot) env[key] = "";
+              else delete env[key];
+            }
+          }
+          if (reviewSnapshot) {
+            delete env.GITLAB_FE_PR_TOKEN;
+            delete env.GITLAB_TOKEN;
+            delete env.GITLAB_URL;
           }
           Object.assign(env, proxyTokenEnv);
           const dockerNetwork = playwrightBrowser && usesDockerPlaywright(this.config, taskForRun)
             ? "none" : this.config.runnerDockerNetwork;
-          const isolatedIssue = (isolatedCodexOAuthIssue(this.config, taskForRun, { dockerNetwork, playwrightBrowser }) ||
-            isolatedCodexIssueBinding(taskForRun, { dockerNetwork, playwrightBrowser, env }, copilotResponses));
+          const isolatedIssue = taskForRun.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION" &&
+            (isolatedCodexOAuthIssue(this.config, taskForRun, { dockerNetwork, playwrightBrowser }) ||
+              isolatedCodexResponsesBinding(taskForRun, { dockerNetwork, playwrightBrowser, env }, copilotResponses));
           const { prompt, composition, blockTexts } = buildPromptWithComposition(
             taskForRun,
             skills,
@@ -2094,7 +2120,7 @@ export class Worker {
             {
               ...(projectPrompt ? { projectPrompt } : {}),
               integrationParamPrefixes: this.config.integrationParamPrefixes ?? [],
-              ...(playwrightBrowser ? { playwrightBrowser: true } : {}),
+              ...(playwrightBrowser || skipSelenium ? { playwrightBrowser: Boolean(playwrightBrowser) } : {}),
               ...(isolatedIssue ? { approvedIssuePlanFile: dockerApprovedIssuePlanPath } : {}),
               // Capability modules' prompts (1.3 H7a): the agent task handlers registered for the trigger.
               modulePrompts: this.modulePrompts(),
@@ -2114,7 +2140,7 @@ export class Worker {
           lastPromptBlockTexts = blockTexts;
           // Retained MR containers: lifecycle-stable mounts (ignore per-exec mount list on docker exec).
           // Ephemeral runs: task-scoped browser + shared RO caps parent.
-          const volumeMounts = taskForRun.containerId
+          const volumeMounts = taskForRun.containerId && !reviewSnapshot
             ? runnerVolumeMountsForMergeRequestLifecycle(
                 taskForRun,
                 this.config,
@@ -2146,8 +2172,8 @@ export class Worker {
               ...playwrightBrowser,
               recordVideo: playwrightBrowser.recordVideo ?? this.config.browserRecordingEnabled,
             } } : {}),
-            containerName: taskForRun.containerId,
-            workspaceHostPath: taskForRun.workspacePath,
+            containerName: reviewSnapshot ? undefined : taskForRun.containerId,
+            workspaceHostPath: reviewSnapshot?.path ?? taskForRun.workspacePath,
             workspaceContainerPath: workspaceContainerPathForTask(taskForRun),
             abortSignal: runnerAbortController.signal,
             ...(resumeSessionId ? { continuation: { kind: "resume", id: resumeSessionId } } : {}),
@@ -2220,7 +2246,7 @@ export class Worker {
           };
           const launchTask = executionTask;
           const { id, containerId: containerName, workspacePath, headSha } = launchTask;
-          if (!containerName) {
+          if (!containerName || reviewSnapshot) {
             const ownCredential = this.preparation.ownDockerDisposableCredential;
             const reserveCredential: ExecutePromptOptions["reserveDisposableCredential"] =
               ownCredential && options.agent === "codex" && injection.method === "oauth" && injection.hostDir
@@ -2961,7 +2987,7 @@ export class Worker {
       await this.closeRetainedCredential(state).catch(() =>
         this.store.addLog(taskId, "system", "Retained Docker credential shutdown is unconfirmed").catch(() => undefined));
       if (!state.dockerRetainedWorkspaceStopped && (state.dockerWorkspaceExitProof === "unconfirmed" || workspaceExecutionUnconfirmed ||
-          (workspaceExecutionStarted && runnerAbortController.signal.aborted && state.dockerWorkspaceExitProof !== "confirmed"))) {
+          (workspaceExecutionStarted && !state.reviewViewSnapshot && runnerAbortController.signal.aborted && state.dockerWorkspaceExitProof !== "confirmed"))) {
         state.releaseDockerMrWorkspace = undefined;
       }
       if (!admitted.substrateReview && task.trigger === "SLASH_REVIEW" && task.agent === "codex") {

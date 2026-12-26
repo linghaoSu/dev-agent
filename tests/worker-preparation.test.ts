@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -13,6 +14,9 @@ import { createWorkerPreparationDependencies, type Worker, type WorkerPreparatio
 import type { CodeImpactProvider, InterfaceChangeImpactProvider } from "../apps/server/src/ports/review-context.ts";
 import type { TaskQueueAdapter } from "../apps/server/src/task-queue.ts";
 import { createEnforceWorker } from "./helpers/enforce-worker.ts";
+import { createCodexNativeOAuthCredentialDelivery, createCredentialDeliveryRegistry } from "../apps/server/src/credential-delivery.ts";
+import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
+import { browserTaskArtifactDirCandidates } from "../apps/server/src/runner-options.ts";
 import { enforceCredentialId, ownCredentialSetup } from "./helpers/enforce-fixture.ts";
 import { WorkspaceProvider } from "../apps/server/src/workspace.ts";
 import type { WorkspaceChangeSummary } from "../apps/server/src/workspace-changes.ts";
@@ -101,6 +105,98 @@ assertIssuePolicyWorkspaceProvider(new WorkspaceProvider({
 }));
 
 describe("worker-owned task preparation", () => {
+  it.each([
+    ["MR_ASSIGNED_REVIEW", "enabled"], ["SLASH_REVIEW", "enabled"], ["MR_UPDATED_REVIEW", "enabled"],
+    ["SLASH_REVIEW", "disabled"], ["SLASH_REVIEW", "fork"], ["SLASH_REVIEW", "changed-head"],
+  ] as const)("isolates Docker Playwright without replacing the retained %s workspace (%s)", async (trigger, policy) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "mr-pw-"));
+    try {
+      const workspacePath = path.join(root, "mr");
+      await mkdir(workspacePath);
+      const gitAt = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+      const git = (...args: string[]) => gitAt(workspacePath, ...args);
+      git("init", "-q", "-b", "feature");
+      git("remote", "add", "origin", "https://fixture@gitlab.example/group/project.git");
+      await writeFile(path.join(workspacePath, "index.html"), "base");
+      git("add", "index.html");
+      git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "base");
+      const targetSha = git("rev-parse", "HEAD");
+      git("update-ref", "refs/remotes/origin/main", targetSha);
+      await writeFile(path.join(workspacePath, "index.html"), "reviewed");
+      git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qam", "feature");
+      const headSha = git("rev-parse", "HEAD");
+      git("branch", "main", headSha); // A local branch need not match the freshly fetched target.
+      const store = new InMemoryStore();
+      const task = await store.createTask(createReviewInput({ trigger, headSha,
+        ...(policy === "disabled" ? { command: { kind: "review", scope: "diff", integration: false } as const } : {}) }));
+      const config: AppConfig = {
+        ...createConfig(), workspaceRoot: root, browserArtifactRoot: path.join(root, "browser"),
+        gitlabOAuthClientId: "client", gitlabOAuthClientSecret: "fixture", gitlabUserTokenEncryptionKey: Buffer.alloc(32, 1).toString("base64"),
+        runnerDockerNetwork: "bridge", seleniumRemoteUrl: "http://grid.example", seleniumPreviewUrl: "https://grid.example",
+        playwrightBrowser: { projectOrigins: { "123": ["https://preview.example"] }, proxyUrl: "http://proxy.example" },
+      };
+      const tokens = createProxyTaskTokenService(store);
+      const runner = {
+        ensurePersistentContainer: vi.fn(async () => task.containerId),
+        executePromptInContainer: vi.fn(async (_options: ExecutePromptOptions) => 0),
+        executePrompt: vi.fn(async (options: ExecutePromptOptions) => {
+          const checkout = options.workspaceHostPath!;
+          expect(gitAt(checkout, "config", "--local", "--list")).not.toContain("remote.origin.url=");
+          expect(gitAt(checkout, "rev-parse", "refs/remotes/origin/main")).toBe(targetSha);
+          expect(gitAt(checkout, "diff", "--name-only", "origin/main...HEAD")).toBe("index.html");
+          expect(await readFile(path.join(checkout, "index.html"), "utf8")).toBe("reviewed");
+          await writeFile(path.join(checkout, "index.html"), "temporary");
+          expect((await stat(options.providerTransport!.socketPath)).isSocket()).toBe(true);
+          return 0;
+        }),
+      };
+      const worker = await createEnforceWorker(store, config, runner as unknown as DockerAgentRunner, undefined, {
+        workspaceProvider: { prepareMergeRequest: async () => ({ workspacePath, headSha }),
+          prepareIssue: vi.fn(), ...createNoopIssuePolicyHooks() },
+        gitlabClient: { createDraftMergeRequest: vi.fn(), getMergeRequest: async () => ({
+          iid: 45, state: "opened", target_project_id: 123, source_project_id: policy === "fork" ? 456 : 123,
+          sha: policy === "changed-head" ? "a".repeat(40) : headSha,
+        }) },
+        credentialDeliveries: createCredentialDeliveryRegistry([createCodexNativeOAuthCredentialDelivery({ tokens, config })]),
+      });
+
+      await worker.processTask(task.id);
+
+      const saved = (await store.getTask(task.id))!;
+      expect(saved).toMatchObject({ status: "COMPLETED", workspacePath, containerId: task.containerId, headSha });
+      expect(await store.getMergeRequestLifecycle(123, 45)).toMatchObject({ workspacePath, containerId: task.containerId, headSha });
+      expect(await readFile(path.join(workspacePath, "index.html"), "utf8")).toBe("reviewed");
+      if (policy !== "enabled") {
+        expect(runner.executePrompt).not.toHaveBeenCalled();
+        const retained = runner.executePromptInContainer.mock.calls[0]![0];
+        expect(retained.playwrightBrowser).toBeUndefined();
+        expect(retained.env?.SELENIUM_REMOTE_URL).toBe("");
+        expect(retained.env?.SELENIUM_PREVIEW_URL).toBe("");
+        return;
+      }
+      expect(runner.executePromptInContainer).not.toHaveBeenCalled();
+      const run = runner.executePrompt.mock.calls[0]![0];
+      const artifacts = path.join(config.browserArtifactRoot!, task.id);
+      expect(browserTaskArtifactDirCandidates(saved, config)).toEqual([artifacts]);
+      expect(run).toMatchObject({
+        dockerNetwork: "none", providerTransport: { kind: "codex-responses" },
+        playwrightBrowser: { dockerRelay: true, preview: true, origins: ["https://preview.example"] },
+        env: { BROWSER_TASK_ARTIFACT_DIR: artifacts, CODEX_API_KEY: expect.any(String) },
+      });
+      expect(run.containerName).toBeUndefined();
+      expect(run.workspaceHostPath).not.toBe(workspacePath);
+      expect(run.volumeMounts).toContainEqual({ source: artifacts, destination: artifacts, readOnly: false });
+      expect(run.volumeMounts?.some(mount => mount.source.includes("/mr/") || mount.destination.includes("approved-issue-plan"))).toBe(false);
+      expect(Object.keys(run.env!)).not.toContain("GITLAB_TOKEN");
+      expect(run.env).not.toHaveProperty("GITLAB_URL");
+      expect(Object.keys(run.env!).some(name => name.startsWith("SELENIUM_") || name === "GITLAB_FE_PR_TOKEN" || name === "CI_AGENT_GLAB_TOKEN")).toBe(false);
+      await expect(stat(run.workspaceHostPath!)).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(stat(run.providerTransport!.socketPath)).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   /**
    * 启动对账对镜像过期的 retained 容器只记数不重建（staleImagePolicy: "defer"），
    * 镜像升级推迟到这里：该 MR 的下一个任务按默认口径 rm + create，并挂回同一个

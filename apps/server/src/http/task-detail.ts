@@ -9,7 +9,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import { agentTokenUsageBaseline, parseAgentTokenUsage, parseSkillContent, type AgentLog, type AgentSubagentThread,
   type ReviewViewProfileFiltered, type SecretRedactor, type Task } from "@ci-agent/shared";
 import type { ServerAppDependencies } from "../app.ts";
-import { dockerPlaywrightPreviewUrl, isDockerPreviewTask, usesDockerPlaywright } from "../docker-playwright-preview.ts";
+import { dockerPlaywrightPreviewUrl, isDockerPreviewTask, skipDockerSelenium, usesDockerPlaywright } from "../docker-playwright-preview.ts";
 import { hasBrowserVideo, browserArtifactsWithUrls, browserPreviewUrlForTask, openBrowserArtifactFile, readBrowserArtifacts, resolveBrowserTaskArtifactDir } from "../browser-artifacts.ts";
 import { browserTaskArtifactDirCandidates } from "../runner-options.ts";
 import { runnerContextReuseFromPayload } from "../context-reuse.ts";
@@ -56,7 +56,7 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
     const playwrightPreview = dockerTask && playwrightPreviewEnabled
       ? await dockerPlaywrightPreviewUrl(config, task)
       : await nativePlaywrightPreviewUrl(task, nativeFrames?.(task));
-    const preview = playwrightPreview ?? (task.status === "RUNNING" && !dockerTask && isDockerPreviewTask(task)
+    const preview = playwrightPreview ?? (task.status === "RUNNING" && !dockerTask && isDockerPreviewTask(task) && !skipDockerSelenium(config, task)
       ? browserPreviewUrlForTask(config, task.id) : undefined);
     const subagentThreads = await readSubagentThreads(task, logs, (fields, message) => request.log.debug(fields, message));
     const storedSession = await store.getSession(taskId);

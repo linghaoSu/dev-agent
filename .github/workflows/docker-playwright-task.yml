@@ -241,6 +241,8 @@ jobs:
         run: pnpm exec tsx fixtures/docker-issue-plan/verify.mts --playwright --native-oauth-connect
       - name: Verify normal Issue execution and task-owned browser cleanup
         run: pnpm exec tsx fixtures/docker-issue-plan/verify.mts --playwright
+      - name: Verify an isolated MR review against the pinned Git head with Chromium and scoped Codex
+        run: pnpm exec tsx fixtures/docker-issue-plan/verify.mts --playwright --codex-relay --mr-review
       - name: Cancel an ordinary running browser task and verify teardown
         run: pnpm exec tsx fixtures/docker-issue-plan/verify.mts --playwright --cancel-playwright
       - name: Exercise the ordinary Issue route with stock isolated Codex

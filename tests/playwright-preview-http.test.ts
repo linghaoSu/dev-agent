@@ -193,6 +193,21 @@ describe("task-bound read-only Playwright preview", () => {
     expect(projectAccess).toHaveBeenCalledWith(viewer, task.project.id, 20);
   });
 
+  it("checks MR project access before reading a Docker review preview or frame", async () => {
+    const { app, store, task, projectAccess, latestFrame, frameUrl, pageUrl } = await fixture();
+    await store.updateTask(task.id, { payload: { dockerPlaywrightReview: task.id } });
+    const headers = { cookie, origin };
+    for (const url of [pageUrl, frameUrl]) expect((await app.inject({ url, headers })).statusCode).toBe(404);
+    expect(latestFrame).not.toHaveBeenCalled();
+    projectAccess.mockResolvedValue(true);
+    expect((await app.inject({ url: pageUrl, headers })).statusCode).toBe(200);
+    expect((await app.inject({ url: frameUrl, headers })).rawPayload).toEqual(jpeg);
+    expect(projectAccess).toHaveBeenLastCalledWith(viewer, task.project.id, 20);
+    projectAccess.mockResolvedValue(false);
+    expect((await app.inject({ url: frameUrl, headers })).statusCode).toBe(404);
+    expect(latestFrame).toHaveBeenCalledTimes(1);
+  });
+
   it("opens a shared top-level preview link while keeping frame fetches same-origin", async () => {
     const { app, pageUrl, frameUrl, latestFrame } = await fixture();
     const headers = { accept: "text/html", "sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" };
