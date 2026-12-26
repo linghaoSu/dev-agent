@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { statfs, writeFile } from "node:fs/promises";
@@ -8,7 +9,8 @@ import { actorOrigin } from "./actor-io.mjs";
 
 const limit = 64 * 1024 * 1024;
 
-const treeLimit = 4 * limit;
+const standard = { bytes: limit, tree: 4 * limit };
+const large = { bytes: 8 * limit, tree: 12 * limit };
 const entries = 100_000;
 const exec = promisify(execFile);
 
@@ -19,7 +21,7 @@ async function checkSpace(cwd, required) {
   if (fs.bavail * fs.bsize < required + 256 * 1024 ** 2) throw new Error("Checkout space unavailable");
 }
 
-async function inspectPack(cwd, env, signal, targetSha, expected) {
+async function inspectPack(cwd, env, signal, targetSha, expected, treeLimit) {
   const git = async args => (await exec("git", args, {
     cwd, env, signal, maxBuffer: 5 * 1024 ** 2,
   })).stdout.trim();
@@ -52,6 +54,17 @@ async function inspectPack(cwd, env, signal, targetSha, expected) {
 
 // Wait for the Manager to bind its key. Never switch to a repository URL.
 export async function importReviewPack(input, cwd, signal) {
+  return receive(input, cwd, signal, standard);
+}
+
+// For a separately admitted review template only. Never derive the budget
+// from the request, headers or a Session invocation.
+export async function importLargeReviewPack(input, cwd, signal) {
+  if (process.env.CI_AGENT_SESSION_ORIGIN !== undefined) throw new Error("Large checkout is review-only");
+  return receive(input, cwd, signal, large);
+}
+
+async function receive(input, cwd, signal, budget) {
   const { baseSha, targetSha, runId } = input;
   if (input.outputKind || input.workspaceKind || (input.reviewMode !== undefined && input.reviewMode !== "updated")
     || !/^[a-f0-9]{40}$/.test(baseSha)
@@ -64,10 +77,10 @@ export async function importReviewPack(input, cwd, signal) {
   const url = sessionOrigin === undefined
     ? actorOrigin() + "/internal/substrate/runs/" + runId + "/checkout.pack"
     : actorOrigin(sessionOrigin) + "/internal/substrate/session/checkout.pack";
-  let response;
+  let response, retriedBusy = false;
   for (let attempt = 0; attempt < 30; attempt++) {
     response = await fetch(url, { signal, redirect: "error",
-      headers: { authorization: "Bearer substrate-egress-placeholder" } });
+      headers: { authorization: "Bearer substrate-egress-placeholder", ...(budget === large && { "x-checkout-budget": "large" }) } });
     if (response.status === 200) break;
     await response.body?.cancel();
     if (sessionOrigin !== undefined) {
@@ -78,17 +91,24 @@ export async function importReviewPack(input, cwd, signal) {
       await delay(10_000, undefined, { signal });
       continue;
     }
+    if (budget === large && !retriedBusy && response.status === 429 && response.headers.get("retry-after") === "10") {
+      retriedBusy = true;
+      await delay(10_000, undefined, { signal });
+      continue;
+    }
     if (response.status !== 404) throw new Error("Checkout pack unavailable");
     await delay(500, undefined, { signal });
   }
   const size = Number(response.headers.get("content-length"));
-  if (response.status !== 200 || !response.body || !Number.isSafeInteger(size) || size < 32 || size > limit
+  const digest = response.headers.get("x-checkout-sha256");
+  const hash = budget === large ? createHash("sha256") : undefined;
+  if ((hash && !/^[a-f0-9]{64}$/.test(digest ?? "")) || response.status !== 200 || !response.body || !Number.isSafeInteger(size) || size < 32 || size > budget.bytes
     || response.headers.get("content-type") !== "application/octet-stream") {
     await response.body?.cancel();
     throw new Error("Invalid checkout pack");
   }
   try {
-    await checkSpace(cwd, size);
+    await checkSpace(cwd, size + (hash ? budget.tree : 0));
   } catch (error) {
     await response.body.cancel();
     throw error;
@@ -96,6 +116,7 @@ export async function importReviewPack(input, cwd, signal) {
   await writeFile(join(cwd, ".git/shallow"), baseSha + "\n", { flag: "wx", mode: 0o600 });
   const env = { PATH: process.env.PATH, HOME: "/root", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
   const child = execFile("git", ["-c", "protocol.allow=never", "-c", "core.hooksPath=/dev/null",
+    "-c", "core.packedGitWindowSize=8m", "-c", "core.packedGitLimit=64m", "-c", "core.deltaBaseCacheLimit=16m",
     "index-pack", "--threads=1", "--max-input-size=" + size, "--stdin"], { cwd, env, signal, maxBuffer: 65536 });
   const complete = new Promise((resolve, reject) => {
     child.once("error", reject);
@@ -115,14 +136,16 @@ export async function importReviewPack(input, cwd, signal) {
       }
       count += chunk.length;
       if (count > size) throw new Error("Checkout pack too large");
+      hash?.update(chunk);
       yield chunk;
     }
     if (count !== size) throw new Error("Incomplete checkout pack");
+    if (hash && hash.digest("hex") !== digest) throw new Error("Checkout digest mismatch");
   };
   const transfer = pipeline(chunks(), child.stdin, { signal });
   try {
     await Promise.all([complete, transfer]);
-    await inspectPack(cwd, env, signal, targetSha, expected);
+    await inspectPack(cwd, env, signal, targetSha, expected, budget.tree);
   } catch (error) {
     stop.abort();
     await Promise.allSettled([complete, transfer]);

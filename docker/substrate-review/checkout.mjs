@@ -22,7 +22,9 @@ async function checkout(input) {
   const skillsDigest = input.skillPackages === undefined ? undefined
     : createHash("sha256").update(JSON.stringify(input.skillPackages)).digest("hex");
   const bounded = process.argv[2] === "--checkout-pack-v1";
-  const identity = { runId, targetSha, baseSha, skillsDigest, ...(bounded && { checkoutPack: 1 }) };
+  const large = bounded && process.argv[3] === "--large-review";
+  if (large && process.env.CI_AGENT_SESSION_ORIGIN !== undefined) throw new Error("Invalid Session budget");
+  const identity = { runId, targetSha, baseSha, skillsDigest, ...(bounded && { checkoutPack: large ? 2 : 1 }) };
   await mkdir(workspace, { recursive: true });
   await mkdir(dirname(checkoutReceipt), { recursive: true, mode: 0o700 });
   const saved = await readSmall(checkoutReceipt, 8192).then(JSON.parse).catch(error => {
@@ -37,7 +39,8 @@ async function checkout(input) {
     await git(["init", "--quiet"]);
     const trustedGitRewrite = input.outputKind === "rebase" || input.outputKind === "commits";
     if (bounded) {
-      await (await import("./checkout-pack.mjs")).importReviewPack(input, workspace, signal);
+      const pack = await import("./checkout-pack.mjs");
+      await (large ? pack.importLargeReviewPack : pack.importReviewPack)(input, workspace, signal);
       await git(["fsck", "--connectivity-only", "--no-dangling", targetSha]);
     } else {
       await git(["remote", "add", "origin", repositoryUrl]);

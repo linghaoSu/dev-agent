@@ -50,11 +50,11 @@ The trusted server fetches the pinned head into a disposable bare repository. Th
 
 ### Large source scratch budget
 
-The server helper `streamLargeReviewCheckoutPack` has no production caller. The standard intake and checkout client retain their existing 64 MiB limit. The helper uses a private service-owned scratch directory, checking for 4 GiB available before work and 1 GiB before delivery. An atomic lease directory serializes the initial bare fetch, Git packing and transfer. A stale lease blocks use until an operator verifies the owner is gone.
+Only an additional review project with `checkoutSource: "review-pack-v1"` and a private `largeReviewScratch` directory uses `streamLargeReviewCheckoutPack`. Standard intake and Session checkout retain their 64 MiB limit. The helper uses a private service-owned scratch directory, checking for 4 GiB available before work and 1 GiB before delivery. An atomic lease directory serializes the initial bare fetch, Git packing and transfer. A stale lease blocks use until an operator verifies the owner is gone.
 
 The source fetch requests one pinned SHA with no tags, submodules or automatic maintenance. Older history can still be present. Non-POSIX Bash sets per-process limits of 1.5 GiB per file, 1 GiB virtual address space and 60 seconds of CPU time. Timeout or cancellation stops the isolated fetch process group. Export keeps the 64 MiB single-object cap, permits up to 768 MiB each of inflated objects and estimated checkout, and streams a pack up to 512 MiB. The aggregate scratch footprint depends on Git and filesystem overhead. These safeguards do not impose a physical volume quota.
 
-The caller must check the project, Actor and lease before preparation and again after hashing. The sink receives a SHA-256 and exact size and must consume the stream with backpressure. Enabling this path requires authenticated intake and a matching checkout client that verifies the digest and enforces its own budget. No project or runtime option enables it today.
+The intake checks the project, Actor and lease before preparation and again after hashing. The pinned checkout template passes `--large-review` and the client sends `x-checkout-budget: large`. A mismatch with the admitted project stops the request before preparation. The client checks the exact size and `x-checkout-sha256` before accepting the index. A response header alone cannot increase the budget. Session origins are rejected.
 
 ### Checkout intake contract
 
