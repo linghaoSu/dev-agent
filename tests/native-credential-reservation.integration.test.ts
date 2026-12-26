@@ -1,13 +1,21 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import Fastify from "fastify";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createNativeCodexModelAuthorization } from "../apps/server/src/agents/codex/native-oauth-gateway.ts";
+import { loadConfig } from "../apps/server/src/config.ts";
+import { createCodexNativeOAuthCredentialDelivery } from "../apps/server/src/credential-delivery.ts";
 import { writeCredentialMaterial } from "../apps/server/src/credential-storage.ts";
+import { registerSubstrateCodexGateway, SUBSTRATE_CODEX_GATEWAY_BASE_PATH } from "../apps/server/src/http/gateway-proxy.ts";
+import { createProviderAssembly } from "../apps/server/src/http/provider-assembly.ts";
 import { PrismaTaskStore } from "../apps/server/src/prisma-store.ts";
+import { createProxyTaskTokenService } from "../apps/server/src/proxy-task-token.ts";
 import { createDockerCredentialProbeOwner, createDockerSessionCredentialOwner } from "../apps/server/src/runtime/docker/credential-reservation.ts";
 import { createDockerMrWorkspaceFence } from "../apps/server/src/runtime/docker/mr-workspace-fence.ts";
+import { authorizeSubstrateCodexModel } from "../apps/server/src/runtime/substrate/review-model-binding.ts";
+import { enforceLaunchGate } from "./helpers/enforce-fixture.ts";
 import { deriveTestDatabaseUrl, requireSafeTestDatabaseUrl, resetPrismaDatabase, truncateAllTables } from "./helpers/test-database.ts";
 
 const integration = process.env.TEST_DATABASE_URL ? describe : describe.skip;
@@ -161,6 +169,87 @@ integration("Native credential ownership in PostgreSQL", () => {
     await expect(authorize(credential)).resolves.toMatchObject({ bearer: "replacement", refreshAfterUnauthorized: expect.any(Function) });
     expect(fetcher).toHaveBeenCalledTimes(2);
     expect(await first.axCredentialReservation.count()).toBe(0);
+  });
+
+  it("rotates one legacy OAuth binding through Docker, Substrate and rollback with independent grants", async () => {
+    const config = loadConfig({ CREDENTIALS_ROOT: root, PROVIDER_AUTH_DIR: path.join(root, "empty"), PROVIDER_PROXY_LEGACY_TOKEN: "off" });
+    const store = new PrismaTaskStore(first);
+    const project = { id: 17, pathWithNamespace: "example/project" };
+    const target = { targetKind: "project", targetRef: String(project.id) } as const;
+    const credential = await store.createCredential({ agent: "codex", method: "oauth", label: "legacy",
+      ownerGitlabUserId: 7, ownerUsername: "user-7" });
+    const credentialId = credential.id;
+    const binding = await store.createCredentialBinding({ ...target, credentialId, runnerAgent: "codex", boundByUserId: 7 });
+    const resolve = () => enforceLaunchGate(store).resolveTargetCredential!("codex", target);
+    const access = (generation: number) => "synthetic-access-" + generation;
+    const refresh = (generation: number) => "synthetic-refresh-" + generation;
+    await writeCredentialMaterial(path.join(root, credentialId), "codex", "json", JSON.stringify({
+      auth_mode: "chatgpt", tokens: { access_token: "expired", refresh_token: refresh(0) },
+    }));
+    const rotated = (generation: number) => Response.json({
+      access_token: access(generation), refresh_token: refresh(generation),
+    });
+    const exchange = vi.fn<typeof fetch>().mockResolvedValueOnce(rotated(1)).mockResolvedValueOnce(rotated(2));
+    const upstream = vi.fn<typeof fetch>(async () => Response.json({ status: "completed" }));
+    const modelUpstream = { redactionSecrets: [], fetch: (url: string | URL | Request, init?: RequestInit) =>
+      String(url) === "https://auth.openai.com/oauth/token" ? exchange(url, init) : upstream(url, init) };
+    const tokens = createCodexNativeOAuthCredentialDelivery({ tokens: createProxyTaskTokenService(store), config });
+    const task = (iid: number, boundId = credentialId) => store.createTask({ trigger: "SLASH_REVIEW", agent: "codex", project,
+      mergeRequest: { iid, sourceBranch: "feature", targetBranch: "main" },
+      payload: { providerResolved: { actual: "custom", gateway: "codex-native-oauth", credentialId: boundId } } });
+    const actor = "synthetic.review.actor";
+    const model = "fixture-model";
+    let active = true;
+    const lines: string[] = [];
+    const app = Fastify({ logger: { stream: { write(line: string) { lines.push(line); } } } });
+    try {
+      await createProviderAssembly({ fastify: app, config, store, credentialDelivery: tokens, modelUpstream,
+        injectedCopilotAuth: undefined, nativeCodexRefreshDb: first });
+      const replica = new PrismaTaskStore(second);
+      await registerSubstrateCodexGateway(app, { modelUpstream, authorize: authorizeSubstrateCodexModel({
+        project, store: replica, verify: async token => token === actor ? { atespace: "ci", name: "review", uid: "fixture" } : undefined,
+        receipts: { codexModelState: async () => active ? { runId: "run", taskId: "review-2", credentialId, model,
+          targetSha: "a".repeat(40), managerKey: "fixture", native: true, detached: false } : undefined },
+        getAuthorization: createNativeCodexModelAuthorization({ config, store: replica, db: second, fetcher: exchange }).withDiagnostics,
+      }) });
+      const post = async (url: string, token: string) => {
+        const result = await app.inject({ method: "POST", url, headers: { authorization: "Bearer " + token },
+          payload: { model, input: "fixture", store: false } });
+        lines.push(result.body);
+        return result.statusCode;
+      };
+      const docker = (token: string) => post("/proxy/openai/" + credentialId + "/v1/responses", token);
+      const substrate = (token: string) => post(SUBSTRATE_CODEX_GATEWAY_BASE_PATH + "/responses", token);
+      const expected = { ok: true, credentialId, bindingId: binding.id, ownerGitlabUserId: 7 };
+      expect(await resolve()).toMatchObject(expected);
+      const originalTask = await task(1);
+      const original = await tokens.issue({ taskId: originalTask.id, credentialId });
+      const foreign = await tokens.issue({ taskId: (await task(4, "different-credential")).id, credentialId });
+      expect(await docker(foreign.token)).toBe(401);
+      expect(await docker(actor)).toBe(401);
+      expect(await substrate(original.token)).toBe(401);
+      expect(exchange).not.toHaveBeenCalled();
+      expect(await docker(original.token)).toBe(200);
+      await tokens.revoke({ taskId: originalTask.id });
+      expect(await docker(original.token)).toBe(401);
+
+      expect(await resolve()).toMatchObject(expected);
+      // The other replica must renew from Docker's rotated generation after an upstream refusal.
+      upstream.mockResolvedValueOnce(new Response(null, { status: 401 }));
+      expect(await substrate(actor)).toBe(200);
+      active = false;
+      expect(await substrate(actor)).toBe(401);
+      expect(await resolve()).toMatchObject(expected);
+      const rollback = await tokens.issue({ taskId: (await task(3)).id, credentialId });
+      expect(await docker(rollback.token)).toBe(200);
+      expect(exchange.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).refresh_token))
+        .toEqual([refresh(0), refresh(1)]);
+      expect(upstream.mock.calls.map(([, init]) => new Headers(init?.headers).get("authorization")))
+        .toEqual([1, 1, 2, 2].map(n => "Bearer " + access(n)));
+      for (const secret of [access(1), access(2), refresh(0), refresh(1), refresh(2), actor, original.token, rollback.token, foreign.token]) {
+        expect(lines.join("")).not.toContain(secret);
+      }
+    } finally { await app.close(); }
   });
 
   it("does not replay an exchange when the response may have been lost", async () => {
