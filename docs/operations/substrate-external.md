@@ -1,0 +1,51 @@
+# Connect to an external Substrate control plane
+
+Dev Agent can use a Substrate deployment in another cluster through its TLS Control endpoint. The server needs network access and a scoped Control identity. It does not need a Kubernetes administrator credential. One server configuration selects one control plane and one Atespace. Keep all replicas on that same pair.
+
+## Prepare a private directory
+
+Use the [Compose deployment](./deploy) and a Server image from the same release as the checkout. Start with the read-only connectivity check. The sample has no project routes. Starting the **server** with this file enables recovery of persisted Actors, including deletion of finished Actors. Never point a database with outstanding runs at a different control plane.
+
+From the checkout root, choose a new directory outside the repository and task workspaces. On the deployment host, run the following once.
+
+```bash
+export SUBSTRATE_CONFIG_DIR=/path/to/private/substrate
+mkdir -m 700 "$SUBSTRATE_CONFIG_DIR" &&
+  install -m 600 deploy/examples/substrate-external.json "$SUBSTRATE_CONFIG_DIR/config.json"
+```
+
+Edit the private copy. Replace the sample DNS names and Atespace. Place the approved credentials alongside it. The [server](./environment-variables) sees the directory at `/run/secrets/substrate`.
+
+| Field | Set it to |
+| --- | --- |
+| `address` | Reachable DNS name or IP and TCP port, such as `gateway.example.invalid:443`. Control requires TLS and gRPC over HTTP/2. |
+| `authority` | Omit when the certificate covers the dialled host. For a gateway alias or IP, supply the lowercase DNS name covered by the Control certificate, without scheme, wildcard, port or path. This sets TLS SNI, certificate verification and the gRPC authority. The connection still goes to `address`. |
+| `atespace` | The exact Atespace granted to this server. |
+| `caFile` | The private Control trust bundle, if needed. Omit for the default trust roots. |
+| `certFile`, `keyFile` | Matching client certificate and private key. For bearer authentication, replace both with `"tokenFile": "/run/secrets/substrate/token"`. Use absolute container paths, never inline secrets. |
+
+The optional remote WorkerPool snapshot requires all three files (`caFile`, `certFile`, `keyFile`) and uses the same address and TLS name over HTTP/1.1 with mTLS. A token deployment reads a local snapshot instead. See [WorkerPool observation](./environment-variables#substrate-workerpool-observation).
+
+## Check before starting
+
+Keep `SUBSTRATE_CONFIG_DIR` in the deployment environment or the private `deploy/.env` for subsequent Compose commands. The overlay adds a read-only bind to the server only. The base Compose file and default Runner remain unchanged.
+
+```bash
+dev_agent_substrate() {
+  docker compose --project-name dev-agent --env-file deploy/.env \
+    -f deploy/docker-compose.yml -f deploy/examples/substrate-external.compose.yml "$@"
+}
+dev_agent_substrate config --quiet &&
+  dev_agent_substrate run --rm --no-deps -w /app/apps/server server \
+    node --import tsx src/runtime/substrate/check-control.ts
+```
+
+For a Kubernetes-hosted server, mount the same directory read-only from your secret store and set `SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE=/run/secrets/substrate/config.json`. Run the same Node command in `/app/apps/server` using the Server image and the server's network policy.
+
+`Substrate Control GetActor completed.` means a read for a random Actor name completed, including a normal not-found response. The check does not create or delete resources. On failure, check the mounted files, TLS name, CA, HTTP/2 forwarding and scoped GetActor permission. A successful read alone cannot prove write permissions or the callback path.
+
+## Enable reviews and roll back
+
+1. Set `SUBSTRATE_ACTOR_JWT_ISSUER` to the HTTPS issuer origin. The server must reach and trust its `/openid/v1/jwks` endpoint independently of `caFile`. Actors must reach `review.reviewOrigin` through the Substrate egress gateway with the expected Actor JWT. Follow the gateway checklist in `docs/operations/substrate-egress.md`. Keep the Control endpoint out of the Actor allowlist.
+2. Add the [review configuration](./environment-variables#substrate-review-trial) for one disposable project, including verified image digests, the Worker selector and project read secret. Grant only the listed scoped permissions. After the usual database migration and drain, use `dev_agent_substrate up -d --wait --no-deps server` on the running stack.
+3. Submit a small MR review. Confirm the selected project and reviewed commit, result delivery and Actor retirement. To stop new admissions, remove the project routes and restart the server with Control access intact. Wait for leases and cleanup to finish before removing the overlay or switching clusters.

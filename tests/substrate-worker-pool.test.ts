@@ -140,7 +140,7 @@ describe("native WorkerPool", () => {
       requestCert: true, rejectUnauthorized: true, ALPNProtocols: ["h2", "http/1.1"],
     }, (req, res) => {
       const socket = req.socket as TLSSocket;
-      seen.push({ method: req.method, path: req.url, headers: Object.keys(req.headers).sort(),
+      seen.push({ method: req.method, path: req.url, host: req.headers.host, headers: Object.keys(req.headers).sort(),
         protocol: socket.alpnProtocol, authenticated: socket.authorized });
       if (status === 0) return;
       if (status === 302) res.setHeader("location", "/redirect");
@@ -166,7 +166,7 @@ describe("native WorkerPool", () => {
       };
       const current = await app.inject(url);
       expect(current.json().workers[0].assignments).toHaveLength(2);
-      expect(seen).toEqual([{ method: "GET", path: "/internal/worker-pool", headers: ["connection", "host"],
+      expect(seen).toEqual([{ method: "GET", path: "/internal/worker-pool", host: config.address, headers: ["connection", "host"],
         protocol: "http/1.1", authenticated: true }]);
       body = JSON.stringify({ ...snapshot, observedAt: new Date(0).toISOString() });
       expect((await app.inject(url)).json()).toMatchObject({ stale: true, workers: [{ assignments: [], available: null }] });
@@ -188,6 +188,11 @@ describe("native WorkerPool", () => {
       writeFileSync(file("worker-pool.json"), JSON.stringify(snapshot));
       await expect(workerPoolReader({ ...config, tokenFile: file("token") })!()).resolves.toEqual(snapshot);
       expect(seen).toHaveLength(9);
+      status = 200;
+      const gateway = { ...config, address: "127.0.0.1:" + port, authority: "localhost" };
+      await expect(workerPoolReader(gateway)!()).resolves.toEqual(snapshot);
+      expect(seen.at(-1)).toMatchObject({ host: "localhost", authenticated: true, protocol: "http/1.1" });
+      await expect(workerPoolReader({ ...gateway, authority: "other.example.invalid" })!()).rejects.toThrow();
     } finally {
       await app.close();
       server.closeAllConnections();
