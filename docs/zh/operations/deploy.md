@@ -1,6 +1,26 @@
 # 使用 Compose 部署 Dev Agent
 
-首次部署请先阅读[源码构建指南](../guide/getting-started.md)。本页介绍发布镜像和可选组件，其他配置见[环境变量参考](environment-variables.md)。
+## 发布版快速安装 {#release-setup}
+
+在独立的 Linux amd64 主机上安装 Docker Engine、Compose v2、Buildx、Git、Bash、curl、jq 和 OpenSSL。Server 能访问宿主 Docker socket。用反向代理提供 HTTPS 和 WebSocket 转发，默认 Web 端口仅绑定到本机。先准备 GitLab OAuth 应用和机器人账号，权限见[部署配置](../guide/getting-started.md#准备-gitlab-权限与部署配置)。
+
+从[官方发布](https://github.com/linghaoSu/dev-agent/releases)中选一个包含 `deploy/release.sh` 和 `deployment-manifest.json` 的标签。设置 `tag` 后执行以下命令。
+
+```bash
+git clone --depth 1 --branch "${tag:?Set tag to a release tag}" https://github.com/linghaoSu/dev-agent.git dev-agent &&
+  cd dev-agent &&
+  bash deploy/release.sh init "$tag"
+```
+
+初始化会核对发布仓库、标签、当前提交和四个镜像摘要，生成数据库口令、Webhook 密钥和令牌加密密钥。文件 `deploy/.env` 权限为 0600，重复执行会保留原文件并退出。编辑该文件，填写 `PUBLIC_BASE_URL`、`GITLAB_URL`、机器人令牌和用户名、OAuth 客户端 ID 和密钥。妥善备份密钥，不要上传配置文件。
+
+使用现有 Substrate 时，按[外部接入](./substrate-external)准备私有目录，在同一文件中启用 `COMPOSE_FILE` 与 `SUBSTRATE_CONFIG_DIR`。启用评审前另行检查签发方与[网关出口](./substrate-egress)。
+
+```bash
+bash deploy/release.sh up
+```
+
+启动命令会拉取镜像（含 Runner），在配置外部控制面时先执行只读查询，再启动 PostgreSQL 和 Redis、执行数据库迁移、启动完整服务栈并检查 Server 和 Web。失败时排查后重新执行 `up`。迁移不会自动撤销。首次安装后请[接入项目并验证审查](../guide/getting-started.md#connect-project)。已有实例请按下方升级步骤保留原数据、密钥和挂载。
 
 ## 运维手册
 
@@ -54,7 +74,7 @@ GitHub Actions 每天北京时间 02:17 从 `main` 开始构建。预发布标�
 `v0.0.0-nightly.YYYYMMDD`，日期取该次运行创建时的上海日期。重跑沿用原日期和原提交。
 若定时运行错过，维护者可在 `main` 手动运行 **CI and release images** 并勾选
 **Publish the verified nightly from main**。发布清单中的产品镜像全部通过核验后才公开发布。
-从清单顶层 `axRunner` 读取其不可变引用，`images` 中五项与稳定发行版格式一致。
+与稳定版相同，`images` 包含 `server`、`web`、`runner` 和 `postgres` 四个核心镜像。旧清单中的 `ci-tools` 无需部署。
 
 Nightly 用于测试部署，不会成为最新稳定发行版。选择和部署镜像仍须经过目标环境原有审批。
 

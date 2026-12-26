@@ -1,0 +1,66 @@
+name: Compose release installation
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/compose-release.yml
+      - deploy/release.sh
+      - deploy/.env.example
+      - deploy/docker-compose.yml
+      - deploy/examples/substrate-external.compose.yml
+      - scripts/github-release-manifest.sh
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Apply the candidate installer to a published four-image release.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: linghaoSu/dev-agent
+          ref: d38503e24a7d7e9dada7c2be68f750be6f3268c2
+          path: baseline
+          persist-credentials: false
+      - name: Prepare a fresh installation and protect its secrets
+        shell: bash
+        run: |
+          cp -R deploy/. baseline/deploy/
+          cp scripts/github-release-manifest.sh baseline/scripts/
+          cd baseline
+          tag=v0.0.0-dev.$(git rev-parse HEAD)
+          bash deploy/release.sh init "$tag"
+          test "$(stat -c %a deploy/.env)" = 600
+          original=$(sha256sum deploy/.env)
+          if bash deploy/release.sh init "$tag"; then exit 1; fi
+          test "$(sha256sum deploy/.env)" = "$original"
+          sed -i 's|^GITLAB_URL=.*|GITLAB_URL=https://gitlab.example.invalid|;s/^GITLAB_OAUTH_CLIENT_.*=$/&fixture/' deploy/.env
+          if bash deploy/release.sh up; then exit 1; fi
+          sed -i 's/^GITLAB_FE_PR_TOKEN.*=$/&fixture/' deploy/.env
+      - name: Reject a missing external control credential before starting the database
+        working-directory: baseline
+        shell: bash
+        run: |
+          mkdir "$RUNNER_TEMP/substrate"
+          cp deploy/.env "$RUNNER_TEMP/.env"
+          printf '\nCOMPOSE_FILE=docker-compose.yml:examples/substrate-external.compose.yml\nSUBSTRATE_CONFIG_DIR=%s/substrate\n' "$RUNNER_TEMP" >> deploy/.env
+          if bash deploy/release.sh up > "$RUNNER_TEMP/control.log" 2>&1; then exit 1; fi
+          grep -F 'Check the Substrate configuration and credential files.' "$RUNNER_TEMP/control.log"
+          test -z "$(docker ps -aq --filter label=com.docker.compose.service=postgres)"
+          mv "$RUNNER_TEMP/.env" deploy/.env
+      - name: Migrate an empty database and check the running stack
+        working-directory: baseline
+        shell: bash
+        run: |
+          RUNNER_IMAGE=ignored:latest bash deploy/release.sh up
+          docker image inspect "$(sed -n 's/^RUNNER_IMAGE=//p' deploy/.env)" >/dev/null
+          cd deploy
+          services=$(docker compose --project-name dev-agent --env-file .env ps --status running --services | sort)
+          test "$services" = "$(printf '%s\n' docker-capture postgres redis server web)"
