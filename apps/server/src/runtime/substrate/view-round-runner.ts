@@ -2,7 +2,7 @@ import { reviewViewInputRound, reviewViewRoundOf } from "../../ports/review-view
 import type { AgentInputWriter, AgentMainRound, AgentMainRoundInput, AgentRoundLog, AgentRoundOutcome, AgentRoundRunner } from "../../ports/task-handler.ts";
 import { REVIEW_VIEW_INPUT_DIR } from "../../prompt-contract.ts";
 import { substrateAssistantLog } from "./review-dispatch.ts";
-import { substrateViewRoundRunId, type SubstrateReviewResult } from "./review-receipt.ts";
+import { substrateFailureMessage, substrateViewRoundRunId, type SubstrateReviewResult } from "./review-receipt.ts";
 
 export const nativeViewInputsPath = "/run/ci-agent-output/view";
 type Task = ReturnType<AgentRoundRunner["task"]>;
@@ -48,7 +48,12 @@ export function nativeViewRoundRunner(deps: NativeViewRounds): AgentRoundRunner 
   const failedOutcome = (): AgentRoundOutcome => ({ ok: false, reason: "Substrate view round failed" });
   async function execute(task: Task, attempt: string, signal: AbortSignal, tokenPhase?: string) {
     const result = await deps.dispatch(task, attempt, signal);
-    if (result.status === "failed") return { exitCode: result.exitCode ?? 1, logs: [], outcome: failedOutcome() };
+    if (result.status === "failed") {
+      const reason = substrateFailureMessage(result);
+      // The single round returns only an exit code, so propagate its verified stage here.
+      if (attempt === "initial" && result.stage) throw new Error(reason);
+      return { exitCode: result.exitCode ?? 1, logs: [], outcome: { ok: false, reason } as const };
+    }
     const runId = substrateViewRoundRunId(task.id, attempt);
     const timestamp = new Date().toISOString();
     const logs: AgentRoundLog[] = [{ stream: "stdout", timestamp, message: substrateAssistantLog(result.answer, runId) }];

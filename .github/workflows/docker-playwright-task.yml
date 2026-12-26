@@ -15,6 +15,7 @@ on:
       - 'tests/substrate-project-environment.mjs'
       - 'docker/substrate-review-manager.Dockerfile'
       - 'docker/substrate-review/manager.mjs'
+      - 'packages/shared/src/review-model-failure.ts'
       - 'docker/substrate-review/manager-test-api.mjs'
       - 'apps/server/src/runtime/substrate/test-ip-*.ts'
       - 'docker/substrate-review/actor-io.mjs'
@@ -180,7 +181,7 @@ jobs:
       - name: Verify signed final-answer outcomes from the production Runner and Manager
         timeout-minutes: 4
         run: |
-          for mode in missing empty unreadable declined declined-fullwidth format legacy accepted \
+          for mode in view-denied view-denied-old-server missing empty unreadable declined declined-fullwidth format legacy accepted \
             declined-incomplete declined-check-failed declined-check-unavailable declined-unsafe \
             declined-unknown declined-misplaced declined-old-server declined-mr; do
             docker run --rm --network none --pull never --entrypoint node \

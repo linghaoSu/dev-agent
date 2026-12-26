@@ -8,6 +8,19 @@ import { extractRunnerFailureHint } from "../apps/server/src/runner-failure-hint
  * ordinary progress output.
  */
 describe("extractRunnerFailureHint", () => {
+  it("limits review hints to confirmed model errors and never returns the provider message", () => {
+    const hint = (line: string) => extractRunnerFailureHint([line], { reviewView: true });
+    const denied = "You do not have access to the model [private-model]. private-account";
+    for (const line of [denied, JSON.stringify({ type: "error", message: denied }),
+      JSON.stringify({ type: "result", is_error: true, result: denied })]) {
+      expect(hint(line)).toContain("无权使用");
+      expect(hint(line)).not.toContain("private-");
+    }
+    expect(hint("API Error: model 'private-model' does not exist")).toContain("模型不可用");
+    expect(hint("API Error: 504 private-account")).toBeUndefined();
+    expect(hint(JSON.stringify({ type: "item.completed", item: { aggregated_output: denied } }))).toBeUndefined();
+  });
+
   it("takes the message out of a Claude Code error result frame", () => {
     expect(extractRunnerFailureHint([
       "{\"type\":\"system\",\"subtype\":\"init\"}",

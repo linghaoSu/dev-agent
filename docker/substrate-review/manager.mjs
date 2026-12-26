@@ -3,6 +3,7 @@ import { chmod, link, lstat, mkdir, open, unlink, writeFile } from "node:fs/prom
 import { constants } from "node:fs";
 import { dirname } from "node:path";
 import { finalReviewJson, parseReviewPayload } from "./review-payload.ts";
+import { reviewModelFailure } from "./review-model-failure.ts";
 import { deliverBrowserArtifacts, deliverManagerResult, signManagerBody } from "./manager-result.mjs";
 import { prepareProjectNotice } from "./profile-input.mjs";
 import { actorOrigin, checkoutReceipt, runnerFailureStage, validViewRound, discoverReview, poll, readSmall, request, startRunnerRun } from "./actor-io.mjs";
@@ -164,7 +165,7 @@ async function implementationCandidate(input, saved, terminal) {
   }
 }
 
-async function failedModelTurn() {
+async function failedModelTurn(supportsReviewModelFailure) {
   const file = await open(`${output}/stdout.jsonl`, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(() => undefined);
   if (!file) return false;
   try {
@@ -178,7 +179,9 @@ async function failedModelTurn() {
     for (const line of lines.reverse()) {
       if (!line.includes("turn.")) continue;
       const event = JSON.parse(line);
-      if (event?.type === "turn.failed") return true;
+      if (event?.type === "turn.failed") {
+        return (supportsReviewModelFailure && reviewModelFailure(event.error?.message)) || "model";
+      }
       if (event?.type === "turn.completed") return false;
     }
   } catch { return false; }
@@ -593,7 +596,7 @@ try {
 async function publishResult(runPath, key, input, result, cancellation, rebase, rebaseRole, environment) {
   if (result.status === "failed") {
     if (rebase) stage = "candidate";
-    if ((stage === "process" || stage === "final-answer") && await failedModelTurn()) stage = "model";
+    if (stage === "process" || stage === "final-answer") stage = await failedModelTurn(input.supportsReviewModelFailure === true) || stage;
     console.error("Native task failed at " + stage);
     if (input.supportsFailureStage === true) {
       result.stage = stage;

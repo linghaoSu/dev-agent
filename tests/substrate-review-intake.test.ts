@@ -190,6 +190,26 @@ describe("authenticated Substrate review intake", () => {
     } finally { await app.close(); }
   });
 
+  it("negotiates fixed model failure stages for view rounds and rejects provider details", async () => {
+    const app = Fastify();
+    const staged = { runId: "review-run", actorUid: identity.uid, targetBranch: "main", targetSha, baseSha: "b".repeat(40),
+      outputKind: "view-round" as const, viewRound: { viewId: "view", attempt: "initial", files: {} },
+      prompt: "Synthetic review view", repositoryUrl: "https://git.example.test/group/project.git" };
+    const recordResult = vi.fn(async (): Promise<"accepted"> => "accepted");
+    registerSubstrateReviewIntake(app, { input: async () => staged, bindManagerKey: async () => "missing", recordResult },
+      substrateActorVerifier(issuer, async () => signing.publicKey));
+    try {
+      const headers = { authorization: `Bearer ${await token()}`, "x-dev-agent-manager-signature": "fixture-signature" };
+      expect((await app.inject({ method: "GET", url: `${runPath}/input`, headers })).json()).toMatchObject({ supportsReviewModelFailure: true });
+      const put = (payload: object) => app.inject({ method: "PUT", url: `${runPath}/result`, headers, payload });
+      const failure = { targetSha, status: "failed", stage: "model-access", exitCode: 1 };
+      expect((await put(failure)).statusCode).toBe(204);
+      expect((await put({ ...failure, stage: "model-unavailable" })).statusCode).toBe(204);
+      expect((await put({ ...failure, message: "private-account" })).statusCode).toBe(400);
+      expect(recordResult).toHaveBeenCalledTimes(2);
+    } finally { await app.close(); }
+  });
+
   it("advertises and accepts only fixed final-answer failure details for implementation receipts", async () => {
     const app = Fastify();
     const staged = { runId: "review-run", actorUid: identity.uid, baseSha: targetSha, targetBranch: "main", targetSha,

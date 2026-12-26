@@ -112,7 +112,7 @@ import {
 import type { ResolvedRunPreference } from "./preference-resolver.ts";
 import { type CopilotBearerCheck, CopilotRouteUnavailableError, launchPreferenceFromTask, legacyCopilotProxyToken, mergeProviderResolvedPayload, preferenceRecordFromLaunch, providerCommandConfig, providerConfigInput, providerLaunchForAgent, providerLaunchForResolved, providerRequestFromTask, providerResolvedFromTask, runnerCallbackBaseUrl, UnroutableCredentialError, type ProviderInjection, type ProviderLaunchResult, withClaudeApiKeyGateway, withCodexApiKeyGateway, withCodexOAuthGateway } from "./provider-config.ts";
 import { CopilotAuthManager, CopilotUnreachableError, ProviderAuthError } from "./provider-auth.ts";
-import { extractRunnerFailureHint } from "./runner-failure-hint.ts";
+import { extractRunnerFailureHint, reviewViewRunnerEvents } from "./runner-failure-hint.ts";
 import { mkdir, readFile } from "node:fs/promises";
 import { claimQueuedStatusNoteCreation, drainStatusNoteWork, ensurePublicQuestionStatusNote, isTerminalStatusNoteRetry, resetQueuedStatusNoteClaim, scheduleClaimedQueuedStatusNote, scheduleRunningStatusNoteUpdate as scheduleRunningStatusNoteUpdateWork, scheduleTerminalStatusNoteUpdate as scheduleTerminalStatusNoteUpdateWork, terminalStatusNoteFallbackReason, terminalStatusNotePendingMessage, terminalStatusNoteStatus, type TerminalStatusNoteStatus, updateTerminalStatusNote, updateWaitingStatusNote, waitForRunningStatusNote } from "./status-note.ts";
 import type { AgentCredentialRecord, CredentialMethod, TaskStore, UpdateTaskPatch } from "./store.ts";
@@ -2296,7 +2296,15 @@ export class Worker {
               ownCredential && options.agent === "codex" && injection.method === "oauth" && injection.hostDir
                 ? (attemptId, engineId) => ownCredential({ credentialId: injection.credentialId, taskId: id, runOwner, attemptId, engineId })
                 : undefined;
-            return this.dockerTaskRuntime.startTask({ task: launchTask, runOwner, options, events, reserveCredential, copilotResponses });
+            const viewEvents = launchTask.trigger === "MR_REVIEW_VIEW" || launchTask.trigger === "MR_REVIEW_VIEW_COMPARE"
+              ? reviewViewRunnerEvents(events) : undefined;
+            try {
+              return await this.dockerTaskRuntime.startTask({
+                task: launchTask, runOwner, options, events: viewEvents ?? events, reserveCredential, copilotResponses,
+              });
+            } finally {
+              viewEvents?.flush();
+            }
           }
           const coldReview = launchTask.trigger === "SLASH_REVIEW" && launchTask.agent === "codex" &&
             !admitted.agentHandler?.runAgent && !runnerContextPreparation.codexResumeSessionId && !options.continuation;
@@ -2433,12 +2441,13 @@ export class Worker {
           exitCode: number,
           logs: Array<Pick<AgentLog, "message" | "stream" | "timestamp">>,
         ): AgentRoundOutcome => {
-          const finalMessage = exitCode === 0 ? finalAssistantMessage(parseAgentTranscript(logs)) : undefined;
-          return exitCode !== 0
-            ? { ok: false, reason: `Runner exited with code ${exitCode}` }
-            : finalMessage
-              ? { ok: true, finalMessage }
-              : { ok: false, reason: "agent 没有给出最终消息" };
+          if (exitCode !== 0) {
+            // Parallel groups share the task's output tail. Use only this attempt's sanitized lines.
+            const hint = extractRunnerFailureHint(logs.map(log => log.message), { reviewView: true });
+            return { ok: false, reason: hint ?? `Runner exited with code ${exitCode}` };
+          }
+          const finalMessage = finalAssistantMessage(parseAgentTranscript(logs));
+          return finalMessage ? { ok: true, finalMessage } : { ok: false, reason: "agent 没有给出最终消息" };
         };
         const failedRoundOutcome = (error: unknown): AgentRoundOutcome => ({
           ok: false,
@@ -2648,7 +2657,9 @@ export class Worker {
         runnerPartialLine[stream] = "";
       }
       const redact = (text: string) => this.redactorFor([...state.actorTokensForRedaction, ...state.credentialSecretsForRedaction]).redact(text);
-      let hint = extractRunnerFailureHint(runnerOutputTail, { redact });
+      const hint = extractRunnerFailureHint(runnerOutputTail, {
+        redact, reviewView: task.trigger === "MR_REVIEW_VIEW" || task.trigger === "MR_REVIEW_VIEW_COMPARE",
+      });
       throw new Error(`Runner exited with code ${exitCode}${hint ? `: ${hint}` : ""}`);
     }
     if (admitted.agentHandler) {

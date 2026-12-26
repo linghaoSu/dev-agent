@@ -2,6 +2,7 @@ export * from "./agent-transcript.ts";
 export * from "./ansi.ts";
 export * from "./command-intent.ts";
 export * from "./commands.ts";
+export * from "./review-model-failure.ts";
 export * from "./review-payload.ts";
 export * from "./review-screenshots.ts";
 export * from "./review-view.ts";
