@@ -21,12 +21,17 @@ const dnsLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const actorUid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 /** The fixed JWKS path and custom claim are part of the v1.0.1 Actor JWT contract. */
-export function substrateActorVerifier(issuer: string, key?: JWTVerifyGetKey, audience = SUBSTRATE_REVIEW_AUDIENCE) {
+export function substrateActorKeySet(issuer: string) {
   const origin = URL.parse(issuer);
   if (!origin || origin.protocol !== "https:" || issuer !== origin.origin) {
     throw new Error("Substrate Actor JWT issuer must be an HTTPS origin");
   }
-  const keys = key ?? createRemoteJWKSet(new URL("/openid/v1/jwks", origin), { timeoutDuration: 2500 });
+  return createRemoteJWKSet(new URL("/openid/v1/jwks", origin), { timeoutDuration: 2500 });
+}
+
+export function substrateActorVerifier(issuer: string, key?: JWTVerifyGetKey, audience = SUBSTRATE_REVIEW_AUDIENCE) {
+  const remote = substrateActorKeySet(issuer);
+  const keys = key ?? remote;
   const verify = (token: string) => jwtVerify(token, keys, {
     issuer, audience, algorithms: ["ES256", "RS256"], typ: "JWT",
     requiredClaims: ["sub", "exp", "nbf", "iat"], maxTokenAge: 3600,
