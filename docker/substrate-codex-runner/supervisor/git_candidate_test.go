@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestBoundedCandidateOutput(t *testing.T) {
@@ -118,7 +119,8 @@ func TestImplementationExportIsUnavailableInProfileAndClaude(t *testing.T) {
 	}
 }
 
-func TestCommitsCandidateValidatesLinearTreeAndRebase(t *testing.T) {
+func newCommitsRunner(t *testing.T) (*Runner, func(...string) string) {
+	t.Helper()
 	if os.Geteuid() != 0 {
 		t.Skip("the Runner must launch Git with its configured unprivileged UID")
 	}
@@ -126,7 +128,7 @@ func TestCommitsCandidateValidatesLinearTreeAndRebase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer os.RemoveAll(root)
+	t.Cleanup(func() { os.RemoveAll(root) })
 	if err := os.Chmod(root, 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +171,6 @@ func TestCommitsCandidateValidatesLinearTreeAndRebase(t *testing.T) {
 	}
 	git("add", "upstream.txt")
 	git("commit", "-m", "feat: upstream change")
-	base := git("rev-parse", "HEAD")
 
 	// Create noisy MR commits on top of mergeBase (behind main).
 	git("checkout", "-b", "feature", mergeBase)
@@ -183,7 +184,14 @@ func TestCommitsCandidateValidatesLinearTreeAndRebase(t *testing.T) {
 	}
 	git("add", "b.txt")
 	git("commit", "-m", "wip 2")
-	target := git("rev-parse", "HEAD")
+	return runner, git
+}
+
+func TestCommitsCandidateValidatesLinearTreeAndRebase(t *testing.T) {
+	runner, git := newCommitsRunner(t)
+	workdir := runner.workdir
+	target, base := git("rev-parse", "HEAD"), git("rev-parse", "main")
+	mergeBase := git("merge-base", base, target)
 
 	// Dirty worktree should return a recoverable diagnostic.
 	if err := os.WriteFile(filepath.Join(workdir, "dirty.txt"), []byte("x"), 0644); err != nil {
@@ -216,6 +224,83 @@ func TestCommitsCandidateValidatesLinearTreeAndRebase(t *testing.T) {
 	rebasedCandidate, diag, err := runner.exportCommitsCandidate(target, base, true)
 	if err != nil || diag != "" || rebasedCandidate.SHA != rebased {
 		t.Fatalf("expected valid rebased commits candidate, got candidate=%+v err=%v diag=%q", rebasedCandidate, err, diag)
+	}
+}
+
+func TestCommitsRunnerCorrectsUnchangedSource(t *testing.T) {
+	for _, tc := range []struct {
+		name, script, state string
+		runs, exitCode      int
+		wantCandidate       bool
+	}{
+		{"consolidate on retry", `if [ "$(cat "$0.calls")" = xx ]; then
+  git reset --soft "$(git merge-base main HEAD)"
+  git commit -qm 'feat: combine work'
+fi`, "exited", 2, 0, true},
+		{"exhausted", ":", "failed", 3, 0, false},
+		{"declined", `echo '无法安全整理提交: fixture' > "$(dirname "$0")/final.txt"`, "exited", 1, 0, false},
+		{"agent error", "exit 7", "exited", 1, 7, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner, git := newCommitsRunner(t)
+			target, base := git("rev-parse", "HEAD"), git("rev-parse", "main")
+			mergeBase := git("merge-base", base, target)
+			runner.executable = filepath.Join(runner.output, "answer", "codex")
+			script := "#!/bin/sh\nset -eu\ncat > \"$0.prompt\"\nprintf x >> \"$0.calls\"\n" + tc.script + "\n"
+			if err := os.WriteFile(runner.executable, []byte(script), 0755); err != nil {
+				t.Fatal(err)
+			}
+			input := StartRequest{
+				Commits: true, TargetSHA: target, BaseSHA: base, Prompt: "User instruction: 合并为一个提交",
+				GitIdentity: &GitIdentity{Name: "Dev", Email: "dev@example.test"},
+			}
+			if _, status := runner.Start("run", input); status != Started {
+				t.Fatalf("start returned %v", status)
+			}
+			select {
+			case <-runner.done:
+			case <-time.After(15 * time.Second):
+				runner.Cancel("run")
+				t.Fatal("timed out waiting for commits runner")
+			}
+			result, ok := runner.Lookup("run")
+			if !ok || result.State != tc.state || result.ExitCode == nil || *result.ExitCode != tc.exitCode || (result.Candidate != nil) != tc.wantCandidate {
+				t.Fatalf("unexpected commits receipt %+v", result)
+			}
+			if calls, err := os.ReadFile(runner.executable + ".calls"); err != nil || len(calls) != tc.runs {
+				t.Fatalf("expected %d runs, got %d: %v", tc.runs, len(calls), err)
+			}
+			bundle := filepath.Join(runner.output, "git-candidate.bundle")
+			if !tc.wantCandidate {
+				if _, err := os.Stat(bundle); !os.IsNotExist(err) {
+					t.Fatalf("unexpected candidate bundle: %v", err)
+				}
+				return
+			}
+			prompt, err := os.ReadFile(runner.executable + ".prompt")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []string{input.Prompt, target, base, "git reset --soft " + mergeBase, "do NOT run git push"} {
+				if !strings.Contains(string(prompt), want) {
+					t.Fatalf("correction prompt omitted %q", want)
+				}
+			}
+			candidate := result.Candidate
+			if candidate.SHA == target || candidate.SHA != git("rev-parse", "HEAD") || git("log", "-1", "--format=%P") != mergeBase ||
+				candidate.Tree != git("rev-parse", target+"^{tree}") || candidate.Tree != git("rev-parse", "HEAD^{tree}") ||
+				git("bundle", "list-heads", bundle) != candidate.SHA+" "+gitCandidateRef {
+				t.Fatalf("expected one same-tree commit on the original merge-base, got %+v", candidate)
+			}
+		})
+	}
+}
+
+func TestCommitsCancelDuringVerificationStopsCorrection(t *testing.T) {
+	runner := New("", "", "")
+	runner.current = &Receipt{RunID: "run", State: "running", Commits: true}
+	if _, found := runner.Cancel("run"); !found || !runner.stopping {
+		t.Fatal("cancellation between agent processes must prevent the next correction")
 	}
 }
 

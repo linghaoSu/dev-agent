@@ -124,6 +124,8 @@ describe("WorkspaceProvider local Git integration", () => {
     const second = await provider.prepareMergeRequest(project, mergeRequest);
     expect(second.workspacePath).toBe(first.workspacePath);
     expect(second.headSha).toBe(forcePushedSha.trim());
+    await expect(provider.verifyDockerCommitsHead(second.workspacePath, first.headSha, mainSha, false)).rejects.toThrow("其他提交");
+    await expect(provider.verifyDockerCommitsHead(second.workspacePath, first.headSha, second.headSha, false)).rejects.toThrow("文件树");
     expect(await runGit(["rev-parse", "refs/tags/release-v2"], second.workspacePath)).toBe(forcePushedSha);
     expect(await readFile(path.join(second.workspacePath, "feature.txt"), "utf8")).toBe("v2\n");
   }, GIT_INTEGRATION_TIMEOUT_MS);

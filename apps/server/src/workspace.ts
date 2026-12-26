@@ -334,6 +334,19 @@ export class WorkspaceProvider {
     throw lastError ?? new Error("no repository to fetch from");
   }
 
+  async verifyDockerCommitsHead(workspacePath: string, original: string, published: string, rebase: boolean): Promise<void> {
+    if (![original, published].every(value => /^[a-f0-9]{40}$/.test(value))) throw new Error("无法核实整理结果的提交 ID。");
+    const auth = { ...this.preparationGitAuth(), isolateConfig: true };
+    if (await revParseHead(workspacePath, auth) !== published) {
+      throw new Error("源分支已被其他提交更新，未覆盖远端提交。");
+    }
+    if (!rebase) {
+      const trees = await runGit(["-c", "protocol.allow=never", "rev-parse", original + "^{tree}", published + "^{tree}"], workspacePath, auth);
+      const [before, after] = trees.trim().split("\n");
+      if (before !== after) throw new Error("整理后的文件树与原始提交不一致，请检查 MR 变更。");
+    }
+  }
+
   async isWorkspaceDirty(workspacePath: string, preparedHeadSha: string): Promise<boolean> {
     const changes = await this.getWorkspaceChanges(workspacePath, preparedHeadSha);
     return changes.entries.length > 0 || changes.headChanged;

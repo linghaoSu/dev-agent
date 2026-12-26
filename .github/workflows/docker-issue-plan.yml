@@ -5,6 +5,7 @@ on:
     paths:
       - ".github/workflows/docker-issue-plan.yml"
       - "fixtures/docker-issue-plan/**"
+      - "docker/substrate-codex-runner/supervisor/**"
       - "tests/e2e/fixtures/fake-agent/**"
       - "scripts/e2e-bundle-fake-codex.mjs"
       - "apps/server/src/http/issue-plan.ts"
@@ -97,6 +98,13 @@ jobs:
           docker exec "$POSTGRES_CONTAINER" createdb -U postgres commits_fixture
           export DATABASE_URL="postgresql://postgres:fixture@127.0.0.1:$POSTGRES_PORT/commits_fixture"
           pnpm exec tsx fixtures/docker-issue-plan/verify.mts --docker-rebase --commits
+          docker exec "$POSTGRES_CONTAINER" createdb -U postgres commits_recovery_fixture
+          export DATABASE_URL="postgresql://postgres:fixture@127.0.0.1:$POSTGRES_PORT/commits_recovery_fixture"
+          pnpm exec tsx fixtures/docker-issue-plan/verify.mts --docker-rebase --commits --recover-commits
           docker exec "$POSTGRES_CONTAINER" createdb -U postgres commits_unchanged_fixture
           export DATABASE_URL="postgresql://postgres:fixture@127.0.0.1:$POSTGRES_PORT/commits_unchanged_fixture"
           pnpm exec tsx fixtures/docker-issue-plan/verify.mts --docker-rebase --commits --unchanged
+      - name: Verify Substrate commit correction under the supervisor's isolated user
+        run: |
+          docker run --rm --network none --mount "type=bind,src=$PWD/docker/substrate-codex-runner,dst=/src,readonly" \
+            -w /src -e GOTOOLCHAIN=local golang:1.27-bookworm go test -v -run '^TestCommits' -timeout 60s ./supervisor

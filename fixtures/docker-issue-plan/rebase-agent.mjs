@@ -34,7 +34,13 @@ if (!prompt.includes("The Worker publishes the verified source branch")) {
     assert(prompt.includes("HEAD^{tree}"));
     const base = git("merge-base", "refs/remotes/origin/main", source);
     assert.equal(git("rev-list", "--count", base + "..HEAD"), "2");
-    if (prompt.includes("User instruction: fixture-unchanged")) {
+    const correcting = prompt.includes("Publication verification failed:");
+    if (correcting) {
+      assert(prompt.includes("original source lease " + source));
+      assert(prompt.includes("User instruction: 合并为一笔提交") || prompt.includes("User instruction: fixture-unchanged"));
+    }
+    if (prompt.includes("User instruction: fixture-unchanged") ||
+        (prompt.includes("User instruction: 合并为一笔提交") && !correcting)) {
       console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "已整理提交: " + source } }));
       process.exit(0);
     }
