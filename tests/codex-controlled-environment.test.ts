@@ -19,7 +19,7 @@ describe("controlled task environment", () => {
       OPENCODE_CONFIG_DIR: "/shared/opencode" }, scope);
     expect(value.env).toEqual({ HOME: scope.home, CODEX_HOME: `${scope.home}/.codex`, CI_AGENT_RUNNER_AGENT: "codex" });
   });
-  it.each(["PATH", "HOME", "NODE_OPTIONS", "LD_PRELOAD", "SHELL", "TMPDIR"])("rejects %s injection without reflecting the value", key => {
+  it.each(["PATH", "HOME", "NODE_OPTIONS", "LD_PRELOAD", "SHELL", "TMPDIR", "SELENIUM_REMOTE_URL", "SELENIUM_PREVIEW_URL"])("rejects %s injection without reflecting the value", key => {
     expect(() => createCodexControlledEnvironment({ [key]: "synthetic-secret-value" }, scope)).toThrow("invalid_controlled_task_environment");
   });
   it("rejects cross-task, forged credential-home and extra-field capsules", () => {

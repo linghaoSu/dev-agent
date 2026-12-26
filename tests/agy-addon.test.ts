@@ -57,9 +57,15 @@ it.each([200, 302, 403])("checks the mounted key with Google without following r
 
 it.each(["Docker", "Substrate"])("reviews the same file on %s with isolated settings and a single stdin turn", backend => {
   const native = backend === "Substrate";
-  const child = invoke(["run", ...selection], native ? supervisor : {
-    CI_AGENT_INTEGRATION_KEYS: JSON.stringify(["VITE_API_URL", "GOOGLE_GEMINI_BASE_URL", "GEMINI_API_KEY"]),
-    VITE_API_URL: "https://preview.example.test", UNBOUND_TOKEN: "unrelated",
+  const browser = native ? { CI_AGENT_PLAYWRIGHT_CAPABILITY_FILE: "/run/ci-agent-browser-command/ready.json" }
+    : { CI_AGENT_PLAYWRIGHT_SOCKET: "/tmp/fixture/browser.sock" };
+  const child = invoke(["run", ...selection], {
+    ...browser,
+    SELENIUM_REMOTE_URL: "https://legacy.example.test", SELENIUM_PREVIEW_URL: "https://legacy.example.test/preview",
+    ...(native ? supervisor : {
+      CI_AGENT_INTEGRATION_KEYS: JSON.stringify(["VITE_API_URL", "GOOGLE_GEMINI_BASE_URL", "GEMINI_API_KEY", "SELENIUM_PREVIEW_URL"]),
+      VITE_API_URL: "https://preview.example.test", UNBOUND_TOKEN: "unrelated",
+    }),
   });
   expect(child.status, child.stderr).toBe(0);
   expect(JSON.parse(child.stdout)).toEqual({
@@ -74,6 +80,9 @@ it.each(["Docker", "Substrate"])("reviews the same file on %s with isolated sett
   expect(env.GOOGLE_GEMINI_BASE_URL).toBe(native ? gateway : google);
   expect(env.SSL_CERT_FILE).toBe(native ? supervisor.SSL_CERT_FILE : undefined);
   expect(env.GIT_CONFIG_COUNT).toBe("1");
+  expect(env).toMatchObject(browser);
+  expect(env).not.toHaveProperty("SELENIUM_REMOTE_URL");
+  expect(env).not.toHaveProperty("SELENIUM_PREVIEW_URL");
   expect(env.VITE_API_URL).toBe(native ? undefined : "https://preview.example.test");
   expect(env).not.toHaveProperty("UNBOUND_TOKEN");
   expect(existsSync(env.HOME)).toBe(false);
