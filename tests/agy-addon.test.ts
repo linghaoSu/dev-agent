@@ -58,9 +58,10 @@ it.each([200, 302, 403])("checks the mounted key with Google without following r
 it.each(["Docker", "Substrate"])("reviews the same file on %s with isolated settings and a single stdin turn", backend => {
   const native = backend === "Substrate";
   const browser = native ? { CI_AGENT_PLAYWRIGHT_CAPABILITY_FILE: "/run/ci-agent-browser-command/ready.json" }
-    : { CI_AGENT_PLAYWRIGHT_SOCKET: "/tmp/fixture/browser.sock" };
+    : { CI_AGENT_PLAYWRIGHT_SOCKET: "/tmp/fixture/browser.sock", BROWSER_TASK_ARTIFACT_DIR: "/tmp/fixture/task" };
   const child = invoke(["run", ...selection], {
     ...browser,
+    BROWSER_ARTIFACT_ROOT: "/tmp/fixture", BROWSER_RECORDING_ENABLED: "1",
     SELENIUM_REMOTE_URL: "https://legacy.example.test", SELENIUM_PREVIEW_URL: "https://legacy.example.test/preview",
     ...(native ? supervisor : {
       CI_AGENT_INTEGRATION_KEYS: JSON.stringify(["VITE_API_URL", "GOOGLE_GEMINI_BASE_URL", "GEMINI_API_KEY", "SELENIUM_PREVIEW_URL"]),
@@ -81,6 +82,8 @@ it.each(["Docker", "Substrate"])("reviews the same file on %s with isolated sett
   expect(env.SSL_CERT_FILE).toBe(native ? supervisor.SSL_CERT_FILE : undefined);
   expect(env.GIT_CONFIG_COUNT).toBe("1");
   expect(env).toMatchObject(browser);
+  expect(env).not.toHaveProperty("BROWSER_ARTIFACT_ROOT");
+  expect(env).not.toHaveProperty("BROWSER_RECORDING_ENABLED");
   expect(env).not.toHaveProperty("SELENIUM_REMOTE_URL");
   expect(env).not.toHaveProperty("SELENIUM_PREVIEW_URL");
   expect(env.VITE_API_URL).toBe(native ? undefined : "https://preview.example.test");
