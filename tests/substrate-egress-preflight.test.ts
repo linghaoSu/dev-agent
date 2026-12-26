@@ -31,6 +31,13 @@ async function fixture() {
   };
 }
 
+it("lists Control alone before enabling reviews and keeps the standalone issuer check strict", async () => {
+  const env = { SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE: "deploy/examples/substrate-external.json" };
+  await expect(checkReviewEgress(env, true)).resolves.toBe(
+    "Server -> Control  gateway.example.invalid:443 (TLS gRPC, SNI control.example.invalid)\nNo review routes configured.");
+  await expect(checkReviewEgress(env, false)).rejects.toThrow("review configuration");
+});
+
 it("prints the effective review destinations offline without exposing credential references", async () => {
   const request = vi.fn();
   vi.stubGlobal("fetch", request);

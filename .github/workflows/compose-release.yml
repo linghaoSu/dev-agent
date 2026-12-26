@@ -9,6 +9,8 @@ on:
       - deploy/docker-compose.yml
       - deploy/examples/substrate-external.compose.yml
       - scripts/github-release-manifest.sh
+      - fixtures/compose-release/**
+      - tests/helpers/ax-mtls-fixture.ts
   workflow_dispatch:
 
 permissions:
@@ -44,6 +46,26 @@ jobs:
           sed -i 's|^GITLAB_URL=.*|GITLAB_URL=https://gitlab.example.invalid|;s/^GITLAB_OAUTH_CLIENT_.*=$/&fixture/' deploy/.env
           if bash deploy/release.sh up; then exit 1; fi
           sed -i 's/^GITLAB_FE_PR_TOKEN.*=$/&fixture/' deploy/.env
+      - name: Reject mixed images and upgrade only the official pins in a fresh checkout
+        working-directory: baseline
+        shell: bash
+        run: |
+          tag=v0.0.0-dev.$(git rev-parse HEAD)
+          mv deploy/.env "$RUNNER_TEMP/expected"
+          sed -E "s/@sha256:[a-f0-9]{64}/@sha256:$(printf '%064d' 0)/" "$RUNNER_TEMP/expected" > "$RUNNER_TEMP/previous"
+          original=$(sha256sum "$RUNNER_TEMP/previous")
+          sed 's|^SERVER_IMAGE=.*|SERVER_IMAGE=fixture:custom|' "$RUNNER_TEMP/previous" > "$RUNNER_TEMP/custom"
+          if bash deploy/release.sh upgrade "$tag" "$RUNNER_TEMP/custom"; then exit 1; fi
+          test ! -e deploy/.env
+          bash deploy/release.sh upgrade "$tag" "$RUNNER_TEMP/previous"
+          test "$(sha256sum "$RUNNER_TEMP/previous")" = "$original"
+          test "$(stat -c %a deploy/.env)" = 600
+          cmp "$RUNNER_TEMP/expected" deploy/.env
+          printf 'services:\n  docker-capture:\n    image: fixture:other\n' > deploy/override.yml
+          echo 'COMPOSE_FILE=docker-compose.yml:override.yml' >> deploy/.env
+          if bash deploy/release.sh up "$tag" > "$RUNNER_TEMP/mixed.log" 2>&1; then exit 1; fi
+          grep -F 'Compose images do not match' "$RUNNER_TEMP/mixed.log"
+          cp "$RUNNER_TEMP/expected" deploy/.env
       - name: Reject a missing external control credential before starting the database
         working-directory: baseline
         shell: bash
@@ -55,11 +77,49 @@ jobs:
           grep -F 'Check the Substrate configuration and credential files.' "$RUNNER_TEMP/control.log"
           test -z "$(docker ps -aq --filter label=com.docker.compose.service=postgres)"
           mv "$RUNNER_TEMP/.env" deploy/.env
+      - name: Connect a synthetic external Control over mTLS and bearer TLS
+        working-directory: baseline
+        shell: bash
+        run: |
+          client=$RUNNER_TEMP/substrate
+          server=$(sed -n 's/^SERVER_IMAGE=//p' deploy/.env)
+          docker run -d --name gateway --network dev-agent_default --user "$(id -u):$(id -g)" \
+            -v "$client:/client" -v "$PWD/../tests/helpers/ax-mtls-fixture.ts:/app/packages/runner/mtls.ts:ro" \
+            -v "$PWD/../fixtures/compose-release/control.mjs:/app/packages/runner/control.mjs:ro" \
+            -w /app/apps/server "$server" node --import tsx /app/packages/runner/control.mjs
+          trap 'docker rm -f gateway' EXIT
+          for attempt in {1..30}; do test ! -s "$client/client.key" || break; sleep 1; done
+          test -s "$client/client.key" || { docker logs gateway; exit 1; }
+          connect() { bash deploy/release.sh connect "gateway:$1" "$2" "$client" control.example.invalid; }
+          if connect 8443 denied; then exit 1; fi
+          cmp deploy/.env "$RUNNER_TEMP/expected"
+          test ! -e "$client/config.json"
+          connect 8443 demo
+          test "$(stat -c %a "$client/config.json")" = 600
+          jq -e '.certFile and .keyFile and (.tokenFile == null)' "$client/config.json"
+          if connect 8443 denied; then exit 1; fi
+          SUBSTRATE_CONFIG_DIR=/missing bash deploy/release.sh check
+          cp "$RUNNER_TEMP/expected" deploy/.env
+          rm "$client"/{client.crt,client.key,config.json}
+          echo fixture-token > "$client/token"
+          connect 9443 demo
+          jq -e '.tokenFile and (.certFile == null)' "$client/config.json"
+          jq '.review={project:{id:1,pathWithNamespace:"group/demo"},reviewOrigin:"https://callback.example.invalid",
+            workerSelector:{pool:"demo"},resources:{},model:{provider:"codex-native-oauth"},
+            gitlabCredentialUri:"ate-secret://k8s.io/demo/gitlab/read",images:{codex:"a",manager:"b",checkout:"c"}}' \
+            "$client/config.json" > "$client/review"
+          mv "$client/review" "$client/config.json"
+          echo 'SUBSTRATE_ACTOR_JWT_ISSUER=https://issuer.example.invalid' >> deploy/.env
+          bash deploy/release.sh targets > "$RUNNER_TEMP/targets"
+          grep -F 'callback.example.invalid:443 (HTTPS + Actor JWT)' "$RUNNER_TEMP/targets"
+          if grep -E 'fixture-token|ate-secret' "$RUNNER_TEMP/targets"; then exit 1; fi
+          test -z "$(docker ps -aq --filter label=com.docker.compose.service=postgres)"
+          cp "$RUNNER_TEMP/expected" deploy/.env
       - name: Migrate an empty database and check the running stack
         working-directory: baseline
         shell: bash
         run: |
-          DATABASE_URL=postgresql://ignored.invalid/db RUNNER_IMAGE=ignored:latest bash deploy/release.sh up
+          DATABASE_URL=postgresql://ignored.invalid/db RUNNER_IMAGE=ignored:latest bash deploy/release.sh up "v0.0.0-dev.$(git rev-parse HEAD)"
           docker image inspect "$(sed -n 's/^RUNNER_IMAGE=//p' deploy/.env)" >/dev/null
           cd deploy
           services=$(docker compose --project-name dev-agent --env-file .env ps --status running --services | sort)

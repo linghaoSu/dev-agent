@@ -12,13 +12,15 @@ export async function checkReviewEgress(env: NodeJS.ProcessEnv, targetsOnly: boo
     const file = config.substrateActorCleanupConfigFile;
     if (!file) throw new Error();
     const { cleanup, review, additionalReviews } = await readSubstrateDeploymentConfig(file);
+    const control = `Server -> Control  ${cleanup.address} (TLS gRPC${cleanup.authority ? ", SNI " + cleanup.authority : ""})`;
+    if (!review && targetsOnly) return control + "\nNo review routes configured.";
     stage = "review configuration and SUBSTRATE_ACTOR_JWT_ISSUER";
     const issuer = config.substrateActorJwtIssuer;
     if (!review || !issuer) throw new Error();
     const keys = substrateActorKeySet(issuer);
     const proxy = config.serverEgressProxy;
     const targets = new Set([
-      `Server -> Control  ${cleanup.address} (TLS gRPC${cleanup.authority ? ", SNI " + cleanup.authority : ""})`,
+      control,
       `Server -> issuer  ${issuer}/openid/v1/jwks`,
       `Server -> model upstream  ${proxy ? proxy.url : "direct"}`,
     ]);
