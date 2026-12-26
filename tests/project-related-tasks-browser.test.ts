@@ -579,10 +579,14 @@ async function checkTaskLinks({ waitFor, go, scope, scopeButton, parents }) {
     "Switching scopes replaced the automatically selected first task");
 
   myPlans = [{ ...plan, links: { ...plan.links, plannotatorUrl: "/web/review/own-plan" } }];
+  // The preceding navigation checks deliberately leave Skills selected.
+  document.querySelector("#task-detail-tab-overview").click();
   for (const id of verification.keys()) {
     go("?scope=all&task=" + id);
     const status = () => document.querySelector('[data-testid="visual-result"]')?.textContent;
-    await waitFor(() => selected() === id && status()?.includes("命中Issue 标签"), "Missing visual check for " + id);
+    const title = head.find(group => group.latestTask.id === id).title;
+    await waitFor(() => selected() === id && document.querySelector(".detail-title h2")?.textContent === title &&
+      status()?.includes("命中Issue 标签"), "Missing visual check for " + id);
     toggleAttention();
     await waitFor(() => !attention.hidden && attention.querySelector("a")?.textContent.includes("Issue 计划"), "Missing plan");
     const planLink = attention.querySelector("a");

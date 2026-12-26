@@ -131,7 +131,7 @@ export function effortFact(task: Pick<Task, "authSource" | "agent">, locale: Tas
   if (!effort || task.agent === "opencode") {
     return null;
   }
-  return { label: locale === "en" ? "Reasoning effort" : "推理强度", value: `${effort.value}${preferenceSuffix(effort, locale)}` };
+  return { label: taskMessages[locale].runtime.effort, value: `${effort.value}${preferenceSuffix(effort, locale)}` };
 }
 
 /**
@@ -216,10 +216,10 @@ function normaliseModelId(id: string): string {
  * server only reports where the worker is, so anything after stays neutral.
  */
 function StageTrack({ phase }: { phase: NonNullable<Task["workerPhase"]> }) {
-  const { locale } = useTaskMessages();
+  const { locale, text } = useTaskMessages();
   const currentIndex = WORKER_PHASE_ORDER.indexOf(phase as (typeof WORKER_PHASE_ORDER)[number]);
   return (
-    <ol className="stage-track" aria-label={locale === "en" ? "Execution stages" : "执行阶段"}>
+    <ol className="stage-track" aria-label={text.runtime.stages}>
       {WORKER_PHASE_ORDER.map((item, index) => {
         const state = currentIndex < 0 ? "" : index < currentIndex ? "done" : index === currentIndex ? "now" : "";
         return (
@@ -258,10 +258,10 @@ function lastReviewPayload(logs: AgentLog[], isReviewTask: boolean) {
 }
 
 function ProjectSettingsLink({ to }: { to: string }) {
-  const { locale } = useTaskMessages();
+  const { text } = useTaskMessages();
   const { pathname, search, hash } = useLocation();
   return <Link state={{ settingsReturn: { pathname, search, hash } }} to={to}>
-    <SlidersHorizontal size={13} />{locale === "en" ? "Project settings" : "查看项目设置"}
+    <SlidersHorizontal size={13} />{text.runtime.settings}
   </Link>;
 }
 
@@ -296,7 +296,7 @@ export function TaskSummary({
   onOpenTrace?: () => void;
 }) {
   const { locale, text } = useTaskMessages();
-  const english = locale === "en";
+  const { runtime, review } = text;
   const inRouter = useInRouterContext();
   const lastLog = logs.at(-1);
   const reviewPayload = lastReviewPayload(logs, isReviewTask || reviewOverview);
@@ -323,37 +323,37 @@ export function TaskSummary({
   const waitingForWorker = task.waitingReason === "substrate_worker_ready";
   const facts = [
     task.headSha ? { label: "Head", value: task.headSha.slice(0, 12) } : null,
-    typeof task.generation === "number" ? { label: english ? "Generation" : "代次", value: String(task.generation) } : null,
-    task.lastReviewedSha ? { label: english ? "Reviewed" : "已评审", value: task.lastReviewedSha.slice(0, 12) } : null,
-    task.trigger === "MR_REVIEW_VIEW" ? { label: english ? "Task type" : "任务类型", value: english ? "Review view" : "审查视图" } : null,
-    task.trigger === "MR_REVIEW_VIEW_COMPARE" ? { label: english ? "Task type" : "任务类型", value: english ? "Version comparison" : "版本对比" } : null,
-    waitingForWorker ? { label: english ? "Stage" : "阶段", value: operationalStatusLabel(task, locale) }
-      : task.workerPhase ? { label: english ? "Stage" : "阶段", value: workerPhaseLabel(task.workerPhase, locale) } : null,
+    typeof task.generation === "number" ? { label: runtime.generation, value: String(task.generation) } : null,
+    task.lastReviewedSha ? { label: runtime.reviewed, value: task.lastReviewedSha.slice(0, 12) } : null,
+    task.trigger === "MR_REVIEW_VIEW" ? { label: runtime.type, value: review.view } : null,
+    task.trigger === "MR_REVIEW_VIEW_COMPARE" ? { label: runtime.type, value: review.compare } : null,
+    waitingForWorker ? { label: runtime.stage, value: operationalStatusLabel(task, locale) }
+      : task.workerPhase ? { label: runtime.stage, value: workerPhaseLabel(task.workerPhase, locale) } : null,
     // opencode's record exists only to carry the requested model: it keeps its
     // own per-provider credentials, so "原生凭证" would mislabel a task whose
     // model id is literally `github-copilot/…`. Attribution is a different
     // fact — whose credential ran — and holds for opencode too, so it is its
     // own row outside this condition.
     task.authSource && (task.agent !== "opencode" || task.authSource.actual === "custom")
-      ? { label: english ? "Authentication" : "认证来源", value: authSourceLabel(task.authSource, locale) }
+      ? { label: runtime.authentication, value: authSourceLabel(task.authSource, locale) }
       : null,
     credentialAttributionFact(task.authSource, locale),
     agentFact(task),
     modelFact,
     effortFact(task, locale),
     preferenceDisabledFact(task, locale),
-    task.runClaimUntil ? { label: english ? "Claim expires" : "认领至", value: formatTime(task.runClaimUntil) } : null,
-    task.reportStatus ? { label: english ? "Report" : "回报", value: formatReportStatus(task, locale) } : null,
+    task.runClaimUntil ? { label: runtime.claimExpires, value: formatTime(task.runClaimUntil) } : null,
+    task.reportStatus ? { label: runtime.report, value: formatReportStatus(task, locale) } : null,
     task.triggerActor ? { label: text.actor, value: `@${task.triggerActor.username}` } : null,
-    task.approvalActor ? { label: english ? "Approver" : "审批者", value: `@${task.approvalActor.username}` } : null,
-    { label: english ? "Commit author" : "提交身份", value: sessionUsername
-      ? `${english ? "Session user" : "Session 用户"} @${sessionUsername}`
-      : task.approvalActor ? (english ? "Approver" : "审批者") : task.triggerActor ? text.actor : (english ? "Bot" : "机器人") },
+    task.approvalActor ? { label: runtime.approver, value: `@${task.approvalActor.username}` } : null,
+    { label: runtime.author, value: sessionUsername
+      ? `${runtime.sessionUser} @${sessionUsername}`
+      : task.approvalActor ? runtime.approver : task.triggerActor ? runtime.initiator : runtime.bot },
     task.nextReportAt ? { label: reportTimeLabel(task, locale), value: formatTime(task.nextReportAt) } : null,
-    typeof task.reportAttempts === "number" ? { label: english ? "Report attempts" : "回报次数", value: String(task.reportAttempts) } : null,
-    typeof task.reportableGeneration === "number" ? { label: english ? "Report generation" : "回报代次", value: String(task.reportableGeneration) } : null,
-    task.reportableHeadSha ? { label: english ? "Reported head" : "回报 Head", value: task.reportableHeadSha.slice(0, 12) } : null,
-    { label: english ? "Created" : "创建时间", value: formatTime(task.createdAt) },
+    typeof task.reportAttempts === "number" ? { label: runtime.attempts, value: String(task.reportAttempts) } : null,
+    typeof task.reportableGeneration === "number" ? { label: runtime.reportGeneration, value: String(task.reportableGeneration) } : null,
+    task.reportableHeadSha ? { label: runtime.reportHead, value: task.reportableHeadSha.slice(0, 12) } : null,
+    { label: runtime.created, value: formatTime(task.createdAt) },
   ].filter(Boolean) as Array<{ label: string; value: string }>;
 
   const runtimeContext = (
@@ -383,7 +383,7 @@ export function TaskSummary({
         {task.containerId ? (
           <>
             <span className="sep">·</span>
-            <span><span className="k">{english ? "Container" : "容器"}</span> {task.containerId}</span>
+            <span><span className="k">{runtime.container}</span> {task.containerId}</span>
           </>
         ) : null}
       </div>
@@ -400,27 +400,27 @@ export function TaskSummary({
       ) : null}
       {reviewOverview ? (
         <>
-          <a href={`/profile/${task.project.id}`}><FolderGit2 size={13} />{english ? "Open project" : "打开项目"}</a>
+          <a href={`/profile/${task.project.id}`}><FolderGit2 size={13} />{runtime.openProject}</a>
           {inRouter ? <ProjectSettingsLink to={`/profile/${task.project.id}/settings`} />
-            : <a href={`/profile/${task.project.id}/settings`}><SlidersHorizontal size={13} />{english ? "Project settings" : "查看项目设置"}</a>}
+            : <a href={`/profile/${task.project.id}/settings`}><SlidersHorizontal size={13} />{runtime.settings}</a>}
         </>
       ) : null}
       {task.project.webUrl ? (
         <a href={task.project.webUrl} target="_blank" rel="noreferrer">
           <ExternalLink size={13} />
-          {reviewOverview ? (english ? "GitLab project" : "GitLab 项目") : (english ? "Project" : "项目")}
+          {reviewOverview ? runtime.gitlabProject : runtime.project}
         </a>
       ) : null}
       {reviewView && onOpenTask && !reviewOwnerId ? (
         <button className="link-button" onClick={() => onOpenTask(reviewView.viewTaskId, "transcript")} type="button">
           <ScrollText size={13} />
-          {english ? "View task trace" : "视图任务运行过程"}
+          {review.viewTrace}
         </button>
       ) : null}
       {reviewOwnerId && onOpenTask ? (
         <button className="link-button" onClick={() => onOpenTask(reviewOwnerId)} type="button">
           <CornerLeftUp size={13} />
-          {english ? "Parent review task" : "所属 review 任务"}
+          {review.parent}
         </button>
       ) : null}
     </div>
@@ -439,7 +439,7 @@ export function TaskSummary({
       <TokenUsagePanel tokenUsage={tokenUsage} />
 
       <div className="last-log">
-        <span>{english ? "Latest log" : "最新日志"}</span>
+        <span>{runtime.latestLog}</span>
         {lastItem ? (
           // The agent's own words when it has any — an assistant conclusion is
           // the answer this line exists to show, and the generic kind label
@@ -450,7 +450,7 @@ export function TaskSummary({
             {gist || transcriptTitle(lastItem)}
           </strong>
         ) : (
-          <strong>{lastLog ? trimLine(lastLog.message) : english ? "No output yet" : "暂无输出"}</strong>
+          <strong>{lastLog ? trimLine(lastLog.message) : runtime.noOutput}</strong>
         )}
       </div>
       {!reviewOverview && task.lastReportError && reportNoticeToneValue ? (
@@ -468,7 +468,7 @@ export function TaskSummary({
           <InlineNotice
             className="review-overview-report"
             testId="review-report-status"
-            title={reportComplete ? (english ? "Review posted to GitLab" : "评审结果已写回 GitLab") : formatReportStatus(task, locale)}
+            title={reportComplete ? review.posted : formatReportStatus(task, locale)}
             tone={reportComplete ? "success" : reportNoticeToneValue ?? "info"}
           >
             {hasOpenReport ? task.lastReportError : reviewPayload?.changeSummary
@@ -477,8 +477,8 @@ export function TaskSummary({
         ) : null}
         {task.errorMessage ? <div className="notice error">{task.errorMessage}</div> : null}
         <section className="review-overview-findings" aria-labelledby="review-overview-results" key={`findings-${task.id}`}>
-          <h3 id="review-overview-results">{english ? "Review results" : "评审结果"}
-            {reviewPayload ? <small>{english ? `Comments · ${extractedComments.length}` : `已提取 ${extractedComments.length} 条意见`}</small> : null}
+          <h3 id="review-overview-results">{review.results}
+            {reviewPayload ? <small>{review.count(extractedComments.length)}</small> : null}
           </h3>
           {extractedComments.map((comment, index) => (
             <details key={`${comment.path ?? ""}:${comment.line ?? ""}:${index}`}>
@@ -493,12 +493,12 @@ export function TaskSummary({
               <div className="review-finding-body"><ReviewComment comment={comment} /></div>
             </details>
           ))}
-          {!reviewPayload ? <p className="empty-hint">{english ? "No review results available." : "暂无可查看的评审结果。"}</p> : null}
-          {reviewPayload && !extractedComments.length ? <p className="empty-hint">{english ? "No changes requested." : "本次评审没有提出修改意见。"}</p> : null}
+          {!reviewPayload ? <p className="empty-hint">{review.empty}</p> : null}
+          {reviewPayload && !extractedComments.length ? <p className="empty-hint">{review.noChanges}</p> : null}
         </section>
         <AuditTimeline locale={locale} events={auditEvents} onOpenTrace={onOpenTrace} recent />
         <details className="review-overview-runtime" key={`runtime-${task.id}`}>
-          <summary>{english ? "Run details" : "运行详情"} <ChevronDown aria-hidden="true" size={15} /></summary>
+          <summary>{review.details} <ChevronDown aria-hidden="true" size={15} /></summary>
           <div>
             {runtimeContext}
             {runtimeDetails}
@@ -506,7 +506,7 @@ export function TaskSummary({
           </div>
         </details>
         <section className="review-overview-resources" aria-labelledby="review-overview-resources">
-          <h3 id="review-overview-resources">{english ? "Related resources" : "相关资源"}</h3>
+          <h3 id="review-overview-resources">{review.resources}</h3>
           {relatedLinks}
         </section>
       </div>
@@ -520,8 +520,8 @@ export function TaskSummary({
       {runtimeDetails}
       {task.errorMessage ? <div className="notice error">{task.errorMessage}</div> : null}
       {extractedComments.length > 0 ? (
-        <section className="extracted-comments" aria-label={english ? "Extracted comments" : "已提取评论"}>
-          <p className="sec-title">{english ? "Extracted comments (preview)" : "已提取评论（预览）"}<em>{extractedComments.length}{english ? "" : " 条"}</em></p>
+        <section className="extracted-comments" aria-label={review.comments}>
+          <p className="sec-title">{review.preview}<em>{extractedComments.length}{locale === "en" ? "" : " 条"}</em></p>
           <ul>
             {extractedComments.map((comment, index) => (
               <li key={`${comment.path ?? ""}:${comment.line ?? ""}:${index}`}>
@@ -547,40 +547,38 @@ function ReviewViewTasksSection({
   viewTasks: ReviewViewChildTask[];
   onOpenTask?: (taskId: string, tab?: "transcript") => void;
 }) {
-  const { locale } = useTaskMessages();
-  const english = locale === "en";
-  const title = english ? "Review view tasks" : "审查视图任务";
+  const { locale, text: { review } } = useTaskMessages();
   return (
-    <section aria-label={title} className="review-view-tasks">
-      <p className="sec-title">{title}<em>{viewTasks.length}{english ? "" : " 个"}</em></p>
+    <section aria-label={review.views} className="review-view-tasks">
+      <p className="sec-title">{review.views}<em>{viewTasks.length}{locale === "en" ? "" : " 个"}</em></p>
       <ul>
         {viewTasks.map((child) => (
           <li data-status={child.status} key={child.task.id}>
             <div className="rv-task-line">
-              <strong>{child.kind === "compare" ? (english ? "Version comparison" : "版本对比")
-                : child.kind === "diff" ? (english ? "Commit comparison" : "提交对比")
-                : child.kind !== "hover" ? (english ? "Review view" : "审查视图")
-                : child.viewId ? (english ? "Type information" : "类型信息") : (english ? "Dependency prewarm" : "依赖预热")}</strong>
+              <strong>{child.kind === "compare" ? review.compare
+                : child.kind === "diff" ? review.diff
+                : child.kind !== "hover" ? review.view
+                : child.viewId ? review.typeInfo : review.prewarm}</strong>
               <span className="rv-task-status">{reviewViewChildStatusText(child, locale)}</span>
             </div>
             <div className="task-link-row">
               {child.viewId ? (
                 <a href={`/reviews/${encodeURIComponent(child.viewId)}`} rel="noreferrer" target="_blank">
                   <Layers size={13} />
-                  {english ? "Open view" : "打开视图"}
+                  {review.open}
                 </a>
               ) : null}
               {onOpenTask ? (
                 <button className="link-button" onClick={() => onOpenTask(child.task.id)} type="button">
                   <ScrollText size={13} />
-                  {english ? "View task" : "视图任务"} <code>{child.task.id.slice(0, 8)}</code>
+                  {review.viewTask} <code>{child.task.id.slice(0, 8)}</code>
                 </button>
               ) : null}
             </div>
           </li>
         ))}
       </ul>
-      <p className="review-view-tasks-hint">{english ? "View tasks run independently. Cancelling one leaves this review running." : "视图任务独立运行，可在其详情中单独取消，不影响本次审查。"}</p>
+      <p className="review-view-tasks-hint">{review.independent}</p>
     </section>
   );
 }

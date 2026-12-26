@@ -96,6 +96,8 @@ export function formatTime(value: string): string {
   return timeFormatter.format(new Date(value));
 }
 
+const relativeTimeEnglish = new Intl.RelativeTimeFormat("en");
+
 /**
  * "26 分钟前" style age used by the approval cards, where the design shows a
  * submission age rather than an absolute timestamp.
@@ -117,7 +119,7 @@ export function relativeTime(value: string, now: number = Date.now(), locale: Ta
   ] as const;
   const unit = units.find(item => seconds < item.limit)!;
   const count = Math.floor(seconds / unit.per);
-  return locale === "en" ? new Intl.RelativeTimeFormat(locale).format(-count, unit.name) : `${count} ${unit.suffix}`;
+  return locale === "en" ? relativeTimeEnglish.format(-count, unit.name) : `${count} ${unit.suffix}`;
 }
 
 export function formatReportStatus(task: Task, locale: TaskLocale = "zh-CN"): string {
