@@ -64,7 +64,11 @@ jobs:
             test "$commit" = "$GITHUB_SHA"
             test "$NIGHTLY_TAG" = "v0.0.0-nightly.$(TZ=Asia/Shanghai date +%Y%m%d)"
           fi
-          version=$(sed -n 's/^ARG CODEX_CLI_VERSION=//p' docker/substrate-codex-runner.Dockerfile)
+          # An archived nightly can pin a different version. Read its Dockerfile as data only.
+          version=$(gh api -H 'Accept: application/vnd.github.raw+json' \
+            "repos/$GITHUB_REPOSITORY/contents/docker/substrate-codex-runner.Dockerfile?ref=$commit" |
+            sed -n 's/^ARG CODEX_CLI_VERSION=//p')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           asset="substrate-codex-$version-$commit.json"
           gh release download "$NIGHTLY_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$asset" --dir "$RUNNER_TEMP"
           image=$(jq -er .image "$RUNNER_TEMP/$asset")

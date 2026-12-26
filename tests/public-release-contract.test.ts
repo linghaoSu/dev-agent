@@ -377,6 +377,9 @@ describe("nightly prerelease", () => {
     expect(job.if).not.toContain("pull_request");
     expect(job.permissions).toEqual({ contents: "read", attestations: "read" });
     expect(caller.permissions).toEqual(job.permissions);
+    const verify = job.steps.find((step: { env?: { GH_TOKEN?: string } }) => step.env?.GH_TOKEN).run;
+    expect(verify).toContain("contents/docker/substrate-codex-runner.Dockerfile?ref=$commit");
+    expect(verify).toContain('codex "$NIGHTLY_TAG"');
     const upload = job.steps.at(-1).with;
     expect(upload.name).toContain("${{ github.event_name }}");
     expect(upload.path).toBe("${{ runner.temp }}/nightly-receipt.json");
