@@ -337,7 +337,12 @@ describe("Substrate review runtime composition", () => {
       { playwright: { ...secondary.playwright, previewOrigin: "https://other.invalid" } }]) {
       expect(() => parse(bad)).toThrow();
     }
+    for (const bad of [{ largeReviewScratch: "relative" }, { largeReviewScratch: "/" }, { largeReviewScratch: "/private" },
+      { checkoutSource: undefined, gitlabCredentialUri: primary.gitlabCredentialUri, largeReviewScratch: "/private/ci-agent-review-packs" }]) {
+      expect(() => parse(bad)).toThrow();
+    }
     const row = parse({});
+    const large = parse({ largeReviewScratch: "/private/ci-agent-review-packs" });
     const control = { getActorTemplate: vi.fn(async () => undefined),
       createActorTemplate: vi.fn(async (template: SubstrateActorTemplateSpec) => ({
         ...template, metadata: { ...template.metadata, uid: "85f6e8ef-c2a2-4cd2-b64b-460e809c5eaf", version: "1" },
@@ -357,6 +362,14 @@ describe("Substrate review runtime composition", () => {
       expect(plan.rules).toHaveLength(1);
       expect(plan.rules[0]).toMatchObject({ https: { hostnames: ["review.example.invalid"] } });
       expect(JSON.stringify(plan.rules)).not.toContain("credentialUri");
+      const largePlan = await reviewActorPlan(control, cleanup.atespace, large, "https://gitlab.example.invalid")
+        .plan(task, undefined, new AbortController().signal);
+      expect(largePlan.templateVersion).not.toBe(plan.templateVersion);
+      expect(largePlan.templateVersion).toBe(packCheckoutProject(cleanup.atespace, large)?.templateVersion(task));
+      const configured = control.createActorTemplate.mock.calls.at(-1)![0];
+      expect(configured.containers.find(c => c.name === "gitlab-checkout")?.args)
+        .toEqual(["--checkout-pack-v1", "--large-review"]);
+      expect(JSON.stringify(configured)).not.toContain("/private");
     }
   });
 

@@ -68,11 +68,12 @@ const additionalReviewsSchema = z.array(reviewOptions.pick({
   model: z.object({ provider: z.literal("codex-native-oauth") }).strict(),
   gitlabCredentialUri: z.string().optional(),
   checkoutSource: z.literal("review-pack-v1").optional(),
+  largeReviewScratch: z.string().refine(p => isAbsolute(p) && p.endsWith("/ci-agent-review-packs") && !/[\0\r\n]/.test(p)).optional(),
   playwright: reviewOptions.shape.playwright.unwrap().omit({ preparedVueStore: true }).optional(),
 }).strict().refine(route => route.checkoutSource
   ? route.gitlabCredentialUri === undefined && route.indexImage === undefined
     && (!route.playwright || route.playwright.previewOrigin === "http://127.0.0.1:4173")
-  : Boolean(route.gitlabCredentialUri), "Pack checkout excludes GitLab credentials, indexes and external previews")).max(64);
+  : Boolean(route.gitlabCredentialUri) && route.largeReviewScratch === undefined, "Pack checkout excludes GitLab credentials, indexes and external previews. Large checkout requires a pack source.")).max(64);
 
 const absoluteFile = z.string().refine(path => isAbsolute(path) && !/[\0\r\n]/.test(path));
 const sessionOptions = z.object({
@@ -118,6 +119,7 @@ export async function readSubstrateSessionRouter(settings: SubstrateSessionOptio
 export type SubstrateReviewOptions = Omit<z.infer<typeof reviewOptions>, "gitlabCredentialUri"> & {
   gitlabCredentialUri?: string;
   checkoutSource?: "review-pack-v1";
+  largeReviewScratch?: string;
 };
 
 const dependencyScanOptions = reviewOptions.pick({ project: true, workerSelector: true, resources: true }).extend({

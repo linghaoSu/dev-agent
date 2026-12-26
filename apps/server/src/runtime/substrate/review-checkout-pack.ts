@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { mkdir, realpath, rmdir, stat, statfs, writeFile } from "node:fs/promises";
+import { mkdir, opendir, realpath, rmdir, stat, statfs, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -16,6 +16,7 @@ const maxTreeBytes = maxBytes * 4;
 const blockSize = 4096;
 const largePackBytes = 512 * 1024 * 1024;
 const largeTreeBytes = 768 * 1024 * 1024;
+export class LargeReviewBusy extends Error {}
 let largeActive = false;
 const projectMatches = (project: ProjectRef, expected: ProjectRef) =>
   project.id === expected.id && project.pathWithNamespace === expected.pathWithNamespace;
@@ -66,8 +67,7 @@ export async function withReviewCheckoutPack<T>(
   return produceCheckoutPack(task, binding, workspace, signal, consume);
 }
 
-// This server-only entry point is intentionally not wired into deployment
-// configuration or HTTP intake. A service-owned scratch directory serializes use.
+// Only the review intake may opt in. A service-owned scratch directory serializes use.
 export async function streamLargeReviewCheckoutPack(
   task: CheckoutTask, binding: ReviewCheckoutBinding,
   workspace: Pick<WorkspaceProvider, "prepareVerifiedViewEvidence">,
@@ -77,7 +77,7 @@ export async function streamLargeReviewCheckoutPack(
 ) {
   const scope = { ...binding, project: { id: binding.project.id, pathWithNamespace: binding.project.pathWithNamespace } };
   validate(task, scope);
-  if (largeActive) throw new Error("Large review volume busy");
+  if (largeActive) throw new LargeReviewBusy("Large review volume busy");
   largeActive = true;
   const lease = join(volume, "active");
   const budget = AbortSignal.any([signal, AbortSignal.timeout(120_000)]);
@@ -92,6 +92,11 @@ export async function streamLargeReviewCheckoutPack(
     if (await realpath(volume) !== volume || !root.isDirectory()
       || root.uid !== process.getuid?.() || (root.mode & 0o077) !== 0) {
       throw new Error("Large review requires private scratch");
+    }
+    // A dedicated leaf must be empty. Let exclusive mkdir reject an existing
+    // lease without ever opening, reusing or removing another run's path.
+    for await (const entry of await opendir(volume)) {
+      if (entry.name !== "active") throw new Error("Large review requires dedicated scratch");
     }
     const space = async (reserveGiB: number) => {
       const fs = await statfs(volume);

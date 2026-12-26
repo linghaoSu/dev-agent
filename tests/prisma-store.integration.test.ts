@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1095,7 +1095,9 @@ describePrisma("Substrate review intake receipts", () => {
     expect(await tasks.getMergeRequestPlanArtifactForTask(task.id)).toBeUndefined();
   });
 
-  it.each(["MR_ASSIGNED_REVIEW", "MR_UPDATED_REVIEW"] as const)("requires live Actor, admitted template, same-project refs and a current lease through pack delivery (%s)", async trigger => {
+  it.each(["MR_ASSIGNED_REVIEW", "MR_UPDATED_REVIEW", "large"] as const)("requires live Actor, admitted template, same-project refs and a current lease through pack delivery (%s)", async scenario => {
+    const large = scenario === "large";
+    const trigger = scenario === "large" ? "MR_ASSIGNED_REVIEW" : scenario;
     const updated = trigger === "MR_UPDATED_REVIEW";
     const mode = updated ? { reviewMode: "updated" as const } : {};
     const { registerReviewCheckoutIntake } = await import("../apps/server/src/runtime/substrate/review-checkout-intake.ts");
@@ -1128,14 +1130,17 @@ describePrisma("Substrate review intake receipts", () => {
     await runs.reserve({ actor, runId, taskId: runId, targetSha: headSha, planHash: "test", templateVersion: "bounded",
       actorTemplate: { atespace: "ci", name: "checkout-template" } });
     await runs.compareAndSet(runId, 0, { state: "running", actorUid: actor.uid });
-    const { headers, verify } = await signedReviewActor(actor);
+    const { headers: signed, verify } = await signedReviewActor(actor);
+    const headers = { ...signed, ...(large && { "x-checkout-budget": "large" }) };
     const mr = { iid: 17, project_id: 17, target_project_id: 17, source_project_id: 17, source_branch: "topic", target_branch: "main",
       state: "opened", diff_refs: { head_sha: headSha, base_sha: baseSha } };
     const gitlab = { getProject: vi.fn(async () => ({ id: 17, path_with_namespace: project.pathWithNamespace })),
       getMergeRequest: vi.fn(async () => mr) };
+    const scratch = path.join(root, "ci-agent-review-packs");
+    if (large) await mkdir(scratch, { mode: 0o700 });
     let revoke = false;
     const workspace = { prepareVerifiedViewEvidence: vi.fn(async () => {
-      const workspacePath = path.join(root, `copy-${randomUUID()}.git`);
+      const workspacePath = path.join(large ? path.join(scratch, "active") : root, `copy-${randomUUID()}.git`);
       await git("clone", "--bare", "--no-local", root, workspacePath);
       if (revoke) await tasks.updateTask(runId, { runClaimUntil: "2000-01-01T00:00:00.000Z" });
       return { workspacePath, release: () => rm(workspacePath, { recursive: true, force: true }) };
@@ -1149,7 +1154,7 @@ describePrisma("Substrate review intake receipts", () => {
     const deployment = parseSubstrateDeploymentConfig({ address: "control.example.test:443", atespace: "ci",
       tokenFile: "/run/test/token", review: { ...route, project: { id: 10, pathWithNamespace: "sample/primary" },
         gitlabCredentialUri: "ate-secret://k8s.io/fixture/primary/read" },
-      additionalReviews: [{ ...route, checkoutSource: "review-pack-v1", allowUpdatedReview: updated }] });
+      additionalReviews: [{ ...route, checkoutSource: "review-pack-v1", allowUpdatedReview: updated, ...(large && { largeReviewScratch: scratch }) }] });
     const secondary = deployment.additionalReviews![0]!;
     expect(packCheckoutProject("ci", deployment.review!)).toBeUndefined();
     const runtime = reviewActorPlan({ getActorTemplate: async () => undefined,
@@ -1176,6 +1181,7 @@ describePrisma("Substrate review intake receipts", () => {
     await change("other");
     expect((await app.inject({ url, headers })).statusCode).toBe(404);
     await change(plan.templateVersion);
+    expect((await app.inject({ url, headers: large ? signed : { ...signed, "x-checkout-budget": "large" } })).statusCode).toBe(404);
     const actorId = (actorUid: string) => db.substrateActorRun.update({ where: { runId }, data: { actorUid } });
     await actorId(randomUUID());
     expect((await app.inject({ url, headers })).statusCode).toBe(404);
@@ -1206,17 +1212,19 @@ describePrisma("Substrate review intake receipts", () => {
     expect(concurrent).toBe(429);
     expect(result.statusCode).toBe(200);
     expect(result.rawPayload.subarray(0, 4).toString()).toBe("PACK");
+    const sha256 = createHash("sha256").update(result.rawPayload).digest("hex");
+    expect(result.headers["x-checkout-sha256"]).toBe(large ? sha256 : undefined);
     const checkout = await mkdtemp(path.join(tmpdir(), "checkout-consumer-"));
     onTestFinished(() => rm(checkout, { recursive: true, force: true }));
     const consumerGit = async (...args: string[]) => (await promisify(execFile)("git", args, { cwd: checkout })).stdout.trim();
     await consumerGit("init", "--template=", "--object-format=sha1");
     // @ts-expect-error The checkout image uses a plain ESM helper.
-    const { importReviewPack } = await import("../docker/substrate-review/checkout-pack.mjs");
+    const { importReviewPack, importLargeReviewPack } = await import("../docker/substrate-review/checkout-pack.mjs");
     const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(new Uint8Array(result.rawPayload),
-      { headers: { "content-type": String(result.headers["content-type"]), "content-length": String(result.headers["content-length"]) } }));
+      { headers: { ...(large && { "x-checkout-sha256": sha256 }), "content-type": String(result.headers["content-type"]), "content-length": String(result.headers["content-length"]) } }));
     vi.stubEnv("CI_AGENT_REVIEW_ORIGIN", route.reviewOrigin);
     try {
-      await importReviewPack({ ...mode, runId, baseSha, targetSha: headSha }, checkout, AbortSignal.timeout(5_000));
+      await (large ? importLargeReviewPack : importReviewPack)({ ...mode, runId, baseSha, targetSha: headSha }, checkout, AbortSignal.timeout(5_000));
       expect(fetch).toHaveBeenCalledTimes(1);
       expect(fetch).toHaveBeenCalledWith(route.reviewOrigin + url, expect.objectContaining({ redirect: "error" }));
     } finally {
@@ -1248,9 +1256,10 @@ describePrisma("Substrate review intake receipts", () => {
         "-v", path.join(root, "fixture.pack") + ":/fixture.pack:ro", "-v", path.join(root, "fixture.json") + ":/fixture.json:ro",
         "-v", path.resolve("tests/helpers/checkout-response.mjs") + ":/fixture.mjs:ro",
         "-e", "NODE_OPTIONS=--import=/fixture.mjs", "-e", "CI_AGENT_REVIEW_ORIGIN=" + route.reviewOrigin,
-        image, "--checkout-pack-v1");
+        ...(large ? ["-e", "EXPECT_LARGE_DIGEST=" + sha256] : []),
+        image, "--checkout-pack-v1", ...(large ? ["--large-review"] : []));
       expect(container.stdout).toContain("Verified bounded checkout " + headSha);
-      if (!updated) {
+      if (!updated && !large) {
         await writeFile(path.join(root, "fixture.json"), JSON.stringify({ runId: randomUUID(), actorUid: actor.uid,
           targetSha: headSha, baseSha, targetBranch: "main", repositoryUrl: "https://git.example.test/sample/project.git" }));
         const session = await docker("run", "--rm", "--network", "none", "--pull", "never",
