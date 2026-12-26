@@ -1,0 +1,73 @@
+name: Verify Substrate Control compatibility
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/substrate-control-compat.yml
+      - packages/runner/src/substrate/control.proto
+      - scripts/verify-substrate-control.py
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  control:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      SUBSTRATE_VERSION: v1.1.0
+      SUBSTRATE_REVISION: 16a64bfcacc70d0c151d3a4be810fe87632f34a5
+      SUBSTRATE_ARCHIVE_SHA256: 9e9433048370461f5a7dabb9ace3a475c3ad3f94b60dd54a6c507b3bf38d5084
+      KUBECTL_ATE_SHA256: 249ad8d16424c61bc03a941f47212de70288a212407b95084d058532bced320e
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify the upstream release source
+        run: |
+          curl -fsSL --retry 3 --max-time 180 \
+            "https://codeload.github.com/agent-substrate/substrate/tar.gz/$SUBSTRATE_REVISION" \
+            -o "$RUNNER_TEMP/substrate.tar.gz"
+          echo "$SUBSTRATE_ARCHIVE_SHA256  $RUNNER_TEMP/substrate.tar.gz" | sha256sum -c -
+          mkdir substrate
+          tar -xzf "$RUNNER_TEMP/substrate.tar.gz" --strip-components=1 -C substrate
+      - name: Compare the runner's RPCs and fields with the release
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler libprotobuf-dev python3-protobuf
+          /usr/bin/protoc --include_imports --descriptor_set_out=runner.pb packages/runner/src/substrate/control.proto
+          /usr/bin/protoc -I . -I /usr/include --include_imports --descriptor_set_out=upstream.pb substrate/api/ateapi/v1/ateapi.proto
+          /usr/bin/python3 -I scripts/verify-substrate-control.py runner.pb upstream.pb
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: substrate/go.mod
+          cache: false
+      - name: Build ate-setup and verify the released kubectl-ate
+        working-directory: substrate
+        run: |
+          out="$RUNNER_TEMP/cli"
+          mkdir "$out"
+          curl -fsSL --retry 3 --max-time 180 \
+            "https://github.com/agent-substrate/substrate/releases/download/$SUBSTRATE_VERSION/kubectl-ate-linux-amd64" \
+            -o "$out/kubectl-ate"
+          echo "$KUBECTL_ATE_SHA256  $out/kubectl-ate" | sha256sum -c -
+          chmod +x "$out/kubectl-ate"
+          pkg=go.ate.dev/substrate/internal/version
+          CGO_ENABLED=0 go build -mod=vendor -trimpath -buildvcs=false \
+            -ldflags="-X=$pkg.Version=$SUBSTRATE_VERSION -X=$pkg.Commit=$SUBSTRATE_REVISION -X=$pkg.BuildDate=$(date -ur go.mod +%FT%TZ)" \
+            -o "$out/ate-setup" ./cmd/ate-setup
+          for cli in ate-setup kubectl-ate; do
+            version=$("$out/$cli" --version)
+            echo "$version"
+            [[ "$version" == *"version $SUBSTRATE_VERSION commit=$SUBSTRATE_REVISION "*'linux/amd64' ]]
+          done
+          echo "Run ate-setup from https://github.com/agent-substrate/substrate/tree/$SUBSTRATE_REVISION" > "$out/SOURCE"
+          (cd "$out" && sha256sum ate-setup kubectl-ate > SHA256SUMS)
+          tar -czf "$RUNNER_TEMP/substrate-cli.tar.gz" LICENSE _LICENSES -C "$out" .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: substrate-cli-${{ env.SUBSTRATE_VERSION }}-linux-amd64
+          path: ${{ runner.temp }}/substrate-cli.tar.gz
+          if-no-files-found: error
+          retention-days: 14

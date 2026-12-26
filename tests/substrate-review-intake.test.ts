@@ -56,7 +56,7 @@ describe("authenticated Substrate review intake", () => {
     expect(substrateFailureMessage({ ...failure, stage: "process", exitCode: 17 })).toContain("Runner 退出码 17");
   });
 
-  it("accepts the v1.0.1 Actor claim and declines wrong scope or expired JWTs", async () => {
+  it("accepts the Substrate Actor claim and declines wrong scope or expired JWTs", async () => {
     const verify = substrateActorVerifier(issuer, async () => signing.publicKey);
     expect(await verify(await token())).toEqual(identity);
     for (const claims of [

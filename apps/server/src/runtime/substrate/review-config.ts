@@ -5,8 +5,9 @@ import type { SubstrateEgressRule } from "@ci-agent/runner/src/substrate/control
 import { validTestCidr } from "../../project-test-ip.ts";
 import { parseSubstrateCleanupConfig } from "./actor-reaper.ts";
 import { REVIEW_EPOCH_PREFIX, SUBSTRATE_REVIEW_AUDIENCE } from "./review-intake.ts";
-import { playwrightPreviewOrigin } from "./review-template.ts";
+import { playwrightPreviewOrigin, validCredentialUri } from "./review-template.ts";
 
+const credentialUri = z.string().refine(validCredentialUri);
 const pinnedImage = z.string().regex(/^[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}$/);
 const inFlightCodexApproval = z.object({
   image: pinnedImage,
@@ -37,7 +38,7 @@ const reviewOptions = z.object({
   plannotator: z.object({ image: pinnedImage.regex(/\/dev-agent-substrate-plannotator@sha256:/) }).strict().optional(),
   privateQuestion: z.object({ codexImage: pinnedImage }).strict().optional(),
   playwright: z.object({ image: pinnedImage, codexImage: pinnedImage, previewOrigin: z.string(), preparedVueStore: z.boolean().optional() }).strict().optional(),
-  gitlabCredentialUri: z.string(),
+  gitlabCredentialUri: credentialUri,
   skillCheckoutImage: pinnedImage.optional(),
   allowMrFixPlan: z.boolean().optional(),
   allowIssuePlan: z.boolean().optional(),
@@ -55,7 +56,7 @@ const reviewOptions = z.object({
   changeNotice: z.object({ checkoutImage: pinnedImage, managerImage: pinnedImage }).strict().optional(),
   claude: z.object({ image: z.string() }).strict().optional(),
   model: z.discriminatedUnion("provider", [
-    z.object({ provider: z.literal("openai-api-key-fixture"), credentialUri: z.string() }).strict(),
+    z.object({ provider: z.literal("openai-api-key-fixture"), credentialUri }).strict(),
     z.object({ provider: z.literal("codex-native-oauth") }).strict(),
   ]),
 }).strict();
@@ -69,7 +70,7 @@ const additionalReviewsSchema = z.array(reviewOptions.pick({
   skillCheckoutImage: true, allowUpdatedReview: true, indexImage: true,
 }).extend({
   model: z.object({ provider: z.literal("codex-native-oauth") }).strict(),
-  gitlabCredentialUri: z.string().optional(),
+  gitlabCredentialUri: credentialUri.optional(),
   checkoutSource: z.literal("review-pack-v1").optional(),
   largeReviewScratch: z.string().refine(p => isAbsolute(p) && p.endsWith("/ci-agent-review-packs") && !/[\0\r\n]/.test(p)).optional(),
   sessionImages: sessionImages.optional(),
@@ -128,7 +129,7 @@ const dependencyScanOptions = reviewOptions.pick({ project: true, workerSelector
   scanOrigin: z.string(),
   image: z.string(),
   index: z.object({ image: z.string(), resources: reviewOptions.shape.resources }).strict().optional(),
-  gitlabReadCredentialUri: z.string().regex(/^ate-secret:\/\/[a-z0-9.-]+(?:\/[A-Za-z0-9_.-]+){2,}$/),
+  gitlabReadCredentialUri: credentialUri,
 });
 export type SubstrateDependencyScanOptions = z.infer<typeof dependencyScanOptions>;
 
@@ -235,13 +236,6 @@ function httpsOrigin(input: string): URL {
   return url;
 }
 
-function credentialUri(uri: string): string {
-  if (!/^ate-secret:\/\/[a-z0-9.-]+(?:\/[A-Za-z0-9_.-]+){2,}$/.test(uri)) {
-    throw new Error("Substrate review credentials require an egress secret reference");
-  }
-  return uri;
-}
-
 export const defaultNpmRegistryEgressRule: SubstrateEgressRule = {
   tlsPassthrough: {
     hostnames: ["registry.npmjs.org", "registry.npmmirror.com", "cdn.npmmirror.com"],
@@ -324,7 +318,10 @@ export function reviewEgressSettings(
   const audiences = [SUBSTRATE_REVIEW_AUDIENCE];
   if (epoch) audiences.push(REVIEW_EPOCH_PREFIX + epoch);
   const jwt = { actorJwt: { audiences, expirationSeconds: "300" } };
-  const credential = (uri: string) => ({ credentialUri: credentialUri(uri) });
+  const credential = (uri: string) => {
+    if (!validCredentialUri(uri)) throw new Error("Substrate review credentials require an egress secret reference");
+    return { credentialUri: uri };
+  };
   const authorizationRule = (url: URL, source: typeof jwt | ReturnType<typeof credential>, prefix = "Bearer "): SubstrateEgressRule => ({
     https: {
       hostnames: [url.hostname],

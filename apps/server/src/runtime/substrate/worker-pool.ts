@@ -171,13 +171,13 @@ export async function workerPoolView(source: Inputs, canRead: (projectId: number
       action.session = { id: session.id, userId: session.gitlabUserId, createdAt: session.createdAt };
     }
     // The opaque value binds an observation, never grants access. Recompute it after authorization.
-    // v1.0.1 assigns the first snapshot generation at suspend. A live,
-    // never-suspended Actor has generation zero, including after a clean revert.
+    // A clean revert can reuse generation zero on the same worker. v1.1 identifies each activation.
     const canStop = run.state === "running" && actor.status.state === 2 && count.safeParse(actor.status.lastAssignedGeneration).success &&
       (run.sessionId ? !!action.session : task.status === "RUNNING" && !!task.runOwner && run.runId === task.id);
     const member = members ? [assignment.workerNamespace, assignment.workerPool, members.get(assignment.workerPool)] : [];
     const stopKey = canStop ? createHash("sha256").update(JSON.stringify([snapshot.pool.uid, ...member, worker.uid, worker.podUid,
-      actor.metadata.uid, actor.status.lastAssignedGeneration, run.revision, run.runId, action])).digest("hex") : undefined;
+      actor.metadata.uid, actor.status.lastAssignedGeneration, run.revision, run.runId, action,
+      ...(assignment.actorActivationUid ? [assignment.actorActivationUid] : [])])).digest("hex") : undefined;
     if (stopKey) observe?.(stopKey, action);
     return { stopKey, workerUid: worker.uid, actorUid: actor.metadata.uid, runId: run.runId, revision: run.revision,
       generation: actor.status.lastAssignedGeneration, state: actor.status.state, sessionId: run.sessionId,

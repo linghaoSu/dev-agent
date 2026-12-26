@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { SubstrateActorTemplateSpec, SubstrateEgressRule } from "@ci-agent/runner/src/substrate/control.ts";
 import { DEPENDENCY_SCAN_AUDIENCE, type IndexScanAnalysis } from "@ci-agent/shared";
-import { buildActorResourceRequirements, type SubstrateActorResources } from "./review-template.ts";
+import { buildActorResourceRequirements, validCredentialUri, type SubstrateActorResources } from "./review-template.ts";
 
 export interface DependencyScanActorTemplateInput {
   atespace: string;
@@ -49,7 +49,7 @@ export function buildReadOnlyActorTemplate(input: DependencyScanActorTemplateInp
   const { atespace, workerSelector, resources, image, gitlabReadCredentialUri } = input;
   const scan = httpsOrigin(input.scanOrigin);
   const repository = httpsOrigin(input.repositoryOrigin);
-  if (scan.hostname === repository.hostname || !gitlabReadCredentialUri.startsWith("ate-secret://")) {
+  if (scan.hostname === repository.hostname || !validCredentialUri(gitlabReadCredentialUri)) {
     throw new Error("Dependency scan requires distinct service hosts and a read-only repository credential");
   }
   if (!/^[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}$/.test(image) || Object.keys(workerSelector).length === 0) {

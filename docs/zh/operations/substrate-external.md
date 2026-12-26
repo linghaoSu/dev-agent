@@ -2,6 +2,14 @@
 
 Dev Agent 可通过 TLS 连接另一个集群的 Substrate Control。Server 需要能访问控制面，并持有指定 Atespace 的凭据，无需 Kubernetes 管理员权限。每份配置只连接一个控制面和一个 Atespace，同一部署的所有副本应使用相同配置。
 
+## 升级到 Substrate v1.1.0
+
+Dev Agent 的 Control 客户端按 [v1.1.0 发布协议](https://github.com/agent-substrate/substrate/releases/tag/v1.1.0) 校验，保留 v1.0.x 的生命周期请求格式。Worker 观测会在可用时区分同一个 Actor 的不同启动实例。升级 Dev Agent 不会改动外部集群。
+
+1. 集群管理员先核对现有 Worker 的 DNS、出口网关和遥测路径。新版默认只放行 DNS 53 及到 `atenet-egress` 的 TCP 443、8443。自定义出口需先增加限定到目标和端口的 NetworkPolicy。核对 [凭据引用和网关配置](./substrate-egress)，凭据引用使用小写 `ate-secret://`，不得带查询、片段或相对路径。
+2. 暂停接入新任务，等现有任务和交互会话结束。记录镜像摘要、配置和 WorkerPool，备份数据库。gVisor v6、v7 已停用，切换到 v9 后旧内存快照无法恢复。按[官方滚动升级手册](https://github.com/agent-substrate/substrate/blob/v1.1.0/docs/guides/upgrade.md)逐组件升级。共享命名空间保留现有身份、网络隔离和存储配置。
+3. 确认两个阶段的 Worker 滚动均已完成，所有池的可用副本数与期望一致。再部署 Dev Agent，执行下方的只读预检，验证新任务的拉取、出口访问、回调和回收后恢复接单。
+
 ## 准备私有配置
 
 使用[现有 Compose 部署](./deploy)，代码与 Server 镜像版本保持一致。先做只读预检。示例默认不开通项目，但**启动 Server 后会回收已记录的 Actor**，包括删除已结束的 Actor。数据库中仍有待处理的运行记录时，请保持原控制面和 Atespace。

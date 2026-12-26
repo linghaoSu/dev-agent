@@ -355,6 +355,16 @@ describe("Substrate review runtime composition", () => {
     expect(() => reviewEgressSettings({ ...review, gitlabCredentialUri: "synthetic-raw-value" }, gitlab)).toThrow("secret reference");
   });
 
+  it("applies the Substrate v1.1 credential URI limits before attaching egress", () => {
+    const parse = (gitlabCredentialUri: string) => parseSubstrateDeploymentConfig({ ...cleanup, review: { ...review, gitlabCredentialUri } });
+    const max = "ate-secret://k8s.io/fixtures/.gitlab/key".padEnd(1024, "x");
+    expect(parse(max).review?.gitlabCredentialUri).toBe(max);
+    for (const uri of [max + "x", "ate-secret://k8s.io/./key", "ate-secret://k8s.io/fixtures/../key",
+      "ATE-SECRET://k8s.io/fixtures/key", review.gitlabCredentialUri + "?", review.gitlabCredentialUri + "#"]) {
+      expect(() => parse(uri)).toThrow();
+    }
+  });
+
   it("admits only intake-bound pack checkout templates with no GitLab egress", async () => {
     const primary = { ...review, model: { provider: "codex-native-oauth" as const } };
     const secondary = { ...primary, project: { id: 19, pathWithNamespace: "example/another" },

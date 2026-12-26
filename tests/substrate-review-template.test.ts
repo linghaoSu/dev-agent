@@ -32,6 +32,17 @@ describe("Substrate review ActorTemplate", () => {
       .toEqual({ names: ["egress-mitm.ate.dev", "system-roots.ate.dev"], path: "roots.pem" });
   });
 
+  it("distinguishes v1.1 process identity overrides from an image's default user", () => {
+    const { template } = buildReviewActorTemplate(input);
+    const rpc = loadSubstrateControlServiceDefinition().GetActorTemplate!;
+    for (const override of [{ runAsUser: 0, runAsGroup: 0 }, { supplementalGroups: [1000] }]) {
+      const actual = structuredClone(template);
+      Object.assign(actual.containers[0]!.securityContext!, override);
+      const wire = rpc.responseDeserialize(rpc.responseSerialize(actual)) as SubstrateActorTemplateSpec;
+      expect(matchesReviewActorTemplate(wire, template)).toBe(false);
+    }
+  });
+
   it("limits the project skill mount to checkout and the coding agent", () => {
     const { template, templateVersion } = buildReviewActorTemplate({ ...input, skillStore: true });
     expect(templateVersion).not.toBe(buildReviewActorTemplate(input).templateVersion);

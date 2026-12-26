@@ -29,7 +29,7 @@ const rules = [{ https: { hostnames: ["results.example.test"], ports: { numbers:
 } } }];
 const policy = { metadata: { ...policyRef, uid: "c7a7d2ad-1a54-4316-915e-0fac4d0feaaf", version: "1" }, rules };
 
-describe("Substrate v1.0.1 Control API over gRPC", () => {
+describe("Substrate v1.1.0 Control API over gRPC", () => {
   let server: grpc.Server;
   let client: SubstrateControlClient;
   let address: string;
@@ -159,7 +159,7 @@ describe("Substrate v1.0.1 Control API over gRPC", () => {
   });
 
   it("uses the released request paths and DeleteOptions wire fields", () => {
-    // substrate v1.0.1 DeleteActorRequest: actor=1; options=2 with version=1 and uid=2.
+    // DeleteActorRequest: actor=1; options=2 with version=1 and uid=2.
     const methods = Object.values(service);
     for (const rpc of ["GetActor", "CreateActor", "CreateActorEgressPolicy", "GetActorEgressPolicy", "UpdateActorEgressPolicy", "ResumeActor", "SuspendActor", "DeleteActor", "CreateTag", "GetTag", "DeleteTag"]) {
       expect(methods.some(method => method.path === `${pathPrefix}${rpc}`)).toBe(true);

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { SubstrateActorTemplateSpec, SubstrateEgressRule } from "@ci-agent/runner/src/substrate/control.ts";
 import { VIEW_HOVER_AUDIENCE } from "../../ports/review-view-hover.ts";
-import { buildActorResourceRequirements, type SubstrateActorResources } from "./review-template.ts";
+import { buildActorResourceRequirements, validCredentialUri, type SubstrateActorResources } from "./review-template.ts";
 import { VIEW_DIFF_AUDIENCE } from "./view-diff-contract.ts";
 
 export interface ViewDiffTemplateOptions {
@@ -114,7 +114,7 @@ function buildViewToolTemplate(options: ViewDiffTemplateOptions, tool: {
   const { atespace, workerSelector, resources, image, gitlabReadCredentialUri } = options;
   const viewDiff = origin(options.viewDiffOrigin);
   const repository = origin(options.repositoryOrigin);
-  if (viewDiff.hostname === repository.hostname || !/^ate-secret:\/\/[a-z0-9.-]+(?:\/[A-Za-z0-9_.-]+){2,}$/.test(gitlabReadCredentialUri)
+  if (viewDiff.hostname === repository.hostname || !validCredentialUri(gitlabReadCredentialUri)
     || !/^[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}$/.test(image) || Object.keys(workerSelector).length === 0) {
     throw new Error("View diff requires a pinned image, worker bounds and distinct HTTPS credentials");
   }

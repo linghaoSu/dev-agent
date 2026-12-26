@@ -2,6 +2,14 @@
 
 Dev Agent can use a Substrate deployment in another cluster through its TLS Control endpoint. The server needs network access and a scoped Control identity. It does not need a Kubernetes administrator credential. One server configuration selects one control plane and one Atespace. Keep all replicas on that same pair.
 
+## Upgrade to Substrate v1.1.0
+
+The Dev Agent Control client checks its wire projection against [v1.1.0](https://github.com/agent-substrate/substrate/releases/tag/v1.1.0) and keeps lifecycle requests compatible with v1.0.x. Worker observations distinguish new activations of an Actor when the control plane reports them. Installing Dev Agent leaves external clusters under their operators’ control.
+
+1. Check DNS, gateway and telemetry destinations before upgrading workers. The default policy allows DNS on port 53 and TCP 443 and 8443 to `atenet-egress`. Add a destination-specific NetworkPolicy first if you use a custom gateway. Review [egress credentials](./substrate-egress). Use lowercase `ate-secret://` references without queries, fragments or relative paths.
+2. Pause intake and drain tasks and interactive sessions. Record the deployed digests, configuration and WorkerPools, then back up PostgreSQL. gVisor v6 and v7 are disabled. Moving to v9 discards memory from older snapshots. Follow the [upstream rolling upgrade runbook](https://github.com/agent-substrate/substrate/blob/v1.1.0/docs/guides/upgrade.md), preserving identity, storage and network isolation on shared clusters.
+3. After both worker rollouts, verify that each pool has all requested replicas ready. Deploy Dev Agent, run the read-only preflight below and verify a fresh task can pull its images, reach its destinations, call back and release its resources before resuming intake.
+
 ## Prepare a private directory
 
 Use the [Compose deployment](./deploy) and a Server image from the same release as the checkout. Start with the read-only connectivity check. The sample has no project routes. Starting the **server** with this file enables recovery of persisted Actors, including deletion of finished Actors. Never point a database with outstanding runs at a different control plane.

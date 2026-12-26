@@ -1,5 +1,5 @@
-// Wire projection of the Apache-2.0 Agent Substrate v1.0.1 Control API.
-// https://github.com/agent-substrate/substrate/blob/20778a6dbb01f13024642851bb592bf67c9fec05/api/ateapi/v1/ateapi.proto
+// Wire projection of the Apache-2.0 Agent Substrate v1.1.0 Control API.
+// https://github.com/agent-substrate/substrate/blob/16a64bfcacc70d0c151d3a4be810fe87632f34a5/api/ateapi/v1/ateapi.proto
 syntax = "proto3";
 package substrate.ateapi.v1;
 
@@ -43,7 +43,12 @@ message Container {
   SecurityContext security_context = 8;
 }
 message VolumeMount { string name = 1; string mount_path = 2; }
-message SecurityContext { Capabilities capabilities = 1; }
+message SecurityContext {
+  Capabilities capabilities = 1;
+  optional int32 run_as_user = 2;
+  optional int32 run_as_group = 3;
+  repeated int32 supplemental_groups = 4;
+}
 message Capabilities { repeated string add = 1; repeated string drop = 2; }
 message Volume {
   string name = 1;
@@ -100,11 +105,19 @@ message WorkerAssignment {
   string worker_pod = 3;
   string worker_pod_uid = 4;
   ObjectRef worker = 6;
+  string actor_activation_uid = 11;
 }
 message EgressPolicy { ResourceMetadata metadata = 1; repeated EgressRule rules = 2; }
 message EgressRule { HttpRule http = 1; HttpsRule https = 2; TlsPassthroughRule tls_passthrough = 3; }
 message HttpRule { repeated string hostnames = 1; Ports ports = 2; HttpRuleEffects effects = 3; }
-message HttpsRule { repeated string hostnames = 1; Ports ports = 2; HttpRuleEffects effects = 3; }
+message HttpsRule {
+  repeated string hostnames = 1;
+  Ports ports = 2;
+  HttpRuleEffects effects = 3;
+  HttpsUpstreamTlsEffects tls_effects = 4;
+}
+// Dev Agent never requests a client certificate. Its presence changes the effective policy.
+message HttpsUpstreamTlsEffects {}
 message TlsPassthroughRule { repeated string hostnames = 1; Ports ports = 2; }
 message Ports { AllPorts all = 1; repeated int32 numbers = 2; }
 message AllPorts {}
@@ -125,6 +138,7 @@ message GetActorRequest { ObjectRef actor = 1; }
 message CreateActorEgressPolicyRequest { ObjectRef actor = 1; EgressPolicy egress_policy = 2; }
 message UpdateActorEgressPolicyRequest { ObjectRef actor = 1; EgressPolicy egress_policy = 2; }
 message GetActorEgressPolicyRequest { ObjectRef actor = 1; string name = 2; }
+// Keep lifecycle requests compatible with v1.0.x, which rejects the v1.1 precondition fields.
 message ResumeActorRequest { ObjectRef actor = 1; }
 message ResumeActorResponse { Actor actor = 1; bool resumed = 2; }
 message RevertActorRequest { ObjectRef actor = 1; }
@@ -143,7 +157,7 @@ message Tag {
 message TagStatus {
   Snapshot snapshot = 1;
   string actor_template_uid = 2;
-  // Optional provenance from the approved DATA snapshot extension. Stock v1.0.1 omits it.
+  // Optional provenance from the approved DATA snapshot extension. Stock Substrate omits it.
   string source_actor_uid = 4;
 }
 message CreateTagRequest { Tag tag = 1; }

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { SubstrateActorService, type ActorRunPlan } from "../apps/server/src/runtime/substrate/actor-service.ts";
 import type { ActorRun, ActorRunStore } from "../apps/server/src/runtime/substrate/actor-run-store.ts";
 import {
-  SubstrateControlError, type SubstrateActor, type SubstrateControlClient, type SubstrateEgressPolicy,
+  loadSubstrateControlServiceDefinition, SubstrateControlError, type SubstrateActor, type SubstrateControlClient, type SubstrateEgressPolicy,
 } from "../packages/runner/src/substrate/control.ts";
 
 const plan: ActorRunPlan = {
@@ -317,6 +317,19 @@ describe("Substrate Actor service", () => {
     });
     await expect(service.openSessionActor(sessionPlan, async () => {})).rejects.toThrow("Session Actor opening changed");
     expect(control.resumeActor).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects a saved HTTPS rule with an unexpected v1.1 client certificate", async () => {
+    const { control, service } = fixture();
+    const rpc = loadSubstrateControlServiceDefinition().GetActorEgressPolicy!;
+    const https = { hostnames: ["result.example"] };
+    const policy = rpc.responseDeserialize(rpc.responseSerialize({
+      metadata: { atespace: "team", name: "default", uid: "other-policy", version: "1" },
+      rules: [{ https: { ...https, tlsEffects: {} } }],
+    })) as SubstrateEgressPolicy;
+    control.getActorEgressPolicy.mockResolvedValueOnce(policy);
+    await expect(service.start({ ...plan, rules: [{ https }] })).rejects.toThrow("unexpected TLS credentials");
+    expect(control.resumeActor).not.toHaveBeenCalled();
   });
 
   it("rejects a conflicting policy and does not resume the Actor", async () => {
