@@ -299,12 +299,12 @@ export function processClaimRoute(input: ClaimProcessTaskInput, status: string, 
   return { payload: nativePayload };
 }
 
-// /fix copies Docker's retained location when it queues a task, before the
+// MR plans and write commands copy Docker's retained location before the
 // Worker picks a route. Detach only that exact copy on the first native claim.
 // Leave the lifecycle intact for Docker reconnection and eventual cleanup.
 export function nativeMrClaimWorkspace(task: Task, lifecycle: MergeRequestLifecycle) {
   if (task.status !== "PENDING" || task.startedAt || task.runnerExecution || isPinnedSubstrateReview(task)
-    || !(isMergeRequestPlanTask(task) || task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" || isNoPlanTask(task))
+    || !isMergeRequestPlanOrWritingTask(task)
     || lifecycle.status !== "OPEN" || lifecycle.generation !== task.generation
     || !task.containerId || task.containerId !== lifecycle.containerId
     || !task.workspacePath || task.workspacePath !== lifecycle.workspacePath) return {};

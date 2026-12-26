@@ -330,7 +330,8 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
       head_pipeline: { id: 1234, sha: await head() },
     }));
     const retryPipeline = vi.fn(async () => undefined);
-    const gitlabClient = { getMergeRequest, getBranchHeadSha: head, createDraftMergeRequest: vi.fn(),
+    const gitlabClient = { getMergeRequest, getBranchHeadSha: async (_id: number | string, branch: string) => branch === "main" ? base : head(),
+      createDraftMergeRequest: vi.fn(),
       compareRefs: async (_project: number | string, from: string, to: string) => ({
         diffs: (await git(root, "diff", "--name-only", from, to)).split("\n").filter(Boolean)
           .map(path => ({ old_path: path, new_path: path })),
@@ -350,7 +351,7 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
     let candidate: { baseSha: string; targetSha: string; candidateSha: string; candidateTree: string; bundleSha256: string; bytes: Buffer } | undefined;
     const dispatcher = new SubstrateReviewDispatcher({
       project: { id: 123, pathWithNamespace: "group/project" }, gitlab: gitlabClient, gitlabOrigin: config.gitlabUrl,
-      modelProvider: "codex-native-oauth", allowMrFixPlan: true, allowApprovedMrImplementation: true,
+      modelProvider: "codex-native-oauth", allowMrFixPlan: true, allowApprovedMrImplementation: true, allowRebase: true,
       actors: { start }, runs: { get: async () => undefined },
       receipts: {
         stageInput: async (id, _owner, _run, input) => { inputs.set(id, input); return true; },
@@ -491,6 +492,24 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
         expect(gitlabClient.listPipelineJobsWithArtifacts).not.toHaveBeenCalled();
       }
       expect(reportSuccess).toHaveBeenCalledTimes(2);
+      if (retained) {
+        // The next native write must pin the newly published head, even
+        // after Docker handled the implementation on this same generation.
+        const published = await head();
+        const next = await post({ ...reviewSuggestionPayload({
+          note: native ? "/ci-rebase" : "/ci-commits", noteId: 43, mergeRequestPatch: { last_commit: { id: published } },
+        }), user: approver });
+        const pending = (await store.getTask(next.taskId))!;
+        expect(pending).toMatchObject({ ...docker, trigger: native ? "CI_REBASE" : "CI_COMMITS", headSha: published });
+        expect(dispatcher.requiresRebase(pending)).toBe(true);
+        expect(dispatcher.supports(pending)).toBe(false);
+        const claimed = await store.claimProcessTask({
+          taskId: next.taskId, runOwner: "native", workerPhase: "PREPARING", substrateReview: true,
+          now: new Date().toISOString(), claimUntil: new Date(Date.now() + 60_000).toISOString(),
+        });
+        expect(dispatcher.supports(claimed!)).toBe(true);
+        expect(await store.getMergeRequestLifecycle(123, 45)).toMatchObject({ ...docker, headSha: published });
+      }
     } finally {
       verifier.close();
       vi.restoreAllMocks();
