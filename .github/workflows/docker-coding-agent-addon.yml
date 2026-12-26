@@ -12,6 +12,7 @@ on:
       - 'docker/substrate-coding-agent-addon.Dockerfile'
       - 'docker/substrate-codex-runner/**'
       - 'tests/coding-agent-addons.test.ts'
+      - 'tests/agy-addon-upgrade.integration.test.ts'
       - 'apps/server/src/coding-agent-addons.ts'
       - 'apps/server/src/credential-*.ts'
       - 'apps/server/src/http/credential*.ts'
@@ -31,13 +32,40 @@ concurrency:
 jobs:
   agy:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: ghcr.io/linghaosu/dev-agent-postgres@sha256:3138f3b65ca2ed72ecc7ba70f13a83e9afaf201aa27b4a557212153d3f7248b7
+        env:
+          POSTGRES_PASSWORD: fixture
+          POSTGRES_DB: agy_fixture
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-interval 5s --health-timeout 3s --health-retries 12
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Run Google Antigravity CLI on the same commit through Docker and the native supervisor
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '26'
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @ci-agent/server prisma:generate
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: linghaoSu/dev-agent
+          ref: e657d56239844a65491775a95966a270268d5264
+          path: baseline
+          sparse-checkout: docker
+          persist-credentials: false
+      - name: Upgrade and roll back the AGY adapter on Docker and the native supervisor
+        env:
+          DATABASE_URL: postgresql://postgres:fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/agy_fixture
         run: |
+          pnpm --filter @ci-agent/server exec prisma migrate deploy
           fixture="$RUNNER_TEMP/agy-workspace"
           git init -q "$fixture"
           echo 'export const sum = (a, b) => a - b;' > "$fixture/sum.js"
@@ -48,24 +76,29 @@ jobs:
           openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=fixture' \
             -addext 'subjectAltName=DNS:gateway.example.test,DNS:generativelanguage.googleapis.com' \
             -keyout "$tls/key.pem" -out "$tls/roots.pem"
+          # Obtain pullable manifest digests without publishing either adapter.
+          docker run -d --name agy-registry -p 127.0.0.1::5000 registry:3
+          registry=$(docker port agy-registry 5000/tcp)
+          test "$(sha256sum baseline/docker/agy-addon.mjs | cut -d' ' -f1)" != "$(sha256sum docker/agy-addon.mjs | cut -d' ' -f1)"
           for target in docker substrate; do
             if [ "$target" = docker ]; then
               base=ghcr.io/linghaosu/dev-agent-runner@sha256:27efd85719e24f369c8aed6c76503163f385537caba552f746b98e229c028ba1
             else
               base=ghcr.io/linghaosu/dev-agent-substrate-codex@sha256:c94d45661599a235ef61878bc29148e1ccbf016dc272286aa974a19cf0656042
             fi
-            docker build --target "$target" -t "agy:$target" -f docker/agy-addon.Dockerfile --build-arg RUNNER_IMAGE="$base" .
-            docker run --rm --network none --entrypoint sh --workdir /workspace \
-              --add-host gateway.example.test:127.0.0.1 --add-host generativelanguage.googleapis.com:127.0.0.1 \
-              -v "$PWD/fixtures:/fixtures:ro" -v "$fixture:/fixture:ro" -v "$tls:/fixture-tls:ro" \
-              -v "$tls/roots.pem:/run/ci-agent-trust/roots.pem:ro" -v "$tls/roots.pem:/etc/ssl/certs/ca-certificates.crt:ro" \
-              -e NODE_EXTRA_CA_CERTS=/run/ci-agent-trust/roots.pem "agy:$target" -ec '
-              mkdir -p /run/credentials
-              cp -a /fixture/. /workspace
-              chown -R node:node /workspace
-              exec node /fixtures/agy-addon/verify.mjs "$1" "$2"
-            ' sh "$(git -C "$fixture" rev-parse HEAD)" "$target"
+            for version in baseline candidate; do
+              src=.
+              if [ "$version" = baseline ]; then src=baseline; fi
+              image="$registry/agy-$target:$version"
+              docker build --target "$target" -t "$image" -f "$src/docker/agy-addon.Dockerfile" --build-arg RUNNER_IMAGE="$base" "$src"
+              docker push --quiet "$image"
+              pin=$(docker image inspect --format '{{index .RepoDigests 0}}' "$image")
+              actual=$(docker run --rm --pull never --network none --entrypoint sha256sum "$pin" /usr/local/bin/dev-agent-addon)
+              test "${actual%% *}" = "$(sha256sum "$src/docker/agy-addon.mjs" | cut -d' ' -f1)"
+              export "AGY_${target^^}_${version^^}=$pin"
+            done
           done
+          AGY_REVISION=$(git -C "$fixture" rev-parse HEAD) pnpm exec vitest run tests/agy-addon-upgrade.integration.test.ts --reporter=verbose
   docker-coding-agent-addon:
     runs-on: ubuntu-24.04
     timeout-minutes: 10

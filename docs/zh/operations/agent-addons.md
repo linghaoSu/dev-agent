@@ -37,6 +37,8 @@ docker run --rm --pull never --network none -e CODING_AGENT_ADDONS -e DEFAULT_AG
 2. 回退适配器时再次排空任务和会话，恢复原摘要并重复核对。保留可空的凭证字段。旧版服务端无法识别授权域，若要回退到该版本，先排空并停用受影响的扩展。
 3. 切换服务时优先分配全新的扩展 ID。若将 `ink-public` 改为 `ink-private`，或在旧 ID 上新增、移除授权域，原授权域的凭证将无法使用。在「我的凭证」中新建凭证，重新授权并验证，再绑定到需要的项目或群组。确认旧凭证已停用后撤销旧授权。
 
+在 GitHub Actions 运行[扩展演练](https://github.com/linghaoSu/dev-agent/actions/workflows/docker-coding-agent-addon.yml)，打开 **agy** 作业。作业用相同的 AGY CLI（1.6.4）分别构建 `e657d562` 和所选版本的适配器，要求适配器文件和镜像摘要都不同。核对基线、升级、回退三轮记录中的所有者、凭证、系统绑定及评审提交是否一致。每轮重新连接同一个临时 PostgreSQL 数据库，并检查另一名管理员无法绑定该凭证。随后仅更换 `serviceId`，验证旧凭证无法通过验证、重新绑定、注入 Docker 或访问 Substrate 网关。演练在隔离容器中运行 CLI 和原生监督器，使用合成 GitLab 身份、模拟 Actor 认证和 Gemini 响应。
+
 ### 适配器约定
 
 镜像中需提供 `sh`、`script` 和可执行文件 `/usr/local/bin/dev-agent-addon`。平台直接传递参数，由镜像内的适配器调用厂商 CLI。在 Docker 中，`DEV_AGENT_AUTH_DIR` 指向当前 Agent 选中的单份用户凭证目录。
@@ -96,7 +98,7 @@ Docker 通过当前凭证调用 Gemini API，支持批量任务和交互终端�
 | 步骤 | Ink 交互登录 | Google Antigravity CLI 密钥登录 |
 | --- | --- | --- |
 | 声明登录方式 | 演练使用 `login: ["interactive"]`。[Ink 适配器](https://github.com/linghaoSu/dev-agent/tree/main/fixtures/docker-coding-agent-addon)仅用于合成测试。 | `addon-agy` 使用 `login: ["apikey"]`。作业使用打包的 CLI 和本地 HTTPS 模拟服务。 |
-| 验证 Docker 账号 | 启动指定凭证的登录会话。适配器写入账号文件后自动验证。 | 演练写入合成密钥并执行 `auth check`。实际使用时，在控制台输入密钥并选择「验证」。 |
+| 验证 Docker 账号 | 启动指定凭证的登录会话。适配器写入账号文件后自动验证。 | 演练通过 API 创建合成凭证并执行 `auth check`。实际使用时，在控制台输入密钥并选择「验证」。 |
 | 核对原生评审 | 配置 `substrateAnthropicImage`。适配器须生成可供该网关使用的 `apiKey`。 | 配置 `substrateGeminiImage`。演练会检查所选 Gemini 模型和网关请求。 |
 
 从开始创建合成工作区到第二个后端返回评审结果，[Ink 作业](https://github.com/linghaoSu/dev-agent/actions/runs/51967314197/job/160673940997)约 73 秒，[AGY 作业](https://github.com/linghaoSu/dev-agent/actions/runs/51967314197/job/160673941293)约 57 秒。两次单轮记录包含各自的镜像构建。原生运行器均使用占位令牌。演练在隔离容器中完成，未连接真实集群，未进行外部登录或人工操作。

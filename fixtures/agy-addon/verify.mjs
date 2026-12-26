@@ -2,10 +2,12 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
+import { request } from "node:http";
 import { createServer } from "node:https";
 
 const native = process.argv[3] === "substrate";
+const probe = process.argv[3] === "auth";
 const model = "gemini-3.8-flash";
 const answer = JSON.stringify({ comments: [{ path: "sum.js", line: 1, title: "Sum subtracts" }] });
 const key = native ? "substrate-egress-placeholder" : "synthetic-agy";
@@ -31,13 +33,17 @@ const server = createServer({
   assert.ok(!body.includes(key));
   const requestedModel = JSON.parse(body).model;
   assert.ok(requestedModel === undefined || requestedModel === model || requestedModel === "models/" + model);
-  const result = {
-    candidates: [{ content: { parts: [{ text: answer }], role: "model" }, finishReason: "STOP", index: 0 }],
-    usageMetadata: { promptTokenCount: 64, candidatesTokenCount: 14, totalTokenCount: 78 },
-    modelVersion: model,
-  };
-  res.writeHead(200, { "content-type": "text/event-stream" });
-  res.end("data: " + JSON.stringify(result) + "\n\n");
+  // Emulate the actor ingress. Only the host gateway can read the native review's credential.
+  const upstream = request({
+    socketPath: "/run/model.sock", path: req.url, method: req.method,
+    headers: { "content-type": "application/json",
+      ...(native ? { authorization: "Bearer synthetic-actor" } : { "x-goog-api-key": req.headers["x-goog-api-key"] }) },
+  }, response => {
+    assert.equal(response.statusCode, 200);
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    response.pipe(res);
+  });
+  upstream.end(body);
 });
 
 async function addon(args) {
@@ -56,17 +62,17 @@ async function addon(args) {
 server.listen(443, "127.0.0.1");
 await once(server, "listening");
 try {
-  assert.match(readFileSync("sum.js", "utf8"), /a - b/);
-  if (native) {
+  if (!probe) assert.match(readFileSync("sum.js", "utf8"), /a - b/);
+  if (probe) {
+    assert.equal(await addon(["auth", "check"]), "");
+  } else if (native) {
     await import("../docker-coding-agent-addon/verify-substrate.mjs");
   } else {
-    writeFileSync("/run/credentials/auth.json", JSON.stringify({ apiKey: key }), { mode: 0o600 });
-    assert.equal(await addon(["auth", "check"]), "");
     const { result, ...frame } = JSON.parse(await addon(["run", "--model", model, "--effort", "high"]));
     assert.deepEqual(frame, { type: "result", subtype: "success", is_error: false });
     assert.deepEqual(JSON.parse(result), JSON.parse(answer));
   }
-  assert.deepEqual(calls, native ? ["POST"] : ["GET", "POST"]);
+  assert.deepEqual(calls, [probe ? "GET" : "POST"]);
   console.log("AGY", process.argv[3], process.argv[2], model, "verified");
 } finally {
   server.close();
