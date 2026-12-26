@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 
 import type { createServerApp as createServerAppBase } from "../apps/server/src/app.ts";
@@ -17,7 +18,7 @@ import { InMemoryStore, type CreateTaskInput } from "../apps/server/src/store.ts
 import { formatNoResumableSessionOpenNote } from "../apps/server/src/http/slash-commands.ts";
 import { DOCKER_LIVE_TURN_APPROVAL_KEY, DOCKER_SESSION_OPEN_HEAD_KEY } from "../apps/server/src/review-question/public-task.ts";
 import type { TaskQueueAdapter } from "../apps/server/src/task-queue.ts";
-import type { DockerAgentRunner } from "../packages/runner/src/index.ts";
+import { InteractiveExecutableUnavailableError, type DockerAgentRunner } from "../packages/runner/src/index.ts";
 import { GitLabRequestError } from "../packages/gitlab/src/index.ts";
 import {
   DEFAULT_FIX_INSTRUCTION,
@@ -3615,6 +3616,7 @@ describe("webhook async preparation", () => {
       getAttachDetails: vi.fn(() => ({
         webUrl: `https://ci-agent.example/web/tasks/${existingTask.id}/terminal`,
         cliCommand: "",
+        waitingForAttach: true as const,
         expiresAt: new Date(Date.now() + 60_000).toISOString(),
       })),
     });
@@ -3643,12 +3645,71 @@ describe("webhook async preparation", () => {
     expect(response.json()).toMatchObject({
       status: "session_opened",
       reused: true,
+      waitingForAttach: true,
       taskId: existingTask.id,
       webUrl: `https://ci-agent.example/web/tasks/${existingTask.id}/terminal`,
     });
     expect(sessions.open).not.toHaveBeenCalled();
     expect(await store.listTasks()).toHaveLength(1);
     expect(gitlabClient.createMergeRequestNote).toHaveBeenCalledTimes(1);
+    expect(gitlabClient.createMergeRequestNote).toHaveBeenCalledWith(expect.objectContaining({
+      body: expect.stringMatching(/^通过 GitLab 登录后首次连接 WebTTY 将启动 Agent/),
+    }));
+    await app.close();
+  });
+
+  it.each([
+    ["agent_executable_unavailable", new InteractiveExecutableUnavailableError(), "找不到 claude 的可执行文件。请联系管理员安装或配置"],
+    ["busy_or_error", new Error(), "请稍后重新执行"],
+  ] as const)("reports a failed Claude startup without publishing a terminal or diagnostics (%s)", async (reason, error, hint) => {
+    const store = new InMemoryStore();
+    await store.upsertMergeRequestLifecycle({
+      projectId: 123,
+      mergeRequestIid: 45,
+      generation: 2,
+      containerId: "ci-agent-mr-123-45-g2",
+      workspacePath: "/tmp/ci-agent/group/project/mr-45-g2",
+      headSha: "sha-session",
+      status: "OPEN",
+    });
+    error.message = "synthetic runner diagnostics";
+    const terminal = new EventEmitter();
+    const runner = {
+      startInteractive: vi.fn(() => Object.assign(terminal, {
+        waitForExecutable: async () => { throw error; },
+        terminate: async () => { terminal.emit("close"); },
+      })),
+    };
+    const gitlabClient = {
+      getMergeRequest: vi.fn(),
+      createMergeRequestNote: vi.fn(async (_note: { body: string }) => ({ id: 993 })),
+    };
+    const app = await createServerApp({
+      config: createConfig(),
+      store,
+      queue: createQueue(),
+      runner: runner as unknown as DockerAgentRunner,
+      gitlabClient,
+    });
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/gitlab/webhook",
+      payload: reviewNotePayload("/session open --agent claude"),
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({ status: "session_open_failed", reason, taskId: expect.any(String) });
+    const { taskId } = response.json<{ taskId: string }>();
+    expect(runner.startInteractive).toHaveBeenCalledWith(expect.objectContaining({ agent: "claude" }));
+    await expect(store.getSession(taskId)).resolves.toMatchObject({ status: "CLOSED" });
+    expect(gitlabClient.createMergeRequestNote).toHaveBeenCalledTimes(1);
+    const note = gitlabClient.createMergeRequestNote.mock.calls[0]![0].body;
+    expect(note).toContain(hint);
+    expect(note).toContain("/session open --agent claude");
+    expect(note).not.toMatch(/可用的交互会话|WebTTY|https?:|ci-agent attach|synthetic runner diagnostics/);
+    await expect(store.getTask(taskId)).resolves.toMatchObject({ status: "FAILED", errorMessage: note });
+    expect((await store.getLogs(taskId)).some(log => log.message.includes(error.message))).toBe(false);
     await app.close();
   });
 
@@ -3697,6 +3758,7 @@ describe("webhook async preparation", () => {
     expect(response.statusCode).toBe(200);
     const body = response.json<{ status: string; taskId: string; webUrl: string }>();
     expect(body.status).toBe("session_opened");
+    expect(body).not.toHaveProperty("waitingForAttach");
     expect(body.webUrl).toContain("/web/tasks/");
     expect(sessions.open).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -3724,7 +3786,7 @@ describe("webhook async preparation", () => {
     expect(gitlabClient.createMergeRequestNote).toHaveBeenCalledWith({
       projectId: 123,
       mergeRequestIid: 45,
-      body: expect.stringContaining("WebTTY：https://ci-agent.example/web/tasks/task-1/terminal?token=session-token"),
+      body: expect.stringContaining("当前 MR 有一个可用的交互会话：\n\nWebTTY：https://ci-agent.example/web/tasks/task-1/terminal?token=session-token"),
     });
     expect(gitlabClient.createMergeRequestNote).toHaveBeenCalledWith(
       expect.objectContaining({
