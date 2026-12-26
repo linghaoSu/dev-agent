@@ -51,6 +51,12 @@ func TestSubstratePlaywright(t *testing.T) {
 			template.Containers = []*ateapipb.Container{{
 				Name: "proof", Image: image,
 				Env: []*ateapipb.EnvVar{{Name: "FIXTURE_MARKER", Value: marker}},
+				// Use the owner launcher's UID/GID and chown capabilities. The
+				// harness also reads the private command file as the test Runner.
+				SecurityContext: &ateapipb.SecurityContext{Capabilities: &ateapipb.Capabilities{
+					Drop: []string{"ALL"},
+					Add:  []string{"CHOWN", "SETGID", "SETUID", "DAC_OVERRIDE", "KILL", "NET_BIND_SERVICE"},
+				}},
 				Readyz: &ateapipb.ContainerReadyz{
 					HttpGet: &ateapipb.HTTPGetAction{Port: 80, Path: "/readyz"}, TimeoutSeconds: 30,
 				},

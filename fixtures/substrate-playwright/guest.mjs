@@ -33,7 +33,15 @@ async function verify() {
   // Only this synthetic harness orchestrates both sides of the on-disk protocol.
   // The owner keeps its production UID, Chromium sandbox and localhost policy.
   const owner = spawn("/bin/bash", ["/opt/ci-agent/substrate-playwright-start.sh"], {
-    env: { ...process.env, CI_AGENT_PLAYWRIGHT_PREVIEW_ORIGIN: origin }, stdio: "inherit",
+    env: { ...process.env, CI_AGENT_PLAYWRIGHT_PREVIEW_ORIGIN: origin, DEBUG: "pw:browser" },
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  // Report a fixed failure category without exposing child process output.
+  owner.stderr.on("data", chunk => {
+    const log = chunk.toString();
+    if (/^chown:|^setpriv:/m.test(log)) stage = "owner permissions";
+    if (/No usable sandbox|Failed to move to new namespace|zygote_host_impl_linux/.test(log)) stage = "Chromium sandbox";
+    if (/error while loading shared libraries/.test(log)) stage = "Chromium dependencies";
   });
   const exited = once(owner, "exit");
   const signal = AbortSignal.timeout(120_000);
