@@ -2065,6 +2065,13 @@ export class Worker {
           : undefined;
         // Auto-resolve: the bot's open review threads, for the re-review to verify on this head.
         const reviewAutoResolve = executionTask.trigger === "MR_UPDATED_REVIEW" ? await this.reviewAutoResolveFor(executionTask, runOwner) : undefined;
+        // Keep the MR container and workspace available for subsequent sessions.
+        // The browser agent writes only a disposable checkout of the verified head.
+        const reviewSnapshot = browserReview ? await prepareReviewViewSnapshot({
+          workspaceRoot: this.config.workspaceRoot, task: executionTask, headSha: executionTask.headSha!,
+          sourceWorkspace: executionTask.workspacePath, isolatedReview: true,
+        }) : undefined;
+        if (reviewSnapshot) state.reviewViewSnapshot = reviewSnapshot;
         // project-profile-design §4: decided once per run, so a retried attempt carries the same rules. The modules'
         // prompt context (the profile's rules, upstream impact block and upstream notices) through the review context
         // port since 1.2 P3-3, placed by slot.
@@ -2076,18 +2083,11 @@ export class Worker {
         const upstreamNotice = promptContext.find((contribution) => contribution.slot === "upstreamNotice")?.text;
         const copilotResponses = providerInjection.copilotResponsesPath && state.issuedProxyToken
           ? { path: providerInjection.copilotResponsesPath, token: state.issuedProxyToken.token } : undefined;
-        // Keep the MR container and workspace available for subsequent sessions.
-        // The browser agent writes only a disposable checkout of the verified head.
-        const reviewSnapshot = browserReview ? await prepareReviewViewSnapshot({
-          workspaceRoot: this.config.workspaceRoot, task: executionTask, headSha: executionTask.headSha!,
-          sourceWorkspace: executionTask.workspacePath, copyObjects: true,
-        }) : undefined;
-        if (reviewSnapshot) state.reviewViewSnapshot = reviewSnapshot;
         const { projectPrompt } = await this.store.getProjectSettings(executionTask.project.id);
         const buildRunnerOptions = (taskForRun: Task, resumeSessionId?: string): BatchExecutionOptions => {
           const env: Record<string, string> = {
             ...runnerEnvForTask(taskForRun, this.config, injection),
-            ...actorEnvOverride,
+            ...(reviewSnapshot ? {} : actorEnvOverride),
             ...providerInjection.env,
             ...(historyMount ? { CODEX_HOME: path.posix.dirname(historyMount.destination) } : {}),
           };
@@ -2102,7 +2102,7 @@ export class Worker {
           if (reviewSnapshot) {
             delete env.GITLAB_FE_PR_TOKEN;
             delete env.GITLAB_TOKEN;
-            delete env[GLAB_TOKEN_ENV];
+            delete env.GITLAB_URL;
           }
           Object.assign(env, proxyTokenEnv);
           const dockerNetwork = playwrightBrowser && usesDockerPlaywright(this.config, taskForRun)

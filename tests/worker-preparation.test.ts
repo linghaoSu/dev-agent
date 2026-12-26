@@ -113,12 +113,19 @@ describe("worker-owned task preparation", () => {
     try {
       const workspacePath = path.join(root, "mr");
       await mkdir(workspacePath);
-      const git = (...args: string[]) => execFileSync("git", args, { cwd: workspacePath, encoding: "utf8" }).trim();
-      git("init", "-q", "-b", "main");
-      await writeFile(path.join(workspacePath, "index.html"), "reviewed");
+      const gitAt = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+      const git = (...args: string[]) => gitAt(workspacePath, ...args);
+      git("init", "-q", "-b", "feature");
+      git("remote", "add", "origin", "https://fixture@gitlab.example/group/project.git");
+      await writeFile(path.join(workspacePath, "index.html"), "base");
       git("add", "index.html");
-      git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "fixture");
+      git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "base");
+      const targetSha = git("rev-parse", "HEAD");
+      git("update-ref", "refs/remotes/origin/main", targetSha);
+      await writeFile(path.join(workspacePath, "index.html"), "reviewed");
+      git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qam", "feature");
       const headSha = git("rev-parse", "HEAD");
+      git("branch", "main", headSha); // A local branch need not match the freshly fetched target.
       const store = new InMemoryStore();
       const task = await store.createTask(createReviewInput({ trigger, headSha,
         ...(policy === "disabled" ? { command: { kind: "review", scope: "diff", integration: false } as const } : {}) }));
@@ -134,6 +141,9 @@ describe("worker-owned task preparation", () => {
         executePromptInContainer: vi.fn(async (_options: ExecutePromptOptions) => 0),
         executePrompt: vi.fn(async (options: ExecutePromptOptions) => {
           const checkout = options.workspaceHostPath!;
+          expect(gitAt(checkout, "config", "--local", "--list")).not.toContain("remote.origin.url=");
+          expect(gitAt(checkout, "rev-parse", "refs/remotes/origin/main")).toBe(targetSha);
+          expect(gitAt(checkout, "diff", "--name-only", "origin/main...HEAD")).toBe("index.html");
           expect(await readFile(path.join(checkout, "index.html"), "utf8")).toBe("reviewed");
           await writeFile(path.join(checkout, "index.html"), "temporary");
           expect((await stat(options.providerTransport!.socketPath)).isSocket()).toBe(true);
@@ -178,6 +188,7 @@ describe("worker-owned task preparation", () => {
       expect(run.volumeMounts).toContainEqual({ source: artifacts, destination: artifacts, readOnly: false });
       expect(run.volumeMounts?.some(mount => mount.source.includes("/mr/") || mount.destination.includes("approved-issue-plan"))).toBe(false);
       expect(Object.keys(run.env!)).not.toContain("GITLAB_TOKEN");
+      expect(run.env).not.toHaveProperty("GITLAB_URL");
       expect(Object.keys(run.env!).some(name => name.startsWith("SELENIUM_") || name === "GITLAB_FE_PR_TOKEN" || name === "CI_AGENT_GLAB_TOKEN")).toBe(false);
       await expect(stat(run.workspaceHostPath!)).rejects.toMatchObject({ code: "ENOENT" });
       await expect(stat(run.providerTransport!.socketPath)).rejects.toMatchObject({ code: "ENOENT" });

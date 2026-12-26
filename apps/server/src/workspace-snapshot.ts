@@ -77,8 +77,8 @@ export interface PrepareReviewViewSnapshotInput {
   requiredShas?: string[];
   /** The MR's shared workspace (the lifecycle's `workspacePath`), read only. */
   sourceWorkspace?: string;
-  /** Disposable review agents may write Git objects. Never share their inodes with a retained checkout. */
-  copyObjects?: boolean;
+  /** The offline Docker MR agent needs a local target ref and independent objects, never a remote URL. */
+  isolatedReview?: boolean;
   /** Network fallback for commits the MR workspace does not have (or when there is none). */
   fetchMissing?: (snapshotPath: string, shas: string[]) => Promise<void>;
   log?: (message: string) => Promise<unknown> | unknown;
@@ -112,13 +112,22 @@ export async function prepareReviewViewSnapshot(input: PrepareReviewViewSnapshot
       ? path.resolve(input.sourceWorkspace)
       : undefined;
     if (source) {
-      await git(["clone", "--local", ...(input.copyObjects ? ["--no-hardlinks"] : []),
+      await git(["clone", "--local", ...(input.isolatedReview ? ["--no-hardlinks"] : []),
         "--no-checkout", "--template=", "-q", source, snapshotPath]);
-      // The clone maps the source's branches to origin/*; the source's own
-      // remote-tracking refs (origin/<target>, origin/<source>) are what a
-      // review resumed from the MR workspace knows, so they come along too.
-      await git(["fetch", "-q", "--no-tags", "--no-write-fetch-head", source, "+refs/remotes/*:refs/remotes/*"], snapshotPath)
-        .catch(() => undefined);
+      if (input.isolatedReview) {
+        // A local target branch can be stale. Use the remote-tracking commit
+        // that prepareMergeRequest fetched, already in the local object copy.
+        const target = `refs/remotes/origin/${revision.mergeRequest.targetBranch}`;
+        const commit = (await git(["rev-parse", "--verify", `${target}^{commit}`], source)).trim();
+        await git(["update-ref", "--no-deref", target, commit], snapshotPath);
+        await git(["config", "--local", "--remove-section", "remote.origin"], snapshotPath);
+      } else {
+        // The clone maps the source's branches to origin/*; the source's own
+        // remote-tracking refs (origin/<target>, origin/<source>) are what a
+        // review resumed from the MR workspace knows, so they come along too.
+        await git(["fetch", "-q", "--no-tags", "--no-write-fetch-head", source, "+refs/remotes/*:refs/remotes/*"], snapshotPath)
+          .catch(() => undefined);
+      }
     } else {
       await mkdir(snapshotPath, { recursive: true });
       await git(["init", "-q", "--template="], snapshotPath);
@@ -165,7 +174,7 @@ export async function prepareReviewViewSnapshot(input: PrepareReviewViewSnapshot
     if ((await git(["rev-parse", "HEAD^{commit}"], snapshotPath)).trim() !== headSha) {
       throw new Error("Review view snapshot HEAD differs from its pinned commit");
     }
-    await copyConfig(source, snapshotPath, input.headSha);
+    await copyConfig(input.isolatedReview ? undefined : source, snapshotPath, input.headSha);
     if (source) {
       const copied = await snapshotCodegraphIndex(source, snapshotPath).catch((error: unknown) =>
         ({ status: "failed" as const, reason: messageOf(error) }));
