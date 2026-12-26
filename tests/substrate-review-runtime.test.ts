@@ -233,12 +233,37 @@ describe("Substrate review runtime composition", () => {
         playwright: { image: pin("playwright", "0"), codexImage: pin("codex-playwright", "f"),
           previewOrigin: "http://127.0.0.1:4173" },
         gitlabCredentialUri: "ate-secret://k8s.io/fixtures/second/read" };
-      const pack = await load({ ...cleanup, review: oauth, additionalReviews: [{
+      const sessionImages = { session: pin("session", "d"), checkout: pin("pack-checkout", "9") };
+      const route = { ...secondary, checkoutSource: "review-pack-v1", gitlabCredentialUri: undefined,
+        indexImage: undefined, sessionImages };
+      expect(() => parseSubstrateDeploymentConfig({ ...cleanup, review: oauth,
+        additionalReviews: [route] })).toThrow("Secondary Sessions require");
+      expect(() => parseSubstrateDeploymentConfig({ ...cleanup, review: oauth, session,
+        additionalReviews: [{ ...secondary, sessionImages }] })).toThrow("Secondary Sessions require");
+      expect(() => parseSubstrateDeploymentConfig({ ...cleanup, review: oauth, session,
+        additionalReviews: [{ ...route, sessionImages: { ...sessionImages, checkout: sessionImages.session } }] })).toThrow();
+      const enabled = await load({ ...cleanup, review: oauth, session, additionalReviews: [route] });
+      try {
+        const sessionRuntime = enabled.interactive!.sessions;
+        expect(enabled.interactive?.packLease).toBeTypeOf("function");
+        expect(sessionRuntime.acceptsProject(18)).toBe(true);
+        expect(sessionRuntime.acceptsProject(19)).toBe(false);
+        expect(sessionRuntime.acceptsProject(17, "ask")).toBe(true);
+        expect(sessionRuntime.acceptsProject(18, "ask")).toBe(false);
+        const task = { project: secondary.project, agent: "codex", trigger: "MR_UPDATED_REVIEW" } as Task;
+        expect(sessionRuntime.acceptsTask(task)).toBe(true);
+        expect(sessionRuntime.acceptsTask({ ...task, project: { ...task.project, pathWithNamespace: "example/trial" } })).toBe(false);
+        expect(sessionRuntime.acceptsTask({ ...task, trigger: "MR_FIX_PLAN" })).toBe(false);
+        expect(sessionRuntime.acceptsTask({ ...task, privateReviewQuestion: true })).toBe(false);
+      } finally { await enabled.close(); }
+      const pack = await load({ ...cleanup, review: oauth, session, additionalReviews: [{
         ...secondary, checkoutSource: "review-pack-v1", gitlabCredentialUri: undefined, indexImage: undefined,
       }] });
       try {
         const task = { agent: "codex", trigger: "MR_UPDATED_REVIEW", project: secondary.project,
           mergeRequest: { iid: 1 }, headSha: "a".repeat(40), payload: {} } as Task;
+        expect(pack.interactive?.packLease).toBeUndefined();
+        expect(pack.interactive!.sessions.acceptsProject(secondary.project.id)).toBe(false);
         const child = pack.dispatcher!.forTask(task);
         expect(child.supports(task)).toBe(true);
         expect(child.fullUpdateOnly).toBe(true);

@@ -184,7 +184,7 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
   const replayDockerAsk = async (task: Task) => {
     // A replay acknowledges its original Docker task. Never dispatch it on a new route.
     if ((task.payload as Record<string, unknown>)?.substrateTurnNoteDigest) return { status: "ask_skipped", reason: "ask_note_already_used" };
-    if (task.status === "PENDING" && task.mergeRequest && !sessions.substrateSessionsAvailable(task.project.id)) {
+    if (task.status === "PENDING" && task.mergeRequest && !sessions.substrateSessionsAvailable(task.project.id, "ask")) {
       const lifecycle = await store.getMergeRequestLifecycle(task.project.id, task.mergeRequest.iid);
       if (!lifecycle || (lifecycle.status === "OPEN" && lifecycle.generation === (task.generation ?? 1))) {
         await enqueueWithQueuedStatusNote(task.id, queue, store, statusReporter, { updateExistingQueuedNote: false });
@@ -657,7 +657,7 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
         }
         const project = projectFromPayload(payload);
         const mergeRequest = helpMergeRequestFromPayload(payload);
-        const nativeQuestion = sessions.substrateSessionsAvailable(project.id);
+        const nativeQuestion = sessions.substrateSessionsAvailable(project.id, "ask");
         const noteId = gitLabWebhookNoteId(payload);
         const prior = mergeRequest && noteId !== undefined
           ? await store.findTaskByDedupeKey(dockerAskNoteDedupeKey(project.id, mergeRequest.iid, noteId)) : undefined;

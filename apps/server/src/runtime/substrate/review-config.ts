@@ -60,6 +60,9 @@ const reviewOptions = z.object({
   ]),
 }).strict();
 
+const sessionImages = z.object({ session: pinnedImage, checkout: pinnedImage }).strict()
+  .refine(images => images.session.split("@")[1] !== images.checkout.split("@")[1]);
+
 // Only ordinary Codex MR reviews cross this boundary. No primary settings are inherited.
 const additionalReviewsSchema = z.array(reviewOptions.pick({
   project: true, reviewOrigin: true, workerSelector: true, resources: true, images: true, gitlabCredentialUri: true,
@@ -68,6 +71,7 @@ const additionalReviewsSchema = z.array(reviewOptions.pick({
   model: z.object({ provider: z.literal("codex-native-oauth") }).strict(),
   gitlabCredentialUri: z.string().optional(),
   checkoutSource: z.literal("review-pack-v1").optional(),
+  sessionImages: sessionImages.optional(),
   playwright: reviewOptions.shape.playwright.unwrap().omit({ preparedVueStore: true }).optional(),
 }).strict().refine(route => route.checkoutSource
   ? route.gitlabCredentialUri === undefined && route.indexImage === undefined
@@ -83,12 +87,10 @@ const sessionOptions = z.object({
   routerCaFile: absoluteFile, routerCertFile: absoluteFile, routerKeyFile: absoluteFile,
   capabilityKeyFile: absoluteFile,
   turnSelection: z.object({ sessionImage: pinnedImage }).strict().optional(),
-  images: z.object({
-    session: z.string().regex(/^[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}$/),
-    checkout: z.string().regex(/^[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}$/),
-  }).strict().refine(images => images.session.split("@")[1] !== images.checkout.split("@")[1]),
+  images: sessionImages,
 }).strict();
 
+export type SubstrateAdditionalReview = z.infer<typeof additionalReviewsSchema>[number];
 export type SubstrateSessionOptions = z.infer<typeof sessionOptions>;
 
 export async function readSubstrateSessionRouter(settings: SubstrateSessionOptions) {
@@ -192,6 +194,9 @@ export function parseSubstrateDeploymentConfig(value: unknown) {
   const selectedSession = session === undefined ? undefined : sessionOptions.parse(session);
   if (selectedSession && selectedReview?.model.provider !== "codex-native-oauth") {
     throw new Error("Substrate Session requires the configured Codex OAuth review project");
+  }
+  if (routes.some(row => row.sessionImages && (!selectedSession || row.checkoutSource !== "review-pack-v1"))) {
+    throw new Error("Secondary Sessions require a router and dedicated pack checkout");
   }
   if (selectedReview?.plannotator && !selectedSession) {
     throw new Error("Native Plannotator requires a Session router");

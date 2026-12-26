@@ -31,6 +31,7 @@ type Boot = SessionBootIdentity & { bootId: string };
 
 interface NativeSessionRuntimeDeps {
   project: { id: number; pathWithNamespace: string };
+  secondary: ReadonlyMap<number, { project: Task["project"]; allowUpdatedReview: boolean }>;
   readEndpoint(): Promise<SessionActorEndpoint>;
   capabilitySecret: Buffer;
   sessions: Pick<TaskStore, "getTask" | "getSession" | "getMergeRequestLifecycle">;
@@ -50,12 +51,22 @@ export class NativeSubstrateSessionRuntime implements SubstrateInteractiveSessio
 
   constructor(private readonly deps: NativeSessionRuntimeDeps) {}
 
-  acceptsProject(projectId: number): boolean { return projectId === this.deps.project.id; }
+  acceptsProject(projectId: number, purpose: "terminal" | "ask" = "terminal"): boolean {
+    return this.deps.project.id === projectId || (purpose === "terminal" && this.deps.secondary.has(projectId));
+  }
+
+  acceptsTask(task: Task): boolean {
+    if (task.project.id === this.deps.project.id) return task.project.pathWithNamespace === this.deps.project.pathWithNamespace;
+    const route = this.deps.secondary.get(task.project.id);
+    return !!route && route.project.pathWithNamespace === task.project.pathWithNamespace &&
+      !task.privateReviewQuestion && (task.trigger === "SLASH_REVIEW" || task.trigger === "MR_ASSIGNED_REVIEW"
+        || (task.trigger === "MR_UPDATED_REVIEW" && route.allowUpdatedReview));
+  }
 
   async start(task: Task, opening: SessionOpening, user: AuthenticatedGitLabUser, parent: AbortSignal,
     resolveModel: () => Promise<SubstrateSessionLaunchModel>,
     holdDetached?: Parameters<SubstrateInteractiveSessions["start"]>[5]) {
-    if (task.project.id !== this.deps.project.id || task.project.pathWithNamespace !== this.deps.project.pathWithNamespace) {
+    if (!this.acceptsTask(task)) {
       throw new SessionActionError("task_not_resumable", 409, "Task is outside the configured Substrate Session project");
     }
     const signal = AbortSignal.any([parent, AbortSignal.timeout(90_000)]);
@@ -162,8 +173,8 @@ export class NativeSubstrateSessionRuntime implements SubstrateInteractiveSessio
     const [boot, task] = await Promise.all([
       this.deps.currentBoot(owner.taskId, owner.sessionId, owner.actorUid), this.deps.sessions.getTask(owner.taskId),
     ]);
-    if (!boot || boot.gitlabUserId !== owner.gitlabUserId || !task || task.project.id !== this.deps.project.id ||
-        task.project.pathWithNamespace !== this.deps.project.pathWithNamespace || boot.headSha !== task.headSha) return;
+    if (!boot || boot.gitlabUserId !== owner.gitlabUserId || !task || !this.acceptsTask(task) ||
+        boot.headSha !== task.headSha) return;
     const opening = { id: owner.sessionId, createdAt: owner.openedAt };
     const channel = await this.channel(task, opening, actor, boot, async () => {
       const current = await this.deps.sessions.getSession(owner.taskId);
