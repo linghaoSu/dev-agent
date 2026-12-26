@@ -21,7 +21,7 @@ const approval = { targetSha: head, status: "completed" as const, review: { chan
 const liveMr = { source_branch: "topic", target_project_id: project.id, state: "opened", iid: 7, project_id: 42, source_project_id: 42, sha: head,
   target_branch: "main", diff_refs: { head_sha: head, base_sha: base } };
 
-function fixture(options: { projectEnvironmentRevision?: (id: number) => Promise<string | undefined>; usesPlaywright?: (task: Task) => boolean; allowViewGeneration?: boolean; allowRebase?: boolean; allowViewExplanation?: boolean; skillStore?: boolean; allowIssuePlan?: boolean; allowMrFixPlan?: boolean; allowApprovedMrImplementation?: boolean; allowApprovedIssueImplementation?: boolean; allowUpdatedReview?: boolean; claudeEnabled?: boolean; modelProvider?: "codex-native-oauth" | "openai-api-key-fixture" } = {}) {
+function fixture(options: { projectEnvironmentRevision?: (id: number) => Promise<string | undefined>; usesPlaywright?: (task: Task) => boolean; allowViewGeneration?: boolean; allowRebase?: boolean; allowViewExplanation?: boolean; skillStore?: boolean; allowIssuePlan?: boolean; allowMrFixPlan?: boolean; allowApprovedMrImplementation?: boolean; allowApprovedIssueImplementation?: boolean; allowUpdatedReview?: boolean; claudeEnabled?: boolean; anthropicAddons?: string[]; modelProvider?: "codex-native-oauth" | "openai-api-key-fixture" } = {}) {
   let staged: SubstrateReviewInput | undefined;
   const stageInput = vi.fn(async (_taskId: string, _owner: string, _runId: string, input: SubstrateReviewInput) => {
     staged = input;
@@ -265,6 +265,17 @@ describe("opt-in native Substrate review dispatcher", () => {
 
     await expect(review()).rejects.toThrow("Substrate review cannot start without its active task claim");
     expect(start).toHaveBeenCalledTimes(1);
+  });
+
+  it("pins addon reviews to the deployed project even when no compatible image is available", () => {
+    const slash: Task = { ...task, agent: "addon-ink", trigger: "SLASH_REVIEW", payload: { providerRequest: { agent: "addon-ink" } } };
+    const { dispatcher } = fixture({ modelProvider: "codex-native-oauth", anthropicAddons: ["addon-ink"] });
+    expect(dispatcher.supports(slash)).toBe(true);
+    expect(dispatcher.modelProviderFor(slash)).toBe("claude-apikey");
+    const disabled = fixture({ modelProvider: "codex-native-oauth" }).dispatcher;
+    expect(disabled.requiresInitialReview(slash)).toBe(true);
+    expect(disabled.supports(slash)).toBe(false);
+    expect(dispatcher.supports({ ...slash, agent: "addon-pen" })).toBe(false);
   });
 
   it("allows only a matching explicit agent on a native slash review", () => {

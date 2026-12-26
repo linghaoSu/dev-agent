@@ -4,10 +4,12 @@ import { z } from "zod";
 import type { AppConfig } from "./config.ts";
 import { AGENT_NAMES } from "./default-agent.ts";
 
+const pinnedImage = z.string().regex(/^[a-z0-9][a-z0-9._:/-]*@sha256:[a-f0-9]{64}$/);
 const addon = z.object({
   id: z.custom<CodingAgentAddonId>(isCodingAgentAddon),
   displayName: z.string().trim().min(1).max(64),
-  image: z.string().regex(/^[a-z0-9][a-z0-9._:/-]*@sha256:[a-f0-9]{64}$/),
+  image: pinnedImage,
+  substrateAnthropicImage: pinnedImage.optional(),
   login: z.array(z.enum(["apikey", "json", "interactive"])).min(1).max(3),
 }).strict();
 

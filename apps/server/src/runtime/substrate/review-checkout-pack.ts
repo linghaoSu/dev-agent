@@ -1,3 +1,4 @@
+import { isCodingAgentAddon } from "@ci-agent/shared";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
@@ -41,7 +42,8 @@ function validate(task: CheckoutTask, binding: ReviewCheckoutBinding, status: "R
   const { project, headSha, baseSha } = binding;
   const mr = task.mergeRequest;
   if (!mr || !task.id || task.id !== binding.runId || task.id !== binding.taskId || task.status !== status
-    || task.agent !== "codex" || task.privateReviewQuestion || !isPinnedSubstrateReview(task)
+    || (task.agent !== "codex" && !(isCodingAgentAddon(task.agent) && task.trigger !== "MR_UPDATED_REVIEW" && status === "RUNNING"))
+    || task.privateReviewQuestion || !isPinnedSubstrateReview(task)
     || !["MR_ASSIGNED_REVIEW", "SLASH_REVIEW", "MR_UPDATED_REVIEW"].includes(task.trigger)
     || !Number.isSafeInteger(project.id) || project.id <= 0 || !projectMatches(task.project, project)
     || !/^[\w.-]+(?:\/[\w.-]+)+$/.test(project.pathWithNamespace)

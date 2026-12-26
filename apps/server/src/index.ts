@@ -177,6 +177,7 @@ const { substrateActorCleanupConfigFile } = config;
 const goHoverNetwork = reviewViewHoverConfig(config);
 const substrateRuntime = substrateActorCleanupConfigFile
   ? await import("./runtime/substrate/review-runtime.ts").then(({ loadSubstrateRuntime }) => loadSubstrateRuntime({
+    codingAgentAddons: config.codingAgentAddons,
     configFile: substrateActorCleanupConfigFile, db: prisma, store, gitlab: gitlabClient, gitlabBaseUrl: config.gitlabUrl,
     issuer: config.substrateActorJwtIssuer,
     glabProxyKey,
@@ -568,6 +569,7 @@ if (config.substrateActorJwtIssuer && reviewIntake) {
       observeQuota,
       modelUpstream,
       authorize: authorizeSubstrateClaudeReview({ config, store, project: substrateRuntime.claudeGatewayProject,
+        additional: substrateRuntime.additionalGatewayProjects,
         receipts: new SubstrateReviewReceipts(prisma), verify: substrateActorVerifier(config.substrateActorJwtIssuer) }),
     });
   }

@@ -1,6 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import path from "node:path";
+import { execFileSync } from "node:child_process";
 import { credentialsApp } from "./helpers/credentials-api.ts";
 import { describe, expect, it, vi } from "vitest";
 import { parseSlashCommand } from "../packages/shared/src/commands.ts";
@@ -59,7 +57,7 @@ describe("coding agent addons", () => {
 it.runIf(process.env.ADDON_FIXTURE_IMAGE)("Docker verifies an interactive login and runs with the same scoped credential", async () => {
   const runner = new DockerAgentRunner();
   const harness = await credentialsApp({ runner });
-  const workspace = await mkdtemp(path.join(tmpdir(), "ink-workspace-"));
+  const workspace = process.env.ADDON_FIXTURE_WORKSPACE!;
   const { app, headers, config, store } = harness;
   try {
     config.codingAgentAddons = [{ id: agent, displayName: "Ink", image: process.env.ADDON_FIXTURE_IMAGE!, login: ["interactive"] }];
@@ -83,19 +81,21 @@ it.runIf(process.env.ADDON_FIXTURE_IMAGE)("Docker verifies an interactive login 
       config, agent, credentialId, getCredential: id => store.getCredential(id),
     });
     expect(injection?.hostDir).toBeTruthy();
-    await writeFile(path.join(workspace, "task-marker"), "synthetic");
+    const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: workspace, encoding: "utf8" }).trim();
     const output: string[] = [];
     const exit = await runner.executePrompt({
-      agent, taskId: "addon-ink-task", projectPath: "sample/ink", prompt: "synthetic prompt",
+      agent, taskId: "addon-ink-task", projectPath: "sample/ink", prompt: "Review sum.js", extraArgs: ["--model", "ink-model"],
       workspaceHostPath: workspace, dockerNetwork: "none", runnerImage: runnerImageForAgent(config, agent),
       env: runnerEnvForIssue(config, injection),
       volumeMounts: runnerVolumeMounts(config, { agent, credentialInjection: injection }),
     }, { onStdout: chunk => output.push(chunk), onStderr: chunk => output.push(chunk) });
     expect(exit, output.join("")).toBe(0);
-    expect(output.join("")).toContain("ink completed");
+    const result = output.join("").split("\n").find(line => line.startsWith('{"type":"result"'));
+    const answer = JSON.parse(JSON.parse(result!).result);
+    expect(answer.comments).toEqual([{ path: "sum.js", line: 1, title: "Sum subtracts" }]);
+    console.log("Docker runner", head, answer.comments);
   } finally {
     await harness.cleanup();
-    await rm(workspace, { recursive: true, force: true });
     vi.unstubAllGlobals();
   }
 }, 60_000);

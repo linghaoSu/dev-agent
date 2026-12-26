@@ -1,26 +1,32 @@
 #!/bin/sh
 set -eu
-test "$CI_AGENT_RUNNER_AGENT" = addon-ink
-file="$DEV_AGENT_AUTH_DIR/auth.json"
+if [ -n "${DEV_AGENT_AUTH_DIR:-}" ]; then
+  test "$CI_AGENT_RUNNER_AGENT" = addon-ink
+  file="$DEV_AGENT_AUTH_DIR/auth.json"
+else
+  test "$ANTHROPIC_BASE_URL" = "https://gateway.example.test/internal/substrate/claude"
+  test "$ANTHROPIC_AUTH_TOKEN" = substrate-egress-placeholder
+  test -z "${ANTHROPIC_API_KEY:-}"
+fi
 case "$*" in
   "auth login")
     test -t 0
     test -z "${GITLAB_TOKEN:-}"
-    test ! -e /work/task-marker
+    test ! -e /work/sum.js
     echo 'Confirm the test device'
     umask 077
-    printf '%s' '{"ticket":"synthetic-ink"}' > "$file"
+    printf '%s' '{"apiKey":"synthetic-ink"}' > "$file"
     chown --reference="$DEV_AGENT_AUTH_DIR" "$file"
     ;;
   "auth check")
-    test ! -e /work/task-marker
-    grep -q '"ticket":"synthetic-ink"' "$file"
+    test ! -e /work/sum.js
+    grep -q '"apiKey":"synthetic-ink"' "$file"
     ;;
-  run)
-    test -f task-marker
-    test "$(cat)" = "synthetic prompt"
-    grep -q '"ticket":"synthetic-ink"' "$file"
-    echo "ink completed"
+  "run --model ink-model")
+    if [ -n "${DEV_AGENT_AUTH_DIR:-}" ]; then grep -q '"apiKey":"synthetic-ink"' "$file"; fi
+    test "$(cat)" = "Review sum.js"
+    grep -qxF 'export const sum = (a, b) => a - b;' sum.js
+    echo '{"type":"result","subtype":"success","is_error":false,"result":"{\"comments\":[{\"path\":\"sum.js\",\"line\":1,\"title\":\"Sum subtracts\"}]}"}'
     ;;
   *) exit 2 ;;
 esac

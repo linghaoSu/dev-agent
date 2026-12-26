@@ -100,9 +100,18 @@ function addonSecrets(value: string): Record<string, string> {
   return data as Record<string, string>;
 }
 
-export async function readAddonSecrets(dir: string): Promise<string[]> {
+async function readAddonAuth(dir: string) {
   const data = await readPrivateSourceFile(dir, "auth.json");
-  return data ? Object.values(addonSecrets(data.toString("utf8"))) : [];
+  return data ? addonSecrets(data.toString("utf8")) : undefined;
+}
+
+export async function readAddonSecrets(dir: string): Promise<string[]> {
+  return Object.values(await readAddonAuth(dir) ?? {});
+}
+
+export async function readAddonApiKey(dir: string): Promise<string | undefined> {
+  const key = (await readAddonAuth(dir))?.apiKey;
+  return key ? assertBareSecret(key) : undefined;
 }
 
 async function writeCodexAuth(dir: string, method: CredentialStorageMethod, value: string): Promise<void> {

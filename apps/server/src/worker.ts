@@ -1,3 +1,7 @@
+import { credentialServerDir } from "./credential-dirs.ts";
+import { isCodingAgentAddon } from "@ci-agent/shared";
+import { codingAgentAddon } from "./coding-agent-addons.ts";
+import { readAddonApiKey } from "./credential-storage.ts";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { ProfileInjectionRecord } from "@ci-agent/shared";
@@ -1015,7 +1019,10 @@ export class Worker {
       }
       if (admitted.substrateReview.requiresInitialReview?.(runningTask)) {
         if (!runningTask.headSha) throw new Error("Native Substrate review requires a verified MR head SHA");
-        if (!admitted.substrateReview.supports(runningTask)) throw new Error("Native Substrate review cannot use this task context or provider");
+        if (!admitted.substrateReview.supports(runningTask)) {
+          if (isCodingAgentAddon(runningTask.agent)) throw new Error("Substrate 评审需要已配置的 addon 镜像和受支持的任务上下文");
+          throw new Error("Native Substrate review cannot use this task context or provider");
+        }
         if (Object.keys(this.config.integrationParams ?? {}).length) throw new Error("Native Substrate review cannot supply the configured integration environment");
       }
       preparedTask = runningTask;
@@ -1592,7 +1599,8 @@ export class Worker {
 
   private async pinSubstrateReviewModel(task: Task, runOwner: string, gateway: "codex-native-oauth" | "claude-apikey",
     selected?: CredentialAttributionWithMethod): Promise<Task> {
-    const agent = gateway === "claude-apikey" ? "claude" : "codex";
+    const addon = isCodingAgentAddon(task.agent) && codingAgentAddon(this.config, task.agent)?.substrateAnthropicImage;
+    const agent = gateway === "claude-apikey" ? (addon ? task.agent : "claude") : "codex";
     if (task.agent !== agent) throw new Error("Substrate review model provider is not configured for this agent");
     const prior = providerResolvedFromTask(task);
     if (prior) {
@@ -1601,9 +1609,16 @@ export class Worker {
       }
       return task;
     }
-    const method = agent === "claude" ? "apikey" : "oauth";
+    const method = agent === "codex" || (addon && selected?.method === "oauth") ? "oauth" : "apikey";
     if (selected?.method !== method) throw new Error("Substrate review requires a scoped model credential");
     await this.assertCredentialResolutionStillUsable(task, selected);
+    if (addon) {
+      const credential = await this.store.getCredential(selected.credentialId);
+      if (!credential || credential.agent !== agent || credential.method !== method ||
+          !await readAddonApiKey(credentialServerDir(this.config, credential.storageDir ?? credential.id))) {
+        throw new Error("Substrate addon review requires an Anthropic API key in auth.json");
+      }
+    }
     const launch = await providerLaunchForResolved(providerConfigInput(this.config, undefined, undefined, { store: this.store }),
       { agent, credentialId: selected.credentialId, method }, launchPreferenceFromTask(this.store, task));
     if (!launch.model || launch.preferenceDegraded) throw new Error("Substrate review could not resolve the task's model");
