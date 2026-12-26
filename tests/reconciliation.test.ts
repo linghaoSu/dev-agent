@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -84,6 +84,80 @@ describe("startup lifecycle reconciliation", () => {
 
     await expect(reconcileTokenUsage({ backfillTokenUsage })).resolves.toBe(3);
     expect(backfillTokenUsage).toHaveBeenCalledTimes(1);
+  });
+
+  async function openLifecycles(entries: [string, string][]) {
+    const store = new InMemoryStore();
+    for (const [index, [containerId, workspacePath]] of entries.entries()) {
+      await store.upsertMergeRequestLifecycle({
+        projectId: 123, mergeRequestIid: 40 + index, containerId, workspacePath, headSha: "sha", status: "OPEN",
+      });
+    }
+    return store;
+  }
+
+  it("limits independent restores to three and emits aggregate timings", async () => {
+    const store = await openLifecycles(["a", "b", "c", "d", "e"].map(id => [id, "/fixture/" + id]));
+    const logger = { info: vi.fn(), warn: vi.fn() };
+    let active = 0;
+    let peak = 0;
+    const ensurePersistentContainer = vi.fn(async () => {
+      peak = Math.max(peak, ++active);
+      await Promise.resolve();
+      active--;
+      return "fixture";
+    });
+    await reconcileOpenMergeRequestLifecycles({
+      store, config: createConfig(), logger, runner: { containerLaunch: async () => undefined, ensurePersistentContainer },
+    });
+    expect(peak).toBe(3);
+    expect(ensurePersistentContainer).toHaveBeenCalledTimes(5);
+    expect(logger.info).toHaveBeenCalledWith(expect.stringMatching(
+      /^retained startup rows=5 elapsedMs=\d+ scanMs=\d+ labelsMs=\d+ identityMs=\d+ containerMs=\d+$/,
+    ));
+  });
+
+  it("finishes a shared checkout or container before inspecting it again", async () => {
+    const scratch = await mkdtemp(join(tmpdir(), "reconcile-shared-"));
+    try {
+      const first = join(scratch, "first");
+      const alias = join(scratch, "alias");
+      const other = join(scratch, "other");
+      for (const dir of [first, other]) await mkdir(join(dir, ".git"), { recursive: true });
+      await symlink(first, alias, "dir");
+      const store = await openLifecycles([["a", first], ["b", alias], ["b", other]]);
+      const events: string[] = [];
+      await reconcileOpenMergeRequestLifecycles({
+        store, config: createConfig(), workspaceProvider: { configureLocalGitIdentity: async () => undefined },
+        runner: {
+          containerLaunch: async id => { events.push("inspect " + id); return undefined; },
+          ensurePersistentContainer: async ({ containerName }) => { events.push("ready " + containerName); return containerName; },
+        },
+      });
+      expect(events).toEqual(["inspect a", "ready a", "inspect b", "ready b", "inspect b", "ready b"]);
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
+  });
+
+  it("waits for siblings on a fatal error and never inspects the next batch", async () => {
+    const store = await openLifecycles(["a", "b", "c", "d"].map(id => [id, "/fixture/" + id]));
+    const inspected: string[] = [];
+    const finished: string[] = [];
+    await expect(reconcileOpenMergeRequestLifecycles({
+      store, config: createConfig(),
+      runner: {
+        containerLaunch: async id => { inspected.push(id); return undefined; },
+        ensurePersistentContainer: async ({ containerName }) => {
+          if (containerName === "a") throw new Error("startup failed");
+          await new Promise<void>(done => setImmediate(done));
+          finished.push(containerName);
+          return containerName;
+        },
+      },
+    })).rejects.toThrow("startup failed");
+    expect(inspected).toEqual(["a", "b", "c"]);
+    expect(finished).toEqual(["b", "c"]);
   });
 
   it("skips an absent saved checkout without blocking the other retained workspaces", async () => {

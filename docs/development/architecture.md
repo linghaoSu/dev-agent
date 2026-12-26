@@ -46,6 +46,8 @@ Keep verification scoped to the entry point exercised. A successful checkout and
 
 `apps/server/src/index.ts` assembles the components and runs the steps from `startup-steps.ts` before the HTTP server starts. Startup re-enqueues eligible pending tasks and abandoned claims. Substrate records the Actor UID and run ID so startup and periodic cleanup can identify the original workload.
 
+Retained MR reconciliation completes before the queue and HTTP listener start. Initial Docker label reads remain ordered for outage detection. Up to three distinct containers and Git directories restore concurrently. A fatal failure waits for the current batch to settle and prevents the next batch from starting. The `retained startup` log gives wall-clock time (`elapsedMs`) and cumulative times for the lifecycle query, label inspections, Git configuration and container reconciliation. Parallel stage totals can exceed wall-clock time.
+
 Review view and project profile live under `apps/server/src/modules/`. The composition root wires their ports and settings. Follow the registered module routes when changing review behavior.
 
 ### Private review questions
