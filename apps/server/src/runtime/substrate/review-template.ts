@@ -72,6 +72,11 @@ function limit(value: number): string {
   return String(value);
 }
 
+export function validCredentialUri(uri: string): boolean {
+  return uri.length <= 1024 && /^ate-secret:\/\/[a-z0-9.-]+(?:\/[A-Za-z0-9_.-]+){2,}$/.test(uri)
+    && !uri.split("/").some(segment => segment === "." || segment === "..");
+}
+
 export function playwrightPreviewOrigin(value: string): URL {
   const url = URL.parse(value);
   if (!url || (url.protocol !== "https:" && (url.protocol !== "http:" || url.hostname !== "127.0.0.1"))
@@ -217,6 +222,10 @@ export function actorTemplateComparisonKey(spec: SubstrateActorTemplateSpec): st
     container.volumeMounts?.map(mount => [mount.name, mount.mountPath]) ?? [],
     [...(container.securityContext?.capabilities?.add ?? [])].sort(),
     [...(container.securityContext?.capabilities?.drop ?? [])].sort(),
+    // Preserve existing template names when v1.1 process identity overrides are absent.
+    ...(container.securityContext?.runAsUser != null || container.securityContext?.runAsGroup != null
+      ? [container.securityContext.runAsUser, container.securityContext.runAsGroup] : []),
+    ...(container.securityContext?.supplementalGroups?.length ? [[...container.securityContext.supplementalGroups].sort()] : []),
   ]);
   const volumes = spec.volumes?.map(volume => [
     volume.name, Boolean(volume.durableDir),

@@ -22,11 +22,12 @@ function fixture() {
   const read = vi.fn(async () => snapshot);
   const runs = vi.fn(async () => ["aa", "bb"].map(id => ({ state: "running", runId: id, actorName: id, actorUid: id,
     taskId: id, sessionId: null, templateName: "standard", templateSpace: atespace, revision: 2, createdAt: new Date() })));
-  const binding = { pod: worker.podUid, generation: 0, claim: "hidden-claim" };
+  const binding = { pod: worker.podUid, generation: 0, activation: "", claim: "hidden-claim" };
   const source = { read, runs, atespace, control: {
     getActor: async ({ name }: { name: string }) => ({ metadata: { uid: name, atespace, name },
       actorTemplate: { name: "standard", atespace }, status: { state: 2, lastAssignedGeneration: binding.generation,
-        workerAssignment: { worker: { name: worker.name }, workerPodUid: binding.pod, workerPool: pool.name, workerNamespace: pool.namespace } } }),
+        workerAssignment: { worker: { name: worker.name }, workerPodUid: binding.pod, workerPool: pool.name,
+          workerNamespace: pool.namespace, actorActivationUid: binding.activation } } }),
     getActorTemplate: async () => ({ resources: { limits: { cpuMillicores: "1500", memoryBytes: "2000" } } }),
   }, store: { getTask: async (id: string) => ({ id, project: { id: id === "aa" ? 5 : 6 }, status: "RUNNING", runOwner: binding.claim }) },
   } as unknown as NativeWorkers;
@@ -271,6 +272,11 @@ describe("native WorkerPool", () => {
       binding.generation++;
       expect((await stop(key)).statusCode).toBe(409);
       binding.generation--;
+      binding.activation = crypto.randomUUID();
+      const observed = (await app.inject(url)).json().workers[0].assignments[0].stopKey;
+      binding.activation = crypto.randomUUID();
+      expect((await stop(observed)).statusCode).toBe(409);
+      binding.activation = "";
       binding.claim = "new-owner";
       expect((await stop(key)).statusCode).toBe(409);
       expect(cancel).not.toHaveBeenCalled();

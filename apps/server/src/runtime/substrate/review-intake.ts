@@ -20,7 +20,7 @@ const ROUTE = "/internal/substrate/runs/:runId";
 const dnsLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const actorUid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
-/** The fixed JWKS path and custom claim are part of the v1.0.1 Actor JWT contract. */
+/** The fixed JWKS path and custom claim are part of the Substrate Actor JWT contract. */
 export function substrateActorKeySet(issuer: string) {
   const origin = URL.parse(issuer);
   if (!origin || origin.protocol !== "https:" || issuer !== origin.origin) {

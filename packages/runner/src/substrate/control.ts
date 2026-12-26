@@ -42,7 +42,7 @@ export interface SubstrateActor extends ActorSpec {
     assignedNode: string;
     snapshots?: SubstrateSnapshot[];
     lastAssignedGeneration?: number;
-    workerAssignment?: { workerPod: string; workerPodUid: string; workerPool: string; workerNamespace: string; worker?: SubstrateRef };
+    workerAssignment?: { workerPod: string; workerPodUid: string; workerPool: string; workerNamespace: string; worker?: SubstrateRef; actorActivationUid?: string };
   };
 }
 
@@ -62,7 +62,12 @@ interface SubstrateContainer {
   args?: string[];
   env?: Array<{ name: string; value: string }>;
   volumeMounts?: Array<{ name: string; mountPath: string }>;
-  securityContext?: { capabilities: { add?: string[]; drop?: string[] } };
+  securityContext?: {
+    capabilities: { add?: string[]; drop?: string[] };
+    runAsUser?: number;
+    runAsGroup?: number;
+    supplementalGroups?: number[];
+  };
 }
 
 export interface SubstrateActorTemplateSpec {
@@ -86,7 +91,7 @@ type HttpRule = Hosts & { effects?: { replaceHeaders: CredentialHeader[] } };
 
 export type SubstrateEgressRule =
   | { http: HttpRule; https?: never; tlsPassthrough?: never }
-  | { https: HttpRule; http?: never; tlsPassthrough?: never }
+  | { https: HttpRule & { tlsEffects?: Record<string, never> }; http?: never; tlsPassthrough?: never }
   | { tlsPassthrough: Hosts; http?: never; https?: never };
 
 export interface SubstrateEgressPolicy { metadata: SubstrateMetadata; rules: SubstrateEgressRule[]; }
@@ -241,15 +246,15 @@ export class SubstrateControlClient {
     return policy;
   }
 
-  /** ResumeActor uses a name-only reference. Never recreate a deleted Actor under the same name. */
+  /** We use the v1.0-compatible name-only reference. Never recreate a deleted Actor under the same name. */
   resumeActor(ref: SubstrateRef, signal?: AbortSignal): Promise<SubstrateResumeResult> {
-    // A cold v1.0.1 Restore waits for image pulls and unpacking. Respect any
+    // A cold Restore waits for image pulls and unpacking. Respect any
     // caller-specified RPC limit and the task's (possibly shorter) lifetime.
     const scope = signal ? AbortSignal.any([signal, this.shutdown.signal]) : this.shutdown.signal;
     return this.call("ResumeActor", { actor: objectRef(ref) }, scope, this.options.rpcTimeoutMs ?? 300_000);
   }
 
-  /** The allocated actor name may never be reused. Suspend uses only the reference on the native wire. */
+  /** The allocated actor name may never be reused. We send no suspend preconditions. */
   async checkpointActor(identity: SubstrateRef & { uid: string }, signal?: AbortSignal): Promise<SubstrateActor> {
     if (!uuid.test(identity.uid)) throw new Error("A Substrate Actor UID is required");
     const current = await this.getActor(identity, signal);
@@ -273,8 +278,8 @@ export class SubstrateControlClient {
 
   /**
    * Only the exclusive owner of a stateless review may discard its sandbox.
-   * v1.0.1 accepts only a name on this RPC. Never retry a lost response against
-   * a later assignment, even when the physical Actor UID is unchanged.
+   * Never retry a name-only request against a later assignment, even
+   * when the physical Actor UID is unchanged.
    */
   async revertStatelessReview(identity: SubstrateMetadata, template: SubstrateRef, signal?: AbortSignal): Promise<SubstrateActor> {
     const expected = resourceVersion(identity, "Review reset requires the original Actor UID and version");
@@ -298,7 +303,6 @@ export class SubstrateControlClient {
   async startActor(identity: SubstrateMetadata, rules: readonly SubstrateEgressRule[], signal?: AbortSignal): Promise<SubstrateResumeResult> {
     const actor = await this.getActor(identity, signal);
     if (!actor || actor.metadata.uid !== identity.uid) throw new Error("Substrate Actor identity changed before start");
-    // v1.0.1 returns the persisted policy from CreateActorEgressPolicy after insertion.
     const { metadata } = await this.createActorEgressPolicy(identity, rules, signal);
     if (!metadata || metadata.atespace !== identity.atespace || metadata.name !== defaultPolicy ||
       !uuid.test(metadata.uid) || !/^[1-9][0-9]*$/.test(metadata.version)) {
@@ -330,7 +334,7 @@ export class SubstrateControlClient {
     }
     const tag = await this.call<SubstrateTag>("CreateTag", { tag: { metadata, sourceActor, scope: privateTagScope } }, signal);
     const saved = tag?.status?.snapshot;
-    // Stock v1.0.1 stores the template UID on TagStatus, and omits it from the copied Snapshot.
+    // Stock Substrate stores the template UID on TagStatus, and omits it from the copied Snapshot.
     if (tag?.metadata?.atespace !== metadata.atespace || tag.metadata.name !== metadata.name || !uuid.test(tag.metadata.uid) || tag.metadata.deleteTime
       || tag.scope !== privateTagScope || tag.sourceActor?.name !== sourceActor.name || tag.sourceActor.atespace !== sourceActor.atespace
       || tag.status?.actorTemplateUid !== templateUid || (tag.status.sourceActorUid && tag.status.sourceActorUid !== identity.uid)

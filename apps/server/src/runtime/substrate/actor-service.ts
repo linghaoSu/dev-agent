@@ -59,10 +59,11 @@ function digest(input: string): string {
   return createHash("sha256").update(input).digest("hex");
 }
 
-// The v1.0.1 API fills missing HTTP(S) ports and proto-loader emits default
+// The API fills missing HTTP(S) ports and proto-loader emits default
 // fields. Compare effective policies using the supported wire fields.
 function policyKey(rules: readonly SubstrateEgressRule[]): string {
   const keys = rules.map(rule => {
+    if (rule.https?.tlsEffects) throw new Error("Substrate Actor egress policy contains unexpected TLS credentials");
     const http = rule.http ?? rule.https;
     const target = http ?? rule.tlsPassthrough;
     if (!target) throw new Error("Substrate egress rule has no protocol");
@@ -331,8 +332,7 @@ export class SubstrateActorService {
     if (current.status.state === RUNNING) return this.recordResumed(claimed, current);
     if (current.status.state !== RESUMING || current.metadata.version !== assigned.metadata.version) throw error;
 
-    // The v1.0.1 RPC is name-only. Under its native lease the RESUMING path
-    // validates the existing assignment. Check its response before publication.
+    // We retry by name. Check the assignment again after the native resume lease is released.
     let recovered: SubstrateActor;
     try {
       recovered = (await this.control.resumeActor(claimed.actor, signal)).actor;
