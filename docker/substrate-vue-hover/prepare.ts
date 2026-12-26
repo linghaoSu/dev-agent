@@ -130,7 +130,7 @@ export async function prepareVueWorkspace(options: Options, run: Install = insta
       if (remaining < 1000 || remaining > 10 * 60_000) throw new Error("Native Vue preparation exceeded its time budget");
       try { await run(directory, args, env, remaining); }
       catch (error) {
-        options.stage?.(installFailure(error));
+        options.stage?.(installFailure(error, options.cacheMode));
         // A normal pnpm install failure is distinct from timeout, cancellation or process launch failure.
         if (error instanceof Error && "code" in error && error.code === 1) {
           throw new MissingVueDependencies("Native Vue dependency preparation failed");
@@ -145,12 +145,13 @@ export async function prepareVueWorkspace(options: Options, run: Install = insta
   return { roots, ...(dependencyDigest && { dependencyDigest }) };
 }
 
-function installFailure(error: unknown): VueWarmReason {
+function installFailure(error: unknown, mode: Options["cacheMode"]): VueWarmReason {
   if (!(error instanceof Error)) return "process";
   const { code, stdout, stderr } = error as Error & { code?: number | string; stdout?: string; stderr?: string };
   if (code === 124) return "timeout";
   const text = String(stdout ?? "") + String(stderr ?? "");
   if (code === "ENOSPC" || /\bENOSPC\b/.test(text)) return "space";
+  if (mode === "offline" && /\bERR_PNPM_NO_OFFLINE_(?:TARBALL|META)\b/.test(text)) return "offline-miss";
   if (/ERR_PNPM_(?:OUTDATED_LOCKFILE|FROZEN_LOCKFILE|LOCKFILE)/.test(text)) return "lockfile";
   if (/ERR_PNPM_(?:FETCH|META_FETCH)|\b(?:REVIEW_TARBALL_IDLE|EAI_AGAIN|ECONNREFUSED|ENOTFOUND)\b/.test(text)) return "registry";
   return code === 1 ? "install" : "process";

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { bundledHoverSnapshotRequest } from "../apps/server/src/modules/review-view/hover-bundled.ts";
 import { vueHoverSnapshots } from "../docker/substrate-vue-hover/snapshots.ts";
-import { parseSubstrateViewHoverInput, supportsNativeVueWorkspace } from "../apps/server/src/modules/review-view/hover-workload-contract.ts";
+import { parseSubstrateViewHoverInput, parseSubstrateViewHoverResult, supportsNativeVueWorkspace } from "../apps/server/src/modules/review-view/hover-workload-contract.ts";
 import type { SubstrateViewHoverInput } from "../apps/server/src/ports/review-view-hover.ts";
 
 const origin = "https://git.example.test";
@@ -53,6 +53,19 @@ describe("native bundled TypeScript hover workload input", () => {
 describe("native Vue snapshot boundaries", () => {
   const renamed = (path: string, oldPath: string | null) => ({
     ...input, targets: [{ ...input.targets[0]!, path, oldPath, deletedLines: oldPath ? [4, 8] : [] }],
+  });
+
+  it("keeps only a fixed side and reason on Vue dependency receipts and accepts older workers", () => {
+    const vue = renamed("src/New.vue", "src/Old.vue");
+    const status = "workspace-dependencies-required";
+    const receipt = { headSha: vue.headSha, baseSha: vue.baseSha, status };
+    expect(parseSubstrateViewHoverResult(receipt, vue)).toEqual({ status });
+    for (const vueFailure of ["head-offline-miss", "base-space"]) {
+      expect(parseSubstrateViewHoverResult({ ...receipt, vueFailure, stderr: "private path" }, vue)).toEqual({ status, vueFailure });
+    }
+    expect(parseSubstrateViewHoverResult({ ...receipt, vueFailure: "base-private path" }, vue)).toBeUndefined();
+    expect(parseSubstrateViewHoverResult({ ...receipt, vueFailure: "head-space" }, input)).toBeUndefined();
+    expect(parseSubstrateViewHoverResult({ ...receipt, status: "failed", vueFailure: "head-space" }, vue)).toBeUndefined();
   });
 
   it.each([

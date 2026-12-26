@@ -1,7 +1,7 @@
 import { integer, lines, relativePath, validFullFileMaxLines, validMaxTokensPerFile } from "./hover-workload-limits.ts";
 import { MAX_RESULT_BYTES, parseBundledHoverSnapshotResult, supportsBundledTypescriptHover } from "./hover-bundled.ts";
 import { isTypescriptPath, isVuePath, type HoverTarget } from "./hover-index.ts";
-import type { SubstrateViewHoverInput } from "../../ports/review-view-hover.ts";
+import { isVueDependencyFailure, type SubstrateViewHoverInput } from "../../ports/review-view-hover.ts";
 
 const sha = /^[a-f0-9]{40}$/;
 const runId = /^[A-Za-z0-9_-]{1,128}$/;
@@ -60,6 +60,11 @@ export function parseSubstrateViewHoverInput(value: unknown, gitlabOrigin: strin
 
 export function parseSubstrateViewHoverResult(value: unknown, input: SubstrateViewHoverInput) {
   if (!object(value) || value.headSha !== input.headSha || value.baseSha !== input.baseSha) return undefined;
+  if (value.vueFailure !== undefined) {
+    if (value.status !== "workspace-dependencies-required" || !supportsNativeVueWorkspace(input.targets)
+      || !isVueDependencyFailure(value.vueFailure, "hover")) return undefined;
+    return { status: value.status, vueFailure: value.vueFailure } as const;
+  }
   if (value.status === "failed" || value.status === "workspace-dependencies-required") return { status: value.status } as const;
   if (value.status !== "ready" || !object(value.result)) return undefined;
   const paths = new Set(input.targets.map(target => target.path));
