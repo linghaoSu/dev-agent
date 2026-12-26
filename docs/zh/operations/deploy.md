@@ -39,6 +39,20 @@ git clone --depth 1 --branch "${tag:?Set tag to the new release}" https://github
 
 核对数据库和挂载路径。备份 PostgreSQL、凭据和持久化目录，暂停接单，等任务与会话结束后在新目录执行 `bash deploy/release.sh up "$tag"`。保留旧目录供回退。切回旧版前确认数据库结构兼容，必要时恢复备份。外部 Substrate 由集群管理员[单独升级](./substrate-external)。
 
+### 整组预拉主镜像和扩展镜像
+
+在两条带标签的命令末尾加上 `--prepull`，一次最多并行拉取四个镜像。
+
+```bash
+bash deploy/release.sh upgrade "$tag" "$previous" --prepull
+# 核对配置、完成备份并排空旧服务后再启动。
+bash deploy/release.sh up "$tag" --prepull
+```
+
+脚本将发布清单中的四个摘要、各 Agent 的 Runner 覆盖镜像、`CODING_AGENT_ADDONS` 中的 Docker 和 Substrate 镜像合为一份拉取清单。使用配置文件里的镜像设置，忽略终端同名变量。更新扩展摘要前请单独[验证回执](./agent-addons)。缺少摘要、使用可变引用或拉取失败时，脚本不会写入新配置或切换服务。省略该参数可沿用原拉取顺序。
+
+每次成功拉取都会记录镜像摘要和耗时（毫秒）。此步骤验证 Compose 主机能取得镜像。外部 Substrate 角色镜像、工作节点缓存和路由仍由集群管理。Redis 作为 Compose 依赖单独拉取。
+
 ## 运维手册
 
 - [认证与凭证](./auth)
@@ -94,6 +108,14 @@ GitHub Actions 每天北京时间 02:17 从 `main` 开始构建。预发布标�
 与稳定版相同，`images` 包含 `server`、`web`、`runner` 和 `postgres` 四个核心镜像。旧清单中的 `ci-tools` 无需部署。
 
 Nightly 用于测试部署，不会成为最新稳定发行版。选择和部署镜像仍须经过目标环境原有审批。
+
+#### 隔离环境自动接收日版
+
+仅在获批且没有在途任务的**独立测试主机**上按前文初始化。保留同一工作目录和已审核的 Compose 文件，用定时任务从仓库根目录执行 `bash deploy/release.sh nightly`，例如每天北京时间 05:00 和 07:00 各执行一次。此命令只更新镜像摘要，需要新 Compose 配置的版本请手工升级。
+
+脚本从 GitHub 选择上海当天已公开的预发布版，核对标签提交、清单 SHA-256 和镜像摘要，再执行整组预拉。公开列表为空或完整列表中没有当天标签时，保留当前安装。无权访问、响应无效或来源不明的 HTTP 404 会让任务失败，请排查 API 可见性和连接。
+
+脚本通过 Linux `flock` 防止并发更新。启动服务前将标签、提交和清单摘要写入 `deploy/.nightly/pending`，Server 和 Web 健康检查均通过后才替换 `deploy/.env`，并将记录移到 `current`。同日重试会跳过已部署的版本。存在 `pending` 时暂停后续更新，先核实实际容器与数据库迁移状态，人工恢复配置并归档该记录后再继续。连续三个自然日分别留存回执和首任务结果。CI 只模拟三个日期，实际无人值守运行需单独验收。
 
 ## 用 Plannotator 增加文档批注
 

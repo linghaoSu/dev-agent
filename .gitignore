@@ -3,6 +3,8 @@ dist
 .DS_Store
 .env
 .env.local
+deploy/.nightly/
+deploy/.release.*/
 coverage
 *.log
 apps/server/data

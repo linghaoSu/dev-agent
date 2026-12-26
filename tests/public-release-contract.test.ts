@@ -299,6 +299,8 @@ printf '%s\\n' "$6" >> "$RECEIPT"
       const inaccessible = check(images.runner);
       expect(inaccessible.status).toBe(1);
       expect(inaccessible.stderr).toContain(`Cannot read ${images.runner} anonymously`);
+      writeFileSync(manifest, "{}\n" + readFileSync(manifest, "utf8"));
+      expect(check("", "--published").status).not.toBe(0);
 
       const tools = images.server.replace("-server@", "-ci-tools@");
       const writeImages = (extra: Record<string, string>) => writeFileSync(manifest, JSON.stringify({
