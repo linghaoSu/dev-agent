@@ -1,0 +1,178 @@
+import { execFile } from "node:child_process";
+import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import Fastify from "fastify";
+import { expect, it, onTestFinished, vi } from "vitest";
+
+import { parseCodingAgentAddons, substrateAddonGateway } from "../apps/server/src/coding-agent-addons.ts";
+import { resolveCredentialInjection } from "../apps/server/src/credential-injection.ts";
+import { registerSubstrateClaudeGateway } from "../apps/server/src/http/gateway-proxy.ts";
+import { PrismaTaskStore } from "../apps/server/src/prisma-store.ts";
+import { runnerImageForAgent } from "../apps/server/src/runner-options.ts";
+import { PrismaActorRunStore } from "../apps/server/src/runtime/substrate/actor-run-store.ts";
+import { authorizeSubstrateClaudeReview } from "../apps/server/src/runtime/substrate/review-claude-binding.ts";
+import { SubstrateReviewReceipts } from "../apps/server/src/runtime/substrate/review-receipt.ts";
+import { credentialsApp } from "./helpers/credentials-api.ts";
+import { enforceLaunchGate } from "./helpers/enforce-fixture.ts";
+
+const headSha = process.env.AGY_REVISION!;
+const agent = "addon-agy";
+const model = "gemini-3.8-flash";
+const key = "synthetic-agy";
+const resource = "/v1beta/models/" + model + ":streamGenerateContent?alt=sse";
+const event = "data: " + JSON.stringify({
+  candidates: [{ content: { parts: [{ text: JSON.stringify({ comments: [{ path: "sum.js", line: 1, title: "Sum subtracts" }] }) }],
+    role: "model" }, finishReason: "STOP", index: 0 }],
+  usageMetadata: { promptTokenCount: 64, candidatesTokenCount: 14, totalTokenCount: 78 },
+  modelVersion: model,
+}) + "\n\n";
+
+async function run(target: "auth" | "docker" | "substrate", image: string, socket?: string, credentials?: string) {
+  const tls = join(process.env.RUNNER_TEMP!, "agy-tls");
+  const workspace = join(process.env.RUNNER_TEMP!, "agy-workspace");
+  const { stdout } = await promisify(execFile)("docker", [
+    "run", "--rm", "--pull", "never", "--network", "none", "--entrypoint", "sh", "--workdir", "/workspace",
+    "--add-host", "gateway.example.test:127.0.0.1", "--add-host", "generativelanguage.googleapis.com:127.0.0.1",
+    "-v", process.cwd() + "/fixtures:/fixtures:ro", "-v", tls + ":/fixture-tls:ro",
+    "-v", tls + "/roots.pem:/run/ci-agent-trust/roots.pem:ro", "-v", tls + "/roots.pem:/etc/ssl/certs/ca-certificates.crt:ro",
+    "-e", "NODE_EXTRA_CA_CERTS=/run/ci-agent-trust/roots.pem",
+    ...(credentials ? ["-v", credentials + ":/run/credentials:ro"] : []),
+    ...(socket ? ["-v", socket + ":/run/model.sock:ro", "-v", workspace + ":/fixture:ro"] : []),
+    image, "-ec", [
+      'if [ "$2" != auth ]; then',
+      '  cp -a /fixture/. /workspace',
+      '  test "$(git -c safe.directory=/workspace rev-parse HEAD)" = "$1"',
+      '  chown -R node:node /workspace',
+      'fi',
+      'exec node /fixtures/agy-addon/verify.mjs "$1" "$2"',
+    ].join("\n"), "sh", headSha, target,
+  ], { timeout: 60_000 });
+  console.log(stdout.trim(), image);
+}
+
+it.runIf(headSha)("keeps one AGY owner and binding across upgrade and rollback, then refuses the old service", async () => {
+  expect(new URL(process.env.DATABASE_URL!).host).toMatch(/^127\.0\.0\.1:\d+$/);
+  expect(new URL(process.env.DATABASE_URL!).pathname).toBe("/agy_fixture");
+  const prismaModule = "../apps/server/node_modules/@prisma/client/index.js";
+  const { PrismaClient } = await import(prismaModule);
+  const root = await mkdtemp(join(tmpdir(), "agy-credentials-"));
+  onTestFinished(() => rm(root, { recursive: true, force: true }));
+  const owner = { id: 7, username: "alice" };
+  const other = { id: 8, username: "bob" };
+  const managers = [owner.username, other.username];
+  const baseline = { image: process.env.AGY_DOCKER_BASELINE, substrateGeminiImage: process.env.AGY_SUBSTRATE_BASELINE };
+  const candidate = { image: process.env.AGY_DOCKER_CANDIDATE, substrateGeminiImage: process.env.AGY_SUBSTRATE_CANDIDATE };
+  expect(candidate.image).not.toBe(baseline.image);
+  expect(candidate.substrateGeminiImage).not.toBe(baseline.substrateGeminiImage);
+  let credentialId = "", bindingId = "";
+  for (const [phase, images] of [["baseline", baseline], ["upgrade", candidate], ["rollback", baseline]] as const) {
+    const db = new PrismaClient();
+    const store = new PrismaTaskStore(db);
+    const gateway = Fastify();
+    const harness = await credentialsApp({ store, user: owner, managers, runner: {
+      async checkAuth({ runnerImage, volumeMounts }) {
+        expect(volumeMounts).toHaveLength(1);
+        await run("auth", runnerImage, undefined, volumeMounts![0].source);
+        return 0;
+      },
+    } });
+    try {
+      const { app, config, headers } = harness;
+      config.credentialsRoot = config.credentialsRootHost = root;
+      const install = (serviceId: string) => parseCodingAgentAddons(JSON.stringify([{
+        id: agent, displayName: "AGY", login: ["apikey"], serviceId, ...images,
+      }]));
+      config.codingAgentAddons = install("gemini");
+      const verify = () => app.inject({ method: "POST", url: "/api/credentials/" + credentialId + "/verify", headers });
+      const bind = (cookie = headers.cookie) => app.inject({ method: "POST", url: "/api/system/credential-bindings",
+        headers: { ...headers, cookie }, payload: { runnerAgent: agent, credentialId } });
+      if (phase === "baseline") {
+        const created = await app.inject({ method: "POST", url: "/api/credentials", headers,
+          payload: { agent, method: "apikey", label: "AGY", value: key } });
+        expect(created.statusCode).toBe(201);
+        credentialId = created.json().id;
+        expect((await verify()).json().verified.ok).toBe(true);
+        const bound = await bind();
+        expect(bound.statusCode).toBe(201);
+        bindingId = bound.json().id;
+      }
+      expect(await store.getCredential(credentialId)).toMatchObject({ agent, ownerGitlabUserId: owner.id,
+        ownerUsername: owner.username, addonServiceId: "gemini", verifiedOk: true });
+      expect(await store.getCredentialBinding(bindingId)).toMatchObject({ credentialId, runnerAgent: agent,
+        boundByUserId: owner.id, targetKind: "system" });
+      const denied = await bind(await harness.signInAs(other));
+      expect(denied.statusCode).toBe(403);
+      expect(denied.json().code).toBe("not_credential_owner");
+      const resolve = () => enforceLaunchGate(store, config).resolveSystemCredential!(agent);
+      config.agentAuthManagerUsers = [other.username];
+      expect(await resolve()).toMatchObject({ ok: false, reason: "owner_not_manager" });
+      config.agentAuthManagerUsers = managers;
+      const selected = await resolve();
+      expect(selected).toMatchObject({ ok: true, credentialId, bindingId, ownerGitlabUserId: owner.id, source: "system" });
+      if (!selected.ok) throw new Error("No AGY binding");
+      const inject = () => resolveCredentialInjection({ config, agent, credentialId: selected.credentialId,
+        getCredential: id => store.getCredential(id) });
+      const injection = await inject();
+      expect(injection?.hostDir).toBe(join(root, credentialId));
+
+      const project = { id: 17, pathWithNamespace: "fixture/agy" };
+      const task = await store.createTask({ trigger: "SLASH_REVIEW", project, headSha, agent,
+        mergeRequest: { iid: 1, sourceBranch: "topic", targetBranch: "main" },
+        payload: { runnerSubstrateReview: true, providerResolved: { actual: "custom", gateway: "gemini-apikey",
+          model, credentialId: selected.credentialId } } });
+      await store.updateTask(task.id, { status: "RUNNING", runOwner: "fixture", runClaimUntil: "2100-01-01T00:00:00.000Z" });
+      const receipts = new SubstrateReviewReceipts(db);
+      expect(await receipts.stageInput(task.id, "fixture", task.id, { targetSha: headSha, baseSha: "a".repeat(40),
+        targetBranch: "main", prompt: "Review sum.js", repositoryUrl: "https://git.example.test/fixture/agy.git" })).toBe(true);
+      const actor = { atespace: "ci", name: "agy-" + phase, uid: randomUUID() };
+      const runs = new PrismaActorRunStore(db);
+      await runs.reserve({ actor, runId: task.id, taskId: task.id, targetSha: headSha, planHash: "fixture",
+        templateVersion: "fixture", actorTemplate: { atespace: "ci", name: "review-template" } });
+      await runs.compareAndSet(task.id, 0, { state: "running", actorUid: actor.uid });
+      const { publicKey } = generateKeyPairSync("ed25519");
+      expect(await receipts.bindManagerKey(task.id, actor, publicKey.export({ format: "jwk" }).x!)).toBe("accepted");
+      const authorize = authorizeSubstrateClaudeReview({ config, store, project, receipts,
+        verify: async token => token === "synthetic-actor" ? actor : undefined });
+      const upstream = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) =>
+        new Response(event, { headers: { "content-type": "text/event-stream" } }));
+      gateway.post("/v1beta/models/*", async (req, reply) => {
+        expect(req.url).toBe(resource);
+        expect(req.headers["x-goog-api-key"]).toBe(key);
+        return reply.type("text/event-stream").send(event);
+      });
+      await registerSubstrateClaudeGateway(gateway, { authorize, modelUpstream: { fetch: upstream } });
+      const socket = join(harness.workDir, "gateway.sock");
+      await gateway.listen({ path: socket });
+      await run("docker", runnerImageForAgent(config, agent), socket, injection!.hostDir);
+      await run("substrate", substrateAddonGateway(config.codingAgentAddons[0])!.image, socket);
+      expect(upstream).toHaveBeenCalledTimes(1);
+      expect(upstream.mock.calls[0][0]).toBe("https://generativelanguage.googleapis.com" + resource);
+      expect(upstream.mock.calls[0][1]?.headers).toMatchObject({ "x-goog-api-key": key });
+      console.log(phase, { owner: owner.id, credentialId, bindingId, taskId: task.id, headSha, otherOwner: 403 });
+
+      if (phase === "rollback") {
+        config.codingAgentAddons = install("other-service");
+        for (const response of [await verify(), await bind()]) {
+          expect(response.statusCode).toBe(409);
+          expect(response.json().code).toBe("addon_service_changed");
+        }
+        expect((await resolve()).ok).toBe(false);
+        expect(await inject()).toBeUndefined();
+        const refused = await gateway.inject({ method: "POST", url: "/internal/substrate/claude" + resource,
+          headers: { authorization: "Bearer synthetic-actor" }, payload: { model } });
+        expect(refused.statusCode).toBe(401);
+        expect(upstream).toHaveBeenCalledTimes(1);
+        console.log("Changed service rejected verification, rebinding, Docker injection and native generation");
+      }
+      await store.updateTask(task.id, { status: "COMPLETED" });
+    } finally {
+      await gateway.close();
+      await harness.cleanup();
+      await db.$disconnect();
+      vi.unstubAllGlobals();
+    }
+  }
+}, 240_000);
