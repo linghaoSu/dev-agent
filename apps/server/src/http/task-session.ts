@@ -11,7 +11,7 @@ import { isPinnedSubstrateReview } from "../runner-route.ts";
 import type { AgentSession } from "@ci-agent/shared";
 import { isDockerSessionSource, SessionActionError } from "../store.ts";
 import { XTERM_CSS_PATH, XTERM_JS_PATH, renderTerminalLinkErrorPage, renderTerminalPage, validateTerminalSessionLink } from "./operator-auth.ts";
-import { oauthUserFromRequest, type GitLabUserAuth } from "./gitlab-user-auth.ts";
+import { hasWriteScope, oauthUserFromRequest, type GitLabUserAuth } from "./gitlab-user-auth.ts";
 import { DEVELOPER_ACCESS, type RouteAccess } from "./route-access.ts";
 import { sessionAttachToken } from "./request-guards.ts";
 
@@ -109,6 +109,8 @@ export function registerTaskSessionRoutes(fastify: FastifyInstance, {
       if (!user && query.token) {
         const userId = await sessions.consumeCliToken(taskId, query.token);
         if (userId) user = await userAuth.authenticateUserId(userId);
+        // CLI attach bypasses cookie preValidation. The grant may have changed since token issue.
+        if (user && !hasWriteScope(user)) return socket.close(4403, "GitLab write authorization required");
       }
       if (!user) return socket.close(4401, "GitLab authentication required");
       if (!task || !(await userAuth.hasProjectAccess(user, task.project.id, DEVELOPER_ACCESS))) {

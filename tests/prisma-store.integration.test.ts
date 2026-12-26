@@ -603,7 +603,7 @@ describePrisma("Substrate Actor run reservations", () => {
       registerSessionPackIntake(app, { issuer, key: keySource, store: tasks, workspace,
         lease: identity => sessionPackLease(db, identity, route),
         authorizeOwner: authorizeChatGptSessionModel(tasks, {
-          authenticateUserId: async id => ({ id, scopes: ["api"], username: "tester", accessToken: "fixture",
+          authenticateUserId: async id => ({ id, scopes: ["api", "write_repository"], username: "tester", accessToken: "fixture",
             accessTokenExpiresAt: "2100-01-01T00:00:00Z" }),
           hasProjectAccess: async (user, id, level) => allowed && user.id === 17 && id === 21 && level === 30,
         }, "substrate"),

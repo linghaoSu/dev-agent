@@ -300,6 +300,12 @@ describe("operator/API auth boundary", () => {
       expect(consume).toHaveBeenLastCalledWith(task.id, HEADER_TOKEN);
       expect(attach).toHaveBeenCalledTimes(1);
 
+      // A token issued before the account lost write scope must not restore terminal access.
+      const credential = (await harness.store.getGitLabUserCredential(42))!;
+      await harness.store.upsertGitLabUserCredential({ ...credential, scopes: ["read_api"] });
+      expect(await rawWebSocketClose(url, { authorization: `Bearer ${HEADER_TOKEN}` })).toEqual({ statusCode: 101, closeCode: 4403 });
+      expect(attach).toHaveBeenCalledTimes(1);
+
       const getTask = harness.store.getTask.bind(harness.store);
       vi.spyOn(harness.store, "getTask").mockImplementation(async id => {
         const saved = await getTask(id);

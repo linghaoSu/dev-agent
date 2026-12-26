@@ -18,7 +18,7 @@ export const DEVELOPER_ACCESS = 30;
 export async function developerOAuthExpiry(userAuth: Pick<GitLabUserAuth, "authenticateUserId" | "hasProjectAccess">,
   gitlabUserId: number, projectId: number): Promise<string | undefined> {
   const user = await userAuth.authenticateUserId(gitlabUserId);
-  if (user?.id !== gitlabUserId || !(Date.parse(user.accessTokenExpiresAt) > Date.now())) return;
+  if (user?.id !== gitlabUserId || !hasWriteScope(user) || !(Date.parse(user.accessTokenExpiresAt) > Date.now())) return;
   if (await userAuth.hasProjectAccess(user, projectId, DEVELOPER_ACCESS) &&
       Date.parse(user.accessTokenExpiresAt) > Date.now()) return user.accessTokenExpiresAt;
 }

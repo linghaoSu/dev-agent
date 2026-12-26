@@ -525,21 +525,21 @@ const HELP_ENTRIES: Record<string, HelpEntry> = {
     usage: ["/plan approve [--no-inherit-context]"], examples: ["/plan approve"], effects: "批准最新可审批计划并创建实施任务；Issue 实施完成后会创建 Draft MR。",
   },
   session: {
-    summary: "管理 MR 的交互式 Agent 会话。", context: "Merge Request", permission: "Substrate 需本人 GitLab 登录、写入授权及 Developer 或更高权限", task: "仅 Docker open",
+    summary: "管理 MR 的交互式 Agent 会话。", context: "Merge Request", permission: "Docker 任务终端和 Substrate 需本人 GitLab 登录、写入授权及 Developer 或更高权限", task: "仅 Docker open",
     usage: ["/session open [--agent <agent>]", "/session url", "/session close"], examples: ["/help session open"],
-    effects: "打开、查询或关闭 MR 会话。Substrate 会话由所有者操作，查询链接和关闭命令要求启用签名 Webhook。", limitation: "需部署启用 WebTTY 会话能力。",
+    effects: "打开、查询或关闭 MR 会话。任务终端由所有者操作，查询链接和关闭命令要求启用签名 Webhook。", limitation: "需部署启用 WebTTY 会话能力。",
   },
   "session open": {
-    summary: "打开或恢复交互式 Agent 会话。", context: "Merge Request", permission: "Substrate 需本人 GitLab 登录、写入授权及 Developer 或更高权限", task: "仅 Docker",
+    summary: "打开或恢复交互式 Agent 会话。", context: "Merge Request", permission: "Docker 任务终端和 Substrate 需本人 GitLab 登录、写入授权及 Developer 或更高权限", task: "仅 Docker",
     usage: ["/session open [--agent codex|claude|opencode|addon-ID]"], examples: ["/session open --agent codex"],
-    effects: "Substrate 使用当前提交的评审任务，在 MR 评论中发布不带 token 的 WebTTY 链接。终端连接会校验本人登录与会话归属。", limitation: "需部署启用 WebTTY 会话能力。",
+    effects: "启用签名 Webhook 后，所有者可以恢复已开启的 Docker 任务终端。Substrate 使用当前提交的评审任务。任务终端链接不带 token，连接时校验本人登录与会话归属。", limitation: "需部署启用 WebTTY 会话能力。",
   },
   "session url": {
-    summary: "重新获取当前会话入口。", context: "Merge Request", permission: "Substrate 需会话所有者登录、写入授权及 Developer 或更高权限", task: "否",
-    usage: ["/session url"], examples: ["/session url"], effects: "Substrate 在 MR 评论中重发不带 token 的 WebTTY 链接。", limitation: "Substrate 需启用签名 Webhook。没有活动会话时只返回提示。",
+    summary: "重新获取当前会话入口。", context: "Merge Request", permission: "Docker 任务终端和 Substrate 需会话所有者登录、写入授权及 Developer 或更高权限", task: "否",
+    usage: ["/session url"], examples: ["/session url"], effects: "任务终端在 MR 评论中重发不带 token 的 WebTTY 链接。", limitation: "任务终端需启用签名 Webhook。没有活动会话时只返回提示。",
   },
   "session close": {
-    summary: "关闭当前交互式会话。", context: "Merge Request", permission: "评论创建的 Docker 会话需可发表评论。任务终端需会话所有者登录、写入授权及 Developer 或更高权限", task: "否",
+    summary: "关闭当前交互式会话。", context: "Merge Request", permission: "评论创建的 Docker 会话需可发表评论。Docker 任务终端和 Substrate 需会话所有者登录、写入授权及 Developer 或更高权限", task: "否",
     usage: ["/session close"], examples: ["/session close"], effects: "停止当前会话。任务终端需启用签名 Webhook，所有者也可在任务终端页关闭会话。",
   },
   ask: { summary: "向 MR 的 Agent 提问。", context: "Merge Request", permission: "可发表评论", task: "是", usage: ["/ask [--agent <agent>] <问题>"], options: ["正文开始后出现的 `--help` 按普通文字处理。", "`--` 后的内容一律作为问题正文。"], examples: ["/ask 为什么这个测试失败？"], effects: "在活动会话或新任务中请求回答。" },

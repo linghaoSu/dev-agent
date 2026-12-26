@@ -581,10 +581,7 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
         if (!mergeRequest) return commandReply.send({ status: "ignored", reason: "unsupported_session_target" });
         const project = projectFromPayload(payload);
         const now = new Date().toISOString();
-        const nativeEnabled = sessions.substrateSessionsAvailable(project.id);
-        const openSession = command.action === "url" || !nativeEnabled
-          ? await store.resolveLatestOpenMergeRequestSession(project.id, mergeRequest.iid, now)
-          : undefined;
+        const openSession = await store.resolveLatestOpenMergeRequestSession(project.id, mergeRequest.iid, now);
         if (openSession && isDockerSessionSource(openSession.task)) {
           const { task, session } = openSession;
           const owner = await sessionCommandOwner(userAuth, webhookAuthenticated, payload.user?.id, session.gitlabUserId, project.id);
@@ -599,7 +596,7 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
           await post(formatSessionUrlNote({ webUrl, cliCommand: "" }));
           return commandReply.send({ status: command.action === "open" ? "session_opened" : "session_url_posted", taskId: task.id, webUrl });
         }
-        const nativeSessionRequested = command.action === "open" ? nativeEnabled :
+        const nativeSessionRequested = command.action === "open" ? sessions.substrateSessionsAvailable(project.id) :
           Boolean(openSession && isPinnedSubstrateReview(openSession.task));
         const ownerWithProtectedSession = command.action === "url" && webhookAuthenticated &&
           (await store.listOpenMergeRequestSessions(project.id, mergeRequest.iid)).some(({ session, task }) =>

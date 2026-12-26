@@ -116,7 +116,10 @@ describe.each(["docker", "substrate"] as const)("%s task terminal", backend => {
       const opening = (await f.post("open")).json().session;
       expect(opening).toMatchObject({ gitlabUsername: "alice", status: "OPEN" });
       expect((await f.post("open")).json().session).toEqual(opening);
+      // A project can move to native sessions while its Docker terminal is still open.
+      if (backend === "docker") vi.spyOn(f.sessions, "substrateSessionsAvailable").mockReturnValue(true);
       expect((await f.command("/session open")).json()).toMatchObject({ status: "session_opened", taskId: f.task.id });
+      expect((await f.command("/session url")).json()).toMatchObject({ status: "session_url_posted", taskId: f.task.id });
       expect((await f.store.listTasks())).toHaveLength(1);
       expect(start).not.toHaveBeenCalled();
       const first = new Socket();
@@ -167,6 +170,18 @@ describe.each(["docker", "substrate"] as const)("%s task terminal", backend => {
       expect((await f.post("close", { sessionId: opening.id })).statusCode).toBe(409);
       expect((await detail()).json().session).toEqual(reopened);
       expect((await f.command("/session close")).json().status).toBe("session_closed");
+      expect((await f.store.getSession(f.task.id))?.status).toBe("CLOSED");
+    } finally { await f.sessions.close(f.task.id); await f.app.close(); }
+  });
+
+  it("closes the terminal after a write grant is downgraded", async () => {
+    const f = await fixture({}, backend);
+    try {
+      expect((await f.post("open")).statusCode).toBe(200);
+      await f.sessions.attach(f.task.id, user(), new Socket());
+      f.setUser({ ...user(), scopes: ["read_api"] });
+      await f.sessions.revalidateAuthorizations();
+      expect(f.process.terminate).toHaveBeenCalledTimes(1);
       expect((await f.store.getSession(f.task.id))?.status).toBe("CLOSED");
     } finally { await f.sessions.close(f.task.id); await f.app.close(); }
   });
