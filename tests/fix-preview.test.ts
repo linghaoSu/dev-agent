@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { loadConfig } from "../apps/server/src/config.ts";
 import { previewSummary, verifyFixPreview } from "../apps/server/src/worker-support/fix-preview.ts";
 
@@ -22,7 +22,11 @@ function fixture() {
   };
 }
 
-afterEach(() => { vi.useRealTimers(); });
+// Fake clock advances do not drive node:timers/promises on the CI runtime.
+vi.mock("node:timers/promises", async importOriginal => ({
+  ...await importOriginal<typeof import("node:timers/promises")>(),
+  setTimeout: vi.fn(async () => undefined),
+}));
 
 it("accepts only numeric project scopes and two distinct job names", () => {
   const load = (data: unknown) => loadConfig({ MR_FIX_PREVIEW_CHECKS: JSON.stringify(data) }).mrFixPreviewChecks;
@@ -34,13 +38,10 @@ it("accepts only numeric project scopes and two distinct job names", () => {
 });
 
 it("waits through stale MR metadata and running jobs, then ties the result to the original task", async () => {
-  vi.useFakeTimers();
   const client = fixture();
   client.getMergeRequest.mockResolvedValueOnce({ ...mr, head_pipeline: { id: 40, sha: before } });
   client.listPipelineJobsWithArtifacts.mockResolvedValueOnce([deploy, { ...browser, status: "running" }]);
-  const proof = verifyFixPreview(client, input, client.controller.signal);
-  await vi.advanceTimersByTimeAsync(20_000);
-  const fixPreview = await proof;
+  const fixPreview = await verifyFixPreview(client, input, client.controller.signal);
   expect(client.listPipelineJobsWithArtifacts.mock.calls).toEqual(Array(2).fill([17, 42, expect.any(AbortSignal), "all"]));
   expect(fixPreview).toEqual({ taskId: "one", sha, pipelineId: 42, count: 1 });
   expect(previewSummary("two", { fixPreview })).toBeUndefined();
