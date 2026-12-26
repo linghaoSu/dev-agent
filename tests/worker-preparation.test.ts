@@ -128,10 +128,10 @@ describe("worker-owned task preparation", () => {
       const headSha = git("rev-parse", "HEAD");
       git("branch", "main", headSha); // A local branch need not match the freshly fetched target.
       const store = new InMemoryStore();
-      await store.updateSystemSettings({ reviewVisualVerification: true, reviewVisualRules: {
+      await store.updateSystemSettings({ promptLanguage: "en", reviewVisualVerification: true, reviewVisualRules: {
         all: policy !== "unmatched", mrLabels: [], issueLabels: [], mrKeywords: [], promptKeywords: ["test UI"],
       } });
-      if (policy === "off") await store.updateProjectSettings(123, { reviewVisualVerification: false });
+      if (policy === "off") await store.updateProjectSettings(123, { promptLanguage: "none", reviewVisualVerification: false });
       const task = await store.createTask(createReviewInput({ trigger, headSha,
         ...(policy === "disabled" ? { command: { kind: "review", scope: "diff", integration: false } as const } : {}) }));
       const config: AppConfig = {
@@ -179,6 +179,8 @@ describe("worker-owned task preparation", () => {
         const retained = runner.executePromptInContainer.mock.calls[0]![0];
         expect(retained.playwrightBrowser).toBeUndefined();
         expect(retained.prompt).not.toMatch(/ci-agent-playwright|ci-agent-selenium|matched a visual verification rule/);
+        if (policy === "off") expect(retained.prompt).not.toMatch(/Final output language contract:|browser|visualVerification/i);
+        if (policy === "unmatched") expect(retained.prompt).toContain("human-facing JSON text in English");
         expect(retained.env?.SELENIUM_REMOTE_URL).toBe("");
         expect(retained.env?.SELENIUM_PREVIEW_URL).toBe("");
         return;
@@ -187,6 +189,7 @@ describe("worker-owned task preparation", () => {
       const run = runner.executePrompt.mock.calls[0]![0];
       expect(saved.payload).toMatchObject({ dockerVisualReview: { status: "enabled", trigger: "all" } });
       expect(run.prompt).toContain("matched a visual verification rule");
+      expect(run.prompt).toContain("human-facing JSON text in English");
       const artifacts = path.join(config.browserArtifactRoot!, task.id);
       expect(browserTaskArtifactDirCandidates(saved, config)).toEqual([artifacts]);
       expect(run).toMatchObject({
