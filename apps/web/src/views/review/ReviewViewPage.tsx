@@ -1373,7 +1373,7 @@ function ReviewWorkspace({
           <JumpReturnBar />
           <ViewBanners data={data} filesOnly={progressRoute ? null : (filesOnly?.state ?? null)} />
           <div className="rv-main-inner">
-            {(questionVersion || privateDialog) && <>
+            {(privateDialog || (!comparison && data.currentUser && view.status === "READY" && view.viewTaskId && data.diff?.headSha === view.headSha)) && <>
               {questionVersion && <NativeQuestionSelection key={"selection-" + questionScope}
                 files={questionFiles} revision={questionVersion} add={addQuestions} />}
               <PrivateReviewQuestions
