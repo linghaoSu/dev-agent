@@ -99,6 +99,18 @@ describe("backfill range (§2.2.12 与日常收集的分界)", () => {
 });
 
 describe("snapshot and estimate", () => {
+  it("harvests a later edit at the backfill boundary only once", async () => {
+    const edge = "2026-10-18T00:00:00.000Z";
+    const gitlab = listGitLab([
+      { iid: 1, merged_at: edge, updated_at: "2026-10-20T00:00:00.000Z" },
+      { iid: 2, merged_at: "2026-10-18T00:00:00.001Z" },
+    ]);
+    const history = await snapshotBackfillMergeRequests(gitlab, PROJECT, { rangeTo: edge }, new Set());
+    const daily = await listEndedMergeRequestsAfter(gitlab, PROJECT, {}, NOW, { floor: profileHarvestFloor({}, history, NOW) });
+    expect(history.mergeRequests.map(item => item.iid)).toEqual([1]);
+    expect(daily.items.map(item => item.iid)).toEqual([2]);
+  });
+
   it("keeps MRs that ended inside the range, oldest first, and marks the reviewed ones", async () => {
     const gitlab = listGitLab(
       [

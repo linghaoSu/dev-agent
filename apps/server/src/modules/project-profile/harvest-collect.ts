@@ -133,7 +133,6 @@ export async function listEndedMergeRequestsAfter(
   const floor = cursor.at
     ? new Date(new Date(cursor.at).getTime() - DAY_MS)
     : options.floor ? new Date(options.floor) : new Date(now.getTime() - PROFILE_HARVEST_INITIAL_WINDOW_DAYS * DAY_MS);
-  const effective: HarvestCursor = cursor.at ? cursor : { at: new Date(floor.getTime() - 1).toISOString(), iid: 0 };
 
   // A caller that caps the pages (the scheduler's one-page probe) gets what that cap reads.
   const followCuts = options.maxPages === undefined;
@@ -178,8 +177,10 @@ export async function listEndedMergeRequestsAfter(
         ...(raw.sha ? { headSha: raw.sha } : {}),
         ...(typeof raw.user_notes_count === "number" ? { notes: raw.user_notes_count } : {}),
       };
-      if (new Date(item.endedAt).getTime() > now.getTime()) continue;
-      if (!isAfterCursor(item, effective)) continue;
+      const ended = new Date(item.endedAt).getTime();
+      if (ended > now.getTime()) continue;
+      // The backfill includes its upper edge. Only a real cursor splits same-time MRs by IID.
+      if (cursor.at ? !isAfterCursor(item, cursor) : ended <= floor.getTime()) continue;
       seen.add(raw.iid);
       items.push(item);
     }
