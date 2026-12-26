@@ -13,7 +13,7 @@ import type { CredentialAttributionResolver } from "../../credential-attribution
 import { GitLabUserAuthUnavailableError, hasReadScope, type GitLabUserAuth } from "../../http/gitlab-user-auth.ts";
 import { DEVELOPER_ACCESS } from "../../http/route-access.ts";
 import { matchesPublicMrQuestionCommand, readApprovedTurnRequest } from "../../review-question/public-task.ts";
-import { buildTerminalQuestionPrompt as buildDockerLiveQuestionPrompt } from "../../review-question/terminal-prompt.ts";
+import { terminalQuestionPromptForProject } from "../../review-question/terminal-prompt.ts";
 import type { SessionManager } from "../../session.ts";
 import type { TaskStore } from "../../store.ts";
 import { rootedDockerTurn } from "./live-question-note.ts";
@@ -21,7 +21,7 @@ import { startCodexResponsesRelay } from "./codex-responses-relay.ts";
 import { checkpointDockerLiveQuestion, readDockerLiveQuestionExecution, readDockerLiveQuestionPin,
   type DockerLiveQuestionExecution, type DockerLiveQuestionPin } from "./live-question-task.ts";
 
-export { buildDockerLiveQuestionPrompt };
+export { buildTerminalQuestionPrompt as buildDockerLiveQuestionPrompt } from "../../review-question/terminal-prompt.ts";
 
 export function createDockerLiveQuestionWorker(input: {
   db: PrismaClient;
@@ -119,8 +119,7 @@ export function createDockerLiveQuestionWorker(input: {
       };
       let relay: { close(): Promise<void> } | undefined;
       try {
-        const { projectPrompt } = await store.getProjectSettings(task.project.id);
-        const prompt = buildDockerLiveQuestionPrompt(request.question, context.preview, projectPrompt);
+        const prompt = await terminalQuestionPromptForProject(store, task.project, request.question, context.preview);
         const attemptId = createHash("sha256").update(JSON.stringify([task.id, runOwner, pin.approvalId])).digest("hex").slice(0, 32);
         const planned: DockerLiveQuestionExecution = { phase: "planned", attemptId, engineId: context.binding.engineId,
           imageId: context.binding.imageId, inputSha256: createHash("sha256").update(prompt).digest("hex") };

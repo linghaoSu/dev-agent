@@ -7,6 +7,7 @@ import type { GitLabAccessPort } from "../../../ports/gitlab-access.ts";
 import type { TaskEnqueuePort } from "../../../ports/task-enqueue.ts";
 import type { CredentialResolution } from "../../../credential-resolver.ts";
 import { groupPathFromProjectPath, resolveRunPreference, type PreferenceResolverStore } from "../../../preference-resolver.ts";
+import { resolvePromptLanguage, type PromptLanguageStore } from "../../../prompt-language.ts";
 import type { AskScope, ReviewViewQuestionStore } from "../ask-store.ts";
 import type { postgresSubstrateQuestions } from "../substrate-question-postgres.ts";
 import type { CurrentViewStore } from "../hover.ts";
@@ -16,7 +17,7 @@ import { maxFragments } from "../../../review-question-fragment.ts";
 import { reviewViewQuestionService } from "../question-service.ts";
 
 interface CredentialQuestionAdmission {
-  preferences: PreferenceResolverStore;
+  preferences: PreferenceResolverStore & PromptLanguageStore;
   available?(): Promise<boolean>;
   allowNativeOAuth?: boolean;
   /** The same authorized choice the owner would get from the credential gate. */
@@ -180,8 +181,10 @@ export function registerReviewViewQuestionRoutes(app: FastifyInstance, deps: Rev
       const plan = route && await planRoute(route, scope, selection.viewTaskId);
       if (!route || !plan) return;
       if ((images?.length || selection.scope === "review") && plan.admission !== deps.native?.deployment?.admission) return;
+      const { value: promptLanguage } = await resolvePromptLanguage(plan.admission.preferences, route.project);
       const saved = await plan.admission.create(scope, requestId, selection, question, expiresAt, route, {
         model: plan.model, credentialId: plan.credentialId, ...(plan.oauth ? { oauth: true } : {}),
+        ...(promptLanguage !== "none" && { promptLanguage }),
       }, ...(images?.length ? [images] as const : [] as const));
       if (!saved) return;
       await deps.tasks.enqueue(saved.taskId);

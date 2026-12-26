@@ -59,7 +59,8 @@ const get = (fastify: Awaited<ReturnType<typeof app>>["fastify"], projectId = "7
 async function seededStore(): Promise<InMemoryStore> {
   const store = new InMemoryStore();
   await store.createTask({ trigger: "MR_ASSIGNED_REVIEW", project: { id: 7, pathWithNamespace: "org/team/app" }, agent: "codex", payload: {} } as never);
-  await store.updateGroupSettings("org", { reviewViewMode: "on" });
+  await store.updateGroupSettings("org", { reviewViewMode: "on", promptLanguage: "none" });
+  await store.updateSystemSettings({ promptLanguage: "zh-CN" });
   await store.upsertRunPreference({ scopeKind: "project", scopeRef: "7" }, { defaultAgent: "claude" });
   await store.updateProfileSettings({ scopeKind: "project", scopeRef: "7" }, { injectMaxRules: 12 });
   return store;
@@ -141,6 +142,7 @@ describe("response", () => {
     expect(body.projectPath).toBe("org/team/app");
     expect(byKey.get("reviewView.mode")).toMatchObject({ value: true, source: { layer: "group", groupPath: "org" } });
     expect(byKey.get("runPreference.defaultAgent")).toMatchObject({ value: "claude", source: { layer: "project" } });
+    expect(byKey.get("runPreference.promptLanguage")).toMatchObject({ value: "none", source: { layer: "group", groupPath: "org" } });
     expect(byKey.get("profile.injectMaxRules")).toMatchObject({ value: 12, source: { layer: "project" } });
     expect(byKey.get("profile.harvestEnabled")).toMatchObject({ value: false, source: { layer: "default" } });
   });

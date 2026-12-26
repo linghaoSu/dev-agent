@@ -101,6 +101,10 @@ function fixtureApi(url: URL, method: string, requestBody: string): { status?: n
       settings: { injectTokenBudget: 1500, injectMaxRules: 20, citeFooter: true },
     } };
     case "/api/credentials": return { value: { credentials: [] } };
+    case "/api/preferences/project/42/prompt-language":
+    case "/api/preferences/project/43/prompt-language": return { value: {
+      promptLanguage: null, effective: { value: "none", source: { layer: "default" } },
+    } };
     case "/api/preferences/project/42":
     case "/api/preferences/project/43": return { value: {
       scopeKind: "project", scopeRef: String(projectId), defaultAgent: null, perAgent: null, updatedAt: null, updatedByUserId: null, layeredPreferenceEffective: true,

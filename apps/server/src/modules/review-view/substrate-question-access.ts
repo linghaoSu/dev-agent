@@ -4,7 +4,7 @@ import { CODEX_EVIDENCE_MODEL } from "@ci-agent/runner/src/agents/codex.ts";
 
 import type { NativeCodexModelAuthorization } from "../../agents/codex/native-oauth-gateway.ts";
 import type { ModelUpstream } from "../../outbound-http.ts";
-import type { ReviewViewAskSelection } from "../../ports/review-view-question.ts";
+import type { PrivateReviewQuestionPromptInput, ReviewViewAskSelection } from "../../ports/review-view-question.ts";
 import type { ReviewQuestionImage } from "../../review-question-images.ts";
 import { buildPrivateReviewQuestionPrompt } from "../../review-question-prompt.ts";
 import type { AgentCredentialRecord, TaskStore } from "../../store.ts";
@@ -23,7 +23,7 @@ export type PrivateResponseFailure = ProjectionFailure | "cancelled" | "expired"
   "upstream_request" | "upstream_auth" | "upstream_limit" | "upstream_server" | "mime";
 
 type Binding = ReviewBinding | LiveAnswerBinding;
-interface ReviewBinding {
+interface ReviewBinding extends PrivateReviewQuestionPromptInput {
   taskId: string;
   runOwner: string;
   gitlabUserId: number;
@@ -31,10 +31,8 @@ interface ReviewBinding {
   credentialId: string;
   method: "oauth" | "apikey";
   model: string;
-  question: string;
   history?: string;
   images?: ReviewQuestionImage[];
-  projectPromptSnapshot: string | null;
   inputSha256: string | null;
   deadline: string;
 }

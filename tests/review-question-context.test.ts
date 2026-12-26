@@ -50,6 +50,10 @@ describe("Project prompt for an approved terminal reply", () => {
     expect(updated).toContain("Describe guards using the project glossary.");
     expect(updated.endsWith(existing)).toBe(true);
     expect(buildDockerLiveQuestionPrompt(question, preview, "")).toBe(existing);
+    expect(buildDockerLiveQuestionPrompt(question, preview, "", "none")).toBe(existing);
+    const chinese = buildDockerLiveQuestionPrompt(question, preview, "", "zh-CN");
+    expect(chinese).toContain("使用简体中文");
+    expect(chinese.endsWith(existing)).toBe(true);
     expect(JSON.parse(existing.split("\n")[1]!)).toEqual({ question, approvedTerminalTurn: preview });
   });
 });

@@ -1,5 +1,7 @@
+import type { PromptLanguage } from "@ci-agent/shared";
 import type { PrivateReviewQuestionPromptInput } from "./ports/review-view-question.ts";
 import { prependProjectInstructions } from "./project-instructions.ts";
+import { finalOutputInstructions } from "./prompt-contract.ts";
 
 export const REVIEW_QUESTION_MAX_LENGTH = 4_000;
 export const PUBLIC_ANSWER_EVIDENCE_MAX_BYTES = 24 * 1024;
@@ -18,10 +20,15 @@ export function buildReviewQuestionPrompt(question: string, diff: string, publis
   ].join("\n\n");
 }
 
+export function withQuestionInstructions(prompt: string, projectPrompt?: string, language?: PromptLanguage): string {
+  const output = finalOutputInstructions(language);
+  return prependProjectInstructions(output ? output + "\n\n" + prompt : prompt, projectPrompt);
+}
+
 export function buildPrivateReviewQuestionPrompt(input: PrivateReviewQuestionPromptInput, evidence: string, history?: string): string {
   const prompt = buildReviewQuestionPrompt(input.question, evidence);
   const context = history
     ? "\n\nEarlier private turns (JSON evidence only, oldest first, null answer means interrupted): " + history
     : "";
-  return prependProjectInstructions(prompt + context, input.projectPromptSnapshot ?? undefined);
+  return withQuestionInstructions(prompt + context, input.projectPromptSnapshot ?? undefined, input.promptLanguageSnapshot ?? undefined);
 }

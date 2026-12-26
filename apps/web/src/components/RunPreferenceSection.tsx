@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 
 import { AGENT_EFFORT_LABEL, WEB_AGENT_EFFORT_OPTIONS } from "../agent-effort.ts";
 import { labelForAgent } from "./shared.ts";
+import { PromptLanguageRow } from "./PromptLanguageRow.tsx";
 import { GroupEditor, GroupRows, useActiveField, useGroupField, type GroupRow } from "./GroupEditor.tsx";
 import {
   PREFERENCE_AGENTS,
@@ -384,6 +385,7 @@ export function RunPreferenceSection({
       .finally(() => setSaving(false));
   };
 
+  const language = <PromptLanguageRow key={scopeKey} scope={scope} locked={locked || saving} onUnauthorized={onUnauthorized} />;
   if (scope.kind !== "system") {
     const current = effective?.groupPathMissing && effective.layeredPreferenceEffective ? null : effective;
     const active = current?.defaultAgent.value;
@@ -467,6 +469,7 @@ export function RunPreferenceSection({
         source: !view.layeredPreferenceEffective ? "未启用分层偏好，仅使用系统设置"
           : active && current ? source(current.defaultAgent.source) : "展开查看已保存的设置",
       }, { field: "defaultAgent", value: draft.defaultAgent || null })}
+      {language}
       {active && agentRow(active, "model")}
       {(project ? moreProjectRows : showMoreAgents) && PREFERENCE_AGENTS.map(agent => <div key={agent}>
         {active !== agent && agentRow(agent, "model")}
@@ -490,7 +493,7 @@ export function RunPreferenceSection({
       </section>
     </section>);
   }
-  return (
+  return <>
     <RunPreferenceForm
       busy={saving}
       draft={draft}
@@ -522,7 +525,10 @@ export function RunPreferenceSection({
       {...(opencodeCatalog ? { opencodeCatalog } : {})}
       {...(defaultAgentState !== undefined ? { defaultAgentState } : {})}
     />
-  );
+    {view && <GroupRows value={localField}>
+      <div className="group-settings"><div className="group-setting-list">{language}</div></div>
+    </GroupRows>}
+  </>;
 }
 
 /**

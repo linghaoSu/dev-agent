@@ -3,6 +3,21 @@ import type { SettingDefinition } from "../types.ts";
 /** Run preference settings (owner: kernel · run preference). */
 export const runPreferenceSettings: SettingDefinition[] = [
   {
+    key: "runPreference.promptLanguage",
+    owner: "kernel.runPreference",
+    layer: "scoped",
+    scopes: ["system", "group", "project"],
+    default: { value: "none" },
+    visibility: "basic",
+    effect: "指定任务的回复语言。按项目、最近群组、上级群组、平台的顺序继承。选择无偏好后停止继承，不添加语言要求。",
+    merge: "replace",
+    storage: [
+      { model: "SystemSetting", field: "promptLanguage" },
+      { model: "GroupSetting", field: "promptLanguage" },
+      { model: "ProjectSetting", field: "promptLanguage" },
+    ],
+  },
+  {
     key: "runPreference.deploymentDefaultAgent",
     owner: "kernel.runPreference",
     layer: "deployment",

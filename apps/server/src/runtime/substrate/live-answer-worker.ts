@@ -5,7 +5,7 @@ import type { ExecuteSubstratePrivateQuestion } from "../../ports/review-view-qu
 import { providerResolvedFromTask } from "../../provider-config.ts";
 import { REVIEW_QUESTION_MAX_LENGTH } from "../../review-question-prompt.ts";
 import { DOCKER_LIVE_QUESTION_KEY, publicMrQuestionFromTask, readApprovedTurnRequest } from "../../review-question/public-task.ts";
-import { buildTerminalQuestionPrompt } from "../../review-question/terminal-prompt.ts";
+import { terminalQuestionPromptForProject } from "../../review-question/terminal-prompt.ts";
 import { isPinnedSubstratePrivateQuestion, isPinnedSubstrateReview, savedRunnerRoute } from "../../runner-route.ts";
 
 export const nativeTurnNoteDigest = "substrateTurnNoteDigest";
@@ -56,7 +56,7 @@ interface Dependencies {
   // Compare-and-set the live claim exactly once, before touching terminal text.
   reserve(attempt: LiveAnswerAttempt): Promise<boolean>;
   live(attempt: LiveAnswerAttempt): Promise<boolean>;
-  projectPrompt(id: number): Promise<string | undefined>;
+  store: Parameters<typeof terminalQuestionPromptForProject>[0];
   redact(value: string): string;
   execute: ExecuteSubstratePrivateQuestion;
   register(exchange: LiveAnswerExchange): () => void;
@@ -86,8 +86,8 @@ export function createNativeLiveAnswerWorker(deps: Dependencies) {
           !await deps.reserve(attempt) || !await live()) throw unavailable();
       const selected = await deps.turns.read(scope, signal);
       if (!selected || !await live()) throw unavailable();
-      const prompt = buildTerminalQuestionPrompt(request.question, { text: selected.text, answer: selected.answer },
-        await deps.projectPrompt(scope.projectId));
+      const prompt = await terminalQuestionPromptForProject(deps.store, task.project, request.question,
+        { text: selected.text, answer: selected.answer });
       if (Buffer.byteLength(prompt) > 128 * 1024 || deps.redact(prompt) !== prompt || !await authorized()) throw unavailable();
       const inputSha256 = createHash("sha256").update(prompt).digest("hex");
       let accepting = true;

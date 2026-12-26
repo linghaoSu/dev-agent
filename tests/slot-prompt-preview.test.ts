@@ -215,6 +215,25 @@ describe("POST /api/skills/v1/bindings/{scope}/preview", () => {
     expect(fix.segments.find((segment) => segment.blockId === "auto-fix-trigger-context")!.text).toContain("<日志摘要>");
   });
 
+  it("previews inherited language, explicit opt-out and the selected browser independently of skills", async () => {
+    const { app, store } = await previewApp();
+    const preview = async (browserEnvironment: boolean) => {
+      const response = await app.inject({
+        method: "POST", url: PROJECT + "/preview",
+        payload: { roles: ["review"], sample: { browserEnvironment } },
+      });
+      expect(response.statusCode).toBe(200);
+      return text(response.json().previews[0]);
+    };
+    await store.updateGroupSettings("fe/infra", { promptLanguage: "en" }, 1);
+    const inherited = await preview(true);
+    expect(inherited).toContain("human-facing JSON text in English");
+    expect(inherited).toContain("ci-agent-playwright open");
+    expect(inherited).not.toContain("SELENIUM_");
+    await store.updateProjectSettings(7, { promptLanguage: "none" }, 1);
+    expect(await preview(false)).not.toMatch(/ci-agent-playwright|SELENIUM_|Final output language contract/);
+  });
+
   it("lists the slot skill, its package siblings and on-demand skills in the index, from the manifest", async () => {
     const { app } = await previewApp();
     const body = (await app.inject({

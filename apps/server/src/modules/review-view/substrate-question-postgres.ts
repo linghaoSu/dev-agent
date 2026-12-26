@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { Prisma, type PrismaClient } from "@prisma/client";
 
-import type { ReviewViewAskSelection } from "../../ports/review-view-question.ts";
+import type { PrivateReviewQuestionPromptInput, ReviewViewAskSelection } from "../../ports/review-view-question.ts";
 import { isManagerPublicKey } from "../../runtime/substrate/review-manager-proof.ts";
 import { readReviewQuestionImages, type ReviewQuestionImage } from "../../review-question-images.ts";
 import { privateHistory } from "./substrate-question-history.ts";
@@ -10,7 +10,7 @@ import { privateQuestionProducer, questionSql } from "./question-task-postgres.t
 
 type Actor = { atespace: string; name: string; uid: string };
 type Db = Pick<PrismaClient, "$transaction" | "$queryRaw" | "$executeRaw">;
-export interface SubstrateQuestionBinding {
+export interface SubstrateQuestionBinding extends PrivateReviewQuestionPromptInput {
   actor: Actor;
   taskId: string;
   questionId: string;
@@ -22,10 +22,8 @@ export interface SubstrateQuestionBinding {
   method: "oauth" | "apikey";
   model: string;
   deadline: string;
-  question: string;
   history?: string;
   images?: ReviewQuestionImage[];
-  projectPromptSnapshot: string | null;
   publicKey: string | null;
   inputSha256: string | null;
   consumed: boolean;
@@ -65,7 +63,8 @@ export function postgresSubstrateQuestions(db: Db, project: { id: number; pathWi
     const rows = await client.$queryRaw<(Omit<SubstrateQuestionBinding, "actor" | "deadline" | "images"> & { deadline: Date; encrypted: unknown })[]>(Prisma.sql`
       SELECT t.id AS "taskId", q.id AS "questionId", r."runId", t."runOwner", q."gitlabUserId", q.selection,
         c.id AS "credentialId", c.method::text AS method, t."payloadJson"#>>'{providerResolved,model}' AS model,
-        LEAST(t."runClaimUntil", q."expiresAt") AS deadline, q.question, q."projectPromptSnapshot", q.images AS encrypted,
+        LEAST(t."runClaimUntil", q."expiresAt") AS deadline, q.question, q."projectPromptSnapshot", q."promptLanguageSnapshot",
+        q.images AS encrypted,
         q."stagedExecution"->>'publicKey' AS "publicKey", q."stagedExecution"->>'inputSha256' AS "inputSha256",
         coalesce(q."stagedExecution"->'consumed' = 'true'::jsonb, false) AS consumed,
         (q."stagedExecution"->>'status' IS NOT NULL) AS staged

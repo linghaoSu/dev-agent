@@ -1,12 +1,14 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { z } from "zod";
 
-import type { AgentName } from "@ci-agent/shared";
+import { PROMPT_LANGUAGES, type AgentName, type PromptLanguage } from "@ci-agent/shared";
 import { actorIdentityFromOAuth } from "../actor-identity.ts";
 import type { AppConfig } from "../config.ts";
 import { AGENT_NAMES, DefaultAgentSelectionError, isAgentName, type DefaultAgentSelection } from "../default-agent.ts";
 import { isCustomProviderMethod } from "../custom-provider.ts";
 import { assertAgentModelChoice, getModelSelection, replaceModelSelection } from "../model-selection.ts";
 import { groupPathFromProjectPath } from "../preference-resolver.ts";
+import { readPromptLanguageSettings, type PromptLanguageScope } from "../prompt-language.ts";
 import type { ProviderConfigInput } from "../provider-config.ts";
 import type { TaskLaunchGate } from "../task-launch-request.ts";
 import { ProviderAuthError } from "../provider-auth.ts";
@@ -30,6 +32,7 @@ import { isAgentAuthManager, parseGroupPath, parseProjectId, SCOPE_SETTINGS_ACCE
 // Same sentinel as the credential binding routes: AuditEvent predates
 // service-wide resources and requires a project id.
 const GLOBAL_PREFERENCE_AUDIT_PROJECT_ID = 0;
+const languagePatch = z.object({ promptLanguage: z.enum(PROMPT_LANGUAGES).nullable() }).strict();
 
 /** Store shape a run preference choice crosses the wire in; `effort` per P1b-1 D1. */
 export interface PreferenceChoiceBody {
@@ -120,7 +123,9 @@ export interface EffectivePreferenceView {
 }
 
 export interface PreferenceRoutesDeps {
-  store: Pick<TaskStore, "getRunPreference" | "listRunPreferences" | "upsertRunPreference" | "createAuditEvent">;
+  store: Pick<TaskStore, "getRunPreference" | "listRunPreferences" | "upsertRunPreference" | "createAuditEvent"
+    | "getSystemSettings" | "updateSystemSettings" | "listGroupSettings" | "updateGroupSettings"
+    | "getProjectSettings" | "updateProjectSettings">;
   config: Pick<AppConfig, "gitlabUrl" | "agentAuthManagerUsers" | "defaultAgent">;
   userAuth: Pick<GitLabUserAuth, "enabled" | "projectAccessWithPath" | "groupAccessLevel">;
   /** Absent means this deployment cannot persist a default agent; the mirror is skipped, not refused. */
@@ -145,6 +150,12 @@ interface PreferenceTarget {
   scopeRef: string | null;
   auditProjectId: number;
 }
+
+const systemTarget: PreferenceTarget = {
+  scope: { scopeKind: "system" },
+  scopeRef: null,
+  auditProjectId: GLOBAL_PREFERENCE_AUDIT_PROJECT_ID,
+};
 
 /** The whole PUT body, already validated and flattened to "replace everything". */
 interface ReplacementPatch {
@@ -417,12 +428,7 @@ export function registerPreferenceRoutes(fastify: FastifyInstance, deps: Prefere
       toPatch(replacement),
       user?.id,
     );
-    const target: PreferenceTarget = {
-      scope: { scopeKind: "system" },
-      scopeRef: null,
-      auditProjectId: GLOBAL_PREFERENCE_AUDIT_PROJECT_ID,
-    };
-    await audit(deps, request, user, target, replacement);
+    await audit(deps, request, user, systemTarget, replacement);
     const view = await readSystemView();
     return {
       ...view,
@@ -433,10 +439,34 @@ export function registerPreferenceRoutes(fastify: FastifyInstance, deps: Prefere
     };
   };
 
+  // Language is independent of the legacy model files and their whole-form replacement.
+  const languageSettings = async (request: FastifyRequest, user: AuthenticatedGitLabUser | undefined, target: PreferenceTarget) => {
+    const scope: PromptLanguageScope | undefined = target.scope.scopeKind === "project"
+      ? { id: target.auditProjectId, pathWithNamespace: target.projectPath! }
+      : target.scope.scopeKind === "group" ? { groupPath: target.scopeRef! } : undefined;
+    if (request.method === "PUT") {
+      const patch = languagePatch.safeParse(request.body);
+      if (!patch.success) throw new PreferenceRouteError(400, "请选择支持的回复语言或清除偏好", "invalid_request");
+      if (!scope) await store.updateSystemSettings(patch.data, user?.id);
+      else if ("id" in scope) await store.updateProjectSettings(scope.id, patch.data, user?.id);
+      else await store.updateGroupSettings(scope.groupPath, patch.data, user?.id);
+      await audit(deps, request, user, target, patch.data);
+    }
+    return readPromptLanguageSettings(store, scope);
+  };
+
   for (const [scopeKind, prefix] of [
     ["project", "/api/preferences/project/:projectId"],
     ["group", "/api/preferences/group/:groupPath"],
   ] as const) {
+    fastify.route({
+      method: ["GET", "PUT"],
+      url: prefix + "/prompt-language",
+      handler: async (request, reply) => guard(reply, async () => {
+        const { user, target } = await resolveTarget(request, scopeKind);
+        return languageSettings(request, user, target);
+      }),
+    });
     fastify.get(prefix, async (request, reply) =>
       guard(reply, async () => {
         const { target, user } = await resolveTarget(request, scopeKind);
@@ -456,6 +486,12 @@ export function registerPreferenceRoutes(fastify: FastifyInstance, deps: Prefere
     });
   }
 
+  fastify.route({
+    method: ["GET", "PUT"],
+    url: "/api/preferences/system/prompt-language",
+    handler: async (request, reply) => guard(reply, () =>
+      languageSettings(request, request.method === "PUT" ? requireSystemWrite(request) : requireSystemRead(request), systemTarget)),
+  });
   fastify.get("/api/preferences/system", async (request, reply) =>
     guard(reply, async () => {
       requireSystemRead(request);
@@ -690,7 +726,7 @@ async function audit(
   request: FastifyRequest,
   user: AuthenticatedGitLabUser | undefined,
   target: PreferenceTarget,
-  replacement: RunPreferencePatch,
+  replacement: RunPreferencePatch & { promptLanguage?: PromptLanguage | null },
 ): Promise<void> {
   // AuditEvent has no detail column, so the scope and the new values are packed
   // into `result`, same as the credential binding routes.
@@ -708,7 +744,9 @@ async function audit(
     ...(user ? { actor: actorIdentityFromOAuth(user, deps.config.gitlabUrl) } : {}),
     action: "preference_update",
     source: "console",
-    result: `${scope}:agent=${replacement.defaultAgent ?? "-"}:models=${models || "-"}`,
+    result: replacement.promptLanguage !== undefined
+      ? `${scope}:promptLanguage=${replacement.promptLanguage ?? "inherit"}`
+      : `${scope}:agent=${replacement.defaultAgent ?? "-"}:models=${models || "-"}`,
     projectId: target.auditProjectId,
   }).catch(() => undefined);
   request.log.info({ scope, defaultAgent: replacement.defaultAgent }, "Run preference updated");

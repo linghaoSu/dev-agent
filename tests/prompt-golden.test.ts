@@ -172,7 +172,7 @@ function readBaseline(): { perTrigger: Map<string, { count: number; hash: string
   return { perTrigger, total };
 }
 
-if (process.env.CI || process.env.GOLDEN_REGENERATE === "1") {
+if (process.env.GOLDEN_REGENERATE === "1") {
   // One-off regeneration aid: prints the data rows for the fixture. The header
   // comment in the fixture must still be edited by hand to explain the change.
   const all: string[] = [];
