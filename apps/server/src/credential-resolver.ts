@@ -196,10 +196,10 @@ function gitlabStatusOf(error: unknown): number | undefined {
   return undefined;
 }
 
-/** 4xx is a definitive verdict worth caching; 5xx and pure network errors are not. */
+/** Rate limiting gives no verdict on the owner's access. */
 function isDeterministicFailure(error: unknown): boolean {
   const status = gitlabStatusOf(error);
-  return status !== undefined && status >= 400 && status < 500;
+  return status !== undefined && status >= 400 && status < 500 && status !== 429;
 }
 
 /** Internal signal: the check could not reach a verdict, so the caller must fail closed. */

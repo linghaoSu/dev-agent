@@ -790,7 +790,8 @@ export function createTaskLaunchGate(deps: TaskLaunchGateDeps): TaskLaunchGate {
           log?.warn({ err: error }, "credential pre-resolution failed; admitting task");
           return { admit: true, payload: {} };
         }
-        if (resolution !== undefined && memoTtlMs > 0) {
+        // An exhausted window can reset before this memo expires, and denied launches never reach the worker.
+        if (resolution !== undefined && memoTtlMs > 0 && !("denied" in resolution && resolution.denied.reason === "quota_exhausted")) {
           memo.set(memoKey, { at: now(), resolution });
         }
       }

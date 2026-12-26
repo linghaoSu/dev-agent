@@ -84,6 +84,34 @@ describe("per-credential quota", () => {
     expect(verifyCredential).toHaveBeenCalledTimes(1);
   });
 
+  it("publishes reserve crossings immediately and never flushes older usage over same-ms exhaustion", async () => {
+    const store = new InMemoryStore();
+    const { id } = await store.createCredential({ agent: "codex", method: "oauth", label: "Shared",
+      ownerGitlabUserId: 7, ownerUsername: "alice", reserveQuotaWeeklyPercent: 20 });
+    const observer = quotaObserver(store);
+    const now = Date.now();
+    const observe = (used: number) => observer(id, new Headers({
+      "x-codex-secondary-used-percent": String(used),
+      "x-codex-secondary-window-minutes": "10080",
+      "x-codex-secondary-reset-at": String(Math.ceil(now / 1000) + 3600),
+    }), "codex");
+    const remaining = async () => (await store.getCredential(id))?.quota?.windows[0]?.remaining;
+    observe(50);
+    await observer.flush(id);
+    expect(await remaining()).toBe(50);
+    observe(80);
+    await expect.poll(remaining).toBe(20);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+    try {
+      observe(90);
+      observe(100);
+    } finally {
+      clock.mockRestore();
+    }
+    await observer.flush(id);
+    expect(await remaining()).toBe(0);
+  });
+
   it("parses Codex planType and Copilot entitlement, preserves planType across header refreshes, and weights capacity", async () => {
     const resetsAt = Math.ceil(Date.now() / 1000) + 3600;
     const probed = probeQuota(`CODEX_QUOTA {"windows":[[40,300,${resetsAt}]],"planType":"pro"}\n`);

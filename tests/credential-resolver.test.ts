@@ -596,15 +596,27 @@ describe("bindingStillValid", () => {
 });
 
 describe("resolveCredential fail-closed traversal", () => {
-  it("does not descend to a broader layer when a check was unavailable", async () => {
-    const result = await harness({
+  it("allows the parent group when GitLab confirms project membership is absent", async () => {
+    const app = harness({
+      bindings: [
+        binding({ id: "p", targetKind: "project", targetRef: "9" }),
+        binding({ id: "g", targetKind: "group", targetRef: "a/b" }),
+      ],
+    });
+    app.getProjectMemberAll.mockRejectedValueOnce(statusError(404));
+    expect(expectOk(await app.resolve()).bindingId).toBe("g");
+  });
+
+  it.each([429, 502])("does not widen scope or cache lost access when GitLab returns %i", async (status) => {
+    const app = harness({
       bindings: [
         binding({ id: "p", targetKind: "project", targetRef: "9" }),
         binding({ id: "s", credentialId: "cred-s", targetKind: "system" }),
       ],
-      memberError: () => statusError(502),
-    }).resolve();
-    expect(result).toMatchObject({ ok: false, reason: "access_check_unavailable", retryable: true });
+    });
+    app.getProjectMemberAll.mockRejectedValueOnce(statusError(status));
+    expect(await app.resolve()).toMatchObject({ ok: false, reason: "access_check_unavailable", retryable: true });
+    expect(expectOk(await app.resolve()).bindingId).toBe("p");
   });
 
   it("keeps evaluating the same layer after one candidate is unavailable", async () => {

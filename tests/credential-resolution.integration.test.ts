@@ -231,6 +231,48 @@ describe("credential resolution over the real store (I2/I3: the trigger's own cr
 });
 
 describe("credential resolution over the real store (I4: layer priority and exclusions)", () => {
+  it("weights the shared pool above reserves and restores each layer at its own reset", async () => {
+    const h = harness();
+    const project = { runnerAgent: "codex", targetKind: "project", targetRef: String(PROJECT_ID) } as const;
+    for (const [id, owner] of [["plus", 7], ["pro", 8]] as const) {
+      await seedCredential(h.store, { id, ownerGitlabUserId: owner, ownerUsername: id, agent: "codex", method: "oauth" });
+      await h.store.createCredentialBinding({ ...project, credentialId: id, boundByUserId: owner }, "append");
+    }
+    await h.store.updateProjectSettings(PROJECT_ID, { credentialDistribution: { codex: "weighted_quota" } });
+    const now = h.now();
+    const window = (remaining: number, resetsIn: number, minutes = 300) =>
+      ({ unit: "percent" as const, remaining, minutes, resetsAt: now + resetsIn });
+    await h.store.updateCredential("plus", { reserveQuotaPercent: 20,
+      quota: { source: "codex", planType: "plus", observedAt: now, windows: [window(60, 1000)] } });
+    await h.store.updateCredential("pro", { reserveQuotaWeeklyPercent: 2,
+      quota: { source: "codex", planType: "pro", observedAt: now, windows: [window(80, 1000), window(8, 2000, 10080)] } });
+    const pick = async (draw: number) => expectOk(await h.resolve({ agent: "codex", random: () => draw })).credentialId;
+    // Plus has 40 usable units, Pro has 120. Exercise the exact 25% boundary without sampling noise.
+    expect(await pick(0.249)).toBe("plus");
+    expect(await pick(0.25)).toBe("pro");
+
+    for (const [id, group] of [["near", "a/b"], ["far", "a"], ["system", undefined]] as const) {
+      await seedCredential(h.store, { id, agent: "codex", method: "oauth" });
+      await bind(h.store, group ? { credentialId: id, targetKind: "group", targetRef: group } : { credentialId: id, targetKind: "system" });
+    }
+    await h.store.updateCredential("pro", { reserveQuotaWeeklyPercent: 8 });
+    expect(await pick(0.99)).toBe("plus");
+    await h.store.updateCredential("plus", { reserveQuotaPercent: 60 });
+    expect(await pick(0.99)).toBe("near");
+    await h.store.updateCredential("near", { quota: { source: "codex", observedAt: now, windows: [window(0, 500)] } });
+    expect(await pick(0.99)).toBe("far");
+    await h.store.updateCredential("far", { quota: { source: "codex", observedAt: now, windows: [window(0, 250)] } });
+    expect(await pick(0.99)).toBe("system");
+    h.advance(250);
+    expect(await pick(0.99)).toBe("far");
+    h.advance(250);
+    expect(await pick(0.99)).toBe("near");
+    h.advance(500);
+    expect(await pick(0.99)).toBe("plus");
+    h.advance(1000);
+    expect(await pick(0.99)).toBe("pro");
+  });
+
   it("prefers the project binding and records the group one as excluded", async () => {
     const h = harness();
     await seedCredential(h.store, { id: "cred_project" });
@@ -408,6 +450,18 @@ describe("credential resolution over the real store (I5/I6: the six denied reaso
 });
 
 describe("credential resolution over the real store (I7: pre-resolve then re-resolve)", () => {
+  it("admits a new launch at quota reset even inside the preflight memo window", async () => {
+    const h = harness();
+    const credentialId = await seedCredential(h.store, { id: "short", agent: "codex", method: "oauth" });
+    await bind(h.store, { credentialId, targetKind: "project", targetRef: String(PROJECT_ID) });
+    await h.store.updateCredential(credentialId, { quota: { source: "codex", observedAt: h.now(),
+      windows: [{ unit: "percent", minutes: 300, remaining: 0, resetsAt: h.now() + 1000 }] } });
+    const gate = createTaskLaunchGate({ config: {}, store: h.store, gitlab: h.gitlab, cache: h.cache, now: h.now });
+    expect(await gate.preflight(launchIntent())).toMatchObject({ admit: false });
+    h.advance(1000);
+    expect(await gate.preflight(launchIntent())).toMatchObject({ admit: true, payload: { providerPreResolved: { credentialId } } });
+  });
+
   it("falls from the project layer to system after the project binding is removed", async () => {
     const h = harness();
     await seedCredential(h.store, { id: "cred_project", agent: "codex" });

@@ -1,6 +1,7 @@
 import type { CredentialDistributionMode, CredentialQuota } from "@ci-agent/shared";
 import { credentialServerDir } from "./credential-dirs.ts";
 import { readCodexPlanType } from "./credential-storage.ts";
+import { KeyedLockSet } from "./merge-request-lock.ts";
 import type { AgentCredentialRecord, AgentCredentialStore } from "./store.ts";
 
 type Window = CredentialQuota["windows"][number];
@@ -314,52 +315,49 @@ export function quotaObserver(
   store: Pick<AgentCredentialStore, "getCredential" | "updateCredential">,
   config?: { credentialsRoot?: string },
 ): QuotaTracker {
-  const recorded = new Map<string, { at: number; depleted: boolean }>();
-  const pending = new Map<string, CredentialQuota>();
-  const persist = (id: string, quota: CredentialQuota): Promise<void> => {
-    const depleted = exhausted(quota);
-    if (recorded.size > 4096) recorded.clear();
-    recorded.set(id, { at: quota.observedAt, depleted });
-    if (pending.get(id) === quota) pending.delete(id);
-    return store.getCredential(id).then(async row => {
-      if (row && (row.quota?.observedAt ?? 0) <= quota.observedAt) {
-        let planType = quota.planType ?? (row.quota?.source === quota.source ? row.quota.planType : undefined);
-        if (!planType && quota.source === "codex" && row.agent === "codex" && row.method === "oauth" && config?.credentialsRoot) {
-          try {
-            planType = await readCodexPlanType(credentialServerDir({ credentialsRoot: config.credentialsRoot }, row.storageDir ?? row.id));
-          } catch { /* ignore */ }
-        }
-        const merged: CredentialQuota = {
-          ...quota,
-          ...(planType ? { planType } : {}),
-          ...(quota.entitlement === undefined && row.quota?.source === quota.source && row.quota.entitlement
-            ? { entitlement: row.quota.entitlement }
-            : {}),
-        };
-        await store.updateCredential(id, { quota: merged }, row);
-      }
-    }).catch(() => {
-      if (recorded.get(id)?.at === quota.observedAt) recorded.delete(id);
-    });
-  };
-  return Object.assign((id: string, headers: Headers, source: "codex" | "copilot" | "api") => {
-    const quota = headerQuota(headers, source);
-    if (!quota) return;
+  // Gateway observations and the worker's final flush share this tracker, including same-ms responses.
+  const writes = new KeyedLockSet();
+  const recorded = new Map<string, {
+    at: number;
+    reserve: QuotaReserveConfig;
+    reason: ReturnType<typeof quotaUnavailableReason>;
+    pending?: CredentialQuota;
+  }>();
+  const persist = (id: string, incoming?: CredentialQuota) => writes.run(id, async () => {
     const previous = recorded.get(id);
-    const depleted = exhausted(quota);
-    if (previous?.depleted === depleted && quota.observedAt - previous.at < 30000) {
-      if (pending.size > 4096) pending.clear();
-      pending.set(id, quota);
+    const quota = incoming ?? previous?.pending;
+    if (!quota) return;
+    if (incoming && previous && quota.observedAt - previous.at < 30000 &&
+        quotaUnavailableReason(quota, previous.reserve, quota.observedAt) === previous.reason) {
+      previous.pending = quota;
       return;
     }
-    void persist(id, quota);
-  }, {
-    flush: async (id: string) => {
-      const quota = pending.get(id);
-      if (!quota) return;
-      await persist(id, quota);
-    },
-  });
+    recorded.delete(id);
+    const row = await store.getCredential(id);
+    if (!row || (row.quota?.observedAt ?? 0) > quota.observedAt) return;
+    let planType = quota.planType ?? (row.quota?.source === quota.source ? row.quota.planType : undefined);
+    if (!planType && quota.source === "codex" && row.agent === "codex" && row.method === "oauth" && config?.credentialsRoot) {
+      try {
+        planType = await readCodexPlanType(credentialServerDir({ credentialsRoot: config.credentialsRoot }, row.storageDir ?? row.id));
+      } catch { /* ignore */ }
+    }
+    const merged: CredentialQuota = {
+      ...quota,
+      ...(planType ? { planType } : {}),
+      ...(quota.entitlement === undefined && row.quota?.source === quota.source && row.quota.entitlement
+        ? { entitlement: row.quota.entitlement }
+        : {}),
+    };
+    const updated = await store.updateCredential(id, { quota: merged }, row);
+    if (!updated) return;
+    const reserve = { shortPercent: updated.reserveQuotaPercent, weeklyPercent: updated.reserveQuotaWeeklyPercent };
+    if (recorded.size > 4096) recorded.clear();
+    recorded.set(id, { at: quota.observedAt, reserve, reason: quotaUnavailableReason(quota, reserve, quota.observedAt) });
+  }).catch(() => undefined);
+  return Object.assign((id: string, headers: Headers, source: "codex" | "copilot" | "api") => {
+    const quota = headerQuota(headers, source);
+    if (quota) void persist(id, quota);
+  }, { flush: (id: string) => persist(id) });
 }
 
 export function createTaskCredentialQuotaRefresher(deps: {
