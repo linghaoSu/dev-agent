@@ -8,7 +8,7 @@ import type { AgentRunner, BatchExecutionOptions, ExecutePromptOptions } from "@
 import { TaskExecutionUnconfirmedError } from "@ci-agent/runner/src/agent-runner.ts";
 import { codexForkFrameForOutput, composeRedactors, finalAssistantMessage, tokenUsagePhaseLog, createPatternRedactor, createSecretRedactor, createTaskRedactor, GITLAB_REVIEW_NOTE_RERUN_REASON, parseAgentTranscript, preferenceSourceLabel, redactDeep, type AgentLog, type AgentName, type GitLabContextSnapshot, type IssueContextSnapshot, type MergeRequestContextSnapshot, type SecretRedactor, type Task } from "@ci-agent/shared";
 import { cleanupTerminalBrowserResources } from "./browser-cleanup.ts";
-import { canRunDockerPlaywrightReview, skipDockerSelenium, usesDockerPlaywright, verifyDockerReviewHead } from "./docker-playwright-preview.ts";
+import { canRunDockerPlaywrightReview, isDockerReview, skipDockerSelenium, usesDockerPlaywright } from "./docker-playwright-preview.ts";
 import { ISSUE_PLANNED_IMPLEMENTATION_LABELS, gitlabUserAuthConfigured, reviewIncrementalConfig, workspaceBusyConfig, type AppConfig } from "./config.ts";
 import type { PromptContribution, ReviewContextPort } from "./ports/review-context.ts";
 import type { ModulePorts } from "./ports/capability-module.ts";
@@ -27,6 +27,7 @@ import { applyTaskPrecheck, runLaneTask, type LaneTaskRunnerDeps } from "./lane-
 import type { AgentInputWriter, AgentMainRoundInput, AgentRoundOutcome, AgentRoundRunner, AgentTaskContext, AgentTaskHandler } from "./ports/task-handler.ts";
 import type { PreparedProjectPlatformInputs, ProjectReferenceInput } from "./ports/project-platform-input.ts";
 import { codexRolloutModel, findCodexExecSession, promoteLatestCodexExecSession, updateCodexExecSessionBinding } from "./agents/codex/session-history.ts";
+import { resolveVisualReview, visualReviewNote } from "./review-visual-verification.ts";
 import { pinVisualReview } from "./runtime/substrate/visual-review.ts";
 import { isPublicMergeRequestAsk, isPinnedSubstratePrivateQuestion, isPinnedSubstrateReview, isWaitingForSubstrateWorker, savedRunnerRoute, SUBSTRATE_WORKER_WAIT_KEY } from "./runner-route.ts";
 import type { SubstrateReviewDispatcher } from "./runtime/substrate/review-dispatch.ts";
@@ -1868,9 +1869,15 @@ export class Worker {
         });
         // Never accept a browser grant from a webhook or a previous execution.
         delete launchPayload.dockerPlaywrightReview;
-        const browserReview = Boolean(this.config.browserArtifactRoot) &&
-          canRunDockerPlaywrightReview(this.config, { ...executionTask, payload: launchPayload }) &&
-          await verifyDockerReviewHead(executionTask, this.preparation.gitlabClient, runnerAbortController.signal);
+        delete launchPayload.dockerVisualReview;
+        const skipSelenium = skipDockerSelenium(this.config, executionTask);
+        const visual = skipSelenium && isDockerReview(executionTask)
+          ? await resolveVisualReview({ ...executionTask, payload: launchPayload }, this.store, this.preparation.gitlabClient,
+              probe => Boolean(this.config.browserArtifactRoot) && canRunDockerPlaywrightReview(this.config, probe),
+              runnerAbortController.signal, true)
+          : undefined;
+        if (visual) launchPayload.dockerVisualReview = visual;
+        const browserReview = visual?.status === "enabled";
         if (browserReview) launchPayload.dockerPlaywrightReview = executionTask.id;
         const stamped = await this.store.updateTaskIfStatusAndRunOwner(executionTask.id, "RUNNING", runOwner, { payload: launchPayload });
         if (stamped) {
@@ -2043,7 +2050,6 @@ export class Worker {
         }
         const browserPolicy = this.config.playwrightBrowser;
         const allowedOrigins = browserPolicy?.projectOrigins[String(executionTask.project.id)];
-        const skipSelenium = skipDockerSelenium(this.config, executionTask);
         let playwrightBrowser: BatchExecutionOptions["playwrightBrowser"];
         if (browserReview || (!executionTask.containerId && executionTask.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION")) {
           playwrightBrowser = (browserReview ? undefined : this.preparation.dockerPlaywrightBrowser?.(executionTask)) ??
@@ -2056,7 +2062,10 @@ export class Worker {
         if (browserReview && (!stamped || !playwrightBrowser || !state.issuedProxyToken || injection.hostDir)) {
           throw new Error("Docker Playwright review requires a task-bound model gateway");
         }
-        if (skipSelenium && !playwrightBrowser && !(executionTask.command?.kind === "review" && executionTask.command.integration === false)) {
+        if (visual && stamped) {
+          const note = visualReviewNote(visual.status);
+          if (note) await this.store.addLog(executionTask.id, "system", note);
+        } else if (!visual && skipSelenium && !playwrightBrowser) {
           await this.store.addLog(executionTask.id, "system", "当前任务不满足 Playwright 隔离要求，将继续执行，页面未验证。");
         }
         // §19.6.2: an MR_UPDATED_REVIEW may review only what changed since the last completed review.
@@ -2116,7 +2125,9 @@ export class Worker {
             gitLabContextSnapshot,
             runnerContextPreparation.contextReuse,
             env,
-            [],
+            browserReview ? [
+              "This MR matched a visual verification rule. Try a safe interaction on the approved preview for this change, check its result and capture a screenshot. If blocked, continue the review and report what remains unverified.",
+            ] : [],
             {
               ...(projectPrompt ? { projectPrompt } : {}),
               integrationParamPrefixes: this.config.integrationParamPrefixes ?? [],

@@ -5,7 +5,6 @@ import { constants } from "node:fs";
 import { lstat, mkdir, open, realpath, rm } from "node:fs/promises";
 import path from "node:path";
 import type { Task } from "@ci-agent/shared";
-import type { GitLabClient } from "@ci-agent/gitlab";
 import type { AppConfig } from "./config.ts";
 import type { PlaywrightPreviewFrameSource, PlaywrightPreviewLease } from "./ports/playwright-preview.ts";
 
@@ -37,20 +36,6 @@ export function skipDockerSelenium(config: Pick<AppConfig, "playwrightBrowser">,
 // container can write anywhere under its browser mount, including sibling tasks.
 export function hasIsolatedReviewArtifacts(task: Pick<Task, "id"> & Partial<Pick<Task, "payload">>): boolean {
   return (task.payload as { dockerPlaywrightReview?: unknown } | undefined)?.dockerPlaywrightReview === task.id;
-}
-
-export async function verifyDockerReviewHead(task: Task, gitlab: Partial<Pick<GitLabClient, "getMergeRequest">> | undefined,
-  signal: AbortSignal): Promise<boolean> {
-  if (!task.mergeRequest || !task.headSha || !gitlab?.getMergeRequest) return false;
-  const project = task.project.id;
-  try {
-    const mr = await gitlab.getMergeRequest(project, task.mergeRequest.iid, AbortSignal.any([signal, AbortSignal.timeout(8_000)]));
-    return mr.state === "opened" && mr.iid === task.mergeRequest.iid && mr.source_project_id === project &&
-      mr.target_project_id === project && (mr.sha ?? mr.diff_refs?.head_sha) === task.headSha;
-  } catch {
-    signal.throwIfAborted();
-    return false;
-  }
 }
 
 export function canRunDockerPlaywrightReview(config: Pick<AppConfig, "playwrightBrowser">, task: Task): boolean {

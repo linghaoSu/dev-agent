@@ -39,10 +39,17 @@ function fixture(overrides: Partial<VisualRules>, enabled = true, task = base) {
 }
 
 describe("native visual verification", () => {
+  it("keeps --no-integration off even for all MRs and omits browser guidance", async () => {
+    const f = fixture({ all: true }, true, { ...base,
+      command: { kind: "review", scope: "diff", integration: false } } as Task);
+    expect((await f.run()).warning).toBeUndefined();
+    expect(f.data).toEqual({ substrateVisualVerification: "off" });
+    expect(f.gitlab.getMergeRequest).not.toHaveBeenCalled();
+  });
   it("does not read metadata while off or for empty rules, and ignores project prompts and webhook labels", async () => {
     for (const enabled of [false, true]) {
       const f = fixture(enabled ? { promptKeywords: ["visual"] } : { mrLabels: ["ui"] }, enabled);
-      await f.run();
+      expect((await f.run()).warning).toBeUndefined();
       expect(f.data.substrateVisualVerification).toBe(enabled ? "unmatched" : "off");
       expect(f.gitlab.getMergeRequest).not.toHaveBeenCalled();
       expect(f.gitlab.listMergeRequestClosesIssuesPage).not.toHaveBeenCalled();
