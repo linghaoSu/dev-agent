@@ -484,6 +484,53 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
 });
 
 describe("webhook async preparation", () => {
+  it.each([
+    [1, "ci-agent-mr-123-45"],
+    [2, "ci-agent-mr-123-45-g2"],
+  ] as const)("starts a Docker /fix plan on a containerless MR in generation %i", async (generation, containerName) => {
+    const store = new InMemoryStore();
+    const headSha = "sha-from-payload";
+    // Substrate establishes the MR lifecycle without a Docker container or checkout.
+    await store.upsertMergeRequestLifecycle({
+      projectId: 123, mergeRequestIid: 45, generation, headSha, status: "OPEN", containerId: "", workspacePath: "",
+    });
+    await store.upsertRunPreference({ scopeKind: "project", scopeRef: "123" }, {
+      perAgent: { opencode: { model: "fixture/model" } },
+    });
+    const runner = {
+      ensurePersistentContainer: vi.fn(),
+      executePromptInContainer: vi.fn(async () => 0),
+      stopPersistentContainer: vi.fn(),
+    } as unknown as DockerAgentRunner;
+    const app = await createServerApp({
+      config: createConfig(), store, runner, queue: createQueue(),
+      gitlabClient: { getMergeRequest: vi.fn(async () => ({ sha: headSha, state: "opened" })) },
+    });
+    try {
+      const response = await app.inject({
+        method: "POST", url: "/gitlab/webhook",
+        payload: reviewNotePayload("/fix --agent opencode --no-inherit-context Handle an empty list"),
+      });
+      const { taskId } = response.json<{ taskId: string }>();
+      expect(await store.getTask(taskId)).toMatchObject({ trigger: "MR_FIX_PLAN", agent: "opencode", generation });
+      const workspacePath = "/tmp/ci-agent/" + containerName;
+      const worker = await createEnforceWorker(store, createConfig(), runner, undefined, {
+        workspaceProvider: {
+          prepareMergeRequest: async () => ({ workspacePath, headSha }),
+          prepareIssue: vi.fn(), discardIssueWorkspace: vi.fn(), isWorkspaceDirty: vi.fn(async () => false),
+        },
+      });
+      await worker.processTask(taskId);
+      expect(runner.ensurePersistentContainer).toHaveBeenCalledWith(expect.objectContaining({ containerName }));
+      expect(runner.executePromptInContainer).toHaveBeenCalledWith(expect.objectContaining({ containerName }), expect.any(Object));
+      const location = { containerId: containerName, workspacePath, generation };
+      expect(await store.getTask(taskId)).toMatchObject({ status: "COMPLETED", ...location });
+      expect(await store.getMergeRequestLifecycle(123, 45)).toMatchObject({ status: "OPEN", ...location });
+    } finally {
+      await app.close();
+    }
+  });
+
   it("queues an assigned MR task without running Git or Docker before acknowledgement", async () => {
     const store = new InMemoryStore();
     vi.spyOn(store, "createAuditEvent").mockRejectedValue(new Error("audit unavailable"));
