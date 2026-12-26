@@ -51,7 +51,15 @@ bash deploy/release.sh up "$tag" --prepull
 
 脚本将发布清单中的四个摘要、各 Agent 的 Runner 覆盖镜像、`CODING_AGENT_ADDONS` 中的 Docker 和 Substrate 镜像合为一份拉取清单。使用配置文件里的镜像设置，忽略终端同名变量。更新扩展摘要前请单独[验证回执](./agent-addons)。缺少摘要、使用可变引用或拉取失败时，脚本不会写入新配置或切换服务。省略该参数可沿用原拉取顺序。
 
-每次成功拉取都会记录镜像摘要和耗时（毫秒）。此步骤验证 Compose 主机能取得镜像。外部 Substrate 角色镜像、工作节点缓存和路由仍由集群管理。Redis 作为 Compose 依赖单独拉取。
+Compose 主机只拉取 Docker 镜像，分别记录摘要和耗时（毫秒）。Redis 作为 Compose 依赖单独拉取。Substrate 扩展可使用仅集群内可访问的仓库。若有此类扩展，运行上述命令前由集群管理员[预热全部目标节点](../../development/ax-runtime#routing-and-sessions)，逐节点核对本次发布请求和摘要均成功后，在新目录生成私有回执 `deploy/.substrate-prewarm.json`。下例为合成数据。
+
+```json
+{"tag":"v0.0.0-nightly.20270101","commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","workers":{"worker-a":["registry.example.invalid/ink-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]}}
+```
+
+接收端核对标签、提交和所列每个节点的完整 Substrate 扩展引用。缺少回执或不匹配时停止。节点清单与回执真实性由集群管理员负责。Compose 主机不会拉取集群内引用。外部 Substrate 角色镜像和路由仍单独升级。
+
+**Compose release installation** 的 `release-pulls-serial` 和 `release-pulls-parallel` 制品各记录五轮冷缓存拉取。按共享层摘要配对，比较总耗时、仓库响应字节数和共享层每次 GET 的耗时。CI 使用合成回环仓库。目标网络确认提速且没有新增失败后再采用并行方式。
 
 ## 运维手册
 

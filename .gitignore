@@ -4,6 +4,7 @@ dist
 .env
 .env.local
 deploy/.nightly/
+deploy/.substrate-prewarm.json
 deploy/.release.*/
 coverage
 *.log

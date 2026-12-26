@@ -51,7 +51,15 @@ bash deploy/release.sh up "$tag" --prepull
 
 The pull plan combines the four verified release digests with the approved agent overrides and Docker and Substrate images in `CODING_AGENT_ADDONS`. Put these settings in the environment file. This mode ignores shell overrides for these images. Verify [add-on receipts](./agent-addons) separately before updating their pins. A missing digest, mutable reference or failed pull stops before the new settings are installed or services change. Omit the flag to use the original pull sequence.
 
-Each successful pull reports its digest and elapsed milliseconds. This checks availability on the Compose host. External Substrate role images, worker caches and routing remain under cluster control. Redis is a separate Compose dependency.
+The Compose host pulls Docker images and reports the digest and elapsed milliseconds for each one. Redis is a separate Compose dependency. A Substrate add-on can use a cluster-only registry. Before running either command, the cluster operator must [prewarm every target worker](../development/ax-runtime#routing-and-sessions) and supply a private `deploy/.substrate-prewarm.json` in the new checkout. For example, after verifying success for the release request and the exact digest on each worker, the operator can export the following record.
+
+```json
+{"tag":"v0.0.0-nightly.20270101","commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","workers":{"worker-a":["registry.example.invalid/ink-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]}}
+```
+
+The receiver checks the release tag, commit and full set of Substrate add-on references for each listed worker. It stops on missing or mismatched evidence. The cluster operator owns the worker inventory and receipt integrity. The Compose host never pulls those cluster references. External Substrate role upgrades and routing remain separate.
+
+**Compose release installation** publishes five cold runs each in `release-pulls-serial` and `release-pulls-parallel`. Compare matching shared digests, elapsed milliseconds, registry response bytes and the duration of every shared-layer GET. These measurements use a synthetic loopback registry. Keep the existing strategy unless the target network also shows a speedup without extra failures.
 
 ## Operator handbook
 

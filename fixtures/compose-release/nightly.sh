@@ -80,6 +80,7 @@ publish() {
       prerelease:true,draft:false,published_at:"2027-01-01T04:00:00Z",
       assets:[{name:"deployment-manifest.json",state:"uploaded",digest:$digest}]}]
   ' manifest > releases
+  jq --arg image "$substrate_addon" '{tag,commit,workers:{"worker-a":[$image],"worker-b":[$image]}}' manifest > deploy/.substrate-prewarm.json
 }
 run() { bash deploy/release.sh nightly > log 2>&1 || { cat log >&2; return 1; }; }
 reject() { if run; then echo 'Unexpected rollout'; exit 1; fi; grep -Fq "$1" log; }
@@ -94,12 +95,18 @@ publish
 echo ' ' >> manifest
 reject 'digest mismatch'
 publish
-for image in "$(jq -r .images.runner manifest)" "$docker_addon" "$substrate_addon"; do
+for image in "$(jq -r .images.runner manifest)" "$docker_addon"; do
   missing=$image reject 'No rollout or migration'
   cmp initial deploy/.env
   test ! -e events
   test ! -e deploy/.nightly/pending
 done
+rm deploy/.substrate-prewarm.json
+reject 'Require deploy/.substrate-prewarm.json'
+jq --arg image "$substrate_addon" '{tag,commit,workers:{"worker-a":[$image],"worker-b":[]}}' manifest > deploy/.substrate-prewarm.json
+reject 'Require deploy/.substrate-prewarm.json'
+test ! -e events
+cmp initial deploy/.env
 for day in 20270101 20270102 20270103; do
   publish
   : > pulled
@@ -108,7 +115,7 @@ for day in 20270101 20270102 20270103; do
   grep -Fx "RUNNER_IMAGE=$(jq -r .images.runner manifest)" deploy/.env
   run
   grep -F 'Already deployed' log
-  diff -u <({ jq -r '.images[]' manifest; echo "$docker_addon"; echo "$substrate_addon"; } | sort) <(sort pulled)
+  diff -u <({ jq -r '.images[]' manifest; echo "$docker_addon"; } | sort) <(sort pulled)
 done
 test "$(grep -c '^migrate$' events)" == 3
 day=20270104
