@@ -8,7 +8,7 @@ import { TaskExecutionUnconfirmedError, type AgentRunner, type AuthCheckOptions,
 import type { RetainedContainerExecution } from "@ci-agent/runner/src/agent-runner.ts";
 import { startDockerCodexOAuthEgress } from "@ci-agent/runner/src/docker-codex-oauth-egress.ts";
 import type { AppConfig } from "../../config.ts";
-import { canTunnelNativeDockerCodexOAuth, dockerPlaywrightPreviewMount, prepareDockerPlaywrightPreview } from "../../docker-playwright-preview.ts";
+import { canTunnelNativeDockerCodexOAuth, dockerPlaywrightPreviewMount, hasIsolatedReviewArtifacts, isDockerReview, prepareDockerPlaywrightPreview } from "../../docker-playwright-preview.ts";
 import type { TaskExecutionCleanup } from "../../ports/task-execution-cleanup.ts";
 import type { TaskExecutionObservation } from "../../ports/task-execution-observation.ts";
 import type { RetainedReviewExecutionRecovery, ReviewExecutionReceiptResult } from "../../ports/task-execution-recovery.ts";
@@ -35,11 +35,11 @@ export function isolatedCodexOAuthIssue(
     options.dockerNetwork === "none" && canTunnelNativeDockerCodexOAuth(config, task);
 }
 
-export function isolatedCodexIssueBinding(
+export function isolatedCodexResponsesBinding(
   task: Task, options: Pick<ExecutePromptOptions, "dockerNetwork" | "playwrightBrowser" | "env">, copilot?: ScopedCopilotResponses,
 ) {
   const provider = providerResolvedFromTask(task);
-  if (task.agent !== "codex" || task.trigger !== "ISSUE_PLAN_APPROVED_IMPLEMENTATION" ||
+  if (task.agent !== "codex" || (task.trigger !== "ISSUE_PLAN_APPROVED_IMPLEMENTATION" && !isDockerReview(task)) ||
       !options.playwrightBrowser || options.dockerNetwork !== "none" || !provider?.credentialId) return;
   if (provider.actual === "copilot" && copilot) {
     return { target: { kind: "copilot" as const, path: copilot.path }, token: copilot.token };
@@ -177,7 +177,10 @@ export function createDockerTaskRuntime(
 
       const launchOptions = reserveCredential ? { ...options, reserveDisposableCredential: reserveCredential } : options;
       const generation = task.generation ?? 1;
-      const binding = isolatedCodexIssueBinding(task, options, copilotResponses);
+      const binding = isolatedCodexResponsesBinding(task, options, copilotResponses);
+      if (options.playwrightBrowser && isDockerReview(task) && (!binding || !hasIsolatedReviewArtifacts(task))) {
+        throw new Error("Docker Playwright review requires a verified task and scoped Codex Responses transport");
+      }
       const nativeOAuth = isolatedCodexOAuthIssue(config, task, options);
       const ownership = { root: config.workspaceRoot, signal: options.abortSignal,
         async stillCurrent() {
@@ -204,14 +207,16 @@ export function createDockerTaskRuntime(
       try {
         let isolatedOptions: ExecutePromptOptions = launchOptions;
         if (relay) {
-          const markdown = await readApprovedIssuePlanMarkdown(store, task);
-          const source = path.join(path.dirname(relay.socketPath), "approved-issue-plan.md");
-          await writeFile(source, markdown, { mode: 0o600, flag: "wx" });
           isolatedOptions = {
             ...launchOptions,
             providerTransport: { kind: nativeOAuth ? "codex-oauth-connect" : "codex-responses", socketPath: relay.socketPath },
-            volumeMounts: [...(launchOptions.volumeMounts ?? []), { source, destination: dockerApprovedIssuePlanPath, readOnly: true }],
           };
+          if (task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION") {
+            const markdown = await readApprovedIssuePlanMarkdown(store, task);
+            const source = path.join(path.dirname(relay.socketPath), "approved-issue-plan.md");
+            await writeFile(source, markdown, { mode: 0o600, flag: "wx" });
+            isolatedOptions.volumeMounts = [...(launchOptions.volumeMounts ?? []), { source, destination: dockerApprovedIssuePlanPath, readOnly: true }];
+          }
         }
         if (!isolatedOptions.playwrightBrowser?.preview || !config.browserArtifactRoot) {
           return await runner.executePrompt(isolatedOptions, events);

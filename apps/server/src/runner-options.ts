@@ -1,4 +1,5 @@
 import { isPinnedSubstrateReview } from "./runner-route.ts";
+import { hasIsolatedReviewArtifacts } from "./docker-playwright-preview.ts";
 import { browserPreviewUrlForTask } from "./browser-artifacts.ts";
 import type { AgentName, Task } from "@ci-agent/shared";
 import type { DockerVolumeMount } from "@ci-agent/runner";
@@ -264,8 +265,9 @@ export function browserTaskArtifactDir(
   if (!config.browserArtifactRoot) {
     return undefined;
   }
-  // Native artifacts must never resolve through the Docker-writable MR mount.
-  const mrRoot = isPinnedSubstrateReview({ payload: task.payload }) ? undefined : mergeRequestBrowserArtifactRoot(task, config);
+  // Isolated artifacts must never resolve through the Docker-writable MR mount.
+  const mrRoot = isPinnedSubstrateReview({ payload: task.payload }) || hasIsolatedReviewArtifacts(task)
+    ? undefined : mergeRequestBrowserArtifactRoot(task, config);
   if (mrRoot) {
     return `${mrRoot}/${task.id}`;
   }
@@ -285,7 +287,8 @@ export function browserTaskArtifactDirCandidates(
   if (!preferred) {
     return [];
   }
-  if (isPinnedSubstrateReview({ payload: task.payload }) || !task.mergeRequest || !task.project || !config.browserArtifactRoot) {
+  if (isPinnedSubstrateReview({ payload: task.payload }) || hasIsolatedReviewArtifacts(task) ||
+      !task.mergeRequest || !task.project || !config.browserArtifactRoot) {
     return [preferred];
   }
   return [preferred, `${config.browserArtifactRoot}/${task.id}`];

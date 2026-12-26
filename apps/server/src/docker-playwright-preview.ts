@@ -5,6 +5,7 @@ import { constants } from "node:fs";
 import { lstat, mkdir, open, realpath, rm } from "node:fs/promises";
 import path from "node:path";
 import type { Task } from "@ci-agent/shared";
+import type { GitLabClient } from "@ci-agent/gitlab";
 import type { AppConfig } from "./config.ts";
 import type { PlaywrightPreviewFrameSource, PlaywrightPreviewLease } from "./ports/playwright-preview.ts";
 
@@ -20,12 +21,50 @@ export function isDockerPreviewTask(task: Task): boolean {
   return !isPinnedSubstrateReview(task) && savedRunnerRoute(task) !== "ax";
 }
 
+export function isDockerReview(task: Task): boolean {
+  return isDockerPreviewTask(task) && Boolean(task.mergeRequest) && !task.issue && !task.privateReviewQuestion &&
+    (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "MR_UPDATED_REVIEW" || task.trigger === "SLASH_REVIEW");
+}
+
+export function skipDockerSelenium(config: Pick<AppConfig, "playwrightBrowser">, task: Task): boolean {
+  const listed = Boolean(config.playwrightBrowser?.projectOrigins[String(task.project.id)]);
+  return isDockerReview(task)
+    ? listed || (task.command?.kind === "review" && task.command.integration === false)
+    : listed && isDockerPreviewTask(task) && task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION" && !task.containerId;
+}
+
+// Only the verified task's own artifact directory is usable. The retained MR
+// container can write anywhere under its browser mount, including sibling tasks.
+export function hasIsolatedReviewArtifacts(task: Pick<Task, "id"> & Partial<Pick<Task, "payload">>): boolean {
+  return (task.payload as { dockerPlaywrightReview?: unknown } | undefined)?.dockerPlaywrightReview === task.id;
+}
+
+export async function verifyDockerReviewHead(task: Task, gitlab: Partial<Pick<GitLabClient, "getMergeRequest">> | undefined,
+  signal: AbortSignal): Promise<boolean> {
+  if (!task.mergeRequest || !task.headSha || !gitlab?.getMergeRequest) return false;
+  const project = task.project.id;
+  try {
+    const mr = await gitlab.getMergeRequest(project, task.mergeRequest.iid, AbortSignal.any([signal, AbortSignal.timeout(8_000)]));
+    return mr.state === "opened" && mr.iid === task.mergeRequest.iid && mr.source_project_id === project &&
+      mr.target_project_id === project && (mr.sha ?? mr.diff_refs?.head_sha) === task.headSha;
+  } catch {
+    signal.throwIfAborted();
+    return false;
+  }
+}
+
 export function usesDockerPlaywright(config: Pick<AppConfig, "playwrightBrowser" | "runnerDockerNetwork" | "serverEgressProxy">, task: Task): boolean {
-  if (!isDockerPreviewTask(task) || task.containerId || task.trigger !== "ISSUE_PLAN_APPROVED_IMPLEMENTATION" ||
-      !config.playwrightBrowser?.projectOrigins[String(task.project.id)]) return false;
+  if (!isDockerPreviewTask(task) || !config.playwrightBrowser?.projectOrigins[String(task.project.id)]) return false;
+  const provider = providerResolvedFromTask(task);
+  if (isDockerReview(task)) {
+    if (task.command?.kind === "review" && task.command.integration === false) return false;
+    if (task.mergeRequest?.sourceProject && task.mergeRequest.sourceProject.id !== task.project.id) return false;
+    return task.agent === "codex" && Boolean(provider?.credentialId) && (provider?.actual === "copilot" ||
+      (provider?.actual === "custom" && (provider.gateway === "codex-apikey" || provider.gateway === "codex-native-oauth")));
+  }
+  if (task.containerId || task.trigger !== "ISSUE_PLAN_APPROVED_IMPLEMENTATION") return false;
   if (config.runnerDockerNetwork === "none") return true;
   // Bound Codex providers with a supported model transport can use a task-private socket.
-  const provider = providerResolvedFromTask(task);
   return task.agent === "codex" && Boolean(provider?.credentialId) &&
     (provider?.actual === "copilot" || (provider?.actual === "custom" && provider.gateway !== undefined) ||
       canTunnelNativeDockerCodexOAuth(config, task));

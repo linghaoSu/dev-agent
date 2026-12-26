@@ -77,6 +77,8 @@ export interface PrepareReviewViewSnapshotInput {
   requiredShas?: string[];
   /** The MR's shared workspace (the lifecycle's `workspacePath`), read only. */
   sourceWorkspace?: string;
+  /** Disposable review agents may write Git objects. Never share their inodes with a retained checkout. */
+  copyObjects?: boolean;
   /** Network fallback for commits the MR workspace does not have (or when there is none). */
   fetchMissing?: (snapshotPath: string, shas: string[]) => Promise<void>;
   log?: (message: string) => Promise<unknown> | unknown;
@@ -110,7 +112,8 @@ export async function prepareReviewViewSnapshot(input: PrepareReviewViewSnapshot
       ? path.resolve(input.sourceWorkspace)
       : undefined;
     if (source) {
-      await git(["clone", "--local", "--no-checkout", "--template=", "-q", source, snapshotPath]);
+      await git(["clone", "--local", ...(input.copyObjects ? ["--no-hardlinks"] : []),
+        "--no-checkout", "--template=", "-q", source, snapshotPath]);
       // The clone maps the source's branches to origin/*; the source's own
       // remote-tracking refs (origin/<target>, origin/<source>) are what a
       // review resumed from the MR workspace knows, so they come along too.

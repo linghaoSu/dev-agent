@@ -3,6 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { Task } from "@ci-agent/shared";
 import type { AppConfig } from "../config.ts";
+import { hasIsolatedReviewArtifacts } from "../docker-playwright-preview.ts";
 import { activePlaywrightPreviewLease, type PlaywrightPreviewFrame, type PlaywrightPreviewFrameSource, type PlaywrightPreviewLease } from "../ports/playwright-preview.ts";
 import type { TaskStore } from "../store.ts";
 import { oauthUserFromRequest } from "./gitlab-user-auth.ts";
@@ -26,10 +27,11 @@ export function isPlaywrightPreviewPath(url: string): boolean {
 
 export function registerPlaywrightPreviewRoutes(
   app: FastifyInstance,
-  { config, store, framesForTask, native }: {
+  { config, store, framesForTask, reviewTaskForUser, native }: {
     config: AppConfig;
     store: Pick<TaskStore, "getTask">;
     framesForTask(task: Task): PlaywrightPreviewFrameSource | undefined;
+    reviewTaskForUser?: RouteAccess["taskForUser"];
     native?: {
       framesForTask(task: Task): PlaywrightPreviewFrameSource | undefined;
       taskForUser: RouteAccess["taskForUser"];
@@ -61,13 +63,14 @@ export function registerPlaywrightPreviewRoutes(
     const task = await store.getTask(taskId);
     const lease = activePlaywrightPreviewLease(task);
     const nativeFrames = task && lease && native?.framesForTask(task);
-    if (native && lease && nativeFrames) {
-      const authorized = activePlaywrightPreviewLease(await native.taskForUser(request, reply, taskId, REPORTER_ACCESS));
-      if (authorized && sameLease(lease, authorized)) return { lease, frames: nativeFrames };
+    const frames = nativeFrames ?? (task && lease ? framesForTask(task) : undefined);
+    if (task && lease && frames && (nativeFrames || hasIsolatedReviewArtifacts(task))) {
+      const read = nativeFrames ? native?.taskForUser : reviewTaskForUser;
+      const authorized = read && activePlaywrightPreviewLease(await read(request, reply, taskId, REPORTER_ACCESS));
+      if (authorized && sameLease(lease, authorized)) return { lease, frames };
       if (!reply.sent) reply.code(404).send();
       return;
     }
-    const frames = task && lease ? framesForTask(task) : undefined;
     if (lease && frames) return { lease, frames };
     reply.code(404).send();
   }
