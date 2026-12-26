@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import type { Task } from "../packages/shared/src/types.ts";
+import { InMemoryStore } from "../apps/server/src/store.ts";
 import {
   createNativeLiveAnswerWorker, nativeAnswerScope, nativeTurnNoteDigest, type LiveAnswerExchange,
 } from "../apps/server/src/runtime/substrate/live-answer-worker.ts";
@@ -8,7 +9,7 @@ import {
 const approved = { text: "Selected private input", answer: "Selected private response" };
 const publicAnswer = "This branch handles the null check.";
 
-function fixture() {
+async function fixture() {
   const approvalId = randomUUID();
   const liveSelection = { sessionId: randomUUID(), turnId: approvalId };
   const payload = {
@@ -25,6 +26,9 @@ function fixture() {
   let reserved = false;
   let exchange: LiveAnswerExchange;
   const unregister = vi.fn();
+  const store = new InMemoryStore();
+  await store.updateProjectSettings(task.project.id, { projectPrompt: "Current project instructions" });
+  await store.updateGroupSettings("test", { promptLanguage: "en" });
   const deps = {
     turns: { verify: vi.fn(async () => true), read: vi.fn(async () => ({ ...approved, other: "Unselected item" })) },
     authorize: vi.fn(async () => true),
@@ -34,7 +38,7 @@ function fixture() {
       return true;
     }),
     live: vi.fn(async () => true),
-    projectPrompt: vi.fn(async () => "Current project instructions"),
+    store,
     redact: (value: string) => value.replaceAll("fixture-secret", "[redacted]"),
     register: vi.fn((entry: LiveAnswerExchange) => { exchange = entry; return unregister; }),
     execute: vi.fn<Parameters<typeof createNativeLiveAnswerWorker>[0]["execute"]>(async ({ assertLive, settle }) => {
@@ -42,8 +46,11 @@ function fixture() {
       const { inputSha256, input, consume, stage } = exchange;
       expect(await settle()).toBe(false);
       expect(await consume(inputSha256)).toBe(false);
+      await store.updateGroupSettings("test", { promptLanguage: "zh-CN" });
       const prompt = await input();
       expect(prompt).toContain("Current project instructions");
+      expect(prompt).toContain("in English");
+      expect(prompt).not.toContain("使用简体中文");
       expect(prompt).toContain(JSON.stringify({ question: "Why?", approvedTerminalTurn: approved }));
       expect(prompt).not.toContain("Unselected item");
       expect(createHash("sha256").update(prompt!).digest("hex")).toBe(inputSha256);
@@ -66,7 +73,7 @@ function fixture() {
 
 describe("approved native terminal answer Worker", () => {
   it("issues one bound input and sends only the sanitized final answer even under redelivery", async () => {
-    const { run, task, deps, getExchange, unregister } = fixture();
+    const { run, task, deps, getExchange, unregister } = await fixture();
     const initial = JSON.stringify(task);
     const outcomes = await Promise.allSettled([run(), run()]);
     expect(outcomes.filter(item => item.status === "fulfilled")).toHaveLength(1);
@@ -84,7 +91,7 @@ describe("approved native terminal answer Worker", () => {
 
   it.each(["detached", "cancelled", "changed-authority", "lost-lease", "unknown-model", "unknown-publish", "echo"])(
     "refuses to repeat the original attempt after %s", async mode => {
-      const { deps, run, controller, getExchange, unregister } = fixture();
+      const { deps, run, controller, getExchange, unregister } = await fixture();
       if (mode === "unknown-publish") {
         deps.publishOnce.mockRejectedValueOnce(new Error(approved.text));
       } else {
@@ -109,7 +116,7 @@ describe("approved native terminal answer Worker", () => {
     });
 
   it("rejects a different owner, route, credential or comment before consuming the terminal attachment", async () => {
-    const { task, payload, run, deps } = fixture();
+    const { task, payload, run, deps } = await fixture();
     for (const changed of [
       { ...task, runOwner: "other" },
       { ...task, triggerActor: { ...task.triggerActor!, gitlabUserId: 8 } },

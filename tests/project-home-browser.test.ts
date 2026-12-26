@@ -39,6 +39,7 @@ const reviewSettings = { ...projectMode, timing: "immediate",
   inheritedTiming: { timing: "on_open", source: { layer: "system" } },
 };
 const fieldWrites = [];
+let promptLanguage = null;
 const credentialWrites = [];
 let releaseIgnore;
 let ignorePreview;
@@ -172,6 +173,16 @@ window.fetch = (input, options) => {
         { timing: body.timing, source: { layer: "project", projectId: 123 } };
     }
     return Promise.resolve(Response.json(reviewSettings));
+  }
+  if (url.pathname === "/api/preferences/project/123/prompt-language" || url.pathname === "/api/preferences/project/789/prompt-language") {
+    if (options?.method === "PUT") {
+      const patch = JSON.parse(options.body);
+      if (Object.keys(patch).join() !== "promptLanguage") throw new Error("Language save overwrote another setting");
+      promptLanguage = patch.promptLanguage;
+    }
+    return Promise.resolve(Response.json({ promptLanguage, effective: promptLanguage
+      ? { value: promptLanguage, source: { layer: "project" } }
+      : { value: "en", source: { layer: "group", groupPath: "sample/moved" } } }));
   }
   if (url.pathname === "/api/preferences/project/123") {
     if (options?.method && options.method !== "GET") {
@@ -712,7 +723,8 @@ try {
       throw new Error("Legacy navigation, untrusted label or disabled skills leaked into project settings");
     if (!panel().textContent.includes("sample/moved/project-123") || panel().textContent.includes("sample/frontend/"))
       throw new Error("Project settings presented the stale profile or URL label as the save target");
-    if (panel().querySelector("input,select") || panel().querySelectorAll("summary").length !== 2)
+    await waitFor(() => row("输出语言")?.textContent.includes("English"), "Missing inherited output language");
+    if (panel().querySelector("input,select") || panel().querySelectorAll("summary").length !== 3)
       throw new Error("Project preferences opened more than the basic rows");
     const rail = document.querySelector('.scope-rail[aria-label="项目设置分区"]');
     const targets = [...rail.querySelectorAll("button")].map(item => item.getAttribute("aria-controls"));
@@ -739,6 +751,20 @@ try {
     };
     if (!fromBookmark) document.querySelector(".view-scroll").scrollTop = 0;
     await captureThemes("settings");
+    if (!fromBookmark) {
+      for (const [choice, label, origin] of [["none", "无语言偏好", "本项目"], ["", "English", "群组 sample/moved"]]) {
+        row("输出语言").click();
+        await waitFor(() => editor("language"), "Missing language editor");
+        const select = editor("language");
+        select.value = choice;
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+        const save = select.closest(".group-preference-field").querySelector(".btn-primary");
+        await waitFor(() => !save.disabled, "Language selection did not mark the field dirty");
+        save.click();
+        await waitFor(() => !editor("language") && row("输出语言").textContent.includes(label) &&
+          row("输出语言").textContent.includes(origin), "Language opt-out or inheritance failed");
+      }
+    }
     row("默认 Agent").click();
     await waitFor(() => editor("default-agent"), "Default agent not editable");
     if (!fromBookmark) await capture("project-wide-settings-expanded");
@@ -788,7 +814,7 @@ try {
     }
     panel().querySelector(".group-preference-more").click();
     await waitFor(() => row("Codex 推理强度"), "Missing effort row");
-    if (panel().querySelectorAll("summary").length !== 7) throw new Error("Duplicate project model");
+    if (panel().querySelectorAll("summary").length !== 8) throw new Error("Duplicate project model");
     const originalConfirm = window.confirm;
     let prompts = 0;
     window.confirm = message => message.includes("未保存") && ++prompts === 2;

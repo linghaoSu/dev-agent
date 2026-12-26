@@ -2,8 +2,8 @@
  * Contract-conflict hints for a slot's text (slot-prompt-preview-plan §4.2).
  *
  * A slot text or a skill's supplementary text can only change how a task is
- * done; the output format, result prefixes, push rules, GitLab writes, the
- * workspace and the answer language belong to the CI Agent's contract, and
+ * done; the output format, result prefixes, push rules, GitLab writes and the
+ * workspace belong to the CI Agent's contract, and
  * the prompt's contract-precedence close already makes the contract win.
  * These hints only tell the writer which sentences will have no effect. They
  * never block a save (Q7: warn only): "check how JSON parse errors are
@@ -14,7 +14,7 @@
  * return its result, and the console only displays what they return.
  */
 
-export type SlotTextLintRule = "output-format" | "result-prefix" | "push-permission" | "gitlab-write" | "workspace" | "language";
+export type SlotTextLintRule = "output-format" | "result-prefix" | "push-permission" | "gitlab-write" | "workspace";
 
 export interface SlotTextLint {
   role: string;
@@ -58,11 +58,6 @@ const RULES: readonly Rule[] = [
     rule: "workspace",
     keywords: ["worktree", "git clone", "切换分支", "checkout -b"],
     message: "工作区由 CI Agent 准备，不要另建 worktree、重新克隆或切换分支",
-  },
-  {
-    rule: "language",
-    keywords: ["用英文回答", "answer in English"],
-    message: "最终回答语言固定为中文",
   },
 ];
 

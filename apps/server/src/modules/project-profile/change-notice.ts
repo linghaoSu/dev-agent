@@ -243,7 +243,7 @@ export function changeNoticeInstructions(file = dockerProjectPlatformInputPath(C
     "- `wire`: what deployed callers must do once this change is deployed (only for `effect: \"deploy\"`), e.g. which request field now has to be a UUID, which response field disappeared and what to read instead.",
     "- `upgrade`: what changes in code that upgrades the generated TS client / Go module (type errors, renamed names, new required fields). \"No code change\" is a valid answer.",
     "- `examples` (optional): short before → after snippets, `ts` for generated-TS-client callers and `go` for Go callers, at most 15 lines each.",
-    "Use only what the input says or what follows from it; when the replacement is unknown, say so instead of guessing. Write the notes in the language of the MR description (Chinese if it is Chinese).",
+    "Use only what the input says or what follows from it; when the replacement is unknown, say so instead of guessing.",
     "",
     "Final answer: exactly one JSON object, nothing else:",
     "```json",

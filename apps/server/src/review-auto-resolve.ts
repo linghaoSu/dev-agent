@@ -201,7 +201,7 @@ export function reviewAutoResolveStatement(candidates: readonly ReviewAutoResolv
     "Open review threads: CI Agent raised these findings on earlier commits and they are still unresolved. For each one, verify on the current checkout whether the problem is actually fixed: read the code it points at (it may have moved) and every place the finding names, and do not infer a fix from the commit message or from the code having changed.",
     ...threads,
     [
-      "Add a top-level `resolvedDiscussions` array to the review JSON, next to `changeSummary` and `comments`: `\"resolvedDiscussions\":[{\"discussionId\":\"<id from the list above>\",\"evidence\":\"中文：在当前代码的哪个文件哪一行、如何修复了该问题\"}]`.",
+      "Add a top-level `resolvedDiscussions` array to the review JSON, next to `changeSummary` and `comments`: `\"resolvedDiscussions\":[{\"discussionId\":\"<id from the list above>\",\"evidence\":\"file, line and fix in the current checkout\"}]`.",
       "List a thread only when both hold: you confirmed on the current checkout that the problem no longer exists, and no reply in it says the author will not fix it, disputes the finding, or asks to keep it open.",
       "When in doubt, or when the fix is partial, leave the thread out; it stays open for a human. Use `[]` when none qualifies. This list only decides which threads get resolved; report findings in `comments` exactly as you otherwise would.",
     ].join(" "),

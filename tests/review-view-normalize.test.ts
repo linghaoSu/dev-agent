@@ -825,11 +825,11 @@ describe("normalizeReviewView: V9 staleness", () => {
 });
 
 describe("normalizeReviewView: V10 language", () => {
-  it("V10.language: human-facing text without Chinese is a warning, left unchanged", async () => {
+  it("keeps non-Chinese text without a hardcoded language warning", async () => {
     const title = "Retry index writes when busy";
     const result = await run((raw) => { raw.units[2].title = title; });
     expect(result.status).toBe("READY");
-    expect(result.validation.warnings).toEqual([expect.objectContaining({ rule: "V10.language", path: "units[2].title" })]);
+    expect(result.validation.warnings).toEqual([]);
     expect(unit(result.content, "u3").title).toBe(title);
   });
 });

@@ -76,6 +76,7 @@ import {
   REVIEW_VIEW_SYSTEM_MODES,
   REVIEW_VIEW_TIMING_SCOPE_MODES,
   REVIEW_VIEW_TIMINGS,
+  type PromptLanguage,
   type ReviewViewTiming,
   type ReviewViewTimingScopeMode,
   type ReviewViewScopeMode,
@@ -1049,6 +1050,7 @@ function compareCredentialBindings(a: CredentialBindingRecord, b: CredentialBind
  */
 export interface ProjectSettingsRecord {
   projectId: number;
+  promptLanguage?: PromptLanguage;
   projectPrompt?: string;
   reviewViewMode: ReviewViewScopeMode;
   /** §18.2: this project's own ignore rules. */
@@ -1067,6 +1069,7 @@ export interface ProjectSettingsRecord {
 
 /** A missing key leaves the field alone. */
 export interface ProjectSettingsPatch {
+  promptLanguage?: PromptLanguage | null;
   projectPrompt?: string | null;
   reviewViewMode?: ReviewViewScopeMode;
   reviewViewIgnoreRules?: ReviewViewIgnoreRule[];
@@ -1084,6 +1087,7 @@ export function defaultProjectSettings(projectId: number): ProjectSettingsRecord
 /** Per-group switches, keyed by the group's full path like a run preference's group scope. */
 export interface GroupSettingsRecord {
   groupPath: string;
+  promptLanguage?: PromptLanguage;
   reviewViewMode: ReviewViewScopeMode;
   /** §18.2: this group's own ignore rules. */
   reviewViewIgnoreRules: ReviewViewIgnoreRule[];
@@ -1097,6 +1101,7 @@ export interface GroupSettingsRecord {
 }
 
 export interface GroupSettingsPatch {
+  promptLanguage?: PromptLanguage | null;
   reviewViewMode?: ReviewViewScopeMode;
   reviewViewIgnoreRules?: ReviewViewIgnoreRule[];
   reviewAutoResolveMode?: ReviewViewScopeMode;
@@ -1112,6 +1117,7 @@ export function defaultGroupSettings(groupPath: string): GroupSettingsRecord {
 
 /** The deployment-wide switches edited from the console (one row). */
 export interface SystemSettingsRecord {
+  promptLanguage?: PromptLanguage;
   reviewViewMode: ReviewViewSystemMode;
   /** §18.2: the system's ignore rules. */
   reviewViewIgnoreRules: ReviewViewIgnoreRule[];
@@ -1125,6 +1131,7 @@ export interface SystemSettingsRecord {
 }
 
 export interface SystemSettingsPatch {
+  promptLanguage?: PromptLanguage | null;
   reviewViewMode?: ReviewViewSystemMode;
   reviewViewIgnoreRules?: ReviewViewIgnoreRule[];
   reviewAutoResolveMode?: ReviewViewSystemMode;
@@ -4412,6 +4419,7 @@ export class InMemoryStore implements TaskStore {
     const current = this.projectSettings.get(projectId) ?? defaultProjectSettings(projectId);
     const next: ProjectSettingsRecord = {
       ...current,
+      ...(patch.promptLanguage !== undefined && { promptLanguage: patch.promptLanguage ?? undefined }),
       ...(patch.reviewViewMode !== undefined ? { reviewViewMode: patch.reviewViewMode } : {}),
       ...(patch.reviewViewIgnoreRules !== undefined ? { reviewViewIgnoreRules: patch.reviewViewIgnoreRules } : {}),
       ...(patch.reviewAutoResolveMode !== undefined ? { reviewAutoResolveMode: patch.reviewAutoResolveMode } : {}),
@@ -4448,6 +4456,7 @@ export class InMemoryStore implements TaskStore {
     const current = this.groupSettings.get(groupPath) ?? defaultGroupSettings(groupPath);
     const next: GroupSettingsRecord = {
       ...current,
+      ...(patch.promptLanguage !== undefined && { promptLanguage: patch.promptLanguage ?? undefined }),
       ...(patch.reviewViewMode !== undefined ? { reviewViewMode: patch.reviewViewMode } : {}),
       ...(patch.reviewViewIgnoreRules !== undefined ? { reviewViewIgnoreRules: patch.reviewViewIgnoreRules } : {}),
       ...(patch.reviewAutoResolveMode !== undefined ? { reviewAutoResolveMode: patch.reviewAutoResolveMode } : {}),
@@ -4474,6 +4483,7 @@ export class InMemoryStore implements TaskStore {
   async updateSystemSettings(patch: SystemSettingsPatch, updatedByUserId?: number): Promise<SystemSettingsRecord> {
     const next: SystemSettingsRecord = {
       ...(this.systemSettings ?? defaultSystemSettings()),
+      ...(patch.promptLanguage !== undefined && { promptLanguage: patch.promptLanguage ?? undefined }),
       ...(patch.reviewViewMode !== undefined ? { reviewViewMode: patch.reviewViewMode } : {}),
       ...(patch.reviewViewIgnoreRules !== undefined ? { reviewViewIgnoreRules: patch.reviewViewIgnoreRules } : {}),
       ...(patch.reviewAutoResolveMode !== undefined ? { reviewAutoResolveMode: patch.reviewAutoResolveMode } : {}),

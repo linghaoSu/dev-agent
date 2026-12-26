@@ -13,7 +13,6 @@ import type {
   NormalizedUnit,
   ReviewGroup,
   ReviewViewStats,
-  RichText,
   RunEvidence,
   RunEvidenceDetail,
   RunTestStatus,
@@ -119,7 +118,7 @@ export interface ReviewViewContext {
 
 export interface EvidenceCheck {
   verified: boolean;
-  /** Required in spirit when `verified` is false: why it failed, in Chinese. */
+  /** Required in spirit when `verified` is false: why it failed. */
   note?: string;
 }
 
@@ -299,7 +298,6 @@ export async function normalizeReviewView(
     hunkTrivia: hunkTriviaOf(diff),
     isSeriousFinding: (index) => isSeriousIssue(context.findings[index]),
   }, report);
-  checkLanguage(view, report);
 
   // V8 has rewritten every itemId, which the raw schema leaves optional.
   const content = singleGroupView(
@@ -1542,53 +1540,6 @@ function isSeriousIssue(finding: ReviewViewFinding | undefined): boolean {
   }
   const severity = canonicalSeverity(finding.severity);
   return severity === "critical" || severity === "high";
-}
-
-// ---------------------------------------------------------------------------
-// V10 语言
-// ---------------------------------------------------------------------------
-
-const CJK = /[\u3400-\u9fff\uf900-\ufaff]/;
-
-/**
- * A field reads as "not Chinese" when it has no CJK character at all and a
- * meaningful amount of Latin text. Code identifiers inside Chinese prose, and
- * short labels such as flow steps or evidence labels, are left alone.
- */
-function checkLanguage(view: RawReviewView, report: Report): void {
-  const check = (text: string, path: string): void => {
-    const latin = text.match(/[A-Za-z]/g)?.length ?? 0;
-    if (latin >= 20 && !CJK.test(text)) {
-      report.warn("V10.language", path, "面向人的文本应以中文为主，这一段没有中文。");
-    }
-  };
-  const joined = (segments: RichText): string => segments.map((segment) => segment.text).join("");
-
-  check(view.batch.title, "batch.title");
-  check(view.batch.summary, "batch.summary");
-  view.units.forEach((unit, unitIndex) => {
-    const at = `units[${unitIndex}]`;
-    check(unit.title, `${at}.title`);
-    check(unit.tierReason, `${at}.tierReason`);
-    if (unit.selfAssessment) check(unit.selfAssessment.reason, `${at}.selfAssessment.reason`);
-    for (const depth of ["facts", "briefed", "explained", "guided"] as const) {
-      check(joined(unit.narrative[depth]), `${at}.narrative.${depth}`);
-    }
-    unit.keyLines.forEach((keyLine, index) => check(keyLine.note, `${at}.keyLines[${index}].note`));
-    unit.criteria?.items.forEach((item, index) => {
-      check(item.text, `${at}.criteria.items[${index}].text`);
-      check(item.detail, `${at}.criteria.items[${index}].detail`);
-    });
-    unit.blastRadius.forEach((item, index) => {
-      check(item.title, `${at}.blastRadius[${index}].title`);
-      check(item.detail, `${at}.blastRadius[${index}].detail`);
-    });
-    unit.conflicts.forEach((conflict, index) => {
-      check(conflict.note, `${at}.conflicts[${index}].note`);
-      conflict.sides.forEach((side, sideIndex) => check(side.statement, `${at}.conflicts[${index}].sides[${sideIndex}].statement`));
-    });
-    unit.suggestion.items.forEach((item, index) => check(item.text, `${at}.suggestion.items[${index}].text`));
-  });
 }
 
 // ---------------------------------------------------------------------------

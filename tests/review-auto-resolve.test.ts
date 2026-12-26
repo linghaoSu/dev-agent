@@ -73,6 +73,7 @@ describe("reviewAutoResolveCandidates", () => {
     expect(statement).toContain("discussionId d1 (src/a.ts:12)");
     expect(statement).toContain("reply by bob: won't fix");
     expect(statement).toContain("resolvedDiscussions");
+    expect(statement).toContain("file, line and fix in the current checkout");
     expect(statement).toContain("no reply in it says the author will not fix it");
   });
 

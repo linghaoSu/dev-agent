@@ -5,6 +5,8 @@ import type {
   AgentTokenUsageBaseline,
   AgentTokenUsageSummary,
   MergeRequestReviewViewRef,
+  PromptLanguage,
+  PromptLanguageSettings,
   PromptLayer,
   PromptSegment,
   ReviewViewAction,
@@ -2292,6 +2294,19 @@ export function preferencePath(scope: PreferenceScope): string {
   if (scope.kind === "project") return `/api/preferences/project/${encodeURIComponent(scope.ref)}`;
   if (scope.kind === "group") return `/api/preferences/group/${encodeURIComponent(scope.ref)}`;
   return "/api/preferences/system";
+}
+
+export async function promptLanguageSettings(scope: PreferenceScope, promptLanguage?: PromptLanguage | null): Promise<PromptLanguageSettings> {
+  const response = await fetch(preferencePath(scope) + "/prompt-language", {
+    credentials: "same-origin",
+    ...(promptLanguage !== undefined ? {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ promptLanguage }),
+    } : {}),
+  });
+  if (!response.ok) throw await codedError(response, "无法读取或保存输出语言");
+  return response.json() as Promise<PromptLanguageSettings>;
 }
 
 export async function fetchPreference(scope: PreferenceScope): Promise<PreferenceView> {

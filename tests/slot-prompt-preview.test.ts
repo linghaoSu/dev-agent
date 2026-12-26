@@ -86,12 +86,12 @@ describe("contract-conflict hints (§4.2, warn only)", () => {
     ["修好后 git push 到 main", "push-permission"],
     ["直接 resolve 讨论", "gitlab-write"],
     ["先建一个 worktree 再看", "workspace"],
-    ["Please answer in English.", "language"],
   ])("flags %s as %s", (input, rule) => {
     expect(lintSlotText(input, "review").map((hint) => hint.rule)).toEqual([rule]);
   });
 
   it.each([
+    "Please answer in English.",
     "检查 JSON 解析错误的处理",
     "关注 resolver 的缓存失效",
     "重点看 SQL 迁移是否可回滚",
@@ -215,6 +215,25 @@ describe("POST /api/skills/v1/bindings/{scope}/preview", () => {
     expect(fix.segments.find((segment) => segment.blockId === "auto-fix-trigger-context")!.text).toContain("<日志摘要>");
   });
 
+  it("previews inherited language, explicit opt-out and the selected browser independently of skills", async () => {
+    const { app, store } = await previewApp();
+    const preview = async (browserEnvironment: boolean) => {
+      const response = await app.inject({
+        method: "POST", url: PROJECT + "/preview",
+        payload: { roles: ["review"], sample: { browserEnvironment } },
+      });
+      expect(response.statusCode).toBe(200);
+      return text(response.json().previews[0]);
+    };
+    await store.updateGroupSettings("fe/infra", { promptLanguage: "en" }, 1);
+    const inherited = await preview(true);
+    expect(inherited).toContain("human-facing JSON text in English");
+    expect(inherited).toContain("ci-agent-playwright open");
+    expect(inherited).not.toContain("SELENIUM_");
+    await store.updateProjectSettings(7, { promptLanguage: "none" }, 1);
+    expect(await preview(false)).not.toMatch(/ci-agent-playwright|SELENIUM_|Final output language contract/);
+  });
+
   it("lists the slot skill, its package siblings and on-demand skills in the index, from the manifest", async () => {
     const { app } = await previewApp();
     const body = (await app.inject({
@@ -231,7 +250,7 @@ describe("POST /api/skills/v1/bindings/{scope}/preview", () => {
     const index = preview.segments.find((segment) => segment.blockId === "skill-prompt")!;
     expect(index.layer).toBe("skill-index");
     expect(index.text).toContain("- `/bob-tools:go-review` — Review Go services (read `/run/ci-agent/skill-store/bob-tools/");
-    expect(preview.segments.some((segment) => segment.blockId === "browser-tool-contract")).toBe(true);
+    expect(preview.segments.some((segment) => segment.blockId === "browser-tool-contract")).toBe(false);
     expect(preview.segments.find((segment) => segment.blockId === "slot-text")!.text).toBe("Mind the cache.");
   });
 

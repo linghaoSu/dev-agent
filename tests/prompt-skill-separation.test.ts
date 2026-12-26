@@ -82,7 +82,7 @@ describe("stack-neutral shell prompt", () => {
       expect(prompt, token).not.toContain(token);
     }
     expect(prompt).toContain("Runtime validation contract:");
-    expect(prompt).toContain("visualVerification: not_run");
+    expect(prompt).not.toContain("visualVerification: not_run");
   });
 
   it.each(ALL_TRIGGERS)("%s ends with the contract precedence rule", (trigger) => {

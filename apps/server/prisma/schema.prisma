@@ -1132,6 +1132,7 @@ model ReviewViewQuestion {
   selection    Json
   question     String
   projectPromptSnapshot String?
+  promptLanguageSnapshot String?
   answer       String?
   status       String     @default("PENDING")
   runOwner     String?
@@ -1294,6 +1295,7 @@ model WebhookInbox {
 /// project without a row has every switch at its default.
 model ProjectSetting {
   projectId             Int      @id
+  promptLanguage        String?
   /// docs/design/review-view-design.md §14.8: inherit | on | off.
   reviewViewMode        String   @default("inherit")
   /// docs/design/review-view-design.md §18.2: ReviewViewIgnoreRule[]; null = none.
@@ -1323,6 +1325,7 @@ model ProjectEnvironment {
 /// without a row inherits from its parent.
 model GroupSetting {
   groupPath             String   @id
+  promptLanguage        String?
   /// docs/design/review-view-design.md §14.8: inherit | on | off.
   reviewViewMode        String   @default("inherit")
   /// docs/design/review-view-design.md §18.2: ReviewViewIgnoreRule[]; null = none.
@@ -1343,6 +1346,7 @@ model GroupSetting {
 /// a missing row means every switch is at its default.
 model SystemSetting {
   id                    String   @id
+  promptLanguage        String?
   /// docs/design/review-view-design.md §14.8: default_on | default_off | disabled.
   reviewViewMode        String   @default("default_off")
   /// docs/design/review-view-design.md §18.2: ReviewViewIgnoreRule[]; null = none.

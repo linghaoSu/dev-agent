@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type {
   GitLabContextSnapshot,
   PromptComposition,
+  PromptLanguage,
   PromptSkippedBlock,
   RoutedSkillRecord,
   SkillSnapshot,
@@ -131,7 +132,8 @@ export interface PromptBlockText {
 /** Deployment-level inputs that shape prompt text but are not task facts. */
 export interface PromptOptions {
   projectPrompt?: string;
-  /** Explicit false means no browser in the template. Only legacy deployments infer Selenium from skills. */
+  promptLanguage?: PromptLanguage;
+  /** Explicit false disables the browser, including any legacy Grid endpoint. */
   playwrightBrowser?: boolean;
   playwrightPreviewOrigin?: string;
   approvedIssuePlanFile?: string;
@@ -449,10 +451,11 @@ function buildPromptInternal(
   options: PromptOptions,
 ): { prompt: string; routedSkill?: RoutedSkillRecord } {
   const track = (id: string, text: string): string => tracker ? tracker.track(id, text) : text;
+  const language = finalOutputInstructions(options.promptLanguage);
   if (task.trigger === "SESSION_ASK" && task.command?.kind === "ask" && options.axAskEvidencePrompt !== undefined) {
     return { prompt: [
       track("header", "Answer a question about the pinned merge request using only the supplied evidence."),
-      track("final-output-instructions", finalOutputInstructions()),
+      ...(language ? [track("final-output-instructions", language)] : []),
       options.axAskEvidencePrompt,
     ].join("\n\n") };
   }
@@ -497,21 +500,17 @@ function buildPromptInternal(
   // Tracked where it is spliced, so a block's ordinal follows its place in the
   // prompt body (orderPromptBlocks in prompt-preview.ts relies on that).
   const routedSkillBlock = (): string[] => routing ? [track("routed-skill", routedSkillStatement(routing, track))] : [];
-  const languageBlock = track("final-output-instructions", finalOutputInstructions());
+  const languageBlock = trackOptional("final-output-instructions", language);
   // A harvest or a change-notice draft has no previous plan or fix to continue: its prompt carries no reuse
   // block, so none is tracked either (the handler's promptScope "project", 1.3 H7a).
   const runnerContextBlock = modulePrompt?.promptScope === "project"
     ? undefined
     : trackOptional("runner-context-reuse", renderRunnerContextReuse(runnerContextReuse, task));
-  // Browser tool facts only matter when a skill that may drive the browser is
-  // in play (Q2); the runner env cannot tell, since BROWSER_TASK_ARTIFACT_DIR
-  // is set for every task once the deployment enables the browser stack. Any
-  // loaded package skill counts — the agent may invoke an extra skill, or a
-  // slot skill it was told not to own the methodology with — so the tool and
-  // artifact contract must be there whenever a skill could need it.
-  const browserInPlay = options.playwrightBrowser ?? skills.some((skill) => skill.source === "package");
+  // A mounted skill or artifact directory alone does not provide a browser.
+  const browserInPlay = !(task.command?.kind === "review" && task.command.integration === false) &&
+    (options.playwrightBrowser ?? (Boolean(runnerEnv?.SELENIUM_REMOTE_URL) && skills.some(skill => skill.source === "package")));
   const browserEnvironmentBlock = browserInPlay
-    ? trackOptional("browser-environment", renderBrowserEnvironment(runnerEnv))
+    ? trackOptional("browser-environment", renderBrowserEnvironment(runnerEnv, options.playwrightBrowser))
     : undefined;
   const browserToolBlock = browserInPlay ? track("browser-tool-contract", browserToolContract(options.playwrightBrowser, options.playwrightPreviewOrigin)) : undefined;
   const integrationEnvironmentBlock = trackOptional("integration-environment", renderIntegrationEnvironment(runnerEnv, prefixes));
@@ -519,14 +518,15 @@ function buildPromptInternal(
     ? ["Runtime warnings:", ...runtimeWarnings.map((warning) => `- ${warning}`)].join("\n")
     : undefined;
   const trackedRuntimeWarningBlock = trackOptional("runtime-warnings", runtimeWarningBlock);
-  const requiredReviewOrigin = options.playwrightBrowser === true &&
+  const requiredReviewOrigin = browserInPlay && options.playwrightBrowser === true &&
     (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW" || task.trigger === "MR_UPDATED_REVIEW") &&
     (task.payload as Record<string, unknown> | undefined)?.substrateVisualVerification === "enabled"
     ? options.playwrightPreviewOrigin : undefined;
-  const trackedRuntimeValidation = track("runtime-validation-contract", runtimeValidationContract(requiredReviewOrigin));
+  const trackedRuntimeValidation = track("runtime-validation-contract", runtimeValidationContract(browserInPlay, requiredReviewOrigin));
   const trackedEvidenceBudget = track("evidence-budget", evidenceBudgetInstructions());
   const header = track("header", [
     "You are a GitLab webhook review robot.",
+    "Do not include private reasoning in the final answer.",
     "You run inside an isolated runner container with full permissions.",
     "For Codex, Claude Code, opencode, and similar runtimes, use available subagents by default when they help with investigation, review, or implementation; no extra maintainer authorization is required to spawn those internal helper agents.",
     task.trigger === "CI_REBASE"
@@ -577,6 +577,7 @@ function buildPromptInternal(
     ].filter((line) => line !== undefined).join("\n")),
     ...(trackedRuntimeWarningBlock ? [`\n${trackedRuntimeWarningBlock}`] : []),
   ].filter((line) => line !== undefined).join("\n"));
+  const preamble = [header, skillBlock, ...(languageBlock ? [languageBlock] : []), runnerContextBlock];
   // D3: always last, after the skill block and every task contract.
   const contractPrecedence = track("contract-precedence", CONTRACT_PRECEDENCE);
   const integration = () => track(
@@ -612,10 +613,7 @@ function buildPromptInternal(
 
   if (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW" || task.trigger === "MR_UPDATED_REVIEW") {
     return result([
-      header,
-      skillBlock,
-      languageBlock,
-      runnerContextBlock,
+      ...preamble,
       statement(
         task.trigger === "MR_UPDATED_REVIEW"
           ? "Task: Re-review the merge request because the source branch head changed. Do not modify files or push."
@@ -650,7 +648,7 @@ function buildPromptInternal(
     return result(modulePrompt.prompt(task, {
       header,
       skillBlock,
-      languageBlock,
+      languageBlock: languageBlock ?? "",
       contractPrecedence,
       ...(options.projectInputPath ? { projectInputPath: options.projectInputPath } : {}),
       statement,
@@ -670,10 +668,7 @@ function buildPromptInternal(
   if (task.trigger === "MR_REVIEW_FOLLOWUP") {
     const followup = reviewFollowupFromTaskPayload(task.payload);
     return result([
-      header,
-      skillBlock,
-      languageBlock,
-      runnerContextBlock,
+      ...preamble,
       statement("Task: Handle the unresolved GitLab review suggestion on the MR source branch."),
       userInstruction(followup
         ? [
@@ -697,10 +692,7 @@ function buildPromptInternal(
 
   if (task.trigger === "MR_FIX_PLAN" || task.trigger === "MR_FIX_PLAN_REVISED") {
     return result([
-      header,
-      skillBlock,
-      languageBlock,
-      runnerContextBlock,
+      ...preamble,
       statement(
         task.trigger === "MR_FIX_PLAN_REVISED"
           ? "Task: Revise the MR fix plan using the maintainer feedback and current MR context."
@@ -721,10 +713,7 @@ function buildPromptInternal(
 
   if (task.trigger === "MR_AUTO_FIX") {
     return result([
-      header,
-      skillBlock,
-      languageBlock,
-      runnerContextBlock,
+      ...preamble,
       statement("Task: Fix the merge request source branch by synthesizing all valid MR comments, discussion context, pipeline failure context, and the current branch code."),
       track("auto-fix-trigger-context", renderAutoFixTriggerContext(task)),
       mergeRequestContext(),
@@ -740,10 +729,7 @@ function buildPromptInternal(
 
   if (task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION") {
     return result([
-      header,
-      skillBlock,
-      languageBlock,
-      runnerContextBlock,
+      ...preamble,
       statement("Task: Implement the latest approved MR fix plan on the MR source branch."),
       ...routedSkillBlock(),
       ...slotMethodology("fix-methodology", fixMethodology()),
@@ -774,10 +760,7 @@ function buildPromptInternal(
       ? payload["ciCommits"] as Record<string, unknown> : undefined;
     const withRebase = ciCommits?.["rebase"] === true || (task.command?.kind === "ci-commits" && task.command.rebase === true);
     return result([
-      header,
-      skillBlock,
-      languageBlock,
-      runnerContextBlock,
+      ...preamble,
       statement(
         options.axRebaseCandidate
           ? withRebase
@@ -806,7 +789,7 @@ function buildPromptInternal(
       mergeRequestContext(),
       commitRules(),
       resultContract(options.axRebaseCandidate
-        ? "Start the final response with `提交整理候选已准备:` when the commits are reorganized in git and ready for publication, or `无法安全整理提交:` when it cannot be done safely. Describe the result in Chinese."
+        ? "Start the final response with `提交整理候选已准备:` when the commits are reorganized in git and ready for publication, or `无法安全整理提交:` when it cannot be done safely."
         : CI_COMMITS_RESULT_CONTRACT),
       contractPrecedence,
     ].join("\n\n"));
@@ -814,10 +797,7 @@ function buildPromptInternal(
 
   if (task.trigger === "CI_REBASE") {
     return result([
-      header,
-      skillBlock,
-      languageBlock,
-      runnerContextBlock,
+      ...preamble,
       statement(
         options.axRebaseCandidate
           ? "Task: Rebase the current MR source branch locally onto the frozen target commit, resolve conflicts if any, run focused verification, and leave the clean rebased branch checked out for publication."
@@ -832,7 +812,7 @@ function buildPromptInternal(
       mergeRequestContext(),
       commitRules(),
       resultContract(options.axRebaseCandidate
-        ? "Start the final response with `rebase 候选已准备:` when the local rebase succeeded, or `无法安全 rebase:` when it did not. Describe the result in Chinese."
+        ? "Start the final response with `rebase 候选已准备:` when the local rebase succeeded, or `无法安全 rebase:` when it did not."
         : CI_REBASE_RESULT_CONTRACT),
       contractPrecedence,
     ].join("\n\n"));
@@ -841,10 +821,7 @@ function buildPromptInternal(
   if (task.trigger === "ISSUE_ASSIGNED_PLAN" || task.trigger === "ISSUE_PLAN_REVISED") {
     const revised = task.trigger === "ISSUE_PLAN_REVISED";
     return result([
-      header,
-      skillBlock,
-      languageBlock,
-      runnerContextBlock,
+      ...preamble,
       statement(
         revised
           ? "Task: Revise the issue implementation plan using the maintainer feedback."
@@ -865,10 +842,7 @@ function buildPromptInternal(
 
   if (task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION") {
     return result([
-      header,
-      skillBlock,
-      languageBlock,
-      runnerContextBlock,
+      ...preamble,
       statement("Task: Implement the latest approved issue plan in the working tree."),
       ...routedSkillBlock(),
       ...slotMethodology("fix-methodology", fixMethodology()),
@@ -884,10 +858,7 @@ function buildPromptInternal(
 
   if (task.trigger === "ISSUE_PLANNED_IMPLEMENTATION") {
     return result([
-      header,
-      skillBlock,
-      languageBlock,
-      runnerContextBlock,
+      ...preamble,
       statement(
         "Task: Implement the issue based on the plan and requirements in the issue context.",
         "This task was confirmed by assigning the bot and applying a planned-implementation label such as `copilot/planned`.",
@@ -905,10 +876,7 @@ function buildPromptInternal(
 
   if (task.trigger === "SLASH_FIX" && task.command?.kind === "fix") {
     return result([
-      header,
-      skillBlock,
-      languageBlock,
-      runnerContextBlock,
+      ...preamble,
       statement(options.nativeDirectWrite
         ? "Task: Apply the requested fix on the MR source branch, combining the manual request with the current full set of valid MR comments. Test the changes."
         : "Task: Apply the requested fix on the MR source branch, combining the manual request with the current full set of valid MR comments. Test it, commit it, and push."),
@@ -924,10 +892,7 @@ function buildPromptInternal(
 
   if (task.trigger === "SLASH_BATCH" && task.command?.kind === "batch") {
     return result([
-      header,
-      skillBlock,
-      languageBlock,
-      runnerContextBlock,
+      ...preamble,
       statement(options.nativeDirectWrite
         ? "Task: Apply all batch items on the MR source branch and test the resulting changes."
         : "Task: Apply all batch items on the MR source branch, test them, create one coherent commit, and push."),
@@ -941,11 +906,11 @@ function buildPromptInternal(
   }
 
   if (task.trigger === "SESSION_ASK" && task.command?.kind === "ask") {
-    return result([header, skillBlock, languageBlock, runnerContextBlock,
+    return result([...preamble,
       userInstruction(`Message for the active session: ${task.command.message}`), contractPrecedence].join("\n\n"));
   }
 
-  return result([header, skillBlock, languageBlock, runnerContextBlock, statement("Task: Report status for this request."), contractPrecedence].join("\n\n"));
+  return result([...preamble, statement("Task: Report status for this request."), contractPrecedence].join("\n\n"));
 }
 
 /**

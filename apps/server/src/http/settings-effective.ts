@@ -1,4 +1,5 @@
 import { decideReviewVisualVerification } from "../review-visual-verification.ts";
+import { resolvePromptLanguage } from "../prompt-language.ts";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 
 import type { AgentName, ReviewViewDecisionSource } from "@ci-agent/shared";
@@ -221,7 +222,9 @@ async function projectResolvers(deps: SettingsEffectiveRoutesDeps, projectId: nu
     store.listSkillBindings(skillBindingChain(projectId, projectPath ?? undefined)),
     store.getProjectSettings(projectId),
   ]);
+  const promptLanguage = await resolvePromptLanguage(store, project, projectSettings);
   const resolvers = new Map<string, Resolver>([
+    ["runPreference.promptLanguage", () => promptLanguage],
     ["review.visualVerification", () => ({ value: visual.enabled, source: fromReviewView(visual.source) })],
     ["review.autoResolve", () => ({ value: autoResolve.enabled, source: fromReviewView(autoResolve.source) })],
     ["runPreference.defaultAgent", () => ({ value: preference.agent, source: fromPreference(preference.agentSource) })],

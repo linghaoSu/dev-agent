@@ -11,6 +11,7 @@ import path from "node:path";
 import {
   PROMPT_BLOCKS,
   type GitLabContextSnapshot,
+  type PromptLanguage,
   type PromptLayer,
   type PromptSegment,
   type PromptSkippedBlock,
@@ -406,7 +407,7 @@ function layoutBuild(trigger: TriggerType, options: PromptOptions) {
     reuse,
     { ...runnerEnv, [`${LAYOUT_PREFIX}API_URL`]: P.integrationUrl },
     [P.warning],
-    { integrationParamPrefixes: [LAYOUT_PREFIX], ...options },
+    { integrationParamPrefixes: [LAYOUT_PREFIX], promptLanguage: "en", playwrightBrowser: true, ...options },
   );
 }
 
@@ -547,7 +548,7 @@ export function renderPreview(input: {
   /** Where the slot's binding came from, to label its text. */
   effectiveFrom?: SlotPreview["effectiveFrom"];
   /** Extra prompt inputs a caller previews, e.g. the project profile block. */
-  promptOptions?: Pick<PromptOptions, "projectProfile" | "modulePrompts">;
+  promptOptions?: Pick<PromptOptions, "projectProfile" | "modulePrompts" | "promptLanguage" | "playwrightBrowser">;
 }): Pick<SlotPreview, "routedSkill" | "promptHash" | "chars" | "approxTokens" | "segments" | "skippedBlocks"> & { prompt: string } {
   const { prompt, composition, blockTexts } = buildPromptWithComposition(
     input.task,
@@ -585,6 +586,7 @@ export interface BindingPreviewDeps {
   integrationParamPrefixes: readonly string[];
   /** Whether the deployment runs the browser stack: the sample env follows it by default. */
   browserEnvironment: boolean;
+  promptLanguage?: PromptLanguage;
 }
 
 export interface BindingPreviewRequest {
@@ -678,6 +680,12 @@ export async function previewBindings(deps: BindingPreviewDeps, request: Binding
       runnerEnv,
       resolved,
       integrationParamPrefixes: deps.integrationParamPrefixes,
+      promptOptions: {
+        promptLanguage: deps.promptLanguage,
+        // Explicit samples simulate the task browser. A configured legacy
+        // endpoint is only used when previewing deployment defaults.
+        playwrightBrowser: request.sample?.browserEnvironment,
+      },
       ...(effectiveFrom ? { effectiveFrom } : {}),
     });
     const { prompt: _prompt, ...view } = rendered;
