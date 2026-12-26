@@ -635,7 +635,9 @@ async function verifyPrivateQuestionOnImage(input: ApplicationInput, native: {
       queue.start(handleDelivery);
       await recover(nativeTaskId);
       assert.equal(await processed.promise, nativeTaskId);
-      assert.equal((await tasks.getTask(nativeTaskId))?.status, "COMPLETED");
+      assert.equal((await tasks.getTask(nativeTaskId))?.status, "COMPLETED", JSON.stringify({
+        counts: wire.counts, scope: wire.borrowedScopeRefusal(),
+      }));
       assert.match(native.expected.prompt ?? "", /privateOld/);
       assert.match(native.expected.prompt ?? "", /"side":"old","line":12/);
       assert((native.expected.prompt ?? "").includes(selection.position.headSha), "The model evidence must use the pinned review head");

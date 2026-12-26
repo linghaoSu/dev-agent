@@ -91,8 +91,16 @@ export async function startFixtureCodexOAuthWire(root: string, codexHome: string
         const texts: string[] = userInput.content.filter((part: { type: string }) => part?.type === "input_text")
           .map((part: { text: string }) => part.text);
         const input = attachment
-          ? texts.filter(text => !text.startsWith("<image name=") && text !== "</image>").join("\n")
+          ? texts.filter(text => !text.startsWith("<image name=") && text !== "<image>" && text !== "</image>").join("\n")
           : texts.join("\n");
+        if (attachment && (input !== expected || !userInput.content.some((item: { type: string }) => item.type === "input_image"))) {
+          console.warn("Synthetic Codex attachment mismatch", {
+            exactPrompt: texts.includes(expected ?? ""), textLengths: texts.map(text => text.length),
+            images: userInput.content.filter((item: { type: string }) => item.type === "input_image").length,
+            expectedLength: expected?.length,
+          });
+          return reply.writeHead(422).end();
+        }
         if (borrowedReply && input === expected) {
           if (attachment) {
             const images = userInput.content.filter((part: { type: string }) => part.type === "input_image");
