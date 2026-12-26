@@ -4,6 +4,51 @@
 
 如果镜像缺少所选的可执行文件，Docker 任务会在运行日志中记录原因。先配置包含对应 CLI 的 Runner 镜像，再重试任务。
 
+## 接入自己的 Coding Agent
+
+部署管理员负责安装受信任的适配器。每位用户在「我的凭证」登录自己的账号。同一个适配器升级时保留 ID。不同服务请使用不同 ID，复用旧 ID 会让新服务获得已有绑定和凭证。
+
+在部署环境中将 `CODING_AGENT_ADDONS` 设为单行 JSON 数组。下例使用合成数据，两个镜像地址和摘要都需要替换成已审核的实际值。只使用 Docker 时可省略 `substrateAnthropicImage`。
+
+```dotenv
+CODING_AGENT_ADDONS='[{"id":"addon-ink","displayName":"Ink","image":"registry.example.org/ink@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","login":["interactive","apikey","json"],"substrateAnthropicImage":"registry.example.org/ink-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]'
+```
+
+按正常发布流程执行数据库迁移。服务端和 Worker 使用相同配置重启。新增的数据库字段保存任务和会话使用的完整 addon ID。ID 以 `addon-` 和一个小写字母开头，后面可接最多 30 个小写字母、数字或连字符。登记信息中不存放凭证或命令。
+
+1. 打开「我的凭证」并点击「新建凭证」，选择「Ink · addon-ink」。只有 `login` 列出的方式可用，默认选中第一项。
+2. 按终端提示完成设备授权，或粘贴密钥、JSON。粘贴后点击「验证」。交互登录结束后平台会自动验证。
+3. 在项目、群组或系统设置里给对应的 Agent 绑定凭证。可在运行偏好中选定 Agent 和模型，也可以使用 `/review --agent addon-ink`。移除 addon 前先切换默认 Agent，等待执行中的任务结束。
+
+### 适配器约定
+
+镜像中需提供 `sh`、`script` 和可执行文件 `/usr/local/bin/dev-agent-addon`。平台直接传递参数，由镜像内的适配器调用厂商 CLI。在 Docker 中，`DEV_AGENT_AUTH_DIR` 指向当前 Agent 选中的单份用户凭证目录。
+
+| 操作 | 适配器行为 |
+| --- | --- |
+| `apikey` | 从 `auth.json` 中读取 `{"apiKey":"…"}`。 |
+| `json` | 用户粘贴 `auth.json` 对象，每个值都是非空的密钥字符串。厂商特有的嵌套格式由适配器转换。平台按所有值进行日志脱敏。 |
+| `auth login` | 声明 `interactive` 时，在终端显示设备码或授权链接，在容器内等待授权。成功后原子替换 `auth.json`，设置为仅属主可读写，并确保服务端能读取。切勿打印令牌。 |
+| `auth check` | 用挂载的凭证向服务商确认登录状态。仅验证成功时返回零，验证期间保持文件不变。 |
+| `run` | 在项目目录从标准输入读取提示词，接收可选参数 `--model` 和 `--effort`。每行输出一个 JSON 对象，成功时最后输出唯一的 `{"type":"result","subtype":"success","is_error":false,"result":"…"}`，失败时退出码非零。 |
+| `session` | 在项目目录启动交互式 CLI。 |
+
+登录和验证容器不挂载仓库或其他账号，也不注入 GitLab 令牌。厂商授权由适配器完成。平台没有通用 OAuth 回调入口。仅支持浏览器回调本机地址的工具需要提供设备码或凭证导入方式。
+
+### Substrate 评审
+
+指派评审和 `/review` 可选用 **Anthropic Messages** 网关。部署需启用原生模型路由，设置明确的模型，并让 `auth.json` 包含 `apiKey`。只对确实发往该 Anthropic 上游的密钥启用此方式。网关校验 Actor、任务、项目、有效租约以及同一 addon 的凭证。Actor 只收到网关地址和占位令牌。适配器需使用 `ANTHROPIC_BASE_URL`、`ANTHROPIC_AUTH_TOKEN` 和注入的 CA 证书。
+
+在隔离的远端 CI 中，使用当前发布版本的 Substrate Codex Runner 和 addon 镜像构建评审镜像。配方只复制一个独立可执行文件。如有额外依赖，请在兼容的派生镜像中安装。
+
+```bash
+docker buildx build -f docker/substrate-coding-agent-addon.Dockerfile \
+  --build-arg SUBSTRATE_RUNNER_IMAGE="$SUBSTRATE_RUNNER_DIGEST" \
+  --build-arg ADDON_IMAGE="$ADDON_DIGEST" --tag "$REVIEW_IMAGE" --push .
+```
+
+将产物摘要填入 `substrateAnthropicImage`。已指定原生评审的项目缺少兼容配置时会阻止这次 MR 评审。当前 Substrate 适配器不支持其他厂商协议、任意凭证透传、原生 addon 终端、浏览器任务和写入操作。[合成适配器](https://github.com/linghaoSu/dev-agent/tree/main/fixtures/docker-coding-agent-addon) 在 CI 中验证两种 Runner 的接口，无需真实上游或集群。
+
 ## 经授权构建
 
 使用隔离的远端 CI。确认已有授权覆盖原厂 CLI 的安装、运行，以及向目标使用者分发派生镜像。镜像内不要存用户凭证，用户使用厂商提供的认证方式。构建过程保留原厂二进制。

@@ -1,3 +1,4 @@
+import { codingAgentAddon, type CodingAgentAddon } from "../../coding-agent-addons.ts";
 import { readProjectTestEgress } from "../../project-test-egress.ts";
 import { reviewTestEgress, testEgressRule, type ReviewTestEgress } from "./review-test-egress.ts";
 import { waitForReviewStore, type ReviewStoreClaim, type ReviewStoreConsumer } from "./review-store-consumer.ts";
@@ -5,7 +6,7 @@ import { createHash } from "node:crypto";
 import { runnerContextReuseFromPayload } from "../../context-reuse.ts";
 import type { GitLabClient } from "@ci-agent/gitlab";
 import type { PrismaClient } from "@prisma/client";
-import { REVIEW_INDEX_AUDIENCE, type IndexScanAnalysis, type Task } from "@ci-agent/shared";
+import { isCodingAgentAddon, REVIEW_INDEX_AUDIENCE, type IndexScanAnalysis, type Task } from "@ci-agent/shared";
 import { SubstrateControlClient } from "@ci-agent/runner/src/substrate/control.ts";
 import type { TaskStore } from "../../store.ts";
 import {
@@ -107,20 +108,24 @@ function viewHoverActorPlan(control: Control, atespace: string, options: Substra
   };
 }
 
-export function packCheckoutProject(atespace: string, review: SubstrateReviewOptions, control: Pick<Control, "getActorTemplate">) {
+type ReviewRuntimeOptions = SubstrateReviewOptions & { codingAgentAddons?: CodingAgentAddon[] };
+
+export function packCheckoutProject(atespace: string, review: ReviewRuntimeOptions, control: Pick<Control, "getActorTemplate">) {
   if (review.checkoutSource !== "review-pack-v1") return;
   return {
     ...review.project, allowUpdatedReview: review.allowUpdatedReview, largeReviewScratch: review.largeReviewScratch,
     async matchesTemplate(task: Task, version: string, signal: AbortSignal) {
       const saved = providerResolvedFromTask(task);
-      if (saved?.gateway !== "codex-native-oauth" || !saved.model || !saved.credentialId) return false;
+      const claudeImage = codingAgentAddon(review, task.agent)?.substrateAnthropicImage;
+      if (task.agent !== "codex" && !claudeImage) return false;
+      if (saved?.gateway !== (claudeImage ? "claude-apikey" : "codex-native-oauth") || !saved.model || !saved.credentialId) return false;
       const playwright = (task.payload as Record<string, unknown>).substrateVisualVerification === "enabled"
         ? review.playwright : undefined;
       const resources = resolveSubstrateActorResources(review.resources);
       const expected = buildReviewActorTemplate({ ...review, atespace, resources, playwright, skillStore: Boolean(review.skillCheckoutImage),
         images: { ...review.images, codex: playwright?.codexImage ?? review.images.codex,
           checkout: review.skillCheckoutImage ?? review.images.checkout },
-        modelGateway: { model: saved.model, effort: saved.modelEffort },
+        modelGateway: { model: saved.model, effort: saved.modelEffort, claudeImage },
       });
       if (expected.templateVersion === version) return true;
       // Only resource limits can come from the run's pinned template. Capacity settings may have changed since launch.
@@ -130,7 +135,7 @@ export function packCheckoutProject(atespace: string, review: SubstrateReviewOpt
   };
 }
 
-export function reviewActorPlan(control: Control, atespace: string, review: SubstrateReviewOptions,
+export function reviewActorPlan(control: Control, atespace: string, review: ReviewRuntimeOptions,
   gitlabBaseUrl: string, park?: (scope: string, head: string, signal: AbortSignal) => Promise<void>,
   readContinuation?: () => Promise<InFlightCodexApproval | undefined>, consumer?: ReviewStoreConsumer,
   readTestOrigins?: ReviewTestEgress, globalEgressAllowedHosts?: readonly string[],
@@ -161,14 +166,18 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
   const directBrowser = issueBrowser && directManager
     ? { ...issueBrowser, images: { ...issueBrowser.images, manager: directManager } } : undefined;
   if (directBrowser) buildReviewActorTemplate(directBrowser);
-  if (review.claude) {
+  const anthropicImages = [
+    ...(review.claude ? [review.claude.image] : []),
+    ...(review.codingAgentAddons ?? []).flatMap(addon => addon.substrateAnthropicImage ?? []),
+  ];
+  for (const image of anthropicImages) {
     if (review.model.provider !== "codex-native-oauth") throw new Error("Substrate Claude requires a production model gateway configuration");
-    const claudeDigest = review.claude.image.split("@")[1];
+    const claudeDigest = image.split("@")[1];
     if ([images.codex, playwright?.codexImage].some(image => image && image.split("@")[1] === claudeDigest)) {
       throw new Error("Substrate Claude requires an independent digest-pinned image");
     }
     buildReviewActorTemplate({ ...plainTemplate,
-      modelGateway: { model: "claude", claudeImage: review.claude.image } });
+      modelGateway: { model: "claude", claudeImage: image } });
   }
   const browserFor = (task: Task | undefined) => {
     if (task?.agent !== "codex" || task.project.id !== review.project.id
@@ -189,8 +198,11 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
     },
     plan: async (task: Task | undefined, prior: ActorRun | undefined, signal: AbortSignal, claim?: ReviewStoreClaim,
       progress?: (phase: string) => Promise<void>): Promise<ReviewLaunchPlan> => {
-      const gateway = task?.agent === "claude"
-        ? review.claude && "claude-apikey"
+      const addon = task && isCodingAgentAddon(task.agent);
+      const claudeImage = addon ? codingAgentAddon(review, task.agent)?.substrateAnthropicImage : review.claude?.image;
+      if (addon && !claudeImage) throw new Error("Substrate addon review is disabled");
+      const gateway = task?.agent === "claude" || addon
+        ? claudeImage && "claude-apikey"
         : review.model.provider === "codex-native-oauth" ? "codex-native-oauth" : undefined;
       if (task?.agent === "claude" && !gateway) throw new Error("Substrate Claude review is disabled");
       const saved = task && providerResolvedFromTask(task);
@@ -243,7 +255,7 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
       const templateFor = (selectedImages: ReviewActorTemplateInput["images"]) => gateway && saved?.model
         ? buildReviewActorTemplate({ ...templateInput,
           modelGateway: { model: saved.model, effort: saved.modelEffort,
-            ...(gateway === "claude-apikey" ? { claudeImage: review.claude!.image } : {}),
+            ...(gateway === "claude-apikey" ? { claudeImage } : {}),
           },
           ...(skillCheckout ? { skillStore: true, images: { ...selectedImages, checkout: skillCheckout } }
             : { images: selectedImages }),
@@ -324,6 +336,7 @@ export function reviewActorPlan(control: Control, atespace: string, review: Subs
 
 export async function loadSubstrateRuntime(input: {
   configFile: string;
+  codingAgentAddons?: CodingAgentAddon[];
   gitlabBaseUrl: string;
   issuer?: string;
   /** Internal wiring only. Requires the matching, verified deployment pins. */
@@ -374,6 +387,7 @@ export async function loadSubstrateRuntime(input: {
       dependencyScan?.scanOrigin, ...(input.goHoverNetwork ? goHoverServices(input.goHoverNetwork).services : [])]
       .flatMap(value => value && URL.parse(value)?.hostname ? [new URL(value).hostname] : []);
     const readTestOrigins = reviewTestEgress(id => readProjectTestEgress(input.db, id), testEgressReservedHosts);
+    const codingAgentAddons = input.codingAgentAddons?.filter(addon => addon.substrateAnthropicImage) ?? [];
     const primary = review;
     const makeDispatcher = (review: SubstrateReviewOptions, additional: SubstrateReviewDispatcher[] = []) => {
       const index = review?.allowUpdatedReview && review.gitlabCredentialUri && review.indexImage ? buildReadOnlyActorTemplate({
@@ -404,7 +418,8 @@ export async function loadSubstrateRuntime(input: {
         buildCodeIndexes: reviewIndexes ? reviewIndexes.build.bind(reviewIndexes) : undefined,
         allowProjectChangeNotice: review.changeNotice !== undefined,
         claudeEnabled: Boolean(review.claude),
-        ...reviewActorPlan(control, atespace, review, input.gitlabBaseUrl, reaper.parkPredecessor,
+        anthropicAddons: codingAgentAddons.map(addon => addon.id),
+        ...reviewActorPlan(control, atespace, { ...review, codingAgentAddons }, input.gitlabBaseUrl, reaper.parkPredecessor,
           review === primary ? async () => (await readSubstrateDeploymentConfig(input.configFile)).review?.inFlightCodex : undefined,
           review === primary && review.playwright?.preparedVueStore && viewHover && viewPrewarmReceipts && input.hoverProtocol && input.store
             ? { receipts: viewPrewarmReceipts, cache: cacheStore, retry: input.retryReviewStore,
@@ -504,7 +519,7 @@ export async function loadSubstrateRuntime(input: {
       dispatcher, testEgressReservedHosts, testEgressCidrs: review?.testEgressCidrs,
       testEgressProject: review?.model.provider === "codex-native-oauth" && review.playwright?.previewOrigin === "http://127.0.0.1:4173"
         ? review.project : undefined,
-      checkoutProjects: additionalReviews.flatMap(row => packCheckoutProject(atespace, row, control) ?? []),
+      checkoutProjects: additionalReviews.flatMap(row => packCheckoutProject(atespace, { ...row, codingAgentAddons }, control) ?? []),
       previewReviews: [review, ...additionalReviews].flatMap(row =>
         row?.model.provider === "codex-native-oauth" && row.playwright &&
           new URL(row.playwright.previewOrigin).origin === "http://127.0.0.1:4173"
@@ -553,7 +568,7 @@ export async function loadSubstrateRuntime(input: {
       requiresWorkerShutdown: Boolean(dispatcher || dependencyGoScan || nativeViewDiff || nativeViewHover),
       scanReceipts,
       reviewIndexReceipts,
-      claudeGatewayProject: review?.claude ? review.project : undefined,
+      claudeGatewayProject: review && (review.claude || codingAgentAddons.length) ? review.project : undefined,
       additionalGatewayProjects: additionalReviews.map(({ project, allowUpdatedReview }) => ({ ...project, allowUpdatedReview })),
       modelGatewayProject: review?.model.provider === "codex-native-oauth" ? review.project : undefined,
       reviewOriginForProject: (projectId: number): string | undefined =>

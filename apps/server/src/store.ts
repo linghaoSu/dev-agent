@@ -4210,7 +4210,7 @@ export class InMemoryStore implements TaskStore {
         if (b.targetKind !== record.targetKind || b.targetRef !== record.targetRef) return false;
         const credential = this.agentCredentials.get(b.credentialId);
         const matches = b.runnerAgent ? b.runnerAgent === runner :
-          credential?.method === "copilot" ? runner !== "opencode" : credential?.agent === runner;
+          credential?.method === "copilot" ? runner === "codex" || runner === "claude" : credential?.agent === runner;
         return matches && (b.projectFallback || !b.suspendedFor?.includes(runner));
       });
       if (occupied) {

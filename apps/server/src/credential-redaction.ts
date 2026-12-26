@@ -1,5 +1,5 @@
+import { isAgentName } from "./default-agent.ts";
 import {
-  AUTH_CONFIGURABLE_AGENTS,
   readCredentialTokenFields,
   type AuthConfigurableAgent,
 } from "./credential-storage.ts";
@@ -24,10 +24,6 @@ export function patternRedactionEnabled(
   return config.secretPatternRedactionEnabled !== false;
 }
 
-function authConfigurable(agent: AgentName): AuthConfigurableAgent | undefined {
-  return AUTH_CONFIGURABLE_AGENTS.find((candidate) => candidate === agent);
-}
-
 /**
  * Which credential directories this run should harvest token values from.
  *
@@ -40,19 +36,7 @@ export function credentialTokenSourceDirs(
   agent: AgentName,
   injection: Pick<CredentialInjection, "serverDir">,
 ): CredentialRedactionSource[] {
-  // This guard is unreachable today — every AgentName is auth-configurable —
-  // and it is NOT what handles copilot: copilot is a credential `method`, not
-  // an agent, so a copilot-routed run still arrives here as codex/claude/
-  // opencode. Copilot is caught by the branch below instead, where a resolved
-  // injection carries no serverDir because the container mounts no credential
-  // directory at all and the token reaches it as provider-proxy env.
-  const authAgent = authConfigurable(agent);
-  if (!authAgent) {
-    return [];
-  }
-  // The injection is authoritative about which directory the container got,
-  // INCLUDING when the answer is "none" (copilot).
-  return injection.serverDir ? [{ dir: injection.serverDir, agent: authAgent }] : [];
+  return injection.serverDir && isAgentName(agent) ? [{ dir: injection.serverDir, agent }] : [];
 }
 
 /**

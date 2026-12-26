@@ -1,0 +1,102 @@
+import { execFileSync } from "node:child_process";
+import { credentialsApp } from "./helpers/credentials-api.ts";
+import { describe, expect, it, vi } from "vitest";
+import { parseSlashCommand } from "../packages/shared/src/commands.ts";
+import { ADDON_EXECUTABLE, DockerAgentRunner, agentProbeCommand, buildRunnerCommand } from "../packages/runner/src/index.ts";
+import { resolveCredentialInjection } from "../apps/server/src/credential-injection.ts";
+import { loadConfig } from "../apps/server/src/config.ts";
+import { loginCommandFor } from "../apps/server/src/interactive-login-command.ts";
+import { interactiveLoginEnv, interactiveLoginMounts, runnerEnvForIssue, runnerImageForAgent, runnerVolumeMounts } from "../apps/server/src/runner-options.ts";
+import { getRunnerStatuses } from "../apps/server/src/runner-status.ts";
+
+const agent = "addon-ink";
+const image = "example.org/ink@sha256:" + "a".repeat(64);
+const addon = { id: agent, image, displayName: "Ink", login: ["interactive", "json"] };
+const config = loadConfig({ CODING_AGENT_ADDONS: JSON.stringify([addon]), DEFAULT_AGENT: agent });
+
+describe("coding agent addons", () => {
+  it("uses one identity for selection, isolated login, verification and execution", () => {
+    const catalog = getRunnerStatuses(config);
+    expect(catalog.defaultAgent).toBe(agent);
+    expect(catalog.runners.at(-1)).toMatchObject({ ...addon, isDefault: true });
+    expect(parseSlashCommand("/review --agent addon-ink")).toMatchObject({ agent });
+    expect(runnerImageForAgent(config, agent)).toBe(image);
+    expect(loginCommandFor(agent, config)).toEqual([ADDON_EXECUTABLE, "auth", "login"]);
+    expect(agentProbeCommand({ agent, kind: "auth" })).toEqual([ADDON_EXECUTABLE, "auth", "check"]);
+    const options = { agent, workspace: "/work" } as const;
+    expect(buildRunnerCommand({ ...options, mode: "nonInteractive" })).toEqual([ADDON_EXECUTABLE, "run"]);
+    expect(buildRunnerCommand({ ...options, mode: "interactive" })).toEqual([ADDON_EXECUTABLE, "session"]);
+    const env = interactiveLoginEnv(agent, config);
+    expect(env.DEV_AGENT_AUTH_DIR).toBe("/run/secrets/dev-agent-addon");
+    expect(env).not.toHaveProperty("GITLAB_TOKEN");
+    expect(interactiveLoginMounts(agent, "/synthetic/owner", {
+      ...config, codexExecutableHost: "/host/bin", codexExecutable: "/bin/codex",
+    })).toHaveLength(1);
+  });
+
+  it("does not mount another agent's credential on a restored launch", async () => {
+    for (const [requested, saved] of [["addon-ink", "codex"], ["codex", "addon-ink"], ["addon-ink", "addon-pen"]] as const) {
+      expect(await resolveCredentialInjection({
+        config, agent: requested, credentialId: "cred", getCredential: async () => ({ agent: saved, method: "oauth" }),
+      })).toBeUndefined();
+    }
+  });
+
+  it("never falls back to a built-in image or a login method that was not declared", () => {
+    expect(() => loadConfig({ DEFAULT_AGENT: "addon-removed" })).toThrow(/installed/);
+    expect(() => runnerImageForAgent(config, "addon-removed")).toThrow(/not installed/);
+    expect(() => loginCommandFor(agent, loadConfig({
+      CODING_AGENT_ADDONS: JSON.stringify([{ ...addon, login: ["apikey"] }]),
+    }))).toThrow(/unavailable/);
+    for (const entries of [[addon, addon], [{ ...addon, id: "codex" }], [{ ...addon, image: "ink:latest" }],
+      [{ ...addon, login: [] }], [{ ...addon, login: ["shell"] }], [{ ...addon, command: "unsolicited" }]]) {
+      expect(() => loadConfig({ CODING_AGENT_ADDONS: JSON.stringify(entries) })).toThrow(/CODING_AGENT_ADDONS/);
+    }
+  });
+});
+
+it.runIf(process.env.ADDON_FIXTURE_IMAGE)("Docker verifies an interactive login and runs with the same scoped credential", async () => {
+  const runner = new DockerAgentRunner();
+  const harness = await credentialsApp({ runner });
+  const workspace = process.env.ADDON_FIXTURE_WORKSPACE!;
+  const { app, headers, config, store } = harness;
+  try {
+    config.codingAgentAddons = [{ id: agent, displayName: "Ink", image: process.env.ADDON_FIXTURE_IMAGE!, login: ["interactive"] }];
+    config.credentialsRootHost = config.credentialsRoot;
+    config.runnerDockerNetwork = "none";
+    const created = await app.inject({
+      method: "POST", url: "/api/credentials", headers,
+      payload: { agent, method: "oauth", label: "Ink", source: "interactive" },
+    });
+    expect(created.statusCode).toBe(201);
+    const credentialId = created.json().id;
+    const url = "/api/credentials/" + credentialId + "/interactive-login";
+    const started = await app.inject({ method: "POST", url, headers });
+    expect(started.statusCode).toBe(201);
+    await vi.waitFor(async () => {
+      const read = await app.inject({ url, headers });
+      expect(read.json().session).toMatchObject({ status: "closed", verified: { ok: true } });
+    }, { timeout: 30_000, interval: 250 });
+    expect((await store.getCredential(credentialId))?.verifiedOk).toBe(true);
+    const injection = await resolveCredentialInjection({
+      config, agent, credentialId, getCredential: id => store.getCredential(id),
+    });
+    expect(injection?.hostDir).toBeTruthy();
+    const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: workspace, encoding: "utf8" }).trim();
+    const output: string[] = [];
+    const exit = await runner.executePrompt({
+      agent, taskId: "addon-ink-task", projectPath: "sample/ink", prompt: "Review sum.js", extraArgs: ["--model", "ink-model"],
+      workspaceHostPath: workspace, dockerNetwork: "none", runnerImage: runnerImageForAgent(config, agent),
+      env: runnerEnvForIssue(config, injection),
+      volumeMounts: runnerVolumeMounts(config, { agent, credentialInjection: injection }),
+    }, { onStdout: chunk => output.push(chunk), onStderr: chunk => output.push(chunk) });
+    expect(exit, output.join("")).toBe(0);
+    const result = output.join("").split("\n").find(line => line.startsWith('{"type":"result"'));
+    const answer = JSON.parse(JSON.parse(result!).result);
+    expect(answer.comments).toEqual([{ path: "sum.js", line: 1, title: "Sum subtracts" }]);
+    console.log("Docker runner", head, answer.comments);
+  } finally {
+    await harness.cleanup();
+    vi.unstubAllGlobals();
+  }
+}, 60_000);

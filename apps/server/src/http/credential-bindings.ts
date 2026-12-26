@@ -9,7 +9,7 @@ import { enrichCodexQuotaPlanType, quotaUnavailableReason } from "../credential-
 import { groupPathsOf, type CredentialResolution } from "../credential-resolver.ts";
 import { credentialCandidatesForAgent, isSharedFallbackTarget } from "../credential-system-fallback.ts";
 import { credentialSupportsRunner, isCustomProviderMethod, type ProviderCatalog } from "../custom-provider.ts";
-import { AGENT_NAMES } from "../default-agent.ts";
+import { configuredAgents } from "../coding-agent-addons.ts";
 import { copilotModelSlotsForAgent } from "../provider-config.ts";
 import { isProviderConfigurableAgent, type CopilotModelCatalog } from "../provider-auth.ts";
 import {
@@ -71,7 +71,7 @@ export interface CredentialBindingRoutesDeps {
     | "listGroupSettings"
     | "updateGroupSettings"
   >>;
-  config: Pick<AppConfig, "gitlabUrl" | "agentAuthManagerUsers"> & Partial<Pick<AppConfig, "credentialsRoot">>;
+  config: Pick<AppConfig, "codingAgentAddons" | "gitlabUrl" | "agentAuthManagerUsers"> & Partial<Pick<AppConfig, "credentialsRoot">>;
   userAuth: Pick<GitLabUserAuth, "enabled" | "projectAccessLevel" | "groupAccessLevel">;
   /** Caller-scoped client, used only for the project display snapshot. */
   gitlabUserClientFactory: (accessToken: string) => CredentialBindingGitLab;
@@ -268,7 +268,7 @@ export function registerCredentialBindingRoutes(
     const projectFallbackAgents: AgentName[] = [];
     const effectiveAgents = new Map<string, AgentName[]>();
     const hasLocalEffective = new Set<AgentName>();
-    for (const agent of AGENT_NAMES) {
+    for (const agent of configuredAgents(config)) {
       if (!resolveTargetCredential) {
         const first = credentialCandidatesForAgent(bindings, agent)[0];
         if (first) {
@@ -330,7 +330,7 @@ export function registerCredentialBindingRoutes(
       await enrichBindingQuotas(ancestorBindings);
       const groupDistByPath = new Map(ancestorGroupSettings.map((row) => [row.groupPath, row.credentialDistribution]));
       const now = Date.now();
-      for (const agent of AGENT_NAMES) {
+      for (const agent of configuredAgents(config)) {
         const layers: InheritedFallbackLayer[] = [];
         let activated = hasLocalEffective.has(agent);
         for (const ancestor of ancestorTargets) {
@@ -419,7 +419,7 @@ export function registerCredentialBindingRoutes(
       );
     }
     const body = (request.body ?? {}) as Record<string, unknown>;
-    const runnerAgent = parseRunnerAgent(body);
+    const runnerAgent = parseRunnerAgent(config, body);
     if (!runnerAgent) {
       throw new BindingRouteError(400, "runnerAgent 不能为空", "invalid_request");
     }
@@ -482,8 +482,8 @@ export function registerCredentialBindingRoutes(
     if (credential.disabledReason !== undefined) {
       throw new BindingRouteError(409, "该凭证已被禁用，无法绑定", "credential_disabled");
     }
-    const runnerAgent = parseRunnerAgent(body) ?? credential.agent;
-    if (!runnerAgent) {
+    const runnerAgent = parseRunnerAgent(config, body) ?? credential.agent;
+    if (!runnerAgent || !configuredAgents(config).includes(runnerAgent)) {
       throw new BindingRouteError(400, "Provider 凭证必须指定 Runner", "invalid_request");
     }
     if (!credentialSupportsRunner(credential, runnerAgent)) {
@@ -542,7 +542,7 @@ export function registerCredentialBindingRoutes(
       throw new BindingRouteError(409, "该凭证已被禁用，无法选择", "credential_disabled");
     }
     const agent = selected.runnerAgent ?? selected.credential.agent ??
-      parseRunnerAgent((request.body ?? {}) as Record<string, unknown>) ?? "codex";
+      parseRunnerAgent(config, (request.body ?? {}) as Record<string, unknown>) ?? "codex";
     if (!credentialSupportsRunner(selected.credential, agent)) {
       throw new BindingRouteError(400, "凭证与所选 Runner 不匹配", "invalid_request");
     }
@@ -779,9 +779,9 @@ function parseCredentialId(body: Record<string, unknown>): string {
   return credentialId;
 }
 
-function parseRunnerAgent(body: Record<string, unknown>): AgentName | undefined {
+function parseRunnerAgent(config: Pick<AppConfig, "codingAgentAddons">, body: Record<string, unknown>): AgentName | undefined {
   if (body.runnerAgent === undefined) return undefined;
-  if (AGENT_NAMES.includes(body.runnerAgent as AgentName)) {
+  if (configuredAgents(config).includes(body.runnerAgent as AgentName)) {
     return body.runnerAgent as AgentName;
   }
   throw new BindingRouteError(400, "runnerAgent 无效", "invalid_request");

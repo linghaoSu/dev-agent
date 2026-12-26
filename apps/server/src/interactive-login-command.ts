@@ -1,3 +1,6 @@
+import { isCodingAgentAddon } from "@ci-agent/shared";
+import { ADDON_EXECUTABLE } from "@ci-agent/runner";
+import { codingAgentAddon } from "./coding-agent-addons.ts";
 import type { AppConfig } from "./config.ts";
 import type { AuthConfigurableAgent } from "./credential-storage.ts";
 import { runnerExecutables } from "./runner-options.ts";
@@ -35,6 +38,10 @@ const DEFAULT_LOGIN_COMMANDS: Record<AuthConfigurableAgent, readonly string[]> =
  * logs in with the same binary its tasks run.
  */
 export function loginCommandFor(agent: AuthConfigurableAgent, config: AppConfig): string[] {
+  if (isCodingAgentAddon(agent)) {
+    if (!codingAgentAddon(config, agent)?.login.includes("interactive")) throw new Error("Interactive login unavailable");
+    return [ADDON_EXECUTABLE, "auth", "login"];
+  }
   const executable = runnerExecutables(config)[agent] ?? agent;
   const args = config.interactiveLoginCommands?.[agent] ?? DEFAULT_LOGIN_COMMANDS[agent];
   return [executable, ...args];

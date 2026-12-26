@@ -4,12 +4,13 @@ import { once } from "node:events";
 import { randomUUID } from "node:crypto";
 import { open, rename, rm } from "node:fs/promises";
 
-const [answerPath, model, effort] = process.argv.slice(2);
-const args = ["-p", "--bare", "--verbose", "--output-format", "stream-json",
+const [answerPath, model, effort, mode] = process.argv.slice(2);
+const addon = mode === "--addon";
+const args = addon ? ["run", "--model", model] : ["-p", "--bare", "--verbose", "--output-format", "stream-json",
   "--permission-mode", "bypassPermissions", "--dangerously-skip-permissions", "--model", model];
 if (effort) args.push("--effort", effort);
 
-const child = spawn("/usr/local/bin/claude", args, { stdio: ["inherit", "pipe", "inherit"] });
+const child = spawn(addon ? "/usr/local/bin/dev-agent-addon" : "/usr/local/bin/claude", args, { stdio: ["inherit", "pipe", "inherit"] });
 const stopped = once(child, "close");
 void stopped.catch(() => {});
 const maxFrame = 2 * 1024 * 1024;

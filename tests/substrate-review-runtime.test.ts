@@ -636,20 +636,22 @@ describe("Substrate review runtime composition", () => {
     expect((await runtime.plan({ ...second, trigger: "SESSION_ASK" }, undefined, signal)).reviewScope).toBeUndefined();
   });
 
-  it("selects the independently pinned Claude image and keeps the model binding server-side", async () => {
+  it.each(["claude", "addon-ink"] as const)("pins the %s actor image and keeps the model binding server-side", async agent => {
     const getActorTemplate = vi.fn(async () => undefined);
     const createActorTemplate = vi.fn(async (template: SubstrateActorTemplateSpec) => ({
       ...template, metadata: { ...template.metadata, uid: "85f6e8ef-c2a2-4cd2-b64b-460e809c5eaf", version: "1" },
     }));
-    const settings = { ...review, model: { provider: "codex-native-oauth" as const }, claude: { image: pin("claude", "d") } };
+    const settings = { ...review, model: { provider: "codex-native-oauth" as const }, claude: { image: pin("claude", "d") },
+      codingAgentAddons: [{ id: "addon-ink" as const, displayName: "Ink", login: ["apikey" as const],
+        image: pin("ink", "e"), substrateAnthropicImage: pin("ink-review", "f") }] };
     const runtime = reviewActorPlan({ getActorTemplate, createActorTemplate }, cleanup.atespace, settings, "https://gitlab.example.invalid");
     const signal = new AbortController().signal;
-    const task = { agent: "claude", payload: { providerResolved: { actual: "custom", gateway: "claude-apikey",
+    const task = { agent, payload: { providerResolved: { actual: "custom", gateway: "claude-apikey",
       credentialId: "synthetic-server-credential-id", model: "claude-sonnet-4-6", modelEffort: "medium" } } } as Task;
     await runtime.plan(task, undefined, signal);
     const [template] = createActorTemplate.mock.calls[0]!;
     const coding = template.containers.find(container => container.name === "coding-agent");
-    expect(coding?.image).toBe(settings.claude.image);
+    expect(coding?.image).toBe(agent === "claude" ? settings.claude.image : pin("ink-review", "f"));
     expect(coding?.env).toEqual(expect.arrayContaining([
       { name: "CI_AGENT_CLAUDE_GATEWAY_ORIGIN", value: "https://review.example.invalid:8443" },
       { name: "CI_AGENT_CLAUDE_MODEL", value: "claude-sonnet-4-6" },

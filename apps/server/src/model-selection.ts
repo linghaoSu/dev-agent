@@ -100,7 +100,7 @@ function assertModelId(value: string): void {
 }
 
 function assertEffort(agent: AgentName, value: string): void {
-  const options = AGENT_EFFORT_OPTIONS[agent];
+  const options = AGENT_EFFORT_OPTIONS[agent] ?? [];
   if (options.length > 0) {
     if (!options.includes(value)) {
       throw new ProviderAuthError(400, `effort for ${agent} must be one of: ${options.join(", ")}`);

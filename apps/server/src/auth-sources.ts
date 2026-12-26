@@ -289,6 +289,7 @@ async function readSystemCredentialRoutes(load: CredentialVerificationSource["sy
 }
 
 export async function getAuthSourcesOverview(input: {
+  agents?: readonly AuthConfigurableAgent[];
   providerInput: Pick<ProviderConfigInput, "providerAuthDir">;
   copilotStatus: CopilotStatus;
   readOnly: boolean;
@@ -327,7 +328,7 @@ export async function getAuthSourcesOverview(input: {
     ...input.copilotStatus,
     ...(catalogs.size === 1 ? catalogs.values().next().value : {}),
   };
-  const agents = AUTH_CONFIGURABLE_AGENTS.map((agent): AuthSourceEntry => {
+  const agents = (input.agents ?? AUTH_CONFIGURABLE_AGENTS).map((agent): AuthSourceEntry => {
     const systemRoute = systemCredentialRoutes[agent];
     const viaCopilot = systemRoute?.method === "copilot";
     const source = systemRoute ? sourceForSystemRoute(systemRoute.method) : "none";
@@ -430,7 +431,7 @@ function effortOptionsFor(
   catalog: OpencodeCatalog | undefined,
 ): string[] {
   if (agent !== "opencode") {
-    return [...AGENT_EFFORT_OPTIONS[agent]];
+    return [...(AGENT_EFFORT_OPTIONS[agent] ?? [])];
   }
   if (!model || !catalog) return [];
   return catalog.models.find((entry) => entry.id === model)?.variants ?? [];

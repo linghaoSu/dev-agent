@@ -1,3 +1,6 @@
+import { isCodingAgentAddon } from "@ci-agent/shared";
+import { codingAgentAddon } from "./coding-agent-addons.ts";
+import { readAddonSecrets } from "./credential-storage.ts";
 import { readFile, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 
@@ -226,6 +229,9 @@ export class InteractiveLoginManager {
     user: AuthenticatedGitLabUser,
   ): Promise<InteractiveLoginView> {
     const agent = requireLoginableAgent(credential);
+    if (isCodingAgentAddon(agent) && !codingAgentAddon(this.deps.config, agent)?.login.includes("interactive")) {
+      throw new InteractiveLoginError(400, "该 Agent 不支持交互登录", "method_not_supported");
+    }
     const existing = this.sessions.get(credential.id);
     if (existing) {
       throw new InteractiveLoginError(409, "该凭证已有正在进行的登录会话", "login_in_progress");
@@ -492,7 +498,8 @@ export class InteractiveLoginManager {
     };
     session.onData = onData;
     process.on("data", onData);
-    process.on("close", () => {
+    process.on("close", (code) => {
+      if (!session.finished && isCodingAgentAddon(session.agent) && code !== 0) session.abandoned = true;
       void sampling.then(() => {
         const trailing = redactor.flush();
         if (trailing) this.emit(session, trailing);
@@ -653,6 +660,14 @@ export class InteractiveLoginManager {
         message: "登录已中止：该凭证已被删除或停用",
       };
     }
+    if (isCodingAgentAddon(session.agent)) {
+      const after = await (this.deps.snapshotFiles ?? snapshotCredentialFiles)(
+        credentialServerDir(config, session.storageDir), session.agent,
+      );
+      if (after === session.filesBefore) {
+        return { ok: false, at, code: "login_unchanged", message: "登录未写入新的 auth.json，请重试。原凭证未更改。" };
+      }
+    }
     const readDirectory = this.deps.readDirectory ?? assertCredentialDirReadable;
     try {
       await readDirectory(credentialServerDir(config, session.storageDir), session.agent);
@@ -739,6 +754,10 @@ export function requireLoginableAgent(credential: AgentCredentialRecord): AuthCo
  * that is the probe's verdict to give, not a permission error.
  */
 async function assertCredentialDirReadable(dir: string, agent: AuthConfigurableAgent): Promise<void> {
+  if (isCodingAgentAddon(agent)) {
+    if (!(await readAddonSecrets(dir)).length) throw new Error("Addon did not write auth.json");
+    return;
+  }
   await readdir(dir);
   for (const file of credentialFilesFor(agent)) {
     try {

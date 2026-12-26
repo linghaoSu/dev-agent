@@ -181,7 +181,7 @@ export type SubstrateReviewDiscovery = Omit<SubstrateReviewInput, "approvedPlan"
 };
 export type SubstrateReviewResult = z.infer<typeof substrateReviewResult>;
 export interface SubstrateActorIdentity { atespace: string; name: string; uid: string; epoch?: string; }
-export interface SubstrateReviewModelBinding { runId: string; taskId: string; model: string; credentialId: string; }
+export interface SubstrateReviewModelBinding { agentAddon?: string; runId: string; taskId: string; model: string; credentialId: string; }
 export interface AdditionalReviewProject { id: number; pathWithNamespace: string; allowUpdatedReview?: boolean; }
 export interface CodexModelState extends SubstrateReviewModelBinding {
   project?: { id: number; pathWithNamespace: string };
@@ -301,12 +301,12 @@ const savedViewRoundScope = viewRoundScope(Prisma.sql`task`, Prisma.sql`receipt.
 const receiptRunScope = Prisma.sql`(CASE WHEN receipt.input->>'outputKind' = 'view-round'
   THEN ${savedViewRoundScope} ELSE task."substrateReviewRunId" = receipt."runId" END)`;
 
-const reviewOnlyScope = Prisma.sql`(task.agent = 'codex'
-  AND task."payloadJson"->'runnerSubstrateReview' = 'true'::jsonb
+const ordinaryReviewScope = Prisma.sql`(task."payloadJson"->'runnerSubstrateReview' = 'true'::jsonb
   AND task.trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW', 'MR_UPDATED_REVIEW')
   AND receipt.input->>'outputKind' IS NULL AND receipt.input->>'workspaceKind' IS NULL
   AND task."runOwner" IS NOT NULL AND task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC'))`;
 
+const reviewOnlyScope = Prisma.sql`(task.agent = 'codex' AND ${ordinaryReviewScope})`;
 const activityScope = Prisma.sql`(task."runOwner" IS NOT NULL
   AND task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC'))`;
 
@@ -395,11 +395,12 @@ export class SubstrateReviewReceipts {
   constructor(private readonly db: ReceiptDb, private readonly browserArtifactRoot?: string) {}
 
   async modelBinding(actor: SubstrateActorIdentity, project: { id: number; pathWithNamespace: string },
-    gateway: "codex-native-oauth" | "claude-apikey" = "codex-native-oauth"): Promise<SubstrateReviewModelBinding | undefined> {
-    const state = await this.readModelState(actor, project, gateway, false);
+    gateway: "codex-native-oauth" | "claude-apikey" = "codex-native-oauth",
+    additional?: readonly AdditionalReviewProject[]): Promise<SubstrateReviewModelBinding | undefined> {
+    const state = await this.readModelState(actor, project, gateway, false, additional);
     if (!state || state.detached) return;
     const { runId, taskId, model, credentialId } = state;
-    return { runId, taskId, model, credentialId };
+    return { runId, taskId, model, credentialId, ...(state.agentAddon ? { agentAddon: state.agentAddon } : {}) };
   }
 
   /** A detached observation is not an authorization. No upstream call may use it. */
@@ -432,28 +433,33 @@ export class SubstrateReviewReceipts {
         AND task."workerPhase" IS NULL AND task."processAfter" IS NULL)
     )` : live;
     // Only a pinned ordinary MR review can use a secondary deployment binding.
-    const additionalScope = !claude && additional.length ? Prisma.sql`OR (
+    const additionalScope = additional.length ? Prisma.sql`OR (
+      (${!claude} OR task.agent = 'addon') AND
       ${native} AND receipt.input->>'outputKind' IS NULL AND (${Prisma.join(additional.map(row => Prisma.sql`
         (task."projectId" = ${row.id} AND task."projectPath" = ${row.pathWithNamespace}
           AND (task.trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW')
             OR (${row.allowUpdatedReview === true} AND task.trigger = 'MR_UPDATED_REVIEW')))`), " OR ")})
     )` : Prisma.empty;
     const rows = await this.db.$queryRaw<CodexModelState[]>(Prisma.sql`
-      SELECT receipt."runId", task.id AS "taskId", task."payloadJson"#>>'{providerResolved,model}' AS model,
+      SELECT receipt."runId", task.id AS "taskId", task."agentAddon", task."payloadJson"#>>'{providerResolved,model}' AS model,
         task."payloadJson"#>>'{providerResolved,credentialId}' AS "credentialId", receipt."targetSha", receipt."managerKey",
         jsonb_build_object('id', task."projectId", 'pathWithNamespace', task."projectPath") AS project,
         ${native} AS native, task."runClaimUntil" IS NULL AS detached
       ${matchingReceipt(actor)} AND receipt.result IS NULL AND receipt."gitCandidate" IS NULL AND receipt."managerKey" IS NOT NULL
         AND ${lease}
         AND ((task."projectId" = ${project.id} AND task."projectPath" = ${project.pathWithNamespace}) ${additionalScope})
-        AND task.agent::text = ${agent} AND ${triggerScope}
+        AND ((task.agent::text = ${agent} AND task."agentAddon" IS NULL)
+          OR (${claude} AND task.agent = 'addon' AND task."agentAddon" IS NOT NULL AND ${native}))
+        AND ${triggerScope}
         AND task."payloadJson"#>>'{providerResolved,actual}' = 'custom'
         AND task."payloadJson"#>>'{providerResolved,gateway}' = ${gateway}
         AND task."payloadJson"#>>'{providerResolved,model}' <> ''
         AND EXISTS (
           SELECT 1 FROM "AgentCredential" AS credential
           WHERE credential.id = task."payloadJson"#>>'{providerResolved,credentialId}'
-            AND credential.agent = ${agent} AND credential.method = ${method} AND credential."disabledReason" IS NULL
+            AND credential."disabledReason" IS NULL
+            AND ((task.agent <> 'addon' AND credential.agent = ${agent} AND credential.method = ${method})
+              OR (task.agent = 'addon' AND credential.agent = task."agentAddon" AND credential.method IN ('apikey', 'oauth')))
         )
     `);
     return rows.length === 1 ? rows[0] : undefined;
@@ -735,7 +741,7 @@ export class SubstrateReviewReceipts {
         task."payloadJson"#>>'{providerResolved,credentialId}' AS "credentialId", receipt."managerKey",
         receipt.input->>'repositoryUrl' AS "repositoryUrl"
       ${matchingReceipt(actor, runId)}
-        AND ${reviewOnlyScope} AND task.id = receipt."runId" AND NOT task."privateReviewQuestion"
+        AND ${ordinaryReviewScope} AND task.id = receipt."runId" AND NOT task."privateReviewQuestion"
         AND task."mergeRequestIid" IS NOT NULL AND task."issueIid" IS NULL
         AND (task."sourceProjectId" IS NULL OR task."sourceProjectId" = task."projectId")
         AND (task."sourceProjectPath" IS NULL OR task."sourceProjectPath" = task."projectPath")
@@ -743,11 +749,15 @@ export class SubstrateReviewReceipts {
         AND receipt."managerKey" IS NOT NULL AND receipt.result IS NULL AND receipt."gitCandidate" IS NULL
         AND receipt.input->>'targetSha' = task."headSha"
         AND task."payloadJson"#>>'{providerResolved,actual}' = 'custom'
-        AND task."payloadJson"#>>'{providerResolved,gateway}' = 'codex-native-oauth'
         AND task."payloadJson"#>>'{providerResolved,model}' <> ''
         AND EXISTS (SELECT 1 FROM "AgentCredential" AS c
           WHERE c.id = task."payloadJson"#>>'{providerResolved,credentialId}'
-            AND c.agent = 'codex' AND c.method = 'oauth' AND c."disabledReason" IS NULL)
+            AND c."disabledReason" IS NULL AND (
+              (task.agent = 'codex' AND c.agent = 'codex' AND c.method = 'oauth'
+                AND task."payloadJson"#>>'{providerResolved,gateway}' = 'codex-native-oauth')
+              OR (task.agent = 'addon' AND task.trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW')
+                AND c.agent = task."agentAddon" AND c.method IN ('apikey', 'oauth')
+                AND task."payloadJson"#>>'{providerResolved,gateway}' = 'claude-apikey')))
     `);
     return lease;
   }

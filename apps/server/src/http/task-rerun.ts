@@ -3,7 +3,8 @@ import { commandInheritsContext, mergeRunnerContextReusePayload, runnerContextRe
 import { enqueueWithQueuedStatusNote, isRecord } from "./task-enqueue.ts";
 import { issueImplementationRetryDedupeSuffix, taskPlanContext } from "./plan-chain.ts";
 import { isAutomaticMergeRequestReviewTrigger, isMatchingManualReviewRerunTask } from "./merge-request-review.ts";
-import { agentNames, reviewScopes } from "./slash-commands.ts";
+import { isAgentName } from "../default-agent.ts";
+import { reviewScopes } from "./slash-commands.ts";
 import { payloadWithoutProviderPreResolved, payloadWithoutProviderResolved } from "../provider-config.ts";
 import {
   buildRerunProviderRequest,
@@ -48,8 +49,8 @@ export function parseReviewRerunRequestBody(body: unknown): ReviewRerunOptions {
   const record = body as Record<string, unknown>;
   const options: ReviewRerunOptions = {};
   if (record.agent !== undefined) {
-    if (typeof record.agent !== "string" || !agentNames.has(record.agent as AgentName)) {
-      throw new Error("agent must be codex, claude, or opencode");
+    if (!isAgentName(record.agent)) {
+      throw new Error("agent must be a supported coding agent");
     }
     options.agent = record.agent as AgentName;
   }
@@ -84,8 +85,8 @@ export function parseTaskRerunRequestBody(body: unknown): TaskRerunOptions {
   if (record.agent === undefined) {
     return {};
   }
-  if (typeof record.agent !== "string" || !agentNames.has(record.agent as AgentName)) {
-    throw new Error("agent must be codex, claude, or opencode");
+  if (!isAgentName(record.agent)) {
+    throw new Error("agent must be a supported coding agent");
   }
   return { agent: record.agent as AgentName };
 }

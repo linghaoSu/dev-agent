@@ -1,3 +1,5 @@
+import { isCodingAgentAddon } from "@ci-agent/shared";
+import { codingAgentAddon } from "../coding-agent-addons.ts";
 import { CODEX_QUOTA_LINE } from "../credential-quota.ts";
 // Per-credential verification and interactive login (#82): the native / Copilot /
 // custom-provider probes, the verification body shared by the verify route and
@@ -14,9 +16,9 @@ import type { ServerAppDependencies } from "../app.ts";
 import { actorIdentityFromOAuth } from "../actor-identity.ts";
 import type { AuthConfigurableAgent } from "../credential-storage.ts";
 import { AUTH_VERIFY_TIMEOUT_MS, type ProbeResult } from "../auth-sources.ts";
-import { runnerExecutableMounts, runnerExecutables, runnerImageForAgent, credentialContainerDir, credentialMounts } from "../runner-options.ts";
+import { interactiveLoginEnv, interactiveLoginMounts, runnerExecutables, runnerImageForAgent, credentialContainerDir } from "../runner-options.ts";
 import { credentialHostDir, credentialServerDir } from "../credential-dirs.ts";
-import { credentialFingerprintForDir, readCredentialTokenFields } from "../credential-storage.ts";
+import { credentialFingerprintForDir, readCredentialTokenFields, readAddonSecrets } from "../credential-storage.ts";
 import { CODEX_LIVE_AUTH_REFRESHED_LINE, CredentialProbeRefusedError, liveAuthProbeResult, runCredentialAuthProbe, verificationTextFor, type CredentialProbeRefusal, type CredentialVerifyOutcome } from "../credential-verify.ts";
 import { InteractiveLoginManager, interactiveLoginHandshakeRefusal } from "../interactive-login.ts";
 import { CopilotCredentialUnusableError, type CopilotAuthManager } from "../provider-auth.ts";
@@ -79,6 +81,10 @@ export function createCredentialVerification({
     storageDir: string,
   ): Promise<ProbeResult> => {
     const agent = credential.agent as AuthConfigurableAgent;
+    if (isCodingAgentAddon(agent)) {
+      if (!codingAgentAddon(config, agent)) return { ok: false, code: "runner_unavailable" };
+      if (!(await readAddonSecrets(credentialServerDir(config, storageDir))).length) return { ok: false, code: "exit_nonzero" };
+    }
     const hostDir = credentialHostDir(config, storageDir);
     if (!hostDir) {
       // Without CREDENTIALS_ROOT_HOST there is no mount, so the probe would
@@ -91,13 +97,10 @@ export function createCredentialVerification({
       // `codex login status` passes on a refresh token the provider has
       // already rotated away; only a request to the provider can tell.
       ...(agent === "codex" && credential.method === "oauth" ? { live: true } : {}),
-      env: credentialProbeEnv(),
-      volumeMounts: [
-        ...credentialMounts(agent, hostDir, config),
-        ...runnerExecutableMounts(config),
-      ],
+      env: isCodingAgentAddon(agent) ? interactiveLoginEnv(agent, config) : credentialProbeEnv(),
+      volumeMounts: interactiveLoginMounts(agent, hostDir, config),
     }, { credentialId: credential.id });
-    return result;
+    return isCodingAgentAddon(agent) ? { ok: result.ok, code: result.code } : result;
   };
 
   /**

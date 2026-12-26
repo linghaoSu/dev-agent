@@ -1,7 +1,7 @@
 import type { ReviewStoreClaim } from "./review-store-consumer.ts";
 import { setTimeout as delay } from "node:timers/promises";
 import type { GitLabClient } from "@ci-agent/gitlab";
-import type { Task } from "@ci-agent/shared";
+import { isCodingAgentAddon, type Task } from "@ci-agent/shared";
 import { SubstrateControlError } from "@ci-agent/runner/src/substrate/control.ts";
 import { publicMrQuestionFromTask } from "../../review-question/public-task.ts";
 import { isPinnedSubstrateReview } from "../../runner-route.ts";
@@ -25,6 +25,7 @@ export type ReviewLaunchPlan = Omit<ActorRunPlan, "taskId" | "runId" | "targetSh
 interface ReviewDispatchDependencies {
   modelProvider?: "openai-api-key-fixture" | "codex-native-oauth";
   claudeEnabled?: boolean;
+  anthropicAddons?: readonly string[];
   project: { id: number; pathWithNamespace: string };
   allowRebase?: boolean;
   allowMrFixPlan?: boolean;
@@ -93,7 +94,7 @@ export function substrateAssistantLog(text: string, runId: string): string {
 export function substrateReviewLog(review: Extract<SubstrateReviewResult, { status: "completed" }>["review"], runId: string,
   agent: Task["agent"] = "codex"): string {
   const text = JSON.stringify(review);
-  return agent === "claude" ? JSON.stringify({ type: "result", subtype: "success", is_error: false, result: text })
+  return agent === "claude" || isCodingAgentAddon(agent) ? JSON.stringify({ type: "result", subtype: "success", is_error: false, result: text })
     : substrateAssistantLog(text, runId);
 }
 
@@ -116,7 +117,7 @@ export class SubstrateReviewDispatcher {
     private readonly additional: readonly SubstrateReviewDispatcher[] = []) {}
 
   forTask(task: SubstrateReviewScope): SubstrateReviewDispatcher {
-    if (task.agent !== "codex" || !["SLASH_REVIEW", "MR_ASSIGNED_REVIEW", "MR_UPDATED_REVIEW"].includes(task.trigger)) return this;
+    if ((task.agent !== "codex" && !isCodingAgentAddon(task.agent)) || !["SLASH_REVIEW", "MR_ASSIGNED_REVIEW", "MR_UPDATED_REVIEW"].includes(task.trigger)) return this;
     return this.additional.find(route => route.deps.project.id === task.project.id
       && route.deps.project.pathWithNamespace === task.project.pathWithNamespace) ?? this;
   }
@@ -128,8 +129,13 @@ export class SubstrateReviewDispatcher {
   get fullUpdateOnly() { return this.deps.fullUpdateOnly === true; }
   get buildCodeIndexes() { return this.deps.buildCodeIndexes; }
 
+  private usesAnthropicGateway(agent: Task["agent"]) {
+    return agent === "claude" ? this.deps.claudeEnabled === true
+      : isCodingAgentAddon(agent) && this.deps.anthropicAddons?.includes(agent) === true;
+  }
+
   modelProviderFor(task: Task) {
-    return task.agent === "claude" && this.deps.claudeEnabled ? "claude-apikey" : this.modelProvider;
+    return this.usesAnthropicGateway(task.agent) ? "claude-apikey" : this.modelProvider;
   }
 
   supports(task: Task): boolean {
@@ -139,7 +145,8 @@ export class SubstrateReviewDispatcher {
 
   requiresInitialReview(task: SubstrateReviewScope): boolean {
     return (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW")
-      && (task.agent === "codex" || (task.agent === "claude" && this.deps.claudeEnabled === true))
+      // A missing addon image must fail admission here, never change the backend.
+      && (task.agent === "codex" || isCodingAgentAddon(task.agent) || this.usesAnthropicGateway(task.agent))
       && task.project.id === this.deps.project.id && task.project.pathWithNamespace === this.deps.project.pathWithNamespace;
   }
 
@@ -223,7 +230,7 @@ export class SubstrateReviewDispatcher {
         || (planKind === "mr-fix-plan" && this.deps.allowMrFixPlan === true && this.modelProvider === "codex-native-oauth"));
     const supportedAgentTask = task.agent === "codex"
       ? issuePlan || directApprovedIssue || mergeRequest || this.requiresProjectChangeNotice(task)
-      : task.agent === "claude" && this.deps.claudeEnabled === true && Boolean(task.mergeRequest)
+      : this.usesAnthropicGateway(task.agent) && Boolean(task.mergeRequest)
         && (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW");
     return task.project.id === this.deps.project.id && task.project.pathWithNamespace === this.deps.project.pathWithNamespace
       && supportedAgentTask

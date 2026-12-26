@@ -24,7 +24,7 @@ export const runPreferenceSettings: SettingDefinition[] = [
     scopes: [],
     default: { value: "codex" },
     visibility: "internal",
-    effect: "部署的默认 Agent，没有任何作用域设置时使用。取值 codex / claude / opencode，无法识别时按 codex。重启服务后生效。",
+    effect: "部署的默认 Agent，没有任何作用域设置时使用。可选择 codex、claude、opencode 或已安装 addon 的 ID。重启服务后生效。",
     env: { name: "DEFAULT_AGENT", k8s: "configMap", kind: "deployment" },
   },
   {

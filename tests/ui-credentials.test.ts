@@ -1,3 +1,4 @@
+import { CodingAgentAddons } from "../apps/web/src/coding-agent-addons.ts";
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
 
@@ -218,7 +219,11 @@ describe("special flows as 新建凭证 kinds", () => {
     expect(interactiveCreateBlockReason("codex")).toBeUndefined();
     expect(interactiveCreateBlockReason("opencode")).toBeUndefined();
     const source = readFileSync(new URL("../apps/web/src/components/credentials/MyCredentialsSection.tsx", import.meta.url), "utf8");
-    expect(source).toContain('disabled={locked || interactiveCreateBlockReason(state.agent) !== undefined}');
+    const html = renderToStaticMarkup(createElement(CredentialDialog, {
+      existingLabels: [], state: { ...credentialDialogInitialState(), agent: "claude" },
+      onChange() {}, onClose() {}, onSubmit() {},
+    }));
+    expect(html).toMatch(/<button[^>]+data-testid="cred-kind-interactive"[^>]+disabled/);
     expect(source).not.toContain('source: interactiveCreateBlockReason(source) ? "pasted" : state.source');
   });
 
@@ -454,6 +459,22 @@ describe("section rendering", () => {
     expect(componentSource).toContain('type="password"');
     expect(componentSource).toContain('autoComplete="new-password"');
     expect(componentSource).toContain("spellCheck={false}");
+  });
+
+  it("lists addon credentials after uninstall and offers only installed login methods", () => {
+    const agent = "addon-ink";
+    expect(groupCredentials([row({ agent })])[0]?.agent).toBe(agent);
+    const html = renderToStaticMarkup(createElement(CodingAgentAddons.Provider, {
+      value: [{ id: agent, displayName: "Ink", login: ["interactive"] }],
+      children: createElement(CredentialDialog, {
+        existingLabels: [],
+        state: { ...credentialDialogInitialState(), agent, method: "oauth", source: "interactive" },
+        onChange() {}, onClose() {}, onSubmit() {},
+      }),
+    }));
+    expect(html).toContain("Ink · addon-ink");
+    expect(html).toContain("dev-agent-addon auth login");
+    expect(html.match(/<button[^>]*disabled[^>]*>(?:API Key|登录产物 JSON)<\/button>/g)).toHaveLength(2);
   });
 
   it("groups by agent with the copilot bucket last and drops empty buckets", () => {

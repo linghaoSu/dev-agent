@@ -1,7 +1,9 @@
+import { isCodingAgentAddon, type AgentName } from "@ci-agent/shared";
+import { CodingAgentAddons } from "../../coding-agent-addons.ts";
 import { CredentialQuotaInfo } from "./CredentialQuotaInfo.tsx";
 import { KeyRound, MoreHorizontal, Plus } from "lucide-react";
 import { reportIssueUrl } from "../../task-diagnostics.ts";
-import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction, type SyntheticEvent } from "react";
+import { useCallback, useContext, useEffect, useRef, useState, type Dispatch, type SetStateAction, type SyntheticEvent } from "react";
 import { InlineNotice } from "../ui/inline-notice.tsx";
 
 import {
@@ -26,7 +28,7 @@ import {
 import { CredentialAuditDrawer } from "./CredentialAuditDrawer.tsx";
 import { InteractiveLoginDialog } from "./InteractiveLoginDialog.tsx";
 
-type CredentialAgent = "codex" | "claude" | "opencode";
+type CredentialAgent = AgentName;
 type CreateMethod = "apikey" | "oauth";
 type CredentialSource = "pasted" | "interactive" | "copilot" | "custom";
 
@@ -74,7 +76,8 @@ const GROUP_ORDER: readonly CredentialGroup[] = ["codex", "claude", "opencode", 
 export function groupCredentials(
   rows: readonly CredentialView[],
 ): Array<{ agent: CredentialGroup; rows: CredentialView[] }> {
-  return GROUP_ORDER.map((agent) => ({
+  const addons = new Set(rows.map(row => row.agent).filter(isCodingAgentAddon));
+  return [...GROUP_ORDER, ...addons].map((agent) => ({
     agent,
     rows: rows.filter((row) => row.agent === agent
       || (agent === "copilot" && row.method === "copilot")
@@ -224,7 +227,7 @@ export function credentialLabelError(label: string, existing: readonly string[])
   return null;
 }
 
-export function credentialValueError(method: CreateMethod, value: string, source: CredentialSource = "pasted"): string | null {
+export function credentialValueError(method: CreateMethod, value: string, source: CredentialSource = "pasted", agent?: AgentName): string | null {
   if (source === "interactive" || source === "copilot") return null;
   if (!value.trim()) return "凭证内容不能为空";
   if (method === "apikey") {
@@ -246,6 +249,10 @@ export function credentialValueError(method: CreateMethod, value: string, source
     return "内容不是合法 JSON";
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return "内容必须是 JSON 对象";
+  if (isCodingAgentAddon(agent) && (!Object.keys(parsed).length ||
+      Object.values(parsed).some(item => typeof item !== "string" || !item.trim()))) {
+    return "addon 凭证至少需要一个字段，每个值都必须是非空字符串";
+  }
   return null;
 }
 
@@ -714,7 +721,7 @@ export function MyCredentialsSection({
     const labelError = credentialLabelError(state.label, existingLabels);
     const valueError = state.source === "custom"
       ? !(state.baseUrl ?? "").trim() ? "请输入 Provider 端点" : !state.value.trim() ? "请输入 API Key" : null
-      : credentialValueError(state.method, state.value, state.source);
+      : credentialValueError(state.method, state.value, state.source, state.agent);
     if (labelError || valueError) {
       setDialog({ ...state, error: labelError ?? valueError });
       return;
@@ -956,7 +963,9 @@ export function CredentialRow({
 }) {
   const status = credentialStatus(credential);
   const blockReason = verifyBlockReason(credential);
-  const loginBlockReason = interactiveLoginBlockReason(credential);
+  const addon = useContext(CodingAgentAddons).find(entry => entry.id === credential.agent);
+  const loginBlockReason = isCodingAgentAddon(credential.agent) && !addon?.login.includes("interactive")
+    ? "该 Agent 不支持交互登录" : interactiveLoginBlockReason(credential);
   const supportsReserve = ((credential.agent === "codex" && credential.method === "oauth") || credential.method === "copilot")
     && !credential.disabledReason && !credential.copilotPending && !credential.readOnlyMigrated;
   let primaryAction: "verify" | "login" | "delete" | "audit" = "verify";
@@ -1045,7 +1054,7 @@ export function CredentialRow({
             reserveQuotaWeeklyPercent={credential.reserveQuotaWeeklyPercent}
           />
           <span className="cred-sub">
-            {credential.agent ? `${AGENT_LABEL[credential.agent]} · ` : ""}{METHOD_LABEL[credential.method]}
+            {credential.agent ? `${AGENT_LABEL[credential.agent] ?? credential.agent} · ` : ""}{METHOD_LABEL[credential.method]}
           </span>
         </span>
       </div>
@@ -1146,11 +1155,13 @@ export function CredentialDialog({
     return () => dialog.close();
   }, []);
 
+  const addons = useContext(CodingAgentAddons);
+  const login = addons.find(entry => entry.id === state.agent)?.login;
   const kind = dialogKindOf(state);
   const labelError = credentialLabelError(state.label, existingLabels);
   const valueError = kind === "custom"
     ? !(state.baseUrl ?? "").trim() ? "请输入 Provider 端点" : !state.value.trim() ? "请输入 API Key" : null
-    : credentialValueError(state.method, state.value, state.source);
+    : credentialValueError(state.method, state.value, state.source, state.agent);
   const canSubmit = !labelError && !valueError && !state.submitting;
   const locked = !credentialDialogCanClose(state);
   const selectedSource = kind === "copilot" || kind === "custom" ? kind : state.agent;
@@ -1168,6 +1179,12 @@ export function CredentialDialog({
       onChange(withDialogKind(state, source));
       return;
     }
+    const addon = addons.find(entry => entry.id === source);
+    if (addon) {
+      const method = addon.login[0]!;
+      onChange(withDialogKind({ ...state, agent: source, value: "", error: null }, method === "json" ? "oauth" : method));
+      return;
+    }
     let nextKind = kind === "copilot" || kind === "custom"
       ? source === "opencode" ? "oauth" : "apikey"
       : source === "opencode" && kind === "apikey"
@@ -1177,6 +1194,8 @@ export function CredentialDialog({
     onChange(withDialogKind({
       ...state,
       agent: source,
+      value: "",
+      error: null,
     }, nextKind));
   };
 
@@ -1199,6 +1218,7 @@ export function CredentialDialog({
             {(Object.keys(AGENT_LABEL) as CredentialAgent[]).map((agent) => (
               <option key={agent} value={agent}>{AGENT_LABEL[agent]}</option>
             ))}
+            {addons.map(({ id, displayName }) => <option key={id} value={id}>{displayName} · {id}</option>)}
             <option value="copilot">{METHOD_LABEL.copilot}</option>
             <option value="custom">自定义 Provider</option>
           </select>
@@ -1235,7 +1255,7 @@ export function CredentialDialog({
           <button
             aria-pressed={kind === "apikey"}
             className={kind === "apikey" ? "selected" : undefined}
-            disabled={locked || state.agent === "opencode"}
+            disabled={locked || state.agent === "opencode" || Boolean(login && !login.includes("apikey"))}
             onClick={() => onChange(withDialogKind(state, "apikey"))}
             title={state.agent === "opencode" ? "opencode 的凭证按 provider 区分，请粘贴 auth.json" : undefined}
             type="button"
@@ -1245,7 +1265,7 @@ export function CredentialDialog({
           <button
             aria-pressed={kind === "oauth"}
             className={kind === "oauth" ? "selected" : undefined}
-            disabled={locked}
+            disabled={locked || Boolean(login && !login.includes("json"))}
             onClick={() => onChange(withDialogKind(state, "oauth"))}
             type="button"
           >
@@ -1255,7 +1275,7 @@ export function CredentialDialog({
             aria-pressed={kind === "interactive"}
             className={kind === "interactive" ? "selected" : undefined}
             data-testid="cred-kind-interactive"
-            disabled={locked || interactiveCreateBlockReason(state.agent) !== undefined}
+            disabled={locked || interactiveCreateBlockReason(state.agent) !== undefined || Boolean(login && !login.includes("interactive"))}
             onClick={() => onChange(withDialogKind(state, "interactive"))}
             title={interactiveCreateBlockReason(state.agent)}
             type="button"
@@ -1277,7 +1297,7 @@ export function CredentialDialog({
       {state.label && labelError ? <p className="cred-note err" role="alert">{labelError}</p> : null}
       {kind === "interactive" ? (
         <p className="cred-note" data-testid="cred-interactive-note">
-          保存后会在服务端容器内运行 <span className="mono">{INTERACTIVE_LOGIN_HINT[state.agent]}</span>
+          保存后会在服务端容器内运行 <span className="mono">{INTERACTIVE_LOGIN_HINT[state.agent] ?? "dev-agent-addon auth login"}</span>
           ，并弹出终端；按提示在浏览器完成授权即可，登录产物只写入服务端，浏览器不会经手令牌。
         </p>
       ) : kind === "copilot" ? (
@@ -1379,7 +1399,7 @@ export function CredentialDialog({
             autoComplete="new-password"
             disabled={locked}
             onChange={(event) => onChange({ ...state, value: event.currentTarget.value })}
-            placeholder={VALUE_PLACEHOLDER[state.agent].apikey}
+            placeholder={VALUE_PLACEHOLDER[state.agent]?.apikey ?? "粘贴此 Agent 的 API Key"}
             spellCheck={false}
             type="password"
             value={state.value}
@@ -1389,7 +1409,7 @@ export function CredentialDialog({
             autoComplete="off"
             disabled={locked}
             onChange={(event) => onChange({ ...state, value: event.currentTarget.value })}
-            placeholder={VALUE_PLACEHOLDER[state.agent].oauth}
+            placeholder={VALUE_PLACEHOLDER[state.agent]?.oauth ?? '粘贴 addon 的 auth.json，每个值均为非空字符串，例如 {"ticket":"…"}'}
             rows={6}
             spellCheck={false}
             value={state.value}
@@ -1628,7 +1648,7 @@ function DeleteCredentialDialog({
           // so it over-warns rather than under-warns.
           <li className="cred-warn">
             该凭证由部署迁移自动建立，可能是本部署的默认凭证；删除后，未单独绑定凭证的项目将失去
-            {credential.agent ? ` ${AGENT_LABEL[credential.agent]} ` : "该 agent "}
+            {credential.agent ? ` ${AGENT_LABEL[credential.agent] ?? credential.agent} ` : "该 agent "}
             的兜底凭证。删除前请确认。
           </li>
         ) : null}

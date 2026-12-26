@@ -872,6 +872,8 @@ describePrisma("Substrate review intake receipts", () => {
   it.each([
     { agent: "codex", method: "oauth", gateway: "codex-native-oauth", trigger: "MR_UPDATED_REVIEW", allowed: true },
     { agent: "claude", method: "apikey", gateway: "claude-apikey", trigger: "SLASH_REVIEW", allowed: true },
+    { agent: "addon-ink", method: "oauth", gateway: "claude-apikey", trigger: "SLASH_REVIEW", allowed: true },
+    { agent: "addon-ink", method: "apikey", gateway: "claude-apikey", trigger: "MR_ASSIGNED_REVIEW", allowed: true },
     { agent: "claude", method: "apikey", gateway: "claude-apikey", trigger: "MR_UPDATED_REVIEW", allowed: false },
   ] as const)("binds the $gateway lease only on admitted $trigger", async ({ agent, method, gateway, trigger, allowed }) => {
     const db = await freshPrismaClient();
@@ -882,10 +884,12 @@ describePrisma("Substrate review intake receipts", () => {
     const sha = "f".repeat(40);
     const credential = await tasks.createCredential({ agent, method, label: "native-model-fixture",
       ownerGitlabUserId: 1, ownerUsername: "tester" });
-    const model = agent === "claude" ? "claude-sonnet-4-6" : "gpt-5.4";
+    const model = gateway === "claude-apikey" ? "claude-sonnet-4-6" : "gpt-5.4";
+    const addon = agent === "addon-ink" ? { agentAddon: agent } : {};
     const task = await tasks.createTask({ trigger, agent, project, headSha: sha,
       mergeRequest: { iid: 17, sourceBranch: "topic", targetBranch: "main" },
-      payload: { providerResolved: { actual: "custom", gateway, model, credentialId: credential.id } } });
+      payload: { ...(agent === "addon-ink" ? { runnerSubstrateReview: true } : {}),
+        providerResolved: { actual: "custom", gateway, model, credentialId: credential.id } } });
     await tasks.updateTask(task.id, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00.000Z" });
     const reviewMode = trigger === "MR_UPDATED_REVIEW" ? { reviewMode: "updated" as const } : {};
     expect(await receipts.stageInput(task.id, "owner", task.id, { ...reviewMode, targetSha: sha,
@@ -898,7 +902,7 @@ describePrisma("Substrate review intake receipts", () => {
     const { publicKey } = generateKeyPairSync("ed25519");
     expect(await receipts.bindManagerKey(task.id, actor, publicKey.export({ format: "jwk" }).x!)).toBe("accepted");
     expect(await receipts.modelBinding(actor, project, gateway))
-      .toEqual(allowed ? { runId: task.id, taskId: task.id, model, credentialId: credential.id } : undefined);
+      .toEqual(allowed ? { ...addon, runId: task.id, taskId: task.id, model, credentialId: credential.id } : undefined);
     await db.substrateActorRun.update({ where: { runId: task.id }, data: { reviewScope: "stateless" } });
     expect(await receipts.input(actor)).toBeUndefined();
     const stale = { ...actor, epoch: "previous" };
@@ -906,8 +910,13 @@ describePrisma("Substrate review intake receipts", () => {
     expect(await receipts.bindManagerKey(task.id, stale, publicKey.export({ format: "jwk" }).x!)).toBe("missing");
     expect(await receipts.modelBinding(stale, project, gateway)).toBeUndefined();
     expect(await receipts.modelBinding({ ...actor, epoch: task.id }, project, gateway))
-      .toEqual(allowed ? { runId: task.id, taskId: task.id, model, credentialId: credential.id } : undefined);
+      .toEqual(allowed ? { ...addon, runId: task.id, taskId: task.id, model, credentialId: credential.id } : undefined);
     await db.substrateActorRun.update({ where: { runId: task.id }, data: { reviewScope: null } });
+    if (agent === "addon-ink") {
+      await db.agentCredential.update({ where: { id: credential.id }, data: { agent: "addon-pen" } });
+      expect(await receipts.modelBinding(actor, project, gateway)).toBeUndefined();
+      await db.agentCredential.update({ where: { id: credential.id }, data: { agent } });
+    }
     const differentGateway = gateway === "claude-apikey" ? "codex-native-oauth" : "claude-apikey";
     expect(await receipts.modelBinding(actor, project, differentGateway)).toBeUndefined();
     await tasks.updateTask(task.id, { runClaimUntil: "2000-01-01T00:00:00.000Z" });
@@ -2420,6 +2429,21 @@ describePrisma("connected project directory", () => {
   });
 });
 
+describePrisma("Coding agent addon identity", () => {
+  it("round-trips the exact task and session id and clears it on a built-in reopen", async () => {
+    const store = new PrismaTaskStore(await freshPrismaClient());
+    const task = await store.createTask({
+      trigger: "SLASH_REVIEW", agent: "addon-ink", project: { id: 17, pathWithNamespace: "test/ink" }, payload: {},
+    });
+    expect((await store.getTask(task.id))?.agent).toBe("addon-ink");
+    const expiry = new Date(Date.now() + 60_000).toISOString();
+    await store.createSession(task.id, "addon-pen", undefined, expiry);
+    expect((await store.getSession(task.id))?.agent).toBe("addon-pen");
+    await store.createSession(task.id, "codex", undefined, expiry);
+    expect((await store.getSession(task.id))?.agent).toBe("codex");
+  });
+});
+
 describePrisma("Cursor enum removal migration", () => {
   it("rolls back on a stale preference and preserves existing supported tasks and sessions", async () => {
     const db = await freshPrismaClient();
@@ -2445,7 +2469,7 @@ describePrisma("Cursor enum removal migration", () => {
     await db.$executeRawUnsafe(`INSERT INTO "RunPreference" ("id", "scopeKind", "perAgent", "updatedAt")
       VALUES ('old-preference', 'system', '{"claude":{"model":"supported"},"cursor":{"model":"old"}}', now())`);
     await expect(applyMigration()).rejects.toThrow("Cannot remove Cursor while Cursor");
-    expect(await agents(db)).toEqual(["codex", "claude", "opencode", "cursor"]);
+    expect(await agents(db)).toEqual(["codex", "claude", "opencode", "addon", "cursor"]);
     expect(await db.$queryRawUnsafe(`SELECT "perAgent" FROM "RunPreference" WHERE "id" = 'old-preference'`))
       .toEqual([{ perAgent: { claude: { model: "supported" }, cursor: { model: "old" } } }]);
 
@@ -2456,6 +2480,8 @@ describePrisma("Cursor enum removal migration", () => {
     const migratedDb = await freshPrismaClient({ truncate: false });
     const migratedStore = new PrismaTaskStore(migratedDb);
     expect(await agents(migratedDb)).toEqual(["codex", "claude", "opencode"]);
+    // Restore the later additive enum migration before the next suite.
+    await migratedDb.$executeRawUnsafe(`ALTER TYPE "AgentName" ADD VALUE 'addon'`);
     expect(await migratedStore.getTask(task.id)).toMatchObject({ agent: "claude" });
     expect(await migratedStore.getSession(task.id)).toMatchObject({ id: session.id, agent: "claude" });
     expect(await migratedDb.$queryRawUnsafe(`SELECT "perAgent" FROM "RunPreference" WHERE "id" = 'old-preference'`))

@@ -24,6 +24,9 @@ export function registerGitLabLoginRoutes(fastify: FastifyInstance, {
     const { accessToken: _accessToken, ...publicUser } = user;
     return {
       user: publicUser,
+      ...(config.codingAgentAddons?.length ? {
+        codingAgentAddons: config.codingAgentAddons.map(({ id, displayName, login }) => ({ id, displayName, login })),
+      } : {}),
       docsUrl: config.docsUrl ?? DEFAULT_DOCS_URL,
       canWrite: hasWriteScope(user),
       canManageAgentAuth: hasWriteScope(user) && isUsernameInList(user.username, config.agentAuthManagerUsers),

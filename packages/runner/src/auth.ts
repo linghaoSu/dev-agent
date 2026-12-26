@@ -1,6 +1,7 @@
 import path from "node:path";
 
-import type { AgentName } from "@ci-agent/shared";
+import { ADDON_EXECUTABLE } from "./commands.ts";
+import { isCodingAgentAddon, type AgentName } from "@ci-agent/shared";
 import { buildClaudeAuthCheckCommand } from "./agents/claude.ts";
 import { buildCodexAuthCheckCommand, buildCodexLiveAuthCheckCommand } from "./agents/codex.ts";
 import { buildOpencodeAuthCheckCommand, buildOpencodeModelCatalogCommand } from "./agents/opencode.ts";
@@ -57,6 +58,8 @@ export function buildAuthCheckCommand(agent: AgentName, executable?: string): st
     case "claude": return buildClaudeAuthCheckCommand(executable);
     case "opencode": return buildOpencodeAuthCheckCommand(executable);
   }
+  if (isCodingAgentAddon(agent)) return [ADDON_EXECUTABLE, "auth", "check"];
+  throw new Error("Unsupported runner agent");
 }
 
 /**

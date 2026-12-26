@@ -1,3 +1,4 @@
+import { isCodingAgentAddon } from "@ci-agent/shared";
 import { exhausted } from "./credential-quota.ts";
 import { isSharedFallbackTarget } from "./credential-system-fallback.ts";
 import { visualRules } from "./review-visual-verification.ts";
@@ -2288,7 +2289,7 @@ export class PrismaTaskStore implements TaskStore {
         where: { taskId },
         create: {
           taskId,
-          agent,
+          ...agentFields(agent),
           status: "OPEN",
           containerId: context.containerId ?? null,
           workspacePath: context.workspacePath ?? null,
@@ -2303,7 +2304,7 @@ export class PrismaTaskStore implements TaskStore {
           ...(existing?.status === "CLOSED" || freshIdentity ? {
             createdAt: new Date(Math.max(Date.now(), (existing?.createdAt.getTime() ?? 0) + 1)),
           } : {}),
-          agent,
+          ...agentFields(agent),
           status: "OPEN",
           containerId: context.containerId ?? null,
           workspacePath: context.workspacePath ?? null,
@@ -2560,7 +2561,7 @@ export class PrismaTaskStore implements TaskStore {
           SELECT b.id FROM "CredentialBinding" b JOIN "AgentCredential" c ON c.id = b."credentialId"
           WHERE b."targetKind" = ${target.targetKind} AND b."targetRef" IS NOT DISTINCT FROM ${target.targetRef ?? null}::text
             AND (b."runnerAgent" = ${runner} OR (b."runnerAgent" IS NULL AND
-              (c.agent = ${runner} OR (c.method = 'copilot' AND ${runner}::text <> 'opencode'))))
+              (c.agent = ${runner} OR (c.method = 'copilot' AND ${runner}::text IN ('codex', 'claude')))))
             AND (b."projectFallback" OR NOT (${runner} = ANY(b."suspendedFor")))
           LIMIT 1 FOR UPDATE OF b`);
         return write(delegate, existing.length > 0);
@@ -6473,6 +6474,16 @@ function selectedCompletedReviewReceipt(taskId: Prisma.Sql, runId: Prisma.Sql, h
   `;
 }
 
+function agentFields(agent: AgentName) {
+  return isCodingAgentAddon(agent) ? { agent: "addon" as const, agentAddon: agent } : { agent, agentAddon: null };
+}
+
+function agentFromRow(row: Pick<PrismaTaskRow, "agent" | "agentAddon">): AgentName {
+  if (row.agent !== "addon") return row.agent;
+  if (!isCodingAgentAddon(row.agentAddon)) throw new Error("Missing coding agent addon id");
+  return row.agentAddon;
+}
+
 export function taskFromRow(row: PrismaTaskRow): Task {
   return {
     id: row.id,
@@ -6510,7 +6521,7 @@ export function taskFromRow(row: PrismaTaskRow): Task {
           state: optional(row.issueState),
           webUrl: optional(row.issueWebUrl),
         },
-    agent: row.agent,
+    agent: agentFromRow(row),
     command: row.commandJson ? row.commandJson as SlashCommand : undefined,
     dedupeKey: row.dedupeKey,
     payload: row.payloadJson,
@@ -6718,7 +6729,7 @@ async function ingestPrismaTokenUsage(
       projectPath: task.projectPath,
       source: increment.source,
       model: increment.model,
-      agent: task.agent,
+      agent: agentFromRow(task),
       triggerActorUsername: actorFromJson(task.triggerActorJson)?.username,
       phase: increment.phase ?? null,
       timestamp: new Date(increment.timestamp),
@@ -6765,7 +6776,7 @@ function sessionFromRow(row: PrismaAgentSessionRow): AgentSession {
   return {
     id: row.id,
     taskId: row.taskId,
-    agent: row.agent,
+    agent: agentFromRow(row),
     status: row.status as AgentSession["status"],
     containerId: optional(row.containerId),
     workspacePath: optional(row.workspacePath),
@@ -7031,7 +7042,7 @@ function taskCreateData(input: CreateTaskInput, dedupeKey: string): Prisma.TaskU
     ...(groupKey ? { groupKey } : {}),
     sourceBranch: input.mergeRequest?.sourceBranch,
     targetBranch: input.mergeRequest?.targetBranch,
-    agent: input.agent,
+    ...agentFields(input.agent),
     commandJson: input.command ? toJson(input.command) : undefined,
     payloadJson: toJson(input.payload),
     triggerActorJson: input.triggerActor ? toJson(input.triggerActor) : undefined,
@@ -7562,7 +7573,7 @@ function parseCredentialDistribution(
 ): import("@ci-agent/shared").CredentialDistributionMap | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const result: import("@ci-agent/shared").CredentialDistributionMap = {};
-  for (const agent of ["codex", "claude", "opencode"] as const) {
+  for (const agent of Object.keys(value).filter(isAgentName)) {
     const mode = (value as Record<string, unknown>)[agent];
     if (mode === "priority" || mode === "weighted_quota" || mode === "highest_quota") {
       result[agent] = mode;
