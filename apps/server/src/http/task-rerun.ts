@@ -1,4 +1,5 @@
 import { autoFixFromTaskPayload } from "../auto-fix-payload.ts";
+import { reviewFollowupFromTaskPayload } from "../prompt-contract.ts";
 import { commandInheritsContext, mergeRunnerContextReusePayload, runnerContextReuseDisabled, runnerContextReuseEnabled, runnerContextReuseFromPayload } from "../context-reuse.ts";
 import { enqueueWithQueuedStatusNote, isRecord } from "./task-enqueue.ts";
 import { issueImplementationRetryDedupeSuffix, taskPlanContext } from "./plan-chain.ts";
@@ -342,7 +343,7 @@ export async function rerunTask(input: NativeReviewRerunDeps & {
 
   // Current auto-fix decisions create a plan or an audit record. Never replay a
   // negative decision (including a decider failure) as a legacy direct write.
-  const legacy = sourceTask.trigger === "MR_AUTO_FIX";
+  const legacy = sourceTask.trigger === "MR_AUTO_FIX" || sourceTask.trigger === "MR_REVIEW_FOLLOWUP";
   const raw = legacy && isRecord(sourceTask.payload) && sourceTask.payload["autoFix"];
   if (legacy && (sourceTask.status === "IGNORED" || (isRecord(raw) && raw["ignoredReason"] !== undefined))) {
     return { statusCode: 409, body: { error: "已忽略的自动修复不能重跑，请在当前 MR 使用 /fix 发起修复计划" } };
@@ -390,16 +391,18 @@ export async function rerunTask(input: NativeReviewRerunDeps & {
   const noPlan = isNoPlanTask(sourceTask);
   const createInput = rerunTaskInput(sourceTask, config, generation, input.options);
   if (legacyPlan) {
-    const autoFix = autoFixFromTaskPayload(sourceTask.payload);
-    if (!autoFix || sourceTask.agent !== "codex") {
+    const autoFix = sourceTask.trigger === "MR_AUTO_FIX" ? autoFixFromTaskPayload(sourceTask.payload) : undefined;
+    const reviewFollowup = sourceTask.trigger === "MR_REVIEW_FOLLOWUP" ? reviewFollowupFromTaskPayload(sourceTask.payload) : undefined;
+    if ((!autoFix && !reviewFollowup) || sourceTask.agent !== "codex") {
       return { statusCode: 409, body: { error: "无法复用旧自动修复，请在当前 MR 使用 /fix 发起修复计划" } };
     }
     createInput.trigger = "MR_FIX_PLAN";
     createInput.command = undefined;
     createInput.payload = {
-      autoFix,
-      mrFixPlan: { source: { kind: autoFix.pipeline ? "pipeline_auto_fix" : "comment_auto_fix",
-        triggerKind: autoFix.source.kind }, inheritContext: false },
+      ...(autoFix ? { autoFix } : { reviewFollowup }),
+      mrFixPlan: { source: autoFix
+        ? { kind: autoFix.pipeline ? "pipeline_auto_fix" : "comment_auto_fix", triggerKind: autoFix.source.kind }
+        : { kind: "review_followup", ...reviewFollowup }, inheritContext: false },
       runnerContextReuse: runnerContextReuseDisabled("mr_fix_plan"),
     };
   }

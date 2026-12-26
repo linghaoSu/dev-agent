@@ -631,8 +631,7 @@ export function projectFromPayload(payload: GitLabWebhookPayload): ProjectRef {
 }
 
 export function mergeRequestFromPayload(payload: GitLabWebhookPayload): MergeRequestRef {
-  const objectAttributes = payload.object_attributes as Partial<GitLabMergeRequestPayload> | undefined;
-  const source = hasMergeRequestIid(objectAttributes) ? objectAttributes : payload.merge_request;
+  const source = mergeRequestAttributes(payload);
   if (!source) {
     throw new Error("GitLab webhook payload is missing merge request");
   }
@@ -754,8 +753,11 @@ function hasMergeRequestAssignmentPayload(
   return payload[payloadField] !== undefined || payload.changes?.[payloadField] !== undefined;
 }
 
-function hasMergeRequestIid(value: Partial<GitLabMergeRequestPayload> | undefined): value is GitLabMergeRequestPayload {
-  return typeof value?.iid === "number";
+function mergeRequestAttributes(payload: GitLabWebhookPayload): GitLabMergeRequestPayload | undefined {
+  // Pipeline events have their own iid. Only the nested MR identifies the repair target.
+  if (eventKind(payload) === "pipeline" || payload.object_kind === "pipeline") return payload.merge_request;
+  const attributes = payload.object_attributes as GitLabMergeRequestPayload | undefined;
+  return typeof attributes?.iid === "number" ? attributes : payload.merge_request;
 }
 
 function hasIssueIid(value: Partial<GitLabIssuePayload> | undefined): value is GitLabIssuePayload {
@@ -774,8 +776,7 @@ function validateProject(payload: GitLabWebhookPayload): WebhookValidationResult
 }
 
 function validateMergeRequest(payload: GitLabWebhookPayload): WebhookValidationResult | undefined {
-  const objectAttributes = payload.object_attributes as Partial<GitLabMergeRequestPayload> | undefined;
-  const source = hasMergeRequestIid(objectAttributes) ? objectAttributes : payload.merge_request;
+  const source = mergeRequestAttributes(payload);
   if (!source) {
     return invalid("missing merge request");
   }

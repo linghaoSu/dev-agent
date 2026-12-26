@@ -427,16 +427,18 @@ describe("operator review rerun API", () => {
     } finally { await app.close(); }
   });
 
-  it.each(["OPEN", "CLOSED", "concurrent reopen"] as const)("retries a cancelled auto-fix only as a native approval plan (%s)", async mode => {
-    const status = mode === "OPEN" ? "OPEN" : "CLOSED";
+  it.each(["OPEN", "CLOSED", "concurrent reopen", "review follow-up"] as const)("retries a cancelled automatic repair only as a native approval plan (%s)", async mode => {
+    const followup = mode === "review follow-up";
+    const status = mode === "OPEN" || followup ? "OPEN" : "CLOSED";
     const store = new InMemoryStore();
     const queue = createQueue();
     const headSha = "a".repeat(40);
     const details = { state: "opened", iid: 45, project_id: 123, source_project_id: 123, source_branch: "feature",
       target_branch: "main", sha: headSha, diff_refs: { head_sha: headSha, base_sha: "b".repeat(40) } };
     const getMergeRequest = vi.fn(async () => details);
-    const source = await store.createTask(createReviewInput({ trigger: "MR_AUTO_FIX", headSha, payload: {
-      runnerRoute: "docker", autoFix: { source: { kind: "discussion", discussionId: "d1" } },
+    const reviewFollowup = { discussionId: "d1", noteId: "41", noteBody: "Handle empty lists", authorUsername: "alice" };
+    const source = await store.createTask(createReviewInput({ trigger: followup ? "MR_REVIEW_FOLLOWUP" : "MR_AUTO_FIX", headSha, payload: {
+      runnerRoute: "docker", ...(followup ? { reviewFollowup } : { autoFix: { source: { kind: "discussion", discussionId: "d1" } } }),
       runnerContextReuse: { previous: { sessionId: "old" } },
     } }));
     await store.updateTask(source.id, { status: "CANCELLED" });
@@ -470,8 +472,10 @@ describe("operator review rerun API", () => {
       expect(response.statusCode, response.body).toBe(200);
       const task = (await store.getTask(response.json().taskId))!;
       expect(task).toMatchObject({ trigger: "MR_FIX_PLAN", headSha, generation: status === "OPEN" ? 1 : 2,
-        payload: { providerPreResolved: { method: "oauth" }, runnerContextReuse: { inheritContext: false },
-          mrFixPlan: { source: { kind: "comment_auto_fix" } }, autoFix: { source: { discussionId: "d1" } } } });
+        payload: { providerPreResolved: { method: "oauth" }, runnerContextReuse: { inheritContext: false } } });
+      expect(task.payload).toMatchObject(followup
+        ? { mrFixPlan: { source: { kind: "review_followup", ...reviewFollowup } }, reviewFollowup }
+        : { mrFixPlan: { source: { kind: "comment_auto_fix" } }, autoFix: { source: { discussionId: "d1" } } });
       expect(task.approvalActor).toBeUndefined();
       expect(task.payload).not.toHaveProperty("providerRequest");
       expect(task.payload).not.toHaveProperty("runnerRoute");
