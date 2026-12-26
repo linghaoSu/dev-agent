@@ -1,4 +1,4 @@
-<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Dev Agent · 审查视图 · 评审私聊</title><style>
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Dev Agent · 审查视图 · 智能问答</title><style>
 /* ============================================================
    Dev Agent design tokens
 
@@ -172,6 +172,8 @@ dialog{position:fixed;padding:12px;color:var(--t1);max-width:85vw;max-height:85v
 .source{margin:0;position:relative;padding:0 12px 0 77px;white-space:pre;line-height:30px;font-size:13px;cursor:text;user-select:text}
 .source::selection{background:color-mix(in srgb,var(--ac) 50%,transparent);color:var(--t1)}
 .source::highlight(anchor){background:var(--ac);color:var(--bg-side)}
+.suggest{display:flex;justify-content:space-between;align-items:center;width:100%;text-align:left;border-radius:10px}.suggest span{color:var(--ac)}.suggest:hover{background:var(--ac-bg);border-color:var(--ac)}
+.empty strong{font-size:18px}.empty p{margin:8px 0 18px}.empty{margin:15% 0 22px}.mine{line-height:1.6}#history>.bar{color:var(--ac);font-size:12px;margin-bottom:12px}
 </style>
 <body class="open">
 <header><span class="mark" data-icon="code"></span><strong>CI Agent</strong><code>demo / storefront</code> / <span data-icon="branch"></span><code>fix/refund-replay</code><button id="commit" class="solid" title="将这个提交添加至私聊">c84e9d1 ＋</button><span class="space"></span> MR !18 ↗　<button id="theme">切换浅色</button></header>
@@ -188,11 +190,11 @@ dialog{position:fixed;padding:12px;color:var(--t1);max-width:85vw;max-height:85v
 <section class="comment"><small>行内评论 · src/payment.ts:53</small><textarea rows="2" placeholder="写下 GitLab 评论">建议补一条并发场景的用例。</textarea><button class="primary">开始评审</button> <button class="solid">立即评论</button>　<small>以本人身份发布到 GitLab</small></section></section></div></main>
 <div id="reviewbar" class="box bar"><small>✓　已看 0 / 1　</small><button class="primary">开始评审　→</button></div>
 <button id="pick" class="primary" title="添加所选代码 · Alt + Enter" hidden>添加到对话</button>
-<button id="bubble" class="primary"><span data-icon="chat"></span>询问 Agent <span id="count" class="count" hidden></span></button>
+<button id="bubble" class="primary"><span data-icon="chat"></span>智能问答 <span id="count" class="count" hidden></span></button>
 <div id="restore" class="box" role="status" hidden></div>
 <dialog id="imageDialog" class="box"><div class="bar">图片预览<span class="space"></span><button id="done">关闭</button></div><img id="full" alt="已选配图"></dialog>
 <section id="chat" role="region" aria-label="评审 Agent 私聊" class="box">
-<div class="title bar"><span class="mark" data-icon="chat"></span><div><strong>询问 Agent</strong><small>Codex · 本次评审　<span class="ok" id="status">已连接</span></small></div><span class="space"></span><button id="side">移至左侧</button><button id="min" aria-label="收起私聊" title="收起私聊" data-icon="min"></button></div>
+<div class="title bar"><span class="mark" data-icon="chat"></span><div><strong>智能问答</strong><small>本次审查 · 仅你可见　<span class="ok" id="status">就绪</span></small></div><span class="space"></span><button id="side">移至左侧</button><button id="min" aria-label="收起私聊" title="收起私聊" data-icon="min"></button></div>
 <div id="notice" role="status" hidden></div><div id="history" role="log" aria-live="polite"></div>
 <button id="guide" hidden>用下方输入引导本轮　↘</button><button id="continue" class="solid" hidden>继续回答</button>
 <section id="composer">
@@ -364,7 +366,7 @@ function stage(next){
  mode=next;
  const errors={stale:'分支已有新提交。此对话仅供查阅，旧引用不会自动移到新版本。',expired:'评审连接已过期。草稿仍在，重新连接后请核对引用。',legacy:'历史提问 · 只能查看，无法继续原会话。',denied:'当前账户无权查看此私聊。'};
  $('notice').hidden=!errors[next];$('notice').textContent=errors[next]||'';
- $('status').textContent=({expired:'已断开',stale:'旧版本',legacy:'旧版',denied:'不可用',streaming:'回答中',stopped:'已停止'})[next]||'已连接';
+ $('status').textContent=({expired:'已断开',stale:'旧版本',legacy:'旧版',denied:'不可用',streaming:'回答中',stopped:'已停止'})[next]||'就绪';
  $('status').className=locked()?'warn':'ok';
  $('stop').hidden=$('guide').hidden=next!=='streaming';$('continue').hidden=next!=='stopped';
  $('draft').placeholder=next==='streaming'?'补充方向，引导本轮回答…':next==='stopped'?'补充要求再继续…':'追问或粘贴图片…';
@@ -406,11 +408,14 @@ function setup(state){
  }
  if(state==='denied')return;
  if(state==='empty'||state==='folded'){
- const intro=msg('','empty');intro.append(el('strong','从这次评审继续聊'),el('p','选中代码加入上下文，或直接提问。'));
- for(const t of ['这次修改解决了什么问题？','有哪些值得补充的测试？']){const b=button(t,()=>{$('draft').value=t;$('draft').oninput();$('draft').focus()});b.className='suggest';$('history').append(b)}return}
+ const intro=msg('','empty');intro.append(el('strong','想了解这次变更的哪一部分？'),el('p','直接提问，或在差异中拖选代码加入对话。'));
+ for(const t of ['概括这次修改和影响范围','哪些改动最容易引入回归？','有哪些值得补充的测试？']){const b=button(t,()=>{$('draft').value=t;$('draft').oninput();$('draft').focus()});b.className='suggest';b.append(el('span','↗'));$('history').append(b)}return}
  msg('现在还会重复退款吗？','mine').append(el('br'),el('small','src/refund.ts:26–28 · 新侧'));
  msg('Codex　·　已查看 src/refund.ts','status');
  msg('能挡住已完成的退款。第 26 行在调用支付接口前检查了 refunded，重复提交同一笔已完成的订单时，会直接返回。');
+ const feedback=el('div','','bar');
+ const copy=button('复制回答',()=>{copy.textContent='已复制（演示）'});
+ feedback.append(copy,button('追问',()=>{$('draft').focus()}));$('history').append(feedback);
  if(state==='legacy')return;
  msg('但如果两个请求同时到达，它们可能都读到未退款状态。');
  if(state==='expired')$('draft').value='补充一项并发测试建议';
