@@ -27,6 +27,10 @@ Use the same inputs and expected outcomes on both backends when changing a task 
 
 For example, render the sum of 2 and 3 next to a refresh counter. Seed the sum with the counter to reproduce a defect. After changing the seed to zero, the sum must remain 5 while the counter advances from 0 to 3. Keep the fixture and both target branches isolated from releases. For an authorized live rehearsal, leave the MRs in Draft and retain private evidence with their tasks. Report any unsupported step, unexpected fallback or missing evidence separately.
 
+For commit cleanup, verify that two iterative commits become one while the target advances separately. Check the original merge base, source tree, destination ref and final MR status note. The Docker workflow uses a synthetic GitLab webhook and a real fork receiver in `fixtures/docker-issue-plan`. The Substrate Worker test in `tests/worker.test.ts` uses a local candidate bundle and a simulated publisher. The Go supervisor checks candidate export independently. These checks do not exercise a live cluster.
+
+For private review chat, use the same review revision, question, image and explicit parent on both routes. Check that an unrelated viewer cannot read or reuse the answer. Compare completed, stopped and stale states. The [routing matrix](../zh/guide/commands.md#执行端能力对照) lists deployment and interaction differences.
+
 ## Console viewport scope
 
 Use desktop browsers for console design, implementation and visual acceptance. A 1440 × 900 viewport matches the desktop fixtures. For the project picker, check the entire focus outline, error message spacing and retry button alignment. Narrow-screen and mobile layouts require no separate adaptation or screenshots. Existing narrow fixtures and historical designs do not define new acceptance criteria.

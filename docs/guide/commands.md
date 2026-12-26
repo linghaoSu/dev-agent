@@ -162,6 +162,20 @@ Native Substrate retries accept the previous task's text context and verify the 
 
 On deployments using the native Substrate rebase manager, use a same-project MR with a linear source history. A dedicated Git process rebases against the pinned target. The server uses your GitLab authorization to update the source only if both branches still match. If Git encounters conflicts, Codex reproduces the rebase in a separate checkout and proposes replacements for the conflicting text. The Git process checks each original commit, file, blob and conflict before accepting replacements. A merge commit in the source-only history, an unresolved or ambiguous conflict, or a moved branch stops publication. Resolve remaining conflicts on your branch before retrying.
 
+### `/ci-commits`
+
+Add a new comment to an open MR. Start the first line with the command. Check that the source branch permits history rewrites.
+
+```text
+/ci-commits
+/ci-commits Split the implementation and tests into two commits
+/ci-commits --rebase --no-inherit-context
+```
+
+By default, preserve the original merge base and the final file tree. Only `--rebase` brings in upstream changes. Docker uses a leased push to the recorded source. Native Substrate needs rebase support, a same-project source branch and Codex authorization. The agent prepares local commits and the Worker verifies and publishes them.
+
+If no task appears, check the GitLab comment webhook delivery, response and note ID. Verify membership, bot assignment and source branch access. Use `/ci-commits --help` to check the command path without rewriting history. If the remote branch moved, inspect its current head before retrying.
+
 ### `/plan`
 
 When an agent declines to submit changes for an approved MR or Issue plan, a compatible Substrate deployment shows any reported reason category in the task log. For example, a required check may have failed or been unavailable. Older Managers may report only the failure stage.

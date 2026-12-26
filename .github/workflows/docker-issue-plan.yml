@@ -8,6 +8,10 @@ on:
       - "tests/e2e/fixtures/fake-agent/**"
       - "scripts/e2e-bundle-fake-codex.mjs"
       - "apps/server/src/http/issue-plan.ts"
+      - "apps/server/src/http/merge-request-auto-fix.ts"
+      - "apps/server/src/prompts.ts"
+      - "apps/server/src/prompt-contract.ts"
+      - "packages/shared/src/commands.ts"
       - "apps/server/src/http/gitlab-webhook.ts"
       - "apps/server/src/worker.ts"
       - "apps/server/src/workspace.ts"
@@ -90,3 +94,6 @@ jobs:
           docker exec "$POSTGRES_CONTAINER" createdb -U postgres rebase_stale_fixture
           export DATABASE_URL="postgresql://postgres:fixture@127.0.0.1:$POSTGRES_PORT/rebase_stale_fixture"
           pnpm exec tsx fixtures/docker-issue-plan/verify.mts --docker-rebase --stale-source
+          docker exec "$POSTGRES_CONTAINER" createdb -U postgres commits_fixture
+          export DATABASE_URL="postgresql://postgres:fixture@127.0.0.1:$POSTGRES_PORT/commits_fixture"
+          pnpm exec tsx fixtures/docker-issue-plan/verify.mts --docker-rebase --commits
