@@ -24,6 +24,7 @@ const reads = [];
 const reviewReads = [];
 const repositoryRequests = [];
 const suggestions = new Map();
+const projectRules = id => [...suggestions.values()].filter(rule => rule.scopeRef === id);
 const conventionWrites = [];
 const stars = new Set();
 const networkFetch = window.fetch.bind(window);
@@ -65,8 +66,14 @@ window.fetch = (input, options) => {
   const url = new URL(input, location.origin);
   if (!url.pathname.startsWith("/api/")) return networkFetch(input, options);
   if (suggestions.size && options?.method && options.method !== "GET") {
-    conventionWrites.push([options.method, url.pathname, options.body ? JSON.parse(options.body) : null]);
-    if (url.pathname === "/api/projects/789/profile/rules/7/actions" && options.method === "POST") {
+    const payload = options.body ? JSON.parse(options.body) : null;
+    conventionWrites.push([options.method, url.pathname, payload]);
+    if (url.pathname === "/api/projects/789/profile/rules/8/actions" && payload?.action === "reject") {
+      const rejected = { ...suggestions.get("789:8"), status: "rejected", statusNote: payload.note };
+      suggestions.set("789:8", rejected);
+      return Promise.resolve(Response.json(rejected));
+    }
+    if (url.pathname === "/api/projects/789/profile/rules/7/actions" && payload?.action === "confirm") {
       suggestions.set("789", { ...suggestions.get("789"), status: "active", confirmedByUsername: "alice", confirmedAt: since });
       return Promise.resolve(Response.json(suggestions.get("789")));
     }
@@ -84,7 +91,7 @@ window.fetch = (input, options) => {
   if (profile) return Promise.resolve(Response.json({
     projectId: Number(profile[1]), projectPath: profile[1] === "789" ? "ndx/frontend-engineering/vue-cli-plugins/fe-agent"
       : "sample/" + (profile[1] === "123" ? "frontend/" : "backend/") + "project-" + profile[1],
-    settings: DEFAULT_PROFILE_SETTINGS, rules: suggestions.has(profile[1]) ? [suggestions.get(profile[1])] : [],
+    settings: DEFAULT_PROFILE_SETTINGS, rules: projectRules(profile[1]),
     role: profile[1] === "789" ? "maintainer" : "developer",
     actingAsSystemManager: profile[1] === "123",
   }));
@@ -113,7 +120,7 @@ window.fetch = (input, options) => {
   }
   if (url.pathname === "/api/auth-sources") return Promise.resolve(Response.json({ agents: [], readOnly: true }));
   if (url.pathname === "/api/projects/901/profile") return Promise.resolve(Response.json({
-    projectId: 901, settings: DEFAULT_PROFILE_SETTINGS, rules: [], role: "reporter",
+    projectId: 901, settings: DEFAULT_PROFILE_SETTINGS, rules: projectRules("901"), role: "reporter",
   }));
   if (url.pathname === "/api/projects/902/profile") return Promise.resolve(Response.json({ code: "forbidden" }, { status: 403 }));
   if (url.pathname === "/api/projects/123/prompt") return Promise.resolve(Response.json({ prompt: "", canEdit: false }));
@@ -364,6 +371,7 @@ createRoot(document.getElementById("root")).render(<BrowserRouter>
   <Link hidden id="old-reporter" to="/settings/project?scope=project%3A901#skill-binding">Reporter</Link>
   <Link hidden id="old-denied" to="/settings/project?scope=project%3A902">Denied</Link>
   <Link hidden id="developer-queue" to="/profile/456/queue">Review suggestions</Link>
+  <Link hidden id="reporter-queue" to="/profile/901/queue">Read suggestions</Link>
   <Link hidden id="maintainer-rules" to="/profile/789/rules">Manage conventions</Link>
   <Link hidden id="old-connect" to="/settings/project#project-connection">Repositories</Link>
   <App />
@@ -387,7 +395,7 @@ async function capture(page) {
 async function exerciseConventions() {
   const title = "新增行为需补回归测试";
   const discussion = "https://example.com/project/-/merge_requests/21#note_4";
-  for (const scopeRef of ["456", "789"]) suggestions.set(scopeRef, {
+  for (const scopeRef of ["456", "789", "901"]) suggestions.set(scopeRef, {
     id: "suggestion-" + scopeRef, seq: 7, version: 3, scopeKind: "project", scopeRef,
     title, body: "覆盖新增分支", strength: "should", category: "test", status: "candidate", origin: "harvest_comment",
     languages: [], triggers: ["review"], pathGlobs: [], examples: {}, pinned: false,
@@ -395,17 +403,21 @@ async function exerciseConventions() {
     evidence: [{ id: "note-4", kind: "mr_note", authorUsername: "sam", mergeRequestIid: 21, url: discussion,
       quote: "请补充边界用例", observedAt: since }],
   });
+  suggestions.set("789:8", { ...suggestions.get("789"), id: "suggestion-789:8", seq: 8, title: "禁止覆盖既有快照" });
   const candidate = () => document.querySelector('.pp-qcard[data-seq="7"]');
-  const review = async () => {
-    await waitFor(() => candidate()?.textContent.includes(title), "Suggestion did not load");
+  const review = async (previous) => {
+    await waitFor(() => candidate() !== previous && candidate()?.textContent.includes(title), "Suggestion did not load");
     if (!candidate().innerText.includes("来源：人工评论") || !candidate().innerText.includes("MR 评论 · sam")
       || candidate().querySelector("q")?.innerText !== "请补充边界用例" || candidate().querySelector(".pp-ev a")?.href !== discussion)
       throw new Error("Suggestion lost its source or discussion before confirmation");
   };
-  document.querySelector("#developer-queue").click();
-  await review();
-  if (!candidate().innerText.includes("需要 Maintainer 确认") || candidate().querySelector(".pp-qact :is(button, a, select)"))
-    throw new Error("Developer was allowed to approve a suggestion");
+  for (const role of ["reporter", "developer"]) {
+    const previous = candidate();
+    document.querySelector("#" + role + "-queue").click();
+    await review(previous);
+    if (!candidate().innerText.includes("需要 Maintainer 确认") || candidate().querySelector(".pp-qact :is(button, a, select)"))
+      throw new Error(role + " was allowed to decide a suggestion");
+  }
 
   document.querySelector("#maintainer-rules").click();
   const repository = () => document.querySelector(".profile-repository-conventions");
@@ -417,6 +429,18 @@ async function exerciseConventions() {
   document.querySelector('nav[aria-label="项目约定"] a[href="/profile/789/queue"]').click();
   await review();
   if (conventionWrites.length) throw new Error("Reviewing a suggestion triggered a write");
+  const second = () => document.querySelector('.pp-qcard[data-seq="8"]');
+  const reason = second().querySelector('select[aria-label="驳回原因"]');
+  reason.value = "只适用于那个 MR";
+  reason.dispatchEvent(new Event("change", { bubbles: true }));
+  second().querySelector(".pp-qact .danger-button").click();
+  await waitFor(() => !second() && candidate() && document.body.textContent.includes("P-8 已驳回"), "Rejection affected the wrong rule");
+  const queueTab = label => [...document.querySelectorAll(".pp-queue-tabs button")].find(node => node.textContent.includes(label));
+  queueTab("已驳回").click();
+  await waitFor(() => second()?.innerText.includes("驳回原因：只适用于那个 MR") &&
+    second().querySelector(".pp-ev a")?.href === discussion && !candidate(), "Rejection lost its reason or source");
+  queueTab("待确认").click();
+  await review();
   const confirm = [...candidate().querySelectorAll(".pp-qact button")].find(button => button.textContent.includes("确认生效"));
   if (!confirm || confirm.disabled) throw new Error("Maintainer cannot confirm the reviewed suggestion");
   confirm.click();
@@ -1320,7 +1344,10 @@ it.skipIf(!chrome)("keeps the selected project summary across five tabs and deep
       sparseTrend: [["2026-11-18", "0", "—"], ["2026-11-19", "24", "无法估算"], ["2026-11-20", "0", "—"], ["2026-11-21", "0", "—"]],
       singleTrend: ["2026-12-15", "24"], longTrend: ["2026-01-01", "2026-12-31", true, 24],
       catalogSharedStar: true, starRemoved: true, source: true, repositoryRequests: ["GET", "GET", "GET"],
-      conventionWrites: [["POST", "/api/projects/789/profile/rules/7/actions", { action: "confirm", version: 3 }]],
+      conventionWrites: [
+        ["POST", "/api/projects/789/profile/rules/8/actions", { action: "reject", note: "只适用于那个 MR" }],
+        ["POST", "/api/projects/789/profile/rules/7/actions", { action: "confirm", version: 3 }],
+      ],
       reads: [["usage", "123"], ["usage-range", "123", "2026-11-18", "2026-11-21"], ["connection", [123]], ["usage", "123"], ["usage", "456"],
         ["usage", null], ["usage-range", null, "2026-11-18", "2026-11-21"], ["usage-range", null, "2026-12-15", "2026-12-15"],
         ["usage-range", null, "2026-01-01", "2026-12-31"], ["usage-range", null, "2026-11-22", "2026-11-23"],

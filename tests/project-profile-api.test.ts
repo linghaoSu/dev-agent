@@ -170,9 +170,16 @@ describe("project profile API", () => {
     expect(proposed.json().confirmedAt).toBeUndefined();
     expect((await developer.fastify.inject({ method: "GET", url: "/api/projects/7/profile" })).json().role).toBe("developer");
 
-    const denied = await developer.fastify.inject({ method: "POST", url: "/api/projects/7/profile/rules/1/actions", payload: { action: "confirm", version: 1 } });
-    expect(denied.statusCode).toBe(403);
-    expect(denied.json().error).toBe("需要该项目的 Maintainer 及以上权限");
+    const reporter = await app({ store, access: REPORTER });
+    for (const viewer of [reporter, developer]) {
+      for (const payload of [{ action: "confirm", version: 1 }, { action: "reject", note: "只适用于那个 MR" }]) {
+        const denied = await viewer.fastify.inject({ method: "POST", url: "/api/projects/7/profile/rules/1/actions", payload });
+        expect(denied.statusCode).toBe(403);
+        expect(denied.json().error).toBe("需要该项目的 Maintainer 及以上权限");
+      }
+      const profile = await viewer.fastify.inject({ method: "GET", url: "/api/projects/7/profile" });
+      expect(profile.json().rules).toMatchObject([{ seq: 1, version: 1, status: "candidate" }]);
+    }
 
     const maintainer = await app({ store });
     const confirmed = await maintainer.fastify.inject({ method: "POST", url: "/api/projects/7/profile/rules/1/actions", payload: { action: "confirm", version: 1 } });
