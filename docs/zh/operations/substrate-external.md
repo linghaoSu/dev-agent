@@ -46,6 +46,6 @@ dev_agent_substrate config --quiet &&
 
 ## 启用评审和回退
 
-1. 将 `SUBSTRATE_ACTOR_JWT_ISSUER` 设为 HTTPS 签发方源地址。Server 需能访问并信任签发方的 `/openid/v1/jwks`，它与 Control 的 `caFile` 独立。Actor 通过出口网关携带对应的 JWT 访问 `review.reviewOrigin`。网关配置见 `docs/operations/substrate-egress.md`。不要把 Control 地址加入 Actor 出口白名单。
+1. 将 `SUBSTRATE_ACTOR_JWT_ISSUER` 设为 HTTPS 签发方源地址。Server 需能访问并信任签发方的 `/openid/v1/jwks`，它与 Control 的 `caFile` 独立。Actor 通过出口网关携带对应的 JWT 访问 `review.reviewOrigin`。按[网关与出口说明](./substrate-egress)列出需放行的目标并检查签发方。不要把 Control 地址加入 Actor 出口白名单。
 2. 选一个临时项目，按[评审配置](../../operations/environment-variables#substrate-review-trial)填写镜像摘要、Worker 标签和只读凭据引用，按需授予 Atespace 权限。按原有流程完成数据库迁移并等待运行中的任务结束后，在已有服务栈上执行 `dev_agent_substrate up -d --wait --no-deps server`。
 3. 提交一次小型 MR 评审，核对项目、提交、结果回传和 Actor 回收。回退时先移除项目路由，保留控制面连接并重启 Server。确认租约和回收工作结束后，再移除覆盖文件或切换集群。

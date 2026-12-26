@@ -1,6 +1,6 @@
 # Gateway and egress for external Substrate
 
-Use this guide with an existing Substrate installation on Kubernetes. Follow `docs/operations/substrate-external.md` to configure the Control address, Atespace and read-only credential mount. Run the Control preflight first. For MR reviews, configure the [project, images and callback origin](./environment-variables#substrate-review-trial) in the private file and set `SUBSTRATE_ACTOR_JWT_ISSUER`.
+Use this guide with an existing Substrate installation on Kubernetes. Follow the [external cluster setup guide](./substrate-external) to configure the Control address, Atespace and read-only credential mount. Run the Control preflight first. For MR reviews, configure the [project, images and callback origin](./environment-variables#substrate-review-trial) in the private file and set `SUBSTRATE_ACTOR_JWT_ISSUER`.
 
 ## Identify the firewall destinations
 

@@ -1,6 +1,6 @@
 # 外部 Substrate 的网关与出口
 
-本页适用于已经运行 Substrate 的 Kubernetes 集群。先按 `docs/zh/operations/substrate-external.md` 配好 Control 地址、Atespace 和只读凭据挂载，通过 Control 预检。要开通 MR 审查，还需在私有配置中填写[项目、镜像和回调源](../../operations/environment-variables#substrate-review-trial)，并配置 `SUBSTRATE_ACTOR_JWT_ISSUER`。
+本页适用于已经运行 Substrate 的 Kubernetes 集群。先按[外部集群接入说明](./substrate-external)配好 Control 地址、Atespace 和只读凭据挂载，通过 Control 预检。要开通 MR 审查，还需在私有配置中填写[项目、镜像和回调源](../../operations/environment-variables#substrate-review-trial)，并配置 `SUBSTRATE_ACTOR_JWT_ISSUER`。
 
 ## 网关应放行哪些地址
 

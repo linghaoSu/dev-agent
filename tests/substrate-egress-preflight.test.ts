@@ -1,7 +1,9 @@
+import { execFile } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { checkReviewEgress } from "../apps/server/src/runtime/substrate/check-egress.ts";
 import { parseGlobalEgressAllowedRules } from "../apps/server/src/runtime/substrate/review-config.ts";
@@ -14,7 +16,7 @@ async function fixture() {
   const file = join(dir, "config.json");
   const image = (hex: string) => "registry.example.test/review@sha256:" + hex.repeat(64);
   await writeFile(file, JSON.stringify({
-    address: "control.example.test:443", atespace: "demo", tokenFile: "/private/fixture-token",
+    address: "gateway.example.test:443", authority: "control.example.test", atespace: "demo", tokenFile: "/private/fixture-token",
     review: {
       project: { id: 12, pathWithNamespace: "group/fixture" }, reviewOrigin: "https://callback.example.test:8443",
       workerSelector: { pool: "demo" }, resources: {}, model: { provider: "codex-native-oauth" },
@@ -33,7 +35,11 @@ it("prints the effective review destinations offline without exposing credential
   const request = vi.fn();
   vi.stubGlobal("fetch", request);
   const env = await fixture();
-  const result = await checkReviewEgress(env, true);
+  const { stdout: result } = await promisify(execFile)(process.execPath,
+    ["--import", "tsx", "src/runtime/substrate/check-egress.ts", "--targets"],
+    { cwd: "apps/server", env: { PATH: process.env.PATH, ...env }, timeout: 15000 });
+  expect(result.trim()).toBe(await checkReviewEgress(env, true));
+  expect(result).toContain("gateway.example.test:443 (TLS gRPC, SNI control.example.test)");
   expect(result).toContain("socks5://relay.example.test:1080");
   expect(result).toContain("callback.example.test:8443 (HTTPS + Actor JWT)");
   expect(result.match(/callback.example.test/g)).toHaveLength(1);
@@ -44,7 +50,7 @@ it("prints the effective review destinations offline without exposing credential
   expect(() => parseGlobalEgressAllowedRules([bad])).toThrow(/^Invalid global Substrate egress host$/);
   await expect(checkReviewEgress({ ...env, SUBSTRATE_EGRESS_ALLOWED_HOSTS: bad }, true)).rejects.toThrow(/SUBSTRATE_EGRESS_ALLOWED_HOSTS/);
   expect(request).not.toHaveBeenCalled();
-});
+}, 20000);
 
 it("checks the configured issuer only and reports the failed stage without echoing private values", async () => {
   const env = await fixture();

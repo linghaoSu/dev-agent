@@ -18,7 +18,7 @@ export async function checkReviewEgress(env: NodeJS.ProcessEnv, targetsOnly: boo
     const keys = substrateActorKeySet(issuer);
     const proxy = config.serverEgressProxy;
     const targets = new Set([
-      `Server -> Control  ${cleanup.address} (TLS gRPC)`,
+      `Server -> Control  ${cleanup.address} (TLS gRPC${cleanup.authority ? ", SNI " + cleanup.authority : ""})`,
       `Server -> issuer  ${issuer}/openid/v1/jwks`,
       `Server -> model upstream  ${proxy ? proxy.url : "direct"}`,
     ]);
@@ -31,7 +31,7 @@ export async function checkReviewEgress(env: NodeJS.ProcessEnv, targetsOnly: boo
         const mode = header?.actorJwt ? "HTTPS + Actor JWT" : header?.credentialUri ? "HTTPS + credential"
           : rule.tlsPassthrough ? "TLS passthrough" : "HTTP";
         for (const host of destination.hostnames) {
-          targets.add(`Review gateway -> ${host}:${destination.ports.numbers?.join(",") ?? "*"} (${mode})`);
+          targets.add(`Review gateway -> ${host}:${destination.ports?.numbers?.join(",") ?? "*"} (${mode})`);
         }
       }
     }
