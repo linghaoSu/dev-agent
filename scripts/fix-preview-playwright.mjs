@@ -3,6 +3,11 @@ import { createRequire } from "node:module";
 import { isAbsolute } from "node:path";
 import { pathToFileURL } from "node:url";
 
+function matchesRevision(html, sha) {
+  const markers = [...html.matchAll(/<meta\s+name="ci-commit-sha"\s+content="([a-f0-9]{40})"\s*\/?>/g)];
+  return markers.length === 1 && markers[0][1] === sha;
+}
+
 // This process and the project checks live outside the task and its checkout.
 async function verify(browser, project, { iid, previewUrl, sha }, signal) {
   if (!Number.isSafeInteger(iid) || iid < 1 || !/^[a-f0-9]{40}$/.test(sha) ||
@@ -10,7 +15,9 @@ async function verify(browser, project, { iid, previewUrl, sha }, signal) {
     throw new Error("Invalid preview binding");
   }
   const preview = new URL(previewUrl);
-  const paths = [preview.pathname, ...(project.paths ?? [])];
+  const revisionPath = project.revisionPath?.replace("{iid}", String(iid));
+  if (project.revisionPath !== undefined && !project.revisionPath.includes("{iid}")) throw new Error("Invalid revision path");
+  const paths = [preview.pathname, ...(revisionPath ? [revisionPath] : []), ...(project.paths ?? [])];
   if (preview.protocol !== "https:" || previewUrl !== preview.origin + preview.pathname ||
       paths.some(path => !/^\/[\w./~-]+$/.test(path) || new URL(path, preview).href !== preview.origin + path)) {
     throw new Error("Invalid preview scope");
@@ -23,7 +30,20 @@ async function verify(browser, project, { iid, previewUrl, sha }, signal) {
   signal.addEventListener("abort", close, { once: true });
   try {
     signal.throwIfAborted();
-    let stale = false, denied = false, matched = false;
+    let stale = false, denied = false, matched = false, observed = false;
+    let authenticated = !project.login;
+    if (revisionPath) {
+      // A shared shell only loads the MR's actual HTML after sign-in.
+      const probe = await context.request.get(preview.origin + revisionPath, {
+        maxRedirects: 0, headers: { "cache-control": "no-cache" },
+      });
+      try {
+        if (probe.status() !== 200 || !matchesRevision(await probe.text(), sha)) return;
+        matched = true;
+      } finally {
+        await probe.dispose();
+      }
+    }
     const page = await context.newPage();
     // Playwright routes see only the first URL of a redirected navigation.
     // Chromium pauses each hop, including an SSO form submission and its redirects.
@@ -31,13 +51,12 @@ async function verify(browser, project, { iid, previewUrl, sha }, signal) {
     await cdp.send("Fetch.enable", { patterns: [{ resourceType: "Document" }] });
     cdp.on("Fetch.requestPaused", async ({ requestId, request, responseStatusCode, responseErrorReason }) => {
       try {
-        const url = new URL(request.url), document = within(url, preview.pathname);
+        const url = new URL(request.url), document = !revisionPath && within(url, preview.pathname);
         if (!allowed(url) || (!matched && !document)) denied = true;
         if (!denied && document && responseStatusCode && (responseStatusCode < 300 || responseStatusCode >= 400)) {
           const { body, base64Encoded } = await cdp.send("Fetch.getResponseBody", { requestId });
           const html = base64Encoded ? Buffer.from(body, "base64").toString() : body;
-          const markers = [...html.matchAll(/<meta\s+name="ci-commit-sha"\s+content="([a-f0-9]{40})"\s*\/?>/g)];
-          if (responseStatusCode !== 200 || markers.length !== 1 || markers[0][1] !== sha) stale = true;
+          if (responseStatusCode !== 200 || !matchesRevision(html, sha)) stale = true;
           else matched = true;
         }
         if (denied || stale || responseErrorReason) {
@@ -68,12 +87,19 @@ async function verify(browser, project, { iid, previewUrl, sha }, signal) {
       }
       let response;
       try {
+        const checkRevision = revisionPath === url.pathname && ["fetch", "xhr"].includes(request.resourceType());
+        const afterLogin = authenticated;
         response = await route.fetch({ maxRedirects: 0 });
         if (response.status() >= 300 && response.status() < 400) {
           denied = true;
           return await route.abort();
         }
+        if (checkRevision && (response.status() !== 200 || !matchesRevision(await response.text(), sha))) {
+          stale = true;
+          return await route.abort();
+        }
         await route.fulfill({ response });
+        if (checkRevision && afterLogin) observed = true;
       } catch {
         await route.abort().catch(() => undefined);
       } finally {
@@ -89,17 +115,18 @@ async function verify(browser, project, { iid, previewUrl, sha }, signal) {
       if (stale && !denied) return;
       throw error;
     }
-    const current = async () => {
-      const url = new URL(page.url());
-      if (denied || stale || !matched || !allowed(url) || !within(url, preview.pathname) ||
-          await page.locator('head meta[name="ci-commit-sha"]').getAttribute("content", { timeout: 3000 }) !== sha) {
-        throw new Error("Invalid preview page");
-      }
-    };
     if (denied || stale || !matched) throw new Error("Missing preview revision");
     await project.login?.(page);
+    if (revisionPath && project.login) {
+      authenticated = true;
+      await page.goto(previewUrl, { waitUntil: "domcontentloaded" });
+    }
     const count = await project.check(page) ?? 1;
-    await current();
+    const url = new URL(page.url());
+    if (denied || stale || !allowed(url) || !within(url, preview.pathname) ||
+        (revisionPath ? !observed : await page.locator('head meta[name="ci-commit-sha"]').getAttribute("content", { timeout: 3000 }) !== sha)) {
+      throw new Error("Invalid preview page");
+    }
     if (!Number.isSafeInteger(count) || count < 1) throw new Error("Invalid check count");
     return { sha, count };
   } finally {

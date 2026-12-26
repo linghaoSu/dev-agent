@@ -9,9 +9,19 @@ import { previewServer } from "../scripts/fix-preview-playwright.mjs";
 
 const sha = "b".repeat(40);
 let served = "a".repeat(40), login = 0, outside = 0, redirect = "/site-9/";
+let child = sha, mounted = true;
 execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost",
   "-keyout", "/tmp/key", "-out", "/tmp/cert"], { stdio: "ignore" });
 const site = createServer({ key: readFileSync("/tmp/key"), cert: readFileSync("/tmp/cert") }, (req, res) => {
+  if (req.url === "/shell-9") {
+    return res.writeHead(200, { "content-type": "text/html" }).end(mounted
+      ? '<script>window.mount = () => fetch("/ui/app-9/?live").then(r => r.text())</script>'
+      : '<script>window.mount = () => "shell only"</script>');
+  }
+  if (req.url === "/ui/app-9/" || req.url === "/ui/app-9/?live") {
+    const version = req.headers.cookie === "temporary=fixture" ? child : served;
+    return res.writeHead(200, { "content-type": "text/html" }).end('<meta name="ci-commit-sha" content="' + version + '">');
+  }
   if (req.url === "/site-9") return res.writeHead(301, { location: "/site-9/" }).end();
   if (req.url === "/site-9/") {
     return res.writeHead(200, { "content-type": "text/html" }).end(
@@ -51,10 +61,14 @@ const verifier = previewServer({
     await page.getByText(rows[0], { exact: true }).waitFor({ timeout: 3000 });
     return 2;
   },
+}, 18: {
+  previewUrl: origin + "/shell-{iid}", revisionPath: "/ui/app-{iid}/", paths: ["/auth/"],
+  async login(page) { await page.goto(origin + "/auth/start"); },
+  async check(page) { await page.evaluate(() => window.mount()); },
 } });
 const socketPath = "/tmp/fix-preview.sock";
 await once(verifier.listen(socketPath), "listening");
-function verify() {
+function verify(projectId = 17) {
   return new Promise((resolve, reject) => {
     const req = request({ socketPath, method: "POST", path: "/verify" }, async res => {
       let body = "";
@@ -62,11 +76,12 @@ function verify() {
       resolve([res.statusCode, body]);
     });
     req.on("error", reject);
-    req.end(JSON.stringify({ projectId: 17, iid: 9, previewUrl: origin + "/site-9", sha }));
+    req.end(JSON.stringify({ projectId, iid: 9, previewUrl: origin + (projectId === 17 ? "/site-9" : "/shell-9"), sha }));
   });
 }
 try {
   assert.deepEqual(await verify(), [202, ""]);
+  assert.deepEqual(await verify(18), [202, ""]);
   assert.equal(login, 0);
   served = sha;
   assert.deepEqual(await verify(), [200, JSON.stringify({ sha, count: 2 })]);
@@ -74,6 +89,12 @@ try {
   redirect = "/site-90/another-project";
   assert.deepEqual(await verify(), [422, ""]);
   assert.equal(login, 2);
+  redirect = "/shell-9";
+  assert.deepEqual(await verify(18), [200, JSON.stringify({ sha, count: 1 })]);
+  child = "a".repeat(40);
+  assert.deepEqual(await verify(18), [422, ""]);
+  mounted = false;
+  assert.deepEqual(await verify(18), [422, ""]);
   assert.equal(outside, 0);
   assert.equal(browser.contexts().length, 0);
 } finally {

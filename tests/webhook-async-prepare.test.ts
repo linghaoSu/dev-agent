@@ -337,7 +337,7 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
       getPipelineTestReport: vi.fn(async () => ({
         test_suites: [{ name: "browser", total_count: 1, test_cases: [{ name: "sum after refresh", status: "success" }] }],
       })),
-      getProjectMemberAccessLevel: async (_project: number | string, id: number) => id === approver.id ? 30 : 20,
+      getProjectMemberAccessLevel: async (_project: number | string, id: number) => id === approver.id || (browser && id === 7) ? 30 : 20,
       getProject: async () => ({ id: 123, path_with_namespace: "group/project" }), retryPipeline,
       listPipelineJobs: async () => [{ id: 77, name: "unit" }], getJobTrace: async () => finding };
     const inputs = new Map<string, SubstrateReviewInput>();
@@ -414,7 +414,7 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
         return task;
       };
       const queued = await post(delivery);
-      expect(queued.status).toBe("queued");
+      expect(queued.status, queued.reason).toBe("queued");
       expect(getMergeRequest).toHaveBeenCalledWith(123, 45);
       expect(retryPipeline).toHaveBeenCalledTimes(pipeline ? 1 : 0);
       const plan = await run(queued.taskId);
@@ -426,7 +426,7 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
       expect(artifact).toMatchObject({ approvalStatus: "PENDING", headSha: base, generation: 1 });
       expect(await store.getMergeRequestLifecycle(123, 45)).toMatchObject({ status: "OPEN", generation: 1, headSha: base });
       const approval = { ...reviewSuggestionPayload({ note: "/plan approve", noteId: 42 }), user: approver };
-      expect(await post({ ...approval, user: { id: 7, username: "alice" } })).toMatchObject({ reason: "developer_access_required" });
+      expect(await post({ ...approval, user: { id: 8, username: "observer" } })).toMatchObject({ reason: "developer_access_required" });
       expect(queue.enqueue).toHaveBeenCalledOnce();
       expect(await head()).toBe(base);
       const approved = await post(approval);
