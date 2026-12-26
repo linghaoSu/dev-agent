@@ -431,6 +431,12 @@ describe("POST /api/credentials", () => {
     const bound = await bind(credentialId);
     expect(bound.statusCode, bound.body).toBe(201);
     expect(created.body + bound.body).not.toMatch(/ink-public|synthetic-ink-key/);
+    for (const url of ["/api/credentials", "/api/admin/credentials", "/api/system/credential-bindings"]) {
+      const response = await app.inject({ method: "GET", url, headers });
+      expect(response.statusCode).toBe(200);
+      expect(response.body).toContain(credentialId);
+      expect(response.body).not.toMatch(/addonServiceId|ink-public|synthetic-ink-key/);
+    }
     const gate = enforceLaunchGate(store, config);
     const docker = () => resolveCredentialInjection({ config, agent, credentialId, getCredential: id => store.getCredential(id) });
     const authorize = authorizeSubstrateClaudeReview({

@@ -230,6 +230,7 @@ export class InteractiveLoginManager {
   ): Promise<InteractiveLoginView> {
     const agent = requireLoginableAgent(credential);
     const issue = addonCredentialIssue(this.deps.config, credential);
+    if (issue === "addon_unavailable") throw new InteractiveLoginError(400, addonCredentialMessages[issue], "method_not_supported");
     if (issue) throw new InteractiveLoginError(409, addonCredentialMessages[issue], issue);
     if (isCodingAgentAddon(agent) && !codingAgentAddon(this.deps.config, agent)?.login.includes("interactive")) {
       throw new InteractiveLoginError(400, "该 Agent 不支持交互登录", "method_not_supported");
