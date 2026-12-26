@@ -23,11 +23,11 @@ Run the normal release migration and restart the server and workers with the sam
 
 ### Preflight and roll back an adapter
 
-From the release checkout, run this offline check with the proposed deployment environment and Server image.
+Load the reviewed Server image in advance. Export `SERVER_IMAGE`, the proposed `CODING_AGENT_ADDONS` and, if used, `DEFAULT_AGENT`. Run the preflight with networking disabled and no credential mounts.
 
 ```bash
-docker compose --env-file deploy/.env -f deploy/docker-compose.yml run --rm --no-deps \
-  -w /app/apps/server server node --import tsx src/check-coding-agent-addons.ts
+docker run --rm --pull never --network none -e CODING_AGENT_ADDONS -e DEFAULT_AGENT \
+  -w /app/apps/server "$SERVER_IMAGE" node --import tsx src/check-coding-agent-addons.ts
 ```
 
 The check uses the startup parser. It reports entries by zero-based position, Docker and optional Substrate review support, and whether each authorization scope is explicit. A missing image pin, duplicate ID or unsupported login method returns exit code 1. It never starts an adapter, signs in or reads or writes credentials. Verify publisher, image availability and the executable in isolated CI separately.

@@ -22,11 +22,11 @@ CODING_AGENT_ADDONS='[{"id":"addon-ink","serviceId":"ink-public","displayName":"
 
 ### 预检、升级与回退
 
-在发布目录使用候选部署配置和服务端镜像，运行离线预检。
+提前准备好已审核的服务端镜像，导出环境变量 `SERVER_IMAGE`、候选 `CODING_AGENT_ADDONS` 和可选的 `DEFAULT_AGENT`。关闭容器网络，在不挂载凭证目录的情况下运行预检。
 
 ```bash
-docker compose --env-file deploy/.env -f deploy/docker-compose.yml run --rm --no-deps \
-  -w /app/apps/server server node --import tsx src/check-coding-agent-addons.ts
+docker run --rm --pull never --network none -e CODING_AGENT_ADDONS -e DEFAULT_AGENT \
+  -w /app/apps/server "$SERVER_IMAGE" node --import tsx src/check-coding-agent-addons.ts
 ```
 
 预检复用启动时的解析规则，按从 0 开始的数组下标报告 Docker 和可选的 Substrate 评审配置，并提示是否已声明授权范围。镜像缺失或摘要无效、ID 重复、登录方式不支持等问题会一起列出，退出码为 1。预检不会运行适配器、发起登录或读写凭证。请在隔离的 CI 中另行核实镜像发布者、镜像可用性和适配器可执行文件。
