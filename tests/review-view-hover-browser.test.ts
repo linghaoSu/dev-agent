@@ -161,6 +161,10 @@ if (location.pathname === "/reviews/signed-out") {
   };
   draft("Why did these two lines change?");
   await wait(() => !submit.disabled, "private question composer did not enable");
+  for (const modifier of [{ isComposing: true }, { shiftKey: true }]) {
+    const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...modifier });
+    if (!editor.dispatchEvent(enter) || editor.readOnly) throw new Error("Composer intercepted IME confirmation or newline");
+  }
   const sendFetch = window.fetch;
   let release;
   const held = new Promise(resolve => { release = resolve; });
