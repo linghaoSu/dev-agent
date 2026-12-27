@@ -54,6 +54,8 @@ export type ChangedLineRanges = ReadonlyMap<string, ReadonlyArray<readonly [numb
 
 /** 两个 head 的索引都在时的代码影响查询；核心流程只拿到这个窄接口，不认识 CodeIndex。 */
 export interface CodeImpactSnapshot {
+  /** 有文件未分析，无法排除遗漏调用方。 */
+  incomplete?: "head" | "previous";
   /** 该侧索引是否收录了此文件。 */
   covers(side: "head" | "previous", path: string): boolean;
   /** 改动符号的直接调用方（排除改动文件本身），最多 maxFiles 个文件。 */

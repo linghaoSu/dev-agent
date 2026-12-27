@@ -14,6 +14,7 @@ try {
   for (const [backend, image] of [["docker", docker], ["substrate", substrate]]) {
     assert.match(image, /@sha256:[a-f0-9]{64}$/);
     const project = { id: 7, pathWithNamespace: "synthetic/rollback" };
+    const started = performance.now();
     const task = await store.createTask({ project, trigger: "SLASH_REVIEW", agent: "codex", headSha,
       payload: { runnerRoute: backend, fixtureImage: image } });
     await runLaneTask({
@@ -46,6 +47,7 @@ try {
     assert.equal(saved.status, "COMPLETED", saved.errorMessage);
     assert.equal(saved.headSha, headSha);
     assert.equal(saved.payload.runnerRoute, backend);
+    console.log("synthetic-task-ms", backend, Math.ceil(performance.now() - started));
     console.log(backend, task.id, headSha, image, "sum.js:1 Sum subtracts");
   }
 } finally {

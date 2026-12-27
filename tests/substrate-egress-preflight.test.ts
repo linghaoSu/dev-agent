@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { SubstrateControlError } from "../packages/runner/src/substrate/control.ts";
 import { checkReviewEgress } from "../apps/server/src/runtime/substrate/check-egress.ts";
 import { checkAddonUpstreams } from "../apps/server/src/runtime/substrate/check-addon-upstreams.ts";
 import type { ReceiverSample } from "../apps/server/src/runtime/substrate/check-receiver.ts";
@@ -121,6 +122,7 @@ it("separates unavailable template evidence from required TLS checks", async () 
   expect(control.getActorTemplate).toHaveBeenCalledTimes(1);
   const failure = await receiverReport(env, async () => new Map(), () => control);
   expect(failure.blocked).toBe(true);
+  expect(failure.firstBlocker).toBe("network");
   expect(failure.lines.join("\n")).toContain("certificate name");
   expect(failure.lines.join("\n")).toContain("no unambiguous execution receipt");
   expect(JSON.stringify([report, failure])).not.toMatch(/private access|private host|fixture-token/);
@@ -128,6 +130,22 @@ it("separates unavailable template evidence from required TLS checks", async () 
   expect(docker.blocked).toBe(false);
   expect(request).toHaveBeenCalledTimes(4);
 });
+
+it.each([[7, "authorization"], [16, "authorization"], [12, "version"]] as const)(
+  "keeps Control status %i ahead of secondary network errors", async (code, category) => {
+    const { receiverReport } = await import("../apps/server/src/runtime/substrate/check-receiver.ts");
+    const env = await fixture();
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("private failure")));
+    const result = await receiverReport(env, async () => new Map(), () => ({
+      getActor: async () => { throw new SubstrateControlError("GetActor", code); },
+      getActorTemplate: async () => undefined,
+      close() {},
+    }));
+    expect(result.firstBlocker).toBe(category);
+    expect(result.lines.join("\n")).toContain("BLOCKED [network operator]");
+    expect(JSON.stringify(result)).not.toContain("private failure");
+  },
+);
 
 it("lists Docker browser policy origins separately from review rules without contacting either network", async () => {
   const request = vi.fn();

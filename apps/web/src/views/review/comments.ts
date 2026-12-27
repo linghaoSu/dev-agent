@@ -390,8 +390,10 @@ export function outdatedPlacement(discussions: readonly ReviewViewDiscussion[]):
 
 /**「原位于 3f9c2e1 第 21 行」(§13.8-6); an old-side line is marked as such. */
 export function originalPositionText(position: ReviewViewOriginalPosition | undefined): string {
-  if (!position?.headSha) return "位置已过期";
-  const sha = position.headSha.slice(0, 7);
+  if (!position) return "位置已过期";
+  const original = position.newLine === undefined && position.oldLine !== undefined ? position.baseSha ?? position.headSha : position.headSha;
+  if (!original) return "位置已过期";
+  const sha = original.slice(0, 7);
   if (position.newLine !== undefined) return `原位于 ${sha} 第 ${position.newLine} 行`;
   if (position.oldLine !== undefined) return `原位于 ${sha} 旧代码第 ${position.oldLine} 行`;
   return `原位于 ${sha}`;

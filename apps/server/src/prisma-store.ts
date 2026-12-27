@@ -133,6 +133,7 @@ import {
   newTaskIdentity,
   GITLAB_JOINED_REVIEW_NOTE_LOG_PREFIX,
   gitLabJoinedReviewNoteMessage,
+  canJoinReviewNote,
   gitLabReviewNoteSource,
   verifiedGitLabReviewNoteId,
   gitLabCommandNote,
@@ -5937,12 +5938,12 @@ export class PrismaTaskStore implements TaskStore {
         return { task: taskFromRow(replay), created: false };
       }
     }
-    const existing = await tx.task.findFirst({
-      where: {
-        dedupeKey,
-        status: { in: ["PENDING", "RUNNING"] },
-      },
-    });
+    const active: Prisma.TaskWhereInput = { dedupeKey, status: { in: ["PENDING", "RUNNING"] } };
+    const existing = reviewNoteId === undefined
+      ? await tx.task.findFirst({ where: active })
+      : (await tx.task.findMany({ where: active })).find(row => canJoinReviewNote(input, {
+        headSha: row.headSha, rerunReason: row.rerunReason, payload: row.payloadJson,
+      }));
     if (existing) {
       if (reviewNoteId !== undefined) await tx.agentLog.create({ data: {
         taskId: existing.id, stream: "gitlab", message: gitLabJoinedReviewNoteMessage(reviewNoteId),

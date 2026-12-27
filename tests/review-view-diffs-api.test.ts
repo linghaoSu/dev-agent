@@ -180,6 +180,29 @@ describe("§19.3.5 a comparison's file and its hover slice", () => {
     expect((await get(`/diffs/files/f9?from=${C1}&to=${HEAD}`)).statusCode).toBe(404);
     expect((await get(`/diffs/files/f1?from=${BASE}&to=${HEAD}`)).statusCode).toBe(404);
   });
+
+  it("maps each side of a rename independently and drops a definition that changed in the requested commit", async () => {
+    const { store, view, get } = await setup();
+    const diff: DiffSnapshot = { baseSha: BASE, startSha: BASE, headSha: C1, truncated: false, files: [
+      file("local", "b.ts", { change: "renamed", oldPath: "a.ts", oldSameAsBase: true, newSameAsHead: true }),
+    ] };
+    await store.saveReviewViewDiff({ viewId: view.id, key: reviewViewDiffKey(BASE, C1), fromSha: BASE, toSha: C1, status: "READY", diff, map: {} });
+    const old = SLICE.oldTokens![0]!;
+    const token = SLICE.tokens[0]!;
+    await store.saveReviewViewHover(view.id, {
+      status: "ready", summary: { status: "ready", source: {}, newDiagnostics: 1, newDiagnosticsOutsideDiff: 0 } as never,
+      files: {
+        f1: { ...SLICE, oldTokens: [{ ...old, def: { path: "a.ts", fileId: "f1", line: 1, side: "base" } }] },
+        f2: { ...SLICE, tokens: [
+          { ...token, def: { path: "b.ts", fileId: "f2", line: 2 } },
+          { ...token, def: { path: "a.ts", fileId: "f1", line: 2 } },
+        ] },
+      },
+    });
+    const { hover } = (await get(`/diffs/files/local?from=${BASE}&to=${C1}`)).json();
+    expect(hover.oldTokens).toEqual([{ ...old, def: { path: "a.ts", fileId: "local", line: 1, side: "base" } }]);
+    expect(hover.tokens).toEqual([{ ...token, def: { path: "b.ts", fileId: "local", line: 2 } }, token]);
+  });
 });
 
 describe("§19.3.4 the viewer's partly seen hunks", () => {

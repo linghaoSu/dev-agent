@@ -3013,7 +3013,8 @@ export class InMemoryStore implements TaskStore {
     const existing = Array.from(this.tasks.values()).find(
       (task) =>
         task.dedupeKey === dedupeKey &&
-        (task.status === "PENDING" || task.status === "RUNNING"),
+        (task.status === "PENDING" || task.status === "RUNNING") &&
+        (reviewNoteId === undefined || canJoinReviewNote(input, task)),
     );
     if (existing) {
       if (reviewNoteId !== undefined) this.appendLog(existing, "gitlab", gitLabJoinedReviewNoteMessage(reviewNoteId));
@@ -7009,6 +7010,22 @@ export const GITLAB_JOINED_REVIEW_NOTE_LOG_PREFIX = "Joined GitLab review note #
 
 export function gitLabJoinedReviewNoteMessage(noteId: number): string {
   return `${GITLAB_JOINED_REVIEW_NOTE_LOG_PREFIX}${noteId}`;
+}
+
+// A verified note can arrive before Docker resolves its checkout. Keep the legacy no-head
+// key, but do not join different known revisions. Replays of the same note were handled first.
+type ReviewRevision = { headSha?: string | null; rerunReason?: string | null; payload: unknown };
+function reviewRevision(task: ReviewRevision) {
+  if (task.headSha) return task.headSha;
+  if (task.rerunReason !== GITLAB_REVIEW_NOTE_RERUN_REASON) return;
+  const commit = (task.payload as GitLabWebhookPayload | undefined)?.merge_request?.last_commit;
+  const head = commit?.id ?? commit?.sha;
+  return typeof head === "string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(head) ? head : undefined;
+}
+
+export function canJoinReviewNote(input: CreateTaskInput, existing: ReviewRevision): boolean {
+  const requested = reviewRevision(input), active = reviewRevision(existing);
+  return !requested || !active || requested === active;
 }
 
 function dedupeHeadKey(input: CreateTaskInput): string {

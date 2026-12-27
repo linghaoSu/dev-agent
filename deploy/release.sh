@@ -9,6 +9,7 @@ tag=${2:-}
 prepull=false
 receiver=false
 case "$action:$#" in
+  inspect-restore:11) exec bash "$(dirname "$0")/inspect-restore.sh" "${@:2}" ;;
   guide:2|init:2|check:2|up:2) ;;
   check:3|up:3)
     if [[ $3 == --receiver ]]; then receiver=true
@@ -26,7 +27,7 @@ case "$action:$#" in
   targets:2) [[ $2 == --callback || $2 == --routes ]] || fail "Expected --callback or --routes." ;;
   targets:3) [[ $2 == --review-origin ]] || fail "Expected --review-origin HTTPS_ORIGIN." ;;
   check:1|targets:1|up:1) ;;
-  *) fail "Usage: bash deploy/release.sh guide TAG | init TAG | upgrade TAG PREVIOUS_ENV [--prepull] | connect HOST:PORT ATESPACE CREDENTIAL_DIR [AUTHORITY] | targets [--routes | --callback | --review-origin HTTPS_ORIGIN] | check [TAG [--receiver]] | up [TAG [--prepull | --receiver]] | nightly [--expect-manifest sha256:DIGEST]" ;;
+  *) fail "Usage: bash deploy/release.sh guide TAG | init TAG | upgrade TAG PREVIOUS_ENV [--prepull] | connect HOST:PORT ATESPACE CREDENTIAL_DIR [AUTHORITY] | targets [--routes | --callback | --review-origin HTTPS_ORIGIN] | check [TAG [--receiver]] | up [TAG [--prepull | --receiver]] | nightly [--expect-manifest sha256:DIGEST] | inspect-restore MANIFEST --expect-manifest sha256:DIGEST DUMP PROJECT_ID PROJECT_PATH MR_IID SOURCE_BRANCH TARGET_BRANCH MIRROR" ;;
 esac
 cd "$(dirname "$0")"
 if [[ $action == init || $action == upgrade ]]; then
@@ -38,6 +39,7 @@ check_upgrade_location() {
   if [[ $here == "$old_dir" || ( $old_dir == */deploy && $here/ == "${old_dir%/*}/"* ) ]]; then
     fail "Keep the previous checkout intact. Prepare the upgrade in a separate directory."
   fi
+  [[ ! -e $old_dir/.nightly/pending ]] || fail "Resolve the interrupted rollout in the previous checkout first."
 }
 if [[ $action == upgrade ]]; then check_upgrade_location "$previous"; fi
 # Compose otherwise prefers exported shell values, including an unrelated DATABASE_URL.
@@ -49,10 +51,39 @@ if [[ $prepull == true || $receiver == true || $action == guide ]]; then unset C
 umask 077
 tmp=$(mktemp -d .release.XXXXXXXX)
 pending=
-trap 'rm -rf -- "$tmp"; if [[ -n ${pending:-} ]]; then rm -f -- "$pending"; fi' EXIT
+receiver_step=version
+finish_release() {
+  local status=$? next
+  rm -rf -- "$tmp"
+  if [[ -n ${pending:-} ]]; then rm -f -- "$pending"; fi
+  # Suggest only the read-only check, including when the operator requested up.
+  if [[ $receiver == true && $status != 0 && -n $receiver_step ]]; then
+    case "$receiver_step" in
+      version) next="[release operator] Verify the tag, checkout and pinned images against the release manifest." ;;
+      configuration) next="[deployment operator] Correct the receiver settings or mounts identified above." ;;
+      authorization) next="[cluster operator] Verify the mounted identity's scoped GetActor access in the original Atespace." ;;
+      control) next="[cluster operator] Check the Control gRPC route and API compatibility with Substrate v1.1.0." ;;
+      network) next="[network operator] Restore access to the failed Docker network or Server destination above." ;;
+      database) next="[database operator] Reconcile outstanding work and migration history with the original operators." ;;
+    esac
+    [[ $tag =~ ^v[0-9][a-zA-Z0-9._-]*$ ]] || tag='"$tag"'
+    printf 'NEXT %s\nRecheck: bash deploy/release.sh check %s --receiver\n' "$next" "$tag" >&2
+  fi
+}
+trap finish_release EXIT
 env_file=.env
 manifest=/dev/null
 repo=linghaoSu/dev-agent
+check_official_pins() {
+  # Limit automatic upgrades to the four unquoted pins written by init.
+  local name key
+  for name in server web runner postgres; do
+    key=${name^^}_IMAGE
+    [[ $(grep -c "^$key=" "$1") == 1 ]] &&
+      grep -Eq "^$key=ghcr[.]io/${repo,,}-$name@sha256:[0-9a-f]{64}$" "$1" ||
+      fail "Keep custom $key settings on the manual upgrade path."
+  done
+}
 if [[ $action == nightly ]]; then
   [[ -f .env && ! -L .env ]] || fail "Initialize an isolated installation first."
 fi
@@ -124,7 +155,7 @@ if [[ $action == guide ]]; then
       [[ $previous == /* && -f $previous ]] || fail "Expected the absolute path to the previous deploy/.env."
       previous=$(realpath -e -- "$previous")
       check_upgrade_location "$previous"
-      [[ ! -e ${previous%/*}/.nightly/pending ]] || fail "Resolve the interrupted rollout in the previous checkout first."
+      check_official_pins "$previous"
       echo "Copy the previous settings with updated pins, review them, run check, then confirm up to switch."
       settings_file=$previous
     fi
@@ -133,6 +164,12 @@ if [[ $action == guide ]]; then
   missing=$(guide_missing "$settings_file") || fail "Check the settings file before continuing."
   if [[ -n $missing ]]; then
     if [[ $settings_file != .env ]]; then
+      # Reject incompatible layouts before asking for private inputs. Only the
+      # offline Compose config sees placeholders for the missing fields.
+      (
+        for field in $missing; do export "$field=missing-for-layout"; done
+        guide_layout "$settings_file"
+      )
       cat -- "$settings_file" > "$tmp/upgrade.env"
       settings_file=$tmp/upgrade.env
       echo "Only this temporary copy will be discarded if you stop before preflight."
@@ -203,17 +240,15 @@ if [[ $action == init ]]; then
 fi
 
 if [[ $receiver == true || $action == guide || ( $action == up && -n $tag ) ]]; then
+  receiver_step=configuration
   env_file=$tmp/.env
   cat .env > "$env_file"
 elif [[ $action == upgrade || $action == nightly ]]; then
   env_file=$tmp/.env
   cat -- "$previous" > "$env_file"
+  check_official_pins "$env_file"
   for name in server web runner postgres; do
     key=${name^^}_IMAGE
-    # Limit automatic upgrades to the four unquoted pins written by init.
-    [[ $(grep -c "^$key=" "$env_file") == 1 ]] &&
-      grep -Eq "^$key=ghcr[.]io/${repo,,}-$name@sha256:[0-9a-f]{64}$" "$env_file" ||
-      fail "Keep custom $key settings on the manual upgrade path."
     image=$(jq -er ".images.$name" "$manifest")
     sed -i "s|^$key=.*|$key=$image|" "$env_file"
   done
@@ -315,6 +350,7 @@ upgrade_check() {
 }
 receiver_check() {
   local role expected old id network blocked=false
+  receiver_step=version
   # No pull or implicit database initialization on this path, including for Redis.
   bash pull-release.sh "$manifest" "$tmp/settings.json" "$tmp/prewarm.json" --inspect-only ||
     fail "BLOCKED [release operator] Prepare the verified local images and cluster add-on receipts before switching."
@@ -329,7 +365,10 @@ receiver_check() {
     id=$(compose ps --status running -q "$role" 2>/dev/null) || id=
     if [[ -z $id ]] || ! old=$(docker inspect --format '{{.Config.Image}}' -- "$id" 2>/dev/null); then
       echo "UNTESTED [deployment operator] No running $role reference available for comparison."
-      if [[ $role == server || $role == postgres ]]; then blocked=true; fi
+      if [[ $role == server || $role == postgres ]]; then
+        if [[ $blocked == false ]]; then receiver_step=configuration; fi
+        blocked=true
+      fi
     elif [[ $expected == "$old" ]]; then
       echo "MATCH [deployment operator] $role image reference."
     else
@@ -341,20 +380,32 @@ receiver_check() {
     echo "CHECKED [network operator] Configured Docker runner network exists."
   else
     echo "MISSING [network operator] Check RUNNER_DOCKER_NETWORK on the receiver."
+    if [[ $blocked == false ]]; then receiver_step=network; fi
     blocked=true
   fi
   if [[ $blocked == false ]] && jq -e '.LOCAL_POSTGRES != null' "$tmp/settings.json" >/dev/null; then
-    if ! compose run --rm --no-deps --pull never -T -w /app/apps/server server node --import tsx \
-        src/runtime/substrate/check-receiver.ts 2>/dev/null; then
-      echo "BLOCKED [deployment operator] Check the receiver report and the release Server version."
+    compose run --rm --no-deps --pull never -T -w /app/apps/server server node --import tsx \
+        src/runtime/substrate/check-receiver.ts 2>/dev/null || {
+      case $? in
+        21) receiver_step=configuration ;;
+        22) receiver_step=authorization ;;
+        23) receiver_step=network ;;
+        24) receiver_step=control ;;
+        *) echo "BLOCKED [deployment operator] Receiver report unavailable for this Server version." ;;
+      esac
       blocked=true
-    fi
+    }
   else
     echo "UNTESTED [deployment operator] Resolve receiver prerequisites before Server network and route checks."
+    if [[ $blocked == false ]]; then receiver_step=database; fi
     blocked=true
   fi
-  upgrade_check --receiver || fail "BLOCKED [database operator] Confirm idle work, migrations and outstanding runs before switching."
+  upgrade_check --receiver || {
+    receiver_step=database
+    fail "BLOCKED [database operator] Idle work, migrations or outstanding runs are unconfirmed."
+  }
   [[ $blocked == false ]] || fail "Receiver checks failed. No migrations or rollout."
+  receiver_step=configuration
 }
 probe_control() {
   compose run --rm --no-deps -w /app/apps/server -e "SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE=$mount/${pending##*/}" \
@@ -454,6 +505,10 @@ fi
 if [[ $action == check || $action == guide ]]; then
   if [[ $action == check && -n $tag && $receiver == false ]]; then upgrade_check; fi
   echo "Compose preflight passed. No migrations or rollout."
+  if [[ $receiver == true ]]; then
+    echo "NEXT [project maintainer] For a host move, verify fresh Docker and Substrate reviews using isolated receiver data before moving traffic."
+    echo "Historical routes and preflight results do not prove new reviews passed."
+  fi
   if [[ $action == check ]]; then exit 0; fi
   if [[ $backend == Substrate ]]; then
     echo "Review project routes, read-only checkout credentials, worker images and SUBSTRATE_ACTOR_JWT_ISSUER separately."
@@ -491,6 +546,7 @@ elif [[ $action == nightly ]]; then
   [[ $tag == "v0.0.0-nightly.$(TZ=Asia/Shanghai date +%Y%m%d)" ]] || fail "A new nightly day started during preflight."
   printf '%s\n' "$tag" "$commit" "$digest" > .nightly/pending
 fi
+receiver_step=
 compose up -d --wait "${pull_policy[@]}" postgres redis
 compose run --rm --no-deps "${pull_policy[@]}" server pnpm --filter @ci-agent/server exec prisma migrate deploy
 compose up -d --wait "${pull_policy[@]}"

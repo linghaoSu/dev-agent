@@ -9,7 +9,7 @@ import { ExpandedLineCode, FileLayersContext, FileLayersScope, PreviewLineCode, 
 import { HighlightedLine } from "./HighlightedLine.tsx";
 import { cardPosition } from "./hover.ts";
 import { Icon } from "./icons.tsx";
-import { MAX_REMEMBERED_LINES, backOf, isBackShortcut, pendingReopen, rememberJump, requestReopen, subscribeReopen, takeReopen, type ExpandedGap, type JumpReturn } from "./jump-back.ts";
+import { MAX_REMEMBERED_LINES, backOf, isBackShortcut, isForwardShortcut, pendingReopen, rememberJump, rememberReviewAnchor, requestReopen, subscribeReopen, takeReopen, type ExpandedGap, type JumpReturn } from "./jump-back.ts";
 import { cardGaps, moveCardRows, moveSeenHunks, movedFromElsewhere, otherChanges, type MoveGroup } from "./move-preview.ts";
 import { filePath } from "./model.ts";
 import { filesSearch } from "./navigation.ts";
@@ -668,25 +668,27 @@ function useBlockSyntax(path: string, texts: readonly string[]): ReadonlyArray<S
  * go back one entry; the page there restores its scroll and reopens the card
  * (`useJumpRestore`). × hides the bar for this entry.
  */
-export function JumpReturnBar() {
+export function JumpReturnBar({ canForward, scope }: { canForward: boolean; scope: string }) {
   const location = useLocation();
   const navigate = useNavigate();
-  const back = backOf(location.state);
+  const back = backOf(location.state, scope);
   const [hidden, setHidden] = useState<string | null>(null);
   const shown = back !== null && hidden !== location.key;
   useEffect(() => {
-    if (!back) return;
+    if (!back && !canForward) return;
     const keydown = (event: KeyboardEvent) => {
-      if (!isBackShortcut(event) || event.defaultPrevented) return;
+      if (event.defaultPrevented || event.isComposing) return;
+      const step = back && isBackShortcut(event) ? -1 : canForward && isForwardShortcut(event) ? 1 : 0;
+      if (!step) return;
       const target = event.target instanceof Element ? event.target : null;
       // Text fields keep Alt+← (word jump); the type card and the peeks use it to go up a level.
       if (target?.closest("input,textarea,select,[contenteditable=true],.rv-hover-card,.rv-def-peek")) return;
       event.preventDefault();
-      navigate(-1);
+      navigate(step);
     };
     window.addEventListener("keydown", keydown);
     return () => window.removeEventListener("keydown", keydown);
-  }, [back, navigate]);
+  }, [back, canForward, navigate]);
   if (!shown) return null;
   return (
     <div className="rv-jump-back" role="navigation" aria-label="跳转返回">
@@ -709,25 +711,82 @@ export function JumpReturnBar() {
  * where the reader was (the route target holds its own scroll meanwhile) and
  * ask the trigger that owned the open card to reopen it.
  */
-export function useJumpRestore(mainRef: React.RefObject<HTMLElement>, jumpReturn: JumpReturn | null, key: string): void {
+export function useJumpRestore(mainRef: React.RefObject<HTMLElement>, jumpReturn: JumpReturn | null, key: string, scope: string) {
   const latest = useRef(jumpReturn);
   latest.current = jumpReturn;
   const pending = jumpReturn !== null;
+  // A file or version link leaves the current history entry before React can
+  // unmount the thread. Remember the visible discussion, never its contents.
+  const saveDiscussion = useCallback(() => {
+    const main = mainRef.current;
+    if (!main) return;
+    const bounds = main.getBoundingClientRect();
+    const discussion = [...main.querySelectorAll<HTMLElement>("[data-discussion]")].find(item => {
+      const rect = item.getBoundingClientRect();
+      return rect.height > 0 && rect.bottom > bounds.top && rect.top < bounds.bottom;
+    });
+    if (discussion) rememberReviewAnchor(main, discussion, scope);
+  }, [mainRef, scope]);
+  useEffect(() => {
+    const save = (event: MouseEvent) => {
+      if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      const link = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>("a[href]") : null;
+      if (!link || link.target === "_blank" || link.origin !== window.location.origin ||
+          !link.pathname.startsWith("/reviews/") || !link.closest(".review-view")) return;
+      saveDiscussion();
+    };
+    document.addEventListener("click", save, true);
+    return () => document.removeEventListener("click", save, true);
+  }, [saveDiscussion]);
   useEffect(() => {
     if (!pending) return;
     let second = 0;
+    let observer: MutationObserver | undefined;
+    let timeout = 0;
+    const stop = () => {
+      observer?.disconnect();
+      window.clearTimeout(timeout);
+      window.removeEventListener("wheel", stop);
+      window.removeEventListener("pointerdown", stop);
+      window.removeEventListener("keydown", stop);
+    };
     // Two frames: the page draws the restored route first (unit, folds), then the scroll fits it.
     const first = window.requestAnimationFrame(() => {
       second = window.requestAnimationFrame(() => {
         const entry = latest.current;
         if (!entry) return;
-        if (mainRef.current) mainRef.current.scrollTop = entry.scrollTop;
+        const main = mainRef.current;
+        if (main) main.scrollTop = entry.scrollTop;
         requestReopen(entry.card);
+        const anchor = entry.anchor;
+        if (!main || !anchor) return;
+        const locate = () => {
+          const attribute = anchor.kind === "token" ? "data-tok" : "data-discussion";
+          const target = main.querySelector<HTMLElement>(`[${attribute}="${CSS.escape(anchor.id)}"]`);
+          if (!target) return;
+          if (anchor.line && target.closest<HTMLElement>("code[data-number]")?.dataset.number !== anchor.line) return;
+          const outdated = target.closest<HTMLDetailsElement>(".rv-outdated-section");
+          if (outdated) outdated.open = true;
+          if (!target.getClientRects().length) return;
+          stop();
+          main.scrollTop += target.getBoundingClientRect().top - main.getBoundingClientRect().top - anchor.offset;
+          if (anchor.kind === "token") target.focus({ preventScroll: true });
+        };
+        // The matching file or its comments can arrive after the route.
+        observer = new MutationObserver(locate);
+        observer.observe(main, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-tok"] });
+        timeout = window.setTimeout(stop, 10_000);
+        window.addEventListener("wheel", stop, { passive: true });
+        window.addEventListener("pointerdown", stop);
+        window.addEventListener("keydown", stop);
+        locate();
       });
     });
     return () => {
       window.cancelAnimationFrame(first);
       window.cancelAnimationFrame(second);
+      stop();
     };
-  }, [key, pending, mainRef]);
+  }, [key, pending, mainRef, scope]);
+  return saveDiscussion;
 }

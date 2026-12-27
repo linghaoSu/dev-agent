@@ -58,6 +58,7 @@ case "$*" in
   compose*"run --rm --no-deps --pull never -T -w /app/apps/server server node --import tsx src/runtime/substrate/check-receiver.ts")
     echo check >> "$NIGHTLY_FIXTURE/receiver-checks"
     echo private-fixture >&2
+    if [[ -n ${receiver_exit:-} ]]; then exit "$receiver_exit"; fi
     [[ -z ${deny_receiver:-} ]] ;;
   "volume ls -q --filter name=^dev-agent_postgres-data$")
     if [[ -n ${existing_volume:-} ]]; then echo dev-agent_postgres-data; fi ;;
@@ -236,6 +237,22 @@ test ! -e deploy/.env
 # Simulate editing the upgrade copy while the guide waits for confirmation.
 sed '/^GITLAB_OAUTH_CLIENT_SECRET=/d' previous > incomplete
 cp incomplete untouched
+# An incompatible installation must not collect new inputs or write beside the old settings.
+mkdir -p prior/deploy/.nightly
+cp incomplete prior/deploy/.env
+touch prior/deploy/.nightly/pending
+if bash deploy/release.sh upgrade "v0.0.0-nightly.$day" "$PWD/prior/deploy/.env" > guide.log 2>&1; then exit 1; fi
+grep -Fq 'interrupted rollout in the previous checkout' guide.log
+cmp prior/deploy/.env untouched
+test ! -e deploy/.env
+rm prior/deploy/.nightly/pending
+printf '\nCREDENTIALS_ROOT_HOST=./private\n' >> prior/deploy/.env
+cp prior/deploy/.env before-layout
+if guide docker "$PWD/prior/deploy/.env" ''; then exit 1; fi
+grep -Fq 'relative mounts' guide.log
+if grep -Eq 'GITLAB_OAUTH_CLIENT_SECRET|private editor|private-fixture' guide.log; then exit 1; fi
+cmp prior/deploy/.env before-layout
+test ! -e deploy/.env
 mkfifo answers
 GITLAB_OAUTH_CLIENT_SECRET=unrelated bash deploy/release.sh guide "v0.0.0-nightly.$day" < answers > guide.log 2>&1 &
 guide_pid=$!
@@ -333,19 +350,33 @@ cp events before-receiver
 receiver() {
   live_server=1 db_running=1 bash deploy/release.sh "$1" "v0.0.0-nightly.$day" --receiver > receiver.log 2>&1
 }
+receiver_next() {
+  test "$(grep -c '^NEXT ' receiver.log)" = 1
+  grep -Fq "NEXT [$1]" receiver.log
+  grep -Fxq "Recheck: bash deploy/release.sh check v0.0.0-nightly.$day --receiver" receiver.log
+}
 receiver check
 grep -Fq 'Running server image reference differs' receiver.log
 grep -Fq 'MATCH [deployment operator] web' receiver.log
+grep -Fq 'verify fresh Docker and Substrate reviews using isolated receiver data' receiver.log
 test "$(wc -l < receiver-checks)" == 1
 if grep -Fq private-fixture receiver.log; then exit 1; fi
 if missing=$(jq -r .images.runner manifest) receiver up; then exit 1; fi
 grep -Fq 'MISSING [release operator]' receiver.log
+receiver_next 'release operator'
 if deny_network=1 receiver up; then exit 1; fi
 grep -Fq 'MISSING [network operator]' receiver.log
+receiver_next 'network operator'
+if receiver_exit=21 receiver check; then exit 1; fi
+receiver_next 'deployment operator'
+if receiver_exit=22 receiver up; then exit 1; fi
+receiver_next 'cluster operator'
+grep -Fq 'scoped GetActor access' receiver.log
 if deny_receiver=1 receiver up; then exit 1; fi
 if grep -Fq private-fixture receiver.log; then exit 1; fi
-if unreleased=1 receiver up; then exit 1; fi
+if unreleased=1 deny_network=1 receiver up; then exit 1; fi
 grep -Fq 'Keep the original Control address and Atespace' receiver.log
+receiver_next 'database operator'
 if db_counts='0|0|0|1' receiver up; then exit 1; fi
 grep -Fq 'reconcile failed migrations' receiver.log
 cmp prepared-images pulled

@@ -1,7 +1,7 @@
 import { readdir, stat } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { Prisma, type PrismaClient } from "@prisma/client";
-import { SubstrateControlClient, type SubstrateActorTemplate } from "@ci-agent/runner/src/substrate/control.ts";
+import { SubstrateControlClient, SubstrateControlError, type SubstrateActorTemplate } from "@ci-agent/runner/src/substrate/control.ts";
 import { loadConfig } from "../../config.ts";
 import { createTaskPersistence } from "../../store-factory.ts";
 import { taskExecutionEvidence } from "../../task-execution-evidence.ts";
@@ -11,6 +11,8 @@ import { buildReviewActorTemplate } from "./review-template.ts";
 
 type Settings = Awaited<ReturnType<typeof readSubstrateDeploymentConfig>>;
 type Control = Pick<SubstrateControlClient, "getActor" | "getActorTemplate" | "close">;
+// The release CLI selects a single next step from these exit codes without parsing messages.
+const receiverExit = { configuration: 21, authorization: 22, network: 23, version: 24 };
 export interface ReceiverSample {
   backend: "docker" | "substrate" | "mixed" | "unknown";
   templateSpace?: string;
@@ -116,19 +118,20 @@ export async function receiverReport(env: NodeJS.ProcessEnv, readSamples: (route
   const config = loadConfig(env);
   const settings = config.substrateActorCleanupConfigFile ? await readSubstrateDeploymentConfig(config.substrateActorCleanupConfigFile) : undefined;
   const lines = ["[deployment operator] Offline route and network configuration"];
-  let blocked = false;
+  let firstBlocker: keyof typeof receiverExit | undefined;
+  const report = () => ({ lines, blocked: Boolean(firstBlocker), firstBlocker });
   const egress = async (check: "routes" | "targets" | "issuer" | "callback") => {
     try { lines.push(await checkReviewEgress(env, check, { config, settings })); }
     catch (error) {
       // checkReviewEgress exposes a fixed check stage, never a response body or credential URI.
       lines.push(`BLOCKED [network operator] ${(error as Error).message}`);
-      blocked = true;
+      firstBlocker ??= check === "targets" || check === "routes" ? "configuration" : "network";
     }
   };
   await egress("routes");
   await egress("targets");
   lines.push("UNTESTED [network operator] Model traffic, browser access and signed callbacks from their own networks.");
-  if (!settings) return { lines, blocked };
+  if (!settings) return report();
   lines.push("[cluster operator] Native image configuration, Server probes and historical comparisons");
   const routes: SubstrateReviewOptions[] = settings.review ? [settings.review, ...(settings.additionalReviews ?? [])] : [];
   try {
@@ -136,16 +139,29 @@ export async function receiverReport(env: NodeJS.ProcessEnv, readSamples: (route
     lines.push("CHECKED [cluster operator] Configured native image pins. UNTESTED worker caches and live Session TLS.");
   } catch {
     lines.push("BLOCKED [cluster operator] Check native image roles, review templates and Session TLS files.");
-    blocked = true;
+    firstBlocker ??= "configuration";
   }
   let control: Control | undefined;
   try {
     try {
       control = connect(settings);
       lines.push(await checkControlAccess(control, settings.cleanup.atespace));
-    } catch {
-      lines.push("BLOCKED [cluster operator] Verify Control DNS, TLS trust and certificate names, Atespace and GetActor permission. UNTESTED historical templates.");
-      blocked = true;
+    } catch (error) {
+      const code = error instanceof SubstrateControlError ? error.code : undefined;
+      if (code === 7 || code === 16) {
+        lines.push("BLOCKED [cluster operator] The mounted identity cannot read Actors in this Atespace.");
+        firstBlocker ??= "authorization";
+      } else if (code === 12) {
+        lines.push("BLOCKED [cluster operator] Control does not support the required GetActor method.");
+        firstBlocker ??= "version";
+      } else if (code === undefined) {
+        lines.push("BLOCKED [cluster operator] Control configuration or local credentials could not be verified.");
+        firstBlocker ??= "configuration";
+      } else {
+        lines.push("BLOCKED [network operator] Control TLS gRPC access could not be verified.");
+        firstBlocker ??= "network";
+      }
+      lines.push("UNTESTED [cluster operator] Historical templates.");
       control?.close();
       control = undefined;
     }
@@ -159,7 +175,7 @@ export async function receiverReport(env: NodeJS.ProcessEnv, readSamples: (route
       await compareSamples(routes, settings.cleanup.atespace, control, samples, lines);
     }
   } finally { control?.close(); }
-  return { lines, blocked };
+  return report();
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -168,7 +184,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     try {
       const report = await receiverReport(process.env, routes => receiverSamples(prisma, routes));
       console.log(report.lines.join("\n"));
-      if (report.blocked) process.exitCode = 1;
+      if (report.firstBlocker) process.exitCode = receiverExit[report.firstBlocker];
       const directory = new URL("../../../prisma/migrations/", import.meta.url);
       const files = await readdir(directory, { withFileTypes: true });
       const bundled = new Set(files.filter(file => file.isDirectory()).map(file => file.name));
@@ -183,6 +199,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     } finally { await prisma.$disconnect(); }
   } catch {
     console.log("BLOCKED [deployment operator] Check the receiver settings, database access and bundled migration history.");
-    process.exitCode = 1;
+    process.exitCode ??= receiverExit.configuration;
   }
 }
