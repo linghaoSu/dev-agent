@@ -16,6 +16,7 @@ import { DOCKER_LIVE_QUESTION_EXECUTION_KEY, DOCKER_LIVE_QUESTION_KEY, DOCKER_LI
   isRemovedTerminalTurnCommand, isRetiredTerminalTurnQuestion } from "../review-question/public-task.ts";
 import { agentFromCommand, formatSessionAgentMismatchNote, sessionCommandOwner, formatNoResumableSessionOpenNote, resolveAskAgent, formatSessionUrlNote, handleClearContextCommand, handleExistingSessionOpenCommand, handleHelpCommand, helpMergeRequestFromPayload, handleSessionCloseCommand, handleSessionUrlCommand, sessionOpenContextFromLifecycle, triggerFromCommand } from "./slash-commands.ts";
 import { buildProviderRequest, deniedCommandNote, deniedLaunchBody, preflightLaunch } from "../task-launch-request.ts";
+import { payloadWithoutProviderPreResolved, payloadWithoutProviderResolved } from "../provider-config.ts";
 import { resolveGitLabActor } from "../actor-identity.ts";
 import { tryAcquireWorkspaceLease } from "../workspace-lease.ts";
 import { isTransactionConflictError } from "../transaction-retry.ts";
@@ -291,7 +292,12 @@ export function registerGitLabWebhookRoute(fastify: FastifyInstance, {
    * function. The replay passes the original note verification state so paths
    * that use the commenter's OAuth can reject legacy entries without proof.
    */
-  const dispatchGitLabWebhook = async (payload: GitLabWebhookPayload, reply: WebhookReply, webhookAuthenticated: boolean): Promise<unknown> => {
+  const dispatchGitLabWebhook = async (delivery: GitLabWebhookPayload, reply: WebhookReply, webhookAuthenticated: boolean): Promise<unknown> => {
+    // Only a parsed command and server-side decisions may supply launch fields.
+    // Apply the same boundary to a fresh delivery and an inbox replay.
+    const {
+      providerRequest: _request, runnerContextReuse: _reuse, runnerSubstratePrivateQuestion: _private, ...payload
+    } = payloadWithoutProviderPreResolved(payloadWithoutProviderResolved(delivery)) as GitLabWebhookPayload & Record<string, unknown>;
     const decisionConfig = webhookDecisionConfig;
 
     if (shouldStopMergeRequestLifecycle(payload, decisionConfig)) {
