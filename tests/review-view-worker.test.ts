@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { DEFAULT_REVIEW_VIEW_CONFIG, defaultReviewViewHoverConfig, type AppConfig } from "../apps/server/src/config.ts";
 import { planHoverTargets } from "../apps/server/src/modules/review-view/hover-index.ts";
+import { computeReviewViewHover } from "../apps/server/src/modules/review-view/hover.ts";
 import type { ReviewViewHoverDeps, ReviewViewHoverInput } from "../apps/server/src/modules/review-view/hover.ts";
 import { setOauthUser } from "../apps/server/src/http/gitlab-user-auth.ts";
 import { registerReviewViewRoutes } from "../apps/server/src/modules/review-view/http/views.ts";
@@ -460,6 +461,32 @@ describe("review view through the worker", () => {
       await worker.processTask(hover.id);
       expect(run).toHaveBeenCalledOnce();
       expect((await store.getTask(hover.id))?.status).toBe("COMPLETED");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["docker", "substrate"])("keeps the view ready and marks unavailable %s types failed", async backend => {
+    const root = mkdtempSync(path.join(tmpdir(), "review-view-hover-unavailable-"));
+    try {
+      const failed = vi.fn(async () => {
+        if (backend === "substrate") await new Promise(resolve => setTimeout(resolve, 30));
+        throw new Error("extract failed");
+      });
+      const config = { ...defaultReviewViewHoverConfig(root), timeoutMs: backend === "substrate" ? 1 : 60_000 };
+      const { worker, reviewTaskId, store, enqueued } = await setup(0, { reviewViewHover: config }, backend === "substrate"
+        ? { nativeViewHover: { language: "go", supports: task => task.trigger === "MR_REVIEW_VIEW_HOVER", run: failed } }
+        : { reviewViewHover: (input, deps) => computeReviewViewHover(input, { ...deps, scopedExtract: failed }) });
+      await worker.processTask(reviewTaskId);
+      const view = (await store.getLatestReviewView(123, 7))!;
+      await worker.processTask(view.viewTaskId!);
+      const tasks = await Promise.all(enqueued.map(id => store.getTask(id)));
+      const hover = tasks.find(task => task && reviewViewHoverTaskPayloadOf(task.payload)?.viewId === view.id)!;
+      await worker.processTask(hover.id);
+      expect(failed).toHaveBeenCalledOnce();
+      expect(await store.getTask(hover.id)).toMatchObject({ status: "FAILED", errorMessage: expect.stringContaining("未生成可用的类型信息") });
+      expect(await store.getReviewViewHoverSummary(view.id)).toMatchObject({ status: "unavailable" });
+      expect(await store.getReviewView(view.id)).toMatchObject({ status: "READY" });
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
