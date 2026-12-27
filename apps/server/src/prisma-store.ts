@@ -130,6 +130,7 @@ import {
   isNoPlanTaskInput,
   makeMergeRequestLifecycleKey,
   makeTaskDedupeKey,
+  newTaskIdentity,
   GITLAB_JOINED_REVIEW_NOTE_LOG_PREFIX,
   gitLabJoinedReviewNoteMessage,
   gitLabReviewNoteSource,
@@ -7093,7 +7094,9 @@ function activePlanAsideFrom(artifact: PrismaIssuePlanArtifactModel | PrismaMerg
 
 function taskCreateData(input: CreateTaskInput, dedupeKey: string): Prisma.TaskUncheckedCreateInput {
   const groupKey = taskGroupKeyWithoutId(input);
+  const { id, payload } = newTaskIdentity(input);
   return {
+    id,
     trigger: input.trigger,
     status: "PENDING",
     projectId: input.project.id,
@@ -7118,7 +7121,7 @@ function taskCreateData(input: CreateTaskInput, dedupeKey: string): Prisma.TaskU
     targetBranch: input.mergeRequest?.targetBranch,
     ...agentFields(input.agent),
     commandJson: input.command ? toJson(input.command) : undefined,
-    payloadJson: toJson(input.payload),
+    payloadJson: toJson(payload),
     triggerActorJson: input.triggerActor ? toJson(input.triggerActor) : undefined,
     approvalActorJson: input.approvalActor ? toJson(input.approvalActor) : undefined,
     dedupeKey,

@@ -7,6 +7,7 @@ import { isAutomaticMergeRequestReviewTrigger, isMatchingManualReviewRerunTask }
 import { isAgentName } from "../default-agent.ts";
 import { reviewScopes } from "./slash-commands.ts";
 import { payloadWithoutProviderPreResolved, payloadWithoutProviderResolved } from "../provider-config.ts";
+import { taskPromptLanguage } from "../prompt-language.ts";
 import {
   buildRerunProviderRequest,
   providerPreResolvedFromTask,
@@ -103,6 +104,12 @@ export function sourceReviewScope(task: Task): ReviewScope {
   return task.command?.kind === "review" ? task.command.scope : "diff";
 }
 
+function retryLanguage(task: Task, generation?: number, headSha?: string) {
+  if ((generation !== undefined && task.generation !== undefined && generation !== task.generation) ||
+      (headSha && headSha !== task.headSha)) return undefined;
+  return taskPromptLanguage(task);
+}
+
 interface NativeReviewRerunDeps {
   nativeReviewScope?: ServerAppDependencies["nativeReviewScope"];
   gitlabClient?: ServerAppDependencies["gitlabClient"];
@@ -161,8 +168,13 @@ export async function rerunReviewTask(input: NativeReviewRerunDeps & {
   // A rerun repeats the same review: the reviewer's focus carries over, and an
   // active rerun only stands in for this one when its focus is the same.
   const instruction = reviewInstructionOf(sourceTask);
+  const integration = options.integration ?? (sourceTask.command?.kind === "review" ? sourceTask.command.integration : undefined);
+  const language = retryLanguage(sourceTask, generation, headSha ?? lifecycle?.headSha);
+  const sameReview = (task: Task) => reviewInstructionOf(task) === instruction && sourceReviewScope(task) === scope &&
+    (task.command?.kind === "review" ? task.command.integration : undefined) === integration &&
+    (language === undefined || taskPromptLanguage(task) === language);
   const matchingRerun = activeTasks.find((task) =>
-    isMatchingManualReviewRerunTask(task, agent, generation, headSha) && reviewInstructionOf(task) === instruction
+    isMatchingManualReviewRerunTask(task, agent, generation, headSha) && sameReview(task)
   );
   if (matchingRerun) {
     return {
@@ -189,7 +201,7 @@ export async function rerunReviewTask(input: NativeReviewRerunDeps & {
     kind: "review",
     scope,
     ...(options.agent ? { agent } : {}),
-    ...(options.integration !== undefined ? { integration: options.integration } : {}),
+    ...(integration !== undefined ? { integration } : {}),
     ...(instruction ? { instruction } : {}),
   };
   const explicit = explicitLaunchFromSourceTask(sourceTask, options.agent ? { agent: options.agent } : {});
@@ -225,10 +237,11 @@ export async function rerunReviewTask(input: NativeReviewRerunDeps & {
     approvalActor: sourceTask.approvalActor,
     generation,
     ...(headSha ? { headSha } : {}),
+    retryPromptLanguage: language,
     rerunReason: MANUAL_REVIEW_RERUN_REASON,
   });
   if (!reservation.created) {
-    if (reviewInstructionOf(reservation.task) !== instruction) {
+    if (!sameReview(reservation.task)) {
       // The active review this deduped onto looks at something else; landing
       // on it would report a rerun that never happens.
       return {
@@ -449,10 +462,12 @@ export async function rerunTask(input: NativeReviewRerunDeps & {
       runnerContextReuse: runnerContextReuseDisabled("mr_fix_plan"),
     };
   }
+  let reviewHead: string | undefined;
   if (sourceTask.trigger === "SLASH_REVIEW" && sourceTask.mergeRequest) {
     const lifecycle = await store.getMergeRequestLifecycle(sourceTask.project.id, sourceTask.mergeRequest.iid);
     const headSha = await nativeReviewHead(input, createInput.agent, lifecycle?.headSha);
     if (headSha === null) return unverifiedHead;
+    reviewHead = headSha ?? lifecycle?.headSha;
     if (headSha) {
       createInput.headSha = headSha;
       createInput.generation ??= 1;
@@ -528,6 +543,7 @@ export async function rerunTask(input: NativeReviewRerunDeps & {
   }
   const requested: CreateTaskInput = {
     ...createInput,
+    retryPromptLanguage: retryLanguage(sourceTask, createInput.generation, reviewHead ?? createInput.headSha),
     ...(approvedPlan ? { dedupeSuffix: issueImplementationRetryDedupeSuffix(approvedPlan.artifactId, sourceTask.id) } : {}),
     payload,
     triggerActor: input.actor,

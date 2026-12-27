@@ -2200,6 +2200,9 @@ export function defineTaskStoreContract({
         expect(recovered?.payload).toMatchObject({
           object_kind: "merge_request", runnerSubstrateReview: true, taskPromptLanguage: { taskId: task.id, value: "none" },
         });
+        const retry = await store.createTask(createReviewInput({ dedupeSuffix: "retry", retryPromptLanguage: "none" }));
+        expect(retry.id).not.toBe(task.id);
+        expect(retry.payload).toMatchObject({ taskPromptLanguage: { taskId: retry.id, value: "none" } });
       });
     });
 

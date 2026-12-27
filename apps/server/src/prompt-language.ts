@@ -9,7 +9,7 @@ export type PromptLanguageScope = Project | { groupPath: string };
 // A new review can copy a previous task's payload. Only the original task owns its choice.
 export function taskPromptLanguage({ id, payload }: Pick<Task, "id" | "payload">) {
   const pin = (payload as { taskPromptLanguage?: { taskId: string; value: unknown } } | undefined)?.taskPromptLanguage;
-  return pin?.taskId === id ? PROMPT_LANGUAGES.find(value => value === pin.value) : undefined;
+  return id && pin?.taskId === id ? PROMPT_LANGUAGES.find(value => value === pin.value) : undefined;
 }
 
 type LanguageLayer = Omit<PromptLanguagePreview["layers"][number], "effective">;

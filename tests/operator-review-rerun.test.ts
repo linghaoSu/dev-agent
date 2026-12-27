@@ -51,6 +51,38 @@ it.each(["MR_ASSIGNED_REVIEW", "SLASH_REVIEW"] as const)("confirms only the curr
 });
 
 describe("operator review rerun API", () => {
+  it.each(["docker", "substrate"] as const)("retains the started language and no-integration on a %s review retry", async backend => {
+    const store = new InMemoryStore();
+    const head = "a".repeat(40);
+    const native = backend === "substrate";
+    const app = await createEnforceServerApp({
+      config: createConfig(), store, queue: createQueue(), runner: createRunner() as unknown as DockerAgentRunner,
+      gitlabClient: { getMergeRequest: async () => ({ state: "opened", iid: 45, project_id: 123, source_project_id: 123,
+        source_branch: "feature", target_branch: "main", sha: head, diff_refs: { head_sha: head, base_sha: "b".repeat(40) } }) },
+      nativeReviewScope: () => native,
+    });
+    try {
+      const source = await store.createTask(createReviewInput({
+        trigger: "SLASH_REVIEW", command: { kind: "review", scope: "diff", integration: false }, headSha: head,
+      }));
+      const claim = { workerPhase: "PREPARING", substrateReview: native, now: new Date().toISOString(),
+        claimUntil: new Date(Date.now() + 120000).toISOString() } as const;
+      await store.claimProcessTask({ ...claim, taskId: source.id, runOwner: "first", promptLanguage: "none" });
+      await store.updateTask(source.id, { status: "FAILED" });
+      await store.updateProjectSettings(123, { promptLanguage: "en" });
+      const url = `/api/tasks/${source.id}/review`;
+      const result = await app.inject({ method: "POST", url });
+      expect(result.statusCode, result.body).toBe(200);
+      const { taskId } = result.json<{ taskId: string }>();
+      expect(taskId).not.toBe(source.id);
+      const retry = await store.claimProcessTask({ ...claim, taskId, runOwner: "second", promptLanguage: "en" });
+      expect(retry).toMatchObject({
+        command: { integration: false }, payload: { taskPromptLanguage: { taskId, value: "none" } },
+      });
+      expect((await app.inject({ method: "POST", url, payload: { integration: true } })).statusCode).toBe(409);
+    } finally { await app.close(); }
+  });
+
   it.each(["MR_FIX_PLAN_REVISED", "MR_FIX_PLAN_APPROVED_IMPLEMENTATION"] as const)(
     "passes native admission after real console POST for %s without changing the approved source", async trigger => {
       const store = new InMemoryStore();
@@ -128,8 +160,9 @@ describe("operator review rerun API", () => {
   );
 
   it.each([
-    ["review", "MR_ASSIGNED_REVIEW"], ["rerun", "MR_ASSIGNED_REVIEW"], ["rerun", "SLASH_REVIEW"],
-  ] as const)("pins live GitLab HEAD for %s of %s and refuses stale or unverified metadata", async (action, trigger) => {
+    ["review", "MR_ASSIGNED_REVIEW", false], ["rerun", "MR_ASSIGNED_REVIEW", false],
+    ["rerun", "SLASH_REVIEW", false], ["rerun", "SLASH_REVIEW", true],
+  ] as const)("pins live GitLab HEAD for %s of %s (previous language %s) and refuses stale or unverified metadata", async (action, trigger, pinned) => {
     const store = new InMemoryStore();
     const queue = createQueue();
     const head = "a".repeat(40);
@@ -142,7 +175,8 @@ describe("operator review rerun API", () => {
     });
     try {
       const source = await store.createTask(createReviewInput({
-        trigger, headSha: trigger === "SLASH_REVIEW" ? undefined : "f".repeat(40),
+        trigger, headSha: trigger === "SLASH_REVIEW" && !pinned ? undefined : "f".repeat(40),
+        retryPromptLanguage: pinned ? "none" : undefined,
         ...(trigger === "SLASH_REVIEW" ? { command: { kind: "review" as const, scope: "diff" as const } } : {}),
       }));
       await store.updateTask(source.id, { status: "FAILED" });
@@ -157,6 +191,13 @@ describe("operator review rerun API", () => {
       expect(response.statusCode).toBe(200);
       const { taskId } = response.json<{ taskId: string }>();
       expect(await store.getTask(taskId)).toMatchObject({ trigger: "SLASH_REVIEW", generation: 1, headSha: head });
+      if (pinned) {
+        const claimed = await store.claimProcessTask({
+          taskId, now: new Date().toISOString(), claimUntil: new Date(Date.now() + 120000).toISOString(),
+          runOwner: "new-head", workerPhase: "PREPARING", substrateReview: true, promptLanguage: "en",
+        });
+        expect(claimed?.payload).toMatchObject({ taskPromptLanguage: { taskId, value: "en" } });
+      }
       expect((await submit()).json()).toMatchObject({ taskId, deduped: true });
       expect(queue.enqueue).toHaveBeenCalledTimes(1);
     } finally { await app.close(); }

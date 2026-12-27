@@ -143,6 +143,8 @@ export interface CreateTaskInput {
   lastReviewedSha?: string;
   processAfter?: string;
   rerunReason?: string;
+  /** Only an explicit retry may carry a validated first-run choice into a new row. */
+  retryPromptLanguage?: PromptLanguage;
   lifecycleEventTime?: string;
   /**
    * Whether this delivery may REOPEN a CLOSED lifecycle. Defaults to true when
@@ -280,6 +282,16 @@ export interface ClaimProcessTaskInput {
   now: string;
 }
 
+function withPromptLanguage(payload: unknown, taskId: string, value: PromptLanguage) {
+  const record = payload && typeof payload === "object" && !Array.isArray(payload) ? payload : { webhook: payload };
+  return { ...record, taskPromptLanguage: { taskId, value } };
+}
+
+export function newTaskIdentity(input: CreateTaskInput) {
+  const id = randomUUID();
+  return { id, payload: input.retryPromptLanguage ? withPromptLanguage(input.payload, id, input.retryPromptLanguage) : input.payload };
+}
+
 // Read the current payload under the same lock as the lease. A stale claimant
 // must not change an expired RUNNING task from Docker to Substrate or vice versa.
 export function processClaimRoute(input: ClaimProcessTaskInput, status: string, payload: unknown): { payload?: unknown } | undefined {
@@ -287,12 +299,9 @@ export function processClaimRoute(input: ClaimProcessTaskInput, status: string, 
   const pinned = isPinnedSubstrateReview({ payload });
   if (pinned !== input.substrateReview && (pinned || status !== "PENDING" || savedRunnerRoute({ payload }))) return undefined;
   const newRoute = input.substrateReview && status === "PENDING";
-  const newLanguage = input.promptLanguage && !taskPromptLanguage({ id: input.taskId, payload });
+  const newLanguage = !taskPromptLanguage({ id: input.taskId, payload }) && input.promptLanguage;
   if (!newRoute && !newLanguage) return {};
-  if (newLanguage) {
-    const record = payload && typeof payload === "object" && !Array.isArray(payload) ? payload : { webhook: payload };
-    payload = { ...record, taskPromptLanguage: { taskId: input.taskId, value: input.promptLanguage } };
-  }
+  if (newLanguage) payload = withPromptLanguage(payload, input.taskId, newLanguage);
   if (!newRoute) return { payload };
   const nativePayload = payloadWithSubstrateReview(payload);
   delete nativePayload[SUBSTRATE_WORKER_WAIT_KEY];
@@ -3023,7 +3032,7 @@ export class InMemoryStore implements TaskStore {
     }
 
     const task: Task = {
-      id: randomUUID(),
+      ...newTaskIdentity(input),
       trigger: input.trigger,
       status: "PENDING",
       project: input.project,
@@ -3032,7 +3041,6 @@ export class InMemoryStore implements TaskStore {
       agent: input.agent,
       command: input.command,
       dedupeKey,
-      payload: input.payload,
       triggerActor: input.triggerActor,
       approvalActor: input.approvalActor,
       headSha: input.headSha,
