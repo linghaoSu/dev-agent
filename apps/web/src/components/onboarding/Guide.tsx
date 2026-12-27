@@ -7,9 +7,10 @@ import { copyText } from "../../lib/clipboard.ts";
 import { useMediaQuery } from "../../views/review/layout.ts";
 import { localSettingsReturn, projectIdValid } from "../../views/settings/scope-links.ts";
 import { TaskLocaleContext, type TaskLocale } from "../task-i18n.ts";
+import { accessRequest, type Permission } from "./checks.ts";
 
 type Page = "start" | "projects" | "connection" | "binding" | "credentials" | "review";
-type Position = { page: Page; projectId?: string; agent?: AgentName };
+type Position = { page: Page; projectId?: string; agent?: AgentName; verify?: true };
 type Progress = Position & { credentialId?: string };
 
 export function guidePath({ page, projectId }: Position) {
@@ -38,10 +39,11 @@ export function guidePosition(path: string, queueProject: string | null, prior?:
 export function readPosition(value: string | null, agents: AgentName[]): Position | undefined {
   if (!value) return;
   try {
-    const { page, projectId, agent } = JSON.parse(value);
+    const { page, projectId, agent, verify } = JSON.parse(value);
     if (!["start", "projects", "connection", "binding", "credentials", "review"].includes(page)) return;
     if (projectId !== undefined && (typeof projectId !== "string" || !projectIdValid(projectId))) return;
-    return { page, projectId, agent: agents.includes(agent) ? agent : undefined };
+    return { page, projectId, agent: agents.includes(agent) ? agent : undefined,
+      ...(page === "credentials" && verify === true ? { verify: true } : {}) };
   } catch { return; }
 }
 
@@ -60,7 +62,7 @@ type Guide = Progress & {
   pause: () => void;
   finish: () => void;
   visit: (page: Page) => void;
-  select: (agent?: AgentName, credentialId?: string) => void;
+  select: (agent?: AgentName, credentialId?: string, verify?: true) => void;
   example?: string;
 };
 
@@ -91,7 +93,7 @@ export function GuideProvider({ children, userId, docsUrl, empty }: {
   const origin = pathname === "/settings/credentials" && localSettingsReturn(state?.settingsReturn);
   const fromProject = origin && guidePosition(origin.pathname, null, saved);
   const current = guidePosition(pathname, new URLSearchParams(search).get("project"), fromProject && fromProject.projectId ? fromProject : saved);
-  const { page, projectId, agent, credentialId }: Progress = current ?? { page: "start" };
+  const { page, projectId, agent, credentialId, verify }: Progress = current ?? { page: "start" };
   useEffect(() => {
     if (!desktop) setActive(false);
     else if (!completed && !saved && empty && page === "start" && pathname === "/tasks") setActive(true);
@@ -106,9 +108,10 @@ export function GuideProvider({ children, userId, docsUrl, empty }: {
       return;
     }
     if (saved?.page !== page || projectId !== saved.projectId) setSaved(current);
-    // Keep only a route and Agent. Even the public credential ID stays in memory.
-    try { localStorage.setItem(key, JSON.stringify({ page, projectId, agent })); } catch { /* Storage is optional. */ }
-  }, [active, pathname, search, hash, page, projectId, agent, key]);
+    // Keep only the route, Agent and step. Even the public credential ID stays in memory.
+    try { localStorage.setItem(key, JSON.stringify({ page, projectId, agent, verify: page === "credentials" ? verify : undefined })); }
+    catch { /* Storage is optional. */ }
+  }, [active, pathname, search, hash, page, projectId, agent, verify, key]);
 
   if (!current || !desktop) return <GuideContext.Provider value={null}>{children}</GuideContext.Provider>;
   const guide: Guide = {
@@ -131,9 +134,9 @@ export function GuideProvider({ children, userId, docsUrl, empty }: {
         : target === "credentials" ? { pathname, hash } : undefined;
       navigate(guidePath({ page: target, projectId }), { state: settingsReturn ? { settingsReturn } : undefined });
     },
-    select(nextAgent, nextCredential) {
-      if (agent !== nextAgent || credentialId !== nextCredential) {
-        setSaved({ ...current, agent: nextAgent, credentialId: nextCredential });
+    select(nextAgent, nextCredential, nextVerify) {
+      if (agent !== nextAgent || credentialId !== nextCredential || verify !== nextVerify) {
+        setSaved({ ...current, agent: nextAgent, credentialId: nextCredential, verify: nextVerify });
       }
     },
     pause() {
@@ -158,8 +161,8 @@ export function GuideButton({ resumeOnly = false }: { resumeOnly?: boolean }) {
     {!resumeOnly && !guide.active && guide.resume && (guide.page === "start" || guide.page === "projects" || guide.page === "review") &&
       <button className="text-button guide-restart" onClick={guide.restart} type="button">{en ? "Restart guide" : "重新引导"}</button>}
     <button className="text-button guide-button" onClick={guide.active ? guide.pause : guide.start} type="button">
-    {guide.active ? (en ? "Pause guide" : "暂停引导")
-      : guide.resume ? (en ? "Resume guide" : "继续引导") : (en ? "Setup guide" : "接入引导")}
+      {guide.active ? (en ? "Pause guide" : "暂停引导")
+        : guide.resume ? (en ? "Resume guide" : "继续引导") : (en ? "Setup guide" : "接入引导")}
     </button>
   </>;
 }
@@ -173,6 +176,8 @@ type Step = {
   action?: Action;
   link?: Action;
   access?: boolean;
+  permission?: Permission;
+  project?: string;
   side?: Side;
   align?: Alignment;
 };
@@ -180,20 +185,19 @@ type Step = {
 export function GuideStep(props: Step) {
   const guide = useGuide();
   if (!guide) return null;
-  return <Popover key={props.target} {...props} guide={guide} />;
+  return <Popover key={[props.target, props.project ?? guide.projectId, props.permission].join(":")} {...props} guide={guide} />;
 }
 
 function Popover({ stage, target, title, description, action, link, side = "bottom", align = "center",
-  access, guide }: Step & { guide: Guide }) {
+  access, guide, project, permission }: Step & { guide: Guide }) {
   const locale = useContext(TaskLocaleContext);
   const en = locale === "en";
   const [help, setHelp] = useState<"request" | "example" | "receipt">();
   const [copyStatus, setCopyStatus] = useState<boolean>();
-  const request = en
-    ? "Please connect [project path] to Dev Agent, check the bot, webhook and effective model credential, and confirm I can view review results. Please do not send any keys."
-    : "请帮我把【项目路径】接入 Dev Agent，核对机器人、Webhook 和生效的模型凭证，并确认我能查看审查结果。无需发送密钥。";
+  const reference = project ?? (guide.projectId && "#" + guide.projectId);
+  const request = permission && reference ? accessRequest(reference, permission, locale) : undefined;
   const pause = en ? "Pause guide" : "暂停引导";
-  const next: Action | undefined = help === "request"
+  const next: Action | undefined = help === "request" && request
     ? [copyStatus === undefined ? (en ? "Copy request" : "复制申请") : copyStatus ? (en ? "Copied" : "已复制")
       : (en ? "Select text to copy" : "请手动复制"), () => void copyText(request).then(setCopyStatus)]
     : help === "example" ? [en ? "See sample review" : "查看示例回执", () => setHelp("receipt")] : help ? undefined : action;
@@ -212,8 +216,8 @@ function Popover({ stage, target, title, description, action, link, side = "bott
       if (!element?.getClientRects().length || element.matches(":disabled")) return;
       const modal = element.closest("dialog[open]");
       if (!modal && document.querySelector("dialog[open]")) return;
-      const group = stage <= 3 ? (en ? "Connect a project" : "接入项目") : stage <= 5 ? (en ? "Project checks" : "检查项目")
-        : stage <= 8 ? (en ? "Personal credentials" : "个人凭证") : stage <= 10 ? (en ? "Project binding" : "项目绑定")
+      const group = stage <= 5 ? (en ? "Configure project" : "配置项目")
+        : stage <= 7 ? (en ? "Authorize Agent" : "授权 Agent") : stage <= 10 ? (en ? "Verify credential and binding" : "验证凭证与绑定")
           : (en ? "First review" : "首次审查");
       tour = driver({
         animate: false, allowPageInteraction: true, allowKeyboardControl: false, overlayClickBehavior: "none",
@@ -228,7 +232,7 @@ function Popover({ stage, target, title, description, action, link, side = "bott
           ui.wrapper.lang = locale;
           ui.title.textContent = help === "request" ? (en ? "Ask a maintainer" : "向维护者申请")
             : help ? (en ? "Read-only example" : "只读示例") : title;
-          ui.description.textContent = help === "request" ? request : help === "receipt"
+          ui.description.textContent = help === "request" && request ? request : help === "receipt"
             ? (en ? "Example only. The review for demo/web !8 reports feedback for the selected commit. Check the MR, commit and task before finishing. This example does not complete your guide."
               : "示例中，demo/web !8 的审查已回写。核对任务、提交和 MR 反馈一致后才可结束。此示例不会完成你的引导。")
             : help ? (en ? "A maintainer connects demo/web. Codex inherits a verified credential, so the author can comment /review on draft MR !8. This example creates no task."
@@ -250,7 +254,7 @@ function Popover({ stage, target, title, description, action, link, side = "bott
           }
           if (linkLabel) button(linkLabel, () => handlers.current.alternate?.[1]());
           if (access && !help) {
-            button(en ? "Request access" : "查看接入申请", () => setHelp("request"));
+            if (request) button(en ? "Request access" : "查看接入申请", () => setHelp("request"));
             const label = en ? "Try a sample" : "体验合成示例";
             if (example) {
               const sample = document.createElement("a");

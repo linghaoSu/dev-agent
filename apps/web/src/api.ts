@@ -1,5 +1,6 @@
 import type {
   ActorIdentity as SharedActorIdentity,
+  AddonCapabilities,
   AddonLoginMethod,
   CodingAgentAddonId,
   AgentLog,
@@ -110,8 +111,15 @@ export type Task = Omit<SharedTask, "triggerActor" | "approvalActor"> & {
   approvalActor?: ActorIdentity;
 };
 
+export interface ConsoleAddon {
+  id: CodingAgentAddonId;
+  displayName: string;
+  login: AddonLoginMethod[];
+  capabilities?: AddonCapabilities;
+}
+
 export interface AuthSession {
-  codingAgentAddons?: Array<{ id: CodingAgentAddonId; displayName: string; login: AddonLoginMethod[] }>;
+  codingAgentAddons?: ConsoleAddon[];
   user: {
     id: number;
     username: string;
@@ -430,6 +438,7 @@ export type RunnerState = "active" | "idle";
 
 export interface RunnerStatus {
   login?: AddonLoginMethod[];
+  capabilities?: AddonCapabilities;
   id: Task["agent"];
   displayName: string;
   state: RunnerState;
@@ -1389,6 +1398,16 @@ export async function fetchTaskPage(
     throw new ApiError(response.status, await errorMessage(response, "Failed to load tasks"));
   }
   return response.json() as Promise<TaskPage>;
+}
+
+export async function confirmReviewReceipt(task: Task, signal: AbortSignal): Promise<boolean> {
+  const response = await fetch(`/api/tasks/${encodeURIComponent(task.id)}/review-receipt`, {
+    credentials: "same-origin", cache: "no-store", signal,
+  });
+  if (!response.ok) return false;
+  const receipt = await response.json();
+  return receipt?.taskId === task.id && receipt.projectId === task.project.id &&
+    receipt.mergeRequestIid === task.mergeRequest?.iid && receipt.headSha === task.headSha;
 }
 
 export async function fetchTaskDetail(taskId: string): Promise<TaskDetail> {
@@ -3233,6 +3252,8 @@ export type ProjectSettingSource =
 export interface ProjectEffectiveSettings {
   projectPath: string | null;
   projectPathSource?: "task" | "gitlab" | null;
+  /** Project route for assigned first reviews and /review, when known. */
+  addonReviewBackend?: keyof AddonCapabilities;
   settings: Array<{ key: string; value: unknown; source: ProjectSettingSource }>;
 }
 

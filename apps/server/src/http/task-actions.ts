@@ -9,7 +9,9 @@ import { cancelMergeRequestReviewTask, cancelTaskIfActive, messageFromError, typ
 import { hasWriteScope, oauthUserFromRequest, type GitLabUserAuth } from "./gitlab-user-auth.ts";
 import { ReviewRerunOptions, TaskRerunOptions, isFixOnlyMergeRequestTask, parseReviewRerunRequestBody, parseTaskRerunRequestBody, rerunReviewTask, rerunTask } from "./task-rerun.ts";
 import { isUsernameInList } from "./credentials.ts";
-import { DEVELOPER_ACCESS, type RouteAccess } from "./route-access.ts";
+import { DEVELOPER_ACCESS, REPORTER_ACCESS, type RouteAccess } from "./route-access.ts";
+import { isAutomaticMergeRequestReviewTrigger } from "./merge-request-review.ts";
+import { taskConsoleUrl } from "../reporter.ts";
 
 export interface TaskActionRouteDeps {
   nativeReviewScope?: ServerAppDependencies["nativeReviewScope"];
@@ -41,6 +43,43 @@ export function registerTaskActionRoutes(fastify: FastifyInstance, {
   nativeReviewScope, config, store, queue, runner, gitlabClient, statusReporter, sessions, launchGate, userAuth, taskForUser,
   credentialDelivery, cancelModuleTaskOnly, moduleRerunnable, moduleCancelRequiresSystemManager,
 }: TaskActionRouteDeps): void {
+  fastify.get("/api/tasks/:taskId/review-receipt", async (request, reply) => {
+    reply.header("Cache-Control", "private, no-store");
+    const task = await taskForUser(request, reply, (request.params as { taskId: string }).taskId, REPORTER_ACCESS);
+    if (!task) return reply;
+    const mr = task.mergeRequest;
+    const sha = task.headSha;
+    const unavailable = () => reply.code(409).send({ error: "review_receipt_unconfirmed" });
+    if (!mr || !sha || (task.trigger !== "SLASH_REVIEW" && !isAutomaticMergeRequestReviewTrigger(task.trigger)) ||
+        task.status !== "COMPLETED" || task.reportStatus !== "REPORTED" || !task.statusNoteId ||
+        task.reportableHeadSha !== sha || task.reportableGeneration !== (task.generation ?? 1) ||
+        !gitlabClient?.getMergeRequestNote || !gitlabClient.getCurrentUser) return unavailable();
+    const projectId = task.project.id;
+    try {
+      const [note, bot, live, lifecycle] = await Promise.all([
+        gitlabClient.getMergeRequestNote(projectId, mr.iid, task.statusNoteId, { signal: AbortSignal.timeout(10_000), maxBytes: 512 * 1024 }),
+        gitlabClient.getCurrentUser(), gitlabClient.getMergeRequest(projectId, mr.iid),
+        store.getMergeRequestLifecycle(projectId, mr.iid),
+      ]);
+      if (!bot.id || note.author?.id !== bot.id || note.system || note.internal || note.confidential ||
+          String(note.id) !== String(task.statusNoteId) || note.project_id !== projectId ||
+          note.noteable_type !== "MergeRequest" || note.noteable_iid !== mr.iid ||
+          lifecycle?.status !== "OPEN" || lifecycle.generation !== task.reportableGeneration || lifecycle.headSha !== sha ||
+          live.project_id !== projectId || live.iid !== mr.iid || live.state !== "opened" ||
+          live.diff_refs?.head_sha !== sha || (live.sha !== undefined && live.sha !== sha)) return unavailable();
+      // Only the status header belongs to the reporter. The digest can contain model-generated text.
+      const [markers, , fields] = note.body?.replaceAll("\r\n", "\n").split("\n\n", 3) ?? [];
+      const lines = fields?.split("\n");
+      if (markers?.split("\n")[0] !== `<!-- ci-agent:comment-kind=status trigger=${task.trigger} -->` ||
+          !lines?.includes(`- 目标: MR !${mr.iid}`) || !lines.includes("- 状态: `COMPLETED`") ||
+          !lines.includes("- 提交 SHA: `" + sha + "`") ||
+          !lines.includes("- 完整任务记录: " + taskConsoleUrl(config.publicBaseUrl, task.id))) return unavailable();
+      return { taskId: task.id, projectId, mergeRequestIid: mr.iid, headSha: sha };
+    } catch {
+      return unavailable();
+    }
+  });
+
   fastify.post("/api/tasks/:taskId/review", async (request, reply) => {
     const sourceTaskId = (request.params as { taskId: string }).taskId;
     const sourceTask = await taskForUser(request, reply, sourceTaskId, DEVELOPER_ACCESS);

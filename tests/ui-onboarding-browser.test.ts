@@ -29,7 +29,7 @@ const config = {
 const source = { scopeKind: "system" };
 const agent = "addon-agy";
 const writes = [];
-let connected = false, credential, binding;
+let connected = false, credential, binding, rejected = false;
 let distribution = "highest_quota";
 const checkedModes = new Set();
 const network = window.fetch.bind(window);
@@ -39,7 +39,8 @@ window.fetch = async (input, options) => {
   switch (url.pathname) {
     case "/api/auth/gitlab/me": return Response.json({
       user: { id: 42, username: "alice" }, canWrite: true, canManageAgentAuth: false,
-      docsUrl: "https://docs.example", codingAgentAddons: [{ id: agent, displayName: "AGY", login: ["apikey"] }],
+      docsUrl: "https://docs.example", codingAgentAddons: [{ id: agent, displayName: "AGY", login: ["apikey"],
+        capabilities: { docker: ["review", "implementation", "session"], substrate: ["review"] } }],
     });
     case "/api/task-groups": return Response.json({ groups: [], statusCounts: { all: 0 } });
     case "/api/project-stars": return Response.json({ projectIds: [] });
@@ -48,7 +49,7 @@ window.fetch = async (input, options) => {
     case "/api/gitlab/connect-config": return Response.json(config);
     case "/api/gitlab/projects/connect-candidates": {
       const pattern = url.searchParams.get("pattern");
-      return Response.json({ ...config, pattern, projects: pattern === "absent" ? [] : [repo], truncated: false });
+      return Response.json({ ...config, pattern, projects: pattern.startsWith("absent/") ? [] : [repo], truncated: false });
     }
     case "/api/gitlab/projects/connect-status": return Response.json({
       projects: [{ ...repo, status: connected ? "configured" : "unconfigured", botAccessLevel: connected ? 30 : 0,
@@ -62,7 +63,7 @@ window.fetch = async (input, options) => {
       projectId: 71, projectPath: repo.pathWithNamespace, settings: DEFAULT_PROFILE_SETTINGS, role: "maintainer", rules: [],
     });
     case "/api/projects/71/settings/effective": return Response.json({
-      projectPath: repo.pathWithNamespace, settings: [
+      projectPath: repo.pathWithNamespace, addonReviewBackend: "docker", settings: [
         { key: "runPreference.defaultAgent", value: agent, source: { layer: "system" } },
         { key: "credential.binding", value: binding ? { agent, status: "resolved", bindingId: binding.id }
           : { agent, status: "none" }, source: { layer: "project" } },
@@ -79,6 +80,11 @@ window.fetch = async (input, options) => {
     });
     case "/api/credentials":
       if (!post) return Response.json({ credentials: credential ? [credential] : [] });
+      if (!rejected) {
+        writes.push("rejected");
+        rejected = true;
+        return Response.json({ code: "credential_storage_write_failed" }, { status: 500 });
+      }
       writes.push("create");
       credential = { id: "owned", agent, label: "sample-key", method: "apikey", ownerGitlabUserId: 42, ownerUsername: "alice",
         createdAt: "2026-12-01T00:00:00Z", updatedAt: "2026-12-01T00:00:00Z" };
@@ -140,7 +146,7 @@ try {
   get(".project-connect-button").click();
   await step("搜索要接入的项目");
   const focused = document.activeElement === get("#repo-pattern");
-  type("#repo-pattern", "absent");
+  type("#repo-pattern", "absent/first");
   await step("没有找到");
   find(".guide-links button", "体验合成示例").click();
   await step("只读示例");
@@ -151,6 +157,12 @@ try {
   await step("没有找到");
   find(".guide-links button", "查看接入申请").click();
   await step("向维护者申请");
+  const firstRequest = get(".driver-popover-description").textContent;
+  type("#repo-pattern", "absent/second");
+  await wait(() => find(title, "没有找到") && find(".guide-links button", "查看接入申请"), "changed project");
+  find(".guide-links button", "查看接入申请").click();
+  await step("向维护者申请");
+  const secondRequest = get(".driver-popover-description").textContent;
   find(".guide-links button", "返回").click();
   await step("没有找到");
   type("#repo-pattern", "sample/ui");
@@ -187,6 +199,11 @@ try {
   const privateDraft = !get(".console-guide").textContent.includes("fixture-material") && !progress().includes("fixture-material");
   const noEarlyCreate = writes.length === 1;
   get(".cred-dialog .auth-confirm-foot .btn-primary").click();
+  await wait(() => rejected && get('.cred-dialog [role="alert"]'), "server rejection");
+  const clearedAfterFailure = get(".cred-dialog input[type='password']").value === "";
+  type(".cred-dialog input[type='password']", "fixture-retry");
+  await wait(() => !get(".cred-dialog .auth-confirm-foot .btn-primary").disabled, "retry ready");
+  get(".cred-dialog .auth-confirm-foot .btn-primary").click();
   await step("确认这份授权可用");
   const verify = '[data-testid="cred-verify-owned"]';
   get(verify).click();
@@ -194,10 +211,11 @@ try {
     find(title, "确认这份授权可用") && get(verify)?.disabled === false, "failed verify");
   get(verify).click();
   await step("已验证，可以绑定项目");
+  await wait(() => !JSON.parse(progress()).verify, "verified checkpoint");
   const persisted = JSON.parse(progress());
   next();
   await step("选中后立即保存");
-  const noEarlyBinding = writes.length === 4;
+  const noEarlyBinding = writes.length === 5;
   choose('[data-testid="runner-credential-addon-agy"]', "credential:owned");
   await step("检查「当前生效」");
   next();
@@ -212,7 +230,7 @@ try {
   const awaitingReview = JSON.parse(progress()).page === "review" && location.search.includes("project=71");
   await network("/receipt", { method: "POST", body: JSON.stringify({
     focused, independentSample, noEarlyConnect, noEarlyCreate, retained, privateDraft, persisted, noEarlyBinding, firstReview, awaitingReview, writes,
-    checkedModes: [...checkedModes],
+    checkedModes: [...checkedModes], firstRequest, secondRequest, clearedAfterFailure,
   }) });
 } catch (error) {
   await network("/receipt", { method: "POST", body: JSON.stringify({ error: error.message, writes }) });
@@ -262,7 +280,10 @@ it.skipIf(!chrome)("guides the real console without submitting project, credenti
       persisted: { page: "credentials", projectId: "71", agent: "addon-agy" },
       firstReview: "https://gitlab.example/sample/ui/-/merge_requests", awaitingReview: true,
       checkedModes: ["highest_quota", "weighted_quota"],
-      writes: [[71], "create", "verify", "verify", { credentialId: "owned", runnerAgent: "addon-agy" }],
+      firstRequest: "请由 Maintainer 核对并接入项目 absent/first。",
+      secondRequest: "请由 Maintainer 核对并接入项目 absent/second。",
+      clearedAfterFailure: true,
+      writes: [[71], "rejected", "create", "verify", "verify", { credentialId: "owned", runnerAgent: "addon-agy" }],
     });
   } finally {
     clearTimeout(timer);

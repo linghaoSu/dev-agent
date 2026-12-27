@@ -11,6 +11,44 @@ import { InMemoryStore, type CreateTaskInput } from "../apps/server/src/store.ts
 import type { TaskQueueAdapter } from "../apps/server/src/task-queue.ts";
 import type { DockerAgentRunner } from "../packages/runner/src/index.ts";
 import { MANUAL_REVIEW_RERUN_REASON } from "../packages/shared/src/index.ts";
+import { formatGitLabTaskNote, taskConsoleUrl } from "../apps/server/src/reporter.ts";
+
+it.each(["MR_ASSIGNED_REVIEW", "SLASH_REVIEW"] as const)("confirms only the current bot receipt for %s", async trigger => {
+  const store = new InMemoryStore(), config = createConfig(), queue = createQueue();
+  const sha = "a".repeat(40), other = "b".repeat(40);
+  const source = await store.createTask(createReviewInput({ trigger, headSha: sha }));
+  const task = await store.updateTask(source.id, { status: "COMPLETED", reportStatus: "REPORTED", statusNoteId: "91",
+    reportableGeneration: 1, reportableHeadSha: sha });
+  const lifecycle = { projectId: 123, mergeRequestIid: 45, generation: 1, headSha: sha,
+    containerId: "", workspacePath: "", status: "OPEN" as const };
+  await store.upsertMergeRequestLifecycle(lifecycle);
+  const body = formatGitLabTaskNote({ task, title: "CI Agent 任务已完成", status: "COMPLETED",
+    taskUrl: taskConsoleUrl(config.publicBaseUrl, task.id), lines: ["private-digest"], zeroFindings: true });
+  const note = { id: 91, author: { id: 7 }, project_id: 123, noteable_type: "MergeRequest", noteable_iid: 45, body };
+  const live = { project_id: 123, iid: 45, state: "opened", sha, diff_refs: { head_sha: sha } };
+  const getMergeRequestNote = vi.fn(async () => note);
+  const getMergeRequest = vi.fn(async () => live);
+  const app = await createEnforceServerApp({ store, config, queue, runner: createRunner() as unknown as DockerAgentRunner,
+    gitlabClient: { getMergeRequest, getMergeRequestNote, getCurrentUser: async () => ({ id: 7 }) } });
+  const read = () => app.inject({ method: "GET", url: "/api/tasks/" + task.id + "/review-receipt" });
+  try {
+    const verified = await read();
+    expect(verified.json()).toEqual({ taskId: task.id, projectId: 123, mergeRequestIid: 45, headSha: sha });
+    expect(getMergeRequestNote).toHaveBeenCalledWith(123, 45, "91", expect.objectContaining({ signal: expect.any(AbortSignal) }));
+    for (const change of [{ author: { id: 8 } }, { id: 92 }, { project_id: 456 }, { noteable_iid: 46 },
+      { body: body.replaceAll(task.id, "other") }, { body: body.replaceAll(sha, other) + "\n\n" + body }]) {
+      getMergeRequestNote.mockResolvedValueOnce({ ...note, ...change });
+      expect((await read()).statusCode).toBe(409);
+    }
+    getMergeRequest.mockResolvedValueOnce({ ...live, sha: other });
+    expect((await read()).statusCode).toBe(409);
+    getMergeRequestNote.mockRejectedValueOnce(new Error("private-gitlab-error"));
+    expect((await read()).json()).toEqual({ error: "review_receipt_unconfirmed" });
+    await store.upsertMergeRequestLifecycle({ ...lifecycle, generation: 2 });
+    expect((await read()).statusCode).toBe(409);
+    expect(queue.enqueue).not.toHaveBeenCalled();
+  } finally { await app.close(); }
+});
 
 describe("operator review rerun API", () => {
   it.each(["MR_FIX_PLAN_REVISED", "MR_FIX_PLAN_APPROVED_IMPLEMENTATION"] as const)(
