@@ -1400,7 +1400,7 @@ const SOURCE_TASK_RUNTIME_FIELDS = [
   "runnerSubstrateReview",
   "substrateWorkerWait",
   // D-72 MR-3: the recovery retention count (worker.ts); a rerun starts from zero.
-  "axRecoveryRetention", "axWorkerCapacityWait", "axBrowserPublisher",
+  "axRecoveryRetention", "axWorkerCapacityWait", "axBrowserPublisher", "agyMrPatch",
 ] as const;
 
 /**

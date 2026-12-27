@@ -6,6 +6,8 @@ import { type RunnerContextReuse, commandInheritsContext, mergeRunnerContextReus
 import { gitLabWebhookNoteId, mergeRequestFromPayload, projectFromPayload } from "@ci-agent/gitlab";
 import type { ServerAppDependencies } from "../app.ts";
 import type { AppConfig } from "../config.ts";
+import { agyPatchRole } from "../coding-agent-addons.ts";
+import { isAgyPatchTask } from "../agy-mr-patch.ts";
 import { gitLabCommandNote, isEffectiveNoPlanTask, matchesPendingPlanVersion, type CreateTaskInput, type CreateTaskResult, type MergeRequestLifecycle,
   type MergeRequestPlanArtifact, type TaskStore, type IssuePlanActionSource, type PendingPlanVersion, type PlanRevisionTaskInput } from "../store.ts";
 import type { ActorIdentity, GitLabWebhookPayload, ProjectRef, SlashCommand, Task } from "@ci-agent/shared";
@@ -14,7 +16,7 @@ import { buildProviderRequest, preflightLaunch, type PreflightResult, type TaskL
 import { explicitFromCommand, noteIdFromPayload, enqueueWithQueuedStatusNote, messageFromError, type TaskCreationDeps } from "./task-enqueue.ts";
 import { markPlanActionNote, isPlanAnnotationPending, buildPlanArchiveUrl } from "./plan-archive.ts";
 import { resolveMergeRequestHeadSha, mergeRequestWithDetails } from "./merge-request-review.ts";
-import { attachReservedPlanStatusNote, canResumeApproval, planChainAgent, replayedPlanApproval, takePlanStatusNote, taskPlanContext } from "./plan-chain.ts";
+import { attachReservedPlanStatusNote, canResumeApproval, replayedPlanApproval, takePlanStatusNote, taskPlanContext } from "./plan-chain.ts";
 import { agentFromCommand } from "./slash-commands.ts";
 import { buildMergeRequestRunnerContextReuse, contextAfterClearMarker } from "./task-rerun.ts";
 import { planReviewUrl } from "../plan-artifacts.ts";
@@ -108,7 +110,12 @@ export async function createMergeRequestPlanImplementationTask(input: {
   // implementing it with a different one would silently switch runners
   // mid-flow, so inherit from the plan task and fall back to the default only
   // when that task is gone.
-  const agent = await planChainAgent(input.store, input.artifact, input.config);
+  const plan = await input.store.getTask(input.artifact.taskId);
+  const agent = plan?.agent ?? input.config.defaultAgent;
+  const agyPatch = agyPatchRole(input.config, agent, "MR_FIX_PLAN_APPROVED_IMPLEMENTATION", input.project);
+  if (Boolean(agyPatch) !== Boolean(plan && isAgyPatchTask(plan, "plan"))) {
+    return { denied: { admit: false, runnerUnsupported: true, noteText: "AGY 候选授权与原计划不一致，请核对项目设置后重新生成计划。" } };
+  }
   const explicit = explicitFromCommand(input.command);
   // Before takePlanStatusNote: a denial after the takeover would strand the
   // plan's status note on a task that never runs.
@@ -158,7 +165,7 @@ export async function createMergeRequestPlanImplementationTask(input: {
         previousContextSource: input.contextReuse?.previous?.source,
         inheritContext: input.contextReuse?.inheritContext,
       },
-      ...(input.contextReuse ? { runnerContextReuse: input.contextReuse } : {}),
+      ...(agyPatch ? { agyMrPatch: agyPatch } : input.contextReuse ? { runnerContextReuse: input.contextReuse } : {}),
       ...buildProviderRequest(explicit),
       ...preflight.payload,
     },
@@ -166,8 +173,8 @@ export async function createMergeRequestPlanImplementationTask(input: {
     approvalActor: input.approvalActor ?? actorIdentityFromGitLabUser(input.payload.user, input.config.gitlabUrl),
     headSha: input.artifact.headSha,
     generation: input.artifact.generation,
-    containerId: input.lifecycle?.status === "OPEN" ? input.lifecycle.containerId : undefined,
-    workspacePath: input.lifecycle?.status === "OPEN" ? input.lifecycle.workspacePath : undefined,
+    containerId: !agyPatch && input.lifecycle?.status === "OPEN" ? input.lifecycle.containerId : undefined,
+    workspacePath: !agyPatch && input.lifecycle?.status === "OPEN" ? input.lifecycle.workspacePath : undefined,
     dedupeSuffix: `mr-plan-approved:${input.artifact.id}`,
     rerunReason: input.rerunReason,
     statusNoteId: statusNoteTakeover.statusNoteId,
@@ -798,6 +805,12 @@ export async function queueMergeRequestPlanFromSlashCommand(input: TaskCreationD
   // The agent the gate resolved a credential for (preference obey under
   // enforce); the plan task must run that same agent.
   const planLaunchAgent = planPreflight.payload.providerPreResolved?.agent ?? planAgent;
+  const agyPatch = agyPatchRole(input.config, planLaunchAgent, "MR_FIX_PLAN", project);
+  if (agyPatch && (input.command.kind !== "fix" || input.command.agent !== "addon-agy")) {
+    const denied = { admit: false, runnerUnsupported: true, noteText: "AGY 单行候选需要明确使用 `/fix --agent addon-agy`。" } as const;
+    await writeMergeRequestPlanCommandNote(input.gitlabClient, project.id, mergeRequest.iid, deniedCommandNote(denied));
+    return deniedLaunchBody(denied);
+  }
   const reservation = await input.store.tryCreateTask({
     trigger: "MR_FIX_PLAN",
     project,
@@ -809,18 +822,18 @@ export async function queueMergeRequestPlanFromSlashCommand(input: TaskCreationD
       mrFixPlan: {
         source: slashCommandPlanSource(input.command),
         actorUsername: input.payload.user?.username,
-        previousTaskId: contextReuse.previous?.taskId,
-        previousContextSource: contextReuse.previous?.source,
-        inheritContext: contextReuse.inheritContext,
+        previousTaskId: agyPatch ? undefined : contextReuse.previous?.taskId,
+        previousContextSource: agyPatch ? undefined : contextReuse.previous?.source,
+        inheritContext: !agyPatch && contextReuse.inheritContext,
       },
-      runnerContextReuse: contextReuse,
+      ...(agyPatch ? { agyMrPatch: agyPatch } : { runnerContextReuse: contextReuse }),
       ...buildProviderRequest(planExplicit),
       ...planPreflight.payload,
     },
     headSha,
     generation,
-    containerId: lifecycle?.status === "OPEN" ? lifecycle.containerId : undefined,
-    workspacePath: lifecycle?.status === "OPEN" ? lifecycle.workspacePath : undefined,
+    containerId: !agyPatch && lifecycle?.status === "OPEN" ? lifecycle.containerId : undefined,
+    workspacePath: !agyPatch && lifecycle?.status === "OPEN" ? lifecycle.workspacePath : undefined,
     dedupeSuffix: `slash:${input.command.kind}:${noteId}`,
     ...(planActor ? { triggerActor: planActor } : {}),
     rerunReason: "mr_fix_plan",

@@ -5,23 +5,29 @@ import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 
 const token = randomBytes(32).toString("hex");
+const proposal = process.argv[3] === "substrate-proposal";
 mkdirSync("/run/ci-agent-control", { mode: 0o700 });
 writeFileSync("/run/ci-agent-control/token", token, { mode: 0o400 });
 const runner = spawn("/usr/local/bin/ci-agent-runner", ["claude-review"], {
   stdio: "inherit",
   env: { PATH: process.env.PATH, CI_AGENT_CLAUDE_GATEWAY_ORIGIN: "https://gateway.example.test",
-    ...(process.argv[3] === "substrate" ? { CI_AGENT_CLAUDE_MODEL: "gemini-3.8-flash", CI_AGENT_CLAUDE_EFFORT: "high" }
+    ...(proposal || process.argv[3] === "substrate" ? { CI_AGENT_CLAUDE_MODEL: "gemini-3.8-flash", CI_AGENT_CLAUDE_EFFORT: "high" }
       : { CI_AGENT_CLAUDE_MODEL: "ink-model" }) },
 });
 const url = "http://127.0.0.1:8091/runs/addon-ink-task";
 const headers = { Authorization: "Bearer " + token };
 const targetSha = process.argv[2];
+const prompt = proposal ? "Fix sum.js to add the two arguments." : "Review sum.js";
+const start = (extra = {}) => fetch(url, { headers, method: "PUT", body: JSON.stringify({ prompt, targetSha, ...extra }) });
 try {
   let response;
   for (let i = 0; i < 100 && !response; i++) {
     await delay(50);
-    response = await fetch(url, { headers, method: "PUT", body: JSON.stringify({ prompt: "Review sum.js", targetSha }) })
-      .catch(() => undefined);
+    response = await start(proposal ? { implementation: true } : {}).catch(() => undefined);
+  }
+  if (proposal) {
+    assert.equal(response?.status, 422, "the review identity cannot start an implementation");
+    response = await start();
   }
   assert(response?.ok, "Substrate supervisor did not accept the synthetic head");
   let receipt = await response.json();
@@ -32,8 +38,17 @@ try {
   assert.equal(receipt.targetSha, targetSha);
   assert.equal(receipt.exitCode, 0, JSON.stringify(receipt));
   const answer = JSON.parse(readFileSync("/run/ci-agent-output/answer/final.txt", "utf8"));
-  assert.deepEqual(answer.comments, [{ path: "sum.js", line: 1, title: "Sum subtracts" }]);
-  console.log("Substrate runner", targetSha, answer.comments);
+  if (proposal) {
+    assert.deepEqual(answer, JSON.parse(readFileSync("/fixtures/agy-addon/proposal.json", "utf8")));
+    const recovered = await start();
+    assert.equal(recovered.status, 200);
+    assert.deepEqual(await recovered.json(), receipt);
+    assert.equal((await start({ implementation: true })).status, 409);
+    console.log("AGY proposal", JSON.stringify(answer));
+  } else {
+    assert.deepEqual(answer.comments, [{ path: "sum.js", line: 1, title: "Sum subtracts" }]);
+    console.log("Substrate runner", targetSha, answer.comments);
+  }
 } finally {
   runner.kill("SIGTERM");
 }

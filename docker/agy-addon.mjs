@@ -66,7 +66,7 @@ function launch(auth, home) {
     const content = readFileSync(0, "utf8");
     if (!content.trim()) throw new Error();
     // Docker tasks can edit the checkout even when the CLI's terminal sandbox is unavailable.
-    if (process.env.DEV_AGENT_AUTH_DIR) flags.push("--mode", "accept-edits");
+    if (process.env.DEV_AGENT_AUTH_DIR && process.env.DEV_AGENT_AGY_PROPOSAL !== "1") flags.push("--mode", "accept-edits");
     flags.push("--disable-slash-commands", "--input-format", "stream-json", "--output-format", "stream-json");
     io = {
       stdio: ["pipe", "pipe", "ignore"], encoding: "utf8", maxBuffer: 16 * 1024 * 1024, killSignal: "SIGKILL",

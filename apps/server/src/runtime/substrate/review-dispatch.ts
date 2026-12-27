@@ -3,7 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { GitLabClient } from "@ci-agent/gitlab";
 import { isCodingAgentAddon, type Task } from "@ci-agent/shared";
 import { SubstrateControlError } from "@ci-agent/runner/src/substrate/control.ts";
-import { codingAgentAddon, substrateAddonGateway, type CodingAgentAddon } from "../../coding-agent-addons.ts";
+import { agyPatchRole, codingAgentAddon, substrateAddonGateway, type CodingAgentAddon } from "../../coding-agent-addons.ts";
 import { publicMrQuestionFromTask } from "../../review-question/public-task.ts";
 import { isPinnedSubstrateReview } from "../../runner-route.ts";
 import { commitsWithRebase, frozenRebaseRefs } from "../../rebase-task-payload.ts";
@@ -174,6 +174,8 @@ export class SubstrateReviewDispatcher {
   requiresAddonRoute(task: SubstrateReviewScope): boolean {
     if (!isCodingAgentAddon(task.agent)) return false;
     if (this.forTask(task).requiresInitialReview(task)) return true;
+    if (agyPatchRole(this.deps, task.agent, task.trigger, task.project)
+      && [this, ...this.additional].some(route => route.deps.project.id === task.project.id)) return true;
     // Only Codex implements these native operations. Query the existing route
     // selectors, including scoped MR rules, without changing the launch agent.
     const selector = { ...task, agent: "codex" as const };
@@ -203,11 +205,19 @@ export class SubstrateReviewDispatcher {
 
   requiresPlan(task: SubstrateReviewScope): boolean {
     if (this.deps.scopedMrImplementation && !targetsScopedMr(this.deps.scopedMrImplementation, task)) return false;
+    if (this.supportedAgyPatch(task) === "plan") return true;
     const kind = substratePlanKind(task);
     return task.agent === "codex" && this.modelProvider === "codex-native-oauth"
       && task.project.id === this.deps.project.id && task.project.pathWithNamespace === this.deps.project.pathWithNamespace
       && ((kind === "mr-fix-plan" && this.deps.allowMrFixPlan === true)
         || (kind === "issue-plan" && this.deps.allowIssuePlan === true));
+  }
+
+  private supportedAgyPatch(task: SubstrateReviewScope) {
+    if (this.deps.scopedMrImplementation || this.deps.allowMrFixPlan !== true || this.deps.allowApprovedMrImplementation !== true
+      || this.apiKeyGateway(task.agent) !== "gemini-apikey" || task.project.id !== this.deps.project.id
+      || task.project.pathWithNamespace !== this.deps.project.pathWithNamespace) return;
+    return agyPatchRole(this.deps, task.agent, task.trigger, task.project);
   }
 
   requiresApprovedMrImplementation(task: SubstrateReviewScope): boolean {
@@ -254,6 +264,12 @@ export class SubstrateReviewDispatcher {
         && task.mergeRequest.sourceProject.pathWithNamespace === task.project.pathWithNamespace));
     const pin = publicMrQuestionFromTask(task);
     const request = payload?.providerRequest as Record<string, unknown> | undefined;
+    if (this.supportedAgyPatch(task)) {
+      const source = task.mergeRequest?.sourceProject;
+      return Boolean(task.mergeRequest && !task.issue && !task.containerId && !task.runnerExecution
+        && (!source || (source.id === task.project.id && source.pathWithNamespace === task.project.pathWithNamespace))
+        && (!request || hasSelectedSlashAgent(task)) && !reuse?.nativeResume && !reuse?.inheritContext);
+    }
     const harvestModel = task.trigger === "PROFILE_HARVEST" && typeof request?.model === "string"
       && request.model.trim().length > 0 && request.model.length <= 128 && Object.keys(request).length === 1;
     const question = Boolean(pin && !pin.liveSelection && isPinnedSubstrateReview(task) && !reuse
@@ -390,6 +406,7 @@ export class SubstrateReviewDispatcher {
     onProgress?: (message: string) => Promise<void>, observe?: ObserveReceipt): Promise<SubstrateReviewResult
       | { status: "git-candidate"; targetSha: string; candidate: SubstrateGitCandidate }> {
     if (!this.supports(task)) throw new Error("Task is outside the Substrate review trial");
+    if (this.supportedAgyPatch(task) === "publish") throw new Error("AGY publication cannot start an Actor");
     const started = Date.now();
     const deadline = AbortSignal.timeout(30 * 60_000);
     const signal = AbortSignal.any([cancellation, deadline]);
@@ -683,12 +700,13 @@ export class SubstrateReviewDispatcher {
     const baseSha = details.diff_refs?.base_sha;
     const targetBranch = details.target_branch;
     const approvedMr = this.requiresApprovedMrImplementation(task);
+    const agyPlan = this.supportedAgyPatch(task) === "plan";
     if (details.state !== "opened" || details.iid !== task.mergeRequest!.iid || details.project_id !== task.project.id
       || details.source_project_id !== task.project.id || details.diff_refs?.head_sha !== task.headSha
       || (this.deps.scopedMrImplementation && (details.draft !== true || details.target_project_id !== task.project.id
         || details.source_branch !== this.deps.scopedMrImplementation.sourceBranch))
-      || ((approvedMr || task.trigger === "MR_UPDATED_REVIEW") && details.source_branch !== task.mergeRequest!.sourceBranch)
-      || (approvedMr && details.target_project_id !== task.project.id)
+      || ((approvedMr || agyPlan || task.trigger === "MR_UPDATED_REVIEW") && details.source_branch !== task.mergeRequest!.sourceBranch)
+      || ((approvedMr || agyPlan) && details.target_project_id !== task.project.id)
       || (details.sha && details.sha !== task.headSha) || !targetBranch || targetBranch !== task.mergeRequest!.targetBranch
       || !baseSha || !sha.test(baseSha) || (staged && (staged.baseSha !== (approvedMr ? task.headSha : baseSha) || staged.targetBranch !== targetBranch
         || (approvedMr && staged.sourceBranch !== details.source_branch)))) {
