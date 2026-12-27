@@ -179,6 +179,7 @@ Docker is the default backend. Configure the project scope, images and authentic
 | `SUBSTRATE_ACTOR_JWT_ISSUER` | kernel.runner |
 | `SUBSTRATE_EGRESS_ALLOWED_HOSTS` | kernel.runner |
 | `TASK_QUEUE_CONCURRENCY` | kernel.task |
+| `TASK_QUEUE_PROJECT_CONCURRENCY` | kernel.task |
 | `TASK_STORE` | kernel.storage |
 | `WEBHOOK_INBOX_MAX_ATTEMPTS` | kernel.gitlab |
 | `WEBHOOK_INBOX_POLL_INTERVAL_MS` | kernel.gitlab |
@@ -192,6 +193,16 @@ Docker is the default backend. Configure the project scope, images and authentic
 ## Configuration
 
 See the Compose deployment guide and the example environment files.
+
+### Per-project task concurrency
+
+`TASK_QUEUE_CONCURRENCY` controls the main queue on each server process and defaults to 1. To share available capacity across projects, optionally set `TASK_QUEUE_PROJECT_CONCURRENCY` to a positive integer on every server using the database. Leave it blank to keep the current policy. For example, test two worker slots with a limit of one per project. Compare small-task wait times, failures and project isolation under the same load before enabling this setting.
+
+Docker and Substrate share the limit for ordinary agent tasks in the same GitLab project. The server checks running tasks when claiming new work. This does not change terminal, private question, background lane, browser or provider limits. At capacity the task stays pending with `waitingReason=project_capacity`. The next check in `processAfter` uses the workspace retry delays with jitter. It is not a start time.
+
+Pending cancellations consume no slot. Once a running task reaches a terminal state it no longer counts, including after cancellation. Check runner logs separately for exit confirmation. An expired claim stays counted while its run is recovered. A delayed delivery cannot start a cancelled task or switch a claimed task to another backend.
+
+### Substrate project settings
 
 A configured `dependencyScan` may include an optional `index` object with a digest-pinned `image` and its own resource limits for native TypeScript and mixed symbol indexing for that project. Go-only scans still use the configured Go image and resources.
 

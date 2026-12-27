@@ -140,6 +140,7 @@ import {
   newProfileBackfill,
   PROFILE_REVIEW_TRIGGERS,
   processClaimRoute,
+  projectCapacityDelay,
   nativeMrClaimWorkspace,
   type ClaimProcessTaskInput,
   type ProjectTaskSummary,
@@ -1774,6 +1775,20 @@ export class PrismaTaskStore implements TaskStore {
         }
         const route = processClaimRoute(input, row.status, row.payloadJson);
         if (!route) return undefined;
+        const capacity = input.projectCapacity;
+        if (capacity && row.status === "PENDING") {
+          // Count and claim share a Serializable transaction across server
+          // processes. A stale owner must reconcile before its run frees a slot.
+          const running = await tx.task.count({ where: {
+            projectId: row.projectId, status: "RUNNING", privateReviewQuestion: false,
+            trigger: { notIn: capacity.excludedTriggers },
+          } });
+          if (running >= capacity.limit) {
+            await tx.task.update({ where: { id: row.id },
+              data: taskPatchData(projectCapacityDelay(row.id, row.payloadJson, capacity)) });
+            return undefined;
+          }
+        }
         const lifecycle = input.substrateReview && row.containerId && row.mergeRequestIid !== null && row.dockerRetainedExecutionJson === null
           ? await tx.mergeRequestLifecycle.findUnique({ where: { projectId_mergeRequestIid: {
             projectId: row.projectId, mergeRequestIid: row.mergeRequestIid,

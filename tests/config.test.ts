@@ -380,6 +380,15 @@ describe("server config", () => {
     expect(loadConfig({ TASK_QUEUE_CONCURRENCY: "invalid" }).taskQueueConcurrency).toBe(1);
   });
 
+  it("only enables per-project admission with an explicit positive integer", () => {
+    expect(loadConfig({ TASK_QUEUE_CONCURRENCY: "3" }).taskQueueProjectConcurrency).toBeUndefined();
+    expect(loadConfig({ TASK_QUEUE_PROJECT_CONCURRENCY: "" }).taskQueueProjectConcurrency).toBeUndefined();
+    expect(loadConfig({ TASK_QUEUE_PROJECT_CONCURRENCY: "2" }).taskQueueProjectConcurrency).toBe(2);
+    for (const value of ["0", "-1", "1.5", "not-a-number", "9007199254740992"]) {
+      expect(() => loadConfig({ TASK_QUEUE_PROJECT_CONCURRENCY: value })).toThrow("TASK_QUEUE_PROJECT_CONCURRENCY");
+    }
+  });
+
   it("loads stored-state retention defaults and operator overrides", () => {
     expect(loadConfig({}).retention).toEqual({
       workspaceTtlDays: 30,
