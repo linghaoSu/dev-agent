@@ -106,9 +106,9 @@ export async function privateTraffic(db: PrismaClient, createHarness: typeof har
     return row && projectCapacityWaitAttempts(row) && !row.startedAt && !row.runOwner;
   });
   const done = (id: string) => wait("completion", async () => {
-    const status = (await store.getTask(id))?.status;
-    assert(status && ["PENDING", "RUNNING", "COMPLETED"].includes(status), `${backend} unexpected state ${status}`);
-    return status === "COMPLETED";
+    const task = await store.getTask(id);
+    assert(task && ["PENDING", "RUNNING", "COMPLETED"].includes(task.status), `${backend} unexpected state ${task?.status}`);
+    return task.status === "COMPLETED" && (task.privateReviewQuestion || task.reportStatus === "REPORTED");
   });
   try {
     for (const id of [projectId, otherId]) {
@@ -195,7 +195,8 @@ export async function privateTraffic(db: PrismaClient, createHarness: typeof har
     const timings = [];
     for (const id of completed) {
       const task = await store.getTask(id);
-      assert(task?.startedAt && task.completedAt && !task.processAfter && !task.runOwner);
+      assert(task?.startedAt && task.completedAt, `${backend} missing execution timestamps`);
+      assert(!task.processAfter && !task.runOwner && !task.runClaimUntil, `${backend} ${task.trigger} retained a wait or claim`);
       assert.equal(executions.get(id), 1);
       assert(!JSON.stringify(task).includes(question) && !JSON.stringify(task).includes(answer));
       timings.push({ kind: task.privateReviewQuestion ? "private" : "public", project: task.project.id,

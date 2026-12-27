@@ -11,6 +11,7 @@ import { setOauthUser, type AuthenticatedGitLabUser } from "../../apps/server/sr
 import { taskForOperatorApi } from "../../apps/server/src/http/operator-api.ts";
 import { createRouteAccess } from "../../apps/server/src/http/route-access.ts";
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
+import { GitLabReporter } from "../../apps/server/src/reporter.ts";
 import { isPinnedSubstrateReview } from "../../apps/server/src/runner-route.ts";
 import type { Task } from "../../packages/shared/src/types.ts";
 import { mixedTraffic } from "./mixed.mts";
@@ -43,7 +44,12 @@ app.get<{ Params: { id: string } }>("/task/:id", async (request, reply) => {
 export async function harness(backend: Backend, capped: boolean,
   execute: (id: string, route: Backend) => Promise<"ask" | void>, questions?: QuestionReaders,
   replica?: WorkloadReplica & { store: PrismaTaskStore }) {
-  return createWorkload(replica?.store ?? store, root!, headSha, backend, capped, execute, questions, undefined, replica);
+  // Public review claims are released on writeback, after execution completes.
+  const reporter = replica && new GitLabReporter({
+    createIssueNote: async () => { throw Error("Unexpected Issue"); },
+    createMergeRequestNote: async () => {},
+  }, "https://example.invalid/tasks");
+  return createWorkload(replica?.store ?? store, root!, headSha, backend, capped, execute, questions, reporter, replica);
 }
 
 async function run(backend: Backend, capped: boolean, round: number) {
