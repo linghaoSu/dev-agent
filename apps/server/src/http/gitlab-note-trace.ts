@@ -10,6 +10,7 @@ export interface WebhookReply {
   code(statusCode: number): WebhookReply;
   send(body?: unknown): unknown;
   matched?(command: SlashCommand): Promise<void>;
+  verifiedReviewer?(gitlabUserId: number): void;
   failed?(): Promise<void>;
 }
 
@@ -70,15 +71,19 @@ export async function traceGitLabNote(
   const noteId = gitLabWebhookNoteId(payload);
   const projectId = databaseId(payload.project?.id);
   if (!noteId || !projectId) return;
+  let reviewerId: number | undefined;
   const record = async (result: string, taskId?: string) => {
     await store.createAuditEvent({
       action: "gitlab_note", source: "gitlab", projectId, taskId, result, detail: gitLabNoteDetail(noteId),
+      // The audit actor schema requires a string login. Keep only the verified numeric identity.
+      ...(taskId && reviewerId ? { actor: { gitlabUserId: reviewerId, username: "" } } : {}),
       mergeRequestIid: databaseId(payload.merge_request?.iid), issueIid: databaseId(payload.issue?.iid),
     }).catch(() => log.warn({ projectId, noteId }, "Could not record GitLab note delivery"));
   };
   await record(replay ? "replayed" : "received");
   const traced: WebhookReply = {
     code(statusCode) { reply.code(statusCode); return traced; },
+    verifiedReviewer(id) { reviewerId = databaseId(id); },
     matched: command => record(`matched:${command.kind === "plan" ? `plan_${command.action}` : command.kind}`),
     failed: () => record("failed:dispatch_error"),
     async send(body) {
@@ -122,8 +127,9 @@ export function registerGitLabNoteTraceRoute(
     events.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || stage(a.result) - stage(b.result));
     return {
       projectId, noteId, tasks,
-      events: events.map(({ createdAt, result, mergeRequestIid, issueIid, taskId }) => ({
-        createdAt, result, mergeRequestIid, issueIid, taskId: tasks.some(task => task.id === taskId) ? taskId : undefined,
+      events: events.map(({ createdAt, result, mergeRequestIid, issueIid, taskId, actor }) => ({
+        createdAt, result, mergeRequestIid, issueIid,
+        ...(tasks.some(task => task.id === taskId) ? { taskId, gitlabUserId: actor?.gitlabUserId } : {}),
       })),
     };
   });
