@@ -6,9 +6,9 @@ Dev Agent runs code reviews and development tasks for GitLab projects. Ask for a
 
 ## Deploy your own instance
 
-The [Docker Compose quickstart](docs/guide/getting-started.md) takes you from a clean checkout to a first review on a disposable GitLab project. Start with a Linux amd64 Docker host, a hostname reachable from GitLab, a GitLab OAuth application, a bot account, and credentials for your chosen coding agent. The guide builds and verifies images in GitHub Actions, then pulls them onto the deployment host to start the web console, server, PostgreSQL, and Redis.
+For an [official release](docs/operations/deploy.md#release-setup), run `bash deploy/release.sh guide "$tag"` in the matching checkout. Choose Docker on the host or an existing external Substrate cluster for tasks. Both use Compose for Dev Agent services. Review the preflight results before confirming startup.
 
-The standard runner includes Codex and OpenCode. See [deployment options](docs/operations/deploy.md) for release images and [agent add-ons](docs/operations/agent-addons.md) for operators who need other runtimes.
+Start with a Linux amd64 Docker host, a hostname reachable from GitLab, a GitLab OAuth application, a bot account, and credentials for your chosen coding agent. The [source quickstart](docs/guide/getting-started.md) covers GitHub Actions builds and a first review on a disposable project. The standard runner includes Codex and OpenCode. See [agent add-ons](docs/operations/agent-addons.md) for other runtimes.
 
 ## Run a review
 

@@ -6,6 +6,14 @@ Use this guide with an existing Substrate installation on Kubernetes. Follow the
 
 For an [official release](./deploy) with its Server image available locally, run `bash deploy/release.sh targets` to list destinations offline. Then run `bash deploy/release.sh check "$tag"` to verify the effective images, Control and, for configured reviews, the proxy settings and issuer keys. These commands leave the gateway and firewall unchanged.
 
+Before changing a review callback, compare the current rules with an in-memory copy using the proposed HTTPS origin.
+
+```bash
+bash deploy/release.sh targets --review-origin https://next.example.invalid
+```
+
+The preview shows affected Web ingress and gateway rules across all configured review routes. A former callback host may still allow TLS passthrough through `SUBSTRATE_EGRESS_ALLOWED_HOSTS`. Review any such entry before applying a change. The preview makes no requests and writes no policy. Recheck DNS, TLS, source IP and signed callbacks after the actual change.
+
 Use the effective Compose files and environment on the deployment host. The example uses the external cluster override. For a deployment with a private override, retain its file order, project name, mounts and pinned images. Use a Server image containing the preflight.
 
 ```bash

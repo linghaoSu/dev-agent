@@ -6,9 +6,9 @@ Dev Agent 为 GitLab 项目执行代码评审和开发任务。你可以在合�
 
 ## 自行部署
 
-[Docker Compose 快速开始](docs/zh/guide/getting-started.md)从检出源码讲到在一次性 GitLab 项目中完成首次评审。准备一台 Linux amd64 Docker 主机、GitLab 能访问的域名、GitLab OAuth 应用、机器人账号以及所选编码 Agent 的凭证。指南说明如何在 GitHub Actions 构建与验证镜像，再到部署主机拉取镜像并启动控制台、服务端、PostgreSQL 和 Redis。
+使用[官方发布版](docs/zh/operations/deploy.md#release-setup)时，在对应版本的检出目录运行 `bash deploy/release.sh guide "$tag"`。先选择在本机 Docker 或已有外部 Substrate 集群上运行任务，两种方式都用 Compose 部署 Dev Agent 服务。核对预检结果后再确认启动。
 
-标准 Runner 包含 Codex 和 OpenCode。发布镜像的使用方法见[部署与运维](docs/zh/operations/deploy.md)，其他运行环境见[可选 Agent 扩展](docs/zh/operations/agent-addons.md)。
+准备一台 Linux amd64 Docker 主机、GitLab 能访问的域名、GitLab OAuth 应用、机器人账号以及所选编码 Agent 的凭证。[源码部署指南](docs/zh/guide/getting-started.md)介绍在 GitHub Actions 中构建镜像和在一次性 GitLab 项目中完成首次评审的方法。标准 Runner 包含 Codex 和 OpenCode，其他运行环境见[可选 Agent 扩展](docs/zh/operations/agent-addons.md)。
 
 ## 发起评审
 

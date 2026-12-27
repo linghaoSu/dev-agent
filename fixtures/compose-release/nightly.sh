@@ -44,7 +44,7 @@ cat > docker <<'EOF'
 set -eu
 case "$*" in
   --config*"buildx imagetools inspect "*) ;;
-  compose*"config --format json") exec "$docker_bin" "$@" ;;
+  compose*"config --format json"|compose*"config --no-path-resolution --format json") exec "$docker_bin" "$@" ;;
   "pull "*)
     echo "${!#}" >> "$NIGHTLY_FIXTURE/pulled"
     [[ ${!#} != "${missing:-}" ]] ;;
@@ -52,7 +52,16 @@ case "$*" in
   compose*"pull redis") ;;
   compose*"up "*"--pull never"*) echo up >> "$NIGHTLY_FIXTURE/events" ;;
   compose*"run "*"--pull never"*"prisma migrate deploy") echo migrate >> "$NIGHTLY_FIXTURE/events" ;;
-  compose*"exec -T server curl "*) ;;
+  compose*" pull") echo pull >> "$NIGHTLY_FIXTURE/guide-events" ;;
+  compose*" up -d --wait postgres redis"|compose*" up -d --wait") echo up >> "$NIGHTLY_FIXTURE/guide-events" ;;
+  compose*" run --rm --no-deps server pnpm --filter @ci-agent/server exec prisma migrate deploy")
+    echo migrate >> "$NIGHTLY_FIXTURE/guide-events" ;;
+  compose*"check-control.ts --discover-atespace") if [[ -z ${no_listing:-} ]]; then echo demo; fi ;;
+  compose*"check-control.ts"*) [[ -z ${deny_control:-} ]] ;;
+  compose*"check-egress.ts --targets")
+    echo "Server -> Control  gateway.example.invalid:443 (TLS gRPC)"
+    if [[ -n ${change_settings:-} ]]; then echo "# changed" >> .env; fi ;;
+  compose*"exec -T server curl "*) [[ -z ${deny_server:-} ]] ;;
   compose*"port web 80") echo 127.0.0.1:8080 ;;
   *) exit 2 ;;
 esac
@@ -123,3 +132,66 @@ publish
 health=503 reject 'Web returned HTTP 503'
 reject 'interrupted rollout'
 test "$(grep -c '^migrate$' events)" == 4
+
+# Reuse the isolated host and manifest for both interactive paths.
+cat > git <<'EOF'
+#!/usr/bin/env bash
+[[ "$*" == "rev-parse HEAD" ]] || exit 1
+jq -er .commit "$NIGHTLY_FIXTURE/manifest"
+EOF
+chmod +x git
+guide() { printf '%s\n' "$@" | bash deploy/release.sh guide "v0.0.0-nightly.$day" > guide.log 2>&1; }
+if guide docker check up; then exit 1; fi
+grep -Fq 'interrupted rollout' guide.log
+mv deploy/.nightly/pending archived
+mv deploy/.env previous
+cp previous original
+cp previous relative
+echo 'CREDENTIALS_ROOT_HOST=./private' >> relative
+if guide docker "$PWD/relative" check up; then exit 1; fi
+grep -Fq 'relative mounts' guide.log
+test ! -e deploy/.env
+guide docker "$PWD/previous" check ''
+cmp previous original
+grep -Fx "SERVER_IMAGE=$(jq -r .images.server manifest)" deploy/.env
+rm deploy/.env
+guide 1 new ''
+test "$(stat -c %a deploy/.env)" = 600
+if guide docker check up; then exit 1; fi
+sed -Ei 's/^(GITLAB_[A-Z_]+)=$/&private-fixture/' deploy/.env
+cp deploy/.env configured
+guide docker check
+grep -Fq 'Compose preflight passed' guide.log
+cmp configured deploy/.env
+test ! -e guide-events
+guide docker check up
+diff -u <(printf '%s\n' pull up migrate up) guide-events
+grep -Fq 'Server healthy. Web HTTP 200.' guide.log
+if deny_server=1 guide docker check up; then exit 1; fi
+if grep -Fq 'Server healthy' guide.log; then exit 1; fi
+if health=503 guide docker check up; then exit 1; fi
+grep -Fq 'Web returned HTTP 503' guide.log
+rm guide-events
+mkdir -m 700 credentials
+echo fixture-token > credentials/token
+connection=(2 check gateway.example.invalid:443 "$PWD/credentials" control.example.invalid)
+guide "${connection[@]}" ''
+grep -Fq 'Single visible Atespace: demo' guide.log
+if no_listing=1 deny_control=1 guide "${connection[@]}" demo connect up; then exit 1; fi
+grep -Fq 'No unique Atespace' guide.log
+cmp configured deploy/.env
+test ! -e credentials/config.json
+guide "${connection[@]}" connect ''
+jq -e '.atespace == "demo" and .authority == "control.example.invalid" and .tokenFile' credentials/config.json >/dev/null
+grep -Fq 'Server -> Control' guide.log
+grep -Fq '/internal/substrate/' guide.log
+if guide docker check up; then exit 1; fi
+if change_settings=1 guide substrate check up; then exit 1; fi
+grep -Fq 'deploy/.env changed' guide.log
+test ! -e guide-events
+cp deploy/.env connected
+guide substrate check up
+cmp connected deploy/.env
+diff -u <(printf '%s\n' pull up migrate up) guide-events
+grep -Fq 'signed callback' guide.log
+if grep -Eq 'fixture-token|private-fixture' guide.log; then exit 1; fi

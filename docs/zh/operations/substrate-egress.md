@@ -6,6 +6,14 @@
 
 使用[官方发布版](./deploy)且本机已有 Server 镜像时，执行 `bash deploy/release.sh targets` 离线列出目标。再运行 `bash deploy/release.sh check "$tag"` 核对实际镜像和 Control 连接。配置评审后还会检查代理设置与签发方密钥。两条命令都不会修改网关或防火墙。
 
+变更评审回调域名前，先在内存副本中替换 HTTPS 回调源，预览与现有规则的差异。
+
+```bash
+bash deploy/release.sh targets --review-origin https://next.example.invalid
+```
+
+预览列出全部已配置评审路由中受影响的 Web 入口和网关规则。旧回调域名可能仍由 `SUBSTRATE_EGRESS_ALLOWED_HOSTS` 以 TLS 透传方式放行，变更前请核对这些条目。预览不会向目标发请求或写入策略。实际变更后需复核 DNS、TLS、来源 IP 和签名回调。
+
 以部署机上**当前生效的 Compose 文件和环境**运行下方命令。示例使用外部集群覆盖文件。已有专用覆盖文件时，保留原有组合、项目名、挂载和镜像版本。先使用包含预检命令的 Server 镜像。
 
 ```bash
