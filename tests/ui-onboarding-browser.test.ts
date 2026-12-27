@@ -210,7 +210,9 @@ async function reviewExistingProject() {
   next();
   await step("首评回执已核对");
   next();
-  await wait(() => progress() === "complete" && !get(title), "Could not complete the guide");
+  // Finishing writes storage before React commits the new navigation controls.
+  const finished = () => progress() === "complete" && !get(title) && get(".topbar .guide-button")?.textContent === "接入引导";
+  await wait(finished, "Could not complete the guide");
   function go(path) {
     history.pushState(null, "", path);
     window.dispatchEvent(new PopStateEvent("popstate"));
@@ -224,7 +226,8 @@ async function reviewExistingProject() {
   await wait(() => find(".tasks-view > .inline-notice.warning", "回执可能已过期"), "Copied link bypassed current access");
   go("/tasks?scope=all");
   await wait(() => get(".queue-empty") && !get(".tasks-view > .inline-notice"), "Cannot return to the queue");
-  const completed = progress() === "complete" && !get(title);
+  await wait(finished, "Opening a receipt reset the completed guide");
+  const completed = finished();
   // Only a deliberate restart should reopen the guide. No prior role is carried over.
   get(".guide-button").click();
   await step("先找到你的项目");
