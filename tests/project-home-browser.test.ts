@@ -702,27 +702,26 @@ try {
   await capture("dated-project-report");
   const detailsButton = document.querySelector('.token-top-table button[aria-label="查看任务 fixture-usage 的执行记录"]');
   detailsButton.click();
-  const evidence = () => document.querySelector('[aria-label="任务执行记录"]');
+  const evidence = () => document.querySelector('.token-task-details section[aria-label="任务执行记录"]');
+  const receiptRows = () => evidence()?.querySelectorAll(".token-task-requests tbody > tr");
   await waitFor(() => detailsButton.getAttribute("aria-expanded") === "true", "Task row did not expand");
   await waitFor(() => evidence() || document.querySelector(".token-task-details [role='alert']"),
     "Task usage records did not load");
-  if (evidence()?.querySelectorAll("tbody tr").length !== 4) {
-    throw new Error("Unexpected task usage response: " + document.querySelector(".token-task-details")?.textContent);
-  }
+  if (receiptRows()?.length !== 4) throw new Error("Missing task usage receipts");
   const usageBody = evidence().textContent;
   const taskLink = evidence().querySelector("a");
   if (["启动授权来源 群组", "我的终端会话 已关闭", "未单独记录", "次数未记录", "用量未知 1"].some(text => !usageBody.includes(text)) ||
       usageBody.includes("0".repeat(64)) || taskLink.target !== "_blank" || taskLink.search !== "?task=fixture-usage&project=123" ||
-      evidence().querySelector("tbody tr td:last-child").textContent !== "0") {
+      receiptRows()[0].querySelector("td:last-child").textContent !== "0") {
     throw new Error("Missing scoped task evidence or unknown and zero values confused");
   }
   const outcome = evidence().querySelector("select");
   outcome.value = "usage_missing";
   outcome.dispatchEvent(new Event("change", { bubbles: true }));
-  await waitFor(() => evidence()?.querySelectorAll("tbody tr").length === 1 &&
+  await waitFor(() => receiptRows()?.length === 1 &&
     evidence().querySelector("tbody").textContent.includes("用量未知"), "Receipt result filter was not applied");
   if (location.search !== originalRange || document.querySelector(".token-custom-range-dimension select").value !== "trigger" ||
-      evidence().querySelector("tbody tr td:last-child").textContent !== "未知") {
+      receiptRows()[0].querySelector("td:last-child").textContent !== "未知") {
     throw new Error("Drilling into a task changed dates, project dimension or missing usage");
   }
   allowUsageDetails = false;
