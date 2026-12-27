@@ -919,6 +919,7 @@ export function ProjectConnectSection({
   const pageProbing = pageCandidates.some((candidate) => probing.has(candidate.id));
   const busy = running || disconnecting.size > 0;
   const overSelect = selectedItems.length > MAX_CONNECT_PROJECTS;
+  const showPickerGuide = Boolean(guide && picker && !busy && !overSelect && !(previewBusy && selectedItems.length));
   const visibleProjectIds = new Set(pageCandidates.map(({ id }) => id));
   const showSearchPrompt = picker && !pattern.trim() && !loading && !candidates && !otherError && !inputError && !cooling && !running;
   const resultOverview = [...(results?.values() ?? [])].filter((result) => picker || !visibleProjectIds.has(result.id));
@@ -935,7 +936,7 @@ export function ProjectConnectSection({
 
   return (
     <>
-      {guide && picker && !busy && !overSelect && !(previewBusy && selectedItems.length) && <PickerGuide confirming={Boolean(confirm)}
+      {showPickerGuide && <PickerGuide confirming={Boolean(confirm)}
         requestProject={inputError?.code === "invalid_pattern" || inputError?.code === "project_archived"
           ? undefined : projectReference(pattern, connectConfig?.gitlabUrl)}
         selected={selectedItems.length} result={resultOverview.length > 0}
@@ -1363,6 +1364,7 @@ export function ProjectConnectSection({
 
       {confirm ? (
         <ConnectConfirmDialog
+          guided={showPickerGuide}
           botUsername={botUsername}
           eventLabels={eventLabels}
           hookUrl={hookUrl}
@@ -1611,6 +1613,7 @@ export function ProjectConnectPicker({ onClose, onConnected, initialProjectId }:
  * ids in this list — never the pattern.
  */
 function ConnectConfirmDialog({
+  guided,
   botUsername,
   eventLabels,
   hookUrl,
@@ -1620,6 +1623,7 @@ function ConnectConfirmDialog({
   onClose,
   onConfirm,
 }: {
+  guided: boolean;
   botUsername: string | undefined;
   eventLabels: string;
   hookUrl: string | undefined;
@@ -1636,6 +1640,7 @@ function ConnectConfirmDialog({
       aria-labelledby="dlg-rc-title"
       aria-modal="true"
       className="skill-dialog auth-confirm repo-confirm"
+      data-guided={guided || undefined}
       onCancel={(event) => { event.preventDefault(); onClose(); }}
       onClick={(event) => { if (event.target === dialogRef.current) onClose(); }}
       ref={dialogRef}

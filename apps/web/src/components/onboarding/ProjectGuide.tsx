@@ -33,7 +33,7 @@ export function PickerGuide({ confirming, selected, denied, result, configured, 
     title={en ? "GitLab OAuth is unavailable" : "此部署未启用 GitLab OAuth"}
     description={en ? "Ask the platform administrator to enable GitLab sign-in before connecting a project."
       : "请先联系平台管理员启用 GitLab 登录，再接入项目。"} />;
-  if (confirming) return <GuideStep stage={3} target=".repo-confirm .auth-confirm-foot .btn-primary" side="right" align="end"
+  if (confirming) return <GuideStep stage={3} target=".repo-confirm[data-guided] .skill-dialog-inner" side="right" align="start"
     title={en ? "Confirm the list yourself" : "确认接入范围"}
     description={en ? "Review every repository, the bot's Developer access and the webhook changes. Only the confirmation button submits these changes."
       : "请逐项核对仓库、机器人的 Developer 权限和 Webhook 变更。只有你点击确认接入或重试后才会提交。"} />;

@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>接入范围确认 · Dev Agent 桌面合成稿</title>
+<!-- Open Design · Dev Agent / Onboarding-Console-Desktop.html · synthetic confirmation only -->
+<style>
+:root{
+  --sh-lg: 0 4px 24px rgba(0, 0, 0, 0.3);
+  --shadow-md: var(--sh-lg);
+  --bg: #0d0e12;
+  --bg-side: #0a0b0e;
+  --bg-raise: #111218;
+  --panel: #16171d;
+  --line: #23252d;
+  --line-hi: #2f323c;
+  --t1: #e8eaee;
+  --t2: #9ba1ad;
+  --t3: #7d8290;
+  --ac: #7c88dd;
+  --ac-strong: #8f9af0;
+  --mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+  --body-font: system-ui, "Inter", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --surface: var(--panel);
+  --border: var(--line);
+  --border-strong: var(--line-hi);
+  --text: var(--t1);
+  --text-muted: var(--t2);
+  --text-faint: var(--t3);
+}
+*{box-sizing:border-box} body{margin:0;background:var(--bg-side);color:var(--text);font:13px/1.6 var(--body-font)}
+.skill-dialog{margin: auto; width: min(860px, calc(100vw - 48px)); max-width: min(860px, calc(100vw - 48px)); max-height: calc(100vh - 80px); padding: 0; border: 1px solid var(--border-strong); border-radius: 12px; background: var(--surface); box-shadow: var(--shadow-md); overflow: hidden;}
+.skill-dialog-head{display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 20px; border-bottom: 1px solid var(--border);}
+.skill-dialog-body{padding: 20px; overflow-y: auto;}
+.skill-dialog-foot{display: flex; justify-content: space-between; gap: 12px; padding: 10px 20px; border-top: 1px solid var(--border); color: var(--text-faint); font-family: var(--mono); font-size: 11px;}
+.auth-confirm-foot{display: flex; justify-content: flex-end; gap: 8px;}
+.repo-confirm .dlg-text{color: var(--text); font-size: 12.5px; line-height: 1.7;}
+.repo-confirm .mono{font-family: var(--mono); font-size: 11.5px;}
+.rc-list{max-height: 280px; margin: 12px 0 0; padding: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-raise); list-style: none; overflow-y: auto;}
+.rc-list li{display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 8px 12px; border-top: 1px solid var(--border); color: var(--text); font: 12px var(--mono);}
+.rc-list li:first-child{border-top: 0;}
+.rc-list .rc-path{flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;}
+.rc-list .rc-miss{flex: none; color: var(--text-faint); font-size: 11px; white-space: nowrap;}
+.driver-popover.console-guide{--driver-popover-font-family: -apple-system,BlinkMacSystemFont,"PingFang SC",system-ui,sans-serif; color:var(--t1);background:var(--panel);border-radius:14px;box-sizing:border-box; padding:20px 22px 18px;width:358px;max-width:358px;min-width:0; box-shadow:0 10px 44px rgba(16,20,42,.15),0 2px 8px rgba(16,20,42,.1);}
+.console-guide .guide-kicker{display:flex;align-items:center;gap:8px;font-size:12px;font-weight:600;line-height:20px;color:var(--ac-strong);margin:0 20px 9px 0;}
+.console-guide .guide-kicker span{font-size:11px;font-weight:500;background:var(--bg-side);color:var(--t2);border-radius:5px;padding:0 7px}
+.console-guide .driver-popover-title{font:600 18px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;letter-spacing:0;margin:0;color:var(--t1)}
+.console-guide .driver-popover-description{font:400 14px/1.77 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;color:var(--t2);margin-top:7px;letter-spacing:0}
+.console-guide .driver-popover-footer{margin-top:17px;align-items:center}
+.console-guide .driver-popover-progress-text{font-size:12px;color:var(--t3);font-variant-numeric:tabular-nums}
+nav{display:flex;gap:16px;align-items:center;padding:14px 24px;border-bottom:1px solid var(--border);color:var(--t2)}
+a{color:var(--ac-strong)}
+main{position:fixed;inset:0 24px;display:flex;align-items:center;justify-content:center;gap:22px;pointer-events:none}
+main>*{pointer-events:auto}
+.skill-dialog{flex:0 1 860px;min-width:0;margin:0;display:grid;grid-template-rows:auto minmax(0,1fr) auto}
+p{margin:0;overflow-wrap:anywhere}.rc-note{color:var(--text-muted);font-size:12px;margin:10px 0}
+.rc-list .rc-path{white-space:normal;overflow-wrap:anywhere}
+button{cursor:pointer;font:500 13px/20px var(--body-font);padding:6px 14px;border-radius:6px;color:var(--text);background:var(--panel);border:1px solid var(--border-strong)}
+button.primary{color:#fff;background:#585ab5}
+.driver-popover{position:relative;flex:none;align-self:start;margin-top:-5px}
+.driver-popover:before{content:"";position:absolute;top:18px;left:-9px;border:5px solid transparent;border-right-color:var(--panel)}
+.driver-popover button{position:absolute;right:10px;top:10px;font-size:20px;border:0;color:var(--t2)}
+.group{display:flex;min-width:0;gap:22px;align-items:start}
+output{color:var(--ac-strong)}
+</style>
+<nav><strong>Dev Agent · 合成演示</strong><a href="?count=1">单项</a><a href="?count=16">批量</a><output></output></nav>
+<main><div class="group">
+<section class="skill-dialog repo-confirm" aria-labelledby="title">
+  <header class="skill-dialog-head"><strong id="title"></strong></header>
+  <div class="skill-dialog-body">
+    <p class="dlg-text">将为以下项目添加机器人 <b>@demo-bot</b>（Developer，已有更高权限不降级）并创建或修复 Webhook <span class="mono">https://console.example/gitlab/webhook</span>（MR 事件 · 校验 SSL · 重写为当前 secret）。</p>
+    <ul class="rc-list" aria-label="将接入的项目"></ul>
+    <p class="rc-note">仅处理清单中的项目 ID。已是目标配置的项目会被跳过。</p>
+  </div>
+  <footer class="skill-dialog-foot auth-confirm-foot"><button>取消</button><button class="primary"></button></footer>
+</section>
+<aside class="driver-popover console-guide">
+  <div class="guide-kicker">配置项目<span>合成演示</span></div><button aria-label="暂停引导">×</button>
+  <div class="driver-popover-title">确认接入范围</div>
+  <p class="driver-popover-description">请逐项核对仓库、机器人的 Developer 权限和 Webhook 变更。只有你点击确认接入或重试后才会提交。</p>
+  <div class="driver-popover-footer"><span class="driver-popover-progress-text">3 / 11</span></div>
+</aside>
+</div></main>
+<script>
+const count = new URLSearchParams(location.search).get("count") === "16" ? 16 : 1;
+const el = selector => document.querySelector(selector);
+el("#title").textContent = "接入 " + count + " 个仓库？";
+el(".primary").textContent = "确认接入 " + count + " 个";
+for (let i = 0; i < count; i++) {
+  const row = document.createElement("li");
+  row.innerHTML = '<span class="rc-path"></span><span class="rc-miss">缺 2 项</span><span>未配置</span>';
+  row.firstChild.textContent = i === 0 ? "sample/ui" : "sample/desktop/component-" + (i + 1);
+  el(".rc-list").append(row);
+}
+el("aside button").onclick = () => { el("aside").hidden = true; };
+el("footer").onclick = event => {
+  if (event.target.tagName !== "BUTTON") return;
+  el("output").textContent = "合成演示已" + (event.target.matches(".primary") ? "确认" : "取消") + "，没有提交任何更改。";
+};
+</script></html>

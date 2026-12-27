@@ -242,6 +242,7 @@ code{font:12px/1.55 monospace;overflow-wrap:anywhere}[hidden]{display:none!impor
 <header><strong>Dev Agent</strong> <small>Open Design · 合成示例 · 不联网</small>
 <select id="scene" aria-label="场景"><option value="webhook">Webhook 缺项</option><option value="bot">机器人权限</option>
 <option value="oauth">回调核对</option><option value="binding">凭证未知</option><option value="member">成员转交</option>
+<option value="lookup">指定评论</option><option value="missing">未查到评论</option><option value="queued">已关联任务</option>
 <option value="review">首评回执</option><option value="expired">回执过期</option></select><button id="theme">切换明暗</button></header>
 <main><div><h1>demo / web　<small>项目 #71</small></h1>
 <nav><span>概览</span><span>项目约定</span><span>设置</span><span>用量</span><b>接入</b></nav>
@@ -259,7 +260,9 @@ code{font:12px/1.55 monospace;overflow-wrap:anywhere}[hidden]{display:none!impor
 <div class="row"><div><b>执行后端</b><p>Substrate</p></div></div><div class="row"><div><b>审查代次</b><p>2</p></div></div>
 <p>凭证来源　项目　 ·　 执行镜像版本未知</p></article></div>
 <aside><div class="driver-popover console-guide"><div class="guide-kicker" id="step"></div><h2 class="driver-popover-title" id="title"></h2>
-<p class="driver-popover-description" id="description"></p><div class="guide-links"><button id="back">返回上一步</button></div>
+<p class="driver-popover-description" id="description"></p>
+<label id="event">本项目 /review 评论 ID<input placeholder="#note_741" readonly></label>
+<div class="guide-links"><button id="back">返回上一步</button></div>
 <footer><small id="stage"></small><button class="driver-popover-footer-btn" id="next"></button></footer></div></aside></main>
 <script>
 const $=key=>document.getElementById(key), scene=$("scene");
@@ -269,11 +272,15 @@ bot:["机器人缺少 Developer 权限","打开 GitLab 项目成员","请维护�
 oauth:["部署回调地址待核对","打开 GitLab OAuth 应用","请部署管理员核对 OAuth 回调地址。","当前入口与部署公开地址不同。平台无法读回 OAuth 应用注册内容，请人工核对。"],
 binding:["绑定状态暂无法确认","检查项目凭证","请凭证所有者核对项目当前生效的绑定。","暂时无法读取绑定验证结果。重查不触发登录，也不会改动凭证。"],
 member:["需要维护者检查接入","返回项目列表","请由 Maintainer 核对项目接入。","请维护者使用自己的 GitLab 身份检查接入。转交说明不包含令牌。"],
+lookup:["找到对应的审查任务","核对目标","","输入评论 ID。留空时核对当前任务 !8 · aaaaaaaaaaaa。"],
+missing:["未查到评论事件","核对目标","","请核对项目 #71 的 #note_741、Reporter 权限及 GitLab Webhook 最近投递的 Note 事件。"],
+queued:["已关联审查任务","核对目标","","#note_741 · !8 · 任务 review-71。请查看任务进度并等待 MR 回执。"],
 review:["首评回执已核对","复核并完成引导","","任务与当前 GitLab 提交一致。审查代次 2，回执 #91。完成前将再核对一次。"],
 expired:["需要重新核对","重新核对","","原回执已过期或权限发生变化。请重新核对当前 MR、提交和授权。"]
 };
 function render(){
-const s=scene.value,[title,action,request,description]=scenarios[s],receipt=["review","expired"].includes(s),issue=["bot","webhook","member"].includes(s);
+const s=scene.value,[title,action,request,description]=scenarios[s],lookup=["lookup","missing","queued"].includes(s),receipt=lookup||["review","expired"].includes(s),issue=["bot","webhook","member"].includes(s);
+$("event").hidden=!lookup;$("event").querySelector("input").value=s==="lookup"?"":"#note_741";
 $("connection").hidden=$("ready").hidden=receipt;$("detail").hidden=!receipt;
 $("configNote").textContent=issue?title:"机器人权限和 Webhook 已就绪";$("credentialNote").textContent=s==="binding"?title:"上次验证通过";$("siteNote").textContent=s==="oauth"?title:"在草稿 MR 评论 /review。";
 $("count").textContent="3 / 4";$("result").textContent=issue?title:"已接入";$("repair").hidden=!["bot","webhook"].includes(s);

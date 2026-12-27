@@ -31,6 +31,12 @@
 }
 .console-guide .driver-popover-footer-btn:hover { filter: brightness(.94); }
 .console-guide .guide-links { display: flex; flex-wrap: wrap; gap: 6px 13px; margin-top: 9px; }
+.console-guide .guide-field { display: grid; gap: 5px; margin-top: 9px; color: var(--t2); font: 500 13px/21px var(--body-font); }
+.console-guide .guide-field input {
+  width: 100%; min-width: 0; box-sizing: border-box;
+  padding: 7px 10px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--bg); color: var(--t1); font-family: var(--mono);
+}
 .console-guide .guide-links :is(a, button) {
   color: var(--ac-strong);
   font: 500 13px/21px var(--body-font);
@@ -40,11 +46,20 @@
   padding: 1px 0;
 }
 .console-guide .guide-links :is(a, button):hover { text-decoration: underline; }
-.console-guide :is(a, button):focus-visible { outline: 2px solid var(--ac); outline-offset: 2px; }
+.console-guide :is(a, button, input):focus-visible { outline: 2px solid var(--ac); outline-offset: 2px; }
 .console-guide .driver-popover-arrow-side-left { border-left-color: var(--panel); }
 .console-guide .driver-popover-arrow-side-right { border-right-color: var(--panel); }
 .console-guide .driver-popover-arrow-side-top { border-top-color: var(--panel); }
 .console-guide .driver-popover-arrow-side-bottom { border-bottom-color: var(--panel); }
+/* Leave room before Driver measures the dialog, including its stage padding and popover gap. */
+.repo-confirm[data-guided] {
+  --guide-space: calc(358px + 6px + 16px);
+  inset-inline-end: var(--guide-space);
+  max-width: calc(100vw - var(--guide-space) - 48px);
+}
+.repo-confirm[data-guided] .skill-dialog-inner { grid-template-rows: auto minmax(0, 1fr) auto; }
+.repo-confirm[data-guided] .dlg-text { overflow-wrap: anywhere; }
+.repo-confirm[data-guided] .rc-path { white-space: normal; overflow-wrap: anywhere; }
 .repo-picker .repo-existing-project { display: block; font-size: 12px; margin-top: 4px; }
 .project-connection-checks { margin-top: 12px; }
 .project-connection-checks summary, .oauth-login details summary { cursor: pointer; color: var(--ac-strong); }
