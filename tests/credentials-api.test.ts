@@ -554,7 +554,21 @@ describe("POST /api/credentials", () => {
     await attempt("finish", "exit_nonzero");
     await expect(stat(account)).rejects.toMatchObject({ code: "ENOENT" });
     probeExit = 0;
-    await attempt("finish", "ok");
+    const update = store.updateCredential.bind(store);
+    let concurrent: unknown;
+    const publication = vi.spyOn(store, "updateCredential").mockImplementationOnce(async (...args) => {
+      // The file is linked, but this login has not yet committed its fingerprint.
+      expect(await readFile(account, "utf8")).toBe(original);
+      const verify = await app.inject({ method: "POST", url: `/api/credentials/${credentialId}/verify`, headers });
+      concurrent = verify.json().verified;
+      return update(...args);
+    });
+    try {
+      await attempt("finish", "ok");
+    } finally {
+      publication.mockRestore();
+    }
+    expect(concurrent).toMatchObject({ ok: false, code: "credential_changed" });
     expect(probes.at(-1)).toBe(mount);
     expect((await stat(account)).mode & 0o777).toBe(0o600);
     const bound = await app.inject({ method: "POST", url: "/api/system/credential-bindings", headers,

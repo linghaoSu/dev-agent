@@ -1,3 +1,4 @@
+import { isCodingAgentAddon } from "@ci-agent/shared";
 import { probeQuota } from "./credential-quota.ts";
 import type { addonCredentialMessages } from "./coding-agent-addons.ts";
 import { CODEX_LIVE_AUTH_REFRESHED_MARKER, CODEX_LIVE_AUTH_REJECTED_EXIT } from "@ci-agent/runner";
@@ -202,6 +203,11 @@ export async function runCredentialAuthProbe(
   const probeAgent = agent as AuthConfigurableAgent;
 
   const before = await deps.fingerprint(storageDir, probeAgent);
+  // Only the login attempt may adopt a linked candidate before its row is committed.
+  if (!deps.stagedLogin && isCodingAgentAddon(agent) && credential.method === "oauth"
+    && credential.addonLoginMethod !== "json" && before !== credential.fingerprint) {
+    return changedOutcome(at, undefined);
+  }
   const result = await deps.probeNative(credential, storageDir);
   if (result.code === "runner_unavailable") {
     // Checked before any write-back, and before `before`/`after` are even
