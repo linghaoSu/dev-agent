@@ -818,9 +818,13 @@ export function Thread({ env, discussion, showOriginal }: { env: CommentEnv; dis
     );
   }
   const bot = discussion.notes.some((note) => note.author.bot);
+  const original = discussion.originalPosition;
+  const originalPath = original?.newLine !== undefined ? original.newPath : original?.oldPath ?? original?.newPath;
   return (
     <section className={bot ? "rv-discussion rv-bot-discussion" : "rv-discussion"} data-discussion={discussion.discussionId}>
-      {showOriginal ? <p className="rv-original-position">{originalPositionText(discussion.originalPosition)}</p> : null}
+      {showOriginal ? <p className="rv-original-position" title={original?.baseSha ?? original?.headSha}>
+        {originalPositionText(original)}{originalPath && <> · <bdi style={{ overflowWrap: "anywhere" }}>{originalPath}</bdi></>}
+      </p> : null}
       {discussion.notes.map((note, position) => (
         <NoteView discussion={discussion} env={env} first={position === 0} key={note.noteId} note={note} />
       ))}
