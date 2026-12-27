@@ -177,7 +177,7 @@ it("restores each Vue review's own cache for two MRs with identical commits and 
     } } };
     await expect(dispatcher.run(hover, { targets, diff, budgetMs: 300_000, maxTokensPerFile: 100, fullFileMaxLines: 0 }))
       .resolves.toEqual(failure);
-    expect(stage).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ budgetMs: 285_000 }), "vue");
+    expect(stage).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ budgetMs: 285_000 }), diff, "vue");
     expect(get).toHaveBeenCalledWith(cacheKey, templateUid);
     expect(start).toHaveBeenCalledWith(expect.objectContaining({ sourceCache }), expect.any(AbortSignal));
     return cacheKey;
