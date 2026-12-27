@@ -493,15 +493,15 @@ jobs:
 
   # These roles do not consume the core images. The validated prerelease candidate is enough to build them.
   prepare-substrate-addons:
-    if: >-
+    if: &substrate_prepare_gate >-
       ${{ !cancelled() && github.repository == 'linghaoSu/dev-agent' &&
           github.ref == 'refs/heads/main' && needs.prerelease-state.result == 'success' &&
           needs.validate.result == 'success' && needs.cli.result == 'success' && needs.postgres.result == 'success' &&
           (needs.prerelease-state.outputs.published == 'true' || needs.prerelease-state.outputs.published == 'false') }}
-    needs: [validate, cli, postgres, prerelease-state]
+    needs: &substrate_prepare_needs [validate, cli, postgres, prerelease-state]
     runs-on: ubuntu-24.04
     timeout-minutes: 35
-    permissions:
+    permissions: &substrate_prepare_permissions
       contents: read
       packages: write
       attestations: write
@@ -519,7 +519,7 @@ jobs:
       CODEX_BASE_RECIPE_COMMIT: ""
       SUBSTRATE_ADDON_SIGNER_WORKFLOW: .github/workflows/ci-and-release.yml
       GH_TOKEN: ${{ github.token }}
-    steps:
+    steps: &substrate_prepare_steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -562,14 +562,14 @@ jobs:
     needs: [prerelease-state, prepare-substrate-addons, publish-prerelease]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    permissions:
+    permissions: &substrate_attach_permissions
       contents: write
       attestations: read
     strategy:
       fail-fast: false
       matrix: *substrate_addon_roles
     env: *substrate_addon_env
-    steps:
+    steps: &substrate_attach_steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -596,6 +596,32 @@ jobs:
           if [[ "$UPLOAD" == true ]]; then
             gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" "$RECEIPT"
           fi
+
+  # Keep the optional Vue store out of the standard matrix and its downstream dependencies.
+  prepare-vue-hover-durable:
+    if: *substrate_prepare_gate
+    needs: *substrate_prepare_needs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions: *substrate_prepare_permissions
+    strategy: &vue_hover_durable
+      matrix:
+        component: [vue-hover-durable]
+    env: *substrate_addon_env
+    steps: *substrate_prepare_steps
+
+  publish-vue-hover-durable:
+    if: >-
+      ${{ !cancelled() && github.repository == 'linghaoSu/dev-agent' && github.ref == 'refs/heads/main' &&
+          needs.prerelease-state.result == 'success' && needs.prepare-vue-hover-durable.result == 'success' &&
+          (needs.publish-prerelease.result == 'success' || needs.prerelease-state.outputs.published == 'true') }}
+    needs: [prerelease-state, prepare-vue-hover-durable, publish-prerelease]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions: *substrate_attach_permissions
+    strategy: *vue_hover_durable
+    env: *substrate_addon_env
+    steps: *substrate_attach_steps
 
   # Only the run that first published today's nightly can exercise the receiver.
   nightly-receiver:

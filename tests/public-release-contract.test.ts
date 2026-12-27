@@ -176,11 +176,35 @@ esac
     expect(session.env.COMPONENT).toBe("codex-session");
   });
 
-  it("holds a staged role until the same release is published and retries without replacing or rebuilding an asset", () => {
+  it("prepares and attaches durable Vue independently of the standard Substrate roles", () => {
+    const prepare = release.jobs["prepare-vue-hover-durable"];
+    const publish = release.jobs["publish-vue-hover-durable"];
+    const standard = release.jobs["prepare-substrate-addons"];
+    expect(prepare.if).toBe(standard.if);
+    expect(prepare.needs).toEqual(standard.needs);
+    expect(publish.needs).toEqual(["prerelease-state", "prepare-vue-hover-durable", "publish-prerelease"]);
+    expect(publish.env.SUBSTRATE_ADDON_SIGNER_WORKFLOW).toBe(".github/workflows/ci-and-release.yml");
+    expect(publish.if).toContain("needs.publish-prerelease.result == 'success' || needs.prerelease-state.outputs.published == 'true'");
+    for (const [vue, roles] of [[prepare, standard], [publish, release.jobs["substrate-addons"]]]) {
+      expect(vue.strategy.matrix.component).toEqual(["vue-hover-durable"]);
+      expect(roles.strategy.matrix.component).not.toContain("vue-hover-durable");
+      expect(vue.permissions).toEqual(roles.permissions);
+      expect(vue.env).toEqual(roles.env);
+      expect(vue.steps).toEqual(roles.steps);
+    }
+    for (const name of Object.keys(release.jobs)) {
+      if (name === "publish-vue-hover-durable") continue;
+      const dependencies = [release.jobs[name].needs].flat();
+      expect(dependencies).not.toContain("prepare-vue-hover-durable");
+      expect(dependencies).not.toContain("publish-vue-hover-durable");
+    }
+  });
+
+  it.each(["manager", "vue-hover-durable"])("holds %s until publication and retries without replacing or rebuilding an asset", component => {
     const root = mkdtempSync(join(tmpdir(), "staged-addon-"));
     const sha = "a".repeat(40);
     const tag = "v0.0.0-dev." + sha;
-    const asset = `substrate-manager-${tag}-${sha}.json`;
+    const asset = `substrate-${component}-${tag}-${sha}.json`;
     const output = join(root, "outputs");
     const staged = join(root, "substrate-receipt", asset);
     const releaseFile = join(root, "release.json");
@@ -192,7 +216,7 @@ esac
         GITHUB_REPOSITORY: "linghaoSu/dev-agent", GITHUB_REF: "refs/heads/main", GH_TOKEN: "fixture",
         GITHUB_WORKFLOW_REF: "linghaoSu/dev-agent/.github/workflows/ci-and-release.yml@refs/heads/main",
         GITHUB_RUN_ID: "1", GITHUB_RUN_ATTEMPT: "1", GITHUB_ACTOR: "fixture", CODEX_VERSION: "",
-        COMPONENT: "manager", RELEASE_TAG: tag, RELEASE_ID: "7", RELEASE_PUBLISHED: "false", ...extra,
+        COMPONENT: component, RELEASE_TAG: tag, RELEASE_ID: "7", RELEASE_PUBLISHED: "false", ...extra,
       } });
     };
     try {
@@ -226,6 +250,10 @@ esac
       expect(source.endsWith("/" + asset)).toBe(true);
       const receipt = readFileSync(source);
       writeFileSync(staged, receipt);
+      const image = `ghcr.io/linghaosu/dev-agent-substrate-${component}@sha256:${"b".repeat(64)}`;
+      const verify = spawnSync("bash", ["scripts/verify-substrate-addon-image.sh", "--schema-only",
+        staged, component, tag, sha, sha, tag, image], { encoding: "utf8" });
+      expect(verify.stdout, verify.stderr).toBe(`${image}\n`);
       for (const invalid of [{ draft: true }, { id: 8 }, { tag_name: "v0.0.0-nightly.20270101" }, { target_commitish: "c".repeat(40) }]) {
         writeFileSync(releaseFile, JSON.stringify({ ...published, ...invalid }));
         expect(run("--attach").status).not.toBe(0);
@@ -519,7 +547,7 @@ describe("nightly prerelease", () => {
 
   it("bypasses implicit skipped ancestry without bypassing failures or cancellation", () => {
     const workflowJobs = ["prerelease-state", "images", "publish-prerelease", "deployment-manifest",
-      "prepare-substrate-addons", "substrate-addons", "nightly-receiver"];
+      "prepare-substrate-addons", "substrate-addons", "prepare-vue-hover-durable", "publish-vue-hover-durable", "nightly-receiver"];
     for (const name of workflowJobs) {
       const job = release.jobs[name];
       const condition = job.if.replace(/\s+/g, " ");

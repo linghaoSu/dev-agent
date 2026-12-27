@@ -375,7 +375,7 @@ its publisher. The verifier does not run the add-on.
 
 Maintainers can run **Publish Substrate add-on image** from `main` for a published
 Dev Agent release. Select `codex`, `codex-session`, `manager`, `checkout`,
-`review-index`, `playwright`, `codex-playwright`, `profile-checkout`, `claude-review`, `view-diff`, `dependency-scan`, `dependency-index`, `rebase-manager`, `view-hover`, `go-hover`, or `vue-hover`.
+`review-index`, `playwright`, `codex-playwright`, `profile-checkout`, `claude-review`, `view-diff`, `dependency-scan`, `dependency-index`, `rebase-manager`, `view-hover`, `go-hover`, `vue-hover`, `go-hover-durable`, or `vue-hover-durable`.
 Use the digest-pinned `view-hover` image in `viewHover.image` for TypeScript hover extraction. Use `go-hover` or `vue-hover` for the corresponding `viewHover.language` value (`go` or `vue`).
 Use `dependency-scan` for Go references and `dependency-index` for TypeScript or mixed references. The workflow signs the two build targets independently.
 Set `review.rebaseManagerImage` to the independently verified `rebase-manager` digest to enable
@@ -384,6 +384,12 @@ repository access. The server verifies the signed candidate and publishes with t
 user's permissions and a lease on the recorded source commit. Only a conflict invokes Codex in the separate checkout. Unverified resolutions stop publication.
 
 For Dev and Nightly releases, once `main` passes validation, the eight independent Substrate images build alongside the core images. The build jobs sign image digests and stage each receipt for seven days. Once the core release is published, each attachment job checks the release ID, tag, commit, role, digest and signed provenance. Retry failed attachment jobs within that window to reuse the staged receipts. Identical existing assets are kept and conflicting receipts stop the job. The Session image still requires the verified Codex base. Publication does not switch a running deployment.
+
+Dev and Nightly also build and sign `vue-hover-durable` in parallel. Other roles do not wait for it.
+For a persistent Vue store, verify `substrate-vue-hover-durable-<tag>-<recipeCommit>.json` with the command below.
+Use the release tag for `IMAGE_VERSION` and the independently approved recipe commit and image digest.
+Wait for the attachment job to finish. Run **Publish Substrate add-on image** manually only if the release still lacks a matching receipt.
+Enabling the store still requires the verified image, an explicit package registry and `viewHover.durableVueCache.preparerDigest`.
 
 The two Playwright images must come from the same release.
 Verify both receipts below and match their `releaseTag`, `releaseCommit` and `recipeCommit`.

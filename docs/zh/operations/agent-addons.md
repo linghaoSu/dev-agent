@@ -324,6 +324,14 @@ Dev 和 Nightly 的 `main` 提交通过验证后，八个独立的 Substrate 角
 
 如果其中一份回执缺失或验签失败，保留现有配置，待同一版本的两份回执均核验通过后再更新。发布镜像不会启用项目的[浏览器视觉验证](../guide/console#浏览器视觉验证)。
 
+### 核对可选的 Vue 持久缓存镜像
+
+Dev 和 Nightly 会并行构建并签发 `vue-hover-durable`，其他角色无需等待。
+启用 Vue 持久缓存前，按[镜像验签说明](../../operations/agent-addons#publish-and-verify-substrate-review-and-session-images)核对
+`substrate-vue-hover-durable-<标签>-<recipeCommit>.json`。将 `IMAGE_VERSION` 设为发布标签，配方提交和镜像摘要使用运维方独立批准的值。
+等挂载任务结束后，若目标版本仍缺少匹配回执，再手动运行 **Publish Substrate add-on image**。
+启用缓存仍需配置已验签的镜像、明确的包仓库和 `viewHover.durableVueCache.preparerDigest`。
+
 ### 审查视图私有提问镜像校验
 
 使用构建了 `/opt/ci-agent/private-question/entrypoint.mjs` 的普通 Codex 组件回执。相同 CLI 版本可能包含不同执行入口。同步镜像前，按审批的构建提交和完整摘要执行校验。
