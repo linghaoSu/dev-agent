@@ -113,10 +113,12 @@ replace_once(
 	}
 	got := probeJSON(ctx, t, router, ref, "/reference-check")
 	expected := os.Getenv("SUBSTRATE_REFERENCE_INDEX_EXPECTED")
-	if expected == "" || got["vueIndex"] != expected {
+	receipt, measured, ok := strings.Cut(fmt.Sprint(got["vueIndex"]), "\\n")
+	if expected == "" || !ok || measured == "" || receipt != expected {
 		t.Fatalf("Vue caller receipt differs from Docker: got %+v", got)
 	}
 	t.Logf("locked Vue caller parity runner=%s receipt=%s", image, expected)
+	t.Logf("synthetic review measurements=%s", measured)
 	if got["proof"] != "read-only-reference-writable-output" {''',
 )
 replace_once(
@@ -141,3 +143,5 @@ replace_once(
 )
 if '"os"' not in test.read_text():
     replace_once(test, '\t"net/url"\n', '\t"net/url"\n\t"os"\n')
+if '"fmt"' not in test.read_text():
+    replace_once(test, '\t"net/url"\n', '\t"net/url"\n\t"fmt"\n')
