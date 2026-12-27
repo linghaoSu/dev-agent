@@ -696,14 +696,20 @@ export class SubstrateReviewDispatcher {
   private async verifyRebase(task: Task, signal: AbortSignal, staged?: SubstrateReviewInput) {
     const refs = this.directRebase(task);
     if (!refs) throw new Error("Native rebase requires an exact direct merge request");
-    const [mr, targetHead] = await Promise.all([
+    const [mr, targetHead, sourceHead] = await Promise.all([
       this.deps.gitlab.getMergeRequest(task.project.id, task.mergeRequest!.iid, signal),
       this.deps.gitlab.getBranchHeadSha!(task.project.id, refs.targetBranch),
+      task.trigger === "CI_COMMITS" ? this.deps.gitlab.getBranchHeadSha!(task.project.id, refs.sourceBranch, signal) : undefined,
     ]);
     signal.throwIfAborted();
+    // A new /ci-commits can arrive before GitLab refreshes the MR diff. Both the
+    // MR's current revision and its live source branch must match the command.
+    const sourceMatches = task.trigger === "CI_COMMITS"
+      ? (mr.sha ?? mr.diff_refs?.head_sha) === refs.sourceSha && sourceHead === refs.sourceSha
+      : mr.diff_refs?.head_sha === refs.sourceSha;
     if (mr.state !== "opened" || mr.iid !== task.mergeRequest!.iid || mr.source_project_id !== task.project.id
       || mr.target_project_id !== task.project.id || mr.source_branch !== refs.sourceBranch || mr.target_branch !== refs.targetBranch
-      || mr.diff_refs?.head_sha !== refs.sourceSha || targetHead !== refs.targetSha
+      || !sourceMatches || targetHead !== refs.targetSha
       || (staged && (staged.targetSha !== refs.sourceSha || staged.baseSha !== refs.targetSha))) {
       throw new Error("GitLab changed the original rebase source or target");
     }
