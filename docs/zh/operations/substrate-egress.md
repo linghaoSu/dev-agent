@@ -46,6 +46,7 @@ check_review_network --targets
 | --- | --- | --- |
 | Dev Agent Server → Substrate Control | `address` 的端口，TLS 上的 HTTP/2 gRPC。按需设置 `authority`。读取远程 WorkerPool 还要允许同端口 HTTP/1.1 与双向 TLS。 | 在 Control 入口核对 Server 直连或 NAT 后的地址。 |
 | Server → 身份签发方 | HTTPS 读取 `/openid/v1/jwks`。Server 的 Node 信任链须包含签发方的根证书，Control 的 `caFile` 仅供 Control 使用。 | 在签发方核对 Server 出口。 |
+| Server → Dev Agent Web | `targets --callback` 和接收端预检向 `review.reviewOrigin` 发起匿名 HTTPS 探测。 | 核对 [Server 路由](#callback-dns)和入口看到的来源地址。 |
 | Actor → 集群出口网关 → Dev Agent Web | `review.reviewOrigin` 的精确 HTTPS 主机和端口。网关向该目标注入短期 Actor JWT。 | 在 Web 入口核对集群网关的出口或 SNAT 地址。 |
 | Actor → 集群出口网关 → GitLab、依赖源 | 直接检出使用单独的项目只读凭据规则。包检出通过回调源获取代码。依赖源遵循对应模板的规则。 | 在各目标核对集群出口。 |
 | Server → 模型服务 | 默认直连。对支持代理的模型上游，按现有网络要求指定 `SERVER_EGRESS_PROXY=socks5://relay.example.invalid:1080`。 | 使用代理时在模型服务核对代理出口，否则核对 Server 出口。 |
@@ -66,3 +67,29 @@ curl -q --max-time 10 --silent --show-error --output /dev/null --write-out '%{ht
 ```
 
 两条路径的匿名请求都预期返回非 HTML 的 401，只能证明匿名请求被拒绝。重定向或 HTML 需检查入口路由，404 时核对路径和评审配置，403 时核对访问策略。最后使用正常网关认证，在合成 Draft MR 执行 `/review --agent codex`，核对实际执行端、提交、签名回调、结果回执和 Actor 回收记录。用相同样例在 Docker 侧复核。浏览器回放和静态检查分别记录。
+
+## 集群外 Server 的回调域名解析 {#callback-dns}
+
+若 Actor 签名回调成功而 Server 超时，先对照一次性 Server 容器解析出的地址和入口 Service 的 `spec.clusterIP`。沿用 `check_review_network` 的 Compose 文件组合，把示例域名替换为 `review.reviewOrigin` 中的主机名。解析结果仅供内部核对。
+
+```bash
+docker compose --project-name dev-agent --env-file deploy/.env \
+  -f deploy/docker-compose.yml -f deploy/examples/substrate-external.compose.yml \
+  run --rm --no-deps --pull never server node -e \
+  'require("node:dns/promises").lookup("review.example.invalid", { all: true }).then(console.log)'
+```
+
+Kubernetes 的 `ClusterIP` 通常只在集群内可达。将它写入 `extra_hosts` 只能解决名称解析，无法建立路由。Server 无法访问时，可使用分视 DNS。保留集群网关当前可用的解析结果，让 Server 将同一域名解析到获准访问且通往同一 Web 服务的入口。检查是否有过期的 `extra_hosts` 映射覆盖 DNS。
+
+保持 `review.reviewOrigin` 不变，无需更改模型代理或扩大 Actor 权限。核对原 HTTPS 端口、证书域名和信任链，以及入口是否允许 Server 的实际来源地址。
+
+手动使用 Compose 时，可用以下私有覆盖文件试验。替换域名和可达的入口地址，将该文件放在 `check_review_network` 的 `-f` 列表末尾，再运行 `check_review_network --callback`。
+
+```yaml
+services:
+  server:
+    extra_hosts:
+      - "review.example.invalid=192.0.2.10"
+```
+
+试验只验证候选路由。安装引导不支持自定义覆盖文件。切换前，用接收端实际配置重新执行 `bash deploy/release.sh targets --callback`，并确保 `bash deploy/release.sh check "$tag" --receiver` 完整通过。

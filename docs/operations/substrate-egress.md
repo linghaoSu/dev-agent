@@ -46,6 +46,7 @@ check_review_network --targets
 | --- | --- | --- |
 | Server → Control | TLS gRPC over HTTP/2 to the configured `address` with optional `authority`. Remote WorkerPool observation also needs HTTP/1.1 with mutual TLS on the same port. | At Control, check the direct or translated Server address. |
 | Server → issuer | HTTPS GET to `/openid/v1/jwks`. Node must trust the issuer certificate chain independently of the Control `caFile`. | Check the Server egress at the issuer. |
+| Server → Dev Agent Web | Anonymous HTTPS probe of `review.reviewOrigin` for `targets --callback` and receiver preflight. | Check the [Server route](#callback-dns) and source address at ingress. |
 | Actor → cluster egress gateway → Dev Agent Web | Exact HTTPS host and port in `review.reviewOrigin`. The gateway injects a short-lived Actor JWT. | Check the gateway egress or SNAT address at Web ingress. |
 | Actor → cluster egress gateway → GitLab and registries | Direct checkout uses a dedicated project read credential. Pack checkout obtains source from the callback origin. Package access follows the template rules. | Check the cluster egress at each destination. |
 | Server → model upstream | Direct by default. For supported providers, configure `SERVER_EGRESS_PROXY=socks5://relay.example.invalid:1080` if required. | At the upstream, check the proxy egress when enabled or the Server egress otherwise. |
@@ -66,3 +67,29 @@ curl -q --max-time 10 --silent --show-error --output /dev/null --write-out '%{ht
 ```
 
 On either path, expect a non-HTML 401 for an anonymous request. This only confirms rejection. Check ingress routing for redirects or HTML, the path and review configuration for 404, and access policy for 403. Finish with `/review --agent codex` on a synthetic Draft MR using normal gateway authentication. Verify the actual backend, revision, signed callback, result receipt and Actor cleanup. Repeat the same case on Docker and record browser results separately from static checks.
+
+## Callback DNS outside the cluster {#callback-dns}
+
+If signed Actor callbacks succeed but Server times out, compare the addresses seen by a one-off Server container with the ingress Service's `spec.clusterIP`. Use the same Compose files as `check_review_network` and substitute the hostname from `review.reviewOrigin`. Keep the results private.
+
+```bash
+docker compose --project-name dev-agent --env-file deploy/.env \
+  -f deploy/docker-compose.yml -f deploy/examples/substrate-external.compose.yml \
+  run --rm --no-deps --pull never server node -e \
+  'require("node:dns/promises").lookup("review.example.invalid", { all: true }).then(console.log)'
+```
+
+A Kubernetes `ClusterIP` is usually reachable only inside the cluster. An `extra_hosts` entry supplies an address but creates no route. If Server cannot reach it, use split DNS. Keep the gateway's working answer and resolve the same name on Server to an approved ingress for the same Web service. Check for stale `extra_hosts` entries that override DNS.
+
+Keep `review.reviewOrigin`, the model proxy and Actor permissions unchanged. Verify the original HTTPS port, the certificate name and trust chain, and the Server source address allowed at ingress.
+
+For a manual Compose trial, use a private override like this one with the actual hostname and reachable ingress address. Include it last in the `-f` list in `check_review_network` and run `check_review_network --callback`.
+
+```yaml
+services:
+  server:
+    extra_hosts:
+      - "review.example.invalid=192.0.2.10"
+```
+
+This tests only the candidate route. The interactive guide rejects custom Compose overrides. With the receiver's actual configuration, rerun `bash deploy/release.sh targets --callback` and require `bash deploy/release.sh check "$tag" --receiver` to pass before switching.
