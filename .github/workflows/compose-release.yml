@@ -268,6 +268,11 @@ jobs:
           sed 's|^SERVER_IMAGE=.*|SERVER_IMAGE=fixture:custom|' "$RUNNER_TEMP/previous" > "$RUNNER_TEMP/custom"
           if bash deploy/release.sh upgrade "$tag" "$RUNNER_TEMP/custom"; then exit 1; fi
           test ! -e deploy/.env
+          # Recreate the bind directories of an installation stopped with compose down.
+          if bash deploy/release.sh upgrade "$tag" "$RUNNER_TEMP/previous" > "$RUNNER_TEMP/missing-bind.log" 2>&1; then exit 1; fi
+          grep -F 'Missing credential or workspace directory' "$RUNNER_TEMP/missing-bind.log"
+          test ! -e deploy/.env
+          sudo mkdir -p -m 700 /opt/fe-agent/workspaces /opt/fe-agent/secrets/{codex-home,claude,opencode,credentials,ax}
           bash deploy/release.sh upgrade "$tag" "$RUNNER_TEMP/previous" --prepull
           test "$(sha256sum "$RUNNER_TEMP/previous")" = "$original"
           test "$(stat -c %a deploy/.env)" = 600
