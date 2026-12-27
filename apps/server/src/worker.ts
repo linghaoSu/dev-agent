@@ -2934,7 +2934,12 @@ export class Worker {
       }, signal).catch(async error => {
         // The branch may already have advanced even though preview tests failed.
         if (!signal.aborted) await this.advanceLifecycleHeadAfterPush(latest ?? runnableTask);
-        if (confirmed && !signal.aborted && await this.store.setTaskPayloadKeyIfStatus({
+        // For native Codex and AGY the publisher already read this SHA back from GitLab.
+        // If GitLab drops out before the diff check, resume verification only.
+        const retryReadback = latest && attempt?.evidence.reason === "evidence_missing" &&
+          (isAgyPatchTask(latest, "publish") ||
+            (latest.agent === "codex" && isPinnedSubstrateReview(latest) && !savedRunnerRoute(latest)));
+        if ((confirmed || retryReadback) && !signal.aborted && await this.store.setTaskPayloadKeyIfStatus({
           id: task.id, status: "RUNNING", liveRunOwner: runOwner, key: "fixPreviewRetry", value: { taskId: task.id, sha, ...attempt },
         })) {
           throw new Error(`修复已推送至 ${sha}。点击重跑仅复验该提交，不会再次推送。\n${previewFailureMessage(error)}`);

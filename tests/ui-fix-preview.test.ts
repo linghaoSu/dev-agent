@@ -18,8 +18,8 @@ const task: Task = {
 const proof = { taskId: task.id, sha, count: 2, source: "playwright" };
 const facts = { v: 1, source: "playwright", retry: false, prepareMs: 100, loginMs: null, pageMs: 0, apiMs: 20,
   apiRef: 2, versionMatch: true, apiAvailable: true, fieldsMatch: true, totalMatches: true };
-const render = (payload: unknown, status: Task["status"] = "COMPLETED", locale = "zh-CN") => {
-  const run = taskForOperatorApi({ ...task, payload, status });
+const render = (payload: unknown, status: Task["status"] = "COMPLETED", locale = "zh-CN", selected = task) => {
+  const run = taskForOperatorApi({ ...selected, payload, status });
   const preview = previewOf(run);
   return preview && renderToStaticMarkup(createElement(FixPreviewSummary, { task: run, preview, locale }));
 };
@@ -38,6 +38,29 @@ describe("published fix evidence in the task overview", () => {
     }
     expect(render({ fixPreview: { ...proof, taskId: "another" } })).toBeUndefined();
     expect(previewOf({ ...task, trigger: "MR_ASSIGNED_REVIEW", payload })).toBeUndefined();
+  });
+
+  it.each(["docker", "substrate"] as const)("compares only sequential steps of the current %s attempt", backend => {
+    const selected = { ...task, execution: { backend } };
+    const attempt = { ...facts, browserMs: 100, apiMs: 8000 };
+    const first = { ...proof, evidence: attempt };
+    expect(render({ fixPreview: first }, "COMPLETED", "zh-CN", selected)).toContain("排队耗时最长（1.00 s）");
+    const retry = { ...proof, evidence: { ...attempt, retry: true, pageMs: 80 } };
+    const previous = { taskId: task.id, sha, evidence: { ...attempt, failedStage: "page", reason: "check_failed", pageMs: 12000 } };
+    const result = render({ fixPreview: retry, fixPreviewRetry: previous }, "COMPLETED", "en", selected);
+    expect(result).toContain("Longest measured sequential step · Preparation (100 ms)");
+    expect(result).not.toMatch(/1\.00 s|12\.00 s/);
+    expect(result).toContain("8.00 s");
+  });
+
+  it("withholds the longest step for incomplete, single or tied timings at the displayed precision", () => {
+    for (const changes of [
+      { prepareMs: undefined }, { loginMs: undefined }, { pageMs: undefined },
+      { retry: true, pageMs: null }, { retry: true, prepareMs: 0 }, { pageMs: 1001 },
+    ]) {
+      const result = render({ fixPreview: { ...proof, evidence: { ...facts, ...changes } } });
+      expect(result).not.toContain("耗时最长");
+    }
   });
 
   it("does not present unavailable totals, an old verifier or a pipeline report as complete page/API proof", () => {

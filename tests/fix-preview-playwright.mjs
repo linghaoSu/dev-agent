@@ -240,6 +240,11 @@ function assertTimings(steps, failed, timeout = false) {
   if (timeout) expected.timeout = true;
   // Reject any additional keys, URLs, selector text or exception details.
   assert.deepEqual(latestTimings, expected);
+  // Proof and diagnostics stop together, before closing the browser context.
+  assert.equal(latestProof.browserMs, expected.browserMs);
+  assert.equal(latestProof.loginMs, expected.loginMs ?? null);
+  const page = steps.filter(step => ["probe", "setup", "navigate", "reload", "check", "revision"].includes(step));
+  assert.equal(latestProof.pageMs, page.length ? page.reduce((sum, step) => sum + expected[step + "Ms"], 0) : null);
 }
 
 async function pair({ status = 200, headers, second, cancel = [], deny = false } = {}) {
@@ -373,6 +378,7 @@ try {
   requestAfterLogin = false;
   assert.deepEqual(await verify(20, true), [422, "", "api"]);
   assert.equal(latestProof.reason, "api_unavailable");
+  assert.equal(latestProof.apiMs, null);
   assert.deepEqual(await verify(22), ok);
   assert.equal(latestProof.loginMs, null);
   requestAfterLogin = true;
@@ -388,7 +394,7 @@ try {
     assert.equal(latestProof.reason, "api_unavailable");
     assert.equal(latestProof.fieldsMatch, undefined);
     assert.equal(latestProof.apiAvailable, undefined);
-    assert.equal(latestProof.apiMs, null);
+    assert.equal(latestProof.apiMs, undefined);
   }
   refreshAt = undefined;
   rows = ["private-row"];
@@ -410,6 +416,7 @@ try {
   assert.equal(activeScope.aborted, true);
   account = "failed";
   assert.deepEqual(await verify(19, true), [422, "", "login"]);
+  assertTimings(["binding", "browser", "setup", "navigate", "login"], "login");
   account = "two";
   assert.deepEqual(await verify(19), ok);
   assert.equal(browser.contexts().length, 0);

@@ -125,7 +125,7 @@ export function registerTaskActionRoutes(fastify: FastifyInstance, {
     if (!sourceTask) return reply;
     let options: TaskRerunOptions;
     try {
-      options = parseTaskRerunRequestBody(request.body);
+      options = parseTaskRerunRequestBody(request.body, sourceTask);
     } catch (error) {
       return reply.code(400).send({ error: messageFromError(error) });
     }
