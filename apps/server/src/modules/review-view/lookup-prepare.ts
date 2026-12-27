@@ -10,7 +10,7 @@ import path from "node:path";
 
 import type { ContainerMount } from "../../ports/container-exec.ts";
 import type { ReviewViewHoverConfig } from "../../config.ts";
-import { GO_CACHE_DIR, NodeModulesCache, linkNodeModules } from "./hover-cache.ts";
+import { GO_CACHE_DIR, NodeModulesCache, leaseGoCache, leaseHoverCacheUnit, linkNodeModules } from "./hover-cache.ts";
 import { GOINDEX_PATH, goContainerEnv } from "./hover-go.ts";
 import { HOVER_EXTRACTOR_PATH, HOVER_FALLBACK_TYPESCRIPT_DIR, gitArchive, installRootsOf } from "./hover.ts";
 import { LookupUnavailable, writeSessionInit, type LookupDeps, type SessionSpec } from "./lookup.ts";
@@ -71,23 +71,34 @@ export function lookupPreparer(deps: LookupPrepareDeps): LookupDeps["prepare"] {
       const own = (await installRootsOf(checkout, [target.from ?? "package.json"])).roots;
       const others = (await installRootsOf(checkout, (await lockfileDirs(checkout)).map((dir) => path.posix.join(dir, "package.json")))).roots;
       const roots = [...new Map([...own, ...others].map((root) => [root.dir, root])).values()];
-      for (const root of roots) {
-        const entry = await cache.peek(target.projectId, root);
-        if (!entry) {
-          if (own.some((mine) => mine.dir === root.dir)) throw new LookupUnavailable("依赖尚未安装完成，暂不能查询");
-          continue;
+      const leases: Array<() => void> = [];
+      const releaseCache = () => leases.forEach((release) => release());
+      try {
+        for (const root of roots) {
+          const release = leaseHoverCacheUnit(cache.entryDir(target.projectId, root));
+          leases.push(release);
+          const entry = await cache.peek(target.projectId, root);
+          if (!entry) {
+            release();
+            if (own.some((mine) => mine.dir === root.dir)) throw new LookupUnavailable("依赖尚未安装完成，暂不能查询");
+            continue;
+          }
+          await linkNodeModules(entry, path.join(checkout, root.dir));
         }
-        await linkNodeModules(entry, path.join(checkout, root.dir));
+        if (roots.length > 0) mounts.push({ source: path.join(cacheRoot, "node"), destination: path.join(cacheRoot, "node"), readOnly: true });
+        const init = await writeSessionInit(scratch, { dir: checkout, fallbackTypescript: HOVER_FALLBACK_TYPESCRIPT_DIR, cacheRoot });
+        return {
+          checkout,
+          cacheRoot,
+          scratch,
+          mounts,
+          releaseCache,
+          command: deps.command?.("ts", init) ?? ["node", "--max-old-space-size=3072", HOVER_EXTRACTOR_PATH, "--serve", init],
+        };
+      } catch (error) {
+        releaseCache();
+        throw error;
       }
-      if (roots.length > 0) mounts.push({ source: path.join(cacheRoot, "node"), destination: path.join(cacheRoot, "node"), readOnly: true });
-      const init = await writeSessionInit(scratch, { dir: checkout, fallbackTypescript: HOVER_FALLBACK_TYPESCRIPT_DIR, cacheRoot });
-      return {
-        checkout,
-        cacheRoot,
-        scratch,
-        mounts,
-        command: deps.command?.("ts", init) ?? ["node", "--max-old-space-size=3072", HOVER_EXTRACTOR_PATH, "--serve", init],
-      };
     }
     const cacheDir = path.join(cacheRoot, GO_CACHE_DIR);
     // The build cache is written by `go list`; nothing of the repo runs.
@@ -100,6 +111,7 @@ export function lookupPreparer(deps: LookupPrepareDeps): LookupDeps["prepare"] {
       mounts,
       env: { ...goContainerEnv(deps.config, cacheDir), GOPROXY: "off", GOTOOLCHAIN: "local" },
       command: deps.command?.("go", init) ?? [GOINDEX_PATH, "serve", init],
+      releaseCache: leaseGoCache(cacheRoot),
     };
   };
 }
