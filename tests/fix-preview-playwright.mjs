@@ -14,6 +14,7 @@ let assetStatus = 304;
 let shellLoads = 0, requestAfterLogin = true;
 let apiStatus = 200, rows = ["synthetic"], latestProof;
 let overlap;
+let probes;
 execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost",
   "-keyout", "/tmp/key", "-out", "/tmp/cert"], { stdio: "ignore" });
 const site = createServer({ key: readFileSync("/tmp/key"), cert: readFileSync("/tmp/cert") }, (req, res) => {
@@ -27,6 +28,18 @@ const site = createServer({ key: readFileSync("/tmp/key"), cert: readFileSync("/
     return res.writeHead(assetStatus, assetStatus === 304 ? { etag: '"fixture"' } : { location: "/outside" }).end();
   }
   if (req.url === "/ui/app-9/" || req.url === "/ui/app-9/?live") {
+    if (probes && req.url === "/ui/app-9/") {
+      assert.equal(req.headers.cookie, undefined);
+      const group = probes;
+      if (++group.requests === 1) {
+        // Keep the anonymous read open until both task contexts have joined.
+        void group.release.promise.then(() => res.writeHead(group.status, {
+          "content-type": "text/html", ...group.headers,
+        }).end('<meta name="ci-commit-sha" content="' + served + '">'));
+        return;
+      }
+    }
+    if (probes && req.url.endsWith("?live")) probes.live++;
     const version = req.headers.cookie === "temporary=fixture" ? child : served;
     return res.writeHead(200, { "content-type": "text/html" }).end('<meta name="ci-commit-sha" content="' + version + '">');
   }
@@ -48,6 +61,7 @@ const site = createServer({ key: readFileSync("/tmp/key"), cert: readFileSync("/
     return res.writeHead(200, { "content-type": "application/json" }).end('["synthetic"]');
   }
   if (req.url === "/api/items" && req.headers.cookie === "temporary=fixture") {
+    if (probes) probes.api++;
     return res.writeHead(apiStatus, { "content-type": "application/json" }).end(JSON.stringify(rows));
   }
   outside++;
@@ -64,7 +78,15 @@ const pool = idlePreviewBrowser(async () => {
 }, 1000);
 const verifier = previewServer({
   // Only the loopback fixture uses a self-signed certificate.
-  newContext: options => pool.newContext({ ...options, ignoreHTTPSErrors: true }),
+  async newContext(options) {
+    const context = await pool.newContext({ ...options, ignoreHTTPSErrors: true });
+    const group = probes;
+    if (group) {
+      group.opened++;
+      context.once("close", () => group.closed++);
+    }
+    return context;
+  },
 }, { 17: {
   previewUrl: origin + "/site-{iid}", paths: ["/auth/", "/api/"],
   async login(page) {
@@ -130,11 +152,15 @@ const verifier = previewServer({
   previewUrl: origin + "/site-{iid}", paths: ["/auth/", "/api/"], apiPath: "/api/items",
   async login(page) {
     assert.deepEqual(await page.context().cookies(), []);
+    if (!requestAfterLogin) {
+      const cached = await page.evaluate(() => fetch("/api/items", { headers: { "x-synthetic-prelogin": "1" } }).then(r => r.json()));
+      assert.deepEqual(cached, ["synthetic"]);
+    }
     await page.goto(origin + "/auth/start");
     return { page };
   },
   async check(page) {
-    await page.evaluate(() => fetch("/api/items").then(response => response.text()));
+    if (requestAfterLogin) await page.evaluate(() => fetch("/api/items").then(response => response.text()));
     return 1;
   },
   async compare(page, state, response) {
@@ -145,7 +171,12 @@ const verifier = previewServer({
 }, 21: {
   previewUrl: origin + "/shell-{iid}", revisionPath: "/ui/app-{iid}/", paths: ["/auth/", "/api/"],
   reuseLoginLanding: true, apiPath: "/api/items",
+  authorize({ taskId, signal }) {
+    probes?.authorizations.set(taskId, signal);
+    return taskId !== "denied";
+  },
   async login(page) {
+    assert.deepEqual(await page.context().cookies(), []);
     const cached = await page.evaluate(() => fetch("/api/items", { headers: { "x-synthetic-prelogin": "1" } }).then(r => r.json()));
     assert.deepEqual(cached, ["synthetic"]);
     await page.goto(origin + "/auth/start", { waitUntil: "commit" });
@@ -159,12 +190,20 @@ const verifier = previewServer({
   async compare(_page, _state, response) {
     return { fieldsMatch: (await response.json())[0] === "synthetic", empty: false };
   },
+}, 22: {
+  previewUrl: origin + "/site-{iid}", paths: ["/api/"], apiPath: "/api/items",
+  async check(page) {
+    await page.evaluate(() => fetch("/api/items", { headers: { "x-synthetic-prelogin": "1" } }).then(r => r.text()));
+  },
+  async compare(_page, _state, response) {
+    return { fieldsMatch: (await response.json())[0] === "synthetic", empty: false };
+  },
 } });
 const socketPath = "/tmp/fix-preview.sock";
 await once(verifier.listen(socketPath), "listening");
-function verify(projectId = 17, stage, binding = {}) {
+function verify(projectId = 17, stage, binding = {}, signal) {
   return new Promise((resolve, reject) => {
-    const req = request({ socketPath, method: "POST", path: "/verify" }, async res => {
+    const req = request({ socketPath, method: "POST", path: "/verify", signal }, async res => {
       let body = "";
       for await (const chunk of res) body += chunk;
       latestProof = JSON.parse(res.headers["x-preview-proof"] ?? "{}");
@@ -175,6 +214,48 @@ function verify(projectId = 17, stage, binding = {}) {
       taskId: "task-" + account, sourceBranch: "preview", ...binding }));
   });
 }
+
+async function pair({ status = 200, headers, second, cancel = [], deny = false } = {}) {
+  const group = probes = { release: Promise.withResolvers(), authorizations: new Map(), status, headers,
+    opened: 0, closed: 0, requests: 0, api: 0, live: 0 };
+  const deadline = AbortSignal.timeout(15_000);
+  const until = async ready => {
+    while (!ready()) {
+      deadline.throwIfAborted();
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+  };
+  const initialLogins = login;
+  const controllers = [new AbortController(), new AbortController()];
+  const run = index => verify(21, false, { taskId: "task-" + index, ...(index && second) }, controllers[index].signal)
+    .catch(error => { assert.equal(error.name, "AbortError"); return [0, ""]; });
+  try {
+    const first = run(0);
+    await until(() => group.requests === 1);
+    if (deny) assert.deepEqual(await verify(21, true, { taskId: "denied" }), [422, "", "binding"]);
+    const next = run(1);
+    await until(() => group.opened === 2);
+    assert.equal(group.authorizations.size, deny ? 3 : 2);
+    for (const index of cancel) {
+      controllers[index].abort();
+      await until(() => group.authorizations.get("task-" + index).aborted);
+    }
+    if (cancel.length === 2) await until(() => group.closed === 2);
+    group.release.resolve();
+    const responses = await Promise.all([first, next]);
+    await until(() => group.closed === 2);
+    const ready = responses.filter(([code]) => code === 200).length;
+    assert.equal(login - initialLogins, ready);
+    assert.equal(group.live, ready);
+    assert.equal(group.api, ready);
+    assert.equal(group.opened, 2);
+    return [group.requests, ...responses.map(([code]) => code)];
+  } finally {
+    group.release.resolve();
+    probes = undefined;
+  }
+}
+
 try {
   assert.deepEqual(await verify(19, true, { sourceBranch: "wrong" }), [422, "", "binding"]);
   assert.deepEqual(await verify(19, true, { taskId: "task-two" }), [422, "", "binding"]);
@@ -206,6 +287,17 @@ try {
   requestAfterLogin = false;
   assert.deepEqual(await verify(21, true), [422, "", "api"]);
   requestAfterLogin = true;
+  assert.deepEqual(await pair({ deny: true }), [1, 200, 200]);
+  assert.deepEqual(await pair({ status: 202 }), [1, 202, 202]);
+  assert.deepEqual(await pair({ second: { sha: "c".repeat(40) } }), [2, 200, 202]);
+  assert.deepEqual(await pair({ second: { sourceBranch: "another" } }), [2, 200, 200]);
+  assert.deepEqual(await pair({ status: 202, headers: { "set-cookie": "probe=one; Secure; Path=/" } }), [2, 202, 200]);
+  assert.deepEqual(await pair({ status: 202, headers: { "cache-control": "private" } }), [2, 202, 200]);
+  assert.deepEqual(await pair({ status: 302, headers: { location: "/auth/start" } }), [2, 422, 200]);
+  assert.deepEqual(await pair({ cancel: [0] }), [1, 0, 200]);
+  assert.deepEqual(await pair({ cancel: [1] }), [1, 200, 0]);
+  assert.deepEqual(await pair({ cancel: [0, 1] }), [1, 0, 0]);
+  assert.deepEqual(await pair(), [1, 200, 200]);
   redirect = "/auth/landing";
   assert.deepEqual(await verify(21), ok);
   redirect = "/shell-9";
@@ -216,6 +308,12 @@ try {
   assert.deepEqual(await verify(21, true), [422, "", "revision"]);
   assert.deepEqual(await verify(18), [422, ""]);
   redirect = "/site-9/";
+  requestAfterLogin = false;
+  assert.deepEqual(await verify(20, true), [422, "", "api"]);
+  assert.equal(latestProof.reason, "api_unavailable");
+  assert.deepEqual(await verify(22), ok);
+  assert.equal(latestProof.loginMs, null);
+  requestAfterLogin = true;
   assert.deepEqual(await verify(20), ok);
   assert.equal(latestProof.apiRef, 2);
   assert.equal(latestProof.apiAvailable, true);

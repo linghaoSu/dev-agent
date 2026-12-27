@@ -3,7 +3,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; media-src data:; base-uri 'none'; form-action 'none'">
-<title>Dev Agent · 任务概览 · 复验与回执</title>
+<title>Dev Agent · 任务概览 · 复验步骤与耗时</title>
 <style>
 /* Same tokens as apps/web/src/styles.css, Phase 4 desktop. */
 :root{color-scheme:light;--bg:#eeece8;--raise:#f5f3ef;--panel:#faf8f4;--hover:#efede8;--line:#dedcd9;--hard:#c8c4c0;--ink:#292630;--sub:#50505a;--muted:#646371;--ac:#5146a1;--link:#514193;--tint:#eeebfb;--ok:#2a765d;--warn:#885114;--bad:#a83850;--focus:#5c4bae;--mono:ui-monospace,SFMono-Regular,Consolas,monospace;--label:clamp(172px,14vw,202px)}
@@ -52,7 +52,7 @@ dl{display:grid;grid-template-columns:repeat(3,minmax(100px,1fr));gap:20px;paddi
 dt{font-size:12px;color:var(--muted)}dd{margin:5px 0 0;font-size:14px;font-weight:520}code{font:13px var(--mono)}
 .notice{display:flex;gap:16px;align-items:center;justify-content:space-between;background:var(--raise);padding:13px 16px;border:1px solid var(--line);border-radius:8px}
 .notice p{margin:5px 0 0}aside .primary{background:var(--ac);color:white;border:1px solid var(--ac);padding:7px 14px;font-size:13px}
-summary{cursor:pointer;font-weight:600;padding:14px 0}details{border-block:1px solid var(--line)}details dl{display:flex;gap:14px;margin:6px 0 14px}details dl div{flex:1}details p{font-size:12px;color:var(--muted)}
+summary{cursor:pointer;font-weight:600;padding:14px 0}details{border-block:1px solid var(--line)}details dl{gap:12px;margin:6px 0 14px}details dl div{background:var(--raise);border:1px solid var(--line);border-radius:10px;padding:12px 16px}details p{font-size:12px;color:var(--muted)}
 h3{margin:24px 0 13px;font-size:14px}.toolbar{display:flex;justify-content:space-between;align-items:center;gap:12px}footer{padding:19px 0;color:var(--muted);font-size:12px}
 [hidden]{display:none!important}
 </style>
@@ -75,8 +75,9 @@ h3{margin:24px 0 13px;font-size:14px}.toolbar{display:flex;justify-content:space
 </dl>
 <details id="times"><summary>复验步骤与耗时 · <span id="source"></span></summary>
 <p id="previous">上次复验 · 预览指向其他提交。部署匹配的版本后可复验。</p>
+<p id="image"></p>
 <dl id="stages"></dl>
-<p>按已授权配置核对提交与部署，再检查登录、页面与接口。接口耗时可能与页面加载重叠。</p>
+<p id="timing-note"></p>
 </details>
 <h3>模型用量</h3>
 <details><summary>查看请求回执</summary><dl><div><dt>授权来源</dt><dd>项目</dd></div><div><dt>已处理</dt><dd>1</dd></div><div><dt>未返回用量</dt><dd>1</dd></div></dl>
@@ -86,9 +87,9 @@ h3{margin:24px 0 13px;font-size:14px}.toolbar{display:flex;justify-content:space
 const el=id=>document.getElementById(id);
 const rows=[...document.querySelectorAll("[data-state]")];
 const examples={
- failed:["待复验","预览指向其他提交。部署匹配的版本后可复验。","d31f0c2aef89","e84b01f12aae","不符","API #1","未确认","未确认",["240 ms","4.80 s","未执行","未执行","未执行"]],
- matched:["页面与接口相符","Playwright 记录了 3 项检查。","a32c1f93d00f","b8fc010ce60d","b8fc010ce60d","API #1","相符","相符",["300 ms","7.35 s","1.82 s","3.46 s","278 ms"]],
- partial:["已记录部分证据","流水线 #103 记录了 1 项检查。","e770a13c028f","bb1739cba9e2","bb1739cba9e2","未记录","未确认","未确认",["580 ms","6.40 s","未记录","未记录","未记录"]],
+ failed:["待复验","预览指向其他提交。部署匹配的版本后可复验。","d31f0c2aef89","e84b01f12aae","不符","API #1","未确认","未确认",["240 ms","4.80 s","420 ms","未执行","460 ms","未执行"]],
+ matched:["页面与接口相符","Playwright 记录了 3 项检查。","a32c1f93d00f","b8fc010ce60d","b8fc010ce60d","API #1","相符","相符",["300 ms","7.35 s","650 ms","1.82 s","3.46 s","278 ms"]],
+ partial:["已记录部分证据","流水线 #103 记录了 1 项检查。","e770a13c028f","bb1739cba9e2","bb1739cba9e2","未记录","未确认","未确认",["580 ms","6.40 s","不可用","不可用","不可用","不可用"]],
  waiting:["等待项目并发名额","等待调度器重新核对项目名额。"]};
 let done=false;
 function show(row){
@@ -100,17 +101,19 @@ function show(row){
  el("task").textContent=row.querySelector("strong").textContent;
  el("meta").textContent="sample / storefront　·　"+row.querySelector(".meta").textContent;
  el("context").textContent=state==="waiting"?"Codex":"Codex　·　项目凭证";
- const data=rechecked?[...examples.matched.slice(0,2),...examples.failed.slice(2,4),examples.failed[3],"API #1","相符","相符",["未执行","1.04 s","1.25 s","3.07 s","186 ms"]]:examples[state];
+ const data=rechecked?[...examples.matched.slice(0,2),...examples.failed.slice(2,4),examples.failed[3],"API #1","相符","相符",["未执行","1.04 s","82 ms","1.25 s","3.07 s","186 ms"]]:examples[state];
  ["state","description","base","commit","preview","api","total","fields"].forEach((name,i)=>el(name).textContent=data[i]??"");
  el("state").className=failed?"warn":data[0]===examples.matched[0]?"hit":"";
  el("evidence").hidden=state==="waiting";el("retry").hidden=el("locate").hidden=!failed;
  el("previous").hidden=!rechecked;el("source").textContent=state==="partial"?"流水线 #103":"Playwright";
- el("times").open=rechecked;
+ el("times").open=!failed;
+ el("image").textContent=rechecked?"仅复验，未重新准备执行镜像。":"执行镜像的准备耗时未单独记录。";
+ el("timing-note").textContent=state==="partial"?"流水线未上报的分项耗时显示为不可用。":"浏览器执行器按需启动，每次复验使用新会话。站点页面和业务接口的耗时可能重叠。";
  el("stages").replaceChildren();
  for(const [i,value] of (data[8]??[]).entries()){
   const stage=document.createElement("div"),label=document.createElement("dt"),timing=document.createElement("dd");
-  label.textContent=["排队","预览准备","登录","页面","接口"][i];timing.textContent=value;
-  if(failed&&i===1){stage.tabIndex=-1;stage.id="failure";label.textContent+=" · 失败";timing.className="warn"}
+  label.textContent=["排队","预览准备","其中浏览器执行器","登录","站点页面","业务接口"][i];timing.textContent=value;
+  if(failed&&i===4){stage.tabIndex=-1;stage.id="failure";label.textContent+=" · 失败";timing.className="warn"}
   stage.append(label,timing);el("stages").append(stage);
  }
 }

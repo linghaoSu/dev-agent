@@ -121,7 +121,7 @@ it("keeps only a matching verifier's aggregate evidence and pins subsequent retr
     ...input, check: { ...policy, playwrightSocket }, previous, singleAttempt: true, onAttempt: result => attempts.push(result),
   }, client.controller.signal);
   const step = "a".repeat(64);
-  const ready = { v: 1, step, loginMs: null, pageMs: 15, apiMs: 0, apiRef: 3, versionMatch: true, apiAvailable: true, fieldsMatch: true };
+  const ready = { v: 1, step, browserMs: 42, loginMs: null, pageMs: 15, apiMs: 0, apiRef: 3, versionMatch: true, apiAvailable: true, fieldsMatch: true };
   let status = 200, info: Record<string, unknown> = ready;
   const requests: unknown[] = [];
   const server = createServer((request, response) => {
@@ -132,7 +132,8 @@ it("keeps only a matching verifier's aggregate evidence and pins subsequent retr
   try {
     await once(server.listen(playwrightSocket), "listening");
     await expect(run()).resolves.toMatchObject({ sha, count: 1 });
-    expect(attempts[0]?.evidence).toMatchObject({ loginMs: null, pageMs: 15, apiMs: 0, apiRef: 3, fieldsMatch: true, versionMatch: true });
+    expect(attempts[0]?.evidence).toMatchObject({ browserMs: 42, loginMs: null, pageMs: 15, apiMs: 0, apiRef: 3, fieldsMatch: true, versionMatch: true });
+    expect(attempts[0]?.evidence.prepareMs).toBeGreaterThanOrEqual(42);
     expect(attempts[0]?.evidence.totalMatches).toBeUndefined();
     await expect(run(attempts[0], { ...preview, previewUrl: "https://preview.example/other-{iid}/" })).rejects.toThrow("配置");
     expect(requests).toHaveLength(1);
@@ -141,6 +142,7 @@ it("keeps only a matching verifier's aggregate evidence and pins subsequent retr
       info = { v: 1, step, loginMs: 0, pageMs: 20, apiMs: null, apiRef: 3, reason };
       await expect(run(attempts[0])).rejects.not.toThrow("private");
       expect(attempts.at(-1)?.evidence).toMatchObject({ reason, failedStage: "api", loginMs: 0 });
+      expect(attempts.at(-1)?.evidence.browserMs).toBeUndefined();
       expect(requests.at(-1)).toBe(step);
     }
     status = 202;

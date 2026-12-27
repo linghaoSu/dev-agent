@@ -163,7 +163,10 @@ async function runBrowser(input: PreviewInput, check: z.infer<typeof browser>, s
       if (info.step) attempt.step = info.step;
       facts.loginMs = info.loginMs;
       facts.pageMs = info.pageMs;
-      if (info.browserMs !== undefined) facts.prepareMs = (facts.prepareMs ?? 0) + info.browserMs;
+      if (info.browserMs !== undefined) {
+        facts.browserMs = info.browserMs;
+        facts.prepareMs = (facts.prepareMs ?? 0) + info.browserMs;
+      }
       if (info.apiMs !== undefined) facts.apiMs = info.apiMs;
       if (info.apiRef !== undefined) facts.apiRef = info.apiRef;
       if (info.reason) facts.reason = info.reason;

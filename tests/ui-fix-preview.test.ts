@@ -26,12 +26,16 @@ const render = (payload: unknown, status: Task["status"] = "COMPLETED", locale =
 
 describe("published fix evidence in the task overview", () => {
   it("shows a measured zero separately from a skipped login and compares only the selected run", () => {
-    const payload = { fixPreview: { ...proof, evidence: facts } };
+    const payload = { fixPreview: { ...proof, evidence: { ...facts, browserMs: 36 } } };
     const result = render(payload);
-    for (const value of ["页面与接口相符", "aaaaaaaaaaaa", "bbbbbbbbbbbb", "API #2", "1.00 s", "100 ms", "未执行", ">0 ms<", "20 ms"]) {
+    for (const value of ["页面与接口相符", "aaaaaaaaaaaa", "bbbbbbbbbbbb", "API #2", "1.00 s", "100 ms", "未执行", ">0 ms<", "20 ms",
+      "执行镜像的准备耗时未单独记录", "其中浏览器执行器", ">36 ms<", "站点页面", "业务接口"]) {
       expect(result).toContain(value);
     }
-    expect(render(payload, "COMPLETED", "en")).toContain("Page and API match");
+    const english = render(payload, "COMPLETED", "en");
+    for (const value of ["Page and API match", "Browser setup (included)", "Site page", "Business API", "fresh session"]) {
+      expect(english).toContain(value);
+    }
     expect(render({ fixPreview: { ...proof, taskId: "another" } })).toBeUndefined();
     expect(previewOf({ ...task, trigger: "MR_ASSIGNED_REVIEW", payload })).toBeUndefined();
   });
@@ -40,8 +44,10 @@ describe("published fix evidence in the task overview", () => {
     const legacy = render({ fixPreview: proof });
     expect(legacy).toContain("已记录部分证据");
     expect(legacy).toContain("不可用");
+    expect(legacy).not.toContain(">0 ms<");
     const pipeline = render({ fixPreview: { taskId: task.id, count: 5, sha, pipelineId: 42 } });
     expect(pipeline).toContain("流水线 #42");
+    expect(pipeline).toContain("流水线未上报的分项耗时");
     expect(pipeline).not.toContain("页面与接口相符");
     const partial = render({ fixPreview: { ...proof, evidence: { ...facts, totalMatches: undefined } } });
     expect(partial).toContain("已记录部分证据");
@@ -52,13 +58,13 @@ describe("published fix evidence in the task overview", () => {
   it("withholds API conclusions on a version mismatch and strips internal, secret and arbitrary fields", () => {
     const data = { ...proof, step: "private-step", policy: "private-binding", deployment: "https://private.example",
       evidence: { ...facts, reason: "version_mismatch", failedStage: "page", versionMatch: false,
-        apiUrl: "/private", rows: ["sensitive"], notes: "private" } };
+        browserMs: 1234, apiUrl: "/private", rows: ["sensitive"], notes: "private" } };
     const payload = { fixPreviewRetry: data };
     const result = render(payload, "FAILED");
     expect(result).toContain("待复验");
     expect(result).toContain("页面 · 失败");
     expect(result).toContain("部署匹配的版本后可复验");
-    expect(result).not.toMatch(/相符|private|sensitive|通过/);
+    expect(result).not.toMatch(/相符|private|sensitive|通过|1\.23 s|%/);
     const exported = JSON.stringify(taskForOperatorApi({ ...task, payload }).payload);
     expect(exported).not.toMatch(/private|sensitive|fieldsMatch|totalMatches|apiAvailable|https:/);
     expect(previewSummary(task.id, { fixPreview: data })).toContain("待复验");
@@ -72,6 +78,7 @@ describe("published fix evidence in the task overview", () => {
     const result = render({ fixPreviewRetry: { taskId: task.id, sha, evidence: { ...facts, retry: true, failedStage: "api", reason, fieldsMatch: false } } }, "FAILED");
     expect(result).toContain(message);
     expect(result).toContain("接口 · 失败");
+    expect(result).toContain("未重新准备执行镜像");
     expect(result).toContain("定位失败步骤");
     expect(result).not.toMatch(/后可复验|1\.00 s|页面与接口相符/);
   });

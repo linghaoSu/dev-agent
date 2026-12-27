@@ -106,6 +106,8 @@ export default {
 
 For a shared application shell, put the marker in the child application's HTML. Add `revisionPath: "/ui/project-{iid}/"` to the project in the checks module. The verifier probes that exact same-origin path anonymously without following redirects. After login it reopens the entry page, which must load matching HTML from that path via fetch or XHR. Keep filtering and API assertions in the check so they run after the reload. The shell alone cannot pass.
 
+Concurrent checks on one verifier can share the status of a single anonymous `revisionPath` request for the same project, MR, source branch, commit and preview settings. Each caller passes its own authorization check first. The verifier discards the status when the request ends. A redirect, cookie, private response or network error makes each waiting task check independently. Cancelling a task leaves other checks running. Each task keeps its own login, page, authenticated version check and API comparison. GitLab requests remain separate.
+
 If single sign-on returns directly to the exact preview path, set `reuseLoginLanding: true` in the project check module to avoid an extra navigation. Configure `revisionPath`, `login`, `apiPath` and `compare` together. Return from `login` when the browser commits the redirect, for example with `await page.waitForURL(isPreview, { waitUntil: "commit" })`. Wait for the application and its data in `check`. The verifier requires fresh revision and API requests started after login. A different permitted landing path still triggers a reload.
 
 The worker reads the pushed branch and MR again before each attempt. A missing or stale marker keeps verification pending for up to ten minutes without calling `login`. The verifier uses a fresh browser context, blocks third-party requests and checks each navigation redirect against the permitted paths. An out-of-scope navigation, changed head or failed check fails the task. The success response retains the matching SHA and positive check count. A successful check with no explicit return counts as one.
@@ -113,6 +115,8 @@ The worker reads the pushed branch and MR again before each attempt. A missing o
 ### Inspect preview results in the task overview
 
 To compare the page with an API, configure both `apiPath` and `compare` in the trusted checks module. Use an exact same-origin pathname within `paths`, optionally containing `{iid}`, without a query string. After `check` finishes, the verifier passes the last matching fetch or XHR response of this attempt to `compare(page, state, response)`. Keep the existing page assertions and wait for the UI to update before reading results.
+
+When upgrading checks that use `login`, move any filtering or reload that fetches business data into `check`. Only requests started after `login` returns qualify, even when an earlier response finishes later. Without a fresh request the API check fails. Projects without `login` continue to use responses from the current visit.
 
 Return booleans only. Set `empty` to indicate an empty result. Return `fieldsMatch` and `totalMatches` for the comparisons you can perform. Omit `totalMatches` when the API supplies no total. The check fails if both comparisons are unavailable, the result is empty, the API is unavailable, or any comparison fails. The verifier rechecks the page version. Response bodies, business values and login details stay on the verifier.
 
