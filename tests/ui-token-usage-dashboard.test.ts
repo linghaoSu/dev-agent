@@ -37,18 +37,28 @@ describe("token usage dashboard UI", () => {
 
   it("only exports a freshly authorized report matching the displayed project, dates and values", async () => {
     const shown = dashboard({ totalTokens: 19, rows: [] });
+    for (const period of Object.values(shown.periods)) {
+      period.previous = { startAt: "2026-07-21T16:00:00Z", endAt: "2026-07-21T16:30:00Z", total: period.total };
+    }
+    const fresh = structuredClone(shown);
+    fresh.generatedAt = "2026-07-22T16:30:01.000Z";
+    for (const period of Object.values(fresh.periods)) period.previous!.endAt = "2026-07-21T16:30:01Z";
+    const changed = structuredClone(fresh);
+    changed.periods.day.previous!.total = { ...shown.periods.day.total, totalTokens: 20 };
     const { signal } = new AbortController();
     const fetch = vi.spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(Response.json({ ...shown, generatedAt: "2026-07-23T01:00:00Z" }))
+      .mockResolvedValueOnce(Response.json(fresh))
+      .mockResolvedValueOnce(Response.json(changed))
       .mockResolvedValueOnce(Response.json(dashboard({ totalTokens: 0, rows: [] })))
       .mockResolvedValueOnce(new Response(null, { status: 403 }));
     const file = await fetchTokenUsageExport(shown, signal, 7);
     expect(fetch).toHaveBeenNthCalledWith(1, "/api/token-usage?projectId=7&download=json",
       expect.objectContaining({ credentials: "same-origin", cache: "no-store", signal }));
-    expect(JSON.parse(await file!.text()).periods).toEqual(shown.periods);
+    expect(JSON.parse(await file!.text())).toEqual(fresh);
+    expect(await fetchTokenUsageExport(shown, signal, 7)).toBeNull();
     const dates = { from: "2026-07-20", to: "2026-07-23" };
     expect(await fetchTokenUsageExport(shown, signal, 7, dates)).toBeNull();
-    expect(fetch).toHaveBeenNthCalledWith(2, "/api/token-usage?from=2026-07-20&to=2026-07-23&projectId=7&download=json",
+    expect(fetch).toHaveBeenNthCalledWith(3, "/api/token-usage?from=2026-07-20&to=2026-07-23&projectId=7&download=json",
       expect.objectContaining({ signal }));
     await expect(fetchTokenUsageExport(shown, signal)).rejects.toMatchObject({ status: 403 });
   });

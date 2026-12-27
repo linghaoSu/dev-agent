@@ -1479,11 +1479,17 @@ export async function fetchTokenUsageExport(
   projectId?: number, dates?: { from: string; to: string },
 ): Promise<Blob | null> {
   // Re-authorize at download time. If access or the ledger changed, the user
-  // must see the new report before exporting it. Only generation time varies.
+  // must see the new report before exporting it. Overview comparisons roll with the clock.
   const response = await fetch(tokenUsageUrl(projectId, dates, true), { credentials: "same-origin", cache: "no-store", signal });
   if (!response.ok) throw new ApiError(response.status, "无法导出用量");
   const report = await response.json() as TokenUsageRange | TokenUsageDashboard;
-  const comparable = (value: typeof displayed) => JSON.stringify({ ...value, generatedAt: undefined });
+  const comparable = (value: typeof displayed) => {
+    if (!("periods" in value)) return JSON.stringify(value);
+    const previous = new Set(Object.values(value.periods).map(period => period.previous));
+    return JSON.stringify({ ...value, generatedAt: undefined }, function (key, field) {
+      return key === "endAt" && previous.has(this) ? undefined : field;
+    });
+  };
   if (comparable(report) !== comparable(displayed)) return null;
   return new Blob([JSON.stringify(report)], { type: "application/json" });
 }
