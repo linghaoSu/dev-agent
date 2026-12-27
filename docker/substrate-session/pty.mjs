@@ -1,6 +1,6 @@
 import { turnClient } from "./turn-channel.mjs";
 import { spawn } from "node:child_process";
-import { chownSync, mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, chownSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 const limit = 1024 * 1024;
@@ -11,14 +11,24 @@ const isActivity = status => ["active", "idle", "unknown"].includes(status);
 
 export function openPty({ home, resume, agyModel, modelEnv, startingRevision, persistRootThread, selection = false }) {
   if (agyModel && (resume || selection)) throw new Error("Wrong terminal role");
+  const terminalUid = agyModel ? 1000 : 0;
+  if (agyModel) {
+    // Some private Actor overlays start with / at 0700. Let the AGY group
+    // traverse only the container root to reach Python and its libraries.
+    const { uid, gid, mode } = statSync("/");
+    if (uid === 0 && gid === 0 && (mode & 0o7777) === 0o700) {
+      chownSync("/", 0, terminalUid);
+      chmodSync("/", 0o710);
+    }
+  }
   const temporary = agyModel && mkdtempSync("/tmp/dev-agent-agy-session-");
-  if (temporary) chownSync(temporary, 1000, 1000);
+  if (temporary) chownSync(temporary, terminalUid, terminalUid);
   const launchArgs = agyModel ? ["--substrate-agy", "/usr/local/bin/dev-agent-addon", "session", "--model", agyModel] : [
     selection ? "--substrate-codex-peer-fd3" : "--substrate-codex-peer",
     process.execPath, "/opt/ci-agent/session/codex-native-peer.mjs", ...(selection ? ["--selection-fd3"] : []), ...(resume ? [resume] : []),
   ];
   const program = spawn("/usr/bin/python3", ["/opt/ci-agent/session/docker-session-pty.py", ...launchArgs], {
-    cwd: "/workspace", uid: agyModel ? 1000 : 0, gid: agyModel ? 1000 : 0,
+    cwd: "/workspace", uid: terminalUid, gid: terminalUid,
     stdio: selection ? ["pipe", "pipe", "pipe", "pipe"] : ["pipe", "pipe", "pipe"],
     env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: temporary || home, TERM: "xterm-256color", ...modelEnv },
   });

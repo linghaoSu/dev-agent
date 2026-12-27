@@ -8,6 +8,17 @@ import { setTimeout as delay } from "node:timers/promises";
 const origin = "https://gateway.example.test";
 const actorUid = randomUUID(), sessionId = randomUUID();
 const capability = randomBytes(32).toString("base64url");
+const privateRoot = process.argv[2] === "private";
+const permissions = path => {
+  const { uid, gid, mode } = statSync(path);
+  return [uid, gid, mode & 0o7777];
+};
+const original = permissions("/");
+const asTerminal = code => execFileSync("/usr/bin/python3", ["-c", code], { cwd: "/workspace", uid: 1000, gid: 1000 });
+if (privateRoot) {
+  assert.deepEqual(original, [0, 0, 0o700]);
+  assert.throws(() => asTerminal("pass"), { code: "EACCES" });
+}
 const git = (...args) => execFileSync("git", args, { cwd: "/workspace", encoding: "utf8" }).trim();
 git("init", "--quiet");
 git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "--quiet", "--allow-empty", "-m", "fixture");
@@ -58,6 +69,16 @@ try {
   }
   const first = cli();
   assert.equal(first?.uid, 1000);
+  assert.deepEqual(permissions("/"), privateRoot ? [0, 1000, 0o710] : original);
+  const control = "/run/ci-agent-session-control";
+  assert.deepEqual(permissions(control), [0, 0, 0o700]);
+  assert.deepEqual(permissions(control + "/boot-key.pem"), [0, 0, 0o400]);
+  asTerminal(`
+import os
+assert os.access("/", os.X_OK)
+assert not os.access("/run/ci-agent-session-control/boot-key.pem", os.R_OK)
+${privateRoot ? 'assert not os.access("/", os.R_OK) and not os.access("/", os.W_OK)' : ""}
+`);
   assert.ok(output.offset > 0 && !output.exited);
   assert.equal(homes().length, 1);
   assert.equal((await post("output", { after: 0 }, "foreign")).status, 401);
@@ -74,7 +95,8 @@ try {
   assert.equal(existsSync("/proc/" + first.pid), false);
   assert.deepEqual(homes(), []);
   assert.equal((await post("input", { inputRevision: 1, data: "eA==" })).status, 409);
-  console.log("Offline AGY Session preserved the unprivileged CLI across reconnect, rejected foreign access and removed its temporary home.");
+  console.log("Offline AGY Session preserved the unprivileged CLI across reconnect, rejected foreign access and removed its temporary home.",
+    privateRoot ? "Private root traversal verified." : "Default root permissions unchanged.");
 } finally {
   process.emit("SIGTERM");
 }
