@@ -65,10 +65,14 @@ function browserOffForTask(task: Task) {
     Boolean(task.id && (task.payload as { reviewBrowserOffTaskId?: string } | undefined)?.reviewBrowserOffTaskId === task.id);
 }
 
-const isReview = (task: Task) => ["MR_UPDATED_REVIEW", "MR_ASSIGNED_REVIEW", "SLASH_REVIEW"].includes(task.trigger);
+// Approved Issue recording has its own deployment policy. Only direct Issue
+// work and MR reviews use the scoped visual verification rules.
+export function usesVisualVerificationRules(task: Pick<Task, "trigger">) {
+  return ["MR_UPDATED_REVIEW", "MR_ASSIGNED_REVIEW", "SLASH_REVIEW", "ISSUE_PLANNED_IMPLEMENTATION"].includes(task.trigger);
+}
 
 export function reviewBrowserWasOff(task: Task) {
-  if (!isReview(task)) return false;
+  if (!usesVisualVerificationRules(task)) return false;
   if (browserOffForTask(task)) return true;
   // Older reviews have only the selected runner's recorded decision.
   if (!task.startedAt) return false;
@@ -81,7 +85,7 @@ export function reviewBrowserWasOff(task: Task) {
 // initial opt-out through that wait. Opt-ins still require the live rules.
 export async function reviewBrowserOffAtClaim(store: Store, task: Task) {
   if (reviewBrowserWasOff(task)) return true;
-  if (task.startedAt || !isReview(task)) return false;
+  if (task.startedAt || !usesVisualVerificationRules(task)) return false;
   try { return !(await decideReviewVisualVerification(store, task.project)).enabled; }
   catch { return false; } // The normal runner check handles unavailable settings.
 }

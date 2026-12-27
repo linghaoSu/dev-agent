@@ -2250,6 +2250,7 @@ export interface ReviewViewDecision {
 export type ReviewViewLock = "deployment" | "system" | "operator";
 
 interface ReviewViewSettingsBase {
+  readOnly?: boolean;
   /** `REVIEW_VIEW_ENABLED`; false behaves as a system `disabled` that the console cannot lift. */
   deploymentEnabled: boolean;
   /** §20.2: the stored system timing. Absent from servers before §20. */
@@ -2362,6 +2363,7 @@ export const DEFAULT_REVIEW_AUTO_RESOLVE_SYSTEM_MODE: ReviewViewSystemMode = "de
 export type ReviewAutoResolveLock = "system";
 
 interface ReviewAutoResolveSettingsBase {
+  readOnly?: boolean;
   systemMode: ReviewViewSystemMode;
   /** What the next re-review in this scope does, and from which layer. */
   effective: ReviewViewDecision;
