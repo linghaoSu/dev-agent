@@ -13,6 +13,14 @@ import { reviewStoreDeliveryMs } from "./review-store-budget.ts";
 
 const retryable = new Set([4, 8, 10, 14]);
 
+function hoverCacheOwner(task: Task) {
+  // The receipt queries bind both the preparer and the view to this review.
+  // A different MR can have the same base, start, head and dependency digest.
+  const id = (task.payload as { reviewViewHover?: { reviewTaskId?: unknown } } | undefined)?.reviewViewHover?.reviewTaskId;
+  if (typeof id !== "string" || !id) throw new Error("Missing source review for native hover cache");
+  return { reviewTaskId: id };
+}
+
 interface DispatchDeps {
   project: { id: number; pathWithNamespace: string };
   language?: HoverReceiptPartition;
@@ -90,6 +98,7 @@ export class SubstrateViewHoverDispatcher implements NativeViewHoverPort {
         const source = await publisher.publish({
           producer: prior, runOwner, templateUid, expiresAt: new Date(Date.now() + 60 * 60_000),
           scope: { projectId: project.id, projectPath: project.pathWithNamespace, language,
+            ...(!this.deps.reviewStoreOnly && hoverCacheOwner(task)),
             headSha: staged.headSha, baseSha: staged.baseSha, startSha: staged.startSha,
             dependencyDigest, imageDigest, preparerDigest, networkDigest },
           verifyPreparedClaim: async () => (await prewarmReceipts.read(claim, runId))?.result?.dependencyDigest === dependencyDigest,
@@ -128,7 +137,10 @@ export class SubstrateViewHoverDispatcher implements NativeViewHoverPort {
     }
     const pathname = project.pathWithNamespace.split("/").map(encodeURIComponent).join("/");
     const repositoryUrl = `${this.deps.gitlabBaseUrl.replace(/\/$/, "")}/${pathname}.git`;
-    const staged = await receipts.stage(claim, { ...options, targets: [...targets], budgetMs,
+    // The Actor starts its own timer after startup and intake. Leave room
+    // inside the dispatch cap for startup, timeout cleanup and receipt delivery.
+    const actorBudgetMs = language === "vue" ? budgetMs - Math.min(15_000, Math.floor(budgetMs / 10)) : budgetMs;
+    const staged = await receipts.stage(claim, { ...options, targets: [...targets], budgetMs: actorBudgetMs,
       repositoryUrl, headSha: diff.headSha, baseSha: diff.baseSha }, diff, this.deps.partition);
     if (!staged) throw new Error("Hover claim or published diff changed");
     const { runId } = staged;
@@ -150,6 +162,7 @@ export class SubstrateViewHoverDispatcher implements NativeViewHoverPort {
             if (dependencyDigest) {
               const { imageDigest, preparerDigest, networkDigest } = preparedCache;
               const key = hoverPreparedCacheKey({ projectId: project.id, projectPath: project.pathWithNamespace,
+                ...hoverCacheOwner(task),
                 language, baseSha: diff.baseSha, startSha: diff.startSha, headSha: diff.headSha,
                 dependencyDigest, imageDigest, preparerDigest, networkDigest });
               sourceCache = await preparedCache.store.get(key, await preparedCache.templateUid(signal));
