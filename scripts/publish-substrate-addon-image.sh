@@ -5,6 +5,13 @@ umask 077
 [[ "$GITHUB_REPOSITORY" == linghaoSu/dev-agent && "$GITHUB_REF" == refs/heads/main ]]
 [[ "$GITHUB_SHA" == "$(git rev-parse HEAD)" && "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
 [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][a-zA-Z0-9.]+)*$ ]]
+phase=${1:-}
+if [[ -n $phase ]]; then
+  [[ $phase == --prepare || $phase == --attach ]]
+  [[ $GITHUB_WORKFLOW_REF == "$GITHUB_REPOSITORY/.github/workflows/ci-and-release.yml@refs/heads/main" ]]
+  [[ $RELEASE_ID =~ ^[1-9][0-9]*$ && ( $RELEASE_PUBLISHED == true || $RELEASE_PUBLISHED == false ) ]]
+  [[ $RELEASE_TAG == "v0.0.0-dev.$GITHUB_SHA" || $RELEASE_TAG =~ ^v0\.0\.0-nightly\.[0-9]{8}$ ]]
+fi
 base_image=${CODEX_BASE:-}
 base_recipe=${CODEX_BASE_RECIPE_COMMIT:-}
 base_labels=()
@@ -127,18 +134,42 @@ repository="ghcr.io/linghaosu/dev-agent-substrate-$COMPONENT"
 asset="substrate-$COMPONENT-$image_version-$GITHUB_SHA.json"
 receipt="$work/$asset"
 
-gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" > "$work/release.json"
-jq -e --arg tag "$RELEASE_TAG" 'select(.tag_name == $tag and .draft == false and .published_at != null)' "$work/release.json" >/dev/null
-release_commit="$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)"
-[[ "$release_commit" =~ ^[a-f0-9]{40}$ ]]
+existing=false
+if [[ $phase == --prepare && $RELEASE_PUBLISHED == false ]]; then
+  # prerelease-state already checked this draft against the validated main commit.
+  # No tag or release asset is required until the separate attachment job.
+  release_commit=$GITHUB_SHA
+else
+  gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" > "$work/release.json"
+  jq -e --arg tag "$RELEASE_TAG" 'select(.tag_name == $tag and .draft == false and .published_at != null)' "$work/release.json" >/dev/null
+  release_commit="$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)"
+  [[ "$release_commit" =~ ^[a-f0-9]{40}$ ]]
+  if [[ -n $phase ]]; then
+    jq -e --arg id "$RELEASE_ID" --arg sha "$release_commit" '
+      (.id | tostring) == $id and .prerelease == true and .target_commitish == $sha
+    ' "$work/release.json" >/dev/null
+    [[ $RELEASE_PUBLISHED == true || $release_commit == "$GITHUB_SHA" ]]
+  fi
+  existing=$(jq -r --arg asset "$asset" 'any(.assets[]; .name == $asset)' "$work/release.json")
+fi
 
-if jq -e --arg asset "$asset" 'any(.assets[]; .name == $asset)' "$work/release.json" >/dev/null; then
+upload=false
+if [[ $phase == --attach ]]; then
+  receipt="$RUNNER_TEMP/substrate-receipt/$asset"
+  [[ -f $receipt && ! -L $receipt ]]
+  if [[ $existing == false ]]; then upload=true; fi
+fi
+if [[ $existing == true ]]; then
   checksum="$(jq -er --arg asset "$asset" '
     [.assets[] | select(.name == $asset)] | select(length == 1) | .[0]
     | select(.state == "uploaded") | .digest | select(test("^sha256:[a-f0-9]{64}$"))
   ' "$work/release.json")"
-  gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$asset" --dir "$work"
+  if [[ $phase != --attach ]]; then
+    gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$asset" --dir "$work"
+  fi
   printf '%s  %s\n' "${checksum#sha256:}" "$receipt" | sha256sum --check --status
+fi
+if [[ $existing == true || $phase == --attach ]]; then
   image="$(jq -er .image "$receipt")"
   digest="${image##*@}"
   built=false
@@ -168,4 +199,5 @@ fi
 {
   printf 'built=%s\nrepository=%s\ndigest=%s\nimage=%s\n' "$built" "$repository" "$digest" "$image"
   printf 'receipt=%s\nrelease-commit=%s\nimage-version=%s\n' "$receipt" "$release_commit" "$image_version"
+  printf 'upload=%s\n' "$upload"
 } >> "$GITHUB_OUTPUT"

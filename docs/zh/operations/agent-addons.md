@@ -184,7 +184,9 @@ scripts/verify-nightly-claude-addon.sh deployment-manifest.json "$MANIFEST_SHA25
 
 ### 核对 Substrate 的 Playwright 镜像
 
-Dev 和 Nightly 发布核心镜像后，会从同一提交分别构建并验签浏览器容器和 Codex 浏览器客户端。两份回执均可用后，核对相同的 `releaseTag`、`releaseCommit` 和 `recipeCommit`，按[镜像验签说明](../../operations/agent-addons#publish-and-verify-substrate-review-and-session-images)分别核验。将 `playwright` 的摘要引用填入 `review.playwright.image`，将 `codex-playwright` 的摘要引用填入 `review.playwright.codexImage`。前者按发布标签标记版本，后者按 CLI 版本标记。
+Dev 和 Nightly 的 `main` 提交通过验证后，八个独立的 Substrate 角色镜像与核心镜像并行构建。构建任务为镜像摘要签名，临时回执保留七天。核心版本公开后，挂载任务分别核对发布 ID、标签、提交、角色、摘要和签名来源。在此期间可重跑失败的挂载任务，复用已准备的回执。已有同摘要资产会保留，回执冲突时停止。会话镜像仍需先获得已验证的 Codex 基础镜像。发布操作不会切换运行中的部署。
+
+浏览器容器和 Codex 浏览器客户端的两份回执均可用后，核对相同的 `releaseTag`、`releaseCommit` 和 `recipeCommit`，按[镜像验签说明](../../operations/agent-addons#publish-and-verify-substrate-review-and-session-images)分别核验。将 `playwright` 的摘要引用填入 `review.playwright.image`，将 `codex-playwright` 的摘要引用填入 `review.playwright.codexImage`。前者按发布标签标记版本，后者按 CLI 版本标记。
 
 如果其中一份回执缺失或验签失败，保留现有配置，待同一版本的两份回执均核验通过后再更新。发布镜像不会启用项目的[浏览器视觉验证](../guide/console#浏览器视觉验证)。
 

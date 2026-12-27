@@ -251,7 +251,9 @@ same-project rebases. Pair this role with a dual-ref `review.skillCheckoutImage`
 repository access. The server verifies the signed candidate and publishes with the original
 user's permissions and a lease on the recorded source commit. Only a conflict invokes Codex in the separate checkout. Unverified resolutions stop publication.
 
-Dev and Nightly builds publish both Playwright images after the core release.
+For Dev and Nightly releases, once `main` passes validation, the eight independent Substrate images build alongside the core images. The build jobs sign image digests and stage each receipt for seven days. Once the core release is published, each attachment job checks the release ID, tag, commit, role, digest and signed provenance. Retry failed attachment jobs within that window to reuse the staged receipts. Identical existing assets are kept and conflicting receipts stop the job. The Session image still requires the verified Codex base. Publication does not switch a running deployment.
+
+The two Playwright images must come from the same release.
 Verify both receipts below and match their `releaseTag`, `releaseCommit` and `recipeCommit`.
 Set `review.playwright.image` from the verified `playwright` digest and
 `review.playwright.codexImage` from the verified `codex-playwright` digest.
