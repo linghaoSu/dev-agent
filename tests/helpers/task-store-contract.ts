@@ -1810,6 +1810,53 @@ export function defineTaskStoreContract({
       });
     });
 
+    it.each(["docker", "substrate"] as const)("keeps superseded work out of the approval inbox after late events (%s)", async backend => {
+      await withStore(createStore, async store => {
+        const payload = backend === "substrate" ? { runnerSubstrateReview: true } : { runnerRoute: "docker" };
+        const source = (name: string) => ({
+          projectId: 123, planHash: name, sourcePath: `/tmp/${name}.md`, sourceTokenHash: `${name}-token`,
+          publicSourceUrl: `https://robot.example/${name}`, plannotatorUrl: `https://plannotator.example/${name}`,
+        });
+        const publish = async (headSha: string) => {
+          const task = await store.createTask(createReviewInput({ payload, trigger: "MR_FIX_PLAN", headSha, generation: 1 }));
+          await store.updateTask(task.id, { status: "COMPLETED" });
+          return store.createMergeRequestPlanArtifact({
+            ...source(headSha), taskId: task.id, mergeRequestIid: 45, generation: 1, headSha, sourceBranch: "feature", targetBranch: "main",
+          });
+        };
+        const pending = async () => (await store.listPendingPlanArtifacts()).map(item => item.artifact.id);
+        const old = await publish("first");
+        expect(await pending()).toEqual([old.id]);
+        await new Promise(resolve => setTimeout(resolve, 5));
+        const newer = await publish("next");
+        expect(await pending()).toEqual([newer.id]);
+        await store.supersedeMergeRequestPlanArtifact(newer.id);
+        expect(await pending()).toEqual([]);
+        await store.upsertMergeRequestLifecycle({ projectId: 123, mergeRequestIid: 45, headSha: old.headSha,
+          generation: 1, status: "OPEN", containerId: "", workspacePath: "" });
+        expect(await pending()).toEqual([]);
+        expect(await store.getMergeRequestPlanArtifact(old.id)).toBeDefined();
+
+        const plan = await store.createTask(createIssueInput({ payload }));
+        await store.updateTask(plan.id, { status: "COMPLETED" });
+        const issue = await store.createIssuePlanArtifact({ ...source("issue"), taskId: plan.id, issueIid: 7 });
+        await new Promise(resolve => setTimeout(resolve, 5));
+        const direct = createIssueInput({ trigger: "ISSUE_PLANNED_IMPLEMENTATION", payload });
+        await store.createTask({ ...direct, project: { id: 456, pathWithNamespace: "group/other" } });
+        expect(await pending()).toEqual([issue.id]);
+        const attempt = await store.createTask(direct);
+        expect(await pending()).toEqual([]);
+        await store.updateTask(attempt.id, { status: "FAILED" });
+        expect(await pending()).toEqual([issue.id]);
+        const applied = await store.createTask(direct);
+        await store.updateTask(applied.id, { status: "COMPLETED" });
+        const failed = await store.createTask(direct);
+        await store.updateTask(failed.id, { status: "FAILED" });
+        expect(await pending()).toEqual([]);
+        expect(await store.getIssuePlanArtifact(issue.id)).toBeDefined();
+      });
+    });
+
     it("lists only recoverable report retry work through the store contract", async () => {
       await withStore(createStore, async (store) => {
         const pending = await createClaimableReportRetry(store, {
