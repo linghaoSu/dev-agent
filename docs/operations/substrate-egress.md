@@ -1,5 +1,15 @@
 # Gateway and egress for external Substrate
 
+## Check routing by project
+
+Run `bash deploy/release.sh targets --routes` on the deployment host. It reads the mounted configuration offline and shows numeric project IDs and routes for new tasks. Save the output, drain tasks and sessions, and back up the private configuration. Repeat the command after editing and compare the output before restarting Server.
+
+- Set `review.initialReviewBackend` to `docker` or `substrate` for the primary project's new assignments and initial `/review` tasks. Omitting it preserves the native default. Updated reviews use the separate `allowUpdatedReview` switch.
+- Use `allowMrFixPlan` and `allowIssuePlan` for native plans. Native implementation after approval requires the corresponding `approvedMrImplementation` or `approvedIssueImplementation` images. Read-only projects never inherit write access. A scoped draft grant still checks the user, source branch and revision.
+- Terminals follow the source task. Native terminals need `session` and additional projects also need their own `sessionImages` with standard pack checkout. Disabling a native terminal never transfers a workspace or its credentials to Docker.
+
+After restarting Server, run a permitted task on each route and verify its execution evidence with `GET /api/tasks/<id>?expectedBackend=docker` or `expectedBackend=substrate`. Investigate missing evidence before accepting a switch.
+
 Use this guide with an existing Substrate installation on Kubernetes. Follow the [external cluster setup guide](./substrate-external) to configure the Control address, Atespace and read-only credential mount. Run the Control preflight first. For MR reviews, configure the [project, images and callback origin](./environment-variables#substrate-review-trial) in the private file and set `SUBSTRATE_ACTOR_JWT_ISSUER`.
 
 ## Identify the firewall destinations

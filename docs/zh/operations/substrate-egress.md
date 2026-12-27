@@ -1,5 +1,15 @@
 # 外部 Substrate 的网关与出口
 
+## 按项目核对执行端
+
+在部署机执行 `bash deploy/release.sh targets --routes`。命令只读取当前挂载的配置，按项目编号列出新任务的执行端，不显示仓库路径、凭据或私有出口。先记录输出，等待任务和会话结束，备份私有配置。修改后再次运行同一命令，在重启前对照两份结果。
+
+- 主项目的 `review.initialReviewBackend` 可选 `docker` 或 `substrate`，省略时沿用原有的 Substrate 首评。它仅影响新分配和 `/review` 首评。更新评审由 `allowUpdatedReview` 单独控制。
+- MR 和 Issue 的计划分别由 `allowMrFixPlan` 和 `allowIssuePlan` 开启原生路径。只有显式配置对应的 `approvedMrImplementation` 或 `approvedIssueImplementation` 镜像，批准后才由 Substrate 实施。新增只读项目不会继承写入权限。单草稿授权仍须同时匹配用户、分支和提交。
+- 终端沿用来源任务的执行端。主项目的原生终端需要 `session`，附加项目还需要该项目自己的 `sessionImages` 和标准打包检出。禁用原生终端不会把其凭据或工作区转入 Docker。
+
+配置通过后，重启 Server，分别触发一次授权范围内的任务。用 `GET /api/tasks/<id>?expectedBackend=docker` 或 `expectedBackend=substrate` 读取实际执行证据。缺少证据时先核对执行记录，勿据配置推断验收通过。
+
 本页适用于已经运行 Substrate 的 Kubernetes 集群。先按[外部集群接入说明](./substrate-external)配好 Control 地址、Atespace 和只读凭据挂载，通过 Control 预检。要开通 MR 审查，还需在私有配置中填写[项目、镜像和回调源](../../operations/environment-variables#substrate-review-trial)，并配置 `SUBSTRATE_ACTOR_JWT_ISSUER`。
 
 ## 网关应放行哪些地址

@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -37,6 +37,31 @@ async function fixture() {
     SUBSTRATE_EGRESS_ALLOWED_HOSTS: "callback.example.test:8443,http://docs.example.test:8080",
   };
 }
+
+it("shows project choices without secrets, network activity or implicit changes to a second project", async () => {
+  const env = await fixture();
+  const file = env.SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE;
+  const settings = JSON.parse(await readFile(file, "utf8"));
+  const request = vi.fn();
+  vi.stubGlobal("fetch", request);
+  expect(await checkReviewEgress({ GITLAB_URL: env.GITLAB_URL }, "routes")).toContain("Unlisted projects use Docker");
+  expect(await checkReviewEgress(env, "routes")).toContain("project=12 initial-review=substrate");
+  settings.review.initialReviewBackend = "docker";
+  settings.review.allowMrFixPlan = true;
+  settings.review.approvedMrImplementation = { images: settings.review.images };
+  settings.scopedMrImplementation = { project: { id: 14, pathWithNamespace: "group/isolated" },
+    mergeRequestIid: 87, sourceBranch: "private-branch", headSha: "c".repeat(40), gitlabUserId: 9 };
+  await writeFile(file, JSON.stringify(settings));
+  const summary = await checkReviewEgress(env, "routes");
+  expect(summary).toContain("project=12 initial-review=docker updated-review=docker mr-plan=substrate mr-implementation=substrate");
+  expect(summary).toContain("project=13 initial-review=substrate updated-review=docker implementation=docker native-terminal=disabled");
+  expect(summary).toContain("project=14 mr=!87");
+  expect(summary).not.toMatch(/group\/|other\/|ate-secret|example\.test|private-branch|cccccccc|token|sha256/);
+  settings.review.initialReviewBackend = "unknown";
+  await writeFile(file, JSON.stringify(settings));
+  await expect(checkReviewEgress(env, "routes")).rejects.toThrow(/configuration/);
+  expect(request).not.toHaveBeenCalled();
+});
 
 it("lists Docker browser policy origins separately from review rules without contacting either network", async () => {
   const request = vi.fn();

@@ -41,11 +41,35 @@ function serverTargets(config: ReturnType<typeof loadConfig>) {
   ];
 }
 
-export async function checkReviewEgress(env: NodeJS.ProcessEnv, check: "targets" | "issuer" | "callback" | { reviewOrigin: string }) {
+// Report only project IDs and operation choices. Credential references and repository paths stay private.
+function projectRoutes(settings?: Awaited<ReturnType<typeof readSubstrateDeploymentConfig>>) {
+  const { review, additionalReviews, session, scopedMrImplementation: scoped } = settings ?? {};
+  const backend = (enabled: unknown) => enabled ? "substrate" : "docker";
+  const lines = ["Configured Codex routes for new tasks. Unlisted projects use Docker. Sessions stay with the source task."];
+  if (review) {
+    const oauth = review.model.provider === "codex-native-oauth";
+    lines.push([
+      `project=${review.project.id}`, `initial-review=${review.initialReviewBackend ?? "substrate"}`,
+      `updated-review=${backend(review.allowUpdatedReview)}`, `mr-plan=${backend(review.allowMrFixPlan && oauth)}`,
+      `mr-implementation=${backend(review.approvedMrImplementation)}`, `issue-plan=${backend(review.allowIssuePlan && oauth)}`,
+      `issue-implementation=${backend(review.approvedIssueImplementation)}`, `commits=${backend(review.rebaseManagerImage)}`,
+      `native-terminal=${session ? "enabled" : "disabled"}`,
+    ].join(" "));
+  }
+  for (const route of additionalReviews ?? []) {
+    lines.push(`project=${route.project.id} initial-review=substrate updated-review=${backend(route.allowUpdatedReview)} implementation=docker native-terminal=${route.sessionImages ? "enabled" : "disabled"}`);
+  }
+  if (scoped) lines.push(`project=${scoped.project.id} mr=!${scoped.mergeRequestIid} mr-plan=substrate mr-implementation=substrate (exact branch, revision and user only)`);
+  lines.push("Drain active work before switching. Verify the actual backend on the next task. This check makes no network requests.");
+  return lines.join("\n");
+}
+
+export async function checkReviewEgress(env: NodeJS.ProcessEnv, check: "targets" | "routes" | "issuer" | "callback" | { reviewOrigin: string }) {
   let stage = "Server environment and Substrate configuration";
   try {
     const config = loadConfig(env);
     const file = config.substrateActorCleanupConfigFile;
+    if (check === "routes") return projectRoutes(file ? await readSubstrateDeploymentConfig(file) : undefined);
     if (!file && check === "targets") return serverTargets(config).join("\n");
     if (!file) throw new Error();
     const { cleanup, review, additionalReviews } = await readSubstrateDeploymentConfig(file);
@@ -123,9 +147,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const args = process.argv.slice(2);
     const check = !args.length ? "issuer"
       : args.length === 1 && args[0] === "--targets" ? "targets"
+      : args.length === 1 && args[0] === "--routes" ? "routes"
       : args.length === 1 && args[0] === "--callback" ? "callback"
       : args.length === 2 && args[0] === "--review-origin" ? { reviewOrigin: args[1]! } : undefined;
-    if (!check) throw new Error("Usage: check-egress.ts [--targets | --callback | --review-origin HTTPS_ORIGIN]");
+    if (!check) throw new Error("Usage: check-egress.ts [--targets | --routes | --callback | --review-origin HTTPS_ORIGIN]");
     console.log(await checkReviewEgress(process.env, check));
   } catch (error) {
     console.error((error as Error).message);
