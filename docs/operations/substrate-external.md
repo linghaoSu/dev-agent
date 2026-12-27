@@ -91,6 +91,8 @@ The Actor template controls mounts and the egress policy controls reachable dest
 
 ## Enable reviews and roll back
 
+If Server runs outside Kubernetes, [check callback DNS from Server](./substrate-egress#callback-dns). The same HTTPS name and port can reach different ingress addresses from Server and the cluster gateway.
+
 1. Set `SUBSTRATE_ACTOR_JWT_ISSUER` to the HTTPS issuer origin. The server must reach and trust its `/openid/v1/jwks` endpoint independently of `caFile`. Actors must reach `review.reviewOrigin` through the Substrate egress gateway with the expected Actor JWT. Follow the [gateway checklist](./substrate-egress) to list destinations and check the issuer. Keep the Control endpoint out of the Actor allowlist.
 2. Add the [review configuration](./environment-variables#substrate-review-trial) for one disposable project, including verified image digests, the Worker selector and project read secret. Grant only the listed scoped permissions. Run `bash deploy/release.sh check "$tag"` and follow the [release startup steps](./deploy). On a migrated, drained stack using the manual setup above, use `dev_agent_substrate up -d --wait --no-deps server` to restart only the Server.
 3. Submit a small MR review. Confirm the selected project and reviewed commit, result delivery and Actor retirement. To stop new admissions, remove the project routes and restart the server with Control access intact. Wait for leases and cleanup to finish before removing the overlay or switching clusters.
