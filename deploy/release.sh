@@ -13,17 +13,35 @@ case "$action:$#" in
   upgrade:3|upgrade:4)
     previous=$(realpath -e -- "$3")
     if [[ $# == 4 ]]; then [[ $4 == --prepull ]] || fail "Expected --prepull."; prepull=true; fi ;;
-  nightly:1) prepull=true ;;
+  nightly:1|nightly:3)
+    if [[ $# == 3 ]]; then
+      [[ $2 == --expect-manifest && $3 =~ ^sha256:[0-9a-f]{64}$ ]] || fail "Expected --expect-manifest sha256:DIGEST."
+    fi
+    prepull=true ;;
   connect:4|connect:5) ;;
   targets:2) [[ $2 == --callback ]] || fail "Expected --callback." ;;
   targets:3) [[ $2 == --review-origin ]] || fail "Expected --review-origin HTTPS_ORIGIN." ;;
   check:1|targets:1|up:1) ;;
-  *) fail "Usage: bash deploy/release.sh guide TAG | init TAG | upgrade TAG PREVIOUS_ENV [--prepull] | connect HOST:PORT ATESPACE CREDENTIAL_DIR [AUTHORITY] | targets [--callback | --review-origin HTTPS_ORIGIN] | check [TAG] | up [TAG [--prepull]] | nightly" ;;
+  *) fail "Usage: bash deploy/release.sh guide TAG | init TAG | upgrade TAG PREVIOUS_ENV [--prepull] | connect HOST:PORT ATESPACE CREDENTIAL_DIR [AUTHORITY] | targets [--callback | --review-origin HTTPS_ORIGIN] | check [TAG] | up [TAG [--prepull]] | nightly [--expect-manifest sha256:DIGEST]" ;;
 esac
 cd "$(dirname "$0")"
 if [[ $action == init || $action == upgrade ]]; then
   [[ ! -e .env && ! -L .env ]] || fail "Keeping existing deploy/.env. Back it up before upgrading."
 fi
+check_upgrade_location() {
+  local old_dir=${1%/*} here
+  here=$(pwd -P)
+  if [[ $here == "$old_dir" || ( $old_dir == */deploy && $here/ == "${old_dir%/*}/"* ) ]]; then
+    fail "Keep the previous checkout intact. Prepare the upgrade in a separate directory."
+  fi
+}
+if [[ $action == upgrade ]]; then check_upgrade_location "$previous"; fi
+# Compose otherwise prefers exported shell values, including an unrelated DATABASE_URL.
+unset SERVER_IMAGE WEB_IMAGE RUNNER_IMAGE POSTGRES_IMAGE COMPOSE_FILE
+unset POSTGRES_USER POSTGRES_DB POSTGRES_PASSWORD DATABASE_URL PUBLIC_BASE_URL WEB_PORT RUNNER_DOCKER_NETWORK
+unset GITLAB_URL GITLAB_FE_PR_TOKEN GITLAB_FE_PR_TOKEN_NAME GITLAB_OAUTH_CLIENT_ID GITLAB_OAUTH_CLIENT_SECRET
+unset GITLAB_USER_TOKEN_ENCRYPTION_KEY GITLAB_WEBHOOK_SECRET
+if [[ $prepull == true || $action == guide ]]; then unset CODEX_RUNNER_IMAGE CLAUDE_RUNNER_IMAGE OPENCODE_RUNNER_IMAGE CODING_AGENT_ADDONS; fi
 umask 077
 tmp=$(mktemp -d .release.XXXXXXXX)
 pending=
@@ -46,6 +64,21 @@ if [[ $action == guide ]]; then
   ask() {
     printf '%s ' "$1"
     IFS= read -r "$2" <&8 || { echo "Stopped before startup."; exit 0; }
+  }
+  guide_missing() {
+    # Compose resolves quoted values and references. Only missing key names leave this pipeline.
+    local field
+    {
+      printf 'services:\n  inputs:\n    image: scratch\n    environment:\n'
+      for field in POSTGRES_PASSWORD DATABASE_URL GITLAB_USER_TOKEN_ENCRYPTION_KEY GITLAB_WEBHOOK_SECRET \
+          GITLAB_OAUTH_CLIENT_ID GITLAB_OAUTH_CLIENT_SECRET GITLAB_FE_PR_TOKEN GITLAB_FE_PR_TOKEN_NAME; do
+        printf '      %s: ${%s:-}\n' "$field" "$field"
+      done
+    } | docker compose --project-name dev-agent --env-file "$1" -f - config --format json 2>/dev/null |
+      jq -er '.services.inputs.environment | to_entries | map(select((.value // "") == "") | .key) |
+        if any(.[]; . == "POSTGRES_PASSWORD" or . == "DATABASE_URL" or . == "GITLAB_USER_TOKEN_ENCRYPTION_KEY" or . == "GITLAB_WEBHOOK_SECRET")
+        then error("Restore the original database and secret settings before continuing. Missing " + join(" "))
+        else join(" ") end'
   }
   guide_layout() {
     if grep -E '^[[:space:]]*(export[[:space:]]+)?COMPOSE_FILE[[:space:]]*=' "$1" |
@@ -71,6 +104,7 @@ if [[ $action == guide ]]; then
     2|substrate) backend=Substrate ;;
     *) fail "Choose Docker or Substrate to continue." ;;
   esac
+  settings_file=.env
   if [[ -e .env || -L .env ]]; then
     echo "Keeping deploy/.env. Skip initialization, run check, then confirm up to start."
   else
@@ -81,32 +115,51 @@ if [[ $action == guide ]]; then
       echo "Initialize private settings, review them, run check, then confirm up to start."
       bash release.sh init "$tag" >/dev/null
       echo "Created private deploy/.env with fresh database, webhook and encryption secrets."
+      echo "Review PUBLIC_BASE_URL (HTTPS) and GITLAB_URL for this installation."
     else
       [[ $previous == /* && -f $previous ]] || fail "Expected the absolute path to the previous deploy/.env."
       previous=$(realpath -e -- "$previous")
+      check_upgrade_location "$previous"
       [[ ! -e ${previous%/*}/.nightly/pending ]] || fail "Resolve the interrupted rollout in the previous checkout first."
       echo "Copy the previous settings with updated pins, review them, run check, then confirm up to switch."
-      guide_layout "$previous"
-      bash release.sh upgrade "$tag" "$previous" >/dev/null
-      echo "Prepared deploy/.env with the new release pins. Verify the copied settings and mounts."
+      settings_file=$previous
     fi
   fi
-  echo "In a private editor, review deploy/.env on this host. Never paste secrets into this guide."
-  echo "Set PUBLIC_BASE_URL (HTTPS), GITLAB_URL, GITLAB_FE_PR_TOKEN, GITLAB_FE_PR_TOKEN_NAME,"
-  echo "GITLAB_OAUTH_CLIENT_ID and GITLAB_OAUTH_CLIENT_SECRET. Preflight may pull the Server and PostgreSQL images."
+  [[ -f $settings_file && ! -L $settings_file ]] || fail "Use a regular deploy/.env."
+  missing=$(guide_missing "$settings_file") || fail "Check the settings file before continuing."
+  if [[ -n $missing ]]; then
+    if [[ $settings_file != .env ]]; then
+      cat -- "$settings_file" > "$tmp/upgrade.env"
+      settings_file=$tmp/upgrade.env
+      echo "Only this temporary copy will be discarded if you stop before preflight."
+    fi
+    echo "Use a private editor to add or complete these required settings in deploy/$settings_file."
+    echo "$missing"
+  fi
+  echo "Never paste secrets into this guide. Preflight may pull the Server and PostgreSQL images."
   ask "Type check when ready, or press Enter to stop and rerun this guide later." answer
   [[ $answer == check ]] || exit 0
-  [[ -f .env && ! -L .env ]] || fail "Use a regular deploy/.env."
+  [[ -f $settings_file && ! -L $settings_file ]] || fail "Use a regular settings file."
+  if [[ $settings_file != .env ]]; then
+    guide_layout "$settings_file"
+    bash release.sh upgrade "$tag" "$settings_file" >/dev/null
+    echo "Prepared deploy/.env with the new release pins. Verify the copied settings and mounts."
+  fi
 fi
 if [[ $action == nightly ]]; then
   tag=v0.0.0-nightly.$(TZ=Asia/Shanghai date +%Y%m%d)
   if [[ -f .nightly/current ]] && grep -qFx "$tag" .nightly/current; then
+    [[ $# == 1 || $(sed -n '3p' .nightly/current) == "${3:-}" ]] || fail "Running nightly differs from the verified candidate."
     echo "Already deployed $tag."
     exit 0
   fi
   selection=$(bash nightly-release.sh "$tag")
-  if [[ -z $selection ]]; then exit 0; fi
+  if [[ -z $selection ]]; then
+    [[ $# == 1 ]] || fail "The verified candidate is no longer published."
+    exit 0
+  fi
   read -r commit digest <<< "$selection"
+  [[ $# == 1 || $digest == "${3:-}" ]] || fail "Published nightly differs from the verified candidate. No rollout or migration."
   cp .env "$tmp/original"
   previous=$tmp/original
 fi
@@ -145,7 +198,7 @@ if [[ $action == init ]]; then
   exit 0
 fi
 
-if [[ $action == guide || ( $action == up && $prepull == true ) ]]; then
+if [[ $action == guide || ( $action == up && -n $tag ) ]]; then
   env_file=$tmp/.env
   cat .env > "$env_file"
 elif [[ $action == upgrade || $action == nightly ]]; then
@@ -190,12 +243,6 @@ prepare_connection() {
 }
 if [[ $action == connect ]]; then prepare_connection "$2" "$3" "$4" "${5:-}"; fi
 
-# Compose otherwise prefers exported shell values, including an unrelated DATABASE_URL.
-unset SERVER_IMAGE WEB_IMAGE RUNNER_IMAGE POSTGRES_IMAGE COMPOSE_FILE
-unset POSTGRES_USER POSTGRES_DB POSTGRES_PASSWORD DATABASE_URL PUBLIC_BASE_URL WEB_PORT RUNNER_DOCKER_NETWORK
-unset GITLAB_URL GITLAB_FE_PR_TOKEN GITLAB_FE_PR_TOKEN_NAME GITLAB_OAUTH_CLIENT_ID GITLAB_OAUTH_CLIENT_SECRET
-unset GITLAB_USER_TOKEN_ENCRYPTION_KEY GITLAB_WEBHOOK_SECRET
-if [[ $prepull == true || $action == guide ]]; then unset CODEX_RUNNER_IMAGE CLAUDE_RUNNER_IMAGE OPENCODE_RUNNER_IMAGE CODING_AGENT_ADDONS; fi
 compose() { docker compose --project-name dev-agent --env-file "$env_file" "$@"; }
 
 resolve_settings() {
@@ -214,16 +261,40 @@ resolve_settings() {
     then error("Compose images do not match the release manifest. Review custom images using the manual upgrade path.") else . end |
     .services.redis.image as $redis |
     .services.postgres.environment as $pg |
+    .services.server.volumes as $mounts |
     .services.server.environment |
     if ( [.GITLAB_FE_PR_TOKEN, .GITLAB_FE_PR_TOKEN_NAME, .GITLAB_WEBHOOK_SECRET] | any(. == null or . == "") )
     then error("Fill in the GitLab bot token, username and webhook secret in deploy/.env.")
     else {RUNNER_IMAGE, SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE, CODEX_RUNNER_IMAGE, CLAUDE_RUNNER_IMAGE,
           OPENCODE_RUNNER_IMAGE, CODING_AGENT_ADDONS, REDIS_IMAGE: $redis,
+          CREDENTIAL_MOUNTS: ([.CREDENTIALS_ROOT, .CODEX_HOME, .CLAUDE_CONFIG_DIR, .OPENCODE_CONFIG_DIR,
+            .PROVIDER_AUTH_DIR, .WORKSPACE_ROOT] as $targets |
+            [$mounts[]? | .target as $target | select(.type == "bind" and
+              (($target | startswith("/run/secrets/")) or ($targets | index($target)))) | {source,target}]),
           LOCAL_POSTGRES: (if .DATABASE_URL == "postgresql://\($pg.POSTGRES_USER):\($pg.POSTGRES_PASSWORD)@postgres:5432/\($pg.POSTGRES_DB)"
             and ([$pg.POSTGRES_USER, $pg.POSTGRES_DB] | all(test("^[a-zA-Z0-9_]+$")))
             then [$pg.POSTGRES_USER, $pg.POSTGRES_DB] else null end)} end' > "$tmp/settings.json"
   settings=$(jq -r '[.RUNNER_IMAGE, .SUBSTRATE_ACTOR_CLEANUP_CONFIG_FILE // ""] | @tsv' "$tmp/settings.json")
   IFS=$'\t' read -r runner substrate <<< "$settings"
+}
+check_existing_mounts() {
+  local server source
+  server=$(compose ps --all -q server)
+  [[ -n $server ]] || return 0
+  # Read mount metadata only. Compose run can otherwise recreate a missing source as an empty directory.
+  docker inspect --format '{{json .Mounts}}' -- "$server" 2>/dev/null |
+    jq -e --slurpfile settings "$tmp/settings.json" '
+      . as $old | $settings[0].CREDENTIAL_MOUNTS as $new |
+      all($new[]; . as $mount |
+        any($old[]; .Type == "bind" and .Destination == $mount.target and .Source == $mount.source) or
+        ($mount.target == "/run/secrets/substrate" and all($old[]; .Destination != $mount.target))) and
+      all($old[] | select(.Destination | startswith("/run/secrets/")); . as $mount |
+        any($new[]; .target == $mount.Destination and .source == $mount.Source))
+    ' >/dev/null || fail "Credential or workspace mounts changed. Keep the old services running and review the mounts manually."
+  jq -j '.CREDENTIAL_MOUNTS[].source + "\u0000"' "$tmp/settings.json" |
+    while IFS= read -r -d '' source; do
+      [[ -d $source ]] || fail "Missing credential or workspace directory. Restore the original mount before upgrading."
+    done
 }
 targets() {
   [[ $1 == --targets || -n $substrate ]] || fail "Configure external Substrate first."
@@ -248,6 +319,9 @@ pull_images() {
 }
 if [[ $action == guide ]]; then guide_layout "$env_file"; fi
 resolve_settings
+if [[ $action == guide || $action == nightly || $action == upgrade || ( ( $action == check || $action == up ) && -n $tag ) ]]; then
+  check_existing_mounts
+fi
 if [[ $action == targets ]]; then
   if [[ $# == 1 ]]; then targets --targets; else targets "${@:2}"; fi
   exit 0
@@ -265,13 +339,24 @@ if [[ $action == guide ]]; then
       echo "Use a private directory outside the checkout and task workspaces (0700, mounted read-only)."
       echo "Provide token or both client.crt and client.key there. Add ca.crt for a private CA."
       echo "The guide will request a read-only Atespace lookup using this identity."
-      ask "Control TLS address (host:port)" control
+      ask "Control TLS address (host:port, optionally followed by a space and an approved certificate DNS name)" endpoint
+      read -r control authority extra <<< "$endpoint"
+      [[ -n $control && -z $extra ]] || fail "Expected host:port and at most one approved certificate DNS name."
       ask "Absolute credential directory path" credentials
-      ask "Certificate DNS name (Enter verifies the Control host, override only for an approved alias)" authority
+      if [[ -z $authority ]]; then
+        host=${control%:*}
+        if [[ $host == \[* || $host =~ ^[0-9.]+$ ]]; then
+          ask "No certificate DNS name follows from an IP. Enter the approved DNS name, or press Enter to verify the IP itself." authority
+        else
+          # Only the operator's destination identifies Control. Never trust a name offered by an unverified peer.
+          authority=${host,,}
+        fi
+      fi
       cmp -s "$env_file" .env || fail "deploy/.env changed. Restart the guide before connecting."
       prepare_connection "$control" "" "$credentials" "$authority"
       resolve_settings
-      atespace=$(probe_control --discover-atespace)
+      atespace=$(probe_control --discover-atespace) ||
+        fail "Control discovery failed. Check the address and credentials. If the TLS name differs, provide the approved certificate DNS name after host:port."
       echo "Verified TLS for ${authority:-${control%:*}}."
       if [[ -n $atespace ]]; then
         echo "Control returned one Atespace ($atespace)."
@@ -289,7 +374,7 @@ if [[ $action == guide ]]; then
 fi
 pull_policy=()
 if [[ $prepull == true ]]; then
-  bash pull-release.sh "$manifest" "$tmp/settings.json" || fail "Release pull failed. No rollout or migration."
+  bash pull-release.sh "$manifest" "$tmp/settings.json" "$tmp/prewarm.json" || fail "Release pull failed. No rollout or migration."
   if [[ $action != upgrade ]]; then compose pull redis; fi
   pull_policy=(--pull never)
 elif [[ $action == up ]]; then
@@ -342,8 +427,14 @@ if [[ $action == check || $action == guide ]]; then
   cmp -s "$env_file" .env || fail "deploy/.env changed. Restart the guide before starting services."
   pull_images
 fi
-if [[ $action == guide || $action == nightly || ( $action == up && -n $tag ) ]]; then upgrade_check; fi
-if [[ $action == guide || ( $action == up && $prepull == true ) ]]; then
+if [[ $action == guide || $action == nightly || ( $action == up && -n $tag ) ]]; then
+  upgrade_check
+  check_existing_mounts
+  if [[ -e $tmp/prewarm.json ]]; then
+    cmp -s "$tmp/prewarm.json" .substrate-prewarm.json || fail "Substrate prewarm receipt changed. Recheck all roles before switching."
+  fi
+fi
+if [[ $action == guide || ( $action == up && -n $tag ) ]]; then
   cmp -s "$env_file" .env || fail "deploy/.env changed during preflight."
 elif [[ $action == nightly ]]; then
   cmp -s "$tmp/original" .env || fail "deploy/.env changed during preflight."

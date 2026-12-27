@@ -2,6 +2,19 @@
 set -euo pipefail
 source fixtures/compose-rollback/stack.sh baseline candidate
 review baseline
+baseline_state=$(active_stack)
+commit=$(git -C "$root/candidate" rev-parse HEAD)
+probe=(bash "$root/fixtures/compose-release/candidate-review.sh" "v0.0.0-dev.$commit" "$commit" "")
+if "${probe[@]}" "$RUNNER_TEMP/missing.image" "$revision" > "$RUNNER_TEMP/missing.log" 2>&1; then exit 1; fi
+grep -Fq 'Missing verified Substrate supervisor.' "$RUNNER_TEMP/missing.log"
+check_baseline
+# Deliberately request the wrong synthetic revision. The candidate's handler must reject the first review.
+if "${probe[@]}" "$RUNNER_TEMP/candidate.image" "$(printf '%040d' 0)" > "$RUNNER_TEMP/rejected.log" 2>&1; then exit 1; fi
+grep -Fq 'Candidate first review failed.' "$RUNNER_TEMP/rejected.log"
+test ! -e "$RUNNER_TEMP/candidate-review.json"
+check_baseline
+"${probe[@]}" "$RUNNER_TEMP/candidate.image" "$revision"
+check_baseline
 compose stop web server docker-capture
 original_tasks=$(tasks)
 test "$(tasks | wc -l)" = 2
