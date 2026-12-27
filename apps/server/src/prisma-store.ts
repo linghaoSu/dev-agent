@@ -812,15 +812,7 @@ export interface PrismaTaskStoreTransactionClient {
   auditEvent: Pick<PrismaAuditEventDelegate, "create">;
   $queryRaw: PrismaTaskStoreClient["$queryRaw"];
   agentSession: Pick<PrismaAgentSessionDelegate, "upsert" | "findUnique" | "updateMany" | "deleteMany">;
-  task: {
-    findFirst: PrismaTaskDelegate["findFirst"];
-    findMany: PrismaTaskDelegate["findMany"];
-    findUnique: PrismaTaskDelegate["findUnique"];
-    create: PrismaTaskDelegate["create"];
-    update: PrismaTaskDelegate["update"];
-    updateMany: PrismaTaskDelegate["updateMany"];
-    deleteMany: PrismaTaskDelegate["deleteMany"];
-  };
+  task: PrismaTaskDelegate;
   agentLog: Pick<PrismaAgentLogDelegate, "create" | "deleteMany">;
   tokenUsageIngestState: PrismaTokenUsageIngestStateDelegate;
   tokenUsageEvent: Pick<PrismaTokenUsageEventDelegate, "createMany">;
