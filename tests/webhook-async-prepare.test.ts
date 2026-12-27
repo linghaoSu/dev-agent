@@ -6166,9 +6166,10 @@ describe("webhook async preparation", () => {
     const live = { project_id: 123, iid: 45, source_project_id: 123, target_project_id: 123, source_branch: "feature",
       target_branch: "main", sha: headSha, diff_refs: { head_sha: headSha }, state: "opened", draft: true };
     const getMergeRequest = vi.fn(async () => live);
+    const { gitlab, cache } = enforceGateDeps(store, config);
     const app = await createServerApp({ config, store, queue, runner: {} as DockerAgentRunner,
       gitlabClient: { getMergeRequest, createMergeRequestNote: async () => ({ id: 901 }) },
-      launchGate: createTaskLaunchGate({ ...enforceGateDeps(store, config), config, store,
+      launchGate: createTaskLaunchGate({ gitlab, cache, config, store,
         runnerSupport: createAddonRunnerSupport(config, dispatcher) }) });
     let note = 500;
     const approve = async (id: number, branch = "feature") => {
