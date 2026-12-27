@@ -5164,22 +5164,33 @@ export class InMemoryStore implements TaskStore {
   }
 
   async listPendingPlanArtifacts(): Promise<PendingPlanArtifact[]> {
+    const directTasks = Array.from(this.tasks.values()).filter((task) =>
+      (task.trigger === "ISSUE_PLANNED_IMPLEMENTATION" || isNoPlanTask(task)) && isEffectiveNoPlanTask(task));
     const issueArtifacts = Array.from(this.issuePlanArtifacts.values())
       .filter((artifact) => artifact.approvalStatus === "PENDING")
+      .filter((artifact) => !directTasks.some((task) => task.trigger === "ISSUE_PLANNED_IMPLEMENTATION" &&
+        task.project.id === artifact.projectId && task.issue?.iid === artifact.issueIid && task.createdAt > artifact.createdAt))
       .flatMap((artifact) => {
         const task = this.tasks.get(artifact.taskId);
         return task ? [{ type: "issue" as const, artifact, task }] : [];
       });
     const mergeRequestArtifacts: PendingPlanArtifact[] = [];
+    // The latest published plan is a boundary even after it has been archived.
+    // With no live head, looking up the latest *unarchived* plan revives an older head.
+    const latestByMr = new Map<string, MergeRequestPlanArtifact>();
     for (const artifact of this.mergeRequestPlanArtifacts.values()) {
+      const key = makeMergeRequestLifecycleKey(artifact.projectId, artifact.mergeRequestIid);
+      const prior = latestByMr.get(key);
+      if (!prior || prior.generation <= artifact.generation) latestByMr.set(key, artifact);
+    }
+    for (const artifact of latestByMr.values()) {
       if (artifact.approvalStatus !== "PENDING") continue;
       const { projectId, mergeRequestIid, headSha, generation } = artifact;
       const current = this.mergeRequestLifecycles.get(makeMergeRequestLifecycleKey(projectId, mergeRequestIid));
       if (current && (current.status !== "OPEN" || current.generation !== generation)) continue;
-      if (current?.headSha ? current.headSha !== headSha
-        : this.latestMergeRequestPlanArtifact(projectId, mergeRequestIid)?.id !== artifact.id) continue;
-      const direct = await this.getLatestMergeRequestNoPlanTask(projectId, mergeRequestIid, headSha, generation);
-      if (direct && direct.createdAt > artifact.createdAt && isEffectiveNoPlanTask(direct)) continue;
+      if (current?.headSha && current.headSha !== headSha) continue;
+      if (directTasks.some((task) => task.project.id === projectId && task.mergeRequest?.iid === mergeRequestIid &&
+        task.headSha === headSha && (task.generation ?? 1) === generation && task.createdAt > artifact.createdAt)) continue;
       const task = this.tasks.get(artifact.taskId);
       if (task) mergeRequestArtifacts.push({ type: "merge_request", artifact, task });
     }
@@ -6974,11 +6985,12 @@ export function isNoPlanTask(task: Pick<Task, "trigger" | "command">): boolean {
     task.command.noPlan === true;
 }
 
+export const EFFECTIVE_DIRECT_IMPLEMENTATION_STATUSES: readonly Task["status"][] = [
+  "PENDING", "RUNNING", "COMPLETED", "COMPLETED_WITH_POLICY_VIOLATION",
+];
+
 export function isEffectiveNoPlanTask(task: Pick<Task, "status">): boolean {
-  return task.status === "PENDING" ||
-    task.status === "RUNNING" ||
-    task.status === "COMPLETED" ||
-    task.status === "COMPLETED_WITH_POLICY_VIOLATION";
+  return EFFECTIVE_DIRECT_IMPLEMENTATION_STATUSES.includes(task.status);
 }
 
 /** A delivery can only reserve its original, public AX question for this pinned note. */
