@@ -2607,6 +2607,8 @@ export interface TaskLogStore {
   getLogPage(taskId: string, input?: GetLogPageInput): Promise<TaskLogPage>;
   /** `filter.projectId` drops events without a project id (ingested before the column existed). */
   listTokenUsageEvents(startAt: string, endAt: string, filter?: TokenUsageEventFilter): Promise<TokenUsageEvent[]>;
+  /** Current local OAuth identities only, without loading token material. */
+  listUsageActorNames(gitlabUserIds: number[]): Promise<Map<number, string>>;
   backfillTokenUsage(): Promise<number>;
 }
 
@@ -3953,6 +3955,15 @@ export class InMemoryStore implements TaskStore {
       // Stable sort + Map insertion order keeps same-millisecond events in
       // ingestion order; the previous id tie-break was random (UUID-derived).
       .sort((left, right) => left.timestamp.localeCompare(right.timestamp));
+  }
+
+  async listUsageActorNames(gitlabUserIds: number[]): Promise<Map<number, string>> {
+    const names = new Map<number, string>();
+    for (const id of gitlabUserIds) {
+      const user = this.gitlabUserCredentials.get(id);
+      if (user) names.set(id, user.username);
+    }
+    return names;
   }
 
   async backfillTokenUsage(): Promise<number> {

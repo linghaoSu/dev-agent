@@ -541,6 +541,10 @@ interface PrismaGitLabContextSnapshotDelegate {
 }
 
 interface PrismaGitLabUserCredentialDelegate {
+  findMany(args: {
+    where: { gitlabUserId: { in: number[] } };
+    select: { gitlabUserId: true; username: true };
+  }): Promise<Pick<PrismaGitLabUserCredentialRow, "gitlabUserId" | "username">[]>;
   findUnique(args: Prisma.GitLabUserCredentialFindUniqueArgs): Promise<PrismaGitLabUserCredentialRow | null>;
   upsert(args: Prisma.GitLabUserCredentialUpsertArgs): Promise<PrismaGitLabUserCredentialRow>;
   update(args: Prisma.GitLabUserCredentialUpdateArgs): Promise<PrismaGitLabUserCredentialRow>;
@@ -2223,6 +2227,14 @@ export class PrismaTaskStore implements TaskStore {
       orderBy: [{ timestamp: "asc" }, { id: "asc" }],
     });
     return rows.map(tokenUsageEventFromRow);
+  }
+
+  async listUsageActorNames(gitlabUserIds: number[]): Promise<Map<number, string>> {
+    const users = await this.prisma.gitLabUserCredential.findMany({
+      where: { gitlabUserId: { in: gitlabUserIds } },
+      select: { gitlabUserId: true, username: true },
+    });
+    return new Map(users.map(({ gitlabUserId, username }) => [gitlabUserId, username]));
   }
 
   async backfillTokenUsage(): Promise<number> {
