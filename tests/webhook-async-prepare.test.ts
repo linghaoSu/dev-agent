@@ -376,10 +376,14 @@ describe("task execution evidence", () => {
 });
 
 describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
-  it.each(["review_followup", "pipeline_auto_fix", "cancel_preview", "slash_fix", "slash_fix_after_docker", "agy_proposal", "retry_preview"])("binds the first %s to a plan, then publishes only after approval", async scenario => {
-    const agy = scenario === "agy_proposal";
+  it.each([
+    "review_followup", "pipeline_auto_fix", "cancel_preview", "slash_fix", "slash_fix_after_docker",
+    "agy_proposal", "retry_preview", "retry_git_readback", "agy_retry_preview", "agy_retry_git_readback",
+  ])("binds the first %s to a plan, then publishes only after approval", async scenario => {
+    const agy = scenario.startsWith("agy_");
     const retained = scenario === "slash_fix_after_docker";
-    const kind = retained || agy || scenario === "retry_preview" ? "slash_fix" : scenario === "cancel_preview" ? "pipeline_auto_fix" : scenario;
+    const retryPreview = scenario.endsWith("retry_preview") || scenario.endsWith("retry_git_readback");
+    const kind = retained || agy || retryPreview ? "slash_fix" : scenario === "cancel_preview" ? "pipeline_auto_fix" : scenario;
     const native = backend === "substrate";
     const pipeline = kind === "pipeline_auto_fix";
     const browser = kind === "slash_fix";
@@ -536,14 +540,14 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
       let body = "";
       for await (const chunk of request) body += chunk;
       requests.push({ method: request.method, path: request.url, body: JSON.parse(body) });
-      if (scenario === "retry_preview" && requests.length === 1) {
+      if (scenario.endsWith("retry_preview") && requests.length === 1) {
         response.writeHead(422, { "x-preview-stage": "api", "x-preview-proof": JSON.stringify({
           v: 1, step: "a".repeat(64), loginMs: 0, pageMs: 4, apiMs: 1, apiRef: 2, versionMatch: true,
           apiAvailable: true, reason: "comparison_failed", totalMatches: true, fieldsMatch: false,
         }) }).end("private");
         return;
       }
-      if (scenario === "retry_preview") {
+      if (retryPreview) {
         response.setHeader("x-preview-proof", JSON.stringify({ v: 1, step: "a".repeat(64), loginMs: 0, pageMs: 3, apiMs: 2,
           apiRef: 2, versionMatch: true, apiAvailable: true, totalMatches: true, fieldsMatch: true }));
       }
@@ -702,21 +706,69 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
           return audit(event);
         });
       }
-      const retry = () => app.inject({ method: "POST", url: `/api/tasks/${approved.taskId}/rerun`, payload: {} });
-      if (scenario === "retry_preview") {
+      const retry = (payload = {}) => app.inject({ method: "POST", url: `/api/tasks/${approved.taskId}/rerun`, payload });
+      if (retryPreview) {
+        const compare = scenario.endsWith("retry_git_readback")
+          ? vi.spyOn(gitlabClient, "compareRefs").mockRejectedValueOnce(new Error("private GitLab outage")) : undefined;
         await worker.processTask(approved.taskId);
         const published = await head();
         expect(published).not.toBe(base);
-        const failed = await store.getTask(approved.taskId);
-        expect(failed, failed?.errorMessage).toMatchObject({ status: "FAILED",
-          payload: { fixPreviewRetry: { taskId: approved.taskId, sha: published, evidence: {
+        const failed = (await store.getTask(approved.taskId))!;
+        expect(failed.status, failed.errorMessage).toBe("FAILED");
+        expect(failed.errorMessage).not.toContain("private");
+        if (compare) {
+          expect(compare.mock.calls[0]).toEqual([123, base, published, expect.any(AbortSignal)]);
+          expect(requests).toHaveLength(0);
+          if (!native && !agy) {
+            expect(failed.payload).not.toHaveProperty("fixPreviewRetry");
+            expect(await effect(failed.id)).toBeUndefined();
+            return;
+          }
+          expect(failed.payload).toMatchObject({
+            substrateApprovedMrPublication: { published: true, headSha: published },
+            fixPreviewRetry: { taskId: failed.id, sha: published, evidence: { reason: "evidence_missing" } },
+          });
+          // A retry marker alone cannot replace the original publication receipt.
+          const payload = failed.payload as Record<string, unknown>;
+          const receipt = payload.substrateApprovedMrPublication as Record<string, unknown>;
+          for (const invalid of [undefined, { ...receipt, published: false }, { ...receipt, headSha: base }]) {
+            await store.updateTask(failed.id, { payload: { ...payload, substrateApprovedMrPublication: invalid } });
+            expect((await retry()).statusCode).toBe(409);
+          }
+          await store.updateTask(failed.id, { payload });
+          expect(compare).toHaveBeenCalledOnce();
+          compare.mockResolvedValueOnce({ diffs: [] });
+          expect((await retry()).statusCode).toBe(409);
+          expect(requests).toHaveLength(0);
+        } else {
+          expect(failed.payload).toMatchObject({ fixPreviewRetry: { taskId: approved.taskId, sha: published, evidence: {
             failedStage: "api", reason: "comparison_failed", fieldsMatch: false, totalMatches: true,
-          } } } });
-        expect(failed?.errorMessage).not.toContain("private");
+          } } });
+        }
+        if (agy && !compare) {
+          expect((await retry({ agent: "codex" })).statusCode).toBe(400);
+          expect((await retry({ model: "other" })).statusCode).toBe(400);
+          const payload = failed.payload as Record<string, unknown>;
+          const receipt = payload.substrateApprovedMrPublication as Record<string, unknown>;
+          for (const invalid of [{ candidateTree: base }, { agyLine: 2 }, { approverUserId: 7 }]) {
+            await store.updateTask(failed.id, { payload: { ...payload, substrateApprovedMrPublication: { ...receipt, ...invalid } } });
+            expect((await retry()).statusCode).toBe(409);
+          }
+          await store.updateTask(failed.id, { payload });
+          vi.spyOn(gitlabClient, "getProject").mockResolvedValueOnce({ id: 123, path_with_namespace: "other/project" });
+          expect((await retry()).statusCode).toBe(409);
+          vi.spyOn(gitlabClient, "getProjectMemberAccessLevel").mockResolvedValueOnce(20);
+          expect((await retry()).statusCode).toBe(409);
+          const bindings = await store.listCredentialBindingsForTargets([{ targetKind: "system" }]);
+          vi.spyOn(store, "listCredentialBindingsForTargets").mockResolvedValueOnce(
+            bindings.map(binding => ({ ...binding, id: "rebound-" + binding.id })));
+          expect((await retry()).statusCode).toBe(409);
+          expect(requests).toHaveLength(1);
+        }
         const live = await getMergeRequest();
         getMergeRequest.mockResolvedValueOnce({ ...live, diff_refs: { ...live.diff_refs, head_sha: base } });
         expect((await retry()).statusCode).toBe(409);
-        expect(requests).toHaveLength(1);
+        expect(requests).toHaveLength(compare ? 0 : 1);
         expect(await effect(approved.taskId)).toEqual({ stage: "pushed", source: "source-branch", headSha: published });
         const result = await retry();
         expect(result.statusCode, result.body).toBe(200);
@@ -728,10 +780,15 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
         expect((await retry()).statusCode).toBe(409);
         expect(await head()).toBe(published);
         expect(queue.enqueue).toHaveBeenCalledTimes(2);
-        expect(requests).toHaveLength(2);
-        expect(requests.shift()).toEqual(requests[0]);
+        if (compare) {
+          expect(compare).toHaveBeenCalledTimes(3);
+          expect(pushes).toEqual([published]);
+        } else {
+          expect(requests).toHaveLength(2);
+          expect(requests.shift()).toEqual(requests[0]);
+        }
       }
-      const implementation = scenario === "retry_preview" ? (await store.getTask(approved.taskId))! : await run(approved.taskId);
+      const implementation = retryPreview ? (await store.getTask(approved.taskId))! : await run(approved.taskId);
       expect(implementation.status).toBe("COMPLETED");
       expect(await effect(implementation.id)).toEqual(browser || pipeline
         ? { stage: "verified", source: browser ? "playwright" : "pipeline", headSha: await head() }
@@ -763,7 +820,7 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
       expect(await git(root, "show", "-s", "--format=%ae", ref)).toBe(approver.email);
       expect(await store.getMergeRequestLifecycle(123, 45)).toMatchObject({ headSha: await head() });
       if (browser) {
-        if (scenario === "retry_preview") expect(implementation.payload).toMatchObject({
+        if (retryPreview) expect(implementation.payload).toMatchObject({
           fixPreview: { evidence: { retry: true, versionMatch: true, fieldsMatch: true, totalMatches: true } },
         });
         expect(requests).toEqual([{ method: "POST", path: "/verify", body: { taskId: approved.taskId, projectId: 123, iid: 45,

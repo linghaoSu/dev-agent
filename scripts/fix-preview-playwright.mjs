@@ -76,7 +76,6 @@ async function revisionStatus(probes, key, signal, read) {
 // Only the verifier sees the response or business data. The trusted module
 // compares the actual page and API, and returns an aggregate for this attempt.
 async function compareApi(project, page, state, response, proof) {
-  if (response) delete proof.apiMs;
   if (!response || !response.ok() || response.status() === 202 || await response.finished()) {
     proof.reason = statusReason(response?.status()) ?? "api_unavailable";
     throw new Error("API unavailable");
@@ -187,6 +186,8 @@ async function verify(browser, probes, project, { projectId, taskId, sourceBranc
       if (url.pathname !== apiPath || !allowed(url)) return;
       apiRequest = request;
       apiResponse = undefined;
+      // Null means no matching request ran. A failed request has no measured response.
+      if (proof.apiMs === null) delete proof.apiMs;
     });
     page.on("response", response => {
       const url = new URL(response.url());
@@ -342,7 +343,7 @@ async function verify(browser, probes, project, { projectId, taskId, sourceBranc
     if (checkedRequest !== apiRequest) {
       delete proof.fieldsMatch;
       delete proof.totalMatches;
-      proof.apiMs = null;
+      delete proof.apiMs;
       delete proof.apiAvailable;
       proof.reason = "api_unavailable";
       comparisonError ??= new Error("API check failed");
@@ -407,19 +408,24 @@ export function previewServer(browser, projects) {
     const timings = { v: 1 };
     let since = performance.now();
     const setStage = (next, detail = next) => {
+      if (since === undefined) return;
       const now = performance.now();
+      const elapsed = Math.round(now - since);
       // A failed comparison can be reported after revision verification. Keep its actual interval.
-      timings[step + "Ms"] ??= Math.round(now - since);
-      if (!next) return;
+      timings[step + "Ms"] ??= elapsed;
       const key = stage === "login" ? "loginMs" : stage === "browser" ? "browserMs"
         : ["navigation", "check", "revision"].includes(stage) ? "pageMs" : null;
-      if (key) proof[key] = (proof[key] ?? 0) + Math.round(now - since);
+      if (key) proof[key] = (proof[key] ?? 0) + elapsed;
+      if (!next) {
+        since = undefined;
+        return;
+      }
       since = now;
       stage = next;
       step = detail;
     };
     const finish = () => {
-      setStage(stage);
+      setStage(); // Binding and browser startup may have failed before a context existed.
       response.setHeader("x-preview-proof", JSON.stringify(proof));
       response.setHeader("x-preview-timings", JSON.stringify(timings));
     };

@@ -69,6 +69,21 @@ export function FixPreviewSummary({ task, preview, locale }: {
   const duration = (ms?: number | null) => ms === null ? t("未执行", "Not run")
     : ms === undefined || !Number.isFinite(ms) || ms < 0 ? unavailable
       : ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(2)} s`;
+  const longestStep = () => {
+    if (facts?.source !== "playwright") return;
+    // Browser setup is inside preparation. API requests can overlap page work.
+    const measured = [];
+    for (const stage of ["queue", "prepare", "login", "page"] as const) {
+      const ms = durations[stage];
+      if (ms === null) continue;
+      if (ms === undefined || !Number.isFinite(ms) || ms < 0) return;
+      measured.push({ label: labels[stage], ms });
+    }
+    const [first, second] = measured.sort((a, b) => b.ms - a.ms);
+    if (!second || duration(first.ms) === duration(second.ms)) return;
+    return t(` · 已记录的串行步骤中，${first.label}耗时最长（${duration(first.ms)}）`,
+      ` · Longest measured sequential step · ${first.label} (${duration(first.ms)})`);
+  };
   const locate = () => {
     if (!times.current || !failed.current) return;
     times.current.open = true;
@@ -94,7 +109,7 @@ export function FixPreviewSummary({ task, preview, locale }: {
         <TaskFact label={t("页面与接口字段", "Fields")} value={compare(facts?.fieldsMatch)} />
       </div>
       <details className="review-overview-runtime" ref={times}>
-        <summary>{t("复验步骤与耗时", "Preview steps and timings")} · {source} <ChevronDown aria-hidden="true" size={15} /></summary>
+        <summary>{t("复验步骤与耗时", "Preview steps and timings")} · {source}{longestStep()} <ChevronDown aria-hidden="true" size={15} /></summary>
         <div>
           {previous?.evidence?.reason && <p>{t("上次复验", "Previous attempt")} · {failures[previous.evidence.reason][en ? 1 : 0]}</p>}
           <p className="review-view-tasks-hint">{facts?.retry
