@@ -11,12 +11,14 @@ const sha = "b".repeat(40);
 let served = "a".repeat(40), login = 0, outside = 0, redirect = "/site-9/";
 let child = sha, mounted = true;
 let assetStatus = 304;
+let shellLoads = 0, requestAfterLogin = true;
 let apiStatus = 200, rows = ["synthetic"], latestProof;
 let overlap;
 execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost",
   "-keyout", "/tmp/key", "-out", "/tmp/cert"], { stdio: "ignore" });
 const site = createServer({ key: readFileSync("/tmp/key"), cert: readFileSync("/tmp/cert") }, (req, res) => {
   if (req.url === "/shell-9") {
+    shellLoads++;
     return res.writeHead(200, { "content-type": "text/html" }).end(mounted
       ? '<script>window.mount = () => fetch("/ui/app-9/?live").then(r => r.text())</script>'
       : '<script>window.mount = () => "shell only"</script>');
@@ -35,6 +37,7 @@ const site = createServer({ key: readFileSync("/tmp/key"), cert: readFileSync("/
       '<body><button onclick="fetch(\'/api/items\').then(r=>r.json()).then(rows=>document.querySelector(\'output\').textContent=rows.join())">Filter</button>' +
       '<output></output><img src="/site-90/other"></body>');
   }
+  if (req.url === "/auth/landing") return res.writeHead(200, { "content-type": "text/html" }).end("Signed in");
   if (req.url === "/auth/start") {
     login++;
     return res.writeHead(302, { location: "/auth/finish" }).end();
@@ -135,6 +138,22 @@ const verifier = previewServer({
     const actual = await response.json();
     return { empty: !actual.length, fieldsMatch: actual[0] === "synthetic" };
   },
+}, 21: {
+  previewUrl: origin + "/shell-{iid}", revisionPath: "/ui/app-{iid}/", paths: ["/auth/", "/api/"],
+  reuseLoginLanding: true, apiPath: "/api/items",
+  async login(page) {
+    await page.evaluate(() => fetch("/api/items").then(r => r.text()));
+    await page.goto(origin + "/auth/start", { waitUntil: "commit" });
+  },
+  async check(page) {
+    await page.waitForLoadState("domcontentloaded");
+    await page.evaluate(() => window.mount());
+    if (requestAfterLogin) await page.evaluate(() => fetch("/api/items").then(r => r.text()));
+    return 1;
+  },
+  async compare(_page, _state, response) {
+    return { fieldsMatch: (await response.json())[0] === "synthetic", empty: false };
+  },
 } });
 const socketPath = "/tmp/fix-preview.sock";
 await once(verifier.listen(socketPath), "listening");
@@ -147,7 +166,7 @@ function verify(projectId = 17, stage, binding = {}) {
       resolve([res.statusCode, body, ...(stage ? [res.headers["x-preview-stage"]] : [])]);
     });
     req.on("error", reject);
-    req.end(JSON.stringify({ projectId, iid: 9, previewUrl: origin + (projectId === 18 ? "/shell-9" : "/site-9"), sha,
+    req.end(JSON.stringify({ projectId, iid: 9, previewUrl: origin + ([18, 21].includes(projectId) ? "/shell-9" : "/site-9"), sha,
       taskId: "task-" + account, sourceBranch: "preview", ...binding }));
   });
 }
@@ -176,9 +195,20 @@ try {
   assetStatus = 302;
   assert.deepEqual(await verify(18, true), [422, "", "revision"]);
   assetStatus = 304;
+  shellLoads = 0;
+  assert.deepEqual(await verify(21), ok);
+  assert.equal(shellLoads, 2, "the sign-in return already loaded the shell");
+  requestAfterLogin = false;
+  assert.deepEqual(await verify(21, true), [422, "", "api"]);
+  requestAfterLogin = true;
+  redirect = "/auth/landing";
+  assert.deepEqual(await verify(21), ok);
+  redirect = "/shell-9";
   child = "a".repeat(40);
+  assert.deepEqual(await verify(21), [422, ""]);
   assert.deepEqual(await verify(18), [422, ""]);
   mounted = false;
+  assert.deepEqual(await verify(21, true), [422, "", "revision"]);
   assert.deepEqual(await verify(18), [422, ""]);
   redirect = "/site-9/";
   assert.deepEqual(await verify(20), ok);

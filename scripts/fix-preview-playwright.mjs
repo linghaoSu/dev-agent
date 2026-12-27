@@ -81,7 +81,11 @@ async function verify(browser, project, { projectId, taskId, sourceBranch, iid, 
         location.href !== preview.origin + apiPath || location.pathname !== apiPath) throw new Error("Invalid API binding");
     proof.apiRef = index + 1;
   }
-  proof.step = createHash("sha256").update(JSON.stringify([projectId, previewUrl, paths, apiPath, !!project.login])).digest("hex");
+  const reuseLanding = project.reuseLoginLanding === true;
+  if (reuseLanding && (!revisionPath || !project.login || !apiPath)) throw new Error("Incomplete login landing checks");
+  const steps = [projectId, previewUrl, paths, apiPath, !!project.login];
+  if (reuseLanding) steps.push("login-landing");
+  proof.step = createHash("sha256").update(JSON.stringify(steps)).digest("hex");
   if (expectedStep !== undefined && expectedStep !== proof.step) throw new Error("Preview changed");
   if (project.authorize && await project.authorize({ projectId, taskId, sourceBranch, iid, previewUrl, sha, signal }) !== true) {
     throw new Error("Preview unavailable");
@@ -115,12 +119,14 @@ async function verify(browser, project, { projectId, taskId, sourceBranch, iid, 
     }
     const page = await context.newPage();
     let apiResponse, loginFailure;
+    const authenticatedRequests = new WeakSet();
     let signingIn = false;
     page.on("response", response => {
       const url = new URL(response.url());
       if (!allowed(url)) return;
       if (signingIn && response.request().isNavigationRequest()) loginFailure = statusReason(response.status());
-      if (url.pathname === apiPath && ["fetch", "xhr"].includes(response.request().resourceType())) apiResponse = response;
+      if (url.pathname === apiPath && ["fetch", "xhr"].includes(response.request().resourceType()) &&
+          (!reuseLanding || authenticatedRequests.has(response.request()))) apiResponse = response;
     });
     // Playwright routes see only the first URL of a redirected navigation.
     // Chromium pauses each hop, including an SSO form submission and its redirects.
@@ -171,6 +177,7 @@ async function verify(browser, project, { projectId, taskId, sourceBranch, iid, 
       try {
         const checkRevision = revisionPath === url.pathname && ["fetch", "xhr"].includes(request.resourceType());
         const afterLogin = authenticated;
+        if (reuseLanding && afterLogin && url.pathname === apiPath) authenticatedRequests.add(request);
         response = await route.fetch({ maxRedirects: 0 });
         // A cached shell asset may revalidate during the post-login reload.
         // A 304 has no new destination and still cannot prove a revision below.
@@ -223,10 +230,14 @@ async function verify(browser, project, { projectId, taskId, sourceBranch, iid, 
     if (revisionPath && project.login) {
       setStage("navigation");
       authenticated = true;
-      const landing = await page.goto(previewUrl, { waitUntil: "domcontentloaded" });
-      if (landing && !landing.ok()) {
-        proof.reason = statusReason(landing.status()) ?? "navigation_failed";
-        throw new Error("Navigation failed");
+      // Reuse only the exact SSO return page. We still require a fresh revision request and API comparison below.
+      const current = new URL(page.url());
+      if (!reuseLanding || !allowed(current) || current.pathname !== preview.pathname) {
+        const landing = await page.goto(previewUrl, { waitUntil: "domcontentloaded" });
+        if (landing && !landing.ok()) {
+          proof.reason = statusReason(landing.status()) ?? "navigation_failed";
+          throw new Error("Navigation failed");
+        }
       }
     }
     setStage("check");

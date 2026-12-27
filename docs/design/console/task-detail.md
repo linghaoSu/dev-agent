@@ -1,6 +1,10 @@
+<script setup>
+import previewUrl from './task-preview-evidence.html?url'
+</script>
+
 # Task detail
 
-The [desktop preview and recovery prototype](./task-preview-evidence.html) is exported from the Dev Agent Open Design project, `Task-Preview-Evidence-Desktop.html`. It uses the existing queue and task overview with synthetic records. Open the file locally and select a queue entry. The failure action expands and focuses the affected step. Rechecking preserves the published commit and previous result. A partial receipt leaves the comparison unknown, and a queued review shows the scheduling reason. No action sends a request.
+<a :href="previewUrl" download="task-preview-evidence.html">Download the desktop preview and recovery prototype</a> from the Dev Agent Open Design project. Open the file locally and select a queue entry. Selecting a failed step expands and focuses it. Rechecking preserves the published commit and previous result. A partial receipt leaves the comparison unknown, and a queued review shows why it is waiting. The prototype uses synthetic records and makes no network requests.
 
 The [Open Design keyframe](./task-detail.jpg) uses synthetic data. The console fits actions into the title row to keep short terminal panels usable. The tab rail follows the title and a compact line containing Agent, model and credential source.
 
