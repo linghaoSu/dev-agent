@@ -30,3 +30,43 @@ Docker 根据本次 Worker 认领期间的进程退出结果或已恢复的回�
 | 浏览器 | 记录浏览器、入口、实测值和证据。区分实际应用预览与单文件隔离回放。仅执行脚本时，浏览器验收仍待完成。 |
 
 例如，在页面上并排展示 2 与 3 的合计和刷新次数。先用刷新次数作为求和初值以复现错误。改为从零开始求和后，次数从 0 递增到 3，合计应始终为 5。样例和两条目标分支都与发布隔离。经授权在实际环境演练时，保留 Draft 状态，私有证据留在对应任务中。单独列出不支持的步骤、意外切换后端或证据缺失的情况。
+
+### 按入口核对调用证据
+
+在 GitHub Actions 中让已启用的两端分别处理同一合成样例。以上面的计数器为例，固定样例版本、操作者角色和响应。GitLab 评论通过 `GET /api/projects/:projectId/gitlab-notes/:noteId` 核对处理决定、任务与状态评论。重投同一事件，确认没有重复建任务或发布。其他事件按触发类型和新增任务 ID 关联。只有启动执行器的步骤才核对前述执行证据。
+
+下列测试名省略 `tests/` 路径和 `.test.ts` 后缀。用 `trigger-traits` 核对任务分类，用 `task-create-launch-gate` 核对准入。记录所选作业中实际运行的用例。
+
+| 入口 | 已配置路由应核对的结果 | 测试名 |
+| --- | --- | --- |
+| MR 指派、`/review`、新提交、控制台重试 | 核对提交和变更行。比较首轮与同版本重试的语言指令次数及工具数。独立新请求读取当前设置。 | `webhook-async-prepare`、`worker-preparation`、`operator-review-rerun` |
+| `/fix`、`/batch`、符合条件的讨论回复或失败流水线 | 追溯到待批 MR 计划，批准前源分支不变。另测经授权的 MR `--no-plan`。 | `webhook-async-prepare`、`substrate-review-dispatch` |
+| Issue 指派与标签 | 分别检查指派提示、`kind/bug` 计划和 `copilot/planned` 实施。 | `webhook-async-prepare`、`substrate-review-dispatch` |
+| MR 或 Issue 的 `/plan revise` 和 `/plan approve` | 核对最新计划哈希、批准人及唯一提交或 Draft MR。拒绝过期审批。 | `webhook-async-prepare`、`worker`、`substrate-review-dispatch` |
+| `/ci-commits` 和 `/ci-rebase` | 核对提交数、文件树和远端分支。源提交变化时拒绝发布。 | `worker`、Docker 工作流 `docker-issue-plan.yml` |
+| MR 公开 `/ask` | Docker 核对评论和活跃会话所用助手。Substrate 可按用户、凭据、评审和版本关联已发布回答。仅凭讨论串编号不能选取上轮回答。 | `webhook-async-prepare`、`substrate-public-mr-question`、`public-mr-ask-evidence` |
+| 私有问答与追问 | 指定同一父问题，比较模型收到的指令次数，拒绝其他用户读取。 | `prisma-store.integration`、`review-view-question-service` |
+| `/session open`、`url`、重连与 `close` | 核对归属、原终端及关闭后的清理。仅收到链接无法证明进程已启动。 | `session-manager`、`session-pty-startup`、`auth-boundary` |
+| 审查视图、版本说明、悬浮查询 | 核对保存的版本和文件。分别验证悬浮查询和模型生成。 | `review-view-task`、`review-view-compare-api`、`review-view-hover` |
+| Playwright | 核对允许来源、截图、录像和清理。浏览器关闭时工具数和使用指引数均为零。 | 工作流 `docker-playwright-task.yml` 和 `substrate-playwright.yml`、`worker-preparation` |
+| 画像采集、依赖扫描、变更通知 | 核对项目版本和产物。清单扫描可直接读取 GitLab，无需启动沙箱。 | `profile-harvest-worker`、`dependency-scan-lane`、`profile-change-notice` |
+| `/help`、`/plan status`、`/clear-context` 和 `/cancel` | 核对响应或状态变化，确认没有发起新推理。 | `commands`、`webhook-async-prepare` |
+
+旧 Selenium 驱动的检查各有用途。`runner-image` 检查镜像定义，`docker-runner-container-launch` 识别继承的旧环境变量，`runner` 检查容器重建，`prompts` 检查工具指引。删减样例前，先找出覆盖相同入口、后端、失败原因和可观察结果的替代用例。
+
+跳过和不支持的路径分别记录。使用 GitLab、模型或 Actor 替身时，对应的真实发布、部署环境推理和集群清理仍待验证。对照记录只保留脱敏引用、类别和计数。
+
+### 移交最小回归样例
+
+在待验版本的 **CI and release images** 中确认 `validate` 实际执行了 `pnpm test`，且包含 `tests/webhook-async-prepare.test.ts`。仅改文档时可能跳过这一步。最小对照取 `automatic MR repair on docker` 和 `automatic MR repair on substrate` 下的 `slash_fix`。
+
+1. 两端均对 `sum.js` 中的 `a + b + count` 发起 `/fix`。计划待批和拒绝 Reporter 审批后，源分支都应保持不变。
+2. Developer 批准后核对计划哈希。两端的计划与实施任务都应通过本端 `expectedBackend` 检查，指定另一端均返回 409。从本地源分支读回 `sum.js`，确认求和已改为 `a + b`，新提交的父提交和 `main` 仍指向原提交。
+3. 单列 `agy_proposal`。批准后由服务端发布，未再次调用模型。核对唯一一次推送和候选文件树。发布任务返回 409 时没有执行器证据。
+
+移交时逐端注明版本、作业链接和实测结果。样例使用本地 Git 和预览校验替身，以下各项在取得独立证据前保留待验，逐项注明负责人和下一步。
+
+- [ ] 从 GitLab 读回已发布的源提交和状态评论。
+- [ ] 在该提交上复审，核对原问题是否消失。
+- [ ] 打开计数器页面，确认计数从 0 到 3 时每次合计均为 5。
+- [ ] 确认部署环境的任务进程已退出、临时授权已撤销。

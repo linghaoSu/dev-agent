@@ -43,6 +43,46 @@ Test a rejected model request on the initial question and a follow-up. Only a fi
 
 Use **重新编辑** to restore a failed turn into an empty composer. Compare the parent, both sides of the diff and any column ranges before resending. Verify that a draft blocks replacement, missing context requires manual selection, and an image from a failed turn is never sent again automatically.
 
+### Trace each entry point
+
+Run the same synthetic case on each enabled backend in GitHub Actions. For the counter example above, keep the fixture revision, actor role and response fixed. For a GitLab comment, use `GET /api/projects/:projectId/gitlab-notes/:noteId` to match the decision, task and status note. Replay the same delivery and check that no second task or publication appears. For other events, match the trigger and new task ID. Compare the execution evidence above only when a runner starts.
+
+File names below omit `tests/` and `.test.ts`. Check `trigger-traits` for the classification and `task-create-launch-gate` for admission. Record which cases the selected jobs actually ran.
+
+| Entry | Expected evidence on the configured routes | Test names |
+| --- | --- | --- |
+| MR assignment, `/review`, new commit, console retry | Match the commit and changed line. Compare language and tool counts on the first run and same-revision retry. A fresh request uses current settings. | `webhook-async-prepare`, `worker-preparation`, `operator-review-rerun` |
+| `/fix`, `/batch`, eligible discussion or failed pipeline | Trace the source to a pending MR plan. The source ref stays unchanged until approval. Test authorized MR `--no-plan` separately. | `webhook-async-prepare`, `substrate-review-dispatch` |
+| Issue assignment and labels | Distinguish a handoff from `kind/bug` planning and `copilot/planned` implementation. Check each label separately. | `webhook-async-prepare`, `substrate-review-dispatch` |
+| MR or Issue `/plan revise` and `/plan approve` | Match the latest plan hash and approver to one commit or Draft MR. Reject stale approvals. | `webhook-async-prepare`, `worker`, `substrate-review-dispatch` |
+| `/ci-commits` and `/ci-rebase` | Check commit count, tree and remote ref. A stale source must prevent publication. | `worker`, Docker workflow `docker-issue-plan.yml` |
+| Public MR `/ask` | Docker checks the comment and any active session's agent. Substrate can bind a published answer by owner, credential, review and revision. A discussion ID alone selects no prior answer. | `webhook-async-prepare`, `substrate-public-mr-question`, `public-mr-ask-evidence` |
+| Private question and reply | Use the same explicit parent. Compare instruction counts at the model boundary. Deny another viewer. | `prisma-store.integration`, `review-view-question-service` |
+| `/session open`, `url`, reconnect and `close` | Verify ownership, the original terminal and cleanup. A link alone cannot prove a process started. | `session-manager`, `session-pty-startup`, `auth-boundary` |
+| Review view, comparison and hover | Match the saved revisions and file. Check hover separately from model generation. | `review-view-task`, `review-view-compare-api`, `review-view-hover` |
+| Playwright | Check the permitted origin, screenshot, recording and cleanup. With the browser off, verify zero browser tools and usage instructions. | Workflows `docker-playwright-task.yml` and `substrate-playwright.yml`, `worker-preparation` |
+| Profile collection, dependency scan and change notice | Match the project revision and output. A manifest scan may read GitLab without a sandbox. | `profile-harvest-worker`, `dependency-scan-lane`, `profile-change-notice` |
+| `/help`, `/plan status`, `/clear-context` and `/cancel` | Check the response or state change without a new inference. | `commands`, `webhook-async-prepare` |
+
+The retired Selenium checks cover different boundaries. `runner-image` checks image definitions, `docker-runner-container-launch` detects inherited variables, `runner` checks container replacement and `prompts` checks tool instructions. Before removing a fixture, identify another case covering the same entry, backend, failure and observable result.
+
+Record skipped or unsupported routes separately. With simulated GitLab, model or Actor calls, leave live publication, deployed inference and cluster cleanup unverified. Keep only redacted references, categories and counts in the comparison.
+
+### Hand off a minimal regression
+
+In **CI and release images** at the revision under review, check that `validate` ran `pnpm test` and included `tests/webhook-async-prepare.test.ts`. A documentation-only run can skip that step. Use `slash_fix` under `automatic MR repair on docker` and `automatic MR repair on substrate` as the smallest paired example.
+
+1. Both cases send `/fix` for `sum.js` with `a + b + count`. A pending plan and a Reporter's rejected approval must leave the source ref unchanged.
+2. After a Developer approves, match the plan hash. On each route the plan and implementation must each pass the matching `expectedBackend` check and return 409 for the opposite route. Read back `a + b` from the local source ref. Its parent and `main` must still point to the original commit.
+3. Keep `agy_proposal` separate. The server publishes the approved proposal without another model call. Check the single push and candidate tree. A 409 on the publication task supplies no runner evidence.
+
+Hand over the revision, job link and observed result per backend. The fixture uses local Git and a simulated preview verifier. Leave each of the following open until independently observed, with an owner and next check for each gap.
+
+- [ ] Read back the published source commit and status note from GitLab.
+- [ ] Repeat the review on that commit and confirm the original finding is gone.
+- [ ] Open the counter page and verify 5 at each count from 0 through 3.
+- [ ] Confirm the task process has exited and its temporary grant has been revoked in the deployment.
+
 ### Credential gateway rehearsal
 
 Use disposable credentials, a synthetic project and a simulated provider in GitHub Actions. Record the resolved provider, gateway, backend and binding ID for each task. Keep all bearer values out of the report. Check which paths the deployment actually enables.

@@ -447,6 +447,31 @@ printf '%s\\n' "$6" >> "$RECEIPT"
 });
 
 describe("nightly prerelease", () => {
+  it("replays the same tagged public instructions in both locales without an installer overlay", () => {
+    const compose = yaml.load(read(".github/workflows/compose-release.yml"));
+    const guide = compose.jobs["published-guide"];
+    expect(guide.needs).toBe("nightly");
+    expect(guide.if).toContain("needs.nightly.outputs.commit == github.sha");
+    expect(guide.permissions).toEqual({});
+    const run = guide.steps[0].run;
+    expect(run).toContain('test "$(git rev-parse HEAD)" = "$GITHUB_SHA"');
+    expect(run).not.toMatch(/cp .*deploy|GH_TOKEN|\beval\b/);
+    for (const locale of ["", "zh/"]) {
+      const manual = read(`docs/${locale}operations/deploy.md`);
+      for (const command of [
+        'git clone --depth 1 --branch "${tag:?Set tag to a release tag}" https://github.com/linghaoSu/dev-agent.git dev-agent',
+        'bash deploy/release.sh guide "$tag"', 'bash deploy/release.sh targets --routes',
+        'bash deploy/release.sh check "$tag" --receiver',
+      ]) {
+        expect(manual).toContain(command);
+        expect(run).toContain(command);
+      }
+      expect(manual).toContain('bash deploy/release.sh upgrade "$tag" "$previous"');
+      expect(manual).not.toMatch(/bash deploy\/release\.sh (guide|init|upgrade|check|up) ["']?(?:v[0-9]|main\b|latest\b)/);
+      expect(read(`docs/${locale}operations/disk-and-images.md`)).toContain('inspect-restore deployment-manifest.json --expect-manifest "$digest"');
+    }
+  });
+
   it("checks a new scheduled nightly in an isolated read-only Compose job", () => {
     const caller = release.jobs["nightly-receiver"];
     const compose = yaml.load(read(".github/workflows/compose-release.yml"));
@@ -699,6 +724,11 @@ esac`);
       const previousSha = "c".repeat(40);
       const manual = { GITHUB_EVENT_NAME: "workflow_dispatch", NIGHTLY_MANUAL: "true" };
       expect(run("state", "1", "", { GITHUB_SHA: previousSha }).status).toBe(0);
+      const notes = JSON.parse(readFileSync(join(dir, "release.json"), "utf8")).body;
+      expect(notes).toContain("`tag=" + tag + "`");
+      for (const locale of ["", "zh/"]) {
+        expect(notes).toContain(`https://github.com/${repository}/blob/${tag}/docs/${locale}operations/deploy.md`);
+      }
       expect(run("state", "2").status).not.toBe(0);
       expect(run("state", "2", "", { ...manual, EXISTING_TAG: previousSha }).status).not.toBe(0);
       writeFileSync(join(dir, "stored.json"), JSON.stringify(manifest));
