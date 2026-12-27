@@ -8,6 +8,9 @@ import { substrateActorKeySet } from "./review-intake.ts";
 
 type DeploymentSettings = Awaited<ReturnType<typeof readSubstrateDeploymentConfig>>;
 
+const callbackHint = "UNTESTED callback DNS, TLS and gateway routing. Run bash deploy/release.sh targets --callback for an anonymous Server probe. "
+  + "HTTP 401 only confirms anonymous rejection. Verify signed callbacks and Actor cleanup with an isolated first review.";
+
 // Use the same routes as the dispatcher. Never print the policy or its credential references.
 function gatewayTargets(routes: SubstrateReviewOptions[], config: ReturnType<typeof loadConfig>, oldCallback?: URL) {
   const targets = new Set<string>();
@@ -129,7 +132,7 @@ export async function checkReviewEgress(env: NodeJS.ProcessEnv, check: "targets"
       const { targets: proposed, retainsOldCallback } = gatewayTargets(
         routes.map(route => ({ ...route, reviewOrigin: check.reviewOrigin })), config, current);
       const next = new URL(check.reviewOrigin);
-      if (current.origin === next.origin) return "Review callback unchanged.";
+      if (current.origin === next.origin) return "Offline comparison only. Configured review callback URL unchanged.\n" + callbackHint;
       return [
         "Offline preview only. No configuration or permissions changed.",
         `Affected review routes: ${routes.length} (review.reviewOrigin${routes.length > 1 ? " and additionalReviews[*].reviewOrigin" : ""}).`,
@@ -182,7 +185,9 @@ export async function checkReviewEgress(env: NodeJS.ProcessEnv, check: "targets"
     stage = "issuer HTTPS and /openid/v1/jwks";
     await keys.reload();
     if (!keys.jwks()?.keys.length) throw new Error();
-    return "Server HTTPS check passed. Issuer JWKS reachable and non-empty. Review rules and model proxy configuration parsed. Model connectivity and signed Actor callbacks remain untested.";
+    const result = "Issuer JWKS reachable and non-empty over HTTPS from Server. Review rules and model proxy configuration parsed. Model connectivity and signed Actor callbacks remain untested.";
+    // The receiver checks the callback separately against the same snapshot.
+    return snapshot ? result : result + "\n" + callbackHint;
   } catch {
     throw new Error(`Substrate egress check failed. Check ${stage}.${probeScope}`);
   }

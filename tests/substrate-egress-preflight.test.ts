@@ -91,6 +91,7 @@ it("compares both observed backends with the configured routes and probes each S
   ]), () => control);
   const text = report.lines.join("\n");
   expect(report.blocked).toBe(false);
+  expect(text).not.toContain("UNTESTED callback DNS");
   expect(text).toContain("project=12 latest initial review ran on docker, configured=substrate");
   expect(text).toContain("project=13 historical template: coding-agent, callback");
   expect(text).toContain("UNTESTED worker caches");
@@ -268,8 +269,10 @@ it("previews the exact callback diff offline, including stale generic allowances
   const clean = { ...env, SUBSTRATE_EGRESS_ALLOWED_HOSTS: "" };
   const change = await checkReviewEgress(clean, { reviewOrigin: "https://next.example.test" });
   expect(change).not.toMatch(/BLOCKED|TLS passthrough/);
-  await expect(checkReviewEgress(clean, { reviewOrigin: "https://callback.example.test:8443" }))
-    .resolves.toBe("Review callback unchanged.");
+  const same = await checkReviewEgress(clean, { reviewOrigin: "https://callback.example.test:8443" });
+  expect(same).toContain("Offline comparison only. Configured review callback URL unchanged.");
+  expect(same).toContain("UNTESTED callback DNS, TLS and gateway routing");
+  expect(same).toContain("targets --callback");
   await expect(checkReviewEgress(env, { reviewOrigin: env.GITLAB_URL })).rejects.toThrow(/review origins/);
   await expect(checkReviewEgress(env, "targets")).resolves.toBe(before);
   expect(request).not.toHaveBeenCalled();
@@ -347,14 +350,20 @@ it("checks the configured issuer only and reports the failed stage without echoi
   const env = await fixture();
   const key = generateKeyPairSync("ec", { namedCurve: "P-256" }).publicKey.export({ format: "jwk" });
   const request = vi.fn().mockResolvedValueOnce(Response.json({ keys: [key] }))
+    .mockResolvedValueOnce(new Response("private gateway response", { status: 404 }))
     .mockResolvedValueOnce(Response.json({ keys: [] }));
   vi.stubGlobal("fetch", request);
-  await expect(checkReviewEgress(env, "issuer")).resolves.toContain("Issuer JWKS reachable");
+  const issuer = await checkReviewEgress(env, "issuer");
+  expect(issuer).toContain("Issuer JWKS reachable");
+  expect(issuer).toContain("UNTESTED callback DNS, TLS and gateway routing");
+  expect(issuer).toContain("targets --callback");
+  expect(request).toHaveBeenCalledTimes(1);
   expect(String(request.mock.calls[0][0])).toBe("https://issuer.example.test/openid/v1/jwks");
+  await expect(checkReviewEgress(env, "callback")).rejects.toThrow(/HTTP 404/);
   await expect(checkReviewEgress(env, "issuer")).rejects.toThrow(/issuer HTTPS/);
   await expect(checkReviewEgress({ ...env, SERVER_EGRESS_PROXY_AUTH_FILE: "/missing/secret" }, "issuer"))
     .rejects.toThrow("Substrate egress check failed. Check model proxy configuration and authentication file.");
-  expect(request).toHaveBeenCalledTimes(2);
+  expect(request).toHaveBeenCalledTimes(3);
 });
 
 it("checks enabled addon gateways only, through the Server proxy without account headers, redirects or inference", async () => {
