@@ -35,7 +35,7 @@ const EXPECTED: Record<TriggerType, TriggerTraits> = {
   ISSUE_PLAN_APPROVED_IMPLEMENTATION: { writesToRepo: true, pushesFromContainer: false, noPlanCapable: false, mrContext: null },
   ISSUE_PLANNED_IMPLEMENTATION: { writesToRepo: true, pushesFromContainer: false, noPlanCapable: false, mrContext: null },
   CI_REBASE: { writesToRepo: true, pushesFromContainer: true, noPlanCapable: false, mrContext: "rebase" },
-  CI_COMMITS: { writesToRepo: true, pushesFromContainer: true, noPlanCapable: false, mrContext: "rebase" },
+  CI_COMMITS: { writesToRepo: true, pushesFromContainer: false, noPlanCapable: false, mrContext: "rebase" },
   SLASH_FIX: { writesToRepo: true, pushesFromContainer: true, noPlanCapable: true, mrContext: "fix" },
   SLASH_BATCH: { writesToRepo: true, pushesFromContainer: true, noPlanCapable: true, mrContext: null },
   SESSION_OPEN: { writesToRepo: false, pushesFromContainer: false, noPlanCapable: false, mrContext: null },
@@ -78,9 +78,9 @@ describe("TRIGGER_TRAITS", () => {
         expect(traits.writesToRepo).toBe(true);
       }
     }
-    // The issue implementation triggers write via the server, not the agent.
+    // Issue implementation and commit reorganization use the server publisher.
     expect(TRIGGERS.filter((trigger) => triggerTraits(trigger).writesToRepo && !triggerTraits(trigger).pushesFromContainer))
-      .toEqual(["ISSUE_PLAN_APPROVED_IMPLEMENTATION", "ISSUE_PLANNED_IMPLEMENTATION"]);
+      .toEqual(["ISSUE_PLAN_APPROVED_IMPLEMENTATION", "ISSUE_PLANNED_IMPLEMENTATION", "CI_COMMITS"]);
   });
 
   it("backs taskWritesToRepo and the MR review predicate", () => {

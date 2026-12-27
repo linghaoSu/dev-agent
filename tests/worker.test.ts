@@ -5,11 +5,12 @@ import { GitLabClient } from "../packages/gitlab/src/index.ts";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { describe, expect, it, vi } from "vitest";
 
 import { planHash } from "../apps/server/src/plan-artifacts.ts";
-import { buildIssueRunnerContextReuse, buildMergeRequestRunnerContextReuse } from "../apps/server/src/http/task-rerun.ts";
+import { buildIssueRunnerContextReuse, buildMergeRequestRunnerContextReuse, rerunTask } from "../apps/server/src/http/task-rerun.ts";
 import { formatGitLabTaskNote } from "../apps/server/src/reporter.ts";
 import type { GitLabReporter, ReviewReportOutcome } from "../apps/server/src/reporter.ts";
 import { reconcileProcessTasks } from "../apps/server/src/reconciliation.ts";
@@ -36,6 +37,7 @@ import { resetMirrorDegradedForTests } from "../apps/server/src/run-preference.t
 import { providerResolvedFromTask } from "../apps/server/src/provider-config.ts";
 import { CopilotAuthManager } from "../apps/server/src/provider-auth.ts";
 import { createWorkerPreparationDependencies, type WorkerPreparationDependencies } from "../apps/server/src/worker.ts";
+import { WorkspaceProvider, type PublishVerifiedRebaseInput } from "../apps/server/src/workspace.ts";
 import { SubstrateReviewDispatcher } from "../apps/server/src/runtime/substrate/review-dispatch.ts";
 import type { SubstrateActorService } from "../apps/server/src/runtime/substrate/actor-service.ts";
 import type { SubstrateReviewInput } from "../apps/server/src/runtime/substrate/review-receipt.ts";
@@ -3214,13 +3216,91 @@ describe("Worker", () => {
     }
   });
 
+  describe.each(["docker", "substrate"])("%s commits publication recovery", backend => {
+    it.each(["confirmed", "task", "actor", "revoked", "branch", "project", "generation", "advanced", "tree", "mode"])(
+      "only reconciles a verified candidate after process loss (%s)", async scenario => {
+        const store = new InMemoryStore();
+        const native = backend === "substrate";
+        const source = "a".repeat(40), target = "b".repeat(40), candidate = "c".repeat(40);
+        const task = await store.createTask({
+          ...createStatusInput(), trigger: "CI_COMMITS", headSha: source, generation: 1,
+          triggerActor: { gitlabUserId: 79, username: "actor" }, command: { kind: "ci-commits" },
+          mergeRequest: { iid: 29, sourceBranch: "topic", targetBranch: "main" },
+        });
+        const key = native ? "substrateRebasePublication" : "dockerCommitsPublication";
+        const payload = {
+          ciCommits: { targetProjectId: task.project.id, targetHeadSha: target },
+          [key]: {
+            taskId: scenario === "task" ? "other-task" : task.id, iid: 29, actorId: scenario === "actor" ? 44 : 79,
+            withRebase: scenario === "mode", projectId: task.project.id, projectPath: task.project.pathWithNamespace,
+            sourceProjectId: task.project.id, sourceProjectPath: task.project.pathWithNamespace,
+            sourceSha: source, targetSha: target, sourceBranch: "topic", targetBranch: "main",
+            generation: 1, candidateSha: candidate, candidateTree: scenario === "tree" ? "" : "d".repeat(40),
+            bundleSha256: "e".repeat(64), published: !native,
+          },
+        };
+        await store.updateTask(task.id, { status: "RUNNING", runOwner: "interrupted", runClaimUntil: "2000-01-01T00:00:00Z",
+          workerPhase: "EXECUTING", containerId: native ? "" : "retained", payload: native ? payloadWithSubstrateReview(payload) : payload });
+        await store.upsertMergeRequestLifecycle({ projectId: task.project.id, mergeRequestIid: 29,
+          generation: scenario === "generation" ? 2 : 1, headSha: source, status: "OPEN", containerId: "", workspacePath: "" });
+        vi.spyOn(GitLabClient.prototype, "getMergeRequest").mockResolvedValue({
+          state: "opened", iid: 29, project_id: task.project.id, source_project_id: task.project.id,
+          target_project_id: task.project.id, source_branch: scenario === "branch" ? "renamed" : "topic", target_branch: "main",
+        });
+        vi.spyOn(GitLabClient.prototype, "getProject").mockResolvedValue({
+          id: task.project.id, path_with_namespace: scenario === "project" ? "renamed/project" : task.project.pathWithNamespace,
+        });
+        vi.spyOn(GitLabClient.prototype, "getRepositoryBranch").mockResolvedValue({
+          name: "topic", can_push: true, commit: { id: scenario === "advanced" ? "f".repeat(40) : candidate },
+        });
+        const run = vi.fn(), publish = vi.fn(), reportSuccess = vi.fn(), enqueueReportRetry = vi.fn();
+        try {
+          const worker = await createEnforceWorker(store, createConfig(), { executePromptInContainer: run } as unknown as DockerAgentRunner,
+            { reportSuccess, reportFailure: vi.fn() } as unknown as GitLabReporter, {
+              enqueueReportRetry,
+              substrateReview: { supports: () => native, requiresRebase: () => native, dispatch: run },
+              workspaceProvider: { prepareMergeRequest: run, prepareIssue: vi.fn(), isWorkspaceDirty: vi.fn(),
+                discardIssueWorkspace: vi.fn(), publishVerifiedRebase: publish },
+              userAuth: { hasWriteScope: () => true, authenticateUserId: async id => scenario === "revoked" || id !== 79 ? undefined : ({
+                id, username: "actor", accessToken: "synthetic-actor-token", scopes: ["api", "write_repository"],
+              }) },
+            });
+          await Promise.all([worker.processTask(task.id), worker.processTask(task.id)]);
+          const finished = (await store.getTask(task.id))!;
+          expect(run).not.toHaveBeenCalled();
+          expect(publish).not.toHaveBeenCalled();
+          expect(finished.status).toBe(scenario === "confirmed" ? "COMPLETED" : "FAILED");
+          if (scenario !== "confirmed") return;
+          expect(finished).toMatchObject({ reportableHeadSha: candidate, reportStatus: "PENDING", payload: { [key]: { published: true } } });
+          expect(enqueueReportRetry).toHaveBeenCalledWith(task.id, 0);
+          await worker.processReportRetry(task.id, new Date());
+          await worker.processReportRetry(task.id, new Date());
+          expect(reportSuccess).toHaveBeenCalledOnce();
+          const queue = createTaskQueue(undefined);
+          const rerun = await rerunTask({ sourceTask: finished, store, moduleRerunnable: () => undefined, config: createConfig(), queue });
+          expect(rerun).toMatchObject({ statusCode: 409, body: { taskId: task.id, error: expect.stringContaining("/ci-commits") } });
+          await queue.close();
+        } finally {
+          vi.restoreAllMocks();
+        }
+      },
+    );
+  });
+
   it.each([
     { supported: true, refused: false, commits: true, outcome: "publishes reorganized commits on the original base" },
+    { supported: true, refused: false, commits: true, interrupted: "push", outcome: "reconciles the native push without an acknowledgement" },
+    { supported: true, refused: false, commits: true, docker: true, outcome: "publishes the Docker rewrite after a local retry" },
+    { supported: true, refused: false, commits: true, docker: true, interrupted: "push", outcome: "reconciles the Docker push without an acknowledgement" },
+    { supported: true, refused: false, commits: true, docker: true, interrupted: "before", outcome: "reconciles Docker after a failed completion write" },
+    { supported: true, refused: false, commits: true, docker: true, unconfirmed: true, outcome: "keeps an unconfirmed Docker writer fenced" },
+    { supported: true, refused: false, commits: true, interrupted: "before", outcome: "recovers a failed completion write" },
+    { supported: true, refused: false, commits: true, interrupted: "after", outcome: "recovers a lost completion acknowledgement" },
     { supported: true, refused: false, commits: true, unchanged: true, outcome: "rejects the original commit as a completed reorganization" },
     { supported: true, refused: false, outcome: "reports the authorized publication" },
     { supported: true, refused: true, outcome: "stops an ambiguous resolution before publication" },
     { supported: false, refused: false, outcome: "fails before launching another runtime" },
-  ])("native rebase $outcome", async ({ supported, refused, commits, unchanged }) => {
+  ])("verified Git publication $outcome", async ({ supported, refused, commits, unchanged, interrupted, docker, unconfirmed }) => {
     const tempDir = await mkdtemp(path.join(tmpdir(), "ci-agent-native-rebase-"));
     const git = async (cwd: string, ...args: string[]) => (await promisify(execFile)("git", [
       "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "-c", "core.hooksPath=/dev/null", ...args,
@@ -3242,26 +3322,38 @@ describe("Worker", () => {
       if (commits) await git(tempDir, "switch", "main");
       await git(tempDir, "commit", "--allow-empty", "-m", "Target");
       const target = await git(tempDir, "rev-parse", "HEAD");
+      const repositories = path.join(tempDir, ".git", "fixtures");
+      const remote = path.join(repositories, "group/project.git");
+      const gitlabUrl = pathToFileURL(repositories).href;
+      const provider = new WorkspaceProvider({ gitlabUrl, gitlabToken: "fixture-token", defaultBranch: "main",
+        workspaceRoot: tempDir, gitUserName: "Fixture Bot", gitUserEmail: "fixture-bot@example.test" });
       if (commits) {
+        await mkdir(remote, { recursive: true });
+        await git(remote, "init", "--bare", "--template=", "--object-format=sha1");
+        await git(tempDir, "push", remote, "topic", "main");
         await git(tempDir, "switch", "--detach", source);
         if (!unchanged) {
           await git(tempDir, "reset", "--soft", base);
-          await git(tempDir, "commit", "-m", "feat: combine work");
+          await git(tempDir, "commit", "-m", "feat: combine work", "-m", "Co-authored-by: Fixture Bot <fixture-bot@example.test>");
         }
-        await git(tempDir, "update-ref", "refs/ci-agent/candidate", "HEAD");
-        await git(tempDir, "bundle", "create", "result.bundle", "refs/ci-agent/candidate", "^" + base);
+        if (!docker) {
+          await git(tempDir, "update-ref", "refs/ci-agent/candidate", "HEAD");
+          await git(tempDir, "bundle", "create", "result.bundle", "refs/ci-agent/candidate", "^" + base);
+        }
       }
       const candidateSha = await git(tempDir, "rev-parse", "HEAD");
       const tree = await git(tempDir, "rev-parse", "HEAD^{tree}");
-      const bytes = commits ? await readFile(path.join(tempDir, "result.bundle")) : Buffer.alloc(0);
+      const bytes = commits && !docker ? await readFile(path.join(tempDir, "result.bundle")) : Buffer.alloc(0);
+      if (docker) await git(tempDir, "switch", "--detach", source);
       const store = new InMemoryStore();
       const triggerActor = { gitlabUserId: 79, username: "actor", name: "Actor", email: "actor@example.test" };
       const task = await store.createTask({
         ...createStatusInput(), trigger: commits ? "CI_COMMITS" : "CI_REBASE", triggerActor, headSha: source, generation: 1,
+        agent: docker ? "claude" : "codex",
         command: commits ? { kind: "ci-commits", instruction: "合并为一个提交" } : { kind: "ci-rebase" },
         mergeRequest: { iid: 29, sourceBranch: "topic", targetBranch: "main" },
         payload: { [commits ? "ciCommits" : "ciRebase"]: { targetProjectId: 123, targetHeadSha: target },
-          providerResolved: { actual: "custom", gateway: "codex-native-oauth", credentialId: "fixture-credential", model: "fixture-model" } },
+          ...(docker ? {} : { providerResolved: { actual: "custom", gateway: "codex-native-oauth", credentialId: "fixture-credential", model: "fixture-model" } }) },
       });
       await store.upsertMergeRequestLifecycle({ projectId: task.project.id, mergeRequestIid: 29,
         generation: 1, headSha: source, status: "OPEN", containerId: "", workspacePath: "" });
@@ -3270,19 +3362,63 @@ describe("Worker", () => {
         state: "opened", iid: 29, project_id: task.project.id, source_project_id: task.project.id,
         target_project_id: task.project.id, source_branch: "topic", target_branch: "main",
       });
+      vi.spyOn(GitLabClient.prototype, "getProject").mockResolvedValue({ id: task.project.id, path_with_namespace: task.project.pathWithNamespace });
       vi.spyOn(GitLabClient.prototype, "getRepositoryBranch").mockImplementation(async () => ({
         name: "topic", can_push: true, commit: { id: remoteHead },
       }));
-      const publishVerifiedRebase = vi.fn(async () => {
+      const releaseWriter = vi.fn(async () => undefined);
+      const publishVerifiedRebase = vi.fn(async (input: PublishVerifiedRebaseInput) => {
+        if (commits) {
+          expect(releaseWriter).not.toHaveBeenCalled();
+          const key = docker ? "dockerCommitsPublication" : "substrateRebasePublication";
+          expect((await store.getTask(task.id))?.payload).toMatchObject({
+            [key]: { taskId: task.id, actorId: 79, candidateSha, candidateTree: tree, published: false },
+          });
+          expect(input.workspacePath).not.toBe(tempDir);
+          expect(input.auth.token).toBe("synthetic-actor-token");
+          const result = await provider.publishVerifiedRebase(input);
+          remoteHead = await git(remote, "rev-parse", "refs/heads/topic");
+          if (interrupted === "push") throw new TypeError("lost push acknowledgement");
+          return result;
+        }
         remoteHead = candidateSha;
         return { headSha: candidateSha, alreadyPublished: false };
       });
+      let failed = false;
+      if (interrupted && interrupted !== "push") {
+        const update = store.updateTaskIfStatusAndRunOwner.bind(store);
+        vi.spyOn(store, "updateTaskIfStatusAndRunOwner").mockImplementation(async (id, status, owner, patch) => {
+          if (!failed && patch.status === "COMPLETED") {
+            failed = true;
+            if (interrupted === "after") await update(id, status, owner, patch);
+            throw new Error("interrupted completion write");
+          }
+          return update(id, status, owner, patch);
+        });
+      }
       const reportSuccess = vi.fn<GitLabReporter["reportSuccess"]>(async () => undefined);
       const executePrompt = vi.fn();
-      const prepareMergeRequest = vi.fn();
-      const worker = await createEnforceWorker(store, createConfig(), { executePrompt } as unknown as DockerAgentRunner,
+      const prepareMergeRequest = vi.fn(async () => ({ workspacePath: tempDir, headSha: source }));
+      const ensurePersistentContainer = vi.fn();
+      const gitCredentialEnv = vi.fn();
+      let attempts = 0;
+      const executePromptInContainer = vi.fn(async (options: {
+        env: Record<string, string>; prompt: string; onWorkspaceExitProof: (proof: "confirmed" | "unconfirmed") => void;
+      }) => {
+        expect(options.prompt).toContain("Do NOT run git push");
+        expect(options.env).toMatchObject({ GITLAB_TOKEN: "", GITLAB_FE_PR_TOKEN: "", GIT_AUTHOR_EMAIL: triggerActor.email });
+        expect(options.env).not.toHaveProperty("CI_AGENT_GLAB_TOKEN");
+        expect(JSON.stringify(options.env)).not.toContain("synthetic-actor-token");
+        options.onWorkspaceExitProof(unconfirmed ? "unconfirmed" : "confirmed");
+        if (++attempts === 1 && !interrupted && !unconfirmed) return 0;
+        await git(tempDir, "switch", "--detach", candidateSha);
+        return 0;
+      });
+      const worker = await createEnforceWorker(store, createConfig(),
+        { executePrompt, ensurePersistentContainer, executePromptInContainer, stopPersistentContainer: vi.fn() } as unknown as DockerAgentRunner,
         { reportSuccess, reportFailure: vi.fn() } as unknown as GitLabReporter, {
-          substrateReview: { supports: () => supported, requiresRebase: () => true, modelProvider: "codex-native-oauth",
+          ownDockerMrWorkspace: async () => releaseWriter,
+          substrateReview: { supports: () => supported && !docker, requiresRebase: () => !docker, modelProvider: "codex-native-oauth",
             dispatch: async (_task, _owner, prompt) => {
               const text = await prompt();
               if (commits) {
@@ -3301,17 +3437,42 @@ describe("Worker", () => {
           },
           workspaceProvider: {
             prepareMergeRequest, prepareIssue: vi.fn(), isWorkspaceDirty: vi.fn(), discardIssueWorkspace: vi.fn(),
-            prepareVerifiedRebaseReferences: async cwd => { await git(cwd, "fetch", "--no-tags", "--", tempDir, "topic", "main"); },
+            readDockerHead: provider.readDockerHead.bind(provider),
+            exportDockerCommitsCandidate: provider.exportDockerCommitsCandidate.bind(provider),
+            prepareVerifiedRebaseReferences: async cwd => {
+              if (commits) await git(cwd, "remote", "add", "origin", pathToFileURL(remote).href);
+              await git(cwd, "fetch", "--no-tags", "--", commits ? "origin" : tempDir, "topic", "main");
+            },
             publishVerifiedRebase,
           },
-          userAuth: { hasWriteScope: () => true, authenticateUserId: async () => ({
+          userAuth: { gitCredentialEnv, hasWriteScope: () => true, authenticateUserId: async () => ({
             id: 79, username: "actor", name: "Actor", email: "actor@example.test", accessToken: "synthetic-actor-token", scopes: ["api", "write_repository"],
           }) },
         });
       await worker.processTask(task.id);
       expect(executePrompt).not.toHaveBeenCalled();
-      expect(prepareMergeRequest).not.toHaveBeenCalled();
+      expect(prepareMergeRequest).toHaveBeenCalledTimes(docker ? 1 : 0);
+      if (docker) {
+        expect(ensurePersistentContainer).toHaveBeenCalledWith(expect.objectContaining({
+          env: expect.objectContaining({ GITLAB_TOKEN: "", GITLAB_FE_PR_TOKEN: "" }),
+        }));
+        expect(gitCredentialEnv).not.toHaveBeenCalled();
+        expect(executePromptInContainer).toHaveBeenCalledTimes(interrupted || unconfirmed ? 1 : 2);
+        expect(releaseWriter).toHaveBeenCalledTimes(unconfirmed ? 0 : 1);
+      }
+      if (unconfirmed) {
+        expect(publishVerifiedRebase).not.toHaveBeenCalled();
+        expect(remoteHead).toBe(source);
+        expect(await store.getTask(task.id)).toMatchObject({ status: "FAILED", errorMessage: expect.stringContaining("未发布提交") });
+        return;
+      }
       const published = supported && !refused && !unchanged;
+      if (interrupted) {
+        if (interrupted !== "push") expect(failed).toBe(true);
+        expect(await store.getTask(task.id)).toMatchObject({ status: "COMPLETED", reportStatus: "PENDING" });
+        await worker.processReportRetry(task.id, new Date());
+      }
+      if (commits && published) expect(remoteHead).toBe(candidateSha);
       expect(publishVerifiedRebase).toHaveBeenCalledTimes(published ? 1 : 0);
       expect(await store.getTask(task.id)).toMatchObject(unchanged
         ? { status: "FAILED", errorMessage: expect.stringContaining("候选提交与原始提交相同") } : refused
@@ -3323,7 +3484,7 @@ describe("Worker", () => {
       vi.restoreAllMocks();
       await rm(tempDir, { recursive: true, force: true });
     }
-  });
+  }, 45_000);
 
   it("waits for late runner stdout before publishing MR plan artifacts", async () => {
     const tempDir = await mkdtemp(path.join(tmpdir(), "ci-agent-worker-plan-"));

@@ -1,4 +1,5 @@
-import { chmod, lstat, mkdir, mkdtemp, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import type { Dirent } from "node:fs";
 import path from "node:path";
 import { tmpdir } from "node:os";
@@ -29,7 +30,7 @@ export interface WorkspaceProviderConfig {
 }
 
 interface GitAuth {
-  boundedFetch?: boolean;
+  boundedTransfer?: "fetch" | "bundle";
   token: string;
   username: string;
   hardenPreparation?: boolean;
@@ -338,16 +339,50 @@ export class WorkspaceProvider {
     return revParseHead(workspacePath, { ...this.preparationGitAuth(), isolateConfig: true });
   }
 
-  async verifyDockerCommitsHead(workspacePath: string, original: string, published: string, rebase: boolean): Promise<void> {
+  async verifyDockerCommitsHead(workspacePath: string, original: string, published: string, rebase: boolean): Promise<string> {
     if (![original, published].every(value => /^[a-f0-9]{40}$/.test(value))) throw new Error("无法核实整理结果的提交 ID。");
     const auth = { ...this.preparationGitAuth(), isolateConfig: true };
     if (await revParseHead(workspacePath, auth) !== published) {
       throw new Error("源分支已被其他提交更新，未覆盖远端提交。");
     }
-    if (!rebase) {
-      const trees = await runGit(["-c", "protocol.allow=never", "rev-parse", original + "^{tree}", published + "^{tree}"], workspacePath, auth);
-      const [before, after] = trees.trim().split("\n");
-      if (before !== after) throw new Error("整理后的文件树与原始提交不一致，请检查 MR 变更。");
+    const trees = await runGit(["--no-replace-objects", "-c", "protocol.allow=never", "rev-parse", original + "^{tree}", published + "^{tree}"], workspacePath, auth);
+    const [before, after] = trees.trim().split("\n");
+    if (!after || !/^[a-f0-9]{40}$/.test(after) || (!rebase && before !== after)) {
+      throw new Error("整理后的文件树与原始提交不一致，请检查 MR 变更。");
+    }
+    return after;
+  }
+
+  /** Read only objects from the retained checkout. Never use its refs, aliases, hooks or remotes for publication. */
+  async exportDockerCommitsCandidate(
+    workspacePath: string, refs: FrozenRebaseRefs, candidateSha: string, rebase: boolean, signal: AbortSignal,
+  ) {
+    const auth = { ...this.preparationGitAuth(), isolateConfig: true };
+    const objects = path.join(workspacePath, ".git", "objects");
+    if (!await isReusableWorkspace(workspacePath, auth) || !(await lstat(objects)).isDirectory() ||
+        await lstat(path.join(objects, "info", "alternates")).then(() => true, () => false)) {
+      throw new Error("无法确认原任务的提交整理工作区。");
+    }
+    await assertNoLocalContentFilters(workspacePath, auth);
+    if ((await runGit(["status", "--porcelain", "--ignore-submodules=all"], workspacePath, auth, {}, signal)).trim()) {
+      throw new Error("无法安全整理提交: 工作区仍有未提交的变更。");
+    }
+    const candidateTree = await this.verifyDockerCommitsHead(workspacePath, refs.sourceSha, candidateSha, rebase);
+    const root = await mkdtemp(path.join(tmpdir(), "ci-agent-commits-"));
+    try {
+      const env = { GIT_ALTERNATE_OBJECT_DIRECTORIES: JSON.stringify(objects), GIT_TERMINAL_PROMPT: "0" };
+      await runGit(["init", "--template=", "--object-format=sha1"], root, auth, {}, signal);
+      await this.configureLocalGitIdentity(root);
+      const ref = "refs/ci-agent/candidate";
+      await runGit(["update-ref", ref, candidateSha], root, auth, env, signal);
+      const exclude = rebase ? refs.targetSha : refs.sourceSha;
+      await runGit(["ci-agent-validate-attribution", `${exclude}..${candidateSha}`], root, auth, env, signal);
+      const file = path.join(root, "candidate.bundle");
+      await runGit(["bundle", "create", file, ref, `^${exclude}`], root, { ...auth, boundedTransfer: "bundle" }, env, signal);
+      const bytes = await readFile(file, { signal });
+      return { candidateSha, candidateTree, bytes, bundleSha256: createHash("sha256").update(bytes).digest("hex") };
+    } finally {
+      await rm(root, { recursive: true, force: true });
     }
   }
 
@@ -433,7 +468,7 @@ export class WorkspaceProvider {
           "-c", "core.packedGitLimit=64m", "-c", "core.packedGitWindowSize=8m", "-c", "pack.threads=1"] : []),
         "fetch", ...(scratchRoot ? ["--no-auto-maintenance"] : []),
         "--no-tags", "--recurse-submodules=no", "--", origin, sha], workspacePath,
-      { ...network, boundedFetch: Boolean(scratchRoot) }, {}, signal);
+      { ...network, boundedTransfer: scratchRoot ? "fetch" : undefined }, {}, signal);
       await fetchSha(headSha);
       signal.throwIfAborted();
       if ((await runGit(["rev-parse", "--verify", "FETCH_HEAD^{commit}"], workspacePath, local)).trim() !== headSha) {
@@ -520,7 +555,8 @@ export class WorkspaceProvider {
 
   /** Prepare only the server-pinned Git refs in a fresh bare candidate repository. */
   async prepareVerifiedRebaseReferences(workspacePath: string, input: FrozenRebaseRefs): Promise<void> {
-    if (!isSameProject(input.sourceProject, input.targetProject)) throw new Error("Native rebase requires a direct merge request");
+    if (hasConflictingProjectIdentity(input.sourceProject, input.targetProject)) throw new Error("Conflicting Git project identities");
+    const fork = !isSameProject(input.sourceProject, input.targetProject);
     const origin = repoUrl(this.config.gitlabUrl, input.targetProject.pathWithNamespace);
     if (URL.parse(origin)?.protocol !== "https:") throw new Error("Native rebase requires a trusted HTTPS origin");
     const refs = [input.sourceBranch, input.targetBranch].map(branch => `refs/heads/${branch}`);
@@ -528,10 +564,17 @@ export class WorkspaceProvider {
     const networkAuth = { ...this.preparationGitAuth(true), isolateConfig: true };
     for (const ref of refs) await runGit(["check-ref-format", ref], workspacePath, auth);
     await runGit(["remote", "add", "origin", origin], workspacePath, auth);
-    await runGit(["-c", "protocol.allow=never", "-c", "protocol.https.allow=always",
+    const fetchRefs = (remote: string, ...specs: string[]) => runGit(["-c", "protocol.allow=never", "-c", "protocol.https.allow=always",
       "-c", "http.followRedirects=false", "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=60",
-      "fetch", "--no-tags", "--recurse-submodules=no", "origin",
-      `${refs[0]}:refs/ci-agent/original-source`, `${refs[1]}:refs/ci-agent/original-target`], workspacePath, networkAuth);
+      "fetch", "--no-tags", "--recurse-submodules=no", remote, ...specs], workspacePath, networkAuth);
+    const source = `${refs[0]}:refs/ci-agent/original-source`, target = `${refs[1]}:refs/ci-agent/original-target`;
+    if (fork) {
+      await runGit(["remote", "add", "source", repoUrl(this.config.gitlabUrl, input.sourceProject.pathWithNamespace)], workspacePath, auth);
+      await fetchRefs("source", source);
+      await fetchRefs("origin", target);
+    } else {
+      await fetchRefs("origin", source, target);
+    }
     const frozen = await Promise.all(["original-source", "original-target"].map(name =>
       runGit(["rev-parse", "--verify", `refs/ci-agent/${name}^{commit}`], workspacePath, auth)));
     if (frozen[0]?.trim() !== input.sourceSha || frozen[1]?.trim() !== input.targetSha) {
@@ -1431,14 +1474,14 @@ function shouldRetryCommitWithoutVerification(error: unknown): boolean {
     .test(output);
 }
 
-// Only the isolated single-SHA HTTPS fetch uses this path. Limits are KiB
+// The isolated HTTPS fetch and local candidate export use this path. Limits are KiB
 // under non-POSIX Bash. The descendants inherit the limits and process group.
-async function fetchLimited(args: string[], cwd: string, env: NodeJS.ProcessEnv, signal: AbortSignal) {
+async function transferLimited(args: string[], cwd: string, env: NodeJS.ProcessEnv, signal: AbortSignal, mode: "fetch" | "bundle") {
   const budget = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
   budget.throwIfAborted();
   return new Promise<string>((resolve, reject) => {
     const child = spawn("/bin/bash", ["-c",
-      'ulimit -f 1572864 && ulimit -v 1048576 && ulimit -t 60 && exec git "$@"', "bounded-fetch", ...args],
+      `ulimit -f ${mode === "bundle" ? 8192 : 1572864} && ulimit -v 1048576 && ulimit -t 60 && exec git "$@"`, "bounded-git", ...args],
     { cwd, env, detached: true, stdio: "ignore" });
     const stop = () => {
       if (!child.pid) return;
@@ -1451,7 +1494,7 @@ async function fetchLimited(args: string[], cwd: string, env: NodeJS.ProcessEnv,
       if (code === 0 && !budget.aborted) resolve("");
       else {
         stop();
-        reject(new Error("Bounded Git fetch failed"));
+        reject(new Error(`Bounded Git ${mode} failed`));
       }
     });
   });
@@ -1486,7 +1529,7 @@ async function runGit(
       ...(auth?.hardenPreparation ? { GIT_NO_REPLACE_OBJECTS: "1" } : {}),
       ...(auth?.isolateConfig ? { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } : {}),
     };
-    if (auth?.boundedFetch && cwd && signal) return await fetchLimited(gitArgs, cwd, env, signal);
+    if (auth?.boundedTransfer && cwd && signal) return await transferLimited(gitArgs, cwd, env, signal, auth.boundedTransfer);
     const child = spawn("git", gitArgs, { cwd, signal, stdio: ["ignore", "pipe", "pipe"], env });
     return await new Promise((resolve, reject) => {
       let stdout = "";

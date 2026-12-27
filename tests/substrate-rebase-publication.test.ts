@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 import { payloadWithSubstrateReview } from "../apps/server/src/runner-route.ts";
 import { withVerifiedSubstrateGitCandidate } from "../apps/server/src/runtime/substrate/git-candidate.ts";
-import { publishSubstrateRebaseCandidate, readPublishedSubstrateRebase } from "../apps/server/src/runtime/substrate/rebase-publication.ts";
+import { publishVerifiedRebaseCandidate, readPublishedRebase } from "../apps/server/src/runtime/substrate/rebase-publication.ts";
 
 vi.mock("../apps/server/src/runtime/substrate/git-candidate.ts", () => ({
   withVerifiedSubstrateGitCandidate: vi.fn(async (candidate, _scope, prepare, consume) => {
@@ -28,7 +28,7 @@ const fixture = async () => {
     publishVerifiedRebase: vi.fn(async () => ({ headSha: candidateSha, alreadyPublished: false })) };
   const authorize = vi.fn(async (): Promise<{ username: string; token: string } | undefined> => ({ username: "oauth2", token: "synthetic-token" }));
   const readCurrentSource = vi.fn(async () => candidateSha).mockResolvedValueOnce(source);
-  const publish = () => publishSubstrateRebaseCandidate(task, "owner", candidate,
+  const publish = () => publishVerifiedRebaseCandidate(task, "owner", candidate,
     { store, workspace, authorize, readCurrentSource }, new AbortController().signal);
   return { publish, task, store, workspace, authorize, readCurrentSource };
 };
@@ -52,7 +52,7 @@ describe("native rebase publication", () => {
     await publish();
     expect(workspace.publishVerifiedRebase).toHaveBeenCalledTimes(1);
     expect((await store.getTask(task.id))?.payload).toMatchObject({ substrateRebasePublication: { published: true } });
-    expect(readPublishedSubstrateRebase((await store.getTask(task.id))!)).toMatchObject({ candidateSha, published: true });
+    expect(readPublishedRebase((await store.getTask(task.id))!)).toMatchObject({ candidateSha, published: true });
   });
 
   it("fails before publication after claim expiry, source movement or authorization loss", async () => {

@@ -31,7 +31,10 @@ import { createProxyTaskTokenService } from "../../apps/server/src/proxy-task-to
 import { GitLabReporter } from "../../apps/server/src/reporter.ts";
 import { workerCredentialHooks } from "../../apps/server/src/startup-steps.ts";
 import { createDockerCredentialProbeOwner, createDockerDisposableCredentialOwner, reconcileDockerCredentialReservations } from "../../apps/server/src/runtime/docker/credential-reservation.ts";
+import { createDockerMrWorkspaceFence } from "../../apps/server/src/runtime/docker/mr-workspace-fence.ts";
+import { prepareDockerRetainedExecAssembly } from "../../apps/server/src/runtime/docker/retained-exec-assembly.ts";
 import { dockerApprovedIssuePlanPath } from "../../apps/server/src/runtime/docker/task-runtime.ts";
+import { readCommitsPublication } from "../../apps/server/src/runtime/substrate/rebase-publication.ts";
 import { hasRecoverableReportState, InMemoryStore } from "../../apps/server/src/store.ts";
 import { createTaskQueue } from "../../apps/server/src/task-queue.ts";
 import { createTaskLaunchGate } from "../../apps/server/src/task-launch-request.ts";
@@ -135,7 +138,7 @@ if (browserProxy) {
   browserProxyUrl = `http://${browserHost}:${address.port}`;
 }
 
-const runnerDockerNetwork = dockerRebase ? "host" : codexRelay || copilotV1 || nativeOAuth ? "bridge" : "none";
+const runnerDockerNetwork = dockerRebase && !dockerCommits ? "host" : codexRelay || copilotV1 || nativeOAuth ? "bridge" : "none";
 const config = loadConfig({
   ...(dockerRebase ? {
     GITLAB_OAUTH_CLIENT_ID: "fixture-client", GITLAB_OAUTH_CLIENT_SECRET: "synthetic-oauth-client-secret",
@@ -179,7 +182,11 @@ if (codexRelay) {
   await store.createCredentialBinding({ credentialId, runnerAgent: "codex", targetKind: "system", boundByUserId: 1 });
 }
 const queue = createTaskQueue(undefined);
-const runner = new DockerAgentRunner();
+const retained = dockerCommits && dockerDatabase ? await prepareDockerRetainedExecAssembly({
+  workspaceRoot: config.workspaceRoot, db: dockerDatabase as unknown as PrismaTaskStoreClient,
+}) : undefined;
+if (dockerCommits) assert(retained, "Expected the default Docker Engine to match the trusted local socket");
+const runner = retained?.runner ?? new DockerAgentRunner();
 const oauthStaging = new Map<string, { paths: string[]; responsesBefore: number }>();
 if (oauthWire) {
   assert(runner instanceof DockerAgentRunner);
@@ -293,6 +300,9 @@ const makeWorker = () => createEnforceWorker(store, config, runner, reporter, {
   } : {}),
   enqueueTask, enqueueReportRetry,
   workspaceProvider, gitlabClient: client,
+  ...(dockerDatabase && retained ? {
+    ownDockerMrWorkspace: createDockerMrWorkspaceFence(dockerDatabase), retainedDockerReceipts: retained,
+  } : {}),
   ...(dockerDatabase && ownDockerCredential ? {
     ownDockerDisposableCredential: async claim => {
       const reservation = await ownDockerCredential(claim);
@@ -904,6 +914,38 @@ async function verifyDockerRebase() {
   assert(dockerDatabase);
   const unchanged = dockerCommits && process.argv.includes("--unchanged");
   const recover = dockerCommits && process.argv.includes("--recover-commits");
+  const tree = git.sourceTree();
+  let prepared: ReturnType<typeof readCommitsPublication>;
+  let publications = 0;
+  if (dockerCommits) {
+    assert.equal(git.sourceCount(), 2);
+    git.beforePush(async () => {
+      const running = await store.getTask(taskId);
+      assert(running?.runOwner && running.status === "RUNNING");
+      assert.equal(await dockerDatabase.axCredentialReservation.count({ where: {
+        taskId, key: "docker-mr-worker:" + running.runOwner, dockerWorkspaceProjectId: 1, dockerWorkspaceMergeRequestIid: 1,
+      } }), 1);
+      prepared = readCommitsPublication(running);
+      assert(prepared && prepared.key === "dockerCommitsPublication" && !prepared.published);
+      assert.equal(prepared.intent.actorId, user.id);
+      assert.equal(prepared.intent.projectId, 1);
+      assert.equal(prepared.intent.sourceProjectId, git.sourceProjectId);
+      assert.equal(prepared.sourceBranch, "feature");
+      assert.equal(prepared.targetBranch, "main");
+      assert.equal(prepared.sourceSha, git.head);
+      assert.equal(prepared.targetSha, git.targetHead);
+      assert.equal(prepared.intent.candidateTree, tree);
+      assert.equal(git.revision("feature"), git.head);
+    });
+    const publish = workspaceProvider.publishVerifiedRebase.bind(workspaceProvider);
+    workspaceProvider.publishVerifiedRebase = async input => {
+      publications++;
+      assert(input.auth.token === user.accessToken);
+      const result = await publish(input);
+      if (recover) throw new TypeError("Fixture dropped the successful push acknowledgement");
+      return result;
+    };
+  }
   const taskId = await queueMergeRequestNote(unchanged ? "/ci-commits fixture-unchanged"
     : recover ? "/ci-commits 合并为一笔提交" : dockerCommits ? "/ci-commits" : "/ci-rebase --no-inherit-context");
   step = "rebase-source-project";
@@ -913,6 +955,11 @@ async function verifyDockerRebase() {
   const deadline = AbortSignal.timeout(120_000);
   step = "docker-rebase-execution";
   while (!finishedTasks.has(taskId)) await sleep(250, undefined, { signal: deadline });
+  if (recover) {
+    while (hasRecoverableReportState((await store.getTask(taskId))?.reportStatus)) await sleep(250, undefined, { signal: deadline });
+    await worker.processTask(taskId);
+    await worker.processReportRetry(taskId, new Date());
+  }
   const task = await store.getTask(taskId);
   assert(task);
   if (dockerCommits) {
@@ -922,10 +969,15 @@ async function verifyDockerRebase() {
   if (unchanged) {
     assert.equal(task.status, "FAILED");
     assert.equal(task.reportStatus, "REPORTED");
+    assert.equal(publications, 0);
+    assert.equal(readCommitsPublication(task), undefined);
     assert.equal(git.authorizedPushes, 0);
     assert.equal(git.revision("feature"), git.head);
+    assert.equal(git.sourceCount(), 2);
+    assert.equal(git.notes.length, 1);
     assert(git.notes.some(note => note.body.includes("源分支提交未变化")));
     assert(!git.notes.some(note => note.body.includes("已整理提交:")));
+    assert.equal(await dockerDatabase.axCredentialReservation.count({ where: { taskId } }), 0);
     await closeMergeRequest(git.head);
     console.log("Docker /ci-commits refused false success and reported the unchanged fork");
     return;
@@ -949,6 +1001,19 @@ async function verifyDockerRebase() {
   assert.equal(containerImage, image);
   step = "docker-rebase-push";
   const pushed = git.revision("feature");
+  if (dockerCommits) {
+    assert.equal(execFileSync("docker", ["container", "inspect", "--format", "{{.HostConfig.NetworkMode}}", task.containerId],
+      { encoding: "utf8" }).trim(), "none");
+    assert.equal(publications, 1);
+    assert(prepared && prepared.candidateSha === pushed);
+    assert.deepEqual(readCommitsPublication(task), { ...prepared, published: true });
+    assert.equal(task.reportableHeadSha, pushed);
+    assert.equal(task.reportableGeneration, task.generation);
+    assert.equal(git.sourceTree(), tree);
+    assert.equal(git.sourceCount(), 1);
+    assert.equal(git.notes.length, 1);
+    assert(git.notes[0]?.body.includes(`<!-- ci-agent:commits-task=${taskId} -->`));
+  }
   assert.equal(git.targetRevision("main"), git.targetHead);
   assert.equal(git.targetRevision("feature"), git.head);
   assert.equal(git.show("feature", "seed.txt"), "synthetic review change");
@@ -964,11 +1029,11 @@ async function verifyDockerRebase() {
   }
   step = "docker-rebase-report";
   assert.equal(task.reportStatus, "REPORTED");
-  const expectedReport = dockerCommits ? `已整理提交: ${pushed}` : staleDockerRebase ? "无法安全 rebase:" : `已完成 rebase: ${pushed}`;
+  const expectedReport = dockerCommits ? `已发布整理后的提交 \`${pushed}\`` : staleDockerRebase ? "无法安全 rebase:" : `已完成 rebase: ${pushed}`;
   assert(git.notes.some(note => note.body.includes(expectedReport)));
   assert.equal(await dockerDatabase.axCredentialReservation.count({ where: { taskId } }), 0);
   await closeMergeRequest(pushed);
-  if (recover) console.log("Docker /ci-commits corrected the unchanged first attempt in the same task and confirmed one push");
+  if (recover) console.log("Docker /ci-commits corrected the unchanged first attempt and recovered a lost push acknowledgement without duplicate pushes or notes");
   console.log(dockerCommits ? `Docker /ci-commits verified MR webhook, two commits to one, same tree, original base, fork push and report ${pushed}`
     : staleDockerRebase ? "Docker rebase reported a stale lease without pushing and retired the workspace"
     : "Docker rebase verified the ordinary comment, one authorized fork push, report, and cleanup");

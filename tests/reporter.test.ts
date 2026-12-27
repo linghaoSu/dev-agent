@@ -13,6 +13,8 @@ import {
   notableEventText,
 } from "../apps/server/src/reporter.ts";
 import { DOCKER_LIVE_QUESTION_KEY } from "../apps/server/src/review-question/public-task.ts";
+import { ensureSingleStatusNote } from "../apps/server/src/status-note.ts";
+import { InMemoryStore } from "../apps/server/src/store.ts";
 import { reviewResultOfLogs } from "../apps/server/src/review-result.ts";
 import { formatIssuePlanWorkspaceChangesLog } from "../apps/server/src/workspace-changes.ts";
 import { GitLabClient, GitLabRequestError, type CreateMergeRequestDiscussionRequest } from "../packages/gitlab/src/index.ts";
@@ -53,6 +55,49 @@ function agentLog(stream: AgentLog["stream"], message: string, index: number): A
 }
 
 describe("GitLabReporter", () => {
+  it.each(["unique", "foreign", "ambiguous"])("reconciles a commits note after a lost acknowledgement (%s)", async mode => {
+    const store = new InMemoryStore();
+    const task = await store.createTask({ trigger: "CI_COMMITS", agent: "codex", project: { id: 1, pathWithNamespace: "group/project" },
+      mergeRequest: { iid: 7, sourceBranch: "topic", targetBranch: "main" }, payload: {} });
+    const note = { id: 91, author: { id: 9 }, project_id: 1, noteable_type: "MergeRequest", noteable_iid: 7,
+      system: false, internal: false, body: "" };
+    const create = vi.fn(async ({ body }: { body: string }) => {
+      note.body = body.trimEnd();
+      throw new TypeError("lost create acknowledgement");
+    });
+    const update = vi.fn(async ({ body }: { body: string }) => {
+      note.body = body;
+      throw new TypeError("lost update acknowledgement");
+    });
+    const reporter = new GitLabReporter({
+      createMergeRequestNote: create, createIssueNote: vi.fn(), updateMergeRequestNote: update,
+      getCurrentUser: async () => ({ id: 9 }), getMergeRequestNote: async () => note,
+      listRecentMergeRequestNotes: async () => [
+        { ...note, id: 81, project_id: 2 }, { ...note, id: 82, noteable_iid: 8 },
+        { ...note, id: 83, author: { id: 10 } }, { ...note, id: 84, internal: true },
+        { ...note, id: 85, body: note.body.replace(task.id, "different-task") },
+        ...(mode === "foreign" ? [] : [note]), ...(mode === "ambiguous" ? [{ ...note, id: 92 }] : []),
+      ],
+    }, "https://ci.example.test");
+    const queued = reporter.reportQueued(task);
+    if (mode === "unique") await expect(queued).resolves.toBe("91");
+    else await expect(queued).rejects.toThrow("lost create acknowledgement");
+    const head = "c".repeat(40);
+    const completed = await store.updateTask(task.id, { status: "COMPLETED", statusNoteState: "FAILED", reportableHeadSha: head,
+      reportStatus: "SENDING", nextReportAt: "2100-01-01T00:00:00Z" });
+    const recover = ensureSingleStatusNote(completed, store, reporter);
+    if (mode === "unique") {
+      const restored = await recover;
+      expect(restored.statusNoteId).toBe("91");
+      await reporter.reportSuccess(restored, []);
+      expect(update).toHaveBeenCalledWith(expect.objectContaining({ noteId: "91", body: expect.stringContaining(head) }));
+    } else {
+      await expect(recover).rejects.toThrow("not confirmed");
+      expect(update).not.toHaveBeenCalled();
+    }
+    expect(create).toHaveBeenCalledOnce();
+  });
+
   it("puts an ordinary MR question's answer before collapsed task details", async () => {
     const updateMergeRequestNote = vi.fn().mockResolvedValue(undefined);
     const reporter = new GitLabReporter({

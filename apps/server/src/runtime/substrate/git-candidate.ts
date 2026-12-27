@@ -22,7 +22,7 @@ export interface SubstrateGitCandidate {
 
 export type SubstrateCandidateScope =
   | { kind: "implementation"; baseSha: string }
-  | { kind: "rebase"; sourceSha: string; targetSha: string }
+  | { kind: "rebase"; sourceSha: string; targetSha: string; requireLinear?: boolean }
   | { kind: "commits"; sourceSha: string; targetSha: string };
 
 export interface VerifiedGitCandidate {
@@ -128,7 +128,9 @@ export async function withVerifiedSubstrateGitCandidate<T>(
     }
     if (scope.kind === "commits") {
       const mergeBase = await git(["merge-base", scope.targetSha, scope.sourceSha]);
-      await git(["merge-base", "--is-ancestor", mergeBase, candidateSha]);
+      if (await git(["merge-base", scope.targetSha, candidateSha]) !== mergeBase) {
+        throw new Error("Native commits candidate changed the original merge base");
+      }
       const sourceTree = await git(["rev-parse", "--verify", `${scope.sourceSha}^{tree}`]);
       if (candidateTree !== sourceTree) {
         throw new Error("Native commits candidate tree differs from original source tree");
@@ -138,6 +140,9 @@ export async function withVerifiedSubstrateGitCandidate<T>(
       }
     } else {
       await git(["merge-base", "--is-ancestor", scope.kind === "implementation" ? scope.baseSha : scope.targetSha, candidateSha]);
+      if (scope.kind === "rebase" && scope.requireLinear && await git(["rev-list", "--merges", `${scope.targetSha}..${candidateSha}`])) {
+        throw new Error("Reorganized commit history must be linear after rebase");
+      }
     }
     signal.throwIfAborted();
     return await consume({ workspacePath, candidateSha, candidateTree });

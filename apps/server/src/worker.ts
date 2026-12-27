@@ -63,7 +63,6 @@ import { prepareReviewViewSnapshot, type ReviewViewSnapshot } from "./workspace-
 import { REVIEW_TASK_VIEW_ID_KEY, triggerTraits } from "./trigger-traits.ts";
 import { buildRetainedContainerLabels } from "./retained-container.ts";
 import {
-  runnerEnvForMergeRequest,
   managedMountDestinations,
   runnerEnvForTask,
   runnerExecutables,
@@ -113,9 +112,9 @@ import { type CopilotBearerCheck, CopilotRouteUnavailableError, launchPreference
 import { CopilotAuthManager, CopilotUnreachableError, ProviderAuthError } from "./provider-auth.ts";
 import { extractRunnerFailureHint, reviewViewRunnerEvents } from "./runner-failure-hint.ts";
 import { mkdir, readFile } from "node:fs/promises";
-import { claimQueuedStatusNoteCreation, drainStatusNoteWork, ensurePublicQuestionStatusNote, isTerminalStatusNoteRetry, resetQueuedStatusNoteClaim, scheduleClaimedQueuedStatusNote, scheduleRunningStatusNoteUpdate as scheduleRunningStatusNoteUpdateWork, scheduleTerminalStatusNoteUpdate as scheduleTerminalStatusNoteUpdateWork, terminalStatusNoteFallbackReason, terminalStatusNotePendingMessage, terminalStatusNoteStatus, type TerminalStatusNoteStatus, updateTerminalStatusNote, updateWaitingStatusNote, waitForRunningStatusNote } from "./status-note.ts";
+import { claimQueuedStatusNoteCreation, drainStatusNoteWork, ensurePublicQuestionStatusNote, ensureSingleStatusNote, isTerminalStatusNoteRetry, resetQueuedStatusNoteClaim, scheduleClaimedQueuedStatusNote, scheduleRunningStatusNoteUpdate as scheduleRunningStatusNoteUpdateWork, scheduleTerminalStatusNoteUpdate as scheduleTerminalStatusNoteUpdateWork, terminalStatusNoteFallbackReason, terminalStatusNotePendingMessage, terminalStatusNoteStatus, type TerminalStatusNoteStatus, updateTerminalStatusNote, updateWaitingStatusNote, waitForRunningStatusNote } from "./status-note.ts";
 import type { AgentCredentialRecord, CredentialMethod, TaskStore, UpdateTaskPatch } from "./store.ts";
-import { PREEMPTED_BY_NEWER_HEAD_MESSAGE, type MergeRequestLifecycle } from "./store.ts";
+import { isMergeRequestWritingTask, PREEMPTED_BY_NEWER_HEAD_MESSAGE, type MergeRequestLifecycle } from "./store.ts";
 import { headMovedDispatcher } from "./module-request-hooks.ts";
 import type { ModuleLifecycleHooks } from "./ports/module-hooks.ts";
 import { headChangeCategory, interruptOldHeadTasks, revokeSupersededTaskProxyTokens } from "./head-change.ts";
@@ -126,7 +125,7 @@ import { formatIssuePlanWorkspaceChangesLog, hasWorkspaceChanges } from "./works
 import { workspaceContainerPathForTask } from "./workspace-container-path.ts";
 import type { WorkspaceProvider } from "./workspace.ts";
 import { withWorkspaceGitLog } from "./workspace-git-retry.ts";
-import { publishSubstrateRebaseCandidate, readPublishedSubstrateRebase } from "./runtime/substrate/rebase-publication.ts";
+import { hasCommitsPublication, publishVerifiedRebaseCandidate, readCommitsPublication, readPublishedRebase } from "./runtime/substrate/rebase-publication.ts";
 import { commitsWithRebase, frozenRebaseRefs, type FrozenRebaseRefs } from "./rebase-task-payload.ts";
 import { actorIdentityFromTaskPayload, resolveActorWriteAuth, resolveTaskGitIdentity, type ActorWriteAuth, type ActorWriteAuthResolver, type ActorWriteAuthUser } from "./actor-identity.ts";
 import { autoFixFromTaskPayload } from "./auto-fix-payload.ts";
@@ -158,7 +157,7 @@ type WorkerWorkspaceProvider =
   Partial<Pick<
     WorkspaceProvider,
     "commitAndPushIssueBranch" | "configureLocalGitIdentity" | "getWorkspaceChanges" | "fetchMergeRequestCommits"
-    | "prepareVerifiedRebaseReferences" | "publishVerifiedRebase" | "verifyDockerCommitsHead"
+    | "prepareVerifiedRebaseReferences" | "publishVerifiedRebase" | "exportDockerCommitsCandidate"
     | "readDockerHead"
     | "prepareVerifiedImplementationReference" | "createVerifiedImplementationCommit" | "publishVerifiedImplementationCommit"
     | "publishVerifiedIssueImplementationCommit"
@@ -525,6 +524,8 @@ interface PreparedRun {
   runnerContextPreparation: RunnerContextPreparation;
   /** The task the runner starts with; the execution reassigns its own copy and writes it back here (Worker.executeRun). */
   executionTask: Task;
+  /** Local HEAD observed on CLI exit. Re-read it after executor cleanup before exporting any candidate. */
+  dockerCommitsHead?: string;
   /** H4: what the agent task handler's `prepare` returned (M8d-3: replaced by what its `runAgent` returned), handed to its `complete`. */
   moduleState?: unknown;
   projectInputPath?: string;
@@ -841,7 +842,8 @@ export class Worker {
       && (agentHandler ? (nativeReview?.requiresProjectChangeNotice?.(task) || nativeReview?.requiresViewTask?.(task) || (agentHandler.runAgent && nativeReview?.supportsViewGeneration?.(task)) || (task.trigger === "MR_REVIEW_VIEW_COMPARE" && nativeReview?.supports(task))) : (nativeReview?.requiresInitialReview?.(task) || nativeReview?.requiresRebase?.(task) || nativeReview?.requiresUpdatedReview?.(task) || nativeReview?.requiresPlan?.(task) || nativeReview?.requiresApprovedMrImplementation?.(task) || nativeReview?.requiresApprovedIssueImplementation?.(task)
         || (!Object.keys(this.config.integrationParams ?? {}).length && nativeReview?.supports(task)))))
       ? nativeReview : undefined;
-    if (pinnedSubstrate && !substrateReview) {
+    const reconcileOnly = task.status === "RUNNING" && hasCommitsPublication(task);
+    if (pinnedSubstrate && !substrateReview && !reconcileOnly) {
       await this.store.addLog(task.id, "system", "Substrate review requires its configured trial runtime");
       return undefined;
     }
@@ -881,7 +883,7 @@ export class Worker {
     if (runnerAbortController.signal.aborted) return undefined;
     // PostgreSQL preserves the original retained Docker phase inside the claim
     // transaction. A stale pre-claim read must not permit checkout or redispatch.
-    const retainedDocker = !substrateReview && Boolean(task.mergeRequest) && agentHandler?.workspace !== "snapshot";
+    const retainedDocker = !pinnedSubstrate && !substrateReview && Boolean(task.mergeRequest) && agentHandler?.workspace !== "snapshot";
     const now = new Date();
     const runningTask = await this.store.claimProcessTask({
       taskId: task.id,
@@ -889,7 +891,7 @@ export class Worker {
       claimUntil: new Date(now.getTime() + PROCESS_TASK_CLAIM_TIMEOUT_MS).toISOString(),
       workerPhase: "PREPARING",
       preserveDockerRetainedPhase: retainedDocker,
-      substrateReview: Boolean(substrateReview),
+      substrateReview: pinnedSubstrate || Boolean(substrateReview),
       promptLanguage,
       now: now.toISOString(),
     });
@@ -902,6 +904,10 @@ export class Worker {
       return undefined;
     }
     const retainedExecutionUnconfirmed = retainedDocker && runningTask.workerPhase === "EXECUTING";
+    if (reconcileOnly || hasCommitsPublication(runningTask)) {
+      await this.reconcileCommitsPublication(runningTask, runOwner, runnerAbortController.signal);
+      return undefined;
+    }
     if (!runnerAbortController.signal.aborted && task.status === "RUNNING" &&
         await this.classifyRecoveredMergeRequestTask(runningTask, retainedExecutionUnconfirmed)) {
       if (retainedExecutionUnconfirmed) {
@@ -1413,28 +1419,9 @@ export class Worker {
     const { substrateAssistantLog, substrateReviewLog } = await import("./runtime/substrate/review-dispatch.ts");
     let message: string;
     if (rebase && result.status === "git-candidate") {
-      const workspace = this.preparation.workspaceProvider;
-      if (!task.mergeRequest || !workspace?.prepareVerifiedRebaseReferences || !workspace.publishVerifiedRebase) {
-        throw new Error("Native rebase publisher is unavailable");
-      }
       const refs = frozenRebaseRefs(task);
       if (!refs || result.targetSha !== refs.sourceSha) throw new Error("Native rebase candidate targets another task");
-      if (task.trigger === "CI_COMMITS" && result.candidate.candidateSha === refs.sourceSha) {
-        throw new Error("无法安全整理提交: 候选提交与原始提交相同，未发布新提交。");
-      }
-      await publishSubstrateRebaseCandidate(task, runOwner, result.candidate, {
-        store: this.store,
-        workspace: { prepareVerifiedRebaseReferences: workspace.prepareVerifiedRebaseReferences.bind(workspace),
-          publishVerifiedRebase: workspace.publishVerifiedRebase.bind(workspace) },
-        authorize: async current => {
-          const auth = await this.resolveFinalActorWriteAuthForTask(current);
-          if (!auth.ok) return undefined;
-          state.actorTokensForRedaction.push(auth.token);
-          state.rebuildPersistRedactor();
-          return { token: auth.token, username: "oauth2" };
-        },
-        readCurrentSource: (current, auth, proofSignal) => this.readRebaseSource(current, refs, auth.token, proofSignal),
-      }, signal);
+      await this.publishRebaseCandidate(task, runOwner, refs, result.candidate, state, signal);
       message = substrateAssistantLog(
         task.trigger === "CI_COMMITS"
           ? `已整理提交: 已发布并确认提交 ${result.candidate.candidateSha}`
@@ -1732,7 +1719,9 @@ export class Worker {
             }, executionTask)
           : undefined;
         const glabProxyKey = deriveGlabProxyKey(this.config, parseEncryptionKey(this.config.gitlabUserTokenEncryptionKey));
-        const glabEnv = executionTask.trigger === "PROFILE_CHANGE_NOTICE"
+        const commitsCandidate = executionTask.trigger === "CI_COMMITS";
+        if (commitsCandidate && !containerActorAuth.ok) throw new Error("无法确认原任务的 GitLab 授权。");
+        const glabEnv = executionTask.trigger === "PROFILE_CHANGE_NOTICE" || commitsCandidate
           ? {}
           : taskGlabProxyEnv(this.config, glabProxyKey)(executionTask, {
               allowCurrentProjectWrite: taskWritesToRepo(executionTask),
@@ -1760,7 +1749,7 @@ export class Worker {
           ...glabEnv,
           ...(containerActorAuth.ok
             ? {
-                GITLAB_TOKEN: containerActorAuth.token,
+                ...(commitsCandidate ? {} : { GITLAB_TOKEN: containerActorAuth.token }),
                 GIT_AUTHOR_NAME: containerActorAuth.name,
                 GIT_AUTHOR_EMAIL: containerActorAuth.email,
                 GIT_COMMITTER_NAME: containerActorAuth.name,
@@ -2507,41 +2496,40 @@ export class Worker {
             runnerContextPreparation.codexResumeSessionFilePath,
           );
           if (executionTask.trigger !== "CI_COMMITS" || !executionTask.mergeRequest) return run.exitCode;
-          const { sourceProject = executionTask.project, sourceBranch } = executionTask.mergeRequest;
+          const refs = frozenRebaseRefs(executionTask);
           const { headSha, workspacePath } = executionTask;
           const workspace = this.preparation.workspaceProvider;
-          // The MR diff may lag behind a push. Check the actual source branch, including forks.
+          if (!refs || !headSha || !workspacePath || !workspace?.readDockerHead) {
+            throw new Error("无法核实提交整理候选和原始版本。");
+          }
+          // The CLI can retry local work only. Publication has a single entry point outside the container.
           let code = run.exitCode;
           for (let attempt = 0; code === 0; attempt++) {
             await stopIfCancelled();
-            const auth = await this.resolveActorWriteAuthForTask(executionTask);
-            const gitlab = auth.ok
-              ? new GitLabClient({ baseUrl: this.config.gitlabUrl, token: auth.token, authType: "bearer" })
-              : this.preparation.gitlabClient;
-            const head = await gitlab?.getBranchHeadSha?.(sourceProject.id, sourceBranch).catch(() => undefined);
-            if (!head || !headSha || !workspacePath || !workspace?.verifyDockerCommitsHead) {
-              throw new Error("无法核实整理结果，请在重试前检查 MR 源分支是否已有新提交。");
-            }
-            if (head !== headSha) {
-              await workspace.verifyDockerCommitsHead(workspacePath, headSha, head, commitsWithRebase(executionTask));
-              break;
-            }
             await drainRunnerLogs();
             const answer = finalAssistantMessage(parseAgentTranscript(await this.store.getLogs(executionTask.id)));
-            if (attempt >= 2 || /^无法安全整理提交[：:]/.test(answer?.trimStart() ?? "")) {
+            if (/^无法安全整理提交[：:]/.test(answer?.trimStart() ?? "")) {
+              throw new Error("无法安全整理提交: 任务拒绝了当前变更，未发布新提交。");
+            }
+            const head = await workspace.readDockerHead(workspacePath);
+            if (head !== headSha) {
+              prepared.dockerCommitsHead = head;
+              break;
+            }
+            if (attempt >= 2) {
               throw new Error("无法安全整理提交: 源分支提交未变化，未发布新提交。");
             }
-            if (containerActorAuth.ok && (!auth.ok || auth.actor.gitlabUserId !== containerActorAuth.actor.gitlabUserId)) {
-              throw new Error("原任务的 GitLab 授权已失效，无法继续整理提交。");
+            const auth = await this.resolveActorWriteAuthForTask(executionTask);
+            if (!auth.ok || !containerActorAuth.ok || auth.actor.gitlabUserId !== containerActorAuth.actor.gitlabUserId ||
+                await this.readRebaseSource(executionTask, refs, auth.token, runnerAbortController.signal) !== headSha) {
+              throw new Error("原任务的授权或源分支已变更，停止整理提交。");
             }
-            await this.store.addLog(executionTask.id, "system", `源分支仍是原提交，正在自动纠正提交整理结果（${attempt + 1}/2）。`);
+            await this.store.addLog(executionTask.id, "system", `本地仍是原提交，正在自动纠正提交整理结果（${attempt + 1}/2）。`);
             code = await runAgent({
               ...runnerOptions, continuation: undefined,
-              prompt: runnerOptions.prompt + `\n\nPublication verification failed: the remote source still points to ${headSha}. `
-                + "Continue the original task in this workspace. If a verified rewrite already exists locally, finish its push. "
-                + "Otherwise inspect the net change from the original merge-base, use git reset --soft on that base and rebuild the requested logical commits. "
-                + "Do not discard unrelated work. Follow the original grouping, rebase, tree and message checks. "
-                + `Push only with the original source lease ${headSha}. If the remote source changed, stop without pushing.`,
+              prompt: runnerOptions.prompt + `\n\nThe local HEAD still points to ${headSha}. `
+                + "Inspect the net change from the original merge-base, use git reset --soft on that base and rebuild the requested logical commits. "
+                + "Do not discard unrelated work. Follow the original grouping, rebase, tree and message checks. Do NOT run git push.",
             });
           }
           return code;
@@ -3162,6 +3150,20 @@ export class Worker {
           .catch(() => undefined);
       });
       await this.closeRetainedCredential(state);
+      if (exitCode === 0 && !admitted.substrateReview && task.trigger === "CI_COMMITS") {
+        // Keep the MR writer fence through publication. No actor credential ever reaches the retained checkout.
+        const workspace = this.preparation.workspaceProvider;
+        const refs = frozenRebaseRefs(run.executionTask);
+        const { workspacePath } = run.executionTask;
+        if (!refs || !workspacePath || !run.dockerCommitsHead || !workspace?.exportDockerCommitsCandidate ||
+            (state.releaseDockerMrWorkspace && !state.dockerRetainedWorkspaceStopped && state.dockerWorkspaceExitProof !== "confirmed")) {
+          throw new Error("无法确认提交整理的执行状态或候选版本，未发布提交。");
+        }
+        const candidate = await workspace.exportDockerCommitsCandidate(
+          workspacePath, refs, run.dockerCommitsHead, commitsWithRebase(run.executionTask), runnerAbortController.signal);
+        await this.publishRebaseCandidate(run.executionTask, runOwner, refs, candidate, state, runnerAbortController.signal);
+        await this.store.addLog(task.id, "system", `已整理提交: 已发布并确认提交 ${candidate.candidateSha}`);
+      }
       await this.completeRun(state, admitted, run, exitCode, runnerAbortController);
     } catch (error) {
       if (error instanceof ExecutionPreparationError) {
@@ -3171,6 +3173,14 @@ export class Worker {
       workspaceExecutionUnconfirmed = error instanceof TaskExecutionUnconfirmedError;
       await this.closeRetainedCredential(state).catch(() =>
         this.store.addLog(taskId, "system", "Retained Docker credential shutdown is unconfirmed").catch(() => undefined));
+      if (task.trigger === "CI_COMMITS") {
+        const latest = await this.store.getTask(task.id);
+        if (latest && hasCommitsPublication(latest)) {
+          // A failed completion write may have committed before its acknowledgement was lost.
+          await this.reconcileCommitsPublication(latest, runOwner, runnerAbortController.signal);
+          return;
+        }
+      }
       await this.failRun(state, admitted, error, runnerAbortController);
     } finally {
       await this.closeRetainedCredential(state).catch(() =>
@@ -3318,13 +3328,13 @@ export class Worker {
    * heads give way.
    */
   private async advanceLifecycleHeadAfterPush(task: Task): Promise<void> {
-    if (!task.mergeRequest || !triggerTraits(task.trigger).pushesFromContainer) return;
-    const publishedHead = isPinnedSubstrateReview(task)
-      ? readPublishedSubstrateApprovedMr(task)?.headSha ?? readPublishedSubstrateRebase(task)?.candidateSha : undefined;
+    if (!task.mergeRequest || !isMergeRequestWritingTask(task)) return;
+    const publishedHead = isPinnedSubstrateReview(task) || task.trigger === "CI_COMMITS"
+      ? readPublishedSubstrateApprovedMr(task)?.headSha ?? readPublishedRebase(task)?.candidateSha : undefined;
     const getMergeRequest = this.preparation.gitlabClient?.getMergeRequest;
     if (!publishedHead && !getMergeRequest) return;
     try {
-      // Native publication already verified the branch; MR diff metadata can lag behind the push.
+      // Publication already verified the branch. MR diff metadata can lag behind the push.
       const details = publishedHead ? undefined
         : await getMergeRequest!.call(this.preparation.gitlabClient, task.project.id, task.mergeRequest.iid);
       const pushedHead = publishedHead ?? details?.diff_refs?.head_sha ?? details?.sha;
@@ -4134,6 +4144,9 @@ export class Worker {
     const reporter = this.reporter;
     if (!reporter) return;
     let target = task;
+    if (task.trigger === "CI_COMMITS" && !task.statusNoteId && task.statusNoteState && typeof reporter.recoverCommitsStatusNote === "function") {
+      target = await ensureSingleStatusNote(task, this.store, reporter, signal);
+    }
     if (publicMrQuestionFromTask(task) && !task.statusNoteId && task.statusNoteState === "RETRYABLE") {
       if (!await this.publicMrQuestionAuthorized(task, signal)) {
         throw new PublicationRefusedError("公开问答的 MR、评论或登录授权已变更");
@@ -4236,7 +4249,7 @@ export class Worker {
     task: Task,
     options: ReportWritebackReadinessOptions = {},
   ): Promise<Task> {
-    if (isPinnedSubstrateReview(task)) await waitForRunningStatusNote(task.id, this.store);
+    if (isPinnedSubstrateReview(task) || task.trigger === "CI_COMMITS") await waitForRunningStatusNote(task.id, this.store);
     const latestTask = await this.store.getTask(task.id);
     const reportTask = latestTask ?? task;
     if (reportTask.statusNoteState === "CREATING") {
@@ -5046,6 +5059,9 @@ export class Worker {
       ...(footerLines?.length ? { footerLines } : {}),
     };
     let target = task;
+    if (task.trigger === "CI_COMMITS" && !task.statusNoteId && typeof this.reporter?.recoverCommitsStatusNote === "function") {
+      target = await ensureSingleStatusNote(task, this.store, this.reporter, signal);
+    }
     if (publicQuestion && this.reporter) {
       const fingerprint = publicMrQuestionEvidenceHash(task);
       if (!fingerprint) throw new PublicationRefusedError("公开问答缺少原始评审意见绑定");
@@ -5180,6 +5196,9 @@ export class Worker {
       task: { ...task, mergeRequest: task.mergeRequest }, runOwner,
       identity: resolveTaskGitIdentity(task, { name: this.config.agentGitUserName, email: this.config.agentGitUserEmail }),
     }).catch(error => { throw new ExecutionPreparationError("checkout", error); });
+    if (task.trigger === "CI_COMMITS" && (!frozenRebaseRefs(task) || task.headSha !== preparedWorkspace.headSha)) {
+      throw new Error("无法确认提交整理任务的原始分支版本，请在当前 MR 重新发送 /ci-commits。");
+    }
     await this.seedCodegraphIndex(task, preparedWorkspace.workspacePath);
     if (task.rerunReason === GITLAB_REVIEW_NOTE_RERUN_REASON && task.headSha && task.headSha !== preparedWorkspace.headSha) {
       const reason = "Merge request head changed after the GitLab review note was verified";
@@ -5299,7 +5318,7 @@ export class Worker {
         workspaceHostPath: preparedWorkspace.workspacePath,
         workspaceContainerPath: workspaceContainerPathForTask(task),
         labels,
-        env: { ...runnerEnvForMergeRequest(this.config, ensuredInjection), ...(historyMount ? { CODEX_HOME: path.posix.dirname(historyMount.destination) } : {}) },
+        env: { ...runnerEnvForTask(task, this.config, ensuredInjection), ...(historyMount ? { CODEX_HOME: path.posix.dirname(historyMount.destination) } : {}) },
         volumeMounts: runnerVolumeMountsForMergeRequestLifecycle(
           task,
           this.config,
@@ -5727,6 +5746,68 @@ export class Worker {
     return finalized;
   }
 
+  private async publishRebaseCandidate(task: Task, runOwner: string, refs: FrozenRebaseRefs,
+    candidate: import("./runtime/substrate/git-candidate.ts").SubstrateGitCandidate, state: TaskRunState, signal: AbortSignal) {
+    const workspace = this.preparation.workspaceProvider;
+    if (!workspace?.prepareVerifiedRebaseReferences || !workspace.publishVerifiedRebase) {
+      throw new Error("Verified Git publisher is unavailable");
+    }
+    await publishVerifiedRebaseCandidate(task, runOwner, candidate, {
+      store: this.store,
+      workspace: { prepareVerifiedRebaseReferences: workspace.prepareVerifiedRebaseReferences.bind(workspace),
+        publishVerifiedRebase: workspace.publishVerifiedRebase.bind(workspace) },
+      authorize: async current => {
+        const auth = await this.resolveFinalActorWriteAuthForTask(current);
+        if (!auth.ok) return undefined;
+        state.actorTokensForRedaction.push(auth.token);
+        state.rebuildPersistRedactor();
+        return { token: auth.token, username: "oauth2" };
+      },
+      readCurrentSource: (current, auth, proofSignal) => this.readRebaseSource(current, refs, auth.token, proofSignal),
+    }, signal);
+  }
+
+  /** A durable candidate permanently closes the execution path, even when the push acknowledgement was lost. */
+  private async reconcileCommitsPublication(task: Task, runOwner: string, signal: AbortSignal): Promise<void> {
+    if (task.status === "COMPLETED") {
+      if (task.reportStatus === "PENDING") {
+        await this.advanceLifecycleHeadAfterPush(task);
+        await this.preparation.enqueueReportRetry?.(task.id, 0).catch(() => undefined);
+      }
+      return;
+    }
+    if (task.status !== "RUNNING" || task.runOwner !== runOwner || signal.aborted || !task.mergeRequest) return;
+    const publication = readCommitsPublication(task);
+    const lifecycle = await this.store.getMergeRequestLifecycle(task.project.id, task.mergeRequest.iid);
+    let confirmed = false;
+    if (publication && lifecycle?.status === "OPEN" && lifecycle.generation === publication.generation &&
+        (!lifecycle.headSha || lifecycle.headSha === publication.sourceSha || lifecycle.headSha === publication.candidateSha)) {
+      const auth = await this.resolveActorWriteAuthForTask(task);
+      if (auth.ok && auth.token) {
+        try {
+          confirmed = await this.readRebaseSource(task, publication, auth.token, signal) === publication.candidateSha;
+        } catch (error) {
+          // A transient read error leaves RUNNING for another read-only reconciliation.
+          if (!(error instanceof PublicationRefusedError) && classifyGitLabReportError(error).retryable) throw error;
+        }
+      }
+    }
+    if (signal.aborted) return;
+    if (confirmed && publication && !await this.store.setTaskPayloadKeyIfStatus({
+      id: task.id, status: "RUNNING", liveRunOwner: runOwner, key: publication.key,
+      value: { ...publication.intent, published: true },
+    })) return;
+    const result = await this.finalizeStandaloneMergeRequestFixTask(task, {
+      completedAt: new Date().toISOString(),
+      ...(confirmed ? { status: "COMPLETED" } : { status: "FAILED",
+        errorMessage: "无法确认原任务的提交整理结果，未重复推送。请核对原授权、MR 和源分支提交。" }),
+    }, runOwner);
+    if (!result.task || !result.shouldReport) return;
+    const latest = await this.store.getTask(task.id);
+    if (latest?.status === "COMPLETED") await this.advanceLifecycleHeadAfterPush(latest);
+    await this.preparation.enqueueReportRetry?.(task.id, 0).catch(() => undefined);
+  }
+
   private async readRebaseSource(task: Task, scope: FrozenRebaseRefs, token: string, signal?: AbortSignal) {
     const { iid } = task.mergeRequest!;
     const gitlab = new GitLabClient({ baseUrl: this.config.gitlabUrl, token, authType: "bearer" });
@@ -5735,6 +5816,16 @@ export class Worker {
         mr.target_project_id !== scope.targetProject.id || mr.source_branch !== scope.sourceBranch ||
         mr.target_branch !== scope.targetBranch) {
       throw new PublicationRefusedError("The rebase merge request or its branches changed");
+    }
+    if (task.trigger === "CI_COMMITS") {
+      const projects = scope.sourceProject.id === scope.targetProject.id
+        ? [scope.sourceProject] : [scope.sourceProject, scope.targetProject];
+      await Promise.all(projects.map(async expected => {
+        const project = await gitlab.getProject(expected.id, signal);
+        if (project.id !== expected.id || project.path_with_namespace !== expected.pathWithNamespace || project.archived) {
+          throw new PublicationRefusedError("The commits project no longer matches its frozen Git remote");
+        }
+      }));
     }
     const branch = await gitlab.getRepositoryBranch(scope.sourceProject.id, scope.sourceBranch);
     if (branch.name !== scope.sourceBranch || branch.can_push !== true || !branch.commit?.id) {
@@ -5779,10 +5870,14 @@ export class Worker {
       reportableHeadSha: task.headSha,
       reportDecisionAt: input.completedAt,
     };
-    if ((task.trigger === "CI_REBASE" || task.trigger === "CI_COMMITS") && input.status === "COMPLETED" && (isPinnedSubstrateReview(task))) {
+    if ((task.trigger === "CI_COMMITS" || (task.trigger === "CI_REBASE" && isPinnedSubstrateReview(task))) && input.status === "COMPLETED") {
       const latest = await this.store.getTask(task.id);
-      const publication = latest && isPinnedSubstrateReview(latest) ? readPublishedSubstrateRebase(latest) : undefined;
+      const publication = latest && readPublishedRebase(latest);
       if (!publication?.published) throw new Error("Rebase cannot complete before GitLab confirms its candidate");
+      if (task.trigger === "CI_COMMITS" && (lifecycle?.status !== "OPEN" || lifecycle.generation !== publication.generation ||
+          (lifecycle.headSha && lifecycle.headSha !== task.headSha && lifecycle.headSha !== publication.candidateSha))) {
+        throw new Error("提交整理任务对应的 MR 版本已经变更。");
+      }
       patch.reportableGeneration = publication.generation;
       patch.reportableHeadSha = publication.candidateSha;
     }
@@ -7073,11 +7168,12 @@ export class Worker {
       return undefined;
     }
     const lifecycle = await this.store.getMergeRequestLifecycle(task.project.id, task.mergeRequest.iid);
-    if (task.status === "COMPLETED" && (task.trigger === "CI_REBASE" || task.trigger === "CI_COMMITS") && (isPinnedSubstrateReview(task))) {
-      const publication = readPublishedSubstrateRebase(task);
+    if (task.status === "COMPLETED" && (task.trigger === "CI_COMMITS" || (task.trigger === "CI_REBASE" && isPinnedSubstrateReview(task)))) {
+      const publication = readPublishedRebase(task);
       if (!publication?.published || task.reportableHeadSha !== publication.candidateSha ||
           task.reportableGeneration !== publication.generation || lifecycle?.status !== "OPEN" ||
-          lifecycle.generation !== publication.generation) {
+          lifecycle.generation !== publication.generation || (task.trigger === "CI_COMMITS" &&
+            lifecycle.headSha && lifecycle.headSha !== task.headSha && lifecycle.headSha !== publication.candidateSha)) {
         return "Rebase publication no longer matches the open merge request";
       }
       const resolver = this.preparation.userAuth;

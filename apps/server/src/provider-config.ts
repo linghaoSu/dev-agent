@@ -1396,6 +1396,7 @@ const SOURCE_TASK_RUNTIME_FIELDS = [
   // 2.9 R2a: the route a Task was claimed on (runner-route.ts); a rerun decides its own.
   "runnerRoute",
   "fixPreview", "fixPreviewRetry",
+  "substrateRebasePublication", "dockerCommitsPublication",
   "dockerPlaywrightReview",
   "runnerSubstrateReview",
   "substrateWorkerWait",

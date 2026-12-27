@@ -34,12 +34,8 @@ export const CI_REBASE_PUSH_PERMISSION = [
   "Read the fetched source tip from `refs/remotes/$push_remote/<the merge request source branch shown below>`, then push exactly one ref with `git push --force-with-lease=refs/heads/<source branch>:<fetched source SHA> \"$push_remote\" HEAD:refs/heads/<source branch>`; never use an argument-less push, never use bare `--force`, and never push any other branch.",
 ].join(" ");
 
-export const CI_COMMITS_PUSH_PERMISSION = [
-  "This commit-reorganization task is explicitly allowed to rewrite the current MR source branch's commits (without changing the final tree) and push it with `--force-with-lease`.",
-  "Read the destination with `push_remote=\"$(git config --local --get ci-agent.pushRemote)\"`; if it is empty, stop instead of guessing a remote.",
-  "Before pushing, verify `test \"$(git rev-parse HEAD^{tree})\" = \"$(git rev-parse refs/remotes/$push_remote/<the merge request source branch shown below>^{tree})\"` so no file content changed.",
-  "Then push exactly one ref with `git push --force-with-lease=refs/heads/<source branch>:<fetched source SHA> \"$push_remote\" HEAD:refs/heads/<source branch>`; never use an argument-less push, never use bare `--force`, and never push any other branch.",
-].join(" ");
+export const CI_COMMITS_PUSH_PERMISSION =
+  "Rewrite the commits locally with git. The Worker verifies and publishes the resulting HEAD. Do not push or make GitLab API requests.";
 
 // #60 (T3.0, conflict item #17): the old one-liner granted "commit and push"
 // without bounding the ref or the push mode, so a skill was free to read it as
@@ -222,7 +218,7 @@ export const CI_REBASE_RESULT_CONTRACT =
   "Final response result contract: start with `已完成 rebase:` when you rebased and pushed; start with `无法安全 rebase:` only when the rebase could not be completed, and explain the reason.";
 
 export const CI_COMMITS_RESULT_CONTRACT =
-  "Final response result contract: start with `已整理提交:` when you reorganized the commits, verified the applicable tree and history checks above, and pushed; start with `无法安全整理提交:` only when the commits could not be reorganized, and explain the reason.";
+  "Start the final response with `提交整理候选已准备:` when the commits are reorganized in git and ready for publication, or `无法安全整理提交:` when it cannot be done safely.";
 
 export function finalOutputInstructions(language?: PromptLanguage): string | undefined {
   if (!language || language === "none") return undefined;
