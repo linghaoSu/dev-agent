@@ -698,6 +698,17 @@ describePrisma("Substrate Actor run reservations", () => {
       expect(result.statusCode).toBe(200);
       expect(result.body).not.toContain("synthetic-terminal-key");
       expect(new Headers(upstream.mock.calls[0]?.[1]?.headers).get("x-goog-api-key")).toBe("synthetic-terminal-key");
+      const replacement = await tasks.createCredential({ agent, method: "apikey", label: "replacement",
+        ownerGitlabUserId: 17, ownerUsername: "tester" });
+      const primary = await tasks.createCredentialBinding({ ...grant, credentialId: replacement.id }, true);
+      expect(primary.fallbackIds).toEqual([original!.id]);
+      await expect(read()).resolves.toBeDefined();
+      expect(await tasks.updateCredentialFallbacks(primary, [])).toBe(true);
+      await expect(read()).resolves.toBeUndefined();
+      expect((await request()).statusCode).toBe(401);
+      expect(upstream).toHaveBeenCalledTimes(1);
+      expect(await tasks.updateCredentialFallbacks((await tasks.getCredentialBinding(primary.id))!, [original!.id])).toBe(true);
+      await expect(read()).resolves.toBeDefined();
       expect(await tasks.deleteCredentialBinding(original!.id)).toBe(true);
       expect((await tasks.createCredentialBinding(grant)).id).not.toBe(original!.id);
       await expect(read()).resolves.toBeUndefined();

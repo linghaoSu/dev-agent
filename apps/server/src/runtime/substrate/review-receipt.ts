@@ -315,6 +315,12 @@ const reviewOnlyScope = Prisma.sql`(task.agent = 'codex' AND ${ordinaryReviewSco
 const agyProposalScope = Prisma.sql`(task.trigger = 'MR_FIX_PLAN' AND task."agentAddon" = 'addon-agy'
   AND task."payloadJson"->>'agyMrPatch' = 'plan' AND receipt.input->>'outputKind' = 'mr-fix-plan'
   AND task."mergeRequestIid" IS NOT NULL AND task."issueIid" IS NULL)`;
+// Mirror the active and shared pool membership in credentialCandidatesForAgent inside the lease read.
+function activeAddonRoute(binding: Prisma.Sql, agent: Prisma.Sql) {
+  return Prisma.sql`(NOT (${agent} = ANY(${binding}."suspendedFor"))
+    OR (${binding}."projectFallback" AND ${binding}."targetKind" IN ('project', 'group') AND ${binding}."runnerAgent" = ${agent}))`;
+}
+
 // Reviews and retained terminals must use the original grant, including after the same key is rebound.
 export function savedAddonBinding(task: Prisma.Sql, credential: Prisma.Sql) {
   return Prisma.sql`EXISTS (
@@ -322,6 +328,15 @@ export function savedAddonBinding(task: Prisma.Sql, credential: Prisma.Sql) {
     WHERE binding.id = ${task}."payloadJson"#>>'{providerResolved,addonBindingId}'
       AND binding."credentialId" = ${credential}.id AND binding."boundByUserId" = ${credential}."ownerGitlabUserId"
       AND (binding."runnerAgent" IS NULL OR binding."runnerAgent" = ${task}."agentAddon")
+      AND (${activeAddonRoute(Prisma.sql`binding`, Prisma.sql`${task}."agentAddon"`)}
+        OR (NOT binding."projectFallback" AND binding."runnerAgent" = ${task}."agentAddon" AND EXISTS (
+          SELECT 1 FROM "CredentialBinding" AS route
+          JOIN "AgentCredential" AS owner_key ON owner_key.id = route."credentialId"
+          WHERE binding.id = ANY(route."fallbackIds")
+            AND route."targetKind" = binding."targetKind" AND route."targetRef" IS NOT DISTINCT FROM binding."targetRef"
+            AND route."runnerAgent" = binding."runnerAgent" AND owner_key.agent = binding."runnerAgent"
+            AND owner_key."ownerGitlabUserId" = ${credential}."ownerGitlabUserId"
+            AND ${activeAddonRoute(Prisma.sql`route`, Prisma.sql`binding."runnerAgent"`)})))
       AND (binding."targetKind" = 'system'
         OR (binding."targetKind" = 'project' AND binding."targetRef" = ${task}."projectId"::text)
         OR (binding."targetKind" = 'group' AND binding."targetRef" <> ''
