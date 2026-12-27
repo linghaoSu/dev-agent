@@ -13,11 +13,11 @@ export function openPty({ home, resume, agyModel, modelEnv, startingRevision, pe
   if (agyModel && (resume || selection)) throw new Error("Wrong terminal role");
   const temporary = agyModel && mkdtempSync("/tmp/dev-agent-agy-session-");
   if (temporary) chownSync(temporary, 1000, 1000);
-  const command = agyModel ? ["--substrate-agy", "/usr/local/bin/dev-agent-addon", "session", "--model", agyModel] : [
+  const launchArgs = agyModel ? ["--substrate-agy", "/usr/local/bin/dev-agent-addon", "session", "--model", agyModel] : [
     selection ? "--substrate-codex-peer-fd3" : "--substrate-codex-peer",
     process.execPath, "/opt/ci-agent/session/codex-native-peer.mjs", ...(selection ? ["--selection-fd3"] : []), ...(resume ? [resume] : []),
   ];
-  const program = spawn("/usr/bin/python3", ["/opt/ci-agent/session/docker-session-pty.py", ...command], {
+  const program = spawn("/usr/bin/python3", ["/opt/ci-agent/session/docker-session-pty.py", ...launchArgs], {
     cwd: "/workspace", uid: agyModel ? 1000 : 0, gid: agyModel ? 1000 : 0,
     stdio: selection ? ["pipe", "pipe", "pipe", "pipe"] : ["pipe", "pipe", "pipe"],
     env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: temporary || home, TERM: "xterm-256color", ...modelEnv },
