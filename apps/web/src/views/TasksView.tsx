@@ -32,7 +32,7 @@ export interface TasksViewProps {
   onFilterChange: (filter: Filter) => void;
   onRerunTask: (task: Task, agent?: Task["agent"]) => void;
   onSelectTask: (taskId: string) => void;
-  onSessionChange?: () => Promise<void>;
+  onSessionChange?: () => Promise<TaskDetailData | void>;
   currentUsername?: string;
 }
 

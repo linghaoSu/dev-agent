@@ -72,6 +72,7 @@ describe("operator review rerun API", () => {
     const source = await store.createTask(createReviewInput({ agent, trigger, headSha,
       ...(trigger === "SLASH_REVIEW" && { command: { kind: "review", scope: "diff", agent } }) }));
     await store.updateTask(source.id, { status: "FAILED" });
+    const { gitlab, cache } = enforceGateDeps(store, config);
     const dispatcher = backend === "substrate" ? new SubstrateReviewDispatcher({
       project: source.project, modelProvider: "codex-native-oauth", codingAgentAddons: config.codingAgentAddons,
       gitlab: {}, receipts: {},
@@ -80,7 +81,7 @@ describe("operator review rerun API", () => {
       nativeReviewScope: task => dispatcher?.supportsScope(task) ?? false,
       gitlabClient: { getMergeRequest: async () => ({ state: "opened", iid: 45, project_id: 123, source_project_id: 123,
         source_branch: "feature", target_branch: "main", sha: headSha, diff_refs: { head_sha: headSha } }) },
-      launchGate: createTaskLaunchGate({ ...enforceGateDeps(store, config), store, config, memoTtlMs: 0,
+      launchGate: createTaskLaunchGate({ gitlab, cache, store, config, memoTtlMs: 0,
         runnerSupport: createAddonRunnerSupport(config, dispatcher) }),
     });
     try {
