@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_REVIEW_VIEW_CONFIG } from "../apps/server/src/config.ts";
 import { setOauthUser, type AuthenticatedGitLabUser } from "../apps/server/src/http/gitlab-user-auth.ts";
 import { reviewViewEffectiveSettings } from "../apps/server/src/modules/review-view/http/settings.ts";
-import { PROJECT_PATH_LOOKUP_TIMEOUT_MS, registerSettingsEffectiveRoutes } from "../apps/server/src/http/settings-effective.ts";
+import { PROJECT_PATH_LOOKUP_TIMEOUT_MS, registerSettingsEffectiveRoutes, type SettingsEffectiveRoutesDeps } from "../apps/server/src/http/settings-effective.ts";
 import { settingsRegistry } from "../apps/server/src/settings/catalog.ts";
 import { InMemoryStore } from "../apps/server/src/store.ts";
 
@@ -23,6 +23,7 @@ interface Options {
   store?: InMemoryStore;
   resolveScopeCredential?: (...args: never[]) => Promise<unknown>;
   projectPath?: (...args: never[]) => Promise<string>;
+  addonReviewBackend?: SettingsEffectiveRoutesDeps["addonReviewBackend"];
 }
 
 async function app(options: Options = {}) {
@@ -40,12 +41,15 @@ async function app(options: Options = {}) {
     reviewView: { ...DEFAULT_REVIEW_VIEW_CONFIG },
     defaultAgent: "codex" as const,
     agentAuthManagerUsers: options.managers ?? ["root"],
+    ...(options.addonReviewBackend ? { codingAgentAddons: [{ id: "addon-ink" as const, displayName: "Ink", login: ["json" as const],
+      image: "example.org/ink@sha256:" + "a".repeat(64) }] } : {}),
   };
   registerSettingsEffectiveRoutes(fastify, {
     store,
     config,
     userAuth: { enabled: oauth, projectAccessLevel } as never,
     moduleSettings: [reviewViewEffectiveSettings({ store, config })],
+    addonReviewBackend: options.addonReviewBackend,
     ...(options.resolveScopeCredential ? { resolveScopeCredential: options.resolveScopeCredential as never } : {}),
     ...(options.projectPath ? { projectPath: options.projectPath as never } : {}),
   });
@@ -108,6 +112,20 @@ describe("access", () => {
 });
 
 describe("response", () => {
+  it("exposes the selected addon review route only for a known, authorized project", async () => {
+    const addonReviewBackend = vi.fn(() => "substrate" as const);
+    const store = await seededStore();
+    const denied = await app({ store, addonReviewBackend, access: REPORTER });
+    expect((await get(denied.fastify)).statusCode).toBe(403);
+    const { fastify } = await app({ store, addonReviewBackend });
+    expect((await get(fastify, "8")).json()).not.toHaveProperty("addonReviewBackend");
+    expect(addonReviewBackend).not.toHaveBeenCalled();
+    const result = await get(fastify);
+    expect(result.json().addonReviewBackend).toBe("substrate");
+    expect(addonReviewBackend).toHaveBeenCalledWith({ id: 7, pathWithNamespace: "org/team/app" });
+    expect(result.body).not.toContain("sha256:");
+  });
+
   it("returns only the whitelisted fields, no internal setting and no credential material", async () => {
     const { fastify } = await app({ store: await seededStore() });
     const response = await get(fastify);

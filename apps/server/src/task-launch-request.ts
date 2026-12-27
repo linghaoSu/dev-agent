@@ -137,6 +137,8 @@ export interface TaskLaunchGateDeps {
 
 export interface TaskLaunchGate {
   preflight(intent: LaunchIntent): Promise<PreflightResult>;
+  /** Check an already selected agent before reserving a review, without resolving credentials or creating audit tasks. */
+  runnerRefusal?(intent: LaunchIntent): Promise<Extract<PreflightResult, { admit: false }> | undefined>;
   /** System settings must show and mutate the same eligible binding a task would use. */
   resolveSystemCredential?(
     agent: AgentName,
@@ -420,10 +422,8 @@ export function createTaskLaunchGate(deps: TaskLaunchGateDeps): TaskLaunchGate {
    * data. `preferenceAgentMismatch` is never set here — the preference agent
    * was obeyed, so there is no disagreement left to record.
    */
-  async function resolveObeying(
-    intent: LaunchIntent,
-    actorUserId: number | undefined,
-  ): Promise<MemoEntry["resolution"]> {
+  async function preferredRun(intent: LaunchIntent): Promise<ResolvedRunPreference | undefined> {
+    if (!obeysPreferredAgent(intent)) return;
     // Serial worst case is 2x `timeoutMs` — 10s at the 5s default, which
     // already brushes GitLab's ~10s webhook delivery deadline, so a doubly
     // slow preflight can cost the delivery's reply (the task still resolves
@@ -438,21 +438,22 @@ export function createTaskLaunchGate(deps: TaskLaunchGateDeps): TaskLaunchGate {
       log?.warn({ projectId: intent.project.id }, "run preference resolution timed out during launch preflight");
     }
     const preference = racedPreference === TIMED_OUT ? undefined : racedPreference;
-    let effective = intent.agent;
-    if (preference !== undefined) {
-      if (isAgentName(preference.agent)) {
-        effective = preference.agent;
-      } else {
-        // `resolveRunPreference` validates every row, but this is a runtime
-        // seam: a hand-written INSERT or a fake store can still smuggle an
-        // unknown name through, and the launch agent is the safe answer.
-        log?.warn(
-          { preferenceAgent: preference.agent, taskAgent: intent.agent, projectId: intent.project.id },
-          "run preference resolved an unknown agent during launch preflight; keeping the launch agent",
-        );
-      }
+    if (preference && !isAgentName(preference.agent)) {
+      log?.warn(
+        { preferenceAgent: preference.agent, taskAgent: intent.agent, projectId: intent.project.id },
+        "run preference resolved an unknown agent during launch preflight; keeping the launch agent",
+      );
+      return;
     }
+    return preference;
+  }
 
+  async function resolveObeying(
+    intent: LaunchIntent,
+    actorUserId: number | undefined,
+    preference: ResolvedRunPreference | undefined,
+  ): Promise<MemoEntry["resolution"]> {
+    const effective = preference?.agent ?? intent.agent;
     // Second window of the serial budget above: this stage gets a FULL
     // `timeoutMs` of its own, not the remainder, which is what makes the 2x
     // worst case real — after a preference hang burned the first window, the
@@ -517,14 +518,15 @@ export function createTaskLaunchGate(deps: TaskLaunchGateDeps): TaskLaunchGate {
 
   async function resolveOnce(
     intent: LaunchIntent,
-  ): Promise<MemoEntry["resolution"] | undefined> {
+    preferred: ResolvedRunPreference | undefined,
+  ): Promise<MemoEntry["resolution"]> {
     const groupPath = groupPathFromProjectPath(intent.project.pathWithNamespace);
     const actorUserId = intent.triggerActor?.gitlabUserId;
 
     if (obeysPreferredAgent(intent)) {
       // Obey branch: the preference agent IS the agent this launch will run,
       // so the credential cannot be resolved in parallel with it.
-      return await resolveObeying(intent, actorUserId);
+      return await resolveObeying(intent, actorUserId, preferred);
     }
 
     // Both queries are started together: the preference lookup contributes only
@@ -765,24 +767,30 @@ export function createTaskLaunchGate(deps: TaskLaunchGateDeps): TaskLaunchGate {
     return taskId;
   }
 
+  async function runnerRefusal(intent: LaunchIntent): Promise<Extract<PreflightResult, { admit: false }> | undefined> {
+    const support = await deps.runnerSupport?.(intent);
+    if (support?.status === "rejected") return { admit: false, noteText: support.reason, runnerUnsupported: true };
+  }
+
   return {
+    runnerRefusal,
     async preflight(intent: LaunchIntent): Promise<PreflightResult> {
-      if (deps.runnerSupport) {
-        const support = await deps.runnerSupport(intent);
-        if (support.status === "rejected") {
-          return { admit: false, noteText: support.reason, runnerUnsupported: true };
-        }
-      }
       const memoKey = memoKeyOf(intent);
-      let resolution: MemoEntry["resolution"] | undefined;
       const cached = memoTtlMs > 0 ? memo.get(memoKey) : undefined;
-      if (cached && now() - cached.at < memoTtlMs) {
-        resolution = cached.resolution;
-      } else {
+      let resolution = cached && now() - cached.at < memoTtlMs ? cached.resolution : undefined;
+      const preference = resolution ? undefined : await preferredRun(intent);
+      // The memo key deliberately omits the operation and context. Check them
+      // every time, against the same agent the credential lookup will use.
+      const effective = resolution
+        ? ("denied" in resolution ? resolution.denied : resolution).preResolved.agent
+        : preference?.agent ?? intent.agent;
+      const refusal = await runnerRefusal({ ...intent, agent: effective });
+      if (refusal) return refusal;
+      if (!resolution) {
         if (cached) memo.delete(memoKey);
         sweepExpired();
         try {
-          resolution = await resolveOnce(intent);
+          resolution = await resolveOnce(intent, preference);
         } catch (error) {
           // Deliberately the opposite of the timeout branch: a thrown error is
           // a definite "resolution did not happen", usually transient, and
@@ -790,17 +798,18 @@ export function createTaskLaunchGate(deps: TaskLaunchGateDeps): TaskLaunchGate {
           // merge-request note costs far more than admitting. The worker gate
           // (P2-3) re-resolves and is the actual enforcement point.
           log?.warn({ err: error }, "credential pre-resolution failed; admitting task");
+          if (effective !== intent.agent) {
+            const fallbackRefusal = await runnerRefusal(intent);
+            if (fallbackRefusal) return fallbackRefusal;
+          }
           return { admit: true, payload: {} };
         }
         // An exhausted window can reset before this memo expires, and denied launches never reach the worker.
-        if (resolution !== undefined && memoTtlMs > 0 && !("denied" in resolution && resolution.denied.reason === "quota_exhausted")) {
+        if (memoTtlMs > 0 && !("denied" in resolution && resolution.denied.reason === "quota_exhausted")) {
           memo.set(memoKey, { at: now(), resolution });
         }
       }
 
-      if (resolution === undefined) {
-        return { admit: true, payload: {} };
-      }
       if ("preResolved" in resolution) {
         return { admit: true, payload: { providerPreResolved: resolution.preResolved } };
       }
@@ -831,21 +840,8 @@ export function createTaskLaunchGate(deps: TaskLaunchGateDeps): TaskLaunchGate {
     },
 
     async resolvePreferredAgent(intent: LaunchIntent): Promise<AgentName | undefined> {
-      if (!obeysPreferredAgent(intent)) {
-        return undefined;
-      }
-      // Same lookup, same timeout and same failure swallowing as the obey
-      // branch of `resolveOnce` — `obeyPreferenceLookup` is shared so the two
-      // cannot drift. Not memoized (see the interface doc).
-      const raced = await withTimeout(obeyPreferenceLookup(intent), timeoutMs);
-      if (raced === TIMED_OUT) {
-        log?.warn({ projectId: intent.project.id }, "run preference resolution timed out during launch preflight");
-        return undefined;
-      }
-      if (raced === undefined || !isAgentName(raced.agent) || raced.agent === intent.agent) {
-        return undefined;
-      }
-      return raced.agent;
+      const preference = await preferredRun(intent);
+      return preference?.agent !== intent.agent ? preference?.agent : undefined;
     },
 
     async resolveSystemCredential(

@@ -8,6 +8,8 @@ import { loadConfig } from "../apps/server/src/config.ts";
 import { loginCommandFor } from "../apps/server/src/interactive-login-command.ts";
 import { interactiveLoginEnv, interactiveLoginMounts, runnerEnvForIssue, runnerEnvForMergeRequest, runnerImageForAgent, runnerVolumeMounts } from "../apps/server/src/runner-options.ts";
 import { getRunnerStatuses } from "../apps/server/src/runner-status.ts";
+import { InMemoryStore } from "../apps/server/src/store.ts";
+import { createEnforceSessionManager } from "./helpers/enforce-session.ts";
 
 const agent = "addon-ink";
 const image = "example.org/ink@sha256:" + "a".repeat(64);
@@ -24,13 +26,39 @@ describe("coding agent addons", () => {
     expect(valid.status, valid.stderr).toBe(0);
     expect(valid.stdout).toContain("[0] Docker only, legacy ID only");
     expect(valid.stdout).toContain("[1] Docker and Substrate review, explicit service ID");
-    const invalid = check([{ ...addon, image: undefined, login: ["sensitive-login"] },
+    expect(valid.stdout).toContain("Docker: review, implementation, session | Substrate (requires native route): none | login: interactive, json");
+    expect(valid.stdout).toContain("Substrate (requires native route): review | login: apikey");
+    const invalid = check([{ ...addon, image: undefined, login: ["sensitive-login"], operations: ["sensitive-operation"] },
       { ...addon, "sensitive-extra": "value" }, { ...agy, login: ["json"], substrateGeminiImage: "sensitive-image" }]);
     expect(invalid.status).toBe(1);
-    for (const error of ["[0].image: missing image", "[0].login:", "[1].id: duplicate ID", "[2].login:", "[2].substrateGeminiImage:"]) {
+    for (const error of ["[0].image: missing image", "[0].login:", "[0].operations:", "[1].id: duplicate ID", "[2].login:", "[2].substrateGeminiImage:"]) {
       expect(invalid.stderr).toContain(error);
     }
     expect(invalid.stdout + invalid.stderr + valid.stdout).not.toMatch(/sensitive|example\.org|sha256|addon-ink|\bgemini\b/i);
+  });
+
+  it("narrows the Docker contract and reports review support only for an active compatible native gateway", () => {
+    const catalog = (operations: string[] | undefined, nativeReviewEnabled: boolean) => getRunnerStatuses(
+      loadConfig({ CODING_AGENT_ADDONS: JSON.stringify([{ ...addon, substrateAnthropicImage: image, operations }]) }),
+      [], { nativeReviewEnabled },
+    ).runners.at(-1)?.capabilities;
+    expect(catalog(undefined, false)).toEqual({ docker: ["review", "implementation", "session"], substrate: [] });
+    expect(catalog(["review"], true)).toEqual({ docker: ["review"], substrate: ["review"] });
+    expect(catalog(["session"], true)).toEqual({ docker: ["session"], substrate: [] });
+    for (const invalid of [[], ["review", "review"], ["unknown"]]) {
+      expect(() => catalog(invalid, true)).toThrow(/operations/);
+    }
+  });
+
+  it("refuses the direct task terminal before creating a session after the adapter loses session support", async () => {
+    const store = new InMemoryStore();
+    const task = await store.createTask({ agent, trigger: "SLASH_REVIEW", project: { id: 42, pathWithNamespace: "org/ink" }, payload: {} });
+    const startInteractive = vi.fn();
+    const sessions = createEnforceSessionManager(store,
+      loadConfig({ CODING_AGENT_ADDONS: JSON.stringify([{ ...addon, operations: ["review"] }]) }), { startInteractive });
+    await expect(sessions.open(task)).rejects.toThrow(/Docker.*交互会话/);
+    expect(await store.getSession(task.id)).toBeUndefined();
+    expect(startInteractive).not.toHaveBeenCalled();
   });
 
   it("keeps Antigravity's Gemini key and review image separate from Anthropic addons", () => {

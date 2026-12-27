@@ -217,6 +217,7 @@ export interface ServerAppDependencies {
   substrateCodexModel?: ProviderAssemblyDeps["substrateCodexModel"];
   nativeSymbolProjects?: ReadonlySet<number> | undefined;
   nativeReviewScope?(task: SubstrateReviewScope): boolean;
+  addonReviewBackend?(project: Task["project"]): "docker" | "substrate";
   isGlabActorLive?(taskId: string, actorUid: string): Promise<boolean>;
   substrateSessionIssuer?: string;
   observeQuota?: ProviderAssemblyDeps["observeQuota"];
@@ -291,6 +292,7 @@ export async function createServerApp({
   substrateCodexModel,
   nativeSymbolProjects,
   nativeReviewScope,
+  addonReviewBackend,
   isGlabActorLive,
   substrateSessionIssuer,
   observeQuota,
@@ -429,7 +431,8 @@ export async function createServerApp({
     ...(isGlabActorLive ? { isActorLive: isGlabActorLive } : {}),
   });
 
-  registerGitLabLoginRoutes(fastify, { config, userAuth, sessions, skillRegistry });
+  const nativeReviewEnabled = Boolean(nativeReviewScope && substrateCodexModel);
+  registerGitLabLoginRoutes(fastify, { config, userAuth, sessions, skillRegistry, nativeReviewEnabled });
 
   registerPlanArchiveRoutes(fastify, {
     config, store, queue, gitlabClient, statusReporter, launchGate, userAuth, plannotatorProxy, planActors, hasProjectAccess,
@@ -477,7 +480,7 @@ export async function createServerApp({
   // shared by the runner and version routes, the auth source routes and the settings-effective route.
   const { isAgentAuthManager, resolveSystemCredentialRoute, systemCredentialRoutes } = createSystemCredentialRouting({ config, store, userAuth, launchGate });
 
-  registerRunnerRoutes(fastify, { config, store, defaultAgentSelection, filterByProjectAccess, isAgentAuthManager });
+  registerRunnerRoutes(fastify, { config, store, defaultAgentSelection, filterByProjectAccess, isAgentAuthManager, nativeReviewEnabled });
   // 系统设置 · 版本信息 (consolidation-plan-2026-11 exception, 内核 · 设置): same managers as above.
   registerSystemVersionRoutes(fastify, {
     isManager: isAgentAuthManager,
@@ -584,6 +587,7 @@ export async function createServerApp({
     store,
     config,
     userAuth,
+    addonReviewBackend,
     moduleSettings: moduleEffectiveSettings({ store, config }),
     ...(launchGate?.resolveScopeCredential ? { resolveScopeCredential: launchGate.resolveScopeCredential } : {}),
     projectPath: async (user, projectId, signal) => (await gitlabUserClientFactory(user.accessToken).getProject(projectId, signal)).path_with_namespace,

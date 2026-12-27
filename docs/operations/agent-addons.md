@@ -21,6 +21,22 @@ Run the normal release migration and restart the server and workers with the sam
 2. Complete the device flow or paste the key or JSON. Run **Verify** for pasted values. Successful CLI login starts verification automatically.
 3. Bind the verified account to this agent in project, group or system settings. Select the agent and model in run preferences or use `/review --agent addon-ink`. A matching binding is required. Before removing an addon, switch defaults and drain active tasks.
 
+### Limit the operations an adapter can run
+
+For a first review, add `"operations":["review"]` to the addon entry. Omit `operations` to keep all three Docker operations on an existing deployment. An explicit list must contain at least one operation, with no duplicates.
+
+| Operation | Docker | Substrate |
+| --- | --- | --- |
+| `review` | Reviews, read-only review views and profile tasks | Initial assigned MR reviews and `/review` with a compatible pinned image and native model gateway |
+| `implementation` | Fix and Issue plans, changes to the repository, rebase and commit commands | Unavailable for addons |
+| `session` | Interactive terminals and session questions | Unavailable for addons |
+
+To enable implementation later, set `"operations":["review","implementation"]`. Existing GitLab access, credential, approval and revision checks still apply. The adapter's `login` list controls new sign-ins separately. Changing that list keeps existing bindings. Use `serviceId` when changing the authorization domain. AGY accepts only `apikey`.
+
+The running server returns each addon's `login`, `capabilities.docker` and `capabilities.substrate` from `/api/runners` and `/api/auth/gitlab/me`. For a project you can access, check `addonReviewBackend` in `/api/projects/:projectId/settings/effective` to select the applicable review column. An absent value means the route is unknown. Other operations can have different routes. A declared capability still requires an eligible binding and model.
+
+An unsupported operation returns `runner_environment_unsupported` before task creation. Check the reason in the command reply and the deployed registry. An explicit agent or a selected native operation cannot silently switch to a different agent or to Docker.
+
 ### Preflight and roll back an adapter
 
 Load the reviewed Server image in advance. Export `SERVER_IMAGE`, the proposed `CODING_AGENT_ADDONS` and, if used, `DEFAULT_AGENT`. Run the preflight with networking disabled and no credential mounts.
@@ -30,7 +46,7 @@ docker run --rm --pull never --network none -e CODING_AGENT_ADDONS -e DEFAULT_AG
   -w /app/apps/server "$SERVER_IMAGE" node --import tsx src/check-coding-agent-addons.ts
 ```
 
-The check uses the startup parser. It reports entries by zero-based position, Docker and optional Substrate review support, and whether each authorization scope is explicit. A missing image pin, duplicate ID or unsupported login method returns exit code 1. It never starts an adapter, signs in or reads or writes credentials. Verify publisher, image availability and the executable in isolated CI separately.
+The offline check uses the startup parser. It lists declared operations, login methods and authorization scope by zero-based entry number. The Substrate column assumes an enabled native route. A missing image pin, duplicate ID or unsupported operation or login method returns exit code 1. It never starts an adapter, signs in or reads or writes credentials. Verify publisher, image availability and the executable in isolated CI separately.
 
 The optional `serviceId` names an authorization domain, such as a specific tenant or issuer. Use a lowercase letter followed by up to 62 lowercase letters, digits, periods or hyphens. Only the administrator can declare it. Existing credentials without this field still match deployments that omit it. A digest cannot identify a change of service within an image. Update the ID or scope whenever the service changes.
 

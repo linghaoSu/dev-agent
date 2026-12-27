@@ -156,6 +156,19 @@ export class SubstrateReviewDispatcher {
       && task.project.id === this.deps.project.id && task.project.pathWithNamespace === this.deps.project.pathWithNamespace;
   }
 
+  /** A missing addon operation on an enabled native route must not select Docker. */
+  requiresAddonRoute(task: SubstrateReviewScope): boolean {
+    if (!isCodingAgentAddon(task.agent)) return false;
+    if (this.forTask(task).requiresInitialReview(task)) return true;
+    // Only Codex implements these native operations. Query the existing route
+    // selectors, including scoped MR rules, without changing the launch agent.
+    const selector = { ...task, agent: "codex" as const };
+    const route = this.forTask(selector);
+    return route.requiresUpdatedReview(selector) || route.requiresRebase(selector) || route.requiresPlan(selector)
+      || route.requiresApprovedMrImplementation(selector) || route.requiresApprovedIssueImplementation(selector)
+      || route.requiresViewTask(selector) || route.requiresProjectChangeNotice(selector);
+  }
+
   requiresRebase(task: SubstrateReviewScope): boolean {
     return this.deps.allowRebase === true && this.modelProvider === "codex-native-oauth"
       && (task.trigger === "CI_REBASE" || task.trigger === "CI_COMMITS") && task.agent === "codex"

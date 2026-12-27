@@ -8,6 +8,7 @@ import { codexStartedThreadId, promoteLatestCodexExecSession } from "./agents/co
 import type { CodexGatewayHistory } from "./runtime/docker/codex-gateway-history.ts";
 import { CODEX_GATEWAY_HISTORY_LABEL, codexGatewayHistoryMount } from "./runtime/docker/codex-history-dir.ts";
 import type { AppConfig } from "./config.ts";
+import { addonOperationRefusal } from "./coding-agent-addons.ts";
 import type { createDockerSessionCredentialOwner } from "./runtime/docker/credential-reservation.ts";
 import { captureDockerCodexAccess } from "./runtime/docker/native-reply-auth.ts";
 import { rootedDockerTurn } from "./runtime/docker/live-question-note.ts";
@@ -975,6 +976,8 @@ export class SessionManager {
   }
 
   private async performOpen(task: Task, user?: AuthenticatedGitLabUser, source?: "gitlab"): Promise<SessionOpenResult> {
+    const refusal = addonOperationRefusal(this.config, task.agent, "SESSION_OPEN", isPinnedSubstrateReview(task) ? "substrate" : "docker");
+    if (refusal) throw new SessionActionError("session_unavailable", 409, refusal);
     if (user || isPinnedSubstrateReview(task)) {
       if (!user || !this.oauthEnabled() || !(this.acceptsSubstrateSession(task) || isDockerSessionSource(task))) {
         throw new SessionActionError("session_unavailable", 503, "OAuth Sessions are unavailable for this task");
