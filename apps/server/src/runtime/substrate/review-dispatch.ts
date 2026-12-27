@@ -13,7 +13,8 @@ import { ActorCacheUnavailable, type ActorRun, type ActorRunStore } from "./acto
 import type { ActorRunPlan, SubstrateActorService } from "./actor-service.ts";
 import type { SubstrateReviewIndexDispatcher } from "./review-index-dispatch.ts";
 import { directWriteBinding, isNativeDirectMr } from "./direct-implementation.ts";
-import { nativeApprovalBinding } from "./approved-implementation.ts";
+import { matchesScopedMr, nativeApprovalBinding, targetsScopedMr } from "./approved-implementation.ts";
+import type { ScopedMrImplementation } from "./review-config.ts";
 import type { SubstrateGitCandidate } from "./git-candidate.ts";
 import { substrateViewRoundRunId, type SubstrateReviewInput, type SubstrateReviewReceipts, type SubstrateReviewResult } from "./review-receipt.ts";
 
@@ -28,6 +29,7 @@ interface ReviewDispatchDependencies {
   claudeEnabled?: boolean;
   codingAgentAddons?: CodingAgentAddon[];
   project: { id: number; pathWithNamespace: string };
+  scopedMrImplementation?: ScopedMrImplementation;
   allowRebase?: boolean;
   allowMrFixPlan?: boolean;
   allowIssuePlan?: boolean;
@@ -118,9 +120,12 @@ export class SubstrateReviewDispatcher {
     private readonly additional: readonly SubstrateReviewDispatcher[] = []) {}
 
   forTask(task: SubstrateReviewScope): SubstrateReviewDispatcher {
-    if ((task.agent !== "codex" && !isCodingAgentAddon(task.agent)) || !["SLASH_REVIEW", "MR_ASSIGNED_REVIEW", "MR_UPDATED_REVIEW"].includes(task.trigger)) return this;
-    return this.additional.find(route => route.deps.project.id === task.project.id
-      && route.deps.project.pathWithNamespace === task.project.pathWithNamespace) ?? this;
+    const route = this.additional.find(route => route.deps.project.id === task.project.id
+      && route.deps.project.pathWithNamespace === task.project.pathWithNamespace);
+    if (!route) return this;
+    if (route.deps.scopedMrImplementation) return targetsScopedMr(route.deps.scopedMrImplementation, task) ? route : this;
+    return (task.agent === "codex" || isCodingAgentAddon(task.agent))
+      && ["SLASH_REVIEW", "MR_ASSIGNED_REVIEW", "MR_UPDATED_REVIEW"].includes(task.trigger) ? route : this;
   }
 
   get usesPlaywright() { return this.deps.usesPlaywright; }
@@ -145,7 +150,7 @@ export class SubstrateReviewDispatcher {
   }
 
   requiresInitialReview(task: SubstrateReviewScope): boolean {
-    return (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW")
+    return !this.deps.scopedMrImplementation && (task.trigger === "MR_ASSIGNED_REVIEW" || task.trigger === "SLASH_REVIEW")
       // A missing addon image must fail admission here, never change the backend.
       && (task.agent === "codex" || isCodingAgentAddon(task.agent) || this.apiKeyGateway(task.agent) !== undefined)
       && task.project.id === this.deps.project.id && task.project.pathWithNamespace === this.deps.project.pathWithNamespace;
@@ -170,6 +175,7 @@ export class SubstrateReviewDispatcher {
   }
 
   requiresPlan(task: SubstrateReviewScope): boolean {
+    if (this.deps.scopedMrImplementation && !targetsScopedMr(this.deps.scopedMrImplementation, task)) return false;
     const kind = substratePlanKind(task);
     return task.agent === "codex" && this.modelProvider === "codex-native-oauth"
       && task.project.id === this.deps.project.id && task.project.pathWithNamespace === this.deps.project.pathWithNamespace
@@ -178,6 +184,7 @@ export class SubstrateReviewDispatcher {
   }
 
   requiresApprovedMrImplementation(task: SubstrateReviewScope): boolean {
+    if (this.deps.scopedMrImplementation && !targetsScopedMr(this.deps.scopedMrImplementation, task)) return false;
     return this.deps.allowApprovedMrImplementation === true && this.modelProvider === "codex-native-oauth"
       && (task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" || isNativeDirectMr(task)) && task.agent === "codex"
       && task.project.id === this.deps.project.id && task.project.pathWithNamespace === this.deps.project.pathWithNamespace;
@@ -199,6 +206,7 @@ export class SubstrateReviewDispatcher {
   }
 
   supportsScope(task: SubstrateReviewScope): boolean {
+    if (this.deps.scopedMrImplementation && !matchesScopedMr(this.deps.scopedMrImplementation, task)) return false;
     const payload = task.payload as Record<string, unknown> | undefined;
     const reuse = runnerContextReuseFromPayload(task.payload);
     const planKind = substratePlanKind(task);
@@ -570,6 +578,14 @@ export class SubstrateReviewDispatcher {
     return project;
   }
 
+  async verifyScopedMrPublication(task: Task, signal: AbortSignal) {
+    if (!this.deps.scopedMrImplementation) return;
+    if (task.trigger !== "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" || !matchesScopedMr(this.deps.scopedMrImplementation, task)) {
+      throw new Error("Native implementation no longer matches its scoped MR approval");
+    }
+    await Promise.all([this.verifyProject(task, signal), this.verifyMergeRequest(task, signal)]);
+  }
+
   private async verifyIssueTarget(task: Task, signal: AbortSignal, staged?: SubstrateReviewInput) {
     const iid = task.issue?.iid;
     if (!iid || !this.deps.gitlab.getIssue) throw new Error("Substrate Issue plan requires an Issue target");
@@ -618,6 +634,8 @@ export class SubstrateReviewDispatcher {
     const approvedMr = this.requiresApprovedMrImplementation(task);
     if (details.state !== "opened" || details.iid !== task.mergeRequest!.iid || details.project_id !== task.project.id
       || details.source_project_id !== task.project.id || details.diff_refs?.head_sha !== task.headSha
+      || (this.deps.scopedMrImplementation && (details.draft !== true || details.target_project_id !== task.project.id
+        || details.source_branch !== this.deps.scopedMrImplementation.sourceBranch))
       || ((approvedMr || task.trigger === "MR_UPDATED_REVIEW") && details.source_branch !== task.mergeRequest!.sourceBranch)
       || (approvedMr && details.target_project_id !== task.project.id)
       || (details.sha && details.sha !== task.headSha) || !targetBranch || targetBranch !== task.mergeRequest!.targetBranch

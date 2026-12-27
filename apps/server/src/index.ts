@@ -523,7 +523,7 @@ const app = await createServerApp({
     ? { nativeReviewScope: task => dispatcher.forTask(task).supportsScope(task) } : {}),
   ...(config.substrateActorJwtIssuer && substrateRuntime?.modelGatewayProject
     ? { substrateCodexModel: { issuer: config.substrateActorJwtIssuer, project: substrateRuntime.modelGatewayProject,
-      additional: substrateRuntime.additionalGatewayProjects } } : {}),
+      additional: substrateRuntime.additionalGatewayProjects, scopedMrImplementation: substrateRuntime.scopedMrImplementation } } : {}),
   substrateSessionIssuer: substrateRuntime?.interactive?.issuer,
   profileOutputFilter,
   restoredFindingReporter: reporter,
@@ -547,7 +547,8 @@ if (config.substrateActorJwtIssuer && reviewIntake) {
     const { registerReviewCheckoutIntake } = await import("./runtime/substrate/review-checkout-intake.ts");
     const { SubstrateReviewReceipts } = await import("./runtime/substrate/review-receipt.ts");
     registerReviewCheckoutIntake(app, { projects: substrateRuntime.checkoutProjects,
-      verify: substrateActorVerifier(config.substrateActorJwtIssuer), receipts: new SubstrateReviewReceipts(prisma),
+      verify: substrateActorVerifier(config.substrateActorJwtIssuer),
+      receipts: new SubstrateReviewReceipts(prisma, undefined, substrateRuntime.scopedMrImplementation),
       gitlab: gitlabClient, gitlabOrigin: new URL(config.gitlabUrl).origin, tasks: store, workspace: workspaceProvider });
   }
   if (substrateRuntime?.scanReceipts) {

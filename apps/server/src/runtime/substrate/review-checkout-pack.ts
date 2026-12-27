@@ -9,6 +9,8 @@ import { pipeline } from "node:stream/promises";
 import type { ProjectRef, Task } from "@ci-agent/shared";
 import type { WorkspaceProvider } from "../../workspace.ts";
 import { isPinnedSubstrateReview } from "../../runner-route.ts";
+import { matchesScopedMr } from "./approved-implementation.ts";
+import type { ScopedMrImplementation } from "./review-config.ts";
 
 const sha = /^[0-9a-f]{40}$/;
 const maxObjects = 100_000;
@@ -25,6 +27,7 @@ const projectMatches = (project: ProjectRef, expected: ProjectRef) =>
 // The caller must derive this from the admitted deployment, live lease and verified
 // GitLab MR, never from an Actor-supplied repository, ref or URL.
 export interface ReviewCheckoutBinding {
+  scopedMrImplementation?: ScopedMrImplementation;
   project: ProjectRef;
   taskId: string;
   runId: string;
@@ -36,7 +39,7 @@ export interface ReviewCheckoutBinding {
 }
 
 type CheckoutTask = Pick<Task, "id" | "project" | "mergeRequest" | "headSha" | "agent" | "payload"
-  | "status" | "privateReviewQuestion" | "trigger">;
+  | "status" | "privateReviewQuestion" | "trigger" | "triggerActor" | "approvalActor" | "issue">;
 
 function validate(task: CheckoutTask, binding: ReviewCheckoutBinding, status: "RUNNING" | "COMPLETED" = "RUNNING") {
   const { project, headSha, baseSha } = binding;
@@ -44,7 +47,9 @@ function validate(task: CheckoutTask, binding: ReviewCheckoutBinding, status: "R
   if (!mr || !task.id || task.id !== binding.runId || task.id !== binding.taskId || task.status !== status
     || (task.agent !== "codex" && !(isCodingAgentAddon(task.agent) && task.trigger !== "MR_UPDATED_REVIEW" && status === "RUNNING"))
     || task.privateReviewQuestion || !isPinnedSubstrateReview(task)
-    || !["MR_ASSIGNED_REVIEW", "SLASH_REVIEW", "MR_UPDATED_REVIEW"].includes(task.trigger)
+    || (binding.scopedMrImplementation
+      ? status !== "RUNNING" || !matchesScopedMr(binding.scopedMrImplementation, task)
+      : !["MR_ASSIGNED_REVIEW", "SLASH_REVIEW", "MR_UPDATED_REVIEW"].includes(task.trigger))
     || !Number.isSafeInteger(project.id) || project.id <= 0 || !projectMatches(task.project, project)
     || !/^[\w.-]+(?:\/[\w.-]+)+$/.test(project.pathWithNamespace)
     || project.pathWithNamespace.split("/").some(part => part === "." || part === "..")

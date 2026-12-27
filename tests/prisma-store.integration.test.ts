@@ -1164,16 +1164,15 @@ describePrisma("Substrate review intake receipts", () => {
     expect(await tasks.getMergeRequestPlanArtifactForTask(task.id)).toBeUndefined();
   });
 
-  it.each(["MR_ASSIGNED_REVIEW", "MR_UPDATED_REVIEW", "large"] as const)("requires live Actor, admitted template, same-project refs and a current lease through pack delivery (%s)", async scenario => {
+  it.each(["MR_ASSIGNED_REVIEW", "MR_UPDATED_REVIEW", "large", "MR_FIX_PLAN", "MR_FIX_PLAN_APPROVED_IMPLEMENTATION"] as const)("requires live Actor, admitted template, same-project refs and a current lease through pack delivery (%s)", async scenario => {
     const large = scenario === "large";
     const trigger = scenario === "large" ? "MR_ASSIGNED_REVIEW" : scenario;
     const updated = trigger === "MR_UPDATED_REVIEW";
-    const mode = updated ? { reviewMode: "updated" as const } : {};
+    const implementation = trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION";
     const { registerReviewCheckoutIntake } = await import("../apps/server/src/runtime/substrate/review-checkout-intake.ts");
     const db = await freshPrismaClient();
     const tasks = new PrismaTaskStore(db);
     const runs = new PrismaActorRunStore(db);
-    const receipts = new SubstrateReviewReceipts(db);
     const project = { id: 17, pathWithNamespace: "sample/project" };
     const credential = await tasks.createCredential({ agent: "codex", method: "oauth", label: "checkout-fixture",
       ownerGitlabUserId: 1, ownerUsername: "tester" });
@@ -1187,21 +1186,47 @@ describePrisma("Substrate review intake receipts", () => {
     const baseSha = await git("rev-parse", "HEAD");
     await git("commit", "--allow-empty", "-m", "head");
     const headSha = await git("rev-parse", "HEAD");
-    const task = await tasks.createTask({ trigger, agent: "codex", headSha, project,
-      mergeRequest: { iid: 17, sourceBranch: "topic", targetBranch: "main" },
-      payload: { runnerSubstrateReview: true, providerResolved: { actual: "custom", gateway: "codex-native-oauth",
+    const mergeRequest = { iid: 17, sourceBranch: "topic", targetBranch: "main" };
+    const user = { gitlabUserId: 1, username: "tester" };
+    const scope = implementation || trigger === "MR_FIX_PLAN"
+      ? { project, mergeRequestIid: mergeRequest.iid, sourceBranch: mergeRequest.sourceBranch, headSha, gitlabUserId: user.gitlabUserId }
+      : undefined;
+    const receipts = new SubstrateReviewReceipts(db, undefined, scope);
+    let approvedPlan: { artifactId: string; planHash: string; approvalNoteId: string } | undefined;
+    if (implementation) {
+      const prior = await tasks.createTask({ trigger: "MR_FIX_PLAN", agent: "codex", headSha, project, mergeRequest,
+        generation: 1, triggerActor: user, payload: {} });
+      await tasks.updateTask(prior.id, { status: "COMPLETED" });
+      const artifact = await tasks.createMergeRequestPlanArtifact({ taskId: prior.id, projectId: project.id,
+        mergeRequestIid: mergeRequest.iid, sourceBranch: "topic", targetBranch: "main", headSha, generation: 1,
+        planHash: "c".repeat(64), sourcePath: "/synthetic/source.md", sourceTokenHash: "fixture",
+        publicSourceUrl: "https://example.test/plan", plannotatorUrl: "https://example.test/annotation" });
+      approvedPlan = { artifactId: artifact.id, planHash: artifact.planHash, approvalNoteId: "42" };
+    }
+    const task = await tasks.createTask({ trigger, agent: "codex", headSha, project, mergeRequest,
+      ...(scope && { generation: 1, triggerActor: user }), ...(implementation && { approvalActor: user }),
+      payload: { ...(approvedPlan && { approvedPlan }), runnerSubstrateReview: true, providerResolved: { actual: "custom", gateway: "codex-native-oauth",
         model: "fixture", credentialId: credential.id } } });
     const runId = task.id;
     await tasks.updateTask(runId, { status: "RUNNING", runOwner: "owner", runClaimUntil: "2100-01-01T00:00:00.000Z" });
-    expect(await receipts.stageInput(runId, "owner", runId, { targetSha: headSha, baseSha, targetBranch: "main",
-      ...mode, prompt: "Review", repositoryUrl: "https://git.example.test/sample/project.git" })).toBe(true);
+    const mode = approvedPlan ? { outputKind: "approved-mr-implementation" as const, sourceBranch: "topic",
+      approvedPlan: { ...approvedPlan, approverUserId: user.gitlabUserId } }
+      : scope ? { outputKind: "mr-fix-plan" as const } : updated ? { reviewMode: "updated" as const } : {};
+    const input = { targetSha: headSha, baseSha: implementation ? headSha : baseSha, targetBranch: "main",
+      ...mode, prompt: "Review", repositoryUrl: "https://git.example.test/sample/project.git" };
+    if (approvedPlan) {
+      expect(await receipts.stageInput(runId, "owner", runId, input)).toBe(false);
+      await tasks.approveMergeRequestPlanArtifact({ artifactId: approvedPlan.artifactId, approvalNoteId: approvedPlan.approvalNoteId,
+        implementationTaskId: runId, approvalActor: user, approvedByUsername: user.username });
+    }
+    expect(await receipts.stageInput(runId, "owner", runId, input)).toBe(true);
     const actor = { atespace: "ci", name: "checkout-actor", uid: randomUUID() };
     await runs.reserve({ actor, runId, taskId: runId, targetSha: headSha, planHash: "test", templateVersion: "bounded",
       actorTemplate: { atespace: "ci", name: "checkout-template" } });
     await runs.compareAndSet(runId, 0, { state: "running", actorUid: actor.uid });
     const { headers: signed, verify } = await signedReviewActor(actor);
     const headers = { ...signed, ...(large && { "x-checkout-budget": "large" }) };
-    const mr = { iid: 17, project_id: 17, target_project_id: 17, source_project_id: 17, source_branch: "topic", target_branch: "main",
+    const mr = { iid: 17, draft: Boolean(scope), project_id: 17, target_project_id: 17, source_project_id: 17, source_branch: "topic", target_branch: "main",
       state: "opened", diff_refs: { head_sha: headSha, base_sha: baseSha } };
     const gitlab = { getProject: vi.fn(async () => ({ id: 17, path_with_namespace: project.pathWithNamespace })),
       getMergeRequest: vi.fn(async () => mr) };
@@ -1215,16 +1240,18 @@ describePrisma("Substrate review intake receipts", () => {
       return { workspacePath, release: () => rm(workspacePath, { recursive: true, force: true }) };
     }) };
     const { parseSubstrateDeploymentConfig } = await import("../apps/server/src/runtime/substrate/review-config.ts");
-    const { packCheckoutProject, reviewActorPlan } = await import("../apps/server/src/runtime/substrate/review-runtime.ts");
+    const { packCheckoutProject, reviewActorPlan, scopedMrPackOptions } = await import("../apps/server/src/runtime/substrate/review-runtime.ts");
     const pin = (name: string, digest: string) => "registry.test/" + name + "@sha256:" + digest.repeat(64);
     const route = { project, reviewOrigin: "https://review.example.test", workerSelector: { pool: "test" },
       resources: { cpuMillicores: 500, memoryBytes: 1_073_741_824 }, model: { provider: "codex-native-oauth" },
       images: { checkout: pin("checkout", "1"), codex: pin("codex", "2"), manager: pin("manager", "3") } };
     const deployment = parseSubstrateDeploymentConfig({ address: "control.example.test:443", atespace: "ci",
       tokenFile: "/run/test/token", review: { ...route, project: { id: 10, pathWithNamespace: "sample/primary" },
+        allowMrFixPlan: true, approvedMrImplementation: { images: { ...route.images, manager: pin("writer", "4") } },
         gitlabCredentialUri: "ate-secret://k8s.io/fixture/primary/read" },
-      additionalReviews: [{ ...route, checkoutSource: "review-pack-v1", allowUpdatedReview: updated, ...(large && { largeReviewScratch: scratch }) }] });
-    const secondary = deployment.additionalReviews![0]!;
+      scopedMrImplementation: scope,
+      additionalReviews: scope ? [] : [{ ...route, checkoutSource: "review-pack-v1", allowUpdatedReview: updated, ...(large && { largeReviewScratch: scratch }) }] });
+    const secondary = scope ? scopedMrPackOptions(deployment.review!, scope) : deployment.additionalReviews![0]!;
     const control = { getActorTemplate: async () => undefined };
     expect(packCheckoutProject("ci", deployment.review!, control)).toBeUndefined();
     const runtime = reviewActorPlan({ ...control,
@@ -1260,6 +1287,20 @@ describePrisma("Substrate review intake receipts", () => {
     expect((await app.inject({ url, headers })).statusCode).toBe(404);
     await db.$executeRawUnsafe('UPDATE "AgentCredential" SET "disabledReason" = NULL WHERE id = $1', credential.id);
     expect(gitlab.getProject).not.toHaveBeenCalled();
+    if (scope) {
+      const primary = deployment.review!.project;
+      expect(await receipts.codexModelState(actor, primary)).toMatchObject({ taskId: runId, project });
+      for (const denied of [undefined, { ...scope, gitlabUserId: 2 }, { ...scope, mergeRequestIid: 18 },
+        { ...scope, headSha: baseSha }, { ...scope, sourceBranch: "other" }, { ...scope, project: primary }]) {
+        const other = new SubstrateReviewReceipts(db, undefined, denied);
+        expect(await other.checkoutLease(runId, actor)).toBeUndefined();
+        expect(await other.codexModelState(actor, primary, [project])).toBeUndefined();
+      }
+      gitlab.getMergeRequest.mockResolvedValueOnce({ ...mr, draft: false });
+      expect((await intake().inject({ url, headers })).statusCode).toBe(404);
+      gitlab.getMergeRequest.mockResolvedValueOnce({ ...mr, source_branch: "renamed" });
+      expect((await intake().inject({ url, headers })).statusCode).toBe(404);
+    }
     if (updated) {
       expect((await intake(false).inject({ url, headers })).statusCode).toBe(404);
       expect(gitlab.getProject).not.toHaveBeenCalled();
@@ -1294,7 +1335,7 @@ describePrisma("Substrate review intake receipts", () => {
       { headers: { ...(large && { "x-checkout-sha256": sha256 }), "content-type": String(result.headers["content-type"]), "content-length": String(result.headers["content-length"]) } }));
     vi.stubEnv("CI_AGENT_REVIEW_ORIGIN", route.reviewOrigin);
     try {
-      await (large ? importLargeReviewPack : importReviewPack)({ ...mode, runId, baseSha, targetSha: headSha }, checkout, AbortSignal.timeout(5_000));
+      await (large ? importLargeReviewPack : importReviewPack)({ ...input, runId }, checkout, AbortSignal.timeout(5_000));
       expect(fetch).toHaveBeenCalledTimes(1);
       expect(fetch).toHaveBeenCalledWith(route.reviewOrigin + url, expect.objectContaining({ redirect: "error" }));
     } finally {
@@ -1304,7 +1345,7 @@ describePrisma("Substrate review intake receipts", () => {
     await consumerGit("fsck", "--connectivity-only", "--no-dangling", headSha);
     await consumerGit("checkout", "--detach", headSha);
     expect(await consumerGit("rev-parse", "HEAD")).toBe(headSha);
-    expect(await consumerGit("rev-list", "HEAD")).toBe(headSha + "\n" + baseSha);
+    expect(await consumerGit("rev-list", "HEAD")).toBe(implementation ? headSha : headSha + "\n" + baseSha);
     expect(await consumerGit("remote")).toBe("");
     expect(result.headers["cache-control"]).toBe("no-store");
     expect((await app.inject({ url, headers })).statusCode).toBe(429);
@@ -1318,8 +1359,7 @@ describePrisma("Substrate review intake receipts", () => {
     if (process.env.GITHUB_ACTIONS === "true") {
       const docker = (...args: string[]) => promisify(execFile)("docker", args, { timeout: 120_000 });
       await writeFile(path.join(root, "fixture.pack"), result.rawPayload);
-      await writeFile(path.join(root, "fixture.json"), JSON.stringify({ runId, actorUid: actor.uid, targetSha: headSha, baseSha,
-        targetBranch: "main", ...mode, prompt: "Review", repositoryUrl: "https://git.example.test/sample/project.git" }));
+      await writeFile(path.join(root, "fixture.json"), JSON.stringify({ runId, actorUid: actor.uid, ...input }));
       const image = "dev-agent-checkout:bounded";
       await docker("build", "-f", "docker/substrate-review-checkout.Dockerfile", "-t", image, ".");
       const container = await docker("run", "--rm", "--network", "none", "--pull", "never",

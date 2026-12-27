@@ -1452,6 +1452,7 @@ export class Worker {
   private async publishNativeApprovedMr(task: Task, owner: string,
     candidate: import("./runtime/substrate/git-candidate.ts").SubstrateGitCandidate, state: TaskRunState, signal: AbortSignal) {
     const workspace = this.preparation.workspaceProvider;
+    const route = this.preparation.substrateReview?.forTask?.(task);
     if (!task.mergeRequest || !workspace?.prepareVerifiedImplementationReference ||
       !workspace.createVerifiedImplementationCommit || !workspace.publishVerifiedImplementationCommit) {
       throw new Error("Native approved MR publisher is unavailable");
@@ -1469,6 +1470,7 @@ export class Worker {
         return { token: auth.token, username: "oauth2", name: auth.name, email: auth.email };
       },
       readSource: (current, auth, proofSignal) => this.readAuthorizedDirectMrSource(current, auth.token, proofSignal),
+      beforePush: route && (current => route.verifyScopedMrPublication(current, signal)),
     }, signal);
     return headSha;
   }

@@ -11,6 +11,7 @@ import { parseBrowserBundle, stageBrowserBundle, type BrowserBundle } from "./br
 import { reviewSkillPackages } from "./review-skills.ts";
 import { isManagerPublicKey, verifyManagerProof, type ManagerProof } from "./review-manager-proof.ts";
 import type { NativePreviewBinding } from "./browser-preview.ts";
+import type { ScopedMrImplementation } from "./review-config.ts";
 
 export const substrateRunId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 const sha = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
@@ -320,6 +321,18 @@ const addonCredentialScope = Prisma.sql`(task.agent = 'addon' AND credential.age
 const activityScope = Prisma.sql`(task."runOwner" IS NOT NULL
   AND task."runClaimUntil" > (clock_timestamp() AT TIME ZONE 'UTC'))`;
 
+// Both callers join matchingReceipt, which also verifies the approved artifact, hash, actor and implementation task.
+function scopedMrReceipt(scope: ScopedMrImplementation) {
+  return Prisma.sql`(task.agent = 'codex' AND task."payloadJson"->'runnerSubstrateReview' = 'true'::jsonb
+    AND task."projectId" = ${scope.project.id} AND task."projectPath" = ${scope.project.pathWithNamespace}
+    AND task."mergeRequestIid" = ${scope.mergeRequestIid} AND task."sourceBranch" = ${scope.sourceBranch}
+    AND task."headSha" = ${scope.headSha} AND task."issueIid" IS NULL AND NOT task."privateReviewQuestion"
+    AND ((task.trigger IN ('MR_FIX_PLAN', 'MR_FIX_PLAN_REVISED')
+        AND task."triggerActorJson"->'gitlabUserId' = to_jsonb(${scope.gitlabUserId}::bigint))
+      OR (task.trigger = 'MR_FIX_PLAN_APPROVED_IMPLEMENTATION'
+        AND task."approvalActorJson"->'gitlabUserId' = to_jsonb(${scope.gitlabUserId}::bigint))))`;
+}
+
 function matchingReceipt(actor: SubstrateActorIdentity, runId?: string, media = false) {
   return Prisma.sql`FROM "SubstrateReviewReceipt" AS receipt
     JOIN "Task" AS task ON task.id = receipt."taskId" AND ${receiptRunScope}
@@ -402,7 +415,8 @@ async function appendActivity(tx: Prisma.TransactionClient, taskId: string, runI
 }
 
 export class SubstrateReviewReceipts {
-  constructor(private readonly db: ReceiptDb, private readonly browserArtifactRoot?: string) {}
+  constructor(private readonly db: ReceiptDb, private readonly browserArtifactRoot?: string,
+    private readonly scopedMrImplementation?: ScopedMrImplementation) {}
 
   async modelBinding(actor: SubstrateActorIdentity, project: { id: number; pathWithNamespace: string },
     gateway: SubstrateReviewGateway = "codex-native-oauth",
@@ -453,6 +467,7 @@ export class SubstrateReviewReceipts {
           AND (task.trigger IN ('MR_ASSIGNED_REVIEW', 'SLASH_REVIEW')
             OR (${row.allowUpdatedReview === true} AND task.trigger = 'MR_UPDATED_REVIEW')))`), " OR ")})
     )` : Prisma.empty;
+    const scoped = codex && this.scopedMrImplementation ? Prisma.sql`OR ${scopedMrReceipt(this.scopedMrImplementation)}` : Prisma.empty;
     const rows = await this.db.$queryRaw<CodexModelState[]>(Prisma.sql`
       SELECT receipt."runId", task.id AS "taskId", task."agentAddon", task."payloadJson"#>>'{providerResolved,model}' AS model,
         task."payloadJson"#>>'{providerResolved,credentialId}' AS "credentialId", receipt."targetSha", receipt."managerKey",
@@ -460,7 +475,7 @@ export class SubstrateReviewReceipts {
         ${native} AS native, task."runClaimUntil" IS NULL AS detached
       ${matchingReceipt(actor)} AND receipt.result IS NULL AND receipt."gitCandidate" IS NULL AND receipt."managerKey" IS NOT NULL
         AND ${lease}
-        AND ((task."projectId" = ${project.id} AND task."projectPath" = ${project.pathWithNamespace}) ${additionalScope})
+        AND ((task."projectId" = ${project.id} AND task."projectPath" = ${project.pathWithNamespace}) ${additionalScope} ${scoped})
         AND ${triggerScope}
         AND task."payloadJson"#>>'{providerResolved,actual}' = 'custom'
         AND task."payloadJson"#>>'{providerResolved,gateway}' = ${gateway}
@@ -745,6 +760,8 @@ export class SubstrateReviewReceipts {
   }
 
   async checkoutLease(runId: string, actor: SubstrateActorIdentity) {
+    const scoped = this.scopedMrImplementation
+      ? Prisma.sql`OR (${scopedMrReceipt(this.scopedMrImplementation)} AND ${activityScope})` : Prisma.empty;
     type Lease = { projectId: number; projectPath: string; mergeRequestIid: number; generation: number | null;
       runOwner: string; targetBranch: string; headSha: string; baseSha: string; templateVersion: string;
       credentialId: string; managerKey: string; repositoryUrl: string };
@@ -754,7 +771,7 @@ export class SubstrateReviewReceipts {
         task."payloadJson"#>>'{providerResolved,credentialId}' AS "credentialId", receipt."managerKey",
         receipt.input->>'repositoryUrl' AS "repositoryUrl"
       ${matchingReceipt(actor, runId)}
-        AND ${ordinaryReviewScope} AND task.id = receipt."runId" AND NOT task."privateReviewQuestion"
+        AND (${ordinaryReviewScope} ${scoped}) AND task.id = receipt."runId" AND NOT task."privateReviewQuestion"
         AND task."mergeRequestIid" IS NOT NULL AND task."issueIid" IS NULL
         AND (task."sourceProjectId" IS NULL OR task."sourceProjectId" = task."projectId")
         AND (task."sourceProjectPath" IS NULL OR task."sourceProjectPath" = task."projectPath")
