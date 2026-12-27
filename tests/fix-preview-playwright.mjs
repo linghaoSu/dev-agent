@@ -43,6 +43,10 @@ const site = createServer({ key: readFileSync("/tmp/key"), cert: readFileSync("/
     return res.writeHead(302, { location: "/auth/finish" }).end();
   }
   if (req.url === "/auth/finish") return res.writeHead(302, { location: redirect, "set-cookie": "temporary=fixture; Secure; HttpOnly; Path=/" }).end();
+  if (req.url === "/api/items" && !req.headers.cookie && req.headers["x-synthetic-prelogin"] === "1") {
+    // A plausible cached response from before login must not satisfy the authenticated check.
+    return res.writeHead(200, { "content-type": "application/json" }).end('["synthetic"]');
+  }
   if (req.url === "/api/items" && req.headers.cookie === "temporary=fixture") {
     return res.writeHead(apiStatus, { "content-type": "application/json" }).end(JSON.stringify(rows));
   }
@@ -142,7 +146,8 @@ const verifier = previewServer({
   previewUrl: origin + "/shell-{iid}", revisionPath: "/ui/app-{iid}/", paths: ["/auth/", "/api/"],
   reuseLoginLanding: true, apiPath: "/api/items",
   async login(page) {
-    await page.evaluate(() => fetch("/api/items").then(r => r.text()));
+    const cached = await page.evaluate(() => fetch("/api/items", { headers: { "x-synthetic-prelogin": "1" } }).then(r => r.json()));
+    assert.deepEqual(cached, ["synthetic"]);
     await page.goto(origin + "/auth/start", { waitUntil: "commit" });
   },
   async check(page) {
