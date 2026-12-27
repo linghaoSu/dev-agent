@@ -11,10 +11,11 @@ import { setOauthUser, type AuthenticatedGitLabUser } from "../../apps/server/sr
 import { taskForOperatorApi } from "../../apps/server/src/http/operator-api.ts";
 import { createRouteAccess } from "../../apps/server/src/http/route-access.ts";
 import { PrismaTaskStore, type PrismaTaskStoreClient } from "../../apps/server/src/prisma-store.ts";
+import { GitLabReporter } from "../../apps/server/src/reporter.ts";
 import { isPinnedSubstrateReview } from "../../apps/server/src/runner-route.ts";
 import type { Task } from "../../packages/shared/src/types.ts";
 import { mixedTraffic } from "./mixed.mts";
-import { createWorkload, type QuestionReaders } from "./workload.ts";
+import { createWorkload, type QuestionReaders, type WorkloadReplica } from "./workload.ts";
 
 assert.equal(process.env.GITHUB_ACTIONS, "true");
 assert.equal(process.env.RUNNER_ENVIRONMENT, "github-hosted");
@@ -41,8 +42,14 @@ app.get<{ Params: { id: string } }>("/task/:id", async (request, reply) => {
 });
 
 export async function harness(backend: Backend, capped: boolean,
-  execute: (id: string, route: Backend) => Promise<"ask" | void>, questions?: QuestionReaders) {
-  return createWorkload(store, root!, headSha, backend, capped, execute, questions);
+  execute: (id: string, route: Backend) => Promise<"ask" | void>, questions?: QuestionReaders,
+  replica?: WorkloadReplica & { store: PrismaTaskStore }) {
+  // Public review claims are released on writeback, after execution completes.
+  const reporter = replica && new GitLabReporter({
+    createIssueNote: async () => { throw Error("Unexpected Issue"); },
+    createMergeRequestNote: async () => {},
+  }, "https://example.invalid/tasks");
+  return createWorkload(replica?.store ?? store, root!, headSha, backend, capped, execute, questions, reporter, replica);
 }
 
 async function run(backend: Backend, capped: boolean, round: number) {
@@ -109,7 +116,7 @@ async function run(backend: Backend, capped: boolean, round: number) {
   } finally { await queue.close(); }
 }
 
-try {
+async function compare() {
   const rows: Awaited<ReturnType<typeof run>>[] = [];
   const comparisons = [];
   for (const backend of ["docker", "substrate"] as const) {
@@ -131,7 +138,7 @@ try {
     comparisons.push({ backend, before, after, correct, recommendation:
       correct && after.p50Ms! < before.p50Ms! && after.p95Ms! < before.p95Ms! ? "review-isolated-rollout" : "keep-current" });
   }
-  await writeFile(join(root, "capacity", "queue.json"), JSON.stringify({
+  await writeFile(join(root!, "capacity", "queue.json"), JSON.stringify({
     execution: "synthetic", store: "postgresql", queue: "in-process", enabledAutomatically: false,
     arrivalDurationsMs: arrivals.map(duration), rows, comparisons,
   }, null, 2));
@@ -143,10 +150,21 @@ try {
       mixed.push(await mixedTraffic(store, harness, backend, round, headSha));
     }
   }
-  await writeFile(join(root, "capacity", "mixed.json"), JSON.stringify({
+  await writeFile(join(root!, "capacity", "mixed.json"), JSON.stringify({
     execution: "synthetic", store: "postgresql", queue: "in-process", concurrency: 2, perProject: 1,
     baseline: "no pending or running tasks", rounds: mixed,
   }, null, 2));
+}
+
+try {
+  if (process.argv.includes("--private")) {
+    const { privateTraffic } = await import("./private.mts");
+    const rounds = [];
+    for (const backend of ["docker", "substrate"] as const) rounds.push(await privateTraffic(db, harness, backend, headSha));
+    await writeFile(join(root, "capacity", "private.json"), JSON.stringify({
+      execution: "synthetic", store: "postgresql", queue: "redis", consumers: 2, perProject: 1, rounds,
+    }, null, 2));
+  } else await compare();
 } finally {
   await app.close();
   await db.$disconnect();

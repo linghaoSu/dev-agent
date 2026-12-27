@@ -1,4 +1,5 @@
 import type { ReviewQuestionImage } from "../review-question-images.ts";
+import type { ProjectCapacity } from "../project-capacity.ts";
 import type { GitLabDiscussionPosition } from "@ci-agent/gitlab";
 import type { MergeRequestRef, ProjectRef, PromptLanguage, ReviewViewCommentAnchor } from "@ci-agent/shared";
 
@@ -70,6 +71,7 @@ export type ExecuteSubstratePrivateQuestion = (input: {
 
 export type DispatchDockerPrivateQuestion = DispatchPrivateQuestion;
 export type DispatchPrivateQuestion = (task: {
+  projectCapacity?: ProjectCapacity;
   targetSha?: string;
   taskId: string;
   runOwner: string;
@@ -77,7 +79,7 @@ export type DispatchPrivateQuestion = (task: {
   claimUntil: Date;
   signal?: AbortSignal;
   watchClaim?: () => () => Promise<void>;
-}) => Promise<"completed" | "failed" | "retained" | undefined>;
+}) => Promise<"completed" | "failed" | "retained" | "deferred" | undefined>;
 
 export type PrivateQuestionExecution = {
   executionId: string;

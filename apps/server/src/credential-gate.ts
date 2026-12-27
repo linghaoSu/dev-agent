@@ -468,15 +468,15 @@ export async function runCredentialScopeGate(
     };
   }
 
+  const quota = resolution.reason === "quota_exhausted" ? quotaExhaustedMessage(resolution.quotaRetryAt) : undefined;
   return {
     kind: "blocked",
     halt: true,
     reason: resolution.reason,
     audit,
     logLine: rawLogLine,
-    errorMessage: resolution.reason === "quota_exhausted" ? quotaExhaustedMessage : deniedErrorMessage(task.agent),
-    comment: resolution.reason === "quota_exhausted" ? quotaExhaustedMessage
-      : credentialDeniedNote({ agent: task.agent, consoleUrl: consoleUrlOf(publicBaseUrl) }),
+    errorMessage: quota ?? deniedErrorMessage(task.agent),
+    comment: quota ?? credentialDeniedNote({ agent: task.agent, consoleUrl: consoleUrlOf(publicBaseUrl) }),
   };
 }
 

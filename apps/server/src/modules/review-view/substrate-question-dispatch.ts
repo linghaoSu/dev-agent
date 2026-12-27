@@ -7,7 +7,7 @@ import type { postgresSubstrateQuestions } from "./substrate-question-postgres.t
 type Claims = Pick<ReturnType<typeof postgresSubstrateQuestions>, "claim" | "live" | "expire" | "settle" | "rejectStale" | "fail">;
 
 export function createSubstrateQuestionDispatch(store: Claims, execute: ExecuteSubstratePrivateQuestion): DispatchPrivateQuestion {
-  return async ({ taskId, runOwner, expiredRunOwner, claimUntil, signal, targetSha, watchClaim }) => {
+  return async ({ taskId, runOwner, expiredRunOwner, claimUntil, signal, targetSha, watchClaim, projectCapacity }) => {
     // Even on recovery, never request a second inference for a possibly consumed question.
     if (expiredRunOwner) {
       const status = await store.expire(taskId, expiredRunOwner);
@@ -16,7 +16,9 @@ export function createSubstrateQuestionDispatch(store: Claims, execute: ExecuteS
     if (signal?.aborted || !targetSha) return;
     const { until, bounded } = privateQuestionDeadline(claimUntil, signal);
     const runId = randomUUID();
-    if (!await store.claim(taskId, runOwner, until, runId)) {
+    const claim = await store.claim(taskId, runOwner, until, runId, projectCapacity);
+    if (claim === "deferred") return claim;
+    if (!claim) {
       return await store.rejectStale(taskId) ? "failed" : undefined;
     }
     let stop: ReturnType<NonNullable<typeof watchClaim>> | undefined;

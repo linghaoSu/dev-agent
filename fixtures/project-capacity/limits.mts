@@ -55,8 +55,13 @@ for (const remaining of [21, 20, 0, 100]) {
     ] } });
   const result = await gate.resolveSystemCredential!("codex");
   assert.equal(result.ok, remaining > 20);
-  if (!result.ok) assert.equal(result.reason, "quota_exhausted");
-  attempts.push({ remaining, admitted: result.ok });
+  if (!result.ok) {
+    assert.equal(result.reason, "quota_exhausted");
+    assert.equal(result.retryable, false);
+    assert.equal(result.quotaRetryAt, new Date(now + 300_000).toISOString());
+  }
+  attempts.push({ remaining, admitted: result.ok,
+    ...(!result.ok && { quotaRetryAt: result.quotaRetryAt, automaticRetry: result.retryable }) });
   if (remaining === 21) {
     assert(await store.claimProcessTask({ taskId: running.id, workerPhase: "EXECUTING", runOwner: "fixture",
       now: new Date(now).toISOString(), claimUntil: new Date(now + 60_000).toISOString() }));

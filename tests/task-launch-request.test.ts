@@ -7,6 +7,7 @@ import {
   buildProviderRequest,
   buildRerunProviderRequest,
   createTaskLaunchGate,
+  deniedLaunchBody,
   explicitLaunchFromSourceTask,
   providerPreResolvedFromTask,
   type LaunchIntent,
@@ -39,8 +40,8 @@ const DENIED_CASES = {
   quota_exhausted: {
     setup: async (h) => {
       const id = await h.bindCredential({ targetKind: "project", targetRef: "9" });
-      await h.store.updateCredential(id, { quota: { source: "codex", observedAt: Date.now(),
-        windows: [{ unit: "percent", remaining: 0, minutes: 300, resetsAt: Date.now() + 60000 }] } });
+      await h.store.updateCredential(id, { quota: { source: "codex", observedAt: h.clock,
+        windows: [{ unit: "percent", remaining: 0, minutes: 300, resetsAt: h.clock + 60_000 }] } });
     },
   },
   explicit_not_allowed: {
@@ -325,6 +326,22 @@ describe("enforce mode rejection bookkeeping", () => {
     expect(h.notes).toHaveLength(0);
   });
 
+  it.each([true, false])("reports the reset and admits only a fresh trigger at that instant, lockAgent=%s", async (lockAgent) => {
+    const h = new Harness();
+    await DENIED_CASES.quota_exhausted.setup(h);
+    const gate = h.gate();
+    const intent = h.intent({ lockAgent });
+    const reset = new Date(h.clock + 60_000).toISOString();
+    const result = denied(await gate.preflight(intent));
+    expect(deniedLaunchBody(result)).toMatchObject({ reason: "credential_scope_denied", quotaRetryAt: reset });
+    h.advance(59_999);
+    expect(denied(await gate.preflight(intent)).quotaRetryAt).toBe(reset);
+    expect(h.notes).toHaveLength(1);
+    h.advance(1);
+    admitted(await gate.preflight(intent));
+    expect((await h.store.getTask(result.blockedTaskId!))?.status).toBe("BLOCKED_CREDENTIAL_SCOPE");
+  });
+
   it.each(BLOCKING_REASONS)("blocks on %s and records exactly one terminal task", async (reason) => {
     const h = new Harness();
     const spec = deniedCase(reason);
@@ -338,7 +355,7 @@ describe("enforce mode rejection bookkeeping", () => {
     expect(task?.status).toBe("BLOCKED_CREDENTIAL_SCOPE");
 
     const noteText = reason === "quota_exhausted"
-      ? "已绑定凭证，但额度已耗尽。请在额度恢复后重新触发，或配置其他可用凭证。"
+      ? `当前模型额度不足。提供方报告的重置时间为 ${new Date(h.clock + 60_000).toISOString()}，届时可重新触发。`
       : credentialDeniedNoteText();
     expect(result.noteText).toBe(noteText);
     expect(h.notes).toEqual([{ taskId: result.blockedTaskId, body: noteText }]);

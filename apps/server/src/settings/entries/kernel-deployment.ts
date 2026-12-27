@@ -49,7 +49,7 @@ export const kernelDeploymentSettings: SettingDefinition[] = [
   d({ key: "storage.serializableRetry.baseDelayMs", owner: "kernel.storage", env: "SERIALIZABLE_RETRY_BASE_DELAY_MS", default: value(txRetry.baseDelayMs), effect: "首次退避上限（毫秒），每次翻倍，全抖动。" }),
   d({ key: "storage.serializableRetry.maxDelayMs", owner: "kernel.storage", env: "SERIALIZABLE_RETRY_MAX_DELAY_MS", default: value(txRetry.maxDelayMs), effect: "单次退避上限（毫秒）。" }),
   d({ key: "task.queueConcurrency", owner: "kernel.task", env: "TASK_QUEUE_CONCURRENCY", default: value(1), effect: "每个服务 worker 同时处理的任务数。" }),
-  d({ key: "task.queueProjectConcurrency", owner: "kernel.task", env: "TASK_QUEUE_PROJECT_CONCURRENCY", default: UNSET, effect: "同一项目同时运行的普通 Agent 任务上限。留空不限制，达到上限后新任务继续排队。" }),
+  d({ key: "task.queueProjectConcurrency", owner: "kernel.task", env: "TASK_QUEUE_PROJECT_CONCURRENCY", default: UNSET, effect: "同一项目的普通 Agent 任务和私有问答共用并发上限。留空不限制，达到上限后新任务继续排队。" }),
 
   // Retention
   d({ key: "retention.terminalTaskDays", owner: "kernel.storage", env: "STORE_RETENTION_TERMINAL_TASK_DAYS", default: value(retention.terminalTaskTtlDays), effect: "终态任务保留天数。" }),

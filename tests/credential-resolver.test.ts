@@ -270,7 +270,14 @@ describe("resolveCredential static filtering", () => {
 
   it("checks quota only for otherwise eligible routes and still prefers a usable fallback", async () => {
     const row = { ...binding({ id: "p", targetKind: "project", targetRef: "9" }), exhausted: true };
-    expect(await harness({ bindings: [row] }).resolve()).toMatchObject({ ok: false, reason: "quota_exhausted" });
+    const unknown = await harness({ bindings: [row] }).resolve();
+    expect(unknown).toMatchObject({ ok: false, reason: "quota_exhausted" });
+    expect(unknown).not.toHaveProperty("quotaRetryAt");
+    const timed = { ...row, quota: { source: "codex" as const, observedAt: 1_000_000,
+      windows: [{ unit: "percent" as const, remaining: 0, minutes: 300, resetsAt: 1_060_000 }] } };
+    const denied = await harness({ bindings: [timed], members: { "9:7": { access_level: 20 } } }).resolve();
+    expect(denied).toMatchObject({ ok: false });
+    expect(denied).not.toHaveProperty("quotaRetryAt");
     const app = harness({ bindings: [row, binding({ id: "s", targetKind: "system" })] });
     expect(expectOk(await app.resolve()).bindingId).toBe("s");
     expect(app.getProjectMemberAll).not.toHaveBeenCalled();

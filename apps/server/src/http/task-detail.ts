@@ -2,6 +2,7 @@ import { nativePlaywrightPreviewUrl } from "./playwright-preview.ts";
 import { isPinnedSubstrateReview, savedRunnerRoute } from "../runner-route.ts";
 import { taskExecutionEvidence } from "../task-execution-evidence.ts";
 import { usageTaskRef } from "../model-request.ts";
+import { estimateQueueWait } from "../queue-wait.ts";
 // Console task detail: the task with its logs, usage, subagent threads and
 // browser artifacts, plus the on-demand sub-resources (a skill's SKILL.md, a
 // prompt block, the rebuilt prompt segments, a browser artifact file, the
@@ -31,6 +32,8 @@ export interface TaskDetailRouteDeps {
   sessions: Partial<Pick<NonNullable<ServerAppDependencies["sessions"]>, "acceptsSubstrateSession">>;
   taskForUser: RouteAccess["taskForUser"];
   hasProjectAccess: RouteAccess["hasProjectAccess"];
+  /** A module may require system-manager access instead of project membership. */
+  moduleCancelPermission?: (task: Task, request: FastifyRequest) => boolean | undefined;
   taskApiOptions: () => TaskApiOptions;
   operatorLogRedactor: SecretRedactor;
   playwrightPreviewEnabled?: boolean;
@@ -43,6 +46,7 @@ export interface TaskDetailRouteDeps {
 }
 
 export function registerTaskDetailRoutes(fastify: FastifyInstance, {
+  moduleCancelPermission,
   config, store, sessions, playwrightPreviewEnabled, nativeFrames, readSubagentThreads, taskForUser, hasProjectAccess, taskApiOptions, operatorLogRedactor, taskProfileFiltered,
 }: TaskDetailRouteDeps): void {
   registerGitLabNoteTraceRoute(fastify, store, hasProjectAccess);
@@ -84,9 +88,19 @@ export function registerTaskDetailRoutes(fastify: FastifyInstance, {
     const session = !ownedTerminal || (authorized && storedSession?.gitlabUserId === user?.id) ? storedSession : undefined;
     const controls = authorized && (storedSession?.status === "OPEN" ? Boolean(session)
       : (docker || sessions.acceptsSubstrateSession?.(task)) && await matchesTaskSessionLifecycle(store, task, docker));
+    const visible = taskForOperatorApi(task, taskApiOptions());
+    const waiting = visible.waitingReason === "project_capacity" || visible.waitingReason === "substrate_worker_ready";
+    // The cancellation route checks again on submission. Reuse the Developer
+    // check for an owned terminal and never let a statistics outage block detail.
+    const queueWait = waiting ? {
+      canCancel: moduleCancelPermission?.(task, request) ?? (ownedTerminal && user ? Boolean(authorized)
+        : (!user || hasWriteScope(user)) && await hasProjectAccess(request, task.project.id, DEVELOPER_ACCESS)),
+      estimate: await estimateQueueWait(store, visible).catch(() => undefined),
+    } : undefined;
     return {
+      ...(queueWait && { queueWait }),
       task: {
-        ...taskForOperatorApi(task, taskApiOptions()),
+        ...visible,
         execution,
         ...(browserTaskDir && task.status !== "RUNNING" && task.status !== "PENDING" &&
           await hasBrowserVideo(browserTaskDir, browserArtifacts).catch(() => false) && { hasPlayableRecording: true }),

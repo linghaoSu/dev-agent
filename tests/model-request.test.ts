@@ -71,8 +71,16 @@ describe("bound Codex Responses evidence", () => {
         expect(await store.listAuditEvents({ taskId: task.id })).toEqual([]);
         expect((await post()).statusCode).toBe(200);
         expect((await post()).statusCode).toBe(200);
-        next = () => Response.json({ error: { message: "private-denial" } }, { status: 429 });
-        expect((await post()).statusCode).toBe(429);
+        const limited = new Date(Date.now() + 120_000).toUTCString();
+        next = () => Response.json({ error: { message: "private-denial" } }, {
+          status: 429, headers: { "retry-after": limited },
+        });
+        const attemptsBefore = fetcher.mock.calls.length;
+        const rejection = await post();
+        expect(rejection.statusCode).toBe(429);
+        expect(rejection.headers["retry-after"]).toBe(limited);
+        expect(fetcher).toHaveBeenCalledTimes(attemptsBefore + 1);
+        expect((await store.getTask(task.id))?.processAfter).toBeUndefined();
         next = () => result("resp_retry");
         expect((await post()).statusCode).toBe(200);
         next = () => Response.json({ id: "resp_missing", status: "incomplete" });
@@ -88,6 +96,9 @@ describe("bound Codex Responses evidence", () => {
         expect(JSON.stringify(events)).not.toMatch(/resp_|private-|foreign|synthetic-upstream|fixture-model/);
         const attempts = modelRequestEvidence(task, events);
         expect(attempts).toHaveLength(6);
+        expect(attempts.filter(row => "rateLimitRetryAt" in row)).toEqual([
+          expect.objectContaining({ outcome: "rejected", rateLimitRetryAt: new Date(limited).toISOString() }),
+        ]);
         expect(attempts.every(attempt => attempt.durationMs >= 0 &&
           attempt.gateway === (docker ? "task_token" : "substrate_actor"))).toBe(true);
         expect(attempts.filter(attempt => attempt.outcome === "processed").map(attempt => attempt.totalTokens))
@@ -98,9 +109,30 @@ describe("bound Codex Responses evidence", () => {
         const read = async () => (await app.inject({ method: "GET", url: `/api/token-usage/tasks/${usageTaskRef(task)}?taskId=${task.id}` })).json();
         await store.updateTask(task.id, { status: "RUNNING", startedAt: new Date(1_000).toISOString() });
         expect(await read()).toMatchObject({ requestCount: 6, durationMs: null, resources: { queueSlotHeld: true } });
+        expect((await read()).requests).toEqual(expect.arrayContaining([
+          expect.objectContaining({ outcome: "rejected", rateLimitRetryAt: new Date(limited).toISOString() }),
+        ]));
+        const before = Date.now();
+        next = () => new Response(null, { status: 429, headers: { "retry-after": "5", "retry-after-ms": "6500" } });
+        expect((await post()).statusCode).toBe(429);
+        const after = Date.now();
+        // A numeric secret echoed by an upstream must be excluded from both
+        // the forwarded headers and the time persisted on the receipt.
+        authorization.bearer = "87231";
+        next = () => new Response(null, { status: 429, headers: { "retry-after": "87231", "retry-after-ms": "invalid" } });
+        expect((await post()).headers["retry-after"]).toBeUndefined();
+        next = () => new Response(null, { status: 403, headers: { "retry-after": "5" } });
+        expect((await post()).statusCode).toBe(403);
+        const rejected = modelRequestEvidence(task, await store.listAuditEvents({ taskId: task.id }))
+          .filter(row => row.outcome === "rejected");
+        expect(rejected).toHaveLength(4);
+        expect(rejected.filter(row => row.rateLimitRetryAt === null)).toHaveLength(1);
+        expect(rejected.filter(row => !("rateLimitRetryAt" in row))).toHaveLength(1);
+        expect(rejected.some(row => row.rateLimitRetryAt && Date.parse(row.rateLimitRetryAt) >= before + 6500 &&
+          Date.parse(row.rateLimitRetryAt) <= after + 6500)).toBe(true);
         await store.updateTask(task.id, { status: "CANCELLED", completedAt: new Date(1_200).toISOString() });
         expect(await read()).toMatchObject({
-          requestCount: 6, durationMs: 200, resources: { queueSlotHeld: false, runnerReceipt: "unconfirmed" },
+          requestCount: 9, durationMs: 200, resources: { queueSlotHeld: false, runnerReceipt: "unconfirmed" },
         });
         const backend = docker ? "docker" : "substrate";
         await store.createAuditEvent({

@@ -505,6 +505,8 @@ export async function createServerApp({
 
   registerTaskDetailRoutes(fastify, {
     config, store, sessions,
+    moduleCancelPermission: (task, request) =>
+      userAuth.enabled && moduleCancelRequiresSystemManager(task) ? isSystemManager(request) : undefined,
     playwrightPreviewEnabled: Boolean(dockerPlaywrightFrames), nativeFrames, taskForUser, hasProjectAccess, taskApiOptions, operatorLogRedactor, taskProfileFiltered,
     readSubagentThreads: createCodexTaskSubagentReader(async task => {
       const route = providerResolvedFromTask(task);

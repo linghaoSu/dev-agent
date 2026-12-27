@@ -5,7 +5,8 @@ import { Prisma, type PrismaClient } from "@prisma/client";
 import type { PrivateReviewQuestionPromptInput, ReviewViewAskSelection } from "../../ports/review-view-question.ts";
 import { isManagerPublicKey } from "../../runtime/substrate/review-manager-proof.ts";
 import { privateQuestionContext } from "./question-history.ts";
-import { privateQuestionProducer, questionSql } from "./question-task-postgres.ts";
+import { claimPrivateQuestion, privateQuestionProducer, questionSql } from "./question-task-postgres.ts";
+import type { ProjectCapacity } from "../../project-capacity.ts";
 
 type Actor = { atespace: string; name: string; uid: string };
 type Db = Pick<PrismaClient, "$transaction" | "$queryRaw" | "$executeRaw">;
@@ -157,17 +158,18 @@ export function postgresSubstrateQuestions(db: Db, project: { id: number; pathWi
 
   return {
     create: privateQuestionProducer(db, project, imageKey),
-    async claim(taskId: string, owner: string, until: Date, runId: string) {
+    async claim(taskId: string, owner: string, until: Date, runId: string, capacity?: ProjectCapacity) {
       if (!owner || !Number.isFinite(until.getTime()) || !/^[A-Za-z0-9_-]{1,128}$/.test(runId)) return false;
-      return (await db.$executeRaw(Prisma.sql`
+      return claimPrivateQuestion(db, taskId, capacity, Prisma.sql`
         UPDATE "Task" t SET status = 'RUNNING', "runOwner" = ${owner}, "runClaimUntil" = ${until},
+          "processAfter" = NULL, "payloadJson" = t."payloadJson" - 'projectCapacityWait',
           "startedAt" = ${now}, "workerPhase" = 'PREPARING', "substrateReviewRunId" = ${runId}
         FROM "ReviewViewQuestion" q JOIN "ReviewView" v ON v.id = q."viewId"
         WHERE t.id = ${taskId} AND ${pinned} AND ${current} AND t.status = 'PENDING'
           AND t."startedAt" IS NULL AND t."runOwner" IS NULL AND t."runClaimUntil" IS NULL
           AND t."substrateReviewRunId" IS NULL AND q."stagedExecution" IS NULL AND q."stagedAnswer" IS NULL
           AND (t."processAfter" IS NULL OR t."processAfter" <= ${now}) AND ${until} > ${now}
-          AND EXISTS (SELECT 1 FROM "AgentCredential" c WHERE ${credential} FOR SHARE)`)) === 1;
+          AND EXISTS (SELECT 1 FROM "AgentCredential" c WHERE ${credential} FOR SHARE)`);
     },
     async live(taskId: string, owner: string, runId: string, targetSha: string) {
       const [row] = await db.$queryRaw<{ id: string }[]>(Prisma.sql`

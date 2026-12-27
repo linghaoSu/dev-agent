@@ -5,6 +5,10 @@ on:
     paths:
       - '.github/workflows/substrate-playwright.yml'
       - 'fixtures/substrate-playwright/**'
+      - 'fixtures/project-capacity/pressure.mjs'
+      - 'docker/substrate-review-index.Dockerfile'
+      - 'docker/ci-agent-code-index.mjs'
+      - 'docker/ci-agent-hover-ts.mjs'
       - 'docker/runner.Dockerfile'
       - 'docker/ci-agent-playwright.mjs'
       - 'docker/playwright-*.mjs'
@@ -62,12 +66,17 @@ jobs:
         run: |
           image=localhost:5001/substrate-playwright:fixture
           docker build --target substrate-playwright -f docker/runner.Dockerfile -t native-playwright:owner .
+          docker build -f docker/substrate-review-index.Dockerfile -t native-index:fixture .
           docker run --rm --network none --user 1000:1000 --entrypoint node native-playwright:owner --input-type=module -e '
             import { execFileSync } from "node:child_process";
             import { loadPackagedPlaywrightChromium } from "/opt/ci-agent/playwright-browser-session.mjs";
             execFileSync((await loadPackagedPlaywrightChromium()).executablePath(), ["--version"], { stdio: "inherit" });'
           docker build --network none -t "$image" -f - . <<'DOCKERFILE'
+          FROM native-index:fixture AS index
           FROM native-playwright:owner
+          COPY --from=index /opt/ci-agent-hover /opt/ci-agent-hover
+          COPY --from=index /opt/review-index/ci-agent-*.mjs /fixture/
+          COPY fixtures/project-capacity/pressure.mjs /fixture/
           COPY docker/substrate-review/actor-io.mjs docker/substrate-review/browser-*.mjs fixtures/substrate-playwright/guest.mjs /fixture/
           ENTRYPOINT ["node", "/fixture/guest.mjs"]
           DOCKERFILE

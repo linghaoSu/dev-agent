@@ -6,7 +6,7 @@ import type { ExecuteSubstratePrivateQuestion } from "../apps/server/src/ports/r
 function fixture() {
   const claims = {
     live: vi.fn(async () => true),
-    claim: vi.fn(async () => true), rejectStale: vi.fn(async () => false), fail: vi.fn(async () => true),
+    claim: vi.fn(async (): Promise<boolean | "deferred"> => true), rejectStale: vi.fn(async () => false), fail: vi.fn(async () => true),
     settle: vi.fn(async (): Promise<"COMPLETED" | "FAILED" | undefined> => undefined),
     expire: vi.fn(async (): Promise<"COMPLETED" | "FAILED" | undefined> => undefined),
   };
@@ -19,6 +19,16 @@ function fixture() {
 }
 
 describe("native private question dispatch", () => {
+  it("returns before opening an Actor or retiring a valid question when the project is full", async () => {
+    const { claims, execute, dispatch, task } = fixture();
+    const projectCapacity = { limit: 1, attempts: 1, retryAt: new Date().toISOString(), excludedTriggers: [] };
+    claims.claim.mockResolvedValueOnce("deferred");
+    expect(await dispatch({ ...task, projectCapacity })).toBe("deferred");
+    expect(claims.claim).toHaveBeenCalledWith(task.taskId, task.runOwner, expect.any(Date), expect.any(String), projectCapacity);
+    expect(claims.rejectStale).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+  });
+
   it("starts only after winning the claim and commits a signed result despite a lost acknowledgement", async () => {
     const { claims, execute, stop, task, dispatch } = fixture();
     claims.settle.mockResolvedValueOnce(undefined).mockResolvedValueOnce("COMPLETED");
@@ -30,7 +40,7 @@ describe("native private question dispatch", () => {
     expect(execute).toHaveBeenCalledOnce();
     const { runId, targetSha, taskId } = execute.mock.calls[0]![0];
     expect(targetSha).toBe(task.targetSha);
-    expect(claims.claim).toHaveBeenCalledWith(taskId, task.runOwner, expect.any(Date), runId);
+    expect(claims.claim).toHaveBeenCalledWith(taskId, task.runOwner, expect.any(Date), runId, undefined);
     expect(stop).toHaveBeenCalledOnce();
     expect(claims.fail).not.toHaveBeenCalled();
   });
@@ -56,7 +66,7 @@ describe("native private question dispatch", () => {
         const { claims, dispatch, task } = fixture();
         const now = Date.now();
         await dispatch({ ...task, claimUntil: new Date(now + limit) });
-        expect(claims.claim).toHaveBeenCalledWith(task.taskId, task.runOwner, new Date(now + Math.min(limit, 220_000)), expect.any(String));
+        expect(claims.claim).toHaveBeenCalledWith(task.taskId, task.runOwner, new Date(now + Math.min(limit, 220_000)), expect.any(String), undefined);
       }
     } finally {
       vi.useRealTimers();

@@ -15,6 +15,11 @@ import { createEnforceWorker } from "../../tests/helpers/enforce-worker.ts";
 
 type Backend = "docker" | "substrate";
 export type QuestionReaders = (botUsername: string) => Pick<WorkerPreparationDependencies, "gitlabClient" | "userAuth">;
+export interface WorkloadReplica {
+  redisUrl: string;
+  name: string;
+  privateQuestions: WorkerPreparationDependencies["privateQuestions"];
+}
 export const project = (id: number) => ({ id, pathWithNamespace: "fixture/project-" + id, defaultBranch: "main" });
 export const mr = (iid: number) => ({ iid, sourceBranch: "change-" + iid, targetBranch: "main" });
 export const triggerActor = { gitlabUserId: owner.id, username: owner.username };
@@ -79,16 +84,17 @@ export async function publishedQuestions(store: TaskStore, iid: number, headSha:
 }
 
 export async function createWorkload(store: TaskStore, root: string, headSha: string, backend: Backend, capped: boolean,
-  execute: (id: string, route: Backend) => Promise<"ask" | void>, questions?: QuestionReaders, reporter?: GitLabReporter) {
+  execute: (id: string, route: Backend) => Promise<"ask" | void>, questions?: QuestionReaders,
+  reporter?: GitLabReporter, replica?: WorkloadReplica) {
   const config = loadConfig({
     GITLAB_URL: "https://gitlab.example.invalid", RUNNER_DOCKER_NETWORK: "none",
     CODEGRAPH_INIT_ENABLED: "0", REVIEW_VIEW_ENABLED: "0", REVIEW_VIEW_HOVER_ENABLED: "0",
     AGENT_AUTH_MANAGER_USERS: owner.username, WORKSPACE_ROOT: join(root, "checkouts"),
     CREDENTIALS_ROOT: join(root, "fixture-auth"), CREDENTIALS_ROOT_HOST: join(root, "fixture-auth"),
-    TASK_QUEUE_CONCURRENCY: "2", TASK_QUEUE_PROJECT_CONCURRENCY: capped ? "1" : "",
+    TASK_QUEUE_CONCURRENCY: replica ? "1" : "2", TASK_QUEUE_PROJECT_CONCURRENCY: capped ? "1" : "",
     WORKSPACE_BUSY_RETRY_INITIAL_SECONDS: "1", WORKSPACE_BUSY_RETRY_MAX_SECONDS: "1",
   });
-  const queue = createTaskQueue(undefined, { concurrency: config.taskQueueConcurrency });
+  const queue = createTaskQueue(replica?.redisUrl, { concurrency: config.taskQueueConcurrency, name: replica?.name });
   const review = { changeSummary: "Synthetic review complete", comments: [] };
   const answer = "The example now adds the arguments.";
   const runner = {
@@ -101,6 +107,7 @@ export async function createWorkload(store: TaskStore, root: string, headSha: st
   } as unknown as AgentRunner;
   const worker = await createEnforceWorker(store, config, runner, reporter, {
     ...questions?.(config.botUsername),
+    ...(replica && { privateQuestions: replica.privateQuestions }),
     enqueueTask: (id, options) => queue.enqueue(id, options),
     workspaceProvider: {
       async prepareMergeRequest(project, mr) {

@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 import { poll } from "./actor-io.mjs";
 import { browserRecordingBundle, browserRecordingStarted, finalizeBrowserRecording } from "./browser-artifacts.mjs";
 import { protectedPreviewRequest, protectedPreviewName } from "/opt/ci-agent/substrate-playwright-preview.mjs";
+import { guestSample, pressure } from "./pressure.mjs";
 
 const marker = process.env.FIXTURE_MARKER;
 assert.match(marker, /^substrate-playwright-[0-9]+-[0-9]+$/);
@@ -104,6 +105,13 @@ async function verify() {
     await assert.rejects(cli(env, "open", "http://127.0.0.1:4174"), { code: 1, stderr: /outside this task/ });
     stage = "capture";
     assert.equal((await cli(env, "text", "#marker")).stdout.trim(), marker);
+    stage = "isolated workload";
+    const profile = await pressure({
+      scope: "gVisor guest process RSS sum, shared pages may overlap", sample: guestSample,
+      browser: async () => assert.equal((await cli(env, "text", "#marker")).stdout.trim(), marker),
+      extractor: "/fixture/ci-agent-code-index.mjs",
+    });
+    stage = "post-load capture";
     await cli(env, "shot", "--selector", "#proof");
     assert(await browserRecordingStarted());
     stage = "masked preview";
@@ -123,7 +131,8 @@ async function verify() {
     const shot = payload.operations.find(entry => entry.action === "screenshot" && entry.status === "ok");
     assert(shot?.pngBase64 && Number.isFinite(shot.videoTimeMs));
     assert.equal(video.length, payload.recording.bytes);
-    return { marker, layout, png: shot.pngBase64, preview: frame.jpegBase64, video: video.toString("base64") };
+    return { marker, layout, png: shot.pngBase64, preview: frame.jpegBase64, video: video.toString("base64"),
+      profile, afterClose: await guestSample() };
   } finally {
     if (owner.exitCode === null) owner.kill();
     site.close();
