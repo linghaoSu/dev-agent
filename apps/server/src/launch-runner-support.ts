@@ -1,4 +1,5 @@
-import { isCodingAgentAddon, type AgentName, type MergeRequestRef, type ProjectRef, type TriggerType } from "@ci-agent/shared";
+import type { GitLabMergeRequestDetails } from "@ci-agent/gitlab";
+import { isCodingAgentAddon, type ActorIdentity, type AgentName, type MergeRequestRef, type ProjectRef, type TriggerType } from "@ci-agent/shared";
 
 import { addonOperationRefusal, agyPatchRole } from "./coding-agent-addons.ts";
 import type { AppConfig } from "./config.ts";
@@ -11,6 +12,9 @@ export interface LaunchRunnerSupportInput {
   trigger: TriggerType;
   project: ProjectRef;
   mergeRequest?: MergeRequestRef;
+  headSha?: string;
+  /** A console retry keeps the recorded approver, who can differ from the operator. */
+  mrApproval?: { actor?: ActorIdentity; current?: GitLabMergeRequestDetails };
   /** 任务将带的 payload 里入队前已知的部分（上下文续接等）；用来细分支持情况、判断是否跟随上一个任务。 */
   payload?: unknown;
 }
@@ -22,6 +26,11 @@ export function createAddonRunnerSupport(
   dispatcher?: SubstrateReviewDispatcher,
 ): LaunchRunnerSupport {
   return async input => {
+    if (input.agent === "codex" && input.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION"
+      && dispatcher?.rejectsScopedMrApproval({ ...input, agent: input.agent, payload: input.payload,
+        approvalActor: input.mrApproval?.actor }, input.mrApproval?.current)) {
+      return { status: "rejected", reason: "本次审批不符合草稿合并请求的授权范围，请核对审批人、草稿状态、源项目、源分支和提交版本。" };
+    }
     if (!isCodingAgentAddon(input.agent)) return { status: "supported" };
     const scope = { ...input, agent: input.agent, payload: input.payload };
     const native = isPinnedSubstrateReview(scope) || dispatcher?.requiresAddonRoute(scope);

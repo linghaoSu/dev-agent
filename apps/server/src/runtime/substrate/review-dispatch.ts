@@ -1,6 +1,6 @@
 import type { ReviewStoreClaim } from "./review-store-consumer.ts";
 import { setTimeout as delay } from "node:timers/promises";
-import type { GitLabClient } from "@ci-agent/gitlab";
+import type { GitLabClient, GitLabMergeRequestDetails } from "@ci-agent/gitlab";
 import { isCodingAgentAddon, type Task } from "@ci-agent/shared";
 import { SubstrateControlError } from "@ci-agent/runner/src/substrate/control.ts";
 import { agyPatchRole, codingAgentAddon, substrateAddonGateway, type CodingAgentAddon } from "../../coding-agent-addons.ts";
@@ -225,6 +225,18 @@ export class SubstrateReviewDispatcher {
     return this.deps.allowApprovedMrImplementation === true && this.modelProvider === "codex-native-oauth"
       && (task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" || isNativeDirectMr(task)) && task.agent === "codex"
       && task.project.id === this.deps.project.id && task.project.pathWithNamespace === this.deps.project.pathWithNamespace;
+  }
+
+  /** Reject a known mismatch before approval consumes a plan. Dispatch and publication still re-read GitLab. */
+  rejectsScopedMrApproval(task: SubstrateReviewScope, current?: GitLabMergeRequestDetails): boolean {
+    const scope = this.forTask(task).deps.scopedMrImplementation;
+    if (!scope) return false;
+    if (!matchesScopedMr(scope, task)) return true;
+    // An archive action carries the original MR fields even when GitLab already reports a change.
+    return current !== undefined && (current.draft === false
+      || (current.source_branch !== undefined && current.source_branch !== scope.sourceBranch)
+      || [current.source_project_id, current.target_project_id].some(id => id !== undefined && id !== scope.project.id)
+      || [current.sha, current.diff_refs?.head_sha].some(head => head !== undefined && head !== scope.headSha));
   }
 
   requiresApprovedIssueImplementation(task: SubstrateReviewScope): boolean {

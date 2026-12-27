@@ -15,16 +15,16 @@ import { exerciseCleanupOverlap } from "./helpers/cleanup-overlap.ts";
 import { writeCredentialMaterial } from "../apps/server/src/credential-storage.ts";
 import { createAddonRunnerSupport } from "../apps/server/src/launch-runner-support.ts";
 import { planHash } from "../apps/server/src/plan-artifacts.ts";
-import { ownCredentialSetup } from "./helpers/enforce-fixture.ts";
+import { enforceGateDeps, ownCredentialSetup } from "./helpers/enforce-fixture.ts";
 import type { GitLabReporter } from "../apps/server/src/reporter.ts";
-import { isPinnedSubstrateReview } from "../apps/server/src/runner-route.ts";
+import { isPinnedSubstrateReview, payloadWithSubstrateReview } from "../apps/server/src/runner-route.ts";
 import { WorkspaceProvider } from "../apps/server/src/workspace.ts";
 import type { SubstrateReviewInput } from "../apps/server/src/runtime/substrate/review-receipt.ts";
 import { SubstrateReviewDispatcher } from "../apps/server/src/runtime/substrate/review-dispatch.ts";
 import type { MergeRequestAutoFixDecider } from "../apps/server/src/auto-fix-decider.ts";
 import type { AppConfig } from "../apps/server/src/config.ts";
 import type { SessionManager } from "../apps/server/src/session.ts";
-import type { LaunchIntent, PreflightResult, TaskLaunchGate } from "../apps/server/src/task-launch-request.ts";
+import { createTaskLaunchGate, type LaunchIntent, type PreflightResult, type TaskLaunchGate } from "../apps/server/src/task-launch-request.ts";
 import { InMemoryStore, type CreateTaskInput } from "../apps/server/src/store.ts";
 import { cancelTaskIfActive } from "../apps/server/src/http/task-enqueue.ts";
 import { rerunTask } from "../apps/server/src/http/task-rerun.ts";
@@ -6145,6 +6145,83 @@ describe("webhook async preparation", () => {
     expect(gitlabClient.createIssueNote).not.toHaveBeenCalled();
 
     await app.close();
+  });
+
+  it.each(["docker", "substrate"])("applies only the scoped draft grant before MR approval and retry on %s", async backend => {
+    const store = new InMemoryStore(), queue = createQueue(), config = createConfig();
+    const headSha = "a".repeat(40), scoped = backend === "substrate";
+    const target = { projectId: 123, mergeRequestIid: 45, headSha, generation: 1 };
+    await store.upsertMergeRequestLifecycle({ ...target, status: "OPEN", generationStartedAt: new Date().toISOString(),
+      containerId: "", workspacePath: "" });
+    const plan = await store.createTask(createReviewInput({ trigger: "MR_FIX_PLAN", generation: 1, headSha, statusNoteId: "417" }));
+    await store.updateTask(plan.id, { status: "COMPLETED" });
+    const artifact = await store.createMergeRequestPlanArtifact({ ...target, taskId: plan.id, sourceBranch: "feature",
+      targetBranch: "main", planHash: "b".repeat(64), sourcePath: "/tmp/fixture/plan.md", sourceTokenHash: "fixture",
+      publicSourceUrl: "https://example.test/plan.md", plannotatorUrl: "https://example.test/plan" });
+    const grant = { project: plan.project, mergeRequestIid: 45, headSha, sourceBranch: "feature", gitlabUserId: 7 };
+    const options = { project: plan.project, scopedMrImplementation: grant, modelProvider: "codex-native-oauth",
+      allowApprovedMrImplementation: true } as unknown as ConstructorParameters<typeof SubstrateReviewDispatcher>[0];
+    const dispatcher = new SubstrateReviewDispatcher({ ...options, scopedMrImplementation: undefined,
+      project: { id: 5, pathWithNamespace: "group/primary" } }, scoped ? [new SubstrateReviewDispatcher(options)] : []);
+    const live = { project_id: 123, iid: 45, source_project_id: 123, target_project_id: 123, source_branch: "feature",
+      target_branch: "main", sha: headSha, diff_refs: { head_sha: headSha }, state: "opened", draft: true };
+    const getMergeRequest = vi.fn(async () => live);
+    const app = await createServerApp({ config, store, queue, runner: {} as DockerAgentRunner,
+      gitlabClient: { getMergeRequest, createMergeRequestNote: async () => ({ id: 901 }) },
+      launchGate: createTaskLaunchGate({ ...enforceGateDeps(store, config), config, store,
+        runnerSupport: createAddonRunnerSupport(config, dispatcher) }) });
+    let note = 500;
+    const approve = async (id: number, branch = "feature") => {
+      const payload = reviewNotePayload("/plan approve");
+      payload.user = { id, username: "developer-" + id };
+      payload.object_attributes!.id = ++note;
+      payload.merge_request!.source_branch = branch;
+      payload.merge_request!.last_commit = { id: headSha };
+      const response = await app.inject({ method: "POST", url: "/gitlab/webhook", payload });
+      expect(response.statusCode).toBe(200);
+      return response.json<{ status: string; taskId: string }>();
+    };
+    const blocked = { status: "blocked", reason: "runner_environment_unsupported" };
+    const read = () => store.getMergeRequestPlanArtifact(artifact.id);
+    try {
+      if (scoped) {
+        const before = await store.getTask(plan.id);
+        expect(await approve(8)).toMatchObject(blocked);
+        expect(await approve(7, "other")).toMatchObject(blocked);
+        for (const change of [{ source_branch: "other" }, { source_project_id: 9 }, { draft: false }, { sha: "c".repeat(40) }]) {
+          getMergeRequest.mockResolvedValueOnce({ ...live, ...change });
+          expect(await approve(7)).toMatchObject(blocked);
+        }
+        expect(await read()).toEqual(artifact);
+        expect(await store.getTask(plan.id)).toEqual(before);
+        expect(await store.listTasks()).toHaveLength(1);
+        expect(queue.enqueue).not.toHaveBeenCalled();
+      }
+      const { status, taskId } = await approve(scoped ? 7 : 8);
+      expect(status).toBe("queued");
+      expect(await read()).toMatchObject({ approvalStatus: "APPROVED", implementationTaskId: taskId });
+      expect(queue.enqueue).toHaveBeenCalledWith(taskId);
+      if (!scoped) return;
+      const original = await read();
+      const payload = payloadWithSubstrateReview((await store.getTask(taskId))!.payload);
+      await store.updateTask(taskId, { status: "FAILED", payload });
+      expect(await approve(8)).toMatchObject(blocked);
+      const rerun = () => app.inject({ method: "POST", url: `/api/tasks/${taskId}/rerun`, payload: {} });
+      grant.gitlabUserId = 8;
+      expect((await rerun()).json()).toMatchObject(blocked);
+      grant.gitlabUserId = 7;
+      getMergeRequest.mockResolvedValueOnce({ ...live, draft: false });
+      expect((await rerun()).json()).toMatchObject(blocked);
+      expect(await read()).toEqual(original);
+      expect(await store.listTasks()).toHaveLength(2);
+      expect(queue.enqueue).toHaveBeenCalledTimes(1);
+      const response = await rerun();
+      expect(response.statusCode, response.body).toBe(200);
+      const retry = response.json<{ taskId: string }>();
+      expect(retry.taskId).not.toBe(taskId);
+      expect(await read()).toMatchObject({ implementationTaskId: retry.taskId, approvalActor: { gitlabUserId: 7 } });
+      expect(queue.enqueue).toHaveBeenCalledTimes(2);
+    } finally { await app.close(); }
   });
 
   it("approves the latest MR plan by updating its original status note", async () => {
