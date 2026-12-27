@@ -11,6 +11,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { readBrowserArtifacts, type BrowserArtifactsPreview } from "../../apps/server/src/browser-artifacts.ts";
 import { loadConfig } from "../../apps/server/src/config.ts";
+import { reconcileRetainedDockerReportRetries } from "../../apps/server/src/reconciliation.ts";
 import { hasIsolatedReviewArtifacts } from "../../apps/server/src/docker-playwright-preview.ts";
 import { savedRunnerRoute } from "../../apps/server/src/runner-route.ts";
 import { taskExecutionEvidence } from "../../apps/server/src/task-execution-evidence.ts";
@@ -59,6 +60,7 @@ assert.equal(process.env.GITHUB_ACTIONS, "true");
 const playwright = process.argv.includes("--playwright");
 const dockerRebase = process.argv.includes("--docker-rebase");
 const dockerCommits = process.argv.includes("--commits");
+const recoverCommits = dockerCommits && process.argv.includes("--recover-commits");
 const staleDockerRebase = process.argv.includes("--stale-source");
 assert(!staleDockerRebase || dockerRebase);
 const rebase = dockerRebase;
@@ -187,6 +189,7 @@ const retained = dockerCommits && dockerDatabase ? await prepareDockerRetainedEx
 }) : undefined;
 if (dockerCommits) assert(retained, "Expected the default Docker Engine to match the trusted local socket");
 const runner = retained?.runner ?? new DockerAgentRunner();
+const ownWorkspace = dockerDatabase && retained ? createDockerMrWorkspaceFence(dockerDatabase) : undefined;
 const oauthStaging = new Map<string, { paths: string[]; responsesBefore: number }>();
 if (oauthWire) {
   assert(runner instanceof DockerAgentRunner);
@@ -248,7 +251,8 @@ const workspaceProvider = new WorkspaceProvider({
   workspaceRoot: config.workspaceRoot, defaultBranch: "main",
 });
 const reporter = dockerRebase || observeIssuePlanWorkspace ? new GitLabReporter(client, config.publicBaseUrl) : undefined;
-const { enqueueTask, enqueueReportRetry } = createWorkerPreparationDependencies({ queue });
+const { enqueueTask } = createWorkerPreparationDependencies({ queue });
+let droppedReport = false;
 const proxyTaskTokens = createProxyTaskTokenService(store);
 const codexDelivery = createCodexApiKeyCredentialDelivery({ config, tokens: proxyTaskTokens });
 const copilotDelivery = createCopilotCredentialDelivery({ config, tokens: proxyTaskTokens });
@@ -298,10 +302,21 @@ const makeWorker = () => createEnforceWorker(store, config, runner, reporter, {
     credentialDelivery: copilotDelivery,
     credentialDeliveries: createCredentialDeliveryRegistry([copilotDelivery]),
   } : {}),
-  enqueueTask, enqueueReportRetry,
+  enqueueTask,
+  enqueueReportRetry: async (id, delayMs) => {
+    if (recoverCommits && delayMs === 0 && !droppedReport) {
+      droppedReport = true;
+      throw new Error("Fixture dropped the first report job");
+    }
+    await queue.enqueueReportRetry(id, delayMs);
+  },
   workspaceProvider, gitlabClient: client,
-  ...(dockerDatabase && retained ? {
-    ownDockerMrWorkspace: createDockerMrWorkspaceFence(dockerDatabase), retainedDockerReceipts: retained,
+  ...(ownWorkspace && retained ? {
+    retainedDockerReceipts: retained,
+    ownDockerMrWorkspace: async (task, runOwner) => {
+      const release = await ownWorkspace(task, runOwner);
+      return recoverCommits && release ? async () => { throw new Error("Fixture lost the writer release"); } : release;
+    },
   } : {}),
   ...(dockerDatabase && ownDockerCredential ? {
     ownDockerDisposableCredential: async claim => {
@@ -913,7 +928,7 @@ async function verifyDockerReview() {
 async function verifyDockerRebase() {
   assert(dockerDatabase);
   const unchanged = dockerCommits && process.argv.includes("--unchanged");
-  const recover = dockerCommits && process.argv.includes("--recover-commits");
+  const recover = recoverCommits;
   const tree = git.sourceTree();
   let prepared: ReturnType<typeof readCommitsPublication>;
   let publications = 0;
@@ -956,6 +971,9 @@ async function verifyDockerRebase() {
   step = "docker-rebase-execution";
   while (!finishedTasks.has(taskId)) await sleep(250, undefined, { signal: deadline });
   if (recover) {
+    assert(droppedReport);
+    assert.equal((await store.getTask(taskId))?.reportStatus, "PENDING");
+    await reconcileRetainedDockerReportRetries(dockerDatabase, queue);
     while (hasRecoverableReportState((await store.getTask(taskId))?.reportStatus)) await sleep(250, undefined, { signal: deadline });
     await worker.processTask(taskId);
     await worker.processReportRetry(taskId, new Date());
@@ -1031,6 +1049,15 @@ async function verifyDockerRebase() {
   assert.equal(task.reportStatus, "REPORTED");
   const expectedReport = dockerCommits ? `已发布整理后的提交 \`${pushed}\`` : staleDockerRebase ? "无法安全 rebase:" : `已完成 rebase: ${pushed}`;
   assert(git.notes.some(note => note.body.includes(expectedReport)));
+  if (recover) {
+    step = "docker-commits-writer-recovery";
+    assert.equal(await dockerDatabase.axCredentialReservation.count({ where: {
+      taskId, backend: "docker", executionJson: { equals: { workspaceWriter: "worker" } },
+    } }), 1);
+    await reconcileDockerCredentialReservations(dockerDatabase);
+    assert.equal(git.authorizedPushes, 1);
+    assert.equal(git.notes.length, 1);
+  }
   assert.equal(await dockerDatabase.axCredentialReservation.count({ where: { taskId } }), 0);
   await closeMergeRequest(pushed);
   if (recover) console.log("Docker /ci-commits corrected the unchanged first attempt and recovered a lost push acknowledgement without duplicate pushes or notes");

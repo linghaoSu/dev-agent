@@ -2,10 +2,16 @@ import { Queue, Worker as BullWorker, type JobsOptions } from "bullmq";
 import IORedis from "ioredis";
 
 export interface TaskQueueAdapter {
-  enqueue(taskId: string, options?: { delayMs?: number }): Promise<void>;
+  enqueue(taskId: string, options?: ProcessQueueOptions): Promise<void>;
   enqueueReportRetry(taskId: string, delayMs: number, options?: ReportRetryQueueOptions): Promise<void>;
   start(handlers: TaskQueueHandlers | ((taskId: string) => Promise<void>)): void;
   close(): Promise<void>;
+}
+
+interface ProcessQueueOptions {
+  delayMs?: number;
+  /** An expired claim with a persisted publication may only reconcile the original push. */
+  recoverPublication?: true;
 }
 
 interface ReportRetryQueueOptions {
@@ -76,7 +82,7 @@ class InMemoryTaskQueue implements TaskQueueAdapter {
 
   constructor(private readonly concurrency: number) {}
 
-  async enqueue(taskId: string, options: { delayMs?: number } = {}): Promise<void> {
+  async enqueue(taskId: string, options: ProcessQueueOptions = {}): Promise<void> {
     if (this.closed) {
       throw new Error("Task queue is closed");
     }
@@ -259,15 +265,17 @@ class BullMqTaskQueue implements TaskQueueAdapter {
     this.queue = new Queue(name, { connection: this.connection });
   }
 
-  async enqueue(taskId: string, options: { delayMs?: number } = {}): Promise<void> {
+  async enqueue(taskId: string, options: ProcessQueueOptions = {}): Promise<void> {
     if (this.closed) {
       throw new Error("Task queue is closed");
     }
     const delayMs = Math.max(0, options.delayMs ?? 0);
     const jobOptions: JobsOptions = {
-      jobId: delayMs > 0 ? `${taskId}:delay:${Date.now() + delayMs}` : taskId,
+      // A failed process job retains its original ID for diagnostics. Coalesce recovery
+      // under its own ID and let the next database sweep retry a transient read failure.
+      jobId: options.recoverPublication ? `publication-${taskId}` : delayMs > 0 ? `${taskId}:delay:${Date.now() + delayMs}` : taskId,
       removeOnComplete: true,
-      removeOnFail: 100,
+      removeOnFail: options.recoverPublication ? true : 100,
       attempts: 1,
       delay: delayMs,
     };

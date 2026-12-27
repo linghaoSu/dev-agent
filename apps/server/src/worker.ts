@@ -3973,7 +3973,10 @@ export class Worker {
     if (!(await this.armReportRetryClaimWatchdog(claimedTask))) {
       return;
     }
-    if (terminalStatusNoteUpdate || isTerminalStatusNoteRetry(claimedTask, isReportableStatus)) {
+    // An old pending status-note update must pass the same publication and actor
+    // checks as a new successful commits report before it can edit an MR note.
+    if (!(claimedTask.trigger === "CI_COMMITS" && claimedTask.status === "COMPLETED") &&
+        (terminalStatusNoteUpdate || isTerminalStatusNoteRetry(claimedTask, isReportableStatus))) {
       await this.processTerminalStatusNoteRetry(claimedTask, now, existingAttempts, terminalStatusNoteFallback);
       return;
     }
@@ -4350,6 +4353,7 @@ export class Worker {
     if (!latestTask || !isReportableStatus(latestTask.status)) {
       return undefined;
     }
+    if (latestTask.trigger === "CI_COMMITS" && latestTask.status === "COMPLETED" && !isDueReportSend(latestTask, now)) return;
     if (!(await this.ensureMergeRequestReportEligible(latestTask, latestTask.reportAttempts ?? 0))) {
       return undefined;
     }
@@ -5769,13 +5773,19 @@ export class Worker {
 
   /** A durable candidate permanently closes the execution path, even when the push acknowledgement was lost. */
   private async reconcileCommitsPublication(task: Task, runOwner: string, signal: AbortSignal): Promise<void> {
-    if (task.status === "COMPLETED") {
-      if (task.reportStatus === "PENDING") {
-        await this.advanceLifecycleHeadAfterPush(task);
-        await this.preparation.enqueueReportRetry?.(task.id, 0).catch(() => undefined);
+    const queueConfirmedReport = async (completed: Task) => {
+      if (completed.reportStatus !== "PENDING") return;
+      await this.advanceLifecycleHeadAfterPush(completed);
+      // No inline report follows recovery. Let the periodic sweep take over if enqueue fails.
+      const released = await this.store.updateTaskIfStatusAndRunOwner(completed.id, "COMPLETED", runOwner, releaseProcessClaimPatch());
+      if (released?.reportStatus !== "PENDING") return;
+      try {
+        await this.preparation.enqueueReportRetry?.(completed.id, 0);
+      } catch {
+        await this.store.addLog(completed.id, "system", "提交整理回执未能入队，等待下一轮恢复。").catch(() => undefined);
       }
-      return;
-    }
+    };
+    if (task.status === "COMPLETED") return queueConfirmedReport(task);
     if (task.status !== "RUNNING" || task.runOwner !== runOwner || signal.aborted || !task.mergeRequest) return;
     const publication = readCommitsPublication(task);
     const lifecycle = await this.store.getMergeRequestLifecycle(task.project.id, task.mergeRequest.iid);
@@ -5804,7 +5814,7 @@ export class Worker {
     }, runOwner);
     if (!result.task || !result.shouldReport) return;
     const latest = await this.store.getTask(task.id);
-    if (latest?.status === "COMPLETED") await this.advanceLifecycleHeadAfterPush(latest);
+    if (latest?.status === "COMPLETED") return queueConfirmedReport(latest);
     await this.preparation.enqueueReportRetry?.(task.id, 0).catch(() => undefined);
   }
 
@@ -7129,6 +7139,8 @@ export class Worker {
       return false;
     }
     await this.store.addLog(task.id, "system", `Report skipped because ${reason}`);
+    // Never turn a failed publication/authorization check into a bot-authored success update.
+    if (task.trigger === "CI_COMMITS" && task.status === "COMPLETED") return false;
     await this.scheduleSuppressedStatusNoteUpdate(suppressed, `Report skipped because ${reason}`);
     return false;
   }

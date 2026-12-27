@@ -19,6 +19,7 @@ import {
   needsTerminalStatusNoteRecovery,
   scheduleTerminalStatusNoteUpdate,
   terminalStatusNoteFallbackReason,
+  terminalStatusNotePendingMessage,
   type StatusReporter,
   type TerminalStatusReporter,
 } from "../apps/server/src/status-note.ts";
@@ -3072,6 +3073,7 @@ describe("Worker", () => {
         return;
       }
       expect(saved, saved?.errorMessage).toMatchObject({ status: "COMPLETED", reportableHeadSha: candidateSha, reportableGeneration: 1 });
+      expect(taskExecutionEvidence(saved!, []).publishedHeadSha).toBe(candidateSha);
       expect(await store.getMergeRequestLifecycle(project.id, mergeRequest.iid)).toMatchObject({ headSha: candidateSha });
       expect(stageInput).toHaveBeenCalledOnce();
       expect(staged).toMatchObject({ targetSha: base, baseSha: base, sourceBranch: "topic",
@@ -3217,7 +3219,7 @@ describe("Worker", () => {
   });
 
   describe.each(["docker", "substrate"])("%s commits publication recovery", backend => {
-    it.each(["confirmed", "task", "actor", "revoked", "branch", "project", "generation", "advanced", "tree", "mode"])(
+    it.each(["confirmed", "transient", "revokedBeforeReport", "task", "actor", "revoked", "branch", "project", "generation", "advanced", "tree", "mode"])(
       "only reconciles a verified candidate after process loss (%s)", async scenario => {
         const store = new InMemoryStore();
         const native = backend === "substrate";
@@ -3243,7 +3245,7 @@ describe("Worker", () => {
           workerPhase: "EXECUTING", containerId: native ? "" : "retained", payload: native ? payloadWithSubstrateReview(payload) : payload });
         await store.upsertMergeRequestLifecycle({ projectId: task.project.id, mergeRequestIid: 29,
           generation: scenario === "generation" ? 2 : 1, headSha: source, status: "OPEN", containerId: "", workspacePath: "" });
-        vi.spyOn(GitLabClient.prototype, "getMergeRequest").mockResolvedValue({
+        const readRemote = vi.spyOn(GitLabClient.prototype, "getMergeRequest").mockResolvedValue({
           state: "opened", iid: 29, project_id: task.project.id, source_project_id: task.project.id,
           target_project_id: task.project.id, source_branch: scenario === "branch" ? "renamed" : "topic", target_branch: "main",
         });
@@ -3253,28 +3255,58 @@ describe("Worker", () => {
         vi.spyOn(GitLabClient.prototype, "getRepositoryBranch").mockResolvedValue({
           name: "topic", can_push: true, commit: { id: scenario === "advanced" ? "f".repeat(40) : candidate },
         });
-        const run = vi.fn(), publish = vi.fn(), reportSuccess = vi.fn(), enqueueReportRetry = vi.fn();
+        const run = vi.fn(), publish = vi.fn(), reportSuccess = vi.fn(), enqueueReportRetry = vi.fn(async () => undefined);
+        let revoked = scenario === "revoked";
+        const reportSuppressedStatus = vi.fn();
         try {
           const worker = await createEnforceWorker(store, createConfig(), { executePromptInContainer: run } as unknown as DockerAgentRunner,
-            { reportSuccess, reportFailure: vi.fn() } as unknown as GitLabReporter, {
+            { reportSuccess, reportSuppressedStatus, reportFailure: vi.fn() } as unknown as GitLabReporter, {
               enqueueReportRetry,
               substrateReview: { supports: () => native, requiresRebase: () => native, dispatch: run },
               workspaceProvider: { prepareMergeRequest: run, prepareIssue: vi.fn(), isWorkspaceDirty: vi.fn(),
                 discardIssueWorkspace: vi.fn(), publishVerifiedRebase: publish },
-              userAuth: { hasWriteScope: () => true, authenticateUserId: async id => scenario === "revoked" || id !== 79 ? undefined : ({
+              userAuth: { hasWriteScope: () => true, authenticateUserId: async id => revoked || id !== 79 ? undefined : ({
                 id, username: "actor", accessToken: "synthetic-actor-token", scopes: ["api", "write_repository"],
               }) },
             });
+          if (scenario === "transient") {
+            readRemote.mockRejectedValueOnce(Object.assign(new Error("temporary GitLab failure"), { statusCode: 503 }));
+            await expect(worker.processTask(task.id)).rejects.toThrow("temporary GitLab failure");
+            expect((await store.getTask(task.id))?.status).toBe("RUNNING");
+            const queue = { enqueue: vi.fn() };
+            await reconcileProcessTasks({ store, queue });
+            expect(queue.enqueue).not.toHaveBeenCalled();
+            await store.updateTask(task.id, { runClaimUntil: new Date(0).toISOString() });
+            await reconcileProcessTasks({ store, queue });
+            expect(queue.enqueue).toHaveBeenCalledWith(task.id, { delayMs: 0, recoverPublication: true });
+            enqueueReportRetry.mockRejectedValueOnce(new Error("lost enqueue"));
+          }
           await Promise.all([worker.processTask(task.id), worker.processTask(task.id)]);
           const finished = (await store.getTask(task.id))!;
           expect(run).not.toHaveBeenCalled();
           expect(publish).not.toHaveBeenCalled();
-          expect(finished.status).toBe(scenario === "confirmed" ? "COMPLETED" : "FAILED");
-          if (scenario !== "confirmed") return;
+          const confirmed = ["confirmed", "transient", "revokedBeforeReport"].includes(scenario);
+          expect(finished.status).toBe(confirmed ? "COMPLETED" : "FAILED");
+          if (!confirmed) return;
           expect(finished).toMatchObject({ reportableHeadSha: candidate, reportStatus: "PENDING", payload: { [key]: { published: true } } });
+          expect(taskExecutionEvidence(finished, []).publishedHeadSha).toBe(candidate);
+          expect(taskExecutionEvidence({ ...finished, reportableHeadSha: source }, []).publishedHeadSha).toBeUndefined();
+          expect(taskExecutionEvidence({ ...finished, reportableGeneration: 2 }, []).publishedHeadSha).toBeUndefined();
+          expect(finished.runOwner).toBeUndefined();
           expect(enqueueReportRetry).toHaveBeenCalledWith(task.id, 0);
+          if (scenario === "revokedBeforeReport") {
+            await store.updateTask(task.id, { statusNoteId: "741", lastReportError: terminalStatusNotePendingMessage("existing note") });
+            revoked = true;
+          }
+          await Promise.all([worker.processReportRetry(task.id, new Date()), worker.processReportRetry(task.id, new Date())]);
           await worker.processReportRetry(task.id, new Date());
-          await worker.processReportRetry(task.id, new Date());
+          expect(publish).not.toHaveBeenCalled();
+          if (revoked) {
+            expect((await store.getTask(task.id))?.reportStatus).toBe("SUPPRESSED");
+            expect(reportSuccess).not.toHaveBeenCalled();
+            expect(reportSuppressedStatus).not.toHaveBeenCalled();
+            return;
+          }
           expect(reportSuccess).toHaveBeenCalledOnce();
           const queue = createTaskQueue(undefined);
           const rerun = await rerunTask({ sourceTask: finished, store, moduleRerunnable: () => undefined, config: createConfig(), queue });

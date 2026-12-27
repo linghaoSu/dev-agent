@@ -162,6 +162,8 @@ export interface TaskExecutionFailure {
 export interface TaskExecutionEvidence {
   backend: "docker" | "substrate" | "unknown" | "mixed";
   runId?: string;
+  /** Source head confirmed at publication, distinct from the original checkout. */
+  publishedHeadSha?: string;
   failure?: TaskExecutionFailure;
 }
 

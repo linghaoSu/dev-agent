@@ -174,6 +174,23 @@ describe("TaskQueueAdapter", () => {
     }
   });
 
+  it("coalesces expired publication reads separately from the retained failed process job", async () => {
+    const dependencies = createQueueDependencies();
+    const restoreDependencies = installQueueDependencies(dependencies);
+    const queue = productionCreateTaskQueue("redis://localhost:6379");
+    try {
+      await queue.enqueue("task-push");
+      for (let index = 0; index < 2; index++) {
+        await queue.enqueue("task-push", { recoverPublication: true });
+        expect(dependencies.queueAdd).toHaveBeenNthCalledWith(index + 2, "process-task", { taskId: "task-push" },
+          expect.objectContaining({ jobId: "publication-task-push", removeOnFail: true, removeOnComplete: true }));
+      }
+    } finally {
+      await queue.close();
+      restoreDependencies();
+    }
+  });
+
   it("enqueues Redis-backed report retry jobs with delay metadata and non-colliding ids", async () => {
     const dependencies = createQueueDependencies();
     const restoreDependencies = installQueueDependencies(dependencies);

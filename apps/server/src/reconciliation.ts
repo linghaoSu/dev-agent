@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 import type { PrismaClient } from "@prisma/client";
 
 import { CODEX_GATEWAY_HISTORY_LABEL } from "./runtime/docker/codex-history-dir.ts";
+import { hasCommitsPublication } from "./runtime/substrate/rebase-publication.ts";
 import type { AgentRunner } from "@ci-agent/runner";
 import { INTERACTIVE_LOGIN_PURPOSE, INTERACTIVE_LOGIN_PURPOSE_LABEL } from "@ci-agent/runner";
 import type { AppConfig } from "./config.ts";
@@ -401,8 +402,8 @@ export async function reconcileReportRetries({
   }
 }
 
-/** Requeue only recovered Docker reports with matching finalization evidence.
- * Ordinary report retries keep their existing schedule and claims. */
+/** Recover retained Docker reports and confirmed commits reports on either backend.
+ * The Worker checks the full publication, current authorization and remote branch again. */
 export async function reconcileRetainedDockerReportRetries(
   db: Pick<PrismaClient, "$queryRaw">,
   queue: Pick<TaskQueueAdapter, "enqueueReportRetry">,
@@ -411,6 +412,12 @@ export async function reconcileRetainedDockerReportRetries(
     SELECT t.id FROM "Task" t LEFT JOIN "DockerRetainedReviewTranscript" r ON r."taskId" = t.id
     WHERE t."reportAttempts" < 3
       AND ((t.status = 'COMPLETED' AND r.generation = t."reportableGeneration" AND r."headSha" = t."reportableHeadSha")
+        OR (t.status = 'COMPLETED' AND t.trigger = 'CI_COMMITS' AND t."mergeRequestIid" IS NOT NULL AND NOT t."privateReviewQuestion"
+          AND ((t."runOwner" IS NULL AND t."runClaimUntil" IS NULL) OR t."runClaimUntil" <= (clock_timestamp() AT TIME ZONE 'UTC'))
+          AND t."reportableGeneration" = t.generation AND t."reportableHeadSha" <> t."headSha"
+          AND (CASE WHEN t."payloadJson"->'runnerSubstrateReview' = 'true'::jsonb
+            THEN t."payloadJson"->'substrateRebasePublication' ELSE t."payloadJson"->'dockerCommitsPublication' END)
+            @> jsonb_build_object('taskId', t.id, 'generation', t.generation, 'candidateSha', t."reportableHeadSha", 'published', true))
         OR (t.status = 'FAILED' AND t."dockerRetainedExecutionJson"->>'taskId' = t.id
           AND t."dockerRetainedExecutionJson"->>'headSha' = t."reportableHeadSha"
           AND t."dockerRetainedExecutionJson"#>>'{consumed,exitCode}' ~ '^[1-9][0-9]{0,2}$'))
@@ -429,7 +436,10 @@ export async function reconcileProcessTasks({
 }: ReconcileProcessTasksInput): Promise<void> {
   const tasks = await store.listRecoverableProcessTasks(now.toISOString());
   for (const task of tasks) {
-    await queue.enqueue(task.id, { delayMs: processDelayMs(task.processAfter, now) });
+    await queue.enqueue(task.id, {
+      delayMs: processDelayMs(task.processAfter, now),
+      ...(task.status === "RUNNING" && hasCommitsPublication(task) ? { recoverPublication: true } : {}),
+    });
   }
 }
 

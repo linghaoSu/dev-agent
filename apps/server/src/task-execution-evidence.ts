@@ -4,6 +4,9 @@ import {
   type Task, type TaskExecutionEvidence, type TaskExecutionFailure,
 } from "@ci-agent/shared";
 import type { AuditEvent } from "./store.ts";
+import { isPinnedSubstrateReview } from "./runner-route.ts";
+import { readPublishedRebase } from "./runtime/substrate/rebase-publication.ts";
+import { readPublishedSubstrateApprovedMr } from "./runtime/substrate/approved-mr-publication.ts";
 import { isRunnerInfrastructureExitCode } from "./worker-support/misc.ts";
 
 type Stage = TaskExecutionFailure["stage"];
@@ -58,8 +61,15 @@ export function dockerExitFailure(exitCode: number, tail: readonly string[], hin
 }
 
 /** The store returns events oldest first. A route, a staged input and a container name are not receipts. */
-export function taskExecutionEvidence(task: Pick<Task, "id" | "project">, events: readonly AuditEvent[]): TaskExecutionEvidence {
+export function taskExecutionEvidence(task: Task | Pick<Task, "id" | "project">, events: readonly AuditEvent[]): TaskExecutionEvidence {
   const execution: TaskExecutionEvidence = { backend: "unknown" };
+  if ("trigger" in task && task.reportableHeadSha && task.generation === task.reportableGeneration) {
+    const head = task.trigger === "CI_COMMITS" || (task.trigger === "CI_REBASE" && isPinnedSubstrateReview(task))
+      ? readPublishedRebase(task)?.candidateSha
+      : task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" && isPinnedSubstrateReview(task)
+        ? readPublishedSubstrateApprovedMr(task)?.headSha : undefined;
+    if (head === task.reportableHeadSha) execution.publishedHeadSha = head;
+  }
   for (const event of events) {
     if (event.source !== "system" || event.taskId !== task.id || event.projectId !== task.project.id) continue;
     if (event.action === "execution_receipt" && (event.result === "docker" || event.result === "substrate")
