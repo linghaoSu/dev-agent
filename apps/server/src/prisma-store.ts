@@ -704,6 +704,7 @@ interface PrismaRunPreferenceDelegate {
 }
 
 interface PrismaProjectSettingDelegate {
+  findMany(args: Prisma.ProjectSettingFindManyArgs): Promise<Pick<PrismaProjectSettingRow, "projectId">[]>;
   findUnique(args: Prisma.ProjectSettingFindUniqueArgs): Promise<PrismaProjectSettingRow | null>;
   upsert(args: Prisma.ProjectSettingUpsertArgs): Promise<PrismaProjectSettingRow>;
 }
