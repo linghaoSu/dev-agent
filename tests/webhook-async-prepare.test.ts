@@ -402,6 +402,7 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
       const prepareMergeRequest = vi.fn(async () => ({ headSha: await head(), workspacePath: root }));
       const worker = await createEnforceWorker(store, config, runner, { reportSuccess, reportFailure: vi.fn() } as unknown as GitLabReporter, {
         substrateReview: native ? dispatcher : undefined, gitlabClient,
+        enqueueReportRetry: queue.enqueueReportRetry,
         userAuth: { hasWriteScope: () => true, authenticateUserId: async id => id === approver.id
           ? { ...approver, accessToken, scopes: ["api", "write_repository"] } : undefined },
         workspaceProvider: {
@@ -492,6 +493,8 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
         expect(result.json()).toEqual({ status: "verified", taskId: approved.taskId });
         expect(queue.enqueueReportRetry).toHaveBeenCalledWith(approved.taskId, 0);
         await worker.processReportRetry(approved.taskId, new Date());
+        const reported = await store.getTask(approved.taskId);
+        expect(reported?.reportStatus, reported?.lastReportError).toBe("REPORTED");
         expect((await retry()).statusCode).toBe(409);
         expect(await head()).toBe(published);
         expect(queue.enqueue).toHaveBeenCalledTimes(2);
