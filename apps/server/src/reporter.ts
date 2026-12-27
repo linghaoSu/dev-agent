@@ -1381,6 +1381,10 @@ export function formatGitLabTaskNote(input: {
     (input.status === "COMPLETED" || input.status === "COMPLETED_WITH_POLICY_VIOLATION") &&
     planArtifactLinks.archiveUrl
   ) ? "- 下一步: 审阅计划后使用 `/plan approve` 审批。" : "";
+  const retryApprovalHint = (
+    (input.task.trigger === "MR_FIX_PLAN_APPROVED_IMPLEMENTATION" || input.task.trigger === "ISSUE_PLAN_APPROVED_IMPLEMENTATION") &&
+    ["FAILED", "FAILED_POLICY", "BLOCKED_AUTH", "BLOCKED_CREDENTIAL_SCOPE"].includes(input.status)
+  ) ? "- 修复失败原因后，先用 `/plan status` 确认计划仍适用，再用新评论发送 `/plan approve` 重试。重投原评论不会重新实施。" : "";
   const nativeResumeWarning = formatNativeResumeWarning(input.task);
   const resolvedProvider = providerResolvedFromTask(input.task);
   // Value-level projection: only these fields reach the renderers, so
@@ -1416,6 +1420,7 @@ export function formatGitLabTaskNote(input: {
     planArtifactLinks.archiveUrl ? `- 计划归档: ${planArtifactLinks.archiveUrl}` : "",
     planArtifactLinks.annotationUrl ? `- 批注链接: ${planArtifactLinks.annotationUrl}` : "",
     planApprovalHint,
+    retryApprovalHint,
     nativeResumeWarning,
   ].filter(Boolean);
   const diagnostics = [

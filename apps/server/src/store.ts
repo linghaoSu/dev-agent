@@ -183,6 +183,8 @@ export interface CreateTaskResult {
   task: Task;
   created: boolean;
   conflict?: boolean;
+  /** A previous delivery of this GitLab comment already reserved its task. */
+  noteReplay?: boolean;
 }
 
 export interface MergeRequestLifecycle {
@@ -1687,6 +1689,7 @@ export const AUDIT_ACTIONS = [
   "skill_import",
   "skill_binding_update",
   "webhook_replay",
+  "gitlab_note",
   "project_setting_update",
   "group_setting_update",
   "system_setting_update",
@@ -1766,6 +1769,7 @@ export interface AuditEventCursor {
 
 export interface AuditEventFilter {
   taskId?: string;
+  detail?: string;
   actorGitLabUserId?: number;
   actorUsername?: string;
   projectId?: number;
@@ -2420,7 +2424,7 @@ export interface PlanArtifactStore {
   retryIssuePlanArtifactImplementation(input: RetryIssuePlanArtifactImplementationInput): Promise<IssuePlanArtifact | undefined>;
   completeIssuePlanDraftMergeRequest(input: CompleteIssuePlanDraftMergeRequestInput): Promise<IssuePlanArtifact | undefined>;
   createIssuePlanAction(input: CreateIssuePlanActionInput): Promise<IssuePlanAction>;
-  listIssuePlanActions(projectId: number, issueIid: number): Promise<IssuePlanAction[]>;
+  listIssuePlanActions(projectId: number, issueIid: number, gitlabNoteId?: string): Promise<IssuePlanAction[]>;
   createMergeRequestPlanArtifact(input: CreateMergeRequestPlanArtifactInput): Promise<MergeRequestPlanArtifact>;
   getMergeRequestPlanArtifact(id: string): Promise<MergeRequestPlanArtifact | undefined>;
   getMergeRequestPlanArtifactForTask(taskId: string): Promise<MergeRequestPlanArtifact | undefined>;
@@ -2442,7 +2446,7 @@ export interface PlanArtifactStore {
     input: RetryMergeRequestPlanArtifactImplementationInput,
   ): Promise<MergeRequestPlanArtifact | undefined>;
   createMergeRequestPlanAction(input: CreateMergeRequestPlanActionInput): Promise<MergeRequestPlanAction>;
-  listMergeRequestPlanActions(projectId: number, mergeRequestIid: number): Promise<MergeRequestPlanAction[]>;
+  listMergeRequestPlanActions(projectId: number, mergeRequestIid: number, gitlabNoteId?: string): Promise<MergeRequestPlanAction[]>;
 }
 
 export interface AgentCredentialStore {
@@ -2973,6 +2977,14 @@ export class InMemoryStore implements TaskStore {
       const replay = this.lookupGitLabReviewNote(input, reviewNoteId);
       if (replay) return { task: replay, created: false };
     }
+    const note = gitLabCommandNote(input);
+    if (note) {
+      const replay = Array.from(this.tasks.values()).find((task) =>
+        task.project.id === input.project.id && task.trigger === input.trigger &&
+        task.issue?.iid === input.issue?.iid && task.mergeRequest?.iid === input.mergeRequest?.iid &&
+        gitLabCommandNote(task)?.id === note.id);
+      if (replay) return { task: replay, created: false, noteReplay: true };
+    }
     if (input.dedupeAcrossStatuses || isAxPublicMrQuestionNoteInput(input) ||
         (isNoPlanTaskInput(input) && input.rerunReason !== "manual_task_rerun")) {
       const replay = Array.from(this.tasks.values()).find((task) => task.dedupeKey === dedupeKey);
@@ -3046,6 +3058,7 @@ export class InMemoryStore implements TaskStore {
     const matched = [...this.auditEvents.values()]
       .filter((event) =>
         (filter.taskId === undefined || event.taskId === filter.taskId) &&
+        (filter.detail === undefined || event.detail === filter.detail) &&
         (filter.projectId === undefined || event.projectId === filter.projectId) &&
         (filter.credentialId === undefined || event.credentialId === filter.credentialId) &&
         (actions === undefined || actions.has(event.action)) &&
@@ -5315,9 +5328,10 @@ export class InMemoryStore implements TaskStore {
     return action;
   }
 
-  async listIssuePlanActions(projectId: number, issueIid: number): Promise<IssuePlanAction[]> {
+  async listIssuePlanActions(projectId: number, issueIid: number, gitlabNoteId?: string): Promise<IssuePlanAction[]> {
     return Array.from(this.issuePlanActions.values())
       .filter((action) => action.projectId === projectId && action.issueIid === issueIid)
+      .filter((action) => gitlabNoteId === undefined || action.gitlabNoteId === gitlabNoteId)
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   }
 
@@ -5535,9 +5549,10 @@ export class InMemoryStore implements TaskStore {
     return action;
   }
 
-  async listMergeRequestPlanActions(projectId: number, mergeRequestIid: number): Promise<MergeRequestPlanAction[]> {
+  async listMergeRequestPlanActions(projectId: number, mergeRequestIid: number, gitlabNoteId?: string): Promise<MergeRequestPlanAction[]> {
     return Array.from(this.mergeRequestPlanActions.values())
       .filter((action) => action.projectId === projectId && action.mergeRequestIid === mergeRequestIid)
+      .filter((action) => gitlabNoteId === undefined || action.gitlabNoteId === gitlabNoteId)
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   }
 
@@ -6913,6 +6928,28 @@ export function dockerAskNoteDedupeKey(projectId: number, mergeRequestIid: numbe
 export function verifiedGitLabReviewNoteId(input: CreateTaskInput): number | undefined {
   if (input.trigger === "SLASH_REVIEW" && input.command?.kind === "review" && input.mergeRequest &&
       input.rerunReason === GITLAB_REVIEW_NOTE_RERUN_REASON) return gitLabWebhookNoteId(input.payload);
+}
+
+// These webhook producers retain the note at one of two paths. Never treat a
+// manual rerun (which can copy the entire original payload) as another delivery.
+const GITLAB_COMMAND_REASONS: Partial<Record<TriggerType, string[]>> = {
+  ISSUE_PLAN_REVISED: ["plan_revision"],
+  ISSUE_PLAN_APPROVED_IMPLEMENTATION: ["plan_approved", "plan_approved_retry"],
+  MR_FIX_PLAN: ["mr_fix_plan"],
+  MR_FIX_PLAN_REVISED: ["mr_plan_revision"],
+  MR_FIX_PLAN_APPROVED_IMPLEMENTATION: ["mr_plan_approved", "mr_plan_approved_retry"],
+  SLASH_FIX: ["mr_fix_no_plan"],
+  SLASH_BATCH: ["mr_fix_no_plan"],
+  CI_REBASE: ["ci_rebase"],
+  CI_COMMITS: ["ci_commits"],
+};
+
+export function gitLabCommandNote(input: Pick<CreateTaskInput, "trigger" | "payload" | "rerunReason">) {
+  const reasons = GITLAB_COMMAND_REASONS[input.trigger];
+  if (!input.rerunReason || !reasons?.includes(input.rerunReason)) return;
+  const root = input.trigger === "ISSUE_PLAN_REVISED";
+  const id = gitLabWebhookNoteId(root ? input.payload : (input.payload as { webhook?: unknown } | undefined)?.webhook);
+  if (id !== undefined) return { id, reasons, path: root ? ["object_attributes"] : ["webhook", "object_attributes"] };
 }
 
 export function gitLabReviewNoteSource(payload: unknown): { userId: number; username: string; body: string } | undefined {

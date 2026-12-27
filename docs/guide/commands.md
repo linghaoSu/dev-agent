@@ -24,6 +24,15 @@ If your project uses intake-only checkout, assigned reviews and `/review` see th
 
 For native Substrate tasks, the console and GitLab status note show the failed stage when reported by the manager. An exit code appears only when the task recorded one. Failure messages omit raw model responses and process output.
 
+## Trace a GitLab comment
+
+Open `/api/projects/123/gitlab-notes/741` on the Dev Agent console host while signed in. Replace `123` with the GitLab project ID and `741` with the number after `#note_` in the comment link. With GitLab sign-in enabled, this requires Reporter access to that project. A 404 can mean insufficient access or no retained trace. Deliveries rejected for an invalid webhook token are never traced.
+
+- `events` contains up to 60 recent entries. Check `createdAt` and `result` for `received`, a match such as `matched:plan_revise`, then `queued`. A parked delivery shows `accepted:deferred_transaction_conflict` and later `replayed`. Reasons such as `ignored:unknown_command` and `ignored:developer_access_required` explain why no task started.
+- Follow `taskId` to the corresponding `tasks[].id`. The task's `status` describes execution. `statusNoteId` and `statusNoteState` track the GitLab status comment. `reportStatus` and `reportAttempts` track result delivery. `RETRY_SCHEDULED` means a retry is pending, while `REPORTED` confirms delivery. Fields appear as work progresses. The trace omits comment text and credentials.
+
+For a plan command, `duplicate` means the original task already exists. Redelivering its comment cannot approve a later plan. After a failed implementation, resolve the error, check `/plan status` and review the current plan. To retry, post `/plan approve` in a **new comment**.
+
 ## Overview
 
 | Command | Context | Permission | Starts a task | Effect |

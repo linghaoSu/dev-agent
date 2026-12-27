@@ -519,6 +519,123 @@ describe.each(["docker", "substrate"])("automatic MR repair on %s", backend => {
   }, 20_000);
 });
 
+describe("GitLab comment delivery", () => {
+  it("checks Reporter access on the requested project before reading the trace", async () => {
+    const store = new InMemoryStore();
+    const user = { id: 42, username: "reader", scopes: ["api"], accessToken: "fixture",
+      accessTokenExpiresAt: new Date(Date.now() + 60_000).toISOString() };
+    const hasProjectAccess = vi.fn(async () => false);
+    const app = await createServerApp({
+      config: createConfig(), store, queue: createQueue(), runner: {} as DockerAgentRunner,
+      userAuth: { enabled: true, authenticate: async () => user, authenticateUserId: async () => user,
+        hasProjectAccess } as unknown as Parameters<typeof createServerAppBase>[0]["userAuth"],
+    });
+    try {
+      const lookup = vi.spyOn(store, "listAuditEvents");
+      const response = await app.inject({ method: "GET", url: "/api/projects/123/gitlab-notes/741" });
+      expect(response.statusCode).toBe(404);
+      expect(hasProjectAccess).toHaveBeenCalledWith(user, 123, 20);
+      expect(lookup).not.toHaveBeenCalled();
+    } finally { await app.close(); }
+  });
+
+  it.each(["issue", "merge_request"] as const)("traces a %s command through its status note without exposing comment text", async target => {
+    const store = new InMemoryStore();
+    const queue = createQueue();
+    const write = vi.fn(async () => ({ id: 900 }));
+    const app = await createServerApp({
+      config: { ...createConfig(), webhookSecret: "synthetic-token" }, store, queue, runner: {} as DockerAgentRunner,
+      gitlabClient: { getMergeRequest: async () => ({ state: "opened", sha: "sha-from-payload" }),
+        createIssueNote: write, createMergeRequestNote: write },
+    });
+    const privateText = "synthetic-private-feedback";
+    const payload = target === "issue" ? issuePlanNotePayload(`/plan revise ${privateText}`) : reviewNotePayload(`/fix ${privateText}`);
+    payload.object_attributes!.id = 741;
+    const post = (input = payload, token = "synthetic-token") => app.inject({
+      method: "POST", url: "/gitlab/webhook", payload: input, headers: { "x-gitlab-token": token },
+    });
+    const trace = (projectId = 123) => app.inject({ method: "GET", url: `/api/projects/${projectId}/gitlab-notes/741` });
+    try {
+      expect((await post(payload, "invalid")).statusCode).toBe(401);
+      expect((await trace()).statusCode).toBe(404);
+      const first = (await post()).json<{ status: string; taskId: string }>();
+      expect(first.status).toBe("queued");
+      expect((await post()).json()).toMatchObject({ status: "duplicate", taskId: first.taskId });
+      await store.updateTask(first.taskId, { status: "COMPLETED", statusNoteId: "987", statusNoteState: "CREATED", reportStatus: "REPORTED" });
+      expect((await post()).json()).toMatchObject({ taskId: first.taskId });
+      await store.enqueueWebhookInboxEntry({ eventKind: "verified:note", projectId: 123, payload,
+        lastError: "synthetic conflict", nextAttemptAt: new Date(0).toISOString() });
+      await app.webhookInbox.tick();
+      expect(queue.enqueue).toHaveBeenCalledOnce();
+      expect(write).not.toHaveBeenCalled();
+      expect((await trace(456)).statusCode).toBe(404);
+      await post({ ...payload, project: { id: 456, path_with_namespace: "group/other" },
+        object_attributes: { id: 741, note: `/unrecognized ${privateText}` } });
+      const other = (await trace(456)).json<{ tasks: unknown[]; events: { result: string }[] }>();
+      expect(other.tasks).toEqual([]);
+      expect(other.events.map(event => event.result)).toContain("ignored:unknown_command");
+      const response = (await trace()).json<{ tasks: unknown[]; events: { result: string }[] }>();
+      expect(response.tasks).toEqual([expect.objectContaining({
+        id: first.taskId, status: "COMPLETED", statusNoteState: "CREATED", statusNoteId: "987", reportStatus: "REPORTED",
+      })]);
+      expect(response.events.map(event => event.result)).toEqual(expect.arrayContaining([
+        "received", target === "issue" ? "matched:plan_revise" : "matched:fix", "queued", "duplicate", "replayed",
+      ]));
+      const serialized = JSON.stringify([response, other, await store.listAuditEvents({ actions: ["gitlab_note"] })]);
+      expect(serialized).not.toContain(privateText);
+      expect(serialized).not.toContain("synthetic-token");
+    } finally { await app.close(); }
+  });
+
+  it.each(["issue", "merge_request"] as const)("pins a %s approval to its original plan and only retries on a new comment", async target => {
+    const store = new InMemoryStore();
+    const queue = createQueue();
+    const write = vi.fn(async () => ({ id: 901 }));
+    const app = await createServerApp({
+      config: createConfig(), store, queue, runner: {} as DockerAgentRunner,
+      gitlabClient: { getMergeRequest: async () => ({ state: "opened", sha: "sha-from-payload" }),
+        createIssueNote: write, createMergeRequestNote: write },
+    });
+    const approve = async (id: number) => {
+      const payload = target === "issue" ? issuePlanNotePayload() : reviewNotePayload("/plan approve");
+      payload.object_attributes!.id = id;
+      return (await app.inject({ method: "POST", url: "/gitlab/webhook", payload })).json<{
+        status: string; taskId: string; reason?: string; retried?: boolean;
+      }>();
+    };
+    const publish = async (planHash: string) => {
+      const task = await store.createTask(target === "issue" ? createIssuePlanTaskInput()
+        : createReviewInput({ trigger: "MR_FIX_PLAN", generation: 1, headSha: "sha-from-payload" }));
+      await store.updateTask(task.id, { status: "COMPLETED" });
+      const input = { taskId: task.id, projectId: 123, planHash, sourcePath: "/tmp/plan.md", sourceTokenHash: planHash,
+        publicSourceUrl: "https://robot.example/plans/source.md", plannotatorUrl: "https://plannotator.example/a/plan" };
+      return target === "issue" ? store.createIssuePlanArtifact({ ...input, issueIid: 7 })
+        : store.createMergeRequestPlanArtifact({ ...input, mergeRequestIid: 45, headSha: "sha-from-payload",
+            generation: 1, sourceBranch: "feature", targetBranch: "main" });
+    };
+    try {
+      expect(await approve(801)).toMatchObject({ reason: "missing_plan" });
+      await publish("first");
+      expect(await approve(801)).toMatchObject({ reason: "stale_plan" });
+      const first = await approve(802);
+      expect(first.status).toBe("queued");
+      await store.updateTask(first.taskId, { status: "FAILED" });
+      expect(await approve(802)).toMatchObject({ status: "duplicate", taskId: first.taskId });
+      const retry = await approve(803);
+      expect(retry).toMatchObject({ status: "queued", retried: true });
+      expect(retry.taskId).not.toEqual(first.taskId);
+      await store.updateTask(retry.taskId, { status: "COMPLETED" });
+      await new Promise(resolve => setTimeout(resolve, 5));
+      const newer = await publish("second");
+      expect(await approve(802)).toMatchObject({ reason: "stale_plan" });
+      expect(await approve(803)).toMatchObject({ reason: "stale_plan" });
+      expect((await store.listPendingPlanArtifacts()).map(item => item.artifact.id)).toEqual([newer.id]);
+      expect(queue.enqueue).toHaveBeenCalledTimes(2);
+      expect(write).toHaveBeenCalledOnce();
+    } finally { await app.close(); }
+  });
+});
+
 describe("webhook async preparation", () => {
   it.each([
     [1, "ci-agent-mr-123-45"],
@@ -1893,7 +2010,7 @@ describe("webhook async preparation", () => {
     const order: string[] = [];
     const createAuditEvent = store.createAuditEvent.bind(store);
     vi.spyOn(store, "createAuditEvent").mockImplementation(async (input) => {
-      order.push("audit");
+      if (input.action === "fix_approve") order.push("audit");
       return createAuditEvent(input);
     });
     const queue = createQueue();
@@ -1935,7 +2052,7 @@ describe("webhook async preparation", () => {
         },
       },
     });
-    expect(await store.listAuditEvents({ taskId: task?.id })).toEqual([
+    expect(await store.listAuditEvents({ taskId: task?.id, actions: ["fix_approve"] })).toEqual([
       expect.objectContaining({
         actor: expect.objectContaining({ gitlabUserId: 7, username: "alice" }),
         action: "fix_approve",
@@ -1995,7 +2112,7 @@ describe("webhook async preparation", () => {
       status: "FAILED",
       errorMessage: expect.stringContaining("No-plan enqueue failed"),
     });
-    expect(await store.listAuditEvents({ taskId: body.taskId })).toHaveLength(1);
+    expect(await store.listAuditEvents({ taskId: body.taskId, actions: ["fix_approve"] })).toHaveLength(1);
 
     await app.close();
   });

@@ -3,12 +3,25 @@
 // verbatim out of the former http/helpers.ts (consolidation-plan-2026-11 §5 1.1).
 import type { PlanRevisionContext } from "../context-reuse.ts";
 import type { AppConfig } from "../config.ts";
-import type { TaskStore } from "../store.ts";
+import type { IssuePlanAction, TaskStore } from "../store.ts";
 import type { AgentName, Task } from "@ci-agent/shared";
 import type { PlanArtifact } from "./plan-archive.ts";
 
 export function issueImplementationRetryDedupeSuffix(artifactId: string, previousTaskId: string): string {
   return `issue-implementation-retry:${JSON.stringify([artifactId, previousTaskId])}`;
+}
+
+/** A GitLab approval belongs to the plan seen on first delivery, including a missing plan. */
+export function replayedPlanApproval(
+  latest: PlanArtifact,
+  noteId: string,
+  actions: Pick<IssuePlanAction, "source" | "action" | "artifactId" | "resultStatus" | "resultTaskId">[],
+): Record<string, unknown> | undefined {
+  const approvals = actions.filter(action => action.source === "gitlab" && action.action === "approve");
+  if (approvals.some(action => action.artifactId !== latest.id)) return { status: "ignored", reason: "stale_plan" };
+  const prior = approvals.find(action => action.resultTaskId && (action.resultStatus === "queued" || action.resultStatus === "duplicate"));
+  const taskId = prior?.resultTaskId ?? (latest.approvalNoteId === noteId ? latest.implementationTaskId : undefined);
+  if (taskId) return { status: "duplicate", taskId };
 }
 
 export async function taskPlanContext(
