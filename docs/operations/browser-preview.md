@@ -69,6 +69,8 @@ node scripts/fix-preview-playwright.mjs /run/ci-agent-fix-preview/check.sock /pr
 
 Use an operator-owned checks module such as the following synthetic example. Include only the necessary same-origin paths. Add an optional `async login(page)` to establish a short-lived test session after the first version match. Verify the exact login page before entering credentials. Restrict host egress to the trusted origin, and never log session data or enable tracing.
 
+Concurrent attempts share the module. Keep responses and page references local to each attempt. For example, create `const state = { seen: 0 }` inside `login(page)`, increment it in a page response listener for the expected API and return it. Only that attempt's `check(page, state)` receives the value, even across a shell reload. Checks taking just `page` still work. A failed check reports only its stage, so inspect the named step on the verifier without copying browser data into the task.
+
 ```js
 import assert from "node:assert/strict"
 

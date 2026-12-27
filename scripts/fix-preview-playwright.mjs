@@ -9,7 +9,7 @@ function matchesRevision(html, sha) {
 }
 
 // This process and the project checks live outside the task and its checkout.
-async function verify(browser, project, { iid, previewUrl, sha }, signal) {
+async function verify(browser, project, { iid, previewUrl, sha }, signal, setStage) {
   if (!Number.isSafeInteger(iid) || iid < 1 || !/^[a-f0-9]{40}$/.test(sha) ||
       !project.previewUrl.includes("{iid}") || project.previewUrl.replace("{iid}", String(iid)) !== previewUrl) {
     throw new Error("Invalid preview binding");
@@ -25,11 +25,13 @@ async function verify(browser, project, { iid, previewUrl, sha }, signal) {
   const within = (url, path) => url.pathname === path || url.pathname.startsWith(path.endsWith("/") ? path : path + "/");
   const allowed = url => url.origin === preview.origin && !url.username && !url.password &&
     !/%(?:25|2f|5c|2e)/i.test(url.pathname) && paths.some(path => within(url, path));
+  setStage("browser");
   const context = await browser.newContext({ serviceWorkers: "block", acceptDownloads: false });
   const close = () => context.close().catch(() => undefined);
   signal.addEventListener("abort", close, { once: true });
   try {
     signal.throwIfAborted();
+    setStage("navigation");
     let stale = false, denied = false, matched = false, observed = false;
     let authenticated = !project.login;
     if (revisionPath) {
@@ -116,12 +118,16 @@ async function verify(browser, project, { iid, previewUrl, sha }, signal) {
       throw error;
     }
     if (denied || stale || !matched) throw new Error("Missing preview revision");
-    await project.login?.(page);
+    setStage("login");
+    const state = await project.login?.(page);
     if (revisionPath && project.login) {
+      setStage("navigation");
       authenticated = true;
       await page.goto(previewUrl, { waitUntil: "domcontentloaded" });
     }
-    const count = await project.check(page) ?? 1;
+    setStage("check");
+    const count = await project.check(page, state) ?? 1;
+    setStage("revision");
     const url = new URL(page.url());
     if (denied || stale || !allowed(url) || !within(url, preview.pathname) ||
         (revisionPath ? !observed : await page.locator('head meta[name="ci-commit-sha"]').getAttribute("content", { timeout: 3000 }) !== sha)) {
@@ -138,6 +144,7 @@ async function verify(browser, project, { iid, previewUrl, sha }, signal) {
 export function previewServer(browser, projects) {
   return createServer(async (request, response) => {
     const controller = new AbortController();
+    let stage = "binding";
     response.on("close", () => controller.abort());
     try {
       if (request.method !== "POST" || request.url !== "/verify") return response.writeHead(404).end();
@@ -147,12 +154,12 @@ export function previewServer(browser, projects) {
         if (body.length > 8192) return response.writeHead(413).end();
       }
       const input = JSON.parse(body);
-      const result = await verify(browser, projects[input.projectId], input, controller.signal);
+      const result = await verify(browser, projects[input.projectId], input, controller.signal, value => { stage = value; });
       if (!result) return response.writeHead(202).end();
       response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(result));
     } catch {
       // Playwright and project assertion errors may contain URLs, cookies or API data.
-      response.writeHead(422).end();
+      response.writeHead(422, { "x-preview-stage": stage }).end();
     }
   });
 }
