@@ -6,7 +6,7 @@ trap 'rm -rf -- "$NIGHTLY_FIXTURE"' EXIT
 export docker_bin=$(command -v docker)
 mkdir "$NIGHTLY_FIXTURE/scripts"
 cp -R deploy "$NIGHTLY_FIXTURE/"
-cp scripts/github-release-manifest.sh "$NIGHTLY_FIXTURE/scripts/"
+cp scripts/github-release-manifest.sh scripts/deploy-wait-idle.sh "$NIGHTLY_FIXTURE/scripts/"
 cd "$NIGHTLY_FIXTURE"
 export PATH="$NIGHTLY_FIXTURE:$PATH"
 cat > date <<'EOF'
@@ -45,6 +45,20 @@ set -eu
 case "$*" in
   --config*"buildx imagetools inspect "*) ;;
   compose*"config --format json"|compose*"config --no-path-resolution --format json") exec "$docker_bin" "$@" ;;
+  compose*"ps --status running -q postgres")
+    if [[ -n ${db_running:-} ]]; then echo postgres; fi ;;
+  "volume ls -q --filter name=^dev-agent_postgres-data$")
+    if [[ -n ${existing_volume:-} ]]; then echo dev-agent_postgres-data; fi ;;
+  compose*"ps --all -q postgres") if [[ -n ${stopped_postgres:-} ]]; then echo postgres; fi ;;
+  "run --rm --network none --read-only --pull missing --entrypoint sh --mount type=volume,source=dev-agent_postgres-data,target=/var/lib/postgresql/data,readonly,volume-nocopy ghcr.io/linghaosu/dev-agent-postgres@sha256:"*" -ec "*)
+    [[ ${existing_volume:-} == empty ]] ;;
+  compose*"exec -T postgres psql "*"SET default_transaction_read_only = on"*"to_regclass"*)
+    if [[ -n ${db_error:-} ]]; then echo 'private-fixture' >&2; exit 1; fi
+    echo "${db_schema:-1|1|1|1}" ;;
+  compose*"exec -T postgres psql "*"SET default_transaction_read_only = on"*"count(*)"*"rolled_back_at IS NULL"*)
+    [[ "$*" != *projectId* && "$*" != *" t.id"* ]]
+    if [[ -n ${new_work:-} && -f "$NIGHTLY_FIXTURE/guide-events" ]]; then echo '1|0|0|0'
+    else echo "${db_counts:-0|0|0|0}"; fi ;;
   "pull "*)
     echo "${!#}" >> "$NIGHTLY_FIXTURE/pulled"
     [[ ${!#} != "${missing:-}" ]] ;;
@@ -61,7 +75,8 @@ case "$*" in
   compose*"check-egress.ts --targets")
     echo "Server -> Control  gateway.example.invalid:443 (TLS gRPC)"
     if [[ -n ${change_settings:-} ]]; then echo "# changed" >> .env; fi ;;
-  compose*"exec -T server curl "*) [[ -z ${deny_server:-} ]] ;;
+  compose*"check-egress.ts --callback") echo 'Anonymous callback rejected (HTTP 401).' ;;
+  compose*"exec -T server curl "*"/healthz") [[ -z ${deny_server:-} ]]; echo "${server_health:-200}" ;;
   compose*"port web 80") echo 127.0.0.1:8080 ;;
   *) exit 2 ;;
 esac
@@ -69,7 +84,7 @@ EOF
 chmod +x docker curl date
 export day=20270101
 seed=$(printf '%064d' 0)
-sed -E 's/^(GITLAB_.*|POSTGRES_PASSWORD|DATABASE_URL)=$/&fixture/; /^CODING_AGENT_ADDONS=/d' deploy/.env.example > deploy/.env
+sed -E 's/^(GITLAB_.*|POSTGRES_PASSWORD)=$/&fixture/;s|^DATABASE_URL=$|&postgresql://ci_agent:fixture@postgres:5432/ci_agent|; /^CODING_AGENT_ADDONS=/d' deploy/.env.example > deploy/.env
 for name in server web postgres runner; do
   sed -i "s|^${name^^}_IMAGE=.*|${name^^}_IMAGE=ghcr.io/linghaosu/dev-agent-$name@sha256:$seed|" deploy/.env
 done
@@ -116,6 +131,11 @@ jq --arg image "$substrate_addon" '{tag,commit,workers:{"worker-a":[$image],"wor
 reject 'Require deploy/.substrate-prewarm.json'
 test ! -e events
 cmp initial deploy/.env
+publish
+db_running=1 db_counts='2|1|0|1' reject '2 pending/running tasks, 1 open sessions, 0 pending hover backfills, 1 unfinished migrations'
+test ! -e events
+test ! -e deploy/.nightly/pending
+cmp initial deploy/.env
 for day in 20270101 20270102 20270103; do
   publish
   : > pulled
@@ -145,6 +165,10 @@ if guide docker check up; then exit 1; fi
 grep -Fq 'interrupted rollout' guide.log
 mv deploy/.nightly/pending archived
 mv deploy/.env previous
+if guide docker "$PWD/previous" check up; then exit 1; fi
+grep -Fq 'custom runner images' guide.log
+test ! -e deploy/.env
+sed -i '/^CODING_AGENT_ADDONS=/d' previous
 cp previous original
 cp previous relative
 echo 'CREDENTIALS_ROOT_HOST=./private' >> relative
@@ -160,15 +184,49 @@ test "$(stat -c %a deploy/.env)" = 600
 if guide docker check up; then exit 1; fi
 sed -Ei 's/^(GITLAB_[A-Z_]+)=$/&private-fixture/' deploy/.env
 cp deploy/.env configured
+echo 'CREDENTIALS_ROOT_HOST=./private' >> deploy/.env
+if guide docker check up; then exit 1; fi
+grep -Fq 'relative mounts' guide.log
+cp configured deploy/.env
+sed -i 's|^SERVER_IMAGE=.*|SERVER_IMAGE=fixture:custom|' deploy/.env
+if guide docker check up; then exit 1; fi
+grep -Fq 'manual upgrade path' guide.log
+cp configured deploy/.env
 guide docker check
 grep -Fq 'Compose preflight passed' guide.log
+grep -Fq 'Skip initialization' guide.log
+grep -Fq 'No existing Compose database volume' guide.log
+grep -Fq 'redis:7-alpine' guide.log
+grep -Fq 'prisma migrate deploy' guide.log
+while read -r image; do grep -Fq "$image" guide.log; done < <(jq -r '.images[]' manifest)
+existing_volume=empty guide docker check ''
+grep -Fq 'Empty Compose database volume' guide.log
+if existing_volume=empty stopped_postgres=1 guide docker check up; then exit 1; fi
+grep -Fq 'Start the existing PostgreSQL service' guide.log
+if existing_volume=1 guide docker check up; then exit 1; fi
+grep -Fq 'Start the existing PostgreSQL service' guide.log
+if db_running=1 db_error=1 guide docker check up; then exit 1; fi
+grep -Fq 'Cannot verify the Compose database' guide.log
+if grep -Fq 'private-fixture' guide.log; then exit 1; fi
+db_running=1 db_schema='0|0|0|0' guide docker check ''
+grep -Fq 'Fresh database' guide.log
+if db_running=1 db_counts='0|1|0|0' guide docker check up; then exit 1; fi
+grep -Fq 'close open sessions' guide.log
+if db_running=1 db_counts='0|0|0|1' bash deploy/release.sh check "v0.0.0-nightly.$day" > guide.log 2>&1; then exit 1; fi
+grep -Fq 'reconcile failed migrations' guide.log
 cmp configured deploy/.env
 test ! -e guide-events
+if db_running=1 new_work=1 guide docker check up; then exit 1; fi
+grep -Fq '1 pending/running tasks' guide.log
+diff -u <(echo pull) guide-events
+rm guide-events
 guide docker check up
 diff -u <(printf '%s\n' pull up migrate up) guide-events
 grep -Fq 'Server healthy. Web HTTP 200.' guide.log
 if deny_server=1 guide docker check up; then exit 1; fi
 if grep -Fq 'Server healthy' guide.log; then exit 1; fi
+if server_health=302 guide docker check up; then exit 1; fi
+grep -Fq 'Server returned HTTP 302' guide.log
 if health=503 guide docker check up; then exit 1; fi
 grep -Fq 'Web returned HTTP 503' guide.log
 rm guide-events
@@ -176,7 +234,7 @@ mkdir -m 700 credentials
 echo fixture-token > credentials/token
 connection=(2 check gateway.example.invalid:443 "$PWD/credentials" control.example.invalid)
 guide "${connection[@]}" ''
-grep -Fq 'Single visible Atespace: demo' guide.log
+grep -Fq 'Control returned one Atespace (demo)' guide.log
 if no_listing=1 deny_control=1 guide "${connection[@]}" demo connect up; then exit 1; fi
 grep -Fq 'No unique Atespace' guide.log
 cmp configured deploy/.env
@@ -185,6 +243,9 @@ guide "${connection[@]}" connect ''
 jq -e '.atespace == "demo" and .authority == "control.example.invalid" and .tokenFile' credentials/config.json >/dev/null
 grep -Fq 'Server -> Control' guide.log
 grep -Fq '/internal/substrate/' guide.log
+bash deploy/release.sh targets --callback | grep -Fq 'Anonymous callback rejected'
+if db_running=1 db_counts='0|1|0|0' guide substrate check up; then exit 1; fi
+grep -Fq 'close open sessions' guide.log
 if guide docker check up; then exit 1; fi
 if change_settings=1 guide substrate check up; then exit 1; fi
 grep -Fq 'deploy/.env changed' guide.log

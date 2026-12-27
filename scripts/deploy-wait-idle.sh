@@ -6,6 +6,8 @@
 #
 #   sh deploy-wait-idle.sh --user U --db D [--poll S] [--timeout S] [--force 0|1]
 #                          [--env-file .env]
+# release.sh uses --release-summary VERIFIED_POSTGRES_IMAGE for a counts-only check of
+# the bundled database with the verified Compose project and environment.
 #
 # The database is the one the server actually uses: DATABASE_URL from the
 # deploy .env. When it points at the bundled `postgres` service, psql runs in
@@ -35,6 +37,7 @@ poll_seconds=180
 timeout_seconds=3600
 force=0
 env_file=.env
+release_summary=0
 
 die_usage() { echo "deploy-wait-idle: $1" >&2; exit 2; }
 
@@ -45,6 +48,7 @@ while [ $# -gt 0 ]; do
     --poll) poll_seconds="${2:-}"; shift 2 ;;
     --timeout) timeout_seconds="${2:-}"; shift 2 ;;
     --force) force="${2:-}"; shift 2 ;;
+    --release-summary) release_summary=1; postgres_image=${2:?Expected the verified PostgreSQL image}; shift 2 ;;
     --env-file) env_file="${2:-}"; shift 2 ;;
     *) die_usage "unknown argument '$1'" ;;
   esac
@@ -67,7 +71,7 @@ fi
 # DATABASE_URL as deploy-vm.sh writes it (NAME='value', ' escaped as \'); a
 # plain NAME=value line is accepted too.
 database_url=""
-if [ -f "$env_file" ]; then
+if [ "$release_summary" = 0 ] && [ -f "$env_file" ]; then
   database_url=$(sed -n "s/^DATABASE_URL=//p" "$env_file" | tail -n 1 | tr -d '\r')
   case "$database_url" in
     \'*\') database_url=$(printf '%s' "$database_url" | sed "s/^'//; s/'\$//; s/\\\\'/'/g") ;;
@@ -99,6 +103,13 @@ case "$database_url" in
   *) external_db=1 ;;
 esac
 
+compose() {
+  if [ "$release_summary" = 1 ]; then
+    set -- --project-name dev-agent --env-file "$env_file" "$@"
+  fi
+  "$docker_bin" compose "$@"
+}
+
 psql_ro() {
   set -- -X -q -A -t -F '|' -v ON_ERROR_STOP=1 \
     -c "SET default_transaction_read_only = on" -c "SET search_path TO \"$pg_schema\"" -c "$1"
@@ -106,7 +117,7 @@ psql_ro() {
     DEPLOY_IDLE_DATABASE_URL="$database_url" "$docker_bin" compose run --rm --no-deps -T \
       -e DEPLOY_IDLE_DATABASE_URL postgres sh -c 'exec psql "$DEPLOY_IDLE_DATABASE_URL" "$@"' psql "$@"
   else
-    "$docker_bin" compose exec -T postgres psql -U "$pg_user" -d "$pg_db" "$@"
+    compose exec -T postgres psql -U "$pg_user" -d "$pg_db" "$@"
   fi
 }
 
@@ -120,13 +131,74 @@ schema_sql="SELECT (to_regclass('\"Task\"') IS NOT NULL)::int || '|' || EXISTS (
   WHERE table_schema = current_schema() AND table_name = 'ReviewViewHoverIndex' AND column_name = 'status'
 )::int"
 
+active_task="status IN ('PENDING', 'RUNNING')"
 task_sql="SELECT 'task' AS kind, t.id, t.status::text, t.\"trigger\"::text, t.\"projectId\"::text,
   COALESCE(t.\"mergeRequestIid\"::text, '-'), t.\"createdAt\"
-FROM \"Task\" t WHERE t.status IN ('PENDING', 'RUNNING')"
+FROM \"Task\" t WHERE t.$active_task"
 
 hover_sql="SELECT 'hover' AS kind, h.\"viewId\", h.status, 'REVIEW_VIEW_HOVER', COALESCE(v.\"projectId\"::text, '-'),
   COALESCE(v.\"mergeRequestIid\"::text, '-'), h.\"createdAt\"
 FROM \"ReviewViewHoverIndex\" h LEFT JOIN \"ReviewView\" v ON v.id = h.\"viewId\" WHERE h.status = 'pending'"
+
+# Keep identifiers, queries and database diagnostics out of the release output.
+# The release caller verifies the bundled target before selecting this mode.
+release_counts() {
+  running=$(compose ps --status running -q postgres) || return 2
+  if [ -z "$running" ]; then
+    volume=$("$docker_bin" volume ls -q --filter 'name=^dev-agent_postgres-data$') || return 2
+    if [ -n "$volume" ]; then
+      # Compose run --no-deps can allocate the volume before the first PostgreSQL container.
+      previous=$(compose ps --all -q postgres) || return 2
+      if [ -z "$previous" ] && [ "$volume" = dev-agent_postgres-data ] &&
+        "$docker_bin" run --rm --network none --read-only --pull missing --entrypoint sh \
+          --mount type=volume,source=dev-agent_postgres-data,target=/var/lib/postgresql/data,readonly,volume-nocopy \
+          "$postgres_image" -ec 'entries=$(ls -A /var/lib/postgresql/data); test -z "$entries"'; then
+        echo "Empty Compose database volume. Startup will initialize the database."
+        return 0
+      fi
+      echo "Upgrade blocked. Start the existing PostgreSQL service and recheck its data before switching."
+      return 1
+    fi
+    echo "No existing Compose database volume. Startup will initialize the database."
+    return 0
+  fi
+  schema=$(psql_ro "$schema_sql || '|' || (to_regclass('\"AgentSession\"') IS NOT NULL)::int
+    || '|' || (to_regclass('_prisma_migrations') IS NOT NULL)::int") || return 2
+  case "$schema" in
+    '0|0|0|0') echo "Fresh database. Startup will apply the initial migrations."; return 0 ;;
+    [01]'|'[01]'|'[01]'|1') ;;
+    *) return 2 ;;
+  esac
+  tasks=0 sessions=0 hover=0
+  case "$schema" in 1*) tasks="(SELECT count(*) FROM \"Task\" WHERE $active_task)" ;; esac
+  case "$schema" in ?'|1|'*) hover="(SELECT count(*) FROM \"ReviewViewHoverIndex\" WHERE status = 'pending')" ;; esac
+  case "$schema" in *'|1|1') sessions="(SELECT count(*) FROM \"AgentSession\" WHERE status = 'OPEN')" ;; esac
+  counts=$(psql_ro "SET statement_timeout = '5s'; SELECT $tasks, $sessions, $hover,
+    (SELECT count(*) FROM _prisma_migrations WHERE finished_at IS NULL AND rolled_back_at IS NULL)") || return 2
+  IFS='|' read -r tasks sessions hover migrations <<EOF
+$counts
+EOF
+  for count in "$tasks" "$sessions" "$hover" "$migrations"; do
+    case "$count" in ''|*[!0-9]*) return 2 ;; esac
+  done
+  echo "Upgrade check: $tasks pending/running tasks, $sessions open sessions, $hover pending hover backfills, $migrations unfinished migrations."
+  if [ "$tasks$sessions$hover" != 000 ]; then
+    echo "Pause new work, wait for tasks and backfills to finish and close open sessions before switching."
+  fi
+  if [ "$migrations" != 0 ]; then
+    echo "Wait for migrations to finish or reconcile failed migrations before switching."
+  fi
+  [ "$counts" = '0|0|0|0' ]
+}
+
+if [ "$release_summary" = 1 ]; then
+  release_counts 2>/dev/null
+  status=$?
+  if [ "$status" = 2 ]; then
+    echo "Cannot verify the Compose database and migration state. Inspect the running database before switching." >&2
+  fi
+  exit "$status"
+fi
 
 # Sets busy_rows (kind|id|status|trigger|project|mr, oldest first). Returns 1 on
 # a query failure.

@@ -74,7 +74,9 @@ describe("Substrate Actor cleanup opt-in", () => {
       await expect(discover()).resolves.toEqual({ stdout: "", stderr: "" });
       allowList = false;
       await expect(discover()).resolves.toEqual({ stdout: "", stderr: "" });
-      await expect(probe(cleanup.authority)).resolves.toMatchObject({ stdout: "Substrate Control GetActor completed.\n" });
+      await expect(probe(cleanup.authority)).resolves.toMatchObject({
+        stdout: "Substrate Control GetActor completed. Server reached Control over verified TLS gRPC.\n",
+      });
       await expect(probe("other.example.invalid")).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("GetActor failed") });
       await expect(probe(cleanup.authority, {
         project: { id: 1, pathWithNamespace: "group/demo" }, reviewOrigin: "https://callback.example.test",
