@@ -132,7 +132,7 @@ import { publishSubstrateRebaseCandidate, readPublishedSubstrateRebase } from ".
 import { commitsWithRebase, frozenRebaseRefs, type FrozenRebaseRefs } from "./rebase-task-payload.ts";
 import { actorIdentityFromTaskPayload, resolveActorWriteAuth, resolveTaskGitIdentity, type ActorWriteAuth, type ActorWriteAuthResolver, type ActorWriteAuthUser } from "./actor-identity.ts";
 import { autoFixFromTaskPayload } from "./auto-fix-payload.ts";
-import { previewSummary, readFixPreviewMr, verifyFixPreview, type FixPreviewClient } from "./worker-support/fix-preview.ts";
+import { canReadFixPreview, fixPreviewCheck, previewSummary, readFixPreviewMr, verifyFixPreview, type FixPreviewClient } from "./worker-support/fix-preview.ts";
 import { workspaceAcquiredLog, WorkspaceWaits, type WorkspaceWaitStage } from "./workspace-busy.ts";
 import { leaseHolder, mergeRequestLeaseKey, tryAcquireMergeRequestLease, tryAcquireWorkspaceLease, type LeaseHolder } from "./workspace-lease.ts";
 import { loadSubstrateApprovedImplementation, readApprovedSubstrateIssueTarget } from "./runtime/substrate/approved-implementation.ts";
@@ -1177,7 +1177,7 @@ export class Worker {
       this.reviewHooksStarted(runnableTask);
     }
     if (isApprovedMergeRequestPlanImplementationTask(runnableTask)) {
-      const check = this.config.mrFixPreviewChecks?.[runnableTask.project.id];
+      const check = fixPreviewCheck(this.config.mrFixPreviewChecks, runnableTask.project.id, runnableTask.mergeRequest?.iid);
       if (check && "playwrightSocket" in check) {
         const gitlab = this.preparation.gitlabClient;
         if (!gitlab?.getMergeRequest || !runnableTask.mergeRequest) throw new Error("无法核对修复预览的 MR。");
@@ -2798,15 +2798,14 @@ export class Worker {
     }
 
     await this.ensureTaskRunnableForCompletion(runnableTask, runOwner);
-    const check = this.config.mrFixPreviewChecks?.[runnableTask.project.id];
+    const check = fixPreviewCheck(this.config.mrFixPreviewChecks, runnableTask.project.id, runnableTask.mergeRequest?.iid);
     if (check && isApprovedMergeRequestPlanImplementationTask(runnableTask)) {
       const gitlab = this.preparation.gitlabClient;
       const mr = runnableTask.mergeRequest;
       const latest = await this.store.getTask(task.id);
       const sha = latest && (isPinnedSubstrateReview(latest) || isAgyPatchTask(latest, "publish")) ? readPublishedSubstrateApprovedMr(latest)?.headSha
         : runnableTask.workspacePath && await this.preparation.workspaceProvider?.readDockerHead?.(runnableTask.workspacePath);
-      if (!mr || !sha || !runnableTask.headSha || !gitlab?.getMergeRequest || !gitlab.getBranchHeadSha ||
-          !gitlab.compareRefs || ("deployJob" in check && (!gitlab.getPipelineTestReport || !gitlab.listPipelineJobsWithArtifacts))) {
+      if (!mr || !sha || !runnableTask.headSha || !canReadFixPreview(gitlab)) {
         throw new Error("无法核对修复提交或读取预览证据。");
       }
       await this.store.addLog(task.id, "system", "正在核对修复提交、预览部署和 Playwright 复验结果。");
@@ -2816,12 +2815,19 @@ export class Worker {
       const stop = admitted.substrateReview ? undefined
         : this.startRunnerCancellationWatcher(task.id, runOwner, wait, () => undefined);
       const signal = AbortSignal.any([runnerAbortController.signal, wait.signal]);
-      const proof = await verifyFixPreview(gitlab as FixPreviewClient, {
+      let confirmed = false;
+      const proof = await verifyFixPreview(gitlab, {
         projectId: runnableTask.project.id, iid: mr.iid, sourceBranch: mr.sourceBranch, targetBranch: mr.targetBranch,
         taskId: task.id, before: runnableTask.headSha, sha, check,
+        onConfirmedPush: () => { confirmed = true; },
       }, signal).catch(async error => {
         // The branch may already have advanced even though preview tests failed.
         if (!signal.aborted) await this.advanceLifecycleHeadAfterPush(latest ?? runnableTask);
+        if (confirmed && !signal.aborted && await this.store.setTaskPayloadKeyIfStatus({
+          id: task.id, status: "RUNNING", liveRunOwner: runOwner, key: "fixPreviewRetry", value: { taskId: task.id, sha },
+        })) {
+          throw new Error(`修复已推送至 ${sha}。点击重跑仅复验该提交，不会再次推送。\n${error instanceof Error ? error.message : "预览复验失败。"}`);
+        }
         throw error;
       }).finally(stop);
       if (!await this.store.setTaskPayloadKeyIfStatus({ id: task.id, status: "RUNNING", liveRunOwner: runOwner,

@@ -21,6 +21,7 @@ const zh = {
   selectTask: "从左侧列表选择一个任务查看详情。", loading: "正在加载任务详情…",
   runner: "重跑使用的 Runner", runnerHint: "重跑时使用的 Runner；默认沿用原任务",
   rerun: "重跑", starting: "触发中", cancel: "取消", summary: "运行摘要",
+  retryPreview: "仅复验预览", verifyingPreview: "正在复验",
   model: "模型", credential: "凭证", actor: "触发者", missing: "未记录",
   runtime: {
     generation: "代次", reviewed: "已评审", type: "任务类型", stage: "阶段", stages: "执行阶段",
@@ -64,6 +65,7 @@ const en: typeof zh = {
   selectTask: "Select a task from the list to see its details.", loading: "Loading task details…",
   runner: "Runner for rerun", runnerHint: "Reruns use the original runner by default.",
   rerun: "Rerun", starting: "Starting…", cancel: "Cancel", summary: "Run summary",
+  retryPreview: "Retry preview only", verifyingPreview: "Verifying…",
   model: "Model", credential: "Credential", actor: "Triggered by", missing: "Not recorded",
   runtime: {
     generation: "Generation", reviewed: "Reviewed", type: "Task type", stage: "Stage", stages: "Execution stages",

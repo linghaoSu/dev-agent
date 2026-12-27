@@ -68,6 +68,9 @@ describe("Substrate Actor cleanup opt-in", () => {
       };
       const discover = () => probe(cleanup.authority, undefined, true);
       await expect(discover()).resolves.toEqual({ stdout: cleanup.atespace + "\n", stderr: "" });
+      await expect(probe("unapproved.example.invalid", undefined, true)).rejects.toMatchObject({
+        code: 1, stdout: "", stderr: expect.stringContaining("ListAtespaces failed"),
+      });
       listing.nextPageToken = "more";
       await expect(discover()).resolves.toEqual({ stdout: "", stderr: "" });
       listing = { atespaces: [...listing.atespaces, { metadata: { name: "other" } }], nextPageToken: "" };
