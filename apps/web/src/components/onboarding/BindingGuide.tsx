@@ -14,12 +14,13 @@ export function BindingGuide({ runner, defaultAgent, bindings, candidates, effec
   const en = useContext(TaskLocaleContext) === "en";
   if (!guide) return null;
   const name = labelForAgent(runner);
-  const selectedId = guide.agent === runner ? guide.credentialId : undefined;
+  const selectedId = !guide.agent || guide.agent === runner ? guide.credentialId : undefined;
   const bound = selectedId && bindings.find(item => item.credentialId === selectedId);
   const candidate = candidates.find(item => item.verifiedOk && !item.copilotPending && (!selectedId || item.id === selectedId));
   const check: [string, () => void] = [en ? "Check readiness" : "回到接入页", () => guide.visit("connection")];
   const personal: [string, () => void] = [en ? "My credentials" : "我的凭证", () => {
-    guide.select(runner, selectedId ?? (effective?.ownerGitlabUserId === currentUserId ? effective?.credentialId : undefined));
+    const compatibleId = bound || candidates.some(item => item.id === selectedId) ? selectedId : undefined;
+    guide.select(runner, compatibleId ?? (effective?.ownerGitlabUserId === currentUserId ? effective?.credentialId : undefined));
     guide.visit("credentials");
   }];
   const isDefault = runner === defaultAgent;
@@ -27,7 +28,12 @@ export function BindingGuide({ runner, defaultAgent, bindings, candidates, effec
     title={en ? "Agent not installed" : "Agent 尚未安装"}
     description={en ? "Ask an administrator to check the addon configuration. Existing bindings are still shown."
       : "请联系管理员核对扩展配置。现有绑定可保留，无需重新填写密钥。"} />;
-  if (distributed && (bound || (!selectedId && bindings.length))) return <GuideStep stage={10} target="#credentials .credential-distribution-bar"
+  if (inherited && !bound) return <GuideStep stage={10} target="#credentials .credential-inherited-head"
+    title={en ? "Check the inherited credential" : "核对继承的凭证"}
+    description={en ? "A group or system fallback is active. Check its verification on the connection page before adding a project credential."
+      : "当前使用群组或系统的兜底凭证。请返回接入页确认验证状态，已可用时无需重复添加。"}
+    action={check} link={personal} />;
+  if (distributed && bindings.length) return <GuideStep stage={10} target="#credentials .credential-distribution-bar"
     title={en ? "Check the distribution policy" : "核对凭证分配策略"}
     description={en ? "The server selects a credential from the pool for each task. Check the project preview and then verify the actual task's credential source."
       : "服务端按负载分布策略为每次任务选择凭证。请先在接入页核对项目预览，运行后再看任务实际使用的凭证来源。"}
@@ -37,12 +43,7 @@ export function BindingGuide({ runner, defaultAgent, bindings, candidates, effec
     description={en ? `${bound.label} is not the current ${name} credential. Check model mapping, quota, priority and inherited sources before changing the route.`
       : `${bound.label} 尚未成为 ${name} 的生效凭证。先核对模型映射、额度、主备顺序和继承来源，再决定是否切换。`}
     action={check} />;
-  if (!selectedId && inherited) return <GuideStep stage={10} target="#credentials .credential-inherited-head"
-    title={en ? "Check the inherited credential" : "核对继承的凭证"}
-    description={en ? "A group or system fallback is active. Check its verification on the connection page before adding a project credential."
-      : "当前使用群组或系统的兜底凭证。请返回接入页确认验证状态，已可用时无需重复添加。"}
-    action={check} link={personal} />;
-  if (effective && (!selectedId || selectedId === effective.credentialId)) {
+  if (effective) {
     const verified = effective.verifiedOk && (effective.effectiveForAgents?.includes(runner) ?? effective.effective)
       && effective.quotaState !== "exhausted" && effective.quotaState !== "reserved";
     if (verified) return <GuideStep stage={10} target="#credentials .credential-order" align="start"
@@ -58,8 +59,8 @@ export function BindingGuide({ runner, defaultAgent, bindings, candidates, effec
   }
   if (candidate) return <GuideStep stage={9} target={`#credentials [data-testid="runner-credential-${runner}"]`} align="start"
     title={en ? "Selection saves immediately" : "选中后立即保存"}
-    description={en ? `Choose ${candidate.label} for ${name} only if you intend to share its quota with tasks in project #${guide.projectId}. Additional bindings can be fallbacks.`
-      : `请确认项目 #${guide.projectId} 与 ${name}。在「添加凭证」中选择 ${candidate.label} 后，该项目任务可以使用这份凭证的额度。后续添加的凭证可能作为兜底。`}
+    description={en ? `Choose ${candidate.label} for ${name} only if you intend to share its quota with tasks in project #${guide.projectId}. Check any required model mapping and confirm the effective binding.`
+      : `请确认项目 #${guide.projectId} 与 ${name}。仅在愿意共享额度时选择 ${candidate.label}。如需模型映射，请按提示配置，再核对生效凭证。`}
     link={personal} />;
   return <GuideStep stage={5} target="#credentials .runner-route-controls a[href='/settings/credentials']" side="left"
     title={en ? `Check your ${name} credentials` : `检查 ${name} 凭证`}

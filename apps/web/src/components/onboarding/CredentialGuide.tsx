@@ -52,10 +52,6 @@ export function FormGuide({ agent, kind, unsupported }: {
   agent: AgentName; kind: "interactive" | "oauth" | "apikey" | "copilot" | "custom"; unsupported?: boolean;
 }) {
   const en = useContext(TaskLocaleContext) === "en";
-  const guide = useGuide();
-  useEffect(() => {
-    if (guide && kind !== "custom" && kind !== "copilot") guide.select(agent);
-  }, [guide, agent, kind]);
   const addon = useContext(CodingAgentAddons).find(item => item.id === agent);
   const name = addon?.displayName ?? labelForAgent(agent);
   if (unsupported) return <GuideStep stage={7} target=".cred-dialog .cred-step select" side="right"
@@ -69,8 +65,8 @@ export function FormGuide({ agent, kind, unsupported }: {
       : "填好名称，点击「保存并登录」。根据终端提示在浏览器完成授权，再回到终端点击「完成并验证」。"} />;
   if (kind === "custom" || kind === "copilot") return <GuideStep stage={7} target=".cred-dialog .cred-step select" side="right"
     title={kind === "copilot" ? "GitHub Copilot" : (en ? "Custom provider" : "自定义 Provider")}
-    description={kind === "copilot" ? (en ? "Name this authorization and connect to GitHub. Return after authorizing the device. Set the model mapping for Codex or Claude Code when binding."
-      : "填写名称并连接 GitHub，完成设备授权后返回。绑定到 Codex 或 Claude Code 时需配置模型映射。")
+    description={kind === "copilot" ? (en ? "Name this authorization and connect to GitHub. Return after authorizing the device. Check the model mapping for Codex or Claude Code when binding."
+      : "填写名称并连接 GitHub，完成设备授权后返回。绑定时请核对 Codex 或 Claude Code 的模型映射。")
       : (en ? "Choose the protocol, enter the endpoint and key in the form, and verify after saving. Check the model mapping for your Agent."
         : "选择协议，在表单中填写端点和密钥，保存后验证。请核对对应 Agent 的模型映射。")} />;
   const method = kind === "oauth" ? (en ? "Sign-in JSON" : "登录产物 JSON") : agent === "addon-agy" ? "Gemini API Key" : "API Key";
@@ -94,25 +90,33 @@ export function RowGuide({ row, primary, open }: {
 }) {
   const guide = useGuide();
   const en = useContext(TaskLocaleContext) === "en";
-  const agents = useAgentNames();
-  const agent = guide?.agent && credentialMatchesRunner(row, guide.agent) ? guide.agent : agents.find(item => credentialMatchesRunner(row, item));
+  const compatible = useAgentNames().filter(item => credentialMatchesRunner(row, item));
+  // Until a project is chosen, let its effective default decide which row to open.
+  // Previewing a draft or supporting several runners does not select an Agent.
+  const requested = guide?.agent;
+  const agent = guide?.projectId
+    ? compatible.find(item => item === requested) ?? (compatible.length === 1 ? compatible[0] : undefined)
+    : undefined;
+  const supported = compatible.length > 0;
   useEffect(() => {
-    if (guide && agent) guide.select(agent, row.id, row.verifiedOk ? undefined : true);
-  }, [guide, agent, row.id, row.verifiedOk]);
+    if (guide && supported && (guide.verify || !row.verifiedOk)) guide.select(agent, row.id, row.verifiedOk ? undefined : true);
+  }, [guide, agent, supported, row.id, row.verifiedOk]);
   if (!guide) return null;
   const target = `[data-testid="cred-row-${CSS.escape(row.id)}"]`;
-  if (row.verifiedOk && !row.disabledReason && !row.copilotPending && agent) {
-    const runner = labelForAgent(agent);
-    return <GuideStep stage={8} target={target} title={en ? "Verified and ready to bind" : "已验证，可以绑定项目"}
-      description={en ? `${row.label} passed verification. Check the effective ${runner} binding in project settings before using it.`
-        : `${row.label} 已通过验证。请在项目的「设置 → 凭证」中核对 ${runner} 的绑定和生效来源。`}
+  if (row.verifiedOk && !row.disabledReason && !row.copilotPending && supported) {
+    const runner = agent ? labelForAgent(agent) : (en ? "the project's default Agent" : "项目默认 Agent");
+    const provider = row.method !== "oauth" && row.method !== "apikey";
+    return <GuideStep stage={8} target={target} title={en ? "Personal credential verified" : "个人凭证已验证"}
+      description={(en ? `${row.label} passed verification. Check the effective credential for ${runner} before adding another.`
+        : `${row.label} 已通过验证。先核对 ${runner} 的生效凭证，已有可用授权时无需重复添加。`)
+        + (provider ? (en ? " Check this Agent's model mapping separately." : "请另行核对该 Agent 的模型映射。") : "")}
       action={[guide.projectId ? (en ? "Back to project" : "回到项目设置") : (en ? "Choose project" : "选择项目"), () => {
         guide.select(agent, row.id);
         guide.visit(guide.projectId ? "binding" : "projects");
       }]}
       link={[en ? "New credential" : "新建其他凭证", open]} />;
   }
-  const hint = !agent || primary === "audit"
+  const hint = !supported || primary === "audit"
     ? (en ? "Check which Agents and sign-in methods are available, or create another credential."
       : "请核对当前已安装的 Agent 和可用授权方式，或新建其他凭证。")
     : primary === "copilot" ? (en ? "Complete or restart GitHub authorization on this row." : "在本行完成或重新发起 GitHub 授权。")
